@@ -439,8 +439,14 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
       0x2F => { a = ~a; flags(f[7], 1, 1, f[4]); done(); } // CPL
       0x37 => { flags(f[7], 0, 0, 1); done(); } // SCF
       0x3F => { flags(f[7], 0, 0, !f[4]); done(); } // CCF
-      0x76 => { // HALT
-        if ime == 0 && irq != 0 {
+      0x76 => { // HALT: it ends the delay of an EI before it
+        if ime_next == 1 {
+          ime_next = 0;
+          ime = 1;
+        }
+        if ime == 1 && irq != 0 {
+          boundary();
+        } else if ime == 0 && irq != 0 {
           halt_bug = 1;
           done();
         } else {
