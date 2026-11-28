@@ -101,6 +101,25 @@ test('statements: blocking assignment, slices, match, loops, procedures, functio
   assert.equal(m.reg('ones'), 5n);
 });
 
+test('match patterns may name constants of the matched width', () => {
+  const decls = 'const ONE: u4 = 1; const TWO: u4 = 2; const WIDE: u8 = 2;';
+  assert.equal(evaluate('f(2)', 4, `${decls} fn f(x: u4) -> u4 { match x { ONE => { return 10; } TWO => { return 11; } _ => { return 12; } } }`), 11n);
+  assert.throws(() => evaluate('f(2)', 4, `${decls} fn f(x: u4) -> u4 { match x { WIDE => { return 1; } _ => { return 0; } } }`), /pattern is u8/);
+});
+
+test('constants declared in a component are visible only in that component', () => {
+  const d = inline(`
+    const G: u8 = 1;
+    component a { const K: u8 = 10; out o: u8; comb { o = K + G; } }
+    component b { const K: u8 = 20; const T: u8[2] = [K, K + 1]; out o: u8; comb { o = T[1]; } }
+    component t { out x: u8; inst ia: a; inst ib: b; comb { x = ia.o + ib.o; } }`, 't');
+  const m = new Machine(d);
+  m.settle();
+  assert.equal(m.signal('x'), 32n);
+  rejects('component t { reg r: u8; tick { r = K; } } component c { const K: u8 = 1; }', /unknown name "K"/);
+  rejects('const K: u8 = 1; component t { const K: u8 = 2; }', /"K" is already declared/);
+});
+
 test('tick bodies see signals as settled before any tick runs, so their order does not matter', () => {
   const d = inline(`
     component cell {

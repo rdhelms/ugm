@@ -1,0 +1,33 @@
+// A 6502 on a bus with 64 KiB of RAM at every address: the machine that the SingleStepTests corpus assumes.
+
+component ram64k {
+  in addr: u16;
+  in din: u8;
+  in we: u1;
+  out dout: u8;
+  mem m: u8[65536];
+
+  comb {
+    dout = m[addr];
+  }
+
+  tick {
+    if we == 1 {
+      m[addr] = din;
+    }
+  }
+}
+
+component mos6502_bench {
+  inst cpu: mos6502;
+  inst ram: ram64k;
+  wire data: u8; // the data bus: driven by the processor when it writes, by the RAM when the processor reads
+
+  comb {
+    data = cpu.rw == 1 ? ram.dout : cpu.dout;
+    ram.addr = cpu.addr;
+    ram.din = data;
+    ram.we = !cpu.rw;
+    cpu.din = data;
+  }
+}
