@@ -1,0 +1,1265 @@
+// The Z-machine: the virtual machine that Infocom's interactive fiction, and the stories written for it since, run
+// on. One component describes every version it covers; VERSION selects the behaviours on which versions differ.
+// Version 3 is described in full; the parts of versions 4, 5 and 8 that version 3 shares are written for them too.
+//
+// Source: "The Z-Machine Standards Document", version 1.1, by Graham Nelson and others (its section numbers are
+// cited below as S1 to S16).
+//
+// Every tick does one step: it runs one instruction, decodes one Z-character of text, sends one character to the
+// screen, or reads the keys. The machine draws its own text, in the kit's font (machines/kit/font.ugm), in cells of
+// 8 x 8 pixels on a screen of COLS x ROWS cells. Row 0 is the status line of version 3; the upper window of
+// split_window takes the rows below it, and the lower window, where the story's text scrolls, takes the rest. The
+// lower window scrolls at most once in each frame. Text in the lower window is broken between words (S7.2).
+//
+// The story file is the `story` memory, which the person supplies. Typed keys are the bits of `keys`: KEYMAP gives
+// the character of each bit. Randomness is an input: the generator is seeded from `entropy` when the machine
+// starts and when a story asks for random numbers again (S2.4). A saved game is the `saved` memory, which the host
+// keeps; its layout is this machine's own (see save_game).
+//
+// Not described yet: versions 1, 2, 4 to 8 in full (their instructions beyond those of version 3, the screen model
+// of version 4 and later, Unicode); output stream 3 nested more than one deep; the transcript of output stream 2,
+// whose bit in the header is kept but whose text goes nowhere; the input streams; sound effects.
+
+component zmachine(
+  VERSION: u4 = 3,     // the version of the story files this machine runs
+  STORY: u32 = 131072, // the most bytes a story file of this version holds (S1.1.4)
+  OBJECTS: u32 = 255   // the most objects of this version: the bound of a walk along a list of siblings
+) {
+  in keys: u64;        // key k is held when bit k is 1 (KEYMAP)
+  in entropy: u16;     // a seed for the random generator
+  out frame: u1;       // 1 in the first tick of each frame
+
+  const COLS: u8 = 80;
+  const ROWS: u8 = 25;
+  const WIDTH: u32 = 640;
+  const FRAME_TICKS: u32 = 4096;
+  const INK: u24 = 0xD8D8D8;
+  const PAPER: u24 = 0x000000;
+
+  // The three alphabets of version 2 and later (S3.5.3). In alphabet 2, Z-characters 6 (an escape to a 10-bit
+  // code) and 7 (a new line) are not letters: their places hold 0.
+  const ALPHABETS: u8[78] = [
+    "abcdefghijklmnopqrstuvwxyz",
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    0, 0, "0123456789.,!?_#'", 34, "/", 92, "-:()",
+  ];
+
+  // The character of each bit of `keys`: the 26 letters, the 10 digits, then space, return (13), delete (8) and
+  // punctuation.
+  const KEYMAP: u8[50] = ["abcdefghijklmnopqrstuvwxyz0123456789 ", 13, 8, ".,'-/?!;:", 34, "*"];
+
+  // The text the status line shows around its numbers.
+  const STATUS_TEXT: u8[19] = ["Score: Moves: Time:"];
+
+  // ----- state ----------------------------------------------------------------------------------------------------
+
+  mem story: u8[STORY];      // the story file, as the person supplied it
+  mem m: u8[STORY];          // the memory map (S1): a copy of the story file that the story changes
+  mem stack: u16[1024];      // the evaluation stack (S6.3)
+  mem locals: u16[4096];     // 15 local variables for each of 256 routine calls: frame f's are at f * 16 + 0 .. 14
+  mem f_pc: u32[256];        // for each call: where it returns to
+  mem f_store: u9[256];      //   the variable its result goes to; bit 8 set: the result is thrown away
+  mem f_sp: u16[256];        //   the stack pointer when it was called
+  mem f_args: u4[256];       //   how many arguments it was given
+  mem ops: u16[8];           // the operands of the instruction being run
+  mem pending: u10[16];      // characters on their way to the screen; 0 asks for the word being built to be drawn
+  mem word: u8[80];          // the word being built in the lower window, drawn whole when it ends (S7.2)
+  mem fb: u24[128000];       // the screen, 640 x 200 pixels
+  mem saved: u8[69904];      // a saved game (save_game)
+
+  reg booted: u1;
+  reg mode: u2;              // RUN, DECODE, READ or HALT
+  reg pc: u32;
+  reg sp: u16;
+  reg fp: u8;                // the depth of routine calls; 0 is the main routine
+  reg slot: u12;             // the tick within the frame
+  reg last_keys: u64;
+
+  // The decoder of Z-character text (S3).
+  reg za: u32;               // the address of the word being decoded
+  reg zi: u2;                // which of its three Z-characters is next
+  reg zalpha: u2;            // the alphabet of the next Z-character
+  reg zabbr: u2;             // 1 to 3: the next Z-character picks an abbreviation of that bank
+  reg zesc: u2;              // 1: the next Z-character is the top half of a 10-bit code; 2: its bottom half
+  reg zhigh: u5;
+  reg zin_abbr: u1;          // decoding an abbreviation
+  reg zret_a: u32;           // where the text continues after the abbreviation
+  reg zret_i: u2;
+  reg zret_end: u1;          // the abbreviation was the last Z-character of the text
+  reg zthen: u2;             // what follows the text: THEN_RUN, THEN_INLINE, THEN_RET or THEN_STATUS
+  reg zdest: u1;             // 1: the characters go to the status line, not to the output streams
+
+  // The output streams and the screen.
+  reg qn: u5;                // characters in pending
+  reg qi: u5;                // the next of them
+  reg screen_on: u1;         // output stream 1
+  reg table_on: u1;          // output stream 3
+  reg table_at: u32;
+  reg table_len: u16;
+  reg row: u8;               // the cursor of the lower window
+  reg col: u8;
+  reg wlen: u8;              // characters in `word`
+  reg upper: u8;             // rows in the upper window
+  reg window: u1;            // 1: text goes to the upper window
+  reg urow: u8;              // the cursor of the upper window
+  reg ucol: u8;
+  reg need_scroll: u1;       // the lower window scrolls before anything else is drawn
+  reg scrolled: u1;          // it has scrolled in this frame
+  reg scol: u8;              // the next column of the status line's text
+  reg status_then: u1;       // 1: reading follows the status line
+
+  // Reading a line of input (S15, read).
+  reg rtext: u32;
+  reg rparse: u32;
+  reg rlen: u8;
+  reg tcount: u8;            // words written to the parse table
+
+  // Random numbers (S2.4).
+  reg rnd: u32;              // xorshift generator
+  reg rcount: u16;           // predictable mode: the next value, counting up from 0
+  reg rlimit: u16;           //   and the count it wraps at; 0: the generator is in use
+
+  const RUN: u2 = 0;
+  const DECODE: u2 = 1;
+  const READ: u2 = 2;
+  const HALT: u2 = 3;
+  const THEN_RUN: u2 = 0;
+  const THEN_INLINE: u2 = 1;
+  const THEN_RET: u2 = 2;
+  const THEN_STATUS: u2 = 3;
+
+  comb {
+    frame = slot == 0;
+  }
+
+  // ----- memory ---------------------------------------------------------------------------------------------------
+
+  fn rw(a: u32) -> u16 {
+    return cat(m[a], m[a + 1]);
+  }
+
+  proc ww(a: u32, v: u16) {
+    m[a] = v[15:8];
+    m[a + 1] = v[7:0];
+  }
+
+  // A byte address in the first 64K: the sum of an array's address and an index wraps there (S15, loadw).
+  fn near(a: u16) -> u32 {
+    return zext(a, 32);
+  }
+
+  // A packed address of a routine or a string (S1.2.3).
+  fn unpack(p: u16) -> u32 {
+    if VERSION <= 3 { return zext(p, 32) << 1; }
+    if VERSION <= 7 { return zext(p, 32) << 2; }
+    return zext(p, 32) << 3;
+  }
+
+  // The length of the story file, from its header (S11.1.6).
+  fn file_length() -> u32 {
+    let words: u32 = zext(rw(0x1A), 32);
+    if VERSION <= 3 { return words << 1; }
+    if VERSION <= 5 { return words << 2; }
+    return words << 3;
+  }
+
+  // ----- variables (S4.2, S6) -------------------------------------------------------------------------------------
+
+  fn local_at(v: u8) -> u12 {
+    return cat(fp, (v - 1)[3:0]);
+  }
+
+  fn global_at(v: u8) -> u32 {
+    return zext(rw(0x0C), 32) + zext(v - 16, 32) * 2;
+  }
+
+  // The value of a variable, without taking it off the stack.
+  fn peek(v: u8) -> u16 {
+    if v == 0 { return stack[sp - 1]; }
+    if v < 16 { return locals[local_at(v)]; }
+    return rw(global_at(v));
+  }
+
+  // Writes a variable in place: variable 0 is the top of the stack, which is replaced (S6.3.4).
+  proc poke(v: u8, x: u16) {
+    if v == 0 {
+      stack[sp - 1] = x;
+    } else if v < 16 {
+      locals[local_at(v)] = x;
+    } else {
+      ww(global_at(v), x);
+    }
+  }
+
+  proc push(x: u16) {
+    stack[sp] = x;
+    sp = sp + 1;
+  }
+
+  // Writes a variable as an instruction's result: variable 0 is pushed.
+  proc write_var(v: u8, x: u16) {
+    if v == 0 { push(x); } else { poke(v, x); }
+  }
+
+  // ----- calls, results and branches (S5, S4.6, S4.7) -------------------------------------------------------------
+
+  // Calls the routine at packed address `routine` with the operands ops[1 .. nargs] as its arguments. `result` is
+  // the variable its result goes to; bit 8 set: the result is thrown away. A call of address 0 gives false.
+  proc call(routine: u16, nargs: u4, result: u9) {
+    if routine == 0 {
+      if result[8] == 0 { write_var(result[7:0], 0); }
+      return;
+    }
+    let a: u32 = unpack(routine);
+    let n: u8 = m[a];
+    fp = fp + 1;
+    f_pc[fp] = pc;
+    f_store[fp] = result;
+    f_sp[fp] = sp;
+    f_args[fp] = nargs;
+    for k: u4 in 0..15 {
+      var x: u16 = 0;
+      if VERSION <= 4 { x = rw(a + 1 + zext(k, 32) * 2); }
+      if k < nargs { x = ops[k + 1]; }
+      locals[cat(fp, k)] = zext(k, 8) < n ? x : 0;
+    }
+    pc = VERSION <= 4 ? a + 1 + zext(n, 32) * 2 : a + 1;
+  }
+
+  proc ret(x: u16) {
+    let result: u9 = f_store[fp];
+    pc = f_pc[fp];
+    sp = f_sp[fp];
+    fp = fp - 1;
+    if result[8] == 0 { write_var(result[7:0], x); }
+  }
+
+  proc store(x: u16) {
+    let v: u8 = m[pc];
+    pc = pc + 1;
+    write_var(v, x);
+  }
+
+  proc branch(c: u1) {
+    let b: u8 = m[pc];
+    var offset: u16 = zext(b[5:0], 16);
+    if b[6] == 1 {
+      pc = pc + 1;
+    } else {
+      offset = sext(cat(b[5:0], m[pc + 1]), 16);
+      pc = pc + 2;
+    }
+    if c == b[7] {
+      if offset == 0 {
+        ret(0);
+      } else if offset == 1 {
+        ret(1);
+      } else {
+        pc = pc + sext(offset, 32) - 2;
+      }
+    }
+  }
+
+  // ----- arithmetic (S2) ------------------------------------------------------------------------------------------
+
+  fn magnitude(a: u16) -> u16 {
+    return a[15] == 1 ? -a : a;
+  }
+
+  // Signed division, rounded towards 0; division by 0 gives 0.
+  fn sdiv(a: u16, b: u16) -> u16 {
+    if b == 0 { return 0; }
+    let q: u16 = magnitude(a) / magnitude(b);
+    return a[15] != b[15] ? -q : q;
+  }
+
+  // The remainder of signed division, with the sign of `a`.
+  fn smod(a: u16, b: u16) -> u16 {
+    if b == 0 { return 0; }
+    let r: u16 = magnitude(a) % magnitude(b);
+    return a[15] == 1 ? -r : r;
+  }
+
+  // ----- objects (S12) --------------------------------------------------------------------------------------------
+
+  fn obj(n: u16) -> u32 {
+    let table: u32 = zext(rw(0x0A), 32);
+    if VERSION <= 3 { return table + 62 + (zext(n, 32) - 1) * 9; }
+    return table + 126 + (zext(n, 32) - 1) * 14;
+  }
+
+  // Relative 0, 1 or 2 of an object: its parent, sibling or child.
+  fn relative(n: u16, which: u2) -> u16 {
+    if n == 0 { return 0; }
+    if VERSION <= 3 { return zext(m[obj(n) + 4 + zext(which, 32)], 16); }
+    return rw(obj(n) + 6 + zext(which, 32) * 2);
+  }
+
+  proc set_relative(n: u16, which: u2, x: u16) {
+    if n != 0 {
+      if VERSION <= 3 { m[obj(n) + 4 + zext(which, 32)] = x[7:0]; } else { ww(obj(n) + 6 + zext(which, 32) * 2, x); }
+    }
+  }
+
+  const PARENT: u2 = 0;
+  const SIBLING: u2 = 1;
+  const CHILD: u2 = 2;
+
+  fn attr(n: u16, a: u16) -> u1 {
+    if n == 0 { return 0; }
+    return (m[obj(n) + zext(a[15:3], 32)] >> (7 - a[2:0]))[0];
+  }
+
+  proc set_attr(n: u16, a: u16, on: u1) {
+    if n != 0 {
+      let at: u32 = obj(n) + zext(a[15:3], 32);
+      let bit: u8 = 8'h80 >> a[2:0];
+      m[at] = on == 1 ? m[at] | bit : m[at] & ~bit;
+    }
+  }
+
+  // Takes an object out of its parent's list of children (S12.2).
+  proc remove(n: u16) {
+    let parent: u16 = relative(n, PARENT);
+    if n != 0 && parent != 0 {
+      let next: u16 = relative(n, SIBLING);
+      if relative(parent, CHILD) == n {
+        set_relative(parent, CHILD, next);
+      } else {
+        var at: u16 = relative(parent, CHILD);
+        var done: u1 = 0;
+        for k: u32 in 0..OBJECTS {
+          if done == 0 && at != 0 {
+            if relative(at, SIBLING) == n {
+              set_relative(at, SIBLING, next);
+              done = 1;
+            } else {
+              at = relative(at, SIBLING);
+            }
+          }
+        }
+      }
+      set_relative(n, PARENT, 0);
+      set_relative(n, SIBLING, 0);
+    }
+  }
+
+  proc insert(n: u16, into: u16) {
+    if n != 0 && into != 0 {
+      remove(n);
+      set_relative(n, PARENT, into);
+      set_relative(n, SIBLING, relative(into, CHILD));
+      set_relative(into, CHILD, n);
+    }
+  }
+
+  fn properties(n: u16) -> u32 {
+    if n == 0 { return 0; }
+    if VERSION <= 3 { return zext(rw(obj(n) + 7), 32); }
+    return zext(rw(obj(n) + 12), 32);
+  }
+
+  // The address of an object's first property: after its short name (S12.4).
+  fn first_property(n: u16) -> u32 {
+    let table: u32 = properties(n);
+    return table + 1 + zext(m[table], 32) * 2;
+  }
+
+  // The number of the property whose size byte is at `a` (0: the end of the list).
+  fn prop_number(a: u32) -> u8 {
+    if VERSION <= 3 { return m[a] & 0x1F; }
+    return m[a] & 0x3F;
+  }
+
+  // The bytes of the size information at `a`.
+  fn prop_header(a: u32) -> u32 {
+    if VERSION >= 4 && m[a][7] == 1 { return 2; }
+    return 1;
+  }
+
+  // The length of the property whose data is at `data`, from the byte before it (S12.4.2.1.1).
+  fn prop_len(data: u32) -> u16 {
+    if data == 0 { return 0; }
+    let b: u8 = m[data - 1];
+    if VERSION <= 3 { return zext(b[7:5], 16) + 1; }
+    if b[7] == 1 { return b[5:0] == 0 ? 64 : zext(b[5:0], 16); }
+    return b[6] == 1 ? 2 : 1;
+  }
+
+  // The address of the size byte of property p of object n, or 0 when the object has no such property.
+  fn find_prop(n: u16, p: u16) -> u32 {
+    var a: u32 = first_property(n);
+    var found: u32 = 0;
+    var done: u1 = n == 0;
+    for k: u7 in 0..64 {
+      if done == 0 {
+        let number: u8 = prop_number(a);
+        if zext(number, 16) == p && number != 0 {
+          found = a;
+          done = 1;
+        } else if zext(number, 16) < p {
+          done = 1;
+        } else {
+          let data: u32 = a + prop_header(a);
+          a = data + zext(prop_len(data), 32);
+        }
+      }
+    }
+    return found;
+  }
+
+  fn get_prop(n: u16, p: u16) -> u16 {
+    let a: u32 = find_prop(n, p);
+    if a == 0 { return rw(zext(rw(0x0A), 32) + (zext(p, 32) - 1) * 2); }
+    let data: u32 = a + prop_header(a);
+    return prop_len(data) == 1 ? zext(m[data], 16) : rw(data);
+  }
+
+  fn get_prop_addr(n: u16, p: u16) -> u16 {
+    let a: u32 = find_prop(n, p);
+    return a == 0 ? 0 : (a + prop_header(a))[15:0];
+  }
+
+  // The number of the property after property p (the first, when p is 0); 0 after the last.
+  fn next_prop(n: u16, p: u16) -> u16 {
+    var a: u32 = first_property(n);
+    if p != 0 {
+      let at: u32 = find_prop(n, p);
+      if at == 0 { return 0; }
+      let data: u32 = at + prop_header(at);
+      a = data + zext(prop_len(data), 32);
+    }
+    return zext(prop_number(a), 16);
+  }
+
+  proc put_prop(n: u16, p: u16, x: u16) {
+    let a: u32 = find_prop(n, p);
+    if a != 0 {
+      let data: u32 = a + prop_header(a);
+      if prop_len(data) == 1 { m[data] = x[7:0]; } else { ww(data, x); }
+    }
+  }
+
+  // ----- the screen -----------------------------------------------------------------------------------------------
+
+  // Draws character `ch` (ASCII; others draw as a blank) in a cell, in reverse video when `reverse` is 1.
+  proc cell(r: u8, c: u8, ch: u8, reverse: u1) {
+    let printable: u1 = ch >= 0x20 && ch <= 0x7E;
+    let top: u32 = zext(r, 32) * 8 * WIDTH + zext(c, 32) * 8;
+    for y: u4 in 0..8 {
+      let bits: u8 = printable == 1 ? FONT[cat(ch[6:0] - 7'h20, y[2:0])] : 0;
+      for x: u4 in 0..8 {
+        let on: u1 = (bits >> (7 - x[2:0]))[0] ^ reverse;
+        fb[(top + zext(y, 32) * WIDTH + zext(x, 32))[16:0]] = on == 1 ? INK : PAPER;
+      }
+    }
+  }
+
+  proc clear_rows(from: u8, to: u8) {
+    for r: u8 in 0..25 {
+      if r >= from && r < to {
+        for c: u8 in 0..80 { cell(r, c, 32, 0); }
+      }
+    }
+  }
+
+  // Moves the lower window up by one row and clears its bottom row.
+  proc scroll() {
+    let first: u8 = (1 + upper) * 8;
+    for y: u8 in 0..200 {
+      if y >= first {
+        for x: u10 in 0..640 {
+          let at: u32 = zext(y, 32) * WIDTH + zext(x, 32);
+          fb[at[16:0]] = y < 192 ? fb[(at + 8 * WIDTH)[16:0]] : PAPER;
+        }
+      }
+    }
+  }
+
+  proc newline() {
+    col = 0;
+    if row < ROWS - 1 { row = row + 1; } else { need_scroll = 1; }
+  }
+
+  // The ASCII character that shows ZSCII code `z` (S3.8): its own code from 32 to 126, and "?" for the codes beyond.
+  fn shown(z: u10) -> u8 {
+    if z >= 32 && z <= 126 { return z[7:0]; }
+    return 0x3F;
+  }
+
+  // Draws the word being built when it fits on the row, or starts a new row for it. 1: it has been drawn.
+  proc draw_word() {
+    if wlen != 0 {
+      if zext(col, 9) + zext(wlen, 9) > zext(COLS, 9) {
+        newline();
+      } else {
+        for k: u8 in 0..80 {
+          if k < wlen { cell(row, col + k, word[k[6:0]], 0); }
+        }
+        col = col + wlen;
+        wlen = 0;
+      }
+    }
+  }
+
+  proc next_char() {
+    qi = qi + 1;
+    if qi == qn {
+      qi = 0;
+      qn = 0;
+    }
+  }
+
+  // Sends the next character of pending to the output streams (S7). In the lower window, a character waits while the
+  // word before it does not yet fit.
+  proc output() {
+    let z: u10 = pending[qi[3:0]];
+    if table_on == 1 {
+      if z != 0 {
+        m[table_at + 2 + zext(table_len, 32)] = z[7:0];
+        table_len = table_len + 1;
+      }
+      next_char();
+    } else if screen_on == 0 {
+      next_char();
+    } else if window == 1 {
+      if z == 13 {
+        if urow + 1 < upper { urow = urow + 1; }
+        ucol = 0;
+      } else if z != 0 && ucol < COLS {
+        cell(1 + urow, ucol, shown(z), 0);
+        ucol = ucol + 1;
+      }
+      next_char();
+    } else if z == 0 {
+      draw_word();
+      if wlen == 0 { next_char(); }
+    } else if z == 13 || z == 32 {
+      draw_word();
+      if wlen == 0 && need_scroll == 0 {
+        if z == 13 || col == COLS {
+          newline();
+        } else {
+          cell(row, col, 32, 0);
+          col = col + 1;
+        }
+        next_char();
+      }
+    } else if wlen == COLS {
+      draw_word();
+    } else {
+      word[wlen[6:0]] = shown(z);
+      wlen = wlen + 1;
+      next_char();
+    }
+  }
+
+  proc put(z: u10) {
+    pending[qn[3:0]] = z;
+    qn = qn + 1;
+  }
+
+  // Puts the decimal digits of a number, signed or not, in pending.
+  proc put_number(x: u16, signed: u1) {
+    let negative: u1 = signed == 1 && x[15] == 1;
+    let n: u16 = negative == 1 ? -x : x;
+    if negative == 1 { put(0x2D); }
+    var started: u1 = 0;
+    for k: u3 in 0..5 {
+      let power: u16 = k == 0 ? 10000 : (k == 1 ? 1000 : (k == 2 ? 100 : (k == 3 ? 10 : 1)));
+      let digit: u16 = (n / power) % 10;
+      if digit != 0 || k == 4 { started = 1; }
+      if started == 1 { put(0x30 + digit[9:0]); }
+    }
+  }
+
+  // ----- text (S3) ------------------------------------------------------------------------------------------------
+
+  // The character of Z-character c (6 to 31) in alphabet a: from the story's own alphabet table in version 5 and
+  // later, when its header gives one (S3.5.5).
+  fn letter(a: u2, c: u5) -> u8 {
+    let index: u32 = zext(a, 32) * 26 + zext(c, 32) - 6;
+    let table: u32 = zext(rw(0x34), 32);
+    if VERSION >= 5 && table != 0 { return m[table + index]; }
+    return ALPHABETS[index[6:0]];
+  }
+
+  // Starts decoding the text at byte address `a`.
+  proc decode(a: u32, then: u2, dest: u1) {
+    za = a;
+    zi = 0;
+    zalpha = 0;
+    zabbr = 0;
+    zesc = 0;
+    zin_abbr = 0;
+    zthen = then;
+    zdest = dest;
+    mode = DECODE;
+  }
+
+  proc status_char(ch: u8) {
+    if scol < COLS {
+      cell(0, scol, ch, 1);
+      scol = scol + 1;
+    }
+  }
+
+  proc decoded(z: u10) {
+    if zdest == 1 {
+      if scol < COLS - 28 { status_char(shown(z)); } // the name leaves room for the score and moves
+    } else {
+      put(z);
+    }
+  }
+
+  // Decodes one Z-character.
+  proc decode_step() {
+    let w: u16 = rw(za);
+    let c: u5 = zi == 0 ? w[14:10] : (zi == 1 ? w[9:5] : w[4:0]);
+    let last: u1 = zi == 2 && w[15] == 1;
+    let next_a: u32 = zi == 2 ? za + 2 : za;
+    let next_i: u2 = zi == 2 ? 0 : zi + 1;
+    var shift: u2 = 0;
+    var jump: u1 = 0;
+    if zabbr != 0 {
+      let entry: u32 = zext(rw(0x18), 32) + (zext(zabbr - 1, 32) * 32 + zext(c, 32)) * 2;
+      zret_a = next_a;
+      zret_i = next_i;
+      zret_end = last;
+      zin_abbr = 1;
+      zabbr = 0;
+      za = zext(rw(entry), 32) << 1;
+      zi = 0;
+      jump = 1;
+    } else if zesc == 1 {
+      zhigh = c;
+      zesc = 2;
+    } else if zesc == 2 {
+      decoded(cat(zhigh, c));
+      zesc = 0;
+    } else if c == 0 {
+      decoded(32);
+    } else if c <= 3 {
+      zabbr = c[1:0];
+    } else if c == 4 {
+      shift = 1;
+    } else if c == 5 {
+      shift = 2;
+    } else if zalpha == 2 && c == 6 {
+      zesc = 1;
+    } else if zalpha == 2 && c == 7 {
+      decoded(13);
+    } else {
+      decoded(zext(letter(zalpha, c), 10));
+    }
+    if jump == 0 {
+      zalpha = shift;
+      if last == 1 && zin_abbr == 1 {
+        za = zret_a;
+        zi = zret_i;
+        zin_abbr = 0;
+        zalpha = 0;
+        if zret_end == 1 { text_done(); }
+      } else if last == 1 {
+        text_done();
+      } else {
+        za = next_a;
+        zi = next_i;
+      }
+    }
+  }
+
+  // What follows the end of a text.
+  proc text_done() {
+    mode = RUN;
+    if zthen == THEN_INLINE {
+      pc = za + 2;
+    } else if zthen == THEN_RET {
+      pc = za + 2;
+      put(13);
+      ret(1);
+    } else if zthen == THEN_STATUS {
+      status_right();
+      if status_then == 1 { mode = READ; }
+    }
+  }
+
+  // ----- the status line of version 3 (S8.2) ----------------------------------------------------------------------
+
+  proc status_text(from: u5, count: u5) {
+    for k: u5 in 0..8 {
+      if k < count { status_char(STATUS_TEXT[from + k]); }
+    }
+  }
+
+  proc status_number(x: u16, signed: u1, width: u2) {
+    let negative: u1 = signed == 1 && x[15] == 1;
+    let n: u16 = negative == 1 ? -x : x;
+    if negative == 1 { status_char(0x2D); }
+    var started: u1 = 0;
+    for k: u3 in 0..5 {
+      let power: u16 = k == 0 ? 10000 : (k == 1 ? 1000 : (k == 2 ? 100 : (k == 3 ? 10 : 1)));
+      let digit: u16 = (n / power) % 10;
+      if digit != 0 || zext(k, 3) >= 5 - zext(width, 3) { started = 1; }
+      if started == 1 { status_char(0x30 + digit[7:0]); }
+    }
+  }
+
+  // Starts drawing the status line: the name of the object in global variable 0, then (status_right) the score and
+  // moves, or the time.
+  proc show_status() {
+    for c: u8 in 0..80 { cell(0, c, 32, 1); }
+    scol = 1;
+    let location: u16 = rw(global_at(16));
+    let name: u32 = properties(location);
+    if location != 0 && m[name] != 0 {
+      decode(name + 1, THEN_STATUS, 1);
+    } else {
+      status_right();
+      if status_then == 1 { mode = READ; }
+    }
+  }
+
+  proc status_right() {
+    scol = COLS - 27;
+    let a: u16 = rw(global_at(17));
+    let b: u16 = rw(global_at(18));
+    if m[1][1] == 1 {
+      status_text(14, 5);
+      status_char(32);
+      let hour: u16 = a % 12 == 0 ? 12 : a % 12;
+      status_number(hour, 0, 1);
+      status_char(0x3A);
+      status_number(b, 0, 2);
+      status_char(32);
+      status_char(a >= 12 ? 0x70 : 0x61);
+      status_char(0x6D);
+    } else {
+      status_text(0, 7);
+      status_number(a, 1, 1);
+      status_char(32);
+      status_char(32);
+      status_text(7, 7);
+      status_number(b, 1, 1);
+    }
+  }
+
+  // ----- input (S15, read; S13) -----------------------------------------------------------------------------------
+
+  // Waits for the keys of a line of input, which the story's text buffer receives.
+  proc read_step() {
+    let pressed: u64 = keys & ~last_keys;
+    var key: u6 = 50;
+    for k: u6 in 0..50 {
+      if key == 50 && (pressed >> k)[0] == 1 { key = k; }
+    }
+    if key != 50 {
+      let ch: u8 = KEYMAP[key];
+      let max: u8 = VERSION <= 4 ? m[rtext] - 1 : m[rtext];
+      if ch == 13 {
+        cell(row, col, 32, 0);
+        if VERSION <= 4 { m[rtext + 1 + zext(rlen, 32)] = 0; } else { m[rtext + 1] = rlen; }
+        if rparse != 0 { tokenise(rtext, rparse, zext(rw(0x08), 32), 0); }
+        put(13);
+        mode = RUN;
+        if VERSION >= 5 { store(13); }
+      } else if ch == 8 {
+        if rlen != 0 {
+          cell(row, col, 32, 0);
+          rlen = rlen - 1;
+          col = col - 1;
+        }
+      } else if rlen < max && col < COLS - 1 {
+        m[rtext + (VERSION <= 4 ? 1 : 2) + zext(rlen, 32)] = ch;
+        rlen = rlen + 1;
+        cell(row, col, ch, 0);
+        col = col + 1;
+      }
+    }
+    if mode == READ { cell(row, col, 0x5F, 0); }
+  }
+
+  // The Z-characters of a word of `length` characters at `a`, in the form of a dictionary entry: 6 Z-characters in
+  // version 3 and earlier, 9 later, padded with 5, as 3 words, the last with its top bit set (S3.7, S13.3).
+  fn encode(a: u32, length: u8) -> u48 {
+    let count: u4 = VERSION <= 3 ? 6 : 9;
+    var z: u45 = 0;
+    var n: u4 = 0;
+    for k: u4 in 0..9 {
+      if zext(k, 8) < length && n < count {
+        let ch: u8 = m[a + zext(k, 32)];
+        var in_a0: u5 = 0;
+        var in_a2: u5 = 0;
+        for c: u6 in 6..32 {
+          if in_a0 == 0 && letter(0, c[4:0]) == ch { in_a0 = c[4:0]; }
+          if in_a2 == 0 && c >= 8 && letter(2, c[4:0]) == ch { in_a2 = c[4:0]; }
+        }
+        var parts: u20 = 0;
+        var many: u3 = 0;
+        if in_a0 != 0 {
+          parts = cat(in_a0, 15'd0);
+          many = 1;
+        } else if in_a2 != 0 {
+          parts = cat(5'd5, in_a2, 10'd0);
+          many = 2;
+        } else {
+          parts = cat(5'd5, 5'd6, zext(ch[7:5], 5), ch[4:0]);
+          many = 4;
+        }
+        for j: u3 in 0..4 {
+          if j < many && n < 9 {
+            let zc: u5 = (parts >> (15 - zext(j, 5) * 5))[4:0];
+            z = z | (zext(zc, 45) << (40 - zext(n, 6) * 5));
+            n = n + 1;
+          }
+        }
+      }
+    }
+    for j: u4 in 0..9 {
+      if j >= n { z = z | (45'd5 << (40 - zext(j, 6) * 5)); }
+    }
+    let w0: u16 = cat(1'b0, z[44:30]);
+    let w1: u16 = cat(VERSION <= 3 ? 1'b1 : 1'b0, z[29:15]);
+    let w2: u16 = cat(1'b1, z[14:0]);
+    return VERSION <= 3 ? cat(w0, w1, 16'd0) : cat(w0, w1, w2);
+  }
+
+  // The encoded word of dictionary entry `e`, in the form encode gives.
+  fn entry_word(e: u32) -> u48 {
+    if VERSION <= 3 { return cat(rw(e), rw(e + 2), 16'd0); }
+    return cat(rw(e), rw(e + 2), rw(e + 4));
+  }
+
+  // The address of a word's entry in a dictionary, or 0 (S13.2): by binary search when its entries are sorted, one
+  // by one when their count is negative.
+  fn lookup(dict: u32, key: u48) -> u16 {
+    let seps: u32 = zext(m[dict], 32);
+    let size: u32 = zext(m[dict + 1 + seps], 32);
+    let count: u16 = rw(dict + 2 + seps);
+    let base: u32 = dict + 4 + seps;
+    var found: u32 = 0;
+    if count[15] == 0 {
+      var lo: u32 = 0;
+      var hi: u32 = zext(count, 32);
+      for k: u5 in 0..17 {
+        if lo < hi && found == 0 {
+          let mid: u32 = (lo + hi) >> 1;
+          let e: u32 = base + mid * size;
+          let w: u48 = entry_word(e);
+          if w == key { found = e; } else if w < key { lo = mid + 1; } else { hi = mid; }
+        }
+      }
+    } else {
+      let n: u32 = zext(-count, 32);
+      for k: u16 in 0..32768 {
+        if found == 0 && zext(k, 32) < n && entry_word(base + zext(k, 32) * size) == key { found = base + zext(k, 32) * size; }
+      }
+    }
+    return found[15:0];
+  }
+
+  fn separator(dict: u32, ch: u8) -> u1 {
+    let seps: u8 = m[dict];
+    var is: u1 = 0;
+    for k: u8 in 0..255 {
+      if k < seps && m[dict + 1 + zext(k, 32)] == ch { is = 1; }
+    }
+    return is;
+  }
+
+  // Writes the parse table entry of the word at position `at` of the text, `length` characters long.
+  proc parsed(text: u32, parse: u32, dict: u32, at: u8, length: u8, keep: u1) {
+    let first: u32 = VERSION <= 4 ? 1 : 2;
+    if tcount < m[parse] {
+      let entry: u32 = parse + 2 + zext(tcount, 32) * 4;
+      let found: u16 = lookup(dict, encode(text + first + zext(at, 32), length));
+      if found != 0 || keep == 0 { ww(entry, found); }
+      m[entry + 2] = length;
+      m[entry + 3] = at + first[7:0];
+      tcount = tcount + 1;
+    }
+  }
+
+  // Divides the text in a text buffer into words and looks each up in a dictionary (S13.6).
+  proc tokenise(text: u32, parse: u32, dict: u32, keep: u1) {
+    let first: u32 = VERSION <= 4 ? 1 : 2;
+    let length: u8 = m[text + 1];
+    var ended: u1 = 0;
+    var word_at: u8 = 0;
+    var wl: u8 = 0;
+    tcount = 0;
+    for k: u9 in 0..256 {
+      var ch: u8 = 0;
+      if ended == 0 {
+        ch = m[text + first + zext(k, 32)];
+        if (VERSION <= 4 && ch == 0) || (VERSION >= 5 && k >= zext(length, 9)) || k == 255 {
+          ended = 1;
+          ch = 0;
+        }
+      }
+      let sep: u1 = ch != 0 && ch != 32 && separator(dict, ch) == 1;
+      if ch == 0 || ch == 32 || sep == 1 {
+        if wl != 0 { parsed(text, parse, dict, word_at, wl, keep); }
+        wl = 0;
+        if sep == 1 { parsed(text, parse, dict, k[7:0], 1, keep); }
+      } else {
+        if wl == 0 { word_at = k[7:0]; }
+        wl = wl + 1;
+      }
+    }
+    m[parse + 1] = tcount;
+  }
+
+  // ----- random numbers (S2.4) ------------------------------------------------------------------------------------
+
+  proc next_random() {
+    var x: u32 = rnd;
+    x = x ^ (x << 13);
+    x = x ^ (x >> 17);
+    x = x ^ (x << 5);
+    rnd = x;
+  }
+
+  proc seed(s: u32) {
+    rnd = s == 0 ? 0x2545F491 : s;
+  }
+
+  // random: from 1 to n when n is positive; otherwise seeds the generator and gives 0.
+  proc random(n: u16) {
+    if n[15] == 0 && n != 0 {
+      var r: u16 = 0;
+      if rlimit != 0 {
+        r = rcount % n + 1;
+        rcount = rcount + 1 == rlimit ? 0 : rcount + 1;
+      } else {
+        next_random();
+        r = (rnd % zext(n, 32))[15:0] + 1;
+      }
+      store(r);
+    } else {
+      let s: u16 = -n;
+      if n == 0 {
+        rlimit = 0;
+        seed(rnd ^ zext(entropy, 32) ^ 0x9E3779B9);
+      } else if s < 1000 {
+        rlimit = s;
+        rcount = 0;
+      } else {
+        rlimit = 0;
+        seed(zext(s, 32));
+      }
+      store(0);
+    }
+  }
+
+  // ----- saving (S15, save and restore) ---------------------------------------------------------------------------
+
+  // A saved game: bytes 0 to 9 are the story's release, serial and checksum (header 0x02, 0x12, 0x1C); 10 is 1 when
+  // the save holds a game; 12 to 15 the address of the save instruction's branch; 16 and 17 the stack pointer; 18
+  // the depth of calls; then from 20, for each of 256 calls, 9 bytes (return address, 4; result, 2; stack pointer,
+  // 2; arguments, 1); then from 2324, 1024 stack words; then from 4372, dynamic memory, 65532 bytes at most.
+  const SAVE_FRAMES: u32 = 20;
+  const SAVE_STACK: u32 = 2324;
+  const SAVE_MEMORY: u32 = 4372;
+
+  fn same_story() -> u1 {
+    var same: u1 = 1;
+    for k: u4 in 0..10 {
+      let at: u32 = k < 2 ? 2 + zext(k, 32) : (k < 8 ? 0x12 + zext(k, 32) - 2 : 0x1C + zext(k, 32) - 8);
+      if saved[zext(k, 17)] != story[at] { same = 0; }
+    }
+    return same;
+  }
+
+  proc save_game() {
+    for k: u4 in 0..10 {
+      let at: u32 = k < 2 ? 2 + zext(k, 32) : (k < 8 ? 0x12 + zext(k, 32) - 2 : 0x1C + zext(k, 32) - 8);
+      saved[zext(k, 17)] = story[at];
+    }
+    saved[10] = 1;
+    for k: u3 in 0..4 { saved[12 + zext(k, 17)] = (pc >> (24 - zext(k, 5) * 8))[7:0]; }
+    saved[16] = sp[15:8];
+    saved[17] = sp[7:0];
+    saved[18] = fp;
+    for f: u9 in 0..256 {
+      let at: u17 = 20 + zext(f, 17) * 9;
+      let r: u32 = f_pc[f[7:0]];
+      saved[at] = r[31:24];
+      saved[at + 1] = r[23:16];
+      saved[at + 2] = r[15:8];
+      saved[at + 3] = r[7:0];
+      saved[at + 4] = zext(f_store[f[7:0]][8], 8);
+      saved[at + 5] = f_store[f[7:0]][7:0];
+      saved[at + 6] = f_sp[f[7:0]][15:8];
+      saved[at + 7] = f_sp[f[7:0]][7:0];
+      saved[at + 8] = zext(f_args[f[7:0]], 8);
+    }
+    for k: u11 in 0..1024 {
+      saved[2324 + zext(k, 17) * 2] = stack[k[9:0]][15:8];
+      saved[2325 + zext(k, 17) * 2] = stack[k[9:0]][7:0];
+    }
+    let dynamic: u32 = zext(rw(0x0E), 32);
+    for k: u17 in 0..65532 {
+      if zext(k, 32) < dynamic { saved[(SAVE_MEMORY + zext(k, 32))[16:0]] = m[zext(k, 32)]; }
+    }
+  }
+
+  // Restores a saved game of this story; 1: there was one.
+  proc restore_game() {
+    if saved[10] == 1 && same_story() == 1 {
+      let flags: u8 = m[0x11];
+      let dynamic: u32 = zext(rw(0x0E), 32);
+      for k: u17 in 0..65532 {
+        if zext(k, 32) < dynamic { m[zext(k, 32)] = saved[(SAVE_MEMORY + zext(k, 32))[16:0]]; }
+      }
+      m[0x11] = (m[0x11] & 0xFC) | (flags & 0x03);
+      header();
+      for f: u9 in 0..256 {
+        let at: u17 = 20 + zext(f, 17) * 9;
+        f_pc[f[7:0]] = cat(saved[at], saved[at + 1], saved[at + 2], saved[at + 3]);
+        f_store[f[7:0]] = cat(saved[at + 4][0], saved[at + 5]);
+        f_sp[f[7:0]] = cat(saved[at + 6], saved[at + 7]);
+        f_args[f[7:0]] = saved[at + 8][3:0];
+      }
+      for k: u11 in 0..1024 {
+        stack[k[9:0]] = cat(saved[2324 + zext(k, 17) * 2], saved[2325 + zext(k, 17) * 2]);
+      }
+      pc = cat(saved[12], saved[13], saved[14], saved[15]);
+      sp = cat(saved[16], saved[17]);
+      fp = saved[18];
+      branch(1);
+    } else {
+      branch(0);
+    }
+  }
+
+  // ----- starting -------------------------------------------------------------------------------------------------
+
+  // What the interpreter tells the story in the header (S11): in version 3, that it draws a status line and can split
+  // the screen, and that its default font is not of variable pitch.
+  proc header() {
+    if VERSION <= 3 {
+      m[1] = (m[1] & 0x8F) | 0x20;
+    }
+  }
+
+  // Starts the story from its beginning, keeping the transcript and fixed-pitch bits of the header (S6.1.3).
+  proc start(keep_flags: u1) {
+    let flags: u8 = m[0x11];
+    for k: u32 in 0..STORY { m[k] = story[k]; }
+    if keep_flags == 1 { m[0x11] = (m[0x11] & 0xFC) | (flags & 0x03); }
+    header();
+    pc = zext(rw(6), 32);
+    sp = 0;
+    fp = 0;
+    upper = 0;
+    window = 0;
+    screen_on = 1;
+    table_on = 0;
+    mode = RUN;
+  }
+
+  proc boot() {
+    row = ROWS - 1;
+    col = 0;
+    rlimit = 0;
+    seed(zext(entropy, 32) * 0x10001);
+    start(0);
+    booted = 1;
+  }
+
+  // ----- instructions (S14, S15) ----------------------------------------------------------------------------------
+
+  proc execute() {
+    let op: u8 = m[pc];
+    var p: u32 = pc + 1;
+    var kind: u2 = 0;      // 0: 0OP, 1: 1OP, 2: 2OP, 3: VAR (S4.3)
+    var num: u5 = 0;
+    var types: u16 = 0xFFFF;
+    if op[7] == 0 {
+      kind = 2;
+      num = op[4:0];
+      types = cat(op[6] == 1 ? 2'b10 : 2'b01, op[5] == 1 ? 2'b10 : 2'b01, 12'hFFF);
+    } else if op[6] == 0 {
+      num = zext(op[3:0], 5);
+      if op[5:4] == 3 {
+        kind = 0;
+      } else {
+        kind = 1;
+        types = cat(op[5:4], 14'h3FFF);
+      }
+    } else {
+      kind = op[5] == 0 ? 2 : 3;
+      num = op[4:0];
+      types = cat(m[p], 8'hFF);
+      p = p + 1;
+      if VERSION >= 4 && kind == 3 && (num == 0x0C || num == 0x1A) {
+        types = cat(m[p - 1], m[p]);
+        p = p + 1;
+      }
+    }
+    var n: u4 = 0;
+    for k: u4 in 0..8 {
+      let t: u2 = (types >> (14 - zext(k, 5) * 2))[1:0];
+      if n == k && t != 3 {
+        if t == 0 {
+          ops[k[2:0]] = rw(p);
+          p = p + 2;
+        } else if t == 1 {
+          ops[k[2:0]] = zext(m[p], 16);
+          p = p + 1;
+        } else {
+          let v: u8 = m[p];
+          p = p + 1;
+          ops[k[2:0]] = peek(v);
+          if v == 0 { sp = sp - 1; }
+        }
+        n = n + 1;
+      }
+    }
+    pc = p;
+    let a: u16 = ops[0];
+    let b: u16 = ops[1];
+    let c: u16 = ops[2];
+    let d: u16 = ops[3];
+    match cat(kind, num) {
+      // 2OP
+      0b10_00001 => { branch(a == b || (n > 2 && a == c) || (n > 3 && a == d)); }                           // je
+      0b10_00010 => { branch(slt(a, b)); }                                                                    // jl
+      0b10_00011 => { branch(sgt(a, b)); }                                                                    // jg
+      0b10_00100 => { let x: u16 = peek(a[7:0]) - 1; poke(a[7:0], x); branch(slt(x, b)); }                 // dec_chk
+      0b10_00101 => { let x: u16 = peek(a[7:0]) + 1; poke(a[7:0], x); branch(sgt(x, b)); }                 // inc_chk
+      0b10_00110 => { branch(relative(a, PARENT) == b); }                                                         // jin
+      0b10_00111 => { branch((a & b) == b); }                                                                 // test
+      0b10_01000 => { store(a | b); }                                                                         // or
+      0b10_01001 => { store(a & b); }                                                                         // and
+      0b10_01010 => { branch(attr(a, b)); }                                                                   // test_attr
+      0b10_01011 => { set_attr(a, b, 1); }                                                                    // set_attr
+      0b10_01100 => { set_attr(a, b, 0); }                                                                    // clear_attr
+      0b10_01101 => { poke(a[7:0], b); }                                                                      // store
+      0b10_01110 => { insert(a, b); }                                                                         // insert_obj
+      0b10_01111 => { store(rw(near(a + b * 2))); }                                                           // loadw
+      0b10_10000 => { store(zext(m[near(a + b)], 16)); }                                                      // loadb
+      0b10_10001 => { store(get_prop(a, b)); }                                                                // get_prop
+      0b10_10010 => { store(get_prop_addr(a, b)); }                                                           // get_prop_addr
+      0b10_10011 => { store(next_prop(a, b)); }                                                               // get_next_prop
+      0b10_10100 => { store(a + b); }                                                                         // add
+      0b10_10101 => { store(a - b); }                                                                         // sub
+      0b10_10110 => { store(a * b); }                                                                         // mul
+      0b10_10111 => { store(sdiv(a, b)); }                                                                    // div
+      0b10_11000 => { store(smod(a, b)); }                                                                    // mod
+      0b10_11001 => { if VERSION >= 4 { let r: u8 = m[pc]; pc = pc + 1; call(a, n - 1, zext(r, 9)); } }               // call_2s
+      // 1OP
+      0b01_00000 => { branch(a == 0); }                                                                       // jz
+      0b01_00001 => { let x: u16 = relative(a, SIBLING); store(x); branch(x != 0); }                              // get_sibling
+      0b01_00010 => { let x: u16 = relative(a, CHILD); store(x); branch(x != 0); }                                // get_child
+      0b01_00011 => { store(relative(a, PARENT)); }                                                               // get_parent
+      0b01_00100 => { store(prop_len(near(a))); }                                                             // get_prop_len
+      0b01_00101 => { poke(a[7:0], peek(a[7:0]) + 1); }                                                       // inc
+      0b01_00110 => { poke(a[7:0], peek(a[7:0]) - 1); }                                                       // dec
+      0b01_00111 => { decode(near(a), THEN_RUN, 0); }                                                         // print_addr
+      0b01_01001 => { remove(a); }                                                                            // remove_obj
+      0b01_01010 => { let t: u32 = properties(a); if m[t] != 0 { decode(t + 1, THEN_RUN, 0); } }             // print_obj
+      0b01_01011 => { ret(a); }                                                                               // ret
+      0b01_01100 => { pc = pc + sext(a, 32) - 2; }                                                            // jump
+      0b01_01101 => { decode(unpack(a), THEN_RUN, 0); }                                                       // print_paddr
+      0b01_01110 => { store(peek(a[7:0])); }                                                                  // load
+      0b01_01111 => { if VERSION <= 4 { store(~a); } }                                                        // not
+      // 0OP
+      0b00_00000 => { ret(1); }                                                                               // rtrue
+      0b00_00001 => { ret(0); }                                                                               // rfalse
+      0b00_00010 => { decode(pc, THEN_INLINE, 0); }                                                           // print
+      0b00_00011 => { decode(pc, THEN_RET, 0); }                                                              // print_ret
+      0b00_00100 => { }                                                                                       // nop
+      0b00_00101 => { if VERSION <= 3 { save_game(); branch(1); } }                                           // save
+      0b00_00110 => { if VERSION <= 3 { restore_game(); } }                                                   // restore
+      0b00_00111 => { start(1); }                                                                             // restart
+      0b00_01000 => { sp = sp - 1; ret(stack[sp]); }                                                          // ret_popped
+      0b00_01001 => { if VERSION <= 4 { sp = sp - 1; } }                                                      // pop
+      0b00_01010 => { put(0); mode = HALT; }                                                                  // quit
+      0b00_01011 => { put(13); }                                                                              // new_line
+      0b00_01100 => { if VERSION <= 3 { status_then = 0; show_status(); } }                                   // show_status
+      0b00_01101 => { branch(verified()); }                                                                   // verify
+      0b00_01111 => { branch(1); }                                                                            // piracy
+      // VAR
+      0b11_00000 => { let r: u8 = m[pc]; pc = pc + 1; call(a, n - 1, zext(r, 9)); }                          // call
+      0b11_00001 => { ww(near(a + b * 2), c); }                                                               // storew
+      0b11_00010 => { m[near(a + b)] = c[7:0]; }                                                              // storeb
+      0b11_00011 => { put_prop(a, b, c); }                                                                    // put_prop
+      0b11_00100 => {                                                                                         // read
+        rtext = near(a);
+        rparse = near(b);
+        rlen = 0;
+        put(0);
+        status_then = 1;
+        if VERSION <= 3 { show_status(); } else { mode = READ; }
+      }
+      0b11_00101 => { put(a[9:0]); }                                                                          // print_char
+      0b11_00110 => { put_number(a, 1); }                                                                     // print_num
+      0b11_00111 => { random(a); }                                                                            // random
+      0b11_01000 => { push(a); }                                                                              // push
+      0b11_01001 => { sp = sp - 1; let x: u16 = stack[sp]; poke(a[7:0], x); }                                 // pull
+      0b11_01010 => { upper = a[7:0] < ROWS - 1 ? a[7:0] : ROWS - 1; if VERSION <= 3 { clear_rows(1, 1 + upper); } if row < 1 + upper { row = 1 + upper; } } // split_window
+      0b11_01011 => { window = a[0]; urow = 0; ucol = 0; }                                                    // set_window
+      0b11_10011 => {                                                                                         // output_stream
+        if a == 1 { screen_on = 1; }
+        if a == 0xFFFF { screen_on = 0; }
+        if a == 2 { m[0x11] = m[0x11] | 1; }
+        if a == 0xFFFE { m[0x11] = m[0x11] & 0xFE; }
+        if a == 3 { table_on = 1; table_at = near(b); table_len = 0; }
+        if a == 0xFFFD && table_on == 1 { ww(table_at, table_len); table_on = 0; }
+      }
+      _ => { }
+    }
+  }
+
+  // verify: the sum of the bytes of the story file after its header is the checksum in the header (S15).
+  fn verified() -> u1 {
+    let length: u32 = file_length();
+    var sum: u16 = 0;
+    for k: u32 in 0x40..STORY {
+      if k < length { sum = sum + zext(story[k], 16); }
+    }
+    return sum == rw(0x1C);
+  }
+
+  tick {
+    if slot == 0 { scrolled = 0; }
+    if booted == 0 {
+      boot();
+    } else if need_scroll == 1 {
+      if scrolled == 0 {
+        scroll();
+        need_scroll = 0;
+        scrolled = 1;
+      }
+    } else if qn != 0 {
+      output();
+    } else if mode == DECODE {
+      decode_step();
+    } else if mode == RUN {
+      execute();
+    } else if mode == READ {
+      read_step();
+    }
+    last_keys = keys;
+    slot = slot + 1;
+  }
+}
+
+// A Z-machine for story files of version 3.
+component zmachine_v3 {
+  in keys: u64;
+  in entropy: u16;
+  inst z: zmachine(VERSION = 3, STORY = 131072, OBJECTS = 255);
+
+  host clock main(ticks = 245760); // 60 frames of 4096 ticks each second
+  host video screen(memory = z.fb, width = 640, height = 200, frame = z.frame);
+  host media story(memory = z.story);
+  host save saved(memory = z.saved);
+
+  comb {
+    z.keys = keys;
+    z.entropy = entropy;
+  }
+}
