@@ -185,11 +185,11 @@ test('kit: xorshift16 has period 65535 from 1', () => {
 test('kit: every character of the font but space has a glyph, and glyph_row draws it in its ink', () => {
   const d = machineDesign('display', 'kit');
   const font = d.tables.find((t) => t.name === 'FONT')!.values;
-  for (let c = 0x21; c < 0x60; c++) assert.ok(font.slice((c - 0x20) * 8, (c - 0x1f) * 8).some((r) => r !== 0n), `0x${c.toString(16)}`);
+  for (let c = 0x21; c < 0x7f; c++) assert.ok(font.slice((c - 0x20) * 8, (c - 0x1f) * 8).some((r) => r !== 0n), `0x${c.toString(16)}`);
   const row = kitFunction('glyph_row(x[10:3], x[2:0], 4\'h7)', 11, 32);
   for (let c = 0; c < 0x100; c++) {
     for (let r = 0; r < 8; r++) {
-      const bits = c >= 0x20 && c < 0x60 ? Number(font[(c - 0x20) * 8 + r]) : 0;
+      const bits = c >= 0x20 && c < 0x7f ? Number(font[(c - 0x20) * 8 + r]) : 0;
       let want = 0n;
       for (let i = 0; i < 8; i++) if ((bits >> (7 - i)) & 1) want |= 7n << BigInt(28 - 4 * i);
       assert.equal(row(BigInt(c * 8 + r)), want, `character 0x${c.toString(16)} row ${r}`);
