@@ -152,9 +152,20 @@ component rp2c02 {
     return a;
   }
 
+  // What $2004 reads: during rendering, the byte on the PPU's internal OAM bus.
   fn oam_value() -> u8 {
-    if rendering() == 1 && ln < 240 && dt >= 1 && dt <= 64 {
-      return 0xFF; // secondary OAM is being cleared
+    if rendering() == 1 && render_line() == 1 {
+      if ln < 240 && dt >= 1 && dt <= 64 {
+        return 0xFF; // secondary OAM is being cleared
+      }
+      if dt >= 257 && dt <= 320 {
+        // The sprite being fetched: its Y, tile and attribute bytes, then its X byte for the rest of the eight dots.
+        let k: u9 = dt - 257;
+        return sec[cat(k[5:3], k[2:0] < 3 ? k[1:0] : 2'b11)];
+      }
+      if dt >= 321 || dt == 0 {
+        return sec[0];
+      }
     }
     return oam[oam_addr];
   }
@@ -244,7 +255,7 @@ component rp2c02 {
         3 => { oam_addr = cpu_din; }
         4 => {
           if rendering() == 1 && render_line() == 1 {
-            oam_addr = oam_addr + 4; // writes during rendering store nothing and move to the next sprite
+            oam_addr = (oam_addr + 4) & 0xFC; // writes during rendering store nothing and move to the next sprite
           } else {
             oam[oam_addr] = oam_addr[1:0] == 2 ? cpu_din & 0xE3 : cpu_din; // byte 2 has no bits 4..2
             oam_addr = oam_addr + 1;
@@ -497,10 +508,7 @@ component rp2c02 {
       oam_addr = 0;
       let k: u9 = dt - 257;
       if dt == 257 {
-        if ln == 261 {
-          eval_found = 0; // no sprites are evaluated for line 0
-          spr0_next = 0;
-        }
+        // Line 261 evaluates no sprites, so the fetches for line 0 take what secondary OAM still holds.
         spr_count = eval_found;
         spr0_line = spr0_next;
       }
@@ -525,29 +533,41 @@ component rp2c02 {
     return cat(ahi[15], alo[15], hi[15], lo[15]);
   }
 
-  reg spr_slot: u4; // the slot of the sprite pixel chosen by sprite_pixel, 8 when none
+  reg spr_out: u6; // the sprite pixel of the current dot, as sprite_dot computes it
 
-  // The sprite pixel at x: priority (1 bit: 1 behind the background), palette (2 bits), pattern (2 bits).
-  fn sprite_pixel(x: u8) -> u6 {
-    if mask[4] == 0 || (x < 8 && mask[2] == 0) {
-      return 0;
-    }
+  // The sprite pixel at x: priority (1 bit: 1 behind the background), palette (2 bits), pattern (2 bits), with
+  // bit 5 set for slot 0. Each slot's X counter counts down to 0; from then on its shift registers give one pixel
+  // per dot.
+  proc sprite_dot(x: u8) {
+    spr_out = 0;
+    let shown: u1 = mask[4] == 1 && !(x < 8 && mask[2] == 0);
     for k: u4 in 0..8 {
-      let off: u9 = zext(x, 9) - zext(spr_x[k], 9); // a sprite does not wrap past the right edge
-      if off < 8 {
-        let bit: u8 = 7 - off[7:0];
-        let p: u2 = cat((spr_hi[k] >> bit)[0], (spr_lo[k] >> bit)[0]);
-        if p != 0 {
-          return cat(k == 0 ? 1'b1 : 1'b0, spr_attr[k][5], spr_attr[k][1:0], p);
+      if spr_x[k] == 0 {
+        let p: u2 = cat(spr_hi[k][7], spr_lo[k][7]);
+        if shown == 1 && spr_out[1:0] == 0 && p != 0 {
+          spr_out = cat(k == 0 ? 1'b1 : 1'b0, spr_attr[k][5], spr_attr[k][1:0], p);
         }
+        spr_lo[k] = spr_lo[k] << 1;
+        spr_hi[k] = spr_hi[k] << 1;
+      } else {
+        spr_x[k] = spr_x[k] - 1;
       }
     }
-    return 0;
+  }
+
+  // With rendering disabled the X counters still count down in the drawn dots, while the shift registers hold.
+  proc sprite_counters_blank() {
+    for k: u4 in 0..8 {
+      if spr_x[k] != 0 {
+        spr_x[k] = spr_x[k] - 1;
+      }
+    }
   }
 
   proc pixel(x: u8) {
     let b: u4 = background_pixel(x);
-    let s: u6 = sprite_pixel(x);
+    sprite_dot(x);
+    let s: u6 = spr_out;
     var index: u5 = 0;
     if s[1:0] != 0 && (b[1:0] == 0 || s[4] == 0) {
       index = cat(1'b1, s[3:0]);
@@ -578,12 +598,19 @@ component rp2c02 {
     let visible: u1 = ln < 240 && dt >= 1 && dt <= 256;
     if rendering() == 0 || render_line() == 0 {
       if visible == 1 {
+        sprite_counters_blank();
         // With rendering disabled the backdrop is drawn, or the palette entry that v points at.
         var color: u6 = palette[0];
         if v[13:8] == 0x3F {
           color = palette[palette_index(v[4:0])];
         }
         emit(dt[7:0] - 1, mask[0] == 1 ? color & 0x30 : color);
+      }
+      if rendering() == 0 && render_line() == 1 && dt == 339 {
+        // Dot 339 with rendering disabled leaves every X counter at 0.
+        for k: u4 in 0..8 {
+          spr_x[k] = 0;
+        }
       }
       return;
     }
