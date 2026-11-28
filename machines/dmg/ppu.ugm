@@ -8,20 +8,23 @@
 // 144..153 are vertical blanking (mode 1).
 //
 // Drawing (mode 3) runs a background fetcher and a pixel shifter. The fetcher reads a tile number, then the
-// tile's two bytes for the line, 2 dots each, and pushes the 8 pixels into the background FIFO once that is empty;
-// the first tile of each line is fetched twice. Each dot the shifter takes one pixel from the FIFO: the first
-// SCX mod 8 are dropped, the others are drawn. When the window starts, the FIFO is cleared and the fetcher starts
-// over on the window's tiles. When an object starts at the next pixel, the shifter waits until the fetcher holds a
-// tile's bytes, then for the 6 dots in which the object's bytes are fetched, and the object's pixels are merged
-// into the object FIFO where it is transparent. So drawing takes 172 dots, plus SCX mod 8, plus 6 if the window
-// starts, plus 6 to 11 for each object.
+// tile's two bytes for the line, 2 dots each, and pushes the 8 pixels into the background FIFO once that is empty.
+// Each dot the shifter takes one pixel from the FIFO. The line's first tile is fetched twice: the first time
+// (starting 2 dots before STAT reads mode 3), its 8 pixels are shifted out undrawn, at positions 0..7; then the
+// first SCX mod 8 pixels are dropped and the others are drawn, at positions 8..167. A position is an object X
+// coordinate. When the window starts, the FIFO is cleared and the fetcher starts over on the window's tiles. When
+// an object's X is the position of the next pixel, the shifter waits until the fetcher holds a tile's bytes, then
+// for the 6 dots in which the object's bytes are fetched, and the object's pixels are merged into the object FIFO
+// where it is transparent. So drawing takes 172 dots, plus SCX mod 8, plus 6 if the window starts, plus 6 to 11 for
+// each object (as the Pan Docs give it, and as the mooneye test suite's intr_2_mode0_timing_sprites measures).
 //
 // The processor's accesses: reads of the PPU's addresses are answered in `rdata`; a write takes effect in the tick
 // in which `write` is 1. VRAM reads give 0xFF and writes are ignored while drawing; OAM likewise while scanning or
 // drawing, or while OAM DMA runs. At the edges of those modes (as the mooneye test suite's lcdon_timing and
 // lcdon_write_timing measure): in the last 4 dots of lines 0..152, LY already reads the next line and the LY = LYC
-// comparison reads 0, and OAM closes 3 dots before the next line's scan; VRAM closes 3 dots before STAT reads
-// mode 3; and OAM takes writes, though not reads, in the last 4 dots of the scan.
+// comparison reads 0, and OAM closes to reads 3 dots before the next line's scan; VRAM closes to reads 3 dots
+// before STAT reads mode 3, and to writes when it does; and OAM takes writes, though not reads, in the last 4 dots
+// of the scan.
 //
 // The mode 0 condition of the STAT interrupt line rises 2 dots after STAT reads mode 0 (as hblank_ly_scx_timing
 // measures).
@@ -85,10 +88,11 @@ component dmg_ppu {
 
   // ----- drawing -----
   reg lx: u8; // pixels drawn so far
+  reg hidden: u4; // pixels of the line's first fetched tile still to shift out undrawn, at positions 0..7
   reg drop: u3; // pixels still to drop for SCX
   reg fetch_dots: u3; // dots spent in the current tile fetch; 6: its bytes are held
   reg fetch_x: u5; // the tile column the fetcher reads next
-  reg fetch_first: u1; // 1 while the line's first tile is fetched the first time
+  reg fetch_first: u1; // 1 until the line's first tile is pushed the first time
   reg fetch_lo: u8;
   reg fetch_hi: u8;
   reg bg_lo: u8; // the background FIFO: bit 7 is the next pixel
@@ -114,12 +118,15 @@ component dmg_ppu {
 
   // ----- the processor's side -----
 
-  // VRAM closes from dot 77 of the OAM scan, before STAT reads mode 3 (at dot 80).
+  // VRAM closes to reads from dot 77 of the OAM scan, before STAT reads mode 3 (at dot 80).
   fn vram_open() -> u1 { return (mode != DRAW && !(mode == SCAN && dot >= 77)) || lcdc[7] == 0; }
-  // OAM closes from dot 453 of lines 0..142, before the next line's scan starts.
+  // Writes to VRAM pass until drawing starts.
+  fn vram_writable() -> u1 { return mode != DRAW || lcdc[7] == 0; }
+  // OAM closes to reads from dot 453 of lines 0..142, before the next line's scan starts.
   fn oam_open() -> u1 { return ((mode == HBLANK && !(dot >= 453 && line < 143)) || mode == VBLANK || lcdc[7] == 0) && dma_active == 0; }
-  // Writes to OAM also pass in the last 4 dots of the OAM scan (dots 76..79), where reads give 0xFF.
-  fn oam_writable() -> u1 { return oam_open() == 1 || (mode == SCAN && dot >= 76 && dma_active == 0); }
+  // Writes to OAM pass where reads do, and also in the last dots before the scan (from dot 453) and in the last 4
+  // dots of the scan (dots 76..79), where reads give 0xFF.
+  fn oam_writable() -> u1 { return (mode == HBLANK || mode == VBLANK || lcdc[7] == 0 || (mode == SCAN && dot >= 76)) && dma_active == 0; }
 
   fn read_value() -> u8 {
     if addr[15:13] == 4 {
@@ -165,7 +172,7 @@ component dmg_ppu {
 
   proc cpu_write() {
     if addr[15:13] == 4 {
-      if vram_open() == 1 {
+      if vram_writable() == 1 {
         vram[addr[12:0]] = wdata;
       }
     } else if addr[15:8] == 0xFE {
@@ -203,9 +210,12 @@ component dmg_ppu {
     mode = HBLANK;
   }
 
+  // The LCD starts 2 dots into line 0, so that the processor's machine cycles fall on the same dots of each line as
+  // in the state that the boot program leaves: the boot program turns the LCD on itself, and a line is a whole
+  // number of machine cycles. (intr_2_mode0_timing_sprites, which turns the LCD on for each case, measures it.)
   proc lcd_on() {
     line = 0;
-    dot = 0;
+    dot = 2;
     ly = 0;
     mode = HBLANK;
     first_line = 1;
@@ -307,8 +317,9 @@ component dmg_ppu {
   proc start_drawing() {
     mode = DRAW;
     lx = 0;
+    hidden = 8;
     drop = scx[2:0];
-    fetch_dots = 0;
+    fetch_dots = 2; // the first fetch started 2 dots before STAT reads mode 3, as VRAM closes from dot 77
     fetch_x = scx[7:3];
     fetch_first = 1;
     bg_count = 0;
@@ -320,14 +331,17 @@ component dmg_ppu {
     window = 0;
   }
 
-  // The chosen object, not yet drawn, that starts at the next pixel; 15 when there is none.
+  // The chosen object, not yet drawn, whose X is the position of the next pixel, which the FIFO holds; 15 when there
+  // is none. Positions 0..7 are the hidden pixels, 8 + lx the drawn ones; the pixels dropped for SCX have none.
   fn object_here() -> u4 {
     var found: u4 = 15;
-    for k: u4 in 0..10 {
-      if found == 15 && k < chosen_count && (chosen_done >> k)[0] == 0 {
-        let x: u8 = oam[chosen[k] * 4 + 1];
-        if x <= lx + 8 && x < 168 {
-          found = k;
+    if bg_count != 0 && (hidden != 0 || drop == 0) {
+      let position: u8 = hidden != 0 ? 8 - zext(hidden, 8) : lx + 8;
+      for k: u4 in 0..10 {
+        if found == 15 && k < chosen_count && (chosen_done >> k)[0] == 0 {
+          if oam[chosen[k] * 4 + 1] == position {
+            found = k;
+          }
         }
       }
     }
@@ -339,7 +353,7 @@ component dmg_ppu {
     let obj: u4 = lcdc[1] == 1 && obj_fetch == 0 ? object_here() : 15;
     var waiting: u1 = obj_fetch != 0 || obj != 15;
     let window_here: u1 = lx + 7 == wx || (wx < 7 && lx == 0);
-    if waiting == 0 && window == 0 && window_y_hit == 1 && lcdc[5] == 1 && wx <= 166 && drop == 0 && window_here == 1 {
+    if waiting == 0 && window == 0 && window_y_hit == 1 && lcdc[5] == 1 && wx <= 166 && hidden == 0 && drop == 0 && window_here == 1 {
       window = 1;
       bg_count = 0;
       fetch_dots = 0;
@@ -361,13 +375,12 @@ component dmg_ppu {
       if fetch_dots == 6 {
         ready = 1;
         if bg_count == 0 {
+          bg_lo = fetch_lo;
+          bg_hi = fetch_hi;
+          bg_count = 8;
           if fetch_first == 1 {
-            fetch_first = 0;
-            ready = 0;
+            fetch_first = 0; // the hidden pixels: the same tile is fetched again for the first drawn pixels
           } else {
-            bg_lo = fetch_lo;
-            bg_hi = fetch_hi;
-            bg_count = 8;
             fetch_x = fetch_x + 1;
           }
           fetch_dots = 0;
@@ -404,7 +417,6 @@ component dmg_ppu {
   proc merge_object() {
     let entry: u8 = chosen[obj_slot];
     let y: u8 = oam[entry * 4];
-    let x: u8 = oam[entry * 4 + 1];
     let tile: u8 = oam[entry * 4 + 2];
     let flags: u8 = oam[entry * 4 + 3];
     let tall: u1 = lcdc[2];
@@ -421,10 +433,6 @@ component dmg_ppu {
       lo = reverse(lo);
       hi = reverse(hi);
     }
-    // an object left of the screen loses its first 8 - x pixels
-    let skip: u8 = x < 8 ? 8 - x : 0;
-    lo = lo << skip;
-    hi = hi << skip;
     let opaque: u8 = lo | hi;
     let free: u8 = ~(obj_lo | obj_hi) & opaque;
     obj_lo = obj_lo | (lo & free);
@@ -443,7 +451,7 @@ component dmg_ppu {
     bg_lo = bg_lo << 1;
     bg_hi = bg_hi << 1;
     bg_count = bg_count - 1;
-    if drop != 0 {
+    if hidden == 0 && drop != 0 {
       drop = drop - 1;
     } else {
       let ob: u2 = cat(obj_hi[7], obj_lo[7]);
@@ -453,6 +461,10 @@ component dmg_ppu {
       obj_hi = obj_hi << 1;
       obj_palette = obj_palette << 1;
       obj_behind = obj_behind << 1;
+      if hidden != 0 {
+        hidden = hidden - 1;
+        return;
+      }
       let bgc: u2 = lcdc[0] == 1 ? bg : 0;
       var shade: u2 = (bgp >> cat(bgc, 1'b0))[1:0];
       if lcdc[1] == 1 && ob != 0 && (behind == 0 || bgc == 0) {

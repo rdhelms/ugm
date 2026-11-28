@@ -5,7 +5,7 @@
     {
       "id": "mooneye-test-suite-dmg-tests",
       "subject": "dmg",
-      "statement": "On the compiled tier, 93 of the 94 tests in the mooneye test suite's acceptance/ and emulator-only/ directories that the suite marks as passing on a DMG (CPU revisions A, B and C) reach the suite's pass signature. The DMG starts in the state its boot program leaves, without running a boot program. The 1 that fails, intr_2_mode0_timing_sprites, tests how long objects make drawing take; the description gives every object that the first pixel of a line meets (X from 0 to 8) the same penalty, where the hardware's penalty depends on X.",
+      "statement": "On the compiled tier, all 94 tests in the mooneye test suite's acceptance/ and emulator-only/ directories that the suite marks as passing on a DMG (CPU revisions A, B and C) reach the suite's pass signature. The DMG starts in the state its boot program leaves, without running a boot program.",
       "evidence": "corpus",
       "source": {
         "name": "mooneye test suite (prebuilt release)",
@@ -14,7 +14,7 @@
         "licence": "MIT"
       },
       "check": "dmg-mooneye-test-suite",
-      "expect": { "unit": "test", "total": 94, "passing": 93 }
+      "expect": { "unit": "test", "total": 94, "passing": 94 }
     },
     {
       "id": "dmg-acid2-matches-reference",
