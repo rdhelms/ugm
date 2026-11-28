@@ -2,10 +2,12 @@
 // 6502 against both descriptions in machines/mos6502 on the reference interpreter. Each case gives the processor
 // registers and the RAM before and after one instruction, and the address, data and direction of every bus cycle.
 // The bus-cycle description (mos6502_bench) is compared on every bus cycle and on the final state; the
-// instruction-level description (mos6502_isa), which has no bus cycles, on the final state. The unit of each result
-// is the opcode: an opcode passes when all of its cases pass.
+// instruction-level description (mos6502_isa), which has no bus cycles, on the final state. The bus-cycle
+// description also runs on the compiled tier (src/compile.ts), compared in the same way. The unit of each result is
+// the opcode: an opcode passes when all of its cases pass.
 
-import { elaborate, type Design } from '../src/index.ts';
+import { elaborate, interpreter, type Design, type Executor, type Tier } from '../src/index.ts';
+import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, type Cell } from './singlestep.ts';
 
@@ -19,9 +21,11 @@ type Case = { name: string; initial: State; final: State; cycles: [number, numbe
 const hex = (op: number): string => op.toString(16).padStart(2, '0');
 const url = (op: number): string => `https://raw.githubusercontent.com/SingleStepTests/65x02/${CORPUS_REVISION}/6502/v1/${hex(op)}.json`;
 
-type Run = { cycles: ItemResult[]; instructions: ItemResult[]; ms: { cycles: number; instructions: number } };
+type Level = 'cycles' | 'instructions' | 'compiled';
+type Run = Record<Level, ItemResult[]> & { ms: Record<Level, number> };
 
-// Both descriptions run in one pass over the corpus, so that each corpus file is parsed once.
+// Both descriptions, and the bus-cycle one on the compiled tier, run in one pass over the corpus, so that each corpus
+// file is parsed once.
 const runs = new WeakMap<CheckEnv, Promise<Run>>();
 
 function corpusRun(env: CheckEnv): Promise<Run> {
@@ -41,11 +45,12 @@ async function runCorpus(env: CheckEnv): Promise<Run> {
     for (let op = queue.shift(); op !== undefined; op = queue.shift()) await env.fetch(url(op));
   };
   await Promise.all(Array.from({ length: 8 }, fetchAll));
-  const benches = { cycles: new Bench(elaborate(sources, 'mos6502_bench')), instructions: new IsaBench(elaborate(sources, 'mos6502_isa')) };
-  const run: Run = { cycles: [], instructions: [], ms: { cycles: 0, instructions: 0 } };
+  const bench = elaborate(sources, 'mos6502_bench');
+  const benches = { cycles: new Bench(bench, interpreter), instructions: new IsaBench(elaborate(sources, 'mos6502_isa')), compiled: new Bench(bench, compiled) };
+  const run: Run = { cycles: [], instructions: [], compiled: [], ms: { cycles: 0, instructions: 0, compiled: 0 } };
   for (let op = 0; op < 256; op++) {
     const cases = JSON.parse(new TextDecoder().decode(await env.fetch(url(op)))) as Case[];
-    for (const level of ['cycles', 'instructions'] as const) {
+    for (const level of ['cycles', 'instructions', 'compiled'] as const) {
       const item: ItemResult = { id: hex(op), passed: 0, total: cases.length, failures: [] };
       const start = performance.now();
       for (const c of cases) {
@@ -85,6 +90,14 @@ export const mos6502IsaSingleStep: Check = {
   notes: times,
 };
 
+export const mos6502SingleStepCompiled: Check = {
+  id: 'mos6502-singlesteptests-compiled',
+  machine: 'mos6502',
+  async run(env) {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).compiled };
+  },
+};
+
 // The corpus' registers as registers of each description. Bits 5 and 4 of P are not stored in the processor (they
 // exist only in the copies that PHP, BRK and interrupts push, which the bus cycles check), so P is set and
 // compared without them.
@@ -103,16 +116,16 @@ function instructionRegisters(s: State): [string, bigint][] {
 
 const cells = (mem: string, s: State): Cell[] => s.ram.map(([index, v]) => ({ mem, index, value: BigInt(v) }));
 
-// The bus-cycle description: one tick per bus cycle, compared on every cycle and on the final state.
+// The bus-cycle description, on a given tier: one tick per bus cycle, compared on every cycle and on the final state.
 class Bench {
-  private readonly runner: CaseRunner;
+  private readonly runner: CaseRunner<Executor>;
   private readonly addr: number;
   private readonly rw: number;
   private readonly data: number;
   private readonly sync: number;
 
-  constructor(design: Design) {
-    this.runner = new CaseRunner(design);
+  constructor(design: Design, tier: Tier) {
+    this.runner = new CaseRunner<Executor>(design, tier);
     const m = this.runner.machine;
     this.addr = m.signalSlot('cpu.addr');
     this.rw = m.signalSlot('cpu.rw');
@@ -123,7 +136,7 @@ class Bench {
   // Runs one case; returns null when it passes, or the first difference. Unless `halts`, the instruction must
   // end at an instruction boundary: the cycle after the listed ones fetches an opcode.
   run(c: Case, halts: boolean): string | null {
-    const sigs = this.runner.machine.sigs;
+    const m = this.runner.machine;
     const diffs = this.runner.run({
       name: c.name,
       // At an instruction boundary the next cycle reads the opcode at pc.
@@ -133,9 +146,9 @@ class Bench {
       // The corpus lists the bus during each cycle.
       signals: (_m, t) => {
         if (t === c.cycles.length) {
-          return halts || sigs[this.sync] === 1n ? null : 'the next cycle is not an opcode fetch';
+          return halts || m.signalNumber(this.sync) === 1 ? null : 'the next cycle is not an opcode fetch';
         }
-        const got: [number, number, string] = [Number(sigs[this.addr]), Number(sigs[this.data]), sigs[this.rw] === 1n ? 'read' : 'write'];
+        const got: [number, number, string] = [m.signalNumber(this.addr), m.signalNumber(this.data), m.signalNumber(this.rw) === 1 ? 'read' : 'write'];
         if (got[2] === 'write') this.runner.touch('ram.m', got[0]);
         const want = c.cycles[t];
         if (got[0] !== want[0] || got[1] !== want[1] || got[2] !== want[2]) {
