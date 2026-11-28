@@ -1,0 +1,34 @@
+{
+  "machine": "sm83",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-opcode-matches-singlesteptests",
+      "subject": "sm83",
+      "statement": "Every one of the 500 opcodes in the SingleStepTests sm83 corpus (v1: the 244 unprefixed opcodes other than CB and the 11 that the SM83 does not define, and all 256 opcodes after CB) matches every case: the address, data and kind of every machine cycle, and the final registers (including IME and EI's pending IME) and RAM.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests sm83",
+        "url": "https://github.com/SingleStepTests/sm83",
+        "revision": "f9c30210245dd691661db39f5ace022c465ecc2f",
+        "licence": "MIT"
+      },
+      "check": "sm83-singlesteptests",
+      "expect": { "unit": "opcode", "total": 500, "passing": 500 }
+    },
+    {
+      "id": "compiled-tier-matches-singlesteptests",
+      "subject": "sm83",
+      "statement": "On the compiled tier (src/compile.ts), every one of the 500 opcodes in the SingleStepTests sm83 corpus (v1) matches every case, checked exactly as on the reference interpreter.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests sm83",
+        "url": "https://github.com/SingleStepTests/sm83",
+        "revision": "f9c30210245dd691661db39f5ace022c465ecc2f",
+        "licence": "MIT"
+      },
+      "check": "sm83-singlesteptests-compiled",
+      "expect": { "unit": "opcode", "total": 500, "passing": 500 }
+    }
+  ]
+}
