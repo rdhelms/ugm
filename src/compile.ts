@@ -762,6 +762,7 @@ export class CompiledMachine implements Executor {
     this.f = p.create(new Uint32Array(c.R), new Array<bigint>(c.RW).fill(0n), new Uint32Array(c.S), new Array<bigint>(c.SW).fill(0n), this.M, p.tables, p.dispatch);
     this.hostWatch = new Set(p.hostWatch);
     design.regs.forEach((r, i) => this.setRegValue(i, r.init));
+    design.mems.forEach((m, i) => { if (m.init !== null) design.tables[m.init].values.forEach((v, k) => this.setMemValue(i, k, v)); });
     this.settle = this.f.settle;
     this.clock = this.f.clock;
   }

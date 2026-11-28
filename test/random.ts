@@ -475,7 +475,16 @@ class Generator {
     for (const p of c.ins) lines.push(`in ${p.name}: u${p.w};`);
     for (const p of c.outs) lines.push(`out ${p.name}: u${p.w};`);
     for (const p of c.regs) lines.push(`reg ${p.name}: u${p.w}${r.chance(0.6) ? ` = ${this.expr(paramScope(), p.w, false, 2)}` : ''};`);
-    for (const m of c.mems) lines.push(`mem ${m.name}: u${m.w}[${r.chance(0.2) ? `(${m.size} * 1)` : m.size}];`);
+    for (const m of c.mems) {
+      // Some memories start with the contents of a table of their width and size.
+      let init = '';
+      if (r.chance(0.3)) {
+        const t = this.name('t');
+        lines.push(`const ${t}: u${m.w}[${m.size}] = [${Array.from({ length: m.size }, () => this.sized(r.value(m.w), m.w)).join(', ')}];`);
+        init = ` = ${t}`;
+      }
+      lines.push(`mem ${m.name}: u${m.w}[${r.chance(0.2) ? `(${m.size} * 1)` : m.size}]${init};`);
+    }
     for (const p of c.wires) lines.push(`wire ${p.name}: u${p.w};`);
     for (const i of c.insts) {
       const args = i.comp.params.filter((p) => !p.given || r.chance(0.5)).map((p) => `${p.name} = ${this.expr(this.constScope(), p.w, false, 2)}`);

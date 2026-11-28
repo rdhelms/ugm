@@ -5,7 +5,7 @@
     {
       "id": "mooneye-test-suite-dmg-tests",
       "subject": "dmg",
-      "statement": "On the compiled tier, 87 of the 94 tests in the mooneye test suite's acceptance/ and emulator-only/ directories that the suite marks as passing on a DMG (CPU revisions A, B and C) reach the suite's pass signature. The DMG starts in the state its boot program leaves, without running a boot program. The 7 that fail: the PPU's mode and interrupt timing (intr_2_mode0_timing_sprites, hblank_ly_scx_timing-GS, lcdon_timing-GS, lcdon_write_timing-GS, stat_lyc_onoff) and two tests of the registers and serial clock that the boot program leaves (boot_hwio-dmgABCmgb, boot_sclk_align-dmgABCmgb).",
+      "statement": "On the compiled tier, 88 of the 94 tests in the mooneye test suite's acceptance/ and emulator-only/ directories that the suite marks as passing on a DMG (CPU revisions A, B and C) reach the suite's pass signature. The DMG starts in the state its boot program leaves, without running a boot program. The 6 that fail: the PPU's mode and interrupt timing (intr_2_mode0_timing_sprites, hblank_ly_scx_timing-GS, lcdon_timing-GS, lcdon_write_timing-GS, stat_lyc_onoff) and the alignment of the serial clock with the system counter (boot_sclk_align-dmgABCmgb).",
       "evidence": "corpus",
       "source": {
         "name": "mooneye test suite (prebuilt release)",
@@ -14,7 +14,7 @@
         "licence": "MIT"
       },
       "check": "dmg-mooneye-test-suite",
-      "expect": { "unit": "test", "total": 94, "passing": 87 }
+      "expect": { "unit": "test", "total": 94, "passing": 88 }
     },
     {
       "id": "dmg-acid2-matches-reference",

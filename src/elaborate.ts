@@ -349,7 +349,17 @@ class Elaborator {
         case 'mem': {
           const size = this.intConst(m.size, scope);
           if (size < 1) throw err('a memory has at least one element', m.pos);
-          this.mems.push({ path: full, width: m.width, size });
+          let init: number | null = null;
+          if (m.init !== null) {
+            const c = this.constant(m.init.s, scope, m.init.pos);
+            if (!('table' in c)) throw err(`"${m.init.s}" is not a table`, m.init.pos);
+            const t = this.tables[c.table];
+            if (t.width !== m.width || t.values.length !== size) {
+              throw err(`table "${m.init.s}" holds ${t.values.length} values of u${t.width}; the memory holds ${size} of u${m.width}`, m.init.pos);
+            }
+            init = c.table;
+          }
+          this.mems.push({ path: full, width: m.width, size, init });
           inst.members.set(m.name, { k: 'mem', slot: this.mems.length - 1, width: m.width, size });
           break;
         }

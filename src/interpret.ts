@@ -266,7 +266,7 @@ export class Machine implements Executor, RecordsWrites {
   constructor(design: I.Design) {
     this.design = design;
     this.regs = design.regs.map((r) => r.init);
-    this.mems = design.mems.map((m) => new Array<bigint>(m.size).fill(0n));
+    this.mems = design.mems.map((m) => (m.init === null ? new Array<bigint>(m.size).fill(0n) : [...design.tables[m.init].values]));
     this.sigs = design.signals.map(() => 0n);
     const env: Env = {
       regs: this.regs,

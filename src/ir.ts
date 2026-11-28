@@ -15,7 +15,7 @@
 export type Width = number;
 
 export type RegSlot = { path: string; width: Width; init: bigint };
-export type MemSlot = { path: string; width: Width; size: number };
+export type MemSlot = { path: string; width: Width; size: number; init: number | null }; // init: the table of its power-on contents (null: all 0)
 export type SignalSlot = { path: string; width: Width; role: 'input' | 'output' | 'internal' };
 export type Table = { name: string; width: Width; values: bigint[] };
 

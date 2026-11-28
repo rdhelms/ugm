@@ -30,7 +30,18 @@ component dmg_apu {
   const DUTY: u8[4] = [0x80, 0x81, 0xE1, 0x7E];
   const NOISE_DIVISOR: u8[8] = [8, 16, 32, 48, 64, 80, 96, 112];
 
-  mem regs: u8[32]; // FF10-FF2F as written
+  // FF10-FF2F as the boot program leaves them (Pan Docs, "Power Up Sequence"): it powers the APU, routes every
+  // channel to the left output and channels 1 and 2 to the right (NR51 = F3), at volume 8 on both (NR50 = 77),
+  // and plays its chime on channel 1 (NR11 = 80, NR12 = F3, last period 7C1), which is still on when it jumps to
+  // the cartridge. Channel 1's volume starts at 0: its envelope decreases it from 15 every 3/64 s, and the
+  // description does not count how far the boot program's own timing has taken it.
+  const BOOT_REGS: u8[32] = [
+    0x00, 0x80, 0xF3, 0xC1, 0x87, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x77, 0xF3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ];
+  const BOOT_ON: u1[4] = [1, 0, 0, 0];
+
+  mem regs: u8[32] = BOOT_REGS; // FF10-FF2F as written
   mem wave: u8[16]; // FF30-FF3F
   reg power: u1 = 1;
   reg last_bit12: u1;
@@ -38,7 +49,7 @@ component dmg_apu {
   reg sample_phase: u6;
 
   // Per channel (0 pulse 1, 1 pulse 2, 2 wave, 3 noise).
-  mem on: u1[4];
+  mem on: u1[4] = BOOT_ON;
   mem length: u9[4];
   mem timer: u14[4]; // dots until the channel's next step
   mem volume: u4[4];

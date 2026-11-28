@@ -216,6 +216,20 @@ test('combinational assignments are evaluated in dependency order, whatever thei
   assert.equal(m.signal('y'), 15n);
 });
 
+test('a memory starts with the contents of the table it names, and otherwise with every element 0', () => {
+  const d = inline('component t { const INIT: u8[3] = [7, 8, 9]; mem m: u8[3] = INIT; mem z: u8[2]; reg r: u8; reg s: u8; tick { r = m[0] + m[2]; s = z[1]; m[0] = 1; } }', 't');
+  const m = new Machine(d);
+  assert.deepEqual([0, 1, 2].map((i) => m.memValue(0, i)), [7n, 8n, 9n]);
+  m.step();
+  assert.equal(m.reg('r'), 16n);
+  assert.equal(m.reg('s'), 0n);
+  assert.equal(m.memValue(0, 0), 1n);
+  assert.equal(new Machine(d).memValue(0, 0), 7n); // the table itself is unchanged
+  rejects('component t { const N: u8 = 1; mem m: u8[1] = N; }', /"N" is not a table/);
+  rejects('component t { const T: u8[2] = [1, 2]; mem m: u8[3] = T; }', /holds 2 values of u8; the memory holds 3 of u8/);
+  rejects('component t { const T: u4[2] = [1, 2]; mem m: u8[2] = T; }', /holds 2 values of u4; the memory holds 2 of u8/);
+});
+
 test('elaboration rejects descriptions whose meaning is not fully determined', () => {
   rejects('component t { reg r: u8; tick { r = 300; } }', /does not fit in u8/);
   rejects('component t { reg r: u8; reg s: u4; tick { r = s; } }', /expected a u8 value, found u4/);

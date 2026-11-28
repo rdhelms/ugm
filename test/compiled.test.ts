@@ -260,6 +260,7 @@ function features(d: Design): Set<string> {
     if (n) out.add(`host ${k}`);
   }
   if (d.ticks.length > 1) out.add('instances');
+  if (d.mems.some((m) => m.init !== null)) out.add('mem initial contents');
   return out;
 }
 
@@ -286,7 +287,7 @@ test('the random descriptions use every construct of the language, at every widt
     ...['any', 'value', 'some bits'].flatMap((p) => ['<=12', '<32', '32', '>32'].map((s) => `pattern ${p} ${s}`)),
     ...sizes.map((s) => `for ${s}`),
     'return value', 'return none', 'comb expression used twice', 'comb signal equal to a signal', 'comb signal equal to a constant',
-    'host clock', 'host video', 'host audio', 'host media', 'host save', 'instances',
+    'host clock', 'host video', 'host audio', 'host media', 'host save', 'instances', 'mem initial contents',
   ];
   assert.deepEqual(expected.filter((f) => !seen.has(f)), []);
 });

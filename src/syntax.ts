@@ -7,7 +7,8 @@
 //   cparam     = IDENT ":" type [ "=" expr ]       (a constant of each instance, set by "inst"; expr is its default)
 //   member     = ("in" | "out") IDENT ":" type ";"
 //              | "reg" IDENT ":" type [ "=" expr ] ";"
-//              | "mem" IDENT ":" type "[" expr "]" ";"
+//              | "mem" IDENT ":" type "[" expr "]" [ "=" IDENT ] ";"   (IDENT names a table of the memory's width
+//                                                 and size: the memory's contents at power-on; without it, all 0)
 //              | "wire" IDENT ":" type ";"
 //              | "inst" IDENT ":" IDENT [ "(" IDENT "=" expr { "," IDENT "=" expr } ")" ] ";"
 //              | "comb" block | "tick" block | fn | proc | const
@@ -99,7 +100,7 @@ export type HostArg = { pos: Pos; key: string; value: Expr | Expr[] };
 export type Member =
   | { k: 'port'; pos: Pos; dir: 'in' | 'out'; name: string; width: number }
   | { k: 'reg'; pos: Pos; name: string; width: number; init: Expr | null }
-  | { k: 'mem'; pos: Pos; name: string; width: number; size: Expr }
+  | { k: 'mem'; pos: Pos; name: string; width: number; size: Expr; init: { s: string; pos: Pos } | null }
   | { k: 'wire'; pos: Pos; name: string; width: number }
   | { k: 'inst'; pos: Pos; name: string; component: string; args: { pos: Pos; name: string; value: Expr }[] }
   | { k: 'comb'; pos: Pos; body: Stmt[] }
@@ -399,8 +400,9 @@ class Parser {
       this.expect('[');
       const size = this.expr();
       this.expect(']');
+      const init = this.accept('=') ? this.ident() : null;
       this.expect(';');
-      return { k: 'mem', pos, name, width, size };
+      return { k: 'mem', pos, name, width, size, init };
     }
     if (this.accept('wire')) {
       const name = this.ident().s;
