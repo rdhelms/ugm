@@ -47,3 +47,16 @@ export interface Executor {
 
 // A way of running Designs: it makes an executor for a Design, in the Design's initial state.
 export type Tier = (design: Design) => Executor;
+
+// An executor that can report which memory elements it has written. The link checker (link.ts) uses it, when both
+// executors provide it, to compare only the memory elements written between corresponding ticks.
+export interface RecordsWrites {
+  // Starts or stops recording, and forgets what was recorded.
+  recordWrites(on: boolean): void;
+  // The indices of memory `slot` written since recording started or since the last takeWrites of that memory.
+  takeWrites(slot: number): number[];
+}
+
+export function recordsWrites(e: Executor): e is Executor & RecordsWrites {
+  return typeof (e as Partial<RecordsWrites>).recordWrites === 'function' && typeof (e as Partial<RecordsWrites>).takeWrites === 'function';
+}

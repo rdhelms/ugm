@@ -72,7 +72,9 @@ test('every claim is backed by its check, rerun now', async (t) => {
     for (let k = 0; k < r.items.length; k += 16) {
       t.diagnostic(r.items.slice(k, k + 16).map((i) => `${i.id}:${String(i.passed).padStart(6)}`).join(' '));
     }
+    t.diagnostic('');
     for (const i of r.items) for (const f of i.failures) t.diagnostic(`  ${i.id} ${f}`);
+    for (const note of (await check.notes?.(nodeEnv)) ?? []) t.diagnostic(`${check.id}: ${note}`);
   }
   const verdicts = judge(machineDirs.map(claimsOf), CHECKS, results);
   for (const v of verdicts) t.diagnostic(`${v.machine} ${v.claim ?? '-'} <- ${v.check ?? '-'}: ${v.problem ?? 'holds'}`);

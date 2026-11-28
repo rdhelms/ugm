@@ -159,6 +159,26 @@ test('component parameters are constants of each instance', () => {
   rejects('component c { } component t { inst x: c(P = 1); }', /has no parameter "P"/);
 });
 
+test('a.b names constant b of component a when a is not an instance', () => {
+  const d = inline(`
+    component defs(K: u8 = 7) { const T: u8[2] = [K, 9]; const ONE: u4 = 1; }
+    component t {
+      reg r: u8;
+      reg kind: u4;
+      tick {
+        r = defs.T[1] + defs.K;
+        match kind { defs.ONE => { kind = 2; } _ => { kind = 1; } }
+      }
+    }`, 't');
+  const m = new Machine(d);
+  m.step();
+  m.step();
+  assert.deepEqual([m.reg('r'), m.reg('kind')], [16n, 2n]);
+  rejects('component defs { } component t { reg r: u8; tick { r = defs.MISSING; } }', /component "defs" has no constant "MISSING"/);
+  rejects('const G: u8 = 1; component defs { } component t { reg r: u8; tick { r = defs.G; } }', /component "defs" has no constant "G"/);
+  rejects('component t { reg r: u8; tick { r = nothing.X; } }', /neither an instance nor a component/);
+});
+
 test('tick bodies see signals as settled before any tick runs, so their order does not matter', () => {
   const d = inline(`
     component cell {

@@ -1,0 +1,18 @@
+// The instruction-level description (mos6502_isa) as an abstraction of the bus-cycle one (mos6502_bench): at every
+// opcode fetch of the bus-cycle processor, the instruction-level registers and memory equal these values.
+// Evidence: checks/mos6502-link.ts runs both side by side.
+
+link mos6502_instructions {
+  lower mos6502_bench;
+  higher mos6502_isa;
+  at lower cpu.sync;
+  at higher sync;
+  a = cpu.a;
+  x = cpu.x;
+  y = cpu.y;
+  s = cpu.s;
+  pc = cpu.pc;
+  p = cat(cpu.n, cpu.v, 2'b00, cpu.d, cpu.i, cpu.z, cpu.c);
+  halted = cpu.halted;
+  m = ram.m;
+}
