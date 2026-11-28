@@ -110,7 +110,8 @@ component rp2c02 {
   reg eval_found: u4; // sprites found
   reg eval_first: u1; // the next Y read is the first of the line
   reg spr0_next: u1;
-  reg sec_addr: u5;
+  reg sec_addr: u5;   // the secondary OAM address, used by clearing, evaluation and sprite fetches alike
+  reg sec_frozen: u1; // the secondary OAM address overflowed: it does not advance until this is cleared
   reg spr_count: u4;  // sprites found for the line being drawn
 
   // Picture output, one tick after the dot that computed it.
@@ -158,13 +159,8 @@ component rp2c02 {
       if ln < 240 && dt >= 1 && dt <= 64 {
         return 0xFF; // secondary OAM is being cleared
       }
-      if dt >= 257 && dt <= 320 {
-        // The sprite being fetched: its Y, tile and attribute bytes, then its X byte for the rest of the eight dots.
-        let k: u9 = dt - 257;
-        return sec[cat(k[5:3], k[2:0] < 3 ? k[1:0] : 2'b11)];
-      }
-      if dt >= 321 || dt == 0 {
-        return sec[0];
+      if dt >= 257 || dt == 0 {
+        return sec[sec_addr]; // the sprite fetches read secondary OAM at its address
       }
     }
     return oam[oam_addr];
@@ -371,8 +367,10 @@ component rp2c02 {
     return ctrl[5] == 1 ? 16 : 8;
   }
 
+  // Whether a sprite at y covers the next line. The comparison uses the low 8 bits of the line number, so the
+  // pre-render line (261) compares as line 5.
   fn in_range(y: u8) -> u1 {
-    let row: u9 = ln - zext(y, 9);
+    let row: u9 = zext(ln[7:0], 9) - zext(y, 9);
     return row < zext(sprite_height(), 9);
   }
 
@@ -382,7 +380,7 @@ component rp2c02 {
 
   // The pattern address of row `half` (0: low plane, 1: high plane) of the sprite being fetched for the next line.
   fn sprite_pattern(half: u1) -> u14 {
-    let raw: u9 = ln - zext(fetch_y, 9);
+    let raw: u9 = zext(ln[7:0], 9) - zext(fetch_y, 9);
     let row: u4 = fetch_tile_attr_vflip() == 1 ? sprite_height()[3:0] - 1 - raw[3:0] : raw[3:0];
     if ctrl[5] == 0 {
       return cat(1'b0, ctrl[3], fetch_tile, half, row[2:0]);
@@ -397,29 +395,50 @@ component rp2c02 {
   }
 
   // Dots 257..320: for each of the eight slots, two unused nametable reads, then the two planes of its pattern.
+  // The secondary OAM address advances by one; an overflow freezes it.
+  proc sec_next() {
+    if sec_frozen == 0 {
+      let n: u6 = zext(sec_addr, 6) + 1;
+      sec_addr = n[4:0];
+      if n[5] == 1 {
+        sec_frozen = 1;
+      }
+    }
+  }
+
+  // Each slot reads its Y, tile and attribute bytes from secondary OAM, then its X byte, which it holds for the
+  // rest of its eight dots.
   proc sprite_fetch(k: u3, c: u3) {
-    let base: u5 = cat(k, 2'b00);
     match c {
       0 => {
-        fetch_y = sec[base];
-        fetch_tile = sec[base + 1];
-        fetch_attr = sec[base + 2];
-        spr_attr[k] = sec[base + 2];
-        spr_x[k] = sec[base + 3];
+        fetch_y = sec[sec_addr];
+        sec_next();
         fetch(nt_addr());
       }
-      2 => { fetch(nt_addr()); }
+      1 => {
+        fetch_tile = sec[sec_addr];
+        sec_next();
+      }
+      2 => {
+        fetch_attr = sec[sec_addr];
+        spr_attr[k] = sec[sec_addr];
+        sec_next();
+        fetch(nt_addr());
+      }
+      3 => { spr_x[k] = sec[sec_addr]; }
       4 => { fetch(sprite_pattern(0)); }
       5 => { spr_lo[k] = sprite_bits(k); }
       6 => { fetch(sprite_pattern(1)); }
-      7 => { spr_hi[k] = sprite_bits(k); }
-      _ => { }
+      _ => {
+        spr_hi[k] = sprite_bits(k);
+        sec_next();
+      }
     }
   }
 
   fn sprite_bits(k: u3) -> u8 {
-    if zext(k, 4) >= eval_found {
-      return 0; // an empty slot fetches tile $FF, and draws nothing
+    if in_range(fetch_y) == 0 {
+      return 0; // a slot whose Y is not in range of this line (such as an empty slot, Y = $FF) draws nothing
     }
     return fetch_attr[6] == 1 ? reverse(bus_din) : bus_din;
   }
@@ -437,7 +456,7 @@ component rp2c02 {
     if eval_copy != 0 {
       if eval_state == SEARCH {
         sec[sec_addr] = eval_latch;
-        sec_addr = sec_addr + 1;
+        sec_next();
       }
       eval_copy = eval_copy - 1;
       let next: u9 = zext(oam_addr, 9) + 1;
@@ -457,7 +476,7 @@ component rp2c02 {
         if eval_first == 1 {
           spr0_next = 1;
         }
-        sec_addr = sec_addr + 1;
+        sec_next();
         oam_addr = oam_addr + 1;
         eval_copy = 3;
         eval_found = eval_found + 1;
@@ -489,8 +508,13 @@ component rp2c02 {
 
   proc sprites() {
     if ln < 240 {
-      if dt >= 1 && dt <= 64 && dt[0] == 0 {
-        sec[dt[5:1] - 1] = 0xFF;
+      if dt >= 1 && dt <= 63 && dt[0] == 1 {
+        // Clearing: 32 writes of $FF, after which the address has wrapped to 0; dot 63 clears the overflow.
+        sec[sec_addr] = 0xFF;
+        sec_next();
+        if dt == 63 {
+          sec_frozen = 0;
+        }
       }
       if dt == 64 {
         eval_state = SEARCH;
@@ -498,11 +522,21 @@ component rp2c02 {
         eval_found = 0;
         eval_first = 1;
         spr0_next = 0;
-        sec_addr = 0;
+        sec_addr = 0; // evaluation starts at the start of secondary OAM
       }
       if dt >= 65 && dt <= 256 {
         evaluate();
       }
+    }
+    if dt == 255 {
+      sec_frozen = 0;
+    }
+    if dt == 256 {
+      sec_addr = 0;
+    }
+    if dt == 339 {
+      sec_addr = 0;
+      sec_frozen = 0;
     }
     if dt >= 257 && dt <= 320 {
       oam_addr = 0;
