@@ -12,7 +12,15 @@ import { valueAt, withValueAt, type Layout, type Lens, type Path, type Value } f
 const PAINT_BITS = 4;
 const PAGE_LEAVES = 1024;
 
-type Choice = { value: Value; label: string; colour: number };
+type Choice = { value: Value; label: string; colour: number; short: string };
+
+// The shortest beginning of each label that no other label begins with (the whole label when there is none).
+function shortLabels(labels: string[]): string[] {
+  return labels.map((l) => {
+    for (let n = 1; n < l.length; n++) if (!labels.some((o) => o !== l && o.startsWith(l.slice(0, n)))) return l.slice(0, n);
+    return l;
+  });
+}
 type NumberLayout = { uint: number } | { bits: number[] };
 
 const width = (l: NumberLayout): number => ('uint' in l ? l.uint : l.bits.length);
@@ -25,9 +33,10 @@ const leafCount = (l: Layout): number =>
 function choices(l: Layout): Choice[] | null {
   if ('enum' in l) {
     const named = Object.entries(l.names).sort(([a], [b]) => Number(a) - Number(b));
-    return named.map(([, sym], i) => ({ value: sym, label: sym, colour: i }));
+    const short = shortLabels(named.map(([, sym]) => sym));
+    return named.map(([, sym], i) => ({ value: sym, label: sym, colour: i, short: short[i] }));
   }
-  if (isNumber(l) && width(l) <= PAINT_BITS) return Array.from({ length: 2 ** width(l) }, (_, v) => ({ value: v, label: String(v), colour: v }));
+  if (isNumber(l) && width(l) <= PAINT_BITS) return Array.from({ length: 2 ** width(l) }, (_, v) => ({ value: v, label: String(v), colour: v, short: '' }));
   return null;
 }
 
@@ -213,7 +222,7 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
         const v = valueAt(current, p);
         const choice = byValue.get(String(v));
         paint(c, choice, numeric);
-        c.textContent = choice ? (numeric ? '' : choice.label.slice(0, 1)) : '?';
+        c.textContent = choice ? choice.short : '?';
         c.title = `${p.join('.')}: ${v}`;
         c.classList.toggle('changed', changedAt(p));
       };
