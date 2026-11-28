@@ -1,0 +1,262 @@
+// Games made in UGM: the kit of components in machines/kit, and the games built from it. Each game is a description
+// in the language, run by the same runtime through the same host boundary as every other machine. These checks play
+// each game from a script of button presses and hold it to the guarantees every machine has: the same state hash on
+// every run and tier, snapshots that restore exactly, replay from the input log, the compiled tier in lockstep with
+// the reference interpreter, and picture, sound and save memory through the host boundary. They also measure speed.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { elaborate, interpreter, replay, Session, sha256, type Design, type Tier } from '../src/index.ts';
+import { compiled } from '../src/compile.ts';
+import { describe, lockstep } from '../src/lockstep.ts';
+import { machineDesign, machineSources } from './load.ts';
+
+const FRAME = 27258; // ticks per frame: (20 * 8 + 1 + 16) ticks per line, 18 * 8 + 10 lines
+const TICKS_PER_SECOND = FRAME * 60;
+const START = 16; // the start button's bit in `buttons`
+
+// A script: the value of `buttons` from the start of the given frame on.
+type Script = [frame: number, buttons: number][];
+
+// Runs `frames` frames, setting `buttons` as the script says before each frame. Returns the frames' pictures and
+// the number of audio samples and the largest sample.
+function play(s: Session, script: Script, frames: number, from = 0) {
+  const at = new Map(script);
+  const pictures: Uint8Array[] = [];
+  let samples = 0;
+  let loudest = 0;
+  for (let f = from; f < from + frames; f++) {
+    const b = at.get(f);
+    if (b !== undefined) s.setInput('buttons', BigInt(b));
+    const out = s.run(FRAME * 2, { untilFrame: true });
+    assert.equal(out.frames.length, 1, `frame ${f}`);
+    pictures.push(out.frames[0].rgba);
+    for (const c of out.audio[0].channels) {
+      samples += c.length;
+      for (const v of c) loudest = Math.max(loudest, Math.abs(v));
+    }
+  }
+  return { pictures, samples, loudest };
+}
+
+
+
+type Game = {
+  dir: string;
+  script: Script;
+  frames: number;
+  hash: string; // the state hash after the script
+  check: (s: Session) => void; // what the script must have achieved
+};
+
+const GAMES: Game[] = [
+  {
+    // Start, then sway left and right until the stones have taken every life.
+    dir: 'sparkfall',
+    script: [[10, START], [11, 0], ...Array.from({ length: 31 }, (_, k): [number, number] => [40 * (k + 1), k % 2 === 0 ? 2 : 1])],
+    frames: 1250,
+    hash: '880c86bd3328ae9285747473728b0fae41dd5d9180feb1d9dbf24b6ae085e875',
+    check: (s) => {
+      assert.equal(s.machine.reg('state'), 3n, 'the game is over');
+      assert.equal(s.machine.reg('score'), 7n);
+      assert.deepEqual([...s.read('record')], [7, 0], 'the best score is in the save memory');
+    },
+  },
+  {
+    // Start, then solve the first board in its fewest moves: down, right, down, right.
+    dir: 'glide',
+    script: [[10, START], [11, 0], [20, 8], [21, 0], [60, 2], [61, 0], [100, 8], [101, 0], [140, 2], [141, 0]],
+    frames: 280,
+    hash: '2615cd1125e992164b9ff5529c3dbf01f4e3e5b90d5174639c0ab9c9da004671',
+    check: (s) => {
+      assert.equal(s.machine.reg('level'), 1n, 'the second board is being played');
+      assert.deepEqual([...s.read('record')], [4, 0, 0, 0, 0, 0, 0, 0], 'the first board was cleared in 4 moves');
+    },
+  },
+];
+
+for (const g of GAMES) {
+  const design = (): Design => machineDesign(g.dir, g.dir);
+
+  test(`${g.dir}: a scripted game gives its golden state hash, with picture, sound and save memory`, (t) => {
+    const d = design();
+    assert.deepEqual(d.host.clock, { num: BigInt(TICKS_PER_SECOND), den: 1n });
+    const s = new Session(d, compiled);
+    const start = performance.now();
+    const out = play(s, g.script, g.frames);
+    const seconds = (performance.now() - start) / 1000;
+    g.check(s);
+    // 24000 samples per second, spread over the ticks: within one sample of the exact count.
+    assert.ok(Math.abs(out.samples - (s.tick * 24000) / TICKS_PER_SECOND) <= 1, `${out.samples} samples in ${s.tick} ticks`);
+    assert.ok(out.loudest > 0, 'the game made sound');
+    assert.ok(new Set(out.pictures.map(sha256)).size > 10, 'the picture changes');
+    const speed = s.tick / seconds;
+    t.diagnostic(`${g.frames} frames, ${s.tick} ticks in ${seconds.toFixed(2)} s on the compiled tier: ${(speed / 1e6).toFixed(1)}M ticks/s, ${(speed / TICKS_PER_SECOND).toFixed(1)} times real time`);
+    t.diagnostic(`state hash ${s.hash()}`);
+    assert.equal(s.hash(), g.hash);
+    assert.equal(replay(d, s.log, s.tick, compiled).hash(), s.hash(), 'replaying the log gives the same state');
+  });
+
+  test(`${g.dir}: snapshots restore exactly, on either tier`, () => {
+    const d = design();
+    const half = Math.floor(g.frames / 2);
+    const a = new Session(d, compiled);
+    play(a, g.script, half);
+    const snap = a.snapshot();
+    play(a, g.script, g.frames - half, half);
+    const end = a.hash();
+    a.restore(snap);
+    play(a, g.script, g.frames - half, half);
+    assert.equal(a.hash(), end, 'the same session, restored');
+    const b = new Session(d, interpreter);
+    b.restore({ ...snap, logLength: 0 });
+    const c = new Session(d, compiled);
+    c.restore({ ...snap, logLength: 0 });
+    play(b, g.script, 2, half);
+    play(c, g.script, 2, half);
+    assert.equal(b.hash(), c.hash(), 'a snapshot continues the same on both tiers');
+  });
+
+  test(`${g.dir}: the compiled tier agrees with the reference interpreter in lockstep`, () => {
+    const d = design();
+    // The script's presses moved to the first frames, so that the short lockstep run covers playing, not only the
+    // title: start at frame 1, then each later press one frame after the one before.
+    const log = g.script.slice(0, 6).map(([, v], k) => ({ tick: FRAME * (k + 1), kind: 'input' as const, name: 'buttons', value: BigInt(v) }));
+    const r = lockstep(d, compiled as Tier, log, FRAME * 8, { every: 997 });
+    if (r) assert.fail(describe(r));
+  });
+}
+
+// ----- the kit ------------------------------------------------------------------------------------------------------
+
+// A Design whose root computes `expr` from its input `x` into its output `y`, with the kit's declarations visible.
+function kitFunction(expr: string, inWidth: number, outWidth: number): (x: bigint) => bigint {
+  const text = `component probe { in x: u${inWidth}; out y: u${outWidth}; comb { y = ${expr}; } }`;
+  const d = elaborate([...machineSources('kit'), { file: 'probe.ugm', text }], 'probe');
+  const m = interpreter(d);
+  return (x) => {
+    m.setInput('x', x);
+    m.settle();
+    return m.signal('y');
+  };
+}
+
+test('kit: NOTE_STEP is equal temperament at 24000 samples per second', () => {
+  const d = machineDesign('sound', 'kit');
+  const table = d.tables.find((t) => t.name === 'NOTE_STEP')!;
+  assert.equal(table.values.length, 96);
+  table.values.forEach((v, n) => assert.equal(v, BigInt(Math.round((440 * 2 ** ((n - 45) / 12) * 65536) / 24000)), `note ${n}`));
+});
+
+test('kit: xorshift16 has period 65535 from 1', () => {
+  const next = kitFunction('xorshift16(x)', 16, 16);
+  const seen = new Uint8Array(65536);
+  let x = 1n;
+  for (let n = 0; n < 65535; n++) {
+    assert.equal(seen[Number(x)], 0, `${x} repeats after ${n} steps`);
+    seen[Number(x)] = 1;
+    x = next(x);
+  }
+  assert.equal(x, 1n);
+});
+
+test('kit: every character of the font but space has a glyph, and glyph_row draws it in its ink', () => {
+  const d = machineDesign('display', 'kit');
+  const font = d.tables.find((t) => t.name === 'FONT')!.values;
+  for (let c = 0x21; c < 0x60; c++) assert.ok(font.slice((c - 0x20) * 8, (c - 0x1f) * 8).some((r) => r !== 0n), `0x${c.toString(16)}`);
+  const row = kitFunction('glyph_row(x[10:3], x[2:0], 4\'h7)', 11, 32);
+  for (let c = 0; c < 0x100; c++) {
+    for (let r = 0; r < 8; r++) {
+      const bits = c >= 0x20 && c < 0x60 ? Number(font[(c - 0x20) * 8 + r]) : 0;
+      let want = 0n;
+      for (let i = 0; i < 8; i++) if ((bits >> (7 - i)) & 1) want |= 7n << BigInt(28 - 4 * i);
+      assert.equal(row(BigInt(c * 8 + r)), want, `character 0x${c.toString(16)} row ${r}`);
+    }
+  }
+});
+
+test('kit: a display draws its map, its sprites in number order, and scrolls', () => {
+  // A 2 x 2 tile display whose map, art and palette are computed: map entry n is pattern n; pattern n's rows are all
+  // colour n + 1; palette entry e is colour e. Sprite 0 is pattern 5 at (4, 4); sprite 1, under it, pattern 6 at (6, 6).
+  const text = `component probe {
+    in sx: u16;
+    inst v: display(COLS = 2, ROWS = 2, MAP_COLS = 4, MAP_ROWS = 4, SPRITES = 2, VBLANK = 1);
+    comb {
+      v.tile = v.cell;
+      v.pattern = 0x11111111 * (zext(v.pattern_addr[10:3], 32) + 1);
+      v.sprite = v.sprite_index == 0 ? 0x80050C0C : 0x80060E0E;
+      v.color = zext(v.color_index, 24);
+      v.scroll_x = sx;
+      v.scroll_y = 0;
+    }
+  }`;
+  const d = elaborate([...machineSources('kit'), { file: 'probe.ugm', text }], 'probe');
+  const s = new Session(d, compiled);
+  const fb = (): number[] => {
+    const m = s.machine;
+    const slot = m.memSlot('v.fb');
+    return Array.from({ length: 256 }, (_, i) => Number(m.memValue(slot, i)));
+  };
+  const frame = (2 * 8 + 1 + 2) * (2 * 8 + 1);
+  s.run(frame * 2);
+  const got = fb();
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      let want = (y >> 3) * 4 + (x >> 3) + 1;
+      if (x >= 6 && x < 14 && y >= 6 && y < 14) want = 7;
+      if (x >= 4 && x < 12 && y >= 4 && y < 12) want = 6;
+      assert.equal(got[y * 16 + x], want, `pixel (${x}, ${y})`);
+    }
+  }
+  s.setInput('sx', 3n);
+  s.run(frame * 2);
+  const scrolled = fb();
+  assert.equal(scrolled[0], 1, 'the map scrolls by 3 pixels');
+  assert.equal(scrolled[5], 2);
+  assert.equal(scrolled[13], 3);
+  assert.equal(scrolled[8 * 16 + 13], 7);
+});
+
+// ----- glide's boards -----------------------------------------------------------------------------------------------
+
+test('glide: every board can be cleared, and the fewest moves are as the game counts them', (t) => {
+  const d = machineDesign('glide', 'glide');
+  const all = d.tables.find((x) => x.name === 'glide.BOARD')!.values.map((v) => String.fromCharCode(Number(v)));
+  const fewest: number[] = [];
+  for (let b = 0; b < all.length / 80; b++) {
+    const cell = (x: number, y: number) => all[b * 80 + y * 10 + x];
+    const start = all.slice(b * 80, b * 80 + 80).indexOf('S');
+    const seen = new Set([start]);
+    let frontier = [start];
+    let moves = 0;
+    let found = -1;
+    while (frontier.length > 0 && found < 0) {
+      moves++;
+      const next: number[] = [];
+      for (const p of frontier) {
+        for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+          let x = p % 10;
+          let y = Math.floor(p / 10);
+          let moved = false;
+          while (!'#o'.includes(cell(x + dx, y + dy))) {
+            x += dx;
+            y += dy;
+            moved = true;
+            if ('E*'.includes(cell(x, y))) break;
+          }
+          if (!moved) continue;
+          if (cell(x, y) === 'E') found = moves;
+          if (!seen.has(y * 10 + x)) {
+            seen.add(y * 10 + x);
+            next.push(y * 10 + x);
+          }
+        }
+      }
+      frontier = next;
+    }
+    assert.ok(found > 0, `board ${b + 1} cannot be cleared`);
+    fewest.push(found);
+  }
+  t.diagnostic(`fewest moves for each board: ${fewest.join(', ')}`);
+  assert.equal(fewest[0], 4, 'the scripted game clears the first board in its fewest moves');
+});

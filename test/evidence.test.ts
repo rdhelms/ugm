@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { judge, parseClaims, passingItems, type Check, type CheckResult, type Claims } from '../src/evidence.ts';
 import { CHECKS } from '../checks/index.ts';
 import { nodeEnv } from './corpus.ts';
-import { root, sources } from './load.ts';
+import { machineSources, root } from './load.ts';
 import { elaborate } from '../src/index.ts';
 
 const machineDirs = readdirSync(join(root, 'machines')).sort();
@@ -53,7 +53,7 @@ test('every machine states its claims, about components it describes', () => {
     assert.ok(existsSync(join(root, 'machines', dir, 'claims.json')), `machines/${dir} has no claims.json`);
     const c = claimsOf(dir);
     assert.equal(c.machine, dir);
-    for (const cl of c.claims) elaborate(sources(`machines/${dir}`), cl.subject);
+    for (const cl of c.claims) elaborate(machineSources(dir), cl.subject);
   }
   for (const check of CHECKS) assert.ok(machineDirs.includes(check.machine), `check ${check.id} names an unknown machine`);
 });

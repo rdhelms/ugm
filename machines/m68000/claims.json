@@ -1,0 +1,42 @@
+{
+  "machine": "m68000",
+  "original": false,
+  "claims": [
+    {
+      "id": "operations-match-singlesteptests",
+      "subject": "m68000",
+      "statement": "123 of the 124 operations of the SingleStepTests 680x0 corpus (68000/v1) match every case: each bus transaction's kind, length, function code, address, size and value, the idle clocks between them, the instruction's length in clocks, and the final registers, status register, prefetch queue and RAM. ASL.b matches 8063 of its 8065 cases; in the other two the corpus expects all 32 bits of the data register to change, where ASL.b changes only its low byte.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 680x0",
+        "url": "https://github.com/SingleStepTests/680x0",
+        "revision": "e0d5ece9670205cc84a0101081837deb446f86a3",
+        "licence": "none stated"
+      },
+      "check": "m68000-singlesteptests",
+      "expect": {
+        "unit": "operation",
+        "total": 124,
+        "passing": 123
+      }
+    },
+    {
+      "id": "compiled-tier-matches-singlesteptests",
+      "subject": "m68000",
+      "statement": "On the compiled tier (src/compile.ts), the SingleStepTests 680x0 corpus (68000/v1) gives exactly the result it gives on the reference interpreter, checked the same way: 123 of the 124 operations match every case, and ASL.b matches 8063 of its 8065 cases.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 680x0",
+        "url": "https://github.com/SingleStepTests/680x0",
+        "revision": "e0d5ece9670205cc84a0101081837deb446f86a3",
+        "licence": "none stated"
+      },
+      "check": "m68000-singlesteptests-compiled",
+      "expect": {
+        "unit": "operation",
+        "total": 124,
+        "passing": 123
+      }
+    }
+  ]
+}
