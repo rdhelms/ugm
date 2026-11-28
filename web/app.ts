@@ -1,0 +1,412 @@
+// The page: it opens a description, shows what the worker running it sends, and turns the person's actions into
+// messages to that worker. Everything it shows and offers follows from `Session.info` and the declared state, so
+// it works the same way for every description.
+
+import * as store from './store.ts';
+import { Controls, defaultBindings, describePad, type Binding } from './controls.ts';
+import type { FromRunner, SaveState, StateView, ToRunner } from './protocol.ts';
+import type { HostInfo, Source } from '../src/index.ts';
+
+type Listing = { name: string; sources: Source[] };
+type Opened = { sources: Source[]; root: string; info: HostInfo; design: string; label: string };
+type Kept = { saved: number; state: SaveState };
+
+const el = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
+const make = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+};
+
+const worker = new Worker(new URL('./runner.js', import.meta.url), { type: 'module' });
+const post = (m: ToRunner, transfer: Transferable[] = []): void => worker.postMessage(m, transfer);
+
+// Storage keys. Media and save content belong to a root component's name, so that they outlast edits to its
+// description; save states belong to the exact description, because only it has their layout.
+const keyOf = {
+  media: (root: string, name: string) => `media/${root}/${name}`,
+  save: (root: string, name: string) => `save/${root}/${name}`,
+  bindings: (root: string) => `bindings/${root}`,
+  states: (design: string) => `state/${design}/`,
+};
+
+let opened: Opened | null = null;
+let opening: { sources: Source[]; label: string } | null = null;
+let wantRunning = true;
+let controls: Controls | null = null;
+const screens = new Map<string, CanvasRenderingContext2D>();
+let speakers = new Map<string, { context: AudioContext; node: AudioWorkletNode | null }>();
+let previous = new Map<string, bigint>(); // values in the last state view, to mark what changed
+
+// ----- opening a description -----------------------------------------------------------------------------------
+
+function open(sources: Source[], label: string, root: string | null = null): void {
+  opening = { sources, label };
+  el('root-choice').hidden = true;
+  post({ t: 'open', sources, root });
+}
+
+async function onOpened(info: HostInfo, root: string, design: string): Promise<void> {
+  const o: Opened = { sources: opening!.sources, root, info, design, label: opening!.label };
+  opened = o;
+  showError(null);
+  el('title').textContent = `${o.label} — root ${root}`;
+  el('info').textContent = JSON.stringify(info, (_, v) => (typeof v === 'bigint' ? Number(v) : v), 2);
+  buildScreens(info);
+  await buildSpeakers(info);
+  const stored = await store.get<Binding[]>(keyOf.bindings(root));
+  controls = new Controls(info.inputs, stored ?? defaultBindings(info.inputs), (name, value) => {
+    post({ t: 'input', name, value });
+    renderHeld();
+  });
+  renderBindings();
+  // Content kept from earlier visits is loaded before the first tick.
+  for (const m of info.media) {
+    const kept = await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(root, m.name));
+    if (kept) post({ t: 'load', name: m.name, bytes: kept.bytes });
+  }
+  for (const s of info.save) {
+    const kept = await store.get<Uint8Array>(keyOf.save(root, s.name));
+    if (kept) post({ t: 'load', name: s.name, bytes: kept });
+  }
+  await renderContent();
+  await renderStates();
+  el<HTMLSelectElement>('mem').replaceChildren();
+  previous = new Map();
+  post({ t: 'speed', factor: speedFactor() });
+  if (wantRunning) post({ t: 'run' });
+  else requestView();
+}
+
+function buildScreens(info: HostInfo): void {
+  screens.clear();
+  const box = el('screens');
+  box.replaceChildren();
+  for (const v of info.video) {
+    const canvas = make('canvas', { width: v.width, height: v.height });
+    const scale = Math.max(1, Math.floor(Math.min(640 / v.width, 480 / v.height)));
+    canvas.style.width = `${v.width * scale}px`;
+    canvas.dataset.name = v.name;
+    box.append(make('figure', {}, canvas, make('figcaption', {}, `${v.name} · ${v.width}×${v.height}`)));
+    screens.set(v.name, canvas.getContext('2d')!);
+  }
+}
+
+async function buildSpeakers(info: HostInfo): Promise<void> {
+  for (const s of speakers.values()) void s.context.close();
+  speakers = new Map();
+  for (const a of info.audio) {
+    const rate = Number(a.rate.num) / Number(a.rate.den);
+    let context: AudioContext;
+    try {
+      context = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
+    } catch {
+      context = new AudioContext({ latencyHint: 'interactive' }); // the speaker worklet converts the rate
+    }
+    const entry: { context: AudioContext; node: AudioWorkletNode | null } = { context, node: null };
+    speakers.set(a.name, entry);
+    await context.audioWorklet.addModule(new URL('./speaker.js', import.meta.url));
+    entry.node = new AudioWorkletNode(context, 'ugm-speaker', {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [a.channels.length],
+      processorOptions: { rate, channels: a.channels.length },
+    });
+    entry.node.connect(context.destination);
+  }
+  updateSoundButton();
+}
+
+function updateSoundButton(): void {
+  el('sound').hidden = ![...speakers.values()].some((s) => s.context.state === 'suspended');
+}
+
+function resumeSound(): void {
+  for (const s of speakers.values()) if (s.context.state === 'suspended') void s.context.resume().then(updateSoundButton);
+}
+
+// ----- messages from the worker ----------------------------------------------------------------------------------
+
+worker.onmessage = (e: MessageEvent<FromRunner>) => {
+  const m = e.data;
+  switch (m.t) {
+    case 'opened':
+      void onOpened(m.info, m.root, m.design);
+      return;
+    case 'choose': {
+      const sel = el<HTMLSelectElement>('root');
+      sel.replaceChildren(...m.roots.map((r) => make('option', { value: r, textContent: r })));
+      el('root-choice').hidden = false;
+      return;
+    }
+    case 'error':
+      return showError(m.message);
+    case 'frame': {
+      const ctx = screens.get(m.name);
+      if (ctx) ctx.putImageData(new ImageData(new Uint8ClampedArray(m.rgba.buffer as ArrayBuffer), m.width, m.height), 0, 0);
+      return;
+    }
+    case 'audio': {
+      const node = speakers.get(m.name)?.node;
+      if (node) node.port.postMessage(m.channels, m.channels.map((c) => c.buffer));
+      return;
+    }
+    case 'status':
+      return renderStatus(m.tick, m.running, m.ticksPerSecond);
+    case 'save':
+      if (opened) void store.put(keyOf.save(opened.root, m.name), m.bytes).then(renderContent);
+      return;
+    case 'view':
+      return renderView(m.view);
+    case 'snapshot':
+      void store.put(`${keyOf.states(m.state.design)}${String(Date.now()).padStart(16, '0')}`, { saved: Date.now(), state: m.state } satisfies Kept).then(renderStates);
+      return;
+  }
+};
+
+function showError(message: string | null): void {
+  const e = el('error');
+  e.hidden = message === null;
+  e.textContent = message ?? '';
+}
+
+// ----- status, content, save states ------------------------------------------------------------------------------
+
+function renderStatus(tick: number, running: boolean, ticksPerSecond: number): void {
+  const clock = opened?.info.clock;
+  let speed = '';
+  if (running && clock) {
+    const declared = Number(clock.num) / Number(clock.den);
+    speed = ` · ${Math.round((ticksPerSecond / declared) * 100)}% of ${declared} ticks/s`;
+  } else if (running) {
+    speed = ` · ${Math.round(ticksPerSecond)} ticks/s (no host clock)`;
+  }
+  el('status').textContent = `tick ${tick}${speed} · ${running ? 'running' : 'paused'}`;
+  el('status').dataset.tick = String(tick);
+  el('status').dataset.running = String(running);
+  requestView();
+}
+
+async function renderContent(): Promise<void> {
+  const o = opened;
+  if (!o) return;
+  const body = el('content').querySelector('tbody')!;
+  const rows: HTMLTableRowElement[] = [];
+  for (const m of o.info.media) {
+    const kept = await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(o.root, m.name));
+    const input = make('input', { type: 'file' });
+    input.dataset.media = m.name;
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      await store.put(keyOf.media(o.root, m.name), { file: f.name, bytes });
+      post({ t: 'load', name: m.name, bytes: bytes.slice() });
+      await renderContent();
+    };
+    const forget = make('button', { textContent: 'Forget', disabled: !kept });
+    forget.onclick = () => void store.remove(keyOf.media(o.root, m.name)).then(renderContent);
+    rows.push(make('tr', {}, make('td', {}, 'media'), make('td', {}, m.name), make('td', {}, `up to ${m.bytes} bytes`),
+      make('td', {}, kept ? `${kept.file}, ${kept.bytes.length} bytes` : 'nothing'),
+      make('td', {}, make('label', { className: 'file', title: 'Loaded at the current tick; Reset restarts with it' }, 'Supply…', input), ' ', forget)));
+  }
+  for (const s of o.info.save) {
+    const kept = await store.get<Uint8Array>(keyOf.save(o.root, s.name));
+    const forget = make('button', { textContent: 'Forget', disabled: !kept, title: 'The running machine keeps its memory until Reset' });
+    forget.onclick = () => void store.remove(keyOf.save(o.root, s.name)).then(renderContent);
+    rows.push(make('tr', {}, make('td', {}, 'save'), make('td', {}, s.name), make('td', {}, `${s.bytes} bytes`),
+      make('td', {}, kept ? `${kept.length} bytes` : 'nothing'), make('td', {}, forget)));
+  }
+  body.replaceChildren(...rows);
+}
+
+async function renderStates(): Promise<void> {
+  const o = opened;
+  if (!o) return;
+  const prefix = keyOf.states(o.design);
+  const list = el('states');
+  const items: HTMLLIElement[] = [];
+  for (const k of await store.keys(prefix)) {
+    const kept = await store.get<Kept>(k);
+    if (!kept) continue;
+    const restore = make('button', { textContent: 'Restore' });
+    restore.onclick = () => post({ t: 'restore', state: kept.state });
+    const remove = make('button', { textContent: 'Delete' });
+    remove.onclick = () => void store.remove(k).then(renderStates);
+    items.push(make('li', {}, `tick ${kept.state.tick} · ${kept.state.hash.slice(0, 12)}… · ${new Date(kept.saved).toLocaleString()} `, restore, ' ', remove));
+  }
+  list.replaceChildren(...items);
+}
+
+// ----- input -----------------------------------------------------------------------------------------------------
+
+function renderBindings(): void {
+  const c = controls;
+  if (!c || !opened) return;
+  const root = opened.root;
+  const body = el('bindings').querySelector('tbody')!;
+  const saveBindings = () => {
+    void store.put(keyOf.bindings(root), c.bindings);
+    renderBindings();
+  };
+  body.replaceChildren(...c.bindings.map((b) => {
+    const key = make('button', { textContent: b.key ?? '—' });
+    key.onclick = () => {
+      key.textContent = 'press a key…';
+      c.bindNext(b, 'key', saveBindings);
+    };
+    const pad = make('button', { textContent: describePad(b.pad) });
+    pad.onclick = () => {
+      pad.textContent = 'press a gamepad control…';
+      c.bindNext(b, 'pad', saveBindings);
+    };
+    const held = make('td', { className: 'num' });
+    held.dataset.port = b.port;
+    held.dataset.bit = String(b.bit);
+    return make('tr', {}, make('td', {}, b.port), make('td', { className: 'num' }, String(b.bit)), make('td', {}, key), make('td', {}, pad), held);
+  }));
+  renderHeld();
+}
+
+function renderHeld(): void {
+  for (const td of el('bindings').querySelectorAll<HTMLElement>('td[data-port]')) {
+    td.textContent = (controls!.value(td.dataset.port!) >> BigInt(td.dataset.bit!)) & 1n ? '1' : '0';
+  }
+}
+
+const typing = (t: EventTarget | null) => t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
+window.addEventListener('keydown', (e) => {
+  resumeSound();
+  if (typing(e.target)) return;
+  if (controls?.keyDown(e.code)) e.preventDefault();
+});
+window.addEventListener('keyup', (e) => {
+  if (controls?.keyUp(e.code)) e.preventDefault();
+});
+window.addEventListener('blur', () => controls?.releaseAll());
+window.addEventListener('pointerdown', resumeSound);
+const pollPads = () => {
+  controls?.poll();
+  requestAnimationFrame(pollPads);
+};
+requestAnimationFrame(pollPads);
+
+// ----- the state view --------------------------------------------------------------------------------------------
+
+const hex = (v: bigint, width: number) => v.toString(16).padStart(Math.ceil(width / 4), '0');
+const MEM_ROWS = 16;
+const MEM_COLUMNS = 16;
+
+function requestView(): void {
+  if (!opened || !el<HTMLDetailsElement>('state-panel').open) return;
+  const memory = el<HTMLSelectElement>('mem').value || null;
+  const from = Math.max(0, Number(el<HTMLInputElement>('mem-from').value) || 0);
+  post({ t: 'view', memory, from, count: MEM_ROWS * MEM_COLUMNS });
+}
+
+function renderView(v: StateView): void {
+  el('state-head').textContent = `tick ${v.tick} · state hash ${v.hash}`;
+  el('state-head').dataset.hash = v.hash;
+  const rows = [
+    ...v.regs.map((x) => ['register', x] as const),
+    ...v.inputs.map((x) => ['input', x] as const),
+    ...v.signals.map((x) => ['signal', x] as const),
+  ];
+  const next = new Map<string, bigint>();
+  el('state').querySelector('tbody')!.replaceChildren(...rows.map(([kind, x]) => {
+    const id = `${kind} ${x.path}`;
+    next.set(id, x.value);
+    const changed = previous.has(id) && previous.get(id) !== x.value;
+    const tr = make('tr', { className: changed ? 'changed' : '' }, make('td', {}, kind), make('td', {}, x.path),
+      make('td', { className: 'num' }, `u${x.width}`), make('td', { className: 'num' }, `0x${hex(x.value, x.width)} (${x.value})`));
+    tr.dataset.path = x.path;
+    tr.dataset.value = String(x.value);
+    return tr;
+  }));
+  previous = next;
+  const sel = el<HTMLSelectElement>('mem');
+  if (sel.options.length !== v.mems.length) {
+    const keep = sel.value;
+    sel.replaceChildren(...v.mems.map((m) => make('option', { value: m.path, textContent: `${m.path} (u${m.width} × ${m.size})` })));
+    if (keep) sel.value = keep;
+    if (v.window === null && v.mems.length > 0) requestView();
+  }
+  const w = v.window;
+  if (!w) return void (el('mem-view').textContent = '');
+  const lines: string[] = [];
+  for (let r = 0; r * MEM_COLUMNS < w.values.length; r++) {
+    const cells = w.values.slice(r * MEM_COLUMNS, (r + 1) * MEM_COLUMNS).map((x) => hex(x, w.width));
+    lines.push(`${String(w.from + r * MEM_COLUMNS).padStart(8)}  ${cells.join(' ')}`);
+  }
+  el('mem-view').textContent = lines.join('\n');
+}
+
+// ----- buttons ---------------------------------------------------------------------------------------------------
+
+function speedFactor(): number | null {
+  const v = el<HTMLSelectElement>('speed').value;
+  return v === 'max' ? null : Number(v);
+}
+
+el('run').onclick = () => {
+  wantRunning = true;
+  post({ t: 'run' });
+};
+el('pause').onclick = () => {
+  wantRunning = false;
+  post({ t: 'pause' });
+};
+el('step').onclick = () => {
+  wantRunning = false;
+  post({ t: 'step', ticks: Math.max(1, Number(el<HTMLInputElement>('step-ticks').value) || 1), untilFrame: false });
+};
+el('step-frame').onclick = () => {
+  wantRunning = false;
+  post({ t: 'step', ticks: Number.MAX_SAFE_INTEGER, untilFrame: true });
+};
+el('speed').onchange = () => post({ t: 'speed', factor: speedFactor() });
+el('reset').onclick = () => opened && open(opened.sources, opened.label, opened.root);
+el('sound').onclick = resumeSound;
+el('snapshot').onclick = () => post({ t: 'snapshot' });
+el('bindings-reset').onclick = () => {
+  if (!controls || !opened) return;
+  controls.bindings = defaultBindings(opened.info.inputs);
+  void store.remove(keyOf.bindings(opened.root));
+  renderBindings();
+};
+el('root-go').onclick = () => opening && open(opening.sources, opening.label, el<HTMLSelectElement>('root').value);
+el('state-panel').addEventListener('toggle', requestView);
+el('mem').onchange = () => {
+  el<HTMLInputElement>('mem-from').value = '0';
+  requestView();
+};
+el('mem-from').onchange = requestView;
+const page = (d: number) => () => {
+  const f = el<HTMLInputElement>('mem-from');
+  f.value = String(Math.max(0, (Number(f.value) || 0) + d * MEM_ROWS * MEM_COLUMNS));
+  requestView();
+};
+el('mem-prev').onclick = page(-1);
+el('mem-next').onclick = page(1);
+
+el<HTMLInputElement>('file').onchange = async () => {
+  const files = [...(el<HTMLInputElement>('file').files ?? [])];
+  if (files.length === 0) return;
+  const sources = await Promise.all(files.map(async (f) => ({ file: f.name, text: await f.text() })));
+  el<HTMLSelectElement>('machine').value = '';
+  open(sources, files.map((f) => f.name).join(', '));
+};
+
+// The descriptions in the repository, which the build writes into machines.js.
+const { machines } = (await import(new URL('../machines.js', import.meta.url).href)) as { machines: Listing[] };
+const select = el<HTMLSelectElement>('machine');
+select.append(make('option', { value: '', textContent: '(from files)', disabled: true }), ...machines.map((m) => make('option', { value: m.name, textContent: m.name })));
+select.onchange = () => {
+  const m = machines.find((x) => x.name === select.value);
+  if (m) open(m.sources, m.name);
+};
+const first = machines.find((m) => m.name === new URLSearchParams(location.search).get('machine')) ?? machines[0];
+if (first) {
+  select.value = first.name;
+  open(first.sources, first.name);
+}

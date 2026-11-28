@@ -1,0 +1,266 @@
+// The worker that owns the Session. It runs the description through the host boundary, paces the run against
+// real time from the declared `host clock`, and sends the page every frame, every sample, and every change to
+// save memory. It knows nothing about any particular machine: everything it does follows from `Session.info`.
+
+import { elaborate, parse, restore as restoreState, Session, sha256, type Design, type Source } from '../src/index.ts';
+import type { FromRunner, SaveState, StateView, ToRunner } from './protocol.ts';
+
+const scope = self as unknown as {
+  postMessage(message: FromRunner, options?: { transfer: Transferable[] }): void;
+  onmessage: ((e: MessageEvent<ToRunner>) => void) | null;
+};
+const send = (m: FromRunner, transfer: Transferable[] = []): void => scope.postMessage(m, { transfer });
+
+const BUDGET_MS = 12; // the longest the worker runs ticks before it yields to messages
+const SLIP_SECONDS = 0.25; // when the run falls this far behind real time, it gives up the lost time
+
+let design: Design | null = null;
+let designId = '';
+let session: Session | null = null;
+let run = 0; // counts the Sessions this worker has started
+let generation = 0; // counts the restores that cut back this Session's log
+let tickBase = 0; // the tick of the state the Session started from
+let running = false;
+let speed: number | null = 1;
+let paceWall = 0; // performance.now() when pacing last started
+let paceTick = 0; // the Session's tick when pacing last started
+let slice = 256; // ticks per call to run, adapted so that each call is short
+let lastSave = new Map<string, string>();
+let measured = { wall: 0, tick: 0, rate: 0 };
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+// The components that no other component instantiates: each one can be the root.
+function roots(sources: Source[]): string[] {
+  const decls = sources.flatMap((s) => parse(s.text, s.file));
+  const comps = decls.flatMap((d) => (d.k === 'component' ? [d] : []));
+  const used = new Set(comps.flatMap((c) => c.members.flatMap((m) => (m.k === 'inst' ? [m.component] : []))));
+  return comps.map((c) => c.name).filter((n) => !used.has(n));
+}
+
+// A description is identified by its root and the exact text of its sources.
+function designKey(sources: Source[], root: string): string {
+  const text = JSON.stringify([root, sources.map((s) => [s.file, s.text])]);
+  return sha256(new TextEncoder().encode(text));
+}
+
+function open(sources: Source[], root: string | null): void {
+  pause();
+  let chosen = root;
+  if (chosen === null) {
+    const candidates = roots(sources);
+    if (candidates.length === 0) throw new Error('the sources declare no component');
+    if (candidates.length > 1) return send({ t: 'choose', roots: candidates });
+    chosen = candidates[0];
+  }
+  design = elaborate(sources, chosen);
+  designId = designKey(sources, chosen);
+  startSession(null);
+  const s = session!;
+  lastSave = new Map(s.info.save.map((x) => [x.name, sha256(s.read(x.name))]));
+  send({ t: 'opened', info: s.info, root: chosen, design: designId, run });
+  status();
+}
+
+function startSession(from: SaveState | null): void {
+  session = new Session(design!);
+  run++;
+  generation = 0;
+  tickBase = 0;
+  if (from) {
+    restoreState(session.machine, from.state);
+    tickBase = from.tick;
+  }
+}
+
+const tick = (): number => tickBase + (session ? session.tick : 0);
+
+function status(): void {
+  send({ t: 'status', tick: tick(), running, ticksPerSecond: measured.rate });
+}
+
+// Runs `ticks` ticks and sends the newest frame of each video output, the samples of each audio output, and any
+// changed save memory.
+function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
+  const s = session!;
+  const latest = new Map<string, { width: number; height: number; rgba: Uint8Array }>();
+  const audio = s.info.audio.map((a) => a.channels.map(() => [] as Int32Array[]));
+  let left = ticks;
+  const start = performance.now();
+  while (left > 0) {
+    const t0 = performance.now();
+    const out = s.run(Math.min(left, slice), { untilFrame });
+    const dt = performance.now() - t0;
+    left -= out.ticks;
+    for (const f of out.frames) latest.set(f.name, f);
+    out.audio.forEach((a, k) => a.channels.forEach((c, j) => audio[k][j].push(c)));
+    if (dt < 1 && out.ticks === slice) slice *= 2;
+    else if (dt > 4 && slice > 1) slice = Math.max(1, slice >> 1);
+    if (untilFrame && out.frames.length > 0) break;
+    if (performance.now() - start > BUDGET_MS) break;
+  }
+  for (const [name, f] of latest) send({ t: 'frame', name, width: f.width, height: f.height, rgba: f.rgba }, [f.rgba.buffer]);
+  if (withAudio) {
+    s.info.audio.forEach((a, k) => {
+      const channels = a.channels.map((c, j) => {
+        const scale = 2 ** (c.bits - 1);
+        const parts = audio[k][j];
+        const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+        let n = 0;
+        for (const p of parts) for (const v of p) out[n++] = v / scale;
+        return out;
+      });
+      if (channels[0].length > 0) send({ t: 'audio', name: a.name, channels }, channels.map((c) => c.buffer));
+    });
+  }
+}
+
+function checkSave(): void {
+  const s = session!;
+  for (const x of s.info.save) {
+    const bytes = s.read(x.name);
+    const h = sha256(bytes);
+    if (lastSave.get(x.name) !== h) {
+      lastSave.set(x.name, h);
+      send({ t: 'save', name: x.name, bytes }, [bytes.buffer]);
+    }
+  }
+}
+
+function ticksPerSecond(): number | null {
+  const c = session?.info.clock;
+  return c && speed !== null ? (Number(c.num) / Number(c.den)) * speed : null;
+}
+
+function pace(): void {
+  timer = null;
+  if (!running || !session) return;
+  const now = performance.now();
+  const rate = ticksPerSecond();
+  let want: number;
+  if (rate === null) {
+    want = Number.MAX_SAFE_INTEGER;
+  } else {
+    want = Math.floor(paceTick + ((now - paceWall) / 1000) * rate) - session.tick;
+    if (want > rate * SLIP_SECONDS) {
+      // The host cannot keep up: let real time pass without the machine rather than run ever further behind.
+      paceWall = now;
+      paceTick = session.tick;
+      want = Math.ceil(rate * 0.02);
+    }
+  }
+  if (want > 0) advance(want, false, true);
+  if (now - measured.wall >= 500) {
+    if (measured.wall > 0) measured.rate = ((tick() - measured.tick) * 1000) / (now - measured.wall);
+    measured = { wall: now, tick: tick(), rate: measured.rate };
+    checkSave();
+    status();
+  }
+  timer = setTimeout(pace, rate === null ? 0 : 4);
+}
+
+function resume(): void {
+  if (running || !session) return;
+  running = true;
+  paceWall = performance.now();
+  paceTick = session.tick;
+  measured = { wall: paceWall, tick: tick(), rate: 0 };
+  pace();
+  status();
+}
+
+function pause(): void {
+  running = false;
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+  measured.rate = 0;
+  if (session) {
+    checkSave();
+    status();
+  }
+}
+
+function snapshot(): SaveState {
+  const s = session!;
+  const snap = s.snapshot();
+  return { design: designId, run, generation, tick: tickBase + snap.tick, logLength: snap.logLength, state: snap.state, hash: s.hash() };
+}
+
+function restore(state: SaveState): void {
+  if (state.design !== designId) throw new Error('that save state belongs to a different description');
+  const wasRunning = running;
+  pause();
+  const s = session!;
+  if (state.run === run && state.generation === generation && state.logLength <= s.log.length) {
+    // A state from this Session's own history: the Session returns to it, log and all.
+    s.restore({ tick: state.tick - tickBase, logLength: state.logLength, state: state.state });
+    generation++;
+  } else {
+    // Any other state of this description starts a new Session from that state.
+    startSession(state);
+  }
+  lastSave = new Map();
+  checkSave();
+  if (wasRunning) resume();
+  else status();
+}
+
+function view(memory: string | null, from: number, count: number): StateView {
+  const s = session!;
+  const d = s.design;
+  const m = s.machine;
+  const sig = (i: number) => ({ path: d.signals[i].path, width: d.signals[i].width, value: m.sigs[i] });
+  let window: StateView['window'] = null;
+  if (memory !== null) {
+    const slot = m.memSlot(memory);
+    const cells = m.mems[slot];
+    const start = Math.max(0, Math.min(from, cells.length - 1));
+    window = { path: memory, width: d.mems[slot].width, from: start, values: cells.slice(start, start + count) };
+  }
+  return {
+    tick: tick(),
+    hash: s.hash(),
+    regs: d.regs.map((r, i) => ({ path: r.path, width: r.width, value: m.regs[i] })),
+    inputs: d.host.inputs.map(sig),
+    signals: d.signals.map((_, i) => i).filter((i) => d.signals[i].role !== 'input').map(sig),
+    mems: d.mems.map((x) => ({ path: x.path, width: x.width, size: x.size })),
+    window,
+  };
+}
+
+scope.onmessage = (e) => {
+  const m = e.data;
+  try {
+    if (m.t === 'open') return open(m.sources, m.root);
+    if (!session) throw new Error('no description is open');
+    switch (m.t) {
+      case 'run':
+        return resume();
+      case 'pause':
+        return pause();
+      case 'step':
+        pause();
+        advance(m.ticks, m.untilFrame, false);
+        checkSave();
+        return status();
+      case 'speed':
+        speed = m.factor;
+        paceWall = performance.now();
+        paceTick = session.tick;
+        return;
+      case 'input':
+        return session.setInput(m.name, m.value);
+      case 'load':
+        session.load(m.name, m.bytes);
+        if (session.info.save.some((x) => x.name === m.name)) lastSave.set(m.name, sha256(session.read(m.name)));
+        return;
+      case 'snapshot':
+        return send({ t: 'snapshot', state: snapshot() });
+      case 'restore':
+        return restore(m.state);
+      case 'view':
+        return send({ t: 'view', view: view(m.memory, m.from, m.count) });
+    }
+  } catch (err) {
+    send({ t: 'error', message: (err as Error).message });
+  }
+};

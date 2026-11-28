@@ -7,10 +7,13 @@
     "node": ">=22.21"
   },
   "scripts": {
-    "test": "tsc -p . && node --use-env-proxy --test \"test/**/*.test.ts\""
+    "build": "node web/build.ts",
+    "serve": "node web/build.ts && node web/serve.ts",
+    "test": "tsc -p . && node web/build.ts && node --use-env-proxy --test \"test/**/*.test.ts\""
   },
   "devDependencies": {
     "@types/node": "22.20.7",
+    "playwright-core": "1.63.0",
     "typescript": "5.9.3"
   }
 }

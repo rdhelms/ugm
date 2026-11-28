@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- connect-src 'none': the page cannot send anything anywhere; everything a person supplies stays in this browser. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Universal Game Machine</title>
+<link rel="stylesheet" href="web/style.css">
+<script type="module" src="web/app.js"></script>
+</head>
+<body>
+<header>
+  <h1>UGM</h1>
+  <label>Description <select id="machine"></select></label>
+  <label class="file">Open .ugm files… <input id="file" type="file" accept=".ugm" multiple></label>
+  <span id="root-choice" hidden><label>Root component <select id="root"></select></label> <button id="root-go">Open</button></span>
+  <span id="title"></span>
+</header>
+<p id="error" role="alert" hidden></p>
+
+<main>
+  <section id="screens" aria-label="Video outputs"></section>
+
+  <section class="bar" aria-label="Run controls">
+    <button id="run">Run</button>
+    <button id="pause">Pause</button>
+    <label>Step <input id="step-ticks" type="number" min="1" value="1"> ticks</label>
+    <button id="step">Step</button>
+    <button id="step-frame">Step to next frame</button>
+    <label>Speed <select id="speed">
+      <option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option>
+      <option value="2">2×</option><option value="4">4×</option><option value="max">as fast as possible</option>
+    </select></label>
+    <button id="reset">Reset</button>
+    <button id="sound" hidden>Turn sound on</button>
+    <span id="status"></span>
+  </section>
+
+  <details open>
+    <summary>Save states</summary>
+    <button id="snapshot">Save state</button>
+    <ol id="states"></ol>
+  </details>
+
+  <details open>
+    <summary>Content</summary>
+    <p class="note">Content you supply is kept only in this browser. It is never uploaded.</p>
+    <table id="content"><thead><tr><th>Kind</th><th>Name</th><th>Holds</th><th>Kept here</th><th></th></tr></thead><tbody></tbody></table>
+  </details>
+
+  <details>
+    <summary>Input</summary>
+    <p class="note">Each bit of each input port can be bound to a key and a gamepad control.</p>
+    <table id="bindings"><thead><tr><th>Port</th><th>Bit</th><th>Key</th><th>Gamepad</th><th>Held</th></tr></thead><tbody></tbody></table>
+    <button id="bindings-reset">Default bindings</button>
+  </details>
+
+  <details id="state-panel">
+    <summary>State</summary>
+    <p id="state-head"></p>
+    <table id="state"><thead><tr><th>Kind</th><th>Path</th><th>Width</th><th>Value</th></tr></thead><tbody></tbody></table>
+    <p>
+      <label>Memory <select id="mem"></select></label>
+      <label>from <input id="mem-from" type="number" min="0" value="0"></label>
+      <button id="mem-prev">◀</button> <button id="mem-next">▶</button>
+    </p>
+    <pre id="mem-view"></pre>
+  </details>
+
+  <details>
+    <summary>Host interface</summary>
+    <pre id="info"></pre>
+  </details>
+</main>
+</body>
+</html>
