@@ -449,6 +449,9 @@ component rp2c02 {
   proc evaluate() {
     if dt[0] == 1 {
       eval_latch = oam[oam_addr];
+      if eval_state == OVERFLOW && eval_copy == 0 && in_range(oam[oam_addr]) == 1 {
+        overflow = 1; // the flag is set in the dot that reads a Y in range, not in the dot that acts on it
+      }
       return;
     }
     if eval_state == DONE {
@@ -491,10 +494,9 @@ component rp2c02 {
         }
       }
     } else {
-      // OVERFLOW: a sprite in range sets the flag; otherwise the address advances by 5, to the next sprite and
+      // OVERFLOW: a sprite in range (which has set the flag); otherwise the address advances by 5, to the next sprite and
       // the next byte within it, so that later reads take other bytes for Y.
       if in_range(eval_latch) == 1 {
-        overflow = 1;
         oam_addr = oam_addr + 1;
         eval_copy = 3;
       } else {
