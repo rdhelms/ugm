@@ -2,7 +2,7 @@
 // real time from the declared `host clock`, and sends the page every frame, every sample, and every change to
 // save memory. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
-import { decodeState, elaborate, restore as restoreState, Session, sha256, type Design, type Source, type Tier } from '../src/index.ts';
+import { applyMod, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { roots } from './roots.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
@@ -17,6 +17,7 @@ const BUDGET_MS = 12; // the longest the worker runs ticks before it yields to m
 const SLIP_SECONDS = 0.25; // when the run falls this far behind real time, it gives up the lost time
 
 let design: Design | null = null;
+let lenses: Lenses | null = null;
 let tier: Tier | null = null; // null: the reference interpreter
 let designId = '';
 let session: Session | null = null;
@@ -73,7 +74,26 @@ function designKey(sources: Source[], root: string): string {
   return sha256(new TextEncoder().encode(text));
 }
 
-async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice): Promise<void> {
+// The lenses of the root, from the lenses.json whose root it is; an error in that file is reported, not thrown.
+function lensesFor(d: Design, texts: string[]): { lenses: Lenses | null; error: string | null } {
+  for (const text of texts) {
+    let data: unknown;
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      return { lenses: null, error: `lenses.json: ${(e as Error).message}` };
+    }
+    if ((data as { root?: unknown } | null)?.root !== d.root) continue;
+    try {
+      return { lenses: parseLenses(data, d), error: null };
+    } catch (e) {
+      return { lenses: null, error: `lenses.json: ${(e as Error).message}` };
+    }
+  }
+  return { lenses: null, error: null };
+}
+
+async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice, lensTexts: string[]): Promise<void> {
   pause();
   let chosen = root;
   if (chosen === null) {
@@ -84,13 +104,15 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
   }
   const d = elaborate(sources, chosen);
   const t = await tierFor(d, choice);
+  const l = lensesFor(d, lensTexts);
   design = d;
+  lenses = l.lenses;
   tier = t.tier;
   designId = designKey(sources, chosen);
   startSession(null);
   const s = session!;
   lastSave = new Map(s.info.save.map((x) => [x.name, sha256(s.read(x.name))]));
-  send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name });
+  send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name, lenses: l.lenses, lensError: l.error });
   status();
 }
 
@@ -267,6 +289,56 @@ function view(memory: string | null, from: number, count: number): StateView {
   };
 }
 
+// Before the first tick: the content of every lens target, and the mod applied to it.
+function start(mod: Mod | null): void {
+  const s = session!;
+  const keys = [...new Set((lenses?.lenses ?? []).map((l) => targetKey(l.target)))];
+  const base = readContents(s, keys);
+  let current = base;
+  let modError: string | null = null;
+  if (mod && lenses) {
+    try {
+      current = applyMod(mod, base, lenses).contents;
+      writeContents(s, new Map([...current].filter(([k]) => k in mod.base)));
+    } catch (e) {
+      modError = (e as Error).message;
+      current = base;
+    }
+  }
+  lastSave = new Map(s.info.save.map((x) => [x.name, sha256(s.read(x.name))]));
+  send({ t: 'contents', base: Object.fromEntries(base), current: Object.fromEntries(current), mod: modError === null ? mod : null, modError });
+}
+
+function live(): void {
+  const keys = [...new Set((lenses?.lenses ?? []).map((l) => targetKey(l.target)))];
+  send({ t: 'live', contents: Object.fromEntries(readContents(session!, keys)) });
+}
+
+// A state edit is not an input, so the Session's log could not reproduce it: the edited state starts a new Session.
+function write(contents: Record<string, Uint8Array>): void {
+  const wasRunning = running;
+  pause();
+  writeContents(session!, new Map(Object.entries(contents)));
+  if (Object.keys(contents).some((k) => !k.startsWith('storage:'))) startSession(snapshot());
+  if (wasRunning) resume();
+  else status();
+  live();
+}
+
+function check(id: number, sources: Source[], root: string | null): void {
+  const t0 = performance.now();
+  let candidates: string[] = [];
+  try {
+    candidates = roots(sources);
+    const chosen = root !== null && candidates.includes(root) ? root : candidates.length === 1 ? candidates[0] : null;
+    if (candidates.length === 0) throw new Error('the sources declare no component');
+    if (chosen !== null) elaborate(sources, chosen);
+    send({ t: 'checked', id, roots: candidates, root: chosen, error: null, at: null, ms: performance.now() - t0 });
+  } catch (e) {
+    send({ t: 'checked', id, roots: candidates, root: null, error: (e as Error).message, at: e instanceof DescriptionError ? e.pos : null, ms: performance.now() - t0 });
+  }
+}
+
 // Messages are handled one at a time, in order, even while opening a description waits for its program.
 let queue: Promise<void> = Promise.resolve();
 scope.onmessage = (e) => {
@@ -275,9 +347,16 @@ scope.onmessage = (e) => {
 
 async function handle(m: ToRunner): Promise<void> {
   try {
-    if (m.t === 'open') return await open(m.sources, m.root, m.roots, m.tier);
+    if (m.t === 'open') return await open(m.sources, m.root, m.roots, m.tier, m.lenses);
+    if (m.t === 'check') return check(m.id, m.sources, m.root);
     if (!session) throw new Error('no description is open');
     switch (m.t) {
+      case 'start':
+        return start(m.mod);
+      case 'read':
+        return live();
+      case 'write':
+        return write(m.contents);
       case 'run':
         return resume();
       case 'pause':
@@ -306,6 +385,6 @@ async function handle(m: ToRunner): Promise<void> {
         return send({ t: 'view', view: view(m.memory, m.from, m.count) });
     }
   } catch (err) {
-    send({ t: 'error', message: (err as Error).message });
+    send({ t: 'error', message: (err as Error).message, at: err instanceof DescriptionError ? err.pos : null });
   }
 }

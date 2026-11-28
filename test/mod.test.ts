@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  applyMod, applyUndo, BASE_RUN, checkMod, compose, decode, diffMod, elaborate, fingerprint, MOD_FORMAT, parseLenses, parseMod,
+  applyMod, applyUndo, BASE_RUN, checkMod, compose, decode, diffMod, elaborate, encode, lensEdits, withValueAt, fingerprint, MOD_FORMAT, parseLenses, parseMod,
   readContents, Session, writeContents, type Contents, type Lens, type Mod,
 } from '../src/index.ts';
 import { root, sources } from './load.ts';
@@ -114,6 +114,18 @@ test('a mod can edit machine state through a lens', () => {
   assert.deepEqual(checkMod(mod, state, lenses), []);
   writeContents(s, applyMod(mod, state, lenses).contents);
   assert.equal(s.machine.reg('x'), 3n);
+});
+
+test('lensEdits gives one edit for each number that differs, and the mod it makes gives the edited content', () => {
+  const sprite = lens('sprite');
+  const before = decode(sprite, original);
+  const after = withValueAt(withValueAt(before, [0, 0], 1), [7, 7], 1);
+  const edits = lensEdits('sprite', before, after);
+  assert.deepEqual(edits, [{ lens: 'sprite', path: [0, 0], value: 1 }, { lens: 'sprite', path: [7, 7], value: 1 }]);
+  assert.deepEqual(lensEdits('sprite', before, before), []);
+  const mod: Mod = { format: MOD_FORMAT, machine: 'square', base: { [CART]: fingerprint(original) }, edits };
+  assert.deepEqual(checkMod(mod, base(), lenses), []);
+  assert.deepEqual(applyMod(mod, base(), lenses).contents.get(CART), encode(sprite, after, original));
 });
 
 test('mod files are validated', () => {

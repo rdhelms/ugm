@@ -6,13 +6,23 @@
 import * as store from './store.ts';
 import { Controls, defaultBindings, describeKey, describePad, type Binding } from './controls.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
+import { lensView } from './lensview.ts';
+import { download, zip } from './zip.ts';
 import type { HostInfo, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
+import type { Pos } from '../src/syntax.ts';
+import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
+import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
-type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; original: boolean; claims: Claim[] };
-type Opened = { sources: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content };
+type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; lenses: Source | null; original: boolean; claims: Claim[] };
+// lensFiles: the lenses.json files that came with the sources.
+type Opened = { sources: Source[]; lensFiles: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content; lenses: Lenses | null };
+// A description the person is making or changing, kept in this browser: its files (.ugm sources and lenses.json
+// files), the root to open, and the original content it came with.
+type Work = { id: string; name: string; files: Source[]; root: string | null; content: Content; updated: number };
+type KeptMod = { name: string; saved: number; mod: Mod };
 type Kept = { saved: number; state: SaveState };
 
 const el = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -34,10 +44,12 @@ const keyOf = {
   save: (root: string, name: string) => `save/${root}/${name}`,
   bindings: (root: string) => `bindings/${root}`,
   states: (design: string) => `state/${design}/`,
+  work: (id: string) => `work/${id}`,
+  mods: (machine: string) => `mod/${machine}/`,
 };
 
 let opened: Opened | null = null;
-let opening: { sources: Source[]; label: string; content: Content; roots: string[] | null } | null = null;
+let opening: { sources: Source[]; lensFiles: Source[]; label: string; content: Content; roots: string[] | null } | null = null;
 let wantRunning = true;
 let controls: Controls | null = null;
 const screens = new Map<string, CanvasRenderingContext2D>();
@@ -48,15 +60,20 @@ let previous = new Map<string, bigint>(); // values in the last state view, to m
 
 // `roots`: the components that can be the root, lowest level first, when the listing knows them; the first opens
 // unless `root` names another, and the person can choose among them. Otherwise the runner finds them, and asks.
-function open(sources: Source[], label: string, root: string | null = null, content: Content = null, roots: string[] | null = null): void {
+function open(sources: Source[], label: string, root: string | null = null, content: Content = null, roots: string[] | null = null, lensFiles: Source[] = []): void {
   delete document.body.dataset.ready; // set again once the description is open and its input is mapped
   show('player');
   el('name').textContent = label;
   document.title = `${label} · Play · UGM`;
-  opening = { sources, label, content, roots };
+  opening = { sources, lensFiles, label, content, roots };
   const chosen = root ?? roots?.[0] ?? null;
   showRoots(roots ?? [], chosen);
-  post({ t: 'open', sources, root: chosen, roots, tier: el<HTMLSelectElement>('tier').value as TierChoice });
+  post({ t: 'open', sources, root: chosen, roots, tier: el<HTMLSelectElement>('tier').value as TierChoice, lenses: lensFiles.map((f) => f.text) });
+}
+
+// Opens the opened description again from its first tick, with the mod that `applied` names.
+function restart(): void {
+  if (opened) open(opened.sources, opened.label, opened.root, opened.content, null, opened.lensFiles);
 }
 
 function showRoots(roots: string[], chosen: string | null): void {
@@ -66,10 +83,22 @@ function showRoots(roots: string[], chosen: string | null): void {
   el('root-choice').hidden = roots.length < 2;
 }
 
-async function onOpened(info: HostInfo, root: string, design: string, tier: string): Promise<void> {
-  const o: Opened = { sources: opening!.sources, root, info, design, label: opening!.label, content: opening!.content };
+async function onOpened(info: HostInfo, root: string, design: string, tier: string, lenses: Lenses | null, lensError: string | null): Promise<void> {
+  const o: Opened = { sources: opening!.sources, lensFiles: opening!.lensFiles, root, info, design, label: opening!.label, content: opening!.content, lenses };
   opened = o;
   showError(null);
+  if (work && work.root !== root) {
+    work.root = root;
+    saveWork();
+  }
+  if (work) showCheck({ error: lensError, at: null, ok: `Running · root ${root} · ${tier}` });
+  el('lens-panel').hidden = lenses === null && lensError === null;
+  el('lens-error').hidden = lensError === null;
+  el('lens-error').textContent = lensError ?? '';
+  if (lenses === null) {
+    lensState = null;
+    el('lens-editor').replaceChildren();
+  }
   el('name').textContent = o.label;
   el('title').textContent = `${o.label} — root ${root} — ${tier}`;
   el('title').dataset.tier = tier;
@@ -91,6 +120,8 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
     const bytes = (await store.get<Uint8Array>(keyOf.save(root, s.name))) ?? own(o, s.name)?.bytes;
     if (bytes) post({ t: 'load', name: s.name, bytes });
   }
+  // The worker reads the base content of the lenses' targets, applies the mod, and answers with 'contents'.
+  post({ t: 'start', mod: applied && lenses && applied.mod.machine === lenses.machine ? applied.mod : null });
   await renderContent();
   await renderStates();
   el<HTMLSelectElement>('mem').replaceChildren();
@@ -163,12 +194,20 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
   const m = e.data;
   switch (m.t) {
     case 'opened':
-      void onOpened(m.info, m.root, m.design, m.tier);
+      void onOpened(m.info, m.root, m.design, m.tier, m.lenses, m.lensError);
+      return;
+    case 'live':
+      return onLive(m.contents);
+    case 'contents':
+      return onContents(m.base, m.current, m.mod, m.modError);
+    case 'checked':
+      if (m.id === checkId) showCheck({ error: m.error, at: m.at, ok: `Elaborates · ${m.root === null ? `${m.roots.length} possible roots` : `root ${m.root}`} · ${Math.round(m.ms)} ms · Run to see it` });
       return;
     case 'choose':
       if (opening) opening.roots = m.roots;
       return showRoots(m.roots, null);
     case 'error':
+      if (work) showCheck({ error: m.message, at: m.at, ok: '' });
       return showError(m.message);
     case 'frame': {
       const ctx = screens.get(m.name);
@@ -412,8 +451,8 @@ el('step-frame').onclick = () => {
   post({ t: 'step', ticks: Number.MAX_SAFE_INTEGER, untilFrame: true });
 };
 el('speed').onchange = () => post({ t: 'speed', factor: speedFactor() });
-el('reset').onclick = () => opened && open(opened.sources, opened.label, opened.root, opened.content);
-el('tier').onchange = () => opened && open(opened.sources, opened.label, opened.root, opened.content);
+el('reset').onclick = restart;
+el('tier').onchange = restart;
 el('sound').onclick = resumeSound;
 el('snapshot').onclick = () => post({ t: 'snapshot' });
 el('bindings-reset').onclick = () => {
@@ -422,7 +461,7 @@ el('bindings-reset').onclick = () => {
   void store.remove(keyOf.bindings(opened.root));
   renderBindings();
 };
-el('root-go').onclick = () => opening && open(opening.sources, opening.label, el<HTMLSelectElement>('root').value, opening.content, opening.roots);
+el('root-go').onclick = () => opening && open(opening.sources, opening.label, el<HTMLSelectElement>('root').value, opening.content, opening.roots, opening.lensFiles);
 el('state-panel').addEventListener('toggle', requestView);
 el('mem').onchange = () => {
   el<HTMLInputElement>('mem-from').value = '0';
@@ -440,10 +479,426 @@ el('mem-next').onclick = page(1);
 el<HTMLInputElement>('file').onchange = async () => {
   const files = [...(el<HTMLInputElement>('file').files ?? [])];
   if (files.length === 0) return;
-  const sources = await Promise.all(files.map(async (f) => ({ file: f.name, text: await f.text() })));
+  const read = await Promise.all(files.map(async (f) => ({ file: f.name, text: await f.text() })));
   el<HTMLInputElement>('file').value = '';
   history.replaceState(null, '', location.pathname);
-  open(sources, files.map((f) => f.name).join(', '));
+  leaveWork();
+  applied = null;
+  open(read.filter((f) => !isLensFile(f)), files.map((f) => f.name).join(', '), null, null, null, read.filter(isLensFile));
+};
+
+// ----- making: the person's own copy of a description ----------------------------------------------------------
+
+let work: Work | null = null;
+let workFile = 0; // the index in work.files of the file in the editor
+let checkId = 0; // the latest check asked of the worker; older answers are ignored
+let errorAt: Pos | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let checkTimer: ReturnType<typeof setTimeout> | null = null;
+
+const isLensFile = (f: Source): boolean => f.file === 'lenses.json' || f.file.endsWith('/lenses.json');
+const sourcesOf = (w: Work): Source[] => w.files.filter((f) => !isLensFile(f));
+const lensFilesOf = (w: Work): Source[] => w.files.filter(isLensFile);
+const dirOf = (file: string): string => file.slice(0, file.lastIndexOf('/') + 1);
+const randomId = (): string => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+const slug = (name: string): string => name.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'ugm';
+
+function openWork(w: Work): void {
+  work = w;
+  workFile = 0;
+  el('make-start').hidden = true;
+  el('make-work').hidden = false;
+  el('make-panel').classList.add('wide');
+  el<HTMLDetailsElement>('make-panel').open = true;
+  el<HTMLInputElement>('work-name').value = w.name;
+  showFiles();
+  runWork();
+}
+
+function leaveWork(): void {
+  work = null;
+  el('make-start').hidden = false;
+  el('make-work').hidden = true;
+  el('make-panel').classList.remove('wide');
+}
+
+function runWork(): void {
+  if (!work) return;
+  open(sourcesOf(work), work.name, work.root, work.content, null, lensFilesOf(work));
+}
+
+function saveWork(): void {
+  if (!work) return;
+  const w = work;
+  w.updated = Date.now();
+  if (saveTimer !== null) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => void store.put(keyOf.work(w.id), w), 250);
+}
+
+// Elaborates the sources as they are now, a moment after the person stops typing.
+function checkSoon(): void {
+  if (checkTimer !== null) clearTimeout(checkTimer);
+  checkTimer = setTimeout(() => {
+    if (!work) return;
+    for (const f of lensFilesOf(work)) {
+      try {
+        JSON.parse(f.text);
+      } catch (e) {
+        checkId++;
+        return showCheck({ error: `${f.file}: ${(e as Error).message}`, at: null, ok: '' });
+      }
+    }
+    post({ t: 'check', id: ++checkId, sources: sourcesOf(work), root: work.root });
+  }, 250);
+}
+
+function showFiles(): void {
+  const w = work!;
+  const sel = el<HTMLSelectElement>('work-file');
+  sel.replaceChildren(...w.files.map((f, i) => make('option', { value: String(i), textContent: f.file })));
+  sel.value = String(workFile);
+  el<HTMLButtonElement>('file-remove').disabled = w.files.length < 2;
+  const code = el<HTMLTextAreaElement>('code');
+  code.value = w.files[workFile].text;
+  code.scrollTop = 0;
+  renderGutter();
+}
+
+function renderGutter(): void {
+  const lines = el<HTMLTextAreaElement>('code').value.split('\n').length;
+  const marked = work && errorAt && errorAt.file === work.files[workFile].file ? errorAt.line : 0;
+  const numbers = (from: number, to: number) => Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => String(from + i)).join('\n');
+  const g = el('gutter');
+  if (marked >= 1 && marked <= lines) {
+    g.replaceChildren(numbers(1, marked - 1) + (marked > 1 ? '\n' : ''), make('span', { className: 'error-line' }, String(marked)), (marked < lines ? '\n' : '') + numbers(marked + 1, lines));
+  } else {
+    g.replaceChildren(numbers(1, lines));
+  }
+  g.scrollTop = el('code').scrollTop;
+}
+
+// Shows the result of elaborating or running the sources: the error and where it is, or `ok`.
+function showCheck(r: { error: string | null; at: Pos | null; ok: string }): void {
+  const c = el('check');
+  errorAt = r.error === null ? null : r.at;
+  c.dataset.state = r.error === null ? 'ok' : 'error';
+  if (r.error === null) {
+    c.replaceChildren(r.ok);
+  } else if (r.at) {
+    const at = r.at;
+    const go = make('button', { className: 'link', textContent: `${at.file}:${at.line}:${at.col}` });
+    go.onclick = () => goTo(at);
+    const prefix = `${at.file}:${at.line}:${at.col}: `;
+    c.replaceChildren(go, ' ', r.error.startsWith(prefix) ? r.error.slice(prefix.length) : r.error);
+  } else {
+    c.replaceChildren(r.error);
+  }
+  if (work) renderGutter();
+}
+
+// Shows a place in the sources: its file in the editor, with its line selected.
+function goTo(at: Pos): void {
+  const w = work;
+  if (!w) return;
+  const i = w.files.findIndex((f) => f.file === at.file);
+  if (i < 0) return;
+  if (i !== workFile) {
+    workFile = i;
+    showFiles();
+  }
+  const code = el<HTMLTextAreaElement>('code');
+  const lines = code.value.split('\n');
+  const start = lines.slice(0, at.line - 1).reduce((n, l) => n + l.length + 1, 0);
+  code.focus();
+  code.setSelectionRange(start + Math.max(0, at.col - 1), start + (lines[at.line - 1]?.length ?? 0));
+  const lineHeight = parseFloat(getComputedStyle(code).lineHeight) || 18;
+  code.scrollTop = Math.max(0, (at.line - 1) * lineHeight - code.clientHeight / 3);
+  renderGutter();
+}
+
+const code = el<HTMLTextAreaElement>('code');
+code.oninput = () => {
+  if (!work) return;
+  work.files[workFile].text = code.value;
+  renderGutter();
+  saveWork();
+  checkSoon();
+};
+code.onscroll = () => (el('gutter').scrollTop = code.scrollTop);
+code.onkeydown = (e) => {
+  if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    code.setRangeText('  ', code.selectionStart, code.selectionEnd, 'end');
+    code.dispatchEvent(new Event('input'));
+  } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    runWork();
+  }
+};
+el('work-file').onchange = () => {
+  workFile = Number(el<HTMLSelectElement>('work-file').value);
+  showFiles();
+};
+el('work-name').onchange = () => {
+  if (!work) return;
+  work.name = el<HTMLInputElement>('work-name').value.trim() || work.name;
+  el('name').textContent = work.name;
+  saveWork();
+};
+el('work-run').onclick = runWork;
+el('file-add').onclick = () => {
+  const w = work;
+  if (!w) return;
+  const name = el<HTMLInputElement>('file-new').value.trim();
+  const file = name.includes('/') ? name : dirOf(w.files[workFile].file) + name;
+  if (!/^[A-Za-z0-9._/-]+$/.test(name) || !(file.endsWith('.ugm') || isLensFile({ file, text: '' }))) {
+    return showCheck({ error: 'A new file needs a name that ends in .ugm, or the name lenses.json, made of letters, digits, ".", "_", "-" and "/".', at: null, ok: '' });
+  }
+  if (w.files.some((f) => f.file === file)) return showCheck({ error: `There is already a file ${file}.`, at: null, ok: '' });
+  w.files.push({ file, text: '' });
+  workFile = w.files.length - 1;
+  el<HTMLInputElement>('file-new').value = '';
+  showFiles();
+  saveWork();
+  code.focus();
+};
+el('file-remove').onclick = () => {
+  const w = work;
+  if (!w || w.files.length < 2) return;
+  w.files.splice(workFile, 1);
+  workFile = Math.max(0, workFile - 1);
+  showFiles();
+  saveWork();
+  checkSoon();
+};
+el('work-export').onclick = () => {
+  const w = work;
+  if (!w) return;
+  const enc = new TextEncoder();
+  const files = w.files.map((f) => ({ name: f.file, bytes: enc.encode(f.text) }));
+  // The original content is saved beside the lenses.json that names it (lens.ts `Lenses.content`).
+  const dir = dirOf((lensFilesOf(w)[0] ?? w.files[0]).file);
+  for (const c of Object.values(w.content?.storages ?? {})) files.push({ name: dir + c.file, bytes: Uint8Array.from(atob(c.base64), (ch) => ch.charCodeAt(0)) });
+  download(`${slug(w.name)}.zip`, zip(files), 'application/zip');
+};
+el('work-delete').onclick = async () => {
+  const b = el<HTMLButtonElement>('work-delete');
+  if (!work) return;
+  if (b.dataset.confirm !== 'yes') {
+    b.dataset.confirm = 'yes';
+    b.textContent = 'Delete it from this browser';
+    setTimeout(() => {
+      delete b.dataset.confirm;
+      b.textContent = 'Delete';
+    }, 4000);
+    return;
+  }
+  await store.remove(keyOf.work(work.id));
+  location.href = location.pathname;
+};
+el('make-copy').onclick = async () => {
+  const o = opened ?? (opening && { ...opening, root: null });
+  if (!o) return;
+  const w: Work = { id: randomId(), name: `${o.label} copy`, files: [...o.sources, ...o.lensFiles].map((f) => ({ ...f })), root: o.root, content: o.content, updated: Date.now() };
+  await store.put(keyOf.work(w.id), w);
+  history.replaceState(null, '', `?work=${w.id}`);
+  openWork(w);
+};
+
+// ----- making: content through lenses, and mods --------------------------------------------------------------------
+
+// The content of every lens target before any change (base), and as the person has changed it (edited).
+let lensState: { lenses: Lenses; base: Contents; edited: Contents } | null = null;
+let applied: { name: string; mod: Mod } | null = null; // the mod that the machine starts with
+const pages = new Map<string, number>(); // what each lens editor shows (lensview.ts)
+
+const lensOf = (name: string): Lens | undefined => lensState?.lenses.lenses.find((l) => l.name === name);
+
+function onContents(base: Record<string, Uint8Array>, current: Record<string, Uint8Array>, mod: Mod | null, modError: string | null): void {
+  const lenses = opened?.lenses;
+  if (!lenses) return;
+  const same = lensState?.lenses.machine === lenses.machine;
+  lensState = { lenses, base: new Map(Object.entries(base)), edited: new Map(Object.entries(current).map(([k, v]) => [k, v.slice()])) };
+  if (!same) pages.clear();
+  if (mod === null) applied = null;
+  const problems = el('mod-problems');
+  problems.hidden = modError === null;
+  problems.textContent = modError === null ? '' : `The mod was not applied: ${modError}`;
+  const sel = el<HTMLSelectElement>('lens');
+  const keep = sel.value;
+  sel.replaceChildren(...lenses.lenses.map((l) => make('option', { value: l.name, textContent: l.name })));
+  if (lenses.lenses.some((l) => l.name === keep)) sel.value = keep;
+  if (showingLive()) {
+    liveState = null;
+    post({ t: 'read' });
+  }
+  renderLens();
+  renderEditCount();
+  renderRunning();
+  void renderMods();
+}
+
+// The running machine's content of every lens target, as last read, and as it was when read (to mark changes).
+let liveState: { read: Contents; now: Contents } | null = null;
+const showingLive = (): boolean => el<HTMLSelectElement>('lens-source').value === 'live';
+
+let writes = 0; // writes sent whose answer has not come yet; their answer only confirms what the editor shows
+
+function onLive(contents: Record<string, Uint8Array>): void {
+  if (writes > 0) return void writes--;
+  const now = new Map(Object.entries(contents));
+  // After a write, what was read before stays the reference for marking changes.
+  liveState = { read: liveState?.read ?? new Map([...now].map(([k, v]) => [k, v.slice()])), now };
+  if (showingLive()) renderLens();
+}
+
+function renderLens(): void {
+  const st = lensState;
+  const lens = lensOf(el<HTMLSelectElement>('lens').value);
+  const live = showingLive();
+  el('mod-tools').hidden = live;
+  el('live-note').hidden = !live;
+  el('lens-read').hidden = !live;
+  if (!st || !lens || (live && !liveState)) return void el('lens-editor').replaceChildren();
+  const key = targetKey(lens.target);
+  el('lens-about').textContent = `${key}${lens.at ? ` from bit ${lens.at}` : ''}`;
+  const shown = live ? liveState!.now : st.edited;
+  const before = live ? liveState!.read : st.base;
+  const set = (path: Path, v: Value) => {
+    const c = shown.get(key)!;
+    try {
+      const next = encode(lens, withValueAt(decode(lens, c), path, v), c);
+      shown.set(key, next);
+      el('lens-error').hidden = true;
+      if (live) {
+        writes++;
+        post({ t: 'write', contents: { [key]: next.slice() } });
+      }
+    } catch (e) {
+      el('lens-error').hidden = false;
+      el('lens-error').textContent = (e as Error).message;
+    }
+    if (!live) renderEditCount();
+  };
+  el('lens-editor').replaceChildren(lensView(lens, decode(lens, shown.get(key)!), decode(lens, before.get(key)!), set, pages));
+}
+
+// The person's changes, as a mod: one lens edit for each number or symbol that differs from the base content. (Where
+// two lenses show the same bits, a change shows through both, and the mod holds both edits, which write the same.)
+function changes(): Mod | null {
+  const st = lensState;
+  if (!st) return null;
+  const edits: Edit[] = [];
+  const base: Record<string, string> = {};
+  for (const l of st.lenses.lenses) {
+    const key = targetKey(l.target);
+    const found = lensEdits(l.name, decode(l, st.base.get(key)!), decode(l, st.edited.get(key)!));
+    if (found.length > 0) base[key] = fingerprint(st.base.get(key)!);
+    edits.push(...found);
+  }
+  return { format: MOD_FORMAT, machine: st.lenses.machine, base, edits };
+}
+
+function renderEditCount(): void {
+  const n = changes()?.edits.length ?? 0;
+  el('edit-count').textContent = n === 0 ? 'No changes' : `${n} ${n === 1 ? 'change' : 'changes'}`;
+  el('edit-count').dataset.count = String(n);
+  el<HTMLButtonElement>('mod-save').disabled = n === 0;
+  el<HTMLButtonElement>('edits-discard').disabled = n === 0;
+}
+
+function renderRunning(): void {
+  const r = el('mod-running');
+  if (!applied) return void r.replaceChildren('The machine is running with its content as it is.');
+  const off = make('button', { className: 'link', textContent: 'Run without it' });
+  off.onclick = () => {
+    applied = null;
+    restart();
+  };
+  r.replaceChildren(`The machine is running with the mod “${applied.name}”. `, off);
+}
+
+async function renderMods(): Promise<void> {
+  const st = lensState;
+  if (!st) return;
+  const items: HTMLLIElement[] = [];
+  for (const k of await store.keys(keyOf.mods(st.lenses.machine))) {
+    const kept = await store.get<KeptMod>(k);
+    if (!kept) continue;
+    const apply = make('button', { textContent: 'Apply', className: 'button small' });
+    apply.onclick = () => {
+      applied = { name: kept.name, mod: kept.mod };
+      restart();
+    };
+    const save = make('button', { textContent: 'Export', className: 'button small' });
+    save.onclick = () => download(`${slug(kept.name)}.mod.json`, JSON.stringify(kept.mod, null, 1) + '\n', 'application/json');
+    const remove = make('button', { textContent: 'Delete', className: 'button small quiet' });
+    remove.onclick = () => void store.remove(k).then(renderMods);
+    const n = kept.mod.edits.length;
+    items.push(make('li', { dataset: { mod: kept.name } },
+      make('span', { className: 'state-tick' }, kept.name),
+      make('span', { className: 'state-meta' }, `${n} ${n === 1 ? 'edit' : 'edits'} · ${new Date(kept.saved).toLocaleString()}`),
+      make('span', { className: 'state-actions' }, apply, ' ', save, ' ', remove)));
+  }
+  el('mods').replaceChildren(...items);
+}
+
+async function keepMod(name: string, mod: Mod): Promise<void> {
+  await store.put(`${keyOf.mods(mod.machine)}${String(Date.now()).padStart(16, '0')}`, { name, saved: Date.now(), mod } satisfies KeptMod);
+  await renderMods();
+}
+
+el('lens').onchange = renderLens;
+el('lens-source').onchange = () => {
+  liveState = null;
+  if (showingLive()) post({ t: 'read' });
+  renderLens();
+};
+el('lens-read').onclick = () => {
+  liveState = null;
+  post({ t: 'read' });
+};
+el('edits-run').onclick = () => {
+  const mod = changes();
+  applied = mod && mod.edits.length > 0 ? { name: 'your changes', mod } : null;
+  restart();
+};
+el('edits-discard').onclick = () => {
+  const st = lensState;
+  if (!st) return;
+  st.edited = new Map([...st.base].map(([k, v]) => [k, v.slice()]));
+  renderLens();
+  renderEditCount();
+};
+el('mod-save').onclick = async () => {
+  const st = lensState;
+  const mod = changes();
+  if (!st || !mod || mod.edits.length === 0) return;
+  const problems = checkMod(mod, st.base, st.lenses);
+  const p = el('mod-problems');
+  p.hidden = problems.length === 0;
+  p.textContent = problems.length === 0 ? '' : `This mod cannot be kept, because it would hold content that is not yours: ${problems.join('; ')}.`;
+  if (problems.length > 0) return;
+  const input = el<HTMLInputElement>('mod-name');
+  await keepMod(input.value.trim() || `${st.lenses.machine} mod`, mod);
+  input.value = '';
+};
+el<HTMLInputElement>('mod-file').onchange = async () => {
+  const input = el<HTMLInputElement>('mod-file');
+  const f = input.files?.[0];
+  input.value = '';
+  const st = lensState;
+  if (!f || !st) return;
+  const p = el('mod-problems');
+  try {
+    const mod = parseMod(JSON.parse(await f.text()));
+    if (mod.machine !== st.lenses.machine) throw new Error(`it is a mod of ${mod.machine}, not of ${st.lenses.machine}`);
+    p.hidden = true;
+    await keepMod(f.name.replace(/\.mod\.json$|\.json$/, ''), mod);
+  } catch (e) {
+    p.hidden = false;
+    p.textContent = `That file is not a mod of this machine: ${(e as Error).message}`;
+  }
 };
 
 // ----- the library -----------------------------------------------------------------------------------------------
@@ -474,21 +929,44 @@ function card(m: Listing): HTMLLIElement {
   return make('li', {}, link);
 }
 
-function renderLibrary(machines: Listing[]): void {
-  const shelf = (title: string, list: Listing[]) => list.length === 0 ? [] : [make('section', { className: 'shelf' },
-    make('h2', { className: 'section-title' }, title), make('ul', { className: 'cards' }, ...list.map(card)))];
+// A card for a description the person keeps in this browser.
+function workCard(w: Work): HTMLLIElement {
+  const sources = w.files.filter((f) => !isLensFile(f)).length;
+  return make('li', {}, make('a', { className: 'card', href: `?work=${encodeURIComponent(w.id)}` },
+    make('span', { className: 'kicker original' }, 'Kept in this browser'),
+    make('h3', {}, w.name),
+    make('span', { className: 'card-roots' }, `${w.root ?? 'no root chosen'} · ${sources} ${sources === 1 ? 'source' : 'sources'}`),
+    make('span', { className: 'card-meta' }, `Changed ${new Date(w.updated).toLocaleString()}`),
+    make('span', { className: 'card-go', ariaHidden: 'true' }, 'Edit →')));
+}
+
+async function renderLibrary(machines: Listing[]): Promise<void> {
+  const shelf = <T>(title: string, list: T[], f: (x: T) => HTMLLIElement) => list.length === 0 ? [] : [make('section', { className: 'shelf' },
+    make('h2', { className: 'section-title' }, title), make('ul', { className: 'cards' }, ...list.map(f)))];
+  const works: Work[] = [];
+  for (const k of await store.keys('work/')) {
+    const w = await store.get<Work>(k);
+    if (w) works.push(w);
+  }
+  works.sort((a, b) => b.updated - a.updated);
   el('shelves').replaceChildren(
-    ...shelf('Made in UGM', machines.filter((m) => m.original)),
-    ...shelf('Existing machines', machines.filter((m) => !m.original)));
+    ...shelf('Your work', works, workCard),
+    ...shelf('Made in UGM', machines.filter((m) => m.original), card),
+    ...shelf('Existing machines', machines.filter((m) => !m.original), card));
 }
 
 // The descriptions in the repository, which the build writes into machines.js.
 const { machines } = (await import(new URL('../machines.js', import.meta.url).href)) as { machines: Listing[] };
-renderLibrary(machines);
-const asked = new URLSearchParams(location.search).get('machine');
+const params = new URLSearchParams(location.search);
+const asked = params.get('machine');
+const askedWork = params.get('work');
 const first = machines.find((m) => m.name === asked);
-if (first) open(first.sources, first.name, null, first.content, first.roots);
+const kept = askedWork === null ? undefined : await store.get<Work>(keyOf.work(askedWork));
+if (kept) openWork(kept);
+else if (first) open(first.sources, first.name, null, first.content, first.roots, first.lenses ? [first.lenses] : []);
 else {
+  await renderLibrary(machines);
   show('library');
   if (asked !== null) showError(`The repository has no description named "${asked}".`);
+  if (askedWork !== null) showError('This browser keeps no work by that name. Work is kept only in the browser it was made in.');
 }

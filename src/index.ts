@@ -10,4 +10,4 @@ export { Session, replay, type HostInfo, type InputEvent, type VideoFrame, type 
 export { sha256 } from './sha256.ts';
 export type * from './ir.ts';
 export { parseLenses, decode, encode, generate, valueAt, withValueAt, targetKey, targetBytes, type Lens, type Lenses, type Layout, type Value, type Target, type Path } from './lens.ts';
-export { parseMod, applyMod, applyUndo, compose, diffMod, checkMod, fingerprint, readTarget, readContents, writeContents, parseTargetKey, MOD_FORMAT, BASE_RUN, type Mod, type Edit, type Contents, type Undo } from './mod.ts';
+export { parseMod, applyMod, applyUndo, compose, diffMod, lensEdits, checkMod, fingerprint, readTarget, readContents, writeContents, parseTargetKey, MOD_FORMAT, BASE_RUN, type Mod, type Edit, type Contents, type Undo } from './mod.ts';

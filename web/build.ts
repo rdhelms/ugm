@@ -43,6 +43,7 @@ export type Machine = {
   roots: string[]; // the components of the directory's own sources that can be the root
   // The machine's original content, for the storages of its root: storage name -> file name and bytes in base64.
   content: { root: string; storages: Record<string, { file: string; base64: string }> } | null;
+  lenses: { file: string; text: string } | null; // its lenses.json, as written
   original: boolean; // its claims.json says it was made in UGM
   claims: Claim[]; // the claims of its claims.json
 };
@@ -70,7 +71,9 @@ export function machines(): Machine[] {
           [storage, { file, base64: readFileSync(join(dir, d, file)).toString('base64') }])),
       };
       const claims = claimsOf(join(dir, d));
-      return { name: d, sources, roots: roots(sources, own), content, original: claims?.original ?? false, claims: claims?.claims ?? [] };
+      const lensFile = join(dir, d, 'lenses.json');
+      const lenses = existsSync(lensFile) ? { file: `machines/${d}/lenses.json`, text: readFileSync(lensFile, 'utf8') } : null;
+      return { name: d, sources, roots: roots(sources, own), content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [] };
     });
 }
 

@@ -5,12 +5,14 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { crc32 } from 'node:zlib';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
 import { machines } from '../web/build.ts';
 import { declaredPolicy, staticPolicy } from '../web/site/pages.ts';
 import { root } from './load.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
+import { fingerprint, parseMod } from '../src/index.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -377,6 +379,121 @@ describe('the browser host', () => {
     const level = await peak();
     await page.keyboard.up('KeyZ');
     assert.ok(Math.abs(level - 0.25) < 0.01, `peak ${level}`); // the tone is ±0x2000 of 16 bits
+    await context.close();
+  });
+});
+
+// The files of a zip archive whose entries are stored (web/zip.ts), each checked against its CRC-32.
+function unzip(bytes: Buffer): Map<string, string> {
+  const out = new Map<string, string>();
+  const end = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  let at = bytes.readUInt32LE(end + 16);
+  for (let n = bytes.readUInt16LE(end + 10); n > 0; n--) {
+    const size = bytes.readUInt32LE(at + 20);
+    const nameLength = bytes.readUInt16LE(at + 28);
+    const name = bytes.subarray(at + 46, at + 46 + nameLength).toString('utf8');
+    const local = bytes.readUInt32LE(at + 42);
+    const data = bytes.subarray(local + 30 + bytes.readUInt16LE(local + 26), local + 30 + bytes.readUInt16LE(local + 26) + size);
+    assert.equal(crc32(data), bytes.readUInt32LE(at + 16), name);
+    out.set(name, data.toString('utf8'));
+    at += 46 + nameLength;
+  }
+  return out;
+}
+
+const pixelAt = (page: Page, x: number, y: number) =>
+  page.$eval('canvas[data-name="screen"]', (c, [x, y]) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(x, y, 1, 1).data), [x, y]);
+
+describe('making in the browser', () => {
+  test('edits a copy of a description: an error shows at its file and line, the edit runs, is kept, and exports as files', async () => {
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await openApp(context);
+    await page.click('#make-panel summary');
+    await page.click('#make-copy');
+    await ready(page);
+    assert.match(page.url(), /\?work=[0-9a-f]{16}$/);
+    assert.equal(await page.inputValue('#work-file option:checked'), '0');
+    assert.equal(await page.$eval('#work-file option:checked', (o) => o.textContent), 'machines/square/square.ugm');
+    const text = await page.inputValue('#code');
+    const line = text.split('\n').findIndex((l) => l.includes("8'h40")) + 1;
+    // An unknown name: the check shows the file and line, and the gutter marks the line.
+    await page.fill('#code', text.replace("8'h40", 'no_such_name'));
+    await page.waitForSelector('#check[data-state="error"]');
+    assert.match((await page.textContent('#check'))!, new RegExp(`^machines/square/square\\.ugm:${line}:\\d+ `));
+    await page.click('#check .link');
+    assert.equal(await page.textContent('#gutter .error-line'), String(line));
+    // The fix changes the background's blue from 0x40 to 0xC0, and the edit runs on the reference interpreter.
+    await page.fill('#code', text.replace("8'h40", "8'hC0"));
+    await page.waitForSelector('#check[data-state="ok"]');
+    await page.click('#work-run');
+    await page.waitForSelector('#title[data-tier="reference interpreter"]');
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 2 * 3072);
+    await pause(page);
+    assert.deepEqual(await pixelAt(page, 10, 3), [40, 15, 0xc0, 255]);
+    // The work is kept in this browser: a later visit opens it with the edit, and the library lists it.
+    await page.reload();
+    await ready(page);
+    assert.match(await page.inputValue('#code'), /8'hC0/);
+    await page.goto(`${server.url}play/`);
+    await page.waitForSelector('.shelf .card:has(h3:text-is("square copy"))');
+    await page.click('.card:has(h3:text-is("square copy"))');
+    await ready(page);
+    // Exported, the files are the edited sources, the lenses and the original content.
+    const [saved] = await Promise.all([page.waitForEvent('download'), page.click('#work-export')]);
+    assert.equal(saved.suggestedFilename(), 'square-copy.zip');
+    const files = unzip(readFileSync((await saved.path())!));
+    assert.deepEqual([...files.keys()], ['machines/square/square.ugm', 'machines/square/lenses.json', 'machines/square/cartridge.bin']);
+    assert.match(files.get('machines/square/square.ugm')!, /8'hC0/);
+    assert.equal(files.get('machines/square/lenses.json'), readFileSync(join(root, 'machines/square/lenses.json'), 'utf8'));
+    await context.close();
+  });
+
+  test('edits content through a lens into a mod that holds only the change, applies it, exports it, and edits the running machine', async () => {
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await openApp(context);
+    const background = await pixelAt(page, 28, 20);
+    await page.click('#lens-panel summary');
+    await page.selectOption('#lens', 'sprite');
+    // The sprite is an 8x8 array of 1-bit numbers, so its editor is a grid painted with 0 or 1.
+    await page.click('.lens-brush[data-value="1"]');
+    await page.click('.lens-cell[data-path="0.0"]');
+    await page.waitForSelector('#edit-count[data-count="1"]');
+    await page.click('#edits-run');
+    await page.waitForSelector('#mod-running:has-text("your changes")');
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 2 * 3072);
+    assert.notDeepEqual(await pixelAt(page, 28, 20), background);
+    // Saved as a mod, it holds the one edit and the fingerprint of the cartridge it was made for.
+    await page.fill('#mod-name', 'corner');
+    await page.click('#mod-save');
+    await page.waitForSelector('#mods li[data-mod="corner"]');
+    const [saved] = await Promise.all([page.waitForEvent('download'), page.click('#mods li[data-mod="corner"] button:text("Export")')]);
+    assert.equal(saved.suggestedFilename(), 'corner.mod.json');
+    const mod = parseMod(JSON.parse(readFileSync((await saved.path())!, 'utf8')));
+    assert.deepEqual(mod.edits, [{ lens: 'sprite', path: [0, 0], value: 1 }]);
+    assert.deepEqual(mod.base, { 'storage:cartridge': fingerprint(readFileSync(join(root, 'machines/square/cartridge.bin'))) });
+    // Without it, the machine draws its own sprite; applied from the list, the change is back.
+    await page.click('#mod-running .link');
+    await page.waitForSelector('#mod-running:not(:has-text("your changes"))');
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 2 * 3072);
+    assert.deepEqual(await pixelAt(page, 28, 20), background);
+    await page.click('#mods li[data-mod="corner"] button:text("Apply")');
+    await page.waitForSelector('#mod-running:has-text("corner")');
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 2 * 3072);
+    assert.notDeepEqual(await pixelAt(page, 28, 20), background);
+    // The running machine, through a lens of a register: the change is a state edit, at once.
+    await pause(page);
+    await page.selectOption('#lens-source', 'live');
+    await page.selectOption('#lens', 'position');
+    const field = page.locator('#lens-editor input.lens-input').first();
+    await field.fill('3');
+    await field.press('Enter');
+    await page.waitForSelector('#lens-editor input.lens-input.changed');
+    const t = await tickOf(page);
+    assert.equal((await stateAt(page, t)).values.get('x'), 3n);
     await context.close();
   });
 });

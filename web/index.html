@@ -13,7 +13,7 @@
 </head>
 <body class="site app">
 <!-- site navigation -->
-<input id="file" type="file" accept=".ugm" multiple hidden>
+<input id="file" type="file" accept=".ugm,.json" multiple hidden>
 <main id="main">
 <p id="error" role="alert" hidden></p>
 
@@ -23,6 +23,7 @@
     <h1>The library</h1>
     <p class="lede">Every description in the repository, run in this browser by one runtime. A machine made in UGM starts with its own content; any other runs the content you supply, which stays in this browser.</p>
     <p class="actions"><label class="button" for="file">Open .ugm files…</label></p>
+    <p class="note">To make a game, open any description and choose Edit a copy under Description.</p>
   </header>
   <div id="shelves"></div>
 </section>
@@ -71,6 +72,57 @@
   </section>
 
   <div class="tools">
+    <details id="make-panel" class="panel">
+      <summary>Description</summary>
+      <div id="make-start">
+        <p class="note">Change this description, or make a game from it, in a copy that is kept only in this browser until you export it. You can also open a description from .ugm files (and its lenses.json) on this computer; they are never uploaded.</p>
+        <p class="row"><button id="make-copy" class="button small primary">Edit a copy</button> <label class="button small" for="file">Open files…</label></p>
+      </div>
+      <div id="make-work" hidden>
+        <p class="row">
+          <input id="work-name" class="text" aria-label="Name of this copy">
+          <button id="work-run" class="button small primary" title="Ctrl+Enter">Run</button>
+          <button id="work-export" class="button small">Export files</button>
+          <button id="work-delete" class="button small quiet">Delete</button>
+        </p>
+        <p class="row">
+          <label class="field">File <select id="work-file"></select></label>
+          <button id="file-remove" class="button small quiet">Remove</button>
+          <span class="row-end"><input id="file-new" class="text" placeholder="new.ugm" aria-label="Name of a new file"> <button id="file-add" class="button small">Add file</button></span>
+        </p>
+        <div class="code"><pre id="gutter" aria-hidden="true"></pre><textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Source"></textarea></div>
+        <p id="check" class="check" aria-live="polite"></p>
+      </div>
+    </details>
+
+    <details id="lens-panel" class="panel" hidden>
+      <summary>Lenses</summary>
+      <p class="note">Change this machine's content through its lenses. Your changes are kept as a mod, which holds only what you changed and applies to the content when the machine starts.</p>
+      <p class="row"><label class="field">Lens <select id="lens"></select></label> <span id="lens-about" class="muted mono"></span></p>
+      <p class="row"><label class="field">Show <select id="lens-source">
+        <option value="start" selected>the content the machine starts with</option>
+        <option value="live">the running machine</option>
+      </select></label> <button id="lens-read" class="button small" hidden>Read again</button></p>
+      <p id="live-note" class="note" hidden>Each change is written into the running machine at once. It changes this run only, and is not kept in a mod.</p>
+      <p id="lens-error" class="problems" hidden></p>
+      <div id="lens-editor"></div>
+      <div id="mod-tools">
+      <p class="row">
+        <span id="edit-count" class="muted"></span>
+        <button id="edits-run" class="button small primary">Run with changes</button>
+        <button id="edits-discard" class="button small">Discard changes</button>
+      </p>
+      <p class="row">
+        <input id="mod-name" class="text" placeholder="Name of the mod" aria-label="Name of the mod">
+        <button id="mod-save" class="button small">Save as mod</button>
+        <label class="button small">Import mod…<input id="mod-file" type="file" accept=".json"></label>
+      </p>
+      <p id="mod-problems" class="problems" hidden></p>
+      <p id="mod-running" class="note"></p>
+      <ol id="mods" class="states"></ol>
+      </div>
+    </details>
+
     <details open class="panel">
       <summary>Save states</summary>
       <ol id="states" class="states"></ol>
@@ -107,11 +159,6 @@
       <div class="scroll"><pre id="info"></pre></div>
     </details>
 
-    <details class="panel">
-      <summary>Description</summary>
-      <p class="note">Open a description from .ugm files on this computer. They are read in this browser and never uploaded.</p>
-      <p><label class="button small" for="file">Open .ugm files…</label></p>
-    </details>
   </div>
 </section>
 </main>

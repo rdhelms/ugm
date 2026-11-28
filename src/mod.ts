@@ -153,6 +153,19 @@ function changedRuns(a: Uint8Array, b: Uint8Array): { offset: number; length: nu
   return runs;
 }
 
+// The lens edits that turn `before` into `after`, two values that lens `lens` shows: one edit for each number or
+// symbol that differs, at its path, holding only the new value.
+export function lensEdits(lens: string, before: Value, after: Value, path: Path = []): Edit[] {
+  if (Array.isArray(before) && Array.isArray(after)) {
+    if (before.length !== after.length) throw new Error(`${lens}: the values have different lengths at ${JSON.stringify(path)}`);
+    return before.flatMap((b, i) => lensEdits(lens, b, after[i], [...path, i]));
+  }
+  if (typeof before === 'object' && typeof after === 'object' && !Array.isArray(before) && !Array.isArray(after)) {
+    return Object.keys(before).flatMap((k) => lensEdits(lens, before[k], after[k], [...path, k]));
+  }
+  return before === after ? [] : [{ lens, path, value: after }];
+}
+
 // A mod of raw edits that turns `base` into `edited`: one edit per run of changed bytes, holding only new bytes.
 export function diffMod(machine: string, base: Contents, edited: Contents): Mod {
   const mod: Mod = { format: MOD_FORMAT, machine, base: {}, edits: [] };

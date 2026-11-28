@@ -1,6 +1,7 @@
 // The messages between the page (app.ts) and the worker that runs the Session (runner.ts).
 
-import type { HostInfo, Source } from '../src/index.ts';
+import type { HostInfo, Lenses, Mod, Source } from '../src/index.ts';
+import type { Pos } from '../src/syntax.ts';
 
 // A save state: a Session snapshot, and which Session of which description it was taken in.
 export type SaveState = {
@@ -17,7 +18,19 @@ export type SaveState = {
 export type TierChoice = 'compiled' | 'reference';
 
 export type ToRunner =
-  | { t: 'open'; sources: Source[]; root: string | null; roots: string[] | null; tier: TierChoice } // roots: the candidates, when known
+  // roots: the candidates, when known. lenses: the text of each lenses.json that came with the sources; the one whose
+  // root is the opened root gives the description's lenses.
+  | { t: 'open'; sources: Source[]; root: string | null; roots: string[] | null; tier: TierChoice; lenses: string[] }
+  // Sent once the storages are loaded and before the first tick: the worker reads the content of every lens target
+  // (the base), applies the mod to it, if one is given, and answers with 'contents'.
+  | { t: 'start'; mod: Mod | null }
+  // Elaborates sources without running them, and answers with 'checked'.
+  | { t: 'check'; id: number; sources: Source[]; root: string | null }
+  // Reads the content of every lens target in the running machine, and answers with 'live'.
+  | { t: 'read' }
+  // Writes content into the running machine (storage through the host boundary, memories and registers as a state
+  // edit, from which a new Session starts), and answers with 'live'.
+  | { t: 'write'; contents: Record<string, Uint8Array> }
   | { t: 'run' }
   | { t: 'pause' }
   | { t: 'step'; ticks: number; untilFrame: boolean }
@@ -41,9 +54,14 @@ export type StateView = {
 };
 
 export type FromRunner =
-  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string; tier: string }
+  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string; tier: string; lenses: Lenses | null; lensError: string | null }
   | { t: 'choose'; roots: string[] } // the sources have more than one possible root component
-  | { t: 'error'; message: string }
+  | { t: 'error'; message: string; at: Pos | null } // at: where in the sources, for an error in a description
+  // Content by target key (lens.ts): before the mod, and as the machine starts. modError: why the mod was not applied.
+  | { t: 'contents'; base: Record<string, Uint8Array>; current: Record<string, Uint8Array>; mod: Mod | null; modError: string | null }
+  // roots: the components that can be the root; root: the one elaborated, if any.
+  | { t: 'live'; contents: Record<string, Uint8Array> }
+  | { t: 'checked'; id: number; roots: string[]; root: string | null; error: string | null; at: Pos | null; ms: number }
   | { t: 'frame'; name: string; width: number; height: number; rgba: Uint8Array }
   | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1
   | { t: 'status'; tick: number; running: boolean; ticksPerSecond: number }
