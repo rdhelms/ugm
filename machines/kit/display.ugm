@@ -12,8 +12,10 @@
 //            [27:24] palette, [28] flip left-right, [29] flip top-bottom, [31] shown; a hidden sprite draws nothing
 //   color    0xRRGGBB
 //
-// The map is MAP_COLS x MAP_ROWS tiles, read from (scroll_x, scroll_y) and wrapping at its edges. Sprites are drawn
-// over the map; where sprites overlap, the one with the lower number is in front.
+// The map is MAP_COLS x MAP_ROWS tiles, read from (scroll_x, scroll_y) and wrapping at its edges. The display reads
+// the scroll in every tick, and `line` says which line it is drawing, so a game can scroll lines differently (for
+// example, a status line that stays still above a moving picture). Sprites are drawn over the map, by screen position;
+// where sprites overlap, the one with the lower number is in front.
 //
 // Timing: one tick per pixel. Each line has WIDTH ticks that draw its pixels, then one tick that clears the line
 // of sprite pixels, then SPRITES ticks that each look at one sprite and draw its row on the next line. ROWS * 8
@@ -31,6 +33,7 @@ component display(COLS: u16 = 20, ROWS: u16 = 18, MAP_COLS: u16 = 32, MAP_ROWS: 
   out pattern_addr: u16;  // the pattern row asked for: pattern * 8 + row
   out sprite_index: u8;   // the sprite asked for
   out color_index: u8;    // the palette entry asked for
+  out line: u16;          // the line being drawn, from 0 at the top; HEIGHT and on: the lines in which nothing is drawn
   out frame: u1;
 
   const WIDTH: u16 = COLS * 8;
@@ -39,7 +42,7 @@ component display(COLS: u16 = 20, ROWS: u16 = 18, MAP_COLS: u16 = 32, MAP_ROWS: 
   const LINES: u16 = ROWS * 8 + VBLANK;      // lines per frame
 
   mem fb: u24[COLS * 8 * ROWS * 8];
-  mem line: u8[COLS * 8];  // the sprite pixels of the line being drawn: [7:4] palette, [3:0] colour number (0: none)
+  mem overlay: u8[COLS * 8];  // the sprite pixels of the line being drawn: [7:4] palette, [3:0] colour number (0: none)
   reg x: u16;              // the tick within the line
   reg y: u16;              // the line
 
@@ -69,8 +72,9 @@ component display(COLS: u16 = 20, ROWS: u16 = 18, MAP_COLS: u16 = 32, MAP_ROWS: 
       ? cat(5'd0, sprite[23:16], sprite[29] == 1 ? ~sprite_row[2:0] : sprite_row[2:0])
       : cat(5'd0, tile[7:0], tile[13] == 1 ? ~map_y[2:0] : map_y[2:0]);
     bg = cat(tile[11:8], nibble(pattern, tile[12] == 1 ? ~map_x[2:0] : map_x[2:0]));
-    top = line[x < WIDTH ? x : 0];
+    top = overlay[x < WIDTH ? x : 0];
     color_index = top[3:0] != 0 ? top : bg;
+    line = y;
     frame = y == HEIGHT && x == 0;
   }
 
@@ -80,15 +84,15 @@ component display(COLS: u16 = 20, ROWS: u16 = 18, MAP_COLS: u16 = 32, MAP_ROWS: 
     }
     if x == WIDTH {
       for i: u16 in 0 .. WIDTH {
-        line[i] = 0;
+        overlay[i] = 0;
       }
     }
     if looking == 1 && sprite[31] == 1 && sprite_row < 8 {
       for i: u4 in 0 .. 8 {
         let n: u4 = nibble(pattern, sprite[28] == 1 ? ~i[2:0] : i[2:0]);
         let px: u16 = zext(sprite[7:0], 16) + zext(i, 16) - 8;
-        if n != 0 && px < WIDTH && line[px][3:0] == 0 {
-          line[px] = cat(sprite[27:24], n);
+        if n != 0 && px < WIDTH && overlay[px][3:0] == 0 {
+          overlay[px] = cat(sprite[27:24], n);
         }
       }
     }

@@ -1,0 +1,10 @@
+// The rules at one tick per frame (hollow_turns) as a level above the whole game (hollow): at every frame of the
+// game, the state of the rules in hollow_turns equals the state of the rules in hollow. Evidence: test/make.test.ts
+// runs both side by side through scripted play.
+
+link hollow_frames {
+  lower hollow;
+  higher hollow_turns;
+  at lower video.frame;
+  rules = rules;
+}

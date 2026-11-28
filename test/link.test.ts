@@ -125,3 +125,25 @@ test('a link holds on the compiled tier as on the reference interpreter', () => 
   assert.equal(runs[0].divergence, null);
   assert.deepEqual(runs[1], runs[0]);
 });
+
+// A map whose path names an instance maps every register and memory below it from the same paths below a lower
+// instance.
+const wrapped = (maps: string) => `
+  component part { reg n: u8; reg k: u4; mem m: u8[2]; tick { n = n + 1; m[n[0]] = n; } }
+  component low { inst inner: part; reg extra: u8; }
+  component high { inst p: part; }
+  link whole { lower low; higher high; at lower always; ${maps} }`;
+
+test('a map of an instance maps every register and memory below it', () => {
+  const text = (maps: string) => wrapped(maps).replace('component low {', 'component low { out always: u1; comb { always = 1; }');
+  const l = elaborateLink([{ file: 'inline.ugm', text: text('p = inner;') }], 'whole');
+  assert.deepEqual(l.maps.map((m) => [m.k, m.path]), [['reg', 'p.n'], ['reg', 'p.k'], ['mem', 'p.m']]);
+  const run = new LinkChecker(l, new Machine(l.lower), new Machine(l.higher)).run(20, 1);
+  assert.equal(run.ended, 'points');
+  const bad = (maps: string, message: RegExp) =>
+    assert.throws(() => elaborateLink([{ file: 'inline.ugm', text: text(maps) }], 'whole'), (e: unknown) => e instanceof DescriptionError && message.test(e.message));
+  bad('p = inner; p.n = inner.n;', /"p.n" is mapped twice/);
+  bad('p.k = inner.k; p = inner;', /"p.k" is mapped twice/);
+  bad('p = extra;', /has no register "extra.n"/);
+  bad('p = 1;', /an instance is mapped from an instance of the lower Design/);
+});

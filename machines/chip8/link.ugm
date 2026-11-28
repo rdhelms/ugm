@@ -1,0 +1,30 @@
+// The COSMAC VIP machine with the SUPER-CHIP instructions added (chip8_vip_extended) as an abstraction of the plain
+// COSMAC VIP machine (chip8_vip): tick by tick, the whole state is the same. Evidence: checks/chip8-link.ts runs both
+// side by side on generated programs that use only CHIP-8 instructions other than DXY0, which SUPER-CHIP gives a
+// meaning (a 16x16 sprite) that CHIP-8 does not (nothing).
+
+link chip8_extension {
+  lower chip8_vip;
+  higher chip8_vip_extended;
+  at lower always;
+  at higher always;
+  m.ram = m.ram;
+  m.program = m.program;
+  m.v = m.v;
+  m.stack = m.stack;
+  m.rpl = m.rpl;
+  m.fb = m.fb;
+  m.i = m.i;
+  m.pc = m.pc;
+  m.sp = m.sp;
+  m.dt = m.dt;
+  m.st = m.st;
+  m.hires = m.hires;
+  m.halted = m.halted;
+  m.booted = m.booted;
+  m.slot = m.slot;
+  m.frame_done = m.frame_done;
+  m.key_held = m.key_held;
+  m.random = m.random;
+  m.phase = m.phase;
+}

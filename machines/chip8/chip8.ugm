@@ -1,0 +1,318 @@
+// The CHIP-8 virtual machine, and its SUPER-CHIP 1.1 extension, with the behaviours on which interpreters differ as
+// parameters. A machine tick is 1/15360 of a second: a frame is 256 ticks (60 frames per second), and the VM runs
+// one instruction in each of the first IPF ticks of a frame. The display is 128x64 pixels; in low resolution (the
+// only one of plain CHIP-8) each pixel is 2x2.
+//
+// Sources: Cowgod's "Chip-8 Technical Reference" (instruction set, hexadecimal font), the SUPER-CHIP 1.1
+// documentation (extended instructions), and Tobias V. Langhoff's "Guide to making a CHIP-8 emulator" (the
+// behaviours on which interpreters differ). Randomness is an input: CXNN draws from a generator that the host seeds
+// through the `entropy` input before the first tick.
+// Evidence: machines/chip8/claims.json. Not described yet: XO-CHIP; SUPER-CHIP's count of colliding rows in VF
+// (here VF is 1 when any pixel collides) and its half-pixel scrolling in low resolution.
+
+component chip8(
+  SHIFT_VY: u1 = 1,        // 8XY6, 8XYE: VX = VY shifted (1), or VX shifted in place (0)
+  MEM_INCREMENT_I: u1 = 1, // FX55, FX65: I ends at I + X + 1 (1), or I is unchanged (0)
+  JUMP_VX: u1 = 0,         // BNNN: jumps to NNN + V0 (0), or to XNN + VX (1)
+  VF_RESET: u1 = 1,        // 8XY1, 8XY2, 8XY3 set VF to 0 (1), or leave it (0)
+  DISPLAY_WAIT: u1 = 1,    // DXYN ends the instructions of its frame (1), or does not (0)
+  CLIP: u1 = 1,            // sprites are cut at the edges of the display (1), or wrap around (0)
+  SCHIP: u1 = 0,           // the SUPER-CHIP 1.1 instructions are present (1), or not (0)
+  IPF: u8 = 11             // instructions per frame
+) {
+  in keys: u16;    // key k is held when bit k is 1
+  in entropy: u16; // the seed of the random generator, read in the first tick
+  out frame: u1;   // 1 in the first tick of each frame
+  out level: u16;  // the sound output, a square wave while the sound timer runs
+  out runs: u1;    // 1 in the ticks in which an instruction may run
+
+  const FONT: u8[80] = [
+    0xF0, 0x90, 0x90, 0x90, 0xF0, 0x20, 0x60, 0x20, 0x20, 0x70, 0xF0, 0x10, 0xF0, 0x80, 0xF0, 0xF0, 0x10, 0xF0, 0x10, 0xF0,
+    0x90, 0x90, 0xF0, 0x10, 0x10, 0xF0, 0x80, 0xF0, 0x10, 0xF0, 0xF0, 0x80, 0xF0, 0x90, 0xF0, 0xF0, 0x10, 0x20, 0x40, 0x40,
+    0xF0, 0x90, 0xF0, 0x90, 0xF0, 0xF0, 0x90, 0xF0, 0x10, 0xF0, 0xF0, 0x90, 0xF0, 0x90, 0x90, 0xE0, 0x90, 0xE0, 0x90, 0xE0,
+    0xF0, 0x80, 0x80, 0x80, 0xF0, 0xE0, 0x90, 0x90, 0x90, 0xE0, 0xF0, 0x80, 0xF0, 0x80, 0xF0, 0xF0, 0x80, 0xF0, 0x80, 0x80,
+  ];
+  const FONT_AT: u16 = 0x050;     // the 4x5 digits, 5 bytes each
+  const BIG_FONT_AT: u16 = 0x0A0; // the 8x10 digits of SUPER-CHIP, 10 bytes each: the 4x5 digits at twice the size
+
+  mem ram: u8[4096];
+  mem program: u8[3584]; // what the host loads; copied to 0x200 in the first tick
+  mem v: u8[16];
+  mem stack: u16[16];
+  mem rpl: u8[8];        // SUPER-CHIP's saved flags
+  mem fb: u24[8192];     // the display, 128x64, 0x000000 or 0xFFFFFF
+  reg i: u16;
+  reg pc: u16 = 0x200;
+  reg sp: u4;
+  reg dt: u8;
+  reg st: u8;
+  reg hires: u1;
+  reg halted: u1;        // after SUPER-CHIP's 00FD
+  reg booted: u1;
+  reg slot: u8;          // the tick within the frame
+  reg frame_done: u1;    // a draw has ended this frame's instructions
+  reg key_held: u5;      // FX0A: the key pressed and not yet released (16: none)
+  reg random: u16;
+  reg phase: u5;         // of the sound's square wave
+
+  comb {
+    frame = slot == 0;
+    runs = booted == 1 && slot < IPF && frame_done == 0 && halted == 0;
+    level = st != 0 ? (phase[4] == 1 ? 16'h2000 : 16'hE000) : 16'h0000;
+  }
+
+  // Doubles each of the low 4 bits of a font row: 0b1001 -> 0b11000011.
+  fn widened(row: u4) -> u8 {
+    return cat(row[3], row[3], row[2], row[2], row[1], row[1], row[0], row[0]);
+  }
+
+  proc boot() {
+    for k: u12 in 0..3584 {
+      ram[0x200 + zext(k, 16)] = program[k];
+    }
+    for k: u7 in 0..80 {
+      ram[FONT_AT + zext(k, 16)] = FONT[k];
+    }
+    for k: u8 in 0..160 {
+      let digit: u8 = k / 10;
+      let row: u8 = (k % 10) / 2;
+      ram[BIG_FONT_AT + zext(k, 16)] = widened(FONT[(digit * 5 + row)[6:0]][7:4]);
+    }
+    random = entropy == 0 ? 0xACE1 : entropy;
+    key_held = 16;
+    booted = 1;
+  }
+
+  // A 16-bit Fibonacci linear-feedback shift register (taps 16, 14, 13, 11).
+  proc next_random() {
+    let bit: u1 = random[0] ^ random[2] ^ random[3] ^ random[5];
+    random = cat(bit, random[15:1]);
+  }
+
+  fn lowest_key(held: u16) -> u5 {
+    var found: u5 = 16;
+    for k: u5 in 0..16 {
+      if found == 16 && (held >> k)[0] == 1 {
+        found = k;
+      }
+    }
+    return found;
+  }
+
+  fn at(x: u8, y: u8) -> u13 {
+    return zext(y[5:0], 13) * 128 + zext(x[6:0], 13);
+  }
+
+  // Toggles a display pixel (2x2 cells in low resolution), setting VF when it was on.
+  proc toggle(x: u8, y: u8) {
+    if hires == 1 {
+      if fb[at(x, y)] != 0 { v[15] = 1; }
+      fb[at(x, y)] = fb[at(x, y)] ^ 0xFFFFFF;
+    } else {
+      let x2: u8 = x << 1;
+      let y2: u8 = y << 1;
+      if fb[at(x2, y2)] != 0 { v[15] = 1; }
+      fb[at(x2, y2)] = fb[at(x2, y2)] ^ 0xFFFFFF;
+      fb[at(x2 + 1, y2)] = fb[at(x2 + 1, y2)] ^ 0xFFFFFF;
+      fb[at(x2, y2 + 1)] = fb[at(x2, y2 + 1)] ^ 0xFFFFFF;
+      fb[at(x2 + 1, y2 + 1)] = fb[at(x2 + 1, y2 + 1)] ^ 0xFFFFFF;
+    }
+  }
+
+  proc draw(vx: u8, vy: u8, n: u4) {
+    let big: u1 = n == 0 && SCHIP == 1;
+    let rows: u5 = big == 1 ? 16 : zext(n, 5);
+    let width: u8 = hires == 1 ? 128 : 64;
+    let height: u8 = hires == 1 ? 64 : 32;
+    let x0: u8 = vx % width;
+    let y0: u8 = vy % height;
+    v[15] = 0;
+    for r: u5 in 0..16 {
+      if r < rows {
+        let bits: u16 = big == 1 ? cat(ram[i + zext(r, 16) * 2], ram[i + zext(r, 16) * 2 + 1]) : cat(ram[i + zext(r, 16)], 8'h00);
+        for c: u5 in 0..16 {
+          let x: u8 = x0 + zext(c, 8);
+          let y: u8 = y0 + zext(r, 8);
+          if (bits << c)[15] == 1 && (CLIP == 0 || (x < width && y < height)) {
+            toggle(x % width, y % height);
+          }
+        }
+      }
+    }
+  }
+
+  proc clear() {
+    for k: u14 in 0..8192 {
+      fb[k[12:0]] = 0;
+    }
+  }
+
+  // SUPER-CHIP scrolling, by whole display pixels: down by n rows, or right or left by 4 columns.
+  proc scroll(down: u5, right: u1, left: u1) {
+    for k: u14 in 0..8192 {
+      let pos: u13 = right == 1 ? 8191 - k[12:0] : (left == 1 ? k[12:0] : 8191 - k[12:0]);
+      let x: u8 = zext(pos[6:0], 8);
+      let y: u8 = zext(pos[12:7], 8);
+      var from_x: u8 = x;
+      var from_y: u8 = y;
+      var inside: u1 = 1;
+      if down != 0 { inside = y >= zext(down, 8); from_y = y - zext(down, 8); }
+      if right == 1 { inside = x >= 4; from_x = x - 4; }
+      if left == 1 { inside = x < 124; from_x = x + 4; }
+      fb[pos] = inside == 1 ? fb[at(from_x, from_y)] : 0;
+    }
+  }
+
+  proc skip_if(c: u1) {
+    if c == 1 { pc = pc + 2; }
+  }
+
+  proc execute() {
+    let op: u16 = cat(ram[pc], ram[pc + 1]);
+    let x: u4 = op[11:8];
+    let y: u4 = op[7:4];
+    let nn: u8 = op[7:0];
+    let nnn: u16 = zext(op[11:0], 16);
+    pc = pc + 2;
+    match op {
+      0x00E0 => { clear(); }
+      0x00EE => { sp = sp - 1; pc = stack[sp]; }
+      0x00C? => { if SCHIP == 1 { scroll(hires == 1 ? zext(op[3:0], 5) : zext(op[3:0], 5) << 1, 0, 0); } }
+      0x00FB => { if SCHIP == 1 { scroll(0, 1, 0); } }
+      0x00FC => { if SCHIP == 1 { scroll(0, 0, 1); } }
+      0x00FD => { if SCHIP == 1 { halted = 1; } }
+      0x00FE => { if SCHIP == 1 { hires = 0; } }
+      0x00FF => { if SCHIP == 1 { hires = 1; } }
+      0x0??? => { } // a machine-code routine of the original computer: not run
+      0x1??? => { pc = nnn; }
+      0x2??? => { stack[sp] = pc; sp = sp + 1; pc = nnn; }
+      0x3??? => { skip_if(v[x] == nn); }
+      0x4??? => { skip_if(v[x] != nn); }
+      0x5??0 => { skip_if(v[x] == v[y]); }
+      0x6??? => { v[x] = nn; }
+      0x7??? => { v[x] = v[x] + nn; }
+      0x8??0 => { v[x] = v[y]; }
+      0x8??1 => { v[x] = v[x] | v[y]; if VF_RESET == 1 { v[15] = 0; } }
+      0x8??2 => { v[x] = v[x] & v[y]; if VF_RESET == 1 { v[15] = 0; } }
+      0x8??3 => { v[x] = v[x] ^ v[y]; if VF_RESET == 1 { v[15] = 0; } }
+      0x8??4 => { let s: u9 = zext(v[x], 9) + zext(v[y], 9); v[x] = s[7:0]; v[15] = zext(s[8], 8); }
+      0x8??5 => { let no_borrow: u1 = v[x] >= v[y]; v[x] = v[x] - v[y]; v[15] = zext(no_borrow, 8); }
+      0x8??6 => { let s: u8 = SHIFT_VY == 1 ? v[y] : v[x]; v[x] = s >> 1; v[15] = zext(s[0], 8); }
+      0x8??7 => { let no_borrow: u1 = v[y] >= v[x]; v[x] = v[y] - v[x]; v[15] = zext(no_borrow, 8); }
+      0x8??E => { let s: u8 = SHIFT_VY == 1 ? v[y] : v[x]; v[x] = s << 1; v[15] = zext(s[7], 8); }
+      0x9??0 => { skip_if(v[x] != v[y]); }
+      0xA??? => { i = nnn; }
+      0xB??? => { pc = nnn + zext(JUMP_VX == 1 ? v[x] : v[0], 16); }
+      0xC??? => { next_random(); v[x] = random[7:0] & nn; }
+      0xD??? => {
+        draw(v[x], v[y], op[3:0]);
+        if DISPLAY_WAIT == 1 { frame_done = 1; }
+      }
+      0xE?9E => { skip_if((keys >> v[x][3:0])[0] == 1); }
+      0xE?A1 => { skip_if((keys >> v[x][3:0])[0] == 0); }
+      0xF?07 => { v[x] = dt; }
+      0xF?0A => {
+        // Waits for a key to be pressed and released, and stores it.
+        if key_held == 16 {
+          key_held = lowest_key(keys);
+          pc = pc - 2;
+        } else if (keys >> key_held)[0] == 1 {
+          pc = pc - 2;
+        } else {
+          v[x] = zext(key_held, 8);
+          key_held = 16;
+        }
+      }
+      0xF?15 => { dt = v[x]; }
+      0xF?18 => { st = v[x]; }
+      0xF?1E => { i = i + zext(v[x], 16); }
+      0xF?29 => { i = FONT_AT + zext(v[x][3:0], 16) * 5; }
+      0xF?30 => { if SCHIP == 1 { i = BIG_FONT_AT + zext(v[x][3:0], 16) * 10; } }
+      0xF?33 => { ram[i] = v[x] / 100; ram[i + 1] = (v[x] / 10) % 10; ram[i + 2] = v[x] % 10; }
+      0xF?55 => {
+        for k: u5 in 0..16 { if k <= zext(x, 5) { ram[i + zext(k, 16)] = v[k[3:0]]; } }
+        if MEM_INCREMENT_I == 1 { i = i + zext(x, 16) + 1; }
+      }
+      0xF?65 => {
+        for k: u5 in 0..16 { if k <= zext(x, 5) { v[k[3:0]] = ram[i + zext(k, 16)]; } }
+        if MEM_INCREMENT_I == 1 { i = i + zext(x, 16) + 1; }
+      }
+      0xF?75 => { if SCHIP == 1 { for k: u4 in 0..8 { if k <= x { rpl[k[2:0]] = v[k]; } } } }
+      0xF?85 => { if SCHIP == 1 { for k: u4 in 0..8 { if k <= x { v[k] = rpl[k[2:0]]; } } } }
+      _ => { }
+    }
+  }
+
+  tick {
+    if booted == 0 {
+      boot();
+    }
+    if slot == 0 {
+      frame_done = 0;
+      if dt != 0 { dt = dt - 1; }
+      if st != 0 { st = st - 1; }
+    }
+    if slot < IPF && frame_done == 0 && halted == 0 {
+      execute();
+    }
+    slot = slot + 1; // wraps from 255 to 0: 256 ticks per frame
+    phase = phase + 1;
+  }
+}
+
+// The CHIP-8 of the COSMAC VIP: the original behaviours.
+component chip8_vip {
+  in keys: u16;
+  in entropy: u16;
+  inst m: chip8;
+  wire always: u1;
+
+  host clock main(ticks = 15360);
+  host video screen(memory = m.fb, width = 128, height = 64, frame = m.frame);
+  host audio speaker(samples = 15360, strobe = always, channels = [m.level]);
+  host media program(memory = m.program);
+
+  comb {
+    m.keys = keys;
+    m.entropy = entropy;
+    always = 1;
+  }
+}
+
+// SUPER-CHIP 1.1 as on the HP 48: its extensions and its behaviours.
+component chip8_schip {
+  in keys: u16;
+  in entropy: u16;
+  inst m: chip8(SHIFT_VY = 0, MEM_INCREMENT_I = 0, JUMP_VX = 1, VF_RESET = 0, DISPLAY_WAIT = 0, SCHIP = 1, IPF = 30);
+  wire always: u1;
+
+  host clock main(ticks = 15360);
+  host video screen(memory = m.fb, width = 128, height = 64, frame = m.frame);
+  host audio speaker(samples = 15360, strobe = always, channels = [m.level]);
+  host media program(memory = m.program);
+
+  comb {
+    m.keys = keys;
+    m.entropy = entropy;
+    always = 1;
+  }
+}
+
+// The COSMAC VIP behaviours with the SUPER-CHIP instructions added (see link.ugm).
+component chip8_vip_extended {
+  in keys: u16;
+  in entropy: u16;
+  inst m: chip8(SCHIP = 1);
+  wire always: u1;
+
+  host clock main(ticks = 15360);
+  host video screen(memory = m.fb, width = 128, height = 64, frame = m.frame);
+  host audio speaker(samples = 15360, strobe = always, channels = [m.level]);
+  host media program(memory = m.program);
+
+  comb {
+    m.keys = keys;
+    m.entropy = entropy;
+    always = 1;
+  }
+}

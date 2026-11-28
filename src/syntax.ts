@@ -20,7 +20,9 @@
 //   item       = expr | TEXT              (a TEXT among the values of a table stands for the code of each character)
 //   link       = "link" IDENT "{" "lower" IDENT ";" "higher" IDENT ";" "at" "lower" path ";" [ "at" "higher" path ";" ]
 //                { path "=" expr ";" } "}"
-//              (a mapping from the state of the lower root component to the state of the higher one; see link.ts)
+//              (a mapping from the state of the lower root component to the state of the higher one; see link.ts;
+//              a path that names an instance maps every register and memory below it, from the same paths below the
+//              lower instance that expr names)
 //   path       = IDENT { "." IDENT }
 //   type       = "u" DIGITS                 (an N-bit value, N >= 1)
 //   block      = "{" { stmt } "}"
