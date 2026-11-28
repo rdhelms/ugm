@@ -104,10 +104,10 @@ function homes(items: { width: number }[], prefix: string, narrow: string, wide:
   });
 }
 
-// A switch over slots that reads or writes each home.
-function accessors(name: string, h: string[]): string {
+// A switch over slots that reads or writes each home. A slot whose home is not its own (an alias) is never written.
+function accessors(name: string, h: string[], own: string[]): string {
   const get = h.map((x, i) => `case ${i}: return ${x};`).join('\n');
-  const set = h.map((x, i) => `case ${i}: ${x} = v; break;`).join('\n');
+  const set = h.map((x, i) => (x === own[i] ? `case ${i}: ${x} = v; break;` : '')).join('\n');
   return `function get${name}(i) {\nswitch (i) {\n${get}\n}\n}\nfunction set${name}(i, v) {\nswitch (i) {\n${set}\n}\n}`;
 }
 
@@ -115,7 +115,8 @@ class Generator {
   readonly d: I.Design;
   readonly counts = { R: 0, RW: 0, S: 0, SW: 0 };
   readonly regHome: string[];
-  readonly sigHome: string[];
+  readonly sigHome: string[]; // where each signal's value is read from: its own home, or that of the signal it equals
+  private readonly sigOwn: string[]; // where each signal would be kept if it had a value of its own
   readonly hostWatch: number[];
   readonly dispatch: Dispatch[] = [];
   private readonly readers = new Map<string, string>(); // bounds-checked readers of memories and tables
@@ -129,7 +130,14 @@ class Generator {
   constructor(d: I.Design) {
     this.d = d;
     this.regHome = homes(d.regs, 'r', 'R', 'RW', this.counts);
-    this.sigHome = homes(d.signals, 's', 'S', 'SW', this.counts);
+    this.sigOwn = homes(d.signals, 's', 'S', 'SW', this.counts);
+    // A signal that the comb block sets to another signal or to a constant is not stored: every read of it reads
+    // that signal or that constant. (Not so for a register: registers change while tick bodies run; signals do not.)
+    this.sigHome = [...this.sigOwn];
+    for (const c of d.comb) {
+      if (c.value.k === 'sig') this.sigHome[c.signal] = this.sigHome[c.value.slot];
+      else if (c.value.k === 'const') this.sigHome[c.signal] = lit(c.value.v, c.value.w);
+    }
     this.hostWatch = [...new Set([...d.host.video.map((v) => v.frame), ...d.host.audio.map((a) => a.strobe)])];
   }
 
@@ -159,10 +167,11 @@ clock();
 }
 return n;
 }`);
-    parts.push(accessors('Reg', this.regHome), accessors('Sig', this.sigHome));
-    const variables = [...this.regHome, ...this.sigHome].filter((h) => !h.includes('['));
+    parts.push(accessors('Reg', this.regHome, this.regHome), accessors('Sig', this.sigHome, this.sigOwn));
+    // Variables, not lets: the engine then checks no temporal dead zone on each access from the functions below.
+    const variables = [...this.regHome, ...this.sigOwn.filter((h, i) => h === this.sigHome[i])].filter((h) => !h.includes('['));
     const head = [
-      ...(variables.length ? [`let ${variables.map((v) => `${v} = 0`).join(', ')};`] : []),
+      ...(variables.length ? [`var ${variables.map((v) => `${v} = 0`).join(', ')};`] : []),
       ...d.mems.map((_, i) => `const M${i} = M[${i}];`),
       ...d.tables.map((_, i) => `const T${i} = T[${i}];`),
       ...this.dispatch.map((_, i) => `const D${i} = D[${i}];`),
@@ -184,7 +193,7 @@ return n;
     this.localWidths = [];
     const out: string[] = [];
     for (const c of this.d.comb) {
-      const s = this.d.signals[c.signal];
+      if (this.sigHome[c.signal] !== this.sigOwn[c.signal]) continue;
       const value = this.expr(c.value);
       out.push(...this.pending.splice(0));
       out.push(`${this.sigHome[c.signal]} = ${value};`);

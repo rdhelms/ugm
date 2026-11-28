@@ -246,7 +246,10 @@ function features(d: Design): Set<string> {
       }
     }
   };
-  for (const c of d.comb) expr(c.value);
+  for (const c of d.comb) {
+    if (c.value.k === 'sig' || c.value.k === 'const') out.add(`comb signal equal to a ${c.value.k === 'sig' ? 'signal' : 'constant'}`);
+    expr(c.value);
+  }
   if ([...uses.values()].some((n) => n > 1)) out.add('comb expression used twice');
   for (const r of [...d.fns, ...d.procs]) stmts(r.body, r.locals);
   for (const t of d.ticks) stmts(t.body, t.locals);
@@ -280,7 +283,7 @@ test('the random descriptions use every construct of the language, at every widt
     ...['whole', 'part'].flatMap((x) => homes.map((h) => `set reg ${x} ${h}`)),
     ...['any', 'value', 'some bits'].flatMap((p) => ['<=12', '<32', '32', '>32'].map((s) => `pattern ${p} ${s}`)),
     ...sizes.map((s) => `for ${s}`),
-    'return value', 'return none', 'comb expression used twice',
+    'return value', 'return none', 'comb expression used twice', 'comb signal equal to a signal', 'comb signal equal to a constant',
     'host clock', 'host video', 'host audio', 'host media', 'host save', 'instances',
   ];
   assert.deepEqual(expected.filter((f) => !seen.has(f)), []);
@@ -369,7 +372,7 @@ test('a program built ahead of time as a module runs its Design without evaluati
 
 // Every word of the generated source, apart from numeric literals.
 const VOCABULARY = new RegExp(`^(?:${[
-  'use', 'strict', 'const', 'let', 'return', 'function', 'if', 'else', 'switch', 'case', 'default', 'break', 'for', 'true',
+  'use', 'strict', 'const', 'let', 'var', 'return', 'function', 'if', 'else', 'switch', 'case', 'default', 'break', 'for', 'true',
   'Number', 'BigInt', 'asUintN', 'asIntN', 'Math', 'imul',
   'sx', 'amt', 'divu', 'remu', 'shl', 'shr', 'sar', 'bdivu', 'bremu', 'bshl', 'bshr', 'bsar',
   'a', 'b', 'w', 'm', 'i', 'v', 'k', 'n', 'ticks', 'watch', 'visit', 'create', 'R', 'RW', 'S', 'SW', 'M', 'T', 'D',
