@@ -1,0 +1,19 @@
+// An SM83 with 64 KiB of RAM at every address and no interrupt requests: the machine that the SingleStepTests
+// sm83 corpus assumes.
+
+component sm83_bench {
+  inst cpu: sm83;
+  mem ram: u8[65536];
+
+  comb {
+    cpu.din = ram[cpu.addr];
+    cpu.ce = 1;
+    cpu.irq = 0;
+  }
+
+  tick {
+    if cpu.wr == 1 {
+      ram[cpu.addr] = cpu.data;
+    }
+  }
+}
