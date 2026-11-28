@@ -14,9 +14,10 @@ import assert from 'node:assert/strict';
 import type { Machine } from '../src/index.ts';
 import { design } from './load.ts';
 import { Bench, type Case, type Cell } from './singlestep.ts';
-import { fetchCached, leadingElements, mapLimit } from './corpus.ts';
+import { cached, cachedPrefix, leadingElements, mapLimit } from './corpus.ts';
+import { readFileSync } from 'node:fs';
 
-const CORPUS = 'https://raw.githubusercontent.com/SingleStepTests/z80/ebe1875d48f374bcfd4b505d8eb8ee751568b5f7/v1/';
+const COMMIT = 'ebe1875d48f374bcfd4b505d8eb8ee751568b5f7';
 const SAMPLE = 25; // cases per file in the default check
 const SAMPLE_BYTES = 40_000; // enough for the first SAMPLE cases of every file
 const full = process.env.UGM_Z80_CORPUS === 'full';
@@ -104,43 +105,40 @@ function toCase(c: CorpusCase, bench: Bench, p: ReturnType<typeof pins>): Case {
 }
 
 async function load(file: string): Promise<CorpusCase[]> {
-  const url = CORPUS + encodeURIComponent(`${file}.json`);
-  const { text, complete } = await fetchCached(url, full ? null : SAMPLE_BYTES);
-  const cases = leadingElements(text) as CorpusCase[];
+  const url = `https://raw.githubusercontent.com/SingleStepTests/z80/${COMMIT}/v1/${encodeURIComponent(`${file}.json`)}`;
+  const cachePath = `singlesteptests/z80/${COMMIT}/v1/${file}.json`;
   if (full) {
-    assert.ok(complete && cases.length === 1000, `${file}: expected 1000 cases, found ${cases.length}`);
+    const cases = JSON.parse(readFileSync(await cached(url, cachePath), 'utf8')) as CorpusCase[];
+    assert.equal(cases.length, 1000, `${file}: expected 1000 cases`);
     return cases;
   }
+  const cases = leadingElements((await cachedPrefix(url, cachePath, SAMPLE_BYTES)).text) as CorpusCase[];
   assert.ok(cases.length >= SAMPLE, `${file}: the first ${SAMPLE_BYTES} bytes hold only ${cases.length} cases`);
   return cases.slice(0, SAMPLE);
 }
 
-const corpus = new Map<string, CorpusCase[]>();
-const files = GROUPS.flatMap((g) => g.files);
-const loaded = mapLimit(files, 16, async (f) => { corpus.set(f, await load(f)); });
-
 const bench = new Bench(design('z80_bench', 'machines/z80'));
 const p = pins(bench.machine);
 
+// Runs every case of one file and returns the number that pass and the first failure.
+function runFile(file: string, cases: CorpusCase[]): { ok: number; total: number; first: string | null } {
+  let ok = 0;
+  let first: string | null = null;
+  for (const c of cases) {
+    const diffs = bench.run(toCase(c, bench, p));
+    if (diffs.length === 0) ok++;
+    else first ??= `${c.name}: ${diffs.slice(0, 4).join('; ')}`;
+  }
+  return { ok, total: cases.length, first };
+}
+
 for (const group of GROUPS) {
   test(`Z80 SingleStepTests, ${group.name} opcodes (${full ? 'every case' : `first ${SAMPLE} cases of each`})`, async (t) => {
-    await loaded;
-    let passed = 0;
-    let total = 0;
-    const failures: string[] = [];
-    for (const file of group.files) {
-      const cases = corpus.get(file)!;
-      let ok = 0;
-      let first: string | null = null;
-      for (const c of cases) {
-        const diffs = bench.run(toCase(c, bench, p));
-        if (diffs.length === 0) ok++;
-        else first ??= `${c.name}: ${diffs.slice(0, 4).join('; ')}`;
-      }
-      passed += ok;
-      total += cases.length;
-      if (ok < cases.length) failures.push(`${file}: ${ok}/${cases.length} pass; first failure ${first}`);
-    }
+    // Files are fetched a few at a time and released once run, so the whole corpus is never in memory at once.
+    const results = await mapLimit(group.files, 8, async (file) => runFile(file, await load(file)));
+    const failures = results.flatMap((r, k) => (r.ok < r.total ? [`${group.files[k]}: ${r.ok}/${r.total} pass; first failure ${r.first}`] : []));
+    const passed = results.reduce((s, r) => s + r.ok, 0);
+    const total = results.reduce((s, r) => s + r.total, 0);
     t.diagnostic(`${group.files.length} opcodes, ${group.files.length - failures.length} pass every case; ${passed}/${total} cases pass`);
     for (const f of failures) t.diagnostic(f);
     assert.equal(failures.length, 0, `${failures.length} of ${group.files.length} opcodes fail`);

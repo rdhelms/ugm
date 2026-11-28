@@ -1,56 +1,59 @@
-// Test corpora that are fetched at test time and kept in a local cache (.cache/, which git ignores). Nothing
-// fetched here is ever committed.
+// Fetches test corpora at test time into the gitignored .cache directory. Corpora are never committed.
 //
-// A corpus file is named by a URL that includes a fixed commit, so its content never changes, and the cache never
-// needs to be refreshed. A check may ask for only the first `bytes` bytes of a file (an HTTP range request); the
-// cache keeps the longest prefix fetched so far.
+// Every corpus URL names a fixed commit, so a cached file never needs to be refreshed. A check may fetch only the
+// first bytes of a file (an HTTP range request); such a prefix is cached next to where the whole file would be.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { root } from './load.ts';
 
-const cacheDir = join(root, '.cache');
-
-function cachePath(url: string): string {
-  const u = new URL(url);
-  return join(cacheDir, u.host, ...u.pathname.split('/').filter((s) => s !== '').map(decodeURIComponent));
-}
-
 async function download(url: string, bytes: number | null): Promise<Uint8Array> {
   const headers: Record<string, string> = bytes === null ? {} : { range: `bytes=0-${bytes - 1}` };
-  let last: unknown = null;
+  let lastError: unknown = null;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const res = await fetch(url, { headers });
       if (res.status !== 200 && res.status !== 206) throw new Error(`${url}: HTTP ${res.status}`);
       const body = new Uint8Array(await res.arrayBuffer());
-      // A server that ignores the range sends the whole file, which is also a valid prefix.
-      return res.status === 206 || bytes === null ? body : body.subarray(0, Math.min(bytes, body.length));
+      // A server that ignores the range sends the whole file; its first bytes are the prefix asked for.
+      return bytes === null || res.status === 206 ? body : body.subarray(0, Math.min(bytes, body.length));
     } catch (e) {
-      last = e;
-      await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+      lastError = e;
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
     }
   }
-  throw last;
+  throw lastError;
 }
 
-// The file at `url`, or its first `bytes` bytes (fewer when the file is shorter). `complete` tells whether the
-// text is the whole file.
-export async function fetchCached(url: string, bytes: number | null = null): Promise<{ text: string; complete: boolean }> {
-  const whole = cachePath(url);
-  const partial = `${whole}.prefix`;
-  if (existsSync(whole)) return { text: readFileSync(whole, 'utf8'), complete: true };
-  if (bytes !== null && existsSync(partial) && statSync(partial).size >= bytes) {
-    return { text: readFileSync(partial).subarray(0, bytes).toString('utf8'), complete: false };
+function store(file: string, data: Uint8Array): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const partial = `${file}.${process.pid}.partial`;
+  writeFileSync(partial, data);
+  renameSync(partial, file);
+}
+
+// Returns the path of a local copy of `url`, downloading it once into .cache/<cachePath>.
+export async function cached(url: string, cachePath: string): Promise<string> {
+  const file = join(root, '.cache', cachePath);
+  if (!existsSync(file)) store(file, await download(url, null));
+  return file;
+}
+
+// The first `bytes` bytes of the file at `url` (all of it when it is shorter), cached in .cache/<cachePath> when
+// that is the whole file and in .cache/<cachePath>.prefix otherwise. `complete` tells whether it is the whole file.
+export async function cachedPrefix(url: string, cachePath: string, bytes: number): Promise<{ text: string; complete: boolean }> {
+  const file = join(root, '.cache', cachePath);
+  const prefix = `${file}.prefix`;
+  if (existsSync(file)) return { text: readFileSync(file).subarray(0, bytes).toString('utf8'), complete: statSync(file).size <= bytes };
+  if (!existsSync(prefix) || statSync(prefix).size < bytes) {
+    const body = await download(url, bytes);
+    if (body.length < bytes) {
+      store(file, body);
+      return { text: new TextDecoder().decode(body), complete: true };
+    }
+    store(prefix, body);
   }
-  const body = await download(url, bytes);
-  const complete = bytes === null || body.length < bytes;
-  const target = complete ? whole : partial;
-  mkdirSync(dirname(target), { recursive: true });
-  const tmp = `${target}.${process.pid}.tmp`;
-  writeFileSync(tmp, body);
-  renameSync(tmp, target);
-  return { text: new TextDecoder().decode(body), complete };
+  return { text: readFileSync(prefix).subarray(0, bytes).toString('utf8'), complete: false };
 }
 
 // The complete elements at the start of a JSON array whose text may be cut off anywhere.
