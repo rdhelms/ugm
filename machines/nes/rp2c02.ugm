@@ -123,7 +123,7 @@ component rp2c02 {
 
   comb {
     cpu_dout = register_value(reg_select);
-    nmi = (vblank | vblank_starts()) & ctrl[7] & !status_read();
+    nmi = vblank_after() & nmi_enable_after();
     bus_addr = addr_out;
     bus_read = rd;
     bus_write = wr;
@@ -682,16 +682,35 @@ component rp2c02 {
     sprites();
   }
 
-  // The vertical blanking flag is set at the end of dot 1 of line 241, and /NMI goes low during that dot. A read
-  // of $2002 in that dot reads the flag clear and stops it from being set; a read in a later dot reads it set and
-  // clears it. /NMI is high in a dot that reads $2002, so a read in the dot after the flag is set (before the
-  // processor has sampled /NMI) also keeps the NMI of that frame from happening.
+  // The vertical blanking flag is set at the end of dot 1 of line 241 and cleared at the end of dot 1 of line 261.
+  // A read of $2002 in dot 1 of line 241 reads the flag clear and stops it from being set; a read in a later dot
+  // reads it set and clears it.
+  //
+  // /NMI is low while the flag and $2000 bit 7 are both 1. The processor samples /NMI at the end of its cycle,
+  // after the PPU has taken that cycle's register access and that dot's change of the flag, so nmi gives the
+  // level that the flag and bit 7 have at the end of this dot. So a read of $2002, or a write of $2000 that clears
+  // bit 7, before the processor has sampled /NMI low keeps the NMI of that frame from happening, and a write of
+  // $2000 that sets bit 7 in dot 0 of line 261 still causes one.
   fn status_read() -> u1 {
     return cpu_read == 1 && reg_select == 2;
   }
 
   fn vblank_starts() -> u1 {
     return ln == 241 && dt == 1 && status_read() == 0;
+  }
+
+  fn vblank_after() -> u1 {
+    if status_read() == 1 || (ln == 261 && dt == 1) {
+      return 0;
+    }
+    return vblank | vblank_starts();
+  }
+
+  fn nmi_enable_after() -> u1 {
+    if cpu_write == 1 && reg_select == 0 && warm == 1 {
+      return cpu_din[7];
+    }
+    return ctrl[7];
   }
 
   proc advance() {
