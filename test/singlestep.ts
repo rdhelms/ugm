@@ -1,7 +1,7 @@
 // Runs single-instruction test cases (such as those of the SingleStepTests corpora) against any Design.
 //
 // A case names its state by the paths of the Design's registers and memories: it sets some registers and memory
-// cells, runs a number of ticks, checks each tick through a callback, and then compares registers and cells with
+// cells, runs a number of ticks, checks the signals through a callback, and then compares registers and cells with
 // the values it expects. Everything that is true of only one processor (the names of its registers, the meaning
 // of its bus signals) belongs to the caller.
 
@@ -14,8 +14,9 @@ export type Case = {
   regs: [string, bigint][]; // registers to set before the first tick; every other register starts at its initial value
   cells: Cell[]; // memory cells to set; every other cell starts at 0
   ticks: number;
-  // Called after each tick, with the signals settled from the new state. Returns a description of what differs.
-  each?: (m: Machine, tick: number) => string | null;
+  // Called for t = 0 .. ticks with the signals settled from the state after t ticks: for t < ticks these are the
+  // signals that tick t + 1 sees. Returns a description of what differs, or null.
+  signals?: (m: Machine, t: number) => string | null;
   expectRegs: [string, bigint][];
   expectCells: Cell[];
 };
@@ -25,7 +26,7 @@ const hex = (v: bigint): string => `0x${v.toString(16)}`;
 // One machine that runs case after case. Between cases it resets every register to its initial value and every
 // memory cell that a case set, expected, or reported with `touch` to 0, so a case costs time in proportion to its
 // own size, not to the size of the machine's memories.
-export class Bench {
+export class CaseRunner {
   readonly machine: Machine;
   private readonly regSlots = new Map<string, number>();
   private readonly memSlots = new Map<string, number>();
@@ -70,13 +71,15 @@ export class Bench {
     for (const cell of c.cells) m.mems[this.mem(cell.mem)][cell.index] = cell.value;
     const out: string[] = [];
     m.settle();
-    for (let t = 0; t < c.ticks; t++) {
-      m.clock();
-      m.settle();
-      const d = c.each?.(m, t) ?? null;
+    for (let t = 0; t <= c.ticks; t++) {
+      const d = c.signals?.(m, t) ?? null;
       if (d !== null) {
-        out.push(`tick ${t + 1}: ${d}`);
+        out.push(`after ${t} ticks: ${d}`);
         break;
+      }
+      if (t < c.ticks) {
+        m.clock();
+        m.settle();
       }
     }
     for (const [path, v] of c.expectRegs) {

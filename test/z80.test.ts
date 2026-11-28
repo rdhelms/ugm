@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Machine } from '../src/index.ts';
 import { design } from './load.ts';
-import { Bench, type Case, type Cell } from './singlestep.ts';
+import { CaseRunner, type Case, type Cell } from './singlestep.ts';
 import { cached, cachedPrefix, leadingElements, mapLimit } from './corpus.ts';
 import { readFileSync } from 'node:fs';
 
@@ -70,7 +70,7 @@ function pins(m: Machine) {
   return { addr: at('cpu.addr'), data: at('cpu.data'), rd: at('cpu.rd'), wr: at('cpu.wr'), mreq: at('cpu.mreq'), iorq: at('cpu.iorq') };
 }
 
-function toCase(c: CorpusCase, bench: Bench, p: ReturnType<typeof pins>): Case {
+function toCase(c: CorpusCase, bench: CaseRunner, p: ReturnType<typeof pins>): Case {
   const ports = c.ports ?? [];
   const sigs = bench.machine.sigs;
   return {
@@ -81,8 +81,10 @@ function toCase(c: CorpusCase, bench: Bench, p: ReturnType<typeof pins>): Case {
       ...ports.filter((x) => x[2] === 'r').map(([index, v]) => ({ mem: 'ports', index, value: BigInt(v) })),
     ],
     ticks: c.cycles.length,
-    each: (_m, t) => {
-      const [addr, data, flags] = c.cycles[t];
+    // The corpus lists the bus after each T-state.
+    signals: (_m, t) => {
+      if (t === 0) return null;
+      const [addr, data, flags] = c.cycles[t - 1];
       const got = {
         addr: Number(sigs[p.addr]),
         data: Number(sigs[p.data]),
@@ -117,7 +119,7 @@ async function load(file: string): Promise<CorpusCase[]> {
   return cases.slice(0, SAMPLE);
 }
 
-const bench = new Bench(design('z80_bench', 'machines/z80'));
+const bench = new CaseRunner(design('z80_bench', 'machines/z80'));
 const p = pins(bench.machine);
 
 // Runs every case of one file and returns the number that pass and the first failure.

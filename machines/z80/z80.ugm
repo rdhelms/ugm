@@ -22,138 +22,138 @@
 // Each control output (mreq, iorq, rd, wr) is 1 while the signal is asserted (on the chip, while the pin is low).
 // `din` is the byte that memory or an input device drives onto the data bus.
 
-// Machine cycle kinds.
-const FETCH: u3 = 0;
-const READ: u3 = 1;
-const WRITE: u3 = 2;
-const IN: u3 = 3;
-const OUT: u3 = 4;
-const IDLE: u3 = 5;
-
-// Opcode pages: which table the opcode in `opcode` belongs to.
-const BASE: u2 = 0; // no prefix, or DD or FD only
-const PAGE_CB: u2 = 1; // after CB
-const PAGE_ED: u2 = 2; // after ED
-const PAGE_XCB: u2 = 3; // after DD CB d or FD CB d
-
-// ----- values and flags -------------------------------------------------------------------------------------------
-// Flag bits of F: 7 S (sign), 6 Z (zero), 5 Y (undocumented), 4 H (half carry), 3 X (undocumented),
-// 2 P/V (parity or overflow), 1 N (subtract), 0 C (carry).
-
-// 1 when v has an even number of 1 bits.
-fn parity(v: u8) -> u1 {
-  let a1: u8 = v ^ (v >> 4);
-  let a2: u8 = a1 ^ (a1 >> 2);
-  let a3: u8 = a2 ^ (a2 >> 1);
-  return !a3[0];
-}
-
-// S, Z, Y, and X as most instructions set them from a result v.
-fn szyx(v: u8) -> u8 {
-  return (v & 0xA8) | (v == 0 ? 0x40 : 0x00);
-}
-
-// S, Z, Y, X, and P (parity) from a result v.
-fn szyxp(v: u8) -> u8 {
-  return szyx(v) | (parity(v) == 1 ? 0x04 : 0x00);
-}
-
-// The 8-bit arithmetic and logic operations ADD ADC SUB SBC AND XOR OR CP, selected by bits 5..3 of their opcodes.
-// Returns cat(flags, result). CP returns the result of the subtraction; it does not change A.
-fn alu8(sel: u3, x: u8, y: u8, carry: u1) -> u16 {
-  match sel {
-    0 | 1 => {
-      let cin: u1 = sel[0] & carry;
-      let sum: u9 = zext(x, 9) + zext(y, 9) + zext(cin, 9);
-      let v: u8 = sum[7:0];
-      let ov: u1 = ((x ^ v) & (y ^ v))[7];
-      return cat(szyx(v) | ((x ^ y ^ v) & 0x10) | cat(5'b0, ov, 1'b0, sum[8]), v);
-    }
-    4 => {
-      let v: u8 = x & y;
-      return cat(szyxp(v) | 0x10, v);
-    }
-    5 => {
-      let v: u8 = x ^ y;
-      return cat(szyxp(v), v);
-    }
-    6 => {
-      let v: u8 = x | y;
-      return cat(szyxp(v), v);
-    }
-    _ => {
-      let cin: u1 = sel == 3 ? carry : 0;
-      let diff: u9 = zext(x, 9) - zext(y, 9) - zext(cin, 9);
-      let v: u8 = diff[7:0];
-      let ov: u1 = ((x ^ y) & (x ^ v))[7];
-      let fl: u8 = (szyx(v) & 0xC0) | ((x ^ y ^ v) & 0x10) | cat(5'b0, ov, 1'b1, diff[8]);
-      if sel == 7 {
-        return cat(fl | (y & 0x28), v); // CP takes Y and X from the operand
-      }
-      return cat(fl | (v & 0x28), v);
-    }
-  }
-}
-
-// INC (dec = 0) and DEC (dec = 1) of an 8-bit value; C keeps its value. Returns cat(flags, result).
-fn incdec8(x: u8, dec: u1, fl: u8) -> u16 {
-  let v: u8 = dec == 1 ? x - 1 : x + 1;
-  let ov: u1 = dec == 1 ? x == 0x80 : x == 0x7F;
-  return cat(szyx(v) | ((x ^ v) & 0x10) | cat(5'b0, ov, dec, fl[0]), v);
-}
-
-// The rotations and shifts RLC RRC RL RR SLA SRA SLL SRL, selected by bits 5..3 of their opcodes.
-// Returns cat(carry out, result).
-fn shift8(sel: u3, x: u8, cin: u1) -> u9 {
-  match sel {
-    0 => { return cat(x[7], x[6:0], x[7]); }
-    1 => { return cat(x[0], x[0], x[7:1]); }
-    2 => { return cat(x[7], x[6:0], cin); }
-    3 => { return cat(x[0], cin, x[7:1]); }
-    4 => { return cat(x[7], x[6:0], 1'b0); }
-    5 => { return cat(x[0], x[7], x[7:1]); }
-    6 => { return cat(x[7], x[6:0], 1'b1); }
-    _ => { return cat(x[0], 1'b0, x[7:1]); }
-  }
-}
-
-// DAA: adjusts A after a BCD addition or subtraction. Returns cat(flags, result).
-fn daa(x: u8, fl: u8) -> u16 {
-  var adjust: u8 = 0;
-  var carry: u1 = fl[0];
-  if fl[4] == 1 || x[3:0] > 9 {
-    adjust = 0x06;
-  }
-  if fl[0] == 1 || x > 0x99 {
-    adjust = adjust | 0x60;
-    carry = 1;
-  }
-  let v: u8 = fl[1] == 1 ? x - adjust : x + adjust;
-  return cat(szyxp(v) | ((x ^ v) & 0x10) | (fl & 0x02) | zext(carry, 8), v);
-}
-
-// ADD of 16-bit values (ADD HL,rr): S, Z, and P/V keep their values. Returns cat(flags, result).
-fn add16(x: u16, y: u16, fl: u8) -> u24 {
-  let sum: u17 = zext(x, 17) + zext(y, 17);
-  let v: u16 = sum[15:0];
-  return cat(fl[7:6], v[13], (x ^ y ^ v)[12], v[11], fl[2], 1'b0, sum[16], v);
-}
-
-// ADC (sub = 0) and SBC (sub = 1) of 16-bit values. Returns cat(flags, result).
-fn adc16(x: u16, y: u16, cin: u1, sub: u1) -> u24 {
-  let s: u17 = sub == 1 ? zext(x, 17) - zext(y, 17) - zext(cin, 17) : zext(x, 17) + zext(y, 17) + zext(cin, 17);
-  let v: u16 = s[15:0];
-  let ov: u1 = sub == 1 ? ((x ^ y) & (x ^ v))[15] : ((x ^ v) & (y ^ v))[15];
-  return cat(v[15], v == 0, v[13], (x ^ y ^ v)[12], v[11], ov, sub, s[16], v);
-}
-
-// The flags of BIT n,x. Y and X come from yx, which depends on the operand's addressing (see the callers).
-fn bit_flags(n: u3, x: u8, yx: u8, fl: u8) -> u8 {
-  let set: u1 = (x >> n)[0];
-  return cat(n == 7 && set == 1, set == 0, yx[5], 1'b1, yx[3], set == 0, 1'b0, fl[0]);
-}
-
 component z80 {
+  // Machine cycle kinds.
+  const FETCH: u3 = 0;
+  const READ: u3 = 1;
+  const WRITE: u3 = 2;
+  const IN: u3 = 3;
+  const OUT: u3 = 4;
+  const IDLE: u3 = 5;
+
+  // Opcode pages: which table the opcode in `opcode` belongs to.
+  const BASE: u2 = 0; // no prefix, or DD or FD only
+  const PAGE_CB: u2 = 1; // after CB
+  const PAGE_ED: u2 = 2; // after ED
+  const PAGE_XCB: u2 = 3; // after DD CB d or FD CB d
+
+  // ----- values and flags -----
+  // Flag bits of F: 7 S (sign), 6 Z (zero), 5 Y (undocumented), 4 H (half carry), 3 X (undocumented),
+  // 2 P/V (parity or overflow), 1 N (subtract), 0 C (carry).
+
+  // 1 when v has an even number of 1 bits.
+  fn parity(v: u8) -> u1 {
+    let a1: u8 = v ^ (v >> 4);
+    let a2: u8 = a1 ^ (a1 >> 2);
+    let a3: u8 = a2 ^ (a2 >> 1);
+    return !a3[0];
+  }
+
+  // S, Z, Y, and X as most instructions set them from a result v.
+  fn szyx(v: u8) -> u8 {
+    return (v & 0xA8) | (v == 0 ? 0x40 : 0x00);
+  }
+
+  // S, Z, Y, X, and P (parity) from a result v.
+  fn szyxp(v: u8) -> u8 {
+    return szyx(v) | (parity(v) == 1 ? 0x04 : 0x00);
+  }
+
+  // The 8-bit arithmetic and logic operations ADD ADC SUB SBC AND XOR OR CP, selected by bits 5..3 of their opcodes.
+  // Returns cat(flags, result). CP returns the result of the subtraction; it does not change A.
+  fn alu8(sel: u3, x: u8, y: u8, carry: u1) -> u16 {
+    match sel {
+      0 | 1 => {
+        let cin: u1 = sel[0] & carry;
+        let sum: u9 = zext(x, 9) + zext(y, 9) + zext(cin, 9);
+        let v: u8 = sum[7:0];
+        let ov: u1 = ((x ^ v) & (y ^ v))[7];
+        return cat(szyx(v) | ((x ^ y ^ v) & 0x10) | cat(5'b0, ov, 1'b0, sum[8]), v);
+      }
+      4 => {
+        let v: u8 = x & y;
+        return cat(szyxp(v) | 0x10, v);
+      }
+      5 => {
+        let v: u8 = x ^ y;
+        return cat(szyxp(v), v);
+      }
+      6 => {
+        let v: u8 = x | y;
+        return cat(szyxp(v), v);
+      }
+      _ => {
+        let cin: u1 = sel == 3 ? carry : 0;
+        let diff: u9 = zext(x, 9) - zext(y, 9) - zext(cin, 9);
+        let v: u8 = diff[7:0];
+        let ov: u1 = ((x ^ y) & (x ^ v))[7];
+        let fl: u8 = (szyx(v) & 0xC0) | ((x ^ y ^ v) & 0x10) | cat(5'b0, ov, 1'b1, diff[8]);
+        if sel == 7 {
+          return cat(fl | (y & 0x28), v); // CP takes Y and X from the operand
+        }
+        return cat(fl | (v & 0x28), v);
+      }
+    }
+  }
+
+  // INC (dec = 0) and DEC (dec = 1) of an 8-bit value; C keeps its value. Returns cat(flags, result).
+  fn incdec8(x: u8, dec: u1, fl: u8) -> u16 {
+    let v: u8 = dec == 1 ? x - 1 : x + 1;
+    let ov: u1 = dec == 1 ? x == 0x80 : x == 0x7F;
+    return cat(szyx(v) | ((x ^ v) & 0x10) | cat(5'b0, ov, dec, fl[0]), v);
+  }
+
+  // The rotations and shifts RLC RRC RL RR SLA SRA SLL SRL, selected by bits 5..3 of their opcodes.
+  // Returns cat(carry out, result).
+  fn shift8(sel: u3, x: u8, cin: u1) -> u9 {
+    match sel {
+      0 => { return cat(x[7], x[6:0], x[7]); }
+      1 => { return cat(x[0], x[0], x[7:1]); }
+      2 => { return cat(x[7], x[6:0], cin); }
+      3 => { return cat(x[0], cin, x[7:1]); }
+      4 => { return cat(x[7], x[6:0], 1'b0); }
+      5 => { return cat(x[0], x[7], x[7:1]); }
+      6 => { return cat(x[7], x[6:0], 1'b1); }
+      _ => { return cat(x[0], 1'b0, x[7:1]); }
+    }
+  }
+
+  // DAA: adjusts A after a BCD addition or subtraction. Returns cat(flags, result).
+  fn daa(x: u8, fl: u8) -> u16 {
+    var adjust: u8 = 0;
+    var carry: u1 = fl[0];
+    if fl[4] == 1 || x[3:0] > 9 {
+      adjust = 0x06;
+    }
+    if fl[0] == 1 || x > 0x99 {
+      adjust = adjust | 0x60;
+      carry = 1;
+    }
+    let v: u8 = fl[1] == 1 ? x - adjust : x + adjust;
+    return cat(szyxp(v) | ((x ^ v) & 0x10) | (fl & 0x02) | zext(carry, 8), v);
+  }
+
+  // ADD of 16-bit values (ADD HL,rr): S, Z, and P/V keep their values. Returns cat(flags, result).
+  fn add16(x: u16, y: u16, fl: u8) -> u24 {
+    let sum: u17 = zext(x, 17) + zext(y, 17);
+    let v: u16 = sum[15:0];
+    return cat(fl[7:6], v[13], (x ^ y ^ v)[12], v[11], fl[2], 1'b0, sum[16], v);
+  }
+
+  // ADC (sub = 0) and SBC (sub = 1) of 16-bit values. Returns cat(flags, result).
+  fn adc16(x: u16, y: u16, cin: u1, sub: u1) -> u24 {
+    let s: u17 = sub == 1 ? zext(x, 17) - zext(y, 17) - zext(cin, 17) : zext(x, 17) + zext(y, 17) + zext(cin, 17);
+    let v: u16 = s[15:0];
+    let ov: u1 = sub == 1 ? ((x ^ y) & (x ^ v))[15] : ((x ^ v) & (y ^ v))[15];
+    return cat(v[15], v == 0, v[13], (x ^ y ^ v)[12], v[11], ov, sub, s[16], v);
+  }
+
+  // The flags of BIT n,x. Y and X come from yx, which depends on the operand's addressing (see the callers).
+  fn bit_flags(n: u3, x: u8, yx: u8, fl: u8) -> u8 {
+    let set: u1 = (x >> n)[0];
+    return cat(n == 7 && set == 1, set == 0, yx[5], 1'b1, yx[3], set == 0, 1'b0, fl[0]);
+  }
+
   in din: u8;
   out addr: u16;
   out data: u8;
@@ -303,7 +303,7 @@ component z80 {
       step = step + 1;
     }
     match page {
-      0 => {
+      BASE => {
         if index != 0 && indexed_memory(opcode) == 1 {
           // (IX+d) or (IY+d) in place of (HL): read d, then 5 T-states to add it.
           if step == 0 {
@@ -318,8 +318,8 @@ component z80 {
           base(step);
         }
       }
-      1 => { page_cb(step); }
-      2 => { page_ed(step); }
+      PAGE_CB => { page_cb(step); }
+      PAGE_ED => { page_ed(step); }
       _ => { page_xcb(step); }
     }
   }
