@@ -4,8 +4,11 @@
 //
 // Buttons (bits of `buttons`): 0 left, 1 right, 2 up, 3 down, 4 start, 5 start the board again.
 //
-// The game is built from the kit (machines/kit), like every game made in UGM: see sparkfall.ugm. The board being
-// played is the memory `board`, so a tool that shows or changes declared memory shows or changes the board.
+// The game is described at two levels, linked (link.ugm):
+//   glide        the whole game: the rules (glide_rules) wired to the kit's display, sound and pad (machines/kit), one
+//                tick per pixel. This is the ground truth, and the level that people play.
+//   glide_turns  the rules alone, one tick per frame: what the game does, without how it is shown or heard. Tools that
+//                search, test or reason about play can run it thousands of times faster.
 
 component glide {
   in buttons: u8;
@@ -13,11 +16,95 @@ component glide {
   inst video: display(COLS = 20, ROWS = 18, MAP_COLS = 32, MAP_ROWS = 32, SPRITES = 16, VBLANK = 10);
   inst audio: sound(TICKS = 1635480, RATE = 24000);
   inst input: pad;
+  inst rules: glide_rules;
 
   host clock main(ticks = 1635480);  // 27258 ticks per frame, 60 frames per second
   host video screen(memory = video.fb, width = 160, height = 144, frame = video.frame);
   host audio speaker(samples = 24000, strobe = audio.strobe, channels = [audio.level]);
-  host save record(memory = fewest);
+  host save record(memory = rules.fewest);
+
+  comb {
+    input.held = buttons;
+    input.frame = video.frame;
+    rules.frame = video.frame;
+    rules.held = buttons;
+    rules.pressed = input.pressed;
+
+    rules.cell = video.cell;
+    rules.pattern_addr = video.pattern_addr;
+    rules.sprite_index = video.sprite_index;
+    rules.color_index = video.color_index;
+    video.tile = rules.tile;
+    video.pattern = rules.pattern;
+    video.sprite = rules.sprite;
+    video.color = rules.color;
+    video.scroll_x = 0;
+    video.scroll_y = 0;
+
+    audio.wave0 = rules.wave0;
+    audio.step0 = rules.step0;
+    audio.volume0 = rules.volume0;
+    audio.wave1 = rules.wave1;
+    audio.step1 = rules.step1;
+    audio.volume1 = rules.volume1;
+    audio.wave2 = rules.wave2;
+    audio.step2 = rules.step2;
+    audio.volume2 = rules.volume2;
+    audio.wave3 = rules.wave3;
+    audio.step3 = rules.step3;
+    audio.volume3 = rules.volume3;
+  }
+}
+
+// The rules at one tick per frame. Each frame is the k-th tick of glide_turns and the k-th tick of glide in which the
+// display has finished a picture; `pressed` is then the buttons that went down since the previous frame.
+component glide_turns {
+  in buttons: u8;
+
+  reg last: u8;  // `buttons` in the previous frame
+  inst rules: glide_rules;
+
+  comb {
+    rules.frame = 1;
+    rules.held = buttons;
+    rules.pressed = buttons & ~last;
+    rules.cell = 0;
+    rules.pattern_addr = 0;
+    rules.sprite_index = 0;
+    rules.color_index = 0;
+  }
+
+  tick {
+    last = buttons;
+  }
+}
+
+// What the game does: its state, how each frame changes it, and what it shows and plays. The board being played is
+// the memory `board`, so a tool that shows or changes declared memory shows or changes the board.
+component glide_rules {
+  in frame: u1;          // 1: a frame has finished; the game takes its turn in this tick
+  in held: u8;           // the buttons held
+  in pressed: u8;        // the buttons that went down since the previous frame
+  in cell: u16;          // what the display asks for (display.ugm) ...
+  in pattern_addr: u16;
+  in sprite_index: u8;
+  in color_index: u8;
+  out tile: u16;         // ... and the answers
+  out pattern: u32;
+  out sprite: u32;
+  out color: u24;
+  out wave0: u2;         // the voices of the sound chip (sound.ugm)
+  out step0: u16;
+  out volume0: u4;
+  out wave1: u2;
+  out step1: u16;
+  out volume1: u4;
+  out wave2: u2;
+  out step2: u16;
+  out volume2: u4;
+  out wave3: u2;
+  out step3: u16;
+  out volume3: u4;
 
   const BOOT: u3 = 0;
   const TITLE: u3 = 1;
@@ -225,38 +312,33 @@ component glide {
   }
 
   comb {
-    video.tile = map[video.cell];
-    video.pattern = pattern_row(video.pattern_addr);
-    video.sprite = sprite_attr(video.sprite_index);
-    video.color = PALETTE[video.color_index];
-    video.scroll_x = 0;
-    video.scroll_y = 0;
+    tile = map[cell];
+    pattern = pattern_row(pattern_addr);
+    sprite = sprite_attr(sprite_index);
+    color = PALETTE[color_index];
 
-    input.held = buttons;
-    input.frame = video.frame;
-
-    audio.wave0 = NOISE;
-    audio.step0 = 0x0C00;
-    audio.volume0 = sliding == 1 ? 3 : 0;
-    audio.wave1 = SQUARE;
-    audio.step1 = NOTE_STEP[19];
-    audio.volume1 = bump;
-    audio.wave2 = TRIANGLE;
-    audio.step2 = NOTE_STEP[43];
-    audio.volume2 = stop;
-    audio.wave3 = SQUARE;
-    audio.step3 = NOTE_STEP[TUNE[(47 - zext(song, 8)) / 8]];
-    audio.volume3 = song == 0 ? 0 : 6;
+    wave0 = NOISE;
+    step0 = 0x0C00;
+    volume0 = sliding == 1 ? 3 : 0;
+    wave1 = SQUARE;
+    step1 = NOTE_STEP[19];
+    volume1 = bump;
+    wave2 = TRIANGLE;
+    step2 = NOTE_STEP[43];
+    volume2 = stop;
+    wave3 = SQUARE;
+    step3 = NOTE_STEP[TUNE[(47 - zext(song, 8)) / 8]];
+    volume3 = song == 0 ? 0 : 6;
   }
 
   // ----- the game, once per frame -------------------------------------------------------------------------------
 
   tick {
-    if video.frame == 1 {
+    if frame == 1 {
       match state {
         BOOT => { title(); }
         TITLE => {
-          if input.pressed[4] == 1 {
+          if pressed[4] == 1 {
             begin(0);
           }
         }
@@ -272,7 +354,7 @@ component glide {
           }
         }
         _ => {
-          if input.pressed[4] == 1 {
+          if pressed[4] == 1 {
             title();
           }
         }
@@ -377,7 +459,7 @@ component glide {
   }
 
   proc play() {
-    if input.pressed[5] == 1 {
+    if pressed[5] == 1 {
       begin(level);
       return;
     }
@@ -386,13 +468,13 @@ component glide {
     if sliding == 0 {
       var want: u1 = 1;
       var d: u2 = 0;
-      if input.pressed[0] == 1 {
+      if pressed[0] == 1 {
         d = 0;
-      } else if input.pressed[1] == 1 {
+      } else if pressed[1] == 1 {
         d = 1;
-      } else if input.pressed[2] == 1 {
+      } else if pressed[2] == 1 {
         d = 2;
-      } else if input.pressed[3] == 1 {
+      } else if pressed[3] == 1 {
         d = 3;
       } else {
         want = 0;

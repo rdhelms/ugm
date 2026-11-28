@@ -4,9 +4,10 @@
 //
 // Buttons (bits of `buttons`): 0 left, 1 right, 4 start.
 //
-// The game is built from the kit (machines/kit): the display draws the map, the sprites and the text that this
-// component describes, the sound chip plays the voices it sets, and the pad latches presses between frames. All of
-// the game's own logic runs in the tick in which the display finishes a picture (video.frame == 1), once per frame.
+// The game is described at two levels, linked (link.ugm):
+//   sparkfall        the whole game: the rules (sparkfall_rules) wired to the kit's display, sound and pad
+//                    (machines/kit), one tick per pixel. This is the ground truth, and the level that people play.
+//   sparkfall_turns  the rules alone, one tick per frame.
 
 component sparkfall {
   in buttons: u8;
@@ -14,12 +15,95 @@ component sparkfall {
   inst video: display(COLS = 20, ROWS = 18, MAP_COLS = 32, MAP_ROWS = 32, SPRITES = 16, VBLANK = 10);
   inst audio: sound(TICKS = 1635480, RATE = 24000);
   inst input: pad;
+  inst rules: sparkfall_rules;
 
   // The display takes (20 * 8 + 1 + 16) ticks per line and (18 * 8 + 10) lines per frame: 27258 ticks per frame.
   host clock main(ticks = 1635480);  // 60 frames per second
   host video screen(memory = video.fb, width = 160, height = 144, frame = video.frame);
   host audio speaker(samples = 24000, strobe = audio.strobe, channels = [audio.level]);
-  host save record(memory = best);
+  host save record(memory = rules.best);
+
+  comb {
+    input.held = buttons;
+    input.frame = video.frame;
+    rules.frame = video.frame;
+    rules.held = buttons;
+    rules.pressed = input.pressed;
+
+    rules.cell = video.cell;
+    rules.pattern_addr = video.pattern_addr;
+    rules.sprite_index = video.sprite_index;
+    rules.color_index = video.color_index;
+    video.tile = rules.tile;
+    video.pattern = rules.pattern;
+    video.sprite = rules.sprite;
+    video.color = rules.color;
+    video.scroll_x = 0;
+    video.scroll_y = 0;
+
+    audio.wave0 = rules.wave0;
+    audio.step0 = rules.step0;
+    audio.volume0 = rules.volume0;
+    audio.wave1 = rules.wave1;
+    audio.step1 = rules.step1;
+    audio.volume1 = rules.volume1;
+    audio.wave2 = rules.wave2;
+    audio.step2 = rules.step2;
+    audio.volume2 = rules.volume2;
+    audio.wave3 = rules.wave3;
+    audio.step3 = rules.step3;
+    audio.volume3 = rules.volume3;
+  }
+}
+
+// The rules at one tick per frame. Each frame is the k-th tick of sparkfall_turns and the k-th tick of sparkfall in
+// which the display has finished a picture; `pressed` is then the buttons that went down since the previous frame.
+component sparkfall_turns {
+  in buttons: u8;
+
+  reg last: u8;  // `buttons` in the previous frame
+  inst rules: sparkfall_rules;
+
+  comb {
+    rules.frame = 1;
+    rules.held = buttons;
+    rules.pressed = buttons & ~last;
+    rules.cell = 0;
+    rules.pattern_addr = 0;
+    rules.sprite_index = 0;
+    rules.color_index = 0;
+  }
+
+  tick {
+    last = buttons;
+  }
+}
+
+// What the game does: its state, how each frame changes it, and what it shows and plays.
+component sparkfall_rules {
+  in frame: u1;          // 1: a frame has finished; the game takes its turn in this tick
+  in held: u8;           // the buttons held
+  in pressed: u8;        // the buttons that went down since the previous frame
+  in cell: u16;          // what the display asks for (display.ugm) ...
+  in pattern_addr: u16;
+  in sprite_index: u8;
+  in color_index: u8;
+  out tile: u16;         // ... and the answers
+  out pattern: u32;
+  out sprite: u32;
+  out color: u24;
+  out wave0: u2;         // the voices of the sound chip (sound.ugm)
+  out step0: u16;
+  out volume0: u4;
+  out wave1: u2;
+  out step1: u16;
+  out volume1: u4;
+  out wave2: u2;
+  out step2: u16;
+  out volume2: u4;
+  out wave3: u2;
+  out step3: u16;
+  out volume3: u4;
 
   const BOOT: u2 = 0;
   const TITLE: u2 = 1;
@@ -176,57 +260,52 @@ component sparkfall {
     return glyph_row(id, addr[2:0], 1);
   }
 
-  fn sprite(x: u16, y: u16, art: u8) -> u32 {
+  fn shown_at(x: u16, y: u16, art: u8) -> u32 {
     return cat(1'b1, 7'd0, art, (y + 8)[7:0], (x + 8)[7:0]);
   }
 
   fn sprite_attr(i: u8) -> u32 {
     let shown: u1 = state == PLAY && hurt[2] == 0 || state == OVER;
     if i < 2 {
-      return shown == 1 ? sprite(zext(cart_x, 16) + zext(i, 16) * 8, CART_Y, CART + i) : 0;
+      return shown == 1 ? shown_at(zext(cart_x, 16) + zext(i, 16) * 8, CART_Y, CART + i) : 0;
     }
     let k: u8 = i - 2;
     if k >= OBJECTS || kind[k] == NONE {
       return 0;
     }
-    return sprite(zext(obj_x[k], 16), obj_y[k] >> 4, kind[k] == SPARK ? SPARK_ART : STONE_ART);
+    return shown_at(zext(obj_x[k], 16), obj_y[k] >> 4, kind[k] == SPARK ? SPARK_ART : STONE_ART);
   }
 
   comb {
-    video.tile = map[video.cell];
-    video.pattern = pattern_row(video.pattern_addr);
-    video.sprite = sprite_attr(video.sprite_index);
-    video.color = PALETTE[video.color_index];
-    video.scroll_x = 0;
-    video.scroll_y = 0;
+    tile = map[cell];
+    pattern = pattern_row(pattern_addr);
+    sprite = sprite_attr(sprite_index);
+    color = PALETTE[color_index];
 
-    input.held = buttons;
-    input.frame = video.frame;
-
-    audio.wave0 = SQUARE;
-    audio.step0 = NOTE_STEP[60 + zext(8 - chime, 8) * 2];
-    audio.volume0 = chime;
-    audio.wave1 = NOISE;
-    audio.step1 = 0x1000 + zext(crash, 16) * 0x200;
-    audio.volume1 = crash[4:1];
-    audio.wave2 = TRIANGLE;
-    audio.step2 = state == PLAY ? NOTE_STEP[TUNE[beat / 12]] : 0;
-    audio.volume2 = state == PLAY && TUNE[beat / 12] != 0 ? 10 - (beat % 12)[3:0] / 2 : 0;
-    audio.wave3 = SQUARE;
-    audio.step3 = NOTE_STEP[FALL[(48 - zext(dirge, 8)) / 6]];
-    audio.volume3 = dirge == 0 ? 0 : 8;
+    wave0 = SQUARE;
+    step0 = NOTE_STEP[60 + zext(8 - chime, 8) * 2];
+    volume0 = chime;
+    wave1 = NOISE;
+    step1 = 0x1000 + zext(crash, 16) * 0x200;
+    volume1 = crash[4:1];
+    wave2 = TRIANGLE;
+    step2 = state == PLAY ? NOTE_STEP[TUNE[beat / 12]] : 0;
+    volume2 = state == PLAY && TUNE[beat / 12] != 0 ? 10 - (beat % 12)[3:0] / 2 : 0;
+    wave3 = SQUARE;
+    step3 = NOTE_STEP[FALL[(48 - zext(dirge, 8)) / 6]];
+    volume3 = dirge == 0 ? 0 : 8;
   }
 
   // ----- the game, once per frame -------------------------------------------------------------------------------
 
   tick {
-    if video.frame == 1 {
+    if frame == 1 {
       frames = frames + 1;
       seed = xorshift16(seed);
       match state {
         BOOT => { title(); }
         TITLE => {
-          if input.pressed[4] == 1 {
+          if pressed[4] == 1 {
             start();
           }
         }
@@ -234,7 +313,7 @@ component sparkfall {
         _ => {
           if over != 0 {
             over = over - 1;
-          } else if input.pressed[4] == 1 {
+          } else if pressed[4] == 1 {
             title();
           }
         }
@@ -319,10 +398,10 @@ component sparkfall {
   }
 
   proc play() {
-    if input.held[0] == 1 && cart_x > 1 {
+    if held[0] == 1 && cart_x > 1 {
       cart_x = cart_x - 2;
     }
-    if input.held[1] == 1 && cart_x < 143 {
+    if held[1] == 1 && cart_x < 143 {
       cart_x = cart_x + 2;
     }
     if hurt != 0 {
