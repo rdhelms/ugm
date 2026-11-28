@@ -173,13 +173,18 @@ test('random descriptions agree on both tiers, tick for tick', () => {
   }
 });
 
-// What a Design uses, as names such as "expr add 33+" (an add of values wider than 32 bits) or "set mem part".
+// What a Design uses, as names such as "expr add >32" (an add of values wider than 32 bits) or "set mem part 32".
+// The width classes are those at which the compiled tier changes how it holds a value.
 function features(d: Design): Set<string> {
   const out = new Set<string>();
-  const size = (w: number): string => (w <= 32 ? '32-' : '33+');
+  const size = (w: number): string => (w < 32 ? '<32' : w === 32 ? '32' : '>32');
+  const home = (w: number): string => (w <= 30 ? '<=30' : w <= 32 ? '31-32' : '>32');
+  const uses = new Map<Expr, number>();
   const expr = (e: Expr): void => {
+    uses.set(e, (uses.get(e) ?? 0) + 1);
     out.add(`expr ${e.k === 'bin' ? e.op : e.k} ${size(e.w)}`);
     switch (e.k) {
+      case 'reg': case 'sig': out.add(`${e.k} ${home(e.w)}`); break;
       case 'bin':
         if (e.op === 'shl' || e.op === 'shr' || e.op === 'sar') {
           out.add(`shift ${e.op} ${size(e.w)} by ${e.r.k === 'const' ? 'constant' : size(e.r.w)}`);
@@ -196,7 +201,12 @@ function features(d: Design): Set<string> {
       case 'mux': expr(e.c); expr(e.t); expr(e.f); break;
       case 'cat': e.parts.forEach(expr); break;
       case 'call': e.args.forEach(expr); break;
-      case 'mem': case 'table': out.add(`${e.k} index ${size(e.index.w)}`); expr(e.index); break;
+      case 'mem': case 'table': {
+        const n = e.k === 'mem' ? d.mems[e.slot].size : d.tables[e.table].values.length;
+        out.add(`${e.k} index ${e.index.k === 'const' ? (e.index.v < BigInt(n) ? 'constant' : 'constant past the end') : size(e.index.w)}`);
+        expr(e.index);
+        break;
+      }
       default: break;
     }
   };
@@ -207,28 +217,33 @@ function features(d: Design): Set<string> {
         case 'set': {
           const p = s.place;
           const pw = p.k === 'local' ? locals[p.slot] : p.k === 'reg' ? d.regs[p.slot].width : d.mems[p.slot].width;
-          out.add(`set ${p.k} ${s.lo === 0 && s.w === pw ? 'whole' : 'part'} ${size(pw)}`);
-          if (p.k === 'mem') expr(p.index);
+          out.add(`set ${p.k} ${s.lo === 0 && s.w === pw ? 'whole' : 'part'} ${p.k === 'reg' ? home(pw) : size(pw)}`);
+          if (p.k === 'mem') {
+            out.add(`set mem index ${size(p.index.w)}`);
+            expr(p.index);
+          }
           expr(s.value);
           break;
         }
         case 'if': expr(s.cond); stmts(s.then, locals); stmts(s.else, locals); break;
         case 'match': {
           expr(s.subject);
-          const full = (1n << BigInt(s.subject.w)) - 1n;
+          const w = s.subject.w;
+          const full = (1n << BigInt(w)) - 1n;
           for (const a of s.arms) {
-            for (const p of a.patterns) out.add(`pattern ${p.care === 0n ? 'any' : p.care === full ? 'value' : 'some bits'} ${size(s.subject.w)}`);
+            for (const p of a.patterns) out.add(`pattern ${p.care === 0n ? 'any' : p.care === full ? 'value' : 'some bits'} ${w <= 12 ? '<=12' : size(w)}`);
             stmts(a.body, locals);
           }
           break;
         }
-        case 'for': stmts(s.body, locals); break;
+        case 'for': out.add(`for ${size(locals[s.local])}`); stmts(s.body, locals); break;
         case 'proc': s.args.forEach(expr); break;
         case 'return': out.add(`return ${s.value ? 'value' : 'none'}`); if (s.value) expr(s.value); break;
       }
     }
   };
   for (const c of d.comb) expr(c.value);
+  if ([...uses.values()].some((n) => n > 1)) out.add('comb expression used twice');
   for (const r of [...d.fns, ...d.procs]) stmts(r.body, r.locals);
   for (const t of d.ticks) stmts(t.body, t.locals);
   const h = d.host;
@@ -239,24 +254,29 @@ function features(d: Design): Set<string> {
   return out;
 }
 
-test('the random descriptions use every construct of the language, at both value representations', () => {
+test('the random descriptions use every construct of the language, at every width class of the compiled tier', () => {
   const seen = new Set<string>();
   for (let seed = 1; seed <= 400; seed++) for (const f of features(elaborated(randomDescription(seed)))) seen.add(f);
-  const sizes = ['32-', '33+'];
+  const sizes = ['<32', '32', '>32'];
+  const homes = ['<=30', '31-32', '>32'];
   const ops = ['add', 'sub', 'mul', 'divu', 'remu', 'and', 'or', 'xor', 'shl', 'shr', 'sar'];
   const expected = [
     ...['const', 'reg', 'mem', 'table', 'sig', 'local', 'slice', 'not', 'neg', 'mux', 'zext', 'sext', 'cat', 'call', ...ops]
       .flatMap((k) => sizes.map((s) => `expr ${k} ${s}`)),
+    ...['reg', 'sig'].flatMap((k) => homes.map((h) => `${k} ${h}`)),
     ...['eq', 'ne', 'ltu', 'leu', 'lts', 'les'].flatMap((op) => sizes.map((s) => `compare ${op} ${s}`)),
     ...['shl', 'shr', 'sar'].flatMap((op) => sizes.flatMap((s) => ['constant', ...sizes].map((by) => `shift ${op} ${s} by ${by}`))),
     'shift by width or more', 'division by zero',
-    ...['32- to 32-', '33+ to 32-', '33+ to 33+'].map((x) => `slice ${x}`),
-    ...['zext', 'sext'].flatMap((k) => ['32- to 32-', '32- to 33+', '33+ to 33+'].map((x) => `${k} ${x}`)),
-    ...['mem', 'table'].flatMap((k) => sizes.map((s) => `${k} index ${s}`)),
+    ...['<32 to <32', '32 to <32', '32 to 32', '>32 to <32', '>32 to 32', '>32 to >32'].map((x) => `slice ${x}`),
+    ...['zext', 'sext'].flatMap((k) => ['<32 to <32', '<32 to 32', '<32 to >32', '32 to >32', '>32 to >32'].map((x) => `${k} ${x}`)),
+    ...['mem', 'table'].flatMap((k) => ['constant', 'constant past the end', ...sizes].map((s) => `${k} index ${s}`)),
+    ...sizes.map((s) => `set mem index ${s}`),
     ...['set', 'if', 'match', 'for', 'proc', 'return'].map((k) => `stmt ${k}`),
-    ...['local', 'reg', 'mem'].flatMap((p) => ['whole', 'part'].flatMap((x) => sizes.map((s) => `set ${p} ${x} ${s}`))),
-    ...['any', 'value', 'some bits'].flatMap((p) => sizes.map((s) => `pattern ${p} ${s}`)),
-    'return value', 'return none',
+    ...['local', 'mem'].flatMap((p) => ['whole', 'part'].flatMap((x) => sizes.map((s) => `set ${p} ${x} ${s}`))),
+    ...['whole', 'part'].flatMap((x) => homes.map((h) => `set reg ${x} ${h}`)),
+    ...['any', 'value', 'some bits'].flatMap((p) => ['<=12', '<32', '32', '>32'].map((s) => `pattern ${p} ${s}`)),
+    ...sizes.map((s) => `for ${s}`),
+    'return value', 'return none', 'comb expression used twice',
     'host clock', 'host video', 'host audio', 'host media', 'host save', 'instances',
   ];
   assert.deepEqual(expected.filter((f) => !seen.has(f)), []);

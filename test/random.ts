@@ -292,9 +292,9 @@ class Generator {
         }],
         [2, () => this.match(sc, depth)],
         [1, () => {
-          const w = r.range(1, 6);
-          const from = r.int(Math.min(4, 1 << w));
-          const to = Math.min(from + r.int(4), 1 << w);
+          const w = r.chance(0.8) ? r.range(1, 6) : r.pick([31, 32, 33, 64]);
+          const from = r.int(Math.min(4, 2 ** w));
+          const to = Math.min(from + r.int(4), 2 ** w);
           const name = this.name('i');
           const inner = this.child(sc);
           inner.values.push({ code: name, w });
