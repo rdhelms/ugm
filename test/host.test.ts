@@ -3,11 +3,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Session } from '../src/index.ts';
-import { design } from './load.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { design, root } from './load.ts';
 
 const FRAME = 3072; // ticks per frame of the square machine
 
-const session = () => new Session(design('square', 'machines/square'));
+const cartridge = readFileSync(join(root, 'machines/square/cartridge.bin'));
+
+// A session with the square machine's original cartridge loaded.
+function session(): Session {
+  const s = new Session(design('square', 'machines/square'));
+  s.load('cartridge', cartridge);
+  return s;
+}
 
 test('the host learns everything it needs from info', () => {
   const s = session();
@@ -17,7 +26,7 @@ test('the host learns everything it needs from info', () => {
     outputs: [{ name: 'frame_count', width: 16 }],
     video: [{ name: 'screen', width: 64, height: 48 }],
     audio: [{ name: 'speaker', rate: { num: 15360n, den: 1n }, channels: [{ name: 'level', bits: 16 }] }],
-    media: [],
+    media: [{ name: 'cartridge', bytes: 32 }],
     save: [{ name: 'counter', bytes: 2 }],
   });
 });
@@ -31,7 +40,8 @@ test('pixels: one RGBA frame per frame signal, holding the video memory', () => 
   const at = (x: number, y: number) => Array.from(frame.rgba.subarray((y * 64 + x) * 4, (y * 64 + x) * 4 + 4));
   assert.deepEqual(at(0, 0), [0, 0, 0x40, 255]); // background
   assert.deepEqual(at(10, 3), [40, 15, 0x40, 255]);
-  assert.deepEqual(at(28, 20), [0xff, 0xff, 0xff, 255]); // the square, colour 0 of the palette
+  assert.deepEqual(at(30, 20), [0xff, 0xff, 0xff, 255]); // a pixel of the sprite, in colour 0 of the palette
+  assert.deepEqual(at(28, 20), [112, 100, 0x40, 255]); // a pixel of the sprite's box that the sprite leaves clear
   const one = s.run(10 * FRAME, { untilFrame: true });
   assert.equal(one.frames.length, 1);
   assert.equal(s.tick, 2 * FRAME + 1);
@@ -45,7 +55,7 @@ test('input moves the square, and holds until the host changes it', () => {
   s.setInput('buttons', 0b01000n); // down
   s.run(3 * FRAME);
   assert.deepEqual([s.machine.reg('x'), s.machine.reg('y')], [33n, 23n]);
-  assert.deepEqual(s.log.map((e) => [e.tick, e.kind]), [[0, 'input'], [5 * FRAME, 'input']]);
+  assert.deepEqual(s.log.map((e) => [e.tick, e.kind]), [[0, 'load'], [0, 'input'], [5 * FRAME, 'input']]);
 });
 
 test('sound: one sample per strobe, signed', () => {

@@ -66,7 +66,9 @@ component nes {
 
   comb {
     cpu_end = divider == 2;
-    data = cpu.rw == 0 ? cpu.dout : cpu_read_value();
+    // A read is sampled only in the tick that ends the processor's cycle; in the other ticks the bus holds its
+    // last value.
+    data = cpu.rw == 0 ? cpu.dout : (cpu_end == 1 ? cpu_read_value() : bus);
 
     cpu.clock_enable = cpu_end;
     cpu.din = data;
@@ -79,7 +81,7 @@ component nes {
     ppu.cpu_read = cpu_end & cpu.rw & (cpu.addr[15:13] == 1);
     ppu.cpu_write = cpu_end & !cpu.rw & (cpu.addr[15:13] == 1);
     ppu_data = cart.ciram_ce == 1 ? ciram[cat(cart.ciram_a10, ppu.bus_addr[9:0])] : cart.ppu_dout;
-    ppu.bus_din = ppu_data;
+    ppu.bus_din = ppu.bus_read == 1 ? ppu_data : 0; // memories drive the PPU's bus only while it reads
 
     cart.cpu_addr = cpu.addr;
     cart.cpu_din = cpu.dout;

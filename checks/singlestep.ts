@@ -5,35 +5,35 @@
 // the values it expects. Everything that is true of only one processor (the names of its registers, the meaning
 // of its bus signals) belongs to the caller.
 
-import { Machine, type Design } from '../src/index.ts';
+import { Machine, type Design, type Executor } from '../src/index.ts';
 
 export type Cell = { mem: string; index: number; value: bigint };
 
-export type Case = {
+export type Case<E extends Executor = Machine> = {
   name: string;
   regs: [string, bigint][]; // registers to set before the first tick; every other register starts at its initial value
   cells: Cell[]; // memory cells to set; every other cell starts at 0
   ticks: number;
   // Called for t = 0 .. ticks with the signals settled from the state after t ticks: for t < ticks these are the
   // signals that tick t + 1 sees. Returns a description of what differs, or null.
-  signals?: (m: Machine, t: number) => string | null;
+  signals?: (m: E, t: number) => string | null;
   expectRegs: [string, bigint][];
   expectCells: Cell[];
 };
 
 const hex = (v: bigint): string => `0x${v.toString(16)}`;
 
-// One machine that runs case after case. Between cases it resets every register to its initial value and every
-// memory cell that a case set, expected, or reported with `touch` to 0, so a case costs time in proportion to its
-// own size, not to the size of the machine's memories.
-export class CaseRunner {
-  readonly machine: Machine;
+// One machine that runs case after case, on the reference interpreter or on any other tier (`make`). Between cases
+// it resets every register to its initial value and every memory cell that a case set, expected, or reported with
+// `touch` to 0, so a case costs time in proportion to its own size, not to the size of the machine's memories.
+export class CaseRunner<E extends Executor = Machine> {
+  readonly machine: E;
   private readonly regSlots = new Map<string, number>();
   private readonly memSlots = new Map<string, number>();
   private dirty: { slot: number; index: number }[] = [];
 
-  constructor(design: Design) {
-    this.machine = new Machine(design);
+  constructor(design: Design, make?: (design: Design) => E) {
+    this.machine = make ? make(design) : (new Machine(design) as Executor as E);
     design.regs.forEach((r, i) => this.regSlots.set(r.path, i));
     design.mems.forEach((m, i) => this.memSlots.set(m.path, i));
   }
@@ -57,18 +57,18 @@ export class CaseRunner {
 
   private reset(): void {
     const m = this.machine;
-    m.design.regs.forEach((r, i) => { m.regs[i] = r.init; });
-    for (const d of this.dirty) m.mems[d.slot][d.index] = 0n;
+    m.design.regs.forEach((r, i) => m.setRegValue(i, r.init));
+    for (const d of this.dirty) m.setMemValue(d.slot, d.index, 0n);
     this.dirty = [];
   }
 
   // Runs one case and returns every difference found; an empty list means that the case passes.
-  run(c: Case): string[] {
+  run(c: Case<E>): string[] {
     const m = this.machine;
     this.reset();
-    for (const [path, v] of c.regs) m.regs[this.reg(path)] = v;
+    for (const [path, v] of c.regs) m.setRegValue(this.reg(path), v);
     for (const cell of [...c.cells, ...c.expectCells]) this.touch(cell.mem, cell.index);
-    for (const cell of c.cells) m.mems[this.mem(cell.mem)][cell.index] = cell.value;
+    for (const cell of c.cells) m.setMemValue(this.mem(cell.mem), cell.index, cell.value);
     const out: string[] = [];
     m.settle();
     for (let t = 0; t <= c.ticks; t++) {
@@ -83,11 +83,11 @@ export class CaseRunner {
       }
     }
     for (const [path, v] of c.expectRegs) {
-      const got = m.regs[this.reg(path)];
+      const got = m.regValue(this.reg(path));
       if (got !== v) out.push(`${path} is ${hex(got)}, expected ${hex(v)}`);
     }
     for (const cell of c.expectCells) {
-      const got = m.mems[this.mem(cell.mem)][cell.index];
+      const got = m.memValue(this.mem(cell.mem), cell.index);
       if (got !== cell.value) out.push(`${cell.mem}[${hex(BigInt(cell.index))}] is ${hex(got)}, expected ${hex(cell.value)}`);
     }
     return out;

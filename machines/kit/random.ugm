@@ -1,0 +1,8 @@
+// Pseudo-random numbers for games made in UGM: the same sequence on every host.
+
+// The next value of a 16-bit xorshift generator (shifts 7, 9, 8). Its period is 65535 from any value but 0.
+fn xorshift16(x: u16) -> u16 {
+  var y: u16 = x ^ (x << 7);
+  y = y ^ (y >> 9);
+  return y ^ (y << 8);
+}

@@ -15,6 +15,20 @@
       },
       "check": "z80-singlesteptests",
       "expect": { "unit": "opcode", "total": 1604, "passing": 1604 }
+    },
+    {
+      "id": "compiled-tier-matches-singlesteptests",
+      "subject": "z80",
+      "statement": "On the compiled tier (src/compile.ts), every one of the 1604 opcodes in the SingleStepTests Z80 corpus (v1) matches every case, checked exactly as on the reference interpreter: the buses and control signals after every T-state, the I/O transfers, and the final registers and RAM.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests Z80",
+        "url": "https://github.com/SingleStepTests/z80",
+        "revision": "ebe1875d48f374bcfd4b505d8eb8ee751568b5f7",
+        "licence": "MIT"
+      },
+      "check": "z80-singlesteptests-compiled",
+      "expect": { "unit": "opcode", "total": 1604, "passing": 1604 }
     }
   ]
 }

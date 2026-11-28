@@ -31,7 +31,7 @@ type Inst = {
 type Local = { slot: number; width: number; mutable: boolean };
 type Binding = { k: 'local'; local: Local } | { k: 'inline'; expr: I.Expr };
 
-type Mode = 'comb' | 'tick' | 'proc' | 'fn' | 'const';
+type Mode = 'comb' | 'tick' | 'proc' | 'fn' | 'const' | 'link';
 
 type Ctx = {
   inst: Inst | null;
@@ -40,7 +40,17 @@ type Ctx = {
   locals: number[];
   ret: number | null; // the result width of the fn being elaborated
   scope: Scope; // the constants visible here
+  lower?: LowerState; // in a link: the state of the lower Design, by path
 };
+
+type LowerState = { regs: Map<string, { slot: number; width: number }>; mems: Map<string, { slot: number; width: number; size: number }> };
+
+// What a name or a.b refers to.
+type Ref =
+  | { k: 'sig' | 'reg'; slot: number; width: number; own: boolean }
+  | { k: 'mem'; slot: number; width: number; size: number; own: boolean }
+  | { k: 'const'; width: number; value: bigint }
+  | { k: 'table'; table: number; width: number };
 
 // The constants visible in a component instance: its parameters, then its component's constants, then the global
 // ones. Instances of one component with the same parameter values share one Scope (and one copy of each table).
@@ -59,6 +69,8 @@ class Elaborator {
   private globalFns = new Map<string, S.FnDecl>();
   private constDecls = new Map<string, S.ConstDecl>();
   private componentConsts = new Map<string, Map<string, S.ConstDecl>>();
+  private defaultScopes = new Map<string, Scope>();
+  private links = new Map<string, S.LinkDecl>();
   private constValues = new Map<string, ConstValue>();
   private constInProgress = new Set<string>();
   private globalFnIds = new Map<string, number>();
@@ -82,8 +94,10 @@ class Elaborator {
         if (this.components.has(d.name) || this.globalFns.has(d.name) || this.constDecls.has(d.name) || BUILTINS.has(d.name)) {
           throw err(`"${d.name}" is declared more than once`, d.pos);
         }
+        if (this.links.has(d.name)) throw err(`"${d.name}" is declared more than once`, d.pos);
         if (d.k === 'component') this.components.set(d.name, d);
         else if (d.k === 'fn') this.globalFns.set(d.name, d);
+        else if (d.k === 'link') this.links.set(d.name, d);
         else this.constDecls.set(d.name, d);
       }
     }
@@ -118,6 +132,82 @@ class Elaborator {
       ticks: this.ticks,
       host: this.host,
     };
+  }
+
+  link(name: string, designOf: (root: string) => I.Design): I.Link {
+    const d = this.links.get(name);
+    if (!d) throw err(`no link named "${name}"`, null);
+    const lower = designOf(d.lower);
+    const higher = designOf(d.higher);
+    const state: LowerState = {
+      regs: new Map(lower.regs.map((r, slot) => [r.path, { slot, width: r.width }])),
+      mems: new Map(lower.mems.map((m, slot) => [m.path, { slot, width: m.width, size: m.size }])),
+    };
+    const point = (design: I.Design, at: { pos: Pos; path: string }): number => {
+      const slot = design.signals.findIndex((x) => x.path === at.path);
+      if (slot < 0 || design.signals[slot].width !== 1) throw err(`"${at.path}" is not a u1 signal of ${design.root}`, at.pos);
+      return slot;
+    };
+    const ctx: Ctx = { inst: null, mode: 'link', scopes: [], locals: [], ret: null, scope: GLOBAL, lower: state };
+    const mapped = new Set<string>();
+    const maps: I.LinkMap[] = d.maps.flatMap((m): I.LinkMap[] => {
+      if (mapped.has(m.path)) throw err(`"${m.path}" is mapped twice`, m.pos);
+      mapped.add(m.path);
+      const inst = this.instanceMap(m, lower, higher, mapped);
+      if (inst) return inst;
+      const reg = higher.regs.findIndex((r) => r.path === m.path);
+      if (reg >= 0) return [{ k: 'reg', path: m.path, higher: reg, value: this.exprAt(m.value, higher.regs[reg].width, ctx) }];
+      const mem = higher.mems.findIndex((x) => x.path === m.path);
+      if (mem < 0) throw err(`${higher.root} has no register or memory "${m.path}"`, m.pos);
+      const v = m.value;
+      const src = v.k === 'name' || v.k === 'member' ? this.lowerRef(v.k === 'name' ? v.name : `${v.obj}.${v.name}`, ctx) : null;
+      if (!src || src.k !== 'mem') throw err('a memory is mapped from a memory of the lower Design', v.pos);
+      if (src.width !== higher.mems[mem].width || src.size !== higher.mems[mem].size) throw err('a memory is mapped from a memory of the same width and size', v.pos);
+      return [{ k: 'mem', path: m.path, higher: mem, lower: src.slot }];
+    });
+    return {
+      name,
+      lower,
+      higher,
+      tables: this.tables,
+      atLower: point(lower, d.atLower),
+      atHigher: d.atHigher ? point(higher, d.atHigher) : null,
+      maps,
+    };
+  }
+
+  // A map `p = q;` in which p names an instance of the higher Design (a path with registers or memories below it,
+  // and none of its own) and q names an instance of the lower one: every register and memory below p equals the one
+  // at the same path below q. Returns null when p names a register or memory itself.
+  private instanceMap(m: S.LinkDecl['maps'][number], lower: I.Design, higher: I.Design, mapped: Set<string>): I.LinkMap[] | null {
+    if (higher.regs.some((r) => r.path === m.path) || higher.mems.some((x) => x.path === m.path)) return null;
+    const prefix = `${m.path}.`;
+    const regs = higher.regs.flatMap((r, slot) => (r.path.startsWith(prefix) ? [{ r, slot }] : []));
+    const mems = higher.mems.flatMap((x, slot) => (x.path.startsWith(prefix) ? [{ x, slot }] : []));
+    if (regs.length === 0 && mems.length === 0) return null;
+    const v = m.value;
+    if (v.k !== 'name' && v.k !== 'member') throw err('an instance is mapped from an instance of the lower Design', v.pos);
+    const from = `${v.k === 'name' ? v.name : `${v.obj}.${v.name}`}.`;
+    const out: I.LinkMap[] = [];
+    for (const { r, slot } of regs) {
+      const path = r.path.slice(prefix.length);
+      if (mapped.has(r.path)) throw err(`"${r.path}" is mapped twice`, m.pos);
+      mapped.add(r.path);
+      const l = lower.regs.findIndex((x) => x.path === from + path);
+      if (l < 0 || lower.regs[l].width !== r.width) throw err(`${lower.root} has no register "${from + path}" of width ${r.width}`, v.pos);
+      out.push({ k: 'reg', path: r.path, higher: slot, value: { k: 'reg', w: r.width, slot: l } });
+    }
+    for (const { x, slot } of mems) {
+      const path = x.path.slice(prefix.length);
+      if (mapped.has(x.path)) throw err(`"${x.path}" is mapped twice`, m.pos);
+      mapped.add(x.path);
+      const l = lower.mems.findIndex((y) => y.path === from + path);
+      if (l < 0 || lower.mems[l].width !== x.width || lower.mems[l].size !== x.size) {
+        throw err(`${lower.root} has no memory "${from + path}" of the same width and size`, v.pos);
+      }
+      out.push({ k: 'mem', path: x.path, higher: slot, lower: l });
+    }
+    return out;
   }
 
   // ----- constants ---------------------------------------------------------------------------------------------
@@ -283,7 +373,7 @@ class Elaborator {
   }
 
   private isGlobal(name: string): boolean {
-    return this.components.has(name) || this.globalFns.has(name) || this.constDecls.has(name) || BUILTINS.has(name);
+    return this.components.has(name) || this.globalFns.has(name) || this.constDecls.has(name) || this.links.has(name) || BUILTINS.has(name);
   }
 
   private bodies(inst: Inst): void {
@@ -638,8 +728,11 @@ class Elaborator {
 
   private pattern(p: S.Pattern, w: number, scope: Scope): I.Pattern {
     if (p.name !== null) {
-      const c = this.constant(p.name, scope, p.pos);
-      if ('table' in c) throw err(`"${p.name}" is a table, not a single value`, p.pos);
+      const dot = p.name.indexOf('.');
+      const comp = dot < 0 ? null : this.components.get(p.name.slice(0, dot));
+      if (dot >= 0 && !comp) throw err(`no component named "${p.name.slice(0, dot)}"`, p.pos);
+      const c = comp ? this.qualifiedConst(comp, p.name.slice(dot + 1), p.pos) : this.constRef(p.name, scope, p.pos);
+      if (c.k !== 'const') throw err(`"${p.name}" is a table, not a single value`, p.pos);
       if (c.width !== w) throw err(`pattern is u${c.width} but the value matched is u${w}`, p.pos);
       return { care: maskOf(w), value: c.value };
     }
@@ -690,11 +783,58 @@ class Elaborator {
   }
 
   private isMemIndex(e: S.Expr & { k: 'index' }, ctx: Ctx): boolean {
-    if (e.base.k !== 'name' || this.lookupLocal(e.base.name, ctx)) return false;
-    const m = ctx.inst?.members.get(e.base.name);
-    if (m) return m.k === 'mem';
-    const c = this.findConst(e.base.name, ctx.scope);
-    return !!c && 'decl' in c && c.decl.size !== null;
+    if (e.base.k === 'name' && this.lookupLocal(e.base.name, ctx)) return false;
+    if (e.base.k !== 'name' && e.base.k !== 'member') return false;
+    const r = this.ref(e.base, ctx);
+    return r.k === 'mem' || r.k === 'table';
+  }
+
+  // Resolves a name that is not a local, or a.b: a member of this component, a port of an instance, a constant
+  // (of this scope, or of component a), or in a link the lower state at that path.
+  private ref(e: S.Expr & { k: 'name' | 'member' }, ctx: Ctx): Ref {
+    if (e.k === 'name') {
+      const m = ctx.inst?.members.get(e.name);
+      if (m) {
+        if (m.k === 'sig' || m.k === 'reg' || m.k === 'mem') return { ...m, own: true };
+        throw err(`"${e.name}" is not a value`, e.pos);
+      }
+      const lower = this.lowerRef(e.name, ctx);
+      if (lower) return lower;
+      if (this.findConst(e.name, ctx.scope)) return this.constRef(e.name, ctx.scope, e.pos);
+      throw err(`unknown name "${e.name}"`, e.pos);
+    }
+    const inst = ctx.inst?.members.get(e.obj);
+    if (inst && inst.k === 'inst') return { ...this.childPort(e, ctx), own: true };
+    const lower = this.lowerRef(`${e.obj}.${e.name}`, ctx);
+    if (lower) return lower;
+    const comp = this.components.get(e.obj);
+    if (comp) return this.qualifiedConst(comp, e.name, e.pos);
+    throw err(`"${e.obj}" is neither an instance nor a component`, e.pos);
+  }
+
+  private lowerRef(path: string, ctx: Ctx): Ref | null {
+    const r = ctx.lower?.regs.get(path);
+    if (r) return { k: 'reg', ...r, own: false };
+    const m = ctx.lower?.mems.get(path);
+    if (m) return { k: 'mem', ...m, own: false };
+    return null;
+  }
+
+  private constRef(name: string, scope: Scope, pos: Pos): Ref {
+    const c = this.constant(name, scope, pos);
+    return 'table' in c ? { k: 'table', table: c.table, width: c.width } : { k: 'const', width: c.width, value: c.value };
+  }
+
+  // Constant `name` of component `comp`, as an instance with default parameters sees it.
+  private qualifiedConst(comp: S.ComponentDecl, name: string, pos: Pos): Ref {
+    let scope = this.defaultScopes.get(comp.name);
+    if (!scope) {
+      scope = this.scopeOf(comp, [], GLOBAL, pos);
+      this.defaultScopes.set(comp.name, scope);
+    }
+    const found = this.findConst(name, scope);
+    if (!found || ('decl' in found && found.scope !== scope)) throw err(`component "${comp.name}" has no constant "${name}"`, pos);
+    return this.constRef(name, scope, pos);
   }
 
   private lookupLocal(name: string, ctx: Ctx): Binding | null {
@@ -711,30 +851,18 @@ class Elaborator {
   private widthOf(e: S.Expr, ctx: Ctx): number | null {
     switch (e.k) {
       case 'num': return e.num.width;
-      case 'name': {
-        const b = this.lookupLocal(e.name, ctx);
-        if (b) return b.k === 'local' ? b.local.width : b.expr.w;
-        const m = ctx.inst?.members.get(e.name);
-        if (m) {
-          if (m.k === 'sig' || m.k === 'reg') return m.width;
-          throw err(`"${e.name}" is not a value`, e.pos);
+      case 'name':
+      case 'member': {
+        if (e.k === 'name') {
+          const b = this.lookupLocal(e.name, ctx);
+          if (b) return b.k === 'local' ? b.local.width : b.expr.w;
         }
-        if (this.findConst(e.name, ctx.scope)) {
-          const c = this.constant(e.name, ctx.scope, e.pos);
-          if ('table' in c) throw err(`"${e.name}" is a table; index it`, e.pos);
-          return c.width;
-        }
-        throw err(`unknown name "${e.name}"`, e.pos);
+        const r = this.ref(e, ctx);
+        if (r.k === 'mem' || r.k === 'table') throw err(`this is a ${r.k === 'mem' ? 'memory' : 'table'}; index it`, e.pos);
+        return r.width;
       }
-      case 'member': return this.childPort(e, ctx).width;
-      case 'index': {
-        if (this.isMemIndex(e, ctx)) {
-          const name = (e.base as { name: string }).name;
-          const m = ctx.inst?.members.get(name);
-          return m && m.k === 'mem' ? m.width : this.constant(name, ctx.scope, e.pos).width;
-        }
-        return 1;
-      }
+      case 'index':
+        return this.isMemIndex(e, ctx) ? this.ref(e.base as S.Expr & { k: 'name' | 'member' }, ctx).width : 1;
       case 'slice': return this.intConst(e.hi, ctx.scope) - this.intConst(e.lo, ctx.scope) + 1;
       case 'unary': return e.op === '!' ? 1 : this.widthOf(e.e, ctx);
       case 'binary':
@@ -812,27 +940,32 @@ class Elaborator {
         if (e.num.value > maskOf(w)) throw err(`${e.num.value} does not fit in u${w}`, e.pos);
         return { k: 'const', w, v: e.num.value };
       }
-      case 'name': {
-        const b = this.lookupLocal(e.name, ctx);
-        if (b) return b.k === 'local' ? { k: 'local', w, slot: b.local.slot } : b.expr;
-        const m = ctx.inst?.members.get(e.name);
-        if (m && m.k === 'sig') { this.readState(ctx, e.pos); return { k: 'sig', w, slot: m.slot }; }
-        if (m && m.k === 'reg') { this.readState(ctx, e.pos); return { k: 'reg', w, slot: m.slot }; }
-        const c = this.constant(e.name, ctx.scope, e.pos);
-        if ('table' in c) throw err(`"${e.name}" is a table; index it`, e.pos);
-        return { k: 'const', w, v: c.value };
+      case 'name':
+      case 'member': {
+        if (e.k === 'name') {
+          const b = this.lookupLocal(e.name, ctx);
+          if (b) return b.k === 'local' ? { k: 'local', w, slot: b.local.slot } : b.expr;
+        }
+        const r = this.ref(e, ctx);
+        switch (r.k) {
+          case 'sig': case 'reg':
+            if (r.own) this.readState(ctx, e.pos);
+            return { k: r.k, w, slot: r.slot };
+          case 'const':
+            return { k: 'const', w, v: r.value };
+          default:
+            throw err('this is a memory or a table; index it', e.pos);
+        }
       }
-      case 'member':
-        this.readState(ctx, e.pos);
-        return { k: 'sig', w, slot: this.childPort(e, ctx).slot };
       case 'index': {
         if (this.isMemIndex(e, ctx)) {
-          const name = (e.base as { name: string }).name;
+          const r = this.ref(e.base as S.Expr & { k: 'name' | 'member' }, ctx);
           const index = this.indexExpr(e.index, ctx);
-          const m = ctx.inst?.members.get(name);
-          if (m && m.k === 'mem') { this.readState(ctx, e.pos); return { k: 'mem', w, slot: m.slot, index }; }
-          const c = this.constant(name, ctx.scope, e.pos) as { table: number };
-          return { k: 'table', w, table: c.table, index };
+          if (r.k === 'mem') {
+            if (r.own) this.readState(ctx, e.pos);
+            return { k: 'mem', w, slot: r.slot, index };
+          }
+          return { k: 'table', w, table: (r as { table: number }).table, index };
         }
         const base = this.exprAt(e.base, null, ctx);
         const bit = this.intConst(e.index, ctx.scope);
@@ -915,7 +1048,7 @@ class Elaborator {
         arity(2);
         return { k: 'bin', w, op: 'sar', l: this.exprAt(args[0], w, ctx), r: this.indexExpr(args[1], ctx) };
       default: {
-        if (ctx.mode === 'const') throw err('constants do not call functions', e.pos);
+        if (ctx.mode === 'const' || ctx.mode === 'link') throw err('constants and links do not call functions', e.pos);
         const id = this.fnId(e.name, ctx, e.pos);
         const r = this.fns[id];
         if (args.length !== r.params.length) throw err(`"${e.name}" takes ${r.params.length} arguments`, e.pos);
@@ -927,4 +1060,9 @@ class Elaborator {
 
 export function elaborate(sources: Source[], root: string): I.Design {
   return new Elaborator(sources).design(root);
+}
+
+// Elaborates link `name`, its lower root component and its higher root component.
+export function elaborateLink(sources: Source[], name: string): I.Link {
+  return new Elaborator(sources).link(name, (root) => elaborate(sources, root));
 }

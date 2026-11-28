@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { judge, parseClaims, passingItems, type Check, type CheckResult, type Claims } from '../src/evidence.ts';
 import { CHECKS } from '../checks/index.ts';
 import { nodeEnv } from './corpus.ts';
-import { root, sources } from './load.ts';
+import { machineSources, root } from './load.ts';
 import { elaborate } from '../src/index.ts';
 
 const machineDirs = readdirSync(join(root, 'machines')).sort();
@@ -53,13 +53,7 @@ test('every machine states its claims, about components it describes', () => {
     assert.ok(existsSync(join(root, 'machines', dir, 'claims.json')), `machines/${dir} has no claims.json`);
     const c = claimsOf(dir);
     assert.equal(c.machine, dir);
-    // A machine may be built from components of other machines (the NES from the 6502), so a subject is
-    // elaborated with every machine's descriptions; it must be declared in its own machine's directory.
-    const own = sources(`machines/${dir}`).map((f) => f.text).join('\n');
-    for (const cl of c.claims) {
-      assert.match(own, new RegExp(`^component ${cl.subject}\\b`, 'm'), `${cl.subject} is not a component of machines/${dir}`);
-      elaborate(sources(...machineDirs.map((d) => `machines/${d}`)), cl.subject);
-    }
+    for (const cl of c.claims) elaborate(machineSources(dir), cl.subject);
   }
   for (const check of CHECKS) assert.ok(machineDirs.includes(check.machine), `check ${check.id} names an unknown machine`);
 });
@@ -78,7 +72,9 @@ test('every claim is backed by its check, rerun now', async (t) => {
     for (let k = 0; k < r.items.length; k += 16) {
       t.diagnostic(r.items.slice(k, k + 16).map((i) => `${i.id}:${String(i.passed).padStart(6)}`).join(' '));
     }
+    t.diagnostic('');
     for (const i of r.items) for (const f of i.failures) t.diagnostic(`  ${i.id} ${f}`);
+    for (const note of (await check.notes?.(nodeEnv)) ?? []) t.diagnostic(`${check.id}: ${note}`);
   }
   const verdicts = judge(machineDirs.map(claimsOf), CHECKS, results);
   for (const v of verdicts) t.diagnostic(`${v.machine} ${v.claim ?? '-'} <- ${v.check ?? '-'}: ${v.problem ?? 'holds'}`);

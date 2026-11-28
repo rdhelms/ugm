@@ -5,7 +5,8 @@
 // gives a value), the four control signals, every register the corpus names, every memory cell, and every port
 // written. The unit of the result is the opcode (one corpus file): it passes when all of its cases pass.
 
-import { elaborate, type Machine } from '../src/index.ts';
+import { elaborate, interpreter, type Executor, type Tier } from '../src/index.ts';
+import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, type Case, type Cell } from './singlestep.ts';
 
@@ -57,21 +58,21 @@ function registers(s: State): [string, bigint][] {
 const ramCells = (s: State): Cell[] => s.ram.map(([index, v]) => ({ mem: 'ram', index, value: BigInt(v) }));
 
 class Bench {
-  readonly runner: CaseRunner;
+  readonly runner: CaseRunner<Executor>;
   private readonly pins: Record<'addr' | 'data' | 'rd' | 'wr' | 'mreq' | 'iorq', number>;
 
-  constructor(m: CaseRunner) {
+  constructor(m: CaseRunner<Executor>) {
     this.runner = m;
     const at = (p: string): number => m.machine.signalSlot(`cpu.${p}`);
     this.pins = { addr: at('addr'), data: at('data'), rd: at('rd'), wr: at('wr'), mreq: at('mreq'), iorq: at('iorq') };
   }
 
   // The bus after a tick, in the corpus' notation: address, data, and "rwmi" with "-" for a signal not asserted.
-  private bus(m: Machine): [number, number, string] {
-    const s = m.sigs;
+  private bus(m: Executor): [number, number, string] {
+    const s = (slot: number): number => m.signalNumber(slot);
     const p = this.pins;
-    const flags = `${s[p.rd] ? 'r' : '-'}${s[p.wr] ? 'w' : '-'}${s[p.mreq] ? 'm' : '-'}${s[p.iorq] ? 'i' : '-'}`;
-    return [Number(s[p.addr]), Number(s[p.data]), flags];
+    const flags = `${s(p.rd) ? 'r' : '-'}${s(p.wr) ? 'w' : '-'}${s(p.mreq) ? 'm' : '-'}${s(p.iorq) ? 'i' : '-'}`;
+    return [s(p.addr), s(p.data), flags];
   }
 
   // Runs one case; returns null when it passes, or its differences.
@@ -79,7 +80,7 @@ class Bench {
     const ports = c.ports ?? [];
     const portCells = (dir: 'r' | 'w'): Cell[] =>
       ports.filter((x) => x[2] === dir).map(([index, v]) => ({ mem: 'ports', index, value: BigInt(v) }));
-    const test: Case = {
+    const test: Case<Executor> = {
       name: c.name,
       regs: registers(c.initial),
       cells: [...ramCells(c.initial), ...portCells('r')],
@@ -105,28 +106,56 @@ class Bench {
   }
 }
 
+// Both tiers run in one pass over the corpus, so that each corpus file is fetched and parsed once.
+const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled]];
+const runs = new WeakMap<CheckEnv, Promise<Map<string, ItemResult[]>>>();
+
+function corpusRun(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
+  let r = runs.get(env);
+  if (!r) {
+    r = runCorpus(env);
+    runs.set(env, r);
+  }
+  return r;
+}
+
+async function runCorpus(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
+  const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'z80_bench');
+  const benches = TIERS.map(([name, tier]) => ({ name, bench: new Bench(new CaseRunner<Executor>(design, tier)), items: [] as ItemResult[] }));
+  // Fetch up to eight files ahead of the one being run, and parse and run one file at a time, so that at most a
+  // few corpus files are in memory at once.
+  const fetching: Promise<Uint8Array>[] = [];
+  for (let k = 0; k < CORPUS_FILES.length; k++) {
+    while (fetching.length < Math.min(k + 8, CORPUS_FILES.length)) fetching.push(env.fetch(url(CORPUS_FILES[fetching.length])));
+    const cases = JSON.parse(new TextDecoder().decode(await fetching[k])) as CorpusCase[];
+    delete fetching[k];
+    for (const b of benches) {
+      const item: ItemResult = { id: CORPUS_FILES[k], passed: 0, total: cases.length, failures: [] };
+      for (const c of cases) {
+        const f = b.bench.run(c);
+        if (f === null) item.passed++;
+        else if (item.failures.length < 3) item.failures.push(f);
+      }
+      b.items.push(item);
+    }
+  }
+  return new Map(benches.map((b) => [b.name, b.items]));
+}
+
+// The corpus on the reference interpreter: the evidence that the description matches the original.
 export const z80SingleStep: Check = {
   id: 'z80-singlesteptests',
   machine: 'z80',
   async run(env: CheckEnv): Promise<CheckResult> {
-    const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'z80_bench');
-    const bench = new Bench(new CaseRunner(design));
-    // Fetch up to eight files ahead of the one being run, and parse and run one file at a time, so that at most a
-    // few corpus files are in memory at once.
-    const fetching: Promise<Uint8Array>[] = [];
-    const items: ItemResult[] = [];
-    for (let k = 0; k < CORPUS_FILES.length; k++) {
-      while (fetching.length < Math.min(k + 8, CORPUS_FILES.length)) fetching.push(env.fetch(url(CORPUS_FILES[fetching.length])));
-      const cases = JSON.parse(new TextDecoder().decode(await fetching[k])) as CorpusCase[];
-      delete fetching[k];
-      const item: ItemResult = { id: CORPUS_FILES[k], passed: 0, total: cases.length, failures: [] };
-      for (const c of cases) {
-        const f = bench.run(c);
-        if (f === null) item.passed++;
-        else if (item.failures.length < 3) item.failures.push(f);
-      }
-      items.push(item);
-    }
-    return { check: this.id, unit: 'opcode', items };
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('reference')! };
+  },
+};
+
+// The same corpus on the compiled tier (src/compile.ts).
+export const z80SingleStepCompiled: Check = {
+  id: 'z80-singlesteptests-compiled',
+  machine: 'z80',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('compiled')! };
   },
 };

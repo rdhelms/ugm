@@ -1,0 +1,472 @@
+// Sparkfall: an original action game made in UGM. Sparks and stones fall from the night sky; move the cart to catch
+// the sparks and keep clear of the stones. Every spark caught scores a point, and the sky falls faster as the score
+// grows. A stone that hits the cart costs one of three lives. The best score is kept between sessions.
+//
+// Buttons (bits of `buttons`): 0 left, 1 right, 4 start.
+//
+// The game is described at two levels, linked (link.ugm):
+//   sparkfall        the whole game: the rules (sparkfall_rules) wired to the kit's display, sound and pad
+//                    (machines/kit), one tick per pixel. This is the ground truth, and the level that people play.
+//   sparkfall_turns  the rules alone, one tick per frame.
+
+component sparkfall {
+  in buttons: u8;
+
+  inst video: display(COLS = 20, ROWS = 18, MAP_COLS = 32, MAP_ROWS = 32, SPRITES = 16, VBLANK = 10);
+  inst audio: sound(TICKS = 1635480, RATE = 24000);
+  inst input: pad;
+  inst rules: sparkfall_rules;
+
+  // The display takes (20 * 8 + 1 + 16) ticks per line and (18 * 8 + 10) lines per frame: 27258 ticks per frame.
+  host clock main(ticks = 1635480);  // 60 frames per second
+  host video screen(memory = video.fb, width = 160, height = 144, frame = video.frame);
+  host audio speaker(samples = 24000, strobe = audio.strobe, channels = [audio.level]);
+  host save record(memory = rules.best);
+
+  comb {
+    input.held = buttons;
+    input.frame = video.frame;
+    rules.frame = video.frame;
+    rules.held = buttons;
+    rules.pressed = input.pressed;
+
+    rules.cell = video.cell;
+    rules.pattern_addr = video.pattern_addr;
+    rules.sprite_index = video.sprite_index;
+    rules.color_index = video.color_index;
+    video.tile = rules.tile;
+    video.pattern = rules.pattern;
+    video.sprite = rules.sprite;
+    video.color = rules.color;
+    video.scroll_x = 0;
+    video.scroll_y = 0;
+
+    audio.wave0 = rules.wave0;
+    audio.step0 = rules.step0;
+    audio.volume0 = rules.volume0;
+    audio.wave1 = rules.wave1;
+    audio.step1 = rules.step1;
+    audio.volume1 = rules.volume1;
+    audio.wave2 = rules.wave2;
+    audio.step2 = rules.step2;
+    audio.volume2 = rules.volume2;
+    audio.wave3 = rules.wave3;
+    audio.step3 = rules.step3;
+    audio.volume3 = rules.volume3;
+  }
+}
+
+// The rules at one tick per frame. Each frame is the k-th tick of sparkfall_turns and the k-th tick of sparkfall in
+// which the display has finished a picture; `pressed` is then the buttons that went down since the previous frame.
+component sparkfall_turns {
+  in buttons: u8;
+
+  reg last: u8;  // `buttons` in the previous frame
+  inst rules: sparkfall_rules;
+
+  comb {
+    rules.frame = 1;
+    rules.held = buttons;
+    rules.pressed = buttons & ~last;
+    rules.cell = 0;
+    rules.pattern_addr = 0;
+    rules.sprite_index = 0;
+    rules.color_index = 0;
+  }
+
+  tick {
+    last = buttons;
+  }
+}
+
+// What the game does: its state, how each frame changes it, and what it shows and plays.
+component sparkfall_rules {
+  in frame: u1;          // 1: a frame has finished; the game takes its turn in this tick
+  in held: u8;           // the buttons held
+  in pressed: u8;        // the buttons that went down since the previous frame
+  in cell: u16;          // what the display asks for (display.ugm) ...
+  in pattern_addr: u16;
+  in sprite_index: u8;
+  in color_index: u8;
+  out tile: u16;         // ... and the answers
+  out pattern: u32;
+  out sprite: u32;
+  out color: u24;
+  out wave0: u2;         // the voices of the sound chip (sound.ugm)
+  out step0: u16;
+  out volume0: u4;
+  out wave1: u2;
+  out step1: u16;
+  out volume1: u4;
+  out wave2: u2;
+  out step2: u16;
+  out volume2: u4;
+  out wave3: u2;
+  out step3: u16;
+  out volume3: u4;
+
+  const BOOT: u2 = 0;
+  const TITLE: u2 = 1;
+  const PLAY: u2 = 2;
+  const OVER: u2 = 3;
+
+  const NONE: u2 = 0;
+  const SPARK: u2 = 1;
+  const STONE: u2 = 2;
+
+  const OBJECTS: u8 = 12;
+  const CART_Y: u16 = 120;   // the top of the cart on the screen
+
+  mem map: u16[1024];        // 32 x 32 tiles, see display.ugm
+  mem best: u8[2];           // the best score, low byte first
+  mem kind: u2[12];          // each falling object: NONE, SPARK or STONE
+  mem obj_x: u8[12];         // its left edge on the screen
+  mem obj_y: u16[12];        // its top edge on the screen, in sixteenths of a pixel
+
+  reg state: u2;
+  reg seed: u16 = 0x5EED;
+  reg frames: u16;           // frames since power-on
+  reg cart_x: u8 = 72;       // the left edge of the cart on the screen
+  reg score: u16;
+  reg lives: u2;
+  reg wait: u8;              // frames until the next object falls
+  reg hurt: u8;              // frames for which the cart blinks after a stone hit it
+  reg over: u8;              // frames before a new game can start
+  reg chime: u4;             // frames left of the catch sound
+  reg crash: u5;             // frames left of the crash sound
+  reg dirge: u6;             // frames left of the game-over tune
+  reg beat: u8;              // the frame within the music
+
+  // Art: one row of 8 pixels per entry, a hexadecimal digit per pixel (colour numbers of PALETTE), patterns 0x80 on.
+  const ART: u32[64] = [
+    // 0x80: the cart, left half
+    0xFCCCCCCC,
+    0xFBBBBBBB,
+    0x0FBBBBBB,
+    0x0FBCBBBB,
+    0x00FBBBBB,
+    0x00FFFFFF,
+    0x000F9F00,
+    0x0000F000,
+    // 0x81: the cart, right half
+    0xCCCCCCCF,
+    0xBBBBBBBF,
+    0xBBBBBBF0,
+    0xBBBBCBF0,
+    0xBBBBBF00,
+    0xFFFFFF00,
+    0x00F9F000,
+    0x000F0000,
+    // 0x82: a spark
+    0x00055000,
+    0x00533500,
+    0x05344350,
+    0x53444435,
+    0x53444435,
+    0x05344350,
+    0x00533500,
+    0x00055000,
+    // 0x83: a stone
+    0x00888800,
+    0x08999980,
+    0x89A99998,
+    0x89999A98,
+    0x899A9998,
+    0x89999998,
+    0x08999980,
+    0x00888800,
+    // 0x84: a life
+    0x0DD00DD0,
+    0xDEEDDDDD,
+    0xDEDDDDDD,
+    0xDDDDDDDD,
+    0x0DDDDDD0,
+    0x00DDDD00,
+    0x000DD000,
+    0x00000000,
+    // 0x85: a star
+    0x00000000,
+    0x00000000,
+    0x00020000,
+    0x00212000,
+    0x00020000,
+    0x00000000,
+    0x00000000,
+    0x00000000,
+    // 0x86: the ground's top
+    0xB0B00B0B,
+    0xBBBBBBBB,
+    0x6B6666B6,
+    0x66676666,
+    0x76666667,
+    0x66666766,
+    0x66766666,
+    0x76666676,
+    // 0x87: the ground
+    0x66666666,
+    0x67666676,
+    0x66676666,
+    0x76666667,
+    0x66666766,
+    0x66766666,
+    0x76666676,
+    0x66667666,
+  ];
+
+  const CART: u8 = 0x80;
+  const SPARK_ART: u8 = 0x82;
+  const STONE_ART: u8 = 0x83;
+  const LIFE: u8 = 0x84;
+  const STAR: u8 = 0x85;
+  const GROUND_TOP: u8 = 0x86;
+  const GROUND: u8 = 0x87;
+
+  // Palette 0 for the art and white text, palette 1 for gold text.
+  const PALETTE: u24[32] = [
+    0x0C1028, 0xF0F0E0, 0x485890, 0xFFD848, 0xF08828, 0xFFF8C8, 0x6A4A2A, 0x3A2818,
+    0x2A2A30, 0x686870, 0xA8A8B0, 0x28A898, 0x98F0E0, 0xE03048, 0xFF98A8, 0x101010,
+    0x0C1028, 0xFFD848, 0x485890, 0xFFD848, 0xF08828, 0xFFF8C8, 0x6A4A2A, 0x3A2818,
+    0x2A2A30, 0x686870, 0xA8A8B0, 0x28A898, 0x98F0E0, 0xE03048, 0xFF98A8, 0x101010,
+  ];
+
+  // Lines of text, 16 characters each.
+  const LINES: u8[96] = [
+    "   SPARKFALL    ",
+    "PRESS START     ",
+    "CATCH THE SPARKS",
+    "MIND THE STONES ",
+    "   GAME  OVER   ",
+    "                ",
+  ];
+  const NAME: u8 = 0;
+  const PRESS: u8 = 1;
+  const HINT1: u8 = 2;
+  const HINT2: u8 = 3;
+  const GAME_OVER: u8 = 4;
+  const BLANK: u8 = 5;
+
+  // The music: a note of NOTE_STEP for every 12 frames, 0 for a rest.
+  const TUNE: u8[16] = [21, 0, 28, 0, 24, 0, 28, 31, 26, 0, 33, 0, 28, 0, 24, 0];
+  // The game-over tune: a note for every 8 frames.
+  const FALL: u8[8] = [45, 43, 40, 38, 36, 33, 31, 0];
+
+  // ----- what the display asks for ------------------------------------------------------------------------------
+
+  fn pattern_row(addr: u16) -> u32 {
+    let id: u8 = addr[10:3];
+    if id[7] == 1 {
+      return ART[cat(id[6:0], addr[2:0])];
+    }
+    return glyph_row(id, addr[2:0], 1);
+  }
+
+  fn shown_at(x: u16, y: u16, art: u8) -> u32 {
+    return cat(1'b1, 7'd0, art, (y + 8)[7:0], (x + 8)[7:0]);
+  }
+
+  fn sprite_attr(i: u8) -> u32 {
+    let shown: u1 = state == PLAY && hurt[2] == 0 || state == OVER;
+    if i < 2 {
+      return shown == 1 ? shown_at(zext(cart_x, 16) + zext(i, 16) * 8, CART_Y, CART + i) : 0;
+    }
+    let k: u8 = i - 2;
+    if k >= OBJECTS || kind[k] == NONE {
+      return 0;
+    }
+    return shown_at(zext(obj_x[k], 16), obj_y[k] >> 4, kind[k] == SPARK ? SPARK_ART : STONE_ART);
+  }
+
+  comb {
+    tile = map[cell];
+    pattern = pattern_row(pattern_addr);
+    sprite = sprite_attr(sprite_index);
+    color = PALETTE[color_index];
+
+    wave0 = SQUARE;
+    step0 = NOTE_STEP[60 + zext(8 - chime, 8) * 2];
+    volume0 = chime;
+    wave1 = NOISE;
+    step1 = 0x1000 + zext(crash, 16) * 0x200;
+    volume1 = crash[4:1];
+    wave2 = TRIANGLE;
+    step2 = state == PLAY ? NOTE_STEP[TUNE[beat / 12]] : 0;
+    volume2 = state == PLAY && TUNE[beat / 12] != 0 ? 10 - (beat % 12)[3:0] / 2 : 0;
+    wave3 = SQUARE;
+    step3 = NOTE_STEP[FALL[(48 - zext(dirge, 8)) / 6]];
+    volume3 = dirge == 0 ? 0 : 8;
+  }
+
+  // ----- the game, once per frame -------------------------------------------------------------------------------
+
+  tick {
+    if frame == 1 {
+      frames = frames + 1;
+      seed = xorshift16(seed);
+      match state {
+        BOOT => { title(); }
+        TITLE => {
+          if pressed[4] == 1 {
+            start();
+          }
+        }
+        PLAY => { play(); }
+        _ => {
+          if over != 0 {
+            over = over - 1;
+          } else if pressed[4] == 1 {
+            title();
+          }
+        }
+      }
+      if chime != 0 {
+        chime = chime - 1;
+      }
+      if crash != 0 {
+        crash = crash - 1;
+      }
+      if dirge != 0 {
+        dirge = dirge - 1;
+      }
+      beat = beat == 16 * 12 - 1 ? 0 : beat + 1;
+    }
+  }
+
+  fn best_score() -> u16 {
+    return cat(best[1], best[0]);
+  }
+
+  // Writes line `which` of LINES at column 2 of map row `row`, in palette `palette`.
+  proc text(row: u16, which: u8, palette: u4) {
+    for i: u8 in 0 .. 16 {
+      map[row * 32 + 2 + zext(i, 16)] = cat(4'd0, palette, LINES[zext(which, 16) * 16 + zext(i, 16)]);
+    }
+  }
+
+  // Writes `value` as five decimal digits starting at map entry `at`.
+  proc number(at: u16, value: u16) {
+    var v: u16 = value;
+    for i: u8 in 0 .. 5 {
+      map[at + 4 - zext(i, 16)] = 0x30 + v % 10;
+      v = v / 10;
+    }
+  }
+
+  proc sky() {
+    for i: u16 in 0 .. 512 {
+      let hash: u16 = xorshift16(xorshift16(xorshift16(i * 0x9E37 + 1)));
+      map[i] = hash[15:12] == 0 ? zext(STAR, 16) : 0;
+    }
+    for i: u16 in 0 .. 32 {
+      map[i] = 0;
+      map[16 * 32 + i] = zext(GROUND_TOP, 16);
+      map[17 * 32 + i] = zext(GROUND, 16);
+    }
+    map[12] = 0x48;  // "HI"
+    map[13] = 0x49;
+    number(15, best_score());
+  }
+
+  proc title() {
+    state = TITLE;
+    sky();
+    text(4, NAME, 1);
+    text(8, HINT1, 0);
+    text(10, HINT2, 0);
+    text(13, PRESS, 1);
+  }
+
+  proc start() {
+    state = PLAY;
+    sky();
+    score = 0;
+    lives = 3;
+    wait = 30;
+    hurt = 0;
+    beat = 0;
+    cart_x = 72;
+    for k: u8 in 0 .. 12 {
+      kind[k] = NONE;
+    }
+    hud();
+  }
+
+  proc hud() {
+    number(1, score);
+    for i: u16 in 0 .. 3 {
+      map[7 + i] = i < zext(lives, 16) ? zext(LIFE, 16) : 0;
+    }
+  }
+
+  proc play() {
+    if held[0] == 1 && cart_x > 1 {
+      cart_x = cart_x - 2;
+    }
+    if held[1] == 1 && cart_x < 143 {
+      cart_x = cart_x + 2;
+    }
+    if hurt != 0 {
+      hurt = hurt - 1;
+    }
+    let speed: u16 = score > 192 ? 64 : 16 + score / 4;
+    for k: u8 in 0 .. 12 {
+      if kind[k] != NONE {
+        let y: u16 = obj_y[k] + speed;
+        let top: u16 = y >> 4;
+        let x: u16 = zext(obj_x[k], 16);
+        if top + 8 > CART_Y && top < CART_Y + 8 && x + 8 > zext(cart_x, 16) + 1 && x < zext(cart_x, 16) + 15 {
+          if kind[k] == SPARK {
+            score = score + 1;
+            chime = 8;
+          } else if hurt == 0 {
+            lives = lives - 1;
+            hurt = 90;
+            crash = 30;
+          }
+          kind[k] = NONE;
+        } else if top >= 128 {
+          kind[k] = NONE;
+        } else {
+          obj_y[k] = y;
+        }
+      }
+    }
+    if wait != 0 {
+      wait = wait - 1;
+    } else {
+      drop();
+      let gap: u16 = score > 112 ? 12 : 40 - score / 4;
+      wait = gap[7:0];
+    }
+    hud();
+    if lives == 0 {
+      finish();
+    }
+  }
+
+  // Starts an object falling from a free place, if there is one.
+  proc drop() {
+    var placed: u1 = 0;
+    for k: u8 in 0 .. 12 {
+      if placed == 0 && kind[k] == NONE {
+        kind[k] = seed % 10 < 3 ? STONE : SPARK;
+        obj_x[k] = (seed >> 4)[7:0] % 152;
+        obj_y[k] = 8 * 16;
+        placed = 1;
+      }
+    }
+  }
+
+  proc finish() {
+    state = OVER;
+    over = 60;
+    dirge = 48;
+    hurt = 0;
+    if score > best_score() {
+      best[0] = score[7:0];
+      best[1] = score[15:8];
+    }
+    number(15, best_score());
+    text(8, GAME_OVER, 1);
+    text(13, PRESS, 0);
+  }
+}

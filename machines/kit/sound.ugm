@@ -1,0 +1,117 @@
+// Sound for games made in UGM, of this project's own design: four voices mixed into one channel.
+//
+// `strobe` is 1 in the ticks in which a sample is taken: RATE samples in every TICKS ticks, spread as evenly as
+// whole ticks allow. Declare the channel to the host as
+//   host audio NAME(samples = RATE, strobe = INSTANCE.strobe, channels = [INSTANCE.level]);
+// in a machine that runs TICKS ticks per second.
+//
+// Each voice plays one waveform at a time. Its pitch is `step`: the phase, a 16-bit fraction of one period, advances
+// by step at each sample, so the frequency is step * RATE / 65536 (NOTE_STEP gives step for each note at 24000
+// samples per second). Its loudness is `volume`, 0 (silent) to 15.
+
+component sound(TICKS: u32 = 1635480, RATE: u32 = 24000) {
+  in step0: u16;
+  in step1: u16;
+  in step2: u16;
+  in step3: u16;
+  in volume0: u4;
+  in volume1: u4;
+  in volume2: u4;
+  in volume3: u4;
+  in wave0: u2;
+  in wave1: u2;
+  in wave2: u2;
+  in wave3: u2;
+  out strobe: u1;
+  out level: u16;   // the mixed sample, two's complement
+
+  reg time: u32;    // RATE times the ticks since the last sample, less TICKS times the samples since then
+
+  inst v0: voice;
+  inst v1: voice;
+  inst v2: voice;
+  inst v3: voice;
+
+  comb {
+    strobe = time + RATE >= TICKS;
+    v0.strobe = strobe;
+    v1.strobe = strobe;
+    v2.strobe = strobe;
+    v3.strobe = strobe;
+    v0.step = step0;
+    v1.step = step1;
+    v2.step = step2;
+    v3.step = step3;
+    v0.volume = volume0;
+    v1.volume = volume1;
+    v2.volume = volume2;
+    v3.volume = volume3;
+    v0.wave = wave0;
+    v1.wave = wave1;
+    v2.wave = wave2;
+    v3.wave = wave3;
+    level = (sext(v0.level, 16) + sext(v1.level, 16) + sext(v2.level, 16) + sext(v3.level, 16)) << 1;
+  }
+
+  tick {
+    time = strobe == 1 ? time + RATE - TICKS : time + RATE;
+  }
+}
+
+const SQUARE: u2 = 0;
+const TRIANGLE: u2 = 1;
+const SAWTOOTH: u2 = 2;
+const NOISE: u2 = 3;
+
+// One voice: SQUARE (half the period high), TRIANGLE, SAWTOOTH or NOISE (a new pseudo-random level each time the
+// phase passes the end of a period).
+component voice {
+  in strobe: u1;
+  in step: u16;
+  in volume: u4;
+  in wave: u2;
+  out level: u13;       // the sample, two's complement: the waveform times volume / 16
+
+  reg phase: u16;
+  reg noise: u15 = 1;   // a linear-feedback shift register: x^15 + x^14 + 1
+
+  wire shape: u12;      // the waveform at `phase`, as an offset from -2048 (0) to 2047 (4095)
+
+  fn waveform() -> u12 {
+    match wave {
+      SQUARE => { return phase[15] == 1 ? 12'd3072 : 12'd1024; }
+      TRIANGLE => { return phase[15] == 0 ? cat(phase[14:4], 1'b0) : ~cat(phase[14:4], 1'b0); }
+      SAWTOOTH => { return phase[15:4]; }
+      _ => { return noise[0] == 1 ? 12'd3072 : 12'd1024; }
+    }
+  }
+
+  comb {
+    shape = waveform();
+    level = sar(sext(shape - 2048, 17) * zext(volume, 17), 4)[12:0];
+  }
+
+  tick {
+    if strobe == 1 {
+      let next: u17 = zext(phase, 17) + zext(step, 17);
+      phase = next[15:0];
+      if next[16] == 1 {
+        noise = cat(noise[13:0], noise[14] ^ noise[13]);
+      }
+    }
+  }
+}
+
+// The step (see voice) of each note of equal temperament at 24000 samples per second: entry n is the note n semitones
+// above C1, so A4 (440 Hz) is entry 45. Entry n is 440 * 2^((n - 45) / 12) * 65536 / 24000, rounded to the nearest
+// whole number; test/make.test.ts recomputes it.
+const NOTE_STEP: u16[96] = [
+  89, 95, 100, 106, 113, 119, 126, 134, 142, 150, 159, 169,  // C1 .. B1
+  179, 189, 200, 212, 225, 238, 253, 268, 284, 300, 318, 337,  // C2 .. B2
+  357, 378, 401, 425, 450, 477, 505, 535, 567, 601, 636, 674,  // C3 .. B3
+  714, 757, 802, 850, 900, 954, 1010, 1070, 1134, 1201, 1273, 1349,  // C4 .. B4
+  1429, 1514, 1604, 1699, 1800, 1907, 2021, 2141, 2268, 2403, 2546, 2697,  // C5 .. B5
+  2858, 3028, 3208, 3398, 3600, 3815, 4041, 4282, 4536, 4806, 5092, 5395,  // C6 .. B6
+  5715, 6055, 6415, 6797, 7201, 7629, 8083, 8563, 9072, 9612, 10184, 10789,  // C7 .. B7
+  11431, 12110, 12830, 13593, 14402, 15258, 16165, 17127, 18145, 19224, 20367, 21578,  // C8 .. B8
+];

@@ -1,0 +1,705 @@
+// The Sharp SM83, the processor core of the Game Boy (DMG), described machine cycle by machine cycle.
+//
+// Sources: the Pan Docs (CPU registers and flags, the instruction set and its timing in machine cycles,
+// interrupts, HALT and the HALT bug) and Gekkio's "Game Boy: Complete Technical Reference" (the order of the
+// machine cycles within each instruction, and the interrupt dispatch).
+//
+// One machine cycle (4 clocks) completes in each tick in which `ce` is 1; in other ticks nothing changes, so a
+// machine whose tick is one clock runs the processor with ce = 1 in every fourth tick. During a machine cycle the
+// outputs show what the processor does in it: an opcode fetch or read (rd = 1) of `addr`, a write (wr = 1) of
+// `data` to `addr`, or an internal cycle (rd = wr = 0), in which addr and data keep the last address and the last
+// byte read or written. A read takes `din` at the end of its cycle.
+//
+// Each instruction's first machine cycle fetches its opcode. (On the chip that fetch overlaps the last cycle of the
+// instruction before; the count of machine cycles is the same.)
+//
+// Interrupts: `irq` holds the interrupt requests that are enabled (IE & IF), bit 0 VBlank to bit 4 joypad. In the
+// cycle that chooses the interrupt to serve, `ack` has that interrupt's bit set, so that its request is cleared.
+//
+// Evidence: checks/sm83-singlestep.ts runs the SingleStepTests sm83 corpus against this description (claims.json).
+
+component sm83 {
+  in din: u8;
+  in ce: u1;
+  in irq: u5;
+  out addr: u16;
+  out data: u8;
+  out rd: u1;
+  out wr: u1;
+  out ack: u5;
+
+  // Machine cycle kinds.
+  const FETCH: u2 = 0;
+  const READ: u2 = 1;
+  const WRITE: u2 = 2;
+  const IDLE: u2 = 3;
+
+  // What the processor is doing between instructions.
+  const RUN: u2 = 0; // executing instructions
+  const HALTED: u2 = 1; // after HALT, until an interrupt is requested
+  const STOPPED: u2 = 2; // after STOP, until an interrupt is requested
+  const DISPATCH: u2 = 3; // serving an interrupt
+
+  // ----- the programmer's registers -----
+  reg a: u8;
+  reg f: u8; // Z N H C in bits 7..4; bits 3..0 are always 0
+  reg bc: u16;
+  reg de: u16;
+  reg hl: u16;
+  reg sp: u16;
+  reg pc: u16;
+  reg ime: u1; // the interrupt master enable
+  reg ime_next: u1; // 1 after EI: IME becomes 1 when the next instruction ends
+
+  // ----- the machine cycle in progress -----
+  reg cycle: u2 = FETCH;
+  reg ab: u16; // the address bus
+  reg dout: u8; // the byte written by a write cycle
+  reg dbus: u8; // the last byte read or written
+  reg ack_bits: u5;
+
+  // ----- the instruction in progress -----
+  reg state: u2 = RUN;
+  reg opcode: u8;
+  reg prefixed: u1; // 1 for the opcode after CB
+  reg step: u3; // the machine cycles of this instruction completed after its first
+  reg tmp: u16;
+  reg halt_bug: u1; // 1 when the next fetch does not advance PC (HALT with IME = 0 and a request pending)
+
+  comb {
+    addr = ab;
+    rd = cycle == FETCH || cycle == READ;
+    wr = cycle == WRITE;
+    data = cycle == WRITE ? dout : dbus;
+    ack = ack_bits;
+  }
+
+  tick {
+    if ce == 1 {
+      ack_bits = 0;
+      if cycle == FETCH || cycle == READ {
+        dbus = din;
+      } else if cycle == WRITE {
+        dbus = dout;
+      }
+      if state == DISPATCH {
+        step = step + 1;
+        dispatch();
+      } else if state != RUN {
+        // halted or stopped: idle until an interrupt is requested
+        if irq != 0 {
+          state = RUN;
+          boundary();
+        }
+      } else if cycle == FETCH {
+        opcode = din;
+        prefixed = 0;
+        step = 0;
+        if halt_bug == 1 {
+          halt_bug = 0;
+        } else {
+          pc = pc + 1;
+        }
+        execute();
+      } else {
+        step = step + 1;
+        if prefixed == 0 && opcode == 0xCB && step == 1 {
+          opcode = din;
+          prefixed = 1;
+        }
+        execute();
+      }
+    }
+  }
+
+  // ----- machine cycles -----
+
+  proc read(at: u16) { cycle = READ; ab = at; }
+  proc read_pc() { read(pc); pc = pc + 1; }
+  proc write(at: u16, v: u8) { cycle = WRITE; ab = at; dout = v; }
+  proc idle() { cycle = IDLE; }
+
+  // Ends the instruction: the next cycle fetches the next opcode, or begins serving an interrupt.
+  proc done() {
+    if ime_next == 1 {
+      ime_next = 0;
+      ime = 1;
+    }
+    boundary();
+  }
+
+  proc boundary() {
+    if ime == 1 && irq != 0 {
+      state = DISPATCH;
+      step = 0;
+      idle();
+    } else {
+      cycle = FETCH;
+      ab = pc;
+    }
+  }
+
+  // Serving an interrupt: two internal cycles, PC pushed high byte first, then PC set to the vector. The
+  // interrupt is chosen after the high byte is pushed, so a push that clears IE leaves no interrupt to serve and
+  // PC becomes 0.
+  proc dispatch() {
+    match step {
+      1 => { idle(); }
+      2 => { sp = sp - 1; write(sp, pc[15:8]); }
+      3 => {
+        sp = sp - 1;
+        write(sp, pc[7:0]);
+        ime = 0;
+        tmp = 0;
+        if irq[0] == 1 { ack_bits = 1; tmp = 0x40; }
+        else if irq[1] == 1 { ack_bits = 2; tmp = 0x48; }
+        else if irq[2] == 1 { ack_bits = 4; tmp = 0x50; }
+        else if irq[3] == 1 { ack_bits = 8; tmp = 0x58; }
+        else if irq[4] == 1 { ack_bits = 16; tmp = 0x60; }
+      }
+      4 => { pc = tmp; idle(); }
+      _ => { state = RUN; cycle = FETCH; ab = pc; }
+    }
+  }
+
+  // ----- registers by their encoding in opcodes -----
+
+  // B C D E H L (HL) A; encoding 6 is the memory operand, which callers handle.
+  fn get8(sel: u3) -> u8 {
+    match sel {
+      0 => { return bc[15:8]; }
+      1 => { return bc[7:0]; }
+      2 => { return de[15:8]; }
+      3 => { return de[7:0]; }
+      4 => { return hl[15:8]; }
+      5 => { return hl[7:0]; }
+      6 => { return 0; }
+      _ => { return a; }
+    }
+  }
+
+  proc set8(sel: u3, v: u8) {
+    match sel {
+      0 => { bc[15:8] = v; }
+      1 => { bc[7:0] = v; }
+      2 => { de[15:8] = v; }
+      3 => { de[7:0] = v; }
+      4 => { hl[15:8] = v; }
+      5 => { hl[7:0] = v; }
+      6 => { }
+      _ => { a = v; }
+    }
+  }
+
+  // BC DE HL SP.
+  fn rp(sel: u2) -> u16 {
+    match sel {
+      0 => { return bc; }
+      1 => { return de; }
+      2 => { return hl; }
+      _ => { return sp; }
+    }
+  }
+
+  proc set_rp(sel: u2, v: u16) {
+    match sel {
+      0 => { bc = v; }
+      1 => { de = v; }
+      2 => { hl = v; }
+      _ => { sp = v; }
+    }
+  }
+
+  // BC DE HL AF, as PUSH and POP encode them.
+  fn rp2(sel: u2) -> u16 {
+    return sel == 3 ? cat(a, f) : rp(sel);
+  }
+
+  proc set_rp2(sel: u2, v: u16) {
+    if sel == 3 {
+      a = v[15:8];
+      f = v[7:0] & 0xF0;
+    } else {
+      set_rp(sel, v);
+    }
+  }
+
+  // NZ Z NC C.
+  fn cond(cc: u2) -> u1 {
+    match cc {
+      0 => { return f[7] == 0; }
+      1 => { return f[7] == 1; }
+      2 => { return f[4] == 0; }
+      _ => { return f[4] == 1; }
+    }
+  }
+
+  // ----- arithmetic -----
+
+  // Z N H C as the low 4 bits of a nibble, placed in F.
+  proc flags(z: u1, n: u1, h: u1, c: u1) {
+    f = cat(z, n, h, c, 4'h0);
+  }
+
+  // ADD ADC SUB SBC AND XOR OR CP of y into A, selected by bits 5..3 of their opcodes.
+  proc alu(sel: u3, y: u8) {
+    let c: u1 = (sel == 1 || sel == 3) ? f[4] : 0;
+    match sel {
+      0 | 1 => {
+        let sum: u9 = zext(a, 9) + zext(y, 9) + zext(c, 9);
+        let half: u5 = zext(a[3:0], 5) + zext(y[3:0], 5) + zext(c, 5);
+        a = sum[7:0];
+        flags(sum[7:0] == 0, 0, half[4], sum[8]);
+      }
+      4 => { a = a & y; flags(a == 0, 0, 1, 0); }
+      5 => { a = a ^ y; flags(a == 0, 0, 0, 0); }
+      6 => { a = a | y; flags(a == 0, 0, 0, 0); }
+      _ => {
+        let diff: u9 = zext(a, 9) - zext(y, 9) - zext(c, 9);
+        let half: u5 = zext(a[3:0], 5) - zext(y[3:0], 5) - zext(c, 5);
+        flags(diff[7:0] == 0, 1, half[4], diff[8]);
+        if sel != 7 {
+          a = diff[7:0];
+        }
+      }
+    }
+  }
+
+  // INC (dec = 0) or DEC (dec = 1) of x; C keeps its value. Returns the result.
+  fn incdec(x: u8, dec: u1) -> u8 {
+    return dec == 1 ? x - 1 : x + 1;
+  }
+
+  proc incdec_flags(x: u8, dec: u1) {
+    let v: u8 = incdec(x, dec);
+    flags(v == 0, dec, dec == 1 ? x[3:0] == 0 : x[3:0] == 0xF, f[4]);
+  }
+
+  // The rotations and shifts RLC RRC RL RR SLA SRA SWAP SRL of x, selected by bits 5..3 of their opcodes.
+  // Returns cat(carry out, result).
+  fn shift(sel: u3, x: u8) -> u9 {
+    let cin: u1 = f[4];
+    match sel {
+      0 => { return cat(x[7], x[6:0], x[7]); }
+      1 => { return cat(x[0], x[0], x[7:1]); }
+      2 => { return cat(x[7], x[6:0], cin); }
+      3 => { return cat(x[0], cin, x[7:1]); }
+      4 => { return cat(x[7], x[6:0], 1'b0); }
+      5 => { return cat(x[0], x[7], x[7:1]); }
+      6 => { return cat(1'b0, x[3:0], x[7:4]); }
+      _ => { return cat(x[0], 1'b0, x[7:1]); }
+    }
+  }
+
+  // SP + e as ADD SP,e and LD HL,SP+e compute it: H and C from the low byte, Z and N cleared.
+  fn sp_plus(e: u8) -> u16 {
+    return sp + sext(e, 16);
+  }
+
+  proc sp_plus_flags(e: u8) {
+    let low: u9 = zext(sp[7:0], 9) + zext(e, 9);
+    let half: u5 = zext(sp[3:0], 5) + zext(e[3:0], 5);
+    flags(0, 0, half[4], low[8]);
+  }
+
+  // ----- instructions -----
+
+  proc execute() {
+    if prefixed == 1 || opcode == 0xCB {
+      execute_cb();
+    } else {
+      execute_base();
+    }
+  }
+
+  proc execute_base() {
+    let y3: u3 = opcode[5:3];
+    let z3: u3 = opcode[2:0];
+    let p2: u2 = opcode[5:4];
+    match opcode {
+      0x00 => { done(); } // NOP
+      0x08 => { // LD (nn),SP
+        match step {
+          0 => { read_pc(); }
+          1 => { tmp[7:0] = dbus; read_pc(); }
+          2 => { tmp[15:8] = dbus; write(tmp, sp[7:0]); }
+          3 => { write(tmp + 1, sp[15:8]); }
+          _ => { done(); }
+        }
+      }
+      0x10 => { state = STOPPED; idle(); } // STOP
+      0x18 | 0x20 | 0x28 | 0x30 | 0x38 => { // JR e, JR cc,e
+        match step {
+          0 => { read_pc(); }
+          1 => {
+            if opcode == 0x18 || cond(opcode[4:3]) == 1 {
+              pc = pc + sext(dbus, 16);
+              idle();
+            } else {
+              done();
+            }
+          }
+          _ => { done(); }
+        }
+      }
+      0b00??_0001 => { // LD rr,nn
+        match step {
+          0 => { read_pc(); }
+          1 => { tmp[7:0] = dbus; read_pc(); }
+          _ => { set_rp(p2, cat(dbus, tmp[7:0])); done(); }
+        }
+      }
+      0b00??_1001 => { // ADD HL,rr
+        match step {
+          0 => {
+            let y: u16 = rp(p2);
+            let sum: u17 = zext(hl, 17) + zext(y, 17);
+            let half: u13 = zext(hl[11:0], 13) + zext(y[11:0], 13);
+            hl = sum[15:0];
+            flags(f[7], 0, half[12], sum[16]);
+            idle();
+          }
+          _ => { done(); }
+        }
+      }
+      0b00??_0010 => { // LD (BC),A  LD (DE),A  LD (HL+),A  LD (HL-),A
+        match step {
+          0 => {
+            write(p2 == 0 ? bc : (p2 == 1 ? de : hl), a);
+            if p2 == 2 { hl = hl + 1; }
+            if p2 == 3 { hl = hl - 1; }
+          }
+          _ => { done(); }
+        }
+      }
+      0b00??_1010 => { // LD A,(BC)  LD A,(DE)  LD A,(HL+)  LD A,(HL-)
+        match step {
+          0 => {
+            read(p2 == 0 ? bc : (p2 == 1 ? de : hl));
+            if p2 == 2 { hl = hl + 1; }
+            if p2 == 3 { hl = hl - 1; }
+          }
+          _ => { a = dbus; done(); }
+        }
+      }
+      0b00??_?011 => { // INC rr, DEC rr
+        match step {
+          0 => { set_rp(p2, opcode[3] == 1 ? rp(p2) - 1 : rp(p2) + 1); idle(); }
+          _ => { done(); }
+        }
+      }
+      0x34 | 0x35 => { // INC (HL), DEC (HL)
+        match step {
+          0 => { read(hl); }
+          1 => { incdec_flags(dbus, opcode[0]); write(hl, incdec(dbus, opcode[0])); }
+          _ => { done(); }
+        }
+      }
+      0b00??_?10? => { // INC r, DEC r
+        let x: u8 = get8(y3);
+        incdec_flags(x, opcode[0]);
+        set8(y3, incdec(x, opcode[0]));
+        done();
+      }
+      0x36 => { // LD (HL),n
+        match step {
+          0 => { read_pc(); }
+          1 => { write(hl, dbus); }
+          _ => { done(); }
+        }
+      }
+      0b00??_?110 => { // LD r,n
+        match step {
+          0 => { read_pc(); }
+          _ => { set8(y3, dbus); done(); }
+        }
+      }
+      0x07 | 0x0F | 0x17 | 0x1F => { // RLCA RRCA RLA RRA
+        let r: u9 = shift(y3, a);
+        a = r[7:0];
+        flags(0, 0, 0, r[8]);
+        done();
+      }
+      0x27 => { // DAA
+        var adjust: u8 = 0;
+        var carry: u1 = 0;
+        if f[5] == 1 || (f[6] == 0 && a[3:0] > 9) {
+          adjust = 0x06;
+        }
+        if f[4] == 1 || (f[6] == 0 && a > 0x99) {
+          adjust = adjust | 0x60;
+          carry = 1;
+        }
+        a = f[6] == 1 ? a - adjust : a + adjust;
+        flags(a == 0, f[6], 0, carry);
+        done();
+      }
+      0x2F => { a = ~a; flags(f[7], 1, 1, f[4]); done(); } // CPL
+      0x37 => { flags(f[7], 0, 0, 1); done(); } // SCF
+      0x3F => { flags(f[7], 0, 0, !f[4]); done(); } // CCF
+      0x76 => { // HALT
+        if ime == 0 && irq != 0 {
+          halt_bug = 1;
+          done();
+        } else {
+          state = HALTED;
+          idle();
+        }
+      }
+      0b01??_???? => { // LD r,r'  LD r,(HL)  LD (HL),r
+        if z3 == 6 {
+          match step {
+            0 => { read(hl); }
+            _ => { set8(y3, dbus); done(); }
+          }
+        } else if y3 == 6 {
+          match step {
+            0 => { write(hl, get8(z3)); }
+            _ => { done(); }
+          }
+        } else {
+          set8(y3, get8(z3));
+          done();
+        }
+      }
+      0b10??_???? => { // ALU A,r and A,(HL)
+        if z3 == 6 {
+          match step {
+            0 => { read(hl); }
+            _ => { alu(y3, dbus); done(); }
+          }
+        } else {
+          alu(y3, get8(z3));
+          done();
+        }
+      }
+      0xC0 | 0xC8 | 0xD0 | 0xD8 => { // RET cc
+        match step {
+          0 => { idle(); }
+          1 => {
+            if cond(opcode[4:3]) == 1 {
+              read(sp);
+              sp = sp + 1;
+            } else {
+              done();
+            }
+          }
+          2 => { tmp[7:0] = dbus; read(sp); sp = sp + 1; }
+          3 => { pc = cat(dbus, tmp[7:0]); idle(); }
+          _ => { done(); }
+        }
+      }
+      0xC9 | 0xD9 => { // RET, RETI
+        match step {
+          0 => { read(sp); sp = sp + 1; }
+          1 => { tmp[7:0] = dbus; read(sp); sp = sp + 1; }
+          2 => {
+            pc = cat(dbus, tmp[7:0]);
+            if opcode == 0xD9 {
+              ime = 1;
+            }
+            idle();
+          }
+          _ => { done(); }
+        }
+      }
+      0b11??_0001 => { // POP rr
+        match step {
+          0 => { read(sp); sp = sp + 1; }
+          1 => { tmp[7:0] = dbus; read(sp); sp = sp + 1; }
+          _ => { set_rp2(p2, cat(dbus, tmp[7:0])); done(); }
+        }
+      }
+      0b11??_0101 => { // PUSH rr
+        match step {
+          0 => { idle(); }
+          1 => { sp = sp - 1; write(sp, rp2(p2)[15:8]); }
+          2 => { sp = sp - 1; write(sp, rp2(p2)[7:0]); }
+          _ => { done(); }
+        }
+      }
+      0xC3 | 0xC2 | 0xCA | 0xD2 | 0xDA => { // JP nn, JP cc,nn
+        match step {
+          0 => { read_pc(); }
+          1 => { tmp[7:0] = dbus; read_pc(); }
+          2 => {
+            tmp[15:8] = dbus;
+            if opcode == 0xC3 || cond(opcode[4:3]) == 1 {
+              pc = tmp;
+              idle();
+            } else {
+              done();
+            }
+          }
+          _ => { done(); }
+        }
+      }
+      0xE9 => { pc = hl; done(); } // JP HL
+      0xCD | 0xC4 | 0xCC | 0xD4 | 0xDC => { // CALL nn, CALL cc,nn
+        match step {
+          0 => { read_pc(); }
+          1 => { tmp[7:0] = dbus; read_pc(); }
+          2 => {
+            tmp[15:8] = dbus;
+            if opcode == 0xCD || cond(opcode[4:3]) == 1 {
+              idle();
+            } else {
+              done();
+            }
+          }
+          3 => { sp = sp - 1; write(sp, pc[15:8]); }
+          4 => { sp = sp - 1; write(sp, pc[7:0]); }
+          _ => { pc = tmp; done(); }
+        }
+      }
+      0b11??_?111 => { // RST p
+        match step {
+          0 => { idle(); }
+          1 => { sp = sp - 1; write(sp, pc[15:8]); }
+          2 => { sp = sp - 1; write(sp, pc[7:0]); }
+          _ => { pc = zext(opcode & 0x38, 16); done(); }
+        }
+      }
+      0b11??_?110 => { // ALU A,n
+        match step {
+          0 => { read_pc(); }
+          _ => { alu(y3, dbus); done(); }
+        }
+      }
+      0xE0 | 0xF0 => { // LDH (n),A  LDH A,(n)
+        match step {
+          0 => { read_pc(); }
+          1 => {
+            if opcode == 0xE0 {
+              write(cat(8'hFF, dbus), a);
+            } else {
+              read(cat(8'hFF, dbus));
+            }
+          }
+          _ => {
+            if opcode == 0xF0 {
+              a = dbus;
+            }
+            done();
+          }
+        }
+      }
+      0xE2 | 0xF2 => { // LD (C),A  LD A,(C)
+        match step {
+          0 => {
+            if opcode == 0xE2 {
+              write(cat(8'hFF, bc[7:0]), a);
+            } else {
+              read(cat(8'hFF, bc[7:0]));
+            }
+          }
+          _ => {
+            if opcode == 0xF2 {
+              a = dbus;
+            }
+            done();
+          }
+        }
+      }
+      0xEA | 0xFA => { // LD (nn),A  LD A,(nn)
+        match step {
+          0 => { read_pc(); }
+          1 => { tmp[7:0] = dbus; read_pc(); }
+          2 => {
+            tmp[15:8] = dbus;
+            if opcode == 0xEA {
+              write(tmp, a);
+            } else {
+              read(tmp);
+            }
+          }
+          _ => {
+            if opcode == 0xFA {
+              a = dbus;
+            }
+            done();
+          }
+        }
+      }
+      0xE8 => { // ADD SP,e
+        match step {
+          0 => { read_pc(); }
+          1 => { sp_plus_flags(dbus); tmp = sp_plus(dbus); idle(); }
+          2 => { sp = tmp; idle(); }
+          _ => { done(); }
+        }
+      }
+      0xF8 => { // LD HL,SP+e
+        match step {
+          0 => { read_pc(); }
+          1 => { sp_plus_flags(dbus); hl = sp_plus(dbus); idle(); }
+          _ => { done(); }
+        }
+      }
+      0xF9 => { // LD SP,HL
+        match step {
+          0 => { sp = hl; idle(); }
+          _ => { done(); }
+        }
+      }
+      0xF3 => { ime = 0; ime_next = 0; done(); } // DI
+      0xFB => { done(); ime_next = 1; } // EI
+      _ => { // D3 DB DD E3 E4 EB EC ED F4 FC FD: the processor locks up
+        state = STOPPED;
+        idle();
+      }
+    }
+  }
+
+  // After CB: a rotation or shift, BIT, RES, or SET of a register or (HL). (HL) is read, then written except by
+  // BIT.
+  proc execute_cb() {
+    let z3: u3 = opcode[2:0];
+    if step == 0 {
+      read_pc(); // the opcode after CB
+    } else if z3 != 6 {
+      let x: u8 = get8(z3);
+      let r: u9 = operate_value(x);
+      set_cb_flags(x);
+      if opcode[7:6] != 1 {
+        set8(z3, r[7:0]);
+      }
+      done();
+    } else {
+      match step {
+        1 => { read(hl); }
+        2 => {
+          let r: u9 = operate_value(dbus);
+          set_cb_flags(dbus);
+          if opcode[7:6] == 1 {
+            done();
+          } else {
+            write(hl, r[7:0]);
+          }
+        }
+        _ => { done(); }
+      }
+    }
+  }
+
+  // The CB operation on x: sets the flags and returns its result (bit 8 unused).
+  fn operate_value(x: u8) -> u9 {
+    let n: u3 = opcode[5:3];
+    match opcode[7:6] {
+      0 => { return shift(n, x); }
+      1 => { return zext(x, 9); }
+      2 => { return zext(x & ~(8'd1 << n), 9); }
+      _ => { return zext(x | (8'd1 << n), 9); }
+    }
+  }
+
+  proc set_cb_flags(x: u8) {
+    let n: u3 = opcode[5:3];
+    let r: u9 = operate_value(x);
+    if opcode[7:6] == 0 {
+      flags(r[7:0] == 0, 0, 0, r[8]);
+    } else if opcode[7:6] == 1 {
+      flags((x >> n)[0] == 0, 0, 1, f[4]);
+    }
+  }
+}

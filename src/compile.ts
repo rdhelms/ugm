@@ -11,12 +11,25 @@
 //     an element of an array of bigints. Each memory and table of at most 32 bits lives in the smallest typed array
 //     that holds its elements.
 //   - Locals of routines and tick bodies are JavaScript local variables; routines are JavaScript functions.
+//   - A value that depends only on constants, tables, and memories that no tick body writes (such as content that
+//     the host loads) cannot change while the machine runs. Each such signal and expression is computed once into a
+//     variable, again at the first settle after the host writes a memory, and read from there.
+//   - A comb signal that only comb assignments read (no tick body, procedure, or fn that they call, and not the host
+//     while it runs the machine) is computed when a comb assignment first reads it in a settle, if at all. Settling
+//     changes no state, so it gets the same value. In the last tick of each run, and before the host is called back
+//     during a run, every signal is computed, so every signal value that anything outside can see is complete.
 // The state is reached from outside only through the Executor interface, by slot, as exact bigints, so state
 // tools, snapshots, and hashes are the same as on every other executor.
+//
+// The generated source is built only from a fixed vocabulary: JavaScript keywords, the helpers below, names made of
+// a letter and a slot number (l3, r12, M0, F2, ...), and numeric literals. No name or other text of a description
+// appears in it, and nothing a person loads into a machine's memories ever reaches it. A host that may not evaluate
+// code at run time uses `programModule` ahead of time and the `precompiled` tier instead of `compiled`.
 
 import type * as I from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
+import { sha256 } from './sha256.ts';
 
 const NUMBER_BITS = 32; // values of at most this many bits are JavaScript numbers; wider values are bigints
 
@@ -62,6 +75,7 @@ type Dispatch = Uint16Array | Uint32Array; // for each value of a match subject,
 type Instance = {
   settle: () => void;
   clock: () => void;
+  invalidate: () => void; // a memory was written from outside: recompute what depends only on memories
   run: (ticks: number, visit: (n: number) => boolean) => number; // watches the host's frame and strobe signals
   runWatching: (ticks: number, watch: readonly number[], visit: (n: number) => boolean) => number;
   getReg: (slot: number) => Value;
@@ -70,9 +84,19 @@ type Instance = {
   setSig: (slot: number, v: Value) => void;
 };
 
-type Program = {
+// The function that the generated source defines: it makes one running instance from the machine's arrays.
+export type Factory = (R: Uint32Array, RW: bigint[], S: Uint32Array, SW: bigint[], M: Cells[], T: Cells[], D: Dispatch[]) => Instance;
+
+type Generated = {
   source: string;
-  create: (R: Uint32Array, RW: bigint[], S: Uint32Array, SW: bigint[], M: Cells[], T: Cells[], D: Dispatch[]) => Instance;
+  key: string; // the SHA-256 of the source
+  counts: { R: number; RW: number; S: number; SW: number };
+  hostWatch: number[];
+  dispatch: Dispatch[];
+};
+
+type Program = {
+  create: Factory;
   counts: { R: number; RW: number; S: number; SW: number };
   hostWatch: number[]; // the frame and strobe signals of the host interface
   tables: Cells[];
@@ -88,10 +112,10 @@ function homes(items: { width: number }[], prefix: string, narrow: string, wide:
   });
 }
 
-// A switch over slots that reads or writes each home.
-function accessors(name: string, h: string[]): string {
+// A switch over slots that reads or writes each home. A slot whose home is not its own (an alias) is never written.
+function accessors(name: string, h: string[], own: string[]): string {
   const get = h.map((x, i) => `case ${i}: return ${x};`).join('\n');
-  const set = h.map((x, i) => `case ${i}: ${x} = v; break;`).join('\n');
+  const set = h.map((x, i) => (x === own[i] ? `case ${i}: ${x} = v; break;` : '')).join('\n');
   return `function get${name}(i) {\nswitch (i) {\n${get}\n}\n}\nfunction set${name}(i, v) {\nswitch (i) {\n${set}\n}\n}`;
 }
 
@@ -99,7 +123,8 @@ class Generator {
   readonly d: I.Design;
   readonly counts = { R: 0, RW: 0, S: 0, SW: 0 };
   readonly regHome: string[];
-  readonly sigHome: string[];
+  readonly sigHome: string[]; // where each signal's value is read from: its own home, or that of the signal it equals
+  private readonly sigOwn: string[]; // where each signal would be kept if it had a value of its own
   readonly hostWatch: number[];
   readonly dispatch: Dispatch[] = [];
   private readonly readers = new Map<string, string>(); // bounds-checked readers of memories and tables
@@ -109,29 +134,225 @@ class Generator {
   private shared: Set<I.Expr> | null = null;
   private hoisted = new Map<I.Expr, string>();
   private pending: string[] = [];
+  // Values that cannot change while the machine runs (see the header).
+  private readonly readOnly: boolean[]; // memories that no tick body or procedure writes
+  private readonly pure: boolean[]; // fns that read only their locals, constants, tables, and read-only memories
+  private readonly fixedSig: boolean[]; // signals whose value is such a value
+  private readonly fixedExpr = new Map<I.Expr, boolean>();
+  private readonly fixedVars = new Map<string, string>(); // the code of each fixed expression, and its variable
+  private raw = false; // while generating the code of a fixed value itself
+  private target: number[]; // for a signal that equals another signal, that signal; otherwise itself
+  private readonly lazy: boolean[]; // signals computed when first read in a settle (see the header)
 
   constructor(d: I.Design) {
     this.d = d;
     this.regHome = homes(d.regs, 'r', 'R', 'RW', this.counts);
-    this.sigHome = homes(d.signals, 's', 'S', 'SW', this.counts);
+    this.sigOwn = homes(d.signals, 's', 'S', 'SW', this.counts);
+    // A signal that the comb block sets to another signal, to a constant, or to an expression that an earlier comb
+    // assignment computes from the same values is not stored: every read of it reads that signal or that constant.
+    // (Not so for a register: registers change while tick bodies run; signals do not.)
+    this.sigHome = [...this.sigOwn];
+    this.target = d.signals.map((_, i) => i);
+    const computed = new Map<string, number>();
+    for (const c of d.comb) {
+      const k = c.signal;
+      if (c.value.k === 'const') {
+        this.sigHome[k] = lit(c.value.v, c.value.w);
+        continue;
+      }
+      const j = c.value.k === 'sig' ? c.value.slot : computed.get(this.key(c.value));
+      if (j !== undefined) {
+        this.sigHome[k] = this.sigHome[j];
+        this.target[k] = this.target[j];
+      } else {
+        computed.set(this.key(c.value), k);
+      }
+    }
     this.hostWatch = [...new Set([...d.host.video.map((v) => v.frame), ...d.host.audio.map((a) => a.strobe)])];
+    this.readOnly = d.mems.map(() => true);
+    const writes = (body: I.Stmt[]): void => {
+      for (const st of body) {
+        if (st.k === 'set' && st.place.k === 'mem') this.readOnly[st.place.slot] = false;
+        else if (st.k === 'if') { writes(st.then); writes(st.else); }
+        else if (st.k === 'match') st.arms.forEach((a) => writes(a.body));
+        else if (st.k === 'for') writes(st.body);
+      }
+    };
+    [...d.procs, ...d.ticks].forEach((r) => writes(r.body));
+    // A fn is pure until a read of state or signals, or a call of an impure fn, is found in it.
+    this.pure = d.fns.map(() => true);
+    for (let changed = true; changed;) {
+      changed = false;
+      d.fns.forEach((f, i) => {
+        if (this.pure[i] && !this.pureBody(f.body)) {
+          this.pure[i] = false;
+          changed = true;
+        }
+      });
+    }
+    this.fixedSig = d.signals.map(() => false);
+    for (const c of d.comb) this.fixedSig[c.signal] = this.fixed(c.value);
+    // The signals that code running in the clock phase reads, and those the host watches while it runs.
+    const clockReads = d.signals.map(() => false);
+    const fnsSeen = new Set<number>();
+    const procsSeen = new Set<number>();
+    const scanExpr = (e: I.Expr): void => {
+      if (e.k === 'sig') clockReads[e.slot] = clockReads[this.target[e.slot]] = true;
+      if (e.k === 'call' && !fnsSeen.has(e.fn)) {
+        fnsSeen.add(e.fn);
+        scanBody(d.fns[e.fn].body);
+      }
+      forChildren(e, scanExpr);
+    };
+    const scanBody = (body: I.Stmt[]): void => {
+      for (const st of body) {
+        switch (st.k) {
+          case 'set': scanExpr(st.value); if (st.place.k === 'mem') scanExpr(st.place.index); break;
+          case 'if': scanExpr(st.cond); scanBody(st.then); scanBody(st.else); break;
+          case 'match': scanExpr(st.subject); st.arms.forEach((a) => scanBody(a.body)); break;
+          case 'for': scanBody(st.body); break;
+          case 'proc':
+            st.args.forEach(scanExpr);
+            if (!procsSeen.has(st.proc)) {
+              procsSeen.add(st.proc);
+              scanBody(d.procs[st.proc].body);
+            }
+            break;
+          case 'return': if (st.value) scanExpr(st.value); break;
+        }
+      }
+    };
+    d.ticks.forEach((t) => scanBody(t.body));
+    for (const w of this.hostWatch) clockReads[w] = clockReads[this.target[w]] = true;
+    this.lazy = d.signals.map(() => false);
+    for (const c of d.comb) {
+      const k = c.signal;
+      this.lazy[k] = this.sigHome[k] === this.sigOwn[k] && !this.fixedSig[k] && !clockReads[k];
+    }
+  }
+
+  // A text that is the same for two expressions exactly when they are the same computation on the same values.
+  private key(e: I.Expr): string {
+    let head: string;
+    switch (e.k) {
+      case 'const': return `${e.w}'${e.v}`;
+      case 'sig': return `s${this.target[e.slot]}`;
+      case 'reg': case 'local': return `${e.k[0]}${e.slot}`;
+      case 'mem': head = `m${e.slot}`; break;
+      case 'table': head = `t${e.table}`; break;
+      case 'call': head = `f${e.fn}`; break;
+      case 'bin': head = e.op; break;
+      case 'slice': head = `slice${e.lo}`; break;
+      default: head = e.k;
+    }
+    const parts: string[] = [];
+    forChildren(e, (x) => parts.push(this.key(x)));
+    return `${head}:${e.w}(${parts.join(',')})`;
+  }
+
+  // A read of a signal: through the function that computes it when it is computed when first read.
+  private sigRead(slot: number): string {
+    const t = this.target[slot];
+    return this.lazy[t] && !this.raw ? `G${t}()` : this.sigHome[slot];
+  }
+
+  private pureExpr(e: I.Expr): boolean {
+    switch (e.k) {
+      case 'reg': case 'sig': return false;
+      case 'mem': return this.readOnly[e.slot] && this.pureExpr(e.index);
+      case 'call': return this.pure[e.fn] && e.args.every((a) => this.pureExpr(a));
+      default: {
+        let ok = true;
+        forChildren(e, (x) => { ok &&= this.pureExpr(x); });
+        return ok;
+      }
+    }
+  }
+
+  private pureBody(body: I.Stmt[]): boolean {
+    return body.every((st) => {
+      switch (st.k) {
+        case 'set': return st.place.k === 'local' && this.pureExpr(st.value);
+        case 'if': return this.pureExpr(st.cond) && this.pureBody(st.then) && this.pureBody(st.else);
+        case 'match': return this.pureExpr(st.subject) && st.arms.every((a) => this.pureBody(a.body));
+        case 'for': return this.pureBody(st.body);
+        case 'return': return st.value === null || this.pureExpr(st.value);
+        case 'proc': return false;
+      }
+    });
+  }
+
+  // Whether the value of e cannot change while the machine runs: it reads no register, local, or signal other than
+  // fixed signals, and no memory that the machine writes.
+  private fixed(e: I.Expr): boolean {
+    let f = this.fixedExpr.get(e);
+    if (f === undefined) {
+      switch (e.k) {
+        case 'reg': case 'local': f = false; break;
+        case 'sig': f = this.fixedSig[e.slot]; break;
+        case 'mem': f = this.readOnly[e.slot] && this.fixed(e.index); break;
+        case 'call': f = this.pure[e.fn] && e.args.every((a) => this.fixed(a)); break;
+        default: {
+          let ok = true;
+          forChildren(e, (x) => { ok &&= this.fixed(x); });
+          f = ok;
+        }
+      }
+      this.fixedExpr.set(e, f);
+    }
+    return f;
+  }
+
+  private hoistable(e: I.Expr): boolean {
+    return !this.raw && !isLeaf(e) && this.fixed(e);
+  }
+
+  // The variable that holds a fixed expression.
+  private fixedVar(e: I.Expr): string {
+    this.raw = true;
+    const code = this.exprOnce(e);
+    this.raw = false;
+    let name = this.fixedVars.get(code);
+    if (!name) {
+      name = `$v${this.temps++}`;
+      this.fixedVars.set(code, name);
+    }
+    return name;
+  }
+
+  // Recomputes every fixed signal (in comb order) and then every fixed expression.
+  private refresh(): string {
+    const out: string[] = [];
+    this.raw = true;
+    for (const c of this.d.comb) {
+      if (this.sigHome[c.signal] === this.sigOwn[c.signal] && this.fixedSig[c.signal]) out.push(`${this.sigOwn[c.signal]} = ${this.exprOnce(c.value)};`);
+    }
+    this.raw = false;
+    for (const [code, name] of this.fixedVars) out.push(`${name} = ${code};`);
+    return `function refresh() {\nstale = false;\n${out.join('\n')}\n}\nfunction invalidate() {\nstale = true;\n}`;
   }
 
   source(): string {
     const d = this.d;
     const parts: string[] = [];
-    d.fns.forEach((r, i) => parts.push(this.routine(`F${i}`, r, fnWidth(r))));
+    // A pure fn holds no fixed variables of its own: refresh calls pure fns, and computes fixed values only once.
+    d.fns.forEach((r, i) => {
+      this.raw = this.pure[i];
+      parts.push(this.routine(`F${i}`, r, fnWidth(r)));
+      this.raw = false;
+    });
     d.procs.forEach((r, i) => parts.push(this.routine(`P${i}`, r, null)));
     d.ticks.forEach((t, i) => parts.push(this.routine(`B${i}`, { name: t.instance, params: [], locals: t.locals, body: t.body }, null)));
     parts.push(this.settle());
+    parts.push(this.refresh());
     parts.push(`function clock() {\n${d.ticks.map((_, i) => `B${i}();`).join('\n')}\n}`);
     const one = (slot: number): string => `${this.sigHome[slot]} === ${isNumber(d.signals[slot].width) ? '1' : '1n'}`;
-    const check = this.hostWatch.length ? `if (${this.hostWatch.map(one).join(' || ')}) { if (visit(n)) { clock(); return n + 1; } }\n` : '';
-    parts.push(`function run(ticks, visit) {\nlet n = 0;\nfor (; n < ticks; n++) {\nsettle();\n${check}clock();\n}\nreturn n;\n}`);
+    const checkAll = this.hostWatch.length ? `if (${this.hostWatch.map(one).join(' || ')}) { settleRest(); if (visit(n)) { clock(); return n + 1; } }\n` : '';
+    parts.push(`function run(ticks, visit) {\nlet n = 0;\nfor (; n < ticks; n++) {\nif (n === ticks - 1) settle(); else settleNeeded();\n${checkAll}clock();\n}\nreturn n;\n}`);
     parts.push(`function runWatching(ticks, watch, visit) {
 let n = 0;
 for (; n < ticks; n++) {
-settle();
+if (n === ticks - 1 || watch.length > 0) settle(); else settleNeeded();
 for (let k = 0; k < watch.length; k++) {
 const v = getSig(watch[k]);
 if (v === 1 || v === 1n) {
@@ -143,16 +364,18 @@ clock();
 }
 return n;
 }`);
-    parts.push(accessors('Reg', this.regHome), accessors('Sig', this.sigHome));
-    const variables = [...this.regHome, ...this.sigHome].filter((h) => !h.includes('['));
+    parts.push(accessors('Reg', this.regHome, this.regHome), accessors('Sig', this.sigHome, this.sigOwn));
+    // Variables, not lets: the engine then checks no temporal dead zone on each access from the functions below.
+    const variables = [...this.regHome, ...this.sigOwn.filter((h, i) => h === this.sigHome[i])].filter((h) => !h.includes('['));
     const head = [
-      ...(variables.length ? [`let ${variables.map((v) => `${v} = 0`).join(', ')};`] : []),
+      ...(variables.length ? [`var ${variables.map((v) => `${v} = 0`).join(', ')};`] : []),
+      `var stale = true, E = 0${[...this.fixedVars.values()].map((v) => `, ${v} = 0`).join('')}${this.d.signals.map((_, k) => (this.lazy[k] ? `, $e${k} = -1` : '')).join('')};`,
       ...d.mems.map((_, i) => `const M${i} = M[${i}];`),
       ...d.tables.map((_, i) => `const T${i} = T[${i}];`),
       ...this.dispatch.map((_, i) => `const D${i} = D[${i}];`),
       ...this.readers.values(),
     ];
-    return `"use strict";\n${PRELUDE}\nreturn function create(R, RW, S, SW, M, T, D) {\n${head.join('\n')}\n${parts.join('\n')}\nreturn { settle, clock, run, runWatching, getReg, setReg, getSig, setSig };\n};\n`;
+    return `"use strict";\n${PRELUDE}\nreturn function create(R, RW, S, SW, M, T, D) {\n${head.join('\n')}\n${parts.join('\n')}\nreturn { settle, clock, invalidate, run, runWatching, getReg, setReg, getSig, setSig };\n};\n`;
   }
 
   private settle(): string {
@@ -168,13 +391,24 @@ return n;
     this.localWidths = [];
     const out: string[] = [];
     for (const c of this.d.comb) {
-      const s = this.d.signals[c.signal];
+      if (this.sigHome[c.signal] !== this.sigOwn[c.signal] || this.fixedSig[c.signal] || this.lazy[c.signal]) continue;
       const value = this.expr(c.value);
       out.push(...this.pending.splice(0));
       out.push(`${this.sigHome[c.signal]} = ${value};`);
     }
+    // The signals computed when first read: each in a function that computes it once per settle.
     this.shared = null;
-    return `function settle() {\n${out.join('\n')}\n}`;
+    const lazy = this.d.comb.filter((c) => this.lazy[c.signal]);
+    const getters = lazy.map((c) => {
+      const k = c.signal;
+      return `function G${k}() {\nif ($e${k} !== E) {\n$e${k} = E;\n${this.sigOwn[k]} = ${this.expr(c.value)};\n}\nreturn ${this.sigOwn[k]};\n}`;
+    });
+    return [
+      `function settleNeeded() {\nif (stale) refresh();\nE++;\n${out.join('\n')}\n}`,
+      `function settleRest() {\n${lazy.map((c) => `G${c.signal}();`).join('\n')}\n}`,
+      'function settle() {\nsettleNeeded();\nsettleRest();\n}',
+      ...getters,
+    ].join('\n');
   }
 
   private routine(name: string, r: I.Routine, ret: number | null): string {
@@ -183,7 +417,7 @@ return n;
     const decls = r.locals.slice(r.params.length).map((w, i) => `let l${i + r.params.length} = ${zero(w)};`);
     const body = this.block(r.body, ret);
     const end = ret === null ? '' : `\nreturn ${zero(ret)};`;
-    return `function ${name}(${params.join(', ')}) { // ${r.name}\n${decls.join('\n')}\n${body}${end}\n}`;
+    return `function ${name}(${params.join(', ')}) {\n${decls.join('\n')}\n${body}${end}\n}`;
   }
 
   // ----- statements --------------------------------------------------------------------------------------------
@@ -278,7 +512,8 @@ return n;
   // ----- expressions -------------------------------------------------------------------------------------------
 
   private expr(e: I.Expr): string {
-    if (this.shared?.has(e)) {
+    if (this.hoistable(e)) return this.fixedVar(e);
+    if (this.shared?.has(e) && !this.raw) {
       let name = this.hoisted.get(e);
       if (!name) {
         const code = this.exprOnce(e);
@@ -296,7 +531,7 @@ return n;
     switch (e.k) {
       case 'const': return lit(e.v, w);
       case 'reg': return this.regHome[e.slot];
-      case 'sig': return this.sigHome[e.slot];
+      case 'sig': return this.sigRead(e.slot);
       case 'local': return `l${e.slot}`;
       case 'mem': return this.read(`M${e.slot}`, this.d.mems[e.slot].size, w, e.index);
       case 'table': return this.read(`T${e.table}`, this.d.tables[e.table].values.length, w, e.index);
@@ -351,7 +586,7 @@ return n;
 
   // A JavaScript condition that is true when the value of e is not 0.
   private test(e: I.Expr): string {
-    if (this.shared?.has(e)) return this.expr(e);
+    if ((this.shared?.has(e) && !this.raw) || this.hoistable(e)) return this.expr(e);
     if (e.k === 'bin') {
       const cmp = { eq: '===', ne: '!==', ltu: '<', leu: '<=' } as Record<string, string>;
       if (e.op in cmp) return `(${this.expr(e.l)} ${cmp[e.op]} ${this.expr(e.r)})`;
@@ -453,17 +688,22 @@ function fnWidth(r: I.Routine): number {
   return w;
 }
 
-const programs = new WeakMap<I.Design, Program>();
+const generated = new WeakMap<I.Design, Generated>();
 
-// The compiled program of a Design, made once per Design.
-export function program(d: I.Design): Program {
-  let p = programs.get(d);
-  if (p) return p;
-  const g = new Generator(d);
-  const source = g.source();
-  p = {
-    source,
-    create: new Function(source)(),
+// The generated source of a Design and what goes with it, made once per Design.
+function generate(d: I.Design): Generated {
+  let g = generated.get(d);
+  if (g) return g;
+  const gen = new Generator(d);
+  const source = gen.source();
+  g = { source, key: sha256(new TextEncoder().encode(source)), counts: gen.counts, hostWatch: gen.hostWatch, dispatch: gen.dispatch };
+  generated.set(d, g);
+  return g;
+}
+
+function assemble(d: I.Design, g: Generated, create: Factory): Program {
+  return {
+    create,
     counts: g.counts,
     hostWatch: g.hostWatch,
     tables: d.tables.map((t) => {
@@ -473,7 +713,30 @@ export function program(d: I.Design): Program {
     }),
     dispatch: g.dispatch,
   };
-  programs.set(d, p);
+}
+
+// The generated source of a Design, as JavaScript.
+export function programSource(d: I.Design): string {
+  return generate(d).source;
+}
+
+// The generated program of a Design as an ES module, for a host to build ahead of time. It exports `key`, which
+// identifies the program, and `create`, its Factory.
+export function programModule(d: I.Design): { key: string; text: string } {
+  const g = generate(d);
+  return { key: g.key, text: `export const key = '${g.key}';\nexport const create = (function () {\n${g.source}})();\n` };
+}
+
+const programs = new WeakMap<I.Design, Program>();
+
+// The compiled program of a Design, evaluated at run time, made once per Design.
+export function program(d: I.Design): Program {
+  let p = programs.get(d);
+  if (!p) {
+    const g = generate(d);
+    p = assemble(d, g, new Function(g.source)() as Factory);
+    programs.set(d, p);
+  }
   return p;
 }
 
@@ -492,9 +755,8 @@ export class CompiledMachine implements Executor {
   private readonly hostWatch: Set<number>;
   private readonly M: Cells[];
 
-  constructor(design: I.Design) {
+  constructor(design: I.Design, p: Program = program(design)) {
     this.design = design;
-    const p = program(design);
     const c = p.counts;
     this.M = design.mems.map((m) => cells(m.width, m.size));
     this.f = p.create(new Uint32Array(c.R), new Array<bigint>(c.RW).fill(0n), new Uint32Array(c.S), new Array<bigint>(c.SW).fill(0n), this.M, p.tables, p.dispatch);
@@ -530,6 +792,7 @@ export class CompiledMachine implements Executor {
     const c = this.M[slot];
     if (Array.isArray(c)) c[index] = value;
     else c[index] = Number(value);
+    this.f.invalidate();
   }
 
   copyMemory(slot: number, into: Uint32Array): void {
@@ -584,5 +847,23 @@ export class CompiledMachine implements Executor {
   }
 }
 
-// The tier of compiled programs.
+// The tier of compiled programs, which it evaluates at run time.
 export const compiled: Tier = (design) => new CompiledMachine(design);
+
+// The tier of programs built ahead of time with programModule: it runs a Design only when `modules` holds the
+// program generated from exactly that Design, and evaluates no code itself.
+export function precompiled(modules: Iterable<{ key: string; create: Factory }>): Tier {
+  const byKey = new Map([...modules].map((m) => [m.key, m.create]));
+  const made = new WeakMap<I.Design, Program>();
+  return (design) => {
+    let p = made.get(design);
+    if (!p) {
+      const g = generate(design);
+      const create = byKey.get(g.key);
+      if (!create) throw new Error(`no program built ahead of time for ${design.root} (${g.key})`);
+      p = assemble(design, g, create);
+      made.set(design, p);
+    }
+    return new CompiledMachine(design, p);
+  };
+}
