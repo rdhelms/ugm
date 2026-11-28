@@ -78,6 +78,30 @@ test('snapshot and restore round-trip, and a restored machine continues identica
   assert.equal(decodeState(s.design, snapshot(m)).length, s.design.regs.length + s.design.mems.length + s.design.host.inputs.length);
 });
 
+test('a processor snapshot taken in the middle of an instruction restores and continues identically', () => {
+  // A loop on the 6502: X counts up, and the sum of X is kept at address 0x20.
+  const program = [0xa2, 0x00, 0xe8, 0x8a, 0x18, 0x65, 0x20, 0x85, 0x20, 0x4c, 0x02, 0x00];
+  const m = new Machine(design('mos6502_bench', 'machines/mos6502'));
+  const ram = m.mems[m.memSlot('ram.m')];
+  program.forEach((b, i) => (ram[i] = BigInt(b)));
+  m.setReg('cpu.pc', 0n);
+  m.setReg('cpu.ab', 0n);
+  for (let i = 0; i < 333; i++) m.step();
+  assert.notEqual(m.reg('cpu.t'), 0n); // inside an instruction
+  const snap = snapshot(m);
+  for (let i = 0; i < 1000; i++) m.step();
+  const expected = stateHash(m);
+  // The program works: at the JMP, the sum at 0x20 is 1 + 2 + ... + X.
+  const probe = new Machine(m.design);
+  restore(probe, snapshot(m));
+  while (!(probe.reg('cpu.t') === 0n && probe.reg('cpu.pc') === 9n)) probe.step();
+  assert.ok(probe.reg('cpu.x') > 50n);
+  assert.equal(probe.mems[probe.memSlot('ram.m')][0x20], ((probe.reg('cpu.x') * (probe.reg('cpu.x') + 1n)) / 2n) & 0xffn);
+  restore(m, snap);
+  for (let i = 0; i < 1000; i++) m.step();
+  assert.equal(stateHash(m), expected);
+});
+
 test('diff lists exactly the values that differ', () => {
   const s = new Session(square());
   const a = snapshot(s.machine);

@@ -38,7 +38,10 @@ type Ctx = {
   scopes: Map<string, Binding>[];
   locals: number[];
   ret: number | null; // the result width of the fn being elaborated
+  scope: string; // the component whose constants are visible, or '' for only the global ones
 };
+
+type ConstValue = { width: number; value: bigint } | { table: number; width: number };
 
 const err = (msg: string, pos: Pos | null): DescriptionError => new DescriptionError(msg, pos);
 const maskOf = (w: number): bigint => (1n << BigInt(w)) - 1n;
@@ -49,7 +52,8 @@ class Elaborator {
   private components = new Map<string, S.ComponentDecl>();
   private globalFns = new Map<string, S.FnDecl>();
   private constDecls = new Map<string, S.ConstDecl>();
-  private constValues = new Map<string, { width: number; value: bigint } | { table: number; width: number }>();
+  private componentConsts = new Map<string, Map<string, S.ConstDecl>>();
+  private constValues = new Map<string, ConstValue>();
   private constInProgress = new Set<string>();
   private globalFnIds = new Map<string, number>();
   private routineInProgress = new Set<string>();
@@ -77,12 +81,17 @@ class Elaborator {
         else this.constDecls.set(d.name, d);
       }
     }
+    for (const [name, comp] of this.components) {
+      const consts = new Map<string, S.ConstDecl>();
+      for (const m of comp.members) if (m.k === 'const') consts.set(m.name, m);
+      this.componentConsts.set(name, consts);
+    }
   }
 
   design(rootName: string): I.Design {
     const rootDecl = this.components.get(rootName);
     if (!rootDecl) throw err(`no component named "${rootName}"`, null);
-    for (const name of this.constDecls.keys()) this.constant(name, null);
+    for (const name of this.constDecls.keys()) this.constant(name, '', null);
     const root = this.allocate(rootDecl, '', [rootName]);
     this.bodies(root);
     this.hostDecls(root);
@@ -107,51 +116,61 @@ class Elaborator {
 
   // ----- constants ---------------------------------------------------------------------------------------------
 
-  private constant(name: string, pos: Pos | null): { width: number; value: bigint } | { table: number; width: number } {
-    const done = this.constValues.get(name);
+  // The constant `name` as seen from `scope`: a constant of that component, or else a global one.
+  private findConst(name: string, scope: string): { decl: S.ConstDecl; scope: string } | null {
+    const local = this.componentConsts.get(scope)?.get(name);
+    if (local) return { decl: local, scope };
+    const global = this.constDecls.get(name);
+    return global ? { decl: global, scope: '' } : null;
+  }
+
+  private constant(name: string, scope: string, pos: Pos | null): ConstValue {
+    const found = this.findConst(name, scope);
+    if (!found) throw err(`"${name}" is not a constant`, pos);
+    const d = found.decl;
+    const key = `${found.scope}/${name}`;
+    const done = this.constValues.get(key);
     if (done) return done;
-    const d = this.constDecls.get(name)!;
-    if (this.constInProgress.has(name)) throw err(`constant "${name}" is defined in terms of itself`, pos ?? d.pos);
-    this.constInProgress.add(name);
-    const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null };
-    let result: { width: number; value: bigint } | { table: number; width: number };
+    if (this.constInProgress.has(key)) throw err(`constant "${name}" is defined in terms of itself`, pos ?? d.pos);
+    this.constInProgress.add(key);
+    const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null, scope: found.scope };
+    let result: ConstValue;
     if (d.size === null) {
       const e = this.exprAt(d.init as S.Expr, d.width, ctx);
       result = { width: d.width, value: evaluateConstant(e, this.tables) };
     } else {
-      const size = this.intConst(d.size);
+      const size = this.intConst(d.size, found.scope);
       const list = d.init as S.Expr[];
       if (list.length !== size) throw err(`table "${name}" declares ${size} values but lists ${list.length}`, d.pos);
       const values = list.map((x) => evaluateConstant(this.exprAt(x, d.width, ctx), this.tables));
-      this.tables.push({ name, width: d.width, values });
+      this.tables.push({ name: found.scope === '' ? name : `${found.scope}.${name}`, width: d.width, values });
       result = { table: this.tables.length - 1, width: d.width };
     }
-    this.constInProgress.delete(name);
-    this.constValues.set(name, result);
+    this.constInProgress.delete(key);
+    this.constValues.set(key, result);
     return result;
   }
 
   // An integer constant used for a size, a bit position, a width, or a loop bound. Its arithmetic is unbounded.
-  private intConst(e: S.Expr): number {
-    const v = this.intConstBig(e);
+  private intConst(e: S.Expr, scope: string): number {
+    const v = this.intConstBig(e, scope);
     if (v < 0n || v > BigInt(Number.MAX_SAFE_INTEGER)) throw err('constant is out of range', e.pos);
     return Number(v);
   }
 
-  private intConstBig(e: S.Expr): bigint {
+  private intConstBig(e: S.Expr, scope: string): bigint {
     switch (e.k) {
       case 'num':
         if (e.num.care !== null) throw err('"?" digits are only allowed in match patterns', e.pos);
         return e.num.value;
       case 'name': {
-        if (!this.constDecls.has(e.name)) throw err(`"${e.name}" is not a constant`, e.pos);
-        const c = this.constant(e.name, e.pos);
+        const c = this.constant(e.name, scope, e.pos);
         if ('table' in c) throw err(`"${e.name}" is a table, not a single value`, e.pos);
         return c.value;
       }
       case 'binary': {
-        const l = this.intConstBig(e.l);
-        const r = this.intConstBig(e.r);
+        const l = this.intConstBig(e.l, scope);
+        const r = this.intConstBig(e.r, scope);
         switch (e.op) {
           case '+': return l + r;
           case '-': return l - r;
@@ -179,13 +198,18 @@ class Elaborator {
     const inst: Inst = { path, comp, members: new Map(), fnIds: new Map(), procIds: new Map() };
     let combs = 0;
     let ticks = 0;
+    const names = new Set<string>();
     for (const m of comp.members) {
       if (m.k === 'comb') { if (++combs > 1) throw err('a component has at most one comb block', m.pos); continue; }
       if (m.k === 'tick') { if (++ticks > 1) throw err('a component has at most one tick block', m.pos); continue; }
       if (m.k === 'host') continue;
-      if (inst.members.has(m.name) || this.isGlobal(m.name)) throw err(`"${m.name}" is already declared`, m.pos);
+      if (names.has(m.name) || this.isGlobal(m.name)) throw err(`"${m.name}" is already declared`, m.pos);
+      names.add(m.name);
       const full = join(path, m.name);
       switch (m.k) {
+        case 'const':
+          this.constant(m.name, comp.name, m.pos);
+          break;
         case 'port': {
           const role = path === '' ? (m.dir === 'in' ? 'input' : 'output') : 'internal';
           this.signals.push({ path: full, width: m.width, role });
@@ -197,14 +221,14 @@ class Elaborator {
           inst.members.set(m.name, { k: 'sig', slot: this.signals.length - 1, dir: 'wire', width: m.width });
           break;
         case 'reg': {
-          const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null };
+          const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null, scope: comp.name };
           const init = m.init === null ? 0n : evaluateConstant(this.exprAt(m.init, m.width, ctx), this.tables);
           this.regs.push({ path: full, width: m.width, init });
           inst.members.set(m.name, { k: 'reg', slot: this.regs.length - 1, width: m.width });
           break;
         }
         case 'mem': {
-          const size = this.intConst(m.size);
+          const size = this.intConst(m.size, comp.name);
           if (size < 1) throw err('a memory has at least one element', m.pos);
           this.mems.push({ path: full, width: m.width, size });
           inst.members.set(m.name, { k: 'mem', slot: this.mems.length - 1, width: m.width, size });
@@ -236,7 +260,7 @@ class Elaborator {
     for (const m of inst.comp.members) {
       if (m.k === 'comb') this.comb(inst, m.body);
       if (m.k === 'tick') {
-        const ctx: Ctx = { inst, mode: 'tick', scopes: [new Map()], locals: [], ret: null };
+        const ctx: Ctx = { inst, mode: 'tick', scopes: [new Map()], locals: [], ret: null, scope: inst.comp.name };
         const body = this.block(m.body, ctx);
         this.ticks.push({ instance: inst.path === '' ? inst.comp.name : inst.path, locals: ctx.locals, body });
       }
@@ -248,7 +272,7 @@ class Elaborator {
   }
 
   private comb(inst: Inst, body: S.Stmt[]): void {
-    const ctx: Ctx = { inst, mode: 'comb', scopes: [new Map()], locals: [], ret: null };
+    const ctx: Ctx = { inst, mode: 'comb', scopes: [new Map()], locals: [], ret: null, scope: inst.comp.name };
     for (const s of body) {
       if (s.k === 'let') {
         if (s.mutable) throw err('a comb block binds values with "let", not "var"', s.pos);
@@ -380,7 +404,7 @@ class Elaborator {
         if (Array.isArray(a.value)) throw err(`"${a.key}" takes one value, not a list`, a.pos);
         return a.value;
       };
-      const int = (a: S.HostArg): number => this.intConst(single(a));
+      const int = (a: S.HostArg): number => this.intConst(single(a), root.comp.name);
       const rate = (count: S.HostArg, seconds: S.HostArg | null): I.Rational => {
         const num = BigInt(int(count));
         const den = seconds ? BigInt(int(seconds)) : 1n;
@@ -480,7 +504,7 @@ class Elaborator {
     const key = `${inst ? inst.path : ''}/${decl.name}`;
     if (this.routineInProgress.has(key)) throw err(`"${decl.name}" calls itself; recursion is not allowed`, pos);
     this.routineInProgress.add(key);
-    const ctx: Ctx = { inst, mode: decl.k, scopes: [new Map()], locals: [], ret: decl.k === 'fn' ? decl.ret : null };
+    const ctx: Ctx = { inst, mode: decl.k, scopes: [new Map()], locals: [], ret: decl.k === 'fn' ? decl.ret : null, scope: inst ? inst.comp.name : '' };
     for (const p of decl.params) this.bindLocal(p.name, p.width, false, ctx, p.pos);
     const body = this.block(decl.body, ctx, false);
     if (decl.k === 'fn' && !this.returns(body)) throw err(`fn "${decl.name}" can reach its end without "return"`, decl.pos);
@@ -515,7 +539,7 @@ class Elaborator {
   // ----- statements --------------------------------------------------------------------------------------------
 
   private checkFreeName(name: string, ctx: Ctx, pos: Pos): void {
-    if (ctx.scopes.some((s) => s.has(name)) || ctx.inst?.members.has(name) || this.isGlobal(name)) {
+    if (ctx.scopes.some((s) => s.has(name)) || ctx.inst?.members.has(name) || this.findConst(name, ctx.scope) || this.isGlobal(name)) {
       throw err(`"${name}" is already declared; choose another name`, pos);
     }
   }
@@ -551,12 +575,12 @@ class Elaborator {
       case 'match': {
         const subject = this.exprAt(s.subject, null, ctx);
         const w = subject.w;
-        const arms = s.arms.map((a) => ({ patterns: a.patterns.map((p) => this.pattern(p, w)), body: this.block(a.body, ctx) }));
+        const arms = s.arms.map((a) => ({ patterns: a.patterns.map((p) => this.pattern(p, w, ctx.scope)), body: this.block(a.body, ctx) }));
         return { k: 'match', subject, arms };
       }
       case 'for': {
-        const from = BigInt(this.intConst(s.from));
-        const to = BigInt(this.intConst(s.to));
+        const from = BigInt(this.intConst(s.from, ctx.scope));
+        const to = BigInt(this.intConst(s.to, ctx.scope));
         if (to < from) throw err('a loop range runs from a lower bound to a higher bound', s.pos);
         if (to - 1n > maskOf(s.width)) throw err(`the loop range does not fit in u${s.width}`, s.pos);
         ctx.scopes.push(new Map());
@@ -582,7 +606,13 @@ class Elaborator {
     }
   }
 
-  private pattern(p: S.Pattern, w: number): I.Pattern {
+  private pattern(p: S.Pattern, w: number, scope: string): I.Pattern {
+    if (p.name !== null) {
+      const c = this.constant(p.name, scope, p.pos);
+      if ('table' in c) throw err(`"${p.name}" is a table, not a single value`, p.pos);
+      if (c.width !== w) throw err(`pattern is u${c.width} but the value matched is u${w}`, p.pos);
+      return { care: maskOf(w), value: c.value };
+    }
     if (p.num === null) return { care: 0n, value: 0n };
     const n = p.num;
     if (n.width !== null && n.width !== w) throw err(`pattern is u${n.width} but the value matched is u${w}`, p.pos);
@@ -621,7 +651,7 @@ class Elaborator {
     };
     if (t.k === 'slice' || (t.k === 'index' && !this.isMemIndex(t, ctx))) {
       const base = whole(t.base);
-      const [hi, lo] = t.k === 'slice' ? [this.intConst(t.hi), this.intConst(t.lo)] : [this.intConst(t.index), this.intConst(t.index)];
+      const [hi, lo] = t.k === 'slice' ? [this.intConst(t.hi, ctx.scope), this.intConst(t.lo, ctx.scope)] : [this.intConst(t.index, ctx.scope), this.intConst(t.index, ctx.scope)];
       if (hi < lo || hi >= base.w) throw err(`bits [${hi}:${lo}] are not within u${base.w}`, t.pos);
       return { place: base.place, lo, w: hi - lo + 1 };
     }
@@ -633,8 +663,8 @@ class Elaborator {
     if (e.base.k !== 'name' || this.lookupLocal(e.base.name, ctx)) return false;
     const m = ctx.inst?.members.get(e.base.name);
     if (m) return m.k === 'mem';
-    const c = this.constDecls.get(e.base.name);
-    return !!c && c.size !== null;
+    const c = this.findConst(e.base.name, ctx.scope);
+    return !!c && c.decl.size !== null;
   }
 
   private lookupLocal(name: string, ctx: Ctx): Binding | null {
@@ -659,8 +689,8 @@ class Elaborator {
           if (m.k === 'sig' || m.k === 'reg') return m.width;
           throw err(`"${e.name}" is not a value`, e.pos);
         }
-        if (this.constDecls.has(e.name)) {
-          const c = this.constant(e.name, e.pos);
+        if (this.findConst(e.name, ctx.scope)) {
+          const c = this.constant(e.name, ctx.scope, e.pos);
           if ('table' in c) throw err(`"${e.name}" is a table; index it`, e.pos);
           return c.width;
         }
@@ -671,11 +701,11 @@ class Elaborator {
         if (this.isMemIndex(e, ctx)) {
           const name = (e.base as { name: string }).name;
           const m = ctx.inst?.members.get(name);
-          return m && m.k === 'mem' ? m.width : this.constDecls.get(name)!.width;
+          return m && m.k === 'mem' ? m.width : this.findConst(name, ctx.scope)!.decl.width;
         }
         return 1;
       }
-      case 'slice': return this.intConst(e.hi) - this.intConst(e.lo) + 1;
+      case 'slice': return this.intConst(e.hi, ctx.scope) - this.intConst(e.lo, ctx.scope) + 1;
       case 'unary': return e.op === '!' ? 1 : this.widthOf(e.e, ctx);
       case 'binary':
         switch (e.op) {
@@ -688,7 +718,7 @@ class Elaborator {
         switch (e.name) {
           case 'zext': case 'sext':
             if (e.args.length !== 2) throw err(`${e.name}(value, width) takes 2 arguments`, e.pos);
-            return this.intConst(e.args[1]);
+            return this.intConst(e.args[1], ctx.scope);
           case 'cat': {
             let w = 0;
             for (const a of e.args) {
@@ -734,7 +764,7 @@ class Elaborator {
   // An index or shift amount: any width; an unsized number gets the fewest bits that hold it.
   private indexExpr(e: S.Expr, ctx: Ctx): I.Expr {
     if (this.widthOf(e, ctx) === null) {
-      const v = this.intConstBig(e);
+      const v = this.intConstBig(e, ctx.scope);
       if (v < 0n) throw err('expected a non-negative number', e.pos);
       return { k: 'const', w: bitLength(v), v };
     }
@@ -758,7 +788,7 @@ class Elaborator {
         const m = ctx.inst?.members.get(e.name);
         if (m && m.k === 'sig') { this.readState(ctx, e.pos); return { k: 'sig', w, slot: m.slot }; }
         if (m && m.k === 'reg') { this.readState(ctx, e.pos); return { k: 'reg', w, slot: m.slot }; }
-        const c = this.constant(e.name, e.pos);
+        const c = this.constant(e.name, ctx.scope, e.pos);
         if ('table' in c) throw err(`"${e.name}" is a table; index it`, e.pos);
         return { k: 'const', w, v: c.value };
       }
@@ -771,18 +801,18 @@ class Elaborator {
           const index = this.indexExpr(e.index, ctx);
           const m = ctx.inst?.members.get(name);
           if (m && m.k === 'mem') { this.readState(ctx, e.pos); return { k: 'mem', w, slot: m.slot, index }; }
-          const c = this.constant(name, e.pos) as { table: number };
+          const c = this.constant(name, ctx.scope, e.pos) as { table: number };
           return { k: 'table', w, table: c.table, index };
         }
         const base = this.exprAt(e.base, null, ctx);
-        const bit = this.intConst(e.index);
+        const bit = this.intConst(e.index, ctx.scope);
         if (bit >= base.w) throw err(`bit ${bit} is not within u${base.w}`, e.pos);
         return { k: 'slice', w: 1, e: base, lo: bit };
       }
       case 'slice': {
         const base = this.exprAt(e.base, null, ctx);
-        const hi = this.intConst(e.hi);
-        const lo = this.intConst(e.lo);
+        const hi = this.intConst(e.hi, ctx.scope);
+        const lo = this.intConst(e.lo, ctx.scope);
         if (hi < lo || hi >= base.w) throw err(`bits [${hi}:${lo}] are not within u${base.w}`, e.pos);
         return { k: 'slice', w, e: base, lo };
       }
