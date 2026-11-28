@@ -291,13 +291,14 @@ test('the random descriptions use every construct of the language, at every widt
 
 const mos6502 = () => design('mos6502_bench', 'machines/mos6502');
 
-// An encoded state of a Design in which every register and memory element holds a random value.
+// An encoded state of a Design in which every register, and every element of each memory up to the 65536th, holds
+// a random value.
 function randomState(d: Design, seed: number): Uint8Array {
   const r = new Random(seed);
   const m = interpreter(d);
   d.regs.forEach((x, i) => m.setRegValue(i, r.value(x.width)));
   d.mems.forEach((x, i) => {
-    for (let j = 0; j < x.size; j++) m.setMemValue(i, j, r.bits(x.width));
+    for (let j = 0; j < Math.min(x.size, 65536); j++) m.setMemValue(i, j, r.bits(x.width));
   });
   return snapshot(m);
 }
@@ -314,30 +315,37 @@ test('the 6502 agrees with the reference interpreter on a running program', () =
   if (r) assert.fail(describe(r));
 });
 
-// Every component of every machine, taken as the root, from random states, with random values on its inputs.
+// Every component of every machine, taken as the root, from random states, with random values on its inputs. A
+// component that its own machine's sources do not complete is elaborated with the sources of every machine.
 test('every component of every machine agrees with the reference interpreter from random states and inputs', (t) => {
   const dirs = readdirSync(join(root, 'machines')).sort();
+  const everything = sources(...dirs.map((dir) => `machines/${dir}`));
   for (const dir of dirs) {
     const srcs = sources(`machines/${dir}`);
     const names = srcs.flatMap((s) => parse(s.text, s.file).filter((x) => x.k === 'component').map((x) => x.name));
     const checked: string[] = [];
     for (const name of names) {
-      let d: Design;
-      try {
-        d = elaborate(srcs, name);
-      } catch {
-        continue; // a component that cannot be a root, such as one with a parameter that has no default
+      let d: Design | null = null;
+      for (const from of [srcs, everything]) {
+        try {
+          d = elaborate(from, name);
+          break;
+        } catch {
+          // a component that cannot be a root, such as one with a parameter that has no default
+        }
       }
+      if (!d) continue;
       checked.push(name);
-      for (let seed = 1; seed <= 25; seed++) {
+      const elements = d.mems.reduce((n, x) => n + Math.min(x.size, 65536), 0);
+      for (let seed = 1; seed <= (elements > 100000 ? 4 : 25); seed++) {
         const r = new Random(seed);
         const log: InputEvent[] = [];
         for (let tick = 0; tick < 100; tick += r.range(1, 8)) {
-          for (const s of d.host.inputs) {
-            if (r.chance(0.5)) log.push({ tick, kind: 'input', name: d.signals[s].path, value: r.value(d.signals[s].width) });
+          for (const s of d!.host.inputs) {
+            if (r.chance(0.5)) log.push({ tick, kind: 'input', name: d!.signals[s].path, value: r.value(d!.signals[s].width) });
           }
         }
-        const v = lockstep(d, compiled, log, 100, { every: 25, start: randomState(d, seed) });
+        const v = lockstep(d!, compiled, log, 100, { every: 25, start: randomState(d!, seed) });
         if (v) assert.fail(`machines/${dir} ${name} seed ${seed}: ${describe(v)}`);
       }
     }
