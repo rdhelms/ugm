@@ -473,12 +473,29 @@ class Generator {
     for (const p of c.wires) lines.push(`wire ${p.name}: u${p.w};`);
     for (const i of c.insts) lines.push(`inst ${i.name}: ${i.comp.name};`);
     lines.push(...host);
+    // Constants and tables of this component, visible only in it.
+    const own: Val[] = [];
+    const ownTables: Mem[] = [];
+    for (let i = r.chance(0.5) ? r.range(1, 2) : 0; i > 0; i--) {
+      const w = this.width();
+      const name = this.name('k');
+      lines.push(`const ${name}: u${w} = ${this.expr(this.constScope(), w, false, 2)};`);
+      own.push({ code: name, w });
+    }
+    if (r.chance(0.3)) {
+      const w = this.width();
+      const size = r.range(1, 5);
+      const name = this.name('t');
+      lines.push(`const ${name}: u${w}[${size}] = [${Array.from({ length: size }, () => this.expr(this.constScope(), w, false, 1)).join(', ')}];`);
+      ownTables.push({ name, w, size });
+    }
     // Fns read state, the component's inputs, constants, and tables; they never read the component's other signals,
     // so calling them from the comb block cannot form a loop.
-    const state: Val[] = [...c.regs.map((p) => ({ code: p.name, w: p.w })), ...this.consts];
+    const state: Val[] = [...c.regs.map((p) => ({ code: p.name, w: p.w })), ...this.consts, ...own];
+    const tables = [...this.tables, ...ownTables];
     const fnScope = (): Scope => ({
       mode: 'fn', values: [...state, ...c.ins.map((p) => ({ code: p.name, w: p.w }))], vars: [], regs: [],
-      mems: [...c.mems, ...this.tables], wmems: [], fns: [...this.globalFns, ...c.fns], procs: [], ret: null,
+      mems: [...c.mems, ...tables], wmems: [], fns: [...this.globalFns, ...c.fns], procs: [], ret: null,
     });
     for (let i = r.range(0, 2); i > 0; i--) {
       const at = this.out.length;
@@ -492,14 +509,14 @@ class Generator {
     ];
     const tickScope = (): Scope => ({
       mode: 'tick', values: [...state, ...signals], vars: [], regs: c.regs.map((p) => ({ code: p.name, w: p.w })),
-      mems: [...c.mems, ...this.tables], wmems: c.mems, fns: [...this.globalFns, ...c.fns], procs: [...c.procs], ret: null,
+      mems: [...c.mems, ...tables], wmems: c.mems, fns: [...this.globalFns, ...c.fns], procs: [...c.procs], ret: null,
     });
     for (let i = r.range(0, 2); i > 0; i--) {
       const at = this.out.length;
       c.procs.push(this.routine('proc', tickScope(), this.name('s')));
       lines.push(this.out.splice(at)[0]);
     }
-    lines.push(this.comb(c, state, frame, strobe));
+    lines.push(this.comb(c, state, tables, frame, strobe));
     if (r.chance(0.9)) {
       const sc = tickScope();
       const body = this.block(sc, r.range(1, 7), 3);
@@ -513,11 +530,11 @@ class Generator {
   // The comb block: drives every output and wire of the component and every input of its instances, in an order in
   // which each assignment reads only signals driven before it, so that no combinational loop forms. The outputs of
   // an instance are read only after all of its inputs are driven.
-  private comb(c: Comp, state: Val[], frame: Port | null, strobe: Port | null): string {
+  private comb(c: Comp, state: Val[], tables: Mem[], frame: Port | null, strobe: Port | null): string {
     const r = this.r;
     const sc: Scope = {
       mode: 'comb', values: [...state, ...c.ins.map((p) => ({ code: p.name, w: p.w }))], vars: [], regs: [],
-      mems: [...c.mems, ...this.tables], wmems: [], fns: [...this.globalFns, ...c.fns], procs: [], ret: null,
+      mems: [...c.mems, ...tables], wmems: [], fns: [...this.globalFns, ...c.fns], procs: [], ret: null,
     };
     const pending = new Map(c.insts.map((i) => [i.name, i.comp.ins.length]));
     const ready = (i: { name: string; comp: Comp }) => {
