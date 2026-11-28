@@ -285,11 +285,12 @@ describe('the browser host', () => {
     await context.close();
   });
 
-  for (const game of ['sparkfall', 'glide']) {
-    test(`opens ${game}, a game built from another directory's components, and runs it compiled`, async () => {
+  // The games are built from machines/kit's components; chip8 runs a program the person supplies.
+  for (const [machine, root] of [['sparkfall', 'sparkfall'], ['glide', 'glide'], ['hollow', 'hollow'], ['chip8', 'chip8_vip']]) {
+    test(`opens ${machine} from the repository at its lowest level, ${root}, and runs it compiled`, async () => {
       const context = await browser.newContext();
-      const page = await openApp(context, `?machine=${game}`);
-      assert.match((await page.textContent('#title'))!, new RegExp(`root ${game} — compiled$`));
+      const page = await openApp(context, `?machine=${machine}`);
+      assert.match((await page.textContent('#title'))!, new RegExp(`root ${root} — compiled$`));
       const start = await tickOf(page);
       await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, start);
       assert.equal(await page.isHidden('#error'), true);
