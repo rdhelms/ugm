@@ -29,6 +29,20 @@
       },
       "check": "sm83-singlesteptests-compiled",
       "expect": { "unit": "opcode", "total": 500, "passing": 499 }
+    },
+    {
+      "id": "closure-tier-matches-singlesteptests",
+      "subject": "sm83",
+      "statement": "On the closure tier (src/closure.ts), 499 of the 500 opcodes in the SingleStepTests sm83 corpus (v1) match every case, checked exactly as on the reference interpreter; the one that does not is HALT (76), as on the reference interpreter.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests sm83",
+        "url": "https://github.com/SingleStepTests/sm83",
+        "revision": "f9c30210245dd691661db39f5ace022c465ecc2f",
+        "licence": "MIT"
+      },
+      "check": "sm83-singlesteptests-closure",
+      "expect": { "unit": "opcode", "total": 500, "passing": 499 }
     }
   ]
 }

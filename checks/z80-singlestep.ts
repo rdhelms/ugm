@@ -7,6 +7,7 @@
 
 import { elaborate, interpreter, type Executor, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
+import { closures } from '../src/closure.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, type Case, type Cell } from './singlestep.ts';
 
@@ -106,8 +107,8 @@ class Bench {
   }
 }
 
-// Both tiers run in one pass over the corpus, so that each corpus file is fetched and parsed once.
-const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled]];
+// Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
+const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures]];
 const runs = new WeakMap<CheckEnv, Promise<Map<string, ItemResult[]>>>();
 
 function corpusRun(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
@@ -157,5 +158,14 @@ export const z80SingleStepCompiled: Check = {
   machine: 'z80',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('compiled')! };
+  },
+};
+
+// The same corpus on the closure tier (src/closure.ts).
+export const z80SingleStepClosure: Check = {
+  id: 'z80-singlesteptests-closure',
+  machine: 'z80',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('closure')! };
   },
 };

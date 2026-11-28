@@ -24,6 +24,7 @@
 
 import { elaborate, interpreter, type Executor, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
+import { closures } from '../src/closure.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const CHIPS_TEST_REVISION = '66e33887371ef7b2e4daa21e8e0902f676d0b72a';
@@ -447,7 +448,7 @@ class Run {
 }
 
 const runs = new WeakMap<CheckEnv, Promise<Map<string, ItemResult[]>>>();
-const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled]];
+const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures]];
 
 function testRun(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
   let r = runs.get(env);
@@ -489,5 +490,14 @@ export const z80InterruptsCompiled: Check = {
   machine: 'z80',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: this.id, unit: 'test', items: (await testRun(env)).get('compiled')! };
+  },
+};
+
+// The same tests on the closure tier (src/closure.ts).
+export const z80InterruptsClosure: Check = {
+  id: 'z80-chips-test-interrupts-closure',
+  machine: 'z80',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'test', items: (await testRun(env)).get('closure')! };
   },
 };
