@@ -23,6 +23,9 @@
 // comparison reads 0, and OAM closes 3 dots before the next line's scan; VRAM closes 3 dots before STAT reads
 // mode 3; and OAM takes writes, though not reads, in the last 4 dots of the scan.
 //
+// The mode 0 condition of the STAT interrupt line rises 2 dots after STAT reads mode 0 (as hblank_ly_scx_timing
+// measures).
+//
 // The LY = LYC comparison runs only while the LCD is on; while it is off, STAT and the interrupt line keep its last
 // result.
 
@@ -69,6 +72,7 @@ component dmg_ppu {
   reg line: u8; // the line being processed, 0..153
   reg dot: u9; // the dot of the line, 0..455
   reg mode: u2 = SCAN;
+  reg drawn: u2; // dots left in which the STAT interrupt line still sees mode 3 after drawing has ended
   reg ly: u8; // what LY reads: `line`, except in the last 4 dots of lines 0..152, where it is `line` + 1
   reg stat_line: u1; // the STAT interrupt line in the last tick
   reg first_line: u1; // 1 in the first line after the LCD is turned on, which has no OAM scan
@@ -155,7 +159,7 @@ component dmg_ppu {
     }
     let scan_hit: u1 = stat_select[2] == 1 && (mode == SCAN || (line == 144 && dot == 0));
     let vblank_hit: u1 = stat_select[1] == 1 && mode == VBLANK;
-    let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && first_line == 0;
+    let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && drawn == 0 && first_line == 0;
     return lyc_hit || scan_hit || vblank_hit || hblank_hit;
   }
 
@@ -227,6 +231,9 @@ component dmg_ppu {
   // ----- one dot -----
 
   proc run_dot() {
+    if drawn != 0 {
+      drawn = drawn - 1;
+    }
     match mode {
       SCAN => { scan_step(); }
       DRAW => { draw_step(); }
@@ -456,6 +463,7 @@ component dmg_ppu {
       lx = lx + 1;
       if lx == 160 {
         mode = HBLANK;
+        drawn = 2;
       }
     }
   }
