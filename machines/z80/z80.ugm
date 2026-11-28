@@ -16,16 +16,37 @@
 //   memory write    3      t1 address; t2 address with mreq, wr, and the byte written on data; t3 address
 //   input           4      t1, t2 port; t3 port with iorq and rd; t4 port with the byte read on data
 //   output          4      t1, t2 port; t3 port with iorq, wr, and the byte written on data; t4 port
+//   interrupt       6      t1, t2 PC with m1; t3, t4 PC with m1 and iorq; t5 I:R with rfsh and the byte read on
+//   acknowledge            data; t6 I:R with rfsh
 //   idle          1 to 7   the address of the previous cycle, with no control signal
 //
+// An opcode fetch also asserts m1 after t1 and t2, and rfsh after t3 and t4. mreq is asserted only after t2 of a
+// memory cycle, as the SingleStepTests corpus records it, not during the refresh.
 // The extra T-states that the manual adds to some cycles are idle cycles here, which show the same outputs.
-// Each control output (mreq, iorq, rd, wr) is 1 while the signal is asserted (on the chip, while the pin is low).
-// `din` is the byte that memory or an input device drives onto the data bus.
+// Each control output (mreq, iorq, rd, wr, m1, rfsh, halt) is 1 while the signal is asserted (on the chip, while
+// the pin is low), and so is each of the inputs `int` and `nmi`. `din` is the byte that memory, an input device, or
+// the interrupting device drives onto the data bus.
+//
+// Interrupts. An instruction ends in its last T-state; a DD, FD, CB or ED prefix is not an instruction that ends.
+// In the last T-state of an instruction the processor samples its interrupt inputs, and the next machine cycle
+// responds to the first of these that holds:
+//   - an NMI is pending: a rise of `nmi` (the fall of the pin) has been seen in any T-state since the last NMI was
+//     accepted. In the first T-state of the response IFF1 becomes 0; IFF2 keeps its value. An opcode fetch at PC
+//     that does not advance PC and whose byte is unused, 1 T-state, and two memory writes push PC; PC becomes
+//     0x0066 (11 T-states).
+//   - `int` is 1, IFF1 is 1, and the instruction is not EI. In the first T-state of the response IFF1 and IFF2
+//     become 0. An interrupt acknowledge cycle reads a byte from the interrupting device. In mode 0 that byte is
+//     executed as an opcode that was fetched without advancing PC (RST p takes 13 T-states in all); in mode 1 the
+//     byte is unused and the processor executes RST 38h (13 T-states); in mode 2, 1 T-state, two memory writes
+//     push PC, and two memory reads take the new PC from I:byte and I:byte + 1 (19 T-states). When the
+//     instruction is LD A,I or LD A,R, the P/V flag that it set becomes 0.
+// Either response leaves HALT. `halt` is 1 from the end of HALT until an interrupt is accepted.
 //
 // Evidence: checks/z80-singlestep.ts runs every case of the SingleStepTests Z80 corpus against this description
-// (claims.json). Not covered by that evidence, and not described yet: the INT, NMI, WAIT, BUSREQ and RESET inputs
-// (so no interrupt is ever accepted, although IM, EI, DI, RETN and RETI are described), and the M1, RFSH, HALT and
-// BUSACK outputs.
+// (claims.json), and checks/z80-interrupts.ts runs the interrupt tests of floooh/chips-test against it. Not
+// described yet: the WAIT, BUSREQ and RESET inputs, the BUSACK output, and in interrupt mode 0 a prefix byte from
+// the interrupting device (the opcode after it is fetched from memory). Not covered by that evidence: the
+// P/V flag of LD A,I and LD A,R when an interrupt follows, and the `halt` output.
 
 component z80 {
   // Machine cycle kinds.
@@ -35,6 +56,12 @@ component z80 {
   const IN: u3 = 3;
   const OUT: u3 = 4;
   const IDLE: u3 = 5;
+  const IACK: u3 = 6; // interrupt acknowledge
+
+  // The interrupt that the machine cycles in progress respond to.
+  const NO_RESPONSE: u2 = 0;
+  const NMI_RESPONSE: u2 = 1;
+  const INT_RESPONSE: u2 = 2;
 
   // Opcode pages: which table the opcode in `opcode` belongs to.
   const BASE: u2 = 0; // no prefix, or DD or FD only
@@ -160,12 +187,17 @@ component z80 {
   }
 
   in din: u8;
+  in int: u1;
+  in nmi: u1;
   out addr: u16;
   out data: u8;
   out mreq: u1;
   out iorq: u1;
   out rd: u1;
   out wr: u1;
+  out m1: u1;
+  out rfsh: u1;
+  out halt: u1;
 
   // ----- the programmer's registers -----
   reg pc: u16;
@@ -193,6 +225,9 @@ component z80 {
   reg after_ei: u1; // 1 when the instruction that ended last is EI
   reg after_ld_a_ir: u1; // 1 when the instruction that ended last is LD A,I or LD A,R
   reg halted: u1; // 1 after HALT: opcode fetches then read at PC, do not advance PC, and run as NOP
+  reg nmi_seen: u1; // `nmi` in the T-state before
+  reg nmi_pending: u1; // a rise of `nmi` has been seen since the last NMI was accepted
+  reg respond: u2 = NO_RESPONSE; // the interrupt being responded to
 
   // ----- the machine cycle in progress -----
   reg cycle: u3 = IDLE; // its kind
@@ -219,9 +254,12 @@ component z80 {
     let memory: u1 = cycle == FETCH || cycle == READ || cycle == WRITE;
     let io: u1 = cycle == IN || cycle == OUT;
     mreq = memory && tstate == 2;
-    iorq = io && tstate == 3;
+    iorq = (io && tstate == 3) || (cycle == IACK && (tstate == 3 || tstate == 4));
     rd = ((cycle == FETCH || cycle == READ) && tstate == 2) || (cycle == IN && tstate == 3);
     wr = (cycle == WRITE && tstate == 2) || (cycle == OUT && tstate == 3);
+    m1 = (cycle == FETCH && tstate <= 2) || (cycle == IACK && tstate <= 4);
+    rfsh = (cycle == FETCH && tstate >= 3) || (cycle == IACK && tstate >= 5);
+    halt = halted;
   }
 
   tick {
@@ -229,19 +267,43 @@ component z80 {
       begin();
     } else {
       tstate = tstate + 1;
-      if tstate == 3 && (cycle == FETCH || cycle == READ) {
+      // The opcode or the interrupt acknowledge byte is read as the refresh starts.
+      let refresh: u1 = (tstate == 3 && cycle == FETCH) || (tstate == 5 && cycle == IACK);
+      if refresh == 1 || (tstate == 3 && cycle == READ) || (tstate == 4 && cycle == IN) {
         dbus = din;
       }
-      if tstate == 3 && cycle == FETCH {
+      if refresh == 1 {
         abus = cat(i, r);
         r[6:0] = r[6:0] + 1;
       }
-      if tstate == 4 && cycle == IN {
-        dbus = din;
-      }
     }
+    if nmi == 1 && nmi_seen == 0 {
+      nmi_pending = 1;
+    }
+    nmi_seen = nmi;
     if tstate == cycle_len {
       advance();
+      // An instruction has ended when the next cycle fetches an opcode with no prefix before it.
+      if next_cycle == FETCH && page == BASE && index == 0 {
+        accept();
+      }
+    }
+  }
+
+  // The last T-state of an instruction: the interrupt that the next machine cycle responds to, if any.
+  proc accept() {
+    if nmi_pending == 1 {
+      nmi_pending = 0;
+      respond = NMI_RESPONSE;
+      halted = 0;
+    } else if int == 1 && iff1 == 1 && after_ei == 0 {
+      respond = INT_RESPONSE;
+      halted = 0;
+      if after_ld_a_ir == 1 {
+        f[2] = 0;
+      }
+      next_cycle = IACK;
+      next_len = 6;
     }
   }
 
@@ -252,10 +314,18 @@ component z80 {
     cycle = next_cycle;
     cycle_len = next_len;
     tstate = 1;
-    if next_cycle == FETCH {
+    if next_cycle == FETCH || next_cycle == IACK {
       abus = pc;
-      if halted == 0 {
-        pc = pc + 1;
+      if respond == NO_RESPONSE {
+        if halted == 0 {
+          pc = pc + 1;
+        }
+      } else {
+        // The first T-state of the response: an NMI clears IFF1, an interrupt IFF1 and IFF2.
+        iff1 = 0;
+        if respond == INT_RESPONSE {
+          iff2 = 0;
+        }
       }
     } else if next_cycle != IDLE {
       abus = next_addr;
@@ -280,6 +350,7 @@ component z80 {
     after_ld_a_ir = 0;
     page = BASE;
     index = 0;
+    respond = NO_RESPONSE;
     fetch();
   }
 
@@ -301,12 +372,52 @@ component z80 {
 
   // A machine cycle has just ended: the instruction takes its next step.
   proc advance() {
-    if cycle == FETCH {
+    if cycle == FETCH || cycle == IACK {
       opcode = halted == 1 ? 0 : dbus;
       step = 0;
     } else {
       step = step + 1;
     }
+    if respond == INT_RESPONSE && im != 2 {
+      // Mode 0 executes the byte read; mode 1 executes RST 38h.
+      respond = NO_RESPONSE;
+      if im == 1 {
+        opcode = 0xFF;
+      }
+    }
+    if respond != NO_RESPONSE {
+      response(step);
+    } else {
+      instruction();
+    }
+  }
+
+  // The response to an NMI, or to an interrupt in mode 2, after its first machine cycle.
+  proc response(s: u4) {
+    match s {
+      0 => { idle(1); }
+      1 => { sp = sp - 1; write(sp, pc[15:8]); }
+      2 => {
+        sp = sp - 1;
+        write(sp, pc[7:0]);
+        wz = cat(i, opcode); // in mode 2, the address of the new PC
+      }
+      3 => {
+        if respond == NMI_RESPONSE {
+          pc = 0x0066;
+          wz = pc;
+          done();
+        } else {
+          read(wz);
+        }
+      }
+      4 => { tmp[7:0] = dbus; read(wz + 1); }
+      _ => { pc = cat(dbus, tmp[7:0]); wz = pc; done(); }
+    }
+  }
+
+  // The instruction takes its next step.
+  proc instruction() {
     match page {
       BASE => {
         if index != 0 && indexed_memory(opcode) == 1 {
@@ -490,11 +601,11 @@ component z80 {
           _ => { done(); }
         }
       }
-      0b00??_0001 => { // LD rr,nn
+      0b00??_0001 => { // LD rr,nn: each byte goes into its register as it is read
         match s {
           0 => { read_pc(); }
-          1 => { tmp[7:0] = dbus; read_pc(); }
-          _ => { set_rp(p2, cat(dbus, tmp[7:0])); done(); }
+          1 => { set_rp(p2, cat(rp(p2)[15:8], dbus)); read_pc(); }
+          _ => { set_rp(p2, cat(dbus, rp(p2)[7:0])); done(); }
         }
       }
       0b00??_1001 => { // ADD HL,rr: 7 T-states to add
@@ -963,8 +1074,8 @@ component z80 {
       0b01??_?101 => { // RETN, RETI: both copy IFF2 to IFF1
         match s {
           0 => { read(sp); sp = sp + 1; }
-          1 => { tmp[7:0] = dbus; read(sp); sp = sp + 1; }
-          _ => { pc = cat(dbus, tmp[7:0]); wz = pc; iff1 = iff2; done(); }
+          1 => { wz[7:0] = dbus; read(sp); sp = sp + 1; }
+          _ => { pc = cat(dbus, wz[7:0]); wz = pc; iff1 = iff2; done(); }
         }
       }
       0b01??_?110 => { // IM 0, IM 0, IM 1, IM 2, by bits 4..3

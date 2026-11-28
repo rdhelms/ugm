@@ -14,7 +14,11 @@
         "licence": "MIT"
       },
       "check": "z80-singlesteptests",
-      "expect": { "unit": "opcode", "total": 1604, "passing": 1604 }
+      "expect": {
+        "unit": "opcode",
+        "total": 1604,
+        "passing": 1604
+      }
     },
     {
       "id": "compiled-tier-matches-singlesteptests",
@@ -28,7 +32,47 @@
         "licence": "MIT"
       },
       "check": "z80-singlesteptests-compiled",
-      "expect": { "unit": "opcode", "total": 1604, "passing": 1604 }
+      "expect": {
+        "unit": "opcode",
+        "total": 1604,
+        "passing": 1604
+      }
+    },
+    {
+      "id": "interrupts-match-chips-test",
+      "subject": "z80",
+      "statement": "8 of the 10 interrupt tests of tests/z80-int.c in floooh/chips-test pass every assertion that they make about the bus and the registers after each T-state, as checks/z80-interrupts.ts reads them: NMI_before_after, NMI_no_retrigger, NMI_prefix, INT_IM0, INT_IM1, INT_IM2, INT_disabled and Z80_INT_EI_seq. The file states no source for its expectations other than its author. In NMI and NMI_during_EI, the four assertions that fail expect IFF1 (and, after EI, IFF2) to change one T-state after the last T-state of EI or RETN, where the SingleStepTests Z80 corpus expects them changed at the end of that instruction. Assertions about Z80_RETI, which is not a signal of the Z80, are not checked.",
+      "evidence": "corpus",
+      "source": {
+        "name": "floooh/chips-test, tests/z80-int.c",
+        "url": "https://github.com/floooh/chips-test",
+        "revision": "66e33887371ef7b2e4daa21e8e0902f676d0b72a",
+        "licence": "MIT"
+      },
+      "check": "z80-chips-test-interrupts",
+      "expect": {
+        "unit": "test",
+        "total": 10,
+        "passing": 8
+      }
+    },
+    {
+      "id": "compiled-tier-matches-chips-test-interrupts",
+      "subject": "z80",
+      "statement": "On the compiled tier (src/compile.ts), the interrupt tests of tests/z80-int.c in floooh/chips-test give exactly the result they give on the reference interpreter, checked the same way: 8 of the 10 tests pass every assertion.",
+      "evidence": "corpus",
+      "source": {
+        "name": "floooh/chips-test, tests/z80-int.c",
+        "url": "https://github.com/floooh/chips-test",
+        "revision": "66e33887371ef7b2e4daa21e8e0902f676d0b72a",
+        "licence": "MIT"
+      },
+      "check": "z80-chips-test-interrupts-compiled",
+      "expect": {
+        "unit": "test",
+        "total": 10,
+        "passing": 8
+      }
     }
   ]
 }

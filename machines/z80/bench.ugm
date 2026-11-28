@@ -1,12 +1,18 @@
 // A Z80 with 64 KiB of RAM and 64 Ki I/O ports, each of which reads the byte last written to it: the machine that
-// the SingleStepTests Z80 corpus assumes.
+// the SingleStepTests Z80 corpus assumes. The interrupt inputs come from outside, and so does the byte that the
+// interrupting device puts on the data bus in an interrupt acknowledge cycle.
 component z80_bench {
   inst cpu: z80;
   mem ram: u8[65536];
   mem ports: u8[65536];
+  in int: u1;
+  in nmi: u1;
+  in vector: u8;
 
   comb {
-    cpu.din = cpu.iorq == 1 ? ports[cpu.addr] : ram[cpu.addr];
+    cpu.int = int;
+    cpu.nmi = nmi;
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? vector : ports[cpu.addr]) : ram[cpu.addr];
   }
 
   tick {
