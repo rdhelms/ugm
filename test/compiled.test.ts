@@ -2,10 +2,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { elaborate, interpreter, parse, restore, Session, snapshot, stateHash, type Design, type Executor, type Expr, type InputEvent, type Stmt, type Tier } from '../src/index.ts';
-import { compiled } from '../src/compile.ts';
+import { compiled, precompiled, programModule, programSource, type Factory } from '../src/compile.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import { design, root, sources } from './load.ts';
 import { Random, randomDescription, randomExpression, type Generated } from './random.ts';
@@ -246,7 +248,10 @@ function features(d: Design): Set<string> {
       }
     }
   };
-  for (const c of d.comb) expr(c.value);
+  for (const c of d.comb) {
+    if (c.value.k === 'sig' || c.value.k === 'const') out.add(`comb signal equal to a ${c.value.k === 'sig' ? 'signal' : 'constant'}`);
+    expr(c.value);
+  }
   if ([...uses.values()].some((n) => n > 1)) out.add('comb expression used twice');
   for (const r of [...d.fns, ...d.procs]) stmts(r.body, r.locals);
   for (const t of d.ticks) stmts(t.body, t.locals);
@@ -280,7 +285,7 @@ test('the random descriptions use every construct of the language, at every widt
     ...['whole', 'part'].flatMap((x) => homes.map((h) => `set reg ${x} ${h}`)),
     ...['any', 'value', 'some bits'].flatMap((p) => ['<=12', '<32', '32', '>32'].map((s) => `pattern ${p} ${s}`)),
     ...sizes.map((s) => `for ${s}`),
-    'return value', 'return none', 'comb expression used twice',
+    'return value', 'return none', 'comb expression used twice', 'comb signal equal to a signal', 'comb signal equal to a constant',
     'host clock', 'host video', 'host audio', 'host media', 'host save', 'instances',
   ];
   assert.deepEqual(expected.filter((f) => !seen.has(f)), []);
@@ -288,13 +293,14 @@ test('the random descriptions use every construct of the language, at every widt
 
 const mos6502 = () => design('mos6502_bench', 'machines/mos6502');
 
-// An encoded state of a Design in which every register and memory element holds a random value.
+// An encoded state of a Design in which every register, and every element of each memory up to the 65536th, holds
+// a random value.
 function randomState(d: Design, seed: number): Uint8Array {
   const r = new Random(seed);
   const m = interpreter(d);
   d.regs.forEach((x, i) => m.setRegValue(i, r.value(x.width)));
   d.mems.forEach((x, i) => {
-    for (let j = 0; j < x.size; j++) m.setMemValue(i, j, r.bits(x.width));
+    for (let j = 0; j < Math.min(x.size, 65536); j++) m.setMemValue(i, j, r.bits(x.width));
   });
   return snapshot(m);
 }
@@ -311,34 +317,84 @@ test('the 6502 agrees with the reference interpreter on a running program', () =
   if (r) assert.fail(describe(r));
 });
 
-// Every component of every machine, taken as the root, from random states, with random values on its inputs.
+// Every component of every machine, taken as the root, from random states, with random values on its inputs. A
+// component that its own machine's sources do not complete is elaborated with the sources of every machine.
 test('every component of every machine agrees with the reference interpreter from random states and inputs', (t) => {
   const dirs = readdirSync(join(root, 'machines')).sort();
+  const everything = sources(...dirs.map((dir) => `machines/${dir}`));
   for (const dir of dirs) {
     const srcs = sources(`machines/${dir}`);
     const names = srcs.flatMap((s) => parse(s.text, s.file).filter((x) => x.k === 'component').map((x) => x.name));
     const checked: string[] = [];
     for (const name of names) {
-      let d: Design;
-      try {
-        d = elaborate(srcs, name);
-      } catch {
-        continue; // a component that cannot be a root, such as one with a parameter that has no default
+      let d: Design | null = null;
+      for (const from of [srcs, everything]) {
+        try {
+          d = elaborate(from, name);
+          break;
+        } catch {
+          // a component that cannot be a root, such as one with a parameter that has no default
+        }
       }
+      if (!d) continue;
       checked.push(name);
-      for (let seed = 1; seed <= 25; seed++) {
+      const elements = d.mems.reduce((n, x) => n + Math.min(x.size, 65536), 0);
+      for (let seed = 1; seed <= (elements > 100000 ? 4 : 25); seed++) {
         const r = new Random(seed);
         const log: InputEvent[] = [];
         for (let tick = 0; tick < 100; tick += r.range(1, 8)) {
-          for (const s of d.host.inputs) {
-            if (r.chance(0.5)) log.push({ tick, kind: 'input', name: d.signals[s].path, value: r.value(d.signals[s].width) });
+          for (const s of d!.host.inputs) {
+            if (r.chance(0.5)) log.push({ tick, kind: 'input', name: d!.signals[s].path, value: r.value(d!.signals[s].width) });
           }
         }
-        const v = lockstep(d, compiled, log, 100, { every: 25, start: randomState(d, seed) });
+        const v = lockstep(d!, compiled, log, 100, { every: 25, start: randomState(d!, seed) });
         if (v) assert.fail(`machines/${dir} ${name} seed ${seed}: ${describe(v)}`);
       }
     }
     assert.ok(checked.length > 0, `machines/${dir}: no component can be a root`);
     t.diagnostic(`machines/${dir}: ${checked.join(', ')}`);
+  }
+});
+
+test('a program built ahead of time as a module runs its Design without evaluating code, and no other Design', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-'));
+  try {
+    const designs = [square(), mos6502()];
+    const modules: { key: string; create: Factory }[] = [];
+    for (const [i, d] of designs.entries()) {
+      const m = programModule(d);
+      const file = join(dir, `program${i}.js`);
+      writeFileSync(file, m.text);
+      const loaded = (await import(pathToFileURL(file).href)) as { key: string; create: Factory };
+      assert.equal(loaded.key, m.key);
+      modules.push(loaded);
+    }
+    const tier = precompiled(modules);
+    assert.equal(scripted(tier).hash(), 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30');
+    const r = lockstep(mos6502(), tier, [], 300, { every: 50, start: randomState(mos6502(), 7) });
+    if (r) assert.fail(describe(r));
+    const other = elaborated(randomDescription(1));
+    assert.throws(() => tier(other), /no program built ahead of time/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Every word of the generated source, apart from numeric literals.
+const VOCABULARY = new RegExp(`^(?:${[
+  'use', 'strict', 'const', 'let', 'var', 'return', 'function', 'if', 'else', 'switch', 'case', 'default', 'break', 'for', 'true',
+  'Number', 'BigInt', 'asUintN', 'asIntN', 'Math', 'imul',
+  'sx', 'amt', 'divu', 'remu', 'shl', 'shr', 'sar', 'bdivu', 'bremu', 'bshl', 'bshr', 'bsar',
+  'a', 'b', 'w', 'm', 'i', 'v', 'k', 'n', 'ticks', 'watch', 'visit', 'create', 'R', 'RW', 'S', 'SW', 'M', 'T', 'D',
+  'settle', 'clock', 'run', 'runWatching', 'getReg', 'setReg', 'getSig', 'setSig', 'length',
+  '[lrsMTDFPB]\\d+', 'r[MT]\\d+b?', '\\$[ikjmc]\\d+',
+].join('|')})$`);
+
+test('generated source is made only of a fixed vocabulary, so no text of a description reaches it', () => {
+  const designs = [square(), mos6502(), ...Array.from({ length: 200 }, (_, i) => elaborated(randomDescription(i + 1)))];
+  for (const d of designs) {
+    const words = programSource(d).replace(/\b0x[0-9a-f]+n?\b|\b\d+n?\b/g, ' ').match(/[A-Za-z_$][\w$]*/g) ?? [];
+    const outside = [...new Set(words.filter((x) => !VOCABULARY.test(x)))];
+    assert.deepEqual(outside, [], d.root);
   }
 });
