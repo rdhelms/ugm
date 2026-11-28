@@ -17,7 +17,8 @@
 // The inputs clock_enable, irq, nmi, res and rdy are described from the MCS6500 manuals and the
 // NESdev wiki pages "CPU interrupts" and "CPU pin out and signal description". Their evidence is
 // test/mos6502-pins.test.ts, whose expected bus cycles are written from those documents, not recorded from
-// hardware. Not described: the SO input.
+// hardware. That rdy removes the (H + 1) term of SHA, SHX, SHY and TAS is described from the test descriptions of
+// AccuracyCoin (MIT licence); its evidence is the AccuracyCoin check of machines/nes. Not described: the SO input.
 
 // decimal_enable: 1, the D flag selects decimal arithmetic in ADC, SBC and ARR, as on the MOS 6502. 0, these
 // instructions always compute in binary, as on processors whose decimal circuit is disconnected, such as the
@@ -218,6 +219,8 @@ component mos6502(decimal_enable: u1 = 1) {
   reg bh: u8;    // high byte of the address before indexing
   reg crossed: u1; // indexing crossed a page
   reg halted: u1;
+  reg stalled: u1;     // rdy stopped the current read cycle, which repeats
+  reg after_stall: u1; // this cycle completes a read cycle that rdy stopped
 
   // Interrupts. The pins are sampled at the end of every bus cycle; the result of sampling in one cycle is
   // seen by the next cycle.
@@ -325,16 +328,18 @@ component mos6502(decimal_enable: u1 = 1) {
     }
   }
 
+  // The (H + 1) term of SHA, SHX, SHY and TAS drops out when rdy stopped the cycle before the write.
   fn store_value(op: u7) -> u8 {
+    let h: u8 = after_stall == 1 ? 0xFF : bh + 1;
     match op {
       STA => { return a; }
       STX => { return x; }
       STY => { return y; }
       SAX => { return a & x; }
-      SHA => { return a & x & (bh + 1); }
-      SHX => { return x & (bh + 1); }
-      SHY => { return y & (bh + 1); }
-      _ => { return s & (bh + 1); } // TAS
+      SHA => { return a & x & h; }
+      SHX => { return x & h; }
+      SHY => { return y & h; }
+      _ => { return s & h; } // TAS
     }
   }
 
@@ -689,8 +694,11 @@ component mos6502(decimal_enable: u1 = 1) {
       return;
     }
     if rdy == 0 && write == 0 {
+      stalled = 1;
       return; // the read cycle repeats
     }
+    after_stall = stalled;
+    stalled = 0;
     poll_before = poll;
     poll = nmi_pending | (irq_seen & !i);
     if t == 0 && phase == 0 {

@@ -38,19 +38,25 @@ component nes {
   host media cartridge(memory = cart.file);
   host save battery(memory = cart.battery_ram);
 
+  // A controller port that the 2A03 reads drives bits 4..0; the rest come from what the address selects.
   fn cpu_read_value() -> u8 {
+    let other: u8 = memory_read_value();
+    if cpu.oe1 == 1 {
+      return cat(other[7:5], 4'h0, port1.data);
+    }
+    if cpu.oe2 == 1 {
+      return cat(other[7:5], 4'h0, port2.data);
+    }
+    return other;
+  }
+
+  fn memory_read_value() -> u8 {
     let a: u16 = cpu.addr;
     if a[15:13] == 0 {
       return ram[a[10:0]];
     }
     if a[15:13] == 1 {
       return ppu.cpu_dout;
-    }
-    if a == 0x4016 {
-      return cat(bus[7:5], 4'h0, port1.data);
-    }
-    if a == 0x4017 {
-      return cat(bus[7:5], 4'h0, port2.data);
     }
     if cart.cpu_drive == 1 {
       return cart.cpu_dout;
