@@ -11,9 +11,10 @@
 // "PPU OAM", "PPU palettes", "PPU frame timing" and "PPU power up state".
 // Evidence: test/nes.test.ts runs test programs written for this project; their expected pictures and register
 // values are written from those documents, not recorded from hardware.
-// Not described: OAM decay, the decay of the I/O latch, the delay between a write to $2001 and its effect, the
-// PPU's own response to the console's reset button, and $2007 accesses during rendering other than their
-// increment of v.
+// Not described: OAM decay, OAM corruption, the decay of each bit of the I/O latch on its own (the whole latch
+// decays at once), the delay between a write to $2001 and its effect, the PPU's own response to the console's
+// reset button, the realignment of misaligned OAM by a sprite's X byte, and $2007 accesses during rendering other
+// than their increment of v.
 
 component rp2c02 {
   // CPU interface. A register access by the processor ends in a tick in which cpu_read or cpu_write is 1.
@@ -48,6 +49,8 @@ component rp2c02 {
   const OVERFLOW: u2 = 1; // eight found: searching for a ninth, with the hardware's misaligned reads
   const DONE: u2 = 2;
 
+  const LATCH_DECAY: u22 = 3221591; // about 0.6 s of dots
+
   reg ctrl: u8; // $2000
   reg mask: u8; // $2001
   reg vblank: u1;
@@ -55,6 +58,7 @@ component rp2c02 {
   reg overflow: u1;
   reg oam_addr: u8; // $2003
   reg latch: u8;    // the I/O latch: what reads of write-only registers return
+  reg latch_age: u22; // dots since the latch was last driven; at LATCH_DECAY its charge has decayed to 0
   reg read_buffer: u8; // $2007 reads return the previous read
   reg warm: u1;     // 0 until the first pre-render line: writes to $2000, $2001, $2005 and $2006 are ignored
 
@@ -161,7 +165,8 @@ component rp2c02 {
       4 => { return oam_value(); }
       7 => {
         if v[13:8] == 0x3F {
-          return cat(latch[7:6], palette[palette_index(v[4:0])]);
+          let entry: u6 = palette[palette_index(v[4:0])];
+          return cat(latch[7:6], mask[0] == 1 ? entry & 0x30 : entry);
         }
         return read_buffer;
       }
@@ -209,6 +214,13 @@ component rp2c02 {
   // ----- the processor's accesses ------------------------------------------------------------------------------
 
   proc cpu_access() {
+    if cpu_write == 1 || (cpu_read == 1 && (reg_select == 2 || reg_select == 4 || reg_select == 7)) {
+      latch_age = 0;
+    } else if latch_age == LATCH_DECAY {
+      latch = 0;
+    } else {
+      latch_age = latch_age + 1;
+    }
     if cpu_write == 1 {
       latch = cpu_din;
       match reg_select {
@@ -435,22 +447,24 @@ component rp2c02 {
         eval_copy = 3;
         eval_found = eval_found + 1;
       } else {
+        // The next sprite, realigned to a multiple of 4.
         let next: u9 = zext(oam_addr, 9) + 4;
-        oam_addr = next[7:0];
+        oam_addr = next[7:0] & 0xFC;
         if next[8] == 1 {
           eval_state = DONE;
         }
       }
     } else {
-      // OVERFLOW: a sprite in range sets the flag; otherwise both the sprite and the byte within it advance.
+      // OVERFLOW: a sprite in range sets the flag; otherwise the address advances by 5, to the next sprite and
+      // the next byte within it, so that later reads take other bytes for Y.
       if in_range(eval_latch) == 1 {
         overflow = 1;
         oam_addr = oam_addr + 1;
         eval_copy = 3;
       } else {
-        let n: u7 = zext(oam_addr[7:2], 7) + 1;
-        oam_addr = cat(n[5:0], oam_addr[1:0] + 1);
-        if n[6] == 1 {
+        let next: u9 = zext(oam_addr, 9) + 5;
+        oam_addr = next[7:0];
+        if next[8] == 1 {
           eval_state = DONE;
         }
       }
