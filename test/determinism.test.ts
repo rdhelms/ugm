@@ -5,13 +5,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { decodeState, diffStates, encodeState, Machine, replay, restore, Session, sha256, snapshot, stateHash } from '../src/index.ts';
-import { design, inline } from './load.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { design, inline, root } from './load.ts';
 
 const square = () => design('square', 'machines/square');
 
 // A fixed input log: press and release buttons at chosen ticks, and load the save memory once.
 function scriptedSession(): Session {
   const s = new Session(square());
+  s.load('cartridge', readFileSync(join(root, 'machines/square/cartridge.bin')));
   s.load('counter', new Uint8Array([0xfe, 0x00]));
   s.setInput('buttons', 0b10010n);
   s.run(3072 * 3 + 17);
@@ -51,7 +54,7 @@ test('the same Design, initial state, and input log give the same state hash', (
 
 test('the state hash of a fixed run is the same on every host and in every version of the core', () => {
   // If this value changes, the meaning of the language or of the state encoding has changed.
-  assert.equal(scriptedSession().hash(), 'd8f21f9706eedb97a2fdbde673fdd1dc1312eede8161837481d039376a54e57a');
+  assert.equal(scriptedSession().hash(), 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30');
 });
 
 test('snapshot and restore round-trip, and a restored machine continues identically', () => {

@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elaborate, interpreter, parse, restore, Session, snapshot, stateHash, type Design, type Executor, type Expr, type InputEvent, type Stmt, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
@@ -15,6 +15,7 @@ const square = () => design('square', 'machines/square');
 
 // The scripted run of determinism.test.ts, as a log.
 const SCRIPT: InputEvent[] = [
+  { tick: 0, kind: 'load', name: 'cartridge', bytes: readFileSync(join(root, 'machines/square/cartridge.bin')) },
   { tick: 0, kind: 'load', name: 'counter', bytes: new Uint8Array([0xfe, 0x00]) },
   { tick: 0, kind: 'input', name: 'buttons', value: 0b10010n },
   { tick: FRAME * 3 + 17, kind: 'input', name: 'buttons', value: 0b01001n },
@@ -43,7 +44,7 @@ function agree(d: Design, log: readonly InputEvent[], ticks: number, every: numb
 }
 
 test('the compiled square machine gives the cross-host golden state hash', () => {
-  assert.equal(scripted(compiled).hash(), 'd8f21f9706eedb97a2fdbde673fdd1dc1312eede8161837481d039376a54e57a');
+  assert.equal(scripted(compiled).hash(), 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30');
 });
 
 test('the square machine agrees with the reference interpreter in lockstep', () => {
@@ -140,6 +141,7 @@ test('lockstep finds the first tick at which two tiers disagree, with the state 
     const ref = scripted(interpreter);
     ref.restore({ tick: 0, logLength: 0, state: r.agreed! });
     const fresh = new Session(d);
+    fresh.load('cartridge', SCRIPT[0].kind === 'load' ? SCRIPT[0].bytes : new Uint8Array());
     fresh.load('counter', new Uint8Array([0xfe, 0x00]));
     fresh.setInput('buttons', 0b10010n);
     fresh.run(2500);
