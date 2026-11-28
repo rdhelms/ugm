@@ -11,8 +11,8 @@
 // registers given by the Pan Docs). The boot program checks the cartridge's logo and checksum; this description
 // does not, and it does not draw the boot program's logo.
 //
-// OAM DMA: a write to FF46 starts it one machine cycle later; it then copies one byte a machine cycle for 160
-// machine cycles. While it runs, OAM is closed to the processor, and a processor read on the bus that the DMA reads
+// OAM DMA: a write to FF46 starts it after the next machine cycle; it then copies one byte a machine cycle for
+// 160 machine cycles. While it runs, OAM is closed to the processor, and a processor read on the bus that the DMA reads
 // (the external bus, or VRAM) gives the byte that the DMA reads.
 //
 // Not described: the serial port's external clock and link partner (with the internal clock, every bit received
@@ -47,7 +47,7 @@ component dmg {
   reg serial_bits: u4; // bits left to shift
   reg serial_timer: u9;
   reg dma_source: u8 = 0xFF;
-  reg dma_pending: u1; // FF46 was written in the last machine cycle
+  reg dma_pending: u2; // machine cycles until a DMA started by a write to FF46 begins
   reg dma_active: u1;
   reg dma_index: u8;
 
@@ -169,15 +169,18 @@ component dmg {
     // OAM DMA
     if ce == 1 {
       if dma_active == 1 {
-        dma_index = dma_index + 1;
         if dma_index == 159 {
           dma_active = 0;
+        } else {
+          dma_index = dma_index + 1;
         }
       }
-      if dma_pending == 1 {
-        dma_pending = 0;
-        dma_active = 1;
-        dma_index = 0;
+      if dma_pending != 0 {
+        dma_pending = dma_pending - 1;
+        if dma_pending == 0 {
+          dma_active = 1;
+          dma_index = 0;
+        }
       }
     }
 
@@ -202,7 +205,7 @@ component dmg {
               serial_timer = 0;
             }
           }
-          0xFF46 => { dma_source = v; dma_pending = 1; }
+          0xFF46 => { dma_source = v; dma_pending = 2; }
           0xFFFF => { ie = v; }
           _ => { }
         }
