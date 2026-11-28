@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,6 +17,7 @@ const square = () => design('square', 'machines/square');
 
 // The scripted run of determinism.test.ts, as a log.
 const SCRIPT: InputEvent[] = [
+  { tick: 0, kind: 'load', name: 'cartridge', bytes: readFileSync(join(root, 'machines/square/cartridge.bin')) },
   { tick: 0, kind: 'load', name: 'counter', bytes: new Uint8Array([0xfe, 0x00]) },
   { tick: 0, kind: 'input', name: 'buttons', value: 0b10010n },
   { tick: FRAME * 3 + 17, kind: 'input', name: 'buttons', value: 0b01001n },
@@ -45,7 +46,7 @@ function agree(d: Design, log: readonly InputEvent[], ticks: number, every: numb
 }
 
 test('the compiled square machine gives the cross-host golden state hash', () => {
-  assert.equal(scripted(compiled).hash(), 'd8f21f9706eedb97a2fdbde673fdd1dc1312eede8161837481d039376a54e57a');
+  assert.equal(scripted(compiled).hash(), 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30');
 });
 
 test('the square machine agrees with the reference interpreter in lockstep', () => {
@@ -142,6 +143,7 @@ test('lockstep finds the first tick at which two tiers disagree, with the state 
     const ref = scripted(interpreter);
     ref.restore({ tick: 0, logLength: 0, state: r.agreed! });
     const fresh = new Session(d);
+    fresh.load('cartridge', SCRIPT[0].kind === 'load' ? SCRIPT[0].bytes : new Uint8Array());
     fresh.load('counter', new Uint8Array([0xfe, 0x00]));
     fresh.setInput('buttons', 0b10010n);
     fresh.run(2500);
@@ -365,7 +367,7 @@ test('a program built ahead of time as a module runs its Design without evaluati
       modules.push(loaded);
     }
     const tier = precompiled(modules);
-    assert.equal(scripted(tier).hash(), 'd8f21f9706eedb97a2fdbde673fdd1dc1312eede8161837481d039376a54e57a');
+    assert.equal(scripted(tier).hash(), 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30');
     const r = lockstep(mos6502(), tier, [], 300, { every: 50, start: randomState(mos6502(), 7) });
     if (r) assert.fail(describe(r));
     const other = elaborated(randomDescription(1));

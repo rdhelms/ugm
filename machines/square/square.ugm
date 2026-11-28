@@ -1,8 +1,8 @@
 // A small original machine that uses every part of the host boundary. It draws a 64x48 picture one pixel per
-// tick, moves a square while direction buttons are held, plays a tone while the tone button is held, and counts
-// finished frames in a save memory.
-
-const PALETTE: u24[8] = [0xFFFFFF, 0xFF4040, 0x40FF40, 0x4040FF, 0xFFFF40, 0xFF40FF, 0x40FFFF, 0xC0C0C0];
+// tick, moves a sprite while direction buttons are held, plays a tone while the tone button is held, and counts
+// finished frames in a save memory. Its cartridge (host media) holds a palette of 8 colours (3 bytes each,
+// 0xRRGGBB little-endian) and an 8x8 sprite (one byte per row, the leftmost pixel in bit 7); the sprite is drawn in
+// the palette colour that the frame count selects. cartridge.bin is an original cartridge for it.
 
 component square {
   in buttons: u5; // bit 0 left, bit 1 right, bit 2 up, bit 3 down, bit 4 tone
@@ -10,6 +10,7 @@ component square {
 
   mem fb: u24[3072];
   mem saved: u8[2]; // the frame count, low byte first
+  mem cart: u8[32]; // bytes 0-23: the palette; bytes 24-31: the sprite
   reg beam: u12; // the pixel drawn this tick: row beam[11:6], column beam[5:0]
   reg x: u6 = 28;
   reg y: u6 = 20;
@@ -23,14 +24,22 @@ component square {
   host video screen(memory = fb, width = 64, height = 48, frame = vsync);
   host audio speaker(samples = 15360, strobe = strobe, channels = [level]);
   host save counter(memory = saved);
+  host media cartridge(memory = cart);
 
   fn count() -> u16 {
     return cat(saved[1], saved[0]);
   }
 
+  fn colour(i: u3) -> u24 {
+    let at: u5 = zext(i, 5) * 3;
+    return cat(cart[at + 2], cart[at + 1], cart[at]);
+  }
+
   fn pixel(px: u6, py: u6) -> u24 {
-    if px - x < 8 && py - y < 8 {
-      return PALETTE[count()[2:0]];
+    let dx: u6 = px - x;
+    let dy: u6 = py - y;
+    if dx < 8 && dy < 8 && (cart[24 + zext(dy[2:0], 5)] << dx[2:0])[7] == 1 {
+      return colour(count()[2:0]);
     }
     return cat(zext(px, 8) << 2, zext(py, 8) * 5, 8'h40);
   }
