@@ -7,13 +7,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { machinesModule } from '../web/build.ts';
 import { root } from './load.ts';
 
 const dist = join(root, 'dist');
-const SKIP = new Set(['.git', 'node_modules', 'dist']);
 const MAX_BYTES = 512 * 1024;
 const MAX_ENCODED_RUN = 512; // characters in one unbroken run of base64 or hexadecimal digits
 const MAX_NUMBER_LIST = 2048; // numbers in one list
@@ -29,7 +29,6 @@ const CONTENT_EXTENSIONS = new Set([
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
-    if (SKIP.has(name)) return [];
     return statSync(path).isDirectory() ? files(path) : [path];
   });
 }
@@ -77,7 +76,11 @@ test('the content checks catch the shapes in which content travels', () => {
 });
 
 test('no file of the repository could carry third-party content', () => {
-  const found = files(root).flatMap((f) => fileConcerns(root, f));
+  // The files git holds or would add: everything except what .gitignore excludes (dependencies, the build, caches).
+  const listed = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' });
+  const paths = listed.split('\0').filter((f) => f !== '' && existsSync(join(root, f)));
+  assert.ok(paths.includes('README.md'));
+  const found = paths.flatMap((f) => fileConcerns(root, join(root, f)));
   assert.deepEqual(found, []);
 });
 

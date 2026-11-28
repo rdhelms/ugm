@@ -2,7 +2,7 @@
 // real time from the declared `host clock`, and sends the page every frame, every sample, and every change to
 // save memory. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
-import { elaborate, parse, restore as restoreState, Session, sha256, type Design, type Source } from '../src/index.ts';
+import { decodeState, elaborate, parse, restore as restoreState, Session, sha256, type Design, type Source } from '../src/index.ts';
 import type { FromRunner, SaveState, StateView, ToRunner } from './protocol.ts';
 
 const scope = self as unknown as {
@@ -204,23 +204,24 @@ function restore(state: SaveState): void {
   else status();
 }
 
+// The declared state, read through the state tools so that it is the same on every way of running a Design.
 function view(memory: string | null, from: number, count: number): StateView {
   const s = session!;
   const d = s.design;
-  const m = s.machine;
-  const sig = (i: number) => ({ path: d.signals[i].path, width: d.signals[i].width, value: m.sigs[i] });
+  const values = decodeState(d, s.snapshot().state); // registers, then memories, then host inputs (state.ts)
+  const sig = (i: number) => ({ path: d.signals[i].path, width: d.signals[i].width, value: s.machine.signal(d.signals[i].path) });
   let window: StateView['window'] = null;
-  if (memory !== null) {
-    const slot = m.memSlot(memory);
-    const cells = m.mems[slot];
+  const slot = d.mems.findIndex((x) => x.path === memory);
+  if (slot >= 0) {
+    const cells = values[d.regs.length + slot];
     const start = Math.max(0, Math.min(from, cells.length - 1));
-    window = { path: memory, width: d.mems[slot].width, from: start, values: cells.slice(start, start + count) };
+    window = { path: d.mems[slot].path, width: d.mems[slot].width, from: start, values: cells.slice(start, start + count) };
   }
   return {
     tick: tick(),
     hash: s.hash(),
-    regs: d.regs.map((r, i) => ({ path: r.path, width: r.width, value: m.regs[i] })),
-    inputs: d.host.inputs.map(sig),
+    regs: d.regs.map((r, i) => ({ path: r.path, width: r.width, value: values[i][0] })),
+    inputs: d.host.inputs.map((x, i) => ({ path: d.signals[x].path, width: d.signals[x].width, value: values[d.regs.length + d.mems.length + i][0] })),
     signals: d.signals.map((_, i) => i).filter((i) => d.signals[i].role !== 'input').map(sig),
     mems: d.mems.map((x) => ({ path: x.path, width: x.width, size: x.size })),
     window,
