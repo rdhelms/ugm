@@ -1,0 +1,62 @@
+// An executor holds the state of one machine described by a Design and runs its ticks (ir.ts gives the tick model).
+//
+// The reference interpreter (interpret.ts) is the executor whose behaviour defines what a Design means. Every other
+// executor, such as the compiled one (compile.ts), must give the same state, signals, and host outputs as the
+// reference interpreter after every tick, and is checked against it (lockstep.ts). State tools (state.ts) and the
+// host boundary (host.ts) reach a machine only through this interface, so they work the same on every executor, and
+// a state saved from one executor can be restored into another.
+
+import type { Design } from './ir.ts';
+
+export interface Executor {
+  readonly design: Design;
+
+  // Phase 1 of a tick: compute every signal from the state and the host inputs.
+  settle(): void;
+  // Phase 2 of a tick: run every tick body against the settled signals.
+  clock(): void;
+  // One whole tick: settle, then clock.
+  step(): void;
+  // Runs up to `ticks` ticks. In each tick, after settling and before clocking, if any signal in `watch` is 1, it
+  // calls visit(n), where n is the number of ticks this call has finished so far; when visit returns true, that
+  // tick is clocked and run returns. Returns the number of ticks run.
+  run(ticks: number, watch: readonly number[], visit: (n: number) => boolean): number;
+
+  // Values by slot (an index into design.regs, design.mems, or design.signals). A value written must fit in the
+  // width of its slot.
+  regValue(slot: number): bigint;
+  setRegValue(slot: number, value: bigint): void;
+  memValue(slot: number, index: number): bigint;
+  setMemValue(slot: number, index: number, value: bigint): void;
+  // Copies every element of a memory whose elements are at most 32 bits wide into `into`, which has its size.
+  copyMemory(slot: number, into: Uint32Array): void;
+  signalValue(slot: number): bigint;
+  // The value of a signal of at most 32 bits, as a number.
+  signalNumber(slot: number): number;
+  setSignalValue(slot: number, value: bigint): void;
+
+  // Access by path, for hosts, checks, and tools.
+  regSlot(path: string): number;
+  memSlot(path: string): number;
+  signalSlot(path: string): number;
+  reg(path: string): bigint;
+  setReg(path: string, value: bigint): void;
+  signal(path: string): bigint;
+  setInput(path: string, value: bigint): void;
+}
+
+// A way of running Designs: it makes an executor for a Design, in the Design's initial state.
+export type Tier = (design: Design) => Executor;
+
+// An executor that can report which memory elements it has written. The link checker (link.ts) uses it, when both
+// executors provide it, to compare only the memory elements written between corresponding ticks.
+export interface RecordsWrites {
+  // Starts or stops recording, and forgets what was recorded.
+  recordWrites(on: boolean): void;
+  // The indices of memory `slot` written since recording started or since the last takeWrites of that memory.
+  takeWrites(slot: number): number[];
+}
+
+export function recordsWrites(e: Executor): e is Executor & RecordsWrites {
+  return typeof (e as Partial<RecordsWrites>).recordWrites === 'function' && typeof (e as Partial<RecordsWrites>).takeWrites === 'function';
+}

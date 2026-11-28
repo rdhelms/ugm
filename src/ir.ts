@@ -93,3 +93,22 @@ export type Design = {
   ticks: TickBody[];
   host: HostInterface;
 };
+
+// A link: a mapping from the state of a lower Design to the state of a higher one, and how their ticks correspond.
+// The k-th tick of the lower Design whose settled `atLower` signal is 1 corresponds to the k-th tick of the higher
+// Design whose settled `atHigher` signal is 1 (every higher tick when atHigher is null). At each pair of
+// corresponding ticks, before either clocks, every mapped element of the higher state equals its value mapped
+// from the lower state.
+export type LinkMap =
+  | { k: 'reg'; path: string; higher: number; value: Expr } // a higher register = an expression over the lower state
+  | { k: 'mem'; path: string; higher: number; lower: number }; // a higher memory = a lower memory, element by element
+
+export type Link = {
+  name: string;
+  lower: Design;
+  higher: Design;
+  tables: Table[]; // the tables indexed by the map expressions
+  atLower: number; // a u1 signal of the lower Design
+  atHigher: number | null; // a u1 signal of the higher Design
+  maps: LinkMap[];
+};

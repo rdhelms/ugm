@@ -1,0 +1,304 @@
+// The MOS Technology 6502 (NMOS) at the level of instructions: one tick runs one whole instruction, with no bus
+// cycles, on 64 KiB of RAM at every address. It uses the decoding tables of the bus-cycle description (mos6502)
+// and describes the effect of each instruction again, from the same sources.
+//
+// Evidence: the link mos6502_instructions (link.ugm) to the bus-cycle description, checked side by side, and the
+// final states of the SingleStepTests 65x02 corpus (machines/mos6502/claims.json).
+
+component mos6502_isa {
+  out sync: u1; // 1 while the processor runs instructions; 0 once a JAM opcode has stopped it
+
+  reg a: u8;
+  reg x: u8;
+  reg y: u8;
+  reg s: u8;
+  reg pc: u16;
+  reg p: u8; // N V - - D I Z C; bits 5 and 4 are not stored and stay 0
+  reg halted: u1;
+  mem m: u8[65536];
+
+  comb {
+    sync = !halted;
+  }
+
+  proc nz(value: u8) {
+    p[7] = value[7];
+    p[1] = value == 0;
+  }
+
+  proc push(value: u8) {
+    m[cat(8'h01, s)] = value;
+    s = s - 1;
+  }
+
+  fn word(lo_at: u16, hi_at: u16) -> u16 {
+    return cat(m[hi_at], m[lo_at]);
+  }
+
+  proc adc(v: u8) {
+    let sum: u9 = zext(a, 9) + zext(v, 9) + zext(p[0], 9);
+    if p[3] == 0 {
+      p[6] = ((a ^ sum[7:0]) & (v ^ sum[7:0]))[7];
+      p[0] = sum[8];
+      a = sum[7:0];
+      nz(a);
+    } else {
+      let lo: u5 = zext(a[3:0], 5) + zext(v[3:0], 5) + zext(p[0], 5);
+      let lo_adj: u5 = lo >= 10 ? ((lo + 6) & 0x0F) + 0x10 : lo;
+      let hi: u10 = zext(a & 0xF0, 10) + zext(v & 0xF0, 10) + zext(lo_adj, 10);
+      p[1] = sum[7:0] == 0;
+      p[7] = hi[7];
+      p[6] = ((a ^ hi[7:0]) & (v ^ hi[7:0]))[7];
+      let hi_adj: u10 = hi >= 0xA0 ? hi + 0x60 : hi;
+      p[0] = hi_adj >= 0x100;
+      a = hi_adj[7:0];
+    }
+  }
+
+  proc sbc(v: u8) {
+    let sum: u9 = zext(a, 9) + zext(~v, 9) + zext(p[0], 9);
+    let binary: u8 = sum[7:0];
+    p[6] = ((a ^ binary) & (~v ^ binary))[7];
+    nz(binary);
+    if p[3] == 0 {
+      a = binary;
+    } else {
+      let lo: u16 = zext(a[3:0], 16) - zext(v[3:0], 16) + zext(p[0], 16) - 1;
+      let lo_adj: u16 = lo[15] == 1 ? ((lo - 6) & 0x0F) - 0x10 : lo;
+      let r: u16 = zext(a & 0xF0, 16) - zext(v & 0xF0, 16) + lo_adj;
+      a = (r[15] == 1 ? r - 0x60 : r)[7:0];
+    }
+    p[0] = sum[8];
+  }
+
+  proc compare(r: u8, v: u8) {
+    p[0] = r >= v;
+    nz(r - v);
+  }
+
+  proc arr(v: u8) {
+    let r: u8 = a & v;
+    a = cat(p[0], r[7:1]);
+    nz(a);
+    if p[3] == 0 {
+      p[0] = a[6];
+      p[6] = a[6] ^ a[5];
+    } else {
+      p[6] = (r ^ a)[6];
+      if zext(r[3:0], 5) + zext(r[0], 5) > 5 {
+        a = cat(a[7:4], a[3:0] + 6);
+      }
+      p[0] = zext(r[7:4], 5) + zext(r[4], 5) > 5;
+      if p[0] == 1 {
+        a = a + 0x60;
+      }
+    }
+  }
+
+  proc read_op(op: u7, v: u8) {
+    match op {
+      mos6502.LDA => { a = v; nz(a); }
+      mos6502.LDX => { x = v; nz(x); }
+      mos6502.LDY => { y = v; nz(y); }
+      mos6502.EOR => { a = a ^ v; nz(a); }
+      mos6502.AND => { a = a & v; nz(a); }
+      mos6502.ORA => { a = a | v; nz(a); }
+      mos6502.ADC => { adc(v); }
+      mos6502.SBC => { sbc(v); }
+      mos6502.CMP => { compare(a, v); }
+      mos6502.CPX => { compare(x, v); }
+      mos6502.CPY => { compare(y, v); }
+      mos6502.BIT => { p[1] = (a & v) == 0; p[7] = v[7]; p[6] = v[6]; }
+      mos6502.LAX => { a = v; x = v; nz(v); }
+      mos6502.LAS => { s = s & v; a = s; x = s; nz(s); }
+      mos6502.ANC => { a = a & v; nz(a); p[0] = a[7]; }
+      mos6502.ALR => { let r: u8 = a & v; p[0] = r[0]; a = r >> 1; nz(a); }
+      mos6502.ARR => { arr(v); }
+      mos6502.ANE => { a = (a | 0xEE) & x & v; nz(a); }
+      mos6502.LXA => { a = (a | 0xEE) & v; x = a; nz(a); }
+      mos6502.SBX => { let r: u8 = a & x; p[0] = r >= v; x = r - v; nz(x); }
+      _ => { }
+    }
+  }
+
+  // Shifts, rotations, increments and decrements of `v`; the combined operations then use the result.
+  fn modified(op: u7, v: u8) -> u8 {
+    match op {
+      mos6502.ASL | mos6502.SLO => { return v << 1; }
+      mos6502.LSR | mos6502.SRE => { return v >> 1; }
+      mos6502.ROL | mos6502.RLA => { return cat(v[6:0], p[0]); }
+      mos6502.ROR | mos6502.RRA => { return cat(p[0], v[7:1]); }
+      mos6502.INC | mos6502.ISC => { return v + 1; }
+      mos6502.DEC | mos6502.DCP => { return v - 1; }
+      _ => { return v; }
+    }
+  }
+
+  fn carry_out(op: u7, v: u8) -> u1 {
+    match op {
+      mos6502.ASL | mos6502.SLO | mos6502.ROL | mos6502.RLA => { return v[7]; }
+      mos6502.LSR | mos6502.SRE | mos6502.ROR | mos6502.RRA => { return v[0]; }
+      _ => { return p[0]; }
+    }
+  }
+
+  proc modify_at(op: u7, at: u16) {
+    let v: u8 = m[at];
+    let r: u8 = modified(op, v);
+    p[0] = carry_out(op, v);
+    m[at] = r;
+    nz(r);
+    match op {
+      mos6502.SLO => { read_op(mos6502.ORA, r); }
+      mos6502.RLA => { read_op(mos6502.AND, r); }
+      mos6502.SRE => { read_op(mos6502.EOR, r); }
+      mos6502.RRA => { read_op(mos6502.ADC, r); }
+      mos6502.DCP => { read_op(mos6502.CMP, r); }
+      mos6502.ISC => { read_op(mos6502.SBC, r); }
+      _ => { }
+    }
+  }
+
+  proc implied(op: u7) {
+    match op {
+      mos6502.TAX => { x = a; nz(x); }
+      mos6502.TXA => { a = x; nz(a); }
+      mos6502.TAY => { y = a; nz(y); }
+      mos6502.TYA => { a = y; nz(a); }
+      mos6502.TSX => { x = s; nz(x); }
+      mos6502.TXS => { s = x; }
+      mos6502.INX => { x = x + 1; nz(x); }
+      mos6502.INY => { y = y + 1; nz(y); }
+      mos6502.DEX => { x = x - 1; nz(x); }
+      mos6502.DEY => { y = y - 1; nz(y); }
+      mos6502.CLC => { p[0] = 0; }
+      mos6502.SEC => { p[0] = 1; }
+      mos6502.CLI => { p[2] = 0; }
+      mos6502.SEI => { p[2] = 1; }
+      mos6502.CLV => { p[6] = 0; }
+      mos6502.CLD => { p[3] = 0; }
+      mos6502.SED => { p[3] = 1; }
+      mos6502.ASL | mos6502.LSR | mos6502.ROL | mos6502.ROR => {
+        let r: u8 = modified(op, a);
+        p[0] = carry_out(op, a);
+        a = r;
+        nz(a);
+      }
+      _ => { }
+    }
+  }
+
+  // The operand access of a memory instruction at ea. For the SH* stores, base_hi is the high byte of the address
+  // before indexing and crossed says whether indexing crossed a page.
+  proc access(op: u7, ea: u16, base_hi: u8, crossed: u1) {
+    match mos6502.KIND[op] {
+      mos6502.R => { read_op(op, m[ea]); }
+      mos6502.W => {
+        var value: u8 = 0;
+        match op {
+          mos6502.STA => { value = a; }
+          mos6502.STX => { value = x; }
+          mos6502.STY => { value = y; }
+          mos6502.SAX => { value = a & x; }
+          mos6502.SHA => { value = a & x & (base_hi + 1); }
+          mos6502.SHX => { value = x & (base_hi + 1); }
+          mos6502.SHY => { value = y & (base_hi + 1); }
+          _ => { s = a & x; value = s & (base_hi + 1); } // TAS
+        }
+        let sh: u1 = op == mos6502.SHA || op == mos6502.SHX || op == mos6502.SHY || op == mos6502.TAS;
+        m[sh && crossed == 1 ? cat(value, ea[7:0]) : ea] = value;
+      }
+      _ => { modify_at(op, ea); }
+    }
+  }
+
+  fn taken(op: u7) -> u1 {
+    match op {
+      mos6502.BPL => { return p[7] == 0; }
+      mos6502.BMI => { return p[7] == 1; }
+      mos6502.BVC => { return p[6] == 0; }
+      mos6502.BVS => { return p[6] == 1; }
+      mos6502.BCC => { return p[0] == 0; }
+      mos6502.BCS => { return p[0] == 1; }
+      mos6502.BNE => { return p[1] == 0; }
+      _ => { return p[1] == 1; }
+    }
+  }
+
+  tick {
+    if halted == 1 {
+      return;
+    }
+    let opcode: u8 = m[pc];
+    let op: u7 = mos6502.OP[opcode];
+    let b1: u8 = m[pc + 1];
+    let abs: u16 = cat(m[pc + 2], b1);
+    match mos6502.MODE[opcode] {
+      mos6502.IMP => { pc = pc + 1; implied(op); }
+      mos6502.IMM => { pc = pc + 2; read_op(op, b1); }
+      mos6502.ZP => { pc = pc + 2; access(op, zext(b1, 16), 0, 0); }
+      mos6502.ZPX => { pc = pc + 2; access(op, zext(b1 + x, 16), 0, 0); }
+      mos6502.ZPY => { pc = pc + 2; access(op, zext(b1 + y, 16), 0, 0); }
+      mos6502.ABS => { pc = pc + 3; access(op, abs, 0, 0); }
+      mos6502.ABX => { pc = pc + 3; access(op, abs + zext(x, 16), abs[15:8], (zext(b1, 9) + zext(x, 9))[8]); }
+      mos6502.ABY => { pc = pc + 3; access(op, abs + zext(y, 16), abs[15:8], (zext(b1, 9) + zext(y, 9))[8]); }
+      mos6502.IZX => {
+        let ptr: u8 = b1 + x;
+        pc = pc + 2;
+        access(op, word(zext(ptr, 16), zext(ptr + 1, 16)), 0, 0);
+      }
+      mos6502.IZY => {
+        let base: u16 = word(zext(b1, 16), zext(b1 + 1, 16));
+        pc = pc + 2;
+        access(op, base + zext(y, 16), base[15:8], (zext(base[7:0], 9) + zext(y, 9))[8]);
+      }
+      mos6502.REL => {
+        pc = pc + 2;
+        if taken(op) == 1 {
+          pc = pc + sext(b1, 16);
+        }
+      }
+      mos6502.JPA => { pc = abs; }
+      mos6502.JPI => { pc = word(abs, cat(abs[15:8], abs[7:0] + 1)); } // the pointer's high byte comes from the same page
+      mos6502.JSR => {
+        let return_to: u16 = pc + 2;
+        push(return_to[15:8]);
+        push(return_to[7:0]);
+        pc = cat(m[return_to], b1); // the high byte is read after the pushes
+      }
+      mos6502.RTS => {
+        s = s + 1;
+        let lo: u8 = m[cat(8'h01, s)];
+        s = s + 1;
+        pc = cat(m[cat(8'h01, s)], lo) + 1;
+      }
+      mos6502.RTI => {
+        s = s + 1;
+        p = m[cat(8'h01, s)] & 0xCF;
+        s = s + 1;
+        let lo: u8 = m[cat(8'h01, s)];
+        s = s + 1;
+        pc = cat(m[cat(8'h01, s)], lo);
+      }
+      mos6502.BRK => {
+        let return_to: u16 = pc + 2;
+        push(return_to[15:8]);
+        push(return_to[7:0]);
+        push(p | 0x30);
+        p[2] = 1;
+        pc = word(0xFFFE, 0xFFFF);
+      }
+      mos6502.PSH => {
+        pc = pc + 1;
+        push(op == mos6502.PHA ? a : p | 0x30);
+      }
+      mos6502.PUL => {
+        pc = pc + 1;
+        s = s + 1;
+        let v: u8 = m[cat(8'h01, s)];
+        if op == mos6502.PLA { a = v; nz(a); } else { p = v & 0xCF; }
+      }
+      _ => { pc = pc + 1; halted = 1; } // JAM
+    }
+  }
+}

@@ -5,6 +5,7 @@
 // nothing reads time, randomness, or any other state of the host.
 
 import type * as I from './ir.ts';
+import type { Executor, RecordsWrites, Tier } from './executor.ts';
 
 type Frame = bigint[]; // a routine's locals, followed by one slot for its return value
 type Eval = (f: Frame) => bigint;
@@ -19,6 +20,7 @@ type Env = {
   tables: I.Table[];
   fns: (I.Routine & { run?: Exec })[];
   procs: (I.Routine & { run?: Exec })[];
+  writes: { on: boolean; mems: Set<number>[] }; // when on: the elements written in each memory
 };
 
 function toSigned(v: bigint, w: number): bigint {
@@ -156,13 +158,16 @@ function stmt(s: I.Stmt, env: Env): Exec {
         const cells = env.mems[p.slot];
         const size = BigInt(cells.length);
         const index = expr(p.index, env);
-        // A write past the end changes nothing. The index is evaluated before the value.
+        const writes = env.writes;
+        const written = writes.mems[p.slot];
+        // A write past the end changes nothing.
         return (f) => {
           const i = index(f);
           const v = value(f);
           if (i < size) {
             const n = Number(i);
             cells[n] = (cells[n] & ~field) | (v << lo);
+            if (writes.on) written.add(n);
           }
           return false;
         };
@@ -243,16 +248,18 @@ function compileRoutines(env: Env): void {
 
 // The value of an expression that reads no state, no signals, and no locals.
 export function evaluateConstant(e: I.Expr, tables: I.Table[]): bigint {
-  const env: Env = { regs: [], mems: [], sigs: [], tables, fns: [], procs: [] };
+  const env: Env = { regs: [], mems: [], sigs: [], tables, fns: [], procs: [], writes: { on: false, mems: [] } };
   return expr(e, env)([0n]);
 }
 
-// One running instance of a Design: its state, its signals, and the two phases of a tick.
-export class Machine {
+// The reference executor: one machine described by a Design, with its state, its signals, and the two phases of a
+// tick.
+export class Machine implements Executor, RecordsWrites {
   readonly design: I.Design;
   readonly regs: bigint[];
   readonly mems: bigint[][];
   readonly sigs: bigint[];
+  private readonly env: Env;
   private readonly combs: { slot: number; value: Eval }[];
   private readonly tickBodies: { body: Exec; frame: number }[];
 
@@ -268,7 +275,9 @@ export class Machine {
       tables: design.tables,
       fns: design.fns.map((r) => ({ ...r })),
       procs: design.procs.map((r) => ({ ...r })),
+      writes: { on: false, mems: design.mems.map(() => new Set<number>()) },
     };
+    this.env = env;
     compileRoutines(env);
     this.combs = design.comb.map((c) => ({ slot: c.signal, value: expr(c.value, env) }));
     this.tickBodies = design.ticks.map((t) => ({ body: block(t.body, env), frame: t.locals.length + 1 }));
@@ -288,6 +297,79 @@ export class Machine {
   step(): void {
     this.settle();
     this.clock();
+  }
+
+  // An expression over this machine's state and signals (one that calls no routines), as a function of the
+  // current state. `tables` are the tables its `table` nodes index.
+  evaluator(e: I.Expr, tables: I.Table[] = this.design.tables): () => bigint {
+    const x = expr(e, { ...this.env, tables, fns: [], procs: [] });
+    const none: Frame = [0n];
+    return () => x(none);
+  }
+
+  // Starts (or stops) recording which elements of each memory are written; takeWrites returns and clears them.
+  recordWrites(on: boolean): void {
+    this.env.writes.on = on;
+    for (const s of this.env.writes.mems) s.clear();
+  }
+
+  takeWrites(mem: number): number[] {
+    const set = this.env.writes.mems[mem];
+    const out = [...set];
+    set.clear();
+    return out;
+  }
+
+  run(ticks: number, watch: readonly number[], visit: (n: number) => boolean): number {
+    let n = 0;
+    for (; n < ticks; n++) {
+      this.settle();
+      let stop = false;
+      for (const s of watch) {
+        if (this.sigs[s] === 1n) {
+          stop = visit(n);
+          break;
+        }
+      }
+      this.clock();
+      if (stop) return n + 1;
+    }
+    return n;
+  }
+
+  // ----- access by slot -----
+
+  regValue(slot: number): bigint {
+    return this.regs[slot];
+  }
+
+  setRegValue(slot: number, value: bigint): void {
+    this.regs[slot] = value;
+  }
+
+  memValue(slot: number, index: number): bigint {
+    return this.mems[slot][index];
+  }
+
+  setMemValue(slot: number, index: number, value: bigint): void {
+    this.mems[slot][index] = value;
+  }
+
+  copyMemory(slot: number, into: Uint32Array): void {
+    const cells = this.mems[slot];
+    for (let i = 0; i < cells.length; i++) into[i] = Number(cells[i]);
+  }
+
+  signalValue(slot: number): bigint {
+    return this.sigs[slot];
+  }
+
+  signalNumber(slot: number): number {
+    return Number(this.sigs[slot]);
+  }
+
+  setSignalValue(slot: number, value: bigint): void {
+    this.sigs[slot] = value;
   }
 
   // ----- access by name, for hosts, checks, and tools -----
@@ -331,6 +413,25 @@ export class Machine {
     this.sigs[i] = value;
   }
 }
+
+// An expression over the state and signals of any executor (one that calls no routines), as a function of its
+// current state, with the meaning the reference interpreter gives it. `tables` are the tables its `table` nodes
+// index.
+export function evaluatorFor(x: Executor, e: I.Expr, tables: I.Table[]): () => bigint {
+  if (x instanceof Machine) return x.evaluator(e, tables);
+  const regs = new Proxy<bigint[]>([], { get: (_t, k) => x.regValue(Number(k)) });
+  const sigs = new Proxy<bigint[]>([], { get: (_t, k) => x.signalValue(Number(k)) });
+  const mems = x.design.mems.map((m, slot) =>
+    new Proxy<bigint[]>([], { get: (_t, k) => (k === 'length' ? m.size : x.memValue(slot, Number(k))) }),
+  );
+  const env: Env = { regs, mems, sigs, tables, fns: [], procs: [], writes: { on: false, mems: [] } };
+  const f = expr(e, env);
+  const none: Frame = [0n];
+  return () => f(none);
+}
+
+// The tier of the reference interpreter.
+export const interpreter: Tier = (design) => new Machine(design);
 
 export function checkFits(value: bigint, width: number, what: string): void {
   if (value < 0n || value > maskOf(width)) throw new Error(`${value} does not fit in u${width} (${what})`);

@@ -2,7 +2,7 @@
 //
 // Grammar (EBNF; `{ x }` is zero or more x, `[ x ]` is optional x):
 //
-//   file       = { component | fn | const }
+//   file       = { component | fn | const | link }
 //   component  = "component" IDENT [ "(" cparam { "," cparam } ")" ] "{" { member } "}"
 //   cparam     = IDENT ":" type [ "=" expr ]       (a constant of each instance, set by "inst"; expr is its default)
 //   member     = ("in" | "out") IDENT ":" type ";"
@@ -17,6 +17,10 @@
 //   proc       = "proc" IDENT "(" [ param { "," param } ] ")" block
 //   param      = IDENT ":" type
 //   const      = "const" IDENT ":" type [ "[" expr "]" ] "=" ( expr | "[" expr { "," expr } [","] "]" ) ";"
+//   link       = "link" IDENT "{" "lower" IDENT ";" "higher" IDENT ";" "at" "lower" path ";" [ "at" "higher" path ";" ]
+//                { path "=" expr ";" } "}"
+//              (a mapping from the state of the lower root component to the state of the higher one; see link.ts)
+//   path       = IDENT { "." IDENT }
 //   type       = "u" DIGITS                 (an N-bit value, N >= 1)
 //   block      = "{" { stmt } "}"
 //   stmt       = ("let" | "var") IDENT [ ":" type ] "=" expr ";"
@@ -26,11 +30,12 @@
 //              | "for" IDENT ":" type "in" expr ".." expr block      (from inclusive, to exclusive, both constant)
 //              | IDENT "(" [ expr { "," expr } ] ")" ";"             (procedure call)
 //              | "return" [ expr ] ";"
-//   pattern    = NUMBER | IDENT | "_"            (IDENT names a constant; a binary or hexadecimal NUMBER may
+//   pattern    = NUMBER | IDENT [ "." IDENT ] | "_"   (IDENT names a constant, C.IDENT a constant of component C; a binary or hexadecimal NUMBER may
 //                                                 contain "?" digits, which match any bit; "_" matches anything)
 //   expr       = or [ "?" expr ":" expr ]
 //   precedence, loosest first: "||", "&&", comparisons (non-associative), "|", "^", "&", "<<" ">>", "+" "-",
 //              "*" "/" "%", unary "!" "~" "-", postfix x[i] x[hi:lo] a.b f(...)
+//   a.b is a port of instance a, or constant b of component a (or, in a link, the state at path a.b)
 //   NUMBER     = DIGITS | "0x" HEX | "0b" BIN | DIGITS "'" ("d" DIGITS | "h" HEX | "b" BIN)   ("_" separates digits)
 //
 // A NUMBER without a width ("unsized") takes its width from where it is used; a NUMBER written as W'... has width W.
@@ -111,7 +116,18 @@ export type ConstDecl = {
   init: Expr | Expr[];
 };
 
-export type Decl = ComponentDecl | FnDecl | ConstDecl;
+export type LinkDecl = {
+  k: 'link';
+  pos: Pos;
+  name: string;
+  lower: string;
+  higher: string;
+  atLower: { pos: Pos; path: string };
+  atHigher: { pos: Pos; path: string } | null;
+  maps: { pos: Pos; path: string; value: Expr }[];
+};
+
+export type Decl = ComponentDecl | FnDecl | ConstDecl | LinkDecl;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Lexer
@@ -129,7 +145,7 @@ const PUNCT = [
 
 const KEYWORDS = new Set([
   'component', 'in', 'out', 'reg', 'mem', 'wire', 'inst', 'comb', 'tick', 'fn', 'proc', 'host',
-  'let', 'var', 'if', 'else', 'match', 'for', 'return', 'const',
+  'let', 'var', 'if', 'else', 'match', 'for', 'return', 'const', 'link',
 ]);
 
 function digitsToNum(digits: string, radix: 2 | 10 | 16, pos: Pos): { value: bigint; care: bigint | null; bits: number } {
@@ -278,9 +294,47 @@ class Parser {
       if (this.is('component')) decls.push(this.component());
       else if (this.is('fn')) decls.push(this.fn());
       else if (this.is('const')) decls.push(this.constDecl());
+      else if (this.is('link')) decls.push(this.link());
       else throw new DescriptionError(`expected "component", "fn" or "const", found "${this.peek().s}"`, this.peek().pos);
     }
     return decls;
+  }
+
+  private path(): { pos: Pos; path: string } {
+    const first = this.ident();
+    let path = first.s;
+    while (this.accept('.')) path += `.${this.ident().s}`;
+    return { pos: first.pos, path };
+  }
+
+  private link(): LinkDecl {
+    const pos = this.expect('link').pos;
+    const name = this.ident().s;
+    this.expect('{');
+    this.expect('lower');
+    const lower = this.ident().s;
+    this.expect(';');
+    this.expect('higher');
+    const higher = this.ident().s;
+    this.expect(';');
+    this.expect('at');
+    this.expect('lower');
+    const atLower = this.path();
+    this.expect(';');
+    let atHigher: { pos: Pos; path: string } | null = null;
+    if (this.accept('at')) {
+      this.expect('higher');
+      atHigher = this.path();
+      this.expect(';');
+    }
+    const maps: { pos: Pos; path: string; value: Expr }[] = [];
+    while (!this.accept('}')) {
+      const target = this.path();
+      this.expect('=');
+      maps.push({ pos: target.pos, path: target.path, value: this.expr() });
+      this.expect(';');
+    }
+    return { k: 'link', pos, name, lower, higher, atLower, atHigher, maps };
   }
 
   private component(): ComponentDecl {
@@ -474,7 +528,11 @@ class Parser {
           const pt = this.peek();
           if (this.accept('_')) patterns.push({ pos: pt.pos, num: null, name: null });
           else if (pt.t === 'num') { this.p++; patterns.push({ pos: pt.pos, num: pt.num, name: null }); }
-          else if (pt.t === 'ident' && !KEYWORDS.has(pt.s)) { this.p++; patterns.push({ pos: pt.pos, num: null, name: pt.s }); }
+          else if (pt.t === 'ident' && !KEYWORDS.has(pt.s)) {
+            this.p++;
+            const name = this.accept('.') ? `${pt.s}.${this.ident().s}` : pt.s;
+            patterns.push({ pos: pt.pos, num: null, name });
+          }
           else throw new DescriptionError(`expected a number, a constant or "_" as a pattern, found "${pt.s}"`, pt.pos);
         } while (this.accept('|'));
         this.expect('=>');
@@ -580,10 +638,10 @@ class Parser {
           this.expect(']');
           e = { k: 'index', pos, base: e, index: a };
         }
-      } else if (this.is('.') && e.k === 'name') {
+      } else if (this.is('.') && (e.k === 'name' || e.k === 'member')) {
         this.next();
         const n = this.ident();
-        e = { k: 'member', pos: e.pos, obj: e.name, name: n.s };
+        e = { k: 'member', pos: e.pos, obj: e.k === 'name' ? e.name : `${e.obj}.${e.name}`, name: n.s };
       } else {
         return e;
       }

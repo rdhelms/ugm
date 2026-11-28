@@ -7,7 +7,8 @@
 // every register, the status register, the prefetch queue, and every memory byte the case lists. The unit of the
 // result is the operation (one corpus file): it passes when all of its cases pass.
 
-import { elaborate, type Machine } from '../src/index.ts';
+import { elaborate, interpreter, type Executor, type Tier } from '../src/index.ts';
+import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, type Case, type Cell } from './singlestep.ts';
 
@@ -104,10 +105,10 @@ const show = (t: Transaction): string =>
   t[0] === 'n' ? `n${t[1]}` : `${t[0]}${t[1]} fc${t[2]} ${t[3].toString(16)}${t[4]}=${t[5].toString(16)}`;
 
 export class Bench {
-  readonly runner: CaseRunner;
+  readonly runner: CaseRunner<Executor>;
   private readonly slot: Record<keyof Pins, number>;
 
-  constructor(runner: CaseRunner) {
+  constructor(runner: CaseRunner<Executor>) {
     this.runner = runner;
     const m = runner.machine;
     const at = (p: string): number => m.signalSlot(p);
@@ -117,12 +118,11 @@ export class Bench {
     };
   }
 
-  private pins(m: Machine): Pins {
-    const s = m.sigs;
+  private pins(m: Executor): Pins {
+    const s = (slot: number): number => m.signalNumber(slot);
     const k = this.slot;
     return {
-      as: Number(s[k.as]), rw: Number(s[k.rw]), uds: Number(s[k.uds]), lds: Number(s[k.lds]), fc: Number(s[k.fc]),
-      addr: Number(s[k.addr]), data: Number(s[k.data]), din: Number(s[k.din]),
+      as: s(k.as), rw: s(k.rw), uds: s(k.uds), lds: s(k.lds), fc: s(k.fc), addr: s(k.addr), data: s(k.data), din: s(k.din),
     };
   }
 
@@ -131,7 +131,7 @@ export class Bench {
     const before = registers(c.initial);
     const after = registers(c.final);
     const clocks: Pins[] = [];
-    const test: Case = {
+    const test: Case<Executor> = {
       name: c.name,
       regs: before.regs,
       cells: [...before.cells, ...ramCells(c.initial)],
@@ -174,8 +174,8 @@ export function m68000Design(texts: string[]) {
   return elaborate(FILES.map((file, k) => ({ file, text: texts[k] })), 'm68000_bench');
 }
 
-export async function runOperation(env: CheckEnv, bench: Bench, op: string, bytes?: Uint8Array): Promise<ItemResult> {
-  const cases = JSON.parse(await gunzip(bytes ?? (await env.fetch(url(op))))) as CorpusCase[];
+// Runs every case of one operation on one bench.
+export function runCases(bench: Bench, op: string, cases: CorpusCase[]): ItemResult {
   const item: ItemResult = { id: op, passed: 0, total: cases.length, failures: [] };
   for (const c of cases) {
     const f = bench.run(c);
@@ -185,21 +185,47 @@ export async function runOperation(env: CheckEnv, bench: Bench, op: string, byte
   return item;
 }
 
+// Both tiers run in one pass over the corpus, so that each corpus file is fetched and parsed once.
+const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled]];
+const runs = new WeakMap<CheckEnv, Promise<Map<string, ItemResult[]>>>();
+
+function corpusRun(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
+  let r = runs.get(env);
+  if (!r) {
+    r = runCorpus(env);
+    runs.set(env, r);
+  }
+  return r;
+}
+
+async function runCorpus(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
+  const design = m68000Design(await Promise.all(FILES.map((file) => env.text(file))));
+  const benches = TIERS.map(([name, tier]) => ({ name, bench: new Bench(new CaseRunner<Executor>(design, tier)), items: [] as ItemResult[] }));
+  // Fetch up to eight files ahead of the one being run; parse and run one file at a time.
+  const fetching: Promise<Uint8Array>[] = [];
+  for (let k = 0; k < OPERATIONS.length; k++) {
+    while (fetching.length < Math.min(k + 8, OPERATIONS.length)) fetching.push(env.fetch(url(OPERATIONS[fetching.length])));
+    const cases = JSON.parse(await gunzip(await fetching[k])) as CorpusCase[];
+    delete fetching[k];
+    for (const b of benches) b.items.push(runCases(b.bench, OPERATIONS[k], cases));
+  }
+  return new Map(benches.map((b) => [b.name, b.items]));
+}
+
+// The corpus on the reference interpreter: the evidence that the description matches the original.
 export const m68000SingleStep: Check = {
   id: 'm68000-singlesteptests',
   machine: 'm68000',
   async run(env: CheckEnv): Promise<CheckResult> {
-    const design = m68000Design(await Promise.all(FILES.map((file) => env.text(file))));
-    const bench = new Bench(new CaseRunner(design));
-    // Fetch up to eight files ahead of the one being run; run one file at a time.
-    const fetching: Promise<Uint8Array>[] = [];
-    const items: ItemResult[] = [];
-    for (let k = 0; k < OPERATIONS.length; k++) {
-      while (fetching.length < Math.min(k + 8, OPERATIONS.length)) fetching.push(env.fetch(url(OPERATIONS[fetching.length])));
-      const bytes = await fetching[k];
-      delete fetching[k];
-      items.push(await runOperation(env, bench, OPERATIONS[k], bytes));
-    }
-    return { check: this.id, unit: 'operation', items };
+    return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('reference')! };
+  },
+};
+
+// The same corpus on the compiled tier (src/compile.ts).
+export const m68000SingleStepCompiled: Check = {
+  id: 'm68000-singlesteptests-compiled',
+  machine: 'm68000',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('compiled')! };
   },
 };

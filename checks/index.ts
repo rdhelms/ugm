@@ -1,8 +1,13 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
 import type { Check } from '../src/evidence.ts';
-import { m68000SingleStep } from './m68000-singlestep.ts';
-import { mos6502SingleStep } from './mos6502-singlestep.ts';
-import { z80SingleStep } from './z80-singlestep.ts';
+import { m68000SingleStep, m68000SingleStepCompiled } from './m68000-singlestep.ts';
+import { mos6502IsaSingleStep, mos6502SingleStep, mos6502SingleStepCompiled } from './mos6502-singlesteptests.ts';
+import { mos6502Link } from './mos6502-link.ts';
+import { z80SingleStep, z80SingleStepCompiled } from './z80-singlestep.ts';
 
-export const CHECKS: Check[] = [mos6502SingleStep, z80SingleStep, m68000SingleStep];
+export const CHECKS: Check[] = [
+  mos6502SingleStep, mos6502IsaSingleStep, mos6502SingleStepCompiled, mos6502Link,
+  z80SingleStep, z80SingleStepCompiled,
+  m68000SingleStep, m68000SingleStepCompiled,
+];
