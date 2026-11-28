@@ -7,8 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { compiledIndex, compiledModules, machinesModule } from '../web/build.ts';
+import { join, relative, sep } from 'node:path';
+import { compiledIndex, compiledModules, machinesModule, siteInput } from '../web/build.ts';
+import { APP, declaredPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
+import { headerRules, headersFor } from '../web/serve.ts';
 import { root } from './load.ts';
 
 const dist = join(root, 'dist');
@@ -61,45 +63,84 @@ test('the checks of built files catch the shapes in which data travels', () => {
   assert.deepEqual(concerns('square.ugm', readFileSync(join(root, 'machines/square/square.ugm'))), []);
 });
 
+const MACHINES = `${APP}machines.js`;
+
 test('the built site holds exactly the files built from the repository', () => {
   const built = files(dist).map((f) => relative(dist, f)).sort();
   const programs = compiledModules();
+  const pages = sitePages(siteInput());
   const sources = ['src', 'web'].flatMap((d) => files(join(root, d)).map((f) => relative(root, f)));
+  const browserCode = (f: string) => f.endsWith('.ts') && !['web/build.ts', 'web/serve.ts'].includes(f) && !f.startsWith('web/site/');
   const expected = [
-    'index.html',
-    'machines.js',
-    'web/style.css',
-    ...sources.filter((f) => f.endsWith('.ts') && !['web/build.ts', 'web/serve.ts'].includes(f)).map((f) => f.replace(/\.ts$/, '.js')),
-    'compiled/index.js',
-    ...[...programs.keys()].map((k) => `compiled/${k}.js`),
+    ...pages.keys(),
+    MACHINES,
+    ...sources.filter(browserCode).map((f) => `${APP}${f.replace(/\.ts$/, '.js')}`),
+    `${APP}compiled/index.js`,
+    ...[...programs.keys()].map((k) => `${APP}compiled/${k}.js`),
   ].sort();
   assert.deepEqual(built, expected);
-  assert.equal(readFileSync(join(dist, 'index.html'), 'utf8'), readFileSync(join(root, 'web/index.html'), 'utf8'));
-  assert.equal(readFileSync(join(dist, 'web/style.css'), 'utf8'), readFileSync(join(root, 'web/style.css'), 'utf8'));
+  // The pages, the feed, the style sheet and _headers are exactly what web/site/pages.ts generates from the
+  // repository; the app's page is web/index.html with the site's navigation and nothing else added.
+  for (const [path, text] of pages) assert.equal(readFileSync(join(dist, path), 'utf8'), text, path);
+  assert.equal(readFileSync(join(dist, 'style.css'), 'utf8'), readFileSync(join(root, 'web/style.css'), 'utf8'));
+  const app = readFileSync(join(root, 'web/index.html'), 'utf8').split('<!-- site navigation -->');
+  assert.equal(app.length, 2);
+  const page = readFileSync(join(dist, APP, 'index.html'), 'utf8');
+  assert.ok(page.startsWith(app[0]) && page.endsWith(app[1]));
+  assert.match(page.slice(app[0].length, page.length - app[1].length), /^<header class="nav">[^]*<\/header>$/);
+  assert.ok(!/<script/.test(page.slice(app[0].length, page.length - app[1].length)));
   // machines.js holds the descriptions of machines/ and nothing else.
-  assert.equal(readFileSync(join(dist, 'machines.js'), 'utf8'), machinesModule());
+  assert.equal(readFileSync(join(dist, MACHINES), 'utf8'), machinesModule());
   // compiled/ holds exactly the compiled tier's programs generated from those descriptions.
-  for (const [key, text] of programs) assert.equal(readFileSync(join(dist, 'compiled', `${key}.js`), 'utf8'), text);
-  assert.equal(readFileSync(join(dist, 'compiled', 'index.js'), 'utf8'), compiledIndex(programs.keys()));
+  for (const [key, text] of programs) assert.equal(readFileSync(join(dist, APP, 'compiled', `${key}.js`), 'utf8'), text);
+  assert.equal(readFileSync(join(dist, APP, 'compiled', 'index.js'), 'utf8'), compiledIndex(programs.keys()));
   // machines.js is exempt: it equals the module built from the repository, whose files the check above admits.
-  const found = files(dist).filter((f) => relative(dist, f) !== 'machines.js').flatMap((f) => fileConcerns(dist, f));
+  const found = files(dist).filter((f) => relative(dist, f) !== MACHINES).flatMap((f) => fileConcerns(dist, f));
   assert.deepEqual(found, []);
 });
 
 test('the built site can send nothing anywhere', () => {
-  const html = readFileSync(join(dist, 'index.html'), 'utf8');
-  const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/.exec(html)?.[1] ?? '';
-  const directives = new Map(csp.split(';').map((d) => d.trim().split(/\s+/)).map(([k, ...v]) => [k, v.join(' ')]));
+  // The app's policy, the single source of every policy of the site.
+  const app = declaredPolicy(readFileSync(join(root, 'web/index.html'), 'utf8'));
+  const directives = new Map(app.split(';').map((d) => d.trim().split(/\s+/)).map(([k, ...v]) => [k, v.join(' ')]));
   assert.equal(directives.get('default-src'), "'none'");
   assert.equal(directives.get('connect-src'), "'none'");
   assert.equal(directives.get('form-action'), "'none'");
   for (const [k, v] of directives) assert.ok(v === "'none'" || v === "'self'", `${k} ${v}`);
-  // The worker takes no policy from the page, so no built file may use any way of reaching the network.
+  const scriptless = staticPolicy(app);
+  assert.match(scriptless, /(^|; )script-src 'none'(;|$)/);
+  assert.match(scriptless, /(^|; )worker-src 'none'(;|$)/);
+  // Every path of the site gets one policy from _headers: the app's for the app and everything it loads (a worker
+  // takes its policy from its own response), the scriptless one for the rest. Each page declares the same policy.
+  const rules = headerRules(readFileSync(join(dist, '_headers'), 'utf8'));
+  const url = (f: string) => `/${relative(dist, f).split(sep).join('/')}`.replace(/(^|\/)index\.html$/, '$1');
+  for (const f of files(dist).filter((f) => !relative(dist, f).startsWith('_'))) {
+    const inApp = relative(dist, f).startsWith(APP);
+    const headers = headersFor(rules, url(f));
+    assert.equal(headers['content-security-policy'], inApp ? app : scriptless, url(f));
+    assert.equal(headers['x-content-type-options'], 'nosniff', url(f));
+    assert.equal(headers['referrer-policy'], 'no-referrer', url(f));
+    if (f.endsWith('.html')) {
+      const html = readFileSync(f, 'utf8');
+      assert.equal(declaredPolicy(html), inApp ? app : scriptless, url(f));
+      // In a page, an absolute URL appears only as the target of a link that the person follows.
+      for (const tag of html.matchAll(/<[^>]*>/g)) {
+        if (/\b(https?|wss?):\/\//i.test(tag[0])) assert.match(tag[0], /^<a href="https?:\/\/[^"]*"[^<>]*>$/, `${url(f)}: ${tag[0]}`);
+      }
+      if (!inApp) assert.ok(!/<script/i.test(html), url(f));
+    }
+  }
+  // The worker takes no policy from the page, so no script may use any way of reaching the network.
   const network = /\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bWebTransport\b|\bEventSource\b|\bsendBeacon\b|\bRTCPeerConnection\b|\bimportScripts\b|\bhttps?:\/\/|\bwss?:\/\//;
   // machines.js is exempt: the check above holds it to exactly one exported JSON value of description texts.
-  const code = files(dist).filter((f) => relative(dist, f) !== 'machines.js');
+  const code = files(dist).filter((f) => f.endsWith('.js') && relative(dist, f) !== MACHINES);
+  assert.ok(code.length > 0);
   const found = code.filter((f) => network.test(readFileSync(f, 'utf8'))).map((f) => relative(dist, f));
   assert.deepEqual(found, []);
+  // Besides scripts and pages, the site holds _headers, its icon, the feed (which no page loads) and its style sheet.
+  assert.deepEqual(files(dist).filter((f) => !/\.(js|html)$/.test(f)).map((f) => relative(dist, f)).sort(), ['_headers', 'favicon.svg', 'feed.xml', 'style.css']);
+  // The icon is an image and nothing more.
+  assert.ok(!/<script|<style|<foreignObject|\bon[a-z]+=|href=/i.test(readFileSync(join(dist, 'favicon.svg'), 'utf8')));
 });
 
 test('every dependency has a licence that permits its use', () => {

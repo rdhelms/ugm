@@ -1,0 +1,244 @@
+// Checks of the site's generation (web/site/): the Markdown of articles, the README's parts, the claims' history
+// from git, and the pages, feed and headers made from them.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { articles, siteInput } from '../web/build.ts';
+import { claimKey, readHistory, type History } from '../web/site/history.ts';
+import { blocks, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
+import { declaredPolicy, feed, headersFile, principles, progressPage, readReadme, sitePages, staticPolicy, type SiteInput } from '../web/site/pages.ts';
+import { headerRules, headersFor } from '../web/serve.ts';
+import type { Claims } from '../src/evidence.ts';
+
+const ARTICLE = `# Levels, *linked*
+
+The first paragraph is the **summary**, with a [link](https://example.org/a?b=1&c=2).
+
+## What <changed>
+
+Text with \`<code>\` and *emphasis* and a literal \\*star\\*.
+It continues on a second line.
+
+- one
+- two, which
+  continues
+1. first
+
+3. third
+
+### A heading
+
+> quoted *text*
+>
+> second paragraph
+
+\`\`\`
+<script>alert("x")</script>
+  indented & kept
+\`\`\`
+
+## What <changed>
+`;
+
+test('an article renders to HTML in which every character of its source is escaped', () => {
+  const a = parseArticle('2026-11-28-levels-linked.md', ARTICLE);
+  assert.equal(a.date, '2026-11-28');
+  assert.equal(a.slug, 'levels-linked');
+  assert.equal(a.title, 'Levels, linked');
+  assert.equal(a.titleHtml, 'Levels, <em>linked</em>');
+  assert.equal(a.summary, 'The first paragraph is the summary, with a link.');
+  assert.equal(a.summaryHtml, 'The first paragraph is the <strong>summary</strong>, with a <a href="https://example.org/a?b=1&amp;c=2">link</a>.');
+  assert.equal(a.body, [
+    '<h2 id="what-changed">What &lt;changed&gt;</h2>',
+    '<p>Text with <code>&lt;code&gt;</code> and <em>emphasis</em> and a literal *star*. It continues on a second line.</p>',
+    '<ul><li>one</li><li>two, which continues</li></ul>',
+    '<ol><li>first</li></ol>',
+    '<ol start="3"><li>third</li></ol>',
+    '<h3 id="a-heading">A heading</h3>',
+    '<blockquote><p>quoted <em>text</em></p>\n<p>second paragraph</p></blockquote>',
+    '<pre><code>&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;\n  indented &amp; kept</code></pre>',
+    '<h2 id="what-changed-2">What &lt;changed&gt;</h2>',
+  ].join('\n'));
+});
+
+test('inline markup: links, code spans and unmatched markers', () => {
+  assert.equal(inline('[`a.ugm`](machines/a.ugm) and [x](/play/#y)'), '<a href="machines/a.ugm"><code>a.ugm</code></a> and <a href="/play/#y">x</a>');
+  assert.equal(inline('a * b ** c [d] (e) `f'), 'a * b ** c [d] (e) `f');
+  assert.equal(inline('<b onclick="x">&amp;</b>'), '&lt;b onclick=&quot;x&quot;&gt;&amp;amp;&lt;/b&gt;');
+  assert.equal(inline('**a *b* c**'), '<strong>a <em>b</em> c</strong>');
+  assert.equal(inline('**[a](#b)**', 'x', 'text'), 'a');
+});
+
+test('what the format leaves out is refused with its file and line', () => {
+  const refused = (name: string, text: string, why: RegExp) => assert.throws(() => parseArticle(name, text), (e: Error) => e instanceof MarkdownError && why.test(e.message));
+  refused('notes.md', '# T\n\nS\n', /YYYY-MM-DD-slug\.md/);
+  refused('2026-02-30-x.md', '# T\n\nS\n', /not a date/);
+  refused('2026-01-01-Upper.md', '# T\n\nS\n', /YYYY-MM-DD-slug\.md/);
+  refused('2026-01-01-x.md', 'T\n\nS\n', /:1: the first line/);
+  refused('2026-01-01-x.md', '# T\n\n## H\n', /:3: the title is followed by the summary/);
+  refused('2026-01-01-x.md', '# T\n\nS\n\n#### deep\n', /2026-01-01-x\.md:5: .*## and ###/);
+  refused('2026-01-01-x.md', '# T\n\nS\n\n# Again\n', /:5: /);
+  refused('2026-01-01-x.md', '# T\n\nS\n\n![a](b.png)\n', /:5: images/);
+  refused('2026-01-01-x.md', '# T\n\nS\n\n[a](javascript:alert(1))\n', /:5: the link target/);
+  refused('2026-01-01-x.md', '# T\n\nS\n\n```\ncode\n', /:5: the code block is not closed/);
+  refused('2026-01-01-x.md', '# T\n\nS\n\n- a\n  - b\n', /:6: lists do not nest/);
+  assert.equal(blocks('a\n\n\nb', 'f'), '<p>a</p>\n<p>b</p>');
+});
+
+test('the articles of a directory, newest first; none when it is empty or absent', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-articles-'));
+  try {
+    assert.deepEqual(articles(dir), []);
+    assert.deepEqual(articles(join(dir, 'absent')), []);
+    writeFileSync(join(dir, '2026-01-02-b.md'), '# B\n\nSummary b.\n');
+    writeFileSync(join(dir, '2026-03-01-a.md'), '# A\n\nSummary a.\n');
+    writeFileSync(join(dir, '2026-01-02-a.md'), '# A2\n\nSummary a2.\n');
+    assert.deepEqual(articles(dir).map((a) => `${a.date}-${a.slug}`), ['2026-03-01-a', '2026-01-02-a', '2026-01-02-b']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the home page takes the tagline and the principles from the README', () => {
+  const readme = readReadme('# Name (N)\n\n**A tagline\nin two lines.**\n\n## Rules\n\n1. **First.** Its text,\n   continued.\n2. **Second.**\n   - a\n   - b, which\n     continues\n\nAfter.\n');
+  assert.equal(readme.title, 'Name (N)');
+  assert.equal(readme.tagline, 'A tagline in two lines.');
+  assert.deepEqual(principles(readme.sections.get('Rules')!), [
+    { name: 'First', text: 'Its text, continued.', items: [] },
+    { name: 'Second', text: '', items: ['a', 'b, which continues'] },
+  ]);
+});
+
+const POLICY = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'none'";
+
+test('the headers file gives the app its policy, and every other path the policy without scripts, on disjoint paths', () => {
+  const scriptless = staticPolicy(POLICY);
+  assert.equal(scriptless, "default-src 'none'; script-src 'none'; worker-src 'none'; style-src 'self'; connect-src 'none'");
+  assert.equal(staticPolicy("default-src 'none'"), "default-src 'none'; script-src 'none'; worker-src 'none'");
+  const rules = headerRules(headersFile(POLICY, ['index.html', 'play', 'progress', 'feed.xml']));
+  const csp = (path: string) => headersFor(rules, path)['content-security-policy'];
+  assert.equal(csp('/play/'), POLICY);
+  assert.equal(csp('/play/web/runner.js'), POLICY);
+  assert.equal(csp('/'), scriptless);
+  assert.equal(csp('/progress/'), scriptless);
+  assert.equal(csp('/feed.xml'), scriptless);
+  assert.equal(headersFor(rules, '/anything')['x-content-type-options'], 'nosniff');
+  assert.equal(headersFor(rules, '/anything')['referrer-policy'], 'no-referrer');
+  // A header that two rules give one path is sent with both values, as Cloudflare Pages sends it.
+  assert.deepEqual(headersFor(headerRules('/*\n  A: 1\n/x\n  A: 2\n'), '/x'), { a: '1, 2' });
+});
+
+const claims = (passing: number): Claims => ({
+  machine: 'cpu',
+  original: false,
+  claims: [{
+    id: 'opcodes', subject: 'cpu', statement: 'Every <opcode> passes.', evidence: 'corpus',
+    source: { name: 'Tests & more', url: 'https://example.org/t', revision: 'a'.repeat(40), licence: 'MIT' },
+    check: 'cpu-tests', expect: { unit: 'opcode', total: 4, passing },
+  }],
+});
+
+function fixtureInput(history: History | null, arts = [parseArticle('2026-11-27-first.md', '# First\n\nThe summary.\n\nBody.\n')]): SiteInput {
+  const real = siteInput(join(tmpdir(), 'no-articles-here'));
+  return { ...real, machines: [{ name: 'cpu', claims: claims(4) }, { name: 'game', claims: { machine: 'game', original: true, claims: [] } }], articles: arts, history };
+}
+
+const point = (hash: string, date: string, passing: number, boundary = false) => ({ hash, date, subject: `commit ${hash}`, passing, total: 4, unit: 'opcode', boundary });
+const HISTORY: History = {
+  head: { hash: 'f'.repeat(40), date: '2026-11-28T12:00:00+00:00', subject: 'head' },
+  shallow: false,
+  claims: new Map([[claimKey('cpu', 'opcodes'), [point('1'.repeat(40), '2026-11-26T10:00:00+00:00', 1), point('2'.repeat(40), '2026-11-28T09:30:00+00:00', 4)]]]),
+  recent: [{ hash: 'f'.repeat(40), date: '2026-11-28T12:00:00+00:00', subject: 'head <commit>' }],
+};
+
+test('the progress page shows each claim with its evidence, source, check and result over time', () => {
+  const html = progressPage(fixtureInput(HISTORY), 'p');
+  assert.match(html, /<article class="claim" id="cpu--opcodes">/);
+  assert.match(html, /Every &lt;opcode&gt; passes\./);
+  assert.match(html, /<a href="https:\/\/example\.org\/t">Tests &amp; more<\/a>/);
+  assert.match(html, /<code>cpu-tests<\/code>/);
+  assert.match(html, /<span class="score-n">4<\/span><span class="score-d">\/4 opcodes pass<\/span>/);
+  assert.match(html, /<svg class="chart"[^>]*aria-label="Passing opcodes over time: 1 of 4 on 26 Nov 2026, 10:00 UTC; 4 of 4 on 28 Nov 2026, 09:30 UTC"/);
+  assert.match(html, /href="https:\/\/github\.com\/rdhelms\/ugm\/commit\/2{40}"/);
+  assert.match(html, /head &lt;commit&gt;/);
+  assert.match(html, /<a href="\/play\/\?machine=game">game<\/a> <span class="muted">made in UGM<\/span>/);
+  assert.doesNotMatch(html, /only part of the history/);
+  assert.match(progressPage(fixtureInput({ ...HISTORY, shallow: true }), 'p'), /only part of the history/);
+  assert.match(progressPage(fixtureInput(null), 'p'), /no git history/);
+});
+
+test('the feed has an entry for each article and each change of a claim\'s result, with absolute URLs', () => {
+  const xml = feed(fixtureInput(HISTORY));
+  const entries = [...xml.matchAll(/<entry>[^]*?<\/entry>/g)].map((m) => m[0]);
+  assert.equal(entries.length, 3);
+  assert.match(entries[0], /<title>cpu: 4\/4 opcodes pass \(was 1\/4\) · opcodes<\/title>/);
+  assert.match(entries[0], /<id>tag:ugm\.daventry\.io,2026-11-28:claims\/cpu\/opcodes\/2{40}<\/id>/);
+  assert.match(entries[0], /<updated>2026-11-28T09:30:00Z<\/updated>/);
+  assert.match(entries[0], /href="https:\/\/ugm\.daventry\.io\/progress\/#cpu--opcodes"/);
+  assert.match(entries[0], /Every &lt;opcode&gt; passes\./);
+  assert.match(entries[1], /<id>https:\/\/ugm\.daventry\.io\/articles\/first\/<\/id>[^]*<updated>2026-11-27T00:00:00Z<\/updated>/);
+  assert.match(entries[2], /<title>cpu: 1\/4 opcodes pass · opcodes<\/title>/);
+  assert.match(xml, /<feed xmlns="http:\/\/www\.w3\.org\/2005\/Atom">\n<title>[^]*<updated>2026-11-28T09:30:00Z<\/updated>/);
+  // A point at a shallow checkout's boundary is the result the claim already had, not a change.
+  const shallow: History = { ...HISTORY, shallow: true, claims: new Map([[claimKey('cpu', 'opcodes'), [point('2'.repeat(40), '2026-11-28T09:30:00+00:00', 4, true)]]]) };
+  assert.equal([...feed(fixtureInput(shallow)).matchAll(/<entry>/g)].length, 1);
+  assert.match(feed(fixtureInput(null, [])), /<updated>1970-01-01T00:00:00Z<\/updated>\n<author>/);
+});
+
+test('the site builds with no articles and no history; each page declares the policy that _headers gives it', () => {
+  const pages = sitePages(fixtureInput(null, []));
+  assert.deepEqual([...pages.keys()].sort(), ['404.html', '_headers', 'articles/index.html', 'favicon.svg', 'feed.xml', 'index.html', 'play/index.html', 'progress/index.html', 'style.css']);
+  assert.match(pages.get('articles/index.html')!, /No articles yet\./);
+  const rules = headerRules(pages.get('_headers')!);
+  for (const [path, text] of pages) {
+    if (!path.endsWith('.html')) continue;
+    const url = `/${path}`.replace(/index\.html$/, '');
+    assert.equal(declaredPolicy(text), headersFor(rules, url)['content-security-policy'], path);
+  }
+  const withArticle = sitePages(fixtureInput(HISTORY));
+  assert.match(withArticle.get('articles/first/index.html')!, /<h1>First<\/h1><p class="lede">The summary\.<\/p>/);
+  assert.match(withArticle.get('index.html')!, /href="\/articles\/first\/"/);
+});
+
+test('the history of a claim comes from the commits that change it; a shallow checkout marks its boundary', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-history-'));
+  try {
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'machines', 'cpu'), { recursive: true });
+    const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    git(repo, 'init', '-q', '-b', 'main');
+    const commit = (passing: number | null, day: number, message: string) => {
+      const path = join(repo, 'machines', 'cpu', 'claims.json');
+      if (passing !== null) writeFileSync(path, JSON.stringify({ ...claims(passing), claims: claims(passing).claims.map((c) => ({ ...c, statement: message })) }));
+      else writeFileSync(join(repo, 'other.txt'), message);
+      git(repo, 'add', '-A');
+      const date = `2026-11-${String(day).padStart(2, '0')}T10:00:00+00:00`;
+      execFileSync('git', ['commit', '-q', '-m', message], { cwd: repo, env: { ...env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
+    };
+    commit(1, 20, 'claim made');
+    commit(1, 21, 'same result');
+    commit(null, 22, 'unrelated');
+    commit(3, 23, 'better');
+    commit(null, 24, 'unrelated again');
+    const full = readHistory(repo, ['cpu'])!;
+    assert.equal(full.shallow, false);
+    assert.equal(full.head.subject, 'unrelated again');
+    assert.deepEqual(full.claims.get('cpu/opcodes')!.map((p) => [p.subject, p.passing, p.total, p.boundary]), [['claim made', 1, 4, false], ['better', 3, 4, false]]);
+    assert.deepEqual(full.recent.map((c) => c.subject), ['unrelated again', 'better', 'unrelated', 'same result', 'claim made']);
+
+    const clone = join(dir, 'clone');
+    execFileSync('git', ['clone', '-q', '--depth', '2', `file://${repo}`, clone], { stdio: 'ignore' });
+    const shallow = readHistory(clone, ['cpu'])!;
+    assert.equal(shallow.shallow, true);
+    assert.deepEqual(shallow.claims.get('cpu/opcodes')!.map((p) => [p.subject, p.passing, p.boundary]), [['better', 3, true]]);
+
+    assert.equal(readHistory(join(dir), ['cpu']), null); // no repository
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

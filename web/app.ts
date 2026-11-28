@@ -1,15 +1,17 @@
-// The page: it opens a description, shows what the worker running it sends, and turns the person's actions into
-// messages to that worker. Everything it shows and offers follows from `Session.info` and the declared state, so
-// it works the same way for every description.
+// The page: the library of the descriptions in the repository, and the player, which opens a description, shows
+// what the worker running it sends, and turns the person's actions into messages to that worker. Everything it
+// shows and offers follows from the build's listing of machines/, `Session.info` and the declared state, so it
+// works the same way for every description.
 
 import * as store from './store.ts';
 import { Controls, defaultBindings, describePad, type Binding } from './controls.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import type { HostInfo, Source } from '../src/index.ts';
+import type { Claim } from '../src/evidence.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
-type Listing = { name: string; sources: Source[]; roots: string[]; content: Content };
+type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; original: boolean; claims: Claim[] };
 type Opened = { sources: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content };
 type Kept = { saved: number; state: SaveState };
 
@@ -48,6 +50,9 @@ let previous = new Map<string, bigint>(); // values in the last state view, to m
 // unless `root` names another, and the person can choose among them. Otherwise the runner finds them, and asks.
 function open(sources: Source[], label: string, root: string | null = null, content: Content = null, roots: string[] | null = null): void {
   delete document.body.dataset.ready; // set again once the description is open and its input is mapped
+  show('player');
+  el('name').textContent = label;
+  document.title = `${label} · Play · UGM`;
   opening = { sources, label, content, roots };
   const chosen = root ?? roots?.[0] ?? null;
   showRoots(roots ?? [], chosen);
@@ -65,6 +70,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   const o: Opened = { sources: opening!.sources, root, info, design, label: opening!.label, content: opening!.content };
   opened = o;
   showError(null);
+  el('name').textContent = o.label;
   el('title').textContent = `${o.label} — root ${root} — ${tier}`;
   el('title').dataset.tier = tier;
   el('info').textContent = JSON.stringify(info, (_, v) => (typeof v === 'bigint' ? Number(v) : v), 2);
@@ -101,13 +107,16 @@ function own(o: Opened, storage: string): { file: string; bytes: Uint8Array } | 
   return c ? { file: c.file, bytes: Uint8Array.from(atob(c.base64), (ch) => ch.charCodeAt(0)) } : null;
 }
 
+// The box, in CSS pixels, that the video outputs share at a whole-number scale; narrower windows scale them down.
+const SCREEN = { width: 960, height: 560 };
+
 function buildScreens(info: HostInfo): void {
   screens.clear();
   const box = el('screens');
   box.replaceChildren();
   for (const v of info.video) {
     const canvas = make('canvas', { width: v.width, height: v.height });
-    const scale = Math.max(1, Math.floor(Math.min(640 / v.width, 480 / v.height)));
+    const scale = Math.max(1, Math.floor(Math.min(SCREEN.width / info.video.length / v.width, SCREEN.height / v.height)));
     canvas.style.width = `${v.width * scale}px`;
     canvas.dataset.name = v.name;
     box.append(make('figure', {}, canvas, make('figcaption', {}, `${v.name} · ${v.width}×${v.height}`)));
@@ -204,6 +213,8 @@ function renderStatus(tick: number, running: boolean, ticksPerSecond: number): v
   el('status').textContent = `tick ${tick}${speed} · ${running ? 'running' : 'paused'}`;
   el('status').dataset.tick = String(tick);
   el('status').dataset.running = String(running);
+  el('run').setAttribute('aria-pressed', String(running));
+  el('pause').setAttribute('aria-pressed', String(!running));
   requestView();
 }
 
@@ -217,6 +228,7 @@ async function renderContent(): Promise<void> {
   if (!o) return;
   const body = el('content').querySelector('tbody')!;
   const rows: HTMLTableRowElement[] = [];
+  const missing: string[] = []; // media storages that hold nothing
   for (const m of o.info.media) {
     const kept = await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(o.root, m.name));
     const input = make('input', { type: 'file' });
@@ -229,21 +241,25 @@ async function renderContent(): Promise<void> {
       post({ t: 'load', name: m.name, bytes: bytes.slice() });
       await renderContent();
     };
-    const forget = make('button', { textContent: 'Forget', disabled: !kept });
+    const forget = make('button', { textContent: 'Forget', disabled: !kept, className: 'button small' });
     forget.onclick = () => void store.remove(keyOf.media(o.root, m.name)).then(renderContent);
+    if (!kept && !own(o, m.name)) missing.push(m.name);
     rows.push(make('tr', {}, make('td', {}, 'media'), make('td', {}, m.name), make('td', {}, `up to ${m.bytes} bytes`),
       make('td', {}, kept ? `${kept.file}, ${kept.bytes.length} bytes` : describeOwn(o, m.name)),
-      make('td', {}, make('label', { className: 'file', title: 'Loaded at the current tick; Reset restarts with it' }, 'Supply…', input), ' ', forget)));
+      make('td', { className: 'actions-cell' }, make('label', { className: 'button small', title: 'Loaded at the current tick; Reset restarts with it' }, 'Supply…', input), ' ', forget)));
   }
   for (const s of o.info.save) {
     const kept = await store.get<Uint8Array>(keyOf.save(o.root, s.name));
-    const forget = make('button', { textContent: 'Forget', disabled: !kept, title: 'The running machine keeps its memory until Reset' });
+    const forget = make('button', { textContent: 'Forget', disabled: !kept, className: 'button small', title: 'The running machine keeps its memory until Reset' });
     forget.onclick = () => void store.remove(keyOf.save(o.root, s.name)).then(renderContent);
     rows.push(make('tr', {}, make('td', {}, 'save'), make('td', {}, s.name), make('td', {}, `${s.bytes} bytes`),
       make('td', { dataset: { save: s.name, hex: kept ? [...kept].map((b) => b.toString(16).padStart(2, '0')).join('') : '' } }, kept ? `${kept.length} bytes` : describeOwn(o, s.name)),
-      make('td', {}, forget)));
+      make('td', { className: 'actions-cell' }, forget)));
   }
   body.replaceChildren(...rows);
+  const needs = el('needs');
+  needs.hidden = missing.length === 0;
+  needs.textContent = missing.length === 0 ? '' : `${missing.length === 1 ? 'The media storage' : 'The media storages'} ${missing.join(', ')} ${missing.length === 1 ? 'holds' : 'hold'} no content. Supply your own copy under Content below.`;
 }
 
 async function renderStates(): Promise<void> {
@@ -255,11 +271,14 @@ async function renderStates(): Promise<void> {
   for (const k of await store.keys(prefix)) {
     const kept = await store.get<Kept>(k);
     if (!kept) continue;
-    const restore = make('button', { textContent: 'Restore' });
+    const restore = make('button', { textContent: 'Restore', className: 'button small' });
     restore.onclick = () => post({ t: 'restore', state: kept.state });
-    const remove = make('button', { textContent: 'Delete' });
+    const remove = make('button', { textContent: 'Delete', className: 'button small quiet' });
     remove.onclick = () => void store.remove(k).then(renderStates);
-    items.push(make('li', {}, `tick ${kept.state.tick} · ${kept.state.hash.slice(0, 12)}… · ${new Date(kept.saved).toLocaleString()} `, restore, ' ', remove));
+    items.push(make('li', {},
+      make('span', { className: 'state-tick' }, `tick ${kept.state.tick}`),
+      make('span', { className: 'state-meta' }, `${kept.state.hash.slice(0, 12)}… · ${new Date(kept.saved).toLocaleString()}`),
+      make('span', { className: 'state-actions' }, restore, ' ', remove)));
   }
   list.replaceChildren(...items);
 }
@@ -276,12 +295,12 @@ function renderBindings(): void {
     renderBindings();
   };
   body.replaceChildren(...c.bindings.map((b) => {
-    const key = make('button', { textContent: b.key ?? '—' });
+    const key = make('button', { textContent: b.key ?? '—', className: 'button small' });
     key.onclick = () => {
       key.textContent = 'press a key…';
       c.bindNext(b, 'key', saveBindings);
     };
-    const pad = make('button', { textContent: describePad(b.pad) });
+    const pad = make('button', { textContent: describePad(b.pad), className: 'button small' });
     pad.onclick = () => {
       pad.textContent = 'press a gamepad control…';
       c.bindNext(b, 'pad', saveBindings);
@@ -421,20 +440,54 @@ el<HTMLInputElement>('file').onchange = async () => {
   const files = [...(el<HTMLInputElement>('file').files ?? [])];
   if (files.length === 0) return;
   const sources = await Promise.all(files.map(async (f) => ({ file: f.name, text: await f.text() })));
-  el<HTMLSelectElement>('machine').value = '';
+  el<HTMLInputElement>('file').value = '';
+  history.replaceState(null, '', location.pathname);
   open(sources, files.map((f) => f.name).join(', '));
 };
 
+// ----- the library -----------------------------------------------------------------------------------------------
+
+function show(view: 'library' | 'player'): void {
+  el('library').hidden = view !== 'library';
+  el('player').hidden = view !== 'player';
+}
+
+// A card for each description: its name, the components that can be its root, and either that it was made in
+// UGM or a summary of each claim it makes, from its claims.json.
+function card(m: Listing): HTMLLIElement {
+  const kicker = m.original ? 'Made in UGM' : m.claims.length > 0 ? `${m.claims.length} ${m.claims.length === 1 ? 'claim' : 'claims'}` : 'No claims yet';
+  const claims = m.claims.map((c) => {
+    const fill = make('span', { className: c.expect.passing === c.expect.total ? 'meter-fill full' : 'meter-fill' });
+    fill.style.width = `${c.expect.total === 0 ? 0 : (c.expect.passing / c.expect.total) * 100}%`;
+    return make('li', { title: c.statement },
+      make('span', { className: 'claim-line' }, make('span', { className: 'kind' }, c.evidence), make('span', { className: 'claim-source' }, c.source.name)),
+      make('span', { className: 'meter' }, fill),
+      make('span', { className: 'claim-count' }, `${c.expect.passing}/${c.expect.total} ${c.expect.unit}s`));
+  });
+  const link = make('a', { className: 'card', href: `?machine=${encodeURIComponent(m.name)}` },
+    make('span', { className: m.original ? 'kicker original' : 'kicker' }, kicker),
+    make('h3', {}, m.name),
+    make('span', { className: 'card-roots' }, m.roots.join(' · ')),
+    ...(claims.length > 0 ? [make('ul', { className: 'card-claims' }, ...claims)] : []),
+    make('span', { className: 'card-go', ariaHidden: 'true' }, 'Open →'));
+  return make('li', {}, link);
+}
+
+function renderLibrary(machines: Listing[]): void {
+  const shelf = (title: string, list: Listing[]) => list.length === 0 ? [] : [make('section', { className: 'shelf' },
+    make('h2', { className: 'section-title' }, title), make('ul', { className: 'cards' }, ...list.map(card)))];
+  el('shelves').replaceChildren(
+    ...shelf('Made in UGM', machines.filter((m) => m.original)),
+    ...shelf('Existing machines', machines.filter((m) => !m.original)));
+}
+
 // The descriptions in the repository, which the build writes into machines.js.
 const { machines } = (await import(new URL('../machines.js', import.meta.url).href)) as { machines: Listing[] };
-const select = el<HTMLSelectElement>('machine');
-select.append(make('option', { value: '', textContent: '(from files)', disabled: true }), ...machines.map((m) => make('option', { value: m.name, textContent: m.name })));
-select.onchange = () => {
-  const m = machines.find((x) => x.name === select.value);
-  if (m) open(m.sources, m.name, null, m.content, m.roots);
-};
-const first = machines.find((m) => m.name === new URLSearchParams(location.search).get('machine')) ?? machines[0];
-if (first) {
-  select.value = first.name;
-  open(first.sources, first.name, null, first.content, first.roots);
+renderLibrary(machines);
+const asked = new URLSearchParams(location.search).get('machine');
+const first = machines.find((m) => m.name === asked);
+if (first) open(first.sources, first.name, null, first.content, first.roots);
+else {
+  show('library');
+  if (asked !== null) showError(`The repository has no description named "${asked}".`);
 }

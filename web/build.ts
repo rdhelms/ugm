@@ -1,19 +1,23 @@
-// Builds the app as a static site in dist/: the TypeScript of src/ and web/ compiled to browser modules by the
-// TypeScript compiler, the page and its style sheet, machines.js, which lists the descriptions in machines/, and
-// compiled/, the compiled tier's program for each possible root of each of those descriptions (compile.ts), so
-// that the page runs them compiled without ever evaluating generated code.
+// Builds the site as static files in dist/. The app is in dist/play/: the TypeScript of src/ and web/ compiled to
+// browser modules by the TypeScript compiler, the app's page, machines.js, which lists the descriptions in
+// machines/, and compiled/, the compiled tier's program for each possible root of each of those descriptions
+// (compile.ts), so that the page runs them compiled without ever evaluating generated code. Around it are the
+// pages, the feed and the headers file that web/site/pages.ts generates from the repository.
 // Usage: node web/build.ts
 
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { elaborate, parseLenses } from '../src/index.ts';
-import { parseClaims } from '../src/evidence.ts';
+import { parseClaims, type Claim } from '../src/evidence.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { roots } from './roots.ts';
+import { readHistory } from './site/history.ts';
+import { parseArticle, type Article } from './site/markdown.ts';
+import { APP, sitePages, type MachineClaims, type SiteInput } from './site/pages.ts';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
 export const dist = join(root, 'dist');
@@ -39,6 +43,8 @@ export type Machine = {
   roots: string[]; // the components of the directory's own sources that can be the root
   // The machine's original content, for the storages of its root: storage name -> file name and bytes in base64.
   content: { root: string; storages: Record<string, { file: string; base64: string }> } | null;
+  original: boolean; // its claims.json says it was made in UGM
+  claims: Claim[]; // the claims of its claims.json
 };
 
 // Every directory of machines/ that holds .ugm files, with its sources and its original content.
@@ -63,8 +69,14 @@ export function machines(): Machine[] {
         storages: Object.fromEntries(Object.entries(declared.files).map(([storage, file]) =>
           [storage, { file, base64: readFileSync(join(dir, d, file)).toString('base64') }])),
       };
-      return { name: d, sources, roots: roots(sources, own), content };
+      const claims = claimsOf(join(dir, d));
+      return { name: d, sources, roots: roots(sources, own), content, original: claims?.original ?? false, claims: claims?.claims ?? [] };
     });
+}
+
+function claimsOf(dir: string) {
+  const file = join(dir, 'claims.json');
+  return existsSync(file) ? parseClaims(JSON.parse(readFileSync(file, 'utf8'))) : null;
 }
 
 export const machinesModule = (): string => `export const machines = ${JSON.stringify(machines(), null, 1)};\n`;
@@ -83,18 +95,44 @@ export function compiledModules(): Map<string, string> {
 
 export const compiledIndex = (keys: Iterable<string>): string => `export const keys = ${JSON.stringify([...keys].sort())};\n`;
 
-export function build(): void {
-  rmSync(dist, { recursive: true, force: true });
+// The articles of a directory (by default articles/), newest first; none when it does not exist.
+export function articles(dir = join(root, 'articles')): Article[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .map((f) => parseArticle(f, readFileSync(join(dir, f), 'utf8')))
+    .sort((a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug));
+}
+
+// What the site's pages are generated from.
+export function siteInput(articlesDir?: string): SiteInput {
+  const names = readdirSync(join(root, 'machines')).filter((d) => statSync(join(root, 'machines', d)).isDirectory()).sort();
+  const machineClaims: MachineClaims[] = names.map((name) => ({ name, claims: claimsOf(join(root, 'machines', name)) }));
+  return {
+    readme: readFileSync(join(root, 'README.md'), 'utf8'),
+    licence: (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { license: string }).license,
+    appPage: readFileSync(join(root, 'web', 'index.html'), 'utf8'),
+    style: readFileSync(join(root, 'web', 'style.css'), 'utf8'),
+    machines: machineClaims,
+    articles: articles(articlesDir),
+    history: readHistory(root, names),
+  };
+}
+
+// Builds the site into `out`, with the articles of `articlesDir`.
+export function build(out = dist, articlesDir?: string): void {
+  const input = siteInput(articlesDir); // first, so that an article that is not in the format stops the build
+  rmSync(out, { recursive: true, force: true });
   const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
-  execFileSync(process.execPath, [tsc, '-p', join(root, 'tsconfig.web.json')], { stdio: 'inherit' });
-  mkdirSync(join(dist, 'web'), { recursive: true });
-  copyFileSync(join(root, 'web', 'index.html'), join(dist, 'index.html'));
-  copyFileSync(join(root, 'web', 'style.css'), join(dist, 'web', 'style.css'));
-  writeFileSync(join(dist, 'machines.js'), machinesModule());
+  execFileSync(process.execPath, [tsc, '-p', join(root, 'tsconfig.web.json'), '--outDir', join(out, APP)], { stdio: 'inherit' });
+  for (const [path, text] of sitePages(input)) {
+    mkdirSync(dirname(join(out, path)), { recursive: true });
+    writeFileSync(join(out, path), text);
+  }
+  writeFileSync(join(out, APP, 'machines.js'), machinesModule());
   const programs = compiledModules();
-  mkdirSync(join(dist, 'compiled'));
-  for (const [key, text] of programs) writeFileSync(join(dist, 'compiled', `${key}.js`), text);
-  writeFileSync(join(dist, 'compiled', 'index.js'), compiledIndex(programs.keys()));
+  mkdirSync(join(out, APP, 'compiled'));
+  for (const [key, text] of programs) writeFileSync(join(out, APP, 'compiled', `${key}.js`), text);
+  writeFileSync(join(out, APP, 'compiled', 'index.js'), compiledIndex(programs.keys()));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) build();

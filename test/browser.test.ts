@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
+import { machines } from '../web/build.ts';
+import { declaredPolicy, staticPolicy } from '../web/site/pages.ts';
 import { root } from './load.ts';
 
 const dist = join(root, 'dist');
@@ -34,7 +36,7 @@ async function openApp(context: BrowserContext, query = '?machine=square'): Prom
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto(server.url + query);
+  await page.goto(`${server.url}play/${query}`);
   await ready(page);
   assert.deepEqual(errors, []);
   return page;
@@ -69,12 +71,12 @@ async function pausedState(page: Page) {
 function scriptedHash(page: Page, tier: 'reference' | 'compiled'): Promise<string> {
   return page.evaluate(async (tier) => {
     const load = (path: string) => import(path); // modules of the built site, not of this repository
-    const core = await load('/src/index.js');
-    const compile = await load('/src/compile.js');
-    const { machines } = await load('/machines.js');
+    const core = await load('/play/src/index.js');
+    const compile = await load('/play/src/compile.js');
+    const { machines } = await load('/play/machines.js');
     const square = machines.find((m: { name: string }) => m.name === 'square');
     const design = core.elaborate(square.sources, 'square');
-    const program = tier === 'compiled' ? await load(`/compiled/${compile.programModule(design).key}.js`) : null;
+    const program = tier === 'compiled' ? await load(`/play/compiled/${compile.programModule(design).key}.js`) : null;
     const s = program ? new core.Session(design, compile.precompiled([program])) : new core.Session(design);
     s.load('cartridge', Uint8Array.from(atob(square.content.storages.cartridge.base64), (c) => c.charCodeAt(0)));
     s.load('counter', new Uint8Array([0xfe, 0x00]));
@@ -93,7 +95,7 @@ describe('the browser host', () => {
     test(`the scripted run of determinism.test.ts gives the golden state hash in the browser (${tier} tier)`, async () => {
       const context = await browser.newContext();
       const page = await context.newPage();
-      await page.goto(server.url + 'index.html');
+      await page.goto(server.url + 'play/');
       assert.equal(await scriptedHash(page, tier), GOLDEN);
       await context.close();
     });
@@ -334,6 +336,89 @@ describe('the browser host', () => {
     const level = await peak();
     await page.keyboard.up('KeyZ');
     assert.ok(Math.abs(level - 0.25) < 0.01, `peak ${level}`); // the tone is ±0x2000 of 16 bits
+    await context.close();
+  });
+});
+
+describe('the site', () => {
+  // Opens a page of the site and returns its response, failing on any script error or console error (such as a
+  // resource that the page's policy refused).
+  async function visit(context: BrowserContext, path: string) {
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => {
+      if (m.type() === 'error') errors.push(m.text());
+    });
+    const response = (await page.goto(server.url + path))!;
+    await page.waitForLoadState('load');
+    return { page, response, errors };
+  }
+
+  test('serves each page with the headers of dist/_headers: the app\'s policy for the app and its worker, a policy that admits no script elsewhere', async () => {
+    const app = declaredPolicy(readFileSync(join(root, 'web/index.html'), 'utf8'));
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    for (const [path, policy] of [['play/', app], ['play/web/runner.js', app], ['', staticPolicy(app)], ['progress/', staticPolicy(app)], ['articles/', staticPolicy(app)], ['feed.xml', staticPolicy(app)]]) {
+      const headers = (await page.goto(server.url + path))!.headers();
+      assert.equal(headers['content-security-policy'], policy, path);
+      assert.equal(headers['x-content-type-options'], 'nosniff', path);
+      assert.equal(headers['referrer-policy'], 'no-referrer', path);
+    }
+    // The feed is well-formed Atom.
+    const feed = await (await page.goto(server.url + 'feed.xml'))!.text();
+    await page.goto('about:blank');
+    const parsed = await page.evaluate((text) => {
+      const doc = new DOMParser().parseFromString(text, 'application/xml');
+      return { error: doc.querySelector('parsererror')?.textContent ?? null, root: doc.documentElement.namespaceURI, entries: doc.querySelectorAll('entry').length };
+    }, feed);
+    assert.deepEqual(parsed, { error: null, root: 'http://www.w3.org/2005/Atom', entries: feed.split('<entry>').length - 1 });
+    assert.equal((await page.goto(server.url + 'no-such-page/'))!.status(), 404);
+    assert.equal((await page.goto(server.url + '_headers'))!.status(), 404);
+    const redirected = (await page.goto(server.url + 'progress'))!;
+    assert.equal(new URL(redirected.url()).pathname, '/progress/');
+    await context.close();
+  });
+
+  test('the home, progress and articles pages load without errors and link to each other', async () => {
+    const context = await browser.newContext();
+    for (const path of ['', 'progress/', 'articles/']) {
+      const { page, response, errors } = await visit(context, path);
+      assert.equal(response.status(), 200, path);
+      assert.deepEqual(errors, [], path);
+      const links = await page.$$eval('nav a', (as) => as.map((a) => a.getAttribute('href')));
+      assert.deepEqual(links, ['/', '/play/', '/progress/', '/articles/', 'https://github.com/rdhelms/ugm'], path);
+      assert.equal(await page.$$eval('script', (s) => s.length), 0, path);
+    }
+    await context.close();
+  });
+
+  test('the progress page shows every claim of every machine, with its result', async () => {
+    const context = await browser.newContext();
+    const { page } = await visit(context, 'progress/');
+    const claims = machines().flatMap((m) => m.claims.map((c) => ({ machine: m.name, c })));
+    assert.ok(claims.length > 0);
+    for (const { machine, c } of claims) {
+      const card = page.locator(`article.claim[id="${machine}--${c.id}"]`);
+      assert.equal(await card.locator('.score-n').textContent(), String(c.expect.passing), c.id);
+      assert.equal(await card.locator('.statement').textContent(), c.statement, c.id);
+    }
+    await context.close();
+  });
+
+  test('the library shows a card for every description in machines/, and a card opens its description', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await visit(context, 'play/');
+    await page.waitForSelector('#library:not([hidden]) .card');
+    const listed = machines();
+    const cards = await page.$$eval('.card h3', (hs) => hs.map((h) => h.textContent));
+    assert.deepEqual([...cards].sort(), listed.map((m) => m.name).sort());
+    assert.equal(await page.locator('.kicker.original').count(), listed.filter((m) => m.original).length);
+    await page.click('.card:has(h3:text-is("square"))');
+    await ready(page);
+    assert.equal(await page.isHidden('#library'), true);
+    assert.match((await page.textContent('#title'))!, /^square — root square — /);
+    assert.deepEqual(errors, []);
     await context.close();
   });
 });

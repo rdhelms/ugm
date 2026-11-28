@@ -1,7 +1,9 @@
-// Serves the built site (dist/) on this computer, for trying the app and for the browser checks. It answers GET
-// and HEAD only and stores nothing; the app works the same from any static file host. Every response carries the
-// page's content security policy as a header, because a worker takes its policy from its own response, not from
-// the page: so the worker, too, can reach no network and evaluate no code.
+// Serves the built site (dist/) on this computer, for trying it and for the browser checks, the way Cloudflare
+// Pages serves it: each response carries the headers that dist/_headers gives its path, a directory's address
+// without its final slash is redirected to the address with it, a directory is served as its index.html, and a
+// path that names no file is answered with 404.html. It answers GET and HEAD only and stores nothing. The headers
+// matter: a worker takes its content security policy from its own response, not from the page, so the policy
+// that keeps the worker from reaching any network and evaluating any code has to come as a header.
 // Usage: node web/serve.ts [port]
 
 import { createReadStream, readFileSync, statSync } from 'node:fs';
@@ -13,36 +15,76 @@ const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.svg': 'image/svg+xml',
 };
 
-// The policy that index.html declares in its <meta http-equiv="Content-Security-Policy">.
-export function pagePolicy(dir: string): string {
-  const m = /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/.exec(readFileSync(join(dir, 'index.html'), 'utf8'));
-  if (!m) throw new Error('index.html declares no content security policy');
-  return m[1];
+export type HeaderRule = { pattern: RegExp; headers: [string, string][] };
+
+// The rules of a _headers file: a line that starts in its first column is a path, in which `*` matches any run
+// of characters, the empty run included; each indented `Name: value` line under it is a header for that path.
+export function headerRules(text: string): HeaderRule[] {
+  const rules: HeaderRule[] = [];
+  for (const line of text.split('\n')) {
+    if (line.trim() === '' || line.trim().startsWith('#')) continue;
+    if (!/^\s/.test(line)) {
+      const pattern = new RegExp(`^${line.trim().split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+      rules.push({ pattern, headers: [] });
+      continue;
+    }
+    const m = /^\s+([^:\s]+):\s*(.*)$/.exec(line);
+    if (!m || rules.length === 0) throw new Error(`_headers: "${line}" is neither a path nor a header under one`);
+    rules.at(-1)!.headers.push([m[1].toLowerCase(), m[2]]);
+  }
+  return rules;
+}
+
+// The headers for a path: those of every rule that matches it, the values of a header that several rules give
+// joined with ", ".
+export function headersFor(rules: HeaderRule[], path: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const r of rules) if (r.pattern.test(path)) for (const [k, v] of r.headers) out[k] = k in out ? `${out[k]}, ${v}` : v;
+  return out;
 }
 
 export function serve(dir: string, port = 0): Promise<{ url: string; close: () => Promise<void> }> {
-  const policy = pagePolicy(dir);
+  const rules = headerRules(readFileSync(join(dir, '_headers'), 'utf8'));
+  const fileAt = (path: string): string | null => {
+    const file = normalize(join(dir, path));
+    try {
+      return file.startsWith(dir + sep) && TYPES[extname(file)] !== undefined && statSync(file).isFile() ? file : null;
+    } catch {
+      return null;
+    }
+  };
+  const isDirectory = (path: string): boolean => {
+    try {
+      const d = normalize(join(dir, path));
+      return d.startsWith(dir + sep) && statSync(d).isDirectory();
+    } catch {
+      return false;
+    }
+  };
   const server = createServer((req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, { allow: 'GET, HEAD' }).end();
       return;
     }
-    const path = decodeURIComponent(new URL(req.url ?? '/', 'http://host').pathname);
-    const file = normalize(join(dir, path.endsWith('/') ? `${path}index.html` : path));
-    const type = TYPES[extname(file)];
-    let ok = false;
-    try {
-      ok = file.startsWith(dir + sep) && type !== undefined && statSync(file).isFile();
-    } catch {
-      ok = false;
-    }
-    if (!ok) {
-      res.writeHead(404).end();
+    const url = new URL(req.url ?? '/', 'http://host');
+    const path = decodeURIComponent(url.pathname);
+    const headers = { ...headersFor(rules, path), 'cache-control': 'no-store' };
+    if (!path.endsWith('/') && isDirectory(path)) {
+      res.writeHead(308, { ...headers, location: `${url.pathname}/${url.search}` }).end();
       return;
     }
-    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', 'content-security-policy': policy });
+    // Files whose names start with "_" configure the host and are not served.
+    const found = path.split('/').some((p) => p.startsWith('_')) ? null : fileAt(path.endsWith('/') ? `${path}index.html` : path);
+    const file = found ?? fileAt('404.html');
+    if (!file) {
+      res.writeHead(404, headers).end();
+      return;
+    }
+    res.writeHead(found ? 200 : 404, { ...headers, 'content-type': TYPES[extname(file)] });
     if (req.method === 'HEAD') res.end();
     else createReadStream(file).pipe(res);
   });
