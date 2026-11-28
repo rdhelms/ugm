@@ -1,0 +1,225 @@
+// The Game Boy (DMG): an SM83, its memory map, interrupts, timer, OAM DMA, joypad, serial port, PPU, APU and the
+// cartridge, from the state that its boot program leaves; the boot program itself is not used.
+//
+// Sources: the Pan Docs ("Memory Map", "Interrupts", "OAM DMA Transfer", "Joypad Input", "Serial Data Transfer",
+// "Power Up Sequence") and Gekkio's "Game Boy: Complete Technical Reference".
+//
+// One tick is one dot: 4 194 304 per second. A machine cycle of the processor spans the ticks of phases 1, 2, 3
+// and 0: its write takes effect in the tick of phase 3, and it completes the cycle (and takes what it read) in the
+// tick of phase 0, from the state that the hardware has reached by then. The power-on state is the one that the DMG's boot program leaves when it
+// jumps to the cartridge at 0x0100 (registers A F B C D E H L SP = 01 B0 00 13 00 D8 01 4D FFFE, and the I/O
+// registers given by the Pan Docs). The boot program checks the cartridge's logo and checksum; this description
+// does not, and it does not draw the boot program's logo.
+//
+// OAM DMA: a write to FF46 starts it after the next machine cycle; it then copies one byte a machine cycle for
+// 160 machine cycles. While it runs, OAM is closed to the processor, and a processor read on the bus that the DMA reads
+// (the external bus, or VRAM) gives the byte that the DMA reads.
+//
+// Not described: the serial port's external clock and link partner (with the internal clock, every bit received
+// is 1), STOP's effect on the LCD, and the infrared and the CGB's features.
+
+component dmg {
+  in buttons: u8; // 1: pressed. bit 0 right, 1 left, 2 up, 3 down, 4 A, 5 B, 6 select, 7 start
+
+  inst cpu: sm83(INIT_AF = 0x01B0, INIT_BC = 0x0013, INIT_DE = 0x00D8, INIT_HL = 0x014D, INIT_SP = 0xFFFE, INIT_PC = 0x0100);
+  inst ppu: dmg_ppu;
+  inst timer: dmg_timer;
+  inst apu: dmg_apu;
+  inst cart: dmg_cartridge;
+
+  host clock main(ticks = 4194304);
+  host video screen(memory = ppu.screen, width = 160, height = 144, frame = ppu.frame);
+  host audio speaker(samples = 65536, strobe = apu.strobe, channels = [apu.left, apu.right]);
+  host media cartridge(memory = cart.rom);
+  host save battery(memory = cart.ram);
+
+  mem wram: u8[8192];
+  mem hram: u8[127];
+
+  reg phase: u2 = 1; // the dot of the machine cycle
+  reg iflag: u5 = 0x01; // IF
+  reg ie: u8; // IE
+  reg joypad_select: u2; // P1 bits 5..4
+  reg joypad_lines: u4 = 0xF; // P1 bits 3..0 in the last tick
+  reg serial_data: u8; // SB
+  reg serial_start: u1; // SC bit 7
+  reg serial_internal: u1; // SC bit 0
+  reg serial_bits: u4; // bits left to shift
+  reg serial_timer: u9;
+  reg dma_source: u8 = 0xFF;
+  reg dma_pending: u2; // machine cycles until a DMA started by a write to FF46 begins
+  reg dma_active: u1;
+  reg dma_index: u8;
+
+  wire ce: u1;
+  wire cpu_write: u1;
+  wire dma_addr: u16;
+  wire dma_external: u1; // the DMA reads the external bus (cartridge, WRAM)
+  wire dma_vram: u1; // the DMA reads VRAM
+  wire dma_data: u8;
+  wire lines: u4;
+
+  comb {
+    ce = phase == 0;
+    cpu_write = cpu.wr == 1 && phase == 3;
+    dma_addr = cat(dma_source >= 0xE0 ? dma_source - 0x20 : dma_source, dma_index);
+    dma_external = dma_active == 1 && (dma_source < 0x80 || dma_source >= 0xA0);
+    dma_vram = dma_active == 1 && dma_source >= 0x80 && dma_source < 0xA0;
+    dma_data = dma_vram == 1 ? ppu.dma_vram_data : (dma_addr[15:13] == 6 || dma_addr[15:13] == 7 ? wram[dma_addr[12:0]] : cart.rdata);
+    lines = ~(((joypad_select[0] == 0) ? buttons[3:0] : 4'h0) | ((joypad_select[1] == 0) ? buttons[7:4] : 4'h0));
+
+    cpu.ce = ce;
+    cpu.irq = ie[4:0] & iflag;
+    cpu.din = read_value();
+
+    cart.addr = dma_external == 1 ? dma_addr : cpu.addr;
+    cart.wdata = cpu.data;
+    cart.write = cpu_write == 1 && dma_external == 0 && (cpu.addr[15] == 0 || cpu.addr[15:13] == 5);
+
+    ppu.addr = cpu.addr;
+    ppu.wdata = cpu.data;
+    ppu.write = cpu_write == 1 && (cpu.addr[15:13] == 4 || cpu.addr[15:8] == 0xFE || (cpu.addr[15:4] == 0xFF4 && cpu.addr[3:0] <= 0xB && cpu.addr[3:0] != 6));
+    ppu.dma_active = dma_active;
+    ppu.dma_write = dma_active == 1 && ce == 1;
+    ppu.dma_index = dma_index;
+    ppu.dma_data = dma_data;
+    ppu.dma_vram = dma_addr[12:0];
+
+    timer.addr = cpu.addr;
+    timer.wdata = cpu.data;
+    timer.write = cpu_write == 1 && cpu.addr[15:2] == 0x3FC1 && cpu.addr[1:0] != 0 || (cpu_write == 1 && cpu.addr == 0xFF04);
+
+    apu.addr = cpu.addr;
+    apu.wdata = cpu.data;
+    apu.write = cpu_write == 1 && cpu.addr >= 0xFF10 && cpu.addr <= 0xFF3F;
+    apu.counter = timer.counter_bits;
+  }
+
+  // What a processor read of cpu.addr gives.
+  fn read_value() -> u8 {
+    let a: u16 = cpu.addr;
+    if a[15:8] == 0xFF {
+      if a >= 0xFF80 && a != 0xFFFF {
+        return hram[a[6:0]];
+      }
+      match a[7:0] {
+        0x00 => { return cat(2'b11, joypad_select, lines); }
+        0x01 => { return serial_data; }
+        0x02 => { return cat(serial_start, 6'b111111, serial_internal); }
+        0x04 | 0x05 | 0x06 | 0x07 => { return timer.rdata; }
+        0x0F => { return cat(3'b111, iflag); }
+        0x46 => { return dma_source; }
+        0xFF => { return ie; }
+        _ => {
+          if a[7:0] >= 0x10 && a[7:0] <= 0x3F {
+            return apu.rdata;
+          }
+          if a[7:0] >= 0x40 && a[7:0] <= 0x4B {
+            return ppu.rdata;
+          }
+          return 0xFF;
+        }
+      }
+    }
+    if a[15:8] == 0xFE {
+      return a[7:0] < 0xA0 ? ppu.rdata : 0xFF;
+    }
+    // the bus that a running DMA reads gives the DMA's byte
+    let on_vram: u1 = a[15:13] == 4;
+    if (dma_external == 1 && on_vram == 0) || (dma_vram == 1 && on_vram == 1) {
+      return dma_data;
+    }
+    if on_vram == 1 {
+      return ppu.rdata;
+    }
+    if a[15:13] == 6 || a[15:13] == 7 {
+      return wram[a[12:0]];
+    }
+    return cart.rdata;
+  }
+
+  tick {
+    phase = phase + 1;
+
+    // interrupt requests, then the processor's acknowledgement
+    let requests: u5 = cat(lines_fell(), serial_done(), timer.irq, ppu.stat_irq, ppu.vblank_irq);
+    var next_if: u5 = iflag;
+    if cpu_write == 1 && cpu.addr == 0xFF0F {
+      next_if = cpu.data[4:0];
+    }
+    next_if = next_if | requests;
+    if ce == 1 {
+      next_if = next_if & ~cpu.ack;
+    }
+    iflag = next_if;
+    joypad_lines = lines;
+
+    // the serial port
+    if serial_start == 1 && serial_internal == 1 {
+      serial_timer = serial_timer + 1;
+      if serial_timer == 0 {
+        serial_data = cat(serial_data[6:0], 1'b1);
+        serial_bits = serial_bits - 1;
+        if serial_bits == 0 {
+          serial_start = 0;
+        }
+      }
+    }
+
+    // OAM DMA
+    if ce == 1 {
+      if dma_active == 1 {
+        if dma_index == 159 {
+          dma_active = 0;
+        } else {
+          dma_index = dma_index + 1;
+        }
+      }
+      if dma_pending != 0 {
+        dma_pending = dma_pending - 1;
+        if dma_pending == 0 {
+          dma_active = 1;
+          dma_index = 0;
+        }
+      }
+    }
+
+    if cpu_write == 1 {
+      let a: u16 = cpu.addr;
+      let v: u8 = cpu.data;
+      let on_vram: u1 = a[15:13] == 4;
+      let blocked: u1 = (dma_external == 1 && on_vram == 0 && a[15:8] != 0xFF) || (dma_vram == 1 && on_vram == 1);
+      if (a[15:13] == 6 || a[15:13] == 7) && a[15:8] != 0xFE && a[15:8] != 0xFF && blocked == 0 {
+        wram[a[12:0]] = v;
+      } else if a >= 0xFF80 && a != 0xFFFF {
+        hram[a[6:0]] = v;
+      } else {
+        match a {
+          0xFF00 => { joypad_select = v[5:4]; }
+          0xFF01 => { serial_data = v; }
+          0xFF02 => {
+            serial_start = v[7];
+            serial_internal = v[0];
+            if v[7] == 1 {
+              serial_bits = 8;
+              serial_timer = 0;
+            }
+          }
+          0xFF46 => { dma_source = v; dma_pending = 2; }
+          0xFFFF => { ie = v; }
+          _ => { }
+        }
+      }
+    }
+  }
+
+  // 1 when a joypad line falls (a button of a selected group is pressed).
+  fn lines_fell() -> u1 {
+    return (joypad_lines & ~lines) != 0;
+  }
+
+  // 1 in the tick in which a serial transfer completes.
+  fn serial_done() -> u1 {
+    return serial_start == 1 && serial_internal == 1 && serial_timer == 511 && serial_bits == 1;
+  }
+}

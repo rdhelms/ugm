@@ -1,0 +1,157 @@
+// A Game Boy cartridge, configured by the header of the ROM that the person supplies.
+//
+// Sources: the Pan Docs ("The Cartridge Header", "MBCs", "No MBC", "MBC1", "MBC3", "MBC5").
+//
+// The header byte 0x147 gives the board (the memory bank controller and whether the RAM is kept by a battery),
+// 0x148 the ROM size (32 KiB << n) and 0x149 the RAM size. A ROM offset past the end of the ROM wraps, as the
+// unconnected high address lines of a smaller ROM do. RAM that the board does not enable, or that the header does
+// not declare, reads 0xFF.
+//
+// Boards: no MBC (with or without RAM), MBC1 (without the wiring of multi-game cartridges), MBC3 (its real-time
+// clock registers are read and written but do not count), and MBC5 (without its rumble motor). Not described:
+// MBC2, MBC6, MBC7, MMM01, HuC1, HuC3, the camera, and TAMA5; such a cartridge reads as if it had no MBC.
+
+component dmg_cartridge {
+  in addr: u16;
+  in wdata: u8;
+  in write: u1; // a processor write to addr takes effect in this tick (addresses 0000-7FFF and A000-BFFF)
+  out rdata: u8; // a read of addr, for addresses 0000-7FFF and A000-BFFF
+
+  mem rom: u8[8388608]; // up to 8 MiB
+  mem ram: u8[131072]; // up to 128 KiB
+
+  const NONE: u2 = 0;
+  const MBC1: u2 = 1;
+  const MBC3: u2 = 2;
+  const MBC5: u2 = 3;
+
+  reg ram_enable: u1;
+  reg bank1: u9 = 1; // the ROM bank register(s): MBC1 BANK1 (5 bits), MBC3 (7 bits), MBC5 (9 bits); 1 after reset
+  reg bank2: u4; // MBC1 BANK2 (2 bits), the MBC3 RAM bank or clock register, the MBC5 RAM bank
+  reg mbc1_mode: u1;
+  mem clock: u8[5]; // MBC3: seconds, minutes, hours, day low, day high
+  reg clock_latch: u8; // MBC3: the last value written to the latch register
+
+  comb {
+    rdata = read_value();
+  }
+
+  fn board() -> u2 {
+    let t: u8 = rom[0x147];
+    if t >= 0x01 && t <= 0x03 { return MBC1; }
+    if t >= 0x0F && t <= 0x13 { return MBC3; }
+    if t >= 0x19 && t <= 0x1E { return MBC5; }
+    return NONE;
+  }
+
+  fn rom_mask() -> u23 {
+    let n: u8 = rom[0x148];
+    return n <= 8 ? (23'h7FFF << n) | 23'h7FFF : 23'h7FFFFF;
+  }
+
+  fn ram_size() -> u18 {
+    match rom[0x149] {
+      1 => { return 2048; }
+      2 => { return 8192; }
+      3 => { return 32768; }
+      4 => { return 131072; }
+      5 => { return 65536; }
+      _ => { return 0; }
+    }
+  }
+
+  // The ROM bank that 0000-3FFF (low = 1) or 4000-7FFF (low = 0) shows.
+  fn rom_bank(low: u1) -> u9 {
+    match board() {
+      MBC1 => {
+        if low == 1 {
+          return mbc1_mode == 1 ? cat(2'b00, bank2[1:0], 5'b00000) : 0;
+        }
+        return cat(2'b00, bank2[1:0], bank1[4:0] == 0 ? 5'b00001 : bank1[4:0]);
+      }
+      MBC3 => {
+        if low == 1 {
+          return 0;
+        }
+        return bank1[6:0] == 0 ? 1 : zext(bank1[6:0], 9);
+      }
+      MBC5 => { return low == 1 ? 0 : bank1; }
+      _ => { return low == 1 ? 0 : 1; }
+    }
+  }
+
+  // The offset in RAM of an address in A000-BFFF.
+  fn ram_offset() -> u18 {
+    let bank: u4 = board() == MBC1 ? (mbc1_mode == 1 ? zext(bank2[1:0], 4) : 0) : (board() == NONE ? 0 : bank2);
+    let size: u18 = ram_size();
+    return zext(cat(bank, addr[12:0]), 18) & (size - 1);
+  }
+
+  fn ram_readable() -> u1 {
+    if ram_size() == 0 {
+      return 0;
+    }
+    if board() == MBC3 && bank2[3] == 1 {
+      return 0;
+    }
+    return board() == NONE || ram_enable == 1;
+  }
+
+  fn read_value() -> u8 {
+    if addr[15] == 0 {
+      let bank: u9 = rom_bank(addr[14] == 0);
+      return rom[cat(bank, addr[13:0]) & rom_mask()];
+    }
+    if board() == MBC3 && ram_enable == 1 && bank2[3] == 1 {
+      return bank2[2:0] <= 4 ? clock[bank2[2:0]] : 0xFF;
+    }
+    return ram_readable() == 1 ? ram[ram_offset()] : 0xFF;
+  }
+
+  tick {
+    if write == 1 {
+      if addr[15] == 0 {
+        write_register();
+      } else if board() == MBC3 && ram_enable == 1 && bank2[3] == 1 {
+        if bank2[2:0] <= 4 {
+          clock[bank2[2:0]] = wdata;
+        }
+      } else if ram_readable() == 1 {
+        ram[ram_offset()] = wdata;
+      }
+    }
+  }
+
+  proc write_register() {
+    match board() {
+      MBC1 => {
+        match addr[14:13] {
+          0 => { ram_enable = wdata[3:0] == 0xA; }
+          1 => { bank1 = zext(wdata[4:0], 9); }
+          2 => { bank2 = zext(wdata[1:0], 4); }
+          _ => { mbc1_mode = wdata[0]; }
+        }
+      }
+      MBC3 => {
+        match addr[14:13] {
+          0 => { ram_enable = wdata[3:0] == 0xA; }
+          1 => { bank1 = zext(wdata[6:0], 9); }
+          2 => { bank2 = wdata[3:0]; }
+          _ => { clock_latch = wdata; }
+        }
+      }
+      MBC5 => {
+        if addr[14:13] == 0 {
+          ram_enable = wdata[3:0] == 0xA;
+        } else if addr[14:12] == 2 {
+          bank1[7:0] = wdata;
+        } else if addr[14:12] == 3 {
+          bank1[8] = wdata[0];
+        } else if addr[14:13] == 2 {
+          bank2 = wdata[3:0];
+        }
+      }
+      _ => { }
+    }
+  }
+}

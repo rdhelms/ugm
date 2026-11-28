@@ -18,7 +18,9 @@
 //
 // Evidence: checks/sm83-singlestep.ts runs the SingleStepTests sm83 corpus against this description (claims.json).
 
-component sm83 {
+// The parameters give the registers' values at power-on: a machine that starts where its boot program would
+// have left the processor sets them.
+component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u16 = 0, INIT_SP: u16 = 0, INIT_PC: u16 = 0) {
   in din: u8;
   in ce: u1;
   in irq: u5;
@@ -41,19 +43,19 @@ component sm83 {
   const DISPATCH: u2 = 3; // serving an interrupt
 
   // ----- the programmer's registers -----
-  reg a: u8;
-  reg f: u8; // Z N H C in bits 7..4; bits 3..0 are always 0
-  reg bc: u16;
-  reg de: u16;
-  reg hl: u16;
-  reg sp: u16;
-  reg pc: u16;
+  reg a: u8 = INIT_AF[15:8];
+  reg f: u8 = INIT_AF[7:0]; // Z N H C in bits 7..4; bits 3..0 are always 0
+  reg bc: u16 = INIT_BC;
+  reg de: u16 = INIT_DE;
+  reg hl: u16 = INIT_HL;
+  reg sp: u16 = INIT_SP;
+  reg pc: u16 = INIT_PC;
   reg ime: u1; // the interrupt master enable
   reg ime_next: u1; // 1 after EI: IME becomes 1 when the next instruction ends
 
   // ----- the machine cycle in progress -----
   reg cycle: u2 = FETCH;
-  reg ab: u16; // the address bus
+  reg ab: u16 = INIT_PC; // the address bus
   reg dout: u8; // the byte written by a write cycle
   reg dbus: u8; // the last byte read or written
   reg ack_bits: u5;
@@ -437,8 +439,14 @@ component sm83 {
       0x2F => { a = ~a; flags(f[7], 1, 1, f[4]); done(); } // CPL
       0x37 => { flags(f[7], 0, 0, 1); done(); } // SCF
       0x3F => { flags(f[7], 0, 0, !f[4]); done(); } // CCF
-      0x76 => { // HALT
-        if ime == 0 && irq != 0 {
+      0x76 => { // HALT: it ends the delay of an EI before it
+        if ime_next == 1 {
+          ime_next = 0;
+          ime = 1;
+        }
+        if ime == 1 && irq != 0 {
+          boundary();
+        } else if ime == 0 && irq != 0 {
           halt_bug = 1;
           done();
         } else {
