@@ -17,7 +17,7 @@ const SLIP_SECONDS = 0.25; // when the run falls this far behind real time, it g
 let design: Design | null = null;
 let designId = '';
 let session: Session | null = null;
-let run = 0; // counts the Sessions this worker has started
+let run = ''; // identifies the current Session among the Sessions of every visit
 let generation = 0; // counts the restores that cut back this Session's log
 let tickBase = 0; // the tick of the state the Session started from
 let running = false;
@@ -63,7 +63,7 @@ function open(sources: Source[], root: string | null): void {
 
 function startSession(from: SaveState | null): void {
   session = new Session(design!);
-  run++;
+  run = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   generation = 0;
   tickBase = 0;
   if (from) {

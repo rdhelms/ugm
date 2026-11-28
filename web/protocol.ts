@@ -2,11 +2,11 @@
 
 import type { HostInfo, Source } from '../src/index.ts';
 
-// A save state: a Session snapshot, and which run of which description it belongs to.
+// A save state: a Session snapshot, and which Session of which description it was taken in.
 export type SaveState = {
   design: string; // the description's identity (see `designKey` in runner.ts)
-  run: number; // the run of the worker it was taken in; a state from another run starts a new Session
-  generation: number; // how many times that run's log had been cut back by a restore when the state was taken
+  run: string; // the Session it was taken in; a state of any other Session starts a new Session
+  generation: number; // how many restores had cut back that Session's log when the state was taken
   tick: number;
   logLength: number;
   state: Uint8Array;
@@ -38,7 +38,7 @@ export type StateView = {
 };
 
 export type FromRunner =
-  | { t: 'opened'; info: HostInfo; root: string; design: string; run: number }
+  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string }
   | { t: 'choose'; roots: string[] } // the sources have more than one possible root component
   | { t: 'error'; message: string }
   | { t: 'frame'; name: string; width: number; height: number; rgba: Uint8Array }
