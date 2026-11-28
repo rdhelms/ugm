@@ -39,13 +39,16 @@ class Writer {
   bytes(b: Uint8Array): void { this.room(b.length); this.buf.set(b, this.n); this.n += b.length; }
   u8(v: number): void { this.room(1); this.buf[this.n++] = v; }
   u32(v: number): void { this.room(4); for (let i = 0; i < 4; i++) this.buf[this.n++] = (v >>> (8 * i)) & 0xff; }
-  value(v: bigint, bytes: number): void {
+  number(x: number, bytes: number): void {
     this.room(bytes);
+    for (let i = 0; i < bytes; i++) this.buf[this.n++] = (x >>> (8 * i)) & 0xff;
+  }
+  value(v: bigint, bytes: number): void {
     if (bytes <= 4) {
-      const x = Number(v);
-      for (let i = 0; i < bytes; i++) this.buf[this.n++] = (x >>> (8 * i)) & 0xff;
+      this.number(Number(v), bytes);
       return;
     }
+    this.room(bytes);
     for (let i = 0; i < bytes; i++) { this.buf[this.n++] = Number(v & 0xffn); v >>= 8n; }
   }
   done(): Uint8Array { return this.buf.slice(0, this.n); }
@@ -63,7 +66,13 @@ export function encodeState(m: Executor): Uint8Array {
     w.u32(e.width);
     w.u32(e.size);
     const bytes = Math.ceil(e.width / 8);
-    for (let i = 0; i < e.size; i++) w.value(valueAt(m, e, i), bytes);
+    if (e.kind === 2 && e.width <= 32) {
+      const cells = new Uint32Array(e.size);
+      m.copyMemory(e.slot, cells);
+      for (let i = 0; i < e.size; i++) w.number(cells[i], bytes);
+    } else {
+      for (let i = 0; i < e.size; i++) w.value(valueAt(m, e, i), bytes);
+    }
   }
   return w.done();
 }

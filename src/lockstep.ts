@@ -26,6 +26,7 @@ export type Divergence = {
 export type LockstepOptions = {
   tiers?: [Tier, Tier]; // default: the reference interpreter, then the tier given as `candidate`
   every?: number; // ticks between comparisons (default 1)
+  start?: Uint8Array; // an encoded state of the Design (state.ts) that both runs start from (default: the initial state)
 };
 
 type Point = { a: SessionSnapshot; b: SessionSnapshot; tick: number };
@@ -35,6 +36,9 @@ export function lockstep(design: Design, candidate: Tier, log: readonly InputEve
   const every = Math.max(1, options.every ?? 1);
   const a = new Session(design, ta);
   const b = new Session(design, tb);
+  if (options.start) {
+    for (const s of [a, b]) s.restore({ tick: 0, logLength: 0, state: options.start });
+  }
   const start = compare(design, a, b, null, null, false);
   if (start) return report(design, a, b, 0, null, start);
   let k = 0;

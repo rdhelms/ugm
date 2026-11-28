@@ -6,7 +6,7 @@ import { elaborate, interpreter, restore, Session, snapshot, stateHash, type Des
 import { compiled } from '../src/compile.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import { design } from './load.ts';
-import { randomDescription, randomExpression, type Generated } from './random.ts';
+import { Random, randomDescription, randomExpression, type Generated } from './random.ts';
 
 const FRAME = 3072; // ticks per frame of the square machine
 const square = () => design('square', 'machines/square');
@@ -280,4 +280,38 @@ test('the random descriptions use every construct of the language, at every widt
     'host clock', 'host video', 'host audio', 'host media', 'host save', 'instances',
   ];
   assert.deepEqual(expected.filter((f) => !seen.has(f)), []);
+});
+
+const mos6502 = () => design('mos6502_bench', 'machines/mos6502');
+
+// An encoded state of a Design in which every register and memory element holds a random value.
+function randomState(d: Design, seed: number): Uint8Array {
+  const r = new Random(seed);
+  const m = interpreter(d);
+  d.regs.forEach((x, i) => m.setRegValue(i, r.value(x.width)));
+  d.mems.forEach((x, i) => {
+    for (let j = 0; j < x.size; j++) m.setMemValue(i, j, r.bits(x.width));
+  });
+  return snapshot(m);
+}
+
+// Random code halts the processor (a JAM opcode) about every 20 instructions, so the check runs many short runs.
+test('the 6502 agrees with the reference interpreter from random states, mid-instruction ones included', () => {
+  const d = mos6502();
+  for (let seed = 1; seed <= 150; seed++) {
+    const r = lockstep(d, compiled, [], 120, { every: 30, start: randomState(d, seed) });
+    if (r) assert.fail(`seed ${seed}: ${describe(r)}`);
+  }
+});
+
+test('the 6502 agrees with the reference interpreter on a running program', () => {
+  // An original program: fill page 2 with a running sum (ADC), forever.
+  const code = [0xa2, 0x00, 0x8a, 0x9d, 0x00, 0x02, 0x65, 0x10, 0x85, 0x10, 0xe8, 0xd0, 0xf5, 0xe6, 0x11, 0x4c, 0x00, 0x04];
+  const d = mos6502();
+  const m = interpreter(d);
+  code.forEach((b, i) => m.setMemValue(m.memSlot('ram.m'), 0x400 + i, BigInt(b)));
+  m.setReg('cpu.pc', 0x400n);
+  m.setReg('cpu.ab', 0x400n);
+  const r = lockstep(d, compiled, [], 30000, { every: 1000, start: snapshot(m) });
+  if (r) assert.fail(describe(r));
 });
