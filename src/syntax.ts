@@ -3,12 +3,13 @@
 // Grammar (EBNF; `{ x }` is zero or more x, `[ x ]` is optional x):
 //
 //   file       = { component | fn | const }
-//   component  = "component" IDENT "{" { member } "}"
+//   component  = "component" IDENT [ "(" cparam { "," cparam } ")" ] "{" { member } "}"
+//   cparam     = IDENT ":" type [ "=" expr ]       (a constant of each instance, set by "inst"; expr is its default)
 //   member     = ("in" | "out") IDENT ":" type ";"
 //              | "reg" IDENT ":" type [ "=" expr ] ";"
 //              | "mem" IDENT ":" type "[" expr "]" ";"
 //              | "wire" IDENT ":" type ";"
-//              | "inst" IDENT ":" IDENT ";"
+//              | "inst" IDENT ":" IDENT [ "(" IDENT "=" expr { "," IDENT "=" expr } ")" ] ";"
 //              | "comb" block | "tick" block | fn | proc | const
 //              | "host" IDENT IDENT "(" [ hostarg { "," hostarg } ] ")" ";"
 //   hostarg    = IDENT "=" ( expr | "[" expr { "," expr } "]" )
@@ -90,7 +91,7 @@ export type Member =
   | { k: 'reg'; pos: Pos; name: string; width: number; init: Expr | null }
   | { k: 'mem'; pos: Pos; name: string; width: number; size: Expr }
   | { k: 'wire'; pos: Pos; name: string; width: number }
-  | { k: 'inst'; pos: Pos; name: string; component: string }
+  | { k: 'inst'; pos: Pos; name: string; component: string; args: { pos: Pos; name: string; value: Expr }[] }
   | { k: 'comb'; pos: Pos; body: Stmt[] }
   | { k: 'tick'; pos: Pos; body: Stmt[] }
   | FnDecl
@@ -98,7 +99,8 @@ export type Member =
   | ConstDecl
   | { k: 'host'; pos: Pos; kind: string; name: string; args: HostArg[] };
 
-export type ComponentDecl = { k: 'component'; pos: Pos; name: string; members: Member[] };
+export type ComponentParam = { pos: Pos; name: string; width: number; default: Expr | null };
+export type ComponentDecl = { k: 'component'; pos: Pos; name: string; params: ComponentParam[]; members: Member[] };
 
 export type ConstDecl = {
   k: 'const';
@@ -284,10 +286,20 @@ class Parser {
   private component(): ComponentDecl {
     const pos = this.expect('component').pos;
     const name = this.ident().s;
+    const params: ComponentParam[] = [];
+    if (this.accept('(')) {
+      do {
+        const n = this.ident();
+        this.expect(':');
+        const width = this.type();
+        params.push({ pos: n.pos, name: n.s, width, default: this.accept('=') ? this.expr() : null });
+      } while (this.accept(','));
+      this.expect(')');
+    }
     this.expect('{');
     const members: Member[] = [];
     while (!this.accept('}')) members.push(this.member());
-    return { k: 'component', pos, name, members };
+    return { k: 'component', pos, name, params, members };
   }
 
   private member(): Member {
@@ -330,8 +342,17 @@ class Parser {
       const name = this.ident().s;
       this.expect(':');
       const component = this.ident().s;
+      const args: { pos: Pos; name: string; value: Expr }[] = [];
+      if (this.accept('(')) {
+        do {
+          const n = this.ident();
+          this.expect('=');
+          args.push({ pos: n.pos, name: n.s, value: this.expr() });
+        } while (this.accept(','));
+        this.expect(')');
+      }
       this.expect(';');
-      return { k: 'inst', pos, name, component };
+      return { k: 'inst', pos, name, component, args };
     }
     if (this.accept('comb')) return { k: 'comb', pos, body: this.block() };
     if (this.accept('tick')) return { k: 'tick', pos, body: this.block() };
