@@ -1,0 +1,102 @@
+// Checks of links (README point 3): how a mapping between two descriptions is stated and elaborated, and that the
+// side-by-side checker finds the first divergence and reports it with a state diff.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DescriptionError, elaborateLink, LinkChecker, Machine, type Source } from '../src/index.ts';
+import { sources } from './load.ts';
+
+// The lower machine counts one per tick and marks every second tick; the higher one counts one per tick.
+const counters = (higherStep: string) => `
+  component low {
+    out even: u1;
+    reg n: u8;
+    mem trace: u8[4];
+    comb { even = n[0] == 0; }
+    tick { n = n + 1; trace[n[1:0]] = n; }
+  }
+  component high {
+    out ready: u1;
+    reg half: u7;
+    reg marks: u8;
+    mem trace: u8[4];
+    comb { ready = 1; }
+    tick { half = half + (${higherStep}); }
+  }
+  link counting {
+    lower low;
+    higher high;
+    at lower even;
+    at higher ready;
+    half = n[7:1];
+  }`;
+
+const link = (text: string, name = 'counting') => elaborateLink([{ file: 'inline.ugm', text }], name);
+
+test('a link maps the lower state to the higher state at corresponding ticks', () => {
+  const l = link(counters('1'));
+  const run = new LinkChecker(l, new Machine(l.lower), new Machine(l.higher)).run(100, 4);
+  assert.deepEqual(run, { points: 100, lowerTicks: 199, higherTicks: 100, ended: 'points', divergence: null });
+});
+
+test('the checker reports the first divergence with the differing elements', () => {
+  const l = link(counters('half[3] == 1 ? 2 : 1'));
+  const run = new LinkChecker(l, new Machine(l.lower), new Machine(l.higher)).run(100, 4);
+  assert.equal(run.ended, 'diverged');
+  assert.equal(run.points, 9); // half 0..8 agree; at the tenth corresponding tick the higher count is 10, not 9
+  assert.deepEqual(run.divergence?.differences, [{ path: 'half', index: null, higher: 10n, mapped: 9n }]);
+});
+
+test('the checker reports a machine that stops reaching corresponding ticks', () => {
+  const text = counters('1').replace('comb { even = n[0] == 0; }', 'comb { even = n < 20 && n[0] == 0; }');
+  const l = link(text);
+  const run = new LinkChecker(l, new Machine(l.lower), new Machine(l.higher)).run(100, 4);
+  assert.equal(run.ended, 'diverged');
+  assert.equal(run.points, 10);
+  assert.match(run.divergence!.reason, /lower machine reached no corresponding tick within 4 ticks/);
+});
+
+test('memories are compared element by element, including elements written between corresponding ticks', () => {
+  const text = counters('1')
+    .replace('tick { half = half + (1); }', 'tick { trace[cat(half[0] ^ 1, 1\'b0)] = cat(half, 1\'b0) + 2; half = half + 1; }')
+    .replace('half = n[7:1];', 'half = n[7:1];\n    trace = trace;');
+  const l = link(text);
+  const run = new LinkChecker(l, new Machine(l.lower), new Machine(l.higher)).run(50, 4);
+  // Between corresponding ticks the lower machine also writes trace[1] and trace[3], which the higher one never
+  // writes; the even elements agree.
+  assert.equal(run.ended, 'diverged');
+  assert.equal(run.points, 1);
+  assert.deepEqual(run.divergence?.differences.map((d) => d.index), [1]);
+});
+
+test('elaboration rejects links whose meaning is not determined', () => {
+  const bad = (edit: (t: string) => string, message: RegExp) =>
+    assert.throws(() => link(edit(counters('1'))), (e: unknown) => e instanceof DescriptionError && message.test(e.message));
+  bad((t) => t.replace('half = n[7:1];', 'half = n;'), /expected a u7 value, found u8/);
+  bad((t) => t.replace('half = n[7:1];', 'half = n[7:1];\n    half = 0;'), /mapped twice/);
+  bad((t) => t.replace('half = n[7:1];', 'missing = n;'), /no register or memory "missing"/);
+  bad((t) => t.replace('half = n[7:1];', 'trace = n;'), /mapped from a memory of the lower Design/);
+  bad((t) => t.replace('at lower even;', 'at lower n;'), /not a u1 signal/);
+  bad((t) => t.replace('half = n[7:1];', 'half = f(n);').replace('link counting', 'fn f(x: u8) -> u7 { return x[7:1]; }\n  link counting'), /do not call functions/);
+});
+
+test('the 6502 link finds a fault planted in the instruction-level description', () => {
+  // INX that does not wrap at 0xFF: a fault of the kind the link exists to catch.
+  const planted: Source[] = sources('machines/mos6502').map((s) =>
+    s.file.endsWith('isa.ugm') ? { ...s, text: s.text.replace('mos6502.INX => { x = x + 1; nz(x); }', 'mos6502.INX => { x = x == 0xFF ? 0xFF : x + 1; nz(x); }') } : s,
+  );
+  const l = elaborateLink(planted, 'mos6502_instructions');
+  const lower = new Machine(l.lower);
+  const higher = new Machine(l.higher);
+  const program = [0xa2, 0xfd, 0xe8, 0xe8, 0xe8, 0xe8]; // LDX #$FD; INX; INX; INX; INX
+  program.forEach((b, i) => {
+    lower.mems[lower.memSlot('ram.m')][0x200 + i] = BigInt(b);
+    higher.mems[higher.memSlot('m')][0x200 + i] = BigInt(b);
+  });
+  lower.setReg('cpu.pc', 0x200n);
+  lower.setReg('cpu.ab', 0x200n);
+  higher.setReg('pc', 0x200n);
+  const run = new LinkChecker(l, lower, higher).run(10, 16);
+  assert.equal(run.points, 4); // the boundaries before LDX and the first three INX agree
+  assert.deepEqual(run.divergence?.differences.map((d) => [d.path, d.higher, d.mapped]), [['x', 0xffn, 0n], ['p', 0x80n, 0x02n]]);
+});

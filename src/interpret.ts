@@ -19,6 +19,7 @@ type Env = {
   tables: I.Table[];
   fns: (I.Routine & { run?: Exec })[];
   procs: (I.Routine & { run?: Exec })[];
+  writes: { on: boolean; mems: Set<number>[] }; // when on: the elements written in each memory
 };
 
 function toSigned(v: bigint, w: number): bigint {
@@ -156,13 +157,16 @@ function stmt(s: I.Stmt, env: Env): Exec {
         const cells = env.mems[p.slot];
         const size = BigInt(cells.length);
         const index = expr(p.index, env);
-        // A write past the end changes nothing. The index is evaluated before the value.
+        const writes = env.writes;
+        const written = writes.mems[p.slot];
+        // A write past the end changes nothing.
         return (f) => {
           const i = index(f);
           const v = value(f);
           if (i < size) {
             const n = Number(i);
             cells[n] = (cells[n] & ~field) | (v << lo);
+            if (writes.on) written.add(n);
           }
           return false;
         };
@@ -243,7 +247,7 @@ function compileRoutines(env: Env): void {
 
 // The value of an expression that reads no state, no signals, and no locals.
 export function evaluateConstant(e: I.Expr, tables: I.Table[]): bigint {
-  const env: Env = { regs: [], mems: [], sigs: [], tables, fns: [], procs: [] };
+  const env: Env = { regs: [], mems: [], sigs: [], tables, fns: [], procs: [], writes: { on: false, mems: [] } };
   return expr(e, env)([0n]);
 }
 
@@ -253,6 +257,7 @@ export class Machine {
   readonly regs: bigint[];
   readonly mems: bigint[][];
   readonly sigs: bigint[];
+  private readonly env: Env;
   private readonly combs: { slot: number; value: Eval }[];
   private readonly tickBodies: { body: Exec; frame: number }[];
 
@@ -268,7 +273,9 @@ export class Machine {
       tables: design.tables,
       fns: design.fns.map((r) => ({ ...r })),
       procs: design.procs.map((r) => ({ ...r })),
+      writes: { on: false, mems: design.mems.map(() => new Set<number>()) },
     };
+    this.env = env;
     compileRoutines(env);
     this.combs = design.comb.map((c) => ({ slot: c.signal, value: expr(c.value, env) }));
     this.tickBodies = design.ticks.map((t) => ({ body: block(t.body, env), frame: t.locals.length + 1 }));
@@ -288,6 +295,27 @@ export class Machine {
   step(): void {
     this.settle();
     this.clock();
+  }
+
+  // An expression over this machine's state and signals (one that calls no routines), as a function of the
+  // current state. `tables` are the tables its `table` nodes index.
+  evaluator(e: I.Expr, tables: I.Table[] = this.design.tables): () => bigint {
+    const x = expr(e, { ...this.env, tables, fns: [], procs: [] });
+    const none: Frame = [0n];
+    return () => x(none);
+  }
+
+  // Starts (or stops) recording which elements of each memory are written; takeWrites returns and clears them.
+  recordWrites(on: boolean): void {
+    this.env.writes.on = on;
+    for (const s of this.env.writes.mems) s.clear();
+  }
+
+  takeWrites(mem: number): number[] {
+    const set = this.env.writes.mems[mem];
+    const out = [...set];
+    set.clear();
+    return out;
   }
 
   // ----- access by name, for hosts, checks, and tools -----
