@@ -81,7 +81,7 @@ component nes {
     ppu.cpu_read = cpu_end & cpu.rw & (cpu.addr[15:13] == 1);
     ppu.cpu_write = cpu_end & !cpu.rw & (cpu.addr[15:13] == 1);
     ppu_data = cart.ciram_ce == 1 ? ciram[cat(cart.ciram_a10, ppu.bus_addr[9:0])] : cart.ppu_dout;
-    ppu.bus_din = ppu.bus_read == 1 ? ppu_data : 0; // memories drive the PPU's bus only while it reads
+    ppu.bus_din = ppu_data;
 
     cart.cpu_addr = cpu.addr;
     cart.cpu_din = cpu.dout;

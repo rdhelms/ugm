@@ -329,11 +329,13 @@ component rp2c02 {
     at_hi[7:0] = at[1] == 1 ? 0xFF : 0x00;
   }
 
+  // The pattern shift registers shift in 1s, the attribute shift registers the attribute latch, which shows when
+  // a reload is skipped.
   proc shift() {
-    bg_lo = bg_lo << 1;
-    bg_hi = bg_hi << 1;
-    at_lo = at_lo << 1;
-    at_hi = at_hi << 1;
+    bg_lo = cat(bg_lo[14:0], 1'b1);
+    bg_hi = cat(bg_hi[14:0], 1'b1);
+    at_lo = cat(at_lo[14:0], at[0]);
+    at_hi = cat(at_hi[14:0], at[1]);
   }
 
   fn nt_addr() -> u14 {
