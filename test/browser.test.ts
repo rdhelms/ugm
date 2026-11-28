@@ -30,7 +30,7 @@ after(async () => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
-async function openApp(context: BrowserContext, query = ''): Promise<Page> {
+async function openApp(context: BrowserContext, query = '?machine=square'): Promise<Page> {
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));

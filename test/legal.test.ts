@@ -112,7 +112,9 @@ test('the built site can send nothing anywhere', () => {
   for (const [k, v] of directives) assert.ok(v === "'none'" || v === "'self'", `${k} ${v}`);
   // The worker takes no policy from the page, so no built file may use any way of reaching the network.
   const network = /\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bWebTransport\b|\bEventSource\b|\bsendBeacon\b|\bRTCPeerConnection\b|\bimportScripts\b|\bhttps?:\/\/|\bwss?:\/\//;
-  const found = files(dist).filter((f) => network.test(readFileSync(f, 'utf8'))).map((f) => relative(dist, f));
+  // machines.js is exempt: the check above holds it to exactly one exported JSON value of description texts.
+  const code = files(dist).filter((f) => relative(dist, f) !== 'machines.js');
+  const found = code.filter((f) => network.test(readFileSync(f, 'utf8'))).map((f) => relative(dist, f));
   assert.deepEqual(found, []);
 });
 
