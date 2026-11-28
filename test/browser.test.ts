@@ -285,6 +285,18 @@ describe('the browser host', () => {
     await context.close();
   });
 
+  for (const game of ['sparkfall', 'glide']) {
+    test(`opens ${game}, a game built from another directory's components, and runs it compiled`, async () => {
+      const context = await browser.newContext();
+      const page = await openApp(context, `?machine=${game}`);
+      assert.match((await page.textContent('#title'))!, new RegExp(`root ${game} — compiled$`));
+      const start = await tickOf(page);
+      await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, start);
+      assert.equal(await page.isHidden('#error'), true);
+      await context.close();
+    });
+  }
+
   test('plays audio outputs through an AudioWorklet at the declared rate', async () => {
     const context = await browser.newContext();
     // Record every audio context the page makes, and tap what reaches each destination.
