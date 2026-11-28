@@ -14,8 +14,6 @@ The owner's words, which bind every session:
 - "I also don't want this app to be a patchwork collection of individual emulators and interpreters - I want to aim
   more for a universal, generalized, and provably accurate app that can handle as wide a variety of past and future
   games as possible."
-- On the earlier project, rdhelms/daventry-ai: "I guess I’m ok with it being used for ideas if those ideas are
-  actually good…but I don’t want this project to inherit anything counter-productive from the daventry-ai project"
 - "In general I prefer language that can only mean one thing and can't be accidentally confused with multiple
   interpretations or possible misinterpretations."
 - "And also in general I want to make sure the "prefer the general mechanism to the special case" idea is also being
