@@ -44,12 +44,21 @@ let previous = new Map<string, bigint>(); // values in the last state view, to m
 
 // ----- opening a description -----------------------------------------------------------------------------------
 
-// `roots`: the components that can be the root, when the listing knows them; otherwise the runner finds them.
+// `roots`: the components that can be the root, lowest level first, when the listing knows them; the first opens
+// unless `root` names another, and the person can choose among them. Otherwise the runner finds them, and asks.
 function open(sources: Source[], label: string, root: string | null = null, content: Content = null, roots: string[] | null = null): void {
   delete document.body.dataset.ready; // set again once the description is open and its input is mapped
   opening = { sources, label, content, roots };
-  el('root-choice').hidden = true;
-  post({ t: 'open', sources, root, roots, tier: el<HTMLSelectElement>('tier').value as TierChoice });
+  const chosen = root ?? roots?.[0] ?? null;
+  showRoots(roots ?? [], chosen);
+  post({ t: 'open', sources, root: chosen, roots, tier: el<HTMLSelectElement>('tier').value as TierChoice });
+}
+
+function showRoots(roots: string[], chosen: string | null): void {
+  const sel = el<HTMLSelectElement>('root');
+  sel.replaceChildren(...roots.map((r) => make('option', { value: r, textContent: r })));
+  if (chosen !== null) sel.value = chosen;
+  el('root-choice').hidden = roots.length < 2;
 }
 
 async function onOpened(info: HostInfo, root: string, design: string, tier: string): Promise<void> {
@@ -147,12 +156,9 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'opened':
       void onOpened(m.info, m.root, m.design, m.tier);
       return;
-    case 'choose': {
-      const sel = el<HTMLSelectElement>('root');
-      sel.replaceChildren(...m.roots.map((r) => make('option', { value: r, textContent: r })));
-      el('root-choice').hidden = false;
-      return;
-    }
+    case 'choose':
+      if (opening) opening.roots = m.roots;
+      return showRoots(m.roots, null);
     case 'error':
       return showError(m.message);
     case 'frame': {
