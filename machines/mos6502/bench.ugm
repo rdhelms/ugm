@@ -1,4 +1,5 @@
-// A 6502 on a bus with 64 KiB of RAM at every address: the machine that the SingleStepTests corpus assumes.
+// A 6502 on a bus with 64 KiB of RAM at every address: the machine that the SingleStepTests corpus assumes. Its
+// interrupt and control inputs are held at their inactive levels.
 
 component ram64k {
   in addr: u16;
@@ -29,5 +30,11 @@ component mos6502_bench {
     ram.din = data;
     ram.we = !cpu.rw;
     cpu.din = data;
+    cpu.clock_enable = 1;
+    cpu.decimal_enable = 1;
+    cpu.irq = 0;
+    cpu.nmi = 0;
+    cpu.res = 0;
+    cpu.rdy = 1;
   }
 }
