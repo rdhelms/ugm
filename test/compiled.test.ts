@@ -315,11 +315,10 @@ test('the 6502 agrees with the reference interpreter on a running program', () =
   if (r) assert.fail(describe(r));
 });
 
-// Every component of every machine, taken as the root, from random states, with random values on its inputs. A
-// component that its own machine's sources do not complete is elaborated with the sources of every machine.
+// Every component of every machine, taken as the root, from random states, with random values on its inputs. Each
+// is elaborated with the sources its machine needs (machineSources): its own and those of the machines it uses.
 test('every component of every machine agrees with the reference interpreter from random states and inputs', (t) => {
   const dirs = readdirSync(join(root, 'machines')).sort();
-  const everything = sources(...dirs.map((dir) => `machines/${dir}`));
   for (const dir of dirs) {
     const own = sources(`machines/${dir}`);
     const srcs = machineSources(dir);
@@ -327,13 +326,10 @@ test('every component of every machine agrees with the reference interpreter fro
     const checked: string[] = [];
     for (const name of names) {
       let d: Design | null = null;
-      for (const from of [srcs, everything]) {
-        try {
-          d = elaborate(from, name);
-          break;
-        } catch {
-          // a component that cannot be a root, such as one with a parameter that has no default
-        }
+      try {
+        d = elaborate(srcs, name);
+      } catch {
+        // a component that cannot be a root, such as one with a parameter that has no default
       }
       if (!d) continue;
       checked.push(name);
