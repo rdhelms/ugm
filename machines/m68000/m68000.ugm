@@ -5,7 +5,10 @@
 // counts of each instruction; Jorge Cwik's "Yet Another Cycle Hunting Table" (YACHT) and his notes on the clock
 // counts of DIVU and DIVS for the order of the bus cycles within each instruction. Where those sources leave a
 // detail open, the detail is that of the SingleStepTests 680x0 corpus: the order of the words of an exception
-// frame, and the program counter that an address error pushes.
+// frame; the program counter that an address error pushes, and bit 3 of its information word; what (An)+ and
+// -(An) hold after an address error; the flags that the manuals leave undefined (CHK, ABCD, SBCD, NBCD, and
+// DIVU and DIVS on overflow and on a zero divisor); the carry of ASR by more bits than the operand has; the
+// test that ends DIVS early on overflow; and the program counter that a zero divisor pushes.
 //
 // One tick is one clock. The processor runs one bus cycle or idle period at a time:
 //
@@ -145,6 +148,7 @@ component m68000 {
 
   // ----- the instruction in progress -----
   reg opcode: u16;
+  reg start: u32; // the address of the instruction
   reg family: u6;
   reg stage: u5;
   reg size: u2;
@@ -181,6 +185,7 @@ component m68000 {
   reg exc_info: u16;
   reg exc_sp: u32;
   reg exc_pre: u8;
+  reg faulted: u1; // 1 when the micro-step running has started an exception
 
   comb {
     let busy: u1 = cycle != IDLE && clock >= 2;
@@ -245,11 +250,19 @@ component m68000 {
   }
 
   // Runs the instruction's micro-steps until one of them chooses the next cycle or ends the instruction.
+  // A fault in a micro-step (an address error, or a trap) starts exception processing in place of whatever that
+  // micro-step chose next.
   proc advance() {
     scheduled = 0;
     for k: u5 in 0..24 {
       if scheduled == 0 && boundary == 0 {
         run();
+        if faulted == 1 {
+          faulted = 0;
+          family = F_EXCEPTION;
+          stage = 0;
+          scheduled = 0;
+        }
       }
     }
   }
@@ -571,8 +584,7 @@ component m68000 {
 
   // Starts exception processing: `pre` idle clocks, the frame, the vector, and the first two prefetches.
   proc exception(vector: u8, pushed: u32, pre: u8) {
-    family = F_EXCEPTION;
-    stage = 0;
+    faulted = 1;
     exc_vector = vector;
     exc_pc = pushed;
     exc_pre = pre;
@@ -583,7 +595,7 @@ component m68000 {
     exception(V_ADDRESS_ERROR, prefetch_at - 4, 4);
     exc_group0 = 1;
     exc_access = at;
-    exc_info = (opcode & 0xFFE0) | zext(cat(reading, 1'b0, code), 16);
+    exc_info = (opcode & 0xFFE0) | zext(cat(reading, code[1:0] == 2, code), 16); // bit 3: a program access
   }
 
   // Frame order: PC low, SR, PC high; an address error then adds IR, access address low, information word, and
@@ -666,6 +678,7 @@ component m68000 {
   // Decodes prefetch0 as the next instruction.
   proc decode() {
     opcode = prefetch0;
+    start = prefetch_at - 4;
     stage = 0;
     let o: u16 = prefetch0;
     let m: u3 = o[5:3];
@@ -991,8 +1004,14 @@ component m68000 {
           0 => { set_d(dreg, size, src); logic_flags(src, size); np(); stage = 15; }
           1 => { a[dreg] = sx(src, size); np(); stage = 15; }
           2 => { ea = a[dreg]; stage = 5; }
-          3 => { ea = a[dreg]; a[dreg] = a[dreg] + step_of(dreg, size); stage = 5; }
-          4 => { a[dreg] = a[dreg] - step_of(dreg, size); ea = a[dreg]; np(); stage = 7; }
+          3 => { ea = a[dreg]; stage = 5; } // An advances once the write is done
+          4 => {
+            // -(An): a long moves An down one word before its first write and one more after its second
+            a[dreg] = a[dreg] - (size == LONG ? 2 : step_of(dreg, size));
+            ea = a[dreg] - (size == LONG ? 2 : 0);
+            np();
+            stage = 7;
+          }
           5 => { ea = a[dreg] + sext(prefetch1, 32); np(); stage = 5; }
           6 => { idle(2); stage = 3; }
           _ => {
@@ -1009,11 +1028,23 @@ component m68000 {
         }
       }
       3 => { ea = indexed(a[dreg], prefetch1); np(); stage = 5; }
-      4 => { ea = cat(ehi, prefetch1); count = 1; stage = 5; } // (xxx).l: its second word is fetched after the write
+      4 => {
+        // (xxx).l: after a memory source, its second word is fetched after the write
+        ea = cat(ehi, prefetch1);
+        if src_is_register_or_immediate() == 1 {
+          np();
+        } else {
+          count = 1;
+        }
+        stage = 5;
+      }
       5 => { logic_flags(src, size); stage = 6; }
       6 => {
         ea_write(src, 0);
         if wdone == 1 {
+          if dmode == 3 {
+            a[dreg] = a[dreg] + step_of(dreg, size);
+          }
           stage = 8;
         }
       }
@@ -1023,6 +1054,9 @@ component m68000 {
         }
         ea_write(src, 1);
         if wdone == 1 {
+          if size == LONG {
+            a[dreg] = a[dreg] - 2;
+          }
           finish();
         }
       }
@@ -1230,7 +1264,11 @@ component m68000 {
     match family {
       F_TST => { res = x; logic_flags(x, size); }
       F_SCC => { res = cond(kind) == 1 ? 0xFF : 0; }
-      F_NBCD => { res = bcd(1, 0, x[7:0]); }
+      F_NBCD => {
+        let r: u10 = bcd(1, 0, x[7:0]);
+        res = zext(r[7:0], 32);
+        bcd_flags(r);
+      }
       _ => {
         match kind {
           0 => { res = addsub(1, 0, x, sr[4], size)[31:0]; arith_flags(1, 0, x, sr[4], size, 0, 1); }
@@ -1284,72 +1322,82 @@ component m68000 {
     }
   }
 
-  // ABCD (sub = 0) and SBCD (sub = 1) of y into x, with X; NBCD is SBCD from 0. Sets the flags: X and C from the
-  // decimal carry, Z cleared when the result is not zero, N from the result, V from the correction.
-  fn bcd(sub: u1, x: u8, y: u8) -> u32 {
-    let xin: u8 = zext(sr[4], 8);
-    var lo: u9 = sub == 1 ? zext(x[3:0], 9) - zext(y[3:0], 9) - zext(xin, 9) : zext(x[3:0], 9) + zext(y[3:0], 9) + zext(xin, 9);
-    var hi: u9 = 0;
-    let binary: u9 = sub == 1 ? zext(x, 9) - zext(y, 9) - zext(xin, 9) : zext(x, 9) + zext(y, 9) + zext(xin, 9);
-    var r: u9 = binary;
+  // ABCD (sub = 0) and SBCD (sub = 1) of y into x, with X; NBCD is SBCD from 0. Returns cat(carry, overflow,
+  // result). The decimal correction adds (or subtracts) 6 when the low digit is not decimal or carries (borrows),
+  // and 0x60 when the high digit is not decimal or carries (borrows). V is set when the correction changes bit 7
+  // from 0 to 1 (ABCD) or from 1 to 0 (SBCD).
+  fn bcd(sub: u1, x: u8, y: u8) -> u10 {
+    let xin: u1 = sr[4];
     if sub == 0 {
-      if lo > 9 {
-        r = r + 6;
-      }
-      if r > 0x99 {
-        r = r + 0x60;
-      }
-    } else {
-      if lo[8] == 1 || lo > 9 {
-        r = r - 6;
-      }
-      if binary[8] == 1 {
-        r = r - 0x60;
-      }
+      let b: u10 = zext(x, 10) + zext(y, 10) + zext(xin, 10);
+      let low: u5 = zext(x[3:0], 5) + zext(y[3:0], 5) + zext(xin, 5);
+      let r1: u10 = b + ((b[3:0] > 9 || low > 15) ? 6 : 0);
+      let carry: u1 = r1 >= 0xA0;
+      let r: u10 = carry == 1 ? r1 + 0x60 : r1;
+      return cat(carry, b[7] == 0 && r[7] == 1, r[7:0]);
     }
-    hi = r;
-    return zext(hi, 32);
+    let b: u10 = zext(x, 10) - zext(y, 10) - zext(xin, 10);
+    let low: u6 = zext(x[3:0], 6) - zext(y[3:0], 6) - zext(xin, 6);
+    let low_fix: u10 = low[5] == 1 ? 6 : 0;
+    let r: u10 = b - low_fix - (b[9] == 1 ? 0x60 : 0);
+    let carry: u1 = (b - low_fix)[9];
+    return cat(carry, b[7] == 1 && r[7] == 0, r[7:0]);
   }
 
+  // The flags of ABCD SBCD NBCD from bcd(): X and C from the carry, N from the result, Z cleared when the result
+  // is not zero, V from the correction.
+  proc bcd_flags(r: u10) {
+    sr[4:0] = cat(r[9], r[7], r[7:0] == 0 && sr[2] == 1, r[8], r[9]);
+  }
+
+  // ADDX SUBX ABCD SBCD. The memory form -(Ay),-(Ax) reads the source, then the destination, each long low word
+  // first with the address register moving one word at a time; it writes a long's low word, prefetches, and
+  // then writes the high word.
   proc run_x() {
+    let long: u1 = size == LONG;
     match stage {
       0 => {
         if smode == 0 {
           xop(d[dreg], d[sreg]);
           set_d(dreg, size, res);
           np();
-          stage = 5;
+          stage = 12;
         } else {
-          ea_start(4, sreg, size);
+          idle(2);
           stage = 1;
         }
       }
       1 => {
-        ea_step(1, 1);
-        if edone == 1 {
-          src = ev;
-          ea_start(4, dreg, size);
-          stage = 2;
-        }
+        a[sreg] = a[sreg] - (long == 1 ? 2 : step_of(sreg, size));
+        read(a[sreg], size == BYTE, data_fc());
+        stage = long == 1 ? 2 : 3;
       }
-      2 => {
-        ea_step(1, 0);
-        if edone == 1 {
-          xop(ev, src);
-          np();
-          stage = 3;
-        }
-      }
+      2 => { ehi = latched; a[sreg] = a[sreg] - 2; read(a[sreg], 0, data_fc()); stage = 3; }
       3 => {
-        ea_write(res, 1);
-        if wdone == 1 {
-          finish();
+        src = long == 1 ? cat(latched, ehi) : zext(got(size == BYTE), 32);
+        a[dreg] = a[dreg] - (long == 1 ? 2 : step_of(dreg, size));
+        read(a[dreg], size == BYTE, data_fc());
+        stage = long == 1 ? 4 : 5;
+      }
+      4 => { ehi = latched; a[dreg] = a[dreg] - 2; read(a[dreg], 0, data_fc()); stage = 5; }
+      5 => {
+        let x: u32 = long == 1 ? cat(latched, ehi) : zext(got(size == BYTE), 32);
+        xop(x, src);
+        if long == 1 {
+          write(a[dreg] + 2, 0, res[15:0]);
+          stage = 6;
+        } else {
+          np();
+          stage = 8;
         }
       }
-      5 => {
-        if family == F_BCD || size == LONG {
+      6 => { np(); stage = 7; }
+      7 => { write(a[dreg], 0, res[31:16]); stage = 13; }
+      8 => { write(a[dreg], size == BYTE, res[15:0]); stage = 13; }
+      12 => {
+        if family == F_BCD || long == 1 {
           idle(family == F_BCD ? 2 : 4);
-          stage = 6;
+          stage = 13;
         } else {
           finish();
         }
@@ -1364,18 +1412,10 @@ component m68000 {
       res = addsub(kind[0], x, y, sr[4], size)[31:0];
       arith_flags(kind[0], x, y, sr[4], size, 0, 1);
     } else {
-      let r: u32 = bcd(kind[0], x[7:0], y[7:0]);
-      res = r;
-      bcd_flags(kind[0], x[7:0], y[7:0], r);
+      let r: u10 = bcd(kind[0], x[7:0], y[7:0]);
+      res = zext(r[7:0], 32);
+      bcd_flags(r);
     }
-  }
-
-  proc bcd_flags(sub: u1, x: u8, y: u8, r: u32) {
-    let carry: u1 = r[8];
-    let v: u8 = r[7:0];
-    let binary: u9 = sub == 1 ? zext(x, 9) - zext(y, 9) - zext(sr[4], 9) : zext(x, 9) + zext(y, 9) + zext(sr[4], 9);
-    let ov: u1 = sub == 1 ? (binary[7] == 1 && v[7] == 0) : (binary[7] == 0 && v[7] == 1);
-    sr[4:0] = cat(carry, v[7], v == 0 && sr[2] == 1, ov, carry);
   }
 
   proc run_cmpm() {
@@ -1506,12 +1546,22 @@ component m68000 {
           F_JMP => { jump(target); np(); stage = 14; }
           F_JSR => { jump(target); np(); stage = 10; }
           F_LEA => { a[dreg] = target; np(); stage = 15; }
-          _ => { a[7] = a[7] - 4; write(a[7], 0, target[31:16]); stage = 12; }
+          _ => {
+            if smode == 7 && (sreg == 0 || sreg == 1) {
+              a[7] = a[7] - 4;
+              write(a[7], 0, target[31:16]);
+              stage = 12;
+            } else {
+              np();
+              stage = 13;
+            }
+          }
         }
       }
       10 => { a[7] = a[7] - 4; write(a[7], 0, res[31:16]); stage = 11; }
       11 => { write(a[7] + 2, 0, res[15:0]); stage = 14; }
       12 => { write(a[7] + 2, 0, target[15:0]); stage = (smode == 7 && (sreg == 0 || sreg == 1)) ? 14 : 15; }
+      13 => { a[7] = a[7] - 4; write(a[7], 0, target[31:16]); stage = 12; }
       14 => { np(); stage = 15; }
       _ => { finish(); }
     }
@@ -1519,18 +1569,20 @@ component m68000 {
 
   proc run_return() {
     match stage {
+      // RTS reads the PC high word, then the low word. RTR and RTE read the PC high word, then the word for CCR or
+      // SR, then the PC low word.
       0 => {
         if family == F_RTS {
           read(a[7], 0, data_fc());
           stage = 2;
         } else {
-          read(a[7], 0, data_fc());
+          read(a[7] + 2, 0, data_fc());
           stage = 1;
         }
       }
-      1 => { src = zext(latched, 32); read(a[7] + 2, 0, data_fc()); stage = 3; }
+      1 => { target[31:16] = latched; read(a[7], 0, data_fc()); stage = 3; }
       2 => { target[31:16] = latched; read(a[7] + 2, 0, data_fc()); stage = 4; }
-      3 => { target[31:16] = latched; read(a[7] + 4, 0, data_fc()); stage = 4; }
+      3 => { src = zext(latched, 32); read(a[7] + 4, 0, data_fc()); stage = 4; }
       4 => {
         target[15:0] = latched;
         a[7] = a[7] + (family == F_RTS ? 4 : 6);
@@ -1662,14 +1714,16 @@ component m68000 {
             }
           }
           _ => {
+            // Z from Dn; V and C cleared; N from Dn when the instruction traps, kept when it does not.
             let v: u16 = d[dreg][15:0];
             let bound: u16 = src[15:0];
-            if v[15] == 1 {
+            sr[2:0] = cat(v == 0, 2'b00);
+            if sgt(v, bound) == 1 {
+              sr[3] = v[15];
+              exception(V_CHK, prefetch_at - 4, 4);
+            } else if v[15] == 1 {
               sr[3] = 1;
-              exception(V_CHK, prefetch_at - 4, 4);
-            } else if slt(bound, v) == 1 {
-              sr[3] = 0;
-              exception(V_CHK, prefetch_at - 4, 4);
+              exception(V_CHK, prefetch_at - 4, 6);
             } else {
               idle(6);
               family = F_NOP;
@@ -1706,6 +1760,7 @@ component m68000 {
     var last: u1 = 0;
     var xb: u1 = sr[4];
     var ov: u1 = 0;
+    let width: u8 = sz == 0 ? 8 : (sz == 1 ? 16 : 32);
     for k: u7 in 0..64 {
       if zext(k, 8) < n {
         let r: u33 = shift1(t, left, v, sz, xb);
@@ -1713,7 +1768,8 @@ component m68000 {
           ov = 1;
         }
         v = r[31:0];
-        last = r[32];
+        // ASR: once every bit of the operand has been shifted out, the bit shifted out is 0
+        last = t == 0 && left == 0 && zext(k, 8) >= width ? 0 : r[32];
         if t != 3 {
           xb = last;
         }
@@ -1808,9 +1864,10 @@ component m68000 {
             _ => { res = ev; }
           }
           np();
-          stage = kind == 0 ? 6 : 3;
+          stage = kind == 0 ? (dmode == 7 && dreg == 4 ? 5 : 6) : 3;
         }
       }
+      5 => { idle(2); stage = 6; } // BTST Dn,#
       3 => {
         ea_write(res, 1);
         if wdone == 1 {
@@ -1847,12 +1904,13 @@ component m68000 {
             divide_by_zero();
           } else {
             divide();
-            np();
-            stage = 2;
+            idle(count);
+            stage = 4;
           }
         }
       }
       2 => { idle(count); stage = 3; }
+      4 => { np(); stage = 3; }
       _ => { finish(); }
     }
   }
@@ -1877,18 +1935,20 @@ component m68000 {
     count = 34 + ones + ones;
   }
 
+  // A zero divisor: N, Z, V and C cleared; 8 clocks; the frame holds the address of the instruction.
   proc divide_by_zero() {
-    exception(V_ZERO_DIVIDE, prefetch_at - 4, 4);
+    sr[3:0] = 0;
+    exception(V_ZERO_DIVIDE, start, 8);
   }
 
-  // DIVU and DIVS, with the clock counts that follow from their algorithm (Jorge Cwik).
+  // DIVU and DIVS, with the clock counts that follow from their algorithm (Jorge Cwik); the test that ends
+  // DIVS early on overflow is that of the corpus. `count` is the idle clocks before the last prefetch.
   proc divide() {
     let dividend: u32 = d[dreg];
     let divisor: u16 = src[15:0];
     if kind == 0 {
       if dividend[31:16] >= divisor {
-        sr[1:0] = 2'b10;
-        sr[3] = 1;
+        sr[1:0] = 2'b10; // overflow: V set, C cleared, N and Z kept, Dn unchanged
         count = 6;
       } else {
         let q: u32 = dividend / zext(divisor, 32);
@@ -1919,16 +1979,15 @@ component m68000 {
       let ad: u32 = neg_dividend == 1 ? 0 - dividend : dividend;
       let av: u16 = neg_divisor == 1 ? 0 - divisor : divisor;
       var cycles: u8 = neg_dividend == 1 ? 7 : 6;
-      if ad[31:16] >= av {
+      // Overflow, found before dividing: the magnitude of the quotient would be 0x8000 or more.
+      if (ad >> 15) >= zext(av, 32) {
         sr[1:0] = 2'b10;
-        sr[3] = 1;
-        count = cycles + cycles + 4 - 4;
+        count = cycles + cycles;
       } else {
         let q: u32 = ad / zext(av, 32);
         let r: u32 = ad % zext(av, 32);
         let sq: u32 = neg_dividend != neg_divisor ? 0 - q : q;
         let sr16: u32 = neg_dividend == 1 ? 0 - r : r;
-        let fits: u1 = (neg_dividend != neg_divisor) ? q <= 0x8000 : q <= 0x7FFF;
         cycles = cycles + 55;
         if neg_divisor == 0 {
           if neg_dividend == 0 {
@@ -1944,13 +2003,8 @@ component m68000 {
           }
           aq = aq << 1;
         }
-        if fits == 1 {
-          d[dreg] = cat(sr16[15:0], sq[15:0]);
-          set_nzvc(sq[15], sq[15:0] == 0, 0, 0);
-        } else {
-          sr[1:0] = 2'b10;
-          sr[3] = 1;
-        }
+        d[dreg] = cat(sr16[15:0], sq[15:0]);
+        set_nzvc(sq[15], sq[15:0] == 0, 0, 0);
         count = cycles + cycles - 4;
       }
     }
@@ -1995,6 +2049,9 @@ component m68000 {
           read(ea, 0, data_fc());
           stage = 13;
         } else if (mask >> count[3:0])[0] == 1 {
+          if smode == 3 {
+            a[sreg] = ea + 2; // what (An)+ holds if this read is an address error
+          }
           read(ea, 0, data_fc());
           stage = size == LONG ? 11 : 12;
         } else {
