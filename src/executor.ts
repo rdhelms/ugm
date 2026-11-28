@@ -31,6 +31,8 @@ export interface Executor {
   // Copies every element of a memory whose elements are at most 32 bits wide into `into`, which has its size.
   copyMemory(slot: number, into: Uint32Array): void;
   signalValue(slot: number): bigint;
+  // The value of a signal of at most 32 bits, as a number.
+  signalNumber(slot: number): number;
   setSignalValue(slot: number, value: bigint): void;
 
   // Access by path, for hosts, checks, and tools.

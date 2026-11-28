@@ -336,6 +336,10 @@ export class Machine implements Executor {
     return this.sigs[slot];
   }
 
+  signalNumber(slot: number): number {
+    return Number(this.sigs[slot]);
+  }
+
   setSignalValue(slot: number, value: bigint): void {
     this.sigs[slot] = value;
   }

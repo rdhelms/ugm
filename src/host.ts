@@ -119,18 +119,19 @@ export class Session {
     const frames: VideoFrame[] = [];
     const samples = h.audio.map((a) => a.channels.map(() => [] as number[]));
     const start = this.ticks;
+    // Frame, strobe, and channel signals are at most 32 bits wide. A channel's value is read as two's complement.
+    const audio = h.audio.map((a, k) => ({
+      strobe: a.strobe,
+      channels: a.channels.map((c, j) => ({ slot: c, shift: 32 - this.design.signals[c].width, out: samples[k][j] })),
+    }));
     const visit = (n: number): boolean => {
       for (const v of h.video) {
-        if (m.signalValue(v.frame) === 1n) frames.push(this.frame(v.name, v.mem, v.width, v.height, start + n));
+        if (m.signalNumber(v.frame) === 1) frames.push(this.frame(v.name, v.mem, v.width, v.height, start + n));
       }
-      h.audio.forEach((a, k) => {
-        if (m.signalValue(a.strobe) !== 1n) return;
-        a.channels.forEach((c, j) => {
-          const bits = this.design.signals[c].width;
-          const v = m.signalValue(c);
-          samples[k][j].push(Number(v >= 1n << BigInt(bits - 1) ? v - (1n << BigInt(bits)) : v));
-        });
-      });
+      for (const a of audio) {
+        if (m.signalNumber(a.strobe) !== 1) continue;
+        for (const c of a.channels) c.out.push((m.signalNumber(c.slot) << c.shift) >> c.shift);
+      }
       return options.untilFrame === true && frames.length > 0;
     };
     const ran = m.run(ticks, this.watch, visit);

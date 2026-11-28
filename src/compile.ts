@@ -6,8 +6,10 @@
 // lockstep.ts checks that it does. It differs only in how it holds values:
 //   - A value of at most 32 bits is a JavaScript number, and every operation on it is written so that the result is
 //     again an integer in 0 .. 2^w - 1. A wider value is a bigint, as in the reference interpreter.
-//   - Registers and signals of at most 32 bits live in one Uint32Array each; wider ones in arrays of bigints. Each
-//     memory and table of at most 32 bits lives in the smallest typed array that holds its elements.
+//   - A register or signal of at most 30 bits is a JavaScript variable of the compiled program (a value that the
+//     engine always holds as a small integer); one of 31 or 32 bits is an element of a Uint32Array; a wider one is
+//     an element of an array of bigints. Each memory and table of at most 32 bits lives in the smallest typed array
+//     that holds its elements.
 //   - Locals of routines and tick bodies are JavaScript local variables; routines are JavaScript functions.
 // The state is reached from outside only through the Executor interface, by slot, as exact bigints, so state
 // tools, snapshots, and hashes are the same as on every other executor.
@@ -52,25 +54,52 @@ const bsar = (a, b, w) => BigInt.asUintN(w, BigInt.asIntN(w, a) >> BigInt(b >= w
 
 // The largest subject width for which a match whose patterns have "?" bits is compiled to a lookup table.
 const DISPATCH_BITS = 12;
+// Registers and signals of at most this many bits are variables of the compiled program.
+const VARIABLE_BITS = 30;
+
+type Value = number | bigint;
+type Instance = {
+  settle: () => void;
+  clock: () => void;
+  run: (ticks: number, visit: (n: number) => boolean) => number; // watches the host's frame and strobe signals
+  runWatching: (ticks: number, watch: readonly number[], visit: (n: number) => boolean) => number;
+  getReg: (slot: number) => Value;
+  setReg: (slot: number, v: Value) => void;
+  getSig: (slot: number) => Value;
+  setSig: (slot: number, v: Value) => void;
+};
 
 type Program = {
   source: string;
-  create: (R: Uint32Array, RW: bigint[], S: Uint32Array, SW: bigint[], M: Cells[], T: Cells[], D: Uint16Array[]) => { settle: () => void; clock: () => void };
-  regPos: number[]; // the index of each register in R (at most 32 bits) or RW (wider)
-  sigPos: number[];
-  regCount: [number, number]; // registers in R, in RW
-  sigCount: [number, number];
+  create: (R: Uint32Array, RW: bigint[], S: Uint32Array, SW: bigint[], M: Cells[], T: Cells[], D: Uint16Array[]) => Instance;
+  counts: { R: number; RW: number; S: number; SW: number };
+  hostWatch: number[]; // the frame and strobe signals of the host interface
   tables: Cells[];
   dispatch: Uint16Array[];
-  runs: Map<string, (settle: () => void, clock: () => void, S: Uint32Array, SW: bigint[]) => (n: number, visit: (n: number) => boolean) => number>;
 };
+
+// Where the compiled program keeps each register or signal: a variable, or an element of one of its arrays.
+function homes(items: { width: number }[], prefix: string, narrow: string, wide: string, counts: Record<string, number>): string[] {
+  return items.map((x, i) => {
+    if (x.width <= VARIABLE_BITS) return `${prefix}${i}`;
+    const a = isNumber(x.width) ? narrow : wide;
+    return `${a}[${counts[a]++}]`;
+  });
+}
+
+// A switch over slots that reads or writes each home.
+function accessors(name: string, h: string[]): string {
+  const get = h.map((x, i) => `case ${i}: return ${x};`).join('\n');
+  const set = h.map((x, i) => `case ${i}: ${x} = v; break;`).join('\n');
+  return `function get${name}(i) {\nswitch (i) {\n${get}\n}\n}\nfunction set${name}(i, v) {\nswitch (i) {\n${set}\n}\n}`;
+}
 
 class Generator {
   readonly d: I.Design;
-  readonly regPos: number[] = [];
-  readonly sigPos: number[] = [];
-  readonly regCount: [number, number] = [0, 0];
-  readonly sigCount: [number, number] = [0, 0];
+  readonly counts = { R: 0, RW: 0, S: 0, SW: 0 };
+  readonly regHome: string[];
+  readonly sigHome: string[];
+  readonly hostWatch: number[];
   readonly dispatch: Uint16Array[] = [];
   private readonly readers = new Map<string, string>(); // bounds-checked readers of memories and tables
   private temps = 0;
@@ -82,8 +111,9 @@ class Generator {
 
   constructor(d: I.Design) {
     this.d = d;
-    for (const r of d.regs) this.regPos.push(this.regCount[isNumber(r.width) ? 0 : 1]++);
-    for (const s of d.signals) this.sigPos.push(this.sigCount[isNumber(s.width) ? 0 : 1]++);
+    this.regHome = homes(d.regs, 'r', 'R', 'RW', this.counts);
+    this.sigHome = homes(d.signals, 's', 'S', 'SW', this.counts);
+    this.hostWatch = [...new Set([...d.host.video.map((v) => v.frame), ...d.host.audio.map((a) => a.strobe)])];
   }
 
   source(): string {
@@ -94,13 +124,34 @@ class Generator {
     d.ticks.forEach((t, i) => parts.push(this.routine(`B${i}`, { name: t.instance, params: [], locals: t.locals, body: t.body }, null)));
     parts.push(this.settle());
     parts.push(`function clock() {\n${d.ticks.map((_, i) => `B${i}();`).join('\n')}\n}`);
+    const one = (slot: number): string => `${this.sigHome[slot]} === ${isNumber(d.signals[slot].width) ? '1' : '1n'}`;
+    const check = this.hostWatch.length ? `if (${this.hostWatch.map(one).join(' || ')}) { if (visit(n)) { clock(); return n + 1; } }\n` : '';
+    parts.push(`function run(ticks, visit) {\nlet n = 0;\nfor (; n < ticks; n++) {\nsettle();\n${check}clock();\n}\nreturn n;\n}`);
+    parts.push(`function runWatching(ticks, watch, visit) {
+let n = 0;
+for (; n < ticks; n++) {
+settle();
+for (let k = 0; k < watch.length; k++) {
+const v = getSig(watch[k]);
+if (v === 1 || v === 1n) {
+if (visit(n)) { clock(); return n + 1; }
+break;
+}
+}
+clock();
+}
+return n;
+}`);
+    parts.push(accessors('Reg', this.regHome), accessors('Sig', this.sigHome));
+    const variables = [...this.regHome, ...this.sigHome].filter((h) => !h.includes('['));
     const head = [
+      ...(variables.length ? [`let ${variables.map((v) => `${v} = 0`).join(', ')};`] : []),
       ...d.mems.map((_, i) => `const M${i} = M[${i}];`),
       ...d.tables.map((_, i) => `const T${i} = T[${i}];`),
       ...this.dispatch.map((_, i) => `const D${i} = D[${i}];`),
       ...this.readers.values(),
     ];
-    return `"use strict";\n${PRELUDE}\nreturn function create(R, RW, S, SW, M, T, D) {\n${head.join('\n')}\n${parts.join('\n')}\nreturn { settle, clock };\n};\n`;
+    return `"use strict";\n${PRELUDE}\nreturn function create(R, RW, S, SW, M, T, D) {\n${head.join('\n')}\n${parts.join('\n')}\nreturn { settle, clock, run, runWatching, getReg, setReg, getSig, setSig };\n};\n`;
   }
 
   private settle(): string {
@@ -119,7 +170,7 @@ class Generator {
       const s = this.d.signals[c.signal];
       const value = this.expr(c.value);
       out.push(...this.pending.splice(0));
-      out.push(`${isNumber(s.width) ? 'S' : 'SW'}[${this.sigPos[c.signal]}] = ${value};`);
+      out.push(`${this.sigHome[c.signal]} = ${value};`);
     }
     this.shared = null;
     return `function settle() {\n${out.join('\n')}\n}`;
@@ -143,7 +194,7 @@ class Generator {
   private stmt(s: I.Stmt, ret: number | null): string {
     switch (s.k) {
       case 'set': return this.set(s);
-      case 'if': return `if (${this.expr(s.cond)}) {\n${this.block(s.then, ret)}\n} else {\n${this.block(s.else, ret)}\n}`;
+      case 'if': return `if (${this.test(s.cond)}) {\n${this.block(s.then, ret)}\n} else {\n${this.block(s.else, ret)}\n}`;
       case 'match': return this.match(s, ret);
       case 'for': {
         const w = this.localWidths[s.local];
@@ -170,7 +221,7 @@ class Generator {
     };
     if (p.k === 'local') return `l${p.slot} = ${merge(`l${p.slot}`)};`;
     if (p.k === 'reg') {
-      const t = `${isNumber(pw) ? 'R' : 'RW'}[${this.regPos[p.slot]}]`;
+      const t = this.regHome[p.slot];
       return `${t} = ${merge(t)};`;
     }
     // A write past the end of a memory changes nothing.
@@ -243,8 +294,8 @@ class Generator {
     const w = e.w;
     switch (e.k) {
       case 'const': return lit(e.v, w);
-      case 'reg': return `${isNumber(w) ? 'R' : 'RW'}[${this.regPos[e.slot]}]`;
-      case 'sig': return `${isNumber(w) ? 'S' : 'SW'}[${this.sigPos[e.slot]}]`;
+      case 'reg': return this.regHome[e.slot];
+      case 'sig': return this.sigHome[e.slot];
       case 'local': return `l${e.slot}`;
       case 'mem': return this.read(`M${e.slot}`, this.d.mems[e.slot].size, w, e.index);
       case 'table': return this.read(`T${e.table}`, this.d.tables[e.table].values.length, w, e.index);
@@ -291,10 +342,22 @@ class Generator {
         const joined = `(${parts.join(' | ')})`;
         return w === 32 ? `(${joined} >>> 0)` : joined;
       }
-      case 'mux': return `(${this.expr(e.c)} ? ${this.expr(e.t)} : ${this.expr(e.f)})`;
+      case 'mux': return `(${this.test(e.c)} ? ${this.expr(e.t)} : ${this.expr(e.f)})`;
       case 'call': return `F${e.fn}(${e.args.map((a) => this.expr(a)).join(', ')})`;
       case 'bin': return this.binary(e);
     }
+  }
+
+  // A JavaScript condition that is true when the value of e is not 0.
+  private test(e: I.Expr): string {
+    if (this.shared?.has(e)) return this.expr(e);
+    if (e.k === 'bin') {
+      const cmp = { eq: '===', ne: '!==', ltu: '<', leu: '<=' } as Record<string, string>;
+      if (e.op in cmp) return `(${this.expr(e.l)} ${cmp[e.op]} ${this.expr(e.r)})`;
+      if (e.w === 1 && (e.op === 'and' || e.op === 'or')) return `(${this.test(e.l)} ${e.op === 'and' ? '&&' : '||'} ${this.test(e.r)})`;
+    }
+    if (e.k === 'not' && e.w === 1) return `!${this.test(e.e)}`;
+    return this.expr(e);
   }
 
   // A read of a memory or table; an index past the end reads 0.
@@ -400,17 +463,14 @@ export function program(d: I.Design): Program {
   p = {
     source,
     create: new Function(source)(),
-    regPos: g.regPos,
-    sigPos: g.sigPos,
-    regCount: g.regCount,
-    sigCount: g.sigCount,
+    counts: g.counts,
+    hostWatch: g.hostWatch,
     tables: d.tables.map((t) => {
       const c = cells(t.width, t.values.length);
       t.values.forEach((v, i) => { c[i] = (isNumber(t.width) ? Number(v) : v) as never; });
       return c;
     }),
     dispatch: g.dispatch,
-    runs: new Map(),
   };
   programs.set(d, p);
   return p;
@@ -427,26 +487,20 @@ export class CompiledMachine implements Executor {
   readonly design: I.Design;
   readonly settle: () => void;
   readonly clock: () => void;
-  private readonly p: Program;
-  private readonly R: Uint32Array;
-  private readonly RW: bigint[];
-  private readonly S: Uint32Array;
-  private readonly SW: bigint[];
+  private readonly f: Instance;
+  private readonly hostWatch: Set<number>;
   private readonly M: Cells[];
-  private readonly runs = new Map<string, (n: number, visit: (n: number) => boolean) => number>();
 
   constructor(design: I.Design) {
     this.design = design;
-    const p = (this.p = program(design));
-    this.R = new Uint32Array(p.regCount[0]);
-    this.RW = new Array<bigint>(p.regCount[1]).fill(0n);
-    this.S = new Uint32Array(p.sigCount[0]);
-    this.SW = new Array<bigint>(p.sigCount[1]).fill(0n);
+    const p = program(design);
+    const c = p.counts;
     this.M = design.mems.map((m) => cells(m.width, m.size));
+    this.f = p.create(new Uint32Array(c.R), new Array<bigint>(c.RW).fill(0n), new Uint32Array(c.S), new Array<bigint>(c.SW).fill(0n), this.M, p.tables, p.dispatch);
+    this.hostWatch = new Set(p.hostWatch);
     design.regs.forEach((r, i) => this.setRegValue(i, r.init));
-    const f = p.create(this.R, this.RW, this.S, this.SW, this.M, p.tables, p.dispatch);
-    this.settle = f.settle;
-    this.clock = f.clock;
+    this.settle = this.f.settle;
+    this.clock = this.f.clock;
   }
 
   step(): void {
@@ -455,37 +509,20 @@ export class CompiledMachine implements Executor {
   }
 
   run(ticks: number, watch: readonly number[], visit: (n: number) => boolean): number {
-    const key = watch.join(',');
-    let run = this.runs.get(key);
-    if (!run) {
-      let make = this.p.runs.get(key);
-      if (!make) {
-        const test = watch.map((s) => (isNumber(this.design.signals[s].width) ? `S[${this.p.sigPos[s]}] === 1` : `SW[${this.p.sigPos[s]}] === 1n`));
-        const check = test.length === 0 ? '' : `if (${test.join(' || ')}) { if (visit(n)) { clock(); return n + 1; } }\n`;
-        make = new Function('settle', 'clock', 'S', 'SW',
-          `"use strict";\nreturn function run(ticks, visit) {\nlet n = 0;\nfor (; n < ticks; n++) {\nsettle();\n${check}clock();\n}\nreturn n;\n};`) as never;
-        this.p.runs.set(key, make!);
-      }
-      run = make!(this.settle, this.clock, this.S, this.SW);
-      this.runs.set(key, run);
-    }
-    return run(ticks, visit);
+    const host = watch.length === this.hostWatch.size && watch.every((s) => this.hostWatch.has(s));
+    return host ? this.f.run(ticks, visit) : this.f.runWatching(ticks, watch, visit);
   }
 
   regValue(slot: number): bigint {
-    const i = this.p.regPos[slot];
-    return isNumber(this.design.regs[slot].width) ? BigInt(this.R[i]) : this.RW[i];
+    return BigInt(this.f.getReg(slot));
   }
 
   setRegValue(slot: number, value: bigint): void {
-    const i = this.p.regPos[slot];
-    if (isNumber(this.design.regs[slot].width)) this.R[i] = Number(value);
-    else this.RW[i] = value;
+    this.f.setReg(slot, isNumber(this.design.regs[slot].width) ? Number(value) : value);
   }
 
   memValue(slot: number, index: number): bigint {
-    const v = this.M[slot][index];
-    return typeof v === 'bigint' ? v : BigInt(v);
+    return BigInt(this.M[slot][index]);
   }
 
   setMemValue(slot: number, index: number, value: bigint): void {
@@ -501,14 +538,15 @@ export class CompiledMachine implements Executor {
   }
 
   signalValue(slot: number): bigint {
-    const i = this.p.sigPos[slot];
-    return isNumber(this.design.signals[slot].width) ? BigInt(this.S[i]) : this.SW[i];
+    return BigInt(this.f.getSig(slot));
+  }
+
+  signalNumber(slot: number): number {
+    return this.f.getSig(slot) as number;
   }
 
   setSignalValue(slot: number, value: bigint): void {
-    const i = this.p.sigPos[slot];
-    if (isNumber(this.design.signals[slot].width)) this.S[i] = Number(value);
-    else this.SW[i] = value;
+    this.f.setSig(slot, isNumber(this.design.signals[slot].width) ? Number(value) : value);
   }
 
   regSlot(path: string): number {
