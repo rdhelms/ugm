@@ -4,7 +4,7 @@
 
 import * as store from './store.ts';
 import { Controls, defaultBindings, describePad, type Binding } from './controls.ts';
-import type { FromRunner, SaveState, StateView, ToRunner } from './protocol.ts';
+import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import type { HostInfo, Source } from '../src/index.ts';
 
 type Listing = { name: string; sources: Source[] };
@@ -46,14 +46,15 @@ function open(sources: Source[], label: string, root: string | null = null): voi
   delete document.body.dataset.ready; // set again once the description is open and its input is mapped
   opening = { sources, label };
   el('root-choice').hidden = true;
-  post({ t: 'open', sources, root });
+  post({ t: 'open', sources, root, tier: el<HTMLSelectElement>('tier').value as TierChoice });
 }
 
-async function onOpened(info: HostInfo, root: string, design: string): Promise<void> {
+async function onOpened(info: HostInfo, root: string, design: string, tier: string): Promise<void> {
   const o: Opened = { sources: opening!.sources, root, info, design, label: opening!.label };
   opened = o;
   showError(null);
-  el('title').textContent = `${o.label} — root ${root}`;
+  el('title').textContent = `${o.label} — root ${root} — ${tier}`;
+  el('title').dataset.tier = tier;
   el('info').textContent = JSON.stringify(info, (_, v) => (typeof v === 'bigint' ? Number(v) : v), 2);
   buildScreens(info);
   await buildSpeakers(info);
@@ -135,7 +136,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
   const m = e.data;
   switch (m.t) {
     case 'opened':
-      void onOpened(m.info, m.root, m.design);
+      void onOpened(m.info, m.root, m.design, m.tier);
       return;
     case 'choose': {
       const sel = el<HTMLSelectElement>('root');
@@ -372,6 +373,7 @@ el('step-frame').onclick = () => {
 };
 el('speed').onchange = () => post({ t: 'speed', factor: speedFactor() });
 el('reset').onclick = () => opened && open(opened.sources, opened.label, opened.root);
+el('tier').onchange = () => opened && open(opened.sources, opened.label, opened.root);
 el('sound').onclick = resumeSound;
 el('snapshot').onclick = () => post({ t: 'snapshot' });
 el('bindings-reset').onclick = () => {

@@ -1,8 +1,10 @@
 // Serves the built site (dist/) on this computer, for trying the app and for the browser checks. It answers GET
-// and HEAD only and stores nothing; the app works the same from any static file host.
+// and HEAD only and stores nothing; the app works the same from any static file host. Every response carries the
+// page's content security policy as a header, because a worker takes its policy from its own response, not from
+// the page: so the worker, too, can reach no network and evaluate no code.
 // Usage: node web/serve.ts [port]
 
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +15,15 @@ const TYPES: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
 };
 
+// The policy that index.html declares in its <meta http-equiv="Content-Security-Policy">.
+export function pagePolicy(dir: string): string {
+  const m = /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/.exec(readFileSync(join(dir, 'index.html'), 'utf8'));
+  if (!m) throw new Error('index.html declares no content security policy');
+  return m[1];
+}
+
 export function serve(dir: string, port = 0): Promise<{ url: string; close: () => Promise<void> }> {
+  const policy = pagePolicy(dir);
   const server = createServer((req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, { allow: 'GET, HEAD' }).end();
@@ -32,7 +42,7 @@ export function serve(dir: string, port = 0): Promise<{ url: string; close: () =
       res.writeHead(404).end();
       return;
     }
-    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
+    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', 'content-security-policy': policy });
     if (req.method === 'HEAD') res.end();
     else createReadStream(file).pipe(res);
   });

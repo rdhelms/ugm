@@ -2,8 +2,10 @@
 // real time from the declared `host clock`, and sends the page every frame, every sample, and every change to
 // save memory. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
-import { decodeState, elaborate, parse, restore as restoreState, Session, sha256, type Design, type Source } from '../src/index.ts';
-import type { FromRunner, SaveState, StateView, ToRunner } from './protocol.ts';
+import { decodeState, elaborate, restore as restoreState, Session, sha256, type Design, type Source, type Tier } from '../src/index.ts';
+import { precompiled, programModule } from '../src/compile.ts';
+import { roots } from './roots.ts';
+import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 
 const scope = self as unknown as {
   postMessage(message: FromRunner, options?: { transfer: Transferable[] }): void;
@@ -15,6 +17,7 @@ const BUDGET_MS = 12; // the longest the worker runs ticks before it yields to m
 const SLIP_SECONDS = 0.25; // when the run falls this far behind real time, it gives up the lost time
 
 let design: Design | null = null;
+let tier: Tier | null = null; // null: the reference interpreter
 let designId = '';
 let session: Session | null = null;
 let run = ''; // identifies the current Session among the Sessions of every visit
@@ -29,12 +32,21 @@ let lastSave = new Map<string, string>();
 let measured = { wall: 0, tick: 0, rate: 0 };
 let timer: ReturnType<typeof setTimeout> | null = null;
 
-// The components that no other component instantiates: each one can be the root.
-function roots(sources: Source[]): string[] {
-  const decls = sources.flatMap((s) => parse(s.text, s.file));
-  const comps = decls.flatMap((d) => (d.k === 'component' ? [d] : []));
-  const used = new Set(comps.flatMap((c) => c.members.flatMap((m) => (m.k === 'inst' ? [m.component] : []))));
-  return comps.map((c) => c.name).filter((n) => !used.has(n));
+// The compiled tier runs only programs that the build generated from the repository's descriptions
+// (compiled/<key>.js, listed in compiled/index.js): the worker never evaluates generated code.
+let builtKeys: Promise<Set<string>> | null = null;
+const built = (): Promise<Set<string>> =>
+  (builtKeys ??= import(new URL('../compiled/index.js', import.meta.url).href).then((m: { keys: string[] }) => new Set(m.keys)));
+
+async function tierFor(d: Design, choice: TierChoice): Promise<{ tier: Tier | null; name: string }> {
+  if (choice === 'compiled') {
+    const { key } = programModule(d);
+    if ((await built()).has(key)) {
+      const mod = await import(new URL(`../compiled/${key}.js`, import.meta.url).href);
+      return { tier: precompiled([mod]), name: 'compiled' };
+    }
+  }
+  return { tier: null, name: 'reference interpreter' };
 }
 
 // A description is identified by its root and the exact text of its sources.
@@ -43,7 +55,7 @@ function designKey(sources: Source[], root: string): string {
   return sha256(new TextEncoder().encode(text));
 }
 
-function open(sources: Source[], root: string | null): void {
+async function open(sources: Source[], root: string | null, choice: TierChoice): Promise<void> {
   pause();
   let chosen = root;
   if (chosen === null) {
@@ -52,17 +64,20 @@ function open(sources: Source[], root: string | null): void {
     if (candidates.length > 1) return send({ t: 'choose', roots: candidates });
     chosen = candidates[0];
   }
-  design = elaborate(sources, chosen);
+  const d = elaborate(sources, chosen);
+  const t = await tierFor(d, choice);
+  design = d;
+  tier = t.tier;
   designId = designKey(sources, chosen);
   startSession(null);
   const s = session!;
   lastSave = new Map(s.info.save.map((x) => [x.name, sha256(s.read(x.name))]));
-  send({ t: 'opened', info: s.info, root: chosen, design: designId, run });
+  send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name });
   status();
 }
 
 function startSession(from: SaveState | null): void {
-  session = new Session(design!);
+  session = tier ? new Session(design!, tier) : new Session(design!);
   run = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   generation = 0;
   tickBase = 0;
@@ -231,10 +246,15 @@ function view(memory: string | null, from: number, count: number): StateView {
   };
 }
 
+// Messages are handled one at a time, in order, even while opening a description waits for its program.
+let queue: Promise<void> = Promise.resolve();
 scope.onmessage = (e) => {
-  const m = e.data;
+  queue = queue.then(() => handle(e.data));
+};
+
+async function handle(m: ToRunner): Promise<void> {
   try {
-    if (m.t === 'open') return open(m.sources, m.root);
+    if (m.t === 'open') return await open(m.sources, m.root, m.tier);
     if (!session) throw new Error('no description is open');
     switch (m.t) {
       case 'run':
@@ -267,4 +287,4 @@ scope.onmessage = (e) => {
   } catch (err) {
     send({ t: 'error', message: (err as Error).message });
   }
-};
+}

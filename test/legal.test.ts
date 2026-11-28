@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { machinesModule } from '../web/build.ts';
+import { compiledIndex, compiledModules, machinesModule } from '../web/build.ts';
 import { root } from './load.ts';
 
 const dist = join(root, 'dist');
@@ -86,18 +86,24 @@ test('no file of the repository could carry third-party content', () => {
 
 test('the built site holds exactly the files built from the repository', () => {
   const built = files(dist).map((f) => relative(dist, f)).sort();
+  const programs = compiledModules();
   const sources = ['src', 'web'].flatMap((d) => files(join(root, d)).map((f) => relative(root, f)));
   const expected = [
     'index.html',
     'machines.js',
     'web/style.css',
     ...sources.filter((f) => f.endsWith('.ts') && !['web/build.ts', 'web/serve.ts'].includes(f)).map((f) => f.replace(/\.ts$/, '.js')),
+    'compiled/index.js',
+    ...[...programs.keys()].map((k) => `compiled/${k}.js`),
   ].sort();
   assert.deepEqual(built, expected);
   assert.equal(readFileSync(join(dist, 'index.html'), 'utf8'), readFileSync(join(root, 'web/index.html'), 'utf8'));
   assert.equal(readFileSync(join(dist, 'web/style.css'), 'utf8'), readFileSync(join(root, 'web/style.css'), 'utf8'));
   // machines.js holds the descriptions of machines/ and nothing else.
   assert.equal(readFileSync(join(dist, 'machines.js'), 'utf8'), machinesModule());
+  // compiled/ holds exactly the compiled tier's programs generated from those descriptions.
+  for (const [key, text] of programs) assert.equal(readFileSync(join(dist, 'compiled', `${key}.js`), 'utf8'), text);
+  assert.equal(readFileSync(join(dist, 'compiled', 'index.js'), 'utf8'), compiledIndex(programs.keys()));
   const found = files(dist).flatMap((f) => fileConcerns(dist, f));
   assert.deepEqual(found, []);
 });

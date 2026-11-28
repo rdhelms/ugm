@@ -13,8 +13,11 @@ export type SaveState = {
   hash: string;
 };
 
+// 'compiled': the compiled tier when the build generated the description's program, else the reference interpreter.
+export type TierChoice = 'compiled' | 'reference';
+
 export type ToRunner =
-  | { t: 'open'; sources: Source[]; root: string | null }
+  | { t: 'open'; sources: Source[]; root: string | null; tier: TierChoice }
   | { t: 'run' }
   | { t: 'pause' }
   | { t: 'step'; ticks: number; untilFrame: boolean }
@@ -38,7 +41,7 @@ export type StateView = {
 };
 
 export type FromRunner =
-  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string }
+  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string; tier: string }
   | { t: 'choose'; roots: string[] } // the sources have more than one possible root component
   | { t: 'error'; message: string }
   | { t: 'frame'; name: string; width: number; height: number; rgba: Uint8Array }

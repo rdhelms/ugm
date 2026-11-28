@@ -88,6 +88,48 @@ describe('the browser host', () => {
     await context.close();
   });
 
+  test('the compiled tier, from the modules the build generated, gives the golden state hash in the browser', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(server.url + 'index.html');
+    const hash = await page.evaluate(async () => {
+      const load = (path: string) => import(path); // modules of the built site, not of this repository
+      const core = await load('/src/index.js');
+      const compile = await load('/src/compile.js');
+      const { machines } = await load('/machines.js');
+      const square = machines.find((m: { name: string }) => m.name === 'square');
+      const design = core.elaborate(square.sources, 'square');
+      const program = await load(`/compiled/${compile.programModule(design).key}.js`);
+      const s = new core.Session(design, compile.precompiled([program]));
+      s.load('counter', new Uint8Array([0xfe, 0x00]));
+      s.setInput('buttons', 0b10010n);
+      s.run(3072 * 3 + 17);
+      s.setInput('buttons', 0b01001n);
+      s.run(3072 * 2);
+      s.setInput('buttons', 0n);
+      s.run(500);
+      return s.hash();
+    });
+    assert.equal(hash, GOLDEN);
+    await context.close();
+  });
+
+  test('a save state taken on one tier restores exactly on the other', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    assert.equal(await page.getAttribute('#title', 'data-tier'), 'compiled');
+    await page.click('#step-frame');
+    const saved = await pausedState(page);
+    await page.click('#snapshot');
+    await page.waitForSelector('#states li');
+    await page.selectOption('#tier', 'reference');
+    await page.waitForSelector('#title[data-tier="reference interpreter"]');
+    await ready(page);
+    await page.click('#states li button:text("Restore")');
+    await page.waitForFunction((h) => document.getElementById('state-head')?.dataset.hash === h, saved.hash);
+    await context.close();
+  });
+
   test('the page can send nothing anywhere', async () => {
     const context = await browser.newContext();
     const page = await openApp(context);
