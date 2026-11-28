@@ -25,7 +25,8 @@
 //              | "for" IDENT ":" type "in" expr ".." expr block      (from inclusive, to exclusive, both constant)
 //              | IDENT "(" [ expr { "," expr } ] ")" ";"             (procedure call)
 //              | "return" [ expr ] ";"
-//   pattern    = NUMBER | "_"                    (a binary or hexadecimal NUMBER may contain "?" digits: any bit)
+//   pattern    = NUMBER | IDENT | "_"            (IDENT names a constant; a binary or hexadecimal NUMBER may
+//                                                 contain "?" digits, which match any bit; "_" matches anything)
 //   expr       = or [ "?" expr ":" expr ]
 //   precedence, loosest first: "||", "&&", comparisons (non-associative), "|", "^", "&", "<<" ">>", "+" "-",
 //              "*" "/" "%", unary "!" "~" "-", postfix x[i] x[hi:lo] a.b f(...)
@@ -66,7 +67,7 @@ export type BinaryOp =
   | '==' | '!=' | '<' | '<=' | '>' | '>='
   | '|' | '^' | '&' | '<<' | '>>' | '+' | '-' | '*' | '/' | '%';
 
-export type Pattern = { pos: Pos; num: Num | null }; // null: "_", matches every value
+export type Pattern = { pos: Pos; num: Num | null; name: string | null }; // both null: "_", matches every value
 
 export type Stmt =
   | { k: 'let'; pos: Pos; name: string; mutable: boolean; width: number | null; init: Expr }
@@ -448,9 +449,10 @@ class Parser {
         const patterns: Pattern[] = [];
         do {
           const pt = this.peek();
-          if (this.accept('_')) patterns.push({ pos: pt.pos, num: null });
-          else if (pt.t === 'num') { this.p++; patterns.push({ pos: pt.pos, num: pt.num }); }
-          else throw new DescriptionError(`expected a number or "_" as a pattern, found "${pt.s}"`, pt.pos);
+          if (this.accept('_')) patterns.push({ pos: pt.pos, num: null, name: null });
+          else if (pt.t === 'num') { this.p++; patterns.push({ pos: pt.pos, num: pt.num, name: null }); }
+          else if (pt.t === 'ident' && !KEYWORDS.has(pt.s)) { this.p++; patterns.push({ pos: pt.pos, num: null, name: pt.s }); }
+          else throw new DescriptionError(`expected a number, a constant or "_" as a pattern, found "${pt.s}"`, pt.pos);
         } while (this.accept('|'));
         this.expect('=>');
         arms.push({ pos: apos, patterns, body: this.block() });

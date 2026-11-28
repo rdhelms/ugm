@@ -101,6 +101,12 @@ test('statements: blocking assignment, slices, match, loops, procedures, functio
   assert.equal(m.reg('ones'), 5n);
 });
 
+test('match patterns may name constants of the matched width', () => {
+  const decls = 'const ONE: u4 = 1; const TWO: u4 = 2; const WIDE: u8 = 2;';
+  assert.equal(evaluate('f(2)', 4, `${decls} fn f(x: u4) -> u4 { match x { ONE => { return 10; } TWO => { return 11; } _ => { return 12; } } }`), 11n);
+  assert.throws(() => evaluate('f(2)', 4, `${decls} fn f(x: u4) -> u4 { match x { WIDE => { return 1; } _ => { return 0; } } }`), /pattern is u8/);
+});
+
 test('tick bodies see signals as settled before any tick runs, so their order does not matter', () => {
   const d = inline(`
     component cell {

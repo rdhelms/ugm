@@ -583,6 +583,13 @@ class Elaborator {
   }
 
   private pattern(p: S.Pattern, w: number): I.Pattern {
+    if (p.name !== null) {
+      if (!this.constDecls.has(p.name)) throw err(`"${p.name}" is not a constant`, p.pos);
+      const c = this.constant(p.name, p.pos);
+      if ('table' in c) throw err(`"${p.name}" is a table, not a single value`, p.pos);
+      if (c.width !== w) throw err(`pattern is u${c.width} but the value matched is u${w}`, p.pos);
+      return { care: maskOf(w), value: c.value };
+    }
     if (p.num === null) return { care: 0n, value: 0n };
     const n = p.num;
     if (n.width !== null && n.width !== w) throw err(`pattern is u${n.width} but the value matched is u${w}`, p.pos);
