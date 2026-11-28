@@ -1,0 +1,92 @@
+// Runs single-instruction test cases (such as those of the SingleStepTests corpora) against any Design.
+//
+// A case names its state by the paths of the Design's registers and memories: it sets some registers and memory
+// cells, runs a number of ticks, checks each tick through a callback, and then compares registers and cells with
+// the values it expects. Everything that is true of only one processor (the names of its registers, the meaning
+// of its bus signals) belongs to the caller.
+
+import { Machine, type Design } from '../src/index.ts';
+
+export type Cell = { mem: string; index: number; value: bigint };
+
+export type Case = {
+  name: string;
+  regs: [string, bigint][]; // registers to set before the first tick; every other register starts at its initial value
+  cells: Cell[]; // memory cells to set; every other cell starts at 0
+  ticks: number;
+  // Called after each tick, with the signals settled from the new state. Returns a description of what differs.
+  each?: (m: Machine, tick: number) => string | null;
+  expectRegs: [string, bigint][];
+  expectCells: Cell[];
+};
+
+const hex = (v: bigint): string => `0x${v.toString(16)}`;
+
+// One machine that runs case after case. Between cases it resets every register to its initial value and every
+// memory cell that a case set, expected, or reported with `touch` to 0, so a case costs time in proportion to its
+// own size, not to the size of the machine's memories.
+export class Bench {
+  readonly machine: Machine;
+  private readonly regSlots = new Map<string, number>();
+  private readonly memSlots = new Map<string, number>();
+  private dirty: { slot: number; index: number }[] = [];
+
+  constructor(design: Design) {
+    this.machine = new Machine(design);
+    design.regs.forEach((r, i) => this.regSlots.set(r.path, i));
+    design.mems.forEach((m, i) => this.memSlots.set(m.path, i));
+  }
+
+  private reg(path: string): number {
+    const i = this.regSlots.get(path);
+    if (i === undefined) throw new Error(`no register "${path}"`);
+    return i;
+  }
+
+  private mem(path: string): number {
+    const i = this.memSlots.get(path);
+    if (i === undefined) throw new Error(`no memory "${path}"`);
+    return i;
+  }
+
+  // Records that a memory cell may have changed, so that the next case starts with it at 0.
+  touch(mem: string, index: number): void {
+    this.dirty.push({ slot: this.mem(mem), index });
+  }
+
+  private reset(): void {
+    const m = this.machine;
+    m.design.regs.forEach((r, i) => { m.regs[i] = r.init; });
+    for (const d of this.dirty) m.mems[d.slot][d.index] = 0n;
+    this.dirty = [];
+  }
+
+  // Runs one case and returns every difference found; an empty list means that the case passes.
+  run(c: Case): string[] {
+    const m = this.machine;
+    this.reset();
+    for (const [path, v] of c.regs) m.regs[this.reg(path)] = v;
+    for (const cell of [...c.cells, ...c.expectCells]) this.touch(cell.mem, cell.index);
+    for (const cell of c.cells) m.mems[this.mem(cell.mem)][cell.index] = cell.value;
+    const out: string[] = [];
+    m.settle();
+    for (let t = 0; t < c.ticks; t++) {
+      m.clock();
+      m.settle();
+      const d = c.each?.(m, t) ?? null;
+      if (d !== null) {
+        out.push(`tick ${t + 1}: ${d}`);
+        break;
+      }
+    }
+    for (const [path, v] of c.expectRegs) {
+      const got = m.regs[this.reg(path)];
+      if (got !== v) out.push(`${path} is ${hex(got)}, expected ${hex(v)}`);
+    }
+    for (const cell of c.expectCells) {
+      const got = m.mems[this.mem(cell.mem)][cell.index];
+      if (got !== cell.value) out.push(`${cell.mem}[${hex(BigInt(cell.index))}] is ${hex(got)}, expected ${hex(cell.value)}`);
+    }
+    return out;
+  }
+}
