@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decode, elaborate, encode, generate, parseLenses, targetBytes, valueAt, withValueAt, type Lens, type Lenses } from '../src/index.ts';
-import { inline, root, sources } from './load.ts';
+import { inline, machineSources, root } from './load.ts';
 
 // xorshift32: the same inputs on every host.
 function generator(seed: number): () => number {
@@ -25,7 +25,7 @@ const machinesWithLenses = readdirSync(join(root, 'machines')).filter((d) => exi
 
 function lensesOf(dir: string): { lenses: Lenses; sizes: Map<string, number> } {
   const data = JSON.parse(readFileSync(join(root, 'machines', dir, 'lenses.json'), 'utf8'));
-  const design = elaborate(sources(`machines/${dir}`), data.root);
+  const design = elaborate(machineSources(dir), data.root);
   const lenses = parseLenses(data, design);
   assert.equal(lenses.machine, dir);
   return { lenses, sizes: new Map(lenses.lenses.map((l) => [l.name, targetBytes(design, l.target)])) };
