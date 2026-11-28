@@ -18,7 +18,13 @@
 //
 // The processor's accesses: reads of the PPU's addresses are answered in `rdata`; a write takes effect in the tick
 // in which `write` is 1. VRAM reads give 0xFF and writes are ignored while drawing; OAM likewise while scanning or
-// drawing, or while OAM DMA runs.
+// drawing, or while OAM DMA runs. At the edges of those modes (as the mooneye test suite's lcdon_timing and
+// lcdon_write_timing measure): in the last 4 dots of lines 0..152, LY already reads the next line and the LY = LYC
+// comparison reads 0, and OAM closes 3 dots before the next line's scan; VRAM closes 3 dots before STAT reads
+// mode 3; and OAM takes writes, though not reads, in the last 4 dots of the scan.
+//
+// The LY = LYC comparison runs only while the LCD is on; while it is off, STAT and the interrupt line keep its last
+// result.
 
 component dmg_ppu {
   in addr: u16;
@@ -63,9 +69,10 @@ component dmg_ppu {
   reg line: u8; // the line being processed, 0..153
   reg dot: u9; // the dot of the line, 0..455
   reg mode: u2 = SCAN;
-  reg ly: u8; // what LY reads
+  reg ly: u8; // what LY reads: `line`, except in the last 4 dots of lines 0..152, where it is `line` + 1
   reg stat_line: u1; // the STAT interrupt line in the last tick
   reg first_line: u1; // 1 in the first line after the LCD is turned on, which has no OAM scan
+  reg lyc_held: u1; // the LY = LYC comparison when the LCD was last on: the comparison holds it while the LCD is off
 
   // ----- OAM scan -----
   mem chosen: u8[10]; // the OAM indices of the line's objects, in OAM order
@@ -103,8 +110,12 @@ component dmg_ppu {
 
   // ----- the processor's side -----
 
-  fn vram_open() -> u1 { return mode != DRAW || lcdc[7] == 0; }
-  fn oam_open() -> u1 { return (mode == HBLANK || mode == VBLANK || lcdc[7] == 0) && dma_active == 0; }
+  // VRAM closes from dot 77 of the OAM scan, before STAT reads mode 3 (at dot 80).
+  fn vram_open() -> u1 { return (mode != DRAW && !(mode == SCAN && dot >= 77)) || lcdc[7] == 0; }
+  // OAM closes from dot 453 of lines 0..142, before the next line's scan starts.
+  fn oam_open() -> u1 { return ((mode == HBLANK && !(dot >= 453 && line < 143)) || mode == VBLANK || lcdc[7] == 0) && dma_active == 0; }
+  // Writes to OAM also pass in the last 4 dots of the OAM scan (dots 76..79), where reads give 0xFF.
+  fn oam_writable() -> u1 { return oam_open() == 1 || (mode == SCAN && dot >= 76 && dma_active == 0); }
 
   fn read_value() -> u8 {
     if addr[15:13] == 4 {
@@ -115,7 +126,7 @@ component dmg_ppu {
     }
     match addr[7:0] {
       0x40 => { return lcdc; }
-      0x41 => { return cat(1'b1, stat_select, ly == lyc, lcdc[7] == 1 ? mode : 2'b00); }
+      0x41 => { return cat(1'b1, stat_select, lyc_equal(), lcdc[7] == 1 ? mode : 2'b00); }
       0x42 => { return scy; }
       0x43 => { return scx; }
       0x44 => { return ly; }
@@ -129,13 +140,19 @@ component dmg_ppu {
     }
   }
 
+  // The LY = LYC comparison: it runs while the LCD is on, and holds its last result while the LCD is off.
+  // In the last 4 dots of lines 0..152, LY already reads the next line and the comparison gives 0.
+  fn lyc_equal() -> u1 {
+    return lcdc[7] == 1 ? ly == lyc && ly == line : lyc_held;
+  }
+
   // The STAT interrupt line: the OR of the conditions that STAT selects. Vertical blanking also raises the mode 2
   // condition in its first dot.
   fn stat_condition() -> u1 {
+    let lyc_hit: u1 = stat_select[3] == 1 && lyc_equal() == 1;
     if lcdc[7] == 0 {
-      return 0;
+      return lyc_hit;
     }
-    let lyc_hit: u1 = stat_select[3] == 1 && ly == lyc;
     let scan_hit: u1 = stat_select[2] == 1 && (mode == SCAN || (line == 144 && dot == 0));
     let vblank_hit: u1 = stat_select[1] == 1 && mode == VBLANK;
     let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && first_line == 0;
@@ -148,7 +165,7 @@ component dmg_ppu {
         vram[addr[12:0]] = wdata;
       }
     } else if addr[15:8] == 0xFE {
-      if oam_open() == 1 && addr[7:0] < 160 {
+      if oam_writable() == 1 && addr[7:0] < 160 {
         oam[addr[7:0]] = wdata;
       }
     } else {
@@ -195,6 +212,7 @@ component dmg_ppu {
 
   tick {
     stat_line = stat_condition();
+    lyc_held = lyc_equal();
     if write == 1 {
       cpu_write();
     }
@@ -218,6 +236,9 @@ component dmg_ppu {
       next_line();
     } else {
       dot = dot + 1;
+      if dot == 452 && line < 153 {
+        ly = line + 1;
+      }
       if mode == SCAN && dot == 80 {
         start_drawing();
       } else if first_line == 1 && line == 0 && dot == 80 {
