@@ -120,6 +120,45 @@ test('constants declared in a component are visible only in that component', () 
   rejects('const K: u8 = 1; component t { const K: u8 = 2; }', /"K" is already declared/);
 });
 
+test('component parameters are constants of each instance', () => {
+  const d = inline(`
+    component counter(STEP: u8 = 1, SIZE: u8 = 4) {
+      const T: u8[2] = [STEP, STEP * 2];
+      out q: u8;
+      reg n: u8 = STEP;
+      mem m: u8[SIZE];
+      comb { q = n; }
+      tick {
+        match STEP { 1 => { n = n + T[0]; } _ => { n = n + T[1]; } }
+        m[0] = SIZE;
+      }
+    }
+    component t {
+      const BIG: u8 = 3;
+      out a: u8; out b: u8; out c: u8;
+      inst x: counter;
+      inst y: counter(STEP = BIG, SIZE = 2);
+      inst z: counter(SIZE = 2, STEP = 3);
+      comb { a = x.q; b = y.q; c = z.q; }
+    }`, 't');
+  const m = new Machine(d);
+  assert.deepEqual([m.reg('x.n'), m.reg('y.n')], [1n, 3n]);
+  m.step();
+  assert.deepEqual([m.reg('x.n'), m.reg('y.n'), m.reg('z.n')], [2n, 9n, 9n]);
+  assert.deepEqual(d.mems.map((x) => [x.path, x.size]), [['x.m', 4], ['y.m', 2], ['z.m', 2]]);
+  assert.deepEqual(m.mems.map((x) => x[0]), [4n, 2n, 2n]);
+  // y and z have the same parameter values, so they share one copy of the table.
+  assert.deepEqual(d.tables.map((x) => x.name), ['counter(STEP=1,SIZE=4).T', 'counter(STEP=3,SIZE=2).T']);
+
+  rejects('component c(P: u1) { } component t { inst x: c(Q = 1); }', /has no parameter "Q"/);
+  rejects('component c(P: u1) { } component t { inst x: c(P = 1, P = 0); }', /set twice/);
+  rejects('component c(P: u1) { } component t { inst x: c; }', /has no default, so it must be set/);
+  rejects('component t(P: u1) { }', /has no default, so it must be set/);
+  rejects('component c(P: u1 = 0) { } component t { inst x: c(P = 2); }', /does not fit in u1/);
+  rejects('component t(P: u1 = 0) { reg P: u1; }', /"P" is already declared/);
+  rejects('component c { } component t { inst x: c(P = 1); }', /has no parameter "P"/);
+});
+
 test('tick bodies see signals as settled before any tick runs, so their order does not matter', () => {
   const d = inline(`
     component cell {
