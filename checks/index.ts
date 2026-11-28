@@ -5,6 +5,7 @@ import { m68000SingleStep, m68000SingleStepCompiled } from './m68000-singlestep.
 import { mos6502IsaSingleStep, mos6502SingleStep, mos6502SingleStepCompiled } from './mos6502-singlesteptests.ts';
 import { mos6502Link } from './mos6502-link.ts';
 import { sm83SingleStep, sm83SingleStepCompiled } from './sm83-singlestep.ts';
+import { dmgAcid2, dmgMooneye } from './dmg-test-roms.ts';
 import { z80SingleStep, z80SingleStepCompiled } from './z80-singlestep.ts';
 import { chip8Corax89 } from './chip8-corax89.ts';
 import { chip8Link } from './chip8-link.ts';
@@ -14,5 +15,6 @@ export const CHECKS: Check[] = [
   z80SingleStep, z80SingleStepCompiled,
   m68000SingleStep, m68000SingleStepCompiled,
   sm83SingleStep, sm83SingleStepCompiled,
+  dmgMooneye, dmgAcid2,
   chip8Corax89, chip8Link,
 ];
