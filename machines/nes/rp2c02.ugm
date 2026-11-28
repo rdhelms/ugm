@@ -9,12 +9,12 @@
 //
 // Sources: the NESdev wiki pages "PPU registers", "PPU rendering", "PPU scrolling", "PPU sprite evaluation",
 // "PPU OAM", "PPU palettes", "PPU frame timing" and "PPU power up state".
-// Evidence: test/nes.test.ts runs test programs written for this project; their expected pictures and register
-// values are written from those documents, not recorded from hardware.
+// Also checked by test/nes.test.ts, with test programs written for this project whose expected pictures and register
+// values are written from those documents.
 // Not described: OAM decay, OAM corruption, the decay of each bit of the I/O latch on its own (the whole latch
 // decays at once), the delay between a write to $2001 and its effect, the PPU's own response to the console's
-// reset button, the realignment of misaligned OAM by a sprite's X byte, and $2007 accesses during rendering other
-// than their increment of v.
+// reset button, and $2007 accesses during rendering other than their increment of v.
+// The evidence for the PPU as a whole is AccuracyCoin (machines/nes/claims.json).
 
 component rp2c02 {
   // CPU interface. A register access by the processor ends in a tick in which cpu_read or cpu_write is 1.
@@ -152,16 +152,33 @@ component rp2c02 {
     return a;
   }
 
+  // What $2004 reads: during rendering, the byte on the PPU's internal OAM bus.
   fn oam_value() -> u8 {
-    if rendering() == 1 && ln < 240 && dt >= 1 && dt <= 64 {
-      return 0xFF; // secondary OAM is being cleared
+    if rendering() == 1 && render_line() == 1 {
+      if ln < 240 && dt >= 1 && dt <= 64 {
+        return 0xFF; // secondary OAM is being cleared
+      }
+      if dt >= 257 && dt <= 320 {
+        // The sprite being fetched: its Y, tile and attribute bytes, then its X byte for the rest of the eight dots.
+        let k: u9 = dt - 257;
+        return sec[cat(k[5:3], k[2:0] < 3 ? k[1:0] : 2'b11)];
+      }
+      if dt >= 321 || dt == 0 {
+        return sec[0];
+      }
     }
     return oam[oam_addr];
   }
 
   fn register_value(r: u3) -> u8 {
     match r {
-      2 => { return cat(vblank, sprite0_hit, overflow, latch[4:0]); }
+      2 => {
+        // A read latches the vblank flag when M2 rises but the sprite flags when M2 falls, about two dots later,
+        // so a read that ends in dot 0 or 1 of line 261 already sees the sprite flags cleared. (The same delay for
+        // the setting of the sprite flags is not described.)
+        let cleared: u1 = ln == 261 && dt <= 1;
+        return cat(vblank, sprite0_hit & !cleared, overflow & !cleared, latch[4:0]);
+      }
       4 => { return oam_value(); }
       7 => {
         if v[13:8] == 0x3F {
@@ -238,7 +255,7 @@ component rp2c02 {
         3 => { oam_addr = cpu_din; }
         4 => {
           if rendering() == 1 && render_line() == 1 {
-            oam_addr = oam_addr + 4; // writes during rendering store nothing and move to the next sprite
+            oam_addr = (oam_addr + 4) & 0xFC; // writes during rendering store nothing and move to the next sprite
           } else {
             oam[oam_addr] = oam_addr[1:0] == 2 ? cpu_din & 0xE3 : cpu_din; // byte 2 has no bits 4..2
             oam_addr = oam_addr + 1;
@@ -424,15 +441,13 @@ component rp2c02 {
       }
       eval_copy = eval_copy - 1;
       let next: u9 = zext(oam_addr, 9) + 1;
-      oam_addr = next[7:0];
+      // The last byte copied (the X byte, when OAM is aligned) is also compared as a Y: out of range, the address
+      // realigns to the start of the next sprite.
+      oam_addr = eval_copy == 0 && in_range(eval_latch) == 0 ? next[7:0] & 0xFC : next[7:0];
       if next[8] == 1 {
         eval_state = DONE;
-      } else if eval_copy == 0 {
-        if eval_state == OVERFLOW {
-          eval_state = DONE;
-        } else if eval_found == 8 {
-          eval_state = OVERFLOW;
-        }
+      } else if eval_copy == 0 && eval_state == SEARCH && eval_found == 8 {
+        eval_state = OVERFLOW;
       }
       return;
     }
@@ -493,10 +508,7 @@ component rp2c02 {
       oam_addr = 0;
       let k: u9 = dt - 257;
       if dt == 257 {
-        if ln == 261 {
-          eval_found = 0; // no sprites are evaluated for line 0
-          spr0_next = 0;
-        }
+        // Line 261 evaluates no sprites, so the fetches for line 0 take what secondary OAM still holds.
         spr_count = eval_found;
         spr0_line = spr0_next;
       }
@@ -521,29 +533,41 @@ component rp2c02 {
     return cat(ahi[15], alo[15], hi[15], lo[15]);
   }
 
-  reg spr_slot: u4; // the slot of the sprite pixel chosen by sprite_pixel, 8 when none
+  reg spr_out: u6; // the sprite pixel of the current dot, as sprite_dot computes it
 
-  // The sprite pixel at x: priority (1 bit: 1 behind the background), palette (2 bits), pattern (2 bits).
-  fn sprite_pixel(x: u8) -> u6 {
-    if mask[4] == 0 || (x < 8 && mask[2] == 0) {
-      return 0;
-    }
+  // The sprite pixel at x: priority (1 bit: 1 behind the background), palette (2 bits), pattern (2 bits), with
+  // bit 5 set for slot 0. Each slot's X counter counts down to 0; from then on its shift registers give one pixel
+  // per dot.
+  proc sprite_dot(x: u8) {
+    spr_out = 0;
+    let shown: u1 = mask[4] == 1 && !(x < 8 && mask[2] == 0);
     for k: u4 in 0..8 {
-      let off: u8 = x - spr_x[k];
-      if off < 8 {
-        let bit: u8 = 7 - off;
-        let p: u2 = cat((spr_hi[k] >> bit)[0], (spr_lo[k] >> bit)[0]);
-        if p != 0 {
-          return cat(k == 0 ? 1'b1 : 1'b0, spr_attr[k][5], spr_attr[k][1:0], p);
+      if spr_x[k] == 0 {
+        let p: u2 = cat(spr_hi[k][7], spr_lo[k][7]);
+        if shown == 1 && spr_out[1:0] == 0 && p != 0 {
+          spr_out = cat(k == 0 ? 1'b1 : 1'b0, spr_attr[k][5], spr_attr[k][1:0], p);
         }
+        spr_lo[k] = spr_lo[k] << 1;
+        spr_hi[k] = spr_hi[k] << 1;
+      } else {
+        spr_x[k] = spr_x[k] - 1;
       }
     }
-    return 0;
+  }
+
+  // With rendering disabled the X counters still count down in the drawn dots, while the shift registers hold.
+  proc sprite_counters_blank() {
+    for k: u4 in 0..8 {
+      if spr_x[k] != 0 {
+        spr_x[k] = spr_x[k] - 1;
+      }
+    }
   }
 
   proc pixel(x: u8) {
     let b: u4 = background_pixel(x);
-    let s: u6 = sprite_pixel(x);
+    sprite_dot(x);
+    let s: u6 = spr_out;
     var index: u5 = 0;
     if s[1:0] != 0 && (b[1:0] == 0 || s[4] == 0) {
       index = cat(1'b1, s[3:0]);
@@ -574,12 +598,19 @@ component rp2c02 {
     let visible: u1 = ln < 240 && dt >= 1 && dt <= 256;
     if rendering() == 0 || render_line() == 0 {
       if visible == 1 {
+        sprite_counters_blank();
         // With rendering disabled the backdrop is drawn, or the palette entry that v points at.
         var color: u6 = palette[0];
         if v[13:8] == 0x3F {
           color = palette[palette_index(v[4:0])];
         }
         emit(dt[7:0] - 1, mask[0] == 1 ? color & 0x30 : color);
+      }
+      if rendering() == 0 && render_line() == 1 && dt == 339 {
+        // Dot 339 with rendering disabled leaves every X counter at 0.
+        for k: u4 in 0..8 {
+          spr_x[k] = 0;
+        }
       }
       return;
     }

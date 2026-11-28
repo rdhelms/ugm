@@ -41,15 +41,16 @@ test('the host learns the NES from info: NTSC master clock / 4, a 256x240 screen
 test('picture program: background tiles, fine and coarse scrolling, palette, sprite 0 and its hit, sprite overflow, NMI each frame, controller 1', () => {
   const s = boot(nrom(picture(11, 5)));
   s.setInput('pad1', 0b1001_0001n); // Right, Up, A
-  // The program waits for two vertical blanks after power-on, then sets up the picture and turns rendering on.
-  const frames = [nextFrame(s), nextFrame(s), nextFrame(s), nextFrame(s)];
+  // The program waits for two vertical blanks after power-on (a wait loop that reads $2002 in the dot where the flag
+  // would be set misses that frame's flag), then sets up the picture and turns rendering on.
+  const frames = Array.from({ length: 6 }, () => nextFrame(s));
   const background = [0x0f, 0x16, 0x2a, 0x12];
   // Scrolled 11 dots right: the tile at x is that of column (x + 11) >> 3, also past the right edge, where
   // nametable $2400 mirrors $2000. Scrolled 5 lines down: lines 235..239 show the first rows of nametable $2800,
   // which the program left empty (tile 0, colour $0F).
   const expected = (x: number, y: number) =>
     x >= 50 && x < 58 && y >= 100 && y < 108 ? 0x30 : y >= 235 ? 0x0f : background[((x + 11) >> 3) & 3];
-  const last = frames[3];
+  const last = frames[5];
   const wrong: string[] = [];
   for (let y = 0; y < 240; y++) {
     for (let x = 0; x < 256; x++) {
