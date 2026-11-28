@@ -16,7 +16,8 @@
 //   fn         = "fn" IDENT "(" [ param { "," param } ] ")" "->" type block
 //   proc       = "proc" IDENT "(" [ param { "," param } ] ")" block
 //   param      = IDENT ":" type
-//   const      = "const" IDENT ":" type [ "[" expr "]" ] "=" ( expr | "[" expr { "," expr } [","] "]" ) ";"
+//   const      = "const" IDENT ":" type [ "[" expr "]" ] "=" ( expr | "[" item { "," item } [","] "]" | TEXT ) ";"
+//   item       = expr | TEXT              (a TEXT among the values of a table stands for the code of each character)
 //   link       = "link" IDENT "{" "lower" IDENT ";" "higher" IDENT ";" "at" "lower" path ";" [ "at" "higher" path ";" ]
 //                { path "=" expr ";" } "}"
 //              (a mapping from the state of the lower root component to the state of the higher one; see link.ts)
@@ -39,6 +40,8 @@
 //   NUMBER     = DIGITS | "0x" HEX | "0b" BIN | DIGITS "'" ("d" DIGITS | "h" HEX | "b" BIN)   ("_" separates digits)
 //
 // A NUMBER without a width ("unsized") takes its width from where it is used; a NUMBER written as W'... has width W.
+// TEXT is '"', then characters from " " to "~" other than '"', then '"'. It gives a table one value per character:
+// the character's ASCII code, an unsized number.
 
 export type Pos = { file: string; line: number; col: number };
 
@@ -136,6 +139,7 @@ type Tok =
   | { t: 'ident'; pos: Pos; s: string }
   | { t: 'num'; pos: Pos; num: Num; s: string }
   | { t: 'punct'; pos: Pos; s: string }
+  | { t: 'text'; pos: Pos; s: string }
   | { t: 'eof'; pos: Pos; s: '' };
 
 const PUNCT = [
@@ -215,6 +219,17 @@ function lex(src: string, file: string): Tok[] {
       const s = src.slice(i, j);
       toks.push({ t: 'num', pos, num: parseNumber(s, pos), s });
       i = j;
+      continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < src.length && src[j] !== '"') {
+        if (src[j] < ' ' || src[j] > '~') throw new DescriptionError('text holds only the characters from " " to "~"', { file, line, col: j - lineStart + 1 });
+        j++;
+      }
+      if (j >= src.length) throw new DescriptionError('unterminated text', pos);
+      toks.push({ t: 'text', pos, s: src.slice(i + 1, j) });
+      i = j + 1;
       continue;
     }
     const p = PUNCT.find((q) => src.startsWith(q, i));
@@ -481,11 +496,14 @@ class Parser {
     }
     this.expect('=');
     let init: Expr | Expr[];
-    if (size !== null) {
+    if (size !== null && this.peek().t === 'text') {
+      init = this.text();
+    } else if (size !== null) {
       this.expect('[');
       const list: Expr[] = [];
       while (!this.is(']')) {
-        list.push(this.expr());
+        if (this.peek().t === 'text') list.push(...this.text());
+        else list.push(this.expr());
         if (!this.accept(',')) break;
       }
       this.expect(']');
@@ -495,6 +513,16 @@ class Parser {
     }
     this.expect(';');
     return { k: 'const', pos, name, width, size, init };
+  }
+
+  // The values of a TEXT token: one unsized number per character, its ASCII code.
+  private text(): Expr[] {
+    const t = this.next();
+    return [...t.s].map((ch, k) => ({
+      k: 'num',
+      pos: { ...t.pos, col: t.pos.col + 1 + k },
+      num: { value: BigInt(ch.charCodeAt(0)), width: null, care: null, digitBits: 0 },
+    }));
   }
 
   private block(): Stmt[] {

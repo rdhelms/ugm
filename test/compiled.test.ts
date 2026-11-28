@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { elaborate, interpreter, parse, restore, Session, snapshot, stateHash, type Design, type Executor, type Expr, type InputEvent, type Stmt, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
-import { design, root, sources } from './load.ts';
+import { design, machineSources, root, sources } from './load.ts';
 import { Random, randomDescription, randomExpression, type Generated } from './random.ts';
 
 const FRAME = 3072; // ticks per frame of the square machine
@@ -313,8 +313,9 @@ test('the 6502 agrees with the reference interpreter on a running program', () =
 test('every component of every machine agrees with the reference interpreter from random states and inputs', (t) => {
   const dirs = readdirSync(join(root, 'machines')).sort();
   for (const dir of dirs) {
-    const srcs = sources(`machines/${dir}`);
-    const names = srcs.flatMap((s) => parse(s.text, s.file).filter((x) => x.k === 'component').map((x) => x.name));
+    const own = sources(`machines/${dir}`);
+    const srcs = machineSources(dir);
+    const names = own.flatMap((s) => parse(s.text, s.file).filter((x) => x.k === 'component').map((x) => x.name));
     const checked: string[] = [];
     for (const name of names) {
       let d: Design;
