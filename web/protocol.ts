@@ -17,7 +17,7 @@ export type SaveState = {
 export type TierChoice = 'compiled' | 'reference';
 
 export type ToRunner =
-  | { t: 'open'; sources: Source[]; root: string | null; tier: TierChoice }
+  | { t: 'open'; sources: Source[]; root: string | null; roots: string[] | null; tier: TierChoice } // roots: the candidates, when known
   | { t: 'run' }
   | { t: 'pause' }
   | { t: 'step'; ticks: number; untilFrame: boolean }

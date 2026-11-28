@@ -55,11 +55,11 @@ function designKey(sources: Source[], root: string): string {
   return sha256(new TextEncoder().encode(text));
 }
 
-async function open(sources: Source[], root: string | null, choice: TierChoice): Promise<void> {
+async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice): Promise<void> {
   pause();
   let chosen = root;
   if (chosen === null) {
-    const candidates = roots(sources);
+    const candidates = known ?? roots(sources);
     if (candidates.length === 0) throw new Error('the sources declare no component');
     if (candidates.length > 1) return send({ t: 'choose', roots: candidates });
     chosen = candidates[0];
@@ -254,7 +254,7 @@ scope.onmessage = (e) => {
 
 async function handle(m: ToRunner): Promise<void> {
   try {
-    if (m.t === 'open') return await open(m.sources, m.root, m.tier);
+    if (m.t === 'open') return await open(m.sources, m.root, m.roots, m.tier);
     if (!session) throw new Error('no description is open');
     switch (m.t) {
       case 'run':

@@ -9,7 +9,7 @@ import type { HostInfo, Source } from '../src/index.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
-type Listing = { name: string; sources: Source[]; content: Content };
+type Listing = { name: string; sources: Source[]; roots: string[]; content: Content };
 type Opened = { sources: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content };
 type Kept = { saved: number; state: SaveState };
 
@@ -35,7 +35,7 @@ const keyOf = {
 };
 
 let opened: Opened | null = null;
-let opening: { sources: Source[]; label: string; content: Content } | null = null;
+let opening: { sources: Source[]; label: string; content: Content; roots: string[] | null } | null = null;
 let wantRunning = true;
 let controls: Controls | null = null;
 const screens = new Map<string, CanvasRenderingContext2D>();
@@ -44,11 +44,12 @@ let previous = new Map<string, bigint>(); // values in the last state view, to m
 
 // ----- opening a description -----------------------------------------------------------------------------------
 
-function open(sources: Source[], label: string, root: string | null = null, content: Content = null): void {
+// `roots`: the components that can be the root, when the listing knows them; otherwise the runner finds them.
+function open(sources: Source[], label: string, root: string | null = null, content: Content = null, roots: string[] | null = null): void {
   delete document.body.dataset.ready; // set again once the description is open and its input is mapped
-  opening = { sources, label, content };
+  opening = { sources, label, content, roots };
   el('root-choice').hidden = true;
-  post({ t: 'open', sources, root, tier: el<HTMLSelectElement>('tier').value as TierChoice });
+  post({ t: 'open', sources, root, roots, tier: el<HTMLSelectElement>('tier').value as TierChoice });
 }
 
 async function onOpened(info: HostInfo, root: string, design: string, tier: string): Promise<void> {
@@ -395,7 +396,7 @@ el('bindings-reset').onclick = () => {
   void store.remove(keyOf.bindings(opened.root));
   renderBindings();
 };
-el('root-go').onclick = () => opening && open(opening.sources, opening.label, el<HTMLSelectElement>('root').value, opening.content);
+el('root-go').onclick = () => opening && open(opening.sources, opening.label, el<HTMLSelectElement>('root').value, opening.content, opening.roots);
 el('state-panel').addEventListener('toggle', requestView);
 el('mem').onchange = () => {
   el<HTMLInputElement>('mem-from').value = '0';
@@ -424,10 +425,10 @@ const select = el<HTMLSelectElement>('machine');
 select.append(make('option', { value: '', textContent: '(from files)', disabled: true }), ...machines.map((m) => make('option', { value: m.name, textContent: m.name })));
 select.onchange = () => {
   const m = machines.find((x) => x.name === select.value);
-  if (m) open(m.sources, m.name, null, m.content);
+  if (m) open(m.sources, m.name, null, m.content, m.roots);
 };
 const first = machines.find((m) => m.name === new URLSearchParams(location.search).get('machine')) ?? machines[0];
 if (first) {
   select.value = first.name;
-  open(first.sources, first.name, null, first.content);
+  open(first.sources, first.name, null, first.content, first.roots);
 }

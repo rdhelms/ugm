@@ -1,34 +1,20 @@
-// Checks that neither the repository nor the built site can carry a game, firmware, key, or other third-party
-// content, that the site can send nothing anywhere, and that every dependency's licence permits its use.
+// Checks that the built site holds only what is built from the repository, that it can send nothing anywhere,
+// and that every dependency's licence permits its use. (Which content the repository itself may hold is one
+// check of the core's: a machine's original content, declared by provenance.)
 //
-// Content that a person supplies never enters the repository or the build: the app keeps it in the browser.
-// The repository holds content only by provenance: a machine directory (machines/<m>/) holds its .ugm sources,
-// claims.json and lenses.json, and any other file in it is content, which is allowed only when claims.json says
-// the machine is original and lenses.json names the file as the content of one of the root's storages
-// (declaredContent in web/build.ts). Every other file is source text of a reasonable size with no embedded blob
-// of data, and the built site holds exactly the files built from the repository.
+// Content that a person supplies never enters the build: the app keeps it in the browser.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { compiledIndex, compiledModules, declaredContent, machines, machinesModule } from '../web/build.ts';
+import { compiledIndex, compiledModules, machinesModule } from '../web/build.ts';
 import { root } from './load.ts';
 
 const dist = join(root, 'dist');
 const MAX_BYTES = 512 * 1024;
 const MAX_ENCODED_RUN = 512; // characters in one unbroken run of base64 or hexadecimal digits
 const MAX_NUMBER_LIST = 2048; // numbers in one list
-// Extensions of files that hold games, disk or tape images, firmware, or archives that could contain them.
-const CONTENT_EXTENSIONS = new Set([
-  '7z', 'a26', 'a52', 'a78', 'adf', 'atr', 'bin', 'cab', 'cas', 'cdi', 'chd', 'col', 'crt', 'cso', 'cue', 'd64',
-  'd71', 'd81', 'dmg', 'dsk', 'fds', 'g64', 'gb', 'gba', 'gbc', 'gcm', 'gen', 'gg', 'gz', 'hex', 'img', 'int',
-  'ipf', 'iso', 'jag', 'lnx', 'lzh', 'mdf', 'n64', 'nds', 'nes', 'ngc', 'ngp', 'nsp', 'pak', 'pbp', 'pce', 'prg',
-  'rar', 'rom', 'rvz', 'sav', 'sfc', 'sg', 'smc', 'sms', 'srm', 'st', 'sna', 't64', 'tap', 'tar', 'tgz', 'tzx',
-  'v64', 'vb', 'vec', 'wad', 'wbfs', 'ws', 'wsc', 'xci', 'xz', 'z64', 'z80', 'zip', 'zst',
-]);
-
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
@@ -36,11 +22,9 @@ function files(dir: string): string[] {
   });
 }
 
-// The reasons a file could carry content that is not source text written for this project; empty when none.
+// The reasons a built file could carry data that is not code built from the repository; empty when none.
 function concerns(name: string, bytes: Uint8Array): string[] {
   const out: string[] = [];
-  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
-  if (CONTENT_EXTENSIONS.has(ext)) out.push(`.${ext} is a content file extension`);
   if (bytes.length > MAX_BYTES) out.push(`${bytes.length} bytes is larger than ${MAX_BYTES}`);
   let text: string;
   try {
@@ -61,42 +45,13 @@ function concerns(name: string, bytes: Uint8Array): string[] {
 const fileConcerns = (base: string, path: string): string[] =>
   concerns(path, readFileSync(path)).map((c) => `${relative(base, path)}: ${c}`);
 
-const isDescriptionFile = (name: string) => name.endsWith('.ugm') || name === 'claims.json' || name === 'lenses.json';
-
-// The reasons a file of the repository (by its path from the repository root) must not be there; `declared` holds
-// the paths of the original content that machine directories declare.
-function repositoryConcerns(path: string, bytes: Uint8Array, declared: Set<string>): string[] {
-  if (declared.has(path)) return bytes.length > MAX_BYTES ? [`${bytes.length} bytes is larger than ${MAX_BYTES}`] : [];
-  const parts = path.split('/');
-  if (parts[0] === 'machines' && !(parts.length === 3 && isDescriptionFile(parts[2]))) {
-    return ['content that no original machine declares in its lenses.json'];
-  }
-  return concerns(path, bytes);
-}
-
-// The paths of the content that original machines declare, and the declared paths that do not exist.
-function declaredPaths(): { declared: Set<string>; missing: string[] } {
-  const declared = new Set<string>();
-  const missing: string[] = [];
-  for (const m of machines()) {
-    const d = declaredContent(join(root, 'machines', m.name), m.sources);
-    for (const file of Object.values(d?.files ?? {})) {
-      const path = `machines/${m.name}/${file}`;
-      if (existsSync(join(root, path))) declared.add(path);
-      else missing.push(path);
-    }
-  }
-  return { declared, missing };
-}
-
-test('the content checks catch the shapes in which content travels', () => {
+test('the checks of built files catch the shapes in which data travels', () => {
   const text = (s: string) => new TextEncoder().encode(s);
   const one = (name: string, bytes: Uint8Array) => {
     const c = concerns(name, bytes);
     assert.equal(c.length, 1, c.join('; '));
     return c[0];
   };
-  assert.match(one('game.nes', text('x')), /extension/);
   assert.match(one('blob.ts', Uint8Array.from([0x4e, 0x45, 0x53, 0x1a, 0xff, 0xfe])), /not UTF-8/);
   assert.match(one('blob.ts', text('const a = "\u0000";')), /control/);
   assert.match(one('blob.ts', text(`const a = "${'QUJD'.repeat(200)}";`)), /encoded/);
@@ -104,27 +59,6 @@ test('the content checks catch the shapes in which content travels', () => {
   const table = Array.from({ length: 4096 }, (_, i) => `0x${(i & 0xff).toString(16)}`).join(', ');
   assert.match(one('rom.ugm', text(`const ROM: u8[4096] = [${table}];`)), /numbers/);
   assert.deepEqual(concerns('square.ugm', readFileSync(join(root, 'machines/square/square.ugm'))), []);
-
-  // In a machine directory, only declared original content is allowed, whatever its name or bytes.
-  const declared = new Set(['machines/x/cart.bin']);
-  const bytes = Uint8Array.from([0, 1, 2, 0xff]);
-  assert.deepEqual(repositoryConcerns('machines/x/cart.bin', bytes, declared), []);
-  assert.match(repositoryConcerns('machines/x/game.bin', bytes, declared).join(), /no original machine declares/);
-  assert.match(repositoryConcerns('machines/x/notes.txt', text('x'), declared).join(), /no original machine declares/);
-  assert.match(repositoryConcerns('machines/x/sub/cart.bin', bytes, declared).join(), /no original machine declares/);
-  assert.match(repositoryConcerns('assets/cart.bin', bytes, declared).join(), /extension/);
-  assert.deepEqual(repositoryConcerns('machines/x/x.ugm', text('component x { reg r: u1; }'), declared), []);
-});
-
-test('the repository holds content only where it is original and declared', () => {
-  // The files git holds or would add: everything except what .gitignore excludes (dependencies, the build, caches).
-  const listed = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' });
-  const paths = listed.split('\0').filter((f) => f !== '' && existsSync(join(root, f)));
-  assert.ok(paths.includes('README.md'));
-  const { declared, missing } = declaredPaths();
-  assert.deepEqual(missing, [], 'lenses.json names content that does not exist');
-  const found = paths.flatMap((f) => repositoryConcerns(f, readFileSync(join(root, f)), declared).map((c) => `${f}: ${c}`));
-  assert.deepEqual(found, []);
 });
 
 test('the built site holds exactly the files built from the repository', () => {

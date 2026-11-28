@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { elaborate, parseLenses } from '../src/index.ts';
 import { parseClaims } from '../src/evidence.ts';
+import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { roots } from './roots.ts';
 
@@ -34,31 +35,36 @@ export function declaredContent(dir: string, sources: Sources): { root: string; 
 
 export type Machine = {
   name: string;
-  sources: Sources;
+  sources: Sources; // the directory's own sources, then those of the directories it uses (sources.ts)
+  roots: string[]; // the components of the directory's own sources that can be the root
   // The machine's original content, for the storages of its root: storage name -> file name and bytes in base64.
   content: { root: string; storages: Record<string, { file: string; base64: string }> } | null;
 };
 
-// Every directory of machines/ that holds .ugm files, with its sources in name order and its original content.
+// Every directory of machines/ that holds .ugm files, with its sources and its original content.
 export function machines(): Machine[] {
   const dir = join(root, 'machines');
-  return readdirSync(dir)
+  const directories = readdirSync(dir)
     .filter((d) => statSync(join(dir, d)).isDirectory())
     .sort()
-    .map((d) => {
-      const sources = readdirSync(join(dir, d))
+    .map((d) => ({
+      name: d,
+      sources: readdirSync(join(dir, d))
         .filter((f) => f.endsWith('.ugm'))
         .sort()
-        .map((f) => ({ file: `machines/${d}/${f}`, text: readFileSync(join(dir, d, f), 'utf8') }));
-      const declared = sources.length > 0 ? declaredContent(join(dir, d), sources) : null;
+        .map((f) => ({ file: `machines/${d}/${f}`, text: readFileSync(join(dir, d, f), 'utf8') })),
+    }))
+    .filter((d) => d.sources.length > 0);
+  return directories.map(({ name: d, sources: own }) => {
+      const sources = sourcesFor(directories, d);
+      const declared = declaredContent(join(dir, d), sources);
       const content = declared && {
         root: declared.root,
         storages: Object.fromEntries(Object.entries(declared.files).map(([storage, file]) =>
           [storage, { file, base64: readFileSync(join(dir, d, file)).toString('base64') }])),
       };
-      return { name: d, sources, content };
-    })
-    .filter((m) => m.sources.length > 0);
+      return { name: d, sources, roots: roots(sources, own), content };
+    });
 }
 
 export const machinesModule = (): string => `export const machines = ${JSON.stringify(machines(), null, 1)};\n`;
@@ -67,7 +73,7 @@ export const machinesModule = (): string => `export const machines = ${JSON.stri
 export function compiledModules(): Map<string, string> {
   const out = new Map<string, string>();
   for (const m of machines()) {
-    for (const r of roots(m.sources)) {
+    for (const r of m.roots) {
       const p = programModule(elaborate(m.sources, r));
       out.set(p.key, p.text);
     }
