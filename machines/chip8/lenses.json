@@ -1,0 +1,62 @@
+{
+  "machine": "chip8",
+  "root": "chip8_vip",
+  "lenses": [
+    {
+      "name": "display",
+      "target": {
+        "memory": "m.fb"
+      },
+      "at": 0,
+      "view": {
+        "array": 64,
+        "stride": 3072,
+        "of": {
+          "array": 128,
+          "stride": 24,
+          "of": {
+            "uint": 24
+          }
+        }
+      }
+    },
+    {
+      "name": "registers",
+      "target": {
+        "memory": "m.v"
+      },
+      "at": 0,
+      "view": {
+        "array": 16,
+        "stride": 8,
+        "of": {
+          "uint": 8
+        }
+      }
+    },
+    {
+      "name": "program",
+      "target": {
+        "storage": "program"
+      },
+      "at": 0,
+      "view": {
+        "array": 3584,
+        "stride": 8,
+        "of": {
+          "uint": 8
+        }
+      }
+    },
+    {
+      "name": "timers",
+      "target": {
+        "register": "m.dt"
+      },
+      "at": 0,
+      "view": {
+        "uint": 8
+      }
+    }
+  ]
+}
