@@ -12,8 +12,9 @@
 // Also checked by test/nes.test.ts, with test programs written for this project whose expected pictures and register
 // values are written from those documents.
 // Not described: OAM decay, OAM corruption, the decay of each bit of the I/O latch on its own (the whole latch
-// decays at once), the delay between a write to $2001 and its effect, the PPU's own response to the console's
-// reset button, and $2007 accesses during rendering other than their increment of v.
+// decays at once), the delay between a write to $2001 and the effect of its bits other than the two that enable
+// rendering, the PPU's own response to the console's reset button, and $2007 accesses during rendering other than
+// their increment of v.
 // The evidence for the PPU as a whole is AccuracyCoin (machines/nes/claims.json).
 
 component rp2c02 {
@@ -53,6 +54,8 @@ component rp2c02 {
 
   reg ctrl: u8; // $2000
   reg mask: u8; // $2001
+  reg enable_1: u2; // $2001 bits 4..3 as they were one dot ago
+  reg enable_2: u2; // two dots ago: what rendering follows
   reg vblank: u1;
   reg sprite0_hit: u1;
   reg overflow: u1;
@@ -137,8 +140,10 @@ component rp2c02 {
     dot = dt;
   }
 
+  // Rendering starts or stops two dots after the dot of a write to $2001 that enables or disables it: the delay
+  // of AccuracyCoin's console in two of the four alignments of the processor's clock with the PPU's.
   fn rendering() -> u1 {
-    return mask[3] | mask[4];
+    return enable_2 != 0;
   }
 
   // Lines on which the PPU fetches and evaluates while rendering is enabled.
@@ -654,9 +659,6 @@ component rp2c02 {
     }
     let fetching: u1 = (dt >= 1 && dt <= 256) || (dt >= 321 && dt <= 336);
     let c: u9 = dt - 1;
-    if c[2:0] == 0 && ((dt >= 9 && dt <= 257) || dt == 329 || dt == 337) {
-      reload();
-    }
     if visible == 1 {
       pixel(dt[7:0] - 1);
     }
@@ -665,6 +667,7 @@ component rp2c02 {
       background_fetch(c[2:0]);
       if c[2:0] == 7 {
         increment_x();
+        reload(); // at the end of dots 8, 16, ..., 256, 328 and 336
       }
     }
     if dt == 256 {
@@ -738,6 +741,8 @@ component rp2c02 {
   }
 
   tick {
+    enable_2 = enable_1;
+    enable_1 = mask[4:3];
     out_valid = 0;
     if data_read == 1 {
       read_buffer = bus_din;
