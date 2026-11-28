@@ -1,5 +1,24 @@
 {
   "machine": "nes",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "accuracycoin-tests-pass",
+      "subject": "nes",
+      "statement": "112 of the 147 tests of AccuracyCoin, a collection of NES hardware tests checked on an NTSC console (RP2A03G, RP2C02G), pass when the whole collection is run from its menu: they cover the CPU (instructions, timing, dummy reads and writes, open bus, interrupts), DMA, the APU, the controllers, and the PPU (registers, VBlank and NMI timing, sprite evaluation, sprite 0 hit, rendering details).",
+      "evidence": "corpus",
+      "source": {
+        "name": "AccuracyCoin",
+        "url": "https://github.com/100thCoin/AccuracyCoin",
+        "revision": "fa5e13463e497626cc3c460662f9d56a08d75603",
+        "licence": "MIT"
+      },
+      "check": "accuracycoin",
+      "expect": {
+        "unit": "test",
+        "total": 147,
+        "passing": 112
+      }
+    }
+  ]
 }

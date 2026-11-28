@@ -4,8 +4,8 @@
 //
 // The check presses Start on the program's menu, which runs every test, and reads each test's result byte: bits
 // 1..0 are 0 not run, 1 pass, 2 fail, 3 running; bits 7..2 are the error code. The tests are the entries of the
-// menu's tables (lines "table" or "tblf1"/"tblf2" naming a result_<name> byte) in the program's own source; the
-// five entries that only draw the power-on state have no result and are not counted. The unit of the result is
+// menu's tables (lines "table" or "tblf1"/"tblf2" naming a result_<name> byte from $0400) in the program's own
+// source; the five entries that only draw the power-on state are not tests and are not counted. The unit of the result is
 // the test.
 //
 // It runs on the compiled tier, which test/nes.test.ts and test/compiled.test.ts check against the reference
@@ -40,7 +40,8 @@ export function tests(source: string): Test[] {
   for (const m of source.matchAll(/^\s*(?:table|tblf\d)\s.*?\bresult_(\w+)/gm)) {
     const a = at.get(m[1]);
     if (a === undefined) throw new Error(`AccuracyCoin: no address for result_${m[1]}`);
-    if (!out.some((t) => t.name === m[1])) out.push({ name: m[1], at: a });
+    // The entries that only draw the power-on state share one byte in page 3 and are not tests.
+    if (a >= 0x400 && !out.some((t) => t.name === m[1])) out.push({ name: m[1], at: a });
   }
   return out;
 }
