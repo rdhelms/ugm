@@ -1,0 +1,56 @@
+# Runs every check on each push and pull request. On a push, the site that the checks built is deployed to
+# Cloudflare Pages: from main to https://ugm.daventry.io, from any other branch to a preview address.
+name: checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the progress page is built from the history of every claims.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chromium
+      # Corpora that checks fetch name fixed revisions, so a cached copy is valid for ever (src/evidence.ts).
+      - uses: actions/cache@v4
+        with:
+          path: .cache/fetch
+          key: corpus-${{ hashFiles('checks/**', 'machines/*/claims.json') }}
+          restore-keys: corpus-
+      - run: npm test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: dist
+          retention-days: 7
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: dist
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: 4.20.0
+          command: pages deploy dist --project-name=ugm --branch=${{ github.ref_name }} --commit-hash=${{ github.sha }}
