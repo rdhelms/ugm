@@ -53,7 +53,13 @@ test('every machine states its claims, about components it describes', () => {
     assert.ok(existsSync(join(root, 'machines', dir, 'claims.json')), `machines/${dir} has no claims.json`);
     const c = claimsOf(dir);
     assert.equal(c.machine, dir);
-    for (const cl of c.claims) elaborate(sources(`machines/${dir}`), cl.subject);
+    // A machine may be built from components of other machines (the NES from the 6502), so a subject is
+    // elaborated with every machine's descriptions; it must be declared in its own machine's directory.
+    const own = sources(`machines/${dir}`).map((f) => f.text).join('\n');
+    for (const cl of c.claims) {
+      assert.match(own, new RegExp(`^component ${cl.subject}\\b`, 'm'), `${cl.subject} is not a component of machines/${dir}`);
+      elaborate(sources(...machineDirs.map((d) => `machines/${d}`)), cl.subject);
+    }
   }
   for (const check of CHECKS) assert.ok(machineDirs.includes(check.machine), `check ${check.id} names an unknown machine`);
 });
