@@ -2,10 +2,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { elaborate, interpreter, restore, Session, snapshot, stateHash, type Design, type Executor, type Expr, type InputEvent, type Stmt, type Tier } from '../src/index.ts';
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { elaborate, interpreter, parse, restore, Session, snapshot, stateHash, type Design, type Executor, type Expr, type InputEvent, type Stmt, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
-import { design } from './load.ts';
+import { design, root, sources } from './load.ts';
 import { Random, randomDescription, randomExpression, type Generated } from './random.ts';
 
 const FRAME = 3072; // ticks per frame of the square machine
@@ -295,15 +297,6 @@ function randomState(d: Design, seed: number): Uint8Array {
   return snapshot(m);
 }
 
-// Random code halts the processor (a JAM opcode) about every 20 instructions, so the check runs many short runs.
-test('the 6502 agrees with the reference interpreter from random states, mid-instruction ones included', () => {
-  const d = mos6502();
-  for (let seed = 1; seed <= 150; seed++) {
-    const r = lockstep(d, compiled, [], 120, { every: 30, start: randomState(d, seed) });
-    if (r) assert.fail(`seed ${seed}: ${describe(r)}`);
-  }
-});
-
 test('the 6502 agrees with the reference interpreter on a running program', () => {
   // An original program: fill page 2 with a running sum (ADC), forever.
   const code = [0xa2, 0x00, 0x8a, 0x9d, 0x00, 0x02, 0x65, 0x10, 0x85, 0x10, 0xe8, 0xd0, 0xf5, 0xe6, 0x11, 0x4c, 0x00, 0x04];
@@ -314,4 +307,36 @@ test('the 6502 agrees with the reference interpreter on a running program', () =
   m.setReg('cpu.ab', 0x400n);
   const r = lockstep(d, compiled, [], 30000, { every: 1000, start: snapshot(m) });
   if (r) assert.fail(describe(r));
+});
+
+// Every component of every machine, taken as the root, from random states, with random values on its inputs.
+test('every component of every machine agrees with the reference interpreter from random states and inputs', (t) => {
+  const dirs = readdirSync(join(root, 'machines')).sort();
+  for (const dir of dirs) {
+    const srcs = sources(`machines/${dir}`);
+    const names = srcs.flatMap((s) => parse(s.text, s.file).filter((x) => x.k === 'component').map((x) => x.name));
+    const checked: string[] = [];
+    for (const name of names) {
+      let d: Design;
+      try {
+        d = elaborate(srcs, name);
+      } catch {
+        continue; // a component that cannot be a root, such as one with a parameter that has no default
+      }
+      checked.push(name);
+      for (let seed = 1; seed <= 25; seed++) {
+        const r = new Random(seed);
+        const log: InputEvent[] = [];
+        for (let tick = 0; tick < 100; tick += r.range(1, 8)) {
+          for (const s of d.host.inputs) {
+            if (r.chance(0.5)) log.push({ tick, kind: 'input', name: d.signals[s].path, value: r.value(d.signals[s].width) });
+          }
+        }
+        const v = lockstep(d, compiled, log, 100, { every: 25, start: randomState(d, seed) });
+        if (v) assert.fail(`machines/${dir} ${name} seed ${seed}: ${describe(v)}`);
+      }
+    }
+    assert.ok(checked.length > 0, `machines/${dir}: no component can be a root`);
+    t.diagnostic(`machines/${dir}: ${checked.join(', ')}`);
+  }
 });
