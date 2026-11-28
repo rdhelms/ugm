@@ -1,0 +1,20 @@
+// Buttons for games made in UGM. A game that changes its state once per frame reads `pressed` in its frame tick:
+// the buttons that went down since the previous frame tick, so that a press shorter than a frame is not lost.
+
+component pad {
+  in held: u8;     // 1: the button is held now
+  in frame: u1;    // 1: the game reads `pressed` in this tick
+  out pressed: u8; // 1: the button went down since the previous tick in which `frame` was 1
+
+  reg last: u8;    // `held` in the previous tick
+  reg seen: u8;    // the buttons that went down since the previous frame tick, not counting this tick
+
+  comb {
+    pressed = seen | (held & ~last);
+  }
+
+  tick {
+    seen = frame == 1 ? 0 : pressed;
+    last = held;
+  }
+}

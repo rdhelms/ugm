@@ -1,0 +1,21 @@
+// A 68000 with 16 MiB of RAM at every address: the machine that the SingleStepTests 680x0 corpus assumes.
+
+component m68000_bench {
+  inst cpu: m68000;
+  mem ram: u8[16777216];
+
+  comb {
+    cpu.din = cat(ram[cat(cpu.addr, 1'b0)], ram[cat(cpu.addr, 1'b1)]);
+  }
+
+  tick {
+    if cpu.as == 1 && cpu.rw == 0 {
+      if cpu.uds == 1 {
+        ram[cat(cpu.addr, 1'b0)] = cpu.data[15:8];
+      }
+      if cpu.lds == 1 {
+        ram[cat(cpu.addr, 1'b1)] = cpu.data[7:0];
+      }
+    }
+  }
+}

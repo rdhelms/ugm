@@ -1,0 +1,2284 @@
+// The Motorola 68000 central processing unit, described clock by clock.
+//
+// Sources: the Motorola M68000 Family Programmer's Reference Manual (M68000PM/AD) for the instruction set and its
+// condition codes, and the MC68000 User's Manual (M68000UM/AD) for the bus, the exception frames, and the clock
+// counts of each instruction; Jorge Cwik's "Yet Another Cycle Hunting Table" (YACHT) and his notes on the clock
+// counts of DIVU and DIVS for the order of the bus cycles within each instruction. Where those sources leave a
+// detail open, the detail is that of the SingleStepTests 680x0 corpus: the order of the words of an exception
+// frame; the program counter that an address error pushes, and bit 3 of its information word; what (An)+ and
+// -(An) hold after an address error; the flags that the manuals leave undefined (CHK, ABCD, SBCD, NBCD, and
+// DIVU and DIVS on overflow and on a zero divisor); the carry of ASR by more bits than the operand has; the
+// test that ends DIVS early on overflow; and the program counter that a zero divisor pushes.
+//
+// One tick is one clock. The processor runs one bus cycle or idle period at a time:
+//
+//   bus cycle    clocks   outputs after clock k of the cycle
+//   read            4     k = 1: address and function code; k = 2..4: also as, rw = 1, and uds and/or lds
+//   write           4     k = 1: address and function code; k = 2..4: also as, rw = 0, uds and/or lds, and data
+//   idle          1..255  as = 0
+//
+// A read takes `din` at its fourth clock. `addr` is A23..A1; uds selects D15..D8 and lds D7..D0. Each output is 1
+// while its signal is asserted (on the chip, as, uds and lds are then low). Every memory access takes the
+// shortest time the bus allows: DTACK is asserted at once.
+//
+// Prefetch: prefetch0 and prefetch1 hold the two words at prefetch_at - 4 and prefetch_at - 2. At an instruction
+// boundary, prefetch0 is the next opcode and prefetch_at - 4 its address. Each prefetch cycle (np) moves prefetch1
+// into prefetch0 and reads the word at prefetch_at into prefetch1. An instruction takes its extension words from
+// prefetch1, each just before the prefetch that replaces it.
+//
+// Evidence: checks/m68000-singlestep.ts runs the SingleStepTests 680x0 corpus (68000/v1) against this description
+// (claims.json). Not covered by that evidence, and not described yet: interrupts, the trace exception, the
+// HALT, RESET (as an input), BERR, BR/BG, VPA and E signals, and STOP.
+
+component m68000 {
+  in din: u16;
+  out addr: u23;
+  out fc: u3;
+  out as: u1;
+  out rw: u1;
+  out uds: u1;
+  out lds: u1;
+  out data: u16;
+
+  // ----- constants -----
+
+  // Bus cycle kinds.
+  const IDLE: u2 = 0;
+  const READ: u2 = 1;
+  const WRITE: u2 = 2;
+  const RMW: u2 = 3; // the read-modify-write cycle of TAS
+
+  // Operand sizes, as most opcodes encode them.
+  const BYTE: u2 = 0;
+  const WORD: u2 = 1;
+  const LONG: u2 = 2;
+
+  // Instruction families.
+  const F_EXCEPTION: u6 = 0;
+  const F_MOVE: u6 = 1;
+  const F_MOVEQ: u6 = 2;
+  const F_TO_DN: u6 = 3; // ADD SUB AND OR CMP <ea>,Dn
+  const F_TO_EA: u6 = 4; // ADD SUB AND OR EOR Dn,<ea>
+  const F_ADDA: u6 = 5; // ADDA SUBA CMPA
+  const F_IMM: u6 = 6; // ORI ANDI SUBI ADDI EORI CMPI
+  const F_QUICK: u6 = 7; // ADDQ SUBQ
+  const F_UNARY: u6 = 8; // NEGX CLR NEG NOT
+  const F_TST: u6 = 9;
+  const F_X: u6 = 10; // ADDX SUBX
+  const F_CMPM: u6 = 11;
+  const F_BCC: u6 = 12; // Bcc BRA
+  const F_BSR: u6 = 13;
+  const F_DBCC: u6 = 14;
+  const F_SCC: u6 = 15;
+  const F_JMP: u6 = 16;
+  const F_JSR: u6 = 17;
+  const F_RTS: u6 = 18;
+  const F_RTR: u6 = 19;
+  const F_RTE: u6 = 20;
+  const F_LEA: u6 = 21;
+  const F_PEA: u6 = 22;
+  const F_LINK: u6 = 23;
+  const F_UNLK: u6 = 24;
+  const F_SWAP: u6 = 25;
+  const F_EXT: u6 = 26;
+  const F_EXG: u6 = 27;
+  const F_NOP: u6 = 28;
+  const F_TRAP: u6 = 29;
+  const F_TRAPV: u6 = 30;
+  const F_CHK: u6 = 31;
+  const F_SHIFT: u6 = 32; // shifts and rotates of a data register
+  const F_SHIFT_MEM: u6 = 33; // shifts and rotates of a word in memory, by one bit
+  const F_BIT: u6 = 34; // BTST BCHG BCLR BSET
+  const F_MUL: u6 = 35; // MULU MULS
+  const F_DIV: u6 = 36; // DIVU DIVS
+  const F_BCD: u6 = 37; // ABCD SBCD
+  const F_NBCD: u6 = 38;
+  const F_MOVEM: u6 = 39;
+  const F_MOVEP: u6 = 40;
+  const F_SR_IMM: u6 = 41; // ANDI ORI EORI to CCR and SR
+  const F_TO_SR: u6 = 42; // MOVE to CCR, MOVE to SR
+  const F_FROM_SR: u6 = 43; // MOVE from SR
+  const F_USP: u6 = 44; // MOVE to and from USP
+  const F_RESET: u6 = 45;
+  const F_TAS: u6 = 46;
+  const F_ILLEGAL: u6 = 47; // an opcode that the 68000 does not define: the illegal instruction exception
+  const F_PRIVILEGE: u6 = 48; // a privileged instruction in user mode: the privilege violation exception
+
+  // Exception vectors.
+  const V_ADDRESS_ERROR: u8 = 3;
+  const V_ILLEGAL: u8 = 4;
+  const V_ZERO_DIVIDE: u8 = 5;
+  const V_CHK: u8 = 6;
+  const V_TRAPV: u8 = 7;
+  const V_PRIVILEGE: u8 = 8;
+  const V_LINE_A: u8 = 10;
+  const V_LINE_F: u8 = 11;
+  const V_TRAP: u8 = 32;
+
+  // ----- the programmer's registers -----
+  mem d: u32[8]; // D0..D7
+  mem a: u32[8]; // A0..A6, and in a[7] the stack pointer of the current mode
+  reg osp: u32; // the other stack pointer: USP in supervisor mode, SSP in user mode
+  reg sr: u16; // T - S - - I2 I1 I0 - - - X N Z V C
+
+  // ----- prefetch -----
+  reg prefetch_at: u32;
+  reg prefetch0: u16;
+  reg prefetch1: u16;
+
+  // ----- the bus cycle or idle period in progress -----
+  reg cycle: u2 = IDLE;
+  reg cycle_len: u8 = 1;
+  reg clock: u8 = 1; // clocks of the current cycle completed
+  reg bus_addr: u32;
+  reg bus_byte: u1;
+  reg bus_fc: u3;
+  reg bus_data: u16; // the word written
+  reg bus_fill: u1; // 1 when the read is a prefetch
+  reg latched: u16; // the word read last
+  reg next_cycle: u2 = IDLE;
+  reg next_len: u8 = 1;
+  reg next_addr: u32;
+  reg next_byte: u1;
+  reg next_fc: u3;
+  reg next_data: u16;
+  reg next_fill: u1;
+  reg scheduled: u1; // 1 once the instruction has chosen the next cycle
+  reg boundary: u1 = 1; // 1 when the next tick starts an instruction
+
+  // ----- the instruction in progress -----
+  reg opcode: u16;
+  reg start: u32; // the address of the instruction
+  reg family: u6;
+  reg stage: u5;
+  reg size: u2;
+  reg smode: u3;
+  reg sreg: u3;
+  reg dmode: u3;
+  reg dreg: u3;
+  reg kind: u4; // the operation within the family
+  reg src: u32; // the source operand
+  reg dst: u32; // the destination operand
+  reg res: u32; // the result
+  reg count: u8; // iterations, shift counts, idle clocks
+  reg mask: u16; // MOVEM's register mask
+  reg target: u32;
+
+  // ----- the effective address in progress -----
+  reg em: u3;
+  reg er: u3;
+  reg esz: u2;
+  reg estep: u4;
+  reg edone: u1;
+  reg wstep: u2;
+  reg wdone: u1;
+  reg ea: u32;
+  reg ev: u32;
+  reg ehi: u16;
+
+  // ----- the exception in progress -----
+  reg exc_vector: u8;
+  reg exc_group0: u1; // 1 for an address error, whose frame also holds the access
+  reg exc_pc: u32;
+  reg exc_sr: u16;
+  reg exc_access: u32;
+  reg exc_info: u16;
+  reg exc_sp: u32;
+  reg exc_pre: u8;
+  reg faulted: u1; // 1 when the micro-step running has started an exception
+
+  comb {
+    let busy: u1 = cycle != IDLE && clock >= 2;
+    addr = bus_addr[23:1];
+    fc = bus_fc;
+    as = busy;
+    rw = !(cycle == WRITE || (cycle == RMW && clock >= 7));
+    uds = busy && (bus_byte == 0 || bus_addr[0] == 0);
+    lds = busy && (bus_byte == 0 || bus_addr[0] == 1);
+    data = bus_data;
+  }
+
+  tick {
+    if clock == cycle_len {
+      if boundary == 1 {
+        boundary = 0;
+        decode();
+        advance();
+      }
+      begin();
+    } else {
+      clock = clock + 1;
+      if clock == 4 && (cycle == READ || cycle == RMW) {
+        latched = din;
+        if cycle == RMW {
+          // TAS: the flags from the byte read; the same byte with bit 7 set is written back
+          let b: u8 = got(1)[7:0];
+          logic_flags(zext(b, 32), BYTE);
+          bus_data = cat(b | 0x80, b | 0x80);
+        }
+      }
+    }
+    if clock == cycle_len {
+      completed();
+      advance();
+    }
+  }
+
+  // ----- bus cycles -----
+
+  proc begin() {
+    cycle = next_cycle;
+    cycle_len = next_len;
+    clock = 1;
+    bus_addr = next_addr;
+    bus_byte = next_byte;
+    bus_fc = next_fc;
+    bus_data = next_data;
+    bus_fill = next_fill;
+    if next_cycle == IDLE {
+      bus_fc = 0;
+    }
+  }
+
+  // A bus cycle has just ended.
+  proc completed() {
+    if cycle == READ && bus_fill == 1 {
+      prefetch0 = prefetch1;
+      prefetch1 = latched;
+      prefetch_at = prefetch_at + 2;
+    }
+  }
+
+  // Runs the instruction's micro-steps until one of them chooses the next cycle or ends the instruction.
+  // A fault in a micro-step (an address error, or a trap) starts exception processing in place of whatever that
+  // micro-step chose next.
+  proc advance() {
+    scheduled = 0;
+    for k: u5 in 0..24 {
+      if scheduled == 0 && boundary == 0 {
+        run();
+        if faulted == 1 {
+          faulted = 0;
+          family = F_EXCEPTION;
+          stage = 0;
+          scheduled = 0;
+        }
+      }
+    }
+  }
+
+  fn data_fc() -> u3 { return sr[13] == 1 ? 5 : 1; }
+  fn program_fc() -> u3 { return sr[13] == 1 ? 6 : 2; }
+
+  proc schedule(c: u2, at: u32, byte: u1, code: u3, v: u16, fill: u1, n: u8) {
+    next_cycle = c;
+    next_addr = at;
+    next_byte = byte;
+    next_fc = code;
+    next_data = v;
+    next_fill = fill;
+    next_len = n;
+    scheduled = 1;
+  }
+
+  proc idle(n: u8) {
+    schedule(IDLE, bus_addr, 0, 0, 0, 0, n);
+  }
+
+  // A read of a byte (byte = 1) or word. A word at an odd address is an address error.
+  proc read(at: u32, byte: u1, code: u3) {
+    if byte == 0 && at[0] == 1 {
+      address_error(at, 1, code);
+    } else {
+      schedule(READ, at, byte, code, 0, 0, 4);
+    }
+  }
+
+  proc write(at: u32, byte: u1, v: u16) {
+    if byte == 0 && at[0] == 1 {
+      address_error(at, 0, data_fc());
+    } else {
+      schedule(WRITE, at, byte, data_fc(), byte == 1 ? cat(v[7:0], v[7:0]) : v, 0, 4);
+    }
+  }
+
+  // The prefetch: reads the word at prefetch_at into the queue.
+  proc np() {
+    if prefetch_at[0] == 1 {
+      address_error(prefetch_at, 1, program_fc());
+    } else {
+      schedule(READ, prefetch_at, 0, program_fc(), 0, 1, 4);
+    }
+  }
+
+  // The byte or word that the last read delivered.
+  fn got(byte: u1) -> u16 {
+    if byte == 1 {
+      return zext(bus_addr[0] == 1 ? latched[7:0] : latched[15:8], 16);
+    }
+    return latched;
+  }
+
+  // Ends the instruction: the next tick starts the next one.
+  proc finish() {
+    boundary = 1;
+  }
+
+  // Continues at the jump target t: the next two prefetches fill the queue from t.
+  proc jump(t: u32) {
+    prefetch_at = t;
+  }
+
+  // ----- values -----
+
+  fn szmask(sz: u2) -> u32 {
+    match sz {
+      0 => { return 0xFF; }
+      1 => { return 0xFFFF; }
+      _ => { return 0xFFFFFFFF; }
+    }
+  }
+
+  fn msb(v: u32, sz: u2) -> u1 {
+    match sz {
+      0 => { return v[7]; }
+      1 => { return v[15]; }
+      _ => { return v[31]; }
+    }
+  }
+
+  fn sx(v: u32, sz: u2) -> u32 {
+    match sz {
+      0 => { return sext(v[7:0], 32); }
+      1 => { return sext(v[15:0], 32); }
+      _ => { return v; }
+    }
+  }
+
+  // v of size sz written into the low bits of old, keeping the bits above.
+  fn merge(old: u32, v: u32, sz: u2) -> u32 {
+    let m: u32 = szmask(sz);
+    return (old & ~m) | (v & m);
+  }
+
+  proc set_d(n: u3, sz: u2, v: u32) {
+    d[n] = merge(d[n], v, sz);
+  }
+
+  // The step that (An)+ and -(An) add or subtract: a byte access through A7 moves it by 2.
+  fn step_of(n: u3, sz: u2) -> u32 {
+    match sz {
+      0 => { return n == 7 ? 2 : 1; }
+      1 => { return 2; }
+      _ => { return 4; }
+    }
+  }
+
+  // The 8-bit displacement and the index register of a brief extension word.
+  fn indexed(base: u32, ext: u16) -> u32 {
+    let xr: u32 = ext[15] == 1 ? a[ext[14:12]] : d[ext[14:12]];
+    let xv: u32 = ext[11] == 1 ? xr : sext(xr[15:0], 32);
+    return base + sext(ext[7:0], 32) + xv;
+  }
+
+  // x + y + cin (sub = 0) or x - y - cin (sub = 1) at size sz. Returns cat(carry, overflow, result).
+  fn addsub(sub: u1, x: u32, y: u32, cin: u1, sz: u2) -> u34 {
+    let xm: u32 = x & szmask(sz);
+    let ym: u32 = y & szmask(sz);
+    let s: u33 = sub == 1 ? zext(xm, 33) - zext(ym, 33) - zext(cin, 33) : zext(xm, 33) + zext(ym, 33) + zext(cin, 33);
+    let r: u32 = s[31:0] & szmask(sz);
+    let carry: u1 = sz == 0 ? s[8] : (sz == 1 ? s[16] : s[32]);
+    let xs: u1 = msb(xm, sz);
+    let ys: u1 = msb(ym, sz);
+    let rs: u1 = msb(r, sz);
+    let ov: u1 = sub == 1 ? (xs != ys && rs != xs) : (xs == ys && rs != xs);
+    return cat(carry, ov, r);
+  }
+
+  // The condition codes: X N Z V C are sr[4:0].
+  proc set_nzvc(n: u1, z: u1, v: u1, c: u1) {
+    sr[3:0] = cat(n, z, v, c);
+  }
+
+  // N and Z from v; V and C cleared; X kept.
+  proc logic_flags(v: u32, sz: u2) {
+    set_nzvc(msb(v, sz), (v & szmask(sz)) == 0, 0, 0);
+  }
+
+  // ADD, SUB (and NEG): every flag; CMP leaves X. Returns the result.
+  fn arith(sub: u1, x: u32, y: u32, sz: u2) -> u32 {
+    return addsub(sub, x, y, 0, sz)[31:0];
+  }
+
+  proc arith_flags(sub: u1, x: u32, y: u32, cin: u1, sz: u2, keep_x: u1, sticky_z: u1) {
+    let r: u34 = addsub(sub, x, y, cin, sz);
+    let z: u1 = r[31:0] == 0;
+    sr[3:0] = cat(msb(r[31:0], sz), sticky_z == 1 ? (z && sr[2] == 1) : z, r[32], r[33]);
+    if keep_x == 0 {
+      sr[4] = r[33];
+    }
+  }
+
+  // The conditions T F HI LS CC CS NE EQ VC VS PL MI GE LT GT LE.
+  fn cond(cc: u4) -> u1 {
+    let c: u1 = sr[0];
+    let v: u1 = sr[1];
+    let z: u1 = sr[2];
+    let n: u1 = sr[3];
+    match cc {
+      0 => { return 1; }
+      1 => { return 0; }
+      2 => { return c == 0 && z == 0; }
+      3 => { return c == 1 || z == 1; }
+      4 => { return c == 0; }
+      5 => { return c == 1; }
+      6 => { return z == 0; }
+      7 => { return z == 1; }
+      8 => { return v == 0; }
+      9 => { return v == 1; }
+      10 => { return n == 0; }
+      11 => { return n == 1; }
+      12 => { return n == v; }
+      13 => { return n != v; }
+      14 => { return z == 0 && n == v; }
+      _ => { return z == 1 || n != v; }
+    }
+  }
+
+  // Writes a new status register; a change of mode exchanges the stack pointers.
+  proc set_sr(v: u16) {
+    let nv: u16 = v & 0xA71F;
+    if nv[13] != sr[13] {
+      let old: u32 = a[7];
+      a[7] = osp;
+      osp = old;
+    }
+    sr = nv;
+  }
+
+  // ----- effective addresses -----
+
+  // Starts the effective address of mode m, register n, size sz.
+  proc ea_start(m: u3, n: u3, sz: u2) {
+    em = m;
+    er = n;
+    esz = sz;
+    estep = 0;
+    edone = 0;
+    wstep = 0;
+    wdone = 0;
+  }
+
+  // One step of the effective address in em, er, esz: computes its address in ea and, when `fetch` is 1, reads
+  // its operand into ev; then sets edone. `delay`: 1 when -(An) waits 2 clocks before its access.
+  proc ea_step(fetch: u1, delay: u1) {
+    if em == 0 {
+      ev = d[er];
+      edone = 1;
+    } else if em == 1 {
+      ev = a[er];
+      edone = 1;
+    } else {
+      match estep {
+        0 => {
+          match em {
+            2 => { ea = a[er]; estep = 8; }
+            3 => { ea = a[er]; a[er] = a[er] + step_of(er, esz); estep = 8; }
+            4 => {
+              a[er] = a[er] - step_of(er, esz);
+              ea = a[er];
+              if delay == 1 {
+                idle(2);
+              }
+              estep = 8;
+            }
+            5 => { ea = a[er] + sext(prefetch1, 32); np(); estep = 8; }
+            6 => { idle(2); estep = 1; }
+            _ => {
+              match er {
+                0 => { ea = sext(prefetch1, 32); np(); estep = 8; }
+                1 => { ehi = prefetch1; np(); estep = 2; }
+                2 => { ea = prefetch_at - 2 + sext(prefetch1, 32); np(); estep = 8; }
+                3 => { idle(2); estep = 3; }
+                _ => {
+                  if esz == LONG {
+                    ehi = prefetch1;
+                    np();
+                    estep = 4;
+                  } else {
+                    ev = esz == BYTE ? zext(prefetch1[7:0], 32) : zext(prefetch1, 32);
+                    np();
+                    estep = 5;
+                  }
+                }
+              }
+            }
+          }
+        }
+        1 => { ea = indexed(a[er], prefetch1); np(); estep = 8; }
+        2 => { ea = cat(ehi, prefetch1); np(); estep = 8; }
+        3 => { ea = indexed(prefetch_at - 2, prefetch1); np(); estep = 8; }
+        4 => { ev = cat(ehi, prefetch1); np(); estep = 5; }
+        5 => { edone = 1; }
+        8 => {
+          if fetch == 0 {
+            edone = 1;
+          } else {
+            read(ea, esz == BYTE, data_fc());
+            estep = 9;
+          }
+        }
+        9 => {
+          if esz == LONG {
+            ehi = latched;
+            read(ea + 2, 0, data_fc());
+            estep = 10;
+          } else {
+            ev = zext(got(esz == BYTE), 32);
+            edone = 1;
+          }
+        }
+        _ => { ev = cat(ehi, latched); edone = 1; }
+      }
+    }
+  }
+
+  // One step of writing v to the effective address computed last. A long is written as two words, the word at
+  // ea + 2 first when low_first is 1. Sets wdone.
+  proc ea_write(v: u32, low_first: u1) {
+    if em == 0 {
+      set_d(er, esz, v);
+      wdone = 1;
+    } else if em == 1 {
+      a[er] = v;
+      wdone = 1;
+    } else {
+      match wstep {
+        0 => {
+          if esz == LONG {
+            if low_first == 1 {
+              write(ea + 2, 0, v[15:0]);
+            } else {
+              write(ea, 0, v[31:16]);
+            }
+            wstep = 1;
+          } else {
+            write(ea, esz == BYTE, v[15:0]);
+            wstep = 2;
+          }
+        }
+        1 => {
+          if low_first == 1 {
+            write(ea, 0, v[31:16]);
+          } else {
+            write(ea + 2, 0, v[15:0]);
+          }
+          wstep = 2;
+        }
+        _ => { wdone = 1; }
+      }
+    }
+  }
+
+  // ----- exceptions -----
+
+  // Starts exception processing: `pre` idle clocks, the frame, the vector, and the first two prefetches.
+  proc exception(vector: u8, pushed: u32, pre: u8) {
+    faulted = 1;
+    exc_vector = vector;
+    exc_pc = pushed;
+    exc_pre = pre;
+    exc_group0 = 0;
+  }
+
+  proc address_error(at: u32, reading: u1, code: u3) {
+    exception(V_ADDRESS_ERROR, prefetch_at - 4, 4);
+    exc_group0 = 1;
+    exc_access = at;
+    exc_info = (opcode & 0xFFE0) | zext(cat(reading, code[1:0] == 2, code), 16); // bit 3: a program access
+  }
+
+  // Frame order: PC low, SR, PC high; an address error then adds IR, access address low, information word, and
+  // access address high.
+  proc run_exception() {
+    match stage {
+      0 => {
+        stage = 1;
+        if exc_pre != 0 {
+          idle(exc_pre);
+        }
+      }
+      1 => {
+        exc_sr = sr;
+        set_sr((sr | 0x2000) & 0x7FFF);
+        exc_sp = a[7];
+        write(exc_sp - 2, 0, exc_pc[15:0]);
+        stage = 2;
+      }
+      2 => { write(exc_sp - 6, 0, exc_sr); stage = 3; }
+      3 => {
+        write(exc_sp - 4, 0, exc_pc[31:16]);
+        stage = exc_group0 == 1 ? 4 : 8;
+      }
+      4 => { write(exc_sp - 8, 0, opcode); stage = 5; }
+      5 => { write(exc_sp - 10, 0, exc_access[15:0]); stage = 6; }
+      6 => { write(exc_sp - 14, 0, exc_info); stage = 7; }
+      7 => { write(exc_sp - 12, 0, exc_access[31:16]); stage = 8; }
+      8 => {
+        a[7] = exc_sp - (exc_group0 == 1 ? 14 : 6);
+        read(zext(exc_vector, 32) << 2, 0, 5);
+        stage = 9;
+      }
+      9 => { target[31:16] = latched; read((zext(exc_vector, 32) << 2) + 2, 0, 5); stage = 10; }
+      10 => { target[15:0] = latched; jump(target); np(); stage = 11; }
+      11 => { idle(2); stage = 12; }
+      12 => { np(); stage = 13; }
+      _ => { finish(); }
+    }
+  }
+
+  // ----- decoding -----
+
+  // 1 when mode m, register n is a valid effective address of the given class: data (no An), memory (no Dn,
+  // no An), control (no Dn, An, (An)+, -(An), #), alterable (no PC-relative, no #).
+  fn is_ea(m: u3, n: u3, allow_an: u1, allow_dn: u1, allow_inc_dec: u1, allow_pc: u1, allow_imm: u1) -> u1 {
+    match m {
+      0 => { return allow_dn; }
+      1 => { return allow_an; }
+      2 | 5 | 6 => { return 1; }
+      3 | 4 => { return allow_inc_dec; }
+      _ => {
+        match n {
+          0 | 1 => { return 1; }
+          2 | 3 => { return allow_pc; }
+          4 => { return allow_imm; }
+          _ => { return 0; }
+        }
+      }
+    }
+  }
+
+  fn data_ea(m: u3, n: u3) -> u1 { return is_ea(m, n, 0, 1, 1, 1, 1); }
+  fn any_ea(m: u3, n: u3) -> u1 { return is_ea(m, n, 1, 1, 1, 1, 1); }
+  fn data_alterable(m: u3, n: u3) -> u1 { return is_ea(m, n, 0, 1, 1, 0, 0); }
+  fn memory_alterable(m: u3, n: u3) -> u1 { return is_ea(m, n, 0, 0, 1, 0, 0); }
+  fn control(m: u3, n: u3) -> u1 { return is_ea(m, n, 0, 0, 0, 1, 0); }
+  fn control_alterable(m: u3, n: u3) -> u1 { return is_ea(m, n, 0, 0, 0, 0, 0); }
+
+  proc fam(f: u6, sz: u2, sm: u3, sn: u3, dm: u3, dn: u3, k: u4) {
+    family = f;
+    size = sz;
+    smode = sm;
+    sreg = sn;
+    dmode = dm;
+    dreg = dn;
+    kind = k;
+  }
+
+  // Decodes prefetch0 as the next instruction.
+  proc decode() {
+    opcode = prefetch0;
+    start = prefetch_at - 4;
+    stage = 0;
+    let o: u16 = prefetch0;
+    let m: u3 = o[5:3];
+    let n: u3 = o[2:0];
+    let rx: u3 = o[11:9];
+    let s2: u2 = o[7:6];
+    family = F_ILLEGAL;
+    match o[15:12] {
+      0x0 => { decode_0(o, m, n, rx, s2); }
+      0x1 | 0x2 | 0x3 => { // MOVE, MOVEA
+        let sz: u2 = o[13:12] == 1 ? BYTE : (o[13:12] == 3 ? WORD : LONG);
+        let dm: u3 = o[8:6];
+        if any_ea(m, n) == 1 && !(sz == BYTE && m == 1) && (is_ea(dm, rx, 1, 1, 1, 0, 0) == 1) && !(sz == BYTE && dm == 1) {
+          fam(F_MOVE, sz, m, n, dm, rx, 0);
+        }
+      }
+      0x4 => { decode_4(o, m, n, rx, s2); }
+      0x5 => {
+        if s2 == 3 {
+          if m == 1 {
+            fam(F_DBCC, WORD, 0, n, 0, n, o[11:8]);
+          } else if data_alterable(m, n) == 1 {
+            fam(F_SCC, BYTE, m, n, m, n, o[11:8]);
+          }
+        } else if is_ea(m, n, s2 != BYTE, 1, 1, 0, 0) == 1 {
+          fam(F_QUICK, s2, 7, 4, m, n, zext(o[8], 4));
+        }
+      }
+      0x6 => {
+        if o[11:8] == 1 {
+          fam(F_BSR, o[7:0] == 0 ? WORD : BYTE, 0, 0, 0, 0, 0);
+        } else {
+          fam(F_BCC, o[7:0] == 0 ? WORD : BYTE, 0, 0, 0, 0, o[11:8]);
+        }
+      }
+      0x7 => {
+        if o[8] == 0 {
+          fam(F_MOVEQ, LONG, 0, 0, 0, rx, 0);
+        }
+      }
+      0x8 | 0x9 | 0xB | 0xC | 0xD => { decode_alu(o, m, n, rx, s2); }
+      0xA => { family = F_ILLEGAL; kind = 1; } // line A
+      0xE => { decode_shift(o, m, n, rx, s2); }
+      _ => { family = F_ILLEGAL; kind = 2; } // line F
+    }
+    if family == F_ILLEGAL && o[15:12] != 0xA && o[15:12] != 0xF {
+      kind = 0;
+    }
+  }
+
+  proc decode_0(o: u16, m: u3, n: u3, rx: u3, s2: u2) {
+    if o[8] == 1 {
+      if m == 1 {
+        fam(F_MOVEP, o[6] == 1 ? LONG : WORD, 0, rx, 5, n, zext(o[7], 4)); // kind 1: register to memory
+      } else if (o[7:6] == 0 && data_ea(m, n) == 1) || (o[7:6] != 0 && data_alterable(m, n) == 1) {
+        fam(F_BIT, m == 0 ? LONG : BYTE, 0, rx, m, n, zext(o[7:6], 4)); // BTST BCHG BCLR BSET Dn,<ea>
+      }
+    } else if rx == 4 {
+      if s2 == 0 && data_ea(m, n) == 1 && !(m == 7 && n == 4) {
+        fam(F_BIT, m == 0 ? LONG : BYTE, 7, 4, m, n, 0); // BTST #,<ea>
+      } else if s2 != 0 && data_alterable(m, n) == 1 {
+        fam(F_BIT, m == 0 ? LONG : BYTE, 7, 4, m, n, zext(s2, 4));
+      }
+    } else if rx == 7 {
+      family = F_ILLEGAL;
+    } else if m == 7 && n == 4 && (rx == 0 || rx == 1 || rx == 5) && s2 != 2 {
+      // ORI, ANDI, EORI to CCR (size byte) or SR (size word)
+      fam(F_SR_IMM, s2 == 0 ? BYTE : WORD, 7, 4, 0, 0, zext(rx, 4));
+      if s2 == 3 {
+        family = F_ILLEGAL;
+      }
+    } else if s2 != 3 && data_alterable(m, n) == 1 {
+      fam(F_IMM, s2, 7, 4, m, n, zext(rx, 4));
+    }
+  }
+
+  proc decode_4(o: u16, m: u3, n: u3, rx: u3, s2: u2) {
+    if o[8] == 1 {
+      if s2 == 3 {
+        if control(m, n) == 1 {
+          fam(F_LEA, LONG, m, n, 1, rx, 0);
+        }
+      } else if s2 == 2 && data_ea(m, n) == 1 {
+        fam(F_CHK, WORD, m, n, 0, rx, 0);
+      }
+    } else {
+      match o[11:8] {
+        0x0 => {
+          if s2 == 3 {
+            if data_alterable(m, n) == 1 { fam(F_FROM_SR, WORD, m, n, m, n, 0); }
+          } else if data_alterable(m, n) == 1 {
+            fam(F_UNARY, s2, m, n, m, n, 0); // NEGX
+          }
+        }
+        0x2 => { if s2 != 3 && data_alterable(m, n) == 1 { fam(F_UNARY, s2, m, n, m, n, 1); } } // CLR
+        0x4 => {
+          if s2 == 3 {
+            if data_ea(m, n) == 1 { fam(F_TO_SR, WORD, m, n, 0, 0, 0); } // MOVE to CCR
+          } else if data_alterable(m, n) == 1 {
+            fam(F_UNARY, s2, m, n, m, n, 2); // NEG
+          }
+        }
+        0x6 => {
+          if s2 == 3 {
+            if data_ea(m, n) == 1 { fam(F_TO_SR, WORD, m, n, 0, 0, 1); } // MOVE to SR
+          } else if data_alterable(m, n) == 1 {
+            fam(F_UNARY, s2, m, n, m, n, 3); // NOT
+          }
+        }
+        0x8 => {
+          match s2 {
+            0 => { if data_alterable(m, n) == 1 { fam(F_NBCD, BYTE, m, n, m, n, 0); } }
+            1 => {
+              if m == 0 {
+                fam(F_SWAP, LONG, 0, n, 0, n, 0);
+              } else if control(m, n) == 1 {
+                fam(F_PEA, LONG, m, n, 0, 0, 0);
+              }
+            }
+            _ => {
+              if m == 0 {
+                fam(F_EXT, s2 == 2 ? WORD : LONG, 0, n, 0, n, 0);
+              } else if control_alterable(m, n) == 1 || m == 4 {
+                fam(F_MOVEM, s2 == 2 ? WORD : LONG, m, n, m, n, 0); // registers to memory
+              }
+            }
+          }
+        }
+        0xA => {
+          if s2 == 3 {
+            if o[5:0] == 0x3C {
+              family = F_ILLEGAL; // ILLEGAL
+            } else if data_alterable(m, n) == 1 {
+              fam(F_TAS, BYTE, m, n, m, n, 0);
+            }
+          } else if data_ea(m, n) == 1 && !(s2 == BYTE && m == 1) {
+            fam(F_TST, s2, m, n, m, n, 0);
+          }
+        }
+        0xC => {
+          if s2 == 2 || s2 == 3 {
+            if control(m, n) == 1 || m == 3 {
+              fam(F_MOVEM, s2 == 2 ? WORD : LONG, m, n, m, n, 1); // memory to registers
+            }
+          }
+        }
+        0xE => {
+          if s2 == 1 {
+            match m {
+              0 | 1 => { fam(F_TRAP, WORD, 0, 0, 0, 0, o[3:0]); }
+              2 => { fam(F_LINK, WORD, 0, 0, 1, n, 0); }
+              3 => { fam(F_UNLK, LONG, 0, 0, 1, n, 0); }
+              4 | 5 => { fam(F_USP, LONG, 0, 0, 1, n, zext(o[3], 4)); } // kind 1: USP to An
+              _ => {
+                match n {
+                  0 => { fam(F_RESET, WORD, 0, 0, 0, 0, 0); }
+                  1 => { fam(F_NOP, WORD, 0, 0, 0, 0, 0); }
+                  3 => { fam(F_RTE, WORD, 0, 0, 0, 0, 0); }
+                  5 => { fam(F_RTS, WORD, 0, 0, 0, 0, 0); }
+                  6 => { fam(F_TRAPV, WORD, 0, 0, 0, 0, 0); }
+                  7 => { fam(F_RTR, WORD, 0, 0, 0, 0, 0); }
+                  _ => { family = F_ILLEGAL; } // STOP is not described yet
+                }
+              }
+            }
+          } else if s2 == 2 {
+            if control(m, n) == 1 { fam(F_JSR, LONG, m, n, 0, 0, 0); }
+          } else if s2 == 3 {
+            if control(m, n) == 1 { fam(F_JMP, LONG, m, n, 0, 0, 0); }
+          }
+        }
+        _ => { }
+      }
+    }
+    // Privileged instructions in user mode.
+    if sr[13] == 0 && (family == F_RESET || family == F_RTE || family == F_USP || (family == F_TO_SR && kind == 1)) {
+      family = F_PRIVILEGE;
+    }
+  }
+
+  // 1000 OR DIVU DIVS SBCD; 1001 SUB SUBA SUBX; 1011 CMP CMPA EOR CMPM; 1100 AND MULU MULS ABCD EXG;
+  // 1101 ADD ADDA ADDX.
+  proc decode_alu(o: u16, m: u3, n: u3, rx: u3, s2: u2) {
+    let top: u4 = o[15:12];
+    let op: u4 = top == 0x8 ? 3 : (top == 0x9 ? 1 : (top == 0xB ? 4 : (top == 0xC ? 2 : 0))); // OR SUB CMP AND ADD
+    if s2 == 3 {
+      match top {
+        0x8 | 0xC => {
+          if data_ea(m, n) == 1 {
+            fam(top == 0x8 ? F_DIV : F_MUL, WORD, m, n, 0, rx, zext(o[8], 4)); // kind 1: signed
+          }
+        }
+        _ => {
+          if any_ea(m, n) == 1 {
+            fam(F_ADDA, o[8] == 1 ? LONG : WORD, m, n, 1, rx, top == 0xD ? 0 : (top == 0x9 ? 1 : 2));
+          }
+        }
+      }
+    } else if o[8] == 0 {
+      // <ea>,Dn
+      let ok: u1 = (top == 0x8 || top == 0xC) ? data_ea(m, n) : (any_ea(m, n) == 1 && !(s2 == BYTE && m == 1));
+      if ok == 1 {
+        fam(F_TO_DN, s2, m, n, 0, rx, op);
+      }
+    } else {
+      // Dn,<ea>, or the register-to-register forms
+      if top == 0xB {
+        if m == 1 {
+          fam(F_CMPM, s2, 3, n, 3, rx, 0);
+        } else if data_alterable(m, n) == 1 {
+          fam(F_TO_EA, s2, 0, rx, m, n, 5); // EOR
+        }
+      } else if m == 0 || m == 1 {
+        if top == 0x9 || top == 0xD {
+          fam(F_X, s2, m == 0 ? 0 : 4, n, m == 0 ? 0 : 4, rx, top == 0x9 ? 1 : 0);
+        } else if s2 == 0 {
+          fam(F_BCD, BYTE, m == 0 ? 0 : 4, n, m == 0 ? 0 : 4, rx, top == 0x8 ? 1 : 0); // SBCD, ABCD
+        } else if top == 0xC {
+          // EXG: kind 0 Dx,Dy; 1 Ax,Ay; 2 Dx,Ay
+          let mode: u5 = o[7:3];
+          if mode == 0x08 { fam(F_EXG, LONG, 0, rx, 0, n, 0); }
+          if mode == 0x09 { fam(F_EXG, LONG, 0, rx, 0, n, 1); }
+          if mode == 0x11 { fam(F_EXG, LONG, 0, rx, 0, n, 2); }
+        }
+      } else if memory_alterable(m, n) == 1 {
+        fam(F_TO_EA, s2, 0, rx, m, n, op);
+      }
+    }
+  }
+
+  proc decode_shift(o: u16, m: u3, n: u3, rx: u3, s2: u2) {
+    if s2 == 3 {
+      if o[11] == 0 && memory_alterable(m, n) == 1 {
+        fam(F_SHIFT_MEM, WORD, m, n, m, n, zext(cat(o[10:9], o[8]), 4)); // kind: type, then direction (1 left)
+      }
+    } else {
+      fam(F_SHIFT, s2, 0, rx, 0, n, zext(cat(o[4:3], o[8]), 4));
+      count = zext(o[5], 8); // 1: the count is in Dx
+    }
+  }
+
+  // ----- running the instruction -----
+
+  proc run() {
+    match family {
+      F_EXCEPTION => { run_exception(); }
+      F_NOP => { if stage == 0 { np(); stage = 1; } else { finish(); } }
+      F_MOVE => { run_move(); }
+      F_MOVEQ => {
+        if stage == 0 {
+          d[dreg] = sext(opcode[7:0], 32);
+          logic_flags(d[dreg], LONG);
+          np();
+          stage = 1;
+        } else {
+          finish();
+        }
+      }
+      F_TO_DN => { run_to_dn(); }
+      F_TO_EA => { run_to_ea(); }
+      F_ADDA => { run_adda(); }
+      F_IMM => { run_imm(); }
+      F_QUICK => { run_quick(); }
+      F_UNARY | F_TST | F_SCC | F_NBCD => { run_unary(); }
+      F_X | F_BCD => { run_x(); }
+      F_CMPM => { run_cmpm(); }
+      F_BCC | F_BSR | F_DBCC => { run_branch(); }
+      F_JMP | F_JSR | F_LEA | F_PEA => { run_control(); }
+      F_RTS | F_RTR | F_RTE => { run_return(); }
+      F_LINK | F_UNLK => { run_link(); }
+      F_SWAP | F_EXT | F_EXG | F_USP => { run_register(); }
+      F_TRAP | F_TRAPV | F_CHK | F_ILLEGAL | F_PRIVILEGE => { run_trap(); }
+      F_SHIFT | F_SHIFT_MEM => { run_shift(); }
+      F_BIT => { run_bit(); }
+      F_MUL | F_DIV => { run_muldiv(); }
+      F_MOVEM => { run_movem(); }
+      F_MOVEP => { run_movep(); }
+      F_SR_IMM | F_TO_SR | F_FROM_SR => { run_sr(); }
+      F_RESET => {
+        match stage {
+          0 => { idle(128); stage = 1; }
+          1 => { np(); stage = 2; }
+          _ => { finish(); }
+        }
+      }
+      F_TAS => { run_tas(); }
+      _ => { finish(); }
+    }
+  }
+
+  // ----- arithmetic and logic -----
+
+  // The ALU operations: 0 ADD, 1 SUB, 2 AND, 3 OR, 4 CMP, 5 EOR, of y (the source) into x. Sets res and the flags.
+  proc alu(op: u4, x: u32, y: u32, sz: u2) {
+    match op {
+      0 => { res = arith(0, x, y, sz); arith_flags(0, x, y, 0, sz, 0, 0); }
+      1 => { res = arith(1, x, y, sz); arith_flags(1, x, y, 0, sz, 0, 0); }
+      2 => { res = x & y; logic_flags(res, sz); }
+      3 => { res = x | y; logic_flags(res, sz); }
+      4 => { res = x; arith_flags(1, x, y, 0, sz, 1, 0); }
+      _ => { res = x ^ y; logic_flags(res, sz); }
+    }
+  }
+
+  // 1 when the source mode is Dn, An, or immediate data.
+  fn src_is_register_or_immediate() -> u1 {
+    return smode == 0 || smode == 1 || (smode == 7 && sreg == 4);
+  }
+
+  proc run_move() {
+    match stage {
+      0 => { count = 0; ea_start(smode, sreg, size); stage = 1; }
+      1 => {
+        ea_step(1, 1);
+        if edone == 1 {
+          src = ev & szmask(size);
+          stage = 2;
+        }
+      }
+      2 => {
+        ea_start(dmode, dreg, size);
+        match dmode {
+          0 => { set_d(dreg, size, src); logic_flags(src, size); np(); stage = 15; }
+          1 => { a[dreg] = sx(src, size); np(); stage = 15; }
+          2 => { ea = a[dreg]; stage = 5; }
+          3 => { ea = a[dreg]; stage = 5; } // An advances once the write is done
+          4 => {
+            // -(An): a long moves An down one word before its first write and one more after its second
+            a[dreg] = a[dreg] - (size == LONG ? 2 : step_of(dreg, size));
+            ea = a[dreg] - (size == LONG ? 2 : 0);
+            np();
+            stage = 7;
+          }
+          5 => { ea = a[dreg] + sext(prefetch1, 32); np(); stage = 5; }
+          6 => { idle(2); stage = 3; }
+          _ => {
+            if dreg == 0 {
+              ea = sext(prefetch1, 32);
+              np();
+              stage = 5;
+            } else {
+              ehi = prefetch1;
+              np();
+              stage = 4;
+            }
+          }
+        }
+      }
+      3 => { ea = indexed(a[dreg], prefetch1); np(); stage = 5; }
+      4 => {
+        // (xxx).l: after a memory source, its second word is fetched after the write
+        ea = cat(ehi, prefetch1);
+        if src_is_register_or_immediate() == 1 {
+          np();
+        } else {
+          count = 1;
+        }
+        stage = 5;
+      }
+      5 => { logic_flags(src, size); stage = 6; }
+      6 => {
+        ea_write(src, 0);
+        if wdone == 1 {
+          if dmode == 3 {
+            a[dreg] = a[dreg] + step_of(dreg, size);
+          }
+          stage = 8;
+        }
+      }
+      7 => {
+        if wstep == 0 {
+          logic_flags(src, size);
+        }
+        ea_write(src, 1);
+        if wdone == 1 {
+          if size == LONG {
+            a[dreg] = a[dreg] - 2;
+          }
+          finish();
+        }
+      }
+      8 => { np(); stage = count == 1 ? 9 : 15; }
+      9 => { np(); stage = 15; }
+      _ => { finish(); }
+    }
+  }
+
+  proc run_to_dn() {
+    match stage {
+      0 => { ea_start(smode, sreg, size); stage = 1; }
+      1 => {
+        ea_step(1, 1);
+        if edone == 1 {
+          alu(kind, d[dreg], ev, size);
+          if kind != 4 {
+            set_d(dreg, size, res);
+          }
+          np();
+          stage = 2;
+        }
+      }
+      2 => {
+        if size == LONG {
+          idle(kind == 4 ? 2 : (src_is_register_or_immediate() == 1 ? 4 : 2));
+          stage = 3;
+        } else {
+          finish();
+        }
+      }
+      _ => { finish(); }
+    }
+  }
+
+  proc run_to_ea() {
+    match stage {
+      0 => {
+        if dmode == 0 {
+          alu(kind, d[dreg], d[sreg], size);
+          set_d(dreg, size, res);
+          np();
+          stage = 4;
+        } else {
+          ea_start(dmode, dreg, size);
+          stage = 1;
+        }
+      }
+      1 => {
+        ea_step(1, 1);
+        if edone == 1 {
+          alu(kind, ev, d[sreg], size);
+          np();
+          stage = 2;
+        }
+      }
+      2 => {
+        ea_write(res, 1);
+        if wdone == 1 {
+          finish();
+        }
+      }
+      4 => {
+        if size == LONG {
+          idle(4);
+          stage = 5;
+        } else {
+          finish();
+        }
+      }
+      _ => { finish(); }
+    }
+  }
+
+  proc run_adda() {
+    match stage {
+      0 => { ea_start(smode, sreg, size); stage = 1; }
+      1 => {
+        ea_step(1, 1);
+        if edone == 1 {
+          let v: u32 = sx(ev, size);
+          match kind {
+            0 => { a[dreg] = a[dreg] + v; }
+            1 => { a[dreg] = a[dreg] - v; }
+            _ => { arith_flags(1, a[dreg], v, 0, LONG, 1, 0); }
+          }
+          np();
+          stage = 2;
+        }
+      }
+      2 => {
+        idle(kind == 2 ? 2 : ((size == WORD || src_is_register_or_immediate() == 1) ? 4 : 2));
+        stage = 3;
+      }
+      _ => { finish(); }
+    }
+  }
+
+  // ORI ANDI SUBI ADDI EORI CMPI, by bits 11..9 of the opcode, as ALU operations.
+  fn imm_op(k: u4) -> u4 {
+    match k {
+      0 => { return 3; }
+      1 => { return 2; }
+      2 => { return 1; }
+      3 => { return 0; }
+      5 => { return 5; }
+      _ => { return 4; }
+    }
+  }
+
+  proc run_imm() {
+    let op: u4 = imm_op(kind);
+    match stage {
+      0 => { ea_start(7, 4, size); stage = 1; }
+      1 => {
+        ea_step(1, 0);
+        if edone == 1 {
+          src = ev;
+          ea_start(dmode, dreg, size);
+          stage = 2;
+        }
+      }
+      2 => {
+        if dmode == 0 {
+          alu(op, d[dreg], src, size);
+          if op != 4 {
+            set_d(dreg, size, res);
+          }
+          np();
+          stage = 5;
+        } else {
+          ea_step(1, 1);
+          if edone == 1 {
+            alu(op, ev, src, size);
+            np();
+            stage = op == 4 ? 6 : 3;
+          }
+        }
+      }
+      3 => {
+        ea_write(res, 1);
+        if wdone == 1 {
+          finish();
+        }
+      }
+      5 => {
+        if size == LONG {
+          idle(op == 4 ? 2 : 4);
+          stage = 6;
+        } else {
+          finish();
+        }
+      }
+      _ => { finish(); }
+    }
+  }
+
+  proc run_quick() {
+    let q: u32 = opcode[11:9] == 0 ? 8 : zext(opcode[11:9], 32);
+    match stage {
+      0 => {
+        if dmode == 0 {
+          alu(kind, d[dreg], q, size);
+          set_d(dreg, size, res);
+          np();
+          stage = 5;
+        } else if dmode == 1 {
+          a[dreg] = kind == 0 ? a[dreg] + q : a[dreg] - q;
+          np();
+          stage = 6;
+        } else {
+          ea_start(dmode, dreg, size);
+          stage = 1;
+        }
+      }
+      1 => {
+        ea_step(1, 1);
+        if edone == 1 {
+          alu(kind, ev, q, size);
+          np();
+          stage = 2;
+        }
+      }
+      2 => {
+        ea_write(res, 1);
+        if wdone == 1 {
+          finish();
+        }
+      }
+      5 => {
+        if size == LONG {
+          idle(4);
+          stage = 7;
+        } else {
+          finish();
+        }
+      }
+      6 => { idle(4); stage = 7; }
+      _ => { finish(); }
+    }
+  }
+
+  // The operation of NEGX CLR NEG NOT TST Scc NBCD on x. Sets res and the flags.
+  proc unary(x: u32) {
+    match family {
+      F_TST => { res = x; logic_flags(x, size); }
+      F_SCC => { res = cond(kind) == 1 ? 0xFF : 0; }
+      F_NBCD => {
+        let r: u10 = bcd(1, 0, x[7:0]);
+        res = zext(r[7:0], 32);
+        bcd_flags(r);
+      }
+      _ => {
+        match kind {
+          0 => { res = addsub(1, 0, x, sr[4], size)[31:0]; arith_flags(1, 0, x, sr[4], size, 0, 1); }
+          1 => { res = 0; set_nzvc(0, 1, 0, 0); }
+          2 => { res = arith(1, 0, x, size); arith_flags(1, 0, x, 0, size, 0, 0); }
+          _ => { res = ~x; logic_flags(res, size); }
+        }
+      }
+    }
+  }
+
+  proc run_unary() {
+    match stage {
+      0 => {
+        if dmode == 0 {
+          unary(d[dreg]);
+          if family != F_TST {
+            set_d(dreg, size, res);
+          }
+          np();
+          stage = 5;
+        } else {
+          ea_start(dmode, dreg, size);
+          stage = 1;
+        }
+      }
+      1 => {
+        ea_step(1, 1);
+        if edone == 1 {
+          unary(ev);
+          np();
+          stage = family == F_TST ? 6 : 2;
+        }
+      }
+      2 => {
+        ea_write(res, 1);
+        if wdone == 1 {
+          finish();
+        }
+      }
+      5 => {
+        let extra: u1 = (family == F_UNARY && size == LONG) || family == F_NBCD || (family == F_SCC && res[0] == 1);
+        if extra == 1 {
+          idle(2);
+          stage = 6;
+        } else {
+          finish();
+        }
+      }
+      _ => { finish(); }
+    }
+  }
+
+  // ABCD (sub = 0) and SBCD (sub = 1) of y into x, with X; NBCD is SBCD from 0. Returns cat(carry, overflow,
+  // result). The decimal correction adds (or subtracts) 6 when the low digit is not decimal or carries (borrows),
+  // and 0x60 when the high digit is not decimal or carries (borrows). V is set when the correction changes bit 7
+  // from 0 to 1 (ABCD) or from 1 to 0 (SBCD).
+  fn bcd(sub: u1, x: u8, y: u8) -> u10 {
+    let xin: u1 = sr[4];
+    if sub == 0 {
+      let b: u10 = zext(x, 10) + zext(y, 10) + zext(xin, 10);
+      let low: u5 = zext(x[3:0], 5) + zext(y[3:0], 5) + zext(xin, 5);
+      let r1: u10 = b + ((b[3:0] > 9 || low > 15) ? 6 : 0);
+      let carry: u1 = r1 >= 0xA0;
+      let r: u10 = carry == 1 ? r1 + 0x60 : r1;
+      return cat(carry, b[7] == 0 && r[7] == 1, r[7:0]);
+    }
+    let b: u10 = zext(x, 10) - zext(y, 10) - zext(xin, 10);
+    let low: u6 = zext(x[3:0], 6) - zext(y[3:0], 6) - zext(xin, 6);
+    let low_fix: u10 = low[5] == 1 ? 6 : 0;
+    let r: u10 = b - low_fix - (b[9] == 1 ? 0x60 : 0);
+    let carry: u1 = (b - low_fix)[9];
+    return cat(carry, b[7] == 1 && r[7] == 0, r[7:0]);
+  }
+
+  // The flags of ABCD SBCD NBCD from bcd(): X and C from the carry, N from the result, Z cleared when the result
+  // is not zero, V from the correction.
+  proc bcd_flags(r: u10) {
+    sr[4:0] = cat(r[9], r[7], r[7:0] == 0 && sr[2] == 1, r[8], r[9]);
+  }
+
+  // ADDX SUBX ABCD SBCD. The memory form -(Ay),-(Ax) reads the source, then the destination, each long low word
+  // first with the address register moving one word at a time; it writes a long's low word, prefetches, and
+  // then writes the high word.
+  proc run_x() {
+    let long: u1 = size == LONG;
+    match stage {
+      0 => {
+        if smode == 0 {
+          xop(d[dreg], d[sreg]);
+          set_d(dreg, size, res);
+          np();
+          stage = 12;
+        } else {
+          idle(2);
+          stage = 1;
+        }
+      }
+      1 => {
+        a[sreg] = a[sreg] - (long == 1 ? 2 : step_of(sreg, size));
+        read(a[sreg], size == BYTE, data_fc());
+        stage = long == 1 ? 2 : 3;
+      }
+      2 => { ehi = latched; a[sreg] = a[sreg] - 2; read(a[sreg], 0, data_fc()); stage = 3; }
+      3 => {
+        src = long == 1 ? cat(latched, ehi) : zext(got(size == BYTE), 32);
+        a[dreg] = a[dreg] - (long == 1 ? 2 : step_of(dreg, size));
+        read(a[dreg], size == BYTE, data_fc());
+        stage = long == 1 ? 4 : 5;
+      }
+      4 => { ehi = latched; a[dreg] = a[dreg] - 2; read(a[dreg], 0, data_fc()); stage = 5; }
+      5 => {
+        let x: u32 = long == 1 ? cat(latched, ehi) : zext(got(size == BYTE), 32);
+        xop(x, src);
+        if long == 1 {
+          write(a[dreg] + 2, 0, res[15:0]);
+          stage = 6;
+        } else {
+          np();
+          stage = 8;
+        }
+      }
+      6 => { np(); stage = 7; }
+      7 => { write(a[dreg], 0, res[31:16]); stage = 13; }
+      8 => { write(a[dreg], size == BYTE, res[15:0]); stage = 13; }
+      12 => {
+        if family == F_BCD || long == 1 {
+          idle(family == F_BCD ? 2 : 4);
+          stage = 13;
+        } else {
+          finish();
+        }
+      }
+      _ => { finish(); }
+    }
+  }
+
+  // ADDX SUBX ABCD SBCD of y into x. Sets res and the flags.
+  proc xop(x: u32, y: u32) {
+    if family == F_X {
+      res = addsub(kind[0], x, y, sr[4], size)[31:0];
+      arith_flags(kind[0], x, y, sr[4], size, 0, 1);
+    } else {
+      let r: u10 = bcd(kind[0], x[7:0], y[7:0]);
+      res = zext(r[7:0], 32);
+      bcd_flags(r);
+    }
+  }
+
+  proc run_cmpm() {
+    match stage {
+      0 => { ea_start(3, sreg, size); stage = 1; }
+      1 => {
+        ea_step(1, 0);
+        if edone == 1 {
+          src = ev;
+          ea_start(3, dreg, size);
+          stage = 2;
+        }
+      }
+      2 => {
+        ea_step(1, 0);
+        if edone == 1 {
+          alu(4, ev, src, size);
+          np();
+          stage = 3;
+        }
+      }
+      _ => { finish(); }
+    }
+  }
+
+  // ----- program flow -----
+
+  proc run_branch() {
+    let base: u32 = prefetch_at - 2;
+    match stage {
+      0 => {
+        let disp: u32 = size == BYTE ? sext(opcode[7:0], 32) : sext(prefetch1, 32);
+        target = base + disp;
+        match family {
+          F_BCC => {
+            if cond(kind) == 1 {
+              idle(2);
+              stage = 1;
+            } else {
+              idle(4);
+              stage = size == BYTE ? 3 : 4;
+            }
+          }
+          F_BSR => {
+            res = size == BYTE ? base : base + 2; // the return address
+            idle(2);
+            stage = 6;
+          }
+          _ => { // DBcc
+            if cond(kind) == 1 {
+              idle(4);
+              stage = 4;
+            } else {
+              let n: u16 = d[dreg][15:0] - 1;
+              set_d(dreg, WORD, zext(n, 32));
+              idle(2);
+              stage = n == 0xFFFF ? 10 : 1;
+            }
+          }
+        }
+      }
+      1 => { jump(target); np(); stage = 2; }
+      2 => { np(); stage = 15; }
+      3 => { np(); stage = 15; }
+      4 => { np(); stage = 5; }
+      5 => { np(); stage = 15; }
+      6 => { a[7] = a[7] - 4; write(a[7], 0, res[31:16]); stage = 7; }
+      7 => { write(a[7] + 2, 0, res[15:0]); stage = 1; }
+      10 => { read(target, 0, program_fc()); stage = 4; } // the count has run out: the target word is read, then not used
+      _ => { finish(); }
+    }
+  }
+
+  // JMP JSR LEA PEA: the address of the control operand, then the operation.
+  proc run_control() {
+    match stage {
+      0 => {
+        res = prefetch_at - 2; // the return address of JSR, for a one-word instruction
+        match smode {
+          2 => { target = a[sreg]; stage = 8; }
+          5 => { target = a[sreg] + sext(prefetch1, 32); stage = 4; }
+          6 => { target = indexed(a[sreg], prefetch1); stage = 5; }
+          _ => {
+            match sreg {
+              0 => { target = sext(prefetch1, 32); stage = 4; }
+              1 => { ehi = prefetch1; np(); stage = 2; }
+              2 => { target = prefetch_at - 2 + sext(prefetch1, 32); stage = 4; }
+              _ => { target = indexed(prefetch_at - 2, prefetch1); stage = 5; }
+            }
+          }
+        }
+      }
+      2 => { target = cat(ehi, prefetch1); res = prefetch_at; stage = 3; }
+      3 => {
+        // (xxx).l
+        if family == F_JMP || family == F_JSR {
+          stage = 8;
+        } else {
+          np();
+          stage = 8;
+        }
+      }
+      4 => {
+        // one extension word
+        res = prefetch_at;
+        if family == F_JMP || family == F_JSR {
+          idle(2);
+        } else {
+          np();
+        }
+        stage = 8;
+      }
+      5 => {
+        // a brief extension word
+        res = prefetch_at;
+        if family == F_JMP || family == F_JSR {
+          idle(6);
+          stage = 8;
+        } else {
+          idle(2);
+          stage = 6;
+        }
+      }
+      6 => { np(); stage = 7; }
+      7 => { idle(2); stage = 8; }
+      8 => {
+        match family {
+          F_JMP => { jump(target); np(); stage = 14; }
+          F_JSR => { jump(target); np(); stage = 10; }
+          F_LEA => { a[dreg] = target; np(); stage = 15; }
+          _ => {
+            if smode == 7 && (sreg == 0 || sreg == 1) {
+              a[7] = a[7] - 4;
+              write(a[7], 0, target[31:16]);
+              stage = 12;
+            } else {
+              np();
+              stage = 13;
+            }
+          }
+        }
+      }
+      10 => { a[7] = a[7] - 4; write(a[7], 0, res[31:16]); stage = 11; }
+      11 => { write(a[7] + 2, 0, res[15:0]); stage = 14; }
+      12 => { write(a[7] + 2, 0, target[15:0]); stage = (smode == 7 && (sreg == 0 || sreg == 1)) ? 14 : 15; }
+      13 => { a[7] = a[7] - 4; write(a[7], 0, target[31:16]); stage = 12; }
+      14 => { np(); stage = 15; }
+      _ => { finish(); }
+    }
+  }
+
+  proc run_return() {
+    match stage {
+      // RTS reads the PC high word, then the low word. RTR and RTE read the PC high word, then the word for CCR or
+      // SR, then the PC low word.
+      0 => {
+        if family == F_RTS {
+          read(a[7], 0, data_fc());
+          stage = 2;
+        } else {
+          read(a[7] + 2, 0, data_fc());
+          stage = 1;
+        }
+      }
+      1 => { target[31:16] = latched; read(a[7], 0, data_fc()); stage = 3; }
+      2 => { target[31:16] = latched; read(a[7] + 2, 0, data_fc()); stage = 4; }
+      3 => { src = zext(latched, 32); read(a[7] + 4, 0, data_fc()); stage = 4; }
+      4 => {
+        target[15:0] = latched;
+        a[7] = a[7] + (family == F_RTS ? 4 : 6);
+        if family == F_RTR {
+          sr[4:0] = src[4:0];
+        } else if family == F_RTE {
+          set_sr(src[15:0]);
+        }
+        jump(target);
+        np();
+        stage = 5;
+      }
+      5 => { np(); stage = 6; }
+      _ => { finish(); }
+    }
+  }
+
+  proc run_link() {
+    match stage {
+      0 => {
+        if family == F_LINK {
+          src = sext(prefetch1, 32);
+          np();
+          stage = 1;
+        } else {
+          a[7] = a[dreg];
+          read(a[7], 0, data_fc());
+          stage = 4;
+        }
+      }
+      1 => {
+        let old: u32 = a[dreg];
+        a[7] = a[7] - 4;
+        res = dreg == 7 ? a[7] : old;
+        write(a[7], 0, res[31:16]);
+        stage = 2;
+      }
+      2 => { write(a[7] + 2, 0, res[15:0]); stage = 3; }
+      3 => {
+        a[dreg] = a[7];
+        a[7] = a[7] + src;
+        np();
+        stage = 7;
+      }
+      4 => { target[31:16] = latched; read(a[7] + 2, 0, data_fc()); stage = 5; }
+      5 => {
+        target[15:0] = latched;
+        a[7] = a[7] + 4;
+        a[dreg] = target;
+        np();
+        stage = 7;
+      }
+      _ => { finish(); }
+    }
+  }
+
+  proc run_register() {
+    match stage {
+      0 => {
+        match family {
+          F_SWAP => {
+            let v: u32 = d[dreg];
+            d[dreg] = cat(v[15:0], v[31:16]);
+            logic_flags(d[dreg], LONG);
+          }
+          F_EXT => {
+            if size == WORD {
+              set_d(dreg, WORD, sext(d[dreg][7:0], 32));
+              logic_flags(d[dreg], WORD);
+            } else {
+              d[dreg] = sext(d[dreg][15:0], 32);
+              logic_flags(d[dreg], LONG);
+            }
+          }
+          F_EXG => {
+            match kind {
+              0 => { let t: u32 = d[sreg]; d[sreg] = d[dreg]; d[dreg] = t; }
+              1 => { let t: u32 = a[sreg]; a[sreg] = a[dreg]; a[dreg] = t; }
+              _ => { let t: u32 = d[sreg]; d[sreg] = a[dreg]; a[dreg] = t; }
+            }
+          }
+          _ => { // MOVE USP
+            if kind == 0 {
+              osp = a[dreg];
+            } else {
+              a[dreg] = osp;
+            }
+          }
+        }
+        np();
+        stage = 1;
+      }
+      1 => {
+        if family == F_EXG {
+          idle(2);
+          stage = 2;
+        } else {
+          finish();
+        }
+      }
+      _ => { finish(); }
+    }
+  }
+
+  // ----- traps -----
+
+  proc run_trap() {
+    match family {
+      F_TRAP => { exception(V_TRAP + zext(kind, 8), prefetch_at - 2, 4); }
+      F_TRAPV => {
+        if stage == 0 {
+          np();
+          stage = 1;
+        } else if sr[1] == 1 {
+          exception(V_TRAPV, prefetch_at - 4, 0);
+        } else {
+          finish();
+        }
+      }
+      F_CHK => {
+        match stage {
+          0 => { ea_start(smode, sreg, WORD); stage = 1; }
+          1 => {
+            ea_step(1, 1);
+            if edone == 1 {
+              src = ev;
+              np();
+              stage = 2;
+            }
+          }
+          _ => {
+            // Z from Dn; V and C cleared; N from Dn when the instruction traps, kept when it does not.
+            let v: u16 = d[dreg][15:0];
+            let bound: u16 = src[15:0];
+            sr[2:0] = cat(v == 0, 2'b00);
+            if sgt(v, bound) == 1 {
+              sr[3] = v[15];
+              exception(V_CHK, prefetch_at - 4, 4);
+            } else if v[15] == 1 {
+              sr[3] = 1;
+              exception(V_CHK, prefetch_at - 4, 6);
+            } else {
+              idle(6);
+              family = F_NOP;
+              stage = 1;
+            }
+          }
+        }
+      }
+      F_PRIVILEGE => { exception(V_PRIVILEGE, prefetch_at - 4, 4); }
+      _ => { exception(kind == 1 ? V_LINE_A : (kind == 2 ? V_LINE_F : V_ILLEGAL), prefetch_at - 4, 4); }
+    }
+  }
+
+  // ----- shifts and rotates -----
+
+  // One shift or rotate of x by one bit: type 0 AS, 1 LS, 2 ROX, 3 RO; left 1 or 0. Returns cat(out bit, result),
+  // and sets ov when the sign bit changes (for ASL).
+  fn shift1(t: u2, left: u1, x: u32, sz: u2, xin: u1) -> u33 {
+    let top: u1 = msb(x, sz);
+    let m: u32 = szmask(sz);
+    if left == 1 {
+      let in_bit: u1 = t == 2 ? xin : (t == 3 ? top : 0);
+      return cat(top, ((x << 1) | zext(in_bit, 32)) & m);
+    }
+    let in_top: u1 = t == 0 ? top : (t == 2 ? xin : (t == 3 ? x[0] : 0));
+    let shifted: u32 = (x & m) >> 1;
+    let topbit: u32 = sz == 0 ? 0x80 : (sz == 1 ? 0x8000 : 0x80000000);
+    return cat(x[0], in_top == 1 ? shifted | topbit : shifted);
+  }
+
+  // Shifts x n times; sets res and the flags.
+  proc shift(t: u2, left: u1, x: u32, n: u8, sz: u2) {
+    var v: u32 = x & szmask(sz);
+    var last: u1 = 0;
+    var xb: u1 = sr[4];
+    var ov: u1 = 0;
+    let width: u8 = sz == 0 ? 8 : (sz == 1 ? 16 : 32);
+    for k: u7 in 0..64 {
+      if zext(k, 8) < n {
+        let r: u33 = shift1(t, left, v, sz, xb);
+        if msb(r[31:0], sz) != msb(v, sz) {
+          ov = 1;
+        }
+        v = r[31:0];
+        // ASR: once every bit of the operand has been shifted out, the bit shifted out is 0
+        last = t == 0 && left == 0 && zext(k, 8) >= width ? 0 : r[32];
+        if t != 3 {
+          xb = last;
+        }
+      }
+    }
+    res = v;
+    let c: u1 = n == 0 ? (t == 2 ? sr[4] : 0) : last;
+    set_nzvc(msb(v, sz), v == 0, t == 0 && left == 1 ? ov : 0, c);
+    if n != 0 && t != 3 {
+      sr[4] = last;
+    }
+  }
+
+  proc run_shift() {
+    let t: u2 = kind[2:1];
+    let left: u1 = kind[0];
+    match stage {
+      0 => {
+        if family == F_SHIFT {
+          let n: u8 = count == 1 ? zext(d[sreg][5:0], 8) : (sreg == 0 ? 8 : zext(sreg, 8));
+          shift(t, left, d[dreg], n, size);
+          set_d(dreg, size, res);
+          count = n;
+          np();
+          stage = 5;
+        } else {
+          ea_start(dmode, dreg, WORD);
+          stage = 1;
+        }
+      }
+      1 => {
+        ea_step(1, 1);
+        if edone == 1 {
+          shift(t, left, ev, 1, WORD);
+          np();
+          stage = 2;
+        }
+      }
+      2 => {
+        ea_write(res, 1);
+        if wdone == 1 {
+          finish();
+        }
+      }
+      5 => { idle((size == LONG ? 4 : 2) + count + count); stage = 6; }
+      _ => { finish(); }
+    }
+  }
+
+  // ----- bits -----
+
+  proc run_bit() {
+    match stage {
+      0 => {
+        if smode == 7 {
+          count = prefetch1[7:0];
+          np();
+          stage = 1;
+        } else {
+          count = d[sreg][7:0];
+          stage = 1;
+        }
+      }
+      1 => {
+        if dmode == 0 {
+          let n: u5 = count[4:0];
+          let v: u32 = d[dreg];
+          let bit: u32 = 32'd1 << n;
+          sr[2] = (v & bit) == 0;
+          match kind {
+            1 => { d[dreg] = v ^ bit; }
+            2 => { d[dreg] = v & ~bit; }
+            3 => { d[dreg] = v | bit; }
+            _ => { }
+          }
+          np();
+          stage = 4;
+        } else {
+          ea_start(dmode, dreg, BYTE);
+          stage = 2;
+        }
+      }
+      2 => {
+        ea_step(1, 1);
+        if edone == 1 {
+          let bit: u32 = 32'd1 << count[2:0];
+          sr[2] = (ev & bit) == 0;
+          match kind {
+            1 => { res = ev ^ bit; }
+            2 => { res = ev & ~bit; }
+            3 => { res = ev | bit; }
+            _ => { res = ev; }
+          }
+          np();
+          stage = kind == 0 ? (dmode == 7 && dreg == 4 ? 5 : 6) : 3;
+        }
+      }
+      5 => { idle(2); stage = 6; } // BTST Dn,#
+      3 => {
+        ea_write(res, 1);
+        if wdone == 1 {
+          finish();
+        }
+      }
+      4 => {
+        let high: u1 = count[4] == 1;
+        match kind {
+          0 => { idle(2); }
+          2 => { idle(high == 1 ? 6 : 4); }
+          _ => { idle(high == 1 ? 4 : 2); }
+        }
+        stage = 6;
+      }
+      _ => { finish(); }
+    }
+  }
+
+  // ----- multiply and divide -----
+
+  proc run_muldiv() {
+    match stage {
+      0 => { ea_start(smode, sreg, WORD); stage = 1; }
+      1 => {
+        ea_step(1, 1);
+        if edone == 1 {
+          src = ev & 0xFFFF;
+          if family == F_MUL {
+            multiply();
+            np();
+            stage = 2;
+          } else if src == 0 {
+            divide_by_zero();
+          } else {
+            divide();
+            idle(count);
+            stage = 4;
+          }
+        }
+      }
+      2 => { idle(count); stage = 3; }
+      4 => { np(); stage = 3; }
+      _ => { finish(); }
+    }
+  }
+
+  proc multiply() {
+    let x: u16 = d[dreg][15:0];
+    let y: u16 = src[15:0];
+    var ones: u8 = 0;
+    if kind == 0 {
+      d[dreg] = zext(x, 32) * zext(y, 32);
+      for k: u5 in 0..16 {
+        ones = ones + zext((y >> k)[0], 8);
+      }
+    } else {
+      d[dreg] = sext(x, 32) * sext(y, 32);
+      let pairs: u17 = cat(y, 1'b0);
+      for k: u5 in 0..16 {
+        ones = ones + zext((pairs >> k)[0] ^ (pairs >> k)[1], 8);
+      }
+    }
+    logic_flags(d[dreg], LONG);
+    count = 34 + ones + ones;
+  }
+
+  // A zero divisor: N, Z, V and C cleared; 8 clocks; the frame holds the address of the instruction.
+  proc divide_by_zero() {
+    sr[3:0] = 0;
+    exception(V_ZERO_DIVIDE, start, 8);
+  }
+
+  // DIVU and DIVS, with the clock counts that follow from their algorithm (Jorge Cwik); the test that ends
+  // DIVS early on overflow is that of the corpus. `count` is the idle clocks before the last prefetch.
+  proc divide() {
+    let dividend: u32 = d[dreg];
+    let divisor: u16 = src[15:0];
+    if kind == 0 {
+      if dividend[31:16] >= divisor {
+        sr[1:0] = 2'b10; // overflow: V set, C cleared, N and Z kept, Dn unchanged
+        count = 6;
+      } else {
+        let q: u32 = dividend / zext(divisor, 32);
+        let r: u32 = dividend % zext(divisor, 32);
+        d[dreg] = cat(r[15:0], q[15:0]);
+        set_nzvc(q[15], q[15:0] == 0, 0, 0);
+        var cycles: u8 = 38;
+        var rem: u32 = dividend;
+        let hdivisor: u32 = cat(divisor, 16'h0);
+        for k: u4 in 0..15 {
+          let carry: u1 = rem[31];
+          rem = rem << 1;
+          if carry == 1 {
+            rem = rem - hdivisor;
+          } else {
+            cycles = cycles + 2;
+            if rem >= hdivisor {
+              rem = rem - hdivisor;
+              cycles = cycles - 1;
+            }
+          }
+        }
+        count = cycles + cycles - 4;
+      }
+    } else {
+      let neg_dividend: u1 = dividend[31];
+      let neg_divisor: u1 = divisor[15];
+      let ad: u32 = neg_dividend == 1 ? 0 - dividend : dividend;
+      let av: u16 = neg_divisor == 1 ? 0 - divisor : divisor;
+      var cycles: u8 = neg_dividend == 1 ? 7 : 6;
+      // Overflow, found before dividing: the magnitude of the quotient would be 0x8000 or more.
+      if (ad >> 15) >= zext(av, 32) {
+        sr[1:0] = 2'b10;
+        count = cycles + cycles;
+      } else {
+        let q: u32 = ad / zext(av, 32);
+        let r: u32 = ad % zext(av, 32);
+        let sq: u32 = neg_dividend != neg_divisor ? 0 - q : q;
+        let sr16: u32 = neg_dividend == 1 ? 0 - r : r;
+        cycles = cycles + 55;
+        if neg_divisor == 0 {
+          if neg_dividend == 0 {
+            cycles = cycles - 1;
+          } else {
+            cycles = cycles + 1;
+          }
+        }
+        var aq: u16 = q[15:0];
+        for k: u4 in 0..15 {
+          if aq[15] == 0 {
+            cycles = cycles + 1;
+          }
+          aq = aq << 1;
+        }
+        d[dreg] = cat(sr16[15:0], sq[15:0]);
+        set_nzvc(sq[15], sq[15:0] == 0, 0, 0);
+        count = cycles + cycles - 4;
+      }
+    }
+  }
+
+  // ----- MOVEM, MOVEP -----
+
+  // MOVEM: kind 0 registers to memory, 1 memory to registers. The mask follows the opcode; bit 0 is D0 (A7 for
+  // -(An), where the order is reversed).
+  proc run_movem() {
+    match stage {
+      0 => { mask = prefetch1; np(); stage = 1; count = 0; }
+      1 => {
+        // the address of the first transfer
+        match smode {
+          2 | 3 | 4 => { ea = a[sreg]; stage = 3; }
+          5 => { ea = a[sreg] + sext(prefetch1, 32); np(); stage = 3; }
+          6 => { idle(2); stage = 2; }
+          _ => {
+            match sreg {
+              0 => { ea = sext(prefetch1, 32); np(); stage = 3; }
+              1 => { ehi = prefetch1; np(); stage = 7; }
+              2 => { ea = prefetch_at - 2 + sext(prefetch1, 32); np(); stage = 3; }
+              _ => { idle(2); stage = 8; }
+            }
+          }
+        }
+      }
+      2 => { ea = indexed(a[sreg], prefetch1); np(); stage = 3; }
+      7 => { ea = cat(ehi, prefetch1); np(); stage = 3; }
+      8 => { ea = indexed(prefetch_at - 2, prefetch1); np(); stage = 3; }
+      3 => {
+        if kind == 1 {
+          stage = 10;
+        } else {
+          stage = 20;
+        }
+      }
+      10 => {
+        // memory to registers: each word or long in turn, then one more word read
+        if count == 16 {
+          read(ea, 0, data_fc());
+          stage = 13;
+        } else if (mask >> count[3:0])[0] == 1 {
+          if smode == 3 {
+            a[sreg] = ea + 2; // what (An)+ holds if this read is an address error
+          }
+          read(ea, 0, data_fc());
+          stage = size == LONG ? 11 : 12;
+        } else {
+          count = count + 1;
+        }
+      }
+      11 => {
+        ehi = latched;
+        read(ea + 2, 0, data_fc());
+        stage = 12;
+      }
+      12 => {
+        let v: u32 = size == LONG ? cat(ehi, latched) : sext(latched, 32);
+        let r: u4 = count[3:0];
+        if r[3] == 0 {
+          d[r[2:0]] = v;
+        } else {
+          a[r[2:0]] = v;
+        }
+        ea = ea + (size == LONG ? 4 : 2);
+        count = count + 1;
+        stage = 10;
+      }
+      13 => {
+        if smode == 3 {
+          a[sreg] = ea;
+        }
+        np();
+        stage = 31;
+      }
+      20 => {
+        // registers to memory; for -(An) from A7 down to D0, each long written low word first
+        if count == 16 {
+          if smode == 4 {
+            a[sreg] = ea;
+          }
+          np();
+          stage = 31;
+        } else if (mask >> count[3:0])[0] == 1 {
+          let r: u4 = smode == 4 ? 15 - count[3:0] : count[3:0];
+          let v: u32 = r[3] == 0 ? d[r[2:0]] : a[r[2:0]];
+          src = v;
+          if smode == 4 {
+            ea = ea - (size == LONG ? 4 : 2);
+          }
+          if size == LONG {
+            if smode == 4 {
+              write(ea + 2, 0, v[15:0]);
+            } else {
+              write(ea, 0, v[31:16]);
+            }
+            stage = 21;
+          } else {
+            write(ea, 0, v[15:0]);
+            stage = 22;
+          }
+        } else {
+          count = count + 1;
+        }
+      }
+      21 => {
+        if smode == 4 {
+          write(ea, 0, src[31:16]);
+        } else {
+          write(ea + 2, 0, src[15:0]);
+        }
+        stage = 22;
+      }
+      22 => {
+        if smode != 4 {
+          ea = ea + (size == LONG ? 4 : 2);
+        }
+        count = count + 1;
+        stage = 20;
+      }
+      _ => { finish(); }
+    }
+  }
+
+  // MOVEP: kind 1 Dn to memory, 0 memory to Dn; bytes at d16(An), d16(An)+2, ..., high byte first.
+  proc run_movep() {
+    match stage {
+      0 => { ea = a[dreg] + sext(prefetch1, 32); np(); count = 0; stage = 1; }
+      1 => {
+        let n: u8 = size == LONG ? 4 : 2;
+        if count == n {
+          np();
+          stage = 4;
+        } else {
+          let shift_by: u8 = (n - 1 - count) * 8;
+          if kind == 1 {
+            write(ea, 1, zext((d[sreg] >> shift_by)[7:0], 16));
+          } else {
+            read(ea, 1, data_fc());
+          }
+          stage = 2;
+        }
+      }
+      2 => {
+        let n: u8 = size == LONG ? 4 : 2;
+        if kind == 0 {
+          let shift_by: u8 = (n - 1 - count) * 8;
+          let b: u32 = zext(got(1)[7:0], 32);
+          d[sreg] = (d[sreg] & ~(32'hFF << shift_by)) | (b << shift_by);
+        }
+        ea = ea + 2;
+        count = count + 1;
+        stage = 1;
+      }
+      _ => { finish(); }
+    }
+  }
+
+  // ----- the status register -----
+
+  proc run_sr() {
+    match family {
+      F_SR_IMM => {
+        match stage {
+          0 => {
+            src = zext(prefetch1, 32);
+            np();
+            stage = 1;
+          }
+          1 => {
+            let v: u16 = size == BYTE ? cat(8'h0, src[7:0]) : src[15:0];
+            let old: u16 = size == BYTE ? cat(8'h0, sr[7:0]) : sr;
+            var nv: u16 = old;
+            match kind {
+              0 => { nv = old | v; }
+              1 => { nv = old & v; }
+              _ => { nv = old ^ v; }
+            }
+            if size == BYTE {
+              sr[4:0] = nv[4:0];
+            } else {
+              set_sr(nv);
+            }
+            idle(8);
+            stage = 2;
+          }
+          2 => { read(prefetch_at - 2, 0, program_fc()); stage = 3; }
+          3 => { np(); stage = 4; }
+          _ => { finish(); }
+        }
+      }
+      F_TO_SR => {
+        match stage {
+          0 => { ea_start(smode, sreg, WORD); stage = 1; }
+          1 => {
+            ea_step(1, 1);
+            if edone == 1 {
+              if kind == 0 {
+                sr[4:0] = ev[4:0];
+              } else {
+                set_sr(ev[15:0]);
+              }
+              idle(4);
+              stage = 2;
+            }
+          }
+          2 => { read(prefetch_at - 2, 0, program_fc()); stage = 3; }
+          3 => { np(); stage = 4; }
+          _ => { finish(); }
+        }
+      }
+      _ => { // MOVE from SR
+        match stage {
+          0 => {
+            if dmode == 0 {
+              set_d(dreg, WORD, zext(sr, 32));
+              np();
+              stage = 5;
+            } else {
+              ea_start(dmode, dreg, WORD);
+              stage = 1;
+            }
+          }
+          1 => {
+            ea_step(1, 1);
+            if edone == 1 {
+              np();
+              stage = 2;
+            }
+          }
+          2 => {
+            ea_write(zext(sr, 32), 1);
+            if wdone == 1 {
+              finish();
+            }
+          }
+          5 => { idle(2); stage = 6; }
+          _ => { finish(); }
+        }
+      }
+    }
+  }
+
+  // ----- TAS -----
+
+  proc run_tas() {
+    match stage {
+      0 => {
+        if dmode == 0 {
+          let v: u8 = d[dreg][7:0];
+          logic_flags(zext(v, 32), BYTE);
+          d[dreg][7] = 1;
+          np();
+          stage = 5;
+        } else {
+          ea_start(dmode, dreg, BYTE);
+          stage = 1;
+        }
+      }
+      1 => {
+        ea_step(0, 1);
+        if edone == 1 {
+          schedule(RMW, ea, 1, data_fc(), 0, 0, 10);
+          stage = 2;
+        }
+      }
+      2 => {
+        // the RMW cycle has read the byte and written it back with bit 7 set
+        np();
+        stage = 5;
+      }
+      _ => { finish(); }
+    }
+  }
+}
