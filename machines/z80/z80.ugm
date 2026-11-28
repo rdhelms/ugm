@@ -1133,23 +1133,3 @@ component z80 {
     }
   }
 }
-
-// A Z80 with 64 KiB of RAM and 64 Ki I/O ports, each of which reads the byte last written to it.
-component z80_bench {
-  inst cpu: z80;
-  mem ram: u8[65536];
-  mem ports: u8[65536];
-
-  comb {
-    cpu.din = cpu.iorq == 1 ? ports[cpu.addr] : ram[cpu.addr];
-  }
-
-  tick {
-    if cpu.mreq == 1 && cpu.wr == 1 {
-      ram[cpu.addr] = cpu.data;
-    }
-    if cpu.iorq == 1 && cpu.wr == 1 {
-      ports[cpu.addr] = cpu.data;
-    }
-  }
-}
