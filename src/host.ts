@@ -168,16 +168,21 @@ export class Session {
   private frame(name: string, mem: number, width: number, height: number, tick: number): VideoFrame {
     const pixels = new Uint32Array(width * height);
     this.machine.copyMemory(mem, pixels);
-    const rgba = new Uint8Array(width * height * 4);
-    for (let i = 0; i < width * height; i++) {
-      const v = pixels[i];
-      rgba[i * 4] = (v >> 16) & 0xff;
-      rgba[i * 4 + 1] = (v >> 8) & 0xff;
-      rgba[i * 4 + 2] = v & 0xff;
-      rgba[i * 4 + 3] = 0xff;
-    }
-    return { name, tick, width, height, rgba };
+    return { name, tick, width, height, rgba: toRGBA(pixels) };
   }
+}
+
+// 0xRRGGBB pixels as RGBA bytes. (A function of its own, so that the engine keeps its loop optimized between frames.)
+function toRGBA(pixels: Uint32Array): Uint8Array {
+  const rgba = new Uint8Array(pixels.length * 4);
+  for (let i = 0; i < pixels.length; i++) {
+    const v = pixels[i];
+    rgba[i * 4] = (v >> 16) & 0xff;
+    rgba[i * 4 + 1] = (v >> 8) & 0xff;
+    rgba[i * 4 + 2] = v & 0xff;
+    rgba[i * 4 + 3] = 0xff;
+  }
+  return rgba;
 }
 
 // Runs a Design from its initial state for `ticks` ticks, applying each logged event before the tick it names.

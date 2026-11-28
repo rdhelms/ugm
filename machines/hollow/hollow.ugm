@@ -1,0 +1,561 @@
+// Hollow: an original adventure made in UGM. Find your way through a cave larger than the screen. Light its three
+// lanterns to open the gate, then leave by the way out. Stone tablets along the way say what they know. The fastest
+// time is kept between sessions.
+//
+// Buttons (bits of `buttons`): 0 left, 1 right, 2 up, 3 down, 4 start. Walk into a lantern, a tablet or the gate to
+// use it.
+//
+// The game is described at two levels, linked (link.ugm), as glide and sparkfall are: hollow, the whole game, and
+// hollow_turns, its rules at one tick per frame. The picture scrolls with the explorer, and the status line at the top
+// stays still: the rules answer the display's scroll for each line it draws.
+
+component hollow {
+  in buttons: u8;
+
+  inst video: display(COLS = 20, ROWS = 18, MAP_COLS = 32, MAP_ROWS = 32, SPRITES = 16, VBLANK = 10);
+  inst audio: sound(TICKS = 1635480, RATE = 24000);
+  inst input: pad;
+  inst rules: hollow_rules;
+
+  host clock main(ticks = 1635480);  // 27258 ticks per frame, 60 frames per second
+  host video screen(memory = video.fb, width = 160, height = 144, frame = video.frame);
+  host audio speaker(samples = 24000, strobe = audio.strobe, channels = [audio.level]);
+  host save record(memory = rules.fastest);
+
+  comb {
+    input.held = buttons;
+    input.frame = video.frame;
+    rules.frame = video.frame;
+    rules.held = buttons;
+    rules.pressed = input.pressed;
+
+    rules.cell = video.cell;
+    rules.pattern_addr = video.pattern_addr;
+    rules.sprite_index = video.sprite_index;
+    rules.color_index = video.color_index;
+    rules.line = video.line;
+    video.tile = rules.tile;
+    video.pattern = rules.pattern;
+    video.sprite = rules.sprite;
+    video.color = rules.color;
+    video.scroll_x = rules.scroll_x;
+    video.scroll_y = rules.scroll_y;
+
+    audio.wave0 = rules.wave0;
+    audio.step0 = rules.step0;
+    audio.volume0 = rules.volume0;
+    audio.wave1 = rules.wave1;
+    audio.step1 = rules.step1;
+    audio.volume1 = rules.volume1;
+    audio.wave2 = rules.wave2;
+    audio.step2 = rules.step2;
+    audio.volume2 = rules.volume2;
+    audio.wave3 = rules.wave3;
+    audio.step3 = rules.step3;
+    audio.volume3 = rules.volume3;
+  }
+}
+
+// The rules at one tick per frame (see glide_turns).
+component hollow_turns {
+  in buttons: u8;
+
+  reg last: u8;  // `buttons` in the previous frame
+  inst rules: hollow_rules;
+
+  comb {
+    rules.frame = 1;
+    rules.held = buttons;
+    rules.pressed = buttons & ~last;
+    rules.cell = 0;
+    rules.pattern_addr = 0;
+    rules.sprite_index = 0;
+    rules.color_index = 0;
+    rules.line = 0;
+  }
+
+  tick {
+    last = buttons;
+  }
+}
+
+// What the game does. The cave is the memory `world`, one character per cell as in WORLD.
+component hollow_rules {
+  in frame: u1;          // 1: a frame has finished; the game takes its turn in this tick
+  in held: u8;           // the buttons held
+  in pressed: u8;        // the buttons that went down since the previous frame
+  in cell: u16;          // what the display asks for (display.ugm) ...
+  in pattern_addr: u16;
+  in sprite_index: u8;
+  in color_index: u8;
+  in line: u16;
+  out tile: u16;         // ... and the answers
+  out pattern: u32;
+  out sprite: u32;
+  out color: u24;
+  out scroll_x: u16;
+  out scroll_y: u16;
+  out wave0: u2;         // the voices of the sound chip (sound.ugm)
+  out step0: u16;
+  out volume0: u4;
+  out wave1: u2;
+  out step1: u16;
+  out volume1: u4;
+  out wave2: u2;
+  out step2: u16;
+  out volume2: u4;
+  out wave3: u2;
+  out step3: u16;
+  out volume3: u4;
+
+  const BOOT: u2 = 0;
+  const TITLE: u2 = 1;
+  const PLAY: u2 = 2;
+  const OUT: u2 = 3;
+
+  // The cave, 32 x 30 cells of 8 x 8 pixels: "#" rock, "." floor, "," moss, "~" water, "L" an unlit lantern ("l"
+  // when lit), "G" the gate, "X" the way out, "S" where the explorer starts, "a" "b" "c" tablets.
+  const WORLD: u8[960] = [
+    "################################",
+    "#S.....#.......~~~~~......#...L#",
+    "#......#.......~~~~~......#....#",
+    "#..a...#...,,..~~~~~..,,..#....#",
+    "#......#...,,.........,,..##.###",
+    "#...................#..........#",
+    "####.####...........#..........#",
+    "#......#....####....#####.######",
+    "#......#....#..#........#......#",
+    "#..,,..#....#L.#....b...#......#",
+    "#..,,.......#..#........#..~~..#",
+    "#......#....##.#........#..~~..#",
+    "##.#####...........,,...#......#",
+    "#....#.............,,..........#",
+    "#....#...~~~~~.........#########",
+    "#.L..#...~~~~~.........#.......#",
+    "#....#...~~~~~....c....#.......#",
+    "#....#.................G...X...#",
+    "######.......,,,.......#.......#",
+    "#............,,,.......#########",
+    "#..~~~~..........#.............#",
+    "#..~~~~..........#....,,,......#",
+    "#................#....,,,......#",
+    "#....######......#.............#",
+    "#....#....#......#######.......#",
+    "#....#....#....................#",
+    "#.........#......,,............#",
+    "#....#....#......,,.......~~~..#",
+    "#....######...............~~~..#",
+    "################################"
+  ];
+
+  const ROCK: u8 = 0x23;     // "#"
+  const MOSS: u8 = 0x2C;     // ","
+  const WATER: u8 = 0x7E;    // "~"
+  const LANTERN: u8 = 0x4C;  // "L"
+  const LIT: u8 = 0x6C;      // "l"
+  const GATE: u8 = 0x47;     // "G"
+  const WAY_OUT: u8 = 0x58;  // "X"
+  const START: u8 = 0x53;    // "S"
+  const FLOOR: u8 = 0x2E;    // "."
+
+  mem map: u16[1024];        // 32 x 32 tiles, see display.ugm: rows 0 to 29 the cave, row 31 the status line
+  mem world: u8[960];        // the cave as it is now
+  mem fastest: u8[2];        // the fastest time out, in seconds, low byte first; 0: not out yet
+
+  reg state: u2;
+  reg px: u16;               // the explorer's top-left corner in the cave, in pixels
+  reg py: u16;
+  reg moving: u1;
+  reg dir: u2;               // 0 left, 1 right, 2 up, 3 down
+  reg lit: u2;               // lanterns lit
+  reg frames: u16;           // frames since the explorer set out
+  reg say: u8;               // frames left of the message on the status line
+  reg step: u4;              // frames left of the footstep sound
+  reg chime: u6;             // frames left of the lantern sound
+  reg rumble: u6;            // frames left of the gate sound
+
+  // Art: one row of 8 pixels per entry, a hexadecimal digit per pixel (colour numbers of PALETTE).
+  const ART: u32[80] = [
+    // 0x80: floor
+    0x66666666,
+    0x66656666,
+    0x66666666,
+    0x66666665,
+    0x66566666,
+    0x66666666,
+    0x66666566,
+    0x56666666,
+    // 0x81: rock
+    0x34443233,
+    0x44433223,
+    0x43332222,
+    0x33322232,
+    0x23222443,
+    0x32224433,
+    0x22243332,
+    0x23233322,
+    // 0x82: moss
+    0x66786666,
+    0x67887666,
+    0x66786676,
+    0x66666787,
+    0x68766878,
+    0x87866686,
+    0x68666666,
+    0x66667866,
+    // 0x83: water
+    0x99999999,
+    0x9AA99999,
+    0x99AA9999,
+    0x99999AA9,
+    0x9999999A,
+    0xA9999999,
+    0x99AAA999,
+    0x99999999,
+    // 0x84: an unlit lantern
+    0x66622666,
+    0x66244266,
+    0x62400426,
+    0x62400426,
+    0x62400426,
+    0x66244266,
+    0x66622666,
+    0x66D66D66,
+    // 0x85: a lit lantern
+    0x66622666,
+    0x662BB266,
+    0x62BCCB26,
+    0x62BCCB26,
+    0x62BCCB26,
+    0x662BB266,
+    0x66622666,
+    0x66D66D66,
+    // 0x86: the gate
+    0xDEDDEDDE,
+    0xDEDDEDDE,
+    0xEEEEEEEE,
+    0xDEDDEDDE,
+    0xDEDDEDDE,
+    0xEEEEEEEE,
+    0xDEDDEDDE,
+    0xDEDDEDDE,
+    // 0x87: the way out
+    0x66BBBB66,
+    0x6BFFFFB6,
+    0xBFFFFFFB,
+    0xBFFFFFFB,
+    0xBFFFFFFB,
+    0xBFFFFFFB,
+    0xBFFFFFFB,
+    0xBBBBBBBB,
+    // 0x88: a tablet
+    0x6DDDDDD6,
+    0xDEEEEEED,
+    0xDE2222ED,
+    0xDEEEEEED,
+    0xDE222EED,
+    0xDEEEEEED,
+    0x6DDDDDD6,
+    0x666DD666,
+    // 0x89: the explorer (palette 2)
+    0x00111100,
+    0x01333310,
+    0x01313310,
+    0x00133100,
+    0x01222210,
+    0x12222221,
+    0x12222221,
+    0x01100110,
+  ];
+
+  const EXPLORER: u8 = 0x89;
+
+  // Palette 0 for the cave and white text, palette 1 for gold text, palette 2 for the explorer.
+  const PALETTE: u24[48] = [
+    0x08080C, 0xF0ECE0, 0x2A2630, 0x4A4450, 0x6E6878, 0x1C1A22, 0x26232C, 0x2E5A2A,
+    0x4C8A3C, 0x1E3C6A, 0x3A6EB0, 0xFFCC40, 0xFF7A20, 0x8A6A40, 0xC8A070, 0xFFF4D0,
+    0x08080C, 0xFFD848, 0x2A2630, 0x4A4450, 0x6E6878, 0x1C1A22, 0x26232C, 0x2E5A2A,
+    0x4C8A3C, 0x1E3C6A, 0x3A6EB0, 0xFFCC40, 0xFF7A20, 0x8A6A40, 0xC8A070, 0xFFF4D0,
+    0x000000, 0x101014, 0x3AA0A0, 0xF0C8A0, 0xFFD860, 0x000000, 0x000000, 0x000000,
+    0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000,
+  ];
+
+  // Lines of text, 20 characters each.
+  const LINES: u8[240] = [
+    "       HOLLOW       ",
+    " LIGHT THE LANTERNS ",
+    "  AND FIND THE WAY  ",
+    "    PRESS START     ",
+    "LIGHTS 0/3  TIME    ",
+    "THREE LIGHTS OPEN IT",
+    "ONE BURNS PAST WATER",
+    "THE GATE KNOWS LIGHT",
+    "THE GATE IS SHUT    ",
+    "THE GATE SWINGS OPEN",
+    "YOU FOUND THE WAY UP",
+    "FASTEST TIME        ",
+  ];
+  const NAME: u8 = 0;
+  const HINT1: u8 = 1;
+  const HINT2: u8 = 2;
+  const PRESS: u8 = 3;
+  const STATUS: u8 = 4;
+  const TABLET: u8 = 5;      // tablets "a", "b" and "c" say lines 5, 6 and 7
+  const SHUT: u8 = 8;
+  const OPEN: u8 = 9;
+  const ESCAPED: u8 = 10;
+  const FASTEST: u8 = 11;
+
+  const HUD_ROW: u16 = 31;   // the map row of the status line
+
+  // ----- what the display asks for ------------------------------------------------------------------------------
+
+  fn pattern_row(addr: u16) -> u32 {
+    let id: u8 = addr[10:3];
+    if id[7] == 1 {
+      return ART[cat(id[6:0], addr[2:0])];
+    }
+    return glyph_row(id, addr[2:0], 1);
+  }
+
+  // The top-left corner of the picture of the cave, in pixels, so that the explorer stays near the middle.
+  fn camera_x() -> u16 {
+    return px < 76 ? 0 : px - 76 > 96 ? 96 : px - 76;
+  }
+
+  fn camera_y() -> u16 {
+    return py < 64 ? 0 : py - 64 > 104 ? 104 : py - 64;
+  }
+
+  fn sprite_attr(i: u8) -> u32 {
+    if i != 0 || state != PLAY && state != OUT {
+      return 0;
+    }
+    let x: u16 = px - camera_x() + 8;
+    let y: u16 = py - camera_y() + 8 + 8;   // below the status line
+    let flip: u1 = moving == 1 && (px ^ py)[2] == 1;
+    return cat(1'b1, 2'd0, flip, 4'd2, EXPLORER, y[7:0], x[7:0]);
+  }
+
+  comb {
+    tile = map[cell];
+    pattern = pattern_row(pattern_addr);
+    sprite = sprite_attr(sprite_index);
+    color = PALETTE[color_index];
+    // The first line of tiles shows map row 31 and stays still; the lines below show the cave from the camera.
+    scroll_x = line < 8 || state != PLAY && state != OUT ? 0 : camera_x();
+    scroll_y = line < 8 ? HUD_ROW * 8 : state != PLAY && state != OUT ? 0 : camera_y() - 8;
+
+    wave0 = NOISE;
+    step0 = 0x3000;
+    volume0 = zext(step[3:1], 4);
+    wave1 = TRIANGLE;
+    step1 = NOTE_STEP[48 + zext(chime[5:3], 8) * 2];
+    volume1 = chime[5:2];
+    wave2 = SQUARE;
+    step2 = 0x0180 + zext(rumble, 16) * 8;
+    volume2 = rumble[5:2];
+    wave3 = SQUARE;
+    step3 = 0;
+    volume3 = 0;
+  }
+
+  // ----- the game, once per frame -------------------------------------------------------------------------------
+
+  tick {
+    if frame == 1 {
+      match state {
+        BOOT => { title(); }
+        TITLE => {
+          if pressed[4] == 1 {
+            begin();
+          }
+        }
+        PLAY => { play(); }
+        _ => {
+          if pressed[4] == 1 {
+            title();
+          }
+        }
+      }
+      if step != 0 {
+        step = step - 1;
+      }
+      if chime != 0 {
+        chime = chime - 1;
+      }
+      if rumble != 0 {
+        rumble = rumble - 1;
+      }
+    }
+  }
+
+  // Writes line `which` of LINES on map row `row`, in palette `palette`.
+  proc text(row: u16, which: u8, palette: u4) {
+    for i: u16 in 0 .. 20 {
+      map[row * 32 + i] = cat(4'd0, palette, LINES[zext(which, 16) * 20 + i]);
+    }
+  }
+
+  // Writes `value` (below 1000) as up to three decimal digits ending at map entry `last`.
+  proc number(last: u16, value: u16) {
+    var v: u16 = value;
+    for i: u16 in 0 .. 3 {
+      map[last - i] = i != 0 && v == 0 ? 0x20 : 0x30 + v % 10;
+      v = v / 10;
+    }
+  }
+
+  fn tile_of(c: u8) -> u16 {
+    match c {
+      ROCK => { return 0x81; }
+      MOSS => { return 0x82; }
+      WATER => { return 0x83; }
+      LANTERN => { return 0x84; }
+      LIT => { return 0x85; }
+      GATE => { return 0x86; }
+      WAY_OUT => { return 0x87; }
+      0x61 | 0x62 | 0x63 => { return 0x88; }
+      _ => { return 0x80; }
+    }
+  }
+
+  proc draw(at: u16) {
+    map[at] = tile_of(world[at]);   // the cave is 32 cells wide, as the map is
+  }
+
+  fn best() -> u16 {
+    return cat(fastest[1], fastest[0]);
+  }
+
+  proc title() {
+    state = TITLE;
+    for i: u16 in 0 .. 1024 {
+      map[i] = 0;
+    }
+    text(3, NAME, 1);
+    text(7, HINT1, 0);
+    text(9, HINT2, 0);
+    text(13, PRESS, 1);
+    if best() != 0 {
+      text(16, FASTEST, 0);
+      number(16 * 32 + 15, best());
+    }
+  }
+
+  proc begin() {
+    state = PLAY;
+    lit = 0;
+    frames = 0;
+    moving = 0;
+    say = 0;
+    for i: u16 in 0 .. 1024 {
+      map[i] = 0;
+    }
+    for i: u16 in 0 .. 960 {
+      let c: u8 = WORLD[i];
+      world[i] = c == START ? FLOOR : c;
+      if c == START {
+        px = zext(i[4:0], 16) * 8;
+        py = zext(i[9:5], 16) * 8;
+      }
+      draw(i);
+    }
+    status();
+  }
+
+  proc status() {
+    text(HUD_ROW, STATUS, 0);
+    map[HUD_ROW * 32 + 7] = 0x30 + zext(lit, 16);
+    number(HUD_ROW * 32 + 19, frames / 60);
+  }
+
+  // Shows line `which` on the status line for two seconds.
+  proc message(which: u8) {
+    text(HUD_ROW, which, 1);
+    say = 120;
+  }
+
+  proc play() {
+    frames = frames == 0xFFFF ? frames : frames + 1;
+    if say != 0 {
+      say = say - 1;
+    } else {
+      status();
+    }
+    if moving == 1 {
+      match dir {
+        0 => { px = px - 2; }
+        1 => { px = px + 2; }
+        2 => { py = py - 2; }
+        _ => { py = py + 2; }
+      }
+      if px[2:0] == 0 && py[2:0] == 0 {
+        moving = 0;
+        if world[cat(py[7:3], px[7:3])] == WAY_OUT {
+          escape();
+        }
+      }
+      return;
+    }
+    var want: u1 = 1;
+    var d: u2 = 0;
+    if held[0] == 1 {
+      d = 0;
+    } else if held[1] == 1 {
+      d = 1;
+    } else if held[2] == 1 {
+      d = 2;
+    } else if held[3] == 1 {
+      d = 3;
+    } else {
+      want = 0;
+    }
+    if want == 0 {
+      return;
+    }
+    let cx: u5 = px[7:3];
+    let cy: u5 = py[7:3];
+    let tx: u5 = d == 0 ? cx - 1 : d == 1 ? cx + 1 : cx;
+    let ty: u5 = d == 2 ? cy - 1 : d == 3 ? cy + 1 : cy;
+    let at: u10 = cat(ty, tx);
+    let c: u8 = world[at];
+    let first: u1 = pressed[0] == 1 && d == 0 || pressed[1] == 1 && d == 1 || pressed[2] == 1 && d == 2 || pressed[3] == 1 && d == 3;
+    if c == FLOOR || c == MOSS || c == WAY_OUT {
+      moving = 1;
+      dir = d;
+      step = 6;
+    } else if first == 1 {
+      if c == LANTERN {
+        world[at] = LIT;
+        draw(zext(at, 16));
+        lit = lit + 1;
+        chime = 63;
+        status();
+        say = 0;
+      } else if c == 0x61 || c == 0x62 || c == 0x63 {
+        message(TABLET + c - 0x61);
+      } else if c == GATE {
+        if lit == 3 {
+          world[at] = FLOOR;
+          draw(zext(at, 16));
+          rumble = 63;
+          message(OPEN);
+        } else {
+          message(SHUT);
+        }
+      }
+    }
+  }
+
+  proc escape() {
+    state = OUT;
+    let seconds: u16 = frames / 60 == 0 ? 1 : frames / 60;
+    if best() == 0 || seconds < best() {
+      fastest[0] = seconds[7:0];
+      fastest[1] = seconds[15:8];
+    }
+    text(HUD_ROW, ESCAPED, 1);
+    chime = 63;
+  }
+}

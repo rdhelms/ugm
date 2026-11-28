@@ -1,0 +1,10 @@
+// The rules at one tick per frame (sparkfall_turns) as a level above the whole game (sparkfall): at every frame of
+// the game, the state of the rules in sparkfall_turns equals the state of the rules in sparkfall. Evidence:
+// test/make.test.ts runs both side by side through scripted play.
+
+link sparkfall_frames {
+  lower sparkfall;
+  higher sparkfall_turns;
+  at lower video.frame;
+  rules = rules;
+}
