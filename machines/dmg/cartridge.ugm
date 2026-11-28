@@ -7,10 +7,16 @@
 // unconnected high address lines of a smaller ROM do. RAM that the board does not enable, or that the header does
 // not declare, reads 0xFF.
 //
-// Boards: no MBC (with or without RAM), MBC1 (without the wiring of multi-game cartridges), MBC2 (its 512 x 4-bit
+// Boards: no MBC (with or without RAM), MBC1 (and its wiring in multi-game cartridges, MBC1M), MBC2 (its 512 x 4-bit
 // RAM is inside the MBC, the header declares no RAM, and its upper 4 bits read as 1), MBC3 (its real-time clock
 // registers are read and written but do not count), and MBC5 (without its rumble motor). Not described: MBC6,
 // MBC7, MMM01, HuC1, HuC3, the camera, and TAMA5; such a cartridge reads as if it had no MBC.
+//
+// MBC1M: a multi-game cartridge wires BANK2 to ROM address lines 18-17 instead of 20-19 and leaves bit 4 of BANK1
+// unconnected (BANK1 is still compared with 0 in all 5 bits). Its header says MBC1, like any MBC1 cartridge's. A
+// multi-game cartridge holds a game in each 256 KiB quarter of its 1 MiB ROM, each with its own header, so an MBC1
+// cartridge is taken as wired as MBC1M when its ROM is 1 MiB and the second game's header (at 0x40000) holds the
+// same 48-byte logo (0x104-0x133) as the first's.
 
 component dmg_cartridge {
   in addr: u16;
@@ -66,10 +72,29 @@ component dmg_cartridge {
     }
   }
 
+  // 1 for an MBC1 cartridge wired as MBC1M (see above).
+  fn multicart() -> u1 {
+    if rom[0x148] != 5 {
+      return 0;
+    }
+    for i: u6 in 0..48 {
+      if rom[0x40104 + zext(i, 23)] != rom[0x104 + zext(i, 23)] {
+        return 0;
+      }
+    }
+    return 1;
+  }
+
   // The ROM bank that 0000-3FFF (low = 1) or 4000-7FFF (low = 0) shows.
   fn rom_bank(low: u1) -> u9 {
     match board() {
       MBC1 => {
+        if multicart() == 1 {
+          if low == 1 {
+            return mbc1_mode == 1 ? cat(3'b000, bank2[1:0], 4'b0000) : 0;
+          }
+          return cat(3'b000, bank2[1:0], bank1[4:0] == 0 ? 4'b0001 : bank1[3:0]);
+        }
         if low == 1 {
           return mbc1_mode == 1 ? cat(2'b00, bank2[1:0], 5'b00000) : 0;
         }
