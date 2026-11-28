@@ -1,0 +1,95 @@
+// The elaborated form of a description: one flattened, fully resolved, width-checked machine.
+//
+// Elaboration (elaborate.ts) turns source text into a Design. The reference interpreter (interpret.ts) gives a
+// Design its meaning. Every other way of running a Design must produce the same states and outputs.
+//
+// Values: every value is an unsigned integer of a stated width w (1 <= w), 0 <= value < 2^w. Every operation
+// produces a value of its stated width; arithmetic wraps modulo 2^w.
+//
+// One tick of a machine:
+//   1. settle: evaluate every combinational assignment, in `comb` order, from the state and the host inputs.
+//   2. clock:  run every tick body, in `ticks` order, with signals frozen at their settled values.
+// A tick body writes only the state of its own instance and reads only that state and signals, so the order of
+// tick bodies does not change the result.
+
+export type Width = number;
+
+export type RegSlot = { path: string; width: Width; init: bigint };
+export type MemSlot = { path: string; width: Width; size: number };
+export type SignalSlot = { path: string; width: Width; role: 'input' | 'output' | 'internal' };
+export type Table = { name: string; width: Width; values: bigint[] };
+
+export type BinOp =
+  | 'add' | 'sub' | 'mul' | 'divu' | 'remu'
+  | 'and' | 'or' | 'xor'
+  | 'shl' | 'shr' | 'sar'
+  | 'eq' | 'ne' | 'ltu' | 'leu' | 'lts' | 'les';
+
+export type Expr =
+  | { k: 'const'; w: Width; v: bigint }
+  | { k: 'reg'; w: Width; slot: number }
+  | { k: 'mem'; w: Width; slot: number; index: Expr }
+  | { k: 'table'; w: Width; table: number; index: Expr }
+  | { k: 'sig'; w: Width; slot: number }
+  | { k: 'local'; w: Width; slot: number }
+  | { k: 'slice'; w: Width; e: Expr; lo: number }
+  | { k: 'not'; w: Width; e: Expr }
+  | { k: 'neg'; w: Width; e: Expr }
+  | { k: 'bin'; w: Width; op: BinOp; l: Expr; r: Expr }
+  | { k: 'mux'; w: Width; c: Expr; t: Expr; f: Expr }
+  | { k: 'zext'; w: Width; e: Expr }
+  | { k: 'sext'; w: Width; e: Expr }
+  | { k: 'cat'; w: Width; parts: Expr[] } // parts[0] is the most significant
+  | { k: 'call'; w: Width; fn: number; args: Expr[] };
+
+// Where an assignment stores its value. `lo` and `w` of a Set select the bits lo .. lo+w-1 of the place.
+export type Place =
+  | { k: 'reg'; slot: number }
+  | { k: 'mem'; slot: number; index: Expr }
+  | { k: 'local'; slot: number };
+
+// A pattern matches a value v when (v & care) == value.
+export type Pattern = { care: bigint; value: bigint };
+
+export type Stmt =
+  | { k: 'set'; place: Place; lo: number; w: Width; value: Expr }
+  | { k: 'if'; cond: Expr; then: Stmt[]; else: Stmt[] }
+  | { k: 'match'; subject: Expr; arms: { patterns: Pattern[]; body: Stmt[] }[] } // the first matching arm runs
+  | { k: 'for'; local: number; from: bigint; to: bigint; body: Stmt[] } // local = from, from+1, .. to-1
+  | { k: 'proc'; proc: number; args: Expr[] }
+  | { k: 'return'; value: Expr | null };
+
+// A function or procedure body. Parameters occupy locals 0 .. params-1.
+export type Routine = { name: string; params: Width[]; locals: Width[]; body: Stmt[] };
+
+export type CombAssign = { signal: number; value: Expr };
+export type TickBody = { instance: string; locals: Width[]; body: Stmt[] };
+
+export type Rational = { num: bigint; den: bigint };
+export type Video = { name: string; mem: number; width: number; height: number; frame: number };
+export type Audio = { name: string; rate: Rational; strobe: number; channels: number[] };
+export type Storage = { name: string; mem: number };
+
+// What the machine offers the host. Nothing else crosses the host boundary.
+export type HostInterface = {
+  clock: Rational | null; // ticks per second
+  inputs: number[]; // signal slots of the root's `in` ports
+  outputs: number[]; // signal slots of the root's `out` ports
+  video: Video[];
+  audio: Audio[];
+  media: Storage[]; // memories whose content the host supplies
+  save: Storage[]; // memories that the host keeps from one session to the next
+};
+
+export type Design = {
+  root: string;
+  regs: RegSlot[];
+  mems: MemSlot[];
+  signals: SignalSlot[];
+  tables: Table[];
+  fns: Routine[];
+  procs: Routine[];
+  comb: CombAssign[]; // in evaluation order
+  ticks: TickBody[];
+  host: HostInterface;
+};

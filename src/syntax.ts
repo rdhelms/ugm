@@ -1,0 +1,595 @@
+// Syntax tree of the UGM description language, version 0, and the parser that builds it from source text.
+//
+// Grammar (EBNF; `{ x }` is zero or more x, `[ x ]` is optional x):
+//
+//   file       = { component | fn | const }
+//   component  = "component" IDENT "{" { member } "}"
+//   member     = ("in" | "out") IDENT ":" type ";"
+//              | "reg" IDENT ":" type [ "=" expr ] ";"
+//              | "mem" IDENT ":" type "[" expr "]" ";"
+//              | "wire" IDENT ":" type ";"
+//              | "inst" IDENT ":" IDENT ";"
+//              | "comb" block | "tick" block | fn | proc
+//              | "host" IDENT IDENT "(" [ hostarg { "," hostarg } ] ")" ";"
+//   hostarg    = IDENT "=" ( expr | "[" expr { "," expr } "]" )
+//   fn         = "fn" IDENT "(" [ param { "," param } ] ")" "->" type block
+//   proc       = "proc" IDENT "(" [ param { "," param } ] ")" block
+//   param      = IDENT ":" type
+//   const      = "const" IDENT ":" type [ "[" expr "]" ] "=" ( expr | "[" expr { "," expr } [","] "]" ) ";"
+//   type       = "u" DIGITS                 (an N-bit value, N >= 1)
+//   block      = "{" { stmt } "}"
+//   stmt       = ("let" | "var") IDENT [ ":" type ] "=" expr ";"
+//              | lvalue "=" expr ";"
+//              | "if" expr block [ "else" ( block | ifstmt ) ]
+//              | "match" expr "{" { pattern { "|" pattern } "=>" block } "}"
+//              | "for" IDENT ":" type "in" expr ".." expr block      (from inclusive, to exclusive, both constant)
+//              | IDENT "(" [ expr { "," expr } ] ")" ";"             (procedure call)
+//              | "return" [ expr ] ";"
+//   pattern    = NUMBER | "_"                    (a binary or hexadecimal NUMBER may contain "?" digits: any bit)
+//   expr       = or [ "?" expr ":" expr ]
+//   precedence, loosest first: "||", "&&", comparisons (non-associative), "|", "^", "&", "<<" ">>", "+" "-",
+//              "*" "/" "%", unary "!" "~" "-", postfix x[i] x[hi:lo] a.b f(...)
+//   NUMBER     = DIGITS | "0x" HEX | "0b" BIN | DIGITS "'" ("d" DIGITS | "h" HEX | "b" BIN)   ("_" separates digits)
+//
+// A NUMBER without a width ("unsized") takes its width from where it is used; a NUMBER written as W'... has width W.
+
+export type Pos = { file: string; line: number; col: number };
+
+export class DescriptionError extends Error {
+  readonly pos: Pos | null;
+  constructor(message: string, pos: Pos | null) {
+    super(pos ? `${pos.file}:${pos.line}:${pos.col}: ${message}` : message);
+    this.pos = pos;
+  }
+}
+
+export type Num = {
+  value: bigint;
+  width: number | null; // null: unsized
+  care: bigint | null; // null: every bit is given; otherwise the bits that a pattern compares
+  digitBits: number; // number of bits written by the digits (for patterns with "?")
+};
+
+export type Expr =
+  | { k: 'num'; pos: Pos; num: Num }
+  | { k: 'name'; pos: Pos; name: string }
+  | { k: 'member'; pos: Pos; obj: string; name: string }
+  | { k: 'index'; pos: Pos; base: Expr; index: Expr }
+  | { k: 'slice'; pos: Pos; base: Expr; hi: Expr; lo: Expr }
+  | { k: 'unary'; pos: Pos; op: '!' | '~' | '-'; e: Expr }
+  | { k: 'binary'; pos: Pos; op: BinaryOp; l: Expr; r: Expr }
+  | { k: 'cond'; pos: Pos; c: Expr; t: Expr; f: Expr }
+  | { k: 'call'; pos: Pos; name: string; args: Expr[] };
+
+export type BinaryOp =
+  | '||' | '&&'
+  | '==' | '!=' | '<' | '<=' | '>' | '>='
+  | '|' | '^' | '&' | '<<' | '>>' | '+' | '-' | '*' | '/' | '%';
+
+export type Pattern = { pos: Pos; num: Num | null }; // null: "_", matches every value
+
+export type Stmt =
+  | { k: 'let'; pos: Pos; name: string; mutable: boolean; width: number | null; init: Expr }
+  | { k: 'assign'; pos: Pos; target: Expr; value: Expr }
+  | { k: 'if'; pos: Pos; cond: Expr; then: Stmt[]; else: Stmt[] | null }
+  | { k: 'match'; pos: Pos; subject: Expr; arms: { pos: Pos; patterns: Pattern[]; body: Stmt[] }[] }
+  | { k: 'for'; pos: Pos; name: string; width: number; from: Expr; to: Expr; body: Stmt[] }
+  | { k: 'call'; pos: Pos; name: string; args: Expr[] }
+  | { k: 'return'; pos: Pos; value: Expr | null };
+
+export type Param = { pos: Pos; name: string; width: number };
+
+export type FnDecl = { k: 'fn'; pos: Pos; name: string; params: Param[]; ret: number; body: Stmt[] };
+export type ProcDecl = { k: 'proc'; pos: Pos; name: string; params: Param[]; body: Stmt[] };
+
+export type HostArg = { pos: Pos; key: string; value: Expr | Expr[] };
+
+export type Member =
+  | { k: 'port'; pos: Pos; dir: 'in' | 'out'; name: string; width: number }
+  | { k: 'reg'; pos: Pos; name: string; width: number; init: Expr | null }
+  | { k: 'mem'; pos: Pos; name: string; width: number; size: Expr }
+  | { k: 'wire'; pos: Pos; name: string; width: number }
+  | { k: 'inst'; pos: Pos; name: string; component: string }
+  | { k: 'comb'; pos: Pos; body: Stmt[] }
+  | { k: 'tick'; pos: Pos; body: Stmt[] }
+  | FnDecl
+  | ProcDecl
+  | { k: 'host'; pos: Pos; kind: string; name: string; args: HostArg[] };
+
+export type ComponentDecl = { k: 'component'; pos: Pos; name: string; members: Member[] };
+
+export type ConstDecl = {
+  k: 'const';
+  pos: Pos;
+  name: string;
+  width: number;
+  size: Expr | null; // null: a single value; otherwise a table of `size` values
+  init: Expr | Expr[];
+};
+
+export type Decl = ComponentDecl | FnDecl | ConstDecl;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Lexer
+
+type Tok =
+  | { t: 'ident'; pos: Pos; s: string }
+  | { t: 'num'; pos: Pos; num: Num; s: string }
+  | { t: 'punct'; pos: Pos; s: string }
+  | { t: 'eof'; pos: Pos; s: '' };
+
+const PUNCT = [
+  '=>', '==', '!=', '<=', '>=', '<<', '>>', '&&', '||', '..', '->',
+  '{', '}', '(', ')', '[', ']', ';', ':', ',', '.', '=', '<', '>', '+', '-', '*', '/', '%', '&', '|', '^', '~', '!', '?', '_',
+];
+
+const KEYWORDS = new Set([
+  'component', 'in', 'out', 'reg', 'mem', 'wire', 'inst', 'comb', 'tick', 'fn', 'proc', 'host',
+  'let', 'var', 'if', 'else', 'match', 'for', 'return', 'const',
+]);
+
+function digitsToNum(digits: string, radix: 2 | 10 | 16, pos: Pos): { value: bigint; care: bigint | null; bits: number } {
+  const ds = digits.replace(/_/g, '');
+  if (ds.length === 0) throw new DescriptionError('number has no digits', pos);
+  const bitsPer = radix === 2 ? 1 : 4;
+  let value = 0n;
+  let care = 0n;
+  let wild = false;
+  for (const ch of ds) {
+    if (ch === '?') {
+      if (radix === 10) throw new DescriptionError('"?" is only allowed in binary and hexadecimal numbers', pos);
+      wild = true;
+      value = value << BigInt(bitsPer);
+      care = care << BigInt(bitsPer);
+      continue;
+    }
+    const d = parseInt(ch, radix);
+    if (Number.isNaN(d)) throw new DescriptionError(`invalid digit "${ch}"`, pos);
+    if (radix === 10) {
+      value = value * 10n + BigInt(d);
+    } else {
+      value = (value << BigInt(bitsPer)) | BigInt(d);
+      care = (care << BigInt(bitsPer)) | BigInt((1 << bitsPer) - 1);
+    }
+  }
+  const bits = radix === 10 ? 0 : ds.length * bitsPer;
+  return { value, care: wild ? care : null, bits };
+}
+
+function lex(src: string, file: string): Tok[] {
+  const toks: Tok[] = [];
+  let i = 0;
+  let line = 1;
+  let lineStart = 0;
+  const here = (): Pos => ({ file, line, col: i - lineStart + 1 });
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '\n') { i++; line++; lineStart = i; continue; }
+    if (c === ' ' || c === '\t' || c === '\r') { i++; continue; }
+    if (c === '/' && src[i + 1] === '/') {
+      while (i < src.length && src[i] !== '\n') i++;
+      continue;
+    }
+    if (c === '/' && src[i + 1] === '*') {
+      const start = here();
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') { line++; lineStart = i + 1; }
+        i++;
+      }
+      if (i >= src.length) throw new DescriptionError('unterminated comment', start);
+      i += 2;
+      continue;
+    }
+    const pos = here();
+    if (/[A-Za-z]/.test(c) || (c === '_' && /[A-Za-z0-9_]/.test(src[i + 1] ?? ''))) {
+      let j = i;
+      while (j < src.length && /[A-Za-z0-9_]/.test(src[j])) j++;
+      toks.push({ t: 'ident', pos, s: src.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if (/[0-9]/.test(c)) {
+      let j = i;
+      while (j < src.length && /[A-Za-z0-9_?']/.test(src[j])) j++;
+      const s = src.slice(i, j);
+      toks.push({ t: 'num', pos, num: parseNumber(s, pos), s });
+      i = j;
+      continue;
+    }
+    const p = PUNCT.find((q) => src.startsWith(q, i));
+    if (!p) throw new DescriptionError(`unexpected character "${c}"`, pos);
+    toks.push({ t: 'punct', pos, s: p });
+    i += p.length;
+  }
+  toks.push({ t: 'eof', pos: here(), s: '' });
+  return toks;
+}
+
+function parseNumber(s: string, pos: Pos): Num {
+  const sized = /^([0-9]+)'([dhb])(.*)$/.exec(s);
+  if (sized) {
+    const width = Number(sized[1]);
+    if (!(width >= 1)) throw new DescriptionError(`invalid width in "${s}"`, pos);
+    const radix = sized[2] === 'd' ? 10 : sized[2] === 'h' ? 16 : 2;
+    const { value, care } = digitsToNum(sized[3], radix, pos);
+    const mask = (1n << BigInt(width)) - 1n;
+    if (value > mask) throw new DescriptionError(`"${s}" does not fit in ${width} bits`, pos);
+    if (care !== null && (care & ~mask) !== 0n) throw new DescriptionError(`"${s}" has more digits than ${width} bits`, pos);
+    return { value, width, care: care === null ? null : care & mask, digitBits: width };
+  }
+  let r: { value: bigint; care: bigint | null; bits: number };
+  if (s.startsWith('0x')) r = digitsToNum(s.slice(2), 16, pos);
+  else if (s.startsWith('0b')) r = digitsToNum(s.slice(2), 2, pos);
+  else if (/^[0-9_]+$/.test(s)) r = digitsToNum(s, 10, pos);
+  else throw new DescriptionError(`invalid number "${s}"`, pos);
+  return { value: r.value, width: null, care: r.care, digitBits: r.bits };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Parser
+
+export function parseWidth(s: string): number | null {
+  const m = /^u([1-9][0-9]*)$/.exec(s);
+  return m ? Number(m[1]) : null;
+}
+
+class Parser {
+  private toks: Tok[];
+  private p = 0;
+  constructor(toks: Tok[]) { this.toks = toks; }
+
+  private peek(o = 0): Tok { return this.toks[Math.min(this.p + o, this.toks.length - 1)]; }
+  private next(): Tok { return this.toks[this.p++]; }
+  private is(s: string, o = 0): boolean {
+    const t = this.peek(o);
+    return (t.t === 'punct' || t.t === 'ident') && t.s === s;
+  }
+  private accept(s: string): boolean {
+    if (this.is(s)) { this.p++; return true; }
+    return false;
+  }
+  private expect(s: string): Tok {
+    const t = this.peek();
+    if (!this.is(s)) throw new DescriptionError(`expected "${s}", found "${t.s || 'end of file'}"`, t.pos);
+    return this.next();
+  }
+  private ident(): { s: string; pos: Pos } {
+    const t = this.peek();
+    if (t.t !== 'ident' || KEYWORDS.has(t.s)) throw new DescriptionError(`expected a name, found "${t.s || 'end of file'}"`, t.pos);
+    this.p++;
+    return { s: t.s, pos: t.pos };
+  }
+  private type(): number {
+    const t = this.peek();
+    const w = t.t === 'ident' ? parseWidth(t.s) : null;
+    if (w === null) throw new DescriptionError(`expected a type such as u8, found "${t.s || 'end of file'}"`, t.pos);
+    this.p++;
+    return w;
+  }
+
+  file(): Decl[] {
+    const decls: Decl[] = [];
+    while (this.peek().t !== 'eof') {
+      if (this.is('component')) decls.push(this.component());
+      else if (this.is('fn')) decls.push(this.fn());
+      else if (this.is('const')) decls.push(this.constDecl());
+      else throw new DescriptionError(`expected "component", "fn" or "const", found "${this.peek().s}"`, this.peek().pos);
+    }
+    return decls;
+  }
+
+  private component(): ComponentDecl {
+    const pos = this.expect('component').pos;
+    const name = this.ident().s;
+    this.expect('{');
+    const members: Member[] = [];
+    while (!this.accept('}')) members.push(this.member());
+    return { k: 'component', pos, name, members };
+  }
+
+  private member(): Member {
+    const t = this.peek();
+    const pos = t.pos;
+    if (this.accept('in') || this.accept('out')) {
+      const dir = t.s as 'in' | 'out';
+      const name = this.ident().s;
+      this.expect(':');
+      const width = this.type();
+      this.expect(';');
+      return { k: 'port', pos, dir, name, width };
+    }
+    if (this.accept('reg')) {
+      const name = this.ident().s;
+      this.expect(':');
+      const width = this.type();
+      const init = this.accept('=') ? this.expr() : null;
+      this.expect(';');
+      return { k: 'reg', pos, name, width, init };
+    }
+    if (this.accept('mem')) {
+      const name = this.ident().s;
+      this.expect(':');
+      const width = this.type();
+      this.expect('[');
+      const size = this.expr();
+      this.expect(']');
+      this.expect(';');
+      return { k: 'mem', pos, name, width, size };
+    }
+    if (this.accept('wire')) {
+      const name = this.ident().s;
+      this.expect(':');
+      const width = this.type();
+      this.expect(';');
+      return { k: 'wire', pos, name, width };
+    }
+    if (this.accept('inst')) {
+      const name = this.ident().s;
+      this.expect(':');
+      const component = this.ident().s;
+      this.expect(';');
+      return { k: 'inst', pos, name, component };
+    }
+    if (this.accept('comb')) return { k: 'comb', pos, body: this.block() };
+    if (this.accept('tick')) return { k: 'tick', pos, body: this.block() };
+    if (this.is('fn')) return this.fn();
+    if (this.is('proc')) return this.proc();
+    if (this.accept('host')) {
+      const kind = this.ident().s;
+      const name = this.ident().s;
+      this.expect('(');
+      const args: HostArg[] = [];
+      if (!this.is(')')) {
+        do {
+          const key = this.ident();
+          this.expect('=');
+          if (this.accept('[')) {
+            const list: Expr[] = [];
+            if (!this.is(']')) do list.push(this.expr()); while (this.accept(','));
+            this.expect(']');
+            args.push({ pos: key.pos, key: key.s, value: list });
+          } else {
+            args.push({ pos: key.pos, key: key.s, value: this.expr() });
+          }
+        } while (this.accept(','));
+      }
+      this.expect(')');
+      this.expect(';');
+      return { k: 'host', pos, kind, name, args };
+    }
+    throw new DescriptionError(`expected a component member, found "${t.s || 'end of file'}"`, pos);
+  }
+
+  private params(): Param[] {
+    this.expect('(');
+    const ps: Param[] = [];
+    if (!this.is(')')) {
+      do {
+        const n = this.ident();
+        this.expect(':');
+        ps.push({ pos: n.pos, name: n.s, width: this.type() });
+      } while (this.accept(','));
+    }
+    this.expect(')');
+    return ps;
+  }
+
+  private fn(): FnDecl {
+    const pos = this.expect('fn').pos;
+    const name = this.ident().s;
+    const params = this.params();
+    this.expect('->');
+    const ret = this.type();
+    return { k: 'fn', pos, name, params, ret, body: this.block() };
+  }
+
+  private proc(): ProcDecl {
+    const pos = this.expect('proc').pos;
+    const name = this.ident().s;
+    const params = this.params();
+    return { k: 'proc', pos, name, params, body: this.block() };
+  }
+
+  private constDecl(): ConstDecl {
+    const pos = this.expect('const').pos;
+    const name = this.ident().s;
+    this.expect(':');
+    const width = this.type();
+    let size: Expr | null = null;
+    if (this.accept('[')) {
+      size = this.expr();
+      this.expect(']');
+    }
+    this.expect('=');
+    let init: Expr | Expr[];
+    if (size !== null) {
+      this.expect('[');
+      const list: Expr[] = [];
+      while (!this.is(']')) {
+        list.push(this.expr());
+        if (!this.accept(',')) break;
+      }
+      this.expect(']');
+      init = list;
+    } else {
+      init = this.expr();
+    }
+    this.expect(';');
+    return { k: 'const', pos, name, width, size, init };
+  }
+
+  private block(): Stmt[] {
+    this.expect('{');
+    const body: Stmt[] = [];
+    while (!this.accept('}')) body.push(this.stmt());
+    return body;
+  }
+
+  private stmt(): Stmt {
+    const t = this.peek();
+    const pos = t.pos;
+    if (this.accept('let') || this.accept('var')) {
+      const mutable = t.s === 'var';
+      const name = this.ident().s;
+      const width = this.accept(':') ? this.type() : null;
+      this.expect('=');
+      const init = this.expr();
+      this.expect(';');
+      return { k: 'let', pos, name, mutable, width, init };
+    }
+    if (this.is('if')) return this.ifStmt();
+    if (this.accept('match')) {
+      const subject = this.expr();
+      this.expect('{');
+      const arms: { pos: Pos; patterns: Pattern[]; body: Stmt[] }[] = [];
+      while (!this.accept('}')) {
+        const apos = this.peek().pos;
+        const patterns: Pattern[] = [];
+        do {
+          const pt = this.peek();
+          if (this.accept('_')) patterns.push({ pos: pt.pos, num: null });
+          else if (pt.t === 'num') { this.p++; patterns.push({ pos: pt.pos, num: pt.num }); }
+          else throw new DescriptionError(`expected a number or "_" as a pattern, found "${pt.s}"`, pt.pos);
+        } while (this.accept('|'));
+        this.expect('=>');
+        arms.push({ pos: apos, patterns, body: this.block() });
+      }
+      return { k: 'match', pos, subject, arms };
+    }
+    if (this.accept('for')) {
+      const name = this.ident().s;
+      this.expect(':');
+      const width = this.type();
+      this.expect('in');
+      const from = this.expr();
+      this.expect('..');
+      const to = this.expr();
+      return { k: 'for', pos, name, width, from, to, body: this.block() };
+    }
+    if (this.accept('return')) {
+      const value = this.is(';') ? null : this.expr();
+      this.expect(';');
+      return { k: 'return', pos, value };
+    }
+    if (t.t === 'ident' && this.is('(', 1) && !KEYWORDS.has(t.s)) {
+      const e = this.expr();
+      if (e.k !== 'call') throw new DescriptionError('expected a procedure call', pos);
+      if (this.is('=')) throw new DescriptionError('cannot assign to a call', pos);
+      this.expect(';');
+      return { k: 'call', pos, name: e.name, args: e.args };
+    }
+    const target = this.postfix();
+    this.expect('=');
+    const value = this.expr();
+    this.expect(';');
+    return { k: 'assign', pos, target, value };
+  }
+
+  private ifStmt(): Stmt {
+    const pos = this.expect('if').pos;
+    const cond = this.expr();
+    const then = this.block();
+    let els: Stmt[] | null = null;
+    if (this.accept('else')) els = this.is('if') ? [this.ifStmt()] : this.block();
+    return { k: 'if', pos, cond, then, else: els };
+  }
+
+  expr(): Expr {
+    const c = this.binary(0);
+    if (this.is('?')) {
+      const pos = this.next().pos;
+      const t = this.expr();
+      this.expect(':');
+      const f = this.expr();
+      return { k: 'cond', pos, c, t, f };
+    }
+    return c;
+  }
+
+  private static LEVELS: BinaryOp[][] = [
+    ['||'], ['&&'], ['==', '!=', '<', '<=', '>', '>='], ['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%'],
+  ];
+
+  private binary(level: number): Expr {
+    if (level === Parser.LEVELS.length) return this.unary();
+    const ops = Parser.LEVELS[level];
+    let l = this.binary(level + 1);
+    const comparison = level === 2;
+    for (;;) {
+      const t = this.peek();
+      if (t.t !== 'punct' || !(ops as string[]).includes(t.s)) return l;
+      this.p++;
+      const r = this.binary(level + 1);
+      l = { k: 'binary', pos: t.pos, op: t.s as BinaryOp, l, r };
+      if (comparison) {
+        const t2 = this.peek();
+        if (t2.t === 'punct' && (ops as string[]).includes(t2.s)) {
+          throw new DescriptionError('comparisons cannot be chained; use parentheses', t2.pos);
+        }
+        return l;
+      }
+    }
+  }
+
+  private unary(): Expr {
+    const t = this.peek();
+    if (t.t === 'punct' && (t.s === '!' || t.s === '~' || t.s === '-')) {
+      this.p++;
+      return { k: 'unary', pos: t.pos, op: t.s, e: this.unary() };
+    }
+    return this.postfix();
+  }
+
+  private postfix(): Expr {
+    let e = this.primary();
+    for (;;) {
+      if (this.is('[')) {
+        const pos = this.next().pos;
+        const a = this.expr();
+        if (this.accept(':')) {
+          const lo = this.expr();
+          this.expect(']');
+          e = { k: 'slice', pos, base: e, hi: a, lo };
+        } else {
+          this.expect(']');
+          e = { k: 'index', pos, base: e, index: a };
+        }
+      } else if (this.is('.') && e.k === 'name') {
+        this.next();
+        const n = this.ident();
+        e = { k: 'member', pos: e.pos, obj: e.name, name: n.s };
+      } else {
+        return e;
+      }
+    }
+  }
+
+  private primary(): Expr {
+    const t = this.peek();
+    if (t.t === 'num') {
+      this.p++;
+      return { k: 'num', pos: t.pos, num: t.num };
+    }
+    if (this.accept('(')) {
+      const e = this.expr();
+      this.expect(')');
+      return e;
+    }
+    if (t.t === 'ident' && !KEYWORDS.has(t.s)) {
+      this.p++;
+      if (this.accept('(')) {
+        const args: Expr[] = [];
+        if (!this.is(')')) do args.push(this.expr()); while (this.accept(','));
+        this.expect(')');
+        return { k: 'call', pos: t.pos, name: t.s, args };
+      }
+      return { k: 'name', pos: t.pos, name: t.s };
+    }
+    throw new DescriptionError(`expected an expression, found "${t.s || 'end of file'}"`, t.pos);
+  }
+}
+
+export function parse(src: string, file: string): Decl[] {
+  return new Parser(lex(src, file)).file();
+}

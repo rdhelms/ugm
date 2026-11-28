@@ -1,0 +1,870 @@
+// Elaboration: from source text to a Design (ir.ts). Elaboration resolves every name, checks every width, flattens
+// the instance tree under the root component, orders the combinational assignments, and rejects every
+// description whose meaning would not be fully determined.
+
+import * as S from './syntax.ts';
+import type * as I from './ir.ts';
+import { DescriptionError, parse, type Pos } from './syntax.ts';
+import { evaluateConstant } from './interpret.ts';
+
+export type Source = { file: string; text: string };
+
+const BUILTINS = new Set(['zext', 'sext', 'cat', 'slt', 'sle', 'sgt', 'sge', 'sar']);
+
+type Member =
+  | { k: 'sig'; slot: number; dir: 'in' | 'out' | 'wire'; width: number }
+  | { k: 'reg'; slot: number; width: number }
+  | { k: 'mem'; slot: number; width: number; size: number }
+  | { k: 'inst'; inst: Inst }
+  | { k: 'fn'; decl: S.FnDecl }
+  | { k: 'proc'; decl: S.ProcDecl };
+
+type Inst = {
+  path: string; // '' for the root
+  comp: S.ComponentDecl;
+  members: Map<string, Member>;
+  fnIds: Map<string, number>;
+  procIds: Map<string, number>;
+};
+
+type Local = { slot: number; width: number; mutable: boolean };
+type Binding = { k: 'local'; local: Local } | { k: 'inline'; expr: I.Expr };
+
+type Mode = 'comb' | 'tick' | 'proc' | 'fn' | 'const';
+
+type Ctx = {
+  inst: Inst | null;
+  mode: Mode;
+  scopes: Map<string, Binding>[];
+  locals: number[];
+  ret: number | null; // the result width of the fn being elaborated
+};
+
+const err = (msg: string, pos: Pos | null): DescriptionError => new DescriptionError(msg, pos);
+const maskOf = (w: number): bigint => (1n << BigInt(w)) - 1n;
+const bitLength = (v: bigint): number => (v === 0n ? 1 : v.toString(2).length);
+const join = (path: string, name: string): string => (path === '' ? name : `${path}.${name}`);
+
+class Elaborator {
+  private components = new Map<string, S.ComponentDecl>();
+  private globalFns = new Map<string, S.FnDecl>();
+  private constDecls = new Map<string, S.ConstDecl>();
+  private constValues = new Map<string, { width: number; value: bigint } | { table: number; width: number }>();
+  private constInProgress = new Set<string>();
+  private globalFnIds = new Map<string, number>();
+  private routineInProgress = new Set<string>();
+
+  private regs: I.RegSlot[] = [];
+  private mems: I.MemSlot[] = [];
+  private signals: I.SignalSlot[] = [];
+  private tables: I.Table[] = [];
+  private fns: I.Routine[] = [];
+  private procs: I.Routine[] = [];
+  private fnReads: Set<number>[] = [];
+  private combAssigns: { assign: I.CombAssign; pos: Pos }[] = [];
+  private driven = new Map<number, Pos>();
+  private ticks: I.TickBody[] = [];
+  private host: I.HostInterface = { clock: null, inputs: [], outputs: [], video: [], audio: [], media: [], save: [] };
+
+  constructor(sources: Source[]) {
+    for (const src of sources) {
+      for (const d of parse(src.text, src.file)) {
+        if (this.components.has(d.name) || this.globalFns.has(d.name) || this.constDecls.has(d.name) || BUILTINS.has(d.name)) {
+          throw err(`"${d.name}" is declared more than once`, d.pos);
+        }
+        if (d.k === 'component') this.components.set(d.name, d);
+        else if (d.k === 'fn') this.globalFns.set(d.name, d);
+        else this.constDecls.set(d.name, d);
+      }
+    }
+  }
+
+  design(rootName: string): I.Design {
+    const rootDecl = this.components.get(rootName);
+    if (!rootDecl) throw err(`no component named "${rootName}"`, null);
+    for (const name of this.constDecls.keys()) this.constant(name, null);
+    const root = this.allocate(rootDecl, '', [rootName]);
+    this.bodies(root);
+    this.hostDecls(root);
+    for (const [, m] of root.members) {
+      if (m.k === 'sig' && m.dir === 'in') this.host.inputs.push(m.slot);
+      if (m.k === 'sig' && m.dir === 'out') this.host.outputs.push(m.slot);
+    }
+    this.checkDrivers(root);
+    return {
+      root: rootName,
+      regs: this.regs,
+      mems: this.mems,
+      signals: this.signals,
+      tables: this.tables,
+      fns: this.fns,
+      procs: this.procs,
+      comb: this.orderComb(),
+      ticks: this.ticks,
+      host: this.host,
+    };
+  }
+
+  // ----- constants ---------------------------------------------------------------------------------------------
+
+  private constant(name: string, pos: Pos | null): { width: number; value: bigint } | { table: number; width: number } {
+    const done = this.constValues.get(name);
+    if (done) return done;
+    const d = this.constDecls.get(name)!;
+    if (this.constInProgress.has(name)) throw err(`constant "${name}" is defined in terms of itself`, pos ?? d.pos);
+    this.constInProgress.add(name);
+    const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null };
+    let result: { width: number; value: bigint } | { table: number; width: number };
+    if (d.size === null) {
+      const e = this.exprAt(d.init as S.Expr, d.width, ctx);
+      result = { width: d.width, value: evaluateConstant(e, this.tables) };
+    } else {
+      const size = this.intConst(d.size);
+      const list = d.init as S.Expr[];
+      if (list.length !== size) throw err(`table "${name}" declares ${size} values but lists ${list.length}`, d.pos);
+      const values = list.map((x) => evaluateConstant(this.exprAt(x, d.width, ctx), this.tables));
+      this.tables.push({ name, width: d.width, values });
+      result = { table: this.tables.length - 1, width: d.width };
+    }
+    this.constInProgress.delete(name);
+    this.constValues.set(name, result);
+    return result;
+  }
+
+  // An integer constant used for a size, a bit position, a width, or a loop bound. Its arithmetic is unbounded.
+  private intConst(e: S.Expr): number {
+    const v = this.intConstBig(e);
+    if (v < 0n || v > BigInt(Number.MAX_SAFE_INTEGER)) throw err('constant is out of range', e.pos);
+    return Number(v);
+  }
+
+  private intConstBig(e: S.Expr): bigint {
+    switch (e.k) {
+      case 'num':
+        if (e.num.care !== null) throw err('"?" digits are only allowed in match patterns', e.pos);
+        return e.num.value;
+      case 'name': {
+        if (!this.constDecls.has(e.name)) throw err(`"${e.name}" is not a constant`, e.pos);
+        const c = this.constant(e.name, e.pos);
+        if ('table' in c) throw err(`"${e.name}" is a table, not a single value`, e.pos);
+        return c.value;
+      }
+      case 'binary': {
+        const l = this.intConstBig(e.l);
+        const r = this.intConstBig(e.r);
+        switch (e.op) {
+          case '+': return l + r;
+          case '-': return l - r;
+          case '*': return l * r;
+          case '/': if (r === 0n) throw err('division by zero in a constant', e.pos); return l / r;
+          case '%': if (r === 0n) throw err('division by zero in a constant', e.pos); return l % r;
+          case '<<': return l << r;
+          case '>>': return l >> r;
+          case '&': return l & r;
+          case '|': return l | r;
+          case '^': return l ^ r;
+          default: break;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    throw err('expected a constant integer', e.pos);
+  }
+
+  // ----- instances ---------------------------------------------------------------------------------------------
+
+  private allocate(comp: S.ComponentDecl, path: string, stack: string[]): Inst {
+    const inst: Inst = { path, comp, members: new Map(), fnIds: new Map(), procIds: new Map() };
+    let combs = 0;
+    let ticks = 0;
+    for (const m of comp.members) {
+      if (m.k === 'comb') { if (++combs > 1) throw err('a component has at most one comb block', m.pos); continue; }
+      if (m.k === 'tick') { if (++ticks > 1) throw err('a component has at most one tick block', m.pos); continue; }
+      if (m.k === 'host') continue;
+      if (inst.members.has(m.name) || this.isGlobal(m.name)) throw err(`"${m.name}" is already declared`, m.pos);
+      const full = join(path, m.name);
+      switch (m.k) {
+        case 'port': {
+          const role = path === '' ? (m.dir === 'in' ? 'input' : 'output') : 'internal';
+          this.signals.push({ path: full, width: m.width, role });
+          inst.members.set(m.name, { k: 'sig', slot: this.signals.length - 1, dir: m.dir, width: m.width });
+          break;
+        }
+        case 'wire':
+          this.signals.push({ path: full, width: m.width, role: 'internal' });
+          inst.members.set(m.name, { k: 'sig', slot: this.signals.length - 1, dir: 'wire', width: m.width });
+          break;
+        case 'reg': {
+          const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null };
+          const init = m.init === null ? 0n : evaluateConstant(this.exprAt(m.init, m.width, ctx), this.tables);
+          this.regs.push({ path: full, width: m.width, init });
+          inst.members.set(m.name, { k: 'reg', slot: this.regs.length - 1, width: m.width });
+          break;
+        }
+        case 'mem': {
+          const size = this.intConst(m.size);
+          if (size < 1) throw err('a memory has at least one element', m.pos);
+          this.mems.push({ path: full, width: m.width, size });
+          inst.members.set(m.name, { k: 'mem', slot: this.mems.length - 1, width: m.width, size });
+          break;
+        }
+        case 'inst': {
+          const child = this.components.get(m.component);
+          if (!child) throw err(`no component named "${m.component}"`, m.pos);
+          if (stack.includes(m.component)) throw err(`component "${m.component}" contains itself`, m.pos);
+          inst.members.set(m.name, { k: 'inst', inst: this.allocate(child, full, [...stack, m.component]) });
+          break;
+        }
+        case 'fn':
+          inst.members.set(m.name, { k: 'fn', decl: m });
+          break;
+        case 'proc':
+          inst.members.set(m.name, { k: 'proc', decl: m });
+          break;
+      }
+    }
+    return inst;
+  }
+
+  private isGlobal(name: string): boolean {
+    return this.components.has(name) || this.globalFns.has(name) || this.constDecls.has(name) || BUILTINS.has(name);
+  }
+
+  private bodies(inst: Inst): void {
+    for (const m of inst.comp.members) {
+      if (m.k === 'comb') this.comb(inst, m.body);
+      if (m.k === 'tick') {
+        const ctx: Ctx = { inst, mode: 'tick', scopes: [new Map()], locals: [], ret: null };
+        const body = this.block(m.body, ctx);
+        this.ticks.push({ instance: inst.path === '' ? inst.comp.name : inst.path, locals: ctx.locals, body });
+      }
+      if (m.k === 'host' && inst.path !== '') {
+        throw err('host declarations take effect only in the root component; this component is not the root', m.pos);
+      }
+    }
+    for (const [, m] of inst.members) if (m.k === 'inst') this.bodies(m.inst);
+  }
+
+  private comb(inst: Inst, body: S.Stmt[]): void {
+    const ctx: Ctx = { inst, mode: 'comb', scopes: [new Map()], locals: [], ret: null };
+    for (const s of body) {
+      if (s.k === 'let') {
+        if (s.mutable) throw err('a comb block binds values with "let", not "var"', s.pos);
+        const expr = this.exprAt(s.init, s.width, ctx);
+        this.checkFreeName(s.name, ctx, s.pos);
+        ctx.scopes[0].set(s.name, { k: 'inline', expr });
+      } else if (s.k === 'assign') {
+        const sig = this.combTarget(s.target, inst);
+        const prev = this.driven.get(sig.slot);
+        if (prev) throw err(`${this.signals[sig.slot].path} is already driven at line ${prev.line}`, s.pos);
+        this.driven.set(sig.slot, s.pos);
+        this.combAssigns.push({ assign: { signal: sig.slot, value: this.exprAt(s.value, sig.width, ctx) }, pos: s.pos });
+      } else {
+        throw err('a comb block contains only "let" bindings and signal assignments', s.pos);
+      }
+    }
+    if (ctx.locals.length) throw new Error('internal: comb block allocated locals');
+  }
+
+  private combTarget(t: S.Expr, inst: Inst): { slot: number; width: number } {
+    if (t.k === 'name') {
+      const m = inst.members.get(t.name);
+      if (m && m.k === 'sig') {
+        if (m.dir === 'in') throw err(`"${t.name}" is an input of this component; its driver is outside`, t.pos);
+        return m;
+      }
+    } else if (t.k === 'member') {
+      const m = inst.members.get(t.obj);
+      if (m && m.k === 'inst') {
+        const p = m.inst.members.get(t.name);
+        if (p && p.k === 'sig' && p.dir === 'in') return p;
+        throw err(`"${t.obj}.${t.name}" is not an input of "${t.obj}"`, t.pos);
+      }
+    }
+    throw err('a comb block assigns only outputs and wires of its component and inputs of its instances', t.pos);
+  }
+
+  private checkDrivers(inst: Inst): void {
+    for (const [name, m] of inst.members) {
+      if (m.k === 'inst') {
+        for (const [pn, p] of m.inst.members) {
+          if (p.k === 'sig' && p.dir === 'in' && !this.driven.has(p.slot)) {
+            throw err(`input "${name}.${pn}" is not driven`, inst.comp.pos);
+          }
+        }
+        this.checkDrivers(m.inst);
+      } else if (m.k === 'sig' && m.dir !== 'in' && !this.driven.has(m.slot)) {
+        throw err(`"${join(inst.path, name)}" is not driven`, inst.comp.pos);
+      }
+    }
+  }
+
+  private orderComb(): I.CombAssign[] {
+    const byDriver = new Map<number, number>();
+    this.combAssigns.forEach((a, i) => byDriver.set(a.assign.signal, i));
+    const deps = this.combAssigns.map((a) => {
+      const reads = new Set<number>();
+      this.reads(a.assign.value, reads);
+      return [...reads].filter((s) => byDriver.has(s)).map((s) => byDriver.get(s)!);
+    });
+    const order: I.CombAssign[] = [];
+    const state = new Array<number>(this.combAssigns.length).fill(0); // 0 new, 1 in progress, 2 done
+    const visit = (i: number, chain: number[]): void => {
+      if (state[i] === 2) return;
+      if (state[i] === 1) {
+        const loop = [...chain.slice(chain.indexOf(i)), i].map((j) => this.signals[this.combAssigns[j].assign.signal].path);
+        throw err(`combinational loop: ${loop.join(' -> ')}`, this.combAssigns[i].pos);
+      }
+      state[i] = 1;
+      for (const d of deps[i]) visit(d, [...chain, i]);
+      state[i] = 2;
+      order.push(this.combAssigns[i].assign);
+    };
+    for (let i = 0; i < this.combAssigns.length; i++) visit(i, []);
+    return order;
+  }
+
+  // The signals an expression reads, including those read by the functions it calls.
+  private reads(e: I.Expr, out: Set<number>): void {
+    switch (e.k) {
+      case 'sig': out.add(e.slot); return;
+      case 'const': case 'reg': case 'local': return;
+      case 'mem': case 'table': this.reads(e.index, out); return;
+      case 'slice': case 'not': case 'neg': case 'zext': case 'sext': this.reads(e.e, out); return;
+      case 'bin': this.reads(e.l, out); this.reads(e.r, out); return;
+      case 'mux': this.reads(e.c, out); this.reads(e.t, out); this.reads(e.f, out); return;
+      case 'cat': for (const p of e.parts) this.reads(p, out); return;
+      case 'call':
+        for (const a of e.args) this.reads(a, out);
+        for (const s of this.fnReads[e.fn]) out.add(s);
+        return;
+    }
+  }
+
+  private stmtReads(body: I.Stmt[], out: Set<number>): void {
+    for (const s of body) {
+      switch (s.k) {
+        case 'set':
+          this.reads(s.value, out);
+          if (s.place.k === 'mem') this.reads(s.place.index, out);
+          break;
+        case 'if': this.reads(s.cond, out); this.stmtReads(s.then, out); this.stmtReads(s.else, out); break;
+        case 'match': this.reads(s.subject, out); for (const a of s.arms) this.stmtReads(a.body, out); break;
+        case 'for': this.stmtReads(s.body, out); break;
+        case 'proc': for (const a of s.args) this.reads(a, out); break;
+        case 'return': if (s.value) this.reads(s.value, out); break;
+      }
+    }
+  }
+
+  // ----- host declarations -------------------------------------------------------------------------------------
+
+  private hostDecls(root: Inst): void {
+    for (const m of root.comp.members) {
+      if (m.k !== 'host') continue;
+      const args = new Map<string, S.HostArg>();
+      for (const a of m.args) {
+        if (args.has(a.key)) throw err(`"${a.key}" is given twice`, a.pos);
+        args.set(a.key, a);
+      }
+      const take = (key: string): S.HostArg => {
+        const a = args.get(key);
+        if (!a) throw err(`host ${m.kind} needs "${key} = ..."`, m.pos);
+        args.delete(key);
+        return a;
+      };
+      const optional = (key: string): S.HostArg | null => (args.has(key) ? take(key) : null);
+      const single = (a: S.HostArg): S.Expr => {
+        if (Array.isArray(a.value)) throw err(`"${a.key}" takes one value, not a list`, a.pos);
+        return a.value;
+      };
+      const int = (a: S.HostArg): number => this.intConst(single(a));
+      const rate = (count: S.HostArg, seconds: S.HostArg | null): I.Rational => {
+        const num = BigInt(int(count));
+        const den = seconds ? BigInt(int(seconds)) : 1n;
+        if (num < 1n || den < 1n) throw err('a rate is a positive number per a positive number of seconds', count.pos);
+        return { num, den };
+      };
+      switch (m.kind) {
+        case 'clock':
+          if (this.host.clock) throw err('the root declares at most one host clock', m.pos);
+          this.host.clock = rate(take('ticks'), optional('seconds'));
+          break;
+        case 'video': {
+          const mem = this.hostMem(single(take('memory')), root);
+          const width = int(take('width'));
+          const height = int(take('height'));
+          const frame = this.hostSignal(single(take('frame')), root, 1);
+          if (this.mems[mem].width !== 24) throw err('video memory holds u24 pixels (0xRRGGBB)', m.pos);
+          if (this.mems[mem].size !== width * height) throw err(`video memory has ${this.mems[mem].size} pixels, not width * height`, m.pos);
+          this.host.video.push({ name: m.name, mem, width, height, frame });
+          break;
+        }
+        case 'audio': {
+          const r = rate(take('samples'), optional('seconds'));
+          const strobe = this.hostSignal(single(take('strobe')), root, 1);
+          const list = take('channels');
+          if (!Array.isArray(list.value) || list.value.length === 0) throw err('"channels" is a list of signals', list.pos);
+          const channels = list.value.map((e) => this.hostSignal(e, root, null));
+          for (const c of channels) {
+            if (this.signals[c].width > 32) throw err('an audio sample is at most 32 bits wide', list.pos);
+          }
+          this.host.audio.push({ name: m.name, rate: r, strobe, channels });
+          break;
+        }
+        case 'media':
+        case 'save':
+          this.host[m.kind].push({ name: m.name, mem: this.hostMem(single(take('memory')), root) });
+          break;
+        default:
+          throw err(`unknown host declaration "${m.kind}"; expected clock, video, audio, media or save`, m.pos);
+      }
+      for (const [key, a] of args) throw err(`host ${m.kind} does not take "${key}"`, a.pos);
+      const all = [...this.host.video, ...this.host.audio, ...this.host.media, ...this.host.save];
+      if (all.filter((x) => x.name === m.name).length > 1) throw err(`host name "${m.name}" is used twice`, m.pos);
+    }
+  }
+
+  private hostMem(e: S.Expr, root: Inst): number {
+    const m = this.memberAt(e, root);
+    if (!m || m.k !== 'mem') throw err('expected a memory', e.pos);
+    return m.slot;
+  }
+
+  private hostSignal(e: S.Expr, root: Inst, width: number | null): number {
+    const m = this.memberAt(e, root);
+    if (!m || m.k !== 'sig') throw err('expected a signal', e.pos);
+    if (width !== null && m.width !== width) throw err(`expected a u${width} signal`, e.pos);
+    return m.slot;
+  }
+
+  private memberAt(e: S.Expr, inst: Inst): Member | null {
+    if (e.k === 'name') return inst.members.get(e.name) ?? null;
+    if (e.k === 'member') {
+      const c = inst.members.get(e.obj);
+      return c && c.k === 'inst' ? c.inst.members.get(e.name) ?? null : null;
+    }
+    return null;
+  }
+
+  // ----- routines ----------------------------------------------------------------------------------------------
+
+  private fnId(name: string, ctx: Ctx, pos: Pos): number {
+    const m = ctx.inst?.members.get(name);
+    if (m && m.k === 'fn') {
+      const inst = ctx.inst!;
+      const id = inst.fnIds.get(name);
+      if (id !== undefined) return id;
+      return this.routine(m.decl, inst, (id) => inst.fnIds.set(name, id), pos);
+    }
+    if (m && m.k === 'proc') throw err(`"${name}" is a procedure; call it as a statement`, pos);
+    const g = this.globalFns.get(name);
+    if (!g) throw err(`no function named "${name}"`, pos);
+    const id = this.globalFnIds.get(name);
+    if (id !== undefined) return id;
+    return this.routine(g, null, (id) => this.globalFnIds.set(name, id), pos);
+  }
+
+  private procId(name: string, ctx: Ctx, pos: Pos): number {
+    const m = ctx.inst?.members.get(name);
+    if (!m || m.k !== 'proc') throw err(`no procedure named "${name}" in this component`, pos);
+    const inst = ctx.inst!;
+    const id = inst.procIds.get(name);
+    if (id !== undefined) return id;
+    return this.routine(m.decl, inst, (id) => inst.procIds.set(name, id), pos);
+  }
+
+  private routine(decl: S.FnDecl | S.ProcDecl, inst: Inst | null, record: (id: number) => void, pos: Pos): number {
+    const key = `${inst ? inst.path : ''}/${decl.name}`;
+    if (this.routineInProgress.has(key)) throw err(`"${decl.name}" calls itself; recursion is not allowed`, pos);
+    this.routineInProgress.add(key);
+    const ctx: Ctx = { inst, mode: decl.k, scopes: [new Map()], locals: [], ret: decl.k === 'fn' ? decl.ret : null };
+    for (const p of decl.params) this.bindLocal(p.name, p.width, false, ctx, p.pos);
+    const body = this.block(decl.body, ctx, false);
+    if (decl.k === 'fn' && !this.returns(body)) throw err(`fn "${decl.name}" can reach its end without "return"`, decl.pos);
+    const r: I.Routine = { name: inst && inst.path !== '' ? `${inst.path}.${decl.name}` : decl.name, params: decl.params.map((p) => p.width), locals: ctx.locals, body };
+    this.routineInProgress.delete(key);
+    let id: number;
+    if (decl.k === 'fn') {
+      this.fns.push(r);
+      id = this.fns.length - 1;
+      const reads = new Set<number>();
+      this.stmtReads(body, reads);
+      this.fnReads[id] = reads;
+    } else {
+      this.procs.push(r);
+      id = this.procs.length - 1;
+    }
+    record(id);
+    return id;
+  }
+
+  private returns(body: I.Stmt[]): boolean {
+    const last = body[body.length - 1];
+    if (!last) return false;
+    if (last.k === 'return') return true;
+    if (last.k === 'if') return this.returns(last.then) && this.returns(last.else);
+    if (last.k === 'match') {
+      return last.arms.some((a) => a.patterns.some((p) => p.care === 0n)) && last.arms.every((a) => this.returns(a.body));
+    }
+    return false;
+  }
+
+  // ----- statements --------------------------------------------------------------------------------------------
+
+  private checkFreeName(name: string, ctx: Ctx, pos: Pos): void {
+    if (ctx.scopes.some((s) => s.has(name)) || ctx.inst?.members.has(name) || this.isGlobal(name)) {
+      throw err(`"${name}" is already declared; choose another name`, pos);
+    }
+  }
+
+  private bindLocal(name: string, width: number, mutable: boolean, ctx: Ctx, pos: Pos): Local {
+    this.checkFreeName(name, ctx, pos);
+    ctx.locals.push(width);
+    const local = { slot: ctx.locals.length - 1, width, mutable };
+    ctx.scopes[ctx.scopes.length - 1].set(name, { k: 'local', local });
+    return local;
+  }
+
+  private block(body: S.Stmt[], ctx: Ctx, newScope = true): I.Stmt[] {
+    if (newScope) ctx.scopes.push(new Map());
+    const out = body.map((s) => this.stmt(s, ctx));
+    if (newScope) ctx.scopes.pop();
+    return out;
+  }
+
+  private stmt(s: S.Stmt, ctx: Ctx): I.Stmt {
+    switch (s.k) {
+      case 'let': {
+        const value = this.exprAt(s.init, s.width, ctx);
+        const local = this.bindLocal(s.name, value.w, s.mutable, ctx, s.pos);
+        return { k: 'set', place: { k: 'local', slot: local.slot }, lo: 0, w: value.w, value };
+      }
+      case 'assign': {
+        const t = this.place(s.target, ctx);
+        return { k: 'set', place: t.place, lo: t.lo, w: t.w, value: this.exprAt(s.value, t.w, ctx) };
+      }
+      case 'if':
+        return { k: 'if', cond: this.exprAt(s.cond, 1, ctx), then: this.block(s.then, ctx), else: s.else ? this.block(s.else, ctx) : [] };
+      case 'match': {
+        const subject = this.exprAt(s.subject, null, ctx);
+        const w = subject.w;
+        const arms = s.arms.map((a) => ({ patterns: a.patterns.map((p) => this.pattern(p, w)), body: this.block(a.body, ctx) }));
+        return { k: 'match', subject, arms };
+      }
+      case 'for': {
+        const from = BigInt(this.intConst(s.from));
+        const to = BigInt(this.intConst(s.to));
+        if (to < from) throw err('a loop range runs from a lower bound to a higher bound', s.pos);
+        if (to - 1n > maskOf(s.width)) throw err(`the loop range does not fit in u${s.width}`, s.pos);
+        ctx.scopes.push(new Map());
+        const local = this.bindLocal(s.name, s.width, false, ctx, s.pos);
+        const body = this.block(s.body, ctx);
+        ctx.scopes.pop();
+        return { k: 'for', local: local.slot, from, to, body };
+      }
+      case 'call': {
+        if (ctx.mode !== 'tick' && ctx.mode !== 'proc') throw err('procedures are called only from tick blocks and procedures', s.pos);
+        const id = this.procId(s.name, ctx, s.pos);
+        const r = this.procs[id];
+        if (s.args.length !== r.params.length) throw err(`"${s.name}" takes ${r.params.length} arguments`, s.pos);
+        return { k: 'proc', proc: id, args: s.args.map((a, i) => this.exprAt(a, r.params[i], ctx)) };
+      }
+      case 'return':
+        if (ctx.mode === 'fn') {
+          if (!s.value) throw err('"return" in a fn gives a value', s.pos);
+          return { k: 'return', value: this.exprAt(s.value, ctx.ret, ctx) };
+        }
+        if (s.value) throw err('only a fn returns a value', s.pos);
+        return { k: 'return', value: null };
+    }
+  }
+
+  private pattern(p: S.Pattern, w: number): I.Pattern {
+    if (p.num === null) return { care: 0n, value: 0n };
+    const n = p.num;
+    if (n.width !== null && n.width !== w) throw err(`pattern is u${n.width} but the value matched is u${w}`, p.pos);
+    if (n.care !== null) {
+      if (n.width === null && n.digitBits !== w) throw err(`pattern has ${n.digitBits} bits but the value matched is u${w}`, p.pos);
+      return { care: n.care, value: n.value };
+    }
+    if (n.value > maskOf(w)) throw err(`pattern ${n.value} does not fit in u${w}`, p.pos);
+    return { care: maskOf(w), value: n.value };
+  }
+
+  private place(t: S.Expr, ctx: Ctx): { place: I.Place; lo: number; w: number } {
+    const writeState = (pos: Pos): void => {
+      if (ctx.mode !== 'tick' && ctx.mode !== 'proc') throw err('state is written only in tick blocks and procedures', pos);
+    };
+    const whole = (e: S.Expr): { place: I.Place; w: number } => {
+      if (e.k === 'name') {
+        const b = this.lookupLocal(e.name, ctx);
+        if (b) {
+          if (b.k !== 'local' || !b.local.mutable) throw err(`"${e.name}" is not a "var"; it cannot be assigned`, e.pos);
+          return { place: { k: 'local', slot: b.local.slot }, w: b.local.width };
+        }
+        const m = ctx.inst?.members.get(e.name);
+        if (m && m.k === 'reg') { writeState(e.pos); return { place: { k: 'reg', slot: m.slot }, w: m.width }; }
+        if (m && m.k === 'sig') throw err('signals are assigned only in comb blocks', e.pos);
+        throw err(`"${e.name}" cannot be assigned`, e.pos);
+      }
+      if (e.k === 'index' && e.base.k === 'name') {
+        const m = ctx.inst?.members.get(e.base.name);
+        if (m && m.k === 'mem' && !this.lookupLocal(e.base.name, ctx)) {
+          writeState(e.pos);
+          return { place: { k: 'mem', slot: m.slot, index: this.indexExpr(e.index, ctx) }, w: m.width };
+        }
+      }
+      throw err('cannot assign to this', e.pos);
+    };
+    if (t.k === 'slice' || (t.k === 'index' && !this.isMemIndex(t, ctx))) {
+      const base = whole(t.base);
+      const [hi, lo] = t.k === 'slice' ? [this.intConst(t.hi), this.intConst(t.lo)] : [this.intConst(t.index), this.intConst(t.index)];
+      if (hi < lo || hi >= base.w) throw err(`bits [${hi}:${lo}] are not within u${base.w}`, t.pos);
+      return { place: base.place, lo, w: hi - lo + 1 };
+    }
+    const p = whole(t);
+    return { place: p.place, lo: 0, w: p.w };
+  }
+
+  private isMemIndex(e: S.Expr & { k: 'index' }, ctx: Ctx): boolean {
+    if (e.base.k !== 'name' || this.lookupLocal(e.base.name, ctx)) return false;
+    const m = ctx.inst?.members.get(e.base.name);
+    if (m) return m.k === 'mem';
+    const c = this.constDecls.get(e.base.name);
+    return !!c && c.size !== null;
+  }
+
+  private lookupLocal(name: string, ctx: Ctx): Binding | null {
+    for (let i = ctx.scopes.length - 1; i >= 0; i--) {
+      const b = ctx.scopes[i].get(name);
+      if (b) return b;
+    }
+    return null;
+  }
+
+  // ----- expressions -------------------------------------------------------------------------------------------
+
+  // The width of an expression from its own parts, or null when only the context can give it (unsized numbers).
+  private widthOf(e: S.Expr, ctx: Ctx): number | null {
+    switch (e.k) {
+      case 'num': return e.num.width;
+      case 'name': {
+        const b = this.lookupLocal(e.name, ctx);
+        if (b) return b.k === 'local' ? b.local.width : b.expr.w;
+        const m = ctx.inst?.members.get(e.name);
+        if (m) {
+          if (m.k === 'sig' || m.k === 'reg') return m.width;
+          throw err(`"${e.name}" is not a value`, e.pos);
+        }
+        if (this.constDecls.has(e.name)) {
+          const c = this.constant(e.name, e.pos);
+          if ('table' in c) throw err(`"${e.name}" is a table; index it`, e.pos);
+          return c.width;
+        }
+        throw err(`unknown name "${e.name}"`, e.pos);
+      }
+      case 'member': return this.childPort(e, ctx).width;
+      case 'index': {
+        if (this.isMemIndex(e, ctx)) {
+          const name = (e.base as { name: string }).name;
+          const m = ctx.inst?.members.get(name);
+          return m && m.k === 'mem' ? m.width : this.constDecls.get(name)!.width;
+        }
+        return 1;
+      }
+      case 'slice': return this.intConst(e.hi) - this.intConst(e.lo) + 1;
+      case 'unary': return e.op === '!' ? 1 : this.widthOf(e.e, ctx);
+      case 'binary':
+        switch (e.op) {
+          case '||': case '&&': case '==': case '!=': case '<': case '<=': case '>': case '>=': return 1;
+          case '<<': case '>>': return this.widthOf(e.l, ctx);
+          default: return this.widthOf(e.l, ctx) ?? this.widthOf(e.r, ctx);
+        }
+      case 'cond': return this.widthOf(e.t, ctx) ?? this.widthOf(e.f, ctx);
+      case 'call':
+        switch (e.name) {
+          case 'zext': case 'sext':
+            if (e.args.length !== 2) throw err(`${e.name}(value, width) takes 2 arguments`, e.pos);
+            return this.intConst(e.args[1]);
+          case 'cat': {
+            let w = 0;
+            for (const a of e.args) {
+              const aw = this.widthOf(a, ctx);
+              if (aw === null) throw err('every part of cat() needs a width; write sized numbers such as 4\'h0', a.pos);
+              w += aw;
+            }
+            return w;
+          }
+          case 'slt': case 'sle': case 'sgt': case 'sge': return 1;
+          case 'sar':
+            if (e.args.length !== 2) throw err('sar(value, amount) takes 2 arguments', e.pos);
+            return this.widthOf(e.args[0], ctx);
+          default: return this.fnRet(e.name, ctx, e.pos);
+        }
+    }
+  }
+
+  private fnRet(name: string, ctx: Ctx, pos: Pos): number {
+    const m = ctx.inst?.members.get(name);
+    if (m && m.k === 'fn') return m.decl.ret;
+    const g = this.globalFns.get(name);
+    if (!g) throw err(`no function named "${name}"`, pos);
+    return g.ret;
+  }
+
+  private childPort(e: S.Expr & { k: 'member' }, ctx: Ctx): Member & { k: 'sig' } {
+    const c = ctx.inst?.members.get(e.obj);
+    if (!c || c.k !== 'inst') throw err(`"${e.obj}" is not an instance`, e.pos);
+    const p = c.inst.members.get(e.name);
+    if (!p || p.k !== 'sig' || p.dir === 'wire') throw err(`"${e.obj}" has no port "${e.name}"`, e.pos);
+    return p;
+  }
+
+  private exprAt(e: S.Expr, expected: number | null, ctx: Ctx): I.Expr {
+    const own = this.widthOf(e, ctx);
+    const w = own ?? expected;
+    if (w === null) throw err('the width of this value is not known here; write a sized number such as 8\'d1', e.pos);
+    if (expected !== null && w !== expected) throw err(`expected a u${expected} value, found u${w}`, e.pos);
+    return this.build(e, w, ctx);
+  }
+
+  // An index or shift amount: any width; an unsized number gets the fewest bits that hold it.
+  private indexExpr(e: S.Expr, ctx: Ctx): I.Expr {
+    if (this.widthOf(e, ctx) === null) {
+      const v = this.intConstBig(e);
+      if (v < 0n) throw err('expected a non-negative number', e.pos);
+      return { k: 'const', w: bitLength(v), v };
+    }
+    return this.exprAt(e, null, ctx);
+  }
+
+  private readState(ctx: Ctx, pos: Pos): void {
+    if (ctx.mode === 'const' || ctx.inst === null) throw err('only a component reads state and signals', pos);
+  }
+
+  private build(e: S.Expr, w: number, ctx: Ctx): I.Expr {
+    switch (e.k) {
+      case 'num': {
+        if (e.num.care !== null) throw err('"?" digits are only allowed in match patterns', e.pos);
+        if (e.num.value > maskOf(w)) throw err(`${e.num.value} does not fit in u${w}`, e.pos);
+        return { k: 'const', w, v: e.num.value };
+      }
+      case 'name': {
+        const b = this.lookupLocal(e.name, ctx);
+        if (b) return b.k === 'local' ? { k: 'local', w, slot: b.local.slot } : b.expr;
+        const m = ctx.inst?.members.get(e.name);
+        if (m && m.k === 'sig') { this.readState(ctx, e.pos); return { k: 'sig', w, slot: m.slot }; }
+        if (m && m.k === 'reg') { this.readState(ctx, e.pos); return { k: 'reg', w, slot: m.slot }; }
+        const c = this.constant(e.name, e.pos);
+        if ('table' in c) throw err(`"${e.name}" is a table; index it`, e.pos);
+        return { k: 'const', w, v: c.value };
+      }
+      case 'member':
+        this.readState(ctx, e.pos);
+        return { k: 'sig', w, slot: this.childPort(e, ctx).slot };
+      case 'index': {
+        if (this.isMemIndex(e, ctx)) {
+          const name = (e.base as { name: string }).name;
+          const index = this.indexExpr(e.index, ctx);
+          const m = ctx.inst?.members.get(name);
+          if (m && m.k === 'mem') { this.readState(ctx, e.pos); return { k: 'mem', w, slot: m.slot, index }; }
+          const c = this.constant(name, e.pos) as { table: number };
+          return { k: 'table', w, table: c.table, index };
+        }
+        const base = this.exprAt(e.base, null, ctx);
+        const bit = this.intConst(e.index);
+        if (bit >= base.w) throw err(`bit ${bit} is not within u${base.w}`, e.pos);
+        return { k: 'slice', w: 1, e: base, lo: bit };
+      }
+      case 'slice': {
+        const base = this.exprAt(e.base, null, ctx);
+        const hi = this.intConst(e.hi);
+        const lo = this.intConst(e.lo);
+        if (hi < lo || hi >= base.w) throw err(`bits [${hi}:${lo}] are not within u${base.w}`, e.pos);
+        return { k: 'slice', w, e: base, lo };
+      }
+      case 'unary':
+        if (e.op === '!') {
+          if (w !== 1) throw err('"!" applies to u1 values', e.pos);
+          return { k: 'not', w: 1, e: this.exprAt(e.e, 1, ctx) };
+        }
+        return { k: e.op === '~' ? 'not' : 'neg', w, e: this.exprAt(e.e, w, ctx) };
+      case 'binary': {
+        const op = e.op;
+        if (op === '&&' || op === '||') {
+          return { k: 'bin', w: 1, op: op === '&&' ? 'and' : 'or', l: this.exprAt(e.l, 1, ctx), r: this.exprAt(e.r, 1, ctx) };
+        }
+        if (op === '==' || op === '!=' || op === '<' || op === '<=' || op === '>' || op === '>=') {
+          return this.compare(op, e.l, e.r, false, e.pos, ctx);
+        }
+        if (op === '<<' || op === '>>') {
+          return { k: 'bin', w, op: op === '<<' ? 'shl' : 'shr', l: this.exprAt(e.l, w, ctx), r: this.indexExpr(e.r, ctx) };
+        }
+        const ops: Record<string, I.BinOp> = { '+': 'add', '-': 'sub', '*': 'mul', '/': 'divu', '%': 'remu', '&': 'and', '|': 'or', '^': 'xor' };
+        return { k: 'bin', w, op: ops[op], l: this.exprAt(e.l, w, ctx), r: this.exprAt(e.r, w, ctx) };
+      }
+      case 'cond':
+        return { k: 'mux', w, c: this.exprAt(e.c, 1, ctx), t: this.exprAt(e.t, w, ctx), f: this.exprAt(e.f, w, ctx) };
+      case 'call':
+        return this.call(e, w, ctx);
+    }
+  }
+
+  private compare(op: '==' | '!=' | '<' | '<=' | '>' | '>=', l: S.Expr, r: S.Expr, signed: boolean, pos: Pos, ctx: Ctx): I.Expr {
+    const ow = this.widthOf(l, ctx) ?? this.widthOf(r, ctx);
+    if (ow === null) throw err('cannot compare two unsized numbers', pos);
+    const a = this.exprAt(l, ow, ctx);
+    const b = this.exprAt(r, ow, ctx);
+    const lt: I.BinOp = signed ? 'lts' : 'ltu';
+    const le: I.BinOp = signed ? 'les' : 'leu';
+    switch (op) {
+      case '==': return { k: 'bin', w: 1, op: 'eq', l: a, r: b };
+      case '!=': return { k: 'bin', w: 1, op: 'ne', l: a, r: b };
+      case '<': return { k: 'bin', w: 1, op: lt, l: a, r: b };
+      case '<=': return { k: 'bin', w: 1, op: le, l: a, r: b };
+      case '>': return { k: 'bin', w: 1, op: lt, l: b, r: a };
+      case '>=': return { k: 'bin', w: 1, op: le, l: b, r: a };
+    }
+  }
+
+  private call(e: S.Expr & { k: 'call' }, w: number, ctx: Ctx): I.Expr {
+    const args = e.args;
+    const arity = (n: number): void => {
+      if (args.length !== n) throw err(`${e.name}() takes ${n} arguments`, e.pos);
+    };
+    switch (e.name) {
+      case 'zext':
+      case 'sext': {
+        arity(2);
+        const x = this.exprAt(args[0], null, ctx);
+        if (w < x.w) throw err(`${e.name}() cannot narrow u${x.w} to u${w}; take a slice instead`, e.pos);
+        return w === x.w ? x : { k: e.name, w, e: x };
+      }
+      case 'cat':
+        if (args.length < 1) throw err('cat() takes at least 1 argument', e.pos);
+        return { k: 'cat', w, parts: args.map((a) => this.exprAt(a, null, ctx)) };
+      case 'slt': case 'sle': case 'sgt': case 'sge': {
+        arity(2);
+        const op = ({ slt: '<', sle: '<=', sgt: '>', sge: '>=' } as const)[e.name];
+        return this.compare(op, args[0], args[1], true, e.pos, ctx);
+      }
+      case 'sar':
+        arity(2);
+        return { k: 'bin', w, op: 'sar', l: this.exprAt(args[0], w, ctx), r: this.indexExpr(args[1], ctx) };
+      default: {
+        if (ctx.mode === 'const') throw err('constants do not call functions', e.pos);
+        const id = this.fnId(e.name, ctx, e.pos);
+        const r = this.fns[id];
+        if (args.length !== r.params.length) throw err(`"${e.name}" takes ${r.params.length} arguments`, e.pos);
+        return { k: 'call', w, fn: id, args: args.map((a, i) => this.exprAt(a, r.params[i], ctx)) };
+      }
+    }
+  }
+}
+
+export function elaborate(sources: Source[], root: string): I.Design {
+  return new Elaborator(sources).design(root);
+}

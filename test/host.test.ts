@@ -1,0 +1,70 @@
+// Checks of the host boundary, through the square machine, which uses every part of it.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Session } from '../src/index.ts';
+import { design } from './load.ts';
+
+const FRAME = 3072; // ticks per frame of the square machine
+
+const session = () => new Session(design('square', 'machines/square'));
+
+test('the host learns everything it needs from info', () => {
+  const s = session();
+  assert.deepEqual(s.info, {
+    clock: { num: 184320n, den: 1n },
+    inputs: [{ name: 'buttons', width: 5 }],
+    outputs: [{ name: 'frame_count', width: 16 }],
+    video: [{ name: 'screen', width: 64, height: 48 }],
+    audio: [{ name: 'speaker', rate: { num: 15360n, den: 1n }, channels: [{ name: 'level', bits: 16 }] }],
+    media: [],
+    save: [{ name: 'counter', bytes: 2 }],
+  });
+});
+
+test('pixels: one RGBA frame per frame signal, holding the video memory', () => {
+  const s = session();
+  const first = s.run(FRAME + 1);
+  assert.deepEqual(first.frames.map((f) => f.tick), [0, FRAME]);
+  const frame = first.frames[1];
+  assert.equal(frame.rgba.length, 64 * 48 * 4);
+  const at = (x: number, y: number) => Array.from(frame.rgba.subarray((y * 64 + x) * 4, (y * 64 + x) * 4 + 4));
+  assert.deepEqual(at(0, 0), [0, 0, 0x40, 255]); // background
+  assert.deepEqual(at(10, 3), [40, 15, 0x40, 255]);
+  assert.deepEqual(at(28, 20), [0xff, 0xff, 0xff, 255]); // the square, colour 0 of the palette
+  const one = s.run(10 * FRAME, { untilFrame: true });
+  assert.equal(one.frames.length, 1);
+  assert.equal(s.tick, 2 * FRAME + 1);
+});
+
+test('input moves the square, and holds until the host changes it', () => {
+  const s = session();
+  s.setInput('buttons', 0b00010n); // right
+  s.run(5 * FRAME);
+  assert.equal(s.machine.reg('x'), 33n);
+  s.setInput('buttons', 0b01000n); // down
+  s.run(3 * FRAME);
+  assert.deepEqual([s.machine.reg('x'), s.machine.reg('y')], [33n, 23n]);
+  assert.deepEqual(s.log.map((e) => [e.tick, e.kind]), [[0, 'input'], [5 * FRAME, 'input']]);
+});
+
+test('sound: one sample per strobe, signed', () => {
+  const s = session();
+  assert.deepEqual(Array.from(s.run(120).audio[0].channels[0]), new Array(10).fill(0));
+  s.setInput('buttons', 0b10000n);
+  const samples = Array.from(s.run(12 * 64).audio[0].channels[0]);
+  assert.equal(samples.length, 64);
+  assert.deepEqual(samples.slice(20, 24), [-8192, -8192, 8192, 8192]); // the tone counter's bit 5 turns at 32 samples
+});
+
+test('storage: the host loads and reads save memory; outputs report the last tick', () => {
+  const s = session();
+  s.load('counter', new Uint8Array([0xff, 0x01]));
+  s.run(FRAME + 1);
+  assert.deepEqual(Array.from(s.read('counter')), [0x00, 0x02]);
+  assert.equal(s.output('frame_count'), 0x200n);
+  assert.throws(() => s.load('counter', new Uint8Array(3)), /do not fit/);
+  assert.throws(() => s.load('screen', new Uint8Array(1)), /no host media or save memory/);
+  assert.throws(() => s.setInput('frame_count', 1n), /not an input/);
+  assert.throws(() => s.setInput('buttons', 32n), /does not fit in u5/);
+});

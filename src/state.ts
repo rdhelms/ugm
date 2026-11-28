@@ -1,0 +1,139 @@
+// The whole state of a machine, as data: snapshot, restore, hash, and diff, for every Design alike.
+//
+// The state of a machine is the value of every register, every memory element, and every host input. Signals are
+// not state: settling computes them from the state.
+//
+// Encoding (all integers little-endian): the ASCII bytes "UGM state 0\n", then for each register, each memory,
+// and each host input, in Design order: a kind byte (1 register, 2 memory, 3 input), the path as a u32 byte count
+// and UTF-8 bytes, the width as a u32, the element count as a u32, and each element in ceil(width / 8) bytes.
+
+import type { Design } from './ir.ts';
+import type { Machine } from './interpret.ts';
+import { sha256 } from './sha256.ts';
+
+const MAGIC = new TextEncoder().encode('UGM state 0\n');
+
+type Entry = { kind: 1 | 2 | 3; path: string; width: number; values: bigint[] };
+
+function layout(design: Design): { kind: 1 | 2 | 3; path: string; width: number; size: number }[] {
+  return [
+    ...design.regs.map((r) => ({ kind: 1 as const, path: r.path, width: r.width, size: 1 })),
+    ...design.mems.map((m) => ({ kind: 2 as const, path: m.path, width: m.width, size: m.size })),
+    ...design.host.inputs.map((s) => ({ kind: 3 as const, path: design.signals[s].path, width: design.signals[s].width, size: 1 })),
+  ];
+}
+
+function entries(m: Machine): Entry[] {
+  const d = m.design;
+  return [
+    ...d.regs.map((r, i) => ({ kind: 1 as const, path: r.path, width: r.width, values: [m.regs[i]] })),
+    ...d.mems.map((x, i) => ({ kind: 2 as const, path: x.path, width: x.width, values: m.mems[i] })),
+    ...d.host.inputs.map((s) => ({ kind: 3 as const, path: d.signals[s].path, width: d.signals[s].width, values: [m.sigs[s]] })),
+  ];
+}
+
+class Writer {
+  buf = new Uint8Array(1024);
+  n = 0;
+  private room(k: number): void {
+    if (this.n + k <= this.buf.length) return;
+    const b = new Uint8Array(Math.max(this.buf.length * 2, this.n + k));
+    b.set(this.buf.subarray(0, this.n));
+    this.buf = b;
+  }
+  bytes(b: Uint8Array): void { this.room(b.length); this.buf.set(b, this.n); this.n += b.length; }
+  u8(v: number): void { this.room(1); this.buf[this.n++] = v; }
+  u32(v: number): void { this.room(4); for (let i = 0; i < 4; i++) this.buf[this.n++] = (v >>> (8 * i)) & 0xff; }
+  value(v: bigint, bytes: number): void {
+    this.room(bytes);
+    for (let i = 0; i < bytes; i++) { this.buf[this.n++] = Number(v & 0xffn); v >>= 8n; }
+  }
+  done(): Uint8Array { return this.buf.slice(0, this.n); }
+}
+
+export function encodeState(m: Machine): Uint8Array {
+  const w = new Writer();
+  w.bytes(MAGIC);
+  const enc = new TextEncoder();
+  for (const e of entries(m)) {
+    const path = enc.encode(e.path);
+    w.u8(e.kind);
+    w.u32(path.length);
+    w.bytes(path);
+    w.u32(e.width);
+    w.u32(e.values.length);
+    const bytes = Math.ceil(e.width / 8);
+    for (const v of e.values) w.value(v, bytes);
+  }
+  return w.done();
+}
+
+// Reads an encoded state, checking that it has exactly the layout of the Design.
+export function decodeState(design: Design, data: Uint8Array): bigint[][] {
+  let p = 0;
+  const fail = (why: string): never => { throw new Error(`not a state of ${design.root}: ${why}`); };
+  const u8 = (): number => (p < data.length ? data[p++] : fail('truncated'));
+  const u32 = (): number => { let v = 0; for (let i = 0; i < 4; i++) v += u8() * 2 ** (8 * i); return v; };
+  for (const b of MAGIC) if (u8() !== b) fail('bad header');
+  const dec = new TextDecoder();
+  const out: bigint[][] = [];
+  for (const slot of layout(design)) {
+    const kind = u8();
+    const len = u32();
+    if (p + len > data.length) fail('truncated');
+    const path = dec.decode(data.subarray(p, p + len));
+    p += len;
+    const width = u32();
+    const size = u32();
+    if (kind !== slot.kind || path !== slot.path || width !== slot.width || size !== slot.size) fail(`expected ${slot.path}, found ${path}`);
+    const bytes = Math.ceil(width / 8);
+    const limit = (1n << BigInt(width)) - 1n;
+    const values = new Array<bigint>(size);
+    for (let i = 0; i < size; i++) {
+      let v = 0n;
+      for (let j = 0; j < bytes; j++) v |= BigInt(u8()) << BigInt(8 * j);
+      if (v > limit) fail(`${path} holds a value wider than u${width}`);
+      values[i] = v;
+    }
+    out.push(values);
+  }
+  if (p !== data.length) fail('trailing bytes');
+  return out;
+}
+
+export function snapshot(m: Machine): Uint8Array {
+  return encodeState(m);
+}
+
+export function restore(m: Machine, data: Uint8Array): void {
+  const values = decodeState(m.design, data);
+  const d = m.design;
+  let k = 0;
+  for (let i = 0; i < d.regs.length; i++) m.regs[i] = values[k++][0];
+  for (let i = 0; i < d.mems.length; i++) {
+    const src = values[k++];
+    const dst = m.mems[i];
+    for (let j = 0; j < src.length; j++) dst[j] = src[j];
+  }
+  for (const s of d.host.inputs) m.sigs[s] = values[k++][0];
+}
+
+// The SHA-256 of the encoded state, as 64 hexadecimal digits.
+export function stateHash(m: Machine): string {
+  return sha256(encodeState(m));
+}
+
+export type Difference = { path: string; index: number | null; a: bigint; b: bigint };
+
+// Every value that differs between two encoded states of one Design. `index` is null for registers and inputs.
+export function diffStates(design: Design, a: Uint8Array, b: Uint8Array): Difference[] {
+  const va = decodeState(design, a);
+  const vb = decodeState(design, b);
+  const out: Difference[] = [];
+  layout(design).forEach((slot, k) => {
+    for (let i = 0; i < slot.size; i++) {
+      if (va[k][i] !== vb[k][i]) out.push({ path: slot.path, index: slot.kind === 2 ? i : null, a: va[k][i], b: vb[k][i] });
+    }
+  });
+  return out;
+}

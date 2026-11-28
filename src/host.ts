@@ -1,0 +1,189 @@
+// The host boundary: the one interface between a running description and the outside world.
+//
+// A host (a browser page, a test, a command-line tool) creates a Session for a Design and drives it. Everything
+// that crosses the boundary is listed here:
+//   time     the host chooses how many ticks to run; `info.clock` says how many ticks make a second.
+//   input    the host sets the root's `in` ports with setInput; each value holds until the host changes it.
+//   storage  the host fills `host media` memories (content the person supplies) and `host save` memories
+//            (content the host keeps between sessions) with load, and reads them back with read.
+//   pixels   each tick in which a `host video` frame signal is 1, run returns the video memory as an RGBA frame.
+//   sound    each tick in which a `host audio` strobe signal is 1, run returns one sample from each channel.
+//   outputs  the host reads the root's `out` ports with output.
+// Every input and every load is recorded, with the tick before which it took effect, in `log`. Running the same
+// Design from its initial state with the same log gives the same states, frames, and samples on every host.
+
+import type { Design, Rational } from './ir.ts';
+import { Machine, checkFits } from './interpret.ts';
+import { restore as restoreState, snapshot as snapshotState, stateHash } from './state.ts';
+
+export type HostInfo = {
+  clock: Rational | null; // ticks per second, as num / den
+  inputs: { name: string; width: number }[];
+  outputs: { name: string; width: number }[];
+  video: { name: string; width: number; height: number }[];
+  audio: { name: string; rate: Rational; channels: { name: string; bits: number }[] }[]; // rate: samples per second
+  media: { name: string; bytes: number }[]; // bytes: the most bytes the memory holds
+  save: { name: string; bytes: number }[];
+};
+
+export type InputEvent =
+  | { tick: number; kind: 'input'; name: string; value: bigint }
+  | { tick: number; kind: 'load'; name: string; bytes: Uint8Array };
+
+export type VideoFrame = { name: string; tick: number; width: number; height: number; rgba: Uint8Array };
+export type AudioSamples = { name: string; channels: Int32Array[] }; // signed samples, one array per channel
+export type RunOutput = { ticks: number; frames: VideoFrame[]; audio: AudioSamples[] };
+export type SessionSnapshot = { tick: number; logLength: number; state: Uint8Array };
+
+export class Session {
+  readonly design: Design;
+  readonly machine: Machine;
+  readonly info: HostInfo;
+  readonly log: InputEvent[] = [];
+  private ticks = 0;
+
+  constructor(design: Design) {
+    this.design = design;
+    this.machine = new Machine(design);
+    const h = design.host;
+    const sig = (s: number): { name: string; width: number } => ({ name: design.signals[s].path, width: design.signals[s].width });
+    const store = (x: { name: string; mem: number }) => ({ name: x.name, bytes: design.mems[x.mem].size * Math.ceil(design.mems[x.mem].width / 8) });
+    this.info = {
+      clock: h.clock,
+      inputs: h.inputs.map(sig),
+      outputs: h.outputs.map(sig),
+      video: h.video.map((v) => ({ name: v.name, width: v.width, height: v.height })),
+      audio: h.audio.map((a) => ({ name: a.name, rate: a.rate, channels: a.channels.map((c) => ({ name: design.signals[c].path, bits: design.signals[c].width })) })),
+      media: h.media.map(store),
+      save: h.save.map(store),
+    };
+  }
+
+  // The number of ticks run so far.
+  get tick(): number {
+    return this.ticks;
+  }
+
+  setInput(name: string, value: bigint): void {
+    this.machine.setInput(name, value);
+    this.log.push({ tick: this.ticks, kind: 'input', name, value });
+  }
+
+  // Replaces the content of a media or save memory. Each element takes ceil(width / 8) bytes, little-endian;
+  // elements past the end of `bytes` become 0.
+  load(name: string, bytes: Uint8Array): void {
+    const slot = this.storageSlot(name);
+    const mem = this.design.mems[slot];
+    const per = Math.ceil(mem.width / 8);
+    if (bytes.length % per !== 0 || bytes.length / per > mem.size) {
+      throw new Error(`"${name}" holds ${mem.size} elements of ${per} bytes; ${bytes.length} bytes do not fit`);
+    }
+    const cells = this.machine.mems[slot];
+    for (let i = 0; i < mem.size; i++) {
+      let v = 0n;
+      if (i * per < bytes.length) for (let j = 0; j < per; j++) v |= BigInt(bytes[i * per + j]) << BigInt(8 * j);
+      checkFits(v, mem.width, `${name}[${i}]`);
+      cells[i] = v;
+    }
+    this.log.push({ tick: this.ticks, kind: 'load', name, bytes: bytes.slice() });
+  }
+
+  read(name: string): Uint8Array {
+    const slot = this.storageSlot(name);
+    const mem = this.design.mems[slot];
+    const per = Math.ceil(mem.width / 8);
+    const out = new Uint8Array(mem.size * per);
+    this.machine.mems[slot].forEach((v, i) => {
+      for (let j = 0; j < per; j++) out[i * per + j] = Number((v >> BigInt(8 * j)) & 0xffn);
+    });
+    return out;
+  }
+
+  // The value of a root `out` port during the most recent tick.
+  output(name: string): bigint {
+    const i = this.machine.signalSlot(name);
+    if (this.design.signals[i].role !== 'output') throw new Error(`"${name}" is not an output of the root`);
+    return this.machine.sigs[i];
+  }
+
+  // Runs `ticks` ticks, or, with untilFrame, stops after the first tick that produced a video frame.
+  run(ticks: number, options: { untilFrame?: boolean } = {}): RunOutput {
+    const m = this.machine;
+    const h = this.design.host;
+    const frames: VideoFrame[] = [];
+    const samples = h.audio.map((a) => a.channels.map(() => [] as number[]));
+    let ran = 0;
+    while (ran < ticks) {
+      m.settle();
+      for (const v of h.video) {
+        if (m.sigs[v.frame] === 1n) frames.push(this.frame(v.name, v.mem, v.width, v.height));
+      }
+      h.audio.forEach((a, k) => {
+        if (m.sigs[a.strobe] !== 1n) return;
+        a.channels.forEach((c, j) => {
+          const bits = this.design.signals[c].width;
+          const v = m.sigs[c];
+          samples[k][j].push(Number(v >= 1n << BigInt(bits - 1) ? v - (1n << BigInt(bits)) : v));
+        });
+      });
+      m.clock();
+      this.ticks++;
+      ran++;
+      if (options.untilFrame && frames.length > 0) break;
+    }
+    return {
+      ticks: ran,
+      frames,
+      audio: h.audio.map((a, k) => ({ name: a.name, channels: samples[k].map((s) => Int32Array.from(s)) })),
+    };
+  }
+
+  snapshot(): SessionSnapshot {
+    return { tick: this.ticks, logLength: this.log.length, state: snapshotState(this.machine) };
+  }
+
+  // Returns to a snapshot of this session; the log returns to what it was when the snapshot was taken.
+  restore(s: SessionSnapshot): void {
+    if (s.logLength > this.log.length) throw new Error('the snapshot is not from this session\'s history');
+    restoreState(this.machine, s.state);
+    this.ticks = s.tick;
+    this.log.length = s.logLength;
+  }
+
+  hash(): string {
+    return stateHash(this.machine);
+  }
+
+  private storageSlot(name: string): number {
+    const s = [...this.design.host.media, ...this.design.host.save].find((x) => x.name === name);
+    if (!s) throw new Error(`no host media or save memory named "${name}"`);
+    return s.mem;
+  }
+
+  private frame(name: string, mem: number, width: number, height: number): VideoFrame {
+    const cells = this.machine.mems[mem];
+    const rgba = new Uint8Array(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      const v = Number(cells[i]);
+      rgba[i * 4] = (v >> 16) & 0xff;
+      rgba[i * 4 + 1] = (v >> 8) & 0xff;
+      rgba[i * 4 + 2] = v & 0xff;
+      rgba[i * 4 + 3] = 0xff;
+    }
+    return { name, tick: this.ticks, width, height, rgba };
+  }
+}
+
+// Runs a Design from its initial state for `ticks` ticks, applying each logged event before the tick it names.
+export function replay(design: Design, log: readonly InputEvent[], ticks: number): Session {
+  const s = new Session(design);
+  for (const e of log) {
+    if (e.tick < s.tick) throw new Error('log events are not in tick order');
+    if (e.tick > ticks) break;
+    s.run(e.tick - s.tick);
+    if (e.kind === 'input') s.setInput(e.name, e.value);
+    else s.load(e.name, e.bytes);
+  }
+  s.run(ticks - s.tick);
+  return s;
+}

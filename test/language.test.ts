@@ -1,0 +1,160 @@
+// Checks of the description language: what elaboration rejects, and what the reference interpreter computes.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DescriptionError, Machine } from '../src/index.ts';
+import { inline } from './load.ts';
+
+// Evaluates `expr` of width `width` (with the given extra declarations) in a tick and returns the result.
+function evaluate(expr: string, width: number, decls = ''): bigint {
+  const d = inline(`${decls}\ncomponent t { reg r: u${width}; tick { r = ${expr}; } }`, 't');
+  const m = new Machine(d);
+  m.step();
+  return m.reg('r');
+}
+
+function rejects(text: string, message: RegExp, root = 't'): void {
+  assert.throws(() => inline(text, root), (e: unknown) => e instanceof DescriptionError && message.test(e.message));
+}
+
+test('arithmetic wraps at the stated width', () => {
+  assert.equal(evaluate('8\'d250 + 10', 8), 4n);
+  assert.equal(evaluate('8\'d3 - 5', 8), 254n);
+  assert.equal(evaluate('8\'d16 * 17', 8), 16n);
+  assert.equal(evaluate('-8\'d1', 8), 255n);
+  assert.equal(evaluate('~8\'h0F', 8), 0xf0n);
+  assert.equal(evaluate('64\'hFFFF_FFFF_FFFF_FFFF + 1', 64), 0n);
+  assert.equal(evaluate('100\'d1 << 99', 100), 1n << 99n);
+});
+
+test('division by zero and shifts past the width are defined', () => {
+  assert.equal(evaluate('8\'d7 / 2', 8), 3n);
+  assert.equal(evaluate('8\'d7 % 2', 8), 1n);
+  assert.equal(evaluate('8\'d7 / 0', 8), 255n);
+  assert.equal(evaluate('8\'d7 % 0', 8), 7n);
+  assert.equal(evaluate('8\'h81 << 1', 8), 0x02n);
+  assert.equal(evaluate('8\'h81 << 8', 8), 0n);
+  assert.equal(evaluate('8\'h81 >> 9', 8), 0n);
+  assert.equal(evaluate('sar(8\'h81, 1)', 8), 0xc0n);
+  assert.equal(evaluate('sar(8\'h81, 200)', 8), 0xffn);
+  assert.equal(evaluate('sar(8\'h41, 200)', 8), 0n);
+});
+
+test('comparisons, signed comparisons, and logic give u1', () => {
+  assert.equal(evaluate('8\'d200 > 100', 1), 1n);
+  assert.equal(evaluate('sgt(8\'d200, 100)', 1), 0n);
+  assert.equal(evaluate('slt(8\'hFF, 0)', 1), 1n);
+  assert.equal(evaluate('sle(8\'h80, 8\'h7F)', 1), 1n);
+  assert.equal(evaluate('8\'d1 == 1 && !(8\'d2 == 3)', 1), 1n);
+  assert.equal(evaluate('1\'b0 || 1\'b1', 1), 1n);
+});
+
+test('slices, concatenation, extension, and tables', () => {
+  assert.equal(evaluate('16\'hABCD[11:4]', 8), 0xbcn);
+  assert.equal(evaluate('16\'hABCD[15]', 1), 1n);
+  assert.equal(evaluate('cat(4\'hA, 8\'hBC, 4\'hD)', 16), 0xabcdn);
+  assert.equal(evaluate('zext(8\'h80, 16)', 16), 0x0080n);
+  assert.equal(evaluate('sext(8\'h80, 16)', 16), 0xff80n);
+  assert.equal(evaluate('sext(8\'h7F, 16)', 16), 0x007fn);
+  assert.equal(evaluate('T[2] + T[7]', 8, 'const T: u8[3] = [10, 20, 30];'), 30n); // past the end reads 0
+  assert.equal(evaluate('N * 2', 8, 'const N: u8 = 21;'), 42n);
+});
+
+test('statements: blocking assignment, slices, match, loops, procedures, functions', () => {
+  const d = inline(`
+    component t {
+      reg a: u8 = 1;
+      reg b: u8;
+      reg w: u16 = 0x1234;
+      reg kind: u8;
+      reg ones: u4;
+      mem m: u8[4];
+      proc store(i: u3, v: u8) { m[i] = v; }
+      tick {
+        a = a + 1;
+        b = a;           // sees the new a
+        w[7:0] = 0xCD;
+        w[15] = 1;
+        match b {
+          0b0000_00?0 => { kind = 1; }
+          0x02 | 0x03 => { kind = 2; }   // not reached for 2: the first matching arm runs
+          _ => { kind = 3; }
+        }
+        store(1, 0xAA);
+        store(5, 0xBB);  // past the end: no effect
+        ones = popcount(0xB5);
+      }
+      fn popcount(v: u8) -> u4 {
+        var n: u4 = 0;
+        var x: u8 = v;
+        for i: u4 in 0..8 { n = n + zext(x[0], 4); x = x >> 1; }
+        return n;
+      }
+    }`, 't');
+  const m = new Machine(d);
+  m.step();
+  assert.equal(m.reg('a'), 2n);
+  assert.equal(m.reg('b'), 2n);
+  assert.equal(m.reg('w'), 0x92cdn);
+  assert.equal(m.reg('kind'), 1n);
+  assert.deepEqual(m.mems[0], [0n, 0xaan, 0n, 0n]);
+  assert.equal(m.reg('ones'), 5n);
+});
+
+test('tick bodies see signals as settled before any tick runs, so their order does not matter', () => {
+  const d = inline(`
+    component cell {
+      in from: u8;
+      out q: u8;
+      reg v: u8;
+      comb { q = v; }
+      tick { v = from; }
+    }
+    component t {
+      inst a: cell;
+      inst b: cell;
+      comb { a.from = b.q; b.from = a.q; }
+    }`, 't');
+  const m = new Machine(d);
+  m.setReg('a.v', 1n);
+  m.setReg('b.v', 2n);
+  m.step();
+  assert.equal(m.reg('a.v'), 2n);
+  assert.equal(m.reg('b.v'), 1n);
+});
+
+test('combinational assignments are evaluated in dependency order, whatever their written order', () => {
+  const d = inline(`
+    component t {
+      in x: u8;
+      out y: u8;
+      wire a: u8;
+      wire b: u8;
+      comb { y = b + 1; b = a * 2; a = x + 3; }
+    }`, 't');
+  const m = new Machine(d);
+  m.setInput('x', 4n);
+  m.settle();
+  assert.equal(m.signal('y'), 15n);
+});
+
+test('elaboration rejects descriptions whose meaning is not fully determined', () => {
+  rejects('component t { reg r: u8; tick { r = 300; } }', /does not fit in u8/);
+  rejects('component t { reg r: u8; reg s: u4; tick { r = s; } }', /expected a u8 value, found u4/);
+  rejects('component t { reg r: u8; tick { let x = 5; r = x; } }', /width of this value is not known/);
+  rejects('component t { out o: u8; wire a: u8; wire b: u8; comb { a = b; b = a; o = a; } }', /combinational loop/);
+  rejects('component t { out o: u8; comb { o = 1; o = 2; } }', /already driven/);
+  rejects('component t { out o: u8; }', /"o" is not driven/);
+  rejects('component c { in i: u1; } component t { inst x: c; }', /input "x.i" is not driven/);
+  rejects('component t { out o: u8; reg r: u8; comb { o = 1; } tick { o = r; } }', /signals are assigned only in comb/);
+  rejects('component t { reg r: u8; fn f() -> u8 { r = 1; return r; } tick { r = f(); } }', /state is written only in tick/);
+  rejects('component t { reg r: u8; fn f(x: u8) -> u8 { return f(x); } tick { r = f(1); } }', /recursion is not allowed/);
+  rejects('component t { reg r: u8; fn f(x: u8) -> u8 { if x == 0 { return 1; } } tick { r = f(1); } }', /without "return"/);
+  rejects('component t { reg r: u2; tick { match r { 0b1?1 => { } } } }', /pattern has 3 bits/);
+  rejects('component t { reg r: u2; tick { r = 0b1?; } }', /only allowed in match patterns/);
+  rejects('component t { reg r: u8; tick { let r: u8 = 1; } }', /already declared/);
+  rejects('component t { reg r: u8; tick { r = 1 < 2 < 3; } }', /cannot be chained/);
+  rejects('component c { out o: u1; comb { o = 0; } host clock k(ticks = 1); } component t { inst x: c; }', /only in the root/);
+  rejects('component t { mem m: u8[4]; out f: u1; comb { f = 0; } host video v(memory = m, width = 2, height = 2, frame = f); }', /video memory holds u24/);
+  rejects('component t { inst x: t; }', /contains itself/);
+});

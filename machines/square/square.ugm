@@ -1,0 +1,68 @@
+// A small original machine that uses every part of the host boundary. It draws a 64x48 picture one pixel per
+// tick, moves a square while direction buttons are held, plays a tone while the tone button is held, and counts
+// finished frames in a save memory.
+
+const PALETTE: u24[8] = [0xFFFFFF, 0xFF4040, 0x40FF40, 0x4040FF, 0xFFFF40, 0xFF40FF, 0x40FFFF, 0xC0C0C0];
+
+component square {
+  in buttons: u5; // bit 0 left, bit 1 right, bit 2 up, bit 3 down, bit 4 tone
+  out frame_count: u16;
+
+  mem fb: u24[3072];
+  mem saved: u8[2]; // the frame count, low byte first
+  reg beam: u12; // the pixel drawn this tick: row beam[11:6], column beam[5:0]
+  reg x: u6 = 28;
+  reg y: u6 = 20;
+  reg divider: u4; // counts ticks between audio samples
+  reg tone: u8; // counts audio samples
+  wire vsync: u1;
+  wire strobe: u1;
+  wire level: u16;
+
+  host clock main(ticks = 184320); // 3072 ticks per frame, 60 frames per second
+  host video screen(memory = fb, width = 64, height = 48, frame = vsync);
+  host audio speaker(samples = 15360, strobe = strobe, channels = [level]);
+  host save counter(memory = saved);
+
+  fn count() -> u16 {
+    return cat(saved[1], saved[0]);
+  }
+
+  fn pixel(px: u6, py: u6) -> u24 {
+    if px - x < 8 && py - y < 8 {
+      return PALETTE[count()[2:0]];
+    }
+    return cat(zext(px, 8) << 2, zext(py, 8) * 5, 8'h40);
+  }
+
+  comb {
+    vsync = beam == 0;
+    strobe = divider == 0;
+    level = buttons[4] == 1 ? (tone[5] == 1 ? 16'h2000 : 16'hE000) : 16'h0000;
+    frame_count = count();
+  }
+
+  tick {
+    fb[beam] = pixel(beam[5:0], beam[11:6]);
+    if beam == 3071 {
+      beam = 0;
+      if buttons[0] == 1 { x = x - 1; }
+      if buttons[1] == 1 { x = x + 1; }
+      if buttons[2] == 1 && y > 0 { y = y - 1; }
+      if buttons[3] == 1 && y < 40 { y = y + 1; }
+      let next: u16 = count() + 1;
+      saved[0] = next[7:0];
+      saved[1] = next[15:8];
+    } else {
+      beam = beam + 1;
+    }
+    if divider == 11 {
+      divider = 0;
+    } else {
+      divider = divider + 1;
+    }
+    if strobe == 1 {
+      tone = tone + 1;
+    }
+  }
+}
