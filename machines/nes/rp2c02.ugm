@@ -11,7 +11,7 @@
 // "PPU OAM", "PPU palettes", "PPU frame timing" and "PPU power up state".
 // Also checked by test/nes.test.ts, with test programs written for this project whose expected pictures and register
 // values are written from those documents.
-// Not described: OAM decay, OAM corruption, the decay of each bit of the I/O latch on its own (the whole latch
+// Not described: OAM decay, the decay of each bit of the I/O latch on its own (the whole latch
 // decays at once), the delay between a write to $2001 and the effect of its bits other than the two that enable
 // rendering, the PPU's own response to the console's reset button, and $2007 accesses during rendering other than
 // their increment of v.
@@ -56,6 +56,9 @@ component rp2c02 {
   reg mask: u8; // $2001
   reg enable_1: u2; // $2001 bits 4..3 as they were one dot ago
   reg enable_2: u2; // two dots ago: what rendering follows
+  reg was_rendering: u1; // rendering was enabled in the previous dot
+  reg corrupt_pending: u1; // rendering stopped on a line that evaluates sprites: OAM is corrupted when it restarts
+  reg corrupt_row: u5;     // the row of 8 OAM bytes that is corrupted
   reg vblank: u1;
   reg sprite0_hit: u1;
   reg overflow: u1;
@@ -637,6 +640,27 @@ component rp2c02 {
 
   // ----- one dot -----------------------------------------------------------------------------------------------
 
+  // OAM corruption. When rendering stops on a line that evaluates sprites, the secondary OAM address (rounded up
+  // to a multiple of 4 during evaluation, dots 65..256) names a row of 8 bytes of OAM. In the first dot of such
+  // a line with rendering enabled again, that row becomes a copy of row 0 (OAM bytes 0..7), and the byte of
+  // secondary OAM at that address a copy of its byte 0.
+  proc oam_corruption() {
+    if render_line() == 1 {
+      if rendering() == 0 && was_rendering == 1 {
+        corrupt_pending = 1;
+        corrupt_row = dt >= 65 && dt <= 256 ? (sec_addr + 3) & 0x1C : sec_addr;
+      }
+      if rendering() == 1 && corrupt_pending == 1 {
+        for k: u4 in 0..8 {
+          oam[cat(corrupt_row, k[2:0])] = oam[k[2:0]];
+        }
+        sec[corrupt_row] = sec[0];
+        corrupt_pending = 0;
+      }
+    }
+    was_rendering = rendering();
+  }
+
   proc render() {
     let visible: u1 = ln < 240 && dt >= 1 && dt <= 256;
     if rendering() == 0 || render_line() == 0 {
@@ -750,6 +774,7 @@ component rp2c02 {
     }
     rd = 0;
     wr = 0;
+    oam_corruption();
     render();
     cpu_access();
     if (rendering() == 0 || render_line() == 0) && rd == 0 && wr == 0 {
