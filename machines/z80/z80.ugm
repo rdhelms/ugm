@@ -21,6 +21,11 @@
 // The extra T-states that the manual adds to some cycles are idle cycles here, which show the same outputs.
 // Each control output (mreq, iorq, rd, wr) is 1 while the signal is asserted (on the chip, while the pin is low).
 // `din` is the byte that memory or an input device drives onto the data bus.
+//
+// Evidence: checks/z80-singlestep.ts runs every case of the SingleStepTests Z80 corpus against this description
+// (claims.json). Not covered by that evidence, and not described yet: the INT, NMI, WAIT, BUSREQ and RESET inputs
+// (so no interrupt is ever accepted, although IM, EI, DI, RETN and RETI are described), and the M1, RFSH, HALT and
+// BUSACK outputs.
 
 component z80 {
   // Machine cycle kinds.
