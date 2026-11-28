@@ -55,7 +55,7 @@ const GAMES: Game[] = [
     dir: 'sparkfall',
     script: [[10, START], [11, 0], ...Array.from({ length: 31 }, (_, k): [number, number] => [40 * (k + 1), k % 2 === 0 ? 2 : 1])],
     frames: 1250,
-    hash: 'a95b78a9e31b09ebaa5b8ba9ec5ad818c6576ce04125b8b0316ebb99bb1d1c42',
+    hash: 'a132d6c028d2439937d2ed9b09ccafb1648925b21ab5280819c421208cacaf65',
     check: (s) => {
       assert.equal(s.machine.reg('rules.state'), 3n, 'the game is over');
       assert.equal(s.machine.reg('rules.score'), 7n);
@@ -67,13 +67,32 @@ const GAMES: Game[] = [
     dir: 'glide',
     script: [[10, START], [11, 0], [20, 8], [21, 0], [60, 2], [61, 0], [100, 8], [101, 0], [140, 2], [141, 0]],
     frames: 280,
-    hash: '35c1d5aa20789208726653979169de65665964bf6638c687d7ad99e0e8ec6822',
+    hash: '3655baef253d373b686f7c39c0ecfc9b1b4a919e697b2fba0803595440d94466',
     check: (s) => {
       assert.equal(s.machine.reg('rules.level'), 1n, 'the second board is being played');
       assert.deepEqual([...s.read('record')], [4, 0, 0, 0, 0, 0, 0, 0], 'the first board was cleared in 4 moves');
     },
   },
+  {
+    // Start, read the first tablet, light the three lanterns, open the gate and leave: one step every 6 frames.
+    dir: 'hollow',
+    script: [[10, START], [11, 0], ...route('RRDDRRRDDDRRRRRRRRRRRRRURRRRRRDRRRUURUURLDDDDLLLLLLLULLLLLDDDDDDDDLLUUUULDRDDDDLLLLLLUULLLLLLDDDDDUUURRRRURRRRRDDRRRRRRRRRRRDDDDDRRRRRR', 20, 6)],
+    frames: 860,
+    hash: '2c1b40b6edfa0fc1169dbd20d2ec20fcb3665f0d10a21bef7125f07bb0237357',
+    check: (s) => {
+      assert.equal(s.machine.reg('rules.state'), 3n, 'the explorer is out');
+      assert.equal(s.machine.reg('rules.lit'), 3n);
+      assert.deepEqual([...s.read('record')], [13, 0], 'the time out, in seconds, is in the save memory');
+    },
+  },
 ];
+
+// A script that presses one direction of `steps` (L, R, U, D) every `every` frames from frame `from`, each for one
+// frame.
+function route(steps: string, from: number, every: number): Script {
+  const bit: Record<string, number> = { L: 1, R: 2, U: 4, D: 8 };
+  return [...steps].flatMap((c, k): Script => [[from + every * k, bit[c]], [from + every * k + 1, 0]]);
+}
 
 for (const g of GAMES) {
   const design = (): Design => machineDesign(g.dir, g.dir);

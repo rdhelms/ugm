@@ -36,7 +36,7 @@ test('a needed name that two directories declare is an error', () => {
 });
 
 test('the games made in UGM take the kit, and the kit takes nothing else', () => {
-  for (const game of ['sparkfall', 'glide']) {
+  for (const game of ['sparkfall', 'glide', 'hollow']) {
     assert.deepEqual([...new Set(machineSources(game).map((s) => s.file.split('/')[1]))], [game, 'kit']);
   }
   assert.deepEqual([...new Set(machineSources('kit').map((s) => s.file.split('/')[1]))], ['kit']);
