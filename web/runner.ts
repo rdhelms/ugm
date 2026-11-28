@@ -4,6 +4,7 @@
 
 import { applyMod, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
+import { closures } from '../src/closure.ts';
 import { roots } from './roots.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 
@@ -52,7 +53,8 @@ function framePassed(): void {
 }
 
 // The compiled tier runs only programs that the build generated from the repository's descriptions
-// (compiled/<key>.js, listed in compiled/index.js): the worker never evaluates generated code.
+// (compiled/<key>.js, listed in compiled/index.js): the worker never evaluates generated code. Every other
+// description, such as one a person has edited or opened, runs on the closure tier, which evaluates no code either.
 let builtKeys: Promise<Set<string>> | null = null;
 const built = (): Promise<Set<string>> =>
   (builtKeys ??= import(new URL('../compiled/index.js', import.meta.url).href).then((m: { keys: string[] }) => new Set(m.keys)));
@@ -65,7 +67,8 @@ async function tierFor(d: Design, choice: TierChoice): Promise<{ tier: Tier | nu
       return { tier: precompiled([mod]), name: 'compiled' };
     }
   }
-  return { tier: null, name: 'reference interpreter' };
+  if (choice === 'reference') return { tier: null, name: 'reference interpreter' };
+  return { tier: closures, name: 'closure tree' };
 }
 
 // A description is identified by its root and the exact text of its sources.

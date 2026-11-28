@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { elaborate, elaborateLink, interpreter, LinkChecker, replay, restore, Session, sha256, snapshot, type Design, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
+import { closures } from '../src/closure.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import { machineDesign, machineSources, root } from './load.ts';
 import { readFileSync } from 'node:fs';
@@ -139,14 +140,16 @@ for (const g of GAMES) {
     assert.equal(b.hash(), c.hash(), 'a snapshot continues the same on both tiers');
   });
 
-  test(`${g.dir}: the compiled tier agrees with the reference interpreter in lockstep`, () => {
-    const d = design();
-    // The script's presses moved to the first frames, so that the short lockstep run covers playing, not only the
-    // title: start at frame 1, then each later press one frame after the one before.
-    const log = g.script.slice(0, 6).map(([, v], k) => ({ tick: FRAME * (k + 1), kind: 'input' as const, name: 'buttons', value: BigInt(v) }));
-    const r = lockstep(d, compiled as Tier, log, FRAME * 8, { every: 997 });
-    if (r) assert.fail(describe(r));
-  });
+  for (const [name, tier] of [['compiled', compiled], ['closure', closures]] as const) {
+    test(`${g.dir}: the ${name} tier agrees with the reference interpreter in lockstep`, () => {
+      const d = design();
+      // The script's presses moved to the first frames, so that the short lockstep run covers playing, not only the
+      // title: start at frame 1, then each later press one frame after the one before.
+      const log = g.script.slice(0, 6).map(([, v], k) => ({ tick: FRAME * (k + 1), kind: 'input' as const, name: 'buttons', value: BigInt(v) }));
+      const r = lockstep(d, tier as Tier, log, FRAME * 8, { every: 997 });
+      if (r) assert.fail(describe(r));
+    });
+  }
 }
 
 // ----- the kit ------------------------------------------------------------------------------------------------------

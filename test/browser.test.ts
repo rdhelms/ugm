@@ -71,7 +71,7 @@ async function pausedState(page: Page) {
 
 // The scripted run of determinism.test.ts, run in the page from the built site's own modules: the core, the
 // square machine and its cartridge from machines.js, and for the compiled tier the program the build generated.
-function scriptedHash(page: Page, tier: 'reference' | 'compiled'): Promise<string> {
+function scriptedHash(page: Page, tier: 'reference' | 'compiled' | 'closure'): Promise<string> {
   return page.evaluate(async (tier) => {
     const load = (path: string) => import(path); // modules of the built site, not of this repository
     const core = await load('/play/src/index.js');
@@ -80,7 +80,8 @@ function scriptedHash(page: Page, tier: 'reference' | 'compiled'): Promise<strin
     const square = machines.find((m: { name: string }) => m.name === 'square');
     const design = core.elaborate(square.sources, 'square');
     const program = tier === 'compiled' ? await load(`/play/compiled/${compile.programModule(design).key}.js`) : null;
-    const s = program ? new core.Session(design, compile.precompiled([program])) : new core.Session(design);
+    const closure = tier === 'closure' ? (await load('/play/src/closure.js')).closures : null;
+    const s = program ? new core.Session(design, compile.precompiled([program])) : closure ? new core.Session(design, closure) : new core.Session(design);
     s.load('cartridge', Uint8Array.from(atob(square.content.storages.cartridge.base64), (c) => c.charCodeAt(0)));
     s.load('counter', new Uint8Array([0xfe, 0x00]));
     s.setInput('buttons', 0b10010n);
@@ -94,7 +95,7 @@ function scriptedHash(page: Page, tier: 'reference' | 'compiled'): Promise<strin
 }
 
 describe('the browser host', () => {
-  for (const tier of ['reference', 'compiled'] as const) {
+  for (const tier of ['reference', 'compiled', 'closure'] as const) {
     test(`the scripted run of determinism.test.ts gives the golden state hash in the browser (${tier} tier)`, async () => {
       const context = await browser.newContext();
       const page = await context.newPage();
@@ -422,11 +423,11 @@ describe('making in the browser', () => {
     assert.match((await page.textContent('#check'))!, new RegExp(`^machines/square/square\\.ugm:${line}:\\d+ `));
     await page.click('#check .link');
     assert.equal(await page.textContent('#gutter .error-line'), String(line));
-    // The fix changes the background's blue from 0x40 to 0xC0, and the edit runs on the reference interpreter.
+    // The fix changes the background's blue from 0x40 to 0xC0, and the edit runs on the closure tier.
     await page.fill('#code', text.replace("8'h40", "8'hC0"));
     await page.waitForSelector('#check[data-state="ok"]');
     await page.click('#work-run');
-    await page.waitForSelector('#title[data-tier="reference interpreter"]');
+    await page.waitForSelector('#title[data-tier="closure tree"]');
     await ready(page);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 2 * 3072);
     await pause(page);

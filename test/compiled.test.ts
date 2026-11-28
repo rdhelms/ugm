@@ -1,4 +1,5 @@
-// Checks of the compiled tier against the reference interpreter, and of the lockstep check itself.
+// Checks of the fast tiers (the compiled tier and the closure tier) against the reference interpreter, and of the
+// lockstep check itself.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,6 +9,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { elaborate, interpreter, parse, restore, Session, snapshot, stateHash, type Design, type Executor, type Expr, type InputEvent, type Stmt, type Tier } from '../src/index.ts';
 import { compiled, precompiled, programModule, programSource, type Factory } from '../src/compile.ts';
+import { closures } from '../src/closure.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import { design, machineSources, root, sources } from './load.ts';
 import { Random, randomDescription, randomExpression, type Generated } from './random.ts';
@@ -40,69 +42,88 @@ function elaborated(g: Generated): Design {
   return elaborate([{ file: 'random.ugm', text: g.text }], g.root);
 }
 
-function agree(d: Design, log: readonly InputEvent[], ticks: number, every: number, what: string): void {
-  const r = lockstep(d, compiled, log, ticks, { every });
+// The tiers that must agree with the reference interpreter.
+const FAST: [string, Tier][] = [['compiled', compiled], ['closure', closures]];
+
+function agree(tier: Tier, d: Design, log: readonly InputEvent[], ticks: number, every: number, what: string): void {
+  const r = lockstep(d, tier, log, ticks, { every });
   if (r) assert.fail(`${what}: ${describe(r)}`);
 }
 
-test('the compiled square machine gives the cross-host golden state hash', () => {
-  assert.equal(scripted(compiled).hash(), 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30');
-});
+for (const [name, tier] of FAST) {
+  test(`the square machine on the ${name} tier gives the cross-host golden state hash`, () => {
+    assert.equal(scripted(tier).hash(), 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30');
+  });
 
-test('the square machine agrees with the reference interpreter in lockstep', () => {
-  agree(square(), SCRIPT, FRAME + 300, 1, 'every tick');
-  agree(square(), SCRIPT, SCRIPT_TICKS, 97, 'every 97 ticks');
-});
+  test(`the square machine on the ${name} tier agrees with the reference interpreter in lockstep`, () => {
+    agree(tier, square(), SCRIPT, FRAME + 300, 1, 'every tick');
+    agree(tier, square(), SCRIPT, SCRIPT_TICKS, 97, 'every 97 ticks');
+  });
 
-test('a session gives the same results on both tiers through the whole host boundary', () => {
-  const sessions = [new Session(square()), new Session(square(), compiled)];
-  const both = <T>(f: (s: Session) => T): T => {
-    const [a, b] = sessions.map((s) => {
-      try {
-        return { value: f(s) };
-      } catch (e) {
-        return { error: (e as Error).message };
+  test(`a session gives the same results on the reference and ${name} tiers through the whole host boundary`, () => {
+    const sessions = [new Session(square()), new Session(square(), tier)];
+    const both = <T>(f: (s: Session) => T): T => {
+      const [a, b] = sessions.map((s) => {
+        try {
+          return { value: f(s) };
+        } catch (e) {
+          return { error: (e as Error).message };
+        }
+      });
+      assert.deepEqual(b, a);
+      return (a as { value: T }).value;
+    };
+    both((s) => s.info);
+    both((s) => s.load('counter', new Uint8Array([0xff, 0x01])));
+    both((s) => s.run(FRAME + 1));
+    both((s) => [s.read('counter'), s.output('frame_count'), s.tick, s.hash()]);
+    both((s) => s.setInput('buttons', 0b10110n));
+    both((s) => s.run(10 * FRAME, { untilFrame: true }));
+    both((s) => s.run(777));
+    both((s) => s.machine.reg('x'));
+    const snaps = both((s) => s.snapshot());
+    both((s) => s.run(2 * FRAME));
+    both((s) => s.restore(snaps));
+    both((s) => [s.tick, s.hash(), s.log.length]);
+    both((s) => s.load('counter', new Uint8Array(3)));
+    both((s) => s.load('screen', new Uint8Array(1)));
+    both((s) => s.setInput('frame_count', 1n));
+    both((s) => s.setInput('buttons', 32n));
+    both((s) => s.machine.reg('nothing'));
+    both((s) => s.output('buttons'));
+  });
+
+  test(`a snapshot moves between the reference and ${name} tiers mid-run, and the run continues identically`, () => {
+    const tiers: [Tier, Tier][] = [[interpreter, tier], [tier, interpreter]];
+    for (const [from, to] of tiers) {
+      const a = from(square());
+      a.setInput('buttons', 0b00101n);
+      a.run(FRAME + 123, [], () => false);
+      const b = to(square());
+      restore(b, snapshot(a));
+      assert.equal(stateHash(b), stateHash(a));
+      for (const m of [a, b]) {
+        m.setInput('buttons', 0b11010n);
+        m.run(2 * FRAME + 5, [], () => false);
       }
-    });
-    assert.deepEqual(b, a);
-    return (a as { value: T }).value;
-  };
-  both((s) => s.info);
-  both((s) => s.load('counter', new Uint8Array([0xff, 0x01])));
-  both((s) => s.run(FRAME + 1));
-  both((s) => [s.read('counter'), s.output('frame_count'), s.tick, s.hash()]);
-  both((s) => s.setInput('buttons', 0b10110n));
-  both((s) => s.run(10 * FRAME, { untilFrame: true }));
-  both((s) => s.run(777));
-  both((s) => s.machine.reg('x'));
-  const snaps = both((s) => s.snapshot());
-  both((s) => s.run(2 * FRAME));
-  both((s) => s.restore(snaps));
-  both((s) => [s.tick, s.hash(), s.log.length]);
-  both((s) => s.load('counter', new Uint8Array(3)));
-  both((s) => s.load('screen', new Uint8Array(1)));
-  both((s) => s.setInput('frame_count', 1n));
-  both((s) => s.setInput('buttons', 32n));
-  both((s) => s.machine.reg('nothing'));
-  both((s) => s.output('buttons'));
-});
-
-test('a snapshot moves between tiers mid-run, and the run continues identically', () => {
-  const tiers: [Tier, Tier][] = [[interpreter, compiled], [compiled, interpreter]];
-  for (const [from, to] of tiers) {
-    const a = from(square());
-    a.setInput('buttons', 0b00101n);
-    a.run(FRAME + 123, [], () => false);
-    const b = to(square());
-    restore(b, snapshot(a));
-    assert.equal(stateHash(b), stateHash(a));
-    for (const m of [a, b]) {
-      m.setInput('buttons', 0b11010n);
-      m.run(2 * FRAME + 5, [], () => false);
+      assert.equal(stateHash(b), stateHash(a));
     }
-    assert.equal(stateHash(b), stateHash(a));
-  }
-});
+  });
+
+  test(`single random expressions agree on the reference and ${name} tiers`, () => {
+    for (let seed = 1; seed <= 3000; seed++) {
+      const g = randomExpression(seed);
+      agree(tier, elaborated(g), g.log, g.ticks, 1, `expression seed ${seed}\n${g.text}`);
+    }
+  });
+
+  test(`random descriptions agree on the reference and ${name} tiers, tick for tick`, () => {
+    for (let seed = 1; seed <= 400; seed++) {
+      const g = randomDescription(seed);
+      agree(tier, elaborated(g), g.log, g.ticks, 1, `description seed ${seed}\n${g.text}`);
+    }
+  });
+}
 
 // A tier that is the compiled tier except that, whenever it clocks a tick that starts with register `when` equal
 // to `value`, it then flips bit 0 of register `flip`.
@@ -163,20 +184,6 @@ test('lockstep reports initial states that differ', () => {
   assert.ok(r);
   assert.equal(r.tick, 0);
   assert.deepEqual(r.state.map((x) => [x.path, x.a, x.b]), [['x', 28n, 0n]]);
-});
-
-test('single random expressions agree on both tiers', () => {
-  for (let seed = 1; seed <= 3000; seed++) {
-    const g = randomExpression(seed);
-    agree(elaborated(g), g.log, g.ticks, 1, `expression seed ${seed}\n${g.text}`);
-  }
-});
-
-test('random descriptions agree on both tiers, tick for tick', () => {
-  for (let seed = 1; seed <= 400; seed++) {
-    const g = randomDescription(seed);
-    agree(elaborated(g), g.log, g.ticks, 1, `description seed ${seed}\n${g.text}`);
-  }
 });
 
 // What a Design uses, as names such as "expr add >32" (an add of values wider than 32 bits) or "set mem part 32".
@@ -306,21 +313,26 @@ function randomState(d: Design, seed: number): Uint8Array {
   return snapshot(m);
 }
 
-test('the 6502 agrees with the reference interpreter on a running program', () => {
-  // An original program: fill page 2 with a running sum (ADC), forever.
-  const code = [0xa2, 0x00, 0x8a, 0x9d, 0x00, 0x02, 0x65, 0x10, 0x85, 0x10, 0xe8, 0xd0, 0xf5, 0xe6, 0x11, 0x4c, 0x00, 0x04];
-  const d = mos6502();
-  const m = interpreter(d);
-  code.forEach((b, i) => m.setMemValue(m.memSlot('ram.m'), 0x400 + i, BigInt(b)));
-  m.setReg('cpu.pc', 0x400n);
-  m.setReg('cpu.ab', 0x400n);
-  const r = lockstep(d, compiled, [], 30000, { every: 1000, start: snapshot(m) });
-  if (r) assert.fail(describe(r));
-});
+for (const [name, tier] of FAST) {
+  test(`the 6502 on the ${name} tier agrees with the reference interpreter on a running program`, () => {
+    // An original program: fill page 2 with a running sum (ADC), forever.
+    const code = [0xa2, 0x00, 0x8a, 0x9d, 0x00, 0x02, 0x65, 0x10, 0x85, 0x10, 0xe8, 0xd0, 0xf5, 0xe6, 0x11, 0x4c, 0x00, 0x04];
+    const d = mos6502();
+    const m = interpreter(d);
+    code.forEach((b, i) => m.setMemValue(m.memSlot('ram.m'), 0x400 + i, BigInt(b)));
+    m.setReg('cpu.pc', 0x400n);
+    m.setReg('cpu.ab', 0x400n);
+    const r = lockstep(d, tier, [], 30000, { every: 1000, start: snapshot(m) });
+    if (r) assert.fail(describe(r));
+  });
+}
 
 // Every component of every machine, taken as the root, from random states, with random values on its inputs. Each
 // is elaborated with the sources its machine needs (machineSources): its own and those of the machines it uses.
-test('every component of every machine agrees with the reference interpreter from random states and inputs', (t) => {
+// The compiled tier is run in lockstep with the reference interpreter, and the closure tier in lockstep with the
+// compiled tier, from the same state with the same inputs: the comparisons are of equality, so when both runs agree
+// the closure tier agrees with the reference interpreter, at a fraction of the cost of running it again.
+test('every component of every machine agrees with the reference interpreter on both fast tiers from random states and inputs', (t) => {
   const dirs = readdirSync(join(root, 'machines')).sort();
   for (const dir of dirs) {
     const own = sources(`machines/${dir}`);
@@ -345,8 +357,11 @@ test('every component of every machine agrees with the reference interpreter fro
             if (r.chance(0.5)) log.push({ tick, kind: 'input', name: d!.signals[s].path, value: r.value(d!.signals[s].width) });
           }
         }
-        const v = lockstep(d!, compiled, log, 100, { every: 25, start: randomState(d!, seed) });
-        if (v) assert.fail(`machines/${dir} ${name} seed ${seed}: ${describe(v)}`);
+        const start = randomState(d!, seed);
+        const v = lockstep(d!, compiled, log, 100, { every: 25, start });
+        if (v) assert.fail(`machines/${dir} ${name} seed ${seed}, compiled tier: ${describe(v)}`);
+        const w = lockstep(d!, closures, log, 100, { every: 25, start, tiers: [compiled, closures] });
+        if (w) assert.fail(`machines/${dir} ${name} seed ${seed}, closure tier (a: compiled, b: closure): ${describe(w)}`);
       }
     }
     assert.ok(checked.length > 0, `machines/${dir}: no component can be a root`);

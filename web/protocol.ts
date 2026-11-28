@@ -14,8 +14,9 @@ export type SaveState = {
   hash: string;
 };
 
-// 'compiled': the compiled tier when the build generated the description's program, else the reference interpreter.
-export type TierChoice = 'compiled' | 'reference';
+// 'compiled': the compiled tier when the build generated the description's program, else the closure tier.
+// 'closure': the closure tier. 'reference': the reference interpreter.
+export type TierChoice = 'compiled' | 'closure' | 'reference';
 
 export type ToRunner =
   // roots: the candidates, when known. lenses: the text of each lenses.json that came with the sources; the one whose
