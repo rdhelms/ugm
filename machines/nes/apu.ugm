@@ -1,0 +1,26 @@
+// The audio processing unit of the 2A03 (stub: silent, no interrupts, no DMC fetches).
+
+component apu {
+  in clock_enable: u1; // a CPU cycle ends in this tick
+  in res: u1;
+  in put: u1;          // the APU cycle parity of this CPU cycle
+  in register: u5;     // the register, as the offset from $4000
+  in reg_din: u8;
+  in reg_write: u1;    // the processor writes the register in this cycle (and this tick ends the cycle)
+  in reg_read: u1;     // the processor reads $4015 in this cycle
+  in dmc_data: u8;
+  in dmc_done: u1;     // the DMA unit read dmc_data from dmc_addr in this cycle
+  out status: u8;      // what a read of $4015 returns
+  out irq: u1;
+  out dmc_request: u1; // the DMC needs a sample byte from dmc_addr
+  out dmc_addr: u16;
+  out audio: u16;
+
+  comb {
+    status = 0;
+    irq = 0;
+    dmc_request = 0;
+    dmc_addr = 0;
+    audio = 0;
+  }
+}

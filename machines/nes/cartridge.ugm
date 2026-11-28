@@ -1,0 +1,169 @@
+// An NES cartridge, configured by the iNES or NES 2.0 header of the file that the person supplies.
+//
+// The file holds a 16-byte header, an optional 512-byte trainer, the PRG ROM, then the CHR ROM. The header gives
+// the board (the mapper number), the ROM sizes, the nametable mirroring wired on the board, and whether the
+// board's PRG RAM is kept by a battery. Each board is a component with the same ports: from the processor's and
+// the PPU's addresses (and the writes to its registers) it computes offsets into PRG ROM, PRG RAM and CHR, and
+// how the console's nametable RAM (CIRAM) is selected. The cartridge does the memory accesses for every board.
+//
+// Sources: the NESdev wiki pages "INES", "NES 2.0", "Cartridge connector", "Mirroring" and each board's page.
+// Not described: four-screen nametable RAM, trainers' loading into PRG RAM, and boards not listed in board().
+
+component cartridge {
+  // The processor's side. A processor cycle ends in a tick where cpu_end is 1; its writes take effect then.
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_rw: u1;
+  in cpu_end: u1;
+  out cpu_dout: u8;
+  out cpu_drive: u1; // 1: the cartridge drives the data bus in this read
+
+  // The PPU's side.
+  in ppu_addr: u14;
+  in ppu_din: u8;
+  in ppu_read: u1;
+  in ppu_write: u1;
+  out ppu_dout: u8;
+  out ciram_ce: u1;  // 1: the console's nametable RAM is selected (its /CE is low)
+  out ciram_a10: u1; // address line 10 of the nametable RAM
+
+  out irq: u1; // 1: the board pulls /IRQ low
+
+  // 16-byte header + 512-byte trainer + up to 1 MiB of ROM.
+  mem file: u8[1049104];
+  mem chr_ram: u8[8192];
+  mem wram: u8[8192];        // PRG RAM without a battery
+  mem battery_ram: u8[8192]; // PRG RAM with a battery: the host keeps it
+
+  inst nrom: board_nrom;
+
+  fn nes2() -> u1 {
+    return file[7][3:2] == 2;
+  }
+
+  fn mapper() -> u12 {
+    let low: u8 = cat(file[7][7:4], file[6][7:4]);
+    return nes2() == 1 ? cat(file[8][3:0], low) : zext(low, 12);
+  }
+
+  // Sizes in bytes. In NES 2.0 an exponent form (size MSB nibble 0xF) is not described; it reads as 0.
+  fn prg_size() -> u21 {
+    let msb: u4 = nes2() == 1 ? file[9][3:0] : 0;
+    return msb == 0xF ? 0 : cat(msb, file[4], 14'h0000)[20:0];
+  }
+
+  fn chr_size() -> u21 {
+    let msb: u4 = nes2() == 1 ? file[9][7:4] : 0;
+    return msb == 0xF ? 0 : cat(msb, file[5], 13'h0000)[20:0];
+  }
+
+  fn vertical() -> u1 {
+    return file[6][0];
+  }
+
+  fn battery() -> u1 {
+    return file[6][1];
+  }
+
+  fn prg_start() -> u21 {
+    return file[6][2] == 1 ? 528 : 16;
+  }
+
+  // The selected board's outputs. A mapper number without a board here selects NROM's.
+  fn board() -> u4 {
+    match mapper() {
+      _ => { return 0; }
+    }
+  }
+
+  fn prg_offset() -> u21 {
+    return nrom.prg_offset;
+  }
+
+  fn ram_enable() -> u1 {
+    return nrom.ram_enable;
+  }
+
+  fn ram_offset() -> u13 {
+    return nrom.ram_offset;
+  }
+
+  fn chr_offset() -> u21 {
+    return nrom.chr_offset;
+  }
+
+  fn a10() -> u1 {
+    return nrom.ciram_a10;
+  }
+
+  fn prg_read() -> u8 {
+    let size: u21 = prg_size();
+    let at: u21 = size == 0 ? 0 : prg_offset() % size;
+    return file[prg_start() + at];
+  }
+
+  fn ram_read() -> u8 {
+    return battery() == 1 ? battery_ram[ram_offset()] : wram[ram_offset()];
+  }
+
+  fn chr_read() -> u8 {
+    let size: u21 = chr_size();
+    if size == 0 {
+      return chr_ram[chr_offset()[12:0]];
+    }
+    return file[prg_start() + prg_size() + chr_offset() % size];
+  }
+
+  comb {
+    cpu_drive = cpu_rw == 1 && (cpu_addr[15] == 1 || (cpu_addr[15:13] == 3 && ram_enable() == 1));
+    cpu_dout = cpu_addr[15] == 1 ? prg_read() : ram_read();
+    ppu_dout = chr_read();
+    ciram_ce = ppu_addr[13];
+    ciram_a10 = a10();
+    irq = 0;
+
+    nrom.selected = board() == 0;
+    nrom.vertical = vertical();
+    nrom.cpu_addr = cpu_addr;
+    nrom.cpu_din = cpu_din;
+    nrom.cpu_write = cpu_end & !cpu_rw;
+    nrom.ppu_addr = ppu_addr;
+  }
+
+  tick {
+    if cpu_end == 1 && cpu_rw == 0 && cpu_addr[15:13] == 3 && ram_enable() == 1 {
+      if battery() == 1 {
+        battery_ram[ram_offset()] = cpu_din;
+      } else {
+        wram[ram_offset()] = cpu_din;
+      }
+    }
+    if ppu_write == 1 && ppu_addr[13] == 0 && chr_size() == 0 {
+      chr_ram[chr_offset()[12:0]] = ppu_din;
+    }
+  }
+}
+
+// NROM (mapper 0): 16 or 32 KiB of PRG ROM at $8000 (16 KiB appears twice), 8 KiB of CHR, mirroring wired on the
+// board, and optional PRG RAM at $6000.
+component board_nrom {
+  in selected: u1;
+  in vertical: u1;
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_write: u1;
+  in ppu_addr: u14;
+  out prg_offset: u21;
+  out ram_enable: u1;
+  out ram_offset: u13;
+  out chr_offset: u21;
+  out ciram_a10: u1;
+
+  comb {
+    prg_offset = zext(cpu_addr[14:0], 21);
+    ram_enable = 1;
+    ram_offset = cpu_addr[12:0];
+    chr_offset = zext(ppu_addr[12:0], 21);
+    ciram_a10 = vertical == 1 ? ppu_addr[10] : ppu_addr[11];
+  }
+}

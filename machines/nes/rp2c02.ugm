@@ -1,0 +1,638 @@
+// The Ricoh 2C02, the picture processing unit (PPU) of the NTSC NES, one tick per dot (one PPU clock).
+//
+// A frame has 262 lines of 341 dots: lines 0 to 239 are drawn, 240 is idle, 241 to 260 are vertical blanking, and
+// 261 is the pre-render line. With rendering enabled, every other frame skips the last dot of line 261.
+//
+// The PPU reads and writes its own bus (pattern tables on the cartridge, nametables, palette) with two dots per
+// access: in the first dot it sets the address, and in the second the selected memory drives the data, which the
+// PPU latches at the end of that dot.
+//
+// Sources: the NESdev wiki pages "PPU registers", "PPU rendering", "PPU scrolling", "PPU sprite evaluation",
+// "PPU OAM", "PPU palettes", "PPU frame timing" and "PPU power up state".
+// Evidence: test/nes.test.ts runs test programs written for this project; their expected pictures and register
+// values are written from those documents, not recorded from hardware.
+// Not described: OAM decay, the decay of the I/O latch, the delay between a write to $2001 and its effect, the
+// PPU's own response to the console's reset button, and $2007 accesses during rendering other than their
+// increment of v.
+
+component rp2c02 {
+  // CPU interface. A register access by the processor ends in a tick in which cpu_read or cpu_write is 1.
+  in reg_select: u3; // A2..A0 of the processor's address
+  in cpu_din: u8;
+  in cpu_read: u1;
+  in cpu_write: u1;
+  out cpu_dout: u8;  // the value a read of the selected register returns
+  out nmi: u1;       // 1: the /NMI output is low
+
+  // The PPU bus.
+  out bus_addr: u14;
+  out bus_read: u1;  // 1: the selected memory drives bus_din in this tick
+  out bus_write: u1; // 1: the selected memory stores bus_dout at the end of this tick
+  out bus_dout: u8;
+  in bus_din: u8;
+
+  // The picture: in each tick in which video_valid is 1, the pixel at (video_x, video_y) has the colour
+  // video_color (a palette entry, 0x00..0x3F) and the emphasis bits video_emphasis ($2001 bits 7..5).
+  out video_valid: u1;
+  out video_x: u8;
+  out video_y: u8;
+  out video_color: u6;
+  out video_emphasis: u3;
+
+  // The beam: the dot that the next tick processes.
+  out line: u9;
+  out dot: u9;
+
+  // Sprite evaluation states.
+  const SEARCH: u2 = 0;   // reading each sprite's Y until eight are found
+  const OVERFLOW: u2 = 1; // eight found: searching for a ninth, with the hardware's misaligned reads
+  const DONE: u2 = 2;
+
+  reg ctrl: u8; // $2000
+  reg mask: u8; // $2001
+  reg vblank: u1;
+  reg sprite0_hit: u1;
+  reg overflow: u1;
+  reg oam_addr: u8; // $2003
+  reg latch: u8;    // the I/O latch: what reads of write-only registers return
+  reg read_buffer: u8; // $2007 reads return the previous read
+  reg warm: u1;     // 0 until the first pre-render line: writes to $2000, $2001, $2005 and $2006 are ignored
+
+  // Scrolling: v is the current VRAM address, t the temporary one; both are laid out yyy NN YYYYY XXXXX
+  // (fine Y, nametable, coarse Y, coarse X).
+  reg v: u15;
+  reg t: u15;
+  reg fine_x: u3;
+  reg w: u1; // the write toggle of $2005 and $2006
+
+  reg ln: u9;
+  reg dt: u9;
+  reg odd: u1; // the frame is odd
+
+  mem oam: u8[256];
+  mem sec: u8[32]; // secondary OAM: the sprites found for the next line
+  mem palette: u6[32];
+
+  // Bus.
+  reg addr_out: u14;
+  reg rd: u1;
+  reg wr: u1;
+  reg wdata: u8;
+  reg data_read: u1; // a $2007 read fills read_buffer from the bus in the next tick
+
+  // Background pipeline.
+  reg nt: u8;
+  reg at: u2;
+  reg pt_lo: u8;
+  reg pt_hi: u8;
+  reg bg_lo: u16;
+  reg bg_hi: u16;
+  reg at_lo: u16;
+  reg at_hi: u16;
+
+  // Sprites for the line being drawn.
+  mem spr_lo: u8[8]; // pattern bits, already flipped horizontally where the sprite says so; 0 for empty slots
+  mem spr_hi: u8[8];
+  mem spr_attr: u8[8];
+  mem spr_x: u8[8];
+  reg spr0_line: u1; // slot 0 of the line being drawn holds sprite 0
+  reg fetch_y: u8;
+  reg fetch_tile: u8;
+
+  // Sprite evaluation for the next line.
+  reg eval_state: u2;
+  reg eval_latch: u8;
+  reg eval_copy: u2;  // bytes of the sprite still to copy
+  reg eval_found: u4; // sprites found
+  reg eval_first: u1; // the next Y read is the first of the line
+  reg spr0_next: u1;
+  reg sec_addr: u5;
+  reg spr_count: u4;  // sprites found for the line being drawn
+
+  // Picture output, one tick after the dot that computed it.
+  reg out_valid: u1;
+  reg out_x: u8;
+  reg out_y: u8;
+  reg out_color: u6;
+  reg out_emphasis: u3;
+
+  comb {
+    cpu_dout = register_value(reg_select);
+    nmi = vblank & ctrl[7];
+    bus_addr = addr_out;
+    bus_read = rd;
+    bus_write = wr;
+    bus_dout = wdata;
+    video_valid = out_valid;
+    video_x = out_x;
+    video_y = out_y;
+    video_color = out_color;
+    video_emphasis = out_emphasis;
+    line = ln;
+    dot = dt;
+  }
+
+  fn rendering() -> u1 {
+    return mask[3] | mask[4];
+  }
+
+  // Lines on which the PPU fetches and evaluates while rendering is enabled.
+  fn render_line() -> u1 {
+    return ln < 240 || ln == 261;
+  }
+
+  fn palette_index(a: u5) -> u5 {
+    if a[1:0] == 0 && a[4] == 1 {
+      return cat(1'b0, a[3:0]); // $3F10, $3F14, $3F18 and $3F1C are $3F00, $3F04, $3F08 and $3F0C
+    }
+    return a;
+  }
+
+  fn oam_value() -> u8 {
+    if rendering() == 1 && ln < 240 && dt >= 1 && dt <= 64 {
+      return 0xFF; // secondary OAM is being cleared
+    }
+    return oam[oam_addr];
+  }
+
+  fn register_value(r: u3) -> u8 {
+    match r {
+      2 => { return cat(vblank, sprite0_hit, overflow, latch[4:0]); }
+      4 => { return oam_value(); }
+      7 => {
+        if v[13:8] == 0x3F {
+          return cat(latch[7:6], palette[palette_index(v[4:0])]);
+        }
+        return read_buffer;
+      }
+      _ => { return latch; }
+    }
+  }
+
+  // ----- scrolling ---------------------------------------------------------------------------------------------
+
+  proc increment_x() {
+    if v[4:0] == 31 {
+      v[4:0] = 0;
+      v[10] = !v[10];
+    } else {
+      v[4:0] = v[4:0] + 1;
+    }
+  }
+
+  proc increment_y() {
+    if v[14:12] != 7 {
+      v[14:12] = v[14:12] + 1;
+    } else {
+      v[14:12] = 0;
+      if v[9:5] == 29 {
+        v[9:5] = 0;
+        v[11] = !v[11];
+      } else if v[9:5] == 31 {
+        v[9:5] = 0;
+      } else {
+        v[9:5] = v[9:5] + 1;
+      }
+    }
+  }
+
+  // After a $2007 access: v moves by 1 or 32, or, during rendering, by the rendering increments.
+  proc increment_v() {
+    if rendering() == 1 && render_line() == 1 {
+      increment_x();
+      increment_y();
+    } else {
+      v = v + (ctrl[2] == 1 ? 32 : 1);
+    }
+  }
+
+  // ----- the processor's accesses ------------------------------------------------------------------------------
+
+  proc cpu_access() {
+    if cpu_write == 1 {
+      latch = cpu_din;
+      match reg_select {
+        0 => {
+          if warm == 1 {
+            ctrl = cpu_din;
+            t[11:10] = cpu_din[1:0];
+          }
+        }
+        1 => {
+          if warm == 1 {
+            mask = cpu_din;
+          }
+        }
+        3 => { oam_addr = cpu_din; }
+        4 => {
+          if rendering() == 1 && render_line() == 1 {
+            oam_addr = oam_addr + 4; // writes during rendering store nothing and move to the next sprite
+          } else {
+            oam[oam_addr] = oam_addr[1:0] == 2 ? cpu_din & 0xE3 : cpu_din; // byte 2 has no bits 4..2
+            oam_addr = oam_addr + 1;
+          }
+        }
+        5 => {
+          if warm == 1 {
+            if w == 0 {
+              t[4:0] = cpu_din[7:3];
+              fine_x = cpu_din[2:0];
+            } else {
+              t[14:12] = cpu_din[2:0];
+              t[9:5] = cpu_din[7:3];
+            }
+            w = !w;
+          }
+        }
+        6 => {
+          if warm == 1 {
+            if w == 0 {
+              t[13:8] = cpu_din[5:0];
+              t[14] = 0;
+            } else {
+              t[7:0] = cpu_din;
+              v = cat(t[14:8], cpu_din);
+            }
+            w = !w;
+          }
+        }
+        7 => {
+          if v[13:8] == 0x3F {
+            palette[palette_index(v[4:0])] = cpu_din[5:0];
+          } else {
+            addr_out = v[13:0];
+            wdata = cpu_din;
+            wr = 1;
+          }
+          increment_v();
+        }
+        _ => { }
+      }
+    }
+    if cpu_read == 1 {
+      match reg_select {
+        2 => {
+          latch[7:5] = cat(vblank, sprite0_hit, overflow);
+          vblank = 0;
+          w = 0;
+        }
+        4 => { latch = oam_value(); }
+        7 => {
+          latch = register_value(7);
+          // The buffer is refilled from v; for a palette address, from the nametable underneath it.
+          addr_out = v[13:8] == 0x3F ? v[13:0] & 0x2FFF : v[13:0];
+          rd = 1;
+          data_read = 1;
+          increment_v();
+        }
+        _ => { }
+      }
+    }
+  }
+
+  // ----- background --------------------------------------------------------------------------------------------
+
+  proc fetch(a: u14) {
+    addr_out = a;
+    rd = 1;
+  }
+
+  proc reload() {
+    bg_lo[7:0] = pt_lo;
+    bg_hi[7:0] = pt_hi;
+    at_lo[7:0] = at[0] == 1 ? 0xFF : 0x00;
+    at_hi[7:0] = at[1] == 1 ? 0xFF : 0x00;
+  }
+
+  proc shift() {
+    bg_lo = bg_lo << 1;
+    bg_hi = bg_hi << 1;
+    at_lo = at_lo << 1;
+    at_hi = at_hi << 1;
+  }
+
+  fn nt_addr() -> u14 {
+    return cat(2'b10, v[11:0]);
+  }
+
+  fn at_addr() -> u14 {
+    return cat(2'b10, v[11:10], 4'b1111, v[9:7], v[4:2]);
+  }
+
+  // One step of the eight-dot fetch of a background tile; c is the dot within the eight.
+  proc background_fetch(c: u3) {
+    match c {
+      0 => { fetch(nt_addr()); }
+      1 => { nt = bus_din; }
+      2 => { fetch(at_addr()); }
+      3 => {
+        let shift_by: u3 = cat(v[6], v[1], 1'b0);
+        at = (bus_din >> shift_by)[1:0];
+      }
+      4 => { fetch(cat(1'b0, ctrl[4], nt, 1'b0, v[14:12])); }
+      5 => { pt_lo = bus_din; }
+      6 => { fetch(cat(1'b0, ctrl[4], nt, 1'b1, v[14:12])); }
+      _ => { pt_hi = bus_din; }
+    }
+  }
+
+  // ----- sprites -----------------------------------------------------------------------------------------------
+
+  fn sprite_height() -> u5 {
+    return ctrl[5] == 1 ? 16 : 8;
+  }
+
+  fn in_range(y: u8) -> u1 {
+    let row: u9 = ln - zext(y, 9);
+    return row < zext(sprite_height(), 9);
+  }
+
+  fn reverse(b: u8) -> u8 {
+    return cat(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+  }
+
+  // The pattern address of row `half` (0: low plane, 1: high plane) of the sprite being fetched for the next line.
+  fn sprite_pattern(half: u1) -> u14 {
+    let raw: u9 = ln - zext(fetch_y, 9);
+    let row: u4 = fetch_tile_attr_vflip() == 1 ? sprite_height()[3:0] - 1 - raw[3:0] : raw[3:0];
+    if ctrl[5] == 0 {
+      return cat(1'b0, ctrl[3], fetch_tile, half, row[2:0]);
+    }
+    return cat(1'b0, fetch_tile[0], fetch_tile[7:1], row[3], half, row[2:0]);
+  }
+
+  reg fetch_attr: u8;
+
+  fn fetch_tile_attr_vflip() -> u1 {
+    return fetch_attr[7];
+  }
+
+  // Dots 257..320: for each of the eight slots, two unused nametable reads, then the two planes of its pattern.
+  proc sprite_fetch(k: u3, c: u3) {
+    let base: u5 = cat(k, 2'b00);
+    match c {
+      0 => {
+        fetch_y = sec[base];
+        fetch_tile = sec[base + 1];
+        fetch_attr = sec[base + 2];
+        spr_attr[k] = sec[base + 2];
+        spr_x[k] = sec[base + 3];
+        fetch(nt_addr());
+      }
+      2 => { fetch(nt_addr()); }
+      4 => { fetch(sprite_pattern(0)); }
+      5 => { spr_lo[k] = sprite_bits(k); }
+      6 => { fetch(sprite_pattern(1)); }
+      7 => { spr_hi[k] = sprite_bits(k); }
+      _ => { }
+    }
+  }
+
+  fn sprite_bits(k: u3) -> u8 {
+    if zext(k, 4) >= eval_found {
+      return 0; // an empty slot fetches tile $FF, and draws nothing
+    }
+    return fetch_attr[6] == 1 ? reverse(bus_din) : bus_din;
+  }
+
+  // Dots 65..256 of a drawn line: odd dots read OAM, even dots act on what was read.
+  proc evaluate() {
+    if dt[0] == 1 {
+      eval_latch = oam[oam_addr];
+      return;
+    }
+    if eval_state == DONE {
+      oam_addr = oam_addr + 4;
+      return;
+    }
+    if eval_copy != 0 {
+      if eval_state == SEARCH {
+        sec[sec_addr] = eval_latch;
+        sec_addr = sec_addr + 1;
+      }
+      eval_copy = eval_copy - 1;
+      let next: u9 = zext(oam_addr, 9) + 1;
+      oam_addr = next[7:0];
+      if next[8] == 1 {
+        eval_state = DONE;
+      } else if eval_copy == 0 {
+        if eval_state == OVERFLOW {
+          eval_state = DONE;
+        } else if eval_found == 8 {
+          eval_state = OVERFLOW;
+        }
+      }
+      return;
+    }
+    if eval_state == SEARCH {
+      sec[sec_addr] = eval_latch;
+      if in_range(eval_latch) == 1 {
+        if eval_first == 1 {
+          spr0_next = 1;
+        }
+        sec_addr = sec_addr + 1;
+        oam_addr = oam_addr + 1;
+        eval_copy = 3;
+        eval_found = eval_found + 1;
+      } else {
+        let next: u9 = zext(oam_addr, 9) + 4;
+        oam_addr = next[7:0];
+        if next[8] == 1 {
+          eval_state = DONE;
+        }
+      }
+    } else {
+      // OVERFLOW: a sprite in range sets the flag; otherwise both the sprite and the byte within it advance.
+      if in_range(eval_latch) == 1 {
+        overflow = 1;
+        oam_addr = oam_addr + 1;
+        eval_copy = 3;
+      } else {
+        let n: u7 = zext(oam_addr[7:2], 7) + 1;
+        oam_addr = cat(n[5:0], oam_addr[1:0] + 1);
+        if n[6] == 1 {
+          eval_state = DONE;
+        }
+      }
+    }
+    eval_first = 0;
+  }
+
+  proc sprites() {
+    if ln < 240 {
+      if dt >= 1 && dt <= 64 && dt[0] == 0 {
+        sec[dt[5:1] - 1] = 0xFF;
+      }
+      if dt == 64 {
+        eval_state = SEARCH;
+        eval_copy = 0;
+        eval_found = 0;
+        eval_first = 1;
+        spr0_next = 0;
+        sec_addr = 0;
+      }
+      if dt >= 65 && dt <= 256 {
+        evaluate();
+      }
+    }
+    if dt >= 257 && dt <= 320 {
+      oam_addr = 0;
+      let k: u9 = dt - 257;
+      if dt == 257 {
+        if ln == 261 {
+          eval_found = 0; // no sprites are evaluated for line 0
+          spr0_next = 0;
+        }
+        spr_count = eval_found;
+        spr0_line = spr0_next;
+      }
+      sprite_fetch(k[5:3], k[2:0]);
+    }
+  }
+
+  // ----- pixels ------------------------------------------------------------------------------------------------
+
+  // The background pixel at x: palette (2 bits) and pattern (2 bits); 0 is transparent.
+  fn background_pixel(x: u8) -> u4 {
+    if mask[3] == 0 || (x < 8 && mask[1] == 0) {
+      return 0;
+    }
+    let lo: u16 = bg_lo << fine_x;
+    let hi: u16 = bg_hi << fine_x;
+    let alo: u16 = at_lo << fine_x;
+    let ahi: u16 = at_hi << fine_x;
+    if lo[15] == 0 && hi[15] == 0 {
+      return 0;
+    }
+    return cat(ahi[15], alo[15], hi[15], lo[15]);
+  }
+
+  reg spr_slot: u4; // the slot of the sprite pixel chosen by sprite_pixel, 8 when none
+
+  // The sprite pixel at x: priority (1 bit: 1 behind the background), palette (2 bits), pattern (2 bits).
+  fn sprite_pixel(x: u8) -> u6 {
+    if mask[4] == 0 || (x < 8 && mask[2] == 0) {
+      return 0;
+    }
+    for k: u4 in 0..8 {
+      let off: u8 = x - spr_x[k];
+      if off < 8 {
+        let bit: u8 = 7 - off;
+        let p: u2 = cat((spr_hi[k] >> bit)[0], (spr_lo[k] >> bit)[0]);
+        if p != 0 {
+          return cat(k == 0 ? 1'b1 : 1'b0, spr_attr[k][5], spr_attr[k][1:0], p);
+        }
+      }
+    }
+    return 0;
+  }
+
+  proc pixel(x: u8) {
+    let b: u4 = background_pixel(x);
+    let s: u6 = sprite_pixel(x);
+    var index: u5 = 0;
+    if s[1:0] != 0 && (b[1:0] == 0 || s[4] == 0) {
+      index = cat(1'b1, s[3:0]);
+    } else if b[1:0] != 0 {
+      index = cat(1'b0, b);
+    }
+    if s[5] == 1 && spr0_line == 1 && s[1:0] != 0 && b[1:0] != 0 && x != 255 {
+      sprite0_hit = 1;
+    }
+    var color: u6 = palette[palette_index(index)];
+    if mask[0] == 1 {
+      color = color & 0x30;
+    }
+    emit(x, color);
+  }
+
+  proc emit(x: u8, color: u6) {
+    out_valid = 1;
+    out_x = x;
+    out_y = ln[7:0];
+    out_color = color;
+    out_emphasis = mask[7:5];
+  }
+
+  // ----- one dot -----------------------------------------------------------------------------------------------
+
+  proc render() {
+    let visible: u1 = ln < 240 && dt >= 1 && dt <= 256;
+    if rendering() == 0 || render_line() == 0 {
+      if visible == 1 {
+        // With rendering disabled the backdrop is drawn, or the palette entry that v points at.
+        var color: u6 = palette[0];
+        if v[13:8] == 0x3F {
+          color = palette[palette_index(v[4:0])];
+        }
+        emit(dt[7:0] - 1, mask[0] == 1 ? color & 0x30 : color);
+      }
+      return;
+    }
+    let fetching: u1 = (dt >= 1 && dt <= 256) || (dt >= 321 && dt <= 336);
+    let c: u9 = dt - 1;
+    if c[2:0] == 0 && ((dt >= 9 && dt <= 257) || dt == 329 || dt == 337) {
+      reload();
+    }
+    if visible == 1 {
+      pixel(dt[7:0] - 1);
+    }
+    if fetching == 1 {
+      shift();
+      background_fetch(c[2:0]);
+      if c[2:0] == 7 {
+        increment_x();
+      }
+    }
+    if dt == 256 {
+      increment_y();
+    }
+    if dt == 257 {
+      v[4:0] = t[4:0];
+      v[10] = t[10];
+    }
+    if ln == 261 && dt >= 280 && dt <= 304 {
+      v[14:11] = t[14:11];
+      v[9:5] = t[9:5];
+    }
+    if dt == 337 || dt == 339 {
+      fetch(nt_addr());
+    }
+    sprites();
+  }
+
+  proc advance() {
+    if ln == 241 && dt == 1 && !(cpu_read == 1 && reg_select == 2) {
+      vblank = 1;
+    }
+    if ln == 261 && dt == 1 {
+      vblank = 0;
+      sprite0_hit = 0;
+      overflow = 0;
+      warm = 1;
+    }
+    if ln == 261 && (dt == 340 || (dt == 339 && odd == 1 && rendering() == 1)) {
+      ln = 0;
+      dt = 0;
+      odd = !odd;
+    } else if dt == 340 {
+      dt = 0;
+      ln = ln + 1;
+    } else {
+      dt = dt + 1;
+    }
+  }
+
+  tick {
+    out_valid = 0;
+    if data_read == 1 {
+      read_buffer = bus_din;
+      data_read = 0;
+    }
+    rd = 0;
+    wr = 0;
+    render();
+    cpu_access();
+    advance();
+  }
+}

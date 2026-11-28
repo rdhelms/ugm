@@ -2,7 +2,7 @@
 // against machines/mos6502 on the reference interpreter. Each case gives the processor registers and the RAM
 // before and after one instruction, and the address, data and direction of every bus cycle.
 
-import { Machine } from '../src/index.ts';
+import { Machine, type Design } from '../src/index.ts';
 import { readFileSync } from 'node:fs';
 import { cached } from './corpus.ts';
 import { design } from './load.ts';
@@ -12,30 +12,45 @@ export const CORPUS_COMMIT = '2f6980a2d95757486c7bee24355c360e40e2a224';
 type State = { pc: number; s: number; a: number; x: number; y: number; p: number; ram: [number, number][] };
 export type Case = { name: string; initial: State; final: State; cycles: [number, number, 'read' | 'write'][] };
 
+// The corpus's sets: '6502' for the NMOS 6502, 'nes6502' for the core of the NES's 2A03 (decimal mode disabled).
+export type Variant = '6502' | 'nes6502';
+
 // The local copy of the corpus file for one opcode, downloaded on first use.
-export function corpusFile(opcode: number): Promise<string> {
+export function corpusFile(opcode: number, variant: Variant = '6502'): Promise<string> {
   const hex = opcode.toString(16).padStart(2, '0');
-  const url = `https://raw.githubusercontent.com/SingleStepTests/65x02/${CORPUS_COMMIT}/6502/v1/${hex}.json`;
-  return cached(url, `singlesteptests/65x02/${CORPUS_COMMIT}/6502/v1/${hex}.json`);
+  const url = `https://raw.githubusercontent.com/SingleStepTests/65x02/${CORPUS_COMMIT}/${variant}/v1/${hex}.json`;
+  return cached(url, `singlesteptests/65x02/${CORPUS_COMMIT}/${variant}/v1/${hex}.json`);
 }
 
-export async function loadCases(opcode: number): Promise<Case[]> {
-  return JSON.parse(readFileSync(await corpusFile(opcode), 'utf8')) as Case[];
+export async function loadCases(opcode: number, variant: Variant = '6502'): Promise<Case[]> {
+  return JSON.parse(readFileSync(await corpusFile(opcode, variant), 'utf8')) as Case[];
 }
 
+// A processor on 64 KiB of RAM: by default machines/mos6502/bench.ugm. Another design must name its registers,
+// RAM and bus signals as that one does (cpu.*, ram.m, data).
 export class Bench {
-  readonly m = new Machine(design('mos6502_bench', 'machines/mos6502'));
-  private readonly reg = (name: string) => this.m.regSlot(`cpu.${name}`);
-  private readonly slots = {
-    pc: this.reg('pc'), s: this.reg('s'), a: this.reg('a'), x: this.reg('x'), y: this.reg('y'),
-    n: this.reg('n'), v: this.reg('v'), d: this.reg('d'), i: this.reg('i'), z: this.reg('z'), c: this.reg('c'),
-    ab: this.reg('ab'),
-  };
-  private readonly ram = this.m.mems[this.m.memSlot('ram.m')];
-  private readonly addr = this.m.signalSlot('cpu.addr');
-  private readonly rw = this.m.signalSlot('cpu.rw');
-  private readonly data = this.m.signalSlot('data');
-  private readonly sync = this.m.signalSlot('cpu.sync');
+  readonly m: Machine;
+  private readonly slots: Record<'pc' | 's' | 'a' | 'x' | 'y' | 'n' | 'v' | 'd' | 'i' | 'z' | 'c' | 'ab', number>;
+  private readonly ram: bigint[];
+  private readonly addr: number;
+  private readonly rw: number;
+  private readonly data: number;
+  private readonly sync: number;
+
+  constructor(d: Design = design('mos6502_bench', 'machines/mos6502')) {
+    const m = (this.m = new Machine(d));
+    const reg = (name: string) => m.regSlot(`cpu.${name}`);
+    this.slots = {
+      pc: reg('pc'), s: reg('s'), a: reg('a'), x: reg('x'), y: reg('y'),
+      n: reg('n'), v: reg('v'), d: reg('d'), i: reg('i'), z: reg('z'), c: reg('c'),
+      ab: reg('ab'),
+    };
+    this.ram = m.mems[m.memSlot('ram.m')];
+    this.addr = m.signalSlot('cpu.addr');
+    this.rw = m.signalSlot('cpu.rw');
+    this.data = m.signalSlot('data');
+    this.sync = m.signalSlot('cpu.sync');
+  }
 
   // Runs one case; returns null when it passes, or the first difference. Unless `halts`, the instruction must
   // end at an instruction boundary: the cycle after the listed ones fetches an opcode.

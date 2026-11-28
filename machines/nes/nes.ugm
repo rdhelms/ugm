@@ -1,0 +1,206 @@
+// The Nintendo Entertainment System (NTSC, NES-001): a 2A03, a 2C02, 2 KiB of work RAM, 2 KiB of nametable RAM
+// (CIRAM), two standard controllers, and the cartridge that the person supplies.
+//
+// One tick is one PPU dot, a quarter of the 236.25 / 11 MHz master clock; the processor performs one bus cycle
+// every third tick. The power-on reset holds the processor in reset for its first cycles.
+//
+// Sources: the NESdev wiki pages "CPU memory map", "PPU memory map", "Cycle reference chart", "Open bus behavior"
+// and "Standard controller".
+
+component nes {
+  // The standard controllers: bit 0 A, 1 B, 2 Select, 3 Start, 4 Up, 5 Down, 6 Left, 7 Right; 1 is pressed.
+  in pad1: u8;
+  in pad2: u8;
+  in reset_button: u1; // 1: the reset button is held
+
+  inst cpu: rp2a03;
+  inst ppu: rp2c02;
+  inst cart: cartridge;
+  inst tv: ntsc_tv;
+  inst speaker: audio_sampler;
+  inst port1: standard_controller;
+  inst port2: standard_controller;
+
+  mem ram: u8[2048];
+  mem ciram: u8[2048];
+
+  reg divider: u2;  // the tick within the processor's bus cycle: the cycle ends when it is 2
+  reg power: u3;    // cycles since power-on, up to 7
+  reg bus: u8;      // the last value on the processor's data bus: what reads that nothing drives return
+
+  wire cpu_end: u1; // this tick ends a processor bus cycle
+  wire data: u8;    // the processor's data bus
+  wire ppu_data: u8;
+
+  host clock master(ticks = 236250000, seconds = 44);
+  host video screen(memory = tv.picture, width = 256, height = 240, frame = tv.frame);
+  host audio sound(samples = 236250000, seconds = 5280, strobe = speaker.strobe, channels = [speaker.level]);
+  host media cartridge(memory = cart.file);
+  host save battery(memory = cart.battery_ram);
+
+  fn cpu_read_value() -> u8 {
+    let a: u16 = cpu.addr;
+    if a[15:13] == 0 {
+      return ram[a[10:0]];
+    }
+    if a[15:13] == 1 {
+      return ppu.cpu_dout;
+    }
+    if a == 0x4016 {
+      return cat(bus[7:5], 4'h0, port1.data);
+    }
+    if a == 0x4017 {
+      return cat(bus[7:5], 4'h0, port2.data);
+    }
+    if cart.cpu_drive == 1 {
+      return cart.cpu_dout;
+    }
+    return bus;
+  }
+
+  comb {
+    cpu_end = divider == 2;
+    data = cpu.rw == 0 ? cpu.dout : cpu_read_value();
+
+    cpu.clock_enable = cpu_end;
+    cpu.din = data;
+    cpu.irq = cart.irq;
+    cpu.nmi = ppu.nmi;
+    cpu.res = power != 7 || reset_button == 1;
+
+    ppu.reg_select = cpu.addr[2:0];
+    ppu.cpu_din = cpu.dout;
+    ppu.cpu_read = cpu_end & cpu.rw & (cpu.addr[15:13] == 1);
+    ppu.cpu_write = cpu_end & !cpu.rw & (cpu.addr[15:13] == 1);
+    ppu_data = cart.ciram_ce == 1 ? ciram[cat(cart.ciram_a10, ppu.bus_addr[9:0])] : cart.ppu_dout;
+    ppu.bus_din = ppu_data;
+
+    cart.cpu_addr = cpu.addr;
+    cart.cpu_din = cpu.dout;
+    cart.cpu_rw = cpu.rw;
+    cart.cpu_end = cpu_end;
+    cart.ppu_addr = ppu.bus_addr;
+    cart.ppu_din = ppu.bus_dout;
+    cart.ppu_read = ppu.bus_read;
+    cart.ppu_write = ppu.bus_write;
+
+    tv.valid = ppu.video_valid;
+    tv.x = ppu.video_x;
+    tv.y = ppu.video_y;
+    tv.color = ppu.video_color;
+    tv.emphasis = ppu.video_emphasis;
+
+    speaker.cpu_end = cpu_end;
+    speaker.input = cpu.audio;
+
+    port1.buttons = pad1;
+    port1.strobe = cpu.out0;
+    port1.clock = cpu.oe1;
+    port2.buttons = pad2;
+    port2.strobe = cpu.out0;
+    port2.clock = cpu.oe2;
+  }
+
+  tick {
+    divider = divider == 2 ? 0 : divider + 1;
+    if cpu_end == 1 {
+      if power != 7 {
+        power = power + 1;
+      }
+      if cpu.internal_read == 0 {
+        bus = data;
+      }
+      if cpu.rw == 0 && cpu.addr[15:13] == 0 {
+        ram[cpu.addr[10:0]] = cpu.dout;
+      }
+    }
+    if ppu.bus_write == 1 && cart.ciram_ce == 1 {
+      ciram[cat(cart.ciram_a10, ppu.bus_addr[9:0])] = ppu.bus_dout;
+    }
+  }
+}
+
+// A standard controller: a 4021 shift register of the eight buttons. While strobe is 1 it loads the buttons; each
+// read (clock) then shifts the next button out; after the eighth, it gives 1s.
+component standard_controller {
+  in buttons: u8;
+  in strobe: u1;
+  in clock: u1; // 1: the console reads this controller in this tick
+  out data: u1; // 1: the button being read is pressed
+
+  reg shift: u8;
+
+  comb {
+    data = strobe == 1 ? buttons[0] : shift[0];
+  }
+
+  tick {
+    if strobe == 1 {
+      shift = buttons;
+    } else if clock == 1 {
+      shift = cat(1'b1, shift[7:1]);
+    }
+  }
+}
+
+// The television: draws each pixel that the PPU produces in the colour of the NTSC palette (palette.ugm), and
+// marks the frame complete after the last pixel of line 239.
+component ntsc_tv {
+  in valid: u1;
+  in x: u8;
+  in y: u8;
+  in color: u6;
+  in emphasis: u3;
+  out frame: u1;
+
+  mem picture: u24[61440];
+  reg done: u1;
+
+  comb {
+    frame = done;
+  }
+
+  tick {
+    done = 0;
+    if valid == 1 && y < 240 {
+      picture[cat(y, x)] = NTSC_PALETTE[cat(emphasis, color)];
+      if x == 255 && y == 239 {
+        done = 1;
+      }
+    }
+  }
+}
+
+// The audio output: the average of the 2A03's output over each 40 processor cycles, as a signed 16-bit sample.
+component audio_sampler {
+  in cpu_end: u1;
+  in input: u16;
+  out strobe: u1;
+  out level: u16;
+
+  reg count: u6;
+  reg sum: u22;
+  reg sample: u16;
+  reg ready: u1;
+
+  comb {
+    strobe = ready;
+    level = sample;
+  }
+
+  tick {
+    ready = 0;
+    if cpu_end == 1 {
+      let total: u22 = sum + zext(input, 22);
+      if count == 39 {
+        sample = (total / 40)[15:0] ^ 0x8000;
+        ready = 1;
+        sum = 0;
+        count = 0;
+      } else {
+        sum = total;
+        count = count + 1;
+      }
+    }
+  }
+}
