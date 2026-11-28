@@ -13,10 +13,10 @@
 // font is of fixed pitch and has one face: of the text styles (S8.7), reverse video is drawn, and bold and italic
 // are drawn as roman; colours are not drawn.
 //
-// The story file is the `story` memory, which the person supplies. Typed keys are the bits of `keys`: KEYMAP gives
-// the character of each bit. Randomness is an input: the generator is seeded from `entropy` when the machine
-// starts and when a story asks for random numbers again (S2.4). A saved game is the `saved` memory, which the host
-// keeps; its layout is this machine's own (see save_game).
+// The story file is the `story` memory, which the person supplies. Typed keys are the bits of `keys`: KEYMAP gives the
+// character of each bit, and each root declares it to the host as a keyboard. Randomness is an input: the generator is
+// seeded from `entropy` when the machine starts and when a story asks for random numbers again (S2.4). A saved game is
+// the `saved` memory, which the host keeps; its layout is this machine's own (see save_game).
 //
 // Not described yet: versions 1, 2, 6 and 7; characters beyond ASCII, which are drawn as "?" (S3.8); the timed
 // input of read and read_char, whose routines are never called; the transcript of output stream 2, whose bit in
@@ -1332,7 +1332,7 @@ component zmachine(
       0x0A => { restore_undo(); }                                                                           // restore_undo
       0x0B => { put(a >= 32 && a <= 126 ? a[9:0] : 0x3F); }                                                 // print_unicode
       0x0C => { store(unicode_support(a)); }                                                                // check_unicode
-      _ => { }                                                                                               // set_true_colour, and those of version 6
+      _ => { }                                                                                               // the others
     }
   }
 
@@ -1599,6 +1599,7 @@ component zmachine_v3 {
   host video screen(memory = z.fb, width = 640, height = 200, frame = z.frame);
   host media story(memory = z.story);
   host save saved(memory = z.saved);
+  host keyboard typing(input = keys, chars = zmachine.KEYMAP);
 
   comb {
     z.keys = keys;
@@ -1616,6 +1617,7 @@ component zmachine_v4 {
   host video screen(memory = z.fb, width = 640, height = 200, frame = z.frame);
   host media story(memory = z.story);
   host save saved(memory = z.saved);
+  host keyboard typing(input = keys, chars = zmachine.KEYMAP);
 
   comb {
     z.keys = keys;
@@ -1633,6 +1635,7 @@ component zmachine_v5 {
   host video screen(memory = z.fb, width = 640, height = 200, frame = z.frame);
   host media story(memory = z.story);
   host save saved(memory = z.saved);
+  host keyboard typing(input = keys, chars = zmachine.KEYMAP);
 
   comb {
     z.keys = keys;
@@ -1650,6 +1653,7 @@ component zmachine_v8 {
   host video screen(memory = z.fb, width = 640, height = 200, frame = z.frame);
   host media story(memory = z.story);
   host save saved(memory = z.saved);
+  host keyboard typing(input = keys, chars = zmachine.KEYMAP);
 
   comb {
     z.keys = keys;

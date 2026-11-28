@@ -86,7 +86,7 @@ class Elaborator {
   private combAssigns: { assign: I.CombAssign; pos: Pos }[] = [];
   private driven = new Map<number, Pos>();
   private ticks: I.TickBody[] = [];
-  private host: I.HostInterface = { clock: null, inputs: [], outputs: [], video: [], audio: [], media: [], save: [] };
+  private host: I.HostInterface = { clock: null, inputs: [], outputs: [], video: [], audio: [], media: [], save: [], keyboard: [] };
 
   constructor(sources: Source[]) {
     for (const src of sources) {
@@ -562,13 +562,35 @@ class Elaborator {
         case 'save':
           this.host[m.kind].push({ name: m.name, mem: this.hostMem(single(take('memory')), root) });
           break;
+        case 'keyboard': {
+          const input = this.hostSignal(single(take('input')), root, null);
+          const list = take('chars');
+          const chars = this.hostTable(list, root);
+          if (this.signals[input].role !== 'input') throw err('"input" is an "in" port of the root', list.pos);
+          if (chars.length > this.signals[input].width) throw err(`"chars" gives ${chars.length} keys; the input has ${this.signals[input].width} bits`, list.pos);
+          if (chars.some((c) => c > 0x10ffff)) throw err('a character is a Unicode code point, at most 0x10FFFF', list.pos);
+          if (this.host.keyboard.some((k) => k.input === input)) throw err('the input already has a keyboard', m.pos);
+          this.host.keyboard.push({ name: m.name, input, chars });
+          break;
+        }
         default:
-          throw err(`unknown host declaration "${m.kind}"; expected clock, video, audio, media or save`, m.pos);
+          throw err(`unknown host declaration "${m.kind}"; expected clock, video, audio, media, save or keyboard`, m.pos);
       }
       for (const [key, a] of args) throw err(`host ${m.kind} does not take "${key}"`, a.pos);
-      const all = [...this.host.video, ...this.host.audio, ...this.host.media, ...this.host.save];
+      const all = [...this.host.video, ...this.host.audio, ...this.host.media, ...this.host.save, ...this.host.keyboard];
       if (all.filter((x) => x.name === m.name).length > 1) throw err(`host name "${m.name}" is used twice`, m.pos);
     }
+  }
+
+  // The values of a list of constants, or of a constant table: NAME, or C.NAME, a table of component C.
+  private hostTable(a: S.HostArg, root: Inst): number[] {
+    if (Array.isArray(a.value)) return a.value.map((e) => this.intConst(e, root.scope));
+    const e = a.value;
+    const ref = e.k === 'name' ? this.constRef(e.name, root.scope, e.pos)
+      : e.k === 'member' && this.components.has(e.obj) ? this.qualifiedConst(this.components.get(e.obj)!, e.name, e.pos)
+      : null;
+    if (!ref || ref.k !== 'table') throw err(`"${a.key}" is a list of constants or a constant table`, a.pos);
+    return this.tables[ref.table].values.map(Number);
   }
 
   private hostMem(e: S.Expr, root: Inst): number {

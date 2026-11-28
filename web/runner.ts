@@ -31,6 +31,24 @@ let slice = 256; // ticks per call to run, adapted so that each call is short
 let lastSave = new Map<string, string>();
 let measured = { wall: 0, tick: 0, rate: 0 };
 let timer: ReturnType<typeof setTimeout> | null = null;
+// Each change of an input holds for at least one video frame (one tick, for a description without video), so that a
+// key pressed and released between two frames is seen: a change of an input that has already changed since the
+// last frame waits in `queued`, in order, until a frame has passed.
+let changed = new Set<string>();
+let queued: { name: string; value: bigint }[] = [];
+
+function setInput(name: string, value: bigint): void {
+  if (changed.has(name)) return void queued.push({ name, value });
+  session!.setInput(name, value);
+  changed.add(name);
+}
+
+function framePassed(): void {
+  changed = new Set();
+  const waiting = queued;
+  queued = [];
+  for (const q of waiting) setInput(q.name, q.value);
+}
 
 // The compiled tier runs only programs that the build generated from the repository's descriptions
 // (compiled/<key>.js, listed in compiled/index.js): the worker never evaluates generated code.
@@ -78,6 +96,8 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
 
 function startSession(from: SaveState | null): void {
   session = tier ? new Session(design!, tier) : new Session(design!);
+  changed = new Set();
+  queued = [];
   run = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   generation = 0;
   tickBase = 0;
@@ -103,9 +123,10 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
   const start = performance.now();
   while (left > 0) {
     const t0 = performance.now();
-    const out = s.run(Math.min(left, slice), { untilFrame });
+    const out = s.run(Math.min(left, slice), { untilFrame: untilFrame || queued.length > 0 });
     const dt = performance.now() - t0;
     left -= out.ticks;
+    if (out.frames.length > 0 || (s.info.video.length === 0 && out.ticks > 0)) framePassed();
     for (const f of out.frames) latest.set(f.name, f);
     out.audio.forEach((a, k) => a.channels.forEach((c, j) => audio[k][j].push(c)));
     if (dt < 1 && out.ticks === slice) slice *= 2;
@@ -272,7 +293,7 @@ async function handle(m: ToRunner): Promise<void> {
         paceTick = session.tick;
         return;
       case 'input':
-        return session.setInput(m.name, m.value);
+        return setInput(m.name, m.value);
       case 'load':
         session.load(m.name, m.bytes);
         if (session.info.save.some((x) => x.name === m.name)) lastSave.set(m.name, sha256(session.read(m.name)));

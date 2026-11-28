@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Session } from '../src/index.ts';
+import { elaborate, Session } from '../src/index.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { design, root } from './load.ts';
@@ -28,7 +28,26 @@ test('the host learns everything it needs from info', () => {
     audio: [{ name: 'speaker', rate: { num: 15360n, den: 1n }, channels: [{ name: 'level', bits: 16 }] }],
     media: [{ name: 'cartridge', bytes: 32 }],
     save: [{ name: 'counter', bytes: 2 }],
+    keyboard: [],
   });
+});
+
+test('a keyboard declares the character that the key of each bit of an input types', () => {
+  const source = (decl: string) => [{ file: 'k.ugm', text: `
+    const KEYS: u8[3] = ["a", 13, 0];
+    component typist {
+      in keys: u4;
+      in other: u2;
+      reg r: u1;
+      ${decl}
+      tick { r = keys[0]; }
+    }` }];
+  const s = new Session(elaborate(source('host keyboard typing(input = keys, chars = KEYS);'), 'typist'));
+  assert.deepEqual(s.info.keyboard, [{ name: 'typing', input: 'keys', chars: [0x61, 13, 0] }]);
+  assert.deepEqual(new Session(elaborate(source('host keyboard t(input = other, chars = [8, 32]);'), 'typist')).info.keyboard,
+    [{ name: 't', input: 'other', chars: [8, 32] }]);
+  assert.throws(() => elaborate(source('host keyboard t(input = other, chars = KEYS);'), 'typist'), /gives 3 keys; the input has 2 bits/);
+  assert.throws(() => elaborate(source('host keyboard t(input = keys, chars = 5);'), 'typist'), /a list of constants or a constant table/);
 });
 
 test('pixels: one RGBA frame per frame signal, holding the video memory', () => {

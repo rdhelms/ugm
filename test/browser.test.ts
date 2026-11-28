@@ -10,6 +10,7 @@ import { serve } from '../web/serve.ts';
 import { machines } from '../web/build.ts';
 import { declaredPolicy, staticPolicy } from '../web/site/pages.ts';
 import { root } from './load.ts';
+import { screenReader } from '../checks/zmachine-czech.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -284,6 +285,46 @@ describe('the browser host', () => {
     await pausedState(page);
     const grey = await page.$eval('canvas[data-name="screen"]', (c) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(3, 3, 1, 1).data));
     assert.deepEqual(grey, [240, 240, 240, 255]);
+    await context.close();
+  });
+
+  test('typing sets the bits of a declared keyboard: a Z-machine story assembled here prints back each line typed', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=zmachine');
+    await page.selectOption('#root', 'zmachine_v5');
+    await page.click('#root-go');
+    await ready(page);
+    // Every bit of `keys` is bound to its character, and the bits of `entropy` to keys that type none.
+    assert.equal(await page.textContent('#bindings tr:has(td:text-is("keys")):has(td:text-is("7")) button'), 'types h');
+    assert.doesNotMatch((await page.$$eval('#bindings tr', (rows) => rows.filter((r) => r.textContent!.startsWith('entropy')).map((r) => r.textContent).join())), /Key|Digit|Space|Enter/);
+    // Version 5: the text buffer at 0x380, then from 0x400: storeb 0x380 1 0; aread 0x380 0 -> g0; loadb 0x380 1
+    // -> g1; print_table 0x382 g1; new_line; jump to 0x400.
+    const story = new Uint8Array(0x800);
+    const word = (at: number, v: number) => { story[at] = v >> 8; story[at + 1] = v & 0xff; };
+    story[0] = 5;
+    for (const at of [0x04, 0x06, 0x0e]) word(at, 0x400);
+    word(0x0a, 0x40);
+    word(0x0c, 0x100);
+    word(0x1a, story.length / 4);
+    story[0x380] = 40;
+    story.set([0xe2, 0x17, 0x03, 0x80, 0x01, 0x00, 0xe4, 0x1f, 0x03, 0x80, 0x00, 0x10, 0xd0, 0x1f, 0x03, 0x80, 0x01, 0x11,
+      0xfe, 0x2f, 0x03, 0x82, 0x11, 0xbb, 0x8c, 0xff, 0xe7], 0x400);
+    const file = join(scratch, 'echo.z5');
+    writeFileSync(file, story);
+    await page.setInputFiles('input[data-media="story"]', file);
+    await page.click('#reset');
+    await ready(page);
+    await page.click('canvas[data-name="screen"]');
+    await page.keyboard.type('Hello, world?'); // each key is released at once, and uppercase letters type lowercase keys
+    await page.keyboard.press('Enter');
+    const read = screenReader(readFileSync(join(root, 'machines/kit/font.ugm'), 'utf8'));
+    let rows: string[] = [];
+    for (let k = 0; k < 100 && rows[1] !== 'hello, world?'; k++) {
+      await page.waitForTimeout(50);
+      const rgba = await page.$eval('canvas[data-name="screen"]', (c) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 640, 200).data));
+      rows = read(Uint8Array.from(rgba));
+    }
+    assert.deepEqual(rows.slice(0, 3), ['hello, world?', 'hello, world?', '_']);
     await context.close();
   });
 

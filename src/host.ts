@@ -9,6 +9,8 @@
 //   pixels   each tick in which a `host video` frame signal is 1, run returns the video memory as an RGBA frame.
 //   sound    each tick in which a `host audio` strobe signal is 1, run returns one sample from each channel.
 //   outputs  the host reads the root's `out` ports with output.
+//   keyboard a `host keyboard` says which character the key of each bit of an input types, so that a host can set
+//            those bits from the keys a person types (`info.keyboard`).
 // Every input and every load is recorded, with the tick before which it took effect, in `log`. Running the same
 // Design from its initial state with the same log gives the same states, frames, and samples on every host and on
 // every tier (executor.ts); the reference interpreter is the tier unless the host chooses another.
@@ -26,6 +28,7 @@ export type HostInfo = {
   audio: { name: string; rate: Rational; channels: { name: string; bits: number }[] }[]; // rate: samples per second
   media: { name: string; bytes: number }[]; // bytes: the most bytes the memory holds
   save: { name: string; bytes: number }[];
+  keyboard: { name: string; input: string; chars: number[] }[]; // chars[k]: the character of bit k of input (ir.ts)
 };
 
 export type InputEvent =
@@ -59,6 +62,7 @@ export class Session {
       audio: h.audio.map((a) => ({ name: a.name, rate: a.rate, channels: a.channels.map((c) => ({ name: design.signals[c].path, bits: design.signals[c].width })) })),
       media: h.media.map(store),
       save: h.save.map(store),
+      keyboard: h.keyboard.map((k) => ({ name: k.name, input: design.signals[k.input].path, chars: k.chars })),
     };
     this.watch = [...new Set([...h.video.map((v) => v.frame), ...h.audio.map((a) => a.strobe)])];
   }

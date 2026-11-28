@@ -69,6 +69,9 @@ export type Rational = { num: bigint; den: bigint };
 export type Video = { name: string; mem: number; width: number; height: number; frame: number };
 export type Audio = { name: string; rate: Rational; strobe: number; channels: number[] };
 export type Storage = { name: string; mem: number };
+// A keyboard: bit k of the `in` port `input` is 1 while the person holds the key that types character chars[k], a
+// Unicode code point, with 8 for backspace and 13 for return; 0: no key of the keyboard sets bit k.
+export type Keyboard = { name: string; input: number; chars: number[] };
 
 // What the machine offers the host. Nothing else crosses the host boundary.
 export type HostInterface = {
@@ -79,6 +82,7 @@ export type HostInterface = {
   audio: Audio[];
   media: Storage[]; // memories whose content the host supplies
   save: Storage[]; // memories that the host keeps from one session to the next
+  keyboard: Keyboard[]; // inputs whose bits are keys that type characters
 };
 
 export type Design = {

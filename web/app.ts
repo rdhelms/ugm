@@ -4,7 +4,7 @@
 // works the same way for every description.
 
 import * as store from './store.ts';
-import { Controls, defaultBindings, describePad, type Binding } from './controls.ts';
+import { Controls, defaultBindings, describeKey, describePad, type Binding } from './controls.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import type { HostInfo, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
@@ -77,7 +77,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   buildScreens(info);
   await buildSpeakers(info);
   const stored = await store.get<Binding[]>(keyOf.bindings(root));
-  controls = new Controls(info.inputs, stored ?? defaultBindings(info.inputs), (name, value) => {
+  controls = new Controls(info.inputs, stored ?? defaultBindings(info.inputs, info.keyboard), (name, value) => {
     post({ t: 'input', name, value });
     renderHeld();
   });
@@ -295,7 +295,7 @@ function renderBindings(): void {
     renderBindings();
   };
   body.replaceChildren(...c.bindings.map((b) => {
-    const key = make('button', { textContent: b.key ?? '—', className: 'button small' });
+    const key = make('button', { textContent: describeKey(b), className: 'button small' });
     key.onclick = () => {
       key.textContent = 'press a key…';
       c.bindNext(b, 'key', saveBindings);
@@ -323,7 +323,8 @@ const typing = (t: EventTarget | null) => t instanceof HTMLInputElement || t ins
 window.addEventListener('keydown', (e) => {
   resumeSound();
   if (typing(e.target)) return;
-  if (controls?.keyDown(e.code)) e.preventDefault();
+  // A key typed with Control, Alt or Meta is a shortcut of the browser, not a character.
+  if (controls?.keyDown(e.code, e.ctrlKey || e.altKey || e.metaKey ? '' : e.key)) e.preventDefault();
 });
 window.addEventListener('keyup', (e) => {
   if (controls?.keyUp(e.code)) e.preventDefault();
@@ -417,7 +418,7 @@ el('sound').onclick = resumeSound;
 el('snapshot').onclick = () => post({ t: 'snapshot' });
 el('bindings-reset').onclick = () => {
   if (!controls || !opened) return;
-  controls.bindings = defaultBindings(opened.info.inputs);
+  controls.bindings = defaultBindings(opened.info.inputs, opened.info.keyboard);
   void store.remove(keyOf.bindings(opened.root));
   renderBindings();
 };
