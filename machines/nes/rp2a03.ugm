@@ -7,9 +7,9 @@
 // sampled and writes take effect.
 //
 // Sources: the NESdev wiki pages "CPU memory map", "2A03", "DMA", "APU" and "Standard controller".
-// Evidence: test/nes.test.ts (test programs written for this project, with expectations written from those
-// documents) and the SingleStepTests 65x02 "nes6502" corpus for the core with decimal_enable = 0
-// (test/rp2a03.test.ts).
+// Evidence: test/nes.test.ts and test/nes-apu.test.ts (test programs written for this project, with expectations
+// written from those documents; nes-apu.test.ts checks the DMC and OAM DMA timing) and the SingleStepTests 65x02
+// "nes6502" corpus for the core with decimal_enable = 0 (checks/mos6502-singlestep.ts).
 
 component rp2a03 {
   in clock_enable: u1;
@@ -30,6 +30,7 @@ component rp2a03 {
   inst sound: apu;
 
   reg strobe: u1;
+  reg last_data: u8; // the data bus in the last cycle that did not read $4015: bit 5 of a $4015 read (open bus)
   reg put: u1; // the APU cycle parity: DMA reads in get cycles (0) and writes in put cycles (1)
 
   // OAM DMA.
@@ -59,7 +60,7 @@ component rp2a03 {
     dout = oam_put ? oam_data : core.dout;
     reg_access = core.addr[15:5] == 0x200 && core.addr[4:0] < 0x18 && !dmc_get && !oam_get && !oam_put;
     internal_read = reg_access & core.rw & (core.addr[4:0] == 0x15);
-    data = internal_read ? sound.status : din;
+    data = internal_read ? cat(sound.status[7:6], last_data[5], sound.status[4:0]) : din;
     core.din = data;
     core.clock_enable = clock_enable;
     core.irq = irq | sound.irq;
@@ -102,7 +103,7 @@ component rp2a03 {
       } else if oam_put == 1 {
         oam_have = 0;
         oam_count = oam_count + 1;
-        if oam_count == 255 {
+        if oam_count == 256 { // the 256th byte is written
           oam_active = 0;
         }
       }
@@ -110,7 +111,10 @@ component rp2a03 {
         dmc_state = 3; // the dummy cycle has passed
       }
     }
-    if sound.dmc_request == 1 && dmc_state == 0 {
+    if internal_read == 0 {
+      last_data = rw == 1 ? data : dout;
+    }
+    if sound.dmc_request == 1 && dmc_state == 0 && dmc_get == 0 { // a request is taken in a cycle that completes none
       dmc_state = 1;
     }
     if dma_wanted == 1 && halted == 0 && core.rw == 1 {
