@@ -380,12 +380,12 @@ test('a program built ahead of time as a module runs its Design without evaluati
 
 // Every word of the generated source, apart from numeric literals.
 const VOCABULARY = new RegExp(`^(?:${[
-  'use', 'strict', 'const', 'let', 'var', 'return', 'function', 'if', 'else', 'switch', 'case', 'default', 'break', 'for', 'true',
+  'use', 'strict', 'const', 'let', 'var', 'return', 'function', 'if', 'else', 'switch', 'case', 'default', 'break', 'for', 'true', 'false',
   'Number', 'BigInt', 'asUintN', 'asIntN', 'Math', 'imul',
   'sx', 'amt', 'divu', 'remu', 'shl', 'shr', 'sar', 'bdivu', 'bremu', 'bshl', 'bshr', 'bsar',
   'a', 'b', 'w', 'm', 'i', 'v', 'k', 'n', 'ticks', 'watch', 'visit', 'create', 'R', 'RW', 'S', 'SW', 'M', 'T', 'D',
-  'settle', 'clock', 'run', 'runWatching', 'getReg', 'setReg', 'getSig', 'setSig', 'length',
-  '[lrsMTDFPB]\\d+', 'r[MT]\\d+b?', '\\$[ikjmc]\\d+',
+  'settle', 'settleNeeded', 'settleRest', 'E', 'clock', 'refresh', 'invalidate', 'stale', 'run', 'runWatching', 'getReg', 'setReg', 'getSig', 'setSig', 'length',
+  '[lrsMTDFPBG]\\d+', 'r[MT]\\d+b?', '\\$[ikjmcve]\\d+',
 ].join('|')})$`);
 
 test('generated source is made only of a fixed vocabulary, so no text of a description reaches it', () => {
