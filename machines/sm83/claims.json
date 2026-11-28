@@ -5,7 +5,7 @@
     {
       "id": "every-opcode-matches-singlesteptests",
       "subject": "sm83",
-      "statement": "Every one of the 500 opcodes in the SingleStepTests sm83 corpus (v1: the 244 unprefixed opcodes other than CB and the 11 that the SM83 does not define, and all 256 opcodes after CB) matches every case: the address, data and kind of every machine cycle, and the final registers (including IME and EI's pending IME) and RAM.",
+      "statement": "499 of the 500 opcodes in the SingleStepTests sm83 corpus (v1: the 244 unprefixed opcodes other than CB and the 11 that the SM83 does not define, and all 256 opcodes after CB) match every case: the address, data and kind of every machine cycle, and the final registers (including IME and EI's pending IME) and RAM. The one that does not is HALT (76): the corpus lists the halted cycles as internal cycles on HALT's own address, and the description repeats the fetch of the next opcode in them, as the mooneye test suite's HALT timing tests on machines/dmg require.",
       "evidence": "corpus",
       "source": {
         "name": "SingleStepTests sm83",
@@ -14,12 +14,12 @@
         "licence": "MIT"
       },
       "check": "sm83-singlesteptests",
-      "expect": { "unit": "opcode", "total": 500, "passing": 500 }
+      "expect": { "unit": "opcode", "total": 500, "passing": 499 }
     },
     {
       "id": "compiled-tier-matches-singlesteptests",
       "subject": "sm83",
-      "statement": "On the compiled tier (src/compile.ts), every one of the 500 opcodes in the SingleStepTests sm83 corpus (v1) matches every case, checked exactly as on the reference interpreter.",
+      "statement": "On the compiled tier (src/compile.ts), 499 of the 500 opcodes in the SingleStepTests sm83 corpus (v1) match every case, checked exactly as on the reference interpreter; the one that does not is HALT (76), as on the reference interpreter.",
       "evidence": "corpus",
       "source": {
         "name": "SingleStepTests sm83",
@@ -28,7 +28,7 @@
         "licence": "MIT"
       },
       "check": "sm83-singlesteptests-compiled",
-      "expect": { "unit": "opcode", "total": 500, "passing": 500 }
+      "expect": { "unit": "opcode", "total": 500, "passing": 499 }
     }
   ]
 }

@@ -13,8 +13,16 @@
 // Each instruction's first machine cycle fetches its opcode. (On the chip that fetch overlaps the last cycle of the
 // instruction before; the count of machine cycles is the same.)
 //
-// Interrupts: `irq` holds the interrupt requests that are enabled (IE & IF), bit 0 VBlank to bit 4 joypad. In the
-// cycle that chooses the interrupt to serve, `ack` has that interrupt's bit set, so that its request is cleared.
+// Interrupts: `irq` holds the interrupt requests that are enabled (IE & IF), bit 0 VBlank to bit 4 joypad. The
+// processor checks for them at the end of each opcode fetch (GBCTR: "IR, intr = fetch_cycle(addr=PC)"): with IME = 1
+// and a request present then, the fetched opcode is discarded, PC is not advanced, and that fetch becomes the first
+// of the dispatch's five machine cycles. In the cycle that chooses the interrupt to serve, `ack` has that
+// interrupt's bit set, so that its request is cleared.
+//
+// HALT: while halted, the processor repeats the fetch of the opcode after HALT without advancing PC, until a request
+// is present at the end of one; that fetch then completes as any other does (with IME = 1 it becomes the dispatch's
+// first cycle). The evidence for this timing is the mooneye test suite's HALT and interrupt timing tests run on
+// machines/dmg (halt_ime0_nointr_timing, halt_ime1_timing2-GS, di_timing-GS, timer/rapid_toggle).
 //
 // Evidence: checks/sm83-singlestep.ts runs the SingleStepTests sm83 corpus against this description (claims.json).
 
@@ -38,7 +46,7 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
 
   // What the processor is doing between instructions.
   const RUN: u2 = 0; // executing instructions
-  const HALTED: u2 = 1; // after HALT, until an interrupt is requested
+  const HALTED: u2 = 1; // after HALT, until an interrupt is requested; the processor keeps fetching the next opcode
   const STOPPED: u2 = 2; // after STOP, until an interrupt is requested
   const DISPATCH: u2 = 3; // serving an interrupt
 
@@ -87,13 +95,22 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
       if state == DISPATCH {
         step = step + 1;
         dispatch();
-      } else if state != RUN {
-        // halted or stopped: idle until an interrupt is requested
+      } else if state == STOPPED {
+        // stopped: idle until an interrupt is requested
         if irq != 0 {
           state = RUN;
-          boundary();
+          fetch();
         }
+      } else if state == HALTED && irq == 0 {
+        // halted: the fetch of the opcode after HALT repeats, without advancing PC, until an interrupt is requested
+      } else if cycle == FETCH && ime == 1 && irq != 0 {
+        // an interrupt requested by the end of the opcode fetch is served instead: the opcode is discarded and
+        // PC is not advanced; this fetch is the first of the dispatch's five machine cycles
+        state = DISPATCH;
+        step = 1;
+        dispatch();
       } else if cycle == FETCH {
+        state = RUN;
         opcode = din;
         prefixed = 0;
         step = 0;
@@ -121,29 +138,23 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   proc write(at: u16, v: u8) { cycle = WRITE; ab = at; dout = v; }
   proc idle() { cycle = IDLE; }
 
-  // Ends the instruction: the next cycle fetches the next opcode, or begins serving an interrupt.
+  // Ends the instruction: the next cycle fetches the next opcode (which an interrupt may replace; see tick).
   proc done() {
     if ime_next == 1 {
       ime_next = 0;
       ime = 1;
     }
-    boundary();
+    fetch();
   }
 
-  proc boundary() {
-    if ime == 1 && irq != 0 {
-      state = DISPATCH;
-      step = 0;
-      idle();
-    } else {
-      cycle = FETCH;
-      ab = pc;
-    }
+  proc fetch() {
+    cycle = FETCH;
+    ab = pc;
   }
 
-  // Serving an interrupt: two internal cycles, PC pushed high byte first, then PC set to the vector. The
-  // interrupt is chosen after the high byte is pushed, so a push that clears IE leaves no interrupt to serve and
-  // PC becomes 0.
+  // Serving an interrupt: the discarded opcode fetch, an internal cycle, PC pushed high byte first, then PC set to
+  // the vector in an internal cycle. The interrupt is chosen after the high byte is pushed, so a push that clears IE
+  // leaves no interrupt to serve and PC becomes 0.
   proc dispatch() {
     match step {
       1 => { idle(); }
@@ -445,13 +456,13 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
           ime = 1;
         }
         if ime == 1 && irq != 0 {
-          boundary();
+          fetch();
         } else if ime == 0 && irq != 0 {
           halt_bug = 1;
           done();
         } else {
           state = HALTED;
-          idle();
+          fetch();
         }
       }
       0b01??_???? => { // LD r,r'  LD r,(HL)  LD (HL),r
