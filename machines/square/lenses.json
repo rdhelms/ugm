@@ -1,0 +1,62 @@
+{
+  "machine": "square",
+  "root": "square",
+  "content": {
+    "cartridge": "cartridge.bin"
+  },
+  "lenses": [
+    {
+      "name": "palette",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 0,
+      "view": {
+        "array": 8,
+        "stride": 24,
+        "of": {
+          "uint": 24
+        }
+      }
+    },
+    {
+      "name": "sprite",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 192,
+      "view": {
+        "array": 8,
+        "stride": 8,
+        "of": {
+          "array": 8,
+          "stride": -1,
+          "start": 7,
+          "of": {
+            "uint": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "frame count",
+      "target": {
+        "storage": "counter"
+      },
+      "at": 0,
+      "view": {
+        "uint": 16
+      }
+    },
+    {
+      "name": "position",
+      "target": {
+        "register": "x"
+      },
+      "at": 0,
+      "view": {
+        "uint": 6
+      }
+    }
+  ]
+}
