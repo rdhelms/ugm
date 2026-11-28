@@ -9,16 +9,20 @@
 // instruction set); Bruce Clark's "Decimal Mode" tutorial (NMOS decimal-mode flags); the "NMOS 6510 Unintended
 // Opcodes" document (operations outside the documented set). The constant 0xEE of ANE and LXA and the bus
 // cycles of JAM are those of the SingleStepTests corpus.
-// Evidence: test/mos6502.test.ts runs every opcode of this description against every case of the
-// SingleStepTests 65x02 corpus (bus cycles and final state), with the inputs below tied to their inactive levels
-// and decimal_enable = 1.
+// Evidence: the claims in claims.json, rerun by checks/mos6502-singlestep.ts: every opcode against every case of
+// the SingleStepTests 65x02 corpus (bus cycles and final state), with the inputs below tied to their inactive
+// levels; and, with decimal_enable = 0, every case of the corpus's nes6502 set for the opcodes that use decimal
+// arithmetic.
 //
-// The inputs clock_enable, decimal_enable, irq, nmi, res and rdy are described from the MCS6500 manuals and the
+// The inputs clock_enable, irq, nmi, res and rdy are described from the MCS6500 manuals and the
 // NESdev wiki pages "CPU interrupts" and "CPU pin out and signal description". Their evidence is
 // test/mos6502-pins.test.ts, whose expected bus cycles are written from those documents, not recorded from
 // hardware. Not described: the SO input.
 
-component mos6502 {
+// decimal_enable: 1, the D flag selects decimal arithmetic in ADC, SBC and ARR, as on the MOS 6502. 0, these
+// instructions always compute in binary, as on processors whose decimal circuit is disconnected, such as the
+// core of the NES's 2A03 (the D flag still exists).
+component mos6502(decimal_enable: u1 = 1) {
   // Addressing sequences.
   const IMP: u5 = 0;   // implied and accumulator
   const IMM: u5 = 1;
@@ -182,9 +186,6 @@ component mos6502 {
   // 1: this tick is one bus cycle of the processor. 0: the processor holds every register, so that a machine
   // whose tick is shorter than a bus cycle can run the processor at a fraction of its tick rate.
   in clock_enable: u1;
-  // 1: the D flag selects decimal arithmetic in ADC, SBC and ARR, as on the MOS 6502. 0: these instructions
-  // always compute in binary, as on processors whose decimal circuit is disconnected (the D flag still exists).
-  in decimal_enable: u1;
   // The interrupt and control pins, each 1 when the pin is at its active level.
   in irq: u1; // the /IRQ pin is low: an interrupt is requested while I == 0, for as long as the pin stays low
   in nmi: u1; // the /NMI pin is low: a change from 0 to 1 requests a non-maskable interrupt

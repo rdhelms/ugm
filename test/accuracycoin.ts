@@ -9,9 +9,9 @@
 // Run directly (node --use-env-proxy test/accuracycoin.ts) to run every test, as pressing Start on the menu does,
 // and print each result; this takes hours on the reference interpreter.
 
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { Session, type Design } from '../src/index.ts';
-import { cached } from './corpus.ts';
+import { nodeEnv } from './corpus.ts';
 import { design } from './load.ts';
 
 export const COMMIT = 'fa5e13463e497626cc3c460662f9d56a08d75603';
@@ -19,15 +19,15 @@ const BASE = `https://raw.githubusercontent.com/100thCoin/AccuracyCoin/${COMMIT}
 const ROM_SHA256 = '76081aeafa8e0df857eb7cace90a826cb562282aabed3b42123d5b8bd9a9d622';
 
 export async function rom(): Promise<Uint8Array> {
-  const bytes = new Uint8Array(readFileSync(await cached(`${BASE}/AccuracyCoin.nes`, `accuracycoin/${COMMIT}/AccuracyCoin.nes`)));
-  const digest = Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
+  const bytes = await nodeEnv.fetch(`${BASE}/AccuracyCoin.nes`);
+  const digest = createHash('sha256').update(bytes).digest('hex');
   if (digest !== ROM_SHA256) throw new Error(`AccuracyCoin.nes has SHA-256 ${digest}, expected ${ROM_SHA256}`);
   return bytes;
 }
 
 // Result byte address -> test name.
 export async function resultNames(): Promise<Map<number, string>> {
-  const source = readFileSync(await cached(`${BASE}/AccuracyCoin.asm`, `accuracycoin/${COMMIT}/AccuracyCoin.asm`), 'utf8');
+  const source = new TextDecoder().decode(await nodeEnv.fetch(`${BASE}/AccuracyCoin.asm`));
   const names = new Map<number, string>();
   for (const m of source.matchAll(/^result_(\w+)\s*=\s*\$([0-9A-Fa-f]+)/gm)) {
     const at = parseInt(m[2], 16);
@@ -65,7 +65,7 @@ export class AccuracyCoin {
   }
 
   ram(at: number): number {
-    return Number(this.s.machine.mems[this.s.machine.memSlot('ram')][at & 0x7ff]);
+    return Number(this.s.machine.memValue(this.s.machine.memSlot('ram'), at & 0x7ff));
   }
 
   results(names: Map<number, string>): Result[] {

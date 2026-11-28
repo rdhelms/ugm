@@ -1,0 +1,20 @@
+{
+  "machine": "z80",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-opcode-matches-singlesteptests",
+      "subject": "z80",
+      "statement": "Every one of the 1604 opcodes in the SingleStepTests Z80 corpus (v1: unprefixed, CB, DD, FD, ED, DD CB and FD CB) matches every case: the address bus, data bus, RD, WR, MREQ and IORQ after every T-state, the I/O transfers, and the final registers (including WZ, Q, the interrupt flip-flops and the EI and LD A,I/R states) and RAM.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests Z80",
+        "url": "https://github.com/SingleStepTests/z80",
+        "revision": "ebe1875d48f374bcfd4b505d8eb8ee751568b5f7",
+        "licence": "MIT"
+      },
+      "check": "z80-singlesteptests",
+      "expect": { "unit": "opcode", "total": 1604, "passing": 1604 }
+    }
+  ]
+}

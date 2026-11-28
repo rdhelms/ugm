@@ -26,7 +26,7 @@ component rp2a03 {
   out audio: u16; // the mixed output of the APU's channels, 0..65535
   out internal_read: u1; // 1: this cycle reads a register inside the 2A03 ($4015), which does not drive the bus
 
-  inst core: mos6502;
+  inst core: mos6502(decimal_enable = 0);
   inst sound: apu;
 
   reg strobe: u1;
@@ -62,7 +62,6 @@ component rp2a03 {
     data = internal_read ? sound.status : din;
     core.din = data;
     core.clock_enable = clock_enable;
-    core.decimal_enable = 0;
     core.irq = irq | sound.irq;
     core.nmi = nmi;
     core.res = res;

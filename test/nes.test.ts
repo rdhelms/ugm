@@ -24,7 +24,7 @@ function nextFrame(s: Session): VideoFrame {
   return out.frames[0];
 }
 
-const ram = (s: Session, at: number) => Number(s.machine.mems[s.machine.memSlot('ram')][at]);
+const ram = (s: Session, at: number) => Number(s.machine.memValue(s.machine.memSlot('ram'), at));
 
 test('the host learns the NES from info: NTSC master clock / 4, a 256x240 screen, the cartridge and its battery RAM', () => {
   const s = new Session(NES);

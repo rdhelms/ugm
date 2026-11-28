@@ -1,0 +1,42 @@
+{
+  "machine": "mos6502",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-opcode-matches-singlesteptests",
+      "subject": "mos6502",
+      "statement": "Every one of the 256 opcodes of the NMOS 6502 matches every case of SingleStepTests 65x02 (6502/v1): the address, data and direction of every bus cycle, and the final registers and RAM.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 65x02",
+        "url": "https://github.com/SingleStepTests/65x02",
+        "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
+        "licence": "MIT"
+      },
+      "check": "mos6502-singlesteptests",
+      "expect": {
+        "unit": "opcode",
+        "total": 256,
+        "passing": 256
+      }
+    },
+    {
+      "id": "decimal-disabled-matches-nes6502",
+      "subject": "mos6502",
+      "statement": "With decimal_enable = 0, every one of the 32 opcodes whose results depend on decimal arithmetic (ADC, SBC, RRA, ISC, ARR) matches every case of SingleStepTests 65x02 nes6502/v1, the set for the core of the NES's 2A03: the address, data and direction of every bus cycle, and the final registers and RAM.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 65x02",
+        "url": "https://github.com/SingleStepTests/65x02",
+        "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
+        "licence": "MIT"
+      },
+      "check": "nes6502-singlesteptests",
+      "expect": {
+        "unit": "opcode",
+        "total": 32,
+        "passing": 32
+      }
+    }
+  ]
+}

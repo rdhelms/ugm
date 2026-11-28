@@ -1,5 +1,5 @@
-// Checks of the 6502's interrupt and control inputs (machines/mos6502: clock_enable, decimal_enable, irq, nmi, res,
-// rdy). SingleStepTests has no cases for these inputs. The expected bus cycles here are written from the MCS6500
+// Checks of the 6502's interrupt and control inputs (machines/mos6502: clock_enable, irq, nmi, res, rdy) and of its
+// decimal_enable parameter. SingleStepTests has no cases for these inputs. The expected bus cycles here are written from the MCS6500
 // hardware manual and the NESdev wiki pages "CPU interrupts" and "CPU pin out and signal description"; they are
 // derived from documentation, not recorded from hardware.
 
@@ -8,15 +8,14 @@ import assert from 'node:assert/strict';
 import { Machine, elaborate } from '../src/index.ts';
 import { sources } from './load.ts';
 
-const BENCH = `
+const bench = (decimal: number) => `
 component pins_bench {
   in irq: u1;
   in nmi: u1;
   in res: u1;
   in rdy: u1;
   in clock_enable: u1;
-  in decimal_enable: u1;
-  inst cpu: mos6502;
+  inst cpu: mos6502(decimal_enable = ${decimal});
   inst ram: ram64k;
   wire data: u8;
   comb {
@@ -26,7 +25,6 @@ component pins_bench {
     ram.we = !cpu.rw & clock_enable;
     cpu.din = data;
     cpu.clock_enable = clock_enable;
-    cpu.decimal_enable = decimal_enable;
     cpu.irq = irq;
     cpu.nmi = nmi;
     cpu.res = res;
@@ -34,18 +32,22 @@ component pins_bench {
   }
 }`;
 
-const design = elaborate([...sources('machines/mos6502'), { file: 'pins_bench.ugm', text: BENCH }], 'pins_bench');
+const designs = [0, 1].map((decimal) =>
+  elaborate([...sources('machines/mos6502'), { file: 'pins_bench.ugm', text: bench(decimal) }], 'pins_bench'));
 
 type Cycle = string; // "R 0200" or "W 01FD"
 
 class Bench {
-  readonly m = new Machine(design);
-  private readonly ram = this.m.mems[this.m.memSlot('ram.m')];
+  readonly m: Machine;
+  private get ram(): bigint[] {
+    return this.m.mems[this.m.memSlot('ram.m')];
+  }
 
   // The processor at an instruction boundary: the next cycle fetches the opcode at pc.
-  constructor(program: Record<number, number[]>, regs: Record<string, number> = {}) {
+  constructor(program: Record<number, number[]>, regs: Record<string, number> = {}, decimal = 1) {
+    this.m = new Machine(designs[decimal]);
     for (const [at, bytes] of Object.entries(program)) bytes.forEach((b, i) => (this.ram[Number(at) + i] = BigInt(b)));
-    this.pins({ clock_enable: 1, decimal_enable: 1, rdy: 1 });
+    this.pins({ clock_enable: 1, rdy: 1 });
     const all = { pc: 0x0200, s: 0xfd, ...regs };
     for (const [name, v] of Object.entries(all)) this.m.setReg(`cpu.${name}`, BigInt(v));
     this.m.setReg('cpu.ab', BigInt(all.pc));
@@ -238,12 +240,11 @@ test('clock_enable 0 holds the processor', () => {
   assert.equal(b.reg('a'), 0x42);
 });
 
-test('decimal_enable 0: ADC and SBC compute in binary although D is set', () => {
+test('decimal_enable = 0: ADC and SBC compute in binary although D is set', () => {
   // SED; CLC; LDA #$19; ADC #$28; STA $10; SEC; LDA #$20; SBC #$01; STA $11
   const program = [0xf8, 0x18, 0xa9, 0x19, 0x69, 0x28, 0x85, 0x10, 0x38, 0xa9, 0x20, 0xe9, 0x01, 0x85, 0x11];
   const run = (enable: number) => {
-    const b = new Bench({ 0x0200: program });
-    b.pins({ decimal_enable: enable });
+    const b = new Bench({ 0x0200: program }, {}, enable);
     b.run(22);
     return [b.mem(0x10), b.mem(0x11), b.reg('d')];
   };
