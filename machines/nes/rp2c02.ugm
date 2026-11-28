@@ -9,12 +9,12 @@
 //
 // Sources: the NESdev wiki pages "PPU registers", "PPU rendering", "PPU scrolling", "PPU sprite evaluation",
 // "PPU OAM", "PPU palettes", "PPU frame timing" and "PPU power up state".
-// Evidence: test/nes.test.ts runs test programs written for this project; their expected pictures and register
-// values are written from those documents, not recorded from hardware.
+// Also checked by test/nes.test.ts, with test programs written for this project whose expected pictures and register
+// values are written from those documents.
 // Not described: OAM decay, OAM corruption, the decay of each bit of the I/O latch on its own (the whole latch
 // decays at once), the delay between a write to $2001 and its effect, the PPU's own response to the console's
-// reset button, the realignment of misaligned OAM by a sprite's X byte, and $2007 accesses during rendering other
-// than their increment of v.
+// reset button, and $2007 accesses during rendering other than their increment of v.
+// The evidence for the PPU as a whole is AccuracyCoin (machines/nes/claims.json).
 
 component rp2c02 {
   // CPU interface. A register access by the processor ends in a tick in which cpu_read or cpu_write is 1.
@@ -161,7 +161,13 @@ component rp2c02 {
 
   fn register_value(r: u3) -> u8 {
     match r {
-      2 => { return cat(vblank, sprite0_hit, overflow, latch[4:0]); }
+      2 => {
+        // A read latches the vblank flag when M2 rises but the sprite flags when M2 falls, about two dots later,
+        // so a read that ends in dot 0 or 1 of line 261 already sees the sprite flags cleared. (The same delay for
+        // the setting of the sprite flags is not described.)
+        let cleared: u1 = ln == 261 && dt <= 1;
+        return cat(vblank, sprite0_hit & !cleared, overflow & !cleared, latch[4:0]);
+      }
       4 => { return oam_value(); }
       7 => {
         if v[13:8] == 0x3F {
@@ -424,15 +430,13 @@ component rp2c02 {
       }
       eval_copy = eval_copy - 1;
       let next: u9 = zext(oam_addr, 9) + 1;
-      oam_addr = next[7:0];
+      // The last byte copied (the X byte, when OAM is aligned) is also compared as a Y: out of range, the address
+      // realigns to the start of the next sprite.
+      oam_addr = eval_copy == 0 && in_range(eval_latch) == 0 ? next[7:0] & 0xFC : next[7:0];
       if next[8] == 1 {
         eval_state = DONE;
-      } else if eval_copy == 0 {
-        if eval_state == OVERFLOW {
-          eval_state = DONE;
-        } else if eval_found == 8 {
-          eval_state = OVERFLOW;
-        }
+      } else if eval_copy == 0 && eval_state == SEARCH && eval_found == 8 {
+        eval_state = OVERFLOW;
       }
       return;
     }
@@ -529,9 +533,9 @@ component rp2c02 {
       return 0;
     }
     for k: u4 in 0..8 {
-      let off: u8 = x - spr_x[k];
+      let off: u9 = zext(x, 9) - zext(spr_x[k], 9); // a sprite does not wrap past the right edge
       if off < 8 {
-        let bit: u8 = 7 - off;
+        let bit: u8 = 7 - off[7:0];
         let p: u2 = cat((spr_hi[k] >> bit)[0], (spr_lo[k] >> bit)[0]);
         if p != 0 {
           return cat(k == 0 ? 1'b1 : 1'b0, spr_attr[k][5], spr_attr[k][1:0], p);
