@@ -1,4 +1,4 @@
-# UGM
+# Universal Game Machine (UGM)
 
 **A web app for playing, modding, and making any game, past or future. Every game runs on one core, from a formal
 description of its machine, and the accuracy of every description is backed by evidence that anyone can rerun.**

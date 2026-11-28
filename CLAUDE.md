@@ -1,4 +1,4 @@
-# UGM
+# Universal Game Machine (UGM)
 
 Read `README.md` before doing anything else. It is the north star, and it says how this project works. Nothing
 beyond it is decided for you: the stack, the structure, and the approach are yours to choose, and to change when
