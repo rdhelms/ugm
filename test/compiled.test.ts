@@ -1,0 +1,263 @@
+// Checks of the compiled tier against the reference interpreter, and of the lockstep check itself.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { elaborate, interpreter, restore, Session, snapshot, stateHash, type Design, type Executor, type Expr, type InputEvent, type Stmt, type Tier } from '../src/index.ts';
+import { compiled } from '../src/compile.ts';
+import { describe, lockstep } from '../src/lockstep.ts';
+import { design } from './load.ts';
+import { randomDescription, randomExpression, type Generated } from './random.ts';
+
+const FRAME = 3072; // ticks per frame of the square machine
+const square = () => design('square', 'machines/square');
+
+// The scripted run of determinism.test.ts, as a log.
+const SCRIPT: InputEvent[] = [
+  { tick: 0, kind: 'load', name: 'counter', bytes: new Uint8Array([0xfe, 0x00]) },
+  { tick: 0, kind: 'input', name: 'buttons', value: 0b10010n },
+  { tick: FRAME * 3 + 17, kind: 'input', name: 'buttons', value: 0b01001n },
+  { tick: FRAME * 5 + 17, kind: 'input', name: 'buttons', value: 0n },
+];
+const SCRIPT_TICKS = FRAME * 5 + 517;
+
+function scripted(tier: Tier): Session {
+  const s = new Session(square(), tier);
+  for (const e of SCRIPT) {
+    s.run(e.tick - s.tick);
+    if (e.kind === 'input') s.setInput(e.name, e.value);
+    else s.load(e.name, e.bytes);
+  }
+  s.run(SCRIPT_TICKS - s.tick);
+  return s;
+}
+
+function elaborated(g: Generated): Design {
+  return elaborate([{ file: 'random.ugm', text: g.text }], g.root);
+}
+
+function agree(d: Design, log: readonly InputEvent[], ticks: number, every: number, what: string): void {
+  const r = lockstep(d, compiled, log, ticks, { every });
+  if (r) assert.fail(`${what}: ${describe(r)}`);
+}
+
+test('the compiled square machine gives the cross-host golden state hash', () => {
+  assert.equal(scripted(compiled).hash(), 'd8f21f9706eedb97a2fdbde673fdd1dc1312eede8161837481d039376a54e57a');
+});
+
+test('the square machine agrees with the reference interpreter in lockstep', () => {
+  agree(square(), SCRIPT, FRAME + 300, 1, 'every tick');
+  agree(square(), SCRIPT, SCRIPT_TICKS, 97, 'every 97 ticks');
+});
+
+test('a session gives the same results on both tiers through the whole host boundary', () => {
+  const sessions = [new Session(square()), new Session(square(), compiled)];
+  const both = <T>(f: (s: Session) => T): T => {
+    const [a, b] = sessions.map((s) => {
+      try {
+        return { value: f(s) };
+      } catch (e) {
+        return { error: (e as Error).message };
+      }
+    });
+    assert.deepEqual(b, a);
+    return (a as { value: T }).value;
+  };
+  both((s) => s.info);
+  both((s) => s.load('counter', new Uint8Array([0xff, 0x01])));
+  both((s) => s.run(FRAME + 1));
+  both((s) => [s.read('counter'), s.output('frame_count'), s.tick, s.hash()]);
+  both((s) => s.setInput('buttons', 0b10110n));
+  both((s) => s.run(10 * FRAME, { untilFrame: true }));
+  both((s) => s.run(777));
+  both((s) => s.machine.reg('x'));
+  const snaps = both((s) => s.snapshot());
+  both((s) => s.run(2 * FRAME));
+  both((s) => s.restore(snaps));
+  both((s) => [s.tick, s.hash(), s.log.length]);
+  both((s) => s.load('counter', new Uint8Array(3)));
+  both((s) => s.load('screen', new Uint8Array(1)));
+  both((s) => s.setInput('frame_count', 1n));
+  both((s) => s.setInput('buttons', 32n));
+  both((s) => s.machine.reg('nothing'));
+  both((s) => s.output('buttons'));
+});
+
+test('a snapshot moves between tiers mid-run, and the run continues identically', () => {
+  const tiers: [Tier, Tier][] = [[interpreter, compiled], [compiled, interpreter]];
+  for (const [from, to] of tiers) {
+    const a = from(square());
+    a.setInput('buttons', 0b00101n);
+    a.run(FRAME + 123, [], () => false);
+    const b = to(square());
+    restore(b, snapshot(a));
+    assert.equal(stateHash(b), stateHash(a));
+    for (const m of [a, b]) {
+      m.setInput('buttons', 0b11010n);
+      m.run(2 * FRAME + 5, [], () => false);
+    }
+    assert.equal(stateHash(b), stateHash(a));
+  }
+});
+
+// A tier that is the compiled tier except that, whenever it clocks a tick that starts with register `when` equal
+// to `value`, it then flips bit 0 of register `flip`.
+function faulty(when: number, value: bigint, flip: number): Tier {
+  return (d) => {
+    const m = compiled(d);
+    const clock = (): void => {
+      const hit = m.regValue(when) === value;
+      m.clock();
+      if (hit) m.setRegValue(flip, m.regValue(flip) ^ 1n);
+    };
+    const run = (n: number, watch: readonly number[], visit: (n: number) => boolean): number => {
+      let i = 0;
+      for (; i < n; i++) {
+        m.settle();
+        const stop = watch.some((s) => m.signalValue(s) === 1n) && visit(i);
+        clock();
+        if (stop) return i + 1;
+      }
+      return i;
+    };
+    const e: Executor = Object.create(m);
+    return Object.assign(e, { clock, run, step: () => { m.settle(); clock(); } });
+  };
+}
+
+test('lockstep finds the first tick at which two tiers disagree, with the state that reproduces it', () => {
+  const d = square();
+  const beam = d.regs.findIndex((r) => r.path === 'beam');
+  const tone = d.regs.findIndex((r) => r.path === 'tone');
+  // The beam register counts ticks from 0 in the first frame, so the fault first strikes in tick 2500.
+  for (const every of [1, 64, 1000]) {
+    const r = lockstep(d, faulty(beam, 2500n, tone), SCRIPT, 4000, { every });
+    assert.ok(r, `every ${every}`);
+    assert.equal(r.tick, 2501);
+    assert.deepEqual(r.state.map((x) => [x.path, x.a ^ x.b]), [['tone', 1n]]);
+    // The reported state is the reference run's state after 2500 ticks.
+    const ref = scripted(interpreter);
+    ref.restore({ tick: 0, logLength: 0, state: r.agreed! });
+    const fresh = new Session(d);
+    fresh.load('counter', new Uint8Array([0xfe, 0x00]));
+    fresh.setInput('buttons', 0b10010n);
+    fresh.run(2500);
+    assert.equal(ref.hash(), fresh.hash());
+  }
+  assert.equal(lockstep(d, faulty(beam, 2500n, tone), SCRIPT, 2500, { every: 100 }), null);
+});
+
+test('lockstep reports initial states that differ', () => {
+  const d = square();
+  const wrong: Tier = (x) => {
+    const m = compiled(x);
+    m.setReg('x', 0n);
+    return m;
+  };
+  const r = lockstep(d, wrong, [], 10);
+  assert.ok(r);
+  assert.equal(r.tick, 0);
+  assert.deepEqual(r.state.map((x) => [x.path, x.a, x.b]), [['x', 28n, 0n]]);
+});
+
+test('single random expressions agree on both tiers', () => {
+  for (let seed = 1; seed <= 3000; seed++) {
+    const g = randomExpression(seed);
+    agree(elaborated(g), g.log, g.ticks, 1, `expression seed ${seed}\n${g.text}`);
+  }
+});
+
+test('random descriptions agree on both tiers, tick for tick', () => {
+  for (let seed = 1; seed <= 400; seed++) {
+    const g = randomDescription(seed);
+    agree(elaborated(g), g.log, g.ticks, 1, `description seed ${seed}\n${g.text}`);
+  }
+});
+
+// What a Design uses, as names such as "expr add 33+" (an add of values wider than 32 bits) or "set mem part".
+function features(d: Design): Set<string> {
+  const out = new Set<string>();
+  const size = (w: number): string => (w <= 32 ? '32-' : '33+');
+  const expr = (e: Expr): void => {
+    out.add(`expr ${e.k === 'bin' ? e.op : e.k} ${size(e.w)}`);
+    switch (e.k) {
+      case 'bin':
+        if (e.op === 'shl' || e.op === 'shr' || e.op === 'sar') {
+          out.add(`shift ${e.op} ${size(e.w)} by ${e.r.k === 'const' ? 'constant' : size(e.r.w)}`);
+          if (e.r.k === 'const' && e.r.v >= BigInt(e.w)) out.add('shift by width or more');
+        }
+        if ((e.op === 'divu' || e.op === 'remu') && e.r.k === 'const' && e.r.v === 0n) out.add('division by zero');
+        if (e.op.startsWith('l') || e.op === 'eq' || e.op === 'ne') out.add(`compare ${e.op} ${size(e.l.w)}`);
+        expr(e.l);
+        expr(e.r);
+        break;
+      case 'slice': out.add(`slice ${size(e.e.w)} to ${size(e.w)}`); expr(e.e); break;
+      case 'zext': case 'sext': out.add(`${e.k} ${size(e.e.w)} to ${size(e.w)}`); expr(e.e); break;
+      case 'not': case 'neg': expr(e.e); break;
+      case 'mux': expr(e.c); expr(e.t); expr(e.f); break;
+      case 'cat': e.parts.forEach(expr); break;
+      case 'call': e.args.forEach(expr); break;
+      case 'mem': case 'table': out.add(`${e.k} index ${size(e.index.w)}`); expr(e.index); break;
+      default: break;
+    }
+  };
+  const stmts = (body: Stmt[], locals: number[]): void => {
+    for (const s of body) {
+      out.add(`stmt ${s.k}`);
+      switch (s.k) {
+        case 'set': {
+          const p = s.place;
+          const pw = p.k === 'local' ? locals[p.slot] : p.k === 'reg' ? d.regs[p.slot].width : d.mems[p.slot].width;
+          out.add(`set ${p.k} ${s.lo === 0 && s.w === pw ? 'whole' : 'part'} ${size(pw)}`);
+          if (p.k === 'mem') expr(p.index);
+          expr(s.value);
+          break;
+        }
+        case 'if': expr(s.cond); stmts(s.then, locals); stmts(s.else, locals); break;
+        case 'match': {
+          expr(s.subject);
+          const full = (1n << BigInt(s.subject.w)) - 1n;
+          for (const a of s.arms) {
+            for (const p of a.patterns) out.add(`pattern ${p.care === 0n ? 'any' : p.care === full ? 'value' : 'some bits'} ${size(s.subject.w)}`);
+            stmts(a.body, locals);
+          }
+          break;
+        }
+        case 'for': stmts(s.body, locals); break;
+        case 'proc': s.args.forEach(expr); break;
+        case 'return': out.add(`return ${s.value ? 'value' : 'none'}`); if (s.value) expr(s.value); break;
+      }
+    }
+  };
+  for (const c of d.comb) expr(c.value);
+  for (const r of [...d.fns, ...d.procs]) stmts(r.body, r.locals);
+  for (const t of d.ticks) stmts(t.body, t.locals);
+  const h = d.host;
+  for (const [k, n] of [['clock', h.clock ? 1 : 0], ['video', h.video.length], ['audio', h.audio.length], ['media', h.media.length], ['save', h.save.length]] as const) {
+    if (n) out.add(`host ${k}`);
+  }
+  if (d.ticks.length > 1) out.add('instances');
+  return out;
+}
+
+test('the random descriptions use every construct of the language, at both value representations', () => {
+  const seen = new Set<string>();
+  for (let seed = 1; seed <= 400; seed++) for (const f of features(elaborated(randomDescription(seed)))) seen.add(f);
+  const sizes = ['32-', '33+'];
+  const ops = ['add', 'sub', 'mul', 'divu', 'remu', 'and', 'or', 'xor', 'shl', 'shr', 'sar'];
+  const expected = [
+    ...['const', 'reg', 'mem', 'table', 'sig', 'local', 'slice', 'not', 'neg', 'mux', 'zext', 'sext', 'cat', 'call', ...ops]
+      .flatMap((k) => sizes.map((s) => `expr ${k} ${s}`)),
+    ...['eq', 'ne', 'ltu', 'leu', 'lts', 'les'].flatMap((op) => sizes.map((s) => `compare ${op} ${s}`)),
+    ...['shl', 'shr', 'sar'].flatMap((op) => sizes.flatMap((s) => ['constant', ...sizes].map((by) => `shift ${op} ${s} by ${by}`))),
+    'shift by width or more', 'division by zero',
+    ...['32- to 32-', '33+ to 32-', '33+ to 33+'].map((x) => `slice ${x}`),
+    ...['zext', 'sext'].flatMap((k) => ['32- to 32-', '32- to 33+', '33+ to 33+'].map((x) => `${k} ${x}`)),
+    ...['mem', 'table'].flatMap((k) => sizes.map((s) => `${k} index ${s}`)),
+    ...['set', 'if', 'match', 'for', 'proc', 'return'].map((k) => `stmt ${k}`),
+    ...['local', 'reg', 'mem'].flatMap((p) => ['whole', 'part'].flatMap((x) => sizes.map((s) => `set ${p} ${x} ${s}`))),
+    ...['any', 'value', 'some bits'].flatMap((p) => sizes.map((s) => `pattern ${p} ${s}`)),
+    'return value', 'return none',
+    'host clock', 'host video', 'host audio', 'host media', 'host save', 'instances',
+  ];
+  assert.deepEqual(expected.filter((f) => !seen.has(f)), []);
+});

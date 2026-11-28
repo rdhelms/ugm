@@ -1,0 +1,625 @@
+// Random well-formed descriptions, with random host input logs, for checking executors against each other.
+//
+// Each description is source text in the description language, so it passes through the parser and elaboration
+// like any other. The generator uses every construct of the language: constants and tables, global and component
+// functions, procedures, components with instances, ports, registers, memories, wires, comb and tick blocks, every
+// statement, operator, and built-in, every number form, match patterns with "?" digits, and every host declaration.
+// It favours the values where wrong arithmetic shows: widths around 32 bits and wider, all-ones and sign-bit values,
+// shifts by the width and more, division by zero, and memory indexes past the end. The same seed always gives the
+// same description and log.
+
+import type { InputEvent } from '../src/index.ts';
+
+export class Random {
+  private s: number;
+  constructor(seed: number) {
+    this.s = seed >>> 0;
+  }
+  // mulberry32
+  next(): number {
+    let t = (this.s = (this.s + 0x6d2b79f5) >>> 0);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  int(n: number): number {
+    return Math.floor(this.next() * n);
+  }
+  range(lo: number, hi: number): number {
+    return lo + this.int(hi - lo + 1);
+  }
+  chance(p: number): boolean {
+    return this.next() < p;
+  }
+  pick<T>(xs: readonly T[]): T {
+    return xs[this.int(xs.length)];
+  }
+  shuffle<T>(xs: T[]): T[] {
+    for (let i = xs.length - 1; i > 0; i--) {
+      const j = this.int(i + 1);
+      [xs[i], xs[j]] = [xs[j], xs[i]];
+    }
+    return xs;
+  }
+  bits(w: number): bigint {
+    let v = 0n;
+    for (let i = 0; i < w; i += 30) v = (v << 30n) | BigInt(this.int(1 << 30));
+    return v & ((1n << BigInt(w)) - 1n);
+  }
+  // A w-bit value, often one at an edge.
+  value(w: number): bigint {
+    const max = (1n << BigInt(w)) - 1n;
+    const sign = 1n << BigInt(w - 1);
+    switch (this.int(10)) {
+      case 0: return 0n;
+      case 1: return 1n & max;
+      case 2: return max;
+      case 3: return sign;
+      case 4: return sign - 1n;
+      case 5: return BigInt(this.int(8)) & max;
+      case 6: return (max - 1n) & max;
+      default: return this.bits(w);
+    }
+  }
+}
+
+export type Generated = { text: string; root: string; log: InputEvent[]; ticks: number };
+
+type Val = { code: string; w: number };
+type Mem = { name: string; w: number; size: number };
+type Routine = { name: string; params: number[]; ret: number | null };
+type Port = { name: string; w: number };
+type Comp = {
+  name: string;
+  ins: Port[];
+  outs: Port[];
+  regs: Port[];
+  mems: Mem[];
+  wires: Port[];
+  insts: { name: string; comp: Comp }[];
+  fns: Routine[];
+  procs: Routine[];
+};
+type Mode = 'const' | 'global' | 'fn' | 'proc' | 'tick' | 'comb';
+type Scope = {
+  mode: Mode;
+  values: Val[]; // values that may be read
+  vars: Val[]; // locals that may be assigned
+  regs: Val[]; // registers that may be assigned
+  mems: Mem[]; // memories and tables that may be read
+  wmems: Mem[]; // memories that may be written
+  fns: Routine[];
+  procs: Routine[];
+  ret: number | null;
+};
+
+const WIDTHS = [1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 9, 12, 15, 16, 16, 17, 24, 30, 31, 31, 32, 32, 32, 33, 33, 40, 48, 53, 63, 64, 64, 65, 100];
+const mask = (w: number): bigint => (1n << BigInt(w)) - 1n;
+const bitLength = (n: number): number => (n <= 1 ? 1 : Math.ceil(Math.log2(n)));
+
+class Generator {
+  private readonly r: Random;
+  private n = 0;
+  private consts: Val[] = [];
+  private tables: Mem[] = [];
+  private globalFns: Routine[] = [];
+  private out: string[] = [];
+
+  constructor(seed: number) {
+    this.r = new Random(seed);
+  }
+
+  private name(prefix: string): string {
+    return `${prefix}${this.n++}`;
+  }
+
+  private width(max = 128): number {
+    let w = this.r.pick(WIDTHS);
+    while (w > max) w = this.r.pick(WIDTHS);
+    return w;
+  }
+
+  // ----- numbers -----------------------------------------------------------------------------------------------
+
+  private sized(v: bigint, w: number): string {
+    switch (this.r.int(4)) {
+      case 0: return `${w}'h${v.toString(16)}`;
+      case 1: return `${w}'b${v.toString(2)}`;
+      case 2: return `${w}'d${groups(v.toString(10), 3)}`;
+      default: return `${w}'d${v}`;
+    }
+  }
+
+  private unsized(v: bigint): string {
+    switch (this.r.int(4)) {
+      case 0: return `0x${groups(v.toString(16), 4)}`;
+      case 1: return `0b${v.toString(2)}`;
+      default: return `${v}`;
+    }
+  }
+
+  private number(w: number, sized: boolean): string {
+    const v = this.r.value(w);
+    return sized || this.r.chance(0.5) ? this.sized(v, w) : this.unsized(v);
+  }
+
+  // ----- expressions -------------------------------------------------------------------------------------------
+
+  // An expression of width w. When `sized` is true the expression has its own width; otherwise its width may come
+  // from where it is used.
+  private expr(sc: Scope, w: number, sized: boolean, depth: number): string {
+    if (depth <= 0 || this.r.chance(0.2)) return this.leaf(sc, w, sized, depth);
+    const r = this.r;
+    const sub = (ww: number, s: boolean) => this.expr(sc, ww, s, depth - 1);
+    const options: (() => string)[] = [
+      () => `(${sub(w, sized)} ${r.pick(['+', '-', '*', '&', '|', '^'])} ${sub(w, false)})`,
+      () => `(${sub(w, sized)} ${r.pick(['/', '%'])} ${r.chance(0.2) ? this.number(w, false) : sub(w, false)})`,
+      () => `(${sub(w, sized)} ${r.pick(['<<', '>>'])} ${this.amount(sc, w, depth - 1)})`,
+      () => `sar(${sub(w, sized)}, ${this.amount(sc, w, depth - 1)})`,
+      () => `${r.pick(['~', '-'])}${this.paren(sub(w, sized))}`,
+      () => `(${sub(1, false)} ? ${sub(w, sized)} : ${sub(w, false)})`,
+      () => {
+        const bw = Math.min(128, w + this.r.pick([0, 1, 2, 8, 16, 32, 40]));
+        const lo = this.r.int(bw - w + 1);
+        return `(${sub(bw, true)})[${lo + w - 1}:${lo}]`;
+      },
+      () => {
+        const sw = this.r.range(1, w);
+        return `${r.pick(['zext', 'sext'])}(${sub(sw, true)}, ${w})`;
+      },
+      () => {
+        const parts: string[] = [];
+        let left = w;
+        while (left > 0) {
+          const pw = r.chance(0.3) ? left : r.range(1, left);
+          parts.push(sub(pw, true));
+          left -= pw;
+        }
+        return `cat(${parts.join(', ')})`;
+      },
+    ];
+    if (w === 1) {
+      options.push(
+        () => {
+          const ow = this.width();
+          return `(${sub(ow, true)} ${r.pick(['==', '!=', '<', '<=', '>', '>='])} ${sub(ow, false)})`;
+        },
+        () => {
+          const ow = this.width();
+          return `${r.pick(['slt', 'sle', 'sgt', 'sge'])}(${sub(ow, true)}, ${sub(ow, false)})`;
+        },
+        () => `(${sub(1, false)} ${r.pick(['&&', '||'])} ${sub(1, false)})`,
+        () => `!${this.paren(sub(1, false))}`,
+        () => {
+          const bw = this.width();
+          return `(${sub(bw, true)})[${r.int(bw)}]`;
+        },
+      );
+    }
+    const fns = sc.fns.filter((f) => f.ret === w);
+    if (fns.length) {
+      options.push(() => {
+        const f = r.pick(fns);
+        return `${f.name}(${f.params.map((p) => sub(p, false)).join(', ')})`;
+      });
+    }
+    const mems = sc.mems.filter((m) => m.w === w);
+    if (mems.length) {
+      options.push(() => {
+        const m = r.pick(mems);
+        return `${m.name}[${this.index(sc, m.size, depth - 1)}]`;
+      });
+    }
+    return r.pick(options)();
+  }
+
+  private paren(code: string): string {
+    return code.startsWith('(') && code.endsWith(')') ? code : `(${code})`;
+  }
+
+  private leaf(sc: Scope, w: number, sized: boolean, depth: number): string {
+    const r = this.r;
+    const same = sc.values.filter((v) => v.w === w);
+    if (same.length && r.chance(0.6)) return r.pick(same).code;
+    const mems = sc.mems.filter((m) => m.w === w);
+    if (mems.length && r.chance(0.3)) {
+      const m = r.pick(mems);
+      return `${m.name}[${this.index(sc, m.size, Math.min(depth, 1))}]`;
+    }
+    if (sc.values.length && r.chance(0.5)) {
+      const v = r.pick(sc.values);
+      if (v.w > w) {
+        const lo = r.int(v.w - w + 1);
+        return `${v.code}[${lo + w - 1}:${lo}]`;
+      }
+      if (v.w < w) return `${r.pick(['zext', 'sext'])}(${v.code}, ${w})`;
+      return v.code;
+    }
+    return this.number(w, sized);
+  }
+
+  // A shift amount: any width, or an unsized constant.
+  private amount(sc: Scope, w: number, depth: number): string {
+    if (this.r.chance(0.6)) return `${this.r.pick([0, 1, 2, 3, w - 1, w, w + 1, 64, 200, this.r.int(w + 2)])}`;
+    return this.expr(sc, this.r.pick([1, 3, 5, 6, 7, 8, 16, 32, 33, 64]), true, depth);
+  }
+
+  // A memory index: any width, or an unsized constant; sometimes past the end.
+  private index(sc: Scope, size: number, depth: number): string {
+    if (this.r.chance(0.3)) return `${this.r.int(size + 2)}`;
+    const iw = this.r.pick([bitLength(size), bitLength(size), bitLength(size) + 1, Math.max(1, bitLength(size) - 1), 32, 33, 40]);
+    return this.expr(sc, iw, true, depth);
+  }
+
+  // ----- statements --------------------------------------------------------------------------------------------
+
+  private child(sc: Scope): Scope {
+    return { ...sc, values: [...sc.values], vars: [...sc.vars] };
+  }
+
+  private block(sc: Scope, count: number, depth: number): string[] {
+    const out: string[] = [];
+    for (let i = 0; i < count; i++) out.push(this.stmt(sc, depth));
+    return out;
+  }
+
+  private body(sc: Scope, depth: number): string {
+    return `{\n${this.block(this.child(sc), this.r.range(0, 3), depth - 1).join('\n')}\n}`;
+  }
+
+  private stmt(sc: Scope, depth: number): string {
+    const r = this.r;
+    const options: [number, () => string][] = [
+      [3, () => {
+        const w = this.width();
+        const name = this.name('v');
+        const typed = r.chance(0.5);
+        const mutable = sc.mode !== 'comb' && r.chance(0.5);
+        const s = `${mutable ? 'var' : 'let'} ${name}${typed ? `: u${w}` : ''} = ${this.expr(sc, w, !typed, 3)};`;
+        sc.values.push({ code: name, w });
+        if (mutable) sc.vars.push({ code: name, w });
+        return s;
+      }],
+    ];
+    const targets = [...sc.vars, ...sc.regs];
+    if (targets.length || sc.wmems.length) options.push([6, () => this.assign(sc, targets)]);
+    if (depth > 0) {
+      options.push(
+        [2, () => {
+          let s = `if ${this.paren(this.expr(sc, 1, false, 3))} ${this.body(sc, depth)}`;
+          if (r.chance(0.5)) s += ` else ${r.chance(0.4) ? this.stmtIf(sc, depth) : this.body(sc, depth)}`;
+          return s;
+        }],
+        [2, () => this.match(sc, depth)],
+        [1, () => {
+          const w = r.range(1, 6);
+          const from = r.int(Math.min(4, 1 << w));
+          const to = Math.min(from + r.int(4), 1 << w);
+          const name = this.name('i');
+          const inner = this.child(sc);
+          inner.values.push({ code: name, w });
+          return `for ${name}: u${w} in ${from}..${to} {\n${this.block(inner, r.range(1, 3), depth - 1).join('\n')}\n}`;
+        }],
+      );
+    }
+    if (sc.procs.length) {
+      options.push([2, () => {
+        const p = r.pick(sc.procs);
+        return `${p.name}(${p.params.map((w) => this.expr(sc, w, false, 2)).join(', ')});`;
+      }]);
+    }
+    options.push([1, () => {
+      const value = sc.ret === null ? '' : ` ${this.expr(sc, sc.ret, false, 2)}`;
+      return r.chance(0.8) ? `if ${this.paren(this.expr(sc, 1, false, 2))} { return${value}; }` : `return${value};`;
+    }]);
+    const total = options.reduce((a, [k]) => a + k, 0);
+    let x = r.int(total);
+    for (const [k, f] of options) {
+      if (x < k) return f();
+      x -= k;
+    }
+    throw new Error('unreachable');
+  }
+
+  private stmtIf(sc: Scope, depth: number): string {
+    return `if ${this.paren(this.expr(sc, 1, false, 2))} ${this.body(sc, depth)} else ${this.body(sc, depth)}`;
+  }
+
+  private assign(sc: Scope, targets: Val[]): string {
+    const r = this.r;
+    const field = (base: string, w: number): string => {
+      const k = r.int(4);
+      if (k === 0 && w > 1) {
+        const lo = r.int(w);
+        const hi = r.range(lo, w - 1);
+        return `${base}[${hi}:${lo}] = ${this.expr(sc, hi - lo + 1, false, 3)};`;
+      }
+      if (k === 1) return `${base}[${r.int(w)}] = ${this.expr(sc, 1, false, 3)};`;
+      return `${base} = ${this.expr(sc, w, false, 3)};`;
+    };
+    if (sc.wmems.length && (!targets.length || r.chance(0.4))) {
+      const m = r.pick(sc.wmems);
+      return field(`${m.name}[${this.index(sc, m.size, 2)}]`, m.w);
+    }
+    const t = r.pick(targets);
+    return field(t.code, t.w);
+  }
+
+  private match(sc: Scope, depth: number): string {
+    const r = this.r;
+    const w = r.chance(0.7) ? r.pick([1, 2, 3, 4, 8, 8, 12, 16]) : this.width();
+    const subject = this.expr(sc, w, true, 3);
+    const arms: string[] = [];
+    const count = r.range(1, 5);
+    for (let i = 0; i < count; i++) {
+      const pats: string[] = [];
+      const n = r.range(1, 3);
+      for (let j = 0; j < n; j++) pats.push(this.pattern(w));
+      arms.push(`${pats.join(' | ')} => ${this.body(sc, depth)}`);
+    }
+    return `match ${this.paren(subject)} {\n${arms.join('\n')}\n}`;
+  }
+
+  private pattern(w: number): string {
+    const r = this.r;
+    const k = r.int(8);
+    if (k === 0) return '_';
+    if (k <= 2 && w <= 24) {
+      // binary digits, some of them "?"
+      let s = '';
+      for (let i = 0; i < w; i++) s += r.chance(0.3) ? '?' : r.chance(0.5) ? '1' : '0';
+      return r.chance(0.5) ? `0b${s}` : `${w}'b${s}`;
+    }
+    if (k === 3 && w % 4 === 0) {
+      let s = '';
+      for (let i = 0; i < w / 4; i++) s += r.chance(0.3) ? '?' : r.int(16).toString(16);
+      return r.chance(0.5) ? `0x${s}` : `${w}'h${s}`;
+    }
+    const v = r.chance(0.5) ? r.value(w) : BigInt(r.int(Math.min(4, 2 ** w)));
+    return r.chance(0.5) ? this.sized(v, w) : this.unsized(v);
+  }
+
+  // ----- declarations ------------------------------------------------------------------------------------------
+
+  private constScope(): Scope {
+    return { mode: 'const', values: [...this.consts], vars: [], regs: [], mems: [], wmems: [], fns: [], procs: [], ret: null };
+  }
+
+  private constants(): void {
+    for (let i = this.r.range(0, 3); i > 0; i--) {
+      const w = this.width();
+      const name = this.name('k');
+      this.out.push(`const ${name}: u${w} = ${this.expr(this.constScope(), w, false, 2)};`);
+      this.consts.push({ code: name, w });
+    }
+    for (let i = this.r.range(0, 2); i > 0; i--) {
+      const w = this.width();
+      const size = this.r.range(1, 9);
+      const name = this.name('t');
+      const values = Array.from({ length: size }, () => this.expr(this.constScope(), w, false, 1));
+      this.out.push(`const ${name}: u${w}[${size}] = [${values.join(', ')}${this.r.chance(0.3) ? ',' : ''}];`);
+      this.tables.push({ name, w, size });
+    }
+  }
+
+  private routine(kind: 'fn' | 'proc', sc: Scope, name: string): Routine {
+    const params = Array.from({ length: this.r.range(0, 3) }, () => this.width());
+    const ret = kind === 'fn' ? this.width() : null;
+    const inner: Scope = { ...sc, values: [...sc.values], vars: [], mode: kind, ret };
+    const names = params.map((w) => {
+      const p = this.name('a');
+      inner.values.push({ code: p, w });
+      return `${p}: u${w}`;
+    });
+    const body = this.block(inner, this.r.range(1, 5), 2);
+    if (ret !== null) body.push(`return ${this.expr(inner, ret, false, 3)};`);
+    this.out.push(`${kind} ${name}(${names.join(', ')})${ret === null ? '' : ` -> u${ret}`} {\n${body.join('\n')}\n}`);
+    return { name, params, ret };
+  }
+
+  private globals(): void {
+    for (let i = this.r.range(0, 2); i > 0; i--) {
+      const sc: Scope = { ...this.constScope(), mode: 'global', mems: [...this.tables], fns: [...this.globalFns] };
+      this.globalFns.push(this.routine('fn', sc, this.name('g')));
+    }
+  }
+
+  private component(name: string, children: Comp[], root: boolean): Comp {
+    const r = this.r;
+    const ports = (prefix: string, n: number) => Array.from({ length: n }, () => ({ name: this.name(prefix), w: this.width() }));
+    const c: Comp = {
+      name,
+      ins: ports('p', r.range(0, 3)),
+      outs: ports('q', r.range(root ? 0 : 1, 3)),
+      regs: ports('r', r.range(1, 4)),
+      mems: Array.from({ length: r.range(0, 3) }, () => ({ name: this.name('m'), w: this.width(), size: r.pick([1, 2, 3, 5, 8, 16, 17, 64]) })),
+      wires: ports('w', r.range(0, 3)),
+      insts: children.length ? Array.from({ length: r.range(0, 2) }, () => ({ name: this.name('c'), comp: r.pick(children) })) : [],
+      fns: [],
+      procs: [],
+    };
+    const lines: string[] = [];
+    const host: string[] = [];
+    let frame: Port | null = null;
+    let strobe: Port | null = null;
+    let screen: Mem | null = null;
+    if (root) {
+      if (r.chance(0.7)) {
+        const width = r.range(1, 4);
+        const height = r.range(1, 3);
+        screen = { name: this.name('m'), w: 24, size: width * height };
+        c.mems.push(screen);
+        frame = { name: this.name('w'), w: 1 };
+        c.wires.push(frame);
+        host.push(`host video ${this.name('h')}(memory = ${screen.name}, width = ${width}, height = ${height}, frame = ${frame.name});`);
+      }
+      if (r.chance(0.7)) {
+        strobe = { name: this.name('w'), w: 1 };
+        c.wires.push(strobe);
+        const level = { name: this.name('w'), w: r.range(1, 32) };
+        c.wires.push(level);
+        const channels = [level.name, ...[...c.ins, ...c.outs].filter((p) => p.w <= 32 && r.chance(0.3)).map((p) => p.name)];
+        host.push(`host audio ${this.name('h')}(samples = ${r.range(1, 48000)}, ${r.chance(0.5) ? `seconds = ${r.range(1, 3)}, ` : ''}strobe = ${strobe.name}, channels = [${channels.join(', ')}]);`);
+      }
+      host.push(`host clock ${this.name('h')}(ticks = ${r.range(1, 1000000)}${r.chance(0.3) ? `, seconds = ${r.range(1, 5)}` : ''});`);
+      const stores = c.mems.filter((m) => m !== screen);
+      r.shuffle(stores);
+      for (const m of stores.slice(0, r.range(0, stores.length))) host.push(`host ${r.pick(['media', 'save'])} ${this.name('h')}(memory = ${m.name});`);
+    }
+    for (const p of c.ins) lines.push(`in ${p.name}: u${p.w};`);
+    for (const p of c.outs) lines.push(`out ${p.name}: u${p.w};`);
+    for (const p of c.regs) lines.push(`reg ${p.name}: u${p.w}${r.chance(0.6) ? ` = ${this.expr(this.constScope(), p.w, false, 2)}` : ''};`);
+    for (const m of c.mems) lines.push(`mem ${m.name}: u${m.w}[${r.chance(0.2) ? `(${m.size} * 1)` : m.size}];`);
+    for (const p of c.wires) lines.push(`wire ${p.name}: u${p.w};`);
+    for (const i of c.insts) lines.push(`inst ${i.name}: ${i.comp.name};`);
+    lines.push(...host);
+    // Fns read state, the component's inputs, constants, and tables; they never read the component's other signals,
+    // so calling them from the comb block cannot form a loop.
+    const state: Val[] = [...c.regs.map((p) => ({ code: p.name, w: p.w })), ...this.consts];
+    const fnScope = (): Scope => ({
+      mode: 'fn', values: [...state, ...c.ins.map((p) => ({ code: p.name, w: p.w }))], vars: [], regs: [],
+      mems: [...c.mems, ...this.tables], wmems: [], fns: [...this.globalFns, ...c.fns], procs: [], ret: null,
+    });
+    for (let i = r.range(0, 2); i > 0; i--) {
+      const at = this.out.length;
+      c.fns.push(this.routine('fn', fnScope(), this.name('f')));
+      lines.push(this.out.splice(at)[0]);
+    }
+    // Every signal of this component and its instances may be read in the tick block and in procedures.
+    const signals: Val[] = [
+      ...[...c.ins, ...c.outs, ...c.wires].map((p) => ({ code: p.name, w: p.w })),
+      ...c.insts.flatMap((i) => [...i.comp.ins, ...i.comp.outs].map((p) => ({ code: `${i.name}.${p.name}`, w: p.w }))),
+    ];
+    const tickScope = (): Scope => ({
+      mode: 'tick', values: [...state, ...signals], vars: [], regs: c.regs.map((p) => ({ code: p.name, w: p.w })),
+      mems: [...c.mems, ...this.tables], wmems: c.mems, fns: [...this.globalFns, ...c.fns], procs: [...c.procs], ret: null,
+    });
+    for (let i = r.range(0, 2); i > 0; i--) {
+      const at = this.out.length;
+      c.procs.push(this.routine('proc', tickScope(), this.name('s')));
+      lines.push(this.out.splice(at)[0]);
+    }
+    lines.push(this.comb(c, state, frame, strobe));
+    if (r.chance(0.9)) {
+      const sc = tickScope();
+      const body = this.block(sc, r.range(1, 7), 3);
+      if (screen) body.push(`${screen.name}[${this.index(sc, screen.size, 2)}] = ${this.expr(sc, 24, false, 2)};`);
+      lines.push(`tick {\n${body.join('\n')}\n}`);
+    }
+    this.out.push(`component ${name} {\n${lines.join('\n')}\n}`);
+    return c;
+  }
+
+  // The comb block: drives every output and wire of the component and every input of its instances, in an order in
+  // which each assignment reads only signals driven before it, so that no combinational loop forms. The outputs of
+  // an instance are read only after all of its inputs are driven.
+  private comb(c: Comp, state: Val[], frame: Port | null, strobe: Port | null): string {
+    const r = this.r;
+    const sc: Scope = {
+      mode: 'comb', values: [...state, ...c.ins.map((p) => ({ code: p.name, w: p.w }))], vars: [], regs: [],
+      mems: [...c.mems, ...this.tables], wmems: [], fns: [...this.globalFns, ...c.fns], procs: [], ret: null,
+    };
+    const pending = new Map(c.insts.map((i) => [i.name, i.comp.ins.length]));
+    const ready = (i: { name: string; comp: Comp }) => {
+      for (const p of i.comp.outs) sc.values.push({ code: `${i.name}.${p.name}`, w: p.w });
+    };
+    for (const i of c.insts) if (i.comp.ins.length === 0) ready(i);
+    const targets = r.shuffle([
+      ...[...c.outs, ...c.wires].map((p) => ({ code: p.name, w: p.w, inst: null as null | { name: string; comp: Comp } })),
+      ...c.insts.flatMap((i) => i.comp.ins.map((p) => ({ code: `${i.name}.${p.name}`, w: p.w, inst: i }))),
+    ]);
+    const lines: string[] = [];
+    for (const t of targets) {
+      while (r.chance(0.3)) {
+        const w = this.width();
+        const name = this.name('v');
+        lines.push(`let ${name} = ${this.expr(sc, w, true, 3)};`);
+        sc.values.push({ code: name, w });
+      }
+      const special = (frame && t.code === frame.name) || (strobe && t.code === strobe.name);
+      const value = special && r.chance(0.7) && sc.values.length
+        ? `(${r.pick(sc.values).code}[0] == 1'b1)`
+        : this.expr(sc, t.w, false, 3);
+      lines.push(`${t.code} = ${value};`);
+      sc.values.push({ code: t.code, w: t.w });
+      if (t.inst) {
+        const left = pending.get(t.inst.name)! - 1;
+        pending.set(t.inst.name, left);
+        if (left === 0) ready(t.inst);
+      }
+    }
+    return `comb {\n${lines.join('\n')}\n}`;
+  }
+
+  description(): Generated {
+    const r = this.r;
+    this.constants();
+    this.globals();
+    const comps: Comp[] = [];
+    for (let i = r.range(0, 2); i > 0; i--) comps.push(this.component(this.name('x'), [...comps], false));
+    const root = this.component(this.name('x'), comps, true);
+    const text = this.out.join('\n\n') + '\n';
+    return { text, root: root.name, log: this.log(root, text), ticks: r.range(20, 200) };
+  }
+
+  expression(): Generated {
+    const r = this.r;
+    const regs = Array.from({ length: r.range(1, 4) }, () => ({ code: this.name('r'), w: this.width() }));
+    const mems = Array.from({ length: r.range(0, 2) }, () => ({ name: this.name('m'), w: this.width(), size: r.pick([1, 3, 4, 17]) }));
+    const sc: Scope = { mode: 'tick', values: regs, vars: [], regs: [], mems, wmems: [], fns: [], procs: [], ret: null };
+    const w = this.width();
+    const lines = [
+      ...regs.map((x) => `reg ${x.code}: u${x.w} = ${this.sized(r.value(x.w), x.w)};`),
+      ...mems.map((m) => `mem ${m.name}: u${m.w}[${m.size}];`),
+      `reg result: u${w};`,
+      `tick {\n${mems.map((m) => `${m.name}[${r.int(m.size)}] = ${this.sized(r.value(m.w), m.w)};`).join('\n')}\nresult = ${this.expr(sc, w, false, 3)};\n}`,
+    ];
+    return { text: `component e {\n${lines.join('\n')}\n}\n`, root: 'e', log: [], ticks: 2 };
+  }
+
+  private log(root: Comp, text: string): InputEvent[] {
+    const r = this.r;
+    const stores = [...text.matchAll(/host (?:media|save) (\w+)\(memory = (\w+)\)/g)].map((m) => ({
+      name: m[1],
+      mem: root.mems.find((x) => x.name === m[2])!,
+    }));
+    const log: InputEvent[] = [];
+    let tick = 0;
+    for (let i = r.range(0, 12); i > 0; i--) {
+      tick += r.chance(0.3) ? 0 : r.range(1, 30);
+      if (stores.length && r.chance(0.2)) {
+        const s = r.pick(stores);
+        const per = Math.ceil(s.mem.w / 8);
+        const count = r.range(0, s.mem.size);
+        const bytes = new Uint8Array(count * per);
+        for (let k = 0; k < count; k++) {
+          let v = r.value(s.mem.w);
+          for (let j = 0; j < per; j++, v >>= 8n) bytes[k * per + j] = Number(v & 0xffn);
+        }
+        log.push({ tick, kind: 'load', name: s.name, bytes });
+      } else if (root.ins.length) {
+        const p = r.pick(root.ins);
+        log.push({ tick, kind: 'input', name: p.name, value: r.value(p.w) });
+      }
+    }
+    return log;
+  }
+}
+
+// Digit groups separated by "_", as numbers in descriptions may be written.
+function groups(digits: string, size: number): string {
+  if (digits.length <= size) return digits;
+  const out: string[] = [];
+  for (let i = digits.length; i > 0; i -= size) out.unshift(digits.slice(Math.max(0, i - size), i));
+  return out.join('_');
+}
+
+export function randomDescription(seed: number): Generated {
+  return new Generator(seed).description();
+}
+
+// A small description whose tick stores one random expression, over registers with random initial values, in a
+// register. A disagreement on it points at one expression.
+export function randomExpression(seed: number): Generated {
+  return new Generator(seed).expression();
+}

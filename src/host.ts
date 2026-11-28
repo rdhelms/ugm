@@ -165,9 +165,11 @@ export class Session {
   }
 
   private frame(name: string, mem: number, width: number, height: number, tick: number): VideoFrame {
+    const pixels = new Uint32Array(width * height);
+    this.machine.copyMemory(mem, pixels);
     const rgba = new Uint8Array(width * height * 4);
     for (let i = 0; i < width * height; i++) {
-      const v = Number(this.machine.memValue(mem, i));
+      const v = pixels[i];
       rgba[i * 4] = (v >> 16) & 0xff;
       rgba[i * 4 + 1] = (v >> 8) & 0xff;
       rgba[i * 4 + 2] = v & 0xff;

@@ -327,6 +327,11 @@ export class Machine implements Executor {
     this.mems[slot][index] = value;
   }
 
+  copyMemory(slot: number, into: Uint32Array): void {
+    const cells = this.mems[slot];
+    for (let i = 0; i < cells.length; i++) into[i] = Number(cells[i]);
+  }
+
   signalValue(slot: number): bigint {
     return this.sigs[slot];
   }
