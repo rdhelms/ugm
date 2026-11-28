@@ -9,7 +9,10 @@ import assert from 'node:assert/strict';
 import { elaborate, elaborateLink, interpreter, LinkChecker, replay, restore, Session, sha256, snapshot, type Design, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
-import { machineDesign, machineSources } from './load.ts';
+import { machineDesign, machineSources, root } from './load.ts';
+import { readFileSync } from 'node:fs';
+import { decode, parseLenses, type Lenses } from '../src/lens.ts';
+import { applyMod, checkMod, fingerprint, MOD_FORMAT, readContents, writeContents, type Mod } from '../src/mod.ts';
 
 const FRAME = 27258; // ticks per frame: (20 * 8 + 1 + 16) ticks per line, 18 * 8 + 10 lines
 const TICKS_PER_SECOND = FRAME * 60;
@@ -352,3 +355,30 @@ function independentCount(): number[] {
   }
   return out;
 }
+
+// ----- lenses and mods ----------------------------------------------------------------------------------------------
+
+function lensesOf(dir: string, design: Design): Lenses {
+  return parseLenses(JSON.parse(readFileSync(`${root}/machines/${dir}/lenses.json`, 'utf8')), design);
+}
+
+test('glide: the board lens shows the board being played, and a mod made through it changes the game', () => {
+  const d = machineDesign('glide', 'glide');
+  const lenses = lensesOf('glide', d);
+  const board = lenses.lenses.find((l) => l.name === 'board')!;
+  const s = new Session(d, compiled);
+  play(s, [[10, START], [11, 0]], 15);
+  const key = 'memory:rules.board';
+  const base = readContents(s, [key]);
+  const rows = decode(board, base.get(key)!) as string[][];
+  assert.deepEqual(rows[1].slice(0, 6), ['wall', 'ice', 'ice', 'ice', 'wall', 'ice']);
+  assert.equal(rows[6][8], 'gate');
+  // A mod: the cell right of the glider becomes a gate, so one move clears the board. The mod holds only that edit.
+  const mod: Mod = { format: MOD_FORMAT, machine: 'glide', base: { [key]: fingerprint(base.get(key)!) }, edits: [{ lens: 'board', path: [1, 2], value: 'gate' }] };
+  assert.deepEqual(checkMod(mod, base, lenses), []);
+  const { contents } = applyMod(mod, base, lenses);
+  writeContents(s, contents);
+  play(s, [[15, 2], [16, 0]], 30, 15);
+  assert.equal(s.machine.reg('rules.state'), 3n, 'the board is cleared');
+  assert.deepEqual([...s.read('record')].slice(0, 1), [1], 'in one move');
+});
