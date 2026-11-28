@@ -50,11 +50,14 @@ description in that language, never writing a new emulator or interpreter.
 
 ## How we work
 
-- The project keeps no documentation beyond this file, the licence files, and `CLAUDE.md`, which points sessions
-  here. Sessions write no logs, status files, plans, or notes for later sessions, and they save no memories.
-- A fact worth keeping is kept as code or as a check that the code runs.
-- Every sentence in this file, and every name and comment in the code, has exactly one reading. A sentence that
-  could be read two ways is rewritten.
+- The project's durable record is this file, the licence files, `CLAUDE.md`, the code, and the checks that the code
+  runs. Nothing else in the repository documents the project, and no session saves memories.
+- When several sessions share a large effort, they coordinate in one GitHub issue for that effort. The issue holds
+  the effort's goal, who is doing which part, and what is finished. The issue is closed when the effort ends, and
+  nothing in it is a rule for any later work.
+- A fact that later work needs is kept as code or as a check that the code runs.
+- We aim for every sentence in this file, and every name and comment in the code, to have exactly one reading. When
+  anyone finds a second reading, the text is rewritten.
 - Each session chooses how best to pursue the goals above.
 - Only the owner changes this file.
 
