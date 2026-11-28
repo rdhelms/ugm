@@ -2,10 +2,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { elaborate, interpreter, parse, restore, Session, snapshot, stateHash, type Design, type Executor, type Expr, type InputEvent, type Stmt, type Tier } from '../src/index.ts';
-import { compiled } from '../src/compile.ts';
+import { compiled, precompiled, programModule, programSource, type Factory } from '../src/compile.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import { design, root, sources } from './load.ts';
 import { Random, randomDescription, randomExpression, type Generated } from './random.ts';
@@ -338,5 +340,48 @@ test('every component of every machine agrees with the reference interpreter fro
     }
     assert.ok(checked.length > 0, `machines/${dir}: no component can be a root`);
     t.diagnostic(`machines/${dir}: ${checked.join(', ')}`);
+  }
+});
+
+test('a program built ahead of time as a module runs its Design without evaluating code, and no other Design', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-'));
+  try {
+    const designs = [square(), mos6502()];
+    const modules: { key: string; create: Factory }[] = [];
+    for (const [i, d] of designs.entries()) {
+      const m = programModule(d);
+      const file = join(dir, `program${i}.js`);
+      writeFileSync(file, m.text);
+      const loaded = (await import(pathToFileURL(file).href)) as { key: string; create: Factory };
+      assert.equal(loaded.key, m.key);
+      modules.push(loaded);
+    }
+    const tier = precompiled(modules);
+    assert.equal(scripted(tier).hash(), 'd8f21f9706eedb97a2fdbde673fdd1dc1312eede8161837481d039376a54e57a');
+    const r = lockstep(mos6502(), tier, [], 300, { every: 50, start: randomState(mos6502(), 7) });
+    if (r) assert.fail(describe(r));
+    const other = elaborated(randomDescription(1));
+    assert.throws(() => tier(other), /no program built ahead of time/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Every word of the generated source, apart from numeric literals.
+const VOCABULARY = new RegExp(`^(?:${[
+  'use', 'strict', 'const', 'let', 'return', 'function', 'if', 'else', 'switch', 'case', 'default', 'break', 'for', 'true',
+  'Number', 'BigInt', 'asUintN', 'asIntN', 'Math', 'imul',
+  'sx', 'amt', 'divu', 'remu', 'shl', 'shr', 'sar', 'bdivu', 'bremu', 'bshl', 'bshr', 'bsar',
+  'a', 'b', 'w', 'm', 'i', 'v', 'k', 'n', 'ticks', 'watch', 'visit', 'create', 'R', 'RW', 'S', 'SW', 'M', 'T', 'D',
+  'settle', 'clock', 'run', 'runWatching', 'getReg', 'setReg', 'getSig', 'setSig', 'length',
+  '[lrsMTDFPB]\\d+', 'r[MT]\\d+b?', '\\$[ikjmc]\\d+',
+].join('|')})$`);
+
+test('generated source is made only of a fixed vocabulary, so no text of a description reaches it', () => {
+  const designs = [square(), mos6502(), ...Array.from({ length: 200 }, (_, i) => elaborated(randomDescription(i + 1)))];
+  for (const d of designs) {
+    const words = programSource(d).replace(/\b0x[0-9a-f]+n?\b|\b\d+n?\b/g, ' ').match(/[A-Za-z_$][\w$]*/g) ?? [];
+    const outside = [...new Set(words.filter((x) => !VOCABULARY.test(x)))];
+    assert.deepEqual(outside, [], d.root);
   }
 });
