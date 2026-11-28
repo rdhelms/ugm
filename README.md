@@ -27,8 +27,10 @@ description in that language, never writing a new emulator or interpreter.
    assets. Each higher-level description is linked to the level beneath it by a mapping, and the runtime can check
    that mapping by running both levels side by side. The lowest level is the ground truth, and no higher level
    replaces it. A mod is expressed at whichever level describes its change most directly.
-4. **Making, modding, and playing use the same core.** A game made in UGM runs on the same runtime as a game from
-   1980, and every game that UGM can play can also be inspected and modified with the same tools.
+4. **One runtime and one set of tools for every game.** UGM has no separate engine for the games that people make
+   in it. A game made in UGM is a description in the same language as the description of every other machine, so
+   the same runtime runs it. The tools for playing, inspecting, and modifying games work the same way on every
+   game, whether it was made in UGM or for an existing machine.
 5. **Legal by construction.**
    - UGM never circumvents copy protection or any other technical protection measure.
    - People supply their own copies of the games they play, and UGM never makes one person's copy available to
