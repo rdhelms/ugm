@@ -352,7 +352,7 @@ class Generator {
     parts.push(`function runWatching(ticks, watch, visit) {
 let n = 0;
 for (; n < ticks; n++) {
-settle();
+if (n === ticks - 1 || watch.length > 0) settle(); else settleNeeded();
 for (let k = 0; k < watch.length; k++) {
 const v = getSig(watch[k]);
 if (v === 1 || v === 1n) {
