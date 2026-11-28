@@ -1,0 +1,10 @@
+// The rules at one tick per frame (glide_turns) as a level above the whole game (glide): at every frame of the game,
+// the state of the rules in glide_turns equals the state of the rules in glide. Evidence: test/make.test.ts runs both
+// side by side through scripted play.
+
+link glide_frames {
+  lower glide;
+  higher glide_turns;
+  at lower video.frame;
+  rules = rules;
+}

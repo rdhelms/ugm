@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { elaborate, interpreter, replay, Session, sha256, type Design, type Tier } from '../src/index.ts';
+import { elaborate, elaborateLink, interpreter, LinkChecker, replay, restore, Session, sha256, snapshot, type Design, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import { machineDesign, machineSources } from './load.ts';
@@ -55,10 +55,10 @@ const GAMES: Game[] = [
     dir: 'sparkfall',
     script: [[10, START], [11, 0], ...Array.from({ length: 31 }, (_, k): [number, number] => [40 * (k + 1), k % 2 === 0 ? 2 : 1])],
     frames: 1250,
-    hash: '880c86bd3328ae9285747473728b0fae41dd5d9180feb1d9dbf24b6ae085e875',
+    hash: 'a132d6c028d2439937d2ed9b09ccafb1648925b21ab5280819c421208cacaf65',
     check: (s) => {
-      assert.equal(s.machine.reg('state'), 3n, 'the game is over');
-      assert.equal(s.machine.reg('score'), 7n);
+      assert.equal(s.machine.reg('rules.state'), 3n, 'the game is over');
+      assert.equal(s.machine.reg('rules.score'), 7n);
       assert.deepEqual([...s.read('record')], [7, 0], 'the best score is in the save memory');
     },
   },
@@ -67,13 +67,32 @@ const GAMES: Game[] = [
     dir: 'glide',
     script: [[10, START], [11, 0], [20, 8], [21, 0], [60, 2], [61, 0], [100, 8], [101, 0], [140, 2], [141, 0]],
     frames: 280,
-    hash: '2615cd1125e992164b9ff5529c3dbf01f4e3e5b90d5174639c0ab9c9da004671',
+    hash: '3655baef253d373b686f7c39c0ecfc9b1b4a919e697b2fba0803595440d94466',
     check: (s) => {
-      assert.equal(s.machine.reg('level'), 1n, 'the second board is being played');
+      assert.equal(s.machine.reg('rules.level'), 1n, 'the second board is being played');
       assert.deepEqual([...s.read('record')], [4, 0, 0, 0, 0, 0, 0, 0], 'the first board was cleared in 4 moves');
     },
   },
+  {
+    // Start, read the first tablet, light the three lanterns, open the gate and leave: one step every 6 frames.
+    dir: 'hollow',
+    script: [[10, START], [11, 0], ...route('RRDDRRRDDDRRRRRRRRRRRRRURRRRRRDRRRUURUURLDDDDLLLLLLLULLLLLDDDDDDDDLLUUUULDRDDDDLLLLLLUULLLLLLDDDDDUUURRRRURRRRRDDRRRRRRRRRRRDDDDDRRRRRR', 20, 6)],
+    frames: 860,
+    hash: '2c1b40b6edfa0fc1169dbd20d2ec20fcb3665f0d10a21bef7125f07bb0237357',
+    check: (s) => {
+      assert.equal(s.machine.reg('rules.state'), 3n, 'the explorer is out');
+      assert.equal(s.machine.reg('rules.lit'), 3n);
+      assert.deepEqual([...s.read('record')], [13, 0], 'the time out, in seconds, is in the save memory');
+    },
+  },
 ];
+
+// A script that presses one direction of `steps` (L, R, U, D) every `every` frames from frame `from`, each for one
+// frame.
+function route(steps: string, from: number, every: number): Script {
+  const bit: Record<string, number> = { L: 1, R: 2, U: 4, D: 8 };
+  return [...steps].flatMap((c, k): Script => [[from + every * k, bit[c]], [from + every * k + 1, 0]]);
+}
 
 for (const g of GAMES) {
   const design = (): Design => machineDesign(g.dir, g.dir);
@@ -217,34 +236,109 @@ test('kit: a display draws its map, its sprites in number order, and scrolls', (
   assert.equal(scrolled[8 * 16 + 13], 7);
 });
 
+// ----- levels, linked ----------------------------------------------------------------------------------------------
+
+for (const g of GAMES) {
+  test(`${g.dir}: the rules at one tick per frame agree with the whole game at every frame of scripted play`, (t) => {
+    const link = elaborateLink(machineSources(g.dir), `${g.dir}_frames`);
+    const lower = compiled(link.lower);
+    const higher = compiled(link.higher);
+    const checker = new LinkChecker(link, lower, higher);
+    const at = new Map(g.script);
+    let points = 0;
+    for (let f = 0; f < g.frames; f++) {
+      const b = at.get(f);
+      if (b !== undefined) {
+        lower.setInput('buttons', BigInt(b));
+        higher.setInput('buttons', BigInt(b));
+      }
+      const r = checker.run(1, FRAME);
+      if (r.divergence) assert.fail(`frame ${f}: ${r.divergence.reason}: ${JSON.stringify(r.divergence.differences.slice(0, 4), (_, v) => (typeof v === 'bigint' ? String(v) : v))}`);
+      points += r.points;
+    }
+    assert.equal(points, g.frames);
+    assert.equal(link.maps.length, link.higher.regs.filter((r) => r.path.startsWith('rules.')).length + link.higher.mems.length, 'every register and memory of the rules is mapped');
+    t.diagnostic(`${points} frames agree; the higher level ran ${g.frames} ticks where the whole game ran ${g.frames * FRAME}`);
+  });
+}
+
 // ----- glide's boards -----------------------------------------------------------------------------------------------
 
-test('glide: every board can be cleared, and the fewest moves are as the game counts them', (t) => {
-  const d = machineDesign('glide', 'glide');
-  const all = d.tables.find((x) => x.name === 'glide.BOARD')!.values.map((v) => String.fromCharCode(Number(v)));
+// Plays the whole of glide at its higher level, one tick per frame, searching each board for its fewest moves.
+test('glide: a search of the rules clears every board, in the fewest moves an independent count gives', (t) => {
+  const m = compiled(machineDesign('glide_turns', 'glide'));
+  const turn = (buttons: number) => {
+    m.setInput('buttons', BigInt(buttons));
+    m.step();
+  };
+  const reg = (name: string) => Number(m.reg(`rules.${name}`));
+  turn(0);
+  turn(START);
+  turn(0);
   const fewest: number[] = [];
+  for (let board = 0; board < 5; board++) {
+    assert.equal(reg('state'), 2, 'a board is being played');
+    assert.equal(reg('level'), board);
+    // Breadth-first over the glider's resting places; a move is one press of a direction, then turns until it rests.
+    let frontier = [snapshot(m)];
+    const seen = new Set([`${reg('gx')},${reg('gy')}`]);
+    let cleared: Uint8Array | null = null;
+    let moves = 0;
+    while (!cleared && frontier.length > 0) {
+      moves++;
+      const next: Uint8Array[] = [];
+      for (const from of frontier) {
+        for (const button of [1, 2, 4, 8]) {
+          restore(m, from);
+          turn(button);
+          turn(0);
+          for (let n = 0; n < 64 && reg('sliding') === 1; n++) turn(0);
+          if (reg('state') === 3) {
+            cleared ??= snapshot(m);
+            continue;
+          }
+          const key = `${reg('gx')},${reg('gy')}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            next.push(snapshot(m));
+          }
+        }
+      }
+      frontier = next;
+    }
+    assert.ok(cleared, `board ${board + 1} cannot be cleared`);
+    restore(m, cleared!);
+    assert.equal(reg('moves'), moves, 'the game counts the moves the search made');
+    fewest.push(moves);
+    for (let n = 0; n < 200 && reg('state') === 3; n++) turn(0);
+  }
+  assert.equal(reg('state'), 4, 'every board is cleared');
+  t.diagnostic(`fewest moves for each board: ${fewest.join(', ')}`);
+  assert.deepEqual(fewest, independentCount(), 'the rules agree with a count written apart from them');
+});
+
+// The fewest moves for each board, by a breadth-first search over the board tables that follows the rules as the
+// comment at the top of glide.ugm states them, independently of how glide_rules implements them.
+function independentCount(): number[] {
+  const all = machineDesign('glide', 'glide').tables.find((x) => x.name === 'glide_rules.BOARD')!.values.map((v) => String.fromCharCode(Number(v)));
+  const out: number[] = [];
   for (let b = 0; b < all.length / 80; b++) {
     const cell = (x: number, y: number) => all[b * 80 + y * 10 + x];
     const start = all.slice(b * 80, b * 80 + 80).indexOf('S');
     const seen = new Set([start]);
     let frontier = [start];
-    let moves = 0;
-    let found = -1;
-    while (frontier.length > 0 && found < 0) {
-      moves++;
+    let found = 0;
+    for (let moves = 1; frontier.length > 0 && found === 0; moves++) {
       const next: number[] = [];
       for (const p of frontier) {
         for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
           let x = p % 10;
           let y = Math.floor(p / 10);
-          let moved = false;
           while (!'#o'.includes(cell(x + dx, y + dy))) {
             x += dx;
             y += dy;
-            moved = true;
             if ('E*'.includes(cell(x, y))) break;
           }
-          if (!moved) continue;
           if (cell(x, y) === 'E') found = moves;
           if (!seen.has(y * 10 + x)) {
             seen.add(y * 10 + x);
@@ -254,9 +348,7 @@ test('glide: every board can be cleared, and the fewest moves are as the game co
       }
       frontier = next;
     }
-    assert.ok(found > 0, `board ${b + 1} cannot be cleared`);
-    fewest.push(found);
+    out.push(found);
   }
-  t.diagnostic(`fewest moves for each board: ${fewest.join(', ')}`);
-  assert.equal(fewest[0], 4, 'the scripted game clears the first board in its fewest moves');
-});
+  return out;
+}

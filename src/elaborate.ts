@@ -150,18 +150,20 @@ class Elaborator {
     };
     const ctx: Ctx = { inst: null, mode: 'link', scopes: [], locals: [], ret: null, scope: GLOBAL, lower: state };
     const mapped = new Set<string>();
-    const maps: I.LinkMap[] = d.maps.map((m) => {
+    const maps: I.LinkMap[] = d.maps.flatMap((m): I.LinkMap[] => {
       if (mapped.has(m.path)) throw err(`"${m.path}" is mapped twice`, m.pos);
       mapped.add(m.path);
+      const inst = this.instanceMap(m, lower, higher, mapped);
+      if (inst) return inst;
       const reg = higher.regs.findIndex((r) => r.path === m.path);
-      if (reg >= 0) return { k: 'reg', path: m.path, higher: reg, value: this.exprAt(m.value, higher.regs[reg].width, ctx) };
+      if (reg >= 0) return [{ k: 'reg', path: m.path, higher: reg, value: this.exprAt(m.value, higher.regs[reg].width, ctx) }];
       const mem = higher.mems.findIndex((x) => x.path === m.path);
       if (mem < 0) throw err(`${higher.root} has no register or memory "${m.path}"`, m.pos);
       const v = m.value;
       const src = v.k === 'name' || v.k === 'member' ? this.lowerRef(v.k === 'name' ? v.name : `${v.obj}.${v.name}`, ctx) : null;
       if (!src || src.k !== 'mem') throw err('a memory is mapped from a memory of the lower Design', v.pos);
       if (src.width !== higher.mems[mem].width || src.size !== higher.mems[mem].size) throw err('a memory is mapped from a memory of the same width and size', v.pos);
-      return { k: 'mem', path: m.path, higher: mem, lower: src.slot };
+      return [{ k: 'mem', path: m.path, higher: mem, lower: src.slot }];
     });
     return {
       name,
@@ -172,6 +174,40 @@ class Elaborator {
       atHigher: d.atHigher ? point(higher, d.atHigher) : null,
       maps,
     };
+  }
+
+  // A map `p = q;` in which p names an instance of the higher Design (a path with registers or memories below it,
+  // and none of its own) and q names an instance of the lower one: every register and memory below p equals the one
+  // at the same path below q. Returns null when p names a register or memory itself.
+  private instanceMap(m: S.LinkDecl['maps'][number], lower: I.Design, higher: I.Design, mapped: Set<string>): I.LinkMap[] | null {
+    if (higher.regs.some((r) => r.path === m.path) || higher.mems.some((x) => x.path === m.path)) return null;
+    const prefix = `${m.path}.`;
+    const regs = higher.regs.flatMap((r, slot) => (r.path.startsWith(prefix) ? [{ r, slot }] : []));
+    const mems = higher.mems.flatMap((x, slot) => (x.path.startsWith(prefix) ? [{ x, slot }] : []));
+    if (regs.length === 0 && mems.length === 0) return null;
+    const v = m.value;
+    if (v.k !== 'name' && v.k !== 'member') throw err('an instance is mapped from an instance of the lower Design', v.pos);
+    const from = `${v.k === 'name' ? v.name : `${v.obj}.${v.name}`}.`;
+    const out: I.LinkMap[] = [];
+    for (const { r, slot } of regs) {
+      const path = r.path.slice(prefix.length);
+      if (mapped.has(r.path)) throw err(`"${r.path}" is mapped twice`, m.pos);
+      mapped.add(r.path);
+      const l = lower.regs.findIndex((x) => x.path === from + path);
+      if (l < 0 || lower.regs[l].width !== r.width) throw err(`${lower.root} has no register "${from + path}" of width ${r.width}`, v.pos);
+      out.push({ k: 'reg', path: r.path, higher: slot, value: { k: 'reg', w: r.width, slot: l } });
+    }
+    for (const { x, slot } of mems) {
+      const path = x.path.slice(prefix.length);
+      if (mapped.has(x.path)) throw err(`"${x.path}" is mapped twice`, m.pos);
+      mapped.add(x.path);
+      const l = lower.mems.findIndex((y) => y.path === from + path);
+      if (l < 0 || lower.mems[l].width !== x.width || lower.mems[l].size !== x.size) {
+        throw err(`${lower.root} has no memory "${from + path}" of the same width and size`, v.pos);
+      }
+      out.push({ k: 'mem', path: x.path, higher: slot, lower: l });
+    }
+    return out;
   }
 
   // ----- constants ---------------------------------------------------------------------------------------------
