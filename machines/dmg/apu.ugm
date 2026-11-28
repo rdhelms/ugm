@@ -1,0 +1,308 @@
+// The Game Boy (DMG) audio processing unit, described dot by dot.
+//
+// Sources: the Pan Docs ("Audio", "Audio Registers", "Audio Details").
+//
+// Four channels: two pulse channels (the first with a frequency sweep), a wave channel playing 32 4-bit samples
+// from wave RAM, and a noise channel driven by a linear-feedback shift register. A frame sequencer, clocked when
+// bit 12 of the timer's system counter falls (512 times a second), steps the length counters (256 Hz), the sweep
+// (128 Hz) and the volume envelopes (64 Hz). Each channel's 4-bit output passes its DAC as value * 2 - 15 (0 when
+// the DAC is off); NR51 routes the channels to the left and right outputs and NR50 scales each by 1 to 8.
+//
+// The outputs `left` and `right` are signed samples; `strobe` is 1 once every 64 dots (65536 samples a second).
+// Not described: the analog high-pass filter, the VIN input, and the reads of wave RAM while channel 3 plays.
+
+component dmg_apu {
+  in addr: u16;
+  in wdata: u8;
+  in write: u1;
+  in counter: u16; // the timer's system counter
+  out rdata: u8;
+  out left: u16;
+  out right: u16;
+  out strobe: u1;
+
+  // Bits that read as 1 in FF10-FF2F, whatever was written.
+  const READ_MASK: u8[32] = [
+    0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF,
+    0xFF, 0x00, 0x00, 0xBF, 0x00, 0x00, 0x70, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+  ];
+  // The duty patterns of the pulse channels, one bit per step, step 0 in bit 0.
+  const DUTY: u8[4] = [0x80, 0x81, 0xE1, 0x7E];
+  const NOISE_DIVISOR: u8[8] = [8, 16, 32, 48, 64, 80, 96, 112];
+
+  mem regs: u8[32]; // FF10-FF2F as written
+  mem wave: u8[16]; // FF30-FF3F
+  reg power: u1 = 1;
+  reg last_bit12: u1;
+  reg sequencer: u3;
+  reg sample_phase: u6;
+
+  // Per channel (0 pulse 1, 1 pulse 2, 2 wave, 3 noise).
+  mem on: u1[4];
+  mem length: u9[4];
+  mem timer: u14[4]; // dots until the channel's next step
+  mem volume: u4[4];
+  mem envelope_timer: u3[4];
+  reg duty_step1: u3;
+  reg duty_step2: u3;
+  reg wave_position: u5;
+  reg wave_sample: u4;
+  reg lfsr: u15 = 0x7FFF;
+  reg sweep_enabled: u1;
+  reg sweep_timer: u4;
+  reg shadow: u11;
+
+  comb {
+    rdata = read_value();
+    strobe = sample_phase == 0;
+    left = mix(regs[0x15][7:4], regs[0x14][6:4]); // NR51 bits 7..4, NR50 bits 6..4
+    right = mix(regs[0x15][3:0], regs[0x14][2:0]);
+  }
+
+  fn read_value() -> u8 {
+    if addr[7:4] >= 3 {
+      return wave[addr[3:0]];
+    }
+    let k: u5 = addr[4:0] - 0x10;
+    if k == 0x16 {
+      return cat(power, 3'b111, on[3], on[2], on[1], on[0]);
+    }
+    return regs[k] | READ_MASK[k];
+  }
+
+  // ----- outputs -----
+
+  fn dac_on(ch: u2) -> u1 {
+    match ch {
+      0 => { return regs[0x02][7:3] != 0; }
+      1 => { return regs[0x07][7:3] != 0; }
+      2 => { return regs[0x0A][7]; }
+      _ => { return regs[0x11][7:3] != 0; }
+    }
+  }
+
+  // The 4-bit value a channel outputs now.
+  fn digital(ch: u2) -> u4 {
+    if on[ch] == 0 {
+      return 0;
+    }
+    match ch {
+      0 => { return (DUTY[regs[0x01][7:6]] >> duty_step1)[0] == 1 ? volume[0] : 0; }
+      1 => { return (DUTY[regs[0x06][7:6]] >> duty_step2)[0] == 1 ? volume[1] : 0; }
+      2 => {
+        match regs[0x0C][6:5] {
+          0 => { return 0; }
+          1 => { return wave_sample; }
+          2 => { return wave_sample >> 1; }
+          _ => { return wave_sample >> 2; }
+        }
+      }
+      _ => { return lfsr[0] == 0 ? volume[3] : 0; }
+    }
+  }
+
+  // A channel after its DAC: value * 2 - 15, or 0 when the DAC is off.
+  fn analog(ch: u2) -> u16 {
+    return dac_on(ch) == 1 ? zext(digital(ch), 16) * 2 - 15 : 0;
+  }
+
+  // The sum of the channels that `select` routes to one output, times the output's volume + 1.
+  fn mix(select: u4, vol: u3) -> u16 {
+    var sum: u16 = 0;
+    for ch: u3 in 0..4 {
+      if (select >> ch)[0] == 1 {
+        sum = sum + analog(ch[1:0]);
+      }
+    }
+    return sum * (zext(vol, 16) + 1);
+  }
+
+  // ----- registers -----
+
+  fn period(ch: u2) -> u11 {
+    let base: u5 = ch == 0 ? 0x03 : (ch == 1 ? 0x08 : 0x0D);
+    return cat(regs[base + 1][2:0], regs[base]);
+  }
+
+  // Dots between steps of the channel's waveform.
+  fn step_dots(ch: u2) -> u14 {
+    match ch {
+      0 | 1 => { return (2048 - zext(period(ch), 14)) * 4; }
+      2 => { return (2048 - zext(period(2), 14)) * 2; }
+      _ => { return zext(NOISE_DIVISOR[regs[0x12][2:0]], 14) << regs[0x12][7:4]; }
+    }
+  }
+
+  proc write_register() {
+    if addr[7:4] >= 3 {
+      wave[addr[3:0]] = wdata;
+    } else {
+      let k: u5 = addr[4:0] - 0x10;
+      if k == 0x16 {
+        if wdata[7] == 0 && power == 1 {
+          for r: u5 in 0..22 {
+            regs[r] = 0;
+          }
+          for ch: u3 in 0..4 {
+            on[ch[1:0]] = 0;
+          }
+        }
+        power = wdata[7];
+      } else if power == 1 || k == 0x01 || k == 0x06 || k == 0x0B || k == 0x10 {
+        regs[k] = wdata;
+        match k {
+          0x01 => { length[0] = 64 - zext(wdata[5:0], 9); }
+          0x06 => { length[1] = 64 - zext(wdata[5:0], 9); }
+          0x0B => { length[2] = 256 - zext(wdata, 9); }
+          0x10 => { length[3] = 64 - zext(wdata[5:0], 9); }
+          0x04 => { if wdata[7] == 1 { trigger(0); } }
+          0x09 => { if wdata[7] == 1 { trigger(1); } }
+          0x0E => { if wdata[7] == 1 { trigger(2); } }
+          0x13 => { if wdata[7] == 1 { trigger(3); } }
+          _ => { }
+        }
+        // a DAC turned off turns its channel off
+        for ch: u3 in 0..4 {
+          if dac_on(ch[1:0]) == 0 {
+            on[ch[1:0]] = 0;
+          }
+        }
+      }
+    }
+  }
+
+  proc trigger(ch: u2) {
+    on[ch] = dac_on(ch);
+    if length[ch] == 0 {
+      length[ch] = ch == 2 ? 256 : 64;
+    }
+    timer[ch] = step_dots(ch);
+    let env: u8 = ch == 0 ? regs[0x02] : (ch == 1 ? regs[0x07] : regs[0x11]);
+    volume[ch] = env[7:4];
+    envelope_timer[ch] = env[2:0];
+    if ch == 2 {
+      wave_position = 0;
+    }
+    if ch == 3 {
+      lfsr = 0x7FFF;
+    }
+    if ch == 0 {
+      shadow = period(0);
+      let pace: u3 = regs[0x00][6:4];
+      sweep_timer = pace == 0 ? 8 : zext(pace, 4);
+      sweep_enabled = pace != 0 || regs[0x00][2:0] != 0;
+      if regs[0x00][2:0] != 0 && sweep_next()[11] == 1 {
+        on[0] = 0;
+      }
+    }
+  }
+
+  // The next period of the sweep; bit 11 set when it overflows.
+  fn sweep_next() -> u12 {
+    let delta: u12 = zext(shadow, 12) >> regs[0x00][2:0];
+    return regs[0x00][3] == 1 ? zext(shadow, 12) - delta : zext(shadow, 12) + delta;
+  }
+
+  // ----- the frame sequencer -----
+
+  proc clock_length() {
+    let enable: u4 = cat(regs[0x13][6], regs[0x0E][6], regs[0x09][6], regs[0x04][6]);
+    for ch: u3 in 0..4 {
+      let c: u2 = ch[1:0];
+      if (enable >> ch)[0] == 1 && length[c] != 0 {
+        length[c] = length[c] - 1;
+        if length[c] == 0 {
+          on[c] = 0;
+        }
+      }
+    }
+  }
+
+  proc clock_sweep() {
+    sweep_timer = sweep_timer - 1;
+    if sweep_timer == 0 {
+      let pace: u3 = regs[0x00][6:4];
+      sweep_timer = pace == 0 ? 8 : zext(pace, 4);
+      if sweep_enabled == 1 && pace != 0 {
+        let next: u12 = sweep_next();
+        if next[11] == 1 {
+          on[0] = 0;
+        } else if regs[0x00][2:0] != 0 {
+          shadow = next[10:0];
+          regs[0x03] = next[7:0];
+          regs[0x04][2:0] = next[10:8];
+          if sweep_next()[11] == 1 {
+            on[0] = 0;
+          }
+        }
+      }
+    }
+  }
+
+  proc clock_envelope() {
+    for ch: u3 in 0..4 {
+      let c: u2 = ch[1:0];
+      if c != 2 {
+        let env: u8 = c == 0 ? regs[0x02] : (c == 1 ? regs[0x07] : regs[0x11]);
+        if env[2:0] != 0 {
+          envelope_timer[c] = envelope_timer[c] - 1;
+          if envelope_timer[c] == 0 {
+            envelope_timer[c] = env[2:0];
+            if env[3] == 1 && volume[c] != 15 {
+              volume[c] = volume[c] + 1;
+            } else if env[3] == 0 && volume[c] != 0 {
+              volume[c] = volume[c] - 1;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  tick {
+    sample_phase = sample_phase + 1;
+    if write == 1 {
+      write_register();
+    }
+    let bit12: u1 = counter[12];
+    if power == 1 && last_bit12 == 1 && bit12 == 0 {
+      sequencer = sequencer + 1;
+      if sequencer[0] == 0 {
+        clock_length();
+      }
+      if sequencer == 2 || sequencer == 6 {
+        clock_sweep();
+      }
+      if sequencer == 7 {
+        clock_envelope();
+      }
+    }
+    last_bit12 = bit12;
+    // the channels' waveforms
+    for ch: u3 in 0..4 {
+      let c: u2 = ch[1:0];
+      if timer[c] <= 1 {
+        timer[c] = step_dots(c);
+        match c {
+          0 => { duty_step1 = duty_step1 + 1; }
+          1 => { duty_step2 = duty_step2 + 1; }
+          2 => {
+            wave_position = wave_position + 1;
+            let b: u8 = wave[wave_position[4:1]];
+            wave_sample = wave_position[0] == 0 ? b[7:4] : b[3:0];
+          }
+          _ => {
+            let x: u1 = lfsr[0] ^ lfsr[1];
+            var next: u15 = cat(x, lfsr[14:1]);
+            if regs[0x12][3] == 1 {
+              next[6] = x;
+            }
+            lfsr = next;
+          }
+        }
+      } else {
+        timer[c] = timer[c] - 1;
+      }
+    }
+  }
+}

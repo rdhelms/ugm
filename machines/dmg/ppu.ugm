@@ -1,0 +1,441 @@
+// The Game Boy (DMG) picture processing unit, described dot by dot.
+//
+// Sources: the Pan Docs ("Rendering", "Pixel FIFO", "LCD Control", "LCD Status", "OAM", "Tile Data", "Tile Maps",
+// "Palettes", "Scrolling") and Gekkio's "Game Boy: Complete Technical Reference".
+//
+// One tick is one dot (4 194 304 per second). A line is 456 dots and a frame 154 lines. In lines 0..143 the PPU
+// scans OAM for the line's objects (mode 2, 80 dots), draws 160 pixels (mode 3), then waits (mode 0); lines
+// 144..153 are vertical blanking (mode 1).
+//
+// Drawing (mode 3) runs a background fetcher and a pixel shifter. The fetcher reads a tile number, then the
+// tile's two bytes for the line, 2 dots each, and pushes the 8 pixels into the background FIFO once that is empty;
+// the first tile of each line is fetched twice. Each dot the shifter takes one pixel from the FIFO: the first
+// SCX mod 8 are dropped, the others are drawn. When the window starts, the FIFO is cleared and the fetcher starts
+// over on the window's tiles. When an object starts at the next pixel, the shifter waits until the fetcher holds a
+// tile's bytes, then for the 6 dots in which the object's bytes are fetched, and the object's pixels are merged
+// into the object FIFO where it is transparent. So drawing takes 172 dots, plus SCX mod 8, plus 6 if the window
+// starts, plus 6 to 11 for each object.
+//
+// The processor's accesses: reads of the PPU's addresses are answered in `rdata`; a write takes effect in the tick
+// in which `write` is 1. VRAM reads give 0xFF and writes are ignored while drawing; OAM likewise while scanning or
+// drawing, or while OAM DMA runs.
+
+component dmg_ppu {
+  in addr: u16;
+  in wdata: u8;
+  in write: u1;
+  in dma_active: u1; // OAM DMA is running: the processor cannot reach OAM
+  in dma_write: u1; // OAM DMA writes oam[dma_index] = dma_data in this tick
+  in dma_index: u8;
+  in dma_data: u8;
+  in dma_vram: u13; // the VRAM address that OAM DMA reads
+  out dma_vram_data: u8;
+  out rdata: u8;
+  out vblank_irq: u1; // 1 in the tick in which vertical blanking starts
+  out stat_irq: u1; // 1 in the tick in which the STAT interrupt line rises
+  out frame: u1; // 1 in the tick in which a picture is complete in `screen`
+
+  mem vram: u8[8192];
+  mem oam: u8[160];
+  mem screen: u24[23040]; // 160 x 144 pixels, 0xRRGGBB
+
+  // The four shades of the DMG's screen, from lightest (0) to darkest (3).
+  const SHADES: u24[4] = [0xFFFFFF, 0xAAAAAA, 0x555555, 0x000000];
+
+  const HBLANK: u2 = 0;
+  const VBLANK: u2 = 1;
+  const SCAN: u2 = 2;
+  const DRAW: u2 = 3;
+
+  // ----- registers -----
+  reg lcdc: u8 = 0x91; // initial values: the state the DMG's boot program leaves
+  reg stat_select: u4; // STAT bits 6..3: interrupt on LY = LYC, mode 2, mode 1, mode 0
+  reg scy: u8;
+  reg scx: u8;
+  reg lyc: u8;
+  reg bgp: u8 = 0xFC;
+  reg obp0: u8;
+  reg obp1: u8;
+  reg wy: u8;
+  reg wx: u8;
+
+  // ----- timing -----
+  reg line: u8; // the line being processed, 0..153
+  reg dot: u9; // the dot of the line, 0..455
+  reg mode: u2 = SCAN;
+  reg ly: u8; // what LY reads
+  reg stat_line: u1; // the STAT interrupt line in the last tick
+  reg first_line: u1; // 1 in the first line after the LCD is turned on, which has no OAM scan
+
+  // ----- OAM scan -----
+  mem chosen: u8[10]; // the OAM indices of the line's objects, in OAM order
+  reg chosen_count: u4;
+  reg chosen_done: u10; // the objects already drawn
+
+  // ----- drawing -----
+  reg lx: u8; // pixels drawn so far
+  reg drop: u3; // pixels still to drop for SCX
+  reg fetch_dots: u3; // dots spent in the current tile fetch; 6: its bytes are held
+  reg fetch_x: u5; // the tile column the fetcher reads next
+  reg fetch_first: u1; // 1 while the line's first tile is fetched the first time
+  reg fetch_lo: u8;
+  reg fetch_hi: u8;
+  reg bg_lo: u8; // the background FIFO: bit 7 is the next pixel
+  reg bg_hi: u8;
+  reg bg_count: u4;
+  reg obj_lo: u8; // the object FIFO
+  reg obj_hi: u8;
+  reg obj_palette: u8;
+  reg obj_behind: u8; // 1: the object pixel is behind background colours 1..3
+  reg obj_fetch: u3; // dots spent fetching an object; 0 when none is fetched
+  reg obj_slot: u4; // the chosen object being fetched
+  reg window: u1; // 1 once the window has started on this line
+  reg window_y_hit: u1; // 1 once LY = WY in this frame
+  reg window_line: u8; // the window's line, counted in lines where the window was drawn
+
+  comb {
+    rdata = read_value();
+    dma_vram_data = vram[dma_vram];
+    vblank_irq = mode == HBLANK && line == 143 && dot == 455 && lcdc[7] == 1;
+    stat_irq = stat_line == 0 && stat_condition() == 1;
+    frame = vblank_irq;
+  }
+
+  // ----- the processor's side -----
+
+  fn vram_open() -> u1 { return mode != DRAW || lcdc[7] == 0; }
+  fn oam_open() -> u1 { return (mode == HBLANK || mode == VBLANK || lcdc[7] == 0) && dma_active == 0; }
+
+  fn read_value() -> u8 {
+    if addr[15:13] == 4 {
+      return vram_open() == 1 ? vram[addr[12:0]] : 0xFF;
+    }
+    if addr[15:8] == 0xFE {
+      return oam_open() == 1 && addr[7:0] < 160 ? oam[addr[7:0]] : 0xFF;
+    }
+    match addr[7:0] {
+      0x40 => { return lcdc; }
+      0x41 => { return cat(1'b1, stat_select, ly == lyc, lcdc[7] == 1 ? mode : 2'b00); }
+      0x42 => { return scy; }
+      0x43 => { return scx; }
+      0x44 => { return ly; }
+      0x45 => { return lyc; }
+      0x47 => { return bgp; }
+      0x48 => { return obp0; }
+      0x49 => { return obp1; }
+      0x4A => { return wy; }
+      0x4B => { return wx; }
+      _ => { return 0xFF; }
+    }
+  }
+
+  // The STAT interrupt line: the OR of the conditions that STAT selects. Vertical blanking also raises the mode 2
+  // condition in its first dot.
+  fn stat_condition() -> u1 {
+    if lcdc[7] == 0 {
+      return 0;
+    }
+    let lyc_hit: u1 = stat_select[3] == 1 && ly == lyc;
+    let scan_hit: u1 = stat_select[2] == 1 && (mode == SCAN || (line == 144 && dot == 0));
+    let vblank_hit: u1 = stat_select[1] == 1 && mode == VBLANK;
+    let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && first_line == 0;
+    return lyc_hit || scan_hit || vblank_hit || hblank_hit;
+  }
+
+  proc cpu_write() {
+    if addr[15:13] == 4 {
+      if vram_open() == 1 {
+        vram[addr[12:0]] = wdata;
+      }
+    } else if addr[15:8] == 0xFE {
+      if oam_open() == 1 && addr[7:0] < 160 {
+        oam[addr[7:0]] = wdata;
+      }
+    } else {
+      match addr[7:0] {
+        0x40 => {
+          if lcdc[7] == 1 && wdata[7] == 0 {
+            lcd_off();
+          } else if lcdc[7] == 0 && wdata[7] == 1 {
+            lcd_on();
+          }
+          lcdc = wdata;
+        }
+        0x41 => { stat_select = wdata[6:3]; }
+        0x42 => { scy = wdata; }
+        0x43 => { scx = wdata; }
+        0x45 => { lyc = wdata; }
+        0x47 => { bgp = wdata; }
+        0x48 => { obp0 = wdata; }
+        0x49 => { obp1 = wdata; }
+        0x4A => { wy = wdata; }
+        0x4B => { wx = wdata; }
+        _ => { }
+      }
+    }
+  }
+
+  proc lcd_off() {
+    line = 0;
+    dot = 0;
+    ly = 0;
+    mode = HBLANK;
+  }
+
+  proc lcd_on() {
+    line = 0;
+    dot = 0;
+    ly = 0;
+    mode = HBLANK;
+    first_line = 1;
+    chosen_count = 0;
+    window_y_hit = 0;
+    window_line = 0;
+  }
+
+  tick {
+    stat_line = stat_condition();
+    if write == 1 {
+      cpu_write();
+    }
+    if dma_write == 1 && dma_index < 160 {
+      oam[dma_index] = dma_data;
+    }
+    if lcdc[7] == 1 {
+      run_dot();
+    }
+  }
+
+  // ----- one dot -----
+
+  proc run_dot() {
+    match mode {
+      SCAN => { scan_step(); }
+      DRAW => { draw_step(); }
+      _ => { }
+    }
+    if dot == 455 {
+      next_line();
+    } else {
+      dot = dot + 1;
+      if mode == SCAN && dot == 80 {
+        start_drawing();
+      } else if first_line == 1 && line == 0 && dot == 80 {
+        start_drawing();
+      }
+    }
+  }
+
+  proc next_line() {
+    dot = 0;
+    if mode == DRAW {
+      mode = HBLANK; // unreachable in practice: drawing ends within the line
+    }
+    if window == 1 {
+      window_line = window_line + 1;
+    }
+    window = 0;
+    first_line = 0;
+    if line == 153 {
+      line = 0;
+      ly = 0;
+      window_y_hit = 0;
+      window_line = 0;
+      start_scan();
+    } else {
+      line = line + 1;
+      ly = line;
+      if line < 144 {
+        start_scan();
+      } else {
+        mode = VBLANK;
+      }
+    }
+  }
+
+  proc start_scan() {
+    mode = SCAN;
+    chosen_count = 0;
+    chosen_done = 0;
+    if ly == wy {
+      window_y_hit = 1;
+    }
+  }
+
+  // Each OAM entry takes 2 dots; an object is chosen when the line falls within its rows.
+  proc scan_step() {
+    if dot[0] == 1 && chosen_count < 10 {
+      let entry: u8 = zext(dot[6:1], 8);
+      let y: u8 = oam[entry * 4];
+      let height: u8 = lcdc[2] == 1 ? 16 : 8;
+      let row: u8 = line + 16 - y;
+      if line + 16 >= y && row < height {
+        chosen[chosen_count] = entry;
+        chosen_count = chosen_count + 1;
+      }
+    }
+  }
+
+  proc start_drawing() {
+    mode = DRAW;
+    lx = 0;
+    drop = scx[2:0];
+    fetch_dots = 0;
+    fetch_x = scx[7:3];
+    fetch_first = 1;
+    bg_count = 0;
+    obj_lo = 0;
+    obj_hi = 0;
+    obj_palette = 0;
+    obj_behind = 0;
+    obj_fetch = 0;
+    window = 0;
+  }
+
+  // The chosen object, not yet drawn, that starts at the next pixel; 15 when there is none.
+  fn object_here() -> u4 {
+    var found: u4 = 15;
+    for k: u4 in 0..10 {
+      if found == 15 && k < chosen_count && (chosen_done >> k)[0] == 0 {
+        let x: u8 = oam[chosen[k] * 4 + 1];
+        if x <= lx + 8 && x < 168 {
+          found = k;
+        }
+      }
+    }
+    return found;
+  }
+
+  proc draw_step() {
+    // the shifter
+    let obj: u4 = lcdc[1] == 1 && obj_fetch == 0 ? object_here() : 15;
+    var waiting: u1 = obj_fetch != 0 || obj != 15;
+    let window_here: u1 = lx + 7 == wx || (wx < 7 && lx == 0);
+    if waiting == 0 && window == 0 && window_y_hit == 1 && lcdc[5] == 1 && wx <= 166 && drop == 0 && window_here == 1 {
+      window = 1;
+      bg_count = 0;
+      fetch_dots = 0;
+      fetch_x = 0;
+      waiting = 1;
+    }
+    if waiting == 0 && bg_count != 0 {
+      shift_pixel();
+    }
+    // the fetcher, which waits while an object is fetched
+    var ready: u1 = 0;
+    if obj_fetch == 0 {
+      if fetch_dots != 6 {
+        fetch_dots = fetch_dots + 1;
+        if fetch_dots == 6 {
+          fetch_tile();
+        }
+      }
+      if fetch_dots == 6 {
+        ready = 1;
+        if bg_count == 0 {
+          if fetch_first == 1 {
+            fetch_first = 0;
+            ready = 0;
+          } else {
+            bg_lo = fetch_lo;
+            bg_hi = fetch_hi;
+            bg_count = 8;
+            fetch_x = fetch_x + 1;
+          }
+          fetch_dots = 0;
+        }
+      }
+    }
+    // an object's fetch starts once the fetcher holds a tile's bytes (or has just pushed them), and takes 6 dots
+    if obj_fetch == 0 && obj != 15 && ready == 1 {
+      obj_slot = obj;
+      obj_fetch = 1;
+    } else if obj_fetch != 0 {
+      obj_fetch = obj_fetch + 1;
+      if obj_fetch == 6 {
+        merge_object();
+        obj_fetch = 0;
+      }
+    }
+  }
+
+  // The bytes of the tile that the fetcher reads: background or window.
+  proc fetch_tile() {
+    let map_high: u1 = window == 1 ? lcdc[6] : lcdc[3];
+    let y: u8 = window == 1 ? window_line : line + scy;
+    let column: u5 = window == 1 ? fetch_x : fetch_x;
+    let map_at: u13 = cat(2'b11, map_high, y[7:3], column);
+    let tile: u8 = vram[map_at];
+    let base: u13 = lcdc[4] == 1 ? cat(1'b0, tile, 4'h0) : cat(~tile[7], tile, 4'h0);
+    let at: u13 = base + zext(cat(y[2:0], 1'b0), 13);
+    fetch_lo = vram[at];
+    fetch_hi = vram[at + 1];
+  }
+
+  // The object's 8 pixels for this line, merged into the object FIFO where it is transparent.
+  proc merge_object() {
+    let entry: u8 = chosen[obj_slot];
+    let y: u8 = oam[entry * 4];
+    let x: u8 = oam[entry * 4 + 1];
+    let tile: u8 = oam[entry * 4 + 2];
+    let flags: u8 = oam[entry * 4 + 3];
+    let tall: u1 = lcdc[2];
+    let height: u8 = tall == 1 ? 16 : 8;
+    var row: u8 = line + 16 - y;
+    if flags[6] == 1 {
+      row = height - 1 - row;
+    }
+    let t: u8 = tall == 1 ? cat(tile[7:1], row[3]) : tile;
+    let at: u13 = cat(1'b0, t, row[2:0], 1'b0);
+    var lo: u8 = vram[at];
+    var hi: u8 = vram[at + 1];
+    if flags[5] == 1 {
+      lo = reverse(lo);
+      hi = reverse(hi);
+    }
+    // an object left of the screen loses its first 8 - x pixels
+    let skip: u8 = x < 8 ? 8 - x : 0;
+    lo = lo << skip;
+    hi = hi << skip;
+    let opaque: u8 = lo | hi;
+    let free: u8 = ~(obj_lo | obj_hi) & opaque;
+    obj_lo = obj_lo | (lo & free);
+    obj_hi = obj_hi | (hi & free);
+    obj_palette = (obj_palette & ~free) | (flags[4] == 1 ? free : 0);
+    obj_behind = (obj_behind & ~free) | (flags[7] == 1 ? free : 0);
+    chosen_done = chosen_done | (10'd1 << obj_slot);
+  }
+
+  fn reverse(v: u8) -> u8 {
+    return cat(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+  }
+
+  proc shift_pixel() {
+    let bg: u2 = cat(bg_hi[7], bg_lo[7]);
+    bg_lo = bg_lo << 1;
+    bg_hi = bg_hi << 1;
+    bg_count = bg_count - 1;
+    if drop != 0 {
+      drop = drop - 1;
+    } else {
+      let ob: u2 = cat(obj_hi[7], obj_lo[7]);
+      let pal: u1 = obj_palette[7];
+      let behind: u1 = obj_behind[7];
+      obj_lo = obj_lo << 1;
+      obj_hi = obj_hi << 1;
+      obj_palette = obj_palette << 1;
+      obj_behind = obj_behind << 1;
+      let bgc: u2 = lcdc[0] == 1 ? bg : 0;
+      var shade: u2 = (bgp >> cat(bgc, 1'b0))[1:0];
+      if lcdc[1] == 1 && ob != 0 && (behind == 0 || bgc == 0) {
+        let p: u8 = pal == 1 ? obp1 : obp0;
+        shade = (p >> cat(ob, 1'b0))[1:0];
+      }
+      screen[zext(line, 15) * 160 + zext(lx, 15)] = SHADES[shade];
+      lx = lx + 1;
+      if lx == 160 {
+        mode = HBLANK;
+      }
+    }
+  }
+}

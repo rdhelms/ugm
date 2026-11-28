@@ -1,0 +1,93 @@
+// The Game Boy (DMG) timer: DIV, TIMA, TMA and TAC, described dot by dot.
+//
+// Sources: the Pan Docs ("Timer and Divider Registers", "Timer Obscure Behaviour") and Gekkio's "Game Boy: Complete
+// Technical Reference" (the system counter, the falling-edge detector, and the timing of the TIMA reload).
+//
+// A 16-bit system counter counts dots; DIV reads its high byte, and a write to DIV clears it. TIMA counts the
+// falling edges of one counter bit (bit 9, 3, 5 or 7, as TAC bits 1..0 select) ANDed with TAC bit 2, so writes to
+// DIV or TAC can also count. When TIMA overflows it reads 0 for 4 dots; then TMA is loaded into it and the timer
+// interrupt is requested. A write to TIMA in those 4 dots cancels the load; in the 4 dots after the load, writes to
+// TIMA are ignored and writes to TMA also load TIMA.
+
+component dmg_timer {
+  in addr: u16;
+  in wdata: u8;
+  in write: u1; // a processor write to addr takes effect in this tick
+  out rdata: u8;
+  out irq: u1; // 1 in the tick in which TIMA is loaded from TMA after an overflow
+  out counter_bits: u16; // the system counter, for the parts of the DMG that it also clocks
+
+  reg counter: u16 = 0xABCC; // the value that the DMG's boot program leaves
+  reg tima: u8;
+  reg tma: u8;
+  reg tac: u3;
+  reg overflow: u3; // dots until TIMA is loaded from TMA; 0: no overflow pending
+  reg loaded: u3; // dots left in which TIMA has just been loaded
+
+  comb {
+    rdata = read_value();
+    irq = overflow == 1;
+    counter_bits = counter;
+  }
+
+  fn read_value() -> u8 {
+    match addr[7:0] {
+      0x04 => { return counter[15:8]; }
+      0x05 => { return tima; }
+      0x06 => { return tma; }
+      0x07 => { return cat(5'b11111, tac); }
+      _ => { return 0xFF; }
+    }
+  }
+
+  // The input of the falling-edge detector for counter value c and TAC value t.
+  fn edge_input(c: u16, t: u3) -> u1 {
+    match t[1:0] {
+      0 => { return t[2] & c[9]; }
+      1 => { return t[2] & c[3]; }
+      2 => { return t[2] & c[5]; }
+      _ => { return t[2] & c[7]; }
+    }
+  }
+
+  tick {
+    let writes_div: u1 = write == 1 && addr[7:0] == 0x04;
+    let writes_tima: u1 = write == 1 && addr[7:0] == 0x05;
+    let writes_tma: u1 = write == 1 && addr[7:0] == 0x06;
+    let writes_tac: u1 = write == 1 && addr[7:0] == 0x07;
+    // a write to DIV clears the counter at the start of the tick, and the tick still counts
+    let next_counter: u16 = writes_div == 1 ? 1 : counter + 1;
+    let next_tac: u3 = writes_tac == 1 ? wdata[2:0] : tac;
+    let falling: u1 = edge_input(counter, tac) == 1 && edge_input(next_counter, next_tac) == 0;
+    counter = next_counter;
+    tac = next_tac;
+    if writes_tma == 1 {
+      tma = wdata;
+    }
+    if overflow != 0 {
+      overflow = overflow - 1;
+      if overflow == 0 {
+        tima = tma;
+        loaded = 4;
+      }
+    } else if loaded != 0 {
+      loaded = loaded - 1;
+      if writes_tma == 1 {
+        tima = wdata;
+      }
+    }
+    if writes_tima == 1 && loaded == 0 {
+      tima = wdata;
+      overflow = 0;
+    }
+    // a write to TIMA in the same tick as an increment wins
+    if falling == 1 && writes_tima == 0 {
+      if tima == 0xFF {
+        tima = 0;
+        overflow = 4;
+      } else {
+        tima = tima + 1;
+      }
+    }
+  }
+}
