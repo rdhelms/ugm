@@ -35,10 +35,13 @@ async function openApp(context: BrowserContext, query = '?machine=square'): Prom
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(server.url + query);
-  await page.waitForSelector('#status[data-tick]');
+  await ready(page);
   assert.deepEqual(errors, []);
   return page;
 }
+
+// Waits until the page has opened its description and mapped its input.
+const ready = (page: Page) => page.waitForSelector('body[data-ready]');
 
 const tickOf = async (page: Page) => Number(await page.getAttribute('#status', 'data-tick'));
 
@@ -135,11 +138,14 @@ describe('the browser host', () => {
   test('keys drive the input ports; pause, step, and step to the next frame', async () => {
     const context = await browser.newContext();
     const page = await openApp(context);
+    await page.click('#state-panel summary');
     await page.keyboard.down('ArrowDown'); // bit 3 of buttons by default
-    await page.waitForTimeout(300);
+    await page.waitForSelector('#bindings td[data-port="buttons"][data-bit="3"]:text("1")', { state: 'attached' });
+    // The square moves down at the end of each frame in which the button is held.
+    await page.waitForSelector('#state tr[data-path="y"]:not([data-value="20"])');
     const held = await pausedState(page);
-    assert.equal(held.values.get('buttons'), 0b01000n);
     await page.keyboard.up('ArrowDown');
+    assert.equal(held.values.get('buttons'), 0b01000n);
     assert.ok(held.values.get('y')! > 20n);
 
     const t = await tickOf(page);
@@ -161,8 +167,9 @@ describe('the browser host', () => {
     await page.click('#snapshot');
     await page.waitForSelector('#states li');
     await page.click('#step-frame');
+    const stepped = await tickOf(page);
     await page.click('#run');
-    await page.waitForTimeout(300);
+    await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, stepped + FRAME);
     const moved = await pausedState(page);
     assert.notEqual(moved.hash, saved.hash);
     await page.click('#states li button:text("Restore")');
@@ -170,6 +177,7 @@ describe('the browser host', () => {
 
     // A later visit starts a new Session from the kept state.
     await page.reload();
+    await ready(page);
     await page.waitForSelector('#states li');
     await pause(page);
     await page.click('#states li button:text("Restore")');
@@ -184,13 +192,14 @@ describe('the browser host', () => {
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 30 * 3072);
     const first = await pausedState(page);
     const count = first.values.get('frame_count')!;
-    await page.waitForFunction(() => /2 bytes$/.test(document.querySelector('#content tbody tr td:nth-child(4)')!.textContent!));
-    await page.waitForTimeout(200);
+    // Pausing keeps the save memory; wait until the kept bytes are the count, low byte first.
+    const hex = [Number(count & 0xffn), Number(count >> 8n)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    await page.waitForSelector(`#content td[data-save="counter"][data-hex="${hex}"]`);
     await page.reload();
-    await page.waitForSelector('#status[data-tick]');
+    await ready(page);
     const second = await pausedState(page);
     const frames = BigInt(Math.floor((await tickOf(page)) / FRAME));
-    assert.ok(second.values.get('frame_count')! >= count + frames, `${second.values.get('frame_count')} < ${count} + ${frames}`);
+    assert.equal(second.values.get('frame_count'), count + frames);
     await context.close();
   });
 
@@ -216,12 +225,14 @@ describe('the browser host', () => {
     await page.waitForSelector('#root-choice:not([hidden])');
     await page.selectOption('#root', 'viewer');
     await page.click('#root-go');
-    await page.waitForSelector('#title:text("root viewer")');
+    await ready(page);
+    assert.match((await page.textContent('#title'))!, /root viewer/);
     const media = join(scratch, 'cart.bin');
     writeFileSync(media, Uint8Array.from({ length: 16 }, (_, i) => i * 16));
     await page.setInputFiles('input[data-media="cart"]', media);
     await page.waitForSelector('#content td:text("cart.bin, 16 bytes")');
     await page.click('#reset'); // restarts with the kept media loaded before the first tick
+    await ready(page);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 100);
     await pausedState(page);
     const grey = await page.$eval('canvas[data-name="screen"]', (c) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(3, 3, 1, 1).data));
@@ -256,7 +267,12 @@ describe('the browser host', () => {
     });
     assert.equal(await peak(), 0);
     await page.keyboard.down('KeyZ'); // bit 4 of buttons by default: the tone
-    await page.waitForTimeout(400);
+    await page.waitForFunction(() => {
+      const a = (window as unknown as { taps: { analyser: AnalyserNode }[] }).taps[0].analyser;
+      const data = new Float32Array(a.fftSize);
+      a.getFloatTimeDomainData(data);
+      return data.some((x) => Math.abs(x) > 0.2);
+    });
     const level = await peak();
     await page.keyboard.up('KeyZ');
     assert.ok(Math.abs(level - 0.25) < 0.01, `peak ${level}`); // the tone is ±0x2000 of 16 bits

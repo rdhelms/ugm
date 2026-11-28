@@ -13,7 +13,9 @@ type Kept = { saved: number; state: SaveState };
 
 const el = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 const make = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] => {
-  const e = Object.assign(document.createElement(tag), props);
+  const { dataset, ...rest } = props as { dataset?: Record<string, string> };
+  const e = Object.assign(document.createElement(tag), rest);
+  Object.assign(e.dataset, dataset);
   e.append(...children);
   return e;
 };
@@ -41,6 +43,7 @@ let previous = new Map<string, bigint>(); // values in the last state view, to m
 // ----- opening a description -----------------------------------------------------------------------------------
 
 function open(sources: Source[], label: string, root: string | null = null): void {
+  delete document.body.dataset.ready; // set again once the description is open and its input is mapped
   opening = { sources, label };
   el('root-choice').hidden = true;
   post({ t: 'open', sources, root });
@@ -76,6 +79,7 @@ async function onOpened(info: HostInfo, root: string, design: string): Promise<v
   post({ t: 'speed', factor: speedFactor() });
   if (wantRunning) post({ t: 'run' });
   else requestView();
+  document.body.dataset.ready = design;
 }
 
 function buildScreens(info: HostInfo): void {
@@ -215,7 +219,8 @@ async function renderContent(): Promise<void> {
     const forget = make('button', { textContent: 'Forget', disabled: !kept, title: 'The running machine keeps its memory until Reset' });
     forget.onclick = () => void store.remove(keyOf.save(o.root, s.name)).then(renderContent);
     rows.push(make('tr', {}, make('td', {}, 'save'), make('td', {}, s.name), make('td', {}, `${s.bytes} bytes`),
-      make('td', {}, kept ? `${kept.length} bytes` : 'nothing'), make('td', {}, forget)));
+      make('td', { dataset: { save: s.name, hex: kept ? [...kept].map((b) => b.toString(16).padStart(2, '0')).join('') : '' } }, kept ? `${kept.length} bytes` : 'nothing'),
+      make('td', {}, forget)));
   }
   body.replaceChildren(...rows);
 }
