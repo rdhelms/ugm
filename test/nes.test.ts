@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { Session, type VideoFrame } from '../src/index.ts';
 import { design } from './load.ts';
 import { ntscColor } from './nes-palette.ts';
-import { nrom, PICTURE } from './nes-programs.ts';
+import { nrom, picture, REGISTERS } from './nes-programs.ts';
 
 const NES = design('nes', 'machines/mos6502', 'machines/nes');
 const FRAME_TICKS = 341 * 262;
@@ -36,13 +36,17 @@ test('the host learns the NES from info: NTSC master clock / 4, a 256x240 screen
   assert.equal(s.info.audio[0].rate.num * 5280n, 236250000n * s.info.audio[0].rate.den);
 });
 
-test('picture program: background tiles, palette, sprite 0 and its hit, NMI each frame, controller 1', () => {
-  const s = boot(nrom(PICTURE));
+test('picture program: background tiles, fine and coarse scrolling, palette, sprite 0 and its hit, sprite overflow, NMI each frame, controller 1', () => {
+  const s = boot(nrom(picture(11, 5)));
   s.setInput('pad1', 0b1001_0001n); // Right, Up, A
   // The program waits for two vertical blanks after power-on, then sets up the picture and turns rendering on.
   const frames = [nextFrame(s), nextFrame(s), nextFrame(s), nextFrame(s)];
   const background = [0x0f, 0x16, 0x2a, 0x12];
-  const expected = (x: number, y: number) => (x >= 50 && x < 58 && y >= 100 && y < 108 ? 0x30 : background[(x >> 3) & 3]);
+  // Scrolled 11 dots right: the tile at x is that of column (x + 11) >> 3, also past the right edge, where
+  // nametable $2400 mirrors $2000. Scrolled 5 lines down: lines 235..239 show the first rows of nametable $2800,
+  // which the program left empty (tile 0, colour $0F).
+  const expected = (x: number, y: number) =>
+    x >= 50 && x < 58 && y >= 100 && y < 108 ? 0x30 : y >= 235 ? 0x0f : background[((x + 11) >> 3) & 3];
   const last = frames[3];
   const wrong: string[] = [];
   for (let y = 0; y < 240; y++) {
@@ -58,15 +62,25 @@ test('picture program: background tiles, palette, sprite 0 and its hit, NMI each
   nextFrame(s);
   assert.equal(ram(s, 0x11), nmis + 1, 'one NMI per frame');
   assert.equal(ram(s, 0x12), 1, 'sprite 0 hit was seen');
+  assert.equal(ram(s, 0x14), 1, 'sprite overflow was seen');
   assert.equal(ram(s, 0x13), 0b1001_0001, 'controller 1 reads back in the order A, B, Select, Start, Up, Down, Left, Right');
   assert.equal(s.machine.reg('ppu.sprite0_hit'), 1n);
 });
 
 test('frames are 89342 ticks, or 89341 when an odd frame renders', () => {
-  const s = boot(nrom(PICTURE));
+  const s = boot(nrom(picture()));
   for (let i = 0; i < 4; i++) nextFrame(s);
   const a = nextFrame(s).tick;
   const b = nextFrame(s).tick;
   const c = nextFrame(s).tick;
   assert.deepEqual([b - a, c - b].sort(), [FRAME_TICKS - 1, FRAME_TICKS]);
+});
+
+test('register program: $2007 read buffer and palette reads, increments, OAM byte 2, write toggle, mirroring', () => {
+  const s = boot(nrom(REGISTERS));
+  for (let i = 0; i < 4 && ram(s, 0x10) !== 1; i++) nextFrame(s);
+  assert.equal(ram(s, 0x10), 1, 'the program finished');
+  const got = Array.from({ length: 9 }, (_, i) => ram(s, 0x20 + i));
+  assert.deepEqual(got.slice(1), [0x11, 0x22, 0x2c, 0xe3, 0x66, 0x77, 0x55, got[8] & 0x7f]);
+  assert.equal(got[8] & 0x80, 0);
 });
