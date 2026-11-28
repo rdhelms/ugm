@@ -3,7 +3,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DescriptionError, elaborateLink, LinkChecker, Machine, type Source } from '../src/index.ts';
+import { DescriptionError, elaborateLink, interpreter, LinkChecker, Machine, type Source, type Tier } from '../src/index.ts';
+import { compiled } from '../src/compile.ts';
 import { sources } from './load.ts';
 
 // The lower machine counts one per tick and marks every second tick; the higher one counts one per tick.
@@ -80,23 +81,47 @@ test('elaboration rejects links whose meaning is not determined', () => {
   bad((t) => t.replace('half = n[7:1];', 'half = f(n);').replace('link counting', 'fn f(x: u8) -> u7 { return x[7:1]; }\n  link counting'), /do not call functions/);
 });
 
-test('the 6502 link finds a fault planted in the instruction-level description', () => {
-  // INX that does not wrap at 0xFF: a fault of the kind the link exists to catch.
-  const planted: Source[] = sources('machines/mos6502').map((s) =>
-    s.file.endsWith('isa.ugm') ? { ...s, text: s.text.replace('mos6502.INX => { x = x + 1; nz(x); }', 'mos6502.INX => { x = x == 0xFF ? 0xFF : x + 1; nz(x); }') } : s,
-  );
-  const l = elaborateLink(planted, 'mos6502_instructions');
-  const lower = new Machine(l.lower);
-  const higher = new Machine(l.higher);
-  const program = [0xa2, 0xfd, 0xe8, 0xe8, 0xe8, 0xe8]; // LDX #$FD; INX; INX; INX; INX
-  program.forEach((b, i) => {
-    lower.mems[lower.memSlot('ram.m')][0x200 + i] = BigInt(b);
-    higher.mems[higher.memSlot('m')][0x200 + i] = BigInt(b);
+// The planted fault is found the same way whichever tier runs either level.
+const tiers: [string, Tier][] = [['the reference interpreter', interpreter], ['the compiled tier', compiled]];
+for (const [lowerName, lowerTier] of tiers) {
+  for (const [higherName, higherTier] of tiers) {
+    test(`the 6502 link finds a fault planted in the instruction-level description (lower on ${lowerName}, higher on ${higherName})`, () => {
+      // INX that does not wrap at 0xFF: a fault of the kind the link exists to catch.
+      const planted: Source[] = sources('machines/mos6502').map((s) =>
+        s.file.endsWith('isa.ugm') ? { ...s, text: s.text.replace('mos6502.INX => { x = x + 1; nz(x); }', 'mos6502.INX => { x = x == 0xFF ? 0xFF : x + 1; nz(x); }') } : s,
+      );
+      const l = elaborateLink(planted, 'mos6502_instructions');
+      const lower = lowerTier(l.lower);
+      const higher = higherTier(l.higher);
+      const program = [0xa2, 0xfd, 0xe8, 0xe8, 0xe8, 0xe8]; // LDX #$FD; INX; INX; INX; INX
+      program.forEach((b, i) => {
+        lower.setMemValue(lower.memSlot('ram.m'), 0x200 + i, BigInt(b));
+        higher.setMemValue(higher.memSlot('m'), 0x200 + i, BigInt(b));
+      });
+      lower.setReg('cpu.pc', 0x200n);
+      lower.setReg('cpu.ab', 0x200n);
+      higher.setReg('pc', 0x200n);
+      const run = new LinkChecker(l, lower, higher).run(10, 16);
+      assert.equal(run.points, 4); // the boundaries before LDX and the first three INX agree
+      assert.deepEqual(run.divergence?.differences.map((d) => [d.path, d.higher, d.mapped]), [['x', 0xffn, 0n], ['p', 0x80n, 0x02n]]);
+    });
+  }
+}
+
+test('a link holds on the compiled tier as on the reference interpreter', () => {
+  const l = elaborateLink(sources('machines/mos6502'), 'mos6502_instructions');
+  const runs = tiers.map(([, tier]) => {
+    const lower = tier(l.lower);
+    const higher = tier(l.higher);
+    let x = 0x1234567;
+    const next = (): number => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x; };
+    for (let i = 0; i < 65536; i++) {
+      const b = BigInt(next() & 0xff);
+      lower.setMemValue(lower.memSlot('ram.m'), i, b);
+      higher.setMemValue(higher.memSlot('m'), i, b);
+    }
+    return new LinkChecker(l, lower, higher).run(300, 16);
   });
-  lower.setReg('cpu.pc', 0x200n);
-  lower.setReg('cpu.ab', 0x200n);
-  higher.setReg('pc', 0x200n);
-  const run = new LinkChecker(l, lower, higher).run(10, 16);
-  assert.equal(run.points, 4); // the boundaries before LDX and the first three INX agree
-  assert.deepEqual(run.divergence?.differences.map((d) => [d.path, d.higher, d.mapped]), [['x', 0xffn, 0n], ['p', 0x80n, 0x02n]]);
+  assert.equal(runs[0].divergence, null);
+  assert.deepEqual(runs[1], runs[0]);
 });
