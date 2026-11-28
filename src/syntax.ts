@@ -9,7 +9,7 @@
 //              | "mem" IDENT ":" type "[" expr "]" ";"
 //              | "wire" IDENT ":" type ";"
 //              | "inst" IDENT ":" IDENT ";"
-//              | "comb" block | "tick" block | fn | proc
+//              | "comb" block | "tick" block | fn | proc | const
 //              | "host" IDENT IDENT "(" [ hostarg { "," hostarg } ] ")" ";"
 //   hostarg    = IDENT "=" ( expr | "[" expr { "," expr } "]" )
 //   fn         = "fn" IDENT "(" [ param { "," param } ] ")" "->" type block
@@ -95,6 +95,7 @@ export type Member =
   | { k: 'tick'; pos: Pos; body: Stmt[] }
   | FnDecl
   | ProcDecl
+  | ConstDecl
   | { k: 'host'; pos: Pos; kind: string; name: string; args: HostArg[] };
 
 export type ComponentDecl = { k: 'component'; pos: Pos; name: string; members: Member[] };
@@ -336,6 +337,7 @@ class Parser {
     if (this.accept('tick')) return { k: 'tick', pos, body: this.block() };
     if (this.is('fn')) return this.fn();
     if (this.is('proc')) return this.proc();
+    if (this.is('const')) return this.constDecl();
     if (this.accept('host')) {
       const kind = this.ident().s;
       const name = this.ident().s;

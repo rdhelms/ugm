@@ -6,140 +6,168 @@
 // t == 0 is the cycle that reads an opcode (the SYNC cycle).
 //
 // Sources: the MCS6500 Microcomputer Family Hardware and Programming Manuals (cycle-by-cycle bus behaviour,
-// instruction set), and Bruce Clark's "Decimal Mode" tutorial (NMOS decimal-mode flags).
-// Evidence: test/mos6502.test.ts runs this description against the SingleStepTests 65x02 corpus.
-
-// Addressing sequences.
-const IMP: u5 = 0;   // implied and accumulator
-const IMM: u5 = 1;
-const ZP: u5 = 2;
-const ZPX: u5 = 3;
-const ZPY: u5 = 4;
-const ABS: u5 = 5;
-const ABX: u5 = 6;
-const ABY: u5 = 7;
-const IZX: u5 = 8;   // (zp,X)
-const IZY: u5 = 9;   // (zp),Y
-const REL: u5 = 10;  // branches
-const JPA: u5 = 11;  // JMP abs
-const JPI: u5 = 12;  // JMP (abs)
-const JSR: u5 = 13;
-const RTS: u5 = 14;
-const RTI: u5 = 15;
-const BRK: u5 = 16;
-const PSH: u5 = 17;  // PHA, PHP
-const PUL: u5 = 18;  // PLA, PLP
-const JAM: u5 = 19;  // halts the processor
-
-// Operations.
-const xxx: u6 = 0;
-const LDA: u6 = 1;
-const LDX: u6 = 2;
-const LDY: u6 = 3;
-const EOR: u6 = 4;
-const AND: u6 = 5;
-const ORA: u6 = 6;
-const ADC: u6 = 7;
-const SBC: u6 = 8;
-const CMP: u6 = 9;
-const CPX: u6 = 10;
-const CPY: u6 = 11;
-const BIT: u6 = 12;
-const STA: u6 = 13;
-const STX: u6 = 14;
-const STY: u6 = 15;
-const ASL: u6 = 16;
-const LSR: u6 = 17;
-const ROL: u6 = 18;
-const ROR: u6 = 19;
-const INC: u6 = 20;
-const DEC: u6 = 21;
-const TAX: u6 = 22;
-const TXA: u6 = 23;
-const TAY: u6 = 24;
-const TYA: u6 = 25;
-const TSX: u6 = 26;
-const TXS: u6 = 27;
-const INX: u6 = 28;
-const INY: u6 = 29;
-const DEX: u6 = 30;
-const DEY: u6 = 31;
-const CLC: u6 = 32;
-const SEC: u6 = 33;
-const CLI: u6 = 34;
-const SEI: u6 = 35;
-const CLV: u6 = 36;
-const CLD: u6 = 37;
-const SED: u6 = 38;
-const NOP: u6 = 39;
-const BPL: u6 = 40;
-const BMI: u6 = 41;
-const BVC: u6 = 42;
-const BVS: u6 = 43;
-const BCC: u6 = 44;
-const BCS: u6 = 45;
-const BNE: u6 = 46;
-const BEQ: u6 = 47;
-const PHA: u6 = 48;
-const PHP: u6 = 49;
-const PLA: u6 = 50;
-const PLP: u6 = 51;
-
-// How an operation uses the memory operand.
-const R: u2 = 0;    // reads it
-const W: u2 = 1;    // writes it
-const RMW: u2 = 2;  // reads it, writes it back unchanged, then writes the result
-
-const KIND: u2[64] = [
-  R, R, R, R, R, R, R, R, R, R, R, R, R, W, W, W,
-  RMW, RMW, RMW, RMW, RMW, RMW, R, R, R, R, R, R, R, R, R, R,
-  R, R, R, R, R, R, R, R, R, R, R, R, R, R, R, R,
-  R, R, R, R, R, R, R, R, R, R, R, R, R, R, R, R,
-];
-
-// Opcode -> addressing sequence. Rows are the high nibble of the opcode, columns the low nibble.
-const MODE: u5[256] = [
-//  x0   x1   x2   x3   x4   x5   x6   x7   x8   x9   xA   xB   xC   xD   xE   xF
-   BRK, IZX, JAM, JAM, JAM, ZP,  ZP,  JAM, PSH, IMM, IMP, JAM, JAM, ABS, ABS, JAM, // 0x
-   REL, IZY, JAM, JAM, JAM, ZPX, ZPX, JAM, IMP, ABY, JAM, JAM, JAM, ABX, ABX, JAM, // 1x
-   JSR, IZX, JAM, JAM, ZP,  ZP,  ZP,  JAM, PUL, IMM, IMP, JAM, ABS, ABS, ABS, JAM, // 2x
-   REL, IZY, JAM, JAM, JAM, ZPX, ZPX, JAM, IMP, ABY, JAM, JAM, JAM, ABX, ABX, JAM, // 3x
-   RTI, IZX, JAM, JAM, JAM, ZP,  ZP,  JAM, PSH, IMM, IMP, JAM, JPA, ABS, ABS, JAM, // 4x
-   REL, IZY, JAM, JAM, JAM, ZPX, ZPX, JAM, IMP, ABY, JAM, JAM, JAM, ABX, ABX, JAM, // 5x
-   RTS, IZX, JAM, JAM, JAM, ZP,  ZP,  JAM, PUL, IMM, IMP, JAM, JPI, ABS, ABS, JAM, // 6x
-   REL, IZY, JAM, JAM, JAM, ZPX, ZPX, JAM, IMP, ABY, JAM, JAM, JAM, ABX, ABX, JAM, // 7x
-   JAM, IZX, JAM, JAM, ZP,  ZP,  ZP,  JAM, IMP, JAM, IMP, JAM, ABS, ABS, ABS, JAM, // 8x
-   REL, IZY, JAM, JAM, ZPX, ZPX, ZPY, JAM, IMP, ABY, IMP, JAM, JAM, ABX, JAM, JAM, // 9x
-   IMM, IZX, IMM, JAM, ZP,  ZP,  ZP,  JAM, IMP, IMM, IMP, JAM, ABS, ABS, ABS, JAM, // Ax
-   REL, IZY, JAM, JAM, ZPX, ZPX, ZPY, JAM, IMP, ABY, IMP, JAM, ABX, ABX, ABY, JAM, // Bx
-   IMM, IZX, JAM, JAM, ZP,  ZP,  ZP,  JAM, IMP, IMM, IMP, JAM, ABS, ABS, ABS, JAM, // Cx
-   REL, IZY, JAM, JAM, JAM, ZPX, ZPX, JAM, IMP, ABY, JAM, JAM, JAM, ABX, ABX, JAM, // Dx
-   IMM, IZX, JAM, JAM, ZP,  ZP,  ZP,  JAM, IMP, IMM, IMP, JAM, ABS, ABS, ABS, JAM, // Ex
-   REL, IZY, JAM, JAM, JAM, ZPX, ZPX, JAM, IMP, ABY, JAM, JAM, JAM, ABX, ABX, JAM, // Fx
-];
-
-// Opcode -> operation.
-const OP: u6[256] = [
-//  x0   x1   x2   x3   x4   x5   x6   x7   x8   x9   xA   xB   xC   xD   xE   xF
-   xxx, ORA, xxx, xxx, xxx, ORA, ASL, xxx, PHP, ORA, ASL, xxx, xxx, ORA, ASL, xxx, // 0x
-   BPL, ORA, xxx, xxx, xxx, ORA, ASL, xxx, CLC, ORA, xxx, xxx, xxx, ORA, ASL, xxx, // 1x
-   xxx, AND, xxx, xxx, BIT, AND, ROL, xxx, PLP, AND, ROL, xxx, BIT, AND, ROL, xxx, // 2x
-   BMI, AND, xxx, xxx, xxx, AND, ROL, xxx, SEC, AND, xxx, xxx, xxx, AND, ROL, xxx, // 3x
-   xxx, EOR, xxx, xxx, xxx, EOR, LSR, xxx, PHA, EOR, LSR, xxx, xxx, EOR, LSR, xxx, // 4x
-   BVC, EOR, xxx, xxx, xxx, EOR, LSR, xxx, CLI, EOR, xxx, xxx, xxx, EOR, LSR, xxx, // 5x
-   xxx, ADC, xxx, xxx, xxx, ADC, ROR, xxx, PLA, ADC, ROR, xxx, xxx, ADC, ROR, xxx, // 6x
-   BVS, ADC, xxx, xxx, xxx, ADC, ROR, xxx, SEI, ADC, xxx, xxx, xxx, ADC, ROR, xxx, // 7x
-   xxx, STA, xxx, xxx, STY, STA, STX, xxx, DEY, xxx, TXA, xxx, STY, STA, STX, xxx, // 8x
-   BCC, STA, xxx, xxx, STY, STA, STX, xxx, TYA, STA, TXS, xxx, xxx, STA, xxx, xxx, // 9x
-   LDY, LDA, LDX, xxx, LDY, LDA, LDX, xxx, TAY, LDA, TAX, xxx, LDY, LDA, LDX, xxx, // Ax
-   BCS, LDA, xxx, xxx, LDY, LDA, LDX, xxx, CLV, LDA, TSX, xxx, LDY, LDA, LDX, xxx, // Bx
-   CPY, CMP, xxx, xxx, CPY, CMP, DEC, xxx, INY, CMP, DEX, xxx, CPY, CMP, DEC, xxx, // Cx
-   BNE, CMP, xxx, xxx, xxx, CMP, DEC, xxx, CLD, CMP, xxx, xxx, xxx, CMP, DEC, xxx, // Dx
-   CPX, SBC, xxx, xxx, CPX, SBC, INC, xxx, INX, SBC, NOP, xxx, CPX, SBC, INC, xxx, // Ex
-   BEQ, SBC, xxx, xxx, xxx, SBC, INC, xxx, SED, SBC, xxx, xxx, xxx, SBC, INC, xxx, // Fx
-];
+// instruction set); Bruce Clark's "Decimal Mode" tutorial (NMOS decimal-mode flags); the "NMOS 6510 Unintended
+// Opcodes" document (operations outside the documented set). The constant 0xEE of ANE and LXA and the bus
+// cycles of JAM are those of the SingleStepTests corpus.
+// Evidence: test/mos6502.test.ts runs every opcode of this description against every case of the
+// SingleStepTests 65x02 corpus (bus cycles and final state).
+// Not covered by that evidence, and not described yet: the IRQ, NMI, RES, RDY and SO inputs.
 
 component mos6502 {
+  // Addressing sequences.
+  const IMP: u5 = 0;   // implied and accumulator
+  const IMM: u5 = 1;
+  const ZP: u5 = 2;
+  const ZPX: u5 = 3;
+  const ZPY: u5 = 4;
+  const ABS: u5 = 5;
+  const ABX: u5 = 6;
+  const ABY: u5 = 7;
+  const IZX: u5 = 8;   // (zp,X)
+  const IZY: u5 = 9;   // (zp),Y
+  const REL: u5 = 10;  // branches
+  const JPA: u5 = 11;  // JMP abs
+  const JPI: u5 = 12;  // JMP (abs)
+  const JSR: u5 = 13;
+  const RTS: u5 = 14;
+  const RTI: u5 = 15;
+  const BRK: u5 = 16;
+  const PSH: u5 = 17;  // PHA, PHP
+  const PUL: u5 = 18;  // PLA, PLP
+  const JAM: u5 = 19;  // halts the processor
+
+  // Operations.
+  const xxx: u7 = 0;
+  const LDA: u7 = 1;
+  const LDX: u7 = 2;
+  const LDY: u7 = 3;
+  const EOR: u7 = 4;
+  const AND: u7 = 5;
+  const ORA: u7 = 6;
+  const ADC: u7 = 7;
+  const SBC: u7 = 8;
+  const CMP: u7 = 9;
+  const CPX: u7 = 10;
+  const CPY: u7 = 11;
+  const BIT: u7 = 12;
+  const STA: u7 = 13;
+  const STX: u7 = 14;
+  const STY: u7 = 15;
+  const ASL: u7 = 16;
+  const LSR: u7 = 17;
+  const ROL: u7 = 18;
+  const ROR: u7 = 19;
+  const INC: u7 = 20;
+  const DEC: u7 = 21;
+  const TAX: u7 = 22;
+  const TXA: u7 = 23;
+  const TAY: u7 = 24;
+  const TYA: u7 = 25;
+  const TSX: u7 = 26;
+  const TXS: u7 = 27;
+  const INX: u7 = 28;
+  const INY: u7 = 29;
+  const DEX: u7 = 30;
+  const DEY: u7 = 31;
+  const CLC: u7 = 32;
+  const SEC: u7 = 33;
+  const CLI: u7 = 34;
+  const SEI: u7 = 35;
+  const CLV: u7 = 36;
+  const CLD: u7 = 37;
+  const SED: u7 = 38;
+  const NOP: u7 = 39;
+  const BPL: u7 = 40;
+  const BMI: u7 = 41;
+  const BVC: u7 = 42;
+  const BVS: u7 = 43;
+  const BCC: u7 = 44;
+  const BCS: u7 = 45;
+  const BNE: u7 = 46;
+  const BEQ: u7 = 47;
+  const PHA: u7 = 48;
+  const PHP: u7 = 49;
+  const PLA: u7 = 50;
+  const PLP: u7 = 51;
+  // Operations outside the documented instruction set.
+  const SLO: u7 = 52;  // ASL, then ORA
+  const RLA: u7 = 53;  // ROL, then AND
+  const SRE: u7 = 54;  // LSR, then EOR
+  const RRA: u7 = 55;  // ROR, then ADC
+  const DCP: u7 = 56;  // DEC, then CMP
+  const ISC: u7 = 57;  // INC, then SBC
+  const SAX: u7 = 58;  // stores A & X
+  const SHA: u7 = 59;  // stores A & X & (H + 1), H being the high byte of the address before indexing
+  const SHX: u7 = 60;  // stores X & (H + 1)
+  const SHY: u7 = 61;  // stores Y & (H + 1)
+  const TAS: u7 = 62;  // S = A & X, then stores S & (H + 1)
+  const LAX: u7 = 63;  // loads A and X
+  const LAS: u7 = 64;  // A, X and S = operand & S
+  const ANC: u7 = 65;  // AND, then C = N
+  const ALR: u7 = 66;  // AND, then LSR A
+  const ARR: u7 = 67;  // AND, then ROR A, with its own flags
+  const ANE: u7 = 68;  // A = (A | 0xEE) & X & operand
+  const LXA: u7 = 69;  // A = X = (A | 0xEE) & operand
+  const SBX: u7 = 70;  // X = (A & X) - operand, flags as CMP
+
+  // How an operation uses the memory operand.
+  const R: u2 = 0;    // reads it
+  const W: u2 = 1;    // writes it
+  const RMW: u2 = 2;  // reads it, writes it back unchanged, then writes the result
+
+  const KIND: u2[128] = [
+    R, R, R, R, R, R, R, R, R, R, R, R, R, W, W, W,                // xxx .. STY
+    RMW, RMW, RMW, RMW, RMW, RMW, R, R, R, R, R, R, R, R, R, R,    // ASL .. DEY
+    R, R, R, R, R, R, R, R, R, R, R, R, R, R, R, R,                // CLC .. BEQ
+    R, R, R, R, RMW, RMW, RMW, RMW, RMW, RMW, W, W, W, W, W, R,    // PHA .. LAX
+    R, R, R, R, R, R, R, R, R, R, R, R, R, R, R, R,                // LAS ..
+    R, R, R, R, R, R, R, R, R, R, R, R, R, R, R, R,
+    R, R, R, R, R, R, R, R, R, R, R, R, R, R, R, R,
+    R, R, R, R, R, R, R, R, R, R, R, R, R, R, R, R,
+  ];
+
+  // Opcode -> addressing sequence. Rows are the high nibble of the opcode, columns the low nibble.
+  const MODE: u5[256] = [
+  //  x0   x1   x2   x3   x4   x5   x6   x7   x8   x9   xA   xB   xC   xD   xE   xF
+     BRK, IZX, JAM, IZX, ZP,  ZP,  ZP,  ZP,  PSH, IMM, IMP, IMM, ABS, ABS, ABS, ABS, // 0x
+     REL, IZY, JAM, IZY, ZPX, ZPX, ZPX, ZPX, IMP, ABY, IMP, ABY, ABX, ABX, ABX, ABX, // 1x
+     JSR, IZX, JAM, IZX, ZP,  ZP,  ZP,  ZP,  PUL, IMM, IMP, IMM, ABS, ABS, ABS, ABS, // 2x
+     REL, IZY, JAM, IZY, ZPX, ZPX, ZPX, ZPX, IMP, ABY, IMP, ABY, ABX, ABX, ABX, ABX, // 3x
+     RTI, IZX, JAM, IZX, ZP,  ZP,  ZP,  ZP,  PSH, IMM, IMP, IMM, JPA, ABS, ABS, ABS, // 4x
+     REL, IZY, JAM, IZY, ZPX, ZPX, ZPX, ZPX, IMP, ABY, IMP, ABY, ABX, ABX, ABX, ABX, // 5x
+     RTS, IZX, JAM, IZX, ZP,  ZP,  ZP,  ZP,  PUL, IMM, IMP, IMM, JPI, ABS, ABS, ABS, // 6x
+     REL, IZY, JAM, IZY, ZPX, ZPX, ZPX, ZPX, IMP, ABY, IMP, ABY, ABX, ABX, ABX, ABX, // 7x
+     IMM, IZX, IMM, IZX, ZP,  ZP,  ZP,  ZP,  IMP, IMM, IMP, IMM, ABS, ABS, ABS, ABS, // 8x
+     REL, IZY, JAM, IZY, ZPX, ZPX, ZPY, ZPY, IMP, ABY, IMP, ABY, ABX, ABX, ABY, ABY, // 9x
+     IMM, IZX, IMM, IZX, ZP,  ZP,  ZP,  ZP,  IMP, IMM, IMP, IMM, ABS, ABS, ABS, ABS, // Ax
+     REL, IZY, JAM, IZY, ZPX, ZPX, ZPY, ZPY, IMP, ABY, IMP, ABY, ABX, ABX, ABY, ABY, // Bx
+     IMM, IZX, IMM, IZX, ZP,  ZP,  ZP,  ZP,  IMP, IMM, IMP, IMM, ABS, ABS, ABS, ABS, // Cx
+     REL, IZY, JAM, IZY, ZPX, ZPX, ZPX, ZPX, IMP, ABY, IMP, ABY, ABX, ABX, ABX, ABX, // Dx
+     IMM, IZX, IMM, IZX, ZP,  ZP,  ZP,  ZP,  IMP, IMM, IMP, IMM, ABS, ABS, ABS, ABS, // Ex
+     REL, IZY, JAM, IZY, ZPX, ZPX, ZPX, ZPX, IMP, ABY, IMP, ABY, ABX, ABX, ABX, ABX, // Fx
+  ];
+
+  // Opcode -> operation.
+  const OP: u7[256] = [
+  //  x0   x1   x2   x3   x4   x5   x6   x7   x8   x9   xA   xB   xC   xD   xE   xF
+     xxx, ORA, xxx, SLO, NOP, ORA, ASL, SLO, PHP, ORA, ASL, ANC, NOP, ORA, ASL, SLO, // 0x
+     BPL, ORA, xxx, SLO, NOP, ORA, ASL, SLO, CLC, ORA, NOP, SLO, NOP, ORA, ASL, SLO, // 1x
+     xxx, AND, xxx, RLA, BIT, AND, ROL, RLA, PLP, AND, ROL, ANC, BIT, AND, ROL, RLA, // 2x
+     BMI, AND, xxx, RLA, NOP, AND, ROL, RLA, SEC, AND, NOP, RLA, NOP, AND, ROL, RLA, // 3x
+     xxx, EOR, xxx, SRE, NOP, EOR, LSR, SRE, PHA, EOR, LSR, ALR, xxx, EOR, LSR, SRE, // 4x
+     BVC, EOR, xxx, SRE, NOP, EOR, LSR, SRE, CLI, EOR, NOP, SRE, NOP, EOR, LSR, SRE, // 5x
+     xxx, ADC, xxx, RRA, NOP, ADC, ROR, RRA, PLA, ADC, ROR, ARR, xxx, ADC, ROR, RRA, // 6x
+     BVS, ADC, xxx, RRA, NOP, ADC, ROR, RRA, SEI, ADC, NOP, RRA, NOP, ADC, ROR, RRA, // 7x
+     NOP, STA, NOP, SAX, STY, STA, STX, SAX, DEY, NOP, TXA, ANE, STY, STA, STX, SAX, // 8x
+     BCC, STA, xxx, SHA, STY, STA, STX, SAX, TYA, STA, TXS, TAS, SHY, STA, SHX, SHA, // 9x
+     LDY, LDA, LDX, LAX, LDY, LDA, LDX, LAX, TAY, LDA, TAX, LXA, LDY, LDA, LDX, LAX, // Ax
+     BCS, LDA, xxx, LAX, LDY, LDA, LDX, LAX, CLV, LDA, TSX, LAS, LDY, LDA, LDX, LAX, // Bx
+     CPY, CMP, NOP, DCP, CPY, CMP, DEC, DCP, INY, CMP, DEX, SBX, CPY, CMP, DEC, DCP, // Cx
+     BNE, CMP, xxx, DCP, NOP, CMP, DEC, DCP, CLD, CMP, NOP, DCP, NOP, CMP, DEC, DCP, // Dx
+     CPX, SBC, NOP, ISC, CPX, SBC, INC, ISC, INX, SBC, NOP, SBC, CPX, SBC, INC, ISC, // Ex
+     BEQ, SBC, xxx, ISC, NOP, SBC, INC, ISC, SED, SBC, NOP, ISC, NOP, SBC, INC, ISC, // Fx
+  ];
+
   in din: u8;
   out addr: u16;
   out dout: u8;
@@ -169,6 +197,8 @@ component mos6502 {
   reg ea: u16;   // effective address
   reg ptr: u8;   // zero-page pointer
   reg dl: u8;    // data latch
+  reg bh: u8;    // high byte of the address before indexing
+  reg crossed: u1; // indexing crossed a page
   reg halted: u1;
 
   comb {
@@ -224,11 +254,18 @@ component mos6502 {
 
   // The next cycle accesses the operand at ea.
   proc begin_access() {
+    let op: u7 = OP[ir];
     ab = ea;
     phase = 1;
-    if KIND[OP[ir]] == W {
+    if KIND[op] == W {
       write = 1;
-      dor = store_value(OP[ir]);
+      if op == TAS {
+        s = a & x;
+      }
+      dor = store_value(op);
+      if (op == SHA || op == SHX || op == SHY || op == TAS) && crossed == 1 {
+        ab[15:8] = dor; // the stored value replaces the high byte of the address
+      }
     } else {
       write = 0;
     }
@@ -239,6 +276,8 @@ component mos6502 {
   proc indexed(index: u8) {
     let lo: u9 = zext(ea[7:0], 9) + zext(index, 9);
     let unfixed: u16 = cat(ea[15:8], lo[7:0]);
+    bh = ea[15:8];
+    crossed = lo[8];
     ea = ea + zext(index, 16);
     if lo[8] == 0 && KIND[OP[ir]] == R {
       begin_access();
@@ -247,11 +286,16 @@ component mos6502 {
     }
   }
 
-  fn store_value(op: u6) -> u8 {
+  fn store_value(op: u7) -> u8 {
     match op {
       STA => { return a; }
       STX => { return x; }
-      _ => { return y; }
+      STY => { return y; }
+      SAX => { return a & x; }
+      SHA => { return a & x & (bh + 1); }
+      SHX => { return x & (bh + 1); }
+      SHY => { return y & (bh + 1); }
+      _ => { return s & (bh + 1); } // TAS
     }
   }
 
@@ -300,7 +344,7 @@ component mos6502 {
     nz(reg_value - m);
   }
 
-  proc read_op(op: u6, m: u8) {
+  proc read_op(op: u7, m: u8) {
     match op {
       LDA => { a = m; nz(a); }
       LDX => { x = m; nz(x); }
@@ -314,25 +358,64 @@ component mos6502 {
       CPX => { compare(x, m); }
       CPY => { compare(y, m); }
       BIT => { z = (a & m) == 0; n = m[7]; v = m[6]; }
+      LAX => { a = m; x = m; nz(m); }
+      LAS => { s = s & m; a = s; x = s; nz(s); }
+      ANC => { a = a & m; nz(a); c = n; }
+      ALR => { let r: u8 = a & m; c = r[0]; a = r >> 1; nz(a); }
+      ARR => { arr(m); }
+      ANE => { a = (a | 0xEE) & x & m; nz(a); }
+      LXA => { a = (a | 0xEE) & m; x = a; nz(a); }
+      SBX => { let r: u8 = a & x; c = r >= m; x = r - m; nz(x); }
       _ => { }
     }
   }
 
-  // Read-modify-write operations act on dl.
-  proc modify(op: u6) {
+  proc arr(m: u8) {
+    let r: u8 = a & m;
+    a = cat(c, r[7:1]);
+    nz(a);
+    if d == 0 {
+      c = a[6];
+      v = a[6] ^ a[5];
+    } else {
+      // NMOS decimal mode: N and Z from the rotated value, V from bit 6 changing, then digit adjustments.
+      v = (r ^ a)[6];
+      if zext(r[3:0], 5) + zext(r[0], 5) > 5 {
+        a = cat(a[7:4], a[3:0] + 6);
+      }
+      if zext(r[7:4], 5) + zext(r[4], 5) > 5 {
+        c = 1;
+        a = a + 0x60;
+      } else {
+        c = 0;
+      }
+    }
+  }
+
+  // Read-modify-write operations act on dl; some then combine the result with a register.
+  proc modify(op: u7) {
     match op {
-      ASL => { c = dl[7]; dl = dl << 1; }
-      LSR => { c = dl[0]; dl = dl >> 1; }
-      ROL => { let r: u8 = cat(dl[6:0], c); c = dl[7]; dl = r; }
-      ROR => { let r: u8 = cat(c, dl[7:1]); c = dl[0]; dl = r; }
-      INC => { dl = dl + 1; }
-      DEC => { dl = dl - 1; }
+      ASL | SLO => { c = dl[7]; dl = dl << 1; }
+      LSR | SRE => { c = dl[0]; dl = dl >> 1; }
+      ROL | RLA => { let r: u8 = cat(dl[6:0], c); c = dl[7]; dl = r; }
+      ROR | RRA => { let r: u8 = cat(c, dl[7:1]); c = dl[0]; dl = r; }
+      INC | ISC => { dl = dl + 1; }
+      DEC | DCP => { dl = dl - 1; }
       _ => { }
     }
     nz(dl);
+    match op {
+      SLO => { read_op(ORA, dl); }
+      RLA => { read_op(AND, dl); }
+      SRE => { read_op(EOR, dl); }
+      RRA => { read_op(ADC, dl); }
+      DCP => { read_op(CMP, dl); }
+      ISC => { read_op(SBC, dl); }
+      _ => { }
+    }
   }
 
-  proc implied(op: u6) {
+  proc implied(op: u7) {
     match op {
       TAX => { x = a; nz(x); }
       TXA => { a = x; nz(a); }
@@ -356,7 +439,7 @@ component mos6502 {
     }
   }
 
-  fn branch_taken(op: u6) -> u1 {
+  fn branch_taken(op: u7) -> u1 {
     match op {
       BPL => { return n == 0; }
       BMI => { return n == 1; }
@@ -370,7 +453,7 @@ component mos6502 {
   }
 
   proc addressing() {
-    let op: u6 = OP[ir];
+    let op: u7 = OP[ir];
     match MODE[ir] {
       IMP => { implied(op); fetch(); }
       IMM => { pc = pc + 1; read_op(op, din); fetch(); }
@@ -497,12 +580,20 @@ component mos6502 {
           }
         }
       }
-      _ => { halted = 1; }
+      _ => {
+        // JAM: the processor stops; its address bus then reads 0xFFFF, 0xFFFE, 0xFFFE, and 0xFFFF from then on.
+        match t {
+          1 => { read_at(0xFFFF); }
+          2 => { read_at(0xFFFE); }
+          3 => { read_at(0xFFFE); }
+          _ => { read_at(0xFFFF); halted = 1; }
+        }
+      }
     }
   }
 
   proc access() {
-    let op: u6 = OP[ir];
+    let op: u7 = OP[ir];
     match phase {
       1 => {
         match KIND[op] {

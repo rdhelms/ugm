@@ -1,6 +1,6 @@
 // Evidence for machines/mos6502: every case of the SingleStepTests 65x02 corpus for the NMOS 6502, compared on
 // final registers and RAM and on the address, data and direction of every bus cycle. The pass count of each
-// opcode is reported in the test output. The corpus is downloaded on first use into .cache (MIT licence,
+// opcode is reported in the test output. Every opcode, documented or not, must pass every case. The corpus is downloaded on first use into .cache (MIT licence,
 // https://github.com/SingleStepTests/65x02); it is never committed.
 
 import { before, test } from 'node:test';
@@ -17,6 +17,9 @@ const DOCUMENTED = new Set(
     'f1 f5 f6 f8 f9 fd fe'
   ).split(' ').map((h) => parseInt(h, 16)),
 );
+
+// The opcodes that stop the processor.
+const JAM = new Set([0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xb2, 0xd2, 0xf2]);
 
 const hex = (op: number) => op.toString(16).padStart(2, '0');
 const corpus = new Map<number, Case[]>();
@@ -36,12 +39,12 @@ const bench = new Bench();
 for (let op = 0; op < 256; op++) {
   const documented = DOCUMENTED.has(op);
   const name = `6502 opcode ${hex(op)} (${documented ? 'documented' : 'undocumented'})`;
-  test(name, { todo: documented ? false : 'undocumented opcode' }, (t) => {
+  test(name, (t) => {
     const cases = corpus.get(op)!;
     let passed = 0;
     const failures: string[] = [];
     for (const c of cases) {
-      const f = bench.run(c);
+      const f = bench.run(c, JAM.has(op));
       if (f === null) passed++;
       else if (failures.length < 3) failures.push(f);
     }

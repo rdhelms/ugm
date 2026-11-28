@@ -32,8 +32,9 @@ export class Bench {
   private readonly data = this.m.signalSlot('data');
   private readonly sync = this.m.signalSlot('cpu.sync');
 
-  // Runs one case; returns null when it passes, or the first difference.
-  run(c: Case): string | null {
+  // Runs one case; returns null when it passes, or the first difference. Unless `halts`, the instruction must
+  // end at an instruction boundary: the cycle after the listed ones fetches an opcode.
+  run(c: Case, halts = false): string | null {
     const m = this.m;
     const r = m.regs;
     const k = this.slots;
@@ -57,7 +58,7 @@ export class Bench {
       touched.add(a);
     }
     try {
-      const failure = this.check(c, touched);
+      const failure = this.check(c, touched, halts);
       return failure === null ? null : `${c.name}: ${failure}`;
     } finally {
       for (const a of touched) this.ram[a] = 0n;
@@ -65,7 +66,7 @@ export class Bench {
     }
   }
 
-  private check(c: Case, touched: Set<number>): string | null {
+  private check(c: Case, touched: Set<number>, halts: boolean): string | null {
     const m = this.m;
     const r = m.regs;
     const k = this.slots;
@@ -80,11 +81,14 @@ export class Bench {
         }
       }
       m.settle();
-      if (m.sigs[this.sync] !== 1n) return (`after ${c.cycles.length} cycles the next cycle is not an opcode fetch`);
-      const pf = Number(r[k.n] << 7n | r[k.v] << 6n | 1n << 5n | r[k.d] << 3n | r[k.i] << 2n | r[k.z] << 1n | r[k.c]);
+      if (!halts && m.sigs[this.sync] !== 1n) return (`after ${c.cycles.length} cycles the next cycle is not an opcode fetch`);
+      // Bits 5 and 4 of P are not stored in the processor (they exist only in the copies that PHP, BRK and
+      // interrupts push, which the bus cycles check), so P is compared without them.
+      const pf = Number(r[k.n] << 7n | r[k.v] << 6n | r[k.d] << 3n | r[k.i] << 2n | r[k.z] << 1n | r[k.c]);
       const got = { pc: Number(r[k.pc]), s: Number(r[k.s]), a: Number(r[k.a]), x: Number(r[k.x]), y: Number(r[k.y]), p: pf };
+      const want = { ...c.final, p: c.final.p & 0xcf };
       for (const key of ['pc', 's', 'a', 'x', 'y', 'p'] as const) {
-        if (got[key] !== c.final[key]) return (`final ${key}: expected ${c.final[key]}, got ${got[key]}`);
+        if (got[key] !== want[key]) return (`final ${key}: expected ${want[key]}, got ${got[key]}`);
       }
       for (const [a, v] of c.final.ram) {
         if (Number(this.ram[a]) !== v) return (`final ram[${a}]: expected ${v}, got ${this.ram[a]}`);
