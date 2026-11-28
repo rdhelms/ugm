@@ -4,7 +4,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Session, type VideoFrame } from '../src/index.ts';
+import { Session, type InputEvent, type VideoFrame } from '../src/index.ts';
+import { compiled } from '../src/compile.ts';
+import { describe, lockstep } from '../src/lockstep.ts';
 import { design } from './load.ts';
 import { ntscColor } from './nes-palette.ts';
 import { nrom, picture, REGISTERS } from './nes-programs.ts';
@@ -83,4 +85,13 @@ test('register program: $2007 read buffer and palette reads, increments, OAM byt
   const got = Array.from({ length: 9 }, (_, i) => ram(s, 0x20 + i));
   assert.deepEqual(got.slice(1), [0x11, 0x22, 0x2c, 0xe3, 0x66, 0x77, 0x55, got[8] & 0x7f]);
   assert.equal(got[8] & 0x80, 0);
+});
+
+test('the compiled tier agrees with the reference interpreter on the whole NES, running the picture program', () => {
+  const log: InputEvent[] = [
+    { tick: 0, kind: 'load', name: 'cartridge', bytes: nrom(picture(3, 1)) },
+    { tick: 30000, kind: 'input', name: 'pad1', value: 0x81n },
+  ];
+  const v = lockstep(NES, compiled, log, 2 * FRAME_TICKS + 20000, { every: 4096 });
+  assert.equal(v === null ? null : describe(v), null);
 });

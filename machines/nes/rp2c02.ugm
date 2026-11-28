@@ -647,6 +647,9 @@ component rp2c02 {
     wr = 0;
     render();
     cpu_access();
+    if (rendering() == 0 || render_line() == 0) && rd == 0 && wr == 0 {
+      addr_out = v[13:0]; // outside rendering, the bus holds v between accesses
+    }
     advance();
   }
 }

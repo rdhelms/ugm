@@ -20,7 +20,7 @@ component rp2a03 {
   out addr: u16;
   out dout: u8;
   out rw: u1;  // 1: read, 0: write
-  out out0: u1;  // $4016 bit 0 as last written: the controllers' strobe
+  out out0: u1;  // the OUT0 pin: the controllers' strobe
   out oe1: u1;   // 1: this cycle reads $4016 (/OE1 is low)
   out oe2: u1;   // 1: this cycle reads $4017 (/OE2 is low)
   out audio: u16; // the mixed output of the APU's channels, 0..65535
@@ -29,8 +29,9 @@ component rp2a03 {
   inst core: mos6502(decimal_enable = 0);
   inst sound: apu;
 
-  reg strobe: u1;
-  reg last_data: u8; // the data bus in the last cycle that did not read $4015: bit 5 of a $4015 read (open bus)
+  reg out_written: u1; // $4016 bit 0 as last written
+  reg strobe: u1;      // the OUT0 pin, which takes out_written at the end of each get cycle
+  reg last_data: u8;   // the data bus in the last cycle that did not read $4015: bit 5 of a $4015 read (open bus)
   reg put: u1; // the APU cycle parity: DMA reads in get cycles (0) and writes in put cycles (1)
 
   // OAM DMA.
@@ -86,6 +87,7 @@ component rp2a03 {
     if clock_enable == 0 {
       return;
     }
+    let get_cycle: u1 = !put;
     put = !put;
     if res == 1 {
       oam_active = 0;
@@ -134,8 +136,11 @@ component rp2a03 {
         oam_have = 0;
       }
       if core.addr[4:0] == 0x16 {
-        strobe = core.dout[0];
+        out_written = core.dout[0];
       }
+    }
+    if get_cycle == 1 {
+      strobe = out_written;
     }
   }
 }
