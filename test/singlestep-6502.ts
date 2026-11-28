@@ -3,6 +3,7 @@
 // before and after one instruction, and the address, data and direction of every bus cycle.
 
 import { Machine } from '../src/index.ts';
+import { readFileSync } from 'node:fs';
 import { cached } from './corpus.ts';
 import { design } from './load.ts';
 
@@ -11,11 +12,15 @@ export const CORPUS_COMMIT = '2f6980a2d95757486c7bee24355c360e40e2a224';
 type State = { pc: number; s: number; a: number; x: number; y: number; p: number; ram: [number, number][] };
 export type Case = { name: string; initial: State; final: State; cycles: [number, number, 'read' | 'write'][] };
 
-export async function loadCases(opcode: number): Promise<Case[]> {
+// The local copy of the corpus file for one opcode, downloaded on first use.
+export function corpusFile(opcode: number): Promise<string> {
   const hex = opcode.toString(16).padStart(2, '0');
   const url = `https://raw.githubusercontent.com/SingleStepTests/65x02/${CORPUS_COMMIT}/6502/v1/${hex}.json`;
-  const data = await cached(url, `singlesteptests/65x02/${CORPUS_COMMIT}/6502/v1/${hex}.json`);
-  return JSON.parse(data.toString('utf8')) as Case[];
+  return cached(url, `singlesteptests/65x02/${CORPUS_COMMIT}/6502/v1/${hex}.json`);
+}
+
+export async function loadCases(opcode: number): Promise<Case[]> {
+  return JSON.parse(readFileSync(await corpusFile(opcode), 'utf8')) as Case[];
 }
 
 export class Bench {

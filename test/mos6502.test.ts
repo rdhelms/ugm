@@ -1,11 +1,12 @@
 // Evidence for machines/mos6502: every case of the SingleStepTests 65x02 corpus for the NMOS 6502, compared on
-// final registers and RAM and on the address, data and direction of every bus cycle. The pass count of each
-// opcode is reported in the test output. Every opcode, documented or not, must pass every case. The corpus is downloaded on first use into .cache (MIT licence,
-// https://github.com/SingleStepTests/65x02); it is never committed.
+// final registers and RAM and on the address, data and direction of every bus cycle. Every opcode, documented or
+// not, must pass every case; the pass count of each opcode is reported in the test output. The corpus is
+// downloaded on first use into .cache (MIT licence, https://github.com/SingleStepTests/65x02); it is never
+// committed.
 
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Bench, loadCases, type Case } from './singlestep-6502.ts';
+import { Bench, corpusFile, loadCases } from './singlestep-6502.ts';
 
 // The 151 opcodes of the documented instruction set.
 const DOCUMENTED = new Set(
@@ -22,14 +23,13 @@ const DOCUMENTED = new Set(
 const JAM = new Set([0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xb2, 0xd2, 0xf2]);
 
 const hex = (op: number) => op.toString(16).padStart(2, '0');
-const corpus = new Map<number, Case[]>();
 const results: { op: number; passed: number; total: number }[] = [];
 
 before(async () => {
   assert.equal(DOCUMENTED.size, 151);
   const queue = Array.from({ length: 256 }, (_, op) => op);
   const worker = async (): Promise<void> => {
-    for (let op = queue.shift(); op !== undefined; op = queue.shift()) corpus.set(op, await loadCases(op));
+    for (let op = queue.shift(); op !== undefined; op = queue.shift()) await corpusFile(op);
   };
   await Promise.all(Array.from({ length: 8 }, worker));
 });
@@ -39,8 +39,8 @@ const bench = new Bench();
 for (let op = 0; op < 256; op++) {
   const documented = DOCUMENTED.has(op);
   const name = `6502 opcode ${hex(op)} (${documented ? 'documented' : 'undocumented'})`;
-  test(name, (t) => {
-    const cases = corpus.get(op)!;
+  test(name, async (t) => {
+    const cases = await loadCases(op);
     let passed = 0;
     const failures: string[] = [];
     for (const c of cases) {
