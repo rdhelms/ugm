@@ -32,7 +32,7 @@ export type StateView = {
   hash: string;
   regs: Value[];
   inputs: Value[];
-  signals: Value[]; // not state: the values settled during the last tick
+  signals: Value[]; // not state: the values that settle from this state
   mems: { path: string; width: number; size: number }[];
   window: { path: string; width: number; from: number; values: bigint[] } | null;
 };

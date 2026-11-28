@@ -337,6 +337,7 @@ function renderView(v: StateView): void {
     if (v.window === null && v.mems.length > 0) requestView();
   }
   const w = v.window;
+  el('mem-view').dataset.path = w?.path ?? '';
   if (!w) return void (el('mem-view').textContent = '');
   const lines: string[] = [];
   for (let r = 0; r * MEM_COLUMNS < w.values.length; r++) {

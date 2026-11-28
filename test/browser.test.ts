@@ -190,10 +190,21 @@ describe('the browser host', () => {
     const context = await browser.newContext();
     const page = await openApp(context);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 30 * 3072);
-    const first = await pausedState(page);
+    await pause(page);
+    // Stop right after the tick that ends a frame, in whose clock phase the machine writes its save memory.
+    const paused = await tickOf(page);
+    await page.fill('#step-ticks', String(FRAME - (paused % FRAME)));
+    await page.click('#step');
+    const end = (Math.floor(paused / FRAME) + 1) * FRAME;
+    await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) === t, end);
+    const first = await stateAt(page, end);
     const count = first.values.get('frame_count')!;
-    // Pausing keeps the save memory; wait until the kept bytes are the count, low byte first.
-    const hex = [Number(count & 0xffn), Number(count >> 8n)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    // The view's signals settle from the state it shows, so frame_count is the save memory of that state.
+    await page.selectOption('#mem', 'saved');
+    const row = (await page.waitForSelector('#mem-view[data-path="saved"]')).textContent();
+    const hex = String(await row).trim().split(/\s+/).slice(1).join('');
+    assert.equal(hex, [Number(count & 0xffn), Number(count >> 8n)].map((b) => b.toString(16).padStart(2, '0')).join(''));
+    // The kept save memory is exactly the save memory of the paused state.
     await page.waitForSelector(`#content td[data-save="counter"][data-hex="${hex}"]`);
     await page.reload();
     await ready(page);

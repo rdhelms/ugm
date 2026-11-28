@@ -209,6 +209,9 @@ function view(memory: string | null, from: number, count: number): StateView {
   const s = session!;
   const d = s.design;
   const values = decodeState(d, s.snapshot().state); // registers, then memories, then host inputs (state.ts)
+  // Signals are not state. The last tick settled them before its clock phase changed the state, so they are
+  // settled again here, from the state shown. Settling writes only signals, and the next tick settles first.
+  s.machine.settle();
   const sig = (i: number) => ({ path: d.signals[i].path, width: d.signals[i].width, value: s.machine.signal(d.signals[i].path) });
   let window: StateView['window'] = null;
   const slot = d.mems.findIndex((x) => x.path === memory);
