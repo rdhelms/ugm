@@ -2,8 +2,9 @@
 //
 // Each description is source text in the description language, so it passes through the parser and elaboration
 // like any other. The generator uses every construct of the language: constants and tables, global and component
-// functions, procedures, components with instances, ports, registers, memories, wires, comb and tick blocks, every
-// statement, operator, and built-in, every number form, match patterns with "?" digits, and every host declaration.
+// functions, procedures, components with parameters and instances, ports, registers, memories, wires, comb and
+// tick blocks, every statement, operator, and built-in, every number form, match patterns with "?" digits, and
+// every host declaration.
 // It favours the values where wrong arithmetic shows: widths around 32 bits and wider, all-ones and sign-bit values,
 // shifts by the width and more, division by zero, and memory indexes past the end. The same seed always gives the
 // same description and log.
@@ -77,6 +78,7 @@ type Comp = {
   mems: Mem[];
   wires: Port[];
   insts: { name: string; comp: Comp }[];
+  params: { name: string; w: number; given: boolean }[]; // given: the parameter has a default
   fns: Routine[];
   procs: Routine[];
 };
@@ -437,7 +439,11 @@ class Generator {
       insts: children.length ? Array.from({ length: r.range(0, 2) }, () => ({ name: this.name('c'), comp: r.pick(children) })) : [],
       fns: [],
       procs: [],
+      params: root ? [] : Array.from({ length: r.chance(0.4) ? r.range(1, 2) : 0 }, () => ({ name: this.name('n'), w: this.width(), given: r.chance(0.5) })),
     };
+    // Parameters are constants of each instance; a default is a constant expression.
+    const params: Val[] = c.params.map((p) => ({ code: p.name, w: p.w }));
+    const paramScope = (): Scope => ({ ...this.constScope(), values: [...this.consts, ...params] });
     const lines: string[] = [];
     const host: string[] = [];
     let frame: Port | null = null;
@@ -468,10 +474,13 @@ class Generator {
     }
     for (const p of c.ins) lines.push(`in ${p.name}: u${p.w};`);
     for (const p of c.outs) lines.push(`out ${p.name}: u${p.w};`);
-    for (const p of c.regs) lines.push(`reg ${p.name}: u${p.w}${r.chance(0.6) ? ` = ${this.expr(this.constScope(), p.w, false, 2)}` : ''};`);
+    for (const p of c.regs) lines.push(`reg ${p.name}: u${p.w}${r.chance(0.6) ? ` = ${this.expr(paramScope(), p.w, false, 2)}` : ''};`);
     for (const m of c.mems) lines.push(`mem ${m.name}: u${m.w}[${r.chance(0.2) ? `(${m.size} * 1)` : m.size}];`);
     for (const p of c.wires) lines.push(`wire ${p.name}: u${p.w};`);
-    for (const i of c.insts) lines.push(`inst ${i.name}: ${i.comp.name};`);
+    for (const i of c.insts) {
+      const args = i.comp.params.filter((p) => !p.given || r.chance(0.5)).map((p) => `${p.name} = ${this.expr(this.constScope(), p.w, false, 2)}`);
+      lines.push(`inst ${i.name}: ${i.comp.name}${args.length ? `(${r.shuffle(args).join(', ')})` : ''};`);
+    }
     lines.push(...host);
     // Constants and tables of this component, visible only in it.
     const own: Val[] = [];
@@ -479,19 +488,19 @@ class Generator {
     for (let i = r.chance(0.5) ? r.range(1, 2) : 0; i > 0; i--) {
       const w = this.width();
       const name = this.name('k');
-      lines.push(`const ${name}: u${w} = ${this.expr(this.constScope(), w, false, 2)};`);
+      lines.push(`const ${name}: u${w} = ${this.expr(paramScope(), w, false, 2)};`);
       own.push({ code: name, w });
     }
     if (r.chance(0.3)) {
       const w = this.width();
       const size = r.range(1, 5);
       const name = this.name('t');
-      lines.push(`const ${name}: u${w}[${size}] = [${Array.from({ length: size }, () => this.expr(this.constScope(), w, false, 1)).join(', ')}];`);
+      lines.push(`const ${name}: u${w}[${size}] = [${Array.from({ length: size }, () => this.expr(paramScope(), w, false, 1)).join(', ')}];`);
       ownTables.push({ name, w, size });
     }
     // Fns read state, the component's inputs, constants, and tables; they never read the component's other signals,
     // so calling them from the comb block cannot form a loop.
-    const state: Val[] = [...c.regs.map((p) => ({ code: p.name, w: p.w })), ...this.consts, ...own];
+    const state: Val[] = [...c.regs.map((p) => ({ code: p.name, w: p.w })), ...this.consts, ...params, ...own];
     const tables = [...this.tables, ...ownTables];
     const fnScope = (): Scope => ({
       mode: 'fn', values: [...state, ...c.ins.map((p) => ({ code: p.name, w: p.w }))], vars: [], regs: [],
@@ -523,7 +532,8 @@ class Generator {
       if (screen) body.push(`${screen.name}[${this.index(sc, screen.size, 2)}] = ${this.expr(sc, 24, false, 2)};`);
       lines.push(`tick {\n${body.join('\n')}\n}`);
     }
-    this.out.push(`component ${name} {\n${lines.join('\n')}\n}`);
+    const header = c.params.map((p) => `${p.name}: u${p.w}${p.given ? ` = ${this.expr(this.constScope(), p.w, false, 2)}` : ''}`);
+    this.out.push(`component ${name}${header.length ? `(${header.join(', ')})` : ''} {\n${lines.join('\n')}\n}`);
     return c;
   }
 
