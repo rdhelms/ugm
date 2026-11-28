@@ -2,7 +2,8 @@
 
 export { parse, DescriptionError } from './syntax.ts';
 export { elaborate, type Source } from './elaborate.ts';
-export { Machine } from './interpret.ts';
+export { Machine, interpreter } from './interpret.ts';
+export type { Executor, Tier } from './executor.ts';
 export { snapshot, restore, stateHash, encodeState, decodeState, diffStates, type Difference } from './state.ts';
 export { Session, replay, type HostInfo, type InputEvent, type VideoFrame, type AudioSamples, type RunOutput, type SessionSnapshot } from './host.ts';
 export { sha256 } from './sha256.ts';
