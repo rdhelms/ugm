@@ -1,7 +1,8 @@
 // Checks of the 2A03's audio processing unit (machines/nes/apu.ugm) and of the 2A03's DMA unit and $4015 read
 // (machines/nes/rp2a03.ugm). Every expected value here is written from the NESdev wiki pages "APU", "APU Frame
 // Counter", "APU Length Counter", "APU Envelope", "APU Sweep", "APU Pulse", "APU Triangle", "APU Noise", "APU DMC",
-// "APU Mixer" and "DMA"; none is recorded from hardware.
+// "APU Mixer" and "DMA", and from AccuracyCoin's descriptions of its APU tests (MIT licence); none is recorded from
+// hardware.
 //
 // Most checks drive the apu component directly through a bench (one tick per CPU cycle), on the reference
 // interpreter. The checks through the whole NES run this project's test programs (assembled at test time into
@@ -128,41 +129,49 @@ class ApuBench {
     return this.run(n - this.n);
   }
 
-  // Writes $4017 and returns the cycle in which the frame counter's sequence restarts: 3 CPU cycles after a write
-  // in a put cycle, 4 after one in a get cycle, so that the sequence starts in a get cycle.
+  // Writes $4017 and returns the cycle S in which the frame counter's sequence restarts: 3 CPU cycles after a write
+  // in a put cycle, 4 after one in a get cycle. A read of $4015 in cycle S + n sees what the sequence did at its
+  // step n.
   frameCounter(value: number): number {
     const w = this.write(0x17, value);
     return w.n + (w.put === 1 ? 3 : 4);
   }
 }
 
-test('frame counter, 4-step mode: the interrupt flag sets at cycle 29828, $4015 shows it, IRQ follows, a read clears it', () => {
+const flag = (c: Cycle) => (c.status >> 6) & 1;
+
+test('frame counter, 4-step mode: the interrupt flag at cycles 29828..29830, IRQ, and a read clearing it at the end of a put cycle', () => {
   const b = new ApuBench();
   const s = b.frameCounter(0x00);
-  assert.equal(b.until(s + 29828).some((c) => c.irq === 1 || (c.status & 0x40) !== 0), false, 'no flag before cycle 29828');
-  const at = b.run(3); // cycles 29828, 29829, 29830
-  assert.deepEqual(at.map((c) => [(c.status >> 6) & 1, c.irq]), [[1, 0], [1, 1], [1, 1]],
-    '$4015 bit 6 reads 1 from the cycle the flag sets; IRQ is asserted from the next cycle');
-  // A read in a cycle that sets the flag reads 1 and does not clear it.
-  const b2 = new ApuBench();
-  const s2 = b2.frameCounter(0x00);
-  b2.until(s2 + 29830);
-  assert.equal((b2.read().status >> 6) & 1, 1);
-  assert.equal(b2.run(1)[0].irq, 1, 'a read in the cycle that sets the flag does not clear it');
-  b2.run(10);
-  assert.equal((b2.read().status >> 6) & 1, 1);
-  assert.deepEqual(b2.run(1).map((c) => [(c.status >> 6) & 1, c.irq]), [[0, 0]], 'a later read clears the flag');
-  // The sequence repeats every 29830 cycles.
-  assert.equal(b2.until(s2 + 29830 + 29828).some((c) => c.irq === 1), false);
-  assert.equal(b2.run(2)[1].irq, 1, 'the flag sets again at cycle 29828 of the next sequence');
+  assert.equal(b.until(s + 29828).some((c) => c.irq === 1 || flag(c) === 1), false, 'no flag before cycle 29828');
+  assert.deepEqual(b.run(3).map((c) => [flag(c), c.irq]), [[1, 1], [1, 1], [1, 1]], 'cycles 29828, 29829, 29830');
+  // A read of $4015 clears the flag at the end of the next put cycle (the read's own cycle, if it is one).
+  const parities: number[] = [];
+  for (const k of [1, 2]) {
+    if (k === 2) {
+      b.until(s + 29830 + 29828);
+      assert.equal(b.run(1)[0].irq, 1, 'the flag sets again at cycle 29828 of the next sequence');
+      b.run(3);
+      if (b.run(1)[0].put !== parities[0]) b.run(1); // the next read has the other parity
+    } else {
+      b.run(10);
+    }
+    const r = b.read();
+    parities.push(r.put);
+    assert.equal(flag(r), 1);
+    assert.deepEqual(b.run(2).map(flag), r.put === 1 ? [0, 0] : [1, 0], `a read in a ${r.put ? 'put' : 'get'} cycle`);
+  }
+  assert.deepEqual(parities.sort(), [0, 1]);
 });
 
-test('frame counter: interrupt inhibit, and the 5-step mode, set no flag; writing the inhibit bit clears the flag', () => {
+test('frame counter: with interrupts inhibited the flag reads 1 only at cycles 29828 and 29829, and no IRQ; none in the 5-step mode', () => {
   const b = new ApuBench();
   const s = b.frameCounter(0x40);
-  assert.equal(b.until(s + 2 * 29830 + 10).some((c) => c.irq === 1 || (c.status & 0x40) !== 0), false, 'inhibited');
+  const cycles = b.until(s + 2 * 29830 + 10);
+  assert.deepEqual(cycles.filter((c) => flag(c) === 1).map((c) => c.n - s), [29828, 29829, 29830 + 29828, 29830 + 29829]);
+  assert.equal(cycles.some((c) => c.irq === 1), false);
   b.frameCounter(0x80);
-  assert.equal(b.run(2 * 37282 + 10).some((c) => c.irq === 1 || (c.status & 0x40) !== 0), false, '5-step mode');
+  assert.equal(b.run(2 * 37282 + 10).some((c) => c.irq === 1 || flag(c) === 1), false, '5-step mode');
   const b2 = new ApuBench();
   const s2 = b2.frameCounter(0x00);
   b2.until(s2 + 29832);
@@ -186,12 +195,12 @@ test('length counter: $4015 bits clear after the documented number of half-frame
   assert.equal(b.run(1)[0].status & 0x0f, 0x0f);
   // Half-frame clocks at cycles 14913 and 29829 of each 29830-cycle sequence.
   const half = (k: number) => s + 29830 * Math.floor(k / 2) + (k % 2 === 0 ? 14913 : 29829);
-  b.until(half(1));
-  assert.equal(b.run(1)[0].status & 0x01, 1, 'pulse 1 still counts in the cycle of its second clock');
-  assert.equal(b.run(1)[0].status & 0x01, 0, 'pulse 1 (length 2) reads 0 after its second clock');
-  b.until(half(3));
+  b.until(half(1) - 1);
+  assert.equal(b.run(1)[0].status & 0x01, 1, 'pulse 1 still counts in the cycle before its second clock');
+  assert.equal(b.run(1)[0].status & 0x01, 0, 'pulse 1 (length 2) reads 0 from the cycle of its second clock');
+  b.until(half(3) - 1);
   assert.equal(b.run(2).map((c) => (c.status >> 2) & 1).join(''), '10', 'the triangle (length 4) after 4 clocks');
-  b.until(half(9));
+  b.until(half(9) - 1);
   assert.equal(b.run(2).map((c) => (c.status >> 3) & 1).join(''), '10', 'noise (length 10) after 10 clocks');
   assert.equal(b.run(1)[0].status & 0x02, 2, 'pulse 2 (length 254) still counts');
   b.write(0x15, 0x00);
@@ -214,7 +223,7 @@ test('frame counter, 5-step mode: writing $4017 with bit 7 set clocks the length
   const w = b.write(0x17, 0x80);
   const s = w.n + (w.put === 1 ? 3 : 4);
   // Clocks: at the restart (cycle 0), then at 14913 (half frame).
-  b.until(s + 14913);
+  b.until(s + 14912);
   assert.equal(b.run(2).map((c) => c.status & 1).join(''), '10', 'two half-frame clocks: the restart and cycle 14913');
 });
 
