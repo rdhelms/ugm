@@ -14,7 +14,65 @@
         "licence": "MIT"
       },
       "check": "mos6502-singlesteptests",
-      "expect": { "unit": "opcode", "total": 256, "passing": 256 }
+      "expect": {
+        "unit": "opcode",
+        "total": 256,
+        "passing": 256
+      }
+    },
+    {
+      "id": "compiled-tier-matches-singlesteptests",
+      "subject": "mos6502",
+      "statement": "On the compiled tier (src/compile.ts), every one of the 256 opcodes of the NMOS 6502 matches every case of SingleStepTests 65x02 (6502/v1), checked exactly as on the reference interpreter: the address, data and direction of every bus cycle, and the final registers and RAM.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 65x02",
+        "url": "https://github.com/SingleStepTests/65x02",
+        "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
+        "licence": "MIT"
+      },
+      "check": "mos6502-singlesteptests-compiled",
+      "expect": {
+        "unit": "opcode",
+        "total": 256,
+        "passing": 256
+      }
+    },
+    {
+      "id": "instructions-match-singlesteptests",
+      "subject": "mos6502_isa",
+      "statement": "Every one of the 256 opcodes of the instruction-level description matches the final registers and RAM of every case of SingleStepTests 65x02 (6502/v1).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 65x02",
+        "url": "https://github.com/SingleStepTests/65x02",
+        "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
+        "licence": "MIT"
+      },
+      "check": "mos6502-isa-singlesteptests",
+      "expect": {
+        "unit": "opcode",
+        "total": 256,
+        "passing": 256
+      }
+    },
+    {
+      "id": "instructions-abstract-bus-cycles",
+      "subject": "mos6502_isa",
+      "statement": "The instruction-level description is an abstraction of the bus-cycle description by the link mos6502_instructions: on 100 generated programs of up to 3000 instructions, the mapped registers and memory agree at every instruction boundary.",
+      "evidence": "link",
+      "source": {
+        "name": "the bus-cycle description mos6502_bench, through the link mos6502_instructions",
+        "url": "machines/mos6502/link.ugm",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0"
+      },
+      "check": "mos6502-link-instructions",
+      "expect": {
+        "unit": "program",
+        "total": 100,
+        "passing": 100
+      }
     }
   ]
 }

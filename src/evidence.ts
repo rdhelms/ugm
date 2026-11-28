@@ -7,8 +7,9 @@
 // claim whose check gives a result other than the one claimed.
 
 // corpus: a test corpus made from the original. trace: a recording of the original running.
-// derivation: derived from the original's own code.
-export const EVIDENCE_KINDS = ['corpus', 'trace', 'derivation'] as const;
+// derivation: derived from the original's own code. link: a higher-level description checked side by side
+// against the description beneath it (link.ts), whose own claims rest on one of the other kinds.
+export const EVIDENCE_KINDS = ['corpus', 'trace', 'derivation', 'link'] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
 export type Claim = {
@@ -36,7 +37,8 @@ export type CheckEnv = {
 export type ItemResult = { id: string; passed: number; total: number; failures: string[] };
 export type CheckResult = { check: string; unit: string; items: ItemResult[] };
 
-export type Check = { id: string; machine: string; run(env: CheckEnv): Promise<CheckResult> };
+// notes: what a check observed that depends on the host (such as how long it took), and so is no part of its result.
+export type Check = { id: string; machine: string; run(env: CheckEnv): Promise<CheckResult>; notes?(env: CheckEnv): Promise<string[]> };
 
 export function passingItems(r: CheckResult): number {
   return r.items.filter((i) => i.passed === i.total).length;

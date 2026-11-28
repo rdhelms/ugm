@@ -13,10 +13,16 @@
 //   - Locals of routines and tick bodies are JavaScript local variables; routines are JavaScript functions.
 // The state is reached from outside only through the Executor interface, by slot, as exact bigints, so state
 // tools, snapshots, and hashes are the same as on every other executor.
+//
+// The generated source is built only from a fixed vocabulary: JavaScript keywords, the helpers below, names made of
+// a letter and a slot number (l3, r12, M0, F2, ...), and numeric literals. No name or other text of a description
+// appears in it, and nothing a person loads into a machine's memories ever reaches it. A host that may not evaluate
+// code at run time uses `programModule` ahead of time and the `precompiled` tier instead of `compiled`.
 
 import type * as I from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
+import { sha256 } from './sha256.ts';
 
 const NUMBER_BITS = 32; // values of at most this many bits are JavaScript numbers; wider values are bigints
 
@@ -70,9 +76,19 @@ type Instance = {
   setSig: (slot: number, v: Value) => void;
 };
 
-type Program = {
+// The function that the generated source defines: it makes one running instance from the machine's arrays.
+export type Factory = (R: Uint32Array, RW: bigint[], S: Uint32Array, SW: bigint[], M: Cells[], T: Cells[], D: Dispatch[]) => Instance;
+
+type Generated = {
   source: string;
-  create: (R: Uint32Array, RW: bigint[], S: Uint32Array, SW: bigint[], M: Cells[], T: Cells[], D: Dispatch[]) => Instance;
+  key: string; // the SHA-256 of the source
+  counts: { R: number; RW: number; S: number; SW: number };
+  hostWatch: number[];
+  dispatch: Dispatch[];
+};
+
+type Program = {
+  create: Factory;
   counts: { R: number; RW: number; S: number; SW: number };
   hostWatch: number[]; // the frame and strobe signals of the host interface
   tables: Cells[];
@@ -88,10 +104,10 @@ function homes(items: { width: number }[], prefix: string, narrow: string, wide:
   });
 }
 
-// A switch over slots that reads or writes each home.
-function accessors(name: string, h: string[]): string {
+// A switch over slots that reads or writes each home. A slot whose home is not its own (an alias) is never written.
+function accessors(name: string, h: string[], own: string[]): string {
   const get = h.map((x, i) => `case ${i}: return ${x};`).join('\n');
-  const set = h.map((x, i) => `case ${i}: ${x} = v; break;`).join('\n');
+  const set = h.map((x, i) => (x === own[i] ? `case ${i}: ${x} = v; break;` : '')).join('\n');
   return `function get${name}(i) {\nswitch (i) {\n${get}\n}\n}\nfunction set${name}(i, v) {\nswitch (i) {\n${set}\n}\n}`;
 }
 
@@ -99,7 +115,8 @@ class Generator {
   readonly d: I.Design;
   readonly counts = { R: 0, RW: 0, S: 0, SW: 0 };
   readonly regHome: string[];
-  readonly sigHome: string[];
+  readonly sigHome: string[]; // where each signal's value is read from: its own home, or that of the signal it equals
+  private readonly sigOwn: string[]; // where each signal would be kept if it had a value of its own
   readonly hostWatch: number[];
   readonly dispatch: Dispatch[] = [];
   private readonly readers = new Map<string, string>(); // bounds-checked readers of memories and tables
@@ -113,7 +130,14 @@ class Generator {
   constructor(d: I.Design) {
     this.d = d;
     this.regHome = homes(d.regs, 'r', 'R', 'RW', this.counts);
-    this.sigHome = homes(d.signals, 's', 'S', 'SW', this.counts);
+    this.sigOwn = homes(d.signals, 's', 'S', 'SW', this.counts);
+    // A signal that the comb block sets to another signal or to a constant is not stored: every read of it reads
+    // that signal or that constant. (Not so for a register: registers change while tick bodies run; signals do not.)
+    this.sigHome = [...this.sigOwn];
+    for (const c of d.comb) {
+      if (c.value.k === 'sig') this.sigHome[c.signal] = this.sigHome[c.value.slot];
+      else if (c.value.k === 'const') this.sigHome[c.signal] = lit(c.value.v, c.value.w);
+    }
     this.hostWatch = [...new Set([...d.host.video.map((v) => v.frame), ...d.host.audio.map((a) => a.strobe)])];
   }
 
@@ -143,10 +167,11 @@ clock();
 }
 return n;
 }`);
-    parts.push(accessors('Reg', this.regHome), accessors('Sig', this.sigHome));
-    const variables = [...this.regHome, ...this.sigHome].filter((h) => !h.includes('['));
+    parts.push(accessors('Reg', this.regHome, this.regHome), accessors('Sig', this.sigHome, this.sigOwn));
+    // Variables, not lets: the engine then checks no temporal dead zone on each access from the functions below.
+    const variables = [...this.regHome, ...this.sigOwn.filter((h, i) => h === this.sigHome[i])].filter((h) => !h.includes('['));
     const head = [
-      ...(variables.length ? [`let ${variables.map((v) => `${v} = 0`).join(', ')};`] : []),
+      ...(variables.length ? [`var ${variables.map((v) => `${v} = 0`).join(', ')};`] : []),
       ...d.mems.map((_, i) => `const M${i} = M[${i}];`),
       ...d.tables.map((_, i) => `const T${i} = T[${i}];`),
       ...this.dispatch.map((_, i) => `const D${i} = D[${i}];`),
@@ -168,7 +193,7 @@ return n;
     this.localWidths = [];
     const out: string[] = [];
     for (const c of this.d.comb) {
-      const s = this.d.signals[c.signal];
+      if (this.sigHome[c.signal] !== this.sigOwn[c.signal]) continue;
       const value = this.expr(c.value);
       out.push(...this.pending.splice(0));
       out.push(`${this.sigHome[c.signal]} = ${value};`);
@@ -183,7 +208,7 @@ return n;
     const decls = r.locals.slice(r.params.length).map((w, i) => `let l${i + r.params.length} = ${zero(w)};`);
     const body = this.block(r.body, ret);
     const end = ret === null ? '' : `\nreturn ${zero(ret)};`;
-    return `function ${name}(${params.join(', ')}) { // ${r.name}\n${decls.join('\n')}\n${body}${end}\n}`;
+    return `function ${name}(${params.join(', ')}) {\n${decls.join('\n')}\n${body}${end}\n}`;
   }
 
   // ----- statements --------------------------------------------------------------------------------------------
@@ -453,17 +478,22 @@ function fnWidth(r: I.Routine): number {
   return w;
 }
 
-const programs = new WeakMap<I.Design, Program>();
+const generated = new WeakMap<I.Design, Generated>();
 
-// The compiled program of a Design, made once per Design.
-export function program(d: I.Design): Program {
-  let p = programs.get(d);
-  if (p) return p;
-  const g = new Generator(d);
-  const source = g.source();
-  p = {
-    source,
-    create: new Function(source)(),
+// The generated source of a Design and what goes with it, made once per Design.
+function generate(d: I.Design): Generated {
+  let g = generated.get(d);
+  if (g) return g;
+  const gen = new Generator(d);
+  const source = gen.source();
+  g = { source, key: sha256(new TextEncoder().encode(source)), counts: gen.counts, hostWatch: gen.hostWatch, dispatch: gen.dispatch };
+  generated.set(d, g);
+  return g;
+}
+
+function assemble(d: I.Design, g: Generated, create: Factory): Program {
+  return {
+    create,
     counts: g.counts,
     hostWatch: g.hostWatch,
     tables: d.tables.map((t) => {
@@ -473,7 +503,30 @@ export function program(d: I.Design): Program {
     }),
     dispatch: g.dispatch,
   };
-  programs.set(d, p);
+}
+
+// The generated source of a Design, as JavaScript.
+export function programSource(d: I.Design): string {
+  return generate(d).source;
+}
+
+// The generated program of a Design as an ES module, for a host to build ahead of time. It exports `key`, which
+// identifies the program, and `create`, its Factory.
+export function programModule(d: I.Design): { key: string; text: string } {
+  const g = generate(d);
+  return { key: g.key, text: `export const key = '${g.key}';\nexport const create = (function () {\n${g.source}})();\n` };
+}
+
+const programs = new WeakMap<I.Design, Program>();
+
+// The compiled program of a Design, evaluated at run time, made once per Design.
+export function program(d: I.Design): Program {
+  let p = programs.get(d);
+  if (!p) {
+    const g = generate(d);
+    p = assemble(d, g, new Function(g.source)() as Factory);
+    programs.set(d, p);
+  }
   return p;
 }
 
@@ -492,9 +545,8 @@ export class CompiledMachine implements Executor {
   private readonly hostWatch: Set<number>;
   private readonly M: Cells[];
 
-  constructor(design: I.Design) {
+  constructor(design: I.Design, p: Program = program(design)) {
     this.design = design;
-    const p = program(design);
     const c = p.counts;
     this.M = design.mems.map((m) => cells(m.width, m.size));
     this.f = p.create(new Uint32Array(c.R), new Array<bigint>(c.RW).fill(0n), new Uint32Array(c.S), new Array<bigint>(c.SW).fill(0n), this.M, p.tables, p.dispatch);
@@ -584,5 +636,23 @@ export class CompiledMachine implements Executor {
   }
 }
 
-// The tier of compiled programs.
+// The tier of compiled programs, which it evaluates at run time.
 export const compiled: Tier = (design) => new CompiledMachine(design);
+
+// The tier of programs built ahead of time with programModule: it runs a Design only when `modules` holds the
+// program generated from exactly that Design, and evaluates no code itself.
+export function precompiled(modules: Iterable<{ key: string; create: Factory }>): Tier {
+  const byKey = new Map([...modules].map((m) => [m.key, m.create]));
+  const made = new WeakMap<I.Design, Program>();
+  return (design) => {
+    let p = made.get(design);
+    if (!p) {
+      const g = generate(design);
+      const create = byKey.get(g.key);
+      if (!create) throw new Error(`no program built ahead of time for ${design.root} (${g.key})`);
+      p = assemble(design, g, create);
+      made.set(design, p);
+    }
+    return new CompiledMachine(design, p);
+  };
+}
