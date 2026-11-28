@@ -39,11 +39,12 @@ export function lockstep(design: Design, candidate: Tier, log: readonly InputEve
   if (options.start) {
     for (const s of [a, b]) s.restore({ tick: 0, logLength: 0, state: options.start });
   }
-  const start = compare(design, a, b, null, null, false);
-  if (start) return report(design, a, b, 0, null, start);
+  let c = compare(design, a, b, null, null, false);
+  if (c.differences) return report(design, a, b, 0, null, c.differences);
   let k = 0;
   let t = 0;
   while (t < ticks) {
+    const events = k;
     for (; k < log.length && log[k].tick <= t; k++) {
       const e = log[k];
       if (e.tick < t) throw new Error('log events are not in tick order');
@@ -52,18 +53,22 @@ export function lockstep(design: Design, candidate: Tier, log: readonly InputEve
         else s.load(e.name, e.bytes);
       }
     }
+    // The states just compared are the snapshots to bisect from, unless events have changed them since.
+    const from: Point = k === events
+      ? { a: { tick: t, logLength: a.log.length, state: c.a }, b: { tick: t, logLength: b.log.length, state: c.b }, tick: t }
+      : { a: a.snapshot(), b: b.snapshot(), tick: t };
     const next = Math.min(t + every, ticks, k < log.length ? Math.max(log[k].tick, t + 1) : Infinity);
-    const from: Point = { a: a.snapshot(), b: b.snapshot(), tick: t };
     const oa = a.run(next - t);
     const ob = b.run(next - t);
-    if (compare(design, a, b, oa, ob, true)) return bisect(design, a, b, from, next);
+    c = compare(design, a, b, oa, ob, true);
+    if (c.differences) return bisect(design, a, b, from, next);
     t = next;
   }
   return null;
 }
 
-// What differs between two runs, or null when they agree.
-function compare(design: Design, a: Session, b: Session, oa: RunOutput | null, ob: RunOutput | null, settled: boolean): string[] | null {
+// What differs between two runs (null when they agree), and their encoded states.
+function compare(design: Design, a: Session, b: Session, oa: RunOutput | null, ob: RunOutput | null, settled: boolean): { differences: string[] | null; a: Uint8Array; b: Uint8Array } {
   const ea = encodeState(a.machine);
   const eb = encodeState(b.machine);
   const out: string[] = [];
@@ -77,7 +82,7 @@ function compare(design: Design, a: Session, b: Session, oa: RunOutput | null, o
     }
   }
   if (oa && ob) out.push(...outputDifferences(oa, ob));
-  return out.length ? out : null;
+  return { differences: out.length ? out : null, a: ea, b: eb };
 }
 
 function outputDifferences(oa: RunOutput, ob: RunOutput): string[] {
@@ -118,7 +123,7 @@ function bisect(design: Design, a: Session, b: Session, from: Point, hi: number)
     b.restore(from.b);
     const oa = a.run(n - from.tick);
     const ob = b.run(n - from.tick);
-    return compare(design, a, b, oa, ob, true);
+    return compare(design, a, b, oa, ob, true).differences;
   };
   let lo = from.tick;
   while (hi - lo > 1) {

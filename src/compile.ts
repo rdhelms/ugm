@@ -58,6 +58,7 @@ const DISPATCH_BITS = 12;
 const VARIABLE_BITS = 30;
 
 type Value = number | bigint;
+type Dispatch = Uint16Array | Uint32Array; // for each value of a match subject, the index of the arm that runs
 type Instance = {
   settle: () => void;
   clock: () => void;
@@ -71,11 +72,11 @@ type Instance = {
 
 type Program = {
   source: string;
-  create: (R: Uint32Array, RW: bigint[], S: Uint32Array, SW: bigint[], M: Cells[], T: Cells[], D: Uint16Array[]) => Instance;
+  create: (R: Uint32Array, RW: bigint[], S: Uint32Array, SW: bigint[], M: Cells[], T: Cells[], D: Dispatch[]) => Instance;
   counts: { R: number; RW: number; S: number; SW: number };
   hostWatch: number[]; // the frame and strobe signals of the host interface
   tables: Cells[];
-  dispatch: Uint16Array[];
+  dispatch: Dispatch[];
 };
 
 // Where the compiled program keeps each register or signal: a variable, or an element of one of its arrays.
@@ -100,7 +101,7 @@ class Generator {
   readonly regHome: string[];
   readonly sigHome: string[];
   readonly hostWatch: number[];
-  readonly dispatch: Uint16Array[] = [];
+  readonly dispatch: Dispatch[] = [];
   private readonly readers = new Map<string, string>(); // bounds-checked readers of memories and tables
   private temps = 0;
   private localWidths: number[] = [];
@@ -255,7 +256,7 @@ return n;
     }
     if (isNumber(w) && w <= DISPATCH_BITS) {
       // A table from each possible value to the index of the arm that runs for it (arms.length: none).
-      const table = new Uint16Array(1 << w).fill(arms.length);
+      const table = (arms.length < 0xffff ? new Uint16Array(1 << w) : new Uint32Array(1 << w)).fill(arms.length);
       for (let x = 0; x < 1 << w; x++) {
         const k = arms.findIndex((a) => a.patterns.some((p) => (BigInt(x) & p.care) === p.value));
         if (k >= 0) table[x] = k;
