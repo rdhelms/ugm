@@ -1,0 +1,265 @@
+// Checks of the app in a real browser (Chromium, driven by Playwright), against the built site in dist/.
+
+import { after, before, describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
+import { serve } from '../web/serve.ts';
+import { root } from './load.ts';
+
+const dist = join(root, 'dist');
+const GOLDEN = 'd8f21f9706eedb97a2fdbde673fdd1dc1312eede8161837481d039376a54e57a'; // from determinism.test.ts
+const FRAME = 3072; // ticks per frame of the square machine
+
+let server: { url: string; close: () => Promise<void> };
+let browser: Browser;
+let scratch: string;
+
+before(async () => {
+  assert.ok(existsSync(join(dist, 'index.html')), 'build the site first: node web/build.ts');
+  server = await serve(dist);
+  browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  scratch = mkdtempSync(join(tmpdir(), 'ugm-browser-'));
+});
+
+after(async () => {
+  await browser?.close();
+  await server?.close();
+  if (scratch) rmSync(scratch, { recursive: true, force: true });
+});
+
+async function openApp(context: BrowserContext, query = ''): Promise<Page> {
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(server.url + query);
+  await page.waitForSelector('#status[data-tick]');
+  assert.deepEqual(errors, []);
+  return page;
+}
+
+const tickOf = async (page: Page) => Number(await page.getAttribute('#status', 'data-tick'));
+
+async function pause(page: Page): Promise<void> {
+  await page.click('#pause');
+  await page.waitForSelector('#status[data-running="false"]');
+}
+
+// Opens the state panel and returns the state view once it shows the given tick.
+async function stateAt(page: Page, tick: number): Promise<{ hash: string; values: Map<string, bigint> }> {
+  if (!(await page.$eval('#state-panel', (d) => (d as HTMLDetailsElement).open))) await page.click('#state-panel summary');
+  await page.waitForFunction((t) => document.getElementById('state-head')!.textContent!.startsWith(`tick ${t} `), tick);
+  const hash = (await page.getAttribute('#state-head', 'data-hash'))!;
+  const rows = await page.$$eval('#state tbody tr', (trs) => trs.map((tr) => [(tr as HTMLElement).dataset.path!, (tr as HTMLElement).dataset.value!]));
+  return { hash, values: new Map(rows.map(([p, v]) => [p, BigInt(v)])) };
+}
+
+async function pausedState(page: Page) {
+  await pause(page);
+  return stateAt(page, await tickOf(page));
+}
+
+describe('the browser host', () => {
+  test('the scripted run of determinism.test.ts gives the golden state hash in the browser', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(server.url + 'index.html');
+    const hash = await page.evaluate(async () => {
+      const load = (path: string) => import(path); // modules of the built site, not of this repository
+      const core = await load('/src/index.js');
+      const { machines } = await load('/machines.js');
+      const square = machines.find((m: { name: string }) => m.name === 'square');
+      const s = new core.Session(core.elaborate(square.sources, 'square'));
+      s.load('counter', new Uint8Array([0xfe, 0x00]));
+      s.setInput('buttons', 0b10010n);
+      s.run(3072 * 3 + 17);
+      s.setInput('buttons', 0b01001n);
+      s.run(3072 * 2);
+      s.setInput('buttons', 0n);
+      s.run(500);
+      return s.hash();
+    });
+    assert.equal(hash, GOLDEN);
+    await context.close();
+  });
+
+  test('the page can send nothing anywhere', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    const outcomes = await page.evaluate(async () => {
+      const tryIt = async (f: () => Promise<unknown>) => f().then(() => 'sent', () => 'blocked');
+      return [
+        await tryIt(() => fetch('/index.html')),
+        await tryIt(() => fetch('/index.html', { method: 'POST', body: 'x' })),
+        await tryIt(() => new Promise((ok, fail) => {
+          const x = new XMLHttpRequest();
+          x.open('GET', '/index.html');
+          x.onload = ok;
+          x.onerror = fail;
+          x.send();
+        })),
+        await tryIt(() => new Promise((ok, fail) => {
+          try {
+            const w = new WebSocket(`ws://${location.host}/`);
+            w.onopen = ok;
+            w.onerror = fail;
+          } catch (e) {
+            fail(e);
+          }
+        })),
+      ];
+    });
+    assert.deepEqual(outcomes, ['blocked', 'blocked', 'blocked', 'blocked']);
+    await context.close();
+  });
+
+  test('runs the square machine in real time and shows its frames', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 184320 / 2);
+    assert.match((await page.textContent('#status'))!, /running/);
+    const { values } = await pausedState(page);
+    // The canvas holds the last frame: the square (colour from the palette) at (28, 20), background elsewhere.
+    const pixels = await page.$eval('canvas[data-name="screen"]', (c) => {
+      const ctx = (c as HTMLCanvasElement).getContext('2d')!;
+      return [Array.from(ctx.getImageData(30, 22, 1, 1).data), Array.from(ctx.getImageData(10, 3, 1, 1).data)];
+    });
+    assert.deepEqual(pixels[1], [40, 15, 0x40, 255]);
+    assert.notDeepEqual(pixels[0], pixels[1]);
+    assert.ok(values.get('frame_count')! > 30n);
+    await context.close();
+  });
+
+  test('keys drive the input ports; pause, step, and step to the next frame', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    await page.keyboard.down('ArrowDown'); // bit 3 of buttons by default
+    await page.waitForTimeout(300);
+    const held = await pausedState(page);
+    assert.equal(held.values.get('buttons'), 0b01000n);
+    await page.keyboard.up('ArrowDown');
+    assert.ok(held.values.get('y')! > 20n);
+
+    const t = await tickOf(page);
+    await page.fill('#step-ticks', '5');
+    await page.click('#step');
+    await page.waitForFunction((x) => Number(document.getElementById('status')!.dataset.tick) === x, t + 5);
+    await page.click('#step-frame');
+    await page.waitForFunction((x) => Number(document.getElementById('status')!.dataset.tick) > x, t + 5);
+    const after = await tickOf(page);
+    assert.equal(after % FRAME, 1); // the frame is shown in the tick in which the beam is at 0
+    assert.equal((await stateAt(page, after)).values.get('beam'), 1n);
+    await context.close();
+  });
+
+  test('save states restore the exact state, within a visit and on a later visit', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    const saved = await pausedState(page);
+    await page.click('#snapshot');
+    await page.waitForSelector('#states li');
+    await page.click('#step-frame');
+    await page.click('#run');
+    await page.waitForTimeout(300);
+    const moved = await pausedState(page);
+    assert.notEqual(moved.hash, saved.hash);
+    await page.click('#states li button:text("Restore")');
+    await page.waitForFunction((h) => document.getElementById('state-head')?.dataset.hash === h, saved.hash);
+
+    // A later visit starts a new Session from the kept state.
+    await page.reload();
+    await page.waitForSelector('#states li');
+    await pause(page);
+    await page.click('#states li button:text("Restore")');
+    await page.click('#state-panel summary');
+    await page.waitForFunction((h) => document.getElementById('state-head')?.dataset.hash === h, saved.hash);
+    await context.close();
+  });
+
+  test('save memory is kept between visits', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 30 * 3072);
+    const first = await pausedState(page);
+    const count = first.values.get('frame_count')!;
+    await page.waitForFunction(() => /2 bytes$/.test(document.querySelector('#content tbody tr td:nth-child(4)')!.textContent!));
+    await page.waitForTimeout(200);
+    await page.reload();
+    await page.waitForSelector('#status[data-tick]');
+    const second = await pausedState(page);
+    const frames = BigInt(Math.floor((await tickOf(page)) / FRAME));
+    assert.ok(second.values.get('frame_count')! >= count + frames, `${second.values.get('frame_count')} < ${count} + ${frames}`);
+    await context.close();
+  });
+
+  test('opens descriptions from files, asks for the root, and loads media the person supplies', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    const ugm = join(scratch, 'viewer.ugm');
+    writeFileSync(ugm, `
+      // Shows 16 bytes of media as grey levels; it has no host clock, so the host runs it as fast as it can.
+      component viewer {
+        mem rom: u8[16];
+        mem fb: u24[16];
+        reg i: u4;
+        wire f: u1;
+        host video screen(memory = fb, width = 4, height = 4, frame = f);
+        host media cart(memory = rom);
+        comb { f = i == 0; }
+        tick { fb[i] = cat(rom[i], rom[i], rom[i]); i = i + 1; }
+      }
+      component spare { reg r: u1; }
+    `);
+    await page.setInputFiles('#file', ugm);
+    await page.waitForSelector('#root-choice:not([hidden])');
+    await page.selectOption('#root', 'viewer');
+    await page.click('#root-go');
+    await page.waitForSelector('#title:text("root viewer")');
+    const media = join(scratch, 'cart.bin');
+    writeFileSync(media, Uint8Array.from({ length: 16 }, (_, i) => i * 16));
+    await page.setInputFiles('input[data-media="cart"]', media);
+    await page.waitForSelector('#content td:text("cart.bin, 16 bytes")');
+    await page.click('#reset'); // restarts with the kept media loaded before the first tick
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 100);
+    await pausedState(page);
+    const grey = await page.$eval('canvas[data-name="screen"]', (c) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(3, 3, 1, 1).data));
+    assert.deepEqual(grey, [240, 240, 240, 255]);
+    await context.close();
+  });
+
+  test('plays audio outputs through an AudioWorklet at the declared rate', async () => {
+    const context = await browser.newContext();
+    // Record every audio context the page makes, and tap what reaches each destination.
+    await context.addInitScript(() => {
+      const w = window as unknown as { taps: { rate: number; analyser: AnalyserNode }[] };
+      w.taps = [];
+      const connect = AudioNode.prototype.connect as (this: AudioNode, ...a: unknown[]) => unknown;
+      AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
+        if (args[0] instanceof AudioDestinationNode) {
+          const analyser = this.context.createAnalyser();
+          connect.call(this, analyser);
+          w.taps.push({ rate: this.context.sampleRate, analyser });
+        }
+        return connect.apply(this, args);
+      } as typeof AudioNode.prototype.connect;
+    });
+    const page = await openApp(context);
+    await page.waitForFunction(() => (window as unknown as { taps: unknown[] }).taps.length === 1);
+    assert.equal(await page.evaluate(() => (window as unknown as { taps: { rate: number }[] }).taps[0].rate), 15360);
+    const peak = () => page.evaluate(() => {
+      const a = (window as unknown as { taps: { analyser: AnalyserNode }[] }).taps[0].analyser;
+      const data = new Float32Array(a.fftSize);
+      a.getFloatTimeDomainData(data);
+      return Math.max(...data.map(Math.abs));
+    });
+    assert.equal(await peak(), 0);
+    await page.keyboard.down('KeyZ'); // bit 4 of buttons by default: the tone
+    await page.waitForTimeout(400);
+    const level = await peak();
+    await page.keyboard.up('KeyZ');
+    assert.ok(Math.abs(level - 0.25) < 0.01, `peak ${level}`); // the tone is ±0x2000 of 16 bits
+    await context.close();
+  });
+});
