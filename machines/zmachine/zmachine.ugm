@@ -1,29 +1,31 @@
 // The Z-machine: the virtual machine that Infocom's interactive fiction, and the stories written for it since, run
-// on. One component describes every version it covers; VERSION selects the behaviours on which versions differ.
-// Version 3 is described in full; the parts of versions 4, 5 and 8 that version 3 shares are written for them too.
+// on. One component describes every version it covers, 3, 4, 5 and 8; VERSION selects the behaviours on which
+// versions differ.
 //
 // Source: "The Z-Machine Standards Document", version 1.1, by Graham Nelson and others (its section numbers are
 // cited below as S1 to S16).
 //
 // Every tick does one step: it runs one instruction, decodes one Z-character of text, sends one character to the
 // screen, or reads the keys. The machine draws its own text, in the kit's font (machines/kit/font.ugm), in cells of
-// 8 x 8 pixels on a screen of COLS x ROWS cells. Row 0 is the status line of version 3; the upper window of
-// split_window takes the rows below it, and the lower window, where the story's text scrolls, takes the rest. The
-// lower window scrolls at most once in each frame. Text in the lower window is broken between words (S7.2).
+// 8 x 8 pixels on a screen of COLS x ROWS cells. In version 3, row 0 is the status line. The upper window of
+// split_window takes the rows from TOP, and the lower window, where the story's text scrolls, takes the rest. The
+// lower window scrolls at most once in each frame. Text in the lower window is broken between words (S7.2). The
+// font is of fixed pitch and has one face: of the text styles (S8.7), reverse video is drawn, and bold and italic
+// are drawn as roman; colours are not drawn.
 //
 // The story file is the `story` memory, which the person supplies. Typed keys are the bits of `keys`: KEYMAP gives
 // the character of each bit. Randomness is an input: the generator is seeded from `entropy` when the machine
 // starts and when a story asks for random numbers again (S2.4). A saved game is the `saved` memory, which the host
 // keeps; its layout is this machine's own (see save_game).
 //
-// Not described yet: versions 1, 2, 4 to 8 in full (their instructions beyond those of version 3, the screen model
-// of version 4 and later, Unicode); output stream 3 nested more than one deep; the transcript of output stream 2,
-// whose bit in the header is kept but whose text goes nowhere; the input streams; sound effects.
+// Not described yet: versions 1, 2, 6 and 7; characters beyond ASCII, which are drawn as "?" (S3.8); the timed
+// input of read and read_char, whose routines are never called; the transcript of output stream 2, whose bit in
+// the header is kept but whose text goes nowhere; the input streams; sound effects.
 
 component zmachine(
   VERSION: u4 = 3,     // the version of the story files this machine runs
   STORY: u32 = 131072, // the most bytes a story file of this version holds (S1.1.4)
-  OBJECTS: u32 = 255   // the most objects of this version: the bound of a walk along a list of siblings
+  OBJECTS: u32 = 255   // the most objects of this version (S12.1): the bound of a walk along a list of siblings
 ) {
   in keys: u64;        // key k is held when bit k is 1 (KEYMAP)
   in entropy: u16;     // a seed for the random generator
@@ -33,6 +35,8 @@ component zmachine(
   const ROWS: u8 = 25;
   const WIDTH: u32 = 640;
   const FRAME_TICKS: u32 = 4096;
+  const TOP: u8 = VERSION <= 3 ? 1 : 0; // the first row of the windows: the status line of version 3 is above it
+  const UNDO: u32 = 2;       // the levels of undo: save_undo beyond them forgets the oldest state
   const INK: u24 = 0xD8D8D8;
   const PAPER: u24 = 0x000000;
 
@@ -63,12 +67,16 @@ component zmachine(
   mem f_args: u4[256];       //   how many arguments it was given
   mem ops: u16[8];           // the operands of the instruction being run
   mem pending: u10[16];      // characters on their way to the screen; 0 asks for the word being built to be drawn
-  mem word: u8[80];          // the word being built in the lower window, drawn whole when it ends (S7.2)
+  mem word: u9[80];          // the word being built in the lower window, drawn whole when it ends (S7.2); bit 8
+                             //   set: drawn in reverse video
   mem fb: u24[128000];       // the screen, 640 x 200 pixels
-  mem saved: u8[69904];      // a saved game (save_game)
+  mem saved: u8[78096];      // a saved game (save_game)
+  mem undo: u8[UNDO * 78096]; // the states that restore_undo returns to, each in the layout of a saved game
+  mem tables: u32[16];       // output stream 3: the table of each level of nesting (S7.1.2.1)
+  mem table_lens: u16[16];   //   and the characters written to it
 
   reg booted: u1;
-  reg mode: u2;              // RUN, DECODE, READ or HALT
+  reg mode: u3;              // RUN, DECODE, READ, HALT or TABLE
   reg pc: u32;
   reg sp: u16;
   reg fp: u8;                // the depth of routine calls; 0 is the main routine
@@ -93,9 +101,7 @@ component zmachine(
   reg qn: u5;                // characters in pending
   reg qi: u5;                // the next of them
   reg screen_on: u1;         // output stream 1
-  reg table_on: u1;          // output stream 3
-  reg table_at: u32;
-  reg table_len: u16;
+  reg depth: u5;             // output stream 3: the levels of nesting; 0: the stream is not selected
   reg row: u8;               // the cursor of the lower window
   reg col: u8;
   reg wlen: u8;              // characters in `word`
@@ -107,22 +113,38 @@ component zmachine(
   reg scrolled: u1;          // it has scrolled in this frame
   reg scol: u8;              // the next column of the status line's text
   reg status_then: u1;       // 1: reading follows the status line
+  reg style: u4;             // the text style (S8.7): bit 0 reverse video, 1 bold, 2 italic, 3 fixed pitch
+  reg font: u8;              // the font (S8.1): 1, or 4, which this machine's one font also is
+
+  // print_table (S15): the next character of the table, its width, the rows left, the bytes skipped after each
+  // row, the column the rows start in, and the characters left in the row.
+  reg pt_at: u32;
+  reg pt_width: u16;
+  reg pt_rows: u16;
+  reg pt_skip: u16;
+  reg pt_col: u8;
+  reg pt_left: u16;
 
   // Reading a line of input (S15, read).
   reg rtext: u32;
   reg rparse: u32;
   reg rlen: u8;
+  reg rchar: u1;             // 1: read_char, which takes one key
   reg tcount: u8;            // words written to the parse table
 
   // Random numbers (S2.4).
   reg rnd: u32;              // xorshift generator
+  reg undo_next: u8;         // the slot of `undo` that save_undo writes next
+  reg undo_count: u8;        // the states that `undo` holds
+  reg uslot: u8;             // the slot of `undo` that saving and restoring use
   reg rcount: u16;           // predictable mode: the next value, counting up from 0
   reg rlimit: u16;           //   and the count it wraps at; 0: the generator is in use
 
-  const RUN: u2 = 0;
-  const DECODE: u2 = 1;
-  const READ: u2 = 2;
-  const HALT: u2 = 3;
+  const RUN: u3 = 0;
+  const DECODE: u3 = 1;
+  const READ: u3 = 2;
+  const HALT: u3 = 3;
+  const TABLE: u3 = 4;
   const THEN_RUN: u2 = 0;
   const THEN_INLINE: u2 = 1;
   const THEN_RET: u2 = 2;
@@ -463,9 +485,65 @@ component zmachine(
     }
   }
 
+  // Clears row r from column `from` to its end.
+  proc clear_line(r: u8, from: u8) {
+    for c: u8 in 0..80 {
+      if c >= from { cell(r, c, 32, 0); }
+    }
+  }
+
+  // The first row of the lower window.
+  fn lower_top() -> u8 {
+    return TOP + upper;
+  }
+
+  // Puts the cursor of the lower window in its first column: at its top in version 5 and later, at its bottom
+  // before (S8.7.2.4, S8.6.1.1).
+  proc home_lower() {
+    row = VERSION <= 4 ? ROWS - 1 : lower_top();
+    col = 0;
+  }
+
+  // erase_window (S8.7.3.3): -1 unsplits the screen and clears it, -2 clears it, 0 clears the lower window and 1
+  // the upper.
+  proc erase_window(w: u16) {
+    if w == 0xFFFF {
+      upper = 0;
+      window = 0;
+    }
+    if w == 0xFFFF || w == 0xFFFE {
+      clear_rows(TOP, ROWS);
+      urow = 0;
+      ucol = 0;
+      home_lower();
+    } else if w == 0 {
+      clear_rows(lower_top(), ROWS);
+      home_lower();
+    } else if w == 1 {
+      clear_rows(TOP, lower_top());
+      urow = 0;
+      ucol = 0;
+    }
+  }
+
+  // split_window (S8.7.2): the upper window takes `lines` rows; in version 3, it is cleared. The cursor of the
+  // lower window stays in it.
+  proc split(lines: u16) {
+    upper = lines < zext(ROWS - TOP, 16) ? lines[7:0] : ROWS - TOP;
+    if VERSION <= 3 { clear_rows(TOP, lower_top()); }
+    if row < lower_top() {
+      row = lower_top();
+      col = 0;
+    }
+    if urow >= upper {
+      urow = 0;
+      ucol = 0;
+    }
+  }
+
   // Moves the lower window up by one row and clears its bottom row.
   proc scroll() {
-    let first: u8 = (1 + upper) * 8;
+    let first: u8 = lower_top() * 8;
     for y: u8 in 0..200 {
       if y >= first {
         for x: u10 in 0..640 {
@@ -487,14 +565,14 @@ component zmachine(
     return 0x3F;
   }
 
-  // Draws the word being built when it fits on the row, or starts a new row for it. 1: it has been drawn.
+  // Draws the word being built when it fits on the row, or starts a new row for it.
   proc draw_word() {
     if wlen != 0 {
       if zext(col, 9) + zext(wlen, 9) > zext(COLS, 9) {
         newline();
       } else {
         for k: u8 in 0..80 {
-          if k < wlen { cell(row, col + k, word[k[6:0]], 0); }
+          if k < wlen { cell(row, col + k, word[k[6:0]][7:0], word[k[6:0]][8]); }
         }
         col = col + wlen;
         wlen = 0;
@@ -514,10 +592,11 @@ component zmachine(
   // word before it does not yet fit.
   proc output() {
     let z: u10 = pending[qi[3:0]];
-    if table_on == 1 {
+    if depth != 0 {
       if z != 0 {
-        m[table_at + 2 + zext(table_len, 32)] = z[7:0];
-        table_len = table_len + 1;
+        let level: u4 = (depth - 1)[3:0];
+        m[tables[level] + 2 + zext(table_lens[level], 32)] = z[7:0];
+        table_lens[level] = table_lens[level] + 1;
       }
       next_char();
     } else if screen_on == 0 {
@@ -527,7 +606,7 @@ component zmachine(
         if urow + 1 < upper { urow = urow + 1; }
         ucol = 0;
       } else if z != 0 && ucol < COLS {
-        cell(1 + urow, ucol, shown(z), 0);
+        cell(TOP + urow, ucol, shown(z), style[0]);
         ucol = ucol + 1;
       }
       next_char();
@@ -540,7 +619,7 @@ component zmachine(
         if z == 13 || col == COLS {
           newline();
         } else {
-          cell(row, col, 32, 0);
+          cell(row, col, 32, style[0]);
           col = col + 1;
         }
         next_char();
@@ -548,7 +627,7 @@ component zmachine(
     } else if wlen == COLS {
       draw_word();
     } else {
-      word[wlen[6:0]] = shown(z);
+      word[wlen[6:0]] = cat(style[0], shown(z));
       wlen = wlen + 1;
       next_char();
     }
@@ -746,14 +825,18 @@ component zmachine(
 
   // ----- input (S15, read; S13) -----------------------------------------------------------------------------------
 
-  // Waits for the keys of a line of input, which the story's text buffer receives.
+  // Waits for the keys of a line of input, which the story's text buffer receives, or, for read_char, for one key.
   proc read_step() {
     let pressed: u64 = keys & ~last_keys;
     var key: u6 = 50;
     for k: u6 in 0..50 {
       if key == 50 && (pressed >> k)[0] == 1 { key = k; }
     }
-    if key != 50 {
+    if key != 50 && rchar == 1 {
+      cell(row, col, 32, 0);
+      mode = RUN;
+      store(zext(KEYMAP[key], 16));
+    } else if key != 50 {
       let ch: u8 = KEYMAP[key];
       let max: u8 = VERSION <= 4 ? m[rtext] - 1 : m[rtext];
       if ch == 13 {
@@ -777,6 +860,40 @@ component zmachine(
       }
     }
     if mode == READ { cell(row, col, 0x5F, 0); }
+  }
+
+  // Starts read (S15): the text buffer of version 5 and later may already hold characters, which the story has
+  // printed (S15, read).
+  proc start_read(text: u16, parse: u16) {
+    rtext = near(text);
+    rparse = near(parse);
+    rlen = VERSION >= 5 ? m[rtext + 1] : 0;
+    rchar = 0;
+    put(0);
+    status_then = 1;
+    if VERSION <= 3 { show_status(); } else { mode = READ; }
+  }
+
+  // Sends the next character of print_table's table to pending, or starts its next row: below the last, in the
+  // column of the first (S15, print_table).
+  proc table_step() {
+    if pt_left != 0 {
+      put(zext(m[pt_at], 10));
+      pt_at = pt_at + 1;
+      pt_left = pt_left - 1;
+    } else {
+      pt_rows = pt_rows - 1;
+      pt_at = pt_at + zext(pt_skip, 32);
+      pt_left = pt_width;
+      if pt_rows == 0 {
+        mode = RUN;
+      } else if window == 1 {
+        if urow + 1 < upper { urow = urow + 1; }
+        ucol = pt_col;
+      } else {
+        put(13);
+      }
+    }
   }
 
   // The Z-characters of a word of `length` characters at `a`, in the form of a dictionary entry: 6 Z-characters in
@@ -957,90 +1074,145 @@ component zmachine(
   // A saved game: bytes 0 to 9 are the story's release, serial and checksum (header 0x02, 0x12, 0x1C); 10 is 1 when
   // the save holds a game; 12 to 15 the address of the save instruction's branch; 16 and 17 the stack pointer; 18
   // the depth of calls; then from 20, for each of 256 calls, 9 bytes (return address, 4; result, 2; stack pointer,
-  // 2; arguments, 1); then from 2324, 1024 stack words; then from 4372, dynamic memory, 65532 bytes at most.
-  const SAVE_FRAMES: u32 = 20;
-  const SAVE_STACK: u32 = 2324;
-  const SAVE_MEMORY: u32 = 4372;
+  // 2; arguments, 1); then from 2324, 1024 stack words; then from 4372, 4096 words of local variables (locals); then
+  // from 12564, dynamic memory, 65532 bytes at most. Words are stored with their high byte first.
+  const SAVE_MEMORY: u32 = 12564;
 
-  fn same_story() -> u1 {
+  // A byte of a saved game: of `saved` when to_undo is 0, of slot uslot of `undo` when it is 1.
+  proc put_kept(to_undo: u1, at: u17, x: u8) {
+    if to_undo == 1 { undo[zext(uslot, 32) * 78096 + zext(at, 32)] = x; } else { saved[at] = x; }
+  }
+
+  fn kept(from_undo: u1, at: u17) -> u8 {
+    return from_undo == 1 ? undo[zext(uslot, 32) * 78096 + zext(at, 32)] : saved[at];
+  }
+
+  // save_undo: saves the state in the next slot of `undo`.
+  proc save_undo() {
+    uslot = undo_next;
+    save_game(1);
+    undo_next = zext(undo_next, 32) + 1 == UNDO ? 0 : undo_next + 1;
+    if zext(undo_count, 32) < UNDO { undo_count = undo_count + 1; }
+    store(1);
+  }
+
+  // restore_undo: returns to the state that save_undo saved last, and forgets it.
+  proc restore_undo() {
+    if undo_count == 0 {
+      store(0);
+    } else {
+      uslot = undo_next == 0 ? (UNDO - 1)[7:0] : undo_next - 1;
+      undo_next = uslot;
+      undo_count = undo_count - 1;
+      restore_game(1);
+    }
+  }
+
+  fn same_story(from_undo: u1) -> u1 {
     var same: u1 = 1;
     for k: u4 in 0..10 {
       let at: u32 = k < 2 ? 2 + zext(k, 32) : (k < 8 ? 0x12 + zext(k, 32) - 2 : 0x1C + zext(k, 32) - 8);
-      if saved[zext(k, 17)] != story[at] { same = 0; }
+      if kept(from_undo, zext(k, 17)) != story[at] { same = 0; }
     }
     return same;
   }
 
-  proc save_game() {
+  // Saves the game, in `saved` or in `undo`. pc is the address of the save instruction's branch (version 3) or of
+  // its result (version 4 and later).
+  proc save_game(to_undo: u1) {
     for k: u4 in 0..10 {
       let at: u32 = k < 2 ? 2 + zext(k, 32) : (k < 8 ? 0x12 + zext(k, 32) - 2 : 0x1C + zext(k, 32) - 8);
-      saved[zext(k, 17)] = story[at];
+      put_kept(to_undo, zext(k, 17), story[at]);
     }
-    saved[10] = 1;
-    for k: u3 in 0..4 { saved[12 + zext(k, 17)] = (pc >> (24 - zext(k, 5) * 8))[7:0]; }
-    saved[16] = sp[15:8];
-    saved[17] = sp[7:0];
-    saved[18] = fp;
+    put_kept(to_undo, 10, 1);
+    for k: u3 in 0..4 { put_kept(to_undo, 12 + zext(k, 17), (pc >> (24 - zext(k, 5) * 8))[7:0]); }
+    put_kept(to_undo, 16, sp[15:8]);
+    put_kept(to_undo, 17, sp[7:0]);
+    put_kept(to_undo, 18, fp);
     for f: u9 in 0..256 {
       let at: u17 = 20 + zext(f, 17) * 9;
       let r: u32 = f_pc[f[7:0]];
-      saved[at] = r[31:24];
-      saved[at + 1] = r[23:16];
-      saved[at + 2] = r[15:8];
-      saved[at + 3] = r[7:0];
-      saved[at + 4] = zext(f_store[f[7:0]][8], 8);
-      saved[at + 5] = f_store[f[7:0]][7:0];
-      saved[at + 6] = f_sp[f[7:0]][15:8];
-      saved[at + 7] = f_sp[f[7:0]][7:0];
-      saved[at + 8] = zext(f_args[f[7:0]], 8);
+      put_kept(to_undo, at, r[31:24]);
+      put_kept(to_undo, at + 1, r[23:16]);
+      put_kept(to_undo, at + 2, r[15:8]);
+      put_kept(to_undo, at + 3, r[7:0]);
+      put_kept(to_undo, at + 4, zext(f_store[f[7:0]][8], 8));
+      put_kept(to_undo, at + 5, f_store[f[7:0]][7:0]);
+      put_kept(to_undo, at + 6, f_sp[f[7:0]][15:8]);
+      put_kept(to_undo, at + 7, f_sp[f[7:0]][7:0]);
+      put_kept(to_undo, at + 8, zext(f_args[f[7:0]], 8));
     }
     for k: u11 in 0..1024 {
-      saved[2324 + zext(k, 17) * 2] = stack[k[9:0]][15:8];
-      saved[2325 + zext(k, 17) * 2] = stack[k[9:0]][7:0];
+      put_kept(to_undo, 2324 + zext(k, 17) * 2, stack[k[9:0]][15:8]);
+      put_kept(to_undo, 2325 + zext(k, 17) * 2, stack[k[9:0]][7:0]);
+    }
+    for k: u13 in 0..4096 {
+      put_kept(to_undo, 4372 + zext(k, 17) * 2, locals[k[11:0]][15:8]);
+      put_kept(to_undo, 4373 + zext(k, 17) * 2, locals[k[11:0]][7:0]);
     }
     let dynamic: u32 = zext(rw(0x0E), 32);
     for k: u17 in 0..65532 {
-      if zext(k, 32) < dynamic { saved[(SAVE_MEMORY + zext(k, 32))[16:0]] = m[zext(k, 32)]; }
+      if zext(k, 32) < dynamic { put_kept(to_undo, (SAVE_MEMORY + zext(k, 32))[16:0], m[zext(k, 32)]); }
     }
   }
 
-  // Restores a saved game of this story; 1: there was one.
-  proc restore_game() {
-    if saved[10] == 1 && same_story() == 1 {
+  // Restores a saved game of this story, from `saved` or from `undo`: the save instruction then branches (version
+  // 3) or gives 2 (version 4 and later). When there is none, the restore instruction does not branch, or gives 0.
+  proc restore_game(from_undo: u1) {
+    if kept(from_undo, 10) == 1 && same_story(from_undo) == 1 {
       let flags: u8 = m[0x11];
       let dynamic: u32 = zext(rw(0x0E), 32);
       for k: u17 in 0..65532 {
-        if zext(k, 32) < dynamic { m[zext(k, 32)] = saved[(SAVE_MEMORY + zext(k, 32))[16:0]]; }
+        if zext(k, 32) < dynamic { m[zext(k, 32)] = kept(from_undo, (SAVE_MEMORY + zext(k, 32))[16:0]); }
       }
       m[0x11] = (m[0x11] & 0xFC) | (flags & 0x03);
       header();
       for f: u9 in 0..256 {
         let at: u17 = 20 + zext(f, 17) * 9;
-        f_pc[f[7:0]] = cat(saved[at], saved[at + 1], saved[at + 2], saved[at + 3]);
-        f_store[f[7:0]] = cat(saved[at + 4][0], saved[at + 5]);
-        f_sp[f[7:0]] = cat(saved[at + 6], saved[at + 7]);
-        f_args[f[7:0]] = saved[at + 8][3:0];
+        f_pc[f[7:0]] = cat(kept(from_undo, at), kept(from_undo, at + 1), kept(from_undo, at + 2), kept(from_undo, at + 3));
+        f_store[f[7:0]] = cat(kept(from_undo, at + 4)[0], kept(from_undo, at + 5));
+        f_sp[f[7:0]] = cat(kept(from_undo, at + 6), kept(from_undo, at + 7));
+        f_args[f[7:0]] = kept(from_undo, at + 8)[3:0];
       }
       for k: u11 in 0..1024 {
-        stack[k[9:0]] = cat(saved[2324 + zext(k, 17) * 2], saved[2325 + zext(k, 17) * 2]);
+        stack[k[9:0]] = cat(kept(from_undo, 2324 + zext(k, 17) * 2), kept(from_undo, 2325 + zext(k, 17) * 2));
       }
-      pc = cat(saved[12], saved[13], saved[14], saved[15]);
-      sp = cat(saved[16], saved[17]);
-      fp = saved[18];
-      branch(1);
+      for k: u13 in 0..4096 {
+        locals[k[11:0]] = cat(kept(from_undo, 4372 + zext(k, 17) * 2), kept(from_undo, 4373 + zext(k, 17) * 2));
+      }
+      pc = cat(kept(from_undo, 12), kept(from_undo, 13), kept(from_undo, 14), kept(from_undo, 15));
+      sp = cat(kept(from_undo, 16), kept(from_undo, 17));
+      fp = kept(from_undo, 18);
+      if VERSION <= 3 { branch(1); } else { store(2); }
     } else {
-      branch(0);
+      if VERSION <= 3 { branch(0); } else { store(0); }
     }
   }
 
   // ----- starting -------------------------------------------------------------------------------------------------
 
   // What the interpreter tells the story in the header (S11): in version 3, that it draws a status line and can split
-  // the screen, and that its default font is not of variable pitch.
+  // the screen, and that its default font is not of variable pitch; in version 4 and later, that of bold, italic,
+  // fixed-space, colours, pictures, sound, the mouse and timed input it has fixed-space (its one font is of fixed
+  // pitch), and undo but nothing else, and the size of the screen, in characters and in units of one character;
+  // that it follows revision 1.0 of the standard.
   proc header() {
     if VERSION <= 3 {
       m[1] = (m[1] & 0x8F) | 0x20;
+    } else {
+      m[1] = 0x10;
+      m[0x20] = ROWS;
+      m[0x21] = COLS;
     }
+    if VERSION >= 5 {
+      m[0x11] = m[0x11] & 0x17;
+      ww(0x22, zext(COLS, 16));
+      ww(0x24, zext(ROWS, 16));
+      m[0x26] = 1;
+      m[0x27] = 1;
+    }
+    m[0x32] = 1;
+    m[0x33] = 0;
   }
 
   // Starts the story from its beginning, keeping the transcript and fixed-pitch bits of the header (S6.1.3).
@@ -1055,13 +1227,14 @@ component zmachine(
     upper = 0;
     window = 0;
     screen_on = 1;
-    table_on = 0;
+    depth = 0;
+    style = 0;
+    font = 1;
     mode = RUN;
   }
 
   proc boot() {
-    row = ROWS - 1;
-    col = 0;
+    home_lower();
     rlimit = 0;
     seed(zext(entropy, 32) * 0x10001);
     start(0);
@@ -1070,13 +1243,118 @@ component zmachine(
 
   // ----- instructions (S14, S15) ----------------------------------------------------------------------------------
 
+  // The instructions of the VAR form that use the screen model: split_window, set_window, erase_window,
+  // erase_line, set_cursor, get_cursor, set_text_style, read_char and print_table. The word being built is drawn
+  // before they run.
+  fn uses_screen(op: u8) -> u1 {
+    let num: u5 = op[4:0];
+    return op[7:5] == 3'b111 && (num == 0x0A || num == 0x0B || (num >= 0x0D && num <= 0x11) || num == 0x16 || num == 0x1E);
+  }
+
+  // An operand that the instruction was not given reads as 0.
+  fn operand(k: u3, n: u4) -> u16 {
+    return zext(k, 4) < n ? ops[k] : 0;
+  }
+
+  // scan_table (S15): the address of the first field of `count` fields at `table`, each `form`[6:0] bytes long,
+  // whose first word (form bit 7 set) or byte holds x; 0 when none does.
+  fn scan(x: u16, table: u16, count: u16, form: u16) -> u16 {
+    var at: u16 = table;
+    var found: u16 = 0;
+    var done: u1 = 0;
+    for k: u17 in 0..65536 {
+      if done == 0 && k < zext(count, 17) {
+        if (form[7] == 1 && rw(near(at)) == x) || (form[7] == 0 && zext(m[near(at)], 16) == x) {
+          found = at;
+          done = 1;
+        }
+        at = at + zext(form[6:0], 16);
+      }
+    }
+    return found;
+  }
+
+  // copy_table (S15): with `second` 0, size bytes of `first` become 0. Otherwise size bytes are copied from
+  // `first` to `second`, so that the copy is exact where the two overlap, unless size is negative: then they are
+  // copied forwards, first byte first, and -size of them.
+  proc copy_table(first: u16, second: u16, size: u16) {
+    let count: u16 = size[15] == 1 ? -size : size;
+    let backwards: u1 = size[15] == 0 && second > first;
+    for k: u17 in 0..32769 {
+      if k < zext(count, 17) {
+        let j: u16 = backwards == 1 ? count - 1 - k[15:0] : k[15:0];
+        if second == 0 {
+          m[near(first + j)] = 0;
+        } else {
+          m[near(second + j)] = m[near(first + j)];
+        }
+      }
+    }
+  }
+
+  // check_unicode (S15): bit 0, the character can be drawn; bit 1, it can be typed (KEYMAP).
+  fn unicode_support(c: u16) -> u16 {
+    var typed: u1 = 0;
+    for k: u6 in 0..50 {
+      if zext(KEYMAP[k], 16) == c { typed = 1; }
+    }
+    let drawn: u1 = c >= 32 && c <= 126;
+    return zext(cat(typed, drawn), 16);
+  }
+
+  // The extended instructions of version 5 and later (S14.2.1), with n operands a and b.
+  proc extended(num: u8, n: u4, a: u16, b: u16) {
+    match num {
+      0x00 => { if n == 0 { save_game(0); store(1); } else { store(0); } }                                  // save
+      0x01 => { if n == 0 { restore_game(0); } else { store(0); } }                                         // restore
+      0x02 => {                                                                                              // log_shift
+        if b[15] == 0 { store(b >= 16 ? 0 : a << b[3:0]); } else { let r: u16 = -b; store(r >= 16 ? 0 : a >> r[3:0]); }
+      }
+      0x03 => {                                                                                              // art_shift
+        if b[15] == 0 {
+          store(b >= 16 ? 0 : a << b[3:0]);
+        } else {
+          let r: u16 = -b;
+          store(r >= 16 ? (a[15] == 1 ? 16'hFFFF : 0) : sar(a, r[3:0]));
+        }
+      }
+      0x04 => {                                                                                              // set_font
+        if a == 0 {
+          store(zext(font, 16));
+        } else if a == 1 || a == 4 {
+          store(zext(font, 16));
+          font = a[7:0];
+        } else {
+          store(0);
+        }
+      }
+      0x09 => { save_undo(); }                                                                              // save_undo
+      0x0A => { restore_undo(); }                                                                           // restore_undo
+      0x0B => { put(a >= 32 && a <= 126 ? a[9:0] : 0x3F); }                                                 // print_unicode
+      0x0C => { store(unicode_support(a)); }                                                                // check_unicode
+      _ => { }                                                                                               // set_true_colour, and those of version 6
+    }
+  }
+
   proc execute() {
     let op: u8 = m[pc];
+    if wlen != 0 && uses_screen(op) == 1 {
+      put(0);
+      return;
+    }
     var p: u32 = pc + 1;
     var kind: u2 = 0;      // 0: 0OP, 1: 1OP, 2: 2OP, 3: VAR (S4.3)
     var num: u5 = 0;
+    var ext: u1 = 0;       // the extended form (S4.3.1), whose number is xnum
+    var xnum: u8 = 0;
     var types: u16 = 0xFFFF;
-    if op[7] == 0 {
+    if VERSION >= 5 && op == 0xBE {
+      ext = 1;
+      kind = 3;
+      xnum = m[p];
+      types = cat(m[p + 1], 8'hFF);
+      p = p + 2;
+    } else if op[7] == 0 {
       kind = 2;
       num = op[4:0];
       types = cat(op[6] == 1 ? 2'b10 : 2'b01, op[5] == 1 ? 2'b10 : 2'b01, 12'hFFF);
@@ -1118,98 +1396,160 @@ component zmachine(
       }
     }
     pc = p;
-    let a: u16 = ops[0];
-    let b: u16 = ops[1];
-    let c: u16 = ops[2];
-    let d: u16 = ops[3];
-    match cat(kind, num) {
-      // 2OP
-      0b10_00001 => { branch(a == b || (n > 2 && a == c) || (n > 3 && a == d)); }                           // je
-      0b10_00010 => { branch(slt(a, b)); }                                                                    // jl
-      0b10_00011 => { branch(sgt(a, b)); }                                                                    // jg
-      0b10_00100 => { let x: u16 = peek(a[7:0]) - 1; poke(a[7:0], x); branch(slt(x, b)); }                 // dec_chk
-      0b10_00101 => { let x: u16 = peek(a[7:0]) + 1; poke(a[7:0], x); branch(sgt(x, b)); }                 // inc_chk
-      0b10_00110 => { branch(relative(a, PARENT) == b); }                                                         // jin
-      0b10_00111 => { branch((a & b) == b); }                                                                 // test
-      0b10_01000 => { store(a | b); }                                                                         // or
-      0b10_01001 => { store(a & b); }                                                                         // and
-      0b10_01010 => { branch(attr(a, b)); }                                                                   // test_attr
-      0b10_01011 => { set_attr(a, b, 1); }                                                                    // set_attr
-      0b10_01100 => { set_attr(a, b, 0); }                                                                    // clear_attr
-      0b10_01101 => { poke(a[7:0], b); }                                                                      // store
-      0b10_01110 => { insert(a, b); }                                                                         // insert_obj
-      0b10_01111 => { store(rw(near(a + b * 2))); }                                                           // loadw
-      0b10_10000 => { store(zext(m[near(a + b)], 16)); }                                                      // loadb
-      0b10_10001 => { store(get_prop(a, b)); }                                                                // get_prop
-      0b10_10010 => { store(get_prop_addr(a, b)); }                                                           // get_prop_addr
-      0b10_10011 => { store(next_prop(a, b)); }                                                               // get_next_prop
-      0b10_10100 => { store(a + b); }                                                                         // add
-      0b10_10101 => { store(a - b); }                                                                         // sub
-      0b10_10110 => { store(a * b); }                                                                         // mul
-      0b10_10111 => { store(sdiv(a, b)); }                                                                    // div
-      0b10_11000 => { store(smod(a, b)); }                                                                    // mod
-      0b10_11001 => { if VERSION >= 4 { let r: u8 = m[pc]; pc = pc + 1; call(a, n - 1, zext(r, 9)); } }               // call_2s
-      // 1OP
-      0b01_00000 => { branch(a == 0); }                                                                       // jz
-      0b01_00001 => { let x: u16 = relative(a, SIBLING); store(x); branch(x != 0); }                              // get_sibling
-      0b01_00010 => { let x: u16 = relative(a, CHILD); store(x); branch(x != 0); }                                // get_child
-      0b01_00011 => { store(relative(a, PARENT)); }                                                               // get_parent
-      0b01_00100 => { store(prop_len(near(a))); }                                                             // get_prop_len
-      0b01_00101 => { poke(a[7:0], peek(a[7:0]) + 1); }                                                       // inc
-      0b01_00110 => { poke(a[7:0], peek(a[7:0]) - 1); }                                                       // dec
-      0b01_00111 => { decode(near(a), THEN_RUN, 0); }                                                         // print_addr
-      0b01_01001 => { remove(a); }                                                                            // remove_obj
-      0b01_01010 => { let t: u32 = properties(a); if m[t] != 0 { decode(t + 1, THEN_RUN, 0); } }             // print_obj
-      0b01_01011 => { ret(a); }                                                                               // ret
-      0b01_01100 => { pc = pc + sext(a, 32) - 2; }                                                            // jump
-      0b01_01101 => { decode(unpack(a), THEN_RUN, 0); }                                                       // print_paddr
-      0b01_01110 => { store(peek(a[7:0])); }                                                                  // load
-      0b01_01111 => { if VERSION <= 4 { store(~a); } }                                                        // not
-      // 0OP
-      0b00_00000 => { ret(1); }                                                                               // rtrue
-      0b00_00001 => { ret(0); }                                                                               // rfalse
-      0b00_00010 => { decode(pc, THEN_INLINE, 0); }                                                           // print
-      0b00_00011 => { decode(pc, THEN_RET, 0); }                                                              // print_ret
-      0b00_00100 => { }                                                                                       // nop
-      0b00_00101 => { if VERSION <= 3 { save_game(); branch(1); } }                                           // save
-      0b00_00110 => { if VERSION <= 3 { restore_game(); } }                                                   // restore
-      0b00_00111 => { start(1); }                                                                             // restart
-      0b00_01000 => { sp = sp - 1; ret(stack[sp]); }                                                          // ret_popped
-      0b00_01001 => { if VERSION <= 4 { sp = sp - 1; } }                                                      // pop
-      0b00_01010 => { put(0); mode = HALT; }                                                                  // quit
-      0b00_01011 => { put(13); }                                                                              // new_line
-      0b00_01100 => { if VERSION <= 3 { status_then = 0; show_status(); } }                                   // show_status
-      0b00_01101 => { branch(verified()); }                                                                   // verify
-      0b00_01111 => { branch(1); }                                                                            // piracy
-      // VAR
-      0b11_00000 => { let r: u8 = m[pc]; pc = pc + 1; call(a, n - 1, zext(r, 9)); }                          // call
-      0b11_00001 => { ww(near(a + b * 2), c); }                                                               // storew
-      0b11_00010 => { m[near(a + b)] = c[7:0]; }                                                              // storeb
-      0b11_00011 => { put_prop(a, b, c); }                                                                    // put_prop
-      0b11_00100 => {                                                                                         // read
-        rtext = near(a);
-        rparse = near(b);
-        rlen = 0;
-        put(0);
-        status_then = 1;
-        if VERSION <= 3 { show_status(); } else { mode = READ; }
+    let a: u16 = operand(0, n);
+    let b: u16 = operand(1, n);
+    let c: u16 = operand(2, n);
+    let d: u16 = operand(3, n);
+    if ext == 1 {
+      extended(xnum, n, a, b);
+    } else {
+      match cat(kind, num) {
+        // 2OP
+        0b10_00001 => { branch(a == b || (n > 2 && a == c) || (n > 3 && a == d)); }                           // je
+        0b10_00010 => { branch(slt(a, b)); }                                                                    // jl
+        0b10_00011 => { branch(sgt(a, b)); }                                                                    // jg
+        0b10_00100 => { let x: u16 = peek(a[7:0]) - 1; poke(a[7:0], x); branch(slt(x, b)); }                 // dec_chk
+        0b10_00101 => { let x: u16 = peek(a[7:0]) + 1; poke(a[7:0], x); branch(sgt(x, b)); }                 // inc_chk
+        0b10_00110 => { branch(relative(a, PARENT) == b); }                                                     // jin
+        0b10_00111 => { branch((a & b) == b); }                                                                 // test
+        0b10_01000 => { store(a | b); }                                                                         // or
+        0b10_01001 => { store(a & b); }                                                                         // and
+        0b10_01010 => { branch(attr(a, b)); }                                                                   // test_attr
+        0b10_01011 => { set_attr(a, b, 1); }                                                                    // set_attr
+        0b10_01100 => { set_attr(a, b, 0); }                                                                    // clear_attr
+        0b10_01101 => { poke(a[7:0], b); }                                                                      // store
+        0b10_01110 => { insert(a, b); }                                                                         // insert_obj
+        0b10_01111 => { store(rw(near(a + b * 2))); }                                                           // loadw
+        0b10_10000 => { store(zext(m[near(a + b)], 16)); }                                                      // loadb
+        0b10_10001 => { store(get_prop(a, b)); }                                                                // get_prop
+        0b10_10010 => { store(get_prop_addr(a, b)); }                                                           // get_prop_addr
+        0b10_10011 => { store(next_prop(a, b)); }                                                               // get_next_prop
+        0b10_10100 => { store(a + b); }                                                                         // add
+        0b10_10101 => { store(a - b); }                                                                         // sub
+        0b10_10110 => { store(a * b); }                                                                         // mul
+        0b10_10111 => { store(sdiv(a, b)); }                                                                    // div
+        0b10_11000 => { store(smod(a, b)); }                                                                    // mod
+        0b10_11001 => { if VERSION >= 4 { let r: u8 = m[pc]; pc = pc + 1; call(a, n - 1, zext(r, 9)); } }      // call_2s
+        0b10_11010 => { if VERSION >= 5 { call(a, n - 1, 0x100); } }                                            // call_2n
+        0b10_11011 => { }                                                                                       // set_colour
+        0b10_11100 => { if VERSION >= 5 { fp = b[7:0]; ret(a); } }                                              // throw
+        // 1OP
+        0b01_00000 => { branch(a == 0); }                                                                       // jz
+        0b01_00001 => { let x: u16 = relative(a, SIBLING); store(x); branch(x != 0); }                          // get_sibling
+        0b01_00010 => { let x: u16 = relative(a, CHILD); store(x); branch(x != 0); }                            // get_child
+        0b01_00011 => { store(relative(a, PARENT)); }                                                           // get_parent
+        0b01_00100 => { store(prop_len(near(a))); }                                                             // get_prop_len
+        0b01_00101 => { poke(a[7:0], peek(a[7:0]) + 1); }                                                       // inc
+        0b01_00110 => { poke(a[7:0], peek(a[7:0]) - 1); }                                                       // dec
+        0b01_00111 => { decode(near(a), THEN_RUN, 0); }                                                         // print_addr
+        0b01_01000 => { if VERSION >= 4 { let r: u8 = m[pc]; pc = pc + 1; call(a, 0, zext(r, 9)); } }          // call_1s
+        0b01_01001 => { remove(a); }                                                                            // remove_obj
+        0b01_01010 => { let t: u32 = properties(a); if m[t] != 0 { decode(t + 1, THEN_RUN, 0); } }             // print_obj
+        0b01_01011 => { ret(a); }                                                                               // ret
+        0b01_01100 => { pc = pc + sext(a, 32) - 2; }                                                            // jump
+        0b01_01101 => { decode(unpack(a), THEN_RUN, 0); }                                                       // print_paddr
+        0b01_01110 => { store(peek(a[7:0])); }                                                                  // load
+        0b01_01111 => { if VERSION <= 4 { store(~a); } else { call(a, 0, 0x100); } }                            // not; call_1n
+        // 0OP
+        0b00_00000 => { ret(1); }                                                                               // rtrue
+        0b00_00001 => { ret(0); }                                                                               // rfalse
+        0b00_00010 => { decode(pc, THEN_INLINE, 0); }                                                           // print
+        0b00_00011 => { decode(pc, THEN_RET, 0); }                                                              // print_ret
+        0b00_00100 => { }                                                                                       // nop
+        0b00_00101 => {                                                                                         // save
+          if VERSION <= 3 { save_game(0); branch(1); } else if VERSION == 4 { save_game(0); store(1); }
+        }
+        0b00_00110 => { if VERSION <= 4 { restore_game(0); } }                                                  // restore
+        0b00_00111 => { start(1); }                                                                             // restart
+        0b00_01000 => { sp = sp - 1; ret(stack[sp]); }                                                          // ret_popped
+        0b00_01001 => { if VERSION <= 4 { sp = sp - 1; } else { store(zext(fp, 16)); } }                        // pop; catch
+        0b00_01010 => { put(0); mode = HALT; }                                                                  // quit
+        0b00_01011 => { put(13); }                                                                              // new_line
+        0b00_01100 => { if VERSION <= 3 { status_then = 0; show_status(); } }                                   // show_status
+        0b00_01101 => { branch(verified()); }                                                                   // verify
+        0b00_01111 => { branch(1); }                                                                            // piracy
+        // VAR
+        0b11_00000 => { let r: u8 = m[pc]; pc = pc + 1; call(a, n - 1, zext(r, 9)); }                          // call (call_vs)
+        0b11_00001 => { ww(near(a + b * 2), c); }                                                               // storew
+        0b11_00010 => { m[near(a + b)] = c[7:0]; }                                                              // storeb
+        0b11_00011 => { put_prop(a, b, c); }                                                                    // put_prop
+        0b11_00100 => { start_read(a, b); }                                                                     // read (aread)
+        0b11_00101 => { put(a[9:0]); }                                                                          // print_char
+        0b11_00110 => { put_number(a, 1); }                                                                     // print_num
+        0b11_00111 => { random(a); }                                                                            // random
+        0b11_01000 => { push(a); }                                                                              // push
+        0b11_01001 => { sp = sp - 1; let x: u16 = stack[sp]; poke(a[7:0], x); }                                 // pull
+        0b11_01010 => { split(a); }                                                                             // split_window
+        0b11_01011 => { window = a[0]; urow = 0; ucol = 0; }                                                    // set_window
+        0b11_01100 => { if VERSION >= 4 { let r: u8 = m[pc]; pc = pc + 1; call(a, n - 1, zext(r, 9)); } }      // call_vs2
+        0b11_01101 => { if VERSION >= 4 { erase_window(a); } }                                                  // erase_window
+        0b11_01110 => {                                                                                         // erase_line
+          if VERSION >= 4 && a == 1 { if window == 1 { clear_line(TOP + urow, ucol); } else { clear_line(row, col); } }
+        }
+        0b11_01111 => {                                                                                         // set_cursor
+          if VERSION >= 4 && window == 1 && a != 0 && b != 0 {
+            urow = a <= zext(upper, 16) ? a[7:0] - 1 : (upper == 0 ? 0 : upper - 1);
+            ucol = b <= zext(COLS, 16) ? b[7:0] - 1 : COLS - 1;
+          }
+        }
+        0b11_10000 => {                                                                                         // get_cursor
+          if VERSION >= 4 {
+            ww(near(a), zext(window == 1 ? urow + 1 : row - lower_top() + 1, 16));
+            ww(near(a + 2), zext(window == 1 ? ucol + 1 : col + 1, 16));
+          }
+        }
+        0b11_10001 => { if VERSION >= 4 { style = a == 0 ? 0 : style | a[3:0]; } }                              // set_text_style
+        0b11_10010 => { }                                                                                       // buffer_mode
+        0b11_10011 => {                                                                                         // output_stream
+          if a == 1 { screen_on = 1; }
+          if a == 0xFFFF { screen_on = 0; }
+          if a == 2 { m[0x11] = m[0x11] | 1; }
+          if a == 0xFFFE { m[0x11] = m[0x11] & 0xFE; }
+          if a == 3 && depth < 16 {
+            tables[depth[3:0]] = near(b);
+            table_lens[depth[3:0]] = 0;
+            depth = depth + 1;
+          }
+          if a == 0xFFFD && depth != 0 {
+            depth = depth - 1;
+            ww(tables[depth[3:0]], table_lens[depth[3:0]]);
+          }
+        }
+        0b11_10100 => { }                                                                                       // input_stream
+        0b11_10101 => { }                                                                                       // sound_effect
+        0b11_10110 => { if VERSION >= 4 { rchar = 1; mode = READ; } }                                           // read_char
+        0b11_10111 => {                                                                                         // scan_table
+          if VERSION >= 4 { let x: u16 = scan(a, b, c, n > 3 ? d : 0x82); store(x); branch(x != 0); }
+        }
+        0b11_11000 => { if VERSION >= 5 { store(~a); } }                                                        // not
+        0b11_11001 => { if VERSION >= 5 { call(a, n - 1, 0x100); } }                                            // call_vn
+        0b11_11010 => { if VERSION >= 5 { call(a, n - 1, 0x100); } }                                            // call_vn2
+        0b11_11011 => {                                                                                         // tokenise
+          if VERSION >= 5 { tokenise(near(a), near(b), c == 0 ? zext(rw(0x08), 32) : near(c), d != 0); }
+        }
+        0b11_11100 => {                                                                                         // encode_text
+          if VERSION >= 5 {
+            let e: u48 = encode(near(a + c), b[7:0]);
+            ww(near(d), e[47:32]);
+            ww(near(d + 2), e[31:16]);
+            ww(near(d + 4), e[15:0]);
+          }
+        }
+        0b11_11101 => { if VERSION >= 5 { copy_table(a, b, c); } }                                              // copy_table
+        0b11_11110 => {                                                                                         // print_table
+          if VERSION >= 5 && b != 0 && (n <= 2 || c != 0) {
+            pt_at = near(a);
+            pt_width = b;
+            pt_left = b;
+            pt_rows = n > 2 ? c : 1;
+            pt_skip = d;
+            pt_col = ucol;
+            mode = TABLE;
+          }
+        }
+        0b11_11111 => { if VERSION >= 5 { branch(zext(f_args[fp], 16) >= a); } }                                // check_arg_count
+        _ => { }
       }
-      0b11_00101 => { put(a[9:0]); }                                                                          // print_char
-      0b11_00110 => { put_number(a, 1); }                                                                     // print_num
-      0b11_00111 => { random(a); }                                                                            // random
-      0b11_01000 => { push(a); }                                                                              // push
-      0b11_01001 => { sp = sp - 1; let x: u16 = stack[sp]; poke(a[7:0], x); }                                 // pull
-      0b11_01010 => { upper = a[7:0] < ROWS - 1 ? a[7:0] : ROWS - 1; if VERSION <= 3 { clear_rows(1, 1 + upper); } if row < 1 + upper { row = 1 + upper; } } // split_window
-      0b11_01011 => { window = a[0]; urow = 0; ucol = 0; }                                                    // set_window
-      0b11_10011 => {                                                                                         // output_stream
-        if a == 1 { screen_on = 1; }
-        if a == 0xFFFF { screen_on = 0; }
-        if a == 2 { m[0x11] = m[0x11] | 1; }
-        if a == 0xFFFE { m[0x11] = m[0x11] & 0xFE; }
-        if a == 3 { table_on = 1; table_at = near(b); table_len = 0; }
-        if a == 0xFFFD && table_on == 1 { ww(table_at, table_len); table_on = 0; }
-      }
-      _ => { }
     }
   }
 
@@ -1241,6 +1581,8 @@ component zmachine(
       execute();
     } else if mode == READ {
       read_step();
+    } else if mode == TABLE {
+      table_step();
     }
     last_keys = keys;
     slot = slot + 1;
@@ -1252,6 +1594,57 @@ component zmachine_v3 {
   in keys: u64;
   in entropy: u16;
   inst z: zmachine(VERSION = 3, STORY = 131072, OBJECTS = 255);
+
+  host clock main(ticks = 245760); // 60 frames of 4096 ticks each second
+  host video screen(memory = z.fb, width = 640, height = 200, frame = z.frame);
+  host media story(memory = z.story);
+  host save saved(memory = z.saved);
+
+  comb {
+    z.keys = keys;
+    z.entropy = entropy;
+  }
+}
+
+// A Z-machine for story files of version 4.
+component zmachine_v4 {
+  in keys: u64;
+  in entropy: u16;
+  inst z: zmachine(VERSION = 4, STORY = 262144, OBJECTS = 65535);
+
+  host clock main(ticks = 245760); // 60 frames of 4096 ticks each second
+  host video screen(memory = z.fb, width = 640, height = 200, frame = z.frame);
+  host media story(memory = z.story);
+  host save saved(memory = z.saved);
+
+  comb {
+    z.keys = keys;
+    z.entropy = entropy;
+  }
+}
+
+// A Z-machine for story files of version 5.
+component zmachine_v5 {
+  in keys: u64;
+  in entropy: u16;
+  inst z: zmachine(VERSION = 5, STORY = 262144, OBJECTS = 65535);
+
+  host clock main(ticks = 245760); // 60 frames of 4096 ticks each second
+  host video screen(memory = z.fb, width = 640, height = 200, frame = z.frame);
+  host media story(memory = z.story);
+  host save saved(memory = z.saved);
+
+  comb {
+    z.keys = keys;
+    z.entropy = entropy;
+  }
+}
+
+// A Z-machine for story files of version 8.
+component zmachine_v8 {
+  in keys: u64;
+  in entropy: u16;
+  inst z: zmachine(VERSION = 8, STORY = 524288, OBJECTS = 65535);
 
   host clock main(ticks = 245760); // 60 frames of 4096 ticks each second
   host video screen(memory = z.fb, width = 640, height = 200, frame = z.frame);

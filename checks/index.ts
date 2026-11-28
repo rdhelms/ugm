@@ -10,7 +10,7 @@ import { dmgAcid2, dmgMooneye } from './dmg-test-roms.ts';
 import { z80SingleStep, z80SingleStepCompiled } from './z80-singlestep.ts';
 import { chip8Corax89 } from './chip8-corax89.ts';
 import { chip8Link } from './chip8-link.ts';
-import { zmachineCzech } from './zmachine-czech.ts';
+import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 export const CHECKS: Check[] = [
   mos6502SingleStep, mos6502IsaSingleStep, mos6502SingleStepCompiled, mos6502Link, nes6502SingleStep,
@@ -20,5 +20,5 @@ export const CHECKS: Check[] = [
   sm83SingleStep, sm83SingleStepCompiled,
   dmgMooneye, dmgAcid2,
   chip8Corax89, chip8Link,
-  zmachineCzech,
+  zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
 ];
