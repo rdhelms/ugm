@@ -120,6 +120,8 @@ test('the built site can send nothing anywhere', () => {
     assert.equal(headers['content-security-policy'], inApp ? app : scriptless, url(f));
     assert.equal(headers['x-content-type-options'], 'nosniff', url(f));
     assert.equal(headers['referrer-policy'], 'no-referrer', url(f));
+    // A proxy may not rewrite a response, so nothing can add a script that the policy would then have to block.
+    assert.match(headers['cache-control'] ?? '', /(^|, )no-transform(,|$)/, url(f));
     if (f.endsWith('.html')) {
       const html = readFileSync(f, 'utf8');
       assert.equal(declaredPolicy(html), inApp ? app : scriptless, url(f));

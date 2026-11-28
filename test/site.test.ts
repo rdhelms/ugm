@@ -128,6 +128,7 @@ test('the headers file gives the app its policy, and every other path the policy
   assert.equal(csp('/feed.xml'), scriptless);
   assert.equal(headersFor(rules, '/anything')['x-content-type-options'], 'nosniff');
   assert.equal(headersFor(rules, '/anything')['referrer-policy'], 'no-referrer');
+  assert.equal(headersFor(rules, '/anything')['cache-control'], 'public, max-age=0, must-revalidate, no-transform');
   // A header that two rules give one path is sent with both values, as Cloudflare Pages sends it.
   assert.deepEqual(headersFor(headerRules('/*\n  A: 1\n/x\n  A: 2\n'), '/x'), { a: '1, 2' });
 });

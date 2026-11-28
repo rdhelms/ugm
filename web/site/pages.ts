@@ -49,7 +49,9 @@ export function staticPolicy(app: string): string {
   return directives.map((d) => d.join(' ')).join('; ');
 }
 
-// Cloudflare Pages' _headers: every response says how its type is to be read and sends no referrer; the app and
+// Cloudflare Pages' _headers: every response says how its type is to be read, sends no referrer, and forbids every
+// proxy to transform it, so that no proxy adds a script to a page (Cloudflare's Web Analytics adds one to the pages of
+// a zone that enables it); its caching is Pages' default, public, max-age=0, must-revalidate. The app and
 // everything it loads (APP) get the app's policy, which a worker takes from its own response; every other path
 // of the site gets the static policy. The rules for the two policies match disjoint paths, since a header that
 // two rules give one path is sent with both values, and a browser enforces both policies.
@@ -58,7 +60,7 @@ export function headersFile(appPolicy: string, topLevel: string[]): string {
   const policy = staticPolicy(appPolicy);
   const paths = topLevel.filter((p) => `${p}/` !== APP).map((p) => (p === 'index.html' ? '/' : p.includes('.') ? `/${p}` : `/${p}/*`));
   return [
-    rule('/*', [['X-Content-Type-Options', 'nosniff'], ['Referrer-Policy', 'no-referrer']]),
+    rule('/*', [['X-Content-Type-Options', 'nosniff'], ['Referrer-Policy', 'no-referrer'], ['Cache-Control', 'public, max-age=0, must-revalidate, no-transform']]),
     rule(`/${APP}*`, [['Content-Security-Policy', appPolicy]]),
     ...[...new Set(paths)].sort().map((p) => rule(p, [['Content-Security-Policy', policy]])),
   ].join('\n');
