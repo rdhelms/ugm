@@ -8,28 +8,23 @@
 // and UTF-8 bytes, the width as a u32, the element count as a u32, and each element in ceil(width / 8) bytes.
 
 import type { Design } from './ir.ts';
-import type { Machine } from './interpret.ts';
+import type { Executor } from './executor.ts';
 import { sha256 } from './sha256.ts';
 
 const MAGIC = new TextEncoder().encode('UGM state 0\n');
 
-type Entry = { kind: 1 | 2 | 3; path: string; width: number; values: bigint[] };
+type Slot = { kind: 1 | 2 | 3; path: string; width: number; size: number; slot: number };
 
-function layout(design: Design): { kind: 1 | 2 | 3; path: string; width: number; size: number }[] {
+function layout(design: Design): Slot[] {
   return [
-    ...design.regs.map((r) => ({ kind: 1 as const, path: r.path, width: r.width, size: 1 })),
-    ...design.mems.map((m) => ({ kind: 2 as const, path: m.path, width: m.width, size: m.size })),
-    ...design.host.inputs.map((s) => ({ kind: 3 as const, path: design.signals[s].path, width: design.signals[s].width, size: 1 })),
+    ...design.regs.map((r, i) => ({ kind: 1 as const, path: r.path, width: r.width, size: 1, slot: i })),
+    ...design.mems.map((m, i) => ({ kind: 2 as const, path: m.path, width: m.width, size: m.size, slot: i })),
+    ...design.host.inputs.map((s) => ({ kind: 3 as const, path: design.signals[s].path, width: design.signals[s].width, size: 1, slot: s })),
   ];
 }
 
-function entries(m: Machine): Entry[] {
-  const d = m.design;
-  return [
-    ...d.regs.map((r, i) => ({ kind: 1 as const, path: r.path, width: r.width, values: [m.regs[i]] })),
-    ...d.mems.map((x, i) => ({ kind: 2 as const, path: x.path, width: x.width, values: m.mems[i] })),
-    ...d.host.inputs.map((s) => ({ kind: 3 as const, path: d.signals[s].path, width: d.signals[s].width, values: [m.sigs[s]] })),
-  ];
+function valueAt(m: Executor, e: Slot, i: number): bigint {
+  return e.kind === 1 ? m.regValue(e.slot) : e.kind === 2 ? m.memValue(e.slot, i) : m.signalValue(e.slot);
 }
 
 class Writer {
@@ -46,24 +41,29 @@ class Writer {
   u32(v: number): void { this.room(4); for (let i = 0; i < 4; i++) this.buf[this.n++] = (v >>> (8 * i)) & 0xff; }
   value(v: bigint, bytes: number): void {
     this.room(bytes);
+    if (bytes <= 4) {
+      const x = Number(v);
+      for (let i = 0; i < bytes; i++) this.buf[this.n++] = (x >>> (8 * i)) & 0xff;
+      return;
+    }
     for (let i = 0; i < bytes; i++) { this.buf[this.n++] = Number(v & 0xffn); v >>= 8n; }
   }
   done(): Uint8Array { return this.buf.slice(0, this.n); }
 }
 
-export function encodeState(m: Machine): Uint8Array {
+export function encodeState(m: Executor): Uint8Array {
   const w = new Writer();
   w.bytes(MAGIC);
   const enc = new TextEncoder();
-  for (const e of entries(m)) {
+  for (const e of layout(m.design)) {
     const path = enc.encode(e.path);
     w.u8(e.kind);
     w.u32(path.length);
     w.bytes(path);
     w.u32(e.width);
-    w.u32(e.values.length);
+    w.u32(e.size);
     const bytes = Math.ceil(e.width / 8);
-    for (const v of e.values) w.value(v, bytes);
+    for (let i = 0; i < e.size; i++) w.value(valueAt(m, e, i), bytes);
   }
   return w.done();
 }
@@ -101,25 +101,23 @@ export function decodeState(design: Design, data: Uint8Array): bigint[][] {
   return out;
 }
 
-export function snapshot(m: Machine): Uint8Array {
+export function snapshot(m: Executor): Uint8Array {
   return encodeState(m);
 }
 
-export function restore(m: Machine, data: Uint8Array): void {
+// Sets the state of a machine from an encoded state of the same Design, which may come from any executor.
+export function restore(m: Executor, data: Uint8Array): void {
   const values = decodeState(m.design, data);
-  const d = m.design;
-  let k = 0;
-  for (let i = 0; i < d.regs.length; i++) m.regs[i] = values[k++][0];
-  for (let i = 0; i < d.mems.length; i++) {
-    const src = values[k++];
-    const dst = m.mems[i];
-    for (let j = 0; j < src.length; j++) dst[j] = src[j];
-  }
-  for (const s of d.host.inputs) m.sigs[s] = values[k++][0];
+  layout(m.design).forEach((e, k) => {
+    const v = values[k];
+    if (e.kind === 1) m.setRegValue(e.slot, v[0]);
+    else if (e.kind === 2) for (let i = 0; i < v.length; i++) m.setMemValue(e.slot, i, v[i]);
+    else m.setSignalValue(e.slot, v[0]);
+  });
 }
 
 // The SHA-256 of the encoded state, as 64 hexadecimal digits.
-export function stateHash(m: Machine): string {
+export function stateHash(m: Executor): string {
   return sha256(encodeState(m));
 }
 

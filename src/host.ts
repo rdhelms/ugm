@@ -10,10 +10,12 @@
 //   sound    each tick in which a `host audio` strobe signal is 1, run returns one sample from each channel.
 //   outputs  the host reads the root's `out` ports with output.
 // Every input and every load is recorded, with the tick before which it took effect, in `log`. Running the same
-// Design from its initial state with the same log gives the same states, frames, and samples on every host.
+// Design from its initial state with the same log gives the same states, frames, and samples on every host and on
+// every tier (executor.ts); the reference interpreter is the tier unless the host chooses another.
 
 import type { Design, Rational } from './ir.ts';
-import { Machine, checkFits } from './interpret.ts';
+import type { Executor, Tier } from './executor.ts';
+import { checkFits, interpreter } from './interpret.ts';
 import { restore as restoreState, snapshot as snapshotState, stateHash } from './state.ts';
 
 export type HostInfo = {
@@ -37,14 +39,15 @@ export type SessionSnapshot = { tick: number; logLength: number; state: Uint8Arr
 
 export class Session {
   readonly design: Design;
-  readonly machine: Machine;
+  readonly machine: Executor;
   readonly info: HostInfo;
   readonly log: InputEvent[] = [];
   private ticks = 0;
+  private readonly watch: number[];
 
-  constructor(design: Design) {
+  constructor(design: Design, tier: Tier = interpreter) {
     this.design = design;
-    this.machine = new Machine(design);
+    this.machine = tier(design);
     const h = design.host;
     const sig = (s: number): { name: string; width: number } => ({ name: design.signals[s].path, width: design.signals[s].width });
     const store = (x: { name: string; mem: number }) => ({ name: x.name, bytes: design.mems[x.mem].size * Math.ceil(design.mems[x.mem].width / 8) });
@@ -57,6 +60,7 @@ export class Session {
       media: h.media.map(store),
       save: h.save.map(store),
     };
+    this.watch = [...new Set([...h.video.map((v) => v.frame), ...h.audio.map((a) => a.strobe)])];
   }
 
   // The number of ticks run so far.
@@ -78,13 +82,14 @@ export class Session {
     if (bytes.length % per !== 0 || bytes.length / per > mem.size) {
       throw new Error(`"${name}" holds ${mem.size} elements of ${per} bytes; ${bytes.length} bytes do not fit`);
     }
-    const cells = this.machine.mems[slot];
+    const values = new Array<bigint>(mem.size);
     for (let i = 0; i < mem.size; i++) {
       let v = 0n;
       if (i * per < bytes.length) for (let j = 0; j < per; j++) v |= BigInt(bytes[i * per + j]) << BigInt(8 * j);
       checkFits(v, mem.width, `${name}[${i}]`);
-      cells[i] = v;
+      values[i] = v;
     }
+    for (let i = 0; i < mem.size; i++) this.machine.setMemValue(slot, i, values[i]);
     this.log.push({ tick: this.ticks, kind: 'load', name, bytes: bytes.slice() });
   }
 
@@ -93,9 +98,10 @@ export class Session {
     const mem = this.design.mems[slot];
     const per = Math.ceil(mem.width / 8);
     const out = new Uint8Array(mem.size * per);
-    this.machine.mems[slot].forEach((v, i) => {
+    for (let i = 0; i < mem.size; i++) {
+      const v = this.machine.memValue(slot, i);
       for (let j = 0; j < per; j++) out[i * per + j] = Number((v >> BigInt(8 * j)) & 0xffn);
-    });
+    }
     return out;
   }
 
@@ -103,7 +109,7 @@ export class Session {
   output(name: string): bigint {
     const i = this.machine.signalSlot(name);
     if (this.design.signals[i].role !== 'output') throw new Error(`"${name}" is not an output of the root`);
-    return this.machine.sigs[i];
+    return this.machine.signalValue(i);
   }
 
   // Runs `ticks` ticks, or, with untilFrame, stops after the first tick that produced a video frame.
@@ -112,25 +118,23 @@ export class Session {
     const h = this.design.host;
     const frames: VideoFrame[] = [];
     const samples = h.audio.map((a) => a.channels.map(() => [] as number[]));
-    let ran = 0;
-    while (ran < ticks) {
-      m.settle();
+    const start = this.ticks;
+    const visit = (n: number): boolean => {
       for (const v of h.video) {
-        if (m.sigs[v.frame] === 1n) frames.push(this.frame(v.name, v.mem, v.width, v.height));
+        if (m.signalValue(v.frame) === 1n) frames.push(this.frame(v.name, v.mem, v.width, v.height, start + n));
       }
       h.audio.forEach((a, k) => {
-        if (m.sigs[a.strobe] !== 1n) return;
+        if (m.signalValue(a.strobe) !== 1n) return;
         a.channels.forEach((c, j) => {
           const bits = this.design.signals[c].width;
-          const v = m.sigs[c];
+          const v = m.signalValue(c);
           samples[k][j].push(Number(v >= 1n << BigInt(bits - 1) ? v - (1n << BigInt(bits)) : v));
         });
       });
-      m.clock();
-      this.ticks++;
-      ran++;
-      if (options.untilFrame && frames.length > 0) break;
-    }
+      return options.untilFrame === true && frames.length > 0;
+    };
+    const ran = m.run(ticks, this.watch, visit);
+    this.ticks += ran;
     return {
       ticks: ran,
       frames,
@@ -160,23 +164,22 @@ export class Session {
     return s.mem;
   }
 
-  private frame(name: string, mem: number, width: number, height: number): VideoFrame {
-    const cells = this.machine.mems[mem];
+  private frame(name: string, mem: number, width: number, height: number, tick: number): VideoFrame {
     const rgba = new Uint8Array(width * height * 4);
     for (let i = 0; i < width * height; i++) {
-      const v = Number(cells[i]);
+      const v = Number(this.machine.memValue(mem, i));
       rgba[i * 4] = (v >> 16) & 0xff;
       rgba[i * 4 + 1] = (v >> 8) & 0xff;
       rgba[i * 4 + 2] = v & 0xff;
       rgba[i * 4 + 3] = 0xff;
     }
-    return { name, tick: this.ticks, width, height, rgba };
+    return { name, tick, width, height, rgba };
   }
 }
 
 // Runs a Design from its initial state for `ticks` ticks, applying each logged event before the tick it names.
-export function replay(design: Design, log: readonly InputEvent[], ticks: number): Session {
-  const s = new Session(design);
+export function replay(design: Design, log: readonly InputEvent[], ticks: number, tier: Tier = interpreter): Session {
+  const s = new Session(design, tier);
   for (const e of log) {
     if (e.tick < s.tick) throw new Error('log events are not in tick order');
     if (e.tick > ticks) break;

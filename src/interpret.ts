@@ -5,6 +5,7 @@
 // nothing reads time, randomness, or any other state of the host.
 
 import type * as I from './ir.ts';
+import type { Executor, Tier } from './executor.ts';
 
 type Frame = bigint[]; // a routine's locals, followed by one slot for its return value
 type Eval = (f: Frame) => bigint;
@@ -247,8 +248,9 @@ export function evaluateConstant(e: I.Expr, tables: I.Table[]): bigint {
   return expr(e, env)([0n]);
 }
 
-// One running instance of a Design: its state, its signals, and the two phases of a tick.
-export class Machine {
+// The reference executor: one machine described by a Design, with its state, its signals, and the two phases of a
+// tick.
+export class Machine implements Executor {
   readonly design: I.Design;
   readonly regs: bigint[];
   readonly mems: bigint[][];
@@ -288,6 +290,49 @@ export class Machine {
   step(): void {
     this.settle();
     this.clock();
+  }
+
+  run(ticks: number, watch: readonly number[], visit: (n: number) => boolean): number {
+    let n = 0;
+    for (; n < ticks; n++) {
+      this.settle();
+      let stop = false;
+      for (const s of watch) {
+        if (this.sigs[s] === 1n) {
+          stop = visit(n);
+          break;
+        }
+      }
+      this.clock();
+      if (stop) return n + 1;
+    }
+    return n;
+  }
+
+  // ----- access by slot -----
+
+  regValue(slot: number): bigint {
+    return this.regs[slot];
+  }
+
+  setRegValue(slot: number, value: bigint): void {
+    this.regs[slot] = value;
+  }
+
+  memValue(slot: number, index: number): bigint {
+    return this.mems[slot][index];
+  }
+
+  setMemValue(slot: number, index: number, value: bigint): void {
+    this.mems[slot][index] = value;
+  }
+
+  signalValue(slot: number): bigint {
+    return this.sigs[slot];
+  }
+
+  setSignalValue(slot: number, value: bigint): void {
+    this.sigs[slot] = value;
   }
 
   // ----- access by name, for hosts, checks, and tools -----
@@ -331,6 +376,9 @@ export class Machine {
     this.sigs[i] = value;
   }
 }
+
+// The tier of the reference interpreter.
+export const interpreter: Tier = (design) => new Machine(design);
 
 export function checkFits(value: bigint, width: number, what: string): void {
   if (value < 0n || value > maskOf(width)) throw new Error(`${value} does not fit in u${width} (${what})`);
