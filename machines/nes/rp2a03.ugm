@@ -1,0 +1,157 @@
+// The Ricoh 2A03, the processor of the NTSC NES: a 6502 core whose decimal arithmetic is disconnected, the audio
+// processing unit (apu.ugm), the DMA unit that copies a page to the PPU's OAM and fetches the APU's DMC samples,
+// and the controller ports at $4016 and $4017.
+//
+// Like the core, the 2A03 performs one bus cycle in each tick where clock_enable is 1. The bus of a cycle (addr,
+// rw, dout) holds from the tick after the previous cycle until the tick that ends the cycle, in which reads are
+// sampled and writes take effect.
+//
+// Sources: the NESdev wiki pages "CPU memory map", "2A03", "DMA", "APU" and "Standard controller".
+// Evidence: test/nes.test.ts and test/nes-apu.test.ts (test programs written for this project, with expectations
+// written from those documents; nes-apu.test.ts checks the DMC and OAM DMA timing) and the SingleStepTests 65x02
+// "nes6502" corpus for the core with decimal_enable = 0 (checks/mos6502-singlestep.ts).
+
+component rp2a03 {
+  in clock_enable: u1;
+  in din: u8;  // the external data bus during reads
+  in irq: u1;  // the /IRQ pin is low (cartridge interrupts)
+  in nmi: u1;  // the /NMI pin is low
+  in res: u1;  // the /RES pin is low
+  out addr: u16;
+  out dout: u8;
+  out rw: u1;  // 1: read, 0: write
+  out out0: u1;  // the OUT0 pin: the controllers' strobe
+  out oe1: u1;   // 1: this cycle reads $4016 (/OE1 is low): the controller port drives bits 4..0 of the data bus
+  out oe2: u1;   // 1: this cycle reads $4017 (/OE2 is low)
+  out audio: u16; // the mixed output of the APU's channels, 0..65535
+  out internal_read: u1; // 1: this cycle reads $4015 at an address in $4000..$401F; nothing drives the data bus
+
+  inst core: mos6502(decimal_enable = 0);
+  inst sound: apu;
+
+  reg out_written: u1; // $4016 bit 0 as last written
+  reg strobe: u1;      // the OUT0 pin, which takes out_written at the end of each get cycle
+  reg last_data: u8;   // the internal data bus: the data of the last cycle that did not read $4015 (open bus for bit 5
+                       // of $4015)
+  reg put: u1; // the APU cycle parity: DMA reads in get cycles (0) and writes in put cycles (1)
+
+  // OAM DMA.
+  reg oam_active: u1;
+  reg oam_page: u8;
+  reg oam_count: u9; // bytes written
+  reg oam_have: u1;  // a byte has been read and waits to be written
+  reg oam_data: u8;
+  reg halted: u1;    // the core has been stopped by the DMA unit for at least one cycle
+  // DMC DMA: 0 none, 1 requested, 2 the core has stopped (a dummy cycle follows), 3 the read happens in the next
+  // get cycle, even if the request is withdrawn
+  reg dmc_state: u2;
+
+  wire dma_wanted: u1;
+  wire dmc_get: u1; // this cycle reads the DMC's sample byte
+  wire oam_get: u1;
+  wire oam_put: u1;
+  wire reg_access: u1; // the core accesses $4000..$4017 in this cycle
+  // The APU's registers respond when the core's address is in $4000..$401F; the register is then selected by bits
+  // 4..0 of the 2A03's address bus, which in a DMA read carry the DMA unit's address.
+  wire apu_select: u1;
+  wire status_read: u1; // this cycle reads $4015 (the core, or a DMA read that selects it)
+  wire data: u8;       // what the core reads
+
+  comb {
+    dma_wanted = oam_active | sound.dmc_request | (dmc_state == 3);
+    dmc_get = halted & !put & (dmc_state == 3);
+    oam_get = halted & !put & !dmc_get & oam_active & !oam_have;
+    oam_put = halted & put & oam_active & oam_have;
+    addr = dmc_get ? sound.dmc_addr : (oam_get ? cat(oam_page, oam_count[7:0]) : (oam_put ? 16'h2004 : core.addr));
+    rw = oam_put ? 1'b0 : (dmc_get | oam_get ? 1'b1 : core.rw);
+    dout = oam_put ? oam_data : core.dout;
+    reg_access = core.addr[15:5] == 0x200 && core.addr[4:0] < 0x18 && !dmc_get && !oam_get && !oam_put;
+    apu_select = core.addr[15:5] == 0x200 && addr[4:0] < 0x18 && !oam_put;
+    status_read = apu_select & rw & (addr[4:0] == 0x15);
+    internal_read = status_read & (addr[15:5] == 0x200);
+    data = status_read ? cat(sound.status[7:6], last_data[5], sound.status[4:0]) : din;
+    core.din = data;
+    core.clock_enable = clock_enable;
+    core.irq = irq | sound.irq;
+    core.nmi = nmi;
+    core.res = res;
+    core.rdy = !dma_wanted;
+    out0 = strobe;
+    oe1 = apu_select & rw & (addr[4:0] == 0x16) & clock_enable;
+    oe2 = apu_select & rw & (addr[4:0] == 0x17) & clock_enable;
+    audio = sound.audio;
+    sound.clock_enable = clock_enable;
+    sound.res = res;
+    sound.put = put;
+    sound.register = core.addr[4:0];
+    sound.reg_din = core.dout;
+    sound.reg_write = reg_access & !core.rw & clock_enable;
+    sound.reg_read = status_read & clock_enable;
+    sound.dmc_data = data;
+    sound.dmc_done = dmc_get & clock_enable;
+  }
+
+  tick {
+    if clock_enable == 0 {
+      return;
+    }
+    let get_cycle: u1 = !put;
+    put = !put;
+    if res == 1 {
+      oam_active = 0;
+      oam_have = 0;
+      dmc_state = 0;
+      halted = 0;
+      return;
+    }
+    if sound.dmc_request == 0 && dmc_state != 3 {
+      dmc_state = 0; // the DMC withdrew its request before the DMA unit's read: no read
+    }
+    if halted == 1 {
+      if dmc_get == 1 {
+        dmc_state = 0;
+      } else if oam_get == 1 {
+        oam_data = data;
+        oam_have = 1;
+      } else if oam_put == 1 {
+        oam_have = 0;
+        oam_count = oam_count + 1;
+        if oam_count == 256 { // the 256th byte is written
+          oam_active = 0;
+        }
+      }
+      if dmc_state == 2 {
+        dmc_state = 3; // the dummy cycle has passed
+      }
+    }
+    if status_read == 0 {
+      last_data = rw == 1 ? data : dout;
+    }
+    if sound.dmc_request == 1 && dmc_state == 0 && dmc_get == 0 { // a request is taken in a cycle that completes none
+      dmc_state = 1;
+    }
+    if dma_wanted == 1 && halted == 0 && core.rw == 1 {
+      halted = 1; // the core is stopped in this read cycle, which it will repeat
+    }
+    if halted == 1 && dmc_state == 1 {
+      dmc_state = 2;
+    }
+    if halted == 1 && oam_active == 0 && dmc_state == 0 {
+      halted = 0;
+    }
+    if reg_access == 1 && core.rw == 0 {
+      if core.addr[4:0] == 0x14 {
+        oam_active = 1;
+        oam_page = core.dout;
+        oam_count = 0;
+        oam_have = 0;
+      }
+      if core.addr[4:0] == 0x16 {
+        out_written = core.dout[0];
+      }
+    }
+    if get_cycle == 1 {
+      strobe = out_written;
+    }
+  }
+}

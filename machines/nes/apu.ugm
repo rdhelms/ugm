@@ -1,0 +1,456 @@
+// The audio processing unit of the 2A03 (NTSC): two pulse channels, the triangle channel, the noise channel, the
+// delta modulation channel (DMC), the frame counter, the length counters, and the mixer.
+//
+// The APU acts once per CPU cycle, in the tick that ends the cycle: it takes the register write of that cycle, then
+// does its work up to the start of the next cycle, whose reads see the result. An APU cycle is two CPU cycles: a
+// get cycle (put = 0) followed by a put cycle (put = 1). The timers of the pulse, noise and DMC channels count APU
+// cycles and are clocked in get cycles; the triangle's timer counts CPU cycles.
+//
+// Channels 0, 1, 2 and 3 are pulse 1, pulse 2, the triangle and the noise channel. Channel c's registers are
+// $4000 + 4c .. $4003 + 4c; the units that several channels share (length counter, envelope, sweep, timer) are
+// described once and kept per channel in memories indexed by c.
+//
+// Sources: the NESdev wiki pages "APU", "APU Frame Counter", "APU Length Counter", "APU Envelope", "APU Sweep",
+// "APU Pulse", "APU Triangle", "APU Noise", "APU DMC", "APU Mixer", "APU registers", "DMA" and "CPU power up
+// state"; the descriptions of the APU and DMA tests of AccuracyCoin (MIT licence, its README and source comments).
+// Evidence: test/nes-apu.test.ts (test programs and a bench written for this project; their expectations are
+// written from those documents, not recorded from hardware) and the AccuracyCoin check (checks/accuracycoin.ts).
+// Not described: the PAL tables; the coincidences of a length counter load or halt-flag write with a length
+// counter clock; the analogue filters after the mixer.
+
+component apu {
+  in clock_enable: u1; // a CPU cycle ends in this tick
+  in res: u1;
+  in put: u1;          // the APU cycle parity of this CPU cycle
+  in register: u5;     // the register, as the offset from $4000
+  in reg_din: u8;
+  in reg_write: u1;    // the processor writes the register in this cycle (and this tick ends the cycle)
+  in reg_read: u1;     // the processor reads $4015 in this cycle
+  in dmc_data: u8;
+  in dmc_done: u1;     // the DMA unit read dmc_data from dmc_addr in this cycle
+  out status: u8;      // what a read of $4015 returns, with bit 5 (open bus) 0: the 2A03 supplies bit 5
+  out irq: u1;
+  out dmc_request: u1; // the DMC needs a sample byte from dmc_addr
+  out dmc_addr: u16;
+  out audio: u16;      // the mixer's output: 65535 times the documented mixer formula's value, rounded down
+
+  // Length counter loads, indexed by bits 7..3 of $4003, $4007, $400B and $400F.
+  const LENGTH: u8[32] = [
+    10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
+    12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30,
+  ];
+  // The pulse waveforms, indexed by cat(duty, sequencer step). The step counts down: 0, 7, 6, .. 1.
+  const DUTY: u1[32] = [
+    0, 1, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 0, 0, 0,
+    1, 0, 0, 1, 1, 1, 1, 1,
+  ];
+  // The triangle's output, indexed by its sequencer step, which counts up.
+  const TRIANGLE: u4[32] = [
+    15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+  ];
+  // CPU cycles between noise shift register clocks, indexed by bits 3..0 of $400E.
+  const NOISE_PERIOD: u12[16] = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068];
+  // CPU cycles between DMC output unit clocks, indexed by bits 3..0 of $4010.
+  const DMC_RATE: u9[16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
+
+  // The mixer: pulse_out = 95.88 / (8128 / (pulse1 + pulse2) + 100) and
+  // tnd_out = 159.79 / (1 / (triangle / 8227 + noise / 12241 + dmc / 22638) + 100). With
+  // triangle / 8227 + noise / 12241 + dmc / 22638 = x / TND_DIVISOR, where x = triangle * TRIANGLE_WEIGHT +
+  // noise * NOISE_WEIGHT + dmc * DMC_WEIGHT, the sum is a ratio of integers.
+  const TRIANGLE_WEIGHT: u80 = 12241 * 22638;
+  const NOISE_WEIGHT: u80 = 8227 * 22638;
+  const DMC_WEIGHT: u80 = 8227 * 12241;
+  const TND_DIVISOR: u80 = 8227 * 12241 * 22638;
+
+  mem written: u8[20];      // the value last written to each register $4000..$4013
+  reg enabled: u4;          // bits 3..0 of the last write to $4015: channels 3..0 are enabled
+  mem length: u8[4];        // the length counter of each channel
+  mem timer: u12[4];        // the timer of each channel, counting down
+  mem period: u11[3];       // the timer period of channels 0..2 (the sweep units change those of the pulses)
+  mem step: u5[3];          // the sequencer step of channels 0..2 (the pulses use bits 2..0)
+  mem env_start: u1[4];     // the envelopes of channels 0, 1 and 3 (the triangle, channel 2, has none)
+  mem env_divider: u4[4];
+  mem env_decay: u4[4];
+  mem sweep_divider: u3[2]; // the sweep units of channels 0 and 1
+  mem sweep_reload: u1[2];
+  reg linear: u7;           // the triangle's linear counter
+  reg linear_reload: u1;
+  reg lfsr: u15 = 1;        // the noise shift register
+
+  reg dmc_timer: u9;
+  reg dmc_level: u7;        // the output level
+  reg dmc_shift: u8;
+  reg dmc_bits: u4 = 8;     // bits remaining in this output cycle
+  reg dmc_silent: u1;
+  reg dmc_buffer: u8;       // the sample buffer
+  reg dmc_full: u1;         // the sample buffer holds a byte
+  reg dmc_address: u16;     // the address of the next sample byte
+  reg dmc_remaining: u12;   // bytes remaining in the sample
+  // The memory reader asks for a byte while the buffer is empty and it is active. Its activity follows
+  // dmc_remaining != 0 with a delay: a change made in a cycle reaches it in the first get cycle at least 3 cycles
+  // later, as seen by the DMA unit.
+  reg dmc_active: u1;
+  reg dmc_active_wait: u3;  // nonzero: dmc_active takes dmc_remaining != 0 when this counts down to 0
+  reg dmc_irq_flag: u1;
+
+  reg frame_count: u16;     // CPU cycles since the frame counter's sequence began
+  reg frame_mode: u1;       // 0: 4-step sequence, 1: 5-step sequence
+  reg frame_inhibit: u1;
+  reg frame_flag: u1;       // the frame interrupt flag
+  reg frame_clear: u1;      // a read of $4015 clears the frame interrupt flag at the end of the next put cycle
+  reg frame_wait: u3;       // nonzero: the frame counter restarts in the cycle in which this is 1
+
+  reg mixed: u16;
+
+  // What the frame counter does in this cycle: bit 3, the frame interrupt flag is written, with the value of bit 2;
+  // bit 1, a half-frame clock (length counters and sweep units); bit 0, a quarter-frame clock (envelopes and the
+  // triangle's linear counter). The 4-step sequence is 29830 cycles long, the 5-step one 37282. In the 4-step
+  // sequence the flag is set at cycles 29828 and 29829 even while interrupts are inhibited, and at cycle 29830 it
+  // takes the value !inhibit.
+  fn frame_events() -> u4 {
+    if frame_wait == 1 {
+      return frame_mode == 1 ? 4'b0011 : 4'b0000; // the restart; it clocks both in the 5-step mode
+    }
+    let next: u16 = frame_count + 1;
+    if frame_mode == 0 {
+      match next {
+        7457 | 22371 => { return 4'b0001; }
+        14913 => { return 4'b0011; }
+        29828 => { return 4'b1100; }
+        29829 => { return 4'b1111; }
+        29830 => { return cat(1'b1, !frame_inhibit, 2'b00); }
+      }
+      return 0;
+    }
+    match next {
+      7457 | 22371 => { return 4'b0001; }
+      14913 | 37281 => { return 4'b0011; }
+    }
+    return 0;
+  }
+
+  // The value that the sweep unit of pulse channel c computes from the channel's period.
+  fn sweep_target(c: u1) -> u12 {
+    let setup: u8 = written[cat(c, 2'b01)];
+    let current: u12 = zext(period[c], 12);
+    let change: u12 = current >> setup[2:0];
+    if setup[3] == 0 {
+      return current + change;
+    }
+    let decrease: u12 = change + zext(!c, 12); // pulse 1 adds the ones' complement of the change
+    return decrease > current ? 0 : current - decrease;
+  }
+
+  fn sweep_mutes(c: u1) -> u1 {
+    return period[c] < 8 || sweep_target(c) > 0x7FF;
+  }
+
+  fn halted(c: u2) -> u1 {
+    return c == 2 ? written[0x08][7] : written[cat(c, 2'b00)][5];
+  }
+
+  fn volume(c: u2) -> u4 {
+    let control: u8 = written[cat(c, 2'b00)];
+    return control[4] == 1 ? control[3:0] : env_decay[c];
+  }
+
+  fn pulse_output(c: u1) -> u4 {
+    let duty: u2 = written[cat(c, 2'b00)][7:6];
+    if length[c] == 0 || sweep_mutes(c) == 1 || DUTY[cat(duty, step[c][2:0])] == 0 {
+      return 0;
+    }
+    return volume(zext(c, 2));
+  }
+
+  fn noise_output() -> u4 {
+    return length[3] == 0 || lfsr[0] == 1 ? 0 : volume(3);
+  }
+
+  // floor(65535 * (pulse_out + tnd_out)).
+  fn mix(pulse1: u4, pulse2: u4, tri: u4, noi: u4, delta: u7) -> u16 {
+    let p: u80 = zext(pulse1, 80) + zext(pulse2, 80);
+    let x: u80 = zext(tri, 80) * TRIANGLE_WEIGHT + zext(noi, 80) * NOISE_WEIGHT + zext(delta, 80) * DMC_WEIGHT;
+    // pulse_out = 9588 p / (100 (8128 + 100 p)) and tnd_out = 15979 x / (100 (TND_DIVISOR + 100 x)).
+    let num: u80 = 9588 * p * (TND_DIVISOR + 100 * x) + 15979 * x * (8128 + 100 * p);
+    let den: u80 = 100 * (8128 + 100 * p) * (TND_DIVISOR + 100 * x);
+    return (65535 * num / den)[15:0];
+  }
+
+  proc quarter_frame() {
+    for c: u2 in 0..4 {
+      if c != 2 {
+        let reload: u4 = written[cat(c, 2'b00)][3:0];
+        if env_start[c] == 1 {
+          env_start[c] = 0;
+          env_decay[c] = 15;
+          env_divider[c] = reload;
+        } else if env_divider[c] == 0 {
+          env_divider[c] = reload;
+          if env_decay[c] != 0 {
+            env_decay[c] = env_decay[c] - 1;
+          } else if written[cat(c, 2'b00)][5] == 1 {
+            env_decay[c] = 15;
+          }
+        } else {
+          env_divider[c] = env_divider[c] - 1;
+        }
+      }
+    }
+    if linear_reload == 1 {
+      linear = written[0x08][6:0];
+    } else if linear != 0 {
+      linear = linear - 1;
+    }
+    if written[0x08][7] == 0 {
+      linear_reload = 0;
+    }
+  }
+
+  proc half_frame() {
+    for c: u2 in 0..4 {
+      if length[c] != 0 && halted(c) == 0 {
+        length[c] = length[c] - 1;
+      }
+    }
+    for c: u1 in 0..2 {
+      let setup: u8 = written[cat(c, 2'b01)];
+      if sweep_divider[c] == 0 && setup[7] == 1 && setup[2:0] != 0 && sweep_mutes(c) == 0 {
+        period[c] = sweep_target(c)[10:0];
+      }
+      if sweep_divider[c] == 0 || sweep_reload[c] == 1 {
+        sweep_divider[c] = setup[6:4];
+        sweep_reload[c] = 0;
+      } else {
+        sweep_divider[c] = sweep_divider[c] - 1;
+      }
+    }
+  }
+
+  proc dmc_restart() {
+    dmc_address = cat(2'b11, written[0x12], 6'b000000);
+    dmc_remaining = cat(written[0x13], 4'h0) + 1;
+  }
+
+  proc dmc_fetched() {
+    dmc_buffer = dmc_data;
+    dmc_full = 1;
+    dmc_address = dmc_address == 0xFFFF ? 0x8000 : dmc_address + 1;
+    if dmc_remaining != 0 { // 0: a read that the DMA unit made after the sample ended or was stopped
+      dmc_remaining = dmc_remaining - 1;
+      if dmc_remaining == 0 {
+        if written[0x10][6] == 1 {
+          dmc_restart();
+        } else if written[0x10][7] == 1 {
+          dmc_irq_flag = 1;
+        }
+      }
+    }
+  }
+
+  proc dmc_output_clock() {
+    if dmc_silent == 0 {
+      if dmc_shift[0] == 1 {
+        if dmc_level <= 125 {
+          dmc_level = dmc_level + 2;
+        }
+      } else if dmc_level >= 2 {
+        dmc_level = dmc_level - 2;
+      }
+    }
+    dmc_shift = dmc_shift >> 1;
+    dmc_bits = dmc_bits - 1;
+    if dmc_bits == 0 {
+      dmc_bits = 8; // a new output cycle starts
+      if dmc_full == 1 {
+        dmc_silent = 0;
+        dmc_shift = dmc_buffer;
+        dmc_full = 0;
+      } else {
+        dmc_silent = 1;
+      }
+    }
+  }
+
+  proc write_status() {
+    enabled = reg_din[3:0];
+    for c: u2 in 0..4 {
+      if ((reg_din >> c) & 1) == 0 {
+        length[c] = 0;
+      }
+    }
+    dmc_irq_flag = 0;
+    if reg_din[4] == 0 {
+      dmc_remaining = 0;
+    } else if dmc_remaining == 0 {
+      dmc_restart();
+    }
+  }
+
+  proc write_register() {
+    let r: u5 = register;
+    if r < 0x14 {
+      written[r] = reg_din;
+    }
+    if r < 0x10 {
+      let c: u2 = r[3:2];
+      if r[1:0] == 1 && c[1] == 0 {
+        sweep_reload[c[0]] = 1;
+      }
+      if r[1:0] == 2 && c != 3 {
+        period[c][7:0] = reg_din;
+      }
+      if r[1:0] == 3 {
+        if c != 3 {
+          period[c][10:8] = reg_din[2:0];
+        }
+        if ((enabled >> c) & 1) == 1 {
+          length[c] = LENGTH[reg_din[7:3]];
+        }
+        if c[1] == 0 {
+          step[c] = 0; // the pulse's sequencer restarts; its timer does not
+        }
+        if c == 2 {
+          linear_reload = 1;
+        } else {
+          env_start[c] = 1;
+        }
+      }
+      return;
+    }
+    match r {
+      0x10 => {
+        if reg_din[7] == 0 {
+          dmc_irq_flag = 0;
+        }
+      }
+      0x11 => { dmc_level = reg_din[6:0]; }
+      0x15 => { write_status(); }
+      0x17 => {
+        frame_mode = reg_din[7];
+        frame_inhibit = reg_din[6];
+        if reg_din[6] == 1 {
+          frame_flag = 0;
+        }
+        frame_wait = put == 1 ? 2 : 3; // reads see the restart 3 cycles after a write in a put cycle, 4 after a get
+      }
+    }
+  }
+
+  proc reset() {
+    // Power-up and reset act as a write of $00 to $4015, restart the frame counter as a write to $4017 does,
+    // return the triangle to step 0, and keep only bit 0 of the DMC's output level.
+    enabled = 0;
+    for c: u2 in 0..4 {
+      length[c] = 0;
+    }
+    dmc_remaining = 0;
+    dmc_active = 0;
+    dmc_active_wait = 0;
+    dmc_irq_flag = 0;
+    step[2] = 0;
+    dmc_level = dmc_level & 1;
+    frame_count = 0;
+    frame_wait = put == 1 ? 2 : 3;
+  }
+
+  // One CPU cycle outside reset.
+  proc cycle() {
+    if dmc_active_wait != 0 {
+      dmc_active_wait = dmc_active_wait - 1;
+      if dmc_active_wait == 0 {
+        dmc_active = dmc_remaining != 0;
+      }
+    }
+    let events: u4 = frame_events();
+    let next: u16 = frame_count + 1;
+    frame_count = frame_wait == 1 || next == (frame_mode == 0 ? 16'd29830 : 16'd37282) ? 0 : next;
+    if frame_wait != 0 {
+      frame_wait = frame_wait - 1;
+    }
+    if reg_read == 1 {
+      frame_clear = 1;
+    }
+    if put == 1 && frame_clear == 1 {
+      frame_flag = 0;
+      frame_clear = 0;
+    }
+    if events[3] == 1 {
+      frame_flag = events[2]; // a flag written in the cycle of a clear keeps its new value
+    }
+    if reg_write == 1 {
+      write_register();
+    }
+
+    if dmc_done == 1 && dmc_full == 0 {
+      dmc_fetched();
+    }
+
+    if events[0] == 1 {
+      quarter_frame();
+    }
+    if events[1] == 1 {
+      half_frame();
+    }
+
+    // The triangle's timer counts CPU cycles; its sequencer runs while both of its counters are nonzero.
+    if timer[2] == 0 {
+      timer[2] = zext(period[2], 12);
+      if linear != 0 && length[2] != 0 {
+        step[2] = step[2] + 1;
+      }
+    } else {
+      timer[2] = timer[2] - 1;
+    }
+    if put == 0 {
+      for c: u1 in 0..2 {
+        if timer[c] == 0 {
+          timer[c] = zext(period[c], 12);
+          step[c] = step[c] - 1;
+        } else {
+          timer[c] = timer[c] - 1;
+        }
+      }
+      if timer[3] == 0 {
+        timer[3] = (NOISE_PERIOD[written[0x0E][3:0]] >> 1) - 1;
+        let feedback: u1 = lfsr[0] ^ (written[0x0E][7] == 1 ? lfsr[6] : lfsr[1]);
+        lfsr = cat(feedback, lfsr[14:1]);
+      } else {
+        timer[3] = timer[3] - 1;
+      }
+      if dmc_timer == 0 {
+        dmc_timer = (DMC_RATE[written[0x10][3:0]] >> 1) - 1;
+        dmc_output_clock();
+      } else {
+        dmc_timer = dmc_timer - 1;
+      }
+    }
+
+    if dmc_active != (dmc_remaining != 0) && dmc_active_wait == 0 {
+      dmc_active_wait = put == 1 ? 2 : 3;
+    }
+  }
+
+  comb {
+    status = cat(dmc_irq_flag, frame_flag, 1'b0, dmc_remaining != 0,
+                 length[3] != 0, length[2] != 0, length[1] != 0, length[0] != 0);
+    irq = (frame_flag & !frame_inhibit) | dmc_irq_flag;
+    dmc_request = !dmc_full & dmc_active;
+    dmc_addr = dmc_address;
+    audio = mixed;
+  }
+
+  tick {
+    if clock_enable == 0 {
+      return;
+    }
+    if res == 1 {
+      reset();
+    } else {
+      cycle();
+    }
+    mixed = mix(pulse_output(0), pulse_output(1), TRIANGLE[step[2]], noise_output(), dmc_level);
+  }
+}

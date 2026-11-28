@@ -9,11 +9,21 @@
 // instruction set); Bruce Clark's "Decimal Mode" tutorial (NMOS decimal-mode flags); the "NMOS 6510 Unintended
 // Opcodes" document (operations outside the documented set). The constant 0xEE of ANE and LXA and the bus
 // cycles of JAM are those of the SingleStepTests corpus.
-// Evidence: test/mos6502.test.ts runs every opcode of this description against every case of the
-// SingleStepTests 65x02 corpus (bus cycles and final state).
-// Not covered by that evidence, and not described yet: the IRQ, NMI, RES, RDY and SO inputs.
+// Evidence: the claims in claims.json, rerun by checks/mos6502-singlestep.ts: every opcode against every case of
+// the SingleStepTests 65x02 corpus (bus cycles and final state), with the inputs below tied to their inactive
+// levels; and, with decimal_enable = 0, every case of the corpus's nes6502 set for the opcodes that use decimal
+// arithmetic.
+//
+// The inputs clock_enable, irq, nmi, res and rdy are described from the MCS6500 manuals and the
+// NESdev wiki pages "CPU interrupts" and "CPU pin out and signal description". Their evidence is
+// test/mos6502-pins.test.ts, whose expected bus cycles are written from those documents, not recorded from
+// hardware. That rdy removes the (H + 1) term of SHA, SHX, SHY and TAS is described from the test descriptions of
+// AccuracyCoin (MIT licence); its evidence is the AccuracyCoin check of machines/nes. Not described: the SO input.
 
-component mos6502 {
+// decimal_enable: 1, the D flag selects decimal arithmetic in ADC, SBC and ARR, as on the MOS 6502. 0, these
+// instructions always compute in binary, as on processors whose decimal circuit is disconnected, such as the
+// core of the NES's 2A03 (the D flag still exists).
+component mos6502(decimal_enable: u1 = 1) {
   // Addressing sequences.
   const IMP: u5 = 0;   // implied and accumulator
   const IMM: u5 = 1;
@@ -174,6 +184,15 @@ component mos6502 {
   out rw: u1;   // 1: read, 0: write
   out sync: u1; // 1 during an opcode fetch
 
+  // 1: this tick is one bus cycle of the processor. 0: the processor holds every register, so that a machine
+  // whose tick is shorter than a bus cycle can run the processor at a fraction of its tick rate.
+  in clock_enable: u1;
+  // The interrupt and control pins, each 1 when the pin is at its active level.
+  in irq: u1; // the /IRQ pin is low: an interrupt is requested while I == 0, for as long as the pin stays low
+  in nmi: u1; // the /NMI pin is low: a change from 0 to 1 requests a non-maskable interrupt
+  in res: u1; // the /RES pin is low: the processor is held in reset; when it returns to 0 the reset sequence runs
+  in rdy: u1; // the RDY pin is high: 0 stops the processor in its next read cycle, which repeats until rdy is 1
+
   // Programmer-visible registers.
   reg a: u8;
   reg x: u8;
@@ -200,6 +219,19 @@ component mos6502 {
   reg bh: u8;    // high byte of the address before indexing
   reg crossed: u1; // indexing crossed a page
   reg halted: u1;
+  reg stalled: u1;     // rdy stopped the current read cycle, which repeats
+  reg after_stall: u1; // this cycle completes a read cycle that rdy stopped
+
+  // Interrupts. The pins are sampled at the end of every bus cycle; the result of sampling in one cycle is
+  // seen by the next cycle.
+  reg irq_seen: u1;    // irq as sampled in the previous cycle
+  reg nmi_seen: u1;    // nmi as sampled in the previous cycle
+  reg nmi_pending: u1; // nmi changed from 0 to 1, and its interrupt sequence has not yet chosen the NMI vector
+  reg poll: u1;        // an interrupt is pending, as polled in this cycle
+  reg poll_before: u1; // the same, as polled in the previous cycle
+  reg take: u1;        // the next opcode fetch begins an interrupt sequence instead of an instruction
+  reg forced: u1;      // the BRK sequence being run was forced by an interrupt or a reset, not read as an opcode
+  reg resetting: u1;   // the BRK sequence being run is a reset: its three stack cycles read instead of writing
 
   comb {
     addr = ab;
@@ -244,6 +276,16 @@ component mos6502 {
     t = t + 1;
   }
 
+  // The next cycle pushes `data` onto the stack (or, in a reset, reads the stack address).
+  proc push(data: u8) {
+    if resetting == 1 {
+      read_at(stack());
+    } else {
+      write_at(stack(), data);
+    }
+    s = s - 1;
+  }
+
   // The next cycle reads the next opcode.
   proc fetch() {
     ab = pc;
@@ -286,22 +328,28 @@ component mos6502 {
     }
   }
 
+  // The (H + 1) term of SHA, SHX, SHY and TAS drops out when rdy stopped the cycle before the write.
   fn store_value(op: u7) -> u8 {
+    let h: u8 = after_stall == 1 ? 0xFF : bh + 1;
     match op {
       STA => { return a; }
       STX => { return x; }
       STY => { return y; }
       SAX => { return a & x; }
-      SHA => { return a & x & (bh + 1); }
-      SHX => { return x & (bh + 1); }
-      SHY => { return y & (bh + 1); }
-      _ => { return s & (bh + 1); } // TAS
+      SHA => { return a & x & h; }
+      SHX => { return x & h; }
+      SHY => { return y & h; }
+      _ => { return s & h; } // TAS
     }
+  }
+
+  fn decimal() -> u1 {
+    return d & decimal_enable;
   }
 
   proc adc(m: u8) {
     let sum: u9 = zext(a, 9) + zext(m, 9) + zext(c, 9);
-    if d == 0 {
+    if decimal() == 0 {
       v = ((a ^ sum[7:0]) & (m ^ sum[7:0]))[7];
       c = sum[8];
       a = sum[7:0];
@@ -326,7 +374,7 @@ component mos6502 {
     let binary: u8 = sum[7:0];
     v = ((a ^ binary) & (~m ^ binary))[7];
     nz(binary);
-    if d == 0 {
+    if decimal() == 0 {
       a = binary;
     } else {
       // NMOS decimal mode: the flags are those of the binary subtraction.
@@ -374,7 +422,7 @@ component mos6502 {
     let r: u8 = a & m;
     a = cat(c, r[7:1]);
     nz(a);
-    if d == 0 {
+    if decimal() == 0 {
       c = a[6];
       v = a[6] ^ a[5];
     } else {
@@ -502,6 +550,9 @@ component mos6502 {
           2 => {
             let target: u16 = pc + sext(dl, 16);
             if target[15:8] == pc[15:8] {
+              // A taken branch that stays in its page does not poll in its last cycle: what decides is the poll
+              // of the cycle before.
+              poll = poll_before;
               pc = target;
               fetch();
             } else {
@@ -555,13 +606,32 @@ component mos6502 {
         }
       }
       BRK => {
+        // Also the sequence of an interrupt or a reset (forced == 1), which leaves pc unchanged, pushes P with
+        // B == 0, and, for a reset, reads the three stack addresses instead of writing them.
         match t {
-          1 => { pc = pc + 1; write_at(stack(), pc[15:8]); s = s - 1; }
-          2 => { write_at(stack(), pc[7:0]); s = s - 1; }
-          3 => { write_at(stack(), status(1)); s = s - 1; }
-          4 => { i = 1; read_at(0xFFFE); }
-          5 => { dl = din; read_at(0xFFFF); }
-          _ => { pc = cat(din, dl); fetch(); }
+          1 => {
+            if forced == 0 {
+              pc = pc + 1;
+            }
+            push(pc[15:8]);
+          }
+          2 => { push(pc[7:0]); }
+          3 => { push(status(!forced)); }
+          4 => {
+            // The vector is chosen here: an NMI detected by now takes over a BRK or IRQ sequence.
+            i = 1;
+            if resetting == 1 {
+              ea = 0xFFFC;
+            } else if nmi_pending == 1 {
+              ea = 0xFFFA;
+              nmi_pending = 0;
+            } else {
+              ea = 0xFFFE;
+            }
+            read_at(ea);
+          }
+          5 => { dl = din; read_at(cat(ea[15:1], 1'b1)); }
+          _ => { pc = cat(din, dl); forced = 0; resetting = 0; fetch(); }
         }
       }
       PSH => {
@@ -607,18 +677,61 @@ component mos6502 {
     }
   }
 
-  tick {
+  // One bus cycle.
+  proc cycle() {
+    if res == 1 {
+      // Held in reset: every cycle reads, and when res returns to 0 the next cycle begins the reset sequence.
+      ab = pc;
+      write = 0;
+      t = 0;
+      phase = 0;
+      halted = 0;
+      take = 1;
+      resetting = 1;
+      return;
+    }
     if halted == 1 {
       return;
     }
+    if rdy == 0 && write == 0 {
+      stalled = 1;
+      return; // the read cycle repeats
+    }
+    after_stall = stalled;
+    stalled = 0;
+    poll_before = poll;
+    poll = nmi_pending | (irq_seen & !i);
     if t == 0 && phase == 0 {
-      ir = din;
-      pc = pc + 1;
+      if take == 1 {
+        ir = 0x00; // the opcode read is discarded and BRK's sequence runs in its place
+        forced = 1;
+        take = 0;
+      } else {
+        ir = din;
+        pc = pc + 1;
+      }
       read_at(pc);
     } else if phase == 0 {
       addressing();
     } else {
       access();
     }
+    if t == 0 && phase == 0 {
+      // This was the last cycle of an instruction. Its poll decides whether an interrupt sequence follows,
+      // except after BRK's sequence, which always lets the first instruction of the handler run.
+      take = MODE[ir] != BRK && poll == 1;
+    }
+  }
+
+  tick {
+    if clock_enable == 0 {
+      return;
+    }
+    cycle();
+    if nmi == 1 && nmi_seen == 0 {
+      nmi_pending = 1;
+    }
+    nmi_seen = nmi;
+    irq_seen = irq;
   }
 }

@@ -187,3 +187,56 @@ class IsaBench {
     return diffs.length === 0 ? null : `${c.name}: ${diffs[0]}`;
   }
 }
+
+// The opcodes whose results depend on decimal arithmetic: ADC, SBC (also EB), RRA, ISC and ARR.
+const DECIMAL_OPCODES = [
+  0x61, 0x65, 0x69, 0x6d, 0x71, 0x75, 0x79, 0x7d,
+  0xe1, 0xe5, 0xe9, 0xeb, 0xed, 0xf1, 0xf5, 0xf9, 0xfd,
+  0x63, 0x67, 0x6f, 0x73, 0x77, 0x7b, 0x7f,
+  0xe3, 0xe7, 0xef, 0xf3, 0xf7, 0xfb, 0xff,
+  0x6b,
+];
+
+// The bench of mos6502_bench with the core of the NES's 2A03: the 6502 with its decimal circuit disconnected.
+const NES6502_BENCH = `
+component nes6502_bench {
+  inst cpu: mos6502(decimal_enable = 0);
+  inst ram: ram64k;
+  wire data: u8;
+  comb {
+    data = cpu.rw == 1 ? ram.dout : cpu.dout;
+    ram.addr = cpu.addr;
+    ram.din = data;
+    ram.we = !cpu.rw;
+    cpu.din = data;
+    cpu.clock_enable = 1;
+    cpu.irq = 0;
+    cpu.nmi = 0;
+    cpu.res = 0;
+    cpu.rdy = 1;
+  }
+}`;
+
+// The corpus's nes6502 set (the 2A03's core) for the opcodes that use decimal arithmetic; the other opcodes are
+// those of the 6502, which mos6502SingleStep checks.
+export const nes6502SingleStep: Check = {
+  id: 'nes6502-singlesteptests',
+  machine: 'mos6502',
+  async run(env) {
+    const sources = await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) })));
+    const bench = new Bench(elaborate([...sources, { file: 'nes6502_bench.ugm', text: NES6502_BENCH }], 'nes6502_bench'), interpreter);
+    const nesUrl = (op: number): string => `https://raw.githubusercontent.com/SingleStepTests/65x02/${CORPUS_REVISION}/nes6502/v1/${hex(op)}.json`;
+    const items: ItemResult[] = [];
+    for (const op of DECIMAL_OPCODES) {
+      const cases = JSON.parse(new TextDecoder().decode(await env.fetch(nesUrl(op)))) as Case[];
+      const item: ItemResult = { id: hex(op), passed: 0, total: cases.length, failures: [] };
+      for (const c of cases) {
+        const f = bench.run(c, JAM.has(op));
+        if (f === null) item.passed++;
+        else if (item.failures.length < 3) item.failures.push(f);
+      }
+      items.push(item);
+    }
+    return { check: this.id, unit: 'opcode', items };
+  },
+};

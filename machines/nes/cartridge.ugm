@@ -1,0 +1,717 @@
+// An NES cartridge, configured by the iNES or NES 2.0 header of the file that the person supplies.
+//
+// The file holds a 16-byte header, an optional 512-byte trainer, the PRG ROM, then the CHR ROM. The header gives
+// the board (the mapper number), the ROM sizes, the nametable mirroring wired on the board, and whether the
+// board's PRG RAM is kept by a battery. Each board is a component with the same ports: from the processor's and
+// the PPU's addresses (and the writes to its registers) it computes offsets into PRG ROM, PRG RAM and CHR, whether
+// PRG RAM is enabled and writable, how the console's nametable RAM (CIRAM) is selected, and its /IRQ output. Only
+// the board that the header selects changes its state. The cartridge does the memory accesses for every board.
+// Offsets past the end of a ROM wrap (modulo its size), as the unconnected high address lines of a smaller ROM do.
+//
+// Bus conflicts: for mappers 2, 3 and 7, NES 2.0 submapper 2 means AND-type bus conflicts: the board latches the
+// written value ANDed with the PRG ROM byte at the address written. Every other header has no bus conflicts.
+//
+// Sources: the NESdev wiki pages "INES", "NES 2.0", "Mapper", "Cartridge connector", "Mirroring", "MMC1",
+// "UxROM", "CNROM", "MMC3", "AxROM" and "GxROM".
+// Evidence: test/nes-cartridge.test.ts runs test programs written for this project; their expectations are
+// written from those documents, not recorded from hardware.
+// Not described: four-screen nametable RAM, trainers' loading into PRG RAM, PRG RAM larger than 8 KiB (the
+// SOROM, SXROM and SZROM PRG RAM banks), SNROM's PRG RAM disable through CHR bit 4, MMC1A's PRG bit 4, the
+// MMC3A/NEC "old" IRQ behaviour, the MMC3 reload glitch, CNROM's security diodes, and boards not listed in
+// board().
+
+component cartridge {
+  // The processor's side. A processor cycle ends in a tick where cpu_end is 1; its writes take effect then.
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_rw: u1;
+  in cpu_end: u1;
+  out cpu_dout: u8;
+  out cpu_drive: u1; // 1: the cartridge drives the data bus in this read
+
+  // The PPU's side.
+  in ppu_addr: u14;
+  in ppu_din: u8;
+  in ppu_read: u1;
+  in ppu_write: u1;
+  out ppu_dout: u8;
+  out ciram_ce: u1;  // 1: the console's nametable RAM is selected (its /CE is low)
+  out ciram_a10: u1; // address line 10 of the nametable RAM
+
+  out irq: u1; // 1: the board pulls /IRQ low
+
+  // 16-byte header + 512-byte trainer + up to 1 MiB of ROM.
+  mem file: u8[1049104];
+  mem chr_ram: u8[8192];
+  mem wram: u8[8192];        // PRG RAM without a battery
+  mem battery_ram: u8[8192]; // PRG RAM with a battery: the host keeps it
+
+  // The boards, by the number that board() gives.
+  const NROM: u4 = 0;
+  const SXROM: u4 = 1;
+  const UXROM: u4 = 2;
+  const CNROM: u4 = 3;
+  const TXROM: u4 = 4;
+  const AXROM: u4 = 5;
+  const GXROM: u4 = 6;
+
+  inst nrom: board_nrom;
+  inst sxrom: board_sxrom;
+  inst uxrom: board_uxrom;
+  inst cnrom: board_cnrom;
+  inst txrom: board_txrom;
+  inst axrom: board_axrom;
+  inst gxrom: board_gxrom;
+
+  wire which: u4;   // the selected board
+  wire latched: u8; // the value that a write to a board's registers latches
+
+  fn nes2() -> u1 {
+    return file[7][3:2] == 2;
+  }
+
+  fn mapper() -> u12 {
+    let low: u8 = cat(file[7][7:4], file[6][7:4]);
+    return nes2() == 1 ? cat(file[8][3:0], low) : zext(low, 12);
+  }
+
+  fn submapper() -> u4 {
+    return nes2() == 1 ? file[8][7:4] : 4'h0;
+  }
+
+  // Sizes in bytes. In NES 2.0 an exponent form (size MSB nibble 0xF) is not described; it reads as 0.
+  fn prg_size() -> u21 {
+    let msb: u4 = nes2() == 1 ? file[9][3:0] : 0;
+    return msb == 0xF ? 0 : cat(msb, file[4], 14'h0000)[20:0];
+  }
+
+  fn chr_size() -> u21 {
+    let msb: u4 = nes2() == 1 ? file[9][7:4] : 0;
+    return msb == 0xF ? 0 : cat(msb, file[5], 13'h0000)[20:0];
+  }
+
+  fn vertical() -> u1 {
+    return file[6][0];
+  }
+
+  fn battery() -> u1 {
+    return file[6][1];
+  }
+
+  fn prg_start() -> u21 {
+    return file[6][2] == 1 ? 528 : 16;
+  }
+
+  // A mapper number without a board here selects NROM.
+  fn board() -> u4 {
+    match mapper() {
+      1 => { return SXROM; }
+      2 => { return UXROM; }
+      3 => { return CNROM; }
+      4 => { return TXROM; }
+      7 => { return AXROM; }
+      66 => { return GXROM; }
+      _ => { return NROM; }
+    }
+  }
+
+  fn bus_conflicts() -> u1 {
+    let m: u12 = mapper();
+    return submapper() == 2 && (m == 2 || m == 3 || m == 7);
+  }
+
+  // The selected board's outputs.
+  fn prg_offset() -> u21 {
+    match which {
+      SXROM => { return sxrom.prg_offset; }
+      UXROM => { return uxrom.prg_offset; }
+      CNROM => { return cnrom.prg_offset; }
+      TXROM => { return txrom.prg_offset; }
+      AXROM => { return axrom.prg_offset; }
+      GXROM => { return gxrom.prg_offset; }
+      _ => { return nrom.prg_offset; }
+    }
+  }
+
+  fn ram_enable() -> u1 {
+    match which {
+      SXROM => { return sxrom.ram_enable; }
+      UXROM => { return uxrom.ram_enable; }
+      CNROM => { return cnrom.ram_enable; }
+      TXROM => { return txrom.ram_enable; }
+      AXROM => { return axrom.ram_enable; }
+      GXROM => { return gxrom.ram_enable; }
+      _ => { return nrom.ram_enable; }
+    }
+  }
+
+  fn ram_write() -> u1 {
+    match which {
+      SXROM => { return sxrom.ram_write; }
+      UXROM => { return uxrom.ram_write; }
+      CNROM => { return cnrom.ram_write; }
+      TXROM => { return txrom.ram_write; }
+      AXROM => { return axrom.ram_write; }
+      GXROM => { return gxrom.ram_write; }
+      _ => { return nrom.ram_write; }
+    }
+  }
+
+  fn ram_offset() -> u13 {
+    match which {
+      SXROM => { return sxrom.ram_offset; }
+      UXROM => { return uxrom.ram_offset; }
+      CNROM => { return cnrom.ram_offset; }
+      TXROM => { return txrom.ram_offset; }
+      AXROM => { return axrom.ram_offset; }
+      GXROM => { return gxrom.ram_offset; }
+      _ => { return nrom.ram_offset; }
+    }
+  }
+
+  fn chr_offset() -> u21 {
+    match which {
+      SXROM => { return sxrom.chr_offset; }
+      UXROM => { return uxrom.chr_offset; }
+      CNROM => { return cnrom.chr_offset; }
+      TXROM => { return txrom.chr_offset; }
+      AXROM => { return axrom.chr_offset; }
+      GXROM => { return gxrom.chr_offset; }
+      _ => { return nrom.chr_offset; }
+    }
+  }
+
+  fn a10() -> u1 {
+    match which {
+      SXROM => { return sxrom.ciram_a10; }
+      UXROM => { return uxrom.ciram_a10; }
+      CNROM => { return cnrom.ciram_a10; }
+      TXROM => { return txrom.ciram_a10; }
+      AXROM => { return axrom.ciram_a10; }
+      GXROM => { return gxrom.ciram_a10; }
+      _ => { return nrom.ciram_a10; }
+    }
+  }
+
+  fn board_irq() -> u1 {
+    match which {
+      SXROM => { return sxrom.irq; }
+      UXROM => { return uxrom.irq; }
+      CNROM => { return cnrom.irq; }
+      TXROM => { return txrom.irq; }
+      AXROM => { return axrom.irq; }
+      GXROM => { return gxrom.irq; }
+      _ => { return nrom.irq; }
+    }
+  }
+
+  fn prg_read() -> u8 {
+    let size: u21 = prg_size();
+    let at: u21 = size == 0 ? 0 : prg_offset() % size;
+    return file[prg_start() + at];
+  }
+
+  fn ram_read() -> u8 {
+    return battery() == 1 ? battery_ram[ram_offset()] : wram[ram_offset()];
+  }
+
+  fn chr_read() -> u8 {
+    let size: u21 = chr_size();
+    if size == 0 {
+      return chr_ram[chr_offset()[12:0]];
+    }
+    return file[prg_start() + prg_size() + chr_offset() % size];
+  }
+
+  comb {
+    which = board();
+    latched = bus_conflicts() == 1 ? cpu_din & prg_read() : cpu_din;
+
+    cpu_drive = cpu_rw == 1 && (cpu_addr[15] == 1 || (cpu_addr[15:13] == 3 && ram_enable() == 1));
+    cpu_dout = cpu_addr[15] == 1 ? prg_read() : ram_read();
+    ppu_dout = chr_read();
+    ciram_ce = ppu_addr[13];
+    ciram_a10 = a10();
+    irq = board_irq();
+
+    nrom.selected = which == NROM;
+    nrom.vertical = vertical();
+    nrom.cpu_addr = cpu_addr;
+    nrom.cpu_din = latched;
+    nrom.cpu_write = cpu_end & !cpu_rw;
+    nrom.cpu_end = cpu_end;
+    nrom.ppu_addr = ppu_addr;
+
+    sxrom.selected = which == SXROM;
+    sxrom.vertical = vertical();
+    sxrom.cpu_addr = cpu_addr;
+    sxrom.cpu_din = latched;
+    sxrom.cpu_write = cpu_end & !cpu_rw;
+    sxrom.cpu_end = cpu_end;
+    sxrom.ppu_addr = ppu_addr;
+
+    uxrom.selected = which == UXROM;
+    uxrom.vertical = vertical();
+    uxrom.cpu_addr = cpu_addr;
+    uxrom.cpu_din = latched;
+    uxrom.cpu_write = cpu_end & !cpu_rw;
+    uxrom.cpu_end = cpu_end;
+    uxrom.ppu_addr = ppu_addr;
+
+    cnrom.selected = which == CNROM;
+    cnrom.vertical = vertical();
+    cnrom.cpu_addr = cpu_addr;
+    cnrom.cpu_din = latched;
+    cnrom.cpu_write = cpu_end & !cpu_rw;
+    cnrom.cpu_end = cpu_end;
+    cnrom.ppu_addr = ppu_addr;
+
+    txrom.selected = which == TXROM;
+    txrom.vertical = vertical();
+    txrom.cpu_addr = cpu_addr;
+    txrom.cpu_din = latched;
+    txrom.cpu_write = cpu_end & !cpu_rw;
+    txrom.cpu_end = cpu_end;
+    txrom.ppu_addr = ppu_addr;
+
+    axrom.selected = which == AXROM;
+    axrom.vertical = vertical();
+    axrom.cpu_addr = cpu_addr;
+    axrom.cpu_din = latched;
+    axrom.cpu_write = cpu_end & !cpu_rw;
+    axrom.cpu_end = cpu_end;
+    axrom.ppu_addr = ppu_addr;
+
+    gxrom.selected = which == GXROM;
+    gxrom.vertical = vertical();
+    gxrom.cpu_addr = cpu_addr;
+    gxrom.cpu_din = latched;
+    gxrom.cpu_write = cpu_end & !cpu_rw;
+    gxrom.cpu_end = cpu_end;
+    gxrom.ppu_addr = ppu_addr;
+  }
+
+  tick {
+    if cpu_end == 1 && cpu_rw == 0 && cpu_addr[15:13] == 3 && ram_enable() == 1 && ram_write() == 1 {
+      if battery() == 1 {
+        battery_ram[ram_offset()] = cpu_din;
+      } else {
+        wram[ram_offset()] = cpu_din;
+      }
+    }
+    if ppu_write == 1 && ppu_addr[13] == 0 && chr_size() == 0 {
+      chr_ram[chr_offset()[12:0]] = ppu_din;
+    }
+  }
+}
+
+// Every board has these ports:
+//   in selected: u1      1: the header selects this board; only then does the board change its state
+//   in vertical: u1      the header's mirroring bit (1: vertical mirroring)
+//   in cpu_addr: u16     the processor's address
+//   in cpu_din: u8       the value that a write to the board's registers latches
+//   in cpu_write: u1     1: a processor write ends in this tick
+//   in cpu_end: u1       1: a processor cycle ends in this tick (M2 falls)
+//   in ppu_addr: u14     the PPU's address
+//   out prg_offset: u21  the offset into PRG ROM of a read at cpu_addr ($8000..$FFFF)
+//   out ram_enable: u1   1: PRG RAM at $6000..$7FFF is enabled
+//   out ram_write: u1    1: writes to the enabled PRG RAM store
+//   out ram_offset: u13  the offset into PRG RAM of an access at cpu_addr
+//   out chr_offset: u21  the offset into CHR of an access at ppu_addr
+//   out ciram_a10: u1    address line 10 of the nametable RAM
+//   out irq: u1          1: the board pulls /IRQ low
+
+// NROM (mapper 0): 16 or 32 KiB of PRG ROM at $8000 (16 KiB appears twice), 8 KiB of CHR, mirroring wired on the
+// board, and optional PRG RAM at $6000.
+component board_nrom {
+  in selected: u1;
+  in vertical: u1;
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_write: u1;
+  in cpu_end: u1;
+  in ppu_addr: u14;
+  out prg_offset: u21;
+  out ram_enable: u1;
+  out ram_write: u1;
+  out ram_offset: u13;
+  out chr_offset: u21;
+  out ciram_a10: u1;
+  out irq: u1;
+
+  comb {
+    prg_offset = zext(cpu_addr[14:0], 21);
+    ram_enable = 1;
+    ram_write = 1;
+    ram_offset = cpu_addr[12:0];
+    chr_offset = zext(ppu_addr[12:0], 21);
+    ciram_a10 = vertical == 1 ? ppu_addr[10] : ppu_addr[11];
+    irq = 0;
+  }
+}
+
+// SxROM (mapper 1): the MMC1B. Writes to $8000..$FFFF go to a 5-bit serial port, bit 0 first; the fifth write
+// copies the five bits to the register that its address bits 14..13 select: control ($8000), CHR bank 0
+// ($A000), CHR bank 1 ($C000) or PRG bank ($E000). A write with bit 7 set empties the serial port and sets PRG
+// mode 3. A write in the processor cycle right after another write to $8000..$FFFF (the second write of a
+// read-modify-write instruction) does not reach the serial port, but its bit 7 still empties it.
+//   control: bits 1..0 nametables (0: one-screen, page 0; 1: one-screen, page 1; 2: vertical mirroring;
+//            3: horizontal mirroring), bits 3..2 PRG mode (0 and 1: 32 KiB at $8000, bank bit 0 ignored; 2: first
+//            bank at $8000, switched bank at $C000; 3: switched bank at $8000, last bank at $C000), bit 4 CHR mode
+//            (0: 8 KiB at $0000, CHR bank 0 bit 0 ignored; 1: 4 KiB banks at $0000 and $1000).
+//   PRG bank: bits 3..0 the 16 KiB bank; bit 4 1: PRG RAM disabled.
+// CHR bank bit 4 is the MMC1's CHR A16 output; SUROM and SXROM wire it to PRG A18, which selects the 256 KiB half
+// of a 512 KiB PRG ROM (a smaller ROM has no A18). The control register powers on in PRG mode 3; the other
+// registers power on at 0.
+component board_sxrom {
+  in selected: u1;
+  in vertical: u1;
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_write: u1;
+  in cpu_end: u1;
+  in ppu_addr: u14;
+  out prg_offset: u21;
+  out ram_enable: u1;
+  out ram_write: u1;
+  out ram_offset: u13;
+  out chr_offset: u21;
+  out ciram_a10: u1;
+  out irq: u1;
+
+  reg shift: u5;  // the bits written so far, the latest in bit 4
+  reg count: u3;  // the number of bits written so far
+  reg wrote: u1;  // the previous processor cycle wrote to $8000..$FFFF
+  reg control: u5 = 0x0C;
+  reg chr0: u5;
+  reg chr1: u5;
+  reg prg: u5;
+
+  // The 4 KiB CHR bank at ppu_addr: the MMC1's CHR A16..A12 outputs.
+  fn chr_bank() -> u5 {
+    if control[4] == 0 {
+      return cat(chr0[4:1], ppu_addr[12]);
+    }
+    return ppu_addr[12] == 0 ? chr0 : chr1;
+  }
+
+  // The 16 KiB PRG bank at cpu_addr: the MMC1's PRG A17..A14 outputs.
+  fn prg_bank() -> u4 {
+    match control[3:2] {
+      2 => { return cpu_addr[14] == 0 ? 4'h0 : prg[3:0]; }
+      3 => { return cpu_addr[14] == 0 ? prg[3:0] : 4'hF; }
+      _ => { return cat(prg[3:1], cpu_addr[14]); }
+    }
+  }
+
+  fn a10() -> u1 {
+    match control[1:0] {
+      0 => { return 0; }
+      1 => { return 1; }
+      2 => { return ppu_addr[10]; }
+      _ => { return ppu_addr[11]; }
+    }
+  }
+
+  comb {
+    prg_offset = zext(cat(chr_bank()[4], prg_bank(), cpu_addr[13:0]), 21);
+    ram_enable = prg[4] == 0;
+    ram_write = prg[4] == 0;
+    ram_offset = cpu_addr[12:0];
+    chr_offset = zext(cat(chr_bank(), ppu_addr[11:0]), 21);
+    ciram_a10 = a10();
+    irq = 0;
+  }
+
+  tick {
+    if selected == 1 && cpu_end == 1 {
+      let port: u1 = cpu_write & cpu_addr[15];
+      if port == 1 {
+        if cpu_din[7] == 1 {
+          shift = 0;
+          count = 0;
+          control = control | 0x0C;
+        } else if wrote == 0 {
+          let value: u5 = cat(cpu_din[0], shift[4:1]);
+          if count == 4 {
+            match cpu_addr[14:13] {
+              0 => { control = value; }
+              1 => { chr0 = value; }
+              2 => { chr1 = value; }
+              _ => { prg = value; }
+            }
+            shift = 0;
+            count = 0;
+          } else {
+            shift = value;
+            count = count + 1;
+          }
+        }
+      }
+      wrote = port;
+    }
+  }
+}
+
+// UxROM (mapper 2): a 16 KiB PRG bank at $8000 chosen by writes to $8000..$FFFF (all eight bits, as iNES mapper
+// 2 defines), the last 16 KiB bank fixed at $C000, 8 KiB of CHR, mirroring wired on the board.
+component board_uxrom {
+  in selected: u1;
+  in vertical: u1;
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_write: u1;
+  in cpu_end: u1;
+  in ppu_addr: u14;
+  out prg_offset: u21;
+  out ram_enable: u1;
+  out ram_write: u1;
+  out ram_offset: u13;
+  out chr_offset: u21;
+  out ciram_a10: u1;
+  out irq: u1;
+
+  reg bank: u8;
+
+  comb {
+    prg_offset = cat(cpu_addr[14] == 0 ? bank[6:0] : 7'h7F, cpu_addr[13:0]);
+    ram_enable = 1;
+    ram_write = 1;
+    ram_offset = cpu_addr[12:0];
+    chr_offset = zext(ppu_addr[12:0], 21);
+    ciram_a10 = vertical == 1 ? ppu_addr[10] : ppu_addr[11];
+    irq = 0;
+  }
+
+  tick {
+    if selected == 1 && cpu_write == 1 && cpu_addr[15] == 1 {
+      bank = cpu_din;
+    }
+  }
+}
+
+// CNROM (mapper 3): PRG ROM as on NROM, and an 8 KiB CHR bank chosen by writes to $8000..$FFFF.
+component board_cnrom {
+  in selected: u1;
+  in vertical: u1;
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_write: u1;
+  in cpu_end: u1;
+  in ppu_addr: u14;
+  out prg_offset: u21;
+  out ram_enable: u1;
+  out ram_write: u1;
+  out ram_offset: u13;
+  out chr_offset: u21;
+  out ciram_a10: u1;
+  out irq: u1;
+
+  reg bank: u8;
+
+  comb {
+    prg_offset = zext(cpu_addr[14:0], 21);
+    ram_enable = 1;
+    ram_write = 1;
+    ram_offset = cpu_addr[12:0];
+    chr_offset = cat(bank, ppu_addr[12:0]);
+    ciram_a10 = vertical == 1 ? ppu_addr[10] : ppu_addr[11];
+    irq = 0;
+  }
+
+  tick {
+    if selected == 1 && cpu_write == 1 && cpu_addr[15] == 1 {
+      bank = cpu_din;
+    }
+  }
+}
+
+// TxROM (mapper 4): the MMC3, with the IRQ counter of the Sharp MMC3B and MMC3C (the "new" behaviour).
+//   $8000 even: bank select (bits 2..0 the register R0..R7 that $8001 writes, bit 6 PRG mode, bit 7 CHR A12
+//               inversion); $8001 odd: bank data.
+//   CHR (1 KiB units): R0 and R1 are 2 KiB banks (bit 0 ignored) at $0000 and $0800, R2..R5 1 KiB banks at
+//               $1000, $1400, $1800 and $1C00; with inversion the two halves swap.
+//   PRG (8 KiB units): $8000 R6 (mode 0) or the second-last bank (mode 1), $A000 R7, $C000 the other of R6 and
+//               the second-last bank, $E000 the last bank; R6 and R7 ignore bits 7..6.
+//   $A000 even: bit 0 1: horizontal mirroring, 0: vertical. $A001 odd: bit 7 1: PRG RAM enabled, bit 6 1: PRG RAM
+//               writes denied.
+//   $C000 even: IRQ latch; $C001 odd: clears the counter, which is reloaded at the next clock.
+//   $E000 even: IRQ disable and acknowledge; $E001 odd: IRQ enable.
+// The counter is clocked by a rise of PPU A12 after A12 has been low for three falling edges of M2. On a clock it
+// is reloaded from the latch if it is 0 or a reload was asked for, and decremented otherwise; then, if it is 0 and
+// IRQs are enabled, the MMC3 pulls /IRQ low until $E000 is written.
+// Power-on values are not documented; this description starts every register at 0, except that PRG RAM starts
+// enabled and writable.
+component board_txrom {
+  in selected: u1;
+  in vertical: u1;
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_write: u1;
+  in cpu_end: u1;
+  in ppu_addr: u14;
+  out prg_offset: u21;
+  out ram_enable: u1;
+  out ram_write: u1;
+  out ram_offset: u13;
+  out chr_offset: u21;
+  out ciram_a10: u1;
+  out irq: u1;
+
+  reg bank_select: u8;
+  mem r: u8[8];
+  reg mirroring: u1;
+  reg protect: u8 = 0x80;
+  reg latch: u8;
+  reg counter: u8;
+  reg reload: u1;
+  reg enabled: u1;
+  reg pending: u1;
+  reg low: u2; // falling edges of M2 since A12 was last high, up to 3
+
+  // The 8 KiB PRG bank at cpu_addr.
+  fn prg_bank() -> u6 {
+    match cpu_addr[14:13] {
+      0 => { return bank_select[6] == 0 ? r[6][5:0] : 6'h3E; }
+      1 => { return r[7][5:0]; }
+      2 => { return bank_select[6] == 0 ? 6'h3E : r[6][5:0]; }
+      _ => { return 6'h3F; }
+    }
+  }
+
+  // The 1 KiB CHR bank at ppu_addr.
+  fn chr_bank() -> u8 {
+    let a: u3 = ppu_addr[12:10] ^ cat(bank_select[7], 2'b00);
+    if a[2] == 0 {
+      return cat(r[cat(2'b00, a[1])][7:1], a[0]);
+    }
+    return r[cat(1'b0, a[1:0]) + 2];
+  }
+
+  proc clock_counter() {
+    if counter == 0 || reload == 1 {
+      counter = latch;
+      reload = 0;
+    } else {
+      counter = counter - 1;
+    }
+    if counter == 0 && enabled == 1 {
+      pending = 1;
+    }
+  }
+
+  comb {
+    prg_offset = zext(cat(prg_bank(), cpu_addr[12:0]), 21);
+    ram_enable = protect[7];
+    ram_write = protect[7] & !protect[6];
+    ram_offset = cpu_addr[12:0];
+    chr_offset = zext(cat(chr_bank(), ppu_addr[9:0]), 21);
+    ciram_a10 = mirroring == 0 ? ppu_addr[10] : ppu_addr[11];
+    irq = pending;
+  }
+
+  tick {
+    if selected == 1 {
+      if cpu_write == 1 && cpu_addr[15] == 1 {
+        match cat(cpu_addr[14:13], cpu_addr[0]) {
+          0 => { bank_select = cpu_din; }
+          1 => { r[bank_select[2:0]] = cpu_din; }
+          2 => { mirroring = cpu_din[0]; }
+          3 => { protect = cpu_din; }
+          4 => { latch = cpu_din; }
+          5 => {
+            counter = 0;
+            reload = 1;
+          }
+          6 => {
+            enabled = 0;
+            pending = 0;
+          }
+          _ => { enabled = 1; }
+        }
+      }
+      if ppu_addr[12] == 1 {
+        if low == 3 {
+          clock_counter();
+        }
+        low = 0;
+      } else if cpu_end == 1 && low != 3 {
+        low = low + 1;
+      }
+    }
+  }
+}
+
+// AxROM (mapper 7): a 32 KiB PRG bank (bits 2..0) and the nametable page (bit 4; one-screen mirroring) chosen by
+// writes to $8000..$FFFF, and 8 KiB of CHR. The power-on value is not documented; this description starts at 0.
+component board_axrom {
+  in selected: u1;
+  in vertical: u1;
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_write: u1;
+  in cpu_end: u1;
+  in ppu_addr: u14;
+  out prg_offset: u21;
+  out ram_enable: u1;
+  out ram_write: u1;
+  out ram_offset: u13;
+  out chr_offset: u21;
+  out ciram_a10: u1;
+  out irq: u1;
+
+  reg bank: u8;
+
+  comb {
+    prg_offset = zext(cat(bank[2:0], cpu_addr[14:0]), 21);
+    ram_enable = 1;
+    ram_write = 1;
+    ram_offset = cpu_addr[12:0];
+    chr_offset = zext(ppu_addr[12:0], 21);
+    ciram_a10 = bank[4];
+    irq = 0;
+  }
+
+  tick {
+    if selected == 1 && cpu_write == 1 && cpu_addr[15] == 1 {
+      bank = cpu_din;
+    }
+  }
+}
+
+// GxROM (mapper 66): a 32 KiB PRG bank (bits 5..4) and an 8 KiB CHR bank (bits 1..0) chosen by writes to
+// $8000..$FFFF, mirroring wired on the board.
+component board_gxrom {
+  in selected: u1;
+  in vertical: u1;
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_write: u1;
+  in cpu_end: u1;
+  in ppu_addr: u14;
+  out prg_offset: u21;
+  out ram_enable: u1;
+  out ram_write: u1;
+  out ram_offset: u13;
+  out chr_offset: u21;
+  out ciram_a10: u1;
+  out irq: u1;
+
+  reg bank: u8;
+
+  comb {
+    prg_offset = zext(cat(bank[5:4], cpu_addr[14:0]), 21);
+    ram_enable = 1;
+    ram_write = 1;
+    ram_offset = cpu_addr[12:0];
+    chr_offset = zext(cat(bank[1:0], ppu_addr[12:0]), 21);
+    ciram_a10 = vertical == 1 ? ppu_addr[10] : ppu_addr[11];
+    irq = 0;
+  }
+
+  tick {
+    if selected == 1 && cpu_write == 1 && cpu_addr[15] == 1 {
+      bank = cpu_din;
+    }
+  }
+}
