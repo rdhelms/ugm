@@ -2,5 +2,6 @@
 
 import type { Check } from '../src/evidence.ts';
 import { mos6502SingleStep } from './mos6502-singlestep.ts';
+import { z80SingleStep } from './z80-singlestep.ts';
 
-export const CHECKS: Check[] = [mos6502SingleStep];
+export const CHECKS: Check[] = [mos6502SingleStep, z80SingleStep];
