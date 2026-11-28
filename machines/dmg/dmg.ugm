@@ -15,6 +15,9 @@
 // 160 machine cycles. While it runs, OAM is closed to the processor, and a processor read on the bus that the DMA reads
 // (the external bus, or VRAM) gives the byte that the DMA reads.
 //
+// Serial port: with the internal clock, a transfer shifts one bit each time bit 8 of the timer's system counter falls
+// (8192 times a second), so its bits align with the system counter, not with the write to SC that starts it.
+//
 // Not described: the serial port's external clock and link partner (with the internal clock, every bit received
 // is 1), STOP's effect on the LCD, and the infrared and the CGB's features.
 
@@ -45,7 +48,7 @@ component dmg {
   reg serial_start: u1; // SC bit 7
   reg serial_internal: u1; // SC bit 0
   reg serial_bits: u4; // bits left to shift
-  reg serial_timer: u9;
+  reg serial_clock: u1; // the serial clock (bit 8 of the system counter) in the last tick
   reg dma_source: u8 = 0xFF;
   reg dma_pending: u2; // machine cycles until a DMA started by a write to FF46 begins
   reg dma_active: u1;
@@ -156,8 +159,7 @@ component dmg {
 
     // the serial port
     if serial_start == 1 && serial_internal == 1 {
-      serial_timer = serial_timer + 1;
-      if serial_timer == 0 {
+      if serial_edge() == 1 {
         serial_data = cat(serial_data[6:0], 1'b1);
         serial_bits = serial_bits - 1;
         if serial_bits == 0 {
@@ -165,6 +167,7 @@ component dmg {
         }
       }
     }
+    serial_clock = timer.counter_bits[8];
 
     // OAM DMA
     if ce == 1 {
@@ -202,7 +205,6 @@ component dmg {
             serial_internal = v[0];
             if v[7] == 1 {
               serial_bits = 8;
-              serial_timer = 0;
             }
           }
           0xFF46 => { dma_source = v; dma_pending = 2; }
@@ -220,6 +222,11 @@ component dmg {
 
   // 1 in the tick in which a serial transfer completes.
   fn serial_done() -> u1 {
-    return serial_start == 1 && serial_internal == 1 && serial_timer == 511 && serial_bits == 1;
+    return serial_start == 1 && serial_internal == 1 && serial_edge() == 1 && serial_bits == 1;
+  }
+
+  // 1 in the tick in which the internal serial clock falls.
+  fn serial_edge() -> u1 {
+    return serial_clock == 1 && timer.counter_bits[8] == 0;
   }
 }
