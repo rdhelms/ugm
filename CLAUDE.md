@@ -1,8 +1,8 @@
 # UGM
 
-Read `README.md`: it is the north star, and the only document this project keeps. Aim for it in whatever way
-you judge best. Nothing beyond it is decided for you: stack, structure and approach are yours to choose, and to
-change when something better shows up.
+Read `README.md` before doing anything else. It is the north star, and it says how this project works. Nothing
+beyond it is decided for you: the stack, the structure, and the approach are yours to choose, and to change when
+something better shows up.
 
 The owner's words, which bind every session:
 
@@ -16,6 +16,7 @@ The owner's words, which bind every session:
   games as possible."
 - On the earlier project, rdhelms/daventry-ai: "I guess I’m ok with it being used for ideas if those ideas are
   actually good…but I don’t want this project to inherit anything counter-productive from the daventry-ai project"
-
-So: write no logs, status files, plans or notes for later sessions, and save no memories. Put what you learn into
-code and the checks it runs. Change `README.md` only when the owner asks.
+- "In general I prefer language that can only mean one thing and can't be accidentally confused with multiple
+  interpretations or possible misinterpretations."
+- "And also in general I want to make sure the "prefer the general mechanism to the special case" idea is also being
+  respected with documentation and written memory etc"
