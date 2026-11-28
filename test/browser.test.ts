@@ -2,7 +2,7 @@
 
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
@@ -10,7 +10,7 @@ import { serve } from '../web/serve.ts';
 import { root } from './load.ts';
 
 const dist = join(root, 'dist');
-const GOLDEN = 'd8f21f9706eedb97a2fdbde673fdd1dc1312eede8161837481d039376a54e57a'; // from determinism.test.ts
+const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
 const FRAME = 3072; // ticks per frame of the square machine
 
 let server: { url: string; close: () => Promise<void> };
@@ -64,55 +64,40 @@ async function pausedState(page: Page) {
   return stateAt(page, await tickOf(page));
 }
 
-describe('the browser host', () => {
-  test('the scripted run of determinism.test.ts gives the golden state hash in the browser', async () => {
-    const context = await browser.newContext();
-    const page = await context.newPage();
-    await page.goto(server.url + 'index.html');
-    const hash = await page.evaluate(async () => {
-      const load = (path: string) => import(path); // modules of the built site, not of this repository
-      const core = await load('/src/index.js');
-      const { machines } = await load('/machines.js');
-      const square = machines.find((m: { name: string }) => m.name === 'square');
-      const s = new core.Session(core.elaborate(square.sources, 'square'));
-      s.load('counter', new Uint8Array([0xfe, 0x00]));
-      s.setInput('buttons', 0b10010n);
-      s.run(3072 * 3 + 17);
-      s.setInput('buttons', 0b01001n);
-      s.run(3072 * 2);
-      s.setInput('buttons', 0n);
-      s.run(500);
-      return s.hash();
-    });
-    assert.equal(hash, GOLDEN);
-    await context.close();
-  });
+// The scripted run of determinism.test.ts, run in the page from the built site's own modules: the core, the
+// square machine and its cartridge from machines.js, and for the compiled tier the program the build generated.
+function scriptedHash(page: Page, tier: 'reference' | 'compiled'): Promise<string> {
+  return page.evaluate(async (tier) => {
+    const load = (path: string) => import(path); // modules of the built site, not of this repository
+    const core = await load('/src/index.js');
+    const compile = await load('/src/compile.js');
+    const { machines } = await load('/machines.js');
+    const square = machines.find((m: { name: string }) => m.name === 'square');
+    const design = core.elaborate(square.sources, 'square');
+    const program = tier === 'compiled' ? await load(`/compiled/${compile.programModule(design).key}.js`) : null;
+    const s = program ? new core.Session(design, compile.precompiled([program])) : new core.Session(design);
+    s.load('cartridge', Uint8Array.from(atob(square.content.storages.cartridge.base64), (c) => c.charCodeAt(0)));
+    s.load('counter', new Uint8Array([0xfe, 0x00]));
+    s.setInput('buttons', 0b10010n);
+    s.run(3072 * 3 + 17);
+    s.setInput('buttons', 0b01001n);
+    s.run(3072 * 2);
+    s.setInput('buttons', 0n);
+    s.run(500);
+    return s.hash();
+  }, tier);
+}
 
-  test('the compiled tier, from the modules the build generated, gives the golden state hash in the browser', async () => {
-    const context = await browser.newContext();
-    const page = await context.newPage();
-    await page.goto(server.url + 'index.html');
-    const hash = await page.evaluate(async () => {
-      const load = (path: string) => import(path); // modules of the built site, not of this repository
-      const core = await load('/src/index.js');
-      const compile = await load('/src/compile.js');
-      const { machines } = await load('/machines.js');
-      const square = machines.find((m: { name: string }) => m.name === 'square');
-      const design = core.elaborate(square.sources, 'square');
-      const program = await load(`/compiled/${compile.programModule(design).key}.js`);
-      const s = new core.Session(design, compile.precompiled([program]));
-      s.load('counter', new Uint8Array([0xfe, 0x00]));
-      s.setInput('buttons', 0b10010n);
-      s.run(3072 * 3 + 17);
-      s.setInput('buttons', 0b01001n);
-      s.run(3072 * 2);
-      s.setInput('buttons', 0n);
-      s.run(500);
-      return s.hash();
+describe('the browser host', () => {
+  for (const tier of ['reference', 'compiled'] as const) {
+    test(`the scripted run of determinism.test.ts gives the golden state hash in the browser (${tier} tier)`, async () => {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await page.goto(server.url + 'index.html');
+      assert.equal(await scriptedHash(page, tier), GOLDEN);
+      await context.close();
     });
-    assert.equal(hash, GOLDEN);
-    await context.close();
-  });
+  }
 
   test('a save state taken on one tier restores exactly on the other', async () => {
     const context = await browser.newContext();
@@ -174,6 +159,13 @@ describe('the browser host', () => {
     assert.deepEqual(pixels[1], [40, 15, 0x40, 255]);
     assert.notDeepEqual(pixels[0], pixels[1]);
     assert.ok(values.get('frame_count')! > 30n);
+    // The machine started with its own cartridge, which the repository declares as its original content.
+    await page.waitForSelector('#content td:text("starts with the machine\'s own cartridge.bin, 32 bytes")');
+    await page.selectOption('#mem', 'cart');
+    const dump = (await (await page.waitForSelector('#mem-view[data-path="cart"]')).textContent())!;
+    const cells = dump.trim().split('\n').flatMap((line) => line.trim().split(/\s+/).slice(1)).slice(0, 32);
+    const cartridge = readFileSync(join(root, 'machines/square/cartridge.bin'));
+    assert.deepEqual(cells.map((c) => parseInt(c, 16)), [...cartridge]);
     await context.close();
   });
 

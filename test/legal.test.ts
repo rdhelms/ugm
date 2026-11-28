@@ -2,15 +2,18 @@
 // content, that the site can send nothing anywhere, and that every dependency's licence permits its use.
 //
 // Content that a person supplies never enters the repository or the build: the app keeps it in the browser.
-// These checks hold every file to that: each one is source text of a reasonable size with no embedded blob of
-// data, and the built site holds exactly the files built from the repository's own sources.
+// The repository holds content only by provenance: a machine directory (machines/<m>/) holds its .ugm sources,
+// claims.json and lenses.json, and any other file in it is content, which is allowed only when claims.json says
+// the machine is original and lenses.json names the file as the content of one of the root's storages
+// (declaredContent in web/build.ts). Every other file is source text of a reasonable size with no embedded blob
+// of data, and the built site holds exactly the files built from the repository.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { compiledIndex, compiledModules, machinesModule } from '../web/build.ts';
+import { compiledIndex, compiledModules, declaredContent, machines, machinesModule } from '../web/build.ts';
 import { root } from './load.ts';
 
 const dist = join(root, 'dist');
@@ -58,6 +61,34 @@ function concerns(name: string, bytes: Uint8Array): string[] {
 const fileConcerns = (base: string, path: string): string[] =>
   concerns(path, readFileSync(path)).map((c) => `${relative(base, path)}: ${c}`);
 
+const isDescriptionFile = (name: string) => name.endsWith('.ugm') || name === 'claims.json' || name === 'lenses.json';
+
+// The reasons a file of the repository (by its path from the repository root) must not be there; `declared` holds
+// the paths of the original content that machine directories declare.
+function repositoryConcerns(path: string, bytes: Uint8Array, declared: Set<string>): string[] {
+  if (declared.has(path)) return bytes.length > MAX_BYTES ? [`${bytes.length} bytes is larger than ${MAX_BYTES}`] : [];
+  const parts = path.split('/');
+  if (parts[0] === 'machines' && !(parts.length === 3 && isDescriptionFile(parts[2]))) {
+    return ['content that no original machine declares in its lenses.json'];
+  }
+  return concerns(path, bytes);
+}
+
+// The paths of the content that original machines declare, and the declared paths that do not exist.
+function declaredPaths(): { declared: Set<string>; missing: string[] } {
+  const declared = new Set<string>();
+  const missing: string[] = [];
+  for (const m of machines()) {
+    const d = declaredContent(join(root, 'machines', m.name), m.sources);
+    for (const file of Object.values(d?.files ?? {})) {
+      const path = `machines/${m.name}/${file}`;
+      if (existsSync(join(root, path))) declared.add(path);
+      else missing.push(path);
+    }
+  }
+  return { declared, missing };
+}
+
 test('the content checks catch the shapes in which content travels', () => {
   const text = (s: string) => new TextEncoder().encode(s);
   const one = (name: string, bytes: Uint8Array) => {
@@ -73,14 +104,26 @@ test('the content checks catch the shapes in which content travels', () => {
   const table = Array.from({ length: 4096 }, (_, i) => `0x${(i & 0xff).toString(16)}`).join(', ');
   assert.match(one('rom.ugm', text(`const ROM: u8[4096] = [${table}];`)), /numbers/);
   assert.deepEqual(concerns('square.ugm', readFileSync(join(root, 'machines/square/square.ugm'))), []);
+
+  // In a machine directory, only declared original content is allowed, whatever its name or bytes.
+  const declared = new Set(['machines/x/cart.bin']);
+  const bytes = Uint8Array.from([0, 1, 2, 0xff]);
+  assert.deepEqual(repositoryConcerns('machines/x/cart.bin', bytes, declared), []);
+  assert.match(repositoryConcerns('machines/x/game.bin', bytes, declared).join(), /no original machine declares/);
+  assert.match(repositoryConcerns('machines/x/notes.txt', text('x'), declared).join(), /no original machine declares/);
+  assert.match(repositoryConcerns('machines/x/sub/cart.bin', bytes, declared).join(), /no original machine declares/);
+  assert.match(repositoryConcerns('assets/cart.bin', bytes, declared).join(), /extension/);
+  assert.deepEqual(repositoryConcerns('machines/x/x.ugm', text('component x { reg r: u1; }'), declared), []);
 });
 
-test('no file of the repository could carry third-party content', () => {
+test('the repository holds content only where it is original and declared', () => {
   // The files git holds or would add: everything except what .gitignore excludes (dependencies, the build, caches).
   const listed = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' });
   const paths = listed.split('\0').filter((f) => f !== '' && existsSync(join(root, f)));
   assert.ok(paths.includes('README.md'));
-  const found = paths.flatMap((f) => fileConcerns(root, join(root, f)));
+  const { declared, missing } = declaredPaths();
+  assert.deepEqual(missing, [], 'lenses.json names content that does not exist');
+  const found = paths.flatMap((f) => repositoryConcerns(f, readFileSync(join(root, f)), declared).map((c) => `${f}: ${c}`));
   assert.deepEqual(found, []);
 });
 
@@ -104,7 +147,8 @@ test('the built site holds exactly the files built from the repository', () => {
   // compiled/ holds exactly the compiled tier's programs generated from those descriptions.
   for (const [key, text] of programs) assert.equal(readFileSync(join(dist, 'compiled', `${key}.js`), 'utf8'), text);
   assert.equal(readFileSync(join(dist, 'compiled', 'index.js'), 'utf8'), compiledIndex(programs.keys()));
-  const found = files(dist).flatMap((f) => fileConcerns(dist, f));
+  // machines.js is exempt: it equals the module built from the repository, whose files the check above admits.
+  const found = files(dist).filter((f) => relative(dist, f) !== 'machines.js').flatMap((f) => fileConcerns(dist, f));
   assert.deepEqual(found, []);
 });
 

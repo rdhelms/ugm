@@ -7,8 +7,10 @@ import { Controls, defaultBindings, describePad, type Binding } from './controls
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import type { HostInfo, Source } from '../src/index.ts';
 
-type Listing = { name: string; sources: Source[] };
-type Opened = { sources: Source[]; root: string; info: HostInfo; design: string; label: string };
+// A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
+type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
+type Listing = { name: string; sources: Source[]; content: Content };
+type Opened = { sources: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content };
 type Kept = { saved: number; state: SaveState };
 
 const el = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -33,7 +35,7 @@ const keyOf = {
 };
 
 let opened: Opened | null = null;
-let opening: { sources: Source[]; label: string } | null = null;
+let opening: { sources: Source[]; label: string; content: Content } | null = null;
 let wantRunning = true;
 let controls: Controls | null = null;
 const screens = new Map<string, CanvasRenderingContext2D>();
@@ -42,15 +44,15 @@ let previous = new Map<string, bigint>(); // values in the last state view, to m
 
 // ----- opening a description -----------------------------------------------------------------------------------
 
-function open(sources: Source[], label: string, root: string | null = null): void {
+function open(sources: Source[], label: string, root: string | null = null, content: Content = null): void {
   delete document.body.dataset.ready; // set again once the description is open and its input is mapped
-  opening = { sources, label };
+  opening = { sources, label, content };
   el('root-choice').hidden = true;
   post({ t: 'open', sources, root, tier: el<HTMLSelectElement>('tier').value as TierChoice });
 }
 
 async function onOpened(info: HostInfo, root: string, design: string, tier: string): Promise<void> {
-  const o: Opened = { sources: opening!.sources, root, info, design, label: opening!.label };
+  const o: Opened = { sources: opening!.sources, root, info, design, label: opening!.label, content: opening!.content };
   opened = o;
   showError(null);
   el('title').textContent = `${o.label} — root ${root} — ${tier}`;
@@ -64,14 +66,14 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
     renderHeld();
   });
   renderBindings();
-  // Content kept from earlier visits is loaded before the first tick.
+  // Before the first tick, each storage gets the content the person keeps for it, or else the machine's own.
   for (const m of info.media) {
-    const kept = await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(root, m.name));
-    if (kept) post({ t: 'load', name: m.name, bytes: kept.bytes });
+    const bytes = (await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(root, m.name)))?.bytes ?? own(o, m.name)?.bytes;
+    if (bytes) post({ t: 'load', name: m.name, bytes });
   }
   for (const s of info.save) {
-    const kept = await store.get<Uint8Array>(keyOf.save(root, s.name));
-    if (kept) post({ t: 'load', name: s.name, bytes: kept });
+    const bytes = (await store.get<Uint8Array>(keyOf.save(root, s.name))) ?? own(o, s.name)?.bytes;
+    if (bytes) post({ t: 'load', name: s.name, bytes });
   }
   await renderContent();
   await renderStates();
@@ -81,6 +83,12 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   if (wantRunning) post({ t: 'run' });
   else requestView();
   document.body.dataset.ready = design;
+}
+
+// The machine's own content for a storage, when the description came from the repository with it.
+function own(o: Opened, storage: string): { file: string; bytes: Uint8Array } | null {
+  const c = o.content?.root === o.root ? o.content.storages[storage] : undefined;
+  return c ? { file: c.file, bytes: Uint8Array.from(atob(c.base64), (ch) => ch.charCodeAt(0)) } : null;
 }
 
 function buildScreens(info: HostInfo): void {
@@ -192,6 +200,11 @@ function renderStatus(tick: number, running: boolean, ticksPerSecond: number): v
   requestView();
 }
 
+function describeOwn(o: Opened, storage: string): string {
+  const c = own(o, storage);
+  return c ? `nothing; starts with the machine's own ${c.file}, ${c.bytes.length} bytes` : 'nothing';
+}
+
 async function renderContent(): Promise<void> {
   const o = opened;
   if (!o) return;
@@ -212,7 +225,7 @@ async function renderContent(): Promise<void> {
     const forget = make('button', { textContent: 'Forget', disabled: !kept });
     forget.onclick = () => void store.remove(keyOf.media(o.root, m.name)).then(renderContent);
     rows.push(make('tr', {}, make('td', {}, 'media'), make('td', {}, m.name), make('td', {}, `up to ${m.bytes} bytes`),
-      make('td', {}, kept ? `${kept.file}, ${kept.bytes.length} bytes` : 'nothing'),
+      make('td', {}, kept ? `${kept.file}, ${kept.bytes.length} bytes` : describeOwn(o, m.name)),
       make('td', {}, make('label', { className: 'file', title: 'Loaded at the current tick; Reset restarts with it' }, 'Supply…', input), ' ', forget)));
   }
   for (const s of o.info.save) {
@@ -220,7 +233,7 @@ async function renderContent(): Promise<void> {
     const forget = make('button', { textContent: 'Forget', disabled: !kept, title: 'The running machine keeps its memory until Reset' });
     forget.onclick = () => void store.remove(keyOf.save(o.root, s.name)).then(renderContent);
     rows.push(make('tr', {}, make('td', {}, 'save'), make('td', {}, s.name), make('td', {}, `${s.bytes} bytes`),
-      make('td', { dataset: { save: s.name, hex: kept ? [...kept].map((b) => b.toString(16).padStart(2, '0')).join('') : '' } }, kept ? `${kept.length} bytes` : 'nothing'),
+      make('td', { dataset: { save: s.name, hex: kept ? [...kept].map((b) => b.toString(16).padStart(2, '0')).join('') : '' } }, kept ? `${kept.length} bytes` : describeOwn(o, s.name)),
       make('td', {}, forget)));
   }
   body.replaceChildren(...rows);
@@ -372,8 +385,8 @@ el('step-frame').onclick = () => {
   post({ t: 'step', ticks: Number.MAX_SAFE_INTEGER, untilFrame: true });
 };
 el('speed').onchange = () => post({ t: 'speed', factor: speedFactor() });
-el('reset').onclick = () => opened && open(opened.sources, opened.label, opened.root);
-el('tier').onchange = () => opened && open(opened.sources, opened.label, opened.root);
+el('reset').onclick = () => opened && open(opened.sources, opened.label, opened.root, opened.content);
+el('tier').onchange = () => opened && open(opened.sources, opened.label, opened.root, opened.content);
 el('sound').onclick = resumeSound;
 el('snapshot').onclick = () => post({ t: 'snapshot' });
 el('bindings-reset').onclick = () => {
@@ -382,7 +395,7 @@ el('bindings-reset').onclick = () => {
   void store.remove(keyOf.bindings(opened.root));
   renderBindings();
 };
-el('root-go').onclick = () => opening && open(opening.sources, opening.label, el<HTMLSelectElement>('root').value);
+el('root-go').onclick = () => opening && open(opening.sources, opening.label, el<HTMLSelectElement>('root').value, opening.content);
 el('state-panel').addEventListener('toggle', requestView);
 el('mem').onchange = () => {
   el<HTMLInputElement>('mem-from').value = '0';
@@ -411,10 +424,10 @@ const select = el<HTMLSelectElement>('machine');
 select.append(make('option', { value: '', textContent: '(from files)', disabled: true }), ...machines.map((m) => make('option', { value: m.name, textContent: m.name })));
 select.onchange = () => {
   const m = machines.find((x) => x.name === select.value);
-  if (m) open(m.sources, m.name);
+  if (m) open(m.sources, m.name, null, m.content);
 };
 const first = machines.find((m) => m.name === new URLSearchParams(location.search).get('machine')) ?? machines[0];
 if (first) {
   select.value = first.name;
-  open(first.sources, first.name);
+  open(first.sources, first.name, null, first.content);
 }

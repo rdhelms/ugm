@@ -5,30 +5,59 @@
 // Usage: node web/build.ts
 
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { elaborate } from '../src/index.ts';
+import { elaborate, parseLenses } from '../src/index.ts';
+import { parseClaims } from '../src/evidence.ts';
 import { programModule } from '../src/compile.ts';
 import { roots } from './roots.ts';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
 export const dist = join(root, 'dist');
 
-// Every directory of machines/ that holds .ugm files, as { name, sources } with sources in name order.
-export function machines(): { name: string; sources: { file: string; text: string }[] }[] {
+type Sources = { file: string; text: string }[];
+
+// The original content that a machine directory may hold: when its claims.json says the machine is original,
+// the files that its lenses.json names as the content of the root's storages (storage name -> file name).
+// Every other file of a machine directory besides its .ugm sources, claims.json and lenses.json is content
+// that the repository must not hold (test/legal.test.ts).
+export function declaredContent(dir: string, sources: Sources): { root: string; files: Record<string, string> } | null {
+  const claims = join(dir, 'claims.json');
+  const lenses = join(dir, 'lenses.json');
+  if (!existsSync(claims) || !existsSync(lenses) || !parseClaims(JSON.parse(readFileSync(claims, 'utf8'))).original) return null;
+  const json = JSON.parse(readFileSync(lenses, 'utf8')) as { root: string };
+  const parsed = parseLenses(json, elaborate(sources, json.root));
+  return { root: parsed.root, files: parsed.content };
+}
+
+export type Machine = {
+  name: string;
+  sources: Sources;
+  // The machine's original content, for the storages of its root: storage name -> file name and bytes in base64.
+  content: { root: string; storages: Record<string, { file: string; base64: string }> } | null;
+};
+
+// Every directory of machines/ that holds .ugm files, with its sources in name order and its original content.
+export function machines(): Machine[] {
   const dir = join(root, 'machines');
   return readdirSync(dir)
     .filter((d) => statSync(join(dir, d)).isDirectory())
     .sort()
-    .map((d) => ({
-      name: d,
-      sources: readdirSync(join(dir, d))
+    .map((d) => {
+      const sources = readdirSync(join(dir, d))
         .filter((f) => f.endsWith('.ugm'))
         .sort()
-        .map((f) => ({ file: `machines/${d}/${f}`, text: readFileSync(join(dir, d, f), 'utf8') })),
-    }))
+        .map((f) => ({ file: `machines/${d}/${f}`, text: readFileSync(join(dir, d, f), 'utf8') }));
+      const declared = sources.length > 0 ? declaredContent(join(dir, d), sources) : null;
+      const content = declared && {
+        root: declared.root,
+        storages: Object.fromEntries(Object.entries(declared.files).map(([storage, file]) =>
+          [storage, { file, base64: readFileSync(join(dir, d, file)).toString('base64') }])),
+      };
+      return { name: d, sources, content };
+    })
     .filter((m) => m.sources.length > 0);
 }
 
