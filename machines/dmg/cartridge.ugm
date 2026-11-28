@@ -26,7 +26,7 @@ component dmg_cartridge {
   const MBC5: u2 = 3;
 
   reg ram_enable: u1;
-  reg bank1: u9; // the ROM bank register(s): MBC1 BANK1 (5 bits), MBC3 (7 bits), MBC5 (9 bits)
+  reg bank1: u9 = 1; // the ROM bank register(s): MBC1 BANK1 (5 bits), MBC3 (7 bits), MBC5 (9 bits); 1 after reset
   reg bank2: u4; // MBC1 BANK2 (2 bits), the MBC3 RAM bank or clock register, the MBC5 RAM bank
   reg mbc1_mode: u1;
   mem clock: u8[5]; // MBC3: seconds, minutes, hours, day low, day high
