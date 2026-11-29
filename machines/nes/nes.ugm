@@ -42,6 +42,8 @@ component nes {
   host audio sound(samples = 236250000, seconds = 5280, strobe = speaker.strobe, channels = [speaker.level]);
   host media cartridge(memory = cart.file);
   host save battery(memory = cart.battery_ram);
+  host pad player1(input = pad1, up = 4, down = 5, left = 6, right = 7, buttons = [1, 0, 2, 3], labels = ["B", "A", "Select", "Start"]);
+  host pad player2(input = pad2, up = 4, down = 5, left = 6, right = 7, buttons = [1, 0, 2, 3], labels = ["B", "A", "Select", "Start"]);
 
   // A controller port that the 2A03 reads drives bits 4..0; the rest come from what the address selects.
   fn cpu_read_value() -> u8 {

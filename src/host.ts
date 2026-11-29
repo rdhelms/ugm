@@ -11,11 +11,14 @@
 //   outputs  the host reads the root's `out` ports with output.
 //   keyboard a `host keyboard` says which character the key of each bit of an input types, so that a host can set
 //            those bits from the keys a person types (`info.keyboard`).
+//   pads     a `host pad` says which bits of an input are the directions of a direction pad and which are buttons,
+//            with each button's label, so that a host can lay out controls for them and bind keys to them
+//            (`info.pads`).
 // Every input and every load is recorded, with the tick before which it took effect, in `log`. Running the same
 // Design from its initial state with the same log gives the same states, frames, and samples on every host and on
 // every tier (executor.ts); the reference interpreter is the tier unless the host chooses another.
 
-import type { Design, Rational } from './ir.ts';
+import type { Design, Directions, Rational } from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits, interpreter } from './interpret.ts';
 import { restore as restoreState, snapshot as snapshotState, stateHash } from './state.ts';
@@ -29,6 +32,7 @@ export type HostInfo = {
   media: { name: string; bytes: number }[]; // bytes: the most bytes the memory holds
   save: { name: string; bytes: number }[];
   keyboard: { name: string; input: string; chars: number[] }[]; // chars[k]: the character of bit k of input (ir.ts)
+  pads: { name: string; input: string; directions: Directions | null; buttons: { bit: number; label: string }[] }[]; // ir.ts
 };
 
 export type InputEvent =
@@ -63,6 +67,7 @@ export class Session {
       media: h.media.map(store),
       save: h.save.map(store),
       keyboard: h.keyboard.map((k) => ({ name: k.name, input: design.signals[k.input].path, chars: k.chars })),
+      pads: h.pads.map((p) => ({ name: p.name, input: design.signals[p.input].path, directions: p.directions && { ...p.directions }, buttons: p.buttons.map((b) => ({ ...b })) })),
     };
     this.watch = [...new Set([...h.video.map((v) => v.frame), ...h.audio.map((a) => a.strobe)])];
   }

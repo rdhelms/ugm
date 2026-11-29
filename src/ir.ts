@@ -72,6 +72,12 @@ export type Storage = { name: string; mem: number };
 // A keyboard: bit k of the `in` port `input` is 1 while the person holds the key that types character chars[k], a
 // Unicode code point, with 8 for backspace and 13 for return; 0: no key of the keyboard sets bit k.
 export type Keyboard = { name: string; input: number; chars: number[] };
+// A pad: the controls that a person holds to set bits of the `in` port `input`. `directions` gives the bit of each
+// direction of a direction pad (null for a direction it does not have), or is null when the pad has no direction
+// pad; each button gives its bit and the label that names it to the person. Bit k is 1 while the person holds the
+// control of bit k.
+export type Directions = { up: number | null; down: number | null; left: number | null; right: number | null };
+export type Pad = { name: string; input: number; directions: Directions | null; buttons: { bit: number; label: string }[] };
 
 // What the machine offers the host. Nothing else crosses the host boundary.
 export type HostInterface = {
@@ -83,6 +89,7 @@ export type HostInterface = {
   media: Storage[]; // memories whose content the host supplies
   save: Storage[]; // memories that the host keeps from one session to the next
   keyboard: Keyboard[]; // inputs whose bits are keys that type characters
+  pads: Pad[]; // inputs whose bits are directions and buttons that a person holds
 };
 
 export type Design = {

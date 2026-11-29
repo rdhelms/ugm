@@ -86,7 +86,7 @@ class Elaborator {
   private combAssigns: { assign: I.CombAssign; pos: Pos }[] = [];
   private driven = new Map<number, Pos>();
   private ticks: I.TickBody[] = [];
-  private host: I.HostInterface = { clock: null, inputs: [], outputs: [], video: [], audio: [], media: [], save: [], keyboard: [] };
+  private host: I.HostInterface = { clock: null, inputs: [], outputs: [], video: [], audio: [], media: [], save: [], keyboard: [], pads: [] };
 
   constructor(sources: Source[]) {
     for (const src of sources) {
@@ -534,6 +534,13 @@ class Elaborator {
         if (Array.isArray(a.value)) throw err(`"${a.key}" takes one value, not a list`, a.pos);
         return a.value;
       };
+      const exprs = (a: S.HostArg): S.Expr[] => {
+        if (!Array.isArray(a.value)) throw err(`"${a.key}" is a list: [...]`, a.pos);
+        return a.value.map((e) => {
+          if (e.k === 'text') throw err(`"${a.key}" lists values, not text`, e.pos);
+          return e;
+        });
+      };
       const int = (a: S.HostArg): number => this.intConst(single(a), root.scope);
       const rate = (count: S.HostArg, seconds: S.HostArg | null): I.Rational => {
         const num = BigInt(int(count));
@@ -561,7 +568,7 @@ class Elaborator {
           const strobe = this.hostSignal(single(take('strobe')), root, 1);
           const list = take('channels');
           if (!Array.isArray(list.value) || list.value.length === 0) throw err('"channels" is a list of signals', list.pos);
-          const channels = list.value.map((e) => this.hostSignal(e, root, null));
+          const channels = exprs(list).map((e) => this.hostSignal(e, root, null));
           for (const c of channels) {
             if (this.signals[c].width > 32) throw err('an audio sample is at most 32 bits wide', list.pos);
           }
@@ -583,18 +590,57 @@ class Elaborator {
           this.host.keyboard.push({ name: m.name, input, chars });
           break;
         }
+        case 'pad': {
+          const inputArg = take('input');
+          const input = this.hostSignal(single(inputArg), root, null);
+          if (this.signals[input].role !== 'input') throw err('"input" is an "in" port of the root', inputArg.pos);
+          const width = this.signals[input].width;
+          const used = new Set(this.host.pads.filter((p) => p.input === input).flatMap((p) => [...Object.values(p.directions ?? {}), ...p.buttons.map((b) => b.bit)]));
+          used.delete(null);
+          const bit = (a: S.HostArg, e: S.Expr = single(a)): number => {
+            const b = this.intConst(e, root.scope);
+            if (b >= width) throw err(`bit ${b} is not a bit of the input, which has ${width} bits`, e.pos);
+            if (used.has(b)) throw err(`bit ${b} of the input is already a control of a pad`, e.pos);
+            used.add(b);
+            return b;
+          };
+          const sides = (['up', 'down', 'left', 'right'] as const).map((k) => optional(k));
+          let directions: I.Directions | null = null;
+          if (sides.some((a) => a !== null)) {
+            const [up, down, left, right] = sides.map((a) => (a === null ? null : bit(a)));
+            directions = { up, down, left, right };
+          }
+          const buttonsArg = optional('buttons');
+          const labelsArg = optional('labels');
+          const bits = buttonsArg ? exprs(buttonsArg).map((e) => bit(buttonsArg, e)) : [];
+          const labels = labelsArg === null ? [] : Array.isArray(labelsArg.value) ? labelsArg.value : [labelsArg.value];
+          if (labels.length !== bits.length) throw err(`"labels" gives ${labels.length} labels for ${bits.length} buttons`, (labelsArg ?? buttonsArg ?? m).pos);
+          const buttons = bits.map((b, k) => {
+            const l = labels[k];
+            if (l.k !== 'text' || l.s.trim() === '') throw err('a label is a text, such as "Start"', l.pos);
+            return { bit: b, label: l.s };
+          });
+          if (directions === null && buttons.length === 0) throw err('a pad has a direction pad, buttons, or both', m.pos);
+          this.host.pads.push({ name: m.name, input, directions, buttons });
+          break;
+        }
         default:
-          throw err(`unknown host declaration "${m.kind}"; expected clock, video, audio, media, save or keyboard`, m.pos);
+          throw err(`unknown host declaration "${m.kind}"; expected clock, video, audio, media, save, keyboard or pad`, m.pos);
       }
       for (const [key, a] of args) throw err(`host ${m.kind} does not take "${key}"`, a.pos);
-      const all = [...this.host.video, ...this.host.audio, ...this.host.media, ...this.host.save, ...this.host.keyboard];
+      const all = [...this.host.video, ...this.host.audio, ...this.host.media, ...this.host.save, ...this.host.keyboard, ...this.host.pads];
       if (all.filter((x) => x.name === m.name).length > 1) throw err(`host name "${m.name}" is used twice`, m.pos);
     }
   }
 
   // The values of a list of constants, or of a constant table: NAME, or C.NAME, a table of component C.
   private hostTable(a: S.HostArg, root: Inst): number[] {
-    if (Array.isArray(a.value)) return a.value.map((e) => this.intConst(e, root.scope));
+    if (Array.isArray(a.value)) {
+      return a.value.map((e) => {
+        if (e.k === 'text') throw err(`"${a.key}" lists values, not text`, e.pos);
+        return this.intConst(e, root.scope);
+      });
+    }
     const e = a.value;
     const ref = e.k === 'name' ? this.constRef(e.name, root.scope, e.pos)
       : e.k === 'member' && this.components.has(e.obj) ? this.qualifiedConst(this.components.get(e.obj)!, e.name, e.pos)

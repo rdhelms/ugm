@@ -21,6 +21,7 @@ component hollow {
   host video screen(memory = video.fb, width = 160, height = 144, frame = video.frame);
   host audio speaker(samples = 24000, strobe = audio.strobe, channels = [audio.level]);
   host save record(memory = rules.fastest);
+  host pad player(input = buttons, left = 0, right = 1, up = 2, down = 3, buttons = [4], labels = ["Start"]);
 
   comb {
     input.held = buttons;

@@ -2,7 +2,9 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { elaborate, Session } from '../src/index.ts';
+import { elaborate, interpreter, Session, type Tier } from '../src/index.ts';
+import { compiled } from '../src/compile.ts';
+import { closures } from '../src/closure.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { design, root } from './load.ts';
@@ -29,8 +31,25 @@ test('the host learns everything it needs from info', () => {
     media: [{ name: 'cartridge', bytes: 32 }],
     save: [{ name: 'counter', bytes: 2 }],
     keyboard: [],
+    pads: [{ name: 'player', input: 'buttons', directions: { up: 2, down: 3, left: 0, right: 1 }, buttons: [{ bit: 4, label: 'Tone' }] }],
   });
 });
+
+// A host sets the bits of a pad's controls from info alone, and every tier gives the same machine.
+for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], ['closure', closures]] as [string, Tier][]) {
+  test(`a pad tells the host which bit each direction and button sets (${name} tier)`, () => {
+    const s = new Session(design('square', 'machines/square'), tier);
+    s.load('cartridge', cartridge);
+    const pad = s.info.pads[0];
+    const bit = (b: number | null) => 1n << BigInt(b!);
+    s.setInput(pad.input, bit(pad.directions!.right) | bit(pad.buttons.find((b) => b.label === 'Tone')!.bit));
+    const samples = s.run(5 * FRAME).audio[0].channels[0];
+    s.setInput(pad.input, bit(pad.directions!.down));
+    s.run(3 * FRAME);
+    assert.deepEqual([s.machine.reg('x'), s.machine.reg('y')], [33n, 23n]);
+    assert.ok(samples.some((v) => v !== 0)); // the tone sounds while its button is held
+  });
+}
 
 test('a keyboard declares the character that the key of each bit of an input types', () => {
   const source = (decl: string) => [{ file: 'k.ugm', text: `

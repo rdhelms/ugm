@@ -11,6 +11,7 @@ component cgb {
   host audio speaker(samples = 65536, strobe = board.apu.strobe, channels = [board.apu.left, board.apu.right]);
   host media cartridge(memory = board.cart.rom);
   host save battery(memory = board.cart.ram);
+  host pad player(input = buttons, right = 0, left = 1, up = 2, down = 3, buttons = [5, 4, 6, 7], labels = ["B", "A", "Select", "Start"]);
 
   comb {
     board.buttons = buttons;

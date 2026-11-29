@@ -271,6 +271,9 @@ component chip8_vip {
   host video screen(memory = m.fb, width = 128, height = 64, frame = m.frame);
   host audio speaker(samples = 15360, strobe = always, channels = [m.level]);
   host media program(memory = m.program);
+  // The keypad of the COSMAC VIP, row by row.
+  host pad keypad(input = keys, buttons = [1, 2, 3, 12, 4, 5, 6, 13, 7, 8, 9, 14, 10, 0, 11, 15],
+    labels = ["1", "2", "3", "C", "4", "5", "6", "D", "7", "8", "9", "E", "A", "0", "B", "F"]);
 
   comb {
     m.keys = keys;
@@ -290,6 +293,9 @@ component chip8_schip {
   host video screen(memory = m.fb, width = 128, height = 64, frame = m.frame);
   host audio speaker(samples = 15360, strobe = always, channels = [m.level]);
   host media program(memory = m.program);
+  // The keypad of the COSMAC VIP, row by row.
+  host pad keypad(input = keys, buttons = [1, 2, 3, 12, 4, 5, 6, 13, 7, 8, 9, 14, 10, 0, 11, 15],
+    labels = ["1", "2", "3", "C", "4", "5", "6", "D", "7", "8", "9", "E", "A", "0", "B", "F"]);
 
   comb {
     m.keys = keys;
@@ -309,6 +315,9 @@ component chip8_vip_extended {
   host video screen(memory = m.fb, width = 128, height = 64, frame = m.frame);
   host audio speaker(samples = 15360, strobe = always, channels = [m.level]);
   host media program(memory = m.program);
+  // The keypad of the COSMAC VIP, row by row.
+  host pad keypad(input = keys, buttons = [1, 2, 3, 12, 4, 5, 6, 13, 7, 8, 9, 14, 10, 0, 11, 15],
+    labels = ["1", "2", "3", "C", "4", "5", "6", "D", "7", "8", "9", "E", "A", "0", "B", "F"]);
 
   comb {
     m.keys = keys;

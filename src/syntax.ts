@@ -13,7 +13,8 @@
 //              | "inst" IDENT ":" IDENT [ "(" IDENT "=" expr { "," IDENT "=" expr } ")" ] ";"
 //              | "comb" block | "tick" block | fn | proc | const
 //              | "host" IDENT IDENT "(" [ hostarg { "," hostarg } ] ")" ";"
-//   hostarg    = IDENT "=" ( expr | "[" expr { "," expr } "]" )
+//   hostarg    = IDENT "=" ( expr | "[" hostitem { "," hostitem } "]" )
+//   hostitem   = expr | TEXT              (a TEXT in a host list is one item: a name, such as a button's label)
 //   fn         = "fn" IDENT "(" [ param { "," param } ] ")" "->" type block
 //   proc       = "proc" IDENT "(" [ param { "," param } ] ")" block
 //   param      = IDENT ":" type
@@ -95,7 +96,8 @@ export type Param = { pos: Pos; name: string; width: number };
 export type FnDecl = { k: 'fn'; pos: Pos; name: string; params: Param[]; ret: number; body: Stmt[] };
 export type ProcDecl = { k: 'proc'; pos: Pos; name: string; params: Param[]; body: Stmt[] };
 
-export type HostArg = { pos: Pos; key: string; value: Expr | Expr[] };
+export type HostItem = Expr | { k: 'text'; pos: Pos; s: string };
+export type HostArg = { pos: Pos; key: string; value: Expr | HostItem[] };
 
 export type Member =
   | { k: 'port'; pos: Pos; dir: 'in' | 'out'; name: string; width: number }
@@ -442,8 +444,18 @@ class Parser {
           const key = this.ident();
           this.expect('=');
           if (this.accept('[')) {
-            const list: Expr[] = [];
-            if (!this.is(']')) do list.push(this.expr()); while (this.accept(','));
+            const list: HostItem[] = [];
+            if (!this.is(']')) {
+              do {
+                const t = this.peek();
+                if (t.t === 'text') {
+                  this.next();
+                  list.push({ k: 'text', pos: t.pos, s: t.s });
+                } else {
+                  list.push(this.expr());
+                }
+              } while (this.accept(','));
+            }
             this.expect(']');
             args.push({ pos: key.pos, key: key.s, value: list });
           } else {

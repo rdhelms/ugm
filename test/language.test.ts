@@ -250,3 +250,18 @@ test('elaboration rejects descriptions whose meaning is not fully determined', (
   rejects('component t { mem m: u8[4]; out f: u1; comb { f = 0; } host video v(memory = m, width = 2, height = 2, frame = f); }', /video memory holds u24/);
   rejects('component t { inst x: t; }', /contains itself/);
 });
+
+test('a host pad names the directions and buttons that set the bits of an input, and is rejected when it is ambiguous', () => {
+  const pad = (decl: string) => `component t { in b: u4; out o: u4; comb { o = b; } ${decl} }`;
+  const d = inline(pad('host pad p(input = b, left = 0, right = 1, buttons = [3, 2], labels = ["Jump", "A b"]);'), 't');
+  assert.deepEqual(d.host.pads, [{ name: 'p', input: d.signals.findIndex((s) => s.path === 'b'), directions: { up: null, down: null, left: 0, right: 1 }, buttons: [{ bit: 3, label: 'Jump' }, { bit: 2, label: 'A b' }] }]);
+  rejects(pad('host pad p(input = b, left = 4);'), /bit 4 is not a bit of the input, which has 4 bits/);
+  rejects(pad('host pad p(input = b, left = 0, buttons = [0], labels = ["X"]);'), /bit 0 of the input is already a control of a pad/);
+  rejects(pad('host pad p(input = b, left = 0); host pad q(input = b, buttons = [0], labels = ["X"]);'), /already a control of a pad/);
+  rejects(pad('host pad p(input = b, buttons = [0, 1], labels = ["X"]);'), /gives 1 labels for 2 buttons/);
+  rejects(pad('host pad p(input = b, buttons = [0], labels = [7]);'), /a label is a text/);
+  rejects(pad('host pad p(input = b, buttons = ["X"], labels = ["X"]);'), /lists values, not text/);
+  rejects(pad('host pad p(input = b);'), /a direction pad, buttons, or both/);
+  rejects(pad('host pad p(input = o, left = 0);'), /an "in" port of the root/);
+  rejects(pad('host pad p(input = b, left = 0, middle = 1);'), /does not take "middle"/);
+});

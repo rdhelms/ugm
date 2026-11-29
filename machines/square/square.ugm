@@ -25,6 +25,7 @@ component square {
   host audio speaker(samples = 15360, strobe = strobe, channels = [level]);
   host save counter(memory = saved);
   host media cartridge(memory = cart);
+  host pad player(input = buttons, left = 0, right = 1, up = 2, down = 3, buttons = [4], labels = ["Tone"]);
 
   fn count() -> u16 {
     return cat(saved[1], saved[0]);
