@@ -419,8 +419,10 @@ describe('making in the browser', () => {
     const page = await openApp(context);
     await page.click('#make-panel summary');
     await page.click('#make-copy');
+    // The copy is stored before the page opens it, so the page is still marked ready from opening square until the
+    // address names the copy.
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
     await ready(page);
-    assert.match(page.url(), /\?work=[0-9a-f]{16}$/);
     assert.equal(await page.inputValue('#work-file option:checked'), '0');
     assert.equal(await page.$eval('#work-file option:checked', (o) => o.textContent), 'machines/square/square.ugm');
     const text = await page.inputValue('#code');
