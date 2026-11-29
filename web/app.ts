@@ -1073,7 +1073,7 @@ function exportGame(w: Work): Uint8Array {
   for (const c of Object.values(w.content?.storages ?? {})) files.push({ name: dir + c.file, bytes: fromBase64(c.base64) });
   const fromRepository = w.files.some((f) => f.file.startsWith('machines/'));
   if (fromRepository) files.push({ name: 'LICENSE-MIT', bytes: enc.encode(licence) });
-  return zip(files, [w.name.replace(/[\r\n]+/g, ' '), MAKER_NOTE, ...(fromRepository ? [REPOSITORY_NOTE] : []), 'To play it or change your own copy, open this file in Play at https://ugm.daventry.io/play/.'].join('\n'));
+  return zip(files, [w.name.replace(/[\r\n]+/g, ' '), MAKER_NOTE, ...(fromRepository ? [REPOSITORY_NOTE] : []), 'To play it, or to change a copy of your own, open this file on the Play page of UGM.'].join('\n'));
 }
 
 // A game from such an archive, as a new work of the person's own: its .ugm and lenses.json files, and the content

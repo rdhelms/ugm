@@ -265,8 +265,8 @@ test('the library\'s shelf for a description follows from what its first root sh
   assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart', optional: false }, { name: 'disk', optional: true }] }, { cart: 1 }), 'ready');
 });
 
-test('an about.json gives a machine\'s name, summary, games, and the machines it is part of, and nothing else', () => {
-  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [], parts: {} });
+test('an about.json gives a machine\'s name, summary, games, and the machines it is part of, its parts, whether it is a template, and nothing else', () => {
+  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [], parts: {}, template: false });
   assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.', parts: { c: { name: 'C', about: 'Does.', members: { x: 'X' } } } }, 'f').parts, { c: { name: 'C', about: 'Does.', members: { x: 'X' } } });
   assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', parts: { c: { name: 'C' } } }, 'f'), /parts\.c\.about is not a non-empty string/);
   assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', parts: { c: { name: 'C', about: 'A.', note: 'N' } } }, 'f'), /parts\.c: unknown field "note"/);
@@ -274,6 +274,8 @@ test('an about.json gives a machine\'s name, summary, games, and the machines it
   assert.throws(() => parseAbout({ machine: 'm', name: 'M' }, 'f'), /f: summary is not a non-empty string/);
   assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', games: [''] }, 'f'), /games is not a list/);
   assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', title: 'T' }, 'f'), /unknown field "title"/);
+  assert.equal(parseAbout({ machine: 'm', name: 'M', summary: 'S.', template: true }, 'f').template, true);
+  assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', template: 'yes' }, 'f'), /template is not true/);
 });
 
 test('every directory of machines/ has an about.json that names it', () => {

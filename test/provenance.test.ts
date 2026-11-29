@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { parseClaims } from '../src/evidence.ts';
 import { parseLenses } from '../src/lens.ts';
 import { elaborate } from '../src/index.ts';
-import { root, sources } from './load.ts';
+import { machineSources, root, sources } from './load.ts';
 
 const DESCRIPTION_FILES = (f: string) => f.endsWith('.ugm') || f === 'claims.json' || f === 'lenses.json' || f === 'about.json';
 
@@ -40,7 +40,7 @@ function allowedContent(machine: string): Set<string> {
   if (!existsSync(join(dir, 'claims.json')) || !parseClaims(JSON.parse(readFileSync(join(dir, 'claims.json'), 'utf8'))).original) return new Set();
   if (!existsSync(join(dir, 'lenses.json'))) return new Set();
   const data = JSON.parse(readFileSync(join(dir, 'lenses.json'), 'utf8'));
-  const lenses = parseLenses(data, elaborate(sources(`machines/${machine}`), data.root));
+  const lenses = parseLenses(data, elaborate(machineSources(machine), data.root));
   return new Set(Object.values(lenses.content));
 }
 
