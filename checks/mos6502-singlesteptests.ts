@@ -77,6 +77,7 @@ async function times(env: CheckEnv): Promise<string[]> {
 export const mos6502SingleStep: Check = {
   id: 'mos6502-singlesteptests',
   machine: 'mos6502',
+  sharedRun: 'mos6502-singlesteptests',
   async run(env) {
     return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).cycles };
   },
@@ -85,6 +86,7 @@ export const mos6502SingleStep: Check = {
 export const mos6502IsaSingleStep: Check = {
   id: 'mos6502-isa-singlesteptests',
   machine: 'mos6502',
+  sharedRun: 'mos6502-singlesteptests',
   async run(env) {
     return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).instructions };
   },
@@ -94,6 +96,7 @@ export const mos6502IsaSingleStep: Check = {
 export const mos6502SingleStepCompiled: Check = {
   id: 'mos6502-singlesteptests-compiled',
   machine: 'mos6502',
+  sharedRun: 'mos6502-singlesteptests',
   async run(env) {
     return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).compiled };
   },
@@ -102,6 +105,7 @@ export const mos6502SingleStepCompiled: Check = {
 export const mos6502SingleStepClosure: Check = {
   id: 'mos6502-singlesteptests-closure',
   machine: 'mos6502',
+  sharedRun: 'mos6502-singlesteptests',
   async run(env) {
     return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).closure };
   },

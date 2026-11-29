@@ -217,6 +217,7 @@ async function runCorpus(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
 export const m68000SingleStep: Check = {
   id: 'm68000-singlesteptests',
   machine: 'm68000',
+  sharedRun: 'm68000-singlesteptests',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('reference')! };
   },
@@ -226,6 +227,7 @@ export const m68000SingleStep: Check = {
 export const m68000SingleStepCompiled: Check = {
   id: 'm68000-singlesteptests-compiled',
   machine: 'm68000',
+  sharedRun: 'm68000-singlesteptests',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('compiled')! };
   },
@@ -235,6 +237,7 @@ export const m68000SingleStepCompiled: Check = {
 export const m68000SingleStepClosure: Check = {
   id: 'm68000-singlesteptests-closure',
   machine: 'm68000',
+  sharedRun: 'm68000-singlesteptests',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('closure')! };
   },

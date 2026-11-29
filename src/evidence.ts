@@ -38,7 +38,15 @@ export type ItemResult = { id: string; passed: number; total: number; failures: 
 export type CheckResult = { check: string; unit: string; items: ItemResult[] };
 
 // notes: what a check observed that depends on the host (such as how long it took), and so is no part of its result.
-export type Check = { id: string; machine: string; run(env: CheckEnv): Promise<CheckResult>; notes?(env: CheckEnv): Promise<string[]> };
+// sharedRun: checks that name the same sharedRun compute their results in one run over their evidence (one pass over a
+// corpus for several tiers, say), so they are best run in one process; it changes no result.
+export type Check = {
+  id: string;
+  machine: string;
+  sharedRun?: string;
+  run(env: CheckEnv): Promise<CheckResult>;
+  notes?(env: CheckEnv): Promise<string[]>;
+};
 
 export function passingItems(r: CheckResult): number {
   return r.items.filter((i) => i.passed === i.total).length;

@@ -23,12 +23,15 @@ let server: { url: string; close: () => Promise<void> };
 let browser: Browser;
 let scratch: string;
 
-before(async () => {
+// The server and the browser start before the first suite that runs, so that a part (part.ts) without any of this
+// file's suites starts neither, and they stop when the file ends.
+let started: Promise<void> | null = null;
+const start = (): Promise<void> => (started ??= (async () => {
   assert.ok(existsSync(join(dist, 'index.html')), 'build the site first: node web/build.ts');
   server = await serve(dist);
   browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
   scratch = mkdtempSync(join(tmpdir(), 'ugm-browser-'));
-});
+})());
 
 after(async () => {
   await browser?.close();
@@ -96,6 +99,7 @@ function scriptedHash(page: Page, tier: 'reference' | 'compiled' | 'closure'): P
 }
 
 describe('the browser host', () => {
+  before(start);
   for (const tier of ['reference', 'compiled', 'closure'] as const) {
     test(`the scripted run of determinism.test.ts gives the golden state hash in the browser (${tier} tier)`, async () => {
       const context = await browser.newContext();
@@ -407,6 +411,7 @@ const pixelAt = (page: Page, x: number, y: number) =>
   page.$eval('canvas[data-name="screen"]', (c, [x, y]) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(x, y, 1, 1).data), [x, y]);
 
 describe('making in the browser', () => {
+  before(start);
   test('edits a copy of a description: an error shows at its file and line, the edit runs, is kept, and exports as files', async () => {
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await openApp(context);
@@ -502,6 +507,7 @@ describe('making in the browser', () => {
 });
 
 describe('the site', () => {
+  before(start);
   // Opens a page of the site and returns its response, failing on any script error or console error (such as a
   // resource that the page's policy refused).
   async function visit(context: BrowserContext, path: string) {

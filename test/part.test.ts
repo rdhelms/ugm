@@ -18,6 +18,8 @@ test('every test file declares its tests and suites through part.ts', () => {
       assert.deepEqual(declaring, [], `${f} declares tests through node:test`);
     }
     assert.ok(/from '\.\/part\.ts'/.test(text), `${f} does not declare its tests through part.ts`);
+    // A hook outside every suite runs in every part, even one without any of the file's tests.
+    assert.deepEqual(text.match(/^(?:before|beforeEach)\(/gm), null, `${f} sets up outside its suites`);
   }
 });
 

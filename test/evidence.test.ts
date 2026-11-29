@@ -66,7 +66,7 @@ test('every machine states its claims, about components it describes', () => {
   assert.equal(new Set(CHECKS.map((c) => c.id)).size, CHECKS.length, 'check ids repeat');
 });
 
-// Each check is its own test, so that the checks can run in different parts (part.ts). Together the tests judge
+// Each check is in one test, so that the checks can run in different parts (part.ts). Together the tests judge
 // every claim once: a claim whose check is registered is judged with that check, and every other claim is judged
 // unbacked; judge() over each check's claims is judge() over all claims, divided by check.
 // The claims of `machines` that `id` judges: those whose check it is, or, for null, those that name no check of
@@ -82,21 +82,27 @@ function holds(t: TestContext, verdicts: Verdict[]): void {
 
 test('every claim names a registered check', (t) => holds(t, judge(claimsOfCheck(null), [], new Map())));
 
-for (const check of CHECKS) {
-  test(`the check ${check.id}, rerun now, gives the result its claims state`, async (t) => {
-    const r = await check.run(nodeEnv);
-    assert.equal(r.check, check.id);
-    mkdirSync(join(root, '.cache', 'evidence'), { recursive: true });
-    writeFileSync(join(root, '.cache', 'evidence', `${check.id}.json`), JSON.stringify(r, null, 1));
-    const cases = r.items.reduce((n, i) => n + i.passed, 0);
-    const total = r.items.reduce((n, i) => n + i.total, 0);
-    t.diagnostic(`${check.id}: ${passingItems(r)}/${r.items.length} ${r.unit}s pass every case; ${cases}/${total} cases pass`);
-    for (let k = 0; k < r.items.length; k += 16) {
-      t.diagnostic(r.items.slice(k, k + 16).map((i) => `${i.id}:${String(i.passed).padStart(6)}`).join(' '));
+// Checks that share a run (Check.sharedRun) are one test, so that their run is computed once.
+const runs = new Map<string, Check[]>();
+for (const c of CHECKS) runs.set(c.sharedRun ?? c.id, [...(runs.get(c.sharedRun ?? c.id) ?? []), c]);
+for (const checks of runs.values()) {
+  const ids = checks.map((c) => c.id);
+  test(`the ${ids.length > 1 ? 'checks' : 'check'} ${ids.join(', ')}, rerun now, ${ids.length > 1 ? 'give the results' : 'gives the result'} their claims state`, async (t) => {
+    for (const check of checks) {
+      const r = await check.run(nodeEnv);
+      assert.equal(r.check, check.id);
+      mkdirSync(join(root, '.cache', 'evidence'), { recursive: true });
+      writeFileSync(join(root, '.cache', 'evidence', `${check.id}.json`), JSON.stringify(r, null, 1));
+      const cases = r.items.reduce((n, i) => n + i.passed, 0);
+      const total = r.items.reduce((n, i) => n + i.total, 0);
+      t.diagnostic(`${check.id}: ${passingItems(r)}/${r.items.length} ${r.unit}s pass every case; ${cases}/${total} cases pass`);
+      for (let k = 0; k < r.items.length; k += 16) {
+        t.diagnostic(r.items.slice(k, k + 16).map((i) => `${i.id}:${String(i.passed).padStart(6)}`).join(' '));
+      }
+      t.diagnostic('');
+      for (const i of r.items) for (const f of i.failures) t.diagnostic(`  ${i.id} ${f}`);
+      for (const note of (await check.notes?.(nodeEnv)) ?? []) t.diagnostic(`${check.id}: ${note}`);
+      holds(t, judge(claimsOfCheck(check.id), [check], new Map([[check.id, r]])));
     }
-    t.diagnostic('');
-    for (const i of r.items) for (const f of i.failures) t.diagnostic(`  ${i.id} ${f}`);
-    for (const note of (await check.notes?.(nodeEnv)) ?? []) t.diagnostic(`${check.id}: ${note}`);
-    holds(t, judge(claimsOfCheck(check.id), [check], new Map([[check.id, r]])));
   });
 }

@@ -479,6 +479,7 @@ async function runTests(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
 export const z80Interrupts: Check = {
   id: 'z80-chips-test-interrupts',
   machine: 'z80',
+  sharedRun: 'z80-chips-test-interrupts',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: this.id, unit: 'test', items: (await testRun(env)).get('reference')! };
   },
@@ -488,6 +489,7 @@ export const z80Interrupts: Check = {
 export const z80InterruptsCompiled: Check = {
   id: 'z80-chips-test-interrupts-compiled',
   machine: 'z80',
+  sharedRun: 'z80-chips-test-interrupts',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: this.id, unit: 'test', items: (await testRun(env)).get('compiled')! };
   },
@@ -497,6 +499,7 @@ export const z80InterruptsCompiled: Check = {
 export const z80InterruptsClosure: Check = {
   id: 'z80-chips-test-interrupts-closure',
   machine: 'z80',
+  sharedRun: 'z80-chips-test-interrupts',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: this.id, unit: 'test', items: (await testRun(env)).get('closure')! };
   },
