@@ -42,6 +42,12 @@
 //     instruction is LD A,I or LD A,R, the P/V flag that it set becomes 0.
 // Either response leaves HALT. `halt` is 1 from the end of HALT until an interrupt is accepted.
 //
+// Clock. `clock_enable` = 0 stops the clock for one tick: the processor does nothing in that tick, and its outputs
+// keep their values, as when a board holds the CLK input. `cycle_kind`, `cycle_tstate` and `cycle_ends` are not
+// pins: they give the machine cycle in progress, the T-states of it completed, and whether it has ended, which the
+// pins show only at half-T-state resolution (MREQ and IORQ change at falling clock edges), so that a board that
+// stops the clock can tell which T-state comes next.
+//
 // Evidence: checks/z80-singlestep.ts runs every case of the SingleStepTests Z80 corpus against this description
 // (claims.json), and checks/z80-interrupts.ts runs the interrupt tests of floooh/chips-test against it. Not
 // described yet: the WAIT, BUSREQ and RESET inputs, the BUSACK output, and in interrupt mode 0 a prefix byte from
@@ -189,6 +195,7 @@ component z80 {
   in din: u8;
   in int: u1;
   in nmi: u1;
+  in clock_enable: u1;
   out addr: u16;
   out data: u8;
   out mreq: u1;
@@ -198,6 +205,9 @@ component z80 {
   out m1: u1;
   out rfsh: u1;
   out halt: u1;
+  out cycle_kind: u3;
+  out cycle_tstate: u3;
+  out cycle_ends: u1;
 
   // ----- the programmer's registers -----
   reg pc: u16;
@@ -260,9 +270,15 @@ component z80 {
     m1 = (cycle == FETCH && tstate <= 2) || (cycle == IACK && tstate <= 4);
     rfsh = (cycle == FETCH && tstate >= 3) || (cycle == IACK && tstate >= 5);
     halt = halted;
+    cycle_kind = cycle;
+    cycle_tstate = tstate;
+    cycle_ends = tstate == cycle_len;
   }
 
   tick {
+    if clock_enable == 0 {
+      return;
+    }
     if tstate == cycle_len {
       begin();
     } else {
