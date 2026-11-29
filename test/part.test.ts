@@ -33,6 +33,10 @@ test('every name has exactly one part of n, and parts are named i/n', () => {
     }
     assert.ok(Math.min(...sizes) > 0, `a part of ${n} has no names`);
   }
+  // Measured costs place the tests they name, longest first, in the part that takes least time so far.
+  const costs = { a: 9, b: 7, c: 5, d: 4, e: 3, f: 1 };
+  assert.deepEqual(['a', 'b', 'c', 'd', 'e', 'f'].map((x) => partOf(x, 3, costs)), [1, 2, 3, 3, 2, 1]);
+  assert.equal(partOf('not measured', 3, costs), partOf('not measured', 3, {}));
   assert.equal(selectedPart(undefined), null);
   assert.equal(selectedPart(''), null);
   assert.deepEqual(selectedPart('3/7'), { part: 3, of: 7 });
