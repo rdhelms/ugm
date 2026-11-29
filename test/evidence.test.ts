@@ -21,7 +21,7 @@ function claimsOf(dir: string): Claims {
 
 const claim = (check: string, passing: number) => ({
   id: `c-${check}`, subject: 'x', statement: 's', evidence: 'corpus' as const,
-  source: { name: 'n', url: 'u', revision: 'r', licence: 'l' }, check, expect: { unit: 'opcode', total: 2, passing },
+  source: { name: 'n', url: 'u', revision: 'r', licence: 'l', origin: { kind: 'checked-on-original' as const, url: 'o' } }, check, expect: { unit: 'opcode', total: 2, passing },
 });
 const fakeCheck = (id: string): Check => ({ id, machine: 'm', run: async () => ({ check: id, unit: 'opcode', items: [] }) });
 const result = (check: string, passes: boolean[]): CheckResult => ({
@@ -52,6 +52,16 @@ test('claims.json is validated', () => {
   assert.throws(() => parseClaims({ ...good, extra: 1 }), /unknown field "extra"/);
   assert.throws(() => parseClaims({ ...good, claims: [{ ...claim('a', 1), evidence: 'prose' }] }), /evidence is not one of/);
   assert.throws(() => parseClaims({ ...good, claims: [claim('a', 3)] }), /passing is more than its total/);
+  const withOrigin = (origin: unknown, evidence = 'corpus') => ({ ...good, claims: [{ ...claim('a', 1), evidence, source: { ...claim('a', 1).source, origin } }] });
+  assert.deepEqual(parseClaims(withOrigin({ kind: 'generated-by-implementation', from: 'X', url: 'o' })).claims[0].source.origin, { kind: 'generated-by-implementation', from: 'X', url: 'o' });
+  assert.deepEqual(parseClaims(withOrigin({ kind: 'generated-by-implementation', url: 'o' })).claims[0].source.origin, { kind: 'generated-by-implementation', url: 'o' });
+  assert.throws(() => parseClaims(withOrigin(undefined)), /source\.origin is not an object/);
+  assert.throws(() => parseClaims(withOrigin({ kind: 'hardware', url: 'o' })), /origin\.kind is not one of/);
+  assert.throws(() => parseClaims(withOrigin({ kind: 'checked-on-original' })), /origin\.url is not a non-empty string/);
+  assert.throws(() => parseClaims(withOrigin({ kind: 'written-from-specification', url: 'o' })), /origin\.from is not a non-empty string/);
+  assert.throws(() => parseClaims(withOrigin({ kind: 'not-stated', from: 'X', url: 'o' })), /origin\.from is given, but not-stated names nothing/);
+  assert.throws(() => parseClaims(withOrigin({ kind: 'description-beneath', url: 'o' })), /description-beneath is not an origin of corpus evidence/);
+  assert.throws(() => parseClaims(withOrigin({ kind: 'checked-on-original', url: 'o' }, 'link')), /checked-on-original is not an origin of link evidence/);
   assert.throws(() => parseClaims({ ...good, original: true }), /original machine makes no claims/);
 });
 

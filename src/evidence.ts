@@ -6,18 +6,47 @@
 // returns its result as data. judge() fails a claim that no check backs, a check that backs no claim, and a
 // claim whose check gives a result other than the one claimed.
 
-// corpus: a test corpus made from the original. trace: a recording of the original running.
-// derivation: derived from the original's own code. link: a higher-level description checked side by side
-// against the description beneath it (link.ts), whose own claims rest on one of the other kinds.
+// What a claim's check compares the description with:
+// corpus: a test suite: programs or cases, each with the results it expects. Where those expected results come from
+// is stated by the claim's source.origin, not by this kind.
+// trace: a recording of the original running.
+// derivation: results derived from the original's own code.
+// link: a higher-level description checked side by side against the description beneath it (link.ts), whose own
+// claims rest on one of the other kinds.
 export const EVIDENCE_KINDS = ['corpus', 'trace', 'derivation', 'link'] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
+
+// Where the expected results of a claim's evidence come from, as the evidence's publisher states it:
+// recorded-from-original: recorded from the original hardware or software running.
+// checked-on-original: the publisher wrote the tests with their expected results, and states that it ran the tests
+// on the original and that the original gave those results.
+// generated-by-implementation: produced by running an implementation other than the original; origin.from names it
+// when the publisher does, and is absent when the publisher does not.
+// written-from-specification: written by the publisher from a specification of the original, which origin.from names.
+// derived-from-original-code: derived from the original's own code.
+// description-beneath: the description beneath a link's higher-level description, in this repository.
+// not-stated: the publisher does not state where the expected results come from.
+export const ORIGIN_KINDS = ['recorded-from-original', 'checked-on-original', 'generated-by-implementation', 'written-from-specification', 'derived-from-original-code', 'description-beneath', 'not-stated'] as const;
+export type OriginKind = (typeof ORIGIN_KINDS)[number];
+
+// The origins that each kind of evidence can have.
+export const ORIGINS_OF: Record<EvidenceKind, readonly OriginKind[]> = {
+  corpus: ['recorded-from-original', 'checked-on-original', 'generated-by-implementation', 'written-from-specification', 'not-stated'],
+  trace: ['recorded-from-original'],
+  derivation: ['derived-from-original-code'],
+  link: ['description-beneath'],
+};
+
+// url: the text that the origin rests on: the publisher's statement of where the expected results come from, or,
+// for not-stated, the publisher's text that states none; for description-beneath, the file that holds the link.
+export type Origin = { kind: OriginKind; from?: string; url: string };
 
 export type Claim = {
   id: string; // unique within its machine
   subject: string; // the component the claim is about
   statement: string; // the claim in words; the check, not this text, is the evidence
   evidence: EvidenceKind;
-  source: { name: string; url: string; revision: string; licence: string };
+  source: { name: string; url: string; revision: string; licence: string; origin: Origin };
   check: string; // the id of the check that reruns the evidence
   expect: { unit: string; total: number; passing: number }; // the result the check must give
 };
@@ -78,7 +107,15 @@ export function parseClaims(data: unknown): Claims {
     const evidence = str(o, 'evidence', what);
     if (!(EVIDENCE_KINDS as readonly string[]).includes(evidence)) fail(`${what}.evidence is not one of ${EVIDENCE_KINDS.join(', ')}`);
     const src = obj(o.source, `${what}.source`);
-    only(src, ['name', 'url', 'revision', 'licence'], `${what}.source`);
+    only(src, ['name', 'url', 'revision', 'licence', 'origin'], `${what}.source`);
+    const org = obj(src.origin, `${what}.source.origin`);
+    only(org, ['kind', 'from', 'url'], `${what}.source.origin`);
+    const originKind = str(org, 'kind', `${what}.source.origin`);
+    if (!(ORIGIN_KINDS as readonly string[]).includes(originKind)) fail(`${what}.source.origin.kind is not one of ${ORIGIN_KINDS.join(', ')}`);
+    if (!ORIGINS_OF[evidence as EvidenceKind].includes(originKind as OriginKind)) fail(`${what}.source.origin.kind ${originKind} is not an origin of ${evidence} evidence`);
+    const origin: Origin = { kind: originKind as OriginKind, url: str(org, 'url', `${what}.source.origin`) };
+    if (originKind === 'written-from-specification' || (originKind === 'generated-by-implementation' && 'from' in org)) origin.from = str(org, 'from', `${what}.source.origin`);
+    else if ('from' in org) fail(`${what}.source.origin.from is given, but ${originKind} names nothing`);
     const exp = obj(o.expect, `${what}.expect`);
     only(exp, ['unit', 'total', 'passing'], `${what}.expect`);
     const expect = { unit: str(exp, 'unit', `${what}.expect`), total: count(exp, 'total', `${what}.expect`), passing: count(exp, 'passing', `${what}.expect`) };
@@ -88,7 +125,7 @@ export function parseClaims(data: unknown): Claims {
       subject: str(o, 'subject', what),
       statement: str(o, 'statement', what),
       evidence: evidence as EvidenceKind,
-      source: { name: str(src, 'name', `${what}.source`), url: str(src, 'url', `${what}.source`), revision: str(src, 'revision', `${what}.source`), licence: str(src, 'licence', `${what}.source`) },
+      source: { name: str(src, 'name', `${what}.source`), url: str(src, 'url', `${what}.source`), revision: str(src, 'revision', `${what}.source`), licence: str(src, 'licence', `${what}.source`), origin },
       check: str(o, 'check', what),
       expect,
     };
