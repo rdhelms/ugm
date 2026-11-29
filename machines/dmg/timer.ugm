@@ -8,16 +8,20 @@
 // DIV or TAC can also count. When TIMA overflows it reads 0 for 4 dots; then TMA is loaded into it and the timer
 // interrupt is requested. A write to TIMA in those 4 dots cancels the load; in the 4 dots after the load, writes to
 // TIMA are ignored and writes to TMA also load TIMA.
+//
+// In the CGB's double speed (double_speed = 1) the processor's clock, which clocks the counter, runs at 2 a dot: the
+// counter counts 2 a dot, and the 4 clocks of the TIMA reload are 2 dots.
 
-component dmg_timer {
+component dmg_timer(INIT_COUNTER: u16 = 0xABCC) { // INIT_COUNTER: the system counter at power-on
   in addr: u16;
   in wdata: u8;
   in write: u1; // a processor write to addr takes effect in this tick
+  in double_speed: u1;
   out rdata: u8;
   out irq: u1; // 1 in the tick in which TIMA is loaded from TMA after an overflow
   out counter_bits: u16; // the system counter, for the parts of the DMG that it also clocks
 
-  reg counter: u16 = 0xABCC; // the value that the DMG's boot program leaves
+  reg counter: u16 = INIT_COUNTER;
   reg tima: u8;
   reg tma: u8;
   reg tac: u3;
@@ -56,7 +60,9 @@ component dmg_timer {
     let writes_tma: u1 = write == 1 && addr[7:0] == 0x06;
     let writes_tac: u1 = write == 1 && addr[7:0] == 0x07;
     // a write to DIV clears the counter at the start of the tick, and the tick still counts
-    let next_counter: u16 = writes_div == 1 ? 1 : counter + 1;
+    let step: u16 = double_speed == 1 ? 2 : 1;
+    let reload: u3 = double_speed == 1 ? 2 : 4; // dots
+    let next_counter: u16 = writes_div == 1 ? step : counter + step;
     let next_tac: u3 = writes_tac == 1 ? wdata[2:0] : tac;
     let falling: u1 = edge_input(counter, tac) == 1 && edge_input(next_counter, next_tac) == 0;
     counter = next_counter;
@@ -68,7 +74,7 @@ component dmg_timer {
       overflow = overflow - 1;
       if overflow == 0 {
         tima = tma;
-        loaded = 4;
+        loaded = reload;
       }
     } else if loaded != 0 {
       loaded = loaded - 1;
@@ -84,7 +90,7 @@ component dmg_timer {
     if falling == 1 && writes_tima == 0 {
       if tima == 0xFF {
         tima = 0;
-        overflow = 4;
+        overflow = reload;
       } else {
         tima = tima + 1;
       }

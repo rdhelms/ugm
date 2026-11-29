@@ -619,8 +619,14 @@ class Elaborator {
   private memberAt(e: S.Expr, inst: Inst): Member | null {
     if (e.k === 'name') return inst.members.get(e.name) ?? null;
     if (e.k === 'member') {
-      const c = inst.members.get(e.obj);
-      return c && c.k === 'inst' ? c.inst.members.get(e.name) ?? null : null;
+      // a member of an instance at any depth: a.b.c is member c of instance b of instance a
+      let at: Inst = inst;
+      for (const part of e.obj.split('.')) {
+        const c = at.members.get(part);
+        if (!c || c.k !== 'inst') return null;
+        at = c.inst;
+      }
+      return at.members.get(e.name) ?? null;
     }
     return null;
   }

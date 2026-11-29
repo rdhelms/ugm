@@ -38,11 +38,13 @@ export async function unzip(zip: Uint8Array): Promise<Map<string, Uint8Array>> {
 
 export type Image = { width: number; height: number; channels: number; depth: number; samples: Uint16Array };
 
-// The samples of a PNG image, row by row, `channels` per pixel (palette images are not read).
+// The samples of a PNG image, row by row, `channels` per pixel. A palette image is read as its palette's colours:
+// 3 channels of depth 8.
 export async function decodePng(png: Uint8Array): Promise<Image> {
   const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
   if (view.getUint32(0) !== 0x89504e47) throw new Error('not a PNG image');
-  let width = 0, height = 0, depth = 0, channels = 0;
+  let width = 0, height = 0, depth = 0, channels = 0, indexed = false;
+  let palette = new Uint8Array(0);
   const idat: Uint8Array[] = [];
   for (let p = 8; p < png.length;) {
     const length = view.getUint32(p);
@@ -53,8 +55,11 @@ export async function decodePng(png: Uint8Array): Promise<Image> {
       height = view.getUint32(p + 12);
       depth = data[8];
       const colour = data[9];
-      channels = ({ 0: 1, 2: 3, 4: 2, 6: 4 } as Record<number, number>)[colour] ?? 0;
+      indexed = colour === 3;
+      channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[colour] ?? 0;
       if (channels === 0 || data[12] !== 0 || depth > 8) throw new Error(`PNG colour type ${colour}, depth ${depth} or interlacing is not read`);
+    } else if (type === 'PLTE') {
+      palette = data.slice();
     } else if (type === 'IDAT') {
       idat.push(data);
     }
@@ -86,5 +91,11 @@ export async function decodePng(png: Uint8Array): Promise<Image> {
       samples[y * width * channels + k] = (rows[y * stride + (bit >> 3)] >> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
     }
   }
-  return { width, height, channels, depth, samples };
+  if (!indexed) return { width, height, channels, depth, samples };
+  const rgb = new Uint16Array(width * height * 3);
+  for (let p = 0; p < width * height; p++) {
+    if (samples[p] * 3 + 2 >= palette.length) throw new Error(`PNG palette index ${samples[p]} is not in the palette`);
+    for (let c = 0; c < 3; c++) rgb[p * 3 + c] = palette[samples[p] * 3 + c];
+  }
+  return { width, height, channels: 3, depth: 8, samples: rgb };
 }

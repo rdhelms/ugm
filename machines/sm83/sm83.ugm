@@ -32,11 +32,13 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   in din: u8;
   in ce: u1;
   in irq: u5;
+  in wake: u1; // 1: a processor stopped by STOP resumes, as it does when the machine ends a speed switch
   out addr: u16;
   out data: u8;
   out rd: u1;
   out wr: u1;
   out ack: u5;
+  out stopped: u1; // 1 while STOP (or an opcode that locks the processor up) has stopped the processor
 
   // Machine cycle kinds.
   const FETCH: u2 = 0;
@@ -82,6 +84,7 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
     wr = cycle == WRITE;
     data = cycle == WRITE ? dout : dbus;
     ack = ack_bits;
+    stopped = state == STOPPED;
   }
 
   tick {
@@ -96,8 +99,8 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
         step = step + 1;
         dispatch();
       } else if state == STOPPED {
-        // stopped: idle until an interrupt is requested
-        if irq != 0 {
+        // stopped: idle until an interrupt is requested or the machine wakes the processor
+        if irq != 0 || wake == 1 {
           state = RUN;
           fetch();
         }
