@@ -10,13 +10,14 @@ import { lensView } from './lensview.ts';
 import { download, zip } from './zip.ts';
 import type { HostInfo, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
+import type { About, Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
-type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; lenses: Source | null; original: boolean; claims: Claim[] };
+type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; lenses: Source | null; original: boolean; claims: Claim[]; about: About; shelf: Shelf };
 // lensFiles: the lenses.json files that came with the sources.
 type Opened = { sources: Source[]; lensFiles: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content; lenses: Lenses | null };
 // A description the person is making or changing, kept in this browser: its files (.ugm sources and lenses.json
@@ -81,6 +82,8 @@ function showRoots(roots: string[], chosen: string | null): void {
   sel.replaceChildren(...roots.map((r) => make('option', { value: r, textContent: r })));
   if (chosen !== null) sel.value = chosen;
   el('root-choice').hidden = roots.length < 2;
+  // A choice the person must make is never a technical detail: with no root chosen, the choice is always shown.
+  el('root-choice').classList.toggle('tech', chosen !== null);
 }
 
 async function onOpened(info: HostInfo, root: string, design: string, tier: string, lenses: Lenses | null, lensError: string | null): Promise<void> {
@@ -150,7 +153,7 @@ function buildScreens(info: HostInfo): void {
     const scale = Math.max(1, Math.floor(Math.min(SCREEN.width / info.video.length / v.width, SCREEN.height / v.height)));
     canvas.style.width = `${v.width * scale}px`;
     canvas.dataset.name = v.name;
-    box.append(make('figure', {}, canvas, make('figcaption', {}, `${v.name} · ${v.width}×${v.height}`)));
+    box.append(make('figure', {}, canvas, make('figcaption', { className: 'tech' }, `${v.name} · ${v.width}×${v.height}`)));
     screens.set(v.name, canvas.getContext('2d')!);
   }
 }
@@ -296,9 +299,28 @@ async function renderContent(): Promise<void> {
       make('td', { className: 'actions-cell' }, forget)));
   }
   body.replaceChildren(...rows);
+  // What the machine still needs, in plain words, with a way to supply each: the file chosen here is kept like one
+  // supplied under Game files, and the machine starts again from its first tick with it.
   const needs = el('needs');
   needs.hidden = missing.length === 0;
-  needs.textContent = missing.length === 0 ? '' : `${missing.length === 1 ? 'The media storage' : 'The media storages'} ${missing.join(', ')} ${missing.length === 1 ? 'holds' : 'hold'} no content. Supply your own copy under Content below.`;
+  needs.replaceChildren(...(missing.length === 0 ? [] : [
+    make('span', {}, `This needs ${series(missing.map((name) => `a ${name} file`))} to run. ${missing.length === 1 ? "UGM doesn't include one, so load a file you own. It stays" : "UGM doesn't include them, so load files you own. They stay"} in your browser.`),
+    ...missing.map((name) => {
+      const input = make('input', { type: 'file', hidden: true });
+      input.onchange = async () => {
+        const f = input.files?.[0];
+        if (!f) return;
+        await store.put(keyOf.media(o.root, name), { file: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
+        restart();
+      };
+      return make('label', { className: 'button small primary' }, missing.length === 1 ? 'Load a file…' : `Load a ${name} file…`, input);
+    }),
+  ]));
+}
+
+// Items joined as a list in prose: "a", "a and b", "a, b, and c".
+function series(items: string[]): string {
+  return items.length < 3 ? items.join(' and ') : `${items.slice(0, -1).join(', ')}, and ${items.at(-1)}`;
 }
 
 async function renderStates(): Promise<void> {
@@ -901,6 +923,29 @@ el<HTMLInputElement>('mod-file').onchange = async () => {
   }
 };
 
+// ----- technical details -----------------------------------------------------------------------------------------
+
+// Whether the page shows its technical details: every element with the class "tech" (style.css). The choice is
+// kept in this browser; where the browser keeps nothing, the page starts without them.
+const TECHNICAL = 'ugm-technical';
+function showTechnical(on: boolean): void {
+  document.body.classList.toggle('technical', on);
+  el('technical').setAttribute('aria-pressed', String(on));
+  try {
+    localStorage.setItem(TECHNICAL, on ? '1' : '0');
+  } catch {
+    // The choice holds for this page only.
+  }
+}
+let technicalKept = false;
+try {
+  technicalKept = localStorage.getItem(TECHNICAL) === '1';
+} catch {
+  // Nothing kept: the page starts without the technical details.
+}
+showTechnical(technicalKept);
+el('technical').onclick = () => showTechnical(!document.body.classList.contains('technical'));
+
 // ----- the library -----------------------------------------------------------------------------------------------
 
 function show(view: 'library' | 'player'): void {
@@ -908,10 +953,11 @@ function show(view: 'library' | 'player'): void {
   el('player').hidden = view !== 'player';
 }
 
-// A card for each description: its name, the components that can be its root, and either that it was made in
-// UGM or a summary of each claim it makes, from its claims.json.
+// A card for each description: its name and summary from its about.json, and whether it was made in UGM or is
+// tested against an original; with the technical details, its directory, the components that can be its root, and
+// a summary of each claim its claims.json makes.
 function card(m: Listing): HTMLLIElement {
-  const kicker = m.original ? 'Made in UGM' : m.claims.length > 0 ? `${m.claims.length} ${m.claims.length === 1 ? 'claim' : 'claims'}` : 'No claims yet';
+  const kicker = m.original ? 'Made in UGM' : m.claims.length > 0 ? 'Tested against the original' : 'Not tested yet';
   const claims = m.claims.map((c) => {
     const fill = make('span', { className: c.expect.passing === c.expect.total ? 'meter-fill full' : 'meter-fill' });
     fill.style.width = `${c.expect.total === 0 ? 0 : (c.expect.passing / c.expect.total) * 100}%`;
@@ -922,10 +968,11 @@ function card(m: Listing): HTMLLIElement {
   });
   const link = make('a', { className: 'card', href: `?machine=${encodeURIComponent(m.name)}` },
     make('span', { className: m.original ? 'kicker original' : 'kicker' }, kicker),
-    make('h3', {}, m.name),
-    make('span', { className: 'card-roots' }, m.roots.join(' · ')),
-    ...(claims.length > 0 ? [make('ul', { className: 'card-claims' }, ...claims)] : []),
-    make('span', { className: 'card-go', ariaHidden: 'true' }, 'Open →'));
+    make('h3', {}, m.about.name),
+    make('span', { className: 'card-about', title: m.about.summary }, m.about.summary),
+    make('span', { className: 'card-roots tech' }, `machines/${m.name} · ${m.roots.join(' · ')}`),
+    ...(claims.length > 0 ? [make('ul', { className: 'card-claims tech' }, ...claims)] : []),
+    make('span', { className: 'card-go', ariaHidden: 'true' }, m.shelf === 'inspect' ? 'Open →' : 'Play →'));
   return make('li', {}, link);
 }
 
@@ -940,9 +987,16 @@ function workCard(w: Work): HTMLLIElement {
     make('span', { className: 'card-go', ariaHidden: 'true' }, 'Edit →')));
 }
 
+// The shelves of the library, in order (listing.ts says which shelf a description stands on).
+const SHELF_TEXT: Record<Shelf, { title: string; note: string }> = {
+  ready: { title: 'Ready to play', note: 'These work right away.' },
+  supply: { title: 'Bring your own game', note: 'You’ll need a game file you own. UGM doesn’t include games for these machines, and your file stays in your browser.' },
+  inspect: { title: 'Without a screen', note: 'These don’t show a picture. Turn on Technical details to step through one and see what’s going on inside.' },
+};
+
 async function renderLibrary(machines: Listing[]): Promise<void> {
-  const shelf = <T>(title: string, list: T[], f: (x: T) => HTMLLIElement) => list.length === 0 ? [] : [make('section', { className: 'shelf' },
-    make('h2', { className: 'section-title' }, title), make('ul', { className: 'cards' }, ...list.map(f)))];
+  const shelf = <T>(title: string, note: string, list: T[], f: (x: T) => HTMLLIElement) => list.length === 0 ? [] : [make('section', { className: 'shelf' },
+    make('h2', { className: 'section-title' }, title), ...(note ? [make('p', { className: 'note shelf-note' }, note)] : []), make('ul', { className: 'cards' }, ...list.map(f)))];
   const works: Work[] = [];
   for (const k of await store.keys('work/')) {
     const w = await store.get<Work>(k);
@@ -950,9 +1004,8 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
   }
   works.sort((a, b) => b.updated - a.updated);
   el('shelves').replaceChildren(
-    ...shelf('Your work', works, workCard),
-    ...shelf('Made in UGM', machines.filter((m) => m.original), card),
-    ...shelf('Existing machines', machines.filter((m) => !m.original), card));
+    ...shelf('Your work', 'Copies you’ve made. They’re saved in this browser.', works, workCard),
+    ...(Object.keys(SHELF_TEXT) as Shelf[]).flatMap((k) => shelf(SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k), card)));
 }
 
 // The descriptions in the repository, which the build writes into machines.js.
@@ -963,7 +1016,7 @@ const askedWork = params.get('work');
 const first = machines.find((m) => m.name === asked);
 const kept = askedWork === null ? undefined : await store.get<Work>(keyOf.work(askedWork));
 if (kept) openWork(kept);
-else if (first) open(first.sources, first.name, null, first.content, first.roots, first.lenses ? [first.lenses] : []);
+else if (first) open(first.sources, first.about.name, null, first.content, first.roots, first.lenses ? [first.lenses] : []);
 else {
   await renderLibrary(machines);
   show('library');

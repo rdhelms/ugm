@@ -35,6 +35,14 @@ after(async () => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
+// A browser context in which the app starts with its technical details shown, as a person who turned them on
+// finds it; the checks here use the tools that only the technical details show.
+async function technicalContext(options: Parameters<Browser['newContext']>[0] = {}): Promise<BrowserContext> {
+  const context = await browser.newContext(options);
+  await context.addInitScript(() => localStorage.setItem('ugm-technical', '1'));
+  return context;
+}
+
 async function openApp(context: BrowserContext, query = '?machine=square'): Promise<Page> {
   const page = await context.newPage();
   const errors: string[] = [];
@@ -97,7 +105,7 @@ function scriptedHash(page: Page, tier: 'reference' | 'compiled' | 'closure'): P
 describe('the browser host', () => {
   for (const tier of ['reference', 'compiled', 'closure'] as const) {
     test(`the scripted run of determinism.test.ts gives the golden state hash in the browser (${tier} tier)`, async () => {
-      const context = await browser.newContext();
+      const context = await technicalContext();
       const page = await context.newPage();
       await page.goto(server.url + 'play/');
       assert.equal(await scriptedHash(page, tier), GOLDEN);
@@ -106,7 +114,7 @@ describe('the browser host', () => {
   }
 
   test('a save state taken on one tier restores exactly on the other', async () => {
-    const context = await browser.newContext();
+    const context = await technicalContext();
     const page = await openApp(context);
     assert.equal(await page.getAttribute('#title', 'data-tier'), 'compiled');
     await page.click('#step-frame');
@@ -122,7 +130,7 @@ describe('the browser host', () => {
   });
 
   test('the page can send nothing anywhere', async () => {
-    const context = await browser.newContext();
+    const context = await technicalContext();
     const page = await openApp(context);
     const outcomes = await page.evaluate(async () => {
       const tryIt = async (f: () => Promise<unknown>) => f().then(() => 'sent', () => 'blocked');
@@ -152,7 +160,7 @@ describe('the browser host', () => {
   });
 
   test('runs the square machine in real time and shows its frames', async () => {
-    const context = await browser.newContext();
+    const context = await technicalContext();
     const page = await openApp(context);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 184320 / 2);
     assert.match((await page.textContent('#status'))!, /running/);
@@ -176,7 +184,7 @@ describe('the browser host', () => {
   });
 
   test('keys drive the input ports; pause, step, and step to the next frame', async () => {
-    const context = await browser.newContext();
+    const context = await technicalContext();
     const page = await openApp(context);
     await page.click('#state-panel summary');
     await page.keyboard.down('ArrowDown'); // bit 3 of buttons by default
@@ -201,7 +209,7 @@ describe('the browser host', () => {
   });
 
   test('save states restore the exact state, within a visit and on a later visit', async () => {
-    const context = await browser.newContext();
+    const context = await technicalContext();
     const page = await openApp(context);
     const saved = await pausedState(page);
     await page.click('#snapshot');
@@ -227,7 +235,7 @@ describe('the browser host', () => {
   });
 
   test('save memory is kept between visits', async () => {
-    const context = await browser.newContext();
+    const context = await technicalContext();
     const page = await openApp(context);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 30 * 3072);
     await pause(page);
@@ -255,7 +263,7 @@ describe('the browser host', () => {
   });
 
   test('opens descriptions from files, asks for the root, and loads media the person supplies', async () => {
-    const context = await browser.newContext();
+    const context = await technicalContext();
     const page = await openApp(context);
     const ugm = join(scratch, 'viewer.ugm');
     writeFileSync(ugm, `
@@ -292,7 +300,7 @@ describe('the browser host', () => {
   });
 
   test('typing sets the bits of a declared keyboard: a Z-machine story assembled here prints back each line typed', async () => {
-    const context = await browser.newContext();
+    const context = await technicalContext();
     const page = await openApp(context, '?machine=zmachine');
     await page.selectOption('#root', 'zmachine_v5');
     await page.click('#root-go');
@@ -334,7 +342,7 @@ describe('the browser host', () => {
   // The games are built from machines/kit's components; chip8 runs a program the person supplies.
   for (const [machine, root] of [['sparkfall', 'sparkfall'], ['glide', 'glide'], ['hollow', 'hollow'], ['chip8', 'chip8_vip']]) {
     test(`opens ${machine} from the repository at its lowest level, ${root}, and runs it compiled`, async () => {
-      const context = await browser.newContext();
+      const context = await technicalContext();
       const page = await openApp(context, `?machine=${machine}`);
       assert.match((await page.textContent('#title'))!, new RegExp(`root ${root} — compiled$`));
       const start = await tickOf(page);
@@ -345,7 +353,7 @@ describe('the browser host', () => {
   }
 
   test('plays audio outputs through an AudioWorklet at the declared rate', async () => {
-    const context = await browser.newContext();
+    const context = await technicalContext();
     // Record every audio context the page makes, and tap what reaches each destination.
     await context.addInitScript(() => {
       const w = window as unknown as { taps: { rate: number; analyser: AnalyserNode }[] };
@@ -407,11 +415,12 @@ const pixelAt = (page: Page, x: number, y: number) =>
 
 describe('making in the browser', () => {
   test('edits a copy of a description: an error shows at its file and line, the edit runs, is kept, and exports as files', async () => {
-    const context = await browser.newContext({ acceptDownloads: true });
+    const context = await technicalContext({ acceptDownloads: true });
     const page = await openApp(context);
     await page.click('#make-panel summary');
     await page.click('#make-copy');
-    // The copy is stored before the address changes and the copy opens, so the page is still ready from before.
+    // The copy is stored before the page opens it, so the page is still marked ready from opening square until the
+    // address names the copy.
     await page.waitForURL(/\?work=[0-9a-f]{16}$/);
     await ready(page);
     assert.equal(await page.inputValue('#work-file option:checked'), '0');
@@ -438,12 +447,12 @@ describe('making in the browser', () => {
     await ready(page);
     assert.match(await page.inputValue('#code'), /8'hC0/);
     await page.goto(`${server.url}play/`);
-    await page.waitForSelector('.shelf .card:has(h3:text-is("square copy"))');
-    await page.click('.card:has(h3:text-is("square copy"))');
+    await page.waitForSelector('.shelf .card:has(h3:text-is("Square copy"))');
+    await page.click('.card:has(h3:text-is("Square copy"))');
     await ready(page);
     // Exported, the files are the edited sources, the lenses and the original content.
     const [saved] = await Promise.all([page.waitForEvent('download'), page.click('#work-export')]);
-    assert.equal(saved.suggestedFilename(), 'square-copy.zip');
+    assert.equal(saved.suggestedFilename(), 'Square-copy.zip');
     const files = unzip(readFileSync((await saved.path())!));
     assert.deepEqual([...files.keys()], ['machines/square/square.ugm', 'machines/square/lenses.json', 'machines/square/cartridge.bin']);
     assert.match(files.get('machines/square/square.ugm')!, /8'hC0/);
@@ -452,7 +461,7 @@ describe('making in the browser', () => {
   });
 
   test('edits content through a lens into a mod that holds only the change, applies it, exports it, and edits the running machine', async () => {
-    const context = await browser.newContext({ acceptDownloads: true });
+    const context = await technicalContext({ acceptDownloads: true });
     const page = await openApp(context);
     const background = await pixelAt(page, 28, 20);
     await page.click('#lens-panel summary');
@@ -517,7 +526,7 @@ describe('the site', () => {
 
   test('serves each page with the headers of dist/_headers: the app\'s policy for the app and its worker, a policy that admits no script elsewhere', async () => {
     const app = declaredPolicy(readFileSync(join(root, 'web/index.html'), 'utf8'));
-    const context = await browser.newContext();
+    const context = await technicalContext();
     const page = await context.newPage();
     for (const [path, policy] of [['play/', app], ['play/web/runner.js', app], ['', staticPolicy(app)], ['progress/', staticPolicy(app)], ['articles/', staticPolicy(app)], ['feed.xml', staticPolicy(app)]]) {
       const headers = (await page.goto(server.url + path))!.headers();
@@ -541,7 +550,7 @@ describe('the site', () => {
   });
 
   test('the home, progress and articles pages load without errors and link to each other', async () => {
-    const context = await browser.newContext();
+    const context = await technicalContext();
     for (const path of ['', 'progress/', 'articles/']) {
       const { page, response, errors } = await visit(context, path);
       assert.equal(response.status(), 200, path);
@@ -554,7 +563,7 @@ describe('the site', () => {
   });
 
   test('the progress page shows every claim of every machine, with its result', async () => {
-    const context = await browser.newContext();
+    const context = await technicalContext();
     const { page } = await visit(context, 'progress/');
     const claims = machines().flatMap((m) => m.claims.map((c) => ({ machine: m.name, c })));
     assert.ok(claims.length > 0);
@@ -566,18 +575,58 @@ describe('the site', () => {
     await context.close();
   });
 
-  test('the library shows a card for every description in machines/, and a card opens its description', async () => {
+  test('the app starts without its technical details, shows them when asked, and keeps the choice', async () => {
     const context = await browser.newContext();
+    const page = await openApp(context, '?machine=sparkfall');
+    for (const id of ['#tier', '#title', '#step', '#status', '#state-panel']) assert.equal(await page.isVisible(id), false, id);
+    for (const id of ['#run', '#pause', '#reset', '#snapshot']) assert.equal(await page.isVisible(id), true, id);
+    assert.equal(await page.getAttribute('#technical', 'aria-pressed'), 'false');
+    await page.click('#technical');
+    assert.equal(await page.getAttribute('#technical', 'aria-pressed'), 'true');
+    for (const id of ['#tier', '#title', '#step', '#status', '#state-panel']) assert.equal(await page.isVisible(id), true, id);
+    await page.reload();
+    await ready(page);
+    assert.equal(await page.isVisible('#tier'), true);
+    await context.close();
+  });
+
+  test('a machine that needs content the person supplies says so, and starts again with the file chosen there', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=chip8');
+    await page.waitForSelector('#needs:not([hidden])');
+    const file = join(scratch, 'jump.ch8');
+    writeFileSync(file, Uint8Array.from([0x12, 0x00])); // 1200: jump to 0x200, for ever
+    await page.setInputFiles('#needs input[type="file"]', file);
+    await page.waitForSelector('#needs[hidden]', { state: 'attached' });
+    await page.waitForSelector('#content td:text("jump.ch8, 2 bytes")', { state: 'attached' });
+    await context.close();
+  });
+
+  test('the library puts each description on the shelf that listing.ts gives it', async () => {
+    const context = await browser.newContext();
+    const { page } = await visit(context, 'play/');
+    await page.waitForSelector('#library:not([hidden]) .card');
+    const shelves = await page.$$eval('.shelf', (ss) => ss.map((s) => [s.querySelector('h2')!.textContent, [...s.querySelectorAll('.card h3')].map((h) => h.textContent)]));
+    const listed = machines();
+    const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'Without a screen' } as const;
+    const expected = (Object.keys(titles) as (keyof typeof titles)[]).map((k) => [titles[k], listed.filter((m) => m.shelf === k).map((m) => m.about.name)]).filter(([, names]) => names.length > 0);
+    assert.deepEqual(shelves, expected);
+    assert.equal(await page.isVisible('.card-claims'), false);
+    await context.close();
+  });
+
+  test('the library shows a card for every description in machines/, and a card opens its description', async () => {
+    const context = await technicalContext();
     const { page, errors } = await visit(context, 'play/');
     await page.waitForSelector('#library:not([hidden]) .card');
     const listed = machines();
     const cards = await page.$$eval('.card h3', (hs) => hs.map((h) => h.textContent));
-    assert.deepEqual([...cards].sort(), listed.map((m) => m.name).sort());
+    assert.deepEqual([...cards].sort(), listed.map((m) => m.about.name).sort());
     assert.equal(await page.locator('.kicker.original').count(), listed.filter((m) => m.original).length);
-    await page.click('.card:has(h3:text-is("square"))');
+    await page.click('.card:has(h3:text-is("Square"))');
     await ready(page);
     assert.equal(await page.isHidden('#library'), true);
-    assert.match((await page.textContent('#title'))!, /^square — root square — /);
+    assert.match((await page.textContent('#title'))!, /^Square — root square — /);
     assert.deepEqual(errors, []);
     await context.close();
   });

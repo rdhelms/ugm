@@ -7,10 +7,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { articles, siteInput } from '../web/build.ts';
+import { articles, machines, siteInput } from '../web/build.ts';
+import { parseAbout, shelfOf } from '../web/listing.ts';
 import { claimKey, readHistory, type History } from '../web/site/history.ts';
 import { blocks, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
-import { declaredPolicy, feed, headersFile, principles, progressPage, readReadme, sitePages, staticPolicy, type SiteInput } from '../web/site/pages.ts';
+import { declaredPolicy, EVIDENCE_WORDS, feed, headersFile, homePage, principles, progressPage, readReadme, sitePages, staticPolicy, type SiteInput } from '../web/site/pages.ts';
+import { EVIDENCE_KINDS } from '../src/evidence.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
 import type { Claims } from '../src/evidence.ts';
 
@@ -128,6 +130,7 @@ test('the headers file gives the app its policy, and every other path the policy
   assert.equal(csp('/feed.xml'), scriptless);
   assert.equal(headersFor(rules, '/anything')['x-content-type-options'], 'nosniff');
   assert.equal(headersFor(rules, '/anything')['referrer-policy'], 'no-referrer');
+  assert.equal(headersFor(rules, '/anything')['cache-control'], 'public, max-age=0, must-revalidate, no-transform');
   // A header that two rules give one path is sent with both values, as Cloudflare Pages sends it.
   assert.deepEqual(headersFor(headerRules('/*\n  A: 1\n/x\n  A: 2\n'), '/x'), { a: '1, 2' });
 });
@@ -144,7 +147,10 @@ const claims = (passing: number): Claims => ({
 
 function fixtureInput(history: History | null, arts = [parseArticle('2026-11-27-first.md', '# First\n\nThe summary.\n\nBody.\n')]): SiteInput {
   const real = siteInput(join(tmpdir(), 'no-articles-here'));
-  return { ...real, machines: [{ name: 'cpu', claims: claims(4) }, { name: 'game', claims: { machine: 'game', original: true, claims: [] } }], articles: arts, history };
+  return { ...real, machines: [
+    { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'] }, shelf: 'inspect' },
+    { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [] }, shelf: 'ready' },
+  ], articles: arts, history };
 }
 
 const point = (hash: string, date: string, passing: number, boundary = false) => ({ hash, date, subject: `commit ${hash}`, passing, total: 4, unit: 'opcode', boundary });
@@ -241,4 +247,36 @@ test('the history of a claim comes from the commits that change it; a shallow ch
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the library\'s shelf for a description follows from what its first root shows and needs', () => {
+  assert.equal(shelfOf({ video: [], media: [] }, {}), 'inspect');
+  assert.equal(shelfOf({ video: [{}], media: [] }, {}), 'ready');
+  assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart' }] }, { cart: 1 }), 'ready');
+  assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart' }, { name: 'disk' }] }, { cart: 1 }), 'supply');
+});
+
+test('an about.json gives a machine\'s name, summary, games, and the machines it is part of, and nothing else', () => {
+  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [] });
+  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.', games: ['G'], partOf: ['P'] }, 'f').games, ['G']);
+  assert.throws(() => parseAbout({ machine: 'm', name: 'M' }, 'f'), /f: summary is not a non-empty string/);
+  assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', games: [''] }, 'f'), /games is not a list/);
+  assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', title: 'T' }, 'f'), /unknown field "title"/);
+});
+
+test('every directory of machines/ has an about.json that names it', () => {
+  for (const m of machines()) assert.equal(m.about.machine, m.name);
+});
+
+test('the home page says what UGM is in plain words first, then the README\'s own words, and the meaning of every kind of evidence', () => {
+  const html = homePage(fixtureInput(null), 'p');
+  assert.match(html, /<li class="chip part">A &lt;processor&gt;<\/li>/);
+  assert.match(html, /<li><h4>Game<\/h4><p>Made here\.<\/p><p class="machine-links"><a href="\/play\/\?machine=game">Play<\/a><\/p><\/li>/);
+  assert.match(html, /<p class="title-head">Used in<\/p><ul class="title-list"><li>A &amp; B<\/li><\/ul>/);
+  const readme = readReadme(siteInput(join(tmpdir(), 'no-articles-here')).readme);
+  assert.ok(html.indexOf('id="how"') < html.indexOf('id="technical"'));
+  assert.ok(html.indexOf('id="technical"') < html.lastIndexOf(readme.tagline)); // the first is the page's description
+  for (const name of ['The idea', 'What we hold to']) assert.ok(html.indexOf(`>${name}</h2>`) > html.indexOf('id="technical"'), name);
+  assert.deepEqual(Object.keys(EVIDENCE_WORDS).sort(), [...EVIDENCE_KINDS].sort());
+  for (const kind of EVIDENCE_KINDS) assert.match(html, new RegExp(`id="evidence-${kind}"`));
 });

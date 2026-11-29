@@ -16,14 +16,18 @@
 <input id="file" type="file" accept=".ugm,.json" multiple hidden>
 <main id="main">
 <p id="error" role="alert" hidden></p>
+<!-- Technical details: the tools and data for inspecting how a description runs. Off by default; every element
+     with the class "tech" is shown only while it is on (app.ts). -->
+<p class="wrap mode"><button id="technical" class="switch" aria-pressed="false"><span class="switch-track" aria-hidden="true"></span>Technical details</button></p>
 
 <section id="library" class="wrap" hidden>
   <header class="page-head">
     <p class="eyebrow">Play</p>
     <h1>The library</h1>
-    <p class="lede">Every description in the repository, run in this browser by one runtime. A machine made in UGM starts with its own content; any other runs the content you supply, which stays in this browser.</p>
-    <p class="actions"><label class="button" for="file">Open .ugm files…</label></p>
-    <p class="note">To make a game, open any description and choose Edit a copy under Description.</p>
+    <p class="lede">Pick something to play. It all runs in your browser.</p>
+    <p class="note tech">Every description in the repository, run in this browser by one runtime. A machine made in UGM starts with its own content; any other runs the content you supply, which stays in this browser.</p>
+    <p class="actions tech"><label class="button" for="file">Open .ugm files…</label></p>
+    <p class="note">To make your own game, open anything and choose Edit a copy under Edit the code. <a href="/#words">Glossary</a></p>
   </header>
   <div id="shelves"></div>
 </section>
@@ -33,15 +37,15 @@
     <a class="back" href="/play/">Library</a>
     <div class="player-title">
       <h1 id="name"></h1>
-      <p id="title"></p>
+      <p id="title" class="tech"></p>
     </div>
     <div class="player-options">
-      <label class="field">Tier <select id="tier">
+      <label class="field tech">Tier <select id="tier">
         <option value="compiled" selected>compiled for the repository's descriptions, else closure tree</option>
         <option value="closure">closure tree</option>
         <option value="reference">reference interpreter</option>
       </select></label>
-      <span id="root-choice" class="field" hidden><label>Root component <select id="root"></select></label> <button id="root-go" class="button small">Open</button></span>
+      <span id="root-choice" class="field tech" hidden><label>Root component <select id="root"></select></label> <button id="root-go" class="button small">Open</button></span>
     </div>
   </header>
 
@@ -53,7 +57,7 @@
       <button id="run" class="tool" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z"/></svg><span>Run</span></button>
       <button id="pause" class="tool" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3h3v10H4zM9 3h3v10H9z"/></svg><span>Pause</span></button>
     </div>
-    <div class="group" role="group" aria-label="Step">
+    <div class="group tech" role="group" aria-label="Step">
       <label class="step-ticks"><input id="step-ticks" type="number" min="1" value="1" aria-label="Ticks per step"><span>ticks</span></label>
       <button id="step" class="tool"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3v10l7-5zM11 3h2v10h-2z"/></svg><span>Step</span></button>
       <button id="step-frame" class="tool"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3v10l5-5zM8 3v10l5-5zM13 3h1.5v10H13z"/></svg><span>Next frame</span></button>
@@ -69,14 +73,14 @@
       <button id="snapshot" class="tool"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h8a1 1 0 0 1 1 1v12l-5-3-5 3v-12a1 1 0 0 1 1-1z"/></svg><span>Save state</span></button>
       <button id="sound" class="tool accent" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3.5v11L5 10H2zM11 5.2a4 4 0 0 1 0 5.6l-1-1a2.6 2.6 0 0 0 0-3.6zM12.8 3.4a6.5 6.5 0 0 1 0 9.2l-1-1a5 5 0 0 0 0-7.2z"/></svg><span>Turn sound on</span></button>
     </div>
-    <span id="status" aria-live="off"></span>
+    <span id="status" class="tech" aria-live="off"></span>
   </section>
 
   <div class="tools">
     <details id="make-panel" class="panel">
-      <summary>Description</summary>
+      <summary>Edit the code</summary>
       <div id="make-start">
-        <p class="note">Change this description, or make a game from it, in a copy that is kept only in this browser until you export it. You can also open a description from .ugm files (and its lenses.json) on this computer; they are never uploaded.</p>
+        <p class="note">Every game and machine here is written in UGM's own language. Edit a copy to change it or to start a new game. The copy stays in your browser until you export it. You can also open .ugm files (and a lenses.json) from your computer.</p>
         <p class="row"><button id="make-copy" class="button small primary">Edit a copy</button> <label class="button small" for="file">Open files…</label></p>
       </div>
       <div id="make-work" hidden>
@@ -97,8 +101,8 @@
     </details>
 
     <details id="lens-panel" class="panel" hidden>
-      <summary>Lenses</summary>
-      <p class="note">Change this machine's content through its lenses. Your changes are kept as a mod, which holds only what you changed and applies to the content when the machine starts.</p>
+      <summary>Change this game</summary>
+      <p class="note">Edit this game's content, like its pictures and numbers. Your changes are saved as a mod, which holds only what you changed and is applied when the game starts.</p>
       <p class="row"><label class="field">Lens <select id="lens"></select></label> <span id="lens-about" class="muted mono"></span></p>
       <p class="row"><label class="field">Show <select id="lens-source">
         <option value="start" selected>the content the machine starts with</option>
@@ -131,19 +135,19 @@
     </details>
 
     <details open class="panel">
-      <summary>Content</summary>
-      <p class="note">Content you supply is kept only in this browser. It is never uploaded.</p>
+      <summary>Game files</summary>
+      <p class="note">The files this machine runs, such as a game. Anything you load stays in your browser.</p>
       <div class="scroll"><table id="content"><thead><tr><th>Kind</th><th>Name</th><th>Holds</th><th>Kept here</th><th></th></tr></thead><tbody></tbody></table></div>
     </details>
 
     <details class="panel">
-      <summary>Input</summary>
-      <p class="note">Each bit of each input port can be bound to a key and a gamepad control.</p>
+      <summary>Controls</summary>
+      <p class="note">Which keys and gamepad buttons do what. To change one, click it and press the key or button you want.</p>
       <div class="scroll"><table id="bindings"><thead><tr><th>Port</th><th>Bit</th><th>Key</th><th>Gamepad</th><th>Held</th></tr></thead><tbody></tbody></table></div>
       <button id="bindings-reset" class="button small">Default bindings</button>
     </details>
 
-    <details id="state-panel" class="panel">
+    <details id="state-panel" class="panel tech">
       <summary>State</summary>
       <p id="state-head" class="mono"></p>
       <div class="scroll"><table id="state"><thead><tr><th>Kind</th><th>Path</th><th>Width</th><th>Value</th></tr></thead><tbody></tbody></table></div>
@@ -155,7 +159,7 @@
       <div class="scroll"><pre id="mem-view"></pre></div>
     </details>
 
-    <details class="panel">
+    <details class="panel tech">
       <summary>Host interface</summary>
       <div class="scroll"><pre id="info"></pre></div>
     </details>

@@ -14,6 +14,7 @@ import { elaborate, parseLenses } from '../src/index.ts';
 import { parseClaims, type Claim } from '../src/evidence.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
+import { parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
 import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
@@ -26,7 +27,7 @@ type Sources = { file: string; text: string }[];
 
 // The original content that a machine directory may hold: when its claims.json says the machine is original,
 // the files that its lenses.json names as the content of the root's storages (storage name -> file name).
-// Every other file of a machine directory besides its .ugm sources, claims.json and lenses.json is content
+// Every other file of a machine directory besides its .ugm sources, claims.json, lenses.json, and about.json is content
 // that the repository must not hold (test/legal.test.ts).
 export function declaredContent(dir: string, sources: Sources): { root: string; files: Record<string, string> } | null {
   const claims = join(dir, 'claims.json');
@@ -46,6 +47,8 @@ export type Machine = {
   lenses: { file: string; text: string } | null; // its lenses.json, as written
   original: boolean; // its claims.json says it was made in UGM
   claims: Claim[]; // the claims of its claims.json
+  about: About; // its about.json
+  shelf: Shelf; // what a person can do with its first root (shelfOf)
 };
 
 // Every directory of machines/ that holds .ugm files, with its sources and its original content.
@@ -73,8 +76,22 @@ export function machines(): Machine[] {
       const claims = claimsOf(join(dir, d));
       const lensFile = join(dir, d, 'lenses.json');
       const lenses = existsSync(lensFile) ? { file: `machines/${d}/lenses.json`, text: readFileSync(lensFile, 'utf8') } : null;
-      return { name: d, sources, roots: roots(sources, own), content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [] };
+      const rootNames = roots(sources, own);
+      const host = elaborate(sources, rootNames[0]).host;
+      const kept = content?.root === rootNames[0] ? content.storages : {};
+      return {
+        name: d, sources, roots: rootNames, content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [],
+        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept),
+      };
     });
+}
+
+// A machine directory's about.json, which every directory of machines/ holds; its `machine` names the directory.
+export function aboutOf(dir: string): About {
+  const file = join(dir, 'about.json');
+  const about = parseAbout(JSON.parse(readFileSync(file, 'utf8')), file);
+  if (about.machine !== dir.split(/[\\/]/).at(-1)) throw new Error(`${file}: machine is "${about.machine}", not the directory's name`);
+  return about;
 }
 
 function claimsOf(dir: string) {
@@ -109,7 +126,10 @@ export function articles(dir = join(root, 'articles')): Article[] {
 // What the site's pages are generated from.
 export function siteInput(articlesDir?: string): SiteInput {
   const names = readdirSync(join(root, 'machines')).filter((d) => statSync(join(root, 'machines', d)).isDirectory()).sort();
-  const machineClaims: MachineClaims[] = names.map((name) => ({ name, claims: claimsOf(join(root, 'machines', name)) }));
+  const listed = new Map(machines().map((m) => [m.name, m]));
+  const machineClaims: MachineClaims[] = names.map((name) => ({
+    name, claims: claimsOf(join(root, 'machines', name)), about: listed.get(name)?.about ?? null, shelf: listed.get(name)?.shelf ?? null,
+  }));
   return {
     readme: readFileSync(join(root, 'README.md'), 'utf8'),
     licence: (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { license: string }).license,
