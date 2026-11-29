@@ -10,5 +10,122 @@
     "Castlevania",
     "Super Mario Bros. 3",
     "Battletoads"
-  ]
+  ],
+  "parts": {
+    "nes": {
+      "name": "NES console",
+      "about": "The console’s board: its chips, its memories, the controller ports and the cartridge slot.",
+      "members": {
+        "cpu": "Processor and sound (2A03)",
+        "ppu": "Picture processor (2C02)",
+        "cart": "Cartridge",
+        "tv": "Television",
+        "speaker": "Speaker",
+        "port1": "Controller port 1",
+        "port2": "Controller port 2",
+        "ram": "Work memory",
+        "ciram": "Background memory"
+      }
+    },
+    "rp2a03": {
+      "name": "Processor and sound (2A03)",
+      "about": "Nintendo’s main chip: a 6502 processor core and a sound unit, with sprite copying and controller reads.",
+      "members": {
+        "core": "6502 processor core",
+        "sound": "Sound unit"
+      }
+    },
+    "rp2c02": {
+      "name": "Picture processor (2C02)",
+      "about": "Draws the background and sprites, one pixel each tick, and tells the processor when a frame ends.",
+      "members": {
+        "oam": "Sprite table",
+        "sec": "Sprites on next line",
+        "palette": "Palette",
+        "spr_lo": "Sprite pattern, low bits",
+        "spr_hi": "Sprite pattern, high bits",
+        "spr_attr": "Sprite attributes",
+        "spr_x": "Sprite positions"
+      }
+    },
+    "apu": {
+      "name": "Sound unit",
+      "about": "Makes the five sound channels — two pulse waves, a triangle, noise and samples — and mixes them.",
+      "members": {
+        "written": "Sound registers",
+        "length": "Length counters",
+        "timer": "Channel timers",
+        "period": "Periods",
+        "step": "Sequencer steps",
+        "env_start": "Envelope restarts",
+        "env_divider": "Envelope dividers",
+        "env_decay": "Envelope levels",
+        "sweep_divider": "Sweep dividers",
+        "sweep_reload": "Sweep reloads"
+      }
+    },
+    "cartridge": {
+      "name": "Cartridge",
+      "about": "The game’s file and the circuit board it is on, which decides what the processor and picture processor see.",
+      "members": {
+        "file": "Game file",
+        "chr_ram": "Picture RAM",
+        "wram": "Work RAM",
+        "battery_ram": "Battery RAM",
+        "nrom": "NROM board",
+        "sxrom": "SxROM board (MMC1)",
+        "uxrom": "UxROM board",
+        "cnrom": "CNROM board",
+        "txrom": "TxROM board (MMC3)",
+        "axrom": "AxROM board",
+        "gxrom": "GxROM board"
+      }
+    },
+    "board_nrom": {
+      "name": "NROM board",
+      "about": "The simplest board: the game’s ROM, with nothing switched."
+    },
+    "board_sxrom": {
+      "name": "SxROM board (MMC1)",
+      "about": "Switches banks of ROM through a chip written one bit at a time."
+    },
+    "board_uxrom": {
+      "name": "UxROM board",
+      "about": "Switches the lower half of the program ROM."
+    },
+    "board_cnrom": {
+      "name": "CNROM board",
+      "about": "Switches the picture ROM."
+    },
+    "board_txrom": {
+      "name": "TxROM board (MMC3)",
+      "about": "Switches small banks of ROM, and counts lines on the screen to interrupt the processor.",
+      "members": {
+        "r": "Bank registers"
+      }
+    },
+    "board_axrom": {
+      "name": "AxROM board",
+      "about": "Switches all of the program ROM at once, and picks one screen of background."
+    },
+    "board_gxrom": {
+      "name": "GxROM board",
+      "about": "Switches the program and picture ROM together."
+    },
+    "standard_controller": {
+      "name": "Controller",
+      "about": "The standard controller: it reads its eight buttons into a shift register."
+    },
+    "ntsc_tv": {
+      "name": "Television",
+      "about": "Turns the picture processor’s colour numbers into the colours of an NTSC television.",
+      "members": {
+        "picture": "Picture"
+      }
+    },
+    "audio_sampler": {
+      "name": "Speaker",
+      "about": "Takes samples of the sound chip’s output for the host to play."
+    }
+  }
 }

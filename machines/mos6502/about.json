@@ -9,5 +9,33 @@
     "NES (inside its 2A03 chip)",
     "Commodore 64 (as the 6510, a variant)",
     "Atari 2600 (as the 6507, a variant)"
-  ]
+  ],
+  "parts": {
+    "mos6502": {
+      "name": "6502 processor",
+      "about": "Runs 6502 machine code, one bus cycle at a time."
+    },
+    "mos6502_isa": {
+      "name": "6502, instruction by instruction",
+      "about": "The 6502 described a whole instruction at a time, checked against the cycle-by-cycle description.",
+      "members": {
+        "m": "Memory"
+      }
+    },
+    "mos6502_bench": {
+      "name": "6502 test bench",
+      "about": "The processor with 64 KiB of memory, for running its tests.",
+      "members": {
+        "cpu": "Processor",
+        "ram": "Memory"
+      }
+    },
+    "ram64k": {
+      "name": "Memory",
+      "about": "64 KiB of memory that the processor reads and writes.",
+      "members": {
+        "m": "Memory"
+      }
+    }
+  }
 }

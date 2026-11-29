@@ -8,5 +8,40 @@
     "Space Invaders by David Winter",
     "Tetris by Fran Dachille",
     "Blinky by Hans Christian Egeberg (SUPER-CHIP)"
-  ]
+  ],
+  "parts": {
+    "chip8": {
+      "name": "CHIP-8 virtual machine",
+      "about": "Runs CHIP-8 programs: it reads instructions from memory, draws sprites on the display and keeps two timers.",
+      "members": {
+        "ram": "Memory",
+        "program": "Program as loaded",
+        "v": "Registers V0–VF",
+        "stack": "Return stack",
+        "rpl": "Saved flags",
+        "fb": "Display"
+      }
+    },
+    "chip8_vip": {
+      "name": "CHIP-8 as on the COSMAC VIP",
+      "about": "CHIP-8 with the behaviours of the original interpreter of 1977.",
+      "members": {
+        "m": "CHIP-8 virtual machine"
+      }
+    },
+    "chip8_schip": {
+      "name": "SUPER-CHIP 1.1",
+      "about": "CHIP-8 with the larger screen and extra instructions of SUPER-CHIP.",
+      "members": {
+        "m": "CHIP-8 virtual machine"
+      }
+    },
+    "chip8_vip_extended": {
+      "name": "CHIP-8, modern behaviours",
+      "about": "CHIP-8 with the behaviours that most later interpreters chose.",
+      "members": {
+        "m": "CHIP-8 virtual machine"
+      }
+    }
+  }
 }

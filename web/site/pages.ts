@@ -7,6 +7,9 @@ import type { Claim, Claims, EvidenceKind, Origin, OriginKind } from '../../src/
 import { claimKey, type History, type Point } from './history.ts';
 import { blocks, escape, inline, type Article } from './markdown.ts';
 import type { About, Shelf } from '../listing.ts';
+import { HOST_KINDS, sizeText, type HostKind, type Part, type viewsOf } from '../diagram.ts';
+import { figureOf, type Graph } from '../drawing.ts';
+import { TIERS } from '../protocol.ts';
 
 // The origin at which the site is served; every absolute URL the site generates starts with it.
 export const ORIGIN = 'https://ugm.daventry.io';
@@ -16,7 +19,8 @@ export const REPOSITORY = 'https://github.com/rdhelms/ugm';
 export const APP = 'play/';
 
 // claims null: the directory holds no claims.json. about and shelf null: the directory holds no description.
-export type MachineClaims = { name: string; claims: Claims | null; about: About | null; shelf: Shelf | null };
+export type Drawing = ReturnType<typeof viewsOf>;
+export type MachineClaims = { name: string; claims: Claims | null; about: About | null; shelf: Shelf | null; drawing?: Drawing | null };
 
 export type SiteInput = {
   readme: string; // README.md
@@ -393,34 +397,19 @@ const DIFFERENT: [string, string][] = [
 const names = (list: MachineClaims[]) => list.map((m) => m.about!.name);
 const playLink = (m: MachineClaims) => `/${APP}?machine=${encodeURIComponent(m.name)}`;
 
-// The layers of UGM, from the games a person plays down to the programs that host the engine, with the evidence
-// beside them. Every machine named in it comes from machines/, so it shows what the repository holds.
+// UGM's own diagram (ugmGraph), with the machines that each kind of description holds beneath it.
 function layers(input: SiteInput, claims: number): string {
   const described = input.machines.filter((m) => m.about && m.shelf);
   const systems = described.filter((m) => m.shelf === 'supply');
   const made = described.filter((m) => m.claims?.original && m.shelf === 'ready');
   const parts = described.filter((m) => m.shelf === 'inspect');
-  const chips = (list: string[], kind = '') => `<ul class="chips-row">${list.map((n) => `<li class="chip${kind}">${escape(n)}</li>`).join('')}</ul>`;
-  const group = (label: string, list: string[], kind = '') => (list.length ? `<div class="layer-group"><p class="layer-group-label">${escape(label)}</p>${chips(list, kind)}</div>` : '');
-  const join = (text: string) => `<p class="layer-join" aria-hidden="true"><span>${escape(text)}</span></p>`;
-  return `<figure class="layers" aria-labelledby="how">
-<div class="layers-main">
-<div class="layer layer-files"><p class="layer-title">Your game files</p><p class="layer-text">Cartridges, programs, and stories that you own. UGM includes none of them, and they stay on your computer.</p></div>
-${join('are loaded into')}
-<div class="layer layer-machines"><p class="layer-title">Machines, each written as a description in one language</p>
-${group('Systems', names(systems))}${group('Made in UGM', names(made), ' made')}${group('Parts', names(parts), ' part')}</div>
-${join('are all read by')}
-<div class="layer layer-engine"><p class="layer-title">One engine</p>
-<div class="engine-parts"><p><strong>The reference interpreter</strong> defines what every description means.</p><p><strong>Faster ways to run</strong> (the closure tree and the compiled tier) must give exactly the same results, and are checked against it.</p></div></div>
-${join('which reaches the outside world only through')}
-<div class="layer layer-boundary"><p class="layer-title">The host boundary</p>${chips(['Pixels', 'Sound', 'Input', 'Storage', 'Time'], ' plain')}</div>
-${join('which is used by')}
-<div class="layer layer-hosts">${chips(['This website', 'The project’s tests', 'Any other program'], ' host')}</div>
-</div>
-<aside class="layers-evidence" aria-label="Evidence"><p class="layer-title">Evidence</p>
-<p>Each claim rests on tests written for the original hardware, a recording of the original running, or the original’s own code.</p>
-<p class="evidence-n"><span>${claims}</span> claims, each rerun on every change</p>
-<p><a href="/progress/">See every result</a></p></aside>
+  const chip = (m: MachineClaims, kind: string) => `<li class="chip${kind}">${m.drawing ? `<a href="/${machinePath(m.name)}">${escape(m.about!.name)}</a>` : escape(m.about!.name)}</li>`;
+  const group = (label: string, list: MachineClaims[], kind = '') => (list.length ? `<div class="layer-group"><p class="layer-group-label">${escape(label)}</p><ul class="chips-row">${list.map((m) => chip(m, kind)).join('')}</ul></div>` : '');
+  return `<figure class="ugm-drawing" aria-labelledby="how">
+<div class="dg-frame">${figureOf(ugmGraph(input, claims), 'ugm', 'How UGM is built: descriptions are elaborated into one Design, which one runtime runs in any of three tiers, reaching the hosts only through the host boundary; every claim of accuracy is rerun as evidence.', (h) => h)}</div>
+<figcaption class="layers-caption"><p>Each machine is drawn the same way, from its own description. Select one to see how it is built.</p>
+${group('Systems', systems)}${group('Made in UGM', made, ' made')}${group('Parts', parts, ' part')}
+<p class="layers-evidence-line"><span>${claims}</span> claims, each rerun on every change. <a href="/progress/">See every result</a></p></figcaption>
 </figure>`;
 }
 
@@ -433,10 +422,11 @@ function gamesAndSystems(input: SiteInput): string {
   const parts = described.filter((m) => m.shelf === 'inspect');
   const list = (items: string[]) => `<ul class="title-list">${items.map((x) => `<li>${escape(x)}</li>`).join('')}</ul>`;
   const card = (m: MachineClaims, body: string, links: string) => `<li><h4>${escape(m.about!.name)}</h4><p>${escape(m.about!.summary)}</p>${body}<p class="machine-links">${links}</p></li>`;
-  const results = (m: MachineClaims) => ((m.claims?.claims.length ?? 0) > 0 ? `<a href="/progress/#${anchor(m.name, '')}">Test results</a>` : '');
+  const results = (m: MachineClaims) => [m.drawing ? `<a href="/${machinePath(m.name)}">How it is built</a>` : '',
+    (m.claims?.claims.length ?? 0) > 0 ? `<a href="/progress/#${anchor(m.name, '')}">Test results</a>` : ''].filter(Boolean).join('<span aria-hidden="true"> · </span>');
   return `<div class="catalog">
 ${made.length ? `<section aria-labelledby="made"><h3 id="made">Made in UGM</h3><p class="catalog-note">Included with UGM, and ready to play.</p>
-<ul class="machine-cards">${made.map((m) => card(m, '', `<a href="${playLink(m)}">Play</a>`)).join('')}</ul></section>` : ''}
+<ul class="machine-cards">${made.map((m) => card(m, '', [`<a href="${playLink(m)}">Play</a>`, results(m)].filter(Boolean).join('<span aria-hidden="true"> · </span>'))).join('')}</ul></section>` : ''}
 ${systems.length ? `<section aria-labelledby="systems"><h3 id="systems">Systems: bring your own games</h3><p class="catalog-note">A game named here was made for that system. No game has been checked one by one. How closely UGM matches each system is measured by its tests.</p>
 <ul class="machine-cards">${systems.map((m) => card(m, m.about!.games.length ? `<p class="title-head">Games made for it include</p>${list(m.about!.games)}` : '', [`<a href="${playLink(m)}">Open</a>`, results(m)].filter(Boolean).join('<span aria-hidden="true"> · </span>'))).join('')}</ul></section>` : ''}
 ${parts.length ? `<section aria-labelledby="parts"><h3 id="parts">Parts, and the machines that use them</h3><p class="catalog-note">Each part can be run and inspected on its own. A machine named here is described in UGM only if it is listed above.</p>
@@ -567,6 +557,103 @@ ${entries.map((e) => `<entry>
 `;
 }
 
+// ----- machines --------------------------------------------------------------------------------------------------
+
+export const machinePath = (name: string): string => `machines/${name}/`;
+const partAnchor = (path: string): string => `part-${(path || 'root').replace(/[^A-Za-z0-9_-]/g, '-')}`;
+
+const LEGEND: [string, string][] = [
+  ['part', 'A part. A number in its corner counts the parts inside it; select it to see them.'],
+  ['memory', 'A memory, with its size.'],
+  ['host', 'What crosses the host boundary: pictures, sound, buttons, keys, media and saves.'],
+  ['edge', 'A connection: what one side computes is read by the other. Point at it to see the signals.'],
+];
+
+function legend(): string {
+  const swatch = (k: string) => `<svg class="dg-swatch" viewBox="0 0 28 16" aria-hidden="true">${k === 'edge'
+    ? '<path class="dg-edge" d="M2 8H24"/><path class="dg-arrow" d="M20 4.5L26 8L20 11.5z"/>'
+    : `<g class="dg-${k}"><rect class="dg-box" x="1" y="2" width="26" height="12" rx="${k === 'host' ? 6 : k === 'memory' ? 2 : 4}"/></g>`}</svg>`;
+  return `<ul class="dg-legend">${LEGEND.map(([k, t]) => `<li>${swatch(k)}<span>${escape(t)}</span></li>`).join('')}</ul>`;
+}
+
+function stateText(p: Part): string {
+  const bits = p.bits;
+  const regs = p.registers > 0 ? `${plural(p.registers, 'register')}` : '';
+  const total = bits >= 8192 ? sizeText(8, Math.round(bits / 8)) : plural(bits, 'bit');
+  return bits > 0 ? `${regs ? `${regs}; ` : ''}${total} of its own state` : '';
+}
+
+// One part of a machine, and the parts inside it, as a list that a person opens part by part. The page runs no
+// script: a part opens when it is the page's target (its heading's link, or its box in a drawing), and the parts
+// that hold it open with it.
+function partItem(p: Part, d: Drawing, machine: string, up: string): string {
+  const view = d.views.find((v) => v.part === p);
+  const named = p.name && p.name !== p.component ? `${p.name} · ${p.component}` : p.component;
+  const state = stateText(p);
+  const id = partAnchor(p.path);
+  return `<li class="part" id="${id}"><a class="part-head" href="#${id}"><span class="part-title">${escape(p.title)}</span><code class="part-name">${escape(named)}</code>${p.about ? `<span class="part-about">${escape(p.about)}</span>` : ''}</a>
+<div class="part-body">${view ? figureOf(view.graph, `${machine}-${id}`, `Inside ${p.title}`, (h) => `#${partAnchor(h)}`) : ''}${state ? `<p class="part-state">${escape(state)}</p>` : ''}${p.children.length ? `<ul class="parts">${p.children.map((c) => partItem(c, d, machine, id)).join('')}</ul>` : ''}<p class="part-close"><a href="#${up}">Close</a></p></div></li>`;
+}
+
+export function machinePage(input: SiteInput, m: MachineClaims, policy: string): string {
+  const d = m.drawing!;
+  const about = m.about!;
+  const top = d.views.find((v) => v.part === d.top);
+  const chain: Part[] = [];
+  for (let p: Part | undefined = d.root; p && p !== d.top; p = p.children[0]) chain.push(p);
+  const links = [m.shelf !== 'inspect' ? `<a class="button primary" href="${playLink(m)}">${m.shelf === 'ready' ? 'Play' : 'Open'}</a>` : '',
+    (m.claims?.claims.length ?? 0) > 0 ? `<a class="button" href="/progress/#${anchor(m.name, '')}">Test results</a>` : ''].filter(Boolean).join('');
+  const clock = top?.graph.note ? `<p class="dg-note">Its clock runs at ${escape(top.graph.note)}.</p>` : '';
+  const main = `<div class="wrap">
+<header class="page-head"><p class="eyebrow">Machine</p><h1>${escape(about.name)}</h1><p class="lede">${escape(about.summary)}</p>${links ? `<p class="actions">${links}</p>` : ''}</header>
+<section class="machine-section" aria-labelledby="built"><h2 id="built" class="section-title">How it is built</h2>
+<p class="section-lede"><strong>${escape(d.top.title)}.</strong>${d.top.about ? ` ${escape(d.top.about)}` : ''}${chain.length ? ` Its description, <code>${escape(d.root.component)}</code>, holds it${chain.length > 1 ? ` inside ${chain.slice(1).map((p) => `<code>${escape(p.component)}</code>`).join(', ')}` : ''}.` : ''} The drawing is made from the description itself.</p>
+<figure class="dg-frame">${top ? figureOf(top.graph, `${m.name}-top`, `How the ${about.name} is built`, (h) => `#${partAnchor(h)}`) : ''}${clock}</figure>
+${legend()}</section>
+${d.top.children.length ? `<section class="machine-section" aria-labelledby="parts"><h2 id="parts" class="section-title">Its parts</h2><p class="section-lede">Open a part to see what it holds.</p>
+<ul class="parts">${d.top.children.map((c) => partItem(c, d, m.name, 'parts')).join('')}</ul></section>` : ''}
+</div>`;
+  return page({ path: machinePath(m.name), title: `${escape(about.name)} · UGM`, description: escape(about.summary), policy, licence: input.licence, main });
+}
+
+// ----- UGM's own diagram -----------------------------------------------------------------------------------------
+
+// UGM drawn in the language of the machines' diagrams: descriptions, elaboration, the tiers of the runtime (from
+// protocol.ts), the host boundary (its kinds from diagram.ts), the hosts, and the evidence beside them.
+export function ugmGraph(input: SiteInput, claims: number): Graph {
+  const described = input.machines.filter((m) => m.about && m.shelf);
+  const count = (shelf: Shelf, original?: boolean) => described.filter((m) => m.shelf === shelf && (original === undefined || (m.claims?.original ?? false) === original)).length;
+  const n = (k: number, unit: string) => plural(k, unit);
+  return {
+    note: '',
+    edges: [
+      { from: 'descriptions', to: 'elaboration', both: false, tip: 'source text' },
+      { from: 'elaboration', to: 'runtime', both: false, tip: 'one flat, checked Design' },
+      { from: 'runtime', to: 'boundary', both: true, tip: 'pixels, sound and saves out · buttons, keys, media and time in' },
+      { from: 'boundary', to: 'hosts', both: true, tip: 'the only way in or out' },
+      { from: 'runtime', to: 'evidence', both: false, tip: 'claims rerun on every change' },
+    ],
+    nodes: [
+      { id: 'descriptions', kind: 'group', side: 'in', title: 'Descriptions', detail: 'one language', tip: 'Every machine, written as a description in one language', children: [
+        { id: 'systems', kind: 'part', title: 'Systems', detail: n(count('supply'), 'machine'), tip: 'Consoles, computers and virtual machines that run games a person supplies', href: '#systems' },
+        { id: 'made', kind: 'part', title: 'Made in UGM', detail: n(count('ready', true), 'game'), tip: 'Games made in UGM, ready to play', href: '#made' },
+        { id: 'parts', kind: 'part', title: 'Parts', detail: n(count('inspect'), 'part'), tip: 'Processors and other parts, run and inspected on their own', href: '#parts' },
+      ] },
+      { id: 'elaboration', kind: 'stage', title: 'Elaboration', detail: 'names, widths, one Design', tip: 'Resolves every name, checks every width, and flattens the parts into one Design' },
+      { id: 'runtime', kind: 'group', title: 'One runtime', detail: 'three tiers, one meaning', tip: 'Every way of running a Design gives the same states and outputs', children:
+        TIERS.map((t) => ({ id: `tier-${t.choice}`, kind: 'stage' as const, title: t.name[0].toUpperCase() + t.name.slice(1), detail: '', tip: t.about })) },
+      { id: 'evidence', kind: 'part', title: 'Evidence', detail: n(claims, 'claim'), tip: 'Each claim rests on tests for the original, a recording of it, or its own code', href: '/progress/' },
+      { id: 'boundary', kind: 'group', title: 'The host boundary', detail: 'the only way in or out', tip: 'The single interface between the runtime and the world', children:
+        (Object.keys(HOST_KINDS) as HostKind[]).map((k) => ({ id: `host-${k}`, kind: 'host' as const, icon: k, title: HOST_KINDS[k].name, detail: k, tip: HOST_KINDS[k].about })) },
+      { id: 'hosts', kind: 'group', side: 'out', title: 'Hosts', detail: 'programs that use UGM', tip: 'Your game files stay with the host', children: [
+        { id: 'site', kind: 'part', title: 'This website', detail: 'play/', tip: 'Runs every machine in your browser', href: `/${APP}` },
+        { id: 'tests', kind: 'part', title: 'The tests', detail: 'npm test', tip: 'Run every claim' },
+        { id: 'other', kind: 'part', title: 'Any other program', detail: '', tip: 'Anything that drives the host boundary' },
+      ] },
+    ],
+  };
+}
+
 // ----- the whole site --------------------------------------------------------------------------------------------
 
 // Every file of the site that is not one of the app's modules: path in dist/ -> content.
@@ -581,6 +668,7 @@ export function sitePages(input: SiteInput): Map<string, string> {
   out.set('progress/index.html', progressPage(input, policy));
   out.set('articles/index.html', articlesIndex(input, policy));
   for (const a of input.articles) out.set(`articles/${a.slug}/index.html`, articlePage(input, a, policy));
+  for (const m of input.machines) if (m.about && m.drawing) out.set(`${machinePath(m.name)}index.html`, machinePage(input, m, policy));
   out.set('feed.xml', feed(input));
   if (!input.appPage.includes(NAV_MARK)) throw new Error(`web/index.html has no ${NAV_MARK}`);
   out.set(`${APP}index.html`, input.appPage.replace(NAV_MARK, navigation(APP)));

@@ -86,6 +86,7 @@ class Elaborator {
   private combAssigns: { assign: I.CombAssign; pos: Pos }[] = [];
   private driven = new Map<number, Pos>();
   private ticks: I.TickBody[] = [];
+  private instances: I.Instance[] = [];
   private host: I.HostInterface = { clock: null, inputs: [], outputs: [], video: [], audio: [], media: [], save: [], keyboard: [], pads: [] };
 
   constructor(sources: Source[]) {
@@ -122,6 +123,7 @@ class Elaborator {
     this.checkDrivers(root);
     return {
       root: rootName,
+      instances: this.instances,
       regs: this.regs,
       mems: this.mems,
       signals: this.signals,
@@ -315,6 +317,7 @@ class Elaborator {
 
   private allocate(comp: S.ComponentDecl, path: string, stack: string[], scope: Scope): Inst {
     const inst: Inst = { path, scope, comp, members: new Map(), fnIds: new Map(), procIds: new Map() };
+    this.instances.push({ path, component: comp.name });
     let combs = 0;
     let ticks = 0;
     const names = new Set<string>(comp.params.map((p) => p.name));

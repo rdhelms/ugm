@@ -7,6 +7,7 @@ import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { roots } from './roots.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
+import { tierName } from './protocol.ts';
 
 const scope = self as unknown as {
   postMessage(message: FromRunner, options?: { transfer: Transferable[] }): void;
@@ -64,11 +65,11 @@ async function tierFor(d: Design, choice: TierChoice): Promise<{ tier: Tier | nu
     const { key } = programModule(d);
     if ((await built()).has(key)) {
       const mod = await import(new URL(`../compiled/${key}.js`, import.meta.url).href);
-      return { tier: precompiled([mod]), name: 'compiled' };
+      return { tier: precompiled([mod]), name: tierName('compiled') };
     }
   }
-  if (choice === 'reference') return { tier: null, name: 'reference interpreter' };
-  return { tier: closures, name: 'closure tree' };
+  if (choice === 'reference') return { tier: null, name: tierName('reference') };
+  return { tier: closures, name: tierName('closure') };
 }
 
 // A description is identified by its root and the exact text of its sources.

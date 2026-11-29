@@ -92,8 +92,13 @@ export type HostInterface = {
   pads: Pad[]; // inputs whose bits are directions and buttons that a person holds
 };
 
+// An instance of a component: `path` names it as the paths of its registers, memories and signals begin ('' for the
+// root), and `component` is the component it is an instance of.
+export type Instance = { path: string; component: string };
+
 export type Design = {
   root: string;
+  instances: Instance[]; // every instance of the tree, each before the instances inside it, the root first
   regs: RegSlot[];
   mems: MemSlot[];
   signals: SignalSlot[];

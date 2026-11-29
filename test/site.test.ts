@@ -7,11 +7,16 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { articles, machines, siteInput } from '../web/build.ts';
+import { articles, drawings, machines, partsProblems, siteInput } from '../web/build.ts';
+import { elaborate } from '../src/index.ts';
+import { HOST_KINDS, viewsOf } from '../web/diagram.ts';
+import { figureOf } from '../web/drawing.ts';
+import { labelsFor } from '../web/listing.ts';
+import { TIERS } from '../web/protocol.ts';
 import { parseAbout, shelfOf } from '../web/listing.ts';
 import { claimKey, readHistory, type History } from '../web/site/history.ts';
 import { blocks, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
-import { declaredPolicy, EVIDENCE_WORDS, feed, headersFile, homePage, principles, progressPage, readReadme, sitePages, staticPolicy, type SiteInput } from '../web/site/pages.ts';
+import { declaredPolicy, EVIDENCE_WORDS, feed, headersFile, homePage, machinePath, principles, progressPage, readReadme, sitePages, staticPolicy, ugmGraph, type SiteInput } from '../web/site/pages.ts';
 import { EVIDENCE_KINDS, ORIGIN_KINDS } from '../src/evidence.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
 import type { Claims } from '../src/evidence.ts';
@@ -148,8 +153,8 @@ const claims = (passing: number): Claims => ({
 function fixtureInput(history: History | null, arts = [parseArticle('2026-11-27-first.md', '# First\n\nThe summary.\n\nBody.\n')]): SiteInput {
   const real = siteInput(join(tmpdir(), 'no-articles-here'));
   return { ...real, machines: [
-    { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'] }, shelf: 'inspect' },
-    { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [] }, shelf: 'ready' },
+    { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'], parts: {} }, shelf: 'inspect' },
+    { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [], parts: {} }, shelf: 'ready' },
   ], articles: arts, history };
 }
 
@@ -260,7 +265,10 @@ test('the library\'s shelf for a description follows from what its first root sh
 });
 
 test('an about.json gives a machine\'s name, summary, games, and the machines it is part of, and nothing else', () => {
-  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [] });
+  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [], parts: {} });
+  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.', parts: { c: { name: 'C', about: 'Does.', members: { x: 'X' } } } }, 'f').parts, { c: { name: 'C', about: 'Does.', members: { x: 'X' } } });
+  assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', parts: { c: { name: 'C' } } }, 'f'), /parts\.c\.about is not a non-empty string/);
+  assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', parts: { c: { name: 'C', about: 'A.', note: 'N' } } }, 'f'), /parts\.c: unknown field "note"/);
   assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.', games: ['G'], partOf: ['P'] }, 'f').games, ['G']);
   assert.throws(() => parseAbout({ machine: 'm', name: 'M' }, 'f'), /f: summary is not a non-empty string/);
   assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', games: [''] }, 'f'), /games is not a list/);
@@ -283,4 +291,67 @@ test('the home page says what UGM is in plain words first, then the README\'s ow
   assert.deepEqual(Object.keys(EVIDENCE_WORDS).sort(), [...EVIDENCE_KINDS].sort());
   for (const kind of EVIDENCE_KINDS) assert.match(html, new RegExp(`id="evidence-${kind}"`));
   for (const kind of ORIGIN_KINDS) assert.match(html, new RegExp(`id="origin-${kind}"`));
+});
+
+// ----- diagrams --------------------------------------------------------------------------------------------------
+
+test('every about.json names each component of its directory\'s own sources, and only members that they declare', () => {
+  assert.deepEqual(partsProblems(), []);
+});
+
+test('every machine\'s diagram is a pure function of its Design, builds, and names every part of its top', () => {
+  const all = machines();
+  const abouts = all.map((m) => m.about);
+  for (const m of all) {
+    const labels = labelsFor(m.sources, abouts);
+    const once = viewsOf(elaborate(m.sources, m.roots[0]), labels);
+    const again = viewsOf(elaborate(m.sources, m.roots[0]), labels);
+    assert.deepEqual(JSON.stringify(once.views.map((v) => v.graph)), JSON.stringify(again.views.map((v) => v.graph)), m.name);
+    const top = once.views.find((v) => v.part === once.top);
+    assert.ok(top, `${m.name} has a view of its top`);
+    const svg = figureOf(top.graph, m.name, m.name, (h) => `#${h}`);
+    assert.equal(figureOf(top.graph, m.name, m.name, (h) => `#${h}`), svg, m.name);
+    const text = svg.replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'");
+    for (const c of once.top.children) {
+      assert.ok(labels[c.component], `${m.name}: an about.json names component ${c.component}`);
+      assert.ok(text.includes(`data-path="${c.path}"`), `${m.name}: the diagram draws ${c.path}`);
+      const label = c.title.split(' ')[0];
+      assert.ok(text.includes(label), `${m.name}: the diagram names ${c.title}`);
+    }
+    for (const mem of once.top.memories) assert.ok(text.includes(`data-path="${mem.path}"`), `${m.name}: the diagram draws ${mem.path}`);
+    // Every instance of the Design is somewhere in the parts tree.
+    const count = (p: typeof once.root): number => 1 + p.children.reduce((n, c) => n + count(c), 0);
+    assert.equal(count(once.root), elaborate(m.sources, m.roots[0]).instances.length, m.name);
+  }
+});
+
+test('the NES\'s diagram connects its chips as the board does, and the host boundary at its edge', () => {
+  const nes = drawings().get('nes')!;
+  const top = nes.views.find((v) => v.part === nes.top)!.graph;
+  const joined = (a: string, b: string) => top.edges.some((e) => (e.from === a && e.to === b) || (e.both && e.from === b && e.to === a));
+  assert.ok(joined('cpu', 'ppu') && joined('cpu', 'ram') && joined('cpu', 'cart') && joined('ppu', 'cart') && joined('ppu', 'tv'));
+  assert.ok(joined('tv', 'host:video:screen') && joined('host:media:cartridge', 'cart') && joined('host:pads:pad1', 'port1'));
+  assert.ok(!joined('ppu', 'ram'), 'the picture processor does not reach the work memory');
+  assert.equal(top.nodes.find((n) => n.id === 'ppu')!.title, 'Picture processor (2C02)');
+});
+
+test('the host kinds of the diagrams are every kind of thing that crosses the host boundary', () => {
+  const host = elaborate(machines()[0].sources, machines()[0].roots[0]).host;
+  assert.deepEqual(Object.keys(HOST_KINDS).sort(), Object.keys(host).filter((k) => k !== 'inputs' && k !== 'outputs').sort());
+});
+
+test('UGM\'s own diagram draws every tier and every host kind, and each machine has a page with its diagram', () => {
+  const input = siteInput(join(tmpdir(), 'no-articles-here'));
+  const svg = figureOf(ugmGraph(input, 1), 'ugm', 'UGM', (h) => h);
+  for (const t of TIERS) assert.ok(svg.toLowerCase().includes(t.name), t.name);
+  for (const k of Object.values(HOST_KINDS)) assert.ok(svg.includes(k.name), k.name);
+  const pages = sitePages(input);
+  assert.ok(pages.get('index.html')!.includes('class="diagram dg-across"'));
+  for (const m of input.machines) {
+    const html = pages.get(`${machinePath(m.name)}index.html`);
+    assert.ok(html, m.name);
+    assert.ok(html.includes('class="diagram dg-across"') && html.includes('class="diagram dg-down"'), m.name);
+    assert.ok(!/\sstyle=/.test(html), `${m.name}: no inline style, which the policy refuses`);
+    assert.ok(pages.get('index.html')!.includes(`href="/${machinePath(m.name)}"`), `the home page links to ${m.name}'s page`);
+  }
 });

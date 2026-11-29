@@ -18,6 +18,15 @@ export type SaveState = {
 // 'closure': the closure tier. 'reference': the reference interpreter.
 export type TierChoice = 'compiled' | 'closure' | 'reference';
 
+// The ways of running a Design, by what a person can choose: the reference interpreter first, whose behaviour
+// defines what a description means, then the faster tiers, which are checked against it.
+export const TIERS: { choice: TierChoice; name: string; about: string }[] = [
+  { choice: 'reference', name: 'reference interpreter', about: 'defines what every description means' },
+  { choice: 'closure', name: 'closure tree', about: 'runs a tree of closures, checked against the reference' },
+  { choice: 'compiled', name: 'compiled', about: 'runs code generated at build time, checked against the reference' },
+];
+export const tierName = (choice: TierChoice): string => TIERS.find((t) => t.choice === choice)!.name;
+
 export type ToRunner =
   // roots: the candidates, when known. lenses: the text of each lenses.json that came with the sources; the one whose
   // root is the opened root gives the description's lenses.

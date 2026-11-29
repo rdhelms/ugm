@@ -9,5 +9,65 @@
     "Pokémon Red and Pokémon Blue",
     "Kirby’s Dream Land",
     "Metroid II: Return of Samus"
-  ]
+  ],
+  "parts": {
+    "dmg": {
+      "name": "Game Boy",
+      "about": "The original Game Boy: its board, with the colour features off.",
+      "members": {
+        "board": "Game Boy board"
+      }
+    },
+    "game_boy": {
+      "name": "Game Boy board",
+      "about": "The main chip’s processor, picture, sound and timer units, its memories, and the cartridge slot.",
+      "members": {
+        "cpu": "Processor",
+        "ppu": "Picture processor",
+        "timer": "Timer",
+        "apu": "Sound unit",
+        "cart": "Cartridge",
+        "wram": "Work memory",
+        "hram": "Fast memory"
+      }
+    },
+    "dmg_ppu": {
+      "name": "Picture processor",
+      "about": "Draws the background, window and sprites from video memory, one pixel at a time.",
+      "members": {
+        "vram": "Video memory",
+        "bg_colours": "Background colours",
+        "obj_colours": "Sprite colours",
+        "oam": "Sprite table",
+        "screen": "Screen",
+        "chosen": "Sprites on this line"
+      }
+    },
+    "dmg_apu": {
+      "name": "Sound unit",
+      "about": "Makes the four sound channels — two pulse waves, a programmable wave and noise — and mixes them.",
+      "members": {
+        "regs": "Sound registers",
+        "wave": "Wave pattern",
+        "on": "Channels on",
+        "length": "Length counters",
+        "timer": "Channel timers",
+        "volume": "Volumes",
+        "envelope_timer": "Envelope timers"
+      }
+    },
+    "dmg_timer": {
+      "name": "Timer",
+      "about": "Counts time for games, and interrupts the processor when its count runs over."
+    },
+    "dmg_cartridge": {
+      "name": "Cartridge",
+      "about": "The game’s ROM and its memory controller: it switches banks of ROM and RAM, and some keep a clock.",
+      "members": {
+        "rom": "Game ROM",
+        "ram": "Cartridge RAM",
+        "clock": "Real-time clock"
+      }
+    }
+  }
 }

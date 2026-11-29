@@ -716,6 +716,40 @@ describe('the site', () => {
     await context.close();
   });
 
+  test('each machine\'s page draws it, opens a part when the drawing\'s box is selected, and fits a phone', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const home = await visit(context, '');
+    assert.ok(await home.page.isVisible('.ugm-drawing svg.dg-across'));
+    for (const m of machines()) {
+      const { page, response, errors } = await visit(context, `machines/${m.name}/`);
+      assert.equal(response.status(), 200, m.name);
+      assert.deepEqual(errors, [], m.name);
+      assert.equal(await page.$$eval('script', (x) => x.length), 0, m.name);
+      assert.ok(await page.isVisible('.dg-frame svg.dg-across'), m.name);
+      assert.ok(!(await page.isVisible('.dg-frame svg.dg-down')), m.name);
+    }
+    const { page } = await visit(context, 'machines/nes/');
+    assert.ok(!(await page.isVisible('#part-cpu svg.dg-across')));
+    await page.click('.dg-frame svg.dg-across a[href="#part-cpu"]');
+    await page.waitForSelector('#part-cpu svg.dg-across', { state: 'visible' });
+    // Its parts' boxes open them, and the part that holds them stays open.
+    await page.click('#part-cpu svg.dg-across a[href="#part-cpu-sound"]');
+    await page.waitForSelector('#part-cpu-sound svg.dg-across', { state: 'visible' });
+    assert.ok(await page.isVisible('#part-cpu > .part-body'));
+    await page.click('#part-cpu-sound .part-close a');
+    await page.waitForSelector('#part-cpu-sound svg.dg-across', { state: 'hidden' });
+    await context.close();
+    const phone = await browser.newContext({ ...devices['iPhone 13'], colorScheme: 'dark' });
+    for (const path of ['', 'machines/nes/', 'machines/zmachine/']) {
+      const { page: p } = await visit(phone, path);
+      const fit = await p.evaluate(() => ({ wide: document.documentElement.scrollWidth, view: innerWidth }));
+      assert.ok(fit.wide <= fit.view, `${path}: ${fit.wide} > ${fit.view}`);
+      assert.ok(await p.isVisible('svg.dg-down'), path);
+      assert.ok(!(await p.isVisible('svg.dg-across')), path);
+    }
+    await phone.close();
+  });
+
   test('the progress page shows every claim of every machine, with its result', async () => {
     const context = await technicalContext();
     const { page } = await visit(context, 'progress/');

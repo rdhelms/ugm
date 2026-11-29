@@ -1,5 +1,33 @@
 {
   "machine": "kit",
   "name": "Kit",
-  "summary": "The display, buttons, sound, font, and random numbers that the games made in UGM are built from."
+  "summary": "The display, buttons, sound, font, and random numbers that the games made in UGM are built from.",
+  "parts": {
+    "display": {
+      "name": "Display",
+      "about": "Draws tiles and sprites, one pixel each tick, from what the game gives it.",
+      "members": {
+        "fb": "Picture",
+        "overlay": "Sprites on this line"
+      }
+    },
+    "pad": {
+      "name": "Buttons",
+      "about": "Reads the buttons, and tells which ones went down since the last frame."
+    },
+    "sound": {
+      "name": "Sound",
+      "about": "Four voices, mixed into one sound.",
+      "members": {
+        "v0": "Voice 1",
+        "v1": "Voice 2",
+        "v2": "Voice 3",
+        "v3": "Voice 4"
+      }
+    },
+    "voice": {
+      "name": "Voice",
+      "about": "Plays one tone at a time."
+    }
+  }
 }

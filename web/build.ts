@@ -14,7 +14,9 @@ import { elaborate, parseLenses } from '../src/index.ts';
 import { parseClaims, type Claim } from '../src/evidence.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
-import { parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
+import { labelsFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
+import { viewsOf } from './diagram.ts';
+import { parse } from '../src/syntax.ts';
 import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
@@ -86,6 +88,31 @@ export function machines(): Machine[] {
     });
 }
 
+// What is wrong with the `parts` of the about.json files: each directory's about.json names every component that
+// the directory's own sources declare, and only those, and gives names only to memories and instances of them.
+export function partsProblems(list: Machine[] = machines()): string[] {
+  const problems: string[] = [];
+  for (const m of list) {
+    const own = m.sources.filter((s) => s.file.startsWith(`machines/${m.name}/`));
+    const comps = own.flatMap((s) => parse(s.text, s.file)).flatMap((d) => (d.k === 'component' ? [d] : []));
+    for (const c of comps) {
+      const part = m.about.parts[c.name];
+      if (!part) { problems.push(`machines/${m.name}/about.json: parts has no "${c.name}"`); continue; }
+      const members = new Set(c.members.flatMap((x) => (x.k === 'mem' || x.k === 'inst' ? [x.name] : [])));
+      for (const k of Object.keys(part.members)) if (!members.has(k)) problems.push(`machines/${m.name}/about.json: ${c.name} has no memory or instance "${k}"`);
+    }
+    for (const k of Object.keys(m.about.parts)) if (!comps.some((c) => c.name === k)) problems.push(`machines/${m.name}/about.json: its sources declare no component "${k}"`);
+  }
+  return problems;
+}
+
+// The diagram of each directory's first root (diagram.ts), labelled by the about.json files of the directories
+// whose sources it uses.
+export function drawings(list: Machine[] = machines()): Map<string, ReturnType<typeof viewsOf>> {
+  const abouts = list.map((m) => m.about);
+  return new Map(list.map((m) => [m.name, viewsOf(elaborate(m.sources, m.roots[0]), labelsFor(m.sources, abouts))]));
+}
+
 // A machine directory's about.json, which every directory of machines/ holds; its `machine` names the directory.
 export function aboutOf(dir: string): About {
   const file = join(dir, 'about.json');
@@ -126,9 +153,14 @@ export function articles(dir = join(root, 'articles')): Article[] {
 // What the site's pages are generated from.
 export function siteInput(articlesDir?: string): SiteInput {
   const names = readdirSync(join(root, 'machines')).filter((d) => statSync(join(root, 'machines', d)).isDirectory()).sort();
-  const listed = new Map(machines().map((m) => [m.name, m]));
+  const all = machines();
+  const problems = partsProblems(all);
+  if (problems.length > 0) throw new Error(problems.join('\n'));
+  const listed = new Map(all.map((m) => [m.name, m]));
+  const drawn = drawings(all);
   const machineClaims: MachineClaims[] = names.map((name) => ({
     name, claims: claimsOf(join(root, 'machines', name)), about: listed.get(name)?.about ?? null, shelf: listed.get(name)?.shelf ?? null,
+    drawing: drawn.get(name) ?? null,
   }));
   return {
     readme: readFileSync(join(root, 'README.md'), 'utf8'),

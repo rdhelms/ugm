@@ -22,18 +22,40 @@ export function shelfOf(host: { video: unknown[]; media: { name: string }[] }, o
 //   games    for a machine that runs games made for it: well-known games made for it. A name here says only that the
 //            game was made for that machine; UGM's accuracy is measured by its claims (claims.json), not game by game.
 //   partOf   for a part of other machines, such as a processor: machines that contain it
-export type About = { machine: string; name: string; summary: string; games: string[]; partOf: string[] };
+//   parts    for each component that the directory's own sources declare, by its name: what the machine's diagram
+//            (diagram.ts) calls it (`name`), one sentence on what it does (`about`), and optionally what to call its
+//            memories and instances (`members`: member name -> name), where the description's own names are terse
+export type PartAbout = { name: string; about: string; members: Record<string, string> };
+export type About = { machine: string; name: string; summary: string; games: string[]; partOf: string[]; parts: Record<string, PartAbout> };
 
 export function parseAbout(data: unknown, file: string): About {
   const fail = (why: string): never => { throw new Error(`${file}: ${why}`); };
   if (typeof data !== 'object' || data === null || Array.isArray(data)) fail('not an object');
   const o = data as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (!['machine', 'name', 'summary', 'games', 'partOf'].includes(k)) fail(`unknown field "${k}"`);
+  for (const k of Object.keys(o)) if (!['machine', 'name', 'summary', 'games', 'partOf', 'parts'].includes(k)) fail(`unknown field "${k}"`);
   const text = (k: string): string => (typeof o[k] === 'string' && (o[k] as string).trim() !== '' ? (o[k] as string) : fail(`${k} is not a non-empty string`));
   const list = (k: string): string[] => {
     if (o[k] === undefined) return [];
     if (!Array.isArray(o[k]) || !(o[k] as unknown[]).every((x) => typeof x === 'string' && x.trim() !== '')) fail(`${k} is not a list of non-empty strings`);
     return o[k] as string[];
   };
-  return { machine: text('machine'), name: text('name'), summary: text('summary'), games: list('games'), partOf: list('partOf') };
+  const record = (x: unknown, what: string): Record<string, unknown> =>
+    (typeof x === 'object' && x !== null && !Array.isArray(x) ? (x as Record<string, unknown>) : fail(`${what} is not an object`));
+  const words = (x: unknown, what: string): string => (typeof x === 'string' && x.trim() !== '' ? x : fail(`${what} is not a non-empty string`));
+  const parts: Record<string, PartAbout> = {};
+  for (const [component, value] of Object.entries(record(o.parts ?? {}, 'parts'))) {
+    const p = record(value, `parts.${component}`);
+    for (const k of Object.keys(p)) if (!['name', 'about', 'members'].includes(k)) fail(`parts.${component}: unknown field "${k}"`);
+    const members = Object.fromEntries(Object.entries(record(p.members ?? {}, `parts.${component}.members`))
+      .map(([m, n]) => [m, words(n, `parts.${component}.members.${m}`)]));
+    parts[component] = { name: words(p.name, `parts.${component}.name`), about: words(p.about, `parts.${component}.about`), members };
+  }
+  return { machine: text('machine'), name: text('name'), summary: text('summary'), games: list('games'), partOf: list('partOf'), parts };
+}
+
+// What the about.json files say about the components of some sources: the `parts` of every directory of machines/
+// whose files are among them (a source's file is machines/<directory>/<name>.ugm).
+export function labelsFor(sources: { file: string }[], abouts: About[]): Record<string, PartAbout> {
+  const dirs = new Set(sources.map((s) => s.file.split('/').slice(0, -1).join('/')));
+  return Object.assign({}, ...abouts.filter((a) => dirs.has(`machines/${a.machine}`)).map((a) => a.parts));
 }
