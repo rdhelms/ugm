@@ -263,11 +263,11 @@ export function readBeforeWritten(body: I.Stmt[], locals: number[], assigned = 0
   return early;
 }
 
-// A literal: the condition that a signal of 1 bit has the value `value`.
-export type Literal = { slot: number; value: number };
+// A literal: the condition that a signal has the value `value`.
+export type Literal = { slot: number; value: bigint };
 type Condition = Map<string, Literal>; // a conjunction of literals, by `${slot}=${value}`; empty: always
 
-const lit1 = (slot: number, value: number): Condition => new Map([[`${slot}=${value}`, { slot, value }]]);
+const lit1 = (slot: number, value: bigint): Condition => new Map([[`${slot}=${value}`, { slot, value }]]);
 const both = (a: Condition, b: Condition): Condition => (b.size === 0 ? a : a.size === 0 ? b : new Map([...a, ...b]));
 const either = (a: Condition | undefined, b: Condition): Condition => (a === undefined ? b : new Map([...a].filter(([k]) => b.has(k))));
 
@@ -286,10 +286,29 @@ export function guards(a: Analysis): (Literal[] | null)[] {
   const order = new Array<number>(n).fill(-1); // the position in comb order of each signal's assignment
   d.comb.forEach((c, i) => { order[c.signal] = i; });
   const eager = d.signals.map((_, k) => order[k] >= 0 && a.ownValue(k) && !a.fixedSig[k] && !a.lazy[k]);
-  // The literals that a condition's being true (or false) implies.
+  const value = new Map<number, I.Expr>(); // the comb assignment of each signal
+  for (const c of d.comb) value.set(c.signal, c.value);
+  const implied = new Map<string, Condition>();
+  // The literals that a condition's being true (or false) implies. A signal's literal implies those of its comb
+  // assignment's value: wherever the signal is read, it has that value.
   const literals = (e: I.Expr, truth: number): Condition => {
+    // A comparison of a wider signal with a constant, when it is true.
+    if (e.k === 'bin' && e.op === (truth === 1 ? 'eq' : 'ne') && e.l.w > 1) {
+      const [s, c] = e.r.k === 'const' ? [e.l, e.r] : e.l.k === 'const' ? [e.r, e.l] : [null, null];
+      if (s?.k === 'sig' && c?.k === 'const') return lit1(a.target[s.slot], c.v);
+    }
     if (e.w !== 1) return new Map();
-    if (e.k === 'sig') return lit1(a.target[e.slot], truth);
+    if (e.k === 'sig') {
+      const t = a.target[e.slot];
+      const key = `${t}=${truth}`;
+      let c = implied.get(key);
+      if (!c) {
+        const v = value.get(t);
+        c = v && a.ownValue(t) ? both(lit1(t, BigInt(truth)), literals(v, truth)) : lit1(t, BigInt(truth));
+        implied.set(key, c);
+      }
+      return c;
+    }
     if (e.k === 'not') return literals(e.e, 1 - truth);
     if (e.k === 'bin') {
       if ((e.op === 'eq' || e.op === 'ne') && e.l.w === 1) {
@@ -321,6 +340,24 @@ export function guards(a: Analysis): (Literal[] | null)[] {
       expr(e.t, both(c, literals(e.c, 1)), out);
       expr(e.f, both(c, literals(e.c, 0)), out);
       return;
+    } else if (e.k === 'bin' && e.w === 1 && (e.op === 'and' || e.op === 'or')) {
+      // In a chain x1 & x2 & .. & xn, when one operand f is 0 the result is 0 whatever the others are, so the others
+      // are read only when f is 1 (and dually for |). Only one operand can be f: were two operands both stale, they
+      // could give a wrong result together. f is the operand whose literals are on the signals earliest in comb order,
+      // which a settle is likeliest to know first.
+      const op = e.op;
+      const decides = op === 'and' ? 1 : 0;
+      const operands: I.Expr[] = [];
+      const flat = (x: I.Expr): void => {
+        if (x.k === 'bin' && x.w === 1 && x.op === op) { flat(x.l); flat(x.r); } else operands.push(x);
+      };
+      flat(e);
+      const known = operands.map((x) => new Map([...literals(x, decides)].filter(([, l]) => !a.lazy[l.slot])));
+      const latest = (m: Condition): number => Math.max(...[...m.values()].map((l) => order[l.slot]));
+      let f = -1;
+      known.forEach((m, k) => { if (m.size > 0 && (f < 0 || latest(m) < latest(known[f]))) f = k; });
+      operands.forEach((x, k) => expr(x, f < 0 || k === f ? c : both(c, known[f]), out));
+      return;
     } else if (e.k === 'call') {
       for (const [s, inner] of callee(`f${e.fn}`, d.fns[e.fn].body)) add(out, s, both(c, inner));
     }
@@ -344,7 +381,17 @@ export function guards(a: Analysis): (Literal[] | null)[] {
           else if (f && !t) c = both(c, literals(st.cond, 1));
           break;
         }
-        case 'match': expr(st.subject, c, out); st.arms.forEach((arm) => stmts(arm.body, c, out)); break;
+        case 'match': {
+          // An arm with one pattern that cares about every bit of a signal runs only when the signal has its value.
+          expr(st.subject, c, out);
+          const s = st.subject;
+          const full = (1n << BigInt(s.w)) - 1n;
+          st.arms.forEach((arm) => {
+            const p = arm.patterns.length === 1 && arm.patterns[0].care === full && s.k === 'sig' ? lit1(a.target[s.slot], arm.patterns[0].value) : new Map<string, Literal>();
+            stmts(arm.body, both(c, p), out);
+          });
+          break;
+        }
         case 'for': stmts(st.body, c, out); break;
         case 'proc':
           st.args.forEach((x) => expr(x, c, out));

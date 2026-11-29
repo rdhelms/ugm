@@ -144,7 +144,8 @@ for (const [name, tier] of FAST) {
 }
 
 // A machine whose tick body reads its signals only in one tick of three (after "if en == 0 { return; }"), so that
-// the compiled tier computes them only in those ticks, and whose fn computes on 80 bits from its arguments and from a
+// the compiled tier computes them only in those ticks (and a lazy signal, low, that reads one of them where its own
+// value does not matter, in flag), and whose fn computes on 80 bits from its arguments and from a
 // memory that the host writes, so that the compiled tier keeps its last result until either changes. Compared only
 // every 100 ticks, so that the ticks in between run inside one call of run.
 const GUARDED = `
@@ -161,6 +162,8 @@ component guarded {
   wire twice: u16;
   wire third: u16;
   wire picked: u16;
+  wire low: u16;
+  wire flag: u1;
   host media cart(memory = rom);
 
   fn wide(a: u8, b: u8) -> u16 {
@@ -178,12 +181,17 @@ component guarded {
     twice = sum << 1;
     third = count ^ 0x5555;
     picked = pad[0] == 1 ? sum : third;
+    low = twice + 1;
+    flag = en & low[1];
   }
 
   tick {
     phase = phase == 2 ? 0 : phase + 1;
     count = count + 1;
     mixed = mixed + wide(zext(pad, 8), zext(pad, 8));
+    if flag == 1 {
+      acc = acc + 1;
+    }
     if en == 0 {
       return;
     }

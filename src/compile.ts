@@ -143,6 +143,7 @@ class Generator {
   private readonly fixedVars = new Map<string, string>(); // the code of each fixed expression, and its variable
   private raw = false; // while generating the code of a fixed value itself
   private readonly memos: string[] = []; // the variables of the fns that keep their last arguments and result
+  private readonly below = new Map<number, bigint>(); // locals of the loops being generated, each below its bound
 
   constructor(d: I.Design) {
     this.d = d;
@@ -308,7 +309,7 @@ return $z${i};
     this.localWidths = [];
     const out: string[] = [];
     const guard = guards(this.a);
-    const test = (g: Literal[]): string => g.map((l) => `${this.sigHome[l.slot]} === ${isNumber(this.d.signals[l.slot].width) ? l.value : `${l.value}n`}`).join(' && ');
+    const test = (g: Literal[]): string => g.map((l) => `${this.sigHome[l.slot]} === ${lit(l.value, this.d.signals[l.slot].width)}`).join(' && ');
     // Consecutive signals with the same guard are computed in one block, which shares its expressions only within it.
     let open: string | null = null;
     let outer = this.hoisted;
@@ -340,7 +341,9 @@ return $z${i};
       out.push(`${this.sigHome[c.signal]} = ${value};`);
     }
     close();
-    // The guarded signals, each computed whatever its guard: before the host sees the signals, every one is complete.
+    // The guarded signals, each computed whatever its guard, in comb order: before the host sees the signals, every
+    // one is complete. The lazy signals are computed again first (E++): one computed in this settle may have read a
+    // guarded signal that was not computed, where its own value did not matter.
     this.shared = null;
     const complete = guarded.map((c) => `${this.sigHome[c.signal]} = ${this.expr(c.value)};`);
     const lazy = this.d.comb.filter((c) => this.lazy[c.signal]);
@@ -350,7 +353,7 @@ return $z${i};
     });
     return [
       `function settleNeeded() {\nif (stale) refresh();\nE++;\n${out.join('\n')}\n}`,
-      `function settleRest() {\n${complete.join('\n')}\n${lazy.map((c) => `G${c.signal}();`).join('\n')}\n}`,
+      `function settleRest() {\n${complete.length ? 'E++;\n' : ''}${complete.join('\n')}\n${lazy.map((c) => `G${c.signal}();`).join('\n')}\n}`,
       'function settle() {\nsettleNeeded();\nsettleRest();\n}',
       ...getters,
     ].join('\n');
@@ -380,7 +383,13 @@ return $z${i};
         const w = this.localWidths[s.local];
         const k = `$k${this.temps++}`;
         const n = isNumber(w) ? '' : 'n';
-        return `for (let ${k} = ${s.from}${n}; ${k} < ${s.to}${n}; ${k}++) {\nl${s.local} = ${k};\n${this.block(s.body, ret)}\n}`;
+        // While the body runs, the loop's local is below `to`, unless the body writes it.
+        const kept = !writesLocal(s.body, s.local);
+        const before = this.below.get(s.local);
+        if (kept) this.below.set(s.local, s.to);
+        const body = this.block(s.body, ret);
+        if (before === undefined) this.below.delete(s.local); else this.below.set(s.local, before);
+        return `for (let ${k} = ${s.from}${n}; ${k} < ${s.to}${n}; ${k}++) {\nl${s.local} = ${k};\n${body}\n}`;
       }
       case 'proc': return `P${s.proc}(${s.args.map((a) => this.expr(a)).join(', ')});`;
       case 'return': return s.value ? `return ${this.expr(s.value)};` : 'return;';
@@ -409,7 +418,7 @@ return $z${i};
     const iw = p.index.w;
     const i = `$i${this.temps++}`;
     const t = `M${p.slot}[${i}]`;
-    if (isNumber(iw) && 2 ** iw <= size) return `{ const ${i} = ${this.expr(p.index)}; ${t} = ${merge(t)}; }`;
+    if (isNumber(iw) && (2 ** iw <= size || this.inRange(p.index, size))) return `{ const ${i} = ${this.expr(p.index)}; ${t} = ${merge(t)}; }`;
     if (isNumber(iw)) return `{ const ${i} = ${this.expr(p.index)}; if (${i} < ${size}) ${t} = ${merge(t)}; }`;
     const j = `$j${this.temps++}`;
     return `{ const ${j} = ${this.expr(p.index)}; if (${j} < ${size}n) { const ${i} = Number(${j}); ${t} = ${merge(t)}; } }`;
@@ -541,12 +550,18 @@ return $z${i};
     return this.expr(e);
   }
 
+  // Whether an index is a loop's local whose bound is at most `size`.
+  private inRange(index: I.Expr, size: number): boolean {
+    const b = index.k === 'local' ? this.below.get(index.slot) : undefined;
+    return b !== undefined && b <= BigInt(size);
+  }
+
   // A read of a memory or table; an index past the end reads 0.
   private read(array: string, size: number, w: number, index: I.Expr): string {
     const iw = index.w;
     if (index.k === 'const') return index.v < BigInt(size) ? `${array}[${index.v}]` : zero(w);
     const i = this.expr(index);
-    if (isNumber(iw) && 2 ** iw <= size) return `${array}[${i}]`;
+    if (isNumber(iw) && (2 ** iw <= size || this.inRange(index, size))) return `${array}[${i}]`;
     const name = `r${array}${isNumber(iw) ? '' : 'b'}`;
     if (!this.readers.has(name)) {
       this.readers.set(name, isNumber(iw)
@@ -563,6 +578,11 @@ return $z${i};
     const b = this.expr(e.r);
     const m = lit(maskOf(w), w);
     const num = isNumber(w);
+    // A 1-bit value compared with a constant is itself or its complement.
+    if ((op === 'eq' || op === 'ne') && ow === 1 && (e.l.k === 'const' || e.r.k === 'const')) {
+      const [x, c] = e.r.k === 'const' ? [a, e.r.v] : [b, (e.l as I.Expr & { k: 'const' }).v];
+      return (c === 1n) === (op === 'eq') ? x : `(${x} ^ 1)`;
+    }
     switch (op) {
       case 'eq': return `(${a} === ${b} ? 1 : 0)`;
       case 'ne': return `(${a} !== ${b} ? 1 : 0)`;
@@ -600,6 +620,19 @@ return $z${i};
       }
     }
   }
+}
+
+// Whether a body writes a local (in any of its statements, at any depth).
+function writesLocal(body: I.Stmt[], local: number): boolean {
+  return body.some((st) => {
+    switch (st.k) {
+      case 'set': return st.place.k === 'local' && st.place.slot === local;
+      case 'if': return writesLocal(st.then, local) || writesLocal(st.else, local);
+      case 'match': return st.arms.some((a) => writesLocal(a.body, local));
+      case 'for': return st.local === local || writesLocal(st.body, local);
+      default: return false;
+    }
+  });
 }
 
 const generated = new WeakMap<I.Design, Generated>();
