@@ -98,6 +98,8 @@ component rp2c02 {
   reg seq_read: u8;
   reg seq_write: u8;
   reg seq_increment: u8;
+  const COPY_DELAY: u8 = 0x01; // the second write to $2006 copies t to v one dot after the dot of the write
+  reg seq_copy: u8;
   reg access_addr: u14; // the address of the last $2007 access
   reg wdata: u8;
 
@@ -207,6 +209,9 @@ component rp2c02 {
     if rendering() == 1 && render_line() == 1 {
       if ln < 240 && dt >= 1 && dt <= 64 {
         return 0xFF; // secondary OAM is being cleared
+      }
+      if ln < 240 && dt >= 65 && dt <= 256 && dt[0] == 0 && eval_state != SEARCH {
+        return sec[sec_addr]; // the even dots of evaluation read secondary OAM once they no longer write it
       }
       if dt >= 257 || dt == 0 {
         return sec[sec_addr]; // the sprite fetches read secondary OAM at its address
@@ -325,7 +330,7 @@ component rp2c02 {
               t[14] = 0;
             } else {
               t[7:0] = cpu_din;
-              v = cat(t[14:8], cpu_din);
+              seq_copy = seq_copy | COPY_DELAY;
             }
             w = !w;
           }
@@ -508,8 +513,8 @@ component rp2c02 {
       // The last byte copied (the X byte, when OAM is aligned) is also compared as a Y: out of range, the address
       // realigns to the start of the next sprite.
       oam_addr = eval_copy == 0 && in_range(eval_latch) == 0 ? next[7:0] & 0xFC : next[7:0];
-      if next[8] == 1 {
-        eval_state = DONE;
+      if next[8] == 1 || (eval_copy == 0 && eval_state == OVERFLOW) {
+        eval_state = DONE; // after the copy of a ninth sprite, evaluation only moves to the next sprite
       } else if eval_copy == 0 && eval_state == SEARCH && eval_found == 8 {
         eval_state = OVERFLOW;
       }
@@ -534,15 +539,15 @@ component rp2c02 {
         }
       }
     } else {
-      // OVERFLOW: a sprite in range (which has set the flag); otherwise the address advances by 5, to the next sprite and
-      // the next byte within it, so that later reads take other bytes for Y.
+      // OVERFLOW: a sprite in range (which has set the flag); otherwise the address moves to the next sprite and,
+      // without a carry between the two, to the next byte within it, so that later reads take other bytes for Y.
       if in_range(eval_latch) == 1 {
         oam_addr = oam_addr + 1;
         eval_copy = 3;
       } else {
-        let next: u9 = zext(oam_addr, 9) + 5;
-        oam_addr = next[7:0];
-        if next[8] == 1 {
+        let n: u7 = zext(oam_addr[7:2], 7) + 1;
+        oam_addr = cat(n[5:0], oam_addr[1:0] + 1);
+        if n[6] == 1 {
           eval_state = DONE;
         }
       }
@@ -809,6 +814,10 @@ component rp2c02 {
       increment_v();
     }
     seq_increment = seq_increment >> 1;
+    if seq_copy[0] == 1 {
+      v = t;
+    }
+    seq_copy = seq_copy >> 1;
     cpu_access();
     advance();
   }
