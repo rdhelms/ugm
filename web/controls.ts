@@ -1,17 +1,26 @@
-// Keyboard and gamepad input, mapped to the bits of the root component's `in` ports.
+// Keyboard, gamepad and touch input, mapped to the bits of the root component's `in` ports.
 //
 // Each bit of each input port can be bound to one key, by the key's place on the keyboard (KeyboardEvent.code), or
 // to the character that a key types (KeyboardEvent.key), and to one gamepad control; the bit is 1 while any of them
-// is held. A description's `host keyboard` declarations (`HostInfo.keyboard`) give the character of each of their
-// bits, and those bits are bound to their characters by default. The default bindings give the other bits, in port
-// order and then bit order, the keys of DEFAULT_KEYS and the controls of DEFAULT_PAD in turn; when the description
-// declares a keyboard, DEFAULT_KEYS without the keys that type characters (TYPING), so that typing sets only the
-// bits of its characters. A description does not say what those other bits mean, so the person rebinds them.
+// is held, or while the person touches the bit's control on the screen (`touch`). A description's `host keyboard`
+// declarations (`HostInfo.keyboard`) give the character of each of their bits, and those bits are bound to their
+// characters by default. Its `host pad` declarations (`HostInfo.pads`) say which bits are directions and which are
+// buttons: by default the directions of the first pad are the arrow keys and the gamepad's direction buttons, and its
+// buttons, in the order declared, take the keys of DEFAULT_KEYS after the arrows and the gamepad's other buttons in
+// turn. Every other bit, in port order and then bit order, takes the next key of DEFAULT_KEYS and the next control
+// of DEFAULT_PAD that no bit has yet; when the description declares a keyboard, DEFAULT_KEYS without the keys that
+// type characters (TYPING), so that typing sets only the bits of its characters.
 
 export type PadControl = { kind: 'button'; index: number } | { kind: 'axis'; index: number; sign: 1 | -1 };
 // char: a Unicode code point, 8 for backspace and 13 for return (ir.ts, Keyboard).
-export type Binding = { port: string; bit: number; key: string | null; char?: number | null; pad: PadControl | null };
+// label: what the bit is, from a pad: a direction ("Up") or a button's label.
+export type Binding = { port: string; bit: number; key: string | null; char?: number | null; pad: PadControl | null; label?: string };
 type Keyboard = { input: string; chars: number[] };
+export type Directions = { up: number | null; down: number | null; left: number | null; right: number | null };
+export type Pad = { input: string; directions: Directions | null; buttons: { bit: number; label: string }[] };
+export const DIRECTIONS = ['up', 'down', 'left', 'right'] as const;
+const ARROWS = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
+const PAD_DIRECTIONS = { up: 12, down: 13, left: 14, right: 15 }; // the standard gamepad layout's direction buttons
 
 const LETTERS = 'RTYUIOPFGHJKLCVBNM'.split('').map((c) => `Key${c}`);
 const DEFAULT_KEYS = [
@@ -29,21 +38,47 @@ const TYPING = /^(Key.|Digit.|Numpad.*|Space|Enter|Tab|Backspace|Minus|Equal|Bra
 // Buttons of the browser's standard gamepad layout: the four directions, then the face, shoulder, and menu buttons.
 const DEFAULT_PAD = [14, 15, 12, 13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 const AXIS_THRESHOLD = 0.5;
+const TAP_HOLD = 60; // milliseconds
+const TAP_GAP = 40;
 
-export function defaultBindings(ports: { name: string; width: number }[], keyboards: Keyboard[] = []): Binding[] {
+export function defaultBindings(ports: { name: string; width: number }[], keyboards: Keyboard[] = [], pads: Pad[] = []): Binding[] {
+  const keys = (keyboards.length === 0 ? DEFAULT_KEYS : DEFAULT_KEYS.filter((k) => !TYPING.test(k))).slice();
+  const buttons = DEFAULT_PAD.slice();
+  const at = (port: string, bit: number) => `${port}/${bit}`;
+  // The first pad's controls, and the label of every pad's controls.
+  const given = new Map<string, { key: string | null; pad: PadControl | null }>();
+  const labels = new Map<string, string>();
+  const first = pads[0];
+  for (const p of pads) {
+    for (const d of DIRECTIONS) {
+      const bit = p.directions?.[d];
+      if (bit != null) labels.set(at(p.input, bit), d[0].toUpperCase() + d.slice(1));
+    }
+    for (const b of p.buttons) labels.set(at(p.input, b.bit), b.label);
+  }
+  if (first) {
+    const take = <T>(list: T[], x: T): T => (list.splice(list.indexOf(x), 1), x);
+    for (const d of DIRECTIONS) {
+      const bit = first.directions?.[d];
+      if (bit != null) given.set(at(first.input, bit), { key: take(keys, ARROWS[d]), pad: { kind: 'button', index: take(buttons, PAD_DIRECTIONS[d]) } });
+    }
+    for (const b of first.buttons) {
+      const key = keys.find((k) => !k.startsWith('Arrow')) ?? null;
+      if (key !== null) take(keys, key);
+      const pad = buttons.find((x) => !Object.values(PAD_DIRECTIONS).includes(x));
+      given.set(at(first.input, b.bit), { key, pad: pad === undefined ? null : { kind: 'button', index: take(buttons, pad) } });
+    }
+  }
   const out: Binding[] = [];
-  const keys = keyboards.length === 0 ? DEFAULT_KEYS : DEFAULT_KEYS.filter((k) => !TYPING.test(k));
-  let n = 0; // the bits bound so far that are not keys of a keyboard
   for (const p of ports) {
     const chars = keyboards.find((k) => k.input === p.name)?.chars ?? [];
     for (let bit = 0; bit < p.width; bit++) {
+      const label = labels.get(at(p.name, bit));
       const char = chars[bit] ?? 0;
-      if (char !== 0) {
-        out.push({ port: p.name, bit, key: null, char, pad: null });
-        continue;
-      }
-      out.push({ port: p.name, bit, key: keys[n] ?? null, char: null, pad: n < DEFAULT_PAD.length ? { kind: 'button', index: DEFAULT_PAD[n] } : null });
-      n++;
+      const b: Binding = char !== 0 ? { port: p.name, bit, key: null, char, pad: null }
+        : { port: p.name, bit, char: null, ...(given.get(at(p.name, bit)) ?? { key: keys.shift() ?? null, pad: buttons.length > 0 ? { kind: 'button', index: buttons.shift()! } : null }) };
+      if (label !== undefined) b.label = label;
+      out.push(b);
     }
   }
   return out;
@@ -97,6 +132,9 @@ export class Controls {
   private readonly ports: { name: string; width: number }[];
   private readonly keys = new Set<string>();
   private readonly chars = new Map<string, number>(); // the character that each held key (by code) typed
+  private readonly touched = new Set<string>(); // "port/bit" of each control held on the screen
+  private readonly taps: number[] = []; // characters typed on a keyboard that sends no key-up, waiting their turn
+  private tapping: number | null = null; // the character of `taps` held now
   private readonly values = new Map<string, bigint>();
   private readonly onInput: (port: string, value: bigint) => void;
   private capture: { binding: Binding; kind: 'key' | 'pad'; done: () => void } | null = null;
@@ -147,7 +185,39 @@ export class Controls {
   releaseAll(): void {
     this.keys.clear();
     this.chars.clear();
+    this.touched.clear();
     this.update();
+  }
+
+  // The bits held by touching their controls on the screen, as "port/bit".
+  touch(held: Set<string>): void {
+    this.touched.clear();
+    for (const h of held) this.touched.add(h);
+    this.update();
+  }
+
+  // Types a character as a key held briefly and then released, one after another, for keyboards (such as a phone's)
+  // that say only what was typed. Returns false when no bit is bound to the character.
+  tap(key: string): boolean {
+    const c = this.boundChar(key);
+    if (c === null) return false;
+    this.taps.push(c);
+    if (this.tapping === null && this.taps.length === 1) this.nextTap();
+    return true;
+  }
+
+  // A held character lasts long enough for the machine to run while it is held, and a pause between two lets it
+  // see the second as a new key.
+  private nextTap(): void {
+    const c = this.taps.shift();
+    if (c === undefined) return;
+    this.tapping = c;
+    this.update();
+    setTimeout(() => {
+      this.tapping = null;
+      this.update();
+      setTimeout(() => this.nextTap(), TAP_GAP);
+    }, TAP_HOLD);
   }
 
   // The bound character that `key` types: the character itself, or else, for a letter, the same letter in the
@@ -188,11 +258,12 @@ export class Controls {
 
   private update(pads: (Gamepad | null)[] = navigator.getGamepads ? navigator.getGamepads() : []): void {
     const typed = new Set(this.chars.values());
+    if (this.tapping !== null) typed.add(this.tapping);
     for (const p of this.ports) {
       let v = 0n;
       for (const b of this.bindings) {
         if (b.port !== p.name || b.bit >= p.width) continue;
-        const held = (b.key !== null && this.keys.has(b.key)) || (b.char != null && typed.has(b.char)) || (b.pad !== null && padHeld(pads, b.pad));
+        const held = (b.key !== null && this.keys.has(b.key)) || (b.char != null && typed.has(b.char)) || (b.pad !== null && padHeld(pads, b.pad)) || this.touched.has(`${p.name}/${b.bit}`);
         if (held) v |= 1n << BigInt(b.bit);
       }
       if (v !== this.values.get(p.name)) {

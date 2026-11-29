@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
+import { chromium, devices, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
 import { machines } from '../web/build.ts';
 import { declaredPolicy, staticPolicy } from '../web/site/pages.ts';
@@ -104,6 +104,37 @@ function scriptedHash(page: Page, tier: 'reference' | 'compiled' | 'closure'): P
     s.run(500);
     return s.hash();
   }, tier);
+}
+
+// A Z-machine story assembled here, which prints back each line typed. Version 5: the text buffer at 0x380, then
+// from 0x400: storeb 0x380 1 0; aread 0x380 0 -> g0; loadb 0x380 1 -> g1; print_table 0x382 g1; new_line; jump to
+// 0x400.
+function echoStory(): string {
+  const story = new Uint8Array(0x800);
+  const word = (at: number, v: number) => { story[at] = v >> 8; story[at + 1] = v & 0xff; };
+  story[0] = 5;
+  for (const at of [0x04, 0x06, 0x0e]) word(at, 0x400);
+  word(0x0a, 0x40);
+  word(0x0c, 0x100);
+  word(0x1a, story.length / 4);
+  story[0x380] = 40;
+  story.set([0xe2, 0x17, 0x03, 0x80, 0x01, 0x00, 0xe4, 0x1f, 0x03, 0x80, 0x00, 0x10, 0xd0, 0x1f, 0x03, 0x80, 0x01, 0x11,
+    0xfe, 0x2f, 0x03, 0x82, 0x11, 0xbb, 0x8c, 0xff, 0xe7], 0x400);
+  const file = join(scratch, 'echo.z5');
+  writeFileSync(file, story);
+  return file;
+}
+
+// The first rows of text on the Z-machine's screen, once its second row reads `second` (or after five seconds).
+async function screenRows(page: Page, second: string): Promise<string[]> {
+  const read = screenReader(readFileSync(join(root, 'machines/kit/font.ugm'), 'utf8'));
+  let rows: string[] = [];
+  for (let k = 0; k < 100 && rows[1] !== second; k++) {
+    await page.waitForTimeout(50);
+    const rgba = await page.$eval('canvas[data-name="screen"]', (c) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 640, 200).data));
+    rows = read(Uint8Array.from(rgba));
+  }
+  return rows.slice(0, 3);
 }
 
 describe('the browser host', () => {
@@ -313,34 +344,13 @@ describe('the browser host', () => {
     // Every bit of `keys` is bound to its character, and the bits of `entropy` to keys that type none.
     assert.equal(await page.textContent('#bindings tr:has(td:text-is("keys")):has(td:text-is("7")) button'), 'types h');
     assert.doesNotMatch((await page.$$eval('#bindings tr', (rows) => rows.filter((r) => r.textContent!.startsWith('entropy')).map((r) => r.textContent).join())), /Key|Digit|Space|Enter/);
-    // Version 5: the text buffer at 0x380, then from 0x400: storeb 0x380 1 0; aread 0x380 0 -> g0; loadb 0x380 1
-    // -> g1; print_table 0x382 g1; new_line; jump to 0x400.
-    const story = new Uint8Array(0x800);
-    const word = (at: number, v: number) => { story[at] = v >> 8; story[at + 1] = v & 0xff; };
-    story[0] = 5;
-    for (const at of [0x04, 0x06, 0x0e]) word(at, 0x400);
-    word(0x0a, 0x40);
-    word(0x0c, 0x100);
-    word(0x1a, story.length / 4);
-    story[0x380] = 40;
-    story.set([0xe2, 0x17, 0x03, 0x80, 0x01, 0x00, 0xe4, 0x1f, 0x03, 0x80, 0x00, 0x10, 0xd0, 0x1f, 0x03, 0x80, 0x01, 0x11,
-      0xfe, 0x2f, 0x03, 0x82, 0x11, 0xbb, 0x8c, 0xff, 0xe7], 0x400);
-    const file = join(scratch, 'echo.z5');
-    writeFileSync(file, story);
-    await page.setInputFiles('input[data-media="story"]', file);
+    await page.setInputFiles('input[data-media="story"]', echoStory());
     await page.click('#reset');
     await ready(page);
     await page.click('canvas[data-name="screen"]');
     await page.keyboard.type('Hello, world?'); // each key is released at once, and uppercase letters type lowercase keys
     await page.keyboard.press('Enter');
-    const read = screenReader(readFileSync(join(root, 'machines/kit/font.ugm'), 'utf8'));
-    let rows: string[] = [];
-    for (let k = 0; k < 100 && rows[1] !== 'hello, world?'; k++) {
-      await page.waitForTimeout(50);
-      const rgba = await page.$eval('canvas[data-name="screen"]', (c) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 640, 200).data));
-      rows = read(Uint8Array.from(rgba));
-    }
-    assert.deepEqual(rows.slice(0, 3), ['hello, world?', 'hello, world?', '_']);
+    assert.deepEqual(await screenRows(page, 'hello, world?'), ['hello, world?', 'hello, world?', '_']);
     await context.close();
   });
 
@@ -417,6 +427,143 @@ function unzip(bytes: Buffer): Map<string, string> {
 
 const pixelAt = (page: Page, x: number, y: number) =>
   page.$eval('canvas[data-name="screen"]', (c, [x, y]) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(x, y, 1, 1).data), [x, y]);
+
+// A fingerprint of what a screen shows now.
+const screenPrint = (page: Page) => page.$eval('canvas[data-name="screen"]', (c) => {
+  const d = (c as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, (c as HTMLCanvasElement).width, (c as HTMLCanvasElement).height).data;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < d.length; i++) h = Math.imul(h ^ d[i], 0x01000193) >>> 0;
+  return h;
+});
+
+// Waits until the screen shows something other than `before`, and returns its fingerprint.
+async function screenChanges(page: Page, before: number): Promise<number> {
+  for (let k = 0; k < 100; k++) {
+    const now = await screenPrint(page);
+    if (now !== before) return now;
+    await page.waitForTimeout(50);
+  }
+  assert.fail('the screen did not change');
+}
+
+describe('playing', () => {
+  before(start);
+
+  test('on a phone: a game opens from the library, fills the width at a whole scale, and plays by touch', async () => {
+    const context = await browser.newContext({ ...devices['iPhone 13'] });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${server.url}play/`);
+    await page.locator('.card:has(h3:text-is("Glide"))').tap();
+    await ready(page);
+    // The controls come from glide's `host pad`: a direction pad with four arms, and its two buttons.
+    assert.equal(await page.locator('.dpad .arm').count(), 4);
+    assert.deepEqual(await page.locator('.pad-button').allTextContents(), ['Start', 'Retry']);
+    // The screen and the controls fit the phone's width, and each pixel of the screen is a whole number of device pixels.
+    const fit = await page.evaluate(() => {
+      const c = document.querySelector('canvas[data-name="screen"]')!.getBoundingClientRect();
+      const pad = document.querySelector('.pad-buttons')!.getBoundingClientRect();
+      return { scale: (c.width * devicePixelRatio) / 160, width: c.width, pad: pad.bottom, wide: document.documentElement.scrollWidth, view: innerWidth, height: innerHeight };
+    });
+    assert.ok(Math.abs(fit.scale - Math.round(fit.scale)) < 0.01 && fit.scale >= 3, `scale ${fit.scale}`);
+    assert.ok(fit.width > fit.view * 0.7, `width ${fit.width}`);
+    assert.ok(fit.wide <= fit.view, 'no sideways scrolling');
+    assert.ok(fit.pad <= fit.height, 'the buttons are on the screen without scrolling');
+    // A finger held on a control sets its bit until it lifts; a short tap is held long enough for the machine to see.
+    const cdp = await context.newCDPSession(page);
+    const centre = async (selector: string) => {
+      const r = (await page.locator(selector).boundingBox())!;
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    };
+    const title = await screenPrint(page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await centre('.pad-button:text-is("Start")')] });
+    await page.waitForSelector('.pad-button.held:text-is("Start")');
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.waitForSelector('.pad-button.held', { state: 'detached' });
+    const board = await screenChanges(page, title);
+    // A finger on the right of the direction pad, sliding to its upper right, holds right and then right and up.
+    const dpad = (await page.locator('.dpad').boundingBox())!;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: dpad.x + dpad.width * 0.9, y: dpad.y + dpad.height / 2 }] });
+    await page.waitForSelector('.arm.right.held');
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: dpad.x + dpad.width * 0.9, y: dpad.y + dpad.height * 0.1 }] });
+    await page.waitForSelector('.arm.up.held');
+    assert.equal(await page.locator('.arm.right.held').count(), 1);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.waitForSelector('.arm.held', { state: 'detached' });
+    await screenChanges(page, board);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('on a phone held sideways: the direction pad, the screen and the buttons share one row', async () => {
+    const context = await browser.newContext({ ...devices['iPhone 13 landscape'] });
+    const page = await context.newPage();
+    await page.goto(`${server.url}play/?machine=nes`);
+    await ready(page);
+    const boxes = await page.evaluate(() => ['.dpad', 'canvas[data-name="screen"]', '.pad-buttons', '.bar'].map((s) => {
+      const r = document.querySelector(s)!.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    }));
+    const [dpad, screen, buttons, bar] = boxes;
+    assert.ok(dpad.right <= screen.left && screen.right <= buttons.left, JSON.stringify(boxes));
+    const height = await page.evaluate(() => innerHeight);
+    for (const b of boxes) assert.ok(b.top >= 0 && b.bottom <= height, JSON.stringify(b));
+    assert.ok(bar.top >= screen.bottom - 1);
+    // The NES needs a cartridge: it asks over its screen.
+    assert.equal(await page.isVisible('.stage #needs'), true);
+    await context.close();
+  });
+
+  test('on a phone: the phone\'s own keyboard types to a machine that declares a keyboard', async () => {
+    const context = await technicalContext({ ...devices['iPhone 13'] });
+    const page = await openApp(context, '?machine=zmachine');
+    await page.selectOption('#root', 'zmachine_v5');
+    await page.click('#root-go');
+    await ready(page);
+    await page.locator('#needs input[type="file"]').setInputFiles(echoStory());
+    await page.waitForSelector('#needs[hidden]', { state: 'attached' });
+    await ready(page);
+    assert.equal(await page.locator('.pad-button, .dpad').count(), 0); // it declares no pad
+    await page.locator('#keyboard').tap();
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'type');
+    // A phone's keyboard says what it typed (beforeinput), not which keys went down and up.
+    await page.evaluate(() => {
+      const box = document.getElementById('type')!;
+      for (const data of ['Hi', ' there']) box.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data, cancelable: true, bubbles: true }));
+      box.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', cancelable: true, bubbles: true }));
+      box.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertLineBreak', cancelable: true, bubbles: true }));
+    });
+    assert.deepEqual(await screenRows(page, 'hi ther'), ['hi ther', 'hi ther', '_']);
+    await context.close();
+  });
+
+  test('on a desktop: a game opens from the library, says which keys do what, plays by keyboard, and fills the window', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    await page.goto(`${server.url}play/`);
+    await page.click('.card:has(h3:text-is("Glide"))');
+    await ready(page);
+    assert.equal(await page.isVisible('.dpad'), false);
+    assert.deepEqual(await page.locator('#hint span').allTextContents(), ['←→↑↓ Move', 'Z Start', 'X Retry']);
+    const title = await screenPrint(page);
+    await page.keyboard.press('KeyZ');
+    const board = await screenChanges(page, title);
+    await page.keyboard.down('ArrowRight');
+    await page.waitForTimeout(100);
+    await page.keyboard.up('ArrowRight');
+    await screenChanges(page, board);
+    const width = () => page.$eval('canvas[data-name="screen"]', (c) => c.getBoundingClientRect().width);
+    const before = await width();
+    await page.click('#fullscreen');
+    await page.waitForSelector('body.immersive');
+    assert.ok((await width()) > before, 'full screen makes the screen larger');
+    assert.equal((await width()) % 160, 0); // a whole number of pixels per pixel
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('body:not(.immersive)');
+    await context.close();
+  });
+});
 
 describe('making in the browser', () => {
   before(start);

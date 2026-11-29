@@ -4,7 +4,7 @@
 // works the same way for every description.
 
 import * as store from './store.ts';
-import { Controls, defaultBindings, describeKey, describePad, type Binding } from './controls.ts';
+import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView } from './lensview.ts';
 import { download, zip } from './zip.ts';
@@ -109,11 +109,21 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   buildScreens(info);
   await buildSpeakers(info);
   const stored = await store.get<Binding[]>(keyOf.bindings(root));
-  controls = new Controls(info.inputs, stored ?? defaultBindings(info.inputs, info.keyboard), (name, value) => {
+  const defaults = defaultBindings(info.inputs, info.keyboard, info.pads);
+  // Bindings kept from before carry the labels that the description gives now.
+  for (const b of stored ?? []) {
+    const label = defaults.find((d) => d.port === b.port && d.bit === b.bit)?.label;
+    if (label === undefined) delete b.label;
+    else b.label = label;
+  }
+  controls = new Controls(info.inputs, stored ?? defaults, (name, value) => {
     post({ t: 'input', name, value });
     renderHeld();
   });
   renderBindings();
+  buildPad(info.pads[0] ?? null, info.keyboard.length > 0);
+  // On a touch screen, the player fills the window from its head down, past the site's navigation.
+  if (document.body.classList.contains('touch') && !document.body.classList.contains('immersive')) el(wide.matches ? 'play' : 'player').scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
   // Before the first tick, each storage gets the content the person keeps for it, or else the machine's own.
   for (const m of info.media) {
     const bytes = (await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(root, m.name)))?.bytes ?? own(o, m.name)?.bytes;
@@ -141,22 +151,46 @@ function own(o: Opened, storage: string): { file: string; bytes: Uint8Array } | 
   return c ? { file: c.file, bytes: Uint8Array.from(atob(c.base64), (ch) => ch.charCodeAt(0)) } : null;
 }
 
-// The box, in CSS pixels, that the video outputs share at a whole-number scale; narrower windows scale them down.
-const SCREEN = { width: 960, height: 560 };
-
 function buildScreens(info: HostInfo): void {
   screens.clear();
   const box = el('screens');
   box.replaceChildren();
   for (const v of info.video) {
     const canvas = make('canvas', { width: v.width, height: v.height });
-    const scale = Math.max(1, Math.floor(Math.min(SCREEN.width / info.video.length / v.width, SCREEN.height / v.height)));
-    canvas.style.width = `${v.width * scale}px`;
     canvas.dataset.name = v.name;
     box.append(make('figure', {}, canvas, make('figcaption', { className: 'tech' }, `${v.name} · ${v.width}×${v.height}`)));
     screens.set(v.name, canvas.getContext('2d')!);
   }
+  fitScreens();
 }
+
+// Sizes the video outputs, side by side, to fill the box that style.css gives #screens: its width, and its
+// max-height. Each output is scaled by a whole number of device pixels per pixel, so that every pixel is drawn
+// sharply at the same size, unless that leaves it much smaller than its box (as when an output is wider than its box
+// on a phone); then it fills the box.
+function fitScreens(): void {
+  const box = el('screens');
+  const canvases = [...box.querySelectorAll('canvas')];
+  if (canvases.length === 0) return;
+  const gap = parseFloat(getComputedStyle(box).columnGap) || 0;
+  const width = (box.clientWidth - gap * (canvases.length - 1)) / canvases.length;
+  const height = parseFloat(getComputedStyle(box).maxHeight) || window.innerHeight;
+  const dpr = window.devicePixelRatio || 1;
+  for (const c of canvases) {
+    const fit = Math.min(width / c.width, height / c.height);
+    const whole = Math.floor(fit * dpr);
+    c.style.width = `${whole >= 1 && whole >= 0.66 * fit * dpr ? (c.width * whole) / dpr : c.width * fit}px`;
+  }
+}
+let fittedFor = '';
+const refit = () => {
+  const now = `${el('play').clientWidth}x${window.innerWidth}x${window.innerHeight}x${document.body.className}`;
+  if (now === fittedFor) return;
+  fittedFor = now;
+  fitScreens();
+};
+window.addEventListener('resize', refit);
+new ResizeObserver(refit).observe(el('play'));
 
 async function buildSpeakers(info: HostInfo): Promise<void> {
   for (const s of speakers.values()) void s.context.close();
@@ -346,6 +380,225 @@ async function renderStates(): Promise<void> {
 
 // ----- input -----------------------------------------------------------------------------------------------------
 
+// ----- touch: the controls of a pad, on the screen ------------------------------------------------------------------
+
+// Whether the person plays by touch: a screen whose main pointer is a finger, or a touch seen on this page.
+const coarse = matchMedia('(pointer: coarse)');
+const wide = matchMedia('(orientation: landscape) and (max-height: 560px)'); // as in style.css
+const playByTouch = (on: boolean) => document.body.classList.toggle('touch', on);
+playByTouch(coarse.matches);
+coarse.addEventListener('change', () => playByTouch(coarse.matches));
+window.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'touch' && !document.body.classList.contains('touch')) {
+    playByTouch(true);
+    refit();
+  }
+}, { capture: true });
+
+const ARROW = { up: 'M8 3l5 6H3z', down: 'M8 13l5-6H3z', left: 'M3 8l6-5v10z', right: 'M13 8L7 3v10z' };
+let touchPad: Pad | null = null;
+
+// Lays out the controls of `pad` for touch: its direction pad, with an arm for each direction it has, and its
+// buttons in a grid, in the order declared, as near square as their number allows.
+function buildPad(pad: Pad | null, typing: boolean): void {
+  touchPad = pad;
+  const dirs = el('pad-directions');
+  const buttons = el('pad-buttons');
+  dirs.replaceChildren();
+  buttons.replaceChildren();
+  dirs.hidden = !pad?.directions;
+  buttons.hidden = !pad || pad.buttons.length === 0;
+  el('keyboard').hidden = !typing;
+  document.body.classList.toggle('has-pad', pad !== null);
+  if (pad?.directions) {
+    const cross = make('div', { className: 'dpad', role: 'group', ariaLabel: 'Directions' });
+    for (const d of DIRECTIONS) {
+      const bit = pad.directions[d];
+      if (bit === null) continue;
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', ARROW[d]);
+      svg.append(path);
+      cross.append(make('span', { className: `arm ${d}`, dataset: { direction: d, bit: String(bit) } }, svg));
+    }
+    dirs.append(cross);
+  }
+  if (pad && pad.buttons.length > 0) {
+    const columns = Math.ceil(Math.sqrt(pad.buttons.length));
+    buttons.dataset.count = String(pad.buttons.length);
+    buttons.style.setProperty('--columns', String(columns));
+    for (const b of pad.buttons) {
+      buttons.append(make('span', { className: b.label.length > 2 ? 'pad-button wide' : 'pad-button', role: 'button', ariaLabel: b.label, dataset: { bit: String(b.bit) } }, b.label));
+    }
+  }
+  refit();
+  renderHint();
+}
+
+// The fingers on the pad's controls, by pointer id, and where each is.
+const fingers = new Map<number, { x: number; y: number }>();
+const pressedAt = new Map<string, number>(); // when each held control went down
+const MIN_HOLD = 80; // milliseconds: a tap holds its control at least this long, so that the machine sees it
+let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+
+// The bits under one finger: a button's bit, or the directions of the direction pad that its place points to,
+// which include the diagonals between two arms.
+function bitsAt(x: number, y: number): string[] {
+  const pad = touchPad;
+  const target = document.elementFromPoint(x, y);
+  if (!pad || !target) return [];
+  const button = target.closest<HTMLElement>('.pad-button');
+  if (button) return [`${pad.input}/${button.dataset.bit}`];
+  const cross = target.closest<HTMLElement>('.dpad');
+  if (!cross || !pad.directions) return [];
+  const r = cross.getBoundingClientRect();
+  const dx = (x - (r.left + r.width / 2)) / r.width;
+  const dy = (y - (r.top + r.height / 2)) / r.height;
+  if (Math.hypot(dx, dy) < 0.1) return [];
+  const slope = 2.414; // tan 67.5°: each direction covers 135°, so that two neighbours overlap on the diagonals
+  const held: string[] = [];
+  const on = (d: 'up' | 'down' | 'left' | 'right', yes: boolean) => {
+    const bit = pad.directions![d];
+    if (yes && bit !== null) held.push(`${pad.input}/${bit}`);
+  };
+  on('right', dx > 0 && Math.abs(dy) < dx * slope);
+  on('left', dx < 0 && Math.abs(dy) < -dx * slope);
+  on('down', dy > 0 && Math.abs(dx) < dy * slope);
+  on('up', dy < 0 && Math.abs(dx) < -dy * slope);
+  return held;
+}
+
+function updateTouch(): void {
+  if (!controls) return;
+  const now = performance.now();
+  const held = new Set([...fingers.values()].flatMap((f) => bitsAt(f.x, f.y)));
+  let wait = Infinity;
+  for (const k of held) if (!pressedAt.has(k)) pressedAt.set(k, now);
+  for (const [k, at] of pressedAt) {
+    if (held.has(k)) continue;
+    if (now - at < MIN_HOLD) {
+      held.add(k);
+      wait = Math.min(wait, at + MIN_HOLD - now);
+    } else {
+      pressedAt.delete(k);
+    }
+  }
+  if (releaseTimer !== null) clearTimeout(releaseTimer);
+  releaseTimer = wait === Infinity ? null : setTimeout(updateTouch, wait + 1);
+  controls.touch(held);
+  const pad = touchPad;
+  for (const e of el('play').querySelectorAll<HTMLElement>('[data-bit]')) {
+    e.classList.toggle('held', pad !== null && held.has(`${pad.input}/${e.dataset.bit}`));
+  }
+}
+
+const onPadControl = (t: EventTarget | null) => t instanceof Element && t.closest('.dpad, .pad-button') !== null;
+for (const id of ['pad-directions', 'pad-buttons']) {
+  const area = el(id);
+  area.addEventListener('pointerdown', (e) => {
+    if (!onPadControl(e.target)) return;
+    e.preventDefault();
+    area.setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    updateTouch();
+  });
+  area.addEventListener('pointermove', (e) => {
+    if (!fingers.has(e.pointerId)) return;
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    updateTouch();
+  });
+  const lift = (e: PointerEvent) => {
+    if (fingers.delete(e.pointerId)) updateTouch();
+  };
+  area.addEventListener('pointerup', lift);
+  area.addEventListener('pointercancel', lift);
+  area.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+// Typing on a keyboard that says what was typed and has no key-ups, such as a phone's: each character is a tap.
+const typeBox = el<HTMLInputElement>('type');
+const typeAll = (text: string) => {
+  for (const ch of text) controls?.tap(ch === '\n' ? 'Enter' : ch);
+};
+typeBox.addEventListener('beforeinput', (e) => {
+  if (e.inputType === 'insertText' && e.data) {
+    e.preventDefault();
+    typeAll(e.data);
+  } else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') {
+    e.preventDefault();
+    controls?.tap('Enter');
+  } else if (e.inputType.startsWith('deleteContent')) {
+    e.preventDefault();
+    controls?.tap('Backspace');
+  }
+});
+// What a keyboard composed (a word, say) arrives without a cancellable beforeinput.
+typeBox.addEventListener('input', (e) => {
+  if ((e as InputEvent).isComposing || typeBox.value === '') return;
+  typeAll(typeBox.value);
+  typeBox.value = '';
+});
+typeBox.addEventListener('compositionend', () => {
+  typeAll(typeBox.value);
+  typeBox.value = '';
+});
+typeBox.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === 'Backspace') {
+    e.preventDefault();
+    controls?.tap(e.key);
+  }
+});
+const showKeyboard = () => {
+  typeBox.focus({ preventScroll: true });
+  el('play').scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
+};
+el('keyboard').onclick = showKeyboard;
+el('screens').addEventListener('click', () => {
+  if (document.body.classList.contains('touch') && opened && opened.info.keyboard.length > 0) showKeyboard();
+});
+
+// ----- full screen -------------------------------------------------------------------------------------------------
+
+// Full screen is the play area alone, filling the window; where the browser can, the window fills the display too.
+function setFullScreen(on: boolean): void {
+  document.body.classList.toggle('immersive', on);
+  el('fullscreen').setAttribute('aria-pressed', String(on));
+  const play = el('play');
+  if (on && !document.fullscreenElement && play.requestFullscreen) play.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+  if (!on && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+  refit();
+}
+el('fullscreen').onclick = () => setFullScreen(!document.body.classList.contains('immersive'));
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && document.body.classList.contains('immersive')) setFullScreen(false);
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.body.classList.contains('immersive')) setFullScreen(false);
+});
+
+// ----- keys --------------------------------------------------------------------------------------------------------
+
+const KEY_NAMES: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Enter: 'Return', Space: 'Space', Backspace: 'Delete', ShiftLeft: 'Shift', ShiftRight: 'Shift', Escape: 'Esc' };
+const keyName = (code: string) => KEY_NAMES[code] ?? code.replace(/^(Key|Digit)/, '');
+
+// What the keys do, from the labels of the description's pads: the keys of the directions together, then each
+// button's key and label.
+function renderHint(): void {
+  const hint = el('hint');
+  const labelled = (controls?.bindings ?? []).filter((b) => b.label !== undefined && b.key !== null && b.port === touchPad?.input);
+  const directions = new Set<string>(DIRECTIONS.map((d) => d[0].toUpperCase() + d.slice(1)));
+  const moves = labelled.filter((b) => directions.has(b.label!));
+  const presses = labelled.filter((b) => !directions.has(b.label!));
+  const kbd = (code: string) => make('kbd', {}, keyName(code));
+  const items: HTMLElement[] = [];
+  if (moves.length > 0) items.push(make('span', {}, ...moves.map((b) => kbd(b.key!)), ' Move'));
+  for (const b of presses) items.push(make('span', {}, kbd(b.key!), ` ${b.label}`));
+  hint.replaceChildren(...items);
+  hint.hidden = items.length === 0;
+}
+
 function renderBindings(): void {
   const c = controls;
   if (!c || !opened) return;
@@ -369,9 +622,10 @@ function renderBindings(): void {
     const held = make('td', { className: 'num' });
     held.dataset.port = b.port;
     held.dataset.bit = String(b.bit);
-    return make('tr', {}, make('td', {}, b.port), make('td', { className: 'num' }, String(b.bit)), make('td', {}, key), make('td', {}, pad), held);
+    return make('tr', {}, make('td', {}, b.label ?? ''), make('td', {}, b.port), make('td', { className: 'num' }, String(b.bit)), make('td', {}, key), make('td', {}, pad), held);
   }));
   renderHeld();
+  renderHint();
 }
 
 function renderHeld(): void {
@@ -390,7 +644,11 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => {
   if (controls?.keyUp(e.code)) e.preventDefault();
 });
-window.addEventListener('blur', () => controls?.releaseAll());
+window.addEventListener('blur', () => {
+  fingers.clear();
+  pressedAt.clear();
+  controls?.releaseAll();
+});
 window.addEventListener('pointerdown', resumeSound);
 const pollPads = () => {
   controls?.poll();
@@ -479,7 +737,7 @@ el('sound').onclick = resumeSound;
 el('snapshot').onclick = () => post({ t: 'snapshot' });
 el('bindings-reset').onclick = () => {
   if (!controls || !opened) return;
-  controls.bindings = defaultBindings(opened.info.inputs, opened.info.keyboard);
+  controls.bindings = defaultBindings(opened.info.inputs, opened.info.keyboard, opened.info.pads);
   void store.remove(keyOf.bindings(opened.root));
   renderBindings();
 };
@@ -951,6 +1209,7 @@ el('technical').onclick = () => showTechnical(!document.body.classList.contains(
 function show(view: 'library' | 'player'): void {
   el('library').hidden = view !== 'library';
   el('player').hidden = view !== 'player';
+  document.body.dataset.view = view;
 }
 
 // A card for each description: its name and summary from its about.json, and whether it was made in UGM or is

@@ -411,11 +411,19 @@ section.wrap > .section-title, section.wrap > .section-head { margin: 72px 0 28p
 .card-about { color: var(--muted); font-size: 14px; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
 .shelf-note { margin: -8px 0 20px; max-width: 46em; font-size: 15px; }
 
+@media (max-width: 720px) {
+  body.app .page-head { padding: 28px 0 8px; }
+  body.app .shelf { margin-top: 20px; }
+  body.app .card { padding: 18px; }
+  body.app .card h3 { font-size: 22px; }
+  body.app .card-about { -webkit-line-clamp: 3; line-clamp: 3; }
+}
+
 /* ----- the app: technical details ----- */
 
 /* An element with the class "tech" is a technical detail: shown only while the page's switch is on (app.ts). */
 body.app:not(.technical) .tech { display: none !important; }
-.mode { display: flex; justify-content: flex-end; margin: 16px auto -8px; }
+.mode { display: flex; justify-content: flex-end; margin: 32px auto 24px; }
 .switch { display: inline-flex; align-items: center; gap: 10px; padding: 4px 2px; border: 0; background: none; color: var(--muted); font: 500 14px var(--sans); cursor: pointer; }
 .switch:hover { color: var(--fg); }
 .switch-track { position: relative; width: 34px; height: 20px; border-radius: 10px; background: var(--line-strong); transition: background 0.2s var(--ease); }
@@ -427,11 +435,11 @@ body.app:not(.technical) .tech { display: none !important; }
 /* ----- the app: player ----- */
 
 #error { max-width: calc(1120px - 2 * var(--gutter)); margin: 16px auto 0; padding: 12px 16px; border-radius: var(--radius-small); background: var(--danger); color: #fff; white-space: pre-wrap; font-size: 14px; width: calc(100% - 2 * var(--gutter)); }
-.player-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 28px 0 20px; }
+.player-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 20px 0 16px; }
 .back { font-size: 14px; font-weight: 500; }
 .back::before { content: "‹ "; }
-.player-title { flex: 1 1 260px; min-width: 0; }
-.player-title h1 { font-size: clamp(28px, 4vw, 40px); font-weight: 700; letter-spacing: -0.03em; overflow-wrap: anywhere; }
+.player-title { flex: 1 1 200px; min-width: 0; }
+.player-title h1 { font-size: clamp(22px, 3vw, 32px); font-weight: 700; letter-spacing: -0.025em; overflow-wrap: anywhere; }
 #title { margin: 4px 0 0; color: var(--muted); font-size: 13px; font-family: var(--mono); overflow-wrap: anywhere; }
 .player-options { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .field { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
@@ -449,21 +457,40 @@ select { padding-right: 4px; }
 input[type="number"] { width: 6.5em; font-family: var(--mono); }
 #tier { max-width: min(62vw, 300px); }
 
-.stage { display: flex; justify-content: center; align-items: center; padding: clamp(12px, 3vw, 32px); border-radius: 22px; background: var(--stage); min-height: 200px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
-#screens { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px; width: 100%; }
-#screens figure { margin: 0; max-width: 100%; display: flex; flex-direction: column; align-items: center; }
-#screens canvas { display: block; image-rendering: pixelated; background: #000; max-width: 100%; height: auto; border-radius: 4px; }
-#screens figcaption { margin-top: 10px; color: rgba(255, 255, 255, 0.5); font-size: 12px; font-family: var(--mono); }
-.needs { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 12px 0 0; padding: 12px 16px; border-radius: var(--radius-small); background: var(--accent-soft); color: var(--fg); font-size: 15px; }
-.needs span { flex: 1 1 22em; }
 
-.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 0; }
+/* The play area: the screens, then the run controls; on a touch screen, the pad's controls under them, or beside
+   them when the window is wider than it is tall. #screens' max-height is the height that the screens may fill
+   (app.ts, fitScreens). */
+.play {
+  --bar: 56px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "screen" "bar";
+  -webkit-tap-highlight-color: transparent;
+}
+.stage { grid-area: screen; display: flex; justify-content: center; align-items: center; padding: clamp(10px, 2.5vw, 28px); border-radius: 22px; background: var(--stage); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); min-width: 0; }
+#screens { display: flex; justify-content: center; align-items: center; gap: 24px; width: 100%; max-height: max(160px, calc(100svh - 300px)); }
+#screens figure { margin: 0; max-width: 100%; display: flex; flex-direction: column; align-items: center; }
+#screens canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; background: #000; max-width: 100%; height: auto; border-radius: 3px; }
+body.technical #screens figcaption { margin-top: 8px; color: rgba(255, 255, 255, 0.5); font-size: 12px; font-family: var(--mono); }
+/* What the machine needs before it can run, over its screens. */
+.stage { position: relative; }
+.stage:has(.needs:not([hidden])) { min-height: 240px; }
+.needs { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100% - 24px)); display: flex; flex-direction: column; align-items: center; gap: 14px; margin: 0; padding: 20px; border-radius: var(--radius); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-lift); font-size: 15px; text-align: center; }
+.hint { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; margin: 0 0 20px; color: var(--muted); font-size: 13px; }
+.hint span { display: inline-flex; align-items: center; gap: 4px; }
+kbd { display: inline-block; min-width: 1.7em; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--line-strong); border-bottom-width: 2px; background: var(--surface); color: var(--fg); font: 500 12px var(--sans); text-align: center; }
+body.touch .hint { display: none; }
+
+.bar { grid-area: bar; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 12px 0; touch-action: manipulation; }
 .group { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 12px; background: var(--surface-2); }
 .tool {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   min-height: 34px;
+  min-width: 34px;
   padding: 0 12px;
   border: 0;
   border-radius: 9px;
@@ -481,12 +508,92 @@ input[type="number"] { width: 6.5em; font-family: var(--mono); }
 .step-ticks input { width: 5.5em; min-height: 28px; }
 .field.compact { padding: 0 6px; }
 .field.compact select { border-color: transparent; background: var(--surface); }
-#status { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
-@media (max-width: 640px) {
+#status { flex-basis: 100%; text-align: center; color: var(--muted); font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+body.touch .tool span { display: none; }
+body.touch #sound span { display: inline; }
+@media (max-width: 720px) {
   .tool span { display: none; }
-  .tool { padding: 0 10px; }
-  #status { margin-left: 0; width: 100%; }
+  .tool { padding: 0 10px; min-height: 38px; min-width: 40px; }
+  #sound span { display: inline; }
 }
+
+/* A field that a phone's keyboard types into: in the page, so that it can have the focus, but not seen. */
+.type { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; pointer-events: none; }
+
+/* The pad's controls, on touch screens only. */
+.pad-directions, .pad-buttons { display: none; }
+body.touch .pad-directions:not([hidden]), body.touch .pad-buttons:not([hidden]) { display: flex; align-items: center; justify-content: center; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+body.touch.has-pad .play { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "screen screen" "bar bar" "directions buttons"; }
+body.touch[data-view="player"] .nav { position: static; }
+body.touch .player-head { padding: 12px 0 10px; }
+body.touch .stage { padding: 6px; border-radius: 14px; }
+body.touch.has-pad #screens { max-height: max(150px, calc(100svh - 56px - var(--bar) - 196px - env(safe-area-inset-bottom))); }
+.pad-directions { grid-area: directions; justify-content: flex-start; padding: 4px 0 16px; }
+.pad-buttons { grid-area: buttons; padding: 4px 0 16px; }
+.pad-directions:only-of-type, .pad-buttons:only-of-type { grid-column: 1 / -1; }
+.dpad { --size: 160px; --arm: 33.4%; position: relative; width: var(--size); height: var(--size); flex: none; }
+.dpad { filter: drop-shadow(0 0 0.5px var(--line-strong)); }
+.dpad .arm { position: absolute; display: flex; align-items: center; justify-content: center; background: var(--surface-2); color: var(--muted); transition: background-color 0.08s var(--ease), color 0.08s var(--ease); }
+.dpad .arm svg { width: 18px; height: 18px; fill: currentColor; }
+.dpad .up, .dpad .down { left: var(--arm); width: var(--arm); height: calc(50% - var(--arm) / 2 + 1px); }
+.dpad .left, .dpad .right { top: var(--arm); height: var(--arm); width: calc(50% - var(--arm) / 2 + 1px); }
+.dpad .up { top: 0; border-radius: 12px 12px 0 0; }
+.dpad .down { bottom: 0; border-radius: 0 0 12px 12px; }
+.dpad .left { left: 0; border-radius: 12px 0 0 12px; }
+.dpad .right { right: 0; border-radius: 0 12px 12px 0; }
+.dpad::after { content: ""; position: absolute; left: calc(var(--arm) - 1px); top: calc(var(--arm) - 1px); width: calc(var(--arm) + 2px); height: calc(var(--arm) + 2px); background: var(--surface-2); pointer-events: none; }
+.dpad:not(:has(.up)):not(:has(.down))::after { display: none; }
+.dpad:not(:has(.up)):not(:has(.down)) .left { border-radius: 14px 0 0 14px; width: 50%; }
+.dpad:not(:has(.up)):not(:has(.down)) .right { border-radius: 0 14px 14px 0; width: 50%; }
+.dpad .arm.held, .pad-button.held { background: var(--accent); color: var(--on-accent); }
+.pad-buttons { --columns: 2; }
+body.touch .pad-buttons:not([hidden]) { display: grid; grid-template-columns: repeat(var(--columns), auto); justify-content: center; align-content: center; gap: 14px; }
+.pad-button { display: flex; align-items: center; justify-content: center; width: 68px; height: 68px; border-radius: 50%; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); color: var(--fg); font: 600 20px var(--sans); transition: background-color 0.08s var(--ease), color 0.08s var(--ease), transform 0.08s var(--ease); }
+.pad-button.wide { font-size: 13px; letter-spacing: 0.01em; }
+.pad-button.held { transform: scale(0.95); }
+.pad-buttons[data-count="1"] .pad-button { width: 84px; height: 84px; }
+body.touch .pad-buttons:is([data-count="5"], [data-count="6"], [data-count="7"], [data-count="8"], [data-count="9"], [data-count="10"], [data-count="11"], [data-count="12"], [data-count="13"], [data-count="14"], [data-count="15"], [data-count="16"]) { gap: 8px; }
+.pad-buttons:is([data-count="5"], [data-count="6"], [data-count="7"], [data-count="8"], [data-count="9"], [data-count="10"], [data-count="11"], [data-count="12"], [data-count="13"], [data-count="14"], [data-count="15"], [data-count="16"]) .pad-button { width: 50px; height: 44px; border-radius: 10px; font-size: 17px; }
+
+/* A touch screen wider than it is tall: the direction pad left of the screens, the buttons right of them. */
+@media (orientation: landscape) and (max-height: 560px) {
+  body.touch.has-pad .play { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "directions screen buttons" "directions bar buttons"; column-gap: 12px; min-height: 100svh; align-content: center; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  body.touch.has-pad #screens { max-height: calc(100svh - var(--bar) - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+  body.touch.has-pad .stage { padding: 0; background: none; box-shadow: none; }
+  body.touch .pad-directions, body.touch .pad-buttons { padding: 0; }
+  body.touch .bar { padding: 6px 0; }
+  .dpad { --size: 150px; }
+}
+
+/* Full screen: the play area alone, over the whole window, inside its safe area. */
+body.immersive { overflow: hidden; }
+body.immersive .play {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: var(--stage);
+  color-scheme: dark;
+  --surface: #131315;
+  --surface-2: #1d1d20;
+  --fg: #f5f5f7;
+  --muted: #9a9aa1;
+  --line: rgba(255, 255, 255, 0.1);
+  --accent: #4b9bff;
+  --on-accent: #000;
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  align-content: center;
+  column-gap: 16px;
+}
+body.immersive .stage { padding: 0; box-shadow: none; border-radius: 0; }
+body.immersive #screens { max-height: calc(100svh - var(--bar) - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+body.immersive.touch.has-pad #screens { max-height: calc(100svh - var(--bar) - 200px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+@media (orientation: landscape) {
+  body.immersive.touch.has-pad .play { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "directions screen buttons" "directions bar buttons"; }
+  body.immersive.touch.has-pad #screens { max-height: calc(100svh - var(--bar) - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+}
+body.immersive .bar { padding: 8px 0 0; }
+body.immersive .group { background: rgba(255, 255, 255, 0.08); }
+body.immersive .tool:hover, body.immersive .tool[aria-pressed="true"] { background: rgba(255, 255, 255, 0.14); }
 
 .tools { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); align-items: start; margin-top: 8px; }
 .panel { border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); min-width: 0; }
