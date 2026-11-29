@@ -7,10 +7,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { articles, siteInput } from '../web/build.ts';
+import { articles, machines, siteInput } from '../web/build.ts';
+import { opening, shelfOf } from '../web/listing.ts';
 import { claimKey, readHistory, type History } from '../web/site/history.ts';
 import { blocks, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
-import { declaredPolicy, feed, headersFile, principles, progressPage, readReadme, sitePages, staticPolicy, type SiteInput } from '../web/site/pages.ts';
+import { declaredPolicy, EVIDENCE_WORDS, feed, headersFile, homePage, principles, progressPage, readReadme, sitePages, staticPolicy, type SiteInput } from '../web/site/pages.ts';
+import { EVIDENCE_KINDS } from '../src/evidence.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
 import type { Claims } from '../src/evidence.ts';
 
@@ -242,4 +244,35 @@ test('the history of a claim comes from the commits that change it; a shallow ch
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the library\'s shelf for a description follows from what its first root shows and needs', () => {
+  assert.equal(shelfOf({ video: [], media: [] }, {}), 'inspect');
+  assert.equal(shelfOf({ video: [{}], media: [] }, {}), 'ready');
+  assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart' }] }, { cart: 1 }), 'ready');
+  assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart' }, { name: 'disk' }] }, { cart: 1 }), 'supply');
+});
+
+test('the words that open a root\'s file are its first comment paragraph', () => {
+  const sources = [
+    { file: 'a.ugm', text: '// A: the first line,\n//   and the second.\n//\n// Not this.\ncomponent a { reg r: u1; }\n' },
+    { file: 'b.ugm', text: 'component b { reg r: u1; }\n' },
+  ];
+  assert.equal(opening(sources, 'a'), 'A: the first line, and the second.');
+  assert.equal(opening(sources, 'b'), '');
+  assert.throws(() => opening(sources, 'c'), /no source declares component c/);
+});
+
+test('every description in machines/ opens its first root\'s file with words for the library', () => {
+  for (const m of machines()) assert.notEqual(m.about, '', m.name);
+});
+
+test('the home page says what UGM is in plain words first, then the README\'s own words, and the meaning of every kind of evidence', () => {
+  const html = homePage(fixtureInput(null), 'p');
+  const readme = readReadme(siteInput(join(tmpdir(), 'no-articles-here')).readme);
+  assert.ok(html.indexOf('id="how"') < html.indexOf('id="technical"'));
+  assert.ok(html.indexOf('id="technical"') < html.lastIndexOf(readme.tagline)); // the first is the page's description
+  for (const name of ['The idea', 'What we hold to']) assert.ok(html.indexOf(`>${name}</h2>`) > html.indexOf('id="technical"'), name);
+  assert.deepEqual(Object.keys(EVIDENCE_WORDS).sort(), [...EVIDENCE_KINDS].sort());
+  for (const kind of EVIDENCE_KINDS) assert.match(html, new RegExp(`id="evidence-${kind}"`));
 });

@@ -14,6 +14,7 @@ import { elaborate, parseLenses } from '../src/index.ts';
 import { parseClaims, type Claim } from '../src/evidence.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
+import { opening, shelfOf, type Shelf } from './listing.ts';
 import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
@@ -46,6 +47,8 @@ export type Machine = {
   lenses: { file: string; text: string } | null; // its lenses.json, as written
   original: boolean; // its claims.json says it was made in UGM
   claims: Claim[]; // the claims of its claims.json
+  about: string; // the first paragraph of the comment that opens the file declaring its first root (opening)
+  shelf: Shelf; // what a person can do with its first root (shelfOf)
 };
 
 // Every directory of machines/ that holds .ugm files, with its sources and its original content.
@@ -73,7 +76,13 @@ export function machines(): Machine[] {
       const claims = claimsOf(join(dir, d));
       const lensFile = join(dir, d, 'lenses.json');
       const lenses = existsSync(lensFile) ? { file: `machines/${d}/lenses.json`, text: readFileSync(lensFile, 'utf8') } : null;
-      return { name: d, sources, roots: roots(sources, own), content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [] };
+      const rootNames = roots(sources, own);
+      const host = elaborate(sources, rootNames[0]).host;
+      const kept = content?.root === rootNames[0] ? content.storages : {};
+      return {
+        name: d, sources, roots: rootNames, content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [],
+        about: opening(own, rootNames[0]), shelf: shelfOf(host, kept),
+      };
     });
 }
 
