@@ -34,10 +34,10 @@ const FRAME = 70224; // dots in a frame
 // key, which the player holds.
 const BUDGET = 3 * 4194304;
 
-// The plays of each check: on the original ROM, levels 1 to 6 completed and level 7 begun; with QUICK_ROBOT, levels
-// 1 to 4 completed and level 5 begun.
-const ORIGINAL_PLAYS = [{ seed: 0, turns: 0 }];
-const MODDED_PLAYS = [{ seed: 1, turns: 0 }];
+// The plays of each check: on the original ROM, levels 1 to 6 completed (level 7 begins at turn 4649) and level 7
+// tried; with QUICK_ROBOT, levels 1 to 5 completed (level 6 begins at turn 1659) and level 6 begun.
+const ORIGINAL_PLAYS = [{ seed: 0, turns: 4900 }];
+const MODDED_PLAYS = [{ seed: 1, turns: 1800 }];
 
 // A quicker robot: shorter pauses. Only the maker's new values; the base is the content of the logic level's
 // cartridge after the original ROM is loaded into it.

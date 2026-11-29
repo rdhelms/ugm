@@ -23,6 +23,50 @@
         "total": 49,
         "passing": 49
       }
+    },
+    {
+      "id": "logic-links-to-dmg",
+      "subject": "postbot",
+      "statement": "The logic level does what the Game Boy running the game does: by the link postbot_turns, in a generated play of 4900 turns of the game's main loop on the original ROM (levels 1 to 6 completed, with programs entered, mistaken, run, stopped and corrected, and level 7 tried), starting from the state that the link maps from the Game Boy's at the loop's first turn, every mapped register and memory equals its variable in work memory, and the logic's cartridge the Game Boy's, at every turn.",
+      "evidence": "link",
+      "source": {
+        "name": "the Game Boy machine dmg running the game, through the link postbot_turns",
+        "url": "machines/postbot/link.ugm",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "description-beneath",
+          "url": "machines/postbot/link.ugm"
+        }
+      },
+      "check": "postbot-link",
+      "expect": {
+        "unit": "play",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
+      "id": "quick-robot-mod-links-to-dmg",
+      "subject": "postbot",
+      "statement": "A mod written at the logic level changes the game on the Game Boy as the logic says: with the mod QUICK_ROBOT of checks/postbot.ts (pauses of 1 turn after a step and after a turn, and of 2 when the way ahead is closed) applied to the ROM through the lenses, by the link postbot_turns, in a generated play of 1800 turns (levels 1 to 5 completed and level 6 begun), every mapped register and memory equals its variable in work memory, and the logic's cartridge the Game Boy's, at every turn.",
+      "evidence": "link",
+      "source": {
+        "name": "the Game Boy machine dmg running the game, through the link postbot_turns",
+        "url": "machines/postbot/link.ugm",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "description-beneath",
+          "url": "machines/postbot/link.ugm"
+        }
+      },
+      "check": "postbot-mod",
+      "expect": {
+        "unit": "play",
+        "total": 1,
+        "passing": 1
+      }
     }
   ]
 }
