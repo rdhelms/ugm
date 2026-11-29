@@ -7,7 +7,7 @@
 // Machines that model third-party hardware or software never carry content; their corpora and the content people
 // play are fetched at test time or supplied by the person.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';

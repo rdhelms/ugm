@@ -1,7 +1,7 @@
 // Checks of the site's generation (web/site/): the Markdown of articles, the README's parts, the claims' history
 // from git, and the pages, feed and headers made from them.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

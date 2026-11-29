@@ -8,7 +8,7 @@
 // interpreter. The checks through the whole NES run this project's test programs (assembled at test time into
 // NROM images) on the compiled tier, except one, which runs on the reference interpreter.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { Machine, Session, elaborate, interpreter, type Executor, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';

@@ -1,6 +1,6 @@
 // Checks of the host boundary, through the square machine, which uses every part of it.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { elaborate, Session } from '../src/index.ts';
 import { readFileSync } from 'node:fs';

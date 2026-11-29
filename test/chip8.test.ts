@@ -1,7 +1,7 @@
 // Original test programs for machines/chip8, written in this repository. Each one checks one documented behaviour
 // of CHIP-8 or SUPER-CHIP, and each behaviour on which interpreters differ under both settings of its parameter.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

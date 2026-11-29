@@ -1,6 +1,6 @@
 // sourcesFor (sources.ts): the sources a description needs from directories that use each other's declarations.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { sourcesFor, type SourceDirectory } from '../src/sources.ts';
 import { machineSources } from './load.ts';

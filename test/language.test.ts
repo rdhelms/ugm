@@ -1,6 +1,6 @@
 // Checks of the description language: what elaboration rejects, and what the reference interpreter computes.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { DescriptionError, Machine } from '../src/index.ts';
 import { inline } from './load.ts';

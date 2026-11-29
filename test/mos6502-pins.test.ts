@@ -3,7 +3,7 @@
 // hardware manual and the NESdev wiki pages "CPU interrupts" and "CPU pin out and signal description"; they are
 // derived from documentation, not recorded from hardware.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { Machine, elaborate } from '../src/index.ts';
 import { sources } from './load.ts';

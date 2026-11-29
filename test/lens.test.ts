@@ -1,7 +1,7 @@
 // Lenses (src/lens.ts): the lens laws for every lens of every machine, on generated inputs and on the original
 // content that machines provide, and the meaning of each layout.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';

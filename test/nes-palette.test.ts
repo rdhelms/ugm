@@ -1,7 +1,7 @@
 // Evidence for machines/nes/palette.ugm: the table is exactly what test/nes-palette.ts derives from the 2C02's
 // measured signal levels (a derivation from published measurements, not a recording of a television).
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { ntscColor, paletteFileMatches } from './nes-palette.ts';
 

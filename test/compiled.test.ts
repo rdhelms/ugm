@@ -1,7 +1,7 @@
 // Checks of the fast tiers (the compiled tier and the closure tier) against the reference interpreter, and of the
 // lockstep check itself.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -341,9 +341,9 @@ for (const [name, tier] of FAST) {
 // The compiled tier is run in lockstep with the reference interpreter, and the closure tier in lockstep with the
 // compiled tier, from the same state with the same inputs: the comparisons are of equality, so when both runs agree
 // the closure tier agrees with the reference interpreter, at a fraction of the cost of running it again.
-test('every component of every machine agrees with the reference interpreter on both fast tiers from random states and inputs', (t) => {
-  const dirs = readdirSync(join(root, 'machines')).sort();
-  for (const dir of dirs) {
+// Each machine is its own test, so that the machines can run in different parts (part.ts).
+for (const dir of readdirSync(join(root, 'machines')).sort()) {
+  test(`every component of machines/${dir} agrees with the reference interpreter on both fast tiers from random states and inputs`, (t) => {
     const own = sources(`machines/${dir}`);
     const srcs = machineSources(dir);
     const names = own.flatMap((s) => parse(s.text, s.file).filter((x) => x.k === 'component').map((x) => x.name));
@@ -375,8 +375,8 @@ test('every component of every machine agrees with the reference interpreter on 
     }
     assert.ok(checked.length > 0, `machines/${dir}: no component can be a root`);
     t.diagnostic(`machines/${dir}: ${checked.join(', ')}`);
-  }
-});
+  });
+}
 
 test('a program built ahead of time as a module runs its Design without evaluating code, and no other Design', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ugm-'));
