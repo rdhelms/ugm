@@ -304,7 +304,7 @@ async function renderContent(): Promise<void> {
   const needs = el('needs');
   needs.hidden = missing.length === 0;
   needs.replaceChildren(...(missing.length === 0 ? [] : [
-    make('span', {}, `This needs a ${missing.join(' and a ')} file to run. UGM doesn't include one, so load a file you own. It stays in your browser.`),
+    make('span', {}, `This needs ${series(missing.map((name) => `a ${name} file`))} to run. ${missing.length === 1 ? "UGM doesn't include one, so load a file you own. It stays" : "UGM doesn't include them, so load files you own. They stay"} in your browser.`),
     ...missing.map((name) => {
       const input = make('input', { type: 'file', hidden: true });
       input.onchange = async () => {
@@ -316,6 +316,11 @@ async function renderContent(): Promise<void> {
       return make('label', { className: 'button small primary' }, missing.length === 1 ? 'Load a file…' : `Load a ${name} file…`, input);
     }),
   ]));
+}
+
+// Items joined as a list in prose: "a", "a and b", "a, b, and c".
+function series(items: string[]): string {
+  return items.length < 3 ? items.join(' and ') : `${items.slice(0, -1).join(', ')}, and ${items.at(-1)}`;
 }
 
 async function renderStates(): Promise<void> {

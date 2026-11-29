@@ -328,7 +328,7 @@ export const WORDS: [string, string][] = [
   ['Evidence', 'What a claim is based on. Each claim names one of these kinds, and a check that anyone can rerun.'],
   ['Tick', 'The smallest step a machine takes. Each description defines its own, such as one clock cycle of a processor or one frame of a game.'],
   ['Root', 'The part of a description that runs as the whole machine. Some descriptions have more than one part that can run on its own.'],
-  ['Tier', 'A way of running a description. The reference interpreter defines what a description means. The faster tiers, the closure tree and the compiled tier, have to produce exactly the same results, and are tested against it.'],
+  ['Tier', 'A way of running a description. The reference interpreter defines what a description means. The faster tiers (the closure tree and the compiled tier) have to produce exactly the same results, and are tested against it.'],
 ];
 
 function wordList(): string {
@@ -352,12 +352,12 @@ function articleList(articles: Article[]): string {
 // What a person can do with UGM, and how it works, in plain words: [title, text, link, link text].
 const DO: [string, string, string, string][] = [
   ['Play games', 'Games made in UGM start right away. To play a game made for another machine, such as an old console, load a copy of that game that you own. UGM doesn’t include games made for other machines.', `/${APP}`, 'Go to the library'],
-  ['Modify games', 'Some games let you edit their pictures, numbers and other content on the page. Your edits are saved as a mod. A mod contains only your edits, not the game, so you can share it without sharing the game.', `/${APP}`, 'Pick a game'],
+  ['Modify games', 'Some games let you edit their pictures, numbers, and other content on the page. Your edits are saved as a mod. A mod contains only your edits, not the game, so you can share it without sharing the game.', `/${APP}`, 'Pick a game'],
   ['Make games', 'Start from a copy of anything in the library: open it, choose Edit a copy, and edit its code. UGM checks the code as you type and shows where each error is. Your copy is saved in your browser, and you can export it as files.', `/${APP}`, 'Go to the library'],
 ];
 
 const HOW: [string, string][] = [
-  ['One engine', 'Emulators are usually written for one console at a time. UGM has a single engine that runs a detailed description of a machine, whether that’s a console, a computer or a game. Adding a machine means writing its description. The engine stays the same.'],
+  ['One engine', 'Emulators are usually written for one console at a time. UGM has a single engine that runs a detailed description of a machine, whether that’s a console, a computer, or a game. Adding a machine means writing its description. The engine stays the same.'],
   ['Tested against the original', 'Each machine not made in UGM is run against tests written for the original. The Progress page shows every result, including the tests that still fail. The tests are rerun every time UGM’s code changes.'],
   ['Your files stay on your computer', 'You load your own game files, and the site has no permission to send them anywhere. Every game included with UGM is one that UGM has the right to share.'],
   ['Games made here', 'A game made in UGM is a description too. It runs on the same engine and works with the same tools as everything else.'],
@@ -373,7 +373,7 @@ export function homePage(input: SiteInput, policy: string): string {
   const latest = input.articles.slice(0, 3);
   const main = `<section class="hero"><div class="wrap">
 <h1 class="display">${readme.title.replace(/\s*(\([^()]+\))$/, ' <span class="muted">$1</span>')}</h1>
-<p class="hero-lede"><strong>UGM is a web app for playing, modifying and making any game, past or future.</strong> It has one engine, which reads a description of a machine, such as a game made in UGM, a console or a computer, and runs it. For each machine not made in UGM, tests that anyone can rerun show how closely UGM matches the original. It all runs in your browser, with nothing to install.</p>
+<p class="hero-lede"><strong>UGM is a web app for playing, modifying, and making any game, past or future.</strong> It has one engine, which reads a description of a machine, such as a game made in UGM, a console, or a computer, and runs it. For each machine not made in UGM, tests that anyone can rerun show how closely UGM matches the original. It all runs in your browser, with nothing to install.</p>
 <p class="actions"><a class="button primary" href="/${APP}">Play</a><a class="button" href="#how">How it works</a><a class="button quiet" href="#technical">Technical details</a></p>
 </div></section>
 <section class="wrap" aria-labelledby="do"><h2 id="do" class="section-title">What’s here</h2>
