@@ -87,8 +87,8 @@ class Builder {
   private readonly procRuns: (X | null)[];
   private f: Frame; // the frame of the routine being built
   readonly a: Analysis;
-  // Fixed values (analysis.ts): each is computed by `refresh` into an element of FN or FB, and read from there.
-  private readonly FN: number[] = [];
+  // Fixed values (analysis.ts): each is computed by `refresh` into a cell (see `cell`) or an element of FB, and read
+  // from there.
   private readonly FB: bigint[] = [];
   private readonly fixedSlots = new Map<string, () => void>(); // by key: the closure that computes one
   private raw = false; // while building the closure of a fixed value itself, or of a pure fn
@@ -237,18 +237,26 @@ class Builder {
     }
   }
 
-  private fixedNum(e: I.Expr): N {
+  // Where a fixed value of at most 32 bits is kept.
+  private fixedPlace(e: I.Expr): { A: Float64Array; i: number } {
     const key = this.a.key(e);
-    const FN = this.FN;
-    let k = FN.length;
-    if (!this.fixedSlots.has(key)) {
-      FN.push(0);
+    let place = this.fixedPlaces.get(key);
+    if (!place) {
+      const p = this.cell();
+      place = p;
+      this.fixedPlaces.set(key, p);
       const v = this.built(() => this.num(e));
-      this.fixedSlots.set(key, () => { FN[k] = v(); });
-      this.fixedIndex.set(key, k);
-    } else k = this.fixedIndex.get(key)!;
-    return () => FN[k];
+      this.fixedSlots.set(key, () => { p.A[p.i] = v(); });
+    }
+    return place;
   }
+
+  private fixedNum(e: I.Expr): N {
+    const { A, i } = this.fixedPlace(e);
+    return () => A[i];
+  }
+
+  private readonly fixedPlaces = new Map<string, { A: Float64Array; i: number }>();
 
   private fixedBig(e: I.Expr): B {
     const key = `b${this.a.key(e)}`;
@@ -822,9 +830,10 @@ class Builder {
 
   // The value of an expression of at most 32 bits, as a number.
   // Where a number leaf is kept, so that the closure of the expression that reads it reads it directly: element i of
-  // A. A constant is kept in an array of constants, so that it is a leaf too.
+  // A. A constant, and a fixed value, is kept in a cell of its own, so that it is a leaf too.
   private leaf(e: I.Expr): { A: Float64Array; i: number } | null {
     if (!isNumber(e.w)) return null;
+    if (this.hoistable(e)) return this.fixedPlace(e);
     switch (e.k) {
       case 'const': return this.constant(Number(e.v));
       case 'reg': return { A: this.R, i: this.regHome[e.slot].i };
@@ -835,18 +844,23 @@ class Builder {
   }
 
   private readonly constants = new Map<number, { A: Float64Array; i: number }>();
-  private constBlock = new Float64Array(0);
-  private constUsed = 0;
+  private cellBlock = new Float64Array(0);
+  private cellsUsed = 0;
+
+  // A new element of an array of numbers, for a constant or a fixed value.
+  private cell(): { A: Float64Array; i: number } {
+    if (this.cellsUsed === this.cellBlock.length) {
+      this.cellBlock = new Float64Array(256);
+      this.cellsUsed = 0;
+    }
+    return { A: this.cellBlock, i: this.cellsUsed++ };
+  }
 
   private constant(v: number): { A: Float64Array; i: number } {
     let c = this.constants.get(v);
     if (!c) {
-      if (this.constUsed === this.constBlock.length) {
-        this.constBlock = new Float64Array(256);
-        this.constUsed = 0;
-      }
-      this.constBlock[this.constUsed] = v;
-      c = { A: this.constBlock, i: this.constUsed++ };
+      c = this.cell();
+      c.A[c.i] = v;
       this.constants.set(v, c);
     }
     return c;
@@ -1180,6 +1194,30 @@ class Builder {
         }
         const t = this.num(e.t);
         const g = this.num(e.f);
+        if (lt && p) {
+          const { A, i, op, c } = lt;
+          const { A: B, i: j } = p;
+          switch (op) {
+            case 'eq': return () => (A[i] === c ? B[j] : g());
+            case 'ne': return () => (A[i] !== c ? B[j] : g());
+            case 'ltu': return () => (A[i] < c ? B[j] : g());
+            case 'leu': return () => (A[i] <= c ? B[j] : g());
+            case 'bit': return () => ((A[i] & c) !== 0 ? B[j] : g());
+            case 'nbit': return () => ((A[i] & c) === 0 ? B[j] : g());
+          }
+        }
+        if (lt && q) {
+          const { A, i, op, c } = lt;
+          const { A: C, i: k } = q;
+          switch (op) {
+            case 'eq': return () => (A[i] === c ? t() : C[k]);
+            case 'ne': return () => (A[i] !== c ? t() : C[k]);
+            case 'ltu': return () => (A[i] < c ? t() : C[k]);
+            case 'leu': return () => (A[i] <= c ? t() : C[k]);
+            case 'bit': return () => ((A[i] & c) !== 0 ? t() : C[k]);
+            case 'nbit': return () => ((A[i] & c) === 0 ? t() : C[k]);
+          }
+        }
         if (lt) {
           const { A, i, op, c } = lt;
           switch (op) {
