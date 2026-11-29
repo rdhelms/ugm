@@ -1,0 +1,18 @@
+// The Game Boy Color (CGB): machines/dmg's Game Boy with COLOR = 1. It runs cartridges made for it in CGB mode and
+// those made for the DMG in DMG compatibility mode, as the header of the cartridge chooses.
+
+component cgb {
+  in buttons: u8; // 1: pressed. bit 0 right, 1 left, 2 up, 3 down, 4 A, 5 B, 6 select, 7 start
+
+  inst board: game_boy(COLOR = 1);
+
+  host clock main(ticks = 4194304);
+  host video screen(memory = board.ppu.screen, width = 160, height = 144, frame = board.ppu.frame);
+  host audio speaker(samples = 65536, strobe = board.apu.strobe, channels = [board.apu.left, board.apu.right]);
+  host media cartridge(memory = board.cart.rom);
+  host save battery(memory = board.cart.ram);
+
+  comb {
+    board.buttons = buttons;
+  }
+}

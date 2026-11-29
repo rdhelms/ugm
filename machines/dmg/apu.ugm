@@ -10,8 +10,11 @@
 //
 // The outputs `left` and `right` are signed samples; `strobe` is 1 once every 64 dots (65536 samples a second).
 // Not described: the analog high-pass filter, the VIN input, and the reads of wave RAM while channel 3 plays.
+//
+// COLOR = 1 gives the Game Boy Color's APU, which also answers PCM12 (FF76: the 4-bit outputs of channels 2 and 1,
+// in bits 7..4 and 3..0) and PCM34 (FF77: channels 4 and 3).
 
-component dmg_apu {
+component dmg_apu(COLOR: u1 = 0) {
   in addr: u16;
   in wdata: u8;
   in write: u1;
@@ -71,6 +74,12 @@ component dmg_apu {
   }
 
   fn read_value() -> u8 {
+    if COLOR == 1 && addr[7:0] == 0x76 {
+      return cat(digital(1), digital(0));
+    }
+    if COLOR == 1 && addr[7:0] == 0x77 {
+      return cat(digital(3), digital(2));
+    }
     if addr[7:4] >= 3 {
       return wave[addr[3:0]];
     }

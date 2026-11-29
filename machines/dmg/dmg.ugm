@@ -19,24 +19,128 @@
 // (8192 times a second), so its bits align with the system counter, not with the write to SC that starts it.
 //
 // Not described: the serial port's external clock and link partner (with the internal clock, every bit received
-// is 1), STOP's effect on the LCD, and the infrared and the CGB's features.
+// is 1), STOP's effect on the LCD, and the infrared port.
+//
+// COLOR = 1 gives the Game Boy Color (CGB) (Pan Docs: "CGB Registers", "Power Up Sequence", "CPU Speed Switch",
+// "VRAM DMA Transfers", "WRAM Banks"), whose PPU and APU are those components with COLOR = 1:
+// - Power-on: the CGB's boot program chooses between CGB mode and DMG compatibility mode by bit 7 of the cartridge
+//   header's byte 0x143, and leaves the processor's registers, KEY0, OPRI and the colour palettes as that choice
+//   needs. Here BOOT, a program of this description's own (not Nintendo's), does that from the cartridge's header,
+//   mapped at 0x0000-0x00FF until it writes FF50, and then continues at 0x0100; the other parts start in the state
+//   that Nintendo's leaves, except that the LCD starts off and BOOT turns it on. In DMG compatibility mode, BOOT
+//   gives the colours that Nintendo's gives a cartridge that it does not recognise; the colours that Nintendo's
+//   chooses for some games by their titles, or by buttons held while it runs, are not described.
+// - KEY0 (FF4C), written only while the boot program is mapped: bit 2 = 1 is DMG compatibility mode. In that mode
+//   the registers of the CGB's features (KEY1, VBK, HDMA1-5, BCPD, OCPD, OPRI, SVBK, FF74) are closed: they read
+//   0xFF (VBK 0xFE) and ignore writes.
+// - KEY1 (FF4D) and double speed: STOP with KEY1 bit 0 set switches the speed and clears that bit; the processor
+//   then stays stopped for 8200 dots (2050 machine cycles of single speed). In double speed a machine cycle is 2
+//   dots (phases 3 and 0), so the processor, the timer's system counter, OAM DMA and the serial clock run twice as
+//   fast, and the PPU, the APU and the VRAM DMA do not.
+// - SVBK (FF70) bits 2..0: the WRAM bank at D000-DFFF, 1..7 (0 gives 1).
+// - VRAM DMA (HDMA1-5, FF51-FF55): copies 16-byte blocks from 0000-7FFF, A000-BFFF or C000-DFFF to VRAM, one byte
+//   every 2 dots in either speed, while the processor waits at a machine-cycle boundary. A write to FF55 with bit
+//   7 = 0 copies (bits 6..0 + 1) blocks at once (general purpose DMA); with bit 7 = 1, one block at the start of
+//   each mode 0 of lines 0..143 (HBlank DMA), which a write with bit 7 = 0 stops. FF55 reads bit 7 = 0 while an
+//   HBlank DMA is active, and bits 6..0 = the blocks left minus 1 (0x7F when none are).
+// - SC (FF02) bit 1 in CGB mode: the fast serial clock, from bit 3 of the system counter instead of bit 8.
+// - FF72, FF73 (read and written), FF74 (in CGB mode) and FF75 bits 6..4: registers with no known function.
 
+// The DMG.
 component dmg {
   in buttons: u8; // 1: pressed. bit 0 right, 1 left, 2 up, 3 down, 4 A, 5 B, 6 select, 7 start
 
-  inst cpu: sm83(INIT_AF = 0x01B0, INIT_BC = 0x0013, INIT_DE = 0x00D8, INIT_HL = 0x014D, INIT_SP = 0xFFFE, INIT_PC = 0x0100);
-  inst ppu: dmg_ppu;
-  inst timer: dmg_timer;
-  inst apu: dmg_apu;
-  inst cart: dmg_cartridge;
+  inst board: game_boy(COLOR = 0);
 
   host clock main(ticks = 4194304);
-  host video screen(memory = ppu.screen, width = 160, height = 144, frame = ppu.frame);
-  host audio speaker(samples = 65536, strobe = apu.strobe, channels = [apu.left, apu.right]);
-  host media cartridge(memory = cart.rom);
-  host save battery(memory = cart.ram);
+  host video screen(memory = board.ppu.screen, width = 160, height = 144, frame = board.ppu.frame);
+  host audio speaker(samples = 65536, strobe = board.apu.strobe, channels = [board.apu.left, board.apu.right]);
+  host media cartridge(memory = board.cart.rom);
+  host save battery(memory = board.cart.ram);
 
-  mem wram: u8[8192];
+  comb {
+    board.buttons = buttons;
+  }
+}
+
+component game_boy(COLOR: u1 = 0) {
+  in buttons: u8; // 1: pressed. bit 0 right, 1 left, 2 up, 3 down, 4 A, 5 B, 6 select, 7 start
+
+  // The CGB's registers at power-on are not known; BOOT sets those it leaves.
+  inst cpu: sm83(INIT_AF = COLOR == 1 ? 0 : 0x01B0, INIT_BC = COLOR == 1 ? 0 : 0x0013, INIT_DE = COLOR == 1 ? 0 : 0x00D8,
+    INIT_HL = COLOR == 1 ? 0 : 0x014D, INIT_SP = COLOR == 1 ? 0 : 0xFFFE, INIT_PC = COLOR == 1 ? 0 : 0x0100);
+  inst ppu: dmg_ppu(COLOR = COLOR);
+  inst timer: dmg_timer(INIT_COUNTER = COLOR == 1 ? 0x21F4 : 0xABCC);
+  inst apu: dmg_apu(COLOR = COLOR);
+  inst cart: dmg_cartridge;
+
+  // The CGB's boot program of this description (see above), in SM83 machine code.
+  const BOOT: u8[256] = [
+    0x31, 0xFE, 0xFF,       // 0000 ld sp,$FFFE
+    0xFA, 0x43, 0x01,       // 0003 ld a,($0143)
+    0xCB, 0x7F,             // 0006 bit 7,a
+    0x28, 0x1A,             // 0008 jr z,$0024: DMG compatibility mode
+    0xE0, 0x4C,             // 000A ldh ($4C),a: KEY0, CGB mode
+    0x3E, 0x80,             // 000C ld a,$80
+    0xE0, 0x68,             // 000E ldh ($68),a: BCPS = 0, auto-increment
+    0x06, 0x40,             // 0010 ld b,64
+    0x3E, 0xFF,             // 0012 ld a,$FF
+    0xE0, 0x69,             // 0014 ldh ($69),a: every background colour white
+    0x05,                   // 0016 dec b
+    0x20, 0xFB,             // 0017 jr nz,$0014
+    0xAF,                   // 0019 xor a
+    0xE0, 0x6C,             // 001A ldh ($6C),a: OPRI = 0
+    0x11, 0x56, 0xFF,       // 001C ld de,$FF56
+    0x21, 0x0D, 0x00,       // 001F ld hl,$000D
+    0x18, 0x29,             // 0022 jr $004D
+    0x3E, 0x80,             // 0024 ld a,$80
+    0xE0, 0x68,             // 0026 ldh ($68),a: BCPS = 0, auto-increment
+    0x21, 0x60, 0x00,       // 0028 ld hl,$0060
+    0x06, 0x08,             // 002B ld b,8
+    0x2A,                   // 002D ld a,(hl+)
+    0xE0, 0x69,             // 002E ldh ($69),a: background palette 0
+    0x05,                   // 0030 dec b
+    0x20, 0xFA,             // 0031 jr nz,$002D
+    0x3E, 0x80,             // 0033 ld a,$80
+    0xE0, 0x6A,             // 0035 ldh ($6A),a: OCPS = 0, auto-increment
+    0x06, 0x10,             // 0037 ld b,16
+    0x2A,                   // 0039 ld a,(hl+)
+    0xE0, 0x6B,             // 003A ldh ($6B),a: object palettes 0 and 1
+    0x05,                   // 003C dec b
+    0x20, 0xFA,             // 003D jr nz,$0039
+    0x3E, 0x01,             // 003F ld a,$01
+    0xE0, 0x6C,             // 0041 ldh ($6C),a: OPRI = 1
+    0x3E, 0x04,             // 0043 ld a,$04
+    0xE0, 0x4C,             // 0045 ldh ($4C),a: KEY0, DMG compatibility mode
+    0x11, 0x08, 0x00,       // 0047 ld de,$0008
+    0x21, 0x7C, 0x00,       // 004A ld hl,$007C
+    0x3E, 0x30,             // 004D ld a,$30
+    0xE0, 0x00,             // 004F ldh ($00),a: P1, neither group of buttons selected
+    0x3E, 0x91,             // 0051 ld a,$91
+    0xE0, 0x40,             // 0053 ldh ($40),a: LCDC, the LCD on
+    0x01, 0x80, 0x11,       // 0055 ld bc,$1180
+    0xC5,                   // 0058 push bc
+    0xF1,                   // 0059 pop af: A = $11, F = $80
+    0x01, 0x00, 0x00,       // 005A ld bc,$0000
+    0xC3, 0xFE, 0x00,       // 005D jp $00FE
+    // 0060: the colours of DMG compatibility mode, RGB555 low byte first: background palette 0 (white, light
+    // green, blue, black), then object palettes 0 and 1 (white, light red, dark red, black)
+    0xFF, 0x7F, 0xEF, 0x1B, 0x80, 0x61, 0x00, 0x00,
+    0xFF, 0x7F, 0x1F, 0x42, 0xF2, 0x1C, 0x00, 0x00,
+    0xFF, 0x7F, 0x1F, 0x42, 0xF2, 0x1C, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0078
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0088
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0098
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 00A8
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 00B8
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 00C8
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 00D8
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 00E8
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,                                                             // 00F8
+    0xE0, 0x50,             // 00FE ldh ($50),a: the boot program is unmapped; it continues at 0x0100
+  ];
+
+  mem wram: u8[8192 + 24576 * COLOR]; // with COLOR = 1, banks 0..7 of 4 KiB
   mem hram: u8[127];
 
   reg phase: u2 = 1; // the dot of the machine cycle
@@ -54,6 +158,28 @@ component dmg {
   reg dma_active: u1;
   reg dma_index: u8;
 
+  // COLOR = 1
+  reg boot_mapped: u1 = COLOR; // the boot program is mapped at 0x0000-0x00FF
+  reg key0: u8; // KEY0
+  reg prepare: u1; // KEY1 bit 0
+  reg double_speed: u1; // KEY1 bit 7
+  reg switching: u14; // dots until a speed switch ends
+  reg wake: u1; // the processor resumes from a speed switch at its next machine cycle
+  reg svbk: u3; // SVBK
+  reg serial_fast: u1; // SC bit 1
+  reg hdma_source: u16; // the next byte that the VRAM DMA reads
+  reg hdma_dest: u13; // the VRAM address that it writes next
+  reg hdma_length: u7 = 0x7F; // FF55 bits 6..0
+  reg hdma_hblank: u1; // an HBlank DMA is active
+  reg hdma_general: u1; // a general purpose DMA is active
+  reg hdma_pending: u1; // a block is to be copied from the next machine-cycle boundary
+  reg hdma_left: u5; // bytes of the block being copied still to copy; while not 0 the processor waits
+  reg hdma_dot: u1; // the dot of the byte being copied
+  reg reg72: u8;
+  reg reg73: u8;
+  reg reg74: u8;
+  reg reg75: u3;
+
   wire ce: u1;
   wire cpu_write: u1;
   wire dma_addr: u16;
@@ -61,41 +187,70 @@ component dmg {
   wire dma_vram: u1; // the DMA reads VRAM
   wire dma_data: u8;
   wire lines: u4;
+  wire cgb_mode: u1; // the CGB in CGB mode
+  wire copying: u1; // the VRAM DMA copies in this tick
+  wire hdma_data: u8;
 
   comb {
-    ce = phase == 0;
-    cpu_write = cpu.wr == 1 && phase == 3;
+    cgb_mode = COLOR == 1 && key0[2] == 0;
+    copying = hdma_left != 0;
+    ce = phase == 0 && copying == 0;
+    cpu_write = cpu.wr == 1 && phase == 3 && copying == 0;
     dma_addr = cat(dma_source >= 0xE0 ? dma_source - 0x20 : dma_source, dma_index);
     dma_external = dma_active == 1 && (dma_source < 0x80 || dma_source >= 0xA0);
     dma_vram = dma_active == 1 && dma_source >= 0x80 && dma_source < 0xA0;
-    dma_data = dma_vram == 1 ? ppu.dma_vram_data : (dma_addr[15:13] == 6 || dma_addr[15:13] == 7 ? wram[dma_addr[12:0]] : cart.rdata);
+    dma_data = dma_vram == 1 ? ppu.dma_vram_data : (dma_addr[15:13] == 6 || dma_addr[15:13] == 7 ? wram[wram_at(dma_addr)] : cart.rdata);
+    hdma_data = hdma_source[15:13] == 6 ? wram[wram_at(hdma_source)] : cart.rdata;
     lines = ~(((joypad_select[0] == 0) ? buttons[3:0] : 4'h0) | ((joypad_select[1] == 0) ? buttons[7:4] : 4'h0));
 
     cpu.ce = ce;
     cpu.irq = ie[4:0] & iflag;
     cpu.din = read_value();
+    cpu.wake = wake;
 
-    cart.addr = dma_external == 1 ? dma_addr : cpu.addr;
+    cart.addr = copying == 1 ? hdma_source : (dma_external == 1 ? dma_addr : cpu.addr);
     cart.wdata = cpu.data;
     cart.write = cpu_write == 1 && dma_external == 0 && (cpu.addr[15] == 0 || cpu.addr[15:13] == 5);
 
     ppu.addr = cpu.addr;
     ppu.wdata = cpu.data;
-    ppu.write = cpu_write == 1 && (cpu.addr[15:13] == 4 || cpu.addr[15:8] == 0xFE || (cpu.addr[15:4] == 0xFF4 && cpu.addr[3:0] <= 0xB && cpu.addr[3:0] != 6));
+    ppu.write = cpu_write == 1 && (cpu.addr[15:13] == 4 || cpu.addr[15:8] == 0xFE || ppu_register(cpu.addr) == 1);
     ppu.dma_active = dma_active;
     ppu.dma_write = dma_active == 1 && ce == 1;
     ppu.dma_index = dma_index;
     ppu.dma_data = dma_data;
     ppu.dma_vram = dma_addr[12:0];
+    ppu.cgb_mode = cgb_mode;
+    ppu.hdma_write = copying == 1 && hdma_dot == 1;
+    ppu.hdma_addr = hdma_dest;
+    ppu.hdma_data = hdma_data;
 
     timer.addr = cpu.addr;
     timer.wdata = cpu.data;
     timer.write = cpu_write == 1 && cpu.addr[15:2] == 0x3FC1 && cpu.addr[1:0] != 0 || (cpu_write == 1 && cpu.addr == 0xFF04);
+    timer.double_speed = double_speed;
 
     apu.addr = cpu.addr;
     apu.wdata = cpu.data;
     apu.write = cpu_write == 1 && cpu.addr >= 0xFF10 && cpu.addr <= 0xFF3F;
-    apu.counter = timer.counter_bits;
+    apu.counter = double_speed == 1 ? timer.counter_bits >> 1 : timer.counter_bits;
+  }
+
+  // The PPU's registers: FF40-FF4B but FF46, and with COLOR = 1 also FF4F and FF68-FF6C.
+  fn ppu_register(a: u16) -> u1 {
+    let low: u8 = a[7:0];
+    return a[15:8] == 0xFF && ((low >= 0x40 && low <= 0x4B && low != 0x46) || (COLOR == 1 && (low == 0x4F || (low >= 0x68 && low <= 0x6C))));
+  }
+
+  // The index in wram of address a (C000-DFFF, or its echo at E000-FDFF): bank 0, then the bank that SVBK selects.
+  fn wram_at(a: u16) -> u15 {
+    let bank: u3 = svbk == 0 ? 1 : svbk;
+    return a[12] == 0 ? zext(a[11:0], 15) : cat(bank, a[11:0]);
+  }
+
+  // The serial clock: bit 8 of the system counter, or bit 3 with the CGB's fast clock.
+  fn serial_bit() -> u1 {
+    return cgb_mode == 1 && serial_fast == 1 ? timer.counter_bits[3] : timer.counter_bits[8];
   }
 
   // What a processor read of cpu.addr gives.
@@ -108,16 +263,23 @@ component dmg {
       match a[7:0] {
         0x00 => { return cat(2'b11, joypad_select, lines); }
         0x01 => { return serial_data; }
-        0x02 => { return cat(serial_start, 6'b111111, serial_internal); }
+        0x02 => { return cat(serial_start, 5'b11111, cgb_mode == 1 ? serial_fast : 1'b1, serial_internal); }
         0x04 | 0x05 | 0x06 | 0x07 => { return timer.rdata; }
         0x0F => { return cat(3'b111, iflag); }
         0x46 => { return dma_source; }
+        0x4D => { return cgb_mode == 1 ? cat(double_speed, 6'b111111, prepare) : 0xFF; }
+        0x55 => { return cgb_mode == 1 ? cat(~hdma_hblank, hdma_length) : 0xFF; }
+        0x70 => { return cgb_mode == 1 ? cat(5'b11111, svbk) : 0xFF; }
+        0x72 => { return COLOR == 1 ? reg72 : 0xFF; }
+        0x73 => { return COLOR == 1 ? reg73 : 0xFF; }
+        0x74 => { return cgb_mode == 1 ? reg74 : 0xFF; }
+        0x75 => { return COLOR == 1 ? cat(1'b1, reg75, 4'hF) : 0xFF; }
         0xFF => { return ie; }
         _ => {
-          if a[7:0] >= 0x10 && a[7:0] <= 0x3F {
+          if (a[7:0] >= 0x10 && a[7:0] <= 0x3F) || (COLOR == 1 && (a[7:0] == 0x76 || a[7:0] == 0x77)) {
             return apu.rdata;
           }
-          if a[7:0] >= 0x40 && a[7:0] <= 0x4B {
+          if ppu_register(a) == 1 {
             return ppu.rdata;
           }
           return 0xFF;
@@ -126,6 +288,9 @@ component dmg {
     }
     if a[15:8] == 0xFE {
       return a[7:0] < 0xA0 ? ppu.rdata : 0xFF;
+    }
+    if boot_mapped == 1 && a[15:8] == 0 {
+      return BOOT[a[7:0]];
     }
     // the bus that a running DMA reads gives the DMA's byte
     let on_vram: u1 = a[15:13] == 4;
@@ -136,13 +301,16 @@ component dmg {
       return ppu.rdata;
     }
     if a[15:13] == 6 || a[15:13] == 7 {
-      return wram[a[12:0]];
+      return wram[wram_at(a)];
     }
     return cart.rdata;
   }
 
   tick {
-    phase = phase + 1;
+    // in double speed a machine cycle is phases 3 and 0; the processor's machine cycle waits while the VRAM DMA copies
+    if copying == 0 {
+      phase = double_speed == 1 ? (phase == 3 ? 0 : 3) : phase + 1;
+    }
 
     // interrupt requests, then the processor's acknowledgement
     let requests: u5 = cat(lines_fell(), serial_done(), timer.irq, ppu.stat_irq, ppu.vblank_irq);
@@ -167,7 +335,11 @@ component dmg {
         }
       }
     }
-    serial_clock = timer.counter_bits[8];
+    serial_clock = serial_bit();
+
+    if COLOR == 1 {
+      cgb_tick();
+    }
 
     // OAM DMA
     if ce == 1 {
@@ -193,7 +365,7 @@ component dmg {
       let on_vram: u1 = a[15:13] == 4;
       let blocked: u1 = (dma_external == 1 && on_vram == 0 && a[15:8] != 0xFF) || (dma_vram == 1 && on_vram == 1);
       if (a[15:13] == 6 || a[15:13] == 7) && a[15:8] != 0xFE && a[15:8] != 0xFF && blocked == 0 {
-        wram[a[12:0]] = v;
+        wram[wram_at(a)] = v;
       } else if a >= 0xFF80 && a != 0xFFFF {
         hram[a[6:0]] = v;
       } else {
@@ -203,15 +375,112 @@ component dmg {
           0xFF02 => {
             serial_start = v[7];
             serial_internal = v[0];
+            if cgb_mode == 1 {
+              serial_fast = v[1];
+            }
             if v[7] == 1 {
               serial_bits = 8;
             }
           }
           0xFF46 => { dma_source = v; dma_pending = 2; }
           0xFFFF => { ie = v; }
-          _ => { }
+          _ => {
+            if COLOR == 1 && a[15:8] == 0xFF {
+              cgb_write(a[7:0], v);
+            }
+          }
         }
       }
+    }
+  }
+
+  // A processor write to FF00 + low of a register that only the CGB has.
+  proc cgb_write(low: u8, v: u8) {
+    match low {
+      0x4C => {
+        if boot_mapped == 1 {
+          key0 = v;
+        }
+      }
+      0x50 => { boot_mapped = 0; }
+      0x72 => { reg72 = v; }
+      0x73 => { reg73 = v; }
+      0x75 => { reg75 = v[6:4]; }
+      _ => {
+        if cgb_mode == 1 {
+          match low {
+            0x4D => { prepare = v[0]; }
+            0x51 => { hdma_source[15:8] = v; }
+            0x52 => { hdma_source[7:0] = cat(v[7:4], 4'h0); }
+            0x53 => { hdma_dest[12:8] = v[4:0]; }
+            0x54 => { hdma_dest[7:0] = cat(v[7:4], 4'h0); }
+            0x55 => {
+              if hdma_hblank == 1 && v[7] == 0 {
+                hdma_hblank = 0;
+              } else {
+                hdma_length = v[6:0];
+                hdma_hblank = v[7];
+                if v[7] == 0 {
+                  hdma_general = 1;
+                  hdma_pending = 1;
+                }
+              }
+            }
+            0x70 => { svbk = v[2:0]; }
+            0x74 => { reg74 = v; }
+            _ => { }
+          }
+        }
+      }
+    }
+  }
+
+  // The CGB's speed switch and VRAM DMA, in each tick.
+  proc cgb_tick() {
+    // the speed switch: STOP with KEY1 bit 0 set
+    if ce == 1 {
+      wake = 0;
+    }
+    if switching != 0 {
+      switching = switching - 1;
+      if switching == 0 {
+        wake = 1;
+      }
+    } else if cpu.stopped == 1 && prepare == 1 && cgb_mode == 1 && wake == 0 {
+      double_speed = ~double_speed;
+      prepare = 0;
+      switching = 8200;
+    }
+
+    // the VRAM DMA
+    if hdma_hblank == 1 && ppu.hblank_start == 1 {
+      hdma_pending = 1;
+    }
+    if copying == 1 {
+      if hdma_dot == 1 {
+        hdma_source = hdma_source + 1;
+        hdma_dest = hdma_dest + 1;
+        hdma_left = hdma_left - 1;
+        if hdma_left == 0 {
+          // the block is copied
+          if hdma_length == 0 {
+            hdma_length = 0x7F;
+            hdma_hblank = 0;
+            hdma_general = 0;
+          } else {
+            hdma_length = hdma_length - 1;
+            if hdma_general == 1 {
+              hdma_pending = 1;
+            }
+          }
+        }
+      }
+      hdma_dot = ~hdma_dot;
+    } else if hdma_pending == 1 && phase == (double_speed == 1 ? 3 : 1) {
+      // a machine cycle starts: the processor waits while the block is copied
+      hdma_pending = 0;
+      hdma_left = 16;
+      hdma_dot = 0;
     }
   }
 
@@ -227,6 +496,6 @@ component dmg {
 
   // 1 in the tick in which the internal serial clock falls.
   fn serial_edge() -> u1 {
-    return serial_clock == 1 && timer.counter_bits[8] == 0;
+    return serial_clock == 1 && serial_bit() == 0;
   }
 }

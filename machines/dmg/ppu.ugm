@@ -31,8 +31,24 @@
 //
 // The LY = LYC comparison runs only while the LCD is on; while it is off, STAT and the interrupt line keep its last
 // result.
+//
+// COLOR = 1 gives the Game Boy Color's PPU (Pan Docs: "VRAM Banks", "LCD Color Palettes", "BG Map Attributes",
+// "Object Attributes", "LCDC.0", "Object Priority Mode"). It has two VRAM banks (VBK, FF4F) and 64 bytes each of
+// background and object colour palettes (BCPS/BCPD, FF68/FF69; OCPS/OCPD, FF6A/FF6B), 8 palettes of 4 colours
+// in RGB555, which reach the screen as 8-bit components (c << 3) | (c >> 2). Its pixels are coloured from those
+// palettes in either mode that `cgb_mode` selects:
+// - CGB mode (cgb_mode = 1): the background map's attribute in VRAM bank 1 gives each tile its palette, VRAM bank,
+//   flips and priority; an object's flags give its palette and VRAM bank; LCDC bit 0 is the master priority (0:
+//   objects are drawn over the background whatever their priorities); the colour palettes and VBK are open to the
+//   processor, except that the palettes read 0xFF and ignore writes while drawing (the index of an auto-incrementing
+//   write still advances).
+// - DMG compatibility mode (cgb_mode = 0): the DMG's rules, with BGP's shade choosing a colour of background palette 0,
+//   and OBP0's and OBP1's of object palettes 0 and 1; the colour palettes keep what was written before the mode was
+//   chosen, and VBK stays at bank 0.
+// OPRI (FF6C) bit 0 chooses how objects that overlap take priority: 0, by OAM position; 1, as on the DMG, by X and
+// then by OAM position. It is open to the processor in CGB mode only.
 
-component dmg_ppu {
+component dmg_ppu(COLOR: u1 = 0) {
   in addr: u16;
   in wdata: u8;
   in write: u1;
@@ -41,13 +57,20 @@ component dmg_ppu {
   in dma_index: u8;
   in dma_data: u8;
   in dma_vram: u13; // the VRAM address that OAM DMA reads
+  in cgb_mode: u1; // with COLOR = 1: the PPU runs in CGB mode (1) or in DMG compatibility mode (0)
+  in hdma_write: u1; // with COLOR = 1: the CGB's VRAM DMA writes vram (VBK's bank, hdma_addr) = hdma_data in this tick
+  in hdma_addr: u13;
+  in hdma_data: u8;
+  out hblank_start: u1; // 1 in the first tick of mode 0 in lines 0..143
   out dma_vram_data: u8;
   out rdata: u8;
   out vblank_irq: u1; // 1 in the tick in which vertical blanking starts
   out stat_irq: u1; // 1 in the tick in which the STAT interrupt line rises
   out frame: u1; // 1 in the tick in which a picture is complete in `screen`
 
-  mem vram: u8[8192];
+  mem vram: u8[8192 << COLOR]; // with COLOR = 1, bank 1 follows bank 0
+  mem bg_colours: u8[64]; // COLOR = 1: the background palettes, 2 bytes (RGB555, low byte first) a colour
+  mem obj_colours: u8[64]; // COLOR = 1: the object palettes
   mem oam: u8[160];
   mem screen: u24[23040]; // 160 x 144 pixels, 0xRRGGBB
 
@@ -60,7 +83,7 @@ component dmg_ppu {
   const DRAW: u2 = 3;
 
   // ----- registers -----
-  reg lcdc: u8 = 0x91; // initial values: the state the DMG's boot program leaves
+  reg lcdc: u8 = COLOR == 1 ? 0x11 : 0x91; // initial values: the state the DMG's boot program leaves (the CGB's: see game_boy)
   reg stat_select: u4; // STAT bits 6..3: interrupt on LY = LYC, mode 2, mode 1, mode 0
   reg scy: u8;
   reg scx: u8;
@@ -70,6 +93,10 @@ component dmg_ppu {
   reg obp1: u8;
   reg wy: u8;
   reg wx: u8;
+  reg vbk: u1; // COLOR = 1: the VRAM bank that the processor reaches
+  reg bcps: u7; // COLOR = 1: BCPS bit 7 (auto-increment) and bits 5..0 (the index)
+  reg ocps: u7;
+  reg opri: u1 = 1; // OPRI bit 0
 
   // ----- timing -----
   reg line: u8; // the line being processed, 0..153
@@ -100,7 +127,12 @@ component dmg_ppu {
   reg bg_count: u4;
   reg obj_lo: u8; // the object FIFO
   reg obj_hi: u8;
-  reg obj_palette: u8;
+  reg obj_palette: u8; // bit 0 of each object pixel's palette: OBP1 (1) or OBP0 (0), or in CGB mode bit 0 of the number
+  reg obj_palette1: u8; // CGB mode: bits 1 and 2 of each object pixel's palette number
+  reg obj_palette2: u8;
+  reg obj_owner: u32; // COLOR = 1: the chosen slot of each object pixel's object, 4 bits a pixel (bits 31..28: the next)
+  reg bg_attr: u8; // CGB mode: the attribute of the tile in the background FIFO
+  reg fetch_attr: u8; // CGB mode: the attribute of the tile that the fetcher holds
   reg obj_behind: u8; // 1: the object pixel is behind background colours 1..3
   reg obj_fetch: u3; // dots spent fetching an object; 0 when none is fetched
   reg obj_slot: u4; // the chosen object being fetched
@@ -110,13 +142,22 @@ component dmg_ppu {
 
   comb {
     rdata = read_value();
-    dma_vram_data = vram[dma_vram];
+    dma_vram_data = vram[vram_at(vbk, dma_vram)];
+    hblank_start = mode == HBLANK && drawn == 2;
     vblank_irq = mode == HBLANK && line == 143 && dot == 455 && lcdc[7] == 1;
     stat_irq = stat_line == 0 && stat_condition() == 1;
     frame = vblank_irq;
   }
 
   // ----- the processor's side -----
+
+  // The index in vram of address a of VRAM bank `bank` (bank 0 when COLOR = 0).
+  fn vram_at(bank: u1, a: u13) -> u14 {
+    return cat(bank & COLOR, a);
+  }
+
+  // The colour palettes are open to the processor in CGB mode, except while drawing.
+  fn colours_open() -> u1 { return COLOR == 1 && cgb_mode == 1 && vram_writable() == 1; }
 
   // VRAM closes to reads from dot 77 of the OAM scan, before STAT reads mode 3 (at dot 80).
   fn vram_open() -> u1 { return (mode != DRAW && !(mode == SCAN && dot >= 77)) || lcdc[7] == 0; }
@@ -130,7 +171,7 @@ component dmg_ppu {
 
   fn read_value() -> u8 {
     if addr[15:13] == 4 {
-      return vram_open() == 1 ? vram[addr[12:0]] : 0xFF;
+      return vram_open() == 1 ? vram[vram_at(vbk, addr[12:0])] : 0xFF;
     }
     if addr[15:8] == 0xFE {
       return oam_open() == 1 && addr[7:0] < 160 ? oam[addr[7:0]] : 0xFF;
@@ -147,6 +188,12 @@ component dmg_ppu {
       0x49 => { return obp1; }
       0x4A => { return wy; }
       0x4B => { return wx; }
+      0x4F => { return COLOR == 1 ? cat(7'h7F, vbk) : 0xFF; }
+      0x68 => { return COLOR == 1 ? cat(bcps[6], 1'b1, bcps[5:0]) : 0xFF; }
+      0x69 => { return colours_open() == 1 ? bg_colours[bcps[5:0]] : 0xFF; }
+      0x6A => { return COLOR == 1 ? cat(ocps[6], 1'b1, ocps[5:0]) : 0xFF; }
+      0x6B => { return colours_open() == 1 ? obj_colours[ocps[5:0]] : 0xFF; }
+      0x6C => { return COLOR == 1 && cgb_mode == 1 ? cat(7'h7F, opri) : 0xFF; }
       _ => { return 0xFF; }
     }
   }
@@ -158,13 +205,14 @@ component dmg_ppu {
   }
 
   // The STAT interrupt line: the OR of the conditions that STAT selects. Vertical blanking also raises the mode 2
-  // condition in its first dot.
+  // condition in its first dot; on the CGB, from 4 dots earlier, when LY reads 144 (as the mooneye test suite's
+  // vblank_stat_intr-C measures).
   fn stat_condition() -> u1 {
     let lyc_hit: u1 = stat_select[3] == 1 && lyc_equal() == 1;
     if lcdc[7] == 0 {
       return lyc_hit;
     }
-    let scan_hit: u1 = stat_select[2] == 1 && (mode == SCAN || (line == 144 && dot == 0));
+    let scan_hit: u1 = stat_select[2] == 1 && (mode == SCAN || (line == 144 && dot == 0) || (COLOR == 1 && line == 143 && dot >= 452));
     let vblank_hit: u1 = stat_select[1] == 1 && mode == VBLANK;
     let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && drawn == 0 && first_line == 0;
     return lyc_hit || scan_hit || vblank_hit || hblank_hit;
@@ -173,7 +221,7 @@ component dmg_ppu {
   proc cpu_write() {
     if addr[15:13] == 4 {
       if vram_writable() == 1 {
-        vram[addr[12:0]] = wdata;
+        vram[vram_at(vbk, addr[12:0])] = wdata;
       }
     } else if addr[15:8] == 0xFE {
       if oam_writable() == 1 && addr[7:0] < 160 {
@@ -198,6 +246,34 @@ component dmg_ppu {
         0x49 => { obp1 = wdata; }
         0x4A => { wy = wdata; }
         0x4B => { wx = wdata; }
+        0x4F => {
+          if cgb_mode == 1 {
+            vbk = wdata[0];
+          }
+        }
+        0x68 => { bcps = cat(wdata[7], wdata[5:0]); }
+        0x69 => {
+          if colours_open() == 1 {
+            bg_colours[bcps[5:0]] = wdata;
+          }
+          if bcps[6] == 1 {
+            bcps[5:0] = bcps[5:0] + 1;
+          }
+        }
+        0x6A => { ocps = cat(wdata[7], wdata[5:0]); }
+        0x6B => {
+          if colours_open() == 1 {
+            obj_colours[ocps[5:0]] = wdata;
+          }
+          if ocps[6] == 1 {
+            ocps[5:0] = ocps[5:0] + 1;
+          }
+        }
+        0x6C => {
+          if cgb_mode == 1 {
+            opri = wdata[0];
+          }
+        }
         _ => { }
       }
     }
@@ -232,6 +308,9 @@ component dmg_ppu {
     }
     if dma_write == 1 && dma_index < 160 {
       oam[dma_index] = dma_data;
+    }
+    if hdma_write == 1 && vram_writable() == 1 {
+      vram[vram_at(vbk, hdma_addr)] = hdma_data;
     }
     if lcdc[7] == 1 {
       run_dot();
@@ -326,7 +405,10 @@ component dmg_ppu {
     obj_lo = 0;
     obj_hi = 0;
     obj_palette = 0;
+    obj_palette1 = 0;
+    obj_palette2 = 0;
     obj_behind = 0;
+    obj_owner = 0;
     obj_fetch = 0;
     window = 0;
   }
@@ -378,6 +460,7 @@ component dmg_ppu {
           bg_lo = fetch_lo;
           bg_hi = fetch_hi;
           bg_count = 8;
+          bg_attr = fetch_attr;
           if fetch_first == 1 {
             fetch_first = 0; // the hidden pixels: the same tile is fetched again for the first drawn pixels
           } else {
@@ -407,10 +490,15 @@ component dmg_ppu {
     let column: u5 = window == 1 ? fetch_x : fetch_x;
     let map_at: u13 = cat(2'b11, map_high, y[7:3], column);
     let tile: u8 = vram[map_at];
+    let attr: u8 = COLOR == 1 && cgb_mode == 1 ? vram[vram_at(1, map_at)] : 0;
+    let row: u3 = attr[6] == 1 ? ~y[2:0] : y[2:0];
     let base: u13 = lcdc[4] == 1 ? cat(1'b0, tile, 4'h0) : cat(~tile[7], tile, 4'h0);
-    let at: u13 = base + zext(cat(y[2:0], 1'b0), 13);
-    fetch_lo = vram[at];
-    fetch_hi = vram[at + 1];
+    let at: u13 = base + zext(cat(row, 1'b0), 13);
+    let lo: u8 = vram[vram_at(attr[3], at)];
+    let hi: u8 = vram[vram_at(attr[3], at + 1)];
+    fetch_lo = attr[5] == 1 ? reverse(lo) : lo;
+    fetch_hi = attr[5] == 1 ? reverse(hi) : hi;
+    fetch_attr = attr;
   }
 
   // The object's 8 pixels for this line, merged into the object FIFO where it is transparent.
@@ -427,19 +515,46 @@ component dmg_ppu {
     }
     let t: u8 = tall == 1 ? cat(tile[7:1], row[3]) : tile;
     let at: u13 = cat(1'b0, t, row[2:0], 1'b0);
-    var lo: u8 = vram[at];
-    var hi: u8 = vram[at + 1];
+    let colour_mode: u1 = COLOR == 1 && cgb_mode == 1;
+    let bank: u1 = colour_mode == 1 ? flags[3] : 0;
+    var lo: u8 = vram[vram_at(bank, at)];
+    var hi: u8 = vram[vram_at(bank, at + 1)];
     if flags[5] == 1 {
       lo = reverse(lo);
       hi = reverse(hi);
     }
     let opaque: u8 = lo | hi;
-    let free: u8 = ~(obj_lo | obj_hi) & opaque;
-    obj_lo = obj_lo | (lo & free);
-    obj_hi = obj_hi | (hi & free);
-    obj_palette = (obj_palette & ~free) | (flags[4] == 1 ? free : 0);
+    // the pixels that an object of a later OAM position holds, which this object takes when OPRI is 0
+    var later: u8 = 0;
+    if COLOR == 1 && opri == 0 {
+      for p: u4 in 0..8 {
+        if (obj_owner >> cat(p[2:0], 2'b00))[3:0] > obj_slot {
+          later = later | (8'd1 << p[2:0]);
+        }
+      }
+    }
+    let free: u8 = (~(obj_lo | obj_hi) | later) & opaque;
+    obj_lo = (obj_lo & ~free) | (lo & free);
+    obj_hi = (obj_hi & ~free) | (hi & free);
+    let palette: u3 = colour_mode == 1 ? flags[2:0] : cat(2'b00, flags[4]);
+    obj_palette = (obj_palette & ~free) | (palette[0] == 1 ? free : 0);
+    obj_palette1 = (obj_palette1 & ~free) | (palette[1] == 1 ? free : 0);
+    obj_palette2 = (obj_palette2 & ~free) | (palette[2] == 1 ? free : 0);
     obj_behind = (obj_behind & ~free) | (flags[7] == 1 ? free : 0);
+    if COLOR == 1 {
+      for p: u4 in 0..8 {
+        if (free >> p[2:0])[0] == 1 {
+          obj_owner = (obj_owner & ~(32'hF << cat(p[2:0], 2'b00))) | (zext(obj_slot, 32) << cat(p[2:0], 2'b00));
+        }
+      }
+    }
     chosen_done = chosen_done | (10'd1 << obj_slot);
+  }
+
+  // A colour of the colour palettes, RGB555 in two bytes (low byte first), as 0xRRGGBB.
+  fn rgb(low: u8, high: u8) -> u24 {
+    let c: u15 = cat(high[6:0], low);
+    return cat(c[4:0], c[4:2], c[9:5], c[9:7], c[14:10], c[14:12]);
   }
 
   fn reverse(v: u8) -> u8 {
@@ -455,23 +570,37 @@ component dmg_ppu {
       drop = drop - 1;
     } else {
       let ob: u2 = cat(obj_hi[7], obj_lo[7]);
-      let pal: u1 = obj_palette[7];
+      let pal: u3 = cat(obj_palette2[7], obj_palette1[7], obj_palette[7]);
       let behind: u1 = obj_behind[7];
       obj_lo = obj_lo << 1;
       obj_hi = obj_hi << 1;
       obj_palette = obj_palette << 1;
+      obj_palette1 = obj_palette1 << 1;
+      obj_palette2 = obj_palette2 << 1;
       obj_behind = obj_behind << 1;
+      obj_owner = obj_owner << 4;
       if hidden != 0 {
         hidden = hidden - 1;
         return;
       }
-      let bgc: u2 = lcdc[0] == 1 ? bg : 0;
-      var shade: u2 = (bgp >> cat(bgc, 1'b0))[1:0];
-      if lcdc[1] == 1 && ob != 0 && (behind == 0 || bgc == 0) {
-        let p: u8 = pal == 1 ? obp1 : obp0;
-        shade = (p >> cat(ob, 1'b0))[1:0];
+      var colour: u24 = 0;
+      if COLOR == 1 && cgb_mode == 1 {
+        let on_top: u1 = lcdc[1] == 1 && ob != 0 && (lcdc[0] == 0 || bg == 0 || (bg_attr[7] == 0 && behind == 0));
+        colour = on_top == 1 ? rgb(obj_colours[cat(pal, ob, 1'b0)], obj_colours[cat(pal, ob, 1'b1)])
+          : rgb(bg_colours[cat(bg_attr[2:0], bg, 1'b0)], bg_colours[cat(bg_attr[2:0], bg, 1'b1)]);
+      } else {
+        let bgc: u2 = lcdc[0] == 1 ? bg : 0;
+        let on_top: u1 = lcdc[1] == 1 && ob != 0 && (behind == 0 || bgc == 0);
+        let p: u8 = on_top == 1 ? (pal[0] == 1 ? obp1 : obp0) : bgp;
+        let shade: u2 = (p >> cat(on_top == 1 ? ob : bgc, 1'b0))[1:0];
+        if COLOR == 1 {
+          let at: u6 = cat(2'b00, on_top == 1 ? pal[0] : 1'b0, shade, 1'b0);
+          colour = on_top == 1 ? rgb(obj_colours[at], obj_colours[at + 1]) : rgb(bg_colours[at], bg_colours[at + 1]);
+        } else {
+          colour = SHADES[shade];
+        }
       }
-      screen[zext(line, 15) * 160 + zext(lx, 15)] = SHADES[shade];
+      screen[zext(line, 15) * 160 + zext(lx, 15)] = colour;
       lx = lx + 1;
       if lx == 160 {
         mode = HBLANK;

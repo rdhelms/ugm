@@ -1,0 +1,34 @@
+{
+  "machine": "cgb",
+  "original": false,
+  "claims": [
+    {
+      "id": "mooneye-test-suite-cgb-tests",
+      "subject": "cgb",
+      "statement": "On the compiled tier, all 86 tests in the mooneye test suite's acceptance/, emulator-only/ and misc/ directories that the suite marks as passing on a CGB (CPU revisions A to E: no model suffix outside misc/, or the suffix C, cgb or cgbABCDE) reach the suite's pass signature. The tests are DMG cartridges, so the CGB runs them in DMG compatibility mode. The CGB starts at power-on and runs the description's own boot program (not Nintendo's), which sets what depends on the cartridge's header; the rest starts in the state that Nintendo's boot program leaves.",
+      "evidence": "corpus",
+      "source": {
+        "name": "mooneye test suite (prebuilt release)",
+        "url": "https://gekkio.fi/files/mooneye-test-suite/mts-20240926-1737-443f6e1/mts-20240926-1737-443f6e1.zip",
+        "revision": "mts-20240926-1737-443f6e1",
+        "licence": "MIT"
+      },
+      "check": "cgb-mooneye-test-suite",
+      "expect": { "unit": "test", "total": 86, "passing": 86 }
+    },
+    {
+      "id": "cgb-acid2-matches-reference",
+      "subject": "cgb",
+      "statement": "On the compiled tier, the frame that cgb-acid2 draws in CGB mode matches the project's reference image in every one of its 160 x 144 pixels, with each 5-bit colour component c shown as (c << 3) | (c >> 2), as the test's README asks.",
+      "evidence": "corpus",
+      "source": {
+        "name": "cgb-acid2 (ROM from release v1.1; reference image img/reference.png)",
+        "url": "https://github.com/mattcurrie/cgb-acid2",
+        "revision": "v1.1 / fa5b7f86d6fb599f79e55169494d981a7af75a31",
+        "licence": "MIT"
+      },
+      "check": "cgb-acid2",
+      "expect": { "unit": "image", "total": 1, "passing": 1 }
+    }
+  ]
+}
