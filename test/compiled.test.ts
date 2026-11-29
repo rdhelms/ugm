@@ -512,7 +512,7 @@ const VOCABULARY = new RegExp(`^(?:${[
   'Number', 'BigInt', 'asUintN', 'asIntN', 'Math', 'imul',
   'sx', 'amt', 'divu', 'remu', 'shl', 'shr', 'sar', 'bdivu', 'bremu', 'bshl', 'bshr', 'bsar',
   'a', 'b', 'w', 'm', 'i', 'v', 'k', 'n', 'ticks', 'watch', 'visit', 'create', 'R', 'RW', 'S', 'SW', 'M', 'T', 'D',
-  'settle', 'settleNeeded', 'settleRest', 'E', 'clock', 'refresh', 'invalidate', 'stale', 'run', 'runWatching', 'getReg', 'setReg', 'getSig', 'setSig', 'length',
+  'settle', 'settleNeeded', 'settleRest', 'E', 'clock', 'refresh', 'invalidate', 'stale', 'run', 'runWatching', 'watchSig', 'EXACT', 'exact', 'getReg', 'setReg', 'getSig', 'setSig', 'length',
   '[lrsMTDFPBGH]\\d+', '\\$[hz]\\d+', '\\$a\\d+_\\d+', 'r[MT]\\d+b?', '\\$[ikjmcve]\\d+',
 ].join('|')})$`);
 
