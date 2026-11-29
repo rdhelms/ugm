@@ -1047,7 +1047,9 @@ describe('the site', () => {
     const shelves = await page.$$eval('.shelf', (ss) => ss.map((s) => [s.querySelector('h2')!.textContent, [...s.querySelectorAll('.card h3')].map((h) => h.textContent)]));
     const listed = machines();
     const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'Without a screen' } as const;
-    const expected = (Object.keys(titles) as (keyof typeof titles)[]).map((k) => [titles[k], listed.filter((m) => m.shelf === k).map((m) => m.about.name)]).filter(([, names]) => names.length > 0);
+    // Templates (listing.ts `About.template`) stand together under Make a game, before the shelves.
+    const expected = [['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
+      ...(Object.keys(titles) as (keyof typeof titles)[]).map((k) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name)]).filter(([, names]) => names.length > 0)];
     assert.deepEqual(shelves, expected);
     assert.equal(await page.isVisible('.card-claims'), false);
     await context.close();
