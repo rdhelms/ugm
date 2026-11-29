@@ -13,6 +13,7 @@ import { machines } from '../web/build.ts';
 import { declaredPolicy, staticPolicy } from '../web/site/pages.ts';
 import { root } from './load.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
+import { CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { fingerprint, parseMod } from '../src/index.ts';
 
 const dist = join(root, 'dist');
@@ -405,6 +406,47 @@ describe('the browser host', () => {
     assert.ok(Math.abs(level - 0.25) < 0.01, `peak ${level}`); // the tone is ±0x2000 of 16 bits
     await context.close();
   });
+});
+
+// The speed of the consoles in the browser, on the compiled tier with the program that the build generated (as the
+// app runs them): each runs its program of consoles.ts for about two seconds after starting up. The speed is also
+// measured with the page's processor slowed 4 times (Chrome's CPU throttling), as on a phone-class processor, and
+// reported.
+describe('the consoles in the browser', () => {
+  before(start);
+  for (const c of CONSOLES) {
+    test(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time in the browser on the compiled tier`, async (t) => {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await page.goto(server.url + 'play/');
+      const speed = (slowdown: number) => page.context().newCDPSession(page).then(async (cdp) => {
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: slowdown });
+        return page.evaluate(async ({ c, program }) => {
+          const load = (path: string) => import(path); // modules of the built site, not of this repository
+          const core = await load('/play/src/index.js');
+          const compile = await load('/play/src/compile.js');
+          const { machines } = await load('/play/machines.js');
+          const design = core.elaborate(machines.find((m: { name: string }) => m.name === c.dir).sources, c.root);
+          const module = await load(`/play/compiled/${compile.programModule(design).key}.js`);
+          const s = new core.Session(design, compile.precompiled([module]));
+          s.load('cartridge', Uint8Array.from(program));
+          s.run(c.frame * 30);
+          const start = performance.now();
+          let ticks = 0;
+          while (performance.now() - start < 2000) {
+            s.run(c.frame);
+            ticks += c.frame;
+          }
+          return ticks / ((performance.now() - start) / 1000) / (Number(design.host.clock.num) / Number(design.host.clock.den));
+        }, { c: { root: c.root, dir: c.dir, frame: c.frame }, program: [...c.program()] });
+      });
+      const full = await speed(1);
+      const slowed = await speed(4);
+      t.diagnostic(`${c.root}: ${(100 * full).toFixed(1)}% of real time; with the processor slowed 4 times, ${(100 * slowed).toFixed(1)}%`);
+      assert.ok(full >= LEAST_SPEED, `${(100 * full).toFixed(1)}% of real time`);
+      await context.close();
+    });
+  }
 });
 
 // The files of a zip archive whose entries are stored (web/zip.ts), each checked against its CRC-32.
