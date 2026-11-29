@@ -28,7 +28,8 @@
 //   needs. Here BOOT, a program of this description's own (not Nintendo's), does that from the cartridge's header,
 //   mapped at 0x0000-0x00FF until it writes FF50, and then continues at 0x0100; the other parts start in the state
 //   that Nintendo's leaves, except that the LCD starts off and BOOT turns it on. In DMG compatibility mode, BOOT
-//   gives the colours that Nintendo's gives a cartridge that it does not recognise.
+//   gives the colours that Nintendo's gives a cartridge that it does not recognise; the colours that Nintendo's
+//   chooses for some games by their titles, or by buttons held while it runs, are not described.
 // - KEY0 (FF4C), written only while the boot program is mapped: bit 2 = 1 is DMG compatibility mode. In that mode
 //   the registers of the CGB's features (KEY1, VBK, HDMA1-5, BCPD, OCPD, OPRI, SVBK, FF74) are closed: they read
 //   0xFF (VBK 0xFE) and ignore writes.
