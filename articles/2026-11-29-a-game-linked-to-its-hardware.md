@@ -44,7 +44,7 @@ Every claim now has a `source.origin` field with one of a fixed set of values, s
 
 ## Playing, and seeing how it is built
 
-Neither of two changes to the site knows any particular machine.
+Like the core, the two changes to the site know no particular machine.
 
 A description now declares its controllers with `host pad`, which names the directions and the labelled buttons that set an input's bits ([issue #12](https://github.com/rdhelms/ugm/issues/12)). The Spectrum's Kempston joystick is one line:
 
