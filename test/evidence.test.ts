@@ -1,15 +1,18 @@
 // Every machine states its claims in claims.json; every claim is backed by a registered check; every check backs a
 // claim; and every check, rerun here, gives exactly the result its claim states. Results are written as data to
-// .cache/evidence/<check>.json and their per-unit counts are reported in the test output.
+// .cache/evidence/<check>.json and their per-unit counts are reported in the test output. A check that reads a
+// person's own copy is rerun only when this host holds the copy (UGM_OWN_COPIES); otherwise its recorded run in
+// runs.json is judged (test/owned.ts).
 
 import type { TestContext } from 'node:test';
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { judge, parseClaims, passingItems, type Check, type CheckResult, type Claims, type Verdict } from '../src/evidence.ts';
+import { judge, parseClaims, passingItems, runBasis, type Check, type CheckResult, type Claims, type Verdict } from '../src/evidence.ts';
 import { CHECKS } from '../checks/index.ts';
 import { nodeEnv } from './corpus.ts';
+import { outcome, recording } from './owned.ts';
 import { machineSources, root } from './load.ts';
 import { elaborate } from '../src/index.ts';
 
@@ -99,10 +102,17 @@ for (const checks of runs.values()) {
   const ids = checks.map((c) => c.id);
   test(`the ${ids.length > 1 ? 'checks' : 'check'} ${ids.join(', ')}, rerun now, ${ids.length > 1 ? 'give the results' : 'gives the result'} their claims state`, async (t) => {
     for (const check of checks) {
-      const r = await check.run(nodeEnv);
+      const o = await outcome(check, nodeEnv, join(root, 'machines'), runBasis(machineSources(check.machine)), recording);
+      assert.equal(o.problem, null, `${check.id}: ${o.problem}`);
+      const r = o.result;
       assert.equal(r.check, check.id);
-      mkdirSync(join(root, '.cache', 'evidence'), { recursive: true });
-      writeFileSync(join(root, '.cache', 'evidence', `${check.id}.json`), JSON.stringify(r, null, 1));
+      if (o.obtained.by === 'recorded') {
+        const names = check.own!.map((f) => f.name).join(', ');
+        t.diagnostic(`${check.id}: judged by its recorded run, ${o.obtained.current ? 'which is current' : 'which was made on an earlier description'}: this host holds no copy of ${names}`);
+      } else {
+        mkdirSync(join(root, '.cache', 'evidence'), { recursive: true });
+        writeFileSync(join(root, '.cache', 'evidence', `${check.id}.json`), JSON.stringify(r, null, 1));
+      }
       const cases = r.items.reduce((n, i) => n + i.passed, 0);
       const total = r.items.reduce((n, i) => n + i.total, 0);
       t.diagnostic(`${check.id}: ${passingItems(r)}/${r.items.length} ${r.unit}s pass every case; ${cases}/${total} cases pass`);
@@ -111,7 +121,7 @@ for (const checks of runs.values()) {
       }
       t.diagnostic('');
       for (const i of r.items) for (const f of i.failures) t.diagnostic(`  ${i.id} ${f}`);
-      for (const note of (await check.notes?.(nodeEnv)) ?? []) t.diagnostic(`${check.id}: ${note}`);
+      if (o.obtained.by === 'rerun') for (const note of (await check.notes?.(nodeEnv)) ?? []) t.diagnostic(`${check.id}: ${note}`);
       holds(t, judge(claimsOfCheck(check.id), [check], new Map([[check.id, r]])));
     }
   });

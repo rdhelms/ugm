@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { elaborate, parseLenses } from '../src/index.ts';
-import { parseClaims, type Claim } from '../src/evidence.ts';
+import { parseClaims, parseRuns, runBasis, type Claim } from '../src/evidence.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { labelsFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
@@ -29,8 +29,8 @@ type Sources = { file: string; text: string }[];
 
 // The original content that a machine directory may hold: when its claims.json says the machine is original,
 // the files that its lenses.json names as the content of the root's storages (storage name -> file name).
-// Every other file of a machine directory besides its .ugm sources, claims.json, lenses.json, and about.json is content
-// that the repository must not hold (test/legal.test.ts).
+// Every other file of a machine directory besides its .ugm sources, claims.json, runs.json, lenses.json, and
+// about.json is content that the repository must not hold (test/legal.test.ts).
 export function declaredContent(dir: string, sources: Sources): { root: string; files: Record<string, string> } | null {
   const claims = join(dir, 'claims.json');
   const lenses = join(dir, 'lenses.json');
@@ -121,6 +121,11 @@ export function aboutOf(dir: string): About {
   return about;
 }
 
+function runsOf(dir: string) {
+  const file = join(dir, 'runs.json');
+  return existsSync(file) ? parseRuns(JSON.parse(readFileSync(file, 'utf8'))) : null;
+}
+
 function claimsOf(dir: string) {
   const file = join(dir, 'claims.json');
   return existsSync(file) ? parseClaims(JSON.parse(readFileSync(file, 'utf8'))) : null;
@@ -162,8 +167,9 @@ export function siteInput(articlesDir?: string): SiteInput {
   const listed = new Map(all.map((m) => [m.name, m]));
   const drawn = drawings(all);
   const machineClaims: MachineClaims[] = names.map((name) => ({
-    name, claims: claimsOf(join(root, 'machines', name)), about: listed.get(name)?.about ?? null, shelf: listed.get(name)?.shelf ?? null,
-    drawing: drawn.get(name) ?? null,
+    name, claims: claimsOf(join(root, 'machines', name)), runs: runsOf(join(root, 'machines', name)),
+    basis: listed.has(name) ? runBasis(listed.get(name)!.sources) : null,
+    about: listed.get(name)?.about ?? null, shelf: listed.get(name)?.shelf ?? null, drawing: drawn.get(name) ?? null,
   }));
   return {
     readme: readFileSync(join(root, 'README.md'), 'utf8'),

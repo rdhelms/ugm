@@ -18,7 +18,7 @@ import { parseLenses } from '../src/lens.ts';
 import { elaborate } from '../src/index.ts';
 import { machineSources, root, sources } from './load.ts';
 
-const DESCRIPTION_FILES = (f: string) => f.endsWith('.ugm') || f === 'claims.json' || f === 'lenses.json' || f === 'about.json';
+const DESCRIPTION_FILES = (f: string) => f.endsWith('.ugm') || f === 'claims.json' || f === 'runs.json' || f === 'lenses.json' || f === 'about.json';
 
 function tracked(): string[] {
   return execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter((f) => f !== '');

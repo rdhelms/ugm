@@ -1,10 +1,15 @@
 // Evidence: how a machine's claims about the original hardware or software are stated, rerun, and judged.
 //
+// A check that reads a person's own copy of a game is rerun by the hosts that hold that copy, and its recorded run
+// judges its claims everywhere else (below, "runs on a person's own copy").
+//
 // Each machine directory holds claims.json: data, read by code, never prose documentation. Each claim names the
 // kind of evidence it rests on, where that evidence comes from, the check that reruns it, and the result that the
 // check must give. A check is code (registered in checks/index.ts) that runs on any host through a CheckEnv and
 // returns its result as data. judge() fails a claim that no check backs, a check that backs no claim, and a
 // claim whose check gives a result other than the one claimed.
+
+import { sha256 } from './sha256.ts';
 
 // What a claim's check compares the description with:
 // corpus: a test suite: programs or cases, each with the results it expects. Where those expected results come from
@@ -55,27 +60,151 @@ export type Claim = {
 // makes no claims.
 export type Claims = { machine: string; original: boolean; claims: Claim[] };
 
+// A file that a check reads from a person's own copy of a game, which UGM may not distribute: its name in that copy
+// (for people), its length in bytes, and the SHA-256 of its content, which identifies it.
+export type OwnFile = { name: string; bytes: number; sha256: string };
+
 // What a check may use. Paths are relative to the repository root. URLs name fixed revisions, so a host may cache
-// what it fetches for ever.
+// what it fetches for ever. own returns the content of a file of a person's own copy that the host holds, or null
+// when it holds no file with that content.
 export type CheckEnv = {
   text(path: string): Promise<string>;
   fetch(url: string): Promise<Uint8Array>;
+  own(file: OwnFile): Promise<Uint8Array | null>;
 };
 
+// A state hash that a check observed at a point of one unit's run, so that two runs of the unit can be compared
+// point by point without the state itself (`at` is the check's own count, such as a frame).
+export type Checkpoint = { at: number; hash: string };
+
 // One unit of a result (for a processor, typically one opcode): it passes when every one of its cases passes.
-export type ItemResult = { id: string; passed: number; total: number; failures: string[] };
+export type ItemResult = { id: string; passed: number; total: number; failures: string[]; checkpoints?: Checkpoint[] };
 export type CheckResult = { check: string; unit: string; items: ItemResult[] };
 
 // notes: what a check observed that depends on the host (such as how long it took), and so is no part of its result.
 // sharedRun: checks that name the same sharedRun compute their results in one run over their evidence (one pass over a
 // corpus for several tiers, say), so they are best run in one process; it changes no result.
+// own: the files that the check reads from a person's own copy. A host reruns the check only when it holds every one
+// of them; any other host judges the check's claims by the check's recorded run (RecordedRun).
 export type Check = {
   id: string;
   machine: string;
   sharedRun?: string;
+  own?: OwnFile[];
   run(env: CheckEnv): Promise<CheckResult>;
   notes?(env: CheckEnv): Promise<string[]>;
 };
+
+// ----- runs on a person's own copy ---------------------------------------------------------------------------------
+//
+// A check that reads a person's own copy is rerun only by hosts that hold the files it names. Its result is kept as a
+// RecordedRun in the machine's runs.json, which holds hashes and counts and nothing of the copy's content:
+//   check        the check's id
+//   basis        the run's basis (runBasis)
+//   own          the SHA-256 of each file the check read, in the order of the check's `own`
+//   unit, items  the result, without failure messages, with each unit's checkpoints
+// A recorded run is current while the basis of the machine's sources equals its basis. A host that holds the files
+// reruns the check, and its run must equal the recorded run exactly, so a change to the description is recorded by
+// rerunning the check on a copy.
+
+export type RecordedItem = { id: string; passed: number; total: number; checkpoints: Checkpoint[] };
+export type RecordedRun = { check: string; basis: string; own: string[]; unit: string; items: RecordedItem[] };
+export type Runs = { machine: string; runs: RecordedRun[] };
+
+// The basis of a run: the SHA-256 of the sources of the check's machine (the directory's own sources, then those of
+// the directories it uses, as sources.ts orders them), each as its file name and its text.
+export function runBasis(sources: readonly { file: string; text: string }[]): string {
+  return sha256(new TextEncoder().encode(JSON.stringify(sources.map((s) => [s.file, s.text]))));
+}
+
+// The record of a run of a check that reads a person's own copy.
+export function recordRun(check: Check, basis: string, result: CheckResult): RecordedRun {
+  if (!check.own || check.own.length === 0) throw new Error(`check "${check.id}" reads no person's own copy`);
+  return {
+    check: check.id, basis, own: check.own.map((f) => f.sha256), unit: result.unit,
+    items: result.items.map((i) => ({ id: i.id, passed: i.passed, total: i.total, checkpoints: i.checkpoints ?? [] })),
+  };
+}
+
+// The result that a recorded run gave.
+export function recordedResult(run: RecordedRun): CheckResult {
+  return { check: run.check, unit: run.unit, items: run.items.map((i) => ({ ...i, failures: [] })) };
+}
+
+const HASH = /^[0-9a-f]{64}$/;
+// A unit's id in a recorded run: a short label written by the check, which holds no content of the copy.
+const ITEM_ID = /^[A-Za-z0-9 _.:#+/-]{1,64}$/;
+
+// Reads and validates the content of a runs.json file.
+export function parseRuns(data: unknown): Runs {
+  const fail = (why: string): never => { throw new Error(`invalid runs: ${why}`); };
+  const obj = (v: unknown, what: string): Record<string, unknown> =>
+    typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : fail(`${what} is not an object`);
+  const list = (v: unknown, what: string): unknown[] => (Array.isArray(v) ? v : fail(`${what} is not a list`));
+  const only = (o: Record<string, unknown>, keys: string[], what: string): void => {
+    for (const k of Object.keys(o)) if (!keys.includes(k)) fail(`${what} has unknown field "${k}"`);
+    for (const k of keys) if (!(k in o)) fail(`${what} has no field "${k}"`);
+  };
+  const count = (v: unknown, what: string): number => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : fail(`${what} is not a count`));
+  const hash = (v: unknown, what: string): string => (typeof v === 'string' && HASH.test(v) ? v : fail(`${what} is not a SHA-256 in hexadecimal`));
+  const top = obj(data, 'runs');
+  only(top, ['machine', 'runs'], 'runs');
+  if (typeof top.machine !== 'string' || top.machine === '') fail('runs.machine is not a non-empty string');
+  const runs = list(top.runs, 'runs.runs').map((r, k): RecordedRun => {
+    const what = `runs[${k}]`;
+    const o = obj(r, what);
+    only(o, ['check', 'basis', 'own', 'unit', 'items'], what);
+    if (typeof o.check !== 'string' || o.check === '') fail(`${what}.check is not a non-empty string`);
+    if (typeof o.unit !== 'string' || o.unit === '') fail(`${what}.unit is not a non-empty string`);
+    const own = list(o.own, `${what}.own`).map((h, j) => hash(h, `${what}.own[${j}]`));
+    if (own.length === 0) fail(`${what}.own names no file`);
+    const items = list(o.items, `${what}.items`).map((x, j): RecordedItem => {
+      const w = `${what}.items[${j}]`;
+      const i = obj(x, w);
+      only(i, ['id', 'passed', 'total', 'checkpoints'], w);
+      if (typeof i.id !== 'string' || !ITEM_ID.test(i.id)) fail(`${w}.id is not a short label (${ITEM_ID})`);
+      const passed = count(i.passed, `${w}.passed`);
+      const total = count(i.total, `${w}.total`);
+      if (passed > total) fail(`${w}.passed is more than its total`);
+      const checkpoints = list(i.checkpoints, `${w}.checkpoints`).map((p, n): Checkpoint => {
+        const c = obj(p, `${w}.checkpoints[${n}]`);
+        only(c, ['at', 'hash'], `${w}.checkpoints[${n}]`);
+        return { at: count(c.at, `${w}.checkpoints[${n}].at`), hash: hash(c.hash, `${w}.checkpoints[${n}].hash`) };
+      });
+      return { id: i.id as string, passed, total, checkpoints };
+    });
+    return { check: o.check as string, basis: hash(o.basis, `${what}.basis`), own, unit: o.unit as string, items };
+  });
+  const checks = runs.map((r) => r.check);
+  if (new Set(checks).size !== checks.length) fail('a check has more than one recorded run');
+  return { machine: top.machine as string, runs };
+}
+
+// How the result that judges a check's claims is obtained on a host:
+//   rerun     the check reads no person's own copy, or the host holds every file it reads
+//   recorded  from the check's recorded run; current says whether its basis is the basis now
+//   missing   the host cannot rerun the check, and no run of it is recorded
+export type Obtained = { by: 'rerun' } | { by: 'recorded'; run: RecordedRun; current: boolean } | { by: 'missing' };
+
+export function obtain(check: Check, holdsAll: boolean, runs: readonly RecordedRun[], basis: string): Obtained {
+  if (!check.own || holdsAll) return { by: 'rerun' };
+  const run = runs.find((r) => r.check === check.id);
+  return run ? { by: 'recorded', run, current: run.basis === basis } : { by: 'missing' };
+}
+
+// What is wrong with a machine's recorded runs, given its checks: each run is of a check of the machine that reads a
+// person's own copy, and names that check's files.
+export function runsProblems(runs: Runs, checks: readonly Check[]): string[] {
+  const out: string[] = [];
+  for (const r of runs.runs) {
+    const c = checks.find((k) => k.id === r.check);
+    if (!c) out.push(`${runs.machine}: recorded run of an unknown check "${r.check}"`);
+    else if (c.machine !== runs.machine) out.push(`${runs.machine}: recorded run of check "${r.check}", which belongs to machine "${c.machine}"`);
+    else if (!c.own) out.push(`${runs.machine}: recorded run of check "${r.check}", which reads no person's own copy`);
+    else if (JSON.stringify(c.own.map((f) => f.sha256)) !== JSON.stringify(r.own)) out.push(`${runs.machine}: the recorded run of "${r.check}" names other files than the check reads`);
+  }
+  return out;
+}
 
 export function passingItems(r: CheckResult): number {
   return r.items.filter((i) => i.passed === i.total).length;

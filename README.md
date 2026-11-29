@@ -1,7 +1,8 @@
 # Universal Game Machine (UGM)
 
 **One core for playing, modding, and making any game, past or future. Every game runs on that core, from a formal
-description of its machine, and the accuracy of every description is backed by evidence that anyone can rerun.**
+description of its machine, and the accuracy of every description is backed by evidence that anyone can rerun,
+using their own copy of a game wherever the evidence needs one.**
 
 ## The idea
 
@@ -22,7 +23,9 @@ description in that language, never writing a new emulator or interpreter.
    produce the same states and outputs as the reference interpreter, and is checked against it. Every claim that
    a description behaves like the original hardware or software is backed by evidence that the code can rerun:
    test suites, recorded traces of the original, or derivations from the original's own code. Each claim states
-   which kind of evidence it rests on. Prose alone is never evidence.
+   which kind of evidence it rests on. Prose alone is never evidence. Some evidence needs a game that UGM may not
+   distribute. That evidence names each file it needs by the SHA-256 hash of the file's content, so anyone whose
+   copy has those files can rerun it. UGM keeps the results of those runs, never the files.
 3. **Levels, linked.** A game can be described at more than one level: its hardware, its engine, its logic, and its
    assets. Each higher-level description is linked to the level beneath it by a mapping, and the runtime can check
    that mapping by running both levels side by side. The lowest level is the ground truth, and no higher level

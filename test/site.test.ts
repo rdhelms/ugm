@@ -185,6 +185,16 @@ test('the progress page shows each claim with its evidence, source, check and re
   assert.match(progressPage(fixtureInput(null), 'p'), /no git history/);
 });
 
+test('the progress page says who reruns each claim, and whether a recorded run from a person\'s own copy is current', () => {
+  const input = fixtureInput(null);
+  assert.match(progressPage(input, 'p'), /<dt>Rerun by<\/dt><dd>The checks, on every change<\/dd>/);
+  const run = { check: 'cpu-tests', basis: 'a'.repeat(64), own: ['b'.repeat(64)], unit: 'opcode', items: [] };
+  const withRun = (basis: string): SiteInput => ({ ...input, machines: input.machines.map((m) => (m.name === 'cpu' ? { ...m, runs: { machine: 'cpu', runs: [run] }, basis } : m)) });
+  const current = progressPage(withRun('a'.repeat(64)), 'p');
+  assert.match(current, /<dt>Rerun by<\/dt><dd>Anyone with their own copy of the game, whose files the check names by their SHA-256; its recorded run was made on the description as it is now<\/dd>/);
+  assert.match(progressPage(withRun('c'.repeat(64)), 'p'), /<strong>its recorded run was made on an earlier description<\/strong>, so it is due to be rerun/);
+});
+
 test('the feed has an entry for each article and each change of a claim\'s result, with absolute URLs', () => {
   const xml = feed(fixtureInput(HISTORY));
   const entries = [...xml.matchAll(/<entry>[^]*?<\/entry>/g)].map((m) => m[0]);
