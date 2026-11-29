@@ -1,0 +1,369 @@
+// The Sinclair ZX Spectrum 48K: a Z80 (machines/z80) at 3.5 MHz, the ULA, 16 KiB of ROM, and 48 KiB of RAM of
+// which the lower 16 KiB (0x4000-0x7FFF) is on the ULA's own bus; a Kempston joystick interface is attached.
+//
+// Sources: the comp.sys.sinclair FAQ's technical pages ("Contended memory", "Contended I/O"); Ramsoft's "Floating
+// bus technical guide"; Chris Smith, "The ZX Spectrum ULA: How to Design a Microcomputer"; and, for the exact
+// T-states of contention and of the floating bus, the Fuse emulator's source (peripherals/ula.c, periph.c and
+// spectrum.c), whose 48K timings this description follows.
+//
+// One tick is one T-state: 3 500 000 a second. A frame is 312 lines of 224 T-states (69 888 T-states); the ULA
+// counts the T-state in the line (`hc`) and the line (`vc`), both 0 at power-on. Fuse counts T-states from one
+// T-state later in the frame than `vc` * 224 + `hc`, so Fuse's T-state t is this description's t + 1 below.
+//
+// - Interrupt: INT is asserted for 32 T-states from the start of each frame (`vc` = 0, `hc` < 32). The data bus
+//   in the interrupt acknowledge cycle is the floating bus (below), which is 0xFF there.
+// - Contention: while the ULA reads the display, it stops the processor's clock (clock_enable = 0). The delay at
+//   the T-state t + 1 of a line of the display (lines 64-255; Fuse's t from 14 335 + 224 * line, for 128
+//   T-states) is 6, 5, 4, 3, 2, 1, 0, 0 for t mod 8 = 0..7, and 0 elsewhere. The T-states that are delayed are:
+//   the first T-state of a memory cycle, of an idle cycle, and of an I/O cycle, when its address (an I/O port's
+//   high byte) is in 0x4000-0x7FFF; each later T-state of an idle cycle with such an address; the second T-state
+//   of an I/O cycle to a port with A0 = 0 or with such a high byte; and the third and fourth T-states of an I/O
+//   cycle to a port with A0 = 1 and such a high byte. Fuse delays a T-state before it runs. Here a later T-state
+//   is delayed in the same way, but a first T-state runs first and the clock then stops for the delay counted
+//   from the T-state in which it ran: the same timing, with the address on the bus that many T-states earlier.
+//   The refresh address of an opcode fetch is never contended (as in Fuse).
+// - Display: in each 8 T-states of a line of the display the ULA reads a bitmap byte, its attribute byte, the
+//   next bitmap byte and its attribute byte, at Fuse's T-states 14 338, 14 339, 14 340 and 14 341 (from the line's
+//   start), and drives no byte in the other 4. An input from a port that nothing answers reads the byte that the
+//   ULA is reading in that T-state, or 0xFF (the floating bus). The two pairs of bytes read in T-states 2-5 of
+//   each 8 are shown from T-state 8 of that 8, 8 pixels to a byte, 2 pixels a T-state; a picture of 320 x 240
+//   pixels shows 32 pixels of border on the left and right and 24 lines above and below. Where the picture falls
+//   within the frame's T-states, its colours (each bit of a colour 0xD7, or 0xFF when bright), and the flash
+//   (ink and paper swap every 16 frames) are not covered by any evidence.
+// - Ports: a port with A0 = 0 is the ULA's. Writing it sets the border (bits 2..0), MIC (bit 3) and EAR (bit 4);
+//   reading it gives the keys of each half-row whose address line A8..A15 is 0 (0: held) in bits 4..0, the EAR
+//   input in bit 6 (as an issue 3 board: the last EAR written, inverted by a tape's signal), and 1 in bits 5 and
+//   7. The Kempston interface answers a port with A7, A6 and A5 = 0 with the joystick (1: held). Where both
+//   answer, the byte is both ANDed.
+// - Sound: the speaker follows EAR, and the tape's signal is heard through it more quietly; 2 samples a line.
+// - Memory: the ROM (which the person supplies) at 0x0000-0x3FFF ignores writes; RAM is 0 at power-on.
+//
+// Evidence: checks/zx48-fusetest.ts (claims.json). Not described: the snow that an I register of 0x40-0x7F
+// gives, the ULA's contention of the refresh address, the MIC output's effect on the speaker and on bit 6, issue 2
+// boards, and any expansion but the Kempston interface.
+
+component zx48 {
+  in keys: u40;     // 1: held. Bit 5 * r + k is key k of half-row r (zx_ula, KEYMAP)
+  in joystick: u5;  // 1: held. Bit 0 right, 1 left, 2 down, 3 up, 4 fire (the Kempston interface)
+  in play: u1;      // a change from 0 to 1 starts the tape, or stops it (tape_deck)
+
+  inst cpu: z80;
+  inst ula: zx_ula;
+  inst tape: tape_deck;
+  mem rom: u8[16384];
+  mem ram: u8[32768]; // 0x8000-0xFFFF
+
+  host clock main(ticks = 3500000);
+  host video screen(memory = ula.screen, width = 320, height = 240, frame = ula.frame);
+  host audio speaker(samples = 31250, strobe = ula.sample, channels = [ula.level]);
+  host media firmware(memory = rom);
+  host media cassette(memory = tape.tap);
+  host keyboard typing(input = keys, chars = zx_ula.KEYMAP);
+  host pad kempston(input = joystick, right = 0, left = 1, down = 2, up = 3, buttons = [4], labels = ["Fire"]);
+
+  comb {
+    ula.addr = cpu.addr;
+    ula.data = cpu.data;
+    ula.mreq = cpu.mreq;
+    ula.iorq = cpu.iorq;
+    ula.wr = cpu.wr;
+    ula.m1 = cpu.m1;
+    ula.cycle_kind = cpu.cycle_kind;
+    ula.cycle_tstate = cpu.cycle_tstate;
+    ula.cycle_ends = cpu.cycle_ends;
+    ula.keys = keys;
+    ula.ear_in = tape.ear;
+    tape.play = play;
+    cpu.clock_enable = !ula.hold;
+    cpu.int = ula.int;
+    cpu.nmi = 0;
+    let a: u16 = cpu.addr;
+    let ula_port: u1 = cpu.m1 == 0 && a[0] == 0;
+    let kempston: u1 = cpu.m1 == 0 && a[7:5] == 0;
+    let answer: u8 = (ula_port == 1 ? ula.port : 0xFF) & (kempston == 1 ? zext(joystick, 8) : 0xFF);
+    let io: u8 = ula_port == 1 || kempston == 1 ? answer : ula.floating;
+    let memory: u8 = a[15:14] == 0 ? rom[a[13:0]] : a[15] == 0 ? ula.dout : ram[a[14:0]];
+    cpu.din = cpu.iorq == 1 ? io : memory;
+  }
+
+  tick {
+    if cpu.mreq == 1 && cpu.wr == 1 && cpu.addr[15] == 1 {
+      ram[cpu.addr[14:0]] = cpu.data;
+    }
+  }
+}
+
+// The ULA: the frame's timing, the interrupt, contention, the display, the lower 16 KiB of RAM, and the ULA's port.
+component zx_ula {
+  in addr: u16;
+  in data: u8;
+  in mreq: u1;
+  in iorq: u1;
+  in wr: u1;
+  in m1: u1;
+  in cycle_kind: u3;   // the processor's machine cycle in progress (z80)
+  in cycle_tstate: u3;
+  in cycle_ends: u1;
+  in keys: u40;
+  in ear_in: u1;       // the tape's signal
+  out hold: u1;        // 1: the processor's clock is stopped in this tick
+  out int: u1;
+  out dout: u8;        // the byte of the lower RAM at addr
+  out port: u8;        // the byte that the ULA's port reads
+  out floating: u8;    // the byte that the ULA is reading from its RAM, or 0xFF
+  out frame: u1;       // 1 in one tick of each frame, after the picture's last line
+  out sample: u1;      // 1 in the ticks of a sound sample
+  out level: u8;       // the speaker, as a signed value
+
+  // The character of each key, by bit (5 * half-row + key). Half-rows from A8 to A15: CAPS SHIFT Z X C V, A S D F G,
+  // Q W E R T, 1 2 3 4 5, 0 9 8 7 6, P O I U Y, ENTER L K J H, SPACE SYMBOL SHIFT M N B. CAPS SHIFT and SYMBOL
+  // SHIFT type no character.
+  const KEYMAP: u8[40] = [0, "zxcvasdfgqwert1234509876poiuy", 13, "lkjh ", 0, "mnb"];
+
+  mem vram: u8[16384];     // 0x4000-0x7FFF
+  mem screen: u24[76800];  // 320 x 240 pixels, 0xRRGGBB
+
+  wire f: u8;          // hc - 1
+  wire reading: u1;    // 1: the ULA reads a byte of the display in this T-state
+
+  reg hc: u8;          // the T-state in the line, 0..223
+  reg vc: u9;          // the line, 0..311
+  reg border: u3;
+  reg ear: u1;
+  reg mic: u1;
+  reg flash: u5;       // frames, for the flash: bit 4
+  reg held: u4;        // ticks for which the clock has been stopped since the processor last ran
+  reg t1_wait: u3;     // the delay of the first T-state that the processor ran last
+  reg d_prev: u3;      // the delay of the T-state of the previous tick
+  reg bitmap0: u8;     // the bytes read in this 8 T-states...
+  reg attr0: u8;
+  reg bitmap1: u8;
+  reg attr1: u8;
+  reg shown_bitmap0: u8; // ... and those being shown
+  reg shown_attr0: u8;
+  reg shown_bitmap1: u8;
+  reg shown_attr1: u8;
+
+  // The contention delay of the T-state at hc in line vc.
+  fn delay(line: u9, t: u8) -> u3 {
+    if line < 64 || line >= 256 || t >= 128 {
+      return 0;
+    }
+    return t[2:0] < 6 ? 6 - t[2:0] : 0;
+  }
+
+  fn rgb(c: u3, bright: u1) -> u24 {
+    let v: u8 = bright == 1 ? 0xFF : 0xD7;
+    return cat(c[1] == 1 ? v : 8'h00, c[2] == 1 ? v : 8'h00, c[0] == 1 ? v : 8'h00);
+  }
+
+  comb {
+    // Contention.
+    let contended: u1 = addr[15:14] == 1;
+    let memory: u1 = cycle_kind == z80.FETCH || cycle_kind == z80.READ || cycle_kind == z80.WRITE || cycle_kind == z80.IDLE;
+    let io: u1 = cycle_kind == z80.IN || cycle_kind == z80.OUT;
+    let first: u1 = cycle_tstate == 1 && contended && (memory || io);
+    let wait: u3 = held == 0 ? d_prev : t1_wait;
+    let next: u3 = cycle_tstate + 1;
+    let later: u1 = cycle_ends == 0 && ((cycle_kind == z80.IDLE && contended)
+      || (io && ((next == 2 && (addr[0] == 0 || contended)) || (next >= 3 && addr[0] == 1 && contended))));
+    hold = (first && held < zext(wait, 4)) || (later && delay(vc, hc) != 0);
+    int = vc == 0 && hc < 32;
+
+    // The byte that the ULA reads for the display in this T-state.
+    f = hc - 1;
+    reading = vc >= 64 && vc < 256 && hc >= 1 && hc < 129 && f[2:0] >= 2 && f[2:0] <= 5;
+    let y: u8 = (vc - 64)[7:0];
+    let column: u5 = cat(f[6:3], f[2:0] >= 4 ? 1'b1 : 1'b0);
+    let at: u14 = f[0] == 1 ? cat(4'b0110, y[7:3], column) : cat(1'b0, y[7:6], y[2:0], y[5:3], column);
+    floating = reading == 1 ? vram[at] : 0xFF;
+
+    dout = vram[addr[13:0]];
+    let rows: u8 = addr[15:8];
+    let pressed: u5 = (rows[0] == 0 ? keys[4:0] : 5'b0) |
+      (rows[1] == 0 ? keys[9:5] : 5'b0) |
+      (rows[2] == 0 ? keys[14:10] : 5'b0) |
+      (rows[3] == 0 ? keys[19:15] : 5'b0) |
+      (rows[4] == 0 ? keys[24:20] : 5'b0) |
+      (rows[5] == 0 ? keys[29:25] : 5'b0) |
+      (rows[6] == 0 ? keys[34:30] : 5'b0) |
+      (rows[7] == 0 ? keys[39:35] : 5'b0);
+    port = cat(1'b1, ear ^ ear_in, 1'b1, ~pressed);
+
+    frame = vc == 296 && hc == 0;
+    sample = hc == 0 || hc == 112;
+    level = (ear == 1 ? 8'd48 : 8'd208) + (ear_in == 1 ? 8'd8 : 8'd248);
+  }
+
+  tick {
+    // The processor's writes.
+    if mreq == 1 && wr == 1 && addr[15:14] == 1 {
+      vram[addr[13:0]] = data;
+    }
+    if iorq == 1 && wr == 1 && m1 == 0 && addr[0] == 0 {
+      border = data[2:0];
+      mic = data[3];
+      ear = data[4];
+    }
+
+    // Contention.
+    if held == 0 && cycle_tstate == 1 {
+      t1_wait = d_prev;
+    }
+    held = hold == 1 ? held + 1 : 0;
+    d_prev = delay(vc, hc);
+
+    // The display.
+    if reading == 1 {
+      match f[1:0] {
+        2 => { bitmap0 = floating; }
+        3 => { attr0 = floating; }
+        0 => { bitmap1 = floating; }
+        _ => { attr1 = floating; }
+      }
+    }
+    if vc >= 64 && vc < 256 && hc >= 8 && hc < 136 && hc[2:0] == 0 {
+      shown_bitmap0 = bitmap0;
+      shown_attr0 = attr0;
+      shown_bitmap1 = bitmap1;
+      shown_attr1 = attr1;
+    }
+    let late: u1 = hc >= 216;
+    let hx: u8 = late == 1 ? hc - 216 : hc + 8;
+    let row: u9 = late == 1 ? vc + 1 : vc;
+    if hx < 160 && row >= 40 && row < 280 {
+      var c0: u24 = rgb(border, 0);
+      var c1: u24 = c0;
+      if row >= 64 && row < 256 && hx >= 16 && hx < 144 {
+        let s: u8 = hc - 8;
+        let b: u8 = s[2] == 1 ? shown_bitmap1 : shown_bitmap0;
+        let atr: u8 = s[2] == 1 ? shown_attr1 : shown_attr0;
+        let swap: u1 = atr[7] & flash[4];
+        let ink: u24 = rgb(swap == 1 ? atr[5:3] : atr[2:0], atr[6]);
+        let paper: u24 = rgb(swap == 1 ? atr[2:0] : atr[5:3], atr[6]);
+        let pair: u8 = b << cat(s[1:0], 1'b0);
+        c0 = pair[7] == 1 ? ink : paper;
+        c1 = pair[6] == 1 ? ink : paper;
+      }
+      let px: u17 = zext(row - 40, 17) * 320 + zext(hx, 17) * 2;
+      screen[px] = c0;
+      screen[px + 1] = c1;
+    }
+
+    // The frame's timing.
+    if frame == 1 {
+      flash = flash + 1;
+    }
+    if hc == 223 {
+      hc = 0;
+      vc = vc == 311 ? 0 : vc + 1;
+    } else {
+      hc = hc + 1;
+    }
+  }
+}
+
+// A cassette player with a tape in the TAP format: a sequence of blocks, each a 16-bit length (low byte first) and
+// that many bytes, played as the ROM's routines write them (the comp.sys.sinclair FAQ, "Tape loading"): a pilot
+// tone of 8063 pulses before a block whose first byte is below 128 and 3223 pulses before any other, each pulse
+// 2168 T-states; sync pulses of 667 and 735 T-states; each bit, from bit 7 of each byte, as two pulses of 855
+// T-states (0) or 1710 T-states (1); then 1 second of silence. A block of length 0, or the end of the memory, ends
+// the tape. A rise of `play` starts the tape where it stopped, or stops it; the signal starts low.
+component tape_deck {
+  in play: u1;
+  out ear: u1;
+
+  const PILOT: u2 = 0;
+  const SYNC: u2 = 1;
+  const DATA: u2 = 2;
+  const PAUSE: u2 = 3;
+
+  mem tap: u8[262144];
+
+  reg playing: u1;
+  reg play_seen: u1;
+  reg level: u1;
+  reg pos: u18;       // the next byte of the tape
+  reg left: u16;      // the bytes of the block not yet played
+  reg phase: u2 = PAUSE;
+  reg pulses: u13;    // the pulses of this phase not yet played
+  reg timer: u22;     // the T-states of this pulse not yet played
+  reg byte: u8;
+  reg bit: u3;
+  reg ended: u1;
+
+  comb {
+    ear = level;
+  }
+
+  // Starts the block at pos, or ends the tape.
+  proc block() {
+    let length: u16 = cat(tap[pos + 1], tap[pos]);
+    if length == 0 || pos >= 262142 {
+      ended = 1;
+      playing = 0;
+      return;
+    }
+    left = length;
+    pos = pos + 2;
+    phase = PILOT;
+    pulses = tap[pos][7] == 0 ? 8063 : 3223;
+    timer = 2168;
+  }
+
+  // The pulses of the next bit.
+  proc next_bit() {
+    if bit == 0 {
+      byte = tap[pos];
+    }
+    pulses = 2;
+    timer = byte[7] == 1 ? 1710 : 855;
+  }
+
+  tick {
+    if play == 1 && play_seen == 0 && ended == 0 {
+      playing = !playing;
+    }
+    play_seen = play;
+    if playing == 0 {
+      return;
+    }
+    if timer > 1 {
+      timer = timer - 1;
+      return;
+    }
+    // A pulse has ended.
+    if phase == PAUSE {
+      level = 0;
+      block();
+      return;
+    }
+    level = !level;
+    pulses = pulses - 1;
+    if pulses != 0 {
+      timer = phase == DATA ? (byte[7] == 1 ? 1710 : 855) : (phase == SYNC ? 735 : 2168);
+      return;
+    }
+    if phase == PILOT {
+      phase = SYNC;
+      pulses = 2;
+      timer = 667;
+      return;
+    }
+    if phase == DATA {
+      byte = byte << 1;
+      bit = bit + 1;
+      if bit == 0 {
+        pos = pos + 1;
+        left = left - 1;
+        if left == 0 {
+          phase = PAUSE;
+          timer = 3500000;
+          return;
+        }
+      }
+    }
+    phase = DATA;
+    next_bit();
+  }
+}

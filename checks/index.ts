@@ -12,6 +12,7 @@ import { z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure } from './z8
 import { chip8Corax89 } from './chip8-corax89.ts';
 import { chip8Link } from './chip8-link.ts';
 import { tabletennisDerivation, tabletennisLink, tabletennisMod } from './tabletennis.ts';
+import { zx48Fusetest } from './zx48-fusetest.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 export const CHECKS: Check[] = [
@@ -24,4 +25,5 @@ export const CHECKS: Check[] = [
   chip8Corax89, chip8Link,
   tabletennisDerivation, tabletennisLink, tabletennisMod,
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
+  zx48Fusetest,
 ];

@@ -1,0 +1,41 @@
+{
+  "machine": "zx48",
+  "name": "ZX Spectrum 48K",
+  "summary": "Sinclair’s home computer of 1982, with a rubber keyboard, a colour picture and a one-bit speaker. Games load from cassette tapes; the person supplies the computer’s ROM.",
+  "games": [
+    "Manic Miner",
+    "Jet Set Willy",
+    "Knight Lore",
+    "Elite",
+    "Skool Daze",
+    "Chuckie Egg"
+  ],
+  "parts": {
+    "zx48": {
+      "name": "ZX Spectrum 48K",
+      "about": "The processor, the ULA, the ROM and the upper RAM on one board, with a cassette player and a Kempston joystick attached.",
+      "members": {
+        "cpu": "Processor",
+        "ula": "ULA",
+        "tape": "Cassette player",
+        "rom": "ROM",
+        "ram": "Upper memory"
+      }
+    },
+    "zx_ula": {
+      "name": "ULA",
+      "about": "Times the frame, interrupts the processor and holds its clock while it reads the display, draws the picture and border, and reads the keyboard.",
+      "members": {
+        "vram": "Lower memory (display)",
+        "screen": "Screen"
+      }
+    },
+    "tape_deck": {
+      "name": "Cassette player",
+      "about": "Plays a tape in the TAP format into the computer's EAR input, as the ROM's routines would have recorded it.",
+      "members": {
+        "tap": "Tape"
+      }
+    }
+  }
+}

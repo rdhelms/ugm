@@ -1,0 +1,25 @@
+{
+  "machine": "zx48",
+  "original": false,
+  "claims": [
+    {
+      "id": "fusetest-passes",
+      "subject": "zx48",
+      "statement": "On the compiled tier (src/compile.ts), fusetest at revision 4115 of Fuse's repository, assembled and run as checks/zx48-fusetest.ts describes, measures a frame of 69 888 T-states (it prints 0x8000 + 0x9100), takes the machine for a 48K, and reports each of the 10 tests that it runs on a 48K as passed: BIT n,(IX+d), DAA, OUTI, LDIR (across the start of contended memory), Contended IN, Floating bus, Contended memory, High port contention 1, High port contention 2 and 0xbffd read. It skips the 0x3ffd and 0x7ffd read tests, which are for other models. It prints a contention offset of 0x08, by which it times its tests and which it does not judge. Its floating bus test passes also when the ULA reads the display one T-state later, so it does not fix that T-state.",
+      "evidence": "corpus",
+      "source": {
+        "name": "fusetest (the Fuse emulator's regression tests)",
+        "url": "https://sourceforge.net/p/fuse-emulator/code/4115/tree/trunk/fusetest/",
+        "revision": "4115",
+        "licence": "GPL-2.0",
+        "origin": { "kind": "not-stated", "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/4115/trunk/fusetest/README" }
+      },
+      "check": "zx48-fusetest",
+      "expect": {
+        "unit": "test",
+        "total": 12,
+        "passing": 12
+      }
+    }
+  ]
+}
