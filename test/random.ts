@@ -107,8 +107,13 @@ class Generator {
   private globalFns: Routine[] = [];
   private out: string[] = [];
 
-  constructor(seed: number) {
+  // seldom: each statement of a tick block runs only when a random expression is 0, so that registers and memories
+  // keep their values for some ticks and the signals that read them need not change.
+  private readonly seldom: boolean;
+
+  constructor(seed: number, seldom = false) {
     this.r = new Random(seed);
+    this.seldom = seldom;
   }
 
   private name(prefix: string): string {
@@ -537,7 +542,9 @@ class Generator {
     lines.push(this.comb(c, state, tables, frame, strobe));
     if (r.chance(0.9)) {
       const sc = tickScope();
-      const body = this.block(sc, r.range(1, 7), 3);
+      let body = this.block(sc, r.range(1, 7), 3);
+      const guards = tickScope();
+      if (this.seldom) body = body.map((st) => (/^(let|var) /.test(st) ? st : `if (${this.expr(guards, 2, false, 2)}) == 2'd0 {\n${st}\n}`));
       if (screen) body.push(`${screen.name}[${this.index(sc, screen.size, 2)}] = ${this.expr(sc, 24, false, 2)};`);
       lines.push(`tick {\n${body.join('\n')}\n}`);
     }
@@ -650,8 +657,8 @@ function groups(digits: string, size: number): string {
   return out.join('_');
 }
 
-export function randomDescription(seed: number): Generated {
-  return new Generator(seed).description();
+export function randomDescription(seed: number, seldom = false): Generated {
+  return new Generator(seed, seldom).description();
 }
 
 // A small description whose tick stores one random expression, over registers with random initial values, in a

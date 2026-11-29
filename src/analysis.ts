@@ -209,3 +209,56 @@ export class Analysis {
     return f;
   }
 }
+
+// The locals of a routine or tick body that it may read before it writes them, and so may read as the 0 that every
+// local starts as: for each local, whether some path through the body reads it (or writes part of it) before any
+// statement writes all of it. The first `assigned` locals (a routine's parameters) are written before the body runs.
+export function readBeforeWritten(body: I.Stmt[], locals: number[], assigned = 0): boolean[] {
+  const early = locals.map(() => false);
+  const expr = (e: I.Expr, done: Set<number>): void => {
+    if (e.k === 'local' && !done.has(e.slot)) early[e.slot] = true;
+    forChildren(e, (x) => expr(x, done));
+  };
+  // The locals written on every path through b, given those written before it.
+  const block = (b: I.Stmt[], before: Set<number>): Set<number> => {
+    let done = new Set(before);
+    for (const st of b) {
+      switch (st.k) {
+        case 'set':
+          expr(st.value, done);
+          if (st.place.k === 'mem') expr(st.place.index, done);
+          if (st.place.k === 'local') {
+            if (st.lo !== 0 || st.w !== locals[st.place.slot]) expr({ k: 'local', w: st.w, slot: st.place.slot }, done);
+            done.add(st.place.slot);
+          }
+          break;
+        case 'if': {
+          expr(st.cond, done);
+          const t = block(st.then, done);
+          const f = block(st.else, done);
+          done = new Set([...t].filter((x) => f.has(x)));
+          break;
+        }
+        case 'match': {
+          expr(st.subject, done);
+          const arms = st.arms.map((a) => block(a.body, done));
+          if (!st.arms.some((a) => a.patterns.some((p) => p.care === 0n))) arms.push(done);
+          done = new Set([...arms[0]].filter((x) => arms.every((a) => a.has(x))));
+          break;
+        }
+        case 'for':
+          block(st.body, new Set([...done, st.local]));
+          break;
+        case 'proc':
+          st.args.forEach((x) => expr(x, done));
+          break;
+        case 'return':
+          if (st.value) expr(st.value, done);
+          break;
+      }
+    }
+    return done;
+  };
+  block(body, new Set(Array.from({ length: assigned }, (_, i) => i)));
+  return early;
+}

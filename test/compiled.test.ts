@@ -123,6 +123,15 @@ for (const [name, tier] of FAST) {
       agree(tier, elaborated(g), g.log, g.ticks, 1, `description seed ${seed}\n${g.text}`);
     }
   });
+
+  // Registers and memories that keep their values for some ticks, so that the closure tier's settle computes only
+  // some of the signals in each tick (closure.ts).
+  test(`random descriptions whose state changes now and then agree on the reference and ${name} tiers, tick for tick`, () => {
+    for (let seed = 1; seed <= 400; seed++) {
+      const g = randomDescription(seed, true);
+      agree(tier, elaborated(g), g.log, g.ticks, 1, `description seed ${seed} (state changes now and then)\n${g.text}`);
+    }
+  });
 }
 
 // A tier that is the compiled tier except that, whenever it clocks a tick that starts with register `when` equal

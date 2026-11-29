@@ -20,7 +20,7 @@
 import type * as I from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
-import { Analysis, fnWidth, forChildren, isLeaf } from './analysis.ts';
+import { Analysis, fnWidth, forChildren, isLeaf, readBeforeWritten } from './analysis.ts';
 
 const NUMBER_BITS = 32; // values of at most this many bits are JavaScript numbers; wider values are bigints
 const DISPATCH_BITS = 12; // the largest subject width for which a match is run through a table of arm indices
@@ -87,17 +87,22 @@ class Builder {
   private readonly procRuns: (X | null)[];
   private f: Frame; // the frame of the routine being built
   readonly a: Analysis;
-  // Fixed values (analysis.ts): each is computed by `refresh` into an element of FN or FB, and read from there.
-  private readonly FN: number[] = [];
+  // Fixed values (analysis.ts): each is computed by `refresh` into a cell (see `cell`) or an element of FB, and read
+  // from there.
   private readonly FB: bigint[] = [];
   private readonly fixedSlots = new Map<string, () => void>(); // by key: the closure that computes one
   private raw = false; // while building the closure of a fixed value itself, or of a pure fn
-  // Lazy signals (analysis.ts): a signal is computed in a settle when first read, in the settle whose number is in
-  // EP; ST holds the number of the settle that last computed each signal.
+  // The number of the settle being computed: an expression that several comb assignments read is computed once in
+  // each settle.
   readonly EP = new Float64Array(1);
-  private readonly ST: Float64Array;
-  private readonly getters: ((() => number) | (() => bigint) | null)[];
-  private readonly lazy: boolean[]; // the lazy signals (analysis.ts) that are computed when first read
+  // The event-driven settle. D[t] is 1 when signal t (one that a settle computes) may no longer have the value of its
+  // comb assignment: something that the assignment reads has changed since it was last computed. A settle computes
+  // only these signals. A write to a register or memory that changes it marks the signals that read it; a signal
+  // whose new value differs from its old one marks the signals that read it.
+  readonly D: Uint8Array;
+  private readonly readers = new Map<string, number[]>(); // by source ("r3", "m1", "s7"): the signals that read it
+  private readonly markLists = new Map<string, Int32Array>();
+  private readonly own: boolean[]; // the signals that a settle computes from their own comb assignments
 
   constructor(d: I.Design) {
     this.d = d;
@@ -107,8 +112,7 @@ class Builder {
     this.regHome = r.homes;
     // A signal that always has another signal's value is read from that signal's place.
     this.sigHome = s.homes.map((_, k) => s.homes[this.a.target[k]]);
-    this.ST = new Float64Array(d.signals.length).fill(-1);
-    this.getters = d.signals.map(() => null);
+    this.D = new Uint8Array(d.signals.length).fill(1);
     // The expressions that more than one place in the comb block reads (through "let" bindings).
     const counts = new Map<I.Expr, number>();
     const count = (e: I.Expr): void => {
@@ -118,27 +122,18 @@ class Builder {
     };
     for (const c of d.comb) count(c.value);
     this.shared = new Set([...counts].filter(([e, n]) => n > 1 && !isLeaf(e)).map(([e]) => e));
-    // A lazy signal that a signal computed in every settle always reads (not only in one branch of a choice) is
-    // computed in every settle too, in comb order, without the check of whether it has been.
-    this.lazy = [...this.a.lazy];
-    const value = new Map(d.comb.map((c) => [c.signal, c.value]));
-    const always = (e: I.Expr): void => {
-      switch (e.k) {
-        case 'sig': {
-          const t = this.a.target[e.slot];
-          if (this.lazy[t]) {
-            this.lazy[t] = false;
-            always(value.get(t)!);
-          }
-          return;
-        }
-        case 'mux': always(e.c); return;
-        case 'bin': always(e.l); if (e.op !== 'and' && e.op !== 'or') always(e.r); return;
-        case 'call': e.args.forEach(always); return;
-        default: forChildren(e, always);
+    this.own = d.signals.map(() => false);
+    for (const c of d.comb) if (this.a.target[c.signal] === c.signal && !this.a.fixedSig[c.signal]) this.own[c.signal] = true;
+    for (const c of d.comb) {
+      if (!this.own[c.signal]) continue;
+      const reads = new Set<string>();
+      this.readsExpr(c.value, reads);
+      for (const r of reads) {
+        const list = this.readers.get(r);
+        if (list) list.push(c.signal);
+        else this.readers.set(r, [c.signal]);
       }
-    };
-    for (const c of d.comb) if (this.a.target[c.signal] === c.signal && !this.a.fixedSig[c.signal] && !this.lazy[c.signal]) always(c.value);
+    }
     this.R = new Float64Array(r.n);
     this.RB = new Array<bigint>(r.b).fill(0n);
     this.S = new Float64Array(s.n);
@@ -171,6 +166,62 @@ class Builder {
     }
   }
 
+  // The registers, memories that the machine writes, and computed signals that e reads, directly or in the fns it
+  // calls, as "r3", "m1", "s7". Everything else that it reads changes only when the host writes it.
+  private readonly fnReads: (Set<string> | null)[] = [];
+  private readonly procReads: (Set<string> | null)[] = [];
+  // (An expression that "let" bindings share is visited once.)
+  private readsExpr(e: I.Expr, out: Set<string>, seen = new Set<I.Expr>()): void {
+    if (seen.has(e)) return;
+    seen.add(e);
+    switch (e.k) {
+      case 'reg': out.add(`r${e.slot}`); return;
+      case 'sig': {
+        const t = this.a.target[e.slot];
+        if (this.own[t]) out.add(`s${t}`);
+        return;
+      }
+      case 'mem': if (!this.a.readOnly[e.slot]) out.add(`m${e.slot}`); break;
+      case 'call': for (const x of this.routineReads(this.fnReads, this.d.fns, e.fn)) out.add(x); break;
+      default: break;
+    }
+    forChildren(e, (x) => this.readsExpr(x, out, seen));
+  }
+
+  private routineReads(cache: (Set<string> | null)[], routines: I.Routine[], i: number): Set<string> {
+    const known = cache[i];
+    if (known) return known;
+    const out = new Set<string>();
+    cache[i] = out;
+    const body = (b: I.Stmt[]): void => {
+      for (const st of b) {
+        switch (st.k) {
+          case 'set': this.readsExpr(st.value, out); if (st.place.k === 'mem') this.readsExpr(st.place.index, out); break;
+          case 'if': this.readsExpr(st.cond, out); body(st.then); body(st.else); break;
+          case 'match': this.readsExpr(st.subject, out); st.arms.forEach((a) => body(a.body)); break;
+          case 'for': body(st.body); break;
+          case 'proc':
+            st.args.forEach((x) => this.readsExpr(x, out));
+            for (const x of this.routineReads(this.procReads, this.d.procs, st.proc)) out.add(x);
+            break;
+          case 'return': if (st.value) this.readsExpr(st.value, out); break;
+        }
+      }
+    };
+    body(routines[i].body);
+    return out;
+  }
+
+  // The signals to mark when the source changes: those that read it.
+  marks(source: string): Int32Array {
+    let list = this.markLists.get(source);
+    if (!list) {
+      list = Int32Array.from(this.readers.get(source) ?? []);
+      this.markLists.set(source, list);
+    }
+    return list;
+  }
+
   // Whether e is a fixed value read from where refresh put it.
   private hoistable(e: I.Expr): boolean {
     return !this.raw && !isLeaf(e) && this.a.fixed(e);
@@ -186,18 +237,26 @@ class Builder {
     }
   }
 
-  private fixedNum(e: I.Expr): N {
+  // Where a fixed value of at most 32 bits is kept.
+  private fixedPlace(e: I.Expr): { A: Float64Array; i: number } {
     const key = this.a.key(e);
-    const FN = this.FN;
-    let k = FN.length;
-    if (!this.fixedSlots.has(key)) {
-      FN.push(0);
+    let place = this.fixedPlaces.get(key);
+    if (!place) {
+      const p = this.cell();
+      place = p;
+      this.fixedPlaces.set(key, p);
       const v = this.built(() => this.num(e));
-      this.fixedSlots.set(key, () => { FN[k] = v(); });
-      this.fixedIndex.set(key, k);
-    } else k = this.fixedIndex.get(key)!;
-    return () => FN[k];
+      this.fixedSlots.set(key, () => { p.A[p.i] = v(); });
+    }
+    return place;
   }
+
+  private fixedNum(e: I.Expr): N {
+    const { A, i } = this.fixedPlace(e);
+    return () => A[i];
+  }
+
+  private readonly fixedPlaces = new Map<string, { A: Float64Array; i: number }>();
 
   private fixedBig(e: I.Expr): B {
     const key = `b${this.a.key(e)}`;
@@ -217,59 +276,47 @@ class Builder {
   // Computes every fixed signal (in comb order), then every fixed value.
   refresher(): () => void {
     const signals = this.d.comb.filter((c) => this.a.target[c.signal] === c.signal && this.a.fixedSig[c.signal]).map((c) => this.built(() => this.comb(c)));
-    const resets = this.memoResets;
     return () => {
-      for (const f of resets) f();
       for (const f of signals) f();
       for (const f of this.fixedSlots.values()) f();
     };
   }
 
-  // A read of a lazy signal: it computes the signal once per settle.
-  private getter(t: number): (() => number) | (() => bigint) {
-    const known = this.getters[t];
-    if (known) return known;
-    const c = this.d.comb.find((x) => x.signal === t)!;
-    const h = this.sigHome[t];
+  // The comb assignments a settle computes in order, when marked: those of signals that are neither aliases nor
+  // fixed. Each computes its signal and, when the value changes, marks the signals that read it.
+  needed(): { signals: Int32Array; updates: (() => void)[] } {
+    const cs = this.d.comb.filter((c) => this.own[c.signal]);
+    return { signals: Int32Array.from(cs.map((c) => c.signal)), updates: cs.map((c) => this.update(c)) };
+  }
+
+  private update(c: I.CombAssign): () => void {
+    const h = this.sigHome[c.signal];
     const k = h.i;
-    const EP = this.EP;
-    const ST = this.ST;
-    let g: (() => number) | (() => bigint);
+    const L = this.marks(`s${c.signal}`);
+    const D = this.D;
+    const n = L.length;
     if (h.num) {
       const S = this.S;
       const v = this.num(c.value);
-      g = () => {
-        const e = EP[0];
-        if (ST[t] !== e) {
-          ST[t] = e;
-          S[k] = v();
+      if (n === 0) return () => { S[k] = v(); };
+      return () => {
+        const x = v();
+        if (S[k] !== x) {
+          S[k] = x;
+          for (let j = 0; j < n; j++) D[L[j]] = 1;
         }
-        return S[k];
-      };
-    } else {
-      const SB = this.SB;
-      const v = this.big(c.value);
-      g = () => {
-        const e = EP[0];
-        if (ST[t] !== e) {
-          ST[t] = e;
-          SB[k] = v();
-        }
-        return SB[k];
       };
     }
-    this.getters[t] = g;
-    return g;
-  }
-
-  // The comb assignments a settle computes in order: those of signals that are neither aliases, fixed, nor lazy.
-  needed(): (() => void)[] {
-    return this.d.comb.filter((c) => this.a.target[c.signal] === c.signal && !this.a.fixedSig[c.signal] && !this.lazy[c.signal]).map((c) => this.comb(c));
-  }
-
-  // The lazy signals, each computed if it has not been in this settle.
-  rest(): (() => unknown)[] {
-    return this.d.comb.filter((c) => this.a.target[c.signal] === c.signal && this.lazy[c.signal]).map((c) => this.getter(c.signal));
+    const SB = this.SB;
+    const v = this.big(c.value);
+    if (n === 0) return () => { SB[k] = v(); };
+    return () => {
+      const x = v();
+      if (SB[k] !== x) {
+        SB[k] = x;
+        for (let j = 0; j < n; j++) D[L[j]] = 1;
+      }
+    };
   }
 
   private procRun(i: number): X {
@@ -286,17 +333,35 @@ class Builder {
     }
   }
 
+  // A tick body. Its locals start at 0 in every tick; only those it may read before writing them are set to 0.
   tickBody(t: I.TickBody): () => void {
     const f = frame(t.locals, null);
     const body = this.within(f, () => this.block(t.body));
-    const { ln, lb } = f;
-    const clear = lb.length > 0;
-    if (ln.length === 0 && !clear) return body;
-    const n = ln.length;
+    const reset = this.resetter(f, readBeforeWritten(t.body, t.locals));
+    if (!reset) return body;
     return () => {
-      for (let i = 0; i < n; i++) ln[i] = 0;
-      if (clear) lb.fill(0n);
+      reset();
       body();
+    };
+  }
+
+  // Sets to 0 the locals of a frame that `early` marks, or null when it marks none.
+  private resetter(f: Frame, early: boolean[]): (() => void) | null {
+    const { ln, lb } = f;
+    const nums = Int32Array.from(f.homes.filter((h, k) => early[k] && h.num).map((h) => h.i));
+    const bigs = f.homes.filter((h, k) => early[k] && !h.num).map((h) => h.i);
+    const n = nums.length;
+    if (n === 0 && bigs.length === 0) return null;
+    if (bigs.length === 0) {
+      if (n === 1) {
+        const k = nums[0];
+        return () => { ln[k] = 0; };
+      }
+      return () => { for (let i = 0; i < n; i++) ln[nums[i]] = 0; };
+    }
+    return () => {
+      for (let i = 0; i < n; i++) ln[nums[i]] = 0;
+      for (const k of bigs) lb[k] = 0n;
     };
   }
 
@@ -346,8 +411,31 @@ class Builder {
     switch (s.k) {
       case 'set': return this.set(s);
       case 'if': {
-        const c = this.test(s.cond);
         const t = this.block(s.then);
+        const lt = this.leafTest(s.cond);
+        if (lt) {
+          const { A, i, op, c } = lt;
+          if (s.else.length === 0) {
+            switch (op) {
+              case 'eq': return () => (A[i] === c ? t() : false);
+              case 'ne': return () => (A[i] !== c ? t() : false);
+              case 'ltu': return () => (A[i] < c ? t() : false);
+              case 'leu': return () => (A[i] <= c ? t() : false);
+              case 'bit': return () => ((A[i] & c) !== 0 ? t() : false);
+              case 'nbit': return () => ((A[i] & c) === 0 ? t() : false);
+            }
+          }
+          const g = this.block(s.else);
+          switch (op) {
+            case 'eq': return () => (A[i] === c ? t() : g());
+            case 'ne': return () => (A[i] !== c ? t() : g());
+            case 'ltu': return () => (A[i] < c ? t() : g());
+            case 'leu': return () => (A[i] <= c ? t() : g());
+            case 'bit': return () => ((A[i] & c) !== 0 ? t() : g());
+            case 'nbit': return () => ((A[i] & c) === 0 ? t() : g());
+          }
+        }
+        const c = this.test(s.cond);
         if (s.else.length === 0) return () => (c() ? t() : false);
         const g = this.block(s.else);
         return () => (c() ? t() : g());
@@ -381,7 +469,7 @@ class Builder {
         };
       }
       case 'proc': {
-        const call = this.call(this.procFrames[s.proc], s.args, this.procRun(s.proc));
+        const call = this.call(this.procFrames[s.proc], this.d.procs[s.proc], s.args, this.procRun(s.proc));
         return () => {
           call();
           return false;
@@ -410,41 +498,45 @@ class Builder {
     }
   }
 
-  // A call: every argument is evaluated, then the callee's parameters are written and its other locals set to 0.
-  private call(callee: Frame, args: I.Expr[], run: X): () => void {
+  private readonly resetters = new Map<Frame, (() => void) | null>();
+
+  // A call: every argument is evaluated, then the callee's parameters are written and its other locals set to 0
+  // (only those that it may read before writing them).
+  private call(callee: Frame, routine: I.Routine, args: I.Expr[], run: X): () => void {
     const { ln, lb } = callee;
     const n = args.length;
     const homesOf = callee.homes.slice(0, n);
     const nums = homesOf.map((h) => h.num);
-    // The locals after the parameters, by array.
-    const firstN = homesOf.filter((h) => h.num).length;
-    const firstB = n - firstN;
-    const clearN = firstN < ln.length;
-    const clearB = firstB < lb.length;
-    const reset = (): void => {
-      if (clearN) for (let i = firstN; i < ln.length; i++) ln[i] = 0;
-      if (clearB) lb.fill(0n, firstB);
-    };
-    if (n === 0) return () => { reset(); run(); };
+    let r = this.resetters.get(callee);
+    if (r === undefined) {
+      r = this.resetter(callee, readBeforeWritten(routine.body, routine.locals, routine.params.length));
+      this.resetters.set(callee, r);
+    }
+    if (n === 0) return r ? () => { r(); run(); } : run;
     if (nums.every((x) => x)) {
       const a = args.map((x) => this.num(x));
       const at = homesOf.map((h) => h.i);
+      // Every argument is evaluated before any parameter is written: an argument may call the same routine.
       if (n === 1) {
         const [a0] = a;
         const [k0] = at;
-        return () => { const v0 = a0(); reset(); ln[k0] = v0; run(); };
+        if (!r) return () => { ln[k0] = a0(); run(); };
+        return () => { const v0 = a0(); r(); ln[k0] = v0; run(); };
       }
       if (n === 2) {
         const [a0, a1] = a;
         const [k0, k1] = at;
-        return () => { const v0 = a0(); const v1 = a1(); reset(); ln[k0] = v0; ln[k1] = v1; run(); };
+        if (!r) return () => { const v0 = a0(); const v1 = a1(); ln[k0] = v0; ln[k1] = v1; run(); };
+        return () => { const v0 = a0(); const v1 = a1(); r(); ln[k0] = v0; ln[k1] = v1; run(); };
       }
       if (n === 3) {
         const [a0, a1, a2] = a;
         const [k0, k1, k2] = at;
-        return () => { const v0 = a0(); const v1 = a1(); const v2 = a2(); reset(); ln[k0] = v0; ln[k1] = v1; ln[k2] = v2; run(); };
+        if (!r) return () => { const v0 = a0(); const v1 = a1(); const v2 = a2(); ln[k0] = v0; ln[k1] = v1; ln[k2] = v2; run(); };
+        return () => { const v0 = a0(); const v1 = a1(); const v2 = a2(); r(); ln[k0] = v0; ln[k1] = v1; ln[k2] = v2; run(); };
       }
     }
+    const reset = r ?? ((): void => {});
     const vals = args.map((x, i) => (nums[i] ? this.num(x) : this.big(x))) as (() => number | bigint)[];
     const tmp: (number | bigint)[] = new Array(n);
     return () => {
@@ -462,6 +554,10 @@ class Builder {
   private set(s: I.Stmt & { k: 'set' }): X {
     const p = s.place;
     const lo = s.lo;
+    // The signals that a change to the register or memory written marks (none for a local).
+    const L = p.k === 'local' ? new Int32Array(0) : this.marks(`${p.k === 'reg' ? 'r' : 'm'}${p.slot}`);
+    const n = L.length;
+    const D = this.D;
     if (p.k === 'mem') {
       const m = this.d.mems[p.slot];
       const pw = m.width;
@@ -475,6 +571,20 @@ class Builder {
         // A write past the end changes nothing.
         if (isNumber(index.w)) {
           const i = this.num(index);
+          if (n > 0) {
+            return () => {
+              const k = i();
+              const x = v();
+              if (k < size) {
+                const y = whole ? x : ((c[k] & keep) | (x << lo)) >>> 0;
+                if (c[k] !== y) {
+                  c[k] = y;
+                  for (let j = 0; j < n; j++) D[L[j]] = 1;
+                }
+              }
+              return false;
+            };
+          }
           if (2 ** index.w <= size) {
             if (whole) return () => { c[i()] = v(); return false; };
             return () => { const k = i(); c[k] = (c[k] & keep) | (v() << lo); return false; };
@@ -489,7 +599,11 @@ class Builder {
           const x = v();
           if (j < bsize) {
             const k = Number(j);
-            c[k] = whole ? x : (c[k] & keep) | (x << lo);
+            const y = whole ? x : ((c[k] & keep) | (x << lo)) >>> 0;
+            if (c[k] !== y) {
+              c[k] = y;
+              for (let q = 0; q < n; q++) D[L[q]] = 1;
+            }
           }
           return false;
         };
@@ -505,7 +619,11 @@ class Builder {
         const x = v();
         if (j < bsize) {
           const k = Number(j);
-          c[k] = (c[k] & ~field) | (x << blo);
+          const y = (c[k] & ~field) | (x << blo);
+          if (c[k] !== y) {
+            c[k] = y;
+            for (let q = 0; q < n; q++) D[L[q]] = 1;
+          }
         }
         return false;
       };
@@ -516,6 +634,38 @@ class Builder {
     const whole = lo === 0 && s.w === pw;
     if (h.num) {
       const a = p.k === 'reg' ? this.R : this.f.ln;
+      const keep = numMask(pw) ^ (numMask(s.w) * 2 ** lo);
+      if (n > 0) {
+        if (whole && s.value.k === 'const') {
+          const c = Number(s.value.v);
+          return () => {
+            if (a[k] !== c) {
+              a[k] = c;
+              for (let j = 0; j < n; j++) D[L[j]] = 1;
+            }
+            return false;
+          };
+        }
+        const v = this.num(s.value);
+        if (whole) {
+          return () => {
+            const x = v();
+            if (a[k] !== x) {
+              a[k] = x;
+              for (let j = 0; j < n; j++) D[L[j]] = 1;
+            }
+            return false;
+          };
+        }
+        return () => {
+          const x = ((a[k] & keep) | (v() << lo)) >>> 0;
+          if (a[k] !== x) {
+            a[k] = x;
+            for (let j = 0; j < n; j++) D[L[j]] = 1;
+          }
+          return false;
+        };
+      }
       if (whole && s.value.k === 'const') {
         const c = Number(s.value.v);
         return () => { a[k] = c; return false; };
@@ -527,15 +677,24 @@ class Builder {
       }
       const v = this.num(s.value);
       if (whole) return () => { a[k] = v(); return false; };
-      const keep = numMask(pw) ^ (numMask(s.w) * 2 ** lo);
       if (pw === 32) return () => { a[k] = ((a[k] & keep) | (v() << lo)) >>> 0; return false; };
       return () => { a[k] = (a[k] & keep) | (v() << lo); return false; };
     }
     const a = p.k === 'reg' ? this.RB : this.f.lb;
     const v = this.big(s.value);
-    if (whole) return () => { a[k] = v(); return false; };
     const field = maskOf(s.w) << BigInt(lo);
     const blo = BigInt(lo);
+    if (n > 0) {
+      return () => {
+        const x = whole ? v() : (a[k] & ~field) | (v() << blo);
+        if (a[k] !== x) {
+          a[k] = x;
+          for (let j = 0; j < n; j++) D[L[j]] = 1;
+        }
+        return false;
+      };
+    }
+    if (whole) return () => { a[k] = v(); return false; };
     return () => { a[k] = (a[k] & ~field) | (v() << blo); return false; };
   }
 
@@ -611,6 +770,18 @@ class Builder {
       const x = this.big(e);
       return () => x() !== 0n;
     }
+    const lt = this.leafTest(e);
+    if (lt) {
+      const { A, i, op, c } = lt;
+      switch (op) {
+        case 'eq': return () => A[i] === c;
+        case 'ne': return () => A[i] !== c;
+        case 'ltu': return () => A[i] < c;
+        case 'leu': return () => A[i] <= c;
+        case 'bit': return () => (A[i] & c) !== 0;
+        case 'nbit': return () => (A[i] & c) === 0;
+      }
+    }
     const fused = this.fusedTest(e);
     if (fused) return fused;
     if (e.k === 'bin' && isNumber(e.l.w)) {
@@ -659,19 +830,40 @@ class Builder {
 
   // The value of an expression of at most 32 bits, as a number.
   // Where a number leaf is kept, so that the closure of the expression that reads it reads it directly: element i of
-  // A. Not a constant, a lazy signal, or a fixed value.
+  // A. A constant, and a fixed value, is kept in a cell of its own, so that it is a leaf too.
   private leaf(e: I.Expr): { A: Float64Array; i: number } | null {
     if (!isNumber(e.w)) return null;
+    if (this.hoistable(e)) return this.fixedPlace(e);
     switch (e.k) {
+      case 'const': return this.constant(Number(e.v));
       case 'reg': return { A: this.R, i: this.regHome[e.slot].i };
       case 'local': return { A: this.f.ln, i: this.f.homes[e.slot].i };
-      case 'sig': {
-        const t = this.a.target[e.slot];
-        if (this.lazy[t] && !this.raw) return null;
-        return { A: this.S, i: this.sigHome[e.slot].i };
-      }
+      case 'sig': return { A: this.S, i: this.sigHome[e.slot].i };
       default: return null;
     }
+  }
+
+  private readonly constants = new Map<number, { A: Float64Array; i: number }>();
+  private cellBlock = new Float64Array(0);
+  private cellsUsed = 0;
+
+  // A new element of an array of numbers, for a constant or a fixed value.
+  private cell(): { A: Float64Array; i: number } {
+    if (this.cellsUsed === this.cellBlock.length) {
+      this.cellBlock = new Float64Array(256);
+      this.cellsUsed = 0;
+    }
+    return { A: this.cellBlock, i: this.cellsUsed++ };
+  }
+
+  private constant(v: number): { A: Float64Array; i: number } {
+    let c = this.constants.get(v);
+    if (!c) {
+      c = this.cell();
+      c.A[c.i] = v;
+      this.constants.set(v, c);
+    }
+    return c;
   }
 
   // The closure of an expression that reads a leaf (or two), when it has one: one closure instead of two or three.
@@ -700,7 +892,7 @@ class Builder {
     }
     if (e.k !== 'bin' || !isNumber(e.l.w)) return null;
     const x = this.leaf(e.l);
-    if (!x) return null;
+    if (!x) return this.fusedRight(e);
     const { A, i } = x;
     const op = e.op;
     if (e.r.k === 'const') {
@@ -721,7 +913,7 @@ class Builder {
       }
     }
     const y = this.leaf(e.r);
-    if (!y) return null;
+    if (!y) return this.fusedLeft(e, A, i);
     const B = y.A;
     const j = y.i;
     switch (op) {
@@ -738,32 +930,82 @@ class Builder {
     }
   }
 
-  // A test of a leaf against a constant or another leaf, or of one bit of a leaf, as one closure.
-  private fusedTest(e: I.Expr): T | null {
-    if (e.k === 'slice' && e.w === 1) {
-      const x = this.leaf(e.e);
-      if (!x) return null;
-      const { A, i } = x;
-      const bit = 2 ** e.lo;
-      return () => (A[i] & bit) !== 0;
+  // A binary operation whose left operand is a leaf and whose right one is not.
+  private fusedLeft(e: I.Expr & { k: 'bin' }, A: Float64Array, i: number): N | null {
+    const { op, w } = e;
+    const m = numMask(w);
+    if (op === 'shl' || op === 'shr' || op === 'sar' || op === 'divu' || op === 'remu' || op === 'lts' || op === 'les') return null;
+    const r = this.num(e.r);
+    switch (op) {
+      case 'add': return w === 32 ? () => (A[i] + r()) >>> 0 : () => (A[i] + r()) & m;
+      case 'sub': return w === 32 ? () => (A[i] - r()) >>> 0 : () => (A[i] - r()) & m;
+      case 'mul': return w === 32 ? () => Math.imul(A[i], r()) >>> 0 : () => Math.imul(A[i], r()) & m;
+      case 'and': return w === 32 ? () => (A[i] & r()) >>> 0 : () => A[i] & r();
+      case 'or': return w === 32 ? () => (A[i] | r()) >>> 0 : () => A[i] | r();
+      case 'xor': return w === 32 ? () => (A[i] ^ r()) >>> 0 : () => A[i] ^ r();
+      case 'eq': return () => (A[i] === r() ? 1 : 0);
+      case 'ne': return () => (A[i] !== r() ? 1 : 0);
+      case 'ltu': return () => (A[i] < r() ? 1 : 0);
+      case 'leu': return () => (A[i] <= r() ? 1 : 0);
     }
+  }
+
+  // A binary operation whose right operand is a leaf and whose left one is not.
+  private fusedRight(e: I.Expr & { k: 'bin' }): N | null {
+    const { op, w } = e;
+    const m = numMask(w);
+    if (op === 'shl' || op === 'shr' || op === 'sar' || op === 'divu' || op === 'remu' || op === 'lts' || op === 'les') return null;
+    if (e.r.k === 'const') return null; // binary() has closures for these
+    const y = this.leaf(e.r);
+    if (!y) return null;
+    const { A, i } = y;
+    const l = this.num(e.l);
+    switch (op) {
+      case 'add': return w === 32 ? () => (l() + A[i]) >>> 0 : () => (l() + A[i]) & m;
+      case 'sub': return w === 32 ? () => (l() - A[i]) >>> 0 : () => (l() - A[i]) & m;
+      case 'mul': return w === 32 ? () => Math.imul(l(), A[i]) >>> 0 : () => Math.imul(l(), A[i]) & m;
+      case 'and': return w === 32 ? () => (l() & A[i]) >>> 0 : () => l() & A[i];
+      case 'or': return w === 32 ? () => (l() | A[i]) >>> 0 : () => l() | A[i];
+      case 'xor': return w === 32 ? () => (l() ^ A[i]) >>> 0 : () => l() ^ A[i];
+      case 'eq': return () => (l() === A[i] ? 1 : 0);
+      case 'ne': return () => (l() !== A[i] ? 1 : 0);
+      case 'ltu': return () => (l() < A[i] ? 1 : 0);
+      case 'leu': return () => (l() <= A[i] ? 1 : 0);
+    }
+  }
+
+  // A test that a choice (an if or a mux) makes itself, without a closure of its own: a number leaf compared with a
+  // constant, or one bit of a number leaf (c is then the bit's value).
+  // (nbit: the bit is 0).
+  private leafTest(e: I.Expr): { A: Float64Array; i: number; op: 'eq' | 'ne' | 'ltu' | 'leu' | 'bit' | 'nbit'; c: number } | null {
+    if (this.hoistable(e) || this.isShared(e)) return null;
+    if (e.k === 'slice' && e.w === 1 && isNumber(e.e.w)) {
+      const x = this.leaf(e.e);
+      return x && { A: x.A, i: x.i, op: 'bit', c: 2 ** e.lo };
+    }
+    if (e.k !== 'bin' || e.r.k !== 'const' || !isNumber(e.l.w)) return null;
+    const op = e.op;
+    // A bit of a leaf compared with 0 or 1.
+    if ((op === 'eq' || op === 'ne') && e.l.k === 'slice' && e.l.w === 1 && isNumber(e.l.e.w) && !this.hoistable(e.l) && !this.isShared(e.l)) {
+      const x = this.leaf(e.l.e);
+      if (!x) return null;
+      const set = (op === 'eq') === (e.r.v === 1n);
+      return { A: x.A, i: x.i, op: set ? 'bit' : 'nbit', c: 2 ** e.l.lo };
+    }
+    if (op !== 'eq' && op !== 'ne' && op !== 'ltu' && op !== 'leu') return null;
+    const x = this.leaf(e.l);
+    return x && { A: x.A, i: x.i, op, c: Number(e.r.v) };
+  }
+
+  // A comparison of two number leaves, as one closure.
+  private fusedTest(e: I.Expr): T | null {
     if (e.k !== 'bin' || !isNumber(e.l.w)) return null;
     const op = e.op;
     if (op !== 'eq' && op !== 'ne' && op !== 'ltu' && op !== 'leu') return null;
     const x = this.leaf(e.l);
-    if (!x) return null;
-    const { A, i } = x;
-    if (e.r.k === 'const') {
-      const c = Number(e.r.v);
-      switch (op) {
-        case 'eq': return () => A[i] === c;
-        case 'ne': return () => A[i] !== c;
-        case 'ltu': return () => A[i] < c;
-        case 'leu': return () => A[i] <= c;
-      }
-    }
     const y = this.leaf(e.r);
-    if (!y) return null;
+    if (!x || !y) return null;
+    const { A, i } = x;
     const B = y.A;
     const j = y.i;
     switch (op) {
@@ -774,14 +1016,8 @@ class Builder {
     }
   }
 
-  // ----- memoized expressions ----------------------------------------------------------------------------------
-  //
-  // An expression whose value depends only on a few number leaves (registers, signals, locals), constants, tables,
-  // and memories that the machine does not write, is a function of those leaves until the host writes a memory.
-  // Its closure keeps the leaves' values from its last evaluation and its value then, and evaluates the expression
-  // again only when a leaf has changed. Each memory written from outside forgets every kept value (see refresh).
+  // ----- shared expressions -------------------------------------------------------------------------------------
 
-  private readonly memoResets: (() => void)[] = [];
   // Expressions that more than one place in the comb block reads: each is computed at most once per settle.
   private readonly shared: Set<I.Expr>;
   private sharedOff: I.Expr | null = null;
@@ -816,195 +1052,9 @@ class Builder {
     this.sharedClosures.set(e, f as N | B);
     return f;
   }
-  private memoOff: I.Expr | null = null; // the expression whose own closure is being built inside its memo
-  private readonly fnDeps: ({ leaves: Set<string>; size: number } | null)[] = [];
-
-  // The registers and signals a fn reads, and how many nodes its body has; null when it reads a memory that the
-  // machine writes, or a value wider than 32 bits.
-  private fnDep(i: number): { leaves: Set<string>; size: number } | null {
-    if (i in this.fnDeps) return this.fnDeps[i];
-    const leaves = new Set<string>();
-    let size = 0;
-    let ok = true;
-    const ex = (e: I.Expr): void => {
-      const d = this.deps(e, false);
-      if (!d) ok = false;
-      else {
-        size += d.size;
-        for (const x of d.leaves) leaves.add(x);
-      }
-    };
-    const body = (b: I.Stmt[]): void => {
-      for (const st of b) {
-        size++;
-        switch (st.k) {
-          case 'set': ex(st.value); if (st.place.k === 'mem') ok = false; break;
-          case 'if': ex(st.cond); body(st.then); body(st.else); break;
-          case 'match': ex(st.subject); st.arms.forEach((a) => body(a.body)); break;
-          case 'for': body(st.body); break;
-          case 'proc': ok = false; break;
-          case 'return': if (st.value) ex(st.value); break;
-        }
-      }
-    };
-    body(this.d.fns[i].body);
-    const r = ok ? { leaves, size } : null;
-    this.fnDeps[i] = r;
-    return r;
-  }
-
-  // The leaves e reads ("r3", "s7", "l2"; with locals only when `locals`) and its number of nodes, or null.
-  private deps(e: I.Expr, locals: boolean): { leaves: Set<string>; size: number } | null {
-    const leaves = new Set<string>();
-    let size = 0;
-    let ok = true;
-    const visit = (x: I.Expr): void => {
-      if (!ok) return;
-      size++;
-      switch (x.k) {
-        case 'reg': if (!isNumber(x.w)) ok = false; else leaves.add(`r${x.slot}`); return;
-        case 'sig': if (!isNumber(x.w)) ok = false; else leaves.add(`s${this.a.target[x.slot]}`); return;
-        case 'local': if (!isNumber(x.w)) ok = false; else if (locals) leaves.add(`l${x.slot}`); return;
-        case 'mem': if (!this.a.readOnly[x.slot]) { ok = false; return; } break;
-        case 'call': {
-          const f = this.fnDep(x.fn);
-          if (!f) { ok = false; return; }
-          size += f.size;
-          for (const l of f.leaves) leaves.add(l);
-          break;
-        }
-        default: break;
-      }
-      forChildren(x, visit);
-    };
-    visit(e);
-    return ok ? { leaves, size } : null;
-  }
-
-  // The memoized closure of e, when e is worth it.
-  private memo(e: I.Expr): N | null {
-    if (this.raw || this.memoOff === e || isLeaf(e) || !isNumber(e.w)) return null;
-    const d = this.deps(e, true);
-    if (!d || d.leaves.size === 0 || d.leaves.size > 4) return null;
-    const exprs = [...d.leaves].map((l): I.Expr => {
-      const k = Number(l.slice(1));
-      return l[0] === 'r' ? { k: 'reg', w: 1, slot: k } : l[0] === 's' ? { k: 'sig', w: 1, slot: k } : { k: 'local', w: 1, slot: k };
-    });
-    const places = exprs.map((x) => this.leaf(x));
-    // Leaves read from their places cost a comparison each; leaves read through closures (lazy signals) a call.
-    const direct = places.every((p) => p !== null) && places.length <= 3;
-    if (d.size < (direct ? 2 + places.length : 4 + 2 * places.length)) return null;
-    const outer = this.memoOff;
-    this.memoOff = e;
-    let body: N;
-    try {
-      body = this.num(e);
-    } finally {
-      this.memoOff = outer;
-    }
-    let v = 0;
-    if (direct) {
-      const [p, q, r] = places as { A: Float64Array; i: number }[];
-      let ka = NaN;
-      let kb = NaN;
-      let kc = NaN;
-      this.memoResets.push(() => { ka = NaN; });
-      if (places.length === 1) {
-        const { A, i } = p;
-        return () => {
-          const x = A[i];
-          if (x !== ka) {
-            ka = x;
-            v = body();
-          }
-          return v;
-        };
-      }
-      if (places.length === 2) {
-        const { A, i } = p;
-        const B = q.A;
-        const j = q.i;
-        return () => {
-          const x = A[i];
-          const y = B[j];
-          if (x !== ka || y !== kb) {
-            ka = x;
-            kb = y;
-            v = body();
-          }
-          return v;
-        };
-      }
-      const { A, i } = p;
-      const B = q.A;
-      const j = q.i;
-      const C = r.A;
-      const k = r.i;
-      return () => {
-        const x = A[i];
-        const y = B[j];
-        const z = C[k];
-        if (x !== ka || y !== kb || z !== kc) {
-          ka = x;
-          kb = y;
-          kc = z;
-          v = body();
-        }
-        return v;
-      };
-    }
-    const leafs = exprs.map((x) => this.num(x));
-    if (leafs.length === 1) {
-      const [a] = leafs;
-      let ka = NaN;
-      this.memoResets.push(() => { ka = NaN; });
-      return () => {
-        const x = a();
-        if (x !== ka) {
-          ka = x;
-          v = body();
-        }
-        return v;
-      };
-    }
-    if (leafs.length === 2) {
-      const [a, b] = leafs;
-      let ka = NaN;
-      let kb = NaN;
-      this.memoResets.push(() => { ka = NaN; });
-      return () => {
-        const x = a();
-        const y = b();
-        if (x !== ka || y !== kb) {
-          ka = x;
-          kb = y;
-          v = body();
-        }
-        return v;
-      };
-    }
-    const n = leafs.length;
-    const keys = new Float64Array(n).fill(NaN);
-    this.memoResets.push(() => { keys[0] = NaN; });
-    return () => {
-      let same = true;
-      for (let j = 0; j < n; j++) {
-        const x = leafs[j]();
-        if (x !== keys[j]) {
-          keys[j] = x;
-          same = false;
-        }
-      }
-      if (!same) v = body();
-      return v;
-    };
-  }
-
   num(e: I.Expr): N {
     if (this.hoistable(e)) return this.fixedNum(e);
     if (this.isShared(e)) return this.once(e, () => this.num(e), 0);
-    const memo = this.memo(e);
-    if (memo) return memo;
     const fused = this.fused(e);
     if (fused) return fused;
     const w = e.w;
@@ -1020,8 +1070,6 @@ class Builder {
         return () => R[k];
       }
       case 'sig': {
-        const t = this.a.target[e.slot];
-        if (this.lazy[t] && !this.raw) return this.getter(t) as N;
         const S = this.S;
         const k = this.sigHome[e.slot].i;
         return () => S[k];
@@ -1089,39 +1137,112 @@ class Builder {
         return w === 32 ? () => sx(x(), sw) >>> 0 : () => sx(x(), sw) & m;
       }
       case 'cat': {
+        // The constant parts are one constant; each other part is shifted into place.
         let shift = w;
-        const parts = e.parts.map((p) => {
+        let k = 0;
+        const parts: { x: N; shift: number }[] = [];
+        for (const p of e.parts) {
           shift -= p.w;
-          return { x: this.num(p), shift };
-        });
+          if (p.k === 'const') k += Number(p.v) * 2 ** shift;
+          else parts.push({ x: this.num(p), shift });
+        }
+        if (parts.length === 1) {
+          const [{ x, shift: s0 }] = parts;
+          if (k === 0 && s0 === 0) return x;
+          if (w === 32) return () => ((x() << s0) | k) >>> 0;
+          return () => (x() << s0) | k;
+        }
         if (parts.length === 2) {
           const [a, b] = parts;
           const ax = a.x;
           const bx = b.x;
           const as = a.shift;
           const bs = b.shift;
-          if (w === 32) return () => ((ax() << as) | (bx() << bs)) >>> 0;
-          if (bs === 0) return () => (ax() << as) | bx();
-          return () => (ax() << as) | (bx() << bs);
+          if (w === 32) return () => ((ax() << as) | (bx() << bs) | k) >>> 0;
+          if (bs === 0 && k === 0) return () => (ax() << as) | bx();
+          return () => (ax() << as) | (bx() << bs) | k;
         }
         const n = parts.length;
         const xs = parts.map((p) => p.x);
         const ss = parts.map((p) => p.shift);
         return () => {
-          let v = 0;
+          let v = k;
           for (let i = 0; i < n; i++) v |= xs[i]() << ss[i];
           return v >>> 0;
         };
       }
       case 'mux': {
-        const c = this.test(e.c);
+        const lt = this.leafTest(e.c);
+        const p = this.leaf(e.t);
+        const q = this.leaf(e.f);
+        if (p && q) {
+          const { A: B, i: j } = p;
+          const { A: C, i: k } = q;
+          if (lt) {
+            const { A, i, op, c } = lt;
+            switch (op) {
+              case 'eq': return () => (A[i] === c ? B[j] : C[k]);
+              case 'ne': return () => (A[i] !== c ? B[j] : C[k]);
+              case 'ltu': return () => (A[i] < c ? B[j] : C[k]);
+              case 'leu': return () => (A[i] <= c ? B[j] : C[k]);
+              case 'bit': return () => ((A[i] & c) !== 0 ? B[j] : C[k]);
+              case 'nbit': return () => ((A[i] & c) === 0 ? B[j] : C[k]);
+            }
+          }
+          const t = this.test(e.c);
+          return () => (t() ? B[j] : C[k]);
+        }
         const t = this.num(e.t);
         const g = this.num(e.f);
+        if (lt && p) {
+          const { A, i, op, c } = lt;
+          const { A: B, i: j } = p;
+          switch (op) {
+            case 'eq': return () => (A[i] === c ? B[j] : g());
+            case 'ne': return () => (A[i] !== c ? B[j] : g());
+            case 'ltu': return () => (A[i] < c ? B[j] : g());
+            case 'leu': return () => (A[i] <= c ? B[j] : g());
+            case 'bit': return () => ((A[i] & c) !== 0 ? B[j] : g());
+            case 'nbit': return () => ((A[i] & c) === 0 ? B[j] : g());
+          }
+        }
+        if (lt && q) {
+          const { A, i, op, c } = lt;
+          const { A: C, i: k } = q;
+          switch (op) {
+            case 'eq': return () => (A[i] === c ? t() : C[k]);
+            case 'ne': return () => (A[i] !== c ? t() : C[k]);
+            case 'ltu': return () => (A[i] < c ? t() : C[k]);
+            case 'leu': return () => (A[i] <= c ? t() : C[k]);
+            case 'bit': return () => ((A[i] & c) !== 0 ? t() : C[k]);
+            case 'nbit': return () => ((A[i] & c) === 0 ? t() : C[k]);
+          }
+        }
+        if (lt) {
+          const { A, i, op, c } = lt;
+          switch (op) {
+            case 'eq': return () => (A[i] === c ? t() : g());
+            case 'ne': return () => (A[i] !== c ? t() : g());
+            case 'ltu': return () => (A[i] < c ? t() : g());
+            case 'leu': return () => (A[i] <= c ? t() : g());
+            case 'bit': return () => ((A[i] & c) !== 0 ? t() : g());
+            case 'nbit': return () => ((A[i] & c) === 0 ? t() : g());
+          }
+        }
+        const c = this.test(e.c);
+        if (p) {
+          const { A, i } = p;
+          return () => (c() ? A[i] : g());
+        }
+        if (q) {
+          const { A, i } = q;
+          return () => (c() ? t() : A[i]);
+        }
         return () => (c() ? t() : g());
       }
       case 'call': {
         const callee = this.fnFrames[e.fn];
-        const call = this.call(callee, e.args, this.fnRun(e.fn));
+        const call = this.call(callee, this.d.fns[e.fn], e.args, this.fnRun(e.fn));
         const ret = callee.ret!;
         if (ret.num) {
           const ln = callee.ln;
@@ -1197,6 +1318,9 @@ class Builder {
         case 'and': return w === 32 ? () => (l() & c) >>> 0 : () => l() & c;
         case 'or': return w === 32 ? () => (l() | c) >>> 0 : () => l() | c;
         case 'xor': return w === 32 ? () => (l() ^ c) >>> 0 : () => l() ^ c;
+        case 'mul': return w === 32 ? () => Math.imul(l(), c) >>> 0 : () => Math.imul(l(), c) & m;
+        case 'divu': return c === 0 ? () => m : () => Math.floor(l() / c);
+        case 'remu': return c === 0 ? l : () => l() % c;
         case 'eq': return () => (l() === c ? 1 : 0);
         case 'ne': return () => (l() !== c ? 1 : 0);
         case 'ltu': return () => (l() < c ? 1 : 0);
@@ -1247,8 +1371,6 @@ class Builder {
         return () => RB[k];
       }
       case 'sig': {
-        const t = this.a.target[e.slot];
-        if (this.lazy[t] && !this.raw) return this.getter(t) as B;
         const SB = this.SB;
         const k = this.sigHome[e.slot].i;
         return () => SB[k];
@@ -1302,7 +1424,7 @@ class Builder {
       }
       case 'call': {
         const callee = this.fnFrames[e.fn];
-        const call = this.call(callee, e.args, this.fnRun(e.fn));
+        const call = this.call(callee, this.d.fns[e.fn], e.args, this.fnRun(e.fn));
         const ret = callee.ret!;
         const k = ret.i;
         if (ret.num) {
@@ -1363,35 +1485,39 @@ export class ClosureMachine implements Executor {
   readonly design: I.Design;
   readonly settle: () => void;
   readonly clock: () => void;
-  private readonly settleNeeded: () => void; // computes every signal but the lazy ones
-  private readonly settleRest: () => void; // computes the lazy signals not yet computed in this settle
   private readonly b: Builder;
-  private readonly hostWatch: Set<number>;
   private stale = true; // a memory was written from outside: the fixed values need computing
+  private dirty = true; // a register or signal was written from outside: every signal needs computing
 
   constructor(design: I.Design) {
     this.design = design;
     const b = new Builder(design);
     this.b = b;
-    const needed = sequence(b.needed());
-    const rest = sequence(b.rest());
+    const { signals, updates } = b.needed();
+    const count = signals.length;
     const refresh = b.refresher();
     const EP = b.EP;
-    this.settleNeeded = () => {
+    const D = b.D;
+    this.settle = () => {
       if (this.stale) {
         this.stale = false;
+        this.dirty = true;
         refresh();
       }
+      if (this.dirty) {
+        this.dirty = false;
+        D.fill(1);
+      }
       EP[0]++;
-      needed();
-    };
-    this.settleRest = rest;
-    this.settle = () => {
-      this.settleNeeded();
-      rest();
+      for (let i = 0; i < count; i++) {
+        const t = signals[i];
+        if (D[t] === 1) {
+          D[t] = 0;
+          updates[i]();
+        }
+      }
     };
     this.clock = sequence(design.ticks.map((t) => b.tickBody(t)));
-    this.hostWatch = new Set(b.a.hostWatch);
     design.regs.forEach((r, i) => this.setRegValue(i, r.init));
     design.mems.forEach((m, i) => { if (m.init !== null) design.tables[m.init].values.forEach((v, k) => this.setMemValue(i, k, v)); });
   }
@@ -1401,12 +1527,8 @@ export class ClosureMachine implements Executor {
     this.clock();
   }
 
-  // In every tick but the last, a run computes the lazy signals only where something reads them, unless it watches
-  // signals other than the host's frame and strobe signals (which no signal is lazy). Before it calls visit, and in
-  // the last tick, every signal is computed, so every signal value that anything outside can see is complete.
   run(ticks: number, watch: readonly number[], visit: (n: number) => boolean): number {
-    const { settle, settleNeeded, settleRest, clock } = this;
-    const host = watch.every((s) => this.hostWatch.has(s));
+    const { settle, clock } = this;
     const S = this.b.S;
     const SB = this.b.SB;
     const homes = watch.map((s) => this.b.sigHome[s]);
@@ -1414,17 +1536,13 @@ export class ClosureMachine implements Executor {
     const bigs = homes.filter((h) => !h.num).map((h) => h.i);
     let n = 0;
     for (; n < ticks; n++) {
-      if (n === ticks - 1 || !host) settle();
-      else settleNeeded();
+      settle();
       let hit = false;
       for (let k = 0; k < nums.length; k++) if (S[nums[k]] === 1) { hit = true; break; }
       if (!hit) for (let k = 0; k < bigs.length; k++) if (SB[bigs[k]] === 1n) { hit = true; break; }
-      if (hit) {
-        settleRest();
-        if (visit(n)) {
-          clock();
-          return n + 1;
-        }
+      if (hit && visit(n)) {
+        clock();
+        return n + 1;
       }
       clock();
     }
@@ -1440,6 +1558,7 @@ export class ClosureMachine implements Executor {
     const h = this.b.regHome[slot];
     if (h.num) this.b.R[h.i] = Number(value);
     else this.b.RB[h.i] = value;
+    this.dirty = true;
   }
 
   memValue(slot: number, index: number): bigint {
@@ -1473,6 +1592,7 @@ export class ClosureMachine implements Executor {
     const h = this.b.sigHome[slot];
     if (h.num) this.b.S[h.i] = Number(value);
     else this.b.SB[h.i] = value;
+    this.dirty = true;
   }
 
   regSlot(path: string): number {
