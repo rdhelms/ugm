@@ -1,5 +1,9 @@
-# Runs every check on each push and pull request. On a push, the site that the checks built is deployed to
-# Cloudflare Pages: from main to https://ugm.daventry.io, from any other branch to a preview address.
+# Runs every check on each push and pull request, and deploys the site that the checks built to Cloudflare Pages:
+# from main to https://ugm.daventry.io, from any other branch to a preview address.
+#
+# The checks run as parallel jobs, each on its own runner: the two longest test files each have a job, and every
+# other test file runs in the third, which also builds the site. A commit is checked once: when main receives a
+# commit that a run on another branch has already checked, main deploys the site that run built.
 name: checks
 
 on:
@@ -8,11 +12,39 @@ on:
 
 permissions:
   contents: read
+  actions: read # to find and download the site of an earlier run of the same commit
+
+# A newer push to a branch cancels the run for the older one; on main every run finishes.
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # On a push to main: the id of a successful run of this workflow for the same commit, if one exists.
+  checked:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - id: find
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow checks --commit "$GITHUB_SHA" --status success \
+            --json databaseId --jq '.[0].databaseId // empty')
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ -n "$run" ]; then echo "::notice::Commit already checked by run $run; deploying its site."; fi
+
   test:
+    needs: checked
+    if: needs.checked.outputs.run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [evidence, compiled, rest]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -22,23 +54,37 @@ jobs:
           node-version: 22.x
           cache: npm
       - run: npm ci
-      - run: npx playwright-core install --with-deps chromium
+      - if: matrix.part == 'rest'
+        run: npx playwright-core install --with-deps chromium
       # Corpora that checks fetch name fixed revisions, so a cached copy is valid for ever (src/evidence.ts).
       - uses: actions/cache@v4
         with:
           path: .cache/fetch
           key: corpus-${{ hashFiles('checks/**', 'machines/*/claims.json') }}
           restore-keys: corpus-
-      - run: npm test
-      - uses: actions/upload-artifact@v4
+      # The same steps as `npm test`, with the test files divided among the parts.
+      - run: npx tsc -p . && node web/build.ts
+      - name: test files of this part
+        run: |
+          case "${{ matrix.part }}" in
+            evidence) files="test/evidence.test.ts" ;;
+            compiled) files="test/compiled.test.ts" ;;
+            rest) files=$(ls test/*.test.ts | grep -v -x -e test/evidence.test.ts -e test/compiled.test.ts) ;;
+          esac
+          node --use-env-proxy --test $files
+      - if: matrix.part == 'rest'
+        uses: actions/upload-artifact@v4
         with:
           name: site
           path: dist
           retention-days: 7
 
   deploy:
-    needs: test
-    if: github.event_name == 'push'
+    needs: [checked, test]
+    # Deploy after the checks pass, or without them when an earlier run already checked this commit.
+    if: >-
+      !cancelled() && github.event_name == 'push' &&
+      (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.checked.outputs.run != ''))
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-${{ github.ref }}
@@ -54,6 +100,8 @@ jobs:
         with:
           name: site
           path: dist
+          run-id: ${{ needs.checked.outputs.run || github.run_id }}
+          github-token: ${{ github.token }}
       - if: env.HAS_TOKEN == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
