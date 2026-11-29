@@ -447,12 +447,12 @@ describe('making in the browser', () => {
     await ready(page);
     assert.match(await page.inputValue('#code'), /8'hC0/);
     await page.goto(`${server.url}play/`);
-    await page.waitForSelector('.shelf .card:has(h3:text-is("square copy"))');
-    await page.click('.card:has(h3:text-is("square copy"))');
+    await page.waitForSelector('.shelf .card:has(h3:text-is("Square copy"))');
+    await page.click('.card:has(h3:text-is("Square copy"))');
     await ready(page);
     // Exported, the files are the edited sources, the lenses and the original content.
     const [saved] = await Promise.all([page.waitForEvent('download'), page.click('#work-export')]);
-    assert.equal(saved.suggestedFilename(), 'square-copy.zip');
+    assert.equal(saved.suggestedFilename(), 'Square-copy.zip');
     const files = unzip(readFileSync((await saved.path())!));
     assert.deepEqual([...files.keys()], ['machines/square/square.ugm', 'machines/square/lenses.json', 'machines/square/cartridge.bin']);
     assert.match(files.get('machines/square/square.ugm')!, /8'hC0/);
@@ -609,7 +609,7 @@ describe('the site', () => {
     const shelves = await page.$$eval('.shelf', (ss) => ss.map((s) => [s.querySelector('h2')!.textContent, [...s.querySelectorAll('.card h3')].map((h) => h.textContent)]));
     const listed = machines();
     const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'Without a screen' } as const;
-    const expected = (Object.keys(titles) as (keyof typeof titles)[]).map((k) => [titles[k], listed.filter((m) => m.shelf === k).map((m) => m.name)]).filter(([, names]) => names.length > 0);
+    const expected = (Object.keys(titles) as (keyof typeof titles)[]).map((k) => [titles[k], listed.filter((m) => m.shelf === k).map((m) => m.about.name)]).filter(([, names]) => names.length > 0);
     assert.deepEqual(shelves, expected);
     assert.equal(await page.isVisible('.card-claims'), false);
     await context.close();
@@ -621,12 +621,12 @@ describe('the site', () => {
     await page.waitForSelector('#library:not([hidden]) .card');
     const listed = machines();
     const cards = await page.$$eval('.card h3', (hs) => hs.map((h) => h.textContent));
-    assert.deepEqual([...cards].sort(), listed.map((m) => m.name).sort());
+    assert.deepEqual([...cards].sort(), listed.map((m) => m.about.name).sort());
     assert.equal(await page.locator('.kicker.original').count(), listed.filter((m) => m.original).length);
-    await page.click('.card:has(h3:text-is("square"))');
+    await page.click('.card:has(h3:text-is("Square"))');
     await ready(page);
     assert.equal(await page.isHidden('#library'), true);
-    assert.match((await page.textContent('#title'))!, /^square — root square — /);
+    assert.match((await page.textContent('#title'))!, /^Square — root square — /);
     assert.deepEqual(errors, []);
     await context.close();
   });

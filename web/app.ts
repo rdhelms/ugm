@@ -10,14 +10,14 @@ import { lensView } from './lensview.ts';
 import { download, zip } from './zip.ts';
 import type { HostInfo, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
-import type { Shelf } from './listing.ts';
+import type { About, Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
-type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; lenses: Source | null; original: boolean; claims: Claim[]; about: string; shelf: Shelf };
+type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; lenses: Source | null; original: boolean; claims: Claim[]; about: About; shelf: Shelf };
 // lensFiles: the lenses.json files that came with the sources.
 type Opened = { sources: Source[]; lensFiles: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content; lenses: Lenses | null };
 // A description the person is making or changing, kept in this browser: its files (.ugm sources and lenses.json
@@ -953,9 +953,9 @@ function show(view: 'library' | 'player'): void {
   el('player').hidden = view !== 'player';
 }
 
-// A card for each description: its name, whether it was made in UGM or is checked against an original, and the
-// words that open its root's file; with the technical details, the components that can be its root and a summary
-// of each claim its claims.json makes.
+// A card for each description: its name and summary from its about.json, and whether it was made in UGM or is
+// tested against an original; with the technical details, its directory, the components that can be its root, and
+// a summary of each claim its claims.json makes.
 function card(m: Listing): HTMLLIElement {
   const kicker = m.original ? 'Made in UGM' : m.claims.length > 0 ? 'Tested against the original' : 'Not tested yet';
   const claims = m.claims.map((c) => {
@@ -968,9 +968,9 @@ function card(m: Listing): HTMLLIElement {
   });
   const link = make('a', { className: 'card', href: `?machine=${encodeURIComponent(m.name)}` },
     make('span', { className: m.original ? 'kicker original' : 'kicker' }, kicker),
-    make('h3', {}, m.name),
-    ...(m.about ? [make('span', { className: 'card-about', title: m.about }, m.about)] : []),
-    make('span', { className: 'card-roots tech' }, m.roots.join(' · ')),
+    make('h3', {}, m.about.name),
+    make('span', { className: 'card-about', title: m.about.summary }, m.about.summary),
+    make('span', { className: 'card-roots tech' }, `machines/${m.name} · ${m.roots.join(' · ')}`),
     ...(claims.length > 0 ? [make('ul', { className: 'card-claims tech' }, ...claims)] : []),
     make('span', { className: 'card-go', ariaHidden: 'true' }, m.shelf === 'inspect' ? 'Open →' : 'Play →'));
   return make('li', {}, link);
@@ -1016,7 +1016,7 @@ const askedWork = params.get('work');
 const first = machines.find((m) => m.name === asked);
 const kept = askedWork === null ? undefined : await store.get<Work>(keyOf.work(askedWork));
 if (kept) openWork(kept);
-else if (first) open(first.sources, first.name, null, first.content, first.roots, first.lenses ? [first.lenses] : []);
+else if (first) open(first.sources, first.about.name, null, first.content, first.roots, first.lenses ? [first.lenses] : []);
 else {
   await renderLibrary(machines);
   show('library');

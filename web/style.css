@@ -206,6 +206,58 @@ section.wrap > .section-title, section.wrap > .section-head { margin: 72px 0 28p
 .principle-text p + ul { margin-top: 12px; }
 .principle-text ul li { margin: 8px 0; }
 /* The home page's plain-language sections, and the technical details after them. */
+.section-lede { margin: -12px 0 28px; max-width: 46em; color: var(--muted); font-size: 18px; line-height: 1.55; }
+
+/* How it works: the layers of UGM, top to bottom, with the evidence beside them. */
+.layers { margin: 0; display: grid; gap: 20px; }
+@media (min-width: 900px) { .layers { grid-template-columns: minmax(0, 1fr) 260px; align-items: start; } }
+.layers-main { display: flex; flex-direction: column; }
+.layer { padding: 20px 22px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface); box-shadow: var(--shadow); }
+.layer-title { margin: 0 0 6px; font-weight: 650; font-size: 17px; letter-spacing: -0.01em; }
+.layer-text { margin: 0; color: var(--muted); font-size: 15px; }
+.layer-files { border-style: dashed; border-color: var(--line-strong); background: transparent; box-shadow: none; }
+.layer-machines { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.layer-group { display: grid; gap: 6px; margin-top: 12px; }
+@media (min-width: 640px) { .layer-group { grid-template-columns: 150px 1fr; align-items: baseline; } }
+.layer-group-label { margin: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
+.layer-engine { background: var(--fg); color: var(--bg); border-color: transparent; }
+.layer-engine .layer-title { font-size: 20px; }
+.engine-parts { display: grid; gap: 10px 24px; }
+@media (min-width: 640px) { .engine-parts { grid-template-columns: 1fr 1fr; } }
+.engine-parts p { margin: 0; font-size: 15px; line-height: 1.5; color: color-mix(in srgb, var(--bg) 78%, var(--fg)); }
+.engine-parts strong { color: var(--bg); }
+.layer-boundary { background: var(--accent-soft); border-color: transparent; box-shadow: none; }
+.layer-hosts { background: transparent; box-shadow: none; border-style: dashed; border-color: var(--line-strong); }
+.layer-join { position: relative; margin: 0; padding: 10px 0 10px 28px; color: var(--muted); font-size: 13px; }
+.layer-join::before { content: ""; position: absolute; left: 22px; top: 0; bottom: 0; border-left: 2px solid var(--line-strong); }
+.layer-join::after { content: ""; position: absolute; left: 17px; bottom: 2px; border: 6px solid transparent; border-top-color: var(--line-strong); border-bottom: 0; }
+.layer-join span { padding-left: 8px; }
+.chips-row { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.chips-row .chip { padding: 4px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); font-size: 13.5px; }
+.chips-row .chip.made { background: var(--accent-soft); border-color: transparent; color: var(--accent); font-weight: 500; }
+.chips-row .chip.part { font-size: 12.5px; color: var(--muted); }
+.chips-row .chip.plain { background: var(--surface); }
+.chips-row .chip.host { background: var(--surface); font-weight: 500; }
+.layers-evidence { padding: 20px 22px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface-2); font-size: 15px; }
+.layers-evidence p { margin: 0 0 10px; color: var(--muted); }
+.layers-evidence .layer-title { color: var(--fg); }
+.layers-evidence p:last-child { margin-bottom: 0; }
+.evidence-n { color: var(--fg) !important; }
+.evidence-n span { display: block; font-size: 40px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; }
+
+/* Games and systems: what machines/ holds, from each machine's about.json. */
+.catalog section + section { margin-top: 40px; }
+.catalog h3 { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+.catalog-note { margin: 6px 0 18px; max-width: 46em; color: var(--muted); font-size: 15px; }
+.machine-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+.machine-cards > li { display: flex; flex-direction: column; gap: 8px; padding: 22px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
+.machine-cards h4 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.015em; }
+.machine-cards p { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.5; }
+.title-head { margin-top: 6px !important; color: var(--fg) !important; font-size: 13px !important; font-weight: 600; }
+.title-list { margin: 0; padding-left: 1.1em; font-size: 14.5px; line-height: 1.5; }
+.machine-links { margin-top: auto !important; padding-top: 8px; font-size: 14px; font-weight: 500; }
+.machine-links:empty { display: none; }
+
 .doing { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
 .doing li { display: flex; flex-direction: column; gap: 10px; padding: 26px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
 .doing h3 { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
