@@ -24,7 +24,8 @@ export const CONSOLES: Console[] = [
   { root: 'cgb', dir: 'cgb', frame: 70224, program: () => gameBoyProgram(true) },
 ];
 
-// The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it. Each console
-// must run at full speed (1) on a phone-class processor; the machines that run the checks differ in speed from run to
-// run by up to about 2 times, so a check accepts half of real time, and reports the speed it measured.
+// The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it, measured in
+// processor time. Each console must run at full speed (1) on a phone-class processor; the machines that run the
+// checks differ in speed from run to run by up to about 2 times, so a check accepts half of real time, and reports the
+// speed it measured.
 export const LEAST_SPEED = 0.5;

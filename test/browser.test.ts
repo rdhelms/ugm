@@ -409,9 +409,11 @@ describe('the browser host', () => {
 });
 
 // The speed of the consoles in the browser, on the compiled tier with the program that the build generated (as the
-// app runs them): each runs its program of consoles.ts for about two seconds after starting up. The speed is also
-// measured with the page's processor slowed 4 times (Chrome's CPU throttling), as on a phone-class processor, and
-// reported.
+// app runs them): each runs its program of consoles.ts for about two seconds after starting up. The speed checked is
+// measured in the page's main thread's processor time (Chrome's ThreadTime metric), so that the other tests that run
+// at the same time on the same machine do not count against it. The speed is also measured by the wall clock with
+// the page's processor slowed 4 times (Chrome's CPU throttling, which idles the thread), as on a phone-class
+// processor, and reported.
 describe('the consoles in the browser', () => {
   before(start);
   for (const c of CONSOLES) {
@@ -419,30 +421,38 @@ describe('the consoles in the browser', () => {
       const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(server.url + 'play/');
-      const speed = (slowdown: number) => page.context().newCDPSession(page).then(async (cdp) => {
-        await cdp.send('Emulation.setCPUThrottlingRate', { rate: slowdown });
-        return page.evaluate(async ({ c, program }) => {
-          const load = (path: string) => import(path); // modules of the built site, not of this repository
-          const core = await load('/play/src/index.js');
-          const compile = await load('/play/src/compile.js');
-          const { machines } = await load('/play/machines.js');
-          const design = core.elaborate(machines.find((m: { name: string }) => m.name === c.dir).sources, c.root);
-          const module = await load(`/play/compiled/${compile.programModule(design).key}.js`);
-          const s = new core.Session(design, compile.precompiled([module]));
-          s.load('cartridge', Uint8Array.from(program));
-          s.run(c.frame * 30);
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Performance.enable', { timeDomain: 'threadTicks' });
+      const threadTime = async () => (await cdp.send('Performance.getMetrics')).metrics.find((m) => m.name === 'ThreadTime')!.value;
+      const rate = await page.evaluate(async ({ c, program }) => {
+        const load = (path: string) => import(path); // modules of the built site, not of this repository
+        const core = await load('/play/src/index.js');
+        const compile = await load('/play/src/compile.js');
+        const { machines } = await load('/play/machines.js');
+        const design = core.elaborate(machines.find((m: { name: string }) => m.name === c.dir).sources, c.root);
+        const module = await load(`/play/compiled/${compile.programModule(design).key}.js`);
+        const s = new core.Session(design, compile.precompiled([module]));
+        s.load('cartridge', Uint8Array.from(program));
+        s.run(c.frame * 30);
+        (window as unknown as { run: (ms: number) => number }).run = (ms) => {
           const start = performance.now();
           let ticks = 0;
-          while (performance.now() - start < 2000) {
+          while (performance.now() - start < ms) {
             s.run(c.frame);
             ticks += c.frame;
           }
-          return ticks / ((performance.now() - start) / 1000) / (Number(design.host.clock.num) / Number(design.host.clock.den));
-        }, { c: { root: c.root, dir: c.dir, frame: c.frame }, program: [...c.program()] });
-      });
-      const full = await speed(1);
-      const slowed = await speed(4);
-      t.diagnostic(`${c.root}: ${(100 * full).toFixed(1)}% of real time; with the processor slowed 4 times, ${(100 * slowed).toFixed(1)}%`);
+          return ticks;
+        };
+        return Number(design.host.clock.num) / Number(design.host.clock.den);
+      }, { c: { root: c.root, dir: c.dir, frame: c.frame }, program: [...c.program()] });
+      const run = () => page.evaluate(() => (window as unknown as { run: (ms: number) => number }).run(2000));
+      const before = await threadTime();
+      const ticks = await run();
+      const full = ticks / (await threadTime() - before) / rate;
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+      const wall = performance.now();
+      const slowed = (await run()) / ((performance.now() - wall) / 1000) / rate;
+      t.diagnostic(`${c.root}: ${(100 * full).toFixed(1)}% of real time in processor time; with the processor slowed 4 times, ${(100 * slowed).toFixed(1)}% by the wall clock`);
       assert.ok(full >= LEAST_SPEED, `${(100 * full).toFixed(1)}% of real time`);
       await context.close();
     });
