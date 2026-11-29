@@ -108,16 +108,17 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   el('title').dataset.tier = tier;
   el('info').textContent = JSON.stringify(info, (_, v) => (typeof v === 'bigint' ? Number(v) : v), 2);
   buildScreens(info);
+  buildPointers(info);
   await buildSpeakers(info);
   const stored = await store.get<Binding[]>(keyOf.bindings(root));
-  const defaults = defaultBindings(info.inputs, info.keyboard, info.pads);
+  const defaults = defaultBindings(bitInputs(info), info.keyboard, info.pads);
   // Bindings kept from before carry the labels that the description gives now.
   for (const b of stored ?? []) {
     const label = defaults.find((d) => d.port === b.port && d.bit === b.bit)?.label;
     if (label === undefined) delete b.label;
     else b.label = label;
   }
-  controls = new Controls(info.inputs, stored ?? defaults, (name, value) => {
+  controls = new Controls(bitInputs(info), stored ?? defaults, (name, value) => {
     post({ t: 'input', name, value });
     renderHeld();
   });
@@ -163,6 +164,62 @@ function buildScreens(info: HostInfo): void {
     screens.set(v.name, canvas.getContext('2d')!);
   }
   fitScreens();
+}
+
+// The inputs whose bits keys, gamepads and touch controls set: every input but those that a pointer or a clock sets.
+function bitInputs(info: HostInfo): HostInfo['inputs'] {
+  const set = new Set([...info.pointers.flatMap((p) => [p.x, p.y, p.buttons, p.wheelX, p.wheelY]), ...info.time.map((t) => t.input)]);
+  return info.inputs.filter((i) => !set.has(i.name));
+}
+
+// Each pointer follows the mouse, pen or finger over its video's canvas: the pixel under it (as the canvas shows the
+// latest frame), the buttons held (a touch holds the primary button), and the steps the wheel has turned.
+let pointerCleanup: (() => void)[] = [];
+function buildPointers(info: HostInfo): void {
+  for (const f of pointerCleanup) f();
+  pointerCleanup = [];
+  for (const p of info.pointers) {
+    const canvas = screens.get(p.video)?.canvas;
+    if (!canvas) continue;
+    const width = (name: string | null) => info.inputs.find((i) => i.name === name)?.width ?? 0;
+    const mask = (name: string | null, v: number) => BigInt.asUintN(width(name), BigInt(v));
+    const sent = new Map<string, bigint>();
+    const send = (name: string | null, v: bigint) => {
+      if (name === null || sent.get(name) === v) return;
+      sent.set(name, v);
+      post({ t: 'input', name, value: v });
+    };
+    let wheel = { x: 0, y: 0 };
+    const move = (e: PointerEvent) => {
+      const r = canvas.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return;
+      const at = (client: number, start: number, size: number, pixels: number) => Math.min(pixels - 1, Math.max(0, Math.floor(((client - start) / size) * pixels)));
+      send(p.x, mask(p.x, at(e.clientX, r.left, r.width, canvas.width)));
+      send(p.y, mask(p.y, at(e.clientY, r.top, r.height, canvas.height)));
+      send(p.buttons, mask(p.buttons, e.buttons & 7));
+    };
+    const listen = <K extends keyof HTMLElementEventMap>(type: K, f: (e: HTMLElementEventMap[K]) => void) => {
+      canvas.addEventListener(type, f, { passive: false });
+      pointerCleanup.push(() => canvas.removeEventListener(type, f));
+    };
+    listen('pointerdown', (e) => {
+      canvas.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      move(e);
+    });
+    listen('pointermove', move);
+    listen('pointerup', move);
+    listen('pointercancel', (e) => send(p.buttons, mask(p.buttons, e.buttons & 7)));
+    listen('contextmenu', (e) => e.preventDefault());
+    listen('wheel', (e) => {
+      if (p.wheelX === null && p.wheelY === null) return;
+      e.preventDefault();
+      wheel = { x: wheel.x + Math.sign(e.deltaX), y: wheel.y + Math.sign(e.deltaY) };
+      send(p.wheelX, mask(p.wheelX, wheel.x));
+      send(p.wheelY, mask(p.wheelY, wheel.y));
+    });
+    canvas.classList.add('pointer');
+  }
 }
 
 // Sizes the video outputs, side by side, to fill the box that style.css gives #screens: its width, and its
@@ -253,7 +310,16 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       return showError(m.message);
     case 'frame': {
       const ctx = screens.get(m.name);
-      if (ctx) ctx.putImageData(new ImageData(new Uint8ClampedArray(m.rgba.buffer as ArrayBuffer), m.width, m.height), 0, 0);
+      if (!ctx) return;
+      // A video whose shown size changes changes the size of its canvas.
+      if (ctx.canvas.width !== m.width || ctx.canvas.height !== m.height) {
+        ctx.canvas.width = m.width;
+        ctx.canvas.height = m.height;
+        const caption = ctx.canvas.nextElementSibling;
+        if (caption) caption.textContent = `${m.name} · ${m.width}×${m.height}`;
+        fitScreens();
+      }
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(m.rgba.buffer as ArrayBuffer), m.width, m.height), 0, 0);
       return;
     }
     case 'audio': {
@@ -324,7 +390,7 @@ async function renderContent(): Promise<void> {
     };
     const forget = make('button', { textContent: 'Forget', disabled: !kept, className: 'button small' });
     forget.onclick = () => void store.remove(keyOf.media(o.root, m.name)).then(renderContent);
-    if (!kept && !own(o, m.name)) missing.push(m.name);
+    if (!kept && !own(o, m.name) && !m.optional) missing.push(m.name);
     rows.push(make('tr', {}, make('td', {}, 'media'), make('td', {}, m.name), make('td', {}, `up to ${m.bytes} bytes`),
       make('td', {}, kept ? `${kept.file}, ${kept.bytes.length} bytes` : describeOwn(o, m.name)),
       make('td', { className: 'actions-cell' }, make('label', { className: 'button small', title: 'Loaded at the current tick; Reset restarts with it' }, 'Supply…', input), ' ', forget)));
@@ -581,7 +647,7 @@ window.addEventListener('keydown', (e) => {
 
 // ----- keys --------------------------------------------------------------------------------------------------------
 
-const KEY_NAMES: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Enter: 'Return', Space: 'Space', Backspace: 'Delete', ShiftLeft: 'Shift', ShiftRight: 'Shift', Escape: 'Esc' };
+const KEY_NAMES: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Enter: 'Return', Space: 'Space', Backspace: 'Delete', ShiftLeft: 'Left Shift', ShiftRight: 'Right Shift', ControlLeft: 'Left Ctrl', ControlRight: 'Right Ctrl', AltLeft: 'Left Alt', AltRight: 'Right Alt', Escape: 'Esc' };
 const keyName = (code: string) => KEY_NAMES[code] ?? code.replace(/^(Key|Digit)/, '');
 
 // What the keys do, from the labels of the description's pads: the keys of the directions together, then each
@@ -752,7 +818,7 @@ el('sound').onclick = resumeSound;
 el('snapshot').onclick = () => post({ t: 'snapshot' });
 el('bindings-reset').onclick = () => {
   if (!controls || !opened) return;
-  controls.bindings = defaultBindings(opened.info.inputs, opened.info.keyboard, opened.info.pads);
+  controls.bindings = defaultBindings(bitInputs(opened.info), opened.info.keyboard, opened.info.pads);
   void store.remove(keyOf.bindings(opened.root));
   renderBindings();
 };

@@ -7,7 +7,7 @@
 //   storage  the host fills `host media` memories (content the person supplies) and `host save` memories
 //            (content the host keeps between sessions) with load, and reads them back with read.
 //   pixels   each tick in which a `host video` frame signal is 1, run returns the video memory as an RGBA frame: the
-//            whole memory, or the part of it that the video's shown size gives in that tick.
+//            whole memory, or the first pixels of it that the video's shown size gives in that tick (ir.ts, Video).
 //   sound    each tick in which a `host audio` strobe signal is 1, run returns one sample from each channel.
 //   outputs  the host reads the root's `out` ports with output.
 //   keyboard a `host keyboard` says which character the key of each bit of an input types, so that a host can set
@@ -147,8 +147,9 @@ export class Session {
     const visit = (n: number): boolean => {
       for (const v of h.video) {
         if (m.signalNumber(v.frame) !== 1) continue;
-        const clamp = (s: number, most: number) => Math.min(most, Math.max(1, m.signalNumber(s)));
-        const shown = v.shown && { width: clamp(v.shown.columns, v.width), height: clamp(v.shown.rows, v.height) };
+        const size = v.width * v.height;
+        const columns = v.shown && Math.min(size, Math.max(1, m.signalNumber(v.shown.columns)));
+        const shown = v.shown && { width: columns!, height: Math.min(Math.floor(size / columns!), Math.max(1, m.signalNumber(v.shown.rows))) };
         frames.push(this.frame(v.name, v.mem, v.width, v.height, start + n, shown));
       }
       for (const a of audio) {
@@ -189,27 +190,22 @@ export class Session {
   }
 
   private frame(name: string, mem: number, width: number, height: number, tick: number, shown: { width: number; height: number } | null): VideoFrame {
-    const pixels = new Uint32Array(width * height);
+    const size = shown ?? { width, height };
+    const pixels = new Uint32Array(size.width * size.height);
     this.machine.copyMemory(mem, pixels);
-    if (!shown || (shown.width === width && shown.height === height)) return { name, tick, width, height, rgba: toRGBA(pixels, width, width, height) };
-    return { name, tick, width: shown.width, height: shown.height, rgba: toRGBA(pixels, width, shown.width, shown.height) };
+    return { name, tick, width: size.width, height: size.height, rgba: toRGBA(pixels) };
   }
 }
 
-// The top-left columns x rows of 0xRRGGBB pixels, `stride` to a row, as RGBA bytes. (A function of its own, so that
-// the engine keeps its loop optimized between frames.)
-function toRGBA(pixels: Uint32Array, stride: number, columns: number, rows: number): Uint8Array {
-  const rgba = new Uint8Array(columns * rows * 4);
-  let o = 0;
-  for (let y = 0; y < rows; y++) {
-    for (let i = y * stride, end = i + columns; i < end; i++) {
-      const v = pixels[i];
-      rgba[o] = (v >> 16) & 0xff;
-      rgba[o + 1] = (v >> 8) & 0xff;
-      rgba[o + 2] = v & 0xff;
-      rgba[o + 3] = 0xff;
-      o += 4;
-    }
+// 0xRRGGBB pixels as RGBA bytes. (A function of its own, so that the engine keeps its loop optimized between frames.)
+function toRGBA(pixels: Uint32Array): Uint8Array {
+  const rgba = new Uint8Array(pixels.length * 4);
+  for (let i = 0; i < pixels.length; i++) {
+    const v = pixels[i];
+    rgba[i * 4] = (v >> 16) & 0xff;
+    rgba[i * 4 + 1] = (v >> 8) & 0xff;
+    rgba[i * 4 + 2] = v & 0xff;
+    rgba[i * 4 + 3] = 0xff;
   }
   return rgba;
 }

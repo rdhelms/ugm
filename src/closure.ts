@@ -1575,7 +1575,7 @@ export class ClosureMachine implements Executor {
   copyMemory(slot: number, into: Uint32Array): void {
     const c = this.b.M[slot];
     if (Array.isArray(c)) throw new Error(`memory ${this.design.mems[slot].path} is wider than 32 bits`);
-    into.set(c);
+    into.set(into.length < c.length ? c.subarray(0, into.length) : c);
   }
 
   signalValue(slot: number): bigint {

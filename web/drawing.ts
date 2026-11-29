@@ -12,7 +12,7 @@ export type GraphNode = {
   detail: string; // a second line, such as the component's name or a memory's size
   tip: string; // what a person reads on pointing at it
   side?: 'in' | 'out'; // drawn first or last in the flow
-  icon?: string; // a host kind: video, audio, pads, keyboard, media, save, clock
+  icon?: string; // a host kind: video, audio, pads, keyboard, pointers, time, media, save, clock
   href?: string; // the id of the page's section about it
   inner?: number; // the number of parts inside it
   path?: string; // the instance or memory path it draws, for a live view
@@ -281,6 +281,8 @@ const ICONS: Record<string, string> = {
   media: '<path d="M3.5 1.5h9v13h-9z"/><path d="M5.5 1.5v4h5v-4M5.5 9h5"/>',
   save: '<path d="M2.5 2.5h9l2 2v9h-11z"/><path d="M5 2.5v3.5h5V2.5M5 13.5v-4h6v4"/>',
   clock: '<circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/>',
+  pointers: '<path d="M4 2l8.5 8h-4.5l2.5 4.5-2 1-2.5-4.5-2 3z"/>',
+  time: '<rect x="2" y="3" width="12" height="11" rx="1.5"/><path d="M2 6.5h12M5 1.5v3M11 1.5v3"/>',
 };
 
 // The SVG of a graph drawn with its flow running `flow`. `id` makes the drawing's own ids unique in the page, and

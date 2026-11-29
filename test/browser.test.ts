@@ -14,6 +14,7 @@ import { declaredPolicy, staticPolicy } from '../web/site/pages.ts';
 import { root } from './load.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
 import { CONSOLES, LEAST_SPEED } from './consoles.ts';
+import { paintProgram } from './uxn-programs.ts';
 import { fingerprint, parseMod } from '../src/index.ts';
 
 const dist = join(root, 'dist');
@@ -613,6 +614,67 @@ describe('playing', () => {
     assert.equal((await width()) % 160, 0); // a whole number of pixels per pixel
     await page.keyboard.press('Escape');
     await page.waitForSelector('body:not(.immersive)');
+    await context.close();
+  });
+});
+
+// The colour of pixel (x, y) of the canvas of the video `screen`, as 0xRRGGBB, once it is `want` (or after 5 s).
+async function canvasPixel(page: Page, x: number, y: number, want: number): Promise<number> {
+  let got = -1;
+  for (let k = 0; k < 100 && got !== want; k++) {
+    if (k > 0) await page.waitForTimeout(50);
+    got = await page.$eval('canvas[data-name="screen"]', (c, [px, py]) => {
+      const d = (c as HTMLCanvasElement).getContext('2d')!.getImageData(px, py, 1, 1).data;
+      return (d[0] << 16) | (d[1] << 8) | d[2];
+    }, [x, y]);
+  }
+  return got;
+}
+
+// Where pixel (x, y) of the canvas of the video `screen` is on the page.
+async function canvasPoint(page: Page, x: number, y: number): Promise<{ x: number; y: number }> {
+  const [box, width, height] = await page.$eval('canvas[data-name="screen"]', (c) => [c.getBoundingClientRect().toJSON(), (c as HTMLCanvasElement).width, (c as HTMLCanvasElement).height]);
+  return { x: box.x + ((x + 0.5) * box.width) / width, y: box.y + ((y + 0.5) * box.height) / height };
+}
+
+describe('a Varvara program', () => {
+  before(start);
+
+  test('on a desktop: the screen takes the size the program gives, the mouse draws, and typed keys reach the program', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await openApp(context, '?machine=uxn');
+    // Only the ROM is asked for: the console's input is optional.
+    await page.waitForSelector('#needs:not([hidden])');
+    assert.match((await page.textContent('#needs span'))!, /needs a rom file/);
+    const file = join(scratch, 'paint.rom');
+    writeFileSync(file, paintProgram());
+    await page.setInputFiles('#needs input[type="file"]', file);
+    await ready(page);
+    await page.waitForFunction(() => (document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement).width === 64);
+    assert.equal(await page.$eval('canvas[data-name="screen"]', (c) => (c as HTMLCanvasElement).height), 48);
+    const at = await canvasPoint(page, 20, 30);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    assert.equal(await canvasPixel(page, 20, 30, 0x00ff00), 0x00ff00);
+    await page.mouse.up();
+    await page.keyboard.press('c');
+    assert.equal(await canvasPixel(page, 5, 5, 0x0000ff), 0x0000ff);
+    await context.close();
+  });
+
+  test('on a phone: a finger on the screen is the pointer', async () => {
+    const context = await browser.newContext({ ...devices['iPhone 13'] });
+    const page = await openApp(context, '?machine=uxn');
+    const file = join(scratch, 'paint.rom');
+    writeFileSync(file, paintProgram());
+    await page.setInputFiles('#needs input[type="file"]', file);
+    await ready(page);
+    await page.waitForFunction(() => (document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement).width === 64);
+    const cdp = await context.newCDPSession(page);
+    const at = await canvasPoint(page, 40, 10);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+    assert.equal(await canvasPixel(page, 40, 10, 0x00ff00), 0x00ff00);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await context.close();
   });
 });

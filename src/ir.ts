@@ -66,15 +66,17 @@ export type CombAssign = { signal: number; value: Expr };
 export type TickBody = { instance: string; locals: Width[]; body: Stmt[] };
 
 export type Rational = { num: bigint; den: bigint };
-// A video: `mem` holds width x height pixels, row by row. When `shown` is given, each frame shows only the top-left
-// columns x rows of them, whose numbers are the values of those signals in the frame's tick, at least 1 and at most
-// width and height.
+// A video: `mem` holds width x height pixels, row by row. When `shown` is given, the picture's size is the values of
+// those signals in the frame's tick, columns by rows, and each frame is the first columns x rows pixels of `mem`, row
+// by row: columns is taken as at least 1 and at most width x height, and rows as at least 1 and at most the rows of
+// that many columns that the memory holds.
 export type Video = { name: string; mem: number; width: number; height: number; frame: number; shown: { columns: number; rows: number } | null };
 export type Audio = { name: string; rate: Rational; strobe: number; channels: number[] };
 // A storage: `optional` media is content that the machine runs without, so that a host need not ask for it.
 export type Storage = { name: string; mem: number; optional: boolean };
 // A keyboard: bit k of the `in` port `input` is 1 while the person holds the key that types character chars[k], a
-// Unicode code point, with 8 for backspace and 13 for return; 0: no key of the keyboard sets bit k.
+// Unicode code point, with 8 for backspace, 9 for tab, 13 for return, 27 for escape and 127 for delete; 0: no key of
+// the keyboard sets bit k.
 export type Keyboard = { name: string; input: number; chars: number[] };
 // A pad: the controls that a person holds to set bits of the `in` port `input`. `directions` gives the bit of each
 // direction of a direction pad (null for a direction it does not have), or is null when the pad has no direction

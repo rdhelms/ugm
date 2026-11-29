@@ -12,7 +12,7 @@
 // type characters (TYPING), so that typing sets only the bits of its characters.
 
 export type PadControl = { kind: 'button'; index: number } | { kind: 'axis'; index: number; sign: 1 | -1 };
-// char: a Unicode code point, 8 for backspace and 13 for return (ir.ts, Keyboard).
+// char: a Unicode code point, 8 for backspace, 9 tab, 13 return, 27 escape, 127 delete (ir.ts, Keyboard).
 // label: what the bit is, from a pad: a direction ("Up") or a button's label.
 export type Binding = { port: string; bit: number; key: string | null; char?: number | null; pad: PadControl | null; label?: string };
 type Keyboard = { input: string; chars: number[] };
@@ -84,11 +84,11 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
   return out;
 }
 
-// The character that a key event types (KeyboardEvent.key): a single character, or backspace or return; null for
-// the keys that type none.
+// The character that a key event types (KeyboardEvent.key): a single character, or backspace (8), tab (9), return
+// (13), escape (27) or delete (127); null for the keys that type none.
 export function typedChar(key: string): number | null {
-  if (key === 'Enter') return 13;
-  if (key === 'Backspace') return 8;
+  const named: Record<string, number> = { Enter: 13, Backspace: 8, Tab: 9, Escape: 27, Delete: 127 };
+  if (key in named) return named[key];
   const c = key.codePointAt(0);
   return c !== undefined && String.fromCodePoint(c) === key ? c : null;
 }
@@ -98,6 +98,9 @@ export function describeKey(b: Binding): string {
   if (b.char === 13) return 'types return';
   if (b.char === 8) return 'types backspace';
   if (b.char === 32) return 'types space';
+  if (b.char === 9) return 'types tab';
+  if (b.char === 27) return 'types escape';
+  if (b.char === 127) return 'types delete';
   return b.char != null ? `types ${String.fromCodePoint(b.char)}` : '—';
 }
 

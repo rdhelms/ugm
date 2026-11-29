@@ -358,7 +358,7 @@ export class Machine implements Executor, RecordsWrites {
 
   copyMemory(slot: number, into: Uint32Array): void {
     const cells = this.mems[slot];
-    for (let i = 0; i < cells.length; i++) into[i] = Number(cells[i]);
+    for (let i = 0, n = Math.min(cells.length, into.length); i < n; i++) into[i] = Number(cells[i]);
   }
 
   signalValue(slot: number): bigint {

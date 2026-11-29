@@ -42,10 +42,31 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 let changed = new Set<string>();
 let queued: { name: string; value: bigint }[] = [];
 
+// An input that holds a position or a time takes only its newest value while it waits, since the values between
+// matter to no one: the positions a pointer passed over, the seconds of a clock.
 function setInput(name: string, value: bigint): void {
-  if (changed.has(name)) return void queued.push({ name, value });
+  if (changed.has(name)) {
+    const waiting = latestOnly.has(name) ? queued.findIndex((q) => q.name === name) : -1;
+    if (waiting >= 0) queued[waiting].value = value;
+    else queued.push({ name, value });
+    return;
+  }
   session!.setInput(name, value);
   changed.add(name);
+}
+let latestOnly = new Set<string>();
+
+// Sets each `host time` input to the local date and time, in seconds since 1970-01-01 00:00:00 counted as if every
+// day had 86400 seconds, when its second has changed.
+let lastSecond = -1;
+function updateTime(): void {
+  const s = session;
+  if (!s || s.info.time.length === 0) return;
+  const now = new Date();
+  const second = Math.floor((now.getTime() - now.getTimezoneOffset() * 60000) / 1000);
+  if (second === lastSecond) return;
+  lastSecond = second;
+  for (const t of s.info.time) setInput(t.input, BigInt(second));
 }
 
 function framePassed(): void {
@@ -129,6 +150,8 @@ function startSession(from: SaveState | null): void {
   session = tier ? new Session(design!, tier) : new Session(design!);
   changed = new Set();
   queued = [];
+  latestOnly = new Set([...session.info.pointers.flatMap((p) => [p.x, p.y]), ...session.info.time.map((t) => t.input)]);
+  lastSecond = -1;
   run = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   generation = 0;
   tickBase = 0;
@@ -201,6 +224,7 @@ function ticksPerSecond(): number | null {
 function pace(): void {
   timer = null;
   if (!running || !session) return;
+  updateTime();
   const now = performance.now();
   const rate = ticksPerSecond();
   let want: number;

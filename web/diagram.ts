@@ -22,6 +22,8 @@ export const HOST_KINDS = {
   audio: { name: 'Sound', about: 'samples that the host plays' },
   pads: { name: 'Buttons', about: 'directions and buttons that a person holds' },
   keyboard: { name: 'Keys', about: 'keys that type characters' },
+  pointers: { name: 'Pointer', about: 'a mouse, pen or finger over a picture' },
+  time: { name: 'Date', about: 'the local date and time of day' },
   media: { name: 'Media', about: 'a cartridge, disk or story that a person supplies' },
   save: { name: 'Saves', about: 'memory that the host keeps from one session to the next' },
 } as const satisfies Partial<Record<keyof HostInterface, { name: string; about: string }>>;
@@ -190,6 +192,10 @@ export function viewOf(design: Design, root: Part, focus: Part, reads: Reads, ou
   if (top) {
     for (const p of host.pads) hostInputs.set(p.input, hostNode('pads', design.signals[p.input].path, 'in'));
     for (const k of host.keyboard) hostInputs.set(k.input, hostNode('keyboard', design.signals[k.input].path, 'in'));
+    for (const p of host.pointers) {
+      for (const port of [p.x, p.y, p.buttons, p.wheelX, p.wheelY]) if (port !== null) hostInputs.set(port, hostNode('pointers', p.name, 'in'));
+    }
+    for (const t of host.time) hostInputs.set(t.input, hostNode('time', design.signals[t.input].path, 'in'));
   }
   // A part with no parts inside is drawn as one box that holds its memories.
   const leaf = focus.children.length === 0;

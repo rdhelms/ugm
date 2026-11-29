@@ -52,18 +52,21 @@ const SHOWN = `component t {
 }`;
 
 for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], ['closure', closures]] as [string, Tier][]) {
-  test(`a frame holds the part of the video memory that the shown size gives, between 1 and the whole (${name} tier)`, () => {
+  test(`a frame holds the first pixels of the video memory, as the shown size gives, between 1 and the whole (${name} tier)`, () => {
     const s = new Session(elaborate([{ file: 't.ugm', text: SHOWN }], 't'), tier);
     s.setInput('w', 2n);
     s.setInput('h', 2n);
     s.run(12);
     const f = s.run(1).frames[0];
     assert.deepEqual([f.width, f.height], [2, 2]);
-    assert.deepEqual([0, 4, 8, 12].map((i) => f.rgba[i + 2]), [0, 1, 4, 5]); // the blue of pixels 0, 1, 4 and 5
+    assert.deepEqual([0, 4, 8, 12].map((i) => f.rgba[i + 2]), [0, 1, 2, 3]); // the blue of pixels 0 to 3
     s.setInput('w', 7n);
     s.setInput('h', 0n);
     const g = s.run(1).frames[0];
-    assert.deepEqual([g.width, g.height, g.rgba.length], [4, 1, 16]);
+    assert.deepEqual([g.width, g.height, g.rgba.length], [7, 1, 28]);
+    s.setInput('h', 7n);
+    const h = s.run(1).frames[0];
+    assert.deepEqual([h.width, h.height], [7, 1]); // the 12 pixels hold one row of 7
   });
 }
 

@@ -28,7 +28,8 @@ export interface Executor {
   setRegValue(slot: number, value: bigint): void;
   memValue(slot: number, index: number): bigint;
   setMemValue(slot: number, index: number, value: bigint): void;
-  // Copies every element of a memory whose elements are at most 32 bits wide into `into`, which has its size.
+  // Copies the first into.length elements (at most its size) of a memory whose elements are at most 32 bits wide
+  // into `into`.
   copyMemory(slot: number, into: Uint32Array): void;
   signalValue(slot: number): bigint;
   // The value of a signal of at most 32 bits, as a number.
