@@ -2,7 +2,7 @@
 // real time from the declared `host clock`, and sends the page every frame, every sample, and every change to
 // save memory. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
-import { applyMod, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier } from '../src/index.ts';
+import { applyMod, carryState, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { roots } from './roots.ts';
@@ -120,8 +120,11 @@ function lensesFor(d: Design, texts: string[]): { lenses: Lenses | null; error: 
   return { lenses: null, error: null };
 }
 
-async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice, lensTexts: string[], labels: Labels): Promise<void> {
+// With `carry`, the new Session starts from the state of the open one wherever the two descriptions have the same
+// registers and memories (state.ts `carryState`), so that an edit to a running description applies where it is.
+async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice, lensTexts: string[], labels: Labels, carry: boolean): Promise<void> {
   pause();
+  const before = carry && session ? { design: session.design, state: session.snapshot().state, tick: tick() } : null;
   let chosen = root;
   if (chosen === null) {
     const candidates = known ?? roots(sources);
@@ -137,12 +140,19 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
   tier = t.tier;
   designId = designKey(sources, chosen);
   startSession(null);
+  let carried = 0;
+  if (before) {
+    // A state edit is not an input, so the carried state starts a new Session (see `write`).
+    carried = carryState(before.design, before.state, session!.machine).length;
+    const snap = session!.snapshot();
+    startSession({ design: designId, run, generation, tick: before.tick, logLength: snap.logLength, state: snap.state, hash: '' });
+  }
   const s = session!;
   lastSave = new Map(s.info.save.map((x) => [x.name, sha256(s.read(x.name))]));
   const drawn = viewsOf(d, labels);
   const top = drawn.views.find((v) => v.part === drawn.top);
   const drawing = top ? figureOf(top.graph, 'play', `How ${drawn.top.title} is built`, null) : '';
-  send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name, lenses: l.lenses, lensError: l.error, drawing });
+  send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name, lenses: l.lenses, lensError: l.error, drawing, carried: before ? carried : null });
   status();
 }
 
@@ -408,7 +418,7 @@ scope.onmessage = (e) => {
 
 async function handle(m: ToRunner): Promise<void> {
   try {
-    if (m.t === 'open') return await open(m.sources, m.root, m.roots, m.tier, m.lenses, m.labels);
+    if (m.t === 'open') return await open(m.sources, m.root, m.roots, m.tier, m.lenses, m.labels, m.carry);
     if (m.t === 'check') return check(m.id, m.sources, m.root);
     if (!session) throw new Error('no description is open');
     switch (m.t) {

@@ -701,6 +701,7 @@ describe('making in the browser', () => {
     await page.click('#check .link');
     assert.equal(await page.textContent('#gutter .error-line'), String(line));
     // The fix changes the background's blue from 0x40 to 0xC0, and the edit runs on the closure tier.
+    await page.uncheck('#work-live');
     await page.fill('#code', text.replace("8'h40", "8'hC0"));
     await page.waitForSelector('#check[data-state="ok"]');
     await page.click('#work-run');
@@ -721,7 +722,8 @@ describe('making in the browser', () => {
     const [saved] = await Promise.all([page.waitForEvent('download'), page.click('#work-export')]);
     assert.equal(saved.suggestedFilename(), 'Square-copy.zip');
     const files = unzip(readFileSync((await saved.path())!));
-    assert.deepEqual([...files.keys()], ['machines/square/square.ugm', 'machines/square/lenses.json', 'machines/square/cartridge.bin']);
+    assert.deepEqual([...files.keys()], ['machines/square/square.ugm', 'machines/square/lenses.json', 'machines/square/cartridge.bin', 'LICENSE-MIT']);
+    assert.equal(files.get('LICENSE-MIT'), readFileSync(join(root, 'LICENSE-MIT'), 'utf8'));
     assert.match(files.get('machines/square/square.ugm')!, /8'hC0/);
     assert.equal(files.get('machines/square/lenses.json'), readFileSync(join(root, 'machines/square/lenses.json'), 'utf8'));
     await context.close();
@@ -772,6 +774,130 @@ describe('making in the browser', () => {
     await page.waitForSelector('#lens-editor input.lens-input.changed');
     const t = await tickOf(page);
     assert.equal((await stateAt(page, t)).values.get('x'), 3n);
+    await context.close();
+  });
+});
+
+describe('making a new game in the browser', () => {
+  before(start);
+  const RED = [0xe0, 0x48, 0x48, 255]; // colour 9 of Hop's palette
+  const WHITE = [0xff, 0xff, 0xff, 255]; // colour 1 of Hop's palette, its text
+
+  // The colours of the screen's first row of text (8 lines of 160 pixels), as 0xRRGGBB, and how many pixels have each.
+  const textColours = (page: Page) => page.$eval('canvas[data-name="screen"]', (c) => {
+    const d = (c as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 160, 8).data;
+    const n: Record<string, number> = {};
+    for (let i = 0; i < d.length; i += 4) {
+      const k = ((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]).toString(16).padStart(6, '0');
+      n[k] = (n[k] ?? 0) + 1;
+    }
+    return n;
+  });
+
+  test('starts a game from a template, paints a tile, changes a rule while it runs, and exports it as one file that opens as a game', async () => {
+    const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1400, height: 900 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${server.url}play/`);
+    // The library offers each template; one becomes a new game of the person's own, kept in this browser.
+    await page.click('.card[data-template="hop"]');
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    assert.equal(await page.textContent('#name'), 'My game from Hop');
+    assert.equal(await page.textContent('#lens-title'), 'Draw and tune');
+    assert.ok(await page.isHidden('#mod-tools'));
+    // Tile 0 is the sky of the level, which starts at the third row of tiles. Painting its top-left pixel with colour
+    // 9 of the palette shows in the running game at once.
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    await page.selectOption('#lens', 'tiles');
+    await page.click('.lens-thumb[data-index="0"]');
+    await page.click('#lens-editor .lens-palette .lens-brush[data-value="9"]');
+    await page.click('#lens-editor .lens-cell[data-path="0.0.0"]');
+    await page.waitForFunction((red) => {
+      const c = document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement;
+      return Array.from(c.getContext('2d')!.getImageData(0, 16, 1, 1).data).join() === red.join();
+    }, RED);
+    assert.deepEqual(await pixelAt(page, 1, 16), await pixelAt(page, 2, 16)); // only that pixel of the tile changed
+    // Playing: Z is Jump, which starts the game, and the first row of text is the score, in white.
+    await page.click('canvas[data-name="screen"]');
+    await page.keyboard.down('KeyZ');
+    await page.waitForTimeout(100);
+    await page.keyboard.up('KeyZ');
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 30 * 27258);
+    const playing = await textColours(page);
+    assert.ok(playing['ffffff'] > 100, JSON.stringify(playing));
+    // A rule changed in the description applies to the running game as soon as it elaborates: text is now drawn in
+    // colour 9, and the game goes on from where it was (the score is still shown; the title would show far less text).
+    const text = await page.inputValue('#code');
+    assert.equal(await page.$eval('#work-file option:checked', (o) => o.textContent), 'machines/hop/hop.ugm');
+    await page.fill('#code', text.replace('glyph_row(id, addr[2:0], number(7)[3:0])', 'glyph_row(id, addr[2:0], 9)'));
+    await page.waitForSelector('#check:has-text("Applied to the running game")');
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    const after = await textColours(page);
+    assert.equal(after['ffffff'], undefined, JSON.stringify(after));
+    assert.equal(after['e04848'], playing['ffffff'], JSON.stringify(after));
+    assert.deepEqual(await pixelAt(page, 0, 16), RED);
+    // An error stays at its file and line, and the running game goes on.
+    await page.fill('#code', text.replace('fn kind_of(t: u8) -> u8 {', 'fn kind_of(t: u8) -> u8 { oops'));
+    await page.waitForSelector('#check[data-state="error"]');
+    assert.match((await page.textContent('#check'))!, /^machines\/hop\/hop\.ugm:\d+:\d+ /);
+    await page.fill('#code', text.replace('glyph_row(id, addr[2:0], number(7)[3:0])', 'glyph_row(id, addr[2:0], 9)'));
+    await page.waitForSelector('#check:has-text("Applied to the running game")');
+    // Exported, it is one file: the sources, the lenses, the content as painted, and the licence of the repository's
+    // files it holds; its comment names it and says who decides who gets it.
+    const [saved] = await Promise.all([page.waitForEvent('download'), page.click('#work-export')]);
+    assert.equal(saved.suggestedFilename(), 'My-game-from-Hop.zip');
+    const file = join(scratch, saved.suggestedFilename());
+    await saved.saveAs(file);
+    const bytes = readFileSync(file);
+    const files = unzip(bytes);
+    for (const name of ['machines/hop/hop.ugm', 'machines/hop/lenses.json', 'machines/hop/content.bin', 'machines/kit/display.ugm', 'LICENSE-MIT']) assert.ok(files.has(name), name);
+    assert.match(files.get('machines/hop/hop.ugm')!, /glyph_row\(id, addr\[2:0\], 9\)/);
+    const comment = bytes.subarray(bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06])) + 22).toString('utf8');
+    assert.match(comment, /^My game from Hop\nA game made in UGM\. Its maker decides who may see, play, use and share it\./);
+    assert.deepEqual(errors, []);
+    await context.close();
+
+    // Another person opens the file in Play: it becomes a game of their own, with the painted tile and the changed rule.
+    const other = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const theirs = await other.newPage();
+    const theirErrors: string[] = [];
+    theirs.on('pageerror', (e) => theirErrors.push(e.message));
+    await theirs.goto(`${server.url}play/`);
+    await theirs.setInputFiles('#file', file);
+    await theirs.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(theirs);
+    assert.equal(await theirs.textContent('#name'), 'My game from Hop');
+    await theirs.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    assert.deepEqual(await pixelAt(theirs, 0, 16), RED);
+    const title = await textColours(theirs);
+    assert.ok(title['e04848'] > 0 && title['ffffff'] === undefined, JSON.stringify(title));
+    await theirs.goto(`${server.url}play/`);
+    await theirs.waitForSelector('.shelf .card:has(h3:text-is("My game from Hop"))');
+    assert.deepEqual(theirErrors, []);
+    await other.close();
+  });
+
+  test('on a phone: a game starts from a template and its level is painted by touch', async () => {
+    const context = await browser.newContext({ ...devices['Pixel 7'] });
+    const page = await context.newPage();
+    await page.goto(`${server.url}play/?new=vault`);
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    await page.selectOption('#lens', 'levels');
+    await page.click('.lens-thumb[data-index="0"]');
+    // Tile 2 is a wall; the cell at row 2, column 2 of the first level is floor.
+    await page.tap('#lens-editor .lens-palette .lens-brush[data-value="2"]');
+    await page.tap('#lens-editor .lens-cell[data-path="0.2.2"]');
+    assert.equal(await page.getAttribute('#lens-editor .lens-cell[data-path="0.2.2"]', 'title'), '0.2.2: 2');
+    // The title screen copies the first level again every 16 frames: the wall shows there, at (16, 32) of the screen.
+    const wall = await pixelAt(page, 16, 16); // the same pixel of a wall in the first row of the level
+    await page.waitForFunction((w) => {
+      const c = document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement;
+      return Array.from(c.getContext('2d')!.getImageData(16, 32, 1, 1).data).join() === w.join();
+    }, wall);
     await context.close();
   });
 });
@@ -921,7 +1047,9 @@ describe('the site', () => {
     const shelves = await page.$$eval('.shelf', (ss) => ss.map((s) => [s.querySelector('h2')!.textContent, [...s.querySelectorAll('.card h3')].map((h) => h.textContent)]));
     const listed = machines();
     const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'Without a screen' } as const;
-    const expected = (Object.keys(titles) as (keyof typeof titles)[]).map((k) => [titles[k], listed.filter((m) => m.shelf === k).map((m) => m.about.name)]).filter(([, names]) => names.length > 0);
+    // Templates (listing.ts `About.template`) stand together under Make a game, before the shelves.
+    const expected = [['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
+      ...(Object.keys(titles) as (keyof typeof titles)[]).map((k) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name)]).filter(([, names]) => names.length > 0)];
     assert.deepEqual(shelves, expected);
     assert.equal(await page.isVisible('.card-claims'), false);
     await context.close();

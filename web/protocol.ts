@@ -34,7 +34,8 @@ export type ToRunner =
   // roots: the candidates, when known. lenses: the text of each lenses.json that came with the sources; the one whose
   // root is the opened root gives the description's lenses.
   // labels: what the about.json files say about the sources' components, for the machine's diagram (diagram.ts).
-  | { t: 'open'; sources: Source[]; root: string | null; roots: string[] | null; tier: TierChoice; lenses: string[]; labels: Labels }
+  // carry: start from the state of the open description where the two have the same state (runner.ts `open`).
+  | { t: 'open'; sources: Source[]; root: string | null; roots: string[] | null; tier: TierChoice; lenses: string[]; labels: Labels; carry: boolean }
   // Sent once the storages are loaded and before the first tick: the worker reads the content of every lens target
   // (the base), applies the mod to it, if one is given, and answers with 'contents'.
   | { t: 'start'; mod: Mod | null }
@@ -71,8 +72,9 @@ export type StateView = {
 };
 
 export type FromRunner =
-  // drawing: the machine's diagram, as markup (drawing.ts).
-  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string; tier: string; lenses: Lenses | null; lensError: string | null; drawing: string }
+  // drawing: the machine's diagram, as markup (drawing.ts). carried: with `carry`, how many registers and memories
+  // kept their values; otherwise null.
+  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string; tier: string; lenses: Lenses | null; lensError: string | null; drawing: string; carried: number | null }
   // The paths of the registers and memories whose values changed; memories of more than ACTIVITY_LIMIT elements, or
   // of elements wider than 32 bits, are not compared.
   | { t: 'activity'; changed: string[] }

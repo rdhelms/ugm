@@ -1,0 +1,406 @@
+// Vault: a puzzle game to start from, made in UGM. Walk the rooms one step at a time, take every gem, and reach the
+// exit. A key opens one door; a crate moves when pushed onto bare floor. Each level counts its moves.
+//
+// Everything a maker draws or tunes is the game's content (content.bin, a host media), not its rules, and lenses.json
+// shows it: the palette, the tiles, what each tile is, the levels, and the numbers. The rules read the content in
+// every frame, so a change to it shows at once on the title screen, and in play from the next level or retry.
+//
+// Buttons (bits of `buttons`): 0 left, 1 right, 2 up, 3 down, 4 start, 5 start the level again.
+
+component vault {
+  in buttons: u8;
+
+  inst video: display(COLS = 20, ROWS = 18, MAP_COLS = 32, MAP_ROWS = 32, SPRITES = 16, VBLANK = 10);
+  inst audio: sound(TICKS = 1635480, RATE = 24000);
+  inst input: pad;
+  inst rules: vault_rules;
+
+  host clock main(ticks = 1635480);  // 27258 ticks per frame, 60 frames per second
+  host video screen(memory = video.fb, width = 160, height = 144, frame = video.frame);
+  host audio speaker(samples = 24000, strobe = audio.strobe, channels = [audio.level]);
+  host media content(memory = rules.content);
+  host pad player(input = buttons, left = 0, right = 1, up = 2, down = 3, buttons = [4, 5], labels = ["Start", "Retry"]);
+
+  comb {
+    input.held = buttons;
+    input.frame = video.frame;
+    rules.frame = video.frame;
+    rules.held = buttons;
+    rules.pressed = input.pressed;
+
+    rules.cell = video.cell;
+    rules.pattern_addr = video.pattern_addr;
+    rules.sprite_index = video.sprite_index;
+    rules.color_index = video.color_index;
+    video.tile = rules.tile;
+    video.pattern = rules.pattern;
+    video.sprite = rules.sprite;
+    video.color = rules.color;
+    video.scroll_x = 0;
+    video.scroll_y = 0;
+
+    audio.wave0 = rules.wave0;
+    audio.step0 = rules.step0;
+    audio.volume0 = rules.volume0;
+    audio.wave1 = rules.wave1;
+    audio.step1 = rules.step1;
+    audio.volume1 = rules.volume1;
+    audio.wave2 = rules.wave2;
+    audio.step2 = rules.step2;
+    audio.volume2 = rules.volume2;
+    audio.wave3 = rules.wave3;
+    audio.step3 = rules.step3;
+    audio.volume3 = rules.volume3;
+  }
+}
+
+component vault_rules {
+  in frame: u1;          // 1: a frame has finished; the game takes its turn in this tick
+  in held: u8;           // the buttons held
+  in pressed: u8;        // the buttons that went down since the previous frame
+  in cell: u16;          // what the display asks for (display.ugm) ...
+  in pattern_addr: u16;
+  in sprite_index: u8;
+  in color_index: u8;
+  out tile: u16;         // ... and the answers
+  out pattern: u32;
+  out sprite: u32;
+  out color: u24;
+  out wave0: u2;         // the voices of the sound chip (sound.ugm)
+  out step0: u16;
+  out volume0: u4;
+  out wave1: u2;
+  out step1: u16;
+  out volume1: u4;
+  out wave2: u2;
+  out step2: u16;
+  out volume2: u4;
+  out wave3: u2;
+  out step3: u16;
+  out volume3: u4;
+
+  // The content, by byte offset:
+  //   PALETTE  16 colours, 0xRRGGBB in 3 bytes each, low byte first
+  //   TILES    32 tiles of 8 rows; a row is 4 bytes, low byte first, read as a row of a display pattern
+  //   KINDS    what each tile is, one byte each: FLOOR, WALL, GEM, KEY, DOOR, EXIT, CRATE or START
+  //   NUMBERS  the player's tile, the tile that a taken gem or key, an opened door or a moved crate leaves, the number
+  //            of levels (1 to 3), and the colour of text
+  //   LEVELS   3 levels, each 16 rows of 20 tile numbers; numbers from 32 to 126 show the font's characters
+  mem content: u8[2068];
+  const PALETTE: u16 = 0;
+  const TILES: u16 = 48;
+  const KINDS: u16 = 1072;
+  const NUMBERS: u16 = 1104;
+  const LEVELS: u16 = 1108;
+
+  const FLOOR: u8 = 0;
+  const WALL: u8 = 1;
+  const GEM: u8 = 2;
+  const KEY: u8 = 3;
+  const DOOR: u8 = 4;
+  const EXIT: u8 = 5;
+  const CRATE: u8 = 6;
+  const START: u8 = 7;
+
+  const BOOT: u3 = 0;
+  const TITLE: u3 = 1;
+  const PLAY: u3 = 2;
+  const CLEAR: u3 = 3;
+  const DONE: u3 = 4;
+
+  mem map: u16[1024];      // 32 x 32 tiles, see display.ugm: rows 0 and 1 are text, rows 2 to 17 the level
+  mem level: u8[320];      // the level being played, as it is now
+  reg state: u3;
+  reg stage: u8;           // which level, from 0
+  reg px: u8;              // the player's cell
+  reg py: u8;
+  reg facing: u1;          // 1: the player faces left
+  reg gems: u8;            // gems left to take
+  reg keys: u8;            // keys held
+  reg moves: u16;
+  reg wait: u8;            // frames before the next level
+  reg step: u4;            // frames left of the step sound
+  reg bump: u4;            // frames left of the bump sound
+  reg chime: u4;           // frames left of the sound of taking something
+  reg song: u6;            // frames left of the tune at the end of a level
+  reg frames: u4;          // counts frames: the title screen copies the first level again every 16 frames
+
+  // Lines of text, 20 characters each.
+  const LINES: u8[120] = [
+    "       VAULT        ",
+    "    PRESS START     ",
+    "LEVEL 1   MOVES 000 ",
+    "GEMS 00   KEYS 0    ",
+    "      CLEARED!      ",
+    "  ALL LEVELS CLEAR  ",
+  ];
+  const NAME: u8 = 0;
+  const PRESS: u8 = 1;
+  const TOP: u8 = 2;
+  const BOTTOM: u8 = 3;
+  const CLEARED: u8 = 4;
+  const FINISHED: u8 = 5;
+
+  // The tune at the end of a level: a note of NOTE_STEP for every 8 frames.
+  const TUNE: u8[6] = [48, 52, 55, 60, 55, 60];
+
+  fn number(i: u16) -> u8 {
+    return content[NUMBERS + i];
+  }
+
+  fn kind_of(t: u8) -> u8 {
+    return content[KINDS + zext(t[4:0], 16)];
+  }
+
+  fn levels() -> u8 {
+    let n: u8 = number(2);
+    return n == 0 ? 1 : n > 3 ? 3 : n;
+  }
+
+  // ----- what the display asks for ------------------------------------------------------------------------------
+
+  fn pattern_row(addr: u16) -> u32 {
+    let id: u8 = addr[10:3];
+    if id < 32 {
+      let at: u16 = TILES + zext(id, 16) * 32 + zext(addr[2:0], 16) * 4;
+      return cat(content[at + 3], content[at + 2], content[at + 1], content[at]);
+    }
+    return glyph_row(id, addr[2:0], number(3)[3:0]);
+  }
+
+  fn colour(i: u8) -> u24 {
+    let at: u16 = PALETTE + zext(i[3:0], 16) * 3;
+    return cat(content[at + 2], content[at + 1], content[at]);
+  }
+
+  fn sprite_attr(i: u8) -> u32 {
+    if i != 0 || state == BOOT || state == DONE {
+      return 0;
+    }
+    let sx: u8 = px * 8 + 8;        // + 8: see the sprite format in display.ugm
+    let sy: u8 = py * 8 + 16 + 8;   // the level starts at the third row of tiles
+    return cat(1'b1, 2'd0, facing, 4'd0, number(0), sy, sx);
+  }
+
+  comb {
+    tile = map[cell];
+    pattern = pattern_row(pattern_addr);
+    sprite = sprite_attr(sprite_index);
+    color = colour(color_index);
+
+    wave0 = TRIANGLE;
+    step0 = NOTE_STEP[40];
+    volume0 = step;
+    wave1 = SQUARE;
+    step1 = NOTE_STEP[19];
+    volume1 = bump;
+    wave2 = SQUARE;
+    step2 = NOTE_STEP[64 + zext(8 - chime, 8) * 2];
+    volume2 = chime;
+    wave3 = SQUARE;
+    step3 = NOTE_STEP[TUNE[(47 - zext(song, 8)) / 8]];
+    volume3 = song == 0 ? 0 : 6;
+  }
+
+  // ----- the game, once per frame -------------------------------------------------------------------------------
+
+  tick {
+    if frame == 1 {
+      match state {
+        BOOT => { title(); }
+        TITLE => {
+          if frames == 0 {
+            load(0);
+          }
+          if pressed[4] == 1 {
+            begin(0);
+          }
+        }
+        PLAY => { play(); }
+        CLEAR => {
+          if wait != 0 {
+            wait = wait - 1;
+          } else if stage + 1 < levels() {
+            begin(stage + 1);
+          } else {
+            state = DONE;
+            text(0, FINISHED);
+            text(1, PRESS);
+          }
+        }
+        _ => {
+          if pressed[4] == 1 {
+            title();
+          }
+        }
+      }
+      if step != 0 {
+        step = step - 1;
+      }
+      if bump != 0 {
+        bump = bump - 1;
+      }
+      if chime != 0 {
+        chime = chime - 1;
+      }
+      if song != 0 {
+        song = song - 1;
+      }
+      frames = frames + 1;
+    }
+  }
+
+  // Writes line `which` of LINES across map row `row`.
+  proc text(row: u16, which: u8) {
+    for i: u16 in 0 .. 20 {
+      map[row * 32 + i] = zext(LINES[zext(which, 16) * 20 + i], 16);
+    }
+  }
+
+  // Writes the last `count` decimal digits of `value`, ending before map entry `end`.
+  proc digits(end: u16, value: u16, count: u16) {
+    var v: u16 = value;
+    for i: u16 in 0 .. 3 {
+      if i < count {
+        map[end - 1 - i] = 0x30 + v % 10;
+        v = v / 10;
+      }
+    }
+  }
+
+  // Shows cell i of the level.
+  proc draw(i: u16) {
+    map[(i / 20 + 2) * 32 + i % 20] = zext(level[i], 16);
+  }
+
+  // Copies level n from the content into `level`: the player starts at its first START cell, which the tile that
+  // things leave behind replaces.
+  proc load(n: u8) {
+    gems = 0;
+    for i: u16 in 0 .. 320 {
+      let t: u8 = content[LEVELS + zext(n, 16) * 320 + i];
+      let k: u8 = kind_of(t);
+      level[i] = k == START ? number(1) : t;
+      if k == START {
+        px = (i % 20)[7:0];
+        py = (i / 20)[7:0];
+      }
+      if k == GEM {
+        gems = gems + 1;
+      }
+      draw(i);
+    }
+  }
+
+  proc title() {
+    state = TITLE;
+    facing = 0;
+    text(0, NAME);
+    text(1, PRESS);
+    load(0);
+  }
+
+  proc begin(n: u8) {
+    state = PLAY;
+    stage = n;
+    keys = 0;
+    moves = 0;
+    load(n);
+    text(0, TOP);
+    text(1, BOTTOM);
+    map[6] = 0x31 + zext(n, 16);
+    hud();
+  }
+
+  proc hud() {
+    digits(19, moves, 3);
+    digits(32 + 7, zext(gems, 16), 2);
+    digits(32 + 16, zext(keys, 16), 1);
+  }
+
+  // Whether cell (x, y) is in the level.
+  fn inside(x: u8, y: u8) -> u1 {
+    return x < 20 && y < 16;
+  }
+
+  fn cell_at(x: u8, y: u8) -> u16 {
+    return zext(y, 16) * 20 + zext(x, 16);
+  }
+
+  proc play() {
+    if pressed[5] == 1 {
+      begin(stage);
+      return;
+    }
+    var dx: u8 = 0;
+    var dy: u8 = 0;
+    if pressed[0] == 1 {
+      dx = 255;
+      facing = 1;
+    } else if pressed[1] == 1 {
+      dx = 1;
+      facing = 0;
+    } else if pressed[2] == 1 {
+      dy = 255;
+    } else if pressed[3] == 1 {
+      dy = 1;
+    } else {
+      return;
+    }
+    let tx: u8 = px + dx;
+    let ty: u8 = py + dy;
+    if inside(tx, ty) == 0 {
+      bump = 8;
+      return;
+    }
+    let t: u16 = cell_at(tx, ty);
+    let k: u8 = kind_of(level[t]);
+    var go: u1 = 1;
+    if k == WALL {
+      go = 0;
+    } else if k == DOOR {
+      if keys == 0 {
+        go = 0;
+      } else {
+        keys = keys - 1;
+        level[t] = number(1);
+        chime = 8;
+      }
+    } else if k == CRATE {
+      let bx: u8 = tx + dx;
+      let by: u8 = ty + dy;
+      if inside(bx, by) == 1 && kind_of(level[cell_at(bx, by)]) == FLOOR {
+        let b: u16 = cell_at(bx, by);
+        level[b] = level[t];
+        level[t] = number(1);
+        draw(b);
+      } else {
+        go = 0;
+      }
+    } else if k == GEM {
+      gems = gems - 1;
+      level[t] = number(1);
+      chime = 8;
+    } else if k == KEY {
+      keys = keys + 1;
+      level[t] = number(1);
+      chime = 8;
+    }
+    if go == 0 {
+      bump = 8;
+      return;
+    }
+    draw(t);
+    px = tx;
+    py = ty;
+    step = 4;
+    moves = moves == 999 ? 999 : moves + 1;
+    hud();
+    if kind_of(level[t]) == EXIT && gems == 0 {
+      state = CLEAR;
+      wait = 90;
+      song = 47;
+      text(1, CLEARED);
+    }
+  }
+}

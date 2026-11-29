@@ -1,0 +1,158 @@
+{
+  "machine": "hop",
+  "root": "hop",
+  "content": {
+    "content": "content.bin"
+  },
+  "lenses": [
+    {
+      "name": "palette",
+      "target": {
+        "storage": "content"
+      },
+      "at": 0,
+      "view": {
+        "array": 16,
+        "stride": 24,
+        "of": {
+          "rgb": 8
+        }
+      }
+    },
+    {
+      "name": "tiles",
+      "target": {
+        "storage": "content"
+      },
+      "at": 384,
+      "indexes": "palette",
+      "view": {
+        "array": 32,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 32,
+          "of": {
+            "array": 8,
+            "stride": -4,
+            "start": 28,
+            "of": {
+              "uint": 4
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "what each tile is",
+      "target": {
+        "storage": "content"
+      },
+      "at": 8576,
+      "one_per": "tiles",
+      "view": {
+        "array": 32,
+        "stride": 8,
+        "of": {
+          "enum": {
+            "uint": 8
+          },
+          "names": {
+            "0": "empty",
+            "1": "solid",
+            "2": "coin",
+            "3": "hazard",
+            "4": "goal",
+            "5": "start"
+          }
+        }
+      }
+    },
+    {
+      "name": "level",
+      "target": {
+        "storage": "content"
+      },
+      "at": 8896,
+      "indexes": "tiles",
+      "view": {
+        "array": 16,
+        "stride": 160,
+        "of": {
+          "array": 20,
+          "stride": 8,
+          "of": {
+            "uint": 8
+          }
+        }
+      }
+    },
+    {
+      "name": "numbers",
+      "target": {
+        "storage": "content"
+      },
+      "at": 8832,
+      "view": {
+        "record": [
+          {
+            "name": "run speed",
+            "at": 0,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "jump strength",
+            "at": 8,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "gravity",
+            "at": 16,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "fall limit",
+            "at": 24,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "player tile",
+            "at": 32,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "tile left by a coin",
+            "at": 40,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "lives",
+            "at": 48,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "colour of text",
+            "at": 56,
+            "of": {
+              "uint": 4
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

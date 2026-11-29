@@ -11,7 +11,8 @@ import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import { machineDesign, machineSources, root } from './load.ts';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { decode, parseLenses, type Lenses } from '../src/lens.ts';
 import { applyMod, checkMod, fingerprint, MOD_FORMAT, readContents, writeContents, type Mod } from '../src/mod.ts';
 
@@ -91,6 +92,51 @@ const GAMES: Game[] = [
   },
 ];
 
+// The templates, games made to start new games from, whose art, levels and numbers are their content (content.bin).
+const HOP: Game = {
+  // Start, then run right: take the first coin and fall into the spikes beyond it.
+  dir: 'hop',
+  script: [[10, START], [11, 0], [20, 2]],
+  frames: 100,
+  hash: '19192e57a58ba022d1c2d2b79c7e9185f397c0e9546781c2f755d9ee5d3a24da',
+  check: (s) => {
+    assert.equal(s.machine.reg('rules.state'), 2n, 'the game is being played');
+    assert.equal(s.machine.reg('rules.coins'), 1n);
+    assert.equal(s.machine.reg('rules.total'), 9n);
+    assert.equal(s.machine.reg('rules.lives'), 2n, 'the spikes took a life');
+  },
+};
+const VAULT: Game = {
+  // Start, then clear all three levels, one step every 4 frames.
+  dir: 'vault',
+  script: [[10, START], [11, 0],
+    ...route('RRRRRRRRRRRRDDDLDDDLLDLLLLLLLLLUUUDDDDDRRRRRRRRRRRDDLLUUUUUUULLLL', 20, 4),
+    ...route('RRRRRDDDRRURRURRRRRLLLLLLLDDLLLLLDDDDDDRRRRRRRRDLLLLLLLLUUUUUUURRRRRDRRDDDRRRUUUDDDLLLLLUUUULLLLLDDRRRDDDDDDDRRRRRRR', 400, 4),
+    ...route('RRRDDDDDDDLLLUURDDRRUUUUURRRURRRRRRULLUDDDDDDRRRRRLLLLLUULLUULLLLLDDDDDDDDRRRLLLLLDDRRUUUUUUUUURRRURRRRDDDDRDDDDRDDRRR', 1000, 4)],
+  frames: 1600,
+  hash: 'c47d280fd7c0b67c60ba851f55f567bd699fe0252927aa50b02e172bc1ee4de9',
+  check: (s) => {
+    assert.equal(s.machine.reg('rules.state'), 4n, 'every level is cleared');
+    assert.equal(s.machine.reg('rules.moves'), 118n, 'the last level took 118 moves');
+  },
+};
+GAMES.push(HOP, VAULT);
+
+// The machine's own content, which the host loads before the first tick (lens.ts `Lenses.content`).
+function contentOf(dir: string): { name: string; bytes: Uint8Array }[] {
+  const file = join(root, 'machines', dir, 'lenses.json');
+  if (!existsSync(file)) return [];
+  const content = (JSON.parse(readFileSync(file, 'utf8')) as { content?: Record<string, string> }).content ?? {};
+  return Object.entries(content).map(([name, f]) => ({ name, bytes: new Uint8Array(readFileSync(join(root, 'machines', dir, f))) }));
+}
+
+// A Session of a game's root on `tier`, with its own content loaded.
+function sessionOf(d: Design, dir: string, tier: Tier): Session {
+  const s = new Session(d, tier);
+  for (const c of contentOf(dir)) s.load(c.name, c.bytes);
+  return s;
+}
+
 // A script that presses one direction of `steps` (L, R, U, D) every `every` frames from frame `from`, each for one
 // frame.
 function route(steps: string, from: number, every: number): Script {
@@ -104,7 +150,7 @@ for (const g of GAMES) {
   test(`${g.dir}: a scripted game gives its golden state hash, with picture, sound and save memory`, (t) => {
     const d = design();
     assert.deepEqual(d.host.clock, { num: BigInt(TICKS_PER_SECOND), den: 1n });
-    const s = new Session(d, compiled);
+    const s = sessionOf(d, g.dir, compiled);
     const start = performance.now();
     const out = play(s, g.script, g.frames);
     const seconds = (performance.now() - start) / 1000;
@@ -123,7 +169,7 @@ for (const g of GAMES) {
   test(`${g.dir}: snapshots restore exactly, on either tier`, () => {
     const d = design();
     const half = Math.floor(g.frames / 2);
-    const a = new Session(d, compiled);
+    const a = sessionOf(d, g.dir, compiled);
     play(a, g.script, half);
     const snap = a.snapshot();
     play(a, g.script, g.frames - half, half);
@@ -145,7 +191,10 @@ for (const g of GAMES) {
       const d = design();
       // The script's presses moved to the first frames, so that the short lockstep run covers playing, not only the
       // title: start at frame 1, then each later press one frame after the one before.
-      const log = g.script.slice(0, 6).map(([, v], k) => ({ tick: FRAME * (k + 1), kind: 'input' as const, name: 'buttons', value: BigInt(v) }));
+      const log = [
+        ...contentOf(g.dir).map((c) => ({ tick: 0, kind: 'load' as const, name: c.name, bytes: c.bytes })),
+        ...g.script.slice(0, 6).map(([, v], k) => ({ tick: FRAME * (k + 1), kind: 'input' as const, name: 'buttons', value: BigInt(v) })),
+      ];
       const r = lockstep(d, tier as Tier, log, FRAME * 8, { every: 997 });
       if (r) assert.fail(describe(r));
     });
@@ -244,7 +293,8 @@ test('kit: a display draws its map, its sprites in number order, and scrolls', (
 
 // ----- levels, linked ----------------------------------------------------------------------------------------------
 
-for (const g of GAMES) {
+// The games described at two levels: their rules alone, one tick per frame, linked to the whole game (link.ugm).
+for (const g of GAMES.filter((x) => existsSync(join(root, 'machines', x.dir, 'link.ugm')))) {
   test(`${g.dir}: the rules at one tick per frame agree with the whole game at every frame of scripted play`, (t) => {
     const link = elaborateLink(machineSources(g.dir), `${g.dir}_frames`);
     const lower = compiled(link.lower);

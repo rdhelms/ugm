@@ -720,3 +720,44 @@ input.text {
 .machine-section > .section-title { margin: 40px 0 28px; }
 .machine-section + .machine-section { margin-bottom: 72px; }
 @media (max-width: 719px) { .dg-frame { padding: 14px 4px; } }
+
+/* Making a game: on a wide window, the game runs beside the tools that change it, and stays in view while they
+   scroll. */
+@media (min-width: 1100px) {
+  body.making #player { max-width: 1520px; display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); column-gap: 24px; align-items: start; }
+  body.making #player > .player-head { grid-column: 1 / -1; }
+  body.making #play { grid-column: 1; grid-row: 2; position: sticky; top: 68px; z-index: 1; background: var(--bg); padding-bottom: 8px; }
+  body.making #screens { max-height: calc(100svh - 220px); }
+  body.making #hint { grid-column: 1; grid-row: 3; }
+  body.making #player > .tools { grid-column: 2; grid-row: 2 / span 3; grid-template-columns: minmax(0, 1fr); margin-top: 0; }
+}
+/* While making a game, its content comes before its code. */
+body.making #lens-panel { order: -1; }
+.toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.toggle input { accent-color: var(--accent); margin: 0; }
+
+/* The lens editors' pictures (lensview.ts): tiles, levels, and colours. */
+.lens-picture { display: block; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; }
+.lens-grid.pictured { gap: 0; }
+.lens-grid.pictured .lens-cell { border-radius: 0; box-shadow: inset 0 0 0 0.5px rgba(127, 127, 127, 0.25); }
+.lens-cell .lens-picture { pointer-events: none; }
+.lens-brush.pictured { padding: 0 8px 0 4px; }
+.lens-brush.pictured .lens-swatch { width: 22px; height: 22px; overflow: hidden; border-radius: 3px; }
+.lens-brush-label { font-family: var(--mono); font-size: 11.5px; }
+.lens-sheet { display: grid; gap: 12px; }
+.lens-thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
+.lens-thumb { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted); cursor: pointer; position: relative; }
+.lens-thumb .lens-picture { width: auto; height: 32px; }
+.lens-thumb[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); color: var(--accent); }
+.lens-thumb.changed::after { content: ""; position: absolute; right: 3px; top: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--fg); }
+.lens-thumb-label { font: 11px var(--mono); }
+.lens-chosen-title { margin: 0 0 8px; font-weight: 600; font-size: 13px; }
+.lens-colours { display: flex; flex-wrap: wrap; gap: 8px; }
+.lens-colour { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
+.lens-colour .lens-index { padding: 0; }
+.lens-rgb { width: 40px; height: 32px; padding: 2px; cursor: pointer; }
+.lens-pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.lens-pair { display: flex; align-items: center; gap: 6px; }
+.lens-pair .lens-index { min-width: 1.6em; padding: 0; }
+.lens-pair .lens-picture { width: 24px; height: 24px; flex: none; border-radius: 3px; }
+.lens-pair .lens-input { flex: 1; }

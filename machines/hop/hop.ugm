@@ -1,0 +1,419 @@
+// Hop: a platform game to start from, made in UGM. Run and jump across the level, take every coin, and reach the
+// flag. Spikes and falling off the bottom cost a life.
+//
+// Everything a maker draws or tunes is the game's content (content.bin, a host media), not its rules, and lenses.json
+// shows it: the palette, the tiles, what each tile is, the level, and the numbers. The rules read the content in
+// every frame, so a change to it shows at once.
+//
+// Buttons (bits of `buttons`): 0 left, 1 right, 2 up (jump), 4 jump, 5 start.
+
+component hop {
+  in buttons: u8;
+
+  inst video: display(COLS = 20, ROWS = 18, MAP_COLS = 32, MAP_ROWS = 32, SPRITES = 16, VBLANK = 10);
+  inst audio: sound(TICKS = 1635480, RATE = 24000);
+  inst input: pad;
+  inst rules: hop_rules;
+
+  host clock main(ticks = 1635480);  // 27258 ticks per frame, 60 frames per second
+  host video screen(memory = video.fb, width = 160, height = 144, frame = video.frame);
+  host audio speaker(samples = 24000, strobe = audio.strobe, channels = [audio.level]);
+  host media content(memory = rules.content);
+  host pad player(input = buttons, left = 0, right = 1, up = 2, buttons = [4, 5], labels = ["Jump", "Start"]);
+
+  comb {
+    input.held = buttons;
+    input.frame = video.frame;
+    rules.frame = video.frame;
+    rules.held = buttons;
+    rules.pressed = input.pressed;
+
+    rules.cell = video.cell;
+    rules.pattern_addr = video.pattern_addr;
+    rules.sprite_index = video.sprite_index;
+    rules.color_index = video.color_index;
+    video.tile = rules.tile;
+    video.pattern = rules.pattern;
+    video.sprite = rules.sprite;
+    video.color = rules.color;
+    video.scroll_x = 0;
+    video.scroll_y = 0;
+
+    audio.wave0 = rules.wave0;
+    audio.step0 = rules.step0;
+    audio.volume0 = rules.volume0;
+    audio.wave1 = rules.wave1;
+    audio.step1 = rules.step1;
+    audio.volume1 = rules.volume1;
+    audio.wave2 = rules.wave2;
+    audio.step2 = rules.step2;
+    audio.volume2 = rules.volume2;
+    audio.wave3 = rules.wave3;
+    audio.step3 = rules.step3;
+    audio.volume3 = rules.volume3;
+  }
+}
+
+component hop_rules {
+  in frame: u1;          // 1: a frame has finished; the game takes its turn in this tick
+  in held: u8;           // the buttons held
+  in pressed: u8;        // the buttons that went down since the previous frame
+  in cell: u16;          // what the display asks for (display.ugm) ...
+  in pattern_addr: u16;
+  in sprite_index: u8;
+  in color_index: u8;
+  out tile: u16;         // ... and the answers
+  out pattern: u32;
+  out sprite: u32;
+  out color: u24;
+  out wave0: u2;         // the voices of the sound chip (sound.ugm)
+  out step0: u16;
+  out volume0: u4;
+  out wave1: u2;
+  out step1: u16;
+  out volume1: u4;
+  out wave2: u2;
+  out step2: u16;
+  out volume2: u4;
+  out wave3: u2;
+  out step3: u16;
+  out volume3: u4;
+
+  // The content, by byte offset:
+  //   PALETTE  16 colours, 0xRRGGBB in 3 bytes each, low byte first
+  //   TILES    32 tiles of 8 rows; a row is 4 bytes, low byte first, read as a row of a display pattern
+  //   KINDS    what each tile is, one byte each: EMPTY, SOLID, COIN, HAZARD, GOAL or START
+  //   NUMBERS  run speed and jump strength (sixteenths of a pixel per frame), gravity (sixteenths of a pixel per frame
+  //            per frame), fall limit (sixteenths of a pixel per frame), the player's tile, the tile that a taken coin
+  //            leaves, lives, and the colour of text
+  //   LEVEL    16 rows of 20 tile numbers; numbers from 32 to 126 show the font's characters
+  mem content: u8[1432];
+  const PALETTE: u16 = 0;
+  const TILES: u16 = 48;
+  const KINDS: u16 = 1072;
+  const NUMBERS: u16 = 1104;
+  const LEVEL: u16 = 1112;
+
+  const EMPTY: u8 = 0;
+  const SOLID: u8 = 1;
+  const COIN: u8 = 2;
+  const HAZARD: u8 = 3;
+  const GOAL: u8 = 4;
+  const START: u8 = 5;
+
+  const BOOT: u2 = 0;
+  const TITLE: u2 = 1;
+  const PLAY: u2 = 2;
+  const END: u2 = 3;
+
+  mem map: u16[1024];      // 32 x 32 tiles, see display.ugm: rows 0 and 1 are text, rows 2 to 17 the level
+  mem taken: u1[320];      // the coins taken in this game
+  reg state: u2;
+  reg x: u16;              // the player's left edge in the level, in sixteenths of a pixel
+  reg y: u16;              // the player's top edge in the level, in sixteenths of a pixel
+  reg vy: u16;             // the player's speed downwards, in sixteenths of a pixel per frame (two's complement)
+  reg ground: u1;          // 1: the player stands on something solid
+  reg facing: u1;          // 1: the player faces left
+  reg coins: u8;           // coins taken
+  reg total: u8;           // coins in the level
+  reg lives: u8;
+  reg won: u1;
+  reg hurt: u8;            // frames for which the player blinks after losing a life
+  reg leap: u4;            // frames left of the jump sound
+  reg chime: u4;           // frames left of the coin sound
+  reg crash: u5;           // frames left of the sound of losing a life
+  reg song: u6;            // frames left of the tune at the end
+  reg redraw: u4;          // the row of the level that this frame shows again
+
+  // Lines of text, 20 characters each.
+  const LINES: u8[140] = [
+    "        HOP         ",
+    "   PRESS JUMP: GO   ",
+    "COINS 00/00  LIVES 0",
+    "                    ",
+    "   YOU REACHED IT!  ",
+    "     GAME  OVER     ",
+    "  PRESS JUMP AGAIN  ",
+  ];
+  const NAME: u8 = 0;
+  const PRESS: u8 = 1;
+  const STATUS: u8 = 2;
+  const BLANK: u8 = 3;
+  const WON: u8 = 4;
+  const LOST: u8 = 5;
+  const AGAIN: u8 = 6;
+
+  // The tune at the end: a note of NOTE_STEP for every 8 frames.
+  const TUNE: u8[8] = [48, 52, 55, 60, 0, 55, 60, 0];
+
+  fn number(i: u16) -> u8 {
+    return content[NUMBERS + i];
+  }
+
+  fn kind_of(t: u8) -> u8 {
+    return content[KINDS + zext(t[4:0], 16)];
+  }
+
+  // The tile at level cell i, as the game shows it now.
+  fn tile_of(i: u16) -> u8 {
+    let t: u8 = content[LEVEL + i];
+    return taken[i] == 1 || kind_of(t) == START ? number(5) : t;
+  }
+
+  // What is at pixel (px, py) of the level. Left and right of the level is solid; above and below it, empty.
+  fn kind_at(px: u16, py: u16) -> u8 {
+    if px >= 160 {
+      return SOLID;
+    }
+    if py >= 128 {
+      return EMPTY;
+    }
+    return kind_of(tile_of((py >> 3) * 20 + (px >> 3)));
+  }
+
+  // Whether the player, with its top-left pixel at (px, py), overlaps anything solid.
+  fn blocked(px: u16, py: u16) -> u1 {
+    return kind_at(px + 1, py) == SOLID || kind_at(px + 6, py) == SOLID || kind_at(px + 1, py + 7) == SOLID || kind_at(px + 6, py + 7) == SOLID;
+  }
+
+  // ----- what the display asks for ------------------------------------------------------------------------------
+
+  fn pattern_row(addr: u16) -> u32 {
+    let id: u8 = addr[10:3];
+    if id < 32 {
+      let at: u16 = TILES + zext(id, 16) * 32 + zext(addr[2:0], 16) * 4;
+      return cat(content[at + 3], content[at + 2], content[at + 1], content[at]);
+    }
+    return glyph_row(id, addr[2:0], number(7)[3:0]);
+  }
+
+  fn colour(i: u8) -> u24 {
+    let at: u16 = PALETTE + zext(i[3:0], 16) * 3;
+    return cat(content[at + 2], content[at + 1], content[at]);
+  }
+
+  fn sprite_attr(i: u8) -> u32 {
+    if i != 0 || state == BOOT || hurt[2] == 1 {
+      return 0;
+    }
+    let sx: u16 = (x >> 4) + 8;        // + 8: see the sprite format in display.ugm
+    let sy: u16 = (y >> 4) + 16 + 8;   // the level starts at the third row of tiles
+    return cat(1'b1, 2'd0, facing, 4'd0, number(4), sy[7:0], sx[7:0]);
+  }
+
+  comb {
+    tile = map[cell];
+    pattern = pattern_row(pattern_addr);
+    sprite = sprite_attr(sprite_index);
+    color = colour(color_index);
+
+    wave0 = SQUARE;
+    step0 = NOTE_STEP[36 + zext(12 - leap, 8) * 2];
+    volume0 = leap == 0 ? 0 : 6;
+    wave1 = SQUARE;
+    step1 = NOTE_STEP[64 + zext(8 - chime, 8) * 2];
+    volume1 = chime;
+    wave2 = NOISE;
+    step2 = 0x1000 + zext(crash, 16) * 0x200;
+    volume2 = crash[4:1];
+    wave3 = TRIANGLE;
+    step3 = NOTE_STEP[TUNE[(47 - zext(song, 8)) / 6]];
+    volume3 = song == 0 || TUNE[(47 - zext(song, 8)) / 6] == 0 ? 0 : 10;
+  }
+
+  // ----- the game, once per frame -------------------------------------------------------------------------------
+
+  tick {
+    if frame == 1 {
+      match state {
+        BOOT => { title(); }
+        TITLE => {
+          if redraw == 0 {
+            spawn();
+          }
+          if pressed[4] == 1 || pressed[5] == 1 || pressed[2] == 1 {
+            begin();
+          }
+        }
+        PLAY => { play(); }
+        _ => {
+          if song == 0 && (pressed[4] == 1 || pressed[5] == 1) {
+            title();
+          }
+        }
+      }
+      if hurt != 0 {
+        hurt = hurt - 1;
+      }
+      if leap != 0 {
+        leap = leap - 1;
+      }
+      if chime != 0 {
+        chime = chime - 1;
+      }
+      if crash != 0 {
+        crash = crash - 1;
+      }
+      if song != 0 {
+        song = song - 1;
+      }
+      draw(zext(redraw, 16));
+      redraw = redraw + 1;
+    }
+  }
+
+  // Writes line `which` of LINES across map row `row`.
+  proc text(row: u16, which: u8) {
+    for i: u16 in 0 .. 20 {
+      map[row * 32 + i] = zext(LINES[zext(which, 16) * 20 + i], 16);
+    }
+  }
+
+  // Writes `value` (below 100) as two decimal digits at map entry `at`.
+  proc digits(at: u16, value: u8) {
+    map[at] = 0x30 + zext(value / 10 % 10, 16);
+    map[at + 1] = 0x30 + zext(value % 10, 16);
+  }
+
+  // Shows row r of the level as it is now, below the two rows of text. One row is shown again in each frame, so a
+  // change to the content shows within 16 frames.
+  proc draw(r: u16) {
+    for c: u16 in 0 .. 20 {
+      map[(r + 2) * 32 + c] = zext(tile_of(r * 20 + c), 16);
+    }
+    if state == PLAY {
+      digits(6, coins);
+      digits(9, total);
+      map[19] = 0x30 + zext(lives % 10, 16);
+    }
+  }
+
+  proc title() {
+    state = TITLE;
+    hurt = 0;
+    text(0, NAME);
+    text(1, PRESS);
+    spawn();
+  }
+
+  // Puts the player at the level's first START cell (or its top-left corner), standing still.
+  proc spawn() {
+    var at: u16 = 0;
+    var found: u1 = 0;
+    for i: u16 in 0 .. 320 {
+      if found == 0 && kind_of(content[LEVEL + i]) == START {
+        at = i;
+        found = 1;
+      }
+    }
+    x = (at % 20) * 128;
+    y = (at / 20) * 128;
+    vy = 0;
+    ground = 0;
+  }
+
+  proc begin() {
+    state = PLAY;
+    coins = 0;
+    total = 0;
+    for i: u16 in 0 .. 320 {
+      taken[i] = 0;
+      if kind_of(content[LEVEL + i]) == COIN {
+        total = total + 1;
+      }
+    }
+    lives = number(6) == 0 ? 1 : number(6);
+    facing = 0;
+    text(0, STATUS);
+    text(1, BLANK);
+    spawn();
+  }
+
+  proc play() {
+    // Across: the run speed, unless something solid is in the way.
+    let speed: u16 = zext(number(0), 16);
+    var nx: u16 = x;
+    if held[0] == 1 {
+      nx = x - speed;
+      facing = 1;
+    } else if held[1] == 1 {
+      nx = x + speed;
+      facing = 0;
+    }
+    if blocked(nx >> 4, y >> 4) == 0 {
+      x = nx;
+    }
+    // Up and down: a jump from the ground, then gravity up to the fall limit.
+    if ground == 1 && (pressed[4] == 1 || pressed[2] == 1) {
+      vy = 0 - zext(number(1), 16);
+      leap = 12;
+    }
+    let limit: u16 = zext(number(3), 16);
+    vy = vy + zext(number(2), 16);
+    if vy[15] == 0 && vy > limit {
+      vy = limit;
+    }
+    let ny: u16 = y + vy;
+    ground = 0;
+    if vy[15] == 1 && ny[15] == 1 {
+      y = 0;  // the top of the level stops the player
+      vy = 0;
+    } else if blocked(x >> 4, ny >> 4) == 1 {
+      if vy[15] == 0 {
+        // Lands on top of the tile below.
+        y = ((((ny >> 4) + 7) >> 3) * 8 - 8) << 4;
+        ground = 1;
+      } else {
+        // Bumps its head on the tile above.
+        y = (((ny >> 4) >> 3) * 8 + 8) << 4;
+      }
+      vy = 0;
+    } else {
+      y = ny;
+    }
+    // Standing: something solid is right below.
+    if vy[15] == 0 && blocked(x >> 4, (y >> 4) + 1) == 1 {
+      y = (y >> 4) << 4;
+      vy = 0;
+      ground = 1;
+    }
+    // What the player's middle touches.
+    let cx: u16 = (x >> 4) + 4;
+    let cy: u16 = (y >> 4) + 4;
+    if (y >> 4) >= 128 {
+      lose();
+    } else {
+      let k: u8 = kind_at(cx, cy);
+      if k == COIN {
+        taken[(cy >> 3) * 20 + (cx >> 3)] = 1;
+        draw(cy >> 3);
+        coins = coins + 1;
+        chime = 8;
+      } else if k == HAZARD && hurt == 0 {
+        lose();
+      } else if k == GOAL && coins == total {
+        state = END;
+        won = 1;
+        song = 47;
+        text(0, WON);
+        text(1, AGAIN);
+      }
+    }
+  }
+
+  proc lose() {
+    crash = 30;
+    hurt = 60;
+    if lives > 1 {
+      lives = lives - 1;
+      spawn();
+    } else {
+      lives = 0;
+      state = END;
+      won = 0;
+      text(0, LOST);
+      text(1, AGAIN);
+      spawn();
+    }
+  }
+}

@@ -1,0 +1,136 @@
+{
+  "machine": "vault",
+  "root": "vault",
+  "content": {
+    "content": "content.bin"
+  },
+  "lenses": [
+    {
+      "name": "palette",
+      "target": {
+        "storage": "content"
+      },
+      "at": 0,
+      "view": {
+        "array": 16,
+        "stride": 24,
+        "of": {
+          "rgb": 8
+        }
+      }
+    },
+    {
+      "name": "tiles",
+      "target": {
+        "storage": "content"
+      },
+      "at": 384,
+      "indexes": "palette",
+      "view": {
+        "array": 32,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 32,
+          "of": {
+            "array": 8,
+            "stride": -4,
+            "start": 28,
+            "of": {
+              "uint": 4
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "what each tile is",
+      "target": {
+        "storage": "content"
+      },
+      "at": 8576,
+      "one_per": "tiles",
+      "view": {
+        "array": 32,
+        "stride": 8,
+        "of": {
+          "enum": {
+            "uint": 8
+          },
+          "names": {
+            "0": "floor",
+            "1": "wall",
+            "2": "gem",
+            "3": "key",
+            "4": "door",
+            "5": "exit",
+            "6": "crate",
+            "7": "start"
+          }
+        }
+      }
+    },
+    {
+      "name": "levels",
+      "target": {
+        "storage": "content"
+      },
+      "at": 8864,
+      "indexes": "tiles",
+      "view": {
+        "array": 3,
+        "stride": 2560,
+        "of": {
+          "array": 16,
+          "stride": 160,
+          "of": {
+            "array": 20,
+            "stride": 8,
+            "of": {
+              "uint": 8
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "numbers",
+      "target": {
+        "storage": "content"
+      },
+      "at": 8832,
+      "view": {
+        "record": [
+          {
+            "name": "player tile",
+            "at": 0,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "tile left behind",
+            "at": 8,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "levels",
+            "at": 16,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "colour of text",
+            "at": 24,
+            "of": {
+              "uint": 4
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

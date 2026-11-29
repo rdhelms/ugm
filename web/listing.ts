@@ -25,14 +25,16 @@ export function shelfOf(host: { video: unknown[]; media: { name: string; optiona
 //   parts    for each component that the directory's own sources declare, by its name: what the machine's diagram
 //            (diagram.ts) calls it (`name`), one sentence on what it does (`about`), and optionally what to call its
 //            memories and instances (`members`: member name -> name), where the description's own names are terse
+//   template for a game made in UGM that is meant as the start of new games: true. The library offers to start a new
+//            game as the person's own copy of it.
 export type PartAbout = { name: string; about: string; members: Record<string, string> };
-export type About = { machine: string; name: string; summary: string; games: string[]; partOf: string[]; parts: Record<string, PartAbout> };
+export type About = { machine: string; name: string; summary: string; games: string[]; partOf: string[]; parts: Record<string, PartAbout>; template: boolean };
 
 export function parseAbout(data: unknown, file: string): About {
   const fail = (why: string): never => { throw new Error(`${file}: ${why}`); };
   if (typeof data !== 'object' || data === null || Array.isArray(data)) fail('not an object');
   const o = data as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (!['machine', 'name', 'summary', 'games', 'partOf', 'parts'].includes(k)) fail(`unknown field "${k}"`);
+  for (const k of Object.keys(o)) if (!['machine', 'name', 'summary', 'games', 'partOf', 'parts', 'template'].includes(k)) fail(`unknown field "${k}"`);
   const text = (k: string): string => (typeof o[k] === 'string' && (o[k] as string).trim() !== '' ? (o[k] as string) : fail(`${k} is not a non-empty string`));
   const list = (k: string): string[] => {
     if (o[k] === undefined) return [];
@@ -50,7 +52,8 @@ export function parseAbout(data: unknown, file: string): About {
       .map(([m, n]) => [m, words(n, `parts.${component}.members.${m}`)]));
     parts[component] = { name: words(p.name, `parts.${component}.name`), about: words(p.about, `parts.${component}.about`), members };
   }
-  return { machine: text('machine'), name: text('name'), summary: text('summary'), games: list('games'), partOf: list('partOf'), parts };
+  if (o.template !== undefined && o.template !== true) fail('template is not true');
+  return { machine: text('machine'), name: text('name'), summary: text('summary'), games: list('games'), partOf: list('partOf'), parts, template: o.template === true };
 }
 
 // What the about.json files say about the components of some sources: the `parts` of every directory of machines/
