@@ -985,7 +985,7 @@ function workCard(w: Work): HTMLLIElement {
 // The shelves of the library, in order (listing.ts says which shelf a description stands on).
 const SHELF_TEXT: Record<Shelf, { title: string; note: string }> = {
   ready: { title: 'Ready to play', note: 'These work right away.' },
-  supply: { title: 'Bring your own game', note: 'You’ll need a game file you own. UGM doesn’t include any, and your file stays in your browser.' },
+  supply: { title: 'Bring your own game', note: 'You’ll need a game file you own. UGM doesn’t include games for these machines, and your file stays in your browser.' },
   inspect: { title: 'Without a screen', note: 'These don’t show a picture. Turn on Technical details to step through one and see what’s going on inside.' },
 };
 
