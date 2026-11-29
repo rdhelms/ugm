@@ -415,13 +415,9 @@ function buildPad(pad: Pad | null, typing: boolean): void {
     for (const d of DIRECTIONS) {
       const bit = pad.directions[d];
       if (bit === null) continue;
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('viewBox', '0 0 16 16');
-      svg.setAttribute('aria-hidden', 'true');
-      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('d', ARROW[d]);
-      svg.append(path);
-      cross.append(make('span', { className: `arm ${d}`, dataset: { direction: d, bit: String(bit) } }, svg));
+      const arm = make('span', { className: `arm ${d}`, dataset: { direction: d, bit: String(bit) } });
+      arm.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${ARROW[d]}"/></svg>`; // markup of constants only
+      cross.append(arm);
     }
     dirs.append(cross);
   }
