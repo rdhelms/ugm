@@ -1,6 +1,7 @@
 // The messages between the page (app.ts) and the worker that runs the Session (runner.ts).
 
 import type { HostInfo, Lenses, Mod, Source } from '../src/index.ts';
+import type { Labels } from './diagram.ts';
 import type { Pos } from '../src/syntax.ts';
 
 // A save state: a Session snapshot, and which Session of which description it was taken in.
@@ -25,12 +26,15 @@ export const TIERS: { choice: TierChoice; name: string; about: string }[] = [
   { choice: 'closure', name: 'closure tree', about: 'runs a tree of closures, checked against the reference' },
   { choice: 'compiled', name: 'compiled', about: 'runs code generated at build time, checked against the reference' },
 ];
+export const ACTIVITY_LIMIT = 262144;
+
 export const tierName = (choice: TierChoice): string => TIERS.find((t) => t.choice === choice)!.name;
 
 export type ToRunner =
   // roots: the candidates, when known. lenses: the text of each lenses.json that came with the sources; the one whose
   // root is the opened root gives the description's lenses.
-  | { t: 'open'; sources: Source[]; root: string | null; roots: string[] | null; tier: TierChoice; lenses: string[] }
+  // labels: what the about.json files say about the sources' components, for the machine's diagram (diagram.ts).
+  | { t: 'open'; sources: Source[]; root: string | null; roots: string[] | null; tier: TierChoice; lenses: string[]; labels: Labels }
   // Sent once the storages are loaded and before the first tick: the worker reads the content of every lens target
   // (the base), applies the mod to it, if one is given, and answers with 'contents'.
   | { t: 'start'; mod: Mod | null }
@@ -49,7 +53,10 @@ export type ToRunner =
   | { t: 'load'; name: string; bytes: Uint8Array }
   | { t: 'snapshot' }
   | { t: 'restore'; state: SaveState }
-  | { t: 'view'; memory: string | null; from: number; count: number };
+  | { t: 'view'; memory: string | null; from: number; count: number }
+  // Asks which registers and memories have changed since the last 'activity' (or since the description opened), and
+  // answers with 'activity'.
+  | { t: 'activity' };
 
 export type Value = { path: string; width: number; value: bigint };
 
@@ -64,7 +71,11 @@ export type StateView = {
 };
 
 export type FromRunner =
-  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string; tier: string; lenses: Lenses | null; lensError: string | null }
+  // drawing: the machine's diagram, as markup (drawing.ts).
+  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string; tier: string; lenses: Lenses | null; lensError: string | null; drawing: string }
+  // The paths of the registers and memories whose values changed; memories of more than ACTIVITY_LIMIT elements, or
+  // of elements wider than 32 bits, are not compared.
+  | { t: 'activity'; changed: string[] }
   | { t: 'choose'; roots: string[] } // the sources have more than one possible root component
   | { t: 'error'; message: string; at: Pos | null } // at: where in the sources, for an error in a description
   // Content by target key (lens.ts): before the mod, and as the machine starts. modError: why the mod was not applied.

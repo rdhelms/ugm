@@ -7,7 +7,9 @@ import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { roots } from './roots.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
-import { tierName } from './protocol.ts';
+import { ACTIVITY_LIMIT, tierName } from './protocol.ts';
+import { viewsOf, type Labels } from './diagram.ts';
+import { figureOf } from './drawing.ts';
 
 const scope = self as unknown as {
   postMessage(message: FromRunner, options?: { transfer: Transferable[] }): void;
@@ -97,7 +99,7 @@ function lensesFor(d: Design, texts: string[]): { lenses: Lenses | null; error: 
   return { lenses: null, error: null };
 }
 
-async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice, lensTexts: string[]): Promise<void> {
+async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice, lensTexts: string[], labels: Labels): Promise<void> {
   pause();
   let chosen = root;
   if (chosen === null) {
@@ -116,7 +118,10 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
   startSession(null);
   const s = session!;
   lastSave = new Map(s.info.save.map((x) => [x.name, sha256(s.read(x.name))]));
-  send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name, lenses: l.lenses, lensError: l.error });
+  const drawn = viewsOf(d, labels);
+  const top = drawn.views.find((v) => v.part === drawn.top);
+  const drawing = top ? figureOf(top.graph, 'play', `How ${drawn.top.title} is built`, null) : '';
+  send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name, lenses: l.lenses, lensError: l.error, drawing });
   status();
 }
 
@@ -266,6 +271,34 @@ function restore(state: SaveState): void {
   else status();
 }
 
+// The registers and memories that changed since the last call, read through the executor, so that it is the same on
+// every way of running a Design. The first call after a Session starts compares with the state it started in.
+let seen: { session: Session; regs: bigint[]; mems: (Uint32Array | null)[] } | null = null;
+function activity(): string[] {
+  const s = session!;
+  const d = s.design;
+  const m = s.machine;
+  const copy = (slot: number): Uint32Array | null => {
+    const x = d.mems[slot];
+    if (x.width > 32 || x.size > ACTIVITY_LIMIT) return null;
+    const into = new Uint32Array(x.size);
+    m.copyMemory(slot, into);
+    return into;
+  };
+  const regs = d.regs.map((_, i) => m.regValue(i));
+  const mems = d.mems.map((_, i) => copy(i));
+  const changed: string[] = [];
+  if (seen && seen.session === s) {
+    regs.forEach((v, i) => { if (v !== seen!.regs[i]) changed.push(d.regs[i].path); });
+    mems.forEach((v, i) => {
+      const was = seen!.mems[i];
+      if (v && was && v.some((x, k) => x !== was[k])) changed.push(d.mems[i].path);
+    });
+  }
+  seen = { session: s, regs, mems };
+  return changed;
+}
+
 // The declared state, read through the state tools so that it is the same on every way of running a Design.
 function view(memory: string | null, from: number, count: number): StateView {
   const s = session!;
@@ -351,7 +384,7 @@ scope.onmessage = (e) => {
 
 async function handle(m: ToRunner): Promise<void> {
   try {
-    if (m.t === 'open') return await open(m.sources, m.root, m.roots, m.tier, m.lenses);
+    if (m.t === 'open') return await open(m.sources, m.root, m.roots, m.tier, m.lenses, m.labels);
     if (m.t === 'check') return check(m.id, m.sources, m.root);
     if (!session) throw new Error('no description is open');
     switch (m.t) {
@@ -387,6 +420,8 @@ async function handle(m: ToRunner): Promise<void> {
         return restore(m.state);
       case 'view':
         return send({ t: 'view', view: view(m.memory, m.from, m.count) });
+      case 'activity':
+        return send({ t: 'activity', changed: activity() });
     }
   } catch (err) {
     send({ t: 'error', message: (err as Error).message, at: err instanceof DescriptionError ? err.pos : null });

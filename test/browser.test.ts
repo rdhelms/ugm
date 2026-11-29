@@ -750,6 +750,16 @@ describe('the site', () => {
     await phone.close();
   });
 
+  test('in Play, the machine\'s drawing lights the parts whose state changes while it runs', async () => {
+    const context = await technicalContext();
+    const page = await openApp(context, '?machine=glide');
+    await page.click('#drawing-panel summary');
+    await page.waitForSelector('#drawing svg.dg-across [data-path="video"].dg-live');
+    await pause(page);
+    await page.waitForFunction(() => document.querySelectorAll('#drawing .dg-live').length === 0);
+    await context.close();
+  });
+
   test('the progress page shows every claim of every machine, with its result', async () => {
     const context = await technicalContext();
     const { page } = await visit(context, 'progress/');

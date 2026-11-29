@@ -62,6 +62,12 @@ export function lines(text: string, max: number, most = 2): string[] {
 }
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+// A detail made of parts joined by " · " keeps only as many of its last parts as fit, then is shortened.
+const fit = (text: string, max: number): string => {
+  const parts = text.split(' · ');
+  while (parts.length > 1 && parts.join(' · ').length > max) parts.shift();
+  return clip(parts.join(' · '), max);
+};
 
 function sizeOf(n: GraphNode, flow: Flow): Size {
   if (n.kind === 'group') {
@@ -293,13 +299,13 @@ export function svgOf(graph: Graph, flow: Flow, id: string, label: string, link:
       body += `<rect class="dg-box" x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}"/>`;
       body += `<g class="dg-icon" transform="translate(${x + 14},${y + h / 2 - 8})">${ICONS[n.icon ?? ''] ?? ''}</g>`;
       body += `<text class="dg-title" x="${x + 38}" y="${y + 19}">${esc(clip(n.title, Math.floor((w - 44) / CHAR)))}</text>`;
-      body += `<text class="dg-detail" x="${x + 38}" y="${y + 33}">${esc(clip(n.detail, Math.floor((w - 44) / MONO)))}</text>`;
+      body += `<text class="dg-detail" x="${x + 38}" y="${y + 33}">${esc(fit(n.detail, Math.floor((w - 44) / MONO)))}</text>`;
       return `<g class="${cls}"${data}>${tip}${body}</g>`;
     }
     if (n.kind === 'group') {
       body += `<rect class="dg-box" x="${x}" y="${y}" width="${w}" height="${h}" rx="16"/>`;
       body += `<text class="dg-group-title" x="${x + PAD}" y="${y + 24}">${esc(clip(n.title, Math.floor((w - 2 * PAD) / CHAR)))}</text>`;
-      if (n.detail) body += `<text class="dg-detail" x="${x + PAD}" y="${y + 40}">${esc(clip(n.detail, Math.floor((w - 2 * PAD) / MONO)))}</text>`;
+      if (n.detail) body += `<text class="dg-detail" x="${x + PAD}" y="${y + 40}">${esc(fit(n.detail, Math.floor((w - 2 * PAD) / MONO)))}</text>`;
       const g = gridOf(n, flow);
       const left = x + (w - (g.cols * g.cell.w + CHILD_GAP * (g.cols - 1))) / 2;
       (n.children ?? []).forEach((k, i) => {
@@ -315,7 +321,7 @@ export function svgOf(graph: Graph, flow: Flow, id: string, label: string, link:
     }
     const tl = lines(n.title, Math.floor((w - 2 * PAD) / CHAR), most(flow));
     tl.forEach((t, i) => { body += `<text class="dg-title" x="${x + PAD}" y="${y + 24 + i * 17}">${esc(t)}</text>`; });
-    if (n.detail) body += `<text class="dg-detail" x="${x + PAD}" y="${y + 24 + tl.length * 17}">${esc(clip(n.detail, Math.floor((w - 2 * PAD) / MONO)))}</text>`;
+    if (n.detail) body += `<text class="dg-detail" x="${x + PAD}" y="${y + 24 + tl.length * 17}">${esc(fit(n.detail, Math.floor((w - 2 * PAD) / MONO)))}</text>`;
     if (n.kind === 'memory' && n.icon) body += `<g class="dg-icon" transform="translate(${x + w - 24},${y + 8})">${ICONS[n.icon] ?? ''}</g>`;
     if (n.inner) body += `<text class="dg-more" x="${x + w - 12}" y="${y + 20}" text-anchor="end">${n.inner}</text>`;
     const g = `<g class="${cls}"${data}>${tip}${body}</g>`;

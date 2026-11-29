@@ -10,7 +10,7 @@ import { lensView } from './lensview.ts';
 import { download, zip } from './zip.ts';
 import type { HostInfo, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
-import type { About, Shelf } from './listing.ts';
+import { labelsFor, type About, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
@@ -69,7 +69,8 @@ function open(sources: Source[], label: string, root: string | null = null, cont
   opening = { sources, lensFiles, label, content, roots };
   const chosen = root ?? roots?.[0] ?? null;
   showRoots(roots ?? [], chosen);
-  post({ t: 'open', sources, root: chosen, roots, tier: el<HTMLSelectElement>('tier').value as TierChoice, lenses: lensFiles.map((f) => f.text) });
+  post({ t: 'open', sources, root: chosen, roots, tier: el<HTMLSelectElement>('tier').value as TierChoice, lenses: lensFiles.map((f) => f.text),
+    labels: labelsFor(sources, machines.map((m) => m.about)) });
 }
 
 // Opens the opened description again from its first tick, with the mod that `applied` names.
@@ -232,7 +233,11 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
   switch (m.t) {
     case 'opened':
       void onOpened(m.info, m.root, m.design, m.tier, m.lenses, m.lensError);
+      el('drawing').innerHTML = m.drawing; // markup made by drawing.ts, in which every text is escaped
+      el('drawing-panel').hidden = m.drawing === '';
       return;
+    case 'activity':
+      return showActivity(m.changed);
     case 'live':
       return onLive(m.contents);
     case 'contents':
@@ -651,6 +656,20 @@ const pollPads = () => {
   requestAnimationFrame(pollPads);
 };
 requestAnimationFrame(pollPads);
+
+// ----- the drawing ---------------------------------------------------------------------------------------------
+
+// While the drawing is open and the machine runs, each part whose registers or memories changed since the last look
+// lights up.
+function showActivity(changed: string[]): void {
+  for (const node of el('drawing').querySelectorAll<SVGElement>('[data-path]')) {
+    const p = node.dataset.path!;
+    node.classList.toggle('dg-live', changed.some((c) => c === p || c.startsWith(`${p}.`)));
+  }
+}
+setInterval(() => {
+  if (opened && el<HTMLDetailsElement>('drawing-panel').open) post({ t: 'activity' });
+}, 250);
 
 // ----- the state view --------------------------------------------------------------------------------------------
 
