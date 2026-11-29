@@ -1,0 +1,72 @@
+{
+  "machine": "tabletennis",
+  "original": false,
+  "claims": [
+    {
+      "id": "logic-derived-from-source",
+      "subject": "table_tennis",
+      "statement": "The logic level takes its values from the game's own code: each of the 17 registers that the link maps is the zero-page variable of the same name, at the address that the source's declarations give it; and each of the 6 rule numbers that the lenses show is the operand of the instruction that the source names for it, found in the released ROM between the source's instructions around it.",
+      "evidence": "derivation",
+      "source": {
+        "name": "8-Bit Table Tennis, table_tennis.s, and its v1.0 release ROM (table_tennis_v1.0.nes)",
+        "url": "https://github.com/mike42/8bit-table-tennis",
+        "revision": "7dbc27460e01f5d7fa85228ed4c637bfc9fb7b9b",
+        "licence": "MIT",
+        "origin": {
+          "kind": "derived-from-original-code",
+          "url": "https://github.com/mike42/8bit-table-tennis/blob/7dbc27460e01f5d7fa85228ed4c637bfc9fb7b9b/table_tennis.s"
+        }
+      },
+      "check": "tabletennis-derivation",
+      "expect": {
+        "unit": "value",
+        "total": 23,
+        "passing": 23
+      }
+    },
+    {
+      "id": "logic-links-to-nes",
+      "subject": "table_tennis",
+      "statement": "The logic level does what the NES running the game does: by the link table_tennis_frames, in a generated two-player play of 5300 frames on the original ROM (a game won 11 to 2, the title screen again, and the start of a new game), every mapped register equals its zero-page variable at every frame.",
+      "evidence": "link",
+      "source": {
+        "name": "the NES machine nes running the game, through the link table_tennis_frames",
+        "url": "machines/tabletennis/link.ugm",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "description-beneath",
+          "url": "machines/tabletennis/link.ugm"
+        }
+      },
+      "check": "tabletennis-link",
+      "expect": {
+        "unit": "play",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
+      "id": "quick-match-mod-links-to-nes",
+      "subject": "table_tennis",
+      "statement": "A mod written at the logic level changes the game on the NES as the logic says: with the mod QUICK_MATCH of checks/tabletennis.ts (5 points to win, serve speeds of 3 across and 2 up and down, a pause of 40 frames after each point) applied to the ROM through the lenses, by the link table_tennis_frames, in a generated two-player play of 2700 frames (two games, won 5 to 1 by each player in turn), every mapped register equals its zero-page variable at every frame.",
+      "evidence": "link",
+      "source": {
+        "name": "the NES machine nes running the modded game, through the link table_tennis_frames",
+        "url": "machines/tabletennis/link.ugm",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "description-beneath",
+          "url": "machines/tabletennis/link.ugm"
+        }
+      },
+      "check": "tabletennis-mod",
+      "expect": {
+        "unit": "play",
+        "total": 1,
+        "passing": 1
+      }
+    }
+  ]
+}

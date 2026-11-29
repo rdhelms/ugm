@@ -1,0 +1,28 @@
+// The logic of 8-Bit Table Tennis (table_tennis) as a level above the NES (nes) running the person's copy of the
+// game: at the end of every picture that the NES draws, each register of the logic equals the zero-page variable of
+// the same name in the NES's work memory. The game takes its turn after the NMI that follows, so at that point it is
+// waiting for the frame with the turn of the frame before complete. Both levels are given the same cartridge
+// content, which the levels only read. Evidence: checks/tabletennis.ts runs both side by side.
+
+link table_tennis_frames {
+  lower nes;
+  higher table_tennis;
+  at lower tv.frame;
+  scroll_nmt = ram[0x06];
+  gamepad_player_1 = ram[0x0A];
+  gamepad_player_2 = ram[0x0B];
+  player1_x = ram[0x0C];
+  player1_y = ram[0x0D];
+  player1_size = ram[0x0E];
+  player2_x = ram[0x0F];
+  player2_y = ram[0x10];
+  player2_size = ram[0x11];
+  ball_x = ram[0x12];
+  ball_y = ram[0x13];
+  ball_x_speed = ram[0x14];
+  ball_y_speed = ram[0x15];
+  ball_state = ram[0x16];
+  player1_score = ram[0x17];
+  player2_score = ram[0x18];
+  state_delay_counter = ram[0x19];
+}

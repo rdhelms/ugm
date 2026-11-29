@@ -11,6 +11,7 @@ import { z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure } from './z8
 import { z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure } from './z80-interrupts.ts';
 import { chip8Corax89 } from './chip8-corax89.ts';
 import { chip8Link } from './chip8-link.ts';
+import { tabletennisDerivation, tabletennisLink, tabletennisMod } from './tabletennis.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 export const CHECKS: Check[] = [
@@ -21,5 +22,6 @@ export const CHECKS: Check[] = [
   sm83SingleStep, sm83SingleStepCompiled, sm83SingleStepClosure,
   dmgMooneye, dmgAcid2, cgbMooneye, cgbAcid2,
   chip8Corax89, chip8Link,
+  tabletennisDerivation, tabletennisLink, tabletennisMod,
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
 ];

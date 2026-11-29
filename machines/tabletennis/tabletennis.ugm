@@ -1,0 +1,217 @@
+// 8-Bit Table Tennis, a game for two players on the NES by Michael Billington (2020, MIT licence), at the level of
+// its logic: one tick is one turn of the game's main loop, which the game takes once in every frame. The game itself
+// is the person's copy of its cartridge, run on the NES (machines/nes); link.ugm links this level to it.
+//
+// Derived from the game's source, table_tennis.s at https://github.com/mike42/8bit-table-tennis, revision
+// 7dbc27460e01f5d7fa85228ed4c637bfc9fb7b9b (tag v1.0). Each register is the zero-page variable of the same name, and
+// each step below is the routine of the source that the comment names, in the source's order. The game keeps its
+// rule numbers as operands of its instructions; this level reads them from the same cartridge content (`file`, the
+// iNES file as the NES cartridge holds it), at the offsets of those operands, so a mod of the person's copy changes
+// both levels alike.
+//
+// The power-on state is the title screen, as the program leaves it when it first waits for a frame in its title loop.
+
+component table_tennis {
+  // The controllers: bit 0 A, 1 B, 2 Select, 3 Start, 4 Up, 5 Down, 6 Left, 7 Right; 1 is pressed.
+  in pad1: u8;
+  in pad2: u8;
+
+  mem file: u8[1049104]; // the size of the NES cartridge's file memory, so that one content fills both
+
+  host media cartridge(memory = file);
+  host pad player1(input = pad1, up = 4, down = 5, left = 6, right = 7, buttons = [1, 0, 2, 3], labels = ["B", "A", "Select", "Start"]);
+  host pad player2(input = pad2, up = 4, down = 5, left = 6, right = 7, buttons = [1, 0, 2, 3], labels = ["B", "A", "Select", "Start"]);
+
+  // Offsets in `file` of the rule numbers: the iNES header (16 bytes), then PRG ROM from $8000.
+  const SERVE_X_SPEED: u21 = 524;  // main:                lda #2   / sta ball_x_speed
+  const SERVE_Y_SPEED: u21 = 534;  // main:                lda #1   / sta ball_y_speed
+  const PAUSE_1: u21 = 835;        // ball_left_physics:   lda #100 / sta state_delay_counter (player 1 missed)
+  const PAUSE_2: u21 = 893;        // ball_right_physics:  lda #100 / sta state_delay_counter (player 2 missed)
+  const WIN_1: u21 = 1317;         // check_game_over:     lda player1_score / cmp #11
+  const WIN_2: u21 = 1323;         // check_game_over:     lda player2_score / cmp #11
+
+  const PAD_A: u8 = 0x01;
+  const PAD_START: u8 = 0x08;
+  const PAD_U: u8 = 0x10;
+  const PAD_D: u8 = 0x20;
+
+  const BALL_LEFT: u8 = 0x01;
+  const BALL_UP: u8 = 0x02;
+  const BALL_SERVE: u8 = 0x04;
+  const BALL_OUT: u8 = 0x08;
+  const GAME_OVER: u8 = 0x10;
+
+  reg scroll_nmt: u8 = 1;    // the nametable shown: 1 the title screen, 0 the table
+  reg gamepad_player_1: u8;  // the controllers as last read
+  reg gamepad_player_2: u8;
+  reg player1_x: u8;
+  reg player1_y: u8;         // the top of player 1's paddle, four tiles high
+  reg player1_size: u8;
+  reg player2_x: u8;
+  reg player2_y: u8;
+  reg player2_size: u8;
+  reg ball_x: u8;
+  reg ball_y: u8;
+  reg ball_x_speed: u8;
+  reg ball_y_speed: u8;
+  reg ball_state: u8;        // BALL_LEFT, BALL_UP, BALL_SERVE, BALL_OUT; or GAME_OVER alone
+  reg player1_score: u8;
+  reg player2_score: u8;
+  reg state_delay_counter: u8;
+
+  tick {
+    gamepad_poll();
+    if scroll_nmt != 0 {
+      title_screen_loop();
+    } else {
+      main_loop();
+    }
+  }
+
+  // gamepad_poll_player1, gamepad_poll_player2
+  proc gamepad_poll() {
+    gamepad_player_1 = pad1;
+    gamepad_player_2 = pad2;
+  }
+
+  // title_screen_loop, after its poll: Start begins a game.
+  proc title_screen_loop() {
+    if gamepad_player_1 & PAD_START != 0 {
+      scroll_nmt = 0;
+      main();
+    }
+  }
+
+  // main, up to its loop
+  proc main() {
+    player1_x = 0;
+    player2_x = 248;
+    player1_y = 110;
+    player2_y = 110;
+    player1_size = 4;
+    player2_size = 4;
+    ball_x = 124;
+    ball_y = 116;
+    ball_state = BALL_SERVE;
+    ball_x_speed = file[SERVE_X_SPEED];
+    player1_score = 0;
+    player2_score = 0;
+    ball_y_speed = file[SERVE_Y_SPEED];
+  }
+
+  // main's loop, after its poll
+  proc main_loop() {
+    if ball_state & GAME_OVER != 0 {
+      state_delay_counter = state_delay_counter - 1;
+      if state_delay_counter == 0 {
+        ball_state = BALL_SERVE;
+        player1_score = 0;
+        player2_score = 0;
+        scroll_nmt = 1;
+        // jmp title_screen_loop: the loop polls the controllers again within the same frame.
+        gamepad_poll();
+        title_screen_loop();
+      }
+      return;
+    }
+    if ball_state & BALL_OUT != 0 {
+      state_delay_counter = state_delay_counter - 1;
+      if state_delay_counter == 0 {
+        ball_x = 124;
+        ball_y = 116;
+        ball_state = ball_state ^ BALL_SERVE ^ BALL_OUT;
+      }
+      return;
+    }
+    if gamepad_player_1 & PAD_U != 0 { player1_y = paddle_up(player1_y); }
+    if gamepad_player_1 & PAD_D != 0 { player1_y = paddle_down(player1_y); }
+    if gamepad_player_1 & PAD_A != 0 {
+      if ball_state & BALL_SERVE != 0 && ball_state & BALL_LEFT == 0 { ball_state = ball_state ^ BALL_SERVE; }
+    }
+    if gamepad_player_2 & PAD_U != 0 { player2_y = paddle_up(player2_y); }
+    if gamepad_player_2 & PAD_D != 0 { player2_y = paddle_down(player2_y); }
+    if gamepad_player_2 & PAD_A != 0 {
+      if ball_state & BALL_SERVE != 0 && ball_state & BALL_LEFT != 0 { ball_state = ball_state ^ BALL_SERVE; }
+    }
+    apply_physics();
+  }
+
+  // player_1_up, player_2_up
+  fn paddle_up(y: u8) -> u8 {
+    let n: u8 = y - 3;
+    return n < 31 ? 31 : n;
+  }
+
+  // player_1_down, player_2_down
+  fn paddle_down(y: u8) -> u8 {
+    let n: u8 = y + 3;
+    return n >= 191 ? 191 : n;
+  }
+
+  // apply_physics: each test reads ball_state again, after the step before it may have changed it.
+  proc apply_physics() {
+    if ball_state & BALL_SERVE != 0 {
+      return;
+    }
+    if ball_state & BALL_UP != 0 {
+      ball_y = ball_y - ball_y_speed;
+      if ball_y < 32 {
+        ball_y = 32;
+        ball_state = ball_state ^ BALL_UP;
+      }
+    }
+    if ball_state & BALL_UP == 0 {
+      ball_y = ball_y + ball_y_speed;
+      if ball_y >= 216 {
+        ball_y = 216;
+        ball_state = ball_state ^ BALL_UP;
+      }
+    }
+    if ball_state & BALL_LEFT != 0 {
+      ball_x = ball_x - ball_x_speed;
+      if ball_x < 7 {
+        ball_state = ball_state ^ BALL_LEFT;
+        if missed(player1_y) == 1 {
+          point(PAUSE_1);
+          player2_score = player2_score + 1;
+          check_game_over();
+        } else {
+          ball_x = 8;
+        }
+      }
+    }
+    if ball_state & BALL_LEFT == 0 {
+      ball_x = ball_x + ball_x_speed;
+      if ball_x >= 241 {
+        ball_state = ball_state ^ BALL_LEFT;
+        if missed(player2_y) == 1 {
+          point(PAUSE_2);
+          player1_score = player1_score + 1;
+          check_game_over();
+        } else {
+          ball_x = 240;
+        }
+      }
+    }
+  }
+
+  // The tests of ball_left_physics and ball_right_physics: the ball passes above or below the paddle at y.
+  fn missed(y: u8) -> u1 {
+    let ball_bottom: u8 = ball_y + 8;
+    let paddle_bottom: u8 = y + 32;
+    return ball_bottom < y || paddle_bottom < ball_y;
+  }
+
+  // @player_1_missed, @player_2_missed, up to the score
+  proc point(pause: u21) {
+    ball_state = ball_state ^ BALL_OUT;
+    state_delay_counter = file[pause];
+  }
+
+  // check_game_over
+  proc check_game_over() {
+    if player1_score >= file[WIN_1] || player2_score >= file[WIN_2] {
+      ball_state = GAME_OVER;
+    }
+  }
+}
