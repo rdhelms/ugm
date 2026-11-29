@@ -147,3 +147,52 @@ test('a map of an instance maps every register and memory below it', () => {
   bad('p = extra;', /has no register "extra.n"/);
   bad('p = 1;', /an instance is mapped from an instance of the lower Design/);
 });
+
+// A corresponding tick may carry a condition over the state and signals of its Design; a higher memory may be mapped
+// from a range of a lower one; and a run may start from the higher state that the link maps from the lower one.
+// The lower machine writes n to trace[4 + n % 4] and counts; the higher one writes four counts at once.
+const windowed = (when: string, maps: string, higherStep = 'count + 3') => `
+  component low {
+    out even: u1;
+    reg n: u8;
+    mem trace: u8[8];
+    comb { even = n[0] == 0; }
+    tick { trace[cat(1'b1, n[1:0])] = n; n = n + 1; }
+  }
+  component high {
+    out ready: u1;
+    reg count: u8;
+    mem window: u8[4];
+    comb { ready = 1; }
+    tick { window[0] = count; window[1] = count + 1; window[2] = count + 2; window[3] = ${higherStep}; count = count + 4; }
+  }
+  link windowed { lower low; higher high; at lower even when ${when}; ${maps} }`;
+
+const windowLink = (higherStep?: string) =>
+  elaborateLink([{ file: 'inline.ugm', text: windowed('n[1:0] == 0 && even == 1', 'count = n; window = trace[4 .. 8];', higherStep) }], 'windowed');
+
+test('a corresponding tick holds its condition, and a memory maps from a range of a lower memory', () => {
+  const l = windowLink();
+  assert.deepEqual(l.maps.map((m) => (m.k === 'mem' ? [m.path, m.offset] : [m.path])), [['count'], ['window', 4]]);
+  for (const [, tier] of tiers) {
+    const checker = new LinkChecker(l, tier(l.lower), tier(l.higher));
+    assert.equal(checker.adopt(8), true); // at n = 0, which is a corresponding tick
+    // Corresponding ticks are those with n % 4 == 0, four lower ticks apart.
+    assert.deepEqual(checker.run(6, 8), { points: 6, lowerTicks: 21, higherTicks: 6, ended: 'points', divergence: null });
+  }
+  const faulty = windowLink('count + 4');
+  const run = new LinkChecker(faulty, new Machine(faulty.lower), new Machine(faulty.higher)).run(6, 8);
+  assert.deepEqual(run.divergence?.differences, [{ path: 'window', index: 3, higher: 4n, mapped: 3n }]);
+});
+
+test('elaboration rejects conditions and ranges whose meaning is not determined, and adopt needs every element mapped', () => {
+  const bad = (when: string, maps: string, message: RegExp) =>
+    assert.throws(() => elaborateLink([{ file: 'inline.ugm', text: windowed(when, maps) }], 'windowed'), (e: unknown) => e instanceof DescriptionError && message.test(e.message));
+  bad('n', 'count = n;', /expected a u1 value, found u8/);
+  bad('even == 1', 'count = n; window = trace[4 .. 9];', /elements 4 \.\. 9 - 1 of a memory of 8 do not map a memory of 4/);
+  bad('even == 1', 'count = n; window = trace[2 .. 5];', /do not map a memory of 4/);
+  bad('even == 1', 'count = trace[0 .. 1];', /a register is mapped from an expression/);
+  bad('even == 1', 'count = n; window = missing[0 .. 4];', /low has no memory "missing"/);
+  const l = elaborateLink([{ file: 'inline.ugm', text: windowed('even == 1', 'count = n;') }], 'windowed');
+  assert.throws(() => new LinkChecker(l, new Machine(l.lower), new Machine(l.higher)).adopt(8), /does not map window/);
+});

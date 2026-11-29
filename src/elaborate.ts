@@ -40,10 +40,14 @@ type Ctx = {
   locals: number[];
   ret: number | null; // the result width of the fn being elaborated
   scope: Scope; // the constants visible here
-  lower?: LowerState; // in a link: the state of the lower Design, by path
+  linked?: LinkedState; // in a link: the state and signals, by path, of the Design that an expression reads
 };
 
-type LowerState = { regs: Map<string, { slot: number; width: number }>; mems: Map<string, { slot: number; width: number; size: number }> };
+type LinkedState = {
+  regs: Map<string, { slot: number; width: number }>;
+  mems: Map<string, { slot: number; width: number; size: number }>;
+  signals: Map<string, { slot: number; width: number }>;
+};
 
 // What a name or a.b refers to.
 type Ref =
@@ -141,39 +145,61 @@ class Elaborator {
     if (!d) throw err(`no link named "${name}"`, null);
     const lower = designOf(d.lower);
     const higher = designOf(d.higher);
-    const state: LowerState = {
-      regs: new Map(lower.regs.map((r, slot) => [r.path, { slot, width: r.width }])),
-      mems: new Map(lower.mems.map((m, slot) => [m.path, { slot, width: m.width, size: m.size }])),
-    };
-    const point = (design: I.Design, at: { pos: Pos; path: string }): number => {
+    const stateOf = (design: I.Design): LinkedState => ({
+      regs: new Map(design.regs.map((r, slot) => [r.path, { slot, width: r.width }])),
+      mems: new Map(design.mems.map((m, slot) => [m.path, { slot, width: m.width, size: m.size }])),
+      signals: new Map(design.signals.map((x, slot) => [x.path, { slot, width: x.width }])),
+    });
+    const ctxOf = (design: I.Design): Ctx => ({ inst: null, mode: 'link', scopes: [], locals: [], ret: null, scope: GLOBAL, linked: stateOf(design) });
+    const ctx = ctxOf(lower);
+    const point = (design: I.Design, at: S.LinkPoint): { slot: number; when: I.Expr | null } => {
       const slot = design.signals.findIndex((x) => x.path === at.path);
       if (slot < 0 || design.signals[slot].width !== 1) throw err(`"${at.path}" is not a u1 signal of ${design.root}`, at.pos);
-      return slot;
+      return { slot, when: at.when ? this.exprAt(at.when, 1, design === lower ? ctx : ctxOf(design)) : null };
     };
-    const ctx: Ctx = { inst: null, mode: 'link', scopes: [], locals: [], ret: null, scope: GLOBAL, lower: state };
     const mapped = new Set<string>();
     const maps: I.LinkMap[] = d.maps.flatMap((m): I.LinkMap[] => {
       if (mapped.has(m.path)) throw err(`"${m.path}" is mapped twice`, m.pos);
       mapped.add(m.path);
-      const inst = this.instanceMap(m, lower, higher, mapped);
-      if (inst) return inst;
+      if (m.value !== null) {
+        const inst = this.instanceMap(m.path, m.value, m.pos, lower, higher, mapped);
+        if (inst) return inst;
+      }
       const reg = higher.regs.findIndex((r) => r.path === m.path);
-      if (reg >= 0) return [{ k: 'reg', path: m.path, higher: reg, value: this.exprAt(m.value, higher.regs[reg].width, ctx) }];
+      if (reg >= 0) {
+        if (m.value === null) throw err('a register is mapped from an expression, not from a range of a memory', m.pos);
+        return [{ k: 'reg', path: m.path, higher: reg, value: this.exprAt(m.value, higher.regs[reg].width, ctx) }];
+      }
       const mem = higher.mems.findIndex((x) => x.path === m.path);
       if (mem < 0) throw err(`${higher.root} has no register or memory "${m.path}"`, m.pos);
-      const v = m.value;
-      const src = v.k === 'name' || v.k === 'member' ? this.lowerRef(v.k === 'name' ? v.name : `${v.obj}.${v.name}`, ctx) : null;
+      const size = higher.mems[mem].size;
+      const width = higher.mems[mem].width;
+      if (m.from !== null) {
+        const src = this.linkedRef(m.from.path, ctx);
+        if (!src || src.k !== 'mem') throw err(`${lower.root} has no memory "${m.from.path}"`, m.from.pos);
+        const first = this.intConst(m.from.first, GLOBAL);
+        const end = this.intConst(m.from.end, GLOBAL);
+        if (end > src.size || end - first !== size) throw err(`elements ${first} .. ${end} - 1 of a memory of ${src.size} do not map a memory of ${size}`, m.from.pos);
+        if (src.width !== width) throw err('a memory is mapped from a memory of the same width', m.from.pos);
+        return [{ k: 'mem', path: m.path, higher: mem, lower: src.slot, offset: first }];
+      }
+      const v = m.value!;
+      const src = v.k === 'name' || v.k === 'member' ? this.linkedRef(v.k === 'name' ? v.name : `${v.obj}.${v.name}`, ctx) : null;
       if (!src || src.k !== 'mem') throw err('a memory is mapped from a memory of the lower Design', v.pos);
-      if (src.width !== higher.mems[mem].width || src.size !== higher.mems[mem].size) throw err('a memory is mapped from a memory of the same width and size', v.pos);
-      return [{ k: 'mem', path: m.path, higher: mem, lower: src.slot }];
+      if (src.width !== width || src.size !== size) throw err('a memory is mapped from a memory of the same width and size', v.pos);
+      return [{ k: 'mem', path: m.path, higher: mem, lower: src.slot, offset: 0 }];
     });
+    const atLower = point(lower, d.atLower);
+    const atHigher = d.atHigher ? point(higher, d.atHigher) : null;
     return {
       name,
       lower,
       higher,
       tables: this.tables,
-      atLower: point(lower, d.atLower),
-      atHigher: d.atHigher ? point(higher, d.atHigher) : null,
+      atLower: atLower.slot,
+      whenLower: atLower.when,
+      atHigher: atHigher ? atHigher.slot : null,
+      whenHigher: atHigher ? atHigher.when : null,
       maps,
     };
   }
@@ -181,19 +207,18 @@ class Elaborator {
   // A map `p = q;` in which p names an instance of the higher Design (a path with registers or memories below it,
   // and none of its own) and q names an instance of the lower one: every register and memory below p equals the one
   // at the same path below q. Returns null when p names a register or memory itself.
-  private instanceMap(m: S.LinkDecl['maps'][number], lower: I.Design, higher: I.Design, mapped: Set<string>): I.LinkMap[] | null {
-    if (higher.regs.some((r) => r.path === m.path) || higher.mems.some((x) => x.path === m.path)) return null;
-    const prefix = `${m.path}.`;
+  private instanceMap(target: string, v: S.Expr, pos: Pos, lower: I.Design, higher: I.Design, mapped: Set<string>): I.LinkMap[] | null {
+    if (higher.regs.some((r) => r.path === target) || higher.mems.some((x) => x.path === target)) return null;
+    const prefix = `${target}.`;
     const regs = higher.regs.flatMap((r, slot) => (r.path.startsWith(prefix) ? [{ r, slot }] : []));
     const mems = higher.mems.flatMap((x, slot) => (x.path.startsWith(prefix) ? [{ x, slot }] : []));
     if (regs.length === 0 && mems.length === 0) return null;
-    const v = m.value;
     if (v.k !== 'name' && v.k !== 'member') throw err('an instance is mapped from an instance of the lower Design', v.pos);
     const from = `${v.k === 'name' ? v.name : `${v.obj}.${v.name}`}.`;
     const out: I.LinkMap[] = [];
     for (const { r, slot } of regs) {
       const path = r.path.slice(prefix.length);
-      if (mapped.has(r.path)) throw err(`"${r.path}" is mapped twice`, m.pos);
+      if (mapped.has(r.path)) throw err(`"${r.path}" is mapped twice`, pos);
       mapped.add(r.path);
       const l = lower.regs.findIndex((x) => x.path === from + path);
       if (l < 0 || lower.regs[l].width !== r.width) throw err(`${lower.root} has no register "${from + path}" of width ${r.width}`, v.pos);
@@ -201,13 +226,13 @@ class Elaborator {
     }
     for (const { x, slot } of mems) {
       const path = x.path.slice(prefix.length);
-      if (mapped.has(x.path)) throw err(`"${x.path}" is mapped twice`, m.pos);
+      if (mapped.has(x.path)) throw err(`"${x.path}" is mapped twice`, pos);
       mapped.add(x.path);
       const l = lower.mems.findIndex((y) => y.path === from + path);
       if (l < 0 || lower.mems[l].width !== x.width || lower.mems[l].size !== x.size) {
         throw err(`${lower.root} has no memory "${from + path}" of the same width and size`, v.pos);
       }
-      out.push({ k: 'mem', path: x.path, higher: slot, lower: l });
+      out.push({ k: 'mem', path: x.path, higher: slot, lower: l, offset: 0 });
     }
     return out;
   }
@@ -877,7 +902,7 @@ class Elaborator {
   }
 
   // Resolves a name that is not a local, or a.b: a member of this component, a port of an instance, a constant
-  // (of this scope, or of component a), or in a link the lower state at that path.
+  // (of this scope, or of component a), or in a link the state or signal at that path of the Design read.
   private ref(e: S.Expr & { k: 'name' | 'member' }, ctx: Ctx): Ref {
     if (e.k === 'name') {
       const m = ctx.inst?.members.get(e.name);
@@ -885,25 +910,27 @@ class Elaborator {
         if (m.k === 'sig' || m.k === 'reg' || m.k === 'mem') return { ...m, own: true };
         throw err(`"${e.name}" is not a value`, e.pos);
       }
-      const lower = this.lowerRef(e.name, ctx);
+      const lower = this.linkedRef(e.name, ctx);
       if (lower) return lower;
       if (this.findConst(e.name, ctx.scope)) return this.constRef(e.name, ctx.scope, e.pos);
       throw err(`unknown name "${e.name}"`, e.pos);
     }
     const inst = ctx.inst?.members.get(e.obj);
     if (inst && inst.k === 'inst') return { ...this.childPort(e, ctx), own: true };
-    const lower = this.lowerRef(`${e.obj}.${e.name}`, ctx);
+    const lower = this.linkedRef(`${e.obj}.${e.name}`, ctx);
     if (lower) return lower;
     const comp = this.components.get(e.obj);
     if (comp) return this.qualifiedConst(comp, e.name, e.pos);
     throw err(`"${e.obj}" is neither an instance nor a component`, e.pos);
   }
 
-  private lowerRef(path: string, ctx: Ctx): Ref | null {
-    const r = ctx.lower?.regs.get(path);
+  private linkedRef(path: string, ctx: Ctx): Ref | null {
+    const r = ctx.linked?.regs.get(path);
     if (r) return { k: 'reg', ...r, own: false };
-    const m = ctx.lower?.mems.get(path);
+    const m = ctx.linked?.mems.get(path);
     if (m) return { k: 'mem', ...m, own: false };
+    const s = ctx.linked?.signals.get(path);
+    if (s) return { k: 'sig', ...s, own: false };
     return null;
   }
 

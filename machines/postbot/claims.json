@@ -1,0 +1,28 @@
+{
+  "machine": "postbot",
+  "original": false,
+  "claims": [
+    {
+      "id": "logic-derived-from-source",
+      "subject": "postbot",
+      "statement": "The logic level and its link take their values from the game's own code: each of the 24 registers and memories that the link maps from work memory is the global variable of the same name, at the address that the source's declarations give it; the link's turn is main's loop in the ROM; and the start of each of the 8 levels, the robot's 3 pauses, the 10 maps that the logic copies and its 3 constants are the source's, found in the ROM where the logic and its lenses read them.",
+      "evidence": "derivation",
+      "source": {
+        "name": "PostBot, its C source and the PostBot.gb built from it",
+        "url": "https://github.com/MasterIV/PostBot",
+        "revision": "5e9316ae37761171870fd6350b55725b83d59e6c",
+        "licence": "MIT",
+        "origin": {
+          "kind": "derived-from-original-code",
+          "url": "https://github.com/MasterIV/PostBot/tree/5e9316ae37761171870fd6350b55725b83d59e6c"
+        }
+      },
+      "check": "postbot-derivation",
+      "expect": {
+        "unit": "value",
+        "total": 49,
+        "passing": 49
+      }
+    }
+  ]
+}

@@ -1,0 +1,419 @@
+// PostBot, a puzzle game for the Game Boy by Tobias Rojahn (2018, MIT licence), at the level of its logic: one tick
+// is one turn of the game's main loop (`while(1) { update(); update_music(); wait_vbl_done(); }` in PostBot.c). The
+// player programs a robot with up to 20 commands and runs the program; the robot delivers the transmissions to every
+// objective of a level to complete it. The game itself is the person's copy of its cartridge, run on the Game Boy
+// (machines/dmg); link.ugm links this level to it.
+//
+// Derived from the game's source at https://github.com/MasterIV/PostBot, revision
+// 5e9316ae37761171870fd6350b55725b83d59e6c (the C files PostBot.c, bot.c, cursor.c, map.c, transmission.c,
+// levels.c, programming.c, bank1.c to bank3.c), compiled with GBDK into the PostBot.gb of that revision. Each
+// register and memory is the global variable of the same name (struct members joined by "_"), with C's int as u16;
+// each routine below is the function of the source that its comment names, with the source's statements in order.
+// What a function does only to the screen's sprites, to the sound, or to the picture while it waits is left out;
+// the background tiles that the game keeps in current_level are described.
+//
+// The game keeps its levels and some rule numbers in the cartridge; this level reads them from the same cartridge
+// content (`file`, as the Game Boy's cartridge holds it: bank n of 16 KiB at offset 0x4000 * n), at the offsets
+// where the game's code finds them, so that a mod of the person's copy changes both levels alike.
+//
+// The power-on state is the game's before its main loop (screen 0); the first turn does what main() does once the
+// title screens have been passed: it puts the robot's first program in place and starts level 1.
+
+component postbot {
+  // The controller: bit 0 Right, 1 Left, 2 Up, 3 Down, 4 A, 5 B, 6 Select, 7 Start (GBDK's J_ bits); 1 is pressed.
+  in buttons: u8;
+
+  mem file: u8[8388608]; // the size of the Game Boy cartridge's ROM memory, so that one content fills both
+
+  host media cartridge(memory = file);
+  host pad player(input = buttons, right = 0, left = 1, up = 2, down = 3, buttons = [5, 4, 6, 7], labels = ["B", "A", "Select", "Start"]);
+
+  const J_RIGHT: u8 = 0x01;
+  const J_LEFT: u8 = 0x02;
+  const J_UP: u8 = 0x04;
+  const J_DOWN: u8 = 0x08;
+  const J_A: u8 = 0x10;
+  const J_B: u8 = 0x20;
+  const J_SELECT: u8 = 0x40;
+
+  // The commands of a program.
+  const MOVE: u8 = 1;
+  const TURN_LEFT: u8 = 2;
+  const TURN_RIGHT: u8 = 3;
+  const TRANSMIT: u8 = 4;
+  const FUNCTION_1: u8 = 5;
+  const FUNCTION_2: u8 = 6;
+
+  const TILE_OBJECTIVE_INACTIVE: u8 = 17; // map.c: tile_objective_inactive
+  const TILE_OBJECTIVE_ACTIVE: u8 = 21;   // map.c: tile_objective_active
+  const LEVEL_COUNT: u8 = 8;              // PostBot.c: level_count
+
+  // Offsets in `file` of what the game reads from its cartridge.
+  // levels.c, init_level: the robot's start in each level, `bot.direction = d; bot.position.x = x; bot.position.y =
+  // y;`, compiled as `ld hl,bot.direction / ld (hl),d / ld de,bot.position.x / ld a,x / ld (de),a / inc de /
+  // ld a,x >> 8 / ld (de),a / ld hl,bot.position.y / ld e,l / ld d,h / ld a,y / ld (de),a / inc de / ld a,y >> 8 /
+  // ld (de),a`, one case after the other, 30 bytes apart; these are the offsets of d, x, x >> 8, y and y >> 8.
+  const START: u21 = 0x1788;
+  const START_STRIDE: u21 = 30;
+  const START_DIRECTION: u21 = 4;
+  const START_X: u21 = 9;
+  const START_X_HIGH: u21 = 13;
+  const START_Y: u21 = 21;
+  const START_Y_HIGH: u21 = 25;
+  // bot.c: the operands of the pauses, in turns.
+  const PAUSE_BLOCKED: u21 = 0x151C; // command_move: bot.delay = 10 (the way ahead is closed)
+  const PAUSE_TURN: u21 = 0x1578;    // command_turn: bot.delay = 5
+  const PAUSE_STEP: u21 = 0x1680;    // update_bot: bot.delay = 5 (a step has ended)
+  // bank2.c, show_level: the map that each level copies, 360 tiles (20 x 18) each, in bank 2; levels 7 and 8 copy
+  // level_8 and level_7, in that order.
+  const LEVEL_MAP: u23[8] = [0x82BF, 0x8427, 0x858F, 0x86F7, 0x885F, 0x89C7, 0x8C97, 0x8B2F];
+  const PROGRAMMING_MAP: u23 = 0xC2D5; // bank3.c: programming, in bank 3
+  const VICTORY_MAP: u23 = 0x53ED;     // bank1.c: victory, in bank 1
+
+  // PostBot.c
+  mem program: u8[20];      // 0-9 the main program, 10-14 function 1, 15-19 function 2
+  reg screen: u16;          // 0 before the main loop, 1 a level with its program stopped, 2 running, 3 programming, 5 done
+  reg objectives: u16;      // the objectives of the level not yet reached
+  reg level: u8;
+  mem current_level: u8[360]; // the background's tiles, 20 x 18
+  reg joypad_prev: u8;
+  // cursor.c
+  reg cursor_row: u8;
+  reg cursor_col: u8;
+  // transmission.c
+  reg transmission_active: u8;
+  reg transmission_animation: u8;
+  reg transmission_position_x: u16;
+  reg transmission_position_y: u16;
+  reg transmission_velocity_x: u16;
+  reg transmission_velocity_y: u16;
+  // bot.c
+  reg bot_position_x: u16;
+  reg bot_position_y: u16;
+  reg bot_velocity_x: u16;
+  reg bot_velocity_y: u16;
+  reg bot_direction: u8;    // 0 up, 1 right, 2 down, 3 left
+  reg bot_command: u8;      // the command to run next; 20 and above: the program has ended
+  reg bot_animation: u8;    // pixels still to move
+  reg bot_delay: u8;        // turns still to wait
+  reg func_1_return: u8;
+  reg func_2_return: u8;
+
+  tick {
+    if screen == 0 {
+      // main, after its title screens
+      program[0] = MOVE;
+      program[2] = TRANSMIT;
+      init_level();
+    } else {
+      update();
+    }
+  }
+
+  // PostBot.c: update
+  proc update() {
+    match screen {
+      1 => { update_level_idle(); }
+      2 => { update_level_running(); }
+      3 => { update_programming(); }
+      _ => {}
+    }
+  }
+
+  // The keys pressed in this turn that were not pressed when last read (0 when none changed), as the source's
+  // `keys = joypad(); if(keys != joypad_prev) { diff = (joypad_prev ^ keys) & keys; joypad_prev = keys; ...`.
+  fn pressed() -> u8 {
+    return (joypad_prev ^ buttons) & buttons;
+  }
+
+  // levels.c: update_level_idle
+  proc update_level_idle() {
+    if buttons != joypad_prev {
+      let diff: u8 = pressed();
+      joypad_prev = buttons;
+      if diff == J_A {
+        screen = 2;
+      } else if diff == J_SELECT {
+        init_programming();
+      }
+    }
+  }
+
+  // levels.c: update_level_running
+  proc update_level_running() {
+    if transmission_active != 0 {
+      update_transmission();
+    } else {
+      update_bot();
+    }
+    if buttons != joypad_prev {
+      let diff: u8 = pressed();
+      joypad_prev = buttons;
+      if diff == J_B {
+        init_level();
+      } else if diff == J_SELECT {
+        init_programming();
+      }
+    }
+  }
+
+  // levels.c: init_level. The game calls it only for levels 0 to 7.
+  proc init_level() {
+    if level < LEVEL_COUNT {
+      let at: u21 = START + START_STRIDE * zext(level, 21);
+      bot_direction = file[at + START_DIRECTION];
+      bot_position_x = cat(file[at + START_X_HIGH], file[at + START_X]);
+      bot_position_y = cat(file[at + START_Y_HIGH], file[at + START_Y]);
+      // display_level: show_level, copy_map
+      let map: u23 = LEVEL_MAP[level[2:0]];
+      var count: u16 = 0;
+      for i: u23 in 0 .. 360 {
+        current_level[i[8:0]] = file[map + i];
+        if file[map + i] == TILE_OBJECTIVE_INACTIVE {
+          count = count + 1;
+        }
+      }
+      objectives = count;
+    }
+    // init_bot
+    bot_command = 0;
+    bot_animation = 0;
+    bot_delay = 0;
+    transmission_active = 0; // disable_transmission
+    screen = 1;
+  }
+
+  // programming.c: init_programming
+  proc init_programming() {
+    screen = 3;
+    // display_programming: show_programming
+    for i: u23 in 0 .. 360 {
+      current_level[i[8:0]] = file[PROGRAMMING_MAP + i];
+    }
+    draw_instructions();
+    // cursor_init: then cursor_update finds no change of the keys
+    joypad_prev = buttons;
+  }
+
+  // programming.c: draw_instructions
+  proc draw_instructions() {
+    for counter: u16 in 0 .. 20 {
+      let col: u16 = counter % 5;
+      let row: u16 = counter / 5;
+      let command: u8 = program[counter[4:0]];
+      let base_tile: u8 = 12 + command * 4;
+      var topleft: u16 = col * 3 + 63 + row * 60;
+      if counter >= 10 { topleft = topleft + 20; }
+      if counter >= 15 { topleft = topleft + 20; }
+      let empty: u1 = command == 0;
+      current_level[topleft[8:0]] = empty ? 0 : base_tile;
+      current_level[(topleft + 1)[8:0]] = empty ? 0 : base_tile + 1;
+      current_level[(topleft + 20)[8:0]] = empty ? 0 : base_tile + 2;
+      current_level[(topleft + 21)[8:0]] = empty ? 0 : base_tile + 3;
+    }
+  }
+
+  // programming.c: update_programming, and cursor.c: cursor_update without its sprites. The instructions are drawn
+  // again when the program changed.
+  proc update_programming() {
+    if buttons != joypad_prev {
+      let diff: u8 = pressed();
+      joypad_prev = buttons;
+      match diff {
+        J_UP => { if cursor_row > 0 { cursor_row = cursor_row - 1; } }
+        J_DOWN => { if cursor_row < 3 { cursor_row = cursor_row + 1; } }
+        J_LEFT => { if cursor_col > 0 { cursor_col = cursor_col - 1; } }
+        J_RIGHT => { if cursor_col < 4 { cursor_col = cursor_col + 1; } }
+        J_A => { set_command(1); draw_instructions(); }
+        J_B => { set_command(0xFF); draw_instructions(); }
+        J_SELECT => { init_level(); }
+        _ => {}
+      }
+    }
+  }
+
+  // programming.c: set_command, at the cursor; dir is a signed char, 1 or -1
+  proc set_command(dir: u8) {
+    let at: u5 = (cursor_row * 5 + cursor_col)[4:0];
+    if program[at] == 6 && slt(0, dir) {
+      program[at] = 0;
+    } else if program[at] == 0 && slt(dir, 0) {
+      program[at] = 6;
+    } else {
+      program[at] = program[at] + dir;
+    }
+  }
+
+  // map.c: get_offset, the tile at pixel (x, y) of the sprites' coordinates; x and y are signed ints
+  fn get_offset(x: u16, y: u16) -> u16 {
+    let col: u8 = (divide8(x) - 1)[7:0];
+    let row: u8 = (divide8(y) - 2)[7:0];
+    return zext(col, 16) + zext(row, 16) * 20;
+  }
+
+  // C's x / 8 for a signed int x: the quotient rounded toward 0
+  fn divide8(x: u16) -> u16 {
+    return slt(x, 0) ? 0 - ((0 - x) >> 3) : x >> 3;
+  }
+
+  // map.c: tile_at
+  fn tile_at(x: u16, y: u16) -> u8 {
+    let offset: u16 = get_offset(x, y);
+    return slt(offset, 360) && slt(0, offset) ? current_level[offset[8:0]] : 0;
+  }
+
+  // map.c: tile_at_next
+  fn tile_at_next(x: u16, y: u16, vx: u16, vy: u16, mul: u16) -> u8 {
+    return tile_at(x + vx * mul, y + vy * mul);
+  }
+
+  // map.c: set_velocity, as a velocity's x in bits 31..16 and y in bits 15..0; the same velocity for any other
+  // direction, which the game never gives
+  fn velocity(direction: u8, x: u16, y: u16) -> u32 {
+    match direction {
+      0 => { return cat(16'd0, 16'hFFFF); }
+      1 => { return cat(16'd1, 16'd0); }
+      2 => { return cat(16'd0, 16'd1); }
+      3 => { return cat(16'hFFFF, 16'd0); }
+      _ => { return cat(x, y); }
+    }
+  }
+
+  // map.c: toggle_objective
+  proc toggle_objective(x: u16, y: u16) {
+    let offset: u16 = get_offset(x, y);
+    current_level[offset[8:0]] = TILE_OBJECTIVE_ACTIVE;
+    current_level[(offset + 1)[8:0]] = TILE_OBJECTIVE_ACTIVE + 1;
+    current_level[(offset + 20)[8:0]] = TILE_OBJECTIVE_ACTIVE + 2;
+    current_level[(offset + 21)[8:0]] = TILE_OBJECTIVE_ACTIVE + 3;
+    objectives = objectives - 1;
+    if slt(objectives, 1) {
+      init_victory();
+    }
+  }
+
+  // map.c: init_victory. Between levels the game waits for a key to be held (waitpad), within the turn.
+  proc init_victory() {
+    screen = 5;
+    level = level + 1;
+    cursor_row = 0; // cursor_reset
+    cursor_col = 0;
+    for i: u5 in 0 .. 20 {
+      program[i] = 0;
+    }
+    // display_victory: show_victory
+    for i: u23 in 0 .. 360 {
+      current_level[i[8:0]] = file[VICTORY_MAP + i];
+    }
+    if level < LEVEL_COUNT {
+      init_level();
+    } else {
+      for i: u9 in 0 .. 12 {
+        if i < 6 {
+          current_level[247 + i] = 71 + i[7:0];
+        } else {
+          current_level[261 + i] = 71 + i[7:0];
+        }
+      }
+    }
+  }
+
+  // transmission.c: init_transmission
+  proc init_transmission(direction: u8, x: u16, y: u16) {
+    transmission_active = 1;
+    transmission_position_x = x;
+    transmission_position_y = y;
+    let v: u32 = velocity(direction, transmission_velocity_x, transmission_velocity_y);
+    transmission_velocity_x = v[31:16] * 2;
+    transmission_velocity_y = v[15:0] * 2;
+  }
+
+  // transmission.c: update_transmission
+  proc update_transmission() {
+    if transmission_animation < 1 {
+      // the transmission reached an objective
+      if tile_at(transmission_position_x, transmission_position_y) == TILE_OBJECTIVE_INACTIVE {
+        toggle_objective(transmission_position_x, transmission_position_y);
+        transmission_active = 0; // disable_transmission
+        return;
+      }
+      // or it hit a wall
+      if tile_at_next(transmission_position_x, transmission_position_y, transmission_velocity_x, transmission_velocity_y, 8) > TILE_OBJECTIVE_INACTIVE {
+        transmission_active = 0;
+        return;
+      }
+      transmission_animation = 8;
+    }
+    transmission_position_x = transmission_position_x + transmission_velocity_x;
+    transmission_position_y = transmission_position_y + transmission_velocity_y;
+    transmission_animation = transmission_animation - 1;
+  }
+
+  // bot.c: command_move
+  proc command_move() {
+    let v: u32 = velocity(bot_direction, bot_velocity_x, bot_velocity_y);
+    bot_velocity_x = v[31:16];
+    bot_velocity_y = v[15:0];
+    if tile_at_next(bot_position_x, bot_position_y, bot_velocity_x, bot_velocity_y, 16) < TILE_OBJECTIVE_INACTIVE {
+      bot_animation = 16;
+    } else {
+      bot_delay = file[PAUSE_BLOCKED];
+    }
+  }
+
+  // bot.c: command_turn; dir is a signed char, 1 or -1
+  proc command_turn(dir: u8) {
+    if slt(dir, 0) && bot_direction == 0 {
+      bot_direction = 3;
+    } else if slt(0, dir) && bot_direction == 3 {
+      bot_direction = 0;
+    } else {
+      bot_direction = bot_direction + dir;
+    }
+    bot_delay = file[PAUSE_TURN];
+  }
+
+  // bot.c: command_next
+  fn command_next(current: u8) -> u8 {
+    let next: u8 = current + 1;
+    match next {
+      10 => { return 42; }
+      15 => { return func_1_return; }
+      20 => { return func_2_return; }
+      _ => { return next; }
+    }
+  }
+
+  // bot.c: update_bot
+  proc update_bot() {
+    if bot_delay > 0 {
+      bot_delay = bot_delay - 1;
+    } else if bot_animation > 0 {
+      bot_animation = bot_animation - 1;
+      bot_position_x = bot_position_x + bot_velocity_x;
+      bot_position_y = bot_position_y + bot_velocity_y;
+      if bot_animation < 1 {
+        bot_delay = file[PAUSE_STEP];
+      }
+    } else if bot_command < 20 {
+      match program[bot_command[4:0]] {
+        1 => { command_move(); }
+        2 => { command_turn(0xFF); }
+        3 => { command_turn(1); }
+        4 => { init_transmission(bot_direction, bot_position_x, bot_position_y); }
+        5 => {
+          func_1_return = command_next(bot_command);
+          bot_command = 10;
+          return;
+        }
+        6 => {
+          func_2_return = command_next(bot_command);
+          bot_command = 15;
+          return;
+        }
+        _ => {}
+      }
+      bot_command = command_next(bot_command);
+    }
+  }
+}

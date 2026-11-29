@@ -139,6 +139,7 @@ class Generator {
   private readonly pure: boolean[];
   private readonly fixedSig: boolean[];
   private readonly lazy: boolean[];
+  private guardedSigs = new Set<number>(); // the signals whose comb assignment settleNeeded computes only when its guard holds
   private readonly target: number[];
   private readonly fixedVars = new Map<string, string>(); // the code of each fixed expression, and its variable
   private raw = false; // while generating the code of a fixed value itself
@@ -227,13 +228,26 @@ class Generator {
     const one = (slot: number): string => `${this.sigHome[slot]} === ${isNumber(d.signals[slot].width) ? '1' : '1n'}`;
     const checkAll = this.hostWatch.length ? `if (${this.hostWatch.map(one).join(' || ')}) { settleRest(); if (visit(n)) { clock(); return n + 1; } }\n` : '';
     parts.push(`function run(ticks, visit) {\nlet n = 0;\nfor (; n < ticks; n++) {\nif (n === ticks - 1) settle(); else settleNeeded();\n${checkAll}clock();\n}\nreturn n;\n}`);
-    parts.push(`function runWatching(ticks, watch, visit) {
+    // A watched signal is exact after settleNeeded unless its comb assignment is guarded (settleRest completes those);
+    // when every watched one is exact, the rest of the settle waits for a tick in which one of them is 1.
+    const exact = d.signals.map((_, k) => !this.guardedSigs.has(this.target[k]));
+    const watchGet = d.signals.map((_, k) => `case ${k}: return ${this.sigRead(k)};`).join('\n');
+    parts.push(`const EXACT = [${exact.join(', ')}];
+function watchSig(i) {
+switch (i) {
+${watchGet}
+}
+}
+function runWatching(ticks, watch, visit) {
+let exact = true;
+for (let k = 0; k < watch.length; k++) if (!EXACT[watch[k]]) exact = false;
 let n = 0;
 for (; n < ticks; n++) {
-if (n === ticks - 1 || watch.length > 0) settle(); else settleNeeded();
+if (n === ticks - 1 || !exact) settle(); else settleNeeded();
 for (let k = 0; k < watch.length; k++) {
-const v = getSig(watch[k]);
+const v = watchSig(watch[k]);
 if (v === 1 || v === 1n) {
+if (exact && n !== ticks - 1) settleRest();
 if (visit(n)) { clock(); return n + 1; }
 break;
 }
@@ -345,6 +359,7 @@ return $z${i};
     // one is complete. The lazy signals are computed again first (E++): one computed in this settle may have read a
     // guarded signal that was not computed, where its own value did not matter.
     this.shared = null;
+    this.guardedSigs = new Set(guarded.map((c) => c.signal));
     const complete = guarded.map((c) => `${this.sigHome[c.signal]} = ${this.expr(c.value)};`);
     const lazy = this.d.comb.filter((c) => this.lazy[c.signal]);
     const getters = lazy.map((c) => {

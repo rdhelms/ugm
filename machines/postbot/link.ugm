@@ -1,0 +1,39 @@
+// The logic of PostBot (postbot) as a level above the Game Boy (dmg) running the person's copy of the game: each turn
+// of the game's main loop begins when the processor fetches, as an instruction, the opcode at 0x1D82, the loop's
+// first instruction (`call update`), in bank 0 of the cartridge. There each register of the logic equals the global
+// variable of the same name in the Game Boy's work memory (wram[i] is address 0xC000 + i; an int is two bytes, the
+// low one first), at the address that the game's code uses for it; and the logic's cartridge content is the Game
+// Boy's. Evidence: checks/postbot.ts runs both side by side.
+
+link postbot_turns {
+  lower dmg;
+  higher postbot;
+  // A fetch that an interrupt request takes over is not the instruction's: the processor serves the interrupt and
+  // fetches the opcode again when the interrupt returns.
+  at lower board.cpu.ce when board.cpu.cycle == sm83.FETCH && board.cpu.ab == 0x1D82 && !(board.cpu.ime == 1 && board.cpu.irq != 0);
+  file = board.cart.rom;
+  program = board.wram[0x0A5 .. 0x0B9];
+  screen = cat(board.wram[0x0BA], board.wram[0x0B9]);
+  objectives = cat(board.wram[0x0BC], board.wram[0x0BB]);
+  level = board.wram[0x0BD];
+  current_level = board.wram[0x0BE .. 0x226];
+  joypad_prev = board.wram[0x226];
+  cursor_row = board.wram[0x229];
+  cursor_col = board.wram[0x22A];
+  transmission_active = board.wram[0x22B];
+  transmission_animation = board.wram[0x22C];
+  transmission_position_x = cat(board.wram[0x22E], board.wram[0x22D]);
+  transmission_position_y = cat(board.wram[0x230], board.wram[0x22F]);
+  transmission_velocity_x = cat(board.wram[0x232], board.wram[0x231]);
+  transmission_velocity_y = cat(board.wram[0x234], board.wram[0x233]);
+  bot_position_x = cat(board.wram[0x236], board.wram[0x235]);
+  bot_position_y = cat(board.wram[0x238], board.wram[0x237]);
+  bot_velocity_x = cat(board.wram[0x23A], board.wram[0x239]);
+  bot_velocity_y = cat(board.wram[0x23C], board.wram[0x23B]);
+  bot_direction = board.wram[0x23D];
+  bot_command = board.wram[0x23E];
+  bot_animation = board.wram[0x23F];
+  bot_delay = board.wram[0x240];
+  func_1_return = board.wram[0x241];
+  func_2_return = board.wram[0x242];
+}

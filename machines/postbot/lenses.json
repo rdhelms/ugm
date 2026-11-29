@@ -1,0 +1,82 @@
+{
+  "machine": "postbot",
+  "root": "postbot",
+  "lenses": [
+    {
+      "name": "pauses of the robot, in turns",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 43232,
+      "view": {
+        "record": [
+          {
+            "name": "when the way ahead is closed",
+            "at": 0,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "after a turn",
+            "at": 736,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "after a step",
+            "at": 2848,
+            "of": {
+              "uint": 8
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "the robot's start in each level",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 48192,
+      "view": {
+        "array": 8,
+        "stride": 240,
+        "of": {
+          "record": [
+            {
+              "name": "direction",
+              "at": 32,
+              "of": {
+                "enum": {
+                  "uint": 8
+                },
+                "names": {
+                  "0": "up",
+                  "1": "right",
+                  "2": "down",
+                  "3": "left"
+                }
+              }
+            },
+            {
+              "name": "x",
+              "at": 0,
+              "of": {
+                "bits": [72, 73, 74, 75, 76, 77, 78, 79, 104, 105, 106, 107, 108, 109, 110, 111]
+              }
+            },
+            {
+              "name": "y",
+              "at": 0,
+              "of": {
+                "bits": [168, 169, 170, 171, 172, 173, 174, 175, 200, 201, 202, 203, 204, 205, 206, 207]
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

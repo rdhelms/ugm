@@ -20,11 +20,14 @@
 //   param      = IDENT ":" type
 //   const      = "const" IDENT ":" type [ "[" expr "]" ] "=" ( expr | "[" item { "," item } [","] "]" | TEXT ) ";"
 //   item       = expr | TEXT              (a TEXT among the values of a table stands for the code of each character)
-//   link       = "link" IDENT "{" "lower" IDENT ";" "higher" IDENT ";" "at" "lower" path ";" [ "at" "higher" path ";" ]
-//                { path "=" expr ";" } "}"
+//   link       = "link" IDENT "{" "lower" IDENT ";" "higher" IDENT ";" "at" "lower" point ";" [ "at" "higher" point ";" ]
+//                { path "=" ( expr | path "[" expr ".." expr "]" ) ";" } "}"
 //              (a mapping from the state of the lower root component to the state of the higher one; see link.ts;
 //              a path that names an instance maps every register and memory below it, from the same paths below the
-//              lower instance that expr names)
+//              lower instance that expr names; m[a .. b] is the elements a to b - 1 of lower memory m, a and b
+//              constant, from which a higher memory of b - a elements is mapped)
+//   point      = path [ "when" expr ]       (the ticks in which u1 signal path is 1 and, when given, the u1 expr over
+//                                           that Design's state and signals is 1)
 //   path       = IDENT { "." IDENT }
 //   type       = "u" DIGITS                 (an N-bit value, N >= 1)
 //   block      = "{" { stmt } "}"
@@ -40,7 +43,7 @@
 //   expr       = or [ "?" expr ":" expr ]
 //   precedence, loosest first: "||", "&&", comparisons (non-associative), "|", "^", "&", "<<" ">>", "+" "-",
 //              "*" "/" "%", unary "!" "~" "-", postfix x[i] x[hi:lo] a.b f(...)
-//   a.b is a port of instance a, or constant b of component a (or, in a link, the state at path a.b)
+//   a.b is a port of instance a, or constant b of component a (or, in a link, the state or signal at path a.b)
 //   NUMBER     = DIGITS | "0x" HEX | "0b" BIN | DIGITS "'" ("d" DIGITS | "h" HEX | "b" BIN)   ("_" separates digits)
 //
 // A NUMBER without a width ("unsized") takes its width from where it is used; a NUMBER written as W'... has width W.
@@ -130,10 +133,17 @@ export type LinkDecl = {
   name: string;
   lower: string;
   higher: string;
-  atLower: { pos: Pos; path: string };
-  atHigher: { pos: Pos; path: string } | null;
-  maps: { pos: Pos; path: string; value: Expr }[];
+  atLower: LinkPoint;
+  atHigher: LinkPoint | null;
+  maps: LinkMapDecl[];
 };
+
+export type LinkPoint = { pos: Pos; path: string; when: Expr | null };
+
+// A map of a higher register or memory: from an expression, or (`from`) from elements first .. end - 1 of a lower memory.
+export type LinkMapDecl =
+  | { pos: Pos; path: string; value: Expr; from: null }
+  | { pos: Pos; path: string; value: null; from: { pos: Pos; path: string; first: Expr; end: Expr } };
 
 export type Decl = ComponentDecl | FnDecl | ConstDecl | LinkDecl;
 
@@ -339,22 +349,45 @@ class Parser {
     this.expect(';');
     this.expect('at');
     this.expect('lower');
-    const atLower = this.path();
+    const atLower = this.point();
     this.expect(';');
-    let atHigher: { pos: Pos; path: string } | null = null;
+    let atHigher: LinkPoint | null = null;
     if (this.accept('at')) {
       this.expect('higher');
-      atHigher = this.path();
+      atHigher = this.point();
       this.expect(';');
     }
-    const maps: { pos: Pos; path: string; value: Expr }[] = [];
+    const maps: LinkMapDecl[] = [];
     while (!this.accept('}')) {
       const target = this.path();
       this.expect('=');
-      maps.push({ pos: target.pos, path: target.path, value: this.expr() });
+      maps.push({ pos: target.pos, path: target.path, ...this.mapSource() });
       this.expect(';');
     }
     return { k: 'link', pos, name, lower, higher, atLower, atHigher, maps };
+  }
+
+  private point(): LinkPoint {
+    const at = this.path();
+    return { ...at, when: this.accept('when') ? this.expr() : null };
+  }
+
+  // The source of a link map: path "[" expr ".." expr "]" is a range of a lower memory; anything else an expression.
+  private mapSource(): { value: Expr; from: null } | { value: null; from: { pos: Pos; path: string; first: Expr; end: Expr } } {
+    const start = this.p;
+    if (this.peek().t === 'ident') {
+      const mem = this.path();
+      if (this.accept('[')) {
+        const first = this.expr();
+        if (this.accept('..')) {
+          const end = this.expr();
+          this.expect(']');
+          return { value: null, from: { ...mem, first, end } };
+        }
+      }
+    }
+    this.p = start;
+    return { value: this.expr(), from: null };
   }
 
   private component(): ComponentDecl {

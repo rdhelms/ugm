@@ -5,6 +5,7 @@
 // nothing reads time, randomness, or any other state of the host.
 
 import type * as I from './ir.ts';
+import { forChildren } from './analysis.ts';
 import type { Executor, RecordsWrites, Tier } from './executor.ts';
 
 type Frame = bigint[]; // a routine's locals, followed by one slot for its return value
@@ -419,15 +420,29 @@ export class Machine implements Executor, RecordsWrites {
 // index.
 export function evaluatorFor(x: Executor, e: I.Expr, tables: I.Table[]): () => bigint {
   if (x instanceof Machine) return x.evaluator(e, tables);
-  const regs = new Proxy<bigint[]>([], { get: (_t, k) => x.regValue(Number(k)) });
-  const sigs = new Proxy<bigint[]>([], { get: (_t, k) => x.signalValue(Number(k)) });
+  // The registers and signals that the expression reads are copied in before each evaluation; memories, which may
+  // be large, are read element by element.
+  const regSlots = new Set<number>();
+  const sigSlots = new Set<number>();
+  const used = (y: I.Expr): void => {
+    if (y.k === 'reg') regSlots.add(y.slot);
+    else if (y.k === 'sig') sigSlots.add(y.slot);
+    forChildren(y, used);
+  };
+  used(e);
+  const regs: bigint[] = [];
+  const sigs: bigint[] = [];
   const mems = x.design.mems.map((m, slot) =>
     new Proxy<bigint[]>([], { get: (_t, k) => (k === 'length' ? m.size : x.memValue(slot, Number(k))) }),
   );
   const env: Env = { regs, mems, sigs, tables, fns: [], procs: [], writes: { on: false, mems: [] } };
   const f = expr(e, env);
   const none: Frame = [0n];
-  return () => f(none);
+  return () => {
+    for (const r of regSlots) regs[r] = x.regValue(r);
+    for (const g of sigSlots) sigs[g] = x.signalValue(g);
+    return f(none);
+  };
 }
 
 // The tier of the reference interpreter.
