@@ -2,34 +2,33 @@
 // which the lower 16 KiB (0x4000-0x7FFF) is on the ULA's own bus; a Kempston joystick interface is attached.
 //
 // Sources: the comp.sys.sinclair FAQ's technical pages ("Contended memory", "Contended I/O"); Ramsoft's "Floating
-// bus technical guide"; Chris Smith, "The ZX Spectrum ULA: How to Design a Microcomputer"; and, for the exact
-// T-states of contention and of the floating bus, the Fuse emulator's source (peripherals/ula.c, periph.c and
-// spectrum.c), whose 48K timings this description follows.
+// bus technical guide"; and, for the exact T-states of contention and of the floating bus, the Fuse emulator's
+// source (peripherals/ula.c, periph.c and spectrum.c), whose 48K timings this description follows.
 //
 // One tick is one T-state: 3 500 000 a second. A frame is 312 lines of 224 T-states (69 888 T-states); the ULA
-// counts the T-state in the line (`hc`) and the line (`vc`), both 0 at power-on. Fuse counts T-states from one
-// T-state later in the frame than `vc` * 224 + `hc`, so Fuse's T-state t is this description's t + 1 below.
+// counts the line (`vc`, 0..311) and the T-state in the line (`hc`, 0..223), both 0 at power-on. Fuse numbers the
+// T-state at `vc`, `hc` as 224 * `vc` + `hc` - 1.
 //
-// - Interrupt: INT is asserted for 32 T-states from the start of each frame (`vc` = 0, `hc` < 32). The data bus
-//   in the interrupt acknowledge cycle is the floating bus (below), which is 0xFF there.
-// - Contention: while the ULA reads the display, it stops the processor's clock (clock_enable = 0). The delay at
-//   the T-state t + 1 of a line of the display (lines 64-255; Fuse's t from 14 335 + 224 * line, for 128
-//   T-states) is 6, 5, 4, 3, 2, 1, 0, 0 for t mod 8 = 0..7, and 0 elsewhere. The T-states that are delayed are:
-//   the first T-state of a memory cycle, of an idle cycle, and of an I/O cycle, when its address (an I/O port's
-//   high byte) is in 0x4000-0x7FFF; each later T-state of an idle cycle with such an address; the second T-state
-//   of an I/O cycle to a port with A0 = 0 or with such a high byte; and the third and fourth T-states of an I/O
-//   cycle to a port with A0 = 1 and such a high byte. Fuse delays a T-state before it runs. Here a later T-state
-//   is delayed in the same way, but a first T-state runs first and the clock then stops for the delay counted
-//   from the T-state in which it ran: the same timing, with the address on the bus that many T-states earlier.
-//   The refresh address of an opcode fetch is never contended (as in Fuse).
-// - Display: in each 8 T-states of a line of the display the ULA reads a bitmap byte, its attribute byte, the
-//   next bitmap byte and its attribute byte, at Fuse's T-states 14 338, 14 339, 14 340 and 14 341 (from the line's
-//   start), and drives no byte in the other 4. An input from a port that nothing answers reads the byte that the
-//   ULA is reading in that T-state, or 0xFF (the floating bus). The two pairs of bytes read in T-states 2-5 of
-//   each 8 are shown from T-state 8 of that 8, 8 pixels to a byte, 2 pixels a T-state; a picture of 320 x 240
-//   pixels shows 32 pixels of border on the left and right and 24 lines above and below. Where the picture falls
-//   within the frame's T-states, its colours (each bit of a colour 0xD7, or 0xFF when bright), and the flash
-//   (ink and paper swap every 16 frames) are not covered by any evidence.
+// - Interrupt: INT is asserted while `vc` = 0 and `hc` < 32. The data bus in the interrupt acknowledge cycle is the
+//   floating bus (below), which is 0xFF there.
+// - Contention: while the ULA reads the display, it stops the processor's clock (clock_enable = 0). In lines
+//   64-255, the delay of the T-state at `hc` = 0..127 is 6, 5, 4, 3, 2, 1, 0, 0 for `hc` mod 8 = 0..7 (Fuse's
+//   T-states 14 335 + 224 * (`vc` - 64) + `hc`); the delay of every other T-state is 0. The T-states that are
+//   delayed are: the first T-state of a memory cycle, of an idle cycle, and of an I/O cycle, when its address (an
+//   I/O port's high byte) is in 0x4000-0x7FFF; each later T-state of an idle cycle with such an address; the
+//   second T-state of an I/O cycle to a port with A0 = 0 or with such a high byte; and the third and fourth
+//   T-states of an I/O cycle to a port with A0 = 1 and such a high byte. A later T-state waits, before it runs, for
+//   as many ticks as its delay. A first T-state runs, and the clock then stops for as many ticks as the delay of
+//   the tick in which it ran; Fuse delays it before it runs, which gives the same timing with the address on the bus
+//   that many T-states later. The refresh address of an opcode fetch is never contended (as in Fuse).
+// - Display: in lines 64-255, at `hc` = 8k + 3, 8k + 4, 8k + 5 and 8k + 6 (k = 0..15) the ULA reads the bitmap
+//   byte of column 2k, its attribute byte, the bitmap byte of column 2k + 1 and its attribute byte (Fuse's
+//   T-states 14 338 to 14 341 in line 64). An input from a port that nothing answers reads the byte that the ULA
+//   reads in that T-state, or 0xFF when it reads none (the floating bus). Columns 2k and 2k + 1 are shown at `hc` =
+//   8k + 8 to 8k + 15, 2 pixels a T-state. The picture of 320 x 240 pixels holds 32 pixels of border on the left
+//   and right and 24 lines above and below. No evidence covers where the picture falls within the frame's
+//   T-states, its colours (each component 0xD7, or 0xFF when bright), or the flash (ink and paper swap every 16
+//   frames).
 // - Ports: a port with A0 = 0 is the ULA's. Writing it sets the border (bits 2..0), MIC (bit 3) and EAR (bit 4);
 //   reading it gives the keys of each half-row whose address line A8..A15 is 0 (0: held) in bits 4..0, the EAR
 //   input in bit 6 (as an issue 3 board: the last EAR written, inverted by a tape's signal), and 1 in bits 5 and
@@ -264,11 +263,11 @@ component zx_ula {
 }
 
 // A cassette player with a tape in the TAP format: a sequence of blocks, each a 16-bit length (low byte first) and
-// that many bytes, played as the ROM's routines write them (the comp.sys.sinclair FAQ, "Tape loading"): a pilot
-// tone of 8063 pulses before a block whose first byte is below 128 and 3223 pulses before any other, each pulse
-// 2168 T-states; sync pulses of 667 and 735 T-states; each bit, from bit 7 of each byte, as two pulses of 855
-// T-states (0) or 1710 T-states (1); then 1 second of silence. A block of length 0, or the end of the memory, ends
-// the tape. A rise of `play` starts the tape where it stopped, or stops it; the signal starts low.
+// that many bytes, played as the ROM's routines write them (the TZX format's specification, "Standard speed data
+// block"): a pilot tone of 8063 pulses before a block whose first byte is below 128 and 3223 pulses before any
+// other, each pulse 2168 T-states; sync pulses of 667 and 735 T-states; each bit, from bit 7 of each byte, as two
+// pulses of 855 T-states (0) or 1710 T-states (1); then 1 second of silence. A block of length 0, or the end of the
+// memory, ends the tape. A rise of `play` starts the tape where it stopped, or stops it; the signal starts low.
 component tape_deck {
   in play: u1;
   out ear: u1;
