@@ -10,7 +10,15 @@
 //                                         ("start" defaults to 0; S may be negative)
 //   { "record": [{ "name": F, "at": B, "of": L }, ...] }   named values; field F starts at offset B
 //   { "enum": L, "names": { "<code>": "<symbol>", ... } } a number of layout L, shown as its symbol where it has one
+//   { "rgb": B }                          a colour: a 3B-bit number (1 <= B <= 8) whose top B bits are red, middle B
+//                                         bits green and low B bits blue, as 0xRRGGBB is for B = 8
 // Offsets are in bits, relative to where the enclosing layout starts; a lens starts at bit "at" of its target.
+// Two optional fields of a lens relate it to another lens of the same lenses.json, whose view is an array:
+//   "indexes": NAME   each number of this lens picks an element of lens NAME, and tools draw the number as that
+//                     element (a colour, or a picture whose own numbers are drawn the same way)
+//   "one_per": NAME   this lens's view is an array with one element for each element of lens NAME, and tools show
+//                     the two side by side
+// They change only how tools show a lens, never which bits it reads or writes.
 // Every bit of the target is read by at most one leaf of a lens, so encoding writes exactly the bits that decoding
 // reads. That makes both lens laws hold, and test/lens.test.ts checks them for every lens: decoding an encoded value
 // gives the value back, and encoding the decoded value of a content leaves the content unchanged.
@@ -22,14 +30,15 @@ export type Layout =
   | { bits: number[] }
   | { array: number; stride: number; start?: number; of: Layout }
   | { record: { name: string; at: number; of: Layout }[] }
-  | { enum: Layout; names: Record<string, string> };
+  | { enum: Layout; names: Record<string, string> }
+  | { rgb: number };
 
 export type Value = number | string | Value[] | { [field: string]: Value };
 
 // What a content is: a host media or save memory by its host name, a memory by path, or a register by path.
 export type Target = { storage: string } | { memory: string } | { register: string };
 
-export type Lens = { name: string; target: Target; at: number; view: Layout };
+export type Lens = { name: string; target: Target; at: number; view: Layout; indexes?: string; one_per?: string };
 
 export type Lenses = {
   machine: string;
@@ -111,6 +120,12 @@ function parseLayout(v: unknown, what: string): Layout {
     if (new Set(fields.map((f) => f.name)).size !== fields.length) fail(`${what}.record has a field name twice`);
     return { record: fields };
   }
+  if ('rgb' in v) {
+    keysOnly(v, ['rgb'], what);
+    const n = int(v.rgb, `${what}.rgb`);
+    if (n < 1 || n > 8) fail(`${what}.rgb is not between 1 and 8`);
+    return { rgb: n };
+  }
   if ('enum' in v) {
     keysOnly(v, ['enum', 'names'], what);
     const inner = parseLayout(v.enum, `${what}.enum`);
@@ -148,13 +163,18 @@ export function parseLenses(data: unknown, design: Design): Lenses {
   const lenses = (data.lenses as unknown[]).map((l, i): Lens => {
     const what = `lenses[${i}]`;
     if (!isObj(l)) return fail(`${what} is not an object`);
-    keysOnly(l, ['name', 'target', 'at', 'view'], what);
+    keysOnly(l, ['name', 'target', 'at', 'view', 'indexes', 'one_per'], what);
     if (typeof l.name !== 'string' || l.name === '') fail(`${what}.name is not a name`);
     if (!isObj(l.target) || Object.keys(l.target).length !== 1) return fail(`${what}.target names one storage, memory or register`);
     const [kind, name] = Object.entries(l.target)[0];
     if (!['storage', 'memory', 'register'].includes(kind) || typeof name !== 'string') fail(`${what}.target names one storage, memory or register`);
     const target = { [kind]: name } as Target;
     const lens: Lens = { name: l.name as string, target, at: int(l.at, `${what}.at`), view: parseLayout(l.view, `${what}.view`) };
+    for (const k of ['indexes', 'one_per'] as const) {
+      if (l[k] === undefined) continue;
+      if (typeof l[k] !== 'string' || l[k] === '') fail(`${what}.${k} is not the name of a lens`);
+      lens[k] = l[k] as string;
+    }
     const size = targetBytes(design, target) * 8;
     const seen = new Set<number>();
     leaves(lens.view, lens.at, (addrs) => {
@@ -167,14 +187,43 @@ export function parseLenses(data: unknown, design: Design): Lenses {
     return lens;
   });
   if (new Set(lenses.map((l) => l.name)).size !== lenses.length) fail('two lenses have the same name');
+  for (const l of lenses) {
+    const other = (k: 'indexes' | 'one_per'): Layout & { array: number } => {
+      const o = lenses.find((x) => x.name === l[k]);
+      if (!o) return fail(`lens "${l.name}" ${k} "${l[k]}", which is not a lens`);
+      if (o === l) fail(`lens "${l.name}" ${k} itself`);
+      if (!('array' in o.view)) fail(`lens "${l.name}" ${k} "${o.name}", whose view is not an array`);
+      return o.view as Layout & { array: number };
+    };
+    if (l.indexes !== undefined) {
+      other('indexes');
+      if (!numbersOnly(l.view)) fail(`lens "${l.name}" indexes "${l.indexes}", but holds values that are not numbers`);
+    }
+    if (l.one_per !== undefined) {
+      const o = other('one_per');
+      if (!('array' in l.view) || l.view.array !== o.array) fail(`lens "${l.name}" is one_per "${l.one_per}", but its view is not an array of ${o.array} elements`);
+    }
+  }
   return { machine: data.machine as string, root: data.root as string, content, lenses };
 }
+
+// Whether every leaf of a layout is a plain number (uint or bits).
+function numbersOnly(l: Layout): boolean {
+  if ('uint' in l || 'bits' in l) return true;
+  if ('array' in l) return numbersOnly(l.of);
+  if ('record' in l) return l.record.every((f) => numbersOnly(f.of));
+  return false;
+}
+
+// The number layout that a leaf reads: an rgb colour is a number of 3B bits.
+const numberOf = (l: { uint: number } | { bits: number[] } | { rgb: number }): { uint: number } | { bits: number[] } => ('rgb' in l ? { uint: 3 * l.rgb } : l);
 
 // ----- the meaning of layouts ------------------------------------------------------------------------------------
 
 // Calls f with the bit addresses of every leaf, in order (bit j of the leaf's number first).
 function leaves(l: Layout, base: number, f: (addrs: number[]) => void): void {
   if ('uint' in l) f(Array.from({ length: l.uint }, (_, j) => base + j));
+  else if ('rgb' in l) f(Array.from({ length: 3 * l.rgb }, (_, j) => base + j));
   else if ('bits' in l) f(l.bits.map((o) => base + o));
   else if ('array' in l) for (let k = 0; k < l.array; k++) leaves(l.of, base + (l.start ?? 0) + k * l.stride, f);
   else if ('record' in l) for (const fl of l.record) leaves(fl.of, base + fl.at, f);
@@ -202,7 +251,7 @@ const numberAddrs = (l: { uint: number } | { bits: number[] }, base: number): nu
   'uint' in l ? Array.from({ length: l.uint }, (_, j) => base + j) : l.bits.map((o) => base + o);
 
 function decodeAt(l: Layout, bytes: Uint8Array, base: number): Value {
-  if ('uint' in l || 'bits' in l) return readNumber(bytes, numberAddrs(l, base));
+  if ('uint' in l || 'bits' in l || 'rgb' in l) return readNumber(bytes, numberAddrs(numberOf(l), base));
   if ('array' in l) return Array.from({ length: l.array }, (_, k) => decodeAt(l.of, bytes, base + (l.start ?? 0) + k * l.stride));
   if ('record' in l) return Object.fromEntries(l.record.map((f) => [f.name, decodeAt(f.of, bytes, base + f.at)]));
   const code = readNumber(bytes, numberAddrs(l.enum as { uint: number } | { bits: number[] }, base));
@@ -210,9 +259,9 @@ function decodeAt(l: Layout, bytes: Uint8Array, base: number): Value {
 }
 
 function encodeAt(l: Layout, v: Value, bytes: Uint8Array, base: number, what: string): void {
-  if ('uint' in l || 'bits' in l) {
+  if ('uint' in l || 'bits' in l || 'rgb' in l) {
     if (typeof v !== 'number') throw new Error(`${what} is not a number`);
-    writeNumber(bytes, numberAddrs(l, base), v, what);
+    writeNumber(bytes, numberAddrs(numberOf(l), base), v, what);
   } else if ('array' in l) {
     if (!Array.isArray(v) || v.length !== l.array) throw new Error(`${what} is not a list of ${l.array} values`);
     v.forEach((x, k) => encodeAt(l.of, x, bytes, base + (l.start ?? 0) + k * l.stride, `${what}[${k}]`));
@@ -262,6 +311,7 @@ export function generate(lens: Lens, next: () => number): Value {
   const gen = (l: Layout): Value => {
     if ('uint' in l) return num(l.uint);
     if ('bits' in l) return num(l.bits.length);
+    if ('rgb' in l) return num(3 * l.rgb);
     if ('array' in l) return Array.from({ length: l.array }, () => gen(l.of));
     if ('record' in l) return Object.fromEntries(l.record.map((f) => [f.name, gen(f.of)]));
     const code = gen(l.enum) as number;

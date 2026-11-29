@@ -6,8 +6,8 @@
 import * as store from './store.ts';
 import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
-import { lensView } from './lensview.ts';
-import { download, zip } from './zip.ts';
+import { lensView, type Related } from './lensview.ts';
+import { download, unzip, zip } from './zip.ts';
 import type { HostInfo, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
 import { labelsFor, type About, type Shelf } from './listing.ts';
@@ -61,7 +61,9 @@ let previous = new Map<string, bigint>(); // values in the last state view, to m
 
 // `roots`: the components that can be the root, lowest level first, when the listing knows them; the first opens
 // unless `root` names another, and the person can choose among them. Otherwise the runner finds them, and asks.
-function open(sources: Source[], label: string, root: string | null = null, content: Content = null, roots: string[] | null = null, lensFiles: Source[] = []): void {
+// With `carry`, the description starts from the running machine's state where the two have the same state (an edit
+// applied to the running game); otherwise from its first tick.
+function open(sources: Source[], label: string, root: string | null = null, content: Content = null, roots: string[] | null = null, lensFiles: Source[] = [], carry = false): void {
   delete document.body.dataset.ready; // set again once the description is open and its input is mapped
   show('player');
   el('name').textContent = label;
@@ -70,7 +72,7 @@ function open(sources: Source[], label: string, root: string | null = null, cont
   const chosen = root ?? roots?.[0] ?? null;
   showRoots(roots ?? [], chosen);
   post({ t: 'open', sources, root: chosen, roots, tier: el<HTMLSelectElement>('tier').value as TierChoice, lenses: lensFiles.map((f) => f.text),
-    labels: labelsFor(sources, machines.map((m) => m.about)) });
+    labels: labelsFor(sources, machines.map((m) => m.about)), carry });
 }
 
 // Opens the opened description again from its first tick, with the mod that `applied` names.
@@ -87,7 +89,7 @@ function showRoots(roots: string[], chosen: string | null): void {
   el('root-choice').classList.toggle('tech', chosen !== null);
 }
 
-async function onOpened(info: HostInfo, root: string, design: string, tier: string, lenses: Lenses | null, lensError: string | null): Promise<void> {
+async function onOpened(info: HostInfo, root: string, design: string, tier: string, lenses: Lenses | null, lensError: string | null, carried: number | null): Promise<void> {
   const o: Opened = { sources: opening!.sources, lensFiles: opening!.lensFiles, root, info, design, label: opening!.label, content: opening!.content, lenses };
   opened = o;
   showError(null);
@@ -95,7 +97,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
     work.root = root;
     saveWork();
   }
-  if (work) showCheck({ error: lensError, at: null, ok: `Running · root ${root} · ${tier}` });
+  if (work) showCheck({ error: lensError, at: null, ok: carried === null ? `Running from the start · root ${root} · ${tier}` : `Applied to the running game · root ${root} · ${tier}` });
   el('lens-panel').hidden = lenses === null && lensError === null;
   el('lens-error').hidden = lensError === null;
   el('lens-error').textContent = lensError ?? '';
@@ -127,8 +129,10 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   // On a touch screen, the player fills the window from its head down, past the site's navigation.
   if (document.body.classList.contains('touch') && !document.body.classList.contains('immersive')) el(wide.matches ? 'play' : 'player').scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
   // Before the first tick, each storage gets the content the person keeps for it, or else the machine's own.
+  // A game the person is making always starts with its own content, which is theirs to change.
   for (const m of info.media) {
-    const bytes = (await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(root, m.name)))?.bytes ?? own(o, m.name)?.bytes;
+    const mine = own(o, m.name)?.bytes;
+    const bytes = work && mine ? mine : (await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(root, m.name)))?.bytes ?? mine;
     if (bytes) post({ t: 'load', name: m.name, bytes });
   }
   for (const s of info.save) {
@@ -289,7 +293,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
   const m = e.data;
   switch (m.t) {
     case 'opened':
-      void onOpened(m.info, m.root, m.design, m.tier, m.lenses, m.lensError);
+      void onOpened(m.info, m.root, m.design, m.tier, m.lenses, m.lensError, m.carried);
       el('drawing').innerHTML = m.drawing; // markup made by drawing.ts, in which every text is escaped
       el('drawing-panel').hidden = m.drawing === '';
       return;
@@ -300,7 +304,10 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'contents':
       return onContents(m.base, m.current, m.mod, m.modError);
     case 'checked':
-      if (m.id === checkId) showCheck({ error: m.error, at: m.at, ok: `Elaborates · ${m.root === null ? `${m.roots.length} possible roots` : `root ${m.root}`} · ${Math.round(m.ms)} ms · Run to see it` });
+      if (m.id !== checkId) return;
+      // With "Apply as I type", sources that elaborate run at once, from where the running game is.
+      if (m.error === null && work && el<HTMLInputElement>('work-live').checked && opened) return runWork(true);
+      showCheck({ error: m.error, at: m.at, ok: `Elaborates · ${m.root === null ? `${m.roots.length} possible roots` : `root ${m.root}`} · ${Math.round(m.ms)} ms · Run to see it` });
       return;
     case 'choose':
       if (opening) opening.roots = m.roots;
@@ -840,6 +847,16 @@ el('mem-next').onclick = page(1);
 el<HTMLInputElement>('file').onchange = async () => {
   const files = [...(el<HTMLInputElement>('file').files ?? [])];
   if (files.length === 0) return;
+  // A .zip is a game made in UGM (exportGame), which becomes the person's own copy.
+  const archive = files.find((f) => /\.zip$/i.test(f.name));
+  if (archive) {
+    el<HTMLInputElement>('file').value = '';
+    try {
+      return await keepAndOpen(await importGame(archive));
+    } catch (e) {
+      return showError(`${archive.name} is not a game this page can open: ${(e as Error).message}`);
+    }
+  }
   const read = await Promise.all(files.map(async (f) => ({ file: f.name, text: await f.text() })));
   el<HTMLInputElement>('file').value = '';
   history.replaceState(null, '', location.pathname);
@@ -871,6 +888,8 @@ function openWork(w: Work): void {
   el('make-work').hidden = false;
   el('make-panel').classList.add('wide');
   el<HTMLDetailsElement>('make-panel').open = true;
+  el<HTMLDetailsElement>('lens-panel').open = true;
+  document.body.classList.add('making');
   el<HTMLInputElement>('work-name').value = w.name;
   showFiles();
   runWork();
@@ -881,11 +900,12 @@ function leaveWork(): void {
   el('make-start').hidden = false;
   el('make-work').hidden = true;
   el('make-panel').classList.remove('wide');
+  document.body.classList.remove('making');
 }
 
-function runWork(): void {
+function runWork(carry = false): void {
   if (!work) return;
-  open(sourcesOf(work), work.name, work.root, work.content, null, lensFilesOf(work));
+  open(sourcesOf(work), work.name, work.root, work.content, null, lensFilesOf(work), carry);
 }
 
 function saveWork(): void {
@@ -1006,7 +1026,7 @@ el('work-name').onchange = () => {
   el('name').textContent = work.name;
   saveWork();
 };
-el('work-run').onclick = runWork;
+el('work-run').onclick = () => runWork();
 el('file-add').onclick = () => {
   const w = work;
   if (!w) return;
@@ -1034,14 +1054,73 @@ el('file-remove').onclick = () => {
 };
 el('work-export').onclick = () => {
   const w = work;
-  if (!w) return;
-  const enc = new TextEncoder();
-  const files = w.files.map((f) => ({ name: f.file, bytes: enc.encode(f.text) }));
-  // The original content is saved beside the lenses.json that names it (lens.ts `Lenses.content`).
-  const dir = dirOf((lensFilesOf(w)[0] ?? w.files[0]).file);
-  for (const c of Object.values(w.content?.storages ?? {})) files.push({ name: dir + c.file, bytes: Uint8Array.from(atob(c.base64), (ch) => ch.charCodeAt(0)) });
-  download(`${slug(w.name)}.zip`, zip(files), 'application/zip');
+  if (w) download(`${slug(w.name)}.zip`, exportGame(w), 'application/zip');
 };
+
+// ----- making: a game as one file -----------------------------------------------------------------------------------
+
+// A game the person makes, as one zip archive that anyone can open in Play: its .ugm sources and lenses.json files at
+// their paths, its own content beside the lenses.json that names it (lens.ts `Lenses.content`), and, when it holds
+// files that came from this repository (paths under machines/), the MIT licence under which they may be passed on.
+// The archive's comment says, in its first line, the game's name, and then who decides who gets it.
+const MAKER_NOTE = 'A game made in UGM. Its maker decides who may see, play, use and share it.';
+const REPOSITORY_NOTE = 'The files under machines/ that came from the UGM repository are UGM’s code, which may be passed on under the MIT licence in LICENSE-MIT.';
+
+function exportGame(w: Work): Uint8Array {
+  const enc = new TextEncoder();
+  const files: { name: string; bytes: Uint8Array }[] = w.files.map((f) => ({ name: f.file, bytes: enc.encode(f.text) }));
+  const dir = dirOf((lensFilesOf(w)[0] ?? w.files[0]).file);
+  for (const c of Object.values(w.content?.storages ?? {})) files.push({ name: dir + c.file, bytes: fromBase64(c.base64) });
+  const fromRepository = w.files.some((f) => f.file.startsWith('machines/'));
+  if (fromRepository) files.push({ name: 'LICENSE-MIT', bytes: enc.encode(licence) });
+  return zip(files, [w.name.replace(/[\r\n]+/g, ' '), MAKER_NOTE, ...(fromRepository ? [REPOSITORY_NOTE] : []), 'To play it or change your own copy, open this file in Play at https://ugm.daventry.io/play/.'].join('\n'));
+}
+
+// A game from such an archive, as a new work of the person's own: its .ugm and lenses.json files, and the content
+// that a lenses.json names beside it. The name is the first line of the archive's comment, or else the file's name.
+async function importGame(file: File): Promise<Work> {
+  const { files, comment } = await unzip(new Uint8Array(await file.arrayBuffer()));
+  const dec = new TextDecoder('utf-8', { fatal: true });
+  const sources: Source[] = [];
+  for (const f of files) if (f.name.endsWith('.ugm') || isLensFile({ file: f.name, text: '' })) sources.push({ file: f.name, text: dec.decode(f.bytes) });
+  if (!sources.some((f) => f.file.endsWith('.ugm'))) throw new Error('it holds no .ugm file');
+  let content: Content = null;
+  for (const l of sources.filter(isLensFile)) {
+    const data = JSON.parse(l.text) as { root?: unknown; content?: Record<string, unknown> };
+    if (content || typeof data.root !== 'string' || typeof data.content !== 'object' || data.content === null) continue;
+    const storages: Record<string, { file: string; base64: string }> = {};
+    for (const [storage, name] of Object.entries(data.content)) {
+      const found = files.find((f) => f.name === dirOf(l.file) + String(name));
+      if (found) storages[storage] = { file: String(name), base64: toBase64(found.bytes) };
+    }
+    content = { root: data.root, storages };
+  }
+  const name = comment.split('\n')[0].trim() || file.name.replace(/\.zip$/i, '').replace(/[-_]+/g, ' ');
+  return { id: randomId(), name, files: sources, root: content?.root ?? null, content, updated: Date.now() };
+}
+
+const fromBase64 = (b: string): Uint8Array => Uint8Array.from(atob(b), (ch) => ch.charCodeAt(0));
+function toBase64(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+// A new game of the person's own, as a copy of a template (listing.ts `About.template`).
+async function startFrom(t: Listing): Promise<void> {
+  const w: Work = { id: randomId(), name: `My game from ${t.about.name}`, files: [...t.sources, ...(t.lenses ? [t.lenses] : [])].map((f) => ({ ...f })),
+    root: t.roots[0], content: t.content && { root: t.content.root, storages: { ...t.content.storages } }, updated: Date.now() };
+  await store.put(keyOf.work(w.id), w);
+  history.replaceState(null, '', `?work=${w.id}`);
+  openWork(w);
+}
+
+async function keepAndOpen(w: Work): Promise<void> {
+  await store.put(keyOf.work(w.id), w);
+  history.replaceState(null, '', `?work=${w.id}`);
+  applied = null;
+  openWork(w);
+}
 el('work-delete').onclick = async () => {
   const b = el<HTMLButtonElement>('work-delete');
   if (!work) return;
@@ -1075,10 +1154,27 @@ const pages = new Map<string, number>(); // what each lens editor shows (lensvie
 
 const lensOf = (name: string): Lens | undefined => lensState?.lenses.lenses.find((l) => l.name === name);
 
+// In a game the person is making, the content of a host storage that the game has its own content for is the
+// person's to change: an edit to it through a lens is made in that content itself, kept with the game, and written
+// into the running machine at once. Every other edit is kept apart from the content, as a mod.
+function ownTarget(key: string): { file: string; base64: string } | null {
+  const c = work?.content;
+  if (!c || !opened || c.root !== opened.root || !key.startsWith('storage:')) return null;
+  return c.storages[key.slice('storage:'.length)] ?? null;
+}
+const isOwnLens = (l: Lens): boolean => ownTarget(targetKey(l.target)) !== null;
+
 function onContents(base: Record<string, Uint8Array>, current: Record<string, Uint8Array>, mod: Mod | null, modError: string | null): void {
   const lenses = opened?.lenses;
   if (!lenses) return;
   const same = lensState?.lenses.machine === lenses.machine;
+  const own = lenses.lenses.every(isOwnLens);
+  el('lens-title').textContent = own ? 'Draw and tune' : 'Change this game';
+  el('lens-note-mod').hidden = own;
+  el('lens-note-own').hidden = !own;
+  // Edits of a game's own content already reach the running game, so there is only one thing to show.
+  el('lens-source-row').hidden = own;
+  if (own) el<HTMLSelectElement>('lens-source').value = 'start';
   lensState = { lenses, base: new Map(Object.entries(base)), edited: new Map(Object.entries(current).map(([k, v]) => [k, v.slice()])) };
   if (!same) pages.clear();
   if (mod === null) applied = null;
@@ -1117,7 +1213,7 @@ function renderLens(): void {
   const st = lensState;
   const lens = lensOf(el<HTMLSelectElement>('lens').value);
   const live = showingLive();
-  el('mod-tools').hidden = live;
+  el('mod-tools').hidden = live || st?.lenses.lenses.every(isOwnLens) === true;
   el('live-note').hidden = !live;
   el('lens-read').hidden = !live;
   if (!st || !lens || (live && !liveState)) return void el('lens-editor').replaceChildren();
@@ -1125,13 +1221,19 @@ function renderLens(): void {
   el('lens-about').textContent = `${key}${lens.at ? ` from bit ${lens.at}` : ''}`;
   const shown = live ? liveState!.now : st.edited;
   const before = live ? liveState!.read : st.base;
+  const mine = live ? null : ownTarget(key);
   const set = (path: Path, v: Value) => {
     const c = shown.get(key)!;
     try {
       const next = encode(lens, withValueAt(decode(lens, c), path, v), c);
       shown.set(key, next);
       el('lens-error').hidden = true;
-      if (live) {
+      if (mine) {
+        st.base.set(key, next);
+        mine.base64 = toBase64(next);
+        saveWork();
+      }
+      if (live || mine) {
         writes++;
         post({ t: 'write', contents: { [key]: next.slice() } });
       }
@@ -1141,7 +1243,16 @@ function renderLens(): void {
     }
     if (!live) renderEditCount();
   };
-  el('lens-editor').replaceChildren(lensView(lens, decode(lens, shown.get(key)!), decode(lens, before.get(key)!), set, pages));
+  // The other lenses, as they show the same contents, for the lenses this one indexes or is one per (lensview.ts).
+  const decoded = new Map<string, Value>();
+  const related: Related = (name) => {
+    const l = lensOf(name);
+    const c = l && shown.get(targetKey(l.target));
+    if (!l || !c) return null;
+    if (!decoded.has(name)) decoded.set(name, decode(l, c));
+    return { lens: l, value: decoded.get(name)! };
+  };
+  el('lens-editor').replaceChildren(lensView(lens, decode(lens, shown.get(key)!), decode(lens, before.get(key)!), set, pages, related));
 }
 
 // The person's changes, as a mod: one lens edit for each number or symbol that differs from the base content. (Where
@@ -1151,7 +1262,7 @@ function changes(): Mod | null {
   if (!st) return null;
   const edits: Edit[] = [];
   const base: Record<string, string> = {};
-  for (const l of st.lenses.lenses) {
+  for (const l of st.lenses.lenses.filter((x) => !isOwnLens(x))) {
     const key = targetKey(l.target);
     const found = lensEdits(l.name, decode(l, st.base.get(key)!), decode(l, st.edited.get(key)!));
     if (found.length > 0) base[key] = fingerprint(st.base.get(key)!);
@@ -1316,6 +1427,15 @@ function card(m: Listing): HTMLLIElement {
   return make('li', {}, link);
 }
 
+// A card for a template: it starts a new game of the person's own from it.
+function templateCard(m: Listing): HTMLLIElement {
+  return make('li', {}, make('a', { className: 'card', href: `?new=${encodeURIComponent(m.name)}`, dataset: { template: m.name } },
+    make('span', { className: 'kicker original' }, 'Start from'),
+    make('h3', {}, m.about.name),
+    make('span', { className: 'card-about', title: m.about.summary }, m.about.summary),
+    make('span', { className: 'card-go', ariaHidden: 'true' }, 'Make a game from it →')));
+}
+
 // A card for a description the person keeps in this browser.
 function workCard(w: Work): HTMLLIElement {
   const sources = w.files.filter((f) => !isLensFile(f)).length;
@@ -1343,19 +1463,27 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
     if (w) works.push(w);
   }
   works.sort((a, b) => b.updated - a.updated);
+  const start = make('section', { className: 'shelf', id: 'make-game' },
+    make('h2', { className: 'section-title' }, 'Make a game'),
+    make('p', { className: 'note shelf-note' }, 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in this browser, and you decide who else gets it.'),
+    make('ul', { className: 'cards' }, ...machines.filter((m) => m.about.template).map(templateCard)),
+    make('p', { className: 'actions' }, make('label', { className: 'button small', htmlFor: 'file' }, 'Open a game file…')));
   el('shelves').replaceChildren(
-    ...shelf('Your work', 'Copies you’ve made. They’re saved in this browser.', works, workCard),
-    ...(Object.keys(SHELF_TEXT) as Shelf[]).flatMap((k) => shelf(SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k), card)));
+    ...shelf('Your work', 'Games and copies you’ve made. They’re saved in this browser.', works, workCard),
+    start,
+    ...(Object.keys(SHELF_TEXT) as Shelf[]).flatMap((k) => shelf(SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template), card)));
 }
 
 // The descriptions in the repository, which the build writes into machines.js.
-const { machines } = (await import(new URL('../machines.js', import.meta.url).href)) as { machines: Listing[] };
+const { machines, licence } = (await import(new URL('../machines.js', import.meta.url).href)) as { machines: Listing[]; licence: string };
 const params = new URLSearchParams(location.search);
 const asked = params.get('machine');
 const askedWork = params.get('work');
+const template = machines.find((m) => m.name === params.get('new') && m.about.template);
 const first = machines.find((m) => m.name === asked);
 const kept = askedWork === null ? undefined : await store.get<Work>(keyOf.work(askedWork));
 if (kept) openWork(kept);
+else if (template) await startFrom(template);
 else if (first) open(first.sources, first.about.name, null, first.content, first.roots, first.lenses ? [first.lenses] : []);
 else {
   await renderLibrary(machines);

@@ -126,7 +126,10 @@ function claimsOf(dir: string) {
   return existsSync(file) ? parseClaims(JSON.parse(readFileSync(file, 'utf8'))) : null;
 }
 
-export const machinesModule = (): string => `export const machines = ${JSON.stringify(machines(), null, 1)};\n`;
+// The descriptions, and the text of the MIT licence, under which the page lets a person pass on the repository's files
+// that a game they make contains (app.ts, exporting a game).
+export const machinesModule = (): string =>
+  `export const machines = ${JSON.stringify(machines(), null, 1)};\nexport const licence = ${JSON.stringify(readFileSync(join(root, 'LICENSE-MIT'), 'utf8'))};\n`;
 
 // The compiled tier's program module for every root of every description in machines/, by key.
 export function compiledModules(): Map<string, string> {

@@ -144,3 +144,21 @@ export function diffStates(design: Design, a: Uint8Array, b: Uint8Array): Differ
   });
   return out;
 }
+
+// Sets each register and memory of `m` from an encoded state of another Design (`from`) where both have one of the
+// same kind, path, width and size, and returns the paths set. Everything else keeps its value in `m`. Tools use it
+// to run an edited description on from where the description before the edit was.
+export function carryState(from: Design, data: Uint8Array, m: Executor): string[] {
+  const values = decodeState(from, data);
+  const old = new Map(layout(from).map((e, k) => [`${e.kind} ${e.path}`, { e, v: values[k] }]));
+  const carried: string[] = [];
+  for (const e of layout(m.design)) {
+    if (e.kind === 3) continue;
+    const o = old.get(`${e.kind} ${e.path}`);
+    if (!o || o.e.width !== e.width || o.e.size !== e.size) continue;
+    if (e.kind === 1) m.setRegValue(e.slot, o.v[0]);
+    else for (let i = 0; i < o.v.length; i++) m.setMemValue(e.slot, i, o.v[i]);
+    carried.push(e.path);
+  }
+  return carried;
+}

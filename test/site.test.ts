@@ -153,8 +153,8 @@ const claims = (passing: number): Claims => ({
 function fixtureInput(history: History | null, arts = [parseArticle('2026-11-27-first.md', '# First\n\nThe summary.\n\nBody.\n')]): SiteInput {
   const real = siteInput(join(tmpdir(), 'no-articles-here'));
   return { ...real, machines: [
-    { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'], parts: {} }, shelf: 'inspect' },
-    { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [], parts: {} }, shelf: 'ready' },
+    { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'], parts: {}, template: false }, shelf: 'inspect' },
+    { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [], parts: {}, template: false }, shelf: 'ready' },
   ], articles: arts, history };
 }
 

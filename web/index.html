@@ -13,7 +13,7 @@
 </head>
 <body class="site app">
 <!-- site navigation -->
-<input id="file" type="file" accept=".ugm,.json" multiple hidden>
+<input id="file" type="file" accept=".ugm,.json,.zip" multiple hidden>
 <main id="main">
 <p id="error" role="alert" hidden></p>
 
@@ -24,7 +24,7 @@
     <p class="lede">Pick something to play. It all runs in your browser.</p>
     <p class="note tech">Every description in the repository, run in this browser by one runtime. A machine made in UGM starts with its own content; any other runs the content you supply, which stays in this browser.</p>
     <p class="actions tech"><label class="button" for="file">Open .ugm files…</label></p>
-    <p class="note">To make your own game, open anything and choose Edit a copy under Edit the code. <a href="/#words">Glossary</a></p>
+    <p class="note">To make your own game, <a href="#make-game">start from one of the games under Make a game</a>, or open anything and choose Edit a copy under Edit the code. <a href="/#words">Glossary</a></p>
   </header>
   <div id="shelves"></div>
 </section>
@@ -94,11 +94,13 @@
       </div>
       <div id="make-work" hidden>
         <p class="row">
-          <input id="work-name" class="text" aria-label="Name of this copy">
-          <button id="work-run" class="button small primary" title="Ctrl+Enter">Run</button>
-          <button id="work-export" class="button small">Export files</button>
-          <button id="work-delete" class="button small quiet">Delete</button>
+          <input id="work-name" class="text" aria-label="Name of this game">
+          <button id="work-run" class="button small primary" title="Ctrl+Enter">Restart</button>
+          <label class="toggle"><input id="work-live" type="checkbox" checked> Apply as I type</label>
+          <span class="row-end"><button id="work-export" class="button small">Export as a file</button>
+          <button id="work-delete" class="button small quiet">Delete</button></span>
         </p>
+        <p class="note">It’s saved in this browser as you go. Export as a file to keep a copy or to give it to someone: it opens in Play with Open a game file. Nothing is sent anywhere, and you decide who gets it.</p>
         <p class="row">
           <label class="field">File <select id="work-file"></select></label>
           <button id="file-remove" class="button small quiet">Remove</button>
@@ -110,10 +112,11 @@
     </details>
 
     <details id="lens-panel" class="panel" hidden>
-      <summary>Change this game</summary>
-      <p class="note">Edit this game's content, like its pictures and numbers. Your changes are saved as a mod, which holds only what you changed and is applied when the game starts.</p>
-      <p class="row"><label class="field">Lens <select id="lens"></select></label> <span id="lens-about" class="muted mono"></span></p>
-      <p class="row"><label class="field">Show <select id="lens-source">
+      <summary id="lens-title">Change this game</summary>
+      <p id="lens-note-mod" class="note">Edit this game's content, like its pictures and numbers. Your changes are saved as a mod, which holds only what you changed and is applied when the game starts.</p>
+      <p id="lens-note-own" class="note" hidden>Draw this game’s tiles, paint its levels and set its colours and numbers. Each change is saved in your game and shows in it at once.</p>
+      <p class="row"><label class="field">Lens <select id="lens"></select></label> <span id="lens-about" class="muted mono tech"></span></p>
+      <p id="lens-source-row" class="row"><label class="field">Show <select id="lens-source">
         <option value="start" selected>the content the machine starts with</option>
         <option value="live">the running machine</option>
       </select></label> <button id="lens-read" class="button small" hidden>Read again</button></p>
