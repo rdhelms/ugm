@@ -30,7 +30,12 @@ component nes {
 
   wire cpu_end: u1; // this tick ends a processor bus cycle
   wire data: u8;    // the processor's data bus
-  wire ppu_data: u8;
+  // The PPU bus: the octal latch (a 74LS373) holds AD7..0 as PA7..0 while ALE is low and follows AD7..0 while it
+  // is high. AD7..0 keep the last value driven on them while nothing drives them.
+  reg ppu_latch: u8;
+  reg ppu_ad: u8;
+  wire ppu_addr: u14; // the address that memory sees: PA13..8 and the latch
+  wire ppu_data: u8;  // the value on AD7..0
 
   host clock master(ticks = 236250000, seconds = 44);
   host video screen(memory = tv.picture, width = 256, height = 240, frame = tv.frame);
@@ -80,15 +85,19 @@ component nes {
     ppu.cpu_din = cpu.dout;
     ppu.cpu_read = cpu_end & cpu.rw & (cpu.addr[15:13] == 1);
     ppu.cpu_write = cpu_end & !cpu.rw & (cpu.addr[15:13] == 1);
-    ppu_data = cart.ciram_ce == 1 ? ciram[cat(cart.ciram_a10, ppu.bus_addr[9:0])] : cart.ppu_dout;
+    // In a dot with both ALE and /RD nothing but the memory drives AD7..0, and the latch follows the value that
+    // AD7..0 held: one pass of the loop through the latch and the memory.
+    ppu_addr = cat(ppu.bus_pa, ppu.bus_ale == 1 ? (ppu.bus_drive == 1 ? ppu.bus_ad : ppu_ad) : ppu_latch);
+    let memory: u8 = cart.ciram_ce == 1 ? ciram[cat(cart.ciram_a10, ppu_addr[9:0])] : cart.ppu_dout;
+    ppu_data = ppu.bus_read == 1 ? memory : (ppu.bus_drive == 1 ? ppu.bus_ad : ppu_ad);
     ppu.bus_din = ppu_data;
 
     cart.cpu_addr = cpu.addr;
     cart.cpu_din = cpu.dout;
     cart.cpu_rw = cpu.rw;
     cart.cpu_end = cpu_end;
-    cart.ppu_addr = ppu.bus_addr;
-    cart.ppu_din = ppu.bus_dout;
+    cart.ppu_addr = ppu_addr;
+    cart.ppu_din = ppu_data;
     cart.ppu_read = ppu.bus_read;
     cart.ppu_write = ppu.bus_write;
 
@@ -122,8 +131,12 @@ component nes {
         ram[cpu.addr[10:0]] = cpu.dout;
       }
     }
+    if ppu.bus_ale == 1 {
+      ppu_latch = ppu_data;
+    }
+    ppu_ad = ppu_data;
     if ppu.bus_write == 1 && cart.ciram_ce == 1 {
-      ciram[cat(cart.ciram_a10, ppu.bus_addr[9:0])] = ppu.bus_dout;
+      ciram[cat(cart.ciram_a10, ppu_addr[9:0])] = ppu_data;
     }
   }
 }
