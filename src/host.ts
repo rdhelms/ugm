@@ -6,7 +6,8 @@
 //   input    the host sets the root's `in` ports with setInput; each value holds until the host changes it.
 //   storage  the host fills `host media` memories (content the person supplies) and `host save` memories
 //            (content the host keeps between sessions) with load, and reads them back with read.
-//   pixels   each tick in which a `host video` frame signal is 1, run returns the video memory as an RGBA frame.
+//   pixels   each tick in which a `host video` frame signal is 1, run returns the video memory as an RGBA frame: the
+//            whole memory, or the part of it that the video's shown size gives in that tick.
 //   sound    each tick in which a `host audio` strobe signal is 1, run returns one sample from each channel.
 //   outputs  the host reads the root's `out` ports with output.
 //   keyboard a `host keyboard` says which character the key of each bit of an input types, so that a host can set
@@ -14,6 +15,9 @@
 //   pads     a `host pad` says which bits of an input are the directions of a direction pad and which are buttons,
 //            with each button's label, so that a host can lay out controls for them and bind keys to them
 //            (`info.pads`).
+//   pointers a `host pointer` says which inputs hold the pixel of a video under a pointer, its buttons and its wheel,
+//            so that a host can set them from a mouse or a touch (`info.pointers`).
+//   time     a `host time` says which input holds the local date and time, which the host sets (`info.time`).
 // Every input and every load is recorded, with the tick before which it took effect, in `log`. Running the same
 // Design from its initial state with the same log gives the same states, frames, and samples on every host and on
 // every tier (executor.ts); the reference interpreter is the tier unless the host chooses another.
@@ -27,12 +31,14 @@ export type HostInfo = {
   clock: Rational | null; // ticks per second, as num / den
   inputs: { name: string; width: number }[];
   outputs: { name: string; width: number }[];
-  video: { name: string; width: number; height: number }[];
+  video: { name: string; width: number; height: number }[]; // the most pixels a frame has
   audio: { name: string; rate: Rational; channels: { name: string; bits: number }[] }[]; // rate: samples per second
-  media: { name: string; bytes: number }[]; // bytes: the most bytes the memory holds
+  media: { name: string; bytes: number; optional: boolean }[]; // bytes: the most bytes the memory holds
   save: { name: string; bytes: number }[];
   keyboard: { name: string; input: string; chars: number[] }[]; // chars[k]: the character of bit k of input (ir.ts)
   pads: { name: string; input: string; directions: Directions | null; buttons: { bit: number; label: string }[] }[]; // ir.ts
+  pointers: { name: string; video: string; x: string; y: string; buttons: string | null; wheelX: string | null; wheelY: string | null }[]; // ir.ts
+  time: { name: string; input: string }[]; // ir.ts
 };
 
 export type InputEvent =
@@ -64,10 +70,15 @@ export class Session {
       outputs: h.outputs.map(sig),
       video: h.video.map((v) => ({ name: v.name, width: v.width, height: v.height })),
       audio: h.audio.map((a) => ({ name: a.name, rate: a.rate, channels: a.channels.map((c) => ({ name: design.signals[c].path, bits: design.signals[c].width })) })),
-      media: h.media.map(store),
+      media: h.media.map((x) => ({ ...store(x), optional: x.optional })),
       save: h.save.map(store),
       keyboard: h.keyboard.map((k) => ({ name: k.name, input: design.signals[k.input].path, chars: k.chars })),
       pads: h.pads.map((p) => ({ name: p.name, input: design.signals[p.input].path, directions: p.directions && { ...p.directions }, buttons: p.buttons.map((b) => ({ ...b })) })),
+      pointers: h.pointers.map((p) => {
+        const port = (s: number | null) => (s === null ? null : design.signals[s].path);
+        return { name: p.name, video: h.video[p.video].name, x: port(p.x)!, y: port(p.y)!, buttons: port(p.buttons), wheelX: port(p.wheelX), wheelY: port(p.wheelY) };
+      }),
+      time: h.time.map((t) => ({ name: t.name, input: design.signals[t.input].path })),
     };
     this.watch = [...new Set([...h.video.map((v) => v.frame), ...h.audio.map((a) => a.strobe)])];
   }
@@ -135,7 +146,10 @@ export class Session {
     }));
     const visit = (n: number): boolean => {
       for (const v of h.video) {
-        if (m.signalNumber(v.frame) === 1) frames.push(this.frame(v.name, v.mem, v.width, v.height, start + n));
+        if (m.signalNumber(v.frame) !== 1) continue;
+        const clamp = (s: number, most: number) => Math.min(most, Math.max(1, m.signalNumber(s)));
+        const shown = v.shown && { width: clamp(v.shown.columns, v.width), height: clamp(v.shown.rows, v.height) };
+        frames.push(this.frame(v.name, v.mem, v.width, v.height, start + n, shown));
       }
       for (const a of audio) {
         if (m.signalNumber(a.strobe) !== 1) continue;
@@ -174,22 +188,28 @@ export class Session {
     return s.mem;
   }
 
-  private frame(name: string, mem: number, width: number, height: number, tick: number): VideoFrame {
+  private frame(name: string, mem: number, width: number, height: number, tick: number, shown: { width: number; height: number } | null): VideoFrame {
     const pixels = new Uint32Array(width * height);
     this.machine.copyMemory(mem, pixels);
-    return { name, tick, width, height, rgba: toRGBA(pixels) };
+    if (!shown || (shown.width === width && shown.height === height)) return { name, tick, width, height, rgba: toRGBA(pixels, width, width, height) };
+    return { name, tick, width: shown.width, height: shown.height, rgba: toRGBA(pixels, width, shown.width, shown.height) };
   }
 }
 
-// 0xRRGGBB pixels as RGBA bytes. (A function of its own, so that the engine keeps its loop optimized between frames.)
-function toRGBA(pixels: Uint32Array): Uint8Array {
-  const rgba = new Uint8Array(pixels.length * 4);
-  for (let i = 0; i < pixels.length; i++) {
-    const v = pixels[i];
-    rgba[i * 4] = (v >> 16) & 0xff;
-    rgba[i * 4 + 1] = (v >> 8) & 0xff;
-    rgba[i * 4 + 2] = v & 0xff;
-    rgba[i * 4 + 3] = 0xff;
+// The top-left columns x rows of 0xRRGGBB pixels, `stride` to a row, as RGBA bytes. (A function of its own, so that
+// the engine keeps its loop optimized between frames.)
+function toRGBA(pixels: Uint32Array, stride: number, columns: number, rows: number): Uint8Array {
+  const rgba = new Uint8Array(columns * rows * 4);
+  let o = 0;
+  for (let y = 0; y < rows; y++) {
+    for (let i = y * stride, end = i + columns; i < end; i++) {
+      const v = pixels[i];
+      rgba[o] = (v >> 16) & 0xff;
+      rgba[o + 1] = (v >> 8) & 0xff;
+      rgba[o + 2] = v & 0xff;
+      rgba[o + 3] = 0xff;
+      o += 4;
+    }
   }
   return rgba;
 }

@@ -1,0 +1,1162 @@
+// Varvara: the computer around the Uxn virtual machine, by Hundred Rabbits, with its devices: system, console,
+// screen, audio, controller, mouse, two files and datetime.
+//
+// Sources: the Uxntal reference and the Varvara specification on wiki.xxiivv.com, and, where they leave a behaviour
+// open, Hundred Rabbits' emulator uxn2 (src/uxn2.c of uxn2, Varvara 79K, 30 Jul 2026), whose behaviour this
+// description follows. Evidence: machines/uxn/claims.json.
+//
+// Time. A tick runs one Uxn instruction, or one step of the work of a device (below), or dispatches one event. A
+// frame is FRAME ticks, 60 frames a second. Uxn runs a vector until BRK; when no vector runs, the machine takes the
+// next event, in this order: the screen being shown, the console's arguments, the controller's buttons, a typed key,
+// the mouse, a finished audio channel, the console's other input, and at the start of each frame the screen vector.
+// A vector that runs longer than a frame delays the next screen vector: frames are dropped, and the program runs
+// slower than on a host that runs every vector at once.
+//
+// The work of a device that is longer than the work of one instruction runs in steps, one in each tick, while Uxn
+// waits: copying the ROM at boot (4096 bytes a step), a fill of the screen (a row a step), redrawing the screen
+// after a change of colours or size (a row a step), and the system's expansion commands (256 bytes a step). To the
+// program each is done when its DEO is.
+//
+// The screen is at most WIDTH_MAX x HEIGHT_MAX pixels; a program that asks for more gets the most, and the screen's
+// ports read back what it got. Each pixel holds a background colour (bits 0-1 of `layers`) and a foreground colour
+// (bits 2-3); `fb` holds what the pixel shows: the foreground's colour when it is not 0, else the background's.
+//
+// Inputs. `buttons` holds the controller's buttons in Varvara's bit order. Bit k of `keys` is held while the person
+// holds the key that types KEYS[k]; each press of such a key is one key event. `mouse_x`, `mouse_y` and
+// `mouse_buttons` hold the pointer over the screen (bit 0 left, bit 1 right, bit 2 middle, Varvara's own order).
+// `wheel_x` and `wheel_y` count the steps that the wheel has turned, wrapping, and the machine sends a scroll event
+// for each change. `now` is the local date and time, in seconds since 1970-01-01 00:00:00, counting every day as
+// 86400 seconds.
+//
+// Storage. The ROM is the `rom` memory, which the person supplies: its first 65280 bytes are loaded at 0x0100 and
+// the rest into the expansion banks. The console's input is the `console` memory, which the person may supply: a
+// list of events, two bytes each, its type (1 input, 2 argument, 3 end of an argument, 4 end of the arguments or
+// of the input) and then its byte, ending at the first event of type 0. The console's output goes to `stdout` and
+// `stderr`, which hold the last 65536 bytes written to each, and to no host.
+//
+// The file devices keep their files in the `files` memory, which the host keeps from one session to the next. It
+// holds FILES files of at most 65536 bytes each. File k takes FILE_BYTES bytes from k * FILE_BYTES: its length in
+// bytes 0-2 (most significant first), its name in bytes 3-255 (ended by a 0 byte; an empty name: no file), and its
+// content from byte 256. Names are compared byte for byte; a name of more than 252 bytes names no file. The one
+// directory is "." (also "./"), which lists every file in the order of their places. Not described yet: other
+// directories (a name that ends with "/" names none, and a name with "/" in it is a file of that whole name),
+// files longer than 65536 bytes, the date of a file.
+//
+// Not described yet: the system's debug port 0x0e (it prints the stacks in uxn2); the repeating of a held key; the
+// daylight saving flag of datetime, which reads 0; console input that a person types.
+
+component varvara(
+  FRAME: u32 = 65536,      // ticks per frame
+  WIDTH_MAX: u32 = 1024,   // the widest screen, in pixels, a power of 2
+  HEIGHT_MAX: u32 = 768,   // the tallest screen
+  BANKS: u32 = 16,         // banks of 65536 bytes of memory: bank 0 is Uxn's own, the others the expansion's
+  FILES: u32 = 8           // the files that the file store holds
+) {
+  in buttons: u8;
+  in keys: u100;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_buttons: u3;
+  in wheel_x: u16;
+  in wheel_y: u16;
+  in now: u40;
+  out frame: u1;           // 1 in a tick in which `fb` shows a finished screen
+  out strobe: u1;          // 1 in a tick in which `left` and `right` hold a new sample
+  out left: u16;           // audio samples, signed, 44100 a second
+  out right: u16;
+  out width: u16;          // the size of the screen in pixels
+  out height: u16;
+
+  const CLOCK: u32 = FRAME * 60;
+  const RATE: u32 = 44100;
+  const FILE_BYTES: u32 = 65792;
+  const NAME_MAX: u32 = 252;
+
+  // The characters of the bits of `keys`: space to "~", then backspace, tab, return, escape and delete.
+  const KEYS: u8[100] = [" !", 34, "#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[", 92,
+    "]^_`abcdefghijklmnopqrstuvwxyz{|}~", 8, 9, 13, 27, 127];
+
+  // Audio: the step of the sample's position for each note of the top octave, from uxn2.
+  const ADVANCES: u32[12] = [0x80000, 0x879c8, 0x8facd, 0x9837f, 0xa1451, 0xaadc1, 0xb504f, 0xbfc88, 0xcb2ff,
+    0xd7450, 0xe411f, 0xf1a1c];
+  // Sprites: the colour each blending mode gives to each colour of a sprite's pixel (Varvara's table).
+  const BLEND: u2[64] = [
+    0, 0, 1, 2,  0, 1, 2, 3,  0, 2, 3, 1,  0, 3, 1, 2,  1, 0, 1, 2,  1, 1, 2, 3,  1, 2, 3, 1,  1, 3, 1, 2,
+    2, 0, 1, 2,  2, 1, 2, 3,  2, 2, 3, 1,  2, 3, 1, 2,  3, 0, 1, 2,  3, 1, 2, 3,  3, 2, 3, 1,  3, 3, 1, 2,
+  ];
+  const DAYS: u16[13] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365]; // before each month
+
+  // ----- state ----------------------------------------------------------------------------------------------------
+
+  mem rom: u8[BANKS * 65536 - 256];  // the ROM, as the person supplied it
+  mem console: u8[65536];            // the console's input events, as the person supplied them
+  mem ram: u8[BANKS * 65536];
+  mem stk: u8[512];                  // the working stack (0-255) and the return stack (256-511)
+  mem ptr: u8[2];                    // their pointers
+  mem dev: u8[256];                  // the device page
+  mem layers: u4[WIDTH_MAX * HEIGHT_MAX];
+  mem fb: u24[WIDTH_MAX * HEIGHT_MAX];
+  mem palette: u24[4];
+  mem stdout: u8[65536];
+  mem stderr: u8[65536];
+  mem files: u8[FILES * FILE_BYTES];
+
+  reg booted: u1;
+  reg halted: u1;            // the system's state port is not 0 and no vector runs: the program has exited
+  reg running: u1;           // a vector runs
+  reg pc: u16;
+  reg slot: u32;             // the tick within the frame
+  reg frame_due: u1;         // a frame has begun and its screen vector has not run
+  reg show_due: u1;          // the screen vector has run and the screen is to be shown
+  reg show: u1;              // this tick shows the screen
+  reg redraw: u1;            // `fb` is to be drawn again from `layers`, after a change of colours or size
+  reg clear_key: u1;         // the controller's key port reads 0 again when the vector ends
+  reg clear_wheel: u1;       // and the mouse's scroll ports
+
+  // A device's work in steps (see above): its kind, and where it is.
+  reg work: u4;
+  reg wy: u32;               // the row, or the byte, that the next step starts at
+  reg wend: u32;             // where the work ends
+  reg wx1: u16;              // a fill: its columns, x1 <= x < x2, its layer's mask and its colour
+  reg wx2: u16;
+  reg wmask: u4;
+  reg wcolor: u4;
+  reg wsrc: u32;             // an expansion command: its source, destination and fill value
+  reg wdst: u32;
+  reg wval: u8;
+  reg wback: u1;             // a copy that runs from its end
+  const NONE: u4 = 0;
+  const BOOT: u4 = 1;
+  const FILL: u4 = 2;
+  const DRAW: u4 = 3;
+  const CLEAR: u4 = 4;
+  const MEMSET: u4 = 5;
+  const MEMMOVE: u4 = 6;
+  const FREAD: u4 = 7;       // from a file to memory
+  const FWRITE: u4 = 8;      // from memory to a file
+
+  // The screen.
+  reg screen_w: u16;
+  reg screen_h: u16;
+  reg rx: u16;
+  reg ry: u16;
+  reg ra: u32;
+  reg auto_x: u1;
+  reg auto_y: u1;
+  reg auto_a: u1;
+  reg auto_len: u4;
+
+  // Events seen: what the machine has already told the program.
+  reg pad_seen: u8;
+  reg keys_seen: u100;
+  reg mx_seen: u16;
+  reg my_seen: u16;
+  reg mb_seen: u3;
+  reg wx_seen: u16;
+  reg wy_seen: u16;
+  reg con_at: u16;           // the next console event
+  reg con_last: u8;          // the type of the console event before it
+  reg out_n: u16;            // the next place in stdout and stderr
+  reg err_n: u16;
+
+  // The audio channels: as in uxn2, each plays a sample from memory through an envelope.
+  mem a_addr: u16[4];
+  mem a_len: u16[4];
+  mem a_i: u16[4];
+  mem a_count: u32[4];
+  mem a_advance: u32[4];
+  mem a_period: u32[4];
+  mem a_age: u32[4];
+  mem a_a: u32[4];
+  mem a_d: u32[4];
+  mem a_s: u32[4];
+  mem a_r: u32[4];
+  mem a_vol: u8[4];          // left volume in bits 4-7, right in 0-3
+  mem a_repeat: u1[4];
+  reg a_done: u4;            // the channels that have finished and whose vectors have not run
+  reg acc: u32;              // ticks to samples: RATE is added each tick
+  reg out_l: u16;
+  reg out_r: u16;
+
+  // The file devices, 0 and 1, at ports 0xa0 and 0xb0.
+  mem f_named: u1[2];        // a name has been given
+  mem f_state: u3[2];        // IDLE, READING, WRITING or LISTING
+  mem f_slot: u8[2];         // the file being read or written
+  mem f_at: u32[2];          // the next byte of it, or the next file of the listing
+  mem f_len: u16[2];         // the length port's value
+  const IDLE: u3 = 0;
+  const READING: u3 = 1;
+  const WRITING: u3 = 2;
+  const LISTING: u3 = 3;
+  reg dei_value: u8;         // the result of the last dei
+  reg found: u8;             // the result of the last lookup of a file: its place, or 255
+  reg is_dir: u1;            // the name looked up is the directory
+  reg fresult: u32;          // the result of the last file operation
+  reg left_n: u32;           // the room left in the area a listing or a stat writes
+
+  comb {
+    frame = show;
+    strobe = acc >= CLOCK - RATE;
+    left = out_l;
+    right = out_r;
+    width = screen_w;
+    height = screen_h;
+  }
+
+  // ----- memory and stacks ----------------------------------------------------------------------------------------
+
+  fn at(a: u16) -> u32 { return zext(a, 32); }
+  fn peek2(a: u32) -> u16 { return cat(ram[a], ram[a + 1]); }
+  fn dev2(p: u8) -> u16 { return cat(dev[p], dev[p + 1]); }
+
+  // Byte o of stack r, counting down from its top: o = 1 is the top.
+  fn lb(r: u1, o: u8) -> u8 { return stk[cat(r, ptr[zext(r, 2)] - o)]; }
+  // A byte at o, or a short at o2 and o2 - 1, as uxn2 takes an operand.
+  fn lx(d: u1, r: u1, o: u8, o2: u8) -> u16 {
+    return d == 1 ? cat(lb(r, o2), lb(r, o2 - 1)) : zext(lb(r, o), 16);
+  }
+
+  proc pb(s: u1, v: u8) {
+    stk[cat(s, ptr[zext(s, 2)])] = v;
+    ptr[zext(s, 2)] = ptr[zext(s, 2)] + 1;
+  }
+  proc px(d: u1, s: u1, v: u16) {
+    if d == 1 { pb(s, v[15:8]); }
+    pb(s, v[7:0]);
+  }
+
+  // ----- the screen -----------------------------------------------------------------------------------------------
+
+  fn colour(v: u4) -> u24 { return palette[v[3:2] != 0 ? v[3:2] : v[1:0]]; }
+  fn pixel_at(x: u16, y: u16) -> u32 { return zext(y, 32) * WIDTH_MAX + zext(x, 32); }
+
+  proc put(i: u32, v: u4) {
+    layers[i] = v;
+    fb[i] = colour(v);
+  }
+
+  proc resize(w: u16, h: u16) {
+    let cw: u16 = w > WIDTH_MAX[15:0] ? WIDTH_MAX[15:0] : (w == 0 ? 1 : w);
+    let ch: u16 = h > HEIGHT_MAX[15:0] ? HEIGHT_MAX[15:0] : (h == 0 ? 1 : h);
+    if cw != screen_w || ch != screen_h {
+      screen_w = cw;
+      screen_h = ch;
+      dev[0x22] = cw[15:8];
+      dev[0x23] = cw[7:0];
+      dev[0x24] = ch[15:8];
+      dev[0x25] = ch[7:0];
+      begin(CLEAR, 0, HEIGHT_MAX);
+    }
+  }
+
+  proc begin(kind: u4, from: u32, to: u32) {
+    work = kind;
+    wy = from;
+    wend = to;
+  }
+
+  proc colorize() {
+    for i: u3 in 0..4 {
+      let shift: u3 = i[0] == 0 ? 4 : 0;
+      let r: u4 = (dev[0x08 + zext(i[2:1], 8)] >> shift)[3:0];
+      let g: u4 = (dev[0x0a + zext(i[2:1], 8)] >> shift)[3:0];
+      let b: u4 = (dev[0x0c + zext(i[2:1], 8)] >> shift)[3:0];
+      palette[i[1:0]] = cat(r, r, g, g, b, b);
+    }
+    begin(DRAW, 0, zext(screen_h, 32));
+  }
+
+  proc deo_pixel() {
+    let ctrl: u8 = dev[0x2e];
+    let fg: u1 = ctrl[6];
+    let mask: u4 = fg == 1 ? 0x3 : 0xc;
+    let color: u4 = fg == 1 ? cat(ctrl[1:0], 2'b00) : zext(ctrl[1:0], 4);
+    if rx < screen_w && ry < screen_h {
+      if ctrl[7] == 1 {
+        // A fill: to the screen's edge from the pixel, rightward and down, or leftward (bit 4) and up (bit 5).
+        wx1 = ctrl[4] == 1 ? 0 : rx;
+        wx2 = ctrl[4] == 1 ? rx : screen_w;
+        wmask = mask;
+        wcolor = color;
+        begin(FILL, ctrl[5] == 1 ? 0 : zext(ry, 32), ctrl[5] == 1 ? zext(ry, 32) : zext(screen_h, 32));
+      } else {
+        let i: u32 = pixel_at(rx, ry);
+        put(i, (layers[i] & mask) | color);
+        if auto_x == 1 { rx = ctrl[4] == 1 ? rx - 1 : rx + 1; }
+        if auto_y == 1 { ry = ctrl[5] == 1 ? ry - 1 : ry + 1; }
+      }
+    }
+  }
+
+  proc deo_sprite() {
+    let ctrl: u8 = dev[0x2f];
+    let flipx: u1 = ctrl[4];
+    let flipy: u1 = ctrl[5];
+    let fg: u1 = ctrl[6];
+    let two: u1 = ctrl[7];
+    let blend: u4 = ctrl[3:0];
+    let opaque: u1 = blend % 5 != 0;
+    let mask: u4 = fg == 1 ? 0x3 : 0xc;
+    let step_x: u16 = auto_y == 1 ? 8 : 0; // the step from one sprite to the next: auto x moves down a column
+    let step_y: u16 = auto_x == 1 ? 8 : 0;
+    let dx: u16 = flipx == 1 ? 0 - step_x : step_x;
+    let dy: u16 = flipy == 1 ? 0 - step_y : step_y;
+    let incr: u32 = auto_a == 1 ? (two == 1 ? 16 : 8) : 0;
+    var x: u16 = rx;
+    var y: u16 = ry;
+    for n: u5 in 0..16 {
+      if n <= zext(auto_len, 5) {
+        let x0: u16 = x + 8;
+        let y0: u16 = y + 8;
+        // uxn2 draws a sprite whose margin of 8 pixels around the screen holds it, and shows the screen's part.
+        if zext(x0, 17) + 8 < zext(screen_w, 17) + 16 && zext(y0, 17) + 8 < zext(screen_h, 17) + 16 {
+          for j: u4 in 0..8 {
+            let row: u32 = ra + zext(flipy == 1 ? 7 - j[2:0] : j[2:0], 32);
+            let ch1: u8 = ram[row & (BANKS * 65536 - 1)];
+            let ch2: u8 = two == 1 ? ram[(row + 8) & (BANKS * 65536 - 1)] : 0;
+            for k: u4 in 0..8 {
+              let bit: u3 = flipx == 1 ? k[2:0] : 7 - k[2:0];
+              let c: u2 = cat((ch2 >> bit)[0], (ch1 >> bit)[0]);
+              let px_: u16 = x + zext(k, 16);
+              let py: u16 = y + zext(j, 16);
+              if (opaque == 1 || c != 0) && px_ < screen_w && py < screen_h {
+                let i: u32 = pixel_at(px_, py);
+                let b: u2 = BLEND[cat(blend, c)];
+                put(i, (layers[i] & mask) | (fg == 1 ? cat(b, 2'b00) : zext(b, 4)));
+              }
+            }
+          }
+        }
+        x = x + dx;
+        y = y + dy;
+        ra = ra + incr;
+      }
+    }
+    if auto_x == 1 { rx = flipx == 1 ? rx - 8 : rx + 8; }
+    if auto_y == 1 { ry = flipy == 1 ? ry - 8 : ry + 8; }
+  }
+
+  // One step of a device's work.
+  proc work_step() {
+    if work == BOOT {
+      for k: u32 in 0..4096 {
+        let i: u32 = wy + k;
+        if i < BANKS * 65536 - 256 { ram[i + 256] = rom[i]; }
+      }
+      wy = wy + 4096;
+      if wy >= wend {
+        work = NONE;
+        reset();
+      }
+    } else if work == FILL {
+      for x: u32 in 0..WIDTH_MAX {
+        if x >= zext(wx1, 32) && x < zext(wx2, 32) {
+          let i: u32 = wy * WIDTH_MAX + x;
+          put(i, (layers[i] & wmask) | wcolor);
+        }
+      }
+      wy = wy + 1;
+      if wy >= wend { work = NONE; }
+    } else if work == DRAW || work == CLEAR {
+      for x: u32 in 0..WIDTH_MAX {
+        let i: u32 = wy * WIDTH_MAX + x;
+        if work == CLEAR { layers[i] = 0; }
+        fb[i] = colour(layers[i]);
+      }
+      wy = wy + 1;
+      if wy >= wend { work = NONE; }
+    } else if work == MEMSET || work == MEMMOVE {
+      for k: u32 in 0..256 {
+        if wy < wend {
+          let n: u32 = wback == 1 ? wend - 1 - wy : wy;
+          let to: u32 = wdst + n;
+          if to < BANKS * 65536 {
+            ram[to] = work == MEMSET ? wval : ram[(wsrc + n) & (BANKS * 65536 - 1)];
+          }
+          wy = wy + 1;
+        }
+      }
+      if wy >= wend { work = NONE; }
+    } else if work == FREAD || work == FWRITE {
+      for k: u32 in 0..256 {
+        if wy < wend {
+          if work == FREAD { ram[wdst + wy] = files[wsrc + wy]; } else { files[wdst + wy] = ram[wsrc + wy]; }
+          wy = wy + 1;
+        }
+      }
+      if wy >= wend { work = NONE; }
+    }
+  }
+
+  // ----- the system -----------------------------------------------------------------------------------------------
+
+  // An expansion command (DEO 0x03): fill (0) or copy (1, 2) memory across the banks.
+  proc expansion() {
+    let e: u32 = at(dev2(0x02));
+    let op: u8 = ram[e];
+    let length: u32 = zext(peek2(e + 1), 32);
+    let bank: u32 = zext(peek2(e + 3), 32);
+    let addr: u32 = zext(peek2(e + 5), 32);
+    if op == 0 {
+      if bank < BANKS {
+        wdst = bank * 65536 + addr;
+        wval = ram[e + 7];
+        wback = 0;
+        begin(MEMSET, 0, length);
+      }
+    } else if op == 1 || op == 2 {
+      let dbank: u32 = zext(peek2(e + 7), 32);
+      let daddr: u32 = zext(peek2(e + 9), 32);
+      if bank < BANKS && dbank < BANKS {
+        wsrc = bank * 65536 + addr;
+        wdst = dbank * 65536 + daddr;
+        wback = wdst > wsrc; // as memmove: from the end when the copy moves up
+        begin(MEMMOVE, 0, length);
+      }
+    }
+  }
+
+  // ----- audio ----------------------------------------------------------------------------------------------------
+
+  // The envelope of channel c at an age: as uxn2, which also ends the note when the release is over.
+  proc envelope(c: u2, age: u32) {
+    var e: u32 = 0;
+    if a_r[c] == 0 {
+      e = 0x888;
+    } else if age < a_a[c] {
+      e = 0x888 * age / a_a[c];
+    } else if age < a_d[c] {
+      e = 0x444 * (2 * a_d[c] - a_a[c] - age) / (a_d[c] - a_a[c]);
+    } else if age < a_s[c] {
+      e = 0x444;
+    } else if age < a_r[c] {
+      e = 0x444 * (a_r[c] - age) / (a_r[c] - a_s[c]);
+    } else {
+      a_advance[c] = 0;
+    }
+    fresult = e;
+  }
+
+  proc audio_start(c: u2) {
+    let base: u8 = 0x30 + zext(cat(c, 4'h0), 8);
+    let pitch: u7 = dev[base + 0xf][6:0];
+    let addr: u16 = dev2(base + 0xc);
+    let adsr: u16 = dev2(base + 0x8);
+    var len: u16 = dev2(base + 0xa);
+    if zext(len, 17) > 0x10000 - zext(addr, 17) { len = 0 - addr; }
+    a_len[c] = len;
+    a_addr[c] = addr;
+    a_vol[c] = dev[base + 0xe];
+    a_repeat[c] = !dev[base + 0xf][7];
+    if pitch < 108 && len != 0 {
+      a_advance[c] = ADVANCES[(pitch % 12)[3:0]] >> zext(8 - pitch / 12, 32);
+      let step: u32 = 2940; // 44100 / 15
+      a_a[c] = step * zext(adsr[15:12], 32);
+      a_d[c] = step * zext(adsr[11:8], 32) + a_a[c];
+      a_s[c] = step * zext(adsr[7:4], 32) + a_d[c];
+      a_r[c] = step * zext(adsr[3:0], 32) + a_s[c];
+      a_age[c] = 0;
+      a_i[c] = 0;
+      a_period[c] = len <= 0x100 ? 11042816 / zext(len, 32) : 65536;
+    } else {
+      a_advance[c] = 0;
+    }
+  }
+
+  // A signed value times a volume, divided by 0x180 toward 0, as C divides.
+  fn scaled(s: u32, vol: u4) -> u16 {
+    let p: u32 = s * zext(vol, 32);
+    return p[31] == 1 ? (0 - ((0 - p) / 0x180))[15:0] : (p / 0x180)[15:0];
+  }
+
+  // One sample of every channel, mixed as uxn2 mixes them: summed, wrapping at 16 bits.
+  proc audio_sample() {
+    var l: u16 = 0;
+    var r: u16 = 0;
+    for k: u3 in 0..4 {
+      let c: u2 = k[1:0];
+      if a_advance[c] != 0 && a_period[c] != 0 {
+        a_count[c] = a_count[c] + a_advance[c];
+        a_i[c] = a_i[c] + (a_count[c] / a_period[c])[15:0];
+        a_count[c] = a_count[c] % a_period[c];
+        var playing: u1 = 1;
+        if a_i[c] >= a_len[c] {
+          if a_repeat[c] == 0 {
+            a_advance[c] = 0;
+            playing = 0;
+          } else {
+            a_i[c] = a_i[c] % a_len[c];
+          }
+        }
+        if playing == 1 {
+          let raw: u8 = ram[at(a_addr[c] + a_i[c])] + 0x80;
+          envelope(c, a_age[c]);
+          a_age[c] = a_age[c] + 1;
+          let s: u32 = sext(raw, 32) * fresult;
+          l = l + scaled(s, a_vol[c][7:4]);
+          r = r + scaled(s, a_vol[c][3:0]);
+        }
+        if a_advance[c] == 0 { a_done = a_done | (4'b0001 << zext(c, 4)); }
+      }
+    }
+    out_l = l;
+    out_r = r;
+  }
+
+  proc vu(c: u2) {
+    var v: u8 = 0;
+    if a_advance[c] != 0 && a_period[c] != 0 {
+      for side: u2 in 0..2 {
+        let vol: u4 = side == 0 ? a_vol[c][7:4] : a_vol[c][3:0];
+        if vol != 0 {
+          envelope(c, a_age[c]);
+          let sum: u32 = 1 + fresult * zext(vol, 32) / 0x800;
+          let s4: u4 = sum > 15 ? 15 : sum[3:0];
+          v = side == 0 ? cat(s4, v[3:0]) : cat(v[7:4], s4);
+        }
+      }
+    }
+    dei_value = v;
+  }
+
+  // ----- files ----------------------------------------------------------------------------------------------------
+
+  // Port p of file device d: p of device 0 (0xa0), or p + 0x10 of device 1 (0xb0).
+  fn fport(d: u1, p: u8) -> u8 { return d == 1 ? p + 0x10 : p; }
+  fn fbase(s: u8) -> u32 { return zext(s, 32) * FILE_BYTES; }
+  fn flength(s: u8) -> u32 { return zext(cat(files[fbase(s)], files[fbase(s) + 1], files[fbase(s) + 2]), 32); }
+
+  // Looks up the name at `name` in bank 0: sets `found` to the file's place (255: none) and `is_dir` when it names
+  // the directory.
+  proc lookup(name: u16) {
+    var len: u32 = NAME_MAX + 1; // the name's length, or more than NAME_MAX when it has no end within it
+    for k: u32 in 0..(NAME_MAX + 1) {
+      if len > NAME_MAX && ram[at(name + k[15:0])] == 0 { len = k; }
+    }
+    let c0: u8 = ram[at(name)];
+    let c1: u8 = ram[at(name + 1)];
+    let c2: u8 = ram[at(name + 2)];
+    is_dir = c0 == 0x2e && (c1 == 0 || (c1 == 0x2f && c2 == 0));
+    found = 255;
+    if len >= 1 && len <= NAME_MAX && is_dir == 0 {
+      for s: u32 in 0..FILES {
+        if found == 255 {
+          var same: u1 = 1;
+          for k: u32 in 0..(NAME_MAX + 1) {
+            if k <= len && files[fbase(s[7:0]) + 3 + k] != ram[at(name + k[15:0])] { same = 0; }
+          }
+          if same == 1 { found = s[7:0]; }
+        }
+      }
+    }
+  }
+
+  // The name that the file device d's name port points to ends with "/".
+  fn ends_with_slash(name: u16) -> u1 {
+    var last: u8 = 0;
+    var ended: u1 = 0;
+    for k: u32 in 0..(NAME_MAX + 1) {
+      let c: u8 = ram[at(name + k[15:0])];
+      if ended == 0 && c == 0 { ended = 1; }
+      if ended == 0 { last = c; }
+    }
+    return last == 0x2f;
+  }
+
+  proc put_byte(to: u16, v: u8) {
+    ram[at(to)] = v;
+  }
+
+  // Writes a file's stat into `width` bytes at `to`, with `left_n` the room: "-" for the directory, "!" for no
+  // file, "?" for a size of more than `width` hexadecimal digits, else the size in hexadecimal digits, which are
+  // written from the last while room is left.
+  proc put_stat(to: u16, digits: u32, missing: u1, dir: u1, size: u32) {
+    let fits: u1 = digits >= 8 || size < (32'h1 << (digits << 2));
+    for k: u32 in 0..65536 {
+      if k < digits {
+        if dir == 1 || missing == 1 || fits == 0 {
+          if left_n > 0 {
+            put_byte(to + k[15:0], dir == 1 ? 0x2d : (missing == 1 ? 0x21 : 0x3f));
+            left_n = left_n - 1;
+          }
+        } else if left_n > 0 {
+          let digit: u4 = k < 8 ? (size >> (k << 2))[3:0] : 0;
+          put_byte(to + (digits - 1 - k)[15:0], digit < 10 ? 0x30 + zext(digit, 8) : 0x57 + zext(digit, 8));
+          left_n = left_n - 1;
+        }
+      }
+    }
+  }
+
+  // The entry of file s in a listing at `to`: its stat in 4 bytes, a tab, its name and a new line, each written
+  // while room is left; returns through fresult how far the next entry starts.
+  proc put_entry(to: u16, s: u8) {
+    let size: u32 = flength(s);
+    for k: u32 in 0..4 {
+      if left_n > 0 {
+        let digit: u4 = (size >> (k << 2))[3:0];
+        put_byte(to + (3 - k)[15:0], size >= 0x10000 ? 0x3f : (digit < 10 ? 0x30 + zext(digit, 8) : 0x57 + zext(digit, 8)));
+        left_n = left_n - 1;
+      }
+    }
+    var p: u16 = to + 4;
+    // "\t", then the name, then "\n": each as put_text, which ends what it writes with a 0 byte.
+    for part: u2 in 0..3 {
+      for k: u32 in 0..(NAME_MAX + 1) {
+        let c: u8 = part == 0 ? (k == 0 ? 0x09 : 0) : (part == 1 ? files[fbase(s) + 3 + k] : (k == 0 ? 0x0a : 0));
+        var ended: u1 = 0;
+        if c == 0 || left_n == 0 { ended = 1; }
+        if ended == 0 {
+          put_byte(p, c);
+          p = p + 1;
+          left_n = left_n - 1;
+        }
+      }
+      put_byte(p, 0);
+    }
+    fresult = zext(p - to, 32);
+  }
+
+  proc file_reset(d: u1) {
+    f_state[d] = IDLE;
+  }
+
+  // Opens file device d's file for reading or for writing, unless it is open so already; sets fresult to 1 when it
+  // is open.
+  proc file_open(d: u1, write: u1, append: u1) {
+    let name: u16 = dev2(fport(d, 0xa8));
+    if write == 1 {
+      if f_state[d] != WRITING {
+        file_reset(d);
+        if ends_with_slash(name) == 0 {
+          lookup(name);
+          if is_dir == 0 {
+            if found == 255 && ram[at(name)] != 0 {
+              // A new file takes the first place that holds none.
+              for s: u32 in 0..FILES {
+                if found == 255 && files[fbase(s[7:0]) + 3] == 0 { found = s[7:0]; }
+              }
+              if found != 255 {
+                var ended: u1 = 0;
+                var fits: u1 = 0;
+                for k: u32 in 0..(NAME_MAX + 1) {
+                  let c: u8 = ram[at(name + k[15:0])];
+                  if ended == 0 {
+                    files[fbase(found) + 3 + k] = c;
+                    if c == 0 { ended = 1; fits = 1; }
+                  }
+                }
+                if fits == 0 { files[fbase(found) + 3] = 0; found = 255; }
+                if found != 255 { append_length(found, 0); }
+              }
+            } else if append == 0 {
+              append_length(found, 0);
+            }
+            if found != 255 {
+              f_state[d] = WRITING;
+              f_slot[d] = found;
+            }
+          }
+        }
+      }
+      fresult = zext(f_state[d] == WRITING, 32);
+    } else {
+      if f_state[d] != READING && f_state[d] != LISTING {
+        file_reset(d);
+        lookup(name);
+        if is_dir == 1 {
+          f_state[d] = LISTING;
+          f_at[d] = 0;
+        } else if found != 255 {
+          f_state[d] = READING;
+          f_slot[d] = found;
+          f_at[d] = 0;
+        }
+      }
+      fresult = zext(f_state[d] != IDLE, 32);
+    }
+  }
+
+  proc append_length(s: u8, n: u32) {
+    files[fbase(s)] = n[23:16];
+    files[fbase(s) + 1] = n[15:8];
+    files[fbase(s) + 2] = n[7:0];
+  }
+
+  proc file_read(d: u1) {
+    let addr: u16 = dev2(fport(d, 0xac));
+    let len: u32 = zext(f_len[d], 32);
+    let length: u32 = zext(addr, 32) + len > 0x10000 ? 0x10000 - zext(addr, 32) : len;
+    var n: u32 = 0;
+    if f_named[d] == 1 {
+      file_open(d, 0, 0);
+      if fresult == 1 {
+        if f_state[d] == READING {
+          let s: u8 = f_slot[d];
+          let avail: u32 = flength(s) > f_at[d] ? flength(s) - f_at[d] : 0;
+          n = avail < length ? avail : length;
+          wsrc = fbase(s) + 256 + f_at[d];
+          wdst = at(addr);
+          begin(FREAD, 0, n);
+          f_at[d] = f_at[d] + n;
+        } else {
+          // A listing: each entry that the area's room reaches, from the next one, as uxn2's put_fdir.
+          // uxn2 takes the next entry before it sees that the area is full, so that entry is passed over.
+          left_n = length;
+          var p: u16 = addr;
+          var stopped: u1 = 0;
+          for s: u32 in 0..FILES {
+            if stopped == 0 && s >= f_at[d] && files[fbase(s[7:0]) + 3] != 0 {
+              f_at[d] = s + 1;
+              if zext(p, 33) + 1 < zext(addr, 33) + zext(length, 33) {
+                put_entry(p, s[7:0]);
+                p = p + fresult[15:0];
+              } else {
+                stopped = 1;
+              }
+            }
+          }
+          if stopped == 0 { f_at[d] = FILES; }
+          put_byte(p, 0);
+          n = zext(p - addr, 32);
+        }
+        if len > 0 && n == 0 { file_reset(d); }
+      }
+    }
+    fresult = n;
+  }
+
+  proc file_write(d: u1) {
+    let addr: u16 = dev2(fport(d, 0xae));
+    let len: u32 = zext(f_len[d], 32);
+    let length: u32 = zext(addr, 32) + len > 0x10000 ? 0x10000 - zext(addr, 32) : len;
+    var n: u32 = 0;
+    if f_named[d] == 1 {
+      file_open(d, 1, dev[fport(d, 0xa7)][0]);
+      if fresult == 1 {
+        let s: u8 = f_slot[d];
+        let had: u32 = flength(s);
+        n = had + length > 65536 ? 65536 - had : length;
+        wsrc = at(addr);
+        wdst = fbase(s) + 256 + had;
+        begin(FWRITE, 0, n);
+        append_length(s, had + n);
+      }
+    }
+    fresult = n;
+  }
+
+  proc file_stat(d: u1) {
+    let addr: u16 = dev2(fport(d, 0xa4));
+    let len: u32 = zext(f_len[d], 32);
+    let digits: u32 = zext(addr, 32) + len > 0x10000 ? 0x10000 - zext(addr, 32) : len;
+    var n: u32 = 0;
+    if f_named[d] == 1 {
+      let name: u16 = dev2(fport(d, 0xa8));
+      lookup(name);
+      left_n = len;
+      put_stat(addr, digits, found == 255 && is_dir == 0, is_dir, found == 255 ? 0 : flength(found));
+      n = digits;
+    }
+    fresult = n;
+  }
+
+  proc file_delete(d: u1) {
+    var n: u32 = 0;
+    if f_named[d] == 1 {
+      lookup(dev2(fport(d, 0xa8)));
+      if found != 255 {
+        files[fbase(found) + 3] = 0;
+        append_length(found, 0);
+        n = 1;
+      }
+    }
+    fresult = n;
+  }
+
+  proc file_success(d: u1, n: u32) {
+    dev[fport(d, 0xa2)] = n[15:8];
+    dev[fport(d, 0xa3)] = n[7:0];
+  }
+
+  // ----- datetime -------------------------------------------------------------------------------------------------
+
+  fn leap(y: u32) -> u1 { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
+
+  // The date of `now`: the year, month (0-11), day (1-31), day of the week (0 Sunday) and day of the year (0-365).
+  proc datetime(port: u8) {
+    let days: u32 = (now / 86400)[31:0];
+    let secs: u32 = (now % 86400)[31:0];
+    var y: u32 = 1970;
+    var rest: u32 = days;
+    // Whole 400-year cycles (146097 days), then single years.
+    let cycles: u32 = rest / 146097;
+    y = y + cycles * 400;
+    rest = rest - cycles * 146097;
+    for k: u10 in 0..400 {
+      let n: u32 = leap(y) == 1 ? 366 : 365;
+      if rest >= n { rest = rest - n; y = y + 1; }
+    }
+    var month: u32 = 0;
+    for m: u4 in 1..12 {
+      let before: u32 = zext(DAYS[m], 32) + (m >= 2 && leap(y) == 1 ? 1 : 0);
+      if rest >= before { month = zext(m, 32); }
+    }
+    let start: u32 = zext(DAYS[month[3:0]], 32) + (month >= 2 && leap(y) == 1 ? 1 : 0);
+    let day: u32 = rest - start + 1;
+    let dotw: u32 = (days + 4) % 7; // 1970-01-01 was a Thursday
+    var v: u8 = 0;
+    match port {
+      0xc0 => { v = y[15:8]; dev[0xc1] = y[7:0]; }
+      0xc2 => { v = month[7:0]; }
+      0xc3 => { v = day[7:0]; }
+      0xc4 => { v = (secs / 3600)[7:0]; }
+      0xc5 => { v = (secs / 60 % 60)[7:0]; }
+      0xc6 => { v = (secs % 60)[7:0]; }
+      0xc7 => { v = dotw[7:0]; }
+      0xc8 => { v = rest[15:8]; dev[0xc9] = rest[7:0]; }
+      _ => { v = 0; }
+    }
+    dei_value = v;
+  }
+
+  // ----- the device page ------------------------------------------------------------------------------------------
+
+  proc dei(port: u8) {
+    match port {
+      0x04 => { dei_value = ptr[0]; }
+      0x05 => { dei_value = ptr[1]; }
+      0x28 => { dev[0x29] = rx[7:0]; dei_value = rx[15:8]; }
+      0x2a => { dev[0x2b] = ry[7:0]; dei_value = ry[15:8]; }
+      0x2c => { dev[0x2d] = ra[7:0]; dei_value = ra[15:8]; }
+      0x34 => { vu(0); }
+      0x44 => { vu(1); }
+      0x54 => { vu(2); }
+      0x64 => { vu(3); }
+      0xc0 | 0xc2 | 0xc3 | 0xc4 | 0xc5 | 0xc6 | 0xc7 | 0xc8 => { datetime(port); }
+      0xca => { dei_value = 0; }
+      _ => { dei_value = dev[port]; }
+    }
+  }
+
+  proc deo(port: u8, v: u8) {
+    dev[port] = v;
+    match port {
+      0x03 => { expansion(); }
+      0x04 => { ptr[0] = dev[0x04]; }
+      0x05 => { ptr[1] = dev[0x05]; }
+      0x09 | 0x0b | 0x0d => { colorize(); }
+      0x18 => { stdout[out_n] = v; out_n = out_n + 1; }
+      0x19 => { stderr[err_n] = v; err_n = err_n + 1; }
+      0x23 => { resize(dev2(0x22) & 0xfff, screen_h); }
+      0x25 => { resize(screen_w, dev2(0x24) & 0xfff); }
+      0x26 => { auto_x = v[0]; auto_y = v[1]; auto_a = v[2]; auto_len = v[7:4]; }
+      0x29 => { rx = dev2(0x28); }
+      0x2b => { ry = dev2(0x2a); }
+      0x2d => { ra = zext(dev2(0x2c), 32); }
+      0x2e => { deo_pixel(); }
+      0x2f => { deo_sprite(); }
+      0x3f => { audio_start(0); }
+      0x4f => { audio_start(1); }
+      0x5f => { audio_start(2); }
+      0x6f => { audio_start(3); }
+      0xa5 | 0xb5 => { file_stat(port[4]); file_success(port[4], fresult); }
+      0xa6 | 0xb6 => { file_delete(port[4]); file_success(port[4], fresult); }
+      0xa9 | 0xb9 => { file_reset(port[4]); f_named[port[4]] = 1; file_success(port[4], 0); }
+      0xab | 0xbb => { f_len[port[4]] = dev2(port - 1); }
+      0xad | 0xbd => { file_read(port[4]); file_success(port[4], fresult); }
+      0xaf | 0xbf => { file_write(port[4]); file_success(port[4], fresult); }
+      _ => { }
+    }
+  }
+
+  // ----- Uxn ------------------------------------------------------------------------------------------------------
+
+  proc brk() {
+    running = 0;
+    if clear_key == 1 { dev[0x83] = 0; clear_key = 0; }
+    if clear_wheel == 1 {
+      for k: u8 in 0x9a..0x9e { dev[k] = 0; }
+      clear_wheel = 0;
+    }
+  }
+
+  proc lda(d: u1, r: u1, a: u16) {
+    pb(r, ram[at(a)]);
+    if d == 1 { pb(r, ram[at(a + 1)]); }
+  }
+
+  proc sta(d: u1, a: u16, v: u16) {
+    if d == 1 {
+      ram[at(a)] = v[15:8];
+      ram[at(a + 1)] = v[7:0];
+    } else {
+      ram[at(a)] = v[7:0];
+    }
+  }
+
+  // The immediate jumps read their offset at pc and pc + 1, without wrapping, as uxn2 does.
+  fn imm(a: u16) -> u16 { return cat(ram[at(a)], ram[at(a) + 1]); }
+
+  proc execute() {
+    let op: u8 = ram[at(pc)];
+    pc = pc + 1;
+    let d: u1 = op[5];
+    let r: u1 = op[6];
+    let keep: u1 = op[7];
+    let rz: u2 = zext(r, 2);
+    match op {
+      0x00 => { brk(); }
+      0x20 => { let a: u16 = imm(pc); pc = pc + 2; ptr[0] = ptr[0] - 1; if stk[cat(1'b0, ptr[0])] != 0 { pc = pc + a; } }
+      0x40 => { let a: u16 = imm(pc); pc = pc + 2 + a; }
+      0x60 => { let a: u16 = imm(pc); pc = pc + 2; px(1, 1, pc); pc = pc + a; }
+      0x80 | 0xc0 => { lda(0, r, pc); pc = pc + 1; }
+      0xa0 | 0xe0 => { lda(1, r, pc); pc = pc + 2; }
+      _ => {
+        // Operands as uxn2 takes them, before the stack drops: x on top, then y, then z.
+        let x: u16 = lx(d, r, 1, 2);
+        let y: u16 = lx(d, r, 2, 4);
+        let z: u16 = lx(d, r, 3, 6);
+        let xb: u8 = lb(r, 1);
+        let y_after_byte: u16 = lx(d, r, 2, 3); // the operand below a byte operand
+        let a16: u16 = cat(lb(r, 2), lb(r, 1)); // an address short on top
+        let below_a: u16 = lx(d, r, 3, 4);      // the operand below it
+        let cond: u8 = lb(r, d == 1 ? 3 : 2);   // JCN's condition, below its address
+        let drop_by: u8 = match_drop(op[4:0], d);
+        if keep == 0 { ptr[rz] = ptr[rz] - drop_by; }
+        match op[4:0] {
+          0x01 => { px(d, r, x + 1); }
+          0x02 => { }
+          0x03 => { px(d, r, x); }
+          0x04 => { px(d, r, x); px(d, r, y); }
+          0x05 => { px(d, r, y); px(d, r, x); px(d, r, z); }
+          0x06 => { px(d, r, x); px(d, r, x); }
+          0x07 => { px(d, r, y); px(d, r, x); px(d, r, y); }
+          0x08 => { pb(r, zext(x == y, 8)); }
+          0x09 => { pb(r, zext(y != x, 8)); }
+          0x0a => { pb(r, zext(y > x, 8)); }
+          0x0b => { pb(r, zext(y < x, 8)); }
+          0x0c => { pc = d == 1 ? x : pc + sext(x[7:0], 16); }
+          0x0d => { if cond != 0 { pc = d == 1 ? x : pc + sext(x[7:0], 16); } }
+          0x0e => { px(1, !r, pc); pc = d == 1 ? x : pc + sext(x[7:0], 16); }
+          0x0f => { px(d, !r, x); }
+          0x10 => { pb(r, ram[at(zext(xb, 16))]); if d == 1 { pb(r, ram[at(zext(xb + 1, 16))]); } }
+          0x11 => { if d == 1 { ram[at(zext(xb, 16))] = y_after_byte[15:8]; ram[at(zext(xb + 1, 16))] = y_after_byte[7:0]; } else { ram[at(zext(xb, 16))] = y_after_byte[7:0]; } }
+          0x12 => { lda(d, r, pc + sext(xb, 16)); }
+          0x13 => { sta(d, pc + sext(xb, 16), y_after_byte); }
+          0x14 => { lda(d, r, a16); }
+          0x15 => { sta(d, a16, below_a); }
+          0x16 => {
+            dei(xb);
+            pb(r, dei_value);
+            if d == 1 { pb(r, dev[xb + 1]); }
+          }
+          0x17 => {
+            if d == 1 { dev[xb] = y_after_byte[15:8]; }
+            deo(xb + zext(d, 8), y_after_byte[7:0]);
+          }
+          0x18 => { px(d, r, y + x); }
+          0x19 => { px(d, r, y - x); }
+          0x1a => { px(d, r, y * x); }
+          0x1b => { px(d, r, x == 0 ? 0 : y / x); }
+          0x1c => { px(d, r, y & x); }
+          0x1d => { px(d, r, y | x); }
+          0x1e => { px(d, r, y ^ x); }
+          0x1f => { px(d, r, (y_after_byte >> zext(xb[3:0], 16)) << zext(xb[7:4], 16)); }
+          _ => { }
+        }
+      }
+    }
+  }
+
+  // How far an instruction drops its stack, without the keep flag: uxn2's k1 (byte) and k2 (short).
+  fn match_drop(base: u5, d: u1) -> u8 {
+    var k: u8 = 0;
+    match base {
+      0x01 | 0x02 | 0x06 | 0x0c | 0x0e | 0x0f => { k = d == 1 ? 2 : 1; }
+      0x03 | 0x04 | 0x07 | 0x08 | 0x09 | 0x0a | 0x0b | 0x18 | 0x19 | 0x1a | 0x1b | 0x1c | 0x1d | 0x1e => { k = d == 1 ? 4 : 2; }
+      0x05 => { k = d == 1 ? 6 : 3; }
+      0x0d | 0x11 | 0x13 | 0x17 | 0x1f => { k = d == 1 ? 3 : 2; }
+      0x10 | 0x12 | 0x16 => { k = 1; }
+      0x14 => { k = 2; }
+      0x15 => { k = d == 1 ? 4 : 3; }
+      _ => { k = 0; }
+    }
+    return k;
+  }
+
+  // ----- events ---------------------------------------------------------------------------------------------------
+
+  proc vector(port: u8) {
+    let v: u16 = dev2(port);
+    if v != 0 {
+      pc = v;
+      running = 1;
+    }
+  }
+
+  proc reset() {
+    for k: u9 in 0..256 { dev[k[7:0]] = 0; }
+    ptr[0] = 0;
+    ptr[1] = 0;
+    // The console's type port holds 1 when the console's input begins with arguments.
+    dev[0x17] = zext(console[0] >= 2 && console[0] <= 4, 8);
+    screen_w = 0;
+    screen_h = 0;
+    resize(512, 320);
+    pc = 0x100;
+    running = 1;
+  }
+
+  // The lowest bit of a value, as a mask.
+  fn lowest(v: u100) -> u100 { return v & (0 - v); }
+  fn bit_index(m: u100) -> u7 {
+    var n: u7 = 0;
+    for k: u7 in 0..100 {
+      if (m >> zext(k, 100))[0] == 1 { n = k; }
+    }
+    return n;
+  }
+
+  // The next console event. uxn2 gives the arguments only to a program that has set its console vector by then.
+  proc console_event(argument: u1) {
+    let t: u8 = console[cat(con_at[14:0], 1'b0)];
+    let v: u8 = console[cat(con_at[14:0], 1'b1)];
+    con_last = t;
+    con_at = con_at + 1;
+    if argument == 0 || dev2(0x10) != 0 {
+      dev[0x12] = v;
+      dev[0x17] = t;
+      vector(0x10);
+    }
+  }
+
+  // Takes the next event, when no vector runs.
+  proc dispatch() {
+    let t: u8 = con_at[15] == 1 ? 0 : console[cat(con_at[14:0], 1'b0)];
+    let in_args: u1 = (t == 2 || t == 3) || (t == 4 && (con_last == 2 || con_last == 3 || (con_at == 0)));
+    let pad_change: u8 = buttons ^ pad_seen;
+    let new_keys: u100 = keys & ~keys_seen;
+    if dev[0x0f] != 0 && !(in_args == 1) {
+      halted = 1;
+    } else if show_due == 1 {
+      if work == NONE {
+        show = 1;
+        show_due = 0;
+      }
+    } else if in_args == 1 {
+      console_event(1);
+    } else if pad_change != 0 {
+      // One button at a time, the lowest first.
+      let m: u8 = pad_change & (0 - pad_change);
+      pad_seen = pad_seen ^ m;
+      dev[0x82] = (buttons & m) != 0 ? dev[0x82] | m : dev[0x82] & ~m;
+      vector(0x80);
+    } else if new_keys != 0 {
+      let m: u100 = lowest(new_keys);
+      keys_seen = keys_seen | m;
+      let c: u8 = KEYS[bit_index(m)];
+      if dev2(0x80) != 0 {
+        dev[0x83] = c == 13 ? 0x0a : c;
+        clear_key = 1;
+        vector(0x80);
+      }
+    } else if mouse_x != mx_seen || mouse_y != my_seen {
+      mx_seen = mouse_x;
+      my_seen = mouse_y;
+      dev[0x92] = mouse_x[15:8];
+      dev[0x93] = mouse_x[7:0];
+      dev[0x94] = mouse_y[15:8];
+      dev[0x95] = mouse_y[7:0];
+      vector(0x90);
+    } else if mouse_buttons != mb_seen {
+      let change: u3 = mouse_buttons ^ mb_seen;
+      let m: u3 = change & (0 - change);
+      mb_seen = mb_seen ^ m;
+      dev[0x96] = (mouse_buttons & m) != 0 ? dev[0x96] | zext(m, 8) : dev[0x96] & ~zext(m, 8);
+      vector(0x90);
+    } else if wheel_x != wx_seen || wheel_y != wy_seen {
+      let sx: u16 = wheel_x - wx_seen;
+      let sy: u16 = wy_seen - wheel_y; // uxn2 turns the wheel's y around
+      wx_seen = wheel_x;
+      wy_seen = wheel_y;
+      dev[0x9a] = sx[15:8];
+      dev[0x9b] = sx[7:0];
+      dev[0x9c] = sy[15:8];
+      dev[0x9d] = sy[7:0];
+      clear_wheel = 1;
+      vector(0x90);
+      if running == 0 { brk(); }
+    } else if a_done != 0 {
+      let m: u4 = a_done & (0 - a_done);
+      a_done = a_done & ~m;
+      let c: u8 = m == 1 ? 0x30 : (m == 2 ? 0x40 : (m == 4 ? 0x50 : 0x60));
+      vector(c);
+    } else if t != 0 {
+      console_event(0);
+    } else if frame_due == 1 {
+      frame_due = 0;
+      show_due = 1;
+      vector(0x20);
+    }
+  }
+
+  tick {
+    show = 0;
+    if slot == 0 { frame_due = 1; }
+    if booted == 0 {
+      booted = 1;
+      begin(BOOT, 0, BANKS * 65536 - 256);
+    } else if work != NONE {
+      work_step();
+    } else if running == 1 {
+      execute();
+    } else if halted == 0 {
+      dispatch();
+    }
+    if acc >= CLOCK - RATE {
+      acc = acc + RATE - CLOCK;
+      audio_sample();
+    } else {
+      acc = acc + RATE;
+    }
+    slot = slot == FRAME - 1 ? 0 : slot + 1;
+  }
+}
+
+// The Varvara computer, with a screen, speakers, a controller, a keyboard and a mouse.
+component varvara_computer {
+  in buttons: u8;
+  in keys: u100;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_buttons: u3;
+  in wheel_x: u16;
+  in wheel_y: u16;
+  in now: u40;
+  inst v: varvara;
+
+  host clock main(ticks = 3932160); // 60 frames of 65536 ticks each second
+  host video screen(memory = v.fb, width = 1024, height = 768, frame = v.frame, shown_width = v.width, shown_height = v.height);
+  host audio speakers(samples = 44100, strobe = v.strobe, channels = [v.left, v.right]);
+  host media rom(memory = v.rom);
+  host media console(memory = v.console, optional = 1);
+  host save files(memory = v.files);
+  // The controller: Varvara's buttons A, B, Select and Start, and its direction pad.
+  host pad controller(input = buttons, up = 4, down = 5, left = 6, right = 7, buttons = [0, 1, 2, 3],
+    labels = ["A", "B", "Select", "Start"]);
+  host keyboard typing(input = keys, chars = varvara.KEYS);
+  host pointer mouse(video = screen, x = mouse_x, y = mouse_y, buttons = mouse_buttons, wheel_x = wheel_x, wheel_y = wheel_y);
+  host time clock(input = now);
+
+  comb {
+    v.buttons = buttons;
+    v.keys = keys;
+    v.mouse_x = mouse_x;
+    v.mouse_y = mouse_y;
+    v.mouse_buttons = mouse_buttons;
+    v.wheel_x = wheel_x;
+    v.wheel_y = wheel_y;
+    v.now = now;
+  }
+}

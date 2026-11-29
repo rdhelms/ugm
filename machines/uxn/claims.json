@@ -1,0 +1,94 @@
+{
+  "machine": "uxn",
+  "original": false,
+  "claims": [
+    {
+      "id": "opctest-passes",
+      "subject": "varvara",
+      "statement": "Assembled by drifblim running on varvara_computer, uxn2's opctest.tal (Opctest, 9 Jun 2026) writes \"Ok\" for each of its 7 first parts, passes each of its 256 instruction tests (one for each opcode, in every mode), and writes \"pass\" for each of its 7 checks of the sentinel, the stacks' wrapping, memory wrapping, the program counter wrapping in an instruction and in its value, zero-page wrapping and device-page wrapping.",
+      "evidence": "corpus",
+      "source": {
+        "name": "opctest.tal of uxn2's test programs by Devine Lu Linvega (etc/tests), with the assembler drifblim (etc/utils/drifblim.rom.txt), from link2xt's copy on Codeberg of Hundred Rabbits' uxn2 repository (git.sr.ht/~rabbits/uxn2)",
+        "url": "https://codeberg.org/link2xt/uxn2/src/commit/4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc/etc/tests/opctest.tal",
+        "revision": "4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc",
+        "licence": "MIT",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://codeberg.org/link2xt/uxn2/src/commit/4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc/README.md"
+        }
+      },
+      "check": "uxn-opctest",
+      "expect": {
+        "unit": "test",
+        "total": 270,
+        "passing": 270
+      }
+    },
+    {
+      "id": "system-test-passes",
+      "subject": "varvara",
+      "statement": "Assembled by drifblim running on varvara_computer, uxn2's system.tal (System Device Test, 24 Jun 2026) writes \"pass\" for each of its 6 tests: reading the working stack's and the return stack's pointers from the system device, and the expansion port's copies to the left, to the right and overlapping, and its fill.",
+      "evidence": "corpus",
+      "source": {
+        "name": "system.tal of uxn2's test programs by Devine Lu Linvega (etc/tests), with the assembler drifblim (etc/utils/drifblim.rom.txt), from link2xt's copy on Codeberg of Hundred Rabbits' uxn2 repository (git.sr.ht/~rabbits/uxn2)",
+        "url": "https://codeberg.org/link2xt/uxn2/src/commit/4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc/etc/tests/system.tal",
+        "revision": "4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc",
+        "licence": "MIT",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://codeberg.org/link2xt/uxn2/src/commit/4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc/README.md"
+        }
+      },
+      "check": "uxn-system-test",
+      "expect": {
+        "unit": "test",
+        "total": 6,
+        "passing": 6
+      }
+    },
+    {
+      "id": "console-test-passes",
+      "subject": "varvara",
+      "statement": "Assembled by drifblim running on varvara_computer, uxn2's console.tal (Console Device Test, 23 Jul 2026), given the arguments \"abc\" and \"def\" and the input \"ghi\" as uxn2's makefile gives them, writes \"Console: pass\": it receives each byte of each with its type, the ends of the arguments and the end of the input.",
+      "evidence": "corpus",
+      "source": {
+        "name": "console.tal of uxn2's test programs by Devine Lu Linvega (etc/tests), with the assembler drifblim (etc/utils/drifblim.rom.txt), from link2xt's copy on Codeberg of Hundred Rabbits' uxn2 repository (git.sr.ht/~rabbits/uxn2)",
+        "url": "https://codeberg.org/link2xt/uxn2/src/commit/4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc/etc/tests/console.tal",
+        "revision": "4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc",
+        "licence": "MIT",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://codeberg.org/link2xt/uxn2/src/commit/4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc/README.md"
+        }
+      },
+      "check": "uxn-console-test",
+      "expect": {
+        "unit": "test",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
+      "id": "file-test-passes",
+      "subject": "varvara",
+      "statement": "Assembled by drifblim running on varvara_computer, uxn2's file.tal (File Device Test, 24 Jun 2026) writes \"pass\" for each of its 12 tests of the file device on the file store: write, append, read, a read at the end of memory, stat, stat into too few digits, stat at the end of memory, a write at the end of memory, delete, the success port, and the directory listing's tab and a listing cut short. It does not run its test of reading a directory twice, which its source leaves out.",
+      "evidence": "corpus",
+      "source": {
+        "name": "file.tal of uxn2's test programs by Devine Lu Linvega (etc/tests), with the assembler drifblim (etc/utils/drifblim.rom.txt), from link2xt's copy on Codeberg of Hundred Rabbits' uxn2 repository (git.sr.ht/~rabbits/uxn2)",
+        "url": "https://codeberg.org/link2xt/uxn2/src/commit/4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc/etc/tests/file.tal",
+        "revision": "4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc",
+        "licence": "MIT",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://codeberg.org/link2xt/uxn2/src/commit/4bf773ccdbcc0d958220a9b64da0b1c5b9c294fc/README.md"
+        }
+      },
+      "check": "uxn-file-test",
+      "expect": {
+        "unit": "test",
+        "total": 12,
+        "passing": 12
+      }
+    }
+  ]
+}

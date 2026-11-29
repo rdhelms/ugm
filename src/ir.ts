@@ -66,9 +66,13 @@ export type CombAssign = { signal: number; value: Expr };
 export type TickBody = { instance: string; locals: Width[]; body: Stmt[] };
 
 export type Rational = { num: bigint; den: bigint };
-export type Video = { name: string; mem: number; width: number; height: number; frame: number };
+// A video: `mem` holds width x height pixels, row by row. When `shown` is given, each frame shows only the top-left
+// columns x rows of them, whose numbers are the values of those signals in the frame's tick, at least 1 and at most
+// width and height.
+export type Video = { name: string; mem: number; width: number; height: number; frame: number; shown: { columns: number; rows: number } | null };
 export type Audio = { name: string; rate: Rational; strobe: number; channels: number[] };
-export type Storage = { name: string; mem: number };
+// A storage: `optional` media is content that the machine runs without, so that a host need not ask for it.
+export type Storage = { name: string; mem: number; optional: boolean };
 // A keyboard: bit k of the `in` port `input` is 1 while the person holds the key that types character chars[k], a
 // Unicode code point, with 8 for backspace and 13 for return; 0: no key of the keyboard sets bit k.
 export type Keyboard = { name: string; input: number; chars: number[] };
@@ -78,6 +82,15 @@ export type Keyboard = { name: string; input: number; chars: number[] };
 // control of bit k.
 export type Directions = { up: number | null; down: number | null; left: number | null; right: number | null };
 export type Pad = { name: string; input: number; directions: Directions | null; buttons: { bit: number; label: string }[] };
+// A pointer, such as a mouse or a touch, over the video `video` (an index into `video`): the host holds the `in` ports
+// x and y at the column and row of the pixel under it, as that video shows its pixels, keeping their last values
+// while the pointer is off the video. Bit k of `buttons` (when given) is 1 while button k is held: 0 the primary
+// button (or a touch), 1 the secondary button, 2 the middle button. `wheelX` and `wheelY` (when given) count the
+// steps that a wheel has turned, to the right and down, wrapping at their widths.
+export type Pointer = { name: string; video: number; x: number; y: number; buttons: number | null; wheelX: number | null; wheelY: number | null };
+// A clock of the time of day: the host holds the `in` port `input` at the local date and time, as the number of
+// seconds from 1970-01-01 00:00:00 to it, counting every day as 86400 seconds, and changes it as the seconds pass.
+export type Time = { name: string; input: number };
 
 // What the machine offers the host. Nothing else crosses the host boundary.
 export type HostInterface = {
@@ -90,6 +103,8 @@ export type HostInterface = {
   save: Storage[]; // memories that the host keeps from one session to the next
   keyboard: Keyboard[]; // inputs whose bits are keys that type characters
   pads: Pad[]; // inputs whose bits are directions and buttons that a person holds
+  pointers: Pointer[]; // inputs that a pointer over a video sets
+  time: Time[]; // inputs that hold the time of day
 };
 
 // An instance of a component: `path` names it as the paths of its registers, memories and signals begin ('' for the

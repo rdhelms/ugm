@@ -91,7 +91,7 @@ class Elaborator {
   private driven = new Map<number, Pos>();
   private ticks: I.TickBody[] = [];
   private instances: I.Instance[] = [];
-  private host: I.HostInterface = { clock: null, inputs: [], outputs: [], video: [], audio: [], media: [], save: [], keyboard: [], pads: [] };
+  private host: I.HostInterface = { clock: null, inputs: [], outputs: [], video: [], audio: [], media: [], save: [], keyboard: [], pads: [], pointers: [], time: [] };
 
   constructor(sources: Source[]) {
     for (const src of sources) {
@@ -588,7 +588,15 @@ class Elaborator {
           const frame = this.hostSignal(single(take('frame')), root, 1);
           if (this.mems[mem].width !== 24) throw err('video memory holds u24 pixels (0xRRGGBB)', m.pos);
           if (this.mems[mem].size !== width * height) throw err(`video memory has ${this.mems[mem].size} pixels, not width * height`, m.pos);
-          this.host.video.push({ name: m.name, mem, width, height, frame });
+          const columns = optional('shown_width');
+          const rows = optional('shown_height');
+          if ((columns === null) !== (rows === null)) throw err('a video gives "shown_width" and "shown_height" together, or neither', m.pos);
+          let shown: I.Video['shown'] = null;
+          if (columns && rows) {
+            shown = { columns: this.hostSignal(single(columns), root, null), rows: this.hostSignal(single(rows), root, null) };
+            if (this.signals[shown.columns].width > 32 || this.signals[shown.rows].width > 32) throw err('a shown size is at most 32 bits wide', columns.pos);
+          }
+          this.host.video.push({ name: m.name, mem, width, height, frame, shown });
           break;
         }
         case 'audio': {
@@ -604,9 +612,14 @@ class Elaborator {
           break;
         }
         case 'media':
-        case 'save':
-          this.host[m.kind].push({ name: m.name, mem: this.hostMem(single(take('memory')), root) });
+        case 'save': {
+          const mem = this.hostMem(single(take('memory')), root);
+          const opt = m.kind === 'media' ? optional('optional') : null;
+          const flag = opt === null ? 0 : int(opt);
+          if (flag !== 0 && flag !== 1) throw err('"optional" is 1 (the machine runs without the content) or 0', opt!.pos);
+          this.host[m.kind].push({ name: m.name, mem, optional: flag === 1 });
           break;
+        }
         case 'keyboard': {
           const input = this.hostSignal(single(take('input')), root, null);
           const list = take('chars');
@@ -652,11 +665,35 @@ class Elaborator {
           this.host.pads.push({ name: m.name, input, directions, buttons });
           break;
         }
+        case 'pointer': {
+          const videoArg = single(take('video'));
+          const video = videoArg.k === 'name' ? this.host.video.findIndex((v) => v.name === videoArg.name) : -1;
+          if (video < 0) throw err('"video" names a host video declared before the pointer', videoArg.pos);
+          const port = (a: S.HostArg | null): number | null => {
+            if (a === null) return null;
+            const s = this.hostSignal(single(a), root, null);
+            if (this.signals[s].role !== 'input') throw err(`"${a.key}" is an "in" port of the root`, a.pos);
+            if (this.signals[s].width > 32) throw err(`"${a.key}" is at most 32 bits wide`, a.pos);
+            return s;
+          };
+          const x = port(take('x'))!;
+          const y = port(take('y'))!;
+          this.host.pointers.push({ name: m.name, video, x, y, buttons: port(optional('buttons')), wheelX: port(optional('wheel_x')), wheelY: port(optional('wheel_y')) });
+          break;
+        }
+        case 'time': {
+          const inputArg = take('input');
+          const input = this.hostSignal(single(inputArg), root, null);
+          if (this.signals[input].role !== 'input') throw err('"input" is an "in" port of the root', inputArg.pos);
+          if (this.signals[input].width < 34) throw err('"input" holds seconds since 1970: at least 34 bits', inputArg.pos);
+          this.host.time.push({ name: m.name, input });
+          break;
+        }
         default:
-          throw err(`unknown host declaration "${m.kind}"; expected clock, video, audio, media, save, keyboard or pad`, m.pos);
+          throw err(`unknown host declaration "${m.kind}"; expected clock, video, audio, media, save, keyboard, pad, pointer or time`, m.pos);
       }
       for (const [key, a] of args) throw err(`host ${m.kind} does not take "${key}"`, a.pos);
-      const all = [...this.host.video, ...this.host.audio, ...this.host.media, ...this.host.save, ...this.host.keyboard, ...this.host.pads];
+      const all = [...this.host.video, ...this.host.audio, ...this.host.media, ...this.host.save, ...this.host.keyboard, ...this.host.pads, ...this.host.pointers, ...this.host.time];
       if (all.filter((x) => x.name === m.name).length > 1) throw err(`host name "${m.name}" is used twice`, m.pos);
     }
   }

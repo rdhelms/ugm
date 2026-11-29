@@ -14,6 +14,7 @@ import { chip8Link } from './chip8-link.ts';
 import { tabletennisDerivation, tabletennisLink, tabletennisMod } from './tabletennis.ts';
 import { postbotDerivation, postbotLink, postbotMod } from './postbot.ts';
 import { zx48Fusetest } from './zx48-fusetest.ts';
+import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 export const CHECKS: Check[] = [
@@ -28,4 +29,5 @@ export const CHECKS: Check[] = [
   postbotDerivation, postbotLink, postbotMod,
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
   zx48Fusetest,
+  uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
 ];

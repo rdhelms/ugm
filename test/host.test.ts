@@ -28,11 +28,50 @@ test('the host learns everything it needs from info', () => {
     outputs: [{ name: 'frame_count', width: 16 }],
     video: [{ name: 'screen', width: 64, height: 48 }],
     audio: [{ name: 'speaker', rate: { num: 15360n, den: 1n }, channels: [{ name: 'level', bits: 16 }] }],
-    media: [{ name: 'cartridge', bytes: 32 }],
+    media: [{ name: 'cartridge', bytes: 32, optional: false }],
     save: [{ name: 'counter', bytes: 2 }],
     keyboard: [],
     pads: [{ name: 'player', input: 'buttons', directions: { up: 2, down: 3, left: 0, right: 1 }, buttons: [{ bit: 4, label: 'Tone' }] }],
+    pointers: [],
+    time: [],
   });
+});
+
+// A machine whose screen of 4 x 3 pixels shows the top-left `w` x `h` of them, and whose pointer and clock inputs
+// are declared for the host.
+const SHOWN = `component t {
+  in w: u3; in h: u3; in px: u8; in py: u8; in pb: u3; in now: u40;
+  out frame: u1; out sw: u3; out sh: u3;
+  mem fb: u24[12];
+  reg k: u4;
+  comb { frame = 1; sw = w; sh = h; }
+  tick { fb[k] = zext(k, 24); k = k == 11 ? 0 : k + 1; }
+  host video screen(memory = fb, width = 4, height = 3, frame = frame, shown_width = sw, shown_height = sh);
+  host pointer mouse(video = screen, x = px, y = py, buttons = pb);
+  host time clock(input = now);
+}`;
+
+for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], ['closure', closures]] as [string, Tier][]) {
+  test(`a frame holds the part of the video memory that the shown size gives, between 1 and the whole (${name} tier)`, () => {
+    const s = new Session(elaborate([{ file: 't.ugm', text: SHOWN }], 't'), tier);
+    s.setInput('w', 2n);
+    s.setInput('h', 2n);
+    s.run(12);
+    const f = s.run(1).frames[0];
+    assert.deepEqual([f.width, f.height], [2, 2]);
+    assert.deepEqual([0, 4, 8, 12].map((i) => f.rgba[i + 2]), [0, 1, 4, 5]); // the blue of pixels 0, 1, 4 and 5
+    s.setInput('w', 7n);
+    s.setInput('h', 0n);
+    const g = s.run(1).frames[0];
+    assert.deepEqual([g.width, g.height, g.rgba.length], [4, 1, 16]);
+  });
+}
+
+test('the host learns which inputs a pointer and a clock set', () => {
+  const s = new Session(elaborate([{ file: 't.ugm', text: SHOWN }], 't'));
+  assert.deepEqual(s.info.video, [{ name: 'screen', width: 4, height: 3 }]);
+  assert.deepEqual(s.info.pointers, [{ name: 'mouse', video: 'screen', x: 'px', y: 'py', buttons: 'pb', wheelX: null, wheelY: null }]);
+  assert.deepEqual(s.info.time, [{ name: 'clock', input: 'now' }]);
 });
 
 // A host sets the bits of a pad's controls from info alone, and every tier gives the same machine.

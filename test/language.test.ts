@@ -265,3 +265,20 @@ test('a host pad names the directions and buttons that set the bits of an input,
   rejects(pad('host pad p(input = o, left = 0);'), /an "in" port of the root/);
   rejects(pad('host pad p(input = b, left = 0, middle = 1);'), /does not take "middle"/);
 });
+
+test('a host pointer, a host time, a shown size and optional media are declared for the host, and rejected when they are wrong', () => {
+  const t = (decl: string) => `component t { in x: u8; in y: u8; in b: u3; in now: u40; out f: u1; out o: u8; mem fb: u24[4]; mem m: u8[4]; comb { f = 1; o = x; } host video v(memory = fb, width = 2, height = 2, frame = f); ${decl} }`;
+  const d = inline(t('host pointer p(video = v, x = x, y = y, buttons = b); host time c(input = now); host media m(memory = m, optional = 1);'), 't');
+  const at = (path: string) => d.signals.findIndex((s) => s.path === path);
+  assert.deepEqual(d.host.pointers, [{ name: 'p', video: 0, x: at('x'), y: at('y'), buttons: at('b'), wheelX: null, wheelY: null }]);
+  assert.deepEqual(d.host.time, [{ name: 'c', input: at('now') }]);
+  assert.equal(d.host.media[0].optional, true);
+  assert.equal(inline(t('host media m(memory = m);'), 't').host.media[0].optional, false);
+  rejects(t('host pointer p(video = w, x = x, y = y);'), /names a host video declared before the pointer/);
+  rejects(t('host pointer p(video = v, x = o, y = y);'), /"x" is an "in" port of the root/);
+  rejects(t('host pointer p(video = v, x = x);'), /needs "y = \.\.\."/);
+  rejects(t('host time c(input = x);'), /at least 34 bits/);
+  rejects(t('host media m(memory = m, optional = 2);'), /"optional" is 1/);
+  rejects(t('host save m(memory = m, optional = 1);'), /does not take "optional"/);
+  rejects('component t { out f: u1; out w: u8; mem fb: u24[4]; comb { f = 1; w = 1; } host video v(memory = fb, width = 2, height = 2, frame = f, shown_width = w); }', /"shown_width" and "shown_height" together/);
+});

@@ -260,8 +260,9 @@ test('the history of a claim comes from the commits that change it; a shallow ch
 test('the library\'s shelf for a description follows from what its first root shows and needs', () => {
   assert.equal(shelfOf({ video: [], media: [] }, {}), 'inspect');
   assert.equal(shelfOf({ video: [{}], media: [] }, {}), 'ready');
-  assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart' }] }, { cart: 1 }), 'ready');
-  assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart' }, { name: 'disk' }] }, { cart: 1 }), 'supply');
+  assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart', optional: false }] }, { cart: 1 }), 'ready');
+  assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart', optional: false }, { name: 'disk', optional: false }] }, { cart: 1 }), 'supply');
+  assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart', optional: false }, { name: 'disk', optional: true }] }, { cart: 1 }), 'ready');
 });
 
 test('an about.json gives a machine\'s name, summary, games, and the machines it is part of, and nothing else', () => {
