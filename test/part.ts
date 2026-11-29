@@ -15,7 +15,7 @@ export function partOf(name: string, n: number): number {
 }
 
 // The part that this process runs, or null for every test.
-export function selectedPart(spec = process.env.UGM_PART): { part: number; of: number } | null {
+export function selectedPart(spec: string | undefined): { part: number; of: number } | null {
   if (spec === undefined || spec === '') return null;
   const m = /^(\d+)\/(\d+)$/.exec(spec);
   const part = Number(m?.[1]);
@@ -24,7 +24,7 @@ export function selectedPart(spec = process.env.UGM_PART): { part: number; of: n
   return { part, of };
 }
 
-const selected = selectedPart();
+const selected = selectedPart(process.env.UGM_PART);
 let suiteDepth = 0; // how many suites are being declared around the current declaration
 
 function inPart(name: string): boolean {
