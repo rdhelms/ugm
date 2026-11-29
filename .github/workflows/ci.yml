@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -64,7 +64,7 @@ jobs:
       # `npm test`, running only the tests of this part.
       - run: npm test
         env:
-          UGM_PART: ${{ matrix.part }}/12
+          UGM_PART: ${{ matrix.part }}/10
       - if: matrix.part == 1
         uses: actions/upload-artifact@v4
         with:
