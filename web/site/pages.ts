@@ -289,8 +289,8 @@ ${m.claims!.claims.map((c) => claimCard(m.name, c, input.history)).join('\n')}
   const recent = input.history?.recent.map((c) => `<li><a href="${commitUrl(c.hash)}"><code>${short(c.hash)}</code></a><span class="commit-subject">${escape(c.subject)}</span><time datetime="${escape(c.date)}">${escape(moment(c.date))}</time></li>`).join('') ?? '';
   const main = `<div class="wrap">
 <header class="page-head"><p class="eyebrow">Progress</p><h1>The evidence, claim by claim</h1>
-<p class="lede">How closely does each machine in UGM behave like the original? Each one is run against tests made for the original, usually test programs that people wrote to check every detail of a real processor or console. A result such as 9/10 tests means that 9 of the 10 tests pass.</p>
-<p class="note">Each claim that a description behaves like the original names the evidence it rests on and the check that reruns it. The repository’s tests rerun every check on every change, and fail when one gives a result other than its claim, so no result here can change without the change showing. <a href="/#words">What the words on this page mean</a></p>
+<p class="lede">How closely does each machine match the original? Each one is run against tests written for the real hardware, and this page shows the results. 9/10 tests means 9 of the 10 tests pass.</p>
+<p class="note">Each claim lists its evidence and the check that reruns it. The checks run on every change and fail if a result differs from its claim, so a result here can only change when its claim is updated to match. <a href="/#words">Glossary</a></p>
 ${historyNote(input.history)}</header>
 <ul class="stats">
 <li><span class="stat-n">${all.length}</span><span class="stat-l">claims</span></li>
@@ -311,24 +311,24 @@ ${recent ? `<section class="machine" aria-labelledby="recent"><div class="machin
 // of how games or computers work inside. The kinds of evidence are typed by EvidenceKind, so a new kind cannot be
 // added to src/evidence.ts without its meaning here.
 export const EVIDENCE_WORDS: Record<EvidenceKind, string> = {
-  corpus: 'A collection of tests made for the original, such as test programs that people wrote to check every detail of a real processor or console.',
-  trace: 'A recording of the original running, which the description must reproduce step by step.',
-  derivation: 'Derived from the original’s own code, so that the description does what that code does.',
-  link: 'A simpler description of the same machine, checked side by side against the detailed description beneath it, which rests on one of the other kinds of evidence.',
+  corpus: 'A set of tests written for the original, such as test programs for a real processor or console.',
+  trace: 'A recording of the original running. The description has to reproduce it step by step.',
+  derivation: 'Taken from the original’s own code.',
+  link: 'A simpler description of a machine, run side by side with the detailed one to check that the two agree. The detailed one is backed by one of the other kinds.',
 };
 
 export const WORDS: [string, string][] = [
-  ['Machine', 'Anything that UGM runs: a processor, a console, a computer, the virtual machine inside a game engine, or a game.'],
-  ['Description', 'The exact blueprint of a machine, written in UGM’s own language. UGM runs every description, of every machine, on the same engine.'],
-  ['Content', 'The data that a machine runs, such as the file of a game cartridge. For a machine made in UGM it comes with the machine; for any other, you supply it yourself.'],
-  ['Save state', 'A snapshot of a running machine, which you can return to at any moment.'],
-  ['Lens', 'An editor for one part of a machine’s content, such as a picture or a number, which shows it in a form you can read and change.'],
-  ['Mod', 'Your changes to a machine’s content, kept apart from it. A mod holds only what you changed, never the game itself.'],
-  ['Claim', 'A statement that a description behaves like the original, with the result of the tests that back it. A result of 9/10 tests means that 9 of 10 tests pass.'],
-  ['Evidence', 'What a claim rests on. Every claim names one of these kinds, and a check that anyone can rerun.'],
-  ['Tick', 'The smallest step of a machine. Each description says what one tick is: one cycle of a processor’s clock, for example, or one frame of a game.'],
-  ['Root', 'The part of a description that runs as the whole machine. A description can hold several parts, and some of them can run on their own.'],
-  ['Tier', 'A way of running a description. The reference interpreter defines what every description means; the faster tiers, the closure tree and the compiled tier, must give exactly the same results, and are checked against it.'],
+  ['Machine', 'Anything UGM can run: a processor, a console, a computer, the virtual machine inside a game engine, or a game.'],
+  ['Description', 'The code that defines a machine, written in UGM’s own language. Every description runs on the same engine.'],
+  ['Content', 'The data a machine runs, like the file from a game cartridge. Games made in UGM come with theirs. For other machines, you load it yourself.'],
+  ['Save state', 'A snapshot of a running machine that you can go back to.'],
+  ['Lens', 'An editor for one part of a game’s content, like a picture or a number.'],
+  ['Mod', 'Your changes to a game’s content, saved on their own. A mod doesn’t include the game.'],
+  ['Claim', 'A statement that a description behaves like the original, along with the test results behind it. 9/10 tests means 9 of the 10 tests pass.'],
+  ['Evidence', 'What a claim is based on. Each claim names one of these kinds, and a check that anyone can rerun.'],
+  ['Tick', 'The smallest step a machine takes. Each description defines its own, such as one clock cycle of a processor or one frame of a game.'],
+  ['Root', 'The part of a description that runs as the whole machine. Some descriptions have more than one part that can run on its own.'],
+  ['Tier', 'A way of running a description. The reference interpreter defines what a description means. The faster tiers, the closure tree and the compiled tier, have to produce exactly the same results, and are tested against it.'],
 ];
 
 function wordList(): string {
@@ -351,16 +351,16 @@ function articleList(articles: Article[]): string {
 
 // What a person can do with UGM, and how it works, in plain words: [title, text, link, link text].
 const DO: [string, string, string, string][] = [
-  ['Play', 'Pick something from the library. A game made in UGM starts at once. For any other machine, such as an old console, you load a game file you own: UGM comes with none, and your file stays in your browser.', `/${APP}`, 'Open the library'],
-  ['Change', 'Where a game offers editors, change its pictures, numbers and other content, and keep your changes as a mod. A mod holds only your changes, so sharing it never shares the game.', `/${APP}`, 'Pick a game to change'],
-  ['Make', 'Make a game of your own by editing a copy of anything in the library. Your copy is checked as you type, and kept in your browser until you export it.', `/${APP}`, 'Start from a copy'],
+  ['Play', 'Games made in UGM start right away. For anything else, like an old console, load a game file you own. UGM doesn’t include any.', `/${APP}`, 'Go to the library'],
+  ['Change', 'Some games come with editors for their pictures and numbers. Your changes are saved as a mod, which contains only what you changed, so you can share it without sharing the game.', `/${APP}`, 'Pick a game'],
+  ['Make', 'Open any game in the library, choose Edit a copy, and change its code. Mistakes are pointed out as you type. Your copy stays in your browser until you export it.', `/${APP}`, 'Go to the library'],
 ];
 
 const HOW: [string, string][] = [
-  ['One machine that becomes any machine', 'Most programs that run old games are each written for one console. UGM is a single engine instead. It reads an exact blueprint of a console, a computer or a game, and runs it. Adding a new machine means writing its blueprint, never writing a new program.'],
-  ['Checked against the real thing', 'A blueprint is only worth something if it behaves like the original. Every claim that one does names the tests it rests on, such as test programs written for the real hardware, and those tests are rerun on every change to UGM. Every result is public, passes and failures alike.'],
-  ['Your games stay yours', 'You supply your own copies of the games you play, and nothing you load leaves your browser: the site is built so that it cannot send anything anywhere. UGM never comes with a game, or any other content, that it has no right to share.'],
-  ['Made here, played the same way', 'A game made in UGM is a blueprint too, so it runs on the same engine as every other machine, and the same tools play it, inspect it and change it.'],
+  ['One engine', 'Emulators are usually written for one console at a time. UGM has a single engine that runs a detailed description of a machine, whether that’s a console, a computer or a game. Adding a machine means writing its description. The engine stays the same.'],
+  ['Tested against the original', 'Each machine is run against tests written for the real hardware. The results are on the Progress page, including the tests that still fail, and they’re rerun every time the code changes.'],
+  ['Your files stay on your computer', 'You load your own game files, and the site has no permission to send them anywhere. UGM only includes games that it has the right to share.'],
+  ['Games made here', 'A game made in UGM is a description too. It runs on the same engine and works with the same tools as everything else.'],
 ];
 
 export function homePage(input: SiteInput, policy: string): string {
@@ -373,28 +373,28 @@ export function homePage(input: SiteInput, policy: string): string {
   const latest = input.articles.slice(0, 3);
   const main = `<section class="hero"><div class="wrap">
 <h1 class="display">${readme.title.replace(/\s*(\([^()]+\))$/, ' <span class="muted">$1</span>')}</h1>
-<p class="hero-lede"><strong>Play games in your web browser</strong>: games made here, and the games you own for older consoles and computers. Change them, or make your own. There is nothing to install, and nothing you load leaves your browser.</p>
+<p class="hero-lede">Play games in your browser. Some were made here. For older consoles and computers, you bring a game you own. You can also change games and make new ones, and there’s nothing to install.</p>
 <p class="actions"><a class="button primary" href="/${APP}">Play</a><a class="button" href="#how">How it works</a><a class="button quiet" href="#technical">Technical details</a></p>
 </div></section>
-<section class="wrap" aria-labelledby="do"><h2 id="do" class="section-title">What you can do</h2>
+<section class="wrap" aria-labelledby="do"><h2 id="do" class="section-title">What’s here</h2>
 <ul class="doing">${DO.map(([title, text, href, go]) => `<li><h3>${escape(title)}</h3><p>${escape(text)}</p><a href="${href}">${escape(go)} <span aria-hidden="true">→</span></a></li>`).join('')}</ul></section>
-<section class="wrap" aria-labelledby="how"><h2 id="how" class="section-title">How it works, in plain words</h2>
+<section class="wrap" aria-labelledby="how"><h2 id="how" class="section-title">How it works</h2>
 <ol class="how">${HOW.map(([title, text]) => `<li><h3>${escape(title)}</h3><p>${escape(text)}</p></li>`).join('')}</ol></section>
 <section class="band"><div class="wrap"><ul class="stats">
-<li><span class="stat-n">${machines}</span><span class="stat-l">machines and games in the library</span></li>
+<li><span class="stat-n">${machines}</span><span class="stat-l">machines and games</span></li>
 <li><span class="stat-n">${original}</span><span class="stat-l">made in UGM</span></li>
-<li><span class="stat-n">${claims}</span><span class="stat-l">claims of accuracy, each backed by tests that anyone can rerun</span></li>
-</ul><p class="band-more"><a href="/progress/">See every claim and its result</a></p></div></section>
+<li><span class="stat-n">${claims}</span><span class="stat-l">accuracy claims</span></li>
+</ul><p class="band-more"><a href="/progress/">See the test results</a></p></div></section>
 ${latest.length ? `<section class="wrap" aria-labelledby="latest"><div class="section-head"><h2 id="latest" class="section-title">Articles</h2><a href="/articles/">All articles</a></div>${articleList(latest)}</section>` : ''}
-<section class="wrap"><a class="cta" href="/${APP}"><span class="cta-title">Open the library</span><span class="cta-text">Every machine and game in the library runs here, in this browser, on one engine.</span><span class="cta-go" aria-hidden="true">→</span></a></section>
+<section class="wrap"><a class="cta" href="/${APP}"><span class="cta-title">Open the library</span><span class="cta-text">Everything in it runs in your browser.</span><span class="cta-go" aria-hidden="true">→</span></a></section>
 <div class="technical" id="technical">
-<section class="wrap technical-head" aria-labelledby="technical-title"><p class="eyebrow">For the technically minded</p><h2 id="technical-title" class="section-title">Technical details</h2>
-<p class="lede">The project’s aim and its rules, word for word from its <a href="${REPOSITORY}#readme">README</a>. Every change to UGM is held to them.</p>
+<section class="wrap technical-head" aria-labelledby="technical-title"><h2 id="technical-title" class="section-title">Technical details</h2>
+<p class="lede">The project’s goals and rules, copied from its <a href="${REPOSITORY}#readme">README</a>.</p>
 <p class="lede">${readme.tagline}</p></section>
 <section class="wrap split" aria-labelledby="idea"><h2 id="idea">${escape(IDEA)}</h2><div class="prose">${idea}</div></section>
 <section class="wrap" aria-labelledby="principles"><h2 id="principles" class="section-title">${escape(PRINCIPLES)}</h2>
 <ol class="principles">${list.map((p, i) => `<li><div class="principle-name"><span class="principle-n">${i + 1}</span><h3>${p.name}</h3></div><div class="principle-text">${p.text ? `<p>${p.text}</p>` : ''}${p.items.length ? `<ul>${p.items.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}</div></li>`).join('')}</ol></section>
-<section class="wrap" aria-labelledby="words"><h2 id="words" class="section-title">Words used on this site</h2>${wordList()}</section>
+<section class="wrap" aria-labelledby="words"><h2 id="words" class="section-title">Glossary</h2>${wordList()}</section>
 </div>`;
   return page({ path: '', title: readme.title, description: readme.taglineText, policy, licence: input.licence, main, bodyClass: 'site home' });
 }

@@ -606,7 +606,7 @@ describe('the site', () => {
     await page.waitForSelector('#library:not([hidden]) .card');
     const shelves = await page.$$eval('.shelf', (ss) => ss.map((s) => [s.querySelector('h2')!.textContent, [...s.querySelectorAll('.card h3')].map((h) => h.textContent)]));
     const listed = machines();
-    const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'To look inside' } as const;
+    const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'Without a screen' } as const;
     const expected = (Object.keys(titles) as (keyof typeof titles)[]).map((k) => [titles[k], listed.filter((m) => m.shelf === k).map((m) => m.name)]).filter(([, names]) => names.length > 0);
     assert.deepEqual(shelves, expected);
     assert.equal(await page.isVisible('.card-claims'), false);

@@ -304,7 +304,7 @@ async function renderContent(): Promise<void> {
   const needs = el('needs');
   needs.hidden = missing.length === 0;
   needs.replaceChildren(...(missing.length === 0 ? [] : [
-    make('span', {}, `This needs a file to run (${missing.join(', ')}). Nothing of that kind comes with UGM, so choose a file of your own, such as a game you own. It is kept only in this browser and is never uploaded.`),
+    make('span', {}, `This needs a ${missing.join(' and a ')} file to run. UGM doesn't include one, so load a file you own. It stays in your browser.`),
     ...missing.map((name) => {
       const input = make('input', { type: 'file', hidden: true });
       input.onchange = async () => {
@@ -313,7 +313,7 @@ async function renderContent(): Promise<void> {
         await store.put(keyOf.media(o.root, name), { file: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
         restart();
       };
-      return make('label', { className: 'button small primary' }, missing.length === 1 ? 'Choose a file…' : `Choose a file for ${name}…`, input);
+      return make('label', { className: 'button small primary' }, missing.length === 1 ? 'Load a file…' : `Load a ${name} file…`, input);
     }),
   ]));
 }
@@ -952,7 +952,7 @@ function show(view: 'library' | 'player'): void {
 // words that open its root's file; with the technical details, the components that can be its root and a summary
 // of each claim its claims.json makes.
 function card(m: Listing): HTMLLIElement {
-  const kicker = m.original ? 'Made in UGM' : m.claims.length > 0 ? 'Checked against the original' : 'Not yet checked against the original';
+  const kicker = m.original ? 'Made in UGM' : m.claims.length > 0 ? 'Tested against the original' : 'Not tested yet';
   const claims = m.claims.map((c) => {
     const fill = make('span', { className: c.expect.passing === c.expect.total ? 'meter-fill full' : 'meter-fill' });
     fill.style.width = `${c.expect.total === 0 ? 0 : (c.expect.passing / c.expect.total) * 100}%`;
@@ -984,9 +984,9 @@ function workCard(w: Work): HTMLLIElement {
 
 // The shelves of the library, in order (listing.ts says which shelf a description stands on).
 const SHELF_TEXT: Record<Shelf, { title: string; note: string }> = {
-  ready: { title: 'Ready to play', note: 'These start at once, with everything they need.' },
-  supply: { title: 'Bring your own game', note: 'These need a file that you supply, such as a game you own. Nothing of that kind comes with UGM. A file you load is kept only in this browser and is never uploaded.' },
-  inspect: { title: 'To look inside', note: 'These show no picture. Turn on Technical details, open one, and run it step by step while you read its state.' },
+  ready: { title: 'Ready to play', note: 'These work right away.' },
+  supply: { title: 'Bring your own game', note: 'You’ll need a game file you own. UGM doesn’t include any, and your file stays in your browser.' },
+  inspect: { title: 'Without a screen', note: 'These don’t show a picture. Turn on Technical details to step through one and see what’s going on inside.' },
 };
 
 async function renderLibrary(machines: Listing[]): Promise<void> {
@@ -999,7 +999,7 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
   }
   works.sort((a, b) => b.updated - a.updated);
   el('shelves').replaceChildren(
-    ...shelf('Your work', 'Copies you made, kept in this browser.', works, workCard),
+    ...shelf('Your work', 'Copies you’ve made. They’re saved in this browser.', works, workCard),
     ...(Object.keys(SHELF_TEXT) as Shelf[]).flatMap((k) => shelf(SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k), card)));
 }
 
