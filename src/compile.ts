@@ -30,7 +30,7 @@ import type * as I from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
 import { sha256 } from './sha256.ts';
-import { Analysis, fnWidth, forChildren, isLeaf } from './analysis.ts';
+import { Analysis, fnWidth, forChildren, guards, isLeaf, type Literal } from './analysis.ts';
 
 const NUMBER_BITS = 32; // values of at most this many bits are JavaScript numbers; wider values are bigints
 
@@ -142,6 +142,7 @@ class Generator {
   private readonly target: number[];
   private readonly fixedVars = new Map<string, string>(); // the code of each fixed expression, and its variable
   private raw = false; // while generating the code of a fixed value itself
+  private readonly memos: string[] = []; // the variables of the fns that keep their last arguments and result
 
   constructor(d: I.Design) {
     this.d = d;
@@ -200,7 +201,8 @@ class Generator {
     }
     this.raw = false;
     for (const [code, name] of this.fixedVars) out.push(`${name} = ${code};`);
-    return `function refresh() {\nstale = false;\n${out.join('\n')}\n}\nfunction invalidate() {\nstale = true;\n}`;
+    const forget = this.memos.filter((m) => m.startsWith('$h')).map((m) => `\n${m} = 0;`).join('');
+    return `function refresh() {\nstale = false;\n${out.join('\n')}\n}\nfunction invalidate() {\nstale = true;${forget}\n}`;
   }
 
   source(): string {
@@ -209,7 +211,11 @@ class Generator {
     // A pure fn holds no fixed variables of its own: refresh calls pure fns, and computes fixed values only once.
     d.fns.forEach((r, i) => {
       this.raw = this.pure[i];
-      parts.push(this.routine(`F${i}`, r, fnWidth(r)));
+      if (this.remembers(i)) {
+        parts.push(this.routine(`H${i}`, r, fnWidth(r)), this.remembered(i, r));
+      } else {
+        parts.push(this.routine(`F${i}`, r, fnWidth(r)));
+      }
       this.raw = false;
     });
     d.procs.forEach((r, i) => parts.push(this.routine(`P${i}`, r, null)));
@@ -240,13 +246,53 @@ return n;
     const variables = [...this.regHome, ...this.sigOwn.filter((h, i) => h === this.sigHome[i])].filter((h) => !h.includes('['));
     const head = [
       ...(variables.length ? [`var ${variables.map((v) => `${v} = 0`).join(', ')};`] : []),
-      `var stale = true, E = 0${[...this.fixedVars.values()].map((v) => `, ${v} = 0`).join('')}${this.d.signals.map((_, k) => (this.lazy[k] ? `, $e${k} = -1` : '')).join('')};`,
+      `var stale = true, E = 0${this.memos.map((v) => `, ${v} = 0`).join('')}${[...this.fixedVars.values()].map((v) => `, ${v} = 0`).join('')}${this.d.signals.map((_, k) => (this.lazy[k] ? `, $e${k} = -1` : '')).join('')};`,
       ...d.mems.map((_, i) => `const M${i} = M[${i}];`),
       ...d.tables.map((_, i) => `const T${i} = T[${i}];`),
       ...this.dispatch.map((_, i) => `const D${i} = D[${i}];`),
       ...this.readers.values(),
     ];
     return `"use strict";\n${PRELUDE}\nreturn function create(R, RW, S, SW, M, T, D) {\n${head.join('\n')}\n${parts.join('\n')}\nreturn { settle, clock, invalidate, run, runWatching, getReg, setReg, getSig, setSig };\n};\n`;
+  }
+
+  // Whether a fn keeps its last arguments and result: it is pure (its result depends only on its arguments, and on
+  // memories that only the host writes), its parameters are numbers, and it computes on values wider than 32 bits,
+  // which costs more than comparing its arguments.
+  private remembers(i: number): boolean {
+    const r = this.d.fns[i];
+    if (!this.pure[i] || !r.params.every(isNumber)) return false;
+    let wide = r.locals.some((w) => !isNumber(w));
+    const visit = (e: I.Expr): void => {
+      if (!isNumber(e.w)) wide = true;
+      forChildren(e, visit);
+    };
+    const body = (b: I.Stmt[]): void => {
+      for (const st of b) {
+        if (st.k === 'set') { visit(st.value); if (st.place.k === 'mem') visit(st.place.index); }
+        else if (st.k === 'if') { visit(st.cond); body(st.then); body(st.else); }
+        else if (st.k === 'match') { visit(st.subject); st.arms.forEach((a) => body(a.body)); }
+        else if (st.k === 'for') body(st.body);
+        else if (st.k === 'return' && st.value) visit(st.value);
+      }
+    };
+    body(r.body);
+    return wide;
+  }
+
+  // A fn that keeps its last arguments and result: it calls the routine that computes it (H) only when an argument
+  // differs from the last call's, or when the host has written a memory since then.
+  private remembered(i: number, r: I.Routine): string {
+    const ps = r.params.map((_, k) => `l${k}`);
+    const last = ps.map((_, k) => `$a${i}_${k}`);
+    this.memos.push(`$h${i}`, `$z${i}`, ...last);
+    const same = ps.map((p, k) => ` && ${p} === ${last[k]}`).join('');
+    return `function F${i}(${ps.join(', ')}) {
+if ($h${i}${same}) return $z${i};
+${ps.map((p, k) => `${last[k]} = ${p};`).join('\n')}
+$z${i} = H${i}(${ps.join(', ')});
+$h${i} = 1;
+return $z${i};
+}`;
   }
 
   private settle(): string {
@@ -261,14 +307,42 @@ return n;
     this.shared = new Set([...counts].filter(([e, n]) => n > 1 && !isLeaf(e)).map(([e]) => e));
     this.localWidths = [];
     const out: string[] = [];
+    const guard = guards(this.a);
+    const test = (g: Literal[]): string => g.map((l) => `${this.sigHome[l.slot]} === ${isNumber(this.d.signals[l.slot].width) ? l.value : `${l.value}n`}`).join(' && ');
+    // Consecutive signals with the same guard are computed in one block, which shares its expressions only within it.
+    let open: string | null = null;
+    let outer = this.hoisted;
+    const close = (): void => {
+      if (open === null) return;
+      out.push('}');
+      open = null;
+      this.hoisted = outer;
+    };
+    const guarded: I.CombAssign[] = [];
     for (const c of this.d.comb) {
       if (this.sigHome[c.signal] !== this.sigOwn[c.signal] || this.fixedSig[c.signal] || this.lazy[c.signal]) continue;
+      const g = guard[c.signal] ?? [];
+      const t = g.length ? test(g) : null;
+      if (t !== open) {
+        close();
+        if (t !== null) {
+          out.push(`if (${t}) {`);
+          open = t;
+          outer = this.hoisted;
+          this.hoisted = new Map(outer);
+          guarded.push(c);
+        }
+      } else if (t !== null) {
+        guarded.push(c);
+      }
       const value = this.expr(c.value);
       out.push(...this.pending.splice(0));
       out.push(`${this.sigHome[c.signal]} = ${value};`);
     }
-    // The signals computed when first read: each in a function that computes it once per settle.
+    close();
+    // The guarded signals, each computed whatever its guard: before the host sees the signals, every one is complete.
     this.shared = null;
+    const complete = guarded.map((c) => `${this.sigHome[c.signal]} = ${this.expr(c.value)};`);
     const lazy = this.d.comb.filter((c) => this.lazy[c.signal]);
     const getters = lazy.map((c) => {
       const k = c.signal;
@@ -276,7 +350,7 @@ return n;
     });
     return [
       `function settleNeeded() {\nif (stale) refresh();\nE++;\n${out.join('\n')}\n}`,
-      `function settleRest() {\n${lazy.map((c) => `G${c.signal}();`).join('\n')}\n}`,
+      `function settleRest() {\n${complete.join('\n')}\n${lazy.map((c) => `G${c.signal}();`).join('\n')}\n}`,
       'function settle() {\nsettleNeeded();\nsettleRest();\n}',
       ...getters,
     ].join('\n');

@@ -11,7 +11,7 @@ import { elaborate, interpreter, parse, restore, Session, snapshot, stateHash, t
 import { compiled, precompiled, programModule, programSource, type Factory } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
-import { design, machineSources, root, sources } from './load.ts';
+import { design, inline, machineSources, root, sources } from './load.ts';
 import { Random, randomDescription, randomExpression, type Generated } from './random.ts';
 
 const FRAME = 3072; // ticks per frame of the square machine
@@ -124,6 +124,15 @@ for (const [name, tier] of FAST) {
     }
   });
 
+  // Compared only every few ticks, so that the ticks in between run inside one call of run, where the compiled tier
+  // computes a guarded signal only in the ticks in which its guard holds (analysis.ts, guards).
+  test(`random descriptions agree on the reference and ${name} tiers, compared every 5 ticks`, () => {
+    for (let seed = 1; seed <= 400; seed++) {
+      const g = randomDescription(seed);
+      agree(tier, elaborated(g), g.log, g.ticks, 5, `description seed ${seed} (every 5 ticks)\n${g.text}`);
+    }
+  });
+
   // Registers and memories that keep their values for some ticks, so that the closure tier's settle computes only
   // some of the signals in each tick (closure.ts).
   test(`random descriptions whose state changes now and then agree on the reference and ${name} tiers, tick for tick`, () => {
@@ -131,6 +140,73 @@ for (const [name, tier] of FAST) {
       const g = randomDescription(seed, true);
       agree(tier, elaborated(g), g.log, g.ticks, 1, `description seed ${seed} (state changes now and then)\n${g.text}`);
     }
+  });
+}
+
+// A machine whose tick body reads its signals only in one tick of three (after "if en == 0 { return; }"), so that
+// the compiled tier computes them only in those ticks, and whose fn computes on 80 bits from its arguments and from a
+// memory that the host writes, so that the compiled tier keeps its last result until either changes. Compared only
+// every 100 ticks, so that the ticks in between run inside one call of run.
+const GUARDED = `
+component guarded {
+  in pad: u3;
+  mem rom: u8[4];
+  reg phase: u2;
+  reg count: u16;
+  reg acc: u32;
+  reg other: u32;
+  reg mixed: u16;
+  wire en: u1;
+  wire sum: u16;
+  wire twice: u16;
+  wire third: u16;
+  wire picked: u16;
+  host media cart(memory = rom);
+
+  fn wide(a: u8, b: u8) -> u16 {
+    let x: u80 = zext(a, 80) * 1000003 + zext(rom[b[1:0]], 80) * 7;
+    return (x / 3)[15:0];
+  }
+
+  proc add_third() {
+    other = other + zext(third, 32);
+  }
+
+  comb {
+    en = phase == 0;
+    sum = count + zext(pad, 16);
+    twice = sum << 1;
+    third = count ^ 0x5555;
+    picked = pad[0] == 1 ? sum : third;
+  }
+
+  tick {
+    phase = phase == 2 ? 0 : phase + 1;
+    count = count + 1;
+    mixed = mixed + wide(zext(pad, 8), zext(pad, 8));
+    if en == 0 {
+      return;
+    }
+    acc = acc + zext(twice, 32) + zext(picked, 32);
+    if pad[1] == 1 {
+      add_third();
+    } else {
+      other = other ^ zext(sum, 32);
+    }
+  }
+}
+`;
+const GUARDED_LOG: InputEvent[] = [
+  { tick: 0, kind: 'load', name: 'cart', bytes: new Uint8Array([1, 2, 3, 4]) },
+  { tick: 50, kind: 'input', name: 'pad', value: 3n },
+  { tick: 120, kind: 'input', name: 'pad', value: 6n },
+  { tick: 200, kind: 'load', name: 'cart', bytes: new Uint8Array([9, 8, 7, 6]) },
+  { tick: 260, kind: 'input', name: 'pad', value: 1n },
+];
+
+for (const [name, tier] of FAST) {
+  test(`signals read in some ticks only, and a wide fn of its arguments and a host memory, agree on the reference and ${name} tiers`, () => {
+    agree(tier, inline(GUARDED, 'guarded'), GUARDED_LOG, 400, 100, 'every 100 ticks');
   });
 }
 
@@ -308,6 +384,18 @@ test('the random descriptions use every construct of the language, at every widt
   assert.deepEqual(expected.filter((f) => !seen.has(f)), []);
 });
 
+test('the random descriptions use the compiled tier\'s fns that keep their last result and its guarded signals', () => {
+  let kept = 0;
+  let guarded = 0;
+  for (let seed = 1; seed <= 400; seed++) {
+    const src = programSource(elaborated(randomDescription(seed)));
+    if (/\nfunction H\d+\(/.test(src)) kept++;
+    if (/\nif \((?!stale)/.test(src.slice(src.indexOf('function settleNeeded'), src.indexOf('function settleRest')))) guarded++;
+  }
+  assert.ok(kept >= 20, `${kept} descriptions have a fn that keeps its last result`);
+  assert.ok(guarded >= 10, `${guarded} descriptions have a guarded signal`);
+});
+
 const mos6502 = () => design('mos6502_bench', 'machines/mos6502');
 
 // An encoded state of a Design in which every register, and every element of each memory up to the 65536th, holds
@@ -417,7 +505,7 @@ const VOCABULARY = new RegExp(`^(?:${[
   'sx', 'amt', 'divu', 'remu', 'shl', 'shr', 'sar', 'bdivu', 'bremu', 'bshl', 'bshr', 'bsar',
   'a', 'b', 'w', 'm', 'i', 'v', 'k', 'n', 'ticks', 'watch', 'visit', 'create', 'R', 'RW', 'S', 'SW', 'M', 'T', 'D',
   'settle', 'settleNeeded', 'settleRest', 'E', 'clock', 'refresh', 'invalidate', 'stale', 'run', 'runWatching', 'getReg', 'setReg', 'getSig', 'setSig', 'length',
-  '[lrsMTDFPBG]\\d+', 'r[MT]\\d+b?', '\\$[ikjmcve]\\d+',
+  '[lrsMTDFPBGH]\\d+', '\\$[hz]\\d+', '\\$a\\d+_\\d+', 'r[MT]\\d+b?', '\\$[ikjmcve]\\d+',
 ].join('|')})$`);
 
 test('generated source is made only of a fixed vocabulary, so no text of a description reaches it', () => {

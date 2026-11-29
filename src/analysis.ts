@@ -262,3 +262,135 @@ export function readBeforeWritten(body: I.Stmt[], locals: number[], assigned = 0
   block(body, new Set(Array.from({ length: assigned }, (_, i) => i)));
   return early;
 }
+
+// A literal: the condition that a signal of 1 bit has the value `value`.
+export type Literal = { slot: number; value: number };
+type Condition = Map<string, Literal>; // a conjunction of literals, by `${slot}=${value}`; empty: always
+
+const lit1 = (slot: number, value: number): Condition => new Map([[`${slot}=${value}`, { slot, value }]]);
+const both = (a: Condition, b: Condition): Condition => (b.size === 0 ? a : a.size === 0 ? b : new Map([...a, ...b]));
+const either = (a: Condition | undefined, b: Condition): Condition => (a === undefined ? b : new Map([...a].filter(([k]) => b.has(k))));
+
+// The guards of a Design's comb signals: for each signal that a settle computes eagerly (own value, not fixed, not
+// lazy), the literals that hold in every tick in which anything reads its value (empty when nothing is known); null
+// for every other signal. Everything that reads a signal is a tick body, a procedure or fn that one calls, the host
+// (the frame and strobe signals), or another comb signal, which reads it only in the ticks in which its own value is
+// read. A read inside `if c` happens only when c is not 0, inside `else` only when c is 0, inside a mux's arms only
+// when its condition picks that arm, and after `if c { .. return }` (with no else) only when c is 0. So in a tick in
+// which some literal of a signal's guard is false, nothing reads the signal, and a settle may leave it uncomputed.
+// A literal is kept only on a signal whose value is known before the guarded signal is computed: a host input, a
+// fixed or constant signal, or an unguarded eagerly computed signal earlier in comb order.
+export function guards(a: Analysis): (Literal[] | null)[] {
+  const d = a.d;
+  const n = d.signals.length;
+  const order = new Array<number>(n).fill(-1); // the position in comb order of each signal's assignment
+  d.comb.forEach((c, i) => { order[c.signal] = i; });
+  const eager = d.signals.map((_, k) => order[k] >= 0 && a.ownValue(k) && !a.fixedSig[k] && !a.lazy[k]);
+  // The literals that a condition's being true (or false) implies.
+  const literals = (e: I.Expr, truth: number): Condition => {
+    if (e.w !== 1) return new Map();
+    if (e.k === 'sig') return lit1(a.target[e.slot], truth);
+    if (e.k === 'not') return literals(e.e, 1 - truth);
+    if (e.k === 'bin') {
+      if ((e.op === 'eq' || e.op === 'ne') && e.l.w === 1) {
+        const [s, c] = e.r.k === 'const' ? [e.l, e.r] : e.l.k === 'const' ? [e.r, e.l] : [null, null];
+        if (s && c && c.k === 'const') return literals(s, (Number(c.v) ^ (e.op === 'ne' ? 1 : 0)) === 1 ? truth : 1 - truth);
+      }
+      if (e.op === 'and' && truth === 1) return both(literals(e.l, 1), literals(e.r, 1));
+      if (e.op === 'or' && truth === 0) return both(literals(e.l, 0), literals(e.r, 0));
+    }
+    return new Map();
+  };
+  // Every signal that an expression or body reads, with the condition under which it reads it.
+  type Reads = Map<number, Condition>;
+  const add = (out: Reads, slot: number, c: Condition): void => { out.set(slot, either(out.get(slot), c)); };
+  const routineReads = new Map<string, Reads>();
+  const callee = (key: string, body: I.Stmt[]): Reads => {
+    let r = routineReads.get(key);
+    if (!r) {
+      r = new Map();
+      stmts(body, new Map(), r);
+      routineReads.set(key, r);
+    }
+    return r;
+  };
+  const expr = (e: I.Expr, c: Condition, out: Reads): void => {
+    if (e.k === 'sig') add(out, a.target[e.slot], c);
+    else if (e.k === 'mux') {
+      expr(e.c, c, out);
+      expr(e.t, both(c, literals(e.c, 1)), out);
+      expr(e.f, both(c, literals(e.c, 0)), out);
+      return;
+    } else if (e.k === 'call') {
+      for (const [s, inner] of callee(`f${e.fn}`, d.fns[e.fn].body)) add(out, s, both(c, inner));
+    }
+    forChildren(e, (x) => expr(x, c, out));
+  };
+  const returns = (body: I.Stmt[]): boolean => {
+    const last = body[body.length - 1];
+    return last !== undefined && (last.k === 'return' || (last.k === 'if' && returns(last.then) && returns(last.else)));
+  };
+  const stmts = (body: I.Stmt[], c: Condition, out: Reads): void => {
+    for (const st of body) {
+      switch (st.k) {
+        case 'set': expr(st.value, c, out); if (st.place.k === 'mem') expr(st.place.index, c, out); break;
+        case 'if': {
+          expr(st.cond, c, out);
+          stmts(st.then, both(c, literals(st.cond, 1)), out);
+          stmts(st.else, both(c, literals(st.cond, 0)), out);
+          const t = returns(st.then);
+          const f = returns(st.else);
+          if (t && !f) c = both(c, literals(st.cond, 0));
+          else if (f && !t) c = both(c, literals(st.cond, 1));
+          break;
+        }
+        case 'match': expr(st.subject, c, out); st.arms.forEach((arm) => stmts(arm.body, c, out)); break;
+        case 'for': stmts(st.body, c, out); break;
+        case 'proc':
+          st.args.forEach((x) => expr(x, c, out));
+          for (const [s, inner] of callee(`p${st.proc}`, d.procs[st.proc].body)) add(out, s, both(c, inner));
+          break;
+        case 'return': if (st.value) expr(st.value, c, out); break;
+      }
+    }
+  };
+  // The reads of the clock phase and the host, and those of each comb assignment's value.
+  const outside: Reads = new Map();
+  d.ticks.forEach((t) => stmts(t.body, new Map(), outside));
+  for (const w of a.hostWatch) add(outside, a.target[w], new Map());
+  const combReads = d.comb.map((cb) => {
+    const r: Reads = new Map();
+    expr(cb.value, new Map(), r);
+    return r;
+  });
+  const usable = (l: Literal, at: number, banned: Set<number>): boolean => {
+    const s = l.slot;
+    if (banned.has(s)) return false;
+    if (d.signals[s].role === 'input' || a.constant[s] !== null || a.fixedSig[s]) return true;
+    return eager[s] && order[s] < at;
+  };
+  const banned = new Set<number>();
+  for (;;) {
+    const need: (Condition | undefined)[] = new Array(n).fill(undefined);
+    for (const [s, c] of outside) need[s] = either(need[s], c);
+    // Readers come after what they read in comb order, so a reverse pass sees each reader's guard first.
+    for (let i = d.comb.length - 1; i >= 0; i--) {
+      const k = d.comb[i].signal;
+      if (!eager[k] && !a.lazy[k]) continue;
+      let g = need[k];
+      if (eager[k]) {
+        g = new Map([...(g ?? new Map<string, Literal>())].filter(([, l]) => usable(l, i, banned)));
+        need[k] = g;
+      }
+      if (g === undefined) continue; // nothing reads it
+      for (const [s, c] of combReads[i]) need[s] = either(need[s], both(c, g));
+    }
+    const more = d.signals.map((_, k) => k).filter((k) => eager[k] && (need[k]?.size ?? 0) > 0 && !banned.has(k));
+    // A literal's signal must itself be computed in every settle; ban the guarded ones and recompute.
+    const used = new Set<number>();
+    for (const k of more) for (const l of need[k]!.values()) used.add(l.slot);
+    const bad = [...used].filter((s) => eager[s] && (need[s]?.size ?? 0) > 0);
+    if (bad.length === 0) return d.signals.map((_, k) => (eager[k] ? [...(need[k] ?? new Map<string, Literal>()).values()] : null));
+    bad.forEach((s) => banned.add(s));
+  }
+}
