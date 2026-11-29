@@ -1,6 +1,6 @@
 // Text in table initializers (syntax.ts): each character stands for its ASCII code.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { DescriptionError } from '../src/index.ts';
 import { inline } from './load.ts';

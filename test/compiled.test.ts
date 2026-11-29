@@ -1,7 +1,7 @@
 // Checks of the fast tiers (the compiled tier and the closure tier) against the reference interpreter, and of the
 // lockstep check itself.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -341,42 +341,50 @@ for (const [name, tier] of FAST) {
 // The compiled tier is run in lockstep with the reference interpreter, and the closure tier in lockstep with the
 // compiled tier, from the same state with the same inputs: the comparisons are of equality, so when both runs agree
 // the closure tier agrees with the reference interpreter, at a fraction of the cost of running it again.
-test('every component of every machine agrees with the reference interpreter on both fast tiers from random states and inputs', (t) => {
-  const dirs = readdirSync(join(root, 'machines')).sort();
-  for (const dir of dirs) {
-    const own = sources(`machines/${dir}`);
-    const srcs = machineSources(dir);
-    const names = own.flatMap((s) => parse(s.text, s.file).filter((x) => x.k === 'component').map((x) => x.name));
-    const checked: string[] = [];
-    for (const name of names) {
-      let d: Design | null = null;
-      try {
-        d = elaborate(srcs, name);
-      } catch {
-        // a component that cannot be a root, such as one with a parameter that has no default
-      }
-      if (!d) continue;
-      checked.push(name);
-      const elements = d.mems.reduce((n, x) => n + Math.min(x.size, 65536), 0);
-      for (let seed = 1; seed <= (elements > 100000 ? 4 : 25); seed++) {
-        const r = new Random(seed);
-        const log: InputEvent[] = [];
-        for (let tick = 0; tick < 100; tick += r.range(1, 8)) {
-          for (const s of d!.host.inputs) {
-            if (r.chance(0.5)) log.push({ tick, kind: 'input', name: d!.signals[s].path, value: r.value(d!.signals[s].width) });
-          }
-        }
-        const start = randomState(d!, seed);
-        const v = lockstep(d!, compiled, log, 100, { every: 25, start });
-        if (v) assert.fail(`machines/${dir} ${name} seed ${seed}, compiled tier: ${describe(v)}`);
-        const w = lockstep(d!, closures, log, 100, { every: 25, start, tiers: [compiled, closures] });
-        if (w) assert.fail(`machines/${dir} ${name} seed ${seed}, closure tier (a: compiled, b: closure): ${describe(w)}`);
-      }
-    }
-    assert.ok(checked.length > 0, `machines/${dir}: no component can be a root`);
-    t.diagnostic(`machines/${dir}: ${checked.join(', ')}`);
+// Each component's seeds are divided among tests of SEEDS_PER_TEST seeds, so that the work can run in different
+// parts (part.ts); a further test per machine checks that some component of it can be a root.
+const SEEDS_PER_TEST = 5;
+const SEEDS = 25; // for a component with more than 100000 memory elements, 4
+const rootOf = (srcs: ReturnType<typeof machineSources>, name: string): Design | null => {
+  try {
+    return elaborate(srcs, name);
+  } catch {
+    return null; // a component that cannot be a root, such as one with a parameter that has no default
   }
-});
+};
+for (const dir of readdirSync(join(root, 'machines')).sort()) {
+  const names = sources(`machines/${dir}`).flatMap((s) => parse(s.text, s.file).filter((x) => x.k === 'component').map((x) => x.name));
+  test(`some component of machines/${dir} can be a root`, (t) => {
+    const srcs = machineSources(dir);
+    const roots = names.filter((name) => rootOf(srcs, name) !== null);
+    assert.ok(roots.length > 0, `machines/${dir}: no component can be a root`);
+    t.diagnostic(`machines/${dir}: ${roots.join(', ')}`);
+  });
+  for (const name of names) {
+    for (let first = 1; first <= SEEDS; first += SEEDS_PER_TEST) {
+      const last = first + SEEDS_PER_TEST - 1;
+      test(`machines/${dir} ${name}, as the root, agrees with the reference interpreter on both fast tiers from random states and inputs ${first} to ${last}`, () => {
+        const d = rootOf(machineSources(dir), name);
+        if (!d) return;
+        const elements = d.mems.reduce((n, x) => n + Math.min(x.size, 65536), 0);
+        for (let seed = first; seed <= Math.min(last, elements > 100000 ? 4 : SEEDS); seed++) {
+          const r = new Random(seed);
+          const log: InputEvent[] = [];
+          for (let tick = 0; tick < 100; tick += r.range(1, 8)) {
+            for (const s of d.host.inputs) {
+              if (r.chance(0.5)) log.push({ tick, kind: 'input', name: d.signals[s].path, value: r.value(d.signals[s].width) });
+            }
+          }
+          const start = randomState(d, seed);
+          const v = lockstep(d, compiled, log, 100, { every: 25, start });
+          if (v) assert.fail(`machines/${dir} ${name} seed ${seed}, compiled tier: ${describe(v)}`);
+          const w = lockstep(d, closures, log, 100, { every: 25, start, tiers: [compiled, closures] });
+          if (w) assert.fail(`machines/${dir} ${name} seed ${seed}, closure tier (a: compiled, b: closure): ${describe(w)}`);
+        }
+      });
+    }
+  }
+}
 
 test('a program built ahead of time as a module runs its Design without evaluating code, and no other Design', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ugm-'));

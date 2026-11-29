@@ -1,7 +1,7 @@
 // Checks that a run is determined by its Design, its initial state, and its input log, and that the state of
 // any Design can be snapshot, restored, hashed, and compared without knowing anything about the Design.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { decodeState, diffStates, encodeState, Machine, replay, restore, Session, sha256, snapshot, stateHash } from '../src/index.ts';

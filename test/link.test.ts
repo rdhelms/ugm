@@ -1,7 +1,7 @@
 // Checks of links (README point 3): how a mapping between two descriptions is stated and elaborated, and that the
 // side-by-side checker finds the first divergence and reports it with a state diff.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { DescriptionError, elaborateLink, interpreter, LinkChecker, Machine, type Source, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';

@@ -4,7 +4,7 @@
 // every run and tier, snapshots that restore exactly, replay from the input log, the compiled tier in lockstep with
 // the reference interpreter, and picture, sound and save memory through the host boundary. They also measure speed.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { elaborate, elaborateLink, interpreter, LinkChecker, replay, restore, Session, sha256, snapshot, type Design, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';

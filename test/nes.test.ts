@@ -2,7 +2,7 @@
 // interpreter through the host boundary. Their expected pictures and values are written from the NESdev wiki's
 // descriptions of the hardware; they are not recorded from a console.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { Session, type VideoFrame } from '../src/index.ts';
 import { design } from './load.ts';

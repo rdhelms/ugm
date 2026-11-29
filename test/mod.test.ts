@@ -2,7 +2,7 @@
 // edited bytes holds only its maker's changes, applies only to the base content it names, composes, reverts, and
 // gives the same machine on every application.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

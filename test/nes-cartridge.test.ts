@@ -7,7 +7,7 @@
 // bank, which hold the program at $F000), and each byte of the n-th KiB of CHR is n. A program stores what it
 // reads in the order it reads it, from $0300 on, and sets $10 to 1 when it has finished.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { Session } from '../src/index.ts';
 import { assemble, image, ines } from './asm6502.ts';

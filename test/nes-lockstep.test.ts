@@ -2,7 +2,7 @@
 // test/nes-programs.ts: states, every signal, frames and samples are compared every few thousand dots, with the
 // controllers changing during the run.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import type { InputEvent } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';

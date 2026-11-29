@@ -1,8 +1,8 @@
 # Runs every check on each push and pull request, and deploys the site that the checks built to Cloudflare Pages:
 # from main to https://ugm.daventry.io, from any other branch to a preview address.
 #
-# The checks run as parallel jobs, each on its own runner: the two longest test files each have a job, and every
-# other test file runs in the third, which also builds the site. A commit is checked once: when main receives a
+# The checks run as parallel jobs, each on its own runner: each job runs one part of the tests (test/part.ts says
+# which tests a part holds), and part 1's site is the one deployed. A commit is checked once: when main receives a
 # commit that a run on another branch has already checked, main deploys the site that run built.
 name: checks
 
@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [evidence, compiled, rest]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -54,25 +54,18 @@ jobs:
           node-version: 22.x
           cache: npm
       - run: npm ci
-      - if: matrix.part == 'rest'
-        run: npx playwright-core install --with-deps chromium
+      - run: npx playwright-core install --with-deps chromium
       # Corpora that checks fetch name fixed revisions, so a cached copy is valid for ever (src/evidence.ts).
       - uses: actions/cache@v4
         with:
           path: .cache/fetch
           key: corpus-${{ hashFiles('checks/**', 'machines/*/claims.json') }}
           restore-keys: corpus-
-      # The same steps as `npm test`, with the test files divided among the parts.
-      - run: npx tsc -p . && node web/build.ts
-      - name: test files of this part
-        run: |
-          case "${{ matrix.part }}" in
-            evidence) files="test/evidence.test.ts" ;;
-            compiled) files="test/compiled.test.ts" ;;
-            rest) files=$(ls test/*.test.ts | grep -v -x -e test/evidence.test.ts -e test/compiled.test.ts) ;;
-          esac
-          node --use-env-proxy --test $files
-      - if: matrix.part == 'rest'
+      # `npm test`, running only the tests of this part.
+      - run: npm test
+        env:
+          UGM_PART: ${{ matrix.part }}/10
+      - if: matrix.part == 1
         uses: actions/upload-artifact@v4
         with:
           name: site

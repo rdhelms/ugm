@@ -1,7 +1,7 @@
 // The Z-machine's input, dictionary, status line and saved games, on story files of version 3 assembled here (czech,
 // the evidence of machines/zmachine/claims.json, types nothing and saves nothing).
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

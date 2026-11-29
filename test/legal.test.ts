@@ -4,7 +4,7 @@
 //
 // Content that a person supplies never enters the build: the app keeps it in the browser.
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
