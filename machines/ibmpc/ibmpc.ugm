@@ -15,7 +15,9 @@
 //   8255     port A the keyboard's scan code; port B the controls (bit 0 the timer's gate, 3 which half of the
 //            switches port C shows, 6 the keyboard's clock enabled, 7 clear the keyboard); port C bits 3..0 the
 //            switches of SW1 (bits 1..4, or with port B bit 3 set bits 5..8).
-//   SW1      2Ch: normal POST, no 8087, four memory banks, CGA in 80 columns, one floppy drive.
+//            3F0h-3F7h the floppy disk controller (machines/upd765), on interrupt 6 and DMA channel 2.
+//   SW1      6Dh: diskette drives present (normal operation), no 8087, four memory banks, CGA in 80 columns, two
+//            floppy drives.
 //
 // Keyboard: bit k of `keys` is the key whose scan code is k + 1 (the 83-key keyboard: 1 Esc, 2-11 the digits, 28
 // Enter, 57 the space bar, 72 up, 75 left, 77 right, 80 down, ...). A key that changes sends its code (with bit 7
@@ -24,8 +26,8 @@
 // keyboard answers AAh, the result of its self-test. Codes are sent at once: the keyboard's serial timing (about a
 // millisecond a code) is not described.
 //
-// Not described yet: the floppy and hard disk controllers, the speaker's sound, the 8087, the parity checks, the
-// expansion slots' other cards, and the DMA's transfers to and from devices (only refresh cycles run).
+// Not described yet: the hard disk controller, the speaker's sound, the 8087, the parity checks, and the expansion
+// slots' other cards.
 
 component ibm_pc_xt {
   in keys: u84;
@@ -35,8 +37,9 @@ component ibm_pc_xt {
   inst ppi: i8255;
   inst dma: i8237;
   inst video: cga;
+  inst fdc: upd765;
 
-  const SW1: u8 = 0x2C;
+  const SW1: u8 = 0x6D;
 
   // The characters of the keys, by bit (scan code - 1), for the keys that type one; 0 for the others.
   const KEYCHARS: u8[57] = [
@@ -59,6 +62,8 @@ component ibm_pc_xt {
   host clock main(ticks = 4772727);
   host video screen(memory = video.screen, width = 640, height = 200, frame = video.frame);
   host media bios(memory = bios);
+  host media drive_a(memory = fdc.disk0, optional = 1);
+  host media drive_b(memory = fdc.disk1, optional = 1);
   host keyboard typing(input = keys, chars = KEYCHARS);
   host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
 
@@ -77,7 +82,7 @@ component ibm_pc_xt {
     dma.rd = ior && p < 0x20;
     dma.wr = iow && p < 0x20;
     dma.din = d;
-    dma.dreq = cat(3'b000, refresh);
+    dma.dreq = cat(1'b0, fdc.drq, 1'b0, refresh);
     dma.hlda = cpu.hlda;
 
     pic.a0 = p[0];
@@ -85,7 +90,7 @@ component ibm_pc_xt {
     pic.wr = iow && in_range(p, 0x20, 0x3F);
     pic.din = d;
     pic.inta = cpu.inta;
-    pic.ir = cat(6'b000000, kfull, pit.outs[0]);
+    pic.ir = cat(1'b0, fdc.irq, 4'b0000, kfull, pit.outs[0]);
 
     pit.a = p[1:0];
     pit.rd = ior && in_range(p, 0x40, 0x5F);
@@ -111,12 +116,24 @@ component ibm_pc_xt {
     video.vwr = cpu.wr == 1 && cpu.io == 0 && vmem;
     video.vdin = d;
 
+    // The DMA's address: its page register's 4 bits above its 16.
+    let dch: u2 = dma.dack[1] == 1 ? 1 : (dma.dack[2] == 1 ? 2 : (dma.dack[3] == 1 ? 3 : 0));
+    let dphys: u20 = cat(page[dch], dma.addr);
+    fdc.a = p[2:0];
+    fdc.rd = ior && in_range(p, 0x3F0, 0x3F7);
+    fdc.wr = iow && in_range(p, 0x3F0, 0x3F7);
+    fdc.din = dma.aen == 1 ? (dphys < 0xA0000 ? ram[dphys] : 8'hFF) : d;
+    fdc.dack = dma.dack[2];
+    fdc.dma_wr = dma.iow;
+    fdc.tc = dma.tc;
+
     cpu.intr = pic.intr;
     cpu.nmi = 0;
     cpu.hold = dma.hrq;
 
     let port_in: u8 = p < 0x20 ? dma.dout : (in_range(p, 0x20, 0x3F) ? pic.dout : (in_range(p, 0x40, 0x5F) ? pit.dout :
-      (in_range(p, 0x60, 0x7F) ? ppi.dout : (in_range(p, 0x3D0, 0x3DF) ? video.dout : 8'hFF))));
+      (in_range(p, 0x60, 0x7F) ? ppi.dout : (in_range(p, 0x3D0, 0x3DF) ? video.dout :
+      (in_range(p, 0x3F0, 0x3F7) ? fdc.dout : 8'hFF)))));
     let mem_in: u8 = a < 0xA0000 ? ram[a] : (vmem ? video.vdout : (a >= 0xFE000 ? bios[a[12:0]] : 8'hFF));
     cpu.din = cpu.inta == 1 ? pic.dout : (cpu.io == 1 ? port_in : mem_in);
   }
@@ -169,6 +186,12 @@ component ibm_pc_xt {
     let p: u10 = a[9:0];
     if cpu.wr == 1 && cpu.io == 0 && a < 0xA0000 {
       ram[a] = cpu.data;
+    }
+    // A DMA transfer to memory: the byte the device drives during its acknowledge.
+    let dch: u2 = dma.dack[1] == 1 ? 1 : (dma.dack[2] == 1 ? 2 : (dma.dack[3] == 1 ? 3 : 0));
+    let dphys: u20 = cat(page[dch], dma.addr);
+    if dma.memw == 1 && dphys < 0xA0000 && dma.dack[2] == 1 {
+      ram[dphys] = fdc.dout;
     }
     if cpu.wr == 1 && cpu.io == 1 {
       if in_range(p, 0x80, 0x9F) {

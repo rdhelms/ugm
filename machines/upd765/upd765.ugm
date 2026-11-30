@@ -1,0 +1,398 @@
+// The NEC uPD765A floppy disk controller, with the IBM PC's adapter around it (its digital output register) and two
+// double-density drives: the IBM PC XT's floppy disks.
+//
+// Source: the NEC uPD765A data sheet and the IBM PC XT Technical Reference (the diskette adapter). One tick is one
+// clock of the processor (4.77 MHz). Each drive holds a disk image of 80 cylinders, 2 heads and 9 sectors of 512
+// bytes (720 KiB); an image of 40 cylinders (360 KiB) is its first half. The bytes of cylinder c, head h, sector s
+// are at ((c * 2 + h) * 9 + s - 1) * 512 of the drive's image.
+//
+// Ports, at 3F0h + `a`: 3F2h the digital output register (write: bits 1..0 the drive, bit 2 0 holds the controller
+// in reset, bit 3 enables DMA and the interrupt, bits 7..4 the motors); 3F4h the main status register (bit 7 RQM:
+// ready for a byte; bit 6 DIO: the byte goes to the processor; bit 4 CB: a command is in progress; bits 1..0 the
+// drives seeking); 3F5h the data register. The controller acts on the rise of `wr` and as `rd` falls.
+//
+// Commands (bits 4..0 of the first byte; bit 7 MT continues a read or write on head 1): 03h SPECIFY, 04h SENSE
+// DRIVE STATUS, 05h WRITE DATA, 06h READ DATA, 07h RECALIBRATE, 08h SENSE INTERRUPT STATUS, 0Ah READ ID, 0Dh FORMAT
+// TRACK, 0Fh SEEK. Any other is invalid: its result is ST0 = 80h. Data moves by DMA: `drq` asks for a transfer of the
+// next byte; during `dack` the controller drives the byte read on `dout`, or takes the byte written from `din` while
+// `dma_wr` is 1; each byte is done as `dack` falls, and the next is asked for 153 ticks after (32 us, a double-density
+// disk's rate). `tc` (the DMA's terminal count) ends a transfer at the end of its sector. Seeking takes 4,772 ticks
+// (1 ms) a cylinder. When a seek, a recalibration, or the end of a reset is done, or a command reaches its result
+// phase, the controller asks for an interrupt (`irq`, with DMA and interrupt enabled) until SENSE INTERRUPT STATUS or
+// the reading of the result. After a reset it holds a ready change of each of the four drives (ST0 C0h to C3h), each
+// given by a SENSE INTERRUPT STATUS; the first ends the interrupt.
+//
+// Not described yet: transfers without DMA, overruns, READ TRACK, the deleted-data and scan commands, write
+// protection, disks other than double density (and the data rate register of later machines), and the head's load
+// and settle times.
+
+component upd765 {
+  in a: u3;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in dack: u1;
+  in dma_wr: u1;
+  in tc: u1;
+  out dout: u8;
+  out drq: u1;
+  out irq: u1;
+
+  const SECTOR_BYTES: u32 = 512;
+  const BYTE_TICKS: u16 = 153;
+  const STEP_TICKS: u16 = 4772;
+  const IMAGE: u32 = 737280;
+
+  // Phases.
+  const IDLE: u2 = 0;      // waiting for a command's first byte
+  const COMMAND: u2 = 1;   // taking its parameters
+  const EXEC: u2 = 2;      // moving data
+  const RESULT: u2 = 3;    // giving its result
+
+  mem disk0: u8[IMAGE];
+  mem disk1: u8[IMAGE];
+  mem cmd: u8[9];
+  mem res: u8[7];
+  mem pcn: u8[2];          // each drive's cylinder
+  mem target: u8[2];       // the cylinder it seeks
+  mem seek_left: u16[2];   // ticks to its next step
+  mem seeking: u1[2];
+  mem int_st0: u8[4];      // an interrupt each drive owes: its ST0
+  mem int_due: u1[4];
+
+  reg dor: u8;
+  reg phase: u2;
+  reg ncmd: u4;            // bytes of the command so far
+  reg need: u4;            // bytes it has in all
+  reg nres: u3;            // bytes of the result
+  reg ires: u3;            // the next one to read
+  reg irq_result: u1;      // the result phase asks for an interrupt
+  reg int_line: u1;        // a reset's end or a seek's end asks for an interrupt
+  // A transfer: its drive, head, cylinder, sector, last sector, byte within the sector; direction (1: to memory).
+  reg xd: u1;
+  reg xh: u1;
+  reg xc: u8;
+  reg xr: u8;
+  reg xeot: u8;
+  reg xmt: u1;
+  reg xi: u10;
+  reg xto_mem: u1;
+  reg xformat: u1;         // FORMAT TRACK: the bytes are the sectors' IDs
+  reg xfill: u8;           //   and this byte fills each sector
+  reg xsc: u8;             //   sectors left
+  mem idbuf: u8[4];
+  reg wait: u16;           // ticks to the next byte
+  reg asking: u1;
+  reg ending: u1;          // the DMA's terminal count came: end at the sector's end
+  reg dack_last: u1;
+  reg wr_last: u1;
+  reg rd_last: u1;
+  reg byte_in: u8;
+
+  fn offset(c: u8, h: u1, s: u8, i: u10) -> u32 {
+    return ((zext(c, 32) * 2 + zext(h, 32)) * 9 + zext(s, 32) - 1) * SECTOR_BYTES + zext(i, 32);
+  }
+
+  fn disk_byte(d: u1, at: u32) -> u8 {
+    return d == 0 ? disk0[at[19:0]] : disk1[at[19:0]];
+  }
+
+  comb {
+    let enabled: u1 = dor[3];
+    irq = enabled == 1 && (irq_result == 1 || int_line == 1);
+    drq = enabled == 1 && asking == 1;
+    let rqm: u1 = phase == IDLE || phase == COMMAND || phase == RESULT;
+    let dio: u1 = phase == RESULT;
+    let cb: u1 = phase != IDLE;
+    let msr: u8 = cat(rqm, dio, 1'b0, cb, 2'b00, seeking[1], seeking[0]);
+    let at: u32 = offset(xc, xh, xr, xi);
+    dout = dack == 1 ? disk_byte(xd, at) : (a == 4 ? msr : (a == 5 && phase == RESULT ? res[ires] : 8'hFF));
+  }
+
+  fn args(c: u5) -> u4 {
+    match c {
+      0x03 => { return 3; }
+      0x04 => { return 2; }
+      0x05 | 0x06 => { return 9; }
+      0x07 => { return 2; }
+      0x0A => { return 2; }
+      0x0D => { return 6; }
+      0x0F => { return 3; }
+      _ => { return 1; }
+    }
+  }
+
+  proc result7(st0: u8, st1: u8, st2: u8) {
+    res[0] = st0;
+    res[1] = st1;
+    res[2] = st2;
+    res[3] = xc;
+    res[4] = zext(xh, 8);
+    res[5] = xr;
+    res[6] = 2;
+    nres = 7;
+    ires = 0;
+    irq_result = 1;
+    phase = RESULT;
+    asking = 0;
+  }
+
+  proc start_seek(d: u1, to: u8) {
+    target[d] = to;
+    seeking[d] = 1;
+    seek_left[d] = STEP_TICKS;
+  }
+
+  // Runs a command whose bytes are all in `cmd`.
+  proc run() {
+    let c: u5 = cmd[0][4:0];
+    let d: u1 = cmd[1][0];
+    if c == 0x03 {
+      phase = IDLE;
+    } else if c == 0x04 {
+      res[0] = cat(1'b0, 1'b0, 1'b1, pcn[d] == 0, 1'b1, cmd[1][2], 1'b0, d);
+      nres = 1;
+      ires = 0;
+      phase = RESULT;
+    } else if c == 0x07 {
+      start_seek(d, 0);
+      phase = IDLE;
+    } else if c == 0x0F {
+      start_seek(d, cmd[2]);
+      phase = IDLE;
+    } else if c == 0x08 {
+      var k: u3 = 4;
+      for i: u3 in 0..4 {
+        if k == 4 && int_due[i[1:0]] == 1 {
+          k = i;
+        }
+      }
+      int_line = 0;
+      if k == 4 {
+        res[0] = 0x80;
+        nres = 1;
+      } else {
+        res[0] = int_st0[k[1:0]];
+        res[1] = pcn[k[0]];
+        int_due[k[1:0]] = 0;
+        nres = 2;
+      }
+      ires = 0;
+      phase = RESULT;
+    } else if c == 0x0A {
+      xd = d;
+      xh = cmd[1][2];
+      xc = pcn[d];
+      xr = 1;
+      result7(cat(5'b00000, cmd[1][2], 1'b0, d), 0, 0);
+    } else if c == 0x05 || c == 0x06 {
+      xd = d;
+      xc = cmd[2];
+      xh = cmd[3][0];
+      xr = cmd[4];
+      xeot = cmd[6];
+      xmt = cmd[0][7];
+      xi = 0;
+      xto_mem = c == 0x06;
+      xformat = 0;
+      ending = 0;
+      if cmd[2] != pcn[d] || cmd[4] == 0 || cmd[4] > 9 {
+        // No sector with that cylinder or number on this track: abnormal termination, no data.
+        result7(cat(2'b01, 3'b000, cmd[3][0], 1'b0, d), 0x04, cmd[2] != pcn[d] ? 8'h10 : 8'h00);
+      } else {
+        phase = EXEC;
+        wait = BYTE_TICKS;
+      }
+    } else if c == 0x0D {
+      xd = d;
+      xh = cmd[1][2];
+      xc = pcn[d];
+      xr = 1;
+      xi = 0;
+      xto_mem = 0;
+      xformat = 1;
+      xfill = cmd[5];
+      xsc = cmd[3];
+      ending = 0;
+      phase = EXEC;
+      wait = BYTE_TICKS;
+    } else {
+      res[0] = 0x80;
+      nres = 1;
+      ires = 0;
+      phase = RESULT;
+    }
+  }
+
+  proc write_byte(x: u8) {
+    if phase == IDLE {
+      cmd[0] = x;
+      ncmd = 1;
+      need = args(x[4:0]);
+      phase = COMMAND;
+      if need == 1 {
+        run();
+      }
+    } else if phase == COMMAND {
+      cmd[ncmd] = x;
+      ncmd = ncmd + 1;
+      if ncmd == need {
+        run();
+      }
+    }
+  }
+
+  proc reset_controller() {
+    phase = IDLE;
+    asking = 0;
+    irq_result = 0;
+    for i: u3 in 0..4 {
+      int_due[i[1:0]] = 1;
+      int_st0[i[1:0]] = cat(2'b11, 4'b0000, i[1:0]);
+    }
+    seeking[0] = 0;
+    seeking[1] = 0;
+    int_line = 1;
+  }
+
+  // One byte of a transfer is done: the next one, the next sector, or the result.
+  proc byte_done() {
+    asking = 0;
+    if xformat == 1 {
+      idbuf[xi[1:0]] = byte_in;
+      if xi == 3 {
+        let r: u8 = idbuf[2];
+        if r >= 1 && r <= 9 {
+          for k: u10 in 0..512 {
+            if xd == 0 {
+              disk0[offset(xc, xh, r, k)[19:0]] = xfill;
+            } else {
+              disk1[offset(xc, xh, r, k)[19:0]] = xfill;
+            }
+          }
+        }
+        xi = 0;
+        xsc = xsc - 1;
+        if xsc == 0 || ending == 1 {
+          result7(cat(5'b00000, xh, 1'b0, xd), 0, 0);
+          return;
+        }
+      } else {
+        xi = xi + 1;
+      }
+      wait = BYTE_TICKS;
+      return;
+    }
+    if xto_mem == 0 {
+      let at: u32 = offset(xc, xh, xr, xi);
+      if xd == 0 {
+        disk0[at[19:0]] = byte_in;
+      } else {
+        disk1[at[19:0]] = byte_in;
+      }
+    }
+    if xi != 511 {
+      xi = xi + 1;
+      wait = BYTE_TICKS;
+      return;
+    }
+    // The end of a sector.
+    xi = 0;
+    if ending == 1 || xr == xeot {
+      // With the terminal count the transfer ends normally; at the end of the track it ends abnormally (end of
+      // cylinder) unless MT goes on to head 1. The result names the sector after the last.
+      if ending == 0 && xr == xeot && xmt == 1 && xh == 0 {
+        xh = 1;
+        xr = 1;
+        wait = BYTE_TICKS;
+        return;
+      }
+      if xr == xeot {
+        xr = 1;
+        if xmt == 1 && xh == 0 {
+          xh = 1;
+        } else {
+          xc = xc + 1;
+          xh = 0;
+        }
+      } else {
+        xr = xr + 1;
+      }
+      result7(ending == 1 ? cat(5'b00000, xh, 1'b0, xd) : cat(2'b01, 4'b0000, 1'b0, xd), ending == 1 ? 8'h00 : 8'h80, 0);
+      return;
+    }
+    xr = xr + 1;
+    wait = BYTE_TICKS;
+  }
+
+  tick {
+    if wr == 1 && wr_last == 0 {
+      if a == 2 {
+        let was: u1 = dor[2];
+        dor = din;
+        if din[2] == 0 {
+          // Held in reset: no command, and no interrupt asked for.
+          phase = IDLE;
+          asking = 0;
+          irq_result = 0;
+          for i: u3 in 0..4 {
+            int_due[i[1:0]] = 0;
+          }
+          int_line = 0;
+        } else if was == 0 {
+          reset_controller();
+        }
+      } else if a == 5 && dor[2] == 1 {
+        write_byte(din);
+      }
+    }
+    wr_last = wr;
+    if rd == 0 && rd_last == 1 && a == 5 && phase == RESULT {
+      irq_result = 0;
+      if ires == nres - 1 {
+        phase = IDLE;
+      } else {
+        ires = ires + 1;
+      }
+    }
+    rd_last = rd;
+    // Seeks: a cylinder each STEP_TICKS.
+    for i: u2 in 0..2 {
+      let d: u1 = i[0];
+      if seeking[d] == 1 {
+        if seek_left[d] == 0 {
+          if pcn[d] == target[d] {
+            seeking[d] = 0;
+            int_st0[zext(d, 2)] = cat(2'b00, 1'b1, 4'b0000, d);
+            int_due[zext(d, 2)] = 1;
+            int_line = 1;
+          } else {
+            pcn[d] = pcn[d] < target[d] ? pcn[d] + 1 : pcn[d] - 1;
+            seek_left[d] = STEP_TICKS;
+          }
+        } else {
+          seek_left[d] = seek_left[d] - 1;
+        }
+      }
+    }
+    // Transfers.
+    if phase == EXEC {
+      if dma_wr == 1 && dack == 1 {
+        byte_in = din;
+      }
+      if tc == 1 {
+        ending = 1;
+      }
+      if dack == 0 && dack_last == 1 {
+        byte_done();
+      } else if asking == 0 && dack == 0 {
+        if wait == 0 {
+          asking = 1;
+        } else {
+          wait = wait - 1;
+        }
+      }
+    }
+    dack_last = dack;
+  }
+}
