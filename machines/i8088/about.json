@@ -1,0 +1,31 @@
+{
+  "machine": "i8088",
+  "name": "Intel 8088 processor",
+  "summary": "A 16-bit processor of 1979 with an 8-bit bus: the processor of the IBM PC and the first PC compatibles, on which DOS and its games ran.",
+  "partOf": [
+    "IBM PC (5150)",
+    "IBM PC XT",
+    "IBM PCjr",
+    "Tandy 1000",
+    "PC compatibles of the early 1980s"
+  ],
+  "parts": {
+    "i8088": {
+      "name": "8088",
+      "about": "Takes instructions from its queue and runs them; its bus interface fills the queue and reads and writes memory and ports, one bus cycle at a time.",
+      "members": {
+        "r": "General registers",
+        "sr": "Segment registers",
+        "q": "Instruction queue"
+      }
+    },
+    "i8088_bench": {
+      "name": "8088 test bench",
+      "about": "The processor with 1 MiB of memory, and ports that nothing drives, for running its tests.",
+      "members": {
+        "cpu": "Processor",
+        "ram": "Memory"
+      }
+    }
+  }
+}

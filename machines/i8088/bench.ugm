@@ -1,0 +1,17 @@
+// An 8088 with 1 MiB of RAM at every address, and ports that nothing drives, which read as 0FFh: the machine that
+// the SingleStepTests 8088 corpus assumes.
+
+component i8088_bench {
+  inst cpu: i8088;
+  mem ram: u8[1048576];
+
+  comb {
+    cpu.din = cpu.io == 1 ? 8'hFF : ram[cpu.addr];
+  }
+
+  tick {
+    if cpu.wr == 1 && cpu.io == 0 {
+      ram[cpu.addr] = cpu.data;
+    }
+  }
+}

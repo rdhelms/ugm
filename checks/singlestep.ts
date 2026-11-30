@@ -17,6 +17,9 @@ export type Case<E extends Executor = Machine> = {
   // Called for t = 0 .. ticks with the signals settled from the state after t ticks: for t < ticks these are the
   // signals that tick t + 1 sees. Returns a description of what differs, or null.
   signals?: (m: E, t: number) => string | null;
+  // Called after `signals` for the same t: true ends the case there, before its `ticks`, for a case that ends when
+  // the machine says so rather than after a number of ticks it knows. A case that does not end by `ticks` fails.
+  until?: (m: E, t: number) => boolean;
   expectRegs: [string, bigint][];
   expectCells: Cell[];
 };
@@ -77,6 +80,8 @@ export class CaseRunner<E extends Executor = Machine> {
         out.push(`after ${t} ticks: ${d}`);
         break;
       }
+      if (c.until?.(m, t)) break;
+      if (t === c.ticks && c.until) out.push(`it did not end within ${c.ticks} ticks`);
       if (t < c.ticks) {
         m.clock();
         m.settle();

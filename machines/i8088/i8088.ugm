@@ -1,0 +1,1227 @@
+// The Intel 8088 central processing unit (NMOS), described clock by clock: the processor of the IBM PC.
+//
+// Sources: the Intel 8086 Family User's Manual (October 1979) for the instruction set, its flags and the bus cycle.
+// Where it leaves a detail open, the detail is that of the SingleStepTests 8088 corpus, recorded from an AMD D8088
+// of 1982: the undocumented instructions (the conditional jumps at 60h-6Fh, RET at C0h, C1h, C8h and C9h, SALC at
+// D6h, SETMO and SETMOC as the sixth operation of D0h-D3h, TEST as the second of F6h and F7h, PUSH as the eighth of
+// FFh, the segment register field read modulo 4 by 8Ch and 8Eh, POP CS at 0Fh); the order in which INT, INTO,
+// INT 3 and a divide error read the vector and push the flags, CS and IP; and the value 0FFh of an input from a
+// port that nothing drives.
+//
+// One tick is one clock. The bus interface unit (BIU) runs one bus cycle of four clocks at a time, or idles:
+//
+//   T1  the 20-bit address
+//   T2  rd, or wr with the byte written on `data`; io for a port
+//   T3  the same; a read takes `din` at the end of T3
+//   T4  nothing asserted
+//
+// Every access takes the shortest time the bus allows: READY is never withdrawn. The BIU fills a 4-byte queue with
+// the bytes at CS:pf (code fetches) whenever the execution unit (EU) has no access waiting and the queue has room.
+// The EU takes one byte of an instruction from the queue in each clock, and then runs the instruction in steps,
+// each of which takes a clock or waits for the accesses it asks the BIU for. A jump empties the queue; a code fetch
+// then in progress completes, and its byte is not kept.
+//
+// The clocks between the accesses of an instruction are not yet those of the chip: the order of an instruction's
+// memory and port accesses is described, and their timing is not. `done` (not a pin) is 1 in the clock after which
+// an instruction is complete.
+//
+// Evidence: checks/i8088-singlestep.ts runs the SingleStepTests 8088 corpus (v2) against this description and
+// compares every case's registers and memory after the instruction (claims.json). Not covered by that evidence, and
+// not described yet: the interrupt inputs INTR and NMI and the interrupt acknowledge cycle, the trap flag, HLT's
+// wait for an interrupt, WAIT's TEST input, LOCK, and the escape instructions' access to their operand.
+
+component i8088 {
+  in din: u8;          // the byte that memory or a port drives in T3 of a read
+  out addr: u20;
+  out data: u8;
+  out rd: u1;
+  out wr: u1;
+  out io: u1;          // the access is to a port
+  out done: u1;
+
+  // Registers, in the order of their 3-bit numbers in instructions.
+  const AX: u3 = 0;
+  const CX: u3 = 1;
+  const DX: u3 = 2;
+  const BX: u3 = 3;
+  const SP: u3 = 4;
+  const BP: u3 = 5;
+  const SI: u3 = 6;
+  const DI: u3 = 7;
+  const ES: u2 = 0;
+  const CS: u2 = 1;
+  const SS: u2 = 2;
+  const DS: u2 = 3;
+
+  // Flags: CF 0, PF 2, AF 4, ZF 6, SF 7, TF 8, IF 9, DF 10, OF 11. Bits 1 and 12..15 are always 1; 3 and 5 always 0.
+  const FIXED_ONES: u16 = 0xF002;
+  const FLAG_BITS: u16 = 0x0FD5;
+
+  // Bus cycle kinds.
+  const CODE: u3 = 0;
+  const MEMR: u3 = 1;
+  const MEMW: u3 = 2;
+  const IOR: u3 = 3;
+  const IOW: u3 = 4;
+
+  // EU states.
+  const OPCODE: u3 = 0;
+  const MODRM: u3 = 1;
+  const DISP: u3 = 2;
+  const IMM: u3 = 3;
+  const EXEC: u3 = 4;
+  const WAITBUS: u3 = 5;
+  const HALTED: u3 = 6;
+
+  // The steps of an instruction that every instruction shares: the interrupt sequence, and the end.
+  const INT0: u5 = 24;
+  const FINISH: u5 = 31;
+
+  // ----- state ----------------------------------------------------------------------------------------------------
+
+  mem r: u16[8];           // AX CX DX BX SP BP SI DI
+  mem sr: u16[4];          // ES CS SS DS
+  reg ip: u16;             // the address of the next byte of the instruction stream that the EU takes
+  reg flags: u16 = 0xF002;
+
+  // The bus interface unit.
+  mem q: u8[4];            // the queue
+  reg qh: u2;              // its first byte
+  reg qn: u3;              // its bytes
+  reg pf: u16;             // the offset in CS of the next byte to fetch into it
+  reg pf_ok: u1;           // the code fetch in progress is still wanted
+  reg bt: u3;              // the T-state of the bus cycle shown on the outputs, 1 to 4; 0: idle
+  reg bk: u3;              // its kind
+  reg baddr: u20;
+  reg bdata: u8;
+  reg rq: u1;              // the EU waits for accesses
+  reg rq_k: u3;            //   of this kind
+  reg rq_seg: u16;         //   at rq_seg:rq_off + i (or port rq_off + i), for i = 0 .. rq_n - 1
+  reg rq_off: u16;
+  reg rq_n: u2;
+  reg rq_i: u2;
+  reg rq_v: u16;           //   the value written, low byte first
+  reg rbuf: u16;           //   the value read, low byte first
+
+  // The execution unit.
+  reg es: u3;
+  reg st: u5;              // the step of the instruction
+  reg op: u8;
+  reg modrm: u8;
+  reg disp: u16;
+  reg imm: u32;
+  reg got: u3;             // bytes of the displacement or immediate taken
+  reg need: u3;            // bytes of it in all
+  reg seg_ov: u3;          // a segment override prefix: 0 none, 4 + the segment register
+  reg rep: u2;             // a repeat prefix: 0 none, 2 REPNE (F2h), 3 REP or REPE (F3h)
+  reg ea: u16;             // the offset of a memory operand
+  reg eseg: u16;           // its segment
+  reg t1: u16;
+  reg t2: u16;
+  reg cnt: u8;             // the shifts or rotations still to do
+  reg vec: u8;             // the interrupt being entered
+  reg fin: u1;
+
+  comb {
+    addr = baddr;
+    data = bdata;
+    let reading: u1 = bk == CODE || bk == MEMR || bk == IOR;
+    rd = (bt == 2 || bt == 3) && reading;
+    wr = (bt == 2 || bt == 3) && !reading;
+    io = bk == IOR || bk == IOW;
+    done = fin;
+  }
+
+  // ----- registers and flags --------------------------------------------------------------------------------------
+
+  fn get8(i: u3) -> u8 {
+    let v: u16 = r[zext(i[1:0], 3)];
+    return i[2] == 0 ? v[7:0] : v[15:8];
+  }
+
+  proc set8(i: u3, x: u8) {
+    let k: u3 = zext(i[1:0], 3);
+    let v: u16 = r[k];
+    r[k] = i[2] == 0 ? cat(v[15:8], x) : cat(x, v[7:0]);
+  }
+
+  fn getr(w: u1, i: u3) -> u16 {
+    return w == 1 ? r[i] : zext(get8(i), 16);
+  }
+
+  proc setr(w: u1, i: u3, x: u16) {
+    if w == 1 {
+      r[i] = x;
+    } else {
+      set8(i, x[7:0]);
+    }
+  }
+
+  proc set_flags(x: u16) {
+    flags = (x & FLAG_BITS) | FIXED_ONES;
+  }
+
+  fn setb(f: u16, b: u4, v: u1) -> u16 {
+    return v == 1 ? f | (16'd1 << b) : f & ~(16'd1 << b);
+  }
+
+  fn parity(v: u8) -> u1 {
+    let a1: u8 = v ^ (v >> 4);
+    let a2: u8 = a1 ^ (a1 >> 2);
+    let a3: u8 = a2 ^ (a2 >> 1);
+    return !a3[0];
+  }
+
+  // SF, ZF and PF from a result v of width w (PF from its low byte).
+  fn szp(f: u16, w: u1, v: u16) -> u16 {
+    let s: u1 = w == 1 ? v[15] : v[7];
+    let z: u1 = w == 1 ? v == 0 : v[7:0] == 0;
+    return (f & ~16'h00C4) | cat(8'b0, s, z, 3'b0, parity(v[7:0]), 2'b0);
+  }
+
+  fn arith(f: u16, w: u1, v: u16, cf: u1, af: u1, of: u1) -> u16 {
+    return setb(setb(setb(szp(f, w, v), 0, cf), 4, af), 11, of);
+  }
+
+  fn msb(w: u1, v: u16) -> u1 {
+    return w == 1 ? v[15] : v[7];
+  }
+
+  fn fit(w: u1, v: u16) -> u16 {
+    return w == 1 ? v : zext(v[7:0], 16);
+  }
+
+  // Each of the following returns cat(flags, result).
+  fn add(w: u1, x: u16, y: u16, c: u1, f: u16) -> u32 {
+    let s: u17 = zext(x, 17) + zext(y, 17) + zext(c, 17);
+    let v: u16 = fit(w, s[15:0]);
+    let cf: u1 = w == 1 ? s[16] : s[8];
+    let o: u16 = (x ^ v) & (y ^ v);
+    return cat(arith(f, w, v, cf, (x ^ y ^ v)[4], msb(w, o)), v);
+  }
+
+  fn sub(w: u1, x: u16, y: u16, c: u1, f: u16) -> u32 {
+    let s: u17 = zext(x, 17) - zext(y, 17) - zext(c, 17);
+    let v: u16 = fit(w, s[15:0]);
+    let cf: u1 = w == 1 ? s[16] : s[8];
+    let o: u16 = (x ^ y) & (x ^ v);
+    return cat(arith(f, w, v, cf, (x ^ y ^ v)[4], msb(w, o)), v);
+  }
+
+  // ADD OR ADC SBB AND SUB XOR CMP, selected as in bits 5..3 of their opcodes. CMP returns the difference.
+  fn alu(sel: u3, w: u1, a: u16, b: u16, f: u16) -> u32 {
+    let x: u16 = fit(w, a);
+    let y: u16 = fit(w, b);
+    if sel == 1 || sel == 4 || sel == 6 {
+      let v: u16 = sel == 1 ? x | y : (sel == 4 ? x & y : x ^ y);
+      return cat(szp(f & ~16'h0811, w, v), v);
+    }
+    let c: u1 = (sel == 2 || sel == 3) ? f[0] : 0;
+    if sel == 0 || sel == 2 {
+      return add(w, x, y, c, f);
+    }
+    return sub(w, x, y, c, f);
+  }
+
+  // INC (dec 0) and DEC (dec 1): CF keeps its value.
+  fn incdec(w: u1, x: u16, dec: u1, f: u16) -> u32 {
+    let v: u32 = dec == 1 ? sub(w, fit(w, x), 1, 0, f) : add(w, fit(w, x), 1, 0, f);
+    return cat(setb(v[31:16], 0, f[0]), v[15:0]);
+  }
+
+  // One step of ROL ROR RCL RCR SHL SHR SETMO SAR (bits 5..3 of the ModR/M byte) by one bit.
+  fn shift1(sel: u3, w: u1, x: u16, f: u16) -> u32 {
+    let top: u1 = msb(w, x);
+    let low: u1 = x[0];
+    let high: u16 = w == 1 ? 16'h8000 : 16'h0080;
+    var v: u16 = 0;
+    var cf: u1 = 0;
+    match sel {
+      0 => { v = fit(w, (x << 1) | zext(top, 16)); cf = top; }
+      1 => { v = (x >> 1) | (low == 1 ? high : 0); cf = low; }
+      2 => { v = fit(w, (x << 1) | zext(f[0], 16)); cf = top; }
+      3 => { v = (x >> 1) | (f[0] == 1 ? high : 0); cf = low; }
+      4 => { v = fit(w, x << 1); cf = top; }
+      5 => { v = x >> 1; cf = low; }
+      6 => { v = fit(w, 16'hFFFF); cf = 0; }
+      _ => { v = (x >> 1) | (top == 1 ? high : 0); cf = low; }
+    }
+    let vt: u1 = msb(w, v);
+    let vn: u1 = w == 1 ? v[14] : v[6];
+    var of: u1 = 0;
+    if sel == 0 || sel == 2 || sel == 4 {
+      of = vt ^ cf;
+    } else if sel == 1 || sel == 3 {
+      of = vt ^ vn;
+    } else if sel == 5 {
+      of = top;
+    }
+    var g: u16 = setb(setb(f, 0, cf), 11, of);
+    if sel >= 4 {
+      g = setb(szp(g, w, v), 4, 0);
+    }
+    return cat(g, v);
+  }
+
+  fn cond(c: u4) -> u1 {
+    let cf: u1 = flags[0];
+    let pa: u1 = flags[2];
+    let zf: u1 = flags[6];
+    let sf: u1 = flags[7];
+    let of: u1 = flags[11];
+    var t: u1 = 0;
+    match c[3:1] {
+      0 => { t = of; }
+      1 => { t = cf; }
+      2 => { t = zf; }
+      3 => { t = cf | zf; }
+      4 => { t = sf; }
+      5 => { t = pa; }
+      6 => { t = sf ^ of; }
+      _ => { t = zf | (sf ^ of); }
+    }
+    return t ^ c[0];
+  }
+
+  // ----- the bus interface unit -----------------------------------------------------------------------------------
+
+  fn phys(sg: u16, off: u16) -> u20 {
+    return (zext(sg, 20) << 4) + zext(off, 20);
+  }
+
+  // Empties the queue: the next byte fetched is at CS:ip.
+  proc flush() {
+    qn = 0;
+    qh = 0;
+    pf = ip;
+    pf_ok = 0;
+  }
+
+  // Starts the next bus cycle in T1, or idles.
+  proc start_cycle() {
+    if rq == 1 {
+      let off: u16 = rq_off + zext(rq_i, 16);
+      bk = rq_k;
+      baddr = (rq_k == IOR || rq_k == IOW) ? zext(off, 20) : phys(rq_seg, off);
+      bdata = rq_i == 0 ? rq_v[7:0] : rq_v[15:8];
+      bt = 1;
+    } else if qn < 4 {
+      bk = CODE;
+      baddr = phys(sr[CS], pf);
+      pf_ok = 1;
+      bt = 1;
+    } else {
+      bt = 0;
+    }
+  }
+
+  // The end of T3: a read takes its byte.
+  proc end_t3() {
+    if bk == CODE {
+      if pf_ok == 1 && qn < 4 {
+        q[qh + qn[1:0]] = din;
+        qn = qn + 1;
+        pf = pf + 1;
+      }
+      return;
+    }
+    if bk == MEMR || bk == IOR {
+      rbuf = rq_i == 0 ? cat(rbuf[15:8], din) : cat(din, rbuf[7:0]);
+    }
+    rq_i = rq_i + 1;
+    if rq_i == rq_n {
+      rq = 0;
+      if es == WAITBUS {
+        es = EXEC;
+      }
+    }
+  }
+
+  proc biu() {
+    if bt == 1 {
+      bt = 2;
+    } else if bt == 2 {
+      bt = 3;
+    } else if bt == 3 {
+      end_t3();
+      bt = 4;
+    } else {
+      start_cycle();
+    }
+  }
+
+  // ----- the execution unit: accesses -----------------------------------------------------------------------------
+
+  // Asks the BIU for n accesses of kind k (n = 1 or 2 bytes); the instruction continues at step `next` when they
+  // are done.
+  proc bus(k: u3, sg: u16, off: u16, n: u2, v: u16, next: u5) {
+    rq = 1;
+    rq_k = k;
+    rq_seg = sg;
+    rq_off = off;
+    rq_n = n;
+    rq_i = 0;
+    rq_v = v;
+    rbuf = 0;
+    st = next;
+    es = WAITBUS;
+  }
+
+  fn size(w: u1) -> u2 {
+    return w == 1 ? 2 : 1;
+  }
+
+  proc push(v: u16, next: u5) {
+    r[SP] = r[SP] - 2;
+    bus(MEMW, sr[SS], r[SP], 2, v, next);
+  }
+
+  proc pop(next: u5) {
+    bus(MEMR, sr[SS], r[SP], 2, 0, next);
+    r[SP] = r[SP] + 2;
+  }
+
+  // The fields of the ModR/M byte.
+  fn md() -> u2 { return modrm[7:6]; }
+  fn fld() -> u3 { return modrm[5:3]; }
+  fn rmf() -> u3 { return modrm[2:0]; }
+
+  // The r/m operand into rbuf: a register at once, or memory through the BIU.
+  proc read_rm(w: u1, next: u5) {
+    if md() == 3 {
+      rbuf = getr(w, rmf());
+      st = next;
+    } else {
+      bus(MEMR, eseg, ea, size(w), 0, next);
+    }
+  }
+
+  // Writes the r/m operand, and ends the instruction.
+  proc write_rm(w: u1, v: u16) {
+    if md() == 3 {
+      setr(w, rmf(), v);
+      finish();
+    } else {
+      bus(MEMW, eseg, ea, size(w), v, FINISH);
+    }
+  }
+
+  // The segment of a data access: DS, or the segment of an override prefix.
+  fn data_seg() -> u16 {
+    return seg_ov[2] == 1 ? sr[seg_ov[1:0]] : sr[DS];
+  }
+
+  proc finish() {
+    es = OPCODE;
+    seg_ov = 0;
+    rep = 0;
+    fin = 1;
+  }
+
+  proc jump(to: u16) {
+    ip = to;
+    flush();
+    finish();
+  }
+
+  proc interrupt(n: u8) {
+    vec = n;
+    st = INT0;
+  }
+
+  // ----- the execution unit: decoding ------------------------------------------------------------------------------
+
+  fn has_modrm(o: u8) -> u1 {
+    if o < 0x40 {
+      return o[2] == 0;
+    }
+    return (o >= 0x80 && o <= 0x8F) || (o >= 0xC4 && o <= 0xC7) || (o >= 0xD0 && o <= 0xD3) ||
+      (o >= 0xD8 && o <= 0xDF) || o == 0xF6 || o == 0xF7 || o == 0xFE || o == 0xFF;
+  }
+
+  // The bytes of the immediate operand of opcode o, with ModR/M reg field g.
+  fn imm_size(o: u8, g: u3) -> u3 {
+    if o < 0x40 {
+      return o[2:1] == 2 ? (o[0] == 1 ? 2 : 1) : 0;
+    }
+    if (o >= 0x60 && o <= 0x7F) || (o >= 0xE0 && o <= 0xE7) || o == 0xEB || o == 0x80 || o == 0x82 || o == 0x83 ||
+      o == 0xA8 || (o >= 0xB0 && o <= 0xB7) || o == 0xC6 || o == 0xCD || o == 0xD4 || o == 0xD5 {
+      return 1;
+    }
+    if o == 0x81 || (o >= 0xA0 && o <= 0xA3) || o == 0xA9 || (o >= 0xB8 && o <= 0xBF) || o == 0xC0 || o == 0xC2 ||
+      o == 0xC7 || o == 0xC8 || o == 0xCA || o == 0xE8 || o == 0xE9 {
+      return 2;
+    }
+    if o == 0x9A || o == 0xEA {
+      return 4;
+    }
+    if o == 0xF6 && g < 2 {
+      return 1;
+    }
+    if o == 0xF7 && g < 2 {
+      return 2;
+    }
+    return 0;
+  }
+
+  proc compute_ea() {
+    let m: u2 = md();
+    var base: u16 = 0;
+    var stack: u1 = 0;
+    match rmf() {
+      0 => { base = r[BX] + r[SI]; }
+      1 => { base = r[BX] + r[DI]; }
+      2 => { base = r[BP] + r[SI]; stack = 1; }
+      3 => { base = r[BP] + r[DI]; stack = 1; }
+      4 => { base = r[SI]; }
+      5 => { base = r[DI]; }
+      6 => { base = m == 0 ? 0 : r[BP]; stack = m != 0; }
+      _ => { base = r[BX]; }
+    }
+    ea = base + disp;
+    eseg = seg_ov[2] == 1 ? sr[seg_ov[1:0]] : (stack == 1 ? sr[SS] : sr[DS]);
+  }
+
+  proc after_operands() {
+    imm = 0;
+    got = 0;
+    need = imm_size(op, fld());
+    es = need != 0 ? IMM : EXEC;
+    st = 0;
+  }
+
+  proc decode() {
+    if qn == 0 {
+      return;
+    }
+    let b: u8 = q[qh];
+    qh = qh + 1;
+    qn = qn - 1;
+    ip = ip + 1;
+    if es == OPCODE {
+      if b == 0x26 || b == 0x2E || b == 0x36 || b == 0x3E {
+        seg_ov = cat(1'b1, b[4:3]);
+        return;
+      }
+      if b == 0xF0 || b == 0xF1 {
+        return;
+      }
+      if b == 0xF2 || b == 0xF3 {
+        rep = cat(1'b1, b[0]);
+        return;
+      }
+      op = b;
+      modrm = 0;
+      if has_modrm(b) == 1 {
+        es = MODRM;
+      } else {
+        after_operands();
+      }
+    } else if es == MODRM {
+      modrm = b;
+      disp = 0;
+      got = 0;
+      let m: u2 = b[7:6];
+      need = m == 1 ? 1 : ((m == 2 || (m == 0 && b[2:0] == 6)) ? 2 : 0);
+      if need != 0 {
+        es = DISP;
+      } else {
+        compute_ea();
+        after_operands();
+      }
+    } else if es == DISP {
+      if need == 1 {
+        disp = sext(b, 16);
+      } else if got == 0 {
+        disp = zext(b, 16);
+      } else {
+        disp = cat(b, disp[7:0]);
+      }
+      got = got + 1;
+      if got == need {
+        compute_ea();
+        after_operands();
+      }
+    } else {
+      imm = imm | (zext(b, 32) << (zext(got, 6) * 8));
+      got = got + 1;
+      if got == need {
+        es = EXEC;
+        st = 0;
+      }
+    }
+  }
+
+  // ----- the execution unit: instructions --------------------------------------------------------------------------
+
+  // The interrupt sequence of `vec`, as INT, INTO, INT 3 and a divide error run it.
+  proc int_step() {
+    let at: u16 = zext(vec, 16) << 2;
+    if st == INT0 {
+      bus(MEMR, 0, at, 2, 0, INT0 + 1);
+    } else if st == INT0 + 1 {
+      t1 = rbuf;
+      bus(MEMR, 0, at + 2, 2, 0, INT0 + 2);
+    } else if st == INT0 + 2 {
+      t2 = rbuf;
+      push(flags, INT0 + 3);
+    } else if st == INT0 + 3 {
+      flags = flags & ~16'h0300;
+      push(sr[CS], INT0 + 4);
+    } else if st == INT0 + 4 {
+      push(ip, INT0 + 5);
+    } else {
+      sr[CS] = t2;
+      jump(t1);
+    }
+  }
+
+  // The string instructions MOVS CMPS STOS LODS SCAS, one element at a time; with a repeat prefix, until CX is 0 (or
+  // CMPS and SCAS find their condition false).
+  proc string_step() {
+    let w: u1 = op[0];
+    let delta: u16 = flags[10] == 1 ? (w == 1 ? 16'hFFFE : 16'hFFFF) : (w == 1 ? 16'd2 : 16'd1);
+    let kind: u3 = op[3:1];     // A4/A5 2, A6/A7 3, AA/AB 5, AC/AD 6, AE/AF 7
+    if st == 0 {
+      if rep != 0 && r[CX] == 0 {
+        finish();
+        return;
+      }
+      if kind == 2 || kind == 3 || kind == 6 {
+        bus(MEMR, data_seg(), r[SI], size(w), 0, 1);
+      } else if kind == 5 {
+        bus(MEMW, sr[ES], r[DI], size(w), r[AX], 3);
+      } else {
+        bus(MEMR, sr[ES], r[DI], size(w), 0, 2);
+      }
+    } else if st == 1 {
+      t1 = rbuf;
+      if kind == 2 {
+        bus(MEMW, sr[ES], r[DI], size(w), t1, 3);
+      } else if kind == 3 {
+        bus(MEMR, sr[ES], r[DI], size(w), 0, 2);
+      } else {
+        setr(w, AX, t1);
+        st = 3;
+      }
+    } else if st == 2 {
+      // CMPS compares the source with the destination; SCAS the accumulator with the destination.
+      let a: u16 = kind == 3 ? t1 : getr(w, AX);
+      let v: u32 = sub(w, fit(w, a), fit(w, rbuf), 0, flags);
+      set_flags(v[31:16]);
+      st = 3;
+    } else {
+      if kind != 5 && kind != 7 {
+        r[SI] = r[SI] + delta;
+      }
+      if kind != 6 {
+        r[DI] = r[DI] + delta;
+      }
+      if rep == 0 {
+        finish();
+        return;
+      }
+      r[CX] = r[CX] - 1;
+      let compares: u1 = kind == 3 || kind == 7;
+      let stop: u1 = r[CX] == 0 || (compares == 1 && flags[6] != rep[0]);
+      if stop == 1 {
+        finish();
+      } else {
+        st = 0;
+      }
+    }
+  }
+
+  // MUL IMUL DIV IDIV of the accumulator by x; a quotient that does not fit is a divide error.
+  proc muldiv(g: u3, w: u1, x: u16) {
+    if g == 4 || g == 5 {
+      if w == 0 {
+        let p: u16 = g == 4 ? zext(get8(0), 16) * zext(x[7:0], 16) : sext(get8(0), 16) * sext(x[7:0], 16);
+        r[AX] = p;
+        let big: u1 = g == 4 ? p[15:8] != 0 : p != sext(p[7:0], 16);
+        set_flags(setb(setb(szp(flags, 0, p), 0, big), 11, big));
+      } else {
+        let p: u32 = g == 4 ? zext(r[AX], 32) * zext(x, 32) : sext(r[AX], 32) * sext(x, 32);
+        r[AX] = p[15:0];
+        r[DX] = p[31:16];
+        let big: u1 = g == 4 ? p[31:16] != 0 : p != sext(p[15:0], 32);
+        set_flags(setb(setb(szp(flags, 1, p[15:0]), 0, big), 11, big));
+      }
+      finish();
+      return;
+    }
+    if g == 7 {
+      idiv(w, x);
+      return;
+    }
+    // DIV's first step subtracts the divisor from the high half of the dividend, and sets the flags; no borrow is a
+    // quotient that does not fit (as with a divisor of 0), and a divide error, which pushes those flags.
+    let d: u16 = fit(w, x);
+    let high: u16 = w == 1 ? r[DX] : zext(get8(4), 16);
+    if high >= d {
+      let v: u32 = sub(w, high, d, 0, flags);
+      set_flags(v[31:16]);
+      interrupt(0);
+      return;
+    }
+    if w == 1 {
+      let n: u32 = cat(r[DX], r[AX]);
+      let qq: u32 = n / zext(d, 32);
+      let rr: u32 = n % zext(d, 32);
+      r[AX] = qq[15:0];
+      r[DX] = rr[15:0];
+    } else {
+      let qq: u16 = r[AX] / d;
+      let rr: u16 = r[AX] % d;
+      r[AX] = cat(rr[7:0], qq[7:0]);
+    }
+    finish();
+  }
+
+  // IDIV as the 8088's microcode runs it. The dividend (high half a, low half c) and the divisor b are made
+  // positive, F1 noting each sign changed (a repeat prefix sets F1 first). The first step compares a with b and sets
+  // the flags: no borrow is a divide error. Then, for each bit of the quotient, a:c shifts left with the last
+  // step's borrow entering c, and a, unless a bit left it, is compared with b, which sets the flags; b is
+  // subtracted from a when no borrow (or that bit) says so. A last shift leaves c as the complement of the
+  // quotient, and its top bit in CF; CF clear (a quotient of 8000h or 80h and above) is a divide error, with the
+  // flags of the last comparison and that CF. The remainder takes the dividend's sign, the quotient the sign F1 gives, and CF and OF are cleared.
+  proc idiv(w: u1, x: u16) {
+    var a: u16 = w == 1 ? r[DX] : zext(get8(4), 16);
+    var c: u16 = w == 1 ? r[AX] : zext(get8(0), 16);
+    var b: u16 = fit(w, x);
+    var f1: u1 = rep != 0;
+    let negative: u1 = msb(w, a);
+    if negative == 1 {
+      let low: u1 = c != 0;
+      c = fit(w, 0 - c);
+      a = fit(w, low == 1 ? ~a : 0 - a);
+      f1 = ~f1;
+    }
+    if msb(w, b) == 1 {
+      b = fit(w, 0 - b);
+      f1 = ~f1;
+    }
+    let first: u32 = sub(w, a, b, 0, flags);
+    var fl: u16 = first[31:16];
+    if a >= b {
+      set_flags(fl);
+      interrupt(0);
+      return;
+    }
+    var borrow: u1 = 1;
+    for k: u5 in 0..16 {
+      if k < (w == 1 ? 16 : 8) {
+        let ctop: u1 = msb(w, c);
+        c = fit(w, (c << 1) | zext(borrow, 16));
+        let atop: u1 = msb(w, a);
+        a = fit(w, (a << 1) | zext(ctop, 16));
+        if atop == 1 {
+          a = fit(w, a - b);
+          borrow = 0;
+        } else {
+          let v: u32 = sub(w, a, b, 0, fl);
+          fl = v[31:16];
+          if a >= b {
+            a = v[15:0];
+            borrow = 0;
+          } else {
+            borrow = 1;
+          }
+        }
+      }
+    }
+    c = fit(w, (c << 1) | zext(borrow, 16));
+    if msb(w, c) == 0 {
+      // The microcode tests the carry flag itself, which the last shift leaves as c's top bit: 0 here.
+      set_flags(fl & ~16'h0001);
+      interrupt(0);
+      return;
+    }
+    let rem: u16 = negative == 1 ? fit(w, 0 - a) : a;
+    let quo: u16 = f1 == 1 ? fit(w, c + 1) : fit(w, ~c);
+    if w == 1 {
+      r[AX] = quo;
+      r[DX] = rem;
+    } else {
+      r[AX] = cat(rem[7:0], quo[7:0]);
+    }
+    set_flags(fl & ~16'h0801);
+    finish();
+  }
+
+  proc exec() {
+    if st == FINISH {
+      finish();
+      return;
+    }
+    if st >= INT0 {
+      int_step();
+      return;
+    }
+    let w: u1 = op[0];
+    let g: u3 = fld();
+    if op < 0x40 && op[2] == 0 {
+      // ALU r/m, reg (d = 0) or reg, r/m (d = 1).
+      let d: u1 = op[1];
+      if st == 0 {
+        read_rm(w, 1);
+      } else {
+        let a: u16 = d == 1 ? getr(w, g) : rbuf;
+        let b: u16 = d == 1 ? rbuf : getr(w, g);
+        let v: u32 = alu(op[5:3], w, a, b, flags);
+        set_flags(v[31:16]);
+        if op[5:3] == 7 {
+          finish();
+        } else if d == 1 {
+          setr(w, g, v[15:0]);
+          finish();
+        } else {
+          write_rm(w, v[15:0]);
+        }
+      }
+    } else if op < 0x40 && op[2:1] == 2 {
+      // ALU AL, imm8 or AX, imm16.
+      let v: u32 = alu(op[5:3], w, getr(w, AX), imm[15:0], flags);
+      set_flags(v[31:16]);
+      if op[5:3] != 7 {
+        setr(w, AX, v[15:0]);
+      }
+      finish();
+    } else if op < 0x20 && op[2:1] == 3 {
+      // PUSH and POP of a segment register (POP CS at 0Fh).
+      if op[0] == 0 {
+        if st == 0 { push(sr[op[4:3]], FINISH); }
+      } else if st == 0 {
+        pop(1);
+      } else {
+        sr[op[4:3]] = rbuf;
+        finish();
+      }
+    } else if op == 0x27 || op == 0x2F {
+      // DAA, DAS. The second adjustment is made when AL was above 99h, or above 9Fh when AF was set; the carry of
+      // the first adjustment does not reach CF.
+      let al: u8 = get8(0);
+      let af: u1 = flags[4];
+      let cf: u1 = flags[0];
+      var v: u8 = al;
+      var naf: u1 = 0;
+      var ncf: u1 = 0;
+      if v[3:0] > 9 || af == 1 {
+        v = op == 0x27 ? v + 6 : v - 6;
+        naf = 1;
+      }
+      if al > (af == 1 ? 8'h9F : 8'h99) || cf == 1 {
+        v = op == 0x27 ? v + 0x60 : v - 0x60;
+        ncf = 1;
+      }
+      set8(0, v);
+      set_flags(setb(setb(szp(flags, 0, zext(v, 16)), 0, ncf), 4, naf));
+      finish();
+    } else if op == 0x37 || op == 0x3F {
+      // AAA, AAS.
+      let al: u8 = get8(0);
+      if al[3:0] > 9 || flags[4] == 1 {
+        let ah: u8 = get8(4);
+        set8(0, (op == 0x37 ? al + 6 : al - 6) & 0x0F);
+        set8(4, op == 0x37 ? ah + 1 : ah - 1);
+        set_flags(flags | 16'h0011);
+      } else {
+        set8(0, al & 0x0F);
+        set_flags(flags & ~16'h0011);
+      }
+      finish();
+    } else if op >= 0x40 && op < 0x50 {
+      // INC, DEC r16.
+      let v: u32 = incdec(1, r[op[2:0]], op[3], flags);
+      r[op[2:0]] = v[15:0];
+      set_flags(v[31:16]);
+      finish();
+    } else if op >= 0x50 && op < 0x58 {
+      // PUSH r16; PUSH SP pushes SP as it is after the decrement.
+      r[SP] = r[SP] - 2;
+      bus(MEMW, sr[SS], r[SP], 2, r[op[2:0]], FINISH);
+    } else if op >= 0x58 && op < 0x60 {
+      if st == 0 {
+        pop(1);
+      } else {
+        r[op[2:0]] = rbuf;
+        finish();
+      }
+    } else if op >= 0x60 && op < 0x80 {
+      // Jcc rel8 (60h-6Fh are the same jumps on the 8088).
+      if cond(op[3:0]) == 1 {
+        jump(ip + sext(imm[7:0], 16));
+      } else {
+        finish();
+      }
+    } else if op >= 0x80 && op <= 0x83 {
+      // ALU r/m, imm (83h: an 8-bit immediate, sign-extended).
+      if st == 0 {
+        read_rm(w, 1);
+      } else {
+        let y: u16 = op == 0x83 ? sext(imm[7:0], 16) : imm[15:0];
+        let v: u32 = alu(g, w, rbuf, y, flags);
+        set_flags(v[31:16]);
+        if g == 7 {
+          finish();
+        } else {
+          write_rm(w, v[15:0]);
+        }
+      }
+    } else if op == 0x84 || op == 0x85 {
+      if st == 0 {
+        read_rm(w, 1);
+      } else {
+        let v: u32 = alu(4, w, rbuf, getr(w, g), flags);
+        set_flags(v[31:16]);
+        finish();
+      }
+    } else if op == 0x86 || op == 0x87 {
+      // XCHG r/m, reg.
+      if st == 0 {
+        read_rm(w, 1);
+      } else {
+        let old: u16 = getr(w, g);
+        setr(w, g, rbuf);
+        write_rm(w, old);
+      }
+    } else if op == 0x88 || op == 0x89 {
+      write_rm(w, getr(w, g));
+    } else if op == 0x8A || op == 0x8B {
+      if st == 0 {
+        read_rm(w, 1);
+      } else {
+        setr(w, g, rbuf);
+        finish();
+      }
+    } else if op == 0x8C {
+      write_rm(1, sr[g[1:0]]);
+    } else if op == 0x8D {
+      r[g] = ea;
+      finish();
+    } else if op == 0x8E {
+      if st == 0 {
+        read_rm(1, 1);
+      } else {
+        sr[g[1:0]] = rbuf;
+        finish();
+      }
+    } else if op == 0x8F {
+      // POP r/m: the stack is read, SP rises, then the operand is written.
+      if st == 0 {
+        pop(1);
+      } else {
+        write_rm(1, rbuf);
+      }
+    } else if op >= 0x90 && op < 0x98 {
+      let old: u16 = r[AX];
+      r[AX] = r[op[2:0]];
+      r[op[2:0]] = old;
+      finish();
+    } else if op == 0x98 {
+      r[AX] = sext(get8(0), 16);
+      finish();
+    } else if op == 0x99 {
+      r[DX] = r[AX][15] == 1 ? 16'hFFFF : 16'h0000;
+      finish();
+    } else if op == 0x9A {
+      // CALL far: CS, then IP, are pushed.
+      if st == 0 {
+        push(sr[CS], 1);
+      } else if st == 1 {
+        push(ip, 2);
+      } else {
+        sr[CS] = imm[31:16];
+        jump(imm[15:0]);
+      }
+    } else if op == 0x9B {
+      finish();
+    } else if op == 0x9C {
+      push(flags, FINISH);
+    } else if op == 0x9D {
+      if st == 0 {
+        pop(1);
+      } else {
+        set_flags(rbuf);
+        finish();
+      }
+    } else if op == 0x9E {
+      set_flags(cat(flags[15:8], get8(4)));
+      finish();
+    } else if op == 0x9F {
+      set8(4, flags[7:0]);
+      finish();
+    } else if op >= 0xA0 && op <= 0xA3 {
+      // MOV AL/AX, [imm16] and MOV [imm16], AL/AX.
+      if op[1] == 1 {
+        bus(MEMW, data_seg(), imm[15:0], size(w), r[AX], FINISH);
+      } else if st == 0 {
+        bus(MEMR, data_seg(), imm[15:0], size(w), 0, 1);
+      } else {
+        setr(w, AX, rbuf);
+        finish();
+      }
+    } else if op == 0xA8 || op == 0xA9 {
+      let v: u32 = alu(4, w, getr(w, AX), imm[15:0], flags);
+      set_flags(v[31:16]);
+      finish();
+    } else if (op >= 0xA4 && op <= 0xA7) || (op >= 0xAA && op <= 0xAF) {
+      string_step();
+    } else if op >= 0xB0 && op < 0xB8 {
+      set8(op[2:0], imm[7:0]);
+      finish();
+    } else if op >= 0xB8 && op < 0xC0 {
+      r[op[2:0]] = imm[15:0];
+      finish();
+    } else if op >= 0xC0 && op <= 0xC3 {
+      // RET, RET imm16 (C0h and C1h are the same on the 8088).
+      if st == 0 {
+        pop(1);
+      } else {
+        if op[0] == 0 {
+          r[SP] = r[SP] + imm[15:0];
+        }
+        jump(rbuf);
+      }
+    } else if op == 0xC4 || op == 0xC5 {
+      // LES, LDS.
+      if st == 0 {
+        bus(MEMR, eseg, ea, 2, 0, 1);
+      } else if st == 1 {
+        t1 = rbuf;
+        bus(MEMR, eseg, ea + 2, 2, 0, 2);
+      } else {
+        r[g] = t1;
+        sr[op[0] == 0 ? ES : DS] = rbuf;
+        finish();
+      }
+    } else if op == 0xC6 || op == 0xC7 {
+      write_rm(w, imm[15:0]);
+    } else if op >= 0xC8 && op <= 0xCB {
+      // RETF, RETF imm16 (C8h and C9h are the same on the 8088).
+      if st == 0 {
+        pop(1);
+      } else if st == 1 {
+        t1 = rbuf;
+        pop(2);
+      } else {
+        if op[0] == 0 {
+          r[SP] = r[SP] + imm[15:0];
+        }
+        sr[CS] = rbuf;
+        jump(t1);
+      }
+    } else if op == 0xCC {
+      interrupt(3);
+    } else if op == 0xCD {
+      interrupt(imm[7:0]);
+    } else if op == 0xCE {
+      if flags[11] == 1 {
+        interrupt(4);
+      } else {
+        finish();
+      }
+    } else if op == 0xCF {
+      // IRET: IP, CS, then the flags are popped.
+      if st == 0 {
+        pop(1);
+      } else if st == 1 {
+        t1 = rbuf;
+        pop(2);
+      } else if st == 2 {
+        t2 = rbuf;
+        pop(3);
+      } else {
+        set_flags(rbuf);
+        sr[CS] = t2;
+        jump(t1);
+      }
+    } else if op >= 0xD0 && op <= 0xD3 {
+      // Shifts and rotations by 1 or by CL, one bit in each step.
+      if st == 0 {
+        read_rm(w, 1);
+      } else if st == 1 {
+        t1 = rbuf;
+        cnt = op[1] == 1 ? get8(1) : 1;
+        if cnt == 0 {
+          finish();
+        } else {
+          st = 2;
+        }
+      } else {
+        let v: u32 = shift1(g, w, t1, flags);
+        t1 = v[15:0];
+        set_flags(v[31:16]);
+        cnt = cnt - 1;
+        if cnt == 0 {
+          write_rm(w, t1);
+        }
+      }
+    } else if op == 0xD4 {
+      // AAM: a base of 0 is a divide error.
+      let base: u8 = imm[7:0];
+      if base == 0 {
+        // The division's first step compares 0 with the base of 0, sets the flags, and finds no borrow.
+        let v: u32 = sub(0, 0, 0, 0, flags);
+        set_flags(v[31:16]);
+        interrupt(0);
+      } else {
+        let al: u8 = get8(0);
+        let v: u8 = al % base;
+        r[AX] = cat(al / base, v);
+        set_flags(szp(flags, 0, zext(v, 16)));
+        finish();
+      }
+    } else if op == 0xD5 {
+      // AAD.
+      let v: u8 = get8(4) * imm[7:0] + get8(0);
+      r[AX] = zext(v, 16);
+      set_flags(szp(flags, 0, zext(v, 16)));
+      finish();
+    } else if op == 0xD6 {
+      set8(0, flags[0] == 1 ? 8'hFF : 8'h00);
+      finish();
+    } else if op == 0xD7 {
+      // XLAT.
+      if st == 0 {
+        bus(MEMR, data_seg(), r[BX] + zext(get8(0), 16), 1, 0, 1);
+      } else {
+        set8(0, rbuf[7:0]);
+        finish();
+      }
+    } else if op >= 0xD8 && op <= 0xDF {
+      finish();
+    } else if op >= 0xE0 && op <= 0xE3 {
+      // LOOPNE, LOOPE, LOOP, JCXZ.
+      var take: u1 = 0;
+      if op == 0xE3 {
+        take = r[CX] == 0;
+      } else {
+        r[CX] = r[CX] - 1;
+        take = r[CX] != 0 && (op == 0xE2 || flags[6] == op[0]);
+      }
+      if take == 1 {
+        jump(ip + sext(imm[7:0], 16));
+      } else {
+        finish();
+      }
+    } else if (op >= 0xE4 && op <= 0xE7) || (op >= 0xEC && op <= 0xEF) {
+      // IN and OUT, at an immediate port or at DX.
+      let port: u16 = op[3] == 1 ? r[DX] : zext(imm[7:0], 16);
+      if op[1] == 1 {
+        bus(IOW, 0, port, size(w), r[AX], FINISH);
+      } else if st == 0 {
+        bus(IOR, 0, port, size(w), 0, 1);
+      } else {
+        setr(w, AX, rbuf);
+        finish();
+      }
+    } else if op == 0xE8 {
+      if st == 0 {
+        push(ip, 1);
+      } else {
+        jump(ip + imm[15:0]);
+      }
+    } else if op == 0xE9 {
+      jump(ip + imm[15:0]);
+    } else if op == 0xEA {
+      sr[CS] = imm[31:16];
+      jump(imm[15:0]);
+    } else if op == 0xEB {
+      jump(ip + sext(imm[7:0], 16));
+    } else if op == 0xF4 {
+      es = HALTED;
+    } else if op == 0xF5 {
+      set_flags(flags ^ 16'h0001);
+      finish();
+    } else if op == 0xF6 || op == 0xF7 {
+      if st == 0 {
+        read_rm(w, 1);
+      } else if g < 2 {
+        let v: u32 = alu(4, w, rbuf, imm[15:0], flags);
+        set_flags(v[31:16]);
+        finish();
+      } else if g == 2 {
+        write_rm(w, ~rbuf);
+      } else if g == 3 {
+        let v: u32 = sub(w, 0, fit(w, rbuf), 0, flags);
+        set_flags(v[31:16]);
+        write_rm(w, v[15:0]);
+      } else {
+        muldiv(g, w, rbuf);
+      }
+    } else if op >= 0xF8 && op <= 0xFD {
+      // CLC STC CLI STI CLD STD.
+      let bit: u4 = op[2:1] == 0 ? 0 : (op[2:1] == 1 ? 9 : 10);
+      set_flags(setb(flags, bit, op[0]));
+      finish();
+    } else if op == 0xFE || op == 0xFF {
+      if g < 2 {
+        if st == 0 {
+          read_rm(w, 1);
+        } else {
+          let v: u32 = incdec(w, rbuf, g[0], flags);
+          set_flags(v[31:16]);
+          write_rm(w, v[15:0]);
+        }
+      } else if op == 0xFE {
+        finish();
+      } else if g == 2 || g == 4 {
+        // CALL and JMP near, to the address in r/m.
+        if st == 0 {
+          read_rm(1, 1);
+        } else if st == 1 {
+          t1 = rbuf;
+          if g == 2 {
+            push(ip, 2);
+          } else {
+            jump(t1);
+          }
+        } else {
+          jump(t1);
+        }
+      } else if g == 3 || g == 5 {
+        // CALL and JMP far, to the address in memory at r/m.
+        if st == 0 {
+          bus(MEMR, eseg, ea, 2, 0, 1);
+        } else if st == 1 {
+          t1 = rbuf;
+          bus(MEMR, eseg, ea + 2, 2, 0, 2);
+        } else if st == 2 {
+          t2 = rbuf;
+          if g == 3 {
+            push(sr[CS], 3);
+          } else {
+            sr[CS] = t2;
+            jump(t1);
+          }
+        } else if st == 3 {
+          push(ip, 4);
+        } else {
+          sr[CS] = t2;
+          jump(t1);
+        }
+      } else {
+        // PUSH r/m (and its alias, the eighth operation).
+        if st == 0 {
+          read_rm(1, 1);
+        } else {
+          // Of SP itself, the value pushed is SP after the decrement, as with PUSH SP.
+          push(md() == 3 && rmf() == SP ? r[SP] - 2 : rbuf, FINISH);
+        }
+      }
+    } else {
+      finish();
+    }
+  }
+
+  tick {
+    fin = 0;
+    if es == EXEC {
+      exec();
+    } else if es != WAITBUS && es != HALTED {
+      decode();
+    }
+    biu();
+  }
+}
