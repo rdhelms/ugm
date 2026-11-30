@@ -1,0 +1,162 @@
+// The Intel 8253 programmable interval timer: three 16-bit counters, the IBM PC's (counter 0 the timer interrupt,
+// counter 1 memory refresh, counter 2 the speaker).
+//
+// Source: the Intel 8253/8253-5 data sheet. One tick is one clock of the bus it sits on. The chip acts on the rise
+// of `wr` (a write of `din` at address `a`: 0 to 2 a counter, 3 the control word). A read takes the byte that
+// `dout` shows; its effect on which byte comes next happens as `rd` falls, at the end of the read. Each counter
+// counts on the ticks in which its input `clk` bit is 1, the rising edges of its own clock, while its `gate` bit is
+// 1.
+//
+// Control word: bits 7..6 the counter; bits 5..4: 00 latches the counter's value for reading, 01 reads and writes
+// the low byte only, 10 the high byte only, 11 the low byte then the high byte; bits 3..1 the mode; bit 0 BCD.
+// Writing a control word stops the counter until its count is written; its output goes low in mode 0 and high in
+// modes 2 and 3. The count written (0 meaning 10000h) is loaded at the next clock edge, and counting starts at the
+// edge after it.
+//   mode 0  the output stays low until the count reaches 0, then goes high and stays high; the counter wraps.
+//   mode 2  the output goes low for one clock when the count reaches 1, and the count is reloaded.
+//   mode 3  the count falls by 2 at each edge (an odd count first loses 1 while the output is high, or 3 while it
+//           is low); the output toggles, and the count is reloaded, when it reaches 0: a square wave.
+// A new count written in mode 2 or 3 takes effect at the next reload.
+//
+// Not described yet: modes 1, 4 and 5, BCD counting, the gate's effect beyond pausing the count (restarting modes 2
+// and 3 on its rise), and reading a counter's status.
+
+component i8253 {
+  in a: u2;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in clk: u3;
+  in gate: u3;
+  out dout: u8;
+  out outs: u3;
+
+  mem count: u16[3];       // the counting element
+  mem reload: u16[3];      // the count written
+  mem mode: u3[3];
+  mem rw: u2[3];           // the access of the control word: 1 low, 2 high, 3 low then high
+  mem lo_next: u1[3];      // with rw 3: the next byte written or read is the high one
+  mem latched: u1[3];
+  mem latch: u16[3];
+  mem armed: u1[3];        // a count has been written and is not loaded yet
+  mem running: u1[3];
+  mem level: u1[3];        // the output
+  mem wbyte: u8[3];        // the low byte of a count being written
+  reg wr_last: u1;
+  reg rd_last: u1;
+
+  fn shown(i: u2) -> u16 {
+    return latched[i] == 1 ? latch[i] : count[i];
+  }
+
+  comb {
+    let i: u2 = a == 3 ? 0 : a;
+    let v: u16 = shown(i);
+    dout = (rw[i] == 2 || (rw[i] == 3 && lo_next[i] == 1)) ? v[15:8] : v[7:0];
+    outs = cat(level[2], level[1], level[0]);
+  }
+
+  proc write(x: u8) {
+    if a == 3 {
+      let i: u2 = x[7:6] == 3 ? 0 : x[7:6];
+      if x[5:4] == 0 {
+        if latched[i] == 0 {
+          latch[i] = count[i];
+          latched[i] = 1;
+        }
+        return;
+      }
+      rw[i] = x[5:4];
+      mode[i] = x[3:1];
+      lo_next[i] = 0;
+      running[i] = 0;
+      armed[i] = 0;
+      level[i] = x[3:1] == 0 ? 0 : 1;
+      return;
+    }
+    let i: u2 = a;
+    if rw[i] == 3 && lo_next[i] == 0 {
+      wbyte[i] = x;
+      lo_next[i] = 1;
+      if mode[i] == 0 {
+        running[i] = 0;
+        level[i] = 0;
+      }
+      return;
+    }
+    let value: u16 = rw[i] == 1 ? zext(x, 16) : (rw[i] == 2 ? cat(x, 8'h00) : cat(x, wbyte[i]));
+    lo_next[i] = 0;
+    reload[i] = value;
+    if mode[i] == 0 || running[i] == 0 {
+      armed[i] = 1;
+      if mode[i] == 0 {
+        level[i] = 0;
+      }
+    }
+  }
+
+  proc edge(i: u2) {
+    if armed[i] == 1 {
+      count[i] = reload[i];
+      armed[i] = 0;
+      running[i] = 1;
+      return;
+    }
+    if running[i] == 0 || (gate >> i)[0] == 0 {
+      return;
+    }
+    let m: u3 = mode[i];
+    let c: u16 = count[i];
+    if m == 0 {
+      count[i] = c - 1;
+      if c == 1 {
+        level[i] = 1;
+      }
+    } else if m[1:0] == 2 {
+      if c == 2 {
+        count[i] = 1;
+        level[i] = 0;
+      } else if c == 1 {
+        count[i] = reload[i];
+        level[i] = 1;
+      } else {
+        count[i] = c - 1;
+      }
+    } else if m[1:0] == 3 {
+      var d: u16 = c;
+      if d[0] == 1 {
+        d = level[i] == 1 ? d - 1 : d - 3;
+      } else {
+        d = d - 2;
+      }
+      if d == 0 {
+        level[i] = ~level[i];
+        count[i] = reload[i];
+      } else {
+        count[i] = d;
+      }
+    }
+  }
+
+  tick {
+    if wr == 1 && wr_last == 0 {
+      write(din);
+    }
+    wr_last = wr;
+    if rd == 0 && rd_last == 1 && a != 3 {
+      let i: u2 = a;
+      if rw[i] == 3 && lo_next[i] == 0 {
+        lo_next[i] = 1;
+      } else {
+        lo_next[i] = 0;
+        latched[i] = 0;
+      }
+    }
+    rd_last = rd;
+    for i: u2 in 0..3 {
+      if (clk >> i)[0] == 1 {
+        edge(i);
+      }
+    }
+  }
+}

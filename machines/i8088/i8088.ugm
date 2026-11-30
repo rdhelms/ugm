@@ -8,7 +8,9 @@
 // INT 3 and a divide error read the vector and push the flags, CS and IP; and the value 0FFh of an input from a
 // port that nothing drives.
 //
-// One tick is one clock. The bus interface unit (BIU) runs one bus cycle of four clocks at a time, or idles:
+// One tick is one clock. The bus interface unit (BIU) runs one bus cycle of four clocks at a time, or idles; while
+// `hold` is 1 it starts none, and `hlda` is 1 once the cycle in progress has ended (a board's arbitration in place of
+// the 8088's request/grant pins):
 //
 //   T1  the 20-bit address
 //   T2  rd, or wr with the byte written on `data`; io for a port
@@ -36,12 +38,14 @@ component i8088 {
   in din: u8;          // the byte that memory, a port or the interrupting device drives in T3 of a read
   in intr: u1;         // a maskable interrupt is requested (level)
   in nmi: u1;          // a rise is a non-maskable interrupt
+  in hold: u1;         // another bus master asks for the bus
   out addr: u20;
   out data: u8;
   out rd: u1;
   out wr: u1;
   out io: u1;          // the access is to a port
   out inta: u1;        // an interrupt acknowledge cycle (T2, T3)
+  out hlda: u1;        // the bus is given to the master that asked with `hold`
   out done: u1;
 
   // Registers, in the order of their 3-bit numbers in instructions.
@@ -84,10 +88,13 @@ component i8088 {
   const INT0: u5 = 24;
   const FINISH: u5 = 31;
 
+  // At reset CS is FFFFh and the other registers 0, so the first instruction is fetched at FFFF0h.
+  const RESET_SEGMENTS: u16[4] = [0, 0xFFFF, 0, 0];
+
   // ----- state ----------------------------------------------------------------------------------------------------
 
   mem r: u16[8];           // AX CX DX BX SP BP SI DI
-  mem sr: u16[4];          // ES CS SS DS
+  mem sr: u16[4] = RESET_SEGMENTS; // ES CS SS DS
   reg ip: u16;             // the address of the next byte of the instruction stream that the EU takes
   reg flags: u16 = 0xF002;
 
@@ -131,7 +138,7 @@ component i8088 {
   reg nmi_last: u1;
   reg tf_start: u1;        // TF as the instruction being run began
   reg trap: u1;            // a single-step trap is due at the next instruction boundary
-  reg hold: u1;            // the last instruction was STI, MOV SS or POP SS: INTR waits one more instruction
+  reg inhibit: u1;         // the last instruction was STI, MOV SS or POP SS: INTR waits one more instruction
   reg nmi_pending: u1;
 
   comb {
@@ -143,6 +150,7 @@ component i8088 {
     wr = active && (bk == MEMW || bk == IOW);
     io = bk == IOR || bk == IOW;
     inta = active && bk == INTA;
+    hlda = hold == 1 && bt == 0;
     done = fin;
   }
 
@@ -359,6 +367,8 @@ component i8088 {
     } else if bt == 3 {
       end_t3();
       bt = 4;
+    } else if hold == 1 {
+      bt = 0;
     } else {
       start_cycle();
     }
@@ -427,7 +437,7 @@ component i8088 {
 
   proc finish() {
     trap = es == EXEC && tf_start == 1;
-    hold = es == EXEC && (op == 0xFB || op == 0x17 || (op == 0x8E && modrm[4:3] == SS));
+    inhibit = es == EXEC && (op == 0xFB || op == 0x17 || (op == 0x8E && modrm[4:3] == SS));
     es = OPCODE;
     seg_ov = 0;
     rep = 0;
@@ -519,7 +529,7 @@ component i8088 {
         es = EXEC;
         return;
       }
-      if intr == 1 && flags[9] == 1 && hold == 0 {
+      if intr == 1 && flags[9] == 1 && inhibit == 0 {
         tf_start = 0;
         bus(INTA, 0, 0, 2, 0, ACK);
         return;

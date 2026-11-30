@@ -372,7 +372,8 @@ export function viewsOf(design: Design, labels: Labels): { root: Part; top: Part
   const reads = readsOf(design);
   const views: { part: Part; graph: Graph }[] = [];
   const visit = (p: Part, outside: string) => {
-    if (p.children.length > 0 || p.memories.length > 0) views.push({ part: p, graph: viewOf(design, root, p, reads, outside) });
+    // The top always has a view, so that a machine of registers alone (a small chip) still has its page drawn.
+    if (p === top || p.children.length > 0 || p.memories.length > 0) views.push({ part: p, graph: viewOf(design, root, p, reads, outside) });
     for (const c of p.children) visit(c, p.title);
   };
   visit(top, '');

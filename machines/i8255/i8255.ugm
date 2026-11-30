@@ -1,0 +1,65 @@
+// The Intel 8255 programmable peripheral interface, in mode 0: the IBM PC's (port A the keyboard's scan code and the
+// configuration switches, port B the speaker and system controls, port C more switches and status).
+//
+// Source: the Intel 8255A data sheet. One tick is one clock of the bus it sits on. The chip acts on the rise of
+// `wr` (a write of `din` at address `a`: 0 port A, 1 port B, 2 port C, 3 the control word); `dout` is what a read at
+// `a` gives. A port set as output reads as its latch; a port set as input reads as its pins (`pa_in`, `pb_in`,
+// `pc_in`); port C's two halves are set apart. `pa`, `pb` and `pc` are the latches, and `mode` the last mode word,
+// whose bits 4, 3, 1 and 0 say which ports and halves are inputs.
+//
+// Control word: bit 7 set is a mode word, which also clears every latch to 0; bit 7 clear sets (bit 0 = 1) or
+// clears the bit of port C's latch that bits 3..1 name.
+//
+// Not described yet: modes 1 and 2 (strobed and bidirectional transfers), whose mode words are taken as mode 0.
+
+component i8255 {
+  in a: u2;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in pa_in: u8;
+  in pb_in: u8;
+  in pc_in: u8;
+  out dout: u8;
+  out pa: u8;
+  out pb: u8;
+  out pc: u8;
+  out mode: u8;
+
+  reg la: u8;
+  reg lb: u8;
+  reg lc: u8;
+  reg mw: u8 = 0x9B;       // after reset every port is an input
+  reg wr_last: u1;
+
+  comb {
+    let cu: u4 = mw[3] == 1 ? pc_in[7:4] : lc[7:4];
+    let cl: u4 = mw[0] == 1 ? pc_in[3:0] : lc[3:0];
+    dout = a == 0 ? (mw[4] == 1 ? pa_in : la) : (a == 1 ? (mw[1] == 1 ? pb_in : lb) : (a == 2 ? cat(cu, cl) : mw));
+    pa = la;
+    pb = lb;
+    pc = lc;
+    mode = mw;
+  }
+
+  tick {
+    if wr == 1 && wr_last == 0 {
+      if a == 0 {
+        la = din;
+      } else if a == 1 {
+        lb = din;
+      } else if a == 2 {
+        lc = din;
+      } else if din[7] == 1 {
+        mw = din;
+        la = 0;
+        lb = 0;
+        lc = 0;
+      } else {
+        let bit: u8 = 8'd1 << din[3:1];
+        lc = din[0] == 1 ? lc | bit : lc & ~bit;
+      }
+    }
+    wr_last = wr;
+  }
+}

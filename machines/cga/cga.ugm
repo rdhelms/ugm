@@ -1,0 +1,165 @@
+// The IBM Color Graphics Adapter (CGA): 16 KiB of video memory, a Motorola 6845 CRT controller, and the four
+// standard modes: 40 and 80 columns of text, 320 x 200 in four colours, and 640 x 200 in two.
+//
+// Source: the IBM Color/Graphics Monitor Adapter section of the IBM Technical Reference (PC, 1981), and the Motorola
+// MC6845 data sheet. One tick is one clock of the IBM PC's processor (4.77 MHz): three of the adapter's 14.318 MHz
+// dots. The beam takes 304 ticks (912 dots) a line and 262 lines a frame; lines 0 to 199 show the picture, which
+// the adapter draws one cell of 8 dots in each of a line's first 80 ticks, from the video memory and the registers
+// as they are then. `screen` is the picture as 640 x 200 pixels (a 320-wide mode's pixels are two wide).
+//
+// The processor reaches the video memory at `vaddr` (the low 14 bits of B8000h-BBFFFh) with `vrd`/`vwr`, and the
+// registers at port 3D0h + `a` with `rd`/`wr` (acting on the rise of `wr`): 3D4h the 6845's index, 3D5h its
+// register (R12, R13 the start address; R10, R11 the cursor's lines; R14, R15 its place); 3D8h the mode (bit 0 80
+// columns, 1 graphics, 2 black and white, 3 video on, 4 640 dots, 5 blink); 3D9h the colour select (bits 3..0 the
+// background or foreground colour, 4 intensity, 5 the palette); 3DAh the status (bit 0: the beam is outside the
+// picture; bit 3: vertical retrace, lines 224 to 239).
+//
+// Text: each character's glyph is this project's own font (machines/kit/font.ugm), for the printable characters of
+// ASCII; other codes show no glyph. Not described yet: the 6845's timing registers (the beam's timing is the
+// standard modes'), changes in the middle of a line, the colour burst and composite colours, the light pen, and
+// the snow of 80-column text.
+
+component cga {
+  in a: u4;                // the port, 3D0h + a
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in vaddr: u14;
+  in vwr: u1;
+  in vdin: u8;
+  out dout: u8;
+  out vdout: u8;
+  out frame: u1;
+
+  // The 16 colours of the adapter, as 0xRRGGBB.
+  const RGBI: u24[16] = [
+    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+    0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
+  ];
+
+  mem vram: u8[16384];
+  mem crtc: u8[18];
+  mem screen: u24[128000];
+  reg index: u5;
+  reg mode: u8 = 0x01;
+  reg colour: u8;
+  reg x: u9;               // the tick within the line, 0 to 303
+  reg y: u9;               // the line, 0 to 261
+  reg frames: u5;          // counts frames, for blinking
+  reg wr_last: u1;
+
+  comb {
+    vdout = vram[vaddr];
+    let outside: u1 = x >= 214 || y >= 200;
+    let vretrace: u1 = y >= 224 && y < 240;
+    dout = a == 0xA ? cat(4'hF, vretrace, 2'b00, outside) : (a == 5 ? crtc[index < 18 ? index : 0] : 8'hFF);
+    frame = x == 0 && y == 0;
+  }
+
+  fn glyph(code: u8, row: u3) -> u8 {
+    if code < 0x20 || code > 0x7E {
+      return 0;
+    }
+    return FONT[zext(code - 0x20, 10) * 8 + zext(row, 10)];
+  }
+
+  // The 8 dots of cell c (0 to 79) of line y.
+  proc cell(c: u7) {
+    let start: u14 = cat(crtc[12][5:0], crtc[13]);
+    let out_at: u17 = zext(y, 17) * 640 + zext(c, 17) * 8;
+    if mode[3] == 0 {
+      for k: u4 in 0..8 {
+        screen[out_at + zext(k, 17)] = 0;
+      }
+      return;
+    }
+    if mode[1] == 0 {
+      // Text: 80 columns of 8 dots, or 40 of 16; 8 lines a row.
+      let wide: u1 = mode[0] == 0;
+      let col: u7 = wide == 1 ? c >> 1 : c;
+      let cols: u14 = wide == 1 ? 40 : 80;
+      let row: u14 = zext(y[8:3], 14);
+      let at: u14 = (start + row * cols + zext(col, 14)) << 1;
+      let ch: u8 = vram[at];
+      let attr: u8 = vram[at + 1];
+      let blinking: u1 = mode[5] == 1 && attr[7] == 1;
+      var bits: u8 = glyph(ch, y[2:0]);
+      if blinking == 1 && frames[4] == 1 {
+        bits = 0;
+      }
+      let cursor_at: u14 = cat(crtc[14][5:0], crtc[15]);
+      let line: u5 = zext(y[2:0], 5);
+      if cursor_at == ((at >> 1) & 0x3FFF) && line >= crtc[10][4:0] && line <= crtc[11][4:0] && crtc[10][6:5] != 1 && frames[3] == 1 {
+        bits = 0xFF;
+      }
+      let fg: u24 = RGBI[attr[3:0]];
+      let bg: u24 = RGBI[mode[5] == 1 ? zext(attr[6:4], 4) : attr[7:4]];
+      for k: u4 in 0..8 {
+        let dot: u3 = wide == 1 ? cat(c[0], k[2:1]) : k[2:0];
+        screen[out_at + zext(k, 17)] = (bits >> (7 - dot))[0] == 1 ? fg : bg;
+      }
+      return;
+    }
+    // Graphics: 80 bytes a line, even lines from 0000h and odd lines from 2000h.
+    let at: u14 = ((zext(y[0], 14) << 13) + zext(y[8:1], 14) * 80 + zext(c, 14) + (start << 1)) & 0x3FFF;
+    let b: u8 = vram[at];
+    if mode[4] == 1 {
+      let fg: u24 = RGBI[colour[3:0]];
+      for k: u4 in 0..8 {
+        screen[out_at + zext(k, 17)] = (b >> (7 - k[2:0]))[0] == 1 ? fg : 0;
+      }
+      return;
+    }
+    // 320 x 200: palette 0 green, red, brown; palette 1 cyan, magenta, white; black and white mode cyan, red,
+    // white; colour 0 the background; bit 4 of the colour select the intensity.
+    let hi: u4 = colour[4] == 1 ? 8 : 0;
+    for k: u4 in 0..8 {
+      let p: u2 = (b >> (3'd6 - (zext(k[2:1], 3) << 1)))[1:0];
+      var ci: u4 = colour[3:0];
+      if p != 0 {
+        if mode[2] == 1 {
+          ci = (p == 1 ? 4'd3 : (p == 2 ? 4'd4 : 4'd7)) | hi;
+        } else if colour[5] == 1 {
+          ci = (p == 1 ? 4'd3 : (p == 2 ? 4'd5 : 4'd7)) | hi;
+        } else {
+          ci = (p == 1 ? 4'd2 : (p == 2 ? 4'd4 : 4'd6)) | hi;
+        }
+      }
+      screen[out_at + zext(k, 17)] = RGBI[ci];
+    }
+  }
+
+  tick {
+    if wr == 1 && wr_last == 0 {
+      if a == 4 {
+        index = din[4:0];
+      } else if a == 5 {
+        if index < 18 {
+          crtc[index] = din;
+        }
+      } else if a == 8 {
+        mode = din;
+      } else if a == 9 {
+        colour = din;
+      }
+    }
+    wr_last = wr;
+    if vwr == 1 {
+      vram[vaddr] = vdin;
+    }
+    if y < 200 && x < 80 {
+      cell(x[6:0]);
+    }
+    if x == 303 {
+      x = 0;
+      if y == 261 {
+        y = 0;
+        frames = frames + 1;
+      } else {
+        y = y + 1;
+      }
+    } else {
+      x = x + 1;
+    }
+  }
+}
