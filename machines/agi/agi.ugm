@@ -1,0 +1,715 @@
+// AGI, Sierra's Adventure Game Interpreter, version 2: the virtual machine that King's Quest I to III, Space Quest I
+// and II, and Sierra's other adventure games of 1984 to 1989 run on. A game is a set of files that the person
+// supplies: the directories LOGDIR, PICDIR, VIEWDIR and SNDDIR, which give where each resource is, and the volumes
+// VOL.0 to VOL.3, which hold the resources.
+//
+// Sources: the file formats and the meaning of each command as the AGI community has documented them ("The AGI
+// Specifications", Peter Kelly and others), and the games' own files. No claim about the original rests on this
+// description yet: it is checked against the PC running Sierra's own interpreter when that level exists.
+//
+// Every tick does one step: it runs one command or tests one condition of a logic, takes one step of drawing a
+// picture (one byte of its commands, one pixel of a line, or one pixel of a fill), or copies one row of the picture.
+// Between interpreter cycles the machine waits for the delay that variable 10 sets, in twentieths of a second.
+//
+// Described: resources read from the volumes (version 2: uncompressed); pictures (commands F0 to F8 and FF, and F9
+// and FA as one pixel at each point); logics: the conditions on variables and flags, the commands on variables and
+// flags, call, return, new.room, random, the multiplication and division commands, and draw.pic, overlay.pic and
+// show.pic; the interpreter cycle and the clock in variables 11 to 14.
+//
+// Not described yet, so their commands are passed over by their numbers of arguments and their conditions are false:
+// views and animated objects, motion, the text of messages, windows, menus, the parser and said, the inventory,
+// sound, saving and restoring, the keyboard, and the pen's brushes and splatter patterns. The screen shows the
+// picture alone.
+
+component agi {
+  in entropy: u16;   // a seed for the random generator
+  out frame: u1;     // 1 in the first tick of each frame
+
+  const CLOCK: u32 = 1200000;       // ticks in a second
+  const FRAME_TICKS: u32 = 20000;   // 60 frames a second
+  const TWENTIETH: u32 = 60000;     // ticks in a twentieth of a second, the unit of variable 10
+  const VOLUME: u32 = 524288;       // the most bytes of a volume file
+
+  // The modes of the machine.
+  const WAIT: u3 = 0;     // between interpreter cycles
+  const LOGIC: u3 = 1;    // running a logic's commands
+  const COND: u3 = 2;     // testing the conditions of an if
+  const CLEAR: u3 = 3;    // clearing the picture before draw.pic draws
+  const PIC: u3 = 4;      // drawing a picture
+  const SHOW: u3 = 5;     // copying the picture to the screen
+  const HALT: u3 = 7;     // stopped by a command this machine does not know
+
+  // The number of argument bytes of each command, 0 to 182, for interpreters of version 2.9xx.
+  const ARGS: u8[183] = [
+    0, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1,   // 0x00: return .. reset.v
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1,   // 0x10: toggle.v .. load.view.v
+    1, 1, 0, 1, 1, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 2,   // 0x20: discard.view .. set.cel
+    2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 1, 1, 1, 1, 1, 1,   // 0x30: set.cel.v .. object.on.water
+    1, 1, 1, 1, 3, 1, 1, 1, 2, 1, 2, 2, 1, 1, 2, 2,   // 0x40: object.on.land .. step.time
+    5, 5, 3, 1, 1, 2, 2, 1, 1, 4, 0, 1, 1, 1, 1, 2,   // 0x50: move.obj .. put
+    2, 2, 1, 2, 0, 1, 1, 3, 3, 3, 0, 0, 1, 2, 1, 3,   // 0x60: put.v .. configure.screen
+    0, 0, 2, 5, 2, 1, 2, 0, 0, 3, 7, 7, 0, 0, 0, 0,   // 0x70: status.line.on .. init.disk
+    0, 1, 3, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1,   // 0x80: restart.game .. set.game.id
+    1, 0, 0, 3, 3, 0, 3, 4, 4, 1, 5, 2, 1, 2, 0, 1,   // 0x90: log .. enable.item
+    1, 0, 1, 0, 0, 2, 2, 2, 2, 0, 1, 0, 0, 0, 1, 1,   // 0xA0: disable.item .. discard.sound
+    0, 1, 0, 4, 2, 0, 0,                              // 0xB0: hide.mouse .. adj.ego.move.to.x.y
+  ];
+
+  // The number of argument bytes of each condition, 0 to 18; said (14) takes a count of words, then the words.
+  const COND_ARGS: u8[19] = [0, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 5, 1, 0, 0, 2, 5, 5, 5];
+
+  // The 16 colours of the EGA, as 0xRRGGBB.
+  const EGA: u24[16] = [
+    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+    0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
+  ];
+
+  // ----- state ----------------------------------------------------------------------------------------------------
+
+  mem logdir: u8[768];      // LOGDIR: 3 bytes for each logic
+  mem picdir: u8[768];      // PICDIR
+  mem viewdir: u8[768];     // VIEWDIR
+  mem snddir: u8[768];      // SNDDIR
+  mem vol0: u8[VOLUME];     // VOL.0
+  mem vol1: u8[VOLUME];     // VOL.1
+  mem vol2: u8[VOLUME];     // VOL.2
+  mem vol3: u8[VOLUME];     // VOL.3
+
+  mem vars: u8[256];
+  mem flags: u1[256];
+  mem vis: u4[26880];       // the picture's visual screen, 160 x 168
+  mem pri: u4[26880];       // its priority screen
+  mem fb: u24[64000];       // the screen, 320 x 200: each pixel of the picture is two pixels wide, from row 8
+
+  // The logics that called the running one: each one's volume, where it continues, and its number.
+  mem cs_vol: u2[32];
+  mem cs_pc: u20[32];
+  mem cs_ln: u8[32];
+
+  // The pixels that a fill has still to visit, each as y * 160 + x.
+  mem fstack: u15[131072];
+
+  reg booted: u1;
+  reg mode: u3;
+  reg slot: u15;            // the tick within the frame
+  reg since: u32;           // ticks since the interpreter cycle began
+  reg second: u32;          // ticks since the clock in variables 11 to 14 last counted a second
+  reg rnd: u32;             // xorshift generator
+
+  // The running logic.
+  reg ln: u8;               // its number
+  reg lvol: u2;             // its volume
+  reg pc: u20;              // where its next command is in that volume
+  reg depth: u6;            // the logics that called it
+
+  // Testing the conditions of an if.
+  reg cp: u20;              // the next condition
+  reg c_all: u1;            // every condition so far is true
+  reg c_in_or: u1;          // inside a group of conditions joined by "or"
+  reg c_any: u1;            //   one of the group's conditions is true
+  reg c_not: u1;            // the next condition is negated
+
+  // Drawing a picture.
+  reg pvol: u2;             // the volume of its commands
+  reg pp: u20;              // the next byte of its commands
+  reg pcmd: u8;             // the command whose coordinates follow
+  reg pstage: u2;           // which byte of the command's coordinates is next
+  reg pnx: u8;              // a coordinate read and not yet used
+  reg pfirst: u1;           // the command has drawn no line yet
+  reg pcorner: u1;          // the next corner changes y
+  reg pcx: u8;              // the pen's position
+  reg pcy: u8;
+  reg pen: u8;              // F9's pen: bit 5 splatter, bit 4 rectangle, bits 2..0 size
+  reg vis_on: u1;
+  reg pri_on: u1;
+  reg vcol: u4;
+  reg pcol: u4;
+  reg row: u8;              // the row that CLEAR or SHOW does next
+  reg then_pic: u1;         // CLEAR is followed by drawing
+
+  // A line being drawn (drawn in the way the community's specifications describe for Sierra's interpreter).
+  reg lx: u8;
+  reg ly: u8;
+  reg ldx: u8;              // the distances, and whether x or y decreases
+  reg ldy: u8;
+  reg lnx: u1;
+  reg lny: u1;
+  reg lex: u9;              // the accumulated errors
+  reg ley: u9;
+  reg ldet: u8;
+  reg li: u8;               // the pixels still to draw
+
+  reg fsp: u18;             // the pixels in fstack
+
+  comb {
+    frame = slot == 0;
+  }
+
+  // ----- resources ------------------------------------------------------------------------------------------------
+
+  fn vol_byte(v: u2, a: u20) -> u8 {
+    let i: u19 = a[18:0];
+    match v {
+      0 => { return vol0[i]; }
+      1 => { return vol1[i]; }
+      2 => { return vol2[i]; }
+      _ => { return vol3[i]; }
+    }
+  }
+
+  // The 3 bytes of a directory entry: the volume in the top 4 bits, then the offset of the resource's header in it.
+  // 0xFFFFFF: there is no such resource.
+  fn entry(dir: u2, n: u8) -> u24 {
+    let i: u10 = zext(n, 10) * 3;
+    match dir {
+      0 => { return cat(logdir[i], logdir[i + 1], logdir[i + 2]); }
+      1 => { return cat(picdir[i], picdir[i + 1], picdir[i + 2]); }
+      2 => { return cat(viewdir[i], viewdir[i + 1], viewdir[i + 2]); }
+      _ => { return cat(snddir[i], snddir[i + 1], snddir[i + 2]); }
+    }
+  }
+
+  // A resource's data begins after its 5-byte header: 0x12, 0x34, its volume and its length.
+  fn data_at(e: u24) -> u20 {
+    return e[19:0] + 5;
+  }
+
+  // ----- variables, flags and the random generator -----------------------------------------------------------------
+
+  proc set_var(v: u8, x: u8) {
+    vars[v] = x;
+  }
+
+  proc next_random() {
+    var x: u32 = rnd;
+    x = x ^ (x << 13);
+    x = x ^ (x >> 17);
+    x = x ^ (x << 5);
+    rnd = x;
+  }
+
+  // ----- logics ---------------------------------------------------------------------------------------------------
+
+  fn code(a: u20) -> u8 {
+    return vol_byte(lvol, a);
+  }
+
+  fn arg(k: u3) -> u8 {
+    return code(pc + 1 + zext(k, 20));
+  }
+
+  // call: logic n runs, and the running logic continues after the call when it returns. A logic that has no entry
+  // is not run.
+  proc call(n: u8) {
+    let e: u24 = entry(0, n);
+    if e == 0xFFFFFF || depth == 31 {
+      return;
+    }
+    cs_vol[depth[4:0]] = lvol;
+    cs_pc[depth[4:0]] = pc;
+    cs_ln[depth[4:0]] = ln;
+    depth = depth + 1;
+    ln = n;
+    lvol = e[21:20];
+    // A logic's code follows the 2-byte offset of its messages.
+    pc = data_at(e) + 2;
+  }
+
+  proc ret() {
+    if depth == 0 {
+      end_cycle();
+      return;
+    }
+    depth = depth - 1;
+    lvol = cs_vol[depth[4:0]];
+    pc = cs_pc[depth[4:0]];
+    ln = cs_ln[depth[4:0]];
+  }
+
+  // The start of an interpreter cycle: logic 0 runs.
+  proc start_cycle() {
+    since = 0;
+    depth = 0;
+    let e: u24 = entry(0, 0);
+    if e == 0xFFFFFF {
+      mode = HALT;
+      return;
+    }
+    ln = 0;
+    lvol = e[21:20];
+    pc = data_at(e) + 2;
+    mode = LOGIC;
+  }
+
+  // The end of a cycle, when logic 0 returns: the flags that last for one cycle are reset.
+  proc end_cycle() {
+    flags[2] = 0;   // the player has entered a command
+    flags[4] = 0;   // said has accepted the command
+    flags[5] = 0;   // a new room has just been entered
+    flags[11] = 0;  // logic 0 is running for the first time
+    mode = WAIT;
+  }
+
+  // new.room: the variables of the room are set, and logic 0 runs again at once, in the same cycle.
+  proc new_room(n: u8) {
+    vars[1] = vars[0];   // the previous room
+    vars[0] = n;
+    vars[4] = 0;
+    vars[5] = 0;
+    vars[9] = 0;
+    vars[2] = 0;
+    flags[2] = 0;
+    flags[5] = 1;
+    start_cycle();
+  }
+
+  // One condition: its code is b and its arguments start at a.
+  fn test(b: u8, a: u20) -> u1 {
+    let x: u8 = code(a);
+    let y: u8 = code(a + 1);
+    match b {
+      1 => { return vars[x] == y; }
+      2 => { return vars[x] == vars[y]; }
+      3 => { return vars[x] < y; }
+      4 => { return vars[x] < vars[y]; }
+      5 => { return vars[x] > y; }
+      6 => { return vars[x] > vars[y]; }
+      7 => { return flags[x]; }
+      8 => { return flags[vars[x]]; }
+      _ => { return 0; }
+    }
+  }
+
+  proc cond_step() {
+    let b: u8 = code(cp);
+    if b == 0xFF {
+      let after: u20 = cp + 3;
+      let off: u16 = cat(code(cp + 2), code(cp + 1));
+      pc = c_all == 1 ? after : after + zext(off, 20);
+      mode = LOGIC;
+    } else if b == 0xFD {
+      c_not = ~c_not;
+      cp = cp + 1;
+    } else if b == 0xFC {
+      if c_in_or == 0 {
+        c_in_or = 1;
+        c_any = 0;
+      } else {
+        c_in_or = 0;
+        c_all = c_all & c_any;
+      }
+      cp = cp + 1;
+    } else {
+      let v: u1 = test(b, cp + 1) ^ c_not;
+      c_not = 0;
+      if c_in_or == 1 {
+        c_any = c_any | v;
+      } else {
+        c_all = c_all & v;
+      }
+      if b == 14 {
+        cp = cp + 2 + zext(code(cp + 1), 20) * 2;
+      } else if b < 19 {
+        cp = cp + 1 + zext(COND_ARGS[b[4:0]], 20);
+      } else {
+        mode = HALT;
+      }
+    }
+  }
+
+  proc logic_step() {
+    let op: u8 = code(pc);
+    if op == 0xFF {
+      cp = pc + 1;
+      c_all = 1;
+      c_in_or = 0;
+      c_any = 0;
+      c_not = 0;
+      mode = COND;
+      return;
+    }
+    if op == 0xFE {
+      let off: u16 = cat(code(pc + 2), code(pc + 1));
+      pc = pc + 3 + sext(off, 20);
+      return;
+    }
+    if op > 182 {
+      mode = HALT;
+      return;
+    }
+    let a0: u8 = arg(0);
+    let a1: u8 = arg(1);
+    let a2: u8 = arg(2);
+    let next: u20 = pc + 1 + zext(ARGS[op], 20);
+    pc = next;
+    match op {
+      0x00 => { ret(); }
+      0x01 => { if vars[a0] != 255 { vars[a0] = vars[a0] + 1; } }
+      0x02 => { if vars[a0] != 0 { vars[a0] = vars[a0] - 1; } }
+      0x03 => { vars[a0] = a1; }
+      0x04 => { vars[a0] = vars[a1]; }
+      0x05 => { vars[a0] = vars[a0] + a1; }
+      0x06 => { vars[a0] = vars[a0] + vars[a1]; }
+      0x07 => { vars[a0] = vars[a0] - a1; }
+      0x08 => { vars[a0] = vars[a0] - vars[a1]; }
+      0x09 => { vars[vars[a0]] = vars[a1]; }
+      0x0A => { vars[a0] = vars[vars[a1]]; }
+      0x0B => { vars[vars[a0]] = a1; }
+      0x0C => { flags[a0] = 1; }
+      0x0D => { flags[a0] = 0; }
+      0x0E => { flags[a0] = ~flags[a0]; }
+      0x0F => { flags[vars[a0]] = 1; }
+      0x10 => { flags[vars[a0]] = 0; }
+      0x11 => { flags[vars[a0]] = ~flags[vars[a0]]; }
+      0x12 => { new_room(a0); }
+      0x13 => { new_room(vars[a0]); }
+      0x16 => { call(a0); }
+      0x17 => { call(vars[a0]); }
+      0x19 => { start_picture(vars[a0], 1); }
+      0x1A => { row = 0; mode = SHOW; }
+      0x1C => { start_picture(vars[a0], 0); }
+      0x82 => {
+        next_random();
+        let span: u16 = zext(a1, 16) - zext(a0, 16) + 1;
+        vars[a2] = a0 + (span == 0 ? 0 : (rnd[15:0] % span)[7:0]);
+      }
+      0xA5 => { vars[a0] = vars[a0] * a1; }
+      0xA6 => { vars[a0] = vars[a0] * vars[a1]; }
+      0xA7 => { if a1 != 0 { vars[a0] = vars[a0] / a1; } }
+      0xA8 => { if vars[a1] != 0 { vars[a0] = vars[a0] / vars[a1]; } }
+      _ => {}
+    }
+  }
+
+  // ----- pictures -------------------------------------------------------------------------------------------------
+
+  // draw.pic (clear 1) or overlay.pic (clear 0) of picture n; a picture that has no entry is not drawn.
+  proc start_picture(n: u8, clear: u1) {
+    let e: u24 = entry(1, n);
+    if e == 0xFFFFFF {
+      return;
+    }
+    pvol = e[21:20];
+    pp = data_at(e);
+    pcmd = 0;
+    vis_on = 0;
+    pri_on = 0;
+    vcol = 15;
+    pcol = 4;
+    pen = 0;
+    li = 0;
+    fsp = 0;
+    row = 0;
+    then_pic = 1;
+    mode = clear == 1 ? CLEAR : PIC;
+  }
+
+  fn at(x: u8, y: u8) -> u15 {
+    return zext(y, 15) * 160 + zext(x, 15);
+  }
+
+  proc plot(x: u8, y: u8) {
+    let i: u15 = at(x, y);
+    if vis_on == 1 { vis[i] = vcol; }
+    if pri_on == 1 { pri[i] = pcol; }
+  }
+
+  fn cx(b: u8) -> u8 { return b > 159 ? 159 : b; }
+  fn cy(b: u8) -> u8 { return b > 167 ? 167 : b; }
+
+  // Starts a line from the pen's position to (x, y), and moves the pen there.
+  proc line_to(x: u8, y: u8) {
+    lx = pcx;
+    ly = pcy;
+    lnx = x < pcx;
+    lny = y < pcy;
+    ldx = x < pcx ? pcx - x : x - pcx;
+    ldy = y < pcy ? pcy - y : y - pcy;
+    if ldy > ldx {
+      li = ldy;
+      ldet = ldy;
+      lex = zext(ldy, 9) >> 1;
+      ley = 0;
+    } else {
+      li = ldx;
+      ldet = ldx;
+      lex = 0;
+      ley = zext(ldx, 9) >> 1;
+    }
+    plot(pcx, pcy);
+    pcx = x;
+    pcy = y;
+  }
+
+  proc line_step() {
+    var ey: u9 = ley + zext(ldy, 9);
+    var y: u8 = ly;
+    if ey >= zext(ldet, 9) {
+      ey = ey - zext(ldet, 9);
+      y = lny == 1 ? y - 1 : y + 1;
+    }
+    var ex: u9 = lex + zext(ldx, 9);
+    var x: u8 = lx;
+    if ex >= zext(ldet, 9) {
+      ex = ex - zext(ldet, 9);
+      x = lnx == 1 ? x - 1 : x + 1;
+    }
+    ley = ey;
+    lex = ex;
+    lx = x;
+    ly = y;
+    plot(x, y);
+    li = li - 1;
+  }
+
+  // Whether a fill colours pixel i: with the visual screen on, the white pixels (and none when the colour is white);
+  // with only the priority screen on, the red pixels of it.
+  fn fillable(i: u15) -> u1 {
+    if vis_on == 1 {
+      return vcol != 15 && vis[i] == 15;
+    }
+    return pri_on == 1 && pri[i] == 4;
+  }
+
+  proc push(i: u15) {
+    if fsp[17] == 0 {
+      fstack[fsp[16:0]] = i;
+      fsp = fsp + 1;
+    }
+  }
+
+  proc fill_step() {
+    fsp = fsp - 1;
+    let i: u15 = fstack[fsp[16:0]];
+    if fillable(i) == 0 {
+      return;
+    }
+    if vis_on == 1 { vis[i] = vcol; }
+    if pri_on == 1 { pri[i] = pcol; }
+    let x: u8 = (i % 160)[7:0];
+    let y: u8 = (i / 160)[7:0];
+    if x > 0 { push(i - 1); }
+    if x < 159 { push(i + 1); }
+    if y > 0 { push(i - 160); }
+    if y < 167 { push(i + 160); }
+  }
+
+  // The coordinate bytes of the command pcmd, one byte b at a time.
+  proc pic_data(b: u8) {
+    if pcmd == 0xF4 || pcmd == 0xF5 {
+      if pstage == 0 {
+        pnx = cx(b);
+        pstage = 1;
+      } else if pstage == 1 {
+        pcx = pnx;
+        pcy = cy(b);
+        plot(pcx, pcy);
+        pcorner = pcmd == 0xF4;
+        pstage = 2;
+      } else {
+        if pcorner == 1 {
+          line_to(pcx, cy(b));
+        } else {
+          line_to(cx(b), pcy);
+        }
+        pcorner = ~pcorner;
+      }
+    } else if pcmd == 0xF6 {
+      if pstage == 0 {
+        pnx = cx(b);
+        pstage = 1;
+      } else {
+        if pfirst == 1 {
+          pcx = pnx;
+          pcy = cy(b);
+          plot(pcx, pcy);
+          pfirst = 0;
+        } else {
+          line_to(pnx, cy(b));
+        }
+        pstage = 0;
+      }
+    } else if pcmd == 0xF7 {
+      if pstage == 0 {
+        pnx = cx(b);
+        pstage = 1;
+      } else if pstage == 1 {
+        pcx = pnx;
+        pcy = cy(b);
+        plot(pcx, pcy);
+        pstage = 2;
+      } else {
+        let dx: u8 = zext(b[6:4], 8);
+        let dy: u8 = zext(b[2:0], 8);
+        let x: u8 = b[7] == 1 ? (dx > pcx ? 0 : pcx - dx) : cx(pcx + dx);
+        let y: u8 = b[3] == 1 ? (dy > pcy ? 0 : pcy - dy) : cy(pcy + dy);
+        line_to(x, y);
+      }
+    } else if pcmd == 0xF8 {
+      if pstage == 0 {
+        pnx = cx(b);
+        pstage = 1;
+      } else {
+        let i: u15 = at(pnx, cy(b));
+        if (vis_on == 1 || pri_on == 1) && fillable(i) == 1 {
+          push(i);
+        }
+        pstage = 0;
+      }
+    } else if pcmd == 0xFA {
+      // With splatter, each point is a texture byte, then x and y; the brush is drawn as one pixel.
+      if pstage == 0 && pen[5] == 1 {
+        pstage = 1;
+      } else if pstage != 2 {
+        pnx = cx(b);
+        pstage = 2;
+      } else {
+        pcx = pnx;
+        pcy = cy(b);
+        plot(pcx, pcy);
+        pstage = 0;
+      }
+    }
+  }
+
+  proc pic_step() {
+    if li != 0 {
+      line_step();
+      return;
+    }
+    if fsp != 0 {
+      fill_step();
+      return;
+    }
+    let b: u8 = vol_byte(pvol, pp);
+    pp = pp + 1;
+    if b < 0xF0 {
+      pic_data(b);
+      return;
+    }
+    pcmd = b;
+    pstage = 0;
+    pfirst = 1;
+    let c: u8 = vol_byte(pvol, pp);
+    match b {
+      0xF0 => { vcol = c[3:0]; vis_on = 1; pp = pp + 1; pcmd = 0; }
+      0xF1 => { vis_on = 0; pcmd = 0; }
+      0xF2 => { pcol = c[3:0]; pri_on = 1; pp = pp + 1; pcmd = 0; }
+      0xF3 => { pri_on = 0; pcmd = 0; }
+      0xF9 => { pen = c; pp = pp + 1; pcmd = 0; }
+      0xFF => { mode = LOGIC; }
+      _ => {}
+    }
+  }
+
+  // One row of CLEAR (the visual screen white, the priority screen red) or of SHOW (the picture to the screen).
+  proc clear_row() {
+    let base: u15 = zext(row, 15) * 160;
+    for x: u8 in 0..160 {
+      vis[base + zext(x, 15)] = 15;
+      pri[base + zext(x, 15)] = 4;
+    }
+    if row == 167 {
+      mode = then_pic == 1 ? PIC : LOGIC;
+    }
+    row = row + 1;
+  }
+
+  proc show_row() {
+    let base: u15 = zext(row, 15) * 160;
+    let dst: u16 = (zext(row, 16) + 8) * 320;
+    for x: u9 in 0..160 {
+      let c: u24 = EGA[vis[base + zext(x, 15)]];
+      fb[dst + zext(x, 16) * 2] = c;
+      fb[dst + zext(x, 16) * 2 + 1] = c;
+    }
+    if row == 167 {
+      mode = LOGIC;
+    }
+    row = row + 1;
+  }
+
+  // ----- the machine ----------------------------------------------------------------------------------------------
+
+  proc boot() {
+    rnd = cat(entropy, entropy) | 1;
+    vars[20] = 0;    // the computer: an IBM PC
+    vars[22] = 1;    // the sound: the PC's speaker
+    vars[23] = 15;   // the volume
+    vars[24] = 41;   // the longest line of input
+    vars[26] = 3;    // the monitor: EGA
+    flags[11] = 1;   // logic 0 runs for the first time
+    booted = 1;
+    new_room(0);
+  }
+
+  proc clock() {
+    if second == CLOCK - 1 {
+      second = 0;
+      if vars[11] == 59 {
+        vars[11] = 0;
+        if vars[12] == 59 {
+          vars[12] = 0;
+          if vars[13] == 23 {
+            vars[13] = 0;
+            vars[14] = vars[14] + 1;
+          } else {
+            vars[13] = vars[13] + 1;
+          }
+        } else {
+          vars[12] = vars[12] + 1;
+        }
+      } else {
+        vars[11] = vars[11] + 1;
+      }
+    } else {
+      second = second + 1;
+    }
+  }
+
+  tick {
+    if booted == 0 {
+      boot();
+    } else if mode == WAIT {
+      if since >= zext(vars[10], 32) * TWENTIETH {
+        start_cycle();
+      }
+    } else if mode == LOGIC {
+      logic_step();
+    } else if mode == COND {
+      cond_step();
+    } else if mode == PIC {
+      pic_step();
+    } else if mode == CLEAR {
+      clear_row();
+    } else if mode == SHOW {
+      show_row();
+    }
+    if booted == 1 {
+      clock();
+    }
+    since = since + 1;
+    slot = slot == FRAME_TICKS[14:0] - 1 ? 0 : slot + 1;
+  }
+}
+
+// An AGI game of version 2, from the files the person supplies.
+component agi_v2 {
+  in entropy: u16;
+  inst a: agi;
+
+  host clock main(ticks = 1200000);
+  host video screen(memory = a.fb, width = 320, height = 200, frame = a.frame);
+  host media logdir(memory = a.logdir);
+  host media picdir(memory = a.picdir);
+  host media viewdir(memory = a.viewdir);
+  host media snddir(memory = a.snddir);
+  host media vol0(memory = a.vol0);
+  host media vol1(memory = a.vol1);
+  host media vol2(memory = a.vol2);
+  host media vol3(memory = a.vol3, optional = 1);
+
+  comb {
+    a.entropy = entropy;
+  }
+}
