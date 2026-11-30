@@ -1,0 +1,303 @@
+// The IBM Enhanced Graphics Adapter (EGA) with 256 KiB, on an 8-bit expansion slot: four bit planes of 64 KiB, its
+// sequencer, graphics controller, attribute controller and CRT controller, and the option ROM the person supplies.
+//
+// Source: the IBM Enhanced Graphics Adapter technical reference (1984). One tick is one clock of the IBM PC's
+// processor (4.77 MHz): three dots of 14.318 MHz. The display is driven as for the IBM Color Display, at 200 lines:
+// 304 ticks a line, 262 lines a frame, lines 0 to 199 shown, each drawn one cell of 8 dots in each of the line's
+// first 80 ticks from the planes and registers as they are then; `screen` is 640 x 200 pixels.
+//
+// The slot: `addr`, `data` and the strobes `ior`, `iow`, `memr`, `memw` are the bus's; `hit` says that the card
+// answers the access on the bus, with `dout`. Ports (colour addresses): 3C0h the attribute controller (index then
+// data, the order reset by reading 3DAh; index bit 5 turns the display on); 3C2h the miscellaneous output (write) and
+// input status 0 (read: bit 4 the configuration switch that output bits 3..2 select); 3C4h/3C5h the sequencer; 3CEh/
+// 3CFh the graphics controller; 3D4h/3D5h the CRT controller; 3DAh input status 1 (bit 0: the beam is outside the
+// picture; bit 3: vertical retrace). Memory: the planes in the window that graphics register 6 bits 3..2 select
+// (A0000h for 128 KiB, A0000h, B0000h or B8000h for 64 or 32 KiB), and the ROM at C0000h-C3FFFh.
+//
+// Writes (on the rise of `memw`): with sequencer register 4 bit 2 clear (odd/even), an even address writes plane 0
+// or 2 and an odd one plane 1 or 3, at the address with bit 0 clear; otherwise every plane that the map mask (sequencer
+// register 2) enables. Write mode 0 rotates the byte, takes set/reset where it is enabled, applies the logical
+// operation with the latch (none, AND, OR, XOR) and keeps the latch's bits that the bit mask clears; mode 1 writes the
+// latches; mode 2 takes each plane's byte from the written byte's bit of that plane, then as mode 0. Reads load the
+// four latches; read mode 0 gives the latch of the plane that graphics register 4 selects, and mode 1 a 1 for each
+// pixel whose colour, in the planes that graphics register 7 counts, is that of graphics register 2.
+//
+// The display: in graphics (graphics register 6 bit 0), each pixel's four plane bits, masked by the colour plane
+// enable, pick a palette register; in text, planes 0 and 1 give the character and attribute and plane 2 the font, 32
+// bytes a character, 8 lines a row. A row is the CRT controller's offset register times 2 bytes; the start address is
+// its registers 0Ch, 0Dh; with sequencer register 1 bit 3 set, each pixel is two dots wide. At 200 lines a palette
+// register's bits 0, 1, 2 and 4 are blue, green, red and intensity, as the Color Display shows them (dark yellow as
+// brown).
+//
+// Not described yet: the 350-line modes (and the Enhanced Color Display's 64 colours), the light pen, the cursor's
+// shape, the CRT controller's timing registers, horizontal panning, splitting the screen, the monochrome addresses,
+// and the 64 and 128 KiB cards.
+
+component ega(SWITCHES: u4 = 0x9) {
+  in addr: u20;
+  in data: u8;
+  in ior: u1;
+  in iow: u1;
+  in memr: u1;
+  in memw: u1;
+  out hit: u1;
+  out dout: u8;
+  out frame: u1;
+
+  const RGBI: u24[16] = [
+    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+    0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
+  ];
+
+  mem vram: u8[262144];    // plane p at p * 65536
+  mem rom: u8[16384];      // the option ROM, from the person
+  mem seq: u8[5];
+  mem gc: u8[9];
+  mem attr: u8[20];
+  mem crtc: u8[25];
+  mem latch: u8[4];
+  mem screen: u24[128000];
+  reg seq_index: u3;
+  reg gc_index: u4;
+  reg attr_index: u5;
+  reg attr_data: u1;       // the next write to 3C0h is data
+  reg display_on: u1;      // attribute index bit 5
+  reg crtc_index: u5;
+  reg misc: u8;
+  reg x: u9;
+  reg y: u9;
+  reg frames: u5;
+  reg iow_last: u1;
+  reg ior_last: u1;
+  reg memw_last: u1;
+  reg memr_last: u1;
+
+  // The offset in the planes of a memory address, and whether the window holds it.
+  fn window(a: u20) -> u17 {
+    let map: u2 = gc[6][3:2];
+    if map == 0 {
+      return a >= 0xA0000 && a < 0xC0000 ? cat(1'b1, a[15:0]) : 0;
+    }
+    if map == 1 {
+      return a >= 0xA0000 && a < 0xB0000 ? cat(1'b1, a[15:0]) : 0;
+    }
+    if map == 2 {
+      return a >= 0xB0000 && a < 0xB8000 ? cat(1'b1, 1'b0, a[14:0]) : 0;
+    }
+    return a >= 0xB8000 && a < 0xC0000 ? cat(1'b1, 1'b0, a[14:0]) : 0;
+  }
+
+  fn port(p: u10) -> u1 {
+    return p >= 0x3C0 && p <= 0x3DF;
+  }
+
+  fn plane(p: u2, off: u16) -> u8 {
+    return vram[cat(p, off)];
+  }
+
+  fn read_value() -> u8 {
+    if gc[5][3] == 0 {
+      return latch[gc[4][1:0]];
+    }
+    // Colour compare: a pixel's bit is 1 where every plane counted (colour don't care) matches.
+    var v: u8 = 0xFF;
+    for p: u3 in 0..4 {
+      if (gc[7] >> p)[0] == 1 {
+        let want: u8 = (gc[2] >> p)[0] == 1 ? 8'hFF : 8'h00;
+        v = v & ~(latch[p[1:0]] ^ want);
+      }
+    }
+    return v;
+  }
+
+  fn port_value(p: u10, vretrace: u1, outside: u1) -> u8 {
+    if p == 0x3DA {
+      return cat(4'h0, vretrace, 2'b00, outside);
+    }
+    if p == 0x3C2 {
+      return cat(3'b000, (SWITCHES >> misc[3:2])[0], 4'h0);
+    }
+    if p == 0x3C5 {
+      return seq[seq_index < 5 ? seq_index : 0];
+    }
+    if p == 0x3CF {
+      return gc[gc_index < 9 ? gc_index : 0];
+    }
+    if p == 0x3D5 {
+      return crtc[crtc_index < 25 ? crtc_index : 0];
+    }
+    return 0xFF;
+  }
+
+  comb {
+    let p: u10 = addr[9:0];
+    let w: u17 = window(addr);
+    let rom_hit: u1 = addr >= 0xC0000 && addr < 0xC4000;
+    let port_hit: u1 = ior == 1 && port(p);
+    hit = port_hit || (memr == 1 && (w[16] == 1 || rom_hit));
+    let outside: u1 = x >= 214 || y >= 200;
+    let vretrace: u1 = y >= 224 && y < 240;
+    let pv: u8 = port_value(p, vretrace, outside);
+    dout = port_hit == 1 ? pv : (rom_hit == 1 ? rom[addr[13:0]] : read_value());
+    frame = x == 0 && y == 0;
+  }
+
+  proc write_port(p: u10, v: u8) {
+    if p == 0x3C0 {
+      if attr_data == 0 {
+        attr_index = v[4:0];
+        display_on = v[5];
+      } else if attr_index < 20 {
+        attr[attr_index] = v;
+      }
+      attr_data = ~attr_data;
+    } else if p == 0x3C2 {
+      misc = v;
+    } else if p == 0x3C4 {
+      seq_index = v[2:0];
+    } else if p == 0x3C5 {
+      if seq_index < 5 {
+        seq[seq_index] = v;
+      }
+    } else if p == 0x3CE {
+      gc_index = v[3:0];
+    } else if p == 0x3CF {
+      if gc_index < 9 {
+        gc[gc_index] = v;
+      }
+    } else if p == 0x3D4 {
+      crtc_index = v[4:0];
+    } else if p == 0x3D5 {
+      if crtc_index < 25 {
+        crtc[crtc_index] = v;
+      }
+    }
+  }
+
+  fn logic(v: u8, l: u8) -> u8 {
+    match gc[3][4:3] {
+      0 => { return v; }
+      1 => { return v & l; }
+      2 => { return v | l; }
+      _ => { return v ^ l; }
+    }
+  }
+
+  proc write_mem(off: u16, v: u8) {
+    let mode: u2 = gc[5][1:0];
+    let n: u3 = gc[3][2:0];
+    let rotated: u8 = n == 0 ? v : ((v >> n) | (v << (4'd8 - zext(n, 4))));
+    let oddeven: u1 = seq[4][2] == 0;
+    let at: u16 = oddeven == 1 ? cat(off[15:1], 1'b0) : off;
+    for i: u3 in 0..4 {
+      let pl: u2 = i[1:0];
+      var enabled: u1 = (seq[2] >> pl)[0];
+      if oddeven == 1 {
+        enabled = enabled & (pl[0] == off[0]);
+      }
+      if enabled == 1 {
+        let l: u8 = latch[pl];
+        var x8: u8 = 0;
+        if mode == 1 {
+          x8 = l;
+        } else {
+          var src: u8 = rotated;
+          if mode == 2 {
+            src = (v >> pl)[0] == 1 ? 8'hFF : 8'h00;
+          } else if (gc[1] >> pl)[0] == 1 {
+            src = (gc[0] >> pl)[0] == 1 ? 8'hFF : 8'h00;
+          }
+          let r: u8 = logic(src, l);
+          x8 = oddeven == 1 ? v : ((r & gc[8]) | (l & ~gc[8]));
+        }
+        vram[cat(pl, at)] = x8;
+      }
+    }
+  }
+
+  // The colour of palette register i.
+  fn colour(i: u4) -> u24 {
+    let pal: u8 = attr[i];
+    return RGBI[cat(pal[4], pal[2], pal[1], pal[0])];
+  }
+
+  // The 8 dots of cell c (0 to 79) of line y.
+  proc cell(c: u7) {
+    let out_at: u17 = zext(y, 17) * 640 + zext(c, 17) * 8;
+    if display_on == 0 {
+      for k: u4 in 0..8 {
+        screen[out_at + zext(k, 17)] = 0;
+      }
+      return;
+    }
+    let start: u16 = cat(crtc[12], crtc[13]);
+    let row_bytes: u16 = zext(crtc[19], 16) << 1;
+    let wide: u1 = seq[1][3];
+    if gc[6][0] == 1 {
+      let byte: u16 = start + zext(y, 16) * row_bytes + (wide == 1 ? zext(c >> 1, 16) : zext(c, 16));
+      let enable: u4 = attr[18][3:0];
+      for k: u4 in 0..8 {
+        let dot: u3 = wide == 1 ? cat(c[0], k[2:1]) : k[2:0];
+        let b: u3 = 7 - dot;
+        let ci: u4 = cat((plane(3, byte) >> b)[0], (plane(2, byte) >> b)[0], (plane(1, byte) >> b)[0], (plane(0, byte) >> b)[0]) & enable;
+        screen[out_at + zext(k, 17)] = colour(ci);
+      }
+      return;
+    }
+    // Text: 8 lines a row; the character and attribute at the same offset of planes 0 and 1.
+    let col: u7 = wide == 1 ? c >> 1 : c;
+    let at: u16 = (start + zext(y[8:3], 16) * (row_bytes >> 1) + zext(col, 16)) << 1;
+    let ch: u8 = plane(0, at);
+    let a: u8 = plane(1, at);
+    let bits: u8 = plane(2, cat(3'b000, ch, 2'b00, y[2:0]));
+    let fg: u24 = colour(a[3:0]);
+    let bg: u24 = colour(attr[16][3] == 1 ? zext(a[6:4], 4) : a[7:4]);
+    let shown: u8 = attr[16][3] == 1 && a[7] == 1 && frames[4] == 1 ? 0 : bits;
+    for k: u4 in 0..8 {
+      let dot: u3 = wide == 1 ? cat(c[0], k[2:1]) : k[2:0];
+      screen[out_at + zext(k, 17)] = (shown >> (7 - dot))[0] == 1 ? fg : bg;
+    }
+  }
+
+  tick {
+    let p: u10 = addr[9:0];
+    if iow == 1 && iow_last == 0 && port(p) {
+      write_port(p, data);
+    }
+    if ior == 1 && ior_last == 0 && p == 0x3DA {
+      attr_data = 0;
+    }
+    let w: u17 = window(addr);
+    if memw == 1 && memw_last == 0 && w[16] == 1 {
+      write_mem(w[15:0], data);
+    }
+    if memr == 1 && memr_last == 0 && w[16] == 1 {
+      let off: u16 = seq[4][2] == 0 ? cat(w[15:1], 1'b0) : w[15:0];
+      for i: u3 in 0..4 {
+        latch[i[1:0]] = plane(i[1:0], off);
+      }
+      // Odd/even reads take the plane that the address's bit 0 selects.
+      if seq[4][2] == 0 {
+        latch[gc[4][1:0]] = plane(cat(gc[4][1], w[0]), off);
+      }
+    }
+    iow_last = iow;
+    ior_last = ior;
+    memw_last = memw;
+    memr_last = memr;
+    if y < 200 && x < 80 {
+      cell(x[6:0]);
+    }
+    if x == 303 {
+      x = 0;
+      if y == 261 {
+        y = 0;
+        frames = frames + 1;
+      } else {
+        y = y + 1;
+      }
+    } else {
+      x = x + 1;
+    }
+  }
+}

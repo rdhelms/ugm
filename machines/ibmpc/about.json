@@ -1,23 +1,45 @@
 {
   "machine": "ibmpc",
   "name": "IBM PC XT",
-  "summary": "IBM's personal computer of 1983, with its Color Graphics Adapter: the machine DOS and its games were made for. It runs the BIOS you supply.",
+  "summary": "IBM's personal computer of 1983, with a colour video card in its slot: the machine DOS and its games were made for. It runs the BIOS you supply.",
   "games": [],
   "parts": {
-    "ibm_pc_xt": {
-      "name": "IBM PC XT",
-      "about": "The system board: the 8088, its memory and BIOS, and the interrupt controller, timer, peripheral interface and DMA controller, with the CGA in a slot.",
+    "xt_board": {
+      "name": "XT system board",
+      "about": "The 8088, its memory and BIOS, and the interrupt controller, timer, peripheral interface, DMA controller and floppy disk controller, with a slot for a card.",
       "members": {
         "cpu": "Processor",
         "pic": "Interrupt controller",
         "pit": "Timer",
         "ppi": "Peripheral interface",
         "dma": "DMA controller",
-        "video": "Color Graphics Adapter",
+        "fdc": "Floppy disk controller",
         "ram": "Memory",
         "bios": "BIOS ROM",
-        "page": "DMA page registers",
-        "fdc": "Floppy disk controller"
+        "page": "DMA page registers"
+      }
+    },
+    "cga_card": {
+      "name": "CGA card",
+      "about": "The Color Graphics Adapter in a slot, answering at its memory and ports.",
+      "members": {
+        "video": "Color Graphics Adapter"
+      }
+    },
+    "ibm_pc_xt": {
+      "name": "IBM PC XT with CGA",
+      "about": "The system board with a Color Graphics Adapter in its slot.",
+      "members": {
+        "board": "System board",
+        "card": "Video card"
+      }
+    },
+    "ibm_pc_xt_ega": {
+      "name": "IBM PC XT with EGA",
+      "about": "The system board with an Enhanced Graphics Adapter in its slot.",
+      "members": {
+        "board": "System board",
+        "card": "Video card"
       }
     }
   }

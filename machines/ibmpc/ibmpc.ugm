@@ -1,14 +1,15 @@
-// The IBM PC XT (5160) with a Color Graphics Adapter: an 8088 at 4.77 MHz, 640 KiB of memory, the BIOS ROM the
-// person supplies at FE000h-FFFFFh, and the chips of the system board at their ports, wired as IBM wired them.
+// The IBM PC XT (5160): an 8088 at 4.77 MHz, 640 KiB of memory, the BIOS ROM the person supplies at FE000h-FFFFFh,
+// the chips of the system board at their ports, wired as IBM wired them, and an expansion slot with a video card: a
+// Color Graphics Adapter (ibm_pc_xt) or an Enhanced Graphics Adapter (ibm_pc_xt_ega).
 //
 // Source: the IBM Personal Computer XT Technical Reference (1983): the memory and port maps, the system board's
 // wiring of its chips, the DIP switches, and the keyboard interface. One tick is one clock of the processor; the
 // clock is 4,772,727 ticks a second (14.31818 MHz / 3, rounded down).
 //
-//   memory   00000h-9FFFFh RAM; B8000h-BFFFFh the CGA's 16 KiB (twice); FE000h-FFFFFh the BIOS; else reads FFh
+//   memory   00000h-9FFFFh RAM; FE000h-FFFFFh the BIOS; what the card answers; else reads FFh
 //   ports    000h-01Fh 8237 DMA; 020h-03Fh 8259 interrupts; 040h-05Fh 8253 timer; 060h-07Fh 8255; 080h-09Fh the
 //            DMA page registers (081h channel 2, 082h channel 3, 083h channel 1); 0A0h-0BFh the NMI mask (bit 7);
-//            3D0h-3DFh the CGA. Ports decode the low 10 address bits; ports nothing answers read FFh.
+//            what the card answers. Ports decode the low 10 address bits; ports nothing answers read FFh.
 //   timer    clocked at a quarter of the processor's clock (1.193 MHz); counter 0's output is interrupt 0;
 //            counter 1's rise asks DMA channel 0 for a refresh cycle; counter 2 is gated by port B bit 0, its
 //            output is read at port C bit 5 (the speaker, its output and port B bit 1, has no sound here yet).
@@ -29,14 +30,23 @@
 // Not described yet: the hard disk controller, the speaker's sound, the 8087, the parity checks, and the expansion
 // slots' other cards.
 
-component ibm_pc_xt {
+// The slot: the processor's accesses as an 8-bit expansion bus gives them to a card (`isa_*`, which a DMA cycle
+// does not drive), and the card's answer to a read (`card_hit`, `card_dout`).
+component xt_board {
   in keys: u84;
+  in card_hit: u1;
+  in card_dout: u8;
+  out isa_addr: u20;
+  out isa_data: u8;
+  out isa_ior: u1;
+  out isa_iow: u1;
+  out isa_memr: u1;
+  out isa_memw: u1;
   inst cpu: i8088;
   inst pic: i8259;
   inst pit: i8253;
   inst ppi: i8255;
   inst dma: i8237;
-  inst video: cga;
   inst fdc: upd765;
 
   const SW1: u8 = 0x6D;
@@ -58,14 +68,6 @@ component ibm_pc_xt {
   reg kheld: u84;          // the keys as the keyboard has reported them
   reg klow: u20;           // ticks the keyboard's clock has been held low
   reg kreset: u1;          // the keyboard owes AAh
-
-  host clock main(ticks = 4772727);
-  host video screen(memory = video.screen, width = 640, height = 200, frame = video.frame);
-  host media bios(memory = bios);
-  host media drive_a(memory = fdc.disk0, optional = 1);
-  host media drive_b(memory = fdc.disk1, optional = 1);
-  host keyboard typing(input = keys, chars = KEYCHARS);
-  host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
 
   fn in_range(p: u10, lo: u10, hi: u10) -> u1 {
     return p >= lo && p <= hi;
@@ -107,14 +109,12 @@ component ibm_pc_xt {
     ppi.pb_in = 0xFF;
     ppi.pc_in = cat(2'b00, pit.outs[2], 1'b0, ppi.pb[3] == 1 ? SW1[7:4] : SW1[3:0]);
 
-    let vmem: u1 = a >= 0xB8000 && a <= 0xBFFFF;
-    video.a = p[3:0];
-    video.rd = ior && in_range(p, 0x3D0, 0x3DF);
-    video.wr = iow && in_range(p, 0x3D0, 0x3DF);
-    video.din = d;
-    video.vaddr = a[13:0];
-    video.vwr = cpu.wr == 1 && cpu.io == 0 && vmem;
-    video.vdin = d;
+    isa_addr = a;
+    isa_data = d;
+    isa_ior = ior;
+    isa_iow = iow;
+    isa_memr = cpu.rd == 1 && cpu.io == 0;
+    isa_memw = cpu.wr == 1 && cpu.io == 0;
 
     // The DMA's address: its page register's 4 bits above its 16.
     let dch: u2 = dma.dack[1] == 1 ? 1 : (dma.dack[2] == 1 ? 2 : (dma.dack[3] == 1 ? 3 : 0));
@@ -132,9 +132,8 @@ component ibm_pc_xt {
     cpu.hold = dma.hrq;
 
     let port_in: u8 = p < 0x20 ? dma.dout : (in_range(p, 0x20, 0x3F) ? pic.dout : (in_range(p, 0x40, 0x5F) ? pit.dout :
-      (in_range(p, 0x60, 0x7F) ? ppi.dout : (in_range(p, 0x3D0, 0x3DF) ? video.dout :
-      (in_range(p, 0x3F0, 0x3F7) ? fdc.dout : 8'hFF)))));
-    let mem_in: u8 = a < 0xA0000 ? ram[a] : (vmem ? video.vdout : (a >= 0xFE000 ? bios[a[12:0]] : 8'hFF));
+      (in_range(p, 0x60, 0x7F) ? ppi.dout : (in_range(p, 0x3F0, 0x3F7) ? fdc.dout : (card_hit == 1 ? card_dout : 8'hFF)))));
+    let mem_in: u8 = a < 0xA0000 ? ram[a] : (a >= 0xFE000 ? bios[a[12:0]] : (card_hit == 1 ? card_dout : 8'hFF));
     cpu.din = cpu.inta == 1 ? pic.dout : (cpu.io == 1 ? port_in : mem_in);
   }
 
@@ -216,5 +215,91 @@ component ibm_pc_xt {
     }
     out1_last = out1;
     keyboard();
+  }
+}
+
+// A Color Graphics Adapter in a slot: its video memory at B8000h-BFFFFh (16 KiB, twice) and its ports at 3D0h-3DFh.
+component cga_card {
+  in addr: u20;
+  in data: u8;
+  in ior: u1;
+  in iow: u1;
+  in memr: u1;
+  in memw: u1;
+  out hit: u1;
+  out dout: u8;
+  out frame: u1;
+  inst video: cga;
+
+  comb {
+    let p: u10 = addr[9:0];
+    let ports: u1 = p >= 0x3D0 && p <= 0x3DF;
+    let vmem: u1 = addr >= 0xB8000;
+    video.a = p[3:0];
+    video.rd = ior && ports;
+    video.wr = iow && ports;
+    video.din = data;
+    video.vaddr = addr[13:0];
+    video.vwr = memw == 1 && vmem && addr < 0xC0000;
+    video.vdin = data;
+    hit = (ior == 1 && ports) || (memr == 1 && vmem && addr < 0xC0000);
+    dout = ior == 1 ? video.dout : video.vdout;
+    frame = video.frame;
+  }
+}
+
+// The IBM PC XT with a Color Graphics Adapter.
+component ibm_pc_xt {
+  in keys: u84;
+  inst board: xt_board;
+  inst card: cga_card;
+
+  host clock main(ticks = 4772727);
+  host video screen(memory = card.video.screen, width = 640, height = 200, frame = card.frame);
+  host media bios(memory = board.bios);
+  host media drive_a(memory = board.fdc.disk0, optional = 1);
+  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
+  host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
+
+  comb {
+    board.keys = keys;
+    card.addr = board.isa_addr;
+    card.data = board.isa_data;
+    card.ior = board.isa_ior;
+    card.iow = board.isa_iow;
+    card.memr = board.isa_memr;
+    card.memw = board.isa_memw;
+    board.card_hit = card.hit;
+    board.card_dout = card.dout;
+  }
+}
+
+// The IBM PC XT with an Enhanced Graphics Adapter, whose option ROM (at C0000h) the person supplies, and the IBM
+// Color Display.
+component ibm_pc_xt_ega {
+  in keys: u84;
+  inst board: xt_board;
+  inst card: ega;
+
+  host clock main(ticks = 4772727);
+  host video screen(memory = card.screen, width = 640, height = 200, frame = card.frame);
+  host media bios(memory = board.bios);
+  host media video_bios(memory = card.rom);
+  host media drive_a(memory = board.fdc.disk0, optional = 1);
+  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
+  host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
+
+  comb {
+    board.keys = keys;
+    card.addr = board.isa_addr;
+    card.data = board.isa_data;
+    card.ior = board.isa_ior;
+    card.iow = board.isa_iow;
+    card.memr = board.isa_memr;
+    card.memw = board.isa_memw;
+    board.card_hit = card.hit;
+    board.card_dout = card.dout;
   }
 }

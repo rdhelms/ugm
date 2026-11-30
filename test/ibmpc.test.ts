@@ -21,7 +21,7 @@ const GLABIOS_SHA256 = 'c2bc9ec1893c0ea4098433c862b97e546c4877c6a21c5bc23792ea2b
 // The text of the CGA's screen in 80-column text mode, one string per row.
 function screenText(s: Session): string[] {
   const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
-  const vram = m.memSlot('video.vram');
+  const vram = m.memSlot('card.video.vram');
   return Array.from({ length: 25 }, (_, r) => Array.from({ length: 80 }, (_, c) => {
     const ch = Number(m.memValue(vram, (r * 80 + c) * 2));
     return ch >= 32 && ch < 127 ? String.fromCharCode(ch) : ' ';
@@ -120,8 +120,8 @@ test('the IBM PC XT runs King\'s Quest I on Sierra\'s own interpreter, from Free
   press(56); // the space bar, at the title
   s.run(second * 25);
   const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
-  assert.equal(Number(m.reg('video.mode')), 0x2A, 'the CGA shows 320 x 200 graphics');
-  const vram = new Uint8Array(16384).map((_, i) => Number(m.memValue(m.memSlot('video.vram'), i)));
+  assert.equal(Number(m.reg('card.video.mode')), 0x2A, 'the CGA shows 320 x 200 graphics');
+  const vram = new Uint8Array(16384).map((_, i) => Number(m.memValue(m.memSlot('card.video.vram'), i)));
   assert.equal(sha256(vram), KQ1_ROOM_1);
 });
 
