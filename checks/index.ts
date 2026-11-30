@@ -5,6 +5,7 @@ import { m68000SingleStep, m68000SingleStepCompiled, m68000SingleStepClosure } f
 import { mos6502IsaSingleStep, mos6502SingleStep, mos6502SingleStepCompiled, mos6502SingleStepClosure, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
 import { mos6502Link } from './mos6502-link.ts';
+import { mos6502Discovered } from './mos6502-discovered.ts';
 import { sm83SingleStep, sm83SingleStepCompiled, sm83SingleStepClosure } from './sm83-singlestep.ts';
 import { cgbAcid2, cgbMooneye, dmgAcid2, dmgMooneye } from './game-boy-test-roms.ts';
 import { z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure } from './z80-singlestep.ts';
@@ -19,7 +20,7 @@ import { i8088SingleStep, i8088SingleStepClosure, i8088SingleStepCompiled } from
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 export const CHECKS: Check[] = [
-  mos6502SingleStep, mos6502IsaSingleStep, mos6502SingleStepCompiled, mos6502SingleStepClosure, mos6502Link, nes6502SingleStep,
+  mos6502SingleStep, mos6502IsaSingleStep, mos6502SingleStepCompiled, mos6502SingleStepClosure, mos6502Link, nes6502SingleStep, ...mos6502Discovered,
   accuracyCoin,
   z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure,
   m68000SingleStep, m68000SingleStepCompiled, m68000SingleStepClosure,
