@@ -40,6 +40,10 @@ export const KQ1: OwnFile[] = [
 // The video memory of the first room, as Sierra's interpreter drew it when this check was written.
 export const KQ1_ROOM_1 = 'dbaf35f6300af4a98ed8eddd289103046494f4a4ca36de6d4cbb0738c054047e';
 
+// On the EGA: the first 8000 bytes of each plane in the first room, as Sierra's interpreter drew them when this check
+// was written.
+export const KQ1_EGA_ROOM_1 = '5a42b02af0300905126abd24967b23ab0277a73b6625104165424d804f8c78d1';
+
 // TONE.COM: reads one byte from DATA\FILL.BIN through DOS, sets the CGA's 320 x 200 four-colour mode through the
 // BIOS, fills the even lines' half of video memory (8000 bytes from B800:0000) with that byte, and sounds the speaker
 // at 1,193,182 / 2712 = 440.0 Hz; then waits. When DOS cannot open the file, it ends with exit code 1 instead.

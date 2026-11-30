@@ -16,6 +16,14 @@
       "sha256": "45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a"
     }
   },
+  "made": {
+    "ega_bios": {
+      "name": "UGM's EGA BIOS",
+      "about": "UGM's own BIOS for the Enhanced Graphics Adapter, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/egabios.ts",
+      "export": "egaBios"
+    }
+  },
   "setups": [
     {
       "name": "A DOS game",
@@ -24,6 +32,25 @@
       "command": "The command that starts the game from drive B, such as the name of its .COM or .EXE file; with none, DOS waits at drive B's prompt",
       "storages": {
         "bios": { "file": "glabios" },
+        "drive_a": {
+          "file": "freedos",
+          "entry": "720k/x86BOOT.img",
+          "write": {
+            "FDCONFIG.SYS": "FILES=20\r\nBUFFERS=20\r\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\r\n",
+            "AUTOEXEC.BAT": "@echo off\r\nB:\r\n{command}\r\n"
+          }
+        },
+        "drive_b": { "folder": true }
+      }
+    },
+    {
+      "name": "A DOS game in 16 colours",
+      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, with UGM's own EGA BIOS for the Enhanced Graphics Adapter, and FreeDOS runs your command from drive B, which holds the files of the folder you open.",
+      "roots": ["ibm_pc_xt_ega"],
+      "command": "The command that starts the game from drive B, such as the name of its .COM or .EXE file; with none, DOS waits at drive B's prompt",
+      "storages": {
+        "bios": { "file": "glabios" },
+        "video_bios": { "made": "ega_bios" },
         "drive_a": {
           "file": "freedos",
           "entry": "720k/x86BOOT.img",

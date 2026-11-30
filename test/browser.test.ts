@@ -19,7 +19,7 @@ import { compiled } from '../src/compile.ts';
 import { makeStorages, type FolderFile } from '../web/setup.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
-import { FREEDOS, GLABIOS, KQ1, KQ1_ROOM_1, TONE_SECONDS, toneFolder } from './ibmpc.ts';
+import { FREEDOS, GLABIOS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, TONE_SECONDS, toneFolder } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1092,18 +1092,28 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
     return dir;
   };
 
-  // Opens the IBM PC XT, supplies the setup's files, opens the folder, gives the command, and starts the machine
-  // paused at its first tick. Returns the page and the content the page's storages must hold.
-  async function setUp(context: BrowserContext, folder: string, files: FolderFile[], command: string) {
+  // The setups of machines/ibmpc/setups.json, as the build makes them.
+  const ibmpcSetups = () => machines().find((m) => m.name === 'ibmpc')!.setups!;
+
+  // Opens the IBM PC, chooses the setup, supplies the setup's files, opens the folder, gives the command, and starts
+  // the machine paused at its first tick. Returns the page.
+  async function setUp(context: BrowserContext, folder: string, files: FolderFile[], command: string, setup = 'A DOS game') {
     const page = await openApp(context, '?machine=ibmpc');
     assert.equal(await page.isVisible('#setup-panel'), true);
     assert.match((await page.textContent('#needs span'))!, /Set it up to play a DOS game/);
+    if (setup !== (await page.inputValue('#setup-choice'))) {
+      // The setup's machine opens, with its own setup panel.
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await page.selectOption('#setup-choice', setup);
+      await ready(page);
+      await page.waitForFunction((x) => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === x, setup);
+    }
     for (const [id, url] of [['glabios', GLABIOS], ['freedos', FREEDOS]]) {
       const bytes = await nodeEnv.fetch(url);
       const path = join(scratch, url.split('/').at(-1)!);
       writeFileSync(path, bytes);
       await page.setInputFiles(`input[data-setup-file="${id}"]`, path);
-      await page.waitForSelector(`#setup li[data-kept="true"] >> nth=${id === 'glabios' ? 0 : 1}`);
+      await page.waitForSelector(`#setup li[data-file="${id}"][data-kept="true"]`);
     }
     await page.setInputFiles('input[data-setup-folder]', writeFolder(folder, files));
     await page.waitForFunction((f) => document.getElementById('setup-folder')!.textContent!.startsWith(`${f}: `), folder);
@@ -1118,11 +1128,12 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
   }
 
   // The same machine in Node, from the content that the setup makes with the same files, folder and command.
-  async function nodeSession(files: FolderFile[], command: string): Promise<Session> {
-    const setups = machines().find((m) => m.name === 'ibmpc')!.setups!;
+  async function nodeSession(files: FolderFile[], command: string, name = 'A DOS game'): Promise<Session> {
+    const setups = ibmpcSetups();
+    const setup = setups.setups.find((x) => x.name === name)!;
     const supplied = new Map([['glabios', await nodeEnv.fetch(GLABIOS)], ['freedos', await nodeEnv.fetch(FREEDOS)]]);
-    const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
-    const made = await makeStorages(setups, setups.setups[0], (id) => supplied.get(id) ?? null, files, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+    const s = new Session(machineDesign(setup.roots[0], 'ibmpc'), compiled);
+    const made = await makeStorages(setups, setup, (id) => supplied.get(id) ?? null, files, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
     for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
     return s;
   }
@@ -1213,6 +1224,59 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
     const m = s.machine;
     const vram = new Uint8Array(16384).map((_, i) => Number(m.memValue(m.memSlot('card.video.vram'), i)));
     assert.equal(sha256(vram), KQ1_ROOM_1, 'the first room, as the Node check finds it');
+    await context.close();
+  });
+
+  test('the setup "A DOS game in 16 colours" opens the IBM PC XT with an EGA, whose BIOS UGM makes and the page brings, and it runs as it runs in Node', async () => {
+    const context = await technicalContext();
+    const page = await setUp(context, 'tone-ega', toneFolder(), 'TONE', 'A DOS game in 16 colours');
+    assert.match((await page.textContent('#setup li[data-made="ega_bios"]'))!, /UGM's EGA BIOS.*UGM makes it/);
+    const ticks = 4772727 * 10; // GLaBIOS's self-test, which finds the EGA through its BIOS, and FreeDOS starting
+    await step(page, ticks);
+    const { hash } = await stateAt(page, ticks);
+    const s = await nodeSession(toneFolder(), 'TONE', 'A DOS game in 16 colours');
+    s.run(ticks);
+    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
+    await context.close();
+  });
+
+  test('King\'s Quest I reaches its first room in the EGA\'s 16 colours in the page, as it does in Node (needs a copy)', async (t) => {
+    const files: FolderFile[] = [];
+    for (const f of KQ1) {
+      const bytes = await nodeEnv.own(f);
+      if (!bytes) {
+        t.skip(`this host holds no copy of King's Quest I's ${f.name}`);
+        return;
+      }
+      files.push({ path: f.name, bytes });
+    }
+    const context = await technicalContext();
+    const page = await setUp(context, 'kq1-ega', files, 'KQ1', 'A DOS game in 16 colours');
+    // As the Node check runs it: Esc at the interpreter's first screen, then the space bar at the title.
+    const second = 4772727;
+    const s = await nodeSession(files, 'KQ1', 'A DOS game in 16 colours');
+    const press = async (key: string, bit: number) => {
+      await page.keyboard.down(key);
+      s.setInput('keys', 1n << BigInt(bit));
+      await step(page, second / 5);
+      s.run(second / 5);
+      await page.keyboard.up(key);
+      s.setInput('keys', 0n);
+    };
+    await step(page, second * 22);
+    s.run(second * 22);
+    await press('Escape', 0);
+    await step(page, second * 20);
+    s.run(second * 20);
+    await press('Space', 56);
+    await step(page, second * 25);
+    s.run(second * 25);
+    assert.equal(await tickOf(page), s.tick);
+    const { hash } = await stateAt(page, s.tick);
+    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
+    const m = s.machine;
+    const planes = new Uint8Array(4 * 8000).map((_, i) => Number(m.memValue(m.memSlot('card.vram'), (i >> 13 << 16) | (i & 0x1FFF))));
+    assert.equal(sha256(planes), KQ1_EGA_ROOM_1, 'the first room, as the Node check finds it');
     await context.close();
   });
 });

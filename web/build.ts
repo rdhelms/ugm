@@ -123,11 +123,18 @@ export function aboutOf(dir: string): About {
   return about;
 }
 
-// A machine directory's setups.json, when it has one; its `machine` names the directory.
+// A machine directory's setups.json, when it has one, with the bytes of the media it says UGM makes; its `machine`
+// names the directory.
 export function setupsOf(dir: string): Setups | null {
   const file = join(dir, 'setups.json');
   if (!existsSync(file)) return null;
-  const setups = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file);
+  // A made medium's module runs here, in Node, when the site is built; the page gets the bytes it returns.
+  const make = (module: string, name: string): Uint8Array => {
+    const f = (createRequire(import.meta.url)(join(root, module)) as Record<string, unknown>)[name];
+    if (typeof f !== 'function') throw new Error(`${file}: ${module} has no function ${name}`);
+    return f() as Uint8Array;
+  };
+  const setups = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, make);
   if (setups.machine !== dir.split(/[\\/]/).at(-1)) throw new Error(`${file}: machine is "${setups.machine}", not the directory's name`);
   return setups;
 }

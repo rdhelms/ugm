@@ -10,10 +10,10 @@ import assert from 'node:assert/strict';
 import { Session, sha256 } from '../src/index.ts';
 import { unzip } from '../checks/formats.ts';
 import { allFiles, blank720k, writeFile } from '../web/fat.ts';
-import { folderFiles, makeStorages } from '../web/setup.ts';
+import { folderFiles, makeStorages, parseSetups } from '../web/setup.ts';
 import { setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
-import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, KQ1, KQ1_ROOM_1, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram } from './ibmpc.ts';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram } from './ibmpc.ts';
 import { egaBios } from '../checks/egabios.ts';
 import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
@@ -166,8 +166,6 @@ test('King\'s Quest I runs on Sierra\'s interpreter in the EGA\'s 16 colours, wi
   assert.equal(sha256(planes), KQ1_EGA_ROOM_1);
 });
 
-// The first 8000 bytes of each plane in the first room, as Sierra's interpreter drew them when this check was written.
-const KQ1_EGA_ROOM_1 = '5a42b02af0300905126abd24967b23ab0277a73b6625104165424d804f8c78d1';
 
 test('the speaker sounds counter 2 of the timer where port B lets it through: a program\'s 1000 Hz tone, as the host hears it', () => {
   // A ROM in place of a BIOS: it sets the 8255's ports (A and C in, B out), counter 2 to a square wave of
@@ -193,34 +191,52 @@ test('the speaker sounds counter 2 of the timer where port B lets it through: a 
   assert.ok(Math.abs(rises - 90) <= 1, `${rises} rises`);
 });
 
-// The setup "A DOS game" of machines/ibmpc/setups.json, with the files it names fetched from their publishers.
-async function dosSetup() {
+// A setup of machines/ibmpc/setups.json, by its name, with the files it names fetched from their publishers.
+async function dosSetup(name = 'A DOS game') {
   const setups = setupsOf(join(root, 'machines', 'ibmpc'))!;
-  const setup = setups.setups.find((s) => s.name === 'A DOS game')!;
+  const setup = setups.setups.find((s) => s.name === name)!;
   const files = new Map<string, Uint8Array>();
   for (const [id, url] of [['glabios', GLABIOS], ['freedos', FREEDOS]]) files.set(id, await nodeEnv.fetch(url));
   return { setups, setup, supplied: (id: string) => files.get(id) ?? null };
 }
 
-test('the setup "A DOS game" makes the disks that the checks of King\'s Quest I make, from the files it names and a folder', async () => {
-  const { setups, setup, supplied } = await dosSetup();
-  const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
-  const sizes = Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes]));
-  const folder = toneFolder();
-  const made = await makeStorages(setups, setup, supplied, folder, 'KQ1 -r', sizes);
-  const enc = (text: string) => new TextEncoder().encode(text.replace(/\n/g, '\r\n'));
-  let a = (await unzip(supplied('freedos')!)).get('720k/x86BOOT.img')!;
-  a = writeFile(a, 'FDCONFIG.SYS', enc('FILES=20\nBUFFERS=20\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\n'));
-  a = writeFile(a, 'AUTOEXEC.BAT', enc('@echo off\nB:\nKQ1 -r\n'));
-  assert.equal(sha256(made.drive_a), sha256(a));
-  assert.equal(sha256(made.bios), GLABIOS_SHA256);
-  let b = blank720k();
-  for (const f of folderFiles(folder).kept) b = writeFile(b, f.path, f.bytes);
-  assert.equal(sha256(made.drive_b), sha256(b));
-  assert.deepEqual(folderFiles(folder).left, ['Read me first.txt']);
-  assert.deepEqual(allFiles(made.drive_b), [{ path: 'DATA/FILL.BIN', size: 1 }, { path: 'TONE.COM', size: toneProgram().length }]);
-  await assert.rejects(makeStorages(setups, setup, (id) => (id === 'glabios' ? new Uint8Array(8192) : supplied(id)), folder, '', sizes), /not the one this setup names/);
-  await assert.rejects(makeStorages(setups, setup, supplied, [{ path: 'BIG.DAT', bytes: new Uint8Array(800000) }], '', sizes), /no room for BIG\.DAT/);
+// Each setup, on its machine, with the command of that machine's check of King's Quest I: the media that check makes
+// by hand, with a folder in place of the game's.
+for (const [name, machine, command] of [['A DOS game', 'ibm_pc_xt', 'KQ1 -r'], ['A DOS game in 16 colours', 'ibm_pc_xt_ega', 'KQ1']]) {
+  test(`the setup "${name}" makes the media that the check of King's Quest I on ${machine} makes, from the files it names and a folder`, async () => {
+    const { setups, setup, supplied } = await dosSetup(name);
+    assert.deepEqual(setup.roots, [machine]);
+    const s = new Session(machineDesign(machine, 'ibmpc'), compiled);
+    const sizes = Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes]));
+    const folder = toneFolder();
+    const made = await makeStorages(setups, setup, supplied, folder, command, sizes);
+    const enc = (text: string) => new TextEncoder().encode(text.replace(/\n/g, '\r\n'));
+    let a = (await unzip(supplied('freedos')!)).get('720k/x86BOOT.img')!;
+    a = writeFile(a, 'FDCONFIG.SYS', enc('FILES=20\nBUFFERS=20\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\n'));
+    a = writeFile(a, 'AUTOEXEC.BAT', enc(`@echo off\nB:\n${command}\n`));
+    let b = blank720k();
+    for (const f of folderFiles(folder).kept) b = writeFile(b, f.path, f.bytes);
+    const expected: Record<string, string> = { bios: GLABIOS_SHA256, drive_a: sha256(a), drive_b: sha256(b) };
+    if (machine === 'ibm_pc_xt_ega') expected.video_bios = sha256(egaBios()); // UGM makes it: nothing is supplied
+    assert.deepEqual(Object.fromEntries(Object.entries(made).map(([k, v]) => [k, sha256(v)])), expected);
+    assert.deepEqual(folderFiles(folder).left, ['Read me first.txt']);
+    assert.deepEqual(allFiles(made.drive_b), [{ path: 'DATA/FILL.BIN', size: 1 }, { path: 'TONE.COM', size: toneProgram().length }]);
+    await assert.rejects(makeStorages(setups, setup, (id) => (id === 'glabios' ? new Uint8Array(8192) : supplied(id)), folder, '', sizes), /not the one this setup names/);
+    await assert.rejects(makeStorages(setups, setup, supplied, [{ path: 'BIG.DAT', bytes: new Uint8Array(800000) }], '', sizes), /no room for BIG\.DAT/);
+  });
+}
+
+test('a setups.json names as made media only functions of TypeScript files of this repository that return bytes', () => {
+  const json = (made: unknown) => ({ machine: 'ibmpc', files: {}, made, setups: [{ name: 'x', about: 'x', roots: ['ibm_pc_xt'], storages: { video_bios: { made: 'm' } } }] });
+  const entry = (module: string, name = 'egaBios') => ({ m: { name: 'm', about: 'm', module, export: name } });
+  const make = (module: string, name: string) => (module === 'checks/egabios.ts' && name === 'egaBios' ? egaBios() : new Uint8Array(0));
+  const ok = parseSetups(json(entry('checks/egabios.ts')), 'setups.json', make);
+  assert.equal(sha256(Uint8Array.from(atob(ok.made.m.base64), (c) => c.charCodeAt(0))), sha256(egaBios()));
+  for (const module of ['../x.ts', 'node_modules/x/index.ts', '/etc/x.ts', 'checks/egabios.js']) {
+    assert.throws(() => parseSetups(json(entry(module)), 'setups.json', make), /not a path of a TypeScript file of this repository/);
+  }
+  assert.throws(() => parseSetups(json(entry('checks/egabios.ts', 'other')), 'setups.json', make), /returns no bytes/);
+  assert.throws(() => parseSetups(json({}), 'setups.json', make), /no made medium "m"/);
 });
 
 test('a DOS program in a folder runs on the IBM PC XT through the setup "A DOS game": it reads its data file from a directory, draws, and sounds 440 Hz', async () => {

@@ -478,11 +478,17 @@ async function renderSetup(): Promise<void> {
       await store.put(keyOf.setupFile(f.sha256), bytes);
       await renderSetup();
     };
-    return make('li', { dataset: { kept: String(kept.has(id)) } },
+    return make('li', { dataset: { kept: String(kept.has(id)), file: id } },
       make('strong', {}, f.name), ' — ', f.about, '. ',
       kept.has(id) ? make('span', { className: 'setup-kept' }, 'Kept in this browser.') : make('span', {}, make('a', { href: f.from, target: '_blank', rel: 'noopener noreferrer' }, 'Get it from its publisher'), ', then ',
         make('label', { className: 'button small' }, 'Load it…', input)));
   });
+  // The media that UGM makes come with the page: nothing to supply.
+  const madeIds = [...new Set(Object.values(setup.storages).flatMap((st) => (st.made === null ? [] : [st.made])))];
+  for (const id of madeIds) {
+    const m = all.made[id];
+    files.push(make('li', { dataset: { kept: 'true', made: id } }, make('strong', {}, m.name), ' — ', m.about, '. ', make('span', { className: 'setup-kept' }, 'UGM makes it; it comes with this page.')));
+  }
   const folderInput = make('input', { type: 'file', hidden: true, multiple: true, dataset: { setupFolder: setup.name } });
   folderInput.setAttribute('webkitdirectory', '');
   folderInput.onchange = async () => {
@@ -515,12 +521,19 @@ async function renderSetup(): Promise<void> {
     }
     for (const [name, bytes] of Object.entries(made)) {
       const st = setup.storages[name];
-      const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
+      const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
       await store.put(keyOf.media(o.root, name), { file: Object.keys(st.write).length > 0 ? `${label} with ${Object.keys(st.write).join(', ')}` : label, bytes });
     }
     restart();
   };
-  el('setup').replaceChildren(make('p', { className: 'note' }, setup.about),
+  // The description's other setups, each for its own machine: choosing one opens its first root.
+  const choice = make('select', { id: 'setup-choice' }, ...all.setups.map((x) => make('option', { value: x.name, textContent: x.name, selected: x === setup })));
+  choice.onchange = () => {
+    const next = all.setups.find((x) => x.name === choice.value);
+    if (next) open(o.sources, o.label, next.roots[0], o.content, null, o.lensFiles);
+  };
+  const choiceRow = all.setups.length < 2 ? [] : [make('p', {}, make('label', { className: 'field' }, 'Set up to play', choice))];
+  el('setup').replaceChildren(...choiceRow, make('p', { className: 'note' }, setup.about),
     make('ul', { className: 'setup-files' }, ...files), ...folderRow, ...commandRow, make('p', {}, start), error);
 }
 
