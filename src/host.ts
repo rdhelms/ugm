@@ -10,8 +10,10 @@
 //            whole memory, or the first pixels of it that the video's shown size gives in that tick (ir.ts, Video).
 //   sound    each tick in which a `host audio` strobe signal is 1, run returns one sample from each channel.
 //   outputs  the host reads the root's `out` ports with output.
-//   keyboard a `host keyboard` says which character the key of each bit of an input types, so that a host can set
-//            those bits from the keys a person types (`info.keyboard`).
+//   keyboard a `host keyboard` says which character the key of each bit of an input types, and with which bits
+//            held, so that a host can set those bits from the characters a person types (`info.keyboard`).
+//   places   a `host places` says the place on a keyboard of the key of each bit of an input, so that a host can
+//            set those bits from the keys a person holds at those places (`info.places`).
 //   pads     a `host pad` says which bits of an input are the directions of a direction pad and which are buttons,
 //            with each button's label, so that a host can lay out controls for them and bind keys to them
 //            (`info.pads`).
@@ -35,7 +37,8 @@ export type HostInfo = {
   audio: { name: string; rate: Rational; channels: { name: string; bits: number }[] }[]; // rate: samples per second
   media: { name: string; bytes: number; optional: boolean }[]; // bytes: the most bytes the memory holds
   save: { name: string; bytes: number }[];
-  keyboard: { name: string; input: string; chars: number[] }[]; // chars[k]: the character of bit k of input (ir.ts)
+  keyboard: { name: string; input: string; chars: number[]; held: number[] }[]; // chars[k]: the character of bit k of input (ir.ts)
+  places: { name: string; input: string; usages: number[] }[]; // usages[k]: the place of bit k of input (ir.ts)
   pads: { name: string; input: string; directions: Directions | null; buttons: { bit: number; label: string }[] }[]; // ir.ts
   pointers: { name: string; video: string; x: string; y: string; buttons: string | null; wheelX: string | null; wheelY: string | null }[]; // ir.ts
   time: { name: string; input: string }[]; // ir.ts
@@ -72,7 +75,8 @@ export class Session {
       audio: h.audio.map((a) => ({ name: a.name, rate: a.rate, channels: a.channels.map((c) => ({ name: design.signals[c].path, bits: design.signals[c].width })) })),
       media: h.media.map((x) => ({ ...store(x), optional: x.optional })),
       save: h.save.map(store),
-      keyboard: h.keyboard.map((k) => ({ name: k.name, input: design.signals[k.input].path, chars: k.chars })),
+      keyboard: h.keyboard.map((k) => ({ name: k.name, input: design.signals[k.input].path, chars: k.chars, held: k.held })),
+      places: h.places.map((p) => ({ name: p.name, input: design.signals[p.input].path, usages: p.usages })),
       pads: h.pads.map((p) => ({ name: p.name, input: design.signals[p.input].path, directions: p.directions && { ...p.directions }, buttons: p.buttons.map((b) => ({ ...b })) })),
       pointers: h.pointers.map((p) => {
         const port = (s: number | null) => (s === null ? null : design.signals[s].path);

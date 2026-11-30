@@ -56,9 +56,36 @@ component xt_board {
 
   const SW1: u8 = 0x6D;
 
-  // The characters of the keys, by bit (scan code - 1), for the keys that type one; 0 for the others.
+  // The characters that the keys type, by bit (scan code - 1), as the BIOS translates them with Caps Lock off:
+  // without a shift key held (KEYCHARS) and with one held (SHIFTCHARS); 0 for a key that types none.
   const KEYCHARS: u8[57] = [
     27, "1234567890-=", 8, 9, "qwertyuiop[]", 13, 0, "asdfghjkl;'`", 0, 92, "zxcvbnm,./", 0, "*", 0, " ",
+  ];
+  const SHIFTCHARS: u8[57] = [
+    27, "!@#$%^&*()_+", 8, 0, "QWERTYUIOP{}", 13, 0, "ASDFGHJKL:", 34, "~", 0, "|", "ZXCVBNM<>?", 0, 0, 0, " ",
+  ];
+  // The place of each key, by bit (scan code - 1), as its usage ID in the USB HID Keyboard/Keypad page: the 83-key
+  // keyboard's layout (Esc, the digits, -, =, Backspace, Tab, Q..P, [, ], Enter, Ctrl, A..L, ;, ', `, the left
+  // shift, \, Z..M, ",", ".", /, the right shift, the keypad's * (PrtSc), Alt, the space bar, Caps Lock, F1..F10,
+  // Num Lock, Scroll Lock, then the keypad: 7 8 9 - 4 5 6 + 1 2 3 0 .).
+  const PLACES: u8[83] = [
+    0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x2A, 0x2B,
+    0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x28, 0xE0,
+    0x04, 0x16, 0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x35, 0xE1, 0x31,
+    0x1D, 0x1B, 0x06, 0x19, 0x05, 0x11, 0x10, 0x36, 0x37, 0x38, 0xE5, 0x55, 0xE2, 0x2C, 0x39,
+    0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x53, 0x47,
+    0x5F, 0x60, 0x61, 0x56, 0x5C, 0x5D, 0x5E, 0x57, 0x59, 0x5A, 0x5B, 0x62, 0x63,
+  ];
+  // The keys that IBM's Enhanced keyboard (101 keys) added and that send the code of a key of the 83-key keyboard,
+  // after E0h, which the BIOS of the XT ignores: the keypad's Enter (Enter), the right Ctrl (Ctrl), the keypad's /
+  // (/), the right Alt (Alt), and the separate Home, up, Page Up, left, right, End, down, Page Down, Insert and
+  // Delete (the keypad's 7, 8, 9, 4, 6, 1, 2, 3, 0 and .). Source: the IBM Personal System/2 and Personal Computer
+  // BIOS Interface Technical Reference, the keyboard's scan code set 1.
+  const ENHANCED: u8[83] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x58, 0xE4,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x54, 0, 0, 0xE6, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x4A, 0x52, 0x4B, 0, 0x50, 0, 0x4F, 0, 0x4D, 0x51, 0x4E, 0x49, 0x4C,
   ];
 
   mem ram: u8[655360];
@@ -280,6 +307,9 @@ component ibm_pc_xt {
   host media drive_a(memory = board.fdc.disk0, optional = 1);
   host media drive_b(memory = board.fdc.disk1, optional = 1);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
+  host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
+  host places keyboard83(input = keys, usages = xt_board.PLACES);
+  host places enhanced(input = keys, usages = xt_board.ENHANCED);
   host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
 
   comb {
@@ -310,6 +340,9 @@ component ibm_pc_xt_ega {
   host media drive_a(memory = board.fdc.disk0, optional = 1);
   host media drive_b(memory = board.fdc.disk1, optional = 1);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
+  host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
+  host places keyboard83(input = keys, usages = xt_board.PLACES);
+  host places enhanced(input = keys, usages = xt_board.ENHANCED);
   host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
 
   comb {

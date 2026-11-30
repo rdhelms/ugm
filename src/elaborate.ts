@@ -91,7 +91,7 @@ class Elaborator {
   private driven = new Map<number, Pos>();
   private ticks: I.TickBody[] = [];
   private instances: I.Instance[] = [];
-  private host: I.HostInterface = { clock: null, inputs: [], outputs: [], video: [], audio: [], media: [], save: [], keyboard: [], pads: [], pointers: [], time: [] };
+  private host: I.HostInterface = { clock: null, inputs: [], outputs: [], video: [], audio: [], media: [], save: [], keyboard: [], places: [], pads: [], pointers: [], time: [] };
 
   constructor(sources: Source[]) {
     for (const src of sources) {
@@ -624,11 +624,40 @@ class Elaborator {
           const input = this.hostSignal(single(take('input')), root, null);
           const list = take('chars');
           const chars = this.hostTable(list, root);
+          const width = this.signals[input].width;
           if (this.signals[input].role !== 'input') throw err('"input" is an "in" port of the root', list.pos);
-          if (chars.length > this.signals[input].width) throw err(`"chars" gives ${chars.length} keys; the input has ${this.signals[input].width} bits`, list.pos);
+          if (chars.length > width) throw err(`"chars" gives ${chars.length} keys; the input has ${width} bits`, list.pos);
           if (chars.some((c) => c > 0x10ffff)) throw err('a character is a Unicode code point, at most 0x10FFFF', list.pos);
-          if (this.host.keyboard.some((k) => k.input === input)) throw err('the input already has a keyboard', m.pos);
-          this.host.keyboard.push({ name: m.name, input, chars });
+          const heldArg = optional('held');
+          const held = heldArg === null ? [] : this.hostTable(heldArg, root);
+          if (heldArg !== null && held.length === 0) throw err('"held" lists at least one bit', heldArg.pos);
+          for (const b of held) {
+            if (b >= width) throw err(`bit ${b} is not a bit of the input, which has ${width} bits`, heldArg!.pos);
+          }
+          const same = (a: number[], b: number[]) => a.length === b.length && a.every((x) => b.includes(x));
+          if (this.host.keyboard.some((k) => k.input === input && same(k.held, held))) {
+            throw err(held.length === 0 ? 'the input already has a keyboard typed with no bit held' : 'the input already has a keyboard typed with these bits held', m.pos);
+          }
+          this.host.keyboard.push({ name: m.name, input, chars, held });
+          break;
+        }
+        case 'places': {
+          const inputArg = take('input');
+          const input = this.hostSignal(single(inputArg), root, null);
+          if (this.signals[input].role !== 'input') throw err('"input" is an "in" port of the root', inputArg.pos);
+          const list = take('usages');
+          const usages = this.hostTable(list, root);
+          const width = this.signals[input].width;
+          if (usages.length > width) throw err(`"usages" gives ${usages.length} keys; the input has ${width} bits`, list.pos);
+          if (usages.some((u) => u > 0xffff)) throw err('a usage is a usage ID of the USB HID Keyboard/Keypad page, at most 0xFFFF', list.pos);
+          const taken = new Set(this.host.places.filter((p) => p.input === input).flatMap((p) => p.usages));
+          const seen = new Set<number>();
+          for (const u of usages) {
+            if (u === 0) continue;
+            if (taken.has(u) || seen.has(u)) throw err(`usage ${u} is the place of two bits of the input`, list.pos);
+            seen.add(u);
+          }
+          this.host.places.push({ name: m.name, input, usages });
           break;
         }
         case 'pad': {
@@ -690,10 +719,10 @@ class Elaborator {
           break;
         }
         default:
-          throw err(`unknown host declaration "${m.kind}"; expected clock, video, audio, media, save, keyboard, pad, pointer or time`, m.pos);
+          throw err(`unknown host declaration "${m.kind}"; expected clock, video, audio, media, save, keyboard, places, pad, pointer or time`, m.pos);
       }
       for (const [key, a] of args) throw err(`host ${m.kind} does not take "${key}"`, a.pos);
-      const all = [...this.host.video, ...this.host.audio, ...this.host.media, ...this.host.save, ...this.host.keyboard, ...this.host.pads, ...this.host.pointers, ...this.host.time];
+      const all = [...this.host.video, ...this.host.audio, ...this.host.media, ...this.host.save, ...this.host.keyboard, ...this.host.places, ...this.host.pads, ...this.host.pointers, ...this.host.time];
       if (all.filter((x) => x.name === m.name).length > 1) throw err(`host name "${m.name}" is used twice`, m.pos);
     }
   }

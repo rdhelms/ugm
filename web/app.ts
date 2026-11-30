@@ -121,17 +121,20 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   buildPointers(info);
   await buildSpeakers(info);
   const stored = await store.get<Binding[]>(keyOf.bindings(root));
-  const defaults = defaultBindings(bitInputs(info), info.keyboard, info.pads);
-  // Bindings kept from before carry the labels that the description gives now.
+  const defaults = defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places);
+  // Bindings kept from before carry the labels, places and characters that the description gives now.
   for (const b of stored ?? []) {
-    const label = defaults.find((d) => d.port === b.port && d.bit === b.bit)?.label;
-    if (label === undefined) delete b.label;
-    else b.label = label;
+    const d = defaults.find((x) => x.port === b.port && x.bit === b.bit);
+    if (d?.label === undefined) delete b.label;
+    else b.label = d.label;
+    if (d?.places === undefined) delete b.places;
+    else b.places = d.places;
+    b.char = d?.char ?? null;
   }
   controls = new Controls(bitInputs(info), stored ?? defaults, (name, value) => {
     post({ t: 'input', name, value });
     renderHeld();
-  });
+  }, info.keyboard);
   renderBindings();
   buildPad(info.pads[0] ?? null, info.keyboard.length > 0);
   // On a touch screen, the player fills the window from its head down, past the site's navigation.
@@ -819,8 +822,9 @@ const typing = (t: EventTarget | null) => t instanceof HTMLInputElement || t ins
 window.addEventListener('keydown', (e) => {
   resumeSound();
   if (typing(e.target)) return;
-  // A key typed with Control, Alt or Meta is a shortcut of the browser, not a character.
-  if (controls?.keyDown(e.code, e.ctrlKey || e.altKey || e.metaKey ? '' : e.key)) e.preventDefault();
+  // A key typed with Control, Alt or Meta is a shortcut of the browser, not a character; with AltGr, a character.
+  const shortcut = (e.ctrlKey || e.altKey || e.metaKey) && !e.getModifierState('AltGraph');
+  if (controls?.keyDown(e.code, shortcut ? '' : e.key)) e.preventDefault();
 });
 window.addEventListener('keyup', (e) => {
   if (controls?.keyUp(e.code)) e.preventDefault();
@@ -932,7 +936,7 @@ el('sound').onclick = resumeSound;
 el('snapshot').onclick = () => post({ t: 'snapshot' });
 el('bindings-reset').onclick = () => {
   if (!controls || !opened) return;
-  controls.bindings = defaultBindings(bitInputs(opened.info), opened.info.keyboard, opened.info.pads);
+  controls.bindings = defaultBindings(bitInputs(opened.info), opened.info.keyboard, opened.info.pads, opened.info.places);
   void store.remove(keyOf.bindings(opened.root));
   renderBindings();
 };

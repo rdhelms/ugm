@@ -31,6 +31,7 @@ test('the host learns everything it needs from info', () => {
     media: [{ name: 'cartridge', bytes: 32, optional: false }],
     save: [{ name: 'counter', bytes: 2 }],
     keyboard: [],
+    places: [],
     pads: [{ name: 'player', input: 'buttons', directions: { up: 2, down: 3, left: 0, right: 1 }, buttons: [{ bit: 4, label: 'Tone' }] }],
     pointers: [],
     time: [],
@@ -104,11 +105,32 @@ test('a keyboard declares the character that the key of each bit of an input typ
       tick { r = keys[0]; }
     }` }];
   const s = new Session(elaborate(source('host keyboard typing(input = keys, chars = KEYS);'), 'typist'));
-  assert.deepEqual(s.info.keyboard, [{ name: 'typing', input: 'keys', chars: [0x61, 13, 0] }]);
+  assert.deepEqual(s.info.keyboard, [{ name: 'typing', input: 'keys', chars: [0x61, 13, 0], held: [] }]);
   assert.deepEqual(new Session(elaborate(source('host keyboard t(input = other, chars = [8, 32]);'), 'typist')).info.keyboard,
-    [{ name: 't', input: 'other', chars: [8, 32] }]);
+    [{ name: 't', input: 'other', chars: [8, 32], held: [] }]);
   assert.throws(() => elaborate(source('host keyboard t(input = other, chars = KEYS);'), 'typist'), /gives 3 keys; the input has 2 bits/);
   assert.throws(() => elaborate(source('host keyboard t(input = keys, chars = 5);'), 'typist'), /a list of constants or a constant table/);
+
+  // A level: the characters the keys type while a bit (a shift key) is held.
+  const two = new Session(elaborate(source('host keyboard t(input = keys, chars = KEYS); host keyboard s(input = keys, chars = [65], held = [3]);'), 'typist'));
+  assert.deepEqual(two.info.keyboard[1], { name: 's', input: 'keys', chars: [65], held: [3] });
+  assert.throws(() => elaborate(source('host keyboard t(input = keys, chars = KEYS); host keyboard s(input = keys, chars = [65]);'), 'typist'), /already has a keyboard typed with no bit held/);
+  assert.throws(() => elaborate(source('host keyboard s(input = keys, chars = [65], held = [4]);'), 'typist'), /bit 4 is not a bit of the input/);
+});
+
+test('places declare where on a keyboard the key of each bit of an input is', () => {
+  const source = (decl: string) => [{ file: 'p.ugm', text: `
+    component typist {
+      in keys: u4;
+      reg r: u1;
+      ${decl}
+      tick { r = keys[0]; }
+    }` }];
+  const s = new Session(elaborate(source('host places main(input = keys, usages = [0x04, 0, 0xE1]); host places more(input = keys, usages = [0, 0x52]);'), 'typist'));
+  assert.deepEqual(s.info.places, [{ name: 'main', input: 'keys', usages: [4, 0, 0xe1] }, { name: 'more', input: 'keys', usages: [0, 0x52] }]);
+  assert.throws(() => elaborate(source('host places a(input = keys, usages = [4, 4]);'), 'typist'), /usage 4 is the place of two bits/);
+  assert.throws(() => elaborate(source('host places a(input = keys, usages = [4]); host places b(input = keys, usages = [0, 4]);'), 'typist'), /usage 4 is the place of two bits/);
+  assert.throws(() => elaborate(source('host places a(input = keys, usages = [1, 2, 3, 4, 5]);'), 'typist'), /gives 5 keys; the input has 4 bits/);
 });
 
 test('pixels: one RGBA frame per frame signal, holding the video memory', () => {

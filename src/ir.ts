@@ -76,8 +76,14 @@ export type Audio = { name: string; rate: Rational; strobe: number; channels: nu
 export type Storage = { name: string; mem: number; optional: boolean };
 // A keyboard: bit k of the `in` port `input` is 1 while the person holds the key that types character chars[k], a
 // Unicode code point, with 8 for backspace, 9 for tab, 13 for return, 27 for escape and 127 for delete; 0: no key of
-// the keyboard sets bit k.
-export type Keyboard = { name: string; input: number; chars: number[] };
+// the keyboard sets bit k. With `held` empty, the keys type `chars` while no bit that another keyboard of the input
+// holds is 1; otherwise they type `chars` while one of the bits `held` is 1 (a shift key, say), and a host that types
+// one of these characters sets the first of them. An input has at most one keyboard for each set of `held` bits.
+export type Keyboard = { name: string; input: number; chars: number[]; held: number[] };
+// Places: bit k of the `in` port `input` is 1 while the person holds the key at place usages[k] on a keyboard, given
+// as the key's usage ID in the Keyboard/Keypad page (07h) of the USB HID Usage Tables (04h the A key, E1h the left
+// shift key, 5Fh the keypad's 7, ...); 0: no place. A place is the place of at most one bit of an input.
+export type Places = { name: string; input: number; usages: number[] };
 // A pad: the controls that a person holds to set bits of the `in` port `input`. `directions` gives the bit of each
 // direction of a direction pad (null for a direction it does not have), or is null when the pad has no direction
 // pad; each button gives its bit and the label that names it to the person. Bit k is 1 while the person holds the
@@ -104,6 +110,7 @@ export type HostInterface = {
   media: Storage[]; // memories whose content the host supplies
   save: Storage[]; // memories that the host keeps from one session to the next
   keyboard: Keyboard[]; // inputs whose bits are keys that type characters
+  places: Places[]; // inputs whose bits are keys at places on a keyboard
   pads: Pad[]; // inputs whose bits are directions and buttons that a person holds
   pointers: Pointer[]; // inputs that a pointer over a video sets
   time: Time[]; // inputs that hold the time of day
