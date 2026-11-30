@@ -14,12 +14,12 @@ import { declaredPolicy, staticPolicy } from '../web/site/pages.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
 import { CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
-import { fingerprint, parseMod, Session, sha256 } from '../src/index.ts';
+import { fingerprint, parseMod, Session, sha256, snapshot } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { makeStorages, type FolderFile } from '../web/setup.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
-import { FREEDOS, GLABIOS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, TONE_SECONDS, toneFolder } from './ibmpc.ts';
+import { FREEDOS, GLABIOS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, drawFolder, keepFolder, TONE_SECONDS, toneFolder } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1184,6 +1184,118 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
     const again = await openApp(context, '?machine=ibmpc');
     assert.equal(await again.isVisible('#needs'), false);
     assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
+    await context.close();
+  });
+
+  // The speed of each machine of a DOS setup running DRAW.COM, which keeps the processor busy and the card drawing:
+  // in this process and in the page, from the same state, after the BIOS's self-test and FreeDOS's start, measured as
+  // test/speed.test.ts and the consoles' check above measure: ticks per second of processor time over the clock rate,
+  // in the fastest of four windows.
+  for (const [machine, setup] of [['ibm_pc_xt', 'A DOS game'], ['ibm_pc_xt_ega', 'A DOS game in 16 colours']]) {
+    test(`${machine} runs a DOS program that draws at no less than ${100 * LEAST_SPEED}% of real time in the browser on the compiled tier`, async (t) => {
+      const s = await nodeSession(drawFolder(), 'DRAW', setup);
+      const rate = Number(s.design.host.clock!.num) / Number(s.design.host.clock!.den);
+      const slice = 4772727 / 60;
+      s.run(rate * TONE_SECONDS);
+      const state = snapshot(s.machine);
+      const node: number[] = [];
+      for (let k = 0; k < 4; k++) {
+        const start = performance.now();
+        const cpu = process.cpuUsage();
+        let ticks = 0;
+        while (performance.now() - start < 1000) ticks += s.run(slice).ticks;
+        const used = process.cpuUsage(cpu);
+        node.push(ticks / ((used.user + used.system) / 1e6) / rate);
+      }
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      await page.goto(server.url + 'play/');
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Performance.enable', { timeDomain: 'threadTicks' });
+      const threadTime = async () => (await cdp.send('Performance.getMetrics')).metrics.find((m) => m.name === 'ThreadTime')!.value;
+      await page.evaluate(async ({ machine, state }) => {
+        const load = (path: string) => import(path); // modules of the built site, not of this repository
+        const core = await load('/play/src/index.js');
+        const compile = await load('/play/src/compile.js');
+        const { machines } = await load('/play/machines.js');
+        const design = core.elaborate(machines.find((m: { name: string }) => m.name === 'ibmpc').sources, machine);
+        const module = await load(`/play/compiled/${compile.programModule(design).key}.js`);
+        const s = new core.Session(design, compile.precompiled([module]));
+        core.restore(s.machine, Uint8Array.from(atob(state), (c) => c.charCodeAt(0)));
+        (window as unknown as { run: (ms: number, slice: number) => number }).run = (ms, slice) => {
+          const start = performance.now();
+          let ticks = 0;
+          while (performance.now() - start < ms) ticks += s.run(slice).ticks;
+          return ticks;
+        };
+      }, { machine, state: Buffer.from(state).toString('base64') });
+      const page_: number[] = [];
+      for (let k = 0; k < 4; k++) {
+        const before = await threadTime();
+        const ticks = await page.evaluate((slice) => (window as unknown as { run: (ms: number, slice: number) => number }).run(1000, slice), slice);
+        page_.push(ticks / (await threadTime() - before) / rate);
+      }
+      const pct = (v: number[]) => v.map((x) => `${(100 * x).toFixed(1)}%`).join(', ');
+      const full = Math.max(...page_);
+      t.diagnostic(`${machine}: in the browser ${pct(page_)} of real time by processor time; in Node ${pct(node)}`);
+      assert.ok(full >= LEAST_SPEED, `${(100 * full).toFixed(1)}% of real time in the browser`);
+      await context.close();
+    });
+  }
+
+  // The SHA-256 of what the page keeps for a medium of the IBM PC XT, once it is `want`.
+  async function keptMedium(page: Page, name: string, want: string): Promise<void> {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const got = await page.evaluate(async (key) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const r = indexedDB.open('ugm', 1);
+          r.onsuccess = () => resolve(r.result);
+          r.onerror = () => reject(r.error);
+        });
+        const value = await new Promise<{ bytes: Uint8Array } | undefined>((resolve, reject) => {
+          const r = db.transaction('kv').objectStore('kv').get(key);
+          r.onsuccess = () => resolve(r.result as { bytes: Uint8Array } | undefined);
+          r.onerror = () => reject(r.error);
+        });
+        db.close();
+        if (!value) return null;
+        return [...new Uint8Array(await crypto.subtle.digest('SHA-256', value.bytes as Uint8Array<ArrayBuffer>))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      }, `media/ibm_pc_xt/${name}`);
+      if (got === want) return;
+      assert.ok(Date.now() < deadline, `the page keeps ${name} as ${got}, not ${want}`);
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+
+  test('what a DOS program writes to its disk is kept: the page opened again starts the machine with it, and the program reads it back', async () => {
+    const context = await technicalContext();
+    const page = await setUp(context, 'keep', keepFolder(), 'KEEP');
+    const ticks = 4772727 * TONE_SECONDS;
+    await step(page, ticks);
+    const { hash } = await stateAt(page, ticks);
+    // In Node: the first run creates KEPT.DAT; a second run, with the disk as the first left it, reads it back.
+    const first = await nodeSession(keepFolder(), 'KEEP');
+    const firstFrame = first.run(ticks).frames.at(-1)!;
+    assert.equal(hash, first.hash(), 'the page\'s machine is in the state that Node\'s is in');
+    const m = first.machine;
+    assert.equal(Number(m.memValue(m.memSlot('card.video.vram'), 0)), KEEP_CREATED, 'the first run creates KEPT.DAT');
+    const disk = first.read('drive_b');
+    await keptMedium(page, 'drive_b', sha256(disk));
+    await page.close();
+    const second = await nodeSession(keepFolder(), 'KEEP');
+    second.load('drive_b', disk);
+    const secondFrame = second.run(ticks).frames.at(-1)!;
+    const n = second.machine;
+    assert.equal(Number(n.memValue(n.memSlot('card.video.vram'), 0)), KEEP_WRITTEN, 'the second run reads KEPT.DAT back');
+    const pixel = (rgba: Uint8Array) => [...rgba.subarray(0, 4)].join(',');
+    assert.notEqual(pixel(firstFrame.rgba), pixel(secondFrame.rgba));
+    // The page opened again runs the machine from power on, with the disk it kept, and draws what Node's second run draws.
+    const again = await openApp(context, '?machine=ibmpc');
+    await again.waitForFunction((want) => {
+      const c = document.querySelector<HTMLCanvasElement>('#screens canvas');
+      return c !== null && [...c.getContext('2d')!.getImageData(0, 0, 1, 1).data].join(',') === want;
+    }, pixel(secondFrame.rgba), { timeout: 240_000 });
     await context.close();
   });
 

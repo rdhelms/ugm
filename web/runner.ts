@@ -1,6 +1,7 @@
 // The worker that owns the Session. It runs the description through the host boundary, paces the run against
-// real time from the declared `host clock`, and sends the page every frame, every sample, and every change to
-// save memory. It knows nothing about any particular machine: everything it does follows from `Session.info`.
+// real time from the declared `host clock`, and sends the page every frame, every sample, and every change that the
+// machine makes to a storage (a `host save` memory, or a `host media` memory such as a disk it writes), for the page
+// to keep. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
 import { applyMod, carryState, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
@@ -33,7 +34,11 @@ let speed: number | null = 1;
 let paceWall = 0; // performance.now() when pacing last started
 let paceTick = 0; // the Session's tick when pacing last started
 let slice = 256; // ticks per call to run, adapted so that each call is short
-let lastSave = new Map<string, string>();
+// The content of each kept storage as last sent or loaded: its elements, or the SHA-256 of a memory whose elements are
+// wider than 32 bits. Media are kept only while no mod is applied, so that the person's copy holds only what the
+// machine wrote.
+let kept = new Map<string, Uint32Array | string>();
+let keepMedia = true;
 let measured = { wall: 0, tick: 0, rate: 0 };
 let timer: ReturnType<typeof setTimeout> | null = null;
 // Each change of an input holds for at least one video frame (one tick, for a description without video), so that a
@@ -148,7 +153,8 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
     startSession({ design: designId, run, generation, tick: before.tick, logLength: snap.logLength, state: snap.state, hash: '' });
   }
   const s = session!;
-  lastSave = new Map(s.info.save.map((x) => [x.name, sha256(s.read(x.name))]));
+  keepMedia = true;
+  kept = contentsOf(s);
   const drawn = viewsOf(d, labels);
   const top = drawn.views.find((v) => v.part === drawn.top);
   const drawing = top ? figureOf(top.graph, 'play', `How ${drawn.top.title} is built`, null) : '';
@@ -214,14 +220,43 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
   }
 }
 
+// The storages that the page keeps, and the memory slot of each.
+function keptStorages(s: Session): { name: string; mem: number }[] {
+  return [...s.design.host.save, ...(keepMedia ? s.design.host.media : [])];
+}
+
+function contentOf(s: Session, x: { name: string; mem: number }, reuse?: Uint32Array | string): Uint32Array | string {
+  const m = s.design.mems[x.mem];
+  if (m.width > 32) return sha256(s.read(x.name));
+  const into = reuse instanceof Uint32Array && reuse.length === m.size ? reuse : new Uint32Array(m.size);
+  s.machine.copyMemory(x.mem, into);
+  return into;
+}
+
+function contentsOf(s: Session): Map<string, Uint32Array | string> {
+  return new Map(keptStorages(s).map((x) => [x.name, contentOf(s, x)]));
+}
+
+const same = (a: Uint32Array | string | undefined, b: Uint32Array | string): boolean => {
+  if (typeof b === 'string' || typeof a === 'string' || a === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+
+let scratch: Uint32Array | undefined; // reused for the comparison, to spare the garbage of a copy of each disk
 function checkSave(): void {
   const s = session!;
-  for (const x of s.info.save) {
-    const bytes = s.read(x.name);
-    const h = sha256(bytes);
-    if (lastSave.get(x.name) !== h) {
-      lastSave.set(x.name, h);
+  for (const x of keptStorages(s)) {
+    const now = contentOf(s, x, scratch);
+    if (!same(kept.get(x.name), now)) {
+      const was = kept.get(x.name);
+      kept.set(x.name, now);
+      scratch = was instanceof Uint32Array ? was : undefined;
+      const bytes = s.read(x.name);
       send({ t: 'save', name: x.name, bytes }, [bytes.buffer]);
+    } else if (now instanceof Uint32Array) {
+      scratch = now;
     }
   }
 }
@@ -299,7 +334,7 @@ function restore(state: SaveState): void {
     // Any other state of this description starts a new Session from that state.
     startSession(state);
   }
-  lastSave = new Map();
+  kept = new Map();
   checkSave();
   if (wasRunning) resume();
   else status();
@@ -376,7 +411,8 @@ function start(mod: Mod | null): void {
       current = base;
     }
   }
-  lastSave = new Map(s.info.save.map((x) => [x.name, sha256(s.read(x.name))]));
+  keepMedia = mod === null;
+  kept = contentsOf(s);
   send({ t: 'contents', base: Object.fromEntries(base), current: Object.fromEntries(current), mod: modError === null ? mod : null, modError });
 }
 
@@ -446,7 +482,10 @@ async function handle(m: ToRunner): Promise<void> {
         return setInput(m.name, m.value);
       case 'load':
         session.load(m.name, m.bytes);
-        if (session.info.save.some((x) => x.name === m.name)) lastSave.set(m.name, sha256(session.read(m.name)));
+        {
+          const x = keptStorages(session).find((k) => k.name === m.name);
+          if (x) kept.set(m.name, contentOf(session, x));
+        }
         return;
       case 'snapshot':
         return send({ t: 'snapshot', state: snapshot() });

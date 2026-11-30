@@ -74,3 +74,42 @@ export const toneFolder = (): FolderFile[] => [
 
 // How many seconds TONE.COM takes to be drawing and sounding, from power on, with the setup "A DOS game".
 export const TONE_SECONDS = 20;
+
+// KEEP.COM: keeps a byte in a file across runs. When KEPT.DAT can be opened, it reads its one byte; otherwise it
+// creates KEPT.DAT, writes KEEP_WRITTEN to it, closes it, and takes KEEP_CREATED. Then it sets the CGA's 320 x 200
+// four-colour mode through the BIOS, fills the even lines' half of video memory (8000 bytes from B800:0000) with the
+// byte it took, and waits. When DOS fails it, it ends with exit code 1 instead.
+export const KEEP_WRITTEN = 0xAA; // four pixels of colour 2
+export const KEEP_CREATED = 0x55; // four pixels of colour 1
+export function keepProgram(): Uint8Array {
+  const a = new Asm(0x100);
+  a.mov('ax', 0x3D00).db(0xBA).dwLabel('name').int(0x21).j('jnc', 'found'); // open KEPT.DAT for reading
+  a.mov('ax', 0x3C00).mov('cx', 0).db(0xBA).dwLabel('name').int(0x21).j('jc', 'fail'); // create it
+  a.mov('bx', 'ax').mov('ah', 0x40).mov('cx', 1).db(0xBA).dwLabel('written').int(0x21).j('jc', 'fail'); // write 1 byte
+  a.mov('ah', 0x3E).int(0x21).j('jc', 'fail'); // close it
+  a.mov('al', KEEP_CREATED).db(0xBF).dwLabel('byte').stosb().jmp('show');
+  a.label('found').mov('bx', 'ax').mov('ah', 0x3F).mov('cx', 1).db(0xBA).dwLabel('byte').int(0x21).j('jc', 'fail'); // read 1 byte
+  a.mov('ah', 0x3E).int(0x21);
+  a.label('show').mov('ax', 0x0004).int(0x10);
+  a.db(0xBE).dwLabel('byte').lodsb(); // al = the byte
+  a.mov('dx', 0xB800).mov('es', 'dx').xor('di', 'di').mov('cx', 8000).cld().rep().stosb();
+  a.label('wait').jmp('wait');
+  a.label('fail').mov('ax', 0x4C01).int(0x21);
+  a.label('name').db(...new TextEncoder().encode('KEPT.DAT'), 0);
+  a.label('written').db(KEEP_WRITTEN);
+  a.label('byte').db(0);
+  return a.build();
+}
+export const keepFolder = (): FolderFile[] => [{ path: 'KEEP.COM', bytes: keepProgram() }];
+
+// DRAW.COM: keeps the processor busy and the video card drawing, as a game does: it sets the CGA's 320 x 200
+// four-colour mode through the BIOS, then fills the even lines' half of video memory with one byte after another,
+// for ever, while the timer's interrupts run the BIOS's clock.
+export function drawProgram(): Uint8Array {
+  const a = new Asm(0x100);
+  a.mov('ax', 0x0004).int(0x10);
+  a.mov('dx', 0xB800).mov('es', 'dx').cld().xor('al', 'al');
+  a.label('fill').xor('di', 'di').mov('cx', 8000).rep().stosb().inc('al').jmp('fill');
+  return a.build();
+}
+export const drawFolder = (): FolderFile[] => [{ path: 'DRAW.COM', bytes: drawProgram() }];

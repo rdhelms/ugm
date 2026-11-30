@@ -12,7 +12,7 @@ export type GraphNode = {
   detail: string; // a second line, such as the component's name or a memory's size
   tip: string; // what a person reads on pointing at it
   side?: 'in' | 'out'; // drawn first or last in the flow
-  icon?: string; // a host kind: video, audio, pads, keyboard, pointers, time, media, save, clock
+  icon?: string; // a host kind: video, audio, pads, keyboard, places, pointers, time, media, save, clock
   href?: string; // the id of the page's section about it
   inner?: number; // the number of parts inside it
   path?: string; // the instance or memory path it draws, for a live view
@@ -278,6 +278,7 @@ const ICONS: Record<string, string> = {
   audio: '<path d="M2.5 6h2.5l3.5-3v10l-3.5-3H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.5a6.3 6.3 0 0 1 0 9"/>',
   pads: '<rect x="1.5" y="4.5" width="13" height="7" rx="3.5"/><path d="M5 6.5v3M3.5 8h3"/><circle cx="10.5" cy="7.2" r=".6"/><circle cx="12" cy="8.8" r=".6"/>',
   keyboard: '<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h1M7.5 6.5h1M11 6.5h1M4.5 9.5h7"/>',
+  places: '<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h1M7.5 6.5h1M11 6.5h1"/><circle cx="8" cy="9.5" r="1"/>',
   media: '<path d="M3.5 1.5h9v13h-9z"/><path d="M5.5 1.5v4h5v-4M5.5 9h5"/>',
   save: '<path d="M2.5 2.5h9l2 2v9h-11z"/><path d="M5 2.5v3.5h5V2.5M5 13.5v-4h6v4"/>',
   clock: '<circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/>',

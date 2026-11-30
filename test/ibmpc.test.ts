@@ -13,7 +13,7 @@ import { allFiles, blank720k, writeFile } from '../web/fat.ts';
 import { folderFiles, makeStorages, parseSetups } from '../web/setup.ts';
 import { setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
-import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram } from './ibmpc.ts';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KEEP_CREATED, KEEP_WRITTEN, keepFolder, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram } from './ibmpc.ts';
 import { egaBios } from '../checks/egabios.ts';
 import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
@@ -237,6 +237,26 @@ test('a setups.json names as made media only functions of TypeScript files of th
   }
   assert.throws(() => parseSetups(json(entry('checks/egabios.ts', 'other')), 'setups.json', make), /returns no bytes/);
   assert.throws(() => parseSetups(json({}), 'setups.json', make), /no made medium "m"/);
+});
+
+test('a DOS program writes a file to its disk, and the machine started again with that disk reads it back', async () => {
+  const { setups, setup, supplied } = await dosSetup();
+  const second = 4772727;
+  const boot = async (drive: Uint8Array | null) => {
+    const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
+    const made = await makeStorages(setups, setup, supplied, keepFolder(), 'KEEP', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+    for (const [name, bytes] of Object.entries(made)) s.load(name, name === 'drive_b' && drive ? drive : bytes);
+    s.run(second * TONE_SECONDS);
+    const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
+    assert.equal(Number(m.reg('card.video.mode')), 0x2A, 'the CGA shows 320 x 200 graphics');
+    return { s, fill: Number(m.memValue(m.memSlot('card.video.vram'), 0)) };
+  };
+  const first = await boot(null);
+  assert.equal(first.fill, KEEP_CREATED, 'the first run finds no KEPT.DAT and creates it');
+  const disk = first.s.read('drive_b');
+  assert.deepEqual(allFiles(disk).map((f) => f.path).sort(), ['KEEP.COM', 'KEPT.DAT']);
+  const again = await boot(disk);
+  assert.equal(again.fill, KEEP_WRITTEN, 'the second run reads back the byte the first wrote');
 });
 
 test('a DOS program in a folder runs on the IBM PC XT through the setup "A DOS game": it reads its data file from a directory, draws, and sounds 440 Hz', async () => {

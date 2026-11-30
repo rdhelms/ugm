@@ -349,7 +349,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'status':
       return renderStatus(m.tick, m.running, m.ticksPerSecond);
     case 'save':
-      if (opened) void store.put(keyOf.save(opened.root, m.name), m.bytes).then(renderContent);
+      if (opened) void keepWritten(opened, m.name, m.bytes).then(renderContent);
       return;
     case 'view':
       return renderView(m.view);
@@ -363,6 +363,16 @@ function showError(message: string | null): void {
   const e = el('error');
   e.hidden = message === null;
   e.textContent = message ?? '';
+}
+
+// What the machine wrote to a storage, kept for the next time the description runs: a save memory's content, or a
+// medium's (a disk the machine writes, say), under the name of the file it came from.
+async function keepWritten(o: Opened, name: string, bytes: Uint8Array): Promise<void> {
+  if (o.info.save.some((s) => s.name === name)) return store.put(keyOf.save(o.root, name), bytes);
+  if (work && own(o, name)) return; // a game being made starts with its own content each time
+  const was = await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(o.root, name));
+  const file = was?.file ?? own(o, name)?.file ?? name;
+  return store.put(keyOf.media(o.root, name), { file, bytes });
 }
 
 // ----- status, content, save states ------------------------------------------------------------------------------

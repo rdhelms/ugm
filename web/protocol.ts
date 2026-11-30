@@ -88,6 +88,6 @@ export type FromRunner =
   | { t: 'frame'; name: string; width: number; height: number; rgba: Uint8Array }
   | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1
   | { t: 'status'; tick: number; running: boolean; ticksPerSecond: number }
-  | { t: 'save'; name: string; bytes: Uint8Array } // the content of a save memory changed
+  | { t: 'save'; name: string; bytes: Uint8Array } // the machine changed the content of a save or media memory
   | { t: 'view'; view: StateView }
   | { t: 'snapshot'; state: SaveState };
