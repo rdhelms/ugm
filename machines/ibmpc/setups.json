@@ -1,0 +1,39 @@
+{
+  "machine": "ibmpc",
+  "files": {
+    "glabios": {
+      "name": "GLABIOS_0.4.2_8X.ROM",
+      "about": "GLaBIOS 0.4.2, a free BIOS for the PC and XT, under the GPL 3.0",
+      "from": "https://github.com/640-KB/GLaBIOS/releases/tag/v0.4.2",
+      "bytes": 8192,
+      "sha256": "c2bc9ec1893c0ea4098433c862b97e546c4877c6a21c5bc23792ea2b6639c7d4"
+    },
+    "freedos": {
+      "name": "FD14-FloppyEdition.zip",
+      "about": "FreeDOS 1.4's floppy edition, a free DOS, under the GPL 2.0 and its programs' own licences",
+      "from": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/",
+      "bytes": 23624258,
+      "sha256": "45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a"
+    }
+  },
+  "setups": [
+    {
+      "name": "A DOS game",
+      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, and FreeDOS runs your command from drive B, which holds the files of the folder you open.",
+      "roots": ["ibm_pc_xt"],
+      "command": "The command that starts the game from drive B, such as the name of its .COM or .EXE file; with none, DOS waits at drive B's prompt",
+      "storages": {
+        "bios": { "file": "glabios" },
+        "drive_a": {
+          "file": "freedos",
+          "entry": "720k/x86BOOT.img",
+          "write": {
+            "FDCONFIG.SYS": "FILES=20\r\nBUFFERS=20\r\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\r\n",
+            "AUTOEXEC.BAT": "@echo off\r\nB:\r\n{command}\r\n"
+          }
+        },
+        "drive_b": { "folder": true }
+      }
+    }
+  ]
+}

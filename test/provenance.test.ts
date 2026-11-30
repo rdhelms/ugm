@@ -1,9 +1,9 @@
 // What the repository may hold (README, "Legal by construction"), checked over every tracked file.
 //
-// A file under machines/<machine>/ that is not a description (*.ugm), claims.json, lenses.json, or about.json is
-// content. Content may be committed only when the machine was made in UGM (its claims.json says "original": true),
-// so that the content is original work under the project's licence, and only as the base content of one of its
-// storages (its lenses.json names the file in "content"). Every other tracked file is text: code, configuration,
+// A file under machines/<machine>/ that is not a description (*.ugm), claims.json, runs.json, lenses.json,
+// about.json, or setups.json is content. Content may be committed only when the machine was made in UGM (its
+// claims.json says "original": true), so that the content is original work under the project's licence, and only as
+// the base content of one of its storages (its lenses.json names the file in "content"). Every other tracked file is text: code, configuration,
 // licences, the north star.
 // Machines that model third-party hardware or software never carry content; their corpora and the content people
 // play are fetched at test time or supplied by the person.
@@ -18,7 +18,7 @@ import { parseLenses } from '../src/lens.ts';
 import { elaborate } from '../src/index.ts';
 import { machineSources, root, sources } from './load.ts';
 
-const DESCRIPTION_FILES = (f: string) => f.endsWith('.ugm') || f === 'claims.json' || f === 'runs.json' || f === 'lenses.json' || f === 'about.json';
+const DESCRIPTION_FILES = (f: string) => f.endsWith('.ugm') || f === 'claims.json' || f === 'runs.json' || f === 'lenses.json' || f === 'about.json' || f === 'setups.json';
 
 function tracked(): string[] {
   return execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter((f) => f !== '');

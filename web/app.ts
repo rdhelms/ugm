@@ -14,10 +14,11 @@ import { labelsFor, type About, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
+import { diskSummary, folderFiles, isFile, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
-type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; lenses: Source | null; original: boolean; claims: Claim[]; about: About; shelf: Shelf };
+type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; lenses: Source | null; original: boolean; claims: Claim[]; about: About; shelf: Shelf; setups: Setups | null };
 // lensFiles: the lenses.json files that came with the sources.
 type Opened = { sources: Source[]; lensFiles: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content; lenses: Lenses | null };
 // A description the person is making or changing, kept in this browser: its files (.ugm sources and lenses.json
@@ -47,7 +48,14 @@ const keyOf = {
   states: (design: string) => `state/${design}/`,
   work: (id: string) => `work/${id}`,
   mods: (machine: string) => `mod/${machine}/`,
+  // A file of a setups.json, by its SHA-256, as the person supplied it; the folder and command of a setup, by root.
+  setupFile: (sha: string) => `setup-file/${sha}`,
+  setupGame: (root: string, setup: string) => `setup-game/${root}/${setup}`,
 };
+type SetupGame = { folder: string; files: FolderFile[]; command: string };
+
+// The setups of the description opened from the repository's library, when its directory has a setups.json.
+let setups: Setups | null = null;
 
 let opened: Opened | null = null;
 let opening: { sources: Source[]; lensFiles: Source[]; label: string; content: Content; roots: string[] | null } | null = null;
@@ -141,6 +149,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   }
   // The worker reads the base content of the lenses' targets, applies the mod, and answers with 'contents'.
   post({ t: 'start', mod: applied && lenses && applied.mod.machine === lenses.machine ? applied.mod : null });
+  await renderSetup();
   await renderContent();
   await renderStates();
   el<HTMLSelectElement>('mem').replaceChildren();
@@ -415,6 +424,13 @@ async function renderContent(): Promise<void> {
   // supplied under Game files, and the machine starts again from its first tick with it.
   const needs = el('needs');
   needs.hidden = missing.length === 0;
+  const setup = setupOf(o.root);
+  if (setup && missing.length > 0) {
+    const go = make('button', { className: 'button small primary', textContent: 'Set it up…' });
+    go.onclick = () => el('setup-panel').scrollIntoView({ block: 'start', behavior: 'smooth' });
+    needs.replaceChildren(make('span', {}, `This needs files that UGM doesn't include. Set it up to play ${setup.name.replace(/^A /, 'a ')} with files you supply; they stay in your browser.`), go);
+    return;
+  }
   needs.replaceChildren(...(missing.length === 0 ? [] : [
     make('span', {}, `This needs ${series(missing.map((name) => `a ${name} file`))} to run. ${missing.length === 1 ? "UGM doesn't include one, so load a file you own. It stays" : "UGM doesn't include them, so load files you own. They stay"} in your browser.`),
     ...missing.map((name) => {
@@ -428,6 +444,84 @@ async function renderContent(): Promise<void> {
       return make('label', { className: 'button small primary' }, missing.length === 1 ? 'Load a file…' : `Load a ${name} file…`, input);
     }),
   ]));
+}
+
+// ----- setting a machine up to play (setup.ts) ---------------------------------------------------------------
+
+const setupOf = (root: string): Setup | null => setups?.setups.find((x) => x.roots.includes(root)) ?? null;
+
+// The setup panel: each file the setup names, kept once supplied, with where a person gets it; the game's folder and
+// command; and Start, which makes the storages' content, keeps it as the person's own, and starts the machine again.
+async function renderSetup(): Promise<void> {
+  const o = opened;
+  const setup = o && setupOf(o.root);
+  el('setup-panel').hidden = !setup;
+  if (!o || !setup || !setups) return el('setup').replaceChildren();
+  const all = setups;
+  const game = (await store.get<SetupGame>(keyOf.setupGame(o.root, setup.name))) ?? { folder: '', files: [], command: '' };
+  const used = [...new Set(Object.values(setup.storages).flatMap((st) => (st.file === null ? [] : [st.file])))];
+  const kept = new Map<string, Uint8Array>();
+  for (const id of used) {
+    const b = await store.get<Uint8Array>(keyOf.setupFile(all.files[id].sha256));
+    if (b) kept.set(id, b);
+  }
+  const error = make('p', { className: 'setup-error', id: 'setup-error', hidden: true });
+  const fail = (message: string) => { error.hidden = false; error.textContent = message; };
+  const files = used.map((id) => {
+    const f = all.files[id];
+    const input = make('input', { type: 'file', hidden: true, dataset: { setupFile: id } });
+    input.onchange = async () => {
+      const given = input.files?.[0];
+      if (!given) return;
+      const bytes = new Uint8Array(await given.arrayBuffer());
+      if (!isFile(f, bytes)) return fail(`${given.name} is not ${f.name}: this setup needs the file of ${f.bytes} bytes whose SHA-256 is ${f.sha256}.`);
+      await store.put(keyOf.setupFile(f.sha256), bytes);
+      await renderSetup();
+    };
+    return make('li', { dataset: { kept: String(kept.has(id)) } },
+      make('strong', {}, f.name), ' — ', f.about, '. ',
+      kept.has(id) ? make('span', { className: 'setup-kept' }, 'Kept in this browser.') : make('span', {}, make('a', { href: f.from, target: '_blank', rel: 'noopener noreferrer' }, 'Get it from its publisher'), ', then ',
+        make('label', { className: 'button small' }, 'Load it…', input)));
+  });
+  const folderInput = make('input', { type: 'file', hidden: true, multiple: true, dataset: { setupFolder: setup.name } });
+  folderInput.setAttribute('webkitdirectory', '');
+  folderInput.onchange = async () => {
+    const list = [...(folderInput.files ?? [])];
+    if (list.length === 0) return;
+    // A folder's files come with paths that start with the folder's own name.
+    const paths = list.map((f) => f.webkitRelativePath || f.name);
+    const folder = paths[0].includes('/') ? paths[0].split('/')[0] : '';
+    const files = await Promise.all(list.map(async (f, i) => ({ path: folder ? paths[i].slice(folder.length + 1) : paths[i], bytes: new Uint8Array(await f.arrayBuffer()) })));
+    await store.put(keyOf.setupGame(o.root, setup.name), { ...game, folder: folder || 'the folder', files });
+    await renderSetup();
+  };
+  const usesFolder = Object.values(setup.storages).some((st) => st.folder);
+  const { kept: onDisk, left } = folderFiles(game.files);
+  const folderRow = !usesFolder ? [] : [make('p', { className: 'setup-folder' },
+    make('label', { className: 'button small' }, game.files.length > 0 ? 'Open another folder…' : 'Open your game\'s folder…', folderInput), ' ',
+    make('span', { id: 'setup-folder' }, game.files.length === 0 ? 'No folder yet.' :
+      `${game.folder}: ${onDisk.length} ${onDisk.length === 1 ? 'file' : 'files'}${left.length > 0 ? `; left out, as DOS cannot name them: ${left.join(', ')}` : ''}.`))];
+  const command = make('input', { id: 'setup-command', value: game.command, placeholder: 'none', autocomplete: 'off', spellcheck: false });
+  const commandRow = setup.command === null ? [] : [make('p', {}, make('label', { className: 'field setup-command' }, setup.command, command))];
+  const start = make('button', { id: 'setup-start', className: 'button small primary', textContent: 'Start', disabled: used.some((id) => !kept.has(id)) || (usesFolder && game.files.length === 0) });
+  start.onclick = async () => {
+    const chosen = { ...game, command: command.value.trim() };
+    await store.put(keyOf.setupGame(o.root, setup.name), chosen);
+    let made: Record<string, Uint8Array>;
+    try {
+      made = await makeStorages(all, setup, (id) => kept.get(id) ?? null, chosen.files, chosen.command, Object.fromEntries(o.info.media.map((m) => [m.name, m.bytes])));
+    } catch (e) {
+      return fail(`It can't be set up: ${(e as Error).message}.`);
+    }
+    for (const [name, bytes] of Object.entries(made)) {
+      const st = setup.storages[name];
+      const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
+      await store.put(keyOf.media(o.root, name), { file: Object.keys(st.write).length > 0 ? `${label} with ${Object.keys(st.write).join(', ')}` : label, bytes });
+    }
+    restart();
+  };
+  el('setup').replaceChildren(make('p', { className: 'note' }, setup.about),
+    make('ul', { className: 'setup-files' }, ...files), ...folderRow, ...commandRow, make('p', {}, start), error);
 }
 
 // Items joined as a list in prose: "a", "a and b", "a, b, and c".
@@ -1484,8 +1578,10 @@ const first = machines.find((m) => m.name === asked);
 const kept = askedWork === null ? undefined : await store.get<Work>(keyOf.work(askedWork));
 if (kept) openWork(kept);
 else if (template) await startFrom(template);
-else if (first) open(first.sources, first.about.name, null, first.content, first.roots, first.lenses ? [first.lenses] : []);
-else {
+else if (first) {
+  setups = first.setups;
+  open(first.sources, first.about.name, null, first.content, first.roots, first.lenses ? [first.lenses] : []);
+} else {
   await renderLibrary(machines);
   show('library');
   if (asked !== null) showError(`The repository has no description named "${asked}".`);

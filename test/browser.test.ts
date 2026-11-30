@@ -3,19 +3,23 @@
 import { after, before } from 'node:test';
 import { describe, test } from './part.ts';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { crc32 } from 'node:zlib';
 import { chromium, devices, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
 import { machines } from '../web/build.ts';
 import { declaredPolicy, staticPolicy } from '../web/site/pages.ts';
-import { root } from './load.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
 import { CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
-import { fingerprint, parseMod } from '../src/index.ts';
+import { fingerprint, parseMod, Session, sha256 } from '../src/index.ts';
+import { compiled } from '../src/compile.ts';
+import { makeStorages, type FolderFile } from '../web/setup.ts';
+import { nodeEnv } from './corpus.ts';
+import { machineDesign, root } from './load.ts';
+import { FREEDOS, GLABIOS, KQ1, KQ1_ROOM_1, TONE_SECONDS, toneFolder } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1068,6 +1072,147 @@ describe('the site', () => {
     assert.equal(await page.isHidden('#library'), true);
     assert.match((await page.textContent('#title'))!, /^Square — root square — /);
     assert.deepEqual(errors, []);
+    await context.close();
+  });
+});
+
+// A DOS program in the IBM PC XT through the setup "A DOS game" (machines/ibmpc/setups.json): the person supplies the
+// files the setup names and opens a folder, and the page makes the disks and runs the machine. GLaBIOS and FreeDOS
+// are fetched from their publishers at test time, as the Node checks fetch them; the page sends nothing anywhere.
+describe('a DOS game, set up in the page from the files a person supplies and a folder they open', () => {
+  before(start);
+
+  // Writes a folder's files under the scratch directory, and returns the folder's path.
+  const writeFolder = (name: string, files: FolderFile[]): string => {
+    const dir = join(scratch, name);
+    for (const f of files) {
+      mkdirSync(dirname(join(dir, f.path)), { recursive: true });
+      writeFileSync(join(dir, f.path), f.bytes);
+    }
+    return dir;
+  };
+
+  // Opens the IBM PC XT, supplies the setup's files, opens the folder, gives the command, and starts the machine
+  // paused at its first tick. Returns the page and the content the page's storages must hold.
+  async function setUp(context: BrowserContext, folder: string, files: FolderFile[], command: string) {
+    const page = await openApp(context, '?machine=ibmpc');
+    assert.equal(await page.isVisible('#setup-panel'), true);
+    assert.match((await page.textContent('#needs span'))!, /Set it up to play a DOS game/);
+    for (const [id, url] of [['glabios', GLABIOS], ['freedos', FREEDOS]]) {
+      const bytes = await nodeEnv.fetch(url);
+      const path = join(scratch, url.split('/').at(-1)!);
+      writeFileSync(path, bytes);
+      await page.setInputFiles(`input[data-setup-file="${id}"]`, path);
+      await page.waitForSelector(`#setup li[data-kept="true"] >> nth=${id === 'glabios' ? 0 : 1}`);
+    }
+    await page.setInputFiles('input[data-setup-folder]', writeFolder(folder, files));
+    await page.waitForFunction((f) => document.getElementById('setup-folder')!.textContent!.startsWith(`${f}: `), folder);
+    await page.fill('#setup-command', command);
+    await pause(page);
+    // Start makes the disks, then opens the machine again; it is ready once it has opened again.
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#setup-start');
+    await ready(page);
+    assert.equal(await tickOf(page), 0);
+    return page;
+  }
+
+  // The same machine in Node, from the content that the setup makes with the same files, folder and command.
+  async function nodeSession(files: FolderFile[], command: string): Promise<Session> {
+    const setups = machines().find((m) => m.name === 'ibmpc')!.setups!;
+    const supplied = new Map([['glabios', await nodeEnv.fetch(GLABIOS)], ['freedos', await nodeEnv.fetch(FREEDOS)]]);
+    const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
+    const made = await makeStorages(setups, setups.setups[0], (id) => supplied.get(id) ?? null, files, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+    for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+    return s;
+  }
+
+  // Steps the page's machine `ticks` ticks (a part of a tick runs as a whole one, as Session.run runs it). One step
+  // runs for at most the worker's time budget, so the page steps until it has run them all.
+  const step = async (page: Page, ticks: number) => {
+    const target = (await tickOf(page)) + Math.ceil(ticks);
+    for (let at = await tickOf(page); at < target; at = await tickOf(page)) {
+      await page.fill('#step-ticks', String(target - at));
+      await page.click('#step');
+      await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at);
+    }
+    assert.equal(await tickOf(page), target);
+  };
+
+  test('a program in a folder runs as it runs in Node: it draws in 320 x 200 graphics, and the speaker sounds through the page', async () => {
+    const context = await technicalContext();
+    await context.addInitScript(() => {
+      const w = window as unknown as { taps: AnalyserNode[] };
+      w.taps = [];
+      const connect = AudioNode.prototype.connect as (this: AudioNode, ...a: unknown[]) => unknown;
+      AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
+        if (args[0] instanceof AudioDestinationNode) {
+          const analyser = this.context.createAnalyser();
+          connect.call(this, analyser);
+          w.taps.push(analyser);
+        }
+        return connect.apply(this, args);
+      } as typeof AudioNode.prototype.connect;
+    });
+    const page = await setUp(context, 'tone', toneFolder(), 'TONE');
+    assert.match((await page.textContent('#setup-folder'))!, /^tone: 2 files; left out, as DOS cannot name them: Read me first\.txt\.$/);
+    const ticks = 4772727 * TONE_SECONDS;
+    await step(page, ticks);
+    const { hash, values } = await stateAt(page, ticks);
+    assert.equal(values.get('card.video.mode'), 0x2An, 'the CGA shows 320 x 200 graphics');
+    const s = await nodeSession(toneFolder(), 'TONE');
+    s.run(ticks);
+    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
+    await page.click('#run');
+    await page.waitForFunction(() => (window as unknown as { taps: AnalyserNode[] }).taps.some((a) => {
+      const data = new Float32Array(a.fftSize);
+      a.getFloatTimeDomainData(data);
+      return data.some((x) => Math.abs(x) > 0.2);
+    }), undefined, { timeout: 30_000 });
+    // The setup and the person's files are kept: the page opened again needs nothing more.
+    const again = await openApp(context, '?machine=ibmpc');
+    assert.equal(await again.isVisible('#needs'), false);
+    assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
+    await context.close();
+  });
+
+  test('King\'s Quest I reaches its first room in the page, as it does in Node (needs a copy)', async (t) => {
+    const files: FolderFile[] = [];
+    for (const f of KQ1) {
+      const bytes = await nodeEnv.own(f);
+      if (!bytes) {
+        t.skip(`this host holds no copy of King's Quest I's ${f.name}`);
+        return;
+      }
+      files.push({ path: f.name, bytes });
+    }
+    const context = await technicalContext();
+    const page = await setUp(context, 'kq1', files, 'KQ1 -r');
+    // As the Node check runs it: Esc at the interpreter's first screen, then the space bar at the title.
+    const second = 4772727;
+    const s = await nodeSession(files, 'KQ1 -r');
+    const press = async (key: string, bit: number) => {
+      await page.keyboard.down(key);
+      s.setInput('keys', 1n << BigInt(bit));
+      await step(page, second / 5);
+      s.run(second / 5);
+      await page.keyboard.up(key);
+      s.setInput('keys', 0n);
+    };
+    await step(page, second * 20);
+    s.run(second * 20);
+    await press('Escape', 0);
+    await step(page, second * 15);
+    s.run(second * 15);
+    await press('Space', 56);
+    await step(page, second * 25);
+    s.run(second * 25);
+    assert.equal(await tickOf(page), s.tick);
+    const { hash } = await stateAt(page, s.tick);
+    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
+    const m = s.machine;
+    const vram = new Uint8Array(16384).map((_, i) => Number(m.memValue(m.memSlot('card.video.vram'), i)));
+    assert.equal(sha256(vram), KQ1_ROOM_1, 'the first room, as the Node check finds it');
     await context.close();
   });
 });

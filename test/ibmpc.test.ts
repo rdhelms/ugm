@@ -9,15 +9,16 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { Session, sha256 } from '../src/index.ts';
 import { unzip } from '../checks/formats.ts';
-import { blank720k, writeFile } from '../checks/fat12.ts';
+import { allFiles, blank720k, writeFile } from '../web/fat.ts';
+import { folderFiles, makeStorages } from '../web/setup.ts';
+import { setupsOf } from '../web/build.ts';
+import { join } from 'node:path';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, KQ1, KQ1_ROOM_1, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram } from './ibmpc.ts';
 import { egaBios } from '../checks/egabios.ts';
-import type { OwnFile } from '../src/evidence.ts';
+import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
 import { nodeEnv } from './corpus.ts';
-import { machineDesign } from './load.ts';
-
-const GLABIOS = 'https://github.com/640-KB/GLaBIOS/releases/download/v0.4.2/GLABIOS_0.4.2_8X.ROM';
-const GLABIOS_SHA256 = 'c2bc9ec1893c0ea4098433c862b97e546c4877c6a21c5bc23792ea2b6639c7d4';
+import { machineDesign, root } from './load.ts';
 
 // The text of the CGA's screen in 80-column text mode, one string per row.
 function screenText(s: Session): string[] {
@@ -43,9 +44,6 @@ test('the IBM PC XT runs GLaBIOS\'s power-on self-test to its end, which finds 6
   assert.doesNotMatch(text, /POST Error/);
 });
 
-const FREEDOS = 'https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-FloppyEdition.zip';
-const FREEDOS_SHA256 = '45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a';
-
 test('the IBM PC XT boots FreeDOS 1.4 from its 720 KB boot disk in drive A, to the floppy edition\'s first menu', async () => {
   const rom = await nodeEnv.fetch(GLABIOS);
   const zip = await nodeEnv.fetch(FREEDOS);
@@ -59,30 +57,6 @@ test('the IBM PC XT boots FreeDOS 1.4 from its 720 KB boot disk in drive A, to t
   assert.match(text, /FreeDOS 1\.4 Floppy Edition:/);
   assert.match(text, /Please select your language/);
 });
-
-// King's Quest I as GOG's 2016 collection has it, without saved games.
-const KQ1: OwnFile[] = [
-  { name: 'AGI', bytes: 39424, sha256: '5ab189ebd9822739962767afe0113853e23797ef16dd4784d2dc93423934fb74' },
-  { name: 'AGIDATA.OVL', bytes: 8192, sha256: 'f7ca256c1c0ab12509d695baabdd44a3c5e72a570b08118d3ead995a47f4c383' },
-  { name: 'CGA_GRAF.OVL', bytes: 1024, sha256: '59f0fa637f68cb5fecbd5d0d507a911a9ead32d083f785acba8d9b5a93bdf984' },
-  { name: 'EGA_GRAF.OVL', bytes: 1024, sha256: 'c0f6cf0352e66710ae04132a32cead417233dbccf2244c87f3021ba6e1ad2404' },
-  { name: 'HGC_FONT', bytes: 3072, sha256: 'd670b9ad81492f6894481553a0b71d4ffb16c60dfb8868a47ae8ab5207fb06fa' },
-  { name: 'HGC_GRAF.OVL', bytes: 1536, sha256: '20d1f56b2ffe573570804c7ad5c27c909302677944a9c9ec69b6b01c406ab192' },
-  { name: 'HGC_OBJS.OVL', bytes: 1024, sha256: '9e95f7772e04820ecd2cdddc6b5759008e1dc1b8b96a4119e894128cf7f545b8' },
-  { name: 'IBM_OBJS.OVL', bytes: 512, sha256: '4f6c7d5d67f6c86a784f7b9c55eb7992b598efd8ec625955c5efe759a0aa0525' },
-  { name: 'JR_GRAF.OVL', bytes: 512, sha256: 'fb41e85e936ddef31a706f87a5097b65a676846e19c8a796b06296725ab7b05d' },
-  { name: 'KQ1.COM', bytes: 3121, sha256: '1a5fef60e521d1e30498c6883c89e3cc6d72c5591117eafd8c94d9669f9bdf86' },
-  { name: 'LOGDIR', bytes: 315, sha256: '18d53ac02a5457494f03352c36a4a4c2eb8251df70fff8dae6dc3d5b41d55b38' },
-  { name: 'OBJECT', bytes: 331, sha256: '2d1b7a75bb443b4a340cb8d9a2842ff5c834d7d597ea2a1365b6a7a2dfb57985' },
-  { name: 'PICDIR', bytes: 255, sha256: '7a2181429c473c5983547f115869c1a948249d986d0176f5fa30b605510cc3c9' },
-  { name: 'SNDDIR', bytes: 144, sha256: 'fd5d50fd0eac57168e3cd070b7cf0d7040a26d303415f5318142a0695959563d' },
-  { name: 'VG_GRAF.OVL', bytes: 512, sha256: 'c93b02bc3dc3f19615232103ee818a9ba6c15fa47c6f2533be8938b729dfd9d3' },
-  { name: 'VIEWDIR', bytes: 432, sha256: '1b36ab1ccaa118870ee7d6d651359912e79f35f3acc71858e4b668e3b34e2a04' },
-  { name: 'VOL.0', bytes: 48472, sha256: '7f10c63737b4da8cf1633ba7c317ffc84a4bbc4eca10b39d2e349b18636bb5e2' },
-  { name: 'VOL.1', bytes: 200630, sha256: '7c3a0c86c8ad1b028dc3d56cafb30a925690f243d70f2e7b2ac6f0dc802b00d0' },
-  { name: 'VOL.2', bytes: 90891, sha256: 'b6e321821a0d90809d985f57b279c2f155a6972482c4811c4a737987042a53cf' },
-  { name: 'WORDS.TOK', bytes: 3144, sha256: '41d863172326c712c0aebadf12fc63b049ff5d892743f4ee990004c344eb3780' },
-];
 
 test('the IBM PC XT runs King\'s Quest I on Sierra\'s own interpreter, from FreeDOS, to its first room (needs a copy)', async (t) => {
   const files: [string, Uint8Array][] = [];
@@ -125,9 +99,6 @@ test('the IBM PC XT runs King\'s Quest I on Sierra\'s own interpreter, from Free
   const vram = new Uint8Array(16384).map((_, i) => Number(m.memValue(m.memSlot('card.video.vram'), i)));
   assert.equal(sha256(vram), KQ1_ROOM_1);
 });
-
-// The video memory of the first room, as Sierra's interpreter drew it when this check was written.
-const KQ1_ROOM_1 = 'dbaf35f6300af4a98ed8eddd289103046494f4a4ca36de6d4cbb0738c054047e';
 
 test('UGM\'s EGA BIOS is an option ROM: its signature, its length, and a checksum of 0', () => {
   const rom = egaBios();
@@ -197,3 +168,74 @@ test('King\'s Quest I runs on Sierra\'s interpreter in the EGA\'s 16 colours, wi
 
 // The first 8000 bytes of each plane in the first room, as Sierra's interpreter drew them when this check was written.
 const KQ1_EGA_ROOM_1 = '5a42b02af0300905126abd24967b23ab0277a73b6625104165424d804f8c78d1';
+
+test('the speaker sounds counter 2 of the timer where port B lets it through: a program\'s 1000 Hz tone, as the host hears it', () => {
+  // A ROM in place of a BIOS: it sets the 8255's ports (A and C in, B out), counter 2 to a square wave of
+  // 1,193,182 / 1193 = 1000.2 Hz, and port B's bits 0 (the counter's gate) and 1 (the speaker's data), then waits.
+  const a = new Asm(0xE000);
+  a.mov('al', 0x99).out(0x63, 'al').mov('al', 0xB6).out(0x43, 'al').mov('ax', 1193).out(0x42, 'al').mov('al', 'ah').out(0x42, 'al');
+  a.mov('al', 3).out(0x61, 'al').label('wait').jmp('wait');
+  const rom = new Uint8Array(8192);
+  rom.set(a.build());
+  rom.set([0xEA, 0x00, 0xE0, 0x00, 0xF0], 0x1FF0); // at FFFF:0000, jump to F000:E000
+  const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
+  s.load('bios', rom);
+  assert.deepEqual(s.info.audio, [{ name: 'speaker', rate: { num: 4772727n, den: 108n }, channels: [{ name: 'board.level', bits: 16 }] }]);
+  const second = 4772727;
+  const out = s.run(second / 10).audio[0].channels[0];
+  assert.equal(out.length, Math.floor(second / 10 / 108));
+  assert.equal(out[0], 0, 'silent before the program opens port B');
+  assert.equal(Math.max(...out), 108 * 76);
+  assert.equal(Math.min(...out.subarray(100)), 0);
+  // Rises through the middle level, in the last 0.09 s: 90 periods of the tone.
+  let rises = 0;
+  for (let i = Math.round(out.length / 10); i < out.length; i++) if (out[i - 1] < 4104 && out[i] >= 4104) rises++;
+  assert.ok(Math.abs(rises - 90) <= 1, `${rises} rises`);
+});
+
+// The setup "A DOS game" of machines/ibmpc/setups.json, with the files it names fetched from their publishers.
+async function dosSetup() {
+  const setups = setupsOf(join(root, 'machines', 'ibmpc'))!;
+  const setup = setups.setups.find((s) => s.name === 'A DOS game')!;
+  const files = new Map<string, Uint8Array>();
+  for (const [id, url] of [['glabios', GLABIOS], ['freedos', FREEDOS]]) files.set(id, await nodeEnv.fetch(url));
+  return { setups, setup, supplied: (id: string) => files.get(id) ?? null };
+}
+
+test('the setup "A DOS game" makes the disks that the checks of King\'s Quest I make, from the files it names and a folder', async () => {
+  const { setups, setup, supplied } = await dosSetup();
+  const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
+  const sizes = Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes]));
+  const folder = toneFolder();
+  const made = await makeStorages(setups, setup, supplied, folder, 'KQ1 -r', sizes);
+  const enc = (text: string) => new TextEncoder().encode(text.replace(/\n/g, '\r\n'));
+  let a = (await unzip(supplied('freedos')!)).get('720k/x86BOOT.img')!;
+  a = writeFile(a, 'FDCONFIG.SYS', enc('FILES=20\nBUFFERS=20\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\n'));
+  a = writeFile(a, 'AUTOEXEC.BAT', enc('@echo off\nB:\nKQ1 -r\n'));
+  assert.equal(sha256(made.drive_a), sha256(a));
+  assert.equal(sha256(made.bios), GLABIOS_SHA256);
+  let b = blank720k();
+  for (const f of folderFiles(folder).kept) b = writeFile(b, f.path, f.bytes);
+  assert.equal(sha256(made.drive_b), sha256(b));
+  assert.deepEqual(folderFiles(folder).left, ['Read me first.txt']);
+  assert.deepEqual(allFiles(made.drive_b), [{ path: 'DATA/FILL.BIN', size: 1 }, { path: 'TONE.COM', size: toneProgram().length }]);
+  await assert.rejects(makeStorages(setups, setup, (id) => (id === 'glabios' ? new Uint8Array(8192) : supplied(id)), folder, '', sizes), /not the one this setup names/);
+  await assert.rejects(makeStorages(setups, setup, supplied, [{ path: 'BIG.DAT', bytes: new Uint8Array(800000) }], '', sizes), /no room for BIG\.DAT/);
+});
+
+test('a DOS program in a folder runs on the IBM PC XT through the setup "A DOS game": it reads its data file from a directory, draws, and sounds 440 Hz', async () => {
+  const { setups, setup, supplied } = await dosSetup();
+  const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
+  const made = await makeStorages(setups, setup, supplied, toneFolder(), 'TONE', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+  const second = 4772727;
+  s.run(second * TONE_SECONDS);
+  const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
+  assert.equal(Number(m.reg('card.video.mode')), 0x2A, 'the CGA shows 320 x 200 graphics');
+  const vram = m.memSlot('card.video.vram');
+  for (let i = 0; i < 8000; i += 997) assert.equal(Number(m.memValue(vram, i)), TONE_FILL);
+  const out = s.run(second / 2).audio[0].channels[0];
+  let rises = 0;
+  for (let i = 1; i < out.length; i++) if (out[i - 1] < 4104 && out[i] >= 4104) rises++;
+  assert.ok(Math.abs(rises - 220) <= 1, `${rises} rises in half a second`);
+});

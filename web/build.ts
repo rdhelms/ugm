@@ -15,6 +15,7 @@ import { parseClaims, parseRuns, runBasis, type Claim } from '../src/evidence.ts
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { labelsFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
+import { parseSetups, type Setups } from './setup.ts';
 import { viewsOf } from './diagram.ts';
 import { parse } from '../src/syntax.ts';
 import { roots } from './roots.ts';
@@ -29,8 +30,8 @@ type Sources = { file: string; text: string }[];
 
 // The original content that a machine directory may hold: when its claims.json says the machine is original,
 // the files that its lenses.json names as the content of the root's storages (storage name -> file name).
-// Every other file of a machine directory besides its .ugm sources, claims.json, runs.json, lenses.json, and
-// about.json is content that the repository must not hold (test/legal.test.ts).
+// Every other file of a machine directory besides its .ugm sources, claims.json, runs.json, lenses.json,
+// about.json, and setups.json is content that the repository must not hold (test/legal.test.ts).
 export function declaredContent(dir: string, sources: Sources): { root: string; files: Record<string, string> } | null {
   const claims = join(dir, 'claims.json');
   const lenses = join(dir, 'lenses.json');
@@ -51,6 +52,7 @@ export type Machine = {
   claims: Claim[]; // the claims of its claims.json
   about: About; // its about.json
   shelf: Shelf; // what a person can do with its first root (shelfOf)
+  setups: Setups | null; // its setups.json (setup.ts)
 };
 
 // Every directory of machines/ that holds .ugm files, with its sources and its original content.
@@ -83,7 +85,7 @@ export function machines(): Machine[] {
       const kept = content?.root === rootNames[0] ? content.storages : {};
       return {
         name: d, sources, roots: rootNames, content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [],
-        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept),
+        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept), setups: setupsOf(join(dir, d)),
       };
     });
 }
@@ -119,6 +121,15 @@ export function aboutOf(dir: string): About {
   const about = parseAbout(JSON.parse(readFileSync(file, 'utf8')), file);
   if (about.machine !== dir.split(/[\\/]/).at(-1)) throw new Error(`${file}: machine is "${about.machine}", not the directory's name`);
   return about;
+}
+
+// A machine directory's setups.json, when it has one; its `machine` names the directory.
+export function setupsOf(dir: string): Setups | null {
+  const file = join(dir, 'setups.json');
+  if (!existsSync(file)) return null;
+  const setups = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file);
+  if (setups.machine !== dir.split(/[\\/]/).at(-1)) throw new Error(`${file}: machine is "${setups.machine}", not the directory's name`);
+  return setups;
 }
 
 function runsOf(dir: string) {

@@ -12,7 +12,7 @@
 //            what the card answers. Ports decode the low 10 address bits; ports nothing answers read FFh.
 //   timer    clocked at a quarter of the processor's clock (1.193 MHz); counter 0's output is interrupt 0;
 //            counter 1's rise asks DMA channel 0 for a refresh cycle; counter 2 is gated by port B bit 0, its
-//            output is read at port C bit 5 (the speaker, its output and port B bit 1, has no sound here yet).
+//            output is read at port C bit 5; the speaker sounds counter 2's output and port B bit 1, both high.
 //   8255     port A the keyboard's scan code; port B the controls (bit 0 the timer's gate, 3 which half of the
 //            switches port C shows, 6 the keyboard's clock enabled, 7 clear the keyboard); port C bits 3..0 the
 //            switches of SW1 (bits 1..4, or with port B bit 3 set bits 5..8).
@@ -27,8 +27,11 @@
 // keyboard answers AAh, the result of its self-test. Codes are sent at once: the keyboard's serial timing (about a
 // millisecond a code) is not described.
 //
-// Not described yet: the hard disk controller, the speaker's sound, the 8087, the parity checks, and the expansion
-// slots' other cards.
+// Speaker: its cone follows the AND of counter 2's output and port B bit 1. The host hears it as `level`, a sample
+// every 108 ticks (44,191.9 a second): the share of those 108 ticks in which the cone was pushed out, from 0 to
+// 108 * 76 = 8208, which is a box filter of the cone's position over the sample's span.
+//
+// Not described yet: the hard disk controller, the 8087, the parity checks, and the expansion slots' other cards.
 
 // The slot: the processor's accesses as an 8-bit expansion bus gives them to a card (`isa_*`, which a DMA cycle
 // does not drive), and the card's answer to a read (`card_hit`, `card_dout`).
@@ -42,6 +45,8 @@ component xt_board {
   out isa_iow: u1;
   out isa_memr: u1;
   out isa_memw: u1;
+  out sample: u1;          // 1 in the tick that ends each span of 108 ticks: `level` holds that span's sample
+  out level: u16;
   inst cpu: i8088;
   inst pic: i8259;
   inst pit: i8253;
@@ -68,6 +73,9 @@ component xt_board {
   reg kheld: u84;          // the keys as the keyboard has reported them
   reg klow: u20;           // ticks the keyboard's clock has been held low
   reg kreset: u1;          // the keyboard owes AAh
+  reg span: u7;            // ticks into the speaker's current span of 108
+  reg pushed: u7;          // ticks of the current span in which the cone was pushed out
+  reg heard: u16;          // the last span's sample
 
   fn in_range(p: u10, lo: u10, hi: u10) -> u1 {
     return p >= lo && p <= hi;
@@ -115,6 +123,8 @@ component xt_board {
     isa_iow = iow;
     isa_memr = cpu.rd == 1 && cpu.io == 0;
     isa_memw = cpu.wr == 1 && cpu.io == 0;
+    sample = span == 107;
+    level = heard;
 
     // The DMA's address: its page register's 4 bits above its 16.
     let dch: u2 = dma.dack[1] == 1 ? 1 : (dma.dack[2] == 1 ? 2 : (dma.dack[3] == 1 ? 3 : 0));
@@ -214,6 +224,15 @@ component xt_board {
       refresh = 0;
     }
     out1_last = out1;
+    let cone: u7 = pit.outs[2] == 1 && ppi.pb[1] == 1 ? 1 : 0;
+    if span == 107 {
+      heard = cat(9'd0, pushed + cone) * 76;
+      pushed = 0;
+      span = 0;
+    } else {
+      pushed = pushed + cone;
+      span = span + 1;
+    }
     keyboard();
   }
 }
@@ -256,6 +275,7 @@ component ibm_pc_xt {
 
   host clock main(ticks = 4772727);
   host video screen(memory = card.video.screen, width = 640, height = 200, frame = card.frame);
+  host audio speaker(samples = 4772727, seconds = 108, strobe = board.sample, channels = [board.level]);
   host media bios(memory = board.bios);
   host media drive_a(memory = board.fdc.disk0, optional = 1);
   host media drive_b(memory = board.fdc.disk1, optional = 1);
@@ -284,6 +304,7 @@ component ibm_pc_xt_ega {
 
   host clock main(ticks = 4772727);
   host video screen(memory = card.screen, width = 640, height = 200, frame = card.frame);
+  host audio speaker(samples = 4772727, seconds = 108, strobe = board.sample, channels = [board.level]);
   host media bios(memory = board.bios);
   host media video_bios(memory = card.rom);
   host media drive_a(memory = board.fdc.disk0, optional = 1);
