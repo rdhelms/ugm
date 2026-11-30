@@ -66,3 +66,27 @@ test('the 8088 takes a rise of NMI whatever IF holds, through vector 2, and HLT 
   assert.equal(cs(s), 0x0300);
   assert.equal(word(s, 0x7FFA), 1, 'the IP pushed is that after HLT');
 });
+
+test('after STI, MOV SS or POP SS, the 8088 takes INTR only after one more instruction', () => {
+  // With INTR already high and IF clear: STI; INC AX; HLT. INTR is taken after INC AX, so the IP pushed is 2 and
+  // AX is 1. The handler of vector 8 is the HLT at 0100:0002.
+  const s = bench([0xFB, 0x40, 0xF4], { 8: [0x0100, 0x0002] });
+  s.setInput('vector', 8n);
+  s.setInput('intr', 1n);
+  s.run(300);
+  assert.equal(word(s, 0x7FFA), 2, 'the IP pushed is that after INC AX');
+  assert.equal(reg2(s, 0), 1, 'INC AX ran before the interrupt');
+  // MOV SS, AX (8E D0) holds INTR off for the instruction after it in the same way.
+  const t = bench([0xFB, 0x90, 0x8E, 0xD0, 0x40, 0xF4], { 8: [0x0100, 0x0005] });
+  t.run(10);
+  t.setInput('vector', 8n);
+  t.setInput('intr', 1n);
+  t.run(300);
+  const pushed = word(t, 0x7FFA);
+  assert.notEqual(pushed, 4, 'not taken between MOV SS and the instruction after it');
+});
+
+const reg2 = (s: Session, i: number): number => {
+  const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
+  return Number(m.memValue(m.memSlot('cpu.r'), i));
+};

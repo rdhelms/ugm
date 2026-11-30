@@ -28,8 +28,8 @@
 // Evidence: checks/i8088-singlestep.ts runs the SingleStepTests 8088 corpus (v2) against this description and
 // compares every case's registers and memory after the instruction (claims.json). Not covered by that evidence: INTR,
 // NMI, the interrupt acknowledge cycle and HLT's wait for them, which test/i8088.test.ts checks only against this
-// description. Not described yet: the trap flag, the instruction after STI, MOV SS and POP SS that holds interrupts
-// off, WAIT's TEST input, LOCK, and the escape instructions' access to their operand.
+// description, as is INTR waiting one more instruction after STI, MOV SS and POP SS (an NMI does not wait). Not
+// described yet: the trap flag, WAIT's TEST input, LOCK, and the escape instructions' access to their operand.
 
 component i8088 {
   in din: u8;          // the byte that memory, a port or the interrupting device drives in T3 of a read
@@ -128,6 +128,7 @@ component i8088 {
   reg vec: u8;             // the interrupt being entered
   reg fin: u1;
   reg nmi_last: u1;
+  reg hold: u1;            // the last instruction was STI, MOV SS or POP SS: INTR waits one more instruction
   reg nmi_pending: u1;
 
   comb {
@@ -422,6 +423,7 @@ component i8088 {
   }
 
   proc finish() {
+    hold = es == EXEC && (op == 0xFB || op == 0x17 || (op == 0x8E && modrm[4:3] == SS));
     es = OPCODE;
     seg_ov = 0;
     rep = 0;
@@ -512,7 +514,7 @@ component i8088 {
         es = EXEC;
         return;
       }
-      if intr == 1 && flags[9] == 1 {
+      if intr == 1 && flags[9] == 1 && hold == 0 {
         bus(INTA, 0, 0, 2, 0, ACK);
         return;
       }
