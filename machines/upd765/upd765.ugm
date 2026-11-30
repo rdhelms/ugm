@@ -16,7 +16,7 @@
 // TRACK, 0Fh SEEK. Any other is invalid: its result is ST0 = 80h. Data moves by DMA: `drq` asks for a transfer of the
 // next byte; during `dack` the controller drives the byte read on `dout`, or takes the byte written from `din` while
 // `dma_wr` is 1; each byte is done as `dack` falls, and the next is asked for 153 ticks after (32 us, a double-density
-// disk's rate). `tc` (the DMA's terminal count) ends a transfer at the end of its sector. Seeking takes 4,772 ticks
+// disk's rate). `tc` (the DMA's terminal count), seen during `dack`, ends a transfer at the end of its sector. Seeking takes 4,772 ticks
 // (1 ms) a cylinder. When a seek, a recalibration, or the end of a reset is done, or a command reaches its result
 // phase, the controller asks for an interrupt (`irq`, with DMA and interrupt enabled) until SENSE INTERRUPT STATUS or
 // the reading of the result. After a reset it holds a ready change of each of the four drives (ST0 C0h to C3h), each
@@ -380,7 +380,8 @@ component upd765 {
       if dma_wr == 1 && dack == 1 {
         byte_in = din;
       }
-      if tc == 1 {
+      // TC is one line for every DMA channel: it is this controller's while its acknowledge is active.
+      if tc == 1 && dack == 1 {
         ending = 1;
       }
       if dack == 0 && dack_last == 1 {
