@@ -86,7 +86,7 @@ test('the EGA shows 80-column text from planes 0 and 1 with the font in plane 2'
   const c = card();
   c.reg(1, 0x01, 0x3C4); c.reg(4, 0x02, 0x3C4); // odd/even
   c.reg(5, 0x10, 0x3CE); c.reg(6, 0x0E, 0x3CE); // text, B8000h
-  c.reg(19, 40, 0x3D4);
+  c.reg(19, 40, 0x3D4); // 80 characters a row
   c.inp(0x3DA);
   for (let i = 0; i < 16; i++) { c.out(0x3C0, i); c.out(0x3C0, i < 8 ? i : i + 8); }
   c.out(0x3C0, 0x10); c.out(0x3C0, 0x00);

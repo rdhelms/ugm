@@ -24,7 +24,8 @@
 //
 // The display: in graphics (graphics register 6 bit 0), each pixel's four plane bits, masked by the colour plane
 // enable, pick a palette register; in text, planes 0 and 1 give the character and attribute and plane 2 the font, 32
-// bytes a character, 8 lines a row. A row is the CRT controller's offset register times 2 bytes; the start address is
+// bytes a character, 8 lines a row. A row is the CRT controller's offset register times 2 bytes in graphics, and
+// times 2 characters in text; the start address is
 // its registers 0Ch, 0Dh; with sequencer register 1 bit 3 set, each pixel is two dots wide. At 200 lines a palette
 // register's bits 0, 1, 2 and 4 are blue, green, red and intensity, as the Color Display shows them (dark yellow as
 // brown).
@@ -246,7 +247,8 @@ component ega(SWITCHES: u4 = 0x9) {
     }
     // Text: 8 lines a row; the character and attribute at the same offset of planes 0 and 1.
     let col: u7 = wide == 1 ? c >> 1 : c;
-    let at: u16 = (start + zext(y[8:3], 16) * (row_bytes >> 1) + zext(col, 16)) << 1;
+    // In text the controller counts words, a character and its attribute: a row is the offset times 2 characters.
+    let at: u16 = (start + zext(y[8:3], 16) * row_bytes + zext(col, 16)) << 1;
     let ch: u8 = plane(0, at);
     let a: u8 = plane(1, at);
     let bits: u8 = plane(2, cat(3'b000, ch, 2'b00, y[2:0]));

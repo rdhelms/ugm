@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { Session, sha256 } from '../src/index.ts';
 import { unzip } from '../checks/formats.ts';
 import { blank720k, writeFile } from '../checks/fat12.ts';
+import { egaBios } from '../checks/egabios.ts';
 import type { OwnFile } from '../src/evidence.ts';
 import { compiled } from '../src/compile.ts';
 import { nodeEnv } from './corpus.ts';
@@ -127,3 +128,72 @@ test('the IBM PC XT runs King\'s Quest I on Sierra\'s own interpreter, from Free
 
 // The video memory of the first room, as Sierra's interpreter drew it when this check was written.
 const KQ1_ROOM_1 = 'dbaf35f6300af4a98ed8eddd289103046494f4a4ca36de6d4cbb0738c054047e';
+
+test('UGM\'s EGA BIOS is an option ROM: its signature, its length, and a checksum of 0', () => {
+  const rom = egaBios();
+  assert.deepEqual([rom[0], rom[1], rom[2] * 512], [0x55, 0xAA, rom.length]);
+  assert.equal(rom.reduce((s, b) => (s + b) & 0xFF, 0), 0);
+});
+
+// The text of an EGA's 80-column screen: the characters in plane 0 (odd/even: the even bytes).
+function egaText(s: Session): string[] {
+  const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
+  const vram = m.memSlot('card.vram');
+  return Array.from({ length: 25 }, (_, r) => Array.from({ length: 80 }, (_, c) => {
+    const ch = Number(m.memValue(vram, (r * 80 + c) * 2));
+    return ch >= 32 && ch < 127 ? String.fromCharCode(ch) : ' ';
+  }).join('').trimEnd());
+}
+
+test('the IBM PC XT with an EGA and UGM\'s EGA BIOS runs GLaBIOS\'s self-test, which finds the EGA', async () => {
+  const s = new Session(machineDesign('ibm_pc_xt_ega', 'ibmpc'), compiled);
+  s.load('bios', await nodeEnv.fetch(GLABIOS));
+  s.load('video_bios', egaBios());
+  s.run(4772727 * 10);
+  const text = egaText(s).join('\n');
+  assert.match(text, /Video {2}\[ EGA \]/);
+  assert.match(text, /RAM {4}\[ 640 KB OK \]/);
+  assert.doesNotMatch(text, /POST Error/);
+});
+
+test('King\'s Quest I runs on Sierra\'s interpreter in the EGA\'s 16 colours, with UGM\'s EGA BIOS, to its first room (needs a copy)', async (t) => {
+  const files: [string, Uint8Array][] = [];
+  for (const f of KQ1) {
+    const bytes = await nodeEnv.own(f);
+    if (!bytes) {
+      t.skip(`this host holds no copy of King's Quest I's ${f.name}`);
+      return;
+    }
+    files.push([f.name, bytes]);
+  }
+  const zip = await nodeEnv.fetch(FREEDOS);
+  const enc = (text: string) => new TextEncoder().encode(text.replace(/\n/g, '\r\n'));
+  let a = (await unzip(zip)).get('720k/x86BOOT.img')!;
+  a = writeFile(a, 'FDCONFIG.SYS', enc('FILES=20\nBUFFERS=20\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\n'));
+  a = writeFile(a, 'AUTOEXEC.BAT', enc('@echo off\nB:\nKQ1\n'));
+  let b = blank720k();
+  for (const [name, bytes] of files) b = writeFile(b, name, bytes);
+  const s = new Session(machineDesign('ibm_pc_xt_ega', 'ibmpc'), compiled);
+  s.load('bios', await nodeEnv.fetch(GLABIOS));
+  s.load('video_bios', egaBios());
+  s.load('drive_a', a);
+  s.load('drive_b', b);
+  const second = 4772727;
+  const press = (bit: number) => {
+    s.setInput('keys', 1n << BigInt(bit));
+    s.run(second / 5);
+    s.setInput('keys', 0n);
+  };
+  s.run(second * 22);
+  press(0);
+  s.run(second * 20);
+  press(56);
+  s.run(second * 25);
+  const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
+  assert.equal(Number(m.memValue(m.memSlot('card.gc'), 6)) & 1, 1, 'the EGA shows graphics');
+  const planes = new Uint8Array(4 * 8000).map((_, i) => Number(m.memValue(m.memSlot('card.vram'), (i >> 13 << 16) | (i & 0x1FFF))));
+  assert.equal(sha256(planes), KQ1_EGA_ROOM_1);
+});
+
+// The first 8000 bytes of each plane in the first room, as Sierra's interpreter drew them when this check was written.
+const KQ1_EGA_ROOM_1 = '5a42b02af0300905126abd24967b23ab0277a73b6625104165424d804f8c78d1';
