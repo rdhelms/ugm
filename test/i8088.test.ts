@@ -90,3 +90,13 @@ const reg2 = (s: Session, i: number): number => {
   const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
   return Number(m.memValue(m.memSlot('cpu.r'), i));
 };
+
+test('with TF set, the 8088 takes interrupt 1 after each instruction, from the one after the instruction that set it', () => {
+  // PUSHF; POP AX; OR AX, 0100h; PUSH AX; POPF (TF set); NOP; NOP; HLT, the handler of vector 1 at 0100:0009.
+  const s = bench([0x9C, 0x58, 0x0D, 0x00, 0x01, 0x50, 0x9D, 0x90, 0x90, 0xF4], { 1: [0x0100, 0x0009] });
+  s.run(400);
+  assert.equal(reg(s, 'cpu.ip'), 10, 'the handler\'s HLT has run');
+  assert.equal(word(s, 0x7FFA), 8, 'the trap follows the first NOP, not POPF');
+  assert.equal(word(s, 0x7FFE) & 0x0100, 0x0100, 'the flags pushed have TF set');
+  assert.equal(reg(s, 'cpu.flags') & 0x0100, 0, 'TF is cleared in the handler, which is not trapped');
+});

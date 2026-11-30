@@ -28,8 +28,9 @@
 // Evidence: checks/i8088-singlestep.ts runs the SingleStepTests 8088 corpus (v2) against this description and
 // compares every case's registers and memory after the instruction (claims.json). Not covered by that evidence: INTR,
 // NMI, the interrupt acknowledge cycle and HLT's wait for them, which test/i8088.test.ts checks only against this
-// description, as is INTR waiting one more instruction after STI, MOV SS and POP SS (an NMI does not wait). Not
-// described yet: the trap flag, WAIT's TEST input, LOCK, and the escape instructions' access to their operand.
+// description, as are INTR waiting one more instruction after STI, MOV SS and POP SS (an NMI does not wait), and
+// the trap flag: an instruction that begins with TF set is followed by interrupt 1, after NMI and INTR. Not
+// described yet: WAIT's TEST input, LOCK, and the escape instructions' access to their operand.
 
 component i8088 {
   in din: u8;          // the byte that memory, a port or the interrupting device drives in T3 of a read
@@ -128,6 +129,8 @@ component i8088 {
   reg vec: u8;             // the interrupt being entered
   reg fin: u1;
   reg nmi_last: u1;
+  reg tf_start: u1;        // TF as the instruction being run began
+  reg trap: u1;            // a single-step trap is due at the next instruction boundary
   reg hold: u1;            // the last instruction was STI, MOV SS or POP SS: INTR waits one more instruction
   reg nmi_pending: u1;
 
@@ -423,6 +426,7 @@ component i8088 {
   }
 
   proc finish() {
+    trap = es == EXEC && tf_start == 1;
     hold = es == EXEC && (op == 0xFB || op == 0x17 || (op == 0x8E && modrm[4:3] == SS));
     es = OPCODE;
     seg_ov = 0;
@@ -509,15 +513,26 @@ component i8088 {
     if es == OPCODE && seg_ov == 0 && rep == 0 {
       if nmi_pending == 1 {
         nmi_pending = 0;
+        tf_start = 0;
         vec = 2;
         st = INT0;
         es = EXEC;
         return;
       }
       if intr == 1 && flags[9] == 1 && hold == 0 {
+        tf_start = 0;
         bus(INTA, 0, 0, 2, 0, ACK);
         return;
       }
+      if trap == 1 {
+        trap = 0;
+        tf_start = 0;
+        vec = 1;
+        st = INT0;
+        es = EXEC;
+        return;
+      }
+      tf_start = flags[8];
     }
     if qn == 0 {
       return;
