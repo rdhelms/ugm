@@ -26,17 +26,21 @@
 // an instruction is complete.
 //
 // Evidence: checks/i8088-singlestep.ts runs the SingleStepTests 8088 corpus (v2) against this description and
-// compares every case's registers and memory after the instruction (claims.json). Not covered by that evidence, and
-// not described yet: the interrupt inputs INTR and NMI and the interrupt acknowledge cycle, the trap flag, HLT's
-// wait for an interrupt, WAIT's TEST input, LOCK, and the escape instructions' access to their operand.
+// compares every case's registers and memory after the instruction (claims.json). Not covered by that evidence: INTR,
+// NMI, the interrupt acknowledge cycle and HLT's wait for them, which test/i8088.test.ts checks only against this
+// description. Not described yet: the trap flag, the instruction after STI, MOV SS and POP SS that holds interrupts
+// off, WAIT's TEST input, LOCK, and the escape instructions' access to their operand.
 
 component i8088 {
-  in din: u8;          // the byte that memory or a port drives in T3 of a read
+  in din: u8;          // the byte that memory, a port or the interrupting device drives in T3 of a read
+  in intr: u1;         // a maskable interrupt is requested (level)
+  in nmi: u1;          // a rise is a non-maskable interrupt
   out addr: u20;
   out data: u8;
   out rd: u1;
   out wr: u1;
   out io: u1;          // the access is to a port
+  out inta: u1;        // an interrupt acknowledge cycle (T2, T3)
   out done: u1;
 
   // Registers, in the order of their 3-bit numbers in instructions.
@@ -63,6 +67,7 @@ component i8088 {
   const MEMW: u3 = 2;
   const IOR: u3 = 3;
   const IOW: u3 = 4;
+  const INTA: u3 = 5;
 
   // EU states.
   const OPCODE: u3 = 0;
@@ -74,6 +79,7 @@ component i8088 {
   const HALTED: u3 = 6;
 
   // The steps of an instruction that every instruction shares: the interrupt sequence, and the end.
+  const ACK: u5 = 23;
   const INT0: u5 = 24;
   const FINISH: u5 = 31;
 
@@ -121,14 +127,18 @@ component i8088 {
   reg cnt: u8;             // the shifts or rotations still to do
   reg vec: u8;             // the interrupt being entered
   reg fin: u1;
+  reg nmi_last: u1;
+  reg nmi_pending: u1;
 
   comb {
     addr = baddr;
     data = bdata;
     let reading: u1 = bk == CODE || bk == MEMR || bk == IOR;
-    rd = (bt == 2 || bt == 3) && reading;
-    wr = (bt == 2 || bt == 3) && !reading;
+    let active: u1 = bt == 2 || bt == 3;
+    rd = active && reading;
+    wr = active && (bk == MEMW || bk == IOW);
     io = bk == IOR || bk == IOW;
+    inta = active && bk == INTA;
     done = fin;
   }
 
@@ -325,7 +335,7 @@ component i8088 {
       }
       return;
     }
-    if bk == MEMR || bk == IOR {
+    if bk == MEMR || bk == IOR || bk == INTA {
       rbuf = rq_i == 0 ? cat(rbuf[15:8], din) : cat(din, rbuf[7:0]);
     }
     rq_i = rq_i + 1;
@@ -490,7 +500,23 @@ component i8088 {
     st = 0;
   }
 
+  // At an instruction boundary (no prefix taken yet), an NMI, then INTR while IF is set, is taken: INTR takes two
+  // interrupt acknowledge cycles, and the device drives the vector in the second. The IP pushed is the next
+  // instruction's. HLT waits for either.
   proc decode() {
+    if es == OPCODE && seg_ov == 0 && rep == 0 {
+      if nmi_pending == 1 {
+        nmi_pending = 0;
+        vec = 2;
+        st = INT0;
+        es = EXEC;
+        return;
+      }
+      if intr == 1 && flags[9] == 1 {
+        bus(INTA, 0, 0, 2, 0, ACK);
+        return;
+      }
+    }
     if qn == 0 {
       return;
     }
@@ -752,6 +778,10 @@ component i8088 {
   proc exec() {
     if st == FINISH {
       finish();
+      return;
+    }
+    if st == ACK {
+      interrupt(rbuf[15:8]);
       return;
     }
     if st >= INT0 {
@@ -1217,6 +1247,13 @@ component i8088 {
 
   tick {
     fin = 0;
+    if nmi == 1 && nmi_last == 0 {
+      nmi_pending = 1;
+    }
+    nmi_last = nmi;
+    if es == HALTED && (nmi_pending == 1 || (intr == 1 && flags[9] == 1)) {
+      es = OPCODE;
+    }
     if es == EXEC {
       exec();
     } else if es != WAITBUS && es != HALTED {

@@ -2,11 +2,16 @@
 // the SingleStepTests 8088 corpus assumes.
 
 component i8088_bench {
+  in intr: u1;
+  in nmi: u1;
+  in vector: u8;       // the vector that the interrupting device gives
   inst cpu: i8088;
   mem ram: u8[1048576];
 
   comb {
-    cpu.din = cpu.io == 1 ? 8'hFF : ram[cpu.addr];
+    cpu.intr = intr;
+    cpu.nmi = nmi;
+    cpu.din = cpu.inta == 1 ? vector : (cpu.io == 1 ? 8'hFF : ram[cpu.addr]);
   }
 
   tick {
