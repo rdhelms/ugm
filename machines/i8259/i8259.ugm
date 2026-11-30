@@ -1,0 +1,129 @@
+// The Intel 8259A programmable interrupt controller, as one 8259A without cascading, in 8086 mode: the IBM PC's.
+//
+// Source: the Intel 8259A data sheet. One tick is one clock of the bus it sits on. The chip acts on the rise of
+// `wr` (a write of `din`, at A0 = `a0`) and of `inta`; `dout` is what it drives while `rd` or `inta` is asserted.
+//
+// Eight request lines `ir` set their bits of IRR, on a rise (edge-triggered mode, ICW1 bit 3 clear) or while high
+// (level mode). `intr` is 1 while an unmasked request has higher priority than every interrupt in service (fully
+// nested mode: line 0 highest). The first acknowledge (rise of `inta`) moves the highest such request from IRR to
+// ISR; the second drives the vector: ICW2's top five bits and the line's number. With automatic EOI (ICW4 bit 1)
+// the second acknowledge clears that ISR bit again.
+//
+// Writes: A0 = 0 with bit 4 set is ICW1, which clears the mask and ISR and selects reading IRR; ICW2, ICW3 (when
+// ICW1 bit 1 is clear) and ICW4 (when ICW1 bit 0 is set) follow at A0 = 1. After them, A0 = 1 is OCW1 (the mask,
+// IMR); A0 = 0 with bits 4..3 = 00 is OCW2, whose non-specific EOI (bits 7..5 = 001) clears the highest-priority ISR
+// bit and specific EOI (011) clears the bit that bits 2..0 name; with bits 4..3 = 01 it is OCW3, whose bits 1..0 =
+// 10 select reading IRR and 11 reading ISR at A0 = 0. A0 = 1 reads IMR.
+//
+// Not described: cascading (ICW3 is taken and has no effect), priority rotation, special mask mode, poll mode, the
+// buffered-mode and special fully nested bits of ICW4, and the 8080/8085 mode.
+
+component i8259 {
+  in a0: u1;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in inta: u1;
+  in ir: u8;
+  out dout: u8;
+  out intr: u1;
+
+  reg irr: u8;
+  reg isr: u8;
+  reg imr: u8;
+  reg icw1: u8;
+  reg base: u5;            // ICW2's top five bits
+  reg aeoi: u1;
+  reg init: u2;            // the next initialization word: 0 none, 2 ICW2, 3 ICW3, 1 ICW4
+  reg read_isr: u1;
+  reg level: u3;           // the line acknowledged
+  reg acks: u1;            // the acknowledges of this interrupt so far: 0 none, 1 the first
+  reg wr_last: u1;
+  reg inta_last: u1;
+  reg ir_last: u8;
+
+  // The highest-priority set bit of v (line 0 highest), and whether there is one.
+  fn first(v: u8) -> u4 {
+    var k: u4 = 8;
+    for i: u4 in 0..8 {
+      if k == 8 && (v >> i[2:0])[0] == 1 {
+        k = i;
+      }
+    }
+    return k;
+  }
+
+  // An unmasked request of higher priority than every interrupt in service.
+  fn pending() -> u4 {
+    let req: u4 = first(irr & ~imr);
+    let svc: u4 = first(isr);
+    return req < svc ? req : 8;
+  }
+
+  comb {
+    intr = pending() != 8;
+    dout = inta == 1 ? cat(base, level) : (a0 == 1 ? imr : (read_isr == 1 ? isr : irr));
+  }
+
+  proc write(x: u8) {
+    if a0 == 0 && x[4] == 1 {
+      icw1 = x;
+      imr = 0;
+      isr = 0;
+      irr = 0;
+      aeoi = 0;
+      read_isr = 0;
+      acks = 0;
+      init = 2;
+    } else if a0 == 1 && init == 2 {
+      base = x[7:3];
+      init = icw1[1] == 0 ? 3 : (icw1[0] == 1 ? 1 : 0);
+    } else if a0 == 1 && init == 3 {
+      init = icw1[0] == 1 ? 1 : 0;
+    } else if a0 == 1 && init == 1 {
+      aeoi = x[1];
+      init = 0;
+    } else if a0 == 1 {
+      imr = x;
+    } else if x[4:3] == 0 {
+      if x[7:5] == 1 {
+        let k: u4 = first(isr);
+        if k != 8 {
+          isr = isr & ~(8'd1 << k[2:0]);
+        }
+      } else if x[7:5] == 3 {
+        isr = isr & ~(8'd1 << x[2:0]);
+      }
+    } else if x[4:3] == 1 && x[1] == 1 {
+      read_isr = x[0];
+    }
+  }
+
+  tick {
+    // Requests: on a rise, or while high in level mode.
+    let rising: u8 = ir & ~ir_last;
+    irr = icw1[3] == 1 ? (irr & ir) | ir : irr | rising;
+    ir_last = ir;
+    if wr == 1 && wr_last == 0 {
+      write(din);
+    }
+    wr_last = wr;
+    if inta == 1 && inta_last == 0 {
+      if acks == 0 {
+        let k: u4 = pending();
+        level = k == 8 ? 7 : k[2:0];
+        if k != 8 {
+          irr = irr & ~(8'd1 << k[2:0]);
+          isr = isr | (8'd1 << k[2:0]);
+        }
+        acks = 1;
+      } else {
+        if aeoi == 1 {
+          isr = isr & ~(8'd1 << level);
+        }
+        acks = 0;
+      }
+    }
+    inta_last = inta;
+  }
+}
