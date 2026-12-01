@@ -7,7 +7,8 @@ import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { design, root } from './load.ts';
+import { design, machineDesign, root } from './load.ts';
+import { pixelAt, shownSize } from '../web/picture.ts';
 
 const FRAME = 3072; // ticks per frame of the square machine
 
@@ -26,7 +27,7 @@ test('the host learns everything it needs from info', () => {
     clock: { num: 184320n, den: 1n },
     inputs: [{ name: 'buttons', width: 5 }],
     outputs: [{ name: 'frame_count', width: 16 }],
-    video: [{ name: 'screen', width: 64, height: 48 }],
+    video: [{ name: 'screen', width: 64, height: 48, pixelShape: { across: 1, down: 1 } }],
     audio: [{ name: 'speaker', rate: { num: 15360n, den: 1n }, channels: [{ name: 'level', bits: 16 }] }],
     media: [{ name: 'cartridge', bytes: 32, optional: false }],
     save: [{ name: 'counter', bytes: 2 }],
@@ -73,7 +74,7 @@ for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], 
 
 test('the host learns which inputs a pointer and a clock set', () => {
   const s = new Session(elaborate([{ file: 't.ugm', text: SHOWN }], 't'));
-  assert.deepEqual(s.info.video, [{ name: 'screen', width: 4, height: 3 }]);
+  assert.deepEqual(s.info.video, [{ name: 'screen', width: 4, height: 3, pixelShape: { across: 1, down: 1 } }]);
   assert.deepEqual(s.info.pointers, [{ name: 'mouse', video: 'screen', x: 'px', y: 'py', buttons: 'pb', wheelX: null, wheelY: null }]);
   assert.deepEqual(s.info.time, [{ name: 'clock', input: 'now' }]);
 });
@@ -179,4 +180,23 @@ test('storage: the host loads and reads save memory; outputs report the last tic
   assert.throws(() => s.load('screen', new Uint8Array(1)), /no host media or save memory/);
   assert.throws(() => s.setInput('frame_count', 1n), /not an input/);
   assert.throws(() => s.setInput('buttons', 32n), /does not fit in u5/);
+});
+
+test('the PC tells the host that its display showed its 640 x 200 pixels in a 4:3 picture, on either card', () => {
+  for (const component of ['ibm_pc_xt', 'ibm_pc_xt_ega']) {
+    const [v] = new Session(machineDesign(component, 'ibmpc')).info.video;
+    assert.deepEqual(v, { name: 'screen', width: 640, height: 200, pixelShape: { across: 5, down: 12 } });
+    const size = shownSize(v.width, v.height, v.pixelShape);
+    assert.equal(size.width * 3, size.height * 4);
+  }
+});
+
+test('a point on a picture shown in any shape gives the pixel under it, and a point off it the nearest pixel', () => {
+  // 640 x 200 pixels of shape 5:12 shown 800 x 600: each pixel is 1.25 wide and 3 tall.
+  assert.deepEqual(pixelAt(0, 0, 800, 600, 640, 200), { column: 0, row: 0 });
+  assert.deepEqual(pixelAt(1.24, 2.99, 800, 600, 640, 200), { column: 0, row: 0 });
+  assert.deepEqual(pixelAt(1.25, 3, 800, 600, 640, 200), { column: 1, row: 1 });
+  assert.deepEqual(pixelAt(400, 300, 800, 600, 640, 200), { column: 320, row: 100 });
+  assert.deepEqual(pixelAt(799.9, 599.9, 800, 600, 640, 200), { column: 639, row: 199 });
+  assert.deepEqual(pixelAt(-5, 700, 800, 600, 640, 200), { column: 0, row: 199 });
 });

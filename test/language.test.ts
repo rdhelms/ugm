@@ -266,6 +266,17 @@ test('a host pad names the directions and buttons that set the bits of an input,
   rejects(pad('host pad p(input = b, left = 0, middle = 1);'), /does not take "middle"/);
 });
 
+test('a host video gives the shape of its pixels, in lowest terms, square when it gives none; a wrong shape is rejected', () => {
+  const t = (args: string) => `component t { out f: u1; mem fb: u24[4]; comb { f = 1; } host video v(memory = fb, width = 2, height = 2, frame = f${args}); }`;
+  assert.deepEqual(inline(t(''), 't').host.video[0].pixelShape, { across: 1, down: 1 });
+  assert.deepEqual(inline(t(', pixel_shape = [5, 12]'), 't').host.video[0].pixelShape, { across: 5, down: 12 });
+  assert.deepEqual(inline(t(', pixel_shape = [10, 24]'), 't').host.video[0].pixelShape, { across: 5, down: 12 });
+  rejects(t(', pixel_shape = 5'), /"pixel_shape" is a list/);
+  rejects(t(', pixel_shape = [5]'), /"pixel_shape" is \[across, down\]/);
+  rejects(t(', pixel_shape = [5, 12, 1]'), /"pixel_shape" is \[across, down\]/);
+  rejects(t(', pixel_shape = [0, 12]'), /"pixel_shape" is \[across, down\]/);
+});
+
 test('a host pointer, a host time, a shown size and optional media are declared for the host, and rejected when they are wrong', () => {
   const t = (decl: string) => `component t { in x: u8; in y: u8; in b: u3; in now: u40; out f: u1; out o: u8; mem fb: u24[4]; mem m: u8[4]; comb { f = 1; o = x; } host video v(memory = fb, width = 2, height = 2, frame = f); ${decl} }`;
   const d = inline(t('host pointer p(video = v, x = x, y = y, buttons = b); host time c(input = now); host media m(memory = m, optional = 1);'), 't');

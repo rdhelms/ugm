@@ -699,7 +699,10 @@ component agi_v2 {
   inst a: agi;
 
   host clock main(ticks = 1200000);
-  host video screen(memory = a.fb, width = 320, height = 200, frame = a.frame);
+  // On the PC, the interpreter's 320 x 200 screen was shown 1 wide for every 1.2 tall (5:6), filling a 4:3 picture:
+  // the pixel aspect ratio of 320 x 200 that the Wikipedia articles "Color Graphics Adapter" and "Enhanced Graphics
+  // Adapter" give.
+  host video screen(memory = a.fb, width = 320, height = 200, frame = a.frame, pixel_shape = [5, 6]);
   host media logdir(memory = a.logdir);
   host media picdir(memory = a.picdir);
   host media viewdir(memory = a.viewdir);

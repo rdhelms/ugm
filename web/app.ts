@@ -14,6 +14,7 @@ import { labelsFor, type About, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
+import { pixelAt, shownSize } from './picture.ts';
 import { diskSummary, folderFiles, isFile, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
@@ -176,6 +177,8 @@ function buildScreens(info: HostInfo): void {
   for (const v of info.video) {
     const canvas = make('canvas', { width: v.width, height: v.height });
     canvas.dataset.name = v.name;
+    canvas.dataset.across = String(v.pixelShape.across);
+    canvas.dataset.down = String(v.pixelShape.down);
     box.append(make('figure', {}, canvas, make('figcaption', { className: 'tech' }, `${v.name} · ${v.width}×${v.height}`)));
     screens.set(v.name, canvas.getContext('2d')!);
   }
@@ -189,7 +192,8 @@ function bitInputs(info: HostInfo): HostInfo['inputs'] {
 }
 
 // Each pointer follows the mouse, pen or finger over its video's canvas: the pixel under it (as the canvas shows the
-// latest frame), the buttons held (a touch holds the primary button), and the steps the wheel has turned.
+// latest frame, in the shape of its pixels), the buttons held (a touch holds the primary button), and the steps the
+// wheel has turned.
 let pointerCleanup: (() => void)[] = [];
 function buildPointers(info: HostInfo): void {
   for (const f of pointerCleanup) f();
@@ -209,9 +213,9 @@ function buildPointers(info: HostInfo): void {
     const move = (e: PointerEvent) => {
       const r = canvas.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) return;
-      const at = (client: number, start: number, size: number, pixels: number) => Math.min(pixels - 1, Math.max(0, Math.floor(((client - start) / size) * pixels)));
-      send(p.x, mask(p.x, at(e.clientX, r.left, r.width, canvas.width)));
-      send(p.y, mask(p.y, at(e.clientY, r.top, r.height, canvas.height)));
+      const at = pixelAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height, canvas.width, canvas.height);
+      send(p.x, mask(p.x, at.column));
+      send(p.y, mask(p.y, at.row));
       send(p.buttons, mask(p.buttons, e.buttons & 7));
     };
     const listen = <K extends keyof HTMLElementEventMap>(type: K, f: (e: HTMLElementEventMap[K]) => void) => {
@@ -239,9 +243,11 @@ function buildPointers(info: HostInfo): void {
 }
 
 // Sizes the video outputs, side by side, to fill the box that style.css gives #screens: its width, and its
-// max-height. Each output is scaled by a whole number of device pixels per pixel, so that every pixel is drawn
-// sharply at the same size, unless that leaves it much smaller than its box (as when an output is wider than its box
-// on a phone); then it fills the box.
+// max-height. Each output shows its pixels in the shape its description gives (HostInfo video pixelShape), and is
+// scaled so that the narrower side of its pixels is a whole number of device pixels, so that every pixel is drawn
+// sharply at the same size (a non-square pixel's longer side then differs by at most one device pixel from pixel to
+// pixel), unless that leaves it much smaller than its box (as when an output is wider than its box on a phone); then
+// it fills the box.
 function fitScreens(): void {
   const box = el('screens');
   const canvases = [...box.querySelectorAll('canvas')];
@@ -251,9 +257,15 @@ function fitScreens(): void {
   const height = parseFloat(getComputedStyle(box).maxHeight) || window.innerHeight;
   const dpr = window.devicePixelRatio || 1;
   for (const c of canvases) {
-    const fit = Math.min(width / c.width, height / c.height);
+    const shape = { across: Number(c.dataset.across), down: Number(c.dataset.down) };
+    const units = shownSize(c.width, c.height, shape);
+    const narrow = Math.min(shape.across, shape.down);
+    const size = { width: units.width / narrow, height: units.height / narrow }; // in the narrower side of a pixel
+    const fit = Math.min(width / size.width, height / size.height);
     const whole = Math.floor(fit * dpr);
-    c.style.width = `${whole >= 1 && whole >= 0.66 * fit * dpr ? (c.width * whole) / dpr : c.width * fit}px`;
+    const scale = whole >= 1 && whole >= 0.66 * fit * dpr ? whole / dpr : fit;
+    c.style.width = `${Math.round(size.width * scale * dpr) / dpr}px`;
+    c.style.aspectRatio = `${size.width} / ${size.height}`;
   }
 }
 let fittedFor = '';

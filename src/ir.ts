@@ -69,8 +69,12 @@ export type Rational = { num: bigint; den: bigint };
 // A video: `mem` holds width x height pixels, row by row. When `shown` is given, the picture's size is the values of
 // those signals in the frame's tick, columns by rows, and each frame is the first columns x rows pixels of `mem`, row
 // by row: columns is taken as at least 1 and at most width x height, and rows as at least 1 and at most the rows of
-// that many columns that the memory holds.
-export type Video = { name: string; mem: number; width: number; height: number; frame: number; shown: { columns: number; rows: number } | null };
+// that many columns that the memory holds. `pixelShape` is the shape in which the machine's display showed each pixel:
+// `across` units wide for every `down` units tall, in lowest terms; { across: 1, down: 1 } is a square pixel. A
+// frame's picture is shown columns x across units wide and rows x down units tall, so a picture whose shown size
+// changes keeps the shape of its pixels.
+export type Video = { name: string; mem: number; width: number; height: number; frame: number; shown: { columns: number; rows: number } | null; pixelShape: PixelShape };
+export type PixelShape = { across: number; down: number };
 export type Audio = { name: string; rate: Rational; strobe: number; channels: number[] };
 // A storage: `optional` media is content that the machine runs without, so that a host need not ask for it.
 export type Storage = { name: string; mem: number; optional: boolean };

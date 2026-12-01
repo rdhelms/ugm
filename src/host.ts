@@ -8,6 +8,7 @@
 //            (content the host keeps between sessions) with load, and reads them back with read.
 //   pixels   each tick in which a `host video` frame signal is 1, run returns the video memory as an RGBA frame: the
 //            whole memory, or the first pixels of it that the video's shown size gives in that tick (ir.ts, Video).
+//            `info.video` gives the shape in which the machine's display showed each pixel, for the host to show it so.
 //   sound    each tick in which a `host audio` strobe signal is 1, run returns one sample from each channel.
 //   outputs  the host reads the root's `out` ports with output.
 //   keyboard a `host keyboard` says which character the key of each bit of an input types, and with which bits
@@ -24,7 +25,7 @@
 // Design from its initial state with the same log gives the same states, frames, and samples on every host and on
 // every tier (executor.ts); the reference interpreter is the tier unless the host chooses another.
 
-import type { Design, Directions, Rational } from './ir.ts';
+import type { Design, Directions, PixelShape, Rational } from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits, interpreter } from './interpret.ts';
 import { restore as restoreState, snapshot as snapshotState, stateHash } from './state.ts';
@@ -33,7 +34,7 @@ export type HostInfo = {
   clock: Rational | null; // ticks per second, as num / den
   inputs: { name: string; width: number }[];
   outputs: { name: string; width: number }[];
-  video: { name: string; width: number; height: number }[]; // the most pixels a frame has
+  video: { name: string; width: number; height: number; pixelShape: PixelShape }[]; // width x height: the most pixels a frame has; pixelShape: the shape of each pixel (ir.ts, Video)
   audio: { name: string; rate: Rational; channels: { name: string; bits: number }[] }[]; // rate: samples per second
   media: { name: string; bytes: number; optional: boolean }[]; // bytes: the most bytes the memory holds
   save: { name: string; bytes: number }[];
@@ -71,7 +72,7 @@ export class Session {
       clock: h.clock,
       inputs: h.inputs.map(sig),
       outputs: h.outputs.map(sig),
-      video: h.video.map((v) => ({ name: v.name, width: v.width, height: v.height })),
+      video: h.video.map((v) => ({ name: v.name, width: v.width, height: v.height, pixelShape: { ...v.pixelShape } })),
       audio: h.audio.map((a) => ({ name: a.name, rate: a.rate, channels: a.channels.map((c) => ({ name: design.signals[c].path, bits: design.signals[c].width })) })),
       media: h.media.map((x) => ({ ...store(x), optional: x.optional })),
       save: h.save.map(store),

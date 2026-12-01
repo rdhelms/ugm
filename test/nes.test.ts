@@ -29,7 +29,7 @@ const ram = (s: Session, at: number) => Number(s.machine.memValue(s.machine.memS
 test('the host learns the NES from info: NTSC master clock / 4, a 256x240 screen, the cartridge and its battery RAM', () => {
   const s = new Session(NES);
   assert.deepEqual(s.info.clock, { num: 236250000n, den: 44n });
-  assert.deepEqual(s.info.video, [{ name: 'screen', width: 256, height: 240 }]);
+  assert.deepEqual(s.info.video, [{ name: 'screen', width: 256, height: 240, pixelShape: { across: 8, down: 7 } }]);
   assert.deepEqual(s.info.inputs.map((i) => i.name), ['pad1', 'pad2', 'reset_button']);
   assert.deepEqual(s.info.media.map((m) => m.name), ['cartridge']);
   assert.deepEqual(s.info.save, [{ name: 'battery', bytes: 8192 }]);

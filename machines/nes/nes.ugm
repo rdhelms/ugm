@@ -38,7 +38,9 @@ component nes {
   wire ppu_data: u8;  // the value on AD7..0
 
   host clock master(ticks = 236250000, seconds = 44);
-  host video screen(memory = tv.picture, width = 256, height = 240, frame = tv.frame);
+  // An NTSC television showed each pixel 8 wide for every 7 tall: the PPU's pixel rate (a quarter of the master
+  // clock) against a 4:3 picture's square-pixel rate, as the NESdev wiki page "Overscan" derives it.
+  host video screen(memory = tv.picture, width = 256, height = 240, frame = tv.frame, pixel_shape = [8, 7]);
   host audio sound(samples = 236250000, seconds = 5280, strobe = speaker.strobe, channels = [speaker.level]);
   host media cartridge(memory = cart.file);
   host save battery(memory = cart.battery_ram);

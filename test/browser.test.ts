@@ -683,6 +683,72 @@ describe('a Varvara program', () => {
   });
 });
 
+describe('the shape of the picture', () => {
+  before(start);
+
+  // The canvas of the video `screen` as the page shows it, in CSS pixels, and the device pixels per CSS pixel.
+  const shown = (page: Page) => page.$eval('canvas[data-name="screen"]', (c) => {
+    const r = c.getBoundingClientRect();
+    return { width: r.width, height: r.height, dpr: window.devicePixelRatio };
+  });
+  // Whether a picture shown width x height has the shape across:down, to within one device pixel.
+  const hasShape = (s: { width: number; height: number; dpr: number }, across: number, down: number) => Math.abs(s.width * down / across - s.height) <= 1 / s.dpr + 1e-6;
+
+  for (const [name, options] of [['desktop', { viewport: { width: 1280, height: 800 } }], ['phone', devices['iPhone 13']]] as const) {
+    test(`on a ${name}: the PC's 640 x 200 picture is shown at 4:3, sharply, and a machine that declares no shape with square pixels`, async () => {
+      const context = await browser.newContext(options);
+      const pc = await openApp(context, '?machine=ibmpc');
+      const s = await shown(pc);
+      assert.ok(hasShape(s, 4, 3), `the PC's picture is shown ${s.width} x ${s.height}`);
+      assert.ok(Math.abs(s.width * s.dpr - Math.round(s.width * s.dpr)) < 1e-6, 'the picture is a whole number of device pixels wide');
+      assert.match(await pc.$eval('canvas[data-name="screen"]', (c) => getComputedStyle(c).imageRendering), /^(pixelated|crisp-edges)$/, 'pixels are drawn without blending');
+      if (name === 'desktop') assert.equal((s.width * s.dpr) % 640, 0, 'each pixel is a whole number of device pixels wide');
+      if (name === 'phone') assert.ok(s.width <= (await pc.evaluate(() => window.innerWidth)), 'the picture fits the phone\'s width');
+      const glide = await openApp(context, '?machine=glide');
+      const g = await shown(glide);
+      assert.ok(hasShape(g, 160, 144), `Glide's picture is shown ${g.width} x ${g.height}`);
+      await context.close();
+    });
+  }
+
+  test('a pointer over a picture of non-square pixels gives the pixel under it', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await openApp(context);
+    const ugm = join(scratch, 'dots.ugm');
+    writeFileSync(ugm, `
+      // Paints green the pixel under the pointer while its primary button is held. Each pixel is 1 wide, 3 tall.
+      component dots {
+        in x: u8;
+        in y: u8;
+        in b: u3;
+        mem fb: u24[32];
+        reg i: u5;
+        wire f: u1;
+        host video screen(memory = fb, width = 8, height = 4, frame = f, pixel_shape = [1, 3]);
+        host pointer p(video = screen, x = x, y = y, buttons = b);
+        comb { f = i == 0; }
+        tick {
+          if b[0] == 1 && x < 8 && y < 4 { fb[zext(y[1:0], 5) * 8 + zext(x[2:0], 5)] = 24'h00FF00; }
+          i = i + 1;
+        }
+      }
+    `);
+    await page.setInputFiles('#file', ugm);
+    await page.waitForFunction(() => /root dots/.test(document.getElementById('title')!.textContent!));
+    await ready(page);
+    assert.ok(hasShape(await shown(page), 8, 12));
+    for (const [x, y] of [[5, 2], [1, 3], [7, 0]]) {
+      const at = await canvasPoint(page, x, y);
+      await page.mouse.move(at.x, at.y);
+      await page.mouse.down();
+      assert.equal(await canvasPixel(page, x, y, 0x00ff00), 0x00ff00, `pixel (${x}, ${y}) is painted`);
+      await page.mouse.up();
+    }
+    assert.equal(await canvasPixel(page, 5, 1, 0), 0, 'the pixel above (5, 2) is not');
+    await context.close();
+  });
+});
+
 describe('making in the browser', () => {
   before(start);
   test('edits a copy of a description: an error shows at its file and line, the edit runs, is kept, and exports as files', async () => {
