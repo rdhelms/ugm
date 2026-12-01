@@ -20,7 +20,7 @@ import { makeStorages, type FolderFile } from '../web/setup.ts';
 import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
-import { KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, drawFolder, keepFolder, TONE_SECONDS, toneFolder } from './ibmpc.ts';
+import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, drawFolder, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1314,8 +1314,9 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     });
   }
 
-  // Waits until the SHA-256 of what the page keeps for the medium `name` of the root `root` is `want`.
-  async function keptMedium(page: Page, root: string, name: string, want: string): Promise<void> {
+  // Waits until the SHA-256 of what the page keeps for the medium `name` of the root `root` is `want` (null: until the
+  // page keeps nothing for it).
+  async function keptMedium(page: Page, root: string, name: string, want: string | null): Promise<void> {
     const deadline = Date.now() + 30_000;
     for (;;) {
       const got = await page.evaluate(async (key) => {
@@ -1367,6 +1368,80 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
       const c = document.querySelector<HTMLCanvasElement>('#screens canvas');
       return c !== null && [...c.getContext('2d')!.getImageData(0, 0, 1, 1).data].join(',') === want;
     }, pixel(secondFrame.rgba), { timeout: 240_000 });
+    await context.close();
+  });
+
+  test('a folder too large for a floppy disk goes to the hard disk, and what a DOS program writes there is kept: the page opened again starts the machine with it', async () => {
+    const context = await technicalContext();
+    const page = await setUp(context, 'keep-c', keepHardDiskFolder(), 'KEEP');
+    assert.match((await page.textContent('#setup li[data-served="xtide"]'))!, /XTIDE Universal BIOS r638.*GPL-2\.0-or-later/s);
+    const ticks = 4772727 * HARD_DISK_SECONDS;
+    await step(page, ticks);
+    const { hash } = await stateAt(page, ticks);
+    const first = await nodeSession(keepHardDiskFolder(), 'KEEP');
+    first.run(ticks);
+    assert.equal(hash, first.hash(), 'the page\'s machine is in the state that Node\'s is in');
+    const m = first.machine;
+    assert.equal(Number(m.memValue(m.memSlot('card.video.vram'), 0)), KEEP_CREATED, 'the first run creates KEPT.DAT on drive C');
+    const disk = first.read('drive_c');
+    await keptMedium(page, 'ibm_pc_xt', 'drive_c', sha256(disk));
+    await page.close();
+    const second = await nodeSession(keepHardDiskFolder(), 'KEEP');
+    second.load('drive_c', disk);
+    const secondFrame = second.run(ticks).frames.at(-1)!;
+    const n = second.machine;
+    assert.equal(Number(n.memValue(n.memSlot('card.video.vram'), 0)), KEEP_WRITTEN, 'the second run reads KEPT.DAT back');
+    const again = await openApp(context, '?machine=ibmpc');
+    await again.waitForFunction((want) => {
+      const c = document.querySelector<HTMLCanvasElement>('#screens canvas');
+      return c !== null && [...c.getContext('2d')!.getImageData(0, 0, 1, 1).data].join(',') === want;
+    }, [...secondFrame.rgba.subarray(0, 4)].join(','), { timeout: 240_000 });
+    // A folder that a floppy disk holds, started after it, goes to drive B, and the hard disk keeps nothing.
+    await again.close();
+    const small = await setUp(context, 'keep-b', keepFolder(), 'KEEP');
+    await keptMedium(small, 'ibm_pc_xt', 'drive_b', sha256((await nodeSession(keepFolder(), 'KEEP')).read('drive_b')));
+    await keptMedium(small, 'ibm_pc_xt', 'drive_c', null);
+    await keptMedium(small, 'ibm_pc_xt', 'disk_bios', null);
+    await context.close();
+  });
+
+  test('King\'s Quest III reaches its first room from the hard disk in the page, as it does in Node (needs a copy)', async (t) => {
+    const files: FolderFile[] = [];
+    for (const f of KQ3) {
+      const bytes = await nodeEnv.own(f);
+      if (!bytes) {
+        t.skip(`this host holds no copy of King's Quest III's ${f.name}`);
+        return;
+      }
+      files.push({ path: f.name, bytes });
+    }
+    const context = await technicalContext();
+    const page = await setUp(context, 'kq3', files, 'SIERRA', 'A DOS game in 16 colours');
+    const second = 4772727;
+    const s = await nodeSession(files, 'SIERRA', 'A DOS game in 16 colours');
+    assert.equal(s.read('drive_c').length, 21411840);
+    let at = 0;
+    for (const [when, bit] of KQ3_KEYS) {
+      const ticks = Math.round(second * (when - at));
+      await step(page, ticks);
+      s.run(ticks);
+      await page.keyboard.down('Enter');
+      s.setInput('keys', 1n << BigInt(bit));
+      await step(page, second / 5);
+      s.run(second / 5);
+      await page.keyboard.up('Enter');
+      s.setInput('keys', 0n);
+      at = when + 0.2;
+    }
+    const rest = Math.round(second * (KQ3_SECONDS - at));
+    await step(page, rest);
+    s.run(rest);
+    assert.equal(await tickOf(page), s.tick);
+    const { hash } = await stateAt(page, s.tick);
+    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
+    const m = s.machine;
+    const planes = new Uint8Array(4 * 8000).map((_, i) => Number(m.memValue(m.memSlot('card.vram'), (i >> 13 << 16) | (i & 0x1FFF))));
+    assert.equal(sha256(planes), KQ3_EGA_ROOM_1, 'the first room, as the Node check finds it');
     await context.close();
   });
 

@@ -107,14 +107,25 @@ export class Session {
     if (bytes.length % per !== 0 || bytes.length / per > mem.size) {
       throw new Error(`"${name}" holds ${mem.size} elements of ${per} bytes; ${bytes.length} bytes do not fit`);
     }
-    const values = new Array<bigint>(mem.size);
-    for (let i = 0; i < mem.size; i++) {
-      let v = 0n;
-      if (i * per < bytes.length) for (let j = 0; j < per; j++) v |= BigInt(bytes[i * per + j]) << BigInt(8 * j);
-      checkFits(v, mem.width, `${name}[${i}]`);
-      values[i] = v;
+    if (mem.width <= 32) {
+      const values = new Uint32Array(mem.size);
+      for (let i = 0; i * per < bytes.length; i++) {
+        let v = 0;
+        for (let j = 0; j < per; j++) v += bytes[i * per + j] * 2 ** (8 * j);
+        if (v >= 2 ** mem.width) checkFits(BigInt(v), mem.width, `${name}[${i}]`);
+        values[i] = v;
+      }
+      this.machine.writeMemory(slot, values);
+    } else {
+      const values = new Array<bigint>(mem.size);
+      for (let i = 0; i < mem.size; i++) {
+        let v = 0n;
+        if (i * per < bytes.length) for (let j = 0; j < per; j++) v |= BigInt(bytes[i * per + j]) << BigInt(8 * j);
+        checkFits(v, mem.width, `${name}[${i}]`);
+        values[i] = v;
+      }
+      for (let i = 0; i < mem.size; i++) this.machine.setMemValue(slot, i, values[i]);
     }
-    for (let i = 0; i < mem.size; i++) this.machine.setMemValue(slot, i, values[i]);
     this.log.push({ tick: this.ticks, kind: 'load', name, bytes: bytes.slice() });
   }
 
@@ -123,6 +134,12 @@ export class Session {
     const mem = this.design.mems[slot];
     const per = Math.ceil(mem.width / 8);
     const out = new Uint8Array(mem.size * per);
+    if (mem.width <= 32) {
+      const cells = new Uint32Array(mem.size);
+      this.machine.copyMemory(slot, cells);
+      for (let i = 0; i < mem.size; i++) for (let j = 0; j < per; j++) out[i * per + j] = (cells[i] >>> (8 * j)) & 0xff;
+      return out;
+    }
     for (let i = 0; i < mem.size; i++) {
       const v = this.machine.memValue(slot, i);
       for (let j = 0; j < per; j++) out[i * per + j] = Number((v >> BigInt(8 * j)) & 0xffn);

@@ -43,6 +43,16 @@ class Writer {
     this.room(bytes);
     for (let i = 0; i < bytes; i++) this.buf[this.n++] = (x >>> (8 * i)) & 0xff;
   }
+  // Each element of `cells` in `bytes` bytes, little-endian.
+  cells(cells: Uint32Array, bytes: number): void {
+    this.room(cells.length * bytes);
+    const b = this.buf;
+    let n = this.n;
+    if (bytes === 1) for (let i = 0; i < cells.length; i++) b[n++] = cells[i];
+    else if (bytes === 2) for (let i = 0; i < cells.length; i++) { const x = cells[i]; b[n++] = x & 0xff; b[n++] = x >>> 8; }
+    else for (let i = 0; i < cells.length; i++) { const x = cells[i]; for (let j = 0; j < bytes; j++) b[n++] = (x >>> (8 * j)) & 0xff; }
+    this.n = n;
+  }
   value(v: bigint, bytes: number): void {
     if (bytes <= 4) {
       this.number(Number(v), bytes);
@@ -69,7 +79,7 @@ export function encodeState(m: Executor): Uint8Array {
     if (e.kind === 2 && e.width <= 32) {
       const cells = new Uint32Array(e.size);
       m.copyMemory(e.slot, cells);
-      for (let i = 0; i < e.size; i++) w.number(cells[i], bytes);
+      w.cells(cells, bytes);
     } else {
       for (let i = 0; i < e.size; i++) w.value(valueAt(m, e, i), bytes);
     }
@@ -77,15 +87,17 @@ export function encodeState(m: Executor): Uint8Array {
   return w.done();
 }
 
-// Reads an encoded state, checking that it has exactly the layout of the Design.
-export function decodeState(design: Design, data: Uint8Array): bigint[][] {
+// Reads an encoded state, checking that it has exactly the layout of the Design: each slot's values, a memory of at
+// most 32 bits as numbers. With `window`, each memory gives only its elements from `from` to `from + count - 1` (as
+// many of them as it has); every element is still checked to fit its width.
+function parseState(design: Design, data: Uint8Array, window?: { from: number; count: number }): (bigint[] | Uint32Array)[] {
   let p = 0;
   const fail = (why: string): never => { throw new Error(`not a state of ${design.root}: ${why}`); };
   const u8 = (): number => (p < data.length ? data[p++] : fail('truncated'));
   const u32 = (): number => { let v = 0; for (let i = 0; i < 4; i++) v += u8() * 2 ** (8 * i); return v; };
   for (const b of MAGIC) if (u8() !== b) fail('bad header');
   const dec = new TextDecoder();
-  const out: bigint[][] = [];
+  const out: (bigint[] | Uint32Array)[] = [];
   for (const slot of layout(design)) {
     const kind = u8();
     const len = u32();
@@ -96,18 +108,42 @@ export function decodeState(design: Design, data: Uint8Array): bigint[][] {
     const size = u32();
     if (kind !== slot.kind || path !== slot.path || width !== slot.width || size !== slot.size) fail(`expected ${slot.path}, found ${path}`);
     const bytes = Math.ceil(width / 8);
-    const limit = (1n << BigInt(width)) - 1n;
-    const values = new Array<bigint>(size);
-    for (let i = 0; i < size; i++) {
-      let v = 0n;
-      for (let j = 0; j < bytes; j++) v |= BigInt(u8()) << BigInt(8 * j);
-      if (v > limit) fail(`${path} holds a value wider than u${width}`);
-      values[i] = v;
+    if (p + size * bytes > data.length) fail('truncated');
+    const from = window && kind === 2 ? Math.min(window.from, size) : 0;
+    const to = window && kind === 2 ? Math.min(size, window.from + window.count) : size;
+    if (kind === 2 && width <= 32) {
+      const limit = 2 ** width - 1;
+      const values = new Uint32Array(to - from);
+      let wide = false;
+      for (let i = 0, q = p; i < size; i++, q += bytes) {
+        const v = bytes === 1 ? data[q] : bytes === 2 ? data[q] | (data[q + 1] << 8) : (data[q] | (data[q + 1] << 8) | (data[q + 2] << 16) | ((bytes === 4 ? data[q + 3] : 0) << 24)) >>> 0;
+        if (v > limit) wide = true;
+        if (i >= from && i < to) values[i - from] = v;
+      }
+      if (wide) fail(`${path} holds a value wider than u${width}`);
+      out.push(values);
+    } else {
+      const limit = (1n << BigInt(width)) - 1n;
+      const values = new Array<bigint>(to - from);
+      for (let i = 0; i < size; i++) {
+        let v = 0n;
+        for (let j = 0; j < bytes; j++) v |= BigInt(data[p + i * bytes + j]) << BigInt(8 * j);
+        if (v > limit) fail(`${path} holds a value wider than u${width}`);
+        if (i >= from && i < to) values[i - from] = v;
+      }
+      out.push(values);
     }
-    out.push(values);
+    p += size * bytes;
   }
   if (p !== data.length) fail('trailing bytes');
   return out;
+}
+
+// Reads an encoded state, checking that it has exactly the layout of the Design: each slot's values. With `window`,
+// each memory gives only its elements from `from` to `from + count - 1` (as many of them as it has), so that a tool
+// that shows part of a large memory turns only that part into values.
+export function decodeState(design: Design, data: Uint8Array, window?: { from: number; count: number }): bigint[][] {
+  return parseState(design, data, window).map((v) => (v instanceof Uint32Array ? Array.from(v, (x) => BigInt(x)) : v));
 }
 
 export function snapshot(m: Executor): Uint8Array {
@@ -116,10 +152,11 @@ export function snapshot(m: Executor): Uint8Array {
 
 // Sets the state of a machine from an encoded state of the same Design, which may come from any executor.
 export function restore(m: Executor, data: Uint8Array): void {
-  const values = decodeState(m.design, data);
+  const values = parseState(m.design, data);
   layout(m.design).forEach((e, k) => {
     const v = values[k];
-    if (e.kind === 1) m.setRegValue(e.slot, v[0]);
+    if (v instanceof Uint32Array) m.writeMemory(e.slot, v);
+    else if (e.kind === 1) m.setRegValue(e.slot, v[0]);
     else if (e.kind === 2) for (let i = 0; i < v.length; i++) m.setMemValue(e.slot, i, v[i]);
     else m.setSignalValue(e.slot, v[0]);
   });

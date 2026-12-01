@@ -361,6 +361,11 @@ export class Machine implements Executor, RecordsWrites {
     for (let i = 0, n = Math.min(cells.length, into.length); i < n; i++) into[i] = Number(cells[i]);
   }
 
+  writeMemory(slot: number, from: Uint32Array): void {
+    const cells = this.mems[slot];
+    for (let i = 0, n = Math.min(cells.length, from.length); i < n; i++) cells[i] = from[i] === 0 ? 0n : BigInt(from[i]);
+  }
+
   signalValue(slot: number): bigint {
     return this.sigs[slot];
   }

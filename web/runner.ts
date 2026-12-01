@@ -372,18 +372,16 @@ function activity(): string[] {
 function view(memory: string | null, from: number, count: number): StateView {
   const s = session!;
   const d = s.design;
-  const values = decodeState(d, s.snapshot().state); // registers, then memories, then host inputs (state.ts)
+  // Registers, then memories (only the window shown of each), then host inputs (state.ts).
+  const slot = d.mems.findIndex((x) => x.path === memory);
+  const start = slot < 0 ? 0 : Math.max(0, Math.min(from, d.mems[slot].size - 1));
+  const values = decodeState(d, s.snapshot().state, { from: start, count });
   // Signals are not state. The last tick settled them before its clock phase changed the state, so they are
   // settled again here, from the state shown. Settling writes only signals, and the next tick settles first.
   s.machine.settle();
   const sig = (i: number) => ({ path: d.signals[i].path, width: d.signals[i].width, value: s.machine.signal(d.signals[i].path) });
   let window: StateView['window'] = null;
-  const slot = d.mems.findIndex((x) => x.path === memory);
-  if (slot >= 0) {
-    const cells = values[d.regs.length + slot];
-    const start = Math.max(0, Math.min(from, cells.length - 1));
-    window = { path: d.mems[slot].path, width: d.mems[slot].width, from: start, values: cells.slice(start, start + count) };
-  }
+  if (slot >= 0) window = { path: d.mems[slot].path, width: d.mems[slot].width, from: start, values: values[d.regs.length + slot] };
   return {
     tick: tick(),
     hash: s.hash(),

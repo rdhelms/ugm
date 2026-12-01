@@ -1,6 +1,6 @@
 // What the checks of the IBM PC (machines/ibmpc) in Node and in the browser share: where GLaBIOS
 // (https://github.com/640-KB/GLaBIOS, GPL-3.0) and FreeDOS 1.4 (https://www.freedos.org, GPL-2.0) are fetched from at
-// test time, the files of King's Quest I that a person's own copy holds, and DOS programs written with the assembler
+// test time, the files of King's Quest I and III that a person's own copy holds, and DOS programs written with the assembler
 // of checks/asm86.ts, which are this project's own work and need no one's copy of anything.
 
 import { Asm } from '../checks/asm86.ts';
@@ -35,6 +35,34 @@ export const KQ1: OwnFile[] = [
   { name: 'VOL.1', bytes: 200630, sha256: '7c3a0c86c8ad1b028dc3d56cafb30a925690f243d70f2e7b2ac6f0dc802b00d0' },
   { name: 'VOL.2', bytes: 90891, sha256: 'b6e321821a0d90809d985f57b279c2f155a6972482c4811c4a737987042a53cf' },
   { name: 'WORDS.TOK', bytes: 3144, sha256: '41d863172326c712c0aebadf12fc63b049ff5d892743f4ee990004c344eb3780' },
+];
+
+// King's Quest III as GOG's collection has it: 24 files, more than a 720 KB floppy disk holds.
+export const KQ3: OwnFile[] = [
+  { name: 'AGI', bytes: 39424, sha256: 'a46b303d6773cae5c37d5d6bd14b611ba0f8f37be035b4ce62f693a0655444b5' },
+  { name: 'AGIDATA.OVL', bytes: 8192, sha256: 'b145061a2385d65060d944ad3a2e39a421037d11970f0dcddff4049909c04bf9' },
+  { name: 'CGA_GRAF.OVL', bytes: 1024, sha256: '15d34e22ec347684d687f52126d1fa841c9890e2dca0979a44280ea60d59d7d1' },
+  { name: 'EGA_GRAF.OVL', bytes: 1024, sha256: '1fdf25c213c081023605147b16e41e5859ed9d929b87bebd89af62c61b8e650f' },
+  { name: 'HGC_FONT', bytes: 3072, sha256: 'd670b9ad81492f6894481553a0b71d4ffb16c60dfb8868a47ae8ab5207fb06fa' },
+  { name: 'HGC_GRAF.OVL', bytes: 1536, sha256: 'fac72c92f45341dd6859d64fea923169550a1d39b66f3b36a0cdfc93d8618288' },
+  { name: 'HGC_OBJS.OVL', bytes: 1024, sha256: '3747b13b930b43a28eb9251ce06d01494ae8c52138018c0863e44b8b15814015' },
+  { name: 'IBM_OBJS.OVL', bytes: 512, sha256: '44f738f0896e1ef69ad2329d19a9378651277c72d32dd26e3e2a28bb4fcca7f5' },
+  { name: 'JR_GRAF.OVL', bytes: 512, sha256: '3df3460f286212fc6d7c790bc848ea95917dab8361c330d2da315a239409e284' },
+  { name: 'KQ303238.QA', bytes: 10, sha256: '7a66f1eb9d474b53835a27dc6a03e4fbdcb855a12f3b39ab63f29dba0d5d48e7' },
+  { name: 'LOGDIR', bytes: 390, sha256: 'abf65a85bfac4f7de80bfa99c7d538e729406c5232f6f83e91803125cf0828e3' },
+  { name: 'MAKEPATH.COM', bytes: 74, sha256: '749b64557694022357a8ce044b97690bf2d0cbf28426c9f084fbe0ab6c2767ca' },
+  { name: 'OBJECT', bytes: 778, sha256: 'c6bd058fea81017391dc7d61ad20817b678c1c2702ff2d43df22992922233712' },
+  { name: 'PICDIR', bytes: 531, sha256: 'c719395f872946997ca0e1fa042ded600cdefb3b81ab848af02d537f7ee0cae3' },
+  { name: 'SIERRA.COM', bytes: 3121, sha256: '878ea010a24a1252389a56842ebaebe5b8b1e2875b1c2c63b0d6529fb8cf94a6' },
+  { name: 'SNDDIR', bytes: 120, sha256: '8b59060429a5499b957bfdee98fa9ded41c6b400bd26c2d2c4dc2638ad9c548b' },
+  { name: 'VG_GRAF.OVL', bytes: 512, sha256: 'd11ac7bcfbef054f4875dc976d5b0c021394da080bebceabaad58492388ecf41' },
+  { name: 'VIEWDIR', bytes: 756, sha256: 'ff5a45611f26a5ead36cd52ec2cf4b0d51b2764c986e6b24cf5706c188dee8fa' },
+  { name: 'VOL.0', bytes: 78782, sha256: 'c79b280b2557aef8f471eccf19c207071634666fc301bbb0c54dbeb74d9a29f3' },
+  { name: 'VOL.1', bytes: 365256, sha256: 'd056266dbd8ddc61c8d25f47ce17803df9b11c0f1ffed3ee5184472b1bbaaf91' },
+  { name: 'VOL.2', bytes: 206032, sha256: '9fffd6a34a0cc4aae05ee3c6f157ade1a3263bbcf066e8965183f4c14e33e0b5' },
+  { name: 'VOL.3', bytes: 13, sha256: '66156e5c988e6fd0de2124d4b218122bb85a9b2de36f0b4ba2459be657fbf469' },
+  { name: 'WHAT.EXE', bytes: 3170, sha256: 'aafd2f3c7ab99a94ba12388b59f4746a6c1716da826165c9fd9110b8ac0e1d02' },
+  { name: 'WORDS.TOK', bytes: 5670, sha256: '3119d49660710ab1efcbf11e5d37d299bb8415ba0af19d731a4b8cd5cc12ae54' },
 ];
 
 // The video memory of the first room, as Sierra's interpreter drew it when this check was written.
@@ -113,3 +141,20 @@ export function drawProgram(): Uint8Array {
   return a.build();
 }
 export const drawFolder = (): FolderFile[] => [{ path: 'DRAW.COM', bytes: drawProgram() }];
+
+// A folder whose files do not fit on a 720 KB floppy disk, so that a setup puts it on the hard disk: KEEP.COM and a
+// file of 720 KB.
+export const keepHardDiskFolder = (): FolderFile[] => [...keepFolder(), { path: 'FILL.DAT', bytes: new Uint8Array(737280).fill(0xF6) }];
+
+// How many seconds KEEP.COM takes to be drawing, from power on, from the hard disk: the XTIDE Universal BIOS looks for
+// the drive and the absent second one, and shows its drives for 4 seconds, before the hard disk starts drive A.
+export const HARD_DISK_SECONDS = 32;
+
+// King's Quest III on the setup "A DOS game in 16 colours", started with SIERRA: Enter at its title, and Enter again
+// to close the wizard's first message, as the seconds from power on at which they are pressed; then the first room.
+export const KQ3_KEYS: [number, number][] = [[36, 27], [60, 27]];
+export const KQ3_SECONDS = 70;
+
+// On the EGA: the first 8000 bytes of each plane in King's Quest III's first room, as Sierra's interpreter drew them
+// when this check was written.
+export const KQ3_EGA_ROOM_1 = 'f9b737d49ec7324bd129197e93dbd8cf5f9391caf5a6db1b460b6df828033545';

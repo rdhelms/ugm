@@ -1,10 +1,12 @@
-// FAT12 disk images, as DOS writes them on floppy disks: making a blank formatted disk, and reading and writing the
-// files of its directories. The page uses it to put a person's files on a disk for a machine to read
-// (web/setup.ts), and checks use it the same way.
+// FAT disk images, as DOS writes them: floppy disks, and hard disks whose first partition holds the file system.
+// Making a blank formatted disk, and reading and writing the files of its directories. The page uses it to put a
+// person's files on a disk for a machine to read (web/setup.ts), and checks use it the same way.
 //
-// Only what FAT12 floppy disks of up to 1.44 MB use: 512-byte sectors, two copies of the FAT, a root directory of a
-// fixed size, subdirectories in clusters, and names of 8 + 3 characters. A path names directories and a file with
-// "/" between them, such as "SOUNDS/DRUM.SND". Entries are written with no date or time (0).
+// Only what DOS's FAT12 and FAT16 file systems use: 512-byte sectors, two copies of the FAT, a root directory of a
+// fixed size, subdirectories in clusters, and names of 8 + 3 characters. Which FAT a volume has follows from its
+// number of clusters, as Microsoft's FAT specification (FAT: General Overview of On-Disk Format, 1.03, 2000) has it:
+// FAT12 below 4085, FAT16 from 4085 to 65524. A path names directories and a file with "/" between them, such as
+// "SOUNDS/DRUM.SND". Entries are written with no date or time (0).
 
 export type Bpb = {
   bytesPerSector: number;
@@ -19,35 +21,73 @@ export type Bpb = {
   heads: number;
 };
 
-export function bpbOf(img: Uint8Array): Bpb {
-  const v = new DataView(img.buffer, img.byteOffset, img.byteLength);
+// The BIOS parameter block of the volume that starts at byte `at` of the image.
+export function bpbOf(img: Uint8Array, at = 0): Bpb {
+  const v = new DataView(img.buffer, img.byteOffset + at, Math.min(512, img.byteLength - at));
+  const small = v.getUint16(19, true);
   return {
-    bytesPerSector: v.getUint16(11, true), sectorsPerCluster: img[13], reserved: v.getUint16(14, true), fats: img[16],
-    rootEntries: v.getUint16(17, true), totalSectors: v.getUint16(19, true), media: img[21], sectorsPerFat: v.getUint16(22, true),
-    sectorsPerTrack: v.getUint16(24, true), heads: v.getUint16(26, true),
+    bytesPerSector: v.getUint16(11, true), sectorsPerCluster: img[at + 13], reserved: v.getUint16(14, true), fats: img[at + 16],
+    rootEntries: v.getUint16(17, true), totalSectors: small !== 0 ? small : v.getUint32(32, true), media: img[at + 21],
+    sectorsPerFat: v.getUint16(22, true), sectorsPerTrack: v.getUint16(24, true), heads: v.getUint16(26, true),
   };
 }
 
-function layout(b: Bpb) {
-  const fatAt = b.reserved * b.bytesPerSector;
-  const rootAt = (b.reserved + b.fats * b.sectorsPerFat) * b.bytesPerSector;
+// The partition types whose partitions hold a FAT12 or FAT16 file system that DOS reads with CHS or LBA addresses.
+const FAT_PARTITIONS = [0x01, 0x04, 0x06, 0x0E];
+
+// Where an image's file system starts: at byte 0 of a disk whose first sector is a volume's boot sector (a floppy
+// disk), or at the first FAT partition of the partition table of a disk whose first sector is a master boot record
+// (a hard disk).
+export function volumeStart(img: Uint8Array): number {
+  const b = bpbOf(img);
+  if (b.bytesPerSector === 512 && b.sectorsPerCluster > 0 && (b.sectorsPerCluster & (b.sectorsPerCluster - 1)) === 0 && b.fats > 0) return 0;
+  if (img[510] === 0x55 && img[511] === 0xAA) {
+    for (let k = 0; k < 4; k++) {
+      const e = 446 + k * 16;
+      if (FAT_PARTITIONS.includes(img[e + 4])) return (img[e + 8] | (img[e + 9] << 8) | (img[e + 10] << 16) | (img[e + 11] << 24)) * 512;
+    }
+  }
+  throw new Error('the disk holds no FAT file system: neither its first sector nor a partition of its partition table');
+}
+
+type Volume = { b: Bpb; fatAt: number; rootAt: number; dataAt: number; clusterBytes: number; clusters: number; fat16: boolean; end: number };
+
+// The layout of an image's file system, its offsets from the start of the image. `end`: the least FAT entry that ends
+// a chain.
+function layout(img: Uint8Array): Volume {
+  const at = volumeStart(img);
+  const b = bpbOf(img, at);
+  const fatAt = at + b.reserved * b.bytesPerSector;
+  const rootAt = at + (b.reserved + b.fats * b.sectorsPerFat) * b.bytesPerSector;
   const dataAt = rootAt + b.rootEntries * 32;
   const clusterBytes = b.sectorsPerCluster * b.bytesPerSector;
-  const clusters = Math.floor((b.totalSectors * b.bytesPerSector - dataAt) / clusterBytes);
-  return { fatAt, rootAt, dataAt, clusterBytes, clusters };
+  const clusters = Math.floor((at + b.totalSectors * b.bytesPerSector - dataAt) / clusterBytes);
+  const fat16 = clusters >= 4085;
+  return { b, fatAt, rootAt, dataAt, clusterBytes, clusters, fat16, end: fat16 ? 0xFFF8 : 0xFF8 };
 }
 
-function getFat(img: Uint8Array, fatAt: number, c: number): number {
-  const at = fatAt + Math.floor((c * 3) / 2);
-  const v = img[at] | (img[at + 1] << 8);
-  return c & 1 ? v >> 4 : v & 0xFFF;
+function getFat(img: Uint8Array, v: Volume, c: number): number {
+  if (v.fat16) return img[v.fatAt + c * 2] | (img[v.fatAt + c * 2 + 1] << 8);
+  const at = v.fatAt + Math.floor((c * 3) / 2);
+  const x = img[at] | (img[at + 1] << 8);
+  return c & 1 ? x >> 4 : x & 0xFFF;
 }
 
-function setFat(img: Uint8Array, b: Bpb, c: number, value: number): void {
+// Sets FAT entry c in every copy of the FAT; `value` -1 ends the chain.
+function setFat(img: Uint8Array, v: Volume, c: number, value: number): void {
+  const b = v.b;
   for (let f = 0; f < b.fats; f++) {
-    const at = (b.reserved + f * b.sectorsPerFat) * b.bytesPerSector + Math.floor((c * 3) / 2);
-    const v = img[at] | (img[at + 1] << 8);
-    const w = c & 1 ? (v & 0x000F) | (value << 4) : (v & 0xF000) | value;
+    const fat = v.fatAt + f * b.sectorsPerFat * b.bytesPerSector;
+    if (v.fat16) {
+      const w = value < 0 ? 0xFFFF : value;
+      img[fat + c * 2] = w & 255;
+      img[fat + c * 2 + 1] = w >> 8;
+      continue;
+    }
+    const w12 = value < 0 ? 0xFFF : value;
+    const at = fat + Math.floor((c * 3) / 2);
+    const x = img[at] | (img[at + 1] << 8);
+    const w = c & 1 ? (x & 0x000F) | (w12 << 4) : (x & 0xF000) | w12;
     img[at] = w & 255;
     img[at + 1] = w >> 8;
   }
@@ -70,11 +110,11 @@ function name83(name: string): number[] {
 
 // A directory: the root (cluster 0) or a subdirectory by its first cluster. Its entries' offsets in the image.
 function entries(img: Uint8Array, dir: number): number[] {
-  const b = bpbOf(img);
-  const { fatAt, rootAt, dataAt, clusterBytes } = layout(b);
-  if (dir === 0) return Array.from({ length: b.rootEntries }, (_, i) => rootAt + i * 32);
+  const v = layout(img);
+  const { rootAt, dataAt, clusterBytes } = v;
+  if (dir === 0) return Array.from({ length: v.b.rootEntries }, (_, i) => rootAt + i * 32);
   const out: number[] = [];
-  for (let c = dir; c >= 2 && c < 0xFF8; c = getFat(img, fatAt, c)) {
+  for (let c = dir; c >= 2 && c < v.end; c = getFat(img, v, c)) {
     for (let i = 0; i < clusterBytes; i += 32) out.push(dataAt + (c - 2) * clusterBytes + i);
   }
   return out;
@@ -130,8 +170,8 @@ export function allFiles(img: Uint8Array): { path: string; size: number }[] {
 }
 
 export function readFile(img: Uint8Array, path: string): Uint8Array | null {
-  const b = bpbOf(img);
-  const { fatAt, dataAt, clusterBytes } = layout(b);
+  const v = layout(img);
+  const { dataAt, clusterBytes } = v;
   const names = path.split('/');
   const dir = dirOf(img, names.slice(0, -1));
   const f = dir === null ? undefined : list(img, dir).find((x) => x.name === names.at(-1)!.toUpperCase() && (x.attr & 0x10) === 0);
@@ -140,7 +180,7 @@ export function readFile(img: Uint8Array, path: string): Uint8Array | null {
   let c = f.cluster;
   for (let at = 0; at < f.size; at += clusterBytes) {
     out.set(img.subarray(dataAt + (c - 2) * clusterBytes, dataAt + (c - 2) * clusterBytes + Math.min(clusterBytes, f.size - at)), at);
-    c = getFat(img, fatAt, c);
+    c = getFat(img, v, c);
   }
   return out;
 }
@@ -148,12 +188,11 @@ export function readFile(img: Uint8Array, path: string): Uint8Array | null {
 // The first `need` free clusters, in order, marked in the FAT as one chain; the error names `what` when they are
 // not there.
 function allocate(img: Uint8Array, need: number, what: string): number[] {
-  const b = bpbOf(img);
-  const { fatAt, clusters } = layout(b);
+  const v = layout(img);
   const chain: number[] = [];
-  for (let c = 2; c < clusters + 2 && chain.length < need; c++) if (getFat(img, fatAt, c) === 0) chain.push(c);
+  for (let c = 2; c < v.clusters + 2 && chain.length < need; c++) if (getFat(img, v, c) === 0) chain.push(c);
   if (chain.length < need) throw new Error(`the disk has no room for ${what}`);
-  chain.forEach((c, k) => setFat(img, b, c, k + 1 < chain.length ? chain[k + 1] : 0xFFF));
+  chain.forEach((c, k) => setFat(img, v, c, k + 1 < chain.length ? chain[k + 1] : -1));
   return chain;
 }
 
@@ -163,12 +202,12 @@ function freeEntry(img: Uint8Array, dir: number, what: string): number {
   const free = all.find((at) => img[at] === 0 || img[at] === 0xE5);
   if (free !== undefined) return free;
   if (dir === 0) throw new Error('the root directory is full');
-  const b = bpbOf(img);
-  const { fatAt, dataAt, clusterBytes } = layout(b);
+  const v = layout(img);
+  const { dataAt, clusterBytes } = v;
   const [c] = allocate(img, 1, what);
   let last = dir;
-  while (getFat(img, fatAt, last) < 0xFF8) last = getFat(img, fatAt, last);
-  setFat(img, b, last, c);
+  while (getFat(img, v, last) < v.end) last = getFat(img, v, last);
+  setFat(img, v, last, c);
   img.fill(0, dataAt + (c - 2) * clusterBytes, dataAt + (c - 1) * clusterBytes);
   return dataAt + (c - 2) * clusterBytes;
 }
@@ -192,7 +231,7 @@ function subdirectory(img: Uint8Array, dir: number, name: string): number {
   }
   const want = name83(name);
   const at = freeEntry(img, dir, name);
-  const { dataAt, clusterBytes } = layout(bpbOf(img));
+  const { dataAt, clusterBytes } = layout(img);
   const [c] = allocate(img, 1, name);
   const from = dataAt + (c - 2) * clusterBytes;
   img.fill(0, from, from + clusterBytes);
@@ -204,9 +243,20 @@ function subdirectory(img: Uint8Array, dir: number, name: string): number {
 
 // Writes a file at a path, in place of a file of the same path, making the directories it names: a new image.
 export function writeFile(image: Uint8Array, path: string, data: Uint8Array): Uint8Array {
+  return writeFiles(image, [{ path, bytes: data }]);
+}
+
+// Writes files, one after another, as writeFile does: a new image.
+export function writeFiles(image: Uint8Array, files: { path: string; bytes: Uint8Array }[]): Uint8Array {
   const img = image.slice();
-  const b = bpbOf(img);
-  const { fatAt, dataAt, clusterBytes } = layout(b);
+  for (const f of files) put(img, f.path, f.bytes);
+  return img;
+}
+
+// Writes a file into `img` itself.
+function put(img: Uint8Array, path: string, data: Uint8Array): void {
+  const v = layout(img);
+  const { dataAt, clusterBytes } = v;
   const names = path.split('/');
   const name = names.at(-1)!;
   const want = name83(name);
@@ -219,9 +269,9 @@ export function writeFile(image: Uint8Array, path: string, data: Uint8Array): Ui
       if ((img[at + 11] & 0x10) !== 0) throw new Error(`${path} is a directory`);
       // Free the old file's clusters.
       let c = img[at + 26] | (img[at + 27] << 8);
-      while (c >= 2 && c < 0xFF8) {
-        const next = getFat(img, fatAt, c);
-        setFat(img, b, c, 0);
+      while (c >= 2 && c < v.end) {
+        const next = getFat(img, v, c);
+        setFat(img, v, c, 0);
         c = next;
       }
       slot = at;
@@ -237,7 +287,6 @@ export function writeFile(image: Uint8Array, path: string, data: Uint8Array): Ui
     img.set(block, dataAt + (c - 2) * clusterBytes);
   });
   img.set(entry(want, 0x20, chain[0] ?? 0, data.length), slot);
-  return img;
 }
 
 // The formats of the floppy disks that DOS formats, by their size in bytes: sectors per cluster, root directory
@@ -269,3 +318,96 @@ export function blankFloppy(bytes: number): Uint8Array {
 
 // A blank formatted 720 KB disk (80 cylinders, 2 heads, 9 sectors), which does not boot.
 export const blank720k = (): Uint8Array => blankFloppy(737280);
+
+// The hard disks of the machines that UGM describes, by their size in bytes: cylinders, heads, sectors per track.
+const HARD_DISKS: Record<number, [number, number, number]> = {
+  21411840: [615, 4, 17], // the ATA disk of the IBM PC XT's ATA card (machines/ibmpc)
+};
+
+// The code of the master boot record of a blank hard disk: the disk holds no system, so it starts the one in drive A.
+// Run at 0:7C00h, it moves itself to 0:0600h, reads drive A's first sector to 0:7C00h through INT 13h (five tries,
+// with a reset of the drive after a failure) and runs it with DL = 0, as a BIOS starts a floppy disk; when drive A
+// cannot be read, it calls INT 18h, the BIOS's answer to a disk without a system. Its source is in test/fat.test.ts,
+// written with the assembler of checks/asm86.ts, which makes these bytes.
+export const BOOT_DRIVE_A = [
+  0xFA, 0x31, 0xC0, 0x8E, 0xD0, 0xBC, 0x00, 0x7C, 0x8E, 0xD8, 0x8E, 0xC0, 0xFB, 0xFC, 0xBE, 0x00, 0x7C, 0xBF, 0x00, 0x06,
+  0xB9, 0x00, 0x01, 0xF3, 0xA5, 0xEA, 0x1E, 0x06, 0x00, 0x00, 0xBD, 0x05, 0x00, 0xB8, 0x01, 0x02, 0xBB, 0x00, 0x7C, 0xB9,
+  0x01, 0x00, 0x31, 0xD2, 0xCD, 0x13, 0x73, 0x09, 0x31, 0xC0, 0xCD, 0x13, 0x4D, 0x75, 0xEA, 0xCD, 0x18, 0xEA, 0x00, 0x7C,
+  0x00, 0x00,
+];
+
+// The sectors per cluster of a FAT16 volume of `sectors` sectors, from the table of Microsoft's FAT specification
+// (DskTableFAT16), which is what DOS's FORMAT gives; 0 below 8401 sectors, where a volume is FAT12.
+function fat16Cluster(sectors: number): number {
+  for (const [most, spc] of [[8400, 0], [32680, 2], [262144, 4], [524288, 8], [1048576, 16], [2097152, 32], [4194304, 64]]) if (sectors <= most) return spc;
+  throw new Error(`a FAT16 volume holds at most 4194304 sectors; this one has ${sectors}`);
+}
+
+// A CHS address as a partition table holds it: head; sector (bits 5..0) with cylinder bits 9..8 (bits 7..6);
+// cylinder bits 7..0.
+function chs(lba: number, heads: number, spt: number): number[] {
+  const c = Math.min(1023, Math.floor(lba / (heads * spt)));
+  const h = Math.floor(lba / spt) % heads;
+  const s = (lba % spt) + 1;
+  return [h, s | ((c >> 8) << 6), c & 255];
+}
+
+// A blank hard disk of `bytes` bytes (one of HARD_DISKS' sizes): a master boot record that starts drive A
+// (BOOT_DRIVE_A), and one active primary partition from the second track to the end of the disk, formatted FAT16
+// as DOS's FDISK and FORMAT make it (type 04h below 65536 sectors, else 06h; 512 root directory entries; media
+// descriptor F8h), whose boot sector holds no system.
+export function blankHardDisk(bytes: number): Uint8Array {
+  const g = HARD_DISKS[bytes];
+  if (!g) throw new Error(`no hard disk of the machines described holds ${bytes} bytes; those known hold ${Object.keys(HARD_DISKS).join(', ')}`);
+  const [, heads, spt] = g;
+  const img = new Uint8Array(bytes);
+  const start = spt;
+  const sectors = bytes / 512 - start;
+  const spc = fat16Cluster(sectors);
+  if (spc === 0) throw new Error(`a hard disk of ${bytes} bytes is too small for FAT16`);
+  const root = 512;
+  const rootSectors = (root * 32) / 512;
+  let spf = 1;
+  while (Math.ceil((Math.floor((sectors - 1 - rootSectors - 2 * spf) / spc) + 2) * 2 / 512) > spf) spf++;
+  // The master boot record.
+  img.set(BOOT_DRIVE_A, 0);
+  const entry = [0x80, ...chs(start, heads, spt), sectors < 65536 ? 0x04 : 0x06, ...chs(start + sectors - 1, heads, spt)];
+  img.set(entry, 446);
+  new DataView(img.buffer).setUint32(446 + 8, start, true);
+  new DataView(img.buffer).setUint32(446 + 12, sectors, true);
+  img[510] = 0x55;
+  img[511] = 0xAA;
+  // The partition's boot sector, with the extended BIOS parameter block.
+  const at = start * 512;
+  const v = new DataView(img.buffer, at, 512);
+  img.set([0xEB, 0x3C, 0x90, ...'UGM 1.0 '.split('').map((c) => c.charCodeAt(0))], at);
+  v.setUint16(11, 512, true);
+  img[at + 13] = spc;
+  v.setUint16(14, 1, true);
+  img[at + 16] = 2;
+  v.setUint16(17, root, true);
+  v.setUint16(19, sectors < 65536 ? sectors : 0, true);
+  img[at + 21] = 0xF8;
+  v.setUint16(22, spf, true);
+  v.setUint16(24, spt, true);
+  v.setUint16(26, heads, true);
+  v.setUint32(28, start, true);
+  v.setUint32(32, sectors < 65536 ? 0 : sectors, true);
+  img[at + 36] = 0x80;
+  img[at + 38] = 0x29;
+  img.set([...'NO NAME    FAT16   '].map((c) => c.charCodeAt(0)), at + 43);
+  img[at + 0x3E] = 0xCD; // INT 18h: no system on this volume
+  img[at + 0x3F] = 0x18;
+  img[at + 510] = 0x55;
+  img[at + 511] = 0xAA;
+  for (let k = 0; k < 2; k++) img.set([0xF8, 0xFF, 0xFF, 0xFF], at + (1 + k * spf) * 512);
+  return img;
+}
+
+// A blank formatted disk of `bytes` bytes: a floppy disk of one of FLOPPIES' sizes, or a hard disk of one of
+// HARD_DISKS' sizes.
+export function blankDisk(bytes: number): Uint8Array {
+  if (FLOPPIES[bytes]) return blankFloppy(bytes);
+  if (HARD_DISKS[bytes]) return blankHardDisk(bytes);
+  throw new Error(`no disk format holds ${bytes} bytes; the floppy disks known hold ${Object.keys(FLOPPIES).join(', ')}, the hard disks ${Object.keys(HARD_DISKS).join(', ')}`);
+}

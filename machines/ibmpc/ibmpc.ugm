@@ -1,6 +1,6 @@
 // The IBM PC XT (5160): an 8088 at 4.77 MHz, 640 KiB of memory, the BIOS ROM the person supplies at FE000h-FFFFFh,
-// the chips of the system board at their ports, wired as IBM wired them, and an expansion slot with a video card: a
-// Color Graphics Adapter (ibm_pc_xt) or an Enhanced Graphics Adapter (ibm_pc_xt_ega).
+// the chips of the system board at their ports, wired as IBM wired them, and expansion slots with a video card (a
+// Color Graphics Adapter in ibm_pc_xt, an Enhanced Graphics Adapter in ibm_pc_xt_ega) and an ATA hard disk card.
 //
 // Source: the IBM Personal Computer XT Technical Reference (1983): the memory and port maps, the system board's
 // wiring of its chips, the DIP switches, and the keyboard interface. One tick is one clock of the processor; the
@@ -31,10 +31,10 @@
 // every 108 ticks (44,191.9 a second): the share of those 108 ticks in which the cone was pushed out, from 0 to
 // 108 * 76 = 8208, which is a box filter of the cone's position over the sample's span.
 //
-// Not described yet: the hard disk controller, the 8087, the parity checks, and the expansion slots' other cards.
+// Not described yet: IBM's own fixed disk adapter, the 8087, the parity checks, and other cards.
 
-// The slot: the processor's accesses as an 8-bit expansion bus gives them to a card (`isa_*`, which a DMA cycle
-// does not drive), and the card's answer to a read (`card_hit`, `card_dout`).
+// The slots: the processor's accesses as the 8-bit expansion bus gives them to the cards (`isa_*`, which a DMA cycle
+// does not drive), and the answer of the card that answers a read (`card_hit`, `card_dout`).
 component xt_board {
   in keys: u84;
   in card_hit: u1;
@@ -294,11 +294,50 @@ component cga_card {
   }
 }
 
-// The IBM PC XT with a Color Graphics Adapter.
+// An 8-bit ATA card of the design of Lo-tech's XT-CF-lite, with an ATA disk (machines/ata) and an option ROM socket
+// at C8000h-C9FFFh (8 KiB) for the ROM that drives it. The card puts the drive's registers at ports 300h-31Fh: address
+// bits 3..1 are the register (`a`), bit 4 chooses the control block (`cs`), and bit 0 is not decoded, so that 300h and
+// 301h are both the data register. It passes the low 8 bits of the data bus, so the drive is used with 8-bit
+// transfers, and it does not wire the drive's interrupt request.
+//
+// Source: the XTIDE Universal BIOS (r638), which reaches its "XT-CF" devices in 8-bit mode at the base port plus the
+// register's number shifted left by one, and the control block at 8 registers further (Src/Device/IDE/IdeIO.asm and
+// Inc/RomVars.inc: XTCF_CONTROL_BLOCK_OFFSET), in its mode DEVICE_8BIT_XTCF_PIO8_WITH_BIU_OFFLOAD reads the data
+// register with 16-bit IN instructions, which the 8088 makes as two reads of consecutive ports, and enables 8-bit
+// transfers with SET FEATURES 01h (Src/Handlers/Int13h/AH9h_HInit.asm). Its build for the XT uses the mode
+// DEVICE_8BIT_XTCF_PIO8 at 300h unless it is configured otherwise (Src/Main.asm). The disk's geometry is 615 cylinders, 4 heads and 17 sectors of
+// 512 bytes: 41,820 sectors, 21,411,840 bytes.
+component ata_card {
+  in addr: u20;
+  in data: u8;
+  in ior: u1;
+  in iow: u1;
+  in memr: u1;
+  out hit: u1;
+  out dout: u8;
+  inst disk: ata_disk(CYLINDERS = 615, HEADS = 4, SECTORS = 17);
+  mem rom: u8[8192];
+
+  comb {
+    let p: u10 = addr[9:0];
+    let ports: u1 = p >= 0x300 && p <= 0x31F;
+    let in_rom: u1 = addr >= 0xC8000 && addr < 0xCA000;
+    disk.a = p[3:1];
+    disk.cs = p[4];
+    disk.rd = ior && ports;
+    disk.wr = iow && ports;
+    disk.din = zext(data, 16);
+    hit = (ior == 1 && ports) || (memr == 1 && in_rom);
+    dout = ior == 1 ? disk.dout[7:0] : rom[addr[12:0]];
+  }
+}
+
+// The IBM PC XT with a Color Graphics Adapter and an ATA hard disk card.
 component ibm_pc_xt {
   in keys: u84;
   inst board: xt_board;
   inst card: cga_card;
+  inst disk_card: ata_card;
 
   host clock main(ticks = 4772727);
   // The display showed each of the 640 x 200 pixels 1 wide for every 2.4 tall (5:12), filling a 4:3 picture: the
@@ -310,6 +349,8 @@ component ibm_pc_xt {
   host media bios(memory = board.bios);
   host media drive_a(memory = board.fdc.disk0, optional = 1);
   host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media disk_bios(memory = disk_card.rom, optional = 1);
+  host media drive_c(memory = disk_card.disk.image, optional = 1);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);
@@ -324,17 +365,23 @@ component ibm_pc_xt {
     card.iow = board.isa_iow;
     card.memr = board.isa_memr;
     card.memw = board.isa_memw;
-    board.card_hit = card.hit;
-    board.card_dout = card.dout;
+    disk_card.addr = board.isa_addr;
+    disk_card.data = board.isa_data;
+    disk_card.ior = board.isa_ior;
+    disk_card.iow = board.isa_iow;
+    disk_card.memr = board.isa_memr;
+    board.card_hit = card.hit || disk_card.hit;
+    board.card_dout = card.hit == 1 ? card.dout : disk_card.dout;
   }
 }
 
-// The IBM PC XT with an Enhanced Graphics Adapter, whose option ROM (at C0000h) the person supplies, and the IBM
-// Color Display.
+// The IBM PC XT with an Enhanced Graphics Adapter, whose option ROM (at C0000h) the person supplies, the IBM Color
+// Display, and an ATA hard disk card.
 component ibm_pc_xt_ega {
   in keys: u84;
   inst board: xt_board;
   inst card: ega;
+  inst disk_card: ata_card;
 
   host clock main(ticks = 4772727);
   // The display showed each of the 640 x 200 pixels 1 wide for every 2.4 tall (5:12), filling a 4:3 picture: the
@@ -347,6 +394,8 @@ component ibm_pc_xt_ega {
   host media video_bios(memory = card.rom);
   host media drive_a(memory = board.fdc.disk0, optional = 1);
   host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media disk_bios(memory = disk_card.rom, optional = 1);
+  host media drive_c(memory = disk_card.disk.image, optional = 1);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);
@@ -361,7 +410,12 @@ component ibm_pc_xt_ega {
     card.iow = board.isa_iow;
     card.memr = board.isa_memr;
     card.memw = board.isa_memw;
-    board.card_hit = card.hit;
-    board.card_dout = card.dout;
+    disk_card.addr = board.isa_addr;
+    disk_card.data = board.isa_data;
+    disk_card.ior = board.isa_ior;
+    disk_card.iow = board.isa_iow;
+    disk_card.memr = board.isa_memr;
+    board.card_hit = card.hit || disk_card.hit;
+    board.card_dout = card.hit == 1 ? card.dout : disk_card.dout;
   }
 }

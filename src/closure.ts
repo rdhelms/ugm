@@ -1578,6 +1578,13 @@ export class ClosureMachine implements Executor {
     into.set(into.length < c.length ? c.subarray(0, into.length) : c);
   }
 
+  writeMemory(slot: number, from: Uint32Array): void {
+    const c = this.b.M[slot];
+    if (Array.isArray(c)) throw new Error(`memory ${this.design.mems[slot].path} is wider than 32 bits`);
+    c.set(from.length > c.length ? from.subarray(0, c.length) : from);
+    this.stale = true;
+  }
+
   signalValue(slot: number): bigint {
     const h = this.b.sigHome[slot];
     return h.num ? BigInt(this.b.S[h.i]) : this.b.SB[h.i];

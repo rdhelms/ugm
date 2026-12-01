@@ -31,6 +31,9 @@ export interface Executor {
   // Copies the first into.length elements (at most its size) of a memory whose elements are at most 32 bits wide
   // into `into`.
   copyMemory(slot: number, into: Uint32Array): void;
+  // Sets the first from.length elements (at most its size) of a memory whose elements are at most 32 bits wide from
+  // `from`; each value must fit in the memory's width.
+  writeMemory(slot: number, from: Uint32Array): void;
   signalValue(slot: number): bigint;
   // The value of a signal of at most 32 bits, as a number.
   signalNumber(slot: number): number;

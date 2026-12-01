@@ -1,19 +1,21 @@
 // Checks of the IBM PC XT (machines/ibmpc) running GLaBIOS (https://github.com/640-KB/GLaBIOS, GPL-3.0), a freely
 // licensed BIOS for the PC and XT, and booting FreeDOS 1.4 (https://www.freedos.org, GPL-2.0) from its floppy
-// edition's 720 KB boot disk; both are fetched from their publishers at test time and never stored in this
-// repository. The BIOS's power-on self-test exercises the board's chips as it finds them, and the boot exercises the
-// floppy disk controller and DMA: these checks state what they report. They are not evidence about the original
-// machine (GLaBIOS is not IBM's BIOS); no claim rests on them.
+// edition's 720 KB boot disk, and the XTIDE Universal BIOS (https://www.xtideuniversalbios.org, GPL-2.0) driving the
+// ATA card's hard disk; all are fetched from their publishers at test time and never stored in this repository. The
+// BIOS's power-on self-test exercises the board's chips as it finds them, the boot exercises the floppy disk
+// controller and DMA, and the XTIDE Universal BIOS exercises the ATA card and disk as it expects them: these checks
+// state what they report. They are not evidence about the original machine (GLaBIOS is not IBM's BIOS); no claim
+// rests on them.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { Session, sha256 } from '../src/index.ts';
 import { unzip } from '../checks/formats.ts';
-import { allFiles, blank720k, writeFile } from '../web/fat.ts';
-import { folderFiles, makeStorages, parseSetups } from '../web/setup.ts';
+import { allFiles, blank720k, blankHardDisk, readFile, writeFile } from '../web/fat.ts';
+import { folderFiles, makeStorages, optionRom, parseSetups } from '../web/setup.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
-import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KEEP_CREATED, KEEP_WRITTEN, keepFolder, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram } from './ibmpc.ts';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram } from './ibmpc.ts';
 import { egaBios } from '../checks/egabios.ts';
 import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
@@ -223,9 +225,51 @@ for (const [name, machine, command] of [['A DOS game', 'ibm_pc_xt', 'KQ1 -r'], [
     assert.deepEqual(folderFiles(folder).left, ['Read me first.txt']);
     assert.deepEqual(allFiles(made.drive_b), [{ path: 'DATA/FILL.BIN', size: 1 }, { path: 'TONE.COM', size: toneProgram().length }]);
     await assert.rejects(makeStorages(setups, setup, supplied, async (id) => (id === 'glabios' ? new Uint8Array(8192) : served(id)), folder, '', sizes), /not the file pinned/);
-    await assert.rejects(makeStorages(setups, setup, supplied, served, [{ path: 'BIG.DAT', bytes: new Uint8Array(800000) }], '', sizes), /no room for BIG\.DAT/);
+    // A folder that a floppy disk does not hold goes to the hard disk, with the ROM that drives it, and DOS runs the
+    // command from C; one that the hard disk does not hold either is refused.
+    const big = await makeStorages(setups, setup, supplied, served, [...folder, { path: 'BIG.DAT', bytes: new Uint8Array(800000) }], command, sizes);
+    assert.deepEqual(Object.keys(big).sort(), ['bios', 'disk_bios', 'drive_a', 'drive_c', ...(machine === 'ibm_pc_xt_ega' ? ['video_bios'] : [])].sort());
+    assert.equal(sha256(big.disk_bios), setups.served.xtide.file.sha256);
+    assert.deepEqual(allFiles(big.drive_c).map((f) => f.path), ['BIG.DAT', 'DATA/FILL.BIN', 'TONE.COM']);
+    assert.equal(new TextDecoder().decode(readFile(big.drive_a, 'AUTOEXEC.BAT')!), `@echo off\r\nC:\r\n${command}\r\n`);
+    await assert.rejects(makeStorages(setups, setup, supplied, served, [{ path: 'BIG.DAT', bytes: new Uint8Array(22_000_000) }], '', sizes), /no room for BIG\.DAT/);
   });
 }
+
+test('UGM serves the XTIDE Universal BIOS r638 for the XT as its publisher publishes it, completed as an option ROM of 8 KiB', async () => {
+  const { setups } = await dosSetup();
+  const published = await nodeEnv.fetch(setups.upstream.xtide_r638_ide_xt_bin.url);
+  assert.equal(sha256(published), setups.upstream.xtide_r638_ide_xt_bin.sha256, 'the release this check was written for');
+  const rom = servedMedium(setups, 'xtide');
+  assert.deepEqual(rom, optionRom(published, 8192));
+  assert.deepEqual(rom.subarray(0, published.length), Uint8Array.from(published), 'the published bytes, unchanged');
+  assert.deepEqual([rom[0], rom[1], rom[2] * 512, rom.length], [0x55, 0xAA, 8192, 8192]);
+  assert.equal(rom.reduce((a, b) => a + b, 0) & 255, 0, 'its bytes sum to 0');
+  assert.ok(rom.subarray(published.length, 8191).every((b) => b === 0));
+  assert.throws(() => optionRom(published, 4096), /not the start of an option ROM of 4096 bytes/);
+  assert.throws(() => optionRom(new Uint8Array(8192).fill(0xAA, 1).fill(0x55, 0, 1).fill(16, 2, 3), 8192), /leave no byte/);
+});
+
+test('the XTIDE Universal BIOS finds the ATA disk on the XT\'s ATA card, by its name, and no second drive', async () => {
+  const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
+  const { setups } = await dosSetup();
+  s.load('bios', await nodeEnv.fetch(GLABIOS));
+  s.load('disk_bios', servedMedium(setups, 'xtide'));
+  s.load('drive_c', blankHardDisk(21411840));
+  // The screen when the ROM has looked for both drives, before the boot clears it.
+  let text = '';
+  for (let k = 0; k < 60 && !/Slave {2}at 300h: \S/.test(text); k++) {
+    s.run(4772727 / 4);
+    text = screenText(s).join('\n');
+  }
+  assert.match(text, /ROM {4}\[ C800 \] +Size {3}\[ 8 KB \]/, 'GLaBIOS found the option ROM, and its checksum is right');
+  assert.match(text, /-=XTIDE Universal BIOS \(XT\)=- @ C800h/);
+  // The ROM read the drive's IDENTIFY DEVICE words through the card, a byte at a time, after SET FEATURES 01h.
+  assert.match(text, /Master at 300h: UGM ATA disk/);
+  assert.match(text, /Slave {2}at 300h: not found/);
+  const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
+  assert.equal(Number(m.memValue(m.memSlot('board.ram'), 0x475)), 1, 'the BIOS data area counts one hard disk');
+});
 
 test('a setups.json names as made media only functions of TypeScript files of this repository that return bytes', () => {
   const json = (made: unknown) => ({ machine: 'ibmpc', files: {}, made, setups: [{ name: 'x', about: 'x', roots: ['ibm_pc_xt'], storages: { video_bios: { made: 'm' } } }] });
@@ -258,6 +302,62 @@ test('a DOS program writes a file to its disk, and the machine started again wit
   assert.deepEqual(allFiles(disk).map((f) => f.path).sort(), ['KEEP.COM', 'KEPT.DAT']);
   const again = await boot(disk);
   assert.equal(again.fill, KEEP_WRITTEN, 'the second run reads back the byte the first wrote');
+});
+
+test('a DOS program on the hard disk writes a file to drive C, and the machine started again with that disk reads it back', async () => {
+  const { setups, setup, supplied, served } = await dosSetup();
+  const second = 4772727;
+  const boot = async (drive: Uint8Array | null) => {
+    const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
+    const made = await makeStorages(setups, setup, supplied, served, keepHardDiskFolder(), 'KEEP', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+    assert.deepEqual(Object.keys(made).sort(), ['bios', 'disk_bios', 'drive_a', 'drive_c'], 'the folder is on the hard disk, not drive B');
+    for (const [name, bytes] of Object.entries(made)) s.load(name, name === 'drive_c' && drive ? drive : bytes);
+    s.run(second * HARD_DISK_SECONDS);
+    const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
+    assert.equal(Number(m.reg('card.video.mode')), 0x2A, 'the CGA shows 320 x 200 graphics');
+    return { s, fill: Number(m.memValue(m.memSlot('card.video.vram'), 0)) };
+  };
+  const first = await boot(null);
+  assert.equal(first.fill, KEEP_CREATED, 'the first run finds no KEPT.DAT on C and creates it');
+  const disk = first.s.read('drive_c');
+  assert.deepEqual(allFiles(disk).map((f) => f.path).sort(), ['FILL.DAT', 'KEEP.COM', 'KEPT.DAT']);
+  assert.deepEqual(readFile(disk, 'KEPT.DAT'), Uint8Array.of(KEEP_WRITTEN));
+  assert.deepEqual(readFile(disk, 'KEEP.COM'), keepProgram());
+  const again = await boot(disk);
+  assert.equal(again.fill, KEEP_WRITTEN, 'the second run reads back the byte the first wrote');
+});
+
+test('King\'s Quest III, which no floppy disk of the setup holds, runs from the hard disk on Sierra\'s interpreter in the EGA\'s 16 colours to its first room (needs a copy)', async (t) => {
+  const files = [];
+  for (const f of KQ3) {
+    const bytes = await nodeEnv.own(f);
+    if (!bytes) {
+      t.skip(`this host holds no copy of King's Quest III's ${f.name}`);
+      return;
+    }
+    files.push({ path: f.name, bytes });
+  }
+  const { setups, supplied, served } = await dosSetup('A DOS game in 16 colours');
+  const setup = setups.setups.find((x) => x.name === 'A DOS game in 16 colours')!;
+  const s = new Session(machineDesign('ibm_pc_xt_ega', 'ibmpc'), compiled);
+  const made = await makeStorages(setups, setup, supplied, served, files, 'SIERRA', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  assert.equal(made.drive_b, undefined);
+  assert.equal(allFiles(made.drive_c).length, KQ3.length);
+  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+  const second = 4772727;
+  let at = 0;
+  for (const [when, bit] of KQ3_KEYS) {
+    s.run(Math.round(second * (when - at)));
+    s.setInput('keys', 1n << BigInt(bit));
+    s.run(second / 5);
+    s.setInput('keys', 0n);
+    at = when + 0.2;
+  }
+  s.run(Math.round(second * (KQ3_SECONDS - at)));
+  const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
+  assert.equal(Number(m.memValue(m.memSlot('card.gc'), 6)) & 1, 1, 'the EGA shows graphics');
+  const planes = new Uint8Array(4 * 8000).map((_, i) => Number(m.memValue(m.memSlot('card.vram'), (i >> 13 << 16) | (i & 0x1FFF))));
+  assert.equal(sha256(planes), KQ3_EGA_ROOM_1);
 });
 
 test('a DOS program in a folder runs on the IBM PC XT through the setup "A DOS game": it reads its data file from a directory, draws, and sounds 440 Hz', async () => {

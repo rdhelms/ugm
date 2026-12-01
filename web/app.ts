@@ -577,6 +577,8 @@ async function renderSetup(): Promise<void> {
       const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
       await store.put(keyOf.media(o.root, name), { file: Object.keys(st.write).length > 0 ? `${label} with ${Object.keys(st.write).join(', ')}` : label, bytes });
     }
+    // A storage of the setup that it does not make this time keeps nothing from an earlier start.
+    for (const name of Object.keys(setup.storages)) if (!(name in made)) await store.remove(keyOf.media(o.root, name));
     restart();
   };
   // The description's other setups, each for its own machine: choosing one opens its first root.

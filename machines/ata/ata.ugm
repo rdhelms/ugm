@@ -1,0 +1,403 @@
+// An ATA (IDE) disk drive, as its interface is specified by ATA-2 (ANSI X3.279-1996, the AT Attachment Interface with
+// Extensions): the task file of registers that a host reads and writes, the commands that move sectors through the
+// data register, and the 8-bit transfers that SET FEATURES 01h enables, which an 8-bit bus such as the IBM PC XT's
+// slot uses. The drive is device 0 of its cable, and no device 1 is attached. Its medium is CYLINDERS x HEADS x SECTORS
+// sectors of 512 bytes, held as 16-bit words in `image`: the sector at LBA n is words n * 256 to n * 256 + 255, each
+// word's low byte first, as the data register gives them.
+//
+// Registers, by `a` with `cs` 0 (the command block): 0 data (16 bits; with 8-bit transfers, the low 8 bits, a byte
+// at a time, each word's low byte first), 1 error (read) and features (write), 2 sector count, 3 sector number (LBA
+// bits 7..0), 4 cylinder low (LBA bits 15..8), 5 cylinder high (LBA bits 23..16), 6 device/head (bit 6 LBA, bit 4 the
+// device, bits 3..0 the head or LBA bits 27..24), 7 status (read) and command (write). With `cs` 1 (the control
+// block): 6 the alternate status (read) and the device control (write: bit 2 SRST, a software reset while it is 1;
+// bit 1 nIEN). The drive acts on the rise of `wr` and as `rd` falls; a read of the data register gives the next byte
+// or word of the transfer in `dout` while `rd` is 1.
+//
+// Status: bit 7 BSY, 6 DRDY, 4 DSC, 3 DRQ (a transfer waits for the data register), 0 ERR (the error register says
+// why: bit 2 ABRT, the command is not done; bit 4 IDNF, no such sector). With device 1 selected the status reads 00h,
+// as ATA-2 has device 0 answer for an absent device 1, and commands other than EXECUTE DEVICE DIAGNOSTIC are ignored.
+//
+// Commands: 10h-1Fh RECALIBRATE; 20h, 21h READ SECTORS; 30h, 31h WRITE SECTORS; 40h, 41h READ VERIFY SECTORS; 70h-7Fh
+// SEEK; 90h EXECUTE DEVICE DIAGNOSTIC; 91h INITIALIZE DEVICE PARAMETERS (the heads and sectors per track that CHS
+// addresses count in); C4h READ MULTIPLE, C5h WRITE MULTIPLE, C6h SET MULTIPLE MODE (1, 2, 4, 8 or 16 sectors a block);
+// E0h-E5h, 94h-99h the power commands, which change nothing (E5h CHECK POWER MODE answers FFh, active); ECh IDENTIFY
+// DEVICE; EFh SET FEATURES (01h, 81h enable and disable 8-bit transfers; 02h, 82h, 66h, CCh accepted, changing
+// nothing). Any other command, or another feature, is aborted (ABRT). A sector count of 0 means 256 sectors. A CHS
+// address is cylinder, head and sector (from 1) in the geometry of INITIALIZE DEVICE PARAMETERS (at power-on and after
+// a reset: the drive's own). When a command ends, the address registers hold the address of the last sector it
+// reached, and the sector count the sectors it did not reach.
+//
+// Timing: a command is done, or its transfer ready, in the tick after it is written; a reset is done in the tick after
+// SRST falls. A real drive takes milliseconds. Not described yet: the time a drive takes, the interrupt request (an
+// 8-bit card of the XT does not wire it), 48-bit addresses, DMA, and device 1.
+
+component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
+  in a: u3;
+  in cs: u1;               // 0: the command block; 1: the control block
+  in rd: u1;
+  in wr: u1;
+  in din: u16;
+  out dout: u16;
+
+  const TOTAL: u32 = zext(CYLINDERS, 32) * zext(HEADS, 32) * zext(SECTORS, 32);
+  // The name it gives in IDENTIFY DEVICE: 40 characters, two to a word, the first in its high byte.
+  const MODEL: u8[40] = "UGM ATA disk                            ";
+  const SERIAL: u8[20] = "0000000000000000UGM1";
+  const FIRMWARE: u8[8] = "1.0     ";
+
+  mem image: u16[TOTAL * 256];
+
+  // At power-on, as after a reset (reset()).
+  reg error: u8 = 0x01;
+  reg features: u8;
+  reg count: u8 = 1;
+  reg sector: u8 = 1;
+  reg cyl_lo: u8;
+  reg cyl_hi: u8;
+  reg dev_head: u8;
+  reg status: u8 = 0x50;
+  reg srst: u1;
+  reg nien: u1;
+  reg eight: u1;           // 8-bit transfers
+  reg log_heads: u8 = HEADS;       // the CHS geometry of INITIALIZE DEVICE PARAMETERS
+  reg log_sectors: u8 = SECTORS;
+  reg multiple: u8;        // SET MULTIPLE MODE's block (0: not set)
+  // A transfer: to the drive (writing) or from it; IDENTIFY DEVICE's words; the sector; the byte within it; the
+  // sectors left after this one.
+  reg x_write: u1;
+  reg x_ident: u1;
+  reg x_lba: u32;
+  reg x_byte: u10;
+  reg x_left: u9;
+  reg low: u8;             // with 8-bit transfers, the low byte of the word being written
+  reg rd_last: u1;
+  reg wr_last: u1;
+
+  const BSY: u8 = 0x80;
+  const DRDY: u8 = 0x40;
+  const DSC: u8 = 0x10;
+  const DRQ: u8 = 0x08;
+  const ERR: u8 = 0x01;
+  const ABRT: u8 = 0x04;
+  const IDNF: u8 = 0x10;
+
+  // Word w of IDENTIFY DEVICE's answer (ATA-2, 8.7).
+  fn ident(w: u8) -> u16 {
+    if w >= 10 && w <= 19 {
+      return cat(SERIAL[(w - 10) * 2], SERIAL[(w - 10) * 2 + 1]);
+    }
+    if w >= 23 && w <= 26 {
+      return cat(FIRMWARE[(w - 23) * 2], FIRMWARE[(w - 23) * 2 + 1]);
+    }
+    if w >= 27 && w <= 46 {
+      return cat(MODEL[(w - 27) * 2], MODEL[(w - 27) * 2 + 1]);
+    }
+    let cur: u32 = zext(log_heads, 32) * zext(log_sectors, 32) * zext(cur_cylinders(), 32);
+    match w {
+      0 => { return 0x0040; }                          // a fixed disk, not removable
+      1 => { return CYLINDERS; }
+      3 => { return zext(HEADS, 16); }
+      4 => { return zext(SECTORS, 16) * 512; }       // bytes per track
+      5 => { return 512; }                             // bytes per sector
+      6 => { return zext(SECTORS, 16); }
+      20 => { return 1; }                              // a buffer of one sector
+      21 => { return 1; }
+      47 => { return 0x8010; }                         // READ/WRITE MULTIPLE: blocks of up to 16 sectors
+      49 => { return 0x0200; }                         // LBA
+      51 => { return 0x0000; }                         // PIO mode 0
+      53 => { return 0x0001; }                         // words 54 to 58 are valid
+      54 => { return cur_cylinders(); }
+      55 => { return zext(log_heads, 16); }
+      56 => { return zext(log_sectors, 16); }
+      57 => { return cur[15:0]; }
+      58 => { return cur[31:16]; }
+      59 => { return multiple == 0 ? 0 : cat(8'h01, multiple); }
+      60 => { return TOTAL[15:0]; }
+      61 => { return TOTAL[31:16]; }
+      _ => { return 0; }
+    }
+  }
+
+  // The cylinders of the logical geometry: as many as hold the drive's sectors, at most 65535.
+  fn cur_cylinders() -> u16 {
+    let per: u32 = zext(log_heads, 32) * zext(log_sectors, 32);
+    if per == 0 {
+      return 0;
+    }
+    let c: u32 = TOTAL / per;
+    return c > 65535 ? 0xFFFF : c[15:0];
+  }
+
+  fn lba_mode() -> u1 {
+    return dev_head[6];
+  }
+
+  // The LBA that the address registers name; TOTAL (no such sector) when they name none.
+  fn address() -> u32 {
+    if lba_mode() == 1 {
+      return cat(4'b0000, dev_head[3:0], cyl_hi, cyl_lo, sector);
+    }
+    let c: u32 = zext(cat(cyl_hi, cyl_lo), 32);
+    let h: u32 = zext(dev_head[3:0], 32);
+    let s: u32 = zext(sector, 32);
+    if s == 0 || s > zext(log_sectors, 32) || h >= zext(log_heads, 32) {
+      return TOTAL;
+    }
+    let n: u32 = (c * zext(log_heads, 32) + h) * zext(log_sectors, 32) + s - 1;
+    return n < TOTAL ? n : TOTAL;
+  }
+
+  // Sets the address registers to name the sector at LBA n.
+  proc set_address(n: u32) {
+    if lba_mode() == 1 {
+      sector = n[7:0];
+      cyl_lo = n[15:8];
+      cyl_hi = n[23:16];
+      dev_head = cat(dev_head[7:4], n[27:24]);
+    } else if log_heads != 0 && log_sectors != 0 {
+      let per: u32 = zext(log_heads, 32) * zext(log_sectors, 32);
+      let c: u32 = n / per;
+      let r: u32 = n % per;
+      sector = (r % zext(log_sectors, 32))[7:0] + 1;
+      dev_head = cat(dev_head[7:4], (r / zext(log_sectors, 32))[3:0]);
+      cyl_lo = c[7:0];
+      cyl_hi = c[15:8];
+    }
+  }
+
+  proc done() {
+    status = DRDY | DSC;
+    error = 0;
+  }
+
+  proc abort() {
+    status = DRDY | DSC | ERR;
+    error = ABRT;
+  }
+
+  proc not_found() {
+    status = DRDY | DSC | ERR;
+    error = IDNF;
+  }
+
+  // The state after power-on or a reset (ATA-2, 9.1): device 0's signature in the task file, its diagnostic passed.
+  proc reset() {
+    error = 0x01;
+    count = 1;
+    sector = 1;
+    cyl_lo = 0;
+    cyl_hi = 0;
+    dev_head = 0;
+    status = DRDY | DSC;
+    eight = 0;
+    multiple = 0;
+    log_heads = HEADS;
+    log_sectors = SECTORS;
+    x_ident = 0;
+  }
+
+  // Starts the transfer of `n` sectors (0: 256) from the address registers; IDNF when the first is not on the disk.
+  proc start(writing: u1, ident_words: u1) {
+    x_write = writing;
+    x_ident = ident_words;
+    x_byte = 0;
+    if ident_words == 1 {
+      x_left = 0;
+      status = DRDY | DSC | DRQ;
+      error = 0;
+      return;
+    }
+    let n: u9 = count == 0 ? 256 : zext(count, 9);
+    let at: u32 = address();
+    if at >= TOTAL {
+      not_found();
+      return;
+    }
+    x_lba = at;
+    x_left = n - 1;
+    status = DRDY | DSC | DRQ;
+    error = 0;
+  }
+
+  proc command(c: u8) {
+    if dev_head[4] == 1 {
+      return;                                          // device 1, which is not there
+    }
+    if c[7:4] == 0x1 {
+      cyl_lo = 0;
+      cyl_hi = 0;
+      done();
+    } else if c == 0x20 || c == 0x21 {
+      start(0, 0);
+    } else if c == 0x30 || c == 0x31 {
+      start(1, 0);
+    } else if c == 0xC4 || c == 0xC5 {
+      if multiple == 0 {
+        abort();
+      } else {
+        start(c == 0xC5, 0);
+      }
+    } else if c == 0x40 || c == 0x41 {
+      let n: u32 = count == 0 ? 256 : zext(count, 32);
+      let at: u32 = address();
+      if at >= TOTAL {
+        not_found();
+      } else if at + n > TOTAL {
+        set_address(TOTAL - 1);
+        count = (at + n - TOTAL)[7:0];
+        not_found();
+      } else {
+        set_address(at + n - 1);
+        count = 0;
+        done();
+      }
+    } else if c[7:4] == 0x7 {
+      if address() >= TOTAL {
+        not_found();
+      } else {
+        done();
+      }
+    } else if c == 0x91 {
+      log_heads = zext(dev_head[3:0], 8) + 1;
+      log_sectors = count;
+      done();
+    } else if c == 0xC6 {
+      if count == 1 || count == 2 || count == 4 || count == 8 || count == 16 {
+        multiple = count;
+        done();
+      } else {
+        abort();
+      }
+    } else if (c >= 0xE0 && c <= 0xE5) || (c >= 0x94 && c <= 0x99) {
+      if c == 0xE5 || c == 0x98 {
+        count = 0xFF;
+      }
+      done();
+    } else if c == 0xEC {
+      start(0, 1);
+    } else if c == 0xEF {
+      if features == 0x01 {
+        eight = 1;
+        done();
+      } else if features == 0x81 {
+        eight = 0;
+        done();
+      } else if features == 0x02 || features == 0x82 || features == 0x66 || features == 0xCC {
+        done();
+      } else {
+        abort();
+      }
+    } else {
+      abort();
+    }
+  }
+
+  // The word of the transfer that the data register gives now.
+  fn word_out() -> u16 {
+    if x_ident == 1 {
+      return ident(x_byte[8:1]);
+    }
+    return image[x_lba * 256 + zext(x_byte[8:1], 32)];
+  }
+
+  // The transfer has moved `step` bytes (1 or 2): the next byte, the next sector, or its end.
+  proc advance(step: u2) {
+    let next: u10 = x_byte + zext(step, 10);
+    if next < 512 {
+      x_byte = next;
+      return;
+    }
+    x_byte = 0;
+    if x_ident == 1 {
+      x_ident = 0;
+      done();
+      return;
+    }
+    if x_left == 0 {
+      set_address(x_lba);
+      count = 0;
+      done();
+      return;
+    }
+    if x_lba + 1 >= TOTAL {
+      set_address(x_lba);
+      count = x_left[7:0];
+      not_found();
+      return;
+    }
+    x_lba = x_lba + 1;
+    x_left = x_left - 1;
+  }
+
+  // What a read of register `a` of the block `cs` gives.
+  fn register() -> u16 {
+    let st: u8 = dev_head[4] == 1 ? 0 : status;
+    if cs == 1 {
+      return a == 6 ? zext(st, 16) : 0xFF;
+    }
+    match a {
+      0 => {
+        let w: u16 = status[3] == 1 ? word_out() : 0xFFFF;
+        return eight == 1 ? zext(x_byte[0] == 1 ? w[15:8] : w[7:0], 16) : w;
+      }
+      1 => { return zext(error, 16); }
+      2 => { return zext(count, 16); }
+      3 => { return zext(sector, 16); }
+      4 => { return zext(cyl_lo, 16); }
+      5 => { return zext(cyl_hi, 16); }
+      6 => { return zext(dev_head, 16); }
+      _ => { return zext(st, 16); }
+    }
+  }
+
+  comb {
+    dout = register();
+  }
+
+  tick {
+    if wr == 1 && wr_last == 0 {
+      if cs == 1 {
+        if a == 6 {
+          if din[2] == 1 {
+            srst = 1;
+            status = BSY;
+          } else if srst == 1 {
+            srst = 0;
+            reset();
+          }
+          nien = din[1];
+        }
+      } else if srst == 0 {
+        match a {
+          0 => {
+            if status[3] == 1 && x_write == 1 {
+              let at: u32 = x_lba * 256 + zext(x_byte[8:1], 32);
+              if eight == 0 {
+                image[at] = din;
+                advance(2);
+              } else if x_byte[0] == 0 {
+                low = din[7:0];
+                advance(1);
+              } else {
+                image[at] = cat(din[7:0], low);
+                advance(1);
+              }
+            }
+          }
+          1 => { features = din[7:0]; }
+          2 => { count = din[7:0]; }
+          3 => { sector = din[7:0]; }
+          4 => { cyl_lo = din[7:0]; }
+          5 => { cyl_hi = din[7:0]; }
+          6 => { dev_head = din[7:0]; }
+          _ => { command(din[7:0]); }
+        }
+      }
+    }
+    wr_last = wr;
+    if rd == 0 && rd_last == 1 && cs == 0 && a == 0 && status[3] == 1 && x_write == 0 && srst == 0 {
+      advance(eight == 1 ? 1 : 2);
+    }
+    rd_last = rd;
+  }
+}

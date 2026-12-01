@@ -764,6 +764,13 @@ export class CompiledMachine implements Executor {
     into.set(into.length < c.length ? c.subarray(0, into.length) : c);
   }
 
+  writeMemory(slot: number, from: Uint32Array): void {
+    const c = this.M[slot];
+    if (Array.isArray(c)) throw new Error(`memory ${this.design.mems[slot].path} is wider than 32 bits`);
+    c.set(from.length > c.length ? from.subarray(0, c.length) : from);
+    this.f.invalidate();
+  }
+
   signalValue(slot: number): bigint {
     return BigInt(this.f.getSig(slot));
   }

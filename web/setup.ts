@@ -26,9 +26,10 @@
 //             FAT disk, `holds` (the paths of its files on the disk) and `boot_sector` (true for the one part whose
 //             work the disk's boot sector is); every file of the disk is held by exactly one part. A medium that is
 //             not a FAT disk has one part, with neither. A pinned file: `path` (where the site serves it, from the
-//             medium's own directory), `from` (an upstream id), `steps` (each taking one file out of the one before
-//             it: {"zip": an entry's name} or {"iso": a path on an ISO 9660 image}; none for the upstream file
-//             itself), `bytes` and `sha256` (the file, exactly)
+//             medium's own directory), `from` (an upstream id), `steps` (each making one file of the one before
+//             it: {"zip": an entry's name} or {"iso": a path on an ISO 9660 image}, the file it holds; {"option_rom":
+//             N}, the file completed as a PC option ROM of N bytes (optionRom), a change to the work that the part's
+//             notice states; none for the upstream file itself), `bytes` and `sha256` (the file, exactly)
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
 //             TypeScript file of this repository, by its path from the repository's root) and `export` (the name of
 //             that module's export: a function that takes no arguments and returns the medium's bytes)
@@ -38,26 +39,30 @@
 //               file    a file's id: its content; with `entry`, the content of that entry of the file, a zip archive
 //               made    a made medium's id: its bytes
 //               served  a served medium's id: its bytes
-//               folder  true: a blank floppy disk of the storage's size (fat.ts), holding the files of a folder the
-//                       person opens: every file whose path is made of DOS names, in the order of their paths, and
-//                       none of the others, which are listed as left out
-//             and optionally `write`: text files written onto the content's FAT file system, by path; "{command}"
-//             in a text stands for the command the person gives ("" when none).
+//               folder  the name by which the machine's software calls the storage, such as "B:": a blank disk of the
+//                       storage's size (fat.ts blankDisk), holding the files of a folder the person opens: every file
+//                       whose path is made of DOS names, in the order of their paths, and none of the others, which
+//                       are listed as left out. Of a setup's storages with `folder`, the folder goes to the first, in
+//                       the order of `storages`, whose disk holds it; the others are not made
+//             and optionally `with` (another storage of the setup: this one is made only when that one is, such as
+//             the option ROM that drives a disk) and `write`: text files written onto the content's FAT file
+//             system, by path; "{command}" in a text stands for the command the person gives ("" when none), and
+//             "{folder}" for the `folder` of the storage that the folder goes to.
 
-import { allFiles, blankFloppy, isDosName, writeFile } from './fat.ts';
+import { allFiles, blankDisk, isDosName, writeFiles } from './fat.ts';
 import { unzip } from './zip.ts';
 import { sha256 } from '../src/sha256.ts';
 
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
 export type Upstream = { url: string; bytes: number; sha256: string };
-export type Step = { zip: string } | { iso: string };
+export type Step = { zip: string } | { iso: string } | { option_rom: number };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
 // that holds its bytes, for the page (servedModule).
 export type Served = { name: string; about: string; file: Pinned; parts: Part[]; dir: string; module: string };
-export type StorageSource = { file: string | null; made: string | null; served: string | null; entry: string | null; folder: boolean; write: Record<string, string> };
+export type StorageSource = { file: string | null; made: string | null; served: string | null; entry: string | null; folder: string | null; with: string | null; write: Record<string, string> };
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource> };
 export type Setups = { machine: string; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; setups: Setup[] };
 
@@ -76,6 +81,19 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'BSD-2-Clause': { name: 'the BSD 2-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Redistributions in binary form must reproduce the above copyright notice'], source: false },
   'MIT': { name: 'the MIT License', phrases: ['Permission is hereby granted, free of charge', 'The above copyright notice and this permission notice shall be included'], source: false },
 };
+
+// A file completed as a PC option ROM of `size` bytes, as a PC's BIOS checks one before it runs it (GLaBIOS 0.4.2:
+// BIOS_ROM_SCAN and ROM_CHECKSUM in GLABIOS.ASM): the file, which starts with 55h AAh and its size in 512-byte
+// blocks, padded with zeros to `size` bytes, its last byte set so that the `size` bytes sum to 0 modulo 256. Throws
+// when the file is not the start of such a ROM or leaves no byte for its checksum.
+export function optionRom(file: Uint8Array, size: number): Uint8Array {
+  if (file[0] !== 0x55 || file[1] !== 0xAA || file[2] * 512 !== size) throw new Error(`the file is not the start of an option ROM of ${size} bytes`);
+  if (file.length > size - 1) throw new Error(`the file has ${file.length} bytes, which leave no byte of ${size} for the checksum`);
+  const out = new Uint8Array(size);
+  out.set(file);
+  out[size - 1] = (256 - (file.reduce((a, b) => a + b, 0) & 255)) & 255;
+  return out;
+}
 
 // Every pinned file of a served medium: the medium, then each part's licence files and source.
 export const pinnedFiles = (s: Served): Pinned[] => [s.file, ...s.parts.flatMap((p) => [...p.licenceFiles, ...p.source])];
@@ -162,8 +180,13 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
       const steps = (Array.isArray(y.steps ?? []) ? (y.steps ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
-        const z = obj(st, `${what}: step ${i}`, ['zip', 'iso']);
-        if ((z.zip === undefined) === (z.iso === undefined)) fail(`${what}: step ${i} has not exactly one of zip and iso`);
+        const z = obj(st, `${what}: step ${i}`, ['zip', 'iso', 'option_rom']);
+        if ([z.zip, z.iso, z.option_rom].filter((x) => x !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of zip, iso and option_rom`);
+        if (z.option_rom !== undefined) {
+          const n = z.option_rom;
+          if (!Number.isSafeInteger(n) || (n as number) < 512 || (n as number) > 65536 || (n as number) % 512 !== 0) fail(`${what}: step ${i}: option_rom is not a whole number of 512-byte blocks, up to 64 KiB`);
+          return { option_rom: n as number };
+        }
         return z.zip !== undefined ? { zip: text(z.zip, `${what}: step ${i}: zip`) } : { iso: text(z.iso, `${what}: step ${i}: iso`) };
       });
       const out = { path, from: y.from as string, steps, bytes: size(y.bytes, what), sha256: hash(y.sha256, what) };
@@ -208,11 +231,13 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const storages: Record<string, StorageSource> = {};
     for (const [name, v] of Object.entries(obj(x.storages, `setup ${i}: storages`, Object.keys(x.storages ?? {})))) {
       const at = `setup ${i}: storage ${name}`;
-      const y = obj(v, at, ['file', 'made', 'served', 'entry', 'folder', 'write']);
+      const y = obj(v, at, ['file', 'made', 'served', 'entry', 'folder', 'with', 'write']);
       if ([y.file, y.made, y.served, y.folder].filter((z) => z !== undefined).length !== 1) fail(`${at} has not exactly one of file, made, served and folder`);
       if (y.made !== undefined && !(text(y.made, `${at}: made`) in made)) fail(`${at}: no made medium "${y.made}"`);
       if (y.served !== undefined && !(text(y.served, `${at}: served`) in served)) fail(`${at}: no served medium "${y.served}"`);
-      if (y.folder !== undefined && y.folder !== true) fail(`${at}: folder is not true`);
+      if (y.folder !== undefined) text(y.folder, `${at}: folder`);
+      if (y.with !== undefined && !(text(y.with, `${at}: with`) in (x.storages as Record<string, unknown>))) fail(`${at}: with names no storage of the setup`);
+      if (y.with === name) fail(`${at}: with names the storage itself`);
       if (y.file !== undefined && !(text(y.file, `${at}: file`) in files)) fail(`${at}: no file "${y.file}"`);
       if (y.entry !== undefined && y.file === undefined) fail(`${at}: entry without file`);
       const write: Record<string, string> = {};
@@ -221,11 +246,14 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         if (typeof t !== 'string') fail(`${at}: the text of ${path} is not a string`);
         write[path] = t as string;
       }
-      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: y.folder === true, write };
+      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, write };
     }
     const command = x.command === undefined ? null : text(x.command, `setup ${i}: command`);
     const uses = Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{command}')));
     if ((command !== null) !== uses) fail(`setup ${i}: it has a command exactly when a text it writes holds {command}`);
+    const folders = Object.values(storages).some((st) => st.folder !== null);
+    if (!folders && Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{folder}')))) fail(`setup ${i}: a text it writes holds {folder}, and no storage takes a folder`);
+    for (const [name, st] of Object.entries(storages)) if (st.with !== null && storages[st.with].with !== null) fail(`setup ${i}: storage ${name} is made with ${st.with}, which is itself made with another`);
     return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages };
   });
   if (new Set(setups.map((x) => x.name)).size !== setups.length) fail('two setups have the same name');
@@ -248,13 +276,34 @@ export function folderFiles(folder: FolderFile[]): { kept: FolderFile[]; left: s
 
 // The content of each storage of a setup. supplied(id): the bytes of a file of setups.json, as the person supplied
 // it, or null when they have not; served(id): the bytes of a served medium, as UGM serves it; sizes: each storage's
-// size in bytes (HostInfo.media). Throws, naming what is missing or does not fit, when the content cannot be made.
+// size in bytes (HostInfo.media). The storages that the setup does not make this time (a folder's storage that the
+// folder does not go to, and the storages made with it) are absent. Throws, naming what is missing or does not fit,
+// when the content cannot be made.
 export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>): Promise<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
   const enc = new TextEncoder();
+  for (const name of Object.keys(setup.storages)) if (sizes[name] === undefined) throw new Error(`the machine has no storage "${name}"`);
+  // The folder's disk: the first storage with `folder` whose blank disk holds the folder's files.
+  const folderAt = Object.entries(setup.storages).filter(([, src]) => src.folder !== null);
+  let disk: { name: string; bytes: Uint8Array } | null = null;
+  if (folderAt.length > 0) {
+    if (!folder) throw new Error('no folder is opened');
+    const kept = folderFiles(folder).kept;
+    let why: Error | null = null;
+    for (const [name] of folderAt) {
+      try {
+        disk = { name, bytes: writeFiles(blankDisk(sizes[name]), kept) };
+        break;
+      } catch (e) {
+        why = e as Error;
+      }
+    }
+    if (!disk) throw why!;
+  }
+  const made = (name: string) => setup.storages[name].folder === null || disk?.name === name;
   for (const [name, src] of Object.entries(setup.storages)) {
+    if (!made(name) || (src.with !== null && !made(src.with))) continue;
     const size = sizes[name];
-    if (size === undefined) throw new Error(`the machine has no storage "${name}"`);
     let bytes: Uint8Array;
     if (src.file !== null) {
       const f = setups.files[src.file];
@@ -274,11 +323,10 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     } else if (src.made !== null) {
       bytes = Uint8Array.from(atob(setups.made[src.made].base64), (ch) => ch.charCodeAt(0));
     } else {
-      if (!folder) throw new Error('no folder is opened');
-      bytes = blankFloppy(size);
-      for (const f of folderFiles(folder).kept) bytes = writeFile(bytes, f.path, f.bytes);
+      bytes = disk!.bytes;
     }
-    for (const [path, text] of Object.entries(src.write)) bytes = writeFile(bytes, path, enc.encode(text.replaceAll('{command}', command)));
+    const texts = Object.entries(src.write).map(([path, text]) => ({ path, bytes: enc.encode(text.replaceAll('{command}', command).replaceAll('{folder}', disk === null ? '' : setup.storages[disk.name].folder!)) }));
+    if (texts.length > 0) bytes = writeFiles(bytes, texts);
     if (bytes.length > size) throw new Error(`${name} holds ${size} bytes; its content is ${bytes.length}`);
     out[name] = bytes;
   }

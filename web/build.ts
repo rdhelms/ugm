@@ -18,7 +18,7 @@ import { parseClaims, parseRuns, runBasis, type Claim } from '../src/evidence.ts
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { labelsFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
-import { parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Upstream } from './setup.ts';
+import { optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Upstream } from './setup.ts';
 import { isoFile } from './iso9660.ts';
 import { sha256 } from '../src/sha256.ts';
 import { viewsOf } from './diagram.ts';
@@ -284,7 +284,7 @@ export async function servedBytes(setups: Setups): Promise<Map<string, Uint8Arra
       let key = '';
       for (const st of p.steps) {
         const next = `${key}\u0000${JSON.stringify(st)}`;
-        if (!steps.has(next)) steps.set(next, 'zip' in st ? zipEntry(steps.get(key)!, st.zip) : isoFile(steps.get(key)!, st.iso));
+        if (!steps.has(next)) steps.set(next, 'zip' in st ? zipEntry(steps.get(key)!, st.zip) : 'iso' in st ? isoFile(steps.get(key)!, st.iso) : optionRom(steps.get(key)!, st.option_rom));
         key = next;
       }
       const b = steps.get(key)!;
