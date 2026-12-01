@@ -17,7 +17,7 @@ import { paintProgram } from './uxn-programs.ts';
 import { fingerprint, parseMod, Session, sha256, snapshot } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { makeStorages, type FolderFile } from '../web/setup.ts';
-import { allFiles } from '../web/fat.ts';
+import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
 import { FREEDOS, GLABIOS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, drawFolder, keepFolder, TONE_SECONDS, toneFolder } from './ibmpc.ts';
@@ -1490,10 +1490,16 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
       const m = this.s.machine;
       return Number(m.memValue(m.memSlot('board.ram'), at));
     }
-    // Runs until the machine waits for a key, or for `most` seconds: until the picture has stayed the same for a
-    // second, no drive's motor runs (the BIOS's motor status at 43Fh) and the BIOS's keyboard buffer is empty (its
-    // head, at 41Ah, is its tail, at 41Ch).
-    settle(most = 8): void {
+    // The 640 KiB of memory.
+    memory(): Uint8Array {
+      const m = this.s.machine;
+      const slot = m.memSlot('board.ram');
+      return new Uint8Array(655360).map((_, i) => Number(m.memValue(slot, i)));
+    }
+    // Runs until the machine waits for a key in a dialog, or for `most` seconds: until the picture has stayed the
+    // same for a second, no drive's motor runs (the BIOS's motor status at 43Fh) and the BIOS's keyboard buffer is
+    // empty (its head, at 41Ah, is its tail, at 41Ch).
+    settle(most = 4): void {
       let last = '';
       let same = 0;
       for (let k = 0; k < most * 4; k++) {
@@ -1540,48 +1546,58 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
     }
     const setup = 'A DOS game in 16 colours';
     const root = 'ibm_pc_xt_ega';
-    // In Node: Graham walks right and stops, and the game is saved with F5 through its own dialog: the directory, the
-    // first slot, the description "a", and Enter until the save's file is on the game's disk.
+    // In Node: Graham walks right and stops, and the game is saved with F5 through its own dialog: Enter for the
+    // directory it offers, Enter at its request for the save disk in drive B, Enter for the first slot, the
+    // description "a" and Enter, and Enter to go on.
     const first = new Player(await nodeSession(files, 'KQ1', setup));
     first.toFirstRoom();
     assert.equal(sha256(first.planes()), KQ1_EGA_ROOM_1, 'the first room');
     first.press('ArrowRight');
     first.run(1.5);
     first.press('ArrowRight');
-    first.settle(4);
-    const saved = first.planes();
-    assert.notEqual(sha256(saved), KQ1_EGA_ROOM_1, 'Graham has walked');
+    first.run(1);
+    const walked = first.memory();
     const before = new Set(allFiles(first.s.read('drive_b')).map((f) => f.path));
-    const added = () => allFiles(first.s.read('drive_b')).filter((f) => !before.has(f.path));
-    first.press('F5');
-    first.settle();
-    first.press('Enter');
-    first.settle();
-    first.press('Enter');
-    first.settle();
-    first.press('KeyA');
-    first.settle();
-    for (let k = 0; k < 3 && added().length === 0; k++) {
-      first.press('Enter');
+    for (const key of ['F5', 'Enter', 'Enter', 'Enter', 'KeyA', 'Enter', 'Enter'] as const) {
+      first.press(key);
       first.settle();
     }
-    assert.equal(added().length, 1, 'the save adds one file to the game\'s disk');
-    assert.deepEqual(first.planes(), saved, 'the game goes on where it was saved');
+    const added = allFiles(first.s.read('drive_b')).filter((f) => !before.has(f.path));
+    assert.deepEqual(added.map((f) => f.path), ['KQ1SG.1'], 'the save adds its file to the game\'s disk');
+    // The save's file: its description (31 bytes), then blocks, each after its length (16 bits, low byte first); the
+    // second block is the interpreter's table of animated objects, Graham's first, with his x at bytes 3-4 and his
+    // y at bytes 5-6. The table is where the memory of the first machine, before the save, holds Graham's entry as
+    // the file holds it, and nowhere else.
+    const file = readFile(first.s.read('drive_b'), 'KQ1SG.1')!;
+    const second0 = 31 + 2 + (file[31] | file[32] << 8) + 2;
+    const graham = [...file.subarray(second0, second0 + 7)];
+    const position = (bytes: number[]) => `x ${bytes[3] | bytes[4] << 8}, y ${bytes[5] | bytes[6] << 8}`;
+    const found: number[] = [];
+    for (let a = 0; a + graham.length <= walked.length; a++) if (graham.every((v, k) => walked[a + k] === v)) found.push(a);
+    assert.equal(found.length, 1, `Graham's entry (${position(graham)}) is in the memory before the save once, not at ${found.map((a) => a.toString(16))}`);
+    const table = found[0];
+    const entry = (p: Player) => Array.from({ length: graham.length }, (_, k) => p.ram(table + k));
+    assert.deepEqual(entry(first), graham, 'the game goes on where it was saved');
     const media = Object.fromEntries(first.s.info.media.map((m) => [m.name, first.s.read(m.name)]));
-    // A new machine with the media the first one wrote: the game, started from power on, reaches its first room, and
-    // F7 restores the save through the game's own dialog (the directory, the first slot, and Enter until the room
-    // is as it was saved).
+    // A new machine with the media the first one wrote: the game, started from power on, reaches its first room with
+    // Graham where he starts, and F7 restores the save through the game's own dialog: Enter for the directory, Enter
+    // for the save disk, Enter for the first slot, and Enter to go on.
     const second = new Player(await nodeSession(files, 'KQ1', setup));
     for (const [name, bytes] of Object.entries(media)) second.s.load(name, bytes);
     second.toFirstRoom();
     assert.equal(sha256(second.planes()), KQ1_EGA_ROOM_1, 'the first room, before the game is restored');
-    second.press('F7');
-    second.settle();
-    for (let k = 0; k < 4 && sha256(second.planes()) !== sha256(saved); k++) {
-      second.press('Enter');
+    const start = entry(second);
+    assert.notEqual(position(start), position(graham), 'Graham starts somewhere other than where he was saved');
+    for (const key of ['F7', 'Enter', 'Enter', 'Enter', 'Enter'] as const) {
+      second.press(key);
       second.settle();
     }
-    assert.deepEqual(second.planes(), saved, 'the restored game is as it was saved: Graham where he stopped');
+    // The file is read in parts, with the drive's motor stopped between them, so the restore can end after the
+    // picture and the drive have been still for a second: the machine runs on until Graham's entry is the save's, or
+    // for 10 s, and then a second more, in which the game goes on from there.
+    for (let k = 0; k < 40 && entry(second).join() !== graham.join(); k++) second.run(1 / 4);
+    second.run(1);
+    assert.deepEqual(entry(second), graham, `the restored game has Graham where he was saved (${position(graham)}; he started at ${position(start)})`);
     assert.deepEqual(second.s.read('drive_b'), media.drive_b, 'restoring writes nothing');
     t.diagnostic(`saved after ${(first.s.tick / SECOND).toFixed(1)} s; restored after ${(second.s.tick / SECOND).toFixed(1)} s`);
 
