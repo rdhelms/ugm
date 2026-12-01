@@ -31,7 +31,10 @@ function guarded(check: Check, env: CheckEnv): CheckEnv {
 
 export type Outcome = { obtained: Obtained; result: CheckResult; problem: string | null };
 
-export async function outcome(check: Check, env: CheckEnv, machinesDir: string, basis: string, record: boolean): Promise<Outcome> {
+// With `units`, the check is rerun on those units alone (Check.divide), which a check that reads a person's own copy is
+// not.
+export async function outcome(check: Check, env: CheckEnv, machinesDir: string, basis: string, record: boolean, units?: readonly string[]): Promise<Outcome> {
+  if (units && check.own) throw new Error(`check "${check.id}" reads a person's own copy, so it is not run on a share of its units`);
   const runs = readRuns(machinesDir, check.machine);
   let holdsAll = true;
   for (const f of check.own ?? []) if ((await env.own(f)) === null) holdsAll = false;
@@ -41,7 +44,7 @@ export async function outcome(check: Check, env: CheckEnv, machinesDir: string, 
     return { obtained, result: { check: check.id, unit: '', items: [] }, problem: `this host holds no copy of ${names}, and machines/${check.machine}/runs.json records no run of the check` };
   }
   if (obtained.by === 'recorded') return { obtained, result: recordedResult(obtained.run), problem: null };
-  const result = await check.run(guarded(check, env));
+  const result = await check.run(guarded(check, env), units);
   if (!check.own) return { obtained, result, problem: null };
   const run = recordRun(check, basis, result);
   const kept = runs.runs.find((r) => r.check === check.id);

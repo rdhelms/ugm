@@ -86,12 +86,17 @@ export type CheckResult = { check: string; unit: string; items: ItemResult[] };
 // corpus for several tiers, say), so they are best run in one process; it changes no result.
 // own: the files that the check reads from a person's own copy. A host reruns the check only when it holds every one
 // of them; any other host judges the check's claims by the check's recorded run (RecordedRun).
+// divide: the check's run can be divided into `slices` runs, each over one share of its units (shareOf), so that
+// several hosts can share the work. `units` gives the ids of the items of a whole run, in their order, without running
+// them; run(env, units) runs only the units it is given, and gives exactly their items, as a whole run gives them. A
+// check that reads a person's own copy is not divided. Dividing changes no result (judgeShare).
 export type Check = {
   id: string;
   machine: string;
   sharedRun?: string;
   own?: OwnFile[];
-  run(env: CheckEnv): Promise<CheckResult>;
+  divide?: { slices: number; units(env: CheckEnv): Promise<string[]> };
+  run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult>;
   notes?(env: CheckEnv): Promise<string[]>;
 };
 
@@ -210,6 +215,14 @@ export function passingItems(r: CheckResult): number {
   return r.items.filter((i) => i.passed === i.total).length;
 }
 
+// Share `slice` (1 to `slices`) of a check's units: the units whose position k (from 0) in `units` has
+// k % slices === slice - 1. The shares 1 to `slices` hold every unit exactly once, and each share spreads over the whole
+// list, so that units of similar cost, which are often neighbours, are spread over the shares.
+export function shareOf<T>(units: readonly T[], slice: number, slices: number): T[] {
+  if (!Number.isInteger(slices) || slices < 1 || !Number.isInteger(slice) || slice < 1 || slice > slices) throw new Error(`no share ${slice} of ${slices}`);
+  return units.filter((_, k) => k % slices === slice - 1);
+}
+
 export type Verdict = { machine: string; claim: string | null; check: string | null; problem: string | null };
 
 // Reads and validates the content of a claims.json file.
@@ -292,5 +305,36 @@ export function judge(machines: Claims[], checks: Check[], results: Map<string, 
   for (const c of checks) {
     if (!backing.has(c.id)) out.push({ machine: c.machine, claim: null, check: c.id, problem: 'this check backs no claim' });
   }
+  return out;
+}
+
+// Whether a claim can be judged from the shares of its check's run (judgeShare): it claims that every unit passes, so
+// that each unit's own result, wherever it is run, is enough to judge it.
+export const judgedByShares = (claim: Claim): boolean => claim.expect.passing === claim.expect.total;
+
+// Judges the claims of one check from a run over one share of its units (Check.divide, shareOf): `units` is every unit
+// of a whole run, and `result` is the run over `share`. A claim holds for the share when the result gives exactly the
+// share's units, in order (no unit lost or added), in the claimed unit; the whole run's units number the claimed
+// total; and every unit of the share passes every one of its cases. So a claim holds for every share of a division
+// exactly when judge() would find that it holds for the whole run. A claim that some unit fails is not judged from
+// shares.
+export function judgeShare(machines: Claims[], check: Check, units: readonly string[], share: readonly string[], result: CheckResult): Verdict[] {
+  const out: Verdict[] = [];
+  for (const m of machines) {
+    for (const claim of m.claims) {
+      if (claim.check !== check.id) continue;
+      const v = (problem: string | null): Verdict => ({ machine: m.machine, claim: claim.id, check: check.id, problem });
+      const e = claim.expect;
+      const ids = result.items.map((i) => i.id);
+      const failing = result.items.filter((i) => i.passed !== i.total).map((i) => i.id);
+      if (check.machine !== m.machine) out.push(v(`check "${check.id}" belongs to machine "${check.machine}"`));
+      else if (!judgedByShares(claim)) out.push(v(`claimed ${e.passing}/${e.total} ${e.unit}s pass, which names no units, so a share of the run cannot judge it`));
+      else if (JSON.stringify(ids) !== JSON.stringify(share)) out.push(v(`the share's run gives the units ${ids.join(' ')}, not the share's units ${share.join(' ')}`));
+      else if (result.unit !== e.unit || units.length !== e.total) out.push(v(`claimed ${e.total} ${e.unit}s; the check has ${units.length} ${result.unit}s`));
+      else if (failing.length > 0) out.push(v(`claimed every ${e.unit} passes; in this share ${failing.join(' ')} fail`));
+      else out.push(v(null));
+    }
+  }
+  if (out.length === 0) out.push({ machine: check.machine, claim: null, check: check.id, problem: 'this check backs no claim' });
   return out;
 }

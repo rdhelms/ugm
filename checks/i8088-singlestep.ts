@@ -107,26 +107,39 @@ class Bench {
 
 // Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
 const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures]];
-const runs = new WeakMap<CheckEnv, Promise<Map<string, ItemResult[]>>>();
+// The runs made so far, by env and then by the units run (all of them when not given).
+const runs = new WeakMap<CheckEnv, Map<string, Promise<Map<string, ItemResult[]>>>>();
 
-function corpusRun(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
-  let r = runs.get(env);
+function corpusRun(env: CheckEnv, units?: readonly string[]): Promise<Map<string, ItemResult[]>> {
+  const byUnits = runs.get(env) ?? new Map<string, Promise<Map<string, ItemResult[]>>>();
+  runs.set(env, byUnits);
+  const key = units ? JSON.stringify(units) : '';
+  let r = byUnits.get(key);
   if (!r) {
-    r = runCorpus(env);
-    runs.set(env, r);
+    r = runCorpus(env, units);
+    byUnits.set(key, r);
   }
   return r;
 }
+
+const metadata = async (env: CheckEnv): Promise<Metadata> => JSON.parse(new TextDecoder().decode(await env.fetch(`${BASE}/metadata.json`))) as Metadata;
+
+// The run over the whole corpus is much longer than any other test, so it is divided into shares
+// (Check.divide); its units are the corpus files.
+const divide = { slices: 10, units: async (env: CheckEnv) => corpusFiles(await metadata(env)).map((f) => f.file) };
 
 export async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
   const stream = new Blob([new Uint8Array(bytes)]).stream().pipeThrough(new DecompressionStream('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-export async function runCorpus(env: CheckEnv, only?: string[], tiers: [string, Tier][] = TIERS): Promise<Map<string, ItemResult[]>> {
+// With `only`, the corpus files it names, in corpus order; it fails when it names a file that the corpus does not have.
+export async function runCorpus(env: CheckEnv, only?: readonly string[], tiers: [string, Tier][] = TIERS): Promise<Map<string, ItemResult[]>> {
   const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'i8088_bench');
-  const meta = JSON.parse(new TextDecoder().decode(await env.fetch(`${BASE}/metadata.json`))) as Metadata;
-  const files = corpusFiles(meta).filter((f) => !only || only.includes(f.file));
+  const all = corpusFiles(await metadata(env));
+  const unknown = (only ?? []).filter((f) => !all.some((x) => x.file === f));
+  if (unknown.length > 0) throw new Error(`the corpus has no files ${unknown.join(', ')}`);
+  const files = all.filter((f) => !only || only.includes(f.file));
   const benches = tiers.map(([name, tier]) => ({ name, bench: new Bench(new CaseRunner<Executor>(design, tier)), items: [] as ItemResult[] }));
   // Fetch up to four files ahead of the one being run, and parse and run one file at a time.
   const fetching: Promise<Uint8Array>[] = [];
@@ -152,8 +165,9 @@ export const i8088SingleStep: Check = {
   id: 'i8088-singlesteptests',
   machine: 'i8088',
   sharedRun: 'i8088-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('reference')! };
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('reference')! };
   },
 };
 
@@ -162,8 +176,9 @@ export const i8088SingleStepCompiled: Check = {
   id: 'i8088-singlesteptests-compiled',
   machine: 'i8088',
   sharedRun: 'i8088-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('compiled')! };
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('compiled')! };
   },
 };
 
@@ -172,7 +187,8 @@ export const i8088SingleStepClosure: Check = {
   id: 'i8088-singlesteptests-closure',
   machine: 'i8088',
   sharedRun: 'i8088-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('closure')! };
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('closure')! };
   },
 };

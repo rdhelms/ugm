@@ -9,7 +9,7 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { judge, parseClaims, passingItems, runBasis, type Check, type CheckResult, type Claims, type Verdict } from '../src/evidence.ts';
+import { judge, judgedByShares, judgeShare, parseClaims, passingItems, runBasis, shareOf, type Check, type CheckResult, type Claims, type Verdict } from '../src/evidence.ts';
 import { CHECKS } from '../checks/index.ts';
 import { nodeEnv } from './corpus.ts';
 import { outcome, recording } from './owned.ts';
@@ -47,6 +47,34 @@ test('judge fails unbacked claims, unclaimed checks, and results that differ fro
     judge(claimsJudgedBy([m], checks, id), checks.filter((c) => c.id === id), results));
   const key = (v: Verdict): string => JSON.stringify([v.machine, v.claim, v.check, v.problem]);
   assert.deepEqual(divided.map(key).sort(), verdicts.map(key).sort());
+});
+
+test('the shares of a division hold every unit once, and judged share by share give the verdicts of the whole run', () => {
+  const units = Array.from({ length: 23 }, (_, k) => `u${k}`);
+  for (let slices = 1; slices <= 25; slices++) {
+    const all = Array.from({ length: slices }, (_, k) => shareOf(units, k + 1, slices)).flat();
+    assert.deepEqual([...all].sort(), [...units].sort());
+  }
+  assert.throws(() => shareOf(units, 0, 3), /no share/);
+  assert.throws(() => shareOf(units, 4, 3), /no share/);
+  const check: Check = { id: 'a', machine: 'm', divide: { slices: 3, units: async () => units }, run: async () => ({ check: 'a', unit: 'opcode', items: [] }) };
+  const run = (ids: readonly string[], failing: string[] = []): CheckResult => ({
+    check: 'a', unit: 'opcode', items: ids.map((id) => ({ id, passed: failing.includes(id) ? 1 : 2, total: 2, failures: [] })),
+  });
+  const claims = (total: number, passing: number): Claims[] => [{ machine: 'm', original: false, claims: [{ ...claim('a', passing), expect: { unit: 'opcode', total, passing } }] }];
+  // Over every share, a claim holds exactly when it holds for the whole run.
+  const byShares = (m: Claims[], result: (share: string[]) => CheckResult, n = 3): boolean =>
+    Array.from({ length: n }, (_, k) => shareOf(units, k + 1, n)).every((share) => judgeShare(m, check, units, share, result(share)).every((v) => v.problem === null));
+  const whole = (m: Claims[], result: CheckResult): boolean => judge(m, [check], new Map([['a', result]])).every((v) => v.problem === null);
+  for (const [m, failing] of [[claims(23, 23), []], [claims(23, 23), ['u7']], [claims(22, 22), []], [claims(24, 24), []]] as [Claims[], string[]][]) {
+    assert.equal(byShares(m, (share) => run(share, failing)), whole(m, run(units, failing)));
+  }
+  // A unit lost from a share's run, or one added to it, fails the share.
+  const share = shareOf(units, 2, 3);
+  assert.match(judgeShare(claims(23, 23), check, units, share, run(share.slice(1)))[0].problem ?? '', /not the share's units/);
+  assert.match(judgeShare(claims(23, 23), check, units, share, run([...share, 'u0']))[0].problem ?? '', /not the share's units/);
+  assert.match(judgeShare(claims(23, 22), check, units, share, run(share))[0].problem ?? '', /cannot judge it/);
+  assert.equal(judgeShare([], check, units, share, run(share))[0].problem, 'this check backs no claim');
 });
 
 test('claims.json is validated', () => {
@@ -95,34 +123,64 @@ function holds(t: TestContext, verdicts: Verdict[]): void {
 
 test('every claim names a registered check', (t) => holds(t, judge(claimsOfCheck(null), [], new Map())));
 
-// Checks that share a run (Check.sharedRun) are one test, so that their run is computed once.
+// Checks that share a run (Check.sharedRun) are one test, so that their run is computed once. Checks that divide their
+// run (Check.divide) are one test for each share of their units, so that the shares can run in different parts, when
+// every claim of every one of them can be judged from shares (judgedByShares); a share's claims are judged by
+// judgeShare, and the shares together judge exactly what one test of the whole run would.
 const runs = new Map<string, Check[]>();
 for (const c of CHECKS) runs.set(c.sharedRun ?? c.id, [...(runs.get(c.sharedRun ?? c.id) ?? []), c]);
+
+function slicesOf(checks: Check[]): number {
+  const slices = new Set(checks.map((c) => c.divide?.slices ?? 1));
+  if (slices.size !== 1) throw new Error(`the checks ${checks.map((c) => c.id).join(', ')} share a run but divide it differently`);
+  const n = [...slices][0];
+  const claims = checks.flatMap((c) => claimsOfCheck(c.id).flatMap((m) => m.claims));
+  return checks.every((c) => !c.own) && claims.every(judgedByShares) ? n : 1;
+}
+
 for (const checks of runs.values()) {
   const ids = checks.map((c) => c.id);
-  test(`the ${ids.length > 1 ? 'checks' : 'check'} ${ids.join(', ')}, rerun now, ${ids.length > 1 ? 'give the results' : 'gives the result'} their claims state`, async (t) => {
-    for (const check of checks) {
-      const o = await outcome(check, nodeEnv, join(root, 'machines'), runBasis(machineSources(check.machine)), recording);
-      assert.equal(o.problem, null, `${check.id}: ${o.problem}`);
-      const r = o.result;
-      assert.equal(r.check, check.id);
-      if (o.obtained.by === 'recorded') {
-        const names = check.own!.map((f) => f.name).join(', ');
-        t.diagnostic(`${check.id}: judged by its recorded run, ${o.obtained.current ? 'which is current' : 'which was made on an earlier description'}: this host holds no copy of ${names}`);
-      } else {
-        mkdirSync(join(root, '.cache', 'evidence'), { recursive: true });
-        writeFileSync(join(root, '.cache', 'evidence', `${check.id}.json`), JSON.stringify(r, null, 1));
-      }
-      const cases = r.items.reduce((n, i) => n + i.passed, 0);
-      const total = r.items.reduce((n, i) => n + i.total, 0);
-      t.diagnostic(`${check.id}: ${passingItems(r)}/${r.items.length} ${r.unit}s pass every case; ${cases}/${total} cases pass`);
-      for (let k = 0; k < r.items.length; k += 16) {
-        t.diagnostic(r.items.slice(k, k + 16).map((i) => `${i.id}:${String(i.passed).padStart(6)}`).join(' '));
-      }
-      t.diagnostic('');
-      for (const i of r.items) for (const f of i.failures) t.diagnostic(`  ${i.id} ${f}`);
-      if (o.obtained.by === 'rerun') for (const note of (await check.notes?.(nodeEnv)) ?? []) t.diagnostic(`${check.id}: ${note}`);
-      holds(t, judge(claimsOfCheck(check.id), [check], new Map([[check.id, r]])));
+  const slices = slicesOf(checks);
+  const subject = `the ${ids.length > 1 ? 'checks' : 'check'} ${ids.join(', ')}, rerun now`;
+  const gives = ids.length > 1 ? 'give the results their claims state' : 'gives the result its claims state';
+  if (slices === 1) {
+    test(`${subject}, ${ids.length > 1 ? 'give the results' : 'gives the result'} their claims state`, async (t) => {
+      for (const check of checks) await rerun(t, check);
+    });
+  } else {
+    for (let slice = 1; slice <= slices; slice++) {
+      test(`${subject} on share ${slice} of ${slices} of their units, ${gives}`, async (t) => {
+        for (const check of checks) await rerun(t, check, { slice, slices });
+      });
     }
-  });
+  }
+}
+
+async function rerun(t: TestContext, check: Check, division?: { slice: number; slices: number }): Promise<void> {
+  const units = division ? await check.divide!.units(nodeEnv) : undefined;
+  const share = units && division ? shareOf(units, division.slice, division.slices) : undefined;
+  const o = await outcome(check, nodeEnv, join(root, 'machines'), runBasis(machineSources(check.machine)), recording, share);
+  assert.equal(o.problem, null, `${check.id}: ${o.problem}`);
+  const r = o.result;
+  assert.equal(r.check, check.id);
+  if (o.obtained.by === 'recorded') {
+    const names = check.own!.map((f) => f.name).join(', ');
+    t.diagnostic(`${check.id}: judged by its recorded run, ${o.obtained.current ? 'which is current' : 'which was made on an earlier description'}: this host holds no copy of ${names}`);
+  } else {
+    mkdirSync(join(root, '.cache', 'evidence'), { recursive: true });
+    const name = division ? `${check.id}.share-${division.slice}-of-${division.slices}` : check.id;
+    writeFileSync(join(root, '.cache', 'evidence', `${name}.json`), JSON.stringify(r, null, 1));
+  }
+  const cases = r.items.reduce((n, i) => n + i.passed, 0);
+  const total = r.items.reduce((n, i) => n + i.total, 0);
+  const of = units ? ` (of the ${units.length} ${r.unit}s of a whole run)` : '';
+  t.diagnostic(`${check.id}: ${passingItems(r)}/${r.items.length} ${r.unit}s pass every case${of}; ${cases}/${total} cases pass`);
+  for (let k = 0; k < r.items.length; k += 16) {
+    t.diagnostic(r.items.slice(k, k + 16).map((i) => `${i.id}:${String(i.passed).padStart(6)}`).join(' '));
+  }
+  t.diagnostic('');
+  for (const i of r.items) for (const f of i.failures) t.diagnostic(`  ${i.id} ${f}`);
+  if (o.obtained.by === 'rerun' && (!division || division.slice === 1)) for (const note of (await check.notes?.(nodeEnv)) ?? []) t.diagnostic(`${check.id}: ${note}`);
+  if (units && share) holds(t, judgeShare(claimsOfCheck(check.id), check, units, share, r));
+  else holds(t, judge(claimsOfCheck(check.id), [check], new Map([[check.id, r]])));
 }
