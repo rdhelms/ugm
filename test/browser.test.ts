@@ -1374,7 +1374,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
   test('a folder too large for a floppy disk goes to the hard disk, and what a DOS program writes there is kept: the page opened again starts the machine with it', async () => {
     const context = await technicalContext();
     const page = await setUp(context, 'keep-c', keepHardDiskFolder(), 'KEEP');
-    assert.match((await page.textContent('#setup li[data-served="xtide"]'))!, /XTIDE Universal BIOS r638.*GPL-2\.0-or-later/s);
+    assert.match((await page.textContent('#setup li[data-served="xtide"]'))!, /XTIDE Universal BIOS r638.*GNU General Public License, version 2 or any later version/s);
     const ticks = 4772727 * HARD_DISK_SECONDS;
     await step(page, ticks);
     const { hash } = await stateAt(page, ticks);
