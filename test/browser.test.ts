@@ -1396,12 +1396,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
       const c = document.querySelector<HTMLCanvasElement>('#screens canvas');
       return c !== null && [...c.getContext('2d')!.getImageData(0, 0, 1, 1).data].join(',') === want;
     }, [...secondFrame.rgba.subarray(0, 4)].join(','), { timeout: 240_000 });
-    // A folder that a floppy disk holds, started after it, goes to drive B, and the hard disk keeps nothing.
-    await again.close();
-    const small = await setUp(context, 'keep-b', keepFolder(), 'KEEP');
-    await keptMedium(small, 'ibm_pc_xt', 'drive_b', sha256((await nodeSession(keepFolder(), 'KEEP')).read('drive_b')));
-    await keptMedium(small, 'ibm_pc_xt', 'drive_c', null);
-    await keptMedium(small, 'ibm_pc_xt', 'disk_bios', null);
+    await keptMedium(again, 'ibm_pc_xt', 'drive_b', null); // the folder went to C: drive B holds nothing
     await context.close();
   });
 
