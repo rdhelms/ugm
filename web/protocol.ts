@@ -3,6 +3,7 @@
 import type { HostInfo, Lenses, Mod, Source } from '../src/index.ts';
 import type { Labels } from './diagram.ts';
 import type { Pos } from '../src/syntax.ts';
+import type { PixelShape } from '../src/ir.ts';
 
 // A save state: a Session snapshot, and which Session of which description it was taken in.
 export type SaveState = {
@@ -85,7 +86,7 @@ export type FromRunner =
   // roots: the components that can be the root; root: the one elaborated, if any.
   | { t: 'live'; contents: Record<string, Uint8Array> }
   | { t: 'checked'; id: number; roots: string[]; root: string | null; error: string | null; at: Pos | null; ms: number }
-  | { t: 'frame'; name: string; width: number; height: number; rgba: Uint8Array }
+  | { t: 'frame'; name: string; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
   | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1
   | { t: 'status'; tick: number; running: boolean; ticksPerSecond: number }
   | { t: 'save'; name: string; bytes: Uint8Array } // the machine changed the content of a save or media memory

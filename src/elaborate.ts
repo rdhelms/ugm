@@ -597,13 +597,23 @@ class Elaborator {
             if (this.signals[shown.columns].width > 32 || this.signals[shown.rows].width > 32) throw err('a shown size is at most 32 bits wide', columns.pos);
           }
           const shapeArg = optional('pixel_shape');
-          let pixelShape: I.PixelShape = { across: 1, down: 1 };
+          let pixelShape: I.Video['pixelShape'] = { across: 1, down: 1 };
           if (shapeArg) {
-            const values = exprs(shapeArg).map((e) => this.intConst(e, root.scope));
-            if (values.length !== 2 || values.some((v) => v < 1)) throw err('"pixel_shape" is [across, down]: two positive numbers, the units each pixel is shown wide for the units it is shown tall', shapeArg.pos);
-            const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
-            const g = gcd(values[0], values[1]);
-            pixelShape = { across: values[0] / g, down: values[1] / g };
+            const bad = () => err('"pixel_shape" is [across, down]: two positive numbers, or signals that give them in each frame, the units each pixel is shown wide for the units it is shown tall', shapeArg.pos);
+            const list = exprs(shapeArg);
+            if (list.length !== 2) throw bad();
+            const member = list.map((e) => this.memberAt(e, root));
+            if (member.every((x) => x === null)) {
+              const values = list.map((e) => this.intConst(e, root.scope));
+              if (values.some((v) => v < 1)) throw bad();
+              const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+              const g = gcd(values[0], values[1]);
+              pixelShape = { across: values[0] / g, down: values[1] / g };
+            } else {
+              const [across, down] = list.map((e) => this.hostSignal(e, root, null));
+              if (this.signals[across].width > 32 || this.signals[down].width > 32) throw err('a pixel shape\'s signal is at most 32 bits wide', shapeArg.pos);
+              pixelShape = { acrossSignal: across, downSignal: down };
+            }
           }
           this.host.video.push({ name: m.name, mem, width, height, frame, shown, pixelShape });
           break;

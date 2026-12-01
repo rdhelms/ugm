@@ -275,6 +275,13 @@ test('a host video gives the shape of its pixels, in lowest terms, square when i
   rejects(t(', pixel_shape = [5]'), /"pixel_shape" is \[across, down\]/);
   rejects(t(', pixel_shape = [5, 12, 1]'), /"pixel_shape" is \[across, down\]/);
   rejects(t(', pixel_shape = [0, 12]'), /"pixel_shape" is \[across, down\]/);
+  // A shape that changes: two signals, read in each frame.
+  const v = (args: string) => `component t { out f: u1; out a: u8; out d: u40; mem fb: u24[4]; comb { f = 1; a = 2; d = 4; } host video v(memory = fb, width = 2, height = 2, frame = f${args}); }`;
+  const d = inline(v(', pixel_shape = [a, a]'), 't');
+  const a = d.signals.findIndex((x) => x.path === 'a');
+  assert.deepEqual(d.host.video[0].pixelShape, { acrossSignal: a, downSignal: a });
+  rejects(v(', pixel_shape = [a, 3]'), /expected a signal/);
+  rejects(v(', pixel_shape = [a, d]'), /at most 32 bits wide/);
 });
 
 test('a host pointer, a host time, a shown size and optional media are declared for the host, and rejected when they are wrong', () => {

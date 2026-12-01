@@ -3,7 +3,7 @@
 // machine makes to a storage (a `host save` memory, or a `host media` memory such as a disk it writes), for the page
 // to keep. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
-import { applyMod, carryState, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier } from '../src/index.ts';
+import { applyMod, carryState, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { roots } from './roots.ts';
@@ -187,7 +187,7 @@ function status(): void {
 // changed save memory.
 function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
   const s = session!;
-  const latest = new Map<string, { width: number; height: number; rgba: Uint8Array }>();
+  const latest = new Map<string, VideoFrame>();
   const audio = s.info.audio.map((a) => a.channels.map(() => [] as Int32Array[]));
   let left = ticks;
   const start = performance.now();
@@ -204,7 +204,7 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
     if (untilFrame && out.frames.length > 0) break;
     if (performance.now() - start > BUDGET_MS) break;
   }
-  for (const [name, f] of latest) send({ t: 'frame', name, width: f.width, height: f.height, rgba: f.rgba }, [f.rgba.buffer]);
+  for (const [name, f] of latest) send({ t: 'frame', name, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba }, [f.rgba.buffer]);
   if (withAudio) {
     s.info.audio.forEach((a, k) => {
       const channels = a.channels.map((c, j) => {

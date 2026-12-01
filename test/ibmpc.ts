@@ -3,7 +3,7 @@
 // test time, the files of King's Quest I and III that a person's own copy holds, and DOS programs written with the assembler
 // of checks/asm86.ts, which are this project's own work and need no one's copy of anything.
 
-import { Asm } from '../checks/asm86.ts';
+import { Asm, byte, mem } from '../checks/asm86.ts';
 import type { OwnFile } from '../src/evidence.ts';
 import type { FolderFile } from '../web/setup.ts';
 
@@ -13,7 +13,7 @@ export const GLABIOS_SHA256 = 'c2bc9ec1893c0ea4098433c862b97e546c4877c6a21c5bc23
 export const FREEDOS = 'https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-FloppyEdition.zip';
 export const FREEDOS_SHA256 = '45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a';
 
-// King's Quest I as GOG's 2016 collection has it, without saved games.
+// King's Quest I as the King's Quest Collection (Steam) has it, without saved games.
 export const KQ1: OwnFile[] = [
   { name: 'AGI', bytes: 39424, sha256: '5ab189ebd9822739962767afe0113853e23797ef16dd4784d2dc93423934fb74' },
   { name: 'AGIDATA.OVL', bytes: 8192, sha256: 'f7ca256c1c0ab12509d695baabdd44a3c5e72a570b08118d3ead995a47f4c383' },
@@ -37,7 +37,7 @@ export const KQ1: OwnFile[] = [
   { name: 'WORDS.TOK', bytes: 3144, sha256: '41d863172326c712c0aebadf12fc63b049ff5d892743f4ee990004c344eb3780' },
 ];
 
-// King's Quest III as GOG's collection has it: 24 files, more than a 720 KB floppy disk holds.
+// King's Quest III as the King's Quest Collection (Steam) has it: 24 files, more than a 720 KB floppy disk holds.
 export const KQ3: OwnFile[] = [
   { name: 'AGI', bytes: 39424, sha256: 'a46b303d6773cae5c37d5d6bd14b611ba0f8f37be035b4ce62f693a0655444b5' },
   { name: 'AGIDATA.OVL', bytes: 8192, sha256: 'b145061a2385d65060d944ad3a2e39a421037d11970f0dcddff4049909c04bf9' },
@@ -158,3 +158,68 @@ export const KQ3_SECONDS = 70;
 // On the EGA: the first 8000 bytes of each plane in King's Quest III's first room, as Sierra's interpreter drew them
 // when this check was written.
 export const KQ3_EGA_ROOM_1 = 'f9b737d49ec7324bd129197e93dbd8cf5f9391caf5a6db1b460b6df828033545';
+
+// VGA.COM: draws in the VGA's mode 13h (320 x 200, 256 colours) through the BIOS and directly, and reads it back. It
+// sets mode 13h (INT 10h AX = 0013h); loads all 256 DAC entries from VGA_DAC (AX = 1012h) and reads them back
+// (AX = 1017h); sets entry 1 to red through the DAC's ports (3C8h, 3C9h) and entry 2 to green through the BIOS
+// (AX = 1010h), and reads entry 1 back (AX = 1015h); fills the screen with pixel (x, y) = (x XOR y) AND FFh, a byte
+// at a time from A000:0000; writes pixel (319, 199) in colour ABh (AH = 0Ch); reads every pixel back, directly and
+// the last through the BIOS (AH = 0Dh); then fills the 16 x 16 pixels at the top left with colour 2 when every value
+// read back was the one written, or 1 when one was not; then waits.
+export const VGA_DAC = Array.from({ length: 256 }, (_, i) => [i >> 2, (i & 3) * 21, 63 - (i >> 2)]);
+export function vgaProgram(): Uint8Array {
+  const a = new Asm(0x100);
+  let k = 0;
+  const orFail = () => { const ok = `ok${k++}`; return a.j('je', ok).jmp('fail').label(ok); }; // JNE fail, as far as it is
+  a.mov('ax', 0x0013).int(0x10);
+  a.mov('ax', 0x1012).xor('bx', 'bx').mov('cx', 256).push('cs').pop('es').db(0xBA).dwLabel('table').int(0x10);
+  a.mov('ax', 0x1017).xor('bx', 'bx').mov('cx', 256).db(0xBA).dwLabel('buf').int(0x10);
+  a.db(0xBE).dwLabel('table').db(0xBF).dwLabel('buf').mov('cx', 768);
+  a.label('dac_cmp').mov('al', mem('si')).cmp('al', mem('di'));
+  orFail().inc('si').inc('di').j('loop', 'dac_cmp');
+  a.mov('dx', 0x3C8).mov('al', 1).out('dx', 'al').inc('dx').mov('al', 0x3F).out('dx', 'al').xor('al', 'al').out('dx', 'al').out('dx', 'al');
+  a.mov('ax', 0x1010).mov('bx', 2).mov('dh', 0).mov('cx', 0x3F00).int(0x10);
+  a.mov('ax', 0x1015).mov('bx', 1).int(0x10);
+  a.cmp('dh', 0x3F);
+  orFail().cmp('cx', 0);
+  orFail();
+  // The pattern, a row at a time: BX the row, CX the column.
+  a.mov('ax', 0xA000).mov('es', 'ax').xor('di', 'di').cld().xor('bx', 'bx');
+  a.label('row').xor('cx', 'cx');
+  a.label('col').mov('al', 'cl').xor('al', 'bl').stosb().inc('cx').cmp('cx', 320).j('jne', 'col');
+  a.inc('bx').cmp('bx', 200).j('jne', 'row');
+  a.mov('ax', 0x0CAB).mov('bh', 0).mov('cx', 319).mov('dx', 199).int(0x10);
+  // Every pixel read back but the last, which the BIOS wrote.
+  a.xor('di', 'di').xor('bx', 'bx');
+  a.label('rrow').xor('cx', 'cx');
+  a.label('rcol').mov('al', 'cl').xor('al', 'bl').cmp('al', mem('di', 0, 'es')).j('jne', 'last').inc('di').inc('cx').cmp('cx', 320).j('jne', 'rcol');
+  a.inc('bx').cmp('bx', 200).j('jne', 'rrow');
+  a.jmp('fail');
+  a.label('last').cmp('di', 63999);
+  orFail().cmp(byte(mem('di', 0, 'es')), 0xAB);
+  orFail();
+  a.mov('ax', 0x0D00).mov('bh', 0).mov('cx', 319).mov('dx', 199).int(0x10).cmp('al', 0xAB);
+  orFail();
+  a.mov('al', 2).jmp('mark');
+  a.label('fail').mov('al', 1);
+  a.label('mark').mov('dx', 0xA000).mov('es', 'dx').xor('di', 'di').mov('bx', 16);
+  a.label('mrow').mov('cx', 16).rep().stosb().add('di', 320 - 16).dec('bx').j('jnz', 'mrow');
+  a.label('wait').jmp('wait');
+  a.label('table').db(...VGA_DAC.flat());
+  a.label('buf');
+  return a.build();
+}
+export const vgaFolder = (): FolderFile[] => [{ path: 'VGA.COM', bytes: vgaProgram() }];
+
+// The colour index of pixel (x, y) that VGA.COM leaves when every value it read back was right, and the 8-bit red,
+// green and blue of each DAC entry it leaves.
+export const vgaPixel = (x: number, y: number): number => (x < 16 && y < 16 ? 2 : x === 319 && y === 199 ? 0xAB : (x ^ y) & 0xFF);
+export const vgaColour = (i: number): number => {
+  const [r, g, b] = i === 1 ? [63, 0, 0] : i === 2 ? [0, 63, 0] : VGA_DAC[i];
+  const eight = (v: number) => (v << 2) | (v >> 4);
+  return (eight(r) << 16) | (eight(g) << 8) | eight(b);
+};
+
+// How many seconds VGA.COM takes to have drawn, read back and marked its result, from power on, with the setup "A DOS
+// game in 256 colours".
+export const VGA_SECONDS = 25;

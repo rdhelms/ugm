@@ -15,8 +15,8 @@ import { allFiles, blank720k, blankHardDisk, readFile, writeFile } from '../web/
 import { folderFiles, makeStorages, optionRom, parseSetups } from '../web/setup.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
-import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram } from './ibmpc.ts';
-import { egaBios } from '../checks/egabios.ts';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel } from './ibmpc.ts';
+import { egaBios, vgaBios } from '../checks/egabios.ts';
 import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
 import { nodeEnv } from './corpus.ts';
@@ -102,10 +102,11 @@ test('the IBM PC XT runs King\'s Quest I on Sierra\'s own interpreter, from Free
   assert.equal(sha256(vram), KQ1_ROOM_1);
 });
 
-test('UGM\'s EGA BIOS is an option ROM: its signature, its length, and a checksum of 0', () => {
-  const rom = egaBios();
-  assert.deepEqual([rom[0], rom[1], rom[2] * 512], [0x55, 0xAA, rom.length]);
-  assert.equal(rom.reduce((s, b) => (s + b) & 0xFF, 0), 0);
+test('UGM\'s EGA BIOS and VGA BIOS are option ROMs: their signature, their length, and a checksum of 0', () => {
+  for (const rom of [egaBios(), vgaBios()]) {
+    assert.deepEqual([rom[0], rom[1], rom[2] * 512], [0x55, 0xAA, rom.length]);
+    assert.equal(rom.reduce((s, b) => (s + b) & 0xFF, 0), 0);
+  }
 });
 
 // The text of an EGA's 80-column screen: the characters in plane 0 (odd/even: the even bytes).
@@ -127,6 +128,19 @@ test('the IBM PC XT with an EGA and UGM\'s EGA BIOS runs GLaBIOS\'s self-test, w
   assert.match(text, /Video {2}\[ EGA \]/);
   assert.match(text, /RAM {4}\[ 640 KB OK \]/);
   assert.doesNotMatch(text, /POST Error/);
+});
+
+test('the IBM PC XT with a VGA and UGM\'s VGA BIOS runs GLaBIOS\'s self-test, which finds the VGA, in 80-column text that the VGA shows 640 x 200 in a 4:3 picture', async () => {
+  const s = new Session(machineDesign('ibm_pc_xt_vga', 'ibmpc'), compiled);
+  assert.equal(s.info.video[0].pixelShape, null, 'the shape of its pixels changes with the mode');
+  s.load('bios', await nodeEnv.fetch(GLABIOS));
+  s.load('video_bios', vgaBios());
+  const f = s.run(4772727 * 10).frames.at(-1)!;
+  const text = egaText(s).join('\n');
+  assert.match(text, /Video {2}\[ VGA \]/);
+  assert.match(text, /RAM {4}\[ 640 KB OK \]/);
+  assert.doesNotMatch(text, /POST Error/);
+  assert.deepEqual([f.width, f.height, f.pixelShape], [640, 200, { across: 5, down: 12 }]);
 });
 
 test('King\'s Quest I runs on Sierra\'s interpreter in the EGA\'s 16 colours, with UGM\'s EGA BIOS, to its first room (needs a copy)', async (t) => {
@@ -201,10 +215,10 @@ async function dosSetup(name = 'A DOS game') {
   return { setups, setup, supplied: () => null, served: async (id: string) => servedMedium(setups, id) };
 }
 
-// Each setup, on its machine, with the command of that machine's check of King's Quest I: the media that check makes
-// by hand, with a folder in place of the game's.
-for (const [name, machine, command] of [['A DOS game', 'ibm_pc_xt', 'KQ1 -r'], ['A DOS game in 16 colours', 'ibm_pc_xt_ega', 'KQ1']]) {
-  test(`the setup "${name}" makes the media that the check of King's Quest I on ${machine} makes, from the BIOS and DOS that UGM serves and a folder`, async () => {
+// Each setup, on its machine, with a command that starts King's Quest I: the media that a check makes by hand to run
+// it (as the checks of King's Quest I on ibm_pc_xt and ibm_pc_xt_ega do), with a folder in place of the game's.
+for (const [name, machine, command] of [['A DOS game', 'ibm_pc_xt', 'KQ1 -r'], ['A DOS game in 16 colours', 'ibm_pc_xt_ega', 'KQ1'], ['A DOS game in 256 colours', 'ibm_pc_xt_vga', 'KQ1']]) {
+  test(`the setup "${name}" makes, from the BIOS and DOS that UGM serves and a folder, the media that a check of ${machine} makes by hand to run King's Quest I with "${command}"`, async () => {
     const { setups, setup, supplied, served } = await dosSetup(name);
     assert.deepEqual(setup.roots, [machine]);
     const s = new Session(machineDesign(machine, 'ibmpc'), compiled);
@@ -221,6 +235,7 @@ for (const [name, machine, command] of [['A DOS game', 'ibm_pc_xt', 'KQ1 -r'], [
     const expected: Record<string, string> = { bios: GLABIOS_SHA256, drive_a: sha256(a), drive_b: sha256(b) };
     assert.equal(sha256(await nodeEnv.fetch(GLABIOS)), GLABIOS_SHA256); // the BIOS of that check, as its publisher publishes it
     if (machine === 'ibm_pc_xt_ega') expected.video_bios = sha256(egaBios()); // UGM makes it: nothing is supplied
+    if (machine === 'ibm_pc_xt_vga') expected.video_bios = sha256(vgaBios());
     assert.deepEqual(Object.fromEntries(Object.entries(made).map(([k, v]) => [k, sha256(v)])), expected);
     assert.deepEqual(folderFiles(folder).left, ['Read me first.txt']);
     assert.deepEqual(allFiles(made.drive_b), [{ path: 'DATA/FILL.BIN', size: 1 }, { path: 'TONE.COM', size: toneProgram().length }]);
@@ -228,7 +243,7 @@ for (const [name, machine, command] of [['A DOS game', 'ibm_pc_xt', 'KQ1 -r'], [
     // A folder that a floppy disk does not hold goes to the hard disk, with the ROM that drives it, and DOS runs the
     // command from C; one that the hard disk does not hold either is refused.
     const big = await makeStorages(setups, setup, supplied, served, [...folder, { path: 'BIG.DAT', bytes: new Uint8Array(800000) }], command, sizes);
-    assert.deepEqual(Object.keys(big).sort(), ['bios', 'disk_bios', 'drive_a', 'drive_c', ...(machine === 'ibm_pc_xt_ega' ? ['video_bios'] : [])].sort());
+    assert.deepEqual(Object.keys(big).sort(), ['bios', 'disk_bios', 'drive_a', 'drive_c', ...(machine === 'ibm_pc_xt' ? [] : ['video_bios'])].sort());
     assert.equal(sha256(big.disk_bios), setups.served.xtide.file.sha256);
     assert.deepEqual(allFiles(big.drive_c).map((f) => f.path), ['BIG.DAT', 'DATA/FILL.BIN', 'TONE.COM']);
     assert.equal(new TextDecoder().decode(readFile(big.drive_a, 'AUTOEXEC.BAT')!), `@echo off\r\nC:\r\n${command}\r\n`);
@@ -375,4 +390,23 @@ test('a DOS program in a folder runs on the IBM PC XT through the setup "A DOS g
   let rises = 0;
   for (let i = 1; i < out.length; i++) if (out[i - 1] < 4104 && out[i] >= 4104) rises++;
   assert.ok(Math.abs(rises - 220) <= 1, `${rises} rises in half a second`);
+});
+
+test('a DOS program draws in the VGA\'s mode 13h through the setup "A DOS game in 256 colours" and reads back what it drew; the picture is 320 x 200 pixels of 5:6, each its DAC entry\'s colour', async () => {
+  const { setups, supplied, served } = await dosSetup('A DOS game in 256 colours');
+  const setup = setups.setups.find((x) => x.name === 'A DOS game in 256 colours')!;
+  const s = new Session(machineDesign('ibm_pc_xt_vga', 'ibmpc'), compiled);
+  const made = await makeStorages(setups, setup, supplied, served, vgaFolder(), 'VGA', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+  const f = s.run(4772727 * VGA_SECONDS).frames.at(-1)!;
+  assert.deepEqual([f.width, f.height, f.pixelShape], [320, 200, { across: 5, down: 6 }]);
+  const colour = (x: number, y: number) => (f.rgba[(y * 320 + x) * 4] << 16) | (f.rgba[(y * 320 + x) * 4 + 1] << 8) | f.rgba[(y * 320 + x) * 4 + 2];
+  assert.equal(colour(0, 0), 0x00FF00, 'the program read back every value it wrote: colour 2');
+  const wrong: string[] = [];
+  for (let y = 0; y < 200; y++) for (let x = 0; x < 320; x++) if (colour(x, y) !== vgaColour(vgaPixel(x, y))) wrong.push(`${x},${y}`);
+  assert.deepEqual(wrong.slice(0, 5), []);
+  // Chain 4: pixel (x, y) is in plane x AND 3.
+  const m = s.machine;
+  const at = (x: number, y: number) => { const a = y * 320 + x; return Number(m.memValue(m.memSlot('card.vram'), (a & 3) * 65536 + ((a & 0xFFFC) | (a >> 14)))); };
+  assert.deepEqual([at(17, 0), at(100, 150), at(319, 199)], [vgaPixel(17, 0), vgaPixel(100, 150), 0xAB]);
 });

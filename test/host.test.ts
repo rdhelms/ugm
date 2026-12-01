@@ -72,6 +72,25 @@ for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], 
   });
 }
 
+for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], ['closure', closures]] as [string, Tier][]) {
+  test(`a frame gives the shape of its pixels, as the signals that give it are in its tick, in lowest terms and each at least 1 (${name} tier)`, () => {
+    const s = new Session(elaborate([{ file: 't.ugm', text: `component t {
+      in across: u16; in down: u16; out frame: u1; out a: u16; out d: u16; mem fb: u24[4];
+      comb { frame = 1; a = across; d = down; }
+      host video screen(memory = fb, width = 2, height = 2, frame = frame, pixel_shape = [a, d]);
+    }` }], 't'), tier);
+    assert.equal(s.info.video[0].pixelShape, null, 'no one shape for every frame');
+    const shape = (across: number, down: number) => {
+      s.setInput('across', BigInt(across));
+      s.setInput('down', BigInt(down));
+      return s.run(1).frames[0].pixelShape;
+    };
+    assert.deepEqual(shape(800, 960), { across: 5, down: 6 });
+    assert.deepEqual(shape(1920, 1920), { across: 1, down: 1 });
+    assert.deepEqual(shape(0, 7), { across: 1, down: 7 });
+  });
+}
+
 test('the host learns which inputs a pointer and a clock set', () => {
   const s = new Session(elaborate([{ file: 't.ugm', text: SHOWN }], 't'));
   assert.deepEqual(s.info.video, [{ name: 'screen', width: 4, height: 3, pixelShape: { across: 1, down: 1 } }]);

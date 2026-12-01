@@ -20,7 +20,7 @@ import { makeStorages, type FolderFile } from '../web/setup.ts';
 import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
-import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, drawFolder, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder } from './ibmpc.ts';
+import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, drawFolder, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1143,73 +1143,76 @@ describe('the site', () => {
   });
 });
 
+// The IBM PC's setups in the page, and the same machines in Node.
+
+// Writes a folder's files under the scratch directory, and returns the folder's path.
+const writeFolder = (name: string, files: FolderFile[]): string => {
+  const dir = join(scratch, name);
+  for (const f of files) {
+    mkdirSync(dirname(join(dir, f.path)), { recursive: true });
+    writeFileSync(join(dir, f.path), f.bytes);
+  }
+  return dir;
+};
+
+// The setups of machines/ibmpc/setups.json, as the build makes them.
+const ibmpcSetups = () => machines().find((m) => m.name === 'ibmpc')!.setups!;
+
+// Opens the IBM PC, chooses the setup, opens the folder, gives the command, and starts the machine paused at its
+// first tick: UGM serves the BIOS and DOS, so the folder is all that the person supplies. Returns the page.
+async function setUp(context: BrowserContext, folder: string, files: FolderFile[], command: string, setup = 'A DOS game') {
+  const page = await openApp(context, '?machine=ibmpc');
+  assert.equal(await page.isVisible('#setup-panel'), true);
+  assert.match((await page.textContent('#needs span'))!, /Set it up to play a DOS game/);
+  if (setup !== (await page.inputValue('#setup-choice'))) {
+    // The setup's machine opens, with its own setup panel.
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.selectOption('#setup-choice', setup);
+    await ready(page);
+    await page.waitForFunction((x) => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === x, setup);
+  }
+  assert.equal(await page.locator('input[data-setup-file]').count(), 0, 'the setup asks the person for no file');
+  for (const id of ['glabios', 'freedos']) await page.waitForSelector(`#setup li[data-served="${id}"][data-kept="true"]`);
+  await page.setInputFiles('input[data-setup-folder]', writeFolder(folder, files));
+  await page.waitForFunction((f) => document.getElementById('setup-folder')!.textContent!.startsWith(`${f}: `), folder);
+  await page.fill('#setup-command', command);
+  await pause(page);
+  // Start makes the disks, then opens the machine again; it is ready once it has opened again.
+  await page.evaluate(() => delete document.body.dataset.ready);
+  await page.click('#setup-start');
+  await ready(page);
+  assert.equal(await tickOf(page), 0);
+  return page;
+}
+
+// The same machine in Node, from the content that the setup makes with the same files, folder and command.
+async function nodeSession(files: FolderFile[], command: string, name = 'A DOS game'): Promise<Session> {
+  const setups = ibmpcSetups();
+  const setup = setups.setups.find((x) => x.name === name)!;
+  const s = new Session(machineDesign(setup.roots[0], 'ibmpc'), compiled);
+  const made = await makeStorages(setups, setup, () => null, async (id) => servedMedium(setups, id), files, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+  return s;
+}
+
+// Steps the page's machine `ticks` ticks (a part of a tick runs as a whole one, as Session.run runs it). One step
+// runs for at most the worker's time budget, so the page steps until it has run them all.
+const step = async (page: Page, ticks: number) => {
+  const target = (await tickOf(page)) + Math.ceil(ticks);
+  for (let at = await tickOf(page); at < target; at = await tickOf(page)) {
+    await page.fill('#step-ticks', String(target - at));
+    await page.click('#step');
+    await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at);
+  }
+  assert.equal(await tickOf(page), target);
+};
+
+
 // A DOS program in the IBM PC XT through the setup "A DOS game" (machines/ibmpc/setups.json): the person supplies the
 // files the setup names and opens a folder, and the page makes the disks and runs the machine. GLaBIOS and FreeDOS
 // are fetched from their publishers at test time, as the Node checks fetch them; the page sends nothing anywhere.
 describe('a DOS game, set up in the page from a folder a person opens, with the BIOS and DOS that UGM serves', () => {
   before(start);
-
-  // Writes a folder's files under the scratch directory, and returns the folder's path.
-  const writeFolder = (name: string, files: FolderFile[]): string => {
-    const dir = join(scratch, name);
-    for (const f of files) {
-      mkdirSync(dirname(join(dir, f.path)), { recursive: true });
-      writeFileSync(join(dir, f.path), f.bytes);
-    }
-    return dir;
-  };
-
-  // The setups of machines/ibmpc/setups.json, as the build makes them.
-  const ibmpcSetups = () => machines().find((m) => m.name === 'ibmpc')!.setups!;
-
-  // Opens the IBM PC, chooses the setup, opens the folder, gives the command, and starts the machine paused at its
-  // first tick: UGM serves the BIOS and DOS, so the folder is all that the person supplies. Returns the page.
-  async function setUp(context: BrowserContext, folder: string, files: FolderFile[], command: string, setup = 'A DOS game') {
-    const page = await openApp(context, '?machine=ibmpc');
-    assert.equal(await page.isVisible('#setup-panel'), true);
-    assert.match((await page.textContent('#needs span'))!, /Set it up to play a DOS game/);
-    if (setup !== (await page.inputValue('#setup-choice'))) {
-      // The setup's machine opens, with its own setup panel.
-      await page.evaluate(() => delete document.body.dataset.ready);
-      await page.selectOption('#setup-choice', setup);
-      await ready(page);
-      await page.waitForFunction((x) => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === x, setup);
-    }
-    assert.equal(await page.locator('input[data-setup-file]').count(), 0, 'the setup asks the person for no file');
-    for (const id of ['glabios', 'freedos']) await page.waitForSelector(`#setup li[data-served="${id}"][data-kept="true"]`);
-    await page.setInputFiles('input[data-setup-folder]', writeFolder(folder, files));
-    await page.waitForFunction((f) => document.getElementById('setup-folder')!.textContent!.startsWith(`${f}: `), folder);
-    await page.fill('#setup-command', command);
-    await pause(page);
-    // Start makes the disks, then opens the machine again; it is ready once it has opened again.
-    await page.evaluate(() => delete document.body.dataset.ready);
-    await page.click('#setup-start');
-    await ready(page);
-    assert.equal(await tickOf(page), 0);
-    return page;
-  }
-
-  // The same machine in Node, from the content that the setup makes with the same files, folder and command.
-  async function nodeSession(files: FolderFile[], command: string, name = 'A DOS game'): Promise<Session> {
-    const setups = ibmpcSetups();
-    const setup = setups.setups.find((x) => x.name === name)!;
-    const s = new Session(machineDesign(setup.roots[0], 'ibmpc'), compiled);
-    const made = await makeStorages(setups, setup, () => null, async (id) => servedMedium(setups, id), files, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
-    for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
-    return s;
-  }
-
-  // Steps the page's machine `ticks` ticks (a part of a tick runs as a whole one, as Session.run runs it). One step
-  // runs for at most the worker's time budget, so the page steps until it has run them all.
-  const step = async (page: Page, ticks: number) => {
-    const target = (await tickOf(page)) + Math.ceil(ticks);
-    for (let at = await tickOf(page); at < target; at = await tickOf(page)) {
-      await page.fill('#step-ticks', String(target - at));
-      await page.click('#step');
-      await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at);
-    }
-    assert.equal(await tickOf(page), target);
-  };
 
   test('a program in a folder runs as it runs in Node, with no file supplied but the folder: it draws in 320 x 200 graphics, and the speaker sounds through the page', async () => {
     const context = await technicalContext();
@@ -1697,6 +1700,44 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     assert.equal(await tickOf(again), 0);
     await replay(again, second, second.s.tick);
     assert.equal((await stateAt(again, second.s.tick)).hash, second.s.hash(), 'the page\'s machine is in the state that Node\'s second is in');
+    await context.close();
+  });
+});
+
+// The setup "A DOS game in 256 colours" in the page: a check of its own, so that it runs apart from the other DOS
+// setups' checks.
+describe('a DOS game in 256 colours, set up in the page', () => {
+  before(start);
+
+  test('the setup "A DOS game in 256 colours" opens the IBM PC XT with a VGA, whose BIOS UGM makes; a program draws in mode 13h as it does in Node, and the page shows each mode\'s pixels in their shape in a 4:3 picture', async () => {
+    const context = await technicalContext();
+    const page = await setUp(context, 'vga', vgaFolder(), 'VGA', 'A DOS game in 256 colours');
+    assert.match((await page.textContent('#setup li[data-made="vga_bios"]'))!, /UGM's VGA BIOS.*UGM makes it/);
+    // The canvas once the page has shown a frame `width` pixels wide.
+    const shape = async (width: number) => {
+      await page.waitForFunction((w) => (document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement).width === w, width);
+      return page.$eval('canvas[data-name="screen"]', (c) => {
+        const box = c.getBoundingClientRect();
+        const canvas = c as HTMLCanvasElement;
+        return { width: canvas.width, height: canvas.height, across: c.dataset.across, down: c.dataset.down, ratio: box.width / box.height };
+      });
+    };
+    const text = 4772727 * 10; // GLaBIOS's self-test, in the VGA's 80-column text
+    await step(page, text);
+    const first = await shape(640);
+    assert.deepEqual([first.width, first.height, first.across, first.down], [640, 200, '5', '12']);
+    assert.ok(Math.abs(first.ratio - 4 / 3) < 0.02, `${first.ratio}`);
+    const ticks = 4772727 * VGA_SECONDS;
+    await step(page, ticks - text);
+    const { hash } = await stateAt(page, ticks);
+    const s = await nodeSession(vgaFolder(), 'VGA', 'A DOS game in 256 colours');
+    s.run(ticks);
+    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
+    const then = await shape(320);
+    assert.deepEqual([then.width, then.height, then.across, then.down], [320, 200, '5', '6']);
+    assert.ok(Math.abs(then.ratio - 4 / 3) < 0.02, `${then.ratio}`);
+    assert.equal(await canvasPixel(page, 0, 0, 0x00FF00), 0x00FF00, 'the program read back every value it wrote: colour 2');
+    assert.equal(await canvasPixel(page, 200, 100, vgaColour(vgaPixel(200, 100))), vgaColour(vgaPixel(200, 100)));
     await context.close();
   });
 });

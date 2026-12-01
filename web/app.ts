@@ -179,8 +179,9 @@ function buildScreens(info: HostInfo): void {
   for (const v of info.video) {
     const canvas = make('canvas', { width: v.width, height: v.height });
     canvas.dataset.name = v.name;
-    canvas.dataset.across = String(v.pixelShape.across);
-    canvas.dataset.down = String(v.pixelShape.down);
+    // A video whose frames each give their pixels' shape is shown square until its first frame.
+    canvas.dataset.across = String(v.pixelShape?.across ?? 1);
+    canvas.dataset.down = String(v.pixelShape?.down ?? 1);
     box.append(make('figure', {}, canvas, make('figcaption', { className: 'tech' }, `${v.name} · ${v.width}×${v.height}`)));
     screens.set(v.name, canvas.getContext('2d')!);
   }
@@ -245,7 +246,7 @@ function buildPointers(info: HostInfo): void {
 }
 
 // Sizes the video outputs, side by side, to fill the box that style.css gives #screens: its width, and its
-// max-height. Each output shows its pixels in the shape its description gives (HostInfo video pixelShape), and is
+// max-height. Each output shows its pixels in the shape its latest frame gives (VideoFrame pixelShape), and is
 // scaled so that the narrower side of its pixels is a whole number of device pixels, so that every pixel is drawn
 // sharply at the same size (a non-square pixel's longer side then differs by at most one device pixel from pixel to
 // pixel), unless that leaves it much smaller than its box (as when an output is wider than its box on a phone); then
@@ -344,10 +345,14 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'frame': {
       const ctx = screens.get(m.name);
       if (!ctx) return;
-      // A video whose shown size changes changes the size of its canvas.
-      if (ctx.canvas.width !== m.width || ctx.canvas.height !== m.height) {
+      // A video whose shown size or pixel shape changes changes the size or shape of its canvas.
+      const across = String(m.pixelShape.across);
+      const down = String(m.pixelShape.down);
+      if (ctx.canvas.width !== m.width || ctx.canvas.height !== m.height || ctx.canvas.dataset.across !== across || ctx.canvas.dataset.down !== down) {
         ctx.canvas.width = m.width;
         ctx.canvas.height = m.height;
+        ctx.canvas.dataset.across = across;
+        ctx.canvas.dataset.down = down;
         const caption = ctx.canvas.nextElementSibling;
         if (caption) caption.textContent = `${m.name} · ${m.width}×${m.height}`;
         fitScreens();

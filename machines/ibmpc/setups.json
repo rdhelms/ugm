@@ -2346,6 +2346,12 @@
       "about": "UGM's own BIOS for the Enhanced Graphics Adapter, under UGM's licence (MIT or Apache 2.0)",
       "module": "checks/egabios.ts",
       "export": "egaBios"
+    },
+    "vga_bios": {
+      "name": "UGM's VGA BIOS",
+      "about": "UGM's own BIOS for the Video Graphics Array, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/egabios.ts",
+      "export": "vgaBios"
     }
   },
   "setups": [
@@ -2392,6 +2398,39 @@
         },
         "video_bios": {
           "made": "ega_bios"
+        },
+        "drive_a": {
+          "served": "freedos",
+          "write": {
+            "FDCONFIG.SYS": "FILES=20\r\nBUFFERS=20\r\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\r\n",
+            "AUTOEXEC.BAT": "@echo off\r\n{folder}\r\n{command}\r\n"
+          }
+        },
+        "drive_b": {
+          "folder": "B:"
+        },
+        "drive_c": {
+          "folder": "C:"
+        },
+        "disk_bios": {
+          "served": "xtide",
+          "with": "drive_c"
+        }
+      }
+    },
+    {
+      "name": "A DOS game in 256 colours",
+      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, with UGM's own VGA BIOS for the Video Graphics Array, and FreeDOS runs your command from the drive that holds the files of the folder you open: drive B, or the hard disk, drive C, with the XTIDE Universal BIOS to drive it, when they do not fit on a floppy disk.",
+      "roots": [
+        "ibm_pc_xt_vga"
+      ],
+      "command": "The command that starts the game from its drive, such as the name of its .COM or .EXE file; with none, DOS waits at that drive's prompt",
+      "storages": {
+        "bios": {
+          "served": "glabios"
+        },
+        "video_bios": {
+          "made": "vga_bios"
         },
         "drive_a": {
           "served": "freedos",

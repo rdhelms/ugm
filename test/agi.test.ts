@@ -138,7 +138,7 @@ test('AGI draws King\'s Quest I\'s first room as it did when checked against Sie
   assert.equal(sha256(pixels), KQ1_PICTURE_1);
 });
 
-// King's Quest I as GOG's 2016 collection has it.
+// King's Quest I as the King's Quest Collection (Steam) has it.
 const KQ1_HASH: Record<string, string> = {
   PICDIR: '7a2181429c473c5983547f115869c1a948249d986d0176f5fa30b605510cc3c9',
   'VOL.0': '7f10c63737b4da8cf1633ba7c317ffc84a4bbc4eca10b39d2e349b18636bb5e2',

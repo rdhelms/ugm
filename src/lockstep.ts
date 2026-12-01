@@ -93,6 +93,7 @@ function outputDifferences(oa: RunOutput, ob: RunOutput): string[] {
     const g = ob.frames[i];
     if (!g) return;
     if (f.name !== g.name || f.tick !== g.tick) out.push(`frame ${i}: ${f.name} at tick ${f.tick} and ${g.name} at tick ${g.tick}`);
+    else if (f.width !== g.width || f.height !== g.height || f.pixelShape.across !== g.pixelShape.across || f.pixelShape.down !== g.pixelShape.down) out.push(`frame ${f.name} at tick ${f.tick}: sizes or pixel shapes differ`);
     else if (!sameBytes(f.rgba, g.rgba)) out.push(`frame ${f.name} at tick ${f.tick}: pixels differ`);
   });
   oa.audio.forEach((x, i) => {

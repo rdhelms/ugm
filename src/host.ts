@@ -8,7 +8,8 @@
 //            (content the host keeps between sessions) with load, and reads them back with read.
 //   pixels   each tick in which a `host video` frame signal is 1, run returns the video memory as an RGBA frame: the
 //            whole memory, or the first pixels of it that the video's shown size gives in that tick (ir.ts, Video).
-//            `info.video` gives the shape in which the machine's display showed each pixel, for the host to show it so.
+//            Each frame gives the shape in which the machine's display showed its pixels, for the host to show them
+//            so; `info.video` gives that shape when it is the same in every frame, and null when each frame gives it.
 //   sound    each tick in which a `host audio` strobe signal is 1, run returns one sample from each channel.
 //   outputs  the host reads the root's `out` ports with output.
 //   keyboard a `host keyboard` says which character the key of each bit of an input types, and with which bits
@@ -34,7 +35,7 @@ export type HostInfo = {
   clock: Rational | null; // ticks per second, as num / den
   inputs: { name: string; width: number }[];
   outputs: { name: string; width: number }[];
-  video: { name: string; width: number; height: number; pixelShape: PixelShape }[]; // width x height: the most pixels a frame has; pixelShape: the shape of each pixel (ir.ts, Video)
+  video: { name: string; width: number; height: number; pixelShape: PixelShape | null }[]; // width x height: the most pixels a frame has; pixelShape: the shape of each pixel, or null when each frame gives it (ir.ts, Video)
   audio: { name: string; rate: Rational; channels: { name: string; bits: number }[] }[]; // rate: samples per second
   media: { name: string; bytes: number; optional: boolean }[]; // bytes: the most bytes the memory holds
   save: { name: string; bytes: number }[];
@@ -49,7 +50,7 @@ export type InputEvent =
   | { tick: number; kind: 'input'; name: string; value: bigint }
   | { tick: number; kind: 'load'; name: string; bytes: Uint8Array };
 
-export type VideoFrame = { name: string; tick: number; width: number; height: number; rgba: Uint8Array };
+export type VideoFrame = { name: string; tick: number; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array };
 export type AudioSamples = { name: string; channels: Int32Array[] }; // signed samples, one array per channel
 export type RunOutput = { ticks: number; frames: VideoFrame[]; audio: AudioSamples[] };
 export type SessionSnapshot = { tick: number; logLength: number; state: Uint8Array };
@@ -72,7 +73,7 @@ export class Session {
       clock: h.clock,
       inputs: h.inputs.map(sig),
       outputs: h.outputs.map(sig),
-      video: h.video.map((v) => ({ name: v.name, width: v.width, height: v.height, pixelShape: { ...v.pixelShape } })),
+      video: h.video.map((v) => ({ name: v.name, width: v.width, height: v.height, pixelShape: 'across' in v.pixelShape ? { ...v.pixelShape } : null })),
       audio: h.audio.map((a) => ({ name: a.name, rate: a.rate, channels: a.channels.map((c) => ({ name: design.signals[c].path, bits: design.signals[c].width })) })),
       media: h.media.map((x) => ({ ...store(x), optional: x.optional })),
       save: h.save.map(store),
@@ -172,7 +173,8 @@ export class Session {
         const size = v.width * v.height;
         const columns = v.shown && Math.min(size, Math.max(1, m.signalNumber(v.shown.columns)));
         const shown = v.shown && { width: columns!, height: Math.min(Math.floor(size / columns!), Math.max(1, m.signalNumber(v.shown.rows))) };
-        frames.push(this.frame(v.name, v.mem, v.width, v.height, start + n, shown));
+        const shape = 'across' in v.pixelShape ? v.pixelShape : lowest(Math.max(1, m.signalNumber(v.pixelShape.acrossSignal)), Math.max(1, m.signalNumber(v.pixelShape.downSignal)));
+        frames.push(this.frame(v.name, v.mem, v.width, v.height, start + n, shown, shape));
       }
       for (const a of audio) {
         if (m.signalNumber(a.strobe) !== 1) continue;
@@ -211,12 +213,19 @@ export class Session {
     return s.mem;
   }
 
-  private frame(name: string, mem: number, width: number, height: number, tick: number, shown: { width: number; height: number } | null): VideoFrame {
+  private frame(name: string, mem: number, width: number, height: number, tick: number, shown: { width: number; height: number } | null, pixelShape: PixelShape): VideoFrame {
     const size = shown ?? { width, height };
     const pixels = new Uint32Array(size.width * size.height);
     this.machine.copyMemory(mem, pixels);
-    return { name, tick, width: size.width, height: size.height, rgba: toRGBA(pixels) };
+    return { name, tick, width: size.width, height: size.height, pixelShape, rgba: toRGBA(pixels) };
   }
+}
+
+// A pixel shape in lowest terms.
+function lowest(across: number, down: number): PixelShape {
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const g = gcd(across, down);
+  return { across: across / g, down: down / g };
 }
 
 // 0xRRGGBB pixels as RGBA bytes. (A function of its own, so that the engine keeps its loop optimized between frames.)

@@ -1,6 +1,7 @@
 // The IBM PC XT (5160): an 8088 at 4.77 MHz, 640 KiB of memory, the BIOS ROM the person supplies at FE000h-FFFFFh,
 // the chips of the system board at their ports, wired as IBM wired them, and expansion slots with a video card (a
-// Color Graphics Adapter in ibm_pc_xt, an Enhanced Graphics Adapter in ibm_pc_xt_ega) and an ATA hard disk card.
+// Color Graphics Adapter in ibm_pc_xt, an Enhanced Graphics Adapter in ibm_pc_xt_ega, a Video Graphics Array on an
+// 8-bit card in ibm_pc_xt_vga) and an ATA hard disk card.
 //
 // Source: the IBM Personal Computer XT Technical Reference (1983): the memory and port maps, the system board's
 // wiring of its chips, the DIP switches, and the keyboard interface. One tick is one clock of the processor; the
@@ -389,6 +390,49 @@ component ibm_pc_xt_ega {
   // send the Color Graphics Adapter's 15.7 kHz signal; "Color Graphics Adapter" gives 1:1.2 for 320 x 200, the same
   // picture).
   host video screen(memory = card.screen, width = 640, height = 200, frame = card.frame, pixel_shape = [5, 12]);
+  host audio speaker(samples = 4772727, seconds = 108, strobe = board.sample, channels = [board.level]);
+  host media bios(memory = board.bios);
+  host media video_bios(memory = card.rom);
+  host media drive_a(memory = board.fdc.disk0, optional = 1);
+  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media disk_bios(memory = disk_card.rom, optional = 1);
+  host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
+  host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
+  host places keyboard83(input = keys, usages = xt_board.PLACES);
+  host places enhanced(input = keys, usages = xt_board.ENHANCED);
+  host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
+
+  comb {
+    board.keys = keys;
+    card.addr = board.isa_addr;
+    card.data = board.isa_data;
+    card.ior = board.isa_ior;
+    card.iow = board.isa_iow;
+    card.memr = board.isa_memr;
+    card.memw = board.isa_memw;
+    disk_card.addr = board.isa_addr;
+    disk_card.data = board.isa_data;
+    disk_card.ior = board.isa_ior;
+    disk_card.iow = board.isa_iow;
+    disk_card.memr = board.isa_memr;
+    board.card_hit = card.hit || disk_card.hit;
+    board.card_dout = card.hit == 1 ? card.dout : disk_card.dout;
+  }
+}
+
+// The IBM PC XT with a Video Graphics Array on an 8-bit card, whose option ROM (at C0000h) the person supplies, an
+// analog colour display, and an ATA hard disk card.
+component ibm_pc_xt_vga {
+  in keys: u84;
+  inst board: xt_board;
+  inst card: vga;
+  inst disk_card: ata_card;
+
+  host clock main(ticks = 4772727);
+  // The picture's size and its pixels' shape change with the mode: the card gives them in each frame (machines/vga).
+  host video screen(memory = card.screen, width = 640, height = 480, frame = card.frame, shown_width = card.columns,
+    shown_height = card.rows, pixel_shape = [card.across, card.down]);
   host audio speaker(samples = 4772727, seconds = 108, strobe = board.sample, channels = [board.level]);
   host media bios(memory = board.bios);
   host media video_bios(memory = card.rom);

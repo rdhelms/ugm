@@ -1,5 +1,6 @@
-// UGM's EGA BIOS: an option ROM of this project's own (MIT or Apache-2.0, as all of UGM's code) for the Enhanced
-// Graphics Adapter (machines/ega) at 200 lines, which a person may use in place of IBM's.
+// UGM's EGA BIOS and VGA BIOS: option ROMs of this project's own (MIT or Apache-2.0, as all of UGM's code) for the
+// Enhanced Graphics Adapter (machines/ega) at 200 lines and for the Video Graphics Array (machines/vga), which a
+// person may use in place of IBM's. The VGA BIOS is the EGA BIOS with what the VGA adds (below, "VGA:").
 //
 // At start-up (the system BIOS calls C000:0003) it moves the system BIOS's INT 10h to INT 42h, as EGA BIOSes do,
 // puts its own INT 10h in its place, and sets mode 3. Its INT 10h:
@@ -17,8 +18,23 @@
 //             in other modes INT 42h.
 //   AH = 09h, 0Ah  in modes 0Dh and 0Eh: AL drawn CX times at page 0's cursor in colour BL (bit 7: XOR), from the
 //             system BIOS's 8 x 8 font; in other modes INT 42h.
-// Not yet: writing and reading pixels (AH = 0Ch, 0Dh) and teletype (AH = 0Eh) in modes 0Dh and 0Eh, the
-// 350-line modes, the character generator functions (AH = 11h), and the other subfunctions of AH = 10h and 12h.
+//
+// VGA: its mode tables are the register values of IBM's VGA for those modes, except that the text modes are its
+// 200-line form (8 x 8 characters, each line shown twice), which the system BIOS's font fills; each mode set holds
+// the sequencer in reset while it programs the registers, and clears the CRT controller's write protection first.
+// It adds the modes 12h (640 x 480, 16 colours; 60 rows of 8 x 8 characters) and 13h (320 x 200, 256 colours), and
+// loads the DAC: for modes 13h, entries 0 to 15 with the 16 colours of the Color Display, 16 to 31 with a ramp of
+// greys from black to white, and the rest black; for the others, entries 0 to 63 with the EGA's 64 colours (bits 0, 1,
+// 2 blue, green and red at two thirds, bits 3, 4, 5 at one third), which the palette registers 00h-05h, 14h, 07h,
+// 38h-3Fh make the Color Display's 16. Graphics modes clear all four planes; text modes clear the text to grey spaces.
+//   AH = 0Ch, 0Dh  in mode 13h: writes pixel CX, DX in colour AL, or reads it into AL; in other modes INT 42h.
+//   AH = 10h  AL = 10h sets DAC entry BX to DH, CH, CL (red, green, blue); 12h CX entries from BX, from ES:DX;
+//             15h reads entry BX into DH, CH, CL; 17h CX entries from BX into ES:DX.
+//   AH = 1Ah  AL = 00h returns AL = 1Ah, BL = 08h (VGA, analog colour display), BH = 00h; AL = 01h AL = 1Ah.
+//   AH = 06h, 09h, 0Ah  also in mode 12h.
+// Not yet: writing and reading pixels (AH = 0Ch, 0Dh) and teletype (AH = 0Eh) in the planar modes, the 350-line modes,
+// the character generator functions (AH = 11h), the other subfunctions of AH = 10h and 12h, and the VGA's other modes
+// (4 to 7, 0Fh to 11h).
 
 import { Asm, byte, mem, word } from './asm86.ts';
 
@@ -58,10 +74,75 @@ const TABLES: Record<string, number[]> = {
   ],
 };
 
+// VGA: per mode, the sequencer's registers 1 to 4, the miscellaneous output, the CRT controller's 25 registers, the
+// attribute controller's 21, and the graphics controller's 9: 60 bytes.
+const VGA_PALETTE = [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F];
+export const VGA_TABLES: Record<string, number[]> = {
+  text40: [
+    0x09, 0x03, 0x00, 0x02, 0x63,
+    0x2D, 0x27, 0x28, 0x90, 0x2B, 0xA0, 0xBF, 0x1F, 0x00, 0xC7, 0x06, 0x07, 0x00, 0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x14,
+    0x1F, 0x96, 0xB9, 0xA3, 0xFF,
+    ...VGA_PALETTE, 0x08, 0x00, 0x0F, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x0E, 0x00, 0xFF,
+  ],
+  text80: [
+    0x01, 0x03, 0x00, 0x02, 0x63,
+    0x5F, 0x4F, 0x50, 0x82, 0x55, 0x81, 0xBF, 0x1F, 0x00, 0xC7, 0x06, 0x07, 0x00, 0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x28,
+    0x1F, 0x96, 0xB9, 0xA3, 0xFF,
+    ...VGA_PALETTE, 0x08, 0x00, 0x0F, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x0E, 0x00, 0xFF,
+  ],
+  mode0d: [
+    0x09, 0x0F, 0x00, 0x06, 0x63,
+    0x2D, 0x27, 0x28, 0x90, 0x2B, 0x80, 0xBF, 0x1F, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x14,
+    0x00, 0x96, 0xB9, 0xE3, 0xFF,
+    ...VGA_PALETTE, 0x01, 0x00, 0x0F, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF,
+  ],
+  mode0e: [
+    0x01, 0x0F, 0x00, 0x06, 0x63,
+    0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x28,
+    0x00, 0x96, 0xB9, 0xE3, 0xFF,
+    ...VGA_PALETTE, 0x01, 0x00, 0x0F, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF,
+  ],
+  mode12: [
+    0x01, 0x0F, 0x00, 0x06, 0xE3,
+    0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0x0B, 0x3E, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xEA, 0x8C, 0xDF, 0x28,
+    0x00, 0xE7, 0x04, 0xE3, 0xFF,
+    ...VGA_PALETTE, 0x01, 0x00, 0x0F, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF,
+  ],
+  mode13: [
+    0x01, 0x0F, 0x00, 0x0E, 0x63,
+    0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x28,
+    0x40, 0x96, 0xB9, 0xA3, 0xFF,
+    ...Array.from({ length: 16 }, (_, i) => i), 0x41, 0x00, 0x0F, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x0F, 0xFF,
+  ],
+};
+
+// The DAC's entries: the EGA's 64 colours, and mode 13h's 256 (6 bits each of red, green, blue).
+const third = (bit: number, big: number, small: number) => ((bit >> big) & 1) * 0x2A + ((bit >> small) & 1) * 0x15;
+const DAC64 = Array.from({ length: 64 }, (_, i) => [third(i, 2, 5), third(i, 1, 4), third(i, 0, 3)]).flat();
+const CGA16 = Array.from({ length: 16 }, (_, i) => {
+  const hi = (i >> 3) * 0x15;
+  return [((i >> 2) & 1) * 0x2A + hi, i === 6 ? 0x15 : ((i >> 1) & 1) * 0x2A + hi, (i & 1) * 0x2A + hi];
+}).flat();
+const DAC256 = [...CGA16, ...Array.from({ length: 16 }, (_, i) => { const v = Math.round((i * 63) / 15); return [v, v, v]; }).flat(), ...new Array(224 * 3).fill(0)];
+
 export function egaBios(): Uint8Array {
+  return videoBios(false);
+}
+
+export function vgaBios(): Uint8Array {
+  return videoBios(true);
+}
+
+function videoBios(vga: boolean): Uint8Array {
   const a = new Asm();
   // The option ROM's header: its signature, its length in 512-byte blocks, and its entry.
-  a.db(0x55, 0xAA, 0x20);
+  a.db(0x55, 0xAA, vga ? 0x40 : 0x20);
   a.jmp('init');
 
   // ----- start-up -----
@@ -93,6 +174,14 @@ export function egaBios(): Uint8Array {
   a.label('not09');
   a.cmp('ah', 0x0A).j('jne', 'not0a').jmp('gchar');
   a.label('not0a');
+  if (vga) {
+    a.cmp('ah', 0x1A).j('jne', 'not1a').jmp('dcc');
+    a.label('not1a');
+    a.cmp('ah', 0x0C).j('jne', 'not0c').jmp('pixel');
+    a.label('not0c');
+    a.cmp('ah', 0x0D).j('jne', 'not0d').jmp('pixel');
+    a.label('not0d');
+  }
   a.cmp('ah', 0x12).j('je', 'info');
   a.label('chain');
   a.int(0x42);
@@ -103,8 +192,73 @@ export function egaBios(): Uint8Array {
   a.mov('bh', 0).mov('bl', 3).mov('cx', SWITCHES);
   a.iret();
 
+  if (vga) {
+    // AH = 1Ah: the display combination.
+    a.label('dcc');
+    a.cmp('al', 0x01).j('ja', 'chain').j('je', 'dcc1');
+    a.mov('bx', 0x0008);
+    a.label('dcc1');
+    a.mov('al', 0x1A);
+    a.iret();
+
+    // AH = 0Ch, 0Dh: a pixel of mode 13h.
+    a.label('pixel');
+    a.push('ds').push('ax').xor('ax', 'ax').mov('ds', 'ax').mov('al', mem('', 0x449));
+    a.cmp('al', 0x13).j('je', 'px_ok');
+    a.pop('ax').pop('ds').jmp('chain');
+    a.label('px_ok');
+    a.pop('ax').pop('ds');
+    a.push('es').push('di').push('dx').push('ax');
+    a.mov('ax', 320).mul('dx').add('ax', 'cx').mov('di', 'ax');
+    a.mov('ax', 0xA000).mov('es', 'ax');
+    a.pop('ax');
+    a.cmp('ah', 0x0C).j('jne', 'px_read');
+    a.mov(mem('di', 0, 'es'), 'al').jmp('px_done');
+    a.label('px_read');
+    a.mov('al', mem('di', 0, 'es'));
+    a.label('px_done');
+    a.pop('dx').pop('di').pop('es');
+    a.iret();
+
+    // AH = 10h, AL = 10h-17h: the DAC.
+    a.label('dac');
+    a.push('ax').push('bx').push('cx').push('dx').push('di');
+    a.cmp('al', 0x10).j('jne', 'dac12');
+    a.push('dx').mov('dx', 0x3C8).mov('al', 'bl').out('dx', 'al').inc('dx').pop('ax');
+    a.mov('al', 'ah').out('dx', 'al').mov('al', 'ch').out('dx', 'al').mov('al', 'cl').out('dx', 'al');
+    a.jmp('dacdone');
+    a.label('dac12');
+    a.cmp('al', 0x12).j('jne', 'dac15');
+    a.mov('di', 'dx').mov('dx', 0x3C8).mov('al', 'bl').out('dx', 'al').inc('dx');
+    a.j('jcxz', 'dacdone');
+    a.label('d12loop');
+    a.mov('al', mem('di', 0, 'es')).out('dx', 'al').mov('al', mem('di', 1, 'es')).out('dx', 'al').mov('al', mem('di', 2, 'es')).out('dx', 'al');
+    a.add('di', 3).j('loop', 'd12loop');
+    a.jmp('dacdone');
+    a.label('dac15');
+    a.cmp('al', 0x15).j('jne', 'dac17');
+    a.mov('dx', 0x3C7).mov('al', 'bl').out('dx', 'al').mov('dx', 0x3C9);
+    a.in('al', 'dx').mov('bh', 'al').in('al', 'dx').mov('ch', 'al').in('al', 'dx').mov('cl', 'al');
+    a.mov('di', 'sp');
+    a.mov(mem('di', 4, 'ss'), 'cx'); // the CX that is popped
+    a.mov(byte(mem('di', 3, 'ss')), 'bh'); // the DH that is popped
+    a.jmp('dacdone');
+    a.label('dac17');
+    a.cmp('al', 0x17).j('jne', 'dacdone');
+    a.mov('di', 'dx').mov('dx', 0x3C7).mov('al', 'bl').out('dx', 'al').mov('dx', 0x3C9);
+    a.j('jcxz', 'dacdone');
+    a.label('d17loop');
+    a.in('al', 'dx').mov(mem('di', 0, 'es'), 'al').in('al', 'dx').mov(mem('di', 1, 'es'), 'al').in('al', 'dx').mov(mem('di', 2, 'es'), 'al');
+    a.add('di', 3).j('loop', 'd17loop');
+    a.label('dacdone');
+    a.pop('di').pop('dx').pop('cx').pop('bx').pop('ax');
+    a.iret();
+  }
+
   // AH = 10h: the attribute controller's registers. DX = 3DAh resets its index/data order.
   a.label('palette');
+  if (vga) a.cmp('al', 0x10).j('jb', 'pal_attr').jmp('dac');
+  if (vga) a.label('pal_attr');
   a.push('ax').push('bx').push('cx').push('dx').push('si');
   a.mov('si', 'dx');
   a.mov('ah', 'al');
@@ -139,6 +293,7 @@ export function egaBios(): Uint8Array {
   a.label('gchar');
   a.push('ds').push('ax').xor('ax', 'ax').mov('ds', 'ax').mov('al', mem('', 0x449));
   a.cmp('al', 0x0D).j('je', 'gc_ok').cmp('al', 0x0E).j('je', 'gc_ok');
+  if (vga) a.cmp('al', 0x12).j('je', 'gc_ok');
   a.pop('ax').pop('ds').jmp('chain');
   a.label('gc_ok');
   a.pop('ax').pop('ds');
@@ -182,6 +337,7 @@ export function egaBios(): Uint8Array {
   a.label('gscroll');
   a.push('ds').push('ax').xor('ax', 'ax').mov('ds', 'ax').mov('al', mem('', 0x449));
   a.cmp('al', 0x0D).j('je', 'gs_ok').cmp('al', 0x0E).j('je', 'gs_ok');
+  if (vga) a.cmp('al', 0x12).j('je', 'gs_ok');
   a.pop('ax').pop('ds').jmp('chain');
   a.label('gs_ok');
   a.pop('ax').pop('ds');
@@ -229,6 +385,7 @@ export function egaBios(): Uint8Array {
   a.mov('bl', 'al').and('bl', 0x7F);
   a.cmp('bl', 0x0D).j('je', 'm0d');
   a.cmp('bl', 0x0E).j('je', 'm0e');
+  if (vga) a.cmp('bl', 0x12).j('je', 'm12').cmp('bl', 0x13).j('je', 'm13');
   a.cmp('bl', 0x03).j('jbe', 'mtext');
   // Not a mode of this ROM's: the system BIOS's.
   a.pop('es').pop('ds').pop('di').pop('si').pop('dx').pop('cx').pop('bx').pop('ax');
@@ -242,20 +399,49 @@ export function egaBios(): Uint8Array {
   a.label('mtext2');
   a.call('program');
   a.call('loadfont');
+  if (vga) {
+    a.call('dac64');
+    // The text: grey spaces.
+    a.mov('ax', 0xB800).mov('es', 'ax').xor('di', 'di').mov('ax', 0x0720).mov('cx', 0x4000).cld().rep().stosw();
+  }
   a.jmp('mdone');
 
   a.label('m0d');
   a.db(0xBE).dwLabel('t_mode0d');
   a.mov('cx', 40).mov('dx', 0x2000);
   a.jmp('mgraph');
+  if (vga) {
+    a.label('m12');
+    a.db(0xBE).dwLabel('t_mode12');
+    a.mov('cx', 80).mov('dx', 0x9600);
+    a.jmp('mgraph');
+    a.label('m13');
+    a.db(0xBE).dwLabel('t_mode13');
+    a.mov('cx', 40).mov('dx', 0xFA00);
+    a.jmp('mgraph');
+  }
   a.label('m0e');
   a.db(0xBE).dwLabel('t_mode0e');
   a.mov('cx', 80).mov('dx', 0x4000);
   a.label('mgraph');
   a.push('cx').push('dx');
-  a.call('program');
-  // Clear the planes: every plane enabled, write mode 0, the bit mask FFh.
-  a.mov('ax', 0xA000).mov('es', 'ax').xor('di', 'di').xor('ax', 'ax').mov('cx', 0x8000).cld().rep().stosw();
+  if (vga) {
+    // Clear the four planes, then the mode's registers and the DAC.
+    a.mov('dx', 0x3C4).mov('ax', 0x0F02).out('dx', 'ax').mov('ax', 0x0604).out('dx', 'ax');
+    a.mov('dx', 0x3CE).mov('ax', 0x0001).out('dx', 'ax').mov('ax', 0x0003).out('dx', 'ax').mov('ax', 0x0005).out('dx', 'ax');
+    a.mov('ax', 0x0506).out('dx', 'ax').mov('ax', 0xFF08).out('dx', 'ax');
+    a.mov('ax', 0xA000).mov('es', 'ax').xor('di', 'di').xor('ax', 'ax').mov('cx', 0x8000).cld().rep().stosw();
+    a.call('program');
+    a.cmp('bl', 0x13).j('jne', 'mg_dac64');
+    a.call('dac256').jmp('mg_bda');
+    a.label('mg_dac64');
+    a.call('dac64');
+    a.label('mg_bda');
+  } else {
+    a.call('program');
+    // Clear the planes: every plane enabled, write mode 0, the bit mask FFh.
+    a.mov('ax', 0xA000).mov('es', 'ax').xor('di', 'di').xor('ax', 'ax').mov('cx', 0x8000).cld().rep().stosw();
+  }
   // The BIOS data area.
   a.xor('ax', 'ax').mov('ds', 'ax');
   a.pop('dx').pop('cx');
@@ -267,6 +453,11 @@ export function egaBios(): Uint8Array {
   a.mov(byte(mem('', 0x462)), 0);
   a.mov(word(mem('', 0x463)), 0x3D4);
   a.mov(byte(mem('', 0x484)), 24);
+  if (vga) {
+    a.cmp('bl', 0x12).j('jne', 'm_rows');
+    a.mov(byte(mem('', 0x484)), 59);
+    a.label('m_rows');
+  }
   a.mov(word(mem('', 0x485)), 8);
   a.label('mdone');
   // The display on.
@@ -277,6 +468,8 @@ export function egaBios(): Uint8Array {
   // Writes the 59 bytes of the table at CS:SI to the registers.
   a.label('program');
   a.push('ds').push('cs').pop('ds');
+  // VGA: the sequencer held in reset, and the CRT controller's registers 0 to 7 unprotected.
+  if (vga) a.mov('dx', 0x3C4).mov('ax', 0x0100).out('dx', 'ax').mov('dx', 0x3D4).mov('ax', 0x0011).out('dx', 'ax');
   // Sequencer 1..4.
   a.mov('dx', 0x3C4).mov('ah', 1);
   a.label('pseq');
@@ -290,13 +483,32 @@ export function egaBios(): Uint8Array {
   // Attribute controller 0..19 (the display stays off until the index's bit 5 is set).
   a.mov('dx', 0x3DA).in('al', 'dx').mov('dx', 0x3C0).mov('ah', 0);
   a.label('pattr');
-  a.mov('al', 'ah').out('dx', 'al').lodsb().out('dx', 'al').inc('ah').cmp('ah', 20).j('jne', 'pattr');
+  a.mov('al', 'ah').out('dx', 'al').lodsb().out('dx', 'al').inc('ah').cmp('ah', vga ? 21 : 20).j('jne', 'pattr');
   // Graphics controller 0..8.
   a.mov('dx', 0x3CE).mov('ah', 0);
   a.label('pgc');
   a.mov('al', 'ah').out('dx', 'al').inc('dx').lodsb().out('dx', 'al').dec('dx').inc('ah').cmp('ah', 9).j('jne', 'pgc');
+  if (vga) a.mov('dx', 0x3C4).mov('ax', 0x0300).out('dx', 'ax'); // the sequencer running
   a.pop('ds');
   a.ret();
+
+  if (vga) {
+    // Sets the pixel mask to FFh and loads the DAC from entry 0 with the table at CS:SI, CX bytes.
+    a.label('dac64');
+    a.db(0xBE).dwLabel('d_dac64');
+    a.mov('cx', DAC64.length).jmp('dacload');
+    a.label('dac256');
+    a.db(0xBE).dwLabel('d_dac256');
+    a.mov('cx', DAC256.length);
+    a.label('dacload');
+    a.push('ds').push('cs').pop('ds');
+    a.mov('dx', 0x3C6).mov('al', 0xFF).out('dx', 'al'); // the pixel mask: every bit
+    a.mov('dx', 0x3C8).xor('al', 'al').out('dx', 'al').inc('dx').cld();
+    a.label('dl_loop');
+    a.lodsb().out('dx', 'al').j('loop', 'dl_loop');
+    a.pop('ds');
+    a.ret();
+  }
 
   // Loads the system BIOS's 8 x 8 font (characters 0..127) into plane 2, 32 bytes a character, and puts the text
   // registers back.
@@ -313,16 +525,18 @@ export function egaBios(): Uint8Array {
   a.mov('dx', 0x3CE).mov('ax', 0x1005).out('dx', 'ax').mov('ax', 0x0E06).out('dx', 'ax');
   a.ret();
 
-  for (const [name, t] of Object.entries(TABLES)) {
-    if (t.length !== 59) throw new Error(`table ${name} has ${t.length} bytes`);
+  for (const [name, t] of Object.entries(vga ? VGA_TABLES : TABLES)) {
+    if (t.length !== (vga ? 60 : 59)) throw new Error(`table ${name} has ${t.length} bytes`);
     a.label(`t_${name}`).db(...t);
   }
+  if (vga) a.label('d_dac64').db(...DAC64).label('d_dac256').db(...DAC256);
 
-  // 16 KiB, with the last byte making the sum of every byte 0 (mod 256), as the system BIOS checks.
+  // 16 KiB (EGA) or 32 KiB (VGA), with the last byte making the sum of every byte 0 (mod 256), as the system BIOS
+  // checks.
   const code = a.build();
-  const rom = new Uint8Array(16384);
+  const rom = new Uint8Array(vga ? 32768 : 16384);
   rom.set(code);
   const sum = rom.reduce((s, b) => (s + b) & 0xFF, 0);
-  rom[16383] = (256 - sum) & 0xFF;
+  rom[rom.length - 1] = (256 - sum) & 0xFF;
   return rom;
 }
