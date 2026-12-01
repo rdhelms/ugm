@@ -17,6 +17,7 @@ import { paintProgram } from './uxn-programs.ts';
 import { fingerprint, parseMod, Session, sha256, snapshot } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { makeStorages, type FolderFile } from '../web/setup.ts';
+import { allFiles } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
 import { FREEDOS, GLABIOS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, drawFolder, keepFolder, TONE_SECONDS, toneFolder } from './ibmpc.ts';
@@ -1309,8 +1310,8 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
     });
   }
 
-  // The SHA-256 of what the page keeps for a medium of the IBM PC XT, once it is `want`.
-  async function keptMedium(page: Page, name: string, want: string): Promise<void> {
+  // Waits until the SHA-256 of what the page keeps for the medium `name` of the root `root` is `want`.
+  async function keptMedium(page: Page, root: string, name: string, want: string): Promise<void> {
     const deadline = Date.now() + 30_000;
     for (;;) {
       const got = await page.evaluate(async (key) => {
@@ -1327,7 +1328,7 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
         db.close();
         if (!value) return null;
         return [...new Uint8Array(await crypto.subtle.digest('SHA-256', value.bytes as Uint8Array<ArrayBuffer>))].map((b) => b.toString(16).padStart(2, '0')).join('');
-      }, `media/ibm_pc_xt/${name}`);
+      }, `media/${root}/${name}`);
       if (got === want) return;
       assert.ok(Date.now() < deadline, `the page keeps ${name} as ${got}, not ${want}`);
       await new Promise((r) => setTimeout(r, 200));
@@ -1347,7 +1348,7 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
     const m = first.machine;
     assert.equal(Number(m.memValue(m.memSlot('card.video.vram'), 0)), KEEP_CREATED, 'the first run creates KEPT.DAT');
     const disk = first.read('drive_b');
-    await keptMedium(page, 'drive_b', sha256(disk));
+    await keptMedium(page, 'ibm_pc_xt', 'drive_b', sha256(disk));
     await page.close();
     const second = await nodeSession(keepFolder(), 'KEEP');
     second.load('drive_b', disk);
@@ -1455,6 +1456,153 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
     const m = s.machine;
     const planes = new Uint8Array(4 * 8000).map((_, i) => Number(m.memValue(m.memSlot('card.vram'), (i >> 13 << 16) | (i & 0x1FFF))));
     assert.equal(sha256(planes), KQ1_EGA_ROOM_1, 'the first room, as the Node check finds it');
+    await context.close();
+  });
+
+  // King's Quest I in 16 colours, played in Node by a player that presses each key for a fifth of a second and keeps
+  // each press with its tick, so that the page can press the same keys at the same ticks.
+  const SECOND = 4772727;
+  const PRESS = Math.round(SECOND / 5);
+  // The keys the player presses, by the page's key code, as bits of `keys` (scan code - 1); the arrow is the
+  // Enhanced keyboard's, which sends the code of the keypad's 6.
+  const KEY = { Escape: 0, Enter: 27, KeyA: 29, Space: 56, F5: 62, F7: 64, ArrowRight: 76 } as const;
+  class Player {
+    readonly presses: { tick: number; key: keyof typeof KEY }[] = [];
+    readonly s: Session;
+    constructor(s: Session) {
+      this.s = s;
+    }
+    run(seconds: number): void {
+      this.s.run(Math.round(SECOND * seconds));
+    }
+    press(key: keyof typeof KEY): void {
+      this.presses.push({ tick: this.s.tick, key });
+      this.s.setInput('keys', 1n << BigInt(KEY[key]));
+      this.s.run(PRESS);
+      this.s.setInput('keys', 0n);
+    }
+    // The EGA's four planes of the 320 x 200 picture.
+    planes(): Uint8Array {
+      const m = this.s.machine;
+      return new Uint8Array(4 * 8000).map((_, i) => Number(m.memValue(m.memSlot('card.vram'), (i >> 13 << 16) | (i & 0x1FFF))));
+    }
+    ram(at: number): number {
+      const m = this.s.machine;
+      return Number(m.memValue(m.memSlot('board.ram'), at));
+    }
+    // Runs until the machine waits for a key, or for `most` seconds: until the picture has stayed the same for a
+    // second, no drive's motor runs (the BIOS's motor status at 43Fh) and the BIOS's keyboard buffer is empty (its
+    // head, at 41Ah, is its tail, at 41Ch).
+    settle(most = 8): void {
+      let last = '';
+      let same = 0;
+      for (let k = 0; k < most * 4; k++) {
+        this.run(1 / 4);
+        const h = sha256(this.planes());
+        same = h === last ? same + 1 : 0;
+        last = h;
+        const word = (at: number) => this.ram(at) | this.ram(at + 1) << 8;
+        if (same >= 4 && (this.ram(0x43F) & 0x0F) === 0 && word(0x41A) === word(0x41C)) return;
+      }
+    }
+    // From power on to the first room, as the Node check runs it: Esc at the interpreter's first screen, then the
+    // space bar at the title.
+    toFirstRoom(): void {
+      this.run(22);
+      this.press('Escape');
+      this.run(20);
+      this.press('Space');
+      this.run(25);
+    }
+  }
+
+  // The page presses the keys that a player pressed, at the same ticks, and runs to `end`.
+  const replay = async (page: Page, player: Player, end: number) => {
+    for (const p of player.presses) {
+      await step(page, p.tick - await tickOf(page));
+      await page.keyboard.down(p.key);
+      await step(page, PRESS);
+      await page.keyboard.up(p.key);
+    }
+    await step(page, end - await tickOf(page));
+    assert.equal(await tickOf(page), end);
+  };
+
+  test('a game saved in King\'s Quest I is kept: the page opened again starts the machine with its disks, and the game restores what was saved, as it does in Node (needs a copy)', async (t) => {
+    const files: FolderFile[] = [];
+    for (const f of KQ1) {
+      const bytes = await nodeEnv.own(f);
+      if (!bytes) {
+        t.skip(`this host holds no copy of King's Quest I's ${f.name}`);
+        return;
+      }
+      files.push({ path: f.name, bytes });
+    }
+    const setup = 'A DOS game in 16 colours';
+    const root = 'ibm_pc_xt_ega';
+    // In Node: Graham walks right and stops, and the game is saved with F5 through its own dialog: the directory, the
+    // first slot, the description "a", and Enter until the save's file is on the game's disk.
+    const first = new Player(await nodeSession(files, 'KQ1', setup));
+    first.toFirstRoom();
+    assert.equal(sha256(first.planes()), KQ1_EGA_ROOM_1, 'the first room');
+    first.press('ArrowRight');
+    first.run(1.5);
+    first.press('ArrowRight');
+    first.settle(4);
+    const saved = first.planes();
+    assert.notEqual(sha256(saved), KQ1_EGA_ROOM_1, 'Graham has walked');
+    const before = new Set(allFiles(first.s.read('drive_b')).map((f) => f.path));
+    const added = () => allFiles(first.s.read('drive_b')).filter((f) => !before.has(f.path));
+    first.press('F5');
+    first.settle();
+    first.press('Enter');
+    first.settle();
+    first.press('Enter');
+    first.settle();
+    first.press('KeyA');
+    first.settle();
+    for (let k = 0; k < 3 && added().length === 0; k++) {
+      first.press('Enter');
+      first.settle();
+    }
+    assert.equal(added().length, 1, 'the save adds one file to the game\'s disk');
+    assert.deepEqual(first.planes(), saved, 'the game goes on where it was saved');
+    const media = Object.fromEntries(first.s.info.media.map((m) => [m.name, first.s.read(m.name)]));
+    // A new machine with the media the first one wrote: the game, started from power on, reaches its first room, and
+    // F7 restores the save through the game's own dialog (the directory, the first slot, and Enter until the room
+    // is as it was saved).
+    const second = new Player(await nodeSession(files, 'KQ1', setup));
+    for (const [name, bytes] of Object.entries(media)) second.s.load(name, bytes);
+    second.toFirstRoom();
+    assert.equal(sha256(second.planes()), KQ1_EGA_ROOM_1, 'the first room, before the game is restored');
+    second.press('F7');
+    second.settle();
+    for (let k = 0; k < 4 && sha256(second.planes()) !== sha256(saved); k++) {
+      second.press('Enter');
+      second.settle();
+    }
+    assert.deepEqual(second.planes(), saved, 'the restored game is as it was saved: Graham where he stopped');
+    assert.deepEqual(second.s.read('drive_b'), media.drive_b, 'restoring writes nothing');
+    t.diagnostic(`saved after ${(first.s.tick / SECOND).toFixed(1)} s; restored after ${(second.s.tick / SECOND).toFixed(1)} s`);
+
+    // The page: the same keys at the same ticks, the same state; it keeps the disk the game wrote.
+    const context = await technicalContext();
+    const page = await setUp(context, 'kq1-save', files, 'KQ1', setup);
+    await replay(page, first, first.s.tick);
+    assert.equal((await stateAt(page, first.s.tick)).hash, first.s.hash(), 'the page\'s machine is in the state that Node\'s first is in');
+    await keptMedium(page, root, 'drive_b', sha256(media.drive_b));
+    await page.close();
+    // The page opened again, its setup chosen and its machine started again from power on with the disks it kept:
+    // the same keys at the same ticks, the same state as Node's second machine.
+    const again = await openApp(context, '?machine=ibmpc');
+    await pause(again);
+    await again.evaluate(() => delete document.body.dataset.ready);
+    if ((await again.inputValue('#setup-choice')) !== setup) await again.selectOption('#setup-choice', setup);
+    else await again.click('#reset');
+    await ready(again);
+    assert.equal(await tickOf(again), 0);
+    await replay(again, second, second.s.tick);
+    assert.equal((await stateAt(again, second.s.tick)).hash, second.s.hash(), 'the page\'s machine is in the state that Node\'s second is in');
     await context.close();
   });
 });
