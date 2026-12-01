@@ -15,12 +15,13 @@ import { allFiles, blank720k, blankHardDisk, readFile, writeFile } from '../web/
 import { folderFiles, makeStorages, optionRom, parseSetups } from '../web/setup.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
-import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel } from './ibmpc.ts';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_QUESTION, KQ4_SECONDS, kq4Answer, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel } from './ibmpc.ts';
 import { egaBios, vgaBios } from '../checks/egabios.ts';
 import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
+import { pdfLines } from './manual.ts';
 
 // The text of the CGA's screen in 80-column text mode, one string per row.
 function screenText(s: Session): string[] {
@@ -409,4 +410,65 @@ test('a DOS program draws in the VGA\'s mode 13h through the setup "A DOS game i
   const m = s.machine;
   const at = (x: number, y: number) => { const a = y * 320 + x; return Number(m.memValue(m.memSlot('card.vram'), (a & 3) * 65536 + ((a & 0xFFFC) | (a >> 14)))); };
   assert.deepEqual([at(17, 0), at(100, 150), at(319, 199)], [vgaPixel(17, 0), vgaPixel(100, 150), 0xAB]);
+});
+
+// The files of a person's own copy that `list` names, as a folder; null when this host holds one of them not.
+async function ownFolder(list: import('../src/evidence.ts').OwnFile[]): Promise<{ path: string; bytes: Uint8Array }[] | null> {
+  const files = [];
+  for (const f of list) {
+    const bytes = await nodeEnv.own(f);
+    if (!bytes) return null;
+    files.push({ path: f.name, bytes });
+  }
+  return files;
+}
+
+const SECOND = 4772727;
+
+// Types `text` on the PC's keyboard: each character's key held for a tenth of a second and let go for a tenth.
+function typeOn(s: Session, text: string): void {
+  const chars = s.info.keyboard[0].chars;
+  for (const ch of text) {
+    const bit = chars.indexOf(ch.charCodeAt(0));
+    assert.ok(bit >= 0, `a key types ${JSON.stringify(ch)}`);
+    s.setInput('keys', 1n << BigInt(bit));
+    s.run(SECOND / 10);
+    s.setInput('keys', 0n);
+    s.run(SECOND / 10);
+  }
+}
+
+const rgbaHash = (s: Session, ticks: number) => sha256(s.run(ticks).frames.at(-1)!.rgba);
+
+test('Space Quest III, with its own RESOURCE.CFG, runs from the hard disk on Sierra\'s SCI interpreter in the VGA\'s 256 colours to its first room, the garbage freighter (needs a copy)', async (t) => {
+  const files = await ownFolder(SQ3);
+  if (!files) return t.skip('this host holds no copy of Space Quest III');
+  const { setups, supplied, served } = await dosSetup('A DOS game in 256 colours');
+  const setup = setups.setups.find((x) => x.name === 'A DOS game in 256 colours')!;
+  const s = new Session(machineDesign('ibm_pc_xt_vga', 'ibmpc'), compiled);
+  const made = await makeStorages(setups, setup, supplied, served, files, 'SIERRA', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+  let at = 0;
+  for (const [when, bit] of SQ3_KEYS) {
+    s.run(Math.round(SECOND * (when - at)));
+    s.setInput('keys', 1n << BigInt(bit));
+    s.run(SECOND / 10);
+    s.setInput('keys', 0n);
+    at = when + 0.1;
+  }
+  assert.equal(rgbaHash(s, Math.round(SECOND * (SQ3_SECONDS - at))), SQ3_ROOM_1);
+});
+
+test('King\'s Quest IV, with its own RESOURCE.CFG, runs on Sierra\'s SCI interpreter in 256 colours to its copy-protection question, which the word that the reference card gives answers, and goes on to Sierra\'s logo (needs a copy)', async (t) => {
+  const files = await ownFolder(KQ4);
+  const card = await nodeEnv.own(KQ4_CARD);
+  if (!files || !card) return t.skip('this host holds no copy of King\'s Quest IV and its reference card');
+  const { setups, supplied, served } = await dosSetup('A DOS game in 256 colours');
+  const setup = setups.setups.find((x) => x.name === 'A DOS game in 256 colours')!;
+  const s = new Session(machineDesign('ibm_pc_xt_vga', 'ibmpc'), compiled);
+  const made = await makeStorages(setups, setup, supplied, served, files, 'SIERRA', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+  assert.equal(rgbaHash(s, SECOND * KQ4_ASKED), KQ4_QUESTION, 'the question');
+  typeOn(s, `${kq4Answer(await pdfLines(card))}\r`);
+  assert.equal(rgbaHash(s, Math.round(SECOND * KQ4_SECONDS) - s.tick), KQ4_PAST, 'Sierra\'s logo, past the question');
 });

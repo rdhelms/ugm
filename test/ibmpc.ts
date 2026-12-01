@@ -223,3 +223,87 @@ export const vgaColour = (i: number): number => {
 // How many seconds VGA.COM takes to have drawn, read back and marked its result, from power on, with the setup "A DOS
 // game in 256 colours".
 export const VGA_SECONDS = 25;
+
+// King's Quest IV as the King's Quest Collection (Steam) has it, with its own RESOURCE.CFG (MCGA320.DRV, ADL.DRV, a
+// mouse driver the folder lacks, ARM.DRV, `directory = \SIERRA\kq4`).
+export const KQ4: OwnFile[] = [
+  { name: 'ADL.DRV', bytes: 8896, sha256: '7a0604604c2688209dfb846a88527e6089fe21e27645f78c9774d23f47edad23' },
+  { name: 'EGA320.DRV', bytes: 1952, sha256: '1c134ec896509f243a5dcc85e8f51389649a0001f27d841a015aa26016c7993e' },
+  { name: 'EXISTS.COM', bytes: 574, sha256: '36cd8fca11efe7c21b29f67164273462c54b836526d4c931aa49a61c22401767' },
+  { name: 'IBMKBD.DRV', bytes: 446, sha256: '8b2697e846cc103a8b3e3386b0444f2155f569c1703c0bdb8dfa4ed2cec8bc52' },
+  { name: 'JOYSTICK.DRV', bytes: 500, sha256: 'c180d5ddb70432feb460888e2a412ad90276461c7ca65dbc810d7affd03d2ae4' },
+  { name: 'MCGA320.DRV', bytes: 1626, sha256: '9228947473175ee632238779f65da4296757389bad5715b743ec59e62b56dc89' },
+  { name: 'MT32.DRV', bytes: 3056, sha256: 'f803dcf62c10d6159bc1791f7a4a5d72148010d86996a4a89ed2e05d88ea9a15' },
+  { name: 'RESOURCE.001', bytes: 452523, sha256: '9ab59fd361281a7691711277398ff684b092c81e35a3c8262d84f09a5b122145' },
+  { name: 'RESOURCE.002', bytes: 536573, sha256: 'e99f81af1f3452c483c02f702d6626959a41f5ef4a7900200eff408ae28d6392' },
+  { name: 'RESOURCE.003', bytes: 707591, sha256: 'fb99fb3dad460d5a46c3f13ca66ee1fed7c7f1646d99873353afd44260d4ab99' },
+  { name: 'RESOURCE.004', bytes: 479562, sha256: '553e65ade9213bbad844cf1189fb4211ca149644d47fea92d2aeded3b1888e29' },
+  { name: 'RESOURCE.CFG', bytes: 211, sha256: 'f86faf4ba66fb743aa1619212c3711939ba7d004856e803314b75517c5174fd5' },
+  { name: 'RESOURCE.MAP', bytes: 7476, sha256: '2fdbd5c6c90871ecfd83f15fdde7c210e44a88961b9b9a3a3c041b0bba880733' },
+  { name: 'SCIV.EXE', bytes: 75075, sha256: 'e81ff6056f739551f98be7a55b36db8449d51baac30d05934a8a27b31f287179' },
+  { name: 'SIERRA.COM', bytes: 538, sha256: '79ab4fd67a6d61bcb76acd4e9df0a4a6a59299f94c111e500bbd88402a4d4d0d' },
+  { name: 'STD.DRV', bytes: 2468, sha256: 'e73b890c8f2315111f0c4a201dbe5af118869e413cdd476066c3bb433a6fe493' },
+  { name: 'VIEW.653', bytes: 1274, sha256: 'b577aa10339869dcc5f38500b6c26d558385fef55628d76a327bc72128ab0a0f' },
+  { name: 'VIEW.997', bytes: 66, sha256: 'ece6025aff19cc31730992a17bef150d25c1d0193864a800982ccc9c55bfc9ac' },
+];
+
+// King's Quest IV's reference card, as the King's Quest Collection (Steam) has it (Manuals/KQ4_ref_Card.pdf): scanned
+// pages, the first of which holds the table of the words that King's Quest IV's copy protection asks for, each by its
+// place in the original manual.
+export const KQ4_CARD: OwnFile = { name: 'KQ4_ref_Card.pdf', bytes: 960958, sha256: '39f8591c40db1bcb28a5199c865b5d1d0b11a8c512cd730f2ea60361b25f288c' };
+
+// King's Quest IV on the setup "A DOS game in 256 colours", started with SIERRA: at KQ4_ASKED seconds from power on
+// its copy protection asks for the last word starting with "b" in the manual's verb list, shown as the frame whose
+// RGBA has the SHA-256 KQ4_QUESTION. A player holding the reference card answers with the word of the card's table on
+// the line that names that place (kq4Answer). The word's letters are typed from KQ4_ASKED seconds on, each held for
+// a tenth of a second and then let go for a tenth, then Enter; at KQ4_SECONDS the game has gone past the question to
+// Sierra's logo, the frame whose RGBA has the SHA-256 KQ4_PAST.
+export const KQ4_ASKED = 62;
+export const KQ4_SECONDS = 72;
+export const KQ4_QUESTION = 'd58dae6d8bca37c98097e0ba809c01e8b07f53cd29dcc349dfd51c73bac9b881';
+export const KQ4_PAST = 'c23bc023d0a3fb4c70c4cdc07c83dbc697b29f9352fd9695af359f2523514755';
+
+// The word that the copy protection asks for, as a player holding the reference card takes it: of the lines of text
+// on the card (`lines`, as manual.ts reads them), the one that names the place "verb list", whose word is the last
+// one of the line, in capitals. Nothing in this repository holds the word.
+export function kq4Answer(lines: string[]): string {
+  const found = lines.filter((l) => /verb\s*list/i.test(l));
+  if (found.length !== 1) throw new Error(`the reference card has ${found.length} lines naming the verb list`);
+  const word = /([A-Z]{2,})\s*$/.exec(found[0].trim())?.[1];
+  if (!word) throw new Error('the line naming the verb list ends in no word in capitals');
+  return word.toLowerCase();
+}
+
+// Space Quest III as the Space Quest Collection (Steam) has it, with its own RESOURCE.CFG (MCGA320.DRV, SNDBLAST.DRV,
+// a mouse driver the folder lacks, ARM.DRV).
+export const SQ3: OwnFile[] = [
+  { name: 'ADL.DRV', bytes: 9778, sha256: 'ac9cdb758169e0bab24f33f65861e51e0dceb573c7421e47cf0f6b96cc5b455c' },
+  { name: 'CMS.DRV', bytes: 5825, sha256: '7488c99d03535f43108fb28326c348a1976e44dc2a48a348c7b079232bcfeb2d' },
+  { name: 'DEFAULT.CFG', bytes: 219, sha256: '7db20971c17c5390bd33e086a8d5cdb0682446b18c8b33fba8b4f46b81f6c0e0' },
+  { name: 'EGA320.DRV', bytes: 1952, sha256: '1c134ec896509f243a5dcc85e8f51389649a0001f27d841a015aa26016c7993e' },
+  { name: 'IBMKBD.DRV', bytes: 446, sha256: '8b2697e846cc103a8b3e3386b0444f2155f569c1703c0bdb8dfa4ed2cec8bc52' },
+  { name: 'JOYSTICK.DRV', bytes: 541, sha256: 'e245eb3639d60f02c682aad684f5b36969c26a0a5ff4ad08b536894d0f628d27' },
+  { name: 'MCGA320.DRV', bytes: 1626, sha256: '9228947473175ee632238779f65da4296757389bad5715b743ec59e62b56dc89' },
+  { name: 'MT32.DRV', bytes: 3179, sha256: '5e9467ae15c26dcc79392b0c879f263f7aab8cbd2569a21d96ed04f0fe8907f7' },
+  { name: 'RESOURCE.001', bytes: 490247, sha256: 'a8a3aa34df74d7e2425293ad8dee52d1d31e21338d6402a49dd0ffd380e3a47a' },
+  { name: 'RESOURCE.002', bytes: 715777, sha256: '88c064e7c5b02b7b30c4b2c720eb5aed2344f73378b77bc103824a276609f01c' },
+  { name: 'RESOURCE.003', bytes: 703370, sha256: '17829237d60bba989d56913d22ea51971de7b6e471654a930e4c60db7312cc29' },
+  { name: 'RESOURCE.CFG', bytes: 215, sha256: 'ca2ac2b0dacededd8a6d18add4d53db7e476f0e24fc74d37eeb84f962d5ad301' },
+  { name: 'RESOURCE.MAP', bytes: 5730, sha256: '9075d55e53cee2f70b75404bb215c5a37cfc2bb8803896706179a10b099efb42' },
+  { name: 'SCIV.EXE', bytes: 76609, sha256: '897c28ea6d457ceb4c84cc9d0c6b04067f4d0dcc1743a09f06285da680a31be0' },
+  { name: 'SIERRA.COM', bytes: 538, sha256: '79ab4fd67a6d61bcb76acd4e9df0a4a6a59299f94c111e500bbd88402a4d4d0d' },
+  { name: 'SIERRA.INF', bytes: 604, sha256: '5cd87500185dd28fcfd83e6320db900d815f48446116d36cf83628700b15a909' },
+  { name: 'SNDBLAST.DRV', bytes: 9778, sha256: 'ac9cdb758169e0bab24f33f65861e51e0dceb573c7421e47cf0f6b96cc5b455c' },
+  { name: 'SQ3.bat', bytes: 172, sha256: '2eb4d737a43c37e7f5f1c33d0baa1d484786c438b8b7dbaa6e8d19ef740cf3ca' },
+  { name: 'STD.DRV', bytes: 2466, sha256: '616ea3a4702972e9d5bf01a12a2bd57b3699ef36ad7ee73e03d7b2e90244ca87' },
+  { name: 'VERSION', bytes: 7, sha256: '39da2900e866ee91ce45c9563de6e7195df6a5e7bd972b1cc4fdabe997df17bb' },
+  { name: 'webcache.zip', bytes: 184, sha256: '719d7915c5b66c5c664cdfe381530995b78ec0e87be743bf6d2794f3fe108d28' },
+];
+
+// Space Quest III on the setup "A DOS game in 256 colours", started with SIERRA: Sierra's logo is drawn by about
+// 100 seconds from power on and waits for a key; the space bar at SQ3_KEYS (held a tenth of a second) goes to the
+// title, then to the first room, the garbage freighter, with the game's opening message, which at SQ3_SECONDS is the
+// frame whose RGBA has the SHA-256 SQ3_ROOM_1.
+export const SQ3_KEYS: [number, number][] = [[102, 56]];
+export const SQ3_SECONDS = 175;
+export const SQ3_ROOM_1 = 'c20f207ac8737084a42b47f555f70a87714db5e3b789a724f7f4f1b375786792';
