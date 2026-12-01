@@ -1,6 +1,8 @@
-// Checks that the built site holds only what is built from the repository, that it can send nothing anywhere,
-// and that every dependency's licence permits its use. (Which content the repository itself may hold is one
-// check of the core's: a machine's original content, declared by provenance.)
+// Checks that the built site holds only what is built from the repository and the third-party media that machines'
+// setups name as served, that it can send nothing anywhere, that every served file is the file pinned and comes with
+// what its licence asks for (its licence's text, its notice, and, where the licence asks for it, its complete source),
+// and that every dependency's licence permits its use. (Which content the repository itself may hold is one check of
+// the core's: a machine's original content, declared by provenance.)
 //
 // Content that a person supplies never enters the build: the app keeps it in the browser.
 
@@ -8,7 +10,10 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { compiledIndex, compiledModules, machinesModule, siteInput } from '../web/build.ts';
+import { compiledIndex, compiledModules, machines, machinesModule, servedSite, siteInput } from '../web/build.ts';
+import { servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
+import { blankFloppy, writeFile } from '../web/fat.ts';
+import { sha256 } from '../src/sha256.ts';
 import { APP, declaredPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
 import { root } from './load.ts';
@@ -65,8 +70,11 @@ test('the checks of built files catch the shapes in which data travels', () => {
 
 const MACHINES = `${APP}machines.js`;
 
-test('the built site holds exactly the files built from the repository', () => {
-  const built = files(dist).map((f) => relative(dist, f)).sort();
+const served = servedSite();
+const isServed = (f: string) => served.some((g) => `${APP}${g.path}` === relative(dist, f).split(sep).join('/'));
+
+test('the built site holds exactly the files built from the repository, and the served media', () => {
+  const built = files(dist).map((f) => relative(dist, f).split(sep).join('/')).sort();
   const programs = compiledModules();
   const pages = sitePages(siteInput());
   const sources = ['src', 'web'].flatMap((d) => files(join(root, d)).map((f) => relative(root, f)));
@@ -77,8 +85,15 @@ test('the built site holds exactly the files built from the repository', () => {
     ...sources.filter(browserCode).map((f) => `${APP}${f.replace(/\.ts$/, '.js')}`),
     `${APP}compiled/index.js`,
     ...[...programs.keys()].map((k) => `${APP}compiled/${k}.js`),
+    ...served.map((f) => `${APP}${f.path}`),
   ].sort();
   assert.deepEqual(built, expected);
+  // served/ holds exactly the pinned files of the served media, and each medium's module holds exactly its bytes.
+  for (const f of served) {
+    const bytes = readFileSync(join(dist, APP, f.path));
+    if (f.module) assert.equal(bytes.toString('utf8'), servedModule(readFileSync(join(dist, APP, served.find((g) => !g.module && g.sha256 === f.sha256)!.path))), f.path);
+    else assert.equal(sha256(bytes), f.sha256, f.path);
+  }
   // The pages, the feed, the style sheet and _headers are exactly what web/site/pages.ts generates from the
   // repository; the app's page is web/index.html with the site's navigation and nothing else added.
   for (const [path, text] of pages) assert.equal(readFileSync(join(dist, path), 'utf8'), text, path);
@@ -94,8 +109,9 @@ test('the built site holds exactly the files built from the repository', () => {
   // compiled/ holds exactly the compiled tier's programs generated from those descriptions.
   for (const [key, text] of programs) assert.equal(readFileSync(join(dist, APP, 'compiled', `${key}.js`), 'utf8'), text);
   assert.equal(readFileSync(join(dist, APP, 'compiled', 'index.js'), 'utf8'), compiledIndex(programs.keys()));
-  // machines.js is exempt: it equals the module built from the repository, whose files the check above admits.
-  const found = files(dist).filter((f) => relative(dist, f) !== MACHINES).flatMap((f) => fileConcerns(dist, f));
+  // machines.js is exempt: it equals the module built from the repository, whose files the check above admits; and
+  // so are the served files, each of which the check above holds to the file pinned or the module of its bytes.
+  const found = files(dist).filter((f) => relative(dist, f) !== MACHINES && !isServed(f)).flatMap((f) => fileConcerns(dist, f));
   assert.deepEqual(found, []);
 });
 
@@ -134,13 +150,15 @@ test('the built site can send nothing anywhere', () => {
   }
   // The worker takes no policy from the page, so no script may use any way of reaching the network.
   const network = /\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bWebTransport\b|\bEventSource\b|\bsendBeacon\b|\bRTCPeerConnection\b|\bimportScripts\b|\bhttps?:\/\/|\bwss?:\/\//;
-  // machines.js is exempt: the check above holds it to exactly one exported JSON value of description texts.
-  const code = files(dist).filter((f) => f.endsWith('.js') && relative(dist, f) !== MACHINES);
+  // machines.js is exempt: the check above holds it to exactly one exported JSON value of description texts; and so
+  // are the modules of served media, each held to exactly one exported string of base64.
+  const code = files(dist).filter((f) => f.endsWith('.js') && relative(dist, f) !== MACHINES && !isServed(f));
   assert.ok(code.length > 0);
   const found = code.filter((f) => network.test(readFileSync(f, 'utf8'))).map((f) => relative(dist, f));
   assert.deepEqual(found, []);
-  // Besides scripts and pages, the site holds _headers, its icon, the feed (which no page loads) and its style sheet.
-  assert.deepEqual(files(dist).filter((f) => !/\.(js|html)$/.test(f)).map((f) => relative(dist, f)).sort(), ['_headers', 'favicon.svg', 'feed.xml', 'style.css']);
+  // Besides scripts and pages, the site holds _headers, its icon, the feed (which no page loads), its style sheet, and
+  // the served files, which a person downloads by following a link.
+  assert.deepEqual(files(dist).filter((f) => !/\.(js|html)$/.test(f) && !isServed(f)).map((f) => relative(dist, f)).sort(), ['_headers', 'favicon.svg', 'feed.xml', 'style.css']);
   // The icon is an image and nothing more.
   assert.ok(!/<script|<style|<foreignObject|\bon[a-z]+=|href=/i.test(readFileSync(join(dist, 'favicon.svg'), 'utf8')));
 });
@@ -152,4 +170,41 @@ test('every dependency has a licence that permits its use', () => {
   assert.equal(pkg.dependencies, undefined, 'the site ships no third-party code');
   const bad = Object.entries(lock.packages).filter(([, p]) => !PERMISSIVE.has(p.license ?? '')).map(([k, p]) => `${k || 'ugm'}: ${p.license}`);
   assert.deepEqual(bad, []);
+});
+
+test('every served medium on the site is the file pinned, and comes with its licence, its notice and its source as its licences ask', () => {
+  let count = 0;
+  for (const m of machines()) {
+    for (const [id, s] of Object.entries(m.setups?.served ?? {})) {
+      count++;
+      const read = (p: Pinned) => { try { return new Uint8Array(readFileSync(join(dist, APP, s.dir, p.path))); } catch { return null; } };
+      assert.deepEqual(servedProblems(id, s, read), [], `${m.name}: ${id}`);
+      for (const p of s.parts) assert.ok(p.notice.length > 0 && p.licenceFiles.length > 0, `${id}: ${p.name}`);
+    }
+  }
+  assert.ok(count > 0);
+});
+
+test('the rule of served media rejects a file not pinned, a licence UGM does not know, a missing licence text or source, and files of a disk that not exactly one part holds', () => {
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const gpl = enc('GNU GENERAL PUBLIC LICENSE\n   Version 2, June 1991\n...');
+  const mit = enc('Permission is hereby granted, free of charge, ... The above copyright notice and this permission notice shall be included ...');
+  let disk = blankFloppy(737280);
+  disk = writeFile(writeFile(disk, 'KERNEL.SYS', enc('k')), 'BIN/TOOL.COM', enc('t'));
+  const files = new Map<string, Uint8Array>([['disk.img', disk], ['GPL.txt', gpl], ['MIT.txt', mit], ['src.zip', enc('source')]]);
+  const pin = (path: string): Pinned => ({ path, from: 'u', steps: [], bytes: files.get(path)!.length, sha256: sha256(files.get(path)!) });
+  const part = (over: Partial<Served['parts'][number]>): Served['parts'][number] =>
+    ({ name: 'kernel', licence: 'GPL-2.0-or-later', notice: 'n', licenceFiles: [pin('GPL.txt')], source: [pin('src.zip')], holds: ['KERNEL.SYS'], bootSector: true, ...over });
+  const medium = (parts: Served['parts']): Served => ({ name: 'm', about: 'm', file: pin('disk.img'), parts, dir: 'd', module: 'd.js' });
+  const tool = part({ name: 'tool', licence: 'MIT', licenceFiles: [pin('MIT.txt')], source: [], holds: ['BIN/TOOL.COM'], bootSector: false });
+  const read = (p: Pinned) => files.get(p.path) ?? null;
+  assert.deepEqual(servedProblems('m', medium([part({}), tool]), read), []);
+  assert.deepEqual(servedProblems('m', medium([part({}), tool]), (p) => (p.path === 'src.zip' ? enc('other') : read(p))), ['served m: src.zip is not the file pinned (6 bytes, SHA-256 ' + sha256(enc('source')) + ')']);
+  assert.deepEqual(servedProblems('m', medium([part({}), tool]), (p) => (p.path === 'MIT.txt' ? null : read(p))), ['served m: MIT.txt is missing', 'served m: tool: no licence file holds the text of the MIT License']);
+  assert.deepEqual(servedProblems('m', medium([part({ source: [] }), tool]), read), ['served m: kernel: the GNU General Public License, version 2 or any later version asks for its source, and none is given']);
+  assert.deepEqual(servedProblems('m', medium([part({ licenceFiles: [pin('MIT.txt')] }), tool]), read), ['served m: kernel: no licence file holds the text of the GNU General Public License, version 2 or any later version']);
+  assert.deepEqual(servedProblems('m', medium([part({ licence: 'Proprietary' }), tool]), read), ['served m: kernel: UGM knows no licence "Proprietary"']);
+  assert.deepEqual(servedProblems('m', medium([part({})]), read), ['served m: BIN/TOOL.COM is held by 0 parts, not 1']);
+  assert.deepEqual(servedProblems('m', medium([part({ holds: ['KERNEL.SYS', 'BIN/TOOL.COM', 'GONE.SYS'] }), tool]), read), ['served m: BIN/TOOL.COM is held by 2 parts, not 1', 'served m: a part holds GONE.SYS, which the disk does not']);
+  assert.deepEqual(servedProblems('m', medium([part({ bootSector: false }), tool]), read), ['served m: not exactly one part holds the boot sector']);
 });

@@ -11,7 +11,7 @@ import { Session, sha256 } from '../src/index.ts';
 import { unzip } from '../checks/formats.ts';
 import { allFiles, blank720k, writeFile } from '../web/fat.ts';
 import { folderFiles, makeStorages, parseSetups } from '../web/setup.ts';
-import { setupsOf } from '../web/build.ts';
+import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
 import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KEEP_CREATED, KEEP_WRITTEN, keepFolder, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram } from './ibmpc.ts';
 import { egaBios } from '../checks/egabios.ts';
@@ -191,38 +191,39 @@ test('the speaker sounds counter 2 of the timer where port B lets it through: a 
   assert.ok(Math.abs(rises - 90) <= 1, `${rises} rises`);
 });
 
-// A setup of machines/ibmpc/setups.json, by its name, with the files it names fetched from their publishers.
+// A setup of machines/ibmpc/setups.json, by its name, with the media that UGM serves as the build fetched them.
 async function dosSetup(name = 'A DOS game') {
   const setups = setupsOf(join(root, 'machines', 'ibmpc'))!;
   const setup = setups.setups.find((s) => s.name === name)!;
-  const files = new Map<string, Uint8Array>();
-  for (const [id, url] of [['glabios', GLABIOS], ['freedos', FREEDOS]]) files.set(id, await nodeEnv.fetch(url));
-  return { setups, setup, supplied: (id: string) => files.get(id) ?? null };
+  await servedBytes(setups);
+  return { setups, setup, supplied: () => null, served: async (id: string) => servedMedium(setups, id) };
 }
 
 // Each setup, on its machine, with the command of that machine's check of King's Quest I: the media that check makes
 // by hand, with a folder in place of the game's.
 for (const [name, machine, command] of [['A DOS game', 'ibm_pc_xt', 'KQ1 -r'], ['A DOS game in 16 colours', 'ibm_pc_xt_ega', 'KQ1']]) {
-  test(`the setup "${name}" makes the media that the check of King's Quest I on ${machine} makes, from the files it names and a folder`, async () => {
-    const { setups, setup, supplied } = await dosSetup(name);
+  test(`the setup "${name}" makes the media that the check of King's Quest I on ${machine} makes, from the BIOS and DOS that UGM serves and a folder`, async () => {
+    const { setups, setup, supplied, served } = await dosSetup(name);
     assert.deepEqual(setup.roots, [machine]);
     const s = new Session(machineDesign(machine, 'ibmpc'), compiled);
     const sizes = Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes]));
     const folder = toneFolder();
-    const made = await makeStorages(setups, setup, supplied, folder, command, sizes);
+    const made = await makeStorages(setups, setup, supplied, served, folder, command, sizes);
     const enc = (text: string) => new TextEncoder().encode(text.replace(/\n/g, '\r\n'));
-    let a = (await unzip(supplied('freedos')!)).get('720k/x86BOOT.img')!;
+    // The disk that the check of King's Quest I makes, from FreeDOS's archive as its publisher publishes it.
+    let a = (await unzip(await nodeEnv.fetch(FREEDOS))).get('720k/x86BOOT.img')!;
     a = writeFile(a, 'FDCONFIG.SYS', enc('FILES=20\nBUFFERS=20\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\n'));
     a = writeFile(a, 'AUTOEXEC.BAT', enc(`@echo off\nB:\n${command}\n`));
     let b = blank720k();
     for (const f of folderFiles(folder).kept) b = writeFile(b, f.path, f.bytes);
     const expected: Record<string, string> = { bios: GLABIOS_SHA256, drive_a: sha256(a), drive_b: sha256(b) };
+    assert.equal(sha256(await nodeEnv.fetch(GLABIOS)), GLABIOS_SHA256); // the BIOS of that check, as its publisher publishes it
     if (machine === 'ibm_pc_xt_ega') expected.video_bios = sha256(egaBios()); // UGM makes it: nothing is supplied
     assert.deepEqual(Object.fromEntries(Object.entries(made).map(([k, v]) => [k, sha256(v)])), expected);
     assert.deepEqual(folderFiles(folder).left, ['Read me first.txt']);
     assert.deepEqual(allFiles(made.drive_b), [{ path: 'DATA/FILL.BIN', size: 1 }, { path: 'TONE.COM', size: toneProgram().length }]);
-    await assert.rejects(makeStorages(setups, setup, (id) => (id === 'glabios' ? new Uint8Array(8192) : supplied(id)), folder, '', sizes), /not the one this setup names/);
-    await assert.rejects(makeStorages(setups, setup, supplied, [{ path: 'BIG.DAT', bytes: new Uint8Array(800000) }], '', sizes), /no room for BIG\.DAT/);
+    await assert.rejects(makeStorages(setups, setup, supplied, async (id) => (id === 'glabios' ? new Uint8Array(8192) : served(id)), folder, '', sizes), /not the file pinned/);
+    await assert.rejects(makeStorages(setups, setup, supplied, served, [{ path: 'BIG.DAT', bytes: new Uint8Array(800000) }], '', sizes), /no room for BIG\.DAT/);
   });
 }
 
@@ -240,11 +241,11 @@ test('a setups.json names as made media only functions of TypeScript files of th
 });
 
 test('a DOS program writes a file to its disk, and the machine started again with that disk reads it back', async () => {
-  const { setups, setup, supplied } = await dosSetup();
+  const { setups, setup, supplied, served } = await dosSetup();
   const second = 4772727;
   const boot = async (drive: Uint8Array | null) => {
     const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
-    const made = await makeStorages(setups, setup, supplied, keepFolder(), 'KEEP', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+    const made = await makeStorages(setups, setup, supplied, served, keepFolder(), 'KEEP', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
     for (const [name, bytes] of Object.entries(made)) s.load(name, name === 'drive_b' && drive ? drive : bytes);
     s.run(second * TONE_SECONDS);
     const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
@@ -260,9 +261,9 @@ test('a DOS program writes a file to its disk, and the machine started again wit
 });
 
 test('a DOS program in a folder runs on the IBM PC XT through the setup "A DOS game": it reads its data file from a directory, draws, and sounds 440 Hz', async () => {
-  const { setups, setup, supplied } = await dosSetup();
+  const { setups, setup, supplied, served } = await dosSetup();
   const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
-  const made = await makeStorages(setups, setup, supplied, toneFolder(), 'TONE', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  const made = await makeStorages(setups, setup, supplied, served, toneFolder(), 'TONE', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
   for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
   const second = 4772727;
   s.run(second * TONE_SECONDS);

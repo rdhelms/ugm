@@ -2,11 +2,14 @@
 // browser modules by the TypeScript compiler, the app's page, machines.js, which lists the descriptions in
 // machines/, and compiled/, the compiled tier's program for each possible root of each of those descriptions
 // (compile.ts), so that the page runs them compiled without ever evaluating generated code. Around it are the
-// pages, the feed and the headers file that web/site/pages.ts generates from the repository.
+// pages, the feed and the headers file that web/site/pages.ts generates from the repository; and served/, the
+// third-party media that machines' setups name as served (setup.ts), with their licences' texts and sources, fetched
+// from their publishers and checked against the SHA-256 that setups.json pins for each.
 // Usage: node web/build.ts
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { inflateRawSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +18,9 @@ import { parseClaims, parseRuns, runBasis, type Claim } from '../src/evidence.ts
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { labelsFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
-import { parseSetups, type Setups } from './setup.ts';
+import { parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Upstream } from './setup.ts';
+import { isoFile } from './iso9660.ts';
+import { sha256 } from '../src/sha256.ts';
 import { viewsOf } from './diagram.ts';
 import { parse } from '../src/syntax.ts';
 import { roots } from './roots.ts';
@@ -200,8 +205,122 @@ export function siteInput(articlesDir?: string): SiteInput {
   };
 }
 
+// ----- served media ----------------------------------------------------------------------------------------------
+// Each pinned file of a served medium is kept, once fetched and checked, in the gitignored .cache/served/<sha256>, and
+// each upstream file it is taken from in .cache/fetch/<its address without https://>; neither is ever committed.
+
+const servedCache = (sha: string) => join(root, '.cache', 'served', sha);
+
+function writeAtomically(file: string, bytes: Uint8Array): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const partial = `${file}.${process.pid}.partial`;
+  writeFileSync(partial, bytes);
+  renameSync(partial, file);
+}
+
+// The bytes of an upstream file, from the cache or from its publisher (four tries), checked against its pin.
+async function upstreamBytes(u: Upstream): Promise<Uint8Array> {
+  const file = join(root, '.cache', 'fetch', u.url.replace(/^https:\/\//, ''));
+  const ok = (b: Uint8Array) => b.length === u.bytes && sha256(b) === u.sha256;
+  if (existsSync(file)) {
+    const b = new Uint8Array(readFileSync(file));
+    if (ok(b)) return b;
+  }
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const res = await fetch(u.url);
+      if (!res.ok) throw new Error(`${u.url}: HTTP ${res.status}`);
+      const b = new Uint8Array(await res.arrayBuffer());
+      if (!ok(b)) throw new Error(`${u.url} is not the file pinned (${u.bytes} bytes, SHA-256 ${u.sha256})`);
+      writeAtomically(file, b);
+      return b;
+    } catch (e) {
+      lastError = e;
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+    }
+  }
+  throw lastError;
+}
+
+// One entry of a zip archive, stored or deflated, found through its central directory.
+function zipEntry(data: Uint8Array, name: string): Uint8Array {
+  const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let end = data.length - 22;
+  while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error('not a zip archive');
+  for (let at = v.getUint32(end + 16, true), n = v.getUint16(end + 10, true); n > 0; n--) {
+    const method = v.getUint16(at + 10, true), packed = v.getUint32(at + 20, true), nameLength = v.getUint16(at + 28, true);
+    const local = v.getUint32(at + 42, true);
+    if (new TextDecoder().decode(data.subarray(at + 46, at + 46 + nameLength)) === name) {
+      const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+      const raw = data.subarray(start, start + packed);
+      if (method === 0) return raw.slice();
+      if (method === 8) return new Uint8Array(inflateRawSync(raw));
+      throw new Error(`${name} is packed by method ${method}`);
+    }
+    at += 46 + nameLength + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+  }
+  throw new Error(`the archive holds no ${name}`);
+}
+
+// The bytes of every pinned file of the served media of `setups`, by SHA-256: from the cache, or taken out of their
+// upstream files. Throws when a file is not the one pinned, or when a medium's files do not meet its licences
+// (servedProblems).
+export async function servedBytes(setups: Setups): Promise<Map<string, Uint8Array>> {
+  const out = new Map<string, Uint8Array>();
+  const all = Object.values(setups.served).flatMap(pinnedFiles);
+  const missing: Pinned[] = [];
+  for (const p of all) {
+    if (out.has(p.sha256)) continue;
+    const b = existsSync(servedCache(p.sha256)) ? new Uint8Array(readFileSync(servedCache(p.sha256))) : null;
+    if (b && b.length === p.bytes && sha256(b) === p.sha256) out.set(p.sha256, b);
+    else missing.push(p);
+  }
+  // One upstream file at a time, each step's result kept while its upstream file's pinned files are taken.
+  for (const from of new Set(missing.map((p) => p.from))) {
+    const steps = new Map<string, Uint8Array>([['', await upstreamBytes(setups.upstream[from])]]);
+    for (const p of missing.filter((x) => x.from === from && !out.has(x.sha256))) {
+      let key = '';
+      for (const st of p.steps) {
+        const next = `${key}\u0000${JSON.stringify(st)}`;
+        if (!steps.has(next)) steps.set(next, 'zip' in st ? zipEntry(steps.get(key)!, st.zip) : isoFile(steps.get(key)!, st.iso));
+        key = next;
+      }
+      const b = steps.get(key)!;
+      if (b.length !== p.bytes || sha256(b) !== p.sha256) throw new Error(`${p.path}, taken from ${from}, is not the file pinned (${p.bytes} bytes, SHA-256 ${p.sha256})`);
+      writeAtomically(servedCache(p.sha256), b);
+      out.set(p.sha256, b);
+    }
+  }
+  const problems = Object.entries(setups.served).flatMap(([id, s]) => servedProblems(id, s, (p) => out.get(p.sha256) ?? null));
+  if (problems.length > 0) throw new Error(`machines/${setups.machine}/setups.json:\n${problems.join('\n')}`);
+  return out;
+}
+
+// The bytes of a served medium of a machine's setups, from the cache that the build fills (servedBytes).
+export function servedMedium(setups: Setups, id: string): Uint8Array {
+  const f = setups.served[id].file;
+  const b = new Uint8Array(readFileSync(servedCache(f.sha256)));
+  if (b.length !== f.bytes || sha256(b) !== f.sha256) throw new Error(`.cache/served holds no ${f.path} as pinned`);
+  return b;
+}
+
+// Every file of the site's served/ directory, by its path from the app's directory: each pinned file, with its
+// SHA-256, and each medium's module, with the SHA-256 of the medium whose bytes it holds (servedModule).
+export function servedSite(list: Machine[] = machines()): { path: string; sha256: string; module: boolean }[] {
+  const out = new Map<string, { path: string; sha256: string; module: boolean }>();
+  for (const m of list) {
+    for (const s of Object.values(m.setups?.served ?? {})) {
+      for (const p of pinnedFiles(s)) out.set(`${s.dir}/${p.path}`, { path: `${s.dir}/${p.path}`, sha256: p.sha256, module: false });
+      out.set(s.module, { path: s.module, sha256: s.file.sha256, module: true });
+    }
+  }
+  return [...out.values()];
+}
+
 // Builds the site into `out`, with the articles of `articlesDir`.
-export function build(out = dist, articlesDir?: string): void {
+export async function build(out = dist, articlesDir?: string): Promise<void> {
   const input = siteInput(articlesDir); // first, so that an article that is not in the format stops the build
   rmSync(out, { recursive: true, force: true });
   const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
@@ -215,6 +334,13 @@ export function build(out = dist, articlesDir?: string): void {
   mkdirSync(join(out, APP, 'compiled'));
   for (const [key, text] of programs) writeFileSync(join(out, APP, 'compiled', `${key}.js`), text);
   writeFileSync(join(out, APP, 'compiled', 'index.js'), compiledIndex(programs.keys()));
+  const list = machines();
+  const bytes = new Map<string, Uint8Array>();
+  for (const m of list) if (m.setups) for (const [k, v] of await servedBytes(m.setups)) bytes.set(k, v);
+  for (const f of servedSite(list)) {
+    mkdirSync(dirname(join(out, APP, f.path)), { recursive: true });
+    writeFileSync(join(out, APP, f.path), f.module ? servedModule(bytes.get(f.sha256)!) : bytes.get(f.sha256)!);
+  }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) build();
+if (process.argv[1] === fileURLToPath(import.meta.url)) await build();

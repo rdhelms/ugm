@@ -1,16 +1,34 @@
 // A machine's setups: the ways a person sets the machine up to play, each saying how the content of its media
-// storages is made from files the person supplies and from media that UGM's own code makes. A setup is data, read by
-// code: machines/<machine>/setups.json, which belongs to its machine's directory because every fact in it is true of
-// that machine and the software it names. UGM supplies none of the files: the person does, and the page keeps them in
-// the browser (README, "Legal by construction"). The media that UGM makes are UGM's own work, under UGM's licence, so
-// UGM serves them: the build runs the code that makes them, and the page gets their bytes with the setups. The page
-// (app.ts) and the checks make a setup's storages with the same function, makeStorages.
+// storages is made from files the person supplies, from media that UGM's own code makes, and from third-party media
+// that UGM serves. A setup is data, read by code: machines/<machine>/setups.json, which belongs to its machine's
+// directory because every fact in it is true of that machine and the software it names. UGM supplies no supplied file:
+// the person does, and the page keeps it in the browser (README, "Legal by construction"). The media that UGM makes are
+// UGM's own work, under UGM's licence, so UGM serves them: the build runs the code that makes them, and the page gets
+// their bytes with the setups. A served medium is someone else's work that its licence lets UGM pass on: the build
+// fetches it, and every file that its licence's conditions need (the licence's text and, for a licence that asks for
+// it, the complete source), from where its publishers publish them, checks each against its SHA-256, and puts them on
+// UGM's site beside the page; nothing of it is in the repository. The build refuses a served medium whose licence
+// UGM does not know, or whose conditions its files do not meet (servedProblems). The page (app.ts) and the checks
+// make a setup's storages with the same function, makeStorages.
 //
 // setups.json:
 //   machine   the directory's name
 //   files     the files a person supplies, by an id: `name` (the publisher's file name), `about` (what it is, and its
 //             licence, in plain words), `from` (the publisher's page where a person gets it), `bytes` and `sha256`
 //             (the file, exactly; a file that differs is refused)
+//   upstream  the files that publishers publish, from which served media and their files are taken, by an id: `url`
+//             (https), `bytes` and `sha256` (the file, exactly)
+//   served    the third-party media that UGM serves, by an id: `name`, `about` (what it is, in plain words), `file` (the
+//             medium, pinned), and `parts`: each component of the medium that has its own licence, each with `name`,
+//             `licence` (an id of LICENCES), `notice` (its authors, its licence and its lack of warranty, in plain
+//             words), `licence_files` (pinned files that hold the licence's text), `source` (pinned files that hold
+//             its complete source, when its licence asks for it, and optionally when not), and, when the medium is a
+//             FAT disk, `holds` (the paths of its files on the disk) and `boot_sector` (true for the one part whose
+//             work the disk's boot sector is); every file of the disk is held by exactly one part. A medium that is
+//             not a FAT disk has one part, with neither. A pinned file: `path` (where the site serves it, from the
+//             medium's own directory), `from` (an upstream id), `steps` (each taking one file out of the one before
+//             it: {"zip": an entry's name} or {"iso": a path on an ISO 9660 image}; none for the upstream file
+//             itself), `bytes` and `sha256` (the file, exactly)
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
 //             TypeScript file of this repository, by its path from the repository's root) and `export` (the name of
 //             that module's export: a function that takes no arguments and returns the medium's bytes)
@@ -19,6 +37,7 @@
 //             media storage it fills, by name, exactly one of
 //               file    a file's id: its content; with `entry`, the content of that entry of the file, a zip archive
 //               made    a made medium's id: its bytes
+//               served  a served medium's id: its bytes
 //               folder  true: a blank floppy disk of the storage's size (fat.ts), holding the files of a folder the
 //                       person opens: every file whose path is made of DOS names, in the order of their paths, and
 //                       none of the others, which are listed as left out
@@ -31,9 +50,77 @@ import { sha256 } from '../src/sha256.ts';
 
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
-export type StorageSource = { file: string | null; made: string | null; entry: string | null; folder: boolean; write: Record<string, string> };
+export type Upstream = { url: string; bytes: number; sha256: string };
+export type Step = { zip: string } | { iso: string };
+export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
+export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
+// dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
+// that holds its bytes, for the page (servedModule).
+export type Served = { name: string; about: string; file: Pinned; parts: Part[]; dir: string; module: string };
+export type StorageSource = { file: string | null; made: string | null; served: string | null; entry: string | null; folder: boolean; write: Record<string, string> };
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource> };
-export type Setups = { machine: string; files: Record<string, SetupFile>; made: Record<string, MadeFile>; setups: Setup[] };
+export type Setups = { machine: string; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; setups: Setup[] };
+
+// The licences under which UGM serves third-party media, by their SPDX ids: each with its name in plain words, phrases
+// that its text holds (whitespace aside), and whether it asks that whoever passes the work on also give its complete
+// source. For the GNU GPL, UGM gives the source from the same place as the work: GPL 2.0 section 3 ("If distribution
+// of executable or object code is made by offering access to copy from a designated place, then offering equivalent
+// access to copy the source code from the same place counts as distribution of the source code"), and GPL 3.0 section
+// 6(d) ("Convey the object code by offering access from a designated place ..., and offer equivalent access to the
+// Corresponding Source in the same way through the same place").
+export const LICENCES: Record<string, { name: string; phrases: string[]; source: boolean }> = {
+  'GPL-1.0-or-later': { name: 'the GNU General Public License, version 1 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 1, February 1989'], source: true },
+  'GPL-2.0-only': { name: 'the GNU General Public License, version 2', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 2, June 1991'], source: true },
+  'GPL-2.0-or-later': { name: 'the GNU General Public License, version 2 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 2, June 1991'], source: true },
+  'GPL-3.0-or-later': { name: 'the GNU General Public License, version 3 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 3, 29 June 2007'], source: true },
+  'BSD-2-Clause': { name: 'the BSD 2-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Redistributions in binary form must reproduce the above copyright notice'], source: false },
+  'MIT': { name: 'the MIT License', phrases: ['Permission is hereby granted, free of charge', 'The above copyright notice and this permission notice shall be included'], source: false },
+};
+
+// Every pinned file of a served medium: the medium, then each part's licence files and source.
+export const pinnedFiles = (s: Served): Pinned[] => [s.file, ...s.parts.flatMap((p) => [...p.licenceFiles, ...p.source])];
+
+// The text of the module that holds a served medium's bytes, which the page imports: the site's policy lets the page
+// load scripts from the site and nothing else (test/legal.test.ts).
+export function servedModule(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `export const base64 = ${JSON.stringify(btoa(binary))};\n`;
+}
+
+// What keeps UGM from serving a served medium: each pinned file that is missing or not the one pinned, a licence that
+// LICENCES does not hold, a licence whose text no licence file holds, a licence that asks for the source with no
+// source given, and, on a FAT disk, a file that no part holds or that two parts hold. read(p): the bytes of a pinned
+// file, or null when there are none. Empty when there is nothing.
+export function servedProblems(id: string, s: Served, read: (p: Pinned) => Uint8Array | null): string[] {
+  const out: string[] = [];
+  const bytes = new Map<Pinned, Uint8Array>();
+  for (const p of pinnedFiles(s)) {
+    const b = read(p);
+    if (!b) out.push(`served ${id}: ${p.path} is missing`);
+    else if (b.length !== p.bytes || sha256(b) !== p.sha256) out.push(`served ${id}: ${p.path} is not the file pinned (${p.bytes} bytes, SHA-256 ${p.sha256})`);
+    else bytes.set(p, b);
+  }
+  const flat = (t: string) => t.replace(/\s+/g, ' ');
+  for (const part of s.parts) {
+    const licence = LICENCES[part.licence];
+    if (!licence) { out.push(`served ${id}: ${part.name}: UGM knows no licence "${part.licence}"`); continue; }
+    const texts = part.licenceFiles.map((p) => bytes.get(p)).filter((b) => b !== undefined).map((b) => flat(new TextDecoder('latin1').decode(b)));
+    if (!texts.some((t) => licence.phrases.every((ph) => t.includes(flat(ph))))) out.push(`served ${id}: ${part.name}: no licence file holds the text of ${licence.name}`);
+    if (licence.source && part.source.length === 0) out.push(`served ${id}: ${part.name}: ${licence.name} asks for its source, and none is given`);
+  }
+  const medium = bytes.get(s.file);
+  if (medium && s.parts.some((p) => p.holds !== null)) {
+    const holders = new Map<string, string[]>();
+    for (const part of s.parts) for (const path of part.holds ?? []) holders.set(path.toUpperCase(), [...(holders.get(path.toUpperCase()) ?? []), part.name]);
+    let files: string[] = [];
+    try { files = allFiles(medium).map((f) => f.path.toUpperCase()); } catch { out.push(`served ${id}: its parts hold files, and it is not a FAT disk`); }
+    for (const f of files) if ((holders.get(f) ?? []).length !== 1) out.push(`served ${id}: ${f} is held by ${(holders.get(f) ?? []).length} parts, not 1`);
+    for (const f of holders.keys()) if (!files.includes(f)) out.push(`served ${id}: a part holds ${f}, which the disk does not`);
+    if (s.parts.filter((p) => p.bootSector).length !== 1) out.push(`served ${id}: not exactly one part holds the boot sector`);
+  }
+  return out;
+}
 export type FolderFile = { path: string; bytes: Uint8Array }; // path: from the folder, with "/" between names
 
 // make(module, name): the bytes that the export `name` of `module` (a path from the repository's root) returns.
@@ -45,18 +132,64 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     return v as Record<string, unknown>;
   };
   const text = (v: unknown, what: string): string => (typeof v === 'string' && v.trim() !== '' ? v : fail(`${what} is not a non-empty string`));
-  const o = obj(data, 'setups.json', ['machine', 'files', 'made', 'setups']);
+  const o = obj(data, 'setups.json', ['machine', 'files', 'upstream', 'served', 'made', 'setups']);
+  const machine = text(o.machine, 'machine');
+  const hash = (v: unknown, what: string): string => (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : fail(`${what}: sha256 is not 64 lowercase hexadecimal digits`));
+  const size = (v: unknown, what: string): number => (Number.isSafeInteger(v) && (v as number) > 0 ? v as number : fail(`${what}: bytes is not a positive whole number`));
   const files: Record<string, SetupFile> = {};
-  for (const [id, f] of Object.entries(obj(o.files, 'files', Object.keys(o.files ?? {})))) {
+  for (const [id, f] of Object.entries(obj(o.files ?? {}, 'files', Object.keys(o.files ?? {})))) {
     const x = obj(f, `file ${id}`, ['name', 'about', 'from', 'bytes', 'sha256']);
     if (!Number.isSafeInteger(x.bytes) || (x.bytes as number) <= 0) fail(`file ${id}: bytes is not a positive whole number`);
     if (typeof x.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(x.sha256)) fail(`file ${id}: sha256 is not 64 lowercase hexadecimal digits`);
     if (!/^https:\/\//.test(text(x.from, `file ${id}: from`))) fail(`file ${id}: from is not an https address`);
     files[id] = { name: text(x.name, `file ${id}: name`), about: text(x.about, `file ${id}: about`), from: x.from as string, bytes: x.bytes as number, sha256: x.sha256 as string };
   }
+  const upstream: Record<string, Upstream> = {};
+  for (const [id, u] of Object.entries(obj(o.upstream ?? {}, 'upstream', Object.keys(o.upstream ?? {})))) {
+    const x = obj(u, `upstream ${id}`, ['url', 'bytes', 'sha256']);
+    if (!/^https:\/\/[^\s]+$/.test(text(x.url, `upstream ${id}: url`))) fail(`upstream ${id}: url is not an https address`);
+    upstream[id] = { url: x.url as string, bytes: size(x.bytes, `upstream ${id}`), sha256: hash(x.sha256, `upstream ${id}`) };
+  }
+  const served: Record<string, Served> = {};
+  for (const [id, m] of Object.entries(obj(o.served ?? {}, 'served', Object.keys(o.served ?? {})))) {
+    if (id in files) fail(`served ${id}: a file has the same id`);
+    if (!/^[a-z0-9_]+$/.test(id)) fail(`served ${id}: the id is not lowercase letters, digits and _`);
+    const x = obj(m, `served ${id}`, ['name', 'about', 'file', 'parts']);
+    const paths = new Map<string, string>(); // path -> the pinned file's from, steps and sha256
+    const pinned = (v: unknown, what: string): Pinned => {
+      const y = obj(v, what, ['path', 'from', 'steps', 'bytes', 'sha256']);
+      const path = text(y.path, `${what}: path`);
+      if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
+      if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
+      const steps = (Array.isArray(y.steps ?? []) ? (y.steps ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
+        const z = obj(st, `${what}: step ${i}`, ['zip', 'iso']);
+        if ((z.zip === undefined) === (z.iso === undefined)) fail(`${what}: step ${i} has not exactly one of zip and iso`);
+        return z.zip !== undefined ? { zip: text(z.zip, `${what}: step ${i}: zip`) } : { iso: text(z.iso, `${what}: step ${i}: iso`) };
+      });
+      const out = { path, from: y.from as string, steps, bytes: size(y.bytes, what), sha256: hash(y.sha256, what) };
+      // Parts may share a file, such as a licence's text, under one path; two different files may not.
+      const same = JSON.stringify([out.from, out.steps, out.sha256]);
+      if ((paths.get(path) ?? same) !== same) fail(`${what}: another file of served ${id} has the path ${path}`);
+      paths.set(path, same);
+      return out;
+    };
+    const list = (v: unknown, what: string): Pinned[] => (Array.isArray(v) ? v.map((p, i) => pinned(p, `${what} ${i}`)) : fail(`${what} is not a list`));
+    const file = pinned(x.file, `served ${id}: file`);
+    const parts = (Array.isArray(x.parts) && x.parts.length > 0 ? x.parts : fail(`served ${id}: parts is not a non-empty list`)).map((p: unknown, i: number): Part => {
+      const at = `served ${id}: part ${i}`;
+      const y = obj(p, at, ['name', 'licence', 'notice', 'licence_files', 'source', 'holds', 'boot_sector']);
+      const holds = y.holds === undefined ? null : Array.isArray(y.holds) ? y.holds.map((h) => text(h, `${at}: holds`)) : fail(`${at}: holds is not a list`);
+      if (y.boot_sector !== undefined && y.boot_sector !== true) fail(`${at}: boot_sector is not true`);
+      return { name: text(y.name, `${at}: name`), licence: text(y.licence, `${at}: licence`), notice: text(y.notice, `${at}: notice`),
+        licenceFiles: list(y.licence_files, `${at}: licence file`), source: list(y.source ?? [], `${at}: source`), holds, bootSector: y.boot_sector === true };
+    });
+    if (parts.some((p) => p.holds === null) && parts.length > 1) fail(`served ${id}: of several parts, one holds no files`);
+    if (parts.some((p) => p.bootSector && p.holds === null)) fail(`served ${id}: a part holds the boot sector and no files`);
+    served[id] = { name: text(x.name, `served ${id}: name`), about: text(x.about, `served ${id}: about`), file, parts, dir: `served/${machine}/${id}`, module: `served/${machine}/${id}.js` };
+  }
   const made: Record<string, MadeFile> = {};
   for (const [id, m] of Object.entries(obj(o.made ?? {}, 'made', Object.keys(o.made ?? {})))) {
-    if (id in files) fail(`made ${id}: a file has the same id`);
+    if (id in files || id in served) fail(`made ${id}: a file or a served medium has the same id`);
     const x = obj(m, `made ${id}`, ['name', 'about', 'module', 'export']);
     const module = text(x.module, `made ${id}: module`);
     // UGM's own code: a TypeScript file of the repository, and not in node_modules, which holds the code of others.
@@ -75,9 +208,10 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const storages: Record<string, StorageSource> = {};
     for (const [name, v] of Object.entries(obj(x.storages, `setup ${i}: storages`, Object.keys(x.storages ?? {})))) {
       const at = `setup ${i}: storage ${name}`;
-      const y = obj(v, at, ['file', 'made', 'entry', 'folder', 'write']);
-      if ([y.file, y.made, y.folder].filter((z) => z !== undefined).length !== 1) fail(`${at} has not exactly one of file, made and folder`);
+      const y = obj(v, at, ['file', 'made', 'served', 'entry', 'folder', 'write']);
+      if ([y.file, y.made, y.served, y.folder].filter((z) => z !== undefined).length !== 1) fail(`${at} has not exactly one of file, made, served and folder`);
       if (y.made !== undefined && !(text(y.made, `${at}: made`) in made)) fail(`${at}: no made medium "${y.made}"`);
+      if (y.served !== undefined && !(text(y.served, `${at}: served`) in served)) fail(`${at}: no served medium "${y.served}"`);
       if (y.folder !== undefined && y.folder !== true) fail(`${at}: folder is not true`);
       if (y.file !== undefined && !(text(y.file, `${at}: file`) in files)) fail(`${at}: no file "${y.file}"`);
       if (y.entry !== undefined && y.file === undefined) fail(`${at}: entry without file`);
@@ -87,7 +221,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         if (typeof t !== 'string') fail(`${at}: the text of ${path} is not a string`);
         write[path] = t as string;
       }
-      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: y.folder === true, write };
+      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: y.folder === true, write };
     }
     const command = x.command === undefined ? null : text(x.command, `setup ${i}: command`);
     const uses = Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{command}')));
@@ -95,7 +229,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages };
   });
   if (new Set(setups.map((x) => x.name)).size !== setups.length) fail('two setups have the same name');
-  return { machine: text(o.machine, 'machine'), files, made, setups };
+  return { machine, files, upstream, served, made, setups };
 }
 
 // Whether `bytes` is the file `f`, exactly.
@@ -113,9 +247,9 @@ export function folderFiles(folder: FolderFile[]): { kept: FolderFile[]; left: s
 }
 
 // The content of each storage of a setup. supplied(id): the bytes of a file of setups.json, as the person supplied
-// it, or null when they have not; sizes: each storage's size in bytes (HostInfo.media). Throws, naming what is
-// missing or does not fit, when the content cannot be made.
-export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, folder: FolderFile[] | null, command: string, sizes: Record<string, number>): Promise<Record<string, Uint8Array>> {
+// it, or null when they have not; served(id): the bytes of a served medium, as UGM serves it; sizes: each storage's
+// size in bytes (HostInfo.media). Throws, naming what is missing or does not fit, when the content cannot be made.
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>): Promise<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
   const enc = new TextEncoder();
   for (const [name, src] of Object.entries(setup.storages)) {
@@ -133,6 +267,10 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
         if (!e) throw new Error(`${f.name} holds no ${src.entry}`);
         bytes = e.bytes;
       }
+    } else if (src.served !== null) {
+      const f = setups.served[src.served].file;
+      bytes = await served(src.served);
+      if (bytes.length !== f.bytes || sha256(bytes) !== f.sha256) throw new Error(`the bytes served as ${setups.served[src.served].name} are not the file pinned (${f.bytes} bytes, SHA-256 ${f.sha256})`);
     } else if (src.made !== null) {
       bytes = Uint8Array.from(atob(setups.made[src.made].base64), (ch) => ch.charCodeAt(0));
     } else {

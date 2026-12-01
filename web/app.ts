@@ -15,7 +15,7 @@ import type { Pos } from '../src/syntax.ts';
 import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
-import { diskSummary, folderFiles, isFile, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { diskSummary, folderFiles, isFile, LICENCES, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
@@ -52,6 +52,8 @@ const keyOf = {
   // A file of a setups.json, by its SHA-256, as the person supplied it; the folder and command of a setup, by root.
   setupFile: (sha: string) => `setup-file/${sha}`,
   setupGame: (root: string, setup: string) => `setup-game/${root}/${setup}`,
+  // The setup the person last chose of a description's setups, by the description's directory.
+  setupChosen: (machine: string) => `setup-chosen/${machine}`,
 };
 type SetupGame = { folder: string; files: FolderFile[]; command: string };
 
@@ -453,7 +455,9 @@ async function renderContent(): Promise<void> {
   if (setup && missing.length > 0) {
     const go = make('button', { className: 'button small primary', textContent: 'Set it up…' });
     go.onclick = () => el('setup-panel').scrollIntoView({ block: 'start', behavior: 'smooth' });
-    needs.replaceChildren(make('span', {}, `This needs files that UGM doesn't include. Set it up to play ${setup.name.replace(/^A /, 'a ')} with files you supply; they stay in your browser.`), go);
+    const sources = Object.values(setup.storages);
+    const asks = [sources.some((st) => st.file !== null) ? 'files you supply' : '', sources.some((st) => st.folder) ? 'your game\'s folder' : ''].filter((a) => a !== '');
+    needs.replaceChildren(make('span', {}, `Set it up to play ${setup.name.replace(/^A /, 'a ')}${asks.length === 0 ? '' : ` with ${asks.join(' and ')}, which UGM doesn't include; ${asks.length === 1 && asks[0] !== 'files you supply' ? 'it stays' : 'they stay'} in your browser`}.`), go);
     return;
   }
   needs.replaceChildren(...(missing.length === 0 ? [] : [
@@ -475,7 +479,29 @@ async function renderContent(): Promise<void> {
 
 const setupOf = (root: string): Setup | null => setups?.setups.find((x) => x.roots.includes(root)) ?? null;
 
-// The setup panel: each file the setup names, kept once supplied, with where a person gets it; the game's folder and
+// The bytes of a served medium, from the module of the site that holds them (setup.ts, servedModule).
+async function servedBytes(all: Setups, id: string): Promise<Uint8Array> {
+  const { base64 } = (await import(new URL(`../${all.served[id].module}`, import.meta.url).href)) as { base64: string };
+  return Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+}
+
+// A served medium as the setup panel shows it: what it is, the file itself, and each of its parts with its licence's
+// text, its source, and its notice, all served from this site.
+function servedItem(all: Setups, id: string): HTMLLIElement {
+  const s = all.served[id];
+  const link = (path: string, text: string) => make('a', { href: `${s.dir}/${path}`, download: '' }, text);
+  const parts = s.parts.map((p) => make('li', { className: 'setup-part' },
+    make('strong', {}, p.name), ` — under ${LICENCES[p.licence].name}: `,
+    ...p.licenceFiles.flatMap((f, i) => [i > 0 ? ', ' : '', link(f.path, p.licenceFiles.length > 1 ? `licence text ${i + 1}` : 'its licence')]),
+    ...(p.source.length === 0 ? [] : ['; ', ...p.source.flatMap((f, i) => [i > 0 ? ', ' : '', link(f.path, p.source.length > 1 ? f.path.split('/').at(-1)! : 'its source')])]),
+    '. ', make('span', { className: 'note' }, p.notice)));
+  return make('li', { dataset: { kept: 'true', served: id } }, make('strong', {}, s.name), ' — ', s.about, '. ',
+    make('span', { className: 'setup-kept' }, 'UGM serves it with this page: '), link(s.file.path, s.file.path), '.',
+    make('details', { className: 'setup-parts' }, make('summary', {}, s.parts.length === 1 ? 'Its licence and source' : `Its ${s.parts.length} parts, with their licences and sources`), make('ul', {}, ...parts)));
+}
+
+// The setup panel: each file the setup names, kept once supplied, with where a person gets it; each medium UGM serves,
+// with its parts' licences, sources and notices; each medium UGM makes; the game's folder and
 // command; and Start, which makes the storages' content, keeps it as the person's own, and starts the machine again.
 async function renderSetup(): Promise<void> {
   const o = opened;
@@ -508,7 +534,8 @@ async function renderSetup(): Promise<void> {
       kept.has(id) ? make('span', { className: 'setup-kept' }, 'Kept in this browser.') : make('span', {}, make('a', { href: f.from, target: '_blank', rel: 'noopener noreferrer' }, 'Get it from its publisher'), ', then ',
         make('label', { className: 'button small' }, 'Load it…', input)));
   });
-  // The media that UGM makes come with the page: nothing to supply.
+  // The media that UGM serves and makes come with the page: nothing to supply.
+  for (const id of new Set(Object.values(setup.storages).flatMap((st) => (st.served === null ? [] : [st.served])))) files.push(servedItem(all, id));
   const madeIds = [...new Set(Object.values(setup.storages).flatMap((st) => (st.made === null ? [] : [st.made])))];
   for (const id of madeIds) {
     const m = all.made[id];
@@ -538,15 +565,16 @@ async function renderSetup(): Promise<void> {
   start.onclick = async () => {
     const chosen = { ...game, command: command.value.trim() };
     await store.put(keyOf.setupGame(o.root, setup.name), chosen);
+    await store.put(keyOf.setupChosen(all.machine), setup.name);
     let made: Record<string, Uint8Array>;
     try {
-      made = await makeStorages(all, setup, (id) => kept.get(id) ?? null, chosen.files, chosen.command, Object.fromEntries(o.info.media.map((m) => [m.name, m.bytes])));
+      made = await makeStorages(all, setup, (id) => kept.get(id) ?? null, (id) => servedBytes(all, id), chosen.files, chosen.command, Object.fromEntries(o.info.media.map((m) => [m.name, m.bytes])));
     } catch (e) {
       return fail(`It can't be set up: ${(e as Error).message}.`);
     }
     for (const [name, bytes] of Object.entries(made)) {
       const st = setup.storages[name];
-      const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
+      const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
       await store.put(keyOf.media(o.root, name), { file: Object.keys(st.write).length > 0 ? `${label} with ${Object.keys(st.write).join(', ')}` : label, bytes });
     }
     restart();
@@ -555,7 +583,9 @@ async function renderSetup(): Promise<void> {
   const choice = make('select', { id: 'setup-choice' }, ...all.setups.map((x) => make('option', { value: x.name, textContent: x.name, selected: x === setup })));
   choice.onchange = () => {
     const next = all.setups.find((x) => x.name === choice.value);
-    if (next) open(o.sources, o.label, next.roots[0], o.content, null, o.lensFiles);
+    if (!next) return;
+    void store.put(keyOf.setupChosen(all.machine), next.name);
+    open(o.sources, o.label, next.roots[0], o.content, null, o.lensFiles);
   };
   const choiceRow = all.setups.length < 2 ? [] : [make('p', {}, make('label', { className: 'field' }, 'Set up to play', choice))];
   el('setup').replaceChildren(...choiceRow, make('p', { className: 'note' }, setup.about),
@@ -1619,7 +1649,10 @@ if (kept) openWork(kept);
 else if (template) await startFrom(template);
 else if (first) {
   setups = first.setups;
-  open(first.sources, first.about.name, null, first.content, first.roots, first.lenses ? [first.lenses] : []);
+  // The setup the person last chose, when there is one: its machine opens, not the description's first root.
+  const chosen = setups && (await store.get<string>(keyOf.setupChosen(setups.machine)));
+  const root = setups?.setups.find((x) => x.name === chosen)?.roots[0] ?? null;
+  open(first.sources, first.about.name, root, first.content, first.roots, first.lenses ? [first.lenses] : []);
 } else {
   await renderLibrary(machines);
   show('library');

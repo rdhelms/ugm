@@ -6,7 +6,8 @@
 // the base content of one of its storages (its lenses.json names the file in "content"). Every other tracked file is text: code, configuration,
 // licences, the north star.
 // Machines that model third-party hardware or software never carry content; their corpora and the content people
-// play are fetched at test time or supplied by the person.
+// play are fetched at test time or supplied by the person, and the third-party media that their setups name as
+// served (web/setup.ts) are fetched from their publishers when the site is built, and never committed.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -17,6 +18,9 @@ import { parseClaims } from '../src/evidence.ts';
 import { parseLenses } from '../src/lens.ts';
 import { elaborate } from '../src/index.ts';
 import { machineSources, root, sources } from './load.ts';
+import { machines } from '../web/build.ts';
+import { pinnedFiles } from '../web/setup.ts';
+import { sha256 } from '../src/sha256.ts';
 
 const DESCRIPTION_FILES = (f: string) => f.endsWith('.ugm') || f === 'claims.json' || f === 'runs.json' || f === 'lenses.json' || f === 'about.json' || f === 'setups.json';
 
@@ -78,4 +82,10 @@ test('the provenance rule rejects content of machines that are not original, unn
     'tools/icon.png is not text; outside a machine\'s own content, the repository holds only text',
     'machines/orig/lenses.json names content missing.bin, which is not in the repository',
   ]);
+});
+
+test('the repository holds none of the third-party files that setups name as served', () => {
+  const pinned = new Set(machines().flatMap((m) => Object.values(m.setups?.served ?? {}).flatMap(pinnedFiles)).map((p) => p.sha256));
+  assert.ok(pinned.size > 0);
+  assert.deepEqual(tracked().filter((f) => pinned.has(sha256(readFileSync(join(root, f))))), []);
 });

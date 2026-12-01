@@ -1,19 +1,997 @@
 {
   "machine": "ibmpc",
-  "files": {
-    "glabios": {
-      "name": "GLABIOS_0.4.2_8X.ROM",
-      "about": "GLaBIOS 0.4.2, a free BIOS for the PC and XT, under the GPL 3.0",
-      "from": "https://github.com/640-KB/GLaBIOS/releases/tag/v0.4.2",
+  "upstream": {
+    "freedos_1_4_floppy": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-FloppyEdition.zip",
+      "bytes": 23624258,
+      "sha256": "45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a"
+    },
+    "freedos_1_4_live": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-LiveCD.zip",
+      "bytes": 293950337,
+      "sha256": "2020ff6bb681967fd6eff8f51ad2e5cd5ab4421165948cef4246e4f7fcaf6339"
+    },
+    "freedos_1_4_bonus": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-BonusCD.zip",
+      "bytes": 402121793,
+      "sha256": "59ef3c2a3011862f408f2f5dba725c08532674b99f0e16451e06cb6de73defa8"
+    },
+    "glabios_0_4_2_rom": {
+      "url": "https://github.com/640-KB/GLaBIOS/releases/download/v0.4.2/GLABIOS_0.4.2_8X.ROM",
       "bytes": 8192,
       "sha256": "c2bc9ec1893c0ea4098433c862b97e546c4877c6a21c5bc23792ea2b6639c7d4"
     },
+    "glabios_0_4_2_license": {
+      "url": "https://raw.githubusercontent.com/640-KB/GLaBIOS/b98b0fe396466fa41466a9521f40987c989ae077/LICENSE",
+      "bytes": 35149,
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    },
+    "glabios_0_4_2_readme_md": {
+      "url": "https://raw.githubusercontent.com/640-KB/GLaBIOS/b98b0fe396466fa41466a9521f40987c989ae077/README.md",
+      "bytes": 6907,
+      "sha256": "13fac94ac8aa516446a72db5a29e8d07cb2dbe02347c858e25d773afa26368f2"
+    },
+    "glabios_0_4_2_src_glabios_asm": {
+      "url": "https://raw.githubusercontent.com/640-KB/GLaBIOS/b98b0fe396466fa41466a9521f40987c989ae077/src/GLABIOS.ASM",
+      "bytes": 474454,
+      "sha256": "03cc946e60013072d369e49ec0ed5a554c1c67925ea32a6276ce71a653e8bd70"
+    },
+    "glabios_0_4_2_src_make_bat": {
+      "url": "https://raw.githubusercontent.com/640-KB/GLaBIOS/b98b0fe396466fa41466a9521f40987c989ae077/src/MAKE.BAT",
+      "bytes": 263,
+      "sha256": "b2fe37c16cf7ef3655996d0f125588af78f6f7f68941b17f2a3a1270c4dca6c1"
+    },
+    "glabios_0_4_2_src_gla2rom_gla2rom_asm": {
+      "url": "https://raw.githubusercontent.com/640-KB/GLaBIOS/b98b0fe396466fa41466a9521f40987c989ae077/src/gla2rom/GLA2ROM.ASM",
+      "bytes": 13652,
+      "sha256": "77c47d5398589327226fa84bdcb8e142d2d2a6590f9a2023bb84f20941aa9911"
+    },
+    "glabios_0_4_2_src_gla2rom_gla2rom_com": {
+      "url": "https://raw.githubusercontent.com/640-KB/GLaBIOS/b98b0fe396466fa41466a9521f40987c989ae077/src/gla2rom/GLA2ROM.COM",
+      "bytes": 8740,
+      "sha256": "a59c215df1948d9d609f587a7e6f6ad22870f2377ed321abf1e690073bced654"
+    },
+    "glabios_0_4_2_src_gla2rom_readme_md": {
+      "url": "https://raw.githubusercontent.com/640-KB/GLaBIOS/b98b0fe396466fa41466a9521f40987c989ae077/src/gla2rom/README.md",
+      "bytes": 766,
+      "sha256": "360177f0668113fbd7ef1310035329f63b121eaec78ca75d7c780824ea70c0f2"
+    },
+    "glabios_0_4_2_src_gla2rom_gla2rom_py": {
+      "url": "https://raw.githubusercontent.com/640-KB/GLaBIOS/b98b0fe396466fa41466a9521f40987c989ae077/src/gla2rom/gla2rom.py",
+      "bytes": 1512,
+      "sha256": "df065fe5ee95c77b07d983a6f9ec963bfa63570281e11c514902f0caf0a52b15"
+    }
+  },
+  "served": {
+    "glabios": {
+      "name": "GLaBIOS 0.4.2",
+      "about": "GLaBIOS 0.4.2 for the IBM PC XT (GLABIOS_0.4.2_8X.ROM), a free BIOS written from scratch by 640KB and contributors",
+      "file": {
+        "path": "GLABIOS_0.4.2_8X.ROM",
+        "from": "glabios_0_4_2_rom",
+        "bytes": 8192,
+        "sha256": "c2bc9ec1893c0ea4098433c862b97e546c4877c6a21c5bc23792ea2b6639c7d4"
+      },
+      "parts": [
+        {
+          "name": "GLaBIOS 0.4.2",
+          "licence": "GPL-3.0-or-later",
+          "notice": "GLaBIOS, copyright (c) 2022-2025 640KB and contributors. It is free software under the GNU General Public License, version 3 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE.txt",
+              "from": "glabios_0_4_2_license",
+              "bytes": 35149,
+              "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+            }
+          ],
+          "source": [
+            {
+              "path": "source/LICENSE",
+              "from": "glabios_0_4_2_license",
+              "bytes": 35149,
+              "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+            },
+            {
+              "path": "source/README.md",
+              "from": "glabios_0_4_2_readme_md",
+              "bytes": 6907,
+              "sha256": "13fac94ac8aa516446a72db5a29e8d07cb2dbe02347c858e25d773afa26368f2"
+            },
+            {
+              "path": "source/src/GLABIOS.ASM",
+              "from": "glabios_0_4_2_src_glabios_asm",
+              "bytes": 474454,
+              "sha256": "03cc946e60013072d369e49ec0ed5a554c1c67925ea32a6276ce71a653e8bd70"
+            },
+            {
+              "path": "source/src/MAKE.BAT",
+              "from": "glabios_0_4_2_src_make_bat",
+              "bytes": 263,
+              "sha256": "b2fe37c16cf7ef3655996d0f125588af78f6f7f68941b17f2a3a1270c4dca6c1"
+            },
+            {
+              "path": "source/src/gla2rom/GLA2ROM.ASM",
+              "from": "glabios_0_4_2_src_gla2rom_gla2rom_asm",
+              "bytes": 13652,
+              "sha256": "77c47d5398589327226fa84bdcb8e142d2d2a6590f9a2023bb84f20941aa9911"
+            },
+            {
+              "path": "source/src/gla2rom/GLA2ROM.COM",
+              "from": "glabios_0_4_2_src_gla2rom_gla2rom_com",
+              "bytes": 8740,
+              "sha256": "a59c215df1948d9d609f587a7e6f6ad22870f2377ed321abf1e690073bced654"
+            },
+            {
+              "path": "source/src/gla2rom/README.md",
+              "from": "glabios_0_4_2_src_gla2rom_readme_md",
+              "bytes": 766,
+              "sha256": "360177f0668113fbd7ef1310035329f63b121eaec78ca75d7c780824ea70c0f2"
+            },
+            {
+              "path": "source/src/gla2rom/gla2rom.py",
+              "from": "glabios_0_4_2_src_gla2rom_gla2rom_py",
+              "bytes": 1512,
+              "sha256": "df065fe5ee95c77b07d983a6f9ec963bfa63570281e11c514902f0caf0a52b15"
+            }
+          ]
+        }
+      ]
+    },
     "freedos": {
-      "name": "FD14-FloppyEdition.zip",
-      "about": "FreeDOS 1.4's floppy edition, a free DOS, under the GPL 2.0 and its programs' own licences",
-      "from": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/",
-      "bytes": 23624258,
-      "sha256": "45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a"
+      "name": "FreeDOS 1.4",
+      "about": "The boot disk of FreeDOS 1.4's floppy edition (720k/x86BOOT.img), a free DOS made by the FreeDOS Project, with the programs that its parts list",
+      "file": {
+        "path": "x86BOOT.img",
+        "from": "freedos_1_4_floppy",
+        "steps": [
+          {
+            "zip": "720k/x86BOOT.img"
+          }
+        ],
+        "bytes": 737280,
+        "sha256": "cbca90627b944319f02043bc41f1715ff5366b23e5e8e75aa3ca23bb564e0789"
+      },
+      "parts": [
+        {
+          "name": "The FreeDOS kernel 2043, with SYS 2043 (which wrote the boot sector), COUNTRY.SYS and SETVER.SYS",
+          "licence": "GPL-2.0-or-later",
+          "notice": "The FreeDOS kernel, by the FreeDOS kernel developers. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "licences/GPL-2.0.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/KERNEL.ZIP"
+                },
+                {
+                  "zip": "DOC/KERNEL/COPYING"
+                }
+              ],
+              "bytes": 18330,
+              "sha256": "2ec21c4f10e9fc6bafbc619cf905424162a0b6443e482d599a6d0d7718e9ae58"
+            }
+          ],
+          "source": [
+            {
+              "path": "kernel/KERNEL.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/KERNEL.ZIP"
+                }
+              ],
+              "bytes": 772721,
+              "sha256": "38ce3c63e399c8f18ab6230d8988a5d1a1aa9be4e109d15c6f4842b5e8fe61e6"
+            }
+          ],
+          "holds": [
+            "KERNEL.SYS",
+            "FREEDOS/BIN/KERNL386.SYS",
+            "FREEDOS/BIN/SYS.COM",
+            "FREEDOS/BIN/COUNTRY.SYS",
+            "FREEDOS/BIN/SETVER.SYS"
+          ],
+          "boot_sector": true
+        },
+        {
+          "name": "FreeCOM 0.86a, the FreeDOS command shell",
+          "licence": "GPL-2.0-or-later",
+          "notice": "FreeCOM, by the FreeDOS developers. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "freecom/license.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/FREECOM.ZIP"
+                },
+                {
+                  "zip": "SOURCE/FREECOM/SOURCES.ZIP"
+                },
+                {
+                  "zip": "license"
+                }
+              ],
+              "bytes": 18323,
+              "sha256": "45ece956c40ccac10202a455c0841da8bf42b28412f8c992357da826bb107eae"
+            }
+          ],
+          "source": [
+            {
+              "path": "freecom/FREECOM.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/FREECOM.ZIP"
+                }
+              ],
+              "bytes": 2037468,
+              "sha256": "2529cf15c2ee7d7030ed99a6a88df2cf5eef87b9fe10f1c0fb643c38ea6aaa8e"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/COMMAND.COM"
+          ]
+        },
+        {
+          "name": "ATTRIB 2.1a",
+          "licence": "GPL-2.0-or-later",
+          "notice": "ATTRIB 2.1a, by Phil Brutsche. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "attrib/COPYING.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/ATTRIB.ZIP"
+                },
+                {
+                  "zip": "DOC/ATTRIB/COPYING"
+                }
+              ],
+              "bytes": 18349,
+              "sha256": "19404e184cf45ec991b54e1e6f05f847ad8f13fee2a51f3a2d9a960c8f7cb26b"
+            }
+          ],
+          "source": [
+            {
+              "path": "attrib/ATTRIB.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/ATTRIB.ZIP"
+                }
+              ],
+              "bytes": 26446,
+              "sha256": "b5a77bd0c20a821bf0085dfed7cff408a8dd72603506c0abda1e2c54c6303964"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/ATTRIB.COM"
+          ]
+        },
+        {
+          "name": "DELTREE 1.02g.mrlg",
+          "licence": "GPL-2.0-or-later",
+          "notice": "DELTREE 1.02g.mrlg, by Charles Dye. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "deltree/COPYING.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/DELTREE.ZIP"
+                },
+                {
+                  "zip": "DOC/DELTREE/COPYING"
+                }
+              ],
+              "bytes": 18329,
+              "sha256": "d3d901e5e08748c9fdbf8195836a1b0c2e1f6cf0c33b231f2f6789653e8a29dd"
+            }
+          ],
+          "source": [
+            {
+              "path": "deltree/DELTREE.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/DELTREE.ZIP"
+                }
+              ],
+              "bytes": 39998,
+              "sha256": "6f603150a3d9004314dcfaba6c14f6c80e21dbfd2ef88aef602162bb2a4def3d"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/DELTREE.COM"
+          ]
+        },
+        {
+          "name": "FC 3.03a",
+          "licence": "GPL-2.0-only",
+          "notice": "FC 3.03a, by the authors of FC, maintained by Maurizio Spagni. It is free software under the GNU General Public License, version 2, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "fc/COPYING.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/FC.ZIP"
+                },
+                {
+                  "zip": "DOC/FC/COPYING"
+                }
+              ],
+              "bytes": 18347,
+              "sha256": "b15f41248f0957edfd2d91202ee810a6ef2d92c0256d330585d806677306a706"
+            }
+          ],
+          "source": [
+            {
+              "path": "fc/FC.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/FC.ZIP"
+                }
+              ],
+              "bytes": 77174,
+              "sha256": "5e1811bea9d60ffb34cef8e5851bc907cd57b130a37812480f5e759bcd94147d"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/FC.EXE"
+          ]
+        },
+        {
+          "name": "FDAPM 2009sep11",
+          "licence": "GPL-2.0-or-later",
+          "notice": "FDAPM 2009sep11, by Eric Auer. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "licences/GPL-2.0.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/KERNEL.ZIP"
+                },
+                {
+                  "zip": "DOC/KERNEL/COPYING"
+                }
+              ],
+              "bytes": 18330,
+              "sha256": "2ec21c4f10e9fc6bafbc619cf905424162a0b6443e482d599a6d0d7718e9ae58"
+            }
+          ],
+          "source": [
+            {
+              "path": "fdapm/FDAPM.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/FDAPM.ZIP"
+                }
+              ],
+              "bytes": 67179,
+              "sha256": "bdda9abb631447508a659f1aec970079fe72b60a01c4e194255ffb34bfe77288"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/FDAPM.COM"
+          ]
+        },
+        {
+          "name": "Free FDISK 1.4.3",
+          "licence": "GPL-2.0-only",
+          "notice": "Free FDISK 1.4.3, by Brian E. Reifsnyder and Bernd Boeckmann. It is free software under the GNU General Public License, version 2, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "licences/GPL-2.0.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/KERNEL.ZIP"
+                },
+                {
+                  "zip": "DOC/KERNEL/COPYING"
+                }
+              ],
+              "bytes": 18330,
+              "sha256": "2ec21c4f10e9fc6bafbc619cf905424162a0b6443e482d599a6d0d7718e9ae58"
+            }
+          ],
+          "source": [
+            {
+              "path": "fdisk/FDISK.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/FDISK.ZIP"
+                }
+              ],
+              "bytes": 289712,
+              "sha256": "1f705c34586e3468769e0baf59342891ac4c2329bbe87a140fcb4902381ab10d"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/FDISK.EXE",
+            "FREEDOS/BIN/FDISK.INI"
+          ]
+        },
+        {
+          "name": "FORMAT 0.92a",
+          "licence": "GPL-2.0-or-later",
+          "notice": "FORMAT 0.92a, by Brian E. Reifsnyder. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "format/license.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/FORMAT.ZIP"
+                },
+                {
+                  "zip": "DOC/format/license.txt"
+                }
+              ],
+              "bytes": 18321,
+              "sha256": "61b65d8be67f0acb3a370ce0826c073b7c54a5c08b502ed6f7ffec94a300477f"
+            }
+          ],
+          "source": [
+            {
+              "path": "format/FORMAT.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/FORMAT.ZIP"
+                }
+              ],
+              "bytes": 194153,
+              "sha256": "80a7f0616fbe07ceb74c074bab2e79da880e6dd24cc588a43463a7182a312eae"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/FORMAT.EXE"
+          ]
+        },
+        {
+          "name": "MEM 1.12",
+          "licence": "GPL-2.0-or-later",
+          "notice": "MEM 1.12, by Joe Cosentino, maintained by Bart Oldeman. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "mem/LICENSE.TXT",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/MEM.ZIP"
+                },
+                {
+                  "zip": "DOC/MEM/LICENSE.TXT"
+                }
+              ],
+              "bytes": 18332,
+              "sha256": "da0eca0fb517ac939d167924c9d4b3f8750a6b7191932ef2cb145acfa624ac7e"
+            }
+          ],
+          "source": [
+            {
+              "path": "mem/MEM.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/MEM.ZIP"
+                }
+              ],
+              "bytes": 109131,
+              "sha256": "05608dc39dad9e89f4b783aae710b2ebeedbf0ffa5453d45d9484445fd752799"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/MEM.EXE"
+          ]
+        },
+        {
+          "name": "MORE 4.3a",
+          "licence": "GPL-2.0-or-later",
+          "notice": "MORE 4.3a, by Jim Hall. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "more/GPL-20.TXT",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/MORE.ZIP"
+                },
+                {
+                  "zip": "DOC/MORE/GPL-20.TXT"
+                }
+              ],
+              "bytes": 18324,
+              "sha256": "57c6c178e48290f954225a07873423b322a794a7bbd37487b31bec9c34a920d7"
+            }
+          ],
+          "source": [
+            {
+              "path": "more/MORE.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/MORE.ZIP"
+                }
+              ],
+              "bytes": 58023,
+              "sha256": "6c2861a0a4fdbbca726e677cb45cc7761d4ba7f6926c3e7c6903e03723ef5869"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/MORE.EXE"
+          ]
+        },
+        {
+          "name": "XCOPY 1.8b",
+          "licence": "GPL-2.0-or-later",
+          "notice": "XCOPY 1.8b, by Rene Ableidinger. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "xcopy/copying.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/XCOPY.ZIP"
+                },
+                {
+                  "zip": "DOC/XCOPY/copying.txt"
+                }
+              ],
+              "bytes": 18415,
+              "sha256": "bfdbab4e6fac5f6bc84ad321455ccb91b6287f47f987465fd378d03b743d5657"
+            }
+          ],
+          "source": [
+            {
+              "path": "xcopy/XCOPY.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/XCOPY.ZIP"
+                }
+              ],
+              "bytes": 84444,
+              "sha256": "aa8ab3742dd0dd1b31ff991b3ed9bdf65f4f11f0da2c6a22b321c3d1e58f995b"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/XCOPY.EXE"
+          ]
+        },
+        {
+          "name": "FreeDOS Helpers 1.3.6 (FASTHELP.BAT, SETLANG.BAT, WELCOME.BAT and its messages)",
+          "licence": "GPL-2.0-or-later",
+          "notice": "FreeDOS Helpers 1.3.6 (FASTHELP.BAT, by the FreeDOS developers. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "fdhelper/LICENSE.TXT",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/FDHELPER.ZIP"
+                },
+                {
+                  "zip": "SOURCE/FDHELPER/LICENSE.TXT"
+                }
+              ],
+              "bytes": 18024,
+              "sha256": "f48d8d68562b2b281a0d931f5cf57abe937e5ef30e421e103b8a313b53932379"
+            }
+          ],
+          "source": [
+            {
+              "path": "fdhelper/FDHELPER.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/FDHELPER.ZIP"
+                }
+              ],
+              "bytes": 24916,
+              "sha256": "5180fa61c70ccf9084504100728d79e1aeb6d0103d4787b9e8f1cedb5e1e12ec"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/FASTHELP.BAT",
+            "FREEDOS/BIN/SETLANG.BAT",
+            "FREEDOS/BIN/WELCOME.BAT",
+            "FREEDOS/NLS/WELCOME.DE",
+            "FREEDOS/NLS/WELCOME.EN",
+            "FREEDOS/NLS/WELCOME.EO",
+            "FREEDOS/NLS/WELCOME.ES",
+            "FREEDOS/NLS/WELCOME.FR",
+            "FREEDOS/NLS/WELCOME.NL",
+            "FREEDOS/NLS/WELCOME.SV",
+            "FREEDOS/NLS/WELCOME.TR"
+          ]
+        },
+        {
+          "name": "V8Power Tools 24.09.30, batch file utilities",
+          "licence": "MIT",
+          "notice": "V8Power Tools, copyright 2016-2024 Jerome Shidel. Its author releases it under the GNU GPL (any version), the BSD 3-Clause License and the MIT License at once; UGM passes it on under the MIT License, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "v8power/LICENSE.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/TOOLS/V8POWER.ZIP"
+                },
+                {
+                  "zip": "DOC/V8POWER/LICENSE"
+                }
+              ],
+              "bytes": 949,
+              "sha256": "2552594e9ae5bb18d0fa4b98b98e977cc48b2b1da347741b0276c76a8c73716c"
+            },
+            {
+              "path": "v8power/LICENSE.MIT.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/TOOLS/V8POWER.ZIP"
+                },
+                {
+                  "zip": "SOURCE/V8POWER/SOURCES.ZIP"
+                },
+                {
+                  "zip": "LICENSE.MIT"
+                }
+              ],
+              "bytes": 1075,
+              "sha256": "a9ad03b57e8a9dc5643c335dc6a651f3eb9d5dd00c88e45799b576bd67a6340c"
+            }
+          ],
+          "source": [
+            {
+              "path": "v8power/V8POWER.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/TOOLS/V8POWER.ZIP"
+                }
+              ],
+              "bytes": 270644,
+              "sha256": "f1378905558e07c9379bd0461043d869880440cc7a20429ce4472e12d36ac7e0"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/VASK.COM",
+            "FREEDOS/BIN/VCHOICE.COM",
+            "FREEDOS/BIN/VCLS.COM",
+            "FREEDOS/BIN/VCURSOR.COM",
+            "FREEDOS/BIN/VDELAY.COM",
+            "FREEDOS/BIN/VEACH.COM",
+            "FREEDOS/BIN/VECHO.COM",
+            "FREEDOS/BIN/VERRLVL.COM",
+            "FREEDOS/BIN/VFDUTIL.COM",
+            "FREEDOS/BIN/VFONT.COM",
+            "FREEDOS/BIN/VFRAME.COM",
+            "FREEDOS/BIN/VGOTOXY.COM",
+            "FREEDOS/BIN/VINFO.COM",
+            "FREEDOS/BIN/VLINE.COM",
+            "FREEDOS/BIN/VPAUSE.COM",
+            "FREEDOS/BIN/VPROGRES.COM",
+            "FREEDOS/BIN/VSTR.COM",
+            "FREEDOS/BIN/VTEST.COM"
+          ]
+        },
+        {
+          "name": "File Slicer 0.24 (SLICEREX.EXE and its messages)",
+          "licence": "BSD-2-Clause",
+          "notice": "File Slicer, copyright (c) 2019-2020 Jerome Shidel. It is under the BSD 2-Clause License, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "slicer/LICENSE.txt",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/ARCHIVER/SLICER.ZIP"
+                },
+                {
+                  "zip": "DOC/SLICER/LICENSE"
+                }
+              ],
+              "bytes": 1323,
+              "sha256": "0fe307992213e285ee0e53c9047bcf3d000339a2815ea31724b13019cb82423b"
+            }
+          ],
+          "source": [
+            {
+              "path": "slicer/SLICER.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/ARCHIVER/SLICER.ZIP"
+                }
+              ],
+              "bytes": 175499,
+              "sha256": "48598beb09e72548710b68e4699b51c16694a90801764328f12b5cb1cb2962a2"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/SLICEREX.EXE",
+            "FREEDOS/NLS/SLICER.DE",
+            "FREEDOS/NLS/SLICER.EN",
+            "FREEDOS/NLS/SLICER.ES",
+            "FREEDOS/NLS/SLICER.FR",
+            "FREEDOS/NLS/SLICER.SV",
+            "FREEDOS/NLS/SLICER.TR"
+          ]
+        },
+        {
+          "name": "FDBanner 1.1",
+          "licence": "MIT",
+          "notice": "FDBanner, by Jerome Shidel. It is under the MIT License, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "fdbanner/LICENSE.txt",
+              "from": "freedos_1_4_bonus",
+              "steps": [
+                {
+                  "zip": "FD14BNS.iso"
+                },
+                {
+                  "iso": "/PACKAGES/UTIL/FDBANNER.ZIP"
+                },
+                {
+                  "zip": "SOURCE/FDBANNER/SOURCES.ZIP"
+                },
+                {
+                  "zip": "LICENSE"
+                }
+              ],
+              "bytes": 1070,
+              "sha256": "7e0c92396f19e07287d87da035bba55ce7a484b43ad3670ac9989f7cf67e1c3b"
+            }
+          ],
+          "source": [
+            {
+              "path": "fdbanner/FDBANNER.ZIP",
+              "from": "freedos_1_4_bonus",
+              "steps": [
+                {
+                  "zip": "FD14BNS.iso"
+                },
+                {
+                  "iso": "/PACKAGES/UTIL/FDBANNER.ZIP"
+                }
+              ],
+              "bytes": 7301,
+              "sha256": "a2bd0afb2b60af0e8d8bb0dbf4bd7bf48cd7cfd69cfdf90d791a3fd0aa01abcf"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/FDBANNER.COM"
+          ]
+        },
+        {
+          "name": "Fonts of code pages 850, 857, 858 and 866: subsets of the fonts of CPIDOS 3.0a, in V8Power Tools' font format",
+          "licence": "GPL-2.0-or-later",
+          "notice": "Fonts of CPIDOS, by Henrique Peron; their subsets were made for the FreeDOS installer by Jerome Shidel. They are free software under the GNU General Public License, version 2 or (at your option) any later version, and they come with no warranty.",
+          "licence_files": [
+            {
+              "path": "cpidos/COPYING.TXT",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/CPIDOS.ZIP"
+                },
+                {
+                  "zip": "DOC/CPIDOS/COPYING.TXT"
+                }
+              ],
+              "bytes": 18326,
+              "sha256": "edc9945e0af7d456a06bd84a4492cff4cb2d47e046dc0c8a33a1690f6f500fc1"
+            }
+          ],
+          "source": [
+            {
+              "path": "cpidos/CPIDOS.ZIP",
+              "from": "freedos_1_4_live",
+              "steps": [
+                {
+                  "zip": "FD14LIVE.iso"
+                },
+                {
+                  "iso": "/PACKAGES/BASE/CPIDOS.ZIP"
+                }
+              ],
+              "bytes": 136412,
+              "sha256": "3a3daed5de2daf7ed39d0f3f8bb8b96ff23a79e2cda5622a1d8796d197261e7c"
+            }
+          ],
+          "holds": [
+            "FREEDOS/BIN/CP850.V8F",
+            "FREEDOS/BIN/CP857.V8F",
+            "FREEDOS/BIN/CP858.V8F",
+            "FREEDOS/BIN/CP866.V8F"
+          ]
+        },
+        {
+          "name": "The FreeDOS 1.4 installer for floppy disks (FDI-x86): its batch files, settings and messages, which are text in the form in which they are edited, and from which FDI Sources 1.4 also holds templates",
+          "licence": "GPL-1.0-or-later",
+          "notice": "The FreeDOS installer, copyright 2020-2022 Jerome Shidel. It is free software under the GNU General Public License, version 1 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "fdi/LICENSE.txt",
+              "from": "freedos_1_4_bonus",
+              "steps": [
+                {
+                  "zip": "FD14BNS.iso"
+                },
+                {
+                  "iso": "/PACKAGES/DEVEL/FDISRC.ZIP"
+                },
+                {
+                  "zip": "SOURCE/FDI-X86/LICENSE"
+                }
+              ],
+              "bytes": 123,
+              "sha256": "8870c526a3bace56f696e5d8aa3a6ca1d01afa55f3a34b0b4cec85749ac5ba1f"
+            },
+            {
+              "path": "fdi/LICENSE.V1.txt",
+              "from": "freedos_1_4_bonus",
+              "steps": [
+                {
+                  "zip": "FD14BNS.iso"
+                },
+                {
+                  "iso": "/PACKAGES/DEVEL/FDISRC.ZIP"
+                },
+                {
+                  "zip": "SOURCE/FDI-X86/LICENSE.V1"
+                }
+              ],
+              "bytes": 12857,
+              "sha256": "29ebf9a776f2ed3f6dca92387dd966336f09793a85f9e8642996b5be15b888b6"
+            }
+          ],
+          "source": [
+            {
+              "path": "fdi/FDISRC.ZIP",
+              "from": "freedos_1_4_bonus",
+              "steps": [
+                {
+                  "zip": "FD14BNS.iso"
+                },
+                {
+                  "iso": "/PACKAGES/DEVEL/FDISRC.ZIP"
+                }
+              ],
+              "bytes": 152625,
+              "sha256": "b42f3918148895f8ba137ec6a6bcc374793c7f2373ca8726083a3b68f3dfb63d"
+            }
+          ],
+          "holds": [
+            "SETUP.BAT",
+            "FDAUTO.BAT",
+            "FDCONFIG.SYS",
+            "FREEDOS/VERSION.FDI",
+            "FREEDOS/BIN/FDWRAPUP.BAT",
+            "FREEDOS/NLS/SETUP.DE",
+            "FREEDOS/NLS/SETUP.EN",
+            "FREEDOS/NLS/SETUP.ES",
+            "FREEDOS/NLS/SETUP.FR",
+            "FREEDOS/NLS/SETUP.SV",
+            "FREEDOS/NLS/SETUP.TR",
+            "FREEDOS/CONFIGS/AUTOEXEC.086",
+            "FREEDOS/CONFIGS/AUTOEXEC.186",
+            "FREEDOS/CONFIGS/AUTOEXEC.286",
+            "FREEDOS/CONFIGS/AUTOEXEC.DBX",
+            "FREEDOS/CONFIGS/AUTOEXEC.DEF",
+            "FREEDOS/CONFIGS/AUTOEXEC.VBX",
+            "FREEDOS/CONFIGS/CONFIG.086",
+            "FREEDOS/CONFIGS/CONFIG.186",
+            "FREEDOS/CONFIGS/CONFIG.286",
+            "FREEDOS/CONFIGS/CONFIG.DBX",
+            "FREEDOS/CONFIGS/CONFIG.DEF",
+            "FREEDOS/CONFIGS/CONFIG.VBX"
+          ]
+        }
+      ]
     }
   },
   "made": {
@@ -28,38 +1006,50 @@
     {
       "name": "A DOS game",
       "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, and FreeDOS runs your command from drive B, which holds the files of the folder you open.",
-      "roots": ["ibm_pc_xt"],
+      "roots": [
+        "ibm_pc_xt"
+      ],
       "command": "The command that starts the game from drive B, such as the name of its .COM or .EXE file; with none, DOS waits at drive B's prompt",
       "storages": {
-        "bios": { "file": "glabios" },
+        "bios": {
+          "served": "glabios"
+        },
         "drive_a": {
-          "file": "freedos",
-          "entry": "720k/x86BOOT.img",
+          "served": "freedos",
           "write": {
             "FDCONFIG.SYS": "FILES=20\r\nBUFFERS=20\r\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\r\n",
             "AUTOEXEC.BAT": "@echo off\r\nB:\r\n{command}\r\n"
           }
         },
-        "drive_b": { "folder": true }
+        "drive_b": {
+          "folder": true
+        }
       }
     },
     {
       "name": "A DOS game in 16 colours",
       "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, with UGM's own EGA BIOS for the Enhanced Graphics Adapter, and FreeDOS runs your command from drive B, which holds the files of the folder you open.",
-      "roots": ["ibm_pc_xt_ega"],
+      "roots": [
+        "ibm_pc_xt_ega"
+      ],
       "command": "The command that starts the game from drive B, such as the name of its .COM or .EXE file; with none, DOS waits at drive B's prompt",
       "storages": {
-        "bios": { "file": "glabios" },
-        "video_bios": { "made": "ega_bios" },
+        "bios": {
+          "served": "glabios"
+        },
+        "video_bios": {
+          "made": "ega_bios"
+        },
         "drive_a": {
-          "file": "freedos",
-          "entry": "720k/x86BOOT.img",
+          "served": "freedos",
           "write": {
             "FDCONFIG.SYS": "FILES=20\r\nBUFFERS=20\r\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\r\n",
             "AUTOEXEC.BAT": "@echo off\r\nB:\r\n{command}\r\n"
           }
         },
-        "drive_b": { "folder": true }
+        "drive_b": {
+          "folder": true
+        }
       }
     }
   ]

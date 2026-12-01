@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { crc32 } from 'node:zlib';
 import { chromium, devices, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
-import { machines } from '../web/build.ts';
+import { machines, servedMedium } from '../web/build.ts';
 import { declaredPolicy, staticPolicy } from '../web/site/pages.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
 import { CONSOLES, LEAST_SPEED } from './consoles.ts';
@@ -20,7 +20,7 @@ import { makeStorages, type FolderFile } from '../web/setup.ts';
 import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
-import { FREEDOS, GLABIOS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, drawFolder, keepFolder, TONE_SECONDS, toneFolder } from './ibmpc.ts';
+import { KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, drawFolder, keepFolder, TONE_SECONDS, toneFolder } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1146,7 +1146,7 @@ describe('the site', () => {
 // A DOS program in the IBM PC XT through the setup "A DOS game" (machines/ibmpc/setups.json): the person supplies the
 // files the setup names and opens a folder, and the page makes the disks and runs the machine. GLaBIOS and FreeDOS
 // are fetched from their publishers at test time, as the Node checks fetch them; the page sends nothing anywhere.
-describe('a DOS game, set up in the page from the files a person supplies and a folder they open', () => {
+describe('a DOS game, set up in the page from a folder a person opens, with the BIOS and DOS that UGM serves', () => {
   before(start);
 
   // Writes a folder's files under the scratch directory, and returns the folder's path.
@@ -1162,8 +1162,8 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
   // The setups of machines/ibmpc/setups.json, as the build makes them.
   const ibmpcSetups = () => machines().find((m) => m.name === 'ibmpc')!.setups!;
 
-  // Opens the IBM PC, chooses the setup, supplies the setup's files, opens the folder, gives the command, and starts
-  // the machine paused at its first tick. Returns the page.
+  // Opens the IBM PC, chooses the setup, opens the folder, gives the command, and starts the machine paused at its
+  // first tick: UGM serves the BIOS and DOS, so the folder is all that the person supplies. Returns the page.
   async function setUp(context: BrowserContext, folder: string, files: FolderFile[], command: string, setup = 'A DOS game') {
     const page = await openApp(context, '?machine=ibmpc');
     assert.equal(await page.isVisible('#setup-panel'), true);
@@ -1175,13 +1175,8 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
       await ready(page);
       await page.waitForFunction((x) => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === x, setup);
     }
-    for (const [id, url] of [['glabios', GLABIOS], ['freedos', FREEDOS]]) {
-      const bytes = await nodeEnv.fetch(url);
-      const path = join(scratch, url.split('/').at(-1)!);
-      writeFileSync(path, bytes);
-      await page.setInputFiles(`input[data-setup-file="${id}"]`, path);
-      await page.waitForSelector(`#setup li[data-file="${id}"][data-kept="true"]`);
-    }
+    assert.equal(await page.locator('input[data-setup-file]').count(), 0, 'the setup asks the person for no file');
+    for (const id of ['glabios', 'freedos']) await page.waitForSelector(`#setup li[data-served="${id}"][data-kept="true"]`);
     await page.setInputFiles('input[data-setup-folder]', writeFolder(folder, files));
     await page.waitForFunction((f) => document.getElementById('setup-folder')!.textContent!.startsWith(`${f}: `), folder);
     await page.fill('#setup-command', command);
@@ -1198,9 +1193,8 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
   async function nodeSession(files: FolderFile[], command: string, name = 'A DOS game'): Promise<Session> {
     const setups = ibmpcSetups();
     const setup = setups.setups.find((x) => x.name === name)!;
-    const supplied = new Map([['glabios', await nodeEnv.fetch(GLABIOS)], ['freedos', await nodeEnv.fetch(FREEDOS)]]);
     const s = new Session(machineDesign(setup.roots[0], 'ibmpc'), compiled);
-    const made = await makeStorages(setups, setup, (id) => supplied.get(id) ?? null, files, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+    const made = await makeStorages(setups, setup, () => null, async (id) => servedMedium(setups, id), files, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
     for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
     return s;
   }
@@ -1217,7 +1211,7 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
     assert.equal(await tickOf(page), target);
   };
 
-  test('a program in a folder runs as it runs in Node: it draws in 320 x 200 graphics, and the speaker sounds through the page', async () => {
+  test('a program in a folder runs as it runs in Node, with no file supplied but the folder: it draws in 320 x 200 graphics, and the speaker sounds through the page', async () => {
     const context = await technicalContext();
     await context.addInitScript(() => {
       const w = window as unknown as { taps: AnalyserNode[] };
@@ -1234,6 +1228,16 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
     });
     const page = await setUp(context, 'tone', toneFolder(), 'TONE');
     assert.match((await page.textContent('#setup-folder'))!, /^tone: 2 files; left out, as DOS cannot name them: Read me first\.txt\.$/);
+    // The panel shows what UGM serves: each medium, and each of its parts with links to its licence and its source,
+    // all on this site.
+    const setups = ibmpcSetups();
+    for (const [id, served] of Object.entries(setups.served)) {
+      const hrefs = await page.$$eval(`#setup li[data-served="${id}"] a`, (as) => as.map((a) => a.getAttribute('href')));
+      const want = [served.file, ...served.parts.flatMap((p) => [...p.licenceFiles, ...p.source])].map((f) => `${served.dir}/${f.path}`);
+      assert.deepEqual([...new Set(hrefs)].sort(), [...new Set(want)].sort(), id);
+      const text = (await page.textContent(`#setup li[data-served="${id}"]`))!;
+      for (const p of served.parts) assert.ok(text.includes(p.notice), `${id}: ${p.name}`);
+    }
     const ticks = 4772727 * TONE_SECONDS;
     await step(page, ticks);
     const { hash, values } = await stateAt(page, ticks);
@@ -1416,6 +1420,10 @@ describe('a DOS game, set up in the page from the files a person supplies and a 
     const s = await nodeSession(toneFolder(), 'TONE', 'A DOS game in 16 colours');
     s.run(ticks);
     assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
+    // The page opened again opens the setup the person last chose, not the description's first.
+    const again = await openApp(context, '?machine=ibmpc');
+    assert.equal(await again.inputValue('#setup-choice'), 'A DOS game in 16 colours');
+    assert.equal(await again.isVisible('#needs'), false);
     await context.close();
   });
 

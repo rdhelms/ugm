@@ -55,11 +55,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright-core install --with-deps chromium
-      # Corpora that checks fetch name fixed revisions, so a cached copy is valid for ever (src/evidence.ts).
+      # Corpora that checks fetch name fixed revisions, so a cached copy is valid for ever (src/evidence.ts); the files
+      # of served media that the build fetches are each pinned by SHA-256 (web/setup.ts), so they are too.
       - uses: actions/cache@v4
         with:
-          path: .cache/fetch
-          key: corpus-${{ hashFiles('checks/**', 'machines/*/claims.json') }}
+          path: |
+            .cache/fetch
+            .cache/served
+          key: corpus-${{ hashFiles('checks/**', 'machines/*/claims.json', 'machines/*/setups.json') }}
           restore-keys: corpus-
       # `npm test`, running only the tests of this part.
       - run: npm test

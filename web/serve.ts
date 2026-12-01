@@ -19,6 +19,9 @@ const TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
 };
 
+// A file's type: by its extension, or, for a served file (setup.ts), which a person downloads, bytes to save.
+const typeOf = (file: string): string | undefined => TYPES[extname(file)] ?? (file.split(sep).includes('served') ? 'application/octet-stream' : undefined);
+
 export type HeaderRule = { pattern: RegExp; headers: [string, string][] };
 
 // The rules of a _headers file: a line that starts in its first column is a path, in which `*` matches any run
@@ -52,7 +55,7 @@ export function serve(dir: string, port = 0): Promise<{ url: string; close: () =
   const fileAt = (path: string): string | null => {
     const file = normalize(join(dir, path));
     try {
-      return file.startsWith(dir + sep) && TYPES[extname(file)] !== undefined && statSync(file).isFile() ? file : null;
+      return file.startsWith(dir + sep) && typeOf(file) !== undefined && statSync(file).isFile() ? file : null;
     } catch {
       return null;
     }
@@ -84,7 +87,7 @@ export function serve(dir: string, port = 0): Promise<{ url: string; close: () =
       res.writeHead(404, headers).end();
       return;
     }
-    res.writeHead(found ? 200 : 404, { ...headers, 'content-type': TYPES[extname(file)] });
+    res.writeHead(found ? 200 : 404, { ...headers, 'content-type': typeOf(file) });
     if (req.method === 'HEAD') res.end();
     else createReadStream(file).pipe(res);
   });
