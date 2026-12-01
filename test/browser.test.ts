@@ -21,7 +21,7 @@ import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { pdfLines } from './manual.ts';
 import { machineDesign, root } from './load.ts';
-import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_SECONDS, kq4Answer, drawFolder, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel } from './ibmpc.ts';
+import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_SECONDS, kq4Answer, drawFolder, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1780,4 +1780,56 @@ describe('a DOS game in 256 colours, set up in the page', () => {
     assert.equal(await canvasPixel(page, 200, 100, vgaColour(vgaPixel(200, 100))), vgaColour(vgaPixel(200, 100)));
     await context.close();
   });
+});
+
+// The sound cards in the page: a program finds each card and plays a tone through it, as in Node; the page plays the
+// card's sound (and, for the Sound Blaster, each of its two) as an output of its own beside the speaker's.
+describe('a DOS game with a sound card, set up in the page', () => {
+  before(start);
+
+  for (const [setup, folder, command, outputs, rate] of [
+    ['A DOS game in 256 colours, with AdLib music', adlibFolder(), 'ADLIB', ['speaker', 'adlib'], 'adlib'],
+    ['A DOS game in 256 colours, with a Sound Blaster', sbFolder(), 'SB', ['speaker', 'fm', 'dsp'], 'dsp'],
+  ] as const) {
+    test(`the setup "${setup}" runs ${command}.COM as it runs in Node, and the page plays the card\'s tone`, async () => {
+      const context = await technicalContext();
+      await context.addInitScript(() => {
+        const w = window as unknown as { taps: { rate: number; analyser: AnalyserNode }[] };
+        w.taps = [];
+        const connect = AudioNode.prototype.connect as (this: AudioNode, ...a: unknown[]) => unknown;
+        AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
+          if (args[0] instanceof AudioDestinationNode) {
+            const analyser = this.context.createAnalyser();
+            connect.call(this, analyser);
+            w.taps.push({ rate: this.context.sampleRate, analyser });
+          }
+          return connect.apply(this, args);
+        } as typeof AudioNode.prototype.connect;
+      });
+      const page = await setUp(context, command.toLowerCase(), [...folder], command, setup);
+      const ticks = 4772727 * CARD_SECONDS;
+      await step(page, ticks);
+      const { hash } = await stateAt(page, ticks);
+      const s = await nodeSession([...folder], command, setup);
+      s.run(ticks);
+      assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
+      assert.deepEqual(s.info.audio.map((a) => a.name), [...outputs]);
+      // One audio context for each sound, made when the setup's machine opened, at each sound's rate; the card's tone
+      // reaches the card's.
+      const rates = s.info.audio.map((a) => Number(a.rate.num) / Number(a.rate.den));
+      await page.waitForFunction((n) => (window as unknown as { taps: unknown[] }).taps.length >= n, outputs.length);
+      const made = await page.evaluate((n) => (window as unknown as { taps: { rate: number }[] }).taps.slice(-n).map((t) => t.rate), outputs.length);
+      assert.deepEqual(made.map(Math.round), rates.map(Math.round));
+      const k = (outputs as readonly string[]).indexOf(rate);
+      await page.click('#run');
+      await page.waitForFunction(([n, k]) => {
+        const taps = (window as unknown as { taps: { analyser: AnalyserNode }[] }).taps;
+        const a = taps[taps.length - n + k].analyser;
+        const data = new Float32Array(a.fftSize);
+        a.getFloatTimeDomainData(data);
+        return data.some((x) => Math.abs(x) > 0.1);
+      }, [outputs.length, k], { timeout: 60_000 });
+      await context.close();
+    });
+  }
 });

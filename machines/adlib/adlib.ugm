@@ -1,0 +1,36 @@
+// The AdLib Music Synthesizer Card (Ad Lib Inc., 1987) in an 8-bit slot: a YM3812 (machines/ym3812) at port 388h
+// (writes the chip's address register; reads its status) and 389h (writes the register addressed), clocked at
+// 3.579545 MHz, the bus's 14.31818 MHz oscillator divided by 4. Its sample of 72 of those cycles is 288 cycles of the
+// oscillator, which are 96 ticks of the XT's 4.77 MHz clock (the oscillator divided by 3): `sample` is 1 in every 96th
+// tick, and `level` holds the chip's last sample (49,715.9 a second). The card raises no interrupt and uses no DMA.
+//
+// Source: the AdLib Music Synthesizer Card Programming Guide (Ad Lib Inc., 1987): its ports, and the way it gives for a
+// program to find the card, by starting timer 1 and reading its flag in the status. Reads of 389h are not answered.
+component adlib_card {
+  in addr: u20;
+  in data: u8;
+  in ior: u1;
+  in iow: u1;
+  out hit: u1;
+  out dout: u8;
+  out sample: u1;
+  out level: u16;
+  inst opl: ym3812;
+  reg div: u7;             // ticks since the chip's last sample
+
+  comb {
+    let p: u10 = addr[9:0];
+    opl.a0 = p[0];
+    opl.wr = iow == 1 && (p == 0x388 || p == 0x389);
+    opl.din = data;
+    opl.step = div == 95;
+    hit = ior == 1 && p == 0x388;
+    dout = opl.dout;
+    sample = div == 95;
+    level = opl.level;
+  }
+
+  tick {
+    div = div == 95 ? 7'd0 : div + 1;
+  }
+}

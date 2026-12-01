@@ -34,7 +34,7 @@ function pc(machine: string) {
   return { bindings, controls, held };
 }
 
-for (const machine of ['ibm_pc_xt', 'ibm_pc_xt_ega', 'ibm_pc_xt_vga']) {
+for (const machine of ['ibm_pc_xt', 'ibm_pc_xt_ega', 'ibm_pc_xt_vga', 'ibm_pc_xt_vga_adlib', 'ibm_pc_xt_vga_sb']) {
   test(`${machine}: the page binds each key by default to its place on the keyboard`, () => {
     const { bindings } = pc(machine);
     const keysOf = (b: Binding) => new Set([...(b.places ?? []), ...(b.key === null ? [] : [b.key])]);

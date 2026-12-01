@@ -1,0 +1,249 @@
+// The Sound Blaster 2.0 (Creative Labs, 1991) in an 8-bit slot, as its jumpers come: base port 220h, interrupt 7 and
+// DMA channel 1. Its YM3812 (machines/ym3812) is at 228h-229h and, as on the AdLib card, at 388h-389h, clocked as the
+// AdLib's is (machines/adlib: a sample every 96 ticks); its digital sound processor (sb_dsp) is at 226h (reset), 22Ah
+// (read data), 22Ch (write a command or its data; read: the write buffer's status) and 22Eh (read: the read buffer's
+// status, which also acknowledges the DSP's interrupt). The chip's samples and the DSP's are two outputs (`fm_level`,
+// `dsp_level`), which a machine gives the host as two sounds, each sampled when `sample` is 1: the card's amplifier sums
+// them in proportions that the guide does not give, so the description does not sum them.
+//
+// Source: the Sound Blaster Series Hardware Programming Guide (Creative Technology, 1993): its ports, the DSP's reset
+// and commands, and DSP version 2.01, the Sound Blaster 2.0's. The Sound Blaster 1.x is the same at these ports with
+// DSP version 1.05, whose commands are these less 1Ch, 48h, DAh and E0h. Not described: the C/MS chips that some
+// cards hold at 220h-223h, and the joystick port.
+component sound_blaster {
+  in addr: u20;
+  in data: u8;
+  in ior: u1;
+  in iow: u1;
+  in dack: u4;
+  in dma_iow: u1;
+  out hit: u1;
+  out dout: u8;
+  out irq: u1;             // interrupt request 7
+  out drq: u1;             // DMA request 1
+  out sample: u1;
+  out fm_level: u16;
+  out dsp_level: u16;
+  inst opl: ym3812;
+  inst dsp: sb_dsp;
+  reg div: u7;
+
+  comb {
+    let p: u10 = addr[9:0];
+    let fm: u1 = p == 0x228 || p == 0x229 || p == 0x388 || p == 0x389;
+    let dsp_port: u1 = p == 0x226 || p == 0x22A || p == 0x22C || p == 0x22E;
+    opl.a0 = p[0];
+    opl.wr = iow == 1 && fm;
+    opl.din = data;
+    opl.step = div == 95;
+    dsp.a = p[3:0];
+    dsp.rd = ior == 1 && dsp_port;
+    dsp.wr = iow == 1 && dsp_port;
+    dsp.din = data;
+    dsp.dack = dack[1];
+    dsp.dma_wr = dack[1] == 1 && dma_iow == 1;
+    hit = ior == 1 && (p == 0x228 || p == 0x388 || p == 0x22A || p == 0x22C || p == 0x22E);
+    dout = p[9:4] == 0x22 && p[3] == 1 && (p[2] | p[1]) == 1 ? dsp.dout : opl.dout;
+    irq = dsp.irq;
+    drq = dsp.drq;
+    sample = div == 95;
+    fm_level = opl.level;
+    dsp_level = dsp.level;
+  }
+
+  tick {
+    div = div == 95 ? 7'd0 : div + 1;
+  }
+}
+
+// The Sound Blaster's digital sound processor, at the offsets `a` of its base port: 6 reset, A read data, C write a
+// command or data (read: the write buffer's status), E the read buffer's status. One tick is one of the XT's 4.77 MHz
+// clocks (4,772,727 a second). Writes act on the rise of `wr`; a read's effect lands as the read ends.
+//
+//   reset     writing 1 to 6 holds the DSP in reset; writing 0 releases it, and RESET_TICKS later (100 us, the time the
+//             guide gives) its read buffer holds AAh.
+//   status    reading C gives bit 7 0: the DSP takes a byte at once (the guide's wait for bit 7 to clear, which the
+//             DSP's own timing makes on the original, is not described); reading E gives bit 7 1 when the read buffer
+//             holds a byte and acknowledges the interrupt. Bits 6..0 of both read 1.
+//   commands  10h n: the DAC plays n.  14h lo hi: plays lo + 256 hi + 1 bytes by DMA, one each sample period, and then
+//             interrupts.  1Ch: plays blocks of the block size by DMA, interrupting after each, until DAh.  40h t: the
+//             sample period is 256 - t microseconds.  48h lo hi: the block size is lo + 256 hi + 1.  D0h pauses DMA;
+//             D4h continues it.  D1h turns the speaker on, D3h off (off, the DAC is silent).  D8h: reads FFh when the
+//             speaker is on, else 00h.  DAh: the auto-initialize playing ends after its block.  E0h n: reads NOT n.
+//             E1h: reads the version, 02h then 01h.  F2h: interrupts.  20h: reads 80h (the ADC, of which nothing more
+//             is described).  Other commands are ignored.
+// Playing by DMA, at each sample period the DSP asks for a byte (`drq`) and the DAC plays the byte when the DMA
+// controller gives it (`dma_wr`). `level` is the DAC's output, (byte - 128) x 256, as two's complement.
+component sb_dsp {
+  in a: u4;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in dack: u1;
+  in dma_wr: u1;
+  out dout: u8;
+  out irq: u1;
+  out drq: u1;
+  out level: u16;
+
+  const RESET_TICKS: u10 = 477;
+  const SECOND: u32 = 4772727;
+
+  reg resetting: u1;       // held in reset
+  reg reset_wait: u10;     // ticks until AAh is ready
+  mem fifo: u8[2];         // the read buffer
+  reg held: u2;            // bytes it holds
+  reg cmd: u8;
+  reg need: u2;            // the command's data bytes still to come
+  reg first: u8;           // its first data byte
+  reg period: u32 = 1221818112; // a million times the ticks of a sample period: (256 - the time constant) x SECOND
+  reg block: u16;          // the block size less 1
+  reg count: u16;          // bytes left to play less 1
+  reg playing: u1;
+  reg auto: u1;
+  reg paused: u1;
+  reg speaker: u1;
+  reg dac: u8 = 0x80;
+  reg time: u32;           // a million times the ticks since the last sample period, less SECOND per period
+  reg want: u1;            // a byte is asked for
+  reg pending: u1;         // the interrupt is raised
+  reg wr_last: u1;
+  reg rd_last: u1;
+  reg dma_last: u1;
+
+  comb {
+    dout = a == 0xA ? fifo[0] : (a == 0xE ? cat(held != 0, 7'h7F) : 8'h7F);
+    irq = pending;
+    drq = want;
+    level = speaker == 1 ? cat(~dac[7], dac[6:0], 8'h00) : 16'd0;
+  }
+
+  proc put(x: u8) {
+    if held == 0 {
+      fifo[0] = x;
+      held = 1;
+    } else if held == 1 {
+      fifo[1] = x;
+      held = 2;
+    }
+  }
+
+  proc command(x: u8) {
+    if need != 0 {
+      need = need - 1;
+      if need == 1 {
+        first = x;
+        return;
+      }
+      let lo: u8 = need == 0 && (cmd == 0x14 || cmd == 0x48) ? first : x;
+      if cmd == 0x10 {
+        dac = x;
+      } else if cmd == 0x40 {
+        period = (32'd256 - zext(x, 32)) * SECOND;
+      } else if cmd == 0xE0 {
+        put(~x);
+      } else if cmd == 0x14 {
+        count = cat(x, lo);
+        playing = 1;
+        auto = 0;
+        paused = 0;
+      } else if cmd == 0x48 {
+        block = cat(x, lo);
+      }
+      return;
+    }
+    cmd = x;
+    if x == 0x10 || x == 0x40 || x == 0xE0 {
+      need = 1;
+    } else if x == 0x14 || x == 0x48 {
+      need = 2;
+    } else if x == 0x1C {
+      count = block;
+      playing = 1;
+      auto = 1;
+      paused = 0;
+    } else if x == 0xD0 {
+      paused = 1;
+    } else if x == 0xD4 {
+      paused = 0;
+    } else if x == 0xD1 {
+      speaker = 1;
+    } else if x == 0xD3 {
+      speaker = 0;
+    } else if x == 0xD8 {
+      put(speaker == 1 ? 8'hFF : 8'h00);
+    } else if x == 0xDA {
+      auto = 0;
+    } else if x == 0xE1 {
+      put(0x02);
+      put(0x01);
+    } else if x == 0xF2 {
+      pending = 1;
+    } else if x == 0x20 {
+      put(0x80);
+    }
+  }
+
+  tick {
+    if wr == 1 && wr_last == 0 {
+      if a == 6 {
+        if din[0] == 1 {
+          resetting = 1;
+          held = 0;
+          need = 0;
+          playing = 0;
+          paused = 0;
+          speaker = 0;
+          dac = 0x80;
+          want = 0;
+          pending = 0;
+        } else if resetting == 1 {
+          resetting = 0;
+          reset_wait = RESET_TICKS;
+        }
+      } else if a == 0xC && resetting == 0 {
+        command(din);
+      }
+    }
+    wr_last = wr;
+    if rd == 0 && rd_last == 1 {
+      if a == 0xA && held != 0 {
+        fifo[0] = fifo[1];
+        held = held - 1;
+      } else if a == 0xE {
+        pending = 0;
+      }
+    }
+    rd_last = rd;
+    if reset_wait != 0 {
+      reset_wait = reset_wait - 1;
+      if reset_wait == 0 {
+        put(0xAA);
+      }
+    }
+    // The sample period: every 256 - t microseconds.
+    if time + 1000000 >= period {
+      time = time + 1000000 - period;
+      if playing == 1 && paused == 0 {
+        want = 1;
+      }
+    } else {
+      time = time + 1000000;
+    }
+    if dma_wr == 1 && dma_last == 0 && dack == 1 && want == 1 {
+      want = 0;
+      dac = din;
+      if count == 0 {
+        pending = 1;
+        if auto == 1 {
+          count = block;
+        } else {
+          playing = 0;
+        }
+      } else {
+        count = count - 1;
+      }
+    }
+    dma_last = dma_wr;
+  }
+}

@@ -3,7 +3,7 @@
 // test time, the files of King's Quest I and III that a person's own copy holds, and DOS programs written with the assembler
 // of checks/asm86.ts, which are this project's own work and need no one's copy of anything.
 
-import { Asm, byte, mem } from '../checks/asm86.ts';
+import { Asm, byte, mem, word } from '../checks/asm86.ts';
 import type { OwnFile } from '../src/evidence.ts';
 import type { FolderFile } from '../web/setup.ts';
 
@@ -307,3 +307,132 @@ export const SQ3: OwnFile[] = [
 export const SQ3_KEYS: [number, number][] = [[102, 56]];
 export const SQ3_SECONDS = 175;
 export const SQ3_ROOM_1 = 'c20f207ac8737084a42b47f555f70a87714db5e3b789a724f7f4f1b375786792';
+
+// Writes `val` to the YM3812's register `reg` at ports 388h-389h, reading the status 6 times after the address and 35
+// times after the data, the waits the AdLib programming guide asks for: as a subroutine of a program, with AH the
+// register and AL the value; it leaves DX at 388h.
+function oplWrite(a: Asm): void {
+  a.label('opl').push('ax').mov('dx', 0x388).mov('al', 'ah').out('dx', 'al');
+  a.mov('cx', 6).label('opl_a').in('al', 'dx').j('loop', 'opl_a');
+  a.pop('ax').inc('dx').out('dx', 'al').dec('dx');
+  a.mov('cx', 35).label('opl_d').in('al', 'dx').j('loop', 'opl_d').ret();
+}
+
+// The colour of every pixel that ADLIB.COM and SB.COM leave in the VGA's mode 13h: 2 when they found the card as its
+// documentation says, else 1.
+export const FOUND = 2;
+
+// ADLIB.COM: finds an AdLib card as its programming guide says: it clears both timers' flags (register 4 = 60h, then
+// 80h), reads the status (its bits 7..5 must be 0), starts timer 1 at FFh (register 2 = FFh, register 4 = 21h), waits
+// at least 80 us (200 reads of the status), reads the status again (its bits 7..5 must be C0h, timer 1 overflowed),
+// and clears the flags again. Then it plays A at 440 Hz (block 4, frequency number 244h) on channel 0, its carrier a
+// sine of attack rate 15 that holds, its modulator at the least level (total level 63), sets the VGA's mode 13h and
+// fills the screen with FOUND, or 1 when the card was not found; then waits.
+export function adlibProgram(): Uint8Array {
+  const a = new Asm(0x100);
+  const w = (reg: number, val: number) => a.mov('ax', (reg << 8) | val).call('opl');
+  w(4, 0x60);
+  w(4, 0x80);
+  a.in('al', 'dx').mov('bl', 'al');
+  w(2, 0xFF);
+  w(4, 0x21);
+  a.mov('cx', 200).label('delay').in('al', 'dx').j('loop', 'delay');
+  a.in('al', 'dx').mov('bh', 'al');
+  w(4, 0x60);
+  w(4, 0x80);
+  a.and('bl', 0xE0).j('jnz', 'fail').and('bh', 0xE0).cmp('bh', 0xC0).j('jne', 'fail');
+  for (const [reg, val] of [[0x20, 0x01], [0x23, 0x01], [0x40, 0x3F], [0x43, 0x00], [0x60, 0xF0], [0x63, 0xF0], [0x80, 0x00], [0x83, 0x00], [0xC0, 0x00], [0xA0, 0x44], [0xB0, 0x32]]) w(reg, val);
+  a.mov('al', FOUND).jmp('mark');
+  a.label('fail').mov('al', 1);
+  a.label('mark').push('ax').mov('ax', 0x0013).int(0x10).pop('ax');
+  a.mov('dx', 0xA000).mov('es', 'dx').xor('di', 'di').mov('cx', 64000).cld().rep().stosb();
+  a.label('wait').jmp('wait');
+  oplWrite(a);
+  return a.build();
+}
+export const adlibFolder = (): FolderFile[] => [{ path: 'ADLIB.COM', bytes: adlibProgram() }];
+
+// SB.COM: finds a Sound Blaster at 220h as Creative's hardware programming guide says, and plays digital sound by DMA.
+// It resets the DSP (1, then 0, to 226h), waits for its read buffer (bit 7 of 22Eh) and reads AAh from 22Ah; asks for
+// the version (E1h) and reads 02h and 01h; sets its interrupt's handler (interrupt 7, vector 0Fh: it reads 22Eh to
+// acknowledge, counts each interrupt in the word at 0000:04F0, and ends the interrupt at the 8259) and unmasks it; turns
+// the speaker on (D1h); sets the sample period to 125 us (40h, 131: 8000 samples a second); fills 8000 bytes, that no
+// 64 KB boundary crosses, with a 500 Hz square wave (8 bytes of C0h, then 8 of 40h); sets DMA channel 1 to read them
+// again and again (mode 59h, its page at 83h); and plays them as blocks of 4000 bytes (48h, then 1Ch), so that the DSP
+// interrupts twice a second. It sets the VGA's mode 13h and fills the screen with FOUND, or 1 when the DSP did not
+// answer as the guide says; then waits.
+export const SB_IRQ_COUNT = 0x4F0;
+export function sbProgram(): Uint8Array {
+  const a = new Asm(0x100);
+  const dspOut = (v: number) => a.mov('al', v).call('dsp_w');
+  // Reset: 1 to 226h, at least 3 us, then 0.
+  a.mov('dx', 0x226).mov('al', 1).out('dx', 'al').in('al', 'dx').in('al', 'dx').in('al', 'dx').mov('al', 0).out('dx', 'al');
+  a.call('dsp_r').cmp('al', 0xAA).j('jne', 'fail_near');
+  dspOut(0xE1);
+  a.call('dsp_r').cmp('al', 0x02).j('jne', 'fail_near');
+  a.call('dsp_r').cmp('al', 0x01).j('je', 'found');
+  a.label('fail_near').jmp('fail');
+  a.label('found');
+  // The handler of interrupt 7.
+  a.cli().xor('ax', 'ax').mov('es', 'ax').mov(word(mem('', SB_IRQ_COUNT, 'es')), 'ax');
+  a.db(0xBA).dwLabel('isr').mov(word(mem('', 0x3C, 'es')), 'dx').mov('dx', 'cs').mov(word(mem('', 0x3E, 'es')), 'dx');
+  a.in('al', 0x21).and('al', 0x7F).out(0x21, 'al').sti();
+  dspOut(0xD1);
+  dspOut(0x40);
+  dspOut(131);
+  // The buffer's linear address in BX (its 64 KB page) and AX, moved to the next page if 8000 bytes would cross it.
+  a.mov('ax', 'cs').mov('bx', 'ax').mov('cl', 4).shl('ax', 'cl').mov('cl', 12).shr('bx', 'cl');
+  a.db(0x05).dwLabel('buf').j('jnc', 'no_carry').inc('bx').label('no_carry'); // ADD AX, offset buf
+  a.mov('dx', 'ax').add('dx', 8000).j('jnc', 'placed').xor('ax', 'ax').inc('bx').label('placed');
+  a.push('ax').push('bx');
+  // Fill it, through ES:DI.
+  a.mov('dx', 'bx').mov('cl', 12).shl('dx', 'cl').mov('si', 'ax').mov('cl', 4).shr('si', 'cl').or('dx', 'si').mov('es', 'dx');
+  a.mov('di', 'ax').and('di', 15).cld().mov('bp', 500);
+  a.label('fill').mov('cx', 8).mov('al', 0xC0).rep().stosb().mov('cx', 8).mov('al', 0x40).rep().stosb().dec('bp').j('jnz', 'fill');
+  // DMA channel 1: masked, mode 59h (single, auto-initialize, read from memory), address, count 7999, page; unmasked.
+  a.pop('bx').pop('ax');
+  a.mov('dx', 'ax').mov('al', 0x05).out(0x0A, 'al').out(0x0C, 'al').mov('al', 0x59).out(0x0B, 'al');
+  a.mov('al', 'dl').out(0x02, 'al').mov('al', 'dh').out(0x02, 'al');
+  a.mov('al', 7999 & 0xFF).out(0x03, 'al').mov('al', 7999 >> 8).out(0x03, 'al');
+  a.mov('al', 'bl').out(0x83, 'al').mov('al', 0x01).out(0x0A, 'al');
+  dspOut(0x48);
+  dspOut(3999 & 0xFF);
+  dspOut(3999 >> 8);
+  dspOut(0x1C);
+  a.mov('al', FOUND).jmp('mark');
+  a.label('fail').mov('al', 1);
+  a.label('mark').push('ax').mov('ax', 0x0013).int(0x10).pop('ax');
+  a.mov('dx', 0xA000).mov('es', 'dx').xor('di', 'di').mov('cx', 64000).cld().rep().stosb();
+  a.label('wait').jmp('wait');
+  // Writes AL to the DSP once its write buffer is free (bit 7 of 22Ch clear).
+  a.label('dsp_w').push('ax').mov('dx', 0x22C).label('dsp_w_busy').in('al', 'dx').test('al', 0x80).j('jnz', 'dsp_w_busy');
+  a.pop('ax').out('dx', 'al').ret();
+  // Reads a byte of the DSP into AL once its read buffer holds one (bit 7 of 22Eh set), or FFh after 65535 tries.
+  a.label('dsp_r').mov('dx', 0x22E).mov('cx', 0xFFFF).label('dsp_r_wait').in('al', 'dx').test('al', 0x80).j('jnz', 'dsp_r_ready');
+  a.j('loop', 'dsp_r_wait').mov('al', 0xFF).ret();
+  a.label('dsp_r_ready').mov('dx', 0x22A).in('al', 'dx').ret();
+  a.label('isr').push('ax').push('dx').push('ds').xor('ax', 'ax').mov('ds', 'ax').inc(word(mem('', SB_IRQ_COUNT)));
+  a.mov('dx', 0x22E).in('al', 'dx').mov('al', 0x20).out(0x20, 'al').pop('ds').pop('dx').pop('ax').iret();
+  a.label('buf');
+  return a.build();
+}
+export const sbFolder = (): FolderFile[] => [{ path: 'SB.COM', bytes: sbProgram() }];
+
+// How many seconds ADLIB.COM and SB.COM take to have found their card and be playing, from power on, with their
+// setups.
+export const CARD_SECONDS = 26;
+
+// King's Quest IV on the setup "A DOS game in 256 colours, with AdLib music", with its own RESOURCE.CFG (ADL.DRV):
+// answered as on the VGA alone (KQ4_ASKED), and Enter at KQ4_FIRST_TIME seconds answers "Is this your first time
+// playing King's Quest IV?" with its first button; then its music plays through the AdLib card in the seconds
+// KQ4_MUSIC.
+export const KQ4_FIRST_TIME = 86;
+export const KQ4_MUSIC: [number, number] = [90, 95];
+
+// Space Quest III on the setup "A DOS game in 256 colours, with a Sound Blaster", with its own RESOURCE.CFG
+// (SNDBLAST.DRV, which is the same file as its ADL.DRV and plays the YM3812 at 388h): Sierra's logo's music plays in
+// the seconds SQ3_MUSIC.
+export const SQ3_MUSIC: [number, number] = [60, 65];
+
+// The least loudness, of the 32,768 of a 16-bit sample, that a sound must reach to count as heard.
+export const HEARD = 1000;

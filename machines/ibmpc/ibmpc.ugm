@@ -1,7 +1,10 @@
 // The IBM PC XT (5160): an 8088 at 4.77 MHz, 640 KiB of memory, the BIOS ROM the person supplies at FE000h-FFFFFh,
 // the chips of the system board at their ports, wired as IBM wired them, and expansion slots with a video card (a
 // Color Graphics Adapter in ibm_pc_xt, an Enhanced Graphics Adapter in ibm_pc_xt_ega, a Video Graphics Array on an
-// 8-bit card in ibm_pc_xt_vga) and an ATA hard disk card.
+// 8-bit card in ibm_pc_xt_vga) and an ATA hard disk card; ibm_pc_xt_vga_adlib adds an AdLib card and
+// ibm_pc_xt_vga_sb a Sound Blaster. Each source of sound (the speaker, and each sound a card makes) is a `host audio`
+// of its own, which the host plays: the description mixes no two of them (the speaker and a card's output are apart in
+// the original too; machines/soundblaster says why its card's two sounds are apart).
 //
 // Source: the IBM Personal Computer XT Technical Reference (1983): the memory and port maps, the system board's
 // wiring of its chips, the DIP switches, and the keyboard interface. One tick is one clock of the processor; the
@@ -34,18 +37,27 @@
 //
 // Not described yet: IBM's own fixed disk adapter, the 8087, the parity checks, and other cards.
 
-// The slots: the processor's accesses as the 8-bit expansion bus gives them to the cards (`isa_*`, which a DMA cycle
-// does not drive), and the answer of the card that answers a read (`card_hit`, `card_dout`).
+// The slots: the processor's accesses as the 8-bit expansion bus gives them to the cards (`isa_*`), and the answer of
+// the card that answers a read (`card_hit`, `card_dout`); the interrupt requests that cards raise (`card_irq`, bit n
+// IRQ n; the bus carries IRQ 2 to 7) and their DMA requests (`card_drq`, bit n DRQ n; the bus carries DRQ 1 to 3).
+// In a DMA transfer for a card, `isa_dack` names the channel, `isa_data` holds the byte read from memory while
+// `isa_dma_iow` is 1 (the card takes it), and the card gives the byte for memory as `card_dout` while `isa_dma_ior`
+// is 1; `isa_ior` and `isa_iow` are the processor's alone.
 component xt_board {
   in keys: u84;
   in card_hit: u1;
   in card_dout: u8;
+  in card_irq: u8;
+  in card_drq: u4;
   out isa_addr: u20;
   out isa_data: u8;
   out isa_ior: u1;
   out isa_iow: u1;
   out isa_memr: u1;
   out isa_memw: u1;
+  out isa_dack: u4;
+  out isa_dma_ior: u1;
+  out isa_dma_iow: u1;
   out sample: u1;          // 1 in the tick that ends each span of 108 ticks: `level` holds that span's sample
   out level: u16;
   inst cpu: i8088;
@@ -120,7 +132,7 @@ component xt_board {
     dma.rd = ior && p < 0x20;
     dma.wr = iow && p < 0x20;
     dma.din = d;
-    dma.dreq = cat(1'b0, fdc.drq, 1'b0, refresh);
+    dma.dreq = cat(card_drq[3], fdc.drq | card_drq[2], card_drq[1], refresh);
     dma.hlda = cpu.hlda;
 
     pic.a0 = p[0];
@@ -128,7 +140,7 @@ component xt_board {
     pic.wr = iow && in_range(p, 0x20, 0x3F);
     pic.din = d;
     pic.inta = cpu.inta;
-    pic.ir = cat(1'b0, fdc.irq, 4'b0000, kfull, pit.outs[0]);
+    pic.ir = cat(card_irq[7], fdc.irq | card_irq[6], card_irq[5:2], kfull, pit.outs[0]);
 
     pit.a = p[1:0];
     pit.rd = ior && in_range(p, 0x40, 0x5F);
@@ -145,22 +157,27 @@ component xt_board {
     ppi.pb_in = 0xFF;
     ppi.pc_in = cat(2'b00, pit.outs[2], 1'b0, ppi.pb[3] == 1 ? SW1[7:4] : SW1[3:0]);
 
+    // The DMA's address: its page register's 4 bits above its 16.
+    let dch: u2 = dma.dack[1] == 1 ? 1 : (dma.dack[2] == 1 ? 2 : (dma.dack[3] == 1 ? 3 : 0));
+    let dphys: u20 = cat(page[dch], dma.addr);
+    let dma_byte: u8 = dphys < 0xA0000 ? ram[dphys] : 8'hFF;
+
     isa_addr = a;
-    isa_data = d;
+    isa_data = dma.aen == 1 ? dma_byte : d;
     isa_ior = ior;
     isa_iow = iow;
     isa_memr = cpu.rd == 1 && cpu.io == 0;
     isa_memw = cpu.wr == 1 && cpu.io == 0;
+    isa_dack = cat(dma.dack[3], 1'b0, dma.dack[1], 1'b0);
+    isa_dma_ior = dma.ior;
+    isa_dma_iow = dma.iow;
     sample = span == 107;
     level = heard;
 
-    // The DMA's address: its page register's 4 bits above its 16.
-    let dch: u2 = dma.dack[1] == 1 ? 1 : (dma.dack[2] == 1 ? 2 : (dma.dack[3] == 1 ? 3 : 0));
-    let dphys: u20 = cat(page[dch], dma.addr);
     fdc.a = p[2:0];
     fdc.rd = ior && in_range(p, 0x3F0, 0x3F7);
     fdc.wr = iow && in_range(p, 0x3F0, 0x3F7);
-    fdc.din = dma.aen == 1 ? (dphys < 0xA0000 ? ram[dphys] : 8'hFF) : d;
+    fdc.din = dma.aen == 1 ? dma_byte : d;
     fdc.dack = dma.dack[2];
     fdc.dma_wr = dma.iow;
     fdc.tc = dma.tc;
@@ -227,8 +244,8 @@ component xt_board {
     // A DMA transfer to memory: the byte the device drives during its acknowledge.
     let dch: u2 = dma.dack[1] == 1 ? 1 : (dma.dack[2] == 1 ? 2 : (dma.dack[3] == 1 ? 3 : 0));
     let dphys: u20 = cat(page[dch], dma.addr);
-    if dma.memw == 1 && dphys < 0xA0000 && dma.dack[2] == 1 {
-      ram[dphys] = fdc.dout;
+    if dma.memw == 1 && dphys < 0xA0000 && dma.dack[3:1] != 0 {
+      ram[dphys] = dma.dack[2] == 1 ? fdc.dout : card_dout;
     }
     if cpu.wr == 1 && cpu.io == 1 {
       if in_range(p, 0x80, 0x9F) {
@@ -373,6 +390,8 @@ component ibm_pc_xt {
     disk_card.memr = board.isa_memr;
     board.card_hit = card.hit || disk_card.hit;
     board.card_dout = card.hit == 1 ? card.dout : disk_card.dout;
+    board.card_irq = 0;
+    board.card_drq = 0;
   }
 }
 
@@ -418,6 +437,8 @@ component ibm_pc_xt_ega {
     disk_card.memr = board.isa_memr;
     board.card_hit = card.hit || disk_card.hit;
     board.card_dout = card.hit == 1 ? card.dout : disk_card.dout;
+    board.card_irq = 0;
+    board.card_drq = 0;
   }
 }
 
@@ -461,5 +482,112 @@ component ibm_pc_xt_vga {
     disk_card.memr = board.isa_memr;
     board.card_hit = card.hit || disk_card.hit;
     board.card_dout = card.hit == 1 ? card.dout : disk_card.dout;
+    board.card_irq = 0;
+    board.card_drq = 0;
+  }
+}
+
+// The IBM PC XT with a Video Graphics Array, an ATA hard disk card, and an AdLib card (machines/adlib), whose music
+// is a sound of its own beside the speaker's.
+component ibm_pc_xt_vga_adlib {
+  in keys: u84;
+  inst board: xt_board;
+  inst card: vga;
+  inst disk_card: ata_card;
+  inst sound_card: adlib_card;
+
+  host clock main(ticks = 4772727);
+  // The picture's size and its pixels' shape change with the mode: the card gives them in each frame (machines/vga).
+  host video screen(memory = card.screen, width = 640, height = 480, frame = card.frame, shown_width = card.columns,
+    shown_height = card.rows, pixel_shape = [card.across, card.down]);
+  host audio speaker(samples = 4772727, seconds = 108, strobe = board.sample, channels = [board.level]);
+  host audio adlib(samples = 4772727, seconds = 96, strobe = sound_card.sample, channels = [sound_card.level]);
+  host media bios(memory = board.bios);
+  host media video_bios(memory = card.rom);
+  host media drive_a(memory = board.fdc.disk0, optional = 1);
+  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media disk_bios(memory = disk_card.rom, optional = 1);
+  host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
+  host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
+  host places keyboard83(input = keys, usages = xt_board.PLACES);
+  host places enhanced(input = keys, usages = xt_board.ENHANCED);
+  host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
+
+  comb {
+    board.keys = keys;
+    card.addr = board.isa_addr;
+    card.data = board.isa_data;
+    card.ior = board.isa_ior;
+    card.iow = board.isa_iow;
+    card.memr = board.isa_memr;
+    card.memw = board.isa_memw;
+    disk_card.addr = board.isa_addr;
+    disk_card.data = board.isa_data;
+    disk_card.ior = board.isa_ior;
+    disk_card.iow = board.isa_iow;
+    disk_card.memr = board.isa_memr;
+    sound_card.addr = board.isa_addr;
+    sound_card.data = board.isa_data;
+    sound_card.ior = board.isa_ior;
+    sound_card.iow = board.isa_iow;
+    board.card_hit = card.hit || disk_card.hit || sound_card.hit;
+    board.card_dout = card.hit == 1 ? card.dout : (disk_card.hit == 1 ? disk_card.dout : sound_card.dout);
+    board.card_irq = 0;
+    board.card_drq = 0;
+  }
+}
+
+// The IBM PC XT with a Video Graphics Array, an ATA hard disk card, and a Sound Blaster 2.0 (machines/soundblaster) on
+// interrupt 7 and DMA channel 1, whose FM music and digital sound are two sounds of their own beside the speaker's.
+component ibm_pc_xt_vga_sb {
+  in keys: u84;
+  inst board: xt_board;
+  inst card: vga;
+  inst disk_card: ata_card;
+  inst sound_card: sound_blaster;
+
+  host clock main(ticks = 4772727);
+  // The picture's size and its pixels' shape change with the mode: the card gives them in each frame (machines/vga).
+  host video screen(memory = card.screen, width = 640, height = 480, frame = card.frame, shown_width = card.columns,
+    shown_height = card.rows, pixel_shape = [card.across, card.down]);
+  host audio speaker(samples = 4772727, seconds = 108, strobe = board.sample, channels = [board.level]);
+  host audio fm(samples = 4772727, seconds = 96, strobe = sound_card.sample, channels = [sound_card.fm_level]);
+  host audio dsp(samples = 4772727, seconds = 96, strobe = sound_card.sample, channels = [sound_card.dsp_level]);
+  host media bios(memory = board.bios);
+  host media video_bios(memory = card.rom);
+  host media drive_a(memory = board.fdc.disk0, optional = 1);
+  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media disk_bios(memory = disk_card.rom, optional = 1);
+  host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
+  host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
+  host places keyboard83(input = keys, usages = xt_board.PLACES);
+  host places enhanced(input = keys, usages = xt_board.ENHANCED);
+  host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
+
+  comb {
+    board.keys = keys;
+    card.addr = board.isa_addr;
+    card.data = board.isa_data;
+    card.ior = board.isa_ior;
+    card.iow = board.isa_iow;
+    card.memr = board.isa_memr;
+    card.memw = board.isa_memw;
+    disk_card.addr = board.isa_addr;
+    disk_card.data = board.isa_data;
+    disk_card.ior = board.isa_ior;
+    disk_card.iow = board.isa_iow;
+    disk_card.memr = board.isa_memr;
+    sound_card.addr = board.isa_addr;
+    sound_card.data = board.isa_data;
+    sound_card.ior = board.isa_ior;
+    sound_card.iow = board.isa_iow;
+    sound_card.dack = board.isa_dack;
+    sound_card.dma_iow = board.isa_dma_iow;
+    board.card_hit = card.hit || disk_card.hit || sound_card.hit;
+    board.card_dout = card.hit == 1 ? card.dout : (disk_card.hit == 1 ? disk_card.dout : sound_card.dout);
+    board.card_irq = cat(sound_card.irq, 7'd0);
+    board.card_drq = cat(2'b00, sound_card.drq, 1'b0);
   }
 }

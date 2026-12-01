@@ -15,7 +15,7 @@ import { allFiles, blank720k, blankHardDisk, readFile, writeFile } from '../web/
 import { folderFiles, makeStorages, optionRom, parseSetups } from '../web/setup.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
-import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_QUESTION, KQ4_SECONDS, kq4Answer, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel } from './ibmpc.ts';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_QUESTION, KQ4_SECONDS, kq4Answer, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC } from './ibmpc.ts';
 import { egaBios, vgaBios } from '../checks/egabios.ts';
 import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
@@ -471,4 +471,77 @@ test('King\'s Quest IV, with its own RESOURCE.CFG, runs on Sierra\'s SCI interpr
   assert.equal(rgbaHash(s, SECOND * KQ4_ASKED), KQ4_QUESTION, 'the question');
   typeOn(s, `${kq4Answer(await pdfLines(card))}\r`);
   assert.equal(rgbaHash(s, Math.round(SECOND * KQ4_SECONDS) - s.tick), KQ4_PAST, 'Sierra\'s logo, past the question');
+});
+
+// Upward crossings of zero in a sound's samples.
+const rises = (x: Int32Array) => x.reduce((n, v, i) => n + (i > 0 && x[i - 1] < 0 && v >= 0 ? 1 : 0), 0);
+
+// A setup's machine running a folder's command for `seconds` from power on; `shown` is the colour index of the VGA's
+// first pixel in mode 13h.
+async function cardRunFor(name: string, folder: import('../web/setup.ts').FolderFile[], command: string, seconds: number) {
+  const { setups, supplied, served } = await dosSetup(name);
+  const setup = setups.setups.find((x) => x.name === name)!;
+  const s = new Session(machineDesign(setup.roots[0], 'ibmpc'), compiled);
+  const made = await makeStorages(setups, setup, supplied, served, folder, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  for (const [n, bytes] of Object.entries(made)) s.load(n, bytes);
+  s.run(SECOND * seconds);
+  const shown = Number(s.machine.memValue(s.machine.memSlot('card.vram'), 0));
+  return { s, shown };
+}
+const cardRun = (name: string, folder: import('../web/setup.ts').FolderFile[], command: string) => cardRunFor(name, folder, command, CARD_SECONDS);
+
+test('a DOS program finds the AdLib card by its timers, as the AdLib programming guide says, and plays 440 Hz through the YM3812, a sound of the machine beside the speaker\'s', async () => {
+  const { s, shown } = await cardRun('A DOS game in 256 colours, with AdLib music', adlibFolder(), 'ADLIB');
+  assert.equal(shown, FOUND, 'the timer test found the card');
+  assert.deepEqual(s.info.audio.map((a) => [a.name, Number(a.rate.num) / Number(a.rate.den)]), [['speaker', 4772727 / 108], ['adlib', 4772727 / 96]]);
+  const out = s.run(SECOND / 2).audio.find((a) => a.name === 'adlib')!.channels[0];
+  assert.ok(Math.abs(rises(out) - 220) <= 1, `${rises(out)} rises in half a second`);
+  assert.ok(Math.max(...out) > 2000, 'it is not silent');
+});
+
+test('the same program finds no AdLib card on the PC that has none', async () => {
+  assert.equal((await cardRun('A DOS game in 256 colours', adlibFolder(), 'ADLIB')).shown, 1);
+});
+
+test('a DOS program finds the Sound Blaster as Creative\'s guide says (the DSP\'s reset gives AAh, its version is 2.01) and plays 500 Hz by DMA on channel 1, interrupting on IRQ 7 after each block of 4000 bytes; it finds the AdLib\'s timers there too', async () => {
+  const { s, shown } = await cardRun('A DOS game in 256 colours, with a Sound Blaster', sbFolder(), 'SB');
+  assert.equal(shown, FOUND, 'the DSP answered as the guide says');
+  assert.deepEqual(s.info.audio.map((a) => a.name), ['speaker', 'fm', 'dsp']);
+  const ram = s.machine.memSlot('board.ram');
+  const count = () => Number(s.machine.memValue(ram, SB_IRQ_COUNT)) | (Number(s.machine.memValue(ram, SB_IRQ_COUNT + 1)) << 8);
+  const before = count();
+  const out = s.run(SECOND / 2).audio.find((a) => a.name === 'dsp')!.channels[0];
+  assert.ok(Math.abs(rises(out) - 250) <= 1, `${rises(out)} rises in half a second`);
+  assert.deepEqual([Math.min(...out), Math.max(...out)], [-0x4000, 0x4000], 'bytes 40h and C0h through the 8-bit DAC');
+  s.run(SECOND * 1.5);
+  assert.equal(count() - before, 4, 'two interrupts a second');
+  assert.equal((await cardRun('A DOS game in 256 colours, with a Sound Blaster', adlibFolder(), 'ADLIB')).shown, FOUND);
+});
+
+test('the same program finds no Sound Blaster on the PC with only an AdLib card', async () => {
+  assert.equal((await cardRun('A DOS game in 256 colours, with AdLib music', sbFolder(), 'SB')).shown, 1);
+});
+
+// The loudest sample of a sound, from 0 to 32,768.
+const loudest = (x: Int32Array) => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+
+test('Space Quest III, with its own RESOURCE.CFG, plays its music through the Sound Blaster\'s YM3812 with SNDBLAST.DRV (needs a copy)', async (t) => {
+  const files = await ownFolder(SQ3);
+  if (!files) return t.skip('this host holds no copy of Space Quest III');
+  const { s } = await cardRunFor('A DOS game in 256 colours, with a Sound Blaster', files, 'SIERRA', SQ3_MUSIC[0]);
+  const heard = s.run(SECOND * (SQ3_MUSIC[1] - SQ3_MUSIC[0])).audio;
+  assert.ok(loudest(heard.find((a) => a.name === 'fm')!.channels[0]) > HEARD, 'the card\'s FM sound is not silent');
+});
+
+test('King\'s Quest IV, with its own RESOURCE.CFG, plays its music through the AdLib card with ADL.DRV, once its copy-protection question is answered from the reference card (needs a copy)', async (t) => {
+  const files = await ownFolder(KQ4);
+  const card = await nodeEnv.own(KQ4_CARD);
+  if (!files || !card) return t.skip('this host holds no copy of King\'s Quest IV and its reference card');
+  const { s } = await cardRunFor('A DOS game in 256 colours, with AdLib music', files, 'SIERRA', KQ4_ASKED);
+  typeOn(s, `${kq4Answer(await pdfLines(card))}\r`);
+  s.run(Math.round(SECOND * KQ4_FIRST_TIME) - s.tick);
+  typeOn(s, '\r');
+  s.run(Math.round(SECOND * KQ4_MUSIC[0]) - s.tick);
+  const heard = s.run(SECOND * (KQ4_MUSIC[1] - KQ4_MUSIC[0])).audio;
+  assert.ok(loudest(heard.find((a) => a.name === 'adlib')!.channels[0]) > HEARD, 'the card\'s sound is not silent');
 });

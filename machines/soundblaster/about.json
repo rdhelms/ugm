@@ -1,0 +1,26 @@
+{
+  "machine": "soundblaster",
+  "name": "Sound Blaster 2.0",
+  "summary": "Creative's sound card of 1991: the AdLib's FM chip, and a digital sound processor that plays 8-bit samples by DMA and interrupts when it has played them.",
+  "partOf": [
+    "IBM PC XT",
+    "PC compatibles"
+  ],
+  "parts": {
+    "sound_blaster": {
+      "name": "Sound Blaster",
+      "about": "The YM3812 at 228h and 388h, and the digital sound processor at 226h-22Eh, on interrupt 7 and DMA channel 1.",
+      "members": {
+        "opl": "YM3812",
+        "dsp": "Digital sound processor"
+      }
+    },
+    "sb_dsp": {
+      "name": "Digital sound processor",
+      "about": "Takes commands and data at its ports, plays bytes through its 8-bit DAC at the rate it is given, by DMA or one at a time, and answers with its version.",
+      "members": {
+        "fifo": "Read buffer"
+      }
+    }
+  }
+}
