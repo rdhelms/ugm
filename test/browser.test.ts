@@ -1807,6 +1807,9 @@ describe('a DOS game with the mouse, set up in the page', () => {
     const s = await nodeSession(mouseFolder(), 'MOUSE', setup);
     // Each change of the page's mouse inputs, as the page's state shows them, is made in Node at the same tick.
     const follow = async () => {
+      // The page's inputs settle (a locked mouse in a headless browser moves by itself after a press), and any view of
+      // the state that the page asked for before them has come back.
+      await page.waitForTimeout(300);
       await stateAt(page, await tickOf(page));
       // The state view is shown again, after the input that the page has just taken.
       await page.evaluate(() => document.getElementById('state-head')!.textContent = '');
@@ -1860,11 +1863,12 @@ describe('a DOS game with the mouse, set up in the page', () => {
     await page.mouse.down();
     await follow();
     assert.equal(s.machine.signal('mouse_buttons'), 1n, 'the left button');
-    await both(4772727 / 10);
+    await bothAfterFrame(4772727 / 10);
     assert.equal(word(MOUSE_STATE), 1, 'the program reads the left button');
     await page.mouse.up();
     await follow();
-    await both(4772727 / 10);
+    assert.equal(s.machine.signal('mouse_buttons'), 0n);
+    await bothAfterFrame(4772727 / 10);
     assert.equal(word(MOUSE_STATE), 0);
     // A finger: the page's mouse is let go first (as Escape lets it go).
     await page.evaluate(() => document.exitPointerLock());
