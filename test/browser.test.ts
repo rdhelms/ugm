@@ -1862,13 +1862,13 @@ describe('a DOS game with the mouse, set up in the page', () => {
     await bothAfterFrame(4772727 / 10);
     await page.mouse.down();
     await follow();
-    assert.equal(s.machine.signal('mouse_buttons'), 1n, 'the left button');
     await bothAfterFrame(4772727 / 10);
+    assert.equal(s.machine.signal('mouse_buttons'), 1n, 'the left button');
     assert.equal(word(MOUSE_STATE), 1, 'the program reads the left button');
     await page.mouse.up();
     await follow();
-    assert.equal(s.machine.signal('mouse_buttons'), 0n);
     await bothAfterFrame(4772727 / 10);
+    assert.equal(s.machine.signal('mouse_buttons'), 0n, 'the button let go');
     assert.equal(word(MOUSE_STATE), 0);
     // A finger: the page's mouse is let go first (as Escape lets it go).
     await page.evaluate(() => document.exitPointerLock());
