@@ -195,7 +195,7 @@ export function viewOf(design: Design, root: Part, focus: Part, reads: Reads, ou
     for (const p of host.places) hostInputs.set(p.input, hostNode('places', design.signals[p.input].path, 'in'));
     for (const k of host.keyboard) hostInputs.set(k.input, hostNode('keyboard', design.signals[k.input].path, 'in'));
     for (const p of host.pointers) {
-      for (const port of [p.x, p.y, p.buttons, p.wheelX, p.wheelY]) if (port !== null) hostInputs.set(port, hostNode('pointers', p.name, 'in'));
+      for (const port of [p.x, p.y, p.motionX, p.motionY, p.buttons, p.wheelX, p.wheelY]) if (port !== null) hostInputs.set(port, hostNode('pointers', p.name, 'in'));
     }
     for (const t of host.time) hostInputs.set(t.input, hostNode('time', design.signals[t.input].path, 'in'));
   }

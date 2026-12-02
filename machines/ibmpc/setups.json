@@ -660,6 +660,11 @@
       "url": "https://www.xtideuniversalbios.org/svn/xtideuniversalbios/!svn/bc/638/trunk/license.txt",
       "bytes": 18431,
       "sha256": "189b1af95d661151e054cea10c91b3d754e4de4d3fecfb074c1fb29476f7167b"
+    },
+    "ctmouse_1_9_zip": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/mouse/1.9/ctmous19.zip",
+      "bytes": 247503,
+      "sha256": "fd54371ea41be20ef092f29c68abe112324a074a2e09e57289988869236f57bf"
     }
   },
   "served": {
@@ -2338,6 +2343,60 @@
           ]
         }
       ]
+    },
+    "ctmouse": {
+      "name": "CuteMouse 1.9",
+      "about": "CuteMouse 1.9's mouse driver for DOS, its English build as the release keeps it unpacked (UNPACKED/CTM-EN.EXE), a free driver of INT 33h for serial and PS/2 mice, made by Nagy Daniel, Arkady V. Belousov and contributors, which runs on an 8086 or 8088",
+      "file": {
+        "path": "CTM-EN.EXE",
+        "from": "ctmouse_1_9_zip",
+        "steps": [
+          {
+            "zip": "UNPACKED/CTM-EN.EXE"
+          }
+        ],
+        "bytes": 5704,
+        "sha256": "0f76e9e9bf6ff289fd6c18b99808e3cac14711555e6625ecb3e8b70eb24b6bef"
+      },
+      "parts": [
+        {
+          "name": "CuteMouse 1.9",
+          "licence": "GPL-2.0-or-later",
+          "notice": "CuteMouse, copyright (C) 1997-2002 Nagy Daniel. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty. Its assembler library (ASMLIB) is under the GNU Lesser General Public License, version 2.1, whose text is served with it. The source is the release's archive, as its publisher publishes it.",
+          "licence_files": [
+            {
+              "path": "COPYING",
+              "from": "ctmouse_1_9_zip",
+              "steps": [
+                {
+                  "zip": "COPYING"
+                }
+              ],
+              "bytes": 18349,
+              "sha256": "19404e184cf45ec991b54e1e6f05f847ad8f13fee2a51f3a2d9a960c8f7cb26b"
+            },
+            {
+              "path": "ASMLIB/LGPL",
+              "from": "ctmouse_1_9_zip",
+              "steps": [
+                {
+                  "zip": "ASMLIB/LGPL"
+                }
+              ],
+              "bytes": 26928,
+              "sha256": "9179341e2df1fb3e833d4f25f2b82ca758f24fb9585ce7f5a8ac008fb1faee39"
+            }
+          ],
+          "source": [
+            {
+              "path": "ctmous19.zip",
+              "from": "ctmouse_1_9_zip",
+              "bytes": 247503,
+              "sha256": "fd54371ea41be20ef092f29c68abe112324a074a2e09e57289988869236f57bf"
+            }
+          ]
+        }
+      ]
     }
   },
   "made": {
@@ -2420,7 +2479,7 @@
     },
     {
       "name": "A DOS game in 256 colours",
-      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, with UGM's own VGA BIOS for the Video Graphics Array, and FreeDOS runs your command from the drive that holds the files of the folder you open: drive B, or the hard disk, drive C, with the XTIDE Universal BIOS to drive it, when they do not fit on a floppy disk.",
+      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, with UGM's own VGA BIOS for the Video Graphics Array, and FreeDOS runs your command from the drive that holds the files of the folder you open: drive B, or the hard disk, drive C, with the XTIDE Universal BIOS to drive it, when they do not fit on a floppy disk. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse, which FreeDOS loads first.",
       "roots": [
         "ibm_pc_xt_vga"
       ],
@@ -2436,7 +2495,10 @@
           "served": "freedos",
           "write": {
             "FDCONFIG.SYS": "FILES=20\r\nBUFFERS=20\r\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\r\n",
-            "AUTOEXEC.BAT": "@echo off\r\n{folder}\r\n{command}\r\n"
+            "AUTOEXEC.BAT": "@echo off\r\nCTMOUSE\r\n{folder}\r\n{command}\r\n"
+          },
+          "write_served": {
+            "CTMOUSE.EXE": "ctmouse"
           }
         },
         "drive_b": {
@@ -2453,7 +2515,7 @@
     },
     {
       "name": "A DOS game in 256 colours, with AdLib music",
-      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, with UGM's own VGA BIOS for the Video Graphics Array, and FreeDOS runs your command from the drive that holds the files of the folder you open: drive B, or the hard disk, drive C, with the XTIDE Universal BIOS to drive it, when they do not fit on a floppy disk. An AdLib card at port 388h plays the game's FM music.",
+      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, with UGM's own VGA BIOS for the Video Graphics Array, and FreeDOS runs your command from the drive that holds the files of the folder you open: drive B, or the hard disk, drive C, with the XTIDE Universal BIOS to drive it, when they do not fit on a floppy disk. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse, which FreeDOS loads first. An AdLib card at port 388h plays the game's FM music.",
       "roots": [
         "ibm_pc_xt_vga_adlib"
       ],
@@ -2469,7 +2531,10 @@
           "served": "freedos",
           "write": {
             "FDCONFIG.SYS": "FILES=20\r\nBUFFERS=20\r\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\r\n",
-            "AUTOEXEC.BAT": "@echo off\r\n{folder}\r\n{command}\r\n"
+            "AUTOEXEC.BAT": "@echo off\r\nCTMOUSE\r\n{folder}\r\n{command}\r\n"
+          },
+          "write_served": {
+            "CTMOUSE.EXE": "ctmouse"
           }
         },
         "drive_b": {
@@ -2486,7 +2551,7 @@
     },
     {
       "name": "A DOS game in 256 colours, with a Sound Blaster",
-      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, with UGM's own VGA BIOS for the Video Graphics Array, and FreeDOS runs your command from the drive that holds the files of the folder you open: drive B, or the hard disk, drive C, with the XTIDE Universal BIOS to drive it, when they do not fit on a floppy disk. A Sound Blaster 2.0 at port 220h, on interrupt 7 and DMA channel 1, plays the game's FM music (also at port 388h, as an AdLib card does) and its digital sound; FreeDOS sets BLASTER=A220 I7 D1 T3, as the card's own installation does, for the games that read it.",
+      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, with UGM's own VGA BIOS for the Video Graphics Array, and FreeDOS runs your command from the drive that holds the files of the folder you open: drive B, or the hard disk, drive C, with the XTIDE Universal BIOS to drive it, when they do not fit on a floppy disk. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse, which FreeDOS loads first. A Sound Blaster 2.0 at port 220h, on interrupt 7 and DMA channel 1, plays the game's FM music (also at port 388h, as an AdLib card does) and its digital sound; FreeDOS sets BLASTER=A220 I7 D1 T3, as the card's own installation does, for the games that read it.",
       "roots": [
         "ibm_pc_xt_vga_sb"
       ],
@@ -2502,7 +2567,10 @@
           "served": "freedos",
           "write": {
             "FDCONFIG.SYS": "FILES=20\r\nBUFFERS=20\r\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\r\n",
-            "AUTOEXEC.BAT": "@echo off\r\nSET BLASTER=A220 I7 D1 T3\r\n{folder}\r\n{command}\r\n"
+            "AUTOEXEC.BAT": "@echo off\r\nCTMOUSE\r\nSET BLASTER=A220 I7 D1 T3\r\n{folder}\r\n{command}\r\n"
+          },
+          "write_served": {
+            "CTMOUSE.EXE": "ctmouse"
           }
         },
         "drive_b": {

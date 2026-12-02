@@ -2,7 +2,8 @@
 // the chips of the system board at their ports, wired as IBM wired them, and expansion slots with a video card (a
 // Color Graphics Adapter in ibm_pc_xt, an Enhanced Graphics Adapter in ibm_pc_xt_ega, a Video Graphics Array on an
 // 8-bit card in ibm_pc_xt_vga) and an ATA hard disk card; ibm_pc_xt_vga_adlib adds an AdLib card and
-// ibm_pc_xt_vga_sb a Sound Blaster. Each source of sound (the speaker, and each sound a card makes) is a `host audio`
+// ibm_pc_xt_vga_sb a Sound Blaster. The three with a VGA have a serial port at COM1 (serial_card) with a Microsoft
+// serial mouse (machines/serialmouse) on it, which the host moves and clicks as a pointer over the screen. Each source of sound (the speaker, and each sound a card makes) is a `host audio`
 // of its own, which the host plays: the description mixes no two of them (the speaker and a card's output are apart in
 // the original too; machines/soundblaster says why its card's two sounds are apart).
 //
@@ -36,6 +37,11 @@
 // 108 * 76 = 8208, which is a box filter of the cone's position over the sample's span.
 //
 // Not described yet: IBM's own fixed disk adapter, the 8087, the parity checks, and other cards.
+
+// The mouse's wiring, in each machine that has one: the host's pointer counts the mouse's motion in pixels of the
+// screen, and each pixel is one count of the mouse (`mouse_x`, `mouse_y`); the pointer's primary and secondary
+// buttons are the mouse's left and right (`mouse_buttons`). The cable joins the port's DTR, RTS and RxD to the mouse's
+// DTR, RTS and TxD, and leaves the port's CTS, DSR, RI and DCD open, which its line receivers read as not asserted.
 
 // The slots: the processor's accesses as the 8-bit expansion bus gives them to the cards (`isa_*`), and the answer of
 // the card that answers a read (`card_hit`, `card_dout`); the interrupt requests that cards raise (`card_irq`, bit n
@@ -350,6 +356,60 @@ component ata_card {
   }
 }
 
+// IBM's Asynchronous Communications Adapter in a slot, set as the first serial port (COM1): an NS16450 (the INS8250A at
+// its pins, machines/ns16450) at ports 3F8h-3FFh, clocked by the card's 1.8432 MHz crystal, its interrupt on IRQ 4
+// through a driver that the UART's OUT 2 enables. `rxd`, `txd` and the modem lines are as the UART gives them (machines/
+// ns16450): the card's RS-232 drivers and receivers turn them into the line's voltages and back.
+//
+// Source: the IBM Personal Computer XT Technical Reference (1983), "Asynchronous Communications Adapter": the ports of
+// the primary adapter, the crystal, the interrupt and its gate by OUT 2. The crystal's edges fall among the processor's
+// ticks as 1,843,200 a second among 4,772,727: a tick holds an edge when 1,843,200 more of the 4,772,727ths of a tick
+// that `crystal` counts reach a whole tick.
+component serial_card {
+  in addr: u20;
+  in data: u8;
+  in ior: u1;
+  in iow: u1;
+  in rxd: u1;
+  in cts: u1;
+  in dsr: u1;
+  in ri: u1;
+  in dcd: u1;
+  out hit: u1;
+  out dout: u8;
+  out irq: u1;             // interrupt request 4
+  out txd: u1;
+  out dtr: u1;
+  out rts: u1;
+  inst uart: ns16450;
+  reg crystal: u23;
+
+  comb {
+    let p: u10 = addr[9:0];
+    let ports: u1 = p >= 0x3F8;
+    uart.a = p[2:0];
+    uart.rd = ior && ports;
+    uart.wr = iow && ports;
+    uart.din = data;
+    uart.xclk = crystal >= 4772727 - 1843200;
+    uart.sin = rxd;
+    uart.cts = cts;
+    uart.dsr = dsr;
+    uart.ri = ri;
+    uart.dcd = dcd;
+    hit = ior == 1 && ports;
+    dout = uart.dout;
+    irq = uart.intr & uart.out2;
+    txd = uart.sout;
+    dtr = uart.dtr;
+    rts = uart.rts;
+  }
+
+  tick {
+    crystal = crystal >= 4772727 - 1843200 ? crystal - (4772727 - 1843200) : crystal + 1843200;
+  }
+}
+
 // The IBM PC XT with a Color Graphics Adapter and an ATA hard disk card.
 component ibm_pc_xt {
   in keys: u84;
@@ -443,12 +503,17 @@ component ibm_pc_xt_ega {
 }
 
 // The IBM PC XT with a Video Graphics Array on an 8-bit card, whose option ROM (at C0000h) the person supplies, an
-// analog colour display, and an ATA hard disk card.
+// analog colour display, an ATA hard disk card, and a serial port with a mouse.
 component ibm_pc_xt_vga {
   in keys: u84;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_buttons: u2;
   inst board: xt_board;
   inst card: vga;
   inst disk_card: ata_card;
+  inst serial: serial_card;
+  inst serial_mouse: ms_serial_mouse;
 
   host clock main(ticks = 4772727);
   // The picture's size and its pixels' shape change with the mode: the card gives them in each frame (machines/vga).
@@ -461,6 +526,7 @@ component ibm_pc_xt_vga {
   host media drive_b(memory = board.fdc.disk1, optional = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
   host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);
@@ -480,20 +546,39 @@ component ibm_pc_xt_vga {
     disk_card.ior = board.isa_ior;
     disk_card.iow = board.isa_iow;
     disk_card.memr = board.isa_memr;
-    board.card_hit = card.hit || disk_card.hit;
-    board.card_dout = card.hit == 1 ? card.dout : disk_card.dout;
-    board.card_irq = 0;
+    serial.addr = board.isa_addr;
+    serial.data = board.isa_data;
+    serial.ior = board.isa_ior;
+    serial.iow = board.isa_iow;
+    serial.rxd = serial_mouse.txd;
+    serial.cts = 0;
+    serial.dsr = 0;
+    serial.ri = 0;
+    serial.dcd = 0;
+    serial_mouse.dtr = serial.dtr;
+    serial_mouse.rts = serial.rts;
+    serial_mouse.move_x = mouse_x;
+    serial_mouse.move_y = mouse_y;
+    serial_mouse.buttons = mouse_buttons;
+    board.card_hit = card.hit || disk_card.hit || serial.hit;
+    board.card_dout = card.hit == 1 ? card.dout : (disk_card.hit == 1 ? disk_card.dout : serial.dout);
+    board.card_irq = cat(3'd0, serial.irq, 4'd0);
     board.card_drq = 0;
   }
 }
 
-// The IBM PC XT with a Video Graphics Array, an ATA hard disk card, and an AdLib card (machines/adlib), whose music
-// is a sound of its own beside the speaker's.
+// The IBM PC XT with a Video Graphics Array, an ATA hard disk card, a serial port with a mouse, and an AdLib card
+// (machines/adlib), whose music is a sound of its own beside the speaker's.
 component ibm_pc_xt_vga_adlib {
   in keys: u84;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_buttons: u2;
   inst board: xt_board;
   inst card: vga;
   inst disk_card: ata_card;
+  inst serial: serial_card;
+  inst serial_mouse: ms_serial_mouse;
   inst sound_card: adlib_card;
 
   host clock main(ticks = 4772727);
@@ -508,6 +593,7 @@ component ibm_pc_xt_vga_adlib {
   host media drive_b(memory = board.fdc.disk1, optional = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
   host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);
@@ -531,20 +617,40 @@ component ibm_pc_xt_vga_adlib {
     sound_card.data = board.isa_data;
     sound_card.ior = board.isa_ior;
     sound_card.iow = board.isa_iow;
-    board.card_hit = card.hit || disk_card.hit || sound_card.hit;
-    board.card_dout = card.hit == 1 ? card.dout : (disk_card.hit == 1 ? disk_card.dout : sound_card.dout);
-    board.card_irq = 0;
+    serial.addr = board.isa_addr;
+    serial.data = board.isa_data;
+    serial.ior = board.isa_ior;
+    serial.iow = board.isa_iow;
+    serial.rxd = serial_mouse.txd;
+    serial.cts = 0;
+    serial.dsr = 0;
+    serial.ri = 0;
+    serial.dcd = 0;
+    serial_mouse.dtr = serial.dtr;
+    serial_mouse.rts = serial.rts;
+    serial_mouse.move_x = mouse_x;
+    serial_mouse.move_y = mouse_y;
+    serial_mouse.buttons = mouse_buttons;
+    board.card_hit = card.hit || disk_card.hit || serial.hit || sound_card.hit;
+    board.card_dout = card.hit == 1 ? card.dout : (disk_card.hit == 1 ? disk_card.dout : (sound_card.hit == 1 ? sound_card.dout : serial.dout));
+    board.card_irq = cat(3'd0, serial.irq, 4'd0);
     board.card_drq = 0;
   }
 }
 
-// The IBM PC XT with a Video Graphics Array, an ATA hard disk card, and a Sound Blaster 2.0 (machines/soundblaster) on
-// interrupt 7 and DMA channel 1, whose FM music and digital sound are two sounds of their own beside the speaker's.
+// The IBM PC XT with a Video Graphics Array, an ATA hard disk card, a serial port with a mouse, and a Sound Blaster 2.0
+// (machines/soundblaster) on interrupt 7 and DMA channel 1, whose FM music and digital sound are two sounds of their
+// own beside the speaker's.
 component ibm_pc_xt_vga_sb {
   in keys: u84;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_buttons: u2;
   inst board: xt_board;
   inst card: vga;
   inst disk_card: ata_card;
+  inst serial: serial_card;
+  inst serial_mouse: ms_serial_mouse;
   inst sound_card: sound_blaster;
 
   host clock main(ticks = 4772727);
@@ -560,6 +666,7 @@ component ibm_pc_xt_vga_sb {
   host media drive_b(memory = board.fdc.disk1, optional = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
   host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);
@@ -585,9 +692,23 @@ component ibm_pc_xt_vga_sb {
     sound_card.iow = board.isa_iow;
     sound_card.dack = board.isa_dack;
     sound_card.dma_iow = board.isa_dma_iow;
-    board.card_hit = card.hit || disk_card.hit || sound_card.hit;
-    board.card_dout = card.hit == 1 ? card.dout : (disk_card.hit == 1 ? disk_card.dout : sound_card.dout);
-    board.card_irq = cat(sound_card.irq, 7'd0);
+    serial.addr = board.isa_addr;
+    serial.data = board.isa_data;
+    serial.ior = board.isa_ior;
+    serial.iow = board.isa_iow;
+    serial.rxd = serial_mouse.txd;
+    serial.cts = 0;
+    serial.dsr = 0;
+    serial.ri = 0;
+    serial.dcd = 0;
+    serial_mouse.dtr = serial.dtr;
+    serial_mouse.rts = serial.rts;
+    serial_mouse.move_x = mouse_x;
+    serial_mouse.move_y = mouse_y;
+    serial_mouse.buttons = mouse_buttons;
+    board.card_hit = card.hit || disk_card.hit || serial.hit || sound_card.hit;
+    board.card_dout = card.hit == 1 ? card.dout : (disk_card.hit == 1 ? disk_card.dout : (sound_card.hit == 1 ? sound_card.dout : serial.dout));
+    board.card_irq = cat(sound_card.irq, 2'd0, serial.irq, 4'd0);
     board.card_drq = cat(2'b00, sound_card.drq, 1'b0);
   }
 }

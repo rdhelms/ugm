@@ -21,7 +21,7 @@ import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { pdfLines } from './manual.ts';
 import { machineDesign, root } from './load.ts';
-import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_SECONDS, kq4Answer, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED } from './ibmpc.ts';
+import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_SECONDS, kq4Answer, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED, mouseFolder, MOUSE_SECONDS, MOUSE_STATE } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1236,10 +1236,13 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     });
     const page = await setUp(context, 'tone', toneFolder(), 'TONE');
     assert.match((await page.textContent('#setup-folder'))!, /^tone: 2 files; left out, as DOS cannot name them: Read me first\.txt\.$/);
-    // The panel shows what UGM serves: each medium, and each of its parts with links to its licence and its source,
-    // all on this site.
+    // The panel shows what UGM serves for the setup: each medium that it uses, and each of its parts with links to its
+    // licence and its source, all on this site; no other.
     const setups = ibmpcSetups();
-    for (const [id, served] of Object.entries(setups.served)) {
+    const setup = setups.setups.find((x) => x.name === 'A DOS game')!;
+    const used = new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...Object.values(st.writeServed)]));
+    assert.deepEqual(await page.$$eval('#setup li[data-served]', (li) => li.map((x) => (x as HTMLElement).dataset.served!).sort()), [...used].sort());
+    for (const [id, served] of Object.entries(setups.served).filter(([id]) => used.has(id))) {
       const hrefs = await page.$$eval(`#setup li[data-served="${id}"] a`, (as) => as.map((a) => a.getAttribute('href')));
       const want = [served.file, ...served.parts.flatMap((p) => [...p.licenceFiles, ...p.source])].map((f) => `${served.dir}/${f.path}`);
       assert.deepEqual([...new Set(hrefs)].sort(), [...new Set(want)].sort(), id);
@@ -1788,6 +1791,119 @@ describe('a DOS game in 256 colours, set up in the page', () => {
     assert.ok(Math.abs(then.ratio - 4 / 3) < 0.02, `${then.ratio}`);
     assert.equal(await canvasPixel(page, 0, 0, 0x00FF00), 0x00FF00, 'the program read back every value it wrote: colour 2');
     assert.equal(await canvasPixel(page, 200, 100, vgaColour(vgaPixel(200, 100))), vgaColour(vgaPixel(200, 100)));
+    await context.close();
+  });
+});
+
+// The mouse in the page: the page's pointer moves and clicks the PC's serial mouse, and the machine is in the state
+// that Node's is in with the same inputs at the same ticks.
+describe('a DOS game with the mouse, set up in the page', () => {
+  before(start);
+
+  test('the setup "A DOS game in 256 colours" lists CuteMouse with its licence and source; a finger sliding on the screen moves the serial mouse, and the page\'s mouse, locked to the screen by a first press, clicks it, and a program reads it through INT 33h as it does in Node', async () => {
+    const setup = 'A DOS game in 256 colours';
+    const context = await technicalContext();
+    // A headless browser moves a locked mouse by itself (it centres it again after each press, by tens of pixels, at
+    // times this check cannot see), so here the mouse's own moves count nothing; a finger gives the motion.
+    await context.addInitScript(() => {
+      for (const name of ['movementX', 'movementY'] as const) {
+        const real = Object.getOwnPropertyDescriptor(MouseEvent.prototype, name)!.get!;
+        Object.defineProperty(MouseEvent.prototype, name, { get(this: MouseEvent) { return (this as PointerEvent).pointerType === 'mouse' ? 0 : real.call(this); } });
+      }
+    });
+    const page = await setUp(context, 'mouse', mouseFolder(), 'MOUSE', setup);
+    const item = (await page.textContent('#setup li[data-served="ctmouse"]'))!;
+    assert.match(item, /CuteMouse 1\.9/);
+    assert.match(item, /GPL-2\.0-or-later|GNU General Public License/);
+    const s = await nodeSession(mouseFolder(), 'MOUSE', setup);
+    // Each change of the page's mouse inputs, as the page's state shows them, is made in Node at the same tick.
+    const follow = async () => {
+      // The page's inputs settle (a locked mouse in a headless browser moves by itself after a press), and any view of
+      // the state that the page asked for before them has come back.
+      await page.waitForTimeout(300);
+      await stateAt(page, await tickOf(page));
+      // The state view is shown again, after the input that the page has just taken.
+      await page.evaluate(() => document.getElementById('state-head')!.textContent = '');
+      await page.dispatchEvent('#mem-from', 'change');
+      const { values } = await stateAt(page, await tickOf(page));
+      for (const name of ['mouse_x', 'mouse_y', 'mouse_buttons']) s.setInput(name, values.get(name)!);
+      assert.equal(s.tick, await tickOf(page));
+    };
+    // The page's Step, pressed through the button itself: while the mouse is locked to the screen, the page's mouse
+    // presses nothing else.
+    const pageStep = async (ticks: number) => {
+      const target = (await tickOf(page)) + Math.ceil(ticks);
+      for (let at = await tickOf(page); at < target; at = await tickOf(page)) {
+        await page.evaluate((n) => {
+          (document.getElementById('step-ticks') as HTMLInputElement).value = String(n);
+          document.getElementById('step')!.click();
+        }, target - at);
+        await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at);
+      }
+    };
+    const both = async (ticks: number) => {
+      await pageStep(ticks);
+      s.run(Math.ceil(ticks));
+      assert.equal(await tickOf(page), s.tick);
+    };
+    // Steps both where the page holds a change of the mouse's inputs until a frame has passed (runner.ts: a second
+    // change of an input before a frame waits for one): Node makes the change after the first frame, as the page does.
+    const bothAfterFrame = async (ticks: number, what: string) => {
+      const target = s.tick + Math.ceil(ticks);
+      await pageStep(ticks);
+      const { values, hash } = await stateAt(page, target);
+      s.run(target - s.tick, { untilFrame: true });
+      for (const name of ['mouse_x', 'mouse_y', 'mouse_buttons']) s.setInput(name, values.get(name)!);
+      s.run(target - s.tick);
+      assert.equal(hash, s.hash(), `the page's machine is in the state that Node's is in, ${what}`);
+    };
+    await both(4772727 * MOUSE_SECONDS);
+    const ram = s.machine.memSlot('board.ram');
+    const word = (at: number) => Number(s.machine.memValue(ram, at)) | (Number(s.machine.memValue(ram, at + 1)) << 8);
+    // On a desktop, the first press of the mouse locks it to the screen, and is not a click; the next is. (The state
+    // view is opened first: a click while the mouse is locked goes to the screen.)
+    await stateAt(page, await tickOf(page));
+    const box = (await page.locator('canvas[data-name="screen"]').boundingBox())!;
+    const [x0, y0] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.locator('canvas[data-name="screen"]').click({ timeout: 10_000 });
+    await page.waitForFunction(() => document.pointerLockElement !== null && (document.pointerLockElement as HTMLElement).dataset.name === 'screen');
+    await page.waitForTimeout(300);
+    await follow();
+    assert.equal(s.machine.signal('mouse_buttons'), 0n);
+    // The browser may move the locked mouse as it locks it: what waits for a frame is made after it in Node too.
+    await bothAfterFrame(4772727 / 10, 'after the lock');
+    await page.mouse.down();
+    await follow();
+    await bothAfterFrame(4772727 / 10, 'after the press');
+    assert.equal(s.machine.signal('mouse_buttons'), 1n, 'the left button');
+    assert.equal(word(MOUSE_STATE), 1, 'the program reads the left button');
+    await page.mouse.up();
+    await follow();
+    await bothAfterFrame(4772727 / 10, 'after the release');
+    assert.equal(s.machine.signal('mouse_buttons'), 0n, 'the button let go');
+    assert.equal(word(MOUSE_STATE), 0);
+    // A finger: the page's mouse is let go first (as Escape lets it go).
+    await page.evaluate(() => document.exitPointerLock());
+    await page.waitForTimeout(300);
+    await follow();
+    await bothAfterFrame(4772727 / 10, 'after the lock ends');
+    const from = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
+    // It slides on the screen, as on a touchpad: the mouse moves by the slide, in the screen's pixels.
+    const cdp = await context.newCDPSession(page);
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', x: number, y: number) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] });
+    const now = (await page.locator('canvas[data-name="screen"]').boundingBox())!;
+    const [x1, y1] = [now.x + now.width / 2, now.y + now.height / 2];
+    const counted = (name: string) => BigInt.asIntN(16, s.machine.signal(name));
+    const [mx, my] = [counted('mouse_x'), counted('mouse_y')];
+    await touch('touchStart', x1, y1);
+    await touch('touchMove', x1 + 30, y1 + 20);
+    await touch('touchEnd', x1 + 30, y1 + 20);
+    await follow();
+    await bothAfterFrame(4772727 / 2, 'after the slide');
+    assert.ok(counted('mouse_x') > mx && counted('mouse_y') > my, `the slide is counted, to the right and down (from ${mx}, ${my} to ${counted('mouse_x')}, ${counted('mouse_y')})`);
+    const to = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
+    assert.ok(to[0] > from[0] && to[1] > from[1], `the program reads the motion: from ${from} to ${to}`);
+    assert.equal((await stateAt(page, s.tick)).hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
     await context.close();
   });
 });

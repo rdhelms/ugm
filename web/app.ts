@@ -190,13 +190,16 @@ function buildScreens(info: HostInfo): void {
 
 // The inputs whose bits keys, gamepads and touch controls set: every input but those that a pointer or a clock sets.
 function bitInputs(info: HostInfo): HostInfo['inputs'] {
-  const set = new Set([...info.pointers.flatMap((p) => [p.x, p.y, p.buttons, p.wheelX, p.wheelY]), ...info.time.map((t) => t.input)]);
+  const set = new Set([...info.pointers.flatMap((p) => [p.x, p.y, p.motionX, p.motionY, p.buttons, p.wheelX, p.wheelY]), ...info.time.map((t) => t.input)]);
   return info.inputs.filter((i) => !set.has(i.name));
 }
 
 // Each pointer follows the mouse, pen or finger over its video's canvas: the pixel under it (as the canvas shows the
-// latest frame, in the shape of its pixels), the buttons held (a touch holds the primary button), and the steps the
-// wheel has turned.
+// latest frame, in the shape of its pixels), the motion it has made in those pixels, the buttons held (a touch holds
+// the primary button), and the steps the wheel has turned. A pointer that counts motion and gives no position is a
+// mouse of the machine's own, whose cursor the machine draws: the first press on its canvas locks the page's mouse to
+// the canvas (the browser's pointer lock, which Escape ends), so that every motion counts and the page's own cursor is
+// hidden; a finger moves it as on a touchpad, by sliding, and a tap is a press of the primary button.
 let pointerCleanup: (() => void)[] = [];
 function buildPointers(info: HostInfo): void {
   for (const f of pointerCleanup) f();
@@ -212,27 +215,83 @@ function buildPointers(info: HostInfo): void {
       sent.set(name, v);
       post({ t: 'input', name, value: v });
     };
+    const relative = p.x === null;
     let wheel = { x: 0, y: 0 };
-    const move = (e: PointerEvent) => {
+    // The motion so far, in the video's pixels as the canvas shows them; the machine is given its whole pixels.
+    const motion = { x: 0, y: 0 };
+    const moveBy = (dx: number, dy: number) => {
+      const r = canvas.getBoundingClientRect();
+      if (p.motionX === null || r.width === 0 || r.height === 0) return;
+      motion.x += (dx * canvas.width) / r.width;
+      motion.y += (dy * canvas.height) / r.height;
+      send(p.motionX, mask(p.motionX, Math.floor(motion.x)));
+      send(p.motionY, mask(p.motionY, Math.floor(motion.y)));
+    };
+    const locked = () => document.pointerLockElement === canvas;
+    const at = (e: PointerEvent) => {
+      if (p.x === null || locked()) return;
       const r = canvas.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) return;
-      const at = pixelAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height, canvas.width, canvas.height);
-      send(p.x, mask(p.x, at.column));
-      send(p.y, mask(p.y, at.row));
-      send(p.buttons, mask(p.buttons, e.buttons & 7));
+      const where = pixelAt(e.clientX - r.left, e.clientY - r.top, r.width, r.height, canvas.width, canvas.height);
+      send(p.x, mask(p.x, where.column));
+      send(p.y, mask(p.y, where.row));
     };
+    // A finger on the canvas: where it last was, and when and where it came down.
+    let finger: { id: number; x: number; y: number; down: number; travel: number } | null = null;
     const listen = <K extends keyof HTMLElementEventMap>(type: K, f: (e: HTMLElementEventMap[K]) => void) => {
       canvas.addEventListener(type, f, { passive: false });
       pointerCleanup.push(() => canvas.removeEventListener(type, f));
     };
     listen('pointerdown', (e) => {
-      canvas.setPointerCapture(e.pointerId);
       e.preventDefault();
-      move(e);
+      if (e.pointerType !== 'mouse' && relative) {
+        finger = { id: e.pointerId, x: e.clientX, y: e.clientY, down: performance.now(), travel: 0 };
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+      if (e.pointerType === 'mouse' && relative && !locked()) {
+        canvas.requestPointerLock?.();
+        return;
+      }
+      // A locked mouse has no capture (setPointerCapture refuses it); it goes to the canvas alone already.
+      if (!locked()) canvas.setPointerCapture(e.pointerId);
+      at(e);
+      send(p.buttons, mask(p.buttons, e.buttons & 7));
     });
-    listen('pointermove', move);
-    listen('pointerup', move);
-    listen('pointercancel', (e) => send(p.buttons, mask(p.buttons, e.buttons & 7)));
+    listen('pointermove', (e) => {
+      if (finger !== null) {
+        if (e.pointerId !== finger.id) return;
+        finger.travel += Math.hypot(e.clientX - finger.x, e.clientY - finger.y);
+        moveBy(e.clientX - finger.x, e.clientY - finger.y);
+        finger.x = e.clientX;
+        finger.y = e.clientY;
+        return;
+      }
+      if (e.pointerType === 'mouse') moveBy(e.movementX, e.movementY);
+      else if (!relative) moveBy(e.movementX, e.movementY);
+      at(e);
+      // A move carries a change of the buttons only when a second button goes down or up while one is held (a
+      // chorded press, e.button not -1); otherwise the buttons are as the last press or release left them.
+      if (e.button !== -1 && (!relative || locked())) send(p.buttons, mask(p.buttons, e.buttons & 7));
+    });
+    const lift = (e: PointerEvent) => {
+      if (finger !== null) {
+        if (e.pointerId !== finger.id) return;
+        // A tap: a short touch that hardly moved presses the primary button for a tenth of a second.
+        const tap = e.type === 'pointerup' && performance.now() - finger.down < 300 && finger.travel < 8;
+        finger = null;
+        if (tap && p.buttons !== null) {
+          send(p.buttons, mask(p.buttons, 1));
+          const release = setTimeout(() => send(p.buttons, mask(p.buttons, 0)), 100);
+          pointerCleanup.push(() => clearTimeout(release));
+        }
+        return;
+      }
+      at(e);
+      if (!relative || locked()) send(p.buttons, mask(p.buttons, e.buttons & 7));
+    };
+    listen('pointerup', lift);
+    listen('pointercancel', lift);
     listen('contextmenu', (e) => e.preventDefault());
     listen('wheel', (e) => {
       if (p.wheelX === null && p.wheelY === null) return;
@@ -241,7 +300,7 @@ function buildPointers(info: HostInfo): void {
       send(p.wheelX, mask(p.wheelX, wheel.x));
       send(p.wheelY, mask(p.wheelY, wheel.y));
     });
-    canvas.classList.add('pointer');
+    canvas.classList.add(relative ? 'mouse' : 'pointer');
   }
 }
 
@@ -540,7 +599,7 @@ async function renderSetup(): Promise<void> {
         make('label', { className: 'button small' }, 'Load it…', input)));
   });
   // The media that UGM serves and makes come with the page: nothing to supply.
-  for (const id of new Set(Object.values(setup.storages).flatMap((st) => (st.served === null ? [] : [st.served])))) files.push(servedItem(all, id));
+  for (const id of new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...Object.values(st.writeServed)]))) files.push(servedItem(all, id));
   const madeIds = [...new Set(Object.values(setup.storages).flatMap((st) => (st.made === null ? [] : [st.made])))];
   for (const id of madeIds) {
     const m = all.made[id];
@@ -580,7 +639,8 @@ async function renderSetup(): Promise<void> {
     for (const [name, bytes] of Object.entries(made)) {
       const st = setup.storages[name];
       const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
-      await store.put(keyOf.media(o.root, name), { file: Object.keys(st.write).length > 0 ? `${label} with ${Object.keys(st.write).join(', ')}` : label, bytes });
+      const written = [...Object.keys(st.write), ...Object.keys(st.writeServed)];
+      await store.put(keyOf.media(o.root, name), { file: written.length > 0 ? `${label} with ${written.join(', ')}` : label, bytes });
     }
     // A storage of the setup that it does not make this time keeps nothing from an earlier start.
     for (const name of Object.keys(setup.storages)) if (!(name in made)) await store.remove(keyOf.media(o.root, name));

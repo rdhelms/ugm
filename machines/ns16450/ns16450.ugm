@@ -1,0 +1,347 @@
+// The National Semiconductor NS16450 universal asynchronous receiver/transmitter, which behaves at its pins as the
+// INS8250A does (the IBM PC's serial ports): a transmitter and a receiver of serial characters of 5 to 8 bits with
+// parity and stop bits, a baud rate generator, four lines of modem control out and four in, and an interrupt.
+//
+// Source: National Semiconductor's data sheet "INS8250A/NS16450/NS16C450 Universal Asynchronous Receiver/Transmitter":
+// the registers, their bits and their reset values, the interrupts' priorities and how each is reset, the baud rate
+// generator, the serial character, and the loopback mode. One tick is one clock of the bus it sits on. The chip acts
+// on the rise of `wr` (a write of `din` to the register `a`); a read takes the byte that `dout` shows, and its effect
+// (clearing what the read resets) happens as `rd` falls, at the end of the read. `xclk` is 1 in each tick that holds a
+// rising edge of the chip's crystal (XIN); the board says how often.
+//
+//   a  DLAB=0          DLAB=1
+//   0  RBR (read), THR (write)   DLL, the divisor's low byte
+//   1  IER             DLM, the divisor's high byte
+//   2  IIR (read; writes do nothing)
+//   3  LCR   bits 1..0 the word length (5 + n), 2 the stop bits (1; with it set, 1.5 for 5 bits and 2 for more), 3
+//            parity on, 4 even parity, 5 stick parity (the parity bit is the inverse of bit 4), 6 break, 7 DLAB
+//   4  MCR   bit 0 DTR, 1 RTS, 2 OUT 1, 3 OUT 2, 4 loopback; bits 7..5 read 0
+//   5  LSR   bit 0 data ready, 1 overrun, 2 parity error, 3 framing error, 4 break, 5 the holding register empty
+//            (THRE), 6 the transmitter empty (TEMT); bit 7 reads 0. Writes do nothing (the data sheet keeps them for
+//            factory tests).
+//   6  MSR   bit 0 CTS changed, 1 DSR changed, 2 RI ended (trailing edge), 3 DCD changed; 4 CTS, 5 DSR, 6 RI, 7 DCD.
+//            Writes do nothing.
+//   7  SCR   a byte the chip keeps for the program
+//
+// The modem lines are given as asserted (1) or not, the inverse of the chip's pins (DTR, RTS, OUT 1, OUT 2 out; CTS,
+// DSR, RI, DCD in), which are active low. `sout` and `sin` are the serial lines at the chip: 1 marking (idle and stop
+// bits), 0 spacing (start bits and break).
+//
+// Interrupts, highest first, as IIR shows them (bits 2..1; bit 0 is 0 while one is pending): 3 a receiver line status
+// (overrun, parity, framing or break; reset by reading LSR), 2 received data available (reset by reading RBR), 1 the
+// holding register empty (reset by reading IIR when it shows this one, or by writing THR; set when the holding
+// register empties, and when IER's bit 1 is written 1 while it is empty), 0 modem status (any change bit of MSR; reset
+// by reading MSR). IER's bits 0 to 3 enable them in that order (0 received data, 1 holding register empty, 2 line
+// status, 3 modem status); `intr` is 1 while one that IER enables is pending.
+//
+// The baud rate generator divides the crystal by the divisor (DLM:DLL): it gives the transmitter and the receiver a
+// clock of 16 times the baud rate (BAUDOUT, which the boards that this describes wire to RCLK). Writing either byte of
+// the divisor loads its counter. A divisor of 0 gives no clock.
+//
+// Transmitter: at a clock of the 16 with its shift register empty and THR full, THR moves to the shift register (THRE
+// is set) and the character goes out: a start bit, the data bits from bit 0 up, the parity bit when parity is on, and
+// the stop bits, each 16 clocks long (a half stop bit 8). TEMT is set when the last stop bit ends with THR empty.
+// Receiver: a start bit is a fall of `sin` (after the line has been marking); it is checked 8 clocks later, the middle
+// of the bit, and a start bit that has ended by then is ignored. The data bits, the parity bit and the first stop bit
+// are each sampled 16 clocks after the one before, in their middle. At the stop bit the character moves to RBR (the
+// bits above the word length read 0): data ready is set, overrun when data ready was already set, parity error when
+// the parity bit is wrong, framing error when the stop bit is spacing, and break when the whole character, its parity
+// and its stop bit were spacing. The receiver then waits for the line to mark again before it looks for a start bit.
+// Loopback (MCR bit 4): `sout` marks and the modem outputs are not asserted; the transmitter's serial output goes to
+// the receiver in place of `sin`, and DTR, RTS, OUT 1 and OUT 2 are read as DSR, CTS, RI and DCD.
+//
+// Reset (power on): IER, LCR and MCR 0, LSR 60h, the change bits of MSR 0, `sout` marking, the modem outputs not
+// asserted; the other registers 0.
+//
+// Not described: the chip's own timing within a clock of the 16 (the data sheet's delays from a write to the start
+// bit and from the stop bit to an interrupt, which are fractions of a bit), and RCLK apart from BAUDOUT.
+component ns16450 {
+  in a: u3;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in xclk: u1;
+  in sin: u1;
+  in cts: u1;
+  in dsr: u1;
+  in ri: u1;
+  in dcd: u1;
+  out dout: u8;
+  out sout: u1;
+  out dtr: u1;
+  out rts: u1;
+  out out1: u1;
+  out out2: u1;
+  out intr: u1;
+
+  reg dll: u8;
+  reg dlm: u8;
+  reg ier: u4;
+  reg lcr: u8;
+  reg mcr: u5;
+  reg scr: u8;
+  reg baud: u16;           // the baud rate generator's counter: crystal edges left to its next clock
+  // Line status
+  reg dr: u1;
+  reg oe: u1;
+  reg pe: u1;
+  reg fe: u1;
+  reg bi: u1;
+  reg thr_full: u1;        // THR holds a character (THRE is its inverse)
+  reg thre_int: u1;        // the holding register empty interrupt is pending (before IER enables it)
+  // Modem status
+  reg dmsr: u4;            // the change bits: DCTS, DDSR, TERI, DDCD
+  reg seen: u4;            // the modem inputs as last seen: CTS, DSR, RI, DCD
+  // Transmitter
+  reg thr: u8;
+  reg tsr: u8;
+  reg tx_on: u1;           // a character is going out
+  reg tx_bit: u4;          // the part of the character going out: 0 start, 1..8 data, 9 parity, 10 stop
+  reg tx_count: u6;        // clocks of the 16 into that part
+  reg tx_space: u1;        // the transmitter's serial output is spacing (before break and loopback)
+  // Receiver
+  reg rbr: u8;
+  reg rsr: u8;
+  reg rx_on: u1;           // a character is coming in
+  reg rx_bit: u4;          // 0 start, 1..8 data, 9 parity, 10 stop
+  reg rx_count: u5;        // clocks of the 16 into that part
+  reg rx_par: u1;          // the parity bit received
+  reg rx_zero: u1;         // every bit received of the character so far was spacing
+  reg rx_wait: u1;         // the line has not marked since the last character
+  reg rx_spaced: u1;       // the receiver's input was spacing at the last clock of the 16
+  reg wr_last: u1;
+  reg rd_last: u1;
+
+  // The receiver's input: `sin`, or in loopback the transmitter's output.
+  fn line_in(serial: u1) -> u1 {
+    return mcr[4] == 1 ? (lcr[6] == 1 ? 1'b0 : ~tx_space) : serial;
+  }
+
+  // The modem inputs: from the pins, or in loopback from MCR (CTS = RTS, DSR = DTR, RI = OUT 1, DCD = OUT 2).
+  fn modem_in(c: u1, d: u1, r: u1, k: u1) -> u4 {
+    return mcr[4] == 1 ? cat(mcr[3], mcr[2], mcr[0], mcr[1]) : cat(k, r, d, c);
+  }
+
+  // The interrupt that IIR shows: 1 (none), or the identification of the highest pending one.
+  fn iir() -> u8 {
+    if ier[2] == 1 && (oe | pe | fe | bi) == 1 {
+      return 0x06;
+    }
+    if ier[0] == 1 && dr == 1 {
+      return 0x04;
+    }
+    if ier[1] == 1 && thre_int == 1 {
+      return 0x02;
+    }
+    if ier[3] == 1 && dmsr != 0 {
+      return 0x00;
+    }
+    return 0x01;
+  }
+
+  // The number of data bits of a character.
+  fn word_bits() -> u4 {
+    return 5 + zext(lcr[1:0], 4);
+  }
+
+  // The parity bit that a character's data bits `d` take, by LCR.
+  fn parity_of(d: u8) -> u1 {
+    let ones: u1 = d[0] ^ d[1] ^ d[2] ^ d[3] ^ d[4] ^ (lcr[1:0] >= 1 ? d[5] : 1'b0) ^ (lcr[1:0] >= 2 ? d[6] : 1'b0) ^ (lcr[1:0] == 3 ? d[7] : 1'b0);
+    if lcr[5] == 1 {
+      return ~lcr[4];
+    }
+    // Even parity: the data and the parity bit hold an even number of 1s; odd: an odd number.
+    return lcr[4] == 1 ? ones : ~ones;
+  }
+
+  comb {
+    let modem: u4 = modem_in(cts, dsr, ri, dcd);
+    let i: u8 = iir();
+    dout = a == 0 ? (lcr[7] == 1 ? dll : rbr) :
+      (a == 1 ? (lcr[7] == 1 ? dlm : zext(ier, 8)) :
+      (a == 2 ? i :
+      (a == 3 ? lcr :
+      (a == 4 ? zext(mcr, 8) :
+      (a == 5 ? cat(1'b0, ~thr_full & ~tx_on, ~thr_full, bi, fe, pe, oe, dr) :
+      (a == 6 ? cat(modem, dmsr) : scr))))));
+    sout = mcr[4] == 1 ? 1'b1 : (lcr[6] == 1 ? 1'b0 : ~tx_space);
+    dtr = mcr[4] == 0 && mcr[0] == 1;
+    rts = mcr[4] == 0 && mcr[1] == 1;
+    out1 = mcr[4] == 0 && mcr[2] == 1;
+    out2 = mcr[4] == 0 && mcr[3] == 1;
+    intr = i[0] == 0;
+  }
+
+  proc write(x: u8) {
+    if a == 0 {
+      if lcr[7] == 1 {
+        dll = x;
+        baud = cat(dlm, x);
+      } else {
+        thr = x;
+        thr_full = 1;
+        thre_int = 0;
+      }
+    } else if a == 1 {
+      if lcr[7] == 1 {
+        dlm = x;
+        baud = cat(x, dll);
+      } else {
+        if x[1] == 1 && thr_full == 0 {
+          thre_int = 1;
+        }
+        ier = x[3:0];
+      }
+    } else if a == 3 {
+      lcr = x;
+    } else if a == 4 {
+      mcr = x[4:0];
+    } else if a == 7 {
+      scr = x;
+    }
+  }
+
+  // The effect of a read of register `r`, as the read ends.
+  proc read(r: u3, shown: u8) {
+    if r == 0 && lcr[7] == 0 {
+      dr = 0;
+    } else if r == 2 {
+      if shown == 0x02 {
+        thre_int = 0;
+      }
+    } else if r == 5 {
+      oe = 0;
+      pe = 0;
+      fe = 0;
+      bi = 0;
+    } else if r == 6 {
+      dmsr = 0;
+    }
+  }
+
+  // One clock of the 16 for the transmitter.
+  proc transmit() {
+    if tx_on == 1 {
+      tx_count = tx_count + 1;
+      if tx_bit == 10 {
+        // The stop bits: 16 clocks, or with LCR bit 2 set, 24 for 5-bit characters and 32 for longer.
+        if tx_count < (lcr[2] == 0 ? 6'd16 : (lcr[1:0] == 0 ? 6'd24 : 6'd32)) {
+          return;
+        }
+        tx_on = 0;
+      } else {
+        if tx_count < 16 {
+          return;
+        }
+        tx_count = 0;
+        let next: u4 = tx_bit + 1;
+        // After the data bits, the parity bit when parity is on, then the stop bits.
+        tx_bit = next <= 8 && next <= word_bits() ? next : (next <= 9 && lcr[3] == 1 ? 4'd9 : 4'd10);
+        tx_space = tx_bit <= 8 ? ~(tsr >> (tx_bit - 1))[0] : (tx_bit == 9 ? ~parity_of(tsr) : 1'b0);
+        return;
+      }
+    }
+    if thr_full == 0 {
+      return;
+    }
+    // THR moves to the shift register, and the start bit begins.
+    tsr = thr;
+    thr_full = 0;
+    thre_int = 1;
+    tx_on = 1;
+    tx_bit = 0;
+    tx_count = 0;
+    tx_space = 1;
+  }
+
+  // One clock of the 16 for the receiver, whose input is `s`.
+  proc receive(s: u1) {
+    let spaced: u1 = rx_spaced;
+    rx_spaced = ~s;
+    if rx_on == 0 {
+      if s == 1 {
+        rx_wait = 0;
+      }
+      if rx_wait == 1 || s == 1 || spaced == 1 {
+        return;
+      }
+      rx_on = 1;
+      rx_bit = 0;
+      rx_count = 0;
+      return;
+    }
+    rx_count = rx_count + 1;
+    if rx_bit == 0 {
+      if rx_count < 8 {
+        return;
+      }
+      if s == 1 {
+        rx_on = 0;
+        return;
+      }
+      rx_bit = 1;
+      rx_count = 0;
+      rsr = 0;
+      rx_zero = 1;
+      return;
+    }
+    if rx_count < 16 {
+      return;
+    }
+    rx_count = 0;
+    if s == 1 {
+      rx_zero = 0;
+    }
+    if rx_bit <= 8 {
+      rsr = rsr | (zext(s, 8) << (rx_bit - 1));
+      rx_bit = rx_bit == word_bits() ? (lcr[3] == 1 ? 4'd9 : 4'd10) : rx_bit + 1;
+      return;
+    }
+    if rx_bit == 9 {
+      rx_par = s;
+      rx_bit = 10;
+      return;
+    }
+    // The first stop bit.
+    oe = oe | dr;
+    rbr = rsr;
+    dr = 1;
+    if lcr[3] == 1 && rx_par != parity_of(rsr) {
+      pe = 1;
+    }
+    if s == 0 {
+      fe = 1;
+      rx_wait = 1;
+    }
+    if rx_zero == 1 {
+      bi = 1;
+    }
+    rx_on = 0;
+  }
+
+  tick {
+    let modem: u4 = modem_in(cts, dsr, ri, dcd);
+    if modem != seen {
+      // DCTS, DDSR and DDCD on any change; TERI when RI stops being asserted.
+      dmsr = dmsr | cat(modem[3] ^ seen[3], seen[2] & ~modem[2], modem[1] ^ seen[1], modem[0] ^ seen[0]);
+      seen = modem;
+    }
+    if rd == 0 && rd_last == 1 {
+      read(a, iir());
+    }
+    rd_last = rd;
+    if wr == 1 && wr_last == 0 {
+      write(din);
+    }
+    wr_last = wr;
+    if xclk == 1 && cat(dlm, dll) != 0 {
+      if baud <= 1 {
+        baud = cat(dlm, dll);
+        transmit();
+        receive(line_in(sin));
+      } else {
+        baud = baud - 1;
+      }
+    }
+  }
+}

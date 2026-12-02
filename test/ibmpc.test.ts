@@ -15,7 +15,7 @@ import { allFiles, blank720k, blankHardDisk, readFile, writeFile } from '../web/
 import { folderFiles, makeStorages, optionRom, parseSetups } from '../web/setup.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
-import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_QUESTION, KQ4_SECONDS, kq4Answer, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC } from './ibmpc.ts';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_QUESTION, KQ4_SECONDS, kq4Answer, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC, mouseFolder, mouseLogProgram, MOUSE_RESET, MOUSE_SECONDS, MOUSE_STATE, MOUSELOG_SEGMENT, MOUSELOG_TABLE, SQ3_MOUSE_KEYS, SQ3_MOUSE_SECONDS, KQ4_MOUSE_SECONDS } from './ibmpc.ts';
 import { egaBios, vgaBios } from '../checks/egabios.ts';
 import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
@@ -230,7 +230,10 @@ for (const [name, machine, command] of [['A DOS game', 'ibm_pc_xt', 'KQ1 -r'], [
     // The disk that the check of King's Quest I makes, from FreeDOS's archive as its publisher publishes it.
     let a = (await unzip(await nodeEnv.fetch(FREEDOS))).get('720k/x86BOOT.img')!;
     a = writeFile(a, 'FDCONFIG.SYS', enc('FILES=20\nBUFFERS=20\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\n'));
-    a = writeFile(a, 'AUTOEXEC.BAT', enc(`@echo off\nB:\n${command}\n`));
+    const mouse = machine === 'ibm_pc_xt_vga';
+    a = writeFile(a, 'AUTOEXEC.BAT', enc(`@echo off\n${mouse ? 'CTMOUSE\n' : ''}B:\n${command}\n`));
+    // The machine with the mouse: CuteMouse, from its publisher's release (its English build, unpacked).
+    if (mouse) a = writeFile(a, 'CTMOUSE.EXE', (await unzip(await nodeEnv.fetch(setups.upstream.ctmouse_1_9_zip.url))).get('UNPACKED/CTM-EN.EXE')!);
     let b = blank720k();
     for (const f of folderFiles(folder).kept) b = writeFile(b, f.path, f.bytes);
     const expected: Record<string, string> = { bios: GLABIOS_SHA256, drive_a: sha256(a), drive_b: sha256(b) };
@@ -247,7 +250,7 @@ for (const [name, machine, command] of [['A DOS game', 'ibm_pc_xt', 'KQ1 -r'], [
     assert.deepEqual(Object.keys(big).sort(), ['bios', 'disk_bios', 'drive_a', 'drive_c', ...(machine === 'ibm_pc_xt' ? [] : ['video_bios'])].sort());
     assert.equal(sha256(big.disk_bios), setups.served.xtide.file.sha256);
     assert.deepEqual(allFiles(big.drive_c).map((f) => f.path), ['BIG.DAT', 'DATA/FILL.BIN', 'TONE.COM']);
-    assert.equal(new TextDecoder().decode(readFile(big.drive_a, 'AUTOEXEC.BAT')!), `@echo off\r\nC:\r\n${command}\r\n`);
+    assert.equal(new TextDecoder().decode(readFile(big.drive_a, 'AUTOEXEC.BAT')!), `@echo off\r\n${mouse ? 'CTMOUSE\r\n' : ''}C:\r\n${command}\r\n`);
     await assert.rejects(makeStorages(setups, setup, supplied, served, [{ path: 'BIG.DAT', bytes: new Uint8Array(22_000_000) }], '', sizes), /no room for BIG\.DAT/);
   });
 }
@@ -544,4 +547,160 @@ test('King\'s Quest IV, with its own RESOURCE.CFG, plays its music through the A
   s.run(Math.round(SECOND * KQ4_MUSIC[0]) - s.tick);
   const heard = s.run(SECOND * (KQ4_MUSIC[1] - KQ4_MUSIC[0])).audio;
   assert.ok(loudest(heard.find((a) => a.name === 'adlib')!.channels[0]) > HEARD, 'the card\'s sound is not silent');
+});
+
+// The mouse. Each setup whose machine has the Microsoft serial mouse loads CuteMouse from FreeDOS's boot disk before
+// the person's command; no other setup does.
+test('the setups whose machine has a serial mouse, and only they, write CuteMouse onto FreeDOS\'s boot disk and load it before the command', () => {
+  const setups = setupsOf(join(root, 'machines', 'ibmpc'))!;
+  for (const setup of setups.setups) {
+    const design = machineDesign(setup.roots[0], 'ibmpc');
+    const mouse = design.instances.some((i) => i.component === 'ms_serial_mouse');
+    const a = setup.storages.drive_a;
+    assert.equal(a.writeServed['CTMOUSE.EXE'] === 'ctmouse', mouse, setup.name);
+    assert.equal(/^@echo off\r\nCTMOUSE\r\n/.test(a.write['AUTOEXEC.BAT']), mouse, setup.name);
+    assert.equal(design.host.pointers.length, mouse ? 1 : 0, `${setup.name}: the host moves the mouse`);
+  }
+});
+
+// A setup's machine started with a folder and a command, run for `seconds`; its screen's text in the VGA's or EGA's
+// 80-column text, and the word at an address of its memory.
+async function dosRun(name: string, folder: import('../web/setup.ts').FolderFile[], command: string, seconds: number, change?: (setup: import('../web/setup.ts').Setup) => void) {
+  const { setups, supplied, served } = await dosSetup(name);
+  const setup = structuredClone(setups.setups.find((x) => x.name === name)!);
+  change?.(setup);
+  const s = new Session(machineDesign(setup.roots[0], 'ibmpc'), compiled);
+  const made = await makeStorages(setups, setup, supplied, served, folder, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  for (const [n, bytes] of Object.entries(made)) s.load(n, bytes);
+  s.run(Math.round(SECOND * seconds));
+  const ram = s.machine.memSlot('board.ram');
+  const word = (at: number) => Number(s.machine.memValue(ram, at)) | (Number(s.machine.memValue(ram, at + 1)) << 8);
+  return { s, word };
+}
+
+test('GLaBIOS finds the serial port at 3F8h, and CuteMouse 1.9, which UGM serves, finds the Microsoft serial mouse on it by the \'M\' it sends when RTS rises, and installs at COM1 on IRQ 4', async () => {
+  const { s } = await dosRun('A DOS game in 256 colours', [{ path: 'X.TXT', bytes: new Uint8Array([0x41]) }], '', 23);
+  const text = egaText(s).join('\n');
+  assert.match(text, /COM {4}\[ 03F8 \]/);
+  assert.match(text, /CuteMouse v1\.9 \[FreeDOS\]\nInstalled at COM1 \(03F8h\/IRQ4\) in Microsoft mode/);
+});
+
+test('CuteMouse finds no mouse on the PC that has no serial port', async () => {
+  const { s } = await dosRun('A DOS game in 16 colours', [{ path: 'X.TXT', bytes: new Uint8Array([0x41]) }], '', 23, (setup) => {
+    setup.storages.drive_a.write['AUTOEXEC.BAT'] = setup.storages.drive_a.write['AUTOEXEC.BAT'].replace('@echo off\r\n', '@echo off\r\nCTMOUSE\r\n');
+    setup.storages.drive_a.writeServed = { 'CTMOUSE.EXE': 'ctmouse' };
+  });
+  const text = egaText(s).join('\n');
+  assert.match(text, /COM {4}\[ None \]/);
+  assert.match(text, /CuteMouse v1\.9 \[FreeDOS\]\nError: device not found/);
+});
+
+// Moves the host's pointer by (dx, dy) pixels, at most 2 a step and a step every thirtieth of a second, so that each
+// of the mouse's reports carries at most 2 counts, which CuteMouse moves its position by one for one (at more, its
+// "auto resolution" multiplies them); `at` holds the pointer's counts so far.
+function slide(s: Session, at: { x: number; y: number }, dx: number, dy: number): void {
+  while (dx !== 0 || dy !== 0) {
+    const sx = Math.max(-2, Math.min(2, dx));
+    const sy = Math.max(-2, Math.min(2, dy));
+    at.x += sx;
+    at.y += sy;
+    dx -= sx;
+    dy -= sy;
+    s.setInput('mouse_x', BigInt.asUintN(16, BigInt(at.x)));
+    s.setInput('mouse_y', BigInt.asUintN(16, BigInt(at.y)));
+    s.run(Math.round(SECOND / 30));
+  }
+}
+
+test('a DOS program reads the mouse through CuteMouse\'s INT 33h as the host moves and clicks it: the reset finds the driver and two buttons, the position starts at the middle of the 640 x 200 screen, follows the motion (8 counts for 8 pixels across, 16 for 8 down, the driver\'s ratios), and the buttons are the host\'s', async () => {
+  const { s, word } = await dosRun('A DOS game in 256 colours', mouseFolder(), 'MOUSE', MOUSE_SECONDS);
+  const state = () => [word(MOUSE_STATE), word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
+  assert.deepEqual([word(MOUSE_RESET), word(MOUSE_RESET + 2)], [0xFFFF, 2], 'INT 33h AX=0: the driver, with two buttons');
+  assert.deepEqual(state(), [0, 320, 100]);
+  const at = { x: 0, y: 0 };
+  slide(s, at, 40, 0);
+  s.run(SECOND / 10);
+  assert.deepEqual(state(), [0, 360, 100], '40 counts to the right');
+  slide(s, at, -10, 40);
+  s.run(SECOND / 10);
+  assert.deepEqual(state(), [0, 350, 120], '10 counts to the left and 40 down');
+  for (const [buttons, want] of [[1, 1], [3, 3], [2, 2], [0, 0]]) {
+    s.setInput('mouse_buttons', BigInt(buttons));
+    s.run(SECOND / 10);
+    assert.equal(state()[0], want, `buttons ${buttons}`);
+  }
+  // A motion past the screen's edge stops at it.
+  slide(s, at, -400, 0);
+  s.run(SECOND / 10);
+  assert.deepEqual(state(), [0, 0, 120]);
+});
+
+// A game's folder with MOUSELOG.COM, which runs before the game's own command: RUN.BAT runs both. The game's files are
+// as the copy holds them.
+const withMouseLog = (files: { path: string; bytes: Uint8Array }[], command: string) => [...files, { path: 'MOUSELOG.COM', bytes: mouseLogProgram() }, { path: 'RUN.BAT', bytes: new TextEncoder().encode(`MOUSELOG\r\n${command}\r\n`) }];
+
+// What a game makes of the mouse, from where it is: the calls of INT 33h by function so far (MOUSELOG.COM); the pixels
+// of the screen that change when the mouse moves (80 counts right and 50 down, slowly) and nothing else happens over
+// the same time; and, from there, whether a press of the left button changes the screen 3 seconds later against the
+// same 3 seconds without it.
+function mouseResponse(s: Session, word: (at: number) => number) {
+  const seg = word(MOUSELOG_SEGMENT);
+  const calls: Record<string, number> = {};
+  for (let f = 0; f < 64; f++) {
+    const n = word(seg * 16 + MOUSELOG_TABLE + 2 * f);
+    if (n > 0) calls[`AX=${f.toString(16).padStart(4, '0')}h`] = n;
+  }
+  const frame = (ticks: number) => s.run(ticks).frames.at(-1)!.rgba;
+  const still = s.snapshot();
+  const unmoved = frame(Math.round(SECOND / 30) * 40 + SECOND / 10);
+  s.restore(still);
+  slide(s, { x: 0, y: 0 }, 80, 50);
+  const moved = frame(SECOND / 10);
+  let cursor = 0;
+  for (let i = 0; i < moved.length; i += 4) if (moved[i] !== unmoved[i] || moved[i + 1] !== unmoved[i + 1] || moved[i + 2] !== unmoved[i + 2]) cursor++;
+  const before = s.snapshot();
+  s.setInput('mouse_buttons', 1n);
+  s.run(SECOND / 10);
+  s.setInput('mouse_buttons', 0n);
+  const clicked = sha256(frame(SECOND * 3));
+  s.restore(before);
+  const unclicked = sha256(frame(SECOND / 10 + SECOND * 3));
+  return { calls, cursor, click: clicked !== unclicked };
+}
+
+test('the measure of what a game makes of the mouse, on MOUSE.COM: it counts MOUSE.COM\'s calls of INT 33h (one reset, one to show the cursor, reads), sees CuteMouse\'s cursor move, and sees no effect of a click, which MOUSE.COM only reads', async () => {
+  const { s, word } = await dosRun('A DOS game in 256 colours', withMouseLog(mouseFolder(), 'MOUSE'), 'RUN', MOUSE_SECONDS + 1);
+  const r = mouseResponse(s, word);
+  assert.deepEqual(Object.keys(r.calls), ['AX=0000h', 'AX=0001h', 'AX=0003h']);
+  assert.deepEqual([r.calls['AX=0000h'], r.calls['AX=0001h']], [1, 1]);
+  assert.ok(r.cursor > 0 && r.cursor < 2000, `${r.cursor} pixels changed`);
+  assert.equal(r.click, false);
+});
+
+test('Space Quest III, with its own RESOURCE.CFG (mouseDrv = STDMOUSE.DRV, which its folder lacks), on the setup with the mouse: which functions of INT 33h it calls, and whether its cursor follows the mouse and a click acts (needs a copy)', async (t) => {
+  const files = await ownFolder(SQ3);
+  if (!files) return t.skip('this host holds no copy of Space Quest III');
+  const { s, word } = await dosRun('A DOS game in 256 colours', withMouseLog(files, 'SIERRA'), 'RUN', SQ3_MOUSE_KEYS[0][0]);
+  for (const [when, bit] of SQ3_MOUSE_KEYS) {
+    s.run(Math.round(SECOND * when) - s.tick);
+    s.setInput('keys', 1n << BigInt(bit));
+    s.run(SECOND / 10);
+    s.setInput('keys', 0n);
+  }
+  s.run(Math.round(SECOND * SQ3_MOUSE_SECONDS) - s.tick);
+  const r = mouseResponse(s, word);
+  t.diagnostic(`INT 33h calls: ${JSON.stringify(r.calls)}; pixels changed by the motion: ${r.cursor}; a click acted: ${r.click}`);
+  assert.ok((r.calls['AX=0000h'] ?? 0) > 0, `the interpreter resets the mouse driver (calls: ${JSON.stringify(r.calls)})`);
+  assert.ok(r.cursor > 0 && r.cursor < 2000, `the cursor, and only it, moves with the mouse (${r.cursor} pixels changed)`);
+  assert.ok(r.click, 'a click changes what the game does');
+});
+
+test('King\'s Quest IV, with its own RESOURCE.CFG (mouseDrv = STDMOUSE.DRV, which its folder lacks), on the setup with the mouse: which functions of INT 33h it calls, and whether its cursor follows the mouse at its copy-protection question (needs a copy)', async (t) => {
+  const files = await ownFolder(KQ4);
+  if (!files) return t.skip('this host holds no copy of King\'s Quest IV');
+  const { s, word } = await dosRun('A DOS game in 256 colours', withMouseLog(files, 'SIERRA'), 'RUN', KQ4_MOUSE_SECONDS);
+  const r = mouseResponse(s, word);
+  t.diagnostic(`INT 33h calls: ${JSON.stringify(r.calls)}; pixels changed by the motion: ${r.cursor}; a click acted: ${r.click}`);
+  assert.ok((r.calls['AX=0000h'] ?? 0) > 0, `the interpreter resets the mouse driver (calls: ${JSON.stringify(r.calls)})`);
+  assert.ok(r.cursor > 0 && r.cursor < 2000, `the cursor, and only it, moves with the mouse (${r.cursor} pixels changed)`);
 });

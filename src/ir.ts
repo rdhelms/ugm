@@ -96,12 +96,16 @@ export type Places = { name: string; input: number; usages: number[] };
 // control of bit k.
 export type Directions = { up: number | null; down: number | null; left: number | null; right: number | null };
 export type Pad = { name: string; input: number; directions: Directions | null; buttons: { bit: number; label: string }[] };
-// A pointer, such as a mouse or a touch, over the video `video` (an index into `video`): the host holds the `in` ports
-// x and y at the column and row of the pixel under it, as that video shows its pixels, keeping their last values
-// while the pointer is off the video. Bit k of `buttons` (when given) is 1 while button k is held: 0 the primary
-// button (or a touch), 1 the secondary button, 2 the middle button. `wheelX` and `wheelY` (when given) count the
-// steps that a wheel has turned, to the right and down, wrapping at their widths.
-export type Pointer = { name: string; video: number; x: number; y: number; buttons: number | null; wheelX: number | null; wheelY: number | null };
+// A pointer, such as a mouse or a touch, over the video `video` (an index into `video`). A pointer gives where it is,
+// where it has moved, or both. Where it is: the host holds the `in` ports x and y at the column and row of the pixel
+// under it, as that video shows its pixels, keeping their last values while the pointer is off the video. Where it
+// has moved: `motionX` and `motionY` count the pointer's motion, to the right and down, in pixels of that video as
+// it shows them, from 0 when the host starts and wrapping at their widths; they count motion that has no position
+// too, such as a mouse's while the host holds it to the video (as a page's pointer lock does). Bit k of `buttons`
+// (when given) is 1 while button k is held: 0 the primary button (or a touch), 1 the secondary button, 2 the middle
+// button. `wheelX` and `wheelY` (when given) count the steps that a wheel has turned, to the right and down, wrapping
+// at their widths.
+export type Pointer = { name: string; video: number; x: number | null; y: number | null; motionX: number | null; motionY: number | null; buttons: number | null; wheelX: number | null; wheelY: number | null };
 // A clock of the time of day: the host holds the `in` port `input` at the local date and time, as the number of
 // seconds from 1970-01-01 00:00:00 to it, counting every day as 86400 seconds, and changes it as the seconds pass.
 export type Time = { name: string; input: number };

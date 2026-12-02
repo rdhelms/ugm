@@ -724,9 +724,15 @@ class Elaborator {
             if (this.signals[s].width > 32) throw err(`"${a.key}" is at most 32 bits wide`, a.pos);
             return s;
           };
-          const x = port(take('x'))!;
-          const y = port(take('y'))!;
-          this.host.pointers.push({ name: m.name, video, x, y, buttons: port(optional('buttons')), wheelX: port(optional('wheel_x')), wheelY: port(optional('wheel_y')) });
+          const pair = (a: string, b: string): [number | null, number | null] => {
+            const [p, q] = [optional(a), optional(b)];
+            if ((p === null) !== (q === null)) throw err(`a pointer takes "${a}" and "${b}" together`, (p ?? q)!.pos);
+            return [port(p), port(q)];
+          };
+          const [x, y] = pair('x', 'y');
+          const [motionX, motionY] = pair('motion_x', 'motion_y');
+          if (x === null && motionX === null) throw err('a pointer gives "x" and "y", "motion_x" and "motion_y", or both', m.pos);
+          this.host.pointers.push({ name: m.name, video, x, y, motionX, motionY, buttons: port(optional('buttons')), wheelX: port(optional('wheel_x')), wheelY: port(optional('wheel_y')) });
           break;
         }
         case 'time': {

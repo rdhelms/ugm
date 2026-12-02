@@ -418,6 +418,66 @@ export function sbProgram(): Uint8Array {
 }
 export const sbFolder = (): FolderFile[] => [{ path: 'SB.COM', bytes: sbProgram() }];
 
+// MOUSE.COM: reads the mouse through its driver's INT 33h, as Microsoft's mouse driver defines the interrupt. It
+// resets the driver (AX = 0000h), which answers FFFFh and the number of buttons, and keeps both at MOUSE_RESET; sets
+// the VGA's mode 0Eh (640 x 200, where the driver's position is the pixel's); shows the cursor (AX = 0001h); then
+// again and again reads the buttons and the position (AX = 0003h: BX, CX, DX) into MOUSE_STATE, without end.
+export const MOUSE_RESET = 0x4F0; // AX, BX of the reset
+export const MOUSE_STATE = 0x4F4; // BX (buttons), CX (column), DX (row)
+export function mouseProgram(): Uint8Array {
+  const a = new Asm(0x100);
+  a.xor('ax', 'ax').int(0x33).xor('cx', 'cx').mov('es', 'cx');
+  a.mov(word(mem('', MOUSE_RESET, 'es')), 'ax').mov(word(mem('', MOUSE_RESET + 2, 'es')), 'bx');
+  a.mov('ax', 0x000E).int(0x10).mov('ax', 1).int(0x33);
+  a.label('read').mov('ax', 3).int(0x33).xor('ax', 'ax').mov('es', 'ax');
+  a.mov(word(mem('', MOUSE_STATE, 'es')), 'bx').mov(word(mem('', MOUSE_STATE + 2, 'es')), 'cx').mov(word(mem('', MOUSE_STATE + 4, 'es')), 'dx');
+  a.jmp('read');
+  return a.build();
+}
+export const mouseFolder = (): FolderFile[] => [{ path: 'MOUSE.COM', bytes: mouseProgram() }];
+
+// MOUSELOG.COM: a resident program that counts the calls of INT 33h by function (AX = 0000h to 003Fh), to see which of
+// the mouse driver's functions a program uses, and passes each call on to the driver. It keeps its segment in the
+// word at 0000:MOUSELOG_SEGMENT and the counts, a word each, from MOUSELOG_TABLE in that segment. Loaded after the
+// driver and before the program, it changes nothing that the program sees but the memory it takes.
+export const MOUSELOG_SEGMENT = 0x4FE;
+export const MOUSELOG_TABLE = 0x107;
+export function mouseLogProgram(): Uint8Array {
+  const a = new Asm(0x100);
+  a.jmp('install');
+  a.label('old').dw(0, 0); // the driver's vector
+  a.label('table');
+  for (let i = 0; i < 64; i++) a.dw(0);
+  a.label('handler');
+  a.db(0x3D, 0x40, 0x00); // CMP AX, 40h
+  a.db(0x73, 0x0B); // JAE chain, past the next 11 bytes
+  a.db(0x53, 0x89, 0xC3, 0xD1, 0xE3); // PUSH BX; MOV BX, AX; SHL BX, 1
+  a.db(0x2E, 0xFF, 0x87).dwLabel('table'); // INC WORD CS:[BX + table]
+  a.db(0x5B); // POP BX
+  a.db(0x2E, 0xFF, 0x2E).dwLabel('old'); // chain: JMP FAR CS:[old]
+  a.label('install');
+  a.mov('ax', 0x3533).int(0x21);
+  a.db(0x2E, 0x89, 0x1E).dwLabel('old').db(0x2E, 0x8C, 0x06).dw(0x105); // MOV CS:[old], BX; MOV CS:[old + 2], ES
+  a.db(0xBA).dwLabel('handler').mov('ax', 0x2533).int(0x21);
+  a.xor('ax', 'ax').mov('es', 'ax').mov('ax', 'cs').mov(word(mem('', MOUSELOG_SEGMENT, 'es')), 'ax');
+  // Keep the program up to `install`, in paragraphs from the PSP.
+  a.db(0xBA).dwLabel('install').mov('cl', 4).shr('dx', 'cl').inc('dx').mov('ax', 0x3100).int(0x21);
+  const bytes = a.build();
+  // The table where MOUSELOG_TABLE says: the jump is 3 bytes and the vector 4.
+  if (bytes[3 + 4 + 128] !== 0x3D) throw new Error('MOUSELOG.COM\'s table is not at MOUSELOG_TABLE');
+  return bytes;
+}
+
+// Space Quest III and King's Quest IV on the setup with the mouse, whose CuteMouse makes the boot about 1.1 s longer,
+// with MOUSELOG.COM before the game: the space bar at SQ3_MOUSE_KEYS, and the game's first room (with its opening
+// message) at SQ3_MOUSE_SECONDS; King's Quest IV's copy-protection question at KQ4_MOUSE_SECONDS.
+export const SQ3_MOUSE_KEYS: [number, number][] = [[105, 56]];
+export const SQ3_MOUSE_SECONDS = 180;
+export const KQ4_MOUSE_SECONDS = 66;
+
+// How long MOUSE.COM takes to be reading the mouse, from power on, with the setup "A DOS game in 256 colours".
+export const MOUSE_SECONDS = 25;
+
 // How many seconds ADLIB.COM and SB.COM take to have found their card and be playing, from power on, with their
 // setups.
 export const CARD_SECONDS = 26;
