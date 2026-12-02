@@ -1236,10 +1236,13 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     });
     const page = await setUp(context, 'tone', toneFolder(), 'TONE');
     assert.match((await page.textContent('#setup-folder'))!, /^tone: 2 files; left out, as DOS cannot name them: Read me first\.txt\.$/);
-    // The panel shows what UGM serves: each medium, and each of its parts with links to its licence and its source,
-    // all on this site.
+    // The panel shows what UGM serves for the setup: each medium that it uses, and each of its parts with links to its
+    // licence and its source, all on this site; no other.
     const setups = ibmpcSetups();
-    for (const [id, served] of Object.entries(setups.served)) {
+    const setup = setups.setups.find((x) => x.name === 'A DOS game')!;
+    const used = new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...Object.values(st.writeServed)]));
+    assert.deepEqual(await page.$$eval('#setup li[data-served]', (li) => li.map((x) => (x as HTMLElement).dataset.served!).sort()), [...used].sort());
+    for (const [id, served] of Object.entries(setups.served).filter(([id]) => used.has(id))) {
       const hrefs = await page.$$eval(`#setup li[data-served="${id}"] a`, (as) => as.map((a) => a.getAttribute('href')));
       const want = [served.file, ...served.parts.flatMap((p) => [...p.licenceFiles, ...p.source])].map((f) => `${served.dir}/${f.path}`);
       assert.deepEqual([...new Set(hrefs)].sort(), [...new Set(want)].sort(), id);
