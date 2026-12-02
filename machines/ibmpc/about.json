@@ -46,31 +46,37 @@
     },
     "ibm_pc_xt_vga": {
       "name": "IBM PC XT with VGA",
-      "about": "The system board with a Video Graphics Array on an 8-bit card and an ATA hard disk card in its slots.",
+      "about": "The system board with a Video Graphics Array on an 8-bit card and an ATA hard disk card in its slots, and a mouse on its serial port.",
       "members": {
         "board": "System board",
         "card": "Video card",
-        "disk_card": "Hard disk card"
+        "disk_card": "Hard disk card",
+        "serial": "Serial port",
+        "serial_mouse": "Mouse"
       }
     },
     "ibm_pc_xt_vga_adlib": {
       "name": "IBM PC XT with VGA and AdLib",
-      "about": "The system board with a Video Graphics Array, an ATA hard disk card and an AdLib card in its slots.",
+      "about": "The system board with a Video Graphics Array, an ATA hard disk card and an AdLib card in its slots, and a mouse on its serial port.",
       "members": {
         "board": "System board",
         "card": "Video card",
         "disk_card": "Hard disk card",
-        "sound_card": "AdLib card"
+        "sound_card": "AdLib card",
+        "serial": "Serial port",
+        "serial_mouse": "Mouse"
       }
     },
     "ibm_pc_xt_vga_sb": {
       "name": "IBM PC XT with VGA and Sound Blaster",
-      "about": "The system board with a Video Graphics Array, an ATA hard disk card and a Sound Blaster 2.0 in its slots.",
+      "about": "The system board with a Video Graphics Array, an ATA hard disk card and a Sound Blaster 2.0 in its slots, and a mouse on its serial port.",
       "members": {
         "board": "System board",
         "card": "Video card",
         "disk_card": "Hard disk card",
-        "sound_card": "Sound Blaster"
+        "sound_card": "Sound Blaster",
+        "serial": "Serial port",
+        "serial_mouse": "Mouse"
       }
     },
     "ata_card": {
@@ -79,6 +85,13 @@
       "members": {
         "disk": "ATA disk",
         "rom": "Option ROM"
+      }
+    },
+    "serial_card": {
+      "name": "Serial port card",
+      "about": "IBM's Asynchronous Communications Adapter as COM1: an NS16450 at ports 3F8h-3FFh, clocked at 1.8432 MHz, interrupting on IRQ 4 while OUT 2 lets it.",
+      "members": {
+        "uart": "UART"
       }
     }
   }

@@ -19,8 +19,9 @@
 //   pads     a `host pad` says which bits of an input are the directions of a direction pad and which are buttons,
 //            with each button's label, so that a host can lay out controls for them and bind keys to them
 //            (`info.pads`).
-//   pointers a `host pointer` says which inputs hold the pixel of a video under a pointer, its buttons and its wheel,
-//            so that a host can set them from a mouse or a touch (`info.pointers`).
+//   pointers a `host pointer` says which inputs hold the pixel of a video under a pointer, which count its motion over
+//            that video, and which hold its buttons and its wheel, so that a host can set them from a mouse or a touch
+//            (`info.pointers`).
 //   time     a `host time` says which input holds the local date and time, which the host sets (`info.time`).
 // Every input and every load is recorded, with the tick before which it took effect, in `log`. Running the same
 // Design from its initial state with the same log gives the same states, frames, and samples on every host and on
@@ -42,7 +43,7 @@ export type HostInfo = {
   keyboard: { name: string; input: string; chars: number[]; held: number[] }[]; // chars[k]: the character of bit k of input (ir.ts)
   places: { name: string; input: string; usages: number[] }[]; // usages[k]: the place of bit k of input (ir.ts)
   pads: { name: string; input: string; directions: Directions | null; buttons: { bit: number; label: string }[] }[]; // ir.ts
-  pointers: { name: string; video: string; x: string; y: string; buttons: string | null; wheelX: string | null; wheelY: string | null }[]; // ir.ts
+  pointers: { name: string; video: string; x: string | null; y: string | null; motionX: string | null; motionY: string | null; buttons: string | null; wheelX: string | null; wheelY: string | null }[]; // ir.ts
   time: { name: string; input: string }[]; // ir.ts
 };
 
@@ -82,7 +83,7 @@ export class Session {
       pads: h.pads.map((p) => ({ name: p.name, input: design.signals[p.input].path, directions: p.directions && { ...p.directions }, buttons: p.buttons.map((b) => ({ ...b })) })),
       pointers: h.pointers.map((p) => {
         const port = (s: number | null) => (s === null ? null : design.signals[s].path);
-        return { name: p.name, video: h.video[p.video].name, x: port(p.x)!, y: port(p.y)!, buttons: port(p.buttons), wheelX: port(p.wheelX), wheelY: port(p.wheelY) };
+        return { name: p.name, video: h.video[p.video].name, x: port(p.x), y: port(p.y), motionX: port(p.motionX), motionY: port(p.motionY), buttons: port(p.buttons), wheelX: port(p.wheelX), wheelY: port(p.wheelY) };
       }),
       time: h.time.map((t) => ({ name: t.name, input: design.signals[t.input].path })),
     };

@@ -1,0 +1,115 @@
+// A Microsoft serial mouse with two buttons (or a mouse in its Microsoft mode), at the end of an RS-232 cable: it
+// draws its power from the DTR and RTS lines, and sends the motion it counts and the state of its buttons on its TxD
+// line at 1200 bits a second.
+//
+// Source: the Microsoft serial mouse's protocol as CuteMouse's PROTOCOL.TXT gives it (CuteMouse 1.9, which UGM serves
+// with its source): 1200 bits a second, 7 data bits, 1 stop bit, no parity; when RTS has been dropped and raised again
+// the mouse sends 'M' (4Dh); then each report is three bytes, the first marked by its bit 6:
+//
+//   byte 1   0 1 L R Y7 Y6 X7 X6      L, R: the left and right buttons, 1 while held
+//   byte 2   0 0 X5 X4 X3 X2 X1 X0    X: the motion to the right since the last report, -128 to 127
+//   byte 3   0 0 Y5 Y4 Y3 Y2 Y1 Y0    Y: the motion down since the last report, -128 to 127
+//
+// The mouse sends a report whenever its motion or its buttons have changed since the last one, as soon as the line is
+// free: so at most one report every 27 bit times (each byte is a start bit, 7 data bits and a stop bit), 44.4 reports
+// a second. Motion of more than 127 (or less than -128) since the last report goes in the reports after it.
+//
+// `move_x` and `move_y` count the motion that the mouse has seen, to the right and down, in its own counts, wrapping at
+// 2^16; `buttons` bit 0 is the left button and bit 1 the right, 1 while held. `dtr` and `rts` are 1 while asserted;
+// `txd` is the line the mouse drives: 1 marking (idle), 0 spacing. While DTR or RTS is not asserted the mouse has no
+// power: it sends nothing (the line marks) and forgets its motion. Once both are asserted again, it sends 'M' at once,
+// then its reports. TICKS is the number of ticks in a second, from which the mouse times its bits.
+//
+// Not described: how long a mouse takes to wake after its power comes (the protocol gives no time; this mouse sends at
+// the next bit), the extra byte of the Logitech three-button mode, and the mouse's resolution (its counts per inch).
+component ms_serial_mouse(TICKS: u32 = 4772727) {
+  in dtr: u1;
+  in rts: u1;
+  in move_x: u16;
+  in move_y: u16;
+  in buttons: u2;
+  out txd: u1;
+
+  reg powered: u1;
+  reg phase: u32;          // 1200ths of the ticks of a bit elapsed: a bit ends when it reaches TICKS
+  reg told_x: u16;         // the motion reported so far
+  reg told_y: u16;
+  reg told_b: u2;
+  reg queue: u24;          // the bytes still to send, the next in bits 7..0
+  reg queued: u2;          // how many
+  reg sending: u1;
+  reg bit: u4;             // the bit of the byte on the line: 0 start, 1..7 data, 8 stop
+  reg space: u1;           // the line is spacing
+
+  // A motion as a report's 8-bit count: the motion d (two's complement in 16 bits), held to -128..127.
+  fn clamp(d: u16) -> u8 {
+    if d[15] == 0 {
+      return d > 127 ? 8'd127 : d[7:0];
+    }
+    return d < 0xFF80 ? 8'h80 : d[7:0];
+  }
+
+  comb {
+    txd = ~space;
+  }
+
+  // At the end of a bit: the next bit of the byte on the line, or the next byte, or a report when there is news.
+  proc next_bit() {
+    if sending == 1 {
+      if bit == 8 {
+        sending = 0;
+      } else {
+        bit = bit + 1;
+        space = bit == 8 ? 1'b0 : ~(queue >> (bit - 1))[0];
+        if bit == 8 {
+          queue = queue >> 8;
+          queued = queued - 1;
+        }
+        return;
+      }
+    }
+    if queued == 0 {
+      let dx: u8 = clamp(move_x - told_x);
+      let dy: u8 = clamp(move_y - told_y);
+      if dx == 0 && dy == 0 && buttons == told_b {
+        return;
+      }
+      told_x = told_x + sext(dx, 16);
+      told_y = told_y + sext(dy, 16);
+      told_b = buttons;
+      queue = cat(2'b00, dy[5:0], 2'b00, dx[5:0], 2'b01, buttons[0], buttons[1], dy[7:6], dx[7:6]);
+      queued = 3;
+    }
+    sending = 1;
+    bit = 0;
+    space = 1;
+  }
+
+  tick {
+    if dtr == 0 || rts == 0 {
+      powered = 0;
+      sending = 0;
+      queued = 0;
+      space = 0;
+      phase = 0;
+      return;
+    }
+    if powered == 0 {
+      powered = 1;
+      told_x = move_x;
+      told_y = move_y;
+      told_b = buttons;
+      queue = 0x4D;
+      queued = 1;
+      sending = 0;
+      phase = 0;
+      next_bit();
+      return;
+    }
+    phase = phase + 1200;
+    if phase >= TICKS {
+      phase = phase - TICKS;
+      next_bit();
+    }
+  }
+}

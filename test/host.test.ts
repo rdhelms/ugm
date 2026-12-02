@@ -95,7 +95,7 @@ for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], 
 test('the host learns which inputs a pointer and a clock set', () => {
   const s = new Session(elaborate([{ file: 't.ugm', text: SHOWN }], 't'));
   assert.deepEqual(s.info.video, [{ name: 'screen', width: 4, height: 3, pixelShape: { across: 1, down: 1 } }]);
-  assert.deepEqual(s.info.pointers, [{ name: 'mouse', video: 'screen', x: 'px', y: 'py', buttons: 'pb', wheelX: null, wheelY: null }]);
+  assert.deepEqual(s.info.pointers, [{ name: 'mouse', video: 'screen', x: 'px', y: 'py', motionX: null, motionY: null, buttons: 'pb', wheelX: null, wheelY: null }]);
   assert.deepEqual(s.info.time, [{ name: 'clock', input: 'now' }]);
 });
 

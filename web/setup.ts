@@ -45,9 +45,10 @@
 //                       are listed as left out. Of a setup's storages with `folder`, the folder goes to the first, in
 //                       the order of `storages`, whose disk holds it; the others are not made
 //             and optionally `with` (another storage of the setup: this one is made only when that one is, such as
-//             the option ROM that drives a disk) and `write`: text files written onto the content's FAT file
+//             the option ROM that drives a disk), `write`: text files written onto the content's FAT file
 //             system, by path; "{command}" in a text stands for the command the person gives ("" when none), and
-//             "{folder}" for the `folder` of the storage that the folder goes to.
+//             "{folder}" for the `folder` of the storage that the folder goes to; and `write_served`: files written
+//             onto it, by path, each a served medium's id: that medium's bytes, as UGM serves it.
 
 import { allFiles, blankDisk, isDosName, writeFiles } from './fat.ts';
 import { unzip } from './zip.ts';
@@ -62,7 +63,7 @@ export type Part = { name: string; licence: string; notice: string; licenceFiles
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
 // that holds its bytes, for the page (servedModule).
 export type Served = { name: string; about: string; file: Pinned; parts: Part[]; dir: string; module: string };
-export type StorageSource = { file: string | null; made: string | null; served: string | null; entry: string | null; folder: string | null; with: string | null; write: Record<string, string> };
+export type StorageSource = { file: string | null; made: string | null; served: string | null; entry: string | null; folder: string | null; with: string | null; write: Record<string, string>; writeServed: Record<string, string> };
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource> };
 export type Setups = { machine: string; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; setups: Setup[] };
 
@@ -231,7 +232,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const storages: Record<string, StorageSource> = {};
     for (const [name, v] of Object.entries(obj(x.storages, `setup ${i}: storages`, Object.keys(x.storages ?? {})))) {
       const at = `setup ${i}: storage ${name}`;
-      const y = obj(v, at, ['file', 'made', 'served', 'entry', 'folder', 'with', 'write']);
+      const y = obj(v, at, ['file', 'made', 'served', 'entry', 'folder', 'with', 'write', 'write_served']);
       if ([y.file, y.made, y.served, y.folder].filter((z) => z !== undefined).length !== 1) fail(`${at} has not exactly one of file, made, served and folder`);
       if (y.made !== undefined && !(text(y.made, `${at}: made`) in made)) fail(`${at}: no made medium "${y.made}"`);
       if (y.served !== undefined && !(text(y.served, `${at}: served`) in served)) fail(`${at}: no served medium "${y.served}"`);
@@ -246,7 +247,14 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         if (typeof t !== 'string') fail(`${at}: the text of ${path} is not a string`);
         write[path] = t as string;
       }
-      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, write };
+      const writeServed: Record<string, string> = {};
+      for (const [path, id] of Object.entries(obj(y.write_served ?? {}, `${at}: write_served`, Object.keys(y.write_served ?? {})))) {
+        if (!path.split('/').every(isDosName)) fail(`${at}: "${path}" is not a path of DOS names`);
+        if (path in write) fail(`${at}: ${path} is written twice`);
+        if (!(text(id, `${at}: write_served ${path}`) in served)) fail(`${at}: no served medium "${id}"`);
+        writeServed[path] = id as string;
+      }
+      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, write, writeServed };
     }
     const command = x.command === undefined ? null : text(x.command, `setup ${i}: command`);
     const uses = Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{command}')));
@@ -301,6 +309,12 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     if (!disk) throw why!;
   }
   const made = (name: string) => setup.storages[name].folder === null || disk?.name === name;
+  const servedMedium = async (id: string) => {
+    const f = setups.served[id].file;
+    const bytes = await served(id);
+    if (bytes.length !== f.bytes || sha256(bytes) !== f.sha256) throw new Error(`the bytes served as ${setups.served[id].name} are not the file pinned (${f.bytes} bytes, SHA-256 ${f.sha256})`);
+    return bytes;
+  };
   for (const [name, src] of Object.entries(setup.storages)) {
     if (!made(name) || (src.with !== null && !made(src.with))) continue;
     const size = sizes[name];
@@ -317,15 +331,14 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
         bytes = e.bytes;
       }
     } else if (src.served !== null) {
-      const f = setups.served[src.served].file;
-      bytes = await served(src.served);
-      if (bytes.length !== f.bytes || sha256(bytes) !== f.sha256) throw new Error(`the bytes served as ${setups.served[src.served].name} are not the file pinned (${f.bytes} bytes, SHA-256 ${f.sha256})`);
+      bytes = await servedMedium(src.served);
     } else if (src.made !== null) {
       bytes = Uint8Array.from(atob(setups.made[src.made].base64), (ch) => ch.charCodeAt(0));
     } else {
       bytes = disk!.bytes;
     }
-    const texts = Object.entries(src.write).map(([path, text]) => ({ path, bytes: enc.encode(text.replaceAll('{command}', command).replaceAll('{folder}', disk === null ? '' : setup.storages[disk.name].folder!)) }));
+    const texts: { path: string; bytes: Uint8Array }[] = Object.entries(src.write).map(([path, text]) => ({ path, bytes: enc.encode(text.replaceAll('{command}', command).replaceAll('{folder}', disk === null ? '' : setup.storages[disk.name].folder!)) }));
+    for (const [path, id] of Object.entries(src.writeServed)) texts.push({ path, bytes: await servedMedium(id) });
     if (texts.length > 0) bytes = writeFiles(bytes, texts);
     if (bytes.length > size) throw new Error(`${name} holds ${size} bytes; its content is ${bytes.length}`);
     out[name] = bytes;

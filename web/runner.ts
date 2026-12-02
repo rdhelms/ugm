@@ -48,8 +48,9 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 let changed = new Set<string>();
 let queued: { name: string; value: bigint }[] = [];
 
-// An input that holds a position or a time takes only its newest value while it waits, since the values between
-// matter to no one: the positions a pointer passed over, the seconds of a clock.
+// An input that holds a position, a count of motion or a time takes only its newest value while it waits, since the
+// values between matter to no one: the positions a pointer passed over (a count of motion holds the motion of the
+// values it replaces), the seconds of a clock.
 function setInput(name: string, value: bigint): void {
   if (changed.has(name)) {
     const waiting = latestOnly.has(name) ? queued.findIndex((q) => q.name === name) : -1;
@@ -183,7 +184,7 @@ function startSession(from: SaveState | null): void {
   session = tier ? new Session(design!, tier) : new Session(design!);
   changed = new Set();
   queued = [];
-  latestOnly = new Set([...session.info.pointers.flatMap((p) => [p.x, p.y]), ...session.info.time.map((t) => t.input)]);
+  latestOnly = new Set<string>([...session.info.pointers.flatMap((p) => [p.x, p.y, p.motionX, p.motionY]), ...session.info.time.map((t) => t.input)].filter((n): n is string => n !== null));
   lastSecond = -1;
   run = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   generation = 0;

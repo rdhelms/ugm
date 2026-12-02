@@ -418,6 +418,27 @@ export function sbProgram(): Uint8Array {
 }
 export const sbFolder = (): FolderFile[] => [{ path: 'SB.COM', bytes: sbProgram() }];
 
+// MOUSE.COM: reads the mouse through its driver's INT 33h, as Microsoft's mouse driver defines the interrupt. It
+// resets the driver (AX = 0000h), which answers FFFFh and the number of buttons, and keeps both at MOUSE_RESET; sets
+// the VGA's mode 0Eh (640 x 200, where the driver's position is the pixel's); shows the cursor (AX = 0001h); then
+// again and again reads the buttons and the position (AX = 0003h: BX, CX, DX) into MOUSE_STATE, without end.
+export const MOUSE_RESET = 0x4F0; // AX, BX of the reset
+export const MOUSE_STATE = 0x4F4; // BX (buttons), CX (column), DX (row)
+export function mouseProgram(): Uint8Array {
+  const a = new Asm(0x100);
+  a.xor('ax', 'ax').int(0x33).xor('cx', 'cx').mov('es', 'cx');
+  a.mov(word(mem('', MOUSE_RESET, 'es')), 'ax').mov(word(mem('', MOUSE_RESET + 2, 'es')), 'bx');
+  a.mov('ax', 0x000E).int(0x10).mov('ax', 1).int(0x33);
+  a.label('read').mov('ax', 3).int(0x33).xor('ax', 'ax').mov('es', 'ax');
+  a.mov(word(mem('', MOUSE_STATE, 'es')), 'bx').mov(word(mem('', MOUSE_STATE + 2, 'es')), 'cx').mov(word(mem('', MOUSE_STATE + 4, 'es')), 'dx');
+  a.jmp('read');
+  return a.build();
+}
+export const mouseFolder = (): FolderFile[] => [{ path: 'MOUSE.COM', bytes: mouseProgram() }];
+
+// How long MOUSE.COM takes to be reading the mouse, from power on, with the setup "A DOS game in 256 colours".
+export const MOUSE_SECONDS = 25;
+
 // How many seconds ADLIB.COM and SB.COM take to have found their card and be playing, from power on, with their
 // setups.
 export const CARD_SECONDS = 26;
