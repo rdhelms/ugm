@@ -1800,6 +1800,14 @@ describe('a DOS game with the mouse, set up in the page', () => {
   test('the setup "A DOS game in 256 colours" lists CuteMouse with its licence and source; a finger sliding on the screen moves the serial mouse, and the page\'s mouse, locked to the screen by a first press, clicks it, and a program reads it through INT 33h as it does in Node', async () => {
     const setup = 'A DOS game in 256 colours';
     const context = await technicalContext();
+    // A headless browser moves a locked mouse by itself (it centres it again after each press, by tens of pixels, at
+    // times this check cannot see), so here the mouse's own moves count nothing; a finger gives the motion.
+    await context.addInitScript(() => {
+      for (const name of ['movementX', 'movementY'] as const) {
+        const real = Object.getOwnPropertyDescriptor(MouseEvent.prototype, name)!.get!;
+        Object.defineProperty(MouseEvent.prototype, name, { get(this: MouseEvent) { return (this as PointerEvent).pointerType === 'mouse' ? 0 : real.call(this); } });
+      }
+    });
     const page = await setUp(context, 'mouse', mouseFolder(), 'MOUSE', setup);
     const item = (await page.textContent('#setup li[data-served="ctmouse"]'))!;
     assert.match(item, /CuteMouse 1\.9/);
