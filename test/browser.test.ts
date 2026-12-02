@@ -1824,19 +1824,8 @@ describe('a DOS game with the mouse, set up in the page', () => {
     const ram = s.machine.memSlot('board.ram');
     const word = (at: number) => Number(s.machine.memValue(ram, at)) | (Number(s.machine.memValue(ram, at + 1)) << 8);
     const from = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
-    // A finger slides on the screen, as on a touchpad: the mouse moves by the slide, in the screen's pixels.
-    const cdp = await context.newCDPSession(page);
-    const [x0, y0] = [box.x + box.width / 2, box.y + box.height / 2];
-    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', x: number, y: number) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] });
-    await touch('touchStart', x0, y0);
-    await touch('touchMove', x0 + 30, y0 + 20);
-    await follow();
-    await touch('touchEnd', x0 + 30, y0 + 20);
-    assert.ok(s.machine.signal('mouse_x') > 0n && s.machine.signal('mouse_y') > 0n, 'the slide is counted, to the right and down');
-    await both(4772727 / 2);
-    const to = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
-    assert.ok(to[0] > from[0] && to[1] > from[1], `the program reads the motion: from ${from} to ${to}`);
     // On a desktop, the first press of the mouse locks it to the screen, and is not a click; the next is.
+    const [x0, y0] = [box.x + box.width / 2, box.y + box.height / 2];
     await page.mouse.move(x0, y0);
     await page.mouse.down();
     await page.mouse.up();
@@ -1852,6 +1841,19 @@ describe('a DOS game with the mouse, set up in the page', () => {
     await follow();
     await both(4772727 / 10);
     assert.equal(word(MOUSE_STATE), 0);
+    // A finger: the page's mouse is let go first (as Escape lets it go).
+    await page.evaluate(() => document.exitPointerLock());
+    // It slides on the screen, as on a touchpad: the mouse moves by the slide, in the screen's pixels.
+    const cdp = await context.newCDPSession(page);
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', x: number, y: number) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] });
+    await touch('touchStart', x0, y0);
+    await touch('touchMove', x0 + 30, y0 + 20);
+    await follow();
+    await touch('touchEnd', x0 + 30, y0 + 20);
+    assert.ok(s.machine.signal('mouse_x') > 0n && s.machine.signal('mouse_y') > 0n, 'the slide is counted, to the right and down');
+    await both(4772727 / 2);
+    const to = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
+    assert.ok(to[0] > from[0] && to[1] > from[1], `the program reads the motion: from ${from} to ${to}`);
     assert.equal((await stateAt(page, s.tick)).hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
     await context.close();
   });
