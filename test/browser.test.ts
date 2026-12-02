@@ -1887,7 +1887,8 @@ describe('a DOS game with the mouse, set up in the page', () => {
     await touch('touchMove', x1 + 30, y1 + 20);
     await follow();
     await touch('touchEnd', x1 + 30, y1 + 20);
-    assert.ok(counted('mouse_x') > mx && counted('mouse_y') > my, 'the slide is counted, to the right and down');
+    const under = await page.evaluate(([x, y]) => { const e = document.elementFromPoint(x, y); return e ? `${e.tagName} ${e.id || e.className}` : 'nothing'; }, [x1, y1]);
+    assert.ok(counted('mouse_x') > mx && counted('mouse_y') > my, `the slide is counted, to the right and down (from ${mx}, ${my} to ${counted('mouse_x')}, ${counted('mouse_y')}; under the finger: ${under})`);
     await both(4772727 / 2);
     const to = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
     assert.ok(to[0] > from[0] && to[1] > from[1], `the program reads the motion: from ${from} to ${to}`);
