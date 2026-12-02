@@ -230,7 +230,10 @@ for (const [name, machine, command] of [['A DOS game', 'ibm_pc_xt', 'KQ1 -r'], [
     // The disk that the check of King's Quest I makes, from FreeDOS's archive as its publisher publishes it.
     let a = (await unzip(await nodeEnv.fetch(FREEDOS))).get('720k/x86BOOT.img')!;
     a = writeFile(a, 'FDCONFIG.SYS', enc('FILES=20\nBUFFERS=20\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\n'));
-    a = writeFile(a, 'AUTOEXEC.BAT', enc(`@echo off\nB:\n${command}\n`));
+    const mouse = machine === 'ibm_pc_xt_vga';
+    a = writeFile(a, 'AUTOEXEC.BAT', enc(`@echo off\n${mouse ? 'CTMOUSE\n' : ''}B:\n${command}\n`));
+    // The machine with the mouse: CuteMouse, from its publisher's release (its English build, unpacked).
+    if (mouse) a = writeFile(a, 'CTMOUSE.EXE', (await unzip(await nodeEnv.fetch(setups.upstream.ctmouse_1_9_zip.url))).get('UNPACKED/CTM-EN.EXE')!);
     let b = blank720k();
     for (const f of folderFiles(folder).kept) b = writeFile(b, f.path, f.bytes);
     const expected: Record<string, string> = { bios: GLABIOS_SHA256, drive_a: sha256(a), drive_b: sha256(b) };
@@ -247,7 +250,7 @@ for (const [name, machine, command] of [['A DOS game', 'ibm_pc_xt', 'KQ1 -r'], [
     assert.deepEqual(Object.keys(big).sort(), ['bios', 'disk_bios', 'drive_a', 'drive_c', ...(machine === 'ibm_pc_xt' ? [] : ['video_bios'])].sort());
     assert.equal(sha256(big.disk_bios), setups.served.xtide.file.sha256);
     assert.deepEqual(allFiles(big.drive_c).map((f) => f.path), ['BIG.DAT', 'DATA/FILL.BIN', 'TONE.COM']);
-    assert.equal(new TextDecoder().decode(readFile(big.drive_a, 'AUTOEXEC.BAT')!), `@echo off\r\nC:\r\n${command}\r\n`);
+    assert.equal(new TextDecoder().decode(readFile(big.drive_a, 'AUTOEXEC.BAT')!), `@echo off\r\n${mouse ? 'CTMOUSE\r\n' : ''}C:\r\n${command}\r\n`);
     await assert.rejects(makeStorages(setups, setup, supplied, served, [{ path: 'BIG.DAT', bytes: new Uint8Array(22_000_000) }], '', sizes), /no room for BIG\.DAT/);
   });
 }
