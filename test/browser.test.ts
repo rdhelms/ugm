@@ -1845,13 +1845,14 @@ describe('a DOS game with the mouse, set up in the page', () => {
     };
     // Steps both where the page holds a change of the mouse's inputs until a frame has passed (runner.ts: a second
     // change of an input before a frame waits for one): Node makes the change after the first frame, as the page does.
-    const bothAfterFrame = async (ticks: number) => {
+    const bothAfterFrame = async (ticks: number, what: string) => {
       const target = s.tick + Math.ceil(ticks);
       await pageStep(ticks);
-      const { values } = await stateAt(page, target);
+      const { values, hash } = await stateAt(page, target);
       s.run(target - s.tick, { untilFrame: true });
       for (const name of ['mouse_x', 'mouse_y', 'mouse_buttons']) s.setInput(name, values.get(name)!);
       s.run(target - s.tick);
+      assert.equal(hash, s.hash(), `the page's machine is in the state that Node's is in, ${what}`);
     };
     await both(4772727 * MOUSE_SECONDS);
     const ram = s.machine.memSlot('board.ram');
@@ -1867,22 +1868,22 @@ describe('a DOS game with the mouse, set up in the page', () => {
     await follow();
     assert.equal(s.machine.signal('mouse_buttons'), 0n);
     // The browser may move the locked mouse as it locks it: what waits for a frame is made after it in Node too.
-    await bothAfterFrame(4772727 / 10);
+    await bothAfterFrame(4772727 / 10, 'after the lock');
     await page.mouse.down();
     await follow();
-    await bothAfterFrame(4772727 / 10);
+    await bothAfterFrame(4772727 / 10, 'after the press');
     assert.equal(s.machine.signal('mouse_buttons'), 1n, 'the left button');
     assert.equal(word(MOUSE_STATE), 1, 'the program reads the left button');
     await page.mouse.up();
     await follow();
-    await bothAfterFrame(4772727 / 10);
+    await bothAfterFrame(4772727 / 10, 'after the release');
     assert.equal(s.machine.signal('mouse_buttons'), 0n, 'the button let go');
     assert.equal(word(MOUSE_STATE), 0);
     // A finger: the page's mouse is let go first (as Escape lets it go).
     await page.evaluate(() => document.exitPointerLock());
     await page.waitForTimeout(300);
     await follow();
-    await bothAfterFrame(4772727 / 10);
+    await bothAfterFrame(4772727 / 10, 'after the lock ends');
     const from = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
     // It slides on the screen, as on a touchpad: the mouse moves by the slide, in the screen's pixels.
     const cdp = await context.newCDPSession(page);
@@ -1895,7 +1896,7 @@ describe('a DOS game with the mouse, set up in the page', () => {
     await touch('touchMove', x1 + 30, y1 + 20);
     await touch('touchEnd', x1 + 30, y1 + 20);
     await follow();
-    await bothAfterFrame(4772727 / 2);
+    await bothAfterFrame(4772727 / 2, 'after the slide');
     assert.ok(counted('mouse_x') > mx && counted('mouse_y') > my, `the slide is counted, to the right and down (from ${mx}, ${my} to ${counted('mouse_x')}, ${counted('mouse_y')})`);
     const to = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
     assert.ok(to[0] > from[0] && to[1] > from[1], `the program reads the motion: from ${from} to ${to}`);
