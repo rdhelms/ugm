@@ -19,9 +19,9 @@ import { compiled } from '../src/compile.ts';
 import { makeStorages, type FolderFile } from '../web/setup.ts';
 import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
-import { pdfLines } from './manual.ts';
+import { pdfGreys, readTable, screenLines } from './manual.ts';
 import { machineDesign, root } from './load.ts';
-import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_SECONDS, kq4Answer, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED, mouseFolder, MOUSE_SECONDS, MOUSE_STATE } from './ibmpc.ts';
+import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED, mouseFolder, MOUSE_SECONDS, MOUSE_STATE } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1457,7 +1457,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     await context.close();
   });
 
-  test('King\'s Quest IV, asked its copy-protection question in the page, takes the word that the reference card gives and goes on to Sierra\'s logo, as it does in Node (needs a copy)', async (t) => {
+  test('King\'s Quest IV, asked its copy-protection question in the page, takes the word that the reference card\'s key gives for the place it asks for and goes on to Sierra\'s logo, as it does in Node (needs a copy)', async (t) => {
     const files: FolderFile[] = [];
     for (const f of KQ4) {
       const bytes = await nodeEnv.own(f);
@@ -1466,13 +1466,17 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     }
     const card = await nodeEnv.own(KQ4_CARD);
     if (!card) return t.skip('this host holds no copy of King\'s Quest IV\'s reference card');
-    const word = kq4Answer(await pdfLines(card));
+    const key = kq4Key(await readTable(pdfGreys(card)[0], KQ4_KEY_CELLS));
     const context = await technicalContext();
     const page = await setUp(context, 'kq4', files, 'SIERRA', 'A DOS game in 256 colours');
     const second = 4772727;
     const s = await nodeSession(files, 'SIERRA', 'A DOS game in 256 colours');
     await step(page, second * KQ4_ASKED);
-    s.run(second * KQ4_ASKED);
+    const asked = s.run(second * KQ4_ASKED).frames.at(-1)!;
+    // The question, read from Node's screen, which the page's machine shows too (its state is checked below).
+    const place = kq4Question(await screenLines(asked));
+    assert.ok(place, 'the screen names a section of the manual');
+    const word = kq4Answer(key, place);
     // Each letter's key at its place on a US keyboard, which the page binds to the PC's key of that place.
     const chars = s.info.keyboard[0].chars;
     for (const ch of `${word}\r`) {
@@ -1486,7 +1490,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
       await step(page, second / 10);
       s.run(second / 10);
     }
-    const rest = Math.round(second * KQ4_SECONDS) - s.tick;
+    const rest = Math.round(second * KQ4_PAST_AFTER);
     await step(page, rest);
     const frame = s.run(rest).frames.at(-1)!;
     assert.equal(await tickOf(page), s.tick);
