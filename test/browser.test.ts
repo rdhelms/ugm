@@ -1885,11 +1885,10 @@ describe('a DOS game with the mouse, set up in the page', () => {
     const [mx, my] = [counted('mouse_x'), counted('mouse_y')];
     await touch('touchStart', x1, y1);
     await touch('touchMove', x1 + 30, y1 + 20);
-    await follow();
     await touch('touchEnd', x1 + 30, y1 + 20);
-    const under = await page.evaluate(([x, y]) => { const e = document.elementFromPoint(x, y); return e ? `${e.tagName} ${e.id || e.className}` : 'nothing'; }, [x1, y1]);
-    assert.ok(counted('mouse_x') > mx && counted('mouse_y') > my, `the slide is counted, to the right and down (from ${mx}, ${my} to ${counted('mouse_x')}, ${counted('mouse_y')}; under the finger: ${under})`);
-    await both(4772727 / 2);
+    await follow();
+    await bothAfterFrame(4772727 / 2);
+    assert.ok(counted('mouse_x') > mx && counted('mouse_y') > my, `the slide is counted, to the right and down (from ${mx}, ${my} to ${counted('mouse_x')}, ${counted('mouse_y')})`);
     const to = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
     assert.ok(to[0] > from[0] && to[1] > from[1], `the program reads the motion: from ${from} to ${to}`);
     assert.equal((await stateAt(page, s.tick)).hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
