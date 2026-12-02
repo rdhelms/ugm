@@ -1875,12 +1875,14 @@ describe('a DOS game with the mouse, set up in the page', () => {
     // It slides on the screen, as on a touchpad: the mouse moves by the slide, in the screen's pixels.
     const cdp = await context.newCDPSession(page);
     const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', x: number, y: number) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] });
+    const now = (await page.locator('canvas[data-name="screen"]').boundingBox())!;
+    const [x1, y1] = [now.x + now.width / 2, now.y + now.height / 2];
     const counted = (name: string) => BigInt.asIntN(16, s.machine.signal(name));
     const [mx, my] = [counted('mouse_x'), counted('mouse_y')];
-    await touch('touchStart', x0, y0);
-    await touch('touchMove', x0 + 30, y0 + 20);
+    await touch('touchStart', x1, y1);
+    await touch('touchMove', x1 + 30, y1 + 20);
     await follow();
-    await touch('touchEnd', x0 + 30, y0 + 20);
+    await touch('touchEnd', x1 + 30, y1 + 20);
     assert.ok(counted('mouse_x') > mx && counted('mouse_y') > my, 'the slide is counted, to the right and down');
     await both(4772727 / 2);
     const to = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
