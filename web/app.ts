@@ -270,7 +270,9 @@ function buildPointers(info: HostInfo): void {
       if (e.pointerType === 'mouse') moveBy(e.movementX, e.movementY);
       else if (!relative) moveBy(e.movementX, e.movementY);
       at(e);
-      if (!relative || locked()) send(p.buttons, mask(p.buttons, e.buttons & 7));
+      // A move carries a change of the buttons only when a second button goes down or up while one is held (a
+      // chorded press, e.button not -1); otherwise the buttons are as the last press or release left them.
+      if (e.button !== -1 && (!relative || locked())) send(p.buttons, mask(p.buttons, e.buttons & 7));
     });
     const lift = (e: PointerEvent) => {
       if (finger !== null) {
