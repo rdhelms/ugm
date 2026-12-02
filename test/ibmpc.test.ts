@@ -15,13 +15,13 @@ import { allFiles, blank720k, blankHardDisk, readFile, writeFile } from '../web/
 import { folderFiles, makeStorages, optionRom, parseSetups } from '../web/setup.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
-import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_QUESTION, KQ4_SECONDS, kq4Answer, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC, mouseFolder, mouseLogProgram, MOUSE_RESET, MOUSE_SECONDS, MOUSE_STATE, MOUSELOG_SEGMENT, MOUSELOG_TABLE, SQ3_MOUSE_KEYS, SQ3_MOUSE_SECONDS, KQ4_MOUSE_SECONDS } from './ibmpc.ts';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_DELAYS, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, withWait, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC, mouseFolder, mouseLogProgram, MOUSE_RESET, MOUSE_SECONDS, MOUSE_STATE, MOUSELOG_SEGMENT, MOUSELOG_TABLE, SQ3_MOUSE_KEYS, SQ3_MOUSE_SECONDS, KQ4_MOUSE_SECONDS } from './ibmpc.ts';
 import { egaBios, vgaBios } from '../checks/egabios.ts';
 import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
-import { pdfLines } from './manual.ts';
+import { pdfGreys, readTable, screenLines } from './manual.ts';
 
 // The text of the CGA's screen in 80-column text mode, one string per row.
 function screenText(s: Session): string[] {
@@ -462,18 +462,56 @@ test('Space Quest III, with its own RESOURCE.CFG, runs from the hard disk on Sie
   assert.equal(rgbaHash(s, Math.round(SECOND * (SQ3_SECONDS - at))), SQ3_ROOM_1);
 });
 
-test('King\'s Quest IV, with its own RESOURCE.CFG, runs on Sierra\'s SCI interpreter in 256 colours to its copy-protection question, which the word that the reference card gives answers, and goes on to Sierra\'s logo (needs a copy)', async (t) => {
+test('WAIT.COM waits as long as it is told before RUN.BAT goes on: VGA.COM run after a wait of 10 seconds has not shown its result when it shows it without the wait, and shows it 11 seconds later', async () => {
+  const first = (s: Session, ticks: number) => {
+    const f = s.run(ticks).frames.at(-1)!;
+    return (f.rgba[0] << 16) | (f.rgba[1] << 8) | f.rgba[2];
+  };
+  const { s: now } = await dosRun('A DOS game in 256 colours', vgaFolder(), 'VGA', 0);
+  assert.equal(first(now, SECOND * VGA_SECONDS), 0x00FF00, 'VGA.COM\'s result, colour 2');
+  const { s: later } = await dosRun('A DOS game in 256 colours', withWait(vgaFolder(), 'VGA', 10), 'RUN', 0);
+  assert.notEqual(first(later, SECOND * VGA_SECONDS), 0x00FF00);
+  assert.equal(first(later, SECOND * 11), 0x00FF00);
+});
+
+// King's Quest IV's answer key, as a player reads it from the reference card's first page; read once.
+let kq4KeyRead: Promise<ReturnType<typeof kq4Key>> | undefined;
+const kq4KeyOf = (card: Uint8Array) => (kq4KeyRead ??= readTable(pdfGreys(card)[0], KQ4_KEY_CELLS).then(kq4Key));
+
+// Answers King's Quest IV's copy-protection question on the screen after `ticks` more ticks, as a player holding the
+// key does: reads the question, takes the word that the key gives for the place it asks for, and types it and Enter.
+// Gives that place.
+async function answerKq4(s: Session, ticks: number, key: ReturnType<typeof kq4Key>) {
+  const frame = s.run(ticks).frames.at(-1)!;
+  const place = kq4Question(await screenLines(frame));
+  assert.ok(place, 'the screen names a section of the manual');
+  typeOn(s, `${kq4Answer(key, place)}\r`);
+  return place;
+}
+
+test('King\'s Quest IV, with its own RESOURCE.CFG, runs on Sierra\'s SCI interpreter in 256 colours to its copy-protection question, chosen from the clock, which a player answers from the reference card\'s key whichever place it asks for, and goes on to Sierra\'s logo; started at different times, it asks at least two different questions, each answered so (needs a copy)', async (t) => {
   const files = await ownFolder(KQ4);
   const card = await nodeEnv.own(KQ4_CARD);
   if (!files || !card) return t.skip('this host holds no copy of King\'s Quest IV and its reference card');
-  const { setups, supplied, served } = await dosSetup('A DOS game in 256 colours');
-  const setup = setups.setups.find((x) => x.name === 'A DOS game in 256 colours')!;
-  const s = new Session(machineDesign('ibm_pc_xt_vga', 'ibmpc'), compiled);
-  const made = await makeStorages(setups, setup, supplied, served, files, 'SIERRA', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
-  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
-  assert.equal(rgbaHash(s, SECOND * KQ4_ASKED), KQ4_QUESTION, 'the question');
-  typeOn(s, `${kq4Answer(await pdfLines(card))}\r`);
-  assert.equal(rgbaHash(s, Math.round(SECOND * KQ4_SECONDS) - s.tick), KQ4_PAST, 'Sierra\'s logo, past the question');
+  const key = await kq4KeyOf(card);
+  // Every start is run, and each one's outcome reported, before the check judges them.
+  const asked = new Set<string>();
+  const failed: string[] = [];
+  for (const delay of KQ4_DELAYS) {
+    const { s } = await dosRun('A DOS game in 256 colours', delay ? withWait(files, 'SIERRA', delay) : files, delay ? 'RUN' : 'SIERRA', 0);
+    try {
+      const place = await answerKq4(s, Math.round(SECOND * (KQ4_ASKED + delay)), key);
+      asked.add(JSON.stringify(place));
+      const past = rgbaHash(s, Math.round(SECOND * KQ4_PAST_AFTER));
+      t.diagnostic(`started ${delay} s later: asked for ${JSON.stringify(place)}; ${KQ4_PAST_AFTER} s after the answer, the frame ${past === KQ4_PAST ? 'is Sierra\'s logo' : `has the SHA-256 ${past}, not Sierra's logo`}`);
+      if (past !== KQ4_PAST) failed.push(`started ${delay} s later: not past the question`);
+    } catch (e) {
+      t.diagnostic(`started ${delay} s later: ${(e as Error).message}`);
+      failed.push(`started ${delay} s later: ${(e as Error).message}`);
+    }
+  }
+  assert.deepEqual(failed, []);
+  assert.ok(asked.size >= 2, `${asked.size} different questions asked`);
 });
 
 // Upward crossings of zero in a sound's samples.
@@ -536,16 +574,16 @@ test('Space Quest III, with its own RESOURCE.CFG, plays its music through the So
   assert.ok(loudest(heard.find((a) => a.name === 'fm')!.channels[0]) > HEARD, 'the card\'s FM sound is not silent');
 });
 
-test('King\'s Quest IV, with its own RESOURCE.CFG, plays its music through the AdLib card with ADL.DRV, once its copy-protection question is answered from the reference card (needs a copy)', async (t) => {
+test('King\'s Quest IV, with its own RESOURCE.CFG, plays its music through the AdLib card with ADL.DRV, once its copy-protection question is answered from the reference card\'s key (needs a copy)', async (t) => {
   const files = await ownFolder(KQ4);
   const card = await nodeEnv.own(KQ4_CARD);
   if (!files || !card) return t.skip('this host holds no copy of King\'s Quest IV and its reference card');
-  const { s } = await cardRunFor('A DOS game in 256 colours, with AdLib music', files, 'SIERRA', KQ4_ASKED);
-  typeOn(s, `${kq4Answer(await pdfLines(card))}\r`);
-  s.run(Math.round(SECOND * KQ4_FIRST_TIME) - s.tick);
+  const { s } = await cardRunFor('A DOS game in 256 colours, with AdLib music', files, 'SIERRA', KQ4_ASKED - 1);
+  await answerKq4(s, SECOND, await kq4KeyOf(card));
+  s.run(Math.round(SECOND * KQ4_FIRST_TIME));
   typeOn(s, '\r');
-  s.run(Math.round(SECOND * KQ4_MUSIC[0]) - s.tick);
-  const heard = s.run(SECOND * (KQ4_MUSIC[1] - KQ4_MUSIC[0])).audio;
+  s.run(Math.round(SECOND * KQ4_MUSIC[0]));
+  const heard = s.run(Math.round(SECOND * (KQ4_MUSIC[1] - KQ4_MUSIC[0]))).audio;
   assert.ok(loudest(heard.find((a) => a.name === 'adlib')!.channels[0]) > HEARD, 'the card\'s sound is not silent');
 });
 

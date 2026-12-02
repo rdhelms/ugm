@@ -248,31 +248,155 @@ export const KQ4: OwnFile[] = [
 ];
 
 // King's Quest IV's reference card, as the King's Quest Collection (Steam) has it (Manuals/KQ4_ref_Card.pdf): scanned
-// pages, the first of which holds the table of the words that King's Quest IV's copy protection asks for, each by its
-// place in the original manual.
+// pages, the first of which holds the answer key to King's Quest IV's copy protection. The collection's manual
+// (Manuals/KQManual.pdf) prints the same key at the end of King's Quest IV's section (the PDF's page 26); the key's
+// pages are those of King's Quest IV's original manual, which the collection does not print with its page numbers,
+// so the key is how a player holding these files answers.
 export const KQ4_CARD: OwnFile = { name: 'KQ4_ref_Card.pdf', bytes: 960958, sha256: '39f8591c40db1bcb28a5199c865b5d1d0b11a8c512cd730f2ea60361b25f288c' };
 
-// King's Quest IV on the setup "A DOS game in 256 colours", started with SIERRA: at KQ4_ASKED seconds from power on
-// its copy protection asks for the last word starting with "b" in the manual's verb list, shown as the frame whose
-// RGBA has the SHA-256 KQ4_QUESTION. A player holding the reference card answers with the word of the card's table on
-// the line that names that place (kq4Answer). The word's letters are typed from KQ4_ASKED seconds on, each held for
-// a tenth of a second and then let go for a tenth, then Enter; at KQ4_SECONDS the game has gone past the question to
-// Sierra's logo, the frame whose RGBA has the SHA-256 KQ4_PAST.
-export const KQ4_ASKED = 62;
-export const KQ4_SECONDS = 72;
-export const KQ4_QUESTION = 'd58dae6d8bca37c98097e0ba809c01e8b07f53cd29dcc349dfd51c73bac9b881';
+// King's Quest IV on the setup "A DOS game in 256 colours", started with SIERRA: by KQ4_ASKED seconds from power on its
+// copy protection asks for one word of the original manual, chosen at random, the random numbers seeded from the
+// clock. The question waits for the answer, whose letters are typed from then, each held for a tenth of a second and
+// then let go for a tenth, then Enter; KQ4_PAST_AFTER seconds after Enter is let go the game has gone past the question
+// to Sierra's logo, the frame whose RGBA has the SHA-256 KQ4_PAST.
+export const KQ4_ASKED = 64;
+export const KQ4_PAST_AFTER = 8.6;
 export const KQ4_PAST = 'c23bc023d0a3fb4c70c4cdc07c83dbc697b29f9352fd9695af359f2523514755';
 
-// The word that the copy protection asks for, as a player holding the reference card takes it: of the lines of text
-// on the card (`lines`, as manual.ts reads them), the one that names the place "verb list", whose word is the last
-// one of the line, in capitals. Nothing in this repository holds the word.
-export function kq4Answer(lines: string[]): string {
-  const found = lines.filter((l) => /verb\s*list/i.test(l));
-  if (found.length !== 1) throw new Error(`the reference card has ${found.length} lines naming the verb list`);
-  const word = /([A-Z]{2,})\s*$/.exec(found[0].trim())?.[1];
-  if (!word) throw new Error('the line naming the verb list ends in no word in capitals');
-  return word.toLowerCase();
+// The game started KQ4_DELAYS seconds later (WAIT.COM before it), so that the clock seeds other questions; each start
+// is asked at KQ4_ASKED seconds plus its delay.
+export const KQ4_DELAYS = [0, 1, 2, 3];
+
+// The place of a word that King's Quest IV's copy protection asks for, as the question names it and as a row of the
+// key gives it: the section of the manual (a page, the overview, a tip, or the verb list), the page's or tip's number,
+// the paragraph's number, which word of the paragraph (from 1, or the last), whether the word is counted in a
+// sentence, and, in the verb list, the letter the word starts with.
+export type Kq4Place = { section: 'page' | 'overview' | 'tip' | 'verb list'; number?: number; paragraph?: number; word?: number | 'last'; sentence?: true; letter?: string };
+
+// The characters of the key's cells left of its words: figures and the letters of "pp", "w", "last" and "sen".
+export const KQ4_KEY_CELLS = '0123456789lastwenp';
+
+// The key as a player reads it from the card's first page (`table`, as manual.ts's readTable reads it with the
+// characters KQ4_KEY_CELLS): each row's place and word. The table has sections, each headed by its name (PAGE,
+// OVERVIEW, TIPS) above its first row; a row is in the section whose heading comes last before it in reading order
+// (blocks from the left, rows from the top). A row's three cells are its page or tip number (none in the overview),
+// its paragraph ("2pp"; "last" here means the last word, with no paragraph) and its word ("8w", "lastw", a "sen" after
+// it counting in a sentence). The row whose line also holds the words "verb list" is the verb list's: the last word
+// starting with the letter quoted on that line. The legacy engine reads a "1" as "l", sometimes reads "pp" as "99",
+// "119" or "139", and sometimes reads a stray mark before a figure; so a page's or tip's number is the cell's last
+// figure, a paragraph's the figure just before the glyphs read for "pp" (the key's page, tip and paragraph numbers
+// have one figure each), and a word's the figures before its "w".
+export function kq4Key(table: Awaited<ReturnType<typeof import('./manual.ts').readTable>>): { place: Kq4Place; word: string }[] {
+  const { rows, words, blocks, em } = table;
+  const blockOf = (x: number) => blocks.findIndex((b) => x >= b.left - em && x < b.right);
+  const mid = (w: { box: { y0: number; y1: number } }) => (w.box.y0 + w.box.y1) / 2;
+  const SECTIONS: Record<string, Kq4Place['section']> = { PAGE: 'page', OVERVIEW: 'overview', TIPS: 'tip' };
+  const heads = words.filter((w) => w.text in SECTIONS).map((w) => ({ section: SECTIONS[w.text], block: blockOf(w.box.x0), y: mid(w) }));
+  const before = (a: { block: number; y: number }, b: { block: number; y: number }) => a.block < b.block || (a.block === b.block && a.y < b.y);
+  const figures = (cell: string) => cell.replace(/l/g, '1').replace(/\s/g, '');
+  const key: { place: Kq4Place; word: string }[] = [];
+  for (const row of rows) {
+    if (!/^[A-Z]{2,}$/.test(row.last) || row.last === 'WORD' || heads.some((h) => h.block === row.block && Math.abs(h.y - row.y) <= em)) continue;
+    const head = heads.filter((h) => before(h, row)).sort((a, b) => (before(a, b) ? 1 : -1))[0];
+    if (!head) continue;
+    const line = words.filter((w) => blockOf(w.box.x0) === row.block && Math.abs(mid(w) - row.y) <= em / 2);
+    if (line.some((w) => /^verb$/i.test(w.text))) {
+      const letter = line.map((w) => /^["'\u2018\u2019\u201c\u201d]+([A-Za-z])["'\u2018\u2019\u201c\u201d]+$/.exec(w.text)?.[1]).find((x) => x);
+      const last = line.some((w) => /^last$/i.test(w.text));
+      key.push({ place: { section: 'verb list', ...(last ? { word: 'last' as const } : {}), ...(letter ? { letter: letter.toUpperCase() } : {}) }, word: row.last });
+      continue;
+    }
+    const [n = '', p = '', w = ''] = row.cells;
+    const place: Kq4Place = { section: head.section };
+    const number = /(\d)\D*$/.exec(figures(n))?.[1];
+    if (number !== undefined) place.number = Number(number);
+    const para = figures(p);
+    if (/^1a/.test(para)) place.word = 'last';
+    else {
+      const m = /(\d)(?:pp|p9|9p|99|119|139)$/.exec(para);
+      if (m) place.paragraph = Number(m[1]);
+    }
+    const wc = figures(w);
+    if (/^1as/.test(wc)) place.word = 'last';
+    else {
+      const m = /^(\d+)w/.exec(wc);
+      if (m) place.word = Number(m[1]);
+    }
+    if (/sen/.test(w)) place.sentence = true;
+    key.push({ place, word: row.last });
+  }
+  return key;
 }
+
+const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth'];
+
+// The place that a question names, by its own words (`lines`, as manual.ts's screenLines reads the screen): its section
+// is the verb list when it names a verb list, else the overview, a tip or a page, whichever it names; a number names
+// the page, tip, paragraph or word when it follows that noun ("page 4", "paragraph #2", "word number 7") or, as an
+// ordinal ("7th", "seventh"), comes before it ("the seventh word"); "last" before "word" names the last word; a
+// sentence named counts the word in a sentence; in the verb list, the letter is the one quoted or named after "letter"
+// or "with". In a number that has a figure, the letters that a reading of a screen gives for figures stand for them:
+// l and i for 1, o for 0, s for 5, z for 2, b for 8. Null when it names no section.
+export function kq4Question(lines: string[]): Kq4Place | null {
+  const text = ` ${lines.join(' ').toLowerCase().replace(/[\u2018\u2019\u201c\u201d]/g, '"').replace(/\s+/g, ' ')} `;
+  const section: Kq4Place['section'] | null = /\bverbs?\b/.test(text) ? 'verb list' : /\boverview\b/.test(text) ? 'overview' : /\btips?\b/.test(text) ? 'tip' : /\bpage\b/.test(text) ? 'page' : null;
+  if (!section) return null;
+  const figures = (s: string) => Number(s.replace(/[li]/g, '1').replace(/o/g, '0').replace(/s/g, '5').replace(/z/g, '2').replace(/b/g, '8'));
+  const ordinal = (s: string): number | 'last' | undefined => {
+    if (s === 'last') return 'last';
+    const m = /^(\d[\dliosbz]*|[li])(?:st|nd|rd|th)$/.exec(s);
+    if (m) return figures(m[1]);
+    const i = ORDINALS.indexOf(s);
+    return i >= 0 ? i + 1 : undefined;
+  };
+  const of = (noun: string): number | 'last' | undefined => {
+    const after = new RegExp(`\\b${noun}s?\\s*(?:#|no\\.?|number)?\\s*([\\dliosbz]*\\d[\\dliosbz]*)\\b`).exec(text);
+    if (after) return figures(after[1]);
+    for (const m of text.matchAll(new RegExp(`\\b([a-z0-9]+)\\s+${noun}\\b`, 'g'))) {
+      const v = ordinal(m[1]);
+      if (v !== undefined) return v;
+    }
+    return undefined;
+  };
+  const place: Kq4Place = { section };
+  const number = section === 'page' ? of('page') : section === 'tip' ? of('tip') : undefined;
+  if (typeof number === 'number') place.number = number;
+  const paragraph = of('paragraph');
+  if (typeof paragraph === 'number') place.paragraph = paragraph;
+  const word = of('word');
+  if (word !== undefined) place.word = word;
+  if (/\bsentence\b/.test(text)) place.sentence = true;
+  if (section === 'verb list') {
+    const letter = /"([a-z])"/.exec(text)?.[1] ?? /\b(?:letter|with)\s+([a-z])\b/.exec(text)?.[1];
+    if (letter) place.letter = letter.toUpperCase();
+  }
+  return place;
+}
+
+// The word that answers a question asking for `place`, as a player holding the key takes it: the word of the key's one
+// row whose place is that place, in its section, number (but the verb list's), paragraph, word, sentence and letter.
+// When no row, or rows with different words, have that place, the question cannot be answered from the key, and this
+// says which place it asks for. Nothing in this repository holds the word.
+export function kq4Answer(key: { place: Kq4Place; word: string }[], place: Kq4Place): string {
+  const same = (a: Kq4Place, b: Kq4Place) => a.section === b.section && (a.section === 'verb list' || a.number === b.number) &&
+    a.paragraph === b.paragraph && a.word === b.word && a.sentence === b.sentence && a.letter === b.letter;
+  const found = new Set(key.filter((k) => same(k.place, place)).map((k) => k.word));
+  if (found.size !== 1) throw new Error(`the key has ${found.size} words for the place the question asks for: ${JSON.stringify(place)}`);
+  return [...found][0].toLowerCase();
+}
+
+// WAIT.COM: waits `ticks` ticks of the BIOS's clock (the count at 0040:006Ch, 18.2 a second), then ends.
+export function waitProgram(ticks: number): Uint8Array {
+  const a = new Asm(0x100);
+  a.mov('ax', 0x40).mov('es', 'ax').mov('bx', word(mem('', 0x6C, 'es')));
+  a.label('wait').mov('ax', word(mem('', 0x6C, 'es'))).sub('ax', 'bx').cmp('ax', ticks).j('jb', 'wait');
+  a.mov('ax', 0x4C00).int(0x21);
+  return a.build();
+}
+
+// A folder with WAIT.COM, waiting `seconds`, and RUN.BAT, which runs it and then `command`.
+export const withWait = (files: FolderFile[], command: string, seconds: number): FolderFile[] =>
+  [...files, { path: 'WAIT.COM', bytes: waitProgram(Math.round(seconds * 18.2065)) }, { path: 'RUN.BAT', bytes: new TextEncoder().encode(`WAIT\r\n${command}\r\n`) }];
 
 // Space Quest III as the Space Quest Collection (Steam) has it, with its own RESOURCE.CFG (MCGA320.DRV, SNDBLAST.DRV,
 // a mouse driver the folder lacks, ARM.DRV).
@@ -302,11 +426,12 @@ export const SQ3: OwnFile[] = [
 
 // Space Quest III on the setup "A DOS game in 256 colours", started with SIERRA: Sierra's logo is drawn by about
 // 100 seconds from power on and waits for a key; the space bar at SQ3_KEYS (held a tenth of a second) goes to the
-// title, then to the first room, the garbage freighter, with the game's opening message, which at SQ3_SECONDS is the
-// frame whose RGBA has the SHA-256 SQ3_ROOM_1.
+// title, then to the first room, the garbage freighter, with the game's opening message and the game's mouse cursor
+// (the setup's machine has a mouse, and CuteMouse is loaded before the game), which at SQ3_SECONDS is the frame whose
+// RGBA has the SHA-256 SQ3_ROOM_1.
 export const SQ3_KEYS: [number, number][] = [[102, 56]];
 export const SQ3_SECONDS = 175;
-export const SQ3_ROOM_1 = 'c20f207ac8737084a42b47f555f70a87714db5e3b789a724f7f4f1b375786792';
+export const SQ3_ROOM_1 = '1426bb5c07786ee6fd7575bce5c3e2bd3ab439d069b835b6fd1dbd6836dd06f4';
 
 // Writes `val` to the YM3812's register `reg` at ports 388h-389h, reading the status 6 times after the address and 35
 // times after the data, the waits the AdLib programming guide asks for: as a subroutine of a program, with AH the
@@ -505,11 +630,11 @@ export const PC_SPEED: PcSpeed[] = [
 export const PC_LEAST_SPEED = 0.9;
 
 // King's Quest IV on the setup "A DOS game in 256 colours, with AdLib music", with its own RESOURCE.CFG (ADL.DRV):
-// answered as on the VGA alone (KQ4_ASKED), and Enter at KQ4_FIRST_TIME seconds answers "Is this your first time
-// playing King's Quest IV?" with its first button; then its music plays through the AdLib card in the seconds
-// KQ4_MUSIC.
-export const KQ4_FIRST_TIME = 86;
-export const KQ4_MUSIC: [number, number] = [90, 95];
+// its question answered as on the VGA alone (KQ4_ASKED), Enter KQ4_FIRST_TIME seconds after the answer's Enter is let
+// go answers the game's next question, whether this is the first time it is played, with its first button; then its
+// music plays through the AdLib card in the seconds KQ4_MUSIC after that Enter.
+export const KQ4_FIRST_TIME = 22.6;
+export const KQ4_MUSIC: [number, number] = [4, 9];
 
 // Space Quest III on the setup "A DOS game in 256 colours, with a Sound Blaster", with its own RESOURCE.CFG
 // (SNDBLAST.DRV, which is the same file as its ADL.DRV and plays the YM3812 at 388h): Sierra's logo's music plays in
