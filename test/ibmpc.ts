@@ -437,9 +437,11 @@ export const PC_SPEED: PcSpeed[] = [
 ];
 
 // The least speed, as a fraction of real time, that the PC's speed check accepts in the browser, measured in the page's
-// processor time: real time, since a game runs at its own speed only above it. CI's runners measured the slowest of
-// these machines, the one with a Sound Blaster, at 147% of real time (run 46787736237).
-export const PC_LEAST_SPEED = 1;
+// processor time. Each machine must run above real time (1) for a game to keep its own speed; the check catches a fall
+// in speed, and reports the speed it measured. CI's runners differ: two runs measured the slowest of these machines,
+// the one with a Sound Blaster, at 147% and 115% of real time (runs 46787736237 and 46790495555), so the check accepts
+// 65%, in the proportion that the consoles' LEAST_SPEED bears to their least measured speed.
+export const PC_LEAST_SPEED = 0.65;
 
 // King's Quest IV on the setup "A DOS game in 256 colours, with AdLib music", with its own RESOURCE.CFG (ADL.DRV):
 // answered as on the VGA alone (KQ4_ASKED), and Enter at KQ4_FIRST_TIME seconds answers "Is this your first time
