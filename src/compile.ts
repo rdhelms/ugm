@@ -68,6 +68,8 @@ const bsar = (a, b, w) => BigInt.asUintN(w, BigInt.asIntN(w, a) >> BigInt(b >= w
 
 // The largest subject width for which a match whose patterns have "?" bits is compiled to a lookup table.
 const DISPATCH_BITS = 12;
+// The most bits that the parameters of a fn compiled to a table of its results may have together.
+const TABLED_BITS = 12;
 // Registers and signals of at most this many bits are variables of the compiled program.
 const VARIABLE_BITS = 30;
 
@@ -211,9 +213,12 @@ class Generator {
     const d = this.d;
     const parts: string[] = [];
     // A pure fn holds no fixed variables of its own: refresh calls pure fns, and computes fixed values only once.
+    const tabled = d.fns.map((_, i) => this.tabled(i));
     d.fns.forEach((r, i) => {
       this.raw = this.pure[i];
-      if (this.remembers(i)) {
+      if (tabled[i]) {
+        parts.push(this.routine(`H${i}`, r, fnWidth(r)), this.tableOf(i, r));
+      } else if (this.remembers(i)) {
         parts.push(this.routine(`H${i}`, r, fnWidth(r)), this.remembered(i, r));
       } else {
         parts.push(this.routine(`F${i}`, r, fnWidth(r)));
@@ -257,6 +262,15 @@ clock();
 return n;
 }`);
     parts.push(accessors('Reg', this.regHome, this.regHome), accessors('Sig', this.sigHome, this.sigOwn));
+    // The tables of the tabled fns, each filled after those of the fns that it calls.
+    const filled = new Set<number>();
+    const fill = (i: number): void => {
+      if (filled.has(i)) return;
+      filled.add(i);
+      this.callees(d.fns[i].body).forEach((j) => { if (tabled[j]) fill(j); });
+      parts.push(this.fillTable(i, d.fns[i]));
+    };
+    d.fns.forEach((_, i) => { if (tabled[i]) fill(i); });
     // Variables, not lets: the engine then checks no temporal dead zone on each access from the functions below.
     const variables = [...this.regHome, ...this.sigOwn.filter((h, i) => h === this.sigHome[i])].filter((h) => !h.includes('['));
     const head = [
@@ -268,6 +282,81 @@ return n;
       ...this.readers.values(),
     ];
     return `"use strict";\n${PRELUDE}\nreturn function create(R, RW, S, SW, M, T, D) {\n${head.join('\n')}\n${parts.join('\n')}\nreturn { settle, clock, invalidate, run, runWatching, getReg, setReg, getSig, setSig };\n};\n`;
+  }
+
+  // Whether a fn is compiled to a table of its results, one for each value of its parameters: its result depends only
+  // on its arguments (it reads no register, signal or memory, and calls only such fns), its result is a number, and
+  // its parameters have at most TABLED_BITS bits together. The table is filled when the program is created, by the
+  // routine that computes the fn (H), so a call gives exactly what that routine gives.
+  private tabled(i: number): boolean {
+    const seen = new Set<number>();
+    const noMemory = (j: number): boolean => {
+      if (seen.has(j)) return true;
+      seen.add(j);
+      let ok = this.pure[j];
+      const visit = (e: I.Expr): void => {
+        if (e.k === 'mem') ok = false;
+        if (e.k === 'call' && !noMemory(e.fn)) ok = false;
+        forChildren(e, visit);
+      };
+      this.exprsOf(this.d.fns[j].body, visit);
+      return ok;
+    };
+    const r = this.d.fns[i];
+    const bits = r.params.reduce((n, w) => n + w, 0);
+    return bits > 0 && bits <= TABLED_BITS && isNumber(fnWidth(r)) && noMemory(i);
+  }
+
+  // Calls f on each expression of a body, at its top.
+  private exprsOf(b: I.Stmt[], f: (e: I.Expr) => void): void {
+    for (const st of b) {
+      if (st.k === 'set') { f(st.value); if (st.place.k === 'mem') f(st.place.index); }
+      else if (st.k === 'if') { f(st.cond); this.exprsOf(st.then, f); this.exprsOf(st.else, f); }
+      else if (st.k === 'match') { f(st.subject); st.arms.forEach((a) => this.exprsOf(a.body, f)); }
+      else if (st.k === 'for') this.exprsOf(st.body, f);
+      else if (st.k === 'proc') st.args.forEach(f);
+      else if (st.k === 'return' && st.value) f(st.value);
+    }
+  }
+
+  // The fns that a body calls.
+  private callees(b: I.Stmt[]): Set<number> {
+    const out = new Set<number>();
+    const visit = (e: I.Expr): void => {
+      if (e.k === 'call') out.add(e.fn);
+      forChildren(e, visit);
+    };
+    this.exprsOf(b, visit);
+    return out;
+  }
+
+  // A tabled fn: its table, indexed by its arguments side by side (the first the highest), and its lookup.
+  private tableOf(i: number, r: I.Routine): string {
+    const w = fnWidth(r);
+    const size = 2 ** r.params.reduce((n, x) => n + x, 0);
+    const array = w <= 8 ? 'Uint8Array' : w <= 16 ? 'Uint16Array' : 'Uint32Array';
+    const ps = r.params.map((_, k) => `l${k}`);
+    let index = '';
+    let shift = 0;
+    for (let k = r.params.length - 1; k >= 0; k--) {
+      index = shift === 0 ? ps[k] : `(${ps[k]} * ${2 ** shift}) + ${index}`;
+      shift += r.params[k];
+    }
+    return `const Q${i} = new ${array}(${size});\nfunction F${i}(${ps.join(', ')}) {\nreturn Q${i}[${index}];\n}`;
+  }
+
+  private fillTable(i: number, r: I.Routine): string {
+    const ps = r.params.map((_, k) => `l${k}`);
+    const loops = ps.map((p, k) => `for (let ${p} = 0; ${p} < ${2 ** r.params[k]}; ${p}++) {`).join('\n');
+    return `${loops}\nQ${i}[${(() => {
+      let index = '';
+      let shift = 0;
+      for (let k = r.params.length - 1; k >= 0; k--) {
+        index = shift === 0 ? ps[k] : `(${ps[k]} * ${2 ** shift}) + ${index}`;
+        shift += r.params[k];
+      }
+      return index;
+    })()}] = H${i}(${ps.join(', ')});\n${ps.map(() => '}').join('\n')}`;
   }
 
   // Whether a fn keeps its last arguments and result: it is pure (its result depends only on its arguments, and on
@@ -323,7 +412,7 @@ return $z${i};
     this.localWidths = [];
     const out: string[] = [];
     const guard = guards(this.a);
-    const test = (g: Literal[]): string => g.map((l) => `${this.sigHome[l.slot]} === ${lit(l.value, this.d.signals[l.slot].width)}`).join(' && ');
+    const test = (g: Literal[]): string => g.map((l) => (l.reg ? `${this.regHome[l.slot]} === ${lit(l.value, this.d.regs[l.slot].width)}` : `${this.sigHome[l.slot]} === ${lit(l.value, this.d.signals[l.slot].width)}`)).join(' && ');
     // Consecutive signals with the same guard are computed in one block, which shares its expressions only within it.
     let open: string | null = null;
     let outer = this.hoisted;

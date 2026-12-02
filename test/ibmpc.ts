@@ -422,6 +422,24 @@ export const sbFolder = (): FolderFile[] => [{ path: 'SB.COM', bytes: sbProgram(
 // setups.
 export const CARD_SECONDS = 26;
 
+// The machines of the PC setups whose speed is checked, each with its setup and the program that its speed check runs,
+// written for this project and keeping the processor busy and the machine's cards working, as a game does: DRAW.COM
+// fills the CGA's or the EGA's video memory without end; VGA.COM, ADLIB.COM and SB.COM end in a loop of the processor
+// while the VGA shows mode 13h, the AdLib's YM3812 plays its tone, and the Sound Blaster's DSP plays its sound by DMA.
+// `seconds`: how long the program takes to be running, from power on.
+export type PcSpeed = { machine: string; setup: string; folder: () => FolderFile[]; command: string; seconds: number };
+export const PC_SPEED: PcSpeed[] = [
+  { machine: 'ibm_pc_xt', setup: 'A DOS game', folder: drawFolder, command: 'DRAW', seconds: TONE_SECONDS },
+  { machine: 'ibm_pc_xt_ega', setup: 'A DOS game in 16 colours', folder: drawFolder, command: 'DRAW', seconds: TONE_SECONDS },
+  { machine: 'ibm_pc_xt_vga', setup: 'A DOS game in 256 colours', folder: vgaFolder, command: 'VGA', seconds: VGA_SECONDS },
+  { machine: 'ibm_pc_xt_vga_adlib', setup: 'A DOS game in 256 colours, with AdLib music', folder: adlibFolder, command: 'ADLIB', seconds: CARD_SECONDS },
+  { machine: 'ibm_pc_xt_vga_sb', setup: 'A DOS game in 256 colours, with a Sound Blaster', folder: sbFolder, command: 'SB', seconds: CARD_SECONDS },
+];
+
+// The least speed, as a fraction of real time, that the PC's speed check accepts in the browser, measured in the page's
+// processor time. A game runs at its own speed only above real time (1).
+export const PC_LEAST_SPEED = 0.25;
+
 // King's Quest IV on the setup "A DOS game in 256 colours, with AdLib music", with its own RESOURCE.CFG (ADL.DRV):
 // answered as on the VGA alone (KQ4_ASKED), and Enter at KQ4_FIRST_TIME seconds answers "Is this your first time
 // playing King's Quest IV?" with its first button; then its music plays through the AdLib card in the seconds

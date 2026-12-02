@@ -21,7 +21,7 @@ import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { pdfLines } from './manual.ts';
 import { machineDesign, root } from './load.ts';
-import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_SECONDS, kq4Answer, drawFolder, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS } from './ibmpc.ts';
+import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_SECONDS, kq4Answer, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1262,16 +1262,17 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     await context.close();
   });
 
-  // The speed of each machine of a DOS setup running DRAW.COM, which keeps the processor busy and the card drawing:
-  // in this process and in the page, from the same state, after the BIOS's self-test and FreeDOS's start, measured as
-  // test/speed.test.ts and the consoles' check above measure: ticks per second of processor time over the clock rate,
-  // in the fastest of four windows.
-  for (const [machine, setup] of [['ibm_pc_xt', 'A DOS game'], ['ibm_pc_xt_ega', 'A DOS game in 16 colours']]) {
-    test(`${machine} runs a DOS program that draws at no less than ${100 * LEAST_SPEED}% of real time in the browser on the compiled tier`, async (t) => {
-      const s = await nodeSession(drawFolder(), 'DRAW', setup);
+  // The speed of each machine of the PC setups running its program of PC_SPEED (test/ibmpc.ts), which keeps the
+  // processor busy and the cards working: in this process and in the page, from the same state, once the program runs,
+  // measured as test/speed.test.ts and the consoles' check above measure: ticks per second of processor time over the
+  // clock rate, in the fastest of four windows. The speed with the page's processor slowed 4 times (Chrome's CPU
+  // throttling, which idles the thread), as on a phone-class processor, is measured by the wall clock and reported.
+  for (const { machine, setup, folder, command, seconds } of PC_SPEED) {
+    test(`${machine} runs a DOS program that keeps its cards working at no less than ${100 * PC_LEAST_SPEED}% of real time in the browser on the compiled tier`, async (t) => {
+      const s = await nodeSession(folder(), command, setup);
       const rate = Number(s.design.host.clock!.num) / Number(s.design.host.clock!.den);
-      const slice = 4772727 / 60;
-      s.run(rate * TONE_SECONDS);
+      const slice = Math.round(rate / 60);
+      s.run(rate * seconds);
       const state = snapshot(s.machine);
       const node: number[] = [];
       for (let k = 0; k < 4; k++) {
@@ -1304,16 +1305,20 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
           return ticks;
         };
       }, { machine, state: Buffer.from(state).toString('base64') });
+      const run = (ms: number) => page.evaluate(({ ms, slice }) => (window as unknown as { run: (ms: number, slice: number) => number }).run(ms, slice), { ms, slice });
       const page_: number[] = [];
       for (let k = 0; k < 4; k++) {
         const before = await threadTime();
-        const ticks = await page.evaluate((slice) => (window as unknown as { run: (ms: number, slice: number) => number }).run(1000, slice), slice);
+        const ticks = await run(1000);
         page_.push(ticks / (await threadTime() - before) / rate);
       }
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+      const wall = performance.now();
+      const slowed = (await run(2000)) / ((performance.now() - wall) / 1000) / rate;
       const pct = (v: number[]) => v.map((x) => `${(100 * x).toFixed(1)}%`).join(', ');
       const full = Math.max(...page_);
-      t.diagnostic(`${machine}: in the browser ${pct(page_)} of real time by processor time; in Node ${pct(node)}`);
-      assert.ok(full >= LEAST_SPEED, `${(100 * full).toFixed(1)}% of real time in the browser`);
+      t.diagnostic(`${machine}: in the browser ${pct(page_)} of real time by processor time; with the processor slowed 4 times, ${pct([slowed])} by the wall clock; in Node ${pct(node)}`);
+      assert.ok(full >= PC_LEAST_SPEED, `${(100 * full).toFixed(1)}% of real time in the browser`);
       await context.close();
     });
   }

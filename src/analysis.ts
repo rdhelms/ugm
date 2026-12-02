@@ -136,6 +136,42 @@ export class Analysis {
       const k = c.signal;
       this.lazy[k] = this.ownValue(k) && !this.fixedSig[k] && !clockReads[k];
     }
+    // A signal that the value of a comb signal computed in every settle reads whatever the values are (outside the
+    // arms of a mux, the second operand of a condition's && or ||, and the fns that it calls) is computed in every
+    // settle too, so it is not lazy: computing it in its place in comb order costs less than asking whether it has
+    // been computed at each read.
+    const always = (e: I.Expr, out: number[], test: boolean): void => {
+      switch (e.k) {
+        case 'sig': out.push(this.target[e.slot]); return;
+        case 'mux': always(e.c, out, true); return;
+        case 'call': e.args.forEach((x) => always(x, out, false)); return;
+        case 'bin':
+          if (test && e.w === 1 && (e.op === 'and' || e.op === 'or')) { always(e.l, out, true); return; }
+          break;
+        case 'not':
+          if (test && e.w === 1) { always(e.e, out, true); return; }
+          break;
+      }
+      forChildren(e, (x) => always(x, out, false));
+    };
+    const reads = new Map<number, number[]>();
+    for (const c of d.comb) {
+      const out: number[] = [];
+      always(c.value, out, false);
+      reads.set(c.signal, out);
+    }
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const c of d.comb) {
+        if (!this.ownValue(c.signal) || this.fixedSig[c.signal] || this.lazy[c.signal]) continue;
+        for (const s of reads.get(c.signal)!) {
+          if (this.lazy[s]) {
+            this.lazy[s] = false;
+            changed = true;
+          }
+        }
+      }
+    }
   }
 
   // Whether a comb signal is computed into a place of its own: it is neither an alias nor a constant.
@@ -263,13 +299,19 @@ export function readBeforeWritten(body: I.Stmt[], locals: number[], assigned = 0
   return early;
 }
 
-// A literal: the condition that a signal has the value `value`.
-export type Literal = { slot: number; value: bigint };
-type Condition = Map<string, Literal>; // a conjunction of literals, by `${slot}=${value}`; empty: always
+// A literal: the condition that a signal (or a register, with `reg`) has the value `value`.
+export type Literal = { slot: number; value: bigint; reg?: true };
+type Condition = Map<string, Literal>; // a conjunction of literals, by `${slot}=${value}` (`r${slot}=${value}`); empty: always
 
 const lit1 = (slot: number, value: bigint): Condition => new Map([[`${slot}=${value}`, { slot, value }]]);
+const litReg = (slot: number, value: bigint): Condition => new Map([[`r${slot}=${value}`, { slot, value, reg: true }]]);
 const both = (a: Condition, b: Condition): Condition => (b.size === 0 ? a : a.size === 0 ? b : new Map([...a, ...b]));
 const either = (a: Condition | undefined, b: Condition): Condition => (a === undefined ? b : new Map([...a].filter(([k]) => b.has(k))));
+// A condition without its literals on the registers `written`.
+const without = (c: Condition, written: ReadonlySet<number>): Condition => {
+  if (written.size === 0 || ![...c.values()].some((l) => l.reg && written.has(l.slot))) return c;
+  return new Map([...c].filter(([, l]) => !(l.reg && written.has(l.slot))));
+};
 
 // The guards of a Design's comb signals: for each signal that a settle computes eagerly (own value, not fixed, not
 // lazy), the literals that hold in every tick in which anything reads its value (empty when nothing is known); null
@@ -278,8 +320,11 @@ const either = (a: Condition | undefined, b: Condition): Condition => (a === und
 // read. A read inside `if c` happens only when c is not 0, inside `else` only when c is 0, inside a mux's arms only
 // when its condition picks that arm, and after `if c { .. return }` (with no else) only when c is 0. So in a tick in
 // which some literal of a signal's guard is false, nothing reads the signal, and a settle may leave it uncomputed.
-// A literal is kept only on a signal whose value is known before the guarded signal is computed: a host input, a
-// fixed or constant signal, or an unguarded eagerly computed signal earlier in comb order.
+// A literal is kept only on a value that is known before the guarded signal is computed: a host input, a fixed or
+// constant signal, an unguarded eagerly computed signal earlier in comb order, or a register. A settle runs before
+// the clock phase, so a register has in it the value that the clock phase starts with; a condition on a register
+// gives a literal only where no statement that runs before the condition in the clock phase (in an earlier tick body,
+// or earlier in the same one, or in the procedure's caller before the call) may have written that register.
 export function guards(a: Analysis): (Literal[] | null)[] {
   const d = a.d;
   const n = d.signals.length;
@@ -288,63 +333,98 @@ export function guards(a: Analysis): (Literal[] | null)[] {
   const eager = d.signals.map((_, k) => order[k] >= 0 && a.ownValue(k) && !a.fixedSig[k] && !a.lazy[k]);
   const value = new Map<number, I.Expr>(); // the comb assignment of each signal
   for (const c of d.comb) value.set(c.signal, c.value);
+  // The registers that a body may write, with the procedures it calls.
+  const procWrites = new Map<number, Set<number>>();
+  const writesOf = (body: I.Stmt[], out: Set<number>): Set<number> => {
+    for (const st of body) {
+      switch (st.k) {
+        case 'set': if (st.place.k === 'reg') out.add(st.place.slot); break;
+        case 'if': writesOf(st.then, out); writesOf(st.else, out); break;
+        case 'match': st.arms.forEach((arm) => writesOf(arm.body, out)); break;
+        case 'for': writesOf(st.body, out); break;
+        case 'proc': {
+          let w = procWrites.get(st.proc);
+          if (!w) {
+            w = new Set();
+            procWrites.set(st.proc, w); // a procedure that calls itself adds nothing more
+            writesOf(d.procs[st.proc].body, w);
+          }
+          w.forEach((r) => out.add(r));
+          break;
+        }
+      }
+    }
+    return out;
+  };
   const implied = new Map<string, Condition>();
   // The literals that a condition's being true (or false) implies. A signal's literal implies those of its comb
-  // assignment's value: wherever the signal is read, it has that value.
-  const literals = (e: I.Expr, truth: number): Condition => {
-    // A comparison of a wider signal with a constant, when it is true.
+  // assignment's value: wherever the signal is read, it has that value. A register gives a literal only when it is
+  // not in `written`, the registers that may have been written before the condition is evaluated.
+  const literals = (e: I.Expr, truth: number, written: ReadonlySet<number>): Condition => {
+    // A comparison of a wider signal or register with a constant, when it is true.
     if (e.k === 'bin' && e.op === (truth === 1 ? 'eq' : 'ne') && e.l.w > 1) {
       const [s, c] = e.r.k === 'const' ? [e.l, e.r] : e.l.k === 'const' ? [e.r, e.l] : [null, null];
       if (s?.k === 'sig' && c?.k === 'const') return lit1(a.target[s.slot], c.v);
+      if (s?.k === 'reg' && c?.k === 'const') return written.has(s.slot) ? new Map() : litReg(s.slot, c.v);
     }
     if (e.w !== 1) return new Map();
+    if (e.k === 'reg') return written.has(e.slot) ? new Map() : litReg(e.slot, BigInt(truth));
     if (e.k === 'sig') {
       const t = a.target[e.slot];
       const key = `${t}=${truth}`;
       let c = implied.get(key);
       if (!c) {
         const v = value.get(t);
-        c = v && a.ownValue(t) ? both(lit1(t, BigInt(truth)), literals(v, truth)) : lit1(t, BigInt(truth));
+        // A comb value reads the registers as the settle found them.
+        c = v && a.ownValue(t) ? both(lit1(t, BigInt(truth)), literals(v, truth, new Set())) : lit1(t, BigInt(truth));
         implied.set(key, c);
       }
       return c;
     }
-    if (e.k === 'not') return literals(e.e, 1 - truth);
+    if (e.k === 'not') return literals(e.e, 1 - truth, written);
     if (e.k === 'bin') {
       if ((e.op === 'eq' || e.op === 'ne') && e.l.w === 1) {
         const [s, c] = e.r.k === 'const' ? [e.l, e.r] : e.l.k === 'const' ? [e.r, e.l] : [null, null];
-        if (s && c && c.k === 'const') return literals(s, (Number(c.v) ^ (e.op === 'ne' ? 1 : 0)) === 1 ? truth : 1 - truth);
+        if (s && c && c.k === 'const') return literals(s, (Number(c.v) ^ (e.op === 'ne' ? 1 : 0)) === 1 ? truth : 1 - truth, written);
       }
-      if (e.op === 'and' && truth === 1) return both(literals(e.l, 1), literals(e.r, 1));
-      if (e.op === 'or' && truth === 0) return both(literals(e.l, 0), literals(e.r, 0));
+      if (e.op === 'and' && truth === 1) return both(literals(e.l, 1, written), literals(e.r, 1, written));
+      if (e.op === 'or' && truth === 0) return both(literals(e.l, 0, written), literals(e.r, 0, written));
     }
     return new Map();
   };
   // Every signal that an expression or body reads, with the condition under which it reads it.
   type Reads = Map<number, Condition>;
   const add = (out: Reads, slot: number, c: Condition): void => { out.set(slot, either(out.get(slot), c)); };
+  // The state of a walk through a body: what it reads, and the registers that may have been written before the
+  // statement it is at (in a procedure or fn: since the routine began).
+  type Walk = { out: Reads; written: Set<number> };
+  const note = (w: Walk, slot: number, c: Condition): void => add(w.out, slot, c);
   const routineReads = new Map<string, Reads>();
   const callee = (key: string, body: I.Stmt[]): Reads => {
     let r = routineReads.get(key);
     if (!r) {
       r = new Map();
-      stmts(body, new Map(), r);
-      routineReads.set(key, r);
+      routineReads.set(key, r); // a routine that calls itself reads nothing more
+      stmts(body, new Map(), { out: r, written: new Set() });
     }
     return r;
   };
-  const expr = (e: I.Expr, c: Condition, out: Reads): void => {
-    if (e.k === 'sig') add(out, a.target[e.slot], c);
+  // A routine's literals on registers that its caller may have written before the call do not hold.
+  const called = (w: Walk, r: Reads, c: Condition): void => {
+    for (const [s, inner] of r) note(w, s, both(c, without(inner, w.written)));
+  };
+  const expr = (e: I.Expr, c: Condition, w: Walk): void => {
+    if (e.k === 'sig') note(w, a.target[e.slot], c);
     else if (e.k === 'mux') {
-      expr(e.c, c, out);
-      expr(e.t, both(c, literals(e.c, 1)), out);
-      expr(e.f, both(c, literals(e.c, 0)), out);
+      expr(e.c, c, w);
+      expr(e.t, both(c, literals(e.c, 1, w.written)), w);
+      expr(e.f, both(c, literals(e.c, 0, w.written)), w);
       return;
     } else if (e.k === 'bin' && e.w === 1 && (e.op === 'and' || e.op === 'or')) {
       // In a chain x1 & x2 & .. & xn, when one operand f is 0 the result is 0 whatever the others are, so the others
       // are read only when f is 1 (and dually for |). Only one operand can be f: were two operands both stale, they
-      // could give a wrong result together. f is the operand whose literals are on the signals earliest in comb order,
-      // which a settle is likeliest to know first.
+      // could give a wrong result together. f is the operand whose literals are on the values earliest in comb order
+      // (a register's is before every signal's), which a settle is likeliest to know first.
       const op = e.op;
       const decides = op === 'and' ? 1 : 0;
       const operands: I.Expr[] = [];
@@ -352,65 +432,99 @@ export function guards(a: Analysis): (Literal[] | null)[] {
         if (x.k === 'bin' && x.w === 1 && x.op === op) { flat(x.l); flat(x.r); } else operands.push(x);
       };
       flat(e);
-      const known = operands.map((x) => new Map([...literals(x, decides)].filter(([, l]) => !a.lazy[l.slot])));
-      const latest = (m: Condition): number => Math.max(...[...m.values()].map((l) => order[l.slot]));
+      const known = operands.map((x) => new Map([...literals(x, decides, w.written)].filter(([, l]) => l.reg || !a.lazy[l.slot])));
+      const latest = (m: Condition): number => Math.max(...[...m.values()].map((l) => (l.reg ? -1 : order[l.slot])));
       let f = -1;
       known.forEach((m, k) => { if (m.size > 0 && (f < 0 || latest(m) < latest(known[f]))) f = k; });
-      operands.forEach((x, k) => expr(x, f < 0 || k === f ? c : both(c, known[f]), out));
+      operands.forEach((x, k) => expr(x, f < 0 || k === f ? c : both(c, known[f]), w));
       return;
     } else if (e.k === 'call') {
-      for (const [s, inner] of callee(`f${e.fn}`, d.fns[e.fn].body)) add(out, s, both(c, inner));
+      called(w, callee(`f${e.fn}`, d.fns[e.fn].body), c);
     }
-    forChildren(e, (x) => expr(x, c, out));
+    forChildren(e, (x) => expr(x, c, w));
   };
   const returns = (body: I.Stmt[]): boolean => {
     const last = body[body.length - 1];
     return last !== undefined && (last.k === 'return' || (last.k === 'if' && returns(last.then) && returns(last.else)));
   };
-  const stmts = (body: I.Stmt[], c: Condition, out: Reads): void => {
+  // Walks a body under condition c; returns the condition that holds after it (for the statements that follow), and
+  // leaves in w.written every register that it may write.
+  const stmts = (body: I.Stmt[], c: Condition, w: Walk): Condition => {
+    const branch = (b: I.Stmt[], bc: Condition, written: Set<number>): Set<number> => {
+      const inner: Walk = { out: w.out, written: new Set(written) };
+      stmts(b, bc, inner);
+      return inner.written;
+    };
     for (const st of body) {
       switch (st.k) {
-        case 'set': expr(st.value, c, out); if (st.place.k === 'mem') expr(st.place.index, c, out); break;
+        case 'set':
+          expr(st.value, c, w);
+          if (st.place.k === 'mem') expr(st.place.index, c, w);
+          if (st.place.k === 'reg') w.written.add(st.place.slot);
+          break;
         case 'if': {
-          expr(st.cond, c, out);
-          stmts(st.then, both(c, literals(st.cond, 1)), out);
-          stmts(st.else, both(c, literals(st.cond, 0)), out);
-          const t = returns(st.then);
-          const f = returns(st.else);
-          if (t && !f) c = both(c, literals(st.cond, 0));
-          else if (f && !t) c = both(c, literals(st.cond, 1));
+          expr(st.cond, c, w);
+          const yes = literals(st.cond, 1, w.written);
+          const no = literals(st.cond, 0, w.written);
+          const t = branch(st.then, both(c, yes), w.written);
+          const f = branch(st.else, both(c, no), w.written);
+          t.forEach((r) => w.written.add(r));
+          f.forEach((r) => w.written.add(r));
+          const tr = returns(st.then);
+          const fr = returns(st.else);
+          if (tr && !fr) c = both(c, no);
+          else if (fr && !tr) c = both(c, yes);
           break;
         }
         case 'match': {
-          // An arm with one pattern that cares about every bit of a signal runs only when the signal has its value.
-          expr(st.subject, c, out);
+          // An arm with one pattern that cares about every bit of a signal or register runs only when it has that
+          // value.
+          expr(st.subject, c, w);
           const s = st.subject;
           const full = (1n << BigInt(s.w)) - 1n;
+          const start = new Set(w.written);
           st.arms.forEach((arm) => {
-            const p = arm.patterns.length === 1 && arm.patterns[0].care === full && s.k === 'sig' ? lit1(a.target[s.slot], arm.patterns[0].value) : new Map<string, Literal>();
-            stmts(arm.body, both(c, p), out);
+            const one = arm.patterns.length === 1 && arm.patterns[0].care === full;
+            const p = one && s.k === 'sig' ? lit1(a.target[s.slot], arm.patterns[0].value)
+              : one && s.k === 'reg' && !start.has(s.slot) ? litReg(s.slot, arm.patterns[0].value)
+              : new Map<string, Literal>();
+            branch(arm.body, both(c, p), start).forEach((r) => w.written.add(r));
           });
           break;
         }
-        case 'for': stmts(st.body, c, out); break;
-        case 'proc':
-          st.args.forEach((x) => expr(x, c, out));
-          for (const [s, inner] of callee(`p${st.proc}`, d.procs[st.proc].body)) add(out, s, both(c, inner));
+        case 'for':
+          // The body runs again after itself: what it writes may have been written before any of its conditions.
+          writesOf(st.body, w.written);
+          stmts(st.body, c, w);
           break;
-        case 'return': if (st.value) expr(st.value, c, out); break;
+        case 'proc': {
+          st.args.forEach((x) => expr(x, c, w));
+          called(w, callee(`p${st.proc}`, d.procs[st.proc].body), c);
+          writesOf([st], w.written);
+          break;
+        }
+        case 'return': if (st.value) expr(st.value, c, w); break;
       }
     }
+    return c;
   };
-  // The reads of the clock phase and the host, and those of each comb assignment's value.
+  // The reads of the clock phase and the host, and those of each comb assignment's value. The tick bodies run in
+  // order, each after the ones before it have written what they write.
   const outside: Reads = new Map();
-  d.ticks.forEach((t) => stmts(t.body, new Map(), outside));
-  for (const w of a.hostWatch) add(outside, a.target[w], new Map());
+  const clockWritten = new Set<number>();
+  for (const t of d.ticks) {
+    const w: Walk = { out: outside, written: new Set(clockWritten) };
+    stmts(t.body, new Map(), w);
+    writesOf(t.body, clockWritten);
+  }
+  for (const h of a.hostWatch) add(outside, a.target[h], new Map());
   const combReads = d.comb.map((cb) => {
     const r: Reads = new Map();
-    expr(cb.value, new Map(), r);
+    expr(cb.value, new Map(), { out: r, written: new Set() });
     return r;
   });
   const usable = (l: Literal, at: number, banned: Set<number>): boolean => {
+    if (l.reg) return true;
     const s = l.slot;
     if (banned.has(s)) return false;
     if (d.signals[s].role === 'input' || a.constant[s] !== null || a.fixedSig[s]) return true;
@@ -435,7 +549,7 @@ export function guards(a: Analysis): (Literal[] | null)[] {
     const more = d.signals.map((_, k) => k).filter((k) => eager[k] && (need[k]?.size ?? 0) > 0 && !banned.has(k));
     // A literal's signal must itself be computed in every settle; ban the guarded ones and recompute.
     const used = new Set<number>();
-    for (const k of more) for (const l of need[k]!.values()) used.add(l.slot);
+    for (const k of more) for (const l of need[k]!.values()) if (!l.reg) used.add(l.slot);
     const bad = [...used].filter((s) => eager[s] && (need[s]?.size ?? 0) > 0);
     if (bad.length === 0) return d.signals.map((_, k) => (eager[k] ? [...(need[k] ?? new Map<string, Literal>()).values()] : null));
     bad.forEach((s) => banned.add(s));

@@ -218,6 +218,91 @@ for (const [name, tier] of FAST) {
   });
 }
 
+// A machine whose signals are read under conditions on its registers: `big` only when the register phase is 1 as
+// the tick begins, so that the compiled tier computes it only in those ticks; `other` after a write of phase in the
+// same tick, `third` in a procedure called after that write, and `fourth` in a procedure that writes phase before
+// its own condition on it, so that none of those conditions may guard them. Its fn `first`, of 8 bits that it reads nothing else for, is compiled to a table of its
+// results. Compared only every 100 ticks, so that the ticks in between run inside one call of run.
+const REGISTER_GUARDED = `
+component register_guarded {
+  in pad: u3;
+  reg phase: u2;
+  reg count: u16;
+  reg acc: u32;
+  reg seen: u32;
+  wire big: u16;
+  wire other: u16;
+  wire third: u16;
+  wire fourth: u16;
+
+  fn first(v: u8) -> u4 {
+    var k: u4 = 8;
+    for i: u4 in 0..8 {
+      if k == 8 && (v >> i[2:0])[0] == 1 {
+        k = i;
+      }
+    }
+    return k;
+  }
+
+  proc peek() {
+    if phase == 3 {
+      seen = seen + zext(third, 32);
+    }
+  }
+
+  proc look() {
+    phase = phase + 1;
+    if phase == 0 {
+      seen = seen + zext(fourth, 32);
+    }
+  }
+
+  comb {
+    big = count * 3 + zext(pad, 16);
+    other = count ^ 0x0F0F;
+    third = count + 0x100;
+    fourth = count + 0x200;
+  }
+
+  tick {
+    count = count + 1;
+    if phase == 1 {
+      acc = acc + zext(big, 32) + zext(first(count[7:0]), 32);
+    }
+    phase = phase + 1;
+    if phase == 2 {
+      seen = seen ^ zext(other, 32);
+    }
+    if pad[0] == 1 {
+      peek();
+    }
+    if pad[1] == 1 {
+      look();
+    }
+  }
+}
+`;
+const REGISTER_GUARDED_LOG: InputEvent[] = [
+  { tick: 70, kind: 'input', name: 'pad', value: 1n },
+  { tick: 230, kind: 'input', name: 'pad', value: 4n },
+  { tick: 310, kind: 'input', name: 'pad', value: 3n },
+];
+
+for (const [name, tier] of FAST) {
+  test(`signals read under conditions on registers, and a fn compiled to a table, agree on the reference and ${name} tiers`, () => {
+    agree(tier, inline(REGISTER_GUARDED, 'register_guarded'), REGISTER_GUARDED_LOG, 400, 100, 'every 100 ticks');
+  });
+}
+
+test('the compiled tier guards a signal by a condition on a register only where no write of the register comes before it', () => {
+  const src = programSource(inline(REGISTER_GUARDED, 'register_guarded'));
+  const settle = src.slice(src.indexOf('function settleNeeded'), src.indexOf('function settleRest'));
+  // big, on phase = 1; not other, third or fourth, on phase = 2, 3 or 0
+  assert.deepEqual(settle.match(/\nif \(r\d+ === \d+\) \{\n/g)?.map((x) => x.replace(/r\d+/, 'r')), ['\nif (r === 1) {\n'], settle);
+  assert.match(src, /\nconst Q\d+ = new Uint8Array\(256\);\n/, 'first is a table');
+});
+
 // A tier that is the compiled tier except that, whenever it clocks a tick that starts with register `when` equal
 // to `value`, it then flips bit 0 of register `flip`.
 function faulty(when: number, value: bigint, flip: number): Tier {
@@ -512,8 +597,9 @@ const VOCABULARY = new RegExp(`^(?:${[
   'Number', 'BigInt', 'asUintN', 'asIntN', 'Math', 'imul',
   'sx', 'amt', 'divu', 'remu', 'shl', 'shr', 'sar', 'bdivu', 'bremu', 'bshl', 'bshr', 'bsar',
   'a', 'b', 'w', 'm', 'i', 'v', 'k', 'n', 'ticks', 'watch', 'visit', 'create', 'R', 'RW', 'S', 'SW', 'M', 'T', 'D',
+  'new', 'Uint8Array', 'Uint16Array', 'Uint32Array',
   'settle', 'settleNeeded', 'settleRest', 'E', 'clock', 'refresh', 'invalidate', 'stale', 'run', 'runWatching', 'watchSig', 'EXACT', 'exact', 'getReg', 'setReg', 'getSig', 'setSig', 'length',
-  '[lrsMTDFPBGH]\\d+', '\\$[hz]\\d+', '\\$a\\d+_\\d+', 'r[MT]\\d+b?', '\\$[ikjmcve]\\d+',
+  '[lrsMTDFPBGHQ]\\d+', '\\$[hz]\\d+', '\\$a\\d+_\\d+', 'r[MT]\\d+b?', '\\$[ikjmcve]\\d+',
 ].join('|')})$`);
 
 test('generated source is made only of a fixed vocabulary, so no text of a description reaches it', () => {
