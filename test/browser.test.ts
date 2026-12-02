@@ -21,7 +21,7 @@ import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { pdfLines } from './manual.ts';
 import { machineDesign, root } from './load.ts';
-import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_SECONDS, kq4Answer, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED } from './ibmpc.ts';
+import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_PAST, KQ4_SECONDS, kq4Answer, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED, mouseFolder, MOUSE_SECONDS, MOUSE_STATE } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1788,6 +1788,61 @@ describe('a DOS game in 256 colours, set up in the page', () => {
     assert.ok(Math.abs(then.ratio - 4 / 3) < 0.02, `${then.ratio}`);
     assert.equal(await canvasPixel(page, 0, 0, 0x00FF00), 0x00FF00, 'the program read back every value it wrote: colour 2');
     assert.equal(await canvasPixel(page, 200, 100, vgaColour(vgaPixel(200, 100))), vgaColour(vgaPixel(200, 100)));
+    await context.close();
+  });
+});
+
+// The mouse in the page: the page's pointer moves and clicks the PC's serial mouse, and the machine is in the state
+// that Node's is in with the same inputs at the same ticks.
+describe('a DOS game with the mouse, set up in the page', () => {
+  before(start);
+
+  test('the setup "A DOS game in 256 colours" lists CuteMouse with its licence and source; the page\'s mouse, locked to the screen by a press, moves and clicks the serial mouse, and a program reads it through INT 33h as it does in Node', async () => {
+    const setup = 'A DOS game in 256 colours';
+    const context = await technicalContext();
+    const page = await setUp(context, 'mouse', mouseFolder(), 'MOUSE', setup);
+    const item = (await page.textContent('#setup li[data-served="ctmouse"]'))!;
+    assert.match(item, /CuteMouse 1\.9/);
+    assert.match(item, /GPL-2\.0-or-later|GNU General Public License/);
+    const s = await nodeSession(mouseFolder(), 'MOUSE', setup);
+    // Each change of the page's mouse inputs, as the page's state shows them, is made in Node at the same tick.
+    const follow = async () => {
+      const { values } = await stateAt(page, await tickOf(page));
+      for (const name of ['mouse_x', 'mouse_y', 'mouse_buttons']) s.setInput(name, values.get(name)!);
+      assert.equal(s.tick, await tickOf(page));
+    };
+    const both = async (ticks: number) => {
+      await step(page, ticks);
+      s.run(Math.ceil(ticks));
+    };
+    const box = (await page.locator('canvas[data-name="screen"]').boundingBox())!;
+    await both(4772727 * MOUSE_SECONDS);
+    // The first press locks the page's mouse to the screen, and is not a click.
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.waitForFunction(() => document.pointerLockElement?.getAttribute('data-name') === 'screen');
+    await follow();
+    assert.equal(s.machine.signal('mouse_buttons'), 0n);
+    const ram = s.machine.memSlot('board.ram');
+    const word = (at: number) => Number(s.machine.memValue(ram, at)) | (Number(s.machine.memValue(ram, at + 1)) << 8);
+    await both(4772727 / 2);
+    const from = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
+    await page.mouse.move(box.x + box.width / 2 + 30, box.y + box.height / 2 + 20);
+    await follow();
+    assert.ok(s.machine.signal('mouse_x') > 0n, 'the motion is counted');
+    await both(4772727 / 2);
+    await page.mouse.down();
+    await follow();
+    assert.equal(s.machine.signal('mouse_buttons'), 1n, 'the left button');
+    await both(4772727 / 10);
+    assert.equal(word(MOUSE_STATE), 1, 'the program reads the left button');
+    await page.mouse.up();
+    await follow();
+    await both(4772727 / 10);
+    const to = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
+    assert.ok(to[0] > from[0] && to[1] > from[1], `the program reads the motion: from ${from} to ${to}`);
+    assert.equal((await stateAt(page, s.tick)).hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
     await context.close();
   });
 });
