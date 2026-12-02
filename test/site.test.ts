@@ -356,7 +356,7 @@ test('the host kinds of the diagrams are every kind of thing that crosses the ho
 test('UGM\'s own diagram draws every tier and every host kind, and each machine has a page with its diagram', () => {
   const input = siteInput(join(tmpdir(), 'no-articles-here'));
   const svg = figureOf(ugmGraph(input, 1), 'ugm', 'UGM', (h) => h);
-  for (const t of TIERS) assert.ok(svg.toLowerCase().includes(t.name), t.name);
+  for (const t of TIERS) assert.ok(svg.toLowerCase().includes(t.name.toLowerCase()), t.name);
   for (const k of Object.values(HOST_KINDS)) assert.ok(svg.includes(k.name), k.name);
   const pages = sitePages(input);
   assert.ok(pages.get('index.html')!.includes('class="diagram dg-across"'));

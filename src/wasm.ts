@@ -48,16 +48,21 @@ function sleb(out: number[], v: bigint): void {
   }
 }
 
+// Appends the bytes of `from` to `out` (one at a time: a spread of a long array overflows a browser worker's stack).
+function append(out: number[], from: ArrayLike<number>): void {
+  for (let i = 0; i < from.length; i++) out.push(from[i]);
+}
+
 function name(out: number[], s: string): void {
   const b = new TextEncoder().encode(s);
   uleb(out, b.length);
-  out.push(...b);
+  append(out, b);
 }
 
 function section(out: number[], id: number, body: number[]): void {
   out.push(id);
   uleb(out, body.length);
-  for (let i = 0; i < body.length; i += 65536) out.push(...body.slice(i, i + 65536));
+  append(out, body);
 }
 
 type Kind = 'i32' | 'i64' | 'pair';
@@ -199,7 +204,7 @@ class Module {
     const vec = (items: number[][]): number[] => {
       const b: number[] = [];
       uleb(b, items.length);
-      for (const x of items) for (let i = 0; i < x.length; i += 65536) b.push(...x.slice(i, i + 65536));
+      for (const x of items) append(b, x);
       return b;
     };
     section(out, 1, vec(this.typeBytes));
@@ -226,11 +231,11 @@ class Module {
       }
       uleb(b, runs.length);
       for (const [n, t] of runs) { uleb(b, n); b.push(t); }
-      for (let i = 0; i < body.code.length; i += 65536) b.push(...body.code.slice(i, i + 65536));
+      append(b, body.code);
       b.push(0x0b);
       const sized: number[] = [];
       uleb(sized, b.length);
-      for (let i = 0; i < b.length; i += 65536) sized.push(...b.slice(i, i + 65536));
+      append(sized, b);
       return sized;
     })));
     section(out, 11, vec(this.data.map((s) => {
@@ -238,7 +243,7 @@ class Module {
       sleb(b, BigInt(s.offset));
       b.push(0x0b);
       uleb(b, s.bytes.length);
-      for (let i = 0; i < s.bytes.length; i += 65536) b.push(...s.bytes.subarray(i, i + 65536));
+      append(b, s.bytes);
       return b;
     })));
     // The name section: the names of the functions.
@@ -247,7 +252,7 @@ class Module {
     const fnNames = vec(this.funcs.map((f, i) => { const b: number[] = []; uleb(b, this.imports.length + i); name(b, f.name); return b; }));
     names.push(0x01);
     uleb(names, fnNames.length);
-    names.push(...fnNames);
+    append(names, fnNames);
     section(out, 0, names);
     return Uint8Array.from(out);
   }

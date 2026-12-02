@@ -367,10 +367,10 @@ describe('the browser host', () => {
 
   // The games are built from machines/kit's components; chip8 runs a program the person supplies.
   for (const [machine, root] of [['sparkfall', 'sparkfall'], ['glide', 'glide'], ['hollow', 'hollow'], ['chip8', 'chip8_vip']]) {
-    test(`opens ${machine} from the repository at its lowest level, ${root}, and runs it compiled`, async () => {
+    test(`opens ${machine} from the repository at its lowest level, ${root}, and runs it on the fastest tier, WebAssembly`, async () => {
       const context = await technicalContext();
       const page = await openApp(context, `?machine=${machine}`);
-      assert.match((await page.textContent('#title'))!, new RegExp(`root ${root} — compiled$`));
+      assert.match((await page.textContent('#title'))!, new RegExp(`root ${root} — WebAssembly$`));
       const start = await tickOf(page);
       await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, start);
       assert.equal(await page.isHidden('#error'), true);
@@ -775,12 +775,13 @@ describe('making in the browser', () => {
     assert.match((await page.textContent('#check'))!, new RegExp(`^machines/square/square\\.ugm:${line}:\\d+ `));
     await page.click('#check .link');
     assert.equal(await page.textContent('#gutter .error-line'), String(line));
-    // The fix changes the background's blue from 0x40 to 0xC0, and the edit runs on the closure tier.
+    // The fix changes the background's blue from 0x40 to 0xC0, and the edit runs on the WebAssembly tier, from a module
+    // that the page makes of the edited description.
     await page.uncheck('#work-live');
     await page.fill('#code', text.replace("8'h40", "8'hC0"));
     await page.waitForSelector('#check[data-state="ok"]');
     await page.click('#work-run');
-    await page.waitForSelector('#title[data-tier="closure tree"]');
+    await page.waitForSelector('#title[data-tier="WebAssembly"]');
     await ready(page);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 2 * 3072);
     await pause(page);
