@@ -1824,7 +1824,9 @@ describe('a DOS game with the mouse, set up in the page', () => {
     const ram = s.machine.memSlot('board.ram');
     const word = (at: number) => Number(s.machine.memValue(ram, at)) | (Number(s.machine.memValue(ram, at + 1)) << 8);
     const from = [word(MOUSE_STATE + 2), word(MOUSE_STATE + 4)];
-    // On a desktop, the first press of the mouse locks it to the screen, and is not a click; the next is.
+    // On a desktop, the first press of the mouse locks it to the screen, and is not a click; the next is. (The state
+    // view is opened first: a click while the mouse is locked goes to the screen.)
+    await stateAt(page, await tickOf(page));
     const [x0, y0] = [box.x + box.width / 2, box.y + box.height / 2];
     await page.mouse.move(x0, y0);
     await page.mouse.down();
