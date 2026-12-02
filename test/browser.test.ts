@@ -1815,9 +1815,19 @@ describe('a DOS game with the mouse, set up in the page', () => {
       for (const name of ['mouse_x', 'mouse_y', 'mouse_buttons']) s.setInput(name, values.get(name)!);
       assert.equal(s.tick, await tickOf(page));
     };
+    // The page's Step, pressed through the button itself: while the mouse is locked to the screen, the page's mouse
+    // presses nothing else.
     const both = async (ticks: number) => {
-      await step(page, ticks);
+      const target = (await tickOf(page)) + Math.ceil(ticks);
+      for (let at = await tickOf(page); at < target; at = await tickOf(page)) {
+        await page.evaluate((n) => {
+          (document.getElementById('step-ticks') as HTMLInputElement).value = String(n);
+          document.getElementById('step')!.click();
+        }, target - at);
+        await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at);
+      }
       s.run(Math.ceil(ticks));
+      assert.equal(await tickOf(page), s.tick);
     };
     await both(4772727 * MOUSE_SECONDS);
     const ram = s.machine.memSlot('board.ram');
