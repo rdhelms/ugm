@@ -6,6 +6,7 @@
 import { applyMod, carryState, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
+import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
 import { roots } from './roots.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { ACTIVITY_LIMIT, tierName } from './protocol.ts';
@@ -88,8 +89,24 @@ let builtKeys: Promise<Set<string>> | null = null;
 const built = (): Promise<Set<string>> =>
   (builtKeys ??= import(new URL('../compiled/index.js', import.meta.url).href).then((m: { keys: string[] }) => new Set(m.keys)));
 
+// The WebAssembly tier runs a description that has a module, made and compiled in the worker (the page's policy allows
+// WebAssembly to compile, and nothing else to be evaluated), when the browser runs WebAssembly.
+async function wasmTier(d: Design): Promise<Tier | null> {
+  if (typeof WebAssembly !== 'object' || wasmSupport(d) !== null) return null;
+  try {
+    await prepareWasm(d);
+    return wasm;
+  } catch {
+    return null; // a browser that does not compile it
+  }
+}
+
 async function tierFor(d: Design, choice: TierChoice): Promise<{ tier: Tier | null; name: string }> {
-  if (choice === 'compiled') {
+  if (choice === 'fastest' || choice === 'wasm') {
+    const t = await wasmTier(d);
+    if (t) return { tier: t, name: tierName('wasm') };
+  }
+  if (choice === 'compiled' || choice === 'fastest') {
     const { key } = programModule(d);
     if ((await built()).has(key)) {
       const mod = await import(new URL(`../compiled/${key}.js`, import.meta.url).href);

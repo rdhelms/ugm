@@ -8,6 +8,7 @@
 import { elaborate, interpreter, type Executor, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
+import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, type Case, type Cell } from './singlestep.ts';
 
@@ -108,7 +109,7 @@ class Bench {
 }
 
 // Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
-const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures]];
+const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]];
 const runs = new WeakMap<CheckEnv, Promise<Map<string, ItemResult[]>>>();
 
 function corpusRun(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
@@ -170,5 +171,15 @@ export const z80SingleStepClosure: Check = {
   sharedRun: 'z80-singlesteptests',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('closure')! };
+  },
+};
+
+// The same corpus on the WebAssembly tier (src/wasm.ts).
+export const z80SingleStepWasm: Check = {
+  id: 'z80-singlesteptests-wasm',
+  machine: 'z80',
+  sharedRun: 'z80-singlesteptests',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('wasm')! };
   },
 };

@@ -1,29 +1,29 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
 import type { Check } from '../src/evidence.ts';
-import { m68000SingleStep, m68000SingleStepCompiled, m68000SingleStepClosure } from './m68000-singlestep.ts';
-import { mos6502IsaSingleStep, mos6502SingleStep, mos6502SingleStepCompiled, mos6502SingleStepClosure, nes6502SingleStep } from './mos6502-singlesteptests.ts';
+import { m68000SingleStep, m68000SingleStepCompiled, m68000SingleStepClosure, m68000SingleStepWasm } from './m68000-singlestep.ts';
+import { mos6502IsaSingleStep, mos6502SingleStep, mos6502SingleStepCompiled, mos6502SingleStepClosure, mos6502SingleStepWasm, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
 import { mos6502Link } from './mos6502-link.ts';
-import { sm83SingleStep, sm83SingleStepCompiled, sm83SingleStepClosure } from './sm83-singlestep.ts';
+import { sm83SingleStep, sm83SingleStepCompiled, sm83SingleStepClosure, sm83SingleStepWasm } from './sm83-singlestep.ts';
 import { cgbAcid2, cgbMooneye, dmgAcid2, dmgMooneye } from './game-boy-test-roms.ts';
-import { z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure } from './z80-singlestep.ts';
-import { z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure } from './z80-interrupts.ts';
+import { z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80SingleStepWasm } from './z80-singlestep.ts';
+import { z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure, z80InterruptsWasm } from './z80-interrupts.ts';
 import { chip8Corax89 } from './chip8-corax89.ts';
 import { chip8Link } from './chip8-link.ts';
 import { tabletennisDerivation, tabletennisLink, tabletennisMod } from './tabletennis.ts';
 import { postbotDerivation, postbotLink, postbotMod } from './postbot.ts';
 import { zx48Fusetest } from './zx48-fusetest.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
-import { i8088SingleStep, i8088SingleStepClosure, i8088SingleStepCompiled } from './i8088-singlestep.ts';
+import { i8088SingleStep, i8088SingleStepClosure, i8088SingleStepWasm, i8088SingleStepCompiled } from './i8088-singlestep.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 export const CHECKS: Check[] = [
-  mos6502SingleStep, mos6502IsaSingleStep, mos6502SingleStepCompiled, mos6502SingleStepClosure, mos6502Link, nes6502SingleStep,
+  mos6502SingleStep, mos6502IsaSingleStep, mos6502SingleStepCompiled, mos6502SingleStepClosure, mos6502SingleStepWasm, mos6502Link, nes6502SingleStep,
   accuracyCoin,
-  z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure,
-  m68000SingleStep, m68000SingleStepCompiled, m68000SingleStepClosure,
-  sm83SingleStep, sm83SingleStepCompiled, sm83SingleStepClosure,
+  z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80SingleStepWasm, z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure, z80InterruptsWasm,
+  m68000SingleStep, m68000SingleStepCompiled, m68000SingleStepClosure, m68000SingleStepWasm,
+  sm83SingleStep, sm83SingleStepCompiled, sm83SingleStepClosure, sm83SingleStepWasm,
   dmgMooneye, dmgAcid2, cgbMooneye, cgbAcid2,
   chip8Corax89, chip8Link,
   tabletennisDerivation, tabletennisLink, tabletennisMod,
@@ -31,5 +31,5 @@ export const CHECKS: Check[] = [
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
   zx48Fusetest,
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
-  i8088SingleStep, i8088SingleStepCompiled, i8088SingleStepClosure,
+  i8088SingleStep, i8088SingleStepCompiled, i8088SingleStepClosure, i8088SingleStepWasm,
 ];

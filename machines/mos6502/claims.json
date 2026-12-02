@@ -60,6 +60,25 @@
       }
     },
     {
+      "id": "wasm-tier-matches-singlesteptests",
+      "subject": "mos6502",
+      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 256 opcodes of the NMOS 6502 matches every case of SingleStepTests 65x02 (6502/v1), checked exactly as on the reference interpreter: the address, data and direction of every bus cycle, and the final registers and RAM.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 65x02",
+        "url": "https://github.com/SingleStepTests/65x02",
+        "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
+        "licence": "MIT",
+        "origin": { "kind": "generated-by-implementation", "url": "https://github.com/SingleStepTests/65x02/blob/2f6980a2d95757486c7bee24355c360e40e2a224/README.md" }
+      },
+      "check": "mos6502-singlesteptests-wasm",
+      "expect": {
+        "unit": "opcode",
+        "total": 256,
+        "passing": 256
+      }
+    },
+    {
       "id": "instructions-match-singlesteptests",
       "subject": "mos6502_isa",
       "statement": "Every one of the 256 opcodes of the instruction-level description matches the final registers and RAM of every case of SingleStepTests 65x02 (6502/v1).",

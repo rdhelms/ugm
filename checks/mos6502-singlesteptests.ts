@@ -9,6 +9,7 @@
 import { elaborate, interpreter, type Design, type Executor, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
+import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, type Cell } from './singlestep.ts';
 
@@ -22,7 +23,7 @@ type Case = { name: string; initial: State; final: State; cycles: [number, numbe
 const hex = (op: number): string => op.toString(16).padStart(2, '0');
 const url = (op: number): string => `https://raw.githubusercontent.com/SingleStepTests/65x02/${CORPUS_REVISION}/6502/v1/${hex(op)}.json`;
 
-type Level = 'cycles' | 'instructions' | 'compiled' | 'closure';
+type Level = 'cycles' | 'instructions' | 'compiled' | 'closure' | 'wasm';
 type Run = Record<Level, ItemResult[]> & { ms: Record<Level, number> };
 
 // Both descriptions, and the bus-cycle one on the compiled tier, run in one pass over the corpus, so that each corpus
@@ -47,11 +48,11 @@ async function runCorpus(env: CheckEnv): Promise<Run> {
   };
   await Promise.all(Array.from({ length: 8 }, fetchAll));
   const bench = elaborate(sources, 'mos6502_bench');
-  const benches = { cycles: new Bench(bench, interpreter), instructions: new IsaBench(elaborate(sources, 'mos6502_isa')), compiled: new Bench(bench, compiled), closure: new Bench(bench, closures) };
-  const run: Run = { cycles: [], instructions: [], compiled: [], closure: [], ms: { cycles: 0, instructions: 0, compiled: 0, closure: 0 } };
+  const benches = { cycles: new Bench(bench, interpreter), instructions: new IsaBench(elaborate(sources, 'mos6502_isa')), compiled: new Bench(bench, compiled), closure: new Bench(bench, closures), wasm: new Bench(bench, wasm) };
+  const run: Run = { cycles: [], instructions: [], compiled: [], closure: [], wasm: [], ms: { cycles: 0, instructions: 0, compiled: 0, closure: 0, wasm: 0 } };
   for (let op = 0; op < 256; op++) {
     const cases = JSON.parse(new TextDecoder().decode(await env.fetch(url(op)))) as Case[];
-    for (const level of ['cycles', 'instructions', 'compiled', 'closure'] as const) {
+    for (const level of ['cycles', 'instructions', 'compiled', 'closure', 'wasm'] as const) {
       const item: ItemResult = { id: hex(op), passed: 0, total: cases.length, failures: [] };
       const start = performance.now();
       for (const c of cases) {
@@ -108,6 +109,15 @@ export const mos6502SingleStepClosure: Check = {
   sharedRun: 'mos6502-singlesteptests',
   async run(env) {
     return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).closure };
+  },
+};
+
+export const mos6502SingleStepWasm: Check = {
+  id: 'mos6502-singlesteptests-wasm',
+  machine: 'mos6502',
+  sharedRun: 'mos6502-singlesteptests',
+  async run(env) {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).wasm };
   },
 };
 

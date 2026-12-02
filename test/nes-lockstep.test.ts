@@ -1,12 +1,13 @@
-// The NES on the fast tiers (compiled and closure) against the reference interpreter, in lockstep, on the test programs of
-// test/nes-programs.ts: states, every signal, frames and samples are compared every few thousand dots, with the
-// controllers changing during the run.
+// The NES on the fast tiers (compiled, closure and WebAssembly) against the reference interpreter, in lockstep, on the
+// test programs of test/nes-programs.ts: states, every signal, frames and samples are compared every few thousand dots,
+// with the controllers changing during the run.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import type { InputEvent } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
+import { wasm } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import type { Tier } from '../src/index.ts';
 import { design } from './load.ts';
@@ -24,7 +25,7 @@ function agree(tier: Tier, cartridge: Uint8Array, frames: number, pads: [number,
   if (r) assert.fail(describe(r));
 }
 
-for (const [name, tier] of [['compiled', compiled], ['closure', closures]] as const) {
+for (const [name, tier] of [['compiled', compiled], ['closure', closures], ['wasm', wasm]] as const) {
   test(`the NES on the ${name} tier agrees with the reference interpreter on the picture program, with the controller in use`, () => {
     agree(tier, nrom(picture(11, 5)), 7, [[2 * FRAME_TICKS + 1000, 0b1001_0001n], [4 * FRAME_TICKS + 77, 0b0110_0010n], [6 * FRAME_TICKS, 0n]]);
   });

@@ -67,6 +67,28 @@
         "total": 315,
         "passing": 315
       }
+    },
+    {
+      "id": "wasm-tier-matches-singlesteptests",
+      "subject": "i8088",
+      "statement": "The 8088, run on the WebAssembly tier, matches every case of every one of the 315 operations in the SingleStepTests 8088 corpus (v2: each opcode, and each operation of a group opcode, that the corpus has cases for): every register and every memory byte after the instruction, the flags compared except those that the publisher's metadata marks undefined for the operation. The bus cycle by cycle and the instruction queue are not compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 8088 (v2)",
+        "url": "https://github.com/SingleStepTests/8088",
+        "revision": "a5ac055e1fc4a264ee0b60d96bd94d47d373a067",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/SingleStepTests/8088/blob/a5ac055e1fc4a264ee0b60d96bd94d47d373a067/README.md"
+        }
+      },
+      "check": "i8088-singlesteptests-wasm",
+      "expect": {
+        "unit": "operation",
+        "total": 315,
+        "passing": 315
+      }
     }
   ]
 }

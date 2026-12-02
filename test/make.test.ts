@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { elaborate, elaborateLink, interpreter, LinkChecker, replay, restore, Session, sha256, snapshot, type Design, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
+import { wasm } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import { machineDesign, machineSources, root } from './load.ts';
 import { existsSync, readFileSync } from 'node:fs';
@@ -186,7 +187,7 @@ for (const g of GAMES) {
     assert.equal(b.hash(), c.hash(), 'a snapshot continues the same on both tiers');
   });
 
-  for (const [name, tier] of [['compiled', compiled], ['closure', closures]] as const) {
+  for (const [name, tier] of [['compiled', compiled], ['closure', closures], ['wasm', wasm]] as const) {
     test(`${g.dir}: the ${name} tier agrees with the reference interpreter in lockstep`, () => {
       const d = design();
       // The script's presses moved to the first frames, so that the short lockstep run covers playing, not only the

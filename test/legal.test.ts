@@ -118,11 +118,10 @@ test('the built site holds exactly the files built from the repository, and the 
 test('the built site can send nothing anywhere', () => {
   // The app's policy, the single source of every policy of the site.
   const app = declaredPolicy(readFileSync(join(root, 'web/index.html'), 'utf8'));
-  const directives = new Map(app.split(';').map((d) => d.trim().split(/\s+/)).map(([k, ...v]) => [k, v.join(' ')]));
-  assert.equal(directives.get('default-src'), "'none'");
-  assert.equal(directives.get('connect-src'), "'none'");
-  assert.equal(directives.get('form-action'), "'none'");
-  for (const [k, v] of directives) assert.ok(v === "'none'" || v === "'self'", `${k} ${v}`);
+  // Exactly this policy: nothing may be fetched or sent (connect-src, form-action), and scripts come only from the site
+  // itself. 'wasm-unsafe-eval' lets the page's own scripts compile WebAssembly (the WebAssembly tier, src/wasm.ts); it
+  // admits no other evaluation of code.
+  assert.equal(app, "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'");
   const scriptless = staticPolicy(app);
   assert.match(scriptless, /(^|; )script-src 'none'(;|$)/);
   assert.match(scriptless, /(^|; )worker-src 'none'(;|$)/);

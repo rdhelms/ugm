@@ -370,7 +370,7 @@ export const WORDS: [string, string][] = [
   ['Expected results', 'Where the results that a claim’s tests expect come from, as the tests’ publisher states it. Each claim names one of these.'],
   ['Tick', 'The smallest step a machine takes. Each description defines its own, such as one clock cycle of a processor or one frame of a game.'],
   ['Root', 'The part of a description that runs as the whole machine. Some descriptions have more than one part that can run on its own.'],
-  ['Tier', 'A way of running a description. The reference interpreter defines what a description means. The faster tiers (the closure tree and the compiled tier) have to produce exactly the same results, and are tested against it.'],
+  ['Tier', 'A way of running a description. The reference interpreter defines what a description means. The faster tiers (the closure tree, the compiled tier and the WebAssembly tier) have to produce exactly the same results, and are tested against it.'],
 ];
 
 function wordList(): string {

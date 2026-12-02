@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <!-- connect-src 'none': the page cannot send anything anywhere; everything a person supplies stays in this browser. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="color-scheme" content="light dark">
 <title>Play · UGM</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -38,7 +38,9 @@
     </div>
     <div class="player-options">
       <label class="field tech">Tier <select id="tier">
-        <option value="compiled" selected>compiled for the repository's descriptions, else closure tree</option>
+        <option value="fastest" selected>the fastest that the description and the browser support</option>
+        <option value="wasm">WebAssembly, else closure tree</option>
+        <option value="compiled">compiled for the repository's descriptions, else closure tree</option>
         <option value="closure">closure tree</option>
         <option value="reference">reference interpreter</option>
       </select></label>

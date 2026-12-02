@@ -90,8 +90,9 @@ async function pausedState(page: Page) {
 }
 
 // The scripted run of determinism.test.ts, run in the page from the built site's own modules: the core, the
-// square machine and its cartridge from machines.js, and for the compiled tier the program the build generated.
-function scriptedHash(page: Page, tier: 'reference' | 'compiled' | 'closure'): Promise<string> {
+// square machine and its cartridge from machines.js, and for the compiled tier the program the build generated; the
+// WebAssembly tier makes and compiles its module in the page.
+function scriptedHash(page: Page, tier: 'reference' | 'compiled' | 'closure' | 'wasm'): Promise<string> {
   return page.evaluate(async (tier) => {
     const load = (path: string) => import(path); // modules of the built site, not of this repository
     const core = await load('/play/src/index.js');
@@ -101,7 +102,9 @@ function scriptedHash(page: Page, tier: 'reference' | 'compiled' | 'closure'): P
     const design = core.elaborate(square.sources, 'square');
     const program = tier === 'compiled' ? await load(`/play/compiled/${compile.programModule(design).key}.js`) : null;
     const closure = tier === 'closure' ? (await load('/play/src/closure.js')).closures : null;
-    const s = program ? new core.Session(design, compile.precompiled([program])) : closure ? new core.Session(design, closure) : new core.Session(design);
+    const wasm = tier === 'wasm' ? await load('/play/src/wasm.js') : null;
+    if (wasm) await wasm.prepareWasm(design);
+    const s = program ? new core.Session(design, compile.precompiled([program])) : closure ? new core.Session(design, closure) : wasm ? new core.Session(design, wasm.wasm) : new core.Session(design);
     s.load('cartridge', Uint8Array.from(atob(square.content.storages.cartridge.base64), (c) => c.charCodeAt(0)));
     s.load('counter', new Uint8Array([0xfe, 0x00]));
     s.setInput('buttons', 0b10010n);
@@ -147,7 +150,7 @@ async function screenRows(page: Page, second: string): Promise<string[]> {
 
 describe('the browser host', () => {
   before(start);
-  for (const tier of ['reference', 'compiled', 'closure'] as const) {
+  for (const tier of ['reference', 'compiled', 'closure', 'wasm'] as const) {
     test(`the scripted run of determinism.test.ts gives the golden state hash in the browser (${tier} tier)`, async () => {
       const context = await technicalContext();
       const page = await context.newPage();
@@ -160,7 +163,7 @@ describe('the browser host', () => {
   test('a save state taken on one tier restores exactly on the other', async () => {
     const context = await technicalContext();
     const page = await openApp(context);
-    assert.equal(await page.getAttribute('#title', 'data-tier'), 'compiled');
+    assert.equal(await page.getAttribute('#title', 'data-tier'), 'WebAssembly');
     await page.click('#step-frame');
     const saved = await pausedState(page);
     await page.click('#snapshot');
@@ -415,8 +418,8 @@ describe('the browser host', () => {
   });
 });
 
-// The speed of the consoles in the browser, on the compiled tier with the program that the build generated (as the
-// app runs them): each runs its program of consoles.ts for about two seconds after starting up. The speed checked is
+// The speed of the consoles in the browser, on the WebAssembly tier with the module made in the page (as the app runs
+// them, the fastest tier it has): each runs its program of consoles.ts for about two seconds after starting up. The speed checked is
 // measured in the page's main thread's processor time (Chrome's ThreadTime metric), so that the other tests that run
 // at the same time on the same machine do not count against it. The speed is also measured by the wall clock with
 // the page's processor slowed 4 times (Chrome's CPU throttling, which idles the thread), as on a phone-class
@@ -424,7 +427,7 @@ describe('the browser host', () => {
 describe('the consoles in the browser', () => {
   before(start);
   for (const c of CONSOLES) {
-    test(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time in the browser on the compiled tier`, async (t) => {
+    test(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time in the browser on the WebAssembly tier`, async (t) => {
       const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(server.url + 'play/');
@@ -434,11 +437,11 @@ describe('the consoles in the browser', () => {
       const rate = await page.evaluate(async ({ c, program }) => {
         const load = (path: string) => import(path); // modules of the built site, not of this repository
         const core = await load('/play/src/index.js');
-        const compile = await load('/play/src/compile.js');
         const { machines } = await load('/play/machines.js');
         const design = core.elaborate(machines.find((m: { name: string }) => m.name === c.dir).sources, c.root);
-        const module = await load(`/play/compiled/${compile.programModule(design).key}.js`);
-        const s = new core.Session(design, compile.precompiled([module]));
+        const wasm = await load('/play/src/wasm.js');
+        await wasm.prepareWasm(design);
+        const s = new core.Session(design, wasm.wasm);
         s.load('cartridge', Uint8Array.from(program));
         s.run(c.frame * 30);
         (window as unknown as { run: (ms: number) => number }).run = (ms) => {
@@ -1263,12 +1266,13 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
   });
 
   // The speed of each machine of the PC setups running its program of PC_SPEED (test/ibmpc.ts), which keeps the
-  // processor busy and the cards working: in this process and in the page, from the same state, once the program runs,
-  // measured as test/speed.test.ts and the consoles' check above measure: ticks per second of processor time over the
+  // processor busy and the cards working: in this process on the compiled tier and in the page on the WebAssembly tier
+  // (the fastest the app has), from the same state, once the program runs, measured as test/speed.test.ts and the
+  // consoles' check above measure: ticks per second of processor time over the
   // clock rate, in the fastest of four windows. The speed with the page's processor slowed 4 times (Chrome's CPU
   // throttling, which idles the thread), as on a phone-class processor, is measured by the wall clock and reported.
   for (const { machine, setup, folder, command, seconds } of PC_SPEED) {
-    test(`${machine} runs a DOS program that keeps its cards working at no less than ${100 * PC_LEAST_SPEED}% of real time in the browser on the compiled tier`, async (t) => {
+    test(`${machine} runs a DOS program that keeps its cards working at no less than ${100 * PC_LEAST_SPEED}% of real time in the browser on the WebAssembly tier`, async (t) => {
       const s = await nodeSession(folder(), command, setup);
       const rate = Number(s.design.host.clock!.num) / Number(s.design.host.clock!.den);
       const slice = Math.round(rate / 60);
@@ -1292,11 +1296,11 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
       await page.evaluate(async ({ machine, state }) => {
         const load = (path: string) => import(path); // modules of the built site, not of this repository
         const core = await load('/play/src/index.js');
-        const compile = await load('/play/src/compile.js');
         const { machines } = await load('/play/machines.js');
         const design = core.elaborate(machines.find((m: { name: string }) => m.name === 'ibmpc').sources, machine);
-        const module = await load(`/play/compiled/${compile.programModule(design).key}.js`);
-        const s = new core.Session(design, compile.precompiled([module]));
+        const wasm = await load('/play/src/wasm.js');
+        await wasm.prepareWasm(design);
+        const s = new core.Session(design, wasm.wasm);
         core.restore(s.machine, Uint8Array.from(atob(state), (c) => c.charCodeAt(0)));
         (window as unknown as { run: (ms: number, slice: number) => number }).run = (ms, slice) => {
           const start = performance.now();

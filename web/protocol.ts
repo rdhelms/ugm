@@ -16,20 +16,25 @@ export type SaveState = {
   hash: string;
 };
 
+// 'fastest': the WebAssembly tier when the description has a module (src/wasm.ts, wasmSupport) and the browser runs
+// it; else the compiled tier when the build generated the description's program; else the closure tier.
+// 'wasm': the WebAssembly tier when the description has a module and the browser runs it, else the closure tier.
 // 'compiled': the compiled tier when the build generated the description's program, else the closure tier.
 // 'closure': the closure tier. 'reference': the reference interpreter.
-export type TierChoice = 'compiled' | 'closure' | 'reference';
+export type TierChoice = 'fastest' | 'wasm' | 'compiled' | 'closure' | 'reference';
 
 // The ways of running a Design, by what a person can choose: the reference interpreter first, whose behaviour
-// defines what a description means, then the faster tiers, which are checked against it.
-export const TIERS: { choice: TierChoice; name: string; about: string }[] = [
+// defines what a description means, then the faster tiers, which are checked against it. ('fastest' is a choice
+// among them, not a tier.)
+export const TIERS: { choice: Exclude<TierChoice, 'fastest'>; name: string; about: string }[] = [
   { choice: 'reference', name: 'reference interpreter', about: 'defines what every description means' },
   { choice: 'closure', name: 'closure tree', about: 'runs a tree of closures, checked against the reference' },
   { choice: 'compiled', name: 'compiled', about: 'runs code generated at build time, checked against the reference' },
+  { choice: 'wasm', name: 'WebAssembly', about: 'runs a WebAssembly module made from the description, checked against the reference' },
 ];
 export const ACTIVITY_LIMIT = 262144;
 
-export const tierName = (choice: TierChoice): string => TIERS.find((t) => t.choice === choice)!.name;
+export const tierName = (choice: Exclude<TierChoice, 'fastest'>): string => TIERS.find((t) => t.choice === choice)!.name;
 
 export type ToRunner =
   // roots: the candidates, when known. lenses: the text of each lenses.json that came with the sources; the one whose

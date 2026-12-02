@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { elaborate, interpreter, Session, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
+import { wasm } from '../src/wasm.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { design, machineDesign, root } from './load.ts';
@@ -53,7 +54,7 @@ const SHOWN = `component t {
   host time clock(input = now);
 }`;
 
-for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], ['closure', closures]] as [string, Tier][]) {
+for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]] as [string, Tier][]) {
   test(`a frame holds the first pixels of the video memory, as the shown size gives, between 1 and the whole (${name} tier)`, () => {
     const s = new Session(elaborate([{ file: 't.ugm', text: SHOWN }], 't'), tier);
     s.setInput('w', 2n);
@@ -72,7 +73,7 @@ for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], 
   });
 }
 
-for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], ['closure', closures]] as [string, Tier][]) {
+for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]] as [string, Tier][]) {
   test(`a frame gives the shape of its pixels, as the signals that give it are in its tick, in lowest terms and each at least 1 (${name} tier)`, () => {
     const s = new Session(elaborate([{ file: 't.ugm', text: `component t {
       in across: u16; in down: u16; out frame: u1; out a: u16; out d: u16; mem fb: u24[4];
@@ -99,7 +100,7 @@ test('the host learns which inputs a pointer and a clock set', () => {
 });
 
 // A host sets the bits of a pad's controls from info alone, and every tier gives the same machine.
-for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], ['closure', closures]] as [string, Tier][]) {
+for (const [name, tier] of [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]] as [string, Tier][]) {
   test(`a pad tells the host which bit each direction and button sets (${name} tier)`, () => {
     const s = new Session(design('square', 'machines/square'), tier);
     s.load('cartridge', cartridge);

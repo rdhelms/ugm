@@ -1,5 +1,5 @@
-// Checks of the fast tiers (the compiled tier and the closure tier) against the reference interpreter, and of the
-// lockstep check itself.
+// Checks of the fast tiers (the compiled tier, the closure tier and the WebAssembly tier) against the reference
+// interpreter, and of the lockstep check itself.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -10,8 +10,9 @@ import { pathToFileURL } from 'node:url';
 import { elaborate, interpreter, parse, restore, Session, snapshot, stateHash, type Design, type Executor, type Expr, type InputEvent, type Stmt, type Tier } from '../src/index.ts';
 import { compiled, precompiled, programModule, programSource, type Factory } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
+import { wasm, wasmSupport } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
-import { design, inline, machineSources, root, sources } from './load.ts';
+import { design, inline, machineDesign, machineSources, root, sources } from './load.ts';
 import { Random, randomDescription, randomExpression, type Generated } from './random.ts';
 
 const FRAME = 3072; // ticks per frame of the square machine
@@ -43,9 +44,14 @@ function elaborated(g: Generated): Design {
 }
 
 // The tiers that must agree with the reference interpreter.
-const FAST: [string, Tier][] = [['compiled', compiled], ['closure', closures]];
+const FAST: [string, Tier][] = [['compiled', compiled], ['closure', closures], ['wasm', wasm]];
+
+// Whether a tier runs a Design: every tier but the WebAssembly tier runs every Design; the WebAssembly tier runs those
+// that wasmSupport accepts (a check below holds how many of the random descriptions that is).
+const runs = (tier: Tier, d: Design): boolean => tier !== wasm || wasmSupport(d) === null;
 
 function agree(tier: Tier, d: Design, log: readonly InputEvent[], ticks: number, every: number, what: string): void {
+  if (!runs(tier, d)) return;
   const r = lockstep(d, tier, log, ticks, { every });
   if (r) assert.fail(`${what}: ${describe(r)}`);
 }
@@ -477,6 +483,16 @@ test('the random descriptions use every construct of the language, at every widt
   assert.deepEqual(expected.filter((f) => !seen.has(f)), []);
 });
 
+test('the WebAssembly tier runs most random expressions and descriptions, and the PCs and consoles', () => {
+  const expressions = Array.from({ length: 3000 }, (_, i) => wasmSupport(elaborated(randomExpression(i + 1))) === null).filter(Boolean).length;
+  const descriptions = Array.from({ length: 400 }, (_, i) => wasmSupport(elaborated(randomDescription(i + 1))) === null).filter(Boolean).length;
+  assert.ok(expressions >= 2700, `${expressions} of 3000 random expressions`);
+  assert.ok(descriptions >= 300, `${descriptions} of 400 random descriptions`);
+  for (const [name, dir] of [['square', 'square'], ['ibm_pc_xt', 'ibmpc'], ['ibm_pc_xt_ega', 'ibmpc'], ['ibm_pc_xt_vga', 'ibmpc'], ['ibm_pc_xt_vga_adlib', 'ibmpc'], ['ibm_pc_xt_vga_sb', 'ibmpc'], ['nes', 'nes'], ['dmg', 'dmg'], ['cgb', 'cgb']]) {
+    assert.equal(wasmSupport(machineDesign(name, dir)), null, name);
+  }
+});
+
 test('the random descriptions use the compiled tier\'s fns that keep their last result and its guarded signals', () => {
   let kept = 0;
   let guarded = 0;
@@ -519,8 +535,8 @@ for (const [name, tier] of FAST) {
 
 // Every component of every machine, taken as the root, from random states, with random values on its inputs. Each
 // is elaborated with the sources its machine needs (machineSources): its own and those of the machines it uses.
-// The compiled tier is run in lockstep with the reference interpreter, and the closure tier in lockstep with the
-// compiled tier, from the same state with the same inputs: the comparisons are of equality, so when both runs agree
+// The compiled tier is run in lockstep with the reference interpreter, and the closure and WebAssembly tiers in
+// lockstep with the compiled tier, from the same state with the same inputs: the comparisons are of equality, so when both runs agree
 // the closure tier agrees with the reference interpreter, at a fraction of the cost of running it again.
 // Each component's seeds are divided among tests of SEEDS_PER_TEST seeds, so that the work can run in different
 // parts (part.ts); a further test per machine checks that some component of it can be a root.
@@ -544,7 +560,7 @@ for (const dir of readdirSync(join(root, 'machines')).sort()) {
   for (const name of names) {
     for (let first = 1; first <= SEEDS; first += SEEDS_PER_TEST) {
       const last = first + SEEDS_PER_TEST - 1;
-      test(`machines/${dir} ${name}, as the root, agrees with the reference interpreter on both fast tiers from random states and inputs ${first} to ${last}`, () => {
+      test(`machines/${dir} ${name}, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs ${first} to ${last}`, () => {
         const d = rootOf(machineSources(dir), name);
         if (!d) return;
         const elements = d.mems.reduce((n, x) => n + Math.min(x.size, 65536), 0);
@@ -561,6 +577,9 @@ for (const dir of readdirSync(join(root, 'machines')).sort()) {
           if (v) assert.fail(`machines/${dir} ${name} seed ${seed}, compiled tier: ${describe(v)}`);
           const w = lockstep(d, closures, log, 100, { every: 25, start, tiers: [compiled, closures] });
           if (w) assert.fail(`machines/${dir} ${name} seed ${seed}, closure tier (a: compiled, b: closure): ${describe(w)}`);
+          if (!runs(wasm, d)) continue;
+          const x = lockstep(d, wasm, log, 100, { every: 25, start, tiers: [compiled, wasm] });
+          if (x) assert.fail(`machines/${dir} ${name} seed ${seed}, WebAssembly tier (a: compiled, b: wasm): ${describe(x)}`);
         }
       });
     }
