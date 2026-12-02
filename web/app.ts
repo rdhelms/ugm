@@ -253,7 +253,8 @@ function buildPointers(info: HostInfo): void {
         canvas.requestPointerLock?.();
         return;
       }
-      canvas.setPointerCapture(e.pointerId);
+      // A locked mouse has no capture (setPointerCapture refuses it); it goes to the canvas alone already.
+      if (!locked()) canvas.setPointerCapture(e.pointerId);
       at(e);
       send(p.buttons, mask(p.buttons, e.buttons & 7));
     });
