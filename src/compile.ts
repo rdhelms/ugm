@@ -30,7 +30,7 @@ import type * as I from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
 import { sha256 } from './sha256.ts';
-import { Analysis, fnWidth, forChildren, guards, isLeaf, type Literal } from './analysis.ts';
+import { Analysis, fnWidth, forChildren, guards, isLeaf, SourceFinder, type Literal } from './analysis.ts';
 
 const NUMBER_BITS = 32; // values of at most this many bits are JavaScript numbers; wider values are bigints
 
@@ -115,12 +115,19 @@ function homes(items: { width: number }[], prefix: string, narrow: string, wide:
   });
 }
 
-// A switch over slots that reads or writes each home. A slot whose home is not its own (an alias) is never written.
+// A switch over slots that reads or writes each home. A slot whose home is not its own (an alias) is never written. A
+// write from outside may change what any value of the settle is computed from, so the next settle computes them all.
 function accessors(name: string, h: string[], own: string[]): string {
   const get = h.map((x, i) => `case ${i}: return ${x};`).join('\n');
   const set = h.map((x, i) => (x === own[i] ? `case ${i}: ${x} = v; break;` : '')).join('\n');
-  return `function get${name}(i) {\nswitch (i) {\n${get}\n}\n}\nfunction set${name}(i, v) {\nswitch (i) {\n${set}\n}\n}`;
+  return `function get${name}(i) {\nswitch (i) {\n${get}\n}\n}\nfunction set${name}(i, v) {\n$all = 1;\nswitch (i) {\n${set}\n}\n}`;
 }
+
+// A value that the settle computes: an eagerly computed comb signal, or an expression that comb assignments share
+// (a node), with the guard test under which settleNeeded computes it (null: always).
+type Item = { sig: number | null; node: number | null; expr: I.Expr; test: string | null };
+// Consecutive items with the same test and the same roots, computed together when their flag is set.
+type Group = { flag: string; test: string | null; items: Item[] };
 
 class Generator {
   readonly d: I.Design;
@@ -133,10 +140,6 @@ class Generator {
   private readonly readers = new Map<string, string>(); // bounds-checked readers of memories and tables
   private temps = 0;
   private localWidths: number[] = [];
-  // Within settle: expressions that comb "let" bindings share, each computed once into a constant.
-  private shared: Set<I.Expr> | null = null;
-  private hoisted = new Map<I.Expr, string>();
-  private pending: string[] = [];
   private readonly a: Analysis;
   private readonly pure: boolean[];
   private readonly fixedSig: boolean[];
@@ -147,6 +150,15 @@ class Generator {
   private raw = false; // while generating the code of a fixed value itself
   private readonly memos: string[] = []; // the variables of the fns that keep their last arguments and result
   private readonly below = new Map<number, bigint>(); // locals of the loops being generated, each below its bound
+  // The change-driven settle (plan): the groups of items in the order a settle computes them; the shared expressions
+  // that are nodes, each with its variable; and for each register and memory, and each item that settleNeeded may
+  // leave uncomputed, the statements that set the flags of the groups to compute again when it changes.
+  private groups: Group[] = [];
+  private readonly nodes = new Map<I.Expr, string>();
+  private nodesOn = false; // while generating the settle's items, which read nodes from their variables
+  private regMarks: string[] = [];
+  private memMarks: string[] = [];
+  private readonly itemMarks = new Map<Item, string>();
 
   constructor(d: I.Design) {
     this.d = d;
@@ -206,11 +218,12 @@ class Generator {
     this.raw = false;
     for (const [code, name] of this.fixedVars) out.push(`${name} = ${code};`);
     const forget = this.memos.filter((m) => m.startsWith('$h')).map((m) => `\n${m} = 0;`).join('');
-    return `function refresh() {\nstale = false;\n${out.join('\n')}\n}\nfunction invalidate() {\nstale = true;${forget}\n}`;
+    return `function refresh() {\nstale = false;\n${out.join('\n')}\n}\nfunction invalidate() {\nstale = true;\n$all = 1;${forget}\n}`;
   }
 
   source(): string {
     const d = this.d;
+    this.plan();
     const parts: string[] = [];
     // A pure fn holds no fixed variables of its own: refresh calls pure fns, and computes fixed values only once.
     const tabled = d.fns.map((_, i) => this.tabled(i));
@@ -275,7 +288,7 @@ return n;
     const variables = [...this.regHome, ...this.sigOwn.filter((h, i) => h === this.sigHome[i])].filter((h) => !h.includes('['));
     const head = [
       ...(variables.length ? [`var ${variables.map((v) => `${v} = 0`).join(', ')};`] : []),
-      `var stale = true, E = 0${this.memos.map((v) => `, ${v} = 0`).join('')}${[...this.fixedVars.values()].map((v) => `, ${v} = 0`).join('')}${this.d.signals.map((_, k) => (this.lazy[k] ? `, $e${k} = -1` : '')).join('')};`,
+      `var stale = true, $all = 0, E = 0${this.groups.map((g) => `, ${g.flag} = 1`).join('')}${[...this.nodes.values()].map((v) => `, ${v} = ${zero(this.nodeWidth(v))}`).join('')}${this.memos.map((v) => `, ${v} = 0`).join('')}${[...this.fixedVars.values()].map((v) => `, ${v} = 0`).join('')}${this.d.signals.map((_, k) => (this.lazy[k] ? `, $e${k} = -1` : '')).join('')};`,
       ...d.mems.map((_, i) => `const M${i} = M[${i}];`),
       ...d.tables.map((_, i) => `const T${i} = T[${i}];`),
       ...this.dispatch.map((_, i) => `const D${i} = D[${i}];`),
@@ -399,64 +412,244 @@ return $z${i};
 }`;
   }
 
-  private settle(): string {
+  // The plan of the change-driven settle. The settle computes an item only when something it can change with may have
+  // changed since it was last computed, and gives the same values as computing every item:
+  //   - An item that settleNeeded always computes (unguarded) is computed again whenever one of its roots changes: a
+  //     register or memory that it reads, directly or through the unguarded items that it reads (a write in the clock
+  //     phase that changes the value sets the flags of the groups whose roots hold it). So whenever its sources may
+  //     have changed, it and everything unguarded that reads it are computed again in the same settle, in comb order.
+  //   - An item that settleNeeded may leave uncomputed (guarded) is compared with its value when computed, and when the
+  //     value changes, sets the flags of the groups that read it (directly or through unguarded items).
+  //   - A write from outside (a register, a signal, or a memory) sets every flag.
+  // A shared expression that may read a guarded item, directly or through unguarded ones, is no node: it is computed
+  // where it is used, so that every node is exact once settleNeeded has run.
+  private plan(): void {
+    const d = this.d;
+    const a = this.a;
+    const guard = guards(a);
+    const test = (g: Literal[]): string => g.map((l) => (l.reg ? `${this.regHome[l.slot]} === ${lit(l.value, this.d.regs[l.slot].width)}` : `${this.sigHome[l.slot]} === ${lit(l.value, this.d.signals[l.slot].width)}`)).join(' && ');
+    const eager = d.comb.filter((c) => this.sigHome[c.signal] === this.sigOwn[c.signal] && !this.fixedSig[c.signal] && !this.lazy[c.signal]);
+    const sigTest = new Map<number, string | null>();
+    for (const c of eager) {
+      const g = guard[c.signal] ?? [];
+      sigTest.set(c.signal, g.length ? test(g) : null);
+    }
+    // The expressions that the eager signals' assignments share (as comb "let" bindings do).
     const counts = new Map<I.Expr, number>();
     const count = (e: I.Expr): void => {
+      if (isLeaf(e) || this.fixed(e)) return;
       const n = counts.get(e) ?? 0;
       counts.set(e, n + 1);
-      if (n > 0) return;
-      forChildren(e, count);
+      if (n === 0) forChildren(e, count);
     };
-    for (const c of this.d.comb) count(c.value);
-    this.shared = new Set([...counts].filter(([e, n]) => n > 1 && !isLeaf(e)).map(([e]) => e));
-    this.localWidths = [];
-    const out: string[] = [];
-    const guard = guards(this.a);
-    const test = (g: Literal[]): string => g.map((l) => (l.reg ? `${this.regHome[l.slot]} === ${lit(l.value, this.d.regs[l.slot].width)}` : `${this.sigHome[l.slot]} === ${lit(l.value, this.d.signals[l.slot].width)}`)).join(' && ');
-    // Consecutive signals with the same guard are computed in one block, which shares its expressions only within it.
-    let open: string | null = null;
-    let outer = this.hoisted;
-    const close = (): void => {
-      if (open === null) return;
-      out.push('}');
-      open = null;
-      this.hoisted = outer;
-    };
-    const guarded: I.CombAssign[] = [];
-    for (const c of this.d.comb) {
-      if (this.sigHome[c.signal] !== this.sigOwn[c.signal] || this.fixedSig[c.signal] || this.lazy[c.signal]) continue;
-      const g = guard[c.signal] ?? [];
-      const t = g.length ? test(g) : null;
-      if (t !== open) {
-        close();
-        if (t !== null) {
-          out.push(`if (${t}) {`);
-          open = t;
-          outer = this.hoisted;
-          this.hoisted = new Map(outer);
-          guarded.push(c);
-        }
-      } else if (t !== null) {
-        guarded.push(c);
+    for (const c of eager) count(c.value);
+    const shared = new Set([...counts].filter(([, n]) => n > 1).map(([e]) => e));
+    const finder = new SourceFinder(a);
+    const sources = new Map<I.Expr, ReturnType<SourceFinder['of']>>();
+    const sourcesOf = (e: I.Expr) => {
+      let s = sources.get(e);
+      if (!s) {
+        s = finder.of(e, (x) => shared.has(x));
+        sources.set(e, s);
       }
-      const value = this.expr(c.value);
-      out.push(...this.pending.splice(0));
-      out.push(`${this.sigHome[c.signal]} = ${value};`);
+      return s;
+    };
+    // Which shared expressions may read a guarded signal (tainted), directly or through unguarded values.
+    const sigTainted = new Map<number, boolean>();
+    const exprTainted = new Map<I.Expr, boolean>();
+    const tainted = (e: I.Expr): boolean => {
+      let t = exprTainted.get(e);
+      if (t === undefined) {
+        const s = sourcesOf(e);
+        t = [...s.sigs].some((k) => sigTest.get(k) !== undefined && (sigTest.get(k) !== null || sigTainted.get(k) === true)) || [...s.stops].some(tainted);
+        exprTainted.set(e, t);
+      }
+      return t;
+    };
+    for (const c of eager) sigTainted.set(c.signal, sigTest.get(c.signal) !== null || tainted(c.value));
+    // The items in the order a settle computes them: the signals in comb order, each node just before the first item
+    // that reads it. A node is computed under a guard only when every item that reads it is a signal of one run of
+    // consecutive signals with that guard.
+    const run = new Map<number, number>(); // each eager signal's run of consecutive signals with the same test
+    eager.forEach((c, i) => run.set(c.signal, i > 0 && sigTest.get(c.signal) === sigTest.get(eager[i - 1].signal) ? run.get(eager[i - 1].signal)! : i));
+    const users = new Map<I.Expr, { sigs: number[]; nodes: number }>();
+    const nodeExprs = [...shared].filter((e) => !tainted(e));
+    const isNode = new Set(nodeExprs);
+    // The shared expressions that an expression reads first: itself when it is shared, else those it stops at.
+    const firsts = (e: I.Expr, root: boolean): Iterable<I.Expr> => (root && shared.has(e) ? [e] : sourcesOf(e).stops);
+    const use = (e: I.Expr, sig: number | null, root = false): void => {
+      for (const x of firsts(e, root)) {
+        if (!isNode.has(x)) { use(x, sig); continue; }
+        const u = users.get(x) ?? { sigs: [], nodes: 0 };
+        if (sig === null) u.nodes++; else u.sigs.push(sig);
+        users.set(x, u);
+      }
+    };
+    for (const c of eager) use(c.value, c.signal, true);
+    for (const e of nodeExprs) use(e, null);
+    const items: Item[] = [];
+    const placed = new Set<I.Expr>();
+    const place = (e: I.Expr, root = false): void => {
+      for (const x of firsts(e, root)) {
+        if (!isNode.has(x)) { place(x); continue; }
+        if (placed.has(x)) continue;
+        placed.add(x);
+        place(x);
+        const u = users.get(x)!;
+        const one = u.nodes === 0 && u.sigs.every((k) => run.get(k) === run.get(u.sigs[0]));
+        const name = `$n${this.nodes.size}`;
+        this.nodes.set(x, name);
+        this.nodeWidths.set(name, x.w);
+        items.push({ sig: null, node: this.nodes.size - 1, expr: x, test: one ? sigTest.get(u.sigs[0])! : null });
+      }
+    };
+    for (const c of eager) {
+      place(c.value, true);
+      items.push({ sig: c.signal, node: null, expr: c.value, test: sigTest.get(c.signal)! });
     }
-    close();
-    // The guarded signals, each computed whatever its guard, in comb order: before the host sees the signals, every
-    // one is complete. The lazy signals are computed again first (E++): one computed in this settle may have read a
-    // guarded signal that was not computed, where its own value did not matter.
-    this.shared = null;
-    this.guardedSigs = new Set(guarded.map((c) => c.signal));
-    const complete = guarded.map((c) => `${this.sigHome[c.signal]} = ${this.expr(c.value)};`);
+    // Each item's roots and the guarded items it reads, directly or through unguarded items.
+    const roots = new Map<Item, Set<string>>();
+    const reads = new Map<Item, Set<Item>>();
+    const bySig = new Map<number, Item>();
+    const byNode = new Map<I.Expr, Item>();
+    for (const it of items) {
+      if (it.sig !== null) bySig.set(it.sig, it);
+      else byNode.set(it.expr, it);
+      const r = new Set<string>();
+      const g = new Set<Item>();
+      // A signal whose value is a shared expression reads only that expression.
+      const whole = it.sig !== null && shared.has(it.expr);
+      const s = whole ? { regs: new Set<number>(), mems: new Set<number>(), sigs: new Set<number>(), stops: new Set([it.expr]) } : sourcesOf(it.expr);
+      s.regs.forEach((x) => r.add(`r${x}`));
+      s.mems.forEach((x) => r.add(`m${x}`));
+      const from = (dep: Item | undefined): void => {
+        if (!dep) return; // an input, or a signal that no settle computes: it changes only when the host writes
+        if (dep.test !== null) g.add(dep);
+        else { roots.get(dep)!.forEach((x) => r.add(x)); reads.get(dep)!.forEach((x) => g.add(x)); }
+      };
+      s.sigs.forEach((k) => from(bySig.get(k)));
+      const stops = (e: I.Expr, root = false): void => {
+        for (const x of root ? s.stops : sourcesOf(e).stops) {
+          if (isNode.has(x)) from(byNode.get(x));
+          else {
+            const inner = sourcesOf(x);
+            inner.regs.forEach((y) => r.add(`r${y}`));
+            inner.mems.forEach((y) => r.add(`m${y}`));
+            inner.sigs.forEach((k) => from(bySig.get(k)));
+            stops(x);
+          }
+        }
+      };
+      stops(it.expr, true);
+      roots.set(it, r);
+      reads.set(it, g);
+    }
+    // The groups: the items of one instance of the description with the same test, each item joining the last group
+    // of its instance and test when everything it reads is computed before that group's end (otherwise it starts a
+    // new group). An item computed in a group is computed in that group's place.
+    const instance = (it: Item): string => {
+      const k = it.sig ?? users.get(it.expr)!.sigs[0] ?? -1;
+      const path = k >= 0 ? d.signals[k].path : '';
+      return path.slice(0, Math.max(0, path.lastIndexOf('.')));
+    };
+    const deps = new Map<Item, Item[]>();
+    for (const it of items) {
+      const out: Item[] = [];
+      const whole = it.sig !== null && shared.has(it.expr);
+      const visit = (e: I.Expr, root: boolean): void => {
+        const src = root && whole ? null : sourcesOf(e);
+        if (src) src.sigs.forEach((k) => { const x = bySig.get(k); if (x) out.push(x); });
+        for (const x of root && whole ? [e] : src!.stops) {
+          if (isNode.has(x)) out.push(byNode.get(x)!);
+          else visit(x, false);
+        }
+      };
+      visit(it.expr, true);
+      deps.set(it, out);
+    }
+    const groupOf = new Map<Item, Group>();
+    const lastOf = new Map<string, number>();
+    for (const it of items) {
+      const k = `${it.test}|${instance(it)}`;
+      const at = lastOf.get(k);
+      const index = (g: Group): number => this.groups.indexOf(g);
+      if (at !== undefined && deps.get(it)!.every((x) => index(groupOf.get(x)!) <= at)) {
+        this.groups[at].items.push(it);
+        groupOf.set(it, this.groups[at]);
+      } else {
+        this.groups.push({ flag: `$d${this.groups.length}`, test: it.test, items: [it] });
+        groupOf.set(it, this.groups[this.groups.length - 1]);
+        lastOf.set(k, this.groups.length - 1);
+      }
+    }
+    const marks = (gs: Iterable<Group>): string => {
+      const flags = [...new Set([...gs].map((g) => g.flag))];
+      return flags.length ? `${flags.join(' = ')} = 1;` : '';
+    };
+    const rootOf = new Map<string, Group[]>();
+    for (const it of items) for (const x of roots.get(it)!) rootOf.set(x, [...(rootOf.get(x) ?? []), groupOf.get(it)!]);
+    this.regMarks = d.regs.map((_, i) => marks(rootOf.get(`r${i}`) ?? []));
+    this.memMarks = d.mems.map((_, i) => marks(rootOf.get(`m${i}`) ?? []));
+    for (const it of items) {
+      if (it.test === null) continue;
+      const readers = items.filter((x) => reads.get(x)!.has(it) && groupOf.get(x) !== groupOf.get(it)).map((x) => groupOf.get(x)!);
+      this.itemMarks.set(it, marks(readers));
+    }
+  }
+
+  private readonly nodeWidths = new Map<string, number>();
+
+  private nodeWidth(v: string): number {
+    return this.nodeWidths.get(v)!;
+  }
+
+  // The statements that compute the items of a group when its flag is set.
+  private group(g: Group): string[] {
+    const out = [`if (${g.flag}) {\n${g.flag} = 0;`];
+    for (const it of g.items) {
+      const home = it.sig !== null ? this.sigHome[it.sig] : this.nodes.get(it.expr)!;
+      const value = it.sig !== null ? this.expr(it.expr) : this.exprOnce(it.expr);
+      const mark = this.itemMarks.get(it);
+      if (mark) {
+        const x = `$t${this.temps++}`;
+        out.push(`const ${x} = ${value};\nif (${x} !== ${home}) { ${home} = ${x}; ${mark} }`);
+      } else {
+        out.push(`${home} = ${value};`);
+      }
+    }
+    out.push('}');
+    return out;
+  }
+
+  private settle(): string {
+    this.localWidths = [];
+    this.nodesOn = true;
+    const out: string[] = [];
+    let open: string | null = null;
+    for (const g of this.groups) {
+      if (g.test !== open) {
+        if (open !== null) out.push('}');
+        if (g.test !== null) out.push(`if (${g.test}) {`);
+        open = g.test;
+      }
+      out.push(...this.group(g));
+    }
+    if (open !== null) out.push('}');
+    // The guarded groups, each computed whatever its guard, in order: before the host sees the signals, every one is
+    // complete. The lazy signals are computed again first (E++): one computed in this settle may have read a guarded
+    // signal that was not computed, where its own value did not matter.
+    const guarded = this.groups.filter((g) => g.test !== null);
+    this.guardedSigs = new Set(guarded.flatMap((g) => g.items.filter((it) => it.sig !== null).map((it) => it.sig!)));
+    const complete = guarded.flatMap((g) => this.group(g));
+    this.nodesOn = false;
     const lazy = this.d.comb.filter((c) => this.lazy[c.signal]);
     const getters = lazy.map((c) => {
       const k = c.signal;
       return `function G${k}() {\nif ($e${k} !== E) {\n$e${k} = E;\n${this.sigOwn[k]} = ${this.expr(c.value)};\n}\nreturn ${this.sigOwn[k]};\n}`;
     });
     return [
-      `function settleNeeded() {\nif (stale) refresh();\nE++;\n${out.join('\n')}\n}`,
+      `function markAll() {\n${this.groups.map((g) => `${g.flag} = 1;`).join('\n')}\n}`,
+      `function settleNeeded() {\nif (stale) refresh();\nif ($all) { $all = 0; markAll(); }\nE++;\n${out.join('\n')}\n}`,
       `function settleRest() {\n${complete.length ? 'E++;\n' : ''}${complete.join('\n')}\n${lazy.map((c) => `G${c.signal}();`).join('\n')}\n}`,
       'function settle() {\nsettleNeeded();\nsettleRest();\n}',
       ...getters,
@@ -515,17 +708,28 @@ return $z${i};
     if (p.k === 'local') return `l${p.slot} = ${merge(`l${p.slot}`)};`;
     if (p.k === 'reg') {
       const t = this.regHome[p.slot];
-      return `${t} = ${merge(t)};`;
+      const mark = this.regMarks[p.slot];
+      if (!mark) return `${t} = ${merge(t)};`;
+      // A write that changes the register's value sets the flags of the groups that it is a root of.
+      const x = `$t${this.temps++}`;
+      return `{ const ${x} = ${pw === 32 ? `(${merge(t)}) >>> 0` : merge(t)}; if (${x} !== ${t}) { ${t} = ${x}; ${mark} } }`;
     }
     // A write past the end of a memory changes nothing.
     const size = this.d.mems[p.slot].size;
     const iw = p.index.w;
     const i = `$i${this.temps++}`;
     const t = `M${p.slot}[${i}]`;
-    if (isNumber(iw) && (2 ** iw <= size || this.inRange(p.index, size))) return `{ const ${i} = ${this.expr(p.index)}; ${t} = ${merge(t)}; }`;
-    if (isNumber(iw)) return `{ const ${i} = ${this.expr(p.index)}; if (${i} < ${size}) ${t} = ${merge(t)}; }`;
+    const mark = this.memMarks[p.slot];
+    let write = `${t} = ${merge(t)};`;
+    if (mark) {
+      // A write that changes the element's value sets the flags of the groups that the memory is a root of.
+      const x = `$t${this.temps++}`;
+      write = `{ const ${x} = ${pw === 32 ? `(${merge(t)}) >>> 0` : merge(t)}; if (${x} !== ${t}) { ${t} = ${x}; ${mark} } }`;
+    }
+    if (isNumber(iw) && (2 ** iw <= size || this.inRange(p.index, size))) return `{ const ${i} = ${this.expr(p.index)}; ${write} }`;
+    if (isNumber(iw)) return `{ const ${i} = ${this.expr(p.index)}; if (${i} < ${size}) ${write} }`;
     const j = `$j${this.temps++}`;
-    return `{ const ${j} = ${this.expr(p.index)}; if (${j} < ${size}n) { const ${i} = Number(${j}); ${t} = ${merge(t)}; } }`;
+    return `{ const ${j} = ${this.expr(p.index)}; if (${j} < ${size}n) { const ${i} = Number(${j}); ${write} } }`;
   }
 
   private match(s: I.Stmt & { k: 'match' }, ret: number | null): string {
@@ -571,15 +775,9 @@ return $z${i};
 
   private expr(e: I.Expr): string {
     if (this.hoistable(e)) return this.fixedVar(e);
-    if (this.shared?.has(e) && !this.raw) {
-      let name = this.hoisted.get(e);
-      if (!name) {
-        const code = this.exprOnce(e);
-        name = `$c${this.temps++}`;
-        this.pending.push(`const ${name} = ${code};`);
-        this.hoisted.set(e, name);
-      }
-      return name;
+    if (this.nodesOn && !this.raw) {
+      const v = this.nodes.get(e);
+      if (v !== undefined) return v;
     }
     return this.exprOnce(e);
   }
@@ -644,7 +842,7 @@ return $z${i};
 
   // A JavaScript condition that is true when the value of e is not 0.
   private test(e: I.Expr): string {
-    if ((this.shared?.has(e) && !this.raw) || this.hoistable(e)) return this.expr(e);
+    if ((this.nodesOn && !this.raw && this.nodes.has(e)) || this.hoistable(e)) return this.expr(e);
     if (e.k === 'bin') {
       const cmp = { eq: '===', ne: '!==', ltu: '<', leu: '<=' } as Record<string, string>;
       if (e.op in cmp) return `(${this.expr(e.l)} ${cmp[e.op]} ${this.expr(e.r)})`;

@@ -246,6 +246,95 @@ export class Analysis {
   }
 }
 
+// What a value computed in a settle can change with: the registers, memories and signals that its expression reads,
+// where a read of a lazy signal stands for what that signal's own assignment reads, and a call of a fn for what its
+// body reads (and so on through the lazy signals and fns that those read and call). A signal that is constant, or
+// whose value is fixed, is left out: it changes only when the host writes. `stops` holds the subexpressions at which
+// the caller asked the search to stop.
+export type Sources = { regs: Set<number>; mems: Set<number>; sigs: Set<number>; stops: Set<I.Expr> };
+
+export class SourceFinder {
+  private readonly a: Analysis;
+  private readonly value = new Map<number, I.Expr>();
+  private readonly fnSources = new Map<number, Sources>();
+  private readonly lazySources = new Map<number, Sources>();
+
+  constructor(a: Analysis) {
+    this.a = a;
+    for (const c of a.d.comb) this.value.set(c.signal, c.value);
+  }
+
+  // The sources of e, not looking inside the subexpressions for which `stop` is true (other than e itself).
+  of(e: I.Expr, stop: (e: I.Expr) => boolean = () => false): Sources {
+    const out = SourceFinder.empty();
+    this.expr(e, out, (x) => x !== e && stop(x));
+    return out;
+  }
+
+  private static empty(): Sources {
+    return { regs: new Set(), mems: new Set(), sigs: new Set(), stops: new Set() };
+  }
+
+  private static merge(into: Sources, from: Sources): void {
+    from.regs.forEach((x) => into.regs.add(x));
+    from.mems.forEach((x) => into.mems.add(x));
+    from.sigs.forEach((x) => into.sigs.add(x));
+  }
+
+  private expr(e: I.Expr, out: Sources, stop: (e: I.Expr) => boolean): void {
+    const a = this.a;
+    if (stop(e)) {
+      out.stops.add(e);
+      return;
+    }
+    if (e.k === 'reg') out.regs.add(e.slot);
+    else if (e.k === 'mem') out.mems.add(e.slot);
+    else if (e.k === 'sig') {
+      const t = a.target[e.slot];
+      if (a.constant[t] === null && !a.fixedSig[t]) {
+        if (a.lazy[t]) SourceFinder.merge(out, this.lazy(t));
+        else out.sigs.add(t);
+      }
+    } else if (e.k === 'call') SourceFinder.merge(out, this.fn(e.fn));
+    forChildren(e, (x) => this.expr(x, out, stop));
+  }
+
+  private body(b: I.Stmt[], out: Sources): void {
+    const never = (): boolean => false;
+    for (const st of b) {
+      switch (st.k) {
+        case 'set': this.expr(st.value, out, never); if (st.place.k === 'mem') this.expr(st.place.index, out, never); break;
+        case 'if': this.expr(st.cond, out, never); this.body(st.then, out); this.body(st.else, out); break;
+        case 'match': this.expr(st.subject, out, never); st.arms.forEach((arm) => this.body(arm.body, out)); break;
+        case 'for': this.body(st.body, out); break;
+        case 'proc': st.args.forEach((x) => this.expr(x, out, never)); break;
+        case 'return': if (st.value) this.expr(st.value, out, never); break;
+      }
+    }
+  }
+
+  // A fn or lazy signal that reaches itself adds nothing more (its entry is in the map while it is being found).
+  private fn(i: number): Sources {
+    let s = this.fnSources.get(i);
+    if (!s) {
+      s = SourceFinder.empty();
+      this.fnSources.set(i, s);
+      this.body(this.a.d.fns[i].body, s);
+    }
+    return s;
+  }
+
+  private lazy(k: number): Sources {
+    let s = this.lazySources.get(k);
+    if (!s) {
+      s = SourceFinder.empty();
+      this.lazySources.set(k, s);
+      this.expr(this.value.get(k)!, s, () => false);
+    }
+    return s;
+  }
+}
+
 // The locals of a routine or tick body that it may read before it writes them, and so may read as the 0 that every
 // local starts as: for each local, whether some path through the body reads it (or writes part of it) before any
 // statement writes all of it. The first `assigned` locals (a routine's parameters) are written before the body runs.
