@@ -1828,9 +1828,7 @@ describe('a DOS game with the mouse, set up in the page', () => {
     await stateAt(page, await tickOf(page));
     const box = (await page.locator('canvas[data-name="screen"]').boundingBox())!;
     const [x0, y0] = [box.x + box.width / 2, box.y + box.height / 2];
-    await page.mouse.move(x0, y0);
-    await page.mouse.down();
-    await page.mouse.up();
+    await page.locator('canvas[data-name="screen"]').click({ timeout: 10_000 });
     await page.waitForFunction(() => document.pointerLockElement !== null && (document.pointerLockElement as HTMLElement).dataset.name === 'screen');
     await follow();
     assert.equal(s.machine.signal('mouse_buttons'), 0n);
