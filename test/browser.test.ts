@@ -1832,6 +1832,8 @@ describe('a DOS game with the mouse, set up in the page', () => {
     await page.waitForFunction(() => document.pointerLockElement !== null && (document.pointerLockElement as HTMLElement).dataset.name === 'screen');
     await follow();
     assert.equal(s.machine.signal('mouse_buttons'), 0n);
+    // A change of an input holds for a frame at least (runner.ts): a frame passes before the next press.
+    await both(4772727 / 10);
     await page.mouse.down();
     await follow();
     assert.equal(s.machine.signal('mouse_buttons'), 1n, 'the left button');

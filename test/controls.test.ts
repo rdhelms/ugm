@@ -26,9 +26,12 @@ const ENHANCED: Record<string, number> = {
 
 function pc(machine: string) {
   const info = new Session(machineDesign(machine, 'ibmpc')).info;
-  const bindings = defaultBindings(info.inputs, info.keyboard, info.pads, info.places);
+  // The inputs that keys set: as the page takes them, all but those that a pointer sets (app.ts, bitInputs).
+  const pointed = new Set(info.pointers.flatMap((p) => [p.x, p.y, p.motionX, p.motionY, p.buttons, p.wheelX, p.wheelY]));
+  const inputs = info.inputs.filter((i) => !pointed.has(i.name));
+  const bindings = defaultBindings(inputs, info.keyboard, info.pads, info.places);
   let keys = 0n;
-  const controls = new Controls(info.inputs, bindings, (_, v) => { keys = v; }, info.keyboard);
+  const controls = new Controls(inputs, bindings, (_, v) => { keys = v; }, info.keyboard);
   // The scan codes of the keys held, in order.
   const held = () => [...Array(84).keys()].filter((k) => (keys >> BigInt(k)) & 1n).map((k) => k + 1);
   return { bindings, controls, held };
