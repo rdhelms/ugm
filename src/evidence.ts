@@ -54,6 +54,9 @@ export type Claim = {
   source: { name: string; url: string; revision: string; licence: string; origin: Origin };
   check: string; // the id of the check that reruns the evidence
   expect: { unit: string; total: number; passing: number }; // the result the check must give
+  // The game whose files the check runs, as catalog.json titles it among the games of the claim's machine; absent
+  // when the check runs no game made for the machine.
+  game?: string;
 };
 
 // original: the machine is itself the original (it was made in UGM), so there is nothing to compare it with and it
@@ -245,7 +248,7 @@ export function parseClaims(data: unknown): Claims {
   const claims = (top.claims as unknown[]).map((c, i): Claim => {
     const what = `claims[${i}]`;
     const o = obj(c, what);
-    only(o, ['id', 'subject', 'statement', 'evidence', 'source', 'check', 'expect'], what);
+    only(o, ['id', 'subject', 'statement', 'evidence', 'source', 'check', 'expect', 'game'], what);
     const evidence = str(o, 'evidence', what);
     if (!(EVIDENCE_KINDS as readonly string[]).includes(evidence)) fail(`${what}.evidence is not one of ${EVIDENCE_KINDS.join(', ')}`);
     const src = obj(o.source, `${what}.source`);
@@ -262,7 +265,7 @@ export function parseClaims(data: unknown): Claims {
     only(exp, ['unit', 'total', 'passing'], `${what}.expect`);
     const expect = { unit: str(exp, 'unit', `${what}.expect`), total: count(exp, 'total', `${what}.expect`), passing: count(exp, 'passing', `${what}.expect`) };
     if (expect.passing > expect.total) fail(`${what}.expect.passing is more than its total`);
-    return {
+    const claim: Claim = {
       id: str(o, 'id', what),
       subject: str(o, 'subject', what),
       statement: str(o, 'statement', what),
@@ -271,6 +274,8 @@ export function parseClaims(data: unknown): Claims {
       check: str(o, 'check', what),
       expect,
     };
+    if ('game' in o) claim.game = str(o, 'game', what);
+    return claim;
   });
   if (top.original === true && claims.length > 0) fail('an original machine makes no claims about an original');
   const ids = claims.map((c) => c.id);

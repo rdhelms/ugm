@@ -10,10 +10,14 @@ import type { About, Shelf } from '../listing.ts';
 import { HOST_KINDS, sizeText, type HostKind, type Part, type viewsOf } from '../diagram.ts';
 import { figureOf, type Graph } from '../drawing.ts';
 import { TIERS } from '../protocol.ts';
+import { directoryLevel, gameClaims, gameLevel, partsDescribed, type Catalog, type CatalogEntry, type Directory } from './catalog.ts';
+import { KIND_WORDS, KINDS, LEVEL_CLASS, LEVEL_WORDS, type Level } from '../grid.ts';
+import { issueLink, REPOSITORY, TITLES } from '../issues.ts';
+
+export { REPOSITORY };
 
 // The origin at which the site is served; every absolute URL the site generates starts with it.
 export const ORIGIN = 'https://ugm.daventry.io';
-export const REPOSITORY = 'https://github.com/rdhelms/ugm';
 
 // The path, below the site's root, of the app and of everything it loads.
 export const APP = 'play/';
@@ -31,6 +35,7 @@ export type SiteInput = {
   machines: MachineClaims[];
   articles: Article[];
   history: History | null; // null: the build had no git history
+  catalog: Catalog; // catalog.json
 };
 
 // ----- policies --------------------------------------------------------------------------------------------------
@@ -56,20 +61,26 @@ export function staticPolicy(app: string): string {
   return directives.map((d) => d.join(' ')).join('; ');
 }
 
+// The policy of a page that runs its own script and nothing else: the static policy with scripts from the site's own
+// origin. It admits no worker and, like every policy of the site, lets the page send nothing anywhere.
+export function scriptedPolicy(app: string): string {
+  return staticPolicy(app).replace("script-src 'none'", "script-src 'self'");
+}
+
 // Cloudflare Pages' _headers: every response says how its type is to be read, sends no referrer, and forbids every
 // proxy to transform it, so that no proxy adds a script to a page (Cloudflare's Web Analytics adds one to the pages of
 // a zone that enables it); its caching is Pages' default, public, max-age=0, must-revalidate. The app and
-// everything it loads (APP) get the app's policy, which a worker takes from its own response; every other path
-// of the site gets the static policy. The rules for the two policies match disjoint paths, since a header that
+// everything it loads (APP) get the app's policy, which a worker takes from its own response; the top-level paths in
+// `scripted` get the scripted policy; every other path of the site gets the static policy. The rules for the two policies match disjoint paths, since a header that
 // two rules give one path is sent with both values, and a browser enforces both policies.
-export function headersFile(appPolicy: string, topLevel: string[]): string {
+export function headersFile(appPolicy: string, topLevel: string[], scripted: string[] = []): string {
   const rule = (path: string, headers: [string, string][]) => `${path}\n${headers.map(([k, v]) => `  ${k}: ${v}\n`).join('')}`;
-  const policy = staticPolicy(appPolicy);
-  const paths = topLevel.filter((p) => `${p}/` !== APP).map((p) => (p === 'index.html' ? '/' : p.includes('.') ? `/${p}` : `/${p}/*`));
+  const pathOf = (p: string) => (p === 'index.html' ? '/' : p.includes('.') ? `/${p}` : `/${p}/*`);
+  const paths = [...new Set(topLevel.filter((p) => `${p}/` !== APP))].sort();
   return [
     rule('/*', [['X-Content-Type-Options', 'nosniff'], ['Referrer-Policy', 'no-referrer'], ['Cache-Control', 'public, max-age=0, must-revalidate, no-transform']]),
     rule(`/${APP}*`, [['Content-Security-Policy', appPolicy]]),
-    ...[...new Set(paths)].sort().map((p) => rule(p, [['Content-Security-Policy', policy]])),
+    ...paths.map((p) => rule(pathOf(p), [['Content-Security-Policy', scripted.includes(p) ? scriptedPolicy(appPolicy) : staticPolicy(appPolicy)]])),
   ].join('\n');
 }
 
@@ -161,7 +172,7 @@ const LOGO = '<svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect cla
 const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">${LOGO.replace(/^<svg[^>]*>|<\/svg>$/g, '')
   .replace(/class="logo-tile"/g, 'fill="#1d1d1f"').replace(/class="logo-pixel dim"/g, 'fill="#0a66e8"').replace(/class="logo-pixel"/g, 'fill="#ffffff"')}</svg>\n`;
 
-const LINKS: [string, string][] = [[`/${APP}`, 'Play'], ['/progress/', 'Progress'], ['/articles/', 'Articles']];
+const LINKS: [string, string][] = [[`/${APP}`, 'Play'], ['/progress/', 'Progress'], ['/contribute/', 'Contribute'], ['/articles/', 'Articles']];
 
 // The navigation bar at the top of every page; `path` is the page's own path below the root ('' for the home page).
 export function navigation(path: string): string {
@@ -179,7 +190,9 @@ function footer(licence: string): string {
 </div></footer>`;
 }
 
-function page(o: { path: string; title: string; description: string; policy: string; licence: string; main: string; bodyClass?: string }): string {
+// script: the path of the module that the page runs, below the app's directory (APP), for a page whose policy is the
+// scripted policy.
+function page(o: { path: string; title: string; description: string; policy: string; licence: string; main: string; bodyClass?: string; script?: string }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -191,7 +204,7 @@ function page(o: { path: string; title: string; description: string; policy: str
 <title>${o.title}</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
-<link rel="alternate" type="application/atom+xml" title="UGM" href="/feed.xml">
+<link rel="alternate" type="application/atom+xml" title="UGM" href="/feed.xml">${o.script ? `\n<script type="module" src="/${APP}${o.script}"></script>` : ''}
 </head>
 <body class="${o.bodyClass ?? 'site'}">
 ${navigation(o.path)}
@@ -305,6 +318,137 @@ function historyNote(history: History | null): string {
     : `<p class="built">${head}</p>`;
 }
 
+// ----- the grid of every machine and game ---------------------------------------------------------------------------
+//
+// The progress page opens with every entry of the catalog (catalog.ts) and the games made for each, as tiles whose
+// level follows from the repository. The page is whole without its script (web/progress.ts), which adds searching,
+// filtering, sorting, an overview of every tile, and a panel of what each tile needs.
+
+export const directoryOf = (m: MachineClaims): Directory => ({ name: m.name, claims: m.claims, described: m.about !== null });
+
+// The levels as the grid shows them, from the most done; `made` stands apart.
+const SHOWN_LEVELS: Level[] = ['verified', 'tested', 'described', 'none'];
+
+// A bar of counts by level, drawn as inline SVG (the policy admits no style attribute).
+function levelBar(counts: Record<Level, number>, label: string): string {
+  const total = SHOWN_LEVELS.reduce((n, l) => n + counts[l], 0) || 1;
+  let x = 0;
+  const segs = SHOWN_LEVELS.filter((l) => counts[l] > 0).map((l) => {
+    const w = (counts[l] / total) * 1000;
+    const r = `<rect class="seg ${LEVEL_CLASS[l]}" x="${x.toFixed(1)}" width="${w.toFixed(1)}" height="16"><title>${counts[l]} ${escape(LEVEL_WORDS[l].machine.toLowerCase())}</title></rect>`;
+    x += w;
+    return r;
+  });
+  return `<svg class="level-bar" viewBox="0 0 1000 16" preserveAspectRatio="none" role="img" aria-label="${escape(label)}">${segs.join('')}</svg>`;
+}
+
+type Tallies = { machines: Record<Level, number>; games: Record<Level, number> };
+const zero = (): Record<Level, number> => ({ none: 0, described: 0, tested: 0, verified: 0, made: 0 });
+
+// The catalog's tallies by level: of its entries, and of its games (the games made in UGM among them).
+export function tallies(input: SiteInput): Tallies {
+  const dirs = new Map(input.machines.map((m) => [m.name, directoryOf(m)]));
+  const t: Tallies = { machines: zero(), games: zero() };
+  for (const e of input.catalog.machines) {
+    t.machines[directoryLevel(dirs.get(e.id))]++;
+    for (const g of e.games) t.games[gameLevel(g, dirs.get(e.id), dirs)]++;
+  }
+  t.games.made += input.machines.filter((m) => m.about && m.claims?.original).length;
+  return t;
+}
+
+function gameTile(g: { title: string; machine: string | null }, e: CatalogEntry, dirs: ReadonlyMap<string, Directory>): string {
+  const own = g.machine !== null ? dirs.get(g.machine) : undefined;
+  const level = gameLevel(g, dirs.get(e.id), dirs);
+  const claims = own ? own.claims?.claims ?? [] : gameClaims(dirs.get(e.id), g.title);
+  const at = claims.length > 0 ? ` data-at="${own ? anchor(own.name, '') : anchor(e.id, claims[0].id)}"` : '';
+  return `<li><button class="g ${LEVEL_CLASS[level]}"${g.machine ? ` data-dir="${escape(g.machine)}"` : ''}${at}>${escape(g.title)}</button></li>`;
+}
+
+function machineCard(e: CatalogEntry, input: SiteInput, dirs: ReadonlyMap<string, Directory>): string {
+  const d = dirs.get(e.id);
+  const level = directoryLevel(d);
+  const m = input.machines.find((x) => x.name === e.id);
+  const parts = e.parts.length ? `${partsDescribed(e, dirs)}/${e.parts.length}` : '';
+  const data = [`data-id="${e.id}"`, `data-kind="${e.kind}"`, e.parts.length ? `data-partids="${e.parts.join(' ')}"` : '', e.year !== null ? `data-year="${e.year}"` : '', `data-maker="${escape(e.maker)}"`,
+    level !== 'none' ? `data-dir="${e.id}"` : '', m?.drawing ? 'data-drawn' : '', (d?.claims?.claims.length ?? 0) > 0 ? `data-at="${anchor(e.id, '')}"` : '',
+    parts ? `data-parts="${parts}"` : '', m && m.shelf === 'inspect' ? 'data-inspect' : ''].filter(Boolean).join(' ');
+  const meta = [escape(e.maker), e.year !== null ? String(e.year) : '', escape(KIND_WORDS[e.kind][0])].filter(Boolean).join(' · ');
+  const sub = [parts ? `${partsDescribed(e, dirs)} of ${plural(e.parts.length, 'part')} described` : '', e.games.length ? plural(e.games.length, 'game') : ''].filter(Boolean).join(' · ');
+  return `<article class="mc ${LEVEL_CLASS[level]}" id="grid-${e.id}" ${data}>
+<button class="mt ${LEVEL_CLASS[level]}"><span class="mt-name">${escape(e.name)}</span><span class="mt-meta">${meta}</span><span class="badge">${escape(LEVEL_WORDS[level].machine)}</span></button>${sub ? `<p class="mc-sub">${sub}</p>` : ''}
+${e.games.length ? `<ul class="gs">${e.games.map((g) => gameTile(g, e, dirs)).join('')}</ul>` : ''}</article>`;
+}
+
+// The entries not yet described whose parts are most described: the closest to being described.
+export function closest(input: SiteInput, n: number): CatalogEntry[] {
+  const dirs = new Map(input.machines.map((m) => [m.name, directoryOf(m)]));
+  return input.catalog.machines
+    .filter((e) => directoryLevel(dirs.get(e.id)) === 'none' && e.parts.length > 0 && partsDescribed(e, dirs) > 0)
+    .map((e) => ({ e, share: partsDescribed(e, dirs) / e.parts.length }))
+    .sort((a, b) => b.share - a.share || b.e.games.length - a.e.games.length)
+    .slice(0, n)
+    .map((x) => x.e);
+}
+
+function legendList(): string {
+  return `<ul class="level-legend">${[...SHOWN_LEVELS, 'made' as Level].map((l) => `<li><span class="swatch ${LEVEL_CLASS[l]}" aria-hidden="true"></span><span><strong>${escape(LEVEL_WORDS[l].machine)}</strong>${l === 'none' || l === 'described' ? ` <span class="muted">(a game: ${escape(LEVEL_WORDS[l].game.toLowerCase())})</span>` : ''}. ${escape(LEVEL_WORDS[l].means)}</span></li>`).join('')}</ul>`;
+}
+
+function grid(input: SiteInput): string {
+  const dirs = new Map(input.machines.map((m) => [m.name, directoryOf(m)]));
+  const t = tallies(input);
+  const machinesTotal = SHOWN_LEVELS.reduce((n, l) => n + t.machines[l], 0);
+  const gamesTotal = SHOWN_LEVELS.reduce((n, l) => n + t.games[l], 0);
+  const describedMachines = machinesTotal - t.machines.none;
+  const runnableGames = gamesTotal - t.games.none;
+  const made = input.machines.filter((m) => m.about && m.claims?.original);
+  const near = closest(input, 6);
+  const kinds = KINDS.map((k) => {
+    const entries = input.catalog.machines.filter((e) => e.kind === k);
+    if (entries.length === 0) return '';
+    const done = entries.filter((e) => directoryLevel(dirs.get(e.id)) !== 'none').length;
+    return `<h2 class="kind-head" data-kind="${k}">${escape(KIND_WORDS[k][1])} <span>${done} of ${entries.length} described</span></h2>
+${entries.map((e) => machineCard(e, input, dirs)).join('\n')}`;
+  }).join('\n');
+  const madeCard = made.length ? `<h2 class="kind-head" data-kind="made">Made in UGM <span>${made.length} games</span></h2>
+<article class="mc lm" id="grid-made" data-kind="made"><div class="mt lm"><span class="mt-name">Games made in UGM</span><span class="mt-meta">Ready to play, and to start your own game from</span></div>
+<ul class="gs">${made.map((m) => `<li><button class="g lm" data-dir="${m.name}">${escape(m.about!.name)}</button></li>`).join('')}</ul></article>` : '';
+  const kindButtons = [...KINDS.filter((k) => input.catalog.machines.some((e) => e.kind === k)).map((k) => [k, KIND_WORDS[k][1]]), ...(made.length ? [['made', 'Made in UGM']] : [])];
+  const decades = [...new Set(input.catalog.machines.flatMap((e) => (e.year !== null ? [Math.floor(e.year / 10) * 10] : [])))].sort();
+  return `<header class="page-head atlas-head"><p class="eyebrow">Progress</p><h1>Every machine, every game</h1>
+<p class="lede">Everything UGM could describe, as far as anyone has listed it: ${machinesTotal} machines, from consoles to the chips inside them, and ${gamesTotal + t.games.made} games. Each tile fills in as its description, its tests and its verification arrive. Pick one, and help fill it in.</p>
+<p class="actions"><a class="button primary" href="/contribute/">How to help</a><a class="button" href="#evidence">The evidence, claim by claim</a></p></header>
+<ul class="stats atlas-stats">
+<li><span class="stat-n">${describedMachines}</span><span class="stat-l">of ${machinesTotal} machines described</span></li>
+<li><span class="stat-n">${runnableGames}</span><span class="stat-l">of the ${gamesTotal} games made for these machines can run on a described one</span></li>
+<li><span class="stat-n">${t.machines.verified + t.games.verified}</span><span class="stat-l">machines and games verified</span></li>
+<li><span class="stat-n">${t.games.made}</span><span class="stat-l">games made in UGM</span></li>
+</ul>
+<div class="atlas-bars">
+<figure><figcaption>Machines</figcaption>${levelBar(t.machines, `Machines: ${SHOWN_LEVELS.map((l) => `${t.machines[l]} ${LEVEL_WORDS[l].machine.toLowerCase()}`).join(', ')}`)}</figure>
+<figure><figcaption>Games</figcaption>${levelBar(t.games, `Games: ${SHOWN_LEVELS.map((l) => `${t.games[l]} ${LEVEL_WORDS[l].game.toLowerCase()}`).join(', ')}`)}</figure>
+</div>
+${legendList()}
+<figure class="mosaic" id="mosaic" hidden><canvas id="mosaic-canvas" aria-label="Every tile of the grid, in order, coloured by its level"></canvas><figcaption id="mosaic-caption">Every tile below, one square each. Point at a square to see what it is; select it to go there.</figcaption></figure>
+${near.length ? `<section class="near" aria-labelledby="near"><h2 id="near">Closest to described</h2><p class="note">Machines not described yet, whose parts mostly are.</p><ul class="near-list">${near.map((e) => `<li><a href="#grid-${e.id}"><span class="near-name">${escape(e.name)}</span><span class="near-meta">${partsDescribed(e, dirs)} of ${plural(e.parts.length, 'part')} described${e.games.length ? ` · ${plural(e.games.length, 'game')} waiting` : ''}</span></a></li>`).join('')}</ul></section>` : ''}
+<div class="atlas-tools" id="atlas-tools" hidden>
+<p class="atlas-search"><input type="search" id="atlas-q" placeholder="Search ${machinesTotal} machines and ${gamesTotal + t.games.made} games" aria-label="Search machines and games" autocomplete="off" spellcheck="false"></p>
+<div class="atlas-row"><span class="atlas-label">Show</span><div class="toggles" role="group" aria-label="Levels">${[...SHOWN_LEVELS, 'made' as Level].map((l) => `<button class="toggle-chip" aria-pressed="true" data-level="${l}"><span class="swatch ${LEVEL_CLASS[l]}" aria-hidden="true"></span>${escape(LEVEL_WORDS[l].machine)}</button>`).join('')}</div></div>
+<div class="atlas-row"><span class="atlas-label">Kinds</span><div class="toggles" role="group" aria-label="Kinds">${kindButtons.map(([k, w]) => `<button class="toggle-chip" aria-pressed="false" data-kind="${k}">${escape(w)}</button>`).join('')}</div></div>
+<div class="atlas-row"><label class="field">Tiles <select id="atlas-show"><option value="all">Machines and games</option><option value="machines">Machines only</option><option value="games">Games only</option></select></label>
+<label class="field">Years <select id="atlas-era"><option value="">Any</option>${decades.map((d) => `<option value="${d}">${d}s</option>`).join('')}</select></label>
+<label class="field">Order <select id="atlas-sort"><option value="kind">By kind</option><option value="old">Oldest first</option><option value="new">Newest first</option><option value="name">By name</option><option value="near">Closest to done</option></select></label>
+<span id="atlas-count" class="atlas-count" aria-live="polite"></span></div>
+</div>
+<div class="atlas" id="atlas">
+${kinds}
+${madeCard}
+</div>
+<p class="atlas-missing"><a href="${REPOSITORY}/edit/main/catalog.json" class="cta"><span class="cta-title">Is something missing?</span><span class="cta-text">Every tile comes from catalog.json in the repository. Add a machine or a game to it, and the grid grows.</span><span class="cta-go" aria-hidden="true">→</span></a></p>
+<aside class="atlas-detail" id="atlas-detail" hidden aria-labelledby="detail-name"></aside>`;
+}
+
 export function progressPage(input: SiteInput, policy: string): string {
   const claiming = input.machines.filter((m) => (m.claims?.claims.length ?? 0) > 0);
   const all = claiming.flatMap((m) => m.claims!.claims);
@@ -316,11 +460,14 @@ ${m.claims!.claims.map((c) => claimCard(m, c, input.history)).join('\n')}
 </section>`);
   const none = quiet.map((m) => `<li><a href="/${APP}?machine=${encodeURIComponent(m.name)}">${escape(m.name)}</a> <span class="muted">${m.claims?.original ? 'made in UGM' : m.claims ? 'no claims yet' : 'no claims.json'}</span></li>`).join('');
   const recent = input.history?.recent.map((c) => `<li><a href="${commitUrl(c.hash)}"><code>${short(c.hash)}</code></a><span class="commit-subject">${escape(c.subject)}</span><time datetime="${escape(c.date)}">${escape(moment(c.date))}</time></li>`).join('') ?? '';
-  const main = `<div class="wrap">
-<header class="page-head"><p class="eyebrow">Progress</p><h1>The evidence, claim by claim</h1>
-<p class="lede">How closely does each machine match the original? Each one is run against tests, and this page shows the results. 9/10 tests means 9 of the 10 tests pass.</p>
+  const main = `<div class="wrap wide">
+${grid(input)}
+</div>
+<div class="wrap">
+<section class="evidence-head" aria-labelledby="evidence"><h2 id="evidence" class="section-title">The evidence, claim by claim</h2>
+<p class="lede">How closely does each machine match the original? Each one is run against tests, and this part of the page shows the results. 9/10 tests means 9 of the 10 tests pass.</p>
 <p class="note">Each claim lists its evidence, where the results its tests expect come from (checked on the original, or generated by another implementation, say), and the check that reruns it. The checks run on every change and fail if a result differs from its claim, so a result here can only change when its claim is updated to match. A check whose evidence needs a game that UGM may not distribute is rerun by people who own the game; its claim shows its recorded run, and says whether that run was made on the description as it is now. <a href="/#words">Glossary</a></p>
-${historyNote(input.history)}</header>
+${historyNote(input.history)}</section>
 <ul class="stats">
 <li><span class="stat-n">${all.length}</span><span class="stat-l">claims</span></li>
 <li><span class="stat-n">${full}</span><span class="stat-l">at their full total</span></li>
@@ -331,7 +478,89 @@ ${sections.join('\n')}
 ${none ? `<section class="machine quiet" aria-labelledby="no-claims"><div class="machine-head"><h2 id="no-claims">Making no claims</h2><p>A machine made in UGM is the original, so it has nothing to be compared with.</p></div><ul class="chips">${none}</ul></section>` : ''}
 ${recent ? `<section class="machine" aria-labelledby="recent"><div class="machine-head"><h2 id="recent">Latest commits</h2></div><ol class="commits">${recent}</ol></section>` : ''}
 </div>`;
-  return page({ path: 'progress/', title: 'Progress · UGM', description: 'Every claim, its evidence, and its result over time.', policy, licence: input.licence, main });
+  return page({ path: 'progress/', title: 'Progress · UGM', description: 'Every machine and game that UGM could describe, what is done for each, and every claim with its evidence.', policy, licence: input.licence, main, script: 'web/progress.js', bodyClass: 'site progress' });
+}
+
+// ----- contributing ----------------------------------------------------------------------------------------------
+//
+// How anyone can help: test a game they own, tell about a machine they own, write a description or a check, or add
+// to the catalog. The page's script (web/contribute.ts) fingerprints a person's files in their browser and fills in
+// the form of a machine owner's report; the page sends nothing anywhere.
+
+const field = (id: string, label: string, hint: string, area = false) =>
+  `<label class="form-field" for="${id}"><span class="form-label">${escape(label)}</span><span class="form-hint">${escape(hint)}</span>${area ? `<textarea id="${id}" rows="3"></textarea>` : `<input id="${id}" class="text"${id === 'owner-machine' ? ' list="catalog-names" autocomplete="off"' : ''}>`}</label>`;
+
+export function contributePage(input: SiteInput, policy: string): string {
+  const t = tallies(input);
+  const machinesTotal = SHOWN_LEVELS.reduce((n, l) => n + t.machines[l], 0);
+  const near = closest(input, 3);
+  const ways: [string, string, string][] = [
+    ['game', 'Test a game you own', 'Run your own copy in Play, then report how it went. Your files stay with you.'],
+    ['machine', 'Tell us about a machine you own', 'What is on its board, and what it does when it runs a test program: the ground truth that descriptions are checked against.'],
+    ['code', 'Describe a machine, or write a check', 'For people and for AI agents: every description and claim is accepted on the same checks.'],
+    ['catalog', 'Add to the grid', 'A machine or a game that the grid is missing is one line of catalog.json away.'],
+  ];
+  const main = `<div class="wrap">
+<header class="page-head"><p class="eyebrow">Contribute</p><h1>Help describe every game machine ever made</h1>
+<p class="lede">No small team could describe every console, computer and arcade board, and check each one against the original. Many people can. ${machinesTotal - t.machines.none} of ${machinesTotal} machines in the grid are described so far; ${t.games.none} games are waiting for their machine.</p>
+<p class="actions"><a class="button primary" href="/progress/">See what is left</a><a href="${REPOSITORY}" class="button">The repository</a></p></header>
+<ul class="ways">${ways.map(([id, title, text]) => `<li><a href="#${id}"><span class="way-title">${escape(title)}</span><span class="way-text">${escape(text)}</span></a></li>`).join('')}</ul>
+
+<section class="contribute-section" aria-labelledby="game"><h2 id="game" class="section-title">Test a game you own</h2>
+<ol class="steps">
+<li><a href="/progress/?show=games&amp;level=described">Find your game in the grid</a>. A game whose machine is described runs in Play now.</li>
+<li>Open its machine in Play and load your own copy. It stays in your browser.</li>
+<li>Play, and compare what you see with what you remember, or better, with the original machine.</li>
+<li>Open <strong>Report how it ran</strong> under the game. It fills in a report with the fingerprints of your files (their SHA-256, never the files themselves) and opens it on GitHub, where you send it.</li>
+</ol>
+<p class="note">A report is not evidence by itself. It tells the project where to look, and the fingerprints let anyone with the same files rerun what you did. When a check runs those files and its result is recorded, the game’s tile turns tested.</p></section>
+
+<section class="contribute-section" aria-labelledby="machine"><h2 id="machine" class="section-title">Tell us about a machine you own</h2>
+<p class="section-lede">An original machine is the ground truth. What is printed on its chips, what its crystals run at, and what it does when it runs a published test program are the facts that every description is checked against. Results recorded on the original can become evidence that the checks rerun on every change.</p>
+<form class="owner-form" id="owner-form" hidden>
+${field('owner-machine', 'Machine', 'As the grid names it, if it is there.')}
+${field('owner-model', 'Model and revision', 'The model number, and the board’s revision if it is printed on it.')}
+${field('owner-region', 'Region', 'For example NTSC (North America), PAL (Europe) or Japan.')}
+${field('owner-chips', 'Chips on the board', 'The markings on each chip, one per line.', true)}
+${field('owner-clocks', 'Crystals and clocks', 'The frequencies printed on them, and any you measured, with how.', true)}
+${field('owner-tests', 'Tests you ran on it, and what it did', 'The test program, its address and version, and the results your machine showed. You can attach photos or recordings on GitHub.', true)}
+<div class="form-field"><span class="form-label">Fingerprints of your dumps</span><span class="form-hint">Choose the files you dumped from it, such as its BIOS or ROMs. They are read here, in your browser, only to compute their SHA-256; the report holds the fingerprints and never the files.</span>
+<p class="row"><label class="button small">Choose files…<input id="owner-files" type="file" multiple></label> <button type="button" class="button small quiet" id="owner-clear" disabled>Clear</button></p>
+<pre id="owner-prints" class="prints" hidden></pre></div>
+<p class="row"><a class="button primary" id="owner-open" href="#">Open the report on GitHub</a> <button type="button" class="button" id="owner-copy">Copy the report</button> <span id="owner-status" class="muted" aria-live="polite"></span></p>
+<p class="note">This page cannot send anything anywhere. What you enter goes to GitHub only when you open the report there and send it yourself.</p>
+</form>
+<noscript><p><a href="${escape(issueLink('machine-owner', TITLES.machineOwner('')))}" class="button primary">Open the form on GitHub</a></p></noscript>
+<datalist id="catalog-names">${input.catalog.machines.map((e) => `<option value="${escape(e.name)}">`).join('')}</datalist></section>
+
+<section class="contribute-section" aria-labelledby="code"><h2 id="code" class="section-title">Describe a machine, or write a check</h2>
+<p class="section-lede">A machine is supported by writing its description in UGM’s one language, never by writing a new emulator. Its claims of accuracy name their evidence, and checks rerun them on every change.</p>
+<ol class="steps">
+<li>Pick a tile in <a href="/progress/">the grid</a>.${near.length ? ` The machines closest to described need the least new work: ${near.map((e) => `<a href="/progress/#grid-${e.id}">${escape(e.name)}</a>`).join(', ')}.` : ''}</li>
+<li><a href="${escape(issueLink('take-on', TITLES.takeOn('')))}">Open a Take on issue</a>, so that others can join you instead of starting the same work. That issue is where the effort is coordinated, and it is closed when the effort ends.</li>
+<li>Get the code and run every check:
+<pre><code>git clone ${REPOSITORY}.git
+cd ugm
+npm ci
+npm test</code></pre></li>
+<li>Read the <a href="${REPOSITORY}#readme">README</a>. Its rules bind every change. A new machine is a directory of <code>machines/</code> holding its description, its <code>about.json</code> and its <code>claims.json</code>; nothing in the core changes for it.</li>
+<li>Open a pull request. It is accepted when <code>npm test</code> passes and every claim it makes names evidence that anyone can rerun.</li>
+</ol>
+<p class="note">AI agents are welcome under the same rules: their work is accepted only when it passes the same checks as anyone’s. The repository’s CLAUDE.md, also read as AGENTS.md, points every agent at the README. Give your agent the Take on issue as its task.</p></section>
+
+<section class="contribute-section" aria-labelledby="catalog"><h2 id="catalog" class="section-title">Add to the grid</h2>
+<p class="section-lede">Every tile comes from <a href="${REPOSITORY}/blob/main/catalog.json"><code>catalog.json</code></a>. Add a machine, a part, or a game under the machine it was made for, and the grid grows. What UGM has done about a tile is never written there: it follows from the descriptions and their claims.</p>
+<p class="actions"><a href="${REPOSITORY}/edit/main/catalog.json" class="button">Edit catalog.json on GitHub</a></p></section>
+
+<section class="contribute-section" aria-labelledby="never"><h2 id="never" class="section-title">What UGM can never take</h2>
+<ul class="never">
+<li>A game, ROM, BIOS, firmware or key that you do not have the right to share. Fingerprints name them instead.</li>
+<li>Anything that gets around copy protection or any other technical protection measure.</li>
+<li>Photos, recordings or text that are not yours. Share your own under CC0 or CC BY 4.0.</li>
+<li>Third-party code whose licence does not permit it, or without what its licence asks for.</li>
+</ul></section>
+</div>`;
+  return page({ path: 'contribute/', title: 'Contribute · UGM', description: 'How anyone can help UGM describe every game machine: test a game you own, tell about a machine you own, or write a description.', policy, licence: input.licence, main, script: 'web/contribute.js', bodyClass: 'site contribute' });
 }
 
 // ----- words --------------------------------------------------------------------------------------------------
@@ -674,12 +903,14 @@ export function ugmGraph(input: SiteInput, claims: number): Graph {
 export function sitePages(input: SiteInput): Map<string, string> {
   const app = declaredPolicy(input.appPage);
   const policy = staticPolicy(app);
+  const scripted = scriptedPolicy(app);
   const out = new Map<string, string>();
   out.set('index.html', homePage(input, policy));
   out.set(NOT_FOUND, notFound(input, policy));
   out.set('style.css', input.style);
   out.set('favicon.svg', FAVICON);
-  out.set('progress/index.html', progressPage(input, policy));
+  out.set('progress/index.html', progressPage(input, scripted));
+  out.set('contribute/index.html', contributePage(input, scripted));
   out.set('articles/index.html', articlesIndex(input, policy));
   for (const a of input.articles) out.set(`articles/${a.slug}/index.html`, articlePage(input, a, policy));
   for (const m of input.machines) if (m.about && m.drawing) out.set(`${machinePath(m.name)}index.html`, machinePage(input, m, policy));
@@ -687,11 +918,14 @@ export function sitePages(input: SiteInput): Map<string, string> {
   if (!input.appPage.includes(NAV_MARK)) throw new Error(`web/index.html has no ${NAV_MARK}`);
   out.set(`${APP}index.html`, input.appPage.replace(NAV_MARK, navigation(APP)));
   const topLevel = [...new Set([...out.keys(), '_headers'].map((p) => p.split('/')[0]))].filter((p) => p !== '_headers');
-  out.set('_headers', headersFile(app, topLevel));
+  out.set('_headers', headersFile(app, topLevel, SCRIPTED));
   return out;
 }
 
 const NOT_FOUND = '404.html';
+
+// The top-level paths whose pages run their own script (scriptedPolicy).
+export const SCRIPTED = ['progress', 'contribute'];
 
 // Where web/index.html takes the site's navigation bar.
 export const NAV_MARK = '<!-- site navigation -->';

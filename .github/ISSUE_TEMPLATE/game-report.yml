@@ -1,0 +1,57 @@
+name: Report how a game runs
+description: You ran a game you own in UGM. Tell us how it went, with the fingerprints of its files and none of the files.
+title: "Game report: "
+labels: ["game report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing. The Report how it ran panel in Play fills in this form for you.
+        Never attach or paste a game's files, a BIOS or firmware: UGM may not hold them. Fingerprints (SHA-256) are enough to name them.
+        A report is not itself evidence. It tells the project where to look, and someone can turn it into a check that anyone with the same files can rerun.
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: As the progress page names it, if it is there.
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Machine
+      description: The machine in Play that you ran it on.
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Fingerprints of the files you ran
+      description: One per line, as SHA-256, length and name.
+      render: text
+  - type: input
+    id: build
+    attributes:
+      label: Description
+      description: The basis of the machine's description that you ran (Play shows it), or the date you ran it.
+  - type: input
+    id: outcome
+    attributes:
+      label: Outcome
+      description: For example, "plays as I remember it", "plays with problems" or "does not start".
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did and what you saw. If you compared it with the original machine, say how.
+    validations:
+      required: true
+  - type: checkboxes
+    id: legal
+    attributes:
+      label: Files
+      options:
+        - label: I attached no game, BIOS, firmware or key, and nothing I do not have the right to share.
+          required: true

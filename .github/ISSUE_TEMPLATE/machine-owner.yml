@@ -1,0 +1,56 @@
+name: Tell us about a machine you own
+description: You own an original console, computer, arcade board or chip. What it is, what is on its board, and what it did when you ran tests on it.
+title: "Machine owner: "
+labels: ["machine owner"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. What an original machine does is the ground truth that every description is checked against.
+        Never attach a dump of a ROM, BIOS or firmware, or a game: UGM may not hold them. Their fingerprints (SHA-256) are enough; the Contribute page computes them in your browser.
+        Photos and recordings you attach must be your own, and you share them under CC0 or CC BY 4.0.
+  - type: input
+    id: machine
+    attributes:
+      label: Machine
+      description: As the progress page names it, if it is there.
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model and revision
+      description: The model number, and the board's revision if it is printed on it.
+  - type: input
+    id: region
+    attributes:
+      label: Region
+      description: For example NTSC (North America), PAL (Europe) or Japan.
+  - type: textarea
+    id: chips
+    attributes:
+      label: Chips on the board
+      description: The markings on each chip, one per line, and where it sits if you can tell.
+  - type: textarea
+    id: clocks
+    attributes:
+      label: Crystals and clocks
+      description: The frequencies printed on the crystals or oscillators, and any you measured, with how.
+  - type: textarea
+    id: files
+    attributes:
+      label: Fingerprints of your dumps
+      description: One per line, as SHA-256, length and name. Never the dumps themselves.
+      render: text
+  - type: textarea
+    id: tests
+    attributes:
+      label: Tests you ran on it, and what it did
+      description: The test program (with its address and version) and the results it showed on your machine. Attach photos or recordings of the screen, or the results it printed. Results recorded on the original can become evidence that UGM's checks rerun.
+  - type: checkboxes
+    id: legal
+    attributes:
+      label: Files
+      options:
+        - label: I attached no ROM, BIOS, firmware, game or key, only my own photos and recordings, shared under CC0 or CC BY 4.0.
+          required: true

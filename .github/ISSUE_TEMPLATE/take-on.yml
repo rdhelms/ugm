@@ -1,0 +1,22 @@
+name: Take on a machine, a game or a check
+description: You mean to describe a machine, link a game to its machine, or write a check. Say so here, so that others can join in rather than start the same work.
+title: "Take on: "
+labels: ["effort"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is where the effort is coordinated: its goal, who is doing which part, and what is finished. It is closed when the effort ends.
+        The project's rules are in the README, and they apply to people and agents alike. A description is accepted when it passes `npm test`; a claim about its accuracy names its evidence and the check that reruns it.
+  - type: input
+    id: what
+    attributes:
+      label: What
+      description: The machine, game or check, as the progress page names it.
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: Plan
+      description: What you will describe, from which sources, and the evidence that its claims will rest on (test suites, recordings of the original, or the original's own code), with their licences.

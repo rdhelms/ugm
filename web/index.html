@@ -160,6 +160,26 @@
       <div class="scroll"><table id="content"><thead><tr><th>Kind</th><th>Name</th><th>Holds</th><th>Kept here</th><th></th></tr></thead><tbody></tbody></table></div>
     </details>
 
+    <!-- Reporting how a game ran (app.ts, issues.ts): a GitHub issue that the person opens and sends, filled in with
+         the fingerprints of the files they ran and never the files. -->
+    <details class="panel" id="report-panel">
+      <summary>Report how it ran</summary>
+      <p class="note">Played a game you own? Tell everyone how it ran, so that what works and what doesn’t is known. The report names your files by their fingerprints (their SHA-256), never the files, and you send it yourself on GitHub.</p>
+      <p class="row">
+        <label class="field">Game <input id="report-game" class="text" placeholder="Its name" autocomplete="off"></label>
+        <label class="field">Outcome <select id="report-outcome">
+          <option>Plays as I remember it</option>
+          <option>Plays, with problems</option>
+          <option>Starts, but cannot be played</option>
+          <option>Does not start</option>
+        </select></label>
+      </p>
+      <label class="field block">What happened <textarea id="report-what" rows="3" placeholder="What you did and what you saw. If you compared it with the original machine, say how."></textarea></label>
+      <p class="row"><label class="button small">Add other files…<input id="report-files" type="file" multiple></label> <span id="report-count" class="muted"></span></p>
+      <pre id="report-prints" class="prints" hidden></pre>
+      <p class="row"><a id="report-open" class="button small primary" href="#" target="_blank" rel="noopener noreferrer">Open the report on GitHub</a> <button id="report-copy" class="button small">Copy the report</button> <span id="report-status" class="muted" aria-live="polite"></span></p>
+    </details>
+
     <details class="panel">
       <summary>Controls</summary>
       <p class="note">Which keys and gamepad buttons do what. To change one, click it and press the key or button you want.</p>

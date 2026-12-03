@@ -16,7 +16,7 @@ import { TIERS } from '../web/protocol.ts';
 import { parseAbout, shelfOf } from '../web/listing.ts';
 import { claimKey, readHistory, type History } from '../web/site/history.ts';
 import { blocks, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
-import { declaredPolicy, EVIDENCE_WORDS, feed, headersFile, homePage, machinePath, principles, progressPage, readReadme, sitePages, staticPolicy, ugmGraph, type SiteInput } from '../web/site/pages.ts';
+import { declaredPolicy, EVIDENCE_WORDS, feed, headersFile, homePage, machinePath, principles, progressPage, readReadme, scriptedPolicy, sitePages, staticPolicy, ugmGraph, type SiteInput } from '../web/site/pages.ts';
 import { EVIDENCE_KINDS, ORIGIN_KINDS } from '../src/evidence.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
 import type { Claims } from '../src/evidence.ts';
@@ -122,16 +122,18 @@ test('the home page takes the tagline and the principles from the README', () =>
 
 const POLICY = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'none'";
 
-test('the headers file gives the app its policy, and every other path the policy without scripts, on disjoint paths', () => {
+test('the headers file gives the app its policy, the scripted pages theirs, and every other path the policy without scripts, on disjoint paths', () => {
   const scriptless = staticPolicy(POLICY);
   assert.equal(scriptless, "default-src 'none'; script-src 'none'; worker-src 'none'; style-src 'self'; connect-src 'none'");
   assert.equal(staticPolicy("default-src 'none'"), "default-src 'none'; script-src 'none'; worker-src 'none'");
-  const rules = headerRules(headersFile(POLICY, ['index.html', 'play', 'progress', 'feed.xml']));
+  assert.equal(scriptedPolicy(POLICY), "default-src 'none'; script-src 'self'; worker-src 'none'; style-src 'self'; connect-src 'none'");
+  const rules = headerRules(headersFile(POLICY, ['index.html', 'play', 'progress', 'articles', 'feed.xml'], ['progress']));
   const csp = (path: string) => headersFor(rules, path)['content-security-policy'];
   assert.equal(csp('/play/'), POLICY);
   assert.equal(csp('/play/web/runner.js'), POLICY);
   assert.equal(csp('/'), scriptless);
-  assert.equal(csp('/progress/'), scriptless);
+  assert.equal(csp('/progress/'), scriptedPolicy(POLICY));
+  assert.equal(csp('/articles/'), scriptless);
   assert.equal(csp('/feed.xml'), scriptless);
   assert.equal(headersFor(rules, '/anything')['x-content-type-options'], 'nosniff');
   assert.equal(headersFor(rules, '/anything')['referrer-policy'], 'no-referrer');
@@ -215,7 +217,7 @@ test('the feed has an entry for each article and each change of a claim\'s resul
 
 test('the site builds with no articles and no history; each page declares the policy that _headers gives it', () => {
   const pages = sitePages(fixtureInput(null, []));
-  assert.deepEqual([...pages.keys()].sort(), ['404.html', '_headers', 'articles/index.html', 'favicon.svg', 'feed.xml', 'index.html', 'play/index.html', 'progress/index.html', 'style.css']);
+  assert.deepEqual([...pages.keys()].sort(), ['404.html', '_headers', 'articles/index.html', 'contribute/index.html', 'favicon.svg', 'feed.xml', 'index.html', 'play/index.html', 'progress/index.html', 'style.css']);
   assert.match(pages.get('articles/index.html')!, /No articles yet\./);
   const rules = headerRules(pages.get('_headers')!);
   for (const [path, text] of pages) {

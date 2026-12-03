@@ -16,6 +16,9 @@ import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Pa
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
 import { diskSummary, folderFiles, isFile, LICENCES, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { issueLink, MAX_LINK, TITLES } from './issues.ts';
+import { printLines, printOf, printsOf, type Print } from './prints.ts';
+import { runBasis } from '../src/evidence.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
@@ -480,6 +483,7 @@ function describeOwn(o: Opened, storage: string): string {
 async function renderContent(): Promise<void> {
   const o = opened;
   if (!o) return;
+  void refreshReport();
   const body = el('content').querySelector('tbody')!;
   const rows: HTMLTableRowElement[] = [];
   const missing: string[] = []; // media storages that hold nothing
@@ -572,6 +576,7 @@ async function renderSetup(): Promise<void> {
   const setup = o && setupOf(o.root);
   el('setup-panel').hidden = !setup;
   if (!o || !setup || !setups) return el('setup').replaceChildren();
+  void refreshReport();
   const all = setups;
   const game = (await store.get<SetupGame>(keyOf.setupGame(o.root, setup.name))) ?? { folder: '', files: [], command: '' };
   const used = [...new Set(Object.values(setup.storages).flatMap((st) => (st.file === null ? [] : [st.file])))];
@@ -1626,6 +1631,77 @@ try {
 showTechnical(technicalKept);
 el('technical').onclick = () => showTechnical(!document.body.classList.contains('technical'));
 
+// ----- reporting how a game ran (issues.ts) --------------------------------------------------------------------------
+//
+// A report is a GitHub issue that the person opens and sends themselves. It names the files they ran by their
+// fingerprints (prints.ts): the content they supplied for the machine's media, and the files of its setup and of the
+// game's folder that this browser keeps, with any other files they add.
+
+let reportPrints: Print[] = [];
+let addedPrints: Print[] = [];
+
+async function keptPrints(o: Opened): Promise<Print[]> {
+  const out: Print[] = [];
+  for (const m of o.info.media) {
+    const kept = await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(o.root, m.name));
+    if (kept) out.push(await printOf(kept.file, kept.bytes));
+  }
+  const setup = setupOf(o.root);
+  if (setup && setups) {
+    for (const id of new Set(Object.values(setup.storages).flatMap((st) => (st.file === null ? [] : [st.file])))) {
+      const b = await store.get<Uint8Array>(keyOf.setupFile(setups.files[id].sha256));
+      if (b) out.push(await printOf(setups.files[id].name, b));
+    }
+    const game = await store.get<SetupGame>(keyOf.setupGame(o.root, setup.name));
+    for (const f of game?.files ?? []) out.push(await printOf(`${game!.folder}/${f.path}`, f.bytes));
+  }
+  return out;
+}
+
+function renderReport(): void {
+  const o = opened;
+  if (!o) return;
+  const all = [...reportPrints, ...addedPrints];
+  const game = el<HTMLInputElement>('report-game').value.trim();
+  const fields = {
+    game, machine: o.label, files: printLines(all), build: `The description whose sources have the basis ${runBasis(o.sources)}, run on ${new Date().toISOString().slice(0, 10)}`,
+    outcome: el<HTMLSelectElement>('report-outcome').value, what: el<HTMLTextAreaElement>('report-what').value.trim(),
+  };
+  const title = TITLES.gameReport(game || 'a game', o.label);
+  const full = issueLink('game-report', title, fields);
+  const fits = full.length <= MAX_LINK;
+  el<HTMLAnchorElement>('report-open').href = fits ? full : issueLink('game-report', title, { ...fields, files: '' });
+  el('report-status').textContent = fits ? '' : 'Too many files to fill in through a link: copy the report and paste its fingerprints into the form.';
+  el('report-count').textContent = all.length === 0 ? 'No files of yours are kept for this machine.' : `${all.length} ${all.length === 1 ? 'file' : 'files'} fingerprinted.`;
+  el('report-prints').hidden = all.length === 0;
+  el('report-prints').textContent = printLines(all);
+  el('report-copy').dataset.text = `### Game\n\n${fields.game}\n\n### Machine\n\n${fields.machine}\n\n### Fingerprints of the files you ran\n\n\`\`\`\n${fields.files}\n\`\`\`\n\n### Description\n\n${fields.build}\n\n### Outcome\n\n${fields.outcome}\n\n### What happened\n\n${fields.what}`;
+}
+
+async function refreshReport(): Promise<void> {
+  if (!opened || !el<HTMLDetailsElement>('report-panel').open) return;
+  reportPrints = await keptPrints(opened);
+  renderReport();
+}
+
+el('report-panel').addEventListener('toggle', () => void refreshReport());
+for (const id of ['report-game', 'report-outcome', 'report-what']) el(id).addEventListener('input', renderReport);
+el<HTMLInputElement>('report-files').addEventListener('change', async (e) => {
+  const input = e.target as HTMLInputElement;
+  if (!input.files || input.files.length === 0) return;
+  addedPrints = [...addedPrints, ...(await printsOf(input.files))];
+  input.value = '';
+  renderReport();
+});
+el('report-copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(el('report-copy').dataset.text ?? '');
+    el('report-status').textContent = 'Copied.';
+  } catch {
+    el('report-status').textContent = 'This browser did not let the page copy.';
+  }
+});
+
 // ----- the library -----------------------------------------------------------------------------------------------
 
 function show(view: 'library' | 'player'): void {
@@ -1709,6 +1785,12 @@ const { machines, licence } = (await import(new URL('../machines.js', import.met
 const params = new URLSearchParams(location.search);
 const asked = params.get('machine');
 const askedWork = params.get('work');
+// The game that the progress page's grid asks a report about (web/progress.ts).
+const reportAbout = params.get('report');
+if (reportAbout !== null) {
+  el<HTMLInputElement>('report-game').value = reportAbout;
+  el<HTMLDetailsElement>('report-panel').open = true;
+}
 const template = machines.find((m) => m.name === params.get('new') && m.about.template);
 const first = machines.find((m) => m.name === asked);
 const kept = askedWork === null ? undefined : await store.get<Work>(keyOf.work(askedWork));

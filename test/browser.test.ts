@@ -10,7 +10,7 @@ import { crc32 } from 'node:zlib';
 import { chromium, devices, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
 import { machines, servedMedium } from '../web/build.ts';
-import { declaredPolicy, staticPolicy } from '../web/site/pages.ts';
+import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
 import { CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
@@ -998,7 +998,7 @@ describe('the site', () => {
     const app = declaredPolicy(readFileSync(join(root, 'web/index.html'), 'utf8'));
     const context = await technicalContext();
     const page = await context.newPage();
-    for (const [path, policy] of [['play/', app], ['play/web/runner.js', app], ['', staticPolicy(app)], ['progress/', staticPolicy(app)], ['articles/', staticPolicy(app)], ['feed.xml', staticPolicy(app)]]) {
+    for (const [path, policy] of [['play/', app], ['play/web/runner.js', app], ['', staticPolicy(app)], ['progress/', scriptedPolicy(app)], ['contribute/', scriptedPolicy(app)], ['articles/', staticPolicy(app)], ['feed.xml', staticPolicy(app)]]) {
       const headers = (await page.goto(server.url + path))!.headers();
       assert.equal(headers['content-security-policy'], policy, path);
       assert.equal(headers['x-content-type-options'], 'nosniff', path);
@@ -1019,15 +1019,15 @@ describe('the site', () => {
     await context.close();
   });
 
-  test('the home, progress and articles pages load without errors and link to each other', async () => {
+  test('the home, progress, contribute and articles pages load without errors and link to each other', async () => {
     const context = await technicalContext();
-    for (const path of ['', 'progress/', 'articles/']) {
+    for (const path of ['', 'progress/', 'contribute/', 'articles/']) {
       const { page, response, errors } = await visit(context, path);
       assert.equal(response.status(), 200, path);
       assert.deepEqual(errors, [], path);
       const links = await page.$$eval('nav a', (as) => as.map((a) => a.getAttribute('href')));
-      assert.deepEqual(links, ['/', '/play/', '/progress/', '/articles/', 'https://github.com/rdhelms/ugm'], path);
-      assert.equal(await page.$$eval('script', (s) => s.length), 0, path);
+      assert.deepEqual(links, ['/', '/play/', '/progress/', '/contribute/', '/articles/', 'https://github.com/rdhelms/ugm'], path);
+      assert.equal(await page.$$eval('script', (s) => s.length), ['progress/', 'contribute/'].includes(path) ? 1 : 0, path);
     }
     await context.close();
   });
@@ -1073,6 +1073,39 @@ describe('the site', () => {
     await page.waitForSelector('#drawing svg.dg-across [data-path="video"].dg-live');
     await pause(page);
     await page.waitForFunction(() => document.querySelectorAll('#drawing .dg-live').length === 0);
+    await context.close();
+  });
+
+  test('the progress grid finds a game by search, keeps the search in its address, and offers what the game needs', async () => {
+    const context = await technicalContext();
+    const { page, errors } = await visit(context, 'progress/');
+    await page.fill('#atlas-q', 'super mario bros 3');
+    await page.waitForURL(/\?q=super\+mario\+bros\+3$/);
+    const shown = await page.$$eval('button.g', (bs) => bs.filter((b) => (b as HTMLElement).offsetParent !== null).map((b) => b.textContent));
+    assert.deepEqual(shown, ['Super Mario Bros. 3']);
+    await page.click('button.g:visible');
+    const actions = await page.$$eval('#atlas-detail .detail-actions a', (as) => as.map((a) => a.getAttribute('href') ?? ''));
+    assert.ok(actions.some((h) => h.startsWith('/play/?machine=nes&report=')), actions.join(' '));
+    assert.ok(actions.some((h) => h.startsWith('https://github.com/rdhelms/ugm/issues/new?template=game-report.yml')), actions.join(' '));
+    await page.keyboard.press('Escape');
+    assert.equal(await page.isVisible('#atlas-detail'), false);
+    // The address restores the search.
+    await page.reload();
+    assert.equal(await page.inputValue('#atlas-q'), 'super mario bros 3');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('the contribute page fingerprints the files an owner chooses into the report, in the browser', async () => {
+    const context = await technicalContext();
+    const { page, errors } = await visit(context, 'contribute/?machine=Sega%20Saturn');
+    assert.equal(await page.inputValue('#owner-machine'), 'Sega Saturn');
+    await page.setInputFiles('#owner-files', { name: 'bios.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('hello') });
+    await page.waitForSelector('#owner-prints:not([hidden])');
+    const link = new URL((await page.getAttribute('#owner-open', 'href'))!);
+    assert.equal(link.searchParams.get('machine'), 'Sega Saturn');
+    assert.equal(link.searchParams.get('files'), `${sha256(new TextEncoder().encode('hello'))}  5 bytes  bios.bin`);
+    assert.deepEqual(errors, []);
     await context.close();
   });
 

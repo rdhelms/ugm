@@ -94,6 +94,9 @@ test('claims.json is validated', () => {
   assert.throws(() => parseClaims(withOrigin({ kind: 'description-beneath', url: 'o' })), /description-beneath is not an origin of corpus evidence/);
   assert.throws(() => parseClaims(withOrigin({ kind: 'checked-on-original', url: 'o' }, 'link')), /checked-on-original is not an origin of link evidence/);
   assert.throws(() => parseClaims({ ...good, original: true }), /original machine makes no claims/);
+  assert.equal(parseClaims({ ...good, claims: [{ ...claim('a', 1), game: 'A game' }] }).claims[0].game, 'A game');
+  assert.equal('game' in parseClaims(good).claims[0], false);
+  assert.throws(() => parseClaims({ ...good, claims: [{ ...claim('a', 1), game: '' }] }), /game is not a non-empty string/);
 });
 
 test('every machine states its claims, about components it describes', () => {

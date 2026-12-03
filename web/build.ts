@@ -26,7 +26,8 @@ import { parse } from '../src/syntax.ts';
 import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
-import { APP, sitePages, type MachineClaims, type SiteInput } from './site/pages.ts';
+import { APP, directoryOf, sitePages, type MachineClaims, type SiteInput } from './site/pages.ts';
+import { catalogProblems, parseCatalog, type Catalog } from './site/catalog.ts';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
 export const dist = join(root, 'dist');
@@ -194,6 +195,9 @@ export function siteInput(articlesDir?: string): SiteInput {
     basis: listed.has(name) ? runBasis(listed.get(name)!.sources) : null,
     about: listed.get(name)?.about ?? null, shelf: listed.get(name)?.shelf ?? null, drawing: drawn.get(name) ?? null,
   }));
+  const catalog = readCatalog();
+  const mismatches = catalogProblems(catalog, machineClaims.map((m) => ({ ...directoryOf(m), about: m.about })));
+  if (mismatches.length > 0) throw new Error(mismatches.join('\n'));
   return {
     readme: readFileSync(join(root, 'README.md'), 'utf8'),
     licence: (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { license: string }).license,
@@ -202,7 +206,13 @@ export function siteInput(articlesDir?: string): SiteInput {
     machines: machineClaims,
     articles: articles(articlesDir),
     history: readHistory(root, names),
+    catalog,
   };
+}
+
+// The catalog of every machine that UGM could describe (web/site/catalog.ts).
+export function readCatalog(): Catalog {
+  return parseCatalog(JSON.parse(readFileSync(join(root, 'catalog.json'), 'utf8')));
 }
 
 // ----- served media ----------------------------------------------------------------------------------------------

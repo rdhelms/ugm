@@ -14,7 +14,8 @@ import { compiledIndex, compiledModules, machines, machinesModule, servedSite, s
 import { servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
 import { blankFloppy, writeFile } from '../web/fat.ts';
 import { sha256 } from '../src/sha256.ts';
-import { APP, declaredPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
+import { APP, declaredPolicy, SCRIPTED, scriptedPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
+import { REPOSITORY } from '../web/issues.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
 import { root } from './load.ts';
 
@@ -125,35 +126,54 @@ test('the built site can send nothing anywhere', () => {
   const scriptless = staticPolicy(app);
   assert.match(scriptless, /(^|; )script-src 'none'(;|$)/);
   assert.match(scriptless, /(^|; )worker-src 'none'(;|$)/);
+  // The policy of the pages that run their own script: scripts from the site only, no worker, and the rest as strict as
+  // the app's.
+  const scripted = scriptedPolicy(app);
+  assert.equal(scripted, scriptless.replace("script-src 'none'", "script-src 'self'"));
   // Every path of the site gets one policy from _headers: the app's for the app and everything it loads (a worker
-  // takes its policy from its own response), the scriptless one for the rest. Each page declares the same policy.
+  // takes its policy from its own response), the scripted one for the pages of SCRIPTED, the scriptless one for the
+  // rest. Each page declares the same policy.
   const rules = headerRules(readFileSync(join(dist, '_headers'), 'utf8'));
   const url = (f: string) => `/${relative(dist, f).split(sep).join('/')}`.replace(/(^|\/)index\.html$/, '$1');
   for (const f of files(dist).filter((f) => !relative(dist, f).startsWith('_'))) {
     const inApp = relative(dist, f).startsWith(APP);
+    const isScripted = SCRIPTED.includes(relative(dist, f).split(sep)[0]);
+    const policy: string = inApp ? app : isScripted ? scripted : scriptless;
     const headers = headersFor(rules, url(f));
-    assert.equal(headers['content-security-policy'], inApp ? app : scriptless, url(f));
+    assert.equal(headers['content-security-policy'], policy, url(f));
     assert.equal(headers['x-content-type-options'], 'nosniff', url(f));
     assert.equal(headers['referrer-policy'], 'no-referrer', url(f));
     // A proxy may not rewrite a response, so nothing can add a script that the policy would then have to block.
     assert.match(headers['cache-control'] ?? '', /(^|, )no-transform(,|$)/, url(f));
     if (f.endsWith('.html')) {
       const html = readFileSync(f, 'utf8');
-      assert.equal(declaredPolicy(html), inApp ? app : scriptless, url(f));
+      assert.equal(declaredPolicy(html), policy, url(f));
       // In a page, an absolute URL appears only as the target of a link that the person follows.
       for (const tag of html.matchAll(/<[^>]*>/g)) {
         if (/\b(https?|wss?):\/\//i.test(tag[0])) assert.match(tag[0], /^<a href="https?:\/\/[^"]*"[^<>]*>$/, `${url(f)}: ${tag[0]}`);
       }
-      if (!inApp) assert.ok(!/<script/i.test(html), url(f));
+      // A scripted page loads exactly one script, a module of the app's own code; every other page outside the app
+      // loads none.
+      const scripts = [...html.matchAll(/<script\b[^>]*>/gi)].map((t) => t[0]);
+      if (isScripted) {
+        assert.equal(scripts.length, 1, url(f));
+        assert.match(scripts[0], new RegExp(`^<script type="module" src="/${APP}web/[a-z]+\\.js">$`), url(f));
+      } else if (!inApp) assert.deepEqual(scripts, [], url(f));
     }
   }
-  // The worker takes no policy from the page, so no script may use any way of reaching the network.
+  // The worker takes no policy from the page, so no script may use any way of reaching the network, nor hold an address
+  // on it. The one address that a script holds is the repository's, in web/issues.js, from which the scripts make
+  // links to its issue forms that a person follows (web/issues.ts).
   const network = /\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bWebTransport\b|\bEventSource\b|\bsendBeacon\b|\bRTCPeerConnection\b|\bimportScripts\b|\bhttps?:\/\/|\bwss?:\/\//;
+  const ISSUES = `${APP}web/issues.js`;
+  const addresses = [...readFileSync(join(dist, ISSUES), 'utf8').matchAll(/\b(https?|wss?):\/\/[^'"`\s]*/g)].map((a) => a[0]);
+  assert.deepEqual(addresses, [REPOSITORY]);
+  const withoutRepository = (f: string) => { const t = readFileSync(f, 'utf8'); return relative(dist, f).split(sep).join('/') === ISSUES ? t.replace(`'${REPOSITORY}'`, "''") : t; };
   // machines.js is exempt: the check above holds it to exactly one exported JSON value of description texts; and so
   // are the modules of served media, each held to exactly one exported string of base64.
   const code = files(dist).filter((f) => f.endsWith('.js') && relative(dist, f) !== MACHINES && !isServed(f));
   assert.ok(code.length > 0);
-  const found = code.filter((f) => network.test(readFileSync(f, 'utf8'))).map((f) => relative(dist, f));
+  const found = code.filter((f) => network.test(withoutRepository(f))).map((f) => relative(dist, f));
   assert.deepEqual(found, []);
   // Besides scripts and pages, the site holds _headers, its icon, the feed (which no page loads), its style sheet, and
   // the served files, which a person downloads by following a link.
