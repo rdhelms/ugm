@@ -1,10 +1,11 @@
-// Reading the words of printed matter that a person's own copy holds as a PDF of scanned pages, and the words that a
-// game shows on its screen, as a player reads them. A PDF's images are decoded here, and their text is recognised by
-// Tesseract (tesseract.js 7.0.0, Apache-2.0, a development dependency) with its English data (@tesseract.js-data/eng,
-// Apache-2.0): 4.0.0_best_int for its LSTM engine, and 4.0.0, which also holds the data of its legacy engine, which
-// matches characters by their shapes and reads the small figures of a scanned table more faithfully than the LSTM
-// engine. Both are fetched at test time and pinned by SHA-256, never stored in this repository. A check states the
-// rule by which it takes a word from what is read; the word itself is never written in this repository.
+// Reading the words of printed matter that a person's own copy holds as a PDF of scanned pages, as a player reads them.
+// (A game's screen is not read here: checks/glyphs.ts reads it exactly, by the font that drew it.) A PDF's images are
+// decoded here, and their text is recognised by Tesseract (tesseract.js 7.0.0, Apache-2.0, a development dependency)
+// with its English data (@tesseract.js-data/eng, Apache-2.0): 4.0.0_best_int for its LSTM engine, and 4.0.0, which also
+// holds the data of its legacy engine, which matches characters by their shapes and reads the small figures of a
+// scanned table more faithfully than the LSTM engine. Both are fetched at test time and pinned by SHA-256, never stored
+// in this repository. A check states the rule by which it takes a word from what is read; the word itself is never
+// written in this repository.
 
 import { inflateSync } from 'node:zlib';
 import { join } from 'node:path';
@@ -68,13 +69,6 @@ export function pdfGreys(pdf: Uint8Array): Grey[] {
   });
 }
 
-// A frame of RGBA pixels in grey.
-export function rgbaGrey(width: number, height: number, rgba: Uint8Array): Grey {
-  const grey = new Uint8Array(width * height);
-  for (let i = 0; i < grey.length; i++) grey[i] = luma(rgba[4 * i], rgba[4 * i + 1], rgba[4 * i + 2]);
-  return { width, height, grey };
-}
-
 // A picture made `k` times as wide and `down` times as high (`k` times when not given) by Catmull-Rom cubic
 // interpolation, one direction after the other; Tesseract reads small print better so.
 export function enlarge(p: Grey, k: number, down = k): Grey {
@@ -126,21 +120,6 @@ async function readLines(w: Worker, image: Buffer, rectangle?: { left: number; t
     out.push({ text: l.text.trim(), box: box(l.bbox), words: l.words.map((x) => ({ text: x.text, box: box(x.bbox) })) });
   }
   return out;
-}
-
-// The lines of text on a game's screen, as Tesseract's LSTM engine reads a frame enlarged in the shape in which the
-// machine's display showed each pixel (`shape`, across : down, in lowest terms): each pixel becomes across x n by
-// down x n pixels, n the least whole number that makes the narrower side at least 4.
-export async function screenLines(frame: { width: number; height: number; rgba: Uint8Array; pixelShape: { across: number; down: number } }): Promise<string[]> {
-  const { across, down } = frame.pixelShape;
-  const n = Math.ceil(4 / Math.min(across, down));
-  const worker = await englishWorker('lstm');
-  try {
-    const picture = enlarge(rgbaGrey(frame.width, frame.height, frame.rgba), across * n, down * n);
-    return (await worker.recognize(pgm(picture))).data.text.split('\n').map((l) => l.trim()).filter((l) => l);
-  } finally {
-    await worker.terminate();
-  }
 }
 
 // One row of a table: its block (the tables side by side on the page, from the left), where it is on the enlarged
