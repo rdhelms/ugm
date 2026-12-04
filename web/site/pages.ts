@@ -430,13 +430,13 @@ ${entries.map((e) => machineCard(e, input, dirs)).join('\n')}`;
 <figure><figcaption>Games</figcaption>${levelBar(t.games, `Games: ${SHOWN_LEVELS.map((l) => `${t.games[l]} ${LEVEL_WORDS[l].game.toLowerCase()}`).join(', ')}`)}</figure>
 </div>
 ${legendList()}
-<figure class="mosaic" id="mosaic" hidden><canvas id="mosaic-canvas" aria-label="Every tile of the grid, in order, coloured by its level"></canvas><figcaption id="mosaic-caption">Every tile below, one square each. Point at a square to see what it is; select it to go there.</figcaption></figure>
+<figure class="mosaic" id="mosaic" hidden><canvas id="mosaic-canvas" aria-label="Every tile of the grid, in order, coloured by its level"></canvas><figcaption id="mosaic-caption">Every tile below, one square each. Select a square to go to its tile.</figcaption></figure>
 ${near.length ? `<section class="near" aria-labelledby="near"><h2 id="near">Closest to described</h2><p class="note">Machines not described yet, whose parts mostly are.</p><ul class="near-list">${near.map((e) => `<li><a href="#grid-${e.id}"><span class="near-name">${escape(e.name)}</span><span class="near-meta">${partsDescribed(e, dirs)} of ${plural(e.parts.length, 'part')} described${e.games.length ? ` · ${plural(e.games.length, 'game')} waiting` : ''}</span></a></li>`).join('')}</ul></section>` : ''}
 <div class="atlas-tools" id="atlas-tools" hidden>
-<p class="atlas-search"><input type="search" id="atlas-q" placeholder="Search ${machinesTotal} machines and ${gamesTotal + t.games.made} games" aria-label="Search machines and games" autocomplete="off" spellcheck="false"></p>
+<p class="atlas-search"><input type="search" id="atlas-q" placeholder="Search machines and games" aria-label="Search machines and games" autocomplete="off" spellcheck="false"></p>
 <div class="atlas-row"><span class="atlas-label">Show</span><div class="toggles" role="group" aria-label="Levels">${[...SHOWN_LEVELS, 'made' as Level].map((l) => `<button class="toggle-chip" aria-pressed="true" data-level="${l}"><span class="swatch ${LEVEL_CLASS[l]}" aria-hidden="true"></span>${escape(LEVEL_WORDS[l].machine)}</button>`).join('')}</div></div>
 <div class="atlas-row"><span class="atlas-label">Kinds</span><div class="toggles" role="group" aria-label="Kinds">${kindButtons.map(([k, w]) => `<button class="toggle-chip" aria-pressed="false" data-kind="${k}">${escape(w)}</button>`).join('')}</div></div>
-<div class="atlas-row"><label class="field">Tiles <select id="atlas-show"><option value="all">Machines and games</option><option value="machines">Machines only</option><option value="games">Games only</option></select></label>
+<div class="atlas-row"><label class="field">Tiles <select id="atlas-show"><option value="all">All</option><option value="machines">Machines</option><option value="games">Games</option></select></label>
 <label class="field">Years <select id="atlas-era"><option value="">Any</option>${decades.map((d) => `<option value="${d}">${d}s</option>`).join('')}</select></label>
 <label class="field">Order <select id="atlas-sort"><option value="kind">By kind</option><option value="old">Oldest first</option><option value="new">Newest first</option><option value="name">By name</option><option value="near">Closest to done</option></select></label>
 <span id="atlas-count" class="atlas-count" aria-live="polite"></span></div>
@@ -497,7 +497,7 @@ export function contributePage(input: SiteInput, policy: string): string {
   const ways: [string, string, string][] = [
     ['game', 'Test a game you own', 'Run your own copy in Play, then report how it went. Your files stay with you.'],
     ['machine', 'Tell us about a machine you own', 'What is on its board, and what it does when it runs a test program: the ground truth that descriptions are checked against.'],
-    ['code', 'Describe a machine, or write a check', 'For people and for AI agents: every description and claim is accepted on the same checks.'],
+    ['describe', 'Describe a machine, or write a check', 'For people and for AI agents: every description and claim is accepted on the same checks.'],
     ['catalog', 'Add to the grid', 'A machine or a game that the grid is missing is one line of catalog.json away.'],
   ];
   const main = `<div class="wrap">
@@ -533,7 +533,7 @@ ${field('owner-tests', 'Tests you ran on it, and what it did', 'The test program
 <noscript><p><a href="${escape(issueLink('machine-owner', TITLES.machineOwner('')))}" class="button primary">Open the form on GitHub</a></p></noscript>
 <datalist id="catalog-names">${input.catalog.machines.map((e) => `<option value="${escape(e.name)}">`).join('')}</datalist></section>
 
-<section class="contribute-section" aria-labelledby="code"><h2 id="code" class="section-title">Describe a machine, or write a check</h2>
+<section class="contribute-section" aria-labelledby="describe"><h2 id="describe" class="section-title">Describe a machine, or write a check</h2>
 <p class="section-lede">A machine is supported by writing its description in UGM’s one language, never by writing a new emulator. Its claims of accuracy name their evidence, and checks rerun them on every change.</p>
 <ol class="steps">
 <li>Pick a tile in <a href="/progress/">the grid</a>.${near.length ? ` The machines closest to described need the least new work: ${near.map((e) => `<a href="/progress/#grid-${e.id}">${escape(e.name)}</a>`).join(', ')}.` : ''}</li>

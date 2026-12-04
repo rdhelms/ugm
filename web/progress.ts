@@ -8,6 +8,11 @@ import { issueLink, issueSearch, TITLES } from './issues.ts';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const atlas = $('atlas');
 const detail = $('atlas-detail');
+const make = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> & { className?: string } = {}, ...children: (Node | string)[]) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+};
 const levelOfClass = new Map(LEVELS.map((l) => [LEVEL_CLASS[l], l]));
 const levelOf = (el: Element): Level => [...el.classList].map((c) => levelOfClass.get(c)).find((l) => l !== undefined) ?? 'none';
 
@@ -76,6 +81,36 @@ function showControls(): void {
 
 const matches = (text: string, words: string[]) => words.every((w) => text.includes(w));
 
+// A card shows its first SHORT kept games, and a button for the rest, until it is opened; a search shows every game
+// it finds. A card with only a few games more than SHORT shows them all.
+const SHORT = 12;
+const openCards = new Set<Card>();
+const moreButtons = new Map<Card, HTMLButtonElement>();
+for (const c of cards) {
+  if (c.games.length <= SHORT + 3) continue;
+  const b = make('button', { className: 'g-more', type: 'button' });
+  b.addEventListener('click', () => {
+    if (openCards.has(c)) openCards.delete(c);
+    else openCards.add(c);
+    apply();
+    if (!openCards.has(c)) c.el.scrollIntoView({ block: 'nearest' });
+  });
+  c.el.querySelector('.gs')!.append(make('li', { className: 'gs-more' }, b));
+  moreButtons.set(c, b);
+}
+
+function foldGames(c: Card, searching: boolean): void {
+  const b = moreButtons.get(c);
+  if (!b) return;
+  const kept = c.games.filter((g) => !g.li.hidden);
+  const folds = !searching && !openCards.has(c) && kept.length > SHORT + 3;
+  kept.forEach((g, i) => g.li.classList.toggle('folded', folds && i >= SHORT));
+  for (const g of c.games) if (g.li.hidden) g.li.classList.remove('folded');
+  (b.parentElement as HTMLElement).hidden = searching || kept.length <= SHORT + 3;
+  b.textContent = openCards.has(c) ? 'Show fewer' : `Show all ${kept.length} games`;
+  b.setAttribute('aria-expanded', String(openCards.has(c)));
+}
+
 // Which tiles the filters keep: a game is kept when it passes the filters, and a machine's own tile when it does; a
 // card is shown when its machine or any of its games is kept, with a machine that is not kept dimmed.
 function apply(): void {
@@ -94,6 +129,7 @@ function apply(): void {
       g.li.hidden = !keep;
       if (keep) kept++;
     }
+    foldGames(c, words.length > 0);
     c.el.hidden = !keepMachine && kept === 0;
     c.head.classList.toggle('dim', !keepMachine);
     if (keepMachine) machines++;
@@ -171,8 +207,10 @@ document.addEventListener('keydown', (e) => {
 // ----- the overview: every tile as one square ------------------------------------------------------------------------
 
 const mosaic = $<HTMLCanvasElement>('mosaic-canvas');
-const SQUARE = 9;
-const GAP = 2;
+// A square and the gap after it, in CSS pixels: smaller on a narrow screen, so that the overview stays short.
+const narrow = window.matchMedia('(max-width: 560px)');
+let SQUARE = 9;
+let GAP = 2;
 let squares: { tile: HTMLButtonElement; level: Level; shown: boolean; name: string }[] = [];
 
 function drawMosaic(): void {
@@ -185,7 +223,9 @@ function drawMosaic(): void {
     if (c.kind !== 'made') squares.push({ tile: c.head as HTMLButtonElement, level: c.level, shown: !c.el.hidden && !c.head.classList.contains('dim'), name: nameOf(c) });
     for (const g of c.games) squares.push({ tile: g.el, level: g.level, shown: !c.el.hidden && !g.li.hidden, name: `${g.el.textContent} (${nameOf(c)})` });
   }
-  const width = mosaic.parentElement!.clientWidth;
+  [SQUARE, GAP] = narrow.matches ? [6, 1] : [9, 2];
+  const box = getComputedStyle(mosaic.parentElement!);
+  const width = mosaic.parentElement!.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight);
   const across = Math.max(1, Math.floor((width + GAP) / (SQUARE + GAP)));
   const down = Math.ceil(squares.length / across);
   const dpr = window.devicePixelRatio || 1;
@@ -241,6 +281,7 @@ mosaic.addEventListener('click', (e) => {
     state.show = 'all';
     update();
   }
+  if (card && tile.parentElement?.classList.contains('folded')) { openCards.add(card); apply(); }
   tile.scrollIntoView({ block: 'center', behavior: 'smooth' });
   tile.focus({ preventScroll: true });
   openDetail(tile);
@@ -251,11 +292,6 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawMosaic
 
 // ----- the panel of a tile ---------------------------------------------------------------------------------------------
 
-const make = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> & { className?: string } = {}, ...children: (Node | string)[]) => {
-  const e = Object.assign(document.createElement(tag), props);
-  e.append(...children);
-  return e;
-};
 const link = (href: string, text: string, primary = false) => make('a', { href, className: `button small${primary ? ' primary' : ''}` }, text);
 let opened: HTMLButtonElement | null = null;
 
@@ -329,6 +365,22 @@ atlas.addEventListener('click', (e) => {
   const tile = (e.target as Element).closest<HTMLButtonElement>('button.g, button.mt');
   if (tile) openDetail(tile);
 });
+
+// ----- the way back to the filters ------------------------------------------------------------------------------------
+
+// Where the filters do not stay in view as the grid scrolls (on a narrow screen they scroll away with it), a button
+// takes the person back to them while the grid is in view and no tile's panel is open.
+const tools = $('atlas-tools');
+const jump = make('button', { className: 'atlas-jump', type: 'button', hidden: true }, 'Search and filters');
+document.body.append(jump);
+let toolsSeen = true;
+let gridSeen = false;
+const placeJump = () => { jump.hidden = toolsSeen || !gridSeen || !detail.hidden; };
+new IntersectionObserver(([e]) => { toolsSeen = e.isIntersecting; placeJump(); }).observe(tools);
+new IntersectionObserver(([e]) => { gridSeen = e.isIntersecting; placeJump(); }).observe(atlas);
+new MutationObserver(placeJump).observe(detail, { attributes: true, attributeFilter: ['hidden'] });
+// It does not focus the search, which would open a phone's keyboard over the filters.
+jump.addEventListener('click', () => tools.scrollIntoView({ block: 'start' }));
 
 // ----- start --------------------------------------------------------------------------------------------------------
 

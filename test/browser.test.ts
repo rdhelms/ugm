@@ -1109,6 +1109,34 @@ describe('the site', () => {
     await context.close();
   });
 
+  test('the pages of the site fit the narrowest phone: nothing, not even text, reaches past the screen\'s edge', async () => {
+    const phone = await browser.newContext({ ...devices['iPhone SE'] });
+    for (const path of ['', 'progress/', 'contribute/', 'articles/', 'machines/nes/']) {
+      const { page, errors } = await visit(phone, path);
+      // An element, or the text inside it, that reaches past the right edge or before the left, outside a scroller
+      // (whose content may be wider than the screen by design) and outside a fixed panel.
+      const out = await page.evaluate(() => {
+        const W = innerWidth;
+        const scrolls = (el: Element) => { for (let e = el.parentElement; e; e = e.parentElement) if (/(auto|scroll)/.test(getComputedStyle(e).overflowX)) return true; return false; };
+        const found: string[] = [];
+        for (const el of document.querySelectorAll('body *')) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0 || scrolls(el) || el.closest('[hidden]')) continue;
+          if (getComputedStyle(el).position === 'fixed' || el.closest('.atlas-detail')) continue;
+          const overflow = getComputedStyle(el).overflowX === 'visible' && !(el instanceof SVGElement) ? el.scrollWidth - el.clientWidth : 0;
+          if (r.left < -1 || r.right + Math.max(0, overflow) > W + 1) found.push(`${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}.${[...el.classList].join('.')}`);
+        }
+        // A heading or a paragraph never scrolls sideways: its text wraps.
+        for (const el of document.querySelectorAll('h1, h2, h3, h4, p')) if (el.scrollWidth > el.clientWidth + 1 && !el.closest('[hidden]')) found.push(`text of ${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}`);
+        return found.slice(0, 10);
+      });
+      assert.deepEqual(out, [], path);
+      assert.deepEqual(errors, [], path);
+      await page.close();
+    }
+    await phone.close();
+  });
+
   test('the progress page shows every claim of every machine, with its result', async () => {
     const context = await technicalContext();
     const { page } = await visit(context, 'progress/');
