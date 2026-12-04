@@ -320,9 +320,10 @@ function historyNote(history: History | null): string {
 
 // ----- the grid of every machine and game ---------------------------------------------------------------------------
 //
-// The progress page opens with every entry of the catalog (catalog.ts) and the games made for each, as tiles whose
-// level follows from the repository. The page is whole without its script (web/progress.ts), which adds searching,
-// filtering, sorting, each tile's strip of its games and chips of its parts, and a panel of what each tile needs.
+// The progress page opens with every entry of the catalog (catalog.ts) and the games made for each, as one wall of
+// small named tiles whose colour is their level, as the repository shows it: a machine's tile, then a tile for each of
+// its games. What is known about a machine (its claims, its parts, its games' levels) is in the page beside its tile,
+// for the panel that the script (web/progress.ts) opens on it; the script also adds searching, filtering and sorting.
 
 export const directoryOf = (m: MachineClaims): Directory => ({ name: m.name, claims: m.claims, described: m.about !== null });
 
@@ -386,7 +387,7 @@ function machineCard(e: CatalogEntry, input: SiteInput, dirs: ReadonlyMap<string
   const games = e.games.length === 0 ? '' : [plural(e.games.length, 'game'), run > 0 ? `${run === levels.length && run > 1 ? 'all' : run} can run in Play` : '',
     count('tested') ? `${count('tested')} tested` : '', count('verified') ? `${count('verified')} verified` : ''].filter(Boolean).join(' · ');
   return `<article class="mc ${LEVEL_CLASS[level]}" id="grid-${e.id}" ${data}>
-<button class="mt ${LEVEL_CLASS[level]}"><span class="mt-top"><span class="mt-kind">${top}</span><span class="badge">${escape(LEVEL_WORDS[level].machine)}</span></span><span class="mt-name">${escape(e.name)}</span><span class="mt-meta">${escape(e.maker)}</span></button>
+<button class="mt ${LEVEL_CLASS[level]}"><span class="mt-top"><span class="mt-kind">${top}</span>${level === 'none' ? '' : `<span class="badge">${escape(LEVEL_WORDS[level].machine)}</span>`}</span><span class="mt-name">${escape(e.name)}</span><span class="mt-meta">${escape(e.maker)}</span></button>
 ${facts ? `<p class="mc-facts">${facts}</p>` : ''}${parts ? `<p class="mc-parts">${partsDescribed(e, dirs)} of ${plural(e.parts.length, 'part')} described</p>` : ''}${games ? `<p class="mc-sub">${games}</p>
 <ul class="gs">${e.games.map((g) => gameTile(g, e, dirs)).join('')}</ul>` : ''}</article>`;
 }

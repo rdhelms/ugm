@@ -1,7 +1,6 @@
-// The script of the progress page's grid (web/site/pages.ts): searching, filtering and sorting its tiles, a strip of
-// each machine's games as one square each, chips of its parts, and a panel that says what a chosen tile needs and how
-// to help. The page is whole
-// without it. It reads only the page, and the filters live in the page's address so that a view can be shared.
+// The script of the progress page's grid (web/site/pages.ts): searching, filtering and sorting its tiles, and a panel
+// that says what is known about a chosen tile, what it needs and how to help. The page is whole without it. It reads
+// only the page, and the filters live in the page's address so that a view can be shared.
 
 import { KIND_WORDS, LEVEL_CLASS, LEVEL_WORDS, LEVELS, type Kind, type Level } from './grid.ts';
 import { issueLink, issueSearch, TITLES } from './issues.ts';
@@ -82,36 +81,6 @@ function showControls(): void {
 
 const matches = (text: string, words: string[]) => words.every((w) => text.includes(w));
 
-// A card shows its first SHORT kept games, and a button for the rest, until it is opened; a search shows every game
-// it finds. A card with only a few games more than SHORT shows them all.
-const SHORT = 6;
-const openCards = new Set<Card>();
-const moreButtons = new Map<Card, HTMLButtonElement>();
-for (const c of cards) {
-  if (c.games.length <= SHORT + 3) continue;
-  const b = make('button', { className: 'g-more', type: 'button' });
-  b.addEventListener('click', () => {
-    if (openCards.has(c)) openCards.delete(c);
-    else openCards.add(c);
-    apply();
-    if (!openCards.has(c)) c.el.scrollIntoView({ block: 'nearest' });
-  });
-  c.el.querySelector('.gs')!.append(make('li', { className: 'gs-more' }, b));
-  moreButtons.set(c, b);
-}
-
-function foldGames(c: Card, searching: boolean): void {
-  const b = moreButtons.get(c);
-  if (!b) return;
-  const kept = c.games.filter((g) => !g.li.hidden);
-  const folds = !searching && !openCards.has(c) && kept.length > SHORT + 3;
-  kept.forEach((g, i) => g.li.classList.toggle('folded', folds && i >= SHORT));
-  for (const g of c.games) if (g.li.hidden) g.li.classList.remove('folded');
-  (b.parentElement as HTMLElement).hidden = searching || kept.length <= SHORT + 3;
-  b.textContent = openCards.has(c) ? 'Show fewer' : `Show all ${kept.length} games`;
-  b.setAttribute('aria-expanded', String(openCards.has(c)));
-}
-
 // Which tiles the filters keep: a game is kept when it passes the filters, and a machine's own tile when it does; a
 // card is shown when its machine or any of its games is kept, with a machine that is not kept dimmed.
 function apply(): void {
@@ -130,7 +99,6 @@ function apply(): void {
       g.li.hidden = !keep;
       if (keep) kept++;
     }
-    foldGames(c, words.length > 0);
     c.el.hidden = !keepMachine && kept === 0;
     c.head.classList.toggle('dim', !keepMachine);
     if (keepMachine) machines++;
@@ -138,7 +106,6 @@ function apply(): void {
   }
   for (const h of heads) h.hidden = state.sort !== 'kind' || !cards.some((c) => c.kind === h.dataset.kind && !c.el.hidden);
   $('atlas-count').textContent = `${machines} ${machines === 1 ? 'machine' : 'machines'} and ${games} ${games === 1 ? 'game' : 'games'}`;
-  paintStrips();
 }
 
 // The parts of a card that are described, as a share of its parts.
@@ -205,25 +172,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeDetail();
 });
 
-// ----- each machine's games as a strip, and its parts as chips --------------------------------------------------------
-
-// A square for each of a machine's games, coloured by the game's level; selecting one opens the game's panel. A square
-// whose game the filters hide is faded.
-const squares = new Map<HTMLElement, Tile>();
-for (const c of cards) {
-  if (c.games.length === 0 || c.kind === 'made') continue;
-  const strip = make('div', { className: 'strip' });
-  strip.setAttribute('aria-hidden', 'true');
-  for (const g of c.games) {
-    const sq = make('span', { className: `sq ${LEVEL_CLASS[g.level]}`, title: `${g.el.textContent}: ${LEVEL_WORDS[g.level].game}` });
-    squares.set(sq, g);
-    strip.append(sq);
-  }
-  c.el.querySelector('.mc-sub')!.after(strip);
-}
-function paintStrips(): void {
-  for (const [sq, g] of squares) sq.classList.toggle('off', g.li.hidden);
-}
+// ----- what the panel of a machine shows ------------------------------------------------------------------------------
 
 // A machine's parts, each a chip coloured by its own level that leads to its tile.
 for (const c of cards) {
@@ -234,7 +183,7 @@ for (const c of cards) {
     ...parts.map((p) => make('a', { href: `#grid-${p.el.dataset.id}`, className: `part-chip ${LEVEL_CLASS[p.level]}`, title: `${nameOf(p)}: ${LEVEL_WORDS[p.level].machine}` }, nameOf(p))));
 }
 
-// Shows a tile that the filters or a folded card hide, then opens its panel.
+// Shows a tile that the filters hide, then opens its panel.
 function reveal(tile: HTMLButtonElement): void {
   const card = cards.find((c) => c.el.contains(tile));
   if (card?.el.hidden || tile.parentElement?.hidden) {
@@ -245,8 +194,7 @@ function reveal(tile: HTMLButtonElement): void {
     state.show = 'all';
     update();
   }
-  if (card && tile.parentElement?.classList.contains('folded')) { openCards.add(card); apply(); }
-  tile.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  tile.scrollIntoView({ block: 'start', behavior: 'smooth' });
   tile.focus({ preventScroll: true });
   openDetail(tile);
 }
@@ -293,11 +241,7 @@ function openDetail(tile: HTMLButtonElement): void {
     actions.push(link(issueLink('game-report', TITLES.gameReport(title, machine), { game: title, machine }), 'Report how it ran'));
     if (level === 'described') actions.push(link(issueLink('take-on', TITLES.takeOn(`a check of ${title} on the ${machine}`), { what: `${title} on the ${machine}` }), 'Write a check for it'));
   } else if (level === 'none') {
-    const parts = (card.el.dataset.partids ?? '').split(' ').filter(Boolean).map((id) => byId.get(id)).filter((c): c is Card => c !== undefined);
-    if (parts.length > 0) {
-      notes.push(make('span', {}, 'Its parts: '), make('span', { className: 'detail-parts' }, ...parts.map((p) => make('a', { href: `#grid-${p.el.dataset.id}`, className: `part-chip ${LEVEL_CLASS[p.level]}` }, nameOf(p)))));
-    }
-    notes.push(make('span', { className: 'detail-line' }, `Describing it means writing its description in UGM’s language${parts.length ? ', using the descriptions of its parts that exist' : ''}, with claims that compare it with evidence. Anyone who owns one can help by telling what is on its board and what it does.`));
+    notes.push(`Describing it means writing its description in UGM’s language${card.el.dataset.partids ? ', using the descriptions of its parts that exist' : ''}, with claims that compare it with evidence. Anyone who owns one can help by telling what is on its board and what it does.`);
     actions.push(link(issueLink('take-on', TITLES.takeOn(machine), { what: machine }), 'Take on describing it', true));
     actions.push(link(`/contribute/?${new URLSearchParams({ machine }).toString()}#machine`, 'Own one? Tell us about it'));
   } else {
@@ -316,6 +260,8 @@ function openDetail(tile: HTMLButtonElement): void {
     make('p', { className: 'detail-level' }, make('span', { className: `swatch ${LEVEL_CLASS[level]}` }), isGame ? words.game : words.machine),
     make('h2', { id: 'detail-name' }, title),
     make('p', { className: 'detail-meta' }, meta),
+    // A machine's claims, parts and games, as its card in the page states them.
+    ...(isGame ? [] : [...card.el.querySelectorAll('.mc-facts, .mc-parts, .mc-sub')].map((p) => p.cloneNode(true))),
     make('p', { className: 'detail-means' }, words.means),
     ...(notes.length ? [make('p', { className: 'detail-note' }, ...notes)] : []),
     make('p', { className: 'detail-actions' }, ...actions));
@@ -323,10 +269,7 @@ function openDetail(tile: HTMLButtonElement): void {
 }
 
 atlas.addEventListener('click', (e) => {
-  const target = e.target as Element;
-  const square = squares.get(target as HTMLElement);
-  if (square) { reveal(square.el); return; }
-  const tile = target.closest<HTMLButtonElement>('button.g, button.mt');
+  const tile = (e.target as Element).closest<HTMLButtonElement>('button.g, button.mt');
   if (tile) openDetail(tile);
 });
 // A chip of a part, in a tile or in a panel, leads to the part's tile, shown even when the filters hide it.
@@ -359,4 +302,7 @@ jump.addEventListener('click', () => tools.scrollIntoView({ block: 'start' }));
 readAddress();
 $('atlas-tools').hidden = false;
 update();
-if (location.hash.startsWith('#grid-')) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'center' });
+// An address that names a tile (the contribute page links to some) shows that tile and opens its panel. A card is no
+// box of its own, so it is its machine's tile that is shown.
+const named = location.hash.startsWith('#grid-') ? byId.get(location.hash.slice('#grid-'.length)) : undefined;
+if (named) reveal(named.head as HTMLButtonElement);

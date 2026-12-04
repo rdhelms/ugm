@@ -1076,7 +1076,7 @@ describe('the site', () => {
     await context.close();
   });
 
-  test('the progress grid finds a game by search, keeps the search in its address, offers what the game needs, and leads from a tile\'s game squares and part chips to their tiles', async () => {
+  test('the progress grid names every tile, finds a game by search, keeps the search in its address, offers what the game needs, and leads from a machine\'s panel to its parts\' tiles', async () => {
     const context = await technicalContext();
     const { page, errors } = await visit(context, 'progress/');
     await page.fill('#atlas-q', 'super mario bros 3');
@@ -1093,21 +1093,20 @@ describe('the site', () => {
     await page.reload();
     assert.equal(await page.inputValue('#atlas-q'), 'super mario bros 3');
     await page.fill('#atlas-q', '');
-    // Each machine's tile has a square for every game, the last of them folded away until its card is opened;
-    // selecting the square of a folded game opens its card and the game's panel.
-    const nes = page.locator('#grid-nes');
-    const games = await nes.locator('button.g').count();
-    assert.equal(await nes.locator('.strip .sq').count(), games);
-    assert.ok(await nes.locator('li.folded').count() > 0);
-    await nes.locator('.strip .sq').last().click();
-    assert.equal(await nes.locator('li.folded').count(), 0);
-    assert.equal(await page.textContent('#detail-name'), await nes.locator('button.g').last().textContent());
-    await page.keyboard.press('Escape');
-    // A part's chip leads to the part's tile, even when the filters hide it.
+    // Every tile, of a machine or of a game, is shown with its name.
+    const unnamed = await page.$$eval('#atlas button.mt, #atlas button.g', (bs) => bs.filter((b) => (b as HTMLElement).offsetParent === null || !(b.textContent ?? '').trim()).length);
+    assert.equal(unnamed, 0);
+    // A machine's panel names its parts, and a part's chip leads to the part's tile, even when the filters hide it.
     await page.click('.toggle-chip[data-kind="console"]');
-    await nes.locator('a.part-chip').first().click();
-    assert.equal(await page.isVisible('#grid-mos6502'), true);
+    await page.click('#grid-nes button.mt');
+    await page.locator('#atlas-detail a.part-chip').first().click();
+    assert.equal(await page.isVisible('#grid-mos6502 button.mt'), true);
     assert.equal(await page.textContent('#detail-name'), await page.textContent('#grid-mos6502 .mt-name'));
+    // An address that names a tile opens its panel.
+    await page.goto(new URL('#grid-nes', page.url().replace(/[?#].*$/, '')).href);
+    await page.reload();
+    await page.waitForSelector('#atlas-detail:not([hidden])');
+    assert.equal(await page.textContent('#detail-name'), await page.textContent('#grid-nes .mt-name'));
     assert.deepEqual(errors, []);
     await context.close();
   });
