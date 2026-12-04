@@ -1,5 +1,6 @@
-// The script of the progress page's grid (web/site/pages.ts): searching, filtering and sorting its tiles, an overview
-// of every tile as one square each, and a panel that says what a chosen tile needs and how to help. The page is whole
+// The script of the progress page's grid (web/site/pages.ts): searching, filtering and sorting its tiles, a strip of
+// each machine's games as one square each, chips of its parts, and a panel that says what a chosen tile needs and how
+// to help. The page is whole
 // without it. It reads only the page, and the filters live in the page's address so that a view can be shared.
 
 import { KIND_WORDS, LEVEL_CLASS, LEVEL_WORDS, LEVELS, type Kind, type Level } from './grid.ts';
@@ -83,7 +84,7 @@ const matches = (text: string, words: string[]) => words.every((w) => text.inclu
 
 // A card shows its first SHORT kept games, and a button for the rest, until it is opened; a search shows every game
 // it finds. A card with only a few games more than SHORT shows them all.
-const SHORT = 12;
+const SHORT = 6;
 const openCards = new Set<Card>();
 const moreButtons = new Map<Card, HTMLButtonElement>();
 for (const c of cards) {
@@ -137,7 +138,7 @@ function apply(): void {
   }
   for (const h of heads) h.hidden = state.sort !== 'kind' || !cards.some((c) => c.kind === h.dataset.kind && !c.el.hidden);
   $('atlas-count').textContent = `${machines} ${machines === 1 ? 'machine' : 'machines'} and ${games} ${games === 1 ? 'game' : 'games'}`;
-  drawMosaic();
+  paintStrips();
 }
 
 // The parts of a card that are described, as a share of its parts.
@@ -204,76 +205,39 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeDetail();
 });
 
-// ----- the overview: every tile as one square ------------------------------------------------------------------------
+// ----- each machine's games as a strip, and its parts as chips --------------------------------------------------------
 
-const mosaic = $<HTMLCanvasElement>('mosaic-canvas');
-// A square and the gap after it, in CSS pixels: smaller on a narrow screen, so that the overview stays short.
-const narrow = window.matchMedia('(max-width: 560px)');
-let SQUARE = 9;
-let GAP = 2;
-let squares: { tile: HTMLButtonElement; level: Level; shown: boolean; name: string }[] = [];
-
-function drawMosaic(): void {
-  const css = getComputedStyle(document.documentElement);
-  const colour = (l: Level) => css.getPropertyValue(`--${LEVEL_CLASS[l]}`).trim() || '#888';
-  squares = [];
-  for (const node of atlas.children) {
-    const c = cards.find((x) => x.el === node);
-    if (!c) continue;
-    if (c.kind !== 'made') squares.push({ tile: c.head as HTMLButtonElement, level: c.level, shown: !c.el.hidden && !c.head.classList.contains('dim'), name: nameOf(c) });
-    for (const g of c.games) squares.push({ tile: g.el, level: g.level, shown: !c.el.hidden && !g.li.hidden, name: `${g.el.textContent} (${nameOf(c)})` });
+// A square for each of a machine's games, coloured by the game's level; selecting one opens the game's panel. A square
+// whose game the filters hide is faded.
+const squares = new Map<HTMLElement, Tile>();
+for (const c of cards) {
+  if (c.games.length === 0 || c.kind === 'made') continue;
+  const strip = make('div', { className: 'strip' });
+  strip.setAttribute('aria-hidden', 'true');
+  for (const g of c.games) {
+    const sq = make('span', { className: `sq ${LEVEL_CLASS[g.level]}`, title: `${g.el.textContent}: ${LEVEL_WORDS[g.level].game}` });
+    squares.set(sq, g);
+    strip.append(sq);
   }
-  [SQUARE, GAP] = narrow.matches ? [6, 1] : [9, 2];
-  const box = getComputedStyle(mosaic.parentElement!);
-  const width = mosaic.parentElement!.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight);
-  const across = Math.max(1, Math.floor((width + GAP) / (SQUARE + GAP)));
-  const down = Math.ceil(squares.length / across);
-  const dpr = window.devicePixelRatio || 1;
-  mosaic.width = Math.round(width * dpr);
-  mosaic.height = Math.round((down * (SQUARE + GAP) - GAP) * dpr);
-  mosaic.style.width = `${width}px`;
-  mosaic.style.height = `${down * (SQUARE + GAP) - GAP}px`;
-  const g = mosaic.getContext('2d')!;
-  g.scale(dpr, dpr);
-  const faint = css.getPropertyValue('--line').trim();
-  squares.forEach((s, i) => {
-    const x = (i % across) * (SQUARE + GAP);
-    const y = Math.floor(i / across) * (SQUARE + GAP);
-    g.globalAlpha = s.shown ? 1 : 0.18;
-    if (s.level === 'none') {
-      g.fillStyle = faint;
-      g.fillRect(x, y, SQUARE, SQUARE);
-      g.strokeStyle = colour('none');
-      g.lineWidth = 1;
-      g.strokeRect(x + 0.5, y + 0.5, SQUARE - 1, SQUARE - 1);
-    } else {
-      g.fillStyle = colour(s.level);
-      g.fillRect(x, y, SQUARE, SQUARE);
-    }
-  });
-  g.globalAlpha = 1;
+  c.el.querySelector('.mc-sub')!.after(strip);
+}
+function paintStrips(): void {
+  for (const [sq, g] of squares) sq.classList.toggle('off', g.li.hidden);
 }
 
-function squareAt(e: MouseEvent): number {
-  const r = mosaic.getBoundingClientRect();
-  const across = Math.max(1, Math.floor((r.width + GAP) / (SQUARE + GAP)));
-  const col = Math.floor((e.clientX - r.left) / (SQUARE + GAP));
-  const row = Math.floor((e.clientY - r.top) / (SQUARE + GAP));
-  const i = row * across + col;
-  return col >= 0 && col < across && i >= 0 && i < squares.length ? i : -1;
+// A machine's parts, each a chip coloured by its own level that leads to its tile.
+for (const c of cards) {
+  const line = c.el.querySelector<HTMLElement>('.mc-parts');
+  const parts = (c.el.dataset.partids ?? '').split(' ').map((id) => byId.get(id)).filter((p): p is Card => p !== undefined);
+  if (!line || parts.length === 0) continue;
+  line.replaceChildren(make('span', { className: 'mc-parts-label' }, 'Parts'),
+    ...parts.map((p) => make('a', { href: `#grid-${p.el.dataset.id}`, className: `part-chip ${LEVEL_CLASS[p.level]}`, title: `${nameOf(p)}: ${LEVEL_WORDS[p.level].machine}` }, nameOf(p))));
 }
-mosaic.addEventListener('mousemove', (e) => {
-  const i = squareAt(e);
-  mosaic.title = i < 0 ? '' : `${squares[i].name}: ${LEVEL_WORDS[squares[i].level][squares[i].tile.classList.contains('g') ? 'game' : 'machine']}`;
-  mosaic.style.cursor = i < 0 ? 'default' : 'pointer';
-});
-mosaic.addEventListener('click', (e) => {
-  const i = squareAt(e);
-  if (i < 0) return;
-  const tile = squares[i].tile;
+
+// Shows a tile that the filters or a folded card hide, then opens its panel.
+function reveal(tile: HTMLButtonElement): void {
   const card = cards.find((c) => c.el.contains(tile));
   if (card?.el.hidden || tile.parentElement?.hidden) {
-    // A square the filters hide: clear the filters, so that its tile can be shown.
     state.q = '';
     state.levels = new Set(LEVELS);
     state.kinds.clear();
@@ -285,10 +249,7 @@ mosaic.addEventListener('click', (e) => {
   tile.scrollIntoView({ block: 'center', behavior: 'smooth' });
   tile.focus({ preventScroll: true });
   openDetail(tile);
-});
-let resizing = 0;
-window.addEventListener('resize', () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(drawMosaic); });
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawMosaic);
+}
 
 // ----- the panel of a tile ---------------------------------------------------------------------------------------------
 
@@ -362,8 +323,19 @@ function openDetail(tile: HTMLButtonElement): void {
 }
 
 atlas.addEventListener('click', (e) => {
-  const tile = (e.target as Element).closest<HTMLButtonElement>('button.g, button.mt');
+  const target = e.target as Element;
+  const square = squares.get(target as HTMLElement);
+  if (square) { reveal(square.el); return; }
+  const tile = target.closest<HTMLButtonElement>('button.g, button.mt');
   if (tile) openDetail(tile);
+});
+// A chip of a part, in a tile or in a panel, leads to the part's tile, shown even when the filters hide it.
+document.addEventListener('click', (e) => {
+  const chip = (e.target as Element).closest<HTMLAnchorElement>('a.part-chip');
+  const part = chip && byId.get(chip.hash.replace(/^#grid-/, ''));
+  if (!part) return;
+  e.preventDefault();
+  reveal(part.head as HTMLButtonElement);
 });
 
 // ----- the way back to the filters ------------------------------------------------------------------------------------
@@ -386,6 +358,5 @@ jump.addEventListener('click', () => tools.scrollIntoView({ block: 'start' }));
 
 readAddress();
 $('atlas-tools').hidden = false;
-$('mosaic').hidden = false;
 update();
 if (location.hash.startsWith('#grid-')) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'center' });

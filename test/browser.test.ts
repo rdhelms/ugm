@@ -1076,7 +1076,7 @@ describe('the site', () => {
     await context.close();
   });
 
-  test('the progress grid finds a game by search, keeps the search in its address, and offers what the game needs', async () => {
+  test('the progress grid finds a game by search, keeps the search in its address, offers what the game needs, and leads from a tile\'s game squares and part chips to their tiles', async () => {
     const context = await technicalContext();
     const { page, errors } = await visit(context, 'progress/');
     await page.fill('#atlas-q', 'super mario bros 3');
@@ -1092,6 +1092,22 @@ describe('the site', () => {
     // The address restores the search.
     await page.reload();
     assert.equal(await page.inputValue('#atlas-q'), 'super mario bros 3');
+    await page.fill('#atlas-q', '');
+    // Each machine's tile has a square for every game, the last of them folded away until its card is opened;
+    // selecting the square of a folded game opens its card and the game's panel.
+    const nes = page.locator('#grid-nes');
+    const games = await nes.locator('button.g').count();
+    assert.equal(await nes.locator('.strip .sq').count(), games);
+    assert.ok(await nes.locator('li.folded').count() > 0);
+    await nes.locator('.strip .sq').last().click();
+    assert.equal(await nes.locator('li.folded').count(), 0);
+    assert.equal(await page.textContent('#detail-name'), await nes.locator('button.g').last().textContent());
+    await page.keyboard.press('Escape');
+    // A part's chip leads to the part's tile, even when the filters hide it.
+    await page.click('.toggle-chip[data-kind="console"]');
+    await nes.locator('a.part-chip').first().click();
+    assert.equal(await page.isVisible('#grid-mos6502'), true);
+    assert.equal(await page.textContent('#detail-name'), await page.textContent('#grid-mos6502 .mt-name'));
     assert.deepEqual(errors, []);
     await context.close();
   });

@@ -322,7 +322,7 @@ function historyNote(history: History | null): string {
 //
 // The progress page opens with every entry of the catalog (catalog.ts) and the games made for each, as tiles whose
 // level follows from the repository. The page is whole without its script (web/progress.ts), which adds searching,
-// filtering, sorting, an overview of every tile, and a panel of what each tile needs.
+// filtering, sorting, each tile's strip of its games and chips of its parts, and a panel of what each tile needs.
 
 export const directoryOf = (m: MachineClaims): Directory => ({ name: m.name, claims: m.claims, described: m.about !== null });
 
@@ -365,6 +365,8 @@ function gameTile(g: { title: string; machine: string | null }, e: CatalogEntry,
   return `<li><button class="g ${LEVEL_CLASS[level]}"${g.machine ? ` data-dir="${escape(g.machine)}"` : ''}${at}>${escape(g.title)}</button></li>`;
 }
 
+// A machine's tile: its kind, year, maker and level; what has been done about it (its claims, or how many of its parts
+// are described); and its games, with how many of them can run and how many are tested and verified.
 function machineCard(e: CatalogEntry, input: SiteInput, dirs: ReadonlyMap<string, Directory>): string {
   const d = dirs.get(e.id);
   const level = directoryLevel(d);
@@ -373,11 +375,20 @@ function machineCard(e: CatalogEntry, input: SiteInput, dirs: ReadonlyMap<string
   const data = [`data-id="${e.id}"`, `data-kind="${e.kind}"`, e.parts.length ? `data-partids="${e.parts.join(' ')}"` : '', e.year !== null ? `data-year="${e.year}"` : '', `data-maker="${escape(e.maker)}"`,
     level !== 'none' ? `data-dir="${e.id}"` : '', m?.drawing ? 'data-drawn' : '', (d?.claims?.claims.length ?? 0) > 0 ? `data-at="${anchor(e.id, '')}"` : '',
     parts ? `data-parts="${parts}"` : '', m && m.shelf === 'inspect' ? 'data-inspect' : ''].filter(Boolean).join(' ');
-  const meta = [escape(e.maker), e.year !== null ? String(e.year) : '', escape(KIND_WORDS[e.kind][0])].filter(Boolean).join(' · ');
-  const sub = [parts ? `${partsDescribed(e, dirs)} of ${plural(e.parts.length, 'part')} described` : '', e.games.length ? plural(e.games.length, 'game') : ''].filter(Boolean).join(' · ');
+  const top = [escape(KIND_WORDS[e.kind][0]), e.year !== null ? String(e.year) : ''].filter(Boolean).join(' · ');
+  const claims = d?.claims?.claims ?? [];
+  const full = claims.filter((c) => c.expect.passing === c.expect.total).length;
+  const facts = level === 'none' ? '' : claims.length === 0 ? 'Runs in Play · no claims yet'
+    : `Runs in Play · ${plural(claims.length, 'claim')}, ${full === claims.length ? (claims.length === 1 ? 'at its' : 'all at their') : `${full} at their`} full total`;
+  const levels = e.games.map((g) => gameLevel(g, d, dirs));
+  const count = (l: Level) => levels.filter((x) => x === l).length;
+  const run = levels.length - count('none');
+  const games = e.games.length === 0 ? '' : [plural(e.games.length, 'game'), run > 0 ? `${run === levels.length && run > 1 ? 'all' : run} can run in Play` : '',
+    count('tested') ? `${count('tested')} tested` : '', count('verified') ? `${count('verified')} verified` : ''].filter(Boolean).join(' · ');
   return `<article class="mc ${LEVEL_CLASS[level]}" id="grid-${e.id}" ${data}>
-<button class="mt ${LEVEL_CLASS[level]}"><span class="mt-name">${escape(e.name)}</span><span class="mt-meta">${meta}</span><span class="badge">${escape(LEVEL_WORDS[level].machine)}</span></button>${sub ? `<p class="mc-sub">${sub}</p>` : ''}
-${e.games.length ? `<ul class="gs">${e.games.map((g) => gameTile(g, e, dirs)).join('')}</ul>` : ''}</article>`;
+<button class="mt ${LEVEL_CLASS[level]}"><span class="mt-top"><span class="mt-kind">${top}</span><span class="badge">${escape(LEVEL_WORDS[level].machine)}</span></span><span class="mt-name">${escape(e.name)}</span><span class="mt-meta">${escape(e.maker)}</span></button>
+${facts ? `<p class="mc-facts">${facts}</p>` : ''}${parts ? `<p class="mc-parts">${partsDescribed(e, dirs)} of ${plural(e.parts.length, 'part')} described</p>` : ''}${games ? `<p class="mc-sub">${games}</p>
+<ul class="gs">${e.games.map((g) => gameTile(g, e, dirs)).join('')}</ul>` : ''}</article>`;
 }
 
 // The entries not yet described whose parts are most described: the closest to being described.
@@ -403,7 +414,6 @@ function grid(input: SiteInput): string {
   const describedMachines = machinesTotal - t.machines.none;
   const runnableGames = gamesTotal - t.games.none;
   const made = input.machines.filter((m) => m.about && m.claims?.original);
-  const near = closest(input, 6);
   const kinds = KINDS.map((k) => {
     const entries = input.catalog.machines.filter((e) => e.kind === k);
     if (entries.length === 0) return '';
@@ -416,22 +426,18 @@ ${entries.map((e) => machineCard(e, input, dirs)).join('\n')}`;
 <ul class="gs">${made.map((m) => `<li><button class="g lm" data-dir="${m.name}">${escape(m.about!.name)}</button></li>`).join('')}</ul></article>` : '';
   const kindButtons = [...KINDS.filter((k) => input.catalog.machines.some((e) => e.kind === k)).map((k) => [k, KIND_WORDS[k][1]]), ...(made.length ? [['made', 'Made in UGM']] : [])];
   const decades = [...new Set(input.catalog.machines.flatMap((e) => (e.year !== null ? [Math.floor(e.year / 10) * 10] : [])))].sort();
-  return `<header class="page-head atlas-head"><p class="eyebrow">Progress</p><h1>Every machine, every game</h1>
-<p class="lede">Everything UGM could describe, as far as anyone has listed it: ${machinesTotal} machines, from consoles to the chips inside them, and ${gamesTotal + t.games.made} games. Each tile fills in as its description, its tests and its verification arrive. Pick one, and help fill it in.</p>
-<p class="actions"><a class="button primary" href="/contribute/">How to help</a><a class="button" href="#evidence">The evidence, claim by claim</a></p></header>
-<ul class="stats atlas-stats">
-<li><span class="stat-n">${describedMachines}</span><span class="stat-l">of ${machinesTotal} machines described</span></li>
-<li><span class="stat-n">${runnableGames}</span><span class="stat-l">of the ${gamesTotal} games made for these machines can run on a described one</span></li>
-<li><span class="stat-n">${t.machines.verified + t.games.verified}</span><span class="stat-l">machines and games verified</span></li>
-<li><span class="stat-n">${t.games.made}</span><span class="stat-l">games made in UGM</span></li>
-</ul>
-<div class="atlas-bars">
-<figure><figcaption>Machines</figcaption>${levelBar(t.machines, `Machines: ${SHOWN_LEVELS.map((l) => `${t.machines[l]} ${LEVEL_WORDS[l].machine.toLowerCase()}`).join(', ')}`)}</figure>
-<figure><figcaption>Games</figcaption>${levelBar(t.games, `Games: ${SHOWN_LEVELS.map((l) => `${t.games[l]} ${LEVEL_WORDS[l].game.toLowerCase()}`).join(', ')}`)}</figure>
-</div>
-${legendList()}
-<figure class="mosaic" id="mosaic" hidden><canvas id="mosaic-canvas" aria-label="Every tile of the grid, in order, coloured by its level"></canvas><figcaption id="mosaic-caption">Every tile below, one square each. Select a square to go to its tile.</figcaption></figure>
-${near.length ? `<section class="near" aria-labelledby="near"><h2 id="near">Closest to described</h2><p class="note">Machines not described yet, whose parts mostly are.</p><ul class="near-list">${near.map((e) => `<li><a href="#grid-${e.id}"><span class="near-name">${escape(e.name)}</span><span class="near-meta">${partsDescribed(e, dirs)} of ${plural(e.parts.length, 'part')} described${e.games.length ? ` · ${plural(e.games.length, 'game')} waiting` : ''}</span></a></li>`).join('')}</ul></section>` : ''}
+  const tallyLine = (counts: Record<Level, number>, words: Partial<Record<Level, string>>) =>
+    `<p class="tally-levels">${(['verified', 'tested', 'described'] as Level[]).filter((l) => counts[l] > 0).map((l) => `<span><span class="swatch ${LEVEL_CLASS[l]}" aria-hidden="true"></span>${counts[l]} ${escape(words[l] ?? LEVEL_WORDS[l].machine.toLowerCase())}</span>`).join('')}</p>`;
+  return `<header class="atlas-head">
+<div class="atlas-title"><p class="eyebrow">Progress</p><h1>Every machine, every game</h1>
+<p class="lede">Each tile below is a machine or a game that UGM could describe: ${machinesTotal} machines, from consoles to the chips inside them, and ${gamesTotal + t.games.made} games. Its colour shows how far it has come. Pick a tile, and help fill in the grid.</p>
+<p class="actions"><a class="button primary" href="/contribute/">How to help</a><a class="button" href="#evidence">See the evidence</a></p></div>
+<div class="atlas-tally">
+<figure class="tally"><figcaption><span class="tally-n">${describedMachines}</span><span class="tally-l">of ${machinesTotal} machines described</span></figcaption>${levelBar(t.machines, `Machines: ${SHOWN_LEVELS.map((l) => `${t.machines[l]} ${LEVEL_WORDS[l].machine.toLowerCase()}`).join(', ')}`)}${tallyLine(t.machines, {})}</figure>
+<figure class="tally"><figcaption><span class="tally-n">${runnableGames}</span><span class="tally-l">of ${gamesTotal} games can run in Play</span></figcaption>${levelBar(t.games, `Games: ${SHOWN_LEVELS.map((l) => `${t.games[l]} ${LEVEL_WORDS[l].game.toLowerCase()}`).join(', ')}`)}${tallyLine(t.games, { described: 'can run' })}</figure>
+<p class="tally-made"><span class="swatch lm" aria-hidden="true"></span>${plural(t.games.made, 'game')} made in UGM, ready to play</p>
+<details class="atlas-key"><summary>What the colours mean</summary>${legendList()}</details>
+</div></header>
 <div class="atlas-tools" id="atlas-tools" hidden>
 <p class="atlas-search"><input type="search" id="atlas-q" placeholder="Search machines and games" aria-label="Search machines and games" autocomplete="off" spellcheck="false"></p>
 <div class="atlas-row"><span class="atlas-label">Show</span><div class="toggles" role="group" aria-label="Levels">${[...SHOWN_LEVELS, 'made' as Level].map((l) => `<button class="toggle-chip" aria-pressed="true" data-level="${l}"><span class="swatch ${LEVEL_CLASS[l]}" aria-hidden="true"></span>${escape(LEVEL_WORDS[l].machine)}</button>`).join('')}</div></div>
