@@ -1,5 +1,5 @@
-// The script of the progress page's grid (web/site/pages.ts): searching, filtering and sorting its tiles, and a panel
-// that says what is known about a chosen tile, what it needs and how to help. The page is whole without it. It reads
+// The script of the progress page's grid (web/site/pages.ts): searching, filtering and sorting its tiles, a map of the
+// whole grid at the top, and a panel that says what is known about a chosen tile, what it needs and how to help. The page is whole without it. It reads
 // only the page, and the filters live in the page's address so that a view can be shared.
 
 import { KIND_WORDS, LEVEL_CLASS, LEVEL_WORDS, LEVELS, type Kind, type Level } from './grid.ts';
@@ -106,6 +106,7 @@ function apply(): void {
   }
   for (const h of heads) h.hidden = state.sort !== 'kind' || !cards.some((c) => c.kind === h.dataset.kind && !c.el.hidden);
   $('atlas-count').textContent = `${machines} ${machines === 1 ? 'machine' : 'machines'} and ${games} ${games === 1 ? 'game' : 'games'}`;
+  drawMap();
 }
 
 // The parts of a card that are described, as a share of its parts.
@@ -296,6 +297,85 @@ new IntersectionObserver(([e]) => { gridSeen = e.isIntersecting; placeJump(); })
 new MutationObserver(placeJump).observe(detail, { attributes: true, attributeFilter: ['hidden'] });
 // It does not focus the search, which would open a phone's keyboard over the filters.
 jump.addEventListener('click', () => tools.scrollIntoView({ block: 'start' }));
+
+// ----- the map of the whole grid ------------------------------------------------------------------------------------
+
+// Every tile of the grid as one small square, in the grid's order and coloured by its level; a tile that the filters
+// hide is faint. Pointing at a square names its tile, and selecting it shows the tile and opens its panel. On the first
+// drawing the squares fill in one after another, unless the person asks for reduced motion.
+const mapBox = $('minimap');
+const canvas = make('canvas', { className: 'minimap-canvas' });
+canvas.setAttribute('role', 'img');
+mapBox.append(canvas);
+// A square's side and the distance from one square to the next, in CSS pixels: smaller on a narrow screen, so that the
+// map stays short there.
+let CELL = 5;
+let PITCH = CELL + 1;
+let mapTiles: HTMLButtonElement[] = [];
+let mapColumns = 1;
+let filling = matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0;
+
+const shown = (tile: HTMLButtonElement): boolean => {
+  const card = cards.find((c) => c.el.contains(tile));
+  return !card?.el.hidden && !tile.parentElement?.hidden && !tile.classList.contains('dim');
+};
+const tileName = (tile: HTMLButtonElement) => (tile.classList.contains('g') ? tile.textContent : tile.querySelector('.mt-name')?.textContent) ?? '';
+
+function drawMap(): void {
+  mapTiles = [...atlas.querySelectorAll<HTMLButtonElement>('button.mt, button.g')];
+  const width = mapBox.clientWidth;
+  if (width === 0) return;
+  CELL = width < 480 ? 3 : 5;
+  PITCH = CELL + 1;
+  mapColumns = Math.max(1, Math.floor((width + 1) / PITCH));
+  const rows = Math.ceil(mapTiles.length / mapColumns);
+  const ratio = devicePixelRatio || 1;
+  canvas.style.width = `${mapColumns * PITCH - 1}px`;
+  canvas.style.height = `${rows * PITCH - 1}px`;
+  canvas.width = Math.round((mapColumns * PITCH - 1) * ratio);
+  canvas.height = Math.round((rows * PITCH - 1) * ratio);
+  const g = canvas.getContext('2d')!;
+  g.scale(ratio, ratio);
+  const css = getComputedStyle(document.documentElement);
+  const colour = new Map(LEVELS.map((l) => [l, css.getPropertyValue(`--${LEVEL_CLASS[l]}`).trim()]));
+  const until = Math.floor(filling * mapTiles.length);
+  mapTiles.forEach((tile, i) => {
+    const level = i < until ? levelOf(tile) : 'none';
+    g.globalAlpha = (level === 'none' ? 0.6 : 1) * (shown(tile) ? 1 : 0.18);
+    g.fillStyle = colour.get(level)!;
+    g.fillRect((i % mapColumns) * PITCH, Math.floor(i / mapColumns) * PITCH, CELL, CELL);
+  });
+  const filled = mapTiles.filter((t) => levelOf(t) !== 'none').length;
+  canvas.setAttribute('aria-label', `A map of the grid: ${filled} of ${mapTiles.length} tiles filled in`);
+}
+
+if (filling < 1) {
+  const start = performance.now();
+  const step = (now: number) => {
+    filling = Math.min(1, (now - start) / 1200);
+    drawMap();
+    if (filling < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+new ResizeObserver(() => drawMap()).observe(mapBox);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => drawMap());
+
+const tileAt = (e: MouseEvent): HTMLButtonElement | undefined => {
+  const r = canvas.getBoundingClientRect();
+  const col = Math.floor((e.clientX - r.left) / PITCH);
+  const row = Math.floor((e.clientY - r.top) / PITCH);
+  return col >= 0 && col < mapColumns ? mapTiles[row * mapColumns + col] : undefined;
+};
+canvas.addEventListener('mousemove', (e) => {
+  const tile = tileAt(e);
+  canvas.title = tile ? `${tileName(tile)}: ${tile.classList.contains('g') ? LEVEL_WORDS[levelOf(tile)].game : LEVEL_WORDS[levelOf(tile)].machine}` : '';
+  canvas.style.cursor = tile ? 'pointer' : 'default';
+});
+canvas.addEventListener('click', (e) => {
+  const tile = tileAt(e);
+  if (tile) reveal(tile);
+});
 
 // ----- start --------------------------------------------------------------------------------------------------------
 

@@ -330,19 +330,6 @@ export const directoryOf = (m: MachineClaims): Directory => ({ name: m.name, cla
 // The levels as the grid shows them, from the most done; `made` stands apart.
 const SHOWN_LEVELS: Level[] = ['verified', 'tested', 'described', 'none'];
 
-// A bar of counts by level, in the order of `levels`, drawn as inline SVG (the policy admits no style attribute).
-function levelBar(counts: Record<Level, number>, levels: readonly Level[], label: string): string {
-  const total = levels.reduce((n, l) => n + counts[l], 0) || 1;
-  let x = 0;
-  const segs = levels.filter((l) => counts[l] > 0).map((l) => {
-    const w = (counts[l] / total) * 1000;
-    const r = `<rect class="seg ${LEVEL_CLASS[l]}" x="${x.toFixed(1)}" width="${w.toFixed(1)}" height="16"><title>${counts[l]} ${escape(LEVEL_WORDS[l].machine.toLowerCase())}</title></rect>`;
-    x += w;
-    return r;
-  });
-  return `<svg class="level-bar" viewBox="0 0 1000 16" preserveAspectRatio="none" role="img" aria-label="${escape(label)}">${segs.join('')}</svg>`;
-}
-
 type Tallies = { machines: Record<Level, number>; games: Record<Level, number> };
 const zero = (): Record<Level, number> => ({ none: 0, described: 0, tested: 0, verified: 0, made: 0 });
 
@@ -413,10 +400,8 @@ function grid(input: SiteInput): string {
   // Every tile at once, machines and games together, from the most done; the tiles not yet begun come last.
   const all = zero();
   for (const l of LEVELS) all[l] = t.machines[l] + t.games[l];
-  const order: Level[] = ['verified', 'tested', 'described', 'made', 'none'];
-  const tiles = order.reduce((n, l) => n + all[l], 0);
+  const tiles = LEVELS.reduce((n, l) => n + all[l], 0);
   const filled = tiles - all.none;
-  const word = (l: Level) => (l === 'made' ? 'made in UGM' : LEVEL_WORDS[l].machine.toLowerCase());
   const made = input.machines.filter((m) => m.about && m.claims?.original);
   const kinds = KINDS.map((k) => {
     const entries = input.catalog.machines.filter((e) => e.kind === k);
@@ -432,17 +417,15 @@ ${entries.map((e) => machineCard(e, input, dirs)).join('\n')}`;
   const decades = [...new Set(input.catalog.machines.flatMap((e) => (e.year !== null ? [Math.floor(e.year / 10) * 10] : [])))].sort();
   return `<header class="atlas-head">
 <div class="atlas-title"><p class="eyebrow">Progress</p><h1>Every machine, every game, one language</h1>
-<p class="atlas-sub">How far UGM has come, one tile at a time. Each tile is a machine or a game.</p></div>
-<div class="atlas-meter">
-<p class="meter-line"><strong>${filled}</strong> of ${tiles} tiles filled in so far</p>
-${levelBar(all, order, `Tiles: ${order.map((l) => `${all[l]} ${word(l)}`).join(', ')}`)}
-<p class="tally-levels">${order.filter((l) => all[l] > 0).map((l) => `<span><span class="swatch ${LEVEL_CLASS[l]}" aria-hidden="true"></span>${all[l]} ${escape(word(l))}</span>`).join('')}</p>
-<p class="actions"><a class="button primary small" href="/contribute/">How to help</a><a class="button small" href="#evidence">See the evidence</a></p>
-<details class="atlas-key"><summary>What the colours mean</summary>${legendList()}</details>
-</div></header>
+<p class="atlas-sub">How far UGM has come, one tile at a time. Each tile is a machine or a game.</p>
+<p class="atlas-links"><a href="/contribute/">How to help</a><a href="#evidence">The evidence, claim by claim</a></p></div>
+<figure class="atlas-map"><figcaption><strong>${filled}</strong> of ${tiles} tiles filled in so far</figcaption>
+<div class="minimap" id="minimap"></div>
+<details class="atlas-key"><summary>What the colours mean</summary>${legendList()}</details></figure>
+</header>
 <div class="atlas-tools" id="atlas-tools" hidden>
 <p class="atlas-search"><input type="search" id="atlas-q" placeholder="Search machines and games" aria-label="Search machines and games" autocomplete="off" spellcheck="false"></p>
-<div class="atlas-row"><span class="atlas-label">Show</span><div class="toggles" role="group" aria-label="Levels">${[...SHOWN_LEVELS, 'made' as Level].map((l) => `<button class="toggle-chip" aria-pressed="true" data-level="${l}"><span class="swatch ${LEVEL_CLASS[l]}" aria-hidden="true"></span>${escape(LEVEL_WORDS[l].machine)}</button>`).join('')}</div></div>
+<div class="atlas-row"><span class="atlas-label">Show</span><div class="toggles" role="group" aria-label="Levels">${[...SHOWN_LEVELS, 'made' as Level].map((l) => `<button class="toggle-chip" aria-pressed="true" data-level="${l}"><span class="swatch ${LEVEL_CLASS[l]}" aria-hidden="true"></span>${escape(LEVEL_WORDS[l].machine)}<span class="chip-n">${all[l]}</span></button>`).join('')}</div></div>
 <div class="atlas-row"><span class="atlas-label">Kinds</span><div class="toggles" role="group" aria-label="Kinds">${kindButtons.map(([k, w]) => `<button class="toggle-chip" aria-pressed="false" data-kind="${k}">${escape(w)}</button>`).join('')}</div></div>
 <div class="atlas-row"><label class="field">Tiles <select id="atlas-show"><option value="all">All</option><option value="machines">Machines</option><option value="games">Games</option></select></label>
 <label class="field">Years <select id="atlas-era"><option value="">Any</option>${decades.map((d) => `<option value="${d}">${d}s</option>`).join('')}</select></label>

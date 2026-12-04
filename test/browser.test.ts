@@ -1076,7 +1076,7 @@ describe('the site', () => {
     await context.close();
   });
 
-  test('the progress grid names every tile, finds a game by search, keeps the search in its address, offers what the game needs, and leads from a machine\'s panel to its parts\' tiles', async () => {
+  test('the progress grid names every tile, finds a game by search, keeps the search in its address, offers what the game needs, and leads from a machine\'s panel to its parts\' tiles and from the map of the grid to a tile', async () => {
     const context = await technicalContext();
     const { page, errors } = await visit(context, 'progress/');
     await page.fill('#atlas-q', 'super mario bros 3');
@@ -1102,6 +1102,19 @@ describe('the site', () => {
     await page.locator('#atlas-detail a.part-chip').first().click();
     assert.equal(await page.isVisible('#grid-mos6502 button.mt'), true);
     assert.equal(await page.textContent('#detail-name'), await page.textContent('#grid-mos6502 .mt-name'));
+    await page.keyboard.press('Escape');
+    // Selecting a machine's square on the map of the whole grid shows its tile and opens its panel.
+    await page.goto(page.url().replace(/[?#].*$/, ''));
+    const at = await page.evaluate(() => {
+      const tiles = [...document.querySelectorAll('#atlas button.mt, #atlas button.g')];
+      const i = tiles.indexOf(document.querySelector('#grid-nes button.mt')!);
+      const width = document.getElementById('minimap')!.clientWidth;
+      const pitch = width < 480 ? 4 : 6; // as web/progress.ts draws it
+      const columns = Math.floor((width + 1) / pitch);
+      return { x: (i % columns) * pitch + 1, y: Math.floor(i / columns) * pitch + 1 };
+    });
+    await page.click('.minimap-canvas', { position: at });
+    assert.equal(await page.textContent('#detail-name'), await page.textContent('#grid-nes .mt-name'));
     // An address that names a tile opens its panel.
     await page.goto(new URL('#grid-nes', page.url().replace(/[?#].*$/, '')).href);
     await page.reload();

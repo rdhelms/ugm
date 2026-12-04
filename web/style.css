@@ -799,13 +799,15 @@ body.making #lens-panel { order: -1; }
 @media (min-width: 960px) { .atlas-head { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); } }
 .atlas-title h1 { font-size: clamp(30px, 2.6vw, 36px); }
 .atlas-sub { margin: 12px 0 0; max-width: 40em; color: var(--muted); font-size: 16px; line-height: 1.5; }
-.atlas-meter { display: grid; gap: 8px; }
-.meter-line { margin: 0; color: var(--muted); font-size: 14px; }
-.meter-line strong { color: var(--fg); font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.atlas-meter .level-bar { height: 10px; }
-.tally-levels { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; color: var(--muted); font-size: 12.5px; }
-.tally-levels > span { display: inline-flex; align-items: center; gap: 6px; }
-.atlas-meter .actions { margin: 6px 0 0; gap: 8px; }
+.atlas-links { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 10px 0 0; font-size: 14px; font-weight: 500; }
+.atlas-links a::after { content: " →"; }
+/* The map of the whole grid (web/progress.ts draws it): one square for each tile. */
+.atlas-map { margin: 0; display: grid; gap: 8px; }
+.atlas-map figcaption { color: var(--muted); font-size: 14px; }
+.atlas-map figcaption strong { color: var(--fg); font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.minimap { min-width: 0; }
+.minimap-canvas { display: block; }
+.chip-n { margin-left: 2px; opacity: 0.7; font-variant-numeric: tabular-nums; }
 .atlas-key { font-size: 13px; }
 .atlas-key summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 .atlas-key .level-legend { margin: 12px 0 0; grid-template-columns: minmax(0, 1fr); }
@@ -813,12 +815,6 @@ body.making #lens-panel { order: -1; }
   .atlas-head { gap: 18px; }
   .atlas-sub { font-size: 15px; }
 }
-.level-bar { display: block; width: 100%; height: 14px; border-radius: 7px; overflow: hidden; background: var(--surface-2); }
-.seg.l0 { fill: var(--surface-2); }
-.seg.l1 { fill: var(--l1); }
-.seg.l2 { fill: var(--l2); }
-.seg.l3 { fill: var(--l3); }
-.seg.lm { fill: var(--lm); }
 .swatch { display: inline-block; flex: none; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; }
 .swatch.l0 { border: 1.5px dashed var(--l0); }
 .swatch.l1 { background: var(--l1); }
