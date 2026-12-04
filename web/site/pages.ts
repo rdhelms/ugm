@@ -430,7 +430,7 @@ ${entries.map((e) => machineCard(e, input, dirs)).join('\n')}`;
   const tallyLine = (counts: Record<Level, number>, words: Partial<Record<Level, string>>) =>
     `<p class="tally-levels">${(['verified', 'tested', 'described'] as Level[]).filter((l) => counts[l] > 0).map((l) => `<span><span class="swatch ${LEVEL_CLASS[l]}" aria-hidden="true"></span>${counts[l]} ${escape(words[l] ?? LEVEL_WORDS[l].machine.toLowerCase())}</span>`).join('')}</p>`;
   return `<header class="atlas-head">
-<div class="atlas-title"><p class="eyebrow">Progress</p><h1>Every machine, every game</h1>
+<div class="atlas-title"><p class="eyebrow">Progress</p><h1>Every Machine, Every Game, One Language</h1>
 <p class="lede">Each tile below is a machine or a game that UGM could describe: ${machinesTotal} machines, from consoles to the chips inside them, and ${gamesTotal + t.games.made} games. Its colour shows how far it has come. Pick a tile, and help fill in the grid.</p>
 <p class="actions"><a class="button primary" href="/contribute/">How to help</a><a class="button" href="#evidence">See the evidence</a></p></div>
 <div class="atlas-tally">
