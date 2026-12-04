@@ -11,7 +11,7 @@ import { HOST_KINDS, sizeText, type HostKind, type Part, type viewsOf } from '..
 import { figureOf, type Graph } from '../drawing.ts';
 import { TIERS } from '../protocol.ts';
 import { directoryLevel, gameClaims, gameLevel, partsDescribed, type Catalog, type CatalogEntry, type Directory } from './catalog.ts';
-import { KIND_WORDS, KINDS, LEVEL_CLASS, LEVEL_WORDS, type Level } from '../grid.ts';
+import { KIND_WORDS, KINDS, LEVEL_CLASS, LEVEL_WORDS, LEVELS, type Level } from '../grid.ts';
 import { issueLink, REPOSITORY, TITLES } from '../issues.ts';
 
 export { REPOSITORY };
@@ -330,11 +330,11 @@ export const directoryOf = (m: MachineClaims): Directory => ({ name: m.name, cla
 // The levels as the grid shows them, from the most done; `made` stands apart.
 const SHOWN_LEVELS: Level[] = ['verified', 'tested', 'described', 'none'];
 
-// A bar of counts by level, drawn as inline SVG (the policy admits no style attribute).
-function levelBar(counts: Record<Level, number>, label: string): string {
-  const total = SHOWN_LEVELS.reduce((n, l) => n + counts[l], 0) || 1;
+// A bar of counts by level, in the order of `levels`, drawn as inline SVG (the policy admits no style attribute).
+function levelBar(counts: Record<Level, number>, levels: readonly Level[], label: string): string {
+  const total = levels.reduce((n, l) => n + counts[l], 0) || 1;
   let x = 0;
-  const segs = SHOWN_LEVELS.filter((l) => counts[l] > 0).map((l) => {
+  const segs = levels.filter((l) => counts[l] > 0).map((l) => {
     const w = (counts[l] / total) * 1000;
     const r = `<rect class="seg ${LEVEL_CLASS[l]}" x="${x.toFixed(1)}" width="${w.toFixed(1)}" height="16"><title>${counts[l]} ${escape(LEVEL_WORDS[l].machine.toLowerCase())}</title></rect>`;
     x += w;
@@ -410,10 +410,13 @@ function legendList(): string {
 function grid(input: SiteInput): string {
   const dirs = new Map(input.machines.map((m) => [m.name, directoryOf(m)]));
   const t = tallies(input);
-  const machinesTotal = SHOWN_LEVELS.reduce((n, l) => n + t.machines[l], 0);
-  const gamesTotal = SHOWN_LEVELS.reduce((n, l) => n + t.games[l], 0);
-  const describedMachines = machinesTotal - t.machines.none;
-  const runnableGames = gamesTotal - t.games.none;
+  // Every tile at once, machines and games together, from the most done; the tiles not yet begun come last.
+  const all = zero();
+  for (const l of LEVELS) all[l] = t.machines[l] + t.games[l];
+  const order: Level[] = ['verified', 'tested', 'described', 'made', 'none'];
+  const tiles = order.reduce((n, l) => n + all[l], 0);
+  const filled = tiles - all.none;
+  const word = (l: Level) => (l === 'made' ? 'made in UGM' : LEVEL_WORDS[l].machine.toLowerCase());
   const made = input.machines.filter((m) => m.about && m.claims?.original);
   const kinds = KINDS.map((k) => {
     const entries = input.catalog.machines.filter((e) => e.kind === k);
@@ -427,16 +430,14 @@ ${entries.map((e) => machineCard(e, input, dirs)).join('\n')}`;
 <ul class="gs">${made.map((m) => `<li><button class="g lm" data-dir="${m.name}">${escape(m.about!.name)}</button></li>`).join('')}</ul></article>` : '';
   const kindButtons = [...KINDS.filter((k) => input.catalog.machines.some((e) => e.kind === k)).map((k) => [k, KIND_WORDS[k][1]]), ...(made.length ? [['made', 'Made in UGM']] : [])];
   const decades = [...new Set(input.catalog.machines.flatMap((e) => (e.year !== null ? [Math.floor(e.year / 10) * 10] : [])))].sort();
-  const tallyLine = (counts: Record<Level, number>, words: Partial<Record<Level, string>>) =>
-    `<p class="tally-levels">${(['verified', 'tested', 'described'] as Level[]).filter((l) => counts[l] > 0).map((l) => `<span><span class="swatch ${LEVEL_CLASS[l]}" aria-hidden="true"></span>${counts[l]} ${escape(words[l] ?? LEVEL_WORDS[l].machine.toLowerCase())}</span>`).join('')}</p>`;
   return `<header class="atlas-head">
-<div class="atlas-title"><p class="eyebrow">Progress</p><h1>Every Machine, Every Game, One Language</h1>
-<p class="lede">Each tile below is a machine or a game that UGM could describe: ${machinesTotal} machines, from consoles to the chips inside them, and ${gamesTotal + t.games.made} games. Its colour shows how far it has come. Pick a tile, and help fill in the grid.</p>
-<p class="actions"><a class="button primary" href="/contribute/">How to help</a><a class="button" href="#evidence">See the evidence</a></p></div>
-<div class="atlas-tally">
-<figure class="tally"><figcaption><span class="tally-n">${describedMachines}</span><span class="tally-l">of ${machinesTotal} machines described</span></figcaption>${levelBar(t.machines, `Machines: ${SHOWN_LEVELS.map((l) => `${t.machines[l]} ${LEVEL_WORDS[l].machine.toLowerCase()}`).join(', ')}`)}${tallyLine(t.machines, {})}</figure>
-<figure class="tally"><figcaption><span class="tally-n">${runnableGames}</span><span class="tally-l">of ${gamesTotal} games can run in Play</span></figcaption>${levelBar(t.games, `Games: ${SHOWN_LEVELS.map((l) => `${t.games[l]} ${LEVEL_WORDS[l].game.toLowerCase()}`).join(', ')}`)}${tallyLine(t.games, { described: 'can run' })}</figure>
-<p class="tally-made"><span class="swatch lm" aria-hidden="true"></span>${plural(t.games.made, 'game')} made in UGM, ready to play</p>
+<div class="atlas-title"><p class="eyebrow">Progress</p><h1>Every machine, every game, one language</h1>
+<p class="atlas-sub">How far UGM has come, one tile at a time. Each tile is a machine or a game.</p></div>
+<div class="atlas-meter">
+<p class="meter-line"><strong>${filled}</strong> of ${tiles} tiles filled in so far</p>
+${levelBar(all, order, `Tiles: ${order.map((l) => `${all[l]} ${word(l)}`).join(', ')}`)}
+<p class="tally-levels">${order.filter((l) => all[l] > 0).map((l) => `<span><span class="swatch ${LEVEL_CLASS[l]}" aria-hidden="true"></span>${all[l]} ${escape(word(l))}</span>`).join('')}</p>
+<p class="actions"><a class="button primary small" href="/contribute/">How to help</a><a class="button small" href="#evidence">See the evidence</a></p>
 <details class="atlas-key"><summary>What the colours mean</summary>${legendList()}</details>
 </div></header>
 <div class="atlas-tools" id="atlas-tools" hidden>
@@ -685,7 +686,7 @@ ${parts.length ? `<section aria-labelledby="parts"><h3 id="parts">Parts, and the
 }
 
 // The home page's first sentence, which is also its description for search engines and link previews.
-const LEAD = 'One engine for playing, modifying, and making any game, past or future.';
+const LEAD = 'One language to describe every machine and every game.';
 
 export function homePage(input: SiteInput, policy: string): string {
   const readme = readReadme(input.readme);
@@ -697,7 +698,7 @@ export function homePage(input: SiteInput, policy: string): string {
   const latest = input.articles.slice(0, 3);
   const main = `<section class="hero"><div class="wrap">
 <h1 class="display">${readme.title.replace(/\s*(\([^()]+\))$/, ' <span class="muted">$1</span>')}</h1>
-<p class="hero-lede"><strong>${escape(LEAD)}</strong> Consoles, computers, and the games made in UGM are each written down as a description in one language, and UGM runs every description the same way. For each machine not made in UGM, tests that anyone can rerun show how closely UGM matches the original. You can use it in this browser now, with nothing to install.</p>
+<p class="hero-lede"><strong>${escape(LEAD)}</strong> Consoles, computers, the chips inside them, and the games made in UGM are each written down as a description in that language, and one engine runs every description the same way, for playing, modifying, and making games. For each machine not made in UGM, tests that anyone can rerun show how closely UGM matches the original. You can use it in this browser now, with nothing to install.</p>
 <p class="actions"><a class="button primary" href="/${APP}">Play</a><a class="button" href="#how">How it works</a><a class="button quiet" href="#technical">Technical details</a></p>
 </div></section>
 <section class="wrap" aria-labelledby="how"><h2 id="how" class="section-title">How it works</h2>
