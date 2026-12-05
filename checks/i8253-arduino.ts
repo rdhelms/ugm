@@ -15,8 +15,10 @@
 // each call (validate.ino, arduino_8253.cpp): v_set_mode writes the control word that build_command_byte makes,
 // v_write_counter writes the count's bytes in the order of its access, v_latch writes a latch command, v_ticks(n) gives
 // n clock pulses, v_set_gate sets the gate of counter 2 (the only gate the sketch drives), and pit_read_counter reads
-// the counter's bytes in the order of its access. pit_reset starts a new machine (the 8253 has no reset pin; a
-// description's power-on state stands for the state that the publisher's reset gave). delay passes no clock.
+// the counter's bytes in the order of its access. Each pin that the sketch sets is held for one tick of the description
+// (one clock of the bus) before the next step, as a write or a read is. pit_reset starts a new machine (the 8253 has no
+// reset pin; a description's power-on state stands for the state that the publisher's reset gave), whose gate pins
+// keep the levels the sketch drives. delay passes no clock.
 //
 // A branch whose condition is unknown (a comparison that only the publisher's chip decides) is not taken, and reading
 // past it refuses any call in it that would act on the chip, so the path through each test never depends on it.
@@ -35,16 +37,17 @@ const FILES = ['machines/i8253/i8253.ugm'];
 
 class Chip {
   private s!: Session;
-  private gates = 0;
+  private gates = 0; // the sketch sets its pins low before its tests
   private sources: Source[];
   constructor(sources: Source[]) {
     this.sources = sources;
     this.reset();
   }
+  // A new machine; the gate pins keep the levels that the sketch drives.
   reset(): void {
     this.s = new Session(elaborate(this.sources, 'i8253'));
-    this.gates = 0;
-    this.s.setInput('gate', 0n);
+    this.s.setInput('gate', BigInt(this.gates));
+    this.s.run(1);
   }
   private signal(name: string): number {
     this.s.machine.settle();
@@ -70,6 +73,7 @@ class Chip {
   gate(c: number, high: boolean): void {
     this.gates = high ? this.gates | (1 << c) : this.gates & ~(1 << c);
     this.s.setInput('gate', BigInt(this.gates));
+    this.s.run(1);
   }
   // One pulse of the clock, which the sketch gives all three counters.
   tick(): void {

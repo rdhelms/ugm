@@ -1,5 +1,28 @@
 {
   "machine": "i8255",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "htl8255-testbench-sections",
+      "subject": "i8255",
+      "statement": "Run as checks/i8255-htl8255.ts describes (the tester process of HTL8255's testbench interpreted by checks/vhdl-tester.ts, one tick of the description at each rising edge of its clock), the 8255 gives every value that the tester asserts in 6 of its 25 sections: the six whose control words set mode 0 (ports A, B and C as outputs and as inputs, port C's bits set and cleared through the control word, port C's halves set apart, port C read, and the section headed \"Test Mode1 Port A/B Input, PCH in, PCL out\", whose control word 8Ah is mode 0). The other 19 sections test the strobed transfers of mode 1 and the bidirectional port of mode 2 (their handshake lines, interrupts and port C's status bits), which this description does not have.",
+      "evidence": "corpus",
+      "source": {
+        "name": "HTL8255 (an 8255/82C55-compatible core in VHDL), its testbench",
+        "url": "https://github.com/htminuslab/HTL8255/blob/2f6a4a51027dbc961d47931d6821684f8ec56e1b/testbench/htl8255_tri_tester.vhd",
+        "revision": "2f6a4a51027dbc961d47931d6821684f8ec56e1b",
+        "licence": "MIT",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/htminuslab/HTL8255/blob/2f6a4a51027dbc961d47931d6821684f8ec56e1b/README.md"
+        }
+      },
+      "check": "i8255-htl8255",
+      "expect": {
+        "unit": "section",
+        "total": 25,
+        "passing": 6
+      }
+    }
+  ]
 }

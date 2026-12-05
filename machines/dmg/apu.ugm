@@ -1,6 +1,7 @@
 // The Game Boy (DMG) audio processing unit, described dot by dot.
 //
-// Sources: the Pan Docs ("Audio", "Audio Registers", "Audio Details").
+// Sources: the Pan Docs ("Audio", "Audio Registers", "Audio Details", including its "Obscure Behavior"), and the
+// timing of channel 3's wave RAM reads that blargg's dmg_sound tests require (checks/game-boy-test-roms.ts).
 //
 // Four channels: two pulse channels (the first with a frequency sweep), a wave channel playing 32 4-bit samples
 // from wave RAM, and a noise channel driven by a linear-feedback shift register. A frame sequencer, clocked when
@@ -9,7 +10,7 @@
 // the DAC is off); NR51 routes the channels to the left and right outputs and NR50 scales each by 1 to 8.
 //
 // The outputs `left` and `right` are signed samples; `strobe` is 1 once every 64 dots (65536 samples a second).
-// Not described: the analog high-pass filter, the VIN input, and the reads of wave RAM while channel 3 plays.
+// Not described: the analog high-pass filter and the VIN input.
 //
 // COLOR = 1 gives the Game Boy Color's APU, which also answers PCM12 (FF76: the 4-bit outputs of channels 2 and 1,
 // in bits 7..4 and 3..0) and PCM34 (FF77: channels 4 and 3).
@@ -32,6 +33,9 @@ component dmg_apu(COLOR: u1 = 0) {
   // The duty patterns of the pulse channels, one bit per step, step 0 in bit 0.
   const DUTY: u8[4] = [0x80, 0x81, 0xE1, 0x7E];
   const NOISE_DIVISOR: u8[8] = [8, 16, 32, 48, 64, 80, 96, 112];
+  const WAVE_TRIGGER_DELAY: u14 = 6; // dots by which a trigger delays channel 3's first step
+  const WAVE_WINDOW: u3 = 2; // see wave_access
+  const WAVE_RETRIGGER: u14 = 2; // see retrigger_wave
 
   // FF10-FF2F as the boot program leaves them (Pan Docs, "Power Up Sequence"): it powers the APU, routes every
   // channel to the left output and channels 1 and 2 to the right (NR51 = F3), at volume 8 on both (NR50 = 77),
@@ -49,6 +53,7 @@ component dmg_apu(COLOR: u1 = 0) {
   reg power: u1 = 1;
   reg last_bit12: u1;
   reg sequencer: u3;
+  reg skip_step: u1; // 1: the next fall of bit 12 does not step the frame sequencer
   reg sample_phase: u6;
 
   // Per channel (0 pulse 1, 1 pulse 2, 2 wave, 3 noise).
@@ -61,10 +66,12 @@ component dmg_apu(COLOR: u1 = 0) {
   reg duty_step2: u3;
   reg wave_position: u5;
   reg wave_sample: u4;
+  reg wave_age: u3; // dots since channel 3 last read wave RAM, up to 7
   reg lfsr: u15 = 0x7FFF;
   reg sweep_enabled: u1;
   reg sweep_timer: u4;
   reg shadow: u11;
+  reg sweep_negated: u1; // 1 when a sweep calculation has subtracted since channel 1 was last triggered
 
   comb {
     rdata = read_value();
@@ -81,6 +88,9 @@ component dmg_apu(COLOR: u1 = 0) {
       return cat(digital(3), digital(2));
     }
     if addr[7:4] >= 3 {
+      if on[2] == 1 {
+        return wave_access() == 1 ? wave[wave_position[4:1]] : 0xFF;
+      }
       return wave[addr[3:0]];
     }
     let k: u5 = addr[4:0] - 0x10;
@@ -153,9 +163,20 @@ component dmg_apu(COLOR: u1 = 0) {
     }
   }
 
+  // While channel 3 plays, the processor's accesses to wave RAM reach the byte that the channel last read: on the
+  // CGB always, on the DMG only in the dots in which the channel itself reads wave RAM (other reads give FF and
+  // other writes are lost).
+  fn wave_access() -> u1 {
+    return COLOR == 1 || wave_age < WAVE_WINDOW;
+  }
+
   proc write_register() {
     if addr[7:4] >= 3 {
-      wave[addr[3:0]] = wdata;
+      if on[2] == 0 {
+        wave[addr[3:0]] = wdata;
+      } else if wave_access() == 1 {
+        wave[wave_position[4:1]] = wdata;
+      }
     } else {
       let k: u5 = addr[4:0] - 0x10;
       if k == 0x16 {
@@ -165,20 +186,53 @@ component dmg_apu(COLOR: u1 = 0) {
           }
           for ch: u3 in 0..4 {
             on[ch[1:0]] = 0;
+            // the CGB also clears the length counters; the DMG keeps them
+            if COLOR == 1 {
+              length[ch[1:0]] = 0;
+            }
           }
         }
+        if wdata[7] == 1 && power == 0 {
+          // powering up resets the frame sequencer so that its next step is step 0; when bit 12 of the system
+          // counter is 1 then, the next fall of bit 12 is skipped
+          sequencer = 7;
+          skip_step = counter[12];
+        }
         power = wdata[7];
-      } else if power == 1 || k == 0x01 || k == 0x06 || k == 0x0B || k == 0x10 {
+      } else if power == 0 {
+        // while the APU is off, the DMG still loads the length counters (and nothing else) from NRx1
+        if COLOR == 0 {
+          match k {
+            0x01 => { length[0] = 64 - zext(wdata[5:0], 9); }
+            0x06 => { length[1] = 64 - zext(wdata[5:0], 9); }
+            0x0B => { length[2] = 256 - zext(wdata, 9); }
+            0x10 => { length[3] = 64 - zext(wdata[5:0], 9); }
+            _ => { }
+          }
+        }
+      } else {
+        let old: u8 = regs[k];
         regs[k] = wdata;
         match k {
           0x01 => { length[0] = 64 - zext(wdata[5:0], 9); }
           0x06 => { length[1] = 64 - zext(wdata[5:0], 9); }
           0x0B => { length[2] = 256 - zext(wdata, 9); }
           0x10 => { length[3] = 64 - zext(wdata[5:0], 9); }
-          0x04 => { if wdata[7] == 1 { trigger(0); } }
-          0x09 => { if wdata[7] == 1 { trigger(1); } }
-          0x0E => { if wdata[7] == 1 { trigger(2); } }
-          0x13 => { if wdata[7] == 1 { trigger(3); } }
+          0x00 => {
+            // ending subtraction after a sweep calculation has subtracted turns channel 1 off
+            if old[3] == 1 && wdata[3] == 0 && sweep_negated == 1 {
+              on[0] = 0;
+            }
+          }
+          0x04 => { control(0, old, wdata); }
+          0x09 => { control(1, old, wdata); }
+          0x0E => {
+            if wdata[7] == 1 {
+              retrigger_wave();
+            }
+            control(2, old, wdata);
+          }
+          0x13 => { control(3, old, wdata); }
           _ => { }
         }
         // a DAC turned off turns its channel off
@@ -191,12 +245,52 @@ component dmg_apu(COLOR: u1 = 0) {
     }
   }
 
+  // A write of NRx4. In the first half of a length period (the frame sequencer's next step does not clock the length
+  // counters; also while a fall of bit 12 is to be skipped), enabling the length counter clocks it once, and a
+  // trigger that reloads a length counter of 0 while the length counter is enabled loads it with one less than the
+  // maximum.
+  proc control(ch: u2, old: u8, v: u8) {
+    let first_half: u1 = sequencer[0] == 0 || skip_step == 1;
+    if first_half == 1 && old[6] == 0 && v[6] == 1 && length[ch] != 0 {
+      length[ch] = length[ch] - 1;
+      if length[ch] == 0 && v[7] == 0 {
+        on[ch] = 0;
+      }
+    }
+    if v[7] == 1 {
+      trigger(ch);
+      if length[ch] == 0 {
+        length[ch] = ch == 2 ? 256 : 64;
+        if v[6] == 1 && first_half == 1 {
+          length[ch] = length[ch] - 1;
+        }
+      }
+    }
+  }
+
+  // On the DMG, a trigger of channel 3 while the channel is reading wave RAM rewrites the start of wave RAM: byte 0
+  // with the byte being read when it is one of bytes 0-3, otherwise bytes 0-3 with the four bytes, aligned, that
+  // hold it.
+  proc retrigger_wave() {
+    if COLOR == 0 && on[2] == 1 && timer[2] <= WAVE_RETRIGGER {
+      let next: u5 = wave_position + 1;
+      let at: u4 = next[4:1];
+      if at[3:2] == 0 {
+        wave[0] = wave[at];
+      } else {
+        for i: u3 in 0..4 {
+          wave[i[1:0]] = wave[cat(at[3:2], i[1:0])];
+        }
+      }
+    }
+  }
+
   proc trigger(ch: u2) {
     on[ch] = dac_on(ch);
-    if length[ch] == 0 {
-      length[ch] = ch == 2 ? 256 : 64;
-    }
     timer[ch] = step_dots(ch);
+    if ch == 2 {
+      timer[2] = timer[2] + WAVE_TRIGGER_DELAY;
+    }
     let env: u8 = ch == 0 ? regs[0x02] : (ch == 1 ? regs[0x07] : regs[0x11]);
     volume[ch] = env[7:4];
     envelope_timer[ch] = env[2:0];
@@ -208,11 +302,15 @@ component dmg_apu(COLOR: u1 = 0) {
     }
     if ch == 0 {
       shadow = period(0);
+      sweep_negated = 0;
       let pace: u3 = regs[0x00][6:4];
       sweep_timer = pace == 0 ? 8 : zext(pace, 4);
       sweep_enabled = pace != 0 || regs[0x00][2:0] != 0;
-      if regs[0x00][2:0] != 0 && sweep_next()[11] == 1 {
-        on[0] = 0;
+      if regs[0x00][2:0] != 0 {
+        sweep_negated = regs[0x00][3];
+        if sweep_next()[11] == 1 {
+          on[0] = 0;
+        }
       }
     }
   }
@@ -245,6 +343,7 @@ component dmg_apu(COLOR: u1 = 0) {
       sweep_timer = pace == 0 ? 8 : zext(pace, 4);
       if sweep_enabled == 1 && pace != 0 {
         let next: u12 = sweep_next();
+        sweep_negated = sweep_negated | regs[0x00][3];
         if next[11] == 1 {
           on[0] = 0;
         } else if regs[0x00][2:0] != 0 {
@@ -281,11 +380,16 @@ component dmg_apu(COLOR: u1 = 0) {
 
   tick {
     sample_phase = sample_phase + 1;
+    if wave_age != 7 {
+      wave_age = wave_age + 1;
+    }
     if write == 1 {
       write_register();
     }
     let bit12: u1 = counter[12];
-    if power == 1 && last_bit12 == 1 && bit12 == 0 {
+    if power == 1 && last_bit12 == 1 && bit12 == 0 && skip_step == 1 {
+      skip_step = 0;
+    } else if power == 1 && last_bit12 == 1 && bit12 == 0 {
       sequencer = sequencer + 1;
       if sequencer[0] == 0 {
         clock_length();
@@ -307,6 +411,7 @@ component dmg_apu(COLOR: u1 = 0) {
           0 => { duty_step1 = duty_step1 + 1; }
           1 => { duty_step2 = duty_step2 + 1; }
           2 => {
+            wave_age = 0;
             wave_position = wave_position + 1;
             let b: u8 = wave[wave_position[4:1]];
             wave_sample = wave_position[0] == 0 ? b[7:4] : b[3:0];
