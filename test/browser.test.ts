@@ -990,11 +990,11 @@ describe('making a new game in the browser', () => {
     return n;
   });
 
-  test('renames a game made from a template by typing its words, which the running game shows at once and keeps', async () => {
+  for (const [template, title0] of [['hop', '        HOP'], ['vault', '       VAULT']] as const) test(`renames a game made from ${template} by typing its words, which the running game shows at once and keeps`, async () => {
     const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     const page = await context.newPage();
     await page.goto(`${server.url}play/`);
-    await page.click('.card[data-template="hop"]');
+    await page.click(`.card[data-template="${template}"]`);
     await page.waitForURL(/\?work=[0-9a-f]{16}$/);
     await ready(page);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
@@ -1003,7 +1003,7 @@ describe('making a new game in the browser', () => {
     const before = await title();
     await page.selectOption('#lens', 'words');
     const name = page.locator('#lens-editor label:has(.lens-name:text-is("name")) input');
-    assert.equal(await name.inputValue(), '        HOP');
+    assert.equal(await name.inputValue(), title0);
     await name.fill('      MY GAME');
     await page.waitForFunction((was) => Array.from((document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 160, 8).data).join() !== was, before);
     // Kept with the game: opened again, the field and the screen show the new name.

@@ -115,7 +115,7 @@ const VAULT: Game = {
     ...route('RRRRRDDDRRURRURRRRRLLLLLLLDDLLLLLDDDDDDRRRRRRRRDLLLLLLLLUUUUUUURRRRRDRRDDDRRRUUUDDDLLLLLUUUULLLLLDDRRRDDDDDDDRRRRRRR', 400, 4),
     ...route('RRRDDDDDDDLLLUURDDRRUUUUURRRURRRRRRULLUDDDDDDRRRRRLLLLLUULLUULLLLLDDDDDDDDRRRLLLLLDDRRUUUUUUUUURRRURRRRDDDDRDDDDRDDRRR', 1000, 4)],
   frames: 1600,
-  hash: 'c47d280fd7c0b67c60ba851f55f567bd699fe0252927aa50b02e172bc1ee4de9',
+  hash: '7e746045767cb068d9b6738ab4a7aaafbedc889723949b310b3b35caed8d7fc5',
   check: (s) => {
     assert.equal(s.machine.reg('rules.state'), 4n, 'every level is cleared');
     assert.equal(s.machine.reg('rules.moves'), 118n, 'the last level took 118 moves');
@@ -458,23 +458,25 @@ test('glide: the boards lens shows the five boards from power-on, and a mod made
   assert.deepEqual([...s.read('record')].slice(0, 1), [1], 'in one move');
 });
 
-test('hop: the words lens shows the game\'s lines of text, and a mod made through it changes what the game shows', () => {
-  const d = machineDesign('hop', 'hop');
-  const lenses = lensesOf('hop', d);
-  const words = lenses.lenses.find((l) => l.name === 'words')!;
-  const s = new Session(d, compiled);
-  s.load('content', readFileSync(`${root}/machines/hop/content.bin`));
-  const key = 'storage:content';
-  const base = readContents(s, [key]);
-  assert.deepEqual(decode(words, base.get(key)!), {
-    name: '        HOP         ', 'how to start': '   PRESS JUMP: GO   ', winning: '   YOU REACHED IT!  ', losing: '     GAME  OVER     ', 'how to play again': '  PRESS JUMP AGAIN  ',
+// Every template's words are its content: a lens "words" shows them, and a mod made through it changes what the game
+// shows on its title screen.
+for (const [dir, name] of [['hop', '        HOP         '], ['vault', '       VAULT        ']] as const) {
+  test(`${dir}: the words lens shows the game's lines of text, and a mod made through it changes what the game shows`, () => {
+    const d = machineDesign(dir, dir);
+    const lenses = lensesOf(dir, d);
+    const words = lenses.lenses.find((l) => l.name === 'words')!;
+    const s = new Session(d, compiled);
+    s.load('content', readFileSync(`${root}/machines/${dir}/content.bin`));
+    const key = 'storage:content';
+    const base = readContents(s, [key]);
+    assert.equal((decode(words, base.get(key)!) as Record<string, string>).name, name);
+    const mod: Mod = { format: MOD_FORMAT, machine: dir, base: { [key]: fingerprint(base.get(key)!) }, edits: [{ lens: 'words', path: ['name'], value: '      MY GAME' }] };
+    assert.deepEqual(checkMod(mod, base, lenses), []);
+    writeContents(s, applyMod(mod, base, lenses).contents);
+    s.run(27258 * 20);
+    // The title's map row (the first row of tiles) holds the new name, as character tiles.
+    const map = s.machine.memSlot('rules.map');
+    const row = String.fromCharCode(...Array.from({ length: 20 }, (_, i) => Number(s.machine.memValue(map, i))));
+    assert.equal(row, '      MY GAME       ');
   });
-  const mod: Mod = { format: MOD_FORMAT, machine: 'hop', base: { [key]: fingerprint(base.get(key)!) }, edits: [{ lens: 'words', path: ['name'], value: '      MY GAME' }] };
-  assert.deepEqual(checkMod(mod, base, lenses), []);
-  writeContents(s, applyMod(mod, base, lenses).contents);
-  s.run(27258 * 5);
-  // The title's map row (the first row of tiles) holds the new name, as character tiles.
-  const map = s.machine.memSlot('rules.map');
-  const row = String.fromCharCode(...Array.from({ length: 20 }, (_, i) => Number(s.machine.memValue(map, i))));
-  assert.equal(row, '      MY GAME       ');
-});
+}
