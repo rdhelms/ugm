@@ -8,10 +8,11 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { compiledIndex, compiledModules, machines, machinesModule, servedSite, siteInput } from '../web/build.ts';
-import { servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
+import { LICENCES, servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
+import type { Derived } from '../web/listing.ts';
 import { blankFloppy, writeFile } from '../web/fat.ts';
 import { sha256 } from '../src/sha256.ts';
 import { APP, declaredPolicy, SCRIPTED, scriptedPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
@@ -226,4 +227,55 @@ test('the rule of served media rejects a file not pinned, a licence UGM does not
   assert.deepEqual(servedProblems('m', medium([part({})]), read), ['served m: BIN/TOOL.COM is held by 0 parts, not 1']);
   assert.deepEqual(servedProblems('m', medium([part({ holds: ['KERNEL.SYS', 'BIN/TOOL.COM', 'GONE.SYS'] }), tool]), read), ['served m: BIN/TOOL.COM is held by 2 parts, not 1', 'served m: a part holds GONE.SYS, which the disk does not']);
   assert.deepEqual(servedProblems('m', medium([part({ bootSector: false }), tool]), read), ['served m: not exactly one part holds the boot sector']);
+});
+
+// The reasons a machine's attribution of the works its descriptions derive from falls short; empty when none. A
+// description's comments that say "derived from" or name a licence UGM knows cite a third-party work, and then the
+// machine's about.json lists the work in derivedFrom, under every licence the comments name. Each entry's licence is
+// one UGM knows, and its licence text is a file under licences/ that holds that licence's text.
+function derivedProblems(machine: string, comments: string, derived: Derived[], read: (path: string) => string | null): string[] {
+  const out: string[] = [];
+  const named = Object.keys(LICENCES).filter((id) => new RegExp(`(^|[^\\w-])${id.replace(/[.+]/g, '\\$&')}($|[^\\w-])`).test(comments));
+  if ((/\bderived from\b/i.test(comments) || named.length > 0) && derived.length === 0) out.push(`${machine}: its descriptions cite a third-party work, and its about.json has no derivedFrom entry`);
+  for (const id of named) if (derived.length > 0 && !derived.some((d) => d.licence === id)) out.push(`${machine}: its descriptions name ${id}, and no derivedFrom entry is under it`);
+  for (const d of derived) {
+    const licence = LICENCES[d.licence];
+    if (!licence) { out.push(`${machine}: ${d.name}: UGM knows no licence "${d.licence}"`); continue; }
+    const text = d.licenceText.startsWith('licences/') ? read(d.licenceText) : null;
+    if (text === null) out.push(`${machine}: ${d.name}: ${d.licenceText} is not a file under licences/`);
+    else if (!licence.phrases.every((p) => text.includes(p))) out.push(`${machine}: ${d.name}: ${d.licenceText} does not hold the text of ${licence.name}`);
+  }
+  return out;
+}
+
+const readRepository = (path: string) => (existsSync(join(root, path)) ? readFileSync(join(root, path), 'utf8') : null);
+
+test('every machine whose descriptions derive from a third-party work lists it, with a licence UGM knows and its licence text', () => {
+  const dir = join(root, 'machines');
+  const problems: string[] = [];
+  let entries = 0;
+  for (const m of readdirSync(dir).filter((d) => existsSync(join(dir, d, 'about.json'))).sort()) {
+    const comments = readdirSync(join(dir, m)).filter((f) => f.endsWith('.ugm')).sort()
+      .flatMap((f) => readFileSync(join(dir, m, f), 'utf8').split('\n').filter((l) => l.trimStart().startsWith('//'))).join('\n');
+    const derived = (JSON.parse(readFileSync(join(dir, m, 'about.json'), 'utf8')) as { derivedFrom?: Derived[] }).derivedFrom ?? [];
+    entries += derived.length;
+    problems.push(...derivedProblems(m, comments, derived, readRepository));
+  }
+  assert.deepEqual(problems, []);
+  assert.ok(entries > 0);
+});
+
+test('the rule of derived works rejects a citation without an entry, a licence named without an entry under it, a licence UGM does not know, and a missing or wrong licence text', () => {
+  const mit = 'Permission is hereby granted, free of charge, ... The above copyright notice and this permission notice shall be included ...';
+  const read = (p: string) => ({ 'licences/x-MIT.txt': mit, 'licences/x-other.txt': 'other' } as Record<string, string>)[p] ?? null;
+  const entry = (over: Partial<Derived>): Derived => ({ name: 'X', url: 'u', revision: 'r', licence: 'MIT', notice: 'n', licenceText: 'licences/x-MIT.txt', ...over });
+  assert.deepEqual(derivedProblems('m', '// Derived from X (MIT, revision r)', [entry({})], read), []);
+  assert.deepEqual(derivedProblems('m', '// An original description.', [], read), []);
+  assert.deepEqual(derivedProblems('m', '// Derived from X.', [], read), ['m: its descriptions cite a third-party work, and its about.json has no derivedFrom entry']);
+  assert.deepEqual(derivedProblems('m', '// From X (BSD-3-Clause).', [], read), ['m: its descriptions cite a third-party work, and its about.json has no derivedFrom entry']);
+  assert.deepEqual(derivedProblems('m', '// Derived from X (MIT) and Y (BSD-3-Clause).', [entry({})], read), ['m: its descriptions name BSD-3-Clause, and no derivedFrom entry is under it']);
+  assert.deepEqual(derivedProblems('m', '// Derived from X.', [entry({ licence: 'Proprietary' })], read), ['m: X: UGM knows no licence "Proprietary"']);
+  assert.deepEqual(derivedProblems('m', '// Derived from X.', [entry({ licenceText: 'licences/gone.txt' })], read), ['m: X: licences/gone.txt is not a file under licences/']);
+  assert.deepEqual(derivedProblems('m', '// Derived from X.', [entry({ licenceText: 'machines/m/x-MIT.txt' })], read), ['m: X: machines/m/x-MIT.txt is not a file under licences/']);
+  assert.deepEqual(derivedProblems('m', '// Derived from X.', [entry({ licenceText: 'licences/x-other.txt' })], read), ['m: X: licences/x-other.txt does not hold the text of the MIT License']);
 });

@@ -2,8 +2,9 @@
 // exit. A key opens one door; a crate moves when pushed onto bare floor. Each level counts its moves.
 //
 // Everything a maker draws or tunes is the game's content (content.bin, a host media), not its rules, and lenses.json
-// shows it: the palette, the tiles, what each tile is, the levels, the numbers, and the words. The rules read the content in
-// every frame, so a change to it shows at once on the title screen, and in play from the next level or retry.
+// shows it: the palette, the tiles, what each tile is, the levels, the numbers, the words, and the sounds. The rules
+// read the content in every frame, so a change to it shows at once on the title screen, and in play from the next
+// level or retry.
 //
 // Buttons (bits of `buttons`): 0 left, 1 right, 2 up, 3 down, 4 start, 5 start the level again.
 
@@ -88,13 +89,17 @@ component vault_rules {
   //   LEVELS   3 levels, each 16 rows of 20 tile numbers; numbers from 32 to 126 show the font's characters
   //   WORDS    6 lines of text, 20 characters each: the game's name, how to start, the two status lines (whose digits
   //            the rules write), what clearing a level says, and what clearing every level says
-  mem content: u8[2188];
+  //   SOUNDS   notes, each the number of semitones above C1 (0: a rest): the note of a step, of a bump, where the sound
+  //            of taking something starts (it rises two semitones a frame for 8 frames), and the 6 notes of the tune at
+  //            the end of a level
+  mem content: u8[2197];
   const PALETTE: u16 = 0;
   const TILES: u16 = 48;
   const KINDS: u16 = 1072;
   const NUMBERS: u16 = 1104;
   const LEVELS: u16 = 1108;
   const WORDS: u16 = 2068;
+  const SOUNDS: u16 = 2188;
 
   const FLOOR: u8 = 0;
   const WALL: u8 = 1;
@@ -137,8 +142,16 @@ component vault_rules {
   const CLEARED: u8 = 4;
   const FINISHED: u8 = 5;
 
-  // The tune at the end of a level: a note of NOTE_STEP for every 8 frames.
-  const TUNE: u8[6] = [48, 52, 55, 60, 55, 60];
+
+  // The step of note n of NOTE_STEP (semitones above C1), or of its highest note for any n above it.
+  fn note(n: u16) -> u16 {
+    return NOTE_STEP[n < 96 ? n : 95];
+  }
+
+  // Note i of the tune at the end of a level: one for every 8 frames of `song`.
+  fn tune(i: u16) -> u8 {
+    return content[SOUNDS + 3 + i];
+  }
 
   fn number(i: u16) -> u8 {
     return content[NUMBERS + i];
@@ -185,17 +198,17 @@ component vault_rules {
     color = colour(color_index);
 
     wave0 = TRIANGLE;
-    step0 = NOTE_STEP[40];
-    volume0 = step;
+    step0 = note(zext(content[SOUNDS], 16));
+    volume0 = content[SOUNDS] == 0 ? 0 : step;
     wave1 = SQUARE;
-    step1 = NOTE_STEP[19];
-    volume1 = bump;
+    step1 = note(zext(content[SOUNDS + 1], 16));
+    volume1 = content[SOUNDS + 1] == 0 ? 0 : bump;
     wave2 = SQUARE;
-    step2 = NOTE_STEP[64 + zext(8 - chime, 8) * 2];
-    volume2 = chime;
+    step2 = note(zext(content[SOUNDS + 2], 16) + zext(8 - chime, 16) * 2);
+    volume2 = content[SOUNDS + 2] == 0 ? 0 : chime;
     wave3 = SQUARE;
-    step3 = NOTE_STEP[TUNE[(47 - zext(song, 8)) / 8]];
-    volume3 = song == 0 ? 0 : 6;
+    step3 = note(zext(tune((47 - zext(song, 16)) / 8), 16));
+    volume3 = song == 0 || tune((47 - zext(song, 16)) / 8) == 0 ? 0 : 6;
   }
 
   // ----- the game, once per frame -------------------------------------------------------------------------------
