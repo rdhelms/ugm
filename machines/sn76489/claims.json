@@ -1,5 +1,66 @@
 {
   "machine": "sn76489",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "matches-mame-sn76496",
+      "subject": "sn76489",
+      "statement": "On the reference interpreter, all 24 runs of checks/sn76489-mame.ts (12 for each variant, the SN76489A and Sega's PSG: tones, periods 0, 1 and 0x3FF, attenuations, the noise at each rate in both modes, writes of a second byte alone, and random writes, each run beginning by writing every register) give, after every step, exactly the output that MAME's sn76489a_device and segapsg_device give for them.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's SN76496 family (src/devices/sound/sn76496.cpp), driven by test/sn76489-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/sn76496.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": { "kind": "generated-by-implementation", "from": "MAME's sn76496.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/sn76496.cpp" }
+      },
+      "check": "sn76489-mame",
+      "expect": { "unit": "run", "total": 24, "passing": 24 }
+    },
+    {
+      "id": "matches-mame-sn76496-compiled",
+      "subject": "sn76489",
+      "statement": "On the compiled tier (src/compile.ts), all 24 runs of checks/sn76489-mame.ts (12 for each variant, the SN76489A and Sega's PSG: tones, periods 0, 1 and 0x3FF, attenuations, the noise at each rate in both modes, writes of a second byte alone, and random writes, each run beginning by writing every register) give, after every step, exactly the output that MAME's sn76489a_device and segapsg_device give for them.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's SN76496 family (src/devices/sound/sn76496.cpp), driven by test/sn76489-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/sn76496.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": { "kind": "generated-by-implementation", "from": "MAME's sn76496.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/sn76496.cpp" }
+      },
+      "check": "sn76489-mame-compiled",
+      "expect": { "unit": "run", "total": 24, "passing": 24 }
+    },
+    {
+      "id": "matches-mame-sn76496-closure",
+      "subject": "sn76489",
+      "statement": "On the closure tier (src/closure.ts), all 24 runs of checks/sn76489-mame.ts (12 for each variant, the SN76489A and Sega's PSG: tones, periods 0, 1 and 0x3FF, attenuations, the noise at each rate in both modes, writes of a second byte alone, and random writes, each run beginning by writing every register) give, after every step, exactly the output that MAME's sn76489a_device and segapsg_device give for them.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's SN76496 family (src/devices/sound/sn76496.cpp), driven by test/sn76489-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/sn76496.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": { "kind": "generated-by-implementation", "from": "MAME's sn76496.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/sn76496.cpp" }
+      },
+      "check": "sn76489-mame-closure",
+      "expect": { "unit": "run", "total": 24, "passing": 24 }
+    },
+    {
+      "id": "matches-mame-sn76496-wasm",
+      "subject": "sn76489",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 24 runs of checks/sn76489-mame.ts (12 for each variant, the SN76489A and Sega's PSG: tones, periods 0, 1 and 0x3FF, attenuations, the noise at each rate in both modes, writes of a second byte alone, and random writes, each run beginning by writing every register) give, after every step, exactly the output that MAME's sn76489a_device and segapsg_device give for them.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's SN76496 family (src/devices/sound/sn76496.cpp), driven by test/sn76489-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/sn76496.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": { "kind": "generated-by-implementation", "from": "MAME's sn76496.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/sn76496.cpp" }
+      },
+      "check": "sn76489-mame-wasm",
+      "expect": { "unit": "run", "total": 24, "passing": 24 }
+    }
+  ]
 }
