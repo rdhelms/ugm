@@ -4,7 +4,8 @@
 //
 // Source: MAME's tms9928a.cpp and 315_5124.cpp (BSD-3-Clause, revision mame0270), whose choices this description
 // follows: the TMS9918A's modes 0..3 and sprites as tms9928a.cpp draws them, and everything about Sega's VDPs as
-// 315_5124.cpp does. Evidence: checks/tms9918-mame.ts compares the TMS9918A (SEGA = 0) with tms9928a.cpp.
+// 315_5124.cpp does. Evidence: checks/tms9918-mame.ts compares the TMS9918A (SEGA = 0) with tms9928a.cpp, and
+// checks/sega315-5124-mame.ts the 315-5124 (SEGA = 1) with 315_5124.cpp.
 //
 // One tick is one cycle of the processor's clock, two thirds of a pixel's clock: a line of 342 pixels is 228 ticks.
 // `line` counts the lines of a frame from the first line of the picture: the picture (HEIGHT lines: 192, or 224 or
@@ -53,8 +54,10 @@
 //   x 32 at (register 2 bits 3..2) * 0x1000 + 0x700), 2 bytes an entry: tile (bits 8..0), flips (9, 10), palette
 //   (11), priority (12). A tile is 32 bytes, 4 bytes a row, one of each bit plane, bit 7 leftmost. Register 8
 //   scrolls it right (not lines 0..15 when register 0 bit 6 is 1); register 9, latched at line 0, scrolls it up
-//   modulo 224 rows (256 in the taller modes; not columns 24..31 when register 0 bit 7 is 1); the pixels left of
-//   the first whole column take colour 0. Sprites: 64 entries at (register 5 bits 6..1) * 0x100 (Y at +n, X and
+//   modulo 224 rows (256 in the taller modes; not tile columns 24..31, counted from the first whole column, when
+//   register 0 bit 7 is 1); the pixels left of the first whole column take CRAM entry 0x10 or 0x00 by bit 1 of the
+//   colour of pixel 4 of tile 0x100 in the row before the one that the first whole column's tile shows (MAME's rule,
+//   which follows the Master System on sverx's test program). Sprites: 64 entries at (register 5 bits 6..1) * 0x100 (Y at +n, X and
 //   tile at +0x80 + 2n); Y = 0xD0 ends the list in the 192-line mode; a sprite of Y (Y above 239 counting as Y -
 //   256) is on lines Y + 1 to Y + 8 (16 with register 1 bit 1, which also makes the tile even; doubled with
 //   register 1 bit 0, in height for the first 8 found and in width for the first 4, or 8 with REVISION = 1); at
@@ -70,8 +73,7 @@
 //   4..0 take the number of the last entry examined (the one that does not fit, or the one that ends the list, or
 //   31), unless bit 6 is set; with SEGA = 1 they take MAME's function of the number of the one that does not fit.
 //
-// Not described: the colour left of the first column that MAME takes from tile 0x100; the timing of accesses to
-// VRAM; the border; the external video input.
+// Not described: the timing of accesses to VRAM; the border; the external video input.
 component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
   in mode: u1;
   in rd: u1;
@@ -340,7 +342,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
       if m4 == 1 {
         var pc: u5 = 0;
         if x >= zext(xs[2:0], 9) {
-          let column: u5 = x[7:3];
+          let column: u5 = (x - zext(xs[2:0], 9))[7:3]; // the tile column, counted from the first whole one
           let ys: u8 = reg0[7] == 1 && column >= 24 ? 0 : yscroll;
           let sum: u9 = zext(y, 9) + zext(ys, 9);
           let r: u8 = height == 192 && sum >= 224 ? (sum - 224)[7:0] : sum[7:0];
@@ -359,6 +361,22 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
           let p: u4 = cat((vram[pat2 + 3] >> b)[0], (vram[pat2 + 2] >> b)[0], (vram[pat + 1] >> b)[0], (vram[pat] >> b)[0]);
           pc = cat(e[11], p);
           front = e[12] == 1 && p != 0;
+        } else {
+          // left of the first whole column: CRAM entry 0x10 or 0x00, as bit 1 of the colour of pixel 4 of tile 0x100
+          // gives it, in the row before the row that the first whole column's tile shows on this line (MAME's rule,
+          // which follows the Master System on sverx's test program)
+          let sum: u9 = zext(y, 9) + zext(yscroll, 9);
+          let r: u8 = height == 192 && sum >= 224 ? (sum - 224)[7:0] : sum[7:0];
+          var row: u14 = zext(cat(r[7:3], 6'b0), 14);
+          if REVISION == 0 && reg2[0] == 0 {
+            row = row & 0x3BFF;
+          }
+          let first: u5 = 0 - xs[7:3];
+          let entry: u14 = name4 + row + zext(cat(first, 1'b0), 14);
+          let flip: u1 = vram[entry + 1][2];
+          let tr: u3 = flip == 1 ? 7 - r[2:0] : r[2:0];
+          let before: u3 = tr - 1;
+          pc = vram[0x2000 + zext(cat(before, 2'b01), 14)][3] == 1 ? 5'h10 : 5'h00;
         }
         if spr_line[x[7:0]] == stamp && front == 0 {
           pc = spr_colour[x[7:0]];
