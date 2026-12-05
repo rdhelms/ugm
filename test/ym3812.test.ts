@@ -2,7 +2,8 @@
 // make: ymfm's YM3812 (https://github.com/aaronsgiles/ymfm, BSD-3-Clause), whose sources at the check's revision are
 // fetched at test time, pinned by SHA-256 and never stored in this repository, and compiled with
 // test/ym3812-oracle.cpp by the host's C++ compiler, gives for each of the check's runs exactly the bytes whose
-// SHA-256 the check records. Also checked: the ROM tables against their formulas, and the timers against the
+// SHA-256 the check records, and so for each run in card time, which the checks of the AdLib and the Sound Blaster
+// give through each card's ports. Also checked: the ROM tables against their formulas, and the timers against the
 // application manual's periods.
 
 import { test } from './part.ts';
@@ -12,7 +13,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Session, sha256 } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
-import { heard, RUNS, YMFM_HEARD, YMFM_REVISION, type Command } from '../checks/ym3812-ymfm.ts';
+import { heard, inCardTime, RUNS, YMFM_CARD_HEARD, YMFM_HEARD, YMFM_REVISION, type Command } from '../checks/ym3812-ymfm.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
 
@@ -76,6 +77,13 @@ test('ymfm\'s YM3812 gives, for each run of checks/ym3812-ymfm.ts, the bytes who
   if (!exe) return t.skip('this host has no C++ compiler');
   assert.equal(RUNS.length, YMFM_HEARD.length);
   RUNS.forEach(([name, commands], k) => assert.equal(sha256(ymfm(exe, commands)), YMFM_HEARD[k], name));
+});
+
+test('ymfm\'s YM3812 gives, for each run of checks/ym3812-ymfm.ts in card time, the bytes whose SHA-256 the check records', async (t) => {
+  const exe = await oracle();
+  if (!exe) return t.skip('this host has no C++ compiler');
+  assert.equal(RUNS.length, YMFM_CARD_HEARD.length);
+  RUNS.forEach(([name, commands], k) => assert.equal(sha256(ymfm(exe, inCardTime(commands))), YMFM_CARD_HEARD[k], name));
 });
 
 test('the YM3812\'s timers overflow after 80 us (4 samples) times 256 less timer 1\'s count and 320 us (16 samples) times 256 less timer 2\'s, as the application manual gives them, and set their flags and the interrupt', () => {

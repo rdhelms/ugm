@@ -149,6 +149,117 @@ export function heard(s: Session, commands: Command[]): Uint8Array {
   return Uint8Array.from(out);
 }
 
+// A card in an 8-bit slot that holds the chip (machines/adlib, machines/soundblaster) makes a sample in one tick of
+// every 96 and takes a register's two port writes in 4 ticks, so at most 23 registers can be written between two
+// samples. A run in card time is the run with a sample put in after every 23rd register written since the last sample;
+// ymfm's bytes for each run in card time have their own hashes (YMFM_CARD_HEARD).
+const WRITES_PER_SAMPLE = 23;
+export function inCardTime(commands: Command[]): Command[] {
+  const out: Command[] = [];
+  let written = 0;
+  for (const c of commands) {
+    if (typeof c === 'number') {
+      out.push(c);
+      if (c > 0) written = 0;
+      continue;
+    }
+    if (written === WRITES_PER_SAMPLE) {
+      out.push(1);
+      written = 0;
+    }
+    out.push(c);
+    written++;
+  }
+  return out;
+}
+
+// The SHA-256 of ymfm's bytes for each run of RUNS in card time.
+export const YMFM_CARD_HEARD: string[] = [
+  "d63c5267c23bb144ef1cd3a273fbcf951f53511ad4cd54b4f4225befa26c63c0",
+  "71e041bc3b0be2603f12dec5af7d2c4af9b8dc6f0f193199cc47473232338c35",
+  "d409181f05f2c0018eb1f80d43cc45b4c2266b2c7d1e187dc135fd23de3f2003",
+  "e2a6b47c2069d1857bc3030652e1c1a461a6ccf379a828d194b1fdbeea2fe452",
+  "14166ea3b749ad3611fbe9fdb0570a7f3893b0cb912f656e5753542b5a6ee4f3",
+  "368e89c7f860f1f72a64ebfe5111dc920e71096312d087e1d47565e7aba1de66",
+  "30fe0f088dcf6aa092c90b2306fc17cb674683d9db345879af020f69bb224250",
+  "0a2746e88f70539a420fb5ce0dd26bd7c6c72b8bfa0e449b3ab534e8f3a3f6d1",
+  "78df42b3d52e40976ad5f27fc71cc2d36a50cb939bac8ad5a1bd48b4b22511d4",
+  "18b2a02736d438c1807d0a7a4c718a3b6a1940cb4f2de8a58275c10323aa9ba1",
+  "83201644014015ff24765f3dd5feccb9a3dba09bec43ff7b42dc82c5ad5a57f0",
+  "e0cd15098d60d6e0b1437702d318a6fc90ac870cc75aaf30be8daa21faa8884e",
+  "0c7b91e22da1327d69a96220db2862784a38e5b58ddee46ffbb3c4470bad0faa",
+  "5a2bf4488de069653654cc166e85ef959082a7a20600bc992f96e1d6a66d9a6a",
+  "dab73ea95acceb36854827d358b83099213b36200c720129099ab54c578b57ee",
+  "bfb73bfe55456124b466c2b38aa31c70506cf2b1219d93b47c665e1a3047b4da",
+];
+
+// What a card gives for a run in card time, driven through its bus: each register by a write of its number to the
+// card's address port and then of its value to the data port, each write on a tick in which the card makes no sample;
+// each sample is the card's level output in a tick in which it makes one, and the status byte is what the card puts
+// on the bus for a read of its address port then.
+export function cardHeard(s: Session, commands: Command[], ports: [number, number], levelOutput: string): Uint8Array {
+  const out: number[] = [];
+  const sampling = (): boolean => {
+    s.machine.settle();
+    return s.machine.signal('sample') === 1n;
+  };
+  const tick = () => {
+    const sample = sampling();
+    s.run(1);
+    if (!sample) return false;
+    s.setInput('addr', BigInt(ports[0]));
+    s.machine.settle();
+    const level = Number(s.machine.signal(levelOutput));
+    out.push(level & 0xFF, level >> 8, Number(s.machine.signal('dout')));
+    return true;
+  };
+  const put = (port: number, v: number) => {
+    s.setInput('addr', BigInt(port));
+    s.setInput('data', BigInt(v));
+    s.setInput('iow', 1n);
+    if (sampling()) throw new Error('a write would fall in a tick in which the card makes a sample');
+    tick();
+    s.setInput('iow', 0n);
+    tick();
+  };
+  for (const c of commands) {
+    if (typeof c !== 'number') {
+      put(ports[0], c[0]);
+      put(ports[1], c[1]);
+      continue;
+    }
+    for (let n = 0; n < c;) if (tick()) n++;
+  }
+  return Uint8Array.from(out);
+}
+
+// RUNS in card time through a card's ports: `ports` gives each pair of address and data ports at which the check runs
+// every run. The unit of the result is one run at one pair of ports.
+export function cardYmfm(id: string, machine: string, files: string[], root: string, ports: [number, number][], levelOutput: string, tier?: Tier): Check {
+  const hex = (p: number) => `${p.toString(16).toUpperCase()}h`;
+  return {
+    id,
+    machine,
+    async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+      const design = elaborate(await Promise.all(files.map(async (file) => ({ file, text: await env.text(file) }))), root);
+      const items: ItemResult[] = [];
+      for (const pair of ports) {
+        RUNS.forEach(([name, commands], k) => {
+          const unit = `${name}, at ${hex(pair[0])} and ${hex(pair[1])}`;
+          if (units && !units.includes(unit)) return;
+          const s = new Session(design, tier);
+          s.setInput('ior', 0n);
+          s.setInput('iow', 0n);
+          const got = sha256(cardHeard(s, inCardTime(commands), pair, levelOutput));
+          const ok = got === YMFM_CARD_HEARD[k];
+          items.push({ id: unit, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [`SHA-256 ${got}; ymfm's ${YMFM_CARD_HEARD[k]}`] });
+        });
+      }
+      return { check: id, unit: 'run', items };
+    },
+  };
+}
+
 export function ym3812Ymfm(id: string, tier?: Tier): Check {
   return {
     id,
@@ -172,3 +283,8 @@ export const ym3812YmfmReference = ym3812Ymfm('ym3812-ymfm');
 export const ym3812YmfmCompiled = ym3812Ymfm('ym3812-ymfm-compiled', compiled);
 export const ym3812YmfmClosure = ym3812Ymfm('ym3812-ymfm-closure', closures);
 export const ym3812YmfmWasm = ym3812Ymfm('ym3812-ymfm-wasm', wasm);
+
+// The corpus in card time through the AdLib's ports and through both pairs of the Sound Blaster's FM ports.
+const CHIP = 'machines/ym3812/ym3812.ugm';
+export const adlibYmfm = cardYmfm('adlib-ymfm', 'adlib', ['machines/adlib/adlib.ugm', CHIP], 'adlib_card', [[0x388, 0x389]], 'level', compiled);
+export const soundBlasterYmfm = cardYmfm('soundblaster-ymfm', 'soundblaster', ['machines/soundblaster/soundblaster.ugm', CHIP], 'sound_blaster', [[0x228, 0x229], [0x388, 0x389]], 'fm_level', compiled);
