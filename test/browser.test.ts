@@ -443,7 +443,7 @@ describe('the consoles in the browser', () => {
         const wasm = await load('/play/src/wasm.js');
         await wasm.prepareWasm(design);
         const s = new core.Session(design, wasm.wasm);
-        s.load('cartridge', Uint8Array.from(program));
+        s.load(c.storage, Uint8Array.from(program));
         s.run(c.frame * 30);
         (window as unknown as { run: (ms: number) => number }).run = (ms) => {
           const start = performance.now();
@@ -455,7 +455,7 @@ describe('the consoles in the browser', () => {
           return ticks;
         };
         return Number(design.host.clock.num) / Number(design.host.clock.den);
-      }, { c: { root: c.root, dir: c.dir, frame: c.frame }, program: [...c.program()] });
+      }, { c: { root: c.root, dir: c.dir, frame: c.frame, storage: c.storage ?? 'cartridge' }, program: [...c.program()] });
       const run = () => page.evaluate(() => (window as unknown as { run: (ms: number) => number }).run(2000));
       const before = await threadTime();
       const ticks = await run();
