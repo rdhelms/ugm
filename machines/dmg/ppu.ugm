@@ -8,14 +8,15 @@
 // 144..153 are vertical blanking (mode 1).
 //
 // Drawing (mode 3) runs a background fetcher and a pixel shifter. The fetcher reads a tile number, then the
-// tile's two bytes for the line, 2 dots each, and pushes the 8 pixels into the background FIFO once that is empty.
-// Each dot the shifter takes one pixel from the FIFO. The line's first tile is fetched twice: the first time
-// (starting 2 dots before STAT reads mode 3), its 8 pixels are shifted out undrawn, at positions 0..7; then the
-// first SCX mod 8 pixels are dropped and the others are drawn, at positions 8..167. A position is an object X
-// coordinate. When the window starts, the FIFO is cleared and the fetcher starts over on the window's tiles. When
-// an object's X is the position of the next pixel, the shifter waits until the fetcher holds a tile's bytes, then
-// for the 6 dots in which the object's bytes are fetched, and the object's pixels are merged into the object FIFO
-// where it is transparent. So drawing takes 172 dots, plus SCX mod 8, plus 6 if the window starts, plus 6 to 11 for
+// tile's two bytes for the line, each with the registers as they are in the dot of its read (see FETCH_LEN), and
+// pushes the 8 pixels into the background FIFO once that is empty. Each dot the shifter takes one pixel from the
+// FIFO. The line's first tile is fetched twice: the first time (its bytes held 4 dots into drawing), its 8 pixels
+// are shifted out undrawn, at positions 0..7; then the first SCX mod 8 pixels are dropped and the others are drawn,
+// at positions 8..167. A position is an object X coordinate. When the window starts, the FIFO is cleared and the
+// fetcher starts over on the window's tiles. When an object's X is the position of the next pixel, the shifter
+// waits until the fetcher is 2 dots from holding a tile's bytes, then for the 6 dots in which the object's bytes are
+// fetched (while the background fetcher waits), and the object's pixels are merged into the object FIFO where it is
+// transparent. So drawing takes 172 dots, plus SCX mod 8, plus 6 if the window starts, plus 6 to 11 for
 // each object (as the Pan Docs give it, and as the mooneye test suite's intr_2_mode0_timing_sprites measures).
 //
 // The processor's accesses: reads of the PPU's addresses are answered in `rdata`; a write takes effect in the tick
@@ -103,14 +104,18 @@ component dmg_ppu(COLOR: u1 = 0) {
   // not give this alignment: it is fitted to blargg's oam_bug tests 4-scanline_timing and 5-timing_bug (in
   // checks/game-boy-test-roms.ts), which pass with 1 and fail with 0 and with -1.
   const OAM_BUG_ROW: u5 = 1;
-  // The dots of a tile fetch (1..6) in which the fetcher reads the tile number and the tile's low byte; the high
-  // byte is read in dot 6.
   // Drawing in line 0 starts this many dots earlier than in other lines, relative to the STAT interrupt of mode 2 (as
   // the Mealybug Tearoom Tests' line_0_fix, which takes 4 dots less in line 0, compensates, while the mooneye test
   // suite's intr_1_2_timing measures that interrupt as in other lines).
   const LINE0_EARLY: u9 = 4;
-  const NUMBER_READ: u3 = 2;
-  const LOW_READ: u3 = 4;
+  // A tile fetch takes FETCH_LEN dots after the push of the previous tile: the fetcher reads the tile number in its dot
+  // NUMBER_READ, the low byte in dot LOW_READ and the high byte in dot FETCH_LEN, and then holds the bytes until the
+  // background FIFO is empty. These are fitted to the Mealybug Tearoom Tests on the CGB (m3_scy_change,
+  // m3_lcdc_bg_map_change and the others whose writes fall between the reads), which match with them; the DMG's
+  // results match those of reads 2 dots later still, which this description does not yet give.
+  const FETCH_LEN: u4 = 8;
+  const NUMBER_READ: u4 = 4;
+  const LOW_READ: u4 = 6;
   mem screen: u24[23040]; // 160 x 144 pixels, 0xRRGGBB
 
   // The ® sign that the boot program leaves in VRAM as tile 0x19, one byte a row (bit plane 0; plane 1 is 0),
@@ -161,7 +166,7 @@ component dmg_ppu(COLOR: u1 = 0) {
   reg lx: u8; // pixels drawn so far
   reg hidden: u4; // pixels of the line's first fetched tile still to shift out undrawn, at positions 0..7
   reg drop: u3; // pixels still to drop for SCX
-  reg fetch_dots: u3; // dots spent in the current tile fetch; 6: its bytes are held
+  reg fetch_dots: u4; // dots spent in the current tile fetch; FETCH_LEN: its bytes are held
   reg fetch_x: u5; // the tile column the fetcher reads next
   reg fetch_first: u1; // 1 until the line's first tile is pushed the first time
   reg fetch_tile_no: u8; // the tile number that the fetcher read
@@ -557,9 +562,12 @@ component dmg_ppu(COLOR: u1 = 0) {
     lx = 0;
     hidden = 8;
     drop = 0; // set from SCX when the second fetch has its bytes (fetch_plane)
-    fetch_dots = 2; // the first fetch started 2 dots before STAT reads mode 3, as VRAM closes from dot 77
+    fetch_dots = FETCH_LEN - 4; // the first fetch's bytes are held 4 dots into drawing
     fetch_x = scx[7:3];
     fetch_number();
+    if FETCH_LEN - 4 >= LOW_READ {
+      fetch_lo = fetch_plane(0);
+    }
     fetch_first = 1;
     bg_count = 0;
     obj_lo = 0;
@@ -598,7 +606,7 @@ component dmg_ppu(COLOR: u1 = 0) {
     if waiting == 0 && window == 0 && window_y_hit == 1 && lcdc[5] == 1 && wx <= 166 && hidden == 0 && drop == 0 && window_here == 1 {
       window = 1;
       bg_count = 0;
-      fetch_dots = 0;
+      fetch_dots = FETCH_LEN - 6; // the window's first fetch takes 6 dots
       fetch_x = 0;
       waiting = 1;
     }
@@ -608,22 +616,22 @@ component dmg_ppu(COLOR: u1 = 0) {
     // the fetcher, which waits while an object is fetched
     var ready: u1 = 0;
     if obj_fetch == 0 {
-      if fetch_dots != 6 {
+      if fetch_dots != FETCH_LEN {
         fetch_dots = fetch_dots + 1;
         if fetch_dots == NUMBER_READ {
           fetch_number();
         } else if fetch_dots == LOW_READ {
           fetch_lo = fetch_plane(0);
-        } else if fetch_dots == 6 {
+        } else if fetch_dots == FETCH_LEN {
           fetch_hi = fetch_plane(1);
-          if fetch_first == 0 && hidden != 0 && lx == 0 {
-            // the line's second fetch: the pixels to drop for SCX are taken from SCX now (as the Mealybug Tearoom
-            // Tests' m3_scx_low_3_bits shows: a write 6 dots into drawing takes effect, one 10 dots in does not)
-            drop = scx[2:0];
-          }
+        }
+        if fetch_dots == FETCH_LEN - 2 && fetch_first == 0 && hidden != 0 && lx == 0 {
+          // in the line's second fetch, the pixels to drop for SCX are taken from SCX (as the Mealybug Tearoom
+          // Tests' m3_scx_low_3_bits shows: a write 6 dots into drawing takes effect, one 10 dots in does not)
+          drop = scx[2:0];
         }
       }
-      if fetch_dots == 6 {
+      if fetch_dots == FETCH_LEN {
         ready = 1;
         if bg_count == 0 {
           bg_lo = fetch_lo;
@@ -639,8 +647,9 @@ component dmg_ppu(COLOR: u1 = 0) {
         }
       }
     }
-    // an object's fetch starts once the fetcher holds a tile's bytes (or has just pushed them), and takes 6 dots
-    if obj_fetch == 0 && obj != 15 && ready == 1 {
+    // an object's fetch starts once the fetcher is 2 dots from holding a tile's bytes (or holds them, or has just
+    // pushed them), and takes 6 dots
+    if obj_fetch == 0 && obj != 15 && (ready == 1 || fetch_dots >= FETCH_LEN - 2) {
       obj_slot = obj;
       obj_fetch = 1;
     } else if obj_fetch != 0 {
