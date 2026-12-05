@@ -38,7 +38,11 @@ test('every lens of every machine keeps the lens laws on generated contents and 
     for (const lens of lenses.lenses) {
       const next = generator(0x1e45 + lens.name.length);
       for (let trial = 0; trial < 300; trial++) {
-        const content = Uint8Array.from({ length: sizes.get(lens.name)! }, () => next() & 0xff);
+        // Four bytes of content from each number of the generator.
+        const size = sizes.get(lens.name)!;
+        const words = new Uint32Array(Math.ceil(size / 4));
+        for (let i = 0; i < words.length; i++) words[i] = next();
+        const content = new Uint8Array(words.buffer, 0, size);
         const value = generate(lens, next);
         const edited = encode(lens, value, content);
         const what = `${dir} lens "${lens.name}", trial ${trial}`;

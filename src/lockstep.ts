@@ -113,7 +113,15 @@ function outputDifferences(oa: RunOutput, ob: RunOutput): string[] {
 
 function sameBytes(x: Uint8Array, y: Uint8Array): boolean {
   if (x.length !== y.length) return false;
-  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  let i = 0;
+  if (x.byteOffset % 4 === 0 && y.byteOffset % 4 === 0) {
+    // Four bytes at a time, then the rest one by one.
+    const a = new Uint32Array(x.buffer, x.byteOffset, x.length >>> 2);
+    const b = new Uint32Array(y.buffer, y.byteOffset, x.length >>> 2);
+    for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return false;
+    i = a.length * 4;
+  }
+  for (; i < x.length; i++) if (x[i] !== y[i]) return false;
   return true;
 }
 

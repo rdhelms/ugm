@@ -66,7 +66,6 @@ const inPart = (name: string): boolean => selected === null || partOf(name, sele
 // The holds are files in LOCKS: `exclusive` (a directory holding the file of its holder's process id) and one file
 // `s-<pid>-<n>` for each shared hold; the holds of a process that has ended are removed by whoever finds them.
 const LOCKS = new URL('../.cache/test-locks/', import.meta.url);
-const EXCLUSIVE = new URL('exclusive', LOCKS);
 const POLL_MS = 50;
 let holds = 0;
 
@@ -79,56 +78,66 @@ const alive = (pid: number): boolean => {
   }
 };
 
-// Whether a process other than this one holds the exclusive hold; removes the hold of a process that has ended.
-function exclusiveHeld(): boolean {
-  let pid: number;
-  try {
-    pid = Number(readdirSync(EXCLUSIVE)[0]);
-  } catch {
-    return false;
-  }
-  if (Number.isInteger(pid) && pid > 0 && !alive(pid)) {
-    rmSync(EXCLUSIVE, { recursive: true, force: true });
-    return false;
-  }
-  return pid !== process.pid; // a directory still without its pid file is held
-}
+// The holds kept in the directory `locks` (a URL ending in "/"); the tests' own are in LOCKS, and a check of the holds
+// themselves keeps its own elsewhere, so that it waits for no test.
+export function holdsIn(locks: URL): { shared(): Promise<() => void>; exclusive(): Promise<() => void> } {
+  const EXCLUSIVE = new URL('exclusive', locks);
 
-export async function shared(): Promise<() => void> {
-  mkdirSync(LOCKS, { recursive: true });
-  const file = new URL(`s-${process.pid}-${holds++}`, LOCKS);
-  for (;;) {
-    while (exclusiveHeld()) await sleep(POLL_MS);
-    writeFileSync(file, '');
-    if (!exclusiveHeld()) return () => rmSync(file, { force: true });
-    unlinkSync(file);
-  }
-}
-
-export async function exclusive(): Promise<() => void> {
-  mkdirSync(LOCKS, { recursive: true });
-  for (;;) {
+  // Whether a process other than this one holds the exclusive hold; removes the hold of a process that has ended.
+  function exclusiveHeld(): boolean {
+    let pid: number;
     try {
-      mkdirSync(EXCLUSIVE);
-      writeFileSync(new URL(`exclusive/${process.pid}`, LOCKS), '');
-      break;
+      pid = Number(readdirSync(EXCLUSIVE)[0]);
     } catch {
-      exclusiveHeld(); // removes a hold whose process has ended
+      return false;
+    }
+    if (Number.isInteger(pid) && pid > 0 && !alive(pid)) {
+      rmSync(EXCLUSIVE, { recursive: true, force: true });
+      return false;
+    }
+    return pid !== process.pid; // a directory still without its pid file is held
+  }
+
+  async function shared(): Promise<() => void> {
+    mkdirSync(locks, { recursive: true });
+    const file = new URL(`s-${process.pid}-${holds++}`, locks);
+    for (;;) {
+      while (exclusiveHeld()) await sleep(POLL_MS);
+      writeFileSync(file, '');
+      if (!exclusiveHeld()) return () => rmSync(file, { force: true });
+      unlinkSync(file);
+    }
+  }
+
+  async function exclusive(): Promise<() => void> {
+    mkdirSync(locks, { recursive: true });
+    for (;;) {
+      try {
+        mkdirSync(EXCLUSIVE);
+        writeFileSync(new URL(`exclusive/${process.pid}`, locks), '');
+        break;
+      } catch {
+        exclusiveHeld(); // removes a hold whose process has ended
+        await sleep(POLL_MS);
+      }
+    }
+    for (;;) {
+      const others = readdirSync(locks).filter((f) => f.startsWith('s-')).filter((f) => {
+        const pid = Number(f.split('-')[1]);
+        if (pid === process.pid) return false; // a test of this process that encloses this one
+        if (alive(pid)) return true;
+        rmSync(new URL(f, locks), { force: true });
+        return false;
+      });
+      if (others.length === 0) return () => rmSync(EXCLUSIVE, { recursive: true, force: true });
       await sleep(POLL_MS);
     }
   }
-  for (;;) {
-    const others = readdirSync(LOCKS).filter((f) => f.startsWith('s-')).filter((f) => {
-      const pid = Number(f.split('-')[1]);
-      if (pid === process.pid) return false; // a test of this process that encloses this one
-      if (alive(pid)) return true;
-      rmSync(new URL(f, LOCKS), { force: true });
-      return false;
-    });
-    if (others.length === 0) return () => rmSync(EXCLUSIVE, { recursive: true, force: true });
-    await sleep(POLL_MS);
-  }
+
+  return { shared, exclusive };
 }
+
+export const { shared, exclusive } = holdsIn(LOCKS);
 
 // The test's function, run while it holds a hold of the given kind.
 function holding(kind: () => Promise<() => void>, rest: unknown[]): unknown[] {

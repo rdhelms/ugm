@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { exclusive, partOf, selectedPart, test } from './part.ts';
+import { holdsIn, partOf, selectedPart, test } from './part.ts';
 import { root } from './load.ts';
 
 test('every test file declares its tests and suites through part.ts', () => {
@@ -59,11 +59,17 @@ test('CI runs each part of the division once, and npm test runs every test', () 
 
 test('a measuring test\'s exclusive hold waits for the shared holds of tests in other processes, keeps new ones from starting, and passes over those of processes that have ended', async () => {
   const { spawn, spawnSync } = await import('node:child_process');
-  const { writeFileSync, rmSync } = await import('node:fs');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { pathToFileURL } = await import('node:url');
   const part = new URL('./part.ts', import.meta.url).href;
+  // Holds of their own, so that the check waits for no test that runs beside it.
+  const locks = pathToFileURL(mkdtempSync(join(tmpdir(), 'ugm-locks-')) + '/');
+  const { exclusive } = holdsIn(locks);
+  const holding = `(await import(${JSON.stringify(part)})).holdsIn(new URL(${JSON.stringify(locks.href)}))`;
   // A process that takes a shared hold, says so, keeps it for 600 ms, and says when it lets it go.
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
-    const { shared } = await import(${JSON.stringify(part)});
+    const { shared } = ${holding};
     const release = await shared();
     console.log('held');
     await new Promise((r) => setTimeout(r, 600));
@@ -75,7 +81,7 @@ test('a measuring test\'s exclusive hold waits for the shared holds of tests in 
   await new Promise<void>((resolve) => child.stdout.on('data', (d: Buffer) => { out += d; if (out.includes('held')) resolve(); }));
   // A hold of a process that has ended does not count.
   const ended = spawnSync(process.execPath, ['-e', '0']).pid!;
-  const stale = new URL(`../.cache/test-locks/s-${ended}-0`, import.meta.url);
+  const stale = new URL(`s-${ended}-0`, locks);
   writeFileSync(stale, '');
   const release = await exclusive();
   const at = Date.now();
@@ -84,7 +90,7 @@ test('a measuring test\'s exclusive hold waits for the shared holds of tests in 
   assert.ok(at >= released, `the exclusive hold began at ${at}, before the shared hold ended at ${released}`);
   // While it is held, another process cannot take a shared hold.
   const blocked = spawn(process.execPath, ['--input-type=module', '-e', `
-    const { shared } = await import(${JSON.stringify(part)});
+    const { shared } = ${holding};
     (await shared())();
     console.log('shared ' + Date.now());
   `], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -96,5 +102,5 @@ test('a measuring test\'s exclusive hold waits for the shared holds of tests in 
   release();
   await blockedEnded;
   assert.ok(Number(/shared (\d+)/.exec(second)![1]) >= freed, 'a shared hold began while the exclusive hold was held');
-  rmSync(stale, { force: true });
+  rmSync(locks, { recursive: true, force: true });
 });

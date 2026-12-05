@@ -258,8 +258,13 @@ function writeNumber(bytes: Uint8Array, addrs: number[], v: number, what: string
   }
 }
 
-const numberAddrs = (l: { uint: number } | { bits: number[] }, base: number): number[] =>
-  'uint' in l ? Array.from({ length: l.uint }, (_, j) => base + j) : l.bits.map((o) => base + o);
+function numberAddrs(l: { uint: number } | { bits: number[] }, base: number): number[] {
+  const n = 'uint' in l ? l.uint : l.bits.length;
+  const out = new Array<number>(n);
+  if ('uint' in l) for (let j = 0; j < n; j++) out[j] = base + j;
+  else for (let j = 0; j < n; j++) out[j] = base + l.bits[j];
+  return out;
+}
 
 function decodeAt(l: Layout, bytes: Uint8Array, base: number): Value {
   if ('uint' in l || 'bits' in l || 'rgb' in l) return readNumber(bytes, numberAddrs(numberOf(l), base));
