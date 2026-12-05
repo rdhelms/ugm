@@ -1304,11 +1304,39 @@ describe('the site', () => {
     const shelves = await page.$$eval('.shelf', (ss) => ss.map((s) => [s.querySelector('h2')!.textContent, [...s.querySelectorAll('.card h3')].map((h) => h.textContent)]));
     const listed = machines();
     const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'Without a screen' } as const;
-    // Templates (listing.ts `About.template`) stand together under Make a game, before the shelves.
-    const expected = [['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
-      ...(Object.keys(titles) as (keyof typeof titles)[]).map((k) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name)]).filter(([, names]) => names.length > 0)];
+    // What plays at once comes first; then the templates (listing.ts `About.template`) together under Make a game;
+    // then the other shelves.
+    const onShelf = (k: keyof typeof titles) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name)] as [string, string[]];
+    const expected = [onShelf('ready'), ['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
+      ...(['supply', 'inspect'] as const).map(onShelf)].filter(([, names]) => names.length > 0);
     assert.deepEqual(shelves, expected);
+    // In the first view of a phone, a game to play is in sight.
+    const phone = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
+    const small = (await visit(phone, 'play/')).page;
+    await small.waitForSelector('#library:not([hidden]) .card');
+    const first = await small.$eval('.shelf .card', (c) => [c.closest('.shelf')!.querySelector('h2')!.textContent, c.getBoundingClientRect().top]);
+    assert.equal(first[0], 'Ready to play');
+    assert.ok((first[1] as number) < 740, `the first card starts at ${first[1]}px`);
+    await phone.close();
     assert.equal(await page.isVisible('.card-claims'), false);
+    await context.close();
+  });
+
+  test('on a phone, setting up the PC fits the screen, and asks for the person\'s folder before it tells what UGM provides', async () => {
+    const context = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
+    const { page } = await visit(context, 'play/?machine=ibmpc');
+    await page.waitForSelector('#needs:not([hidden]) button');
+    await page.click('#needs button');
+    await page.waitForSelector('#setup .setup-folder');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375, 'nothing is wider than the screen');
+    const top = (selector: string) => page.$eval(selector, (e) => e.getBoundingClientRect().top);
+    assert.ok(await top('#setup .setup-folder') < await top('#setup-start'));
+    assert.ok(await top('#setup-start') < await top('#setup .setup-details'));
+    // What UGM provides is named, and its licences and sources are one tap away.
+    assert.equal(await page.$eval('#setup .setup-details', (d) => (d as HTMLDetailsElement).open), false);
+    assert.match((await page.textContent('#setup .setup-details > summary'))!, /^What UGM provides with this page: GLaBIOS 0\.4\.2.*FreeDOS 1\.4.*with their licences and sources$/);
+    await page.click('#setup .setup-details > summary');
+    assert.equal(await page.isVisible('#setup li[data-served="glabios"]'), true);
     await context.close();
   });
 
@@ -1358,7 +1386,7 @@ async function setUp(context: BrowserContext, folder: string, files: FolderFile[
     await page.waitForFunction((x) => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === x, setup);
   }
   assert.equal(await page.locator('input[data-setup-file]').count(), 0, 'the setup asks the person for no file');
-  for (const id of ['glabios', 'freedos']) await page.waitForSelector(`#setup li[data-served="${id}"][data-kept="true"]`);
+  for (const id of ['glabios', 'freedos']) await page.waitForSelector(`#setup li[data-served="${id}"][data-kept="true"]`, { state: 'attached' });
   await page.setInputFiles('input[data-setup-folder]', writeFolder(folder, files));
   await page.waitForFunction((f) => document.getElementById('setup-folder')!.textContent!.startsWith(`${f}: `), folder);
   await page.fill('#setup-command', command);
