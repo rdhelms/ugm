@@ -157,8 +157,15 @@ function claimsOf(dir: string) {
 
 // The descriptions, and the text of the MIT licence, under which the page lets a person pass on the repository's files
 // that a game they make contains (app.ts, exporting a game).
-export const machinesModule = (): string =>
-  `export const machines = ${JSON.stringify(machines(), null, 1)};\nexport const licence = ${JSON.stringify(readFileSync(join(root, 'LICENSE-MIT'), 'utf8'))};\n`;
+// The site's module of the descriptions: every machine, UGM's licence, and the text of each licence in licences/ that
+// a machine's derivedFrom names, by its path.
+export function machinesModule(): string {
+  const list = machines();
+  const texts = Object.fromEntries([...new Set(list.flatMap((m) => m.about.derivedFrom.map((d) => d.licenceText)))].sort()
+    .map((path) => [path, readFileSync(join(root, path), 'utf8')]));
+  return `export const machines = ${JSON.stringify(list, null, 1)};\nexport const licence = ${JSON.stringify(readFileSync(join(root, 'LICENSE-MIT'), 'utf8'))};\n`
+    + `export const licenceTexts = ${JSON.stringify(texts, null, 1)};\n`;
+}
 
 // The compiled tier's program module for every root of every description in machines/, by key.
 export function compiledModules(): Map<string, string> {

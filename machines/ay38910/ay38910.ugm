@@ -1,10 +1,12 @@
 // The General Instrument AY-3-8910 programmable sound generator: three tone channels, one noise generator and one
 // envelope generator, mixed into three outputs, and two 8-bit I/O ports.
 //
-// Source: MAME's ay8910.cpp and ay8910.h (BSD-3-Clause, revision mame0270), whose behaviour this description follows;
-// the volume of each of the 16 levels is the table in the Fuse emulator's sound.c (revision 5670, GPL-2.0), which its
-// comment says is based on measurements that Matthew Westcott posted to comp.sys.sinclair in December 2001, rounded
-// as Fuse rounds it to a full scale of 10922, so that three channels at full volume fit one output.
+// Derived from MAME's ay8910.cpp and ay8910.h (BSD-3-Clause, revision mame0270), whose behaviour this description
+// follows; see about.json derivedFrom. The volume of each of the 16 levels is that of ay8910.cpp's resistor model of
+// the AY-3-8910 (ay8910_param: pull-up 800 000 ohms, pull-down 8 000 000 ohms, and a resistance for each level, with
+// level 0 not pulled up), into its default load of 1000 ohms, as its build_single_table computes the output's
+// fraction of the supply, scaled from 0 at level 0 to 10922 at level 15 so that three channels at full volume fit one
+// output.
 // No evidence covers the chip yet.
 //
 // - Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. Every 8th cycle is a step, and
@@ -45,8 +47,9 @@ component ay38910 {
   out strobe: u1;
   out level: u16;     // two's complement
 
-  // Fuse's AY levels (0x0000 .. 0xFFFF) l, as (l * 10922 + 0x8000) / 0xFFFF.
-  const VOLUME: u16[16] = [0, 150, 223, 317, 462, 675, 925, 1495, 1847, 2891, 3852, 4914, 6230, 7506, 9264, 10922];
+  // From ay8910_param's resistances r(l): f(l) = (1/r(l) + u) / (1/8000000 + 1/1000 + 1/r(l) + u), where u is 1/800000
+  // for levels 1..15 and 0 for level 0; VOLUME[l] = round(10922 * (f(l) - f(0)) / (f(15) - f(0))).
+  const VOLUME: u16[16] = [0, 148, 193, 252, 343, 476, 639, 1040, 1283, 2101, 2909, 3863, 5161, 6539, 8656, 10922];
 
   reg address: u4;
   reg prescale: u3;
