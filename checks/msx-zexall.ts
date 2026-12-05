@@ -4,7 +4,8 @@
 // archive, fetched from SourceForge), as the machine's setup starts it. Every file fetched is named by its SHA-256.
 //
 // The cartridge is this check's own (HARNESS, assembled by z80asm.ts): an MSX cartridge of 32 KiB in slot 1 whose
-// "AB" header C-BIOS finds and whose INIT routine C-BIOS calls. It turns interrupts off, selects slot 3 (the RAM) for
+// "AB" header C-BIOS finds and whose INIT routine C-BIOS calls. It turns interrupts off (and the VDP's, by writing 0
+// to its register 1, which also blanks the picture), selects slot 3 (the RAM) for
 // pages 0, 2 and 3 through the PPI's port A and secondary slot 0 for every page of slot 3 through 0xFFFF, copies
 // zexall.com to 0x0100 and a CP/M BDOS of its own (function 2, print the character in E, and function 9, print the
 // string at DE up to "$") to 0xF000, puts JP 0xF000 at 0x0005 and JP 0xF080 (a loop) at 0x0000, and jumps to 0x0100.
@@ -41,6 +42,10 @@ const HARNESS = `
         db 0x41, 0x42
         dw init, 0, 0, 0, 0, 0, 0
 init    di
+        xor a
+        out (0x99), a
+        ld a, 0x81
+        out (0x99), a
         ld a, 0xf7
         out (0xa8), a
         xor a
