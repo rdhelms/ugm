@@ -16,6 +16,7 @@ import { postbotDerivation, postbotLink, postbotMod } from './postbot.ts';
 import { zx48Fusetest } from './zx48-fusetest.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { i8088SingleStep, i8088SingleStepClosure, i8088SingleStepWasm, i8088SingleStepCompiled } from './i8088-singlestep.ts';
+import { ym3812YmfmClosure, ym3812YmfmCompiled, ym3812YmfmReference, ym3812YmfmWasm } from './ym3812-ymfm.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 export const CHECKS: Check[] = [
@@ -32,4 +33,5 @@ export const CHECKS: Check[] = [
   zx48Fusetest,
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
   i8088SingleStep, i8088SingleStepCompiled, i8088SingleStepClosure, i8088SingleStepWasm,
+  ym3812YmfmReference, ym3812YmfmCompiled, ym3812YmfmClosure, ym3812YmfmWasm,
 ];
