@@ -678,9 +678,17 @@ async function renderSetup(): Promise<void> {
     void store.put(keyOf.setupChosen(all.machine), next.name);
     open(o.sources, o.label, next.roots[0], o.content, null, o.lensFiles);
   };
-  const choiceRow = all.setups.length < 2 ? [] : [make('p', {}, make('label', { className: 'field' }, 'Set up to play', choice))];
-  el('setup').replaceChildren(...choiceRow, make('p', { className: 'note' }, setup.about),
-    make('ul', { className: 'setup-files' }, ...files), ...folderRow, ...commandRow, make('p', {}, start), error);
+  const choiceRow = all.setups.length < 2 ? [] : [make('p', { className: 'row' }, make('label', { className: 'field' }, 'Set up to play', choice))];
+  // What the person does comes first: their folder, the command, any file they supply, and Start. What UGM brings
+  // (served and made media, with their licences and sources) and how it fits together follow, named in the summary.
+  const needed = files.filter((li) => li.dataset.kept === 'false');
+  const provided = files.filter((li) => li.dataset.kept !== 'false');
+  const names = provided.map((li) => li.querySelector('strong')?.textContent ?? '').filter((n) => n !== '');
+  const details = make('details', { className: 'setup-details' },
+    make('summary', {}, names.length > 0 ? `What UGM provides with this page: ${series(names)}, with their licences and sources` : 'How it works'),
+    make('p', { className: 'note' }, setup.about), ...(provided.length > 0 ? [make('ul', { className: 'setup-files' }, ...provided)] : []));
+  el('setup').replaceChildren(...choiceRow, ...folderRow, ...commandRow,
+    ...(needed.length > 0 ? [make('ul', { className: 'setup-files' }, ...needed)] : []), make('p', {}, start), error, details);
 }
 
 // Items joined as a list in prose: "a", "a and b", "a, b, and c".
@@ -1877,10 +1885,13 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
     make('p', { className: 'note shelf-note' }, 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in this browser, and you decide who else gets it.'),
     make('ul', { className: 'cards' }, ...machines.filter((m) => m.about.template).map(templateCard)),
     make('p', { className: 'actions' }, make('label', { className: 'button small', htmlFor: 'file' }, 'Open a game file…')));
+  // What plays at once comes first, as the page's heading promises; then making a game; then the rest.
+  const shelfOf = (k: Shelf) => shelf(SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template), card);
   el('shelves').replaceChildren(
     ...shelf('Your work', 'Games and copies you’ve made. They’re saved in this browser.', works, workCard),
+    ...shelfOf('ready'),
     start,
-    ...(Object.keys(SHELF_TEXT) as Shelf[]).flatMap((k) => shelf(SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template), card)));
+    ...(Object.keys(SHELF_TEXT) as Shelf[]).filter((k) => k !== 'ready').flatMap(shelfOf));
 }
 
 // The descriptions in the repository, which the build writes into machines.js.
