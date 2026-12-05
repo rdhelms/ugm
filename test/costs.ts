@@ -1,4 +1,6 @@
-// Writes test/costs.json (part.ts) from the TAP output of a run of every part, such as the logs of CI's test jobs:
+// Writes test/costs.json (part.ts) from the TAP output of a run of every numbered part with every check rerun
+// (UGM_RERUN=all, as the nightly run does), such as the logs of CI's test jobs; not the measured job's, whose tests
+// are in no numbered part:
 // node test/costs.ts <output of part 1> <output of part 2> ...
 // It keeps each test, at the top level or inside a suite, that took at least MIN_SECONDS, rounded to whole seconds; a
 // suite is no test of its own (part.ts places each of its tests).
