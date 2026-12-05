@@ -1,0 +1,122 @@
+// The Texas Instruments SN76489 family of sound generators, and Sega's copy of it in the Master System's VDP: three
+// tone channels and one noise channel, each with a 4-bit attenuation, mixed into one output.
+//
+// Source: MAME's sn76496.cpp (BSD-3-Clause, revision mame0270), whose variants differ only in the constants that are
+// this component's parameters; the values of each variant are MAME's: for the SN76489A (the ColecoVision's chip)
+// FEEDBACK = 0x10000, TAP1 = 0x04, TAP2 = 0x08, ZERO = 0x400, NEGATE = 0, LATCHED = 3; for the Sega PSG FEEDBACK =
+// 0x8000, TAP1 = 0x01, TAP2 = 0x08, ZERO = 0, NEGATE = 1, LATCHED = 0.
+//
+// - Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. Every 16th cycle is a step.
+// - Writes: `wr` is 1 in the tick of a write of `din`. A byte with bit 7 = 1 selects register (bits 6..4) and sets
+//   its bits 3..0 to bits 3..0 of the byte. A byte with bit 7 = 0 writes the register selected last: bits 9..4 of
+//   a tone register take bits 5..0 of the byte; any other register takes bits 3..0. Registers 0, 2 and 4 are the
+//   periods of tones 0, 1 and 2; 1, 3, 5 and 7 the attenuations of tones 0, 1, 2 and noise; 6 the noise's control:
+//   bits 1..0 its rate, bit 2 white (1) or periodic (0) noise. A write of register 6 resets the shift register.
+// - Tones: at each step, a channel's counter decreases by 1; when it is then 0 or less, the channel's output flips
+//   and the counter is loaded with the period, or ZERO when the period is 0.
+// - Noise: its counter does the same with the period 32, 64 or 128 for rates 0, 1 and 2, or twice tone 2's
+//   period for rate 3. When it reaches 0 or less, the shift register shifts right by one; FEEDBACK is set in it
+//   when its bit TAP1 differs from (its bit TAP2 while the noise is white, else 0). The noise output is bit 0.
+// - Output: the sum of the volumes of the channels whose output is 1 (VOLUME: 2 dB a step of attenuation, 15
+//   silent), negated when NEGATE = 1. It changes at steps, and `strobe` is 1 in the tick of each step.
+// - At power-on every register is 0 (full volume) and register LATCHED is selected; the shift register is FEEDBACK.
+//
+// Not described: the READY output, which holds a writer for 32 clock cycles; the audio input; the Game Gear's
+// stereo register.
+component sn76489(FEEDBACK: u17 = 0x10000, TAP1: u17 = 0x04, TAP2: u17 = 0x08, ZERO: u11 = 0x400, NEGATE: u1 = 0, LATCHED: u3 = 3) {
+  in clock: u1;
+  in wr: u1;
+  in din: u8;
+  out strobe: u1;
+  out level: u16;      // two's complement
+
+  const VOLUME: u16[16] = [8191, 6506, 5168, 4105, 3261, 2590, 2057, 1634, 1298, 1031, 819, 650, 516, 410, 326, 0];
+
+  reg prescale: u4;    // clock cycles since the last step
+  reg latched: u3 = LATCHED;
+  reg tone0: u10;
+  reg tone1: u10;
+  reg tone2: u10;
+  reg att0: u4;
+  reg att1: u4;
+  reg att2: u4;
+  reg att3: u4;
+  reg control: u3;
+  reg count0: u13;     // the counters, as two's complement
+  reg count1: u13;
+  reg count2: u13;
+  reg count3: u13;
+  reg out0: u1;
+  reg out1: u1;
+  reg out2: u1;
+  reg lfsr: u17 = FEEDBACK;
+  reg sum: u16;        // the output since the last step
+
+  fn period(p: u10) -> u13 {
+    return p == 0 ? zext(ZERO, 13) : zext(p, 13);
+  }
+
+  fn noise_period(c: u3, p2: u10) -> u13 {
+    return c[1:0] == 3 ? period(p2) << 1 : 13'd32 << c[1:0];
+  }
+
+  // A counter after a step: whether it reached 0 or less, and its next value.
+  fn expired(c: u13) -> u1 {
+    let d: u13 = c - 1;
+    return d == 0 || d[12] == 1;
+  }
+
+  comb {
+    strobe = clock == 1 && prescale == 15;
+    level = NEGATE == 1 ? 0 - sum : sum;
+  }
+
+  tick {
+    if wr == 1 {
+      var r: u3 = latched;
+      if din[7] == 1 {
+        r = din[6:4];
+        latched = r;
+      }
+      let tone_high: u1 = din[7] == 0 && r[0] == 0 && r != 6;
+      match r {
+        0 => { tone0 = tone_high == 1 ? cat(din[5:0], tone0[3:0]) : cat(tone0[9:4], din[3:0]); }
+        2 => { tone1 = tone_high == 1 ? cat(din[5:0], tone1[3:0]) : cat(tone1[9:4], din[3:0]); }
+        4 => { tone2 = tone_high == 1 ? cat(din[5:0], tone2[3:0]) : cat(tone2[9:4], din[3:0]); }
+        1 => { att0 = din[3:0]; }
+        3 => { att1 = din[3:0]; }
+        5 => { att2 = din[3:0]; }
+        7 => { att3 = din[3:0]; }
+        _ => { control = din[2:0]; lfsr = FEEDBACK; }
+      }
+    }
+    if clock == 0 {
+      return;
+    }
+    prescale = prescale + 1;
+    if strobe == 0 {
+      return;
+    }
+    var o0: u1 = out0;
+    var o1: u1 = out1;
+    var o2: u1 = out2;
+    if expired(count0) == 1 { o0 = !o0; count0 = period(tone0); } else { count0 = count0 - 1; }
+    if expired(count1) == 1 { o1 = !o1; count1 = period(tone1); } else { count1 = count1 - 1; }
+    if expired(count2) == 1 { o2 = !o2; count2 = period(tone2); } else { count2 = count2 - 1; }
+    var l: u17 = lfsr;
+    if expired(count3) == 1 {
+      let t1: u1 = (l & TAP1) != 0;
+      let t2: u1 = (l & TAP2) != 0 && control[2] == 1;
+      l = (l >> 1) | (t1 != t2 ? FEEDBACK : 17'd0);
+      count3 = noise_period(control, tone2);
+    } else {
+      count3 = count3 - 1;
+    }
+    out0 = o0;
+    out1 = o1;
+    out2 = o2;
+    lfsr = l;
+    sum = (o0 == 1 ? VOLUME[att0] : 16'd0) + (o1 == 1 ? VOLUME[att1] : 16'd0)
+      + (o2 == 1 ? VOLUME[att2] : 16'd0) + (l[0] == 1 ? VOLUME[att3] : 16'd0);
+  }
+}

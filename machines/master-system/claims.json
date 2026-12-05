@@ -1,0 +1,25 @@
+{
+  "machine": "master-system",
+  "original": false,
+  "claims": [
+    {
+      "id": "zexall-sms-passes",
+      "subject": "master_system",
+      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 79 tests of ZEXALL-SMS 0.20 (zexall.sms, which includes the undocumented flags), each run on its own from power-on as checks/master-system-zexall.ts describes, prints \"OK\" into the cartridge's RAM: the CRC of the processor's results over each test's states equals the CRC that its author recorded on a Master System. The run goes through the console's mapper and cartridge RAM and the VDP's mode 4; the counts that its SCF/CCF pre-test prints are not judged.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ZEXALL-SMS (the Z80 instruction exerciser for the Sega Master System)",
+        "url": "https://www.smspower.org/uploads/Homebrew/ZEXALL-SMS-0.20.zip",
+        "revision": "0.20",
+        "licence": "GPL-2.0",
+        "origin": { "kind": "recorded-from-original", "url": "https://github.com/maxim-zhao/zexall-sms/blob/8bfcd2ca594fa95c8dd7be33da64043b706e5480/README.md" }
+      },
+      "check": "master-system-zexall",
+      "expect": {
+        "unit": "test",
+        "total": 79,
+        "passing": 79
+      }
+    }
+  ]
+}
