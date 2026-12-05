@@ -10,6 +10,7 @@ const design = machineDesign('mos6532', 'mos6532');
 
 function riot() {
   const s = new Session(design);
+  s.setInput('clock_enable', 1n);
   const m = s.machine;
   const idle = (): void => { s.setInput('cs', 0n); s.run(1); };
   const access = (rs: number, addr: number, rw: number, din = 0): number => {
