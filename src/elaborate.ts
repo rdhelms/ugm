@@ -163,6 +163,14 @@ class Elaborator {
     const maps: I.LinkMap[] = d.maps.flatMap((m): I.LinkMap[] => {
       if (mapped.has(m.path)) throw err(`"${m.path}" is mapped twice`, m.pos);
       mapped.add(m.path);
+      if (m.index !== null) {
+        const mem = higher.mems.findIndex((x) => x.path === m.path);
+        if (mem < 0) throw err(`${higher.root} has no memory "${m.path}"`, m.pos);
+        const width = bitLength(BigInt(higher.mems[mem].size - 1));
+        const local: Local = { slot: 0, width, mutable: false };
+        const scoped: Ctx = { ...ctx, scopes: [new Map([[m.index, { k: 'local', local }]])], locals: [width] };
+        return [{ k: 'elem', path: m.path, higher: mem, value: this.exprAt(m.value, higher.mems[mem].width, scoped) }];
+      }
       if (m.value !== null) {
         const inst = this.instanceMap(m.path, m.value, m.pos, lower, higher, mapped);
         if (inst) return inst;

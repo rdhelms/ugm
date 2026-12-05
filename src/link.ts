@@ -35,7 +35,11 @@ export class LinkChecker {
   private readonly lower: Executor;
   private readonly higher: Executor;
   // fixed: neither Design's ticks write the memory on either side, so it changes only between runs
-  private readonly maps: ({ k: 'reg'; path: string; higher: number; value: () => bigint } | { k: 'mem'; path: string; higher: number; lower: number; offset: number; fixed: boolean })[];
+  private readonly maps: (
+    | { k: 'reg'; path: string; higher: number; value: () => bigint }
+    | { k: 'mem'; path: string; higher: number; lower: number; offset: number; fixed: boolean }
+    | { k: 'elem'; path: string; higher: number; value: (index: bigint) => bigint }
+  )[];
   private readonly whenLower: (() => bigint) | null;
   private readonly whenHigher: (() => bigint) | null;
 
@@ -46,9 +50,9 @@ export class LinkChecker {
     this.higher = higher;
     const lowerFixed = new Analysis(link.lower).readOnly;
     const higherFixed = new Analysis(link.higher).readOnly;
-    this.maps = link.maps.map((m) => (m.k === 'reg'
-      ? { ...m, value: evaluatorFor(lower, m.value, link.tables) }
-      : { ...m, fixed: lowerFixed[m.lower] && higherFixed[m.higher] }));
+    this.maps = link.maps.map((m) => (m.k === 'mem'
+      ? { ...m, fixed: lowerFixed[m.lower] && higherFixed[m.higher] }
+      : { ...m, value: evaluatorFor(lower, m.value, link.tables) }));
     this.whenLower = link.whenLower ? evaluatorFor(lower, link.whenLower, link.tables) : null;
     this.whenHigher = link.whenHigher ? evaluatorFor(higher, link.whenHigher, link.tables) : null;
   }
@@ -61,7 +65,7 @@ export class LinkChecker {
     const lo = this.lower;
     const hi = this.higher;
     const regs = new Set(this.maps.flatMap((m) => (m.k === 'reg' ? [m.higher] : [])));
-    const mems = new Set(this.maps.flatMap((m) => (m.k === 'mem' ? [m.higher] : [])));
+    const mems = new Set(this.maps.flatMap((m) => (m.k === 'reg' ? [] : [m.higher])));
     const unmapped = [
       ...this.link.higher.regs.filter((_, slot) => !regs.has(slot)).map((r) => r.path),
       ...this.link.higher.mems.filter((_, slot) => !mems.has(slot)).map((x) => x.path),
@@ -75,6 +79,7 @@ export class LinkChecker {
     }
     for (const m of this.maps) {
       if (m.k === 'reg') hi.setRegValue(m.higher, m.value());
+      else if (m.k === 'elem') for (let i = 0; i < this.link.higher.mems[m.higher].size; i++) hi.setMemValue(m.higher, i, m.value(BigInt(i)));
       else for (let i = 0; i < this.link.higher.mems[m.higher].size; i++) hi.setMemValue(m.higher, i, lo.memValue(m.lower, m.offset + i));
     }
     return true;
@@ -162,7 +167,9 @@ export class LinkChecker {
 
   // Compares every mapped element. At the first corresponding tick of a run every memory is compared in full; at
   // the others, none of a memory that neither Design writes, and of the others the elements that either executor
-  // wrote since the previous corresponding tick, or every element when `full`.
+  // wrote since the previous corresponding tick, or every element when `full`. A memory mapped element by element
+  // from expressions is compared in full at every corresponding tick, since any part of the lower state may change
+  // an element.
   private compare(first: boolean, full: boolean): LinkDifference[] {
     const out: LinkDifference[] = [];
     const lo = this.lower;
@@ -185,6 +192,11 @@ export class LinkChecker {
         if (mapped !== higher) out.push({ path: m.path, index: null, higher, mapped });
         continue;
       }
+      if (m.k === 'elem') {
+        out.push(...this.compareElements(m.path, m.higher, m.value));
+        if (!first && !full) written(hi, m.higher, hiWritten);
+        continue;
+      }
       const size = this.link.higher.mems[m.higher].size;
       if (m.fixed && !first) continue;
       if (first || full) {
@@ -202,6 +214,20 @@ export class LinkChecker {
     if ((first || full) && recordsWrites(lo) && recordsWrites(hi)) {
       for (let i = 0; i < this.link.higher.mems.length; i++) hi.takeWrites(i);
       for (let i = 0; i < this.link.lower.mems.length; i++) lo.takeWrites(i);
+    }
+    return out;
+  }
+
+  // Every element of higher memory `higher` against its value mapped from the lower state.
+  private compareElements(path: string, higher: number, value: (index: bigint) => bigint): LinkDifference[] {
+    const out: LinkDifference[] = [];
+    const h = this.link.higher.mems[higher];
+    const hv = h.width <= 32 ? new Uint32Array(h.size) : null;
+    if (hv) this.higher.copyMemory(higher, hv);
+    for (let i = 0; i < h.size; i++) {
+      const hb = hv ? BigInt(hv[i]) : this.higher.memValue(higher, i);
+      const mb = value(BigInt(i));
+      if (hb !== mb) out.push({ path, index: i, higher: hb, mapped: mb });
     }
     return out;
   }

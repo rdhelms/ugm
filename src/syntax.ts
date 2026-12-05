@@ -21,11 +21,12 @@
 //   const      = "const" IDENT ":" type [ "[" expr "]" ] "=" ( expr | "[" item { "," item } [","] "]" | TEXT ) ";"
 //   item       = expr | TEXT              (a TEXT among the values of a table stands for the code of each character)
 //   link       = "link" IDENT "{" "lower" IDENT ";" "higher" IDENT ";" "at" "lower" point ";" [ "at" "higher" point ";" ]
-//                { path "=" ( expr | path "[" expr ".." expr "]" ) ";" } "}"
+//                { path [ "[" IDENT "]" ] "=" ( expr | path "[" expr ".." expr "]" ) ";" } "}"
 //              (a mapping from the state of the lower root component to the state of the higher one; see link.ts;
 //              a path that names an instance maps every register and memory below it, from the same paths below the
 //              lower instance that expr names; m[a .. b] is the elements a to b - 1 of lower memory m, a and b
-//              constant, from which a higher memory of b - a elements is mapped)
+//              constant, from which a higher memory of b - a elements is mapped; m[i] = expr maps each element i of
+//              higher memory m from expr, in which i is the element's index)
 //   point      = path [ "when" expr ]       (the ticks in which u1 signal path is 1 and, when given, the u1 expr over
 //                                           that Design's state and signals is 1)
 //   path       = IDENT { "." IDENT }
@@ -141,9 +142,10 @@ export type LinkDecl = {
 export type LinkPoint = { pos: Pos; path: string; when: Expr | null };
 
 // A map of a higher register or memory: from an expression, or (`from`) from elements first .. end - 1 of a lower memory.
+// `index`, when given, names the index of each element of a higher memory in `value`, which maps that element.
 export type LinkMapDecl =
-  | { pos: Pos; path: string; value: Expr; from: null }
-  | { pos: Pos; path: string; value: null; from: { pos: Pos; path: string; first: Expr; end: Expr } };
+  | { pos: Pos; path: string; index: string | null; value: Expr; from: null }
+  | { pos: Pos; path: string; index: null; value: null; from: { pos: Pos; path: string; first: Expr; end: Expr } };
 
 export type Decl = ComponentDecl | FnDecl | ConstDecl | LinkDecl;
 
@@ -360,8 +362,15 @@ class Parser {
     const maps: LinkMapDecl[] = [];
     while (!this.accept('}')) {
       const target = this.path();
-      this.expect('=');
-      maps.push({ pos: target.pos, path: target.path, ...this.mapSource() });
+      if (this.accept('[')) {
+        const index = this.ident().s;
+        this.expect(']');
+        this.expect('=');
+        maps.push({ pos: target.pos, path: target.path, index, value: this.expr(), from: null });
+      } else {
+        this.expect('=');
+        maps.push({ pos: target.pos, path: target.path, index: null, ...this.mapSource() });
+      }
       this.expect(';');
     }
     return { k: 'link', pos, name, lower, higher, atLower, atHigher, maps };

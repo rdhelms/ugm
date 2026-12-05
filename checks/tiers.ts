@@ -256,3 +256,4 @@ export const zmachineTiers = tierAgreement('zmachine-tiers', 'zmachine', zmachin
 export const zx48Tiers = tierAgreement('zx48-tiers', 'zx48', zx48Files, ['zx48']);
 export const adlibTiers = tierAgreement('adlib-tiers', 'adlib', ['machines/adlib/adlib.ugm', ...ym3812Files], ['adlib_card']);
 export const soundblasterTiers = tierAgreement('soundblaster-tiers', 'soundblaster', ['machines/soundblaster/soundblaster.ugm', ...ym3812Files], ['sound_blaster']);
+export const agiTiers = tierAgreement('agi-tiers', 'agi', ['machines/agi/agi.ugm'], ['agi_v2']);

@@ -196,3 +196,54 @@ test('elaboration rejects conditions and ranges whose meaning is not determined,
   const l = elaborateLink([{ file: 'inline.ugm', text: windowed('even == 1', 'count = n;') }], 'windowed');
   assert.throws(() => new LinkChecker(l, new Machine(l.lower), new Machine(l.higher)).adopt(8), /does not map window/);
 });
+
+// A higher memory may be mapped element by element from expressions over the lower state: here each of 16 flags is a
+// bit of one of two bytes, and each of 4 nibbles is 4 bits of the two bytes together.
+const packed = (bitOrder: string) => `
+  component packer {
+    out always: u1;
+    reg n: u16;
+    comb { always = 1; }
+    mem cells: u8[2];
+    tick { cells[0] = (n + 1)[15:8]; cells[1] = (n + 1)[7:0]; n = n + 1; }
+  }
+  component unpacked {
+    reg m: u16;
+    mem bits: u1[16];
+    mem nib: u4[4];
+    tick {
+      for k: u5 in 0 .. 16 { bits[k[3:0]] = ((m + 1) >> k)[0:0]; }
+      for j: u3 in 0 .. 4 { nib[j[1:0]] = ((m + 1) >> cat(j[1:0], 2'b00))[3:0]; }
+      m = m + 1;
+    }
+  }
+  link unpacking {
+    lower packer;
+    higher unpacked;
+    at lower always;
+    m = n;
+    bits[i] = (cells[cat(1'b0, ~i[3:3])] >> ${bitOrder})[0:0];
+    nib[j] = (cat(cells[0], cells[1]) >> cat(j, 2'b00))[3:0];
+  }`;
+
+test('a memory maps element by element from expressions over the lower state', () => {
+  const l = elaborateLink([{ file: 'inline.ugm', text: packed('i[2:0]') }], 'unpacking');
+  assert.deepEqual(l.maps.map((m) => [m.path, m.k]), [['m', 'reg'], ['bits', 'elem'], ['nib', 'elem']]);
+  for (const [, tier] of tiers) {
+    const lower = tier(l.lower);
+    for (let t = 0; t < 1000; t++) lower.clock();
+    const checker = new LinkChecker(l, lower, tier(l.higher));
+    assert.equal(checker.adopt(0), true);
+    assert.deepEqual(checker.run(300, 1), { points: 300, lowerTicks: 300, higherTicks: 300, ended: 'points', divergence: null });
+  }
+  // Bits taken in the other order differ where n's bits are not symmetric.
+  const faulty = elaborateLink([{ file: 'inline.ugm', text: packed('(3\'d7 - i[2:0])') }], 'unpacking');
+  const lower = new Machine(faulty.lower);
+  lower.clock();
+  const checker = new LinkChecker(faulty, lower, new Machine(faulty.higher));
+  assert.equal(checker.adopt(0), true); // at n = 1, from which the higher machine takes bit 0 as bits[7]
+  const run = checker.run(2, 1); // at n = 2, the higher machine sets bits[1]; the faulty map gives bits[6]
+  assert.equal(run.divergence?.point, 1);
+  assert.deepEqual(run.divergence?.differences.map((d) => [d.path, d.index]), [['bits', 1], ['bits', 6]]);
+  assert.throws(() => elaborateLink([{ file: 'inline.ugm', text: packed('i[2:0]').replace('m = n;', 'm[i] = n;') }], 'unpacking'), /has no memory "m"/);
+});

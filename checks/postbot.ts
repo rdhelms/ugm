@@ -266,6 +266,8 @@ export const postbotDerivation: Check = {
           const want = Array.from({ length: v.size }, (_, k) => from + k);
           if (!bytes || bytes.join() !== want.join()) failures.push(`the link maps it from ${bytes ? `wram[${bytes.join(', ')}]` : 'something other than bytes of wram'}; the source places it at wram[${want.join(', ')}]`);
           if (link.higher.regs[m.higher].width !== 8 * v.size) failures.push(`it has ${link.higher.regs[m.higher].width} bits; the variable has ${8 * v.size}`);
+        } else if (m.k === 'elem') {
+          failures.push('the link maps it element by element from expressions, not from a range of wram');
         } else if (m.offset !== from || link.higher.mems[m.higher].size !== v.size) {
           failures.push(`the link maps it from wram[${m.offset} .. ${m.offset + link.higher.mems[m.higher].size}]; the source places it at wram[${from} .. ${from + v.size}]`);
         }

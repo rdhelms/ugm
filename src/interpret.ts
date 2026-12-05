@@ -306,10 +306,14 @@ export class Machine implements Executor, RecordsWrites {
 
   // An expression over this machine's state and signals (one that calls no routines), as a function of the
   // current state. `tables` are the tables its `table` nodes index.
-  evaluator(e: I.Expr, tables: I.Table[] = this.design.tables): () => bigint {
+  // `index` is the value of local 0 (link.ts's element maps); 0 when not given.
+  evaluator(e: I.Expr, tables: I.Table[] = this.design.tables): (index?: bigint) => bigint {
     const x = expr(e, { ...this.env, tables, fns: [], procs: [] });
-    const none: Frame = [0n];
-    return () => x(none);
+    const frame: Frame = [0n, 0n];
+    return (index = 0n) => {
+      frame[0] = index;
+      return x(frame);
+    };
   }
 
   // Starts (or stops) recording which elements of each memory are written; takeWrites returns and clears them.
@@ -444,8 +448,9 @@ export class Machine implements Executor, RecordsWrites {
 
 // An expression over the state and signals of any executor (one that calls no routines), as a function of its
 // current state, with the meaning the reference interpreter gives it. `tables` are the tables its `table` nodes
-// index.
-export function evaluatorFor(x: Executor, e: I.Expr, tables: I.Table[]): () => bigint {
+// index. The function's argument, 0 when not given, is the value of local 0, which an expression may read as an
+// index (link.ts's element maps).
+export function evaluatorFor(x: Executor, e: I.Expr, tables: I.Table[]): (index?: bigint) => bigint {
   if (x instanceof Machine) return x.evaluator(e, tables);
   // The registers and signals that the expression reads are copied in before each evaluation; memories, which may
   // be large, are read element by element.
@@ -464,11 +469,12 @@ export function evaluatorFor(x: Executor, e: I.Expr, tables: I.Table[]): () => b
   );
   const env: Env = { regs, mems, sigs, tables, fns: [], procs: [], writes: { on: false, mems: [], counts: [] } };
   const f = expr(e, env);
-  const none: Frame = [0n];
-  return () => {
+  const frame: Frame = [0n, 0n];
+  return (index = 0n) => {
     for (const r of regSlots) regs[r] = x.regValue(r);
     for (const g of sigSlots) sigs[g] = x.signalValue(g);
-    return f(none);
+    frame[0] = index;
+    return f(frame);
   };
 }
 
