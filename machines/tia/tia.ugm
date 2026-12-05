@@ -94,12 +94,25 @@ component tia {
   reg hm_count: u4;        // HMOVE's ripple counter
   reg hm_wait: u5;         // half clocks until HMOVE's process starts; 0: none pending
   reg hm_active: u1;
-  reg drawn: u5;           // the objects' pixels on the last falling edge: bit k object k
-  reg shown: u5;           // the objects' pixels as latched for the pads, one colour clock behind
+  reg shown: u5;           // the objects' pixels as latched for the pads: bit k object k
+  mem early: u1[5];        // a merged HMOVE pulse has stepped the object ahead of the motion clock
   reg colours: u32;        // the four colour registers as latched for the pads: COLUBK, COLUPF, COLUP1, COLUP0
   reg pf_bit: u1;          // the playfield bit being shown
   reg pf_next: u1;         // the playfield bit read out for the next four colour clocks
   reg collide: u16;        // the collision latches
+  // Sound, for channels 0 and 1. Each channel's tick has two phases: phase A compares its divider with AUDF and, on an
+  // enabled tick, takes the hold and the feedback from AUDC; phase B shifts its counters, and the pad changes.
+  mem audc: u4[2];
+  mem audf: u5[2];
+  mem audv: u4[2];
+  mem divider: u5[2];      // a binary counter, cleared on an enabled tick, wrapping past 31
+  mem enabled: u1[2];      // this tick is enabled: the divider equalled AUDF at phase A
+  mem enabled_before: u1[2];
+  mem noise: u5[2];        // the 5-bit counter
+  mem pulse: u4[2];        // the 4-bit counter; its bit 0 is the channel's output
+  mem hold: u1[2];         // the 4-bit counter holds at this tick's phase B
+  mem noise_in: u1[2];     // the bit shifted into the 5-bit counter at phase B
+  mem noise_out: u1[2];    // the 5-bit counter's bit 0 as phase A saw it
 
   // The pixel of player i at its scan counter.
   fn player_pixel(i: u1) -> u1 {
@@ -146,8 +159,8 @@ component tia {
     let c: u8 = colour(shown, pf_bit, left);
     lum = blank == 1 ? 3'd0 : c[3:1];
     col = blank == 1 ? 4'd0 : c[7:4];
-    aud0 = 0;
-    aud1 = 0;
+    aud0 = pulse[0][0] == 1 ? audv[0] : 4'd0;
+    aud1 = pulse[1][0] == 1 ? audv[1] : 4'd0;
     let reading: u1 = cs == 1 && rw == 1 && phi2 == 1;
     db_drive = reading == 1 ? 2'b11 : 2'b00;
     db_out = read_bits(addr[3:0]);
@@ -183,6 +196,12 @@ component tia {
       0x0D => { pf = cat(pf[19:4], d[7], d[6], d[5], d[4]); }
       0x0E => { pf = cat(pf[19:12], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], pf[3:0]); }
       0x0F => { pf = cat(d, pf[11:0]); }
+      0x15 => { audc[0] = d[3:0]; }
+      0x16 => { audc[1] = d[3:0]; }
+      0x17 => { audf[0] = d[4:0]; }
+      0x18 => { audf[1] = d[4:0]; }
+      0x19 => { audv[0] = d[3:0]; }
+      0x1A => { audv[1] = d[3:0]; }
       0x1B => { grp_new[0] = d; grp_old[1] = grp_new[1]; }
       0x1C => { grp_new[1] = d; grp_old[0] = grp_new[0]; enabl_old = enabl_new; }
       0x1D => { enam[0] = d[1]; }
@@ -198,7 +217,7 @@ component tia {
       0x27 => { vdelbl = d[0]; }
       0x28 => { resmp[0] = d[1]; }
       0x29 => { resmp[1] = d[1]; }
-      0x2A => { hm_wait = 6; }
+      0x2A => { hm_wait = 8; }
       0x2B => { for k: u3 in 0..5 { hm[k] = 8; } }
       0x2C => { collide = 0; }
       _ => {}
@@ -308,6 +327,55 @@ component tia {
     return cat(bl, m1, m0, player_pixel(1), player_pixel(0));
   }
 
+  // Phase A of channel c.
+  proc sound_a(c: u1) {
+    let now: u1 = divider[c] == audf[c];
+    let e: u1 = c == 0 ? now : enabled[c];
+    enabled_before[c] = enabled[c];
+    enabled[c] = now;
+    if e == 1 {
+      let a: u4 = audc[c];
+      let n: u5 = noise[c];
+      let q: u4 = pulse[c];
+      noise_out[c] = n[0];
+      // The 4-bit counter holds: modes x0 and x1 never; x2 except where the 5-bit counter shows 00010 (bits 4..1);
+      // x3 unless the 5-bit counter's bit 0 is 1.
+      match a[1:0] {
+        0 => { hold[c] = 0; }
+        1 => { hold[c] = 0; }
+        2 => { hold[c] = n[4:1] != 1; }
+        _ => { hold[c] = ~n[0]; }
+      }
+      // The 5-bit counter's feedback: in modes x0, the 4-bit counter's bit 0 against its own bit 0 (the two chained into
+      // nine bits), or 1 in mode 0; otherwise its bits 2 and 0, or 1 from the all-zero state.
+      if a[1:0] == 0 {
+        noise_in[c] = (q[0] ^ n[0]) == 1 || a[3:2] == 0;
+      } else {
+        noise_in[c] = (n[2] ^ n[0]) == 1 || n == 0;
+      }
+    }
+    divider[c] = now == 1 || divider[c] == 31 ? 5'd0 : divider[c] + 1;
+  }
+
+  // Phase B of channel c.
+  proc sound_b(c: u1) {
+    if enabled[c] == 1 {
+      let a: u4 = audc[c];
+      let q: u4 = pulse[c];
+      var feed: u1 = 0;
+      match a[3:2] {
+        0 => { feed = (q[1] ^ q[0]) == 1 && a[1:0] != 0; }
+        1 => { feed = ~q[3]; }
+        2 => { feed = ~noise_out[c]; }
+        _ => { feed = ~q[1]; }
+      }
+      noise[c] = cat(noise_in[c], noise[c][4:1]);
+      if hold[c] == 0 {
+        pulse[c] = cat(feed, ~q[3:1]);
+      }
+    }
+  }
+
   tick {
     // The horizontal counter and Φ0.
     var next: u9 = hh == 455 ? 9'd0 : hh + 1;
@@ -331,7 +399,8 @@ component tia {
       rdy = 0;
     }
     // HMOVE: the process starts some half clocks after the strobe, then gives a pulse every 8 half clocks to each
-    // object whose latch is set, stepping its counter down from 15; a latch clears when the counter equals its HMxx.
+    // object whose latch is set, stepping its counter down from 15; a latch clears when no bit of the counter matches
+    // its HMxx (D7 inverted), so an object gets that many pulses.
     if hm_wait != 0 {
       hm_wait = hm_wait - 1;
       if hm_wait == 0 {
@@ -344,7 +413,7 @@ component tia {
     let motion: u1 = hm_active == 1 && next[2:0] == 1;
     if motion == 1 {
       for k: u3 in 0..5 {
-        if hm[k] == hm_count {
+        if (hm[k] ^ hm_count) == 15 {
           moving[k] = 0;
         }
       }
@@ -367,22 +436,30 @@ component tia {
     }
     if clk == 0 {
       vblank_shown = vblank[1];
-      // The objects' clocks: the motion clock while the picture is shown.
+      // The pads latch the objects' pixels on the colour clock's falling edge, as the motion clock steps them.
+      shown = pixels();
+      // The objects' clocks: the motion clock while the picture is shown. An object that a merged HMOVE pulse stepped
+      // half a colour clock early has nothing left to do on this one.
       for k: u3 in 0..5 {
-        if hblank == 0 {
+        if hblank == 0 && early[k] == 0 {
           object_clock(k);
         }
+        early[k] = 0;
       }
     }
     if motion == 1 {
+      // In the blank a pulse is an extra clock. Outside it the pulse merges into the motion clock and gains no count,
+      // but steps the object half a colour clock early.
       for k: u3 in 0..5 {
         if moving[k] == 1 {
           object_clock(k);
+          if hblank == 0 {
+            early[k] = 1;
+          }
         }
       }
-      if hm_count == 0 {
-        hm_active = 0;
-      } else {
+      // The counter stops at 0, where its compares go on: a latch that no compare clears keeps sending pulses.
+      if hm_count != 0 {
         hm_count = hm_count - 1;
       }
     }
@@ -395,8 +472,6 @@ component tia {
     }
     if clk == 0 {
       // The pads' latch, on the colour clock's falling edge.
-      shown = drawn;
-      drawn = pixels();
       colours = cat(colubk, colupf, colup1, colup0);
       if next[2:0] == 0 {
         pf_bit = next >= 136 && pf_next == 1;
@@ -415,6 +490,15 @@ component tia {
         c[15] = o[0] & o[1]; c[14] = o[2] & o[3];  // CXPPMM: P0-P1, M0-M1
         collide = collide | c;
       }
+    }
+    // Sound: phase A at counts 1 and 19 of the horizontal counter, phase B at counts 9 and 37.
+    if next == 8 * 1 || next == 8 * 19 {
+      sound_a(0);
+      sound_a(1);
+    }
+    if next == 8 * 9 + 5 || next == 8 * 37 + 5 {
+      sound_b(0);
+      sound_b(1);
     }
     // The bus.
     if phi2 == 1 {
