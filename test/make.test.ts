@@ -99,7 +99,7 @@ const HOP: Game = {
   dir: 'hop',
   script: [[10, START], [11, 0], [20, 2]],
   frames: 100,
-  hash: '19192e57a58ba022d1c2d2b79c7e9185f397c0e9546781c2f755d9ee5d3a24da',
+  hash: '54429beb165a3c32619e34495b9b52e1562738f0591733be8a05882e67e6d032',
   check: (s) => {
     assert.equal(s.machine.reg('rules.state'), 2n, 'the game is being played');
     assert.equal(s.machine.reg('rules.coins'), 1n);
@@ -456,4 +456,25 @@ test('glide: the boards lens shows the five boards from power-on, and a mod made
   play(s, [[10, START], [11, 0], [15, 2], [16, 0]], 45);
   assert.equal(s.machine.reg('rules.state'), 3n, 'the board is cleared');
   assert.deepEqual([...s.read('record')].slice(0, 1), [1], 'in one move');
+});
+
+test('hop: the words lens shows the game\'s lines of text, and a mod made through it changes what the game shows', () => {
+  const d = machineDesign('hop', 'hop');
+  const lenses = lensesOf('hop', d);
+  const words = lenses.lenses.find((l) => l.name === 'words')!;
+  const s = new Session(d, compiled);
+  s.load('content', readFileSync(`${root}/machines/hop/content.bin`));
+  const key = 'storage:content';
+  const base = readContents(s, [key]);
+  assert.deepEqual(decode(words, base.get(key)!), {
+    name: '        HOP         ', 'how to start': '   PRESS JUMP: GO   ', winning: '   YOU REACHED IT!  ', losing: '     GAME  OVER     ', 'how to play again': '  PRESS JUMP AGAIN  ',
+  });
+  const mod: Mod = { format: MOD_FORMAT, machine: 'hop', base: { [key]: fingerprint(base.get(key)!) }, edits: [{ lens: 'words', path: ['name'], value: '      MY GAME' }] };
+  assert.deepEqual(checkMod(mod, base, lenses), []);
+  writeContents(s, applyMod(mod, base, lenses).contents);
+  s.run(27258 * 5);
+  // The title's map row (the first row of tiles) holds the new name, as character tiles.
+  const map = s.machine.memSlot('rules.map');
+  const row = String.fromCharCode(...Array.from({ length: 20 }, (_, i) => Number(s.machine.memValue(map, i))));
+  assert.equal(row, '      MY GAME       ');
 });
