@@ -669,7 +669,9 @@ ${parts.length ? `<section aria-labelledby="parts"><h3 id="parts">Parts, and the
 }
 
 // The home page's first sentence, which is also its description for search engines and link previews.
-const LEAD = 'One language to describe every machine and every game.';
+
+// The home page's opening line: the first sentence of the README's tagline, so that the two say the same.
+const lead = (readme: Readme): string => readme.taglineText.split(/(?<=\.)\s+/)[0];
 
 export function homePage(input: SiteInput, policy: string): string {
   const readme = readReadme(input.readme);
@@ -681,7 +683,7 @@ export function homePage(input: SiteInput, policy: string): string {
   const latest = input.articles.slice(0, 3);
   const main = `<section class="hero"><div class="wrap">
 <h1 class="display">${readme.title.replace(/\s*(\([^()]+\))$/, ' <span class="muted">$1</span>')}</h1>
-<p class="hero-lede"><strong>${escape(LEAD)}</strong> Consoles, computers, the chips inside them, and the games made in UGM are each written down as a description in that language, and one engine runs every description the same way, for playing, modifying, and making games. For each machine not made in UGM, tests that anyone can rerun show how closely UGM matches the original. You can use it in this browser now, with nothing to install.</p>
+<p class="hero-lede"><strong>${lead(readme)}</strong> Consoles, computers, the chips inside them, and the games made in UGM are each written down as a description in that language, and one engine runs every description the same way, for playing, modifying, and making games. For each machine not made in UGM, tests that anyone can rerun show how closely UGM matches the original. You can use it in this browser now, with nothing to install.</p>
 <p class="actions"><a class="button primary" href="/${APP}">Play</a><a class="button" href="#how">How it works</a><a class="button quiet" href="#technical">Technical details</a></p>
 </div></section>
 <section class="wrap" aria-labelledby="how"><h2 id="how" class="section-title">How it works</h2>
@@ -709,7 +711,7 @@ ${latest.length ? `<section class="wrap" aria-labelledby="latest"><div class="se
 <ol class="principles">${list.map((p, i) => `<li><div class="principle-name"><span class="principle-n">${i + 1}</span><h3>${p.name}</h3></div><div class="principle-text">${p.text ? `<p>${p.text}</p>` : ''}${p.items.length ? `<ul>${p.items.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}</div></li>`).join('')}</ol></section>
 <section class="wrap" aria-labelledby="words"><h2 id="words" class="section-title">Glossary</h2>${wordList()}</section>
 </div>`;
-  return page({ path: '', title: readme.title, description: escape(LEAD), policy, licence: input.licence, main, bodyClass: 'site home' });
+  return page({ path: '', title: readme.title, description: lead(readme), policy, licence: input.licence, main, bodyClass: 'site home' });
 }
 
 // ----- articles --------------------------------------------------------------------------------------------------

@@ -1,8 +1,9 @@
 # Universal Game Machine (UGM)
 
-**One core for playing, modding, and making any game, past or future. Every game runs on that core, from a formal
-description of its machine, and the accuracy of every description is backed by evidence that anyone can rerun,
-using their own copy of a game wherever the evidence needs one.**
+**One language to describe every machine and every game. Consoles, computers, the chips inside them, and the games
+made in UGM are each a description in that language, and one runtime runs every description, for playing, modding,
+and making games. The accuracy of every description is backed by evidence that anyone can rerun, using their own
+copy of a game wherever the evidence needs one.**
 
 ## The idea
 
