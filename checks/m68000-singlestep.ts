@@ -187,6 +187,34 @@ export function runCases(bench: Bench, op: string, cases: CorpusCase[]): ItemRes
   return item;
 }
 
+// Corpus cases whose expected final state is wrong, with the corrected values. Each correction cites the public report
+// of the error in the corpus' issue tracker; the corrected values are what that report gives, and the case is compared
+// with the corrected final state in place of the published one.
+type Correction = { operation: string; name: string; report: string; final: Partial<Record<string, number>> };
+export const CORRECTIONS: Correction[] = [
+  // ASL.b #2,D2 changes only the low byte of D2: 0xBE shifted left twice is 0xF8, with N, V set and X, C clear.
+  {
+    operation: 'ASL.b', name: 'e502 [ASL.b Q, D2] 1583', report: 'https://github.com/SingleStepTests/680x0/issues/4',
+    final: { d2: 0xcdfb7ff8, sr: 0x270a },
+  },
+  // ASL.b #2,D2 changes only the low byte of D2: 0x7D shifted left twice is 0xF4. The published status register is right.
+  {
+    operation: 'ASL.b', name: 'e502 [ASL.b Q, D2] 1761', report: 'https://github.com/SingleStepTests/680x0/issues/4',
+    final: { d2: 0x417c7ef4 },
+  },
+];
+
+// The cases of one operation with CORRECTIONS applied. Throws when a correction names no case, so that a correction
+// cannot silently stop applying.
+export function corrected(op: string, cases: CorpusCase[]): CorpusCase[] {
+  for (const fix of CORRECTIONS.filter((f) => f.operation === op)) {
+    const c = cases.find((k) => k.name === fix.name);
+    if (!c) throw new Error(`correction for ${fix.name}: no such case in ${op}`);
+    Object.assign(c.final, fix.final);
+  }
+  return cases;
+}
+
 // Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
 const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]];
 const corpusRun = runOnce(runCorpus);
@@ -203,7 +231,7 @@ async function runCorpus(env: CheckEnv, only?: readonly string[]): Promise<Map<s
   const fetching: Promise<Uint8Array>[] = [];
   for (let k = 0; k < operations.length; k++) {
     while (fetching.length < Math.min(k + 8, operations.length)) fetching.push(env.fetch(url(operations[fetching.length])));
-    const cases = JSON.parse(await gunzip(await fetching[k])) as CorpusCase[];
+    const cases = corrected(operations[k], JSON.parse(await gunzip(await fetching[k])) as CorpusCase[]);
     delete fetching[k];
     for (const b of benches) b.items.push(runCases(b.bench, operations[k], cases));
   }
