@@ -928,6 +928,8 @@ describe('making in the browser', () => {
     const page = await openApp(context);
     const background = await pixelAt(page, 28, 20);
     await page.click('#lens-panel summary');
+    // The chooser says in plain words what it chooses.
+    assert.equal((await page.textContent('label:has(#lens)'))!.trim().split('\n')[0].trim().startsWith('What to change'), true);
     await page.selectOption('#lens', 'sprite');
     // The sprite is an 8x8 array of 1-bit numbers, so its editor is a grid painted with 0 or 1.
     await page.click('.lens-brush[data-value="1"]');
@@ -1191,6 +1193,17 @@ describe('the site', () => {
     await page.waitForSelector('#drawing svg.dg-across [data-path="video"].dg-live');
     await pause(page);
     await page.waitForFunction(() => document.querySelectorAll('#drawing .dg-live').length === 0);
+    await context.close();
+  });
+
+  test('on a phone, every filter of the progress grid is in sight: the chips wrap, and none runs off the screen', async () => {
+    const context = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
+    const { page } = await visit(context, 'progress/');
+    await page.waitForSelector('.toggle-chip');
+    const chips = await page.$$eval('.toggle-chip', (cs) => cs.map((c) => [c.textContent, c.getBoundingClientRect().left, c.getBoundingClientRect().right]));
+    assert.ok(chips.length > 5);
+    for (const [name, left, right] of chips) assert.ok((left as number) >= 0 && (right as number) <= 375, `${name} is at ${left}-${right}`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
     await context.close();
   });
 
