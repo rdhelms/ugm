@@ -6,8 +6,10 @@
 // declarations (`HostInfo.places`) give the places of the bits of an input; its `host keyboard` declarations
 // (`HostInfo.keyboard`) give the character of each bit's key, at each level (with no bit held, or with a shift bit
 // held). Its `host pad` declarations (`HostInfo.pads`) say which bits are directions and which are buttons: by
-// default the directions of the first pad are the arrow keys and the gamepad's direction buttons, and its buttons, in
-// the order declared, take the keys of DEFAULT_KEYS after the arrows and the gamepad's other buttons in turn. Every
+// default the directions of the first pad are the arrow keys and the gamepad's direction buttons. A button of the
+// first pad whose label NAMED_BUTTONS names takes that key and that gamepad button, when no bit has taken them; its
+// other buttons, in the order declared, take the keys of DEFAULT_KEYS after the arrows and the gamepad's other
+// buttons in turn. Every
 // other bit of an input that has no places, in port order and then bit order, takes the next key of DEFAULT_KEYS and
 // the next control of DEFAULT_PAD that no bit has yet; DEFAULT_KEYS leaves out every key that is a place of a bit and,
 // when the description declares a keyboard, the keys that type characters (TYPING).
@@ -71,6 +73,16 @@ const TYPING = /^(Key.|Digit.|Numpad.*|Space|Enter|Tab|Backspace|Minus|Equal|Bra
 // The keys that type the same character on every layout (or, on the keypad, one that depends on Num Lock and not on
 // the layout).
 const SAME_EVERYWHERE = /^(Numpad.*|Space|Enter|Tab|Backspace|Escape)$/;
+// The key (KeyboardEvent.code) and the button of the standard gamepad layout that people expect for a button of each
+// of these labels, whatever the machine. Only labels with one meaning are here: a label such as "A" names a face
+// button on one machine and a hexadecimal key on another, so it takes its keys in order.
+const NAMED_BUTTONS: Record<string, { key: string; pad: number }> = {
+  Start: { key: 'Enter', pad: 9 },
+  Select: { key: 'ShiftRight', pad: 8 },
+  Jump: { key: 'Space', pad: 0 },
+  Fire: { key: 'Space', pad: 0 },
+};
+
 // Buttons of the browser's standard gamepad layout: the four directions, then the face, shoulder, and menu buttons.
 const DEFAULT_PAD = [14, 15, 12, 13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 const AXIS_THRESHOLD = 0.5;
@@ -110,11 +122,26 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
       const bit = first.directions?.[d];
       if (bit != null) given.set(at(first.input, bit), { key: take(keys, ARROWS[d]), pad: { kind: 'button', index: take(buttons, PAD_DIRECTIONS[d]) } });
     }
+    // Named buttons first, so that a button declared before them cannot take their keys.
+    const named = new Map<number, { key: string | null; pad: number | null }>();
     for (const b of first.buttons) {
-      const key = keys.find((k) => !k.startsWith('Arrow')) ?? null;
-      if (key !== null) take(keys, key);
-      const pad = buttons.find((x) => !Object.values(PAD_DIRECTIONS).includes(x));
-      given.set(at(first.input, b.bit), { key, pad: pad === undefined ? null : { kind: 'button', index: take(buttons, pad) } });
+      const want = NAMED_BUTTONS[b.label];
+      if (want === undefined) continue;
+      named.set(b.bit, { key: keys.includes(want.key) ? take(keys, want.key) : null, pad: buttons.includes(want.pad) ? take(buttons, want.pad) : null });
+    }
+    for (const b of first.buttons) {
+      const n = named.get(b.bit);
+      let key = n?.key ?? null;
+      if (key === null) {
+        key = keys.find((k) => !k.startsWith('Arrow')) ?? null;
+        if (key !== null) take(keys, key);
+      }
+      let pad = n?.pad ?? null;
+      if (pad === null) {
+        const free = buttons.find((x) => !Object.values(PAD_DIRECTIONS).includes(x));
+        if (free !== undefined) pad = take(buttons, free);
+      }
+      given.set(at(first.input, b.bit), { key, pad: pad === null ? null : { kind: 'button', index: pad } });
     }
   }
   const out: Binding[] = [];

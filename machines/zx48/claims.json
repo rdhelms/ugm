@@ -12,13 +12,82 @@
         "url": "https://sourceforge.net/p/fuse-emulator/code/4115/tree/trunk/fusetest/",
         "revision": "4115",
         "licence": "GPL-2.0",
-        "origin": { "kind": "not-stated", "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/4115/trunk/fusetest/README" }
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/4115/trunk/fusetest/README"
+        }
       },
       "check": "zx48-fusetest",
       "expect": {
         "unit": "test",
         "total": 12,
         "passing": 12
+      }
+    },
+    {
+      "id": "z80test-full-passes",
+      "subject": "zx48",
+      "statement": "On the compiled tier (src/compile.ts), every one of the 156 tests that z80test 1.2a's z80full.tap, which tests all flags and registers, runs on a Zilog Z80 prints OK, as checks/zx48-z80test.ts runs it from 0x8000 with a ROM harness of the check's own in place of Sinclair's ROM: the CRC of each tested instruction's results over many states of the processor equals the CRC that the suite's author obtained from a real 48K Spectrum with a Zilog Z80. The four tests of SCF and CCF as NEC's and ST's Z80s give them, which the program skips when the test of Zilog's passes, are not counted.",
+      "evidence": "corpus",
+      "source": {
+        "name": "z80test 1.2a (Patrik Rak), the release archive z80test-1.2a.zip, SHA-256 7df0443d703e6b3114ea04b4cdef3e13b91421c62e37185c1036d06864cacbaf",
+        "url": "https://github.com/raxoft/z80test/releases/download/v1.2a/z80test-1.2a.zip",
+        "revision": "v1.2a (commit c490c0ca94f1021509f8bd656b413861bd7cfb41)",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/raxoft/z80test/blob/c490c0ca94f1021509f8bd656b413861bd7cfb41/readme.txt"
+        }
+      },
+      "check": "zx48-z80test-full",
+      "expect": {
+        "unit": "test",
+        "total": 156,
+        "passing": 156
+      }
+    },
+    {
+      "id": "z80test-ccf-passes",
+      "subject": "zx48",
+      "statement": "On the compiled tier (src/compile.ts), every one of the 156 tests that z80test 1.2a's z80ccf.tap, which tests all flags after a CCF run after each tested instruction (the SCF/CCF behaviour of Zilog's Z80), runs on a Zilog Z80 prints OK, as checks/zx48-z80test.ts runs it from 0x8000 with a ROM harness of the check's own in place of Sinclair's ROM: the CRC of each tested instruction's results over many states of the processor equals the CRC that the suite's author obtained from a real 48K Spectrum with a Zilog Z80. The four tests of SCF and CCF as NEC's and ST's Z80s give them, which the program skips when the test of Zilog's passes, are not counted.",
+      "evidence": "corpus",
+      "source": {
+        "name": "z80test 1.2a (Patrik Rak), the release archive z80test-1.2a.zip, SHA-256 7df0443d703e6b3114ea04b4cdef3e13b91421c62e37185c1036d06864cacbaf",
+        "url": "https://github.com/raxoft/z80test/releases/download/v1.2a/z80test-1.2a.zip",
+        "revision": "v1.2a (commit c490c0ca94f1021509f8bd656b413861bd7cfb41)",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/raxoft/z80test/blob/c490c0ca94f1021509f8bd656b413861bd7cfb41/readme.txt"
+        }
+      },
+      "check": "zx48-z80test-ccf",
+      "expect": {
+        "unit": "test",
+        "total": 156,
+        "passing": 156
+      }
+    },
+    {
+      "id": "z80test-memptr-passes",
+      "subject": "zx48",
+      "statement": "On the compiled tier (src/compile.ts), every one of the 156 tests that z80test 1.2a's z80memptr.tap, which tests all flags after a BIT n,(HL) run after each tested instruction (the MEMPTR register), runs on a Zilog Z80 prints OK, as checks/zx48-z80test.ts runs it from 0x8000 with a ROM harness of the check's own in place of Sinclair's ROM: the CRC of each tested instruction's results over many states of the processor equals the CRC that the suite's author obtained from a real 48K Spectrum with a Zilog Z80. The four tests of SCF and CCF as NEC's and ST's Z80s give them, which the program skips when the test of Zilog's passes, are not counted.",
+      "evidence": "corpus",
+      "source": {
+        "name": "z80test 1.2a (Patrik Rak), the release archive z80test-1.2a.zip, SHA-256 7df0443d703e6b3114ea04b4cdef3e13b91421c62e37185c1036d06864cacbaf",
+        "url": "https://github.com/raxoft/z80test/releases/download/v1.2a/z80test-1.2a.zip",
+        "revision": "v1.2a (commit c490c0ca94f1021509f8bd656b413861bd7cfb41)",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/raxoft/z80test/blob/c490c0ca94f1021509f8bd656b413861bd7cfb41/readme.txt"
+        }
+      },
+      "check": "zx48-z80test-memptr",
+      "expect": {
+        "unit": "test",
+        "total": 156,
+        "passing": 156
       }
     }
   ]
