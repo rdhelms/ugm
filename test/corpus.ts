@@ -8,26 +8,31 @@ import { delimiter, dirname, join } from 'node:path';
 import type { CheckEnv, OwnFile } from '../src/evidence.ts';
 import { root } from './load.ts';
 
+class HttpError extends Error {}
+
+// A network error (the request or its body cut off before the server answered in full) is retried, waiting 1, 2, 4,
+// 8, 16 and 32 seconds; an HTTP error status fails at once, as does any check that compares a fetched file's SHA-256.
 async function cachedFetch(url: string): Promise<Uint8Array> {
   const file = join(root, '.cache', 'fetch', url.replace(/^https:\/\//, ''));
   if (existsSync(file)) return readFileSync(file);
-  let lastError: unknown = null;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  const waits = [1, 2, 4, 8, 16, 32];
+  for (let attempt = 0; ; attempt++) {
+    let data: Uint8Array;
     try {
       const res = await fetch(url);
-      if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-      const data = new Uint8Array(await res.arrayBuffer());
-      mkdirSync(dirname(file), { recursive: true });
-      const partial = `${file}.${process.pid}.partial`;
-      writeFileSync(partial, data);
-      renameSync(partial, file);
-      return data;
+      if (!res.ok) throw new HttpError(`${url}: HTTP ${res.status}`);
+      data = new Uint8Array(await res.arrayBuffer());
     } catch (e) {
-      lastError = e;
-      await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+      if (e instanceof HttpError || attempt >= waits.length) throw e;
+      await new Promise((r) => setTimeout(r, 1000 * waits[attempt]));
+      continue;
     }
+    mkdirSync(dirname(file), { recursive: true });
+    const partial = `${file}.${process.pid}.partial`;
+    writeFileSync(partial, data);
+    renameSync(partial, file);
+    return data;
   }
-  throw lastError;
 }
 
 // The files under some directories, found by their content: every file is listed by its length once, and a file
