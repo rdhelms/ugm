@@ -89,6 +89,10 @@ test('DXYN ends the instructions of its frame, or does not', () => {
   assert.equal(reg(run(machine('DISPLAY_WAIT = 1', program), FRAME), 1), 0);
   assert.equal(reg(run(machine('DISPLAY_WAIT = 0', program), FRAME), 1), 8);
   assert.equal(reg(run(machine('DISPLAY_WAIT = 1', program), 2 * FRAME), 1), 11); // the next frame runs in full
+  // In low resolution only (SUPER-CHIP on the HP 48): it waits in low resolution, and not after 00FF (high).
+  assert.equal(reg(run(machine('SCHIP = 1, DISPLAY_WAIT = 2', program), FRAME), 1), 0);
+  const high = [0x00ff, 0xa050, 0x6000, 0xd005, ...Array(20).fill(0x7101), self(24)];
+  assert.equal(reg(run(machine('SCHIP = 1, DISPLAY_WAIT = 2', high), FRAME), 1), 7);
 });
 
 test('the delay timer counts down once a frame, and FX07 reads it', () => {
