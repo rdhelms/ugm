@@ -46,6 +46,51 @@
       },
       "check": "dmg-blargg",
       "expect": { "unit": "test", "total": 7, "passing": 6 }
+    },
+    {
+      "id": "age-test-roms-dmg-tests",
+      "subject": "dmg",
+      "statement": "On the compiled tier, 2 of the 14 AGE test ROMs that are named as verified on the DMG CPU C (dmgC), or that have a screenshot named for it reach LD B,B with the pass signature in B, C, D, E, H and L, or, for a test judged by a screenshot, then draw a frame that matches the screenshot in every pixel, within 600 frames. The DMG starts in the state its boot program leaves, without running a boot program.",
+      "evidence": "corpus",
+      "source": {
+        "name": "AGE test ROMs, from the c-sp/game-boy-test-roms collection (release archive)",
+        "url": "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip",
+        "revision": "v7.0 / 791133bec9a99e3b593aba3649ab11050dd863c4",
+        "licence": "MIT",
+        "origin": { "kind": "checked-on-original", "url": "https://github.com/c-sp/age-test-roms/blob/1f5bc10e2cb60b86c19f8d0287ff78f410c4f639/README.md#test-naming" }
+      },
+      "check": "dmg-age-test-roms",
+      "expect": { "unit": "test", "total": 14, "passing": 2 }
+    },
+    {
+      "id": "mealybug-tearoom-tests-dmg-tests",
+      "subject": "dmg",
+      "statement": "On the compiled tier, 1 of the 24 Mealybug Tearoom Tests that have an expected screenshot for the DMG CPU C (_dmg_blob) reach LD B,B and then draw a frame that matches the expected screenshot in every pixel, within 600 frames. The DMG starts in the state its boot program leaves, without running a boot program.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Mealybug Tearoom Tests, with their expected screenshots, from the c-sp/game-boy-test-roms collection (release archive)",
+        "url": "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip",
+        "revision": "v7.0 / 791133bec9a99e3b593aba3649ab11050dd863c4",
+        "licence": "MIT",
+        "origin": { "kind": "checked-on-original", "url": "https://github.com/mattcurrie/mealybug-tearoom-tests/blob/70e88fb90b59d19dfbb9c3ac36c64105202bb1f4/README.md" }
+      },
+      "check": "dmg-mealybug-tearoom-tests",
+      "expect": { "unit": "test", "total": 24, "passing": 1 }
+    },
+    {
+      "id": "samesuite-apu-dmg-tests",
+      "subject": "dmg",
+      "statement": "On the compiled tier, all 2 SameSuite APU tests that its README states pass on pre-CGB devices (div_write_trigger and div_write_trigger_10) reach LD B,B with the pass signature in B, C, D, E, H and L, within 600 frames. The DMG starts in the state its boot program leaves, without running a boot program.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SameSuite APU tests, from the c-sp/game-boy-test-roms collection (release archive)",
+        "url": "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip",
+        "revision": "v7.0 / 791133bec9a99e3b593aba3649ab11050dd863c4",
+        "licence": "X11; the collection: MIT",
+        "origin": { "kind": "checked-on-original", "url": "https://github.com/LIJI32/SameSuite/blob/f15645fb049a47ea235f6d2c9a033e72d8087901/apu/README.md#results" }
+      },
+      "check": "dmg-samesuite-apu",
+      "expect": { "unit": "test", "total": 2, "passing": 2 }
     }
   ]
 }

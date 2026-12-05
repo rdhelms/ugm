@@ -46,6 +46,51 @@
       },
       "check": "cgb-blargg",
       "expect": { "unit": "test", "total": 7, "passing": 7 }
+    },
+    {
+      "id": "age-test-roms-cgb-tests",
+      "subject": "cgb",
+      "statement": "On the compiled tier, 2 of the 35 AGE test ROMs that are named as verified on the CGB CPU C (cgbC, or ncmC for a DMG cartridge in compatibility mode), or that have a screenshot named for it reach LD B,B with the pass signature in B, C, D, E, H and L, or, for a test judged by a screenshot, then draw a frame that matches the screenshot in every pixel, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program.",
+      "evidence": "corpus",
+      "source": {
+        "name": "AGE test ROMs, from the c-sp/game-boy-test-roms collection (release archive)",
+        "url": "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip",
+        "revision": "v7.0 / 791133bec9a99e3b593aba3649ab11050dd863c4",
+        "licence": "MIT",
+        "origin": { "kind": "checked-on-original", "url": "https://github.com/c-sp/age-test-roms/blob/1f5bc10e2cb60b86c19f8d0287ff78f410c4f639/README.md#test-naming" }
+      },
+      "check": "cgb-age-test-roms",
+      "expect": { "unit": "test", "total": 35, "passing": 2 }
+    },
+    {
+      "id": "mealybug-tearoom-tests-cgb-tests",
+      "subject": "cgb",
+      "statement": "On the compiled tier, 1 of the 27 Mealybug Tearoom Tests that have an expected screenshot for the CGB CPU C (_cgb_c) reach LD B,B and then draw a frame that matches the expected screenshot in every pixel, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Mealybug Tearoom Tests, with their expected screenshots, from the c-sp/game-boy-test-roms collection (release archive)",
+        "url": "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip",
+        "revision": "v7.0 / 791133bec9a99e3b593aba3649ab11050dd863c4",
+        "licence": "MIT",
+        "origin": { "kind": "checked-on-original", "url": "https://github.com/mattcurrie/mealybug-tearoom-tests/blob/70e88fb90b59d19dfbb9c3ac36c64105202bb1f4/README.md" }
+      },
+      "check": "cgb-mealybug-tearoom-tests",
+      "expect": { "unit": "test", "total": 27, "passing": 1 }
+    },
+    {
+      "id": "samesuite-apu-cgb-tests",
+      "subject": "cgb",
+      "statement": "On the compiled tier, 11 of the 21 SameSuite APU tests that its README states pass on CPU-CGB-C (the channel 3 tests and the tests of no one channel) reach LD B,B with the pass signature in B, C, D, E, H and L, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SameSuite APU tests, from the c-sp/game-boy-test-roms collection (release archive)",
+        "url": "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip",
+        "revision": "v7.0 / 791133bec9a99e3b593aba3649ab11050dd863c4",
+        "licence": "X11; the collection: MIT",
+        "origin": { "kind": "checked-on-original", "url": "https://github.com/LIJI32/SameSuite/blob/f15645fb049a47ea235f6d2c9a033e72d8087901/apu/README.md#results" }
+      },
+      "check": "cgb-samesuite-apu",
+      "expect": { "unit": "test", "total": 21, "passing": 11 }
     }
   ]
 }
