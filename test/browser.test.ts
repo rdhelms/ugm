@@ -1465,9 +1465,11 @@ describe('the site', () => {
     await page.click('#needs button');
     await page.waitForSelector('#setup .setup-folder');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375, 'nothing is wider than the screen');
-    const top = (selector: string) => page.$eval(selector, (e) => e.getBoundingClientRect().top);
-    assert.ok(await top('#setup .setup-folder') < await top('#setup-start'));
-    assert.ok(await top('#setup-start') < await top('#setup .setup-details'));
+    // Where each part is in the page, all read at one moment: Set it up scrolls the page smoothly to the panel.
+    const [folder, start, details] = await page.evaluate(() => ['#setup .setup-folder', '#setup-start', '#setup .setup-details']
+      .map((sel) => document.querySelector(sel)!.getBoundingClientRect().top + scrollY));
+    assert.ok(folder < start, `the folder at ${folder}, Start at ${start}`);
+    assert.ok(start < details, `Start at ${start}, what UGM provides at ${details}`);
     // What UGM provides is named, and its licences and sources are one tap away.
     assert.equal(await page.$eval('#setup .setup-details', (d) => (d as HTMLDetailsElement).open), false);
     assert.match((await page.textContent('#setup .setup-details > summary'))!, /^What UGM provides with this page: GLaBIOS 0\.4\.2.*FreeDOS 1\.4.*with their licences and sources$/);
