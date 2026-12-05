@@ -1,7 +1,7 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
 import type { Check } from '../src/evidence.ts';
-import { i8088Tiers, m68000Tiers, mos6502Tiers, sm83Tiers, z80Tiers, sn76489Tiers, tms9918Tiers, sega315_5124Tiers, ym3812Tiers } from './tiers.ts';
+import { i8088Tiers, m68000Tiers, mos6502Tiers, sm83Tiers, z80Tiers, sn76489Tiers, tms9918Tiers, sega315_5124Tiers, ym3812Tiers, nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers } from './tiers.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
 import { mos6502IsaSingleStep, mos6502SingleStep, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
@@ -64,4 +64,5 @@ export const CHECKS: Check[] = [
   i8255Htl8255,
   i8259Htl8259,
   tiaSim2600,
+  nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers,
 ];

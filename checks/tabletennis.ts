@@ -30,7 +30,7 @@ import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { NES_FILES } from './accuracycoin.ts';
 
-const FILES = [...NES_FILES, 'machines/tabletennis/link.ugm', 'machines/tabletennis/tabletennis.ugm'];
+export const FILES = [...NES_FILES, 'machines/tabletennis/link.ugm', 'machines/tabletennis/tabletennis.ugm'];
 
 export const REVISION = '7dbc27460e01f5d7fa85228ed4c637bfc9fb7b9b'; // tag v1.0
 const SOURCE = `https://raw.githubusercontent.com/mike42/8bit-table-tennis/${REVISION}/table_tennis.s`;

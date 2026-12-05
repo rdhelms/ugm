@@ -28,7 +28,7 @@ import type * as I from '../src/ir.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
-const FILES = ['dmg.ugm', 'ppu.ugm', 'timer.ugm', 'apu.ugm', 'cartridge.ugm'].map((f) => `machines/dmg/${f}`)
+export const FILES = ['dmg.ugm', 'ppu.ugm', 'timer.ugm', 'apu.ugm', 'cartridge.ugm'].map((f) => `machines/dmg/${f}`)
   .concat('machines/sm83/sm83.ugm', 'machines/postbot/link.ugm', 'machines/postbot/postbot.ugm');
 
 export const REVISION = '5e9316ae37761171870fd6350b55725b83d59e6c';

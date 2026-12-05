@@ -65,7 +65,7 @@ const CGB_ACID_REFERENCE = 'https://raw.githubusercontent.com/mattcurrie/cgb-aci
 export const GBTR_RELEASE = 'v7.0';
 const GBTR = `https://github.com/c-sp/game-boy-test-roms/releases/download/${GBTR_RELEASE}/game-boy-test-roms-${GBTR_RELEASE}.zip`;
 const GBTR_SHA256 = 'b9a9d7a1075aa35a3d07c07c34974048672d8520dca9e07a50178f5860c3832c';
-const FILES = ['dmg.ugm', 'ppu.ugm', 'timer.ugm', 'apu.ugm', 'cartridge.ugm'].map((f) => `machines/dmg/${f}`)
+export const FILES = ['dmg.ugm', 'ppu.ugm', 'timer.ugm', 'apu.ugm', 'cartridge.ugm'].map((f) => `machines/dmg/${f}`)
   .concat('machines/sm83/sm83.ugm', 'machines/cgb/cgb.ugm');
 
 const FRAME = 70224; // dots in a frame

@@ -12,13 +12,39 @@
         "url": "https://github.com/maxim-zhao/zexall-sms/releases/download/v0.20/ZEXALL-SMS-0.20.zip",
         "revision": "v0.20",
         "licence": "GPL-2.0",
-        "origin": { "kind": "recorded-from-original", "url": "https://github.com/maxim-zhao/zexall-sms/blob/d1df7e1c79377f81e6396119d64b6ce06d08325b/README.md" }
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/maxim-zhao/zexall-sms/blob/d1df7e1c79377f81e6396119d64b6ce06d08325b/README.md"
+        }
       },
       "check": "sg1000-zexall",
       "expect": {
         "unit": "test",
         "total": 79,
         "passing": 79
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "sg1000",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sg1000 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sg1000 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sg1000). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sg1000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
       }
     }
   ]

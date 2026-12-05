@@ -8,7 +8,7 @@ import { elaborate } from '../src/elaborate.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import { runTest, zexallSms } from './master-system-zexall.ts';
 
-const FILES = ['machines/game-gear/game-gear.ugm', 'machines/master-system/master-system.ugm', 'machines/sega315-5124/sega315-5124.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'];
+export const FILES = ['machines/game-gear/game-gear.ugm', 'machines/master-system/master-system.ugm', 'machines/sega315-5124/sega315-5124.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'];
 
 export const gameGearZexall: Check = {
   id: 'game-gear-zexall',

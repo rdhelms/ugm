@@ -34,7 +34,7 @@ const RELEASE = 'https://ifarchive.org/if-archive/infocom/interpreters/tools/cze
 const RELEASE_SHA256 = 'd0795723e98563050575c4d3c08fdd29ade2543e132d8190255763e3bf6fef6a';
 const PRAXIX = 'https://ifarchive.org/if-archive/infocom/interpreters/tools/praxix.zip';
 const PRAXIX_SHA256 = 'c654d656fb426ae1b386e5ab9c44cc5062eade4a8c3bce69c9e61191221501ad';
-const FILES = ['machines/zmachine/zmachine.ugm', 'machines/kit/font.ugm'];
+export const FILES = ['machines/zmachine/zmachine.ugm', 'machines/kit/font.ugm'];
 
 export const COLS = 80;
 export const ROWS = 25;

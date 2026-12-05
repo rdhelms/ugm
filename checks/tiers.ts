@@ -14,7 +14,7 @@
 // The unit is the tier. A tier's cases are the generated descriptions it ran, each agreeing in lockstep, and the
 // machine's roots, each covered (and, on the WebAssembly tier, supported).
 
-import { elaborate } from '../src/elaborate.ts';
+import { elaborate, type Source } from '../src/elaborate.ts';
 import type { Design, Expr, Stmt } from '../src/ir.ts';
 import type { InputEvent } from '../src/host.ts';
 import type { Tier } from '../src/executor.ts';
@@ -33,6 +33,19 @@ import { FILES as sn76489Files } from './sn76489-mame.ts';
 import { FILES as tms9918Files } from './tms9918-mame.ts';
 import { FILES as sega315_5124Files } from './sega315-5124-mame.ts';
 import { FILES as ym3812Files } from './ym3812-ymfm.ts';
+import { NES_FILES as nesFiles } from './accuracycoin.ts';
+import { FILES as gameBoyFiles } from './game-boy-test-roms.ts';
+import { ibmpcSources } from './ibmpc-glabios.ts';
+import { FILES as masterSystemFiles } from './master-system-zexall.ts';
+import { FILES as msxFiles } from './msx-zexall.ts';
+import { FILES as gameGearFiles } from './game-gear-zexall.ts';
+import { FILES as sg1000Files } from './sg1000-zexall.ts';
+import { FILES as postbotFiles } from './postbot.ts';
+import { FILES as tabletennisFiles } from './tabletennis.ts';
+import { FILES as tiaFiles } from './tia-sim2600.ts';
+import { FILES as uxnFiles } from './uxn-tests.ts';
+import { FILES as zmachineFiles } from './zmachine-czech.ts';
+import { FILES as zx48Files } from './zx48-z80test.ts';
 
 export const FAST_TIERS: [string, Tier][] = [['compiled', compiled], ['closure', closures], ['wasm', wasm]];
 
@@ -79,14 +92,15 @@ const generatedRuns = (): Map<string, TierRun> => {
   return generated;
 };
 
-// The tier agreement check of a machine, whose descriptions are the Designs of `roots` elaborated from `files`.
-export function tierAgreement(id: string, machine: string, files: readonly string[], roots: readonly string[]): Check {
+// The tier agreement check of a machine, whose descriptions are the Designs of `roots` elaborated from `files` (or the
+// sources that `files` reads).
+export function tierAgreement(id: string, machine: string, files: readonly string[] | ((env: CheckEnv) => Promise<Source[]>), roots: readonly string[]): Check {
   return {
     id,
     machine,
     sharedRun: 'tier-agreement',
     async run(env: CheckEnv): Promise<CheckResult> {
-      const sources = await Promise.all(files.map(async (file) => ({ file, text: await env.text(file) })));
+      const sources = typeof files === 'function' ? await files(env) : await Promise.all(files.map(async (file) => ({ file, text: await env.text(file) })));
       const designs = roots.map((r) => elaborate(sources, r));
       const runs = generatedRuns();
       const items: ItemResult[] = FAST_TIERS.map(([name, tier]) => {
@@ -195,7 +209,7 @@ export function features(d: Design): Set<string> {
   return out;
 }
 
-// The tier agreement check of each machine whose claims rest on a run on one tier, over the files that its claims'
+// The tier agreement check of each machine whose claims rest on a run on a fast tier, over the files that its claims'
 // checks read.
 export const i8088Tiers = tierAgreement('i8088-tiers', 'i8088', i8088Files, ['i8088_bench']);
 export const m68000Tiers = tierAgreement('m68000-tiers', 'm68000', m68000Files, ['m68000_bench']);
@@ -206,3 +220,19 @@ export const sn76489Tiers = tierAgreement('sn76489-tiers', 'sn76489', sn76489Fil
 export const tms9918Tiers = tierAgreement('tms9918-tiers', 'tms9918', tms9918Files, ['tms9918']);
 export const sega315_5124Tiers = tierAgreement('sega315-5124-tiers', 'sega315-5124', sega315_5124Files, ['sega315_5124']);
 export const ym3812Tiers = tierAgreement('ym3812-tiers', 'ym3812', ym3812Files, ['ym3812']);
+export const nesTiers = tierAgreement('nes-tiers', 'nes', nesFiles, ['nes']);
+export const dmgTiers = tierAgreement('dmg-tiers', 'dmg', gameBoyFiles, ['dmg']);
+export const cgbTiers = tierAgreement('cgb-tiers', 'cgb', gameBoyFiles, ['cgb']);
+export const ibmpcTiers = tierAgreement('ibmpc-tiers', 'ibmpc', ibmpcSources, ['ibm_pc_xt']);
+export const masterSystemTiers = tierAgreement('master-system-tiers', 'master-system', masterSystemFiles, ['master_system']);
+export const msxTiers = tierAgreement('msx-tiers', 'msx', msxFiles, ['msx']);
+export const gameGearTiers = tierAgreement('game-gear-tiers', 'game-gear', gameGearFiles, ['game_gear']);
+export const sg1000Tiers = tierAgreement('sg1000-tiers', 'sg1000', sg1000Files, ['sg1000']);
+export const postbotTiers = tierAgreement('postbot-tiers', 'postbot', postbotFiles, ['dmg', 'postbot']);
+export const tabletennisTiers = tierAgreement('tabletennis-tiers', 'tabletennis', tabletennisFiles, ['nes', 'table_tennis']);
+export const tiaTiers = tierAgreement('tia-tiers', 'tia', tiaFiles, ['tia']);
+export const uxnTiers = tierAgreement('uxn-tiers', 'uxn', uxnFiles, ['varvara_computer']);
+export const zmachineTiers = tierAgreement('zmachine-tiers', 'zmachine', zmachineFiles, ['zmachine_v3', 'zmachine_v4', 'zmachine_v5', 'zmachine_v8']);
+export const zx48Tiers = tierAgreement('zx48-tiers', 'zx48', zx48Files, ['zx48']);
+export const adlibTiers = tierAgreement('adlib-tiers', 'adlib', ['machines/adlib/adlib.ugm', ...ym3812Files], ['adlib_card']);
+export const soundblasterTiers = tierAgreement('soundblaster-tiers', 'soundblaster', ['machines/soundblaster/soundblaster.ugm', ...ym3812Files], ['sound_blaster']);
