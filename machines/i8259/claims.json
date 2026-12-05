@@ -5,7 +5,7 @@
     {
       "id": "htl8259-testbench-sections",
       "subject": "i8259",
-      "statement": "Run as checks/i8259-htl8259.ts describes (the tester process of HTL8259's testbench interpreted by checks/vhdl-tester.ts, with two of these 8259As wired as its master and slave, one tick of each at each rising edge of its clock), the 8259A gives the vector that the tester asserts for every acknowledge in 10 of the 20 sections that assert any: a spurious interrupt (IRQ7) twice, non-specific and specific EOI, automatic EOI with edge-triggered requests and with a stuck level request, level- and edge-triggered requests, and the two sections that set the lowest priority to IRQ5 and to IRQ7 in which the order of the vectors asserted is that of fixed priority. The other 10 sections need what this description does not have: priority rotation, special mask mode, special fully nested mode, cascading (vectors from the slave) and the 8080/8085 mode. The section of the poll command asserts nothing and is no unit.",
+      "statement": "Run as checks/i8259-htl8259.ts describes (the tester process of HTL8259's testbench interpreted by checks/vhdl-tester.ts, with two of these 8259As wired as its master and slave, one tick of each at each rising edge of its clock), the 8259A gives the vector, or the 8080/8085 CALL's address, that the tester asserts for every acknowledge in 19 of the 20 sections that assert any: spurious interrupts, non-specific and specific EOI with and without rotation, automatic EOI with and without rotation, edge- and level-triggered requests, a stuck level request, lowest priorities set, the special mask mode, a slave's vectors through the master with rotation and in the special fully nested mode, and the 8080/8085 mode at intervals of 4 and 8. The section that fails is \"Test Priority Interrupt\": with IRQ3 in service and no EOI, the tester acknowledges again and asserts IRQ4 and then IRQ5, where this description, finding no request of higher priority than the one in service, answers for line 7. The section of the poll command asserts nothing and is no unit.",
       "evidence": "corpus",
       "source": {
         "name": "HTL8259 (an 8259A-compatible core in VHDL), its testbench",
@@ -21,7 +21,7 @@
       "expect": {
         "unit": "section",
         "total": 20,
-        "passing": 10
+        "passing": 19
       }
     }
   ]
