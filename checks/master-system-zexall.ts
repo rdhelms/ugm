@@ -1,8 +1,8 @@
 // Runs ZEXALL-SMS (the Z80 instruction exerciser of Frank D. Cringle, ported to the Sega Master System by J.G.
 // Harston, Brett K, Maxim and Eric R. Quinn; GPL-2.0) on the Master System (machines/master-system, root
-// master_system) on the WebAssembly tier (src/wasm.ts). The program is zexall.sms from its version 0.20 archive on
-// SMS Power, which also holds its source and licence; the archive is fetched at test time and zexall.sms is named
-// by its SHA-256.
+// master_system) on the WebAssembly tier (src/wasm.ts). The program is zexall.sms from its version 0.20 archive, as
+// its author publishes it in the release v0.20 of its repository (the same archive SMS Power serves), which also
+// holds its source and licence; the archive is fetched at test time and zexall.sms is named by its SHA-256.
 //
 // ZEXALL-SMS runs each of its tests over many states of the processor and compares a CRC of the results with the
 // CRC that its author recorded on a Master System. It writes what it prints, as ASCII with lines ended by 13, into
@@ -22,7 +22,7 @@ import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { unzip } from './formats.ts';
 
-const ARCHIVE = 'https://www.smspower.org/uploads/Homebrew/ZEXALL-SMS-0.20.zip';
+const ARCHIVE = 'https://github.com/maxim-zhao/zexall-sms/releases/download/v0.20/ZEXALL-SMS-0.20.zip';
 export const ZEXALL_SHA256 = '25e205207745781a556003a800e60d9ec52330fb1cec1639dcf554a06e622e66';
 const FILES = ['machines/master-system/master-system.ugm', 'machines/sega315-5124/sega315-5124.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'];
 const FRAME = 59736; // ticks in a frame
