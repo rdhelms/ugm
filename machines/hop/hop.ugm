@@ -2,7 +2,7 @@
 // flag. Spikes and falling off the bottom cost a life.
 //
 // Everything a maker draws or tunes is the game's content (content.bin, a host media), not its rules, and lenses.json
-// shows it: the palette, the tiles, what each tile is, the level, and the numbers. The rules read the content in
+// shows it: the palette, the tiles, what each tile is, the level, the numbers, and the words. The rules read the content in
 // every frame, so a change to it shows at once.
 //
 // Buttons (bits of `buttons`): 0 left, 1 right, 2 up (jump), 4 jump, 5 start.
@@ -87,12 +87,15 @@ component hop_rules {
   //            per frame), fall limit (sixteenths of a pixel per frame), the player's tile, the tile that a taken coin
   //            leaves, lives, and the colour of text
   //   LEVEL    16 rows of 20 tile numbers; numbers from 32 to 126 show the font's characters
-  mem content: u8[1432];
+  //   WORDS    7 lines of text, 20 characters each: the game's name, how to start, the status line (whose digits the
+  //            rules write), a blank line, what winning says, what losing says, and how to play again
+  mem content: u8[1572];
   const PALETTE: u16 = 0;
   const TILES: u16 = 48;
   const KINDS: u16 = 1072;
   const NUMBERS: u16 = 1104;
   const LEVEL: u16 = 1112;
+  const WORDS: u16 = 1432;
 
   const EMPTY: u8 = 0;
   const SOLID: u8 = 1;
@@ -124,17 +127,9 @@ component hop_rules {
   reg crash: u5;           // frames left of the sound of losing a life
   reg song: u6;            // frames left of the tune at the end
   reg redraw: u4;          // the row of the level that this frame shows again
+  reg line0: u8;           // the line of WORDS that the first row of text shows
+  reg line1: u8;           // the line of WORDS that the second row of text shows
 
-  // Lines of text, 20 characters each.
-  const LINES: u8[140] = [
-    "        HOP         ",
-    "   PRESS JUMP: GO   ",
-    "COINS 00/00  LIVES 0",
-    "                    ",
-    "   YOU REACHED IT!  ",
-    "     GAME  OVER     ",
-    "  PRESS JUMP AGAIN  ",
-  ];
   const NAME: u8 = 0;
   const PRESS: u8 = 1;
   const STATUS: u8 = 2;
@@ -262,10 +257,15 @@ component hop_rules {
     }
   }
 
-  // Writes line `which` of LINES across map row `row`.
+  // Writes line `which` of WORDS across map row `row` (0 or 1), and keeps which line that row shows.
   proc text(row: u16, which: u8) {
+    if row == 0 {
+      line0 = which;
+    } else {
+      line1 = which;
+    }
     for i: u16 in 0 .. 20 {
-      map[row * 32 + i] = zext(LINES[zext(which, 16) * 20 + i], 16);
+      map[row * 32 + i] = zext(content[WORDS + zext(which, 16) * 20 + i], 16);
     }
   }
 
@@ -275,11 +275,15 @@ component hop_rules {
     map[at + 1] = 0x30 + zext(value % 10, 16);
   }
 
-  // Shows row r of the level as it is now, below the two rows of text. One row is shown again in each frame, so a
-  // change to the content shows within 16 frames.
+  // Shows row r of the level as it is now, below the two rows of text, and with row 0 the two rows of text. One row is
+  // shown again in each frame, so a change to the content shows within 16 frames.
   proc draw(r: u16) {
     for c: u16 in 0 .. 20 {
       map[(r + 2) * 32 + c] = zext(tile_of(r * 20 + c), 16);
+    }
+    if r == 0 {
+      text(0, line0);
+      text(1, line1);
     }
     if state == PLAY {
       digits(6, coins);

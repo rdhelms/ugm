@@ -1,0 +1,20 @@
+// Sega's PSG (the variant inside machines/sega315-5124, with the parameters that file gives it) as a component of its
+// own, so that checks/sn76489-mame.ts can drive it alone.
+
+component sega_psg {
+  in clock: u1;
+  in wr: u1;
+  in din: u8;
+  out strobe: u1;
+  out level: u16;
+
+  inst psg: sn76489(FEEDBACK = 0x8000, TAP1 = 0x01, TAP2 = 0x08, ZERO = 0, NEGATE = 1, LATCHED = 0);
+
+  comb {
+    psg.clock = clock;
+    psg.wr = wr;
+    psg.din = din;
+    strobe = psg.strobe;
+    level = psg.level;
+  }
+}

@@ -48,6 +48,26 @@ export function msxProgram(): Uint8Array {
   return rom;
 }
 
+// The Atari 2600 program: a 4 KiB cartridge that draws frames of 262 lines (VSYNC for 3, 37 blanked, 192 shown, 30
+// blanked). On each shown line it writes the line's number to the background's and the playfield's colours, and an
+// incrementing byte to PF1 and to GRP0, with the player at triple size, so that the TIA draws and the processor writes
+// on every line, as a game does: at $F000, sei; cld; ldx #$FF; txs; lda #$07; sta NUSIZ0; frame: lda #2; sta VSYNC;
+// sta WSYNC x3; lda #0; sta VSYNC; ldx #37; vb: sta WSYNC; dex; bne vb; stx VBLANK; line: sta WSYNC; stx COLUBK;
+// stx COLUPF; inc $80; lda $80; sta PF1; sta GRP0; inx; cpx #192; bne line; lda #2; sta VBLANK; ldx #30; os: sta WSYNC;
+// dex; bne os; jmp frame; the reset vector at $FFFC.
+export function atari2600Program(): Uint8Array {
+  const rom = new Uint8Array(0x1000);
+  rom.set([
+    0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa9, 0x07, 0x85, 0x04, // sei; cld; ldx #$FF; txs; lda #7; sta NUSIZ0
+    0xa9, 0x02, 0x85, 0x00, 0x85, 0x02, 0x85, 0x02, 0x85, 0x02, 0xa9, 0x00, 0x85, 0x00, // frame: VSYNC for 3 lines
+    0xa2, 0x25, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0x86, 0x01, // ldx #37; vb: sta WSYNC; dex; bne vb; stx VBLANK
+    0x85, 0x02, 0x86, 0x09, 0x86, 0x08, 0xe6, 0x80, 0xa5, 0x80, 0x85, 0x0e, 0x85, 0x1b, 0xe8, 0xe0, 0xc0, 0xd0, 0xed, // line
+    0xa9, 0x02, 0x85, 0x01, 0xa2, 0x1e, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0x4c, 0x09, 0xf0, // overscan; jmp frame
+  ], 0);
+  rom.set([0x00, 0xf0, 0x00, 0xf0], 0xffc);
+  return rom;
+}
+
 // A console: the root and directory of its description, the ticks of one of its frames, the program its speed checks
 // load, and the media storage they load it into (`storage`, its cartridge when absent).
 export type Console = { root: string; dir: string; frame: number; program: () => Uint8Array; storage?: string };
@@ -59,6 +79,7 @@ export const CONSOLES: Console[] = [
   { root: 'master_system', dir: 'master-system', frame: 59736, program: masterSystemProgram },
   { root: 'colecovision', dir: 'colecovision', frame: 59736, program: colecoVisionProgram, storage: 'bios' },
   { root: 'msx', dir: 'msx', frame: 59736, program: msxProgram, storage: 'firmware' },
+  { root: 'atari2600', dir: 'atari2600', frame: 262 * 456, program: atari2600Program },
 ];
 
 // The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it, measured in

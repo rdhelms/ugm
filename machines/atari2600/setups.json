@@ -1,0 +1,124 @@
+{
+  "machine": "atari2600",
+  "files": {},
+  "upstream": {},
+  "served": {},
+  "made": {},
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "A cartridge's ROM file, which you give. Its size and its code choose the bank switching: 2 KiB and 4 KiB without switching; 8 KiB as Parker Brothers' E0 when its code reaches the E0 hotspots (1FE0h-1FF7h) at least three times, as Tigervision's 3F when it writes 3Fh at least twice, with the Super Chip's RAM when the first 256 bytes of each 4 KiB bank are all one value (where the RAM shows), and as Atari's F8 otherwise; 16 KiB as F6 and 32 KiB as F4, each with the Super Chip's RAM by the same sign.",
+      "roots": [
+        "atari2600",
+        "atari2600_2k",
+        "atari2600_f8",
+        "atari2600_f8sc",
+        "atari2600_f6",
+        "atari2600_f6sc",
+        "atari2600_f4",
+        "atari2600_f4sc",
+        "atari2600_e0",
+        "atari2600_3f"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file"
+        }
+      },
+      "root_by": [
+        {
+          "root": "atari2600_2k",
+          "bytes": [
+            2048
+          ]
+        },
+        {
+          "root": "atari2600",
+          "bytes": [
+            4096
+          ]
+        },
+        {
+          "root": "atari2600_e0",
+          "bytes": [
+            8192
+          ],
+          "accesses": {
+            "opcodes": [
+              173,
+              141,
+              44,
+              12,
+              174,
+              142,
+              172,
+              140
+            ],
+            "from": 8160,
+            "to": 8183,
+            "mask": 8191,
+            "at_least": 3
+          }
+        },
+        {
+          "root": "atari2600_3f",
+          "bytes": [
+            8192
+          ],
+          "holds": {
+            "hex": "853f",
+            "at_least": 2
+          }
+        },
+        {
+          "root": "atari2600_f8sc",
+          "bytes": [
+            8192
+          ],
+          "uniform": {
+            "every": 4096,
+            "first": 256
+          }
+        },
+        {
+          "root": "atari2600_f8",
+          "bytes": [
+            8192
+          ]
+        },
+        {
+          "root": "atari2600_f6sc",
+          "bytes": [
+            16384
+          ],
+          "uniform": {
+            "every": 4096,
+            "first": 256
+          }
+        },
+        {
+          "root": "atari2600_f6",
+          "bytes": [
+            16384
+          ]
+        },
+        {
+          "root": "atari2600_f4sc",
+          "bytes": [
+            32768
+          ],
+          "uniform": {
+            "every": 4096,
+            "first": 256
+          }
+        },
+        {
+          "root": "atari2600_f4",
+          "bytes": [
+            32768
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -26,9 +26,14 @@ import { ibmpcGlabiosPost } from './ibmpc-glabios.ts';
 import { ns16450Uart16750 } from './ns16450-uart16750.ts';
 import { i8255Htl8255 } from './i8255-htl8255.ts';
 import { i8259Htl8259 } from './i8259-htl8259.ts';
+import { tiaSim2600 } from './tia-sim2600.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
+import { sn76489Mame, sn76489MameClosure, sn76489MameCompiled, sn76489MameWasm } from './sn76489-mame.ts';
+import { tms9918Mame, tms9918MameClosure, tms9918MameCompiled, tms9918MameWasm } from './tms9918-mame.ts';
 export const CHECKS: Check[] = [
+  sn76489Mame, sn76489MameCompiled, sn76489MameClosure, sn76489MameWasm,
+  tms9918Mame, tms9918MameCompiled, tms9918MameClosure, tms9918MameWasm,
   mos6502SingleStep, mos6502IsaSingleStep, mos6502SingleStepCompiled, mos6502SingleStepClosure, mos6502SingleStepWasm, mos6502Link, nes6502SingleStep,
   accuracyCoin,
   z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80SingleStepWasm, z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure, z80InterruptsWasm,
@@ -50,4 +55,5 @@ export const CHECKS: Check[] = [
   ns16450Uart16750,
   i8255Htl8255,
   i8259Htl8259,
+  tiaSim2600,
 ];

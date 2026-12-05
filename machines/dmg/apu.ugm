@@ -33,6 +33,10 @@ component dmg_apu(COLOR: u1 = 0) {
   // The duty patterns of the pulse channels, one bit per step, step 0 in bit 0.
   const DUTY: u8[4] = [0x80, 0x81, 0xE1, 0x7E];
   const NOISE_DIVISOR: u8[8] = [8, 16, 32, 48, 64, 80, 96, 112];
+  // The timing of channel 3's wave RAM reads. The Pan Docs describe the behaviours but not these dot counts: they
+  // are fitted to blargg's dmg_sound tests (in checks/game-boy-test-roms.ts) 09-wave read while on and 12-wave
+  // write while on (WAVE_TRIGGER_DELAY, WAVE_WINDOW) and 10-wave trigger while on (WAVE_RETRIGGER, which passes with
+  // 2 and 3 and fails with 1 and 4).
   const WAVE_TRIGGER_DELAY: u14 = 6; // dots by which a trigger delays channel 3's first step
   const WAVE_WINDOW: u3 = 2; // see wave_access
   const WAVE_RETRIGGER: u14 = 2; // see retrigger_wave
