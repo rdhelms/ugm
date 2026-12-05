@@ -12,6 +12,9 @@
 //   { "enum": L, "names": { "<code>": "<symbol>", ... } } a number of layout L, shown as its symbol where it has one
 //   { "rgb": B }                          a colour: a 3B-bit number (1 <= B <= 8) whose top B bits are red, middle B
 //                                         bits green and low B bits blue, as 0xRRGGBB is for B = 8
+//   { "text": N }                         N characters (1 <= N <= 4096), one byte each, in order: a string of N
+//                                         characters whose codes (0 to 255) are the bytes; a shorter string is encoded
+//                                         with spaces after it
 // Offsets are in bits, relative to where the enclosing layout starts; a lens starts at bit "at" of its target.
 // Two optional fields of a lens relate it to another lens of the same lenses.json, whose view is an array:
 //   "indexes": NAME   each number of this lens picks an element of lens NAME, and tools draw the number as that
@@ -31,7 +34,8 @@ export type Layout =
   | { array: number; stride: number; start?: number; of: Layout }
   | { record: { name: string; at: number; of: Layout }[] }
   | { enum: Layout; names: Record<string, string> }
-  | { rgb: number };
+  | { rgb: number }
+  | { text: number };
 
 export type Value = number | string | Value[] | { [field: string]: Value };
 
@@ -119,6 +123,12 @@ function parseLayout(v: unknown, what: string): Layout {
     });
     if (new Set(fields.map((f) => f.name)).size !== fields.length) fail(`${what}.record has a field name twice`);
     return { record: fields };
+  }
+  if ('text' in v) {
+    keysOnly(v, ['text'], what);
+    const n = int(v.text, `${what}.text`);
+    if (n < 1 || n > 4096) fail(`${what}.text is not between 1 and 4096`);
+    return { text: n };
   }
   if ('rgb' in v) {
     keysOnly(v, ['rgb'], what);
@@ -225,6 +235,7 @@ function leaves(l: Layout, base: number, f: (addrs: number[]) => void): void {
   if ('uint' in l) f(Array.from({ length: l.uint }, (_, j) => base + j));
   else if ('rgb' in l) f(Array.from({ length: 3 * l.rgb }, (_, j) => base + j));
   else if ('bits' in l) f(l.bits.map((o) => base + o));
+  else if ('text' in l) for (let k = 0; k < l.text; k++) f(Array.from({ length: 8 }, (_, j) => base + 8 * k + j));
   else if ('array' in l) for (let k = 0; k < l.array; k++) leaves(l.of, base + (l.start ?? 0) + k * l.stride, f);
   else if ('record' in l) for (const fl of l.record) leaves(fl.of, base + fl.at, f);
   else leaves(l.enum, base, f);
@@ -252,6 +263,7 @@ const numberAddrs = (l: { uint: number } | { bits: number[] }, base: number): nu
 
 function decodeAt(l: Layout, bytes: Uint8Array, base: number): Value {
   if ('uint' in l || 'bits' in l || 'rgb' in l) return readNumber(bytes, numberAddrs(numberOf(l), base));
+  if ('text' in l) return String.fromCharCode(...Array.from({ length: l.text }, (_, k) => readNumber(bytes, numberAddrs({ uint: 8 }, base + 8 * k))));
   if ('array' in l) return Array.from({ length: l.array }, (_, k) => decodeAt(l.of, bytes, base + (l.start ?? 0) + k * l.stride));
   if ('record' in l) return Object.fromEntries(l.record.map((f) => [f.name, decodeAt(f.of, bytes, base + f.at)]));
   const code = readNumber(bytes, numberAddrs(l.enum as { uint: number } | { bits: number[] }, base));
@@ -262,6 +274,15 @@ function encodeAt(l: Layout, v: Value, bytes: Uint8Array, base: number, what: st
   if ('uint' in l || 'bits' in l || 'rgb' in l) {
     if (typeof v !== 'number') throw new Error(`${what} is not a number`);
     writeNumber(bytes, numberAddrs(numberOf(l), base), v, what);
+  } else if ('text' in l) {
+    if (typeof v !== 'string') throw new Error(`${what} is not text`);
+    if (v.length > l.text) throw new Error(`${what}: "${v}" is longer than ${l.text} characters`);
+    const padded = v.padEnd(l.text, ' ');
+    for (let k = 0; k < l.text; k++) {
+      const c = padded.charCodeAt(k);
+      if (c > 255) throw new Error(`${what}: the character "${padded[k]}" has no code from 0 to 255`);
+      writeNumber(bytes, numberAddrs({ uint: 8 }, base + 8 * k), c, what);
+    }
   } else if ('array' in l) {
     if (!Array.isArray(v) || v.length !== l.array) throw new Error(`${what} is not a list of ${l.array} values`);
     v.forEach((x, k) => encodeAt(l.of, x, bytes, base + (l.start ?? 0) + k * l.stride, `${what}[${k}]`));
@@ -312,6 +333,7 @@ export function generate(lens: Lens, next: () => number): Value {
     if ('uint' in l) return num(l.uint);
     if ('bits' in l) return num(l.bits.length);
     if ('rgb' in l) return num(3 * l.rgb);
+    if ('text' in l) return String.fromCharCode(...Array.from({ length: l.text }, () => num(8)));
     if ('array' in l) return Array.from({ length: l.array }, () => gen(l.of));
     if ('record' in l) return Object.fromEntries(l.record.map((f) => [f.name, gen(f.of)]));
     const code = gen(l.enum) as number;

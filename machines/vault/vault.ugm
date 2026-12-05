@@ -2,7 +2,7 @@
 // exit. A key opens one door; a crate moves when pushed onto bare floor. Each level counts its moves.
 //
 // Everything a maker draws or tunes is the game's content (content.bin, a host media), not its rules, and lenses.json
-// shows it: the palette, the tiles, what each tile is, the levels, and the numbers. The rules read the content in
+// shows it: the palette, the tiles, what each tile is, the levels, the numbers, and the words. The rules read the content in
 // every frame, so a change to it shows at once on the title screen, and in play from the next level or retry.
 //
 // Buttons (bits of `buttons`): 0 left, 1 right, 2 up, 3 down, 4 start, 5 start the level again.
@@ -86,12 +86,15 @@ component vault_rules {
   //   NUMBERS  the player's tile, the tile that a taken gem or key, an opened door or a moved crate leaves, the number
   //            of levels (1 to 3), and the colour of text
   //   LEVELS   3 levels, each 16 rows of 20 tile numbers; numbers from 32 to 126 show the font's characters
-  mem content: u8[2068];
+  //   WORDS    6 lines of text, 20 characters each: the game's name, how to start, the two status lines (whose digits
+  //            the rules write), what clearing a level says, and what clearing every level says
+  mem content: u8[2188];
   const PALETTE: u16 = 0;
   const TILES: u16 = 48;
   const KINDS: u16 = 1072;
   const NUMBERS: u16 = 1104;
   const LEVELS: u16 = 1108;
+  const WORDS: u16 = 2068;
 
   const FLOOR: u8 = 0;
   const WALL: u8 = 1;
@@ -123,17 +126,10 @@ component vault_rules {
   reg bump: u4;            // frames left of the bump sound
   reg chime: u4;           // frames left of the sound of taking something
   reg song: u6;            // frames left of the tune at the end of a level
-  reg frames: u4;          // counts frames: the title screen copies the first level again every 16 frames
+  reg frames: u4;          // counts frames: the title screen copies the first level and its words again every 16 frames
+  reg line0: u8;           // the line of WORDS that the first row of text shows
+  reg line1: u8;           // the line of WORDS that the second row of text shows
 
-  // Lines of text, 20 characters each.
-  const LINES: u8[120] = [
-    "       VAULT        ",
-    "    PRESS START     ",
-    "LEVEL 1   MOVES 000 ",
-    "GEMS 00   KEYS 0    ",
-    "      CLEARED!      ",
-    "  ALL LEVELS CLEAR  ",
-  ];
   const NAME: u8 = 0;
   const PRESS: u8 = 1;
   const TOP: u8 = 2;
@@ -211,6 +207,8 @@ component vault_rules {
         TITLE => {
           if frames == 0 {
             load(0);
+            text(0, line0);
+            text(1, line1);
           }
           if pressed[4] == 1 {
             begin(0);
@@ -250,10 +248,15 @@ component vault_rules {
     }
   }
 
-  // Writes line `which` of LINES across map row `row`.
+  // Writes line `which` of WORDS across map row `row` (0 or 1), and keeps which line that row shows.
   proc text(row: u16, which: u8) {
+    if row == 0 {
+      line0 = which;
+    } else {
+      line1 = which;
+    }
     for i: u16 in 0 .. 20 {
-      map[row * 32 + i] = zext(LINES[zext(which, 16) * 20 + i], 16);
+      map[row * 32 + i] = zext(content[WORDS + zext(which, 16) * 20 + i], 16);
     }
   }
 

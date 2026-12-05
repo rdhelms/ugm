@@ -1,0 +1,25 @@
+{
+  "machine": "msx",
+  "original": false,
+  "claims": [
+    {
+      "id": "zexall-passes",
+      "subject": "msx",
+      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 67 tests of ZEXALL (zexall.com, which includes the undocumented flags), each run on its own from power-on as checks/msx-zexall.ts describes, prints \"OK\": the CRC of the processor's results over each test's states equals the CRC that its source says was found on a real Z80. C-BIOS 0.29a starts the check's own cartridge, which selects the RAM of slot 3 in pages 0, 2 and 3 through the PPI and the secondary slot register and gives ZEXALL a BDOS that prints into RAM.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ZEXALL (the Z80 instruction exerciser), CP/M build",
+        "url": "https://github.com/agn453/ZEXALL",
+        "revision": "8f71d418bae69a476a5a0e5c6e122c8801b8d9f4",
+        "licence": "GPL-2.0",
+        "origin": { "kind": "recorded-from-original", "url": "https://github.com/agn453/ZEXALL/blob/8f71d418bae69a476a5a0e5c6e122c8801b8d9f4/zexall.z80" }
+      },
+      "check": "msx-zexall",
+      "expect": {
+        "unit": "test",
+        "total": 67,
+        "passing": 67
+      }
+    }
+  ]
+}
