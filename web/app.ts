@@ -15,7 +15,8 @@ import type { Pos } from '../src/syntax.ts';
 import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
-import { diskSummary, folderFiles, isFile, LICENCES, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { chooseRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { sha256 } from '../src/sha256.ts';
 import { issueLink, MAX_LINK, TITLES } from './issues.ts';
 import { printLines, printOf, printsOf, type Print } from './prints.ts';
 import { runBasis } from '../src/evidence.ts';
@@ -58,7 +59,8 @@ const keyOf = {
   // The setup the person last chose of a description's setups, by the description's directory.
   setupChosen: (machine: string) => `setup-chosen/${machine}`,
 };
-type SetupGame = { folder: string; files: FolderFile[]; command: string };
+// given: the file the person gave for the setup's storage with `given`, kept under keyOf.setupFile(sha256).
+type SetupGame = { folder: string; files: FolderFile[]; command: string; given?: { file: string; sha256: string } };
 
 // The setups of the description opened from the repository's library, when its directory has a setups.json.
 let setups: Setups | null = null;
@@ -517,7 +519,7 @@ async function renderContent(): Promise<void> {
     const go = make('button', { className: 'button small primary', textContent: 'Set it up…' });
     go.onclick = () => el('setup-panel').scrollIntoView({ block: 'start', behavior: 'smooth' });
     const sources = Object.values(setup.storages);
-    const asks = [sources.some((st) => st.file !== null) ? 'files you supply' : '', sources.some((st) => st.folder) ? 'your game\'s folder' : ''].filter((a) => a !== '');
+    const asks = [sources.some((st) => st.file !== null) ? 'files you supply' : '', sources.some((st) => st.folder) ? 'your game\'s folder' : '', ...sources.flatMap((st) => (st.given === null ? [] : [st.given]))].filter((a) => a !== '');
     needs.replaceChildren(make('span', {}, `Set it up to play ${setup.name.replace(/^A /, 'a ')}${asks.length === 0 ? '' : ` with ${asks.join(' and ')}, which UGM doesn't include; ${asks.length === 1 && asks[0] !== 'files you supply' ? 'it stays' : 'they stay'} in your browser`}.`), go);
     return;
   }
@@ -596,6 +598,25 @@ async function renderSetup(): Promise<void> {
       kept.has(id) ? make('span', { className: 'setup-kept' }, 'Kept in this browser.') : make('span', {}, make('a', { href: f.from, target: '_blank', rel: 'noopener noreferrer' }, 'Get it from its publisher'), ', then ',
         make('label', { className: 'button small' }, 'Load it…', input)));
   });
+  // The file the person gives, if the setup takes one: any file, kept in this browser by its SHA-256.
+  const givenAt = Object.entries(setup.storages).find(([, st]) => st.given !== null);
+  const givenBytes = game.given ? await store.get<Uint8Array>(keyOf.setupFile(game.given.sha256)) : null;
+  if (givenAt) {
+    const input = make('input', { type: 'file', hidden: true, dataset: { setupGiven: givenAt[0] } });
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      const sha = sha256(bytes);
+      await store.put(keyOf.setupFile(sha), bytes);
+      await store.put(keyOf.setupGame(o.root, setup.name), { ...game, given: { file: f.name, sha256: sha } });
+      await renderSetup();
+    };
+    files.push(make('li', { dataset: { kept: String(givenBytes !== null), given: givenAt[0] } },
+      make('strong', {}, givenAt[1].given!), ' — any file you choose; UGM never has it. ',
+      givenBytes && game.given ? make('span', { className: 'setup-kept' }, `Kept in this browser: ${game.given.file}, ${givenBytes.length} bytes, SHA-256 ${game.given.sha256.slice(0, 12)}…. `) : '',
+      make('label', { className: 'button small' }, givenBytes ? 'Give another…' : 'Give it…', input)));
+  }
   // The media that UGM serves and makes come with the page: nothing to supply.
   for (const id of new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...Object.values(st.writeServed)]))) files.push(servedItem(all, id));
   const madeIds = [...new Set(Object.values(setup.storages).flatMap((st) => (st.made === null ? [] : [st.made])))];
@@ -623,26 +644,31 @@ async function renderSetup(): Promise<void> {
       `${game.folder}: ${onDisk.length} ${onDisk.length === 1 ? 'file' : 'files'}${left.length > 0 ? `; left out, as DOS cannot name them: ${left.join(', ')}` : ''}.`))];
   const command = make('input', { id: 'setup-command', value: game.command, placeholder: 'none', autocomplete: 'off', spellcheck: false });
   const commandRow = setup.command === null ? [] : [make('p', {}, make('label', { className: 'field setup-command' }, setup.command, command))];
-  const start = make('button', { id: 'setup-start', className: 'button small primary', textContent: 'Start', disabled: used.some((id) => !kept.has(id)) || (usesFolder && game.files.length === 0) });
+  const start = make('button', { id: 'setup-start', className: 'button small primary', textContent: 'Start', disabled: used.some((id) => !kept.has(id)) || (usesFolder && game.files.length === 0) || (givenAt !== undefined && givenBytes === null) });
   start.onclick = async () => {
     const chosen = { ...game, command: command.value.trim() };
     await store.put(keyOf.setupGame(o.root, setup.name), chosen);
     await store.put(keyOf.setupChosen(all.machine), setup.name);
     let made: Record<string, Uint8Array>;
     try {
-      made = await makeStorages(all, setup, (id) => kept.get(id) ?? null, (id) => servedBytes(all, id), chosen.files, chosen.command, Object.fromEntries(o.info.media.map((m) => [m.name, m.bytes])));
+      made = await makeStorages(all, setup, (id) => kept.get(id) ?? null, (id) => servedBytes(all, id), chosen.files, chosen.command, Object.fromEntries(o.info.media.map((m) => [m.name, m.bytes])), givenBytes);
     } catch (e) {
       return fail(`It can't be set up: ${(e as Error).message}.`);
     }
+    // The root: the one that the setup's rules choose for the given file, or the one open.
+    const root = setup.rootBy.length > 0 && givenBytes ? chooseRoot(setup, givenBytes) : o.root;
+    if (root === null) return fail(`It can't be set up: no kind of ${setup.name.replace(/^An? /, '')} this setup knows has a file like ${chosen.given?.file ?? 'this one'} (${givenBytes!.length} bytes).`);
+    if (root !== o.root) await store.put(keyOf.setupGame(root, setup.name), chosen);
     for (const [name, bytes] of Object.entries(made)) {
       const st = setup.storages[name];
-      const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
+      const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : st.given !== null ? chosen.given!.file : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
       const written = [...Object.keys(st.write), ...Object.keys(st.writeServed)];
-      await store.put(keyOf.media(o.root, name), { file: written.length > 0 ? `${label} with ${written.join(', ')}` : label, bytes });
+      await store.put(keyOf.media(root, name), { file: written.length > 0 ? `${label} with ${written.join(', ')}` : label, bytes });
     }
     // A storage of the setup that it does not make this time keeps nothing from an earlier start.
-    for (const name of Object.keys(setup.storages)) if (!(name in made)) await store.remove(keyOf.media(o.root, name));
-    restart();
+    for (const name of Object.keys(setup.storages)) if (!(name in made)) await store.remove(keyOf.media(root, name));
+    if (root !== o.root) open(o.sources, o.label, root, o.content, null, o.lensFiles);
+    else restart();
   };
   // The description's other setups, each for its own machine: choosing one opens its first root.
   const choice = make('select', { id: 'setup-choice' }, ...all.setups.map((x) => make('option', { value: x.name, textContent: x.name, selected: x === setup })));

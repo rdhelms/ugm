@@ -7,7 +7,10 @@ import assert from 'node:assert/strict';
 import { Session } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { assemble, image } from './asm6502.ts';
-import { machineDesign } from './load.ts';
+import { machineDesign, root as repo } from './load.ts';
+import { setupsOf } from '../web/build.ts';
+import { chooseRoot, makeStorages } from '../web/setup.ts';
+import { join } from 'node:path';
 
 const SECOND = 7159090; // ticks
 
@@ -136,10 +139,10 @@ test('the 2600\'s cartridges switch their banks as their schemes say: F8, F6, F4
   // E0: 1 KiB slices; the last slice shows the last bank. 1FE3h puts bank 3 in the first slice.
   const e0: Record<number, string> = {};
   for (let k = 0; k < 7; k++) e0[k] = store(0xF000, 0x20 + k);
-  e0[7] = reset('  LDA $1FE3\n  JMP $F000');
+  e0[7] = reset('  LDA $1FE9\n  LDA $1FF2\n  LDA $1FE3\n  JMP $F000');
   assert.equal(marker('atari2600_e0', fixE0(e0)), 0x23, 'E0');
   // 3F: 2 KiB slices; the last shows the last bank. Writing 2 to 3Fh puts bank 2 in the first.
-  const tf: Record<number, string> = { 0: store(0xF000, 0x30), 1: store(0xF000, 0x31), 2: store(0xF000, 0x32), 3: reset('  LDA #2\n  STA $3F\n  JMP $F000') };
+  const tf: Record<number, string> = { 0: store(0xF000, 0x30), 1: store(0xF000, 0x31), 2: store(0xF000, 0x32), 3: reset('  LDA #1\n  STA $3F\n  LDA #2\n  STA $3F\n  JMP $F000') };
   assert.equal(marker('atari2600_3f', fix3F(tf)), 0x32, '3F');
   // The Super Chip: written at 1000h-107Fh, read at 1080h-10FFh.
   const sc = { 0: '', 1: reset('  LDA #$5A\n  STA $1005\n  LDA $1085\n  STA $80\nloop:\n  JMP loop') };
@@ -166,3 +169,22 @@ function fix3F(code: Record<number, string>): Uint8Array {
   }
   return out;
 }
+
+test('the 2600\'s setup takes a cartridge the person gives, and chooses its bank switching by its size and its code', async () => {
+  const setups = setupsOf(join(repo, 'machines', 'atari2600'))!;
+  const setup = setups.setups[0];
+  const carts: [string, Uint8Array][] = [
+    ['atari2600_2k', image(assemble(store(0xF800, 1) + reset('  JMP $F800')), 0xF800, 0x10000)],
+    ['atari2600', image(assemble(RAINBOW), 0xF000, 0x10000)],
+    ['atari2600_f8', cartridge(4096, 0xF000, 2, { 0: store(0xF000, 2), 1: reset('  LDA $1FF8\n  JMP $F000') })],
+    ['atari2600_f8sc', cartridge(4096, 0xF000, 2, { 0: '', 1: reset('  LDA #$5A\n  STA $1005\n  LDA $1085\n  STA $80\nloop:\n  JMP loop') })],
+    ['atari2600_f6', cartridge(4096, 0xF000, 4, { 0: store(0xF000, 3), 1: store(0xF000, 4), 2: store(0xF000, 5), 3: store(0xF000, 6) + reset('  LDA $1FF8\n  JMP $F000') })],
+    ['atari2600_f4', cartridge(4096, 0xF000, 8, Object.fromEntries([...Array(8).keys()].map((k) => [k, store(0xF000, 0x40 + k) + (k === 7 ? reset('  LDA $1FF9\n  JMP $F000') : '')])))],
+    ['atari2600_e0', fixE0(Object.fromEntries([...Array(7).keys()].map((k) => [k, store(0xF000, 0x20 + k)]).concat([[7, reset('  LDA $1FE9\n  LDA $1FF2\n  LDA $1FE3\n  JMP $F000')]])))],
+    ['atari2600_3f', fix3F({ 0: store(0xF000, 0x30), 1: store(0xF000, 0x31), 2: store(0xF000, 0x32), 3: reset('  LDA #1\n  STA $3F\n  LDA #2\n  STA $3F\n  JMP $F000') })],
+  ];
+  for (const [want, cart] of carts) assert.equal(chooseRoot(setup, cart), want, `a cartridge of ${cart.length} bytes`);
+  assert.equal(chooseRoot(setup, new Uint8Array(3000)), null, 'no scheme has 3000 bytes');
+  const made = await makeStorages(setups, setup, () => null, async () => new Uint8Array(0), null, '', { cartridge: 32768 }, carts[2][1]);
+  assert.deepEqual(made.cartridge, carts[2][1]);
+});
