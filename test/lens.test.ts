@@ -95,6 +95,17 @@ test('layouts: numbers, bit lists, arrays, records and symbols', () => {
   assert.equal(decode(lensOn({ uint: 12 }, 0, { register: 'r' }), Uint8Array.from([0xcd, 0x0a])), 0xacd);
 });
 
+test('text: a string of one byte per character, padded with spaces when shorter', () => {
+  const t = lensOn({ text: 4 });
+  const word = Uint8Array.from([0x48, 0x4f, 0x50, 0x21]); // "HOP!"
+  assert.equal(decode(t, word), 'HOP!');
+  assert.deepEqual(encode(t, 'GO', word), Uint8Array.from([0x47, 0x4f, 0x20, 0x20]));
+  assert.throws(() => encode(t, 'JUMPS', word), /longer than 4 characters/);
+  assert.throws(() => encode(t, 'G\u20ac', word), /has no code from 0 to 255/);
+  assert.throws(() => encode(t, 7, word), /is not text/);
+  assert.deepEqual(decode(lensOn({ record: [{ name: 'a', at: 8, of: { text: 2 } }] }), word), { a: 'OP' });
+});
+
 test('encoding rejects values the lens cannot show', () => {
   const l = lensOn({ record: [{ name: 'a', at: 0, of: { uint: 4 } }, { name: 'b', at: 4, of: { array: 2, stride: 8, of: { uint: 8 } } }] });
   assert.throws(() => encode(l, { a: 16, b: [0, 0] }, bytes), /16 is not a 4-bit number/);

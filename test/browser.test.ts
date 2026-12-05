@@ -990,6 +990,34 @@ describe('making a new game in the browser', () => {
     return n;
   });
 
+  test('renames a game made from a template by typing its words, which the running game shows at once and keeps', async () => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const page = await context.newPage();
+    await page.goto(`${server.url}play/`);
+    await page.click('.card[data-template="hop"]');
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    // The first row of text on the screen, as a fingerprint of its pixels.
+    const title = () => page.$eval('canvas[data-name="screen"]', (c) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 160, 8).data).join());
+    const before = await title();
+    await page.selectOption('#lens', 'words');
+    const name = page.locator('#lens-editor label:has(.lens-name:text-is("name")) input');
+    assert.equal(await name.inputValue(), '        HOP');
+    await name.fill('      MY GAME');
+    await page.waitForFunction((was) => Array.from((document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 160, 8).data).join() !== was, before);
+    // Kept with the game: opened again, the field and the screen show the new name.
+    const renamed = await title();
+    await page.waitForTimeout(500);
+    await page.reload();
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    await page.selectOption('#lens', 'words');
+    assert.equal(await name.inputValue(), '      MY GAME');
+    assert.equal(await title(), renamed);
+    await context.close();
+  });
+
   test('undoes and redoes a stroke of painting, in the editor and in the running game, and keeps what is left', async () => {
     const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     const page = await context.newPage();
