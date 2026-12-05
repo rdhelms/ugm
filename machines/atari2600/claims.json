@@ -1,5 +1,29 @@
 {
   "machine": "atari2600",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "fast-tiers-agree",
+      "subject": "atari2600",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), the Atari 2600 runs, with each cartridge scheme and television standard that its setup opens, as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that atari2600 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs atari2600). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "atari2600-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
 }

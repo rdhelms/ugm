@@ -14,7 +14,7 @@
 // The unit is the tier. A tier's cases are the generated descriptions it ran, each agreeing in lockstep, and the
 // machine's roots, each covered (and, on the WebAssembly tier, supported).
 
-import { elaborate, type Source } from '../src/elaborate.ts';
+import { elaborate, formatRoot, parseRoot, type Source } from '../src/elaborate.ts';
 import type { Design, Expr, Stmt } from '../src/ir.ts';
 import type { InputEvent } from '../src/host.ts';
 import type { Tier } from '../src/executor.ts';
@@ -43,6 +43,8 @@ import { FILES as sg1000Files } from './sg1000-zexall.ts';
 import { FILES as postbotFiles } from './postbot.ts';
 import { FILES as tabletennisFiles } from './tabletennis.ts';
 import { FILES as tiaFiles } from './tia-sim2600.ts';
+
+const ATARI2600_FILES = ['machines/atari2600/atari2600.ugm', 'machines/mos6502/mos6502.ugm', 'machines/tia/tia.ugm', 'machines/mos6532/mos6532.ugm'];
 import { FILES as uxnFiles } from './uxn-tests.ts';
 import { FILES as zmachineFiles } from './zmachine-czech.ts';
 import { FILES as zx48Files } from './zx48-z80test.ts';
@@ -92,16 +94,16 @@ const generatedRuns = (): Map<string, TierRun> => {
   return generated;
 };
 
-// The tier agreement check of a machine, whose descriptions are the Designs of `roots` elaborated from `files` (or the
-// sources that `files` reads).
-export function tierAgreement(id: string, machine: string, files: readonly string[] | ((env: CheckEnv) => Promise<Source[]>), roots: readonly string[]): Check {
+// The tier agreement check of a machine, whose descriptions are the Designs of `roots` (or the roots that `roots`
+// reads) elaborated from `files` (or the sources that `files` reads).
+export function tierAgreement(id: string, machine: string, files: readonly string[] | ((env: CheckEnv) => Promise<Source[]>), roots: readonly string[] | ((env: CheckEnv) => Promise<string[]>)): Check {
   return {
     id,
     machine,
     sharedRun: 'tier-agreement',
     async run(env: CheckEnv): Promise<CheckResult> {
       const sources = typeof files === 'function' ? await files(env) : await Promise.all(files.map(async (file) => ({ file, text: await env.text(file) })));
-      const designs = roots.map((r) => elaborate(sources, r));
+      const designs = (typeof roots === 'function' ? await roots(env) : roots).map((r) => elaborate(sources, r));
       const runs = generatedRuns();
       const items: ItemResult[] = FAST_TIERS.map(([name, tier]) => {
         const g = runs.get(name)!;
@@ -231,6 +233,22 @@ export const sg1000Tiers = tierAgreement('sg1000-tiers', 'sg1000', sg1000Files, 
 export const postbotTiers = tierAgreement('postbot-tiers', 'postbot', postbotFiles, ['dmg', 'postbot']);
 export const tabletennisTiers = tierAgreement('tabletennis-tiers', 'tabletennis', tabletennisFiles, ['nes', 'table_tennis']);
 export const tiaTiers = tierAgreement('tia-tiers', 'tia', tiaFiles, ['tia']);
+// Every root that the setups of machines/<dir> open (web/setup.ts): each root that a setup lists or that its root_by
+// chooses, with each combination of its parameters' choices.
+export const setupRoots = (dir: string) => async (env: CheckEnv): Promise<string[]> => {
+  type Setups = { setups: { roots: string[]; root_by?: { root: string }[]; parameters?: Record<string, { choices: [string, number][] }> }[] };
+  const out = new Set<string>();
+  for (const s of (JSON.parse(await env.text(`machines/${dir}/setups.json`)) as Setups).setups) {
+    const choices = Object.entries(s.parameters ?? {}).map(([k, p]) => p.choices.map(([, v]): [string, bigint] => [k, BigInt(v)]));
+    const combos = choices.reduce<[string, bigint][][]>((all, c) => all.flatMap((a) => c.map((x) => [...a, x])), [[]]);
+    for (const root of [...s.roots, ...(s.root_by ?? []).map((r) => r.root)]) {
+      const { name, params } = parseRoot(root);
+      for (const combo of combos) out.add(formatRoot(name, [...params.filter(([k]) => !combo.some(([c]) => c === k)), ...combo]));
+    }
+  }
+  return [...out];
+};
+export const atari2600Tiers = tierAgreement('atari2600-tiers', 'atari2600', ATARI2600_FILES, setupRoots('atari2600'));
 export const uxnTiers = tierAgreement('uxn-tiers', 'uxn', uxnFiles, ['varvara_computer']);
 export const zmachineTiers = tierAgreement('zmachine-tiers', 'zmachine', zmachineFiles, ['zmachine_v3', 'zmachine_v4', 'zmachine_v5', 'zmachine_v8']);
 export const zx48Tiers = tierAgreement('zx48-tiers', 'zx48', zx48Files, ['zx48']);

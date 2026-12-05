@@ -9,18 +9,7 @@
       "name": "A cartridge",
       "about": "A cartridge's ROM file, which you give. Its size and its code choose the bank switching: 2 KiB and 4 KiB without switching; 8 KiB as Parker Brothers' E0 when its code reaches the E0 hotspots (1FE0h-1FF7h) at least three times, as Tigervision's 3F when it writes 3Fh at least twice, with the Super Chip's RAM when the first 256 bytes of each 4 KiB bank are all one value (where the RAM shows), as Atari's F8 when its code reaches F8's hotspots (1FF8h, 1FF9h), as Activision's FE when it calls code at D000h-DFFFh at least twice, and as F8 otherwise; 12 KiB as CBS's FA; 16 KiB as F6 and 32 KiB as F4, each with the Super Chip's RAM by the same sign.",
       "roots": [
-        "atari2600",
-        "atari2600_2k",
-        "atari2600_f8",
-        "atari2600_f8sc",
-        "atari2600_f6",
-        "atari2600_f6sc",
-        "atari2600_f4",
-        "atari2600_f4sc",
-        "atari2600_e0",
-        "atari2600_3f",
-        "atari2600_fe",
-        "atari2600_fa"
+        "atari2600"
       ],
       "parameters": {
         "TV": {
@@ -48,7 +37,7 @@
       },
       "root_by": [
         {
-          "root": "atari2600_2k",
+          "root": "atari2600(ROM_BITS = 11)",
           "bytes": [
             2048
           ]
@@ -60,7 +49,7 @@
           ]
         },
         {
-          "root": "atari2600_e0",
+          "root": "atari2600(ROM_BITS = 13, SLICE = 10, HOT_LO = 0xFE0, HOT_HI = 0xFF7, HOTS_PER_SLICE = 8, FIXED_LAST = 1)",
           "bytes": [
             8192
           ],
@@ -82,7 +71,7 @@
           }
         },
         {
-          "root": "atari2600_3f",
+          "root": "atari2600(ROM_BITS = 13, SLICE = 11, FIXED_LAST = 1, PORT = 1)",
           "bytes": [
             8192
           ],
@@ -92,7 +81,7 @@
           }
         },
         {
-          "root": "atari2600_f8sc",
+          "root": "atari2600(ROM_BITS = 13, HOT_LO = 0xFF8, HOT_HI = 0xFF9, HOTS_PER_SLICE = 2, RAM = 1)",
           "bytes": [
             8192
           ],
@@ -102,7 +91,7 @@
           }
         },
         {
-          "root": "atari2600_f8",
+          "root": "atari2600(ROM_BITS = 13, HOT_LO = 0xFF8, HOT_HI = 0xFF9, HOTS_PER_SLICE = 2)",
           "bytes": [
             8192
           ],
@@ -124,7 +113,7 @@
           }
         },
         {
-          "root": "atari2600_fe",
+          "root": "atari2600(ROM_BITS = 13, NEXT_AT = 0x1FE, NEXT = 1)",
           "bytes": [
             8192
           ],
@@ -139,19 +128,19 @@
           }
         },
         {
-          "root": "atari2600_f8",
+          "root": "atari2600(ROM_BITS = 13, HOT_LO = 0xFF8, HOT_HI = 0xFF9, HOTS_PER_SLICE = 2)",
           "bytes": [
             8192
           ]
         },
         {
-          "root": "atari2600_fa",
+          "root": "atari2600(ROM_BITS = 14, HOT_LO = 0xFF8, HOT_HI = 0xFFA, HOTS_PER_SLICE = 3, BANKS = 3, RAM = 1, RAM_BITS = 8)",
           "bytes": [
             12288
           ]
         },
         {
-          "root": "atari2600_f6sc",
+          "root": "atari2600(ROM_BITS = 14, HOT_LO = 0xFF6, HOT_HI = 0xFF9, HOTS_PER_SLICE = 4, RAM = 1)",
           "bytes": [
             16384
           ],
@@ -161,13 +150,13 @@
           }
         },
         {
-          "root": "atari2600_f6",
+          "root": "atari2600(ROM_BITS = 14, HOT_LO = 0xFF6, HOT_HI = 0xFF9, HOTS_PER_SLICE = 4)",
           "bytes": [
             16384
           ]
         },
         {
-          "root": "atari2600_f4sc",
+          "root": "atari2600(ROM_BITS = 15, HOT_LO = 0xFF4, HOT_HI = 0xFFB, HOTS_PER_SLICE = 8, RAM = 1)",
           "bytes": [
             32768
           ],
@@ -177,7 +166,7 @@
           }
         },
         {
-          "root": "atari2600_f4",
+          "root": "atari2600(ROM_BITS = 15, HOT_LO = 0xFF4, HOT_HI = 0xFFB, HOTS_PER_SLICE = 8)",
           "bytes": [
             32768
           ]

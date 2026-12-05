@@ -1281,6 +1281,11 @@ export function parseRoot(root: string): { name: string; params: [string, bigint
   return { name: m[1], params };
 }
 
+// A root's name as parseRoot reads it: "name", or "name(P = 1, Q = 16)" with the values in the order given.
+export function formatRoot(name: string, params: readonly (readonly [string, bigint])[]): string {
+  return params.length === 0 ? name : `${name}(${params.map(([k, v]) => `${k} = ${v}`).join(', ')})`;
+}
+
 export function elaborate(sources: Source[], root: string): I.Design {
   return new Elaborator(sources).design(root);
 }

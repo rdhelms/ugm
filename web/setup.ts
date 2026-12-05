@@ -38,7 +38,8 @@
 //             the root is chosen from the file that its `given` storage holds, below), `parameters` (optional: a
 //             choice the person makes for a parameter of whichever root it opens, by the parameter's name: {"label":
 //             plain words, "choices": [[a choice's words, its value, a whole number], ...]}, the first choice the one
-//             made until the person makes another; the page opens the root as "name(TV = 1)"), and `storages`: for each
+//             made until the person makes another; the page opens the root with the value chosen, as "name(TV = 1)",
+//             in place of any value the root itself gives that parameter), and `storages`: for each
 //             media storage it fills, by name, exactly one of
 //               file    a file's id: its content; with `entry`, the content of that entry of the file, a zip archive
 //               given   what the person gives, in plain words (such as "the cartridge's ROM file"): any file they
@@ -56,8 +57,9 @@
 //             system, by path; "{command}" in a text stands for the command the person gives ("" when none), and
 //             "{folder}" for the `folder` of the storage that the folder goes to; and `write_served`: files written
 //             onto it, by path, each a served medium's id: that medium's bytes, as UGM serves it.
-//   root_by   rules, tried in order: the first whose conditions the given file meets chooses its `root` (one of the
-//             setup's roots). Conditions, each optional: `bytes` (a list of sizes, one of which is the file's), `holds`
+//   root_by   rules, tried in order: the first whose conditions the given file meets chooses its `root`: one of the
+//             setup's roots, or one of them with values for some of its parameters, as "name(P = 1, Q = 0x10)".
+//             Conditions, each optional: `bytes` (a list of sizes, one of which is the file's), `holds`
 //             ({"hex": a byte sequence in hexadecimal, "at_least": a count}: the file holds the sequence at least that
 //             many times), `accesses` ({"opcodes": [6502 opcodes of absolute addressing], "from": an address,
 //             "to": an address, "mask": a mask, "at_least": a count}: the file holds at least that many of those
@@ -67,7 +69,7 @@
 import { allFiles, blankDisk, isDosName, writeFiles } from './fat.ts';
 import { unzip } from './zip.ts';
 import { sha256 } from '../src/sha256.ts';
-import { parseRoot } from '../src/elaborate.ts';
+import { formatRoot, parseRoot } from '../src/elaborate.ts';
 
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
@@ -288,7 +290,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       const at = `setup ${i}: root_by ${k}`;
       const y = obj(r, at, ['root', 'bytes', 'holds', 'accesses', 'uniform']);
       const root = text(y.root, `${at}: root`);
-      if (!roots.includes(root)) fail(`${at}: ${root} is not one of the setup's roots`);
+      if (!roots.includes(parseRoot(root).name)) fail(`${at}: ${root} is not one of the setup's roots`);
       const bytes = y.bytes === undefined ? null : Array.isArray(y.bytes) ? y.bytes.map((b) => count(b, `${at}: bytes`)) : fail(`${at}: bytes is not a list`);
       let holds: RootRule['holds'] = null;
       if (y.holds !== undefined) {
@@ -330,12 +332,12 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
   return { machine, files, upstream, served, made, setups };
 }
 
-// The root as the setup opens it: `root`'s component with a value for each of the setup's parameters ("name(TV = 1)"),
-// from `values` where it gives one, else the first choice's.
+// The root as the setup opens it: `root` with a value for each of the setup's parameters, from `values` where it gives
+// one, else the first choice's, in place of any value `root` gives that parameter.
 export function rootWith(setup: Setup, root: string, values: Record<string, number> = {}): string {
-  const p = Object.entries(setup.parameters).map(([k, v]): [string, number] => [k, values[k] ?? v.choices[0][1]]);
-  const { name } = parseRoot(root);
-  return p.length === 0 ? name : `${name}(${p.map(([k, v]) => `${k} = ${v}`).join(', ')})`;
+  const { name, params } = parseRoot(root);
+  const chosen = Object.entries(setup.parameters).map(([k, v]): [string, bigint] => [k, BigInt(values[k] ?? v.choices[0][1])]);
+  return formatRoot(name, [...params.filter(([k]) => !(k in setup.parameters)), ...chosen]);
 }
 
 // The values that `root` gives its parameters, by name.
@@ -343,11 +345,12 @@ export function rootValues(root: string): Record<string, number> {
   return Object.fromEntries(parseRoot(root).params.map(([k, v]) => [k, Number(v)]));
 }
 
-// The setup that opens `root`: the one that lists its component and has each parameter it gives a value, that value
-// among the parameter's choices (a parameter it gives none takes the first choice's).
+// The setup that opens `root`: the first that lists its component and offers, for each of the setup's parameters that
+// `root` gives a value, that value among the parameter's choices.
 export function setupOfRoot(setups: Setups, root: string): Setup | null {
   const { name, params } = parseRoot(root);
-  return setups.setups.find((x) => x.roots.includes(name) && params.every(([k, v]) => x.parameters[k]?.choices.some((c) => c[1] === Number(v)))) ?? null;
+  const offers = (x: Setup) => params.every(([k, v]) => !(k in x.parameters) || x.parameters[k].choices.some((c) => BigInt(c[1]) === v));
+  return setups.setups.find((x) => x.roots.includes(name) && offers(x)) ?? null;
 }
 
 // The root that a setup's root_by chooses for the given file: the root of the first rule whose conditions it meets, or

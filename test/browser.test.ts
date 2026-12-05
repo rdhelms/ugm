@@ -472,43 +472,17 @@ describe('the consoles in the browser', () => {
 });
 
 // The Atari 2600 through its setup "A cartridge" (machines/atari2600/setups.json): the person gives a cartridge's ROM
-// file, and the page chooses the bank-switching root from the file's size and content, opens it with the file, and
-// runs it as Node runs it. The cartridge is two copies of this project's own 4 KiB program, 8 KiB: an F8 cartridge.
+// file and chooses the television standard; the page chooses the bank-switching root from the file's size and content,
+// opens it with the standard as its parameter TV and the file, and runs it as Node runs it. The cartridge is two
+// copies of this project's own 4 KiB program, 8 KiB: an F8 cartridge.
 describe('an Atari 2600 cartridge, set up in the page', () => {
   beforeEach(start);
 
-  test('the page chooses the root from the cartridge it is given, and runs the cartridge as Node runs it', async () => {
+  test('the page chooses the root from the cartridge it is given, with the television standard the person chooses as its parameter, and runs the cartridge as Node runs it', async () => {
     const context = await technicalContext();
     const page = await openApp(context, '?machine=atari2600');
     assert.equal(await page.isVisible('#setup-panel'), true);
     assert.equal(await page.getAttribute('#setup-start', 'disabled'), '', 'Start waits for the cartridge');
-    const cart = new Uint8Array(8192);
-    cart.set(atari2600Program(), 0);
-    cart.set(atari2600Program(), 4096);
-    await page.setInputFiles('input[data-setup-given]', { name: 'rainbow.a26', mimeType: 'application/octet-stream', buffer: Buffer.from(cart) });
-    await page.waitForSelector('#setup li[data-given="cartridge"][data-kept="true"]');
-    await pause(page);
-    await page.evaluate(() => delete document.body.dataset.ready);
-    await page.click('#setup-start');
-    await ready(page);
-    await pause(page);
-    const ticks = 262 * 456 * 3;
-    await step(page, ticks - (await tickOf(page)));
-    const at = await tickOf(page);
-    const { hash } = await stateAt(page, at);
-    const s = new Session(machineDesign('atari2600_f8', 'atari2600'), compiled);
-    s.load('cartridge', cart);
-    s.run(at);
-    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in, on the F8 root');
-    // The setup and the cartridge are kept: the page opened again needs nothing more.
-    const again = await openApp(context, '?machine=atari2600');
-    assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
-    await context.close();
-  });
-
-  test('the person chooses the television standard, a parameter of the root that the page opens', async () => {
-    const context = await technicalContext();
-    const page = await openApp(context, '?machine=atari2600');
     const cart = new Uint8Array(8192);
     cart.set(atari2600Program(), 0);
     cart.set(atari2600Program(), 4096);
@@ -525,10 +499,13 @@ describe('an Atari 2600 cartridge, set up in the page', () => {
     await step(page, ticks - (await tickOf(page)));
     const at = await tickOf(page);
     const { hash } = await stateAt(page, at);
-    const s = new Session(machineDesign('atari2600_f8(TV = 1)', 'atari2600'), compiled);
+    const s = new Session(machineDesign('atari2600(ROM_BITS = 13, HOT_LO = 0xFF8, HOT_HI = 0xFF9, HOTS_PER_SLICE = 2, TV = 1)', 'atari2600'), compiled);
     s.load('cartridge', cart);
     s.run(at);
-    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s PAL console is in');
+    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s PAL console with an F8 cartridge is in');
+    // The setup and the cartridge are kept: the page opened again needs nothing more.
+    const again = await openApp(context, '?machine=atari2600');
+    assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
     await context.close();
   });
 });
