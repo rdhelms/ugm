@@ -19,6 +19,7 @@ import { zx48Z80testCcf, zx48Z80testFull, zx48Z80testMemptr } from './zx48-z80te
 import { masterSystemZexall } from './master-system-zexall.ts';
 import { msxZexall } from './msx-zexall.ts';
 import { sg1000Zexall } from './sg1000-zexall.ts';
+import { gameGearZexall } from './game-gear-zexall.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { i8088SingleStep, i8088SingleStepClosure, i8088SingleStepWasm, i8088SingleStepCompiled } from './i8088-singlestep.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmClosure, ym3812YmfmCompiled, ym3812YmfmReference, ym3812YmfmWasm } from './ym3812-ymfm.ts';
@@ -49,6 +50,7 @@ export const CHECKS: Check[] = [
   masterSystemZexall,
   msxZexall,
   sg1000Zexall,
+  gameGearZexall,
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
   i8088SingleStep, i8088SingleStepCompiled, i8088SingleStepClosure, i8088SingleStepWasm,
   ym3812YmfmReference, ym3812YmfmCompiled, ym3812YmfmClosure, ym3812YmfmWasm, adlibYmfm, soundBlasterYmfm,

@@ -14,7 +14,7 @@ export function gameBoyProgram(color: boolean): Uint8Array {
   return rom;
 }
 
-// The Master System program: a 32 KiB cartridge that sets the VDP to mode 4 with the picture on (registers 0, 1, 2, 5,
+// The Master System program (which the Game Gear runs too): a 32 KiB cartridge that sets the VDP to mode 4 with the picture on (registers 0, 1, 2, 5,
 // 6, 7 and 10 by OTIR from a table at 0x20), then sets the background's horizontal scroll from the V counter, in a loop:
 // di; ld sp, 0xdff0; ld hl, 0x20; ld b, 14; ld c, 0xbf; otir; loop: in a, (0x7e); out (0xbf), a; ld a, 0x88;
 // out (0xbf), a; jr loop. The sprite table is all 0, so the VDP looks at all 64 sprites on each line.
@@ -91,6 +91,7 @@ export const CONSOLES: Console[] = [
   { root: 'colecovision', dir: 'colecovision', frame: 59736, program: colecoVisionProgram, storage: 'bios' },
   { root: 'msx', dir: 'msx', frame: 59736, program: msxProgram, storage: 'firmware' },
   { root: 'sg1000', dir: 'sg1000', frame: 59736, program: sg1000Program },
+  { root: 'game_gear', dir: 'game-gear', frame: 59736, program: masterSystemProgram },
   { root: 'atari2600', dir: 'atari2600', frame: 262 * 456, program: atari2600Program },
 ];
 

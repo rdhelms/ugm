@@ -72,7 +72,7 @@
 //
 // Not described: the colour left of the first column that MAME takes from tile 0x100; the timing of accesses to
 // VRAM; the border; the external video input.
-component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
+component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
   in mode: u1;
   in rd: u1;
   in wr: u1;
@@ -97,8 +97,8 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
   const SEGA_COLOURS: u6[16] = [0x00, 0x00, 0x08, 0x0C, 0x10, 0x30, 0x01, 0x3C, 0x02, 0x03, 0x05, 0x0F, 0x04, 0x33, 0x15, 0x3F];
 
   mem vram: u8[16384];
-  mem cram: u6[32];
-  mem screen: u24[256 * (192 + 48 * REVISION)];
+  mem cram: u8[64];          // 32 colours of 1 byte (REVISION 0, 1) or 2 bytes (REVISION 2)
+  mem screen: u24[256 * (192 + 48 * (REVISION % 2)) - 26112 * (REVISION / 2)]; // 160 x 144, 256 x 240 or 256 x 192 pixels
   mem spr_colour: u5[256];  // the sprite colour at each pixel of the line being drawn...
   mem spr_line: u32[256];   // ... valid where this holds the stamp of the line being drawn
   reg stamp_count: u32;     // the stamp of the line drawn last: each line drawn takes the next, so none repeats
@@ -136,10 +136,22 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
   wire m4: u1;
 
   fn cram_colour(c: u6) -> u24 {
-    let r: u3 = cat(REVISION, c[1:0]);
-    let g: u3 = cat(REVISION, c[3:2]);
-    let b: u3 = cat(REVISION, c[5:4]);
+    let later: u1 = REVISION != 0;
+    let r: u3 = cat(later, c[1:0]);
+    let g: u3 = cat(later, c[3:2]);
+    let b: u3 = cat(later, c[5:4]);
     return cat(LEVEL[r], LEVEL[g], BLUE[b]);
+  }
+
+  // Colour i of CRAM, from its byte lo (and, with REVISION = 2, its second byte hi: red in lo bits 3..0, green in lo
+  // bits 7..4, blue in hi bits 3..0, each 4 bits times 17).
+  fn palette(lo: u8, hi: u8) -> u24 {
+    return REVISION == 2 ? cat(lo[3:0], lo[3:0], lo[7:4], lo[7:4], hi[3:0], hi[3:0]) : cram_colour(lo[5:0]);
+  }
+
+  // The CRAM addresses of colour i: its byte, or its two bytes with REVISION = 2.
+  fn lo_at(i: u5) -> u6 {
+    return REVISION == 2 ? cat(i, 1'b0) : zext(i, 6);
   }
 
   // A colour of modes 0..3; colour 0 is the backdrop.
@@ -150,11 +162,11 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
 
   comb {
     m4 = SEGA == 1 && reg0[2] == 1;
-    let tall: u2 = REVISION == 1 && m4 == 1 && reg0[1] == 1 ? (reg1[4] == 1 && reg1[3] == 0 ? 2'd1 : reg1[4] == 0 && reg1[3] == 1 ? 2'd2 : 2'd0) : 2'd0;
+    let tall: u2 = REVISION != 0 && m4 == 1 && reg0[1] == 1 ? (reg1[4] == 1 && reg1[3] == 0 ? 2'd1 : reg1[4] == 0 && reg1[3] == 1 ? 2'd2 : 2'd0) : 2'd0;
     height = tall == 1 ? 9'd224 : tall == 2 ? 9'd240 : 9'd192;
     let pos: u9 = (zext(hc, 9) * 3) >> 1;
     let total: u9 = LINES[PAL];
-    let v: u9 = pos < 23 ? (line == 0 ? total - 1 : line - 1) : line;
+    let v: u9 = pos < (REVISION == 2 ? 9'd28 : 9'd23) ? (line == 0 ? total - 1 : line - 1) : line;
     let blank: u9 = BLANK[zext(PAL, 3) * 3 + zext(tall, 3)];
     vcount = v >= blank ? (v - total)[7:0] : v[7:0];
     hcount = hlatch;
@@ -291,7 +303,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
                 tile = cat(tile[8:1], row[3]);
               }
               let pat: u14 = cat(tile, row[2:0], 2'b00);
-              let wide: u1 = zoom == 1 && (found < 4 || REVISION == 1);
+              let wide: u1 = zoom == 1 && (found < 4 || REVISION != 0);
               let x: u10 = zext(vram[extra + zext(n, 14) * 2], 10) - (reg0[3] == 1 ? 10'd8 : 10'd0);
               place(stamp, x, vram[pat], vram[pat + 1], vram[pat + 2], vram[pat + 3], 1, 0, wide, reg0[5]);
               found = found + 1;
@@ -302,15 +314,24 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
     }
   }
 
+  // Puts pixel x of line y of the picture on the screen: all of it, or with REVISION = 2 the 160 x 144 pixels from
+  // pixel 48 of line 24 that the Game Gear's screen shows.
+  proc put(y: u8, x: u9, c: u24) {
+    if REVISION != 2 {
+      screen[cat(y, 8'h00) + zext(x, 16)] = c;
+    } else if x >= 48 && x < 208 && y >= 24 && y < 168 {
+      screen[zext(y - 24, 16) * 160 + zext(x - 48, 16)] = c;
+    }
+  }
+
   // Draws line y of the picture.
   proc draw(y: u8) {
-    let base: u16 = cat(y, 8'h00);
     let backdrop: u4 = reg7[3:0];
-    let back: u24 = m4 == 1 ? cram_colour(cram[cat(1'b1, backdrop)]) : tms_colour(0, backdrop);
+    let back: u24 = m4 == 1 ? palette(cram[lo_at(cat(1'b1, backdrop))], cram[lo_at(cat(1'b1, backdrop)) + 1]) : tms_colour(0, backdrop);
     let text: u1 = m4 == 0 && reg1[4] == 1;
     if reg1[6] == 0 {
       for x: u9 in 0..256 {
-        screen[base + zext(x, 16)] = back;
+        put(y, x, back);
       }
       return;
     }
@@ -363,7 +384,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
         if spr_line[x[7:0]] == stamp && front == 0 {
           pc = spr_colour[x[7:0]];
         }
-        c = reg0[5] == 1 && x < 8 ? back : cram_colour(cram[pc]);
+        c = reg0[5] == 1 && x < 8 ? back : palette(cram[lo_at(pc)], cram[lo_at(pc) + 1]);
       } else {
         var k: u4 = 0;
         if text == 1 {
@@ -415,7 +436,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
         }
         c = tms_colour(k, backdrop);
       }
-      screen[base + zext(x, 16)] = c;
+      put(y, x, c);
     }
   }
 
@@ -438,7 +459,12 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
       if mode == 0 {
         pending = 0;
         if SEGA == 1 && code == 3 {
-          cram[addr[4:0]] = din[5:0];
+          if REVISION != 2 {
+            cram[zext(addr[4:0], 6)] = zext(din[5:0], 8);
+          } else if addr[0] == 1 {
+            cram[cat(addr[5:1], 1'b0)] = buffer;
+            cram[addr[5:0]] = din;
+          }
         } else {
           vram[addr] = din;
         }
@@ -505,16 +531,17 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
       hint = SEGA;
       hint_due = 0;
     }
-    if hc == 16 && line == height + 1 {
+    if hc == (REVISION == 2 ? 8'd18 : 8'd16) && line == height + 1 {
       vint = 1;
     }
-    if hc == 42 && line < 192 + 48 * zext(REVISION, 9) {
+    if hc == 42 && line < (REVISION == 1 ? 9'd240 : 9'd192) {
       if line < height {
         draw(line[7:0]);
       } else {
-        let back: u24 = m4 == 1 ? cram_colour(cram[cat(1'b1, reg7[3:0])]) : tms_colour(0, reg7[3:0]);
+        let i: u5 = cat(1'b1, reg7[3:0]);
+        let back: u24 = m4 == 1 ? palette(cram[lo_at(i)], cram[lo_at(i) + 1]) : tms_colour(0, reg7[3:0]);
         for x: u9 in 0..256 {
-          screen[cat(line[7:0], 8'h00) + zext(x, 16)] = back;
+          put(line[7:0], x, back);
         }
       }
     }

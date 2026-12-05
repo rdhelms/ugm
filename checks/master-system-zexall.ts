@@ -65,14 +65,15 @@ export function oneTest(p: ZexallSms, k: number): Uint8Array {
   return rom;
 }
 
-// Runs test k alone and returns its item.
-function runTest(design: Design, p: ZexallSms, k: number): ItemResult {
+// Runs test k alone on `design` (a root whose board is sega_8bit_board) and returns its item (checks/game-gear-zexall.ts
+// runs it too).
+export function runTest(design: Design, p: ZexallSms, k: number): ItemResult {
   const name = p.names[k];
   const rom = oneTest(p, k);
   const s = new Session(design, wasm);
   s.load('cartridge', rom);
   const m = s.machine;
-  const sram = m.memSlot('cart_ram');
+  const sram = m.memSlot('board.cart_ram');
   let line = '';
   let at = 0;
   for (let frame = 0; frame < MAX_FRAMES; frame++) {

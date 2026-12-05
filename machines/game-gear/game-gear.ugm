@@ -1,0 +1,26 @@
+// The Sega Game Gear (in its own mode, not the Master System mode that a converter cartridge chooses): the board of the
+// Master System (machines/master-system, sega_8bit_board) with GAME_GEAR = 1, which gives it the 315-5378 VDP (its
+// 12-bit colours and the 160 x 144 pixels of the picture that its screen shows), its sound generator's stereo
+// register, one joypad with START, and the Game Gear's own ports (0x00..0x06). The person supplies the cartridge; the
+// Game Gear's BIOS, which only some models have, is not used.
+//
+// Source: MAME's sms.cpp, sms_m.cpp and 315_5124.cpp (BSD-3-Clause, revision mame0270).
+//
+// Not described: the Master System mode; the link port's transfers; the TV tuner; the screen's own response.
+component game_gear {
+  in pad: u7;         // 1: held. Bits 0..5 up, down, left, right, 1, 2; bit 6 START
+
+  inst board: sega_8bit_board(GAME_GEAR = 1);
+
+  host clock main(ticks = 3579545);
+  host video screen(memory = board.vdp.core.screen, width = 160, height = 144, frame = board.vdp.frame);
+  host audio sound(samples = 3579545, seconds = 16, strobe = board.vdp.strobe, channels = [board.vdp.left, board.vdp.right]);
+  host media cartridge(memory = board.rom);
+  host save battery(memory = board.cart_ram);
+  host pad player(input = pad, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6], labels = ["1", "2", "Start"]);
+
+  comb {
+    board.pad1 = pad;
+    board.pad2 = 0;
+  }
+}

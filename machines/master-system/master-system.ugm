@@ -25,8 +25,30 @@ component master_system {
   in pad1: u7;        // 1: held. Bits 0..5 port A's up, down, left, right, 1, 2; bit 6 the console's PAUSE
   in pad2: u6;        // port B's up, down, left, right, 1, 2
 
+  inst board: sega_8bit_board;
+
+  host clock main(ticks = 3579545);
+  host video screen(memory = board.vdp.core.screen, width = 256, height = 192, frame = board.vdp.frame, pixel_shape = [8, 7]);
+  host audio sound(samples = 3579545, seconds = 16, strobe = board.vdp.strobe, channels = [board.vdp.level]);
+  host media cartridge(memory = board.rom);
+  host save battery(memory = board.cart_ram);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6], labels = ["1", "2", "Pause"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
+
+  comb {
+    board.pad1 = pad1;
+    board.pad2 = pad2;
+  }
+}
+
+// The board of the Master System and, with GAME_GEAR = 1, of the Game Gear (machines/game-gear): the processor, the
+// VDP with its sound generator, the RAM, the controller ports and the cartridge slot with Sega's mapper.
+component sega_8bit_board(GAME_GEAR: u1 = 0) {
+  in pad1: u7;        // 1: held. Bits 0..5 port A's up, down, left, right, 1, 2; bit 6 PAUSE (START on a Game Gear)
+  in pad2: u6;        // port B's up, down, left, right, 1, 2 (none on a Game Gear)
+
   inst cpu: z80;
-  inst vdp: sega315_5124;
+  inst vdp: sega315_5124(REVISION = cat(GAME_GEAR, 1'b0));
   mem rom: u8[524288];
   mem cart_ram: u8[32768];
   mem ram: u8[8192];
@@ -36,14 +58,7 @@ component master_system {
   reg bank2: u5 = 2;
   reg ram_select: u4; // 0xFFFC bits 3..0
   reg io_control: u8 = 0xFF;
-
-  host clock main(ticks = 3579545);
-  host video screen(memory = vdp.core.screen, width = 256, height = 192, frame = vdp.frame, pixel_shape = [8, 7]);
-  host audio sound(samples = 3579545, seconds = 16, strobe = vdp.strobe, channels = [vdp.level]);
-  host media cartridge(memory = rom);
-  host save battery(memory = cart_ram);
-  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6], labels = ["1", "2", "Pause"]);
-  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
+  reg pan: u8 = 0xFF;  // the Game Gear's stereo register
 
   comb {
     let a: u16 = cpu.addr;
@@ -55,15 +70,21 @@ component master_system {
     let th_a: u1 = io_control[1] == 0 ? io_control[5] : 1'b1;
     let th_b: u1 = io_control[3] == 0 ? io_control[7] : 1'b1;
     vdp.th = th_a & th_b;
+    vdp.pan = pan;
     cpu.int = vdp.int;
-    cpu.nmi = pad1[6];
+    cpu.nmi = GAME_GEAR == 0 && pad1[6] == 1;
     cpu.clock_enable = 1;
 
-    let port_a: u8 = ~cat(pad2[1:0], pad1[5:0]);
-    let port_b: u8 = cat(th_b, th_a, 2'b11, ~pad2[5:2]);
+    let port_a: u8 = GAME_GEAR == 1 ? cat(2'b11, ~pad1[5:0]) : ~cat(pad2[1:0], pad1[5:0]);
+    let port_b: u8 = GAME_GEAR == 1 ? 8'hFF : cat(th_b, th_a, 2'b11, ~pad2[5:2]);
     let ports: u8 = a[0] == 0 ? port_a : port_b;
     let space: u2 = a[7:6];
-    let in_byte: u8 = space == 3 ? ports : vdp.hit == 1 ? vdp.dout : 0xFF;
+    let p: u8 = a[7:0];
+    // The Game Gear's own ports: 0x00 START (bit 7, 0: held) and the overseas model (bit 6); 0x01..0x05 the link
+    // port with nothing attached.
+    let gg: u8 = p == 0 ? cat(!pad1[6], 1'b1, 6'b0) : p == 1 ? 8'h7F : p == 3 || p == 5 ? 8'h00 : 8'hFF;
+    let own: u8 = GAME_GEAR == 1 && p < 6 ? gg : 8'hFF;
+    let in_byte: u8 = space == 3 ? ports : vdp.hit == 1 ? vdp.dout : own;
 
     let slot: u2 = a[15:14];
     let bank: u5 = slot == 1 ? bank1 : slot == 2 ? bank2 : a[13:10] == 0 ? 5'd0 : bank0;
@@ -89,8 +110,13 @@ component master_system {
         cart_ram[cat(ram_select[2], a[13:0])] = cpu.data;
       }
     }
-    if cpu.iorq == 1 && cpu.m1 == 0 && cpu.wr == 1 && a[7:6] == 0 && a[0] == 1 {
-      io_control = cpu.data;
+    if cpu.iorq == 1 && cpu.m1 == 0 && cpu.wr == 1 && a[7:6] == 0 {
+      if GAME_GEAR == 0 && a[0] == 1 {
+        io_control = cpu.data;
+      }
+      if GAME_GEAR == 1 && a[7:0] == 6 {
+        pan = cpu.data;
+      }
     }
   }
 }

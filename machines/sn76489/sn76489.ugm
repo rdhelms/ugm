@@ -25,14 +25,20 @@
 //   (MAME's device is silent at power-on although its attenuations read 0; the chip's power-on contents are not
 //   defined, and checks/sn76489-mame.ts compares the two only after every register has been written.)
 //
-// Not described: the READY output, which holds a writer for 32 clock cycles; the audio input; the Game Gear's
-// stereo register.
+// `voice0`..`voice3` are each channel's part of the output, so that a machine can mix them otherwise (the Game Gear's
+// stereo register, machines/sega315-5124).
+//
+// Not described: the READY output, which holds a writer for 32 clock cycles; the audio input.
 component sn76489(FEEDBACK: u17 = 0x10000, TAP1: u17 = 0x04, TAP2: u17 = 0x08, ZERO: u11 = 0x400, NEGATE: u1 = 0, LATCHED: u3 = 3) {
   in clock: u1;
   in wr: u1;
   in din: u8;
   out strobe: u1;
   out level: u16;      // two's complement
+  out voice0: u16;     // each channel's part of the output, before NEGATE (for the Game Gear's stereo register)
+  out voice1: u16;
+  out voice2: u16;
+  out voice3: u16;
 
   // MAME's table: 8191.75 (a quarter of 0x7FFF) divided by 1.258925412 (2 dB) once per step of attenuation, each
   // value truncated; 15 is silent.
@@ -76,6 +82,10 @@ component sn76489(FEEDBACK: u17 = 0x10000, TAP1: u17 = 0x04, TAP2: u17 = 0x08, Z
   comb {
     strobe = clock == 1 && prescale == 15;
     level = NEGATE == 1 ? 0 - sum : sum;
+    voice0 = out0 == 1 ? VOLUME[att0] : 16'd0;
+    voice1 = out1 == 1 ? VOLUME[att1] : 16'd0;
+    voice2 = out2 == 1 ? VOLUME[att2] : 16'd0;
+    voice3 = out3 == 1 ? VOLUME[att3] : 16'd0;
   }
 
   tick {
