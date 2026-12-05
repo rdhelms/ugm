@@ -13,7 +13,8 @@
 // says the chip drives it, and otherwise what the tester drives, 'H' (its pull-up) read as 1. The tester's reset is
 // the description's power-on state.
 
-import { elaborate, Session, type Source } from '../src/index.ts';
+import { elaborate, type Source } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import { parseProcess, runProcess, type Bits, type Chip } from './vhdl-tester.ts';
 

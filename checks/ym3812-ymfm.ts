@@ -3,18 +3,20 @@
 // writes among runs of samples), each with the SHA-256 of what ymfm's YM3812 gives for it at revision YMFM_REVISION,
 // driven by test/ym3812-oracle.cpp: 3 bytes per sample, the sample (16-bit little-endian two's complement) and then
 // the status byte. test/ym3812.test.ts compiles ymfm at that revision (fetched at test time, never stored here) and
-// requires that it gives exactly these hashes, so anyone with a C++ compiler can regenerate them. The check runs each
-// run on the reference interpreter and requires the same bytes. The unit of the result is one run.
+// requires that it gives exactly these hashes, so anyone with a C++ compiler can regenerate them. The chip's check
+// runs each run on the WebAssembly tier (ym3812-ymfm), and the cards' checks on the compiled tier, and require the
+// same bytes. The unit of the result is one run.
 
-import { elaborate, Session, sha256 } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
-import type { Tier } from '../src/index.ts';
+import type { Tier } from '../src/executor.ts';
 import { compiled } from '../src/compile.ts';
-import { closures } from '../src/closure.ts';
 import { wasm } from '../src/wasm.ts';
 
 export const YMFM_REVISION = '81aec25ccbb98f4873a255f7551ac4dadac59b4a';
-const FILES = ['machines/ym3812/ym3812.ugm'];
+export const FILES = ['machines/ym3812/ym3812.ugm'];
 
 // A run: register writes ([register, value]) and runs of samples (a count).
 export type Command = [number, number] | number;
@@ -278,11 +280,9 @@ export function ym3812Ymfm(id: string, tier?: Tier): Check {
   };
 }
 
-// The corpus on the reference interpreter, and on each faster tier (src/compile.ts, src/closure.ts, src/wasm.ts).
-export const ym3812YmfmReference = ym3812Ymfm('ym3812-ymfm');
-export const ym3812YmfmCompiled = ym3812Ymfm('ym3812-ymfm-compiled', compiled);
-export const ym3812YmfmClosure = ym3812Ymfm('ym3812-ymfm-closure', closures);
-export const ym3812YmfmWasm = ym3812Ymfm('ym3812-ymfm-wasm', wasm);
+// The corpus on the WebAssembly tier, the fastest tier on the chip as measured (the other tiers agree with it by the
+// machine's tier agreement check, checks/tiers.ts).
+export const ym3812YmfmWasm = ym3812Ymfm('ym3812-ymfm', wasm);
 
 // The corpus in card time through the AdLib's ports and through both pairs of the Sound Blaster's FM ports.
 const CHIP = 'machines/ym3812/ym3812.ugm';

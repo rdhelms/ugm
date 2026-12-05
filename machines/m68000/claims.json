@@ -5,14 +5,17 @@
     {
       "id": "operations-match-singlesteptests",
       "subject": "m68000",
-      "statement": "All 124 operations of the SingleStepTests 680x0 corpus (68000/v1) match every case: each bus transaction's kind, length, function code, address, size and value, the idle clocks between them, the instruction's length in clocks, and the final registers, status register, prefetch queue and RAM. Two ASL.b cases (1583 and 1761) are compared with the corrected final state that the corpus' issue 4 (https://github.com/SingleStepTests/680x0/issues/4) gives, because the published final state of each changes all 32 bits of D2, where ASL.b changes only its low byte; checks/m68000-singlestep.ts lists both corrections.",
+      "statement": "On the compiled tier (src/compile.ts), the SingleStepTests 680x0 corpus (68000/v1) gives exactly the result it gives on the reference interpreter, checked the same way: all 124 operations match every case, with the same two corrected ASL.b cases. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "SingleStepTests 680x0",
         "url": "https://github.com/SingleStepTests/680x0",
         "revision": "e0d5ece9670205cc84a0101081837deb446f86a3",
         "licence": "none stated; the publisher's README says the tests are \"provided as an aid to reimplementation\"",
-        "origin": { "kind": "generated-by-implementation", "url": "https://github.com/SingleStepTests/680x0/blob/e0d5ece9670205cc84a0101081837deb446f86a3/README.md" }
+        "origin": {
+          "kind": "generated-by-implementation",
+          "url": "https://github.com/SingleStepTests/680x0/blob/e0d5ece9670205cc84a0101081837deb446f86a3/README.md"
+        }
       },
       "check": "m68000-singlesteptests",
       "expect": {
@@ -22,60 +25,26 @@
       }
     },
     {
-      "id": "compiled-tier-matches-singlesteptests",
-      "subject": "m68000",
-      "statement": "On the compiled tier (src/compile.ts), the SingleStepTests 680x0 corpus (68000/v1) gives exactly the result it gives on the reference interpreter, checked the same way: all 124 operations match every case, with the same two corrected ASL.b cases.",
+      "id": "fast-tiers-agree",
+      "subject": "m68000_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), m68000_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that m68000_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs m68000_bench).",
       "evidence": "corpus",
       "source": {
-        "name": "SingleStepTests 680x0",
-        "url": "https://github.com/SingleStepTests/680x0",
-        "revision": "e0d5ece9670205cc84a0101081837deb446f86a3",
-        "licence": "none stated; the publisher's README says the tests are \"provided as an aid to reimplementation\"",
-        "origin": { "kind": "generated-by-implementation", "url": "https://github.com/SingleStepTests/680x0/blob/e0d5ece9670205cc84a0101081837deb446f86a3/README.md" }
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
       },
-      "check": "m68000-singlesteptests-compiled",
+      "check": "m68000-tiers",
       "expect": {
-        "unit": "operation",
-        "total": 124,
-        "passing": 124
-      }
-    },
-    {
-      "id": "closure-tier-matches-singlesteptests",
-      "subject": "m68000",
-      "statement": "On the closure tier (src/closure.ts), the SingleStepTests 680x0 corpus (68000/v1) gives exactly the result it gives on the reference interpreter, checked the same way: all 124 operations match every case, with the same two corrected ASL.b cases.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests 680x0",
-        "url": "https://github.com/SingleStepTests/680x0",
-        "revision": "e0d5ece9670205cc84a0101081837deb446f86a3",
-        "licence": "none stated; the publisher's README says the tests are \"provided as an aid to reimplementation\"",
-        "origin": { "kind": "generated-by-implementation", "url": "https://github.com/SingleStepTests/680x0/blob/e0d5ece9670205cc84a0101081837deb446f86a3/README.md" }
-      },
-      "check": "m68000-singlesteptests-closure",
-      "expect": {
-        "unit": "operation",
-        "total": 124,
-        "passing": 124
-      }
-    },
-    {
-      "id": "wasm-tier-matches-singlesteptests",
-      "subject": "m68000",
-      "statement": "On the WebAssembly tier (src/wasm.ts), the SingleStepTests 680x0 corpus (68000/v1) gives exactly the result it gives on the reference interpreter, checked the same way: all 124 operations match every case, with the same two corrected ASL.b cases.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests 680x0",
-        "url": "https://github.com/SingleStepTests/680x0",
-        "revision": "e0d5ece9670205cc84a0101081837deb446f86a3",
-        "licence": "none stated; the publisher's README says the tests are \"provided as an aid to reimplementation\"",
-        "origin": { "kind": "generated-by-implementation", "url": "https://github.com/SingleStepTests/680x0/blob/e0d5ece9670205cc84a0101081837deb446f86a3/README.md" }
-      },
-      "check": "m68000-singlesteptests-wasm",
-      "expect": {
-        "unit": "operation",
-        "total": 124,
-        "passing": 124
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
       }
     }
   ]

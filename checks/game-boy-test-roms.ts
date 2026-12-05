@@ -49,7 +49,9 @@
 // Each machine starts in the state its boot program leaves (Nintendo's boot program is not run), as
 // machines/dmg/dmg.ugm describes.
 
-import { elaborate, Session, sha256 } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import { sha256 } from '../src/sha256.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { decodePng, unzip, type Image } from './formats.ts';

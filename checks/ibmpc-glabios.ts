@@ -17,7 +17,8 @@
 //   8088 found               the screen shows "CPU [ 8088 ]"
 //   2 floppy drives found    the screen shows "FDD [ 2 ]"
 
-import { elaborate, Session } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { compiled } from '../src/compile.ts';
 import { sha256 } from '../src/sha256.ts';

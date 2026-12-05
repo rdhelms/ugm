@@ -5,62 +5,48 @@
     {
       "id": "matches-mame-tms9928a",
       "subject": "tms9918",
-      "statement": "On the reference interpreter, all 12 runs of checks/tms9918-mame.ts give, for the TMS9918A (SEGA = 0), exactly the bytes that MAME's tms9918a_device gives: every picture (256 x 192 pixels) and every byte read. The runs fill VRAM with random bytes and cover modes 0 to 3 and their combinations, a blanked picture, sprites of each size and magnification with more than four on a line, collisions, the early clock and the end of the list, the status register, and VRAM reads through the read-ahead buffer. Pictures are taken only of frames drawn wholly after a run's writes.",
+      "statement": "On the compiled tier (src/compile.ts), all 12 runs of checks/tms9918-mame.ts give, for the TMS9918A (SEGA = 0), exactly the bytes that MAME's tms9918a_device gives: every picture (256 x 192 pixels) and every byte read. The runs fill VRAM with random bytes and cover modes 0 to 3 and their combinations, a blanked picture, sprites of each size and magnification with more than four on a line, collisions, the early clock and the end of the list, the status register, and VRAM reads through the read-ahead buffer. Pictures are taken only of frames drawn wholly after a run's writes. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "MAME's TMS9918A (src/devices/video/tms9928a.cpp), driven by test/tms9918-oracle.cpp",
         "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/tms9928a.cpp",
         "revision": "mame0270",
         "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
-        "origin": { "kind": "generated-by-implementation", "from": "MAME's tms9928a.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/tms9928a.cpp" }
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's tms9928a.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/tms9928a.cpp"
+        }
       },
       "check": "tms9918-mame",
-      "expect": { "unit": "run", "total": 12, "passing": 12 }
+      "expect": {
+        "unit": "run",
+        "total": 12,
+        "passing": 12
+      }
     },
     {
-      "id": "matches-mame-tms9928a-compiled",
+      "id": "fast-tiers-agree",
       "subject": "tms9918",
-      "statement": "On the compiled tier (src/compile.ts), all 12 runs of checks/tms9918-mame.ts give, for the TMS9918A (SEGA = 0), exactly the bytes that MAME's tms9918a_device gives: every picture (256 x 192 pixels) and every byte read. The runs fill VRAM with random bytes and cover modes 0 to 3 and their combinations, a blanked picture, sprites of each size and magnification with more than four on a line, collisions, the early clock and the end of the list, the status register, and VRAM reads through the read-ahead buffer. Pictures are taken only of frames drawn wholly after a run's writes.",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), tms9918 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that tms9918 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs tms9918).",
       "evidence": "corpus",
       "source": {
-        "name": "MAME's TMS9918A (src/devices/video/tms9928a.cpp), driven by test/tms9918-oracle.cpp",
-        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/tms9928a.cpp",
-        "revision": "mame0270",
-        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
-        "origin": { "kind": "generated-by-implementation", "from": "MAME's tms9928a.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/tms9928a.cpp" }
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
       },
-      "check": "tms9918-mame-compiled",
-      "expect": { "unit": "run", "total": 12, "passing": 12 }
-    },
-    {
-      "id": "matches-mame-tms9928a-closure",
-      "subject": "tms9918",
-      "statement": "On the closure tier (src/closure.ts), all 12 runs of checks/tms9918-mame.ts give, for the TMS9918A (SEGA = 0), exactly the bytes that MAME's tms9918a_device gives: every picture (256 x 192 pixels) and every byte read. The runs fill VRAM with random bytes and cover modes 0 to 3 and their combinations, a blanked picture, sprites of each size and magnification with more than four on a line, collisions, the early clock and the end of the list, the status register, and VRAM reads through the read-ahead buffer. Pictures are taken only of frames drawn wholly after a run's writes.",
-      "evidence": "corpus",
-      "source": {
-        "name": "MAME's TMS9918A (src/devices/video/tms9928a.cpp), driven by test/tms9918-oracle.cpp",
-        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/tms9928a.cpp",
-        "revision": "mame0270",
-        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
-        "origin": { "kind": "generated-by-implementation", "from": "MAME's tms9928a.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/tms9928a.cpp" }
-      },
-      "check": "tms9918-mame-closure",
-      "expect": { "unit": "run", "total": 12, "passing": 12 }
-    },
-    {
-      "id": "matches-mame-tms9928a-wasm",
-      "subject": "tms9918",
-      "statement": "On the WebAssembly tier (src/wasm.ts), all 12 runs of checks/tms9918-mame.ts give, for the TMS9918A (SEGA = 0), exactly the bytes that MAME's tms9918a_device gives: every picture (256 x 192 pixels) and every byte read. The runs fill VRAM with random bytes and cover modes 0 to 3 and their combinations, a blanked picture, sprites of each size and magnification with more than four on a line, collisions, the early clock and the end of the list, the status register, and VRAM reads through the read-ahead buffer. Pictures are taken only of frames drawn wholly after a run's writes.",
-      "evidence": "corpus",
-      "source": {
-        "name": "MAME's TMS9918A (src/devices/video/tms9928a.cpp), driven by test/tms9918-oracle.cpp",
-        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/tms9928a.cpp",
-        "revision": "mame0270",
-        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
-        "origin": { "kind": "generated-by-implementation", "from": "MAME's tms9928a.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/tms9928a.cpp" }
-      },
-      "check": "tms9918-mame-wasm",
-      "expect": { "unit": "run", "total": 12, "passing": 12 }
+      "check": "tms9918-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
     }
   ]
 }

@@ -1,20 +1,19 @@
 // Reruns the SingleStepTests sm83 corpus (https://github.com/SingleStepTests/sm83, MIT licence) against
-// machines/sm83 on the reference interpreter and on the compiled tier. Each corpus file holds 1000 cases of one
-// opcode; a case gives the registers and memory before one instruction, the bus in each of its machine cycles,
+// machines/sm83 on the WebAssembly tier, the fastest tier on it as measured (the other tiers agree with it by the
+// machine's tier agreement check, checks/tiers.ts). Each corpus file holds 1000 cases of one opcode; a case gives the registers and memory before one instruction, the bus in each of its machine cycles,
 // and the registers and memory after it. Every one of them is compared: the address, the data and the kind of
 // each machine cycle (read, write, or internal), every register the corpus names (including IME and, for EI, the
 // pending IME), and every memory cell. The unit of the result is the opcode (one corpus file): it passes when all
 // of its cases pass.
 
-import { elaborate, interpreter, type Executor, type Tier } from '../src/index.ts';
-import { compiled } from '../src/compile.ts';
-import { closures } from '../src/closure.ts';
+import { elaborate } from '../src/elaborate.ts';
+import type { Executor, Tier } from '../src/executor.ts';
 import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, runOnce, type Case, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = 'f9c30210245dd691661db39f5ace022c465ecc2f';
-const FILES = ['machines/sm83/sm83.ugm', 'machines/sm83/bench.ugm'];
+export const FILES = ['machines/sm83/sm83.ugm', 'machines/sm83/bench.ugm'];
 
 const hex2 = (n: number): string => n.toString(16).padStart(2, '0');
 const range = (from: number, to: number): number[] => Array.from({ length: to - from }, (_, k) => from + k);
@@ -99,7 +98,7 @@ class Bench {
 }
 
 // Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
-const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]];
+const TIERS: [string, Tier][] = [['wasm', wasm]];
 const corpusRun = runOnce(runCorpus);
 
 async function runCorpus(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
@@ -123,41 +122,10 @@ async function runCorpus(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
   return new Map(benches.map((b) => [b.name, b.items]));
 }
 
-// The corpus on the reference interpreter: the evidence that the description matches the original.
+// The corpus on the WebAssembly tier: the evidence that the description matches the original.
 export const sm83SingleStep: Check = {
   id: 'sm83-singlesteptests',
   machine: 'sm83',
-  sharedRun: 'sm83-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('reference')! };
-  },
-};
-
-// The same corpus on the compiled tier (src/compile.ts).
-export const sm83SingleStepCompiled: Check = {
-  id: 'sm83-singlesteptests-compiled',
-  machine: 'sm83',
-  sharedRun: 'sm83-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('compiled')! };
-  },
-};
-
-// The same corpus on the closure tier (src/closure.ts).
-export const sm83SingleStepClosure: Check = {
-  id: 'sm83-singlesteptests-closure',
-  machine: 'sm83',
-  sharedRun: 'sm83-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('closure')! };
-  },
-};
-
-// The same corpus on the WebAssembly tier (src/wasm.ts).
-export const sm83SingleStepWasm: Check = {
-  id: 'sm83-singlesteptests-wasm',
-  machine: 'sm83',
-  sharedRun: 'sm83-singlesteptests',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('wasm')! };
   },

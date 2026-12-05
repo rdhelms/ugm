@@ -15,7 +15,8 @@
 // tests of a program that it runs (`program: number name`); a test passes when it prints "OK". The unit of the
 // result is one test; each program is a check of its own.
 
-import { elaborate, Session } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';

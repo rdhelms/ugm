@@ -21,7 +21,9 @@
 // (machines/kit/font.ugm), and rebuilds the whole of the text that passed through the lower window: the machine
 // scrolls it at most once in a frame.
 
-import { elaborate, Session, sha256, type Source } from '../src/index.ts';
+import { elaborate, type Source } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import { sha256 } from '../src/sha256.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { unzip } from './formats.ts';

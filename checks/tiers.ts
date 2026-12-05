@@ -1,0 +1,208 @@
+// The agreement of the fast tiers (the compiled tier, the closure tier and the WebAssembly tier) with the reference
+// interpreter, proven once for the description language rather than for each machine's corpus: generated descriptions
+// (test/random.ts) run on each fast tier in lockstep with the reference interpreter, and a machine's description is
+// covered when every construct it uses, at every width class of the tiers (features), is one that the generated
+// descriptions that ran on the tier use. A claim that rests on a run on one tier rests on its machine's tier
+// agreement check for every other tier.
+//
+// The generated descriptions: 3000 single expressions and 400 descriptions compared tick for tick, the same 400
+// compared every 5 ticks (so that the ticks between comparisons run inside one call of run, where the compiled tier
+// computes a guarded signal only in the ticks in which its guard holds), and 400 descriptions whose state changes now
+// and then, tick for tick (so that the closure tier's settle computes only some signals in each tick). The WebAssembly
+// tier runs those that wasmSupport accepts; the others are no case of it, and cover nothing for it.
+//
+// The unit is the tier. A tier's cases are the generated descriptions it ran, each agreeing in lockstep, and the
+// machine's roots, each covered (and, on the WebAssembly tier, supported).
+
+import { elaborate } from '../src/elaborate.ts';
+import type { Design, Expr, Stmt } from '../src/ir.ts';
+import type { InputEvent } from '../src/host.ts';
+import type { Tier } from '../src/executor.ts';
+import { compiled } from '../src/compile.ts';
+import { closures } from '../src/closure.ts';
+import { wasm, wasmSupport } from '../src/wasm.ts';
+import { describe, lockstep } from '../src/lockstep.ts';
+import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
+import { randomDescription, randomExpression, type Generated } from '../test/random.ts';
+import { FILES as i8088Files } from './i8088-singlestep.ts';
+import { FILES as m68000Files } from './m68000-singlestep.ts';
+import { FILES as mos6502Files } from './mos6502-singlesteptests.ts';
+import { FILES as sm83Files } from './sm83-singlestep.ts';
+import { FILES as z80Files } from './z80-singlestep.ts';
+import { FILES as sn76489Files } from './sn76489-mame.ts';
+import { FILES as tms9918Files } from './tms9918-mame.ts';
+import { FILES as sega315_5124Files } from './sega315-5124-mame.ts';
+import { FILES as ym3812Files } from './ym3812-ymfm.ts';
+
+export const FAST_TIERS: [string, Tier][] = [['compiled', compiled], ['closure', closures], ['wasm', wasm]];
+
+type Program = { what: string; g: Generated; every: number };
+
+export function generatedPrograms(): Program[] {
+  const out: Program[] = [];
+  for (let seed = 1; seed <= 3000; seed++) out.push({ what: `expression seed ${seed}`, g: randomExpression(seed), every: 1 });
+  for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed}`, g: randomDescription(seed), every: 1 });
+  for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed} (every 5 ticks)`, g: randomDescription(seed), every: 5 });
+  for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed} (state changes now and then)`, g: randomDescription(seed, true), every: 1 });
+  return out;
+}
+
+export const elaborated = (g: Generated): Design => elaborate([{ file: 'random.ugm', text: g.text }], g.root);
+
+// Whether a tier runs a Design: every tier but the WebAssembly tier runs every Design.
+export const runsOn = (tier: Tier, d: Design): boolean => tier !== wasm || wasmSupport(d) === null;
+
+// For one tier: how many generated descriptions it ran, how many agreed, the first failures, and what the ones it
+// ran use.
+type TierRun = { total: number; passed: number; failures: string[]; covered: Set<string> };
+
+export function agreeOn(tier: Tier, programs: readonly Program[]): TierRun {
+  const run: TierRun = { total: 0, passed: 0, failures: [], covered: new Set() };
+  for (const p of programs) {
+    const d = elaborated(p.g);
+    if (!runsOn(tier, d)) continue;
+    run.total++;
+    for (const f of features(d)) run.covered.add(f);
+    const r = lockstep(d, tier, p.g.log as readonly InputEvent[], p.g.ticks, { every: p.every });
+    if (r === null) run.passed++;
+    else if (run.failures.length < 3) run.failures.push(`${p.what}: ${describe(r)}\n${p.g.text}`);
+  }
+  return run;
+}
+
+let generated: Map<string, TierRun> | null = null;
+const generatedRuns = (): Map<string, TierRun> => {
+  if (!generated) {
+    const programs = generatedPrograms();
+    generated = new Map(FAST_TIERS.map(([name, tier]) => [name, agreeOn(tier, programs)]));
+  }
+  return generated;
+};
+
+// The tier agreement check of a machine, whose descriptions are the Designs of `roots` elaborated from `files`.
+export function tierAgreement(id: string, machine: string, files: readonly string[], roots: readonly string[]): Check {
+  return {
+    id,
+    machine,
+    sharedRun: 'tier-agreement',
+    async run(env: CheckEnv): Promise<CheckResult> {
+      const sources = await Promise.all(files.map(async (file) => ({ file, text: await env.text(file) })));
+      const designs = roots.map((r) => elaborate(sources, r));
+      const runs = generatedRuns();
+      const items: ItemResult[] = FAST_TIERS.map(([name, tier]) => {
+        const g = runs.get(name)!;
+        const item: ItemResult = { id: name, passed: g.passed, total: g.total, failures: [...g.failures] };
+        for (const d of designs) {
+          item.total++;
+          const missing = [...features(d)].filter((f) => !g.covered.has(f));
+          if (!runsOn(tier, d)) missing.unshift(`no module: ${wasmSupport(d)}`);
+          if (missing.length === 0) item.passed++;
+          else item.failures.push(`${d.root} uses what no generated description that ran on the tier uses: ${missing.slice(0, 8).join(', ')}`);
+        }
+        return item;
+      });
+      return { check: id, unit: 'tier', items };
+    },
+  };
+}
+
+// What a Design uses, as names such as "expr add >32" (an add of values wider than 32 bits) or "set mem part 32".
+// The width classes are those at which the compiled tier changes how it holds a value; "wasm ..." names give each
+// expression's width class of the WebAssembly tier, which holds a value in an i32, an i64 or a pair of i64s, whole or
+// masked to its width.
+export function features(d: Design): Set<string> {
+  const out = new Set<string>();
+  const size = (w: number): string => (w < 32 ? '<32' : w === 32 ? '32' : '>32');
+  const wide = (w: number): string => (w < 32 ? '<32' : w === 32 ? '32' : w < 64 ? '33-63' : w === 64 ? '64' : w < 128 ? '65-127' : w === 128 ? '128' : '>128');
+  const home = (w: number): string => (w <= 30 ? '<=30' : w <= 32 ? '31-32' : '>32');
+  const uses = new Map<Expr, number>();
+  const expr = (e: Expr): void => {
+    uses.set(e, (uses.get(e) ?? 0) + 1);
+    out.add(`expr ${e.k === 'bin' ? e.op : e.k} ${size(e.w)}`);
+    out.add(`wasm expr ${e.k === 'bin' ? e.op : e.k} ${wide(e.w)}`);
+    switch (e.k) {
+      case 'reg': case 'sig': out.add(`${e.k} ${home(e.w)}`); break;
+      case 'bin':
+        if (e.op === 'shl' || e.op === 'shr' || e.op === 'sar') {
+          out.add(`shift ${e.op} ${size(e.w)} by ${e.r.k === 'const' ? 'constant' : size(e.r.w)}`);
+          if (e.r.k === 'const' && e.r.v >= BigInt(e.w)) out.add('shift by width or more');
+        }
+        if ((e.op === 'divu' || e.op === 'remu') && e.r.k === 'const' && e.r.v === 0n) out.add('division by zero');
+        if (e.op.startsWith('l') || e.op === 'eq' || e.op === 'ne') out.add(`compare ${e.op} ${size(e.l.w)}`);
+        expr(e.l);
+        expr(e.r);
+        break;
+      case 'slice': out.add(`slice ${size(e.e.w)} to ${size(e.w)}`); expr(e.e); break;
+      case 'zext': case 'sext': out.add(`${e.k} ${size(e.e.w)} to ${size(e.w)}`); expr(e.e); break;
+      case 'not': case 'neg': expr(e.e); break;
+      case 'mux': expr(e.c); expr(e.t); expr(e.f); break;
+      case 'cat': e.parts.forEach(expr); break;
+      case 'call': e.args.forEach(expr); break;
+      case 'mem': case 'table': {
+        const n = e.k === 'mem' ? d.mems[e.slot].size : d.tables[e.table].values.length;
+        out.add(`${e.k} index ${e.index.k === 'const' ? (e.index.v < BigInt(n) ? 'constant' : 'constant past the end') : size(e.index.w)}`);
+        expr(e.index);
+        break;
+      }
+      default: break;
+    }
+  };
+  const stmts = (body: Stmt[], locals: number[]): void => {
+    for (const s of body) {
+      out.add(`stmt ${s.k}`);
+      switch (s.k) {
+        case 'set': {
+          const p = s.place;
+          const pw = p.k === 'local' ? locals[p.slot] : p.k === 'reg' ? d.regs[p.slot].width : d.mems[p.slot].width;
+          out.add(`set ${p.k} ${s.lo === 0 && s.w === pw ? 'whole' : 'part'} ${p.k === 'reg' ? home(pw) : size(pw)}`);
+          if (p.k === 'mem') {
+            out.add(`set mem index ${size(p.index.w)}`);
+            expr(p.index);
+          }
+          expr(s.value);
+          break;
+        }
+        case 'if': expr(s.cond); stmts(s.then, locals); stmts(s.else, locals); break;
+        case 'match': {
+          expr(s.subject);
+          const w = s.subject.w;
+          const full = (1n << BigInt(w)) - 1n;
+          for (const a of s.arms) {
+            for (const p of a.patterns) out.add(`pattern ${p.care === 0n ? 'any' : p.care === full ? 'value' : 'some bits'} ${w <= 12 ? '<=12' : size(w)}`);
+            stmts(a.body, locals);
+          }
+          break;
+        }
+        case 'for': out.add(`for ${size(locals[s.local])}`); stmts(s.body, locals); break;
+        case 'proc': s.args.forEach(expr); break;
+        case 'return': out.add(`return ${s.value ? 'value' : 'none'}`); if (s.value) expr(s.value); break;
+      }
+    }
+  };
+  for (const c of d.comb) {
+    if (c.value.k === 'sig' || c.value.k === 'const') out.add(`comb signal equal to a ${c.value.k === 'sig' ? 'signal' : 'constant'}`);
+    expr(c.value);
+  }
+  if ([...uses.values()].some((n) => n > 1)) out.add('comb expression used twice');
+  for (const r of [...d.fns, ...d.procs]) stmts(r.body, r.locals);
+  for (const t of d.ticks) stmts(t.body, t.locals);
+  const h = d.host;
+  for (const [k, n] of [['clock', h.clock ? 1 : 0], ['video', h.video.length], ['audio', h.audio.length], ['media', h.media.length], ['save', h.save.length]] as const) {
+    if (n) out.add(`host ${k}`);
+  }
+  if (d.ticks.length > 1) out.add('instances');
+  if (d.mems.some((m) => m.init !== null)) out.add('mem initial contents');
+  return out;
+}
+
+// The tier agreement check of each machine whose claims rest on a run on one tier, over the files that its claims'
+// checks read.
+export const i8088Tiers = tierAgreement('i8088-tiers', 'i8088', i8088Files, ['i8088_bench']);
+export const m68000Tiers = tierAgreement('m68000-tiers', 'm68000', m68000Files, ['m68000_bench']);
+export const mos6502Tiers = tierAgreement('mos6502-tiers', 'mos6502', mos6502Files, ['mos6502_bench']);
+export const sm83Tiers = tierAgreement('sm83-tiers', 'sm83', sm83Files, ['sm83_bench']);
+export const z80Tiers = tierAgreement('z80-tiers', 'z80', z80Files, ['z80_bench']);
+export const sn76489Tiers = tierAgreement('sn76489-tiers', 'sn76489', sn76489Files, ['sn76489', 'sega_psg']);
+export const tms9918Tiers = tierAgreement('tms9918-tiers', 'tms9918', tms9918Files, ['tms9918']);
+export const sega315_5124Tiers = tierAgreement('sega315-5124-tiers', 'sega315-5124', sega315_5124Files, ['sega315_5124']);
+export const ym3812Tiers = tierAgreement('ym3812-tiers', 'ym3812', ym3812Files, ['ym3812']);

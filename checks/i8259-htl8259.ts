@@ -15,7 +15,8 @@
 // which is which instead). A chip drives dbus with its `dout` while it is read, and during an acknowledge while its
 // `drive` is 1. The tester's resetn is each description's power-on state.
 
-import { elaborate, Session, type Source } from '../src/index.ts';
+import { elaborate, type Source } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import { parseProcess, runProcess, type Bits, type Chip } from './vhdl-tester.ts';
 

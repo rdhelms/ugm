@@ -10,7 +10,9 @@
 // is its name followed by " OK", and fails when a row starts with " CRC " and holds " expected ", or when neither
 // shows within MAX_FRAMES frames. The SCF/CCF pre-test's counts are not judged, as for the Master System.
 
-import { elaborate, Session, type Design } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import type { Design } from '../src/ir.ts';
 import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { oneTest, zexallSms, type ZexallSms } from './master-system-zexall.ts';

@@ -20,7 +20,8 @@
 // 16450 does not have. Each read is one case; a section with no read (such as one that only writes LCR) is played but
 // is no unit.
 
-import { elaborate, Session, type Source } from '../src/index.ts';
+import { elaborate, type Source } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const REVISION = '1e379013f6fa74b27bf700c5fac0f327f090cba0';

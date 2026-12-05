@@ -5,62 +5,48 @@
     {
       "id": "matches-mame-315-5124",
       "subject": "sega315_5124",
-      "statement": "On the reference interpreter, all 10 runs of checks/sega315-5124-mame.ts give, for the 315-5124 of the Master System (192-line NTSC mode), exactly the bytes that MAME's sega315_5124_device gives: every picture (256 x 192 pixels) and every byte read. The runs fill VRAM and CRAM with random bytes and cover mode 4 with both scrolls, their locks and the blanked left column, a blanked picture, sprites of each size with zoom, shifted left, from the second tiles, more than eight on a line, collisions and the end of the list, background priority, mode 0 in Sega's palette, and VRAM and CRAM accesses through the ports. Pictures are taken only of frames drawn wholly after a run's writes.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 10 runs of checks/sega315-5124-mame.ts give, for the 315-5124 of the Master System (192-line NTSC mode), exactly the bytes that MAME's sega315_5124_device gives: every picture (256 x 192 pixels) and every byte read. The runs fill VRAM and CRAM with random bytes and cover mode 4 with both scrolls, their locks and the blanked left column, a blanked picture, sprites of each size with zoom, shifted left, from the second tiles, more than eight on a line, collisions and the end of the list, background priority, mode 0 in Sega's palette, and VRAM and CRAM accesses through the ports. Pictures are taken only of frames drawn wholly after a run's writes. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "MAME's 315-5124 (src/devices/video/315_5124.cpp), driven by test/sega315-5124-oracle.cpp",
         "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5124.cpp",
         "revision": "mame0270",
         "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
-        "origin": { "kind": "generated-by-implementation", "from": "MAME's 315_5124.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5124.cpp" }
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's 315_5124.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5124.cpp"
+        }
       },
       "check": "sega315-5124-mame",
-      "expect": { "unit": "run", "total": 10, "passing": 10 }
+      "expect": {
+        "unit": "run",
+        "total": 10,
+        "passing": 10
+      }
     },
     {
-      "id": "matches-mame-315-5124-compiled",
+      "id": "fast-tiers-agree",
       "subject": "sega315_5124",
-      "statement": "On the compiled tier (src/compile.ts), all 10 runs of checks/sega315-5124-mame.ts give, for the 315-5124 of the Master System (192-line NTSC mode), exactly the bytes that MAME's sega315_5124_device gives: every picture (256 x 192 pixels) and every byte read. The runs fill VRAM and CRAM with random bytes and cover mode 4 with both scrolls, their locks and the blanked left column, a blanked picture, sprites of each size with zoom, shifted left, from the second tiles, more than eight on a line, collisions and the end of the list, background priority, mode 0 in Sega's palette, and VRAM and CRAM accesses through the ports. Pictures are taken only of frames drawn wholly after a run's writes.",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sega315_5124 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sega315_5124 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sega315_5124).",
       "evidence": "corpus",
       "source": {
-        "name": "MAME's 315-5124 (src/devices/video/315_5124.cpp), driven by test/sega315-5124-oracle.cpp",
-        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5124.cpp",
-        "revision": "mame0270",
-        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
-        "origin": { "kind": "generated-by-implementation", "from": "MAME's 315_5124.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5124.cpp" }
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
       },
-      "check": "sega315-5124-mame-compiled",
-      "expect": { "unit": "run", "total": 10, "passing": 10 }
-    },
-    {
-      "id": "matches-mame-315-5124-closure",
-      "subject": "sega315_5124",
-      "statement": "On the closure tier (src/closure.ts), all 10 runs of checks/sega315-5124-mame.ts give, for the 315-5124 of the Master System (192-line NTSC mode), exactly the bytes that MAME's sega315_5124_device gives: every picture (256 x 192 pixels) and every byte read. The runs fill VRAM and CRAM with random bytes and cover mode 4 with both scrolls, their locks and the blanked left column, a blanked picture, sprites of each size with zoom, shifted left, from the second tiles, more than eight on a line, collisions and the end of the list, background priority, mode 0 in Sega's palette, and VRAM and CRAM accesses through the ports. Pictures are taken only of frames drawn wholly after a run's writes.",
-      "evidence": "corpus",
-      "source": {
-        "name": "MAME's 315-5124 (src/devices/video/315_5124.cpp), driven by test/sega315-5124-oracle.cpp",
-        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5124.cpp",
-        "revision": "mame0270",
-        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
-        "origin": { "kind": "generated-by-implementation", "from": "MAME's 315_5124.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5124.cpp" }
-      },
-      "check": "sega315-5124-mame-closure",
-      "expect": { "unit": "run", "total": 10, "passing": 10 }
-    },
-    {
-      "id": "matches-mame-315-5124-wasm",
-      "subject": "sega315_5124",
-      "statement": "On the WebAssembly tier (src/wasm.ts), all 10 runs of checks/sega315-5124-mame.ts give, for the 315-5124 of the Master System (192-line NTSC mode), exactly the bytes that MAME's sega315_5124_device gives: every picture (256 x 192 pixels) and every byte read. The runs fill VRAM and CRAM with random bytes and cover mode 4 with both scrolls, their locks and the blanked left column, a blanked picture, sprites of each size with zoom, shifted left, from the second tiles, more than eight on a line, collisions and the end of the list, background priority, mode 0 in Sega's palette, and VRAM and CRAM accesses through the ports. Pictures are taken only of frames drawn wholly after a run's writes.",
-      "evidence": "corpus",
-      "source": {
-        "name": "MAME's 315-5124 (src/devices/video/315_5124.cpp), driven by test/sega315-5124-oracle.cpp",
-        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5124.cpp",
-        "revision": "mame0270",
-        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
-        "origin": { "kind": "generated-by-implementation", "from": "MAME's 315_5124.cpp at revision mame0270", "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5124.cpp" }
-      },
-      "check": "sega315-5124-mame-wasm",
-      "expect": { "unit": "run", "total": 10, "passing": 10 }
+      "check": "sega315-5124-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
     }
   ]
 }

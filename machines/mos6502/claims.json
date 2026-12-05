@@ -5,73 +5,19 @@
     {
       "id": "every-opcode-matches-singlesteptests",
       "subject": "mos6502",
-      "statement": "Every one of the 256 opcodes of the NMOS 6502 matches every case of SingleStepTests 65x02 (6502/v1): the address, data and direction of every bus cycle, and the final registers and RAM.",
+      "statement": "On the compiled tier (src/compile.ts), every one of the 256 opcodes of the NMOS 6502 matches every case of SingleStepTests 65x02 (6502/v1), checked exactly as on the reference interpreter: the address, data and direction of every bus cycle, and the final registers and RAM. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "SingleStepTests 65x02",
         "url": "https://github.com/SingleStepTests/65x02",
         "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
         "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "url": "https://github.com/SingleStepTests/65x02/blob/2f6980a2d95757486c7bee24355c360e40e2a224/README.md" }
+        "origin": {
+          "kind": "generated-by-implementation",
+          "url": "https://github.com/SingleStepTests/65x02/blob/2f6980a2d95757486c7bee24355c360e40e2a224/README.md"
+        }
       },
       "check": "mos6502-singlesteptests",
-      "expect": {
-        "unit": "opcode",
-        "total": 256,
-        "passing": 256
-      }
-    },
-    {
-      "id": "compiled-tier-matches-singlesteptests",
-      "subject": "mos6502",
-      "statement": "On the compiled tier (src/compile.ts), every one of the 256 opcodes of the NMOS 6502 matches every case of SingleStepTests 65x02 (6502/v1), checked exactly as on the reference interpreter: the address, data and direction of every bus cycle, and the final registers and RAM.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests 65x02",
-        "url": "https://github.com/SingleStepTests/65x02",
-        "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
-        "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "url": "https://github.com/SingleStepTests/65x02/blob/2f6980a2d95757486c7bee24355c360e40e2a224/README.md" }
-      },
-      "check": "mos6502-singlesteptests-compiled",
-      "expect": {
-        "unit": "opcode",
-        "total": 256,
-        "passing": 256
-      }
-    },
-    {
-      "id": "closure-tier-matches-singlesteptests",
-      "subject": "mos6502",
-      "statement": "On the closure tier (src/closure.ts), every one of the 256 opcodes of the NMOS 6502 matches every case of SingleStepTests 65x02 (6502/v1), checked exactly as on the reference interpreter: the address, data and direction of every bus cycle, and the final registers and RAM.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests 65x02",
-        "url": "https://github.com/SingleStepTests/65x02",
-        "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
-        "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "url": "https://github.com/SingleStepTests/65x02/blob/2f6980a2d95757486c7bee24355c360e40e2a224/README.md" }
-      },
-      "check": "mos6502-singlesteptests-closure",
-      "expect": {
-        "unit": "opcode",
-        "total": 256,
-        "passing": 256
-      }
-    },
-    {
-      "id": "wasm-tier-matches-singlesteptests",
-      "subject": "mos6502",
-      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 256 opcodes of the NMOS 6502 matches every case of SingleStepTests 65x02 (6502/v1), checked exactly as on the reference interpreter: the address, data and direction of every bus cycle, and the final registers and RAM.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests 65x02",
-        "url": "https://github.com/SingleStepTests/65x02",
-        "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
-        "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "url": "https://github.com/SingleStepTests/65x02/blob/2f6980a2d95757486c7bee24355c360e40e2a224/README.md" }
-      },
-      "check": "mos6502-singlesteptests-wasm",
       "expect": {
         "unit": "opcode",
         "total": 256,
@@ -88,7 +34,10 @@
         "url": "https://github.com/SingleStepTests/65x02",
         "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
         "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "url": "https://github.com/SingleStepTests/65x02/blob/2f6980a2d95757486c7bee24355c360e40e2a224/README.md" }
+        "origin": {
+          "kind": "generated-by-implementation",
+          "url": "https://github.com/SingleStepTests/65x02/blob/2f6980a2d95757486c7bee24355c360e40e2a224/README.md"
+        }
       },
       "check": "mos6502-isa-singlesteptests",
       "expect": {
@@ -107,7 +56,10 @@
         "url": "machines/mos6502/link.ugm",
         "revision": "the revision of this repository that holds this file",
         "licence": "MIT OR Apache-2.0",
-        "origin": { "kind": "description-beneath", "url": "machines/mos6502/link.ugm" }
+        "origin": {
+          "kind": "description-beneath",
+          "url": "machines/mos6502/link.ugm"
+        }
       },
       "check": "mos6502-link-instructions",
       "expect": {
@@ -126,13 +78,39 @@
         "url": "https://github.com/SingleStepTests/65x02",
         "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
         "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "url": "https://github.com/SingleStepTests/65x02/blob/2f6980a2d95757486c7bee24355c360e40e2a224/README.md" }
+        "origin": {
+          "kind": "generated-by-implementation",
+          "url": "https://github.com/SingleStepTests/65x02/blob/2f6980a2d95757486c7bee24355c360e40e2a224/README.md"
+        }
       },
       "check": "nes6502-singlesteptests",
       "expect": {
         "unit": "opcode",
         "total": 32,
         "passing": 32
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "mos6502_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mos6502_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mos6502_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mos6502_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "mos6502-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
       }
     }
   ]

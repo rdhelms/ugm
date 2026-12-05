@@ -18,7 +18,9 @@
 // entry after it to 0. A test passes when it prints "OK" after its name, and fails when it prints "ERROR" or prints
 // neither within MAX_FRAMES frames.
 
-import { elaborate, Session, type Design } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import type { Design } from '../src/ir.ts';
 import { wasm } from '../src/wasm.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';

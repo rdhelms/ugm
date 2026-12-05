@@ -1,21 +1,21 @@
 // Reruns the SingleStepTests 680x0 corpus for the 68000 (https://github.com/SingleStepTests/680x0, 68000/v1)
-// against machines/m68000 on the reference interpreter. The corpus states no licence; it is fetched at test time
-// from its publisher and never stored in this repository. Each corpus file holds the cases of one operation; a case
+// against machines/m68000 on the compiled tier, the fastest tier on it as measured (the other tiers agree with it by
+// the machine's tier agreement check, checks/tiers.ts). The corpus states no licence; it is fetched at test time from
+// its publisher and never stored in this repository. Each corpus file holds the cases of one operation; a case
 // gives the registers, the prefetch queue and memory before one instruction, the bus transactions and idle
 // clocks of the instruction, its length in clocks, and the state after it. Every one of them is compared: each
 // transaction's kind, length, function code, address, size and value, the idle clocks between them, the length,
 // every register, the status register, the prefetch queue, and every memory byte the case lists. The unit of the
 // result is the operation (one corpus file): it passes when all of its cases pass.
 
-import { elaborate, interpreter, type Executor, type Tier } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import type { Executor, Tier } from '../src/executor.ts';
 import { compiled } from '../src/compile.ts';
-import { closures } from '../src/closure.ts';
-import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, runOnce, unitsOfRun, type Case, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = 'e0d5ece9670205cc84a0101081837deb446f86a3';
-const FILES = ['machines/m68000/m68000.ugm', 'machines/m68000/bench.ugm'];
+export const FILES = ['machines/m68000/m68000.ugm', 'machines/m68000/bench.ugm'];
 
 // The operations of the corpus, one file each.
 export const OPERATIONS: string[] = (
@@ -216,7 +216,7 @@ export function corrected(op: string, cases: CorpusCase[]): CorpusCase[] {
 }
 
 // Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
-const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]];
+const TIERS: [string, Tier][] = [['compiled', compiled]];
 const corpusRun = runOnce(runCorpus);
 // The run over the whole corpus is among the longest tests, so it is divided into shares (Check.divide); its units are
 // the operations.
@@ -238,46 +238,12 @@ async function runCorpus(env: CheckEnv, only?: readonly string[]): Promise<Map<s
   return new Map(benches.map((b) => [b.name, b.items]));
 }
 
-// The corpus on the reference interpreter: the evidence that the description matches the original.
+// The corpus on the compiled tier: the evidence that the description matches the original.
 export const m68000SingleStep: Check = {
   id: 'm68000-singlesteptests',
   machine: 'm68000',
-  sharedRun: 'm68000-singlesteptests',
-  divide,
-  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('reference')! };
-  },
-};
-
-// The same corpus on the compiled tier (src/compile.ts).
-export const m68000SingleStepCompiled: Check = {
-  id: 'm68000-singlesteptests-compiled',
-  machine: 'm68000',
-  sharedRun: 'm68000-singlesteptests',
   divide,
   async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
     return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('compiled')! };
-  },
-};
-
-// The same corpus on the closure tier (src/closure.ts).
-export const m68000SingleStepClosure: Check = {
-  id: 'm68000-singlesteptests-closure',
-  machine: 'm68000',
-  sharedRun: 'm68000-singlesteptests',
-  divide,
-  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('closure')! };
-  },
-};
-
-// The same corpus on the WebAssembly tier (src/wasm.ts).
-export const m68000SingleStepWasm: Check = {
-  id: 'm68000-singlesteptests-wasm',
-  machine: 'm68000',
-  sharedRun: 'm68000-singlesteptests',
-  divide,
-  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('wasm')! };
   },
 };

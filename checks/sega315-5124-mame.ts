@@ -1,20 +1,22 @@
 // The Sega 315-5124 (machines/sega315-5124: machines/tms9918 with SEGA = 1) against MAME's 315-5124
 // (src/devices/video/315_5124.cpp, BSD-3-Clause, at revision MAME_REVISION), whose behaviour the description follows.
-// The corpus is UGM's own: the runs below (port writes and reads, frames, and pictures taken), each with the SHA-256
-// of what MAME's code gives for it, driven by test/sega315-5124-oracle.cpp: each byte read, and each picture as 192
-// lines of 256 pixels of 3 bytes (red, green, blue). test/sega315-5124.test.ts compiles MAME's file at that revision
-// (fetched at test time, never stored here) and requires that it gives exactly these hashes. A run takes pictures only of frames
-// drawn wholly after its writes. The check runs each run on every tier and requires the same bytes. The unit of the
-// result is one run.
+// The corpus is UGM's own: the runs below (port writes and reads, frames, and pictures taken), each with the SHA-256 of
+// what MAME's code gives for it, driven by test/sega315-5124-oracle.cpp: each byte read, and each picture as 192 lines
+// of 256 pixels of 3 bytes (red, green, blue). test/sega315-5124.test.ts compiles MAME's file at that revision (fetched
+// at test time, never stored here) and requires that it gives exactly these hashes. A run takes pictures only of frames
+// drawn wholly after its writes. The check runs each run on the WebAssembly tier, the fastest tier on it as measured
+// (the other tiers agree with it by the machine's tier agreement check, checks/tiers.ts). The unit of the result is one
+// run.
 
-import { elaborate, Session, sha256, interpreter, type Tier } from '../src/index.ts';
-import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
-import { compiled } from '../src/compile.ts';
-import { closures } from '../src/closure.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import { sha256 } from '../src/sha256.ts';
+import type { Tier } from '../src/executor.ts';
 import { wasm } from '../src/wasm.ts';
+import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const MAME_REVISION = 'mame0270';
-const FILES = ['machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/sega315-5124/sega315-5124.ugm'];
+export const FILES = ['machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/sega315-5124/sega315-5124.ugm'];
 
 // A run: a write of a byte to a port ([port, byte]; 0 data, 1 control), a read of a port (['r', port]), a read whose
 // byte is not compared (['x', port]), the rest of the frame up to the end of its picture ('f'), or a picture taken
@@ -150,7 +152,4 @@ const tierCheck = (id: string, tier: Tier): Check => ({
   },
 });
 
-export const sega315_5124Mame = tierCheck('sega315-5124-mame', interpreter);
-export const sega315_5124MameCompiled = tierCheck('sega315-5124-mame-compiled', compiled);
-export const sega315_5124MameClosure = tierCheck('sega315-5124-mame-closure', closures);
-export const sega315_5124MameWasm = tierCheck('sega315-5124-mame-wasm', wasm);
+export const sega315_5124Mame = tierCheck('sega315-5124-mame', wasm);

@@ -150,18 +150,22 @@ for (const checks of runs.values()) {
   const gives = ids.length > 1 ? 'give the results their claims state' : 'gives the result its claims state';
   if (slices === 1) {
     test(`${subject}, ${ids.length > 1 ? 'give the results' : 'gives the result'} their claims state`, async (t) => {
-      for (const check of checks) await rerun(t, check);
+      const r = reading(nodeEnv);
+      for (const check of checks) await rerun(t, check, r);
     });
   } else {
     for (let slice = 1; slice <= slices; slice++) {
       test(`${subject} on share ${slice} of ${slices} of their units, ${gives}`, async (t) => {
-        for (const check of checks) await rerun(t, check, { slice, slices });
+        const r = reading(nodeEnv);
+        for (const check of checks) await rerun(t, check, r, { slice, slices });
       });
     }
   }
 }
 
-async function rerun(t: TestContext, check: Check, division?: { slice: number; slices: number }): Promise<void> {
+// `read`: the env of the checks of one run (Check.sharedRun), which compute their run once for one env, and the inputs
+// that run has read; each check of the run is kept with every input of the run up to its own end.
+async function rerun(t: TestContext, check: Check, read: ReturnType<typeof reading>, division?: { slice: number; slices: number }): Promise<void> {
   const units = division ? await check.divide!.units(nodeEnv) : undefined;
   const share = units && division ? shareOf(units, division.slice, division.slices) : undefined;
   const name = division ? `${check.id}.share-${division.slice}-of-${division.slices}` : check.id;
@@ -173,9 +177,8 @@ async function rerun(t: TestContext, check: Check, division?: { slice: number; s
     o = { obtained: { by: 'rerun' }, result: kept.result, problem: null };
     t.diagnostic(`${check.id}: the result of its kept run, whose code and every one of whose ${kept.inputs.length} files are unchanged (UGM_RERUN=${check.id} reruns it)`);
   } else {
-    const r = reading(nodeEnv);
-    o = await outcome(check, r.env, join(root, 'machines'), runBasis(machineSources(check.machine)), recording, share);
-    if (code !== null) keep(name, { code, units: share ? [...share] : null, inputs: r.inputs, result: o.result });
+    o = await outcome(check, read.env, join(root, 'machines'), runBasis(machineSources(check.machine)), recording, share);
+    if (code !== null) keep(name, { code, units: share ? [...share] : null, inputs: [...read.inputs], result: o.result });
   }
   assert.equal(o.problem, null, `${check.id}: ${o.problem}`);
   const r = o.result;

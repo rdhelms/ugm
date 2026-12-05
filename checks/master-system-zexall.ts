@@ -16,7 +16,9 @@
 // the CRC expected fails it, as does printing neither within MAX_FRAMES frames. The counts that its SCF/CCF pre-test
 // prints before every run are not judged: its README says they vary from one model of Z80 to another.
 
-import { elaborate, Session, type Design } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import type { Design } from '../src/ir.ts';
 import { wasm } from '../src/wasm.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';

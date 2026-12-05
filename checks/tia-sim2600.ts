@@ -19,7 +19,8 @@
 // The units are each pin of each trace (such as "players lum"): a unit passes when the pin matches at every scored
 // record of its trace; each scored record is one case.
 
-import { elaborate, Session, type Source } from '../src/index.ts';
+import { elaborate, type Source } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 

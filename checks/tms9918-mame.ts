@@ -1,20 +1,21 @@
-// The TMS9918A (machines/tms9918 with SEGA = 0) against MAME's TMS9918A (src/devices/video/tms9928a.cpp,
-// BSD-3-Clause, at revision MAME_REVISION), whose drawing of modes 0..3 and sprites the description follows. The
-// corpus is UGM's own: the runs below (port writes and reads, frames, and pictures taken), each with the SHA-256 of
-// what MAME's code gives for it, driven by test/tms9918-oracle.cpp: each byte read, and each picture as 192 lines of
-// 256 pixels of 3 bytes (red, green, blue). test/tms9918.test.ts compiles MAME's file at that revision (fetched at
-// test time, never stored here) and requires that it gives exactly these hashes. A run takes pictures only of frames
-// drawn wholly after its writes. The check runs each run on every tier and requires the same bytes. The unit of the
-// result is one run.
+// The TMS9918A (machines/tms9918 with SEGA = 0) against MAME's TMS9918A (src/devices/video/tms9928a.cpp, BSD-3-Clause,
+// at revision MAME_REVISION), whose drawing of modes 0..3 and sprites the description follows. The corpus is UGM's own:
+// the runs below (port writes and reads, frames, and pictures taken), each with the SHA-256 of what MAME's code gives
+// for it, driven by test/tms9918-oracle.cpp: each byte read, and each picture as 192 lines of 256 pixels of 3 bytes
+// (red, green, blue). test/tms9918.test.ts compiles MAME's file at that revision (fetched at test time, never stored
+// here) and requires that it gives exactly these hashes. A run takes pictures only of frames drawn wholly after its
+// writes. The check runs each run on the compiled tier, the fastest tier on it as measured (the other tiers agree with
+// it by the machine's tier agreement check, checks/tiers.ts). The unit of the result is one run.
 
-import { elaborate, Session, sha256, interpreter, type Tier } from '../src/index.ts';
-import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import { sha256 } from '../src/sha256.ts';
+import type { Tier } from '../src/executor.ts';
 import { compiled } from '../src/compile.ts';
-import { closures } from '../src/closure.ts';
-import { wasm } from '../src/wasm.ts';
+import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const MAME_REVISION = 'mame0270';
-const FILES = ['machines/tms9918/tms9918.ugm'];
+export const FILES = ['machines/tms9918/tms9918.ugm'];
 
 // A run: a write of a byte to a port ([port, byte]; 0 data, 1 control), a read of a port (['r', port]), a read whose
 // byte is not compared (['x', port]), the rest of the frame up to the end of its picture ('f'), or a picture taken
@@ -153,7 +154,4 @@ const tierCheck = (id: string, tier: Tier): Check => ({
   },
 });
 
-export const tms9918Mame = tierCheck('tms9918-mame', interpreter);
-export const tms9918MameCompiled = tierCheck('tms9918-mame-compiled', compiled);
-export const tms9918MameClosure = tierCheck('tms9918-mame-closure', closures);
-export const tms9918MameWasm = tierCheck('tms9918-mame-wasm', wasm);
+export const tms9918Mame = tierCheck('tms9918-mame', compiled);

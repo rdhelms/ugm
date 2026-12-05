@@ -18,7 +18,14 @@
 // The players' controls are then generated from the logic level's state at each frame (players()), the same for both
 // levels.
 
-import { applyMod, checkMod, elaborateLink, fingerprint, LinkChecker, Machine, MOD_FORMAT, parseLenses, readTarget, sha256, type Contents, type Executor, type Link, type Lenses, type Mod } from '../src/index.ts';
+import { applyMod, checkMod, fingerprint, MOD_FORMAT, readTarget, type Contents, type Mod } from '../src/mod.ts';
+import { elaborateLink } from '../src/elaborate.ts';
+import { LinkChecker } from '../src/link.ts';
+import { Machine } from '../src/interpret.ts';
+import { parseLenses, type Lenses } from '../src/lens.ts';
+import { sha256 } from '../src/sha256.ts';
+import type { Executor } from '../src/executor.ts';
+import type { Link } from '../src/ir.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { NES_FILES } from './accuracycoin.ts';

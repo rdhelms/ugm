@@ -4,7 +4,7 @@
 // says that version 0.20's tests "should now pass on 'normal' Z80s seen in Sega 8-bit and 16-bit systems"; on a Game
 // Gear it finds a VDP with mode 4 and writes to it as on a Master System.
 
-import { elaborate } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import { runTest, zexallSms } from './master-system-zexall.ts';
 

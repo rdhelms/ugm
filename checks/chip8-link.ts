@@ -5,7 +5,9 @@
 // instructions. The keys and the random seed are pseudo-random too, and held for the whole run. The unit of the
 // result is the program: it passes when the two machines agree at every tick of three seconds.
 
-import { elaborateLink, LinkChecker, Machine } from '../src/index.ts';
+import { elaborateLink } from '../src/elaborate.ts';
+import { LinkChecker } from '../src/link.ts';
+import { Machine } from '../src/interpret.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 const FILES = ['machines/chip8/chip8.ugm', 'machines/chip8/link.ugm'];

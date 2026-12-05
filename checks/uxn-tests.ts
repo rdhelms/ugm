@@ -10,7 +10,8 @@
 // writes "Ok" for each of its 7 first parts and the number of each of its 256 instruction tests before running it,
 // and stops at the first that fails. The unit of the result is one test.
 
-import { elaborate, Session, type Source } from '../src/index.ts';
+import { elaborate, type Source } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
