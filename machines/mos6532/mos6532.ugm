@@ -1,10 +1,10 @@
 // The MOS Technology 6532 RAM-I/O-Timer (RIOT): 128 bytes of RAM, two 8-bit I/O ports with data direction registers,
 // an interval timer, and an edge detector on PA7. The Atari 2600 has one.
 //
-// Source: the MOS Technology MCS6532 data sheet. One tick is one cycle of the chip's clock (φ2), which is the bus
-// cycle of the processor it sits beside: in a tick in which `cs` is 1 the chip is accessed at `addr` (A6..A0), a write
-// of `din` when `rw` is 0 and a read of `dout` when `rw` is 1; a read's effects (clearing flags) happen at the end of
-// its tick. `rs` is the RAM select: 1 the RAM (A6..A0 its address), 0 the I/O and the timer:
+// Source: the MOS Technology MCS6532 data sheet. The chip acts in the ticks in which `clock_enable` is 1, each the end of
+// a cycle of its clock (φ2), which is the bus cycle of the processor it sits beside: in such a tick in which `cs` is
+// 1 the chip is accessed at `addr` (A6..A0), a write of `din` when `rw` is 0 and a read of `dout` when `rw` is 1; a
+// read's effects (clearing flags) happen at the end of its tick. `rs` is the RAM select: 1 the RAM (A6..A0 its address), 0 the I/O and the timer:
 //   A2 = 0        A1..A0: 0 port A's data (ORA), 1 its direction (DDRA, 1 an output), 2 port B's data, 3 its direction
 //   A2 = 1, write A4 = 1: the timer: it is written with `din` and counts every 1, 8, 64 or 1024 cycles (A1..A0 = 0 to
 //                 3), A3 enabling its interrupt. A4 = 0: PA7's edge detector: A0 = 1 a rising edge, 0 a falling one;
@@ -20,6 +20,7 @@
 // the timer is read or written, after which it counts at its interval again. `irq` is 1 while a flag whose interrupt
 // is enabled is set (the pin, active low, is low).
 component mos6532 {
+  in clock_enable: u1;
   in cs: u1;
   in rs: u1;
   in rw: u1;
@@ -65,6 +66,9 @@ component mos6532 {
   }
 
   tick {
+    if clock_enable == 0 {
+      return;
+    }
     // PA7's edge detector.
     let pa7: u1 = pa_in[7];
     if (rising == 1 && pa7 == 1 && pa7_last == 0) || (rising == 0 && pa7 == 0 && pa7_last == 1) {

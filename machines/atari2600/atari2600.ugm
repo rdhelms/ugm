@@ -1,0 +1,393 @@
+// The Atari 2600 (Video Computer System, NTSC): a 6507 (machines/mos6502, with 13 address lines and no interrupt
+// pins), the TIA (machines/tia), a 6532 RIOT (machines/mos6532) with the console's 128 bytes of RAM, two joystick
+// ports, the console's switches, and the cartridge that the person supplies.
+//
+// One tick is half a cycle of the 3 579 545 Hz colour clock, the TIA's tick. The TIA drives the processor's clock Φ0;
+// Φ2, which the TIA and the RIOT take back, is Φ0 one half clock later. The processor's bus cycle ends, and it and the
+// RIOT act, in the last half clock of Φ2's high half; the processor then shows the next cycle's address. The TIA pulls
+// RDY to stop the processor (WSYNC).
+//
+// Memory, by A12, A9 and A7 (the 6507's 13 address lines; the rest are mirrors): A12 = 1 the cartridge's 4 KiB
+// window; A12 = 0 and A7 = 0 the TIA (CS0 is A12, CS3 is A7, both active low); A12 = 0 and A7 = 1 the RIOT, its RAM
+// while A9 = 0. The TIA drives only D7 and D6 of a read; the other bits read as the data bus last held.
+//
+// Inputs: the joysticks on the RIOT's port A (player 1 on bits 7..4: right, left, down, up; player 2 on bits 3..0;
+// 0 while pressed), their buttons on the TIA's I4 and I5 (0 while pressed), the console's switches on port B (bit 0
+// RESET and bit 1 SELECT, 0 while pressed; bit 3 COLOR, 1 for colour; bits 6 and 7 the left and right DIFFICULTY,
+// 0 for B). No paddles are plugged in: I0..I3 read 1.
+//
+// The picture: a television's sync separator on the TIA's SYNC: a short pulse ends a line, a long one (VSYNC, which
+// inverts SYNC) starts a picture. The picture is 160 colour clocks across, from the end of the horizontal blank, and
+// 228 lines down, from the 16th line after VSYNC. Each colour clock is drawn 12 wide for every 7 tall: NTSC's square
+// pixels are sampled at 135/11 MHz, 24/7 times the colour clock, and each of a frame's 240 lines is two square pixels
+// tall. The colours are an approximation by NTSC's encoding (ATARI_PALETTE). The sound is the two sound pads joined,
+// as the console joins them, sampled twice a line.
+//
+// The cartridge: vcs_cartridge, whose bank switching is set by its parameters; each console root below is one
+// cartridge's scheme.
+
+// The colour of each of the TIA's 128 colours (hue * 8 + luminance) as 0xRRGGBB, by NTSC's YIQ encoding:
+// luminance l as Y = 0.1 + 0.8 * l / 7; hue 0 without chroma; hue h >= 1 at a phase of (h - 1) * 24 - 45 degrees,
+// with I and Q of amplitude 0.2. An approximation, which no claim rests on.
+const ATARI_PALETTE: u24[128] = [
+  0x1A1A1A, 0x373737, 0x545454, 0x717171, 0x8E8E8E, 0xABABAB, 0xC8C8C8, 0xE6E6E6,
+  0x262700, 0x434400, 0x606100, 0x7D7E0C, 0x9A9C29, 0xB7B946, 0xD4D663, 0xF2F380,
+  0x3C1800, 0x593600, 0x765300, 0x93701D, 0xB08D3A, 0xCDAA57, 0xEBC775, 0xFFE492,
+  0x4C0A00, 0x692703, 0x864420, 0xA3613D, 0xC07E5A, 0xDE9C77, 0xFBB995, 0xFFD6B2,
+  0x53000F, 0x701B2C, 0x8E3849, 0xAB5666, 0xC87383, 0xE590A0, 0xFFADBE, 0xFFCADB,
+  0x51003A, 0x6E1457, 0x8B3174, 0xA84F91, 0xC56CAE, 0xE389CB, 0xFFA6E8, 0xFFC3FF,
+  0x45005F, 0x62137C, 0x7F3099, 0x9C4DB6, 0xB96BD3, 0xD688F1, 0xF4A5FF, 0xFFC2FF,
+  0x310078, 0x4E1895, 0x6B35B2, 0x8953D0, 0xA670ED, 0xC38DFF, 0xE0AAFF, 0xFDC7FF,
+  0x1A0581, 0x37239E, 0x5440BB, 0x715DD8, 0x8E7AF6, 0xAB97FF, 0xC8B4FF, 0xE6D1FF,
+  0x021378, 0x1F3095, 0x3C4DB2, 0x596BD0, 0x7688ED, 0x94A5FF, 0xB1C2FF, 0xCEDFFF,
+  0x00225F, 0x0B3F7C, 0x295C99, 0x4679B6, 0x6397D3, 0x80B4F1, 0x9DD1FF, 0xBAEEFF,
+  0x002F3A, 0x004D57, 0x1C6A74, 0x3A8791, 0x57A4AE, 0x74C1CB, 0x91DEE8, 0xAEFBFF,
+  0x00390F, 0x00562C, 0x1A7349, 0x379066, 0x54AE83, 0x71CBA0, 0x8FE8BE, 0xACFFDB,
+  0x003D00, 0x045A03, 0x217720, 0x3F953D, 0x5CB25A, 0x79CF77, 0x96EC95, 0xB3FFB2,
+  0x003B00, 0x145800, 0x327500, 0x4F931D, 0x6CB03A, 0x89CD57, 0xA6EA75, 0xC3FF92,
+  0x0D3300, 0x2B5000, 0x486E00, 0x658B0C, 0x82A829, 0x9FC546, 0xBCE263, 0xD9FF80,
+];
+
+const LAST_BANKS: u8[4] = [0xFF, 0xFF, 0xFF, 0xFF]; // a bank number past the ROM's last, which the ROM's size masks to it
+
+// A cartridge whose 4 KiB window is divided into slices of 2^SLICE bytes, each showing one bank of the ROM.
+// - Hotspots: an access to an address from HOT_LO to HOT_HI (12-bit offsets in the window; HOT_LO > HOT_HI for none)
+//   selects a bank: the hotspots run HOTS_PER_SLICE to a slice, in order from slice 0, and the hotspot's place among
+//   its slice's chooses its bank.
+// - FIXED_LAST: the window's last slice always shows the ROM's last bank.
+// - PORT: 1 when a write to the TIA's addresses 00h-3Fh (A12 = 0, A11..A6 = 0) also selects slice 0's bank, the byte
+//   written.
+// - RAM: 1 when the cartridge has 128 bytes of RAM, written at offsets 000h-07Fh and read at 080h-0FFh.
+// ROM_BITS is the ROM's size in bits of address; its banks are the ROM's 2^SLICE-byte pieces. At power-on every slice
+// shows the ROM's last bank.
+component vcs_cartridge(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_HI: u12 = 0, HOTS_PER_SLICE: u5 = 1, FIXED_LAST: u1 = 0, PORT: u1 = 0, RAM: u1 = 0) {
+  in addr: u13;
+  in rw: u1;
+  in din: u8;
+  in access: u1;           // 1 in the tick at which an access at addr ends
+  out dout: u8;
+
+  mem rom: u8[32768];
+  mem ram: u8[128];
+  mem bank: u8[4] = LAST_BANKS;
+
+  fn last_bank() -> u8 {
+    return ((32'd1 << (ROM_BITS - zext(SLICE, 5))) - 1)[7:0];
+  }
+
+  fn slice_of(o: u12) -> u2 {
+    return (o >> SLICE)[1:0];
+  }
+
+  fn byte_at(o: u12) -> u8 {
+    let s: u2 = slice_of(o);
+    let slices: u3 = (3'd1 << (12 - SLICE))[2:0];
+    let b: u8 = FIXED_LAST == 1 && zext(s, 3) == slices - 1 ? last_bank() : bank[s] & last_bank();
+    let within: u32 = zext(o, 32) & ((32'd1 << SLICE) - 1);
+    let at: u32 = (zext(b, 32) << SLICE) | within;
+    return rom[(at & ((32'd1 << ROM_BITS) - 1))[14:0]];
+  }
+
+  comb {
+    let o: u12 = addr[11:0];
+    dout = RAM == 1 && o[11:8] == 0 && o[7] == 1 ? ram[o[6:0]] : byte_at(o);
+  }
+
+  tick {
+    if access == 0 {
+      return;
+    }
+    let o: u12 = addr[11:0];
+    if addr[12] == 1 {
+      if RAM == 1 && rw == 0 && o[11:7] == 0 {
+        ram[o[6:0]] = din;
+      }
+      if HOT_LO <= HOT_HI && o >= HOT_LO && o <= HOT_HI {
+        let h: u12 = o - HOT_LO;
+        let s: u12 = h / zext(HOTS_PER_SLICE, 12);
+        bank[s[1:0]] = (h % zext(HOTS_PER_SLICE, 12))[7:0];
+      }
+    } else if PORT == 1 && rw == 0 && addr[11:6] == 0 {
+      bank[0] = din;
+    }
+  }
+}
+
+// The console, with its cartridge's parameters.
+component atari2600_console(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_HI: u12 = 0, HOTS_PER_SLICE: u5 = 1, FIXED_LAST: u1 = 0, PORT: u1 = 0, RAM: u1 = 0) {
+  // The joysticks: bit 0 up, 1 down, 2 left, 3 right, 4 the button; 1 while pressed.
+  in pad1: u5;
+  in pad2: u5;
+  // The console's switches: bit 0 RESET and bit 1 SELECT, 1 while pressed; bit 2 COLOR (1: black and white); bits 3
+  // and 4 the left and right DIFFICULTY (1: A).
+  in switches: u5;
+
+  inst cpu: mos6502;
+  inst video: tia;
+  inst riot: mos6532;
+  inst cart: vcs_cartridge(ROM_BITS = ROM_BITS, SLICE = SLICE, HOT_LO = HOT_LO, HOT_HI = HOT_HI, HOTS_PER_SLICE = HOTS_PER_SLICE, FIXED_LAST = FIXED_LAST, PORT = PORT, RAM = RAM);
+
+  mem picture: u24[36480]; // 160 x 228
+  reg clock: u1 = 1;       // the colour clock's level in this half
+  reg phi2: u1;
+  reg bus: u8;             // the last value on the data bus
+  reg power: u3;           // cycles since power-on, up to 7
+  reg sync_len: u9;        // half clocks that SYNC has been low
+  reg since_sync: u9;      // half clocks since the last line's sync pulse ended
+  reg line: u9;
+  reg frame_end: u1;       // 1 for the tick after a picture's last line
+  reg sample: u8;          // half clocks since the last sound sample
+
+  out sample_strobe: u1;
+  out level: u5;
+  out frame: u1;
+  wire cycle_end: u1;
+  wire data: u8;
+
+  comb {
+    let a: u13 = cpu.addr[12:0];
+    cycle_end = video.phi0 == 0 && phi2 == 1;
+    let tia_sel: u1 = a[12] == 0 && a[7] == 0;
+    let riot_sel: u1 = a[12] == 0 && a[7] == 1;
+    let tia_byte: u8 = cat(video.db_drive[1] == 1 ? video.db_out[1] : bus[7], video.db_drive[0] == 1 ? video.db_out[0] : bus[6], bus[5:0]);
+    let read: u8 = a[12] == 1 ? cart.dout : (riot_sel == 1 ? riot.dout : tia_byte);
+    data = cpu.rw == 0 ? cpu.dout : read;
+
+    cpu.din = data;
+    cpu.clock_enable = cycle_end;
+    cpu.irq = 0;
+    cpu.nmi = 0;
+    cpu.res = power != 7;
+    cpu.rdy = ~video.rdy_pull;
+
+    video.clk = clock;
+    video.phi2 = phi2;
+    video.rw = cpu.rw;
+    video.cs = tia_sel;
+    video.addr = a[5:0];
+    video.din = data;
+    video.inpt = cat(~pad2[4], ~pad1[4], 4'hF);
+
+    riot.clock_enable = cycle_end;
+    riot.cs = riot_sel;
+    riot.rs = a[9] == 0;
+    riot.rw = cpu.rw;
+    riot.addr = a[6:0];
+    riot.din = data;
+    riot.pa_in = ~cat(pad1[3], pad1[2], pad1[1], pad1[0], pad2[3], pad2[2], pad2[1], pad2[0]);
+    riot.pb_in = cat(~switches[4], ~switches[3], 2'b11, ~switches[2], 1'b1, ~switches[1], ~switches[0]);
+
+    cart.addr = a;
+    cart.rw = cpu.rw;
+    cart.din = data;
+    cart.access = cycle_end;
+
+    level = zext(video.aud0, 5) + zext(video.aud1, 5);
+    sample_strobe = sample == 0;
+    frame = frame_end;
+  }
+
+  tick {
+    frame_end = 0;
+    if cycle_end == 1 {
+      bus = data;
+      if power != 7 {
+        power = power + 1;
+      }
+    }
+    phi2 = video.phi0;
+    clock = ~clock;
+    sample = sample == 227 ? 8'd0 : sample + 1;
+    // The sync separator and the picture.
+    if video.sync_pull == 1 {
+      if sync_len != 511 {
+        sync_len = sync_len + 1;
+      }
+    } else {
+      if sync_len != 0 {
+        if sync_len < 64 {
+          since_sync = 0;
+          line = line + 1;
+        } else if line > 100 {
+          line = 0;
+          frame_end = 1;
+        }
+      } else if since_sync != 511 {
+        since_sync = since_sync + 1;
+      }
+      sync_len = 0;
+    }
+    // The visible part starts 67 half clocks after a line's sync pulse ends; a pixel is drawn in each low half.
+    if clock == 0 && since_sync >= 67 && since_sync < 67 + 320 && line >= 16 && line < 16 + 228 {
+      let x: u9 = (since_sync - 67) >> 1;
+      let colour: u24 = ATARI_PALETTE[cat(video.col, video.lum)];
+      picture[zext(line - 16, 16) * 160 + zext(x, 16)] = colour;
+    }
+  }
+}
+
+// The consoles, one for each cartridge's bank-switching scheme, which the person chooses with the cartridge: 2 KiB and
+// 4 KiB without switching; Atari's F8 (8 KiB), F6 (16 KiB) and F4 (32 KiB), each also with the 128 bytes of RAM of
+// the "Super Chip"; Parker Brothers' E0; Tigervision's 3F. The schemes are those of Kevin Horton's "Cart Information"
+// (sizes.txt, 1997). Not described: other schemes (such as FE, E7, FA, DPC).
+
+// A 4 KiB cartridge without bank switching.
+component atari2600 {
+  in pad1: u5;
+  in pad2: u5;
+  in switches: u5;
+  inst console: atari2600_console(ROM_BITS = 12);
+  host clock main(ticks = 7159090);
+  host video screen(memory = console.picture, width = 160, height = 228, frame = console.frame, pixel_shape = [12, 7]);
+  host audio sound(samples = 7159090, seconds = 228, strobe = console.sample_strobe, channels = [console.level]);
+  host media cartridge(memory = console.cart.rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "B/W", "Left A", "Right A"]);
+  comb { console.pad1 = pad1; console.pad2 = pad2; console.switches = switches; }
+}
+
+// A 2 KiB cartridge, which the window shows twice.
+component atari2600_2k {
+  in pad1: u5;
+  in pad2: u5;
+  in switches: u5;
+  inst console: atari2600_console(ROM_BITS = 11);
+  host clock main(ticks = 7159090);
+  host video screen(memory = console.picture, width = 160, height = 228, frame = console.frame, pixel_shape = [12, 7]);
+  host audio sound(samples = 7159090, seconds = 228, strobe = console.sample_strobe, channels = [console.level]);
+  host media cartridge(memory = console.cart.rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "B/W", "Left A", "Right A"]);
+  comb { console.pad1 = pad1; console.pad2 = pad2; console.switches = switches; }
+}
+
+// F8: 8 KiB, two 4 KiB banks chosen by accesses to 1FF8h and 1FF9h.
+component atari2600_f8 {
+  in pad1: u5;
+  in pad2: u5;
+  in switches: u5;
+  inst console: atari2600_console(ROM_BITS = 13, HOT_LO = 0xFF8, HOT_HI = 0xFF9, HOTS_PER_SLICE = 2);
+  host clock main(ticks = 7159090);
+  host video screen(memory = console.picture, width = 160, height = 228, frame = console.frame, pixel_shape = [12, 7]);
+  host audio sound(samples = 7159090, seconds = 228, strobe = console.sample_strobe, channels = [console.level]);
+  host media cartridge(memory = console.cart.rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "B/W", "Left A", "Right A"]);
+  comb { console.pad1 = pad1; console.pad2 = pad2; console.switches = switches; }
+}
+
+// F8 with the Super Chip's 128 bytes of RAM.
+component atari2600_f8sc {
+  in pad1: u5;
+  in pad2: u5;
+  in switches: u5;
+  inst console: atari2600_console(ROM_BITS = 13, HOT_LO = 0xFF8, HOT_HI = 0xFF9, HOTS_PER_SLICE = 2, RAM = 1);
+  host clock main(ticks = 7159090);
+  host video screen(memory = console.picture, width = 160, height = 228, frame = console.frame, pixel_shape = [12, 7]);
+  host audio sound(samples = 7159090, seconds = 228, strobe = console.sample_strobe, channels = [console.level]);
+  host media cartridge(memory = console.cart.rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "B/W", "Left A", "Right A"]);
+  comb { console.pad1 = pad1; console.pad2 = pad2; console.switches = switches; }
+}
+
+// F6: 16 KiB, four 4 KiB banks chosen by accesses to 1FF6h-1FF9h.
+component atari2600_f6 {
+  in pad1: u5;
+  in pad2: u5;
+  in switches: u5;
+  inst console: atari2600_console(ROM_BITS = 14, HOT_LO = 0xFF6, HOT_HI = 0xFF9, HOTS_PER_SLICE = 4);
+  host clock main(ticks = 7159090);
+  host video screen(memory = console.picture, width = 160, height = 228, frame = console.frame, pixel_shape = [12, 7]);
+  host audio sound(samples = 7159090, seconds = 228, strobe = console.sample_strobe, channels = [console.level]);
+  host media cartridge(memory = console.cart.rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "B/W", "Left A", "Right A"]);
+  comb { console.pad1 = pad1; console.pad2 = pad2; console.switches = switches; }
+}
+
+// F6 with the Super Chip's 128 bytes of RAM.
+component atari2600_f6sc {
+  in pad1: u5;
+  in pad2: u5;
+  in switches: u5;
+  inst console: atari2600_console(ROM_BITS = 14, HOT_LO = 0xFF6, HOT_HI = 0xFF9, HOTS_PER_SLICE = 4, RAM = 1);
+  host clock main(ticks = 7159090);
+  host video screen(memory = console.picture, width = 160, height = 228, frame = console.frame, pixel_shape = [12, 7]);
+  host audio sound(samples = 7159090, seconds = 228, strobe = console.sample_strobe, channels = [console.level]);
+  host media cartridge(memory = console.cart.rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "B/W", "Left A", "Right A"]);
+  comb { console.pad1 = pad1; console.pad2 = pad2; console.switches = switches; }
+}
+
+// F4: 32 KiB, eight 4 KiB banks chosen by accesses to 1FF4h-1FFBh.
+component atari2600_f4 {
+  in pad1: u5;
+  in pad2: u5;
+  in switches: u5;
+  inst console: atari2600_console(ROM_BITS = 15, HOT_LO = 0xFF4, HOT_HI = 0xFFB, HOTS_PER_SLICE = 8);
+  host clock main(ticks = 7159090);
+  host video screen(memory = console.picture, width = 160, height = 228, frame = console.frame, pixel_shape = [12, 7]);
+  host audio sound(samples = 7159090, seconds = 228, strobe = console.sample_strobe, channels = [console.level]);
+  host media cartridge(memory = console.cart.rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "B/W", "Left A", "Right A"]);
+  comb { console.pad1 = pad1; console.pad2 = pad2; console.switches = switches; }
+}
+
+// F4 with the Super Chip's 128 bytes of RAM.
+component atari2600_f4sc {
+  in pad1: u5;
+  in pad2: u5;
+  in switches: u5;
+  inst console: atari2600_console(ROM_BITS = 15, HOT_LO = 0xFF4, HOT_HI = 0xFFB, HOTS_PER_SLICE = 8, RAM = 1);
+  host clock main(ticks = 7159090);
+  host video screen(memory = console.picture, width = 160, height = 228, frame = console.frame, pixel_shape = [12, 7]);
+  host audio sound(samples = 7159090, seconds = 228, strobe = console.sample_strobe, channels = [console.level]);
+  host media cartridge(memory = console.cart.rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "B/W", "Left A", "Right A"]);
+  comb { console.pad1 = pad1; console.pad2 = pad2; console.switches = switches; }
+}
+
+// E0 (Parker Brothers): 8 KiB in 1 KiB banks; 1FE0h-1FE7h, 1FE8h-1FEFh and 1FF0h-1FF7h choose the banks of the first three 1 KiB slices, and the last shows the last bank.
+component atari2600_e0 {
+  in pad1: u5;
+  in pad2: u5;
+  in switches: u5;
+  inst console: atari2600_console(ROM_BITS = 13, SLICE = 10, HOT_LO = 0xFE0, HOT_HI = 0xFF7, HOTS_PER_SLICE = 8, FIXED_LAST = 1);
+  host clock main(ticks = 7159090);
+  host video screen(memory = console.picture, width = 160, height = 228, frame = console.frame, pixel_shape = [12, 7]);
+  host audio sound(samples = 7159090, seconds = 228, strobe = console.sample_strobe, channels = [console.level]);
+  host media cartridge(memory = console.cart.rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "B/W", "Left A", "Right A"]);
+  comb { console.pad1 = pad1; console.pad2 = pad2; console.switches = switches; }
+}
+
+// 3F (Tigervision): 8 KiB in 2 KiB banks; a write to 00h-3Fh chooses the first 2 KiB slice's bank, and the last shows
+// the last bank.
+component atari2600_3f {
+  in pad1: u5;
+  in pad2: u5;
+  in switches: u5;
+  inst console: atari2600_console(ROM_BITS = 13, SLICE = 11, FIXED_LAST = 1, PORT = 1);
+  host clock main(ticks = 7159090);
+  host video screen(memory = console.picture, width = 160, height = 228, frame = console.frame, pixel_shape = [12, 7]);
+  host audio sound(samples = 7159090, seconds = 228, strobe = console.sample_strobe, channels = [console.level]);
+  host media cartridge(memory = console.cart.rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "B/W", "Left A", "Right A"]);
+  comb { console.pad1 = pad1; console.pad2 = pad2; console.switches = switches; }
+}
