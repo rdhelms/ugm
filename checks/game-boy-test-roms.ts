@@ -31,6 +31,16 @@
 //     CPU-CGB-C: the channel 3 tests and the tests of no one channel).
 // - cgb-acid-hell (https://github.com/mattcurrie/cgb-acid-hell, MIT licence), from the same collection: judged as
 //   cgb-acid2 is, against the reference image in the archive.
+// - From the same collection, tests judged after the emulated time that the collection gives for each
+//   (game-boy-test-roms-howto.md of each suite in the archive):
+//   - GBMicrotest (https://github.com/aappleby/GBMicrotest, no licence stated), on the DMG only (its README states it
+//     checked the tests on a DMG-CPU-08, which the collection takes as a DMG CPU B or C): each test runs for 2 frames
+//     (is_if_set_during_ime0 for 0.4 seconds) and passes when the byte at 0xFF82 is 0x01;
+//   - Hacktix's BullyGB (https://github.com/Hacktix/BullyGB, MIT licence), on the CGB only (the collection states it
+//     fails on its DMG CPU C), Strikethrough (https://github.com/Hacktix/strikethrough.gb, no licence stated) and the
+//     Scribbltests (https://github.com/Hacktix/scribbltests, no licence stated) that have a screenshot (their author
+//     verified them on an MGB and a CPU CGB D): each passes when the frame then matches the screenshot for the model
+//     in every pixel.
 //
 // Each machine starts in the state its boot program leaves (Nintendo's boot program is not run), as
 // machines/dmg/dmg.ugm describes.
@@ -295,6 +305,63 @@ export const dmgMealybug = suiteCheck('dmg-mealybug-tearoom-tests', 'dmg', mealy
 export const cgbMealybug = suiteCheck('cgb-mealybug-tearoom-tests', 'cgb', mealybugTests);
 export const dmgSameSuite = suiteCheck('dmg-samesuite-apu', 'dmg', sameSuiteTests);
 export const cgbSameSuite = suiteCheck('cgb-samesuite-apu', 'cgb', sameSuiteTests);
+
+// Tests judged by a screenshot after the time the collection gives, for each model: Hacktix's suites.
+export const HACKTIX: Record<'dmg' | 'cgb', ScreenshotTest[]> = {
+  dmg: [
+    { rom: 'strikethrough/strikethrough.gb', screenshot: 'strikethrough/strikethrough-dmg.png', seconds: 0.5 },
+    { rom: 'scribbltests/lycscx/lycscx.gb', screenshot: 'scribbltests/lycscx/lycscx-cgb-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/lycscy/lycscy.gb', screenshot: 'scribbltests/lycscy/lycscy-cgb-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/palettely/palettely.gb', screenshot: 'scribbltests/palettely/palettely-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/scxly/scxly.gb', screenshot: 'scribbltests/scxly/scxly-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/statcount/statcount-auto.gb', screenshot: 'scribbltests/statcount/statcount_auto-cgb-dmg.png', seconds: 4.5 },
+  ],
+  cgb: [
+    { rom: 'bully/bully.gb', screenshot: 'bully/bully.png', seconds: 0.5 },
+    { rom: 'strikethrough/strikethrough.gb', screenshot: 'strikethrough/strikethrough-cgb.png', seconds: 0.5 },
+    { rom: 'scribbltests/lycscx/lycscx.gb', screenshot: 'scribbltests/lycscx/lycscx-cgb-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/lycscy/lycscy.gb', screenshot: 'scribbltests/lycscy/lycscy-cgb-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/palettely/palettely.gb', screenshot: 'scribbltests/palettely/palettely-cgb.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/scxly/scxly.gb', screenshot: 'scribbltests/scxly/scxly-cgb.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/statcount/statcount-auto.gb', screenshot: 'scribbltests/statcount/statcount_auto-cgb-dmg.png', seconds: 4.5 },
+  ],
+};
+
+export const dmgHacktix: Check = {
+  id: 'dmg-hacktix',
+  machine: 'dmg',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'test', items: await screenshotTests(env, DMG, HACKTIX.dmg) };
+  },
+};
+
+export const cgbHacktix: Check = {
+  id: 'cgb-hacktix',
+  machine: 'cgb',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'test', items: await screenshotTests(env, CGB, HACKTIX.cgb) };
+  },
+};
+
+// GBMicrotest's tests, each run for the time the collection gives and judged by the byte at 0xFF82.
+export async function gbmicrotest(env: CheckEnv, only?: string): Promise<ItemResult[]> {
+  const fresh = await session(env, DMG);
+  const files = await gbtr(env);
+  return romsOf(files, 'gbmicrotest/').filter((rom) => !only || rom.includes(only)).map((rom) => {
+    const s = fresh();
+    frameAfter(s, files.get(rom)!, rom.endsWith('/is_if_set_during_ime0.gb') ? Math.ceil((0.4 * SECOND) / FRAME) : 2);
+    const result = Number(s.machine.memValue(s.machine.memSlot('board.hram'), 0xff82 - 0xff80));
+    return { id: rom, passed: result === 0x01 ? 1 : 0, total: 1, failures: result === 0x01 ? [] : [`0xFF82 is ${result.toString(16).padStart(2, '0')}`] };
+  });
+}
+
+export const dmgGbmicrotest: Check = {
+  id: 'dmg-gbmicrotest',
+  machine: 'dmg',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'test', items: await gbmicrotest(env) };
+  },
+};
 
 export const dmgMooneye: Check = {
   id: 'dmg-mooneye-test-suite',

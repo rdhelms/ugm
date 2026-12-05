@@ -23,6 +23,8 @@ component dmg_cartridge {
   in wdata: u8;
   in write: u1; // a processor write to addr takes effect in this tick (addresses 0000-7FFF and A000-BFFF)
   out rdata: u8; // a read of addr, for addresses 0000-7FFF and A000-BFFF
+  in peek: u15; // a second read port, of ROM bank 0: peek_data holds the 4 bytes from peek, the first in bits 7..0
+  out peek_data: u32;
 
   mem rom: u8[8388608]; // up to 8 MiB
   mem ram: u8[131072]; // up to 128 KiB
@@ -42,6 +44,7 @@ component dmg_cartridge {
 
   comb {
     rdata = read_value();
+    peek_data = cat(rom[zext(peek, 23) + 3], rom[zext(peek, 23) + 2], rom[zext(peek, 23) + 1], rom[zext(peek, 23)]);
   }
 
   fn board() -> u3 {

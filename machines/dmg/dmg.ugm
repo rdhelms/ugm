@@ -158,6 +158,7 @@ component game_boy(COLOR: u1 = 0) {
   reg dma_pending: u2; // machine cycles until a DMA started by a write to FF46 begins
   reg dma_active: u1;
   reg dma_index: u8;
+  reg logo_left: u4 = 12; // the groups of 4 logo bytes still to reach VRAM (see the PPU's logo inputs)
 
   // COLOR = 1
   reg boot_mapped: u1 = COLOR; // the boot program is mapped at 0x0000-0x00FF
@@ -226,6 +227,10 @@ component game_boy(COLOR: u1 = 0) {
     ppu.hdma_write = copying == 1 && hdma_dot == 1;
     ppu.hdma_addr = hdma_dest;
     ppu.hdma_data = hdma_data;
+    ppu.logo_write = logo_left != 0;
+    ppu.logo_group = 12 - logo_left;
+    ppu.logo_bytes = cart.peek_data;
+    cart.peek = 0x104 + zext(12 - logo_left, 15) * 4;
 
     timer.addr = cpu.addr;
     timer.wdata = cpu.data;
@@ -319,6 +324,9 @@ component game_boy(COLOR: u1 = 0) {
   }
 
   tick {
+    if logo_left != 0 {
+      logo_left = logo_left - 1;
+    }
     // in double speed a machine cycle is phases 3 and 0; the processor's machine cycle waits while the VRAM DMA copies
     if copying == 0 {
       phase = double_speed == 1 ? (phase == 3 ? 0 : 3) : phase + 1;
