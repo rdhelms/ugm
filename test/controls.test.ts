@@ -148,3 +148,23 @@ test('a description with characters and no places types by character, as before'
   c.keyDown('KeyB', 'b');
   assert.equal(v, 0b100n);
 });
+
+test('a pad\'s buttons named Start, Select, Jump or Fire take the keys and gamepad buttons people expect, by name; other labels take keys in order', () => {
+  const ports = [{ name: 'buttons', width: 8 }];
+  const directions = { up: 4, down: 5, left: 6, right: 7 };
+  const keysOf = (pad: { bit: number; label: string }[], keyboards = []) => {
+    const bindings = defaultBindings(ports, keyboards, [{ input: 'buttons', directions, buttons: pad }]);
+    return Object.fromEntries(pad.map((b) => [b.label, [bindings[b.bit].key, bindings[b.bit].pad?.index ?? null]]));
+  };
+  // The Game Boy's order: B, A, Select, Start. B and A take Z and X; Select and Start their own keys, wherever declared.
+  assert.deepEqual(keysOf([{ bit: 1, label: 'B' }, { bit: 0, label: 'A' }, { bit: 2, label: 'Select' }, { bit: 3, label: 'Start' }]),
+    { B: ['KeyZ', 0], A: ['KeyX', 1], Select: ['ShiftRight', 8], Start: ['Enter', 9] });
+  assert.deepEqual(keysOf([{ bit: 0, label: 'Jump' }, { bit: 1, label: 'Start' }]), { Jump: ['Space', 0], Start: ['Enter', 9] });
+  assert.deepEqual(keysOf([{ bit: 0, label: 'Start' }, { bit: 1, label: 'Retry' }]), { Start: ['Enter', 9], Retry: ['KeyZ', 0] });
+  // Two buttons of one name: the second takes the next keys in order.
+  assert.deepEqual(keysOf([{ bit: 0, label: 'Fire' }, { bit: 1, label: 'Jump' }]), { Fire: ['Space', 0], Jump: ['KeyZ', 1] });
+  // A description that types characters keeps Enter for typing, so Start takes the next key that types none.
+  const typing = keysOf([{ bit: 3, label: 'Start' }], [{ input: 'keys', chars: [0x61], held: [] }] as never);
+  assert.equal(typing.Start[1], 9);
+  assert.notEqual(typing.Start[0], 'Enter');
+});

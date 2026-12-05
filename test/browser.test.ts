@@ -573,8 +573,9 @@ describe('playing', () => {
     const height = await page.evaluate(() => innerHeight);
     for (const b of boxes) assert.ok(b.top >= 0 && b.bottom <= height, JSON.stringify(b));
     assert.ok(bar.top >= screen.bottom - 1);
-    // The NES needs a cartridge: it asks over its screen.
+    // The NES needs a cartridge: the request is what the stage shows, and the screen it cannot yet draw is hidden.
     assert.equal(await page.isVisible('.stage #needs'), true);
+    assert.equal(await page.isVisible('canvas[data-name="screen"]'), false);
     await context.close();
   });
 
@@ -608,9 +609,10 @@ describe('playing', () => {
     await page.click('.card:has(h3:text-is("Glide"))');
     await ready(page);
     assert.equal(await page.isVisible('.dpad'), false);
-    assert.deepEqual(await page.locator('#hint span').allTextContents(), ['←→↑↓ Move', 'Z Start', 'X Retry']);
+    // Start is on Return, as its name asks, and Retry takes the first key in order.
+    assert.deepEqual(await page.locator('#hint span').allTextContents(), ['←→↑↓ Move', 'Return Start', 'Z Retry']);
     const title = await screenPrint(page);
-    await page.keyboard.press('KeyZ');
+    await page.keyboard.press('Enter');
     const board = await screenChanges(page, title);
     await page.keyboard.down('ArrowRight');
     await page.waitForTimeout(100);
@@ -658,8 +660,10 @@ describe('a Varvara program', () => {
     assert.match((await page.textContent('#needs span'))!, /needs a rom file/);
     const file = join(scratch, 'paint.rom');
     writeFileSync(file, paintProgram());
+    assert.equal(await page.isVisible('canvas[data-name="screen"]'), false);
     await page.setInputFiles('#needs input[type="file"]', file);
     await ready(page);
+    await page.waitForSelector('canvas[data-name="screen"]', { state: 'visible' }); // shown once nothing is needed
     await page.waitForFunction(() => (document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement).width === 64);
     assert.equal(await page.$eval('canvas[data-name="screen"]', (c) => (c as HTMLCanvasElement).height), 48);
     const at = await canvasPoint(page, 20, 30);
@@ -677,8 +681,10 @@ describe('a Varvara program', () => {
     const page = await openApp(context, '?machine=uxn');
     const file = join(scratch, 'paint.rom');
     writeFileSync(file, paintProgram());
+    assert.equal(await page.isVisible('canvas[data-name="screen"]'), false);
     await page.setInputFiles('#needs input[type="file"]', file);
     await ready(page);
+    await page.waitForSelector('canvas[data-name="screen"]', { state: 'visible' }); // shown once nothing is needed
     await page.waitForFunction(() => (document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement).width === 64);
     const cdp = await context.newCDPSession(page);
     const at = await canvasPoint(page, 40, 10);
@@ -896,11 +902,11 @@ describe('making a new game in the browser', () => {
       return Array.from(c.getContext('2d')!.getImageData(0, 16, 1, 1).data).join() === red.join();
     }, RED);
     assert.deepEqual(await pixelAt(page, 1, 16), await pixelAt(page, 2, 16)); // only that pixel of the tile changed
-    // Playing: Z is Jump, which starts the game, and the first row of text is the score, in white.
+    // Playing: Space is Jump, which starts the game, and the first row of text is the score, in white.
     await page.click('canvas[data-name="screen"]');
-    await page.keyboard.down('KeyZ');
+    await page.keyboard.down('Space');
     await page.waitForTimeout(100);
-    await page.keyboard.up('KeyZ');
+    await page.keyboard.up('Space');
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 30 * 27258);
     const playing = await textColours(page);
     assert.ok(playing['ffffff'] > 100, JSON.stringify(playing));
