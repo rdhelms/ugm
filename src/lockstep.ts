@@ -8,7 +8,7 @@
 // one tick from it on each tier reproduces the disagreement.
 
 import type { Design } from './ir.ts';
-import type { Tier } from './executor.ts';
+import type { Executor, Tier } from './executor.ts';
 import { interpreter } from './interpret.ts';
 import { Session, type InputEvent, type RunOutput, type SessionSnapshot } from './host.ts';
 import { diffStates, encodeState, type Difference } from './state.ts';
@@ -41,41 +41,61 @@ function apply(s: Session, e: InputEvent): void {
 export function lockstep(design: Design, candidate: Tier, log: readonly InputEvent[], ticks: number, options: LockstepOptions = {}): Divergence | null {
   const [ta, tb] = options.tiers ?? [interpreter, candidate];
   const every = Math.max(1, options.every ?? 1);
-  const a = new Session(design, ta);
-  const b = new Session(design, tb);
-  if (options.start) {
-    for (const s of [a, b]) s.restore({ tick: 0, logLength: 0, state: options.start });
-  }
-  let c = compare(design, a, b, null, null, false);
-  if (c.differences) return report(design, a, b, 0, null, c.differences);
+  const begin = (): [Session, Session] => {
+    const a = new Session(design, ta);
+    const b = new Session(design, tb);
+    if (options.start) {
+      for (const s of [a, b]) s.restore({ tick: 0, logLength: 0, state: options.start });
+    }
+    return [a, b];
+  };
+  const [a, b] = begin();
+  let differences = compare(design, a, b, null, null, false);
+  if (differences) return report(design, a, b, 0, null, differences);
   let k = 0;
   let t = 0;
   while (t < ticks) {
     const events = k;
-    const from: Point = { a: { tick: t, logLength: a.log.length, state: c.a }, b: { tick: t, logLength: b.log.length, state: c.b }, tick: t, events: [] };
     for (; k < log.length && log[k].tick <= t; k++) {
       const e = log[k];
       if (e.tick < t) throw new Error('log events are not in tick order');
       apply(a, e);
       apply(b, e);
     }
-    from.events = log.slice(events, k);
     const next = Math.min(t + every, ticks, k < log.length ? Math.max(log[k].tick, t + 1) : Infinity);
     const oa = a.run(next - t);
     const ob = b.run(next - t);
-    c = compare(design, a, b, oa, ob, true);
-    if (c.differences) return bisect(design, a, b, from, next);
+    differences = compare(design, a, b, oa, ob, true);
+    if (differences) {
+      // No snapshot is taken while the runs agree; the point to bisect from is found again by running both from the
+      // start, with the events before tick t, to tick t.
+      const [ra, rb] = begin();
+      let at = 0;
+      for (let j = 0; j < events; j++) {
+        const e = log[j];
+        if (e.tick > at) {
+          ra.run(e.tick - at);
+          rb.run(e.tick - at);
+          at = e.tick;
+        }
+        apply(ra, e);
+        apply(rb, e);
+      }
+      if (t > at) {
+        ra.run(t - at);
+        rb.run(t - at);
+      }
+      return bisect(design, ra, rb, { a: ra.snapshot(), b: rb.snapshot(), tick: t, events: log.slice(events, k) }, next);
+    }
     t = next;
   }
   return null;
 }
 
-// What differs between two runs (null when they agree), and their encoded states.
-function compare(design: Design, a: Session, b: Session, oa: RunOutput | null, ob: RunOutput | null, settled: boolean): { differences: string[] | null; a: Uint8Array; b: Uint8Array } {
-  const ea = encodeState(a.machine);
-  const eb = encodeState(b.machine);
+// What differs between two runs, or null when they agree.
+function compare(design: Design, a: Session, b: Session, oa: RunOutput | null, ob: RunOutput | null, settled: boolean): string[] | null {
   const out: string[] = [];
-  if (!sameBytes(ea, eb)) out.push('state');
+  if (!sameState(design, a.machine, b.machine)) out.push('state');
   if (settled) {
     for (let i = 0; i < design.signals.length; i++) {
       if (a.machine.signalValue(i) !== b.machine.signalValue(i)) {
@@ -85,7 +105,33 @@ function compare(design: Design, a: Session, b: Session, oa: RunOutput | null, o
     }
   }
   if (oa && ob) out.push(...outputDifferences(oa, ob));
-  return { differences: out.length ? out : null, a: ea, b: eb };
+  return out.length ? out : null;
+}
+
+// Whether two machines of one Design hold the same state: the same encoded state (state.ts), compared value by value
+// without encoding it.
+let cellsA = new Uint32Array(0);
+let cellsB = new Uint32Array(0);
+function sameState(design: Design, x: Executor, y: Executor): boolean {
+  for (let i = 0; i < design.regs.length; i++) if (x.regValue(i) !== y.regValue(i)) return false;
+  for (const s of design.host.inputs) if (x.signalValue(s) !== y.signalValue(s)) return false;
+  for (let slot = 0; slot < design.mems.length; slot++) {
+    const m = design.mems[slot];
+    if (m.width > 32) {
+      for (let i = 0; i < m.size; i++) if (x.memValue(slot, i) !== y.memValue(slot, i)) return false;
+      continue;
+    }
+    if (cellsA.length < m.size) {
+      cellsA = new Uint32Array(m.size);
+      cellsB = new Uint32Array(m.size);
+    }
+    const p = cellsA.subarray(0, m.size);
+    const q = cellsB.subarray(0, m.size);
+    x.copyMemory(slot, p);
+    y.copyMemory(slot, q);
+    for (let i = 0; i < m.size; i++) if (p[i] !== q[i]) return false;
+  }
+  return true;
 }
 
 function outputDifferences(oa: RunOutput, ob: RunOutput): string[] {
@@ -142,7 +188,7 @@ function bisect(design: Design, a: Session, b: Session, from: Point, hi: number)
     back();
     const oa = a.run(n - from.tick);
     const ob = b.run(n - from.tick);
-    return compare(design, a, b, oa, ob, true).differences;
+    return compare(design, a, b, oa, ob, true);
   };
   let lo = from.tick;
   while (hi - lo > 1) {
