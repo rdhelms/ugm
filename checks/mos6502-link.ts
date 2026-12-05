@@ -5,7 +5,9 @@
 // that stopping is checked too. The unit of the result is the program: it passes when the mapped states agree at
 // every instruction boundary. Its counts are the instruction boundaries compared.
 
-import { elaborateLink, LinkChecker, Machine } from '../src/index.ts';
+import { elaborateLink } from '../src/elaborate.ts';
+import { LinkChecker } from '../src/link.ts';
+import { Machine } from '../src/interpret.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 const FILES = ['machines/mos6502/mos6502.ugm', 'machines/mos6502/bench.ugm', 'machines/mos6502/isa.ugm', 'machines/mos6502/link.ugm'];

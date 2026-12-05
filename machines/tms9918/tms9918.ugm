@@ -1,10 +1,12 @@
 // The Texas Instruments TMS9918A video display processor and the Sega VDPs built on it (the 315-5124 of the Master
-// System, and with REVISION = 1 the 315-5246 of the Master System II), on an NTSC set or, with PAL = 1, a PAL one.
+// System, with REVISION = 1 the 315-5246 of the Master System II, and with REVISION = 2 the 315-5378 of the Game Gear),
+// on an NTSC set or, with PAL = 1, a PAL one.
 // SEGA = 0 gives the TMS9918A; SEGA = 1 adds Sega's mode 4, colour RAM, line interrupt and counters.
 //
-// Source: MAME's tms9928a.cpp and 315_5124.cpp (BSD-3-Clause, revision mame0270), whose choices this description
-// follows: the TMS9918A's modes 0..3 and sprites as tms9928a.cpp draws them, and everything about Sega's VDPs as
-// 315_5124.cpp does. No evidence covers the VDP yet.
+// Derived from MAME's tms9928a.cpp and 315_5124.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+// This description follows their choices: the TMS9918A's modes 0..3 and sprites as tms9928a.cpp draws them, and everything about Sega's VDPs as
+// 315_5124.cpp does. Evidence: checks/tms9918-mame.ts compares the TMS9918A (SEGA = 0) with tms9928a.cpp, and
+// checks/sega315-5124-mame.ts the 315-5124 (SEGA = 1) with 315_5124.cpp.
 //
 // One tick is one cycle of the processor's clock, two thirds of a pixel's clock: a line of 342 pixels is 228 ticks.
 // `line` counts the lines of a frame from the first line of the picture: the picture (HEIGHT lines: 192, or 224 or
@@ -25,7 +27,8 @@
 //   VRAM at the address and increments the address.
 // - Status (control port read): bit 7 the frame interrupt, bit 6 the fifth (ninth in mode 4) sprite on a line,
 //   bit 5 a collision of sprites, bits 4..0 a sprite's number. Reading it clears bits 7..5 (and the line
-//   interrupt); the TMS9918A keeps bits 4..0, Sega's VDPs set them to 0x1F.
+//   interrupt); the TMS9918A loads bits 4..0 with the number of the last sprite entry it examined (31 in the text
+//   mode and at power-on), Sega's VDPs set them to 0x1F.
 // - Counters (SEGA = 1): `vcount` is `line`, with the lines after the bottom blanking counted down from 0xFF, and
 //   the line before while the position is below 23 pixels; `hcount` is (position - 47) / 2 latched at a rise of `th`.
 // - Interrupts: the frame interrupt is raised in line HEIGHT + 1 at position 24 (`hc` = 16). With SEGA = 1, in lines
@@ -52,8 +55,10 @@
 //   x 32 at (register 2 bits 3..2) * 0x1000 + 0x700), 2 bytes an entry: tile (bits 8..0), flips (9, 10), palette
 //   (11), priority (12). A tile is 32 bytes, 4 bytes a row, one of each bit plane, bit 7 leftmost. Register 8
 //   scrolls it right (not lines 0..15 when register 0 bit 6 is 1); register 9, latched at line 0, scrolls it up
-//   modulo 224 rows (256 in the taller modes; not columns 24..31 when register 0 bit 7 is 1); the pixels left of
-//   the first whole column take colour 0. Sprites: 64 entries at (register 5 bits 6..1) * 0x100 (Y at +n, X and
+//   modulo 224 rows (256 in the taller modes; not tile columns 24..31, counted from the first whole column, when
+//   register 0 bit 7 is 1); the pixels left of the first whole column take CRAM entry 0x10 or 0x00 by bit 1 of the
+//   colour of pixel 4 of tile 0x100 in the row before the one that the first whole column's tile shows (MAME's rule,
+//   which follows the Master System on sverx's test program). Sprites: 64 entries at (register 5 bits 6..1) * 0x100 (Y at +n, X and
 //   tile at +0x80 + 2n); Y = 0xD0 ends the list in the 192-line mode; a sprite of Y (Y above 239 counting as Y -
 //   256) is on lines Y + 1 to Y + 8 (16 with register 1 bit 1, which also makes the tile even; doubled with
 //   register 1 bit 0, in height for the first 8 found and in width for the first 4, or 8 with REVISION = 1); at
@@ -65,13 +70,12 @@
 //   bit 0, a tile's planes 2 and 3 with register 4 bits 2..0, the sprites' X and tile entries with register 5 bit
 //   0, and sprite tiles with register 6 bits 1..0.
 // - Fifth and ninth sprites: on a line of the picture with more sprites than the mode shows, bit 6 is set, unless
-//   the frame interrupt is raised (with SEGA = 1) or bit 6 is already set (SEGA = 0); bits 4..0 take the number of
-//   the sprite that does not fit (SEGA = 0, where they otherwise take the number of the last sprite examined) or
-//   MAME's function of it (SEGA = 1).
+//   the frame interrupt is raised or (SEGA = 0) bit 6 is already set. With SEGA = 0, after each line's sprites bits
+//   4..0 take the number of the last entry examined (the one that does not fit, or the one that ends the list, or
+//   31), unless bit 6 is set; with SEGA = 1 they take MAME's function of the number of the one that does not fit.
 //
-// Not described: the colour left of the first column that MAME takes from tile 0x100; the timing of accesses to
-// VRAM; the border; the external video input.
-component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
+// Not described: the timing of accesses to VRAM; the border; the external video input.
+component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
   in mode: u1;
   in rd: u1;
   in wr: u1;
@@ -96,10 +100,11 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
   const SEGA_COLOURS: u6[16] = [0x00, 0x00, 0x08, 0x0C, 0x10, 0x30, 0x01, 0x3C, 0x02, 0x03, 0x05, 0x0F, 0x04, 0x33, 0x15, 0x3F];
 
   mem vram: u8[16384];
-  mem cram: u6[32];
-  mem screen: u24[256 * (192 + 48 * REVISION)];
+  mem cram: u8[64];          // 32 colours of 1 byte (REVISION 0, 1) or 2 bytes (REVISION 2)
+  mem screen: u24[256 * (192 + 48 * (REVISION % 2)) - 26112 * (REVISION / 2)]; // 160 x 144, 256 x 240 or 256 x 192 pixels
   mem spr_colour: u5[256];  // the sprite colour at each pixel of the line being drawn...
-  mem spr_line: u9[256];    // ... valid where this holds that line, plus 1
+  mem spr_line: u32[256];   // ... valid where this holds the stamp of the line being drawn
+  reg stamp_count: u32;     // the stamp of the line drawn last: each line drawn takes the next, so none repeats
 
   reg reg0: u8;
   reg reg1: u8;
@@ -122,6 +127,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
   reg overflow: u1;
   reg collision: u1;
   reg number: u5 = SEGA == 1 ? 5'h1F : 5'h00;
+  reg fifth: u5 = 31;  // SEGA = 0: the number of the last sprite entry examined, which a status read loads into bits 4..0
   reg counter: u8;    // the line counter
   reg hint_due: u1;   // the line counter was reloaded at the start of this line
   reg hlatch: u8;
@@ -133,10 +139,22 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
   wire m4: u1;
 
   fn cram_colour(c: u6) -> u24 {
-    let r: u3 = cat(REVISION, c[1:0]);
-    let g: u3 = cat(REVISION, c[3:2]);
-    let b: u3 = cat(REVISION, c[5:4]);
+    let later: u1 = REVISION != 0;
+    let r: u3 = cat(later, c[1:0]);
+    let g: u3 = cat(later, c[3:2]);
+    let b: u3 = cat(later, c[5:4]);
     return cat(LEVEL[r], LEVEL[g], BLUE[b]);
+  }
+
+  // Colour i of CRAM, from its byte lo (and, with REVISION = 2, its second byte hi: red in lo bits 3..0, green in lo
+  // bits 7..4, blue in hi bits 3..0, each 4 bits times 17).
+  fn palette(lo: u8, hi: u8) -> u24 {
+    return REVISION == 2 ? cat(lo[3:0], lo[3:0], lo[7:4], lo[7:4], hi[3:0], hi[3:0]) : cram_colour(lo[5:0]);
+  }
+
+  // The CRAM addresses of colour i: its byte, or its two bytes with REVISION = 2.
+  fn lo_at(i: u5) -> u6 {
+    return REVISION == 2 ? cat(i, 1'b0) : zext(i, 6);
   }
 
   // A colour of modes 0..3; colour 0 is the backdrop.
@@ -147,11 +165,11 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
 
   comb {
     m4 = SEGA == 1 && reg0[2] == 1;
-    let tall: u2 = REVISION == 1 && m4 == 1 && reg0[1] == 1 ? (reg1[4] == 1 && reg1[3] == 0 ? 2'd1 : reg1[4] == 0 && reg1[3] == 1 ? 2'd2 : 2'd0) : 2'd0;
+    let tall: u2 = REVISION != 0 && m4 == 1 && reg0[1] == 1 ? (reg1[4] == 1 && reg1[3] == 0 ? 2'd1 : reg1[4] == 0 && reg1[3] == 1 ? 2'd2 : 2'd0) : 2'd0;
     height = tall == 1 ? 9'd224 : tall == 2 ? 9'd240 : 9'd192;
     let pos: u9 = (zext(hc, 9) * 3) >> 1;
     let total: u9 = LINES[PAL];
-    let v: u9 = pos < 23 ? (line == 0 ? total - 1 : line - 1) : line;
+    let v: u9 = pos < (REVISION == 2 ? 9'd28 : 9'd23) ? (line == 0 ? total - 1 : line - 1) : line;
     let blank: u9 = BLANK[zext(PAL, 3) * 3 + zext(tall, 3)];
     vcount = v >= blank ? (v - total)[7:0] : v[7:0];
     hcount = hlatch;
@@ -167,15 +185,12 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
         overflow = 1;
         number = n < 14 ? ((n + 1) >> 1)[4:0] : (n >> 1)[4:0];
       }
-    } else if overflow == 0 && vint == 0 {
-      overflow = 1;
-      number = n[4:0];
     }
   }
 
   // Places the pixels of one sprite row into the line's sprite layer: planes p0..p3 (only p0 for modes 0..3,
   // whose colour is c), from x, `wide` doubling its pixels; returns nothing, but sets the collision flag.
-  proc place(stamp: u9, x: u10, p0: u8, p1: u8, p2: u8, p3: u8, planar: u1, c: u4, wide: u1, blank_left: u1) {
+  proc place(stamp: u32, x: u10, p0: u8, p1: u8, p2: u8, p3: u8, planar: u1, c: u4, wide: u1, blank_left: u1) {
     for k: u5 in 0..16 {
       if k < 8 || wide == 1 {
         let b: u3 = 7 - (wide == 1 ? k[3:1] : k[2:0]);
@@ -200,18 +215,19 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
   }
 
   // The sprites of line y in modes 0..3.
-  proc tms_sprites(y: u8, stamp: u9) {
+  proc tms_sprites(y: u8, stamp: u32) {
     let tall: u1 = reg1[1];
     let zoom: u1 = reg1[0];
     let sat: u14 = cat(reg5[6:0], 7'b0);
     var found: u3 = 0;
     var ended: u1 = 0;
+    var fifth_found: u1 = 0;
     for n: u7 in 0..32 {
       if ended == 0 {
         let e: u14 = sat + zext(n, 14) * 4;
         let sy: u8 = vram[e];
-        if SEGA == 0 && overflow == 0 {
-          number = n[4:0];
+        if SEGA == 0 {
+          fifth = n[4:0];
         }
         if sy == 208 {
           ended = 1;
@@ -222,7 +238,10 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
           let row: u9 = zoom == 1 ? full >> 1 : full;
           if full < (tall == 1 ? 9'd16 : 9'd8) << zoom {
             if found == 4 {
-              too_many(y, n);
+              if SEGA == 1 {
+                too_many(y, n);
+              }
+              fifth_found = 1;
               ended = 1;
             } else {
               let flags: u8 = vram[e + 3];
@@ -242,10 +261,18 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
         }
       }
     }
+    // the TMS9918A's status: bits 4..0 take the last entry examined, and bit 6 is set for a fifth sprite, unless bit 6
+    // is already set; bit 6 is not set while the frame interrupt is raised
+    if SEGA == 0 && overflow == 0 {
+      number = fifth;
+      if fifth_found == 1 && vint == 0 {
+        overflow = 1;
+      }
+    }
   }
 
   // The sprites of line y in mode 4.
-  proc sega_sprites(y: u8, stamp: u9) {
+  proc sega_sprites(y: u8, stamp: u32) {
     let tall: u1 = reg1[1];
     let zoom: u1 = reg1[0];
     let sat: u14 = cat(reg5[6:1], 8'h00);
@@ -279,7 +306,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
                 tile = cat(tile[8:1], row[3]);
               }
               let pat: u14 = cat(tile, row[2:0], 2'b00);
-              let wide: u1 = zoom == 1 && (found < 4 || REVISION == 1);
+              let wide: u1 = zoom == 1 && (found < 4 || REVISION != 0);
               let x: u10 = zext(vram[extra + zext(n, 14) * 2], 10) - (reg0[3] == 1 ? 10'd8 : 10'd0);
               place(stamp, x, vram[pat], vram[pat + 1], vram[pat + 2], vram[pat + 3], 1, 0, wide, reg0[5]);
               found = found + 1;
@@ -290,28 +317,35 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
     }
   }
 
+  // Puts pixel x of line y of the picture on the screen: all of it, or with REVISION = 2 the 160 x 144 pixels from
+  // pixel 48 of line 24 that the Game Gear's screen shows.
+  proc put(y: u8, x: u9, c: u24) {
+    if REVISION != 2 {
+      screen[cat(y, 8'h00) + zext(x, 16)] = c;
+    } else if x >= 48 && x < 208 && y >= 24 && y < 168 {
+      screen[zext(y - 24, 16) * 160 + zext(x - 48, 16)] = c;
+    }
+  }
+
   // Draws line y of the picture.
   proc draw(y: u8) {
-    let base: u16 = cat(y, 8'h00);
     let backdrop: u4 = reg7[3:0];
-    let back: u24 = m4 == 1 ? cram_colour(cram[cat(1'b1, backdrop)]) : tms_colour(0, backdrop);
+    let back: u24 = m4 == 1 ? palette(cram[lo_at(cat(1'b1, backdrop))], cram[lo_at(cat(1'b1, backdrop)) + 1]) : tms_colour(0, backdrop);
     let text: u1 = m4 == 0 && reg1[4] == 1;
     if reg1[6] == 0 {
       for x: u9 in 0..256 {
-        screen[base + zext(x, 16)] = back;
-      }
-      if SEGA == 0 && overflow == 0 {
-        number = 31;
+        put(y, x, back);
       }
       return;
     }
-    let stamp: u9 = zext(y, 9) + 1;
+    stamp_count = stamp_count + 1;
+    let stamp: u32 = stamp_count;
     if m4 == 1 {
       sega_sprites(y, stamp);
     } else if text == 0 {
       tms_sprites(y, stamp);
-    } else if SEGA == 0 && overflow == 0 {
-      number = 31;
+    } else if SEGA == 0 {
+      fifth = 31;
     }
     let m2: u1 = reg0[1];
     let m3: u1 = reg1[3];
@@ -330,7 +364,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
       if m4 == 1 {
         var pc: u5 = 0;
         if x >= zext(xs[2:0], 9) {
-          let column: u5 = x[7:3];
+          let column: u5 = (x - zext(xs[2:0], 9))[7:3]; // the tile column, counted from the first whole one
           let ys: u8 = reg0[7] == 1 && column >= 24 ? 0 : yscroll;
           let sum: u9 = zext(y, 9) + zext(ys, 9);
           let r: u8 = height == 192 && sum >= 224 ? (sum - 224)[7:0] : sum[7:0];
@@ -349,11 +383,27 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
           let p: u4 = cat((vram[pat2 + 3] >> b)[0], (vram[pat2 + 2] >> b)[0], (vram[pat + 1] >> b)[0], (vram[pat] >> b)[0]);
           pc = cat(e[11], p);
           front = e[12] == 1 && p != 0;
+        } else {
+          // left of the first whole column: CRAM entry 0x10 or 0x00, as bit 1 of the colour of pixel 4 of tile 0x100
+          // gives it, in the row before the row that the first whole column's tile shows on this line (MAME's rule,
+          // which follows the Master System on sverx's test program)
+          let sum: u9 = zext(y, 9) + zext(yscroll, 9);
+          let r: u8 = height == 192 && sum >= 224 ? (sum - 224)[7:0] : sum[7:0];
+          var row: u14 = zext(cat(r[7:3], 6'b0), 14);
+          if REVISION == 0 && reg2[0] == 0 {
+            row = row & 0x3BFF;
+          }
+          let first: u5 = 0 - xs[7:3];
+          let entry: u14 = name4 + row + zext(cat(first, 1'b0), 14);
+          let flip: u1 = vram[entry + 1][2];
+          let tr: u3 = flip == 1 ? 7 - r[2:0] : r[2:0];
+          let before: u3 = tr - 1;
+          pc = vram[0x2000 + zext(cat(before, 2'b01), 14)][3] == 1 ? 5'h10 : 5'h00;
         }
         if spr_line[x[7:0]] == stamp && front == 0 {
           pc = spr_colour[x[7:0]];
         }
-        c = reg0[5] == 1 && x < 8 ? back : cram_colour(cram[pc]);
+        c = reg0[5] == 1 && x < 8 ? back : palette(cram[lo_at(pc)], cram[lo_at(pc) + 1]);
       } else {
         var k: u4 = 0;
         if text == 1 {
@@ -405,7 +455,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
         }
         c = tms_colour(k, backdrop);
       }
-      screen[base + zext(x, 16)] = c;
+      put(y, x, c);
     }
   }
 
@@ -421,16 +471,19 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
         hint = 0;
         overflow = 0;
         collision = 0;
-        if SEGA == 1 {
-          number = 0x1F;
-        }
+        number = SEGA == 1 ? 5'h1F : fifth;
       }
     }
     if wr == 1 {
       if mode == 0 {
         pending = 0;
         if SEGA == 1 && code == 3 {
-          cram[addr[4:0]] = din[5:0];
+          if REVISION != 2 {
+            cram[zext(addr[4:0], 6)] = zext(din[5:0], 8);
+          } else if addr[0] == 1 {
+            cram[cat(addr[5:1], 1'b0)] = buffer;
+            cram[addr[5:0]] = din;
+          }
         } else {
           vram[addr] = din;
         }
@@ -497,16 +550,17 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
       hint = SEGA;
       hint_due = 0;
     }
-    if hc == 16 && line == height + 1 {
+    if hc == (REVISION == 2 ? 8'd18 : 8'd16) && line == height + 1 {
       vint = 1;
     }
-    if hc == 42 && line < 192 + 48 * zext(REVISION, 9) {
+    if hc == 42 && line < (REVISION == 1 ? 9'd240 : 9'd192) {
       if line < height {
         draw(line[7:0]);
       } else {
-        let back: u24 = m4 == 1 ? cram_colour(cram[cat(1'b1, reg7[3:0])]) : tms_colour(0, reg7[3:0]);
+        let i: u5 = cat(1'b1, reg7[3:0]);
+        let back: u24 = m4 == 1 ? palette(cram[lo_at(i)], cram[lo_at(i) + 1]) : tms_colour(0, reg7[3:0]);
         for x: u9 in 0..256 {
-          screen[cat(line[7:0], 8'h00) + zext(x, 16)] = back;
+          put(line[7:0], x, back);
         }
       }
     }

@@ -12,10 +12,40 @@
         "url": "https://github.com/640-KB/GLaBIOS/tree/v0.4.2",
         "revision": "b98b0fe396466fa41466a9521f40987c989ae077",
         "licence": "GPL-3.0",
-        "origin": { "kind": "checked-on-original", "url": "https://github.com/640-KB/GLaBIOS/blob/b98b0fe396466fa41466a9521f40987c989ae077/README.md" }
+        "origin": {
+          "kind": "checked-on-original",
+          "url": "https://github.com/640-KB/GLaBIOS/blob/b98b0fe396466fa41466a9521f40987c989ae077/README.md"
+        }
       },
       "check": "ibmpc-glabios-post",
-      "expect": { "unit": "outcome", "total": 5, "passing": 5 }
+      "expect": {
+        "unit": "outcome",
+        "total": 5,
+        "passing": 5
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "ibm_pc_xt",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ibm_pc_xt runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ibm_pc_xt uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ibm_pc_xt). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "ibmpc-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
     }
   ]
 }

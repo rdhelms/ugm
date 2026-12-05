@@ -96,6 +96,7 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'GPL-2.0-only': { name: 'the GNU General Public License, version 2', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 2, June 1991'], source: true },
   'GPL-2.0-or-later': { name: 'the GNU General Public License, version 2 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 2, June 1991'], source: true },
   'GPL-3.0-or-later': { name: 'the GNU General Public License, version 3 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 3, 29 June 2007'], source: true },
+  'BSD-3-Clause': { name: 'the BSD 3-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Neither the name of'], source: false },
   'BSD-2-Clause': { name: 'the BSD 2-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Redistributions in binary form must reproduce the above copyright notice'], source: false },
   'MIT': { name: 'the MIT License', phrases: ['Permission is hereby granted, free of charge', 'The above copyright notice and this permission notice shall be included'], source: false },
 };

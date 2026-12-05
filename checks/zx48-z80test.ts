@@ -15,7 +15,8 @@
 // tests of a program that it runs (`program: number name`); a test passes when it prints "OK". The unit of the
 // result is one test; each program is a check of its own.
 
-import { elaborate, Session } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
@@ -24,7 +25,7 @@ import { assembleZ80 } from './z80asm.ts';
 
 const ARCHIVE = 'https://github.com/raxoft/z80test/releases/download/v1.2a/z80test-1.2a.zip';
 export const ARCHIVE_SHA256 = '7df0443d703e6b3114ea04b4cdef3e13b91421c62e37185c1036d06864cacbaf';
-const FILES = ['machines/zx48/zx48.ugm', 'machines/z80/z80.ugm'];
+export const FILES = ['machines/zx48/zx48.ugm', 'machines/z80/z80.ugm'];
 const FRAME = 69888;
 const MAX_FRAMES = 200_000;
 const PRINTED = 0x6000; // where RST 0x10 keeps what is printed; the address of its end is at 0x5FFE

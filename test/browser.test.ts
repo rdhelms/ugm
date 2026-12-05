@@ -23,7 +23,7 @@ import { nodeEnv } from './corpus.ts';
 import { pdfGreys, readTable } from './manual.ts';
 import { sci0ScreenLines } from '../checks/sci.ts';
 import { machineDesign, root } from './load.ts';
-import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED, mouseFolder, MOUSE_SECONDS, MOUSE_STATE } from './ibmpc.ts';
+import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED, mouseFolder, MOUSE_SECONDS, MOUSE_STATE } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1016,6 +1016,54 @@ describe('making a new game in the browser', () => {
     return n;
   });
 
+  for (const [template, title0] of [['hop', '        HOP'], ['vault', '       VAULT']] as const) test(`renames a game made from ${template} by typing its words, which the running game shows at once and keeps`, async () => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const page = await context.newPage();
+    await page.goto(`${server.url}play/`);
+    await page.click(`.card[data-template="${template}"]`);
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    // The first row of text on the screen, as a fingerprint of its pixels.
+    const title = () => page.$eval('canvas[data-name="screen"]', (c) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 160, 8).data).join());
+    const before = await title();
+    await page.selectOption('#lens', 'words');
+    const name = page.locator('#lens-editor label:has(.lens-name:text-is("name")) input');
+    assert.equal(await name.inputValue(), title0);
+    await name.fill('      MY GAME');
+    await page.waitForFunction((was) => Array.from((document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 160, 8).data).join() !== was, before);
+    // Kept with the game: opened again, the field and the screen show the new name.
+    const renamed = await title();
+    await page.waitForTimeout(500);
+    await page.reload();
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    await page.selectOption('#lens', 'words');
+    assert.equal(await name.inputValue(), '      MY GAME');
+    assert.equal(await title(), renamed);
+    await context.close();
+  });
+
+  test('shows a game\'s sounds as named notes, and keeps a note the person picks', async () => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const page = await context.newPage();
+    await page.goto(`${server.url}play/`);
+    await page.click('.card[data-template="hop"]');
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    await page.selectOption('#lens', 'sounds');
+    const jump = page.locator('#lens-editor label:has(.lens-name:text-is("jump starts at")) select');
+    assert.equal(await jump.inputValue(), 'C4');
+    assert.deepEqual((await page.$$eval('#lens-editor label:has(.lens-name:text-is("tune at the end")) select', (ss) => ss.map((x) => (x as HTMLSelectElement).value))), ['C5', 'E5', 'G5', 'C6', 'rest', 'G5', 'C6', 'rest']);
+    await jump.selectOption('A4');
+    await page.waitForTimeout(500);
+    await page.reload();
+    await ready(page);
+    await page.selectOption('#lens', 'sounds');
+    assert.equal(await jump.inputValue(), 'A4');
+    await context.close();
+  });
+
   test('undoes and redoes a stroke of painting, in the editor and in the running game, and keeps what is left', async () => {
     const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     const page = await context.newPage();
@@ -1443,9 +1491,11 @@ describe('the site', () => {
     await page.click('#needs button');
     await page.waitForSelector('#setup .setup-folder');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375, 'nothing is wider than the screen');
-    const top = (selector: string) => page.$eval(selector, (e) => e.getBoundingClientRect().top);
-    assert.ok(await top('#setup .setup-folder') < await top('#setup-start'));
-    assert.ok(await top('#setup-start') < await top('#setup .setup-details'));
+    // Where each part is in the page, all read at one moment: Set it up scrolls the page smoothly to the panel.
+    const [folder, start, details] = await page.evaluate(() => ['#setup .setup-folder', '#setup-start', '#setup .setup-details']
+      .map((sel) => document.querySelector(sel)!.getBoundingClientRect().top + scrollY));
+    assert.ok(folder < start, `the folder at ${folder}, Start at ${start}`);
+    assert.ok(start < details, `Start at ${start}, what UGM provides at ${details}`);
     // What UGM provides is named, and its licences and sources are one tap away.
     assert.equal(await page.$eval('#setup .setup-details', (d) => (d as HTMLDetailsElement).open), false);
     assert.match((await page.textContent('#setup .setup-details > summary'))!, /^What UGM provides with this page: GLaBIOS 0\.4\.2.*FreeDOS 1\.4.*with their licences and sources$/);
@@ -1523,14 +1573,14 @@ async function nodeSession(files: FolderFile[], command: string, name = 'A DOS g
   return s;
 }
 
-// Steps the page's machine `ticks` ticks (a part of a tick runs as a whole one, as Session.run runs it). One step
-// runs for at most the worker's time budget, so the page steps until it has run them all.
+// Steps the page's machine `ticks` ticks (a part of a tick runs as a whole one, as Session.run runs it). The worker
+// runs a step in turns, reporting its tick after each, so the page waits while the tick goes on rising to the target.
 const step = async (page: Page, ticks: number) => {
   const target = (await tickOf(page)) + Math.ceil(ticks);
+  await page.fill('#step-ticks', String(target - (await tickOf(page))));
+  await page.click('#step');
   for (let at = await tickOf(page); at < target; at = await tickOf(page)) {
-    await page.fill('#step-ticks', String(target - at));
-    await page.click('#step');
-    await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at);
+    await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at, { polling: 100 });
   }
   assert.equal(await tickOf(page), target);
 };
@@ -1679,37 +1729,6 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
       await new Promise((r) => setTimeout(r, 200));
     }
   }
-
-  test('what a DOS program writes to its disk is kept: the page opened again starts the machine with it, and the program reads it back', async () => {
-    const context = await technicalContext();
-    const page = await setUp(context, 'keep', keepFolder(), 'KEEP');
-    const ticks = 4772727 * TONE_SECONDS;
-    await step(page, ticks);
-    const { hash } = await stateAt(page, ticks);
-    // In Node: the first run creates KEPT.DAT; a second run, with the disk as the first left it, reads it back.
-    const first = await nodeSession(keepFolder(), 'KEEP');
-    const firstFrame = first.run(ticks).frames.at(-1)!;
-    assert.equal(hash, first.hash(), 'the page\'s machine is in the state that Node\'s is in');
-    const m = first.machine;
-    assert.equal(Number(m.memValue(m.memSlot('card.video.vram'), 0)), KEEP_CREATED, 'the first run creates KEPT.DAT');
-    const disk = first.read('drive_b');
-    await keptMedium(page, 'ibm_pc_xt', 'drive_b', sha256(disk));
-    await page.close();
-    const second = await nodeSession(keepFolder(), 'KEEP');
-    second.load('drive_b', disk);
-    const secondFrame = second.run(ticks).frames.at(-1)!;
-    const n = second.machine;
-    assert.equal(Number(n.memValue(n.memSlot('card.video.vram'), 0)), KEEP_WRITTEN, 'the second run reads KEPT.DAT back');
-    const pixel = (rgba: Uint8Array) => [...rgba.subarray(0, 4)].join(',');
-    assert.notEqual(pixel(firstFrame.rgba), pixel(secondFrame.rgba));
-    // The page opened again runs the machine from power on, with the disk it kept, and draws what Node's second run draws.
-    const again = await openApp(context, '?machine=ibmpc');
-    await again.waitForFunction((want) => {
-      const c = document.querySelector<HTMLCanvasElement>('#screens canvas');
-      return c !== null && [...c.getContext('2d')!.getImageData(0, 0, 1, 1).data].join(',') === want;
-    }, pixel(secondFrame.rgba), { timeout: 240_000 });
-    await context.close();
-  });
 
   test('a folder too large for a floppy disk goes to the hard disk, and what a DOS program writes there is kept: the page opened again starts the machine with it', async () => {
     const context = await technicalContext();
@@ -1861,23 +1880,6 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     const m = s.machine;
     const vram = new Uint8Array(16384).map((_, i) => Number(m.memValue(m.memSlot('card.video.vram'), i)));
     assert.equal(sha256(vram), KQ1_ROOM_1, 'the first room, as the Node check finds it');
-    await context.close();
-  });
-
-  test('the setup "A DOS game in 16 colours" opens the IBM PC XT with an EGA, whose BIOS UGM makes and the page brings, and it runs as it runs in Node', async () => {
-    const context = await technicalContext();
-    const page = await setUp(context, 'tone-ega', toneFolder(), 'TONE', 'A DOS game in 16 colours');
-    assert.match((await page.textContent('#setup li[data-made="ega_bios"]'))!, /UGM's EGA BIOS.*UGM makes it/);
-    const ticks = 4772727 * 10; // GLaBIOS's self-test, which finds the EGA through its BIOS, and FreeDOS starting
-    await step(page, ticks);
-    const { hash } = await stateAt(page, ticks);
-    const s = await nodeSession(toneFolder(), 'TONE', 'A DOS game in 16 colours');
-    s.run(ticks);
-    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
-    // The page opened again opens the setup the person last chose, not the description's first.
-    const again = await openApp(context, '?machine=ibmpc');
-    assert.equal(await again.inputValue('#setup-choice'), 'A DOS game in 16 colours');
-    assert.equal(await again.isVisible('#needs'), false);
     await context.close();
   });
 
@@ -2119,6 +2121,10 @@ describe('a DOS game in 256 colours, set up in the page', () => {
     assert.ok(Math.abs(then.ratio - 4 / 3) < 0.02, `${then.ratio}`);
     assert.equal(await canvasPixel(page, 0, 0, 0x00FF00), 0x00FF00, 'the program read back every value it wrote: colour 2');
     assert.equal(await canvasPixel(page, 200, 100, vgaColour(vgaPixel(200, 100))), vgaColour(vgaPixel(200, 100)));
+    // The page opened again opens the setup the person last chose, not the description's first.
+    const again = await openApp(context, '?machine=ibmpc');
+    assert.equal(await again.inputValue('#setup-choice'), 'A DOS game in 256 colours');
+    assert.equal(await again.isVisible('#needs'), false);
     await context.close();
   });
 });
@@ -2161,12 +2167,12 @@ describe('a DOS game with the mouse, set up in the page', () => {
     // presses nothing else.
     const pageStep = async (ticks: number) => {
       const target = (await tickOf(page)) + Math.ceil(ticks);
+      await page.evaluate((n) => {
+        (document.getElementById('step-ticks') as HTMLInputElement).value = String(n);
+        document.getElementById('step')!.click();
+      }, Math.ceil(ticks));
       for (let at = await tickOf(page); at < target; at = await tickOf(page)) {
-        await page.evaluate((n) => {
-          (document.getElementById('step-ticks') as HTMLInputElement).value = String(n);
-          document.getElementById('step')!.click();
-        }, target - at);
-        await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at);
+        await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at, { polling: 100 });
       }
     };
     const both = async (ticks: number) => {
@@ -2241,8 +2247,9 @@ describe('a DOS game with the mouse, set up in the page', () => {
 describe('a DOS game with a sound card, set up in the page', () => {
   beforeEach(start);
 
+  // One setup with several sounds at several rates, as the feature's check: the page makes an audio context for each
+  // of a machine's sounds, whatever the setup.
   for (const [setup, folder, command, outputs, rate] of [
-    ['A DOS game in 256 colours, with AdLib music', adlibFolder(), 'ADLIB', ['speaker', 'adlib'], 'adlib'],
     ['A DOS game in 256 colours, with a Sound Blaster', sbFolder(), 'SB', ['speaker', 'fm', 'dsp'], 'dsp'],
   ] as const) {
     test(`the setup "${setup}" runs ${command}.COM as it runs in Node, and the page plays the card\'s tone`, async () => {

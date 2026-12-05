@@ -15,13 +15,20 @@
 // loop, which the logic does not describe. The player's controls are then generated from the logic level's state at
 // each turn (player()), the same for both levels.
 
-import { applyMod, checkMod, elaborateLink, fingerprint, LinkChecker, Machine, MOD_FORMAT, parseLenses, readTarget, sha256, type Contents, type Executor, type Link, type Lenses, type Mod } from '../src/index.ts';
+import { applyMod, checkMod, fingerprint, MOD_FORMAT, readTarget, type Contents, type Mod } from '../src/mod.ts';
+import { elaborateLink } from '../src/elaborate.ts';
+import { LinkChecker } from '../src/link.ts';
+import { Machine } from '../src/interpret.ts';
+import { parseLenses, type Lenses } from '../src/lens.ts';
+import { sha256 } from '../src/sha256.ts';
+import type { Executor } from '../src/executor.ts';
+import type { Link } from '../src/ir.ts';
 import { parse, type Expr as SyntaxExpr } from '../src/syntax.ts';
 import type * as I from '../src/ir.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
-const FILES = ['dmg.ugm', 'ppu.ugm', 'timer.ugm', 'apu.ugm', 'cartridge.ugm'].map((f) => `machines/dmg/${f}`)
+export const FILES = ['dmg.ugm', 'ppu.ugm', 'timer.ugm', 'apu.ugm', 'cartridge.ugm'].map((f) => `machines/dmg/${f}`)
   .concat('machines/sm83/sm83.ugm', 'machines/postbot/link.ugm', 'machines/postbot/postbot.ugm');
 
 export const REVISION = '5e9316ae37761171870fd6350b55725b83d59e6c';

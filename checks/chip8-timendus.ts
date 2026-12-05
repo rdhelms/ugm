@@ -10,7 +10,8 @@
 // SECONDS seconds, each named by its ROM and its place (column, row); an item passes when its mark is the pass mark.
 // The unit of the result is one mark.
 
-import { elaborate, Session } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const SUITE_REVISION = '29996e227144f38226e1f854ed9f434a36926e45';

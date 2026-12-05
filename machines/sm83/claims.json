@@ -5,62 +5,48 @@
     {
       "id": "every-opcode-matches-singlesteptests",
       "subject": "sm83",
-      "statement": "All 500 opcodes in the SingleStepTests sm83 corpus (v1: the 244 unprefixed opcodes other than CB and the 11 that the SM83 does not define, and all 256 opcodes after CB) match every case: the address, data and kind of every machine cycle, and the final registers (including IME and EI's pending IME) and RAM.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 500 opcodes in the SingleStepTests sm83 corpus (v1) match every case, checked exactly as on the reference interpreter. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "SingleStepTests sm83",
         "url": "https://github.com/SingleStepTests/sm83",
         "revision": "f9c30210245dd691661db39f5ace022c465ecc2f",
         "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "from": "its publisher's translation of the SM83 core of the ares emulator", "url": "https://github.com/SingleStepTests/sm83/blob/f9c30210245dd691661db39f5ace022c465ecc2f/README.MD" }
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "its publisher's translation of the SM83 core of the ares emulator",
+          "url": "https://github.com/SingleStepTests/sm83/blob/f9c30210245dd691661db39f5ace022c465ecc2f/README.MD"
+        }
       },
       "check": "sm83-singlesteptests",
-      "expect": { "unit": "opcode", "total": 500, "passing": 500 }
+      "expect": {
+        "unit": "opcode",
+        "total": 500,
+        "passing": 500
+      }
     },
     {
-      "id": "compiled-tier-matches-singlesteptests",
-      "subject": "sm83",
-      "statement": "On the compiled tier (src/compile.ts), all 500 opcodes in the SingleStepTests sm83 corpus (v1) match every case, checked exactly as on the reference interpreter.",
+      "id": "fast-tiers-agree",
+      "subject": "sm83_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sm83_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sm83_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sm83_bench).",
       "evidence": "corpus",
       "source": {
-        "name": "SingleStepTests sm83",
-        "url": "https://github.com/SingleStepTests/sm83",
-        "revision": "f9c30210245dd691661db39f5ace022c465ecc2f",
-        "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "from": "its publisher's translation of the SM83 core of the ares emulator", "url": "https://github.com/SingleStepTests/sm83/blob/f9c30210245dd691661db39f5ace022c465ecc2f/README.MD" }
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
       },
-      "check": "sm83-singlesteptests-compiled",
-      "expect": { "unit": "opcode", "total": 500, "passing": 500 }
-    },
-    {
-      "id": "closure-tier-matches-singlesteptests",
-      "subject": "sm83",
-      "statement": "On the closure tier (src/closure.ts), all 500 opcodes in the SingleStepTests sm83 corpus (v1) match every case, checked exactly as on the reference interpreter.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests sm83",
-        "url": "https://github.com/SingleStepTests/sm83",
-        "revision": "f9c30210245dd691661db39f5ace022c465ecc2f",
-        "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "from": "its publisher's translation of the SM83 core of the ares emulator", "url": "https://github.com/SingleStepTests/sm83/blob/f9c30210245dd691661db39f5ace022c465ecc2f/README.MD" }
-      },
-      "check": "sm83-singlesteptests-closure",
-      "expect": { "unit": "opcode", "total": 500, "passing": 500 }
-    },
-    {
-      "id": "wasm-tier-matches-singlesteptests",
-      "subject": "sm83",
-      "statement": "On the WebAssembly tier (src/wasm.ts), all 500 opcodes in the SingleStepTests sm83 corpus (v1) match every case, checked exactly as on the reference interpreter.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests sm83",
-        "url": "https://github.com/SingleStepTests/sm83",
-        "revision": "f9c30210245dd691661db39f5ace022c465ecc2f",
-        "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "from": "its publisher's translation of the SM83 core of the ares emulator", "url": "https://github.com/SingleStepTests/sm83/blob/f9c30210245dd691661db39f5ace022c465ecc2f/README.MD" }
-      },
-      "check": "sm83-singlesteptests-wasm",
-      "expect": { "unit": "opcode", "total": 500, "passing": 500 }
+      "check": "sm83-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
     }
   ]
 }

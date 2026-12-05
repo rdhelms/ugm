@@ -38,7 +38,11 @@ test('every lens of every machine keeps the lens laws on generated contents and 
     for (const lens of lenses.lenses) {
       const next = generator(0x1e45 + lens.name.length);
       for (let trial = 0; trial < 300; trial++) {
-        const content = Uint8Array.from({ length: sizes.get(lens.name)! }, () => next() & 0xff);
+        // Four bytes of content from each number of the generator.
+        const size = sizes.get(lens.name)!;
+        const words = new Uint32Array(Math.ceil(size / 4));
+        for (let i = 0; i < words.length; i++) words[i] = next();
+        const content = new Uint8Array(words.buffer, 0, size);
         const value = generate(lens, next);
         const edited = encode(lens, value, content);
         const what = `${dir} lens "${lens.name}", trial ${trial}`;
@@ -93,6 +97,17 @@ test('layouts: numbers, bit lists, arrays, records and symbols', () => {
   assert.throws(() => encode(sym, [18, 7], bytes), /is written as "A"/); // each value has one way of being written
   assert.throws(() => encode(sym, ['C', 7], bytes), /"C" is not a symbol/);
   assert.equal(decode(lensOn({ uint: 12 }, 0, { register: 'r' }), Uint8Array.from([0xcd, 0x0a])), 0xacd);
+});
+
+test('text: a string of one byte per character, padded with spaces when shorter', () => {
+  const t = lensOn({ text: 4 });
+  const word = Uint8Array.from([0x48, 0x4f, 0x50, 0x21]); // "HOP!"
+  assert.equal(decode(t, word), 'HOP!');
+  assert.deepEqual(encode(t, 'GO', word), Uint8Array.from([0x47, 0x4f, 0x20, 0x20]));
+  assert.throws(() => encode(t, 'JUMPS', word), /longer than 4 characters/);
+  assert.throws(() => encode(t, 'G\u20ac', word), /has no code from 0 to 255/);
+  assert.throws(() => encode(t, 7, word), /is not text/);
+  assert.deepEqual(decode(lensOn({ record: [{ name: 'a', at: 8, of: { text: 2 } }] }), word), { a: 'OP' });
 });
 
 test('encoding rejects values the lens cannot show', () => {

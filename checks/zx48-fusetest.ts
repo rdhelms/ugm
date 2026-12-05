@@ -10,7 +10,8 @@
 // frame length (passing when it is 0x8000 + 0x9100, the 69 888 T-states of a 48K frame), the machine type (passing
 // when it is "48K"), and each test that fusetest runs on a 48K (passing when it passed).
 
-import { elaborate, Session } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { assembleZ80 } from './z80asm.ts';

@@ -12,7 +12,11 @@
         "url": "https://github.com/DeMille/encrusted/tree/6fbe4f93fb3e75bac4614bfd489db12d5e250c4b/tests",
         "revision": "6fbe4f93fb3e75bac4614bfd489db12d5e250c4b (czech.z3); czech_0_8.zip of SHA-256 d0795723e98563050575c4d3c08fdd29ade2543e132d8190255763e3bf6fef6a (czech.out3)",
         "licence": "czech's own licence: use, distribution and modification for any purpose, keeping its licence and copyright notice",
-        "origin": { "kind": "written-from-specification", "from": "the Z-Machine Standards Document 1.0, with some fixes from its draft 1.1", "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/czech_0_8.zip" }
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the Z-Machine Standards Document 1.0, with some fixes from its draft 1.1",
+          "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/czech_0_8.zip"
+        }
       },
       "check": "zmachine-czech-v3",
       "expect": {
@@ -31,7 +35,11 @@
         "url": "https://github.com/DeMille/encrusted/tree/6fbe4f93fb3e75bac4614bfd489db12d5e250c4b/tests",
         "revision": "6fbe4f93fb3e75bac4614bfd489db12d5e250c4b (czech.z4); czech_0_8.zip of SHA-256 d0795723e98563050575c4d3c08fdd29ade2543e132d8190255763e3bf6fef6a (czech.out4)",
         "licence": "czech's own licence: use, distribution and modification for any purpose, keeping its licence and copyright notice",
-        "origin": { "kind": "written-from-specification", "from": "the Z-Machine Standards Document 1.0, with some fixes from its draft 1.1", "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/czech_0_8.zip" }
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the Z-Machine Standards Document 1.0, with some fixes from its draft 1.1",
+          "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/czech_0_8.zip"
+        }
       },
       "check": "zmachine-czech-v4",
       "expect": {
@@ -50,7 +58,11 @@
         "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/czech_0_8.zip",
         "revision": "czech_0_8.zip of SHA-256 d0795723e98563050575c4d3c08fdd29ade2543e132d8190255763e3bf6fef6a",
         "licence": "czech's own licence: use, distribution and modification for any purpose, keeping its licence and copyright notice",
-        "origin": { "kind": "written-from-specification", "from": "the Z-Machine Standards Document 1.0, with some fixes from its draft 1.1", "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/czech_0_8.zip" }
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the Z-Machine Standards Document 1.0, with some fixes from its draft 1.1",
+          "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/czech_0_8.zip"
+        }
       },
       "check": "zmachine-czech-v5",
       "expect": {
@@ -69,7 +81,11 @@
         "url": "https://github.com/DeMille/encrusted/tree/6fbe4f93fb3e75bac4614bfd489db12d5e250c4b/tests",
         "revision": "6fbe4f93fb3e75bac4614bfd489db12d5e250c4b (czech.z8); czech_0_8.zip of SHA-256 d0795723e98563050575c4d3c08fdd29ade2543e132d8190255763e3bf6fef6a (czech.out8)",
         "licence": "czech's own licence: use, distribution and modification for any purpose, keeping its licence and copyright notice",
-        "origin": { "kind": "written-from-specification", "from": "the Z-Machine Standards Document 1.0, with some fixes from its draft 1.1", "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/czech_0_8.zip" }
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the Z-Machine Standards Document 1.0, with some fixes from its draft 1.1",
+          "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/czech_0_8.zip"
+        }
       },
       "check": "zmachine-czech-v8",
       "expect": {
@@ -88,13 +104,39 @@
         "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/praxix.zip",
         "revision": "praxix.zip of SHA-256 c654d656fb426ae1b386e5ab9c44cc5062eade4a8c3bce69c9e61191221501ad",
         "licence": "public domain (praxix.inf); its indirect test is Amir Karger's, from czech, under czech's own licence",
-        "origin": { "kind": "not-stated", "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/praxix.zip" }
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://ifarchive.org/if-archive/infocom/interpreters/tools/praxix.zip"
+        }
       },
       "check": "zmachine-praxix-v5",
       "expect": {
         "unit": "group",
         "total": 18,
         "passing": 18
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "zmachine_v3",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), zmachine_v3, zmachine_v4, zmachine_v5 and zmachine_v8 run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that zmachine_v3, zmachine_v4, zmachine_v5 and zmachine_v8 use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs zmachine_v3, zmachine_v4, zmachine_v5 and zmachine_v8). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "zmachine-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
       }
     }
   ]

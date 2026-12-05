@@ -16,7 +16,15 @@ export type SourceDirectory = { name: string; sources: Source[] };
 // uses: the names they use that are not declared anywhere in them.
 type Names = { exports: Set<string>; declares: Set<string>; uses: Set<string> };
 
-function names(sources: readonly Source[]): Names {
+// The names of one source, kept by its file and text, since every directory's names are needed each time the sources
+// of any one directory are found: exports and declares as in Names, and every name it uses.
+type SourceNames = { exports: string[]; declares: string[]; used: string[] };
+const known = new Map<string, SourceNames>();
+
+function sourceNames(s: Source): SourceNames {
+  const key = `${s.file}\0${s.text}`;
+  const got = known.get(key);
+  if (got) return got;
   const exports = new Set<string>();
   const declares = new Set<string>();
   const used = new Set<string>();
@@ -37,13 +45,26 @@ function names(sources: readonly Source[]): Names {
       used.add(o.lower as string);
       used.add(o.higher as string);
     }
-    for (const [key, v] of Object.entries(o)) if (key !== 'pos') visit(v);
+    for (const key in o) if (key !== 'pos') visit(o[key]);
   };
+  for (const d of parse(s.text, s.file)) {
+    exports.add(d.name);
+    visit(d);
+  }
+  const out = { exports: [...exports], declares: [...declares], used: [...used] };
+  known.set(key, out);
+  return out;
+}
+
+function names(sources: readonly Source[]): Names {
+  const exports = new Set<string>();
+  const declares = new Set<string>();
+  const used = new Set<string>();
   for (const s of sources) {
-    for (const d of parse(s.text, s.file)) {
-      exports.add(d.name);
-      visit(d);
-    }
+    const n = sourceNames(s);
+    for (const x of n.exports) exports.add(x);
+    for (const x of n.declares) declares.add(x);
+    for (const x of n.used) used.add(x);
   }
   return { exports, declares, uses: new Set([...used].filter((n) => !declares.has(n))) };
 }

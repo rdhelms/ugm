@@ -2,8 +2,8 @@
 // flag. Spikes and falling off the bottom cost a life.
 //
 // Everything a maker draws or tunes is the game's content (content.bin, a host media), not its rules, and lenses.json
-// shows it: the palette, the tiles, what each tile is, the level, and the numbers. The rules read the content in
-// every frame, so a change to it shows at once.
+// shows it: the palette, the tiles, what each tile is, the level, the numbers, the words, and the sounds. The rules
+// read the content in every frame, so a change to it shows at once.
 //
 // Buttons (bits of `buttons`): 0 left, 1 right, 2 up (jump), 4 jump, 5 start.
 
@@ -87,12 +87,19 @@ component hop_rules {
   //            per frame), fall limit (sixteenths of a pixel per frame), the player's tile, the tile that a taken coin
   //            leaves, lives, and the colour of text
   //   LEVEL    16 rows of 20 tile numbers; numbers from 32 to 126 show the font's characters
-  mem content: u8[1432];
+  //   WORDS    7 lines of text, 20 characters each: the game's name, how to start, the status line (whose digits the
+  //            rules write), a blank line, what winning says, what losing says, and how to play again
+  //   SOUNDS   notes, each the number of semitones above C1 (0: a rest): where the jump sound starts (it rises two
+  //            semitones a frame for 12 frames), where the coin sound starts (likewise for 8 frames), and the 8 notes
+  //            of the tune at the end
+  mem content: u8[1582];
   const PALETTE: u16 = 0;
   const TILES: u16 = 48;
   const KINDS: u16 = 1072;
   const NUMBERS: u16 = 1104;
   const LEVEL: u16 = 1112;
+  const WORDS: u16 = 1432;
+  const SOUNDS: u16 = 1572;
 
   const EMPTY: u8 = 0;
   const SOLID: u8 = 1;
@@ -124,17 +131,9 @@ component hop_rules {
   reg crash: u5;           // frames left of the sound of losing a life
   reg song: u6;            // frames left of the tune at the end
   reg redraw: u4;          // the row of the level that this frame shows again
+  reg line0: u8;           // the line of WORDS that the first row of text shows
+  reg line1: u8;           // the line of WORDS that the second row of text shows
 
-  // Lines of text, 20 characters each.
-  const LINES: u8[140] = [
-    "        HOP         ",
-    "   PRESS JUMP: GO   ",
-    "COINS 00/00  LIVES 0",
-    "                    ",
-    "   YOU REACHED IT!  ",
-    "     GAME  OVER     ",
-    "  PRESS JUMP AGAIN  ",
-  ];
   const NAME: u8 = 0;
   const PRESS: u8 = 1;
   const STATUS: u8 = 2;
@@ -143,11 +142,19 @@ component hop_rules {
   const LOST: u8 = 5;
   const AGAIN: u8 = 6;
 
-  // The tune at the end: a note of NOTE_STEP for every 8 frames.
-  const TUNE: u8[8] = [48, 52, 55, 60, 0, 55, 60, 0];
 
   fn number(i: u16) -> u8 {
     return content[NUMBERS + i];
+  }
+
+  // The step of note n of NOTE_STEP (semitones above C1), or of its highest note for any n above it.
+  fn note(n: u16) -> u16 {
+    return NOTE_STEP[n < 96 ? n : 95];
+  }
+
+  // Note i of the tune at the end: one for every 6 frames of `song`.
+  fn tune(i: u16) -> u8 {
+    return content[SOUNDS + 2 + i];
   }
 
   fn kind_of(t: u8) -> u8 {
@@ -208,17 +215,17 @@ component hop_rules {
     color = colour(color_index);
 
     wave0 = SQUARE;
-    step0 = NOTE_STEP[36 + zext(12 - leap, 8) * 2];
-    volume0 = leap == 0 ? 0 : 6;
+    step0 = note(zext(content[SOUNDS], 16) + zext(12 - leap, 16) * 2);
+    volume0 = leap == 0 || content[SOUNDS] == 0 ? 0 : 6;
     wave1 = SQUARE;
-    step1 = NOTE_STEP[64 + zext(8 - chime, 8) * 2];
-    volume1 = chime;
+    step1 = note(zext(content[SOUNDS + 1], 16) + zext(8 - chime, 16) * 2);
+    volume1 = content[SOUNDS + 1] == 0 ? 0 : chime;
     wave2 = NOISE;
     step2 = 0x1000 + zext(crash, 16) * 0x200;
     volume2 = crash[4:1];
     wave3 = TRIANGLE;
-    step3 = NOTE_STEP[TUNE[(47 - zext(song, 8)) / 6]];
-    volume3 = song == 0 || TUNE[(47 - zext(song, 8)) / 6] == 0 ? 0 : 10;
+    step3 = note(zext(tune((47 - zext(song, 16)) / 6), 16));
+    volume3 = song == 0 || tune((47 - zext(song, 16)) / 6) == 0 ? 0 : 10;
   }
 
   // ----- the game, once per frame -------------------------------------------------------------------------------
@@ -262,10 +269,15 @@ component hop_rules {
     }
   }
 
-  // Writes line `which` of LINES across map row `row`.
+  // Writes line `which` of WORDS across map row `row` (0 or 1), and keeps which line that row shows.
   proc text(row: u16, which: u8) {
+    if row == 0 {
+      line0 = which;
+    } else {
+      line1 = which;
+    }
     for i: u16 in 0 .. 20 {
-      map[row * 32 + i] = zext(LINES[zext(which, 16) * 20 + i], 16);
+      map[row * 32 + i] = zext(content[WORDS + zext(which, 16) * 20 + i], 16);
     }
   }
 
@@ -275,11 +287,15 @@ component hop_rules {
     map[at + 1] = 0x30 + zext(value % 10, 16);
   }
 
-  // Shows row r of the level as it is now, below the two rows of text. One row is shown again in each frame, so a
-  // change to the content shows within 16 frames.
+  // Shows row r of the level as it is now, below the two rows of text, and with row 0 the two rows of text. One row is
+  // shown again in each frame, so a change to the content shows within 16 frames.
   proc draw(r: u16) {
     for c: u16 in 0 .. 20 {
       map[(r + 2) * 32 + c] = zext(tile_of(r * 20 + c), 16);
+    }
+    if r == 0 {
+      text(0, line0);
+      text(1, line1);
     }
     if state == PLAY {
       digits(6, coins);

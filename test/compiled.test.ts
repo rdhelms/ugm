@@ -14,6 +14,8 @@ import { wasm, wasmSupport } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import { design, inline, machineDesign, machineSources, root, sources } from './load.ts';
 import { Random, randomDescription, randomExpression, type Generated } from './random.ts';
+import { features, generatedPrograms, elaborated as generatedDesign } from '../checks/tiers.ts';
+import { roots } from '../web/roots.ts';
 
 const FRAME = 3072; // ticks per frame of the square machine
 const square = () => design('square', 'machines/square');
@@ -116,37 +118,8 @@ for (const [name, tier] of FAST) {
     }
   });
 
-  test(`single random expressions agree on the reference and ${name} tiers`, () => {
-    for (let seed = 1; seed <= 3000; seed++) {
-      const g = randomExpression(seed);
-      agree(tier, elaborated(g), g.log, g.ticks, 1, `expression seed ${seed}\n${g.text}`);
-    }
-  });
-
-  test(`random descriptions agree on the reference and ${name} tiers, tick for tick`, () => {
-    for (let seed = 1; seed <= 400; seed++) {
-      const g = randomDescription(seed);
-      agree(tier, elaborated(g), g.log, g.ticks, 1, `description seed ${seed}\n${g.text}`);
-    }
-  });
-
-  // Compared only every few ticks, so that the ticks in between run inside one call of run, where the compiled tier
-  // computes a guarded signal only in the ticks in which its guard holds (analysis.ts, guards).
-  test(`random descriptions agree on the reference and ${name} tiers, compared every 5 ticks`, () => {
-    for (let seed = 1; seed <= 400; seed++) {
-      const g = randomDescription(seed);
-      agree(tier, elaborated(g), g.log, g.ticks, 5, `description seed ${seed} (every 5 ticks)\n${g.text}`);
-    }
-  });
-
-  // Registers and memories that keep their values for some ticks, so that the closure tier's settle computes only
-  // some of the signals in each tick (closure.ts).
-  test(`random descriptions whose state changes now and then agree on the reference and ${name} tiers, tick for tick`, () => {
-    for (let seed = 1; seed <= 400; seed++) {
-      const g = randomDescription(seed, true);
-      agree(tier, elaborated(g), g.log, g.ticks, 1, `description seed ${seed} (state changes now and then)\n${g.text}`);
-    }
-  });
+  // The generated descriptions on each fast tier: checks/tiers.ts, the tier agreement check of each machine whose
+  // claims rest on a run on one tier.
 }
 
 // A machine whose tick body reads its signals only in one tick of three (after "if en == 0 { return; }"), so that
@@ -370,91 +343,6 @@ test('lockstep reports initial states that differ', () => {
   assert.deepEqual(r.state.map((x) => [x.path, x.a, x.b]), [['x', 28n, 0n]]);
 });
 
-// What a Design uses, as names such as "expr add >32" (an add of values wider than 32 bits) or "set mem part 32".
-// The width classes are those at which the compiled tier changes how it holds a value.
-function features(d: Design): Set<string> {
-  const out = new Set<string>();
-  const size = (w: number): string => (w < 32 ? '<32' : w === 32 ? '32' : '>32');
-  const home = (w: number): string => (w <= 30 ? '<=30' : w <= 32 ? '31-32' : '>32');
-  const uses = new Map<Expr, number>();
-  const expr = (e: Expr): void => {
-    uses.set(e, (uses.get(e) ?? 0) + 1);
-    out.add(`expr ${e.k === 'bin' ? e.op : e.k} ${size(e.w)}`);
-    switch (e.k) {
-      case 'reg': case 'sig': out.add(`${e.k} ${home(e.w)}`); break;
-      case 'bin':
-        if (e.op === 'shl' || e.op === 'shr' || e.op === 'sar') {
-          out.add(`shift ${e.op} ${size(e.w)} by ${e.r.k === 'const' ? 'constant' : size(e.r.w)}`);
-          if (e.r.k === 'const' && e.r.v >= BigInt(e.w)) out.add('shift by width or more');
-        }
-        if ((e.op === 'divu' || e.op === 'remu') && e.r.k === 'const' && e.r.v === 0n) out.add('division by zero');
-        if (e.op.startsWith('l') || e.op === 'eq' || e.op === 'ne') out.add(`compare ${e.op} ${size(e.l.w)}`);
-        expr(e.l);
-        expr(e.r);
-        break;
-      case 'slice': out.add(`slice ${size(e.e.w)} to ${size(e.w)}`); expr(e.e); break;
-      case 'zext': case 'sext': out.add(`${e.k} ${size(e.e.w)} to ${size(e.w)}`); expr(e.e); break;
-      case 'not': case 'neg': expr(e.e); break;
-      case 'mux': expr(e.c); expr(e.t); expr(e.f); break;
-      case 'cat': e.parts.forEach(expr); break;
-      case 'call': e.args.forEach(expr); break;
-      case 'mem': case 'table': {
-        const n = e.k === 'mem' ? d.mems[e.slot].size : d.tables[e.table].values.length;
-        out.add(`${e.k} index ${e.index.k === 'const' ? (e.index.v < BigInt(n) ? 'constant' : 'constant past the end') : size(e.index.w)}`);
-        expr(e.index);
-        break;
-      }
-      default: break;
-    }
-  };
-  const stmts = (body: Stmt[], locals: number[]): void => {
-    for (const s of body) {
-      out.add(`stmt ${s.k}`);
-      switch (s.k) {
-        case 'set': {
-          const p = s.place;
-          const pw = p.k === 'local' ? locals[p.slot] : p.k === 'reg' ? d.regs[p.slot].width : d.mems[p.slot].width;
-          out.add(`set ${p.k} ${s.lo === 0 && s.w === pw ? 'whole' : 'part'} ${p.k === 'reg' ? home(pw) : size(pw)}`);
-          if (p.k === 'mem') {
-            out.add(`set mem index ${size(p.index.w)}`);
-            expr(p.index);
-          }
-          expr(s.value);
-          break;
-        }
-        case 'if': expr(s.cond); stmts(s.then, locals); stmts(s.else, locals); break;
-        case 'match': {
-          expr(s.subject);
-          const w = s.subject.w;
-          const full = (1n << BigInt(w)) - 1n;
-          for (const a of s.arms) {
-            for (const p of a.patterns) out.add(`pattern ${p.care === 0n ? 'any' : p.care === full ? 'value' : 'some bits'} ${w <= 12 ? '<=12' : size(w)}`);
-            stmts(a.body, locals);
-          }
-          break;
-        }
-        case 'for': out.add(`for ${size(locals[s.local])}`); stmts(s.body, locals); break;
-        case 'proc': s.args.forEach(expr); break;
-        case 'return': out.add(`return ${s.value ? 'value' : 'none'}`); if (s.value) expr(s.value); break;
-      }
-    }
-  };
-  for (const c of d.comb) {
-    if (c.value.k === 'sig' || c.value.k === 'const') out.add(`comb signal equal to a ${c.value.k === 'sig' ? 'signal' : 'constant'}`);
-    expr(c.value);
-  }
-  if ([...uses.values()].some((n) => n > 1)) out.add('comb expression used twice');
-  for (const r of [...d.fns, ...d.procs]) stmts(r.body, r.locals);
-  for (const t of d.ticks) stmts(t.body, t.locals);
-  const h = d.host;
-  for (const [k, n] of [['clock', h.clock ? 1 : 0], ['video', h.video.length], ['audio', h.audio.length], ['media', h.media.length], ['save', h.save.length]] as const) {
-    if (n) out.add(`host ${k}`);
-  }
-  if (d.ticks.length > 1) out.add('instances');
-  if (d.mems.some((m) => m.init !== null)) out.add('mem initial contents');
-  return out;
-}
-
 test('the random descriptions use every construct of the language, at every width class of the compiled tier', () => {
   const seen = new Set<string>();
   for (let seed = 1; seed <= 400; seed++) for (const f of features(elaborated(randomDescription(seed)))) seen.add(f);
@@ -481,6 +369,21 @@ test('the random descriptions use every construct of the language, at every widt
     'host clock', 'host video', 'host audio', 'host media', 'host save', 'instances', 'mem initial contents',
   ];
   assert.deepEqual(expected.filter((f) => !seen.has(f)), []);
+});
+
+// Every machine's descriptions are covered by the generated descriptions (checks/tiers.ts): each construct that a root
+// of a description in machines/ uses, at each width class of the tiers, is one that some generated description uses.
+test('every construct that every root of every machine uses, at every width class, is one that the generated descriptions use', () => {
+  const covered = new Set<string>();
+  for (const p of generatedPrograms()) for (const f of features(generatedDesign(p.g))) covered.add(f);
+  const missing: string[] = [];
+  for (const dir of readdirSync(join(root, 'machines')).sort()) {
+    const own = sources(`machines/${dir}`);
+    if (own.length === 0) continue;
+    const srcs = machineSources(dir);
+    for (const r of roots(srcs, own)) for (const f of features(elaborate(srcs, r))) if (!covered.has(f)) missing.push(`machines/${dir} ${r}: ${f}`);
+  }
+  assert.deepEqual(missing, []);
 });
 
 test('the WebAssembly tier runs most random expressions and descriptions, and the PCs and consoles', () => {
@@ -533,7 +436,11 @@ for (const [name, tier] of FAST) {
   });
 }
 
-// Every component of every machine, taken as the root, from random states, with random values on its inputs. Each
+// Every component of every machine, taken as the root, from random states, with random values on its inputs. The
+// generated descriptions (checks/tiers.ts) cover every construct at every width class, but each is small; these runs
+// catch what only a machine's own description reaches: its constructs combined as it combines them, at its sizes
+// (memories of millions of elements, hundreds of registers and signals), and the tiers' handling of those (such as
+// the analyses that order and guard its signals). Each
 // is elaborated with the sources its machine needs (machineSources): its own and those of the machines it uses.
 // The compiled tier is run in lockstep with the reference interpreter, and the closure and WebAssembly tiers in
 // lockstep with the compiled tier, from the same state with the same inputs: the comparisons are of equality, so when both runs agree

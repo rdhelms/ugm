@@ -31,11 +31,27 @@
 //     CPU-CGB-C: the channel 3 tests and the tests of no one channel).
 // - cgb-acid-hell (https://github.com/mattcurrie/cgb-acid-hell, MIT licence), from the same collection: judged as
 //   cgb-acid2 is, against the reference image in the archive.
+// - From the same collection, tests judged after the emulated time that the collection gives for each
+//   (game-boy-test-roms-howto.md of each suite in the archive):
+//   - GBMicrotest (https://github.com/aappleby/GBMicrotest, MIT licence), on the DMG only (its README states it
+//     checked the tests on a DMG-CPU-08, which the collection takes as a DMG CPU B or C): each test runs for 2 frames
+//     (is_if_set_during_ime0 for 0.4 seconds) and passes when the byte at 0xFF82 is 0x01;
+//   - Hacktix's BullyGB (https://github.com/Hacktix/BullyGB, MIT licence), on the CGB only (the collection states it
+//     fails on its DMG CPU C), Strikethrough (https://github.com/Hacktix/strikethrough.gb, MIT licence) and the
+//     Scribbltests (https://github.com/Hacktix/scribbltests, MIT licence) that have a screenshot (their author
+//     verified them on an MGB and a CPU CGB D): each passes when the frame then matches the screenshot for the model
+//     in every pixel;
+//   - rtc3test (https://github.com/aaaaaa123456789/rtc3test, the Unlicense), on both models: each of its three subtests
+//     is chosen from its menu by the buttons the collection gives, pressed in turn (RTC3_SETTLE frames after the
+//     machine starts, each held for RTC3_HOLD frames and then released for as long), and passes when the frame after
+//     the subtest's time matches its screenshot for the model in every pixel.
 //
 // Each machine starts in the state its boot program leaves (Nintendo's boot program is not run), as
 // machines/dmg/dmg.ugm describes.
 
-import { elaborate, Session, sha256 } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import { sha256 } from '../src/sha256.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { decodePng, unzip, type Image } from './formats.ts';
@@ -49,7 +65,7 @@ const CGB_ACID_REFERENCE = 'https://raw.githubusercontent.com/mattcurrie/cgb-aci
 export const GBTR_RELEASE = 'v7.0';
 const GBTR = `https://github.com/c-sp/game-boy-test-roms/releases/download/${GBTR_RELEASE}/game-boy-test-roms-${GBTR_RELEASE}.zip`;
 const GBTR_SHA256 = 'b9a9d7a1075aa35a3d07c07c34974048672d8520dca9e07a50178f5860c3832c';
-const FILES = ['dmg.ugm', 'ppu.ugm', 'timer.ugm', 'apu.ugm', 'cartridge.ugm'].map((f) => `machines/dmg/${f}`)
+export const FILES = ['dmg.ugm', 'ppu.ugm', 'timer.ugm', 'apu.ugm', 'cartridge.ugm'].map((f) => `machines/dmg/${f}`)
   .concat('machines/sm83/sm83.ugm', 'machines/cgb/cgb.ugm');
 
 const FRAME = 70224; // dots in a frame
@@ -295,6 +311,111 @@ export const dmgMealybug = suiteCheck('dmg-mealybug-tearoom-tests', 'dmg', mealy
 export const cgbMealybug = suiteCheck('cgb-mealybug-tearoom-tests', 'cgb', mealybugTests);
 export const dmgSameSuite = suiteCheck('dmg-samesuite-apu', 'dmg', sameSuiteTests);
 export const cgbSameSuite = suiteCheck('cgb-samesuite-apu', 'cgb', sameSuiteTests);
+
+// Tests judged by a screenshot after the time the collection gives, for each model: Hacktix's suites.
+export const HACKTIX: Record<'dmg' | 'cgb', ScreenshotTest[]> = {
+  dmg: [
+    { rom: 'strikethrough/strikethrough.gb', screenshot: 'strikethrough/strikethrough-dmg.png', seconds: 0.5 },
+    { rom: 'scribbltests/lycscx/lycscx.gb', screenshot: 'scribbltests/lycscx/lycscx-cgb-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/lycscy/lycscy.gb', screenshot: 'scribbltests/lycscy/lycscy-cgb-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/palettely/palettely.gb', screenshot: 'scribbltests/palettely/palettely-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/scxly/scxly.gb', screenshot: 'scribbltests/scxly/scxly-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/statcount/statcount-auto.gb', screenshot: 'scribbltests/statcount/statcount_auto-cgb-dmg.png', seconds: 4.5 },
+  ],
+  cgb: [
+    { rom: 'bully/bully.gb', screenshot: 'bully/bully.png', seconds: 0.5 },
+    { rom: 'strikethrough/strikethrough.gb', screenshot: 'strikethrough/strikethrough-cgb.png', seconds: 0.5 },
+    { rom: 'scribbltests/lycscx/lycscx.gb', screenshot: 'scribbltests/lycscx/lycscx-cgb-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/lycscy/lycscy.gb', screenshot: 'scribbltests/lycscy/lycscy-cgb-dmg.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/palettely/palettely.gb', screenshot: 'scribbltests/palettely/palettely-cgb.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/scxly/scxly.gb', screenshot: 'scribbltests/scxly/scxly-cgb.png', seconds: 10 * FRAME / SECOND },
+    { rom: 'scribbltests/statcount/statcount-auto.gb', screenshot: 'scribbltests/statcount/statcount_auto-cgb-dmg.png', seconds: 4.5 },
+  ],
+};
+
+export const dmgHacktix: Check = {
+  id: 'dmg-hacktix',
+  machine: 'dmg',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'test', items: await screenshotTests(env, DMG, HACKTIX.dmg) };
+  },
+};
+
+export const cgbHacktix: Check = {
+  id: 'cgb-hacktix',
+  machine: 'cgb',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'test', items: await screenshotTests(env, CGB, HACKTIX.cgb) };
+  },
+};
+
+// rtc3test's subtests: the buttons that choose each (bits of dmg's `buttons`), its duration, and its screenshot's name.
+const RTC3_SETTLE = 30;
+const RTC3_HOLD = 5;
+const RTC3: { name: string; buttons: number[]; seconds: number }[] = [
+  { name: 'basic-tests', buttons: [0x10], seconds: 13 },
+  { name: 'range-tests', buttons: [0x08, 0x10], seconds: 8 },
+  { name: 'sub-second-writes', buttons: [0x08, 0x08, 0x10], seconds: 26 },
+];
+
+export async function rtc3test(env: CheckEnv, model: 'dmg' | 'cgb'): Promise<ItemResult[]> {
+  const fresh = await session(env, model === 'dmg' ? DMG : CGB);
+  const files = await gbtr(env);
+  const out: ItemResult[] = [];
+  for (const t of RTC3) {
+    const s = fresh();
+    s.load('cartridge', files.get('rtc3test/rtc3test.gb')!);
+    s.run(RTC3_SETTLE * FRAME);
+    for (const b of t.buttons) {
+      s.setInput('buttons', BigInt(b));
+      s.run(RTC3_HOLD * FRAME);
+      s.setInput('buttons', 0n);
+      s.run(RTC3_HOLD * FRAME);
+    }
+    let frame = null;
+    for (let k = 0; k < Math.ceil((t.seconds * SECOND) / FRAME); k++) frame = s.run(FRAME).frames.at(-1) ?? frame;
+    const screenshot = `rtc3test/rtc3test-${t.name}-${model}.png`;
+    const diffs = pixelDiffs(frame, await decodePng(files.get(screenshot)!));
+    out.push({ id: `rtc3test ${t.name}`, passed: diffs.length === 0 ? 1 : 0, total: 1, failures: diffs.length === 0 ? [] : [`${diffs.length} pixels differ from ${screenshot}; ${diffs[0]}`] });
+  }
+  return out;
+}
+
+export const dmgRtc3test: Check = {
+  id: 'dmg-rtc3test',
+  machine: 'dmg',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'test', items: await rtc3test(env, 'dmg') };
+  },
+};
+
+export const cgbRtc3test: Check = {
+  id: 'cgb-rtc3test',
+  machine: 'cgb',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'test', items: await rtc3test(env, 'cgb') };
+  },
+};
+
+// GBMicrotest's tests, each run for the time the collection gives and judged by the byte at 0xFF82.
+export async function gbmicrotest(env: CheckEnv, only?: string): Promise<ItemResult[]> {
+  const fresh = await session(env, DMG);
+  const files = await gbtr(env);
+  return romsOf(files, 'gbmicrotest/').filter((rom) => !only || rom.includes(only)).map((rom) => {
+    const s = fresh();
+    frameAfter(s, files.get(rom)!, rom.endsWith('/is_if_set_during_ime0.gb') ? Math.ceil((0.4 * SECOND) / FRAME) : 2);
+    const result = Number(s.machine.memValue(s.machine.memSlot('board.hram'), 0xff82 - 0xff80));
+    return { id: rom, passed: result === 0x01 ? 1 : 0, total: 1, failures: result === 0x01 ? [] : [`0xFF82 is ${result.toString(16).padStart(2, '0')}`] };
+  });
+}
+
+export const dmgGbmicrotest: Check = {
+  id: 'dmg-gbmicrotest',
+  machine: 'dmg',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: this.id, unit: 'test', items: await gbmicrotest(env) };
+  },
+};
 
 export const dmgMooneye: Check = {
   id: 'dmg-mooneye-test-suite',

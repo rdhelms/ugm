@@ -5,7 +5,7 @@
 // "Power Up Sequence") and Gekkio's "Game Boy: Complete Technical Reference".
 //
 // One tick is one dot: 4 194 304 per second. A machine cycle of the processor spans the ticks of phases 1, 2, 3
-// and 0: its write takes effect in the tick of phase 3, and it completes the cycle (and takes what it read) in the
+// and 0: its write takes effect in the tick of phase 3 (on the DMG, a write to the PPU's registers in phase 1), and it completes the cycle (and takes what it read) in the
 // tick of phase 0, from the state that the hardware has reached by then. The power-on state is the one that the DMG's boot program leaves when it
 // jumps to the cartridge at 0x0100 (registers A F B C D E H L SP = 01 B0 00 13 00 D8 01 4D FFFE, and the I/O
 // registers given by the Pan Docs). The boot program checks the cartridge's logo and checksum; this description
@@ -158,6 +158,7 @@ component game_boy(COLOR: u1 = 0) {
   reg dma_pending: u2; // machine cycles until a DMA started by a write to FF46 begins
   reg dma_active: u1;
   reg dma_index: u8;
+  reg logo_left: u4 = 12; // the groups of 4 logo bytes still to reach VRAM (see the PPU's logo inputs)
 
   // COLOR = 1
   reg boot_mapped: u1 = COLOR; // the boot program is mapped at 0x0000-0x00FF
@@ -215,7 +216,11 @@ component game_boy(COLOR: u1 = 0) {
 
     ppu.addr = cpu.addr;
     ppu.wdata = cpu.data;
-    ppu.write = cpu_write == 1 && (cpu.addr[15:13] == 4 || cpu.addr[15:8] == 0xFE || ppu_register(cpu.addr) == 1);
+    // a write to the PPU's registers takes effect in phase 1 on the DMG and in phase 3 on the CGB (as the Mealybug
+    // Tearoom Tests' notes give it: "Writes will take effect immediately on the DMG. On CGB and AGB devices, writes
+    // appear to take effect 2 T-cycles later"); a write to VRAM or OAM in phase 3 on both
+    ppu.write = cpu.wr == 1 && copying == 0 && ((phase == 3 && (cpu.addr[15:13] == 4 || cpu.addr[15:8] == 0xFE))
+      || (phase == (COLOR == 1 ? 3 : 1) && ppu_register(cpu.addr) == 1));
     ppu.dma_active = dma_active;
     ppu.dma_write = dma_active == 1 && ce == 1;
     ppu.dma_index = dma_index;
@@ -226,6 +231,10 @@ component game_boy(COLOR: u1 = 0) {
     ppu.hdma_write = copying == 1 && hdma_dot == 1;
     ppu.hdma_addr = hdma_dest;
     ppu.hdma_data = hdma_data;
+    ppu.logo_write = logo_left != 0;
+    ppu.logo_group = 12 - logo_left;
+    ppu.logo_bytes = cart.peek_data;
+    cart.peek = 0x104 + zext(12 - logo_left, 15) * 4;
 
     timer.addr = cpu.addr;
     timer.wdata = cpu.data;
@@ -319,6 +328,9 @@ component game_boy(COLOR: u1 = 0) {
   }
 
   tick {
+    if logo_left != 0 {
+      logo_left = logo_left - 1;
+    }
     // in double speed a machine cycle is phases 3 and 0; the processor's machine cycle waits while the VRAM DMA copies
     if copying == 0 {
       phase = double_speed == 1 ? (phase == 3 ? 0 : 3) : phase + 1;

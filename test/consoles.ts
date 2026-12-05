@@ -14,7 +14,7 @@ export function gameBoyProgram(color: boolean): Uint8Array {
   return rom;
 }
 
-// The Master System program: a 32 KiB cartridge that sets the VDP to mode 4 with the picture on (registers 0, 1, 2, 5,
+// The Master System program (which the Game Gear runs too): a 32 KiB cartridge that sets the VDP to mode 4 with the picture on (registers 0, 1, 2, 5,
 // 6, 7 and 10 by OTIR from a table at 0x20), then sets the background's horizontal scroll from the V counter, in a loop:
 // di; ld sp, 0xdff0; ld hl, 0x20; ld b, 14; ld c, 0xbf; otir; loop: in a, (0x7e); out (0xbf), a; ld a, 0x88;
 // out (0xbf), a; jr loop. The sprite table is all 0, so the VDP looks at all 64 sprites on each line.
@@ -34,6 +34,17 @@ export function colecoVisionProgram(): Uint8Array {
   const rom = new Uint8Array(0x2000);
   rom.set([0xf3, 0x31, 0x00, 0x64, 0x21, 0x20, 0x00, 0x06, 0x10, 0x0e, 0xa1, 0xed, 0xb3, 0xaf, 0xd3, 0xa1, 0x3e, 0x40, 0xd3, 0xa1, 0x3c, 0xd3, 0xa0, 0x18, 0xfb], 0);
   rom.set([0x02, 0x80, 0xc2, 0x81, 0x0e, 0x82, 0xff, 0x83, 0x03, 0x84, 0x36, 0x85, 0x07, 0x86, 0x14, 0x87], 0x20);
+  return rom;
+}
+
+// The MSX program, of this project's own, in place of the firmware (so that the speed check needs no file from
+// elsewhere): the ColecoVision's program, in a main ROM of 32 KiB, with the VDP's ports at 0x98 and 0x99 (its stack
+// pointer names no RAM; the program uses no stack).
+export function msxProgram(): Uint8Array {
+  const rom = new Uint8Array(0x8000);
+  rom.set(colecoVisionProgram());
+  for (const at of [0x0a, 0x0f, 0x13]) rom[at] = 0x99;
+  rom[0x16] = 0x98;
   return rom;
 }
 
@@ -57,6 +68,17 @@ export function atari2600Program(): Uint8Array {
   return rom;
 }
 
+// The SG-1000 program: the ColecoVision's program as a cartridge at 0x0000, with the VDP's ports at 0xBE and 0xBF and
+// its stack pointer in the RAM at 0xC000 (the program uses no stack).
+export function sg1000Program(): Uint8Array {
+  const rom = new Uint8Array(0x8000);
+  rom.set(colecoVisionProgram());
+  rom[0x03] = 0xc4;
+  for (const at of [0x0a, 0x0f, 0x13]) rom[at] = 0xbf;
+  rom[0x16] = 0xbe;
+  return rom;
+}
+
 // A console: the root and directory of its description, the ticks of one of its frames, the program its speed checks
 // load, and the media storage they load it into (`storage`, its cartridge when absent).
 export type Console = { root: string; dir: string; frame: number; program: () => Uint8Array; storage?: string };
@@ -67,6 +89,9 @@ export const CONSOLES: Console[] = [
   { root: 'cgb', dir: 'cgb', frame: 70224, program: () => gameBoyProgram(true) },
   { root: 'master_system', dir: 'master-system', frame: 59736, program: masterSystemProgram },
   { root: 'colecovision', dir: 'colecovision', frame: 59736, program: colecoVisionProgram, storage: 'bios' },
+  { root: 'msx', dir: 'msx', frame: 59736, program: msxProgram, storage: 'firmware' },
+  { root: 'sg1000', dir: 'sg1000', frame: 59736, program: sg1000Program },
+  { root: 'game_gear', dir: 'game-gear', frame: 59736, program: masterSystemProgram },
   { root: 'atari2600', dir: 'atari2600', frame: 262 * 456, program: atari2600Program },
 ];
 

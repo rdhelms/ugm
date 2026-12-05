@@ -1,24 +1,36 @@
 // The Sega 315-5124 video display processor of the Master System (machines/tms9918 with SEGA = 1), with the sound
 // generator built into it (machines/sn76489 with the Sega PSG's constants, clocked at the processor's clock).
-// REVISION = 1 gives the 315-5246 of the Master System II; PAL = 1 a PAL set's timing.
+// REVISION = 1 gives the 315-5246 of the Master System II, and REVISION = 2 the 315-5378 of the Game Gear (its VDP
+// as machines/tms9918 describes it with REVISION = 2, and its sound generator's stereo register); PAL = 1 a PAL
+// set's timing.
 //
-// Source: MAME's 315_5124.cpp (BSD-3-Clause, revision mame0270).
+// Derived from MAME's 315_5124.cpp and, for the Game Gear's stereo register, sn76496.cpp (BSD-3-Clause, revision
+// mame0270); see about.json derivedFrom.
+//
+// Evidence: checks/sega315-5124-mame.ts compares this component with MAME's 315_5124.cpp.
 //
 // Ports (`io_addr`, with `io_rd` or `io_wr` 1 in the tick of a read or a write by the processor): A7, A6 = 01: a read
 // gives the V counter (A0 = 0) or the H counter (A0 = 1), a write goes to the sound generator; A7, A6 = 10: the data
 // port (A0 = 0) and the control port (A0 = 1). `hit` is 1 when a read is the VDP's.
-component sega315_5124(REVISION: u1 = 0, PAL: u1 = 0) {
+//
+// Stereo (the Game Gear's, MAME's sn76496.cpp): `pan` is the stereo register, which the Game Gear's port 0x06 writes:
+// bits 7..4 send channels 3..0 to `left`, bits 3..0 send them to `right`; each output is the negated sum of the
+// channels it is sent, as `level` is the negated sum of all four.
+component sega315_5124(REVISION: u2 = 0, PAL: u1 = 0) {
   in io_addr: u8;
   in io_rd: u1;
   in io_wr: u1;
   in din: u8;
   in th: u1;          // the TH inputs of the controller ports, ANDed: a rise latches the H counter
+  in pan: u8;
   out dout: u8;
   out hit: u1;
   out int: u1;
   out frame: u1;
   out strobe: u1;     // the sound generator's
   out level: u16;
+  out left: u16;
+  out right: u16;
 
   inst core: tms9918(SEGA = 1, REVISION = REVISION, PAL = PAL);
   inst psg: sn76489(FEEDBACK = 0x8000, TAP1 = 0x01, TAP2 = 0x08, ZERO = 0, NEGATE = 1, LATCHED = 0);
@@ -39,5 +51,9 @@ component sega315_5124(REVISION: u1 = 0, PAL: u1 = 0) {
     psg.din = din;
     strobe = psg.strobe;
     level = psg.level;
+    left = 0 - ((pan[4] == 1 ? psg.voice0 : 16'd0) + (pan[5] == 1 ? psg.voice1 : 16'd0)
+      + (pan[6] == 1 ? psg.voice2 : 16'd0) + (pan[7] == 1 ? psg.voice3 : 16'd0));
+    right = 0 - ((pan[0] == 1 ? psg.voice0 : 16'd0) + (pan[1] == 1 ? psg.voice1 : 16'd0)
+      + (pan[2] == 1 ? psg.voice2 : 16'd0) + (pan[3] == 1 ? psg.voice3 : 16'd0));
   }
 }

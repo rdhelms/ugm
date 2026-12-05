@@ -1,7 +1,9 @@
 // Runs the interrupt tests of floooh/chips-test (tests/z80-int.c, MIT licence) against machines/z80. The file is
 // C: each UTEST builds a program in a 64 KiB memory, then ticks a Z80 one T-state at a time, sets and clears the
 // INT and NMI pins between ticks, and asserts the bus and the registers after ticks. This check reads that file at
-// a fixed revision and runs each UTEST on the z80_bench machine, with its statements interpreted as follows.
+// a fixed revision and runs each UTEST on the z80_bench machine on the closure tier, the fastest tier on it as
+// measured (the other tiers agree with it by the machine's tier agreement check, checks/tiers.ts), with its
+// statements interpreted as follows.
 //
 // - Its z80_init gives every register 0 except AF, BC, DE, HL, their alternates, IX, IY, SP and WZ, which are
 //   0xFFFF; the first tick starts the first opcode fetch at address 0.
@@ -22,10 +24,9 @@
 //   bus); assertions about it are not checked, and are not counted.
 // The unit of the result is the UTEST: it passes when every assertion it makes holds.
 
-import { elaborate, interpreter, type Executor, type Tier } from '../src/index.ts';
-import { compiled } from '../src/compile.ts';
+import { elaborate } from '../src/elaborate.ts';
+import type { Executor, Tier } from '../src/executor.ts';
 import { closures } from '../src/closure.ts';
-import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const CHIPS_TEST_REVISION = '66e33887371ef7b2e4daa21e8e0902f676d0b72a';
@@ -449,7 +450,7 @@ class Run {
 }
 
 const runs = new WeakMap<CheckEnv, Promise<Map<string, ItemResult[]>>>();
-const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]];
+const TIERS: [string, Tier][] = [['closure', closures]];
 
 function testRun(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
   let r = runs.get(env);
@@ -476,42 +477,11 @@ async function runTests(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
   return out;
 }
 
-// The tests on the reference interpreter: the evidence that the description matches them.
+// The tests on the closure tier: the evidence that the description matches them.
 export const z80Interrupts: Check = {
   id: 'z80-chips-test-interrupts',
   machine: 'z80',
-  sharedRun: 'z80-chips-test-interrupts',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'test', items: (await testRun(env)).get('reference')! };
-  },
-};
-
-// The same tests on the compiled tier (src/compile.ts).
-export const z80InterruptsCompiled: Check = {
-  id: 'z80-chips-test-interrupts-compiled',
-  machine: 'z80',
-  sharedRun: 'z80-chips-test-interrupts',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'test', items: (await testRun(env)).get('compiled')! };
-  },
-};
-
-// The same tests on the closure tier (src/closure.ts).
-export const z80InterruptsClosure: Check = {
-  id: 'z80-chips-test-interrupts-closure',
-  machine: 'z80',
-  sharedRun: 'z80-chips-test-interrupts',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: this.id, unit: 'test', items: (await testRun(env)).get('closure')! };
-  },
-};
-
-// The same tests on the WebAssembly tier (src/wasm.ts).
-export const z80InterruptsWasm: Check = {
-  id: 'z80-chips-test-interrupts-wasm',
-  machine: 'z80',
-  sharedRun: 'z80-chips-test-interrupts',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'test', items: (await testRun(env)).get('wasm')! };
   },
 };

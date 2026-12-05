@@ -21,7 +21,8 @@ type Env = {
   tables: I.Table[];
   fns: (I.Routine & { run?: Exec })[];
   procs: (I.Routine & { run?: Exec })[];
-  writes: { on: boolean; mems: Set<number>[] }; // when on: the elements written in each memory
+  // when on: the elements written in each memory; always: how many writes each memory has taken (copyMemory)
+  writes: { on: boolean; mems: Set<number>[]; counts: number[] };
 };
 
 function toSigned(v: bigint, w: number): bigint {
@@ -161,6 +162,8 @@ function stmt(s: I.Stmt, env: Env): Exec {
         const index = expr(p.index, env);
         const writes = env.writes;
         const written = writes.mems[p.slot];
+        const counts = writes.counts;
+        const slot = p.slot;
         // A write past the end changes nothing.
         return (f) => {
           const i = index(f);
@@ -168,6 +171,7 @@ function stmt(s: I.Stmt, env: Env): Exec {
           if (i < size) {
             const n = Number(i);
             cells[n] = (cells[n] & ~field) | (v << lo);
+            counts[slot]++;
             if (writes.on) written.add(n);
           }
           return false;
@@ -249,7 +253,7 @@ function compileRoutines(env: Env): void {
 
 // The value of an expression that reads no state, no signals, and no locals.
 export function evaluateConstant(e: I.Expr, tables: I.Table[]): bigint {
-  const env: Env = { regs: [], mems: [], sigs: [], tables, fns: [], procs: [], writes: { on: false, mems: [] } };
+  const env: Env = { regs: [], mems: [], sigs: [], tables, fns: [], procs: [], writes: { on: false, mems: [], counts: [] } };
   return expr(e, env)([0n]);
 }
 
@@ -258,7 +262,7 @@ export function evaluateConstant(e: I.Expr, tables: I.Table[]): bigint {
 export class Machine implements Executor, RecordsWrites {
   readonly design: I.Design;
   readonly regs: bigint[];
-  readonly mems: bigint[][];
+  readonly mems: bigint[][]; // written from outside only through setMemValue and writeMemory, which count writes
   readonly sigs: bigint[];
   private readonly env: Env;
   private readonly combs: { slot: number; value: Eval }[];
@@ -276,7 +280,7 @@ export class Machine implements Executor, RecordsWrites {
       tables: design.tables,
       fns: design.fns.map((r) => ({ ...r })),
       procs: design.procs.map((r) => ({ ...r })),
-      writes: { on: false, mems: design.mems.map(() => new Set<number>()) },
+      writes: { on: false, mems: design.mems.map(() => new Set<number>()), counts: design.mems.map(() => 0) },
     };
     this.env = env;
     compileRoutines(env);
@@ -354,16 +358,34 @@ export class Machine implements Executor, RecordsWrites {
 
   setMemValue(slot: number, index: number, value: bigint): void {
     this.mems[slot][index] = value;
+    this.env.writes.counts[slot]++;
   }
+
+  // The elements of each memory of more than 2^20 elements (a disk, say) as numbers, as copyMemory last made them, and the count of writes the memory
+  // had taken then: while no write has come since, a copy is made from them rather than from each element again.
+  private readonly copies = new Map<number, { count: number; cells: Uint32Array }>();
 
   copyMemory(slot: number, into: Uint32Array): void {
     const cells = this.mems[slot];
-    for (let i = 0, n = Math.min(cells.length, into.length); i < n; i++) into[i] = Number(cells[i]);
+    const n = Math.min(cells.length, into.length);
+    if (cells.length <= 1 << 20) {
+      for (let i = 0; i < n; i++) into[i] = Number(cells[i]);
+      return;
+    }
+    const count = this.env.writes.counts[slot];
+    let copy = this.copies.get(slot);
+    if (!copy || copy.count !== count) {
+      copy = { count, cells: copy?.cells ?? new Uint32Array(cells.length) };
+      for (let i = 0; i < cells.length; i++) copy.cells[i] = Number(cells[i]);
+      this.copies.set(slot, copy);
+    }
+    into.set(copy.cells.subarray(0, n));
   }
 
   writeMemory(slot: number, from: Uint32Array): void {
     const cells = this.mems[slot];
     for (let i = 0, n = Math.min(cells.length, from.length); i < n; i++) cells[i] = from[i] === 0 ? 0n : BigInt(from[i]);
+    this.env.writes.counts[slot]++;
   }
 
   signalValue(slot: number): bigint {
@@ -440,7 +462,7 @@ export function evaluatorFor(x: Executor, e: I.Expr, tables: I.Table[]): () => b
   const mems = x.design.mems.map((m, slot) =>
     new Proxy<bigint[]>([], { get: (_t, k) => (k === 'length' ? m.size : x.memValue(slot, Number(k))) }),
   );
-  const env: Env = { regs, mems, sigs, tables, fns: [], procs: [], writes: { on: false, mems: [] } };
+  const env: Env = { regs, mems, sigs, tables, fns: [], procs: [], writes: { on: false, mems: [], counts: [] } };
   const f = expr(e, env);
   const none: Frame = [0n];
   return () => {

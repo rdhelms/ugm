@@ -26,7 +26,8 @@
 // The units are the test functions that state at least one expected value; each stated value is one case. A test
 // function whose statements this interpreter does not know fails the check with an error rather than being skipped.
 
-import { elaborate, Session, type Source } from '../src/index.ts';
+import { elaborate, type Source } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const REVISION = '4bac7fa00e10f958d5232861f6be68be44fbd3b2';

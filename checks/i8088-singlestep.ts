@@ -1,5 +1,6 @@
 // Reruns the SingleStepTests 8088 corpus, version 2 (https://github.com/SingleStepTests/8088, MIT licence),
-// against machines/i8088 on the reference interpreter. The publisher recorded every case from an AMD D8088 of 1982
+// against machines/i8088 on the WebAssembly tier, the fastest tier on it as measured (the other tiers agree with it by
+// the machine's tier agreement check, checks/tiers.ts). The publisher recorded every case from an AMD D8088 of 1982
 // running in maximum mode. Each corpus file holds the cases of one opcode, or of one operation (the reg field of
 // the ModR/M byte) of a group opcode; a case gives the registers and memory before one instruction, the bus in
 // every cycle of it, and the registers and memory it changed. Compared here: every register and every memory byte
@@ -11,15 +12,14 @@
 // case holds); the publisher's note that per-cycle validation alone needs the queue is followed. A case ends when
 // the description says that the instruction is done.
 
-import { elaborate, interpreter, type Executor, type Tier } from '../src/index.ts';
-import { compiled } from '../src/compile.ts';
-import { closures } from '../src/closure.ts';
+import { elaborate } from '../src/elaborate.ts';
+import type { Executor, Tier } from '../src/executor.ts';
 import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, runOnce, unitsOfRun, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = 'a5ac055e1fc4a264ee0b60d96bd94d47d373a067';
-const FILES = ['machines/i8088/i8088.ugm', 'machines/i8088/bench.ugm'];
+export const FILES = ['machines/i8088/i8088.ugm', 'machines/i8088/bench.ugm'];
 const BASE = `https://raw.githubusercontent.com/SingleStepTests/8088/${CORPUS_REVISION}/v2`;
 const MAX_TICKS = 40000;
 
@@ -106,8 +106,7 @@ class Bench {
   }
 }
 
-// Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
-const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]];
+const TIERS: [string, Tier][] = [['wasm', wasm]];
 const corpusRun = runOnce((env, units) => runCorpus(env, units));
 
 const metadata = async (env: CheckEnv): Promise<Metadata> => JSON.parse(new TextDecoder().decode(await env.fetch(`${BASE}/metadata.json`))) as Metadata;
@@ -147,44 +146,10 @@ export async function runCorpus(env: CheckEnv, only?: readonly string[], tiers: 
   return new Map(benches.map((b) => [b.name, b.items]));
 }
 
-// The corpus on the reference interpreter: the evidence that the description matches the original.
+// The corpus on the WebAssembly tier: the evidence that the description matches the original.
 export const i8088SingleStep: Check = {
   id: 'i8088-singlesteptests',
   machine: 'i8088',
-  sharedRun: 'i8088-singlesteptests',
-  divide,
-  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('reference')! };
-  },
-};
-
-// The same corpus on the compiled tier (src/compile.ts).
-export const i8088SingleStepCompiled: Check = {
-  id: 'i8088-singlesteptests-compiled',
-  machine: 'i8088',
-  sharedRun: 'i8088-singlesteptests',
-  divide,
-  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('compiled')! };
-  },
-};
-
-// The same corpus on the closure tier (src/closure.ts).
-export const i8088SingleStepClosure: Check = {
-  id: 'i8088-singlesteptests-closure',
-  machine: 'i8088',
-  sharedRun: 'i8088-singlesteptests',
-  divide,
-  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('closure')! };
-  },
-};
-
-// The same corpus on the WebAssembly tier (src/wasm.ts).
-export const i8088SingleStepWasm: Check = {
-  id: 'i8088-singlesteptests-wasm',
-  machine: 'i8088',
-  sharedRun: 'i8088-singlesteptests',
   divide,
   async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
     return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('wasm')! };

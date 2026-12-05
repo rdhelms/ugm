@@ -4,17 +4,19 @@
 // UGM's own: the runs below (byte writes among runs of steps), each with the SHA-256 of what MAME's code gives for it,
 // driven by test/sn76489-oracle.cpp: the output after each step, 16-bit little-endian two's complement.
 // test/sn76489.test.ts compiles MAME's file at that revision (fetched at test time, never stored here) and requires
-// that it gives exactly these hashes. The check runs each run on every tier and requires the same bytes. The unit of
-// the result is one run of one variant.
+// that it gives exactly these hashes. The check runs each run on the WebAssembly tier, the fastest tier on it as
+// measured (the other tiers agree with it by the machine's tier agreement check, checks/tiers.ts). The unit of the
+// result is one run of one variant.
 
-import { elaborate, Session, sha256, interpreter, type Tier } from '../src/index.ts';
-import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
-import { compiled } from '../src/compile.ts';
-import { closures } from '../src/closure.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import { sha256 } from '../src/sha256.ts';
+import type { Tier } from '../src/executor.ts';
 import { wasm } from '../src/wasm.ts';
+import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const MAME_REVISION = 'mame0270';
-const FILES = ['machines/sn76489/sn76489.ugm', 'machines/sn76489/bench.ugm'];
+export const FILES = ['machines/sn76489/sn76489.ugm', 'machines/sn76489/bench.ugm'];
 
 // A run: a byte written (as [byte]) or a run of steps (a count).
 export type Command = [number] | number;
@@ -152,7 +154,4 @@ const tierCheck = (id: string, tier: Tier): Check => ({
   },
 });
 
-export const sn76489Mame = tierCheck('sn76489-mame', interpreter);
-export const sn76489MameCompiled = tierCheck('sn76489-mame-compiled', compiled);
-export const sn76489MameClosure = tierCheck('sn76489-mame-closure', closures);
-export const sn76489MameWasm = tierCheck('sn76489-mame-wasm', wasm);
+export const sn76489Mame = tierCheck('sn76489-mame', wasm);

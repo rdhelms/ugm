@@ -17,7 +17,8 @@
 //   8088 found               the screen shows "CPU [ 8088 ]"
 //   2 floppy drives found    the screen shows "FDD [ 2 ]"
 
-import { elaborate, Session } from '../src/index.ts';
+import { elaborate, type Source } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { compiled } from '../src/compile.ts';
 import { sha256 } from '../src/sha256.ts';
@@ -58,13 +59,18 @@ function screen(s: Session): string[] {
   }).join('').trimEnd());
 }
 
-export async function glabiosPost(env: CheckEnv): Promise<ItemResult[]> {
-  const rom = await env.fetch(GLABIOS);
-  if (sha256(rom) !== GLABIOS_SHA256) throw new Error('GLaBIOS: the file fetched is not the release this check was written for');
+// The sources of the PC (machines/ibmpc and the directories it uses).
+export async function ibmpcSources(env: CheckEnv): Promise<Source[]> {
   const dirs = await Promise.all(Object.entries(DIRS).map(async ([name, files]) => ({
     name, sources: await Promise.all(files.map(async (f) => ({ file: `machines/${name}/${f}`, text: await env.text(`machines/${name}/${f}`) }))),
   })));
-  const sources = sourcesFor(dirs, 'ibmpc');
+  return sourcesFor(dirs, 'ibmpc');
+}
+
+export async function glabiosPost(env: CheckEnv): Promise<ItemResult[]> {
+  const rom = await env.fetch(GLABIOS);
+  if (sha256(rom) !== GLABIOS_SHA256) throw new Error('GLaBIOS: the file fetched is not the release this check was written for');
+  const sources = await ibmpcSources(env);
   const s = new Session(elaborate(sources, 'ibm_pc_xt'), compiled);
   s.load('bios', rom);
   const disk = new Uint8Array(737280);

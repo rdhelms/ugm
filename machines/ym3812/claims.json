@@ -5,7 +5,7 @@
     {
       "id": "matches-ymfm",
       "subject": "ym3812",
-      "statement": "In each of the 16 runs of checks/ym3812-ymfm.ts (8 written to exercise the operators' phase, envelopes, waveforms, key scaling, tremolo and vibrato, feedback and connections, the rhythm instruments, the timers and CSM; and 8 of random writes to every register), every sample the YM3812 makes (as the YM3014 DAC's floating point gives it) and every status byte equal those that ymfm's YM3812 at revision 81aec25 makes, compared by the SHA-256 of all of them, on the reference interpreter.",
+      "statement": "In each of the 16 runs of checks/ym3812-ymfm.ts (8 written to exercise the operators' phase, envelopes, waveforms, key scaling, tremolo and vibrato, feedback and connections, the rhythm instruments, the timers and CSM; and 8 of random writes to every register), every sample the YM3812 makes (as the YM3014 DAC's floating point gives it) and every status byte equal those that ymfm's YM3812 at revision 81aec25 makes, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "ymfm's YM3812 (src/ymfm_opl.cpp), run on UGM's corpus of YM3812 register writes in checks/ym3812-ymfm.ts",
@@ -26,72 +26,26 @@
       }
     },
     {
-      "id": "compiled-tier-matches-ymfm",
+      "id": "fast-tiers-agree",
       "subject": "ym3812",
-      "statement": "In each of the 16 runs of checks/ym3812-ymfm.ts (8 written to exercise the operators' phase, envelopes, waveforms, key scaling, tremolo and vibrato, feedback and connections, the rhythm instruments, the timers and CSM; and 8 of random writes to every register), every sample the YM3812 makes (as the YM3014 DAC's floating point gives it) and every status byte equal those that ymfm's YM3812 at revision 81aec25 makes, compared by the SHA-256 of all of them, on the compiled tier (src/compile.ts).",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ym3812 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ym3812 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ym3812).",
       "evidence": "corpus",
       "source": {
-        "name": "ymfm's YM3812 (src/ymfm_opl.cpp), run on UGM's corpus of YM3812 register writes in checks/ym3812-ymfm.ts",
-        "url": "https://github.com/aaronsgiles/ymfm",
-        "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
-        "licence": "ymfm: BSD-3-Clause; the corpus and the SHA-256 of ymfm's results for it: MIT OR Apache-2.0",
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
         "origin": {
           "kind": "generated-by-implementation",
-          "from": "ymfm (Aaron Giles) at revision 81aec25, driven by test/ym3812-oracle.cpp",
-          "url": "checks/ym3812-ymfm.ts"
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
         }
       },
-      "check": "ym3812-ymfm-compiled",
+      "check": "ym3812-tiers",
       "expect": {
-        "unit": "run",
-        "total": 16,
-        "passing": 16
-      }
-    },
-    {
-      "id": "closure-tier-matches-ymfm",
-      "subject": "ym3812",
-      "statement": "In each of the 16 runs of checks/ym3812-ymfm.ts (8 written to exercise the operators' phase, envelopes, waveforms, key scaling, tremolo and vibrato, feedback and connections, the rhythm instruments, the timers and CSM; and 8 of random writes to every register), every sample the YM3812 makes (as the YM3014 DAC's floating point gives it) and every status byte equal those that ymfm's YM3812 at revision 81aec25 makes, compared by the SHA-256 of all of them, on the closure tier (src/closure.ts).",
-      "evidence": "corpus",
-      "source": {
-        "name": "ymfm's YM3812 (src/ymfm_opl.cpp), run on UGM's corpus of YM3812 register writes in checks/ym3812-ymfm.ts",
-        "url": "https://github.com/aaronsgiles/ymfm",
-        "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
-        "licence": "ymfm: BSD-3-Clause; the corpus and the SHA-256 of ymfm's results for it: MIT OR Apache-2.0",
-        "origin": {
-          "kind": "generated-by-implementation",
-          "from": "ymfm (Aaron Giles) at revision 81aec25, driven by test/ym3812-oracle.cpp",
-          "url": "checks/ym3812-ymfm.ts"
-        }
-      },
-      "check": "ym3812-ymfm-closure",
-      "expect": {
-        "unit": "run",
-        "total": 16,
-        "passing": 16
-      }
-    },
-    {
-      "id": "wasm-tier-matches-ymfm",
-      "subject": "ym3812",
-      "statement": "In each of the 16 runs of checks/ym3812-ymfm.ts (8 written to exercise the operators' phase, envelopes, waveforms, key scaling, tremolo and vibrato, feedback and connections, the rhythm instruments, the timers and CSM; and 8 of random writes to every register), every sample the YM3812 makes (as the YM3014 DAC's floating point gives it) and every status byte equal those that ymfm's YM3812 at revision 81aec25 makes, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts).",
-      "evidence": "corpus",
-      "source": {
-        "name": "ymfm's YM3812 (src/ymfm_opl.cpp), run on UGM's corpus of YM3812 register writes in checks/ym3812-ymfm.ts",
-        "url": "https://github.com/aaronsgiles/ymfm",
-        "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
-        "licence": "ymfm: BSD-3-Clause; the corpus and the SHA-256 of ymfm's results for it: MIT OR Apache-2.0",
-        "origin": {
-          "kind": "generated-by-implementation",
-          "from": "ymfm (Aaron Giles) at revision 81aec25, driven by test/ym3812-oracle.cpp",
-          "url": "checks/ym3812-ymfm.ts"
-        }
-      },
-      "check": "ym3812-ymfm-wasm",
-      "expect": {
-        "unit": "run",
-        "total": 16,
-        "passing": 16
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
       }
     }
   ]

@@ -1,20 +1,21 @@
 // Reruns the SingleStepTests 65x02 corpus (https://github.com/SingleStepTests/65x02, MIT licence) for the NMOS
-// 6502 against both descriptions in machines/mos6502 on the reference interpreter. Each case gives the processor
-// registers and the RAM before and after one instruction, and the address, data and direction of every bus cycle.
-// The bus-cycle description (mos6502_bench) is compared on every bus cycle and on the final state; the
-// instruction-level description (mos6502_isa), which has no bus cycles, on the final state. The bus-cycle
-// description also runs on the compiled tier (src/compile.ts), compared in the same way. The unit of each result is
-// the opcode: an opcode passes when all of its cases pass.
+// 6502 against both descriptions in machines/mos6502. Each case gives the processor registers and the RAM before and
+// after one instruction, and the address, data and direction of every bus cycle. The bus-cycle description
+// (mos6502_bench) runs on the compiled tier, the fastest tier on it as measured (the other tiers agree with it by the
+// machine's tier agreement check, checks/tiers.ts), and is compared on every bus cycle and on the final state; the
+// instruction-level description (mos6502_isa), which has no bus cycles, runs on the reference interpreter and is
+// compared on the final state. The unit of each result is the opcode: an opcode passes when all of its cases pass.
 
-import { elaborate, interpreter, type Design, type Executor, type Tier } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { interpreter } from '../src/interpret.ts';
+import type { Design } from '../src/ir.ts';
+import type { Executor, Tier } from '../src/executor.ts';
 import { compiled } from '../src/compile.ts';
-import { closures } from '../src/closure.ts';
-import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, runOnce, unitsOfRun, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = '2f6980a2d95757486c7bee24355c360e40e2a224';
-const FILES = ['machines/mos6502/mos6502.ugm', 'machines/mos6502/bench.ugm', 'machines/mos6502/isa.ugm'];
+export const FILES = ['machines/mos6502/mos6502.ugm', 'machines/mos6502/bench.ugm', 'machines/mos6502/isa.ugm'];
 const JAM = new Set([0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xb2, 0xd2, 0xf2]); // opcodes that stop the processor
 
 type State = { pc: number; s: number; a: number; x: number; y: number; p: number; ram: [number, number][] };
@@ -23,11 +24,10 @@ type Case = { name: string; initial: State; final: State; cycles: [number, numbe
 const hex = (op: number): string => op.toString(16).padStart(2, '0');
 const url = (op: number): string => `https://raw.githubusercontent.com/SingleStepTests/65x02/${CORPUS_REVISION}/6502/v1/${hex(op)}.json`;
 
-type Level = 'cycles' | 'instructions' | 'compiled' | 'closure' | 'wasm';
+type Level = 'cycles' | 'instructions';
 type Run = Record<Level, ItemResult[]> & { ms: Record<Level, number> };
 
-// Both descriptions, and the bus-cycle one on the compiled tier, run in one pass over the corpus, so that each corpus
-// file is parsed once.
+// Both descriptions run in one pass over the corpus, so that each corpus file is parsed once.
 const corpusRun = runOnce(runCorpus);
 // The opcodes of the corpus, one file each, as their items name them.
 const OPCODES = Array.from({ length: 256 }, (_, op) => hex(op));
@@ -46,11 +46,11 @@ async function runCorpus(env: CheckEnv, only?: readonly string[]): Promise<Run> 
   };
   await Promise.all(Array.from({ length: 8 }, fetchAll));
   const bench = elaborate(sources, 'mos6502_bench');
-  const benches = { cycles: new Bench(bench, interpreter), instructions: new IsaBench(elaborate(sources, 'mos6502_isa')), compiled: new Bench(bench, compiled), closure: new Bench(bench, closures), wasm: new Bench(bench, wasm) };
-  const run: Run = { cycles: [], instructions: [], compiled: [], closure: [], wasm: [], ms: { cycles: 0, instructions: 0, compiled: 0, closure: 0, wasm: 0 } };
+  const benches = { cycles: new Bench(bench, compiled), instructions: new IsaBench(elaborate(sources, 'mos6502_isa')) };
+  const run: Run = { cycles: [], instructions: [], ms: { cycles: 0, instructions: 0 } };
   for (const op of ops) {
     const cases = JSON.parse(new TextDecoder().decode(await env.fetch(url(op)))) as Case[];
-    for (const level of ['cycles', 'instructions', 'compiled', 'closure', 'wasm'] as const) {
+    for (const level of ['cycles', 'instructions'] as const) {
       const item: ItemResult = { id: hex(op), passed: 0, total: cases.length, failures: [] };
       const start = performance.now();
       for (const c of cases) {
@@ -70,7 +70,7 @@ async function times(env: CheckEnv, units?: readonly string[]): Promise<string[]
   const { cycles, instructions } = (await corpusRun(env, units)).ms;
   const over = units ? `${units.length} of the corpus' ${OPCODES.length} opcodes` : 'the corpus';
   return [
-    `bus-cycle description: ${(cycles / 1000).toFixed(1)} s for ${over}; instruction-level description: ${(instructions / 1000).toFixed(1)} s (${(cycles / instructions).toFixed(1)} times as fast)`,
+    `bus-cycle description on the compiled tier: ${(cycles / 1000).toFixed(1)} s for ${over}; instruction-level description on the reference interpreter: ${(instructions / 1000).toFixed(1)} s`,
   ];
 }
 
@@ -95,35 +95,8 @@ export const mos6502IsaSingleStep: Check = {
   notes: times,
 };
 
-export const mos6502SingleStepCompiled: Check = {
-  id: 'mos6502-singlesteptests-compiled',
-  machine: 'mos6502',
-  sharedRun: 'mos6502-singlesteptests',
-  divide,
-  async run(env, units) {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).compiled };
-  },
-};
 
-export const mos6502SingleStepClosure: Check = {
-  id: 'mos6502-singlesteptests-closure',
-  machine: 'mos6502',
-  sharedRun: 'mos6502-singlesteptests',
-  divide,
-  async run(env, units) {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).closure };
-  },
-};
 
-export const mos6502SingleStepWasm: Check = {
-  id: 'mos6502-singlesteptests-wasm',
-  machine: 'mos6502',
-  sharedRun: 'mos6502-singlesteptests',
-  divide,
-  async run(env, units) {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).wasm };
-  },
-};
 
 // The corpus' registers as registers of each description. Bits 5 and 4 of P are not stored in the processor (they
 // exist only in the copies that PHP, BRK and interrupts push, which the bus cycles check), so P is set and

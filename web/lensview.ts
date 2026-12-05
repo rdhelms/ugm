@@ -35,7 +35,7 @@ type ArrayLayout = Extract<Layout, { array: number }>;
 
 const width = (l: NumberLayout): number => ('uint' in l ? l.uint : l.bits.length);
 const isNumber = (l: Layout): l is NumberLayout => 'uint' in l || 'bits' in l;
-const isLeaf = (l: Layout): boolean => isNumber(l) || 'enum' in l || 'rgb' in l;
+const isLeaf = (l: Layout): boolean => isNumber(l) || 'enum' in l || 'rgb' in l || 'text' in l;
 const isGrid = (l: Layout): l is ArrayLayout & { of: ArrayLayout } => 'array' in l && 'array' in l.of && isLeaf(l.of.of);
 const leafCount = (l: Layout): number =>
   isLeaf(l) ? 1 : 'array' in l ? l.array * leafCount(l.of) : 'record' in l ? l.record.reduce((n, f) => n + leafCount(f.of), 0) : 1;
@@ -137,6 +137,8 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
   // The values a person paints a leaf with, or null when the leaf has too many possible values to paint.
   const choices = (l: Layout): Choice[] | null => {
     if ('enum' in l) {
+      // More symbols than a palette of 2^PAINT_BITS brushes shows well are chosen one value at a time, from a list.
+      if (Object.keys(l.names).length > 2 ** PAINT_BITS) return null;
       const named = Object.entries(l.names).sort(([a], [b]) => Number(a) - Number(b));
       const short = shortLabels(named.map(([, sym]) => sym));
       return named.map(([, sym], i) => ({ value: sym, label: sym, colour: i, short: short[i], picture: null, rgb: null }));
@@ -313,6 +315,22 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
       };
       mark(sel);
       return sel;
+    }
+    if ('text' in l) {
+      // A line of text: what is typed is kept as the characters it shows, up to the layout's length.
+      const input = el('input', 'lens-input lens-text');
+      input.type = 'text';
+      input.spellcheck = false;
+      input.maxLength = l.text;
+      input.size = Math.min(l.text, 40);
+      input.title = `${path.join('.')} · ${l.text} characters`;
+      input.value = (v as string).replace(/ +$/, '');
+      input.oninput = () => {
+        update(path, input.value.padEnd(l.text, ' '));
+        mark(input);
+      };
+      mark(input);
+      return input;
     }
     if ('rgb' in l) {
       // A colour picker holds 8 bits for each of red, green and blue; other widths are scaled to and from them.

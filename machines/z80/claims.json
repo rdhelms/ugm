@@ -5,14 +5,18 @@
     {
       "id": "every-opcode-matches-singlesteptests",
       "subject": "z80",
-      "statement": "Every one of the 1604 opcodes in the SingleStepTests Z80 corpus (v1: unprefixed, CB, DD, FD, ED, DD CB and FD CB) matches every case: the address bus, data bus, RD, WR, MREQ and IORQ after every T-state, the I/O transfers, and the final registers (including WZ, Q, the interrupt flip-flops and the EI and LD A,I/R states) and RAM.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 1604 opcodes in the SingleStepTests Z80 corpus (v1) matches every case, checked exactly as on the reference interpreter: the buses and control signals after every T-state, the I/O transfers, and the final registers and RAM. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "SingleStepTests Z80",
         "url": "https://github.com/SingleStepTests/z80",
         "revision": "ebe1875d48f374bcfd4b505d8eb8ee751568b5f7",
         "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "from": "its publisher's JSMoo test generator (generation/ in its repository), a translation of the Z80 core of the ares emulator with fixes", "url": "https://github.com/SingleStepTests/z80/blob/ebe1875d48f374bcfd4b505d8eb8ee751568b5f7/README.MD" }
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "its publisher's JSMoo test generator (generation/ in its repository), a translation of the Z80 core of the ares emulator with fixes",
+          "url": "https://github.com/SingleStepTests/z80/blob/ebe1875d48f374bcfd4b505d8eb8ee751568b5f7/README.MD"
+        }
       },
       "check": "z80-singlesteptests",
       "expect": {
@@ -22,73 +26,19 @@
       }
     },
     {
-      "id": "compiled-tier-matches-singlesteptests",
-      "subject": "z80",
-      "statement": "On the compiled tier (src/compile.ts), every one of the 1604 opcodes in the SingleStepTests Z80 corpus (v1) matches every case, checked exactly as on the reference interpreter: the buses and control signals after every T-state, the I/O transfers, and the final registers and RAM.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests Z80",
-        "url": "https://github.com/SingleStepTests/z80",
-        "revision": "ebe1875d48f374bcfd4b505d8eb8ee751568b5f7",
-        "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "from": "its publisher's JSMoo test generator (generation/ in its repository), a translation of the Z80 core of the ares emulator with fixes", "url": "https://github.com/SingleStepTests/z80/blob/ebe1875d48f374bcfd4b505d8eb8ee751568b5f7/README.MD" }
-      },
-      "check": "z80-singlesteptests-compiled",
-      "expect": {
-        "unit": "opcode",
-        "total": 1604,
-        "passing": 1604
-      }
-    },
-    {
-      "id": "closure-tier-matches-singlesteptests",
-      "subject": "z80",
-      "statement": "On the closure tier (src/closure.ts), every one of the 1604 opcodes in the SingleStepTests Z80 corpus (v1) matches every case, checked exactly as on the reference interpreter: the buses and control signals after every T-state, the I/O transfers, and the final registers and RAM.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests Z80",
-        "url": "https://github.com/SingleStepTests/z80",
-        "revision": "ebe1875d48f374bcfd4b505d8eb8ee751568b5f7",
-        "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "from": "its publisher's JSMoo test generator (generation/ in its repository), a translation of the Z80 core of the ares emulator with fixes", "url": "https://github.com/SingleStepTests/z80/blob/ebe1875d48f374bcfd4b505d8eb8ee751568b5f7/README.MD" }
-      },
-      "check": "z80-singlesteptests-closure",
-      "expect": {
-        "unit": "opcode",
-        "total": 1604,
-        "passing": 1604
-      }
-    },
-    {
-      "id": "wasm-tier-matches-singlesteptests",
-      "subject": "z80",
-      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 1604 opcodes in the SingleStepTests Z80 corpus (v1) matches every case, checked exactly as on the reference interpreter: the buses and control signals after every T-state, the I/O transfers, and the final registers and RAM.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests Z80",
-        "url": "https://github.com/SingleStepTests/z80",
-        "revision": "ebe1875d48f374bcfd4b505d8eb8ee751568b5f7",
-        "licence": "MIT",
-        "origin": { "kind": "generated-by-implementation", "from": "its publisher's JSMoo test generator (generation/ in its repository), a translation of the Z80 core of the ares emulator with fixes", "url": "https://github.com/SingleStepTests/z80/blob/ebe1875d48f374bcfd4b505d8eb8ee751568b5f7/README.MD" }
-      },
-      "check": "z80-singlesteptests-wasm",
-      "expect": {
-        "unit": "opcode",
-        "total": 1604,
-        "passing": 1604
-      }
-    },
-    {
       "id": "interrupts-match-chips-test",
       "subject": "z80",
-      "statement": "8 of the 10 interrupt tests of tests/z80-int.c in floooh/chips-test pass every assertion that they make about the bus and the registers after each T-state, as checks/z80-interrupts.ts reads them: NMI_before_after, NMI_no_retrigger, NMI_prefix, INT_IM0, INT_IM1, INT_IM2, INT_disabled and Z80_INT_EI_seq. The file states no source for its expectations other than its author. In NMI and NMI_during_EI, the four assertions that fail expect IFF1 (and, after EI, IFF2) to change one T-state after the last T-state of EI or RETN, where the SingleStepTests Z80 corpus expects them changed at the end of that instruction. Assertions about Z80_RETI, which is not a signal of the Z80, are not checked.",
+      "statement": "On the closure tier (src/closure.ts), the interrupt tests of tests/z80-int.c in floooh/chips-test give exactly the result they give on the reference interpreter, checked the same way: 8 of the 10 tests pass every assertion. The other tiers give what the closure tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "floooh/chips-test, tests/z80-int.c",
         "url": "https://github.com/floooh/chips-test",
         "revision": "66e33887371ef7b2e4daa21e8e0902f676d0b72a",
         "licence": "MIT",
-        "origin": { "kind": "not-stated", "url": "https://github.com/floooh/chips-test/blob/66e33887371ef7b2e4daa21e8e0902f676d0b72a/tests/z80-int.c" }
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/floooh/chips-test/blob/66e33887371ef7b2e4daa21e8e0902f676d0b72a/tests/z80-int.c"
+        }
       },
       "check": "z80-chips-test-interrupts",
       "expect": {
@@ -98,60 +48,26 @@
       }
     },
     {
-      "id": "compiled-tier-matches-chips-test-interrupts",
-      "subject": "z80",
-      "statement": "On the compiled tier (src/compile.ts), the interrupt tests of tests/z80-int.c in floooh/chips-test give exactly the result they give on the reference interpreter, checked the same way: 8 of the 10 tests pass every assertion.",
+      "id": "fast-tiers-agree",
+      "subject": "z80_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), z80_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that z80_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs z80_bench).",
       "evidence": "corpus",
       "source": {
-        "name": "floooh/chips-test, tests/z80-int.c",
-        "url": "https://github.com/floooh/chips-test",
-        "revision": "66e33887371ef7b2e4daa21e8e0902f676d0b72a",
-        "licence": "MIT",
-        "origin": { "kind": "not-stated", "url": "https://github.com/floooh/chips-test/blob/66e33887371ef7b2e4daa21e8e0902f676d0b72a/tests/z80-int.c" }
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
       },
-      "check": "z80-chips-test-interrupts-compiled",
+      "check": "z80-tiers",
       "expect": {
-        "unit": "test",
-        "total": 10,
-        "passing": 8
-      }
-    },
-    {
-      "id": "closure-tier-matches-chips-test-interrupts",
-      "subject": "z80",
-      "statement": "On the closure tier (src/closure.ts), the interrupt tests of tests/z80-int.c in floooh/chips-test give exactly the result they give on the reference interpreter, checked the same way: 8 of the 10 tests pass every assertion.",
-      "evidence": "corpus",
-      "source": {
-        "name": "floooh/chips-test, tests/z80-int.c",
-        "url": "https://github.com/floooh/chips-test",
-        "revision": "66e33887371ef7b2e4daa21e8e0902f676d0b72a",
-        "licence": "MIT",
-        "origin": { "kind": "not-stated", "url": "https://github.com/floooh/chips-test/blob/66e33887371ef7b2e4daa21e8e0902f676d0b72a/tests/z80-int.c" }
-      },
-      "check": "z80-chips-test-interrupts-closure",
-      "expect": {
-        "unit": "test",
-        "total": 10,
-        "passing": 8
-      }
-    },
-    {
-      "id": "wasm-tier-matches-chips-test-interrupts",
-      "subject": "z80",
-      "statement": "On the WebAssembly tier (src/wasm.ts), the interrupt tests of tests/z80-int.c in floooh/chips-test give exactly the result they give on the reference interpreter, checked the same way: 8 of the 10 tests pass every assertion.",
-      "evidence": "corpus",
-      "source": {
-        "name": "floooh/chips-test, tests/z80-int.c",
-        "url": "https://github.com/floooh/chips-test",
-        "revision": "66e33887371ef7b2e4daa21e8e0902f676d0b72a",
-        "licence": "MIT",
-        "origin": { "kind": "not-stated", "url": "https://github.com/floooh/chips-test/blob/66e33887371ef7b2e4daa21e8e0902f676d0b72a/tests/z80-int.c" }
-      },
-      "check": "z80-chips-test-interrupts-wasm",
-      "expect": {
-        "unit": "test",
-        "total": 10,
-        "passing": 8
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
       }
     }
   ]

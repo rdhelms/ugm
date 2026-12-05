@@ -16,7 +16,9 @@
 // the CRC expected fails it, as does printing neither within MAX_FRAMES frames. The counts that its SCF/CCF pre-test
 // prints before every run are not judged: its README says they vary from one model of Z80 to another.
 
-import { elaborate, Session, type Design } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import type { Design } from '../src/ir.ts';
 import { wasm } from '../src/wasm.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
@@ -24,14 +26,15 @@ import { unzip } from './formats.ts';
 
 const ARCHIVE = 'https://github.com/maxim-zhao/zexall-sms/releases/download/v0.20/ZEXALL-SMS-0.20.zip';
 export const ZEXALL_SHA256 = '25e205207745781a556003a800e60d9ec52330fb1cec1639dcf554a06e622e66';
-const FILES = ['machines/master-system/master-system.ugm', 'machines/sega315-5124/sega315-5124.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'];
+export const FILES = ['machines/master-system/master-system.ugm', 'machines/sega315-5124/sega315-5124.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'];
 const FRAME = 59736; // ticks in a frame
 const MAX_FRAMES = 400_000;
 const NAME_OFFSET = 65; // in a test's data: three cases of 20 bytes, the CRC (4) and the flags mask (1), then its name
 
-type Program = { rom: Uint8Array; operand: number; table: number; names: string[] };
+export type ZexallSms = { rom: Uint8Array; operand: number; table: number; names: string[] };
 
-async function program(env: CheckEnv): Promise<Program> {
+// zexall.sms, its table of tests and their names (checks/sg1000-zexall.ts runs it too).
+export async function zexallSms(env: CheckEnv): Promise<ZexallSms> {
   const rom = (await unzip(await env.fetch(ARCHIVE))).get('zexall.sms');
   if (!rom || sha256(rom) !== ZEXALL_SHA256) throw new Error('ZEXALL-SMS 0.20: zexall.sms is missing from the archive, or is not the file this check names');
   const sites: number[] = [];
@@ -52,19 +55,27 @@ async function program(env: CheckEnv): Promise<Program> {
   return { rom, operand, table, names };
 }
 
-// Runs test k alone and returns its item.
-function runTest(design: Design, p: Program, k: number): ItemResult {
-  const name = p.names[k];
+// zexall.sms set to run test k alone: the table address in its `ld hl, table` set to the test's entry, and the entry
+// after it set to 0.
+export function oneTest(p: ZexallSms, k: number): Uint8Array {
   const rom = p.rom.slice();
   const entry = p.table + 2 * k;
   rom[p.operand] = entry & 0xff;
   rom[p.operand + 1] = entry >> 8;
   rom[entry + 2] = 0;
   rom[entry + 3] = 0;
+  return rom;
+}
+
+// Runs test k alone on `design` (a root whose board is sega_8bit_board) and returns its item (checks/game-gear-zexall.ts
+// runs it too).
+export function runTest(design: Design, p: ZexallSms, k: number): ItemResult {
+  const name = p.names[k];
+  const rom = oneTest(p, k);
   const s = new Session(design, wasm);
   s.load('cartridge', rom);
   const m = s.machine;
-  const sram = m.memSlot('cart_ram');
+  const sram = m.memSlot('board.cart_ram');
   let line = '';
   let at = 0;
   for (let frame = 0; frame < MAX_FRAMES; frame++) {
@@ -89,9 +100,9 @@ function runTest(design: Design, p: Program, k: number): ItemResult {
 export const masterSystemZexall: Check = {
   id: 'master-system-zexall',
   machine: 'master-system',
-  divide: { slices: 8, units: async (env) => (await program(env)).names },
+  divide: { slices: 8, units: async (env) => (await zexallSms(env)).names },
   async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
-    const p = await program(env);
+    const p = await zexallSms(env);
     const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'master_system');
     const items = p.names.flatMap((name, k) => (units && !units.includes(name) ? [] : [runTest(design, p, k)]));
     return { check: this.id, unit: 'test', items };

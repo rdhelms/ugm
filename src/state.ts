@@ -27,64 +27,53 @@ function valueAt(m: Executor, e: Slot, i: number): bigint {
   return e.kind === 1 ? m.regValue(e.slot) : e.kind === 2 ? m.memValue(e.slot, i) : m.signalValue(e.slot);
 }
 
-class Writer {
-  buf = new Uint8Array(1024);
-  n = 0;
-  private room(k: number): void {
-    if (this.n + k <= this.buf.length) return;
-    const b = new Uint8Array(Math.max(this.buf.length * 2, this.n + k));
-    b.set(this.buf.subarray(0, this.n));
-    this.buf = b;
-  }
-  bytes(b: Uint8Array): void { this.room(b.length); this.buf.set(b, this.n); this.n += b.length; }
-  u8(v: number): void { this.room(1); this.buf[this.n++] = v; }
-  u32(v: number): void { this.room(4); for (let i = 0; i < 4; i++) this.buf[this.n++] = (v >>> (8 * i)) & 0xff; }
-  number(x: number, bytes: number): void {
-    this.room(bytes);
-    for (let i = 0; i < bytes; i++) this.buf[this.n++] = (x >>> (8 * i)) & 0xff;
-  }
-  // Each element of `cells` in `bytes` bytes, little-endian.
-  cells(cells: Uint32Array, bytes: number): void {
-    this.room(cells.length * bytes);
-    const b = this.buf;
-    let n = this.n;
-    if (bytes === 1) for (let i = 0; i < cells.length; i++) b[n++] = cells[i];
-    else if (bytes === 2) for (let i = 0; i < cells.length; i++) { const x = cells[i]; b[n++] = x & 0xff; b[n++] = x >>> 8; }
-    else for (let i = 0; i < cells.length; i++) { const x = cells[i]; for (let j = 0; j < bytes; j++) b[n++] = (x >>> (8 * j)) & 0xff; }
-    this.n = n;
-  }
-  value(v: bigint, bytes: number): void {
-    if (bytes <= 4) {
-      this.number(Number(v), bytes);
-      return;
-    }
-    this.room(bytes);
-    for (let i = 0; i < bytes; i++) { this.buf[this.n++] = Number(v & 0xffn); v >>= 8n; }
-  }
-  done(): Uint8Array { return this.buf.slice(0, this.n); }
-}
+// Whether this host stores typed arrays little-endian, as the encoding is: then a memory's elements reach the encoding
+// by copying their bytes, not one by one.
+const LITTLE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+// Scratch arrays for encodeState, kept between calls so that a large memory does not allocate anew each time.
+let cells32 = new Uint32Array(0);
+let cells16 = new Uint16Array(0);
 
 export function encodeState(m: Executor): Uint8Array {
-  const w = new Writer();
-  w.bytes(MAGIC);
   const enc = new TextEncoder();
-  for (const e of layout(m.design)) {
-    const path = enc.encode(e.path);
-    w.u8(e.kind);
-    w.u32(path.length);
-    w.bytes(path);
-    w.u32(e.width);
-    w.u32(e.size);
-    const bytes = Math.ceil(e.width / 8);
+  const slots = layout(m.design).map((e) => ({ e, path: enc.encode(e.path), bytes: Math.ceil(e.width / 8) }));
+  const out = new Uint8Array(slots.reduce((n, s) => n + 13 + s.path.length + s.e.size * s.bytes, MAGIC.length));
+  out.set(MAGIC);
+  let n = MAGIC.length;
+  const u32 = (v: number): void => { for (let i = 0; i < 4; i++) out[n++] = (v >>> (8 * i)) & 0xff; };
+  for (const { e, path, bytes } of slots) {
+    out[n++] = e.kind;
+    u32(path.length);
+    out.set(path, n);
+    n += path.length;
+    u32(e.width);
+    u32(e.size);
     if (e.kind === 2 && e.width <= 32) {
-      const cells = new Uint32Array(e.size);
+      if (cells32.length < e.size) cells32 = new Uint32Array(e.size);
+      const cells = cells32.subarray(0, e.size);
       m.copyMemory(e.slot, cells);
-      w.cells(cells, bytes);
+      // Each element fits in `bytes` bytes, so converting it to a narrower array keeps its value.
+      if (bytes === 1) out.set(cells, n);
+      else if (bytes === 2 && LITTLE) {
+        if (cells16.length < e.size) cells16 = new Uint16Array(e.size);
+        const narrow = cells16.subarray(0, e.size);
+        narrow.set(cells);
+        out.set(new Uint8Array(narrow.buffer, 0, 2 * e.size), n);
+      } else if (bytes === 4 && LITTLE) out.set(new Uint8Array(cells.buffer, 0, 4 * e.size), n);
+      else for (let i = 0, q = n; i < e.size; i++) { const x = cells[i]; for (let j = 0; j < bytes; j++) out[q++] = (x >>> (8 * j)) & 0xff; }
+      n += e.size * bytes;
     } else {
-      for (let i = 0; i < e.size; i++) w.value(valueAt(m, e, i), bytes);
+      for (let i = 0; i < e.size; i++) {
+        let v = valueAt(m, e, i);
+        if (bytes <= 4) {
+          const x = Number(v);
+          for (let j = 0; j < bytes; j++) out[n++] = (x >>> (8 * j)) & 0xff;
+        } else for (let j = 0; j < bytes; j++) { out[n++] = Number(v & 0xffn); v >>= 8n; }
+      }
     }
   }
-  return w.done();
+  return out;
 }
 
 // Reads an encoded state, checking that it has exactly the layout of the Design: each slot's values, a memory of at

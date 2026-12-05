@@ -21,7 +21,9 @@
 // (machines/kit/font.ugm), and rebuilds the whole of the text that passed through the lower window: the machine
 // scrolls it at most once in a frame.
 
-import { elaborate, Session, sha256, type Source } from '../src/index.ts';
+import { elaborate, type Source } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import { sha256 } from '../src/sha256.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { unzip } from './formats.ts';
@@ -32,7 +34,7 @@ const RELEASE = 'https://ifarchive.org/if-archive/infocom/interpreters/tools/cze
 const RELEASE_SHA256 = 'd0795723e98563050575c4d3c08fdd29ade2543e132d8190255763e3bf6fef6a';
 const PRAXIX = 'https://ifarchive.org/if-archive/infocom/interpreters/tools/praxix.zip';
 const PRAXIX_SHA256 = 'c654d656fb426ae1b386e5ab9c44cc5062eade4a8c3bce69c9e61191221501ad';
-const FILES = ['machines/zmachine/zmachine.ugm', 'machines/kit/font.ugm'];
+export const FILES = ['machines/zmachine/zmachine.ugm', 'machines/kit/font.ugm'];
 
 export const COLS = 80;
 export const ROWS = 25;

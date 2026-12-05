@@ -19,14 +19,15 @@
 // The units are each pin of each trace (such as "players lum"): a unit passes when the pin matches at every scored
 // record of its trace; each scored record is one case.
 
-import { elaborate, Session, type Source } from '../src/index.ts';
+import { elaborate, type Source } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const REVISION = '7bcd84ebf4715e6a1538d4c6c6b379594b03ba70';
 const TRACES = `https://raw.githubusercontent.com/lrrosa/tia-fpga/${REVISION}/sim/traces/phi2`;
 export const NAMES = ['playfield', 'players', 'missiles', 'ball', 'collisions', 'hmove', 'resets_hblank', 'vdel', 'vertical', 'audio', 'audio_modes'];
-const FILES = ['machines/tia/tia.ugm'];
+export const FILES = ['machines/tia/tia.ugm'];
 const WARM = 2000;
 
 export const PINS = ['ph0', 'rdy_low', 'sync_low', 'lum', 'col', 'blk_low', 'au0', 'au1', 'dbdrv'] as const;

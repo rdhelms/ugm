@@ -5,7 +5,9 @@
 // the values it expects. Everything that is true of only one processor (the names of its registers, the meaning
 // of its bus signals) belongs to the caller.
 
-import { Machine, type Design, type Executor } from '../src/index.ts';
+import { Machine } from '../src/interpret.ts';
+import type { Design } from '../src/ir.ts';
+import type { Executor } from '../src/executor.ts';
 import type { CheckEnv } from '../src/evidence.ts';
 
 // A run over a corpus that several checks read (the tiers of one Check.sharedRun, say), made once for each env and each

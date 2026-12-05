@@ -11,7 +11,9 @@
 // It runs on the compiled tier, which test/nes.test.ts and test/compiled.test.ts check against the reference
 // interpreter; on the reference interpreter the run would take hours.
 
-import { elaborate, Session, type Design } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import type { Design } from '../src/ir.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 

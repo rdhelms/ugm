@@ -423,8 +423,10 @@ export function guards(a: Analysis): (Literal[] | null)[] {
     } else if (e.k === 'bin' && e.w === 1 && (e.op === 'and' || e.op === 'or')) {
       // In a chain x1 & x2 & .. & xn, when one operand f is 0 the result is 0 whatever the others are, so the others
       // are read only when f is 1 (and dually for |). Only one operand can be f: were two operands both stale, they
-      // could give a wrong result together. f is the operand whose literals are on the values earliest in comb order
-      // (a register's is before every signal's), which a settle is likeliest to know first.
+      // could give a wrong result together. A guard may keep any of f's literals and drop the rest (when f is 1, all of
+      // them hold), so f is the operand with the literal earliest in comb order (a register's is before every
+      // signal's), the one likeliest to be known before the other operands' signals are computed; of operands whose
+      // earliest literals are on the same value, the one whose literals are all earliest.
       const op = e.op;
       const decides = op === 'and' ? 1 : 0;
       const operands: I.Expr[] = [];
@@ -433,9 +435,13 @@ export function guards(a: Analysis): (Literal[] | null)[] {
       };
       flat(e);
       const known = operands.map((x) => new Map([...literals(x, decides, w.written)].filter(([, l]) => l.reg || !a.lazy[l.slot])));
-      const latest = (m: Condition): number => Math.max(...[...m.values()].map((l) => (l.reg ? -1 : order[l.slot])));
+      const at = (m: Condition): number[] => [...m.values()].map((l) => (l.reg ? -1 : order[l.slot]));
+      const earliest = (m: Condition): number => Math.min(...at(m));
+      const latest = (m: Condition): number => Math.max(...at(m));
+      const before = (m: Condition, o: Condition): boolean =>
+        earliest(m) < earliest(o) || (earliest(m) === earliest(o) && latest(m) < latest(o));
       let f = -1;
-      known.forEach((m, k) => { if (m.size > 0 && (f < 0 || latest(m) < latest(known[f]))) f = k; });
+      known.forEach((m, k) => { if (m.size > 0 && (f < 0 || before(m, known[f]))) f = k; });
       operands.forEach((x, k) => expr(x, f < 0 || k === f ? c : both(c, known[f]), w));
       return;
     } else if (e.k === 'call') {

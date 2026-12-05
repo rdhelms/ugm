@@ -1,25 +1,34 @@
 # Runs every check on each push and pull request, and deploys the site that the checks built to Cloudflare Pages:
 # from main to https://ugm.daventry.io, from any other branch to a preview address.
 #
-# Two kinds of job check a commit. The site job builds the site and runs the checks of what the site publishes
-# (`npm run test:site`): the type check, the build, its pages, its licences and its catalog. The test jobs run every
-# check, each job on its own runner and each one part of the tests (test/part.ts says which tests a part holds).
-# A preview deploys once the site job passes; https://ugm.daventry.io deploys once every job passes. A commit is checked
-# once: when main receives a commit that a run on another branch has already checked, main deploys the site that run
-# built.
+# Three kinds of job check a commit. The quick job runs the quick check, `npm run check`, which a session also runs
+# before every push (a few minutes on one host): the type check, the build, the checks of what the site publishes (its
+# pages, its licences and its catalog), and every root of every machine on every tier (test/roots.test.ts). The test
+# jobs run every other check too, each job on its own runner and each one part of the tests (test/part.ts says which
+# tests a part holds), the long evidence runs among them. The measured job runs the tests that measure speed
+# (UGM_PART=measured), alone on its runner, so that no other test slows them or waits for them. The site deploys once
+# the quick job passes, without waiting for the other jobs; a job that fails still fails the run, on main as on any
+# branch. A commit is checked once: when main receives a commit that a run on another branch has already checked, main
+# deploys the site that run built.
 name: checks
 
+# Every night, and when run by hand, every check of main runs from scratch, whatever runs are kept (UGM_RERUN=all);
+# such a run deploys nothing.
 on:
   push:
   pull_request:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
   actions: read # to find and download the site of an earlier run of the same commit
 
-# A newer push to a branch cancels the run for the older one; on main every run finishes.
+# A newer push to a branch cancels the run for the older one; on main every run has a group of its own, so that every run
+# starts at once and finishes, and a deploy never waits for the test jobs of an earlier push.
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -39,8 +48,8 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
           if [ -n "$run" ]; then echo "::notice::Commit already checked by run $run; deploying its site."; fi
 
-  # The site that is deployed, built and checked on its own, so that a preview does not wait for every check.
-  site:
+  # The quick check, which builds the site that is deployed, so that a deploy does not wait for every check.
+  quick:
     needs: checked
     if: needs.checked.outputs.run == ''
     runs-on: ubuntu-latest
@@ -61,7 +70,7 @@ jobs:
           path: .cache/served
           key: served-${{ hashFiles('machines/*/setups.json') }}
           restore-keys: served-
-      - run: npm run test:site
+      - run: npm run check
       - uses: actions/upload-artifact@v4
         with:
           name: site
@@ -75,6 +84,9 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      # At most 8 parts of a run at once, so that the runners the account may use at once (20) leave room for the
+      # quick job of a newer push, which a deploy waits for.
+      max-parallel: 8
       matrix:
         part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
@@ -96,15 +108,52 @@ jobs:
             .cache/served
           key: corpus-${{ hashFiles('checks/**', 'machines/*/claims.json', 'machines/*/setups.json') }}
           restore-keys: corpus-
+      # The kept runs of the checks (test/kept.ts): a check whose code and files are those of its kept run is not rerun.
+      # Each run of a part keeps what it ran for the next run of that part.
+      - uses: actions/cache@v4
+        with:
+          path: .cache/kept
+          key: kept-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: kept-${{ matrix.part }}-
       # `npm test`, running only the tests of this part.
       - run: npm test
         env:
           UGM_PART: ${{ matrix.part }}/10
+          UGM_RERUN: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'all' || '' }}
 
-  # A branch other than main: deploy to its preview address once the site job passes.
+  measured:
+    needs: checked
+    if: needs.checked.outputs.run == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the progress page is built from the history of every claims.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chromium
+      # Corpora that checks fetch name fixed revisions, so a cached copy is valid for ever (src/evidence.ts); the files
+      # of served media that the build fetches are each pinned by SHA-256 (web/setup.ts), so they are too.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .cache/fetch
+            .cache/served
+          key: corpus-${{ hashFiles('checks/**', 'machines/*/claims.json', 'machines/*/setups.json') }}
+          restore-keys: corpus-
+      # `npm test`, running only the tests that measure speed.
+      - run: npm test
+        env:
+          UGM_PART: measured
+
+  # A branch other than main: deploy to its preview address once the quick job passes.
   preview:
-    needs: [checked, site]
-    if: github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.site.result == 'success'
+    needs: [checked, quick]
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.quick.result == 'success'
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-${{ github.ref }}
@@ -113,16 +162,26 @@ jobs:
       HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
     steps: &deploy
       # Without the repository's Cloudflare secrets (on a fork, for example) the site is built and checked, not deployed.
-      - if: env.HAS_TOKEN != 'true'
-        run: echo "::notice::No CLOUDFLARE_API_TOKEN secret, so the site is not deployed."
-      - if: env.HAS_TOKEN == 'true'
+      # Runs on main do not wait for each other, so a run deploys main only while its commit is still main's newest: a
+      # run of an older commit that finishes later never replaces the site of a newer one.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deploy=$HAS_TOKEN
+          if [ "$deploy" != true ]; then echo "::notice::No CLOUDFLARE_API_TOKEN secret, so the site is not deployed."; fi
+          if [ "$deploy" = true ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            newest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            if [ "$newest" != "$GITHUB_SHA" ]; then deploy=false; echo "::notice::main is now $newest, whose run deploys it."; fi
+          fi
+          echo "DEPLOY=$deploy" >> "$GITHUB_ENV"
+      - if: env.DEPLOY == 'true'
         uses: actions/download-artifact@v4
         with:
           name: site
           path: dist
           run-id: ${{ needs.checked.outputs.run || github.run_id }}
           github-token: ${{ github.token }}
-      - if: env.HAS_TOKEN == 'true'
+      - if: env.DEPLOY == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -130,14 +189,13 @@ jobs:
           wranglerVersion: 4.20.0
           command: pages deploy dist --project-name=ugm --branch=${{ github.ref_name }} --commit-hash=${{ github.sha }}
 
-  # main: deploy to https://ugm.daventry.io once every job passes, or without them when an earlier run already checked
+  # main: deploy to https://ugm.daventry.io once the quick job passes, or without it when an earlier run already checked
   # this commit.
   deploy:
-    needs: [checked, site, test]
+    needs: [checked, quick]
     if: >-
       !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      ((needs.site.result == 'success' && needs.test.result == 'success') ||
-       (needs.test.result == 'skipped' && needs.checked.outputs.run != ''))
+      (needs.quick.result == 'success' || (needs.quick.result == 'skipped' && needs.checked.outputs.run != ''))
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-${{ github.ref }}

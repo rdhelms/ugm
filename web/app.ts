@@ -124,6 +124,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
     el('lens-editor').replaceChildren();
   }
   el('name').textContent = o.label;
+  renderDerived(o.sources);
   el('title').textContent = `${o.label} — root ${root} — ${tier}`;
   el('title').dataset.tier = tier;
   el('info').textContent = JSON.stringify(info, (_, v) => (typeof v === 'bigint' ? Number(v) : v), 2);
@@ -538,6 +539,21 @@ async function renderContent(): Promise<void> {
       return make('label', { className: 'button small primary' }, missing.length === 1 ? 'Load a file…' : `Load a ${name} file…`, input);
     }),
   ]));
+}
+
+// ----- the works the descriptions are derived from (about.json derivedFrom) -----------------------------------
+
+// The panel of the third-party works that the open descriptions' directories are derived from: each, in the style of
+// a served medium's part, with its revision, its licence (whose text it shows), its source and its notice.
+function renderDerived(sources: { file: string }[]): void {
+  const dirs = new Set(sources.map((s) => s.file.split('/').slice(1, -1).join('/')));
+  const works = [...new Map(machines.filter((m) => dirs.has(m.name)).flatMap((m) => m.about.derivedFrom).map((d) => [`${d.url} ${d.notice}`, d])).values()];
+  el('derived-panel').hidden = works.length === 0;
+  el('derived').replaceChildren(...works.map((d) => make('li', { className: 'setup-part' },
+    make('strong', {}, d.name), ` (${d.revision}) — under ${LICENCES[d.licence]?.name ?? d.licence}: `,
+    make('a', { href: d.url, target: '_blank', rel: 'noopener noreferrer' }, 'its source'), '. ',
+    make('span', { className: 'note' }, d.notice),
+    make('details', { className: 'setup-parts' }, make('summary', {}, 'Its licence'), make('pre', { className: 'licence-text' }, licenceTexts[d.licenceText] ?? '')))));
 }
 
 // ----- setting a machine up to play (setup.ts) ---------------------------------------------------------------
@@ -1974,7 +1990,7 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
 }
 
 // The descriptions in the repository, which the build writes into machines.js.
-const { machines, licence } = (await import(new URL('../machines.js', import.meta.url).href)) as { machines: Listing[]; licence: string };
+const { machines, licence, licenceTexts } = (await import(new URL('../machines.js', import.meta.url).href)) as { machines: Listing[]; licence: string; licenceTexts: Record<string, string> };
 const params = new URLSearchParams(location.search);
 const asked = params.get('machine');
 const askedWork = params.get('work');

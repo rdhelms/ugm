@@ -1,9 +1,9 @@
 // The Yamaha YM3812 (OPL2): nine channels of two-operator FM synthesis, or six channels and five rhythm instruments,
 // with two timers; the sound chip of the AdLib and Sound Blaster cards.
 //
-// Sources: the YM3812 application manual (its registers, timers and status); the operation of its synthesis as ymfm
-// (https://github.com/aaronsgiles/ymfm, BSD-3-Clause, src/ymfm_opl.cpp and src/ymfm_fm.ipp) gives it from the work of
-// those who read the chip's die, against which checks/ym3812-ymfm.ts checks this description sample by sample. The two
+// Sources: the YM3812 application manual (its registers, timers and status). The operation of its synthesis is derived
+// from ymfm's src/ymfm_opl.cpp and src/ymfm_fm.ipp (BSD-3-Clause, revision 81aec25; see about.json derivedFrom), which
+// give it from the work of those who read the chip's die, against which checks/ym3812-ymfm.ts checks this description sample by sample. The two
 // tables of the chip's ROMs are the published formulas' values (LOGSIN, EXP), which test/ym3812.test.ts recomputes.
 //
 // Bus: on the rise of `wr`, `din` is written to the address register (a0 = 0) or to the register it names (a0 = 1);

@@ -10,7 +10,7 @@
     "build": "node web/build.ts",
     "serve": "node web/build.ts && node web/serve.ts",
     "test": "tsc -p . && node web/build.ts && node --use-env-proxy --test \"test/**/*.test.ts\"",
-    "test:site": "tsc -p . && node web/build.ts && node --use-env-proxy --test test/site.test.ts test/legal.test.ts test/contribute.test.ts"
+    "check": "tsc -p . && node web/build.ts && node --use-env-proxy --test test/site.test.ts test/legal.test.ts test/contribute.test.ts test/roots.test.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.7",

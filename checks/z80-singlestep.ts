@@ -1,19 +1,19 @@
 // Reruns the SingleStepTests Z80 corpus (https://github.com/SingleStepTests/z80, MIT licence) against
-// machines/z80 on the reference interpreter. Each corpus file holds 1000 cases of one opcode; a case gives the
+// machines/z80 on the WebAssembly tier, the fastest tier on it as measured (the other tiers agree with it by the
+// machine's tier agreement check, checks/tiers.ts). Each corpus file holds 1000 cases of one opcode; a case gives the
 // registers and memory before one instruction, the bus after each T-state, the I/O transfers, and the registers
 // and memory after the instruction. Every one of them is compared: the address and data buses (where the corpus
 // gives a value), the four control signals, every register the corpus names, every memory cell, and every port
 // written. The unit of the result is the opcode (one corpus file): it passes when all of its cases pass.
 
-import { elaborate, interpreter, type Executor, type Tier } from '../src/index.ts';
-import { compiled } from '../src/compile.ts';
-import { closures } from '../src/closure.ts';
+import { elaborate } from '../src/elaborate.ts';
+import type { Executor, Tier } from '../src/executor.ts';
 import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, runOnce, unitsOfRun, type Case, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = 'ebe1875d48f374bcfd4b505d8eb8ee751568b5f7';
-const FILES = ['machines/z80/z80.ugm', 'machines/z80/bench.ugm'];
+export const FILES = ['machines/z80/z80.ugm', 'machines/z80/bench.ugm'];
 
 const hex2 = (n: number): string => n.toString(16).padStart(2, '0');
 const range = (from: number, to: number): number[] => Array.from({ length: to - from }, (_, k) => from + k);
@@ -109,7 +109,7 @@ class Bench {
 }
 
 // Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
-const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]];
+const TIERS: [string, Tier][] = [['wasm', wasm]];
 const corpusRun = runOnce(runCorpus);
 // The run over the whole corpus is among the longest tests, so it is divided into shares (Check.divide); its units are
 // the corpus files.
@@ -140,44 +140,10 @@ async function runCorpus(env: CheckEnv, only?: readonly string[]): Promise<Map<s
   return new Map(benches.map((b) => [b.name, b.items]));
 }
 
-// The corpus on the reference interpreter: the evidence that the description matches the original.
+// The corpus on the WebAssembly tier: the evidence that the description matches the original.
 export const z80SingleStep: Check = {
   id: 'z80-singlesteptests',
   machine: 'z80',
-  sharedRun: 'z80-singlesteptests',
-  divide,
-  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).get('reference')! };
-  },
-};
-
-// The same corpus on the compiled tier (src/compile.ts).
-export const z80SingleStepCompiled: Check = {
-  id: 'z80-singlesteptests-compiled',
-  machine: 'z80',
-  sharedRun: 'z80-singlesteptests',
-  divide,
-  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).get('compiled')! };
-  },
-};
-
-// The same corpus on the closure tier (src/closure.ts).
-export const z80SingleStepClosure: Check = {
-  id: 'z80-singlesteptests-closure',
-  machine: 'z80',
-  sharedRun: 'z80-singlesteptests',
-  divide,
-  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).get('closure')! };
-  },
-};
-
-// The same corpus on the WebAssembly tier (src/wasm.ts).
-export const z80SingleStepWasm: Check = {
-  id: 'z80-singlesteptests-wasm',
-  machine: 'z80',
-  sharedRun: 'z80-singlesteptests',
   divide,
   async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
     return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).get('wasm')! };

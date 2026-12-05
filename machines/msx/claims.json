@@ -1,0 +1,51 @@
+{
+  "machine": "msx",
+  "original": false,
+  "claims": [
+    {
+      "id": "zexall-passes",
+      "subject": "msx",
+      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 67 tests of ZEXALL (zexall.com, which includes the undocumented flags), each run on its own from power-on as checks/msx-zexall.ts describes, prints \"OK\": the CRC of the processor's results over each test's states equals the CRC that its source says was found on a real Z80. C-BIOS 0.29a starts the check's own cartridge, which selects the RAM of slot 3 in pages 0, 2 and 3 through the PPI and the secondary slot register and gives ZEXALL a BDOS that prints into RAM.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ZEXALL (the Z80 instruction exerciser), CP/M build",
+        "url": "https://github.com/agn453/ZEXALL",
+        "revision": "8f71d418bae69a476a5a0e5c6e122c8801b8d9f4",
+        "licence": "GPL-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/agn453/ZEXALL/blob/8f71d418bae69a476a5a0e5c6e122c8801b8d9f4/zexall.z80"
+        }
+      },
+      "check": "msx-zexall",
+      "expect": {
+        "unit": "test",
+        "total": 67,
+        "passing": 67
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "msx",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), msx runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that msx uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs msx). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "msx-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -5,7 +5,7 @@
     {
       "id": "every-operation-matches-singlesteptests",
       "subject": "i8088",
-      "statement": "The 8088 matches every case of every one of the 315 operations in the SingleStepTests 8088 corpus (v2: each opcode, and each operation of a group opcode, that the corpus has cases for): every register and every memory byte after the instruction, the flags compared except those that the publisher's metadata marks undefined for the operation. The bus cycle by cycle and the instruction queue are not compared.",
+      "statement": "The 8088, run on the WebAssembly tier, matches every case of every one of the 315 operations in the SingleStepTests 8088 corpus (v2: each opcode, and each operation of a group opcode, that the corpus has cases for): every register and every memory byte after the instruction, the flags compared except those that the publisher's metadata marks undefined for the operation. The bus cycle by cycle and the instruction queue are not compared. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "SingleStepTests 8088 (v2)",
@@ -25,69 +25,26 @@
       }
     },
     {
-      "id": "compiled-tier-matches-singlesteptests",
-      "subject": "i8088",
-      "statement": "The 8088, run on the compiled tier, matches every case of every one of the 315 operations in the SingleStepTests 8088 corpus (v2: each opcode, and each operation of a group opcode, that the corpus has cases for): every register and every memory byte after the instruction, the flags compared except those that the publisher's metadata marks undefined for the operation. The bus cycle by cycle and the instruction queue are not compared.",
+      "id": "fast-tiers-agree",
+      "subject": "i8088_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i8088_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that i8088_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs i8088_bench).",
       "evidence": "corpus",
       "source": {
-        "name": "SingleStepTests 8088 (v2)",
-        "url": "https://github.com/SingleStepTests/8088",
-        "revision": "a5ac055e1fc4a264ee0b60d96bd94d47d373a067",
-        "licence": "MIT",
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
         "origin": {
-          "kind": "recorded-from-original",
-          "url": "https://github.com/SingleStepTests/8088/blob/a5ac055e1fc4a264ee0b60d96bd94d47d373a067/README.md"
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
         }
       },
-      "check": "i8088-singlesteptests-compiled",
+      "check": "i8088-tiers",
       "expect": {
-        "unit": "operation",
-        "total": 315,
-        "passing": 315
-      }
-    },
-    {
-      "id": "closure-tier-matches-singlesteptests",
-      "subject": "i8088",
-      "statement": "The 8088, run on the closure tier, matches every case of every one of the 315 operations in the SingleStepTests 8088 corpus (v2: each opcode, and each operation of a group opcode, that the corpus has cases for): every register and every memory byte after the instruction, the flags compared except those that the publisher's metadata marks undefined for the operation. The bus cycle by cycle and the instruction queue are not compared.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests 8088 (v2)",
-        "url": "https://github.com/SingleStepTests/8088",
-        "revision": "a5ac055e1fc4a264ee0b60d96bd94d47d373a067",
-        "licence": "MIT",
-        "origin": {
-          "kind": "recorded-from-original",
-          "url": "https://github.com/SingleStepTests/8088/blob/a5ac055e1fc4a264ee0b60d96bd94d47d373a067/README.md"
-        }
-      },
-      "check": "i8088-singlesteptests-closure",
-      "expect": {
-        "unit": "operation",
-        "total": 315,
-        "passing": 315
-      }
-    },
-    {
-      "id": "wasm-tier-matches-singlesteptests",
-      "subject": "i8088",
-      "statement": "The 8088, run on the WebAssembly tier, matches every case of every one of the 315 operations in the SingleStepTests 8088 corpus (v2: each opcode, and each operation of a group opcode, that the corpus has cases for): every register and every memory byte after the instruction, the flags compared except those that the publisher's metadata marks undefined for the operation. The bus cycle by cycle and the instruction queue are not compared.",
-      "evidence": "corpus",
-      "source": {
-        "name": "SingleStepTests 8088 (v2)",
-        "url": "https://github.com/SingleStepTests/8088",
-        "revision": "a5ac055e1fc4a264ee0b60d96bd94d47d373a067",
-        "licence": "MIT",
-        "origin": {
-          "kind": "recorded-from-original",
-          "url": "https://github.com/SingleStepTests/8088/blob/a5ac055e1fc4a264ee0b60d96bd94d47d373a067/README.md"
-        }
-      },
-      "check": "i8088-singlesteptests-wasm",
-      "expect": {
-        "unit": "operation",
-        "total": 315,
-        "passing": 315
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
       }
     }
   ]

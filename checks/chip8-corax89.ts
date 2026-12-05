@@ -3,7 +3,8 @@
 // a mark meaning failed, at a fixed place on the low-resolution display (its source, test_opcode.8o, gives the marks
 // and their places). The unit of the result is one instruction test on one machine.
 
-import { elaborate, Session } from '../src/index.ts';
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const ROM_REVISION = '6a2cc38be6f5e527221353df024b840a86bc8e5f';
