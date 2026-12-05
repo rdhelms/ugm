@@ -151,7 +151,7 @@ component dmg_ppu(COLOR: u1 = 0) {
   reg line: u8; // the line being processed, 0..153
   reg dot: u9; // the dot of the line, 0..455
   reg mode: u2 = SCAN;
-  reg drawn: u2; // dots left in which the STAT interrupt line still sees mode 3 after drawing has ended
+  reg drawn: u3; // dots left in which STAT or its interrupt line still sees mode 3 after drawing has ended
   reg ly: u8; // what LY reads: `line`, except in the last 4 dots of lines 0..152, where it is `line` + 1
   reg stat_line: u1; // the STAT interrupt line in the last tick
   reg first_line: u1; // 1 in the first line after the LCD is turned on, which has no OAM scan
@@ -228,7 +228,7 @@ component dmg_ppu(COLOR: u1 = 0) {
     }
     match addr[7:0] {
       0x40 => { return lcdc; }
-      0x41 => { return cat(1'b1, stat_select, lyc_equal(), lcdc[7] == 1 ? mode : 2'b00); }
+      0x41 => { return cat(1'b1, stat_select, lyc_equal(), lcdc[7] == 1 ? stat_mode() : 2'b00); }
       0x42 => { return scy; }
       0x43 => { return scx; }
       0x44 => { return ly; }
@@ -248,6 +248,17 @@ component dmg_ppu(COLOR: u1 = 0) {
     }
   }
 
+  // The mode that STAT gives: in line 0, where drawing starts and ends LINE0_EARLY dots early, STAT still gives mode 2
+  // until dot 80 and mode 3 until LINE0_EARLY dots after drawing has ended (as GBMicrotest's
+  // line_153_lyc0_stat_timing tests measure), while VRAM opens and closes with drawing (as its vram_read_l0 and
+  // vram_write_l0 tests measure).
+  fn stat_mode() -> u2 {
+    if line == 0 && first_line == 0 && mode == DRAW && dot < 80 {
+      return SCAN;
+    }
+    return mode == HBLANK && drawn > 2 ? DRAW : mode;
+  }
+
   // The LY = LYC comparison: it runs while the LCD is on, and holds its last result while the LCD is off.
   // In the last 4 dots of lines 0..152, LY already reads the next line and the comparison gives 0.
   fn lyc_equal() -> u1 {
@@ -262,7 +273,7 @@ component dmg_ppu(COLOR: u1 = 0) {
     if lcdc[7] == 0 {
       return lyc_hit;
     }
-    let scan_hit: u1 = stat_select[2] == 1 && (mode == SCAN || (line == 144 && dot == 0) || (COLOR == 1 && line == 143 && dot >= 452));
+    let scan_hit: u1 = stat_select[2] == 1 && (stat_mode() == SCAN || (line == 144 && dot == 0) || (COLOR == 1 && line == 143 && dot >= 452));
     let vblank_hit: u1 = stat_select[1] == 1 && mode == VBLANK;
     let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && drawn == 0 && first_line == 0;
     return lyc_hit || scan_hit || vblank_hit || hblank_hit;
@@ -778,7 +789,7 @@ component dmg_ppu(COLOR: u1 = 0) {
       lx = lx + 1;
       if lx == 160 {
         mode = HBLANK;
-        drawn = 2;
+        drawn = line == 0 && first_line == 0 ? 2 + LINE0_EARLY[2:0] : 2;
       }
     }
   }
