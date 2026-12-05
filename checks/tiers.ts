@@ -248,6 +248,7 @@ export const setupRoots = (dir: string) => async (env: CheckEnv): Promise<string
   }
   return [...out];
 };
+export const mos6532Tiers = tierAgreement('mos6532-tiers', 'mos6532', ['machines/mos6532/mos6532.ugm'], ['mos6532']);
 export const dpcTiers = tierAgreement('dpc-tiers', 'dpc', ['machines/dpc/dpc.ugm'], ['dpc']);
 export const atari2600Tiers = tierAgreement('atari2600-tiers', 'atari2600', ATARI2600_FILES, setupRoots('atari2600'));
 export const uxnTiers = tierAgreement('uxn-tiers', 'uxn', uxnFiles, ['varvara_computer']);

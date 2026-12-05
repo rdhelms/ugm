@@ -1,7 +1,7 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
 import type { Check } from '../src/evidence.ts';
-import { i8088Tiers, m68000Tiers, mos6502Tiers, sm83Tiers, z80Tiers, sn76489Tiers, tms9918Tiers, sega315_5124Tiers, ym3812Tiers, nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, atari2600Tiers, dpcTiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers } from './tiers.ts';
+import { i8088Tiers, m68000Tiers, mos6502Tiers, sm83Tiers, z80Tiers, sn76489Tiers, tms9918Tiers, sega315_5124Tiers, ym3812Tiers, nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, atari2600Tiers, dpcTiers, mos6532Tiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers } from './tiers.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
 import { mos6502IsaSingleStep, mos6502SingleStep, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
@@ -31,6 +31,7 @@ import { i8255Htl8255 } from './i8255-htl8255.ts';
 import { i8259Htl8259 } from './i8259-htl8259.ts';
 import { tiaSim2600 } from './tia-sim2600.ts';
 import { dpcMame, vcsCartridgeMame } from './vcs-cartridge-mame.ts';
+import { mos6532Mame } from './mos6532-mame.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 import { sn76489Mame } from './sn76489-mame.ts';
@@ -64,6 +65,6 @@ export const CHECKS: Check[] = [
   ns16450Uart16750,
   i8255Htl8255,
   i8259Htl8259,
-  tiaSim2600, vcsCartridgeMame, atari2600Tiers, dpcMame, dpcTiers,
+  tiaSim2600, vcsCartridgeMame, atari2600Tiers, dpcMame, dpcTiers, mos6532Mame, mos6532Tiers,
   nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers,
 ];

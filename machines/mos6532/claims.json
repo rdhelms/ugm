@@ -1,5 +1,52 @@
 {
   "machine": "mos6532",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "matches-mame-mos6532",
+      "subject": "mos6532",
+      "statement": "On the compiled tier (src/compile.ts), each of the 8 runs of checks/mos6532-mame.ts (20000 cycles each) gives exactly the bytes that MAME's mos6532_device gives: every byte read, and at chosen moments between cycles the IRQ pin and both ports' outputs. The runs are generated cycles with at most one access each: reads of the timer and of the flags at each of their addresses, writes of the timer at each interval with and without its interrupt (mostly small values, so that it often runs out), writes of the edge detector, writes and reads of both ports' data and directions and of the RAM, and changes of both ports' pins between cycles (port A's at most once between two cycles, and not right after a cycle that writes port A's data or direction). Each run starts by writing the timer. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's 6532 (src/devices/machine/mos6530.cpp), driven by test/mos6532-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/mos6530.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's mos6530.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/mos6530.cpp"
+        }
+      },
+      "check": "mos6532-mame",
+      "expect": {
+        "unit": "run",
+        "total": 8,
+        "passing": 8
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "mos6532",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mos6532 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mos6532 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mos6532). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "mos6532-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
 }
