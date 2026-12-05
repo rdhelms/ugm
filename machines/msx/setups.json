@@ -1,0 +1,55 @@
+{
+  "machine": "msx",
+  "upstream": {
+    "cbios_0_29a": {
+      "url": "https://downloads.sourceforge.net/project/cbios/cbios/0.29/cbios-0.29a.zip",
+      "bytes": 269374,
+      "sha256": "c585a2f4a10b397e460a95043d59ac79cf4442fbb45a6e14a1e27ef9febaed73"
+    }
+  },
+  "served": {
+    "cbios_main_msx1": {
+      "name": "C-BIOS 0.29a, MSX1 main ROM",
+      "about": "The main ROM of C-BIOS 0.29a for an international MSX1 at 60 Hz (cbios_main_msx1.rom), a free MSX BIOS that starts cartridges",
+      "file": { "path": "cbios_main_msx1.rom", "from": "cbios_0_29a", "steps": [{ "zip": "cbios-0.29a/roms/cbios_main_msx1.rom" }], "bytes": 32768, "sha256": "921d35edf143f1fde8e53570f92f85e05854610d6a5ea76cce881f2f9040cd9c" },
+      "parts": [
+        {
+          "name": "C-BIOS 0.29a",
+          "licence": "BSD-2-Clause",
+          "notice": "C-BIOS, copyright (c) 2002-2011 BouKiCHi, Reikan, Maarten ter Huurne, Albert Beevendorp, Patrick van Arkel, Manuel Bilderbeek, Joost Yervante Damad, Jussi Pitkänen and Eric Boon. It is free software under a BSD-style licence of two clauses (in its doc/cbios.txt), and it comes with no warranty.",
+          "licence_files": [
+            { "path": "cbios.txt", "from": "cbios_0_29a", "steps": [{ "zip": "cbios-0.29a/doc/cbios.txt" }], "bytes": 10469, "sha256": "b7c5b9fde2fd3b7bab292b8995581bc4f0f0315efe65ee49d934a1afd53099d8" }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "cbios_logo_msx1": {
+      "name": "C-BIOS 0.29a, MSX1 logo ROM",
+      "about": "The logo ROM of C-BIOS 0.29a for an MSX1 (cbios_logo_msx1.rom), which C-BIOS shows as it starts",
+      "file": { "path": "cbios_logo_msx1.rom", "from": "cbios_0_29a", "steps": [{ "zip": "cbios-0.29a/roms/cbios_logo_msx1.rom" }], "bytes": 16384, "sha256": "8ad88a4653e26bdbd4c38329fe0a115846e9aa0866b0ac1fe1dd2c260c9932b3" },
+      "parts": [
+        {
+          "name": "C-BIOS 0.29a",
+          "licence": "BSD-2-Clause",
+          "notice": "C-BIOS, copyright (c) 2002-2011 BouKiCHi, Reikan, Maarten ter Huurne, Albert Beevendorp, Patrick van Arkel, Manuel Bilderbeek, Joost Yervante Damad, Jussi Pitkänen and Eric Boon. It is free software under a BSD-style licence of two clauses (in its doc/cbios.txt), and it comes with no warranty.",
+          "licence_files": [
+            { "path": "cbios.txt", "from": "cbios_0_29a", "steps": [{ "zip": "cbios-0.29a/doc/cbios.txt" }], "bytes": 10469, "sha256": "b7c5b9fde2fd3b7bab292b8995581bc4f0f0315efe65ee49d934a1afd53099d8" }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "C-BIOS, a free MSX BIOS that UGM serves with its licence, starts the cartridge that you load; with none, it says that it found no cartridge.",
+      "roots": ["msx"],
+      "storages": {
+        "firmware": { "served": "cbios_main_msx1" },
+        "logo": { "served": "cbios_logo_msx1" }
+      }
+    }
+  ]
+}

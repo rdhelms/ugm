@@ -1,0 +1,213 @@
+// The General Instrument AY-3-8910 programmable sound generator: three tone channels, one noise generator and one
+// envelope generator, mixed into three outputs, and two 8-bit I/O ports.
+//
+// Source: MAME's ay8910.cpp and ay8910.h (BSD-3-Clause, revision mame0270), whose behaviour this description follows;
+// the volume of each of the 16 levels is the table in the Fuse emulator's sound.c (revision 5670, GPL-2.0), which its
+// comment says is based on measurements that Matthew Westcott posted to comp.sys.sinclair in December 2001, rounded
+// as Fuse rounds it to a full scale of 10922, so that three channels at full volume fit one output.
+// No evidence covers the chip yet.
+//
+// - Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. Every 8th cycle is a step, and
+//   `strobe` is 1 in the tick of each step.
+// - Bus: `latch` = 1 in a tick writes `din` (bits 3..0) as the register address; `wr` = 1 writes `din` into the
+//   register addressed; `dout` is the register addressed (the ports' pins for registers 14 and 15 while they are
+//   inputs). Registers 0..5: the tone periods of channels A, B and C, 12 bits each (fine, then coarse bits 3..0); 6:
+//   the noise period (bits 4..0); 7: the mixer: bits 0..2 turn off the tones of A, B, C, bits 3..5 the noise on them,
+//   bits 6 and 7 make ports A and B outputs; 8..10: the channels' levels (bits 3..0), or the envelope's (bit 4);
+//   11, 12: the envelope period (fine, coarse); 13: the envelope's shape (bits 3..0), whose write restarts the
+//   envelope; 14, 15: the ports' output latches. Unused bits read 0.
+// - Tones: at each step a channel's counter increments; when it is at least the period (0 counting as 1), it goes
+//   down by the period and the channel's tone output flips.
+// - Noise: at each step a counter increments; when it is at least the noise period, it is cleared and a prescaler
+//   flips, and each time it flips to 0 the 17-bit shift register shifts right with bit 16 taking bit 0 XOR bit 3. The
+//   noise output is bit 0; the register starts at 1.
+// - Mixer: a channel sounds while (its tone output or its tone off) and (the noise output or its noise off).
+// - Envelope: every 2 * period steps (0 counting as each step) its step counts down from 15; at the end of a cycle,
+//   with shape bit 3 = 0 or bit 0 = 1 it holds (inverted after the cycle when bit 1, or with bit 3 = 0 bit 2, is 1),
+//   otherwise it starts again from 15, inverted when bit 1 is 1. Its level is the step, inverted while attacking
+//   (shape bit 2 = 1 at the start).
+// - Output: `level` is the sum of the volumes of the channels that sound, each from its level.
+//
+// Not described: the AY-3-8912's and 8913's smaller packages (the same chip with fewer ports); the YM2149's
+// 32-step envelope and its divider.
+component ay38910 {
+  in clock: u1;
+  in latch: u1;
+  in wr: u1;
+  in din: u8;
+  in pa_in: u8;
+  in pb_in: u8;
+  out dout: u8;
+  out pa: u8;         // the port's output latch, while it is an output (`pa_oe`)
+  out pa_oe: u1;
+  out pb: u8;
+  out pb_oe: u1;
+  out strobe: u1;
+  out level: u16;     // two's complement
+
+  // Fuse's AY levels (0x0000 .. 0xFFFF) l, as (l * 10922 + 0x8000) / 0xFFFF.
+  const VOLUME: u16[16] = [0, 150, 223, 317, 462, 675, 925, 1495, 1847, 2891, 3852, 4914, 6230, 7506, 9264, 10922];
+
+  reg address: u4;
+  reg prescale: u3;
+  reg period_a: u12;
+  reg period_b: u12;
+  reg period_c: u12;
+  reg noise_period: u5;
+  reg mixer: u8;
+  reg level_a: u5;
+  reg level_b: u5;
+  reg level_c: u5;
+  reg env_period: u16;
+  reg shape: u4;
+  reg port_a: u8;
+  reg port_b: u8;
+  reg count_a: u12;
+  reg count_b: u12;
+  reg count_c: u12;
+  reg tone_a: u1;
+  reg tone_b: u1;
+  reg tone_c: u1;
+  reg count_noise: u5;
+  reg prescale_noise: u1;
+  reg rng: u17 = 1;
+  reg env_count: u17;
+  reg env_step: u5 = 15;    // two's complement while counting down past 0
+  reg attack: u4;
+  reg hold: u1 = 1;
+  reg alternate: u1;
+  reg holding: u1;
+  reg sum: u16;
+
+  fn volume(l: u5, env: u4) -> u16 {
+    return VOLUME[l[4] == 1 ? env : l[3:0]];
+  }
+
+  comb {
+    strobe = clock == 1 && prescale == 7;
+    pa = port_a;
+    pa_oe = mixer[6];
+    pb = port_b;
+    pb_oe = mixer[7];
+    let a: u4 = address;
+    dout = a == 0 ? period_a[7:0] : a == 1 ? zext(period_a[11:8], 8) : a == 2 ? period_b[7:0]
+      : a == 3 ? zext(period_b[11:8], 8) : a == 4 ? period_c[7:0] : a == 5 ? zext(period_c[11:8], 8)
+      : a == 6 ? zext(noise_period, 8) : a == 7 ? mixer : a == 8 ? zext(level_a, 8) : a == 9 ? zext(level_b, 8)
+      : a == 10 ? zext(level_c, 8) : a == 11 ? env_period[7:0] : a == 12 ? env_period[15:8] : a == 13 ? zext(shape, 8)
+      : a == 14 ? (mixer[6] == 1 ? port_a : pa_in) : (mixer[7] == 1 ? port_b : pb_in);
+    level = sum;
+  }
+
+  tick {
+    if latch == 1 {
+      address = din[3:0];
+    }
+    if wr == 1 {
+      match address {
+        0 => { period_a = cat(period_a[11:8], din); }
+        1 => { period_a = cat(din[3:0], period_a[7:0]); }
+        2 => { period_b = cat(period_b[11:8], din); }
+        3 => { period_b = cat(din[3:0], period_b[7:0]); }
+        4 => { period_c = cat(period_c[11:8], din); }
+        5 => { period_c = cat(din[3:0], period_c[7:0]); }
+        6 => { noise_period = din[4:0]; }
+        7 => { mixer = din; }
+        8 => { level_a = din[4:0]; }
+        9 => { level_b = din[4:0]; }
+        10 => { level_c = din[4:0]; }
+        11 => { env_period = cat(env_period[15:8], din); }
+        12 => { env_period = cat(din, env_period[7:0]); }
+        13 => {
+          shape = din[3:0];
+          let att: u4 = din[2] == 1 ? 4'hF : 4'h0;
+          attack = att;
+          if din[3] == 0 {
+            hold = 1;
+            alternate = din[2];
+          } else {
+            hold = din[0];
+            alternate = din[1];
+          }
+          env_step = 15;
+          env_count = 0;
+          holding = 0;
+        }
+        14 => { port_a = din; }
+        _ => { port_b = din; }
+      }
+    }
+    if clock == 0 {
+      return;
+    }
+    prescale = prescale + 1;
+    if strobe == 0 {
+      return;
+    }
+    // Tones.
+    let pa_: u12 = period_a == 0 ? 12'd1 : period_a;
+    let pb_: u12 = period_b == 0 ? 12'd1 : period_b;
+    let pc_: u12 = period_c == 0 ? 12'd1 : period_c;
+    var ta: u1 = tone_a;
+    var tb: u1 = tone_b;
+    var tc: u1 = tone_c;
+    let ca: u12 = count_a + 1;
+    let cb: u12 = count_b + 1;
+    let cc: u12 = count_c + 1;
+    if ca >= pa_ { ta = !ta; count_a = ca - pa_; } else { count_a = ca; }
+    if cb >= pb_ { tb = !tb; count_b = cb - pb_; } else { count_b = cb; }
+    if cc >= pc_ { tc = !tc; count_c = cc - pc_; } else { count_c = cc; }
+    tone_a = ta;
+    tone_b = tb;
+    tone_c = tc;
+    // Noise.
+    var r: u17 = rng;
+    let cn: u5 = count_noise + 1;
+    if cn >= noise_period {
+      count_noise = 0;
+      let flipped: u1 = !prescale_noise;
+      prescale_noise = flipped;
+      if flipped == 0 {
+        r = cat(r[0] ^ r[3], r[16:1]);
+      }
+    } else {
+      count_noise = cn;
+    }
+    rng = r;
+    // The envelope.
+    var es: u5 = env_step;
+    var at: u4 = attack;
+    if holding == 0 {
+      let ec: u17 = env_count + 1;
+      if ec >= zext(env_period, 17) * 2 {
+        env_count = 0;
+        es = es - 1;
+        if es[4] == 1 {
+          if hold == 1 {
+            if alternate == 1 {
+              at = ~at;
+            }
+            holding = 1;
+            es = 0;
+          } else {
+            if alternate == 1 {
+              at = ~at;
+            }
+            es = es & 15;
+          }
+        }
+      } else {
+        env_count = ec;
+      }
+    }
+    env_step = es;
+    attack = at;
+    let env: u4 = es[3:0] ^ at;
+    // The mixer.
+    let noise: u1 = r[0];
+    let on_a: u1 = (ta | mixer[0]) & (noise | mixer[3]);
+    let on_b: u1 = (tb | mixer[1]) & (noise | mixer[4]);
+    let on_c: u1 = (tc | mixer[2]) & (noise | mixer[5]);
+    sum = (on_a == 1 ? volume(level_a, env) : 16'd0) + (on_b == 1 ? volume(level_b, env) : 16'd0)
+      + (on_c == 1 ? volume(level_c, env) : 16'd0);
+  }
+}
