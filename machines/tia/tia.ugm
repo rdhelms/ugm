@@ -77,6 +77,8 @@ component tia {
   mem count: u6[5];
   mem held: u1[5];         // a RESxx strobe holds the ring now
   mem held_from: u2[5];    // the ring's phase when the hold began
+  mem held_after_step: u1[5]; // the hold began the half clock after the ring stepped
+  mem stepped: u1[5];      // the ring stepped in this half clock
   reg res_delay: u9 = 0x1FF; // the object whose RESxx strobe was high in each of the last three half clocks (7: none)
   mem reset_latch: u1[5];
   mem clear: u1[5];        // this count is a clear
@@ -91,6 +93,7 @@ component tia {
   mem gate_size: u3[2];    // NUSIZ's size and copies as latched on the player's last clock
   mem pending: u2[2];      // object clocks until a player's START reaches its scan counter; 0: none
   mem moving: u1[5];       // the HMOVE latches: more motion required
+  mem carried: u1[5];      // the latch was already set when this HMOVE's process started
   reg hm_count: u4;        // HMOVE's ripple counter
   reg hm_wait: u5;         // half clocks until HMOVE's process starts; 0: none pending
   reg hm_active: u1;
@@ -249,17 +252,19 @@ component tia {
     if held[k] == 1 {
       ring[k] = 0;
     } else {
+      stepped[k] = 1;
       ring[k] = ring[k] + 1;
       if ring[k] == 2 {
         clear_last[k] = clear[k];
         start_last[k] = start[k];
         let c: u6 = count[k];
         // START comes from the decode of the count before the step, which a reset's clear does not stop if the hold
-        // began with the ring at 0 (H@1) or 3 (fitted to Sim2600's missiles trace).
+        // began with the ring at 3, or at 0 (H@1) other than the half clock after the ring stepped there (fitted to
+        // Sim2600's missiles, collisions and resets_hblank traces).
         if k < 4 {
           let n: u3 = nusiz[k[0]][2:0];
           let copies: u3 = n == 5 || n == 7 ? 3'd0 : n;
-          let survives: u1 = reset_latch[k] == 0 || held_from[k] == 0 || held_from[k] == 3;
+          let survives: u1 = reset_latch[k] == 0 || (held_from[k] == 0 && held_after_step[k] == 0) || held_from[k] == 3;
           start[k] = survives == 1 && (c == 39 || copy_decode(c, copies) == 1);
           main_start[k] = c == 39;
         }
@@ -414,7 +419,10 @@ component tia {
         hm_count = 15;
         hm_rest = 0;
         late = 1;
-        for k: u3 in 0..5 { moving[k] = 1; }
+        for k: u3 in 0..5 {
+          carried[k] = moving[k];
+          moving[k] = 1;
+        }
       }
     }
     // The pulses' phase, count 1 of the 8 half clocks, is fitted to Sim2600's hmove trace.
@@ -438,11 +446,13 @@ component tia {
       if held[k] == 1 {
         if was == 0 {
           held_from[k] = ring[k];
+          held_after_step[k] = stepped[k];
         }
         reset_latch[k] = 1;
         ring[k] = 0;
       }
     }
+    for k: u3 in 0..5 { stepped[k] = 0; }
     if clk == 0 {
       vblank_shown = vblank[1];
       // The pads latch the objects' pixels on the colour clock's falling edge, as the motion clock steps them.
@@ -467,18 +477,19 @@ component tia {
         }
       }
     }
-    // When the counter has reached 0 the process rests for one step: it compares, but sends no pulse. An object whose
-    // latch no compare clears (its HMxx changed during the process) gets its pulses after that, from the next step on
+    // When the counter has reached 0 the process rests for one step: it compares, but sends no pulse to an object whose
+    // latch this process set; one whose latch was already set (by an earlier process that no compare ended) gets its
+    // pulse. An object whose latch no compare clears (its HMxx changed during the process) goes on getting pulses
     // (Sim2600's hmove trace, where HMM0 and HMCLR are written while the process runs).
     let rest: u1 = motion == 1 && hm_count == 0 && hm_rest == 0;
     if rest == 1 {
       hm_rest = 1;
     }
-    if motion == 1 && rest == 0 {
+    if motion == 1 {
       // In the blank a pulse is an extra clock. Outside it the pulse merges into the motion clock and gains no count,
       // but steps the object half a colour clock early.
       for k: u3 in 0..5 {
-        if moving[k] == 1 {
+        if moving[k] == 1 && (rest == 0 || carried[k] == 1) {
           if hblank == 0 {
             merging[k] = 1;
           } else {
