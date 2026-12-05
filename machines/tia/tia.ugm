@@ -83,7 +83,8 @@ component tia {
   mem start: u1[5];        // players and missiles: this count is a START of a copy
   mem start_last: u1[5];
   mem scan: u4[2];         // the players' graphics scan counters: the pixel being drawn, 8 when idle
-  mem stretch: u2[2];      // object clocks of the current stretched pixel so far
+  mem gate_ring: u2[2];    // the ring of each player as latched on its last clock, for the scan counter's gate
+  mem gate_size: u3[2];    // NUSIZ's size and copies as latched on the player's last clock
   mem pending: u2[2];      // object clocks until a player's START reaches its scan counter; 0: none
   mem moving: u1[5];       // the HMOVE latches: more motion required
   reg hm_count: u4;        // HMOVE's ripple counter
@@ -94,7 +95,7 @@ component tia {
   reg colours: u32;        // the four colour registers as latched for the pads: COLUBK, COLUPF, COLUP1, COLUP0
   reg pf_bit: u1;          // the playfield bit being shown
   reg pf_next: u1;         // the playfield bit read out for the next four colour clocks
-  reg collide: u15;        // the collision latches
+  reg collide: u16;        // the collision latches
 
   // The pixel of player i at its scan counter.
   fn player_pixel(i: u1) -> u1 {
@@ -148,21 +149,16 @@ component tia {
     db_out = read_bits(addr[3:0]);
   }
 
-  // D7 and D6 of a read of register r.
+  // D7 and D6 of a read of register r: the collision latches (register r's D7 and D6 are bits 2r + 1 and 2r), then
+  // the input ports, then two addresses that read 0.
   fn read_bits(r: u4) -> u2 {
-    match r {
-      0x0 => { return collide[1:0]; }
-      0x1 => { return collide[3:2]; }
-      0x2 => { return collide[5:4]; }
-      0x3 => { return collide[7:6]; }
-      0x4 => { return collide[9:8]; }
-      0x5 => { return collide[11:10]; }
-      0x6 => { return cat(collide[12], 1'b0); }
-      0x7 => { return collide[14:13]; }
-      0xE => { return 0; }
-      0xF => { return 0; }
-      _ => { return cat((inpt >> (r - 8))[0], 1'b0); }
+    if r < 8 {
+      return (collide >> cat(r[2:0], 1'b0))[1:0];
     }
+    if r >= 14 {
+      return 0;
+    }
+    return cat((inpt >> (r - 8))[0], 1'b0);
   }
 
   // The effect of a write, in the first half clock of its strobe.
@@ -224,6 +220,9 @@ component tia {
   proc object_clock(k: u3) {
     if held[k] == 1 {
       ring[k] = 0;
+      if k < 2 {
+        gate_ring[k[0]] = 1;
+      }
       return;
     }
     ring[k] = ring[k] + 1;
@@ -253,21 +252,21 @@ component tia {
       let i: u1 = k[0];
       let n: u3 = nusiz[i][2:0];
       let size: u2 = n == 5 ? 2'd1 : (n == 7 ? 2'd3 : 2'd0);
-      // The scan counter steps every 1, 2 or 4 clocks.
-      if scan[i] < 8 {
-        if stretch[i] == size {
-          stretch[i] = 0;
-          scan[i] = scan[i] + 1;
-        } else {
-          stretch[i] = stretch[i] + 1;
-        }
+      // The scan counter steps every clock behind a gate: always for a single-size player; for a double-size one when
+      // the ring, as latched on the clock before, was in a phase (H@1 or H@2); for a quad-size one when it was in H@2.
+      let g: u2 = gate_ring[i];
+      let gs: u3 = gate_size[i];
+      let open: u1 = gs != 5 && gs != 7 || (gs == 5 && (g == 1 || g == 3)) || (gs == 7 && g == 3);
+      if scan[i] < 8 && open == 1 {
+        scan[i] = scan[i] + 1;
       }
+      gate_ring[i] = ring[k];
+      gate_size[i] = n;
       // A START reaches the scan counter one clock after its count begins, two for a stretched player.
       if pending[i] != 0 {
         pending[i] = pending[i] - 1;
         if pending[i] == 0 {
           scan[i] = 0;
-          stretch[i] = 0;
         }
       }
       if ring[k] == 2 && start[k] == 1 {
@@ -389,15 +388,15 @@ component tia {
       if hblank == 0 && vblank_shown == 0 {
         let o: u5 = shown;
         let p: u1 = pf_bit;
-        var c: u15 = 0;
-        c[0] = o[2] & o[1];  c[1] = o[2] & o[0];
-        c[2] = o[3] & o[0];  c[3] = o[3] & o[1];
-        c[4] = o[0] & p;     c[5] = o[0] & o[4];
-        c[6] = o[1] & p;     c[7] = o[1] & o[4];
-        c[8] = o[2] & p;     c[9] = o[2] & o[4];
-        c[10] = o[3] & p;    c[11] = o[3] & o[4];
-        c[12] = o[4] & p;
-        c[13] = o[0] & o[1]; c[14] = o[2] & o[3];
+        var c: u16 = 0;
+        c[1] = o[2] & o[1];  c[0] = o[2] & o[0];   // CXM0P: M0-P1, M0-P0
+        c[3] = o[3] & o[0];  c[2] = o[3] & o[1];   // CXM1P: M1-P0, M1-P1
+        c[5] = o[0] & p;     c[4] = o[0] & o[4];   // CXP0FB: P0-PF, P0-BL
+        c[7] = o[1] & p;     c[6] = o[1] & o[4];   // CXP1FB: P1-PF, P1-BL
+        c[9] = o[2] & p;     c[8] = o[2] & o[4];   // CXM0FB: M0-PF, M0-BL
+        c[11] = o[3] & p;    c[10] = o[3] & o[4];  // CXM1FB: M1-PF, M1-BL
+        c[13] = o[4] & p;                          // CXBLPF: BL-PF
+        c[15] = o[0] & o[1]; c[14] = o[2] & o[3];  // CXPPMM: P0-P1, M0-M1
         collide = collide | c;
       }
     }
