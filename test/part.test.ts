@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { partOf, selectedPart, test } from './part.ts';
+import { exclusive, partOf, selectedPart, test } from './part.ts';
 import { root } from './load.ts';
 
 test('every test file declares its tests and suites through part.ts', () => {
@@ -55,4 +55,46 @@ test('CI runs each part of the division once, and npm test runs every test', () 
   assert.deepEqual(list, Array.from({ length: list.length }, (_, i) => i + 1));
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
   assert.ok(!pkg.scripts.test.includes('UGM_PART'), 'npm test selects a part');
+});
+
+test('a measuring test\'s exclusive hold waits for the shared holds of tests in other processes, keeps new ones from starting, and passes over those of processes that have ended', async () => {
+  const { spawn, spawnSync } = await import('node:child_process');
+  const { writeFileSync, rmSync } = await import('node:fs');
+  const part = new URL('./part.ts', import.meta.url).href;
+  // A process that takes a shared hold, says so, keeps it for 600 ms, and says when it lets it go.
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    const { shared } = await import(${JSON.stringify(part)});
+    const release = await shared();
+    console.log('held');
+    await new Promise((r) => setTimeout(r, 600));
+    console.log('released ' + Date.now());
+    release();
+  `], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const childEnded = new Promise((r) => child.on('exit', r));
+  let out = '';
+  await new Promise<void>((resolve) => child.stdout.on('data', (d: Buffer) => { out += d; if (out.includes('held')) resolve(); }));
+  // A hold of a process that has ended does not count.
+  const ended = spawnSync(process.execPath, ['-e', '0']).pid!;
+  const stale = new URL(`../.cache/test-locks/s-${ended}-0`, import.meta.url);
+  writeFileSync(stale, '');
+  const release = await exclusive();
+  const at = Date.now();
+  await childEnded;
+  const released = Number(/released (\d+)/.exec(out)![1]);
+  assert.ok(at >= released, `the exclusive hold began at ${at}, before the shared hold ended at ${released}`);
+  // While it is held, another process cannot take a shared hold.
+  const blocked = spawn(process.execPath, ['--input-type=module', '-e', `
+    const { shared } = await import(${JSON.stringify(part)});
+    (await shared())();
+    console.log('shared ' + Date.now());
+  `], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const blockedEnded = new Promise((r) => blocked.on('exit', r));
+  let second = '';
+  blocked.stdout.on('data', (d: Buffer) => { second += d; });
+  await new Promise((r) => setTimeout(r, 400));
+  const freed = Date.now();
+  release();
+  await blockedEnded;
+  assert.ok(Number(/shared (\d+)/.exec(second)![1]) >= freed, 'a shared hold began while the exclusive hold was held');
+  rmSync(stale, { force: true });
 });

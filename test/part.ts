@@ -7,7 +7,8 @@
 // different parts; every suite is declared in every part, so a suite sets up only before each of its tests that runs
 // (beforeEach), never once for itself (before), which would run in a part that has none of its tests.
 
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import * as node from 'node:test';
 
 // How long the longest tests took, in seconds, as measured by test/costs.ts from the output of a run. It decides only
@@ -58,8 +59,101 @@ export function selectedPart(spec: string | undefined): { part: number; of: numb
 const selected = selectedPart(process.env.UGM_PART);
 const inPart = (name: string): boolean => selected === null || partOf(name, selected.of) === selected.part;
 
+// A test that measures speed runs while no other test runs, in this process or in any other process of this
+// checkout: each test holds a shared hold for as long as it runs, and a measuring test (measuredTest) takes the one
+// exclusive hold, waits for every shared hold to end, and keeps others from starting until it ends. Speed is measured
+// in processor time, which other tests slow too where they share a processor core (two hardware threads of one core).
+// The holds are files in LOCKS: `exclusive` (a directory holding the file of its holder's process id) and one file
+// `s-<pid>-<n>` for each shared hold; the holds of a process that has ended are removed by whoever finds them.
+const LOCKS = new URL('../.cache/test-locks/', import.meta.url);
+const EXCLUSIVE = new URL('exclusive', LOCKS);
+const POLL_MS = 50;
+let holds = 0;
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+// Whether a process other than this one holds the exclusive hold; removes the hold of a process that has ended.
+function exclusiveHeld(): boolean {
+  let pid: number;
+  try {
+    pid = Number(readdirSync(EXCLUSIVE)[0]);
+  } catch {
+    return false;
+  }
+  if (Number.isInteger(pid) && pid > 0 && !alive(pid)) {
+    rmSync(EXCLUSIVE, { recursive: true, force: true });
+    return false;
+  }
+  return pid !== process.pid; // a directory still without its pid file is held
+}
+
+export async function shared(): Promise<() => void> {
+  mkdirSync(LOCKS, { recursive: true });
+  const file = new URL(`s-${process.pid}-${holds++}`, LOCKS);
+  for (;;) {
+    while (exclusiveHeld()) await sleep(POLL_MS);
+    writeFileSync(file, '');
+    if (!exclusiveHeld()) return () => rmSync(file, { force: true });
+    unlinkSync(file);
+  }
+}
+
+export async function exclusive(): Promise<() => void> {
+  mkdirSync(LOCKS, { recursive: true });
+  for (;;) {
+    try {
+      mkdirSync(EXCLUSIVE);
+      writeFileSync(new URL(`exclusive/${process.pid}`, LOCKS), '');
+      break;
+    } catch {
+      exclusiveHeld(); // removes a hold whose process has ended
+      await sleep(POLL_MS);
+    }
+  }
+  for (;;) {
+    const others = readdirSync(LOCKS).filter((f) => f.startsWith('s-')).filter((f) => {
+      const pid = Number(f.split('-')[1]);
+      if (pid === process.pid) return false; // a test of this process that encloses this one
+      if (alive(pid)) return true;
+      rmSync(new URL(f, LOCKS), { force: true });
+      return false;
+    });
+    if (others.length === 0) return () => rmSync(EXCLUSIVE, { recursive: true, force: true });
+    await sleep(POLL_MS);
+  }
+}
+
+// The test's function, run while it holds a hold of the given kind.
+function holding(kind: () => Promise<() => void>, rest: unknown[]): unknown[] {
+  const k = rest.findIndex((x) => typeof x === 'function');
+  if (k < 0) return rest;
+  const fn = rest[k] as (...a: unknown[]) => unknown;
+  const out = rest.slice();
+  out[k] = async function (this: unknown, ...a: unknown[]) {
+    const release = await kind();
+    try {
+      return await fn.apply(this, a);
+    } finally {
+      release();
+    }
+  };
+  return out;
+}
+
 export const test = ((name: string, ...rest: unknown[]) => {
-  if (inPart(name)) return (node.test as unknown as (...a: unknown[]) => unknown)(name, ...rest);
+  if (inPart(name)) return (node.test as unknown as (...a: unknown[]) => unknown)(name, ...holding(shared, rest));
+}) as typeof node.test;
+
+// A test that measures speed: it runs while no other test runs (above).
+export const measuredTest = ((name: string, ...rest: unknown[]) => {
+  if (inPart(name)) return (node.test as unknown as (...a: unknown[]) => unknown)(name, ...holding(exclusive, rest));
 }) as typeof node.test;
 
 // A suite is declared in every part; the tests it declares are each in their own part (test).

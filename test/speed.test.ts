@@ -2,10 +2,11 @@
 // its program of test/consoles.ts, after starting up, through the host boundary, in SAMPLES windows of about
 // WINDOW_MS each, and its speed is that of its fastest window: the number of ticks run per second of this process's
 // processor time over the console's clock rate. Processor time, not wall-clock time, and the fastest window, not one
-// window: the other tests that run at the same time on the same machine slow some windows, while a slower description
-// slows every window. The wall-clock speed is reported too.
+// window: what else runs on the same machine slows some windows, while a slower description slows every window; and
+// no other test runs meanwhile (measuredTest), since one on the other hardware thread of a core slows every window.
+// The wall-clock speed is reported too.
 
-import { test } from './part.ts';
+import { measuredTest } from './part.ts';
 import assert from 'node:assert/strict';
 import { Session } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
@@ -16,7 +17,7 @@ const SAMPLES = 4;
 const WINDOW_MS = 600;
 
 for (const c of CONSOLES) {
-  test(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time on the compiled tier`, (t) => {
+  measuredTest(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time on the compiled tier`, (t) => {
     const d = machineDesign(c.root, c.dir);
     const s = new Session(d, compiled);
     s.load('cartridge', c.program());
