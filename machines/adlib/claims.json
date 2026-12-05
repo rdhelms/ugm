@@ -1,5 +1,29 @@
 {
   "machine": "adlib",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "fm-matches-ymfm",
+      "subject": "adlib_card",
+      "statement": "On the compiled tier (src/compile.ts), in each of the 16 runs of checks/ym3812-ymfm.ts in card time (a sample put in after every 23rd register written since the last sample), each register written as its number to the address port and its value to the data port in ticks in which the card makes no sample at 388h and 389h, the samples the card gives in the ticks in which it makes one (one in every 96) and the status byte it puts on the bus for a read of 388h then equal every sample and status byte that ymfm's YM3812 at revision 81aec25 makes for the same run, compared by the SHA-256 of all of them.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ymfm's YM3812 (src/ymfm_opl.cpp), run on UGM's corpus of YM3812 register writes in checks/ym3812-ymfm.ts, in card time",
+        "url": "https://github.com/aaronsgiles/ymfm",
+        "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+        "licence": "ymfm: BSD-3-Clause; the corpus and the SHA-256 of ymfm's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ymfm (Aaron Giles) at revision 81aec25, driven by test/ym3812-oracle.cpp",
+          "url": "checks/ym3812-ymfm.ts"
+        }
+      },
+      "check": "adlib-ymfm",
+      "expect": {
+        "unit": "run",
+        "total": 16,
+        "passing": 16
+      }
+    }
+  ]
 }

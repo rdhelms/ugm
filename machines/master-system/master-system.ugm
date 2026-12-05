@@ -1,0 +1,96 @@
+// The Sega Master System (NTSC): a Z80 (machines/z80) and the 315-5124 VDP with its sound generator
+// (machines/sega315-5124) on one 3 579 545 Hz clock, 8 KiB of RAM, two controller ports, and a cartridge slot
+// with Sega's mapper and its cartridge RAM. The person supplies the cartridge; no BIOS is used, so the machine
+// starts in the state the BIOS leaves for a cartridge: the cartridge enabled and the mapper's banks 0, 1 and 2.
+//
+// Source: SMS Power's development pages ("Memory map", "Mappers", "Port map", "Peripheral ports"), and MAME's
+// sms.cpp (BSD-3-Clause, revision mame0270) where they leave a choice open.
+//
+// - Memory: 0x0000-0xBFFF the cartridge through the mapper; 0xC000-0xFFFF the RAM, mirrored every 8 KiB. The
+//   mapper's registers are written at 0xFFFC-0xFFFF (the RAM there is written too): 0xFFFD, 0xFFFE and 0xFFFF
+//   choose the 16 KiB banks of ROM at 0x0000-0x3FFF (whose first 1 KiB is always bank 0's), 0x4000-0x7FFF and
+//   0x8000-0xBFFF; in 0xFFFC, bit 3 puts the cartridge RAM at 0x8000-0xBFFF in place of ROM, and bit 2 chooses
+//   which of its two 16 KiB banks. A bank number is taken modulo 32 (512 KiB of ROM).
+// - Ports, decoded by A7, A6 and A0: 00 writes the memory control (A0 = 0, which without a BIOS changes nothing
+//   here) or the I/O control (A0 = 1); 01 and 10 are the VDP's; 11 reads the controller ports (A0 = 0: port A's
+//   up, down, left, right, 1, 2, then port B's up and down; A0 = 1: port B's left, right, 1, 2, then RESET (1:
+//   not pressed), 1, and the TH lines of ports A and B), 0 meaning held. The I/O control's bits 1 and 3 make TH
+//   of port A and B outputs, of levels bits 5 and 7, which bits 6 and 7 then read; an input TH reads 1. A rise of
+//   TH latches the VDP's H counter.
+// - Interrupts: the VDP drives INT; the PAUSE button drives NMI.
+//
+// Not described: the BIOS and the memory control's enables; the Mark III's keyboard and the card slot; the
+// FM sound unit; PAL machines; controllers other than the joypad.
+component master_system {
+  in pad1: u7;        // 1: held. Bits 0..5 port A's up, down, left, right, 1, 2; bit 6 the console's PAUSE
+  in pad2: u6;        // port B's up, down, left, right, 1, 2
+
+  inst cpu: z80;
+  inst vdp: sega315_5124;
+  mem rom: u8[524288];
+  mem cart_ram: u8[32768];
+  mem ram: u8[8192];
+
+  reg bank0: u5;
+  reg bank1: u5 = 1;
+  reg bank2: u5 = 2;
+  reg ram_select: u4; // 0xFFFC bits 3..0
+  reg io_control: u8 = 0xFF;
+
+  host clock main(ticks = 3579545);
+  host video screen(memory = vdp.screen, width = 256, height = 192, frame = vdp.frame, pixel_shape = [8, 7]);
+  host audio sound(samples = 3579545, seconds = 16, strobe = vdp.strobe, channels = [vdp.level]);
+  host media cartridge(memory = rom);
+  host save battery(memory = cart_ram);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6], labels = ["1", "2", "Pause"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
+
+  comb {
+    let a: u16 = cpu.addr;
+    let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
+    vdp.io_addr = a[7:0];
+    vdp.io_rd = io && cpu.rd;
+    vdp.io_wr = io && cpu.wr;
+    vdp.din = cpu.data;
+    let th_a: u1 = io_control[1] == 0 ? io_control[5] : 1'b1;
+    let th_b: u1 = io_control[3] == 0 ? io_control[7] : 1'b1;
+    vdp.th = th_a & th_b;
+    cpu.int = vdp.int;
+    cpu.nmi = pad1[6];
+    cpu.clock_enable = 1;
+
+    let port_a: u8 = ~cat(pad2[1:0], pad1[5:0]);
+    let port_b: u8 = cat(th_b, th_a, 2'b11, ~pad2[5:2]);
+    let ports: u8 = a[0] == 0 ? port_a : port_b;
+    let space: u2 = a[7:6];
+    let in_byte: u8 = space == 3 ? ports : vdp.hit == 1 ? vdp.dout : 0xFF;
+
+    let slot: u2 = a[15:14];
+    let bank: u5 = slot == 1 ? bank1 : slot == 2 ? bank2 : a[13:10] == 0 ? 5'd0 : bank0;
+    let rom_byte: u8 = rom[cat(bank, a[13:0])];
+    let slot2_ram: u1 = a[15:14] == 2 && ram_select[3] == 1;
+    let memory: u8 = a[15:14] == 3 ? ram[a[12:0]] : slot2_ram == 1 ? cart_ram[cat(ram_select[2], a[13:0])] : rom_byte;
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? 8'hFF : in_byte) : memory;
+  }
+
+  tick {
+    let a: u16 = cpu.addr;
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      if a[15:14] == 3 {
+        ram[a[12:0]] = cpu.data;
+        match a {
+          0xFFFC => { ram_select = cpu.data[3:0]; }
+          0xFFFD => { bank0 = cpu.data[4:0]; }
+          0xFFFE => { bank1 = cpu.data[4:0]; }
+          0xFFFF => { bank2 = cpu.data[4:0]; }
+          _ => {}
+        }
+      } else if a[15:14] == 2 && ram_select[3] == 1 {
+        cart_ram[cat(ram_select[2], a[13:0])] = cpu.data;
+      }
+    }
+    if cpu.iorq == 1 && cpu.m1 == 0 && cpu.wr == 1 && a[7:6] == 0 && a[0] == 1 {
+      io_control = cpu.data;
+    }
+  }
+}
