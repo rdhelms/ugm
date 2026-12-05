@@ -1,0 +1,28 @@
+{
+  "machine": "game-gear",
+  "original": false,
+  "claims": [
+    {
+      "id": "zexall-sms-passes",
+      "subject": "game_gear",
+      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 79 tests of ZEXALL-SMS 0.20 (zexall.sms, which includes the undocumented flags), each run on its own from power-on as checks/game-gear-zexall.ts describes, prints \"OK\" into the cartridge's RAM: the CRC of the processor's results over each test's states equals the CRC that its author recorded on a Master System. The run goes through the board's mapper and cartridge RAM and the 315-5378's mode 4; the counts that its SCF/CCF pre-test prints are not judged.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ZEXALL-SMS (the Z80 instruction exerciser for Sega's 8-bit machines)",
+        "url": "https://github.com/maxim-zhao/zexall-sms/releases/download/v0.20/ZEXALL-SMS-0.20.zip",
+        "revision": "v0.20",
+        "licence": "GPL-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/maxim-zhao/zexall-sms/blob/d1df7e1c79377f81e6396119d64b6ce06d08325b/README.md"
+        }
+      },
+      "check": "game-gear-zexall",
+      "expect": {
+        "unit": "test",
+        "total": 79,
+        "passing": 79
+      }
+    }
+  ]
+}
