@@ -82,6 +82,8 @@ component dmg_ppu(COLOR: u1 = 0) {
   mem oam: u8[160];
   // The DMG's pixel output (see shift_pixel): each pixel that the shifter takes waits PIXEL_DELAY dots, and is then
   // coloured by the palettes as they are and written to the screen.
+  // PIXEL_DELAY is fitted to Mealybug's m3_bgp_change (see the header), which matches with 6 on every line but
+  // line 0, and differs with 4, 5 and 7.
   const PIXEL_DELAY: u4 = 6;
   mem out_on: u1[8]; // a pixel waits at this stage
   mem out_px: u4[8]; // its colour number (bits 3..2), 1 for an object (bit 1), 1 for OBP1 (bit 0)
@@ -90,7 +92,10 @@ component dmg_ppu(COLOR: u1 = 0) {
   reg bgp_old: u8; // the value each palette held before its last write
   reg obp0_old: u8;
   reg obp1_old: u8;
-  const OAM_BUG_ROW: u5 = 1; // the row the OAM corruption bug acts on, after the row dot / 4
+  // The OAM corruption bug acts on row dot / 4 + OAM_BUG_ROW, in the dot of the processor's write. The Pan Docs do
+  // not give this alignment: it is fitted to blargg's oam_bug tests 4-scanline_timing and 5-timing_bug (in
+  // checks/game-boy-test-roms.ts), which pass with 1 and fail with 0 and with -1.
+  const OAM_BUG_ROW: u5 = 1;
   mem screen: u24[23040]; // 160 x 144 pixels, 0xRRGGBB
 
   // The four shades of the DMG's screen, from lightest (0) to darkest (3).
