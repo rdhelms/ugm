@@ -1,0 +1,398 @@
+// The Atari TIA (Television Interface Adaptor, C010444): the Atari 2600's video and sound chip.
+//
+// One tick is one half of a cycle of the colour clock (3 579 545 Hz): `clk` is the clock's level in that half, so
+// ticks alternate between its high and low halves. Sources: Andrew Towers' "Atari 2600 TIA Hardware Notes" (2003),
+// for the chip's structure; the timing of each signal against the colour clock is the one Sim2600's simulation of the
+// TIA's netlist shows on the chip's pins (machines/tia/claims.json, checks/tia-sim2600.ts).
+//
+// The bus: `phi2` is the processor's Φ2 at the chip's CLK2 pin, `cs` is 1 while the chip is selected (CS0 and CS3
+// low), `addr` is A5..A0, `din` the data bus, `rw` 1 for a read. While `phi2` is high the chip latches the access; a
+// selected write's strobe is then high for the three half clocks that `phi2` is low. A selected read drives D7 and D6
+// (`db_drive`, `db_out`) while `phi2` is high.
+//
+// The pads that the chip pulls low are outputs of 1 while it pulls: `rdy_pull` (RDY), `sync_pull` (SYNC), `blk_pull`
+// (BLK). `phi0` is the processor's clock Φ0, which the chip drives both ways. `lum` and `col` are the picture's
+// luminance (3 bits) and hue (4 bits), 0 while blanked; `aud0` and `aud1` the two sound pads' levels (AUDV while the
+// channel's output is high).
+component tia {
+  in clk: u1;
+  in phi2: u1;
+  in rw: u1;
+  in cs: u1;
+  in addr: u6;
+  in din: u8;
+  in inpt: u6;
+  out phi0: u1;
+  out rdy_pull: u1;
+  out sync_pull: u1;
+  out blk_pull: u1;
+  out lum: u3;
+  out col: u4;
+  out aud0: u4;
+  out aud1: u4;
+  out db_drive: u2;
+  out db_out: u2;
+
+  // The horizontal counter, in half clocks from the start of the horizontal blank: 456 a line.
+  reg hh: u9;
+  reg p6: u3;              // the half clock within Φ0's cycle: Φ0 is high for 0, 1 and 2
+  // The bus.
+  reg l_write: u1;         // the access latched while Φ2 was high is a selected write
+  reg l_addr: u6;
+  reg l_data: u8;
+  reg strobe: u2;          // half clocks of the write strobe left, counting this one
+  reg phi2_last: u1;
+  // Horizontal signals.
+  reg hblank: u1;
+  reg late: u1;            // the HMOVE latch: the blank ends late
+  reg rdy: u1;
+  reg rsync_at: u4;        // half clocks until RSYNC restarts the counter; 0: none pending
+  // Vertical signals.
+  reg vsync: u1;
+  reg vblank: u8;
+  reg vblank_shown: u1;
+  // Registers.
+  reg colup0: u8;
+  reg colup1: u8;
+  reg colupf: u8;
+  reg colubk: u8;
+  reg ctrlpf: u8;
+  reg pf: u20;             // the playfield's 20 bits in the order they are shown: PF0 D4-D7, PF1 D7-D0, PF2 D0-D7
+  mem nusiz: u8[2];
+  mem refp: u1[2];
+  mem grp_new: u8[2];
+  mem grp_old: u8[2];
+  mem vdelp: u1[2];
+  mem enam: u1[2];
+  mem resmp: u1[2];
+  reg enabl_new: u1;
+  reg enabl_old: u1;
+  reg vdelbl: u1;
+  mem hm: u4[5];           // HMxx with D7 inverted: the number of pulses an HMOVE gives (0 to 15)
+  // Objects: 0 P0, 1 P1, 2 M0, 3 M1, 4 BL.
+  mem pos: u8[5];          // object clocks since the object's counter was cleared, 0 to 159
+  mem reset_wait: u3[5];   // object clocks until a RESxx clears the counter; 0: none pending
+  mem scan: u4[2];         // the players' graphics scan counters: the pixel being drawn, 8 when idle
+  mem stretch: u2[2];      // object clocks of the current stretched pixel so far
+  mem pending: u2[2];      // object clocks until a player's START reaches its scan counter; 0: none
+  mem width_left: u4[5];   // missiles and ball: pixels of the current copy left to draw
+  mem moving: u1[5];       // the HMOVE latches: more motion required
+  reg hm_count: u4;        // HMOVE's ripple counter
+  reg hm_wait: u5;         // half clocks until HMOVE's process starts; 0: none pending
+  reg hm_active: u1;
+  reg drawn: u5;           // the objects' pixels on the last falling edge: bit k object k
+  reg shown: u5;           // the objects' pixels as latched for the pads, one colour clock behind
+  reg colours: u32;        // the four colour registers as latched for the pads: COLUBK, COLUPF, COLUP1, COLUP0
+  reg pf_bit: u1;          // the playfield bit being shown
+  reg collide: u15;        // the collision latches
+
+  // The pixel of player i at its scan counter.
+  fn player_pixel(i: u1) -> u1 {
+    let k: u4 = scan[i];
+    let g: u8 = vdelp[i] == 1 ? grp_old[i] : grp_new[i];
+    let b: u3 = refp[i] == 1 ? k[2:0] : 3'd7 - k[2:0];
+    return k < 8 && (g >> b)[0] == 1;
+  }
+
+  // The colour shown for pixels of objects `o` (bit k object k) and playfield bit `p`, in the left half or not.
+  fn colour(o: u5, p: u1, left: u1) -> u8 {
+    let c0: u8 = colours[7:0];
+    let c1: u8 = colours[15:8];
+    let cpf: u8 = colours[23:16];
+    let cbk: u8 = colours[31:24];
+    let score: u1 = ctrlpf[1] == 1 && ctrlpf[2] == 0;
+    let pfc: u8 = score == 1 ? (left == 1 ? c0 : c1) : cpf;
+    let fieldish: u1 = p == 1 || o[4] == 1;
+    let p0: u1 = o[0] == 1 || o[2] == 1;
+    let p1: u1 = o[1] == 1 || o[3] == 1;
+    if ctrlpf[2] == 1 && fieldish == 1 {
+      return p == 1 ? pfc : cpf;
+    }
+    if p0 == 1 {
+      return c0;
+    }
+    if p1 == 1 {
+      return c1;
+    }
+    if fieldish == 1 {
+      return p == 1 ? pfc : cpf;
+    }
+    return cbk;
+  }
+
+  comb {
+    phi0 = p6 < 3;
+    rdy_pull = rdy;
+    let hsync: u1 = hh >= 37 && hh < 69;
+    sync_pull = hsync ^ vsync;
+    let blank: u1 = hblank | vblank_shown;
+    blk_pull = blank;
+    let left: u1 = hh < 136 + 160;
+    let c: u8 = colour(shown, pf_bit, left);
+    lum = blank == 1 ? 3'd0 : c[3:1];
+    col = blank == 1 ? 4'd0 : c[7:4];
+    aud0 = 0;
+    aud1 = 0;
+    let reading: u1 = cs == 1 && rw == 1 && phi2 == 1;
+    db_drive = reading == 1 ? 2'b11 : 2'b00;
+    db_out = read_bits(addr[3:0]);
+  }
+
+  // D7 and D6 of a read of register r.
+  fn read_bits(r: u4) -> u2 {
+    match r {
+      0x0 => { return collide[1:0]; }
+      0x1 => { return collide[3:2]; }
+      0x2 => { return collide[5:4]; }
+      0x3 => { return collide[7:6]; }
+      0x4 => { return collide[9:8]; }
+      0x5 => { return collide[11:10]; }
+      0x6 => { return cat(collide[12], 1'b0); }
+      0x7 => { return collide[14:13]; }
+      0xE => { return 0; }
+      0xF => { return 0; }
+      _ => { return cat((inpt >> (r - 8))[0], 1'b0); }
+    }
+  }
+
+  // The effect of a write, in the first half clock of its strobe.
+  proc write(a: u6, d: u8) {
+    match a {
+      0x00 => { vsync = d[1]; }
+      0x01 => { vblank = d; }
+      0x03 => { rsync_at = 8; }
+      0x04 => { nusiz[0] = d; }
+      0x05 => { nusiz[1] = d; }
+      0x06 => { colup0 = d; }
+      0x07 => { colup1 = d; }
+      0x08 => { colupf = d; }
+      0x09 => { colubk = d; }
+      0x0A => { ctrlpf = d; }
+      0x0B => { refp[0] = d[3]; }
+      0x0C => { refp[1] = d[3]; }
+      0x0D => { pf = cat(pf[19:4], d[4], d[5], d[6], d[7]); }
+      0x0E => { pf = cat(pf[19:12], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], pf[3:0]); }
+      0x0F => { pf = cat(d, pf[11:0]); }
+      0x10 => { reset_wait[0] = 4; }
+      0x11 => { reset_wait[1] = 4; }
+      0x12 => { reset_wait[2] = 4; }
+      0x13 => { reset_wait[3] = 4; }
+      0x14 => { reset_wait[4] = 4; }
+      0x1B => { grp_new[0] = d; grp_old[1] = grp_new[1]; }
+      0x1C => { grp_new[1] = d; grp_old[0] = grp_new[0]; enabl_old = enabl_new; }
+      0x1D => { enam[0] = d[1]; }
+      0x1E => { enam[1] = d[1]; }
+      0x1F => { enabl_new = d[1]; }
+      0x20 => { hm[0] = cat(~d[7], d[6:4]); }
+      0x21 => { hm[1] = cat(~d[7], d[6:4]); }
+      0x22 => { hm[2] = cat(~d[7], d[6:4]); }
+      0x23 => { hm[3] = cat(~d[7], d[6:4]); }
+      0x24 => { hm[4] = cat(~d[7], d[6:4]); }
+      0x25 => { vdelp[0] = d[0]; }
+      0x26 => { vdelp[1] = d[0]; }
+      0x27 => { vdelbl = d[0]; }
+      0x28 => { resmp[0] = d[1]; }
+      0x29 => { resmp[1] = d[1]; }
+      0x2A => { hm_wait = 6; }
+      0x2B => { for k: u3 in 0..5 { hm[k] = 8; } }
+      0x2C => { collide = 0; }
+      _ => {}
+    }
+  }
+
+  // The pulse that releases RDY: eight half clocks from three before the blank starts.
+  fn release(h: u9) -> u1 {
+    return h >= 453 || h <= 4;
+  }
+
+
+  // Whether a counter that has just come to `at` starts a copy, by NUSIZ's copies: the close, medium and far copies
+  // start 4 clocks after counts 3, 7 and 15 (the main copy starts at the wrap, which `wrapped` says).
+  fn copy_start(at: u8, n: u3) -> u1 {
+    let close: u1 = n == 1 || n == 3;
+    let medium: u1 = n == 2 || n == 3 || n == 6;
+    let far: u1 = n == 4 || n == 6;
+    return (at == 16 && close == 1) || (at == 32 && medium == 1) || (at == 64 && far == 1);
+  }
+
+  // One clock of object k.
+  proc object_clock(k: u3) {
+    var wrapped: u1 = 0;
+    var cleared: u1 = 0;
+    if reset_wait[k] != 0 {
+      reset_wait[k] = reset_wait[k] - 1;
+      if reset_wait[k] == 0 {
+        pos[k] = 0;
+        cleared = 1;
+      }
+    } else if pos[k] == 159 {
+      pos[k] = 0;
+      wrapped = 1;
+    } else {
+      pos[k] = pos[k] + 1;
+    }
+    let at: u8 = pos[k];
+    if k < 2 {
+      let i: u1 = k[0];
+      let n: u3 = nusiz[i][2:0];
+      let size: u2 = n == 5 ? 2'd1 : (n == 7 ? 2'd3 : 2'd0);
+      // The scan counter steps every 1, 2 or 4 clocks.
+      if scan[i] < 8 {
+        if stretch[i] == size {
+          stretch[i] = 0;
+          scan[i] = scan[i] + 1;
+        } else {
+          stretch[i] = stretch[i] + 1;
+        }
+      }
+      // A START reaches the scan counter one clock later, two for a stretched player.
+      if pending[i] != 0 {
+        pending[i] = pending[i] - 1;
+        if pending[i] == 0 {
+          scan[i] = 0;
+          stretch[i] = 0;
+        }
+      }
+      if wrapped == 1 || (cleared == 0 && size == 0 && copy_start(at, n) == 1) {
+        pending[i] = size == 0 ? 2'd1 : 2'd2;
+      }
+    } else if k < 4 {
+      let i: u1 = k[0];
+      let n: u3 = nusiz[i][2:0];
+      if width_left[k] != 0 {
+        width_left[k] = width_left[k] - 1;
+      }
+      if wrapped == 1 || (cleared == 0 && copy_start(at, n == 5 || n == 7 ? 3'd0 : n) == 1) {
+        width_left[k] = 4'd1 << nusiz[i][5:4];
+      }
+    } else {
+      if width_left[4] != 0 {
+        width_left[4] = width_left[4] - 1;
+      }
+      if wrapped == 1 || cleared == 1 {
+        width_left[4] = ball_width();
+      }
+    }
+  }
+
+  fn ball_width() -> u4 {
+    return 4'd1 << ctrlpf[5:4];
+  }
+
+  // Which objects show a pixel now.
+  fn pixels() -> u5 {
+    let m0: u1 = width_left[2] != 0 && enam[0] == 1 && resmp[0] == 0;
+    let m1: u1 = width_left[3] != 0 && enam[1] == 1 && resmp[1] == 0;
+    let bl: u1 = width_left[4] != 0 && (vdelbl == 1 ? enabl_old : enabl_new) == 1;
+    return cat(bl, m1, m0, player_pixel(1), player_pixel(0));
+  }
+
+  tick {
+    // The horizontal counter and Φ0.
+    var next: u9 = hh == 455 ? 9'd0 : hh + 1;
+    if rsync_at == 1 {
+      next = 0;
+    }
+    if rsync_at != 0 {
+      rsync_at = rsync_at - 1;
+    }
+    hh = next;
+    p6 = next == 0 || p6 == 5 ? 3'd0 : p6 + 1;
+    if next == 0 {
+      hblank = 1;
+      late = 0;
+    }
+    if next == (late == 1 ? 9'd152 : 9'd136) {
+      hblank = 0;
+    }
+    // The release pulse clears RDY in its halves in which the colour clock is low.
+    if release(next) == 1 && clk == 0 {
+      rdy = 0;
+    }
+    // HMOVE: the process starts some half clocks after the strobe, then gives a pulse every 8 half clocks to each
+    // object whose latch is set, stepping its counter down from 15; a latch clears when the counter equals its HMxx.
+    if hm_wait != 0 {
+      hm_wait = hm_wait - 1;
+      if hm_wait == 0 {
+        hm_active = 1;
+        hm_count = 15;
+        late = 1;
+        for k: u3 in 0..5 { moving[k] = 1; }
+      }
+    }
+    let motion: u1 = hm_active == 1 && next[2:0] == 1;
+    if motion == 1 {
+      for k: u3 in 0..5 {
+        if hm[k] == hm_count {
+          moving[k] = 0;
+        }
+      }
+    }
+    if clk == 0 {
+      vblank_shown = vblank[1];
+      // The objects' clocks: the motion clock while the picture is shown.
+      for k: u3 in 0..5 {
+        if hblank == 0 {
+          object_clock(k);
+        }
+      }
+    }
+    if motion == 1 {
+      for k: u3 in 0..5 {
+        if moving[k] == 1 {
+          object_clock(k);
+        }
+      }
+      if hm_count == 0 {
+        hm_active = 0;
+      } else {
+        hm_count = hm_count - 1;
+      }
+    }
+    if clk == 0 {
+      // The pads' latch, on the colour clock's falling edge.
+      shown = drawn;
+      drawn = pixels();
+      colours = cat(colubk, colupf, colup1, colup0);
+      let x: u9 = next - 136;
+      let j: u6 = x[8:3];
+      let side: u1 = j >= 20;
+      let b: u6 = side == 0 ? j : (ctrlpf[0] == 1 ? 6'd39 - j : j - 20);
+      pf_bit = next >= 136 && (pf >> b)[0] == 1;
+      if hblank == 0 && vblank_shown == 0 {
+        let o: u5 = shown;
+        let p: u1 = pf_bit;
+        var c: u15 = 0;
+        c[0] = o[2] & o[1];  c[1] = o[2] & o[0];
+        c[2] = o[3] & o[0];  c[3] = o[3] & o[1];
+        c[4] = o[0] & p;     c[5] = o[0] & o[4];
+        c[6] = o[1] & p;     c[7] = o[1] & o[4];
+        c[8] = o[2] & p;     c[9] = o[2] & o[4];
+        c[10] = o[3] & p;    c[11] = o[3] & o[4];
+        c[12] = o[4] & p;
+        c[13] = o[0] & o[1]; c[14] = o[2] & o[3];
+        collide = collide | c;
+      }
+    }
+    // The bus.
+    if phi2 == 1 {
+      l_write = cs == 1 && rw == 0;
+      l_addr = addr;
+      l_data = din;
+      strobe = 0;
+    } else {
+      if phi2_last == 1 && l_write == 1 {
+        strobe = 3;
+        write(l_addr, l_data);
+      }
+      // WSYNC's strobe sets RDY in its halves outside the release pulse.
+      if strobe != 0 && l_addr == 0x02 && release(next) == 0 {
+        rdy = 1;
+      }
+      if strobe != 0 {
+        strobe = strobe - 1;
+      }
+    }
+    phi2_last = phi2;
+  }
+}
