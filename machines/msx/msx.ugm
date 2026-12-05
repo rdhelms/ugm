@@ -83,7 +83,9 @@ component msx(EXPANDED: u4 = 8) {
     ppi.din = cpu.data;
     ppi.pa_in = 0xFF;
     let row: u4 = ppi.pc[3:0];
-    let held: u8 = row > 10 ? 8'h00 : (keys >> cat(row, 3'b000))[7:0];
+    let held: u8 = row == 0 ? keys[7:0] : row == 1 ? keys[15:8] : row == 2 ? keys[23:16] : row == 3 ? keys[31:24]
+      : row == 4 ? keys[39:32] : row == 5 ? keys[47:40] : row == 6 ? keys[55:48] : row == 7 ? keys[63:56]
+      : row == 8 ? keys[71:64] : row == 9 ? keys[79:72] : row == 10 ? keys[87:80] : 8'h00;
     ppi.pb_in = ~held;
     ppi.pc_in = 0xFF;
 
