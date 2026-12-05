@@ -1,7 +1,7 @@
 // Checks of the app in a real browser (Chromium, driven by Playwright), against the built site in dist/.
 
 import { after, beforeEach } from 'node:test';
-import { describe, test } from './part.ts';
+import { describe, measuredTest, test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -428,7 +428,7 @@ describe('the browser host', () => {
 describe('the consoles in the browser', () => {
   beforeEach(start);
   for (const c of CONSOLES) {
-    test(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time in the browser on the WebAssembly tier`, async (t) => {
+    measuredTest(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time in the browser on the WebAssembly tier`, async (t) => {
       const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(server.url + 'play/');
@@ -809,6 +809,55 @@ describe('making in the browser', () => {
     assert.equal(files.get('LICENSE-MIT'), readFileSync(join(root, 'LICENSE-MIT'), 'utf8'));
     assert.match(files.get('machines/square/square.ugm')!, /8'hC0/);
     assert.equal(files.get('machines/square/lenses.json'), readFileSync(join(root, 'machines/square/lenses.json'), 'utf8'));
+    await context.close();
+  });
+
+  test('undoes and redoes edits of the text and of the files, and renames a file', async () => {
+    const context = await technicalContext();
+    const page = await openApp(context);
+    await page.click('#make-panel summary');
+    await page.click('#make-copy');
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    const names = () => page.$$eval('#work-file option', (os) => os.map((o) => o.textContent));
+    const text = await page.inputValue('#code');
+    assert.equal(await page.isDisabled('#undo'), true);
+    // A change to the text, undone and redone by the buttons, then undone by Ctrl+Z and redone by Ctrl+Shift+Z.
+    await page.fill('#code', text.replace("8'h40", "8'hC0"));
+    await page.click('#undo');
+    assert.equal(await page.inputValue('#code'), text);
+    assert.equal(await page.isDisabled('#undo'), true);
+    await page.click('#redo');
+    assert.match(await page.inputValue('#code'), /8'hC0/);
+    await page.focus('#code');
+    await page.keyboard.press('Control+z');
+    assert.equal(await page.inputValue('#code'), text);
+    await page.keyboard.press('Control+Shift+z');
+    assert.match(await page.inputValue('#code'), /8'hC0/);
+    // Adding a file is a change too: undone, the file is gone and the file shown before is shown again.
+    await page.fill('#file-new', 'extra.ugm');
+    await page.click('#file-add');
+    assert.deepEqual(await names(), ['machines/square/square.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
+    await page.click('#undo');
+    assert.deepEqual(await names(), ['machines/square/square.ugm', 'machines/square/lenses.json']);
+    assert.match(await page.inputValue('#code'), /8'hC0/);
+    await page.click('#redo');
+    assert.deepEqual(await names(), ['machines/square/square.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
+    // Renaming: a name that another file has is refused; a new one renames the file shown, and the work still runs.
+    await page.selectOption('#work-file', '0');
+    await page.fill('#file-new', 'extra.ugm');
+    await page.click('#file-rename');
+    assert.match((await page.textContent('#check'))!, /already a file machines\/square\/extra\.ugm/);
+    await page.fill('#file-new', 'main.ugm');
+    await page.click('#file-rename');
+    assert.deepEqual(await names(), ['machines/square/main.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
+    await page.waitForSelector('#check[data-state="ok"]');
+    // The renamed file is kept: a later visit opens the work with it.
+    await page.waitForTimeout(500);
+    await page.reload();
+    await ready(page);
+    assert.deepEqual(await names(), ['machines/square/main.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
+    assert.match(await page.inputValue('#code'), /8'hC0/);
     await context.close();
   });
 
@@ -1382,7 +1431,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
   // clock rate, in the fastest of four windows. The speed with the page's processor slowed 4 times (Chrome's CPU
   // throttling, which idles the thread), as on a phone-class processor, is measured by the wall clock and reported.
   for (const { machine, setup, folder, command, seconds } of PC_SPEED) {
-    test(`${machine} runs a DOS program that keeps its cards working at no less than ${100 * PC_LEAST_SPEED}% of real time in the browser on the WebAssembly tier`, async (t) => {
+    measuredTest(`${machine} runs a DOS program that keeps its cards working at no less than ${100 * PC_LEAST_SPEED}% of real time in the browser on the WebAssembly tier`, async (t) => {
       const s = await nodeSession(folder(), command, setup);
       const rate = Number(s.design.host.clock!.num) / Number(s.design.host.clock!.den);
       const slice = Math.round(rate / 60);
