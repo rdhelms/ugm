@@ -27,6 +27,8 @@ const ROOT = {
   '3f': 'atari2600(ROM_BITS = 13, SLICE = 11, FIXED_LAST = 1, PORT = 1)',
   fe: 'atari2600(ROM_BITS = 13, NEXT_AT = 0x1FE, NEXT = 1)',
   fa: 'atari2600(ROM_BITS = 14, HOT_LO = 0xFF8, HOT_HI = 0xFFA, HOTS_PER_SLICE = 3, BANKS = 3, RAM = 1, RAM_BITS = 8)',
+  e7: 'atari2600(ROM_BITS = 14, SLICE = 11, HOT_LO = 0xFE0, HOT_HI = 0xFE7, HOTS_PER_SLICE = 8, FIXED_LAST = 1, RAM = 1, RAM_BITS = 10, RAM_BASE = 0x400, RAM_BANK = 7, RAM2 = 1, RAM2_BITS = 8, RAM2_AT = 0x800, RAM2_HOT_LO = 0xFE8, RAM2_HOT_HI = 0xFEB)',
+  dpc: 'atari2600(ROM_BITS = 13, HOT_LO = 0xFF8, HOT_HI = 0xFF9, HOTS_PER_SLICE = 2, DPC = 1)',
 };
 
 // A frame of 262 lines: VSYNC for 3, 37 blanked, 192 whose background colour is the line's number (times 2), 30
@@ -214,6 +216,77 @@ test('the 2600\'s FE and FA cartridges switch their banks as their schemes say',
   assert.equal(marker(ROOT.fa, faCart()), 0x5A, 'FA: bank 1, and the 256 bytes of RAM');
 });
 
+// E7's 16 KiB: banks 0..6 of 2 KiB shown at $F000 when chosen; bank 7, the last, always at $F800. Bank 7's reset code
+// chooses the 1 KiB of RAM by 1FE7h, writes 5Ah at 1005h and reads it back at 1405h; chooses the second page of the
+// 256-byte RAM by 1FE9h, writes A5h at 1801h and reads it back at 1901h; chooses bank 2 by 1FE2h and reads its first
+// byte, 42h; and stores the three.
+const e7Cart = (): Uint8Array => {
+  const out = new Uint8Array(16384);
+  out[2 * 2048] = 0x42;
+  out.set(image(assemble(`
+  .org $FF00
+start:
+  LDA $1FE7
+  LDA #$5A
+  STA $1005
+  LDA $1405
+  STA $80
+  LDA $1FE9
+  LDA #$A5
+  STA $1801
+  LDA $1901
+  STA $81
+  LDA $1FE2
+  LDA $F000
+  STA $82
+done:
+  JMP done
+  .org $FFFC
+  .word start
+  .word start
+`), 0xF800, 0x10000), 7 * 2048);
+  return out;
+};
+
+// The DPC's cartridge: 8 KiB of F8 and the DPC's 2 KiB display ROM, whose byte at k is k's low byte XOR 3Ch. The
+// reset code (in bank 1, where the console starts) points data fetcher 0 at the display ROM's byte 2047 - 0x123 (its
+// counter is 0123h, which the fetcher complements) and reads it, then reads the next (the counter counts down), and
+// stores both.
+const dpcCart = (): Uint8Array => {
+  const out = new Uint8Array(10240);
+  out.set(image(assemble(`
+  .org $FF00
+start:
+  LDA #$23
+  STA $1050
+  LDA #$01
+  STA $1058
+  LDA $1008
+  STA $80
+  LDA $1008
+  STA $81
+done:
+  JMP done
+  .org $FFFC
+  .word start
+  .word start
+`), 0xF000, 0x10000), 4096);
+  for (let k = 0; k < 2048; k++) out[8192 + k] = (k & 0xFF) ^ 0x3C;
+  return out;
+};
+
+test('the 2600\'s E7 cartridge shows its RAM and its banks, and its DPC cartridge reads the display ROM through the DPC', () => {
+  const run = (root: string, cart: Uint8Array) => {
+    const s = new Session(machineDesign(root, 'atari2600'), compiled);
+    s.load('cartridge', cart);
+    s.run(Math.round(SECOND / 50));
+    return [0, 1, 2].map((i) => Number(s.machine.memValue(s.machine.memSlot('riot.ram'), i)));
+  };
+  assert.deepEqual(run(ROOT.e7, e7Cart()), [0x5A, 0xA5, 0x42], 'E7: the 1 KiB of RAM, a page of the 256 bytes, and bank 2');
+  const at = 2047 - 0x123;
+  assert.deepEqual(run(ROOT.dpc, dpcCart()).slice(0, 2), [(at & 0xFF) ^ 0x3C, ((at + 1) & 0xFF) ^ 0x3C], 'DPC: fetcher 0 reads the display ROM and counts down');
+});
+
 // E0's banks are 1 KiB: bank k's code is assembled where it is shown, the first slice ($F000) for banks 0..6 and the
 // last ($FC00) for bank 7.
 function fixE0(code: Record<number, string>): Uint8Array {
@@ -248,6 +321,8 @@ test('the 2600\'s setup takes a cartridge the person gives, and chooses its bank
     [ROOT.e0, fixE0(Object.fromEntries([...Array(7).keys()].map((k) => [k, store(0xF000, 0x20 + k)]).concat([[7, reset('  LDA $1FE9\n  LDA $1FF2\n  LDA $1FE3\n  JMP $F000')]])))],
     [ROOT.fe, feCart()],
     [ROOT.fa, faCart()],
+    [ROOT.e7, e7Cart()],
+    [ROOT.dpc, dpcCart()],
     [ROOT['3f'], fix3F({ 0: store(0xF000, 0x30), 1: store(0xF000, 0x31), 2: store(0xF000, 0x32), 3: reset('  LDA #1\n  STA $3F\n  LDA #2\n  STA $3F\n  JMP $F000') })],
   ];
   for (const [want, cart] of carts) assert.equal(chooseRoot(setup, cart), want, `a cartridge of ${cart.length} bytes`);

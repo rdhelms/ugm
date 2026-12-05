@@ -88,25 +88,36 @@ const LAST_BANKS: u8[4] = [0xFF, 0xFF, 0xFF, 0xFF]; // a bank number past the RO
 // - FIXED_LAST: the window's last slice always shows the ROM's last bank.
 // - PORT: 1 when a write to the TIA's addresses 00h-3Fh (A12 = 0, A11..A6 = 0) also selects slice 0's bank, the byte
 //   written.
-// - RAM: 1 when the cartridge has 2^RAM_BITS bytes of RAM, written at the window's first 2^RAM_BITS offsets and read
-//   at the next 2^RAM_BITS (RAM_BITS 7: written at 000h-07Fh, read at 080h-0FFh).
 // - NEXT: 1 when an access at NEXT_AT (a 13-bit address, outside the window too) makes the next access choose slice
 //   0's bank by bit 5 of the byte on the data bus: bank 0 when it is 1, bank 1 when it is 0.
-// These parameters describe the schemes of Kevin Horton's "Cart Information" (sizes.txt, 1997) and others; the setup
-// (setups.json) gives each scheme's values.
+// - Two windows of RAM, RAM and RAM2 (the parameters RAMn_...): when RAMn is 1, a page of 2^RAMn_BITS bytes of the
+//   cartridge's RAM is written at the 2^RAMn_BITS offsets from RAMn_AT and read at the next 2^RAMn_BITS. The page is
+//   the one at RAMn_BASE + p * 2^RAMn_BITS of the RAM, p chosen by an access to the hotspots RAMn_HOT_LO to
+//   RAMn_HOT_HI (the first chooses page 0; HOT_LO > HOT_HI for none: p is 0). A window shows while slice 0's bank
+//   register holds RAMn_BANK (100h: always). The window's write half reads as the ROM.
+// - DPC: 1 when the cartridge holds a DPC (machines/dpc), read at the window's 000h-03Fh and written at 040h-07Fh,
+//   whose display ROM is the 2 KiB of the cartridge's file after its first 8 KiB; its oscillator clocks in each tick
+//   in which `osc` is 1.
 // ROM_BITS is the ROM's size in bits of address, rounded up to a power of two; its banks are the ROM's 2^SLICE-byte
 // pieces, BANKS of them (0: 2^(ROM_BITS - SLICE)). At power-on every slice shows the ROM's last bank.
-component vcs_cartridge(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_HI: u12 = 0, HOTS_PER_SLICE: u5 = 1, FIXED_LAST: u1 = 0, PORT: u1 = 0, RAM: u1 = 0, RAM_BITS: u4 = 7, BANKS: u8 = 0, NEXT_AT: u13 = 0, NEXT: u1 = 0) {
+// These parameters describe the schemes of Kevin Horton's "Cart Information" (sizes.txt, 1997) and those of MAME's
+// cartridges (src/devices/bus/vcs/rom.cpp, BSD-3-Clause), from which E7's layout is derived; the setup (setups.json)
+// gives each scheme's values, and checks/vcs-cartridge-mame.ts compares each with MAME's at every access.
+component vcs_cartridge(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_HI: u12 = 0, HOTS_PER_SLICE: u5 = 1, FIXED_LAST: u1 = 0, PORT: u1 = 0, BANKS: u8 = 0, NEXT_AT: u13 = 0, NEXT: u1 = 0, RAM: u1 = 0, RAM_BITS: u4 = 7, RAM_AT: u12 = 0, RAM_BASE: u11 = 0, RAM_BANK: u9 = 0x100, RAM_HOT_LO: u12 = 0xFFF, RAM_HOT_HI: u12 = 0, RAM2: u1 = 0, RAM2_BITS: u4 = 7, RAM2_AT: u12 = 0, RAM2_BASE: u11 = 0, RAM2_BANK: u9 = 0x100, RAM2_HOT_LO: u12 = 0xFFF, RAM2_HOT_HI: u12 = 0, DPC: u1 = 0) {
   in addr: u13;
   in rw: u1;
   in din: u8;
   in access: u1;           // 1 in the tick at which an access at addr ends
+  in osc: u1;
   out dout: u8;
 
+  inst dpc_chip: dpc;
   mem rom: u8[32768];
-  mem ram: u8[256];
+  mem ram: u8[2048];
   mem bank: u8[4] = LAST_BANKS;
   reg next: u1;            // the last access was at NEXT_AT
+  reg page: u8;            // RAM's page
+  reg page2: u8;           // RAM2's page
 
   fn last_bank() -> u8 {
     return BANKS == 0 ? ((32'd1 << (ROM_BITS - zext(SLICE, 5))) - 1)[7:0] : BANKS - 1;
@@ -115,10 +126,6 @@ component vcs_cartridge(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, 
   // A bank number as the ROM's banks take it: wrapped to their number when it is a power of two, else at most the last.
   fn bank_of(b: u8) -> u8 {
     return BANKS == 0 ? b & last_bank() : (b > last_bank() ? last_bank() : b);
-  }
-
-  fn ram_size() -> u12 {
-    return (12'd1 << RAM_BITS);
   }
 
   fn slice_of(o: u12) -> u2 {
@@ -134,9 +141,34 @@ component vcs_cartridge(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, 
     return rom[(at & ((32'd1 << ROM_BITS) - 1))[14:0]];
   }
 
+  // Whether a window of RAM shows: it is present, and slice 0's bank register holds its bank.
+  fn shows(present: u1, with_bank: u9) -> u1 {
+    return present == 1 && (with_bank == 0x100 || zext(bank[0], 9) == with_bank);
+  }
+
+  // Where offset o lies in a window of 2^bits-byte pages at `at`: 1 in its write half, 2 in its read half, else 0.
+  fn half(o: u12, at: u12, bits: u4) -> u2 {
+    let d: u13 = zext(o, 13) - zext(at, 13);
+    return zext(o, 13) < zext(at, 13) ? 2'd0 : (d < (13'd1 << bits) ? 2'd1 : (d < (13'd2 << bits) ? 2'd2 : 2'd0));
+  }
+
+  // The RAM's address of offset d (from the window's start, either half) of page p of a window.
+  fn ram_at(base: u11, p: u8, bits: u4, d: u12) -> u11 {
+    return (zext(base, 32) + (zext(p, 32) << bits) + (zext(d, 32) & ((32'd1 << bits) - 1)))[10:0];
+  }
+
   comb {
     let o: u12 = addr[11:0];
-    dout = RAM == 1 && o >= ram_size() && o < ram_size() << 1 ? ram[(o - ram_size())[7:0]] : byte_at(o);
+    let one: u1 = shows(RAM, RAM_BANK) == 1 && half(o, RAM_AT, RAM_BITS) == 2;
+    let two: u1 = shows(RAM2, RAM2_BANK) == 1 && half(o, RAM2_AT, RAM2_BITS) == 2;
+    let chip: u1 = DPC == 1 && o < 0x40;
+    dout = chip == 1 ? dpc_chip.dout : (one == 1 ? ram[ram_at(RAM_BASE, page, RAM_BITS, o - RAM_AT)] : (two == 1 ? ram[ram_at(RAM2_BASE, page2, RAM2_BITS, o - RAM2_AT)] : byte_at(o)));
+    dpc_chip.addr = o[6:0];
+    dpc_chip.rw = rw;
+    dpc_chip.din = din;
+    dpc_chip.access = DPC == 1 && access == 1 && addr[12] == 1 && o < 0x80;
+    dpc_chip.osc = DPC == 1 && osc == 1;
+    dpc_chip.display = rom[(15'h2000 | zext(dpc_chip.display_addr, 15))];
   }
 
   tick {
@@ -151,13 +183,22 @@ component vcs_cartridge(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, 
       next = addr == NEXT_AT;
     }
     if addr[12] == 1 {
-      if RAM == 1 && rw == 0 && o < ram_size() {
-        ram[o[7:0]] = din;
+      if rw == 0 && shows(RAM, RAM_BANK) == 1 && half(o, RAM_AT, RAM_BITS) == 1 {
+        ram[ram_at(RAM_BASE, page, RAM_BITS, o - RAM_AT)] = din;
+      }
+      if rw == 0 && shows(RAM2, RAM2_BANK) == 1 && half(o, RAM2_AT, RAM2_BITS) == 1 {
+        ram[ram_at(RAM2_BASE, page2, RAM2_BITS, o - RAM2_AT)] = din;
       }
       if HOT_LO <= HOT_HI && o >= HOT_LO && o <= HOT_HI {
         let h: u12 = o - HOT_LO;
         let s: u12 = h / zext(HOTS_PER_SLICE, 12);
         bank[s[1:0]] = (h % zext(HOTS_PER_SLICE, 12))[7:0];
+      }
+      if RAM_HOT_LO <= RAM_HOT_HI && o >= RAM_HOT_LO && o <= RAM_HOT_HI {
+        page = (o - RAM_HOT_LO)[7:0];
+      }
+      if RAM2_HOT_LO <= RAM2_HOT_HI && o >= RAM2_HOT_LO && o <= RAM2_HOT_HI {
+        page2 = (o - RAM2_HOT_LO)[7:0];
       }
     } else if PORT == 1 && rw == 0 && addr[11:6] == 0 {
       bank[0] = din;
@@ -169,7 +210,7 @@ component vcs_cartridge(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, 
 // SECAM's consoles run the colour clock at 3 546 895 Hz (4/5 of PAL's 4 433 618.75 Hz colour subcarrier) and show
 // 274 lines, from the same 16th after VSYNC; their TIAs differ only in their colours. Each colour clock of PAL's
 // picture is drawn 27 wide for every 13 tall, by the same reckoning as NTSC's from PAL's square-pixel rate.
-component atari2600(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_HI: u12 = 0, HOTS_PER_SLICE: u5 = 1, FIXED_LAST: u1 = 0, PORT: u1 = 0, RAM: u1 = 0, RAM_BITS: u4 = 7, BANKS: u8 = 0, NEXT_AT: u13 = 0, NEXT: u1 = 0, TV: u2 = 0) {
+component atari2600(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_HI: u12 = 0, HOTS_PER_SLICE: u5 = 1, FIXED_LAST: u1 = 0, PORT: u1 = 0, BANKS: u8 = 0, NEXT_AT: u13 = 0, NEXT: u1 = 0, RAM: u1 = 0, RAM_BITS: u4 = 7, RAM_AT: u12 = 0, RAM_BASE: u11 = 0, RAM_BANK: u9 = 0x100, RAM_HOT_LO: u12 = 0xFFF, RAM_HOT_HI: u12 = 0, RAM2: u1 = 0, RAM2_BITS: u4 = 7, RAM2_AT: u12 = 0, RAM2_BASE: u11 = 0, RAM2_BANK: u9 = 0x100, RAM2_HOT_LO: u12 = 0xFFF, RAM2_HOT_HI: u12 = 0, DPC: u1 = 0, TV: u2 = 0) {
   // The joysticks: bit 0 up, 1 down, 2 left, 3 right, 4 the button; 1 while pressed.
   in pad1: u5;
   in pad2: u5;
@@ -185,11 +226,13 @@ component atari2600(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_
   inst cpu: mos6502;
   inst video: tia;
   inst riot: mos6532;
-  inst cart: vcs_cartridge(ROM_BITS = ROM_BITS, SLICE = SLICE, HOT_LO = HOT_LO, HOT_HI = HOT_HI, HOTS_PER_SLICE = HOTS_PER_SLICE, FIXED_LAST = FIXED_LAST, PORT = PORT, RAM = RAM, RAM_BITS = RAM_BITS, BANKS = BANKS, NEXT_AT = NEXT_AT, NEXT = NEXT);
+  inst cart: vcs_cartridge(ROM_BITS = ROM_BITS, SLICE = SLICE, HOT_LO = HOT_LO, HOT_HI = HOT_HI, HOTS_PER_SLICE = HOTS_PER_SLICE, FIXED_LAST = FIXED_LAST, PORT = PORT, BANKS = BANKS, NEXT_AT = NEXT_AT, NEXT = NEXT, RAM = RAM, RAM_BITS = RAM_BITS, RAM_AT = RAM_AT, RAM_BASE = RAM_BASE, RAM_BANK = RAM_BANK, RAM_HOT_LO = RAM_HOT_LO, RAM_HOT_HI = RAM_HOT_HI, RAM2 = RAM2, RAM2_BITS = RAM2_BITS, RAM2_AT = RAM2_AT, RAM2_BASE = RAM2_BASE, RAM2_BANK = RAM2_BANK, RAM2_HOT_LO = RAM2_HOT_LO, RAM2_HOT_HI = RAM2_HOT_HI, DPC = DPC);
 
   const PAL: u1 = TV != 0; // PAL's and SECAM's timing
   const LINES: u9 = PAL == 1 ? 274 : 228; // the picture's lines
   const HALF_CLOCKS: u24 = PAL == 1 ? 7093790 : 7159090; // a second's half clocks: twice the colour clock's rate
+  // The DPC's oscillator, on the cartridge, at OSC_HZ: MAME's rate, which no claim rests on.
+  const OSC_HZ: u24 = 18400;
   const PIXEL_W: u5 = PAL == 1 ? 27 : 12; // a colour clock's shape on the screen: PIXEL_W wide for every PIXEL_H tall
   const PIXEL_H: u5 = PAL == 1 ? 13 : 7;
   host clock main(ticks = HALF_CLOCKS);
@@ -211,6 +254,7 @@ component atari2600(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_
   reg frame_end: u1;       // 1 for the tick after a picture's last line
   reg sample: u8;          // half clocks since the last sound sample
   reg charge: u24;         // half clocks since paddle 0's capacitor was last grounded
+  reg osc_phase: u24;      // the DPC's oscillator: its clocks times HALF_CLOCKS, less the half clocks, since power-on
 
   out sample_strobe: u1;
   out level: u5;
@@ -256,6 +300,7 @@ component atari2600(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_
     cart.rw = cpu.rw;
     cart.din = data;
     cart.access = cycle_end;
+    cart.osc = DPC == 1 && osc_phase + OSC_HZ >= HALF_CLOCKS;
 
     level = zext(video.aud0, 5) + zext(video.aud1, 5);
     sample_strobe = sample == 0;
@@ -272,6 +317,9 @@ component atari2600(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_
     }
     phi2 = video.phi0;
     clock = ~clock;
+    if DPC == 1 {
+      osc_phase = osc_phase + OSC_HZ >= HALF_CLOCKS ? osc_phase + OSC_HZ - HALF_CLOCKS : osc_phase + OSC_HZ;
+    }
     sample = sample == 227 ? 8'd0 : sample + 1;
     if video.dump == 1 {
       charge = 0;

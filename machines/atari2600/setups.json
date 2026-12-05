@@ -7,7 +7,7 @@
   "setups": [
     {
       "name": "A cartridge",
-      "about": "A cartridge's ROM file, which you give. Its size and its code choose the bank switching: 2 KiB and 4 KiB without switching; 8 KiB as Parker Brothers' E0 when its code reaches the E0 hotspots (1FE0h-1FF7h) at least three times, as Tigervision's 3F when it writes 3Fh at least twice, with the Super Chip's RAM when the first 256 bytes of each 4 KiB bank are all one value (where the RAM shows), as Atari's F8 when its code reaches F8's hotspots (1FF8h, 1FF9h), as Activision's FE when it calls code at D000h-DFFFh at least twice, and as F8 otherwise; 12 KiB as CBS's FA; 16 KiB as F6 and 32 KiB as F4, each with the Super Chip's RAM by the same sign.",
+      "about": "A cartridge's ROM file, which you give. Its size and its code choose the bank switching: 2 KiB and 4 KiB without switching; 8 KiB as Parker Brothers' E0 when its code reaches the E0 hotspots (1FE0h-1FF7h) at least three times, as Tigervision's 3F when it writes 3Fh at least twice, with the Super Chip's RAM when the first 256 bytes of each 4 KiB bank are all one value (where the RAM shows), as Atari's F8 when its code reaches F8's hotspots (1FF8h, 1FF9h), as Activision's FE when it calls code at D000h-DFFFh at least twice, and as F8 otherwise; 10 KiB (8 KiB and the DPC's 2 KiB display ROM) as Activision's DPC; 12 KiB as CBS's FA; 16 KiB as M Network's E7 when its code reaches E7's ROM hotspots (1FE0h-1FE7h) at least twice, else as F6; 32 KiB as F4; F6 and F4 each with the Super Chip's RAM by the same sign.",
       "roots": [
         "atari2600"
       ],
@@ -134,10 +134,39 @@
           ]
         },
         {
+          "root": "atari2600(ROM_BITS = 13, HOT_LO = 0xFF8, HOT_HI = 0xFF9, HOTS_PER_SLICE = 2, DPC = 1)",
+          "bytes": [
+            10240,
+            10495
+          ]
+        },
+        {
           "root": "atari2600(ROM_BITS = 14, HOT_LO = 0xFF8, HOT_HI = 0xFFA, HOTS_PER_SLICE = 3, BANKS = 3, RAM = 1, RAM_BITS = 8)",
           "bytes": [
             12288
           ]
+        },
+        {
+          "root": "atari2600(ROM_BITS = 14, SLICE = 11, HOT_LO = 0xFE0, HOT_HI = 0xFE7, HOTS_PER_SLICE = 8, FIXED_LAST = 1, RAM = 1, RAM_BITS = 10, RAM_BASE = 0x400, RAM_BANK = 7, RAM2 = 1, RAM2_BITS = 8, RAM2_AT = 0x800, RAM2_HOT_LO = 0xFE8, RAM2_HOT_HI = 0xFEB)",
+          "bytes": [
+            16384
+          ],
+          "accesses": {
+            "opcodes": [
+              173,
+              141,
+              44,
+              12,
+              174,
+              142,
+              172,
+              140
+            ],
+            "from": 8160,
+            "to": 8167,
+            "mask": 8191,
+            "at_least": 2
+          }
         },
         {
           "root": "atari2600(ROM_BITS = 14, HOT_LO = 0xFF6, HOT_HI = 0xFF9, HOTS_PER_SLICE = 4, RAM = 1)",

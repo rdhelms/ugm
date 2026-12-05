@@ -2,6 +2,16 @@
   "machine": "atari2600",
   "name": "Atari 2600",
   "summary": "Atari’s home console of 1977, NTSC, PAL or SECAM: a 6507, the TIA and a 6532, with games on cartridges that the person supplies.",
+  "derivedFrom": [
+    {
+      "name": "MAME's rom.cpp (the 2600's cartridges)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/vcs/rom.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ],
   "games": [],
   "parts": {
     "atari2600": {
@@ -17,11 +27,12 @@
     },
     "vcs_cartridge": {
       "name": "Cartridge",
-      "about": "The cartridge’s ROM in a 4 KiB window, its banks switched by hotspot addresses, a write port or neither, with or without 128 bytes of RAM.",
+      "about": "The cartridge’s ROM in a 4 KiB window, its banks switched by hotspot addresses, a write port, the byte after an access at one address, or none; with up to two windows of RAM, each of pages chosen by hotspots; and with or without a DPC.",
       "members": {
         "rom": "ROM",
         "ram": "Cartridge RAM",
-        "bank": "Banks shown"
+        "bank": "Banks shown",
+        "dpc_chip": "DPC"
       }
     }
   }

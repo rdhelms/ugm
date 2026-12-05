@@ -1,0 +1,156 @@
+// Activision's DPC (Display Processor Chip, 1984), in the cartridge of Pitfall II: eight data fetchers that step
+// through a 2 KiB display ROM, a random number generator, and three fetchers that can count by an oscillator of their
+// own and make square waves for the music.
+//
+// The chip acts in the ticks in which `access` is 1, each the end of a bus cycle in which it is selected (1000h-107Fh
+// of the cartridge's window): a read of `dout` at A6..A0 (`addr`) 00h-3Fh when `rw` is 1, a write of `din` at
+// 40h-7Fh when `rw` is 0. `osc` is 1 in a tick in which the oscillator clocks. The display ROM's byte at
+// `display_addr` is `display`.
+//
+// Each fetcher f (A2..A0) has TOP, BOTTOM, a 16-bit counter (LOW, HIGH) and a flag. It shows the display ROM's byte at
+// the counter's complement (its 11 low bits). Its flag is set when LOW becomes TOP and cleared when LOW becomes
+// BOTTOM (BOTTOM wins when both). A read of fetcher f, unless f is 5..7 counting by the oscillator, then counts it
+// down by 1; LOW wrapping to FFh counts HIGH down, and a fetcher 5..7 in music mode instead reloads LOW from TOP.
+//   reads   00h-03h the random number generator, which steps first: an 8-bit shift left taking in the complement of
+//                   bit 7 ^ bit 5 ^ bit 4 ^ bit 3
+//           04h-07h the sound value: bit 0, 1, 2 the flags of fetchers 5, 6, 7 that are in music mode, as an
+//                   amplitude (AMPLITUDE), and MOVAMT's high nibble while the draw line carry is 1. 04h, 05h first
+//                   take LATCH62 from LATCH64; then LATCH64 = LATCH62 + fetcher 4's TOP, the carry its carry.
+//           08h-0Fh fetcher f's byte; 10h-17h its byte while its flag is set, else 0; 18h-1Fh the same, its nibbles
+//                   swapped; 20h-27h the same, its bits reversed; 28h-2Fh the same, shifted right; 30h-37h the same,
+//                   shifted left; 38h-3Fh FFh while its flag is set, else 0
+//   writes  40h-47h TOP (and the flag cleared before the comparison); 48h-4Fh BOTTOM; 50h-57h LOW (fetcher 4's also
+//                   to LATCH64; a fetcher 5..7 in music mode takes TOP instead); 58h-5Fh HIGH, whose bit 4 is music
+//                   mode and bit 5 counting by the oscillator (a fetcher 5..7 then in music mode with LOW FFh takes
+//                   TOP); 60h-67h MOVAMT; 70h-77h resets the random number generator to 0; 68h-6Fh, 78h-7Fh nothing
+// The oscillator counts each of fetchers 5..7 that counts by it down as a read does. Every comparison follows a
+// change of LOW, TOP or BOTTOM.
+//
+// Source: MAME's DPC (src/devices/bus/vcs/dpc.cpp, BSD-3-Clause), which this description follows and whose behaviour
+// at every access checks/dpc-mame.ts compares.
+component dpc {
+  in addr: u7;
+  in rw: u1;
+  in din: u8;
+  in access: u1;
+  in osc: u1;
+  in display: u8;
+  out display_addr: u11;
+  out dout: u8;
+
+  const AMPLITUDE: u8[8] = [0x00, 0x04, 0x05, 0x09, 0x06, 0x0A, 0x0B, 0x0F];
+
+  mem top: u8[8];
+  mem bottom: u8[8];
+  mem low: u8[8];
+  mem high: u8[8];
+  mem flag: u1[8];
+  mem music: u1[8];
+  mem by_osc: u1[8];
+  reg movamt: u8;
+  reg latch62: u8;
+  reg latch64: u8;
+  reg shift: u8;
+
+  // The flag after LOW, TOP or BOTTOM changes.
+  fn flag_of(f: u3, lo: u8, t: u8, b: u8, old: u1) -> u1 {
+    return lo == b ? 1'd0 : (lo == t ? 1'd1 : old);
+  }
+
+  // Counts fetcher f down by 1.
+  proc count(f: u3) {
+    let lo: u8 = low[f] - 1;
+    if lo == 0xFF {
+      high[f] = high[f] - 1;
+    }
+    let next: u8 = lo == 0xFF && f > 4 && music[f] == 1 ? top[f] : lo;
+    low[f] = next;
+    flag[f] = flag_of(f, next, top[f], bottom[f], flag[f]);
+  }
+
+  // What a read at `a` gives.
+  fn read(a: u6) -> u8 {
+    let f: u3 = a[2:0];
+    let byte: u8 = flag[f] == 1 ? display : 8'd0;
+    match a[5:3] {
+      0 => {
+        if a[2] == 0 {
+          return cat(shift[6:0], ~(shift[7] ^ shift[5] ^ shift[4] ^ shift[3]));
+        }
+        let carry: u1 = (zext(a[1] == 0 ? latch64 : latch62, 9) + zext(top[4], 9))[8];
+        let tones: u3 = cat(music[7] & flag[7], music[6] & flag[6], music[5] & flag[5]);
+        return (carry == 1 ? movamt & 0xF0 : 8'd0) | AMPLITUDE[tones];
+      }
+      1 => { return display; }
+      2 => { return byte; }
+      3 => { return cat(byte[3:0], byte[7:4]); }
+      4 => { return cat(byte[0], byte[1], byte[2], byte[3], byte[4], byte[5], byte[6], byte[7]); }
+      5 => { return byte >> 1; }
+      6 => { return byte << 1; }
+      _ => { return flag[f] == 1 ? 8'hFF : 8'd0; }
+    }
+  }
+
+  comb {
+    let f: u3 = addr[2:0];
+    display_addr = ~cat(high[f][2:0], low[f]);
+    dout = read(addr[5:0]);
+  }
+
+  tick {
+    if access == 1 {
+      let f: u3 = addr[2:0];
+      if rw == 1 && addr[6] == 0 {
+        if addr[5:3] == 0 {
+          if addr[2] == 0 {
+            shift = dout;
+          } else {
+            let l62: u8 = addr[1] == 0 ? latch64 : latch62;
+            latch62 = l62;
+            latch64 = l62 + top[4];
+          }
+        } else if f < 5 || by_osc[f] == 0 {
+          count(f);
+        }
+      } else if rw == 0 && addr[6] == 1 {
+        match addr[5:3] {
+          0 => {
+            top[f] = din;
+            flag[f] = flag_of(f, low[f], din, bottom[f], 0);
+          }
+          1 => {
+            bottom[f] = din;
+            flag[f] = flag_of(f, low[f], top[f], din, flag[f]);
+          }
+          2 => {
+            if f == 4 {
+              latch64 = din;
+            }
+            let lo: u8 = f > 4 && music[f] == 1 ? top[f] : din;
+            low[f] = lo;
+            flag[f] = flag_of(f, lo, top[f], bottom[f], flag[f]);
+          }
+          3 => {
+            high[f] = din;
+            music[f] = din[4];
+            by_osc[f] = din[5];
+            if f > 4 && din[4] == 1 && low[f] == 0xFF {
+              low[f] = top[f];
+              flag[f] = flag_of(f, top[f], top[f], bottom[f], flag[f]);
+            }
+          }
+          4 => { movamt = din; }
+          6 => { shift = 0; }
+          _ => { }
+        }
+      }
+    }
+    if osc == 1 {
+      for f: u3 in 5..8 {
+        if by_osc[f] == 1 {
+          count(f);
+        }
+      }
+    }
+  }
+}

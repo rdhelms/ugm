@@ -1,0 +1,29 @@
+{
+  "machine": "dpc",
+  "name": "Activision DPC",
+  "summary": "The Display Processor Chip of 1984 in the cartridge of Pitfall II: eight data fetchers that step through a 2 KiB display ROM, a random number generator, and three square waves for the music.",
+  "derivedFrom": [
+    {
+      "name": "MAME's dpc.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/vcs/dpc.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ],
+  "partOf": [
+    "Atari 2600 cartridges (Pitfall II: Lost Caverns)"
+  ],
+  "parts": {
+    "dpc": {
+      "name": "DPC",
+      "about": "Eight data fetchers, each with a counter, TOP, BOTTOM and a flag, over the display ROM; a random number generator; three fetchers that can count by the chip's oscillator and make square waves.",
+      "members": {
+        "low": "Counters' low bytes",
+        "high": "Counters' high bytes",
+        "flag": "Flags"
+      }
+    }
+  }
+}

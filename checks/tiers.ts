@@ -44,7 +44,7 @@ import { FILES as postbotFiles } from './postbot.ts';
 import { FILES as tabletennisFiles } from './tabletennis.ts';
 import { FILES as tiaFiles } from './tia-sim2600.ts';
 
-const ATARI2600_FILES = ['machines/atari2600/atari2600.ugm', 'machines/mos6502/mos6502.ugm', 'machines/tia/tia.ugm', 'machines/mos6532/mos6532.ugm'];
+const ATARI2600_FILES = ['machines/atari2600/atari2600.ugm', 'machines/mos6502/mos6502.ugm', 'machines/tia/tia.ugm', 'machines/mos6532/mos6532.ugm', 'machines/dpc/dpc.ugm'];
 import { FILES as uxnFiles } from './uxn-tests.ts';
 import { FILES as zmachineFiles } from './zmachine-czech.ts';
 import { FILES as zx48Files } from './zx48-z80test.ts';
@@ -248,6 +248,7 @@ export const setupRoots = (dir: string) => async (env: CheckEnv): Promise<string
   }
   return [...out];
 };
+export const dpcTiers = tierAgreement('dpc-tiers', 'dpc', ['machines/dpc/dpc.ugm'], ['dpc']);
 export const atari2600Tiers = tierAgreement('atari2600-tiers', 'atari2600', ATARI2600_FILES, setupRoots('atari2600'));
 export const uxnTiers = tierAgreement('uxn-tiers', 'uxn', uxnFiles, ['varvara_computer']);
 export const zmachineTiers = tierAgreement('zmachine-tiers', 'zmachine', zmachineFiles, ['zmachine_v3', 'zmachine_v4', 'zmachine_v5', 'zmachine_v8']);
