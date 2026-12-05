@@ -36,7 +36,7 @@ async function oracle(): Promise<string | null> {
     writeFileSync(join(dir, name), bytes);
   }
   execFileSync('c++', ['-O2', '-std=c++17', `-I${join(root, 'test', 'sega315-5124-oracle')}`, `-I${dir}`, '-o', exe,
-    join(root, 'test', 'tms9918-oracle.cpp'), join(dir, 'tms9928a.cpp')]);
+    join(root, 'test', 'sega315-5124-oracle.cpp'), join(dir, '315_5124.cpp'), join(dir, 'sound', 'sn76496.cpp')]);
   return exe;
 }
 
