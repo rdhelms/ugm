@@ -1,22 +1,39 @@
-// The Intel 8259A programmable interrupt controller, as one 8259A without cascading, in 8086 mode: the IBM PC's.
+// The Intel 8259A programmable interrupt controller: the IBM PC's, and the pair of the PC AT, a master and a slave.
 //
 // Source: the Intel 8259A data sheet. One tick is one clock of the bus it sits on. The chip acts on the rise of
 // `wr` (a write of `din`, at A0 = `a0`) and of `inta`; `dout` is what it drives while `rd` or `inta` is asserted.
 //
 // Eight request lines `ir` set their bits of IRR, on a rise (edge-triggered mode, ICW1 bit 3 clear) or while high
-// (level mode). `intr` is 1 while an unmasked request has higher priority than every interrupt in service (fully
-// nested mode: line 0 highest). The first acknowledge (rise of `inta`) moves the highest such request from IRR to
-// ISR; the second drives the vector: ICW2's top five bits and the line's number. With automatic EOI (ICW4 bit 1)
-// the second acknowledge clears that ISR bit again.
+// (level mode). `intr` is 1 while an unmasked request has higher priority than every interrupt in service. Priority
+// runs round the eight lines from the line after the lowest-priority one, which is line 7 after ICW1 (line 0
+// highest) and which rotation moves.
+//
+// The first acknowledge (rise of `inta`) moves the highest such request from IRR to ISR (with none, it answers for
+// line 7). In 8086 mode (ICW4 bit 0) the second acknowledge drives the vector: ICW2's top five bits and the line's
+// number. In 8080/8085 mode (ICW4 bit 0 clear, or no ICW4) three acknowledges drive a CALL: CDh, then the address's
+// low byte (ICW1 bits 7..5, the line, 00 with ICW1 bit 2 set, an interval of 4; ICW1 bits 7..6, the line, 000 with it
+// clear, an interval of 8), then its high byte, ICW2. With automatic EOI (ICW4 bit 1) the last acknowledge clears
+// that ISR bit again.
 //
 // Writes: A0 = 0 with bit 4 set is ICW1, which clears the mask and ISR and selects reading IRR; ICW2, ICW3 (when
 // ICW1 bit 1 is clear) and ICW4 (when ICW1 bit 0 is set) follow at A0 = 1. After them, A0 = 1 is OCW1 (the mask,
-// IMR); A0 = 0 with bits 4..3 = 00 is OCW2, whose non-specific EOI (bits 7..5 = 001) clears the highest-priority ISR
-// bit and specific EOI (011) clears the bit that bits 2..0 name; with bits 4..3 = 01 it is OCW3, whose bits 1..0 =
-// 10 select reading IRR and 11 reading ISR at A0 = 0. A0 = 1 reads IMR.
+// IMR); A0 = 0 with bits 4..3 = 00 is OCW2, by bits 7..5: 001 non-specific EOI (clears the highest-priority ISR bit),
+// 011 specific EOI (clears the bit that bits 2..0 name), 101 and 111 the same with rotation (the line cleared becomes
+// the lowest-priority one), 110 sets the lowest-priority line to bits 2..0, 100 and 000 set and clear rotation in
+// automatic EOI mode (the line acknowledged becomes the lowest-priority one at its automatic EOI), 010 nothing. With
+// bits 4..3 = 01 it is OCW3: bits 1..0 = 10 select reading IRR and 11 reading ISR at A0 = 0; bits 6..5 = 11 set the
+// special mask mode and 10 clear it. In the special mask mode an interrupt in service whose line is masked does not
+// hold back requests of lower priority. A0 = 1 reads IMR.
 //
-// Not described: cascading (ICW3 is taken and has no effect), priority rotation, special mask mode, poll mode, the
-// buffered-mode and special fully nested bits of ICW4, and the 8080/8085 mode.
+// Cascading (ICW1 bit 1 clear): a chip is the master when ICW4 sets buffered mode (bit 3) with bit 2 set, or, out of
+// buffered mode, when its SP/EN pin `sp` is 1; otherwise a slave. The master's ICW3 marks the lines that have a slave;
+// when the first acknowledge takes such a line, the master shows its number on `cas_out` until the next sequence and
+// gives no vector (in 8080/8085 mode it still gives CDh). A slave's ICW3 bits 2..0 are its number: at the second
+// acknowledge, when `cas_in` shows that number, it moves its highest request to ISR and gives the vector (and, in
+// 8080/8085 mode, the address bytes). In the special fully nested mode (ICW4 bit 4) the master also takes a request on
+// a slave's line while that line is in service. `drive` is 1 while the chip drives an acknowledge's byte.
+//
+// Not described: poll mode.
 
 component i8259 {
   in a0: u1;
@@ -25,44 +42,75 @@ component i8259 {
   in din: u8;
   in inta: u1;
   in ir: u8;
+  in sp: u1;
+  in cas_in: u3;
   out dout: u8;
   out intr: u1;
+  out cas_out: u3;
+  out drive: u1;
 
   reg irr: u8;
   reg isr: u8;
   reg imr: u8;
   reg icw1: u8;
-  reg base: u5;            // ICW2's top five bits
+  reg icw2: u8;
+  reg icw3: u8;
+  reg sfnm: u1;
+  reg buf: u1;
+  reg ms: u1;
+  reg via: u1;             // master: a slave gives this acknowledge's vector
+  reg sel: u1;             // this chip answers this acknowledge
   reg aeoi: u1;
   reg init: u2;            // the next initialization word: 0 none, 2 ICW2, 3 ICW3, 1 ICW4
   reg read_isr: u1;
   reg level: u3;           // the line acknowledged
-  reg acks: u1;            // the acknowledges of this interrupt so far: 0 none, 1 the first
+  reg upm: u1;             // 8086 mode
+  reg acks: u2;            // the acknowledges of this interrupt so far
   reg wr_last: u1;
   reg inta_last: u1;
   reg ir_last: u8;
+  reg lowest: u3 = 7;      // the lowest-priority line
+  reg rot_aeoi: u1;        // rotation in automatic EOI mode
+  reg smm: u1;             // the special mask mode
 
-  // The highest-priority set bit of v (line 0 highest), and whether there is one.
-  fn first(v: u8) -> u4 {
+  // The place in priority of the highest-priority set bit of v (0 the highest), or 8 when none is set.
+  fn place(v: u8) -> u4 {
+    let s: u3 = lowest + 1;
+    let r: u8 = (v >> s) | (v << (3'd0 - s));
     var k: u4 = 8;
     for i: u4 in 0..8 {
-      if k == 8 && (v >> i[2:0])[0] == 1 {
+      if k == 8 && (r >> i[2:0])[0] == 1 {
         k = i;
       }
     }
     return k;
   }
 
-  // An unmasked request of higher priority than every interrupt in service.
+  // The line at place k.
+  fn line(k: u4) -> u3 {
+    return k[2:0] + lowest + 1;
+  }
+
+  // The place of an unmasked request of higher priority than every interrupt in service, or 8.
   fn pending() -> u4 {
-    let req: u4 = first(irr & ~imr);
-    let svc: u4 = first(isr);
-    return req < svc ? req : 8;
+    let req: u4 = place(irr & ~imr);
+    let svc: u4 = place(smm == 1 ? isr & ~imr : isr);
+    let nested: u1 = sfnm == 1 && master() == 1 && icw1[1] == 0 && req == svc && req != 8 && (icw3 >> line(req))[0] == 1;
+    return req < svc || nested == 1 ? req : 8;
+  }
+
+  fn master() -> u1 {
+    return buf == 1 ? ms : sp;
   }
 
   comb {
     intr = pending() != 8;
-    dout = inta == 1 ? cat(base, level) : (a0 == 1 ? imr : (read_isr == 1 ? isr : irr));
+    let low: u8 = icw1[2] == 1 ? cat(icw1[7:5], level, 2'b00) : cat(icw1[7:6], level, 3'b000);
+    let call: u8 = acks == 1 ? 8'hCD : (acks == 2 ? low : icw2);
+    dout = inta == 1 ? (upm == 1 ? cat(icw2[7:3], level) : call) : (a0 == 1 ? imr : (read_isr == 1 ? isr : irr));
+    let cascade: u1 = ~icw1[1];
+    cas_out = cascade == 1 && master() == 1 && via == 1 ? level : 0;
+    drive = inta == 1 && (cascade == 0 || sel == 1 || (master() == 1 && upm == 0 && acks == 1));
   }
 
   proc write(x: u8) {
@@ -72,31 +120,75 @@ component i8259 {
       isr = 0;
       irr = 0;
       aeoi = 0;
+      upm = 0;
+      sfnm = 0;
+      buf = 0;
+      ms = 0;
+      via = 0;
+      sel = 0;
+      lowest = 7;
+      rot_aeoi = 0;
+      smm = 0;
       read_isr = 0;
       acks = 0;
       init = 2;
     } else if a0 == 1 && init == 2 {
-      base = x[7:3];
+      icw2 = x;
       init = icw1[1] == 0 ? 3 : (icw1[0] == 1 ? 1 : 0);
     } else if a0 == 1 && init == 3 {
+      icw3 = x;
       init = icw1[0] == 1 ? 1 : 0;
     } else if a0 == 1 && init == 1 {
       aeoi = x[1];
+      upm = x[0];
+      sfnm = x[4];
+      buf = x[3];
+      ms = x[2];
       init = 0;
     } else if a0 == 1 {
       imr = x;
     } else if x[4:3] == 0 {
-      if x[7:5] == 1 {
-        let k: u4 = first(isr);
+      let op: u3 = x[7:5];
+      if op == 1 || op == 5 {
+        let k: u4 = place(isr);
         if k != 8 {
-          isr = isr & ~(8'd1 << k[2:0]);
+          let n: u3 = line(k);
+          isr = isr & ~(8'd1 << n);
+          if op == 5 {
+            lowest = n;
+          }
         }
-      } else if x[7:5] == 3 {
+      } else if op == 3 || op == 7 {
         isr = isr & ~(8'd1 << x[2:0]);
+        if op == 7 {
+          lowest = x[2:0];
+        }
+      } else if op == 6 {
+        lowest = x[2:0];
+      } else if op == 4 || op == 0 {
+        rot_aeoi = op[2];
       }
-    } else if x[4:3] == 1 && x[1] == 1 {
-      read_isr = x[0];
+    } else if x[4:3] == 1 {
+      if x[1] == 1 {
+        read_isr = x[0];
+      }
+      if x[6] == 1 {
+        smm = x[5];
+      }
     }
+  }
+
+  // Moves the highest pending request to ISR and answers for it (for line 7 when there is none).
+  proc take() {
+    let k: u4 = pending();
+    let n: u3 = line(k);
+    level = k == 8 ? 7 : n;
+    if k != 8 {
+      irr = irr & ~(8'd1 << n);
+      isr = isr | (8'd1 << n);
+    }
+    via = icw1[1] == 0 && master() == 1 && k != 8 && (icw3 >> n)[0] == 1;
+    sel = ~via;
   }
 
   tick {
@@ -109,19 +201,24 @@ component i8259 {
     }
     wr_last = wr;
     if inta == 1 && inta_last == 0 {
-      if acks == 0 {
-        let k: u4 = pending();
-        level = k == 8 ? 7 : k[2:0];
-        if k != 8 {
-          irr = irr & ~(8'd1 << k[2:0]);
-          isr = isr | (8'd1 << k[2:0]);
+      let last: u2 = upm == 1 ? 2 : 3;
+      acks = acks == last ? 1 : acks + 1;
+      if acks == 1 {
+        via = 0;
+        sel = 0;
+        if icw1[1] == 1 || master() == 1 {
+          take();
         }
-        acks = 1;
-      } else {
+      } else if acks == 2 && icw1[1] == 0 && master() == 0 && cas_in == icw3[2:0] {
+        take();
+      }
+      if acks == last && (sel == 1 || via == 1) {
         if aeoi == 1 {
           isr = isr & ~(8'd1 << level);
+          if rot_aeoi == 1 {
+            lowest = level;
+          }
         }
-        acks = 0;
       }
     }
     inta_last = inta;
