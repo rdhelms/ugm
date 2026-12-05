@@ -6,7 +6,7 @@ import { mos6502IsaSingleStep, mos6502SingleStep, mos6502SingleStepCompiled, mos
 import { accuracyCoin } from './accuracycoin.ts';
 import { mos6502Link } from './mos6502-link.ts';
 import { sm83SingleStep, sm83SingleStepCompiled, sm83SingleStepClosure, sm83SingleStepWasm } from './sm83-singlestep.ts';
-import { cgbAcid2, cgbAcidHell, cgbAge, cgbBlargg, cgbMealybug, cgbMooneye, cgbSameSuite, dmgAcid2, dmgAge, dmgBlargg, dmgMealybug, dmgMooneye, dmgSameSuite } from './game-boy-test-roms.ts';
+import { cgbAcid2, cgbAcidHell, cgbAge, cgbBlargg, cgbHacktix, cgbMealybug, cgbMooneye, cgbRtc3test, cgbSameSuite, dmgAcid2, dmgAge, dmgBlargg, dmgGbmicrotest, dmgHacktix, dmgMealybug, dmgMooneye, dmgRtc3test, dmgSameSuite } from './game-boy-test-roms.ts';
 import { z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80SingleStepWasm } from './z80-singlestep.ts';
 import { z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure, z80InterruptsWasm } from './z80-interrupts.ts';
 import { chip8Corax89 } from './chip8-corax89.ts';
@@ -41,7 +41,8 @@ export const CHECKS: Check[] = [
   z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80SingleStepWasm, z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure, z80InterruptsWasm,
   m68000SingleStep, m68000SingleStepCompiled, m68000SingleStepClosure, m68000SingleStepWasm,
   sm83SingleStep, sm83SingleStepCompiled, sm83SingleStepClosure, sm83SingleStepWasm,
-  dmgMooneye, dmgAcid2, dmgBlargg, dmgAge, dmgMealybug, dmgSameSuite, cgbMooneye, cgbAcid2, cgbAcidHell, cgbBlargg, cgbAge, cgbMealybug, cgbSameSuite,
+  dmgMooneye, dmgAcid2, dmgBlargg, dmgAge, dmgMealybug, dmgSameSuite, dmgGbmicrotest, dmgHacktix, dmgRtc3test,
+  cgbMooneye, cgbAcid2, cgbAcidHell, cgbBlargg, cgbAge, cgbMealybug, cgbSameSuite, cgbHacktix, cgbRtc3test,
   chip8Corax89, chip8Link, chip8Timendus,
   tabletennisDerivation, tabletennisLink, tabletennisMod,
   postbotDerivation, postbotLink, postbotMod,

@@ -50,7 +50,7 @@
     {
       "id": "age-test-roms-cgb-tests",
       "subject": "cgb",
-      "statement": "On the compiled tier, 2 of the 35 AGE test ROMs that are named as verified on the CGB CPU C (cgbC, or ncmC for a DMG cartridge in compatibility mode), or that have a screenshot named for it reach LD B,B with the pass signature in B, C, D, E, H and L, or, for a test judged by a screenshot, then draw a frame that matches the screenshot in every pixel, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program.",
+      "statement": "On the compiled tier, 4 of the 35 AGE test ROMs that are named as verified on the CGB CPU C (cgbC, or ncmC for a DMG cartridge in compatibility mode), or that have a screenshot named for it reach LD B,B with the pass signature in B, C, D, E, H and L, or, for a test judged by a screenshot, then draw a frame that matches the screenshot in every pixel, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program.",
       "evidence": "corpus",
       "source": {
         "name": "AGE test ROMs, from the c-sp/game-boy-test-roms collection (release archive)",
@@ -60,12 +60,12 @@
         "origin": { "kind": "checked-on-original", "url": "https://github.com/c-sp/age-test-roms/blob/1f5bc10e2cb60b86c19f8d0287ff78f410c4f639/README.md#test-naming" }
       },
       "check": "cgb-age-test-roms",
-      "expect": { "unit": "test", "total": 35, "passing": 2 }
+      "expect": { "unit": "test", "total": 35, "passing": 4 }
     },
     {
       "id": "mealybug-tearoom-tests-cgb-tests",
       "subject": "cgb",
-      "statement": "On the compiled tier, 1 of the 27 Mealybug Tearoom Tests that have an expected screenshot for the CGB CPU C (_cgb_c) reach LD B,B and then draw a frame that matches the expected screenshot in every pixel, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program.",
+      "statement": "On the compiled tier, 11 of the 27 Mealybug Tearoom Tests that have an expected screenshot for the CGB CPU C (_cgb_c) reach LD B,B and then draw a frame that matches the expected screenshot in every pixel, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program.",
       "evidence": "corpus",
       "source": {
         "name": "Mealybug Tearoom Tests, with their expected screenshots, from the c-sp/game-boy-test-roms collection (release archive)",
@@ -75,7 +75,7 @@
         "origin": { "kind": "checked-on-original", "url": "https://github.com/mattcurrie/mealybug-tearoom-tests/blob/70e88fb90b59d19dfbb9c3ac36c64105202bb1f4/README.md" }
       },
       "check": "cgb-mealybug-tearoom-tests",
-      "expect": { "unit": "test", "total": 27, "passing": 1 }
+      "expect": { "unit": "test", "total": 27, "passing": 11 }
     },
     {
       "id": "samesuite-apu-cgb-tests",
@@ -106,6 +106,36 @@
       },
       "check": "cgb-acid-hell",
       "expect": { "unit": "image", "total": 1, "passing": 0 }
+    },
+    {
+      "id": "hacktix-cgb-tests",
+      "subject": "cgb",
+      "statement": "On the compiled tier, 4 of the 7 tests of Hacktix's that have a screenshot for the CGB (BullyGB and Strikethrough, after 0.5 seconds; the Scribbltests lycscx, lycscy, palettely and scxly, after 10 frames, and statcount-auto, after 4.5 seconds) draw a frame that matches the screenshot in every pixel. The collection states it checked BullyGB and Strikethrough on a CPU CGB C; the Scribbltests' author verified them on a CPU CGB D. The CGB starts at power-on and runs the description's own boot program (not Nintendo's), which sets what depends on the cartridge's header; the rest starts in the state that Nintendo's boot program leaves.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Hacktix's BullyGB, Strikethrough and Scribbltests, with screenshots of their passing results, from the c-sp/game-boy-test-roms collection (release archive)",
+        "url": "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip",
+        "revision": "v7.0 / 791133bec9a99e3b593aba3649ab11050dd863c4",
+        "licence": "MIT",
+        "origin": { "kind": "checked-on-original", "url": "https://github.com/c-sp/game-boy-test-roms/blob/791133bec9a99e3b593aba3649ab11050dd863c4/src/howto/bully.md" }
+      },
+      "check": "cgb-hacktix",
+      "expect": { "unit": "test", "total": 7, "passing": 4 }
+    },
+    {
+      "id": "rtc3test-cgb-tests",
+      "subject": "cgb",
+      "statement": "On the compiled tier, all 3 subtests of rtc3test, each chosen from its menu by the buttons that the collection gives and run for the emulated time it gives (basic tests 13 seconds, range tests 8, sub-second writes 26), draw a frame that matches the collection's screenshot for the CGB in every pixel. The CGB starts at power-on and runs the description's own boot program (not Nintendo's), which sets what depends on the cartridge's header; the rest starts in the state that Nintendo's boot program leaves.",
+      "evidence": "corpus",
+      "source": {
+        "name": "rtc3test, with screenshots of its passing results, from the c-sp/game-boy-test-roms collection (release archive)",
+        "url": "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip",
+        "revision": "v7.0 / 791133bec9a99e3b593aba3649ab11050dd863c4",
+        "licence": "the Unlicense; the collection: MIT",
+        "origin": { "kind": "checked-on-original", "url": "https://github.com/c-sp/game-boy-test-roms/blob/791133bec9a99e3b593aba3649ab11050dd863c4/src/howto/rtc3test.md" }
+      },
+      "check": "cgb-rtc3test",
+      "expect": { "unit": "test", "total": 3, "passing": 3 }
     }
   ]
 }

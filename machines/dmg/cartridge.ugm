@@ -8,9 +8,19 @@
 // not declare, reads 0xFF.
 //
 // Boards: no MBC (with or without RAM), MBC1 (and its wiring in multi-game cartridges, MBC1M), MBC2 (its 512 x 4-bit
-// RAM is inside the MBC, the header declares no RAM, and its upper 4 bits read as 1), MBC3 (its real-time clock
-// registers are read and written but do not count), and MBC5 (without its rumble motor). Not described: MBC6,
+// RAM is inside the MBC, the header declares no RAM, and its upper 4 bits read as 1), MBC3 with its real-time clock
+// (below), and MBC5 (without its rumble motor). Not described: MBC6,
 // MBC7, MMM01, HuC1, HuC3, the camera, and TAMA5; such a cartridge reads as if it had no MBC.
+//
+// The MBC3's real-time clock (Pan Docs, "MBC3"; the behaviours that rtc3test's tests.md describes): a 32768 Hz
+// crystal, here one cycle every 128 ticks, drives a 15-bit sub-second counter, whose overflow is a tick of the clock
+// registers: seconds and minutes (6 bits) and hours (5 bits) count up; a register at its time limit (59, 59, 23) goes
+// to 0 and carries into the next, one at its bit limit (63, 63, 31) goes to 0 without carrying; the 9-bit day counter
+// (day low, and bit 0 of day high) goes from 511 to 0 and sets the carry flag (day high bit 7), which stays set until
+// written. Day high bit 6 halts the clock and the sub-second counter. A write to the seconds register clears the
+// sub-second counter. Writing 0 and then 1 to 6000-7FFF latches the registers, which reads give; writes go to the
+// registers themselves. Unused bits read 0. The clock runs on every MBC3 board, also those whose header gives no
+// timer.
 //
 // MBC1M: a multi-game cartridge wires BANK2 to ROM address lines 18-17 instead of 20-19 and leaves bit 4 of BANK1
 // unconnected (BANK1 is still compared with 0 in all 5 bits). Its header says MBC1, like any MBC1 cartridge's. A
@@ -40,7 +50,10 @@ component dmg_cartridge {
   reg bank2: u4; // MBC1 BANK2 (2 bits), the MBC3 RAM bank or clock register, the MBC5 RAM bank
   reg mbc1_mode: u1;
   mem clock: u8[5]; // MBC3: seconds, minutes, hours, day low, day high
+  mem latched: u8[5]; // MBC3: the clock registers as last latched
   reg clock_latch: u8; // MBC3: the last value written to the latch register
+  reg crystal: u7; // MBC3: ticks into the crystal's cycle
+  reg subsecond: u15; // MBC3: the crystal's cycles into the second
 
   comb {
     rdata = read_value();
@@ -143,7 +156,7 @@ component dmg_cartridge {
       return rom[cat(bank, addr[13:0]) & rom_mask()];
     }
     if board() == MBC3 && ram_enable == 1 && bank2[3] == 1 {
-      return bank2[2:0] <= 4 ? clock[bank2[2:0]] : 0xFF;
+      return bank2[2:0] <= 4 ? latched[bank2[2:0]] : 0xFF;
     }
     if ram_readable() == 0 {
       return 0xFF;
@@ -152,17 +165,52 @@ component dmg_cartridge {
     return board() == MBC2 ? cat(4'hF, v[3:0]) : v;
   }
 
+  // The bits of each clock register that exist.
+  const CLOCK_BITS: u8[5] = [0x3F, 0x3F, 0x1F, 0xFF, 0xC1];
+
   tick {
+    if board() == MBC3 && clock[4][6] == 0 {
+      crystal = crystal + 1;
+      if crystal == 0 {
+        subsecond = subsecond + 1;
+        if subsecond == 0 {
+          clock_tick();
+        }
+      }
+    }
     if write == 1 {
       if addr[15] == 0 {
         write_register();
       } else if board() == MBC3 && ram_enable == 1 && bank2[3] == 1 {
         if bank2[2:0] <= 4 {
-          clock[bank2[2:0]] = wdata;
+          clock[bank2[2:0]] = wdata & CLOCK_BITS[bank2[2:0]];
+          if bank2[2:0] == 0 {
+            crystal = 0;
+            subsecond = 0;
+          }
         }
       } else if ram_readable() == 1 {
         ram[ram_offset()] = board() == MBC2 ? zext(wdata[3:0], 8) : wdata;
       }
+    }
+  }
+
+  // One second of the clock registers.
+  proc clock_tick() {
+    var carry: u1 = 1;
+    for i: u2 in 0..3 {
+      if carry == 1 {
+        let limit: u8 = i == 2 ? 23 : 59;
+        let top: u8 = i == 2 ? 31 : 63;
+        let v: u8 = clock[i];
+        carry = v == limit;
+        clock[i] = v == limit || v == top ? 0 : v + 1;
+      }
+    }
+    if carry == 1 {
+      let day: u9 = cat(clock[4][0], clock[3]) + 1;
+      clock[3] = day[7:0];
+      clock[4] = cat(clock[4][7] | (day == 0), clock[4][6], 5'b00000, day[8]);
     }
   }
 
@@ -191,7 +239,14 @@ component dmg_cartridge {
           0 => { ram_enable = wdata[3:0] == 0xA; }
           1 => { bank1 = zext(wdata[6:0], 9); }
           2 => { bank2 = wdata[3:0]; }
-          _ => { clock_latch = wdata; }
+          _ => {
+            if clock_latch == 0 && wdata == 1 {
+              for i: u3 in 0..5 {
+                latched[i] = clock[i];
+              }
+            }
+            clock_latch = wdata;
+          }
         }
       }
       MBC5 => {
