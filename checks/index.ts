@@ -20,6 +20,9 @@ import { i8088SingleStep, i8088SingleStepClosure, i8088SingleStepWasm, i8088Sing
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmClosure, ym3812YmfmCompiled, ym3812YmfmReference, ym3812YmfmWasm } from './ym3812-ymfm.ts';
 import { i8253Arduino } from './i8253-arduino.ts';
 import { ibmpcGlabiosPost } from './ibmpc-glabios.ts';
+import { ns16450Uart16750 } from './ns16450-uart16750.ts';
+import { i8255Htl8255 } from './i8255-htl8255.ts';
+import { i8259Htl8259 } from './i8259-htl8259.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 export const CHECKS: Check[] = [
@@ -40,4 +43,7 @@ export const CHECKS: Check[] = [
   ym3812YmfmReference, ym3812YmfmCompiled, ym3812YmfmClosure, ym3812YmfmWasm, adlibYmfm, soundBlasterYmfm,
   i8253Arduino,
   ibmpcGlabiosPost,
+  ns16450Uart16750,
+  i8255Htl8255,
+  i8259Htl8259,
 ];
