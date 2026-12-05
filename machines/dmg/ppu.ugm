@@ -167,7 +167,7 @@ component dmg_ppu(COLOR: u1 = 0) {
   reg hidden: u4; // pixels of the line's first fetched tile still to shift out undrawn, at positions 0..7
   reg drop: u3; // pixels still to drop for SCX
   reg fetch_dots: u4; // dots spent in the current tile fetch; FETCH_LEN: its bytes are held
-  reg fetch_x: u5; // the tile column the fetcher reads next
+  reg fetch_x: u5; // the fetcher's tile counter: tiles fetched on the line (or in the window) before the next
   reg fetch_first: u1; // 1 until the line's first tile is pushed the first time
   reg fetch_tile_no: u8; // the tile number that the fetcher read
   reg fetch_lo: u8;
@@ -575,7 +575,7 @@ component dmg_ppu(COLOR: u1 = 0) {
     hidden = 8;
     drop = 0; // set from SCX when the second fetch has its bytes (fetch_plane)
     fetch_dots = FETCH_LEN - 4; // the first fetch's bytes are held 4 dots into drawing
-    fetch_x = scx[7:3];
+    fetch_x = 0;
     fetch_number();
     if FETCH_LEN - 4 >= LOW_READ {
       fetch_lo = fetch_plane(0);
@@ -680,7 +680,10 @@ component dmg_ppu(COLOR: u1 = 0) {
 
   proc fetch_number() {
     let y: u8 = fetch_y();
-    let map_at: u13 = cat(2'b11, window == 1 ? lcdc[6] : lcdc[3], y[7:3], fetch_x);
+    // the map column: the window's tile counter, or the background's offset by SCX as it is now (Pan Docs, "Pixel FIFO":
+    // ((SCX / 8) + the fetcher's X) & 0x1F; as the Mealybug Tearoom Tests' m3_scx_high_5_bits shows)
+    let column: u5 = window == 1 ? fetch_x : scx[7:3] + fetch_x;
+    let map_at: u13 = cat(2'b11, window == 1 ? lcdc[6] : lcdc[3], y[7:3], column);
     fetch_tile_no = vram[map_at];
     fetch_attr = COLOR == 1 && cgb_mode == 1 ? vram[vram_at(1, map_at)] : 0;
   }
