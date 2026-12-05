@@ -1,0 +1,116 @@
+// The MOS Technology 6532 RAM-I/O-Timer (RIOT): 128 bytes of RAM, two 8-bit I/O ports with data direction registers,
+// an interval timer, and an edge detector on PA7. The Atari 2600 has one.
+//
+// Source: the MOS Technology MCS6532 data sheet. One tick is one cycle of the chip's clock (φ2), which is the bus
+// cycle of the processor it sits beside: in a tick in which `cs` is 1 the chip is accessed at `addr` (A6..A0), a write
+// of `din` when `rw` is 0 and a read of `dout` when `rw` is 1; a read's effects (clearing flags) happen at the end of
+// its tick. `rs` is the RAM select: 1 the RAM (A6..A0 its address), 0 the I/O and the timer:
+//   A2 = 0        A1..A0: 0 port A's data (ORA), 1 its direction (DDRA, 1 an output), 2 port B's data, 3 its direction
+//   A2 = 1, write A4 = 1: the timer: it is written with `din` and counts every 1, 8, 64 or 1024 cycles (A1..A0 = 0 to
+//                 3), A3 enabling its interrupt. A4 = 0: PA7's edge detector: A0 = 1 a rising edge, 0 a falling one;
+//                 A1 enables its interrupt.
+//   A2 = 1, read  A0 = 0: the timer (A3 enables its interrupt, as a write does); clears the timer's flag.
+//                 A0 = 1: the flags: bit 7 the timer's, bit 6 PA7's; clears PA7's.
+// A port's pins read as `pa_in` and `pb_in`. A read of port A gives its pins; a read of port B gives, on its output
+// bits, the data register, and on its input bits the pins. `pa` and `pb` are the data registers and `pa_oe` and `pb_oe`
+// the directions: the pins that the chip drives.
+//
+// The timer: a write sets it to `din` minus 1 and restarts the count of the interval; at the end of each interval it
+// counts down by 1. When it counts down from 0, to FFh, its flag is set, and from then on it counts every cycle until
+// the timer is read or written, after which it counts at its interval again. `irq` is 1 while a flag whose interrupt
+// is enabled is set (the pin, active low, is low).
+component mos6532 {
+  in cs: u1;
+  in rs: u1;
+  in rw: u1;
+  in addr: u7;
+  in din: u8;
+  in pa_in: u8;
+  in pb_in: u8;
+  out dout: u8;
+  out pa: u8;
+  out pb: u8;
+  out pa_oe: u8;
+  out pb_oe: u8;
+  out irq: u1;
+
+  mem ram: u8[128];
+  reg ora: u8;
+  reg ddra: u8;
+  reg orb: u8;
+  reg ddrb: u8;
+  reg timer: u8;
+  reg shift: u4;           // the interval: 1 << shift cycles (0, 3, 6 or 10)
+  reg count: u10;          // cycles of the interval so far
+  reg tflag: u1;
+  reg tie: u1;
+  reg pflag: u1;
+  reg pie: u1;
+  reg rising: u1;          // PA7's edge detector: 1 a rising edge, 0 a falling one
+  reg pa7_last: u1;
+
+  fn interval(sel: u2) -> u4 {
+    return sel == 0 ? 0 : (sel == 1 ? 3 : (sel == 2 ? 6 : 10));
+  }
+
+  comb {
+    let io: u8 = addr[1:0] == 0 ? pa_in : (addr[1:0] == 1 ? ddra : (addr[1:0] == 2 ? (orb & ddrb) | (pb_in & ~ddrb) : ddrb));
+    let reg_read: u8 = addr[2] == 0 ? io : (addr[0] == 0 ? timer : cat(tflag, pflag, 6'd0));
+    dout = rs == 1 ? ram[addr] : reg_read;
+    pa = ora;
+    pb = orb;
+    pa_oe = ddra;
+    pb_oe = ddrb;
+    irq = (tflag & tie) | (pflag & pie);
+  }
+
+  tick {
+    // PA7's edge detector.
+    let pa7: u1 = pa_in[7];
+    if (rising == 1 && pa7 == 1 && pa7_last == 0) || (rising == 0 && pa7 == 0 && pa7_last == 1) {
+      pflag = 1;
+    }
+    pa7_last = pa7;
+    // The timer counts.
+    let span: u10 = tflag == 1 ? 10'd0 : (10'd1 << shift) - 1;
+    if count >= span {
+      count = 0;
+      if timer == 0 {
+        tflag = 1;
+      }
+      timer = timer - 1;
+    } else {
+      count = count + 1;
+    }
+    if cs == 1 {
+      if rs == 1 {
+        if rw == 0 {
+          ram[addr] = din;
+        }
+      } else if addr[2] == 0 {
+        if rw == 0 {
+          match addr[1:0] {
+            0 => { ora = din; }
+            1 => { ddra = din; }
+            2 => { orb = din; }
+            _ => { ddrb = din; }
+          }
+        }
+      } else if rw == 0 && addr[4] == 1 {
+        timer = din - 1;
+        shift = interval(addr[1:0]);
+        count = 0;
+        tflag = 0;
+        tie = addr[3];
+      } else if rw == 0 {
+        rising = addr[0];
+        pie = addr[1];
+      } else if addr[0] == 0 {
+        tie = addr[3];
+        tflag = 0;
+      } else {
+        pflag = 0;
+      }
+    }
+  }
+}
