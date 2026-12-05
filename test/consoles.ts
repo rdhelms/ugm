@@ -37,6 +37,17 @@ export function colecoVisionProgram(): Uint8Array {
   return rom;
 }
 
+// The MSX program, of this project's own, in place of the firmware (so that the speed check needs no file from
+// elsewhere): the ColecoVision's program, in a main ROM of 32 KiB, with the VDP's ports at 0x98 and 0x99 (its stack
+// pointer names no RAM; the program uses no stack).
+export function msxProgram(): Uint8Array {
+  const rom = new Uint8Array(0x8000);
+  rom.set(colecoVisionProgram());
+  for (const at of [0x0a, 0x0f, 0x13]) rom[at] = 0x99;
+  rom[0x16] = 0x98;
+  return rom;
+}
+
 // A console: the root and directory of its description, the ticks of one of its frames, the program its speed checks
 // load, and the media storage they load it into (`storage`, its cartridge when absent).
 export type Console = { root: string; dir: string; frame: number; program: () => Uint8Array; storage?: string };
@@ -47,6 +58,7 @@ export const CONSOLES: Console[] = [
   { root: 'cgb', dir: 'cgb', frame: 70224, program: () => gameBoyProgram(true) },
   { root: 'master_system', dir: 'master-system', frame: 59736, program: masterSystemProgram },
   { root: 'colecovision', dir: 'colecovision', frame: 59736, program: colecoVisionProgram, storage: 'bios' },
+  { root: 'msx', dir: 'msx', frame: 59736, program: msxProgram, storage: 'firmware' },
 ];
 
 // The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it, measured in

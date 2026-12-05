@@ -10,8 +10,8 @@
 //   bits of the PPI's port A (bits 1..0 page 0, ..., bits 7..6 page 3). A primary slot in EXPANDED (bit n for slot
 //   n) holds 4 secondary slots, chosen for each page by the 2 bits of its own secondary slot register, which a write
 //   to 0xFFFF sets while page 3 shows that primary slot, and which a read of 0xFFFF then gives inverted (msx_slots).
-//   This machine: slot 0 the firmware (32 KiB main ROM at 0x0000-0x7FFF, 16 KiB at 0x8000-0xBFFF: C-BIOS's logo
-//   ROM), slot 1 a cartridge (up to 32 KiB, at 0x4000-0xBFFF), slot 2 empty, slot 3 expanded with 64 KiB of RAM in
+//   This machine: slot 0 the firmware (its main ROM of 32 KiB at 0x0000-0x7FFF, and 16 KiB at 0x8000-0xBFFF, where
+//   C-BIOS keeps its logo ROM), slot 1 a cartridge (up to 32 KiB, at 0x4000-0xBFFF), slot 2 empty, slot 3 expanded with 64 KiB of RAM in
 //   secondary slot 0. Reads of nothing give 0xFF.
 // - Ports: 0x98 and 0x99 the VDP's data and control ports; 0xA0 the PSG's address, 0xA1 its data (a write), 0xA2
 //   its data (a read); 0xA8-0xAB the PPI's ports A, B, C and control. The PPI: port A selects the primary slots; port
@@ -41,7 +41,8 @@ component msx(EXPANDED: u4 = 8) {
   inst psg: ay38910;
   inst ppi: i8255;
   inst slots: msx_slots(EXPANDED = EXPANDED);
-  mem firmware: u8[49152];
+  mem firmware: u8[32768];   // slot 0, 0x0000-0x7FFF
+  mem logo: u8[16384];       // slot 0, 0x8000-0xBFFF
   mem cartridge: u8[32768];
   mem ram: u8[65536];
 
@@ -51,6 +52,7 @@ component msx(EXPANDED: u4 = 8) {
   host video screen(memory = vdp.screen, width = 256, height = 192, frame = vdp.frame, pixel_shape = [8, 7]);
   host audio sound(samples = 3579545, seconds = 16, strobe = psg.strobe, channels = [psg.level]);
   host media firmware(memory = firmware);
+  host media logo(memory = logo, optional = 1);
   host media cartridge(memory = cartridge, optional = 1);
   host keyboard typing(input = keys, chars = msx.KEYMAP);
   host pad joystick1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["A", "B"]);
@@ -96,7 +98,7 @@ component msx(EXPANDED: u4 = 8) {
 
     let page: u2 = a[15:14];
     let s: u2 = slots.slot;
-    let firmware_byte: u8 = page == 3 ? 8'hFF : firmware[cat(page, a[13:0])];
+    let firmware_byte: u8 = page[1] == 0 ? firmware[a[14:0]] : page == 2 ? logo[a[13:0]] : 8'hFF;
     let cartridge_byte: u8 = page == 1 || page == 2 ? cartridge[cat(page[1], a[13:0])] : 8'hFF;
     let ram_byte: u8 = slots.sub == 0 ? ram[a] : 8'hFF;
     let memory: u8 = slots.register == 1 ? slots.dout : s == 0 ? firmware_byte : s == 1 ? cartridge_byte : s == 3 ? ram_byte : 8'hFF;
