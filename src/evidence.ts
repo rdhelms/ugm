@@ -84,7 +84,8 @@ export type Checkpoint = { at: number; hash: string };
 export type ItemResult = { id: string; passed: number; total: number; failures: string[]; checkpoints?: Checkpoint[] };
 export type CheckResult = { check: string; unit: string; items: ItemResult[] };
 
-// notes: what a check observed that depends on the host (such as how long it took), and so is no part of its result.
+// notes: what a check observed that depends on the host (such as how long it took), and so is no part of its result;
+// given units, over a run of only those units (divide).
 // sharedRun: checks that name the same sharedRun compute their results in one run over their evidence (one pass over a
 // corpus for several tiers, say), so they are best run in one process; it changes no result.
 // own: the files that the check reads from a person's own copy. A host reruns the check only when it holds every one
@@ -100,7 +101,7 @@ export type Check = {
   own?: OwnFile[];
   divide?: { slices: number; units(env: CheckEnv): Promise<string[]> };
   run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult>;
-  notes?(env: CheckEnv): Promise<string[]>;
+  notes?(env: CheckEnv, units?: readonly string[]): Promise<string[]>;
 };
 
 // ----- runs on a person's own copy ---------------------------------------------------------------------------------

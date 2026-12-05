@@ -11,7 +11,7 @@ import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
-import { CaseRunner, type Case, type Cell } from './singlestep.ts';
+import { CaseRunner, runOnce, type Case, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = 'f9c30210245dd691661db39f5ace022c465ecc2f';
 const FILES = ['machines/sm83/sm83.ugm', 'machines/sm83/bench.ugm'];
@@ -100,16 +100,7 @@ class Bench {
 
 // Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
 const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]];
-const runs = new WeakMap<CheckEnv, Promise<Map<string, ItemResult[]>>>();
-
-function corpusRun(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
-  let r = runs.get(env);
-  if (!r) {
-    r = runCorpus(env);
-    runs.set(env, r);
-  }
-  return r;
-}
+const corpusRun = runOnce(runCorpus);
 
 async function runCorpus(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
   const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'sm83_bench');

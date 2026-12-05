@@ -1,6 +1,7 @@
 // Writes test/costs.json (part.ts) from the TAP output of a run of every part, such as the logs of CI's test jobs:
 // node test/costs.ts <output of part 1> <output of part 2> ...
-// It keeps each top-level test that took at least MIN_SECONDS, rounded to whole seconds.
+// It keeps each test, at the top level or inside a suite, that took at least MIN_SECONDS, rounded to whole seconds; a
+// suite is no test of its own (part.ts places each of its tests).
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import type { Costs } from './part.ts';
@@ -10,17 +11,20 @@ const MIN_SECONDS = 5;
 const costs: Costs = {};
 for (const file of process.argv.slice(2)) {
   let name: string | null = null;
+  let seconds: number | null = null;
   for (const raw of readFileSync(file, 'utf8').split('\n')) {
     const line = raw.replace(/^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z /, ''); // the time stamp of a CI log line
-    const ok = /^(?:not )?ok \d+ - (.*)$/.exec(line);
+    const ok = /^\s*(?:not )?ok \d+ - (.*)$/.exec(line);
     if (ok) {
       name = ok[1];
+      seconds = null;
       continue;
     }
-    const ms = /^ {2}duration_ms: ([\d.]+)$/.exec(line);
-    if (ms && name !== null) {
-      const seconds = Math.round(Number(ms[1]) / 1000);
-      if (seconds >= MIN_SECONDS) costs[name] = seconds;
+    const ms = /^\s+duration_ms: ([\d.]+)$/.exec(line);
+    if (ms && name !== null) seconds = Math.round(Number(ms[1]) / 1000);
+    const type = /^\s+type: '(test|suite)'$/.exec(line);
+    if (type && name !== null && seconds !== null) {
+      if (type[1] === 'test' && seconds >= MIN_SECONDS) costs[name] = seconds;
       name = null;
     }
   }

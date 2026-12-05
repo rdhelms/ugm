@@ -1,6 +1,6 @@
 // Checks of the app in a real browser (Chromium, driven by Playwright), against the built site in dist/.
 
-import { after, before } from 'node:test';
+import { after, beforeEach } from 'node:test';
 import { describe, test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -32,8 +32,8 @@ let server: { url: string; close: () => Promise<void> };
 let browser: Browser;
 let scratch: string;
 
-// The server and the browser start before the first suite that runs, so that a part (part.ts) without any of this
-// file's suites starts neither, and they stop when the file ends.
+// The server and the browser start before the first test that runs, so that a part (part.ts) without any of this
+// file's tests starts neither, and they stop when the file ends.
 let started: Promise<void> | null = null;
 const start = (): Promise<void> => (started ??= (async () => {
   assert.ok(existsSync(join(dist, 'index.html')), 'build the site first: node web/build.ts');
@@ -150,7 +150,7 @@ async function screenRows(page: Page, second: string): Promise<string[]> {
 }
 
 describe('the browser host', () => {
-  before(start);
+  beforeEach(start);
   for (const tier of ['reference', 'compiled', 'closure', 'wasm'] as const) {
     test(`the scripted run of determinism.test.ts gives the golden state hash in the browser (${tier} tier)`, async () => {
       const context = await technicalContext();
@@ -426,7 +426,7 @@ describe('the browser host', () => {
 // the page's processor slowed 4 times (Chrome's CPU throttling, which idles the thread), as on a phone-class
 // processor, and reported.
 describe('the consoles in the browser', () => {
-  before(start);
+  beforeEach(start);
   for (const c of CONSOLES) {
     test(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time in the browser on the WebAssembly tier`, async (t) => {
       const context = await browser.newContext();
@@ -510,7 +510,7 @@ async function screenChanges(page: Page, before: number): Promise<number> {
 }
 
 describe('playing', () => {
-  before(start);
+  beforeEach(start);
 
   test('on a phone: a game opens from the library, fills the width at a whole scale, and plays by touch', async () => {
     const context = await browser.newContext({ ...devices['iPhone 13'] });
@@ -648,7 +648,7 @@ async function canvasPoint(page: Page, x: number, y: number): Promise<{ x: numbe
 }
 
 describe('a Varvara program', () => {
-  before(start);
+  beforeEach(start);
 
   test('on a desktop: the screen takes the size the program gives, the mouse draws, and typed keys reach the program', async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -690,7 +690,7 @@ describe('a Varvara program', () => {
 });
 
 describe('the shape of the picture', () => {
-  before(start);
+  beforeEach(start);
 
   // The canvas of the video `screen` as the page shows it, in CSS pixels, and the device pixels per CSS pixel.
   const shown = (page: Page) => page.$eval('canvas[data-name="screen"]', (c) => {
@@ -756,7 +756,7 @@ describe('the shape of the picture', () => {
 });
 
 describe('making in the browser', () => {
-  before(start);
+  beforeEach(start);
   test('edits a copy of a description: an error shows at its file and line, the edit runs, is kept, and exports as files', async () => {
     const context = await technicalContext({ acceptDownloads: true });
     const page = await openApp(context);
@@ -856,7 +856,7 @@ describe('making in the browser', () => {
 });
 
 describe('making a new game in the browser', () => {
-  before(start);
+  beforeEach(start);
   const RED = [0xe0, 0x48, 0x48, 255]; // colour 9 of Hop's palette
   const WHITE = [0xff, 0xff, 0xff, 255]; // colour 1 of Hop's palette, its text
 
@@ -980,7 +980,7 @@ describe('making a new game in the browser', () => {
 });
 
 describe('the site', () => {
-  before(start);
+  beforeEach(start);
   // Opens a page of the site and returns its response, failing on any script error or console error (such as a
   // resource that the page's policy refused).
   async function visit(context: BrowserContext, path: string) {
@@ -1307,7 +1307,7 @@ const step = async (page: Page, ticks: number) => {
 // files the setup names and opens a folder, and the page makes the disks and runs the machine. GLaBIOS and FreeDOS
 // are fetched from their publishers at test time, as the Node checks fetch them; the page sends nothing anywhere.
 describe('a DOS game, set up in the page from a folder a person opens, with the BIOS and DOS that UGM serves', () => {
-  before(start);
+  beforeEach(start);
 
   test('a program in a folder runs as it runs in Node, with no file supplied but the folder: it draws in 320 x 200 graphics, and the speaker sounds through the page', async () => {
     const context = await technicalContext();
@@ -1855,7 +1855,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
 // The setup "A DOS game in 256 colours" in the page: a check of its own, so that it runs apart from the other DOS
 // setups' checks.
 describe('a DOS game in 256 colours, set up in the page', () => {
-  before(start);
+  beforeEach(start);
 
   test('the setup "A DOS game in 256 colours" opens the IBM PC XT with a VGA, whose BIOS UGM makes; a program draws in mode 13h as it does in Node, and the page shows each mode\'s pixels in their shape in a 4:3 picture', async () => {
     const context = await technicalContext();
@@ -1893,7 +1893,7 @@ describe('a DOS game in 256 colours, set up in the page', () => {
 // The mouse in the page: the page's pointer moves and clicks the PC's serial mouse, and the machine is in the state
 // that Node's is in with the same inputs at the same ticks.
 describe('a DOS game with the mouse, set up in the page', () => {
-  before(start);
+  beforeEach(start);
 
   test('the setup "A DOS game in 256 colours" lists CuteMouse with its licence and source; a finger sliding on the screen moves the serial mouse, and the page\'s mouse, locked to the screen by a first press, clicks it, and a program reads it through INT 33h as it does in Node', async () => {
     const setup = 'A DOS game in 256 colours';
@@ -2006,7 +2006,7 @@ describe('a DOS game with the mouse, set up in the page', () => {
 // The sound cards in the page: a program finds each card and plays a tone through it, as in Node; the page plays the
 // card's sound (and, for the Sound Blaster, each of its two) as an output of its own beside the speaker's.
 describe('a DOS game with a sound card, set up in the page', () => {
-  before(start);
+  beforeEach(start);
 
   for (const [setup, folder, command, outputs, rate] of [
     ['A DOS game in 256 colours, with AdLib music', adlibFolder(), 'ADLIB', ['speaker', 'adlib'], 'adlib'],

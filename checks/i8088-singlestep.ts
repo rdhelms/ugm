@@ -16,7 +16,7 @@ import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
-import { CaseRunner, type Cell } from './singlestep.ts';
+import { CaseRunner, runOnce, unitsOfRun, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = 'a5ac055e1fc4a264ee0b60d96bd94d47d373a067';
 const FILES = ['machines/i8088/i8088.ugm', 'machines/i8088/bench.ugm'];
@@ -108,20 +108,7 @@ class Bench {
 
 // Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
 const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]];
-// The runs made so far, by env and then by the units run (all of them when not given).
-const runs = new WeakMap<CheckEnv, Map<string, Promise<Map<string, ItemResult[]>>>>();
-
-function corpusRun(env: CheckEnv, units?: readonly string[]): Promise<Map<string, ItemResult[]>> {
-  const byUnits = runs.get(env) ?? new Map<string, Promise<Map<string, ItemResult[]>>>();
-  runs.set(env, byUnits);
-  const key = units ? JSON.stringify(units) : '';
-  let r = byUnits.get(key);
-  if (!r) {
-    r = runCorpus(env, units);
-    byUnits.set(key, r);
-  }
-  return r;
-}
+const corpusRun = runOnce((env, units) => runCorpus(env, units));
 
 const metadata = async (env: CheckEnv): Promise<Metadata> => JSON.parse(new TextDecoder().decode(await env.fetch(`${BASE}/metadata.json`))) as Metadata;
 
@@ -138,9 +125,8 @@ export async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
 export async function runCorpus(env: CheckEnv, only?: readonly string[], tiers: [string, Tier][] = TIERS): Promise<Map<string, ItemResult[]>> {
   const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'i8088_bench');
   const all = corpusFiles(await metadata(env));
-  const unknown = (only ?? []).filter((f) => !all.some((x) => x.file === f));
-  if (unknown.length > 0) throw new Error(`the corpus has no files ${unknown.join(', ')}`);
-  const files = all.filter((f) => !only || only.includes(f.file));
+  const chosen = unitsOfRun(all.map((f) => f.file), only);
+  const files = all.filter((f) => chosen.includes(f.file));
   const benches = tiers.map(([name, tier]) => ({ name, bench: new Bench(new CaseRunner<Executor>(design, tier)), items: [] as ItemResult[] }));
   // Fetch up to four files ahead of the one being run, and parse and run one file at a time.
   const fetching: Promise<Uint8Array>[] = [];

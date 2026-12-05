@@ -3,7 +3,9 @@
 // With UGM_PART set to "i/n", only the tests of part i of n run; without it, every test runs. A test's part is a
 // function of its name and of the measured costs in test/costs.json (partOf), so a new test joins a part with no list
 // to update. Every test file takes `test` and `describe` from here, never from node:test (test/part.test.ts checks
-// this); a test or suite declared inside a suite is in its suite's part.
+// this). A test inside a suite has a part of its own, by its own name, so that the long tests of one suite can run in
+// different parts; every suite is declared in every part, so a suite sets up only before each of its tests that runs
+// (beforeEach), never once for itself (before), which would run in a part that has none of its tests.
 
 import { readFileSync } from 'node:fs';
 import * as node from 'node:test';
@@ -54,26 +56,11 @@ export function selectedPart(spec: string | undefined): { part: number; of: numb
 }
 
 const selected = selectedPart(process.env.UGM_PART);
-let suiteDepth = 0; // how many suites are being declared around the current declaration
-
-function inPart(name: string): boolean {
-  return selected === null || suiteDepth > 0 || partOf(name, selected.of) === selected.part;
-}
+const inPart = (name: string): boolean => selected === null || partOf(name, selected.of) === selected.part;
 
 export const test = ((name: string, ...rest: unknown[]) => {
   if (inPart(name)) return (node.test as unknown as (...a: unknown[]) => unknown)(name, ...rest);
 }) as typeof node.test;
 
-// A suite's callback runs while the suite is declared, so the tests it declares are counted as inside it.
-export const describe = ((name: string, ...rest: unknown[]) => {
-  if (!inPart(name)) return;
-  const args = rest.map((x) => typeof x !== 'function' ? x : function (this: unknown, ...a: unknown[]) {
-    suiteDepth++;
-    try {
-      return (x as (...a: unknown[]) => unknown).apply(this, a);
-    } finally {
-      suiteDepth--;
-    }
-  });
-  return (node.describe as unknown as (...a: unknown[]) => unknown)(name, ...args);
-}) as typeof node.describe;
+// A suite is declared in every part; the tests it declares are each in their own part (test).
+export const describe = node.describe;

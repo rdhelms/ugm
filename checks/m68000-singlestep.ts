@@ -12,7 +12,7 @@ import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
-import { CaseRunner, type Case, type Cell } from './singlestep.ts';
+import { CaseRunner, runOnce, unitsOfRun, type Case, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = 'e0d5ece9670205cc84a0101081837deb446f86a3';
 const FILES = ['machines/m68000/m68000.ugm', 'machines/m68000/bench.ugm'];
@@ -189,27 +189,23 @@ export function runCases(bench: Bench, op: string, cases: CorpusCase[]): ItemRes
 
 // Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
 const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]];
-const runs = new WeakMap<CheckEnv, Promise<Map<string, ItemResult[]>>>();
+const corpusRun = runOnce(runCorpus);
+// The run over the whole corpus is among the longest tests, so it is divided into shares (Check.divide); its units are
+// the operations.
+const divide = { slices: 6, units: async () => OPERATIONS };
 
-function corpusRun(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
-  let r = runs.get(env);
-  if (!r) {
-    r = runCorpus(env);
-    runs.set(env, r);
-  }
-  return r;
-}
-
-async function runCorpus(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
+// With `only`, the operations it names (unitsOfRun).
+async function runCorpus(env: CheckEnv, only?: readonly string[]): Promise<Map<string, ItemResult[]>> {
+  const operations = unitsOfRun(OPERATIONS, only);
   const design = m68000Design(await Promise.all(FILES.map((file) => env.text(file))));
   const benches = TIERS.map(([name, tier]) => ({ name, bench: new Bench(new CaseRunner<Executor>(design, tier)), items: [] as ItemResult[] }));
   // Fetch up to eight files ahead of the one being run; parse and run one file at a time.
   const fetching: Promise<Uint8Array>[] = [];
-  for (let k = 0; k < OPERATIONS.length; k++) {
-    while (fetching.length < Math.min(k + 8, OPERATIONS.length)) fetching.push(env.fetch(url(OPERATIONS[fetching.length])));
+  for (let k = 0; k < operations.length; k++) {
+    while (fetching.length < Math.min(k + 8, operations.length)) fetching.push(env.fetch(url(operations[fetching.length])));
     const cases = JSON.parse(await gunzip(await fetching[k])) as CorpusCase[];
     delete fetching[k];
-    for (const b of benches) b.items.push(runCases(b.bench, OPERATIONS[k], cases));
+    for (const b of benches) b.items.push(runCases(b.bench, operations[k], cases));
   }
   return new Map(benches.map((b) => [b.name, b.items]));
 }
@@ -219,8 +215,9 @@ export const m68000SingleStep: Check = {
   id: 'm68000-singlesteptests',
   machine: 'm68000',
   sharedRun: 'm68000-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('reference')! };
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('reference')! };
   },
 };
 
@@ -229,8 +226,9 @@ export const m68000SingleStepCompiled: Check = {
   id: 'm68000-singlesteptests-compiled',
   machine: 'm68000',
   sharedRun: 'm68000-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('compiled')! };
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('compiled')! };
   },
 };
 
@@ -239,8 +237,9 @@ export const m68000SingleStepClosure: Check = {
   id: 'm68000-singlesteptests-closure',
   machine: 'm68000',
   sharedRun: 'm68000-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('closure')! };
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('closure')! };
   },
 };
 
@@ -249,7 +248,8 @@ export const m68000SingleStepWasm: Check = {
   id: 'm68000-singlesteptests-wasm',
   machine: 'm68000',
   sharedRun: 'm68000-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'operation', items: (await corpusRun(env)).get('wasm')! };
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'operation', items: (await corpusRun(env, units)).get('wasm')! };
   },
 };

@@ -6,6 +6,32 @@
 // of its bus signals) belongs to the caller.
 
 import { Machine, type Design, type Executor } from '../src/index.ts';
+import type { CheckEnv } from '../src/evidence.ts';
+
+// A run over a corpus that several checks read (the tiers of one Check.sharedRun, say), made once for each env and each
+// choice of units, every unit when none is given, so that the corpus is fetched, parsed and run once for all of them.
+export function runOnce<R>(run: (env: CheckEnv, units?: readonly string[]) => Promise<R>): (env: CheckEnv, units?: readonly string[]) => Promise<R> {
+  const made = new WeakMap<CheckEnv, Map<string, Promise<R>>>();
+  return (env, units) => {
+    const byUnits = made.get(env) ?? new Map<string, Promise<R>>();
+    made.set(env, byUnits);
+    const key = units ? JSON.stringify(units) : '';
+    let r = byUnits.get(key);
+    if (!r) {
+      r = run(env, units);
+      byUnits.set(key, r);
+    }
+    return r;
+  };
+}
+
+// The units of a run (Check.divide): every unit of `all`, or only those that `only` names, in the order of `all`. A
+// unit that `all` does not have fails the run.
+export function unitsOfRun<T extends string>(all: readonly T[], only?: readonly string[]): T[] {
+  const unknown = (only ?? []).filter((u) => !all.includes(u as T));
+  if (unknown.length > 0) throw new Error(`the corpus has no units ${unknown.join(', ')}`);
+  return all.filter((u) => !only || only.includes(u));
+}
 
 export type Cell = { mem: string; index: number; value: bigint };
 

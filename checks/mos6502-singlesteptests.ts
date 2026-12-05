@@ -11,7 +11,7 @@ import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, ItemResult } from '../src/evidence.ts';
-import { CaseRunner, type Cell } from './singlestep.ts';
+import { CaseRunner, runOnce, unitsOfRun, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = '2f6980a2d95757486c7bee24355c360e40e2a224';
 const FILES = ['machines/mos6502/mos6502.ugm', 'machines/mos6502/bench.ugm', 'machines/mos6502/isa.ugm'];
@@ -28,21 +28,19 @@ type Run = Record<Level, ItemResult[]> & { ms: Record<Level, number> };
 
 // Both descriptions, and the bus-cycle one on the compiled tier, run in one pass over the corpus, so that each corpus
 // file is parsed once.
-const runs = new WeakMap<CheckEnv, Promise<Run>>();
+const corpusRun = runOnce(runCorpus);
+// The opcodes of the corpus, one file each, as their items name them.
+const OPCODES = Array.from({ length: 256 }, (_, op) => hex(op));
+// The run over the whole corpus is among the longest tests, so it is divided into shares (Check.divide); its units are
+// the opcodes.
+const divide = { slices: 8, units: async () => OPCODES };
 
-function corpusRun(env: CheckEnv): Promise<Run> {
-  let r = runs.get(env);
-  if (!r) {
-    r = runCorpus(env);
-    runs.set(env, r);
-  }
-  return r;
-}
-
-async function runCorpus(env: CheckEnv): Promise<Run> {
+// With `only`, the opcodes it names (unitsOfRun).
+async function runCorpus(env: CheckEnv, only?: readonly string[]): Promise<Run> {
+  const ops = unitsOfRun(OPCODES, only).map((h) => parseInt(h, 16));
   const sources = await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) })));
   // Fetch every file first (eight at a time), then parse and run one file at a time.
-  const queue = Array.from({ length: 256 }, (_, op) => op);
+  const queue = [...ops];
   const fetchAll = async (): Promise<void> => {
     for (let op = queue.shift(); op !== undefined; op = queue.shift()) await env.fetch(url(op));
   };
@@ -50,7 +48,7 @@ async function runCorpus(env: CheckEnv): Promise<Run> {
   const bench = elaborate(sources, 'mos6502_bench');
   const benches = { cycles: new Bench(bench, interpreter), instructions: new IsaBench(elaborate(sources, 'mos6502_isa')), compiled: new Bench(bench, compiled), closure: new Bench(bench, closures), wasm: new Bench(bench, wasm) };
   const run: Run = { cycles: [], instructions: [], compiled: [], closure: [], wasm: [], ms: { cycles: 0, instructions: 0, compiled: 0, closure: 0, wasm: 0 } };
-  for (let op = 0; op < 256; op++) {
+  for (const op of ops) {
     const cases = JSON.parse(new TextDecoder().decode(await env.fetch(url(op)))) as Case[];
     for (const level of ['cycles', 'instructions', 'compiled', 'closure', 'wasm'] as const) {
       const item: ItemResult = { id: hex(op), passed: 0, total: cases.length, failures: [] };
@@ -67,11 +65,12 @@ async function runCorpus(env: CheckEnv): Promise<Run> {
   return run;
 }
 
-// How long each description took over the whole corpus on this host.
-async function times(env: CheckEnv): Promise<string[]> {
-  const { cycles, instructions } = (await corpusRun(env)).ms;
+// How long each description took on this host, over the opcodes run (every one when `units` is not given).
+async function times(env: CheckEnv, units?: readonly string[]): Promise<string[]> {
+  const { cycles, instructions } = (await corpusRun(env, units)).ms;
+  const over = units ? `${units.length} of the corpus' ${OPCODES.length} opcodes` : 'the corpus';
   return [
-    `bus-cycle description: ${(cycles / 1000).toFixed(1)} s for the corpus; instruction-level description: ${(instructions / 1000).toFixed(1)} s (${(cycles / instructions).toFixed(1)} times as fast)`,
+    `bus-cycle description: ${(cycles / 1000).toFixed(1)} s for ${over}; instruction-level description: ${(instructions / 1000).toFixed(1)} s (${(cycles / instructions).toFixed(1)} times as fast)`,
   ];
 }
 
@@ -79,8 +78,9 @@ export const mos6502SingleStep: Check = {
   id: 'mos6502-singlesteptests',
   machine: 'mos6502',
   sharedRun: 'mos6502-singlesteptests',
-  async run(env) {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).cycles };
+  divide,
+  async run(env, units) {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).cycles };
   },
 };
 
@@ -88,8 +88,9 @@ export const mos6502IsaSingleStep: Check = {
   id: 'mos6502-isa-singlesteptests',
   machine: 'mos6502',
   sharedRun: 'mos6502-singlesteptests',
-  async run(env) {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).instructions };
+  divide,
+  async run(env, units) {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).instructions };
   },
   notes: times,
 };
@@ -98,8 +99,9 @@ export const mos6502SingleStepCompiled: Check = {
   id: 'mos6502-singlesteptests-compiled',
   machine: 'mos6502',
   sharedRun: 'mos6502-singlesteptests',
-  async run(env) {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).compiled };
+  divide,
+  async run(env, units) {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).compiled };
   },
 };
 
@@ -107,8 +109,9 @@ export const mos6502SingleStepClosure: Check = {
   id: 'mos6502-singlesteptests-closure',
   machine: 'mos6502',
   sharedRun: 'mos6502-singlesteptests',
-  async run(env) {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).closure };
+  divide,
+  async run(env, units) {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).closure };
   },
 };
 
@@ -116,8 +119,9 @@ export const mos6502SingleStepWasm: Check = {
   id: 'mos6502-singlesteptests-wasm',
   machine: 'mos6502',
   sharedRun: 'mos6502-singlesteptests',
-  async run(env) {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).wasm };
+  divide,
+  async run(env, units) {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).wasm };
   },
 };
 

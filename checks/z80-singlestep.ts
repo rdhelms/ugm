@@ -10,7 +10,7 @@ import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
-import { CaseRunner, type Case, type Cell } from './singlestep.ts';
+import { CaseRunner, runOnce, unitsOfRun, type Case, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = 'ebe1875d48f374bcfd4b505d8eb8ee751568b5f7';
 const FILES = ['machines/z80/z80.ugm', 'machines/z80/bench.ugm'];
@@ -110,29 +110,25 @@ class Bench {
 
 // Every tier runs in one pass over the corpus, so that each corpus file is fetched and parsed once.
 const TIERS: [string, Tier][] = [['reference', interpreter], ['compiled', compiled], ['closure', closures], ['wasm', wasm]];
-const runs = new WeakMap<CheckEnv, Promise<Map<string, ItemResult[]>>>();
+const corpusRun = runOnce(runCorpus);
+// The run over the whole corpus is among the longest tests, so it is divided into shares (Check.divide); its units are
+// the corpus files.
+const divide = { slices: 8, units: async () => CORPUS_FILES };
 
-function corpusRun(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
-  let r = runs.get(env);
-  if (!r) {
-    r = runCorpus(env);
-    runs.set(env, r);
-  }
-  return r;
-}
-
-async function runCorpus(env: CheckEnv): Promise<Map<string, ItemResult[]>> {
+// With `only`, the corpus files it names (unitsOfRun).
+async function runCorpus(env: CheckEnv, only?: readonly string[]): Promise<Map<string, ItemResult[]>> {
+  const files = unitsOfRun(CORPUS_FILES, only);
   const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'z80_bench');
   const benches = TIERS.map(([name, tier]) => ({ name, bench: new Bench(new CaseRunner<Executor>(design, tier)), items: [] as ItemResult[] }));
   // Fetch up to eight files ahead of the one being run, and parse and run one file at a time, so that at most a
   // few corpus files are in memory at once.
   const fetching: Promise<Uint8Array>[] = [];
-  for (let k = 0; k < CORPUS_FILES.length; k++) {
-    while (fetching.length < Math.min(k + 8, CORPUS_FILES.length)) fetching.push(env.fetch(url(CORPUS_FILES[fetching.length])));
+  for (let k = 0; k < files.length; k++) {
+    while (fetching.length < Math.min(k + 8, files.length)) fetching.push(env.fetch(url(files[fetching.length])));
     const cases = JSON.parse(new TextDecoder().decode(await fetching[k])) as CorpusCase[];
     delete fetching[k];
     for (const b of benches) {
-      const item: ItemResult = { id: CORPUS_FILES[k], passed: 0, total: cases.length, failures: [] };
+      const item: ItemResult = { id: files[k], passed: 0, total: cases.length, failures: [] };
       for (const c of cases) {
         const f = b.bench.run(c);
         if (f === null) item.passed++;
@@ -149,8 +145,9 @@ export const z80SingleStep: Check = {
   id: 'z80-singlesteptests',
   machine: 'z80',
   sharedRun: 'z80-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('reference')! };
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).get('reference')! };
   },
 };
 
@@ -159,8 +156,9 @@ export const z80SingleStepCompiled: Check = {
   id: 'z80-singlesteptests-compiled',
   machine: 'z80',
   sharedRun: 'z80-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('compiled')! };
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).get('compiled')! };
   },
 };
 
@@ -169,8 +167,9 @@ export const z80SingleStepClosure: Check = {
   id: 'z80-singlesteptests-closure',
   machine: 'z80',
   sharedRun: 'z80-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('closure')! };
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).get('closure')! };
   },
 };
 
@@ -179,7 +178,8 @@ export const z80SingleStepWasm: Check = {
   id: 'z80-singlesteptests-wasm',
   machine: 'z80',
   sharedRun: 'z80-singlesteptests',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: this.id, unit: 'opcode', items: (await corpusRun(env)).get('wasm')! };
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'opcode', items: (await corpusRun(env, units)).get('wasm')! };
   },
 };

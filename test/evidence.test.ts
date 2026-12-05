@@ -183,7 +183,7 @@ async function rerun(t: TestContext, check: Check, division?: { slice: number; s
   }
   t.diagnostic('');
   for (const i of r.items) for (const f of i.failures) t.diagnostic(`  ${i.id} ${f}`);
-  if (o.obtained.by === 'rerun' && (!division || division.slice === 1)) for (const note of (await check.notes?.(nodeEnv)) ?? []) t.diagnostic(`${check.id}: ${note}`);
+  if (o.obtained.by === 'rerun' && (!division || division.slice === 1)) for (const note of (await check.notes?.(nodeEnv, share)) ?? []) t.diagnostic(`${check.id}: ${note}`);
   if (units && share) holds(t, judgeShare(claimsOfCheck(check.id), check, units, share, r));
   else holds(t, judge(claimsOfCheck(check.id), [check], new Map([[check.id, r]])));
 }
