@@ -32,9 +32,11 @@ import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachin
 
 import { sn76489Mame, sn76489MameClosure, sn76489MameCompiled, sn76489MameWasm } from './sn76489-mame.ts';
 import { tms9918Mame, tms9918MameClosure, tms9918MameCompiled, tms9918MameWasm } from './tms9918-mame.ts';
+import { sega315_5124Mame, sega315_5124MameClosure, sega315_5124MameCompiled, sega315_5124MameWasm } from './sega315-5124-mame.ts';
 export const CHECKS: Check[] = [
   sn76489Mame, sn76489MameCompiled, sn76489MameClosure, sn76489MameWasm,
   tms9918Mame, tms9918MameCompiled, tms9918MameClosure, tms9918MameWasm,
+  sega315_5124Mame, sega315_5124MameCompiled, sega315_5124MameClosure, sega315_5124MameWasm,
   mos6502SingleStep, mos6502IsaSingleStep, mos6502SingleStepCompiled, mos6502SingleStepClosure, mos6502SingleStepWasm, mos6502Link, nes6502SingleStep,
   accuracyCoin,
   z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80SingleStepWasm, z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure, z80InterruptsWasm,

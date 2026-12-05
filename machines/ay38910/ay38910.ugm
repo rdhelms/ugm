@@ -1,10 +1,11 @@
 // The General Instrument AY-3-8910 programmable sound generator: three tone channels, one noise generator and one
 // envelope generator, mixed into three outputs, and two 8-bit I/O ports.
 //
-// Source: MAME's ay8910.cpp and ay8910.h (BSD-3-Clause, revision mame0270), whose behaviour this description follows;
-// the volume of each of the 16 levels is the table in the Fuse emulator's sound.c (revision 5670, GPL-2.0), which its
-// comment says is based on measurements that Matthew Westcott posted to comp.sys.sinclair in December 2001, rounded
-// as Fuse rounds it to a full scale of 10922, so that three channels at full volume fit one output.
+// Derived from MAME's ay8910.cpp and ay8910.h (BSD-3-Clause, revision mame0270), whose behaviour this description
+// follows, and from the Fuse emulator's sound.c (GPL-2.0-or-later, revision fuse-1.6.0); see about.json derivedFrom.
+// The volume of each of the 16 levels is sound.c's table, which its comment says is based on measurements that
+// Matthew Westcott posted to comp.sys.sinclair in December 2001, rounded as Fuse rounds it to a full scale of 10922,
+// so that three channels at full volume fit one output.
 // No evidence covers the chip yet.
 //
 // - Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. Every 8th cycle is a step, and
