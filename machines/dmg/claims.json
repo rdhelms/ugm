@@ -31,6 +31,21 @@
       },
       "check": "dmg-acid2",
       "expect": { "unit": "image", "total": 1, "passing": 1 }
+    },
+    {
+      "id": "blargg-dmg-tests",
+      "subject": "dmg",
+      "statement": "On the compiled tier, 5 of the 7 blargg test ROMs that the collection states it verified on a DMG (DMG-CPU C) show their passing result: after the emulated time that the collection gives for each, the frame matches the collection's screenshot in every pixel. The 5 are cpu_instrs, halt_bug, instr_timing, mem_timing and mem_timing-2; dmg_sound and oam_bug do not. (The collection made the dmg_sound screenshot with SameBoy, because on the DMG the test repeats for ever.) The DMG starts in the state its boot program leaves, without running a boot program.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Blargg's test ROMs, with screenshots of their passing results, from the c-sp/game-boy-test-roms collection (release archive)",
+        "url": "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip",
+        "revision": "v7.0 / 791133bec9a99e3b593aba3649ab11050dd863c4",
+        "licence": "the ROMs (https://github.com/retrio/gb-test-roms): none stated; the collection: MIT",
+        "origin": { "kind": "checked-on-original", "url": "https://github.com/c-sp/game-boy-test-roms/blob/791133bec9a99e3b593aba3649ab11050dd863c4/src/howto/blargg.md" }
+      },
+      "check": "dmg-blargg",
+      "expect": { "unit": "test", "total": 7, "passing": 5 }
     }
   ]
 }

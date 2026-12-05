@@ -6,7 +6,7 @@ import { mos6502IsaSingleStep, mos6502SingleStep, mos6502SingleStepCompiled, mos
 import { accuracyCoin } from './accuracycoin.ts';
 import { mos6502Link } from './mos6502-link.ts';
 import { sm83SingleStep, sm83SingleStepCompiled, sm83SingleStepClosure, sm83SingleStepWasm } from './sm83-singlestep.ts';
-import { cgbAcid2, cgbMooneye, dmgAcid2, dmgMooneye } from './game-boy-test-roms.ts';
+import { cgbAcid2, cgbBlargg, cgbMooneye, dmgAcid2, dmgBlargg, dmgMooneye } from './game-boy-test-roms.ts';
 import { z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80SingleStepWasm } from './z80-singlestep.ts';
 import { z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure, z80InterruptsWasm } from './z80-interrupts.ts';
 import { chip8Corax89 } from './chip8-corax89.ts';
@@ -14,6 +14,7 @@ import { chip8Link } from './chip8-link.ts';
 import { tabletennisDerivation, tabletennisLink, tabletennisMod } from './tabletennis.ts';
 import { postbotDerivation, postbotLink, postbotMod } from './postbot.ts';
 import { zx48Fusetest } from './zx48-fusetest.ts';
+import { masterSystemZexall } from './master-system-zexall.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { i8088SingleStep, i8088SingleStepClosure, i8088SingleStepWasm, i8088SingleStepCompiled } from './i8088-singlestep.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmClosure, ym3812YmfmCompiled, ym3812YmfmReference, ym3812YmfmWasm } from './ym3812-ymfm.ts';
@@ -27,12 +28,13 @@ export const CHECKS: Check[] = [
   z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80SingleStepWasm, z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure, z80InterruptsWasm,
   m68000SingleStep, m68000SingleStepCompiled, m68000SingleStepClosure, m68000SingleStepWasm,
   sm83SingleStep, sm83SingleStepCompiled, sm83SingleStepClosure, sm83SingleStepWasm,
-  dmgMooneye, dmgAcid2, cgbMooneye, cgbAcid2,
+  dmgMooneye, dmgAcid2, dmgBlargg, cgbMooneye, cgbAcid2, cgbBlargg,
   chip8Corax89, chip8Link,
   tabletennisDerivation, tabletennisLink, tabletennisMod,
   postbotDerivation, postbotLink, postbotMod,
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
   zx48Fusetest,
+  masterSystemZexall,
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
   i8088SingleStep, i8088SingleStepCompiled, i8088SingleStepClosure, i8088SingleStepWasm,
   ym3812YmfmReference, ym3812YmfmCompiled, ym3812YmfmClosure, ym3812YmfmWasm, adlibYmfm, soundBlasterYmfm,
