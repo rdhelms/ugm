@@ -89,6 +89,8 @@ h1, h2, h3 { margin: 0; letter-spacing: -0.02em; line-height: 1.15; }
 
 /* A link to a place in a page brings that place into view below the sticky navigation bar (.nav-inner, 52px high). */
 html { scroll-padding-top: 68px; }
+/* Except in Play, which on a touch screen scrolls its player to the very top on purpose, so that the game fills the screen. */
+html:has(> body.app) { scroll-padding-top: 0; }
 .nav {
   position: sticky;
   top: 0;
