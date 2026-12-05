@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from './part.ts';
-import { Controls, defaultBindings, type Binding } from '../web/controls.ts';
+import { Controls, defaultBindings, keptBindings, type Binding } from '../web/controls.ts';
 import { Session } from '../src/host.ts';
 import { machineDesign } from './load.ts';
 
@@ -167,4 +167,31 @@ test('a pad\'s buttons named Start, Select, Jump or Fire take the keys and gamep
   const typing = keysOf([{ bit: 3, label: 'Start' }], [{ input: 'keys', chars: [0x61], held: [] }] as never);
   assert.equal(typing.Start[1], 9);
   assert.notEqual(typing.Start[0], 'Enter');
+});
+
+test('bindings kept from before give way to the defaults now, except the keys and controls a person chose', () => {
+  const ports = [{ name: 'buttons', width: 8 }];
+  const pads = [{ input: 'buttons', directions: { up: 2, down: 3, left: 0, right: 1 }, buttons: [{ bit: 4, label: 'Start' }, { bit: 5, label: 'Retry' }] }];
+  const now = defaultBindings(ports, [], pads);
+  const earlier = defaultBindings(ports, [], pads, [], false);
+  assert.equal(earlier[4].key, 'KeyZ'); // before named buttons, Start took the first key in order
+  // Kept from before the marks existed: Start and Retry on their old defaults, Left moved to J by the person.
+  const old = earlier.map((b) => ({ ...b }));
+  old[0].key = 'KeyJ';
+  const kept = keptBindings(old, now, earlier);
+  assert.equal(kept[4].key, 'Enter', 'Start takes its named default');
+  assert.equal(kept[5].key, now[5].key, 'Retry takes its default now');
+  assert.equal(kept[0].key, 'KeyJ', 'the key the person chose is kept');
+  assert.equal(kept[0].keyChosen, true);
+  assert.equal(kept[0].pad?.index, now[0].pad?.index, 'its gamepad control, not chosen, is the default');
+  // Marked chosen, a key is kept even when it equals an earlier default.
+  const marked = now.map((b) => ({ ...b }));
+  marked[4] = { ...marked[4], key: 'KeyZ', keyChosen: true };
+  assert.equal(keptBindings(marked, now, earlier)[4].key, 'KeyZ');
+  // Binding a key through Controls marks it chosen.
+  const c = new Controls(ports, now.map((b) => ({ ...b })), () => {});
+  c.bindNext(c.bindings[5], 'key', () => {});
+  c.keyDown('KeyQ');
+  assert.equal(c.bindings[5].keyChosen, true);
+  assert.equal(keptBindings(c.bindings, now, earlier)[5].key, 'KeyQ');
 });
