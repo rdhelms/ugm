@@ -24,9 +24,12 @@
 //     screenshot named for the revision;
 //   - the Mealybug Tearoom Tests (https://github.com/mattcurrie/mealybug-tearoom-tests, MIT licence): those with a
 //     screenshot for the revision (_dmg_blob, the DMG CPU C; _cgb_c);
+//   - (cgb-acid-hell, below, is judged as the acid2 tests are)
 //   - SameSuite's APU tests (https://github.com/LIJI32/SameSuite, X11 licence), by their pass signature: those that its
 //     README (apu/README.md) states pass on the device (pre-CGB devices: div_write_trigger and div_write_trigger_10;
 //     CPU-CGB-C: the channel 3 tests and the tests of no one channel).
+// - cgb-acid-hell (https://github.com/mattcurrie/cgb-acid-hell, MIT licence), from the same collection: judged as
+//   cgb-acid2 is, against the reference image in the archive.
 //
 // Each machine starts in the state its boot program leaves (Nintendo's boot program is not run), as
 // machines/dmg/dmg.ugm describes.
@@ -124,6 +127,19 @@ async function acid(env: CheckEnv, model: Model, id: string, romUrl: string, ref
   const total = reference.width * reference.height;
   return { id, passed: total - diffs.length, total, failures: diffs.slice(0, 8) };
 }
+
+export const cgbAcidHell: Check = {
+  id: 'cgb-acid-hell',
+  machine: 'cgb',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    const fresh = await session(env, CGB);
+    const files = await gbtr(env);
+    const reference = await decodePng(files.get('cgb-acid-hell/cgb-acid-hell.png')!);
+    const diffs = pixelDiffs(frameAfter(fresh, files.get('cgb-acid-hell/cgb-acid-hell.gbc')!, ACID_FRAMES), reference);
+    const total = reference.width * reference.height;
+    return { check: this.id, unit: 'image', items: [{ id: 'cgb-acid-hell', passed: total - diffs.length, total, failures: diffs.slice(0, 8) }] };
+  },
+};
 
 async function gbtr(env: CheckEnv): Promise<Map<string, Uint8Array>> {
   const zip = await env.fetch(GBTR);
