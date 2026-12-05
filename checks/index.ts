@@ -25,6 +25,7 @@ import { ibmpcGlabiosPost } from './ibmpc-glabios.ts';
 import { ns16450Uart16750 } from './ns16450-uart16750.ts';
 import { i8255Htl8255 } from './i8255-htl8255.ts';
 import { i8259Htl8259 } from './i8259-htl8259.ts';
+import { tiaSim2600 } from './tia-sim2600.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 export const CHECKS: Check[] = [
@@ -48,4 +49,5 @@ export const CHECKS: Check[] = [
   ns16450Uart16750,
   i8255Htl8255,
   i8259Htl8259,
+  tiaSim2600,
 ];
