@@ -15,7 +15,7 @@
 // at positions 8..167. A position is an object X coordinate. When the window starts, the FIFO is cleared and the
 // fetcher starts over on the window's tiles. When an object's X is the position of the next pixel, the shifter
 // waits until the fetcher is 2 dots from holding a tile's bytes, then for the 6 dots in which the object's bytes are
-// fetched (while the background fetcher waits), and the object's pixels are merged into the object FIFO where it is
+// fetched (while the background fetcher runs on), and the object's pixels are merged into the object FIFO where it is
 // transparent. So drawing takes 172 dots, plus SCX mod 8, plus 6 if the window starts, plus 6 to 11 for
 // each object (as the Pan Docs give it, and as the mooneye test suite's intr_2_mode0_timing_sprites measures).
 //
@@ -625,38 +625,37 @@ component dmg_ppu(COLOR: u1 = 0) {
     if waiting == 0 && bg_count != 0 {
       shift_pixel();
     }
-    // the fetcher, which waits while an object is fetched
+    // the fetcher, which runs on while an object is fetched (as the Mealybug Tearoom Tests' m3_scy_change and
+    // m3_lcdc_tile_sel_change show on the DMG, where the fetcher's reads during the object's fetch fall in its dots)
     var ready: u1 = 0;
-    if obj_fetch == 0 {
-      if fetch_dots != FETCH_LEN {
-        fetch_dots = fetch_dots + 1;
-        if fetch_dots == NUMBER_READ {
-          fetch_number();
-        } else if fetch_dots == LOW_READ {
-          fetch_lo = fetch_plane(0);
-        } else if fetch_dots == FETCH_LEN {
-          fetch_hi = fetch_plane(1);
-        }
-        if fetch_dots == FETCH_LEN - 4 && fetch_first == 0 && hidden != 0 && lx == 0 {
-          // in dot 4 of the line's second fetch, the pixels to drop for SCX are taken from SCX (as the Mealybug
-          // Tearoom Tests' m3_scx_low_3_bits shows on both models, where dot 2 differs on the DMG and dot 6 on the CGB)
-          drop = scx[2:0];
-        }
+    if fetch_dots != FETCH_LEN {
+      fetch_dots = fetch_dots + 1;
+      if fetch_dots == NUMBER_READ {
+        fetch_number();
+      } else if fetch_dots == LOW_READ {
+        fetch_lo = fetch_plane(0);
+      } else if fetch_dots == FETCH_LEN {
+        fetch_hi = fetch_plane(1);
       }
-      if fetch_dots == FETCH_LEN {
-        ready = 1;
-        if bg_count == 0 {
-          bg_lo = fetch_lo;
-          bg_hi = fetch_hi;
-          bg_count = 8;
-          bg_attr = fetch_attr;
-          if fetch_first == 1 {
-            fetch_first = 0; // the hidden pixels: the same tile is fetched again for the first drawn pixels
-          } else {
-            fetch_x = fetch_x + 1;
-          }
-          fetch_dots = 0;
+      if fetch_dots == FETCH_LEN - 4 && fetch_first == 0 && hidden != 0 && lx == 0 {
+        // in dot 4 of the line's second fetch, the pixels to drop for SCX are taken from SCX (as the Mealybug
+        // Tearoom Tests' m3_scx_low_3_bits shows on both models, where dot 2 differs on the DMG and dot 6 on the CGB)
+        drop = scx[2:0];
+      }
+    }
+    if fetch_dots == FETCH_LEN {
+      ready = 1;
+      if bg_count == 0 {
+        bg_lo = fetch_lo;
+        bg_hi = fetch_hi;
+        bg_count = 8;
+        bg_attr = fetch_attr;
+        if fetch_first == 1 {
+          fetch_first = 0; // the hidden pixels: the same tile is fetched again for the first drawn pixels
+        } else {
+          fetch_x = fetch_x + 1;
         }
+        fetch_dots = 0;
       }
     }
     // an object's fetch starts once the fetcher is 2 dots from holding a tile's bytes (or holds them, or has just
