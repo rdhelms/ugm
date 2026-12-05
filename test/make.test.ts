@@ -15,7 +15,7 @@ import { machineDesign, machineSources, root } from './load.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decode, parseLenses, type Lenses } from '../src/lens.ts';
-import { applyMod, checkMod, fingerprint, MOD_FORMAT, readContents, writeContents, type Mod } from '../src/mod.ts';
+import { applyMod, checkMod, fingerprint, lensEdits, MOD_FORMAT, readContents, writeContents, type Mod } from '../src/mod.ts';
 
 const FRAME = 27258; // ticks per frame: (20 * 8 + 1 + 16) ticks per line, 18 * 8 + 10 lines
 const TICKS_PER_SECOND = FRAME * 60;
@@ -99,7 +99,7 @@ const HOP: Game = {
   dir: 'hop',
   script: [[10, START], [11, 0], [20, 2]],
   frames: 100,
-  hash: '54429beb165a3c32619e34495b9b52e1562738f0591733be8a05882e67e6d032',
+  hash: 'ff185dd11dede3a6d86c06c5e44b9ed7eac5303570e7b25fd47155a0bc7e9322',
   check: (s) => {
     assert.equal(s.machine.reg('rules.state'), 2n, 'the game is being played');
     assert.equal(s.machine.reg('rules.coins'), 1n);
@@ -115,7 +115,7 @@ const VAULT: Game = {
     ...route('RRRRRDDDRRURRURRRRRLLLLLLLDDLLLLLDDDDDDRRRRRRRRDLLLLLLLLUUUUUUURRRRRDRRDDDRRRUUUDDDLLLLLUUUULLLLLDDRRRDDDDDDDRRRRRRR', 400, 4),
     ...route('RRRDDDDDDDLLLUURDDRRUUUUURRRURRRRRRULLUDDDDDDRRRRRLLLLLUULLUULLLLLDDDDDDDDRRRLLLLLDDRRUUUUUUUUURRRURRRRDDDDRDDDDRDDRRR', 1000, 4)],
   frames: 1600,
-  hash: '7e746045767cb068d9b6738ab4a7aaafbedc889723949b310b3b35caed8d7fc5',
+  hash: '3e9345de5429bb0a396241564c110e946786f9eee8ca0ff22605b803df8a2cb2',
   check: (s) => {
     assert.equal(s.machine.reg('rules.state'), 4n, 'every level is cleared');
     assert.equal(s.machine.reg('rules.moves'), 118n, 'the last level took 118 moves');
@@ -478,5 +478,41 @@ for (const [dir, name] of [['hop', '        HOP         '], ['vault', '       VA
     const map = s.machine.memSlot('rules.map');
     const row = String.fromCharCode(...Array.from({ length: 20 }, (_, i) => Number(s.machine.memValue(map, i))));
     assert.equal(row, '      MY GAME       ');
+  });
+}
+
+// Every template's sounds are its content: a mod made through its lens "sounds" changes what the game plays, and
+// nothing that it shows. Here every note of the lens becomes a rest.
+for (const g of [HOP, VAULT]) {
+  test(`${g.dir}: a mod through the sounds lens changes what the game plays, and not what it shows`, () => {
+    const d = machineDesign(g.dir, g.dir);
+    const lenses = lensesOf(g.dir, d);
+    const sounds = lenses.lenses.find((l) => l.name === 'sounds')!;
+    const run = (modded: boolean) => {
+      const s = sessionOf(d, g.dir, compiled);
+      if (modded) {
+        const key = 'storage:content';
+        const base = readContents(s, [key]);
+        const rests = (v: unknown): unknown => (Array.isArray(v) ? v.map(rests) : typeof v === 'object' && v !== null ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, rests(x)])) : 'rest');
+        const edits = lensEdits('sounds', decode(sounds, base.get(key)!), rests(decode(sounds, base.get(key)!)) as never);
+        assert.ok(edits.length > 3);
+        writeContents(s, applyMod({ format: MOD_FORMAT, machine: g.dir, base: { [key]: fingerprint(base.get(key)!) }, edits }, base, lenses).contents);
+      }
+      const at = new Map(g.script);
+      const pictures: string[] = [];
+      const heard: number[] = [];
+      for (let f = 0; f < g.frames; f++) {
+        const b = at.get(f);
+        if (b !== undefined) s.setInput('buttons', BigInt(b));
+        const out = s.run(FRAME * 2, { untilFrame: true });
+        pictures.push(sha256(out.frames[0].rgba));
+        for (const c of out.audio[0].channels) heard.push(...c);
+      }
+      return { pictures: pictures.join(), heard: sha256(new Uint8Array(Int32Array.from(heard).buffer)) };
+    };
+    const base = run(false);
+    const rested = run(true);
+    assert.equal(rested.pictures, base.pictures);
+    assert.notEqual(rested.heard, base.heard);
   });
 }

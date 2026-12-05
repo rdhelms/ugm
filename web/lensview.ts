@@ -137,6 +137,8 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
   // The values a person paints a leaf with, or null when the leaf has too many possible values to paint.
   const choices = (l: Layout): Choice[] | null => {
     if ('enum' in l) {
+      // More symbols than a palette of 2^PAINT_BITS brushes shows well are chosen one value at a time, from a list.
+      if (Object.keys(l.names).length > 2 ** PAINT_BITS) return null;
       const named = Object.entries(l.names).sort(([a], [b]) => Number(a) - Number(b));
       const short = shortLabels(named.map(([, sym]) => sym));
       return named.map(([, sym], i) => ({ value: sym, label: sym, colour: i, short: short[i], picture: null, rgb: null }));

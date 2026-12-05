@@ -1018,6 +1018,26 @@ describe('making a new game in the browser', () => {
     await context.close();
   });
 
+  test('shows a game\'s sounds as named notes, and keeps a note the person picks', async () => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const page = await context.newPage();
+    await page.goto(`${server.url}play/`);
+    await page.click('.card[data-template="hop"]');
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    await page.selectOption('#lens', 'sounds');
+    const jump = page.locator('#lens-editor label:has(.lens-name:text-is("jump starts at")) select');
+    assert.equal(await jump.inputValue(), 'C4');
+    assert.deepEqual((await page.$$eval('#lens-editor label:has(.lens-name:text-is("tune at the end")) select', (ss) => ss.map((x) => (x as HTMLSelectElement).value))), ['C5', 'E5', 'G5', 'C6', 'rest', 'G5', 'C6', 'rest']);
+    await jump.selectOption('A4');
+    await page.waitForTimeout(500);
+    await page.reload();
+    await ready(page);
+    await page.selectOption('#lens', 'sounds');
+    assert.equal(await jump.inputValue(), 'A4');
+    await context.close();
+  });
+
   test('undoes and redoes a stroke of painting, in the editor and in the running game, and keeps what is left', async () => {
     const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     const page = await context.newPage();
