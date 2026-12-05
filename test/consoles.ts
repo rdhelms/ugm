@@ -68,6 +68,17 @@ export function atari2600Program(): Uint8Array {
   return rom;
 }
 
+// The SG-1000 program: the ColecoVision's program as a cartridge at 0x0000, with the VDP's ports at 0xBE and 0xBF and
+// its stack pointer in the RAM at 0xC000 (the program uses no stack).
+export function sg1000Program(): Uint8Array {
+  const rom = new Uint8Array(0x8000);
+  rom.set(colecoVisionProgram());
+  rom[0x03] = 0xc4;
+  for (const at of [0x0a, 0x0f, 0x13]) rom[at] = 0xbf;
+  rom[0x16] = 0xbe;
+  return rom;
+}
+
 // A console: the root and directory of its description, the ticks of one of its frames, the program its speed checks
 // load, and the media storage they load it into (`storage`, its cartridge when absent).
 export type Console = { root: string; dir: string; frame: number; program: () => Uint8Array; storage?: string };
@@ -79,6 +90,7 @@ export const CONSOLES: Console[] = [
   { root: 'master_system', dir: 'master-system', frame: 59736, program: masterSystemProgram },
   { root: 'colecovision', dir: 'colecovision', frame: 59736, program: colecoVisionProgram, storage: 'bios' },
   { root: 'msx', dir: 'msx', frame: 59736, program: msxProgram, storage: 'firmware' },
+  { root: 'sg1000', dir: 'sg1000', frame: 59736, program: sg1000Program },
   { root: 'atari2600', dir: 'atari2600', frame: 262 * 456, program: atari2600Program },
 ];
 

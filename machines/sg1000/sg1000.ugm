@@ -1,0 +1,61 @@
+// The Sega SG-1000 (NTSC): a Z80 (machines/z80), a TMS9918A video display processor (machines/tms9918 with SEGA = 0)
+// and an SN76489A sound generator (machines/sn76489 with its default, TI constants), all on one 3 579 545 Hz clock,
+// with 1 KiB of RAM, two joypad ports, and a cartridge slot. It has no BIOS: the processor starts the cartridge at
+// 0x0000. The person supplies the cartridge.
+//
+// Source: MAME's sg1000.cpp (BSD-3-Clause, revision mame0270).
+//
+// - Memory: 0x0000-0xBFFF the cartridge (48 KiB, without a mapper); 0xC000-0xFFFF the RAM, mirrored every 1 KiB.
+// - Ports, decoded by A7, A6 and A0: 01 (a write) the sound generator; 10 the VDP (A0 = 0 its data port, A0 = 1 its
+//   control port); 11 (a read) the joypads: A0 = 0 port 1's up, down, left, right, 1, 2 and port 2's up and down;
+//   A0 = 1 port 2's left, right, 1, 2 in bits 3..0, and 1 in bits 7..4; 0 meaning held.
+// - Interrupts: the VDP's interrupt output drives INT; the PAUSE button drives NMI.
+//
+// Not described: the expansion port and its devices (the SK-1100 keyboard, which makes it an SC-3000), the card
+// catcher, and PAL consoles.
+component sg1000 {
+  in pad1: u7;        // 1: held. Bits 0..5 port 1's up, down, left, right, 1, 2; bit 6 the console's PAUSE
+  in pad2: u6;        // port 2's up, down, left, right, 1, 2
+
+  inst cpu: z80;
+  inst vdp: tms9918;
+  inst psg: sn76489;
+  mem rom: u8[49152];
+  mem ram: u8[1024];
+
+  host clock main(ticks = 3579545);
+  host video screen(memory = vdp.screen, width = 256, height = 192, frame = vdp.frame, pixel_shape = [8, 7]);
+  host audio sound(samples = 3579545, seconds = 16, strobe = psg.strobe, channels = [psg.level]);
+  host media cartridge(memory = rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6], labels = ["1", "2", "Pause"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
+
+  comb {
+    let a: u16 = cpu.addr;
+    let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
+    let space: u2 = a[7:6];
+    vdp.mode = a[0];
+    vdp.rd = io && cpu.rd && space == 2;
+    vdp.wr = io && cpu.wr && space == 2;
+    vdp.din = cpu.data;
+    vdp.th = 0;
+    psg.clock = 1;
+    psg.wr = io && cpu.wr && space == 1;
+    psg.din = cpu.data;
+    cpu.int = vdp.int;
+    cpu.nmi = pad1[6];
+    cpu.clock_enable = 1;
+
+    let pads: u8 = a[0] == 0 ? ~cat(pad2[1:0], pad1[5:0]) : cat(4'hF, ~pad2[5:2]);
+    let in_byte: u8 = space == 2 ? vdp.dout : space == 3 ? pads : 0xFF;
+    let memory: u8 = a[15:14] == 3 ? ram[a[9:0]] : rom[cat(a[15:14], a[13:0])];
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? 8'hFF : in_byte) : memory;
+  }
+
+  tick {
+    let a: u16 = cpu.addr;
+    if cpu.mreq == 1 && cpu.wr == 1 && a[15:14] == 3 {
+      ram[a[9:0]] = cpu.data;
+    }
+  }
+}
