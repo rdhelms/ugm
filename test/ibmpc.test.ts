@@ -21,7 +21,8 @@ import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
-import { pdfGreys, readTable, screenLines } from './manual.ts';
+import { pdfGreys, readTable } from './manual.ts';
+import { sci0ScreenLines } from '../checks/sci.ts';
 
 // The text of the CGA's screen in 80-column text mode, one string per row.
 function screenText(s: Session): string[] {
@@ -479,11 +480,11 @@ let kq4KeyRead: Promise<ReturnType<typeof kq4Key>> | undefined;
 const kq4KeyOf = (card: Uint8Array) => (kq4KeyRead ??= readTable(pdfGreys(card)[0], KQ4_KEY_CELLS).then(kq4Key));
 
 // Answers King's Quest IV's copy-protection question on the screen after `ticks` more ticks, as a player holding the
-// key does: reads the question, takes the word that the key gives for the place it asks for, and types it and Enter.
-// Gives that place.
-async function answerKq4(s: Session, ticks: number, key: ReturnType<typeof kq4Key>) {
+// key does: reads the question exactly, in the game's own font from its files (`files`), takes the word that the key
+// gives for the place it asks for, and types it and Enter. Gives that place.
+async function answerKq4(s: Session, ticks: number, key: ReturnType<typeof kq4Key>, files: { path: string; bytes: Uint8Array }[]) {
   const frame = s.run(ticks).frames.at(-1)!;
-  const place = kq4Question(await screenLines(frame));
+  const place = kq4Question(sci0ScreenLines(frame, new Map(files.map((f) => [f.path, f.bytes]))).lines.map((l) => l.text));
   assert.ok(place, 'the screen names a section of the manual');
   typeOn(s, `${kq4Answer(key, place)}\r`);
   return place;
@@ -500,7 +501,7 @@ test('King\'s Quest IV, with its own RESOURCE.CFG, runs on Sierra\'s SCI interpr
   for (const delay of KQ4_DELAYS) {
     const { s } = await dosRun('A DOS game in 256 colours', delay ? withWait(files, 'SIERRA', delay) : files, delay ? 'RUN' : 'SIERRA', 0);
     try {
-      const place = await answerKq4(s, Math.round(SECOND * (KQ4_ASKED + delay)), key);
+      const place = await answerKq4(s, Math.round(SECOND * (KQ4_ASKED + delay)), key, files);
       asked.add(JSON.stringify(place));
       const past = rgbaHash(s, Math.round(SECOND * KQ4_PAST_AFTER));
       t.diagnostic(`started ${delay} s later: asked for ${JSON.stringify(place)}; ${KQ4_PAST_AFTER} s after the answer, the frame ${past === KQ4_PAST ? 'is Sierra\'s logo' : `has the SHA-256 ${past}, not Sierra's logo`}`);
@@ -579,7 +580,7 @@ test('King\'s Quest IV, with its own RESOURCE.CFG, plays its music through the A
   const card = await nodeEnv.own(KQ4_CARD);
   if (!files || !card) return t.skip('this host holds no copy of King\'s Quest IV and its reference card');
   const { s } = await cardRunFor('A DOS game in 256 colours, with AdLib music', files, 'SIERRA', KQ4_ASKED - 1);
-  await answerKq4(s, SECOND, await kq4KeyOf(card));
+  await answerKq4(s, SECOND, await kq4KeyOf(card), files);
   s.run(Math.round(SECOND * KQ4_FIRST_TIME));
   typeOn(s, '\r');
   s.run(Math.round(SECOND * KQ4_MUSIC[0]));

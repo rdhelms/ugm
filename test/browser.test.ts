@@ -19,7 +19,8 @@ import { compiled } from '../src/compile.ts';
 import { makeStorages, type FolderFile } from '../web/setup.ts';
 import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
-import { pdfGreys, readTable, screenLines } from './manual.ts';
+import { pdfGreys, readTable } from './manual.ts';
+import { sci0ScreenLines } from '../checks/sci.ts';
 import { machineDesign, root } from './load.ts';
 import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED, mouseFolder, MOUSE_SECONDS, MOUSE_STATE } from './ibmpc.ts';
 
@@ -1562,8 +1563,9 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     const s = await nodeSession(files, 'SIERRA', 'A DOS game in 256 colours');
     await step(page, second * KQ4_ASKED);
     const asked = s.run(second * KQ4_ASKED).frames.at(-1)!;
-    // The question, read from Node's screen, which the page's machine shows too (its state is checked below).
-    const place = kq4Question(await screenLines(asked));
+    // The question, read exactly from Node's screen in the game's own font, which the page's machine shows too (its
+    // state is checked below).
+    const place = kq4Question(sci0ScreenLines(asked, new Map(files.map((f) => [f.path, f.bytes]))).lines.map((l) => l.text));
     assert.ok(place, 'the screen names a section of the manual');
     const word = kq4Answer(key, place);
     // Each letter's key at its place on a US keyboard, which the page binds to the PC's key of that place.

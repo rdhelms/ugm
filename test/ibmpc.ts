@@ -330,28 +330,26 @@ export function kq4Key(table: Awaited<ReturnType<typeof import('./manual.ts').re
 
 const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth'];
 
-// The place that a question names, by its own words (`lines`, as manual.ts's screenLines reads the screen): its section
-// is the verb list when it names a verb list, else the overview, a tip or a page, whichever it names; a number names
-// the page, tip, paragraph or word when it follows that noun ("page 4", "paragraph #2", "word number 7") or, as an
-// ordinal ("7th", "seventh"), comes before it ("the seventh word"); "last" before "word" names the last word; a
-// sentence named counts the word in a sentence; in the verb list, the letter is the one quoted or named after "letter"
-// or "with". In a number that has a figure, the letters that a reading of a screen gives for figures stand for them:
-// l and i for 1, o for 0, s for 5, z for 2, b for 8. Null when it names no section.
+// The place that a question names, by its own words (`lines`, the screen's text as checks/sci.ts's sci0ScreenLines
+// reads it exactly, in the game's own font): its section is the verb list when it names a verb list, else the
+// overview, a tip or a page, whichever it names; a number names the page, tip, paragraph or word when it follows that
+// noun ("page 4", "paragraph #2", "word number 7") or, as an ordinal ("7th", "seventh"), comes before it ("the seventh
+// word"); "last" before "word" names the last word; a sentence named counts the word in a sentence; in the verb list,
+// the letter is the one quoted or named after "letter" or "with". Null when it names no section.
 export function kq4Question(lines: string[]): Kq4Place | null {
   const text = ` ${lines.join(' ').toLowerCase().replace(/[\u2018\u2019\u201c\u201d]/g, '"').replace(/\s+/g, ' ')} `;
   const section: Kq4Place['section'] | null = /\bverbs?\b/.test(text) ? 'verb list' : /\boverview\b/.test(text) ? 'overview' : /\btips?\b/.test(text) ? 'tip' : /\bpage\b/.test(text) ? 'page' : null;
   if (!section) return null;
-  const figures = (s: string) => Number(s.replace(/[li]/g, '1').replace(/o/g, '0').replace(/s/g, '5').replace(/z/g, '2').replace(/b/g, '8'));
   const ordinal = (s: string): number | 'last' | undefined => {
     if (s === 'last') return 'last';
-    const m = /^(\d[\dliosbz]*|[li])(?:st|nd|rd|th)$/.exec(s);
-    if (m) return figures(m[1]);
+    const m = /^(\d+)(?:st|nd|rd|th)$/.exec(s);
+    if (m) return Number(m[1]);
     const i = ORDINALS.indexOf(s);
     return i >= 0 ? i + 1 : undefined;
   };
   const of = (noun: string): number | 'last' | undefined => {
-    const after = new RegExp(`\\b${noun}s?\\s*(?:#|no\\.?|number)?\\s*([\\dliosbz]*\\d[\\dliosbz]*)\\b`).exec(text);
-    if (after) return figures(after[1]);
+    const after = new RegExp(`\\b${noun}s?\\s*(?:#|no\\.?|number)?\\s*(\\d+)\\b`).exec(text);
+    if (after) return Number(after[1]);
     for (const m of text.matchAll(new RegExp(`\\b([a-z0-9]+)\\s+${noun}\\b`, 'g'))) {
       const v = ordinal(m[1]);
       if (v !== undefined) return v;
