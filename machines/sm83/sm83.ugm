@@ -460,11 +460,17 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
       0x37 => { flags(f[7], 0, 0, 1); done(); } // SCF
       0x3F => { flags(f[7], 0, 0, !f[4]); done(); } // CCF
       0x76 => { // HALT: it ends the delay of an EI before it
+        let after_ei: u1 = ime_next;
         if ime_next == 1 {
           ime_next = 0;
           ime = 1;
         }
-        if ime == 1 && irq != 0 {
+        if after_ei == 1 && irq != 0 {
+          // HALT just after EI, with a request present: IME was still 0 when HALT began, so the HALT bug keeps PC
+          // on HALT, and the interrupt served at the next fetch returns to HALT, which runs again
+          pc = pc - 1;
+          fetch();
+        } else if ime == 1 && irq != 0 {
           fetch();
         } else if ime == 0 && irq != 0 {
           halt_bug = 1;
