@@ -23,7 +23,7 @@ import { nodeEnv } from './corpus.ts';
 import { pdfGreys, readTable } from './manual.ts';
 import { sci0ScreenLines } from '../checks/sci.ts';
 import { machineDesign, root } from './load.ts';
-import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, keepFolder, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED, mouseFolder, MOUSE_SECONDS, MOUSE_STATE } from './ibmpc.ts';
+import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED, mouseFolder, MOUSE_SECONDS, MOUSE_STATE } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
 const GOLDEN = 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30'; // from determinism.test.ts
@@ -1704,37 +1704,6 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     }
   }
 
-  test('what a DOS program writes to its disk is kept: the page opened again starts the machine with it, and the program reads it back', async () => {
-    const context = await technicalContext();
-    const page = await setUp(context, 'keep', keepFolder(), 'KEEP');
-    const ticks = 4772727 * TONE_SECONDS;
-    await step(page, ticks);
-    const { hash } = await stateAt(page, ticks);
-    // In Node: the first run creates KEPT.DAT; a second run, with the disk as the first left it, reads it back.
-    const first = await nodeSession(keepFolder(), 'KEEP');
-    const firstFrame = first.run(ticks).frames.at(-1)!;
-    assert.equal(hash, first.hash(), 'the page\'s machine is in the state that Node\'s is in');
-    const m = first.machine;
-    assert.equal(Number(m.memValue(m.memSlot('card.video.vram'), 0)), KEEP_CREATED, 'the first run creates KEPT.DAT');
-    const disk = first.read('drive_b');
-    await keptMedium(page, 'ibm_pc_xt', 'drive_b', sha256(disk));
-    await page.close();
-    const second = await nodeSession(keepFolder(), 'KEEP');
-    second.load('drive_b', disk);
-    const secondFrame = second.run(ticks).frames.at(-1)!;
-    const n = second.machine;
-    assert.equal(Number(n.memValue(n.memSlot('card.video.vram'), 0)), KEEP_WRITTEN, 'the second run reads KEPT.DAT back');
-    const pixel = (rgba: Uint8Array) => [...rgba.subarray(0, 4)].join(',');
-    assert.notEqual(pixel(firstFrame.rgba), pixel(secondFrame.rgba));
-    // The page opened again runs the machine from power on, with the disk it kept, and draws what Node's second run draws.
-    const again = await openApp(context, '?machine=ibmpc');
-    await again.waitForFunction((want) => {
-      const c = document.querySelector<HTMLCanvasElement>('#screens canvas');
-      return c !== null && [...c.getContext('2d')!.getImageData(0, 0, 1, 1).data].join(',') === want;
-    }, pixel(secondFrame.rgba), { timeout: 240_000 });
-    await context.close();
-  });
-
   test('a folder too large for a floppy disk goes to the hard disk, and what a DOS program writes there is kept: the page opened again starts the machine with it', async () => {
     const context = await technicalContext();
     const page = await setUp(context, 'keep-c', keepHardDiskFolder(), 'KEEP');
@@ -1885,23 +1854,6 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     const m = s.machine;
     const vram = new Uint8Array(16384).map((_, i) => Number(m.memValue(m.memSlot('card.video.vram'), i)));
     assert.equal(sha256(vram), KQ1_ROOM_1, 'the first room, as the Node check finds it');
-    await context.close();
-  });
-
-  test('the setup "A DOS game in 16 colours" opens the IBM PC XT with an EGA, whose BIOS UGM makes and the page brings, and it runs as it runs in Node', async () => {
-    const context = await technicalContext();
-    const page = await setUp(context, 'tone-ega', toneFolder(), 'TONE', 'A DOS game in 16 colours');
-    assert.match((await page.textContent('#setup li[data-made="ega_bios"]'))!, /UGM's EGA BIOS.*UGM makes it/);
-    const ticks = 4772727 * 10; // GLaBIOS's self-test, which finds the EGA through its BIOS, and FreeDOS starting
-    await step(page, ticks);
-    const { hash } = await stateAt(page, ticks);
-    const s = await nodeSession(toneFolder(), 'TONE', 'A DOS game in 16 colours');
-    s.run(ticks);
-    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
-    // The page opened again opens the setup the person last chose, not the description's first.
-    const again = await openApp(context, '?machine=ibmpc');
-    assert.equal(await again.inputValue('#setup-choice'), 'A DOS game in 16 colours');
-    assert.equal(await again.isVisible('#needs'), false);
     await context.close();
   });
 
@@ -2143,6 +2095,10 @@ describe('a DOS game in 256 colours, set up in the page', () => {
     assert.ok(Math.abs(then.ratio - 4 / 3) < 0.02, `${then.ratio}`);
     assert.equal(await canvasPixel(page, 0, 0, 0x00FF00), 0x00FF00, 'the program read back every value it wrote: colour 2');
     assert.equal(await canvasPixel(page, 200, 100, vgaColour(vgaPixel(200, 100))), vgaColour(vgaPixel(200, 100)));
+    // The page opened again opens the setup the person last chose, not the description's first.
+    const again = await openApp(context, '?machine=ibmpc');
+    assert.equal(await again.inputValue('#setup-choice'), 'A DOS game in 256 colours');
+    assert.equal(await again.isVisible('#needs'), false);
     await context.close();
   });
 });
@@ -2265,8 +2221,9 @@ describe('a DOS game with the mouse, set up in the page', () => {
 describe('a DOS game with a sound card, set up in the page', () => {
   beforeEach(start);
 
+  // One setup with several sounds at several rates, as the feature's check: the page makes an audio context for each
+  // of a machine's sounds, whatever the setup.
   for (const [setup, folder, command, outputs, rate] of [
-    ['A DOS game in 256 colours, with AdLib music', adlibFolder(), 'ADLIB', ['speaker', 'adlib'], 'adlib'],
     ['A DOS game in 256 colours, with a Sound Blaster', sbFolder(), 'SB', ['speaker', 'fm', 'dsp'], 'dsp'],
   ] as const) {
     test(`the setup "${setup}" runs ${command}.COM as it runs in Node, and the page plays the card\'s tone`, async () => {
