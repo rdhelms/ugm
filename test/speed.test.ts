@@ -1,25 +1,29 @@
-// The speed of the consoles on the compiled tier, from the same descriptions that pass their test suites: each runs
-// its program of test/consoles.ts, after starting up, through the host boundary, in SAMPLES windows of about
-// WINDOW_MS each, and its speed is that of its fastest window: the number of ticks run per second of this process's
-// processor time over the console's clock rate. Processor time, not wall-clock time, and the fastest window, not one
-// window: what else runs on the same machine slows some windows, while a slower description slows every window; and
-// no other test runs meanwhile (measuredTest), since one on the other hardware thread of a core slows every window.
-// The wall-clock speed is reported too.
+// The speed of the consoles on the fast tiers (compiled and WebAssembly), from the same descriptions that pass their
+// test suites: each runs its program of test/consoles.ts, after starting up, through the host boundary, in SAMPLES
+// windows of about WINDOW_MS each, and its speed is that of its fastest window: the number of ticks run per second of
+// this process's processor time over the console's clock rate. Processor time, not wall-clock time, and the fastest
+// window, not one window: what else runs on the same machine slows some windows, while a slower description slows
+// every window; and no other test runs meanwhile (measuredTest), since one on the other hardware thread of a core
+// slows every window. The wall-clock speed is reported too.
 
 import { measuredTest } from './part.ts';
 import assert from 'node:assert/strict';
 import { Session } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
+import { wasm } from '../src/wasm.ts';
+import type { Tier } from '../src/executor.ts';
 import { machineDesign } from './load.ts';
 import { CONSOLES, LEAST_SPEED } from './consoles.ts';
 
 const SAMPLES = 4;
 const WINDOW_MS = 600;
 
-for (const c of CONSOLES) {
-  measuredTest(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time on the compiled tier`, (t) => {
+const TIERS: [string, Tier][] = [['compiled', compiled], ['WebAssembly', wasm]];
+
+for (const c of CONSOLES) for (const [name, tier] of TIERS) {
+  measuredTest(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time on the ${name} tier`, (t) => {
     const d = machineDesign(c.root, c.dir);
-    const s = new Session(d, compiled);
+    const s = new Session(d, tier);
     s.load(c.storage ?? 'cartridge', c.program());
     s.run(c.frame * 30);
     const rate = Number(d.host.clock!.num) / Number(d.host.clock!.den);
