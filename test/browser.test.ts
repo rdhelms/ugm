@@ -1,7 +1,7 @@
 // Checks of the app in a real browser (Chromium, driven by Playwright), against the built site in dist/.
 
 import { after, beforeEach } from 'node:test';
-import { describe, test } from './part.ts';
+import { describe, measuredTest, test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -428,7 +428,7 @@ describe('the browser host', () => {
 describe('the consoles in the browser', () => {
   beforeEach(start);
   for (const c of CONSOLES) {
-    test(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time in the browser on the WebAssembly tier`, async (t) => {
+    measuredTest(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time in the browser on the WebAssembly tier`, async (t) => {
       const context = await browser.newContext();
       const page = await context.newPage();
       await page.goto(server.url + 'play/');
@@ -1382,7 +1382,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
   // clock rate, in the fastest of four windows. The speed with the page's processor slowed 4 times (Chrome's CPU
   // throttling, which idles the thread), as on a phone-class processor, is measured by the wall clock and reported.
   for (const { machine, setup, folder, command, seconds } of PC_SPEED) {
-    test(`${machine} runs a DOS program that keeps its cards working at no less than ${100 * PC_LEAST_SPEED}% of real time in the browser on the WebAssembly tier`, async (t) => {
+    measuredTest(`${machine} runs a DOS program that keeps its cards working at no less than ${100 * PC_LEAST_SPEED}% of real time in the browser on the WebAssembly tier`, async (t) => {
       const s = await nodeSession(folder(), command, setup);
       const rate = Number(s.design.host.clock!.num) / Number(s.design.host.clock!.den);
       const slice = Math.round(rate / 60);

@@ -12,7 +12,10 @@
         "url": "https://github.com/corax89/chip8-test-rom",
         "revision": "6a2cc38be6f5e527221353df024b840a86bc8e5f",
         "licence": "MIT",
-        "origin": { "kind": "not-stated", "url": "https://github.com/corax89/chip8-test-rom/blob/6a2cc38be6f5e527221353df024b840a86bc8e5f/README.md" }
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/corax89/chip8-test-rom/blob/6a2cc38be6f5e527221353df024b840a86bc8e5f/README.md"
+        }
       },
       "check": "chip8-corax89-test-rom",
       "expect": {
@@ -31,13 +34,38 @@
         "url": "machines/chip8/link.ugm",
         "revision": "the revision of this repository that holds this file",
         "licence": "MIT OR Apache-2.0",
-        "origin": { "kind": "description-beneath", "url": "machines/chip8/link.ugm" }
+        "origin": {
+          "kind": "description-beneath",
+          "url": "machines/chip8/link.ugm"
+        }
       },
       "check": "chip8-link-extension",
       "expect": {
         "unit": "program",
         "total": 24,
         "passing": 24
+      }
+    },
+    {
+      "id": "timendus-schip-legacy-passes",
+      "subject": "chip8_schip",
+      "statement": "Every one of the 78 result marks that three ROMs of Timendus's CHIP-8 test suite show on SUPER-CHIP 1.1 as on the HP 48 (root chip8_schip), as checks/chip8-timendus.ts reads them from the screen after 10 seconds, is the pass mark: 3-corax+ (25 marks, each instruction), 4-flags (47 marks, VF after each arithmetic instruction) and 5-quirks given SUPER-CHIP's legacy behaviour at 0x1FF (6 marks, one for each quirk: VF reset, memory, display wait, clipping, shifting, jumping; display wait and clipping each judged in low and in high resolution). The suite's README says that for SUPER-CHIP it has been tested against real HP48 graphing calculators.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Timendus chip8-test-suite (bin/3-corax+.ch8, 4-flags.ch8, 5-quirks.ch8)",
+        "url": "https://github.com/Timendus/chip8-test-suite",
+        "revision": "29996e227144f38226e1f854ed9f434a36926e45",
+        "licence": "GPL-3.0",
+        "origin": {
+          "kind": "checked-on-original",
+          "url": "https://github.com/Timendus/chip8-test-suite/blob/29996e227144f38226e1f854ed9f434a36926e45/README.md"
+        }
+      },
+      "check": "chip8-timendus-schip",
+      "expect": {
+        "unit": "mark",
+        "total": 78,
+        "passing": 78
       }
     }
   ]
