@@ -1,5 +1,28 @@
 {
   "machine": "i8259",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "htl8259-testbench-sections",
+      "subject": "i8259",
+      "statement": "Run as checks/i8259-htl8259.ts describes (the tester process of HTL8259's testbench interpreted by checks/vhdl-tester.ts, with two of these 8259As wired as its master and slave, one tick of each at each rising edge of its clock), the 8259A gives the vector that the tester asserts for every acknowledge in 10 of the 20 sections that assert any: a spurious interrupt (IRQ7) twice, non-specific and specific EOI, automatic EOI with edge-triggered requests and with a stuck level request, level- and edge-triggered requests, and the two sections that set the lowest priority to IRQ5 and to IRQ7 in which the order of the vectors asserted is that of fixed priority. The other 10 sections need what this description does not have: priority rotation, special mask mode, special fully nested mode, cascading (vectors from the slave) and the 8080/8085 mode. The section of the poll command asserts nothing and is no unit.",
+      "evidence": "corpus",
+      "source": {
+        "name": "HTL8259 (an 8259A-compatible core in VHDL), its testbench",
+        "url": "https://github.com/htminuslab/HTL8259/blob/67118255b4ce8fda116bc5daebb3edce5b747b82/testbench/htl8259_tester.vhd",
+        "revision": "67118255b4ce8fda116bc5daebb3edce5b747b82",
+        "licence": "MIT",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/htminuslab/HTL8259/blob/67118255b4ce8fda116bc5daebb3edce5b747b82/README.md"
+        }
+      },
+      "check": "i8259-htl8259",
+      "expect": {
+        "unit": "section",
+        "total": 20,
+        "passing": 10
+      }
+    }
+  ]
 }
