@@ -77,6 +77,8 @@ component tia {
   mem count: u6[5];
   mem held: u1[5];         // a RESxx strobe holds the ring now
   mem held_from: u2[5];    // the ring's phase when the hold began
+  mem held_after_step: u1[5]; // the hold began the half clock after the ring stepped
+  mem stepped: u1[5];      // the ring stepped in this half clock
   reg res_delay: u9 = 0x1FF; // the object whose RESxx strobe was high in each of the last three half clocks (7: none)
   mem reset_latch: u1[5];
   mem clear: u1[5];        // this count is a clear
@@ -91,12 +93,16 @@ component tia {
   mem gate_size: u3[2];    // NUSIZ's size and copies as latched on the player's last clock
   mem pending: u2[2];      // object clocks until a player's START reaches its scan counter; 0: none
   mem moving: u1[5];       // the HMOVE latches: more motion required
+  mem carried: u1[5];      // the latch was already set when this HMOVE's process started
   reg hm_count: u4;        // HMOVE's ripple counter
   reg hm_wait: u5;         // half clocks until HMOVE's process starts; 0: none pending
   reg hm_active: u1;
+  reg hm_rest: u1;         // the process has rested at its counter's first 0
   reg shown: u5;           // the objects' pixels as latched for the pads: bit k object k
+  mem merging: u1[5];      // a pulse outside the blank waits to merge into the motion clock
   mem early: u1[5];        // a merged HMOVE pulse has stepped the object ahead of the motion clock
   reg colours: u32;        // the four colour registers as latched for the pads: COLUBK, COLUPF, COLUP1, COLUP0
+  reg pf_ref: u1;          // CTRLPF's REF as read with the right half's first bit
   reg pf_bit: u1;          // the playfield bit being shown
   reg pf_next: u1;         // the playfield bit read out for the next four colour clocks
   reg collide: u16;        // the collision latches
@@ -217,7 +223,7 @@ component tia {
       0x27 => { vdelbl = d[0]; }
       0x28 => { resmp[0] = d[1]; }
       0x29 => { resmp[1] = d[1]; }
-      0x2A => { hm_wait = 8; }
+      0x2A => { hm_wait = 8; }   // Sim2600's hmove trace fits 8 and 9 equally, and neither 7 nor 10
       0x2B => { for k: u3 in 0..5 { hm[k] = 8; } }
       0x2C => { collide = 0; }
       _ => {}
@@ -241,36 +247,38 @@ component tia {
 
   // One clock of object k.
   proc object_clock(k: u3) {
+    // A RESxx strobe holds the ring in H@1 while it is high; a player's scan counter goes on stepping behind its gate
+    // (Sim2600's players and resets_hblank traces, where RESP0 is written while P0 is drawn).
     if held[k] == 1 {
       ring[k] = 0;
-      if k < 2 {
-        gate_ring[k[0]] = 1;
-      }
-      return;
-    }
-    ring[k] = ring[k] + 1;
-    if ring[k] == 2 {
-      clear_last[k] = clear[k];
-      start_last[k] = start[k];
-      let c: u6 = count[k];
-      // START comes from the decode of the count before the step, which a reset's clear does not stop.
-      if k < 4 {
-        let n: u3 = nusiz[k[0]][2:0];
-        let copies: u3 = n == 5 || n == 7 ? 3'd0 : n;
-        let survives: u1 = reset_latch[k] == 0 || held_from[k] == 0 || held_from[k] == 3;
-        start[k] = survives == 1 && (c == 39 || copy_decode(c, copies) == 1);
-        main_start[k] = c == 39;
-      }
-      if reset_latch[k] == 1 {
-        reset_latch[k] = 0;
-        count[k] = 0;
-        clear[k] = 1;
-      } else if c == 39 {
-        count[k] = 0;
-        clear[k] = 1;
-      } else {
-        count[k] = c + 1;
-        clear[k] = 0;
+    } else {
+      stepped[k] = 1;
+      ring[k] = ring[k] + 1;
+      if ring[k] == 2 {
+        clear_last[k] = clear[k];
+        start_last[k] = start[k];
+        let c: u6 = count[k];
+        // START comes from the decode of the count before the step, which a reset's clear does not stop if the hold
+        // began with the ring at 3, or at 0 (H@1) other than the half clock after the ring stepped there (fitted to
+        // Sim2600's missiles, collisions and resets_hblank traces).
+        if k < 4 {
+          let n: u3 = nusiz[k[0]][2:0];
+          let copies: u3 = n == 5 || n == 7 ? 3'd0 : n;
+          let survives: u1 = reset_latch[k] == 0 || (held_from[k] == 0 && held_after_step[k] == 0) || held_from[k] == 3;
+          start[k] = survives == 1 && (c == 39 || copy_decode(c, copies) == 1);
+          main_start[k] = c == 39;
+        }
+        if reset_latch[k] == 1 {
+          reset_latch[k] = 0;
+          count[k] = 0;
+          clear[k] = 1;
+        } else if c == 39 {
+          count[k] = 0;
+          clear[k] = 1;
+        } else {
+          count[k] = c + 1;
+          clear[k] = 0;
+        }
       }
     }
     if k < 2 {
@@ -278,10 +286,12 @@ component tia {
       let n: u3 = nusiz[i][2:0];
       let size: u2 = n == 5 ? 2'd1 : (n == 7 ? 2'd3 : 2'd0);
       // The scan counter steps every clock behind a gate: always for a single-size player; for a double-size one when
-      // the ring, as latched on the clock before, was in a phase (H@1 or H@2); for a quad-size one when it was in H@2.
+      // the ring, as latched on the clock before, was in a phase (H@1 or H@2), or while a RESxx strobe holds it; for a
+      // quad-size one when the latched ring was in H@2 (fitted to Sim2600's players, missiles, collisions and
+      // resets_hblank traces).
       let g: u2 = gate_ring[i];
       let gs: u3 = gate_size[i];
-      let open: u1 = gs != 5 && gs != 7 || (gs == 5 && (g == 1 || g == 3)) || (gs == 7 && g == 3);
+      let open: u1 = gs != 5 && gs != 7 || (gs == 5 && (held[k] == 1 || g == 1 || g == 3)) || (gs == 7 && g == 3);
       if scan[i] < 8 && open == 1 {
         scan[i] = scan[i] + 1;
         // RESMP locks the player's missile to it: the main copy's scan position 1 resets the missile's counter.
@@ -289,7 +299,8 @@ component tia {
           reset_latch[2 + zext(i, 3)] = 1;
         }
       }
-      gate_ring[i] = ring[k];
+      // A held player's gate sees H@1 (fitted to Sim2600's players and resets_hblank traces).
+      gate_ring[i] = held[k] == 1 ? 2'd1 : ring[k];
       gate_size[i] = n;
       // A START reaches the scan counter one clock after its count begins, two for a stretched player.
       if pending[i] != 0 {
@@ -406,10 +417,15 @@ component tia {
       if hm_wait == 0 {
         hm_active = 1;
         hm_count = 15;
+        hm_rest = 0;
         late = 1;
-        for k: u3 in 0..5 { moving[k] = 1; }
+        for k: u3 in 0..5 {
+          carried[k] = moving[k];
+          moving[k] = 1;
+        }
       }
     }
+    // The pulses' phase, count 1 of the 8 half clocks, is fitted to Sim2600's hmove trace.
     let motion: u1 = hm_active == 1 && next[2:0] == 1;
     if motion == 1 {
       for k: u3 in 0..5 {
@@ -418,7 +434,8 @@ component tia {
         }
       }
     }
-    // A RESxx strobe holds its object's ring for as long as it is high, and sets the object's reset latch.
+    // A RESxx strobe holds its object's ring for as long as it is high, three half clocks late, and sets the object's
+    // reset latch (the delay fitted to Sim2600's players, missiles and resets_hblank traces).
     let writing: u1 = phi2 == 0 && ((phi2_last == 1 && l_write == 1) || strobe != 0);
     let res_now: u3 = writing == 1 && l_addr >= 0x10 && l_addr <= 0x14 ? (l_addr - 0x10)[2:0] : 3'd7;
     let res_seen: u3 = res_delay[8:6];
@@ -429,11 +446,13 @@ component tia {
       if held[k] == 1 {
         if was == 0 {
           held_from[k] = ring[k];
+          held_after_step[k] = stepped[k];
         }
         reset_latch[k] = 1;
         ring[k] = 0;
       }
     }
+    for k: u3 in 0..5 { stepped[k] = 0; }
     if clk == 0 {
       vblank_shown = vblank[1];
       // The pads latch the objects' pixels on the colour clock's falling edge, as the motion clock steps them.
@@ -447,14 +466,34 @@ component tia {
         early[k] = 0;
       }
     }
+    // A pulse outside the blank merges into the motion clock two half clocks after it is sent (at count 3 of the 8;
+    // fitted to Sim2600's hmove trace, where objects that HMOVE keeps moving show their width as this phase shapes it).
+    if next[2:0] == 3 {
+      for k: u3 in 0..5 {
+        if merging[k] == 1 {
+          merging[k] = 0;
+          object_clock(k);
+          early[k] = 1;
+        }
+      }
+    }
+    // When the counter has reached 0 the process rests for one step: it compares, but sends no pulse to an object whose
+    // latch this process set; one whose latch was already set (by an earlier process that no compare ended) gets its
+    // pulse. An object whose latch no compare clears (its HMxx changed during the process) goes on getting pulses
+    // (Sim2600's hmove trace, where HMM0 and HMCLR are written while the process runs).
+    let rest: u1 = motion == 1 && hm_count == 0 && hm_rest == 0;
+    if rest == 1 {
+      hm_rest = 1;
+    }
     if motion == 1 {
       // In the blank a pulse is an extra clock. Outside it the pulse merges into the motion clock and gains no count,
       // but steps the object half a colour clock early.
       for k: u3 in 0..5 {
-        if moving[k] == 1 {
-          object_clock(k);
+        if moving[k] == 1 && (rest == 0 || carried[k] == 1) {
           if hblank == 0 {
-            early[k] = 1;
+            merging[k] = 1;
+          } else {
+            object_clock(k);
           }
         }
       }
@@ -463,11 +502,18 @@ component tia {
         hm_count = hm_count - 1;
       }
     }
-    // The playfield: each bit, four colour clocks wide, is read out of PF0-PF2 five half clocks before it is shown.
+    // The playfield: each bit, four colour clocks wide, is read out of PF0-PF2 five half clocks before it is shown
+    // (fitted to Sim2600's playfield, vertical and collisions traces).
     if next[2:0] == 3 && next >= 131 && next < 451 {
       let j: u6 = (next + 5 - 136)[8:3];
       let side: u1 = j >= 20;
-      let b: u6 = side == 0 ? j : (ctrlpf[0] == 1 ? 6'd39 - j : j - 20);
+      // The right half's direction is CTRLPF's REF as it is when that half's first bit is read: a write after that
+      // takes effect on the next line (Sim2600's collisions trace).
+      if j == 20 {
+        pf_ref = ctrlpf[0];
+      }
+      let r: u1 = j == 20 ? ctrlpf[0] : pf_ref;
+      let b: u6 = side == 0 ? j : (r == 1 ? 6'd39 - j : j - 20);
       pf_next = (pf >> b)[0];
     }
     if clk == 0 {
@@ -491,7 +537,8 @@ component tia {
         collide = collide | c;
       }
     }
-    // Sound: phase A at counts 1 and 19 of the horizontal counter, phase B at counts 9 and 37.
+    // Sound: phase A at counts 1 and 19 of the horizontal counter, phase B five half clocks after counts 9 and 37
+    // (fitted to Sim2600's audio and audio_modes traces).
     if next == 8 * 1 || next == 8 * 19 {
       sound_a(0);
       sound_a(1);

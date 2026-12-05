@@ -928,6 +928,8 @@ describe('making in the browser', () => {
     const page = await openApp(context);
     const background = await pixelAt(page, 28, 20);
     await page.click('#lens-panel summary');
+    // The chooser says in plain words what it chooses.
+    assert.equal((await page.textContent('label:has(#lens)'))!.trim().split('\n')[0].trim().startsWith('What to change'), true);
     await page.selectOption('#lens', 'sprite');
     // The sprite is an 8x8 array of 1-bit numbers, so its editor is a grid painted with 0 or 1.
     await page.click('.lens-brush[data-value="1"]');
@@ -986,6 +988,45 @@ describe('making a new game in the browser', () => {
       n[k] = (n[k] ?? 0) + 1;
     }
     return n;
+  });
+
+  test('undoes and redoes a stroke of painting, in the editor and in the running game, and keeps what is left', async () => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const page = await context.newPage();
+    await page.goto(`${server.url}play/`);
+    await page.click('.card[data-template="hop"]');
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    const sky = await pixelAt(page, 0, 16);
+    const shows = (rgba: number[]) => page.waitForFunction((want) => {
+      const c = document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement;
+      return Array.from(c.getContext('2d')!.getImageData(0, 16, 1, 1).data).join() === want.join();
+    }, rgba);
+    assert.equal(await page.isDisabled('#lens-undo'), true);
+    // One stroke: two pixels of tile 0 painted in colour 9, then undone as one step, redone, and undone by Ctrl+Z.
+    await page.selectOption('#lens', 'tiles');
+    await page.click('.lens-thumb[data-index="0"]');
+    await page.click('#lens-editor .lens-palette .lens-brush[data-value="9"]');
+    await page.click('#lens-editor .lens-cell[data-path="0.0.0"]');
+    await page.click('#lens-editor .lens-cell[data-path="0.0.1"]');
+    await shows(RED);
+    await page.click('#lens-undo');
+    await shows(sky);
+    assert.deepEqual(await pixelAt(page, 1, 16), sky, 'the whole stroke is undone');
+    await page.click('#lens-redo');
+    await shows(RED);
+    assert.deepEqual(await pixelAt(page, 1, 16), RED);
+    await page.focus('#lens-undo');
+    await page.keyboard.press('Control+z');
+    await shows(sky);
+    // What is left after the undo is what the game keeps: opened again, it shows the sky.
+    await page.waitForTimeout(500);
+    await page.reload();
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    assert.deepEqual(await pixelAt(page, 0, 16), sky);
+    await context.close();
   });
 
   test('starts a game from a template, paints a tile, changes a rule while it runs, and exports it as one file that opens as a game', async () => {
@@ -1194,6 +1235,17 @@ describe('the site', () => {
     await context.close();
   });
 
+  test('on a phone, every filter of the progress grid is in sight: the chips wrap, and none runs off the screen', async () => {
+    const context = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
+    const { page } = await visit(context, 'progress/');
+    await page.waitForSelector('.toggle-chip');
+    const chips = await page.$$eval('.toggle-chip', (cs) => cs.map((c) => [c.textContent, c.getBoundingClientRect().left, c.getBoundingClientRect().right]));
+    assert.ok(chips.length > 5);
+    for (const [name, left, right] of chips) assert.ok((left as number) >= 0 && (right as number) <= 375, `${name} is at ${left}-${right}`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+    await context.close();
+  });
+
   test('the progress grid names every tile, finds a game by search, keeps the search in its address, offers what the game needs, and leads from a machine\'s panel to its parts\' tiles and from the map of the grid to a tile', async () => {
     const context = await technicalContext();
     const { page, errors } = await visit(context, 'progress/');
@@ -1340,11 +1392,39 @@ describe('the site', () => {
     const shelves = await page.$$eval('.shelf', (ss) => ss.map((s) => [s.querySelector('h2')!.textContent, [...s.querySelectorAll('.card h3')].map((h) => h.textContent)]));
     const listed = machines();
     const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'Without a screen' } as const;
-    // Templates (listing.ts `About.template`) stand together under Make a game, before the shelves.
-    const expected = [['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
-      ...(Object.keys(titles) as (keyof typeof titles)[]).map((k) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name)]).filter(([, names]) => names.length > 0)];
+    // What plays at once comes first; then the templates (listing.ts `About.template`) together under Make a game;
+    // then the other shelves.
+    const onShelf = (k: keyof typeof titles) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name)] as [string, string[]];
+    const expected = [onShelf('ready'), ['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
+      ...(['supply', 'inspect'] as const).map(onShelf)].filter(([, names]) => names.length > 0);
     assert.deepEqual(shelves, expected);
+    // In the first view of a phone, a game to play is in sight.
+    const phone = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
+    const small = (await visit(phone, 'play/')).page;
+    await small.waitForSelector('#library:not([hidden]) .card');
+    const first = await small.$eval('.shelf .card', (c) => [c.closest('.shelf')!.querySelector('h2')!.textContent, c.getBoundingClientRect().top]);
+    assert.equal(first[0], 'Ready to play');
+    assert.ok((first[1] as number) < 740, `the first card starts at ${first[1]}px`);
+    await phone.close();
     assert.equal(await page.isVisible('.card-claims'), false);
+    await context.close();
+  });
+
+  test('on a phone, setting up the PC fits the screen, and asks for the person\'s folder before it tells what UGM provides', async () => {
+    const context = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
+    const { page } = await visit(context, 'play/?machine=ibmpc');
+    await page.waitForSelector('#needs:not([hidden]) button');
+    await page.click('#needs button');
+    await page.waitForSelector('#setup .setup-folder');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375, 'nothing is wider than the screen');
+    const top = (selector: string) => page.$eval(selector, (e) => e.getBoundingClientRect().top);
+    assert.ok(await top('#setup .setup-folder') < await top('#setup-start'));
+    assert.ok(await top('#setup-start') < await top('#setup .setup-details'));
+    // What UGM provides is named, and its licences and sources are one tap away.
+    assert.equal(await page.$eval('#setup .setup-details', (d) => (d as HTMLDetailsElement).open), false);
+    assert.match((await page.textContent('#setup .setup-details > summary'))!, /^What UGM provides with this page: GLaBIOS 0\.4\.2.*FreeDOS 1\.4.*with their licences and sources$/);
+    await page.click('#setup .setup-details > summary');
+    assert.equal(await page.isVisible('#setup li[data-served="glabios"]'), true);
     await context.close();
   });
 
@@ -1394,7 +1474,7 @@ async function setUp(context: BrowserContext, folder: string, files: FolderFile[
     await page.waitForFunction((x) => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === x, setup);
   }
   assert.equal(await page.locator('input[data-setup-file]').count(), 0, 'the setup asks the person for no file');
-  for (const id of ['glabios', 'freedos']) await page.waitForSelector(`#setup li[data-served="${id}"][data-kept="true"]`);
+  for (const id of ['glabios', 'freedos']) await page.waitForSelector(`#setup li[data-served="${id}"][data-kept="true"]`, { state: 'attached' });
   await page.setInputFiles('input[data-setup-folder]', writeFolder(folder, files));
   await page.waitForFunction((f) => document.getElementById('setup-folder')!.textContent!.startsWith(`${f}: `), folder);
   await page.fill('#setup-command', command);

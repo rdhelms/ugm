@@ -5,7 +5,7 @@
     {
       "id": "sim2600-pin-traces",
       "subject": "tia",
-      "statement": "Replayed on the compiled tier as checks/tia-sim2600.ts describes, one tick per half colour clock with the inputs each record gives the die, the TIA drives the same value as Sim2600's simulated die at every scored record on 88 of the 99 pins of tia-fpga's eleven traces recorded with the console's wiring of Φ2 (nine pins each: Φ0, RDY, SYNC, luminance, hue, BLK, the two sound pads, and D7 and D6). All nine pins match through playfield, ball, vdel, vertical, audio and audio_modes, and Φ0, RDY, SYNC, BLK, the sound pads and the data bus through every trace. Luminance and hue differ at a few records of players (10), missiles (2), collisions (16), hmove (188, around HMOVE pulses merged into the visible line and the Cosmic Ark latch) and resets_hblank (32), and collisions' first collision read (3 records) differs from the die's.",
+      "statement": "Replayed on the compiled tier as checks/tia-sim2600.ts describes, one tick per half colour clock with the inputs each record gives the die, the TIA drives the same value as Sim2600's simulated die at every scored record on all 99 pins of tia-fpga's eleven traces recorded with the console's wiring of Φ2 (nine pins each: Φ0, RDY, SYNC, luminance, hue, BLK, the two sound pads, and D7 and D6): playfield, players, missiles, ball, collisions, hmove, resets_hblank, vdel, vertical, audio and audio_modes.",
       "evidence": "corpus",
       "source": {
         "name": "tia-fpga's pin traces of the TIA, recorded from Sim2600 (a transistor-level simulation of the TIA's netlist, extracted from die photographs by the Visual 6502 project)",
@@ -22,7 +22,7 @@
       "expect": {
         "unit": "pin",
         "total": 99,
-        "passing": 88
+        "passing": 99
       }
     }
   ]

@@ -744,6 +744,9 @@ body.making #lens-panel { order: -1; }
 .setup-files { margin: 0 0 12px; padding-left: 20px; font-size: 14px; line-height: 1.6; }
 .setup-files li[data-kept="true"] .setup-kept { color: var(--muted); }
 .setup-command { display: flex; flex-wrap: wrap; }
+.setup-details { margin-top: 12px; font-size: 14px; }
+.setup-details > summary { cursor: pointer; color: var(--muted); }
+.setup-details[open] > summary { margin-bottom: 8px; }
 .setup-command input { min-width: 12em; font: inherit; font-family: var(--mono, monospace); }
 .setup-error { color: var(--danger); font-size: 14px; }
 
@@ -798,8 +801,6 @@ body.making #lens-panel { order: -1; }
 }
 @media (max-width: 720px) {
   .atlas-tools { position: static; }
-  .atlas-row:nth-child(2), .atlas-row:nth-child(3) { flex-wrap: nowrap; overflow-x: auto; }
-  .atlas-row:nth-child(2) .toggles, .atlas-row:nth-child(3) .toggles { flex-wrap: nowrap; }
   .toggle-chip { white-space: nowrap; }
 }
 @media (max-width: 560px) {
