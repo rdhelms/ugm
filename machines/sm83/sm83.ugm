@@ -41,6 +41,11 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   out wr: u1;
   out ack: u5;
   out stopped: u1; // 1 while STOP (or an opcode that locks the processor up) has stopped the processor
+  // The increment and decrement unit: 1 in a machine cycle in which it increments or decrements BC, DE, HL or SP,
+  // with that register's value (before the change) in idu_addr; on the chip that value is driven as an address, and
+  // a machine sees it in OAM's range (the DMG's OAM corruption bug). Not described: its increments of PC.
+  out idu: u1;
+  out idu_addr: u16;
 
   // Machine cycle kinds.
   const FETCH: u2 = 0;
@@ -71,6 +76,8 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   reg dout: u8; // the byte written by a write cycle
   reg dbus: u8; // the last byte read or written
   reg ack_bits: u5;
+  reg idu_on: u1;
+  reg idu_at: u16;
 
   // ----- the instruction in progress -----
   reg state: u2 = RUN;
@@ -89,12 +96,15 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
     wr = cycle == WRITE;
     data = cycle == WRITE ? dout : dbus;
     ack = ack_bits;
+    idu = idu_on;
+    idu_addr = idu_at;
     stopped = state == STOPPED;
   }
 
   tick {
     if ce == 1 {
       ack_bits = 0;
+      idu_on = 0;
       let fetching: u1 = cycle == FETCH || waking() == 1;
       if fetching == 1 || cycle == READ {
         dbus = din;
@@ -146,6 +156,8 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   proc read_pc() { read(pc); pc = pc + 1; }
   proc write(at: u16, v: u8) { cycle = WRITE; ab = at; dout = v; }
   proc idle() { cycle = IDLE; }
+  // The cycle being begun also increments or decrements a register whose value is v.
+  proc use_idu(v: u16) { idu_on = 1; idu_at = v; }
 
   // Ends the instruction: the next cycle fetches the next opcode (which an interrupt may replace; see tick).
   proc done() {
@@ -166,8 +178,8 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   // leaves no interrupt to serve and PC becomes 0.
   proc dispatch() {
     match step {
-      1 => { idle(); }
-      2 => { sp = sp - 1; write(sp, pc[15:8]); }
+      1 => { use_idu(sp); idle(); }
+      2 => { sp = sp - 1; use_idu(sp); write(sp, pc[15:8]); }
       3 => {
         sp = sp - 1;
         write(sp, pc[7:0]);
@@ -388,6 +400,7 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
         match step {
           0 => {
             write(p2 == 0 ? bc : (p2 == 1 ? de : hl), a);
+            if p2[1] == 1 { use_idu(hl); }
             if p2 == 2 { hl = hl + 1; }
             if p2 == 3 { hl = hl - 1; }
           }
@@ -398,6 +411,7 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
         match step {
           0 => {
             read(p2 == 0 ? bc : (p2 == 1 ? de : hl));
+            if p2[1] == 1 { use_idu(hl); }
             if p2 == 2 { hl = hl + 1; }
             if p2 == 3 { hl = hl - 1; }
           }
@@ -406,7 +420,7 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
       }
       0b00??_?011 => { // INC rr, DEC rr
         match step {
-          0 => { set_rp(p2, opcode[3] == 1 ? rp(p2) - 1 : rp(p2) + 1); idle(); }
+          0 => { use_idu(rp(p2)); set_rp(p2, opcode[3] == 1 ? rp(p2) - 1 : rp(p2) + 1); idle(); }
           _ => { done(); }
         }
       }
@@ -512,6 +526,7 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
           0 => { idle(); }
           1 => {
             if cond(opcode[4:3]) == 1 {
+              use_idu(sp);
               read(sp);
               sp = sp + 1;
             } else {
@@ -525,7 +540,7 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
       }
       0xC9 | 0xD9 => { // RET, RETI
         match step {
-          0 => { read(sp); sp = sp + 1; }
+          0 => { use_idu(sp); read(sp); sp = sp + 1; }
           1 => { tmp[7:0] = dbus; read(sp); sp = sp + 1; }
           2 => {
             pc = cat(dbus, tmp[7:0]);
@@ -539,15 +554,15 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
       }
       0b11??_0001 => { // POP rr
         match step {
-          0 => { read(sp); sp = sp + 1; }
+          0 => { use_idu(sp); read(sp); sp = sp + 1; }
           1 => { tmp[7:0] = dbus; read(sp); sp = sp + 1; }
           _ => { set_rp2(p2, cat(dbus, tmp[7:0])); done(); }
         }
       }
       0b11??_0101 => { // PUSH rr
         match step {
-          0 => { idle(); }
-          1 => { sp = sp - 1; write(sp, rp2(p2)[15:8]); }
+          0 => { use_idu(sp); idle(); }
+          1 => { sp = sp - 1; use_idu(sp); write(sp, rp2(p2)[15:8]); }
           2 => { sp = sp - 1; write(sp, rp2(p2)[7:0]); }
           _ => { done(); }
         }
@@ -576,20 +591,21 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
           2 => {
             tmp[15:8] = dbus;
             if opcode == 0xCD || cond(opcode[4:3]) == 1 {
+              use_idu(sp);
               idle();
             } else {
               done();
             }
           }
-          3 => { sp = sp - 1; write(sp, pc[15:8]); }
+          3 => { sp = sp - 1; use_idu(sp); write(sp, pc[15:8]); }
           4 => { sp = sp - 1; write(sp, pc[7:0]); }
           _ => { pc = tmp; done(); }
         }
       }
       0b11??_?111 => { // RST p
         match step {
-          0 => { idle(); }
-          1 => { sp = sp - 1; write(sp, pc[15:8]); }
+          0 => { use_idu(sp); idle(); }
+          1 => { sp = sp - 1; use_idu(sp); write(sp, pc[15:8]); }
           2 => { sp = sp - 1; write(sp, pc[7:0]); }
           _ => { pc = zext(opcode & 0x38, 16); done(); }
         }

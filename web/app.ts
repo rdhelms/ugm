@@ -4,7 +4,7 @@
 // works the same way for every description.
 
 import * as store from './store.ts';
-import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, type Binding, type Pad } from './controls.ts';
+import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Related } from './lensview.ts';
 import { download, unzip, zip } from './zip.ts';
@@ -128,16 +128,9 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   await buildSpeakers(info);
   const stored = await store.get<Binding[]>(keyOf.bindings(root));
   const defaults = defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places);
-  // Bindings kept from before carry the labels, places and characters that the description gives now.
-  for (const b of stored ?? []) {
-    const d = defaults.find((x) => x.port === b.port && x.bit === b.bit);
-    if (d?.label === undefined) delete b.label;
-    else b.label = d.label;
-    if (d?.places === undefined) delete b.places;
-    else b.places = d.places;
-    b.char = d?.char ?? null;
-  }
-  controls = new Controls(bitInputs(info), stored ?? defaults, (name, value) => {
+  // The person's own keys and controls are kept; every other bit takes the default the description gives now.
+  const bindings = stored ? keptBindings(stored, defaults, defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places, false)) : defaults;
+  controls = new Controls(bitInputs(info), bindings, (name, value) => {
     post({ t: 'input', name, value });
     renderHeld();
   }, info.keyboard);

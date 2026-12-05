@@ -23,8 +23,9 @@
 export type PadControl = { kind: 'button'; index: number } | { kind: 'axis'; index: number; sign: 1 | -1 };
 // places: the KeyboardEvent.code of each place of the bit, from the description. key: the key the person chose.
 // char: the character that the bit's key types with no level bit held (shown to the person; typing uses Keyboard).
-// label: what the bit is, from a pad: a direction ("Up") or a button's label.
-export type Binding = { port: string; bit: number; key: string | null; places?: string[]; char?: number | null; pad: PadControl | null; label?: string };
+// label: what the bit is, from a pad: a direction ("Up") or a button's label. keyChosen, padChosen: the person chose the
+// key or the gamepad control (bindNext), so it is kept when the defaults change (keptBindings).
+export type Binding = { port: string; bit: number; key: string | null; places?: string[]; char?: number | null; pad: PadControl | null; label?: string; keyChosen?: boolean; padChosen?: boolean };
 // chars[k]: the character of bit k, a Unicode code point, 8 for backspace, 9 tab, 13 return, 27 escape, 127 delete
 // (ir.ts, Keyboard), typed while one of `held` is 1, or, with `held` empty, while no level bit of the input is 1.
 export type Keyboard = { input: string; chars: number[]; held: number[] };
@@ -89,7 +90,8 @@ const AXIS_THRESHOLD = 0.5;
 const TAP_HOLD = 60; // milliseconds
 const TAP_GAP = 40;
 
-export function defaultBindings(ports: { name: string; width: number }[], keyboards: Keyboard[] = [], pads: Pad[] = [], places: Places[] = []): Binding[] {
+// byName: buttons whose label NAMED_BUTTONS names take its keys; false gives the defaults from before it existed.
+export function defaultBindings(ports: { name: string; width: number }[], keyboards: Keyboard[] = [], pads: Pad[] = [], places: Places[] = [], byName = true): Binding[] {
   const at = (port: string, bit: number) => `${port}/${bit}`;
   const placesOf = new Map<string, string[]>();
   for (const p of places) {
@@ -125,7 +127,7 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
     // Named buttons first, so that a button declared before them cannot take their keys.
     const named = new Map<number, { key: string | null; pad: number | null }>();
     for (const b of first.buttons) {
-      const want = NAMED_BUTTONS[b.label];
+      const want = byName ? NAMED_BUTTONS[b.label] : undefined;
       if (want === undefined) continue;
       named.set(b.bit, { key: keys.includes(want.key) ? take(keys, want.key) : null, pad: buttons.includes(want.pad) ? take(buttons, want.pad) : null });
     }
@@ -163,6 +165,30 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
     }
   }
   return out;
+}
+
+// The bindings to use, from those a person kept (`stored`) and those the description gives now (`defaults`): each bit
+// takes its default key and gamepad control unless the person chose another. A key or control marked chosen is
+// chosen; one kept from before the marks existed is chosen when it is neither the default now nor the default that
+// `earlier` (the defaults by the rules of that time) gave, and is then marked. Labels, places and characters always
+// come from the description.
+export function keptBindings(stored: readonly Binding[], defaults: readonly Binding[], earlier: readonly Binding[] = []): Binding[] {
+  const same = (a: PadControl | null, b: PadControl | null | undefined): boolean => JSON.stringify(a) === JSON.stringify(b ?? null);
+  return defaults.map((d) => {
+    const s = stored.find((x) => x.port === d.port && x.bit === d.bit);
+    const e = earlier.find((x) => x.port === d.port && x.bit === d.bit);
+    const out: Binding = { ...d };
+    if (!s) return out;
+    if (s.keyChosen || (s.key !== d.key && s.key !== e?.key)) {
+      out.key = s.key;
+      out.keyChosen = true;
+    }
+    if (s.padChosen || (!same(s.pad, d.pad) && !same(s.pad, e?.pad))) {
+      out.pad = s.pad;
+      out.padChosen = true;
+    }
+    return out;
+  });
 }
 
 // The character that a key event types (KeyboardEvent.key): a single character, or backspace (8), tab (9), return
@@ -249,7 +275,10 @@ export class Controls {
     if (this.capture) {
       const c = this.capture;
       this.capture = null;
-      if (code !== 'Escape' && c.kind === 'key') c.binding.key = code;
+      if (code !== 'Escape' && c.kind === 'key') {
+        c.binding.key = code;
+        c.binding.keyChosen = true;
+      }
       c.done();
       return true;
     }
@@ -346,6 +375,7 @@ export class Controls {
       const c = anyPadControl(pads);
       if (c && this.padIdle) {
         this.capture.binding.pad = c;
+        this.capture.binding.padChosen = true;
         const done = this.capture.done;
         this.capture = null;
         done();

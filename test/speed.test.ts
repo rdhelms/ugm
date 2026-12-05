@@ -20,7 +20,7 @@ for (const c of CONSOLES) {
   measuredTest(`${c.root} runs at no less than ${100 * LEAST_SPEED}% of real time on the compiled tier`, (t) => {
     const d = machineDesign(c.root, c.dir);
     const s = new Session(d, compiled);
-    s.load('cartridge', c.program());
+    s.load(c.storage ?? 'cartridge', c.program());
     s.run(c.frame * 30);
     const rate = Number(d.host.clock!.num) / Number(d.host.clock!.den);
     const speeds: number[] = [];
