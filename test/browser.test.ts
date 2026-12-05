@@ -812,6 +812,55 @@ describe('making in the browser', () => {
     await context.close();
   });
 
+  test('undoes and redoes edits of the text and of the files, and renames a file', async () => {
+    const context = await technicalContext();
+    const page = await openApp(context);
+    await page.click('#make-panel summary');
+    await page.click('#make-copy');
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    const names = () => page.$$eval('#work-file option', (os) => os.map((o) => o.textContent));
+    const text = await page.inputValue('#code');
+    assert.equal(await page.isDisabled('#undo'), true);
+    // A change to the text, undone and redone by the buttons, then undone by Ctrl+Z and redone by Ctrl+Shift+Z.
+    await page.fill('#code', text.replace("8'h40", "8'hC0"));
+    await page.click('#undo');
+    assert.equal(await page.inputValue('#code'), text);
+    assert.equal(await page.isDisabled('#undo'), true);
+    await page.click('#redo');
+    assert.match(await page.inputValue('#code'), /8'hC0/);
+    await page.focus('#code');
+    await page.keyboard.press('Control+z');
+    assert.equal(await page.inputValue('#code'), text);
+    await page.keyboard.press('Control+Shift+z');
+    assert.match(await page.inputValue('#code'), /8'hC0/);
+    // Adding a file is a change too: undone, the file is gone and the file shown before is shown again.
+    await page.fill('#file-new', 'extra.ugm');
+    await page.click('#file-add');
+    assert.deepEqual(await names(), ['machines/square/square.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
+    await page.click('#undo');
+    assert.deepEqual(await names(), ['machines/square/square.ugm', 'machines/square/lenses.json']);
+    assert.match(await page.inputValue('#code'), /8'hC0/);
+    await page.click('#redo');
+    assert.deepEqual(await names(), ['machines/square/square.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
+    // Renaming: a name that another file has is refused; a new one renames the file shown, and the work still runs.
+    await page.selectOption('#work-file', '0');
+    await page.fill('#file-new', 'extra.ugm');
+    await page.click('#file-rename');
+    assert.match((await page.textContent('#check'))!, /already a file machines\/square\/extra\.ugm/);
+    await page.fill('#file-new', 'main.ugm');
+    await page.click('#file-rename');
+    assert.deepEqual(await names(), ['machines/square/main.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
+    await page.waitForSelector('#check[data-state="ok"]');
+    // The renamed file is kept: a later visit opens the work with it.
+    await page.waitForTimeout(500);
+    await page.reload();
+    await ready(page);
+    assert.deepEqual(await names(), ['machines/square/main.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
+    assert.match(await page.inputValue('#code'), /8'hC0/);
+    await context.close();
+  });
+
   test('edits content through a lens into a mod that holds only the change, applies it, exports it, and edits the running machine', async () => {
     const context = await technicalContext({ acceptDownloads: true });
     const page = await openApp(context);

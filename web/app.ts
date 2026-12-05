@@ -1126,6 +1126,9 @@ function openWork(w: Work): void {
   el<HTMLDetailsElement>('lens-panel').open = true;
   document.body.classList.add('making');
   el<HTMLInputElement>('work-name').value = w.name;
+  steps.length = 0;
+  stepAt = -1;
+  remember('open');
   showFiles();
   runWork();
 }
@@ -1166,6 +1169,54 @@ function checkSoon(): void {
     }
     post({ t: 'check', id: ++checkId, sources: sourcesOf(work), root: work.root });
   }, 250);
+}
+
+// The history of the work's files in the editor, for undo and redo: each entry is the files, the file shown and the
+// selection after a change. Typing in one file within TYPING_MS of the last change made by typing there is one change.
+type Step = { files: Source[]; file: number; start: number; end: number; kind: string; at: number };
+const steps: Step[] = [];
+let stepAt = -1;
+let travelled = false;
+const TYPING_MS = 1000;
+
+function remember(kind: 'open' | 'typing' | 'file'): void {
+  const w = work;
+  if (!w) return;
+  const ta = el<HTMLTextAreaElement>('code');
+  const step: Step = { files: w.files.map((f) => ({ ...f })), file: workFile, start: ta.selectionStart, end: ta.selectionEnd, kind, at: Date.now() };
+  const last = steps[stepAt];
+  steps.length = stepAt + 1;
+  if (kind === 'typing' && !travelled && last?.kind === 'typing' && last.file === workFile && step.at - last.at < TYPING_MS) steps[stepAt] = step;
+  else steps[++stepAt] = step;
+  travelled = false;
+  showHistory();
+}
+
+function showHistory(): void {
+  el<HTMLButtonElement>('undo').disabled = stepAt <= 0;
+  el<HTMLButtonElement>('redo').disabled = stepAt >= steps.length - 1;
+}
+
+// Goes `by` steps back (-1) or forward (1) in the steps.
+function travel(by: -1 | 1): void {
+  const w = work;
+  const step = steps[stepAt + by];
+  if (!w || !step) return;
+  stepAt += by;
+  // Undoing typing shows the file it was typed in, with the selection there; undoing a change of the files, and
+  // redoing any change, shows the file and selection of the state it goes to.
+  const undone = steps[stepAt + 1];
+  const shown = by < 0 && undone.kind === 'typing' ? undone : step;
+  w.files = step.files.map((f) => ({ ...f }));
+  workFile = Math.min(shown.file, w.files.length - 1);
+  showFiles();
+  const ta = el<HTMLTextAreaElement>('code');
+  ta.focus();
+  ta.setSelectionRange(Math.min(shown.start, ta.value.length), Math.min(shown.end, ta.value.length));
+  travelled = true; // typing after an undo or redo is a change of its own
+  showHistory();
+  saveWork();
+  checkSoon();
 }
 
 function showFiles(): void {
@@ -1236,6 +1287,7 @@ const code = el<HTMLTextAreaElement>('code');
 code.oninput = () => {
   if (!work) return;
   work.files[workFile].text = code.value;
+  remember('typing');
   renderGutter();
   saveWork();
   checkSoon();
@@ -1249,8 +1301,13 @@ code.onkeydown = (e) => {
   } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault();
     runWork();
+  } else if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === 'z' || (e.key.toLowerCase() === 'y' && !e.shiftKey))) {
+    e.preventDefault();
+    travel(e.key.toLowerCase() === 'y' || e.shiftKey ? 1 : -1);
   }
 };
+el('undo').onclick = () => travel(-1);
+el('redo').onclick = () => travel(1);
 el('work-file').onchange = () => {
   workFile = Number(el<HTMLSelectElement>('work-file').value);
   showFiles();
@@ -1262,21 +1319,47 @@ el('work-name').onchange = () => {
   saveWork();
 };
 el('work-run').onclick = () => runWork();
-el('file-add').onclick = () => {
-  const w = work;
-  if (!w) return;
+// The file that the name in the new-file field names, beside the file shown when it names no directory; or null,
+// after saying why, when it is no name a file of the work may have or the work has a file of that name already.
+function newFileName(w: Work): string | null {
   const name = el<HTMLInputElement>('file-new').value.trim();
   const file = name.includes('/') ? name : dirOf(w.files[workFile].file) + name;
   if (!/^[A-Za-z0-9._/-]+$/.test(name) || !(file.endsWith('.ugm') || isLensFile({ file, text: '' }))) {
-    return showCheck({ error: 'A new file needs a name that ends in .ugm, or the name lenses.json, made of letters, digits, ".", "_", "-" and "/".', at: null, ok: '' });
+    showCheck({ error: 'A file needs a name that ends in .ugm, or the name lenses.json, made of letters, digits, ".", "_", "-" and "/".', at: null, ok: '' });
+    return null;
   }
-  if (w.files.some((f) => f.file === file)) return showCheck({ error: `There is already a file ${file}.`, at: null, ok: '' });
+  if (w.files.some((f) => f.file === file)) {
+    showCheck({ error: `There is already a file ${file}.`, at: null, ok: '' });
+    return null;
+  }
+  return file;
+}
+el('file-add').onclick = () => {
+  const w = work;
+  if (!w) return;
+  const file = newFileName(w);
+  if (file === null) return;
   w.files.push({ file, text: '' });
   workFile = w.files.length - 1;
   el<HTMLInputElement>('file-new').value = '';
   showFiles();
+  remember('file');
   saveWork();
   code.focus();
+};
+el('file-rename').onclick = () => {
+  const w = work;
+  if (!w) return;
+  const file = newFileName(w);
+  if (file === null) return;
+  const old = w.files[workFile].file;
+  w.files[workFile] = { ...w.files[workFile], file };
+  if (errorAt?.file === old) errorAt = { ...errorAt, file };
+  el<HTMLInputElement>('file-new').value = '';
+  showFiles();
+  remember('file');
+  saveWork();
+  checkSoon();
 };
 el('file-remove').onclick = () => {
   const w = work;
@@ -1284,6 +1367,7 @@ el('file-remove').onclick = () => {
   w.files.splice(workFile, 1);
   workFile = Math.max(0, workFile - 1);
   showFiles();
+  remember('file');
   saveWork();
   checkSoon();
 };
