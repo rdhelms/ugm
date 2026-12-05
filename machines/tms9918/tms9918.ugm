@@ -4,7 +4,7 @@
 //
 // Source: MAME's tms9928a.cpp and 315_5124.cpp (BSD-3-Clause, revision mame0270), whose choices this description
 // follows: the TMS9918A's modes 0..3 and sprites as tms9928a.cpp draws them, and everything about Sega's VDPs as
-// 315_5124.cpp does. No evidence covers the VDP yet.
+// 315_5124.cpp does. Evidence: checks/tms9918-mame.ts compares the TMS9918A (SEGA = 0) with tms9928a.cpp.
 //
 // One tick is one cycle of the processor's clock, two thirds of a pixel's clock: a line of 342 pixels is 228 ticks.
 // `line` counts the lines of a frame from the first line of the picture: the picture (HEIGHT lines: 192, or 224 or
@@ -25,7 +25,8 @@
 //   VRAM at the address and increments the address.
 // - Status (control port read): bit 7 the frame interrupt, bit 6 the fifth (ninth in mode 4) sprite on a line,
 //   bit 5 a collision of sprites, bits 4..0 a sprite's number. Reading it clears bits 7..5 (and the line
-//   interrupt); the TMS9918A keeps bits 4..0, Sega's VDPs set them to 0x1F.
+//   interrupt); the TMS9918A loads bits 4..0 with the number of the last sprite entry it examined (31 in the text
+//   mode and at power-on), Sega's VDPs set them to 0x1F.
 // - Counters (SEGA = 1): `vcount` is `line`, with the lines after the bottom blanking counted down from 0xFF, and
 //   the line before while the position is below 23 pixels; `hcount` is (position - 47) / 2 latched at a rise of `th`.
 // - Interrupts: the frame interrupt is raised in line HEIGHT + 1 at position 24 (`hc` = 16). With SEGA = 1, in lines
@@ -65,9 +66,9 @@
 //   bit 0, a tile's planes 2 and 3 with register 4 bits 2..0, the sprites' X and tile entries with register 5 bit
 //   0, and sprite tiles with register 6 bits 1..0.
 // - Fifth and ninth sprites: on a line of the picture with more sprites than the mode shows, bit 6 is set, unless
-//   the frame interrupt is raised (with SEGA = 1) or bit 6 is already set (SEGA = 0); bits 4..0 take the number of
-//   the sprite that does not fit (SEGA = 0, where they otherwise take the number of the last sprite examined) or
-//   MAME's function of it (SEGA = 1).
+//   the frame interrupt is raised or (SEGA = 0) bit 6 is already set. With SEGA = 0, after each line's sprites bits
+//   4..0 take the number of the last entry examined (the one that does not fit, or the one that ends the list, or
+//   31), unless bit 6 is set; with SEGA = 1 they take MAME's function of the number of the one that does not fit.
 //
 // Not described: the colour left of the first column that MAME takes from tile 0x100; the timing of accesses to
 // VRAM; the border; the external video input.
@@ -99,7 +100,8 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
   mem cram: u6[32];
   mem screen: u24[256 * (192 + 48 * REVISION)];
   mem spr_colour: u5[256];  // the sprite colour at each pixel of the line being drawn...
-  mem spr_line: u9[256];    // ... valid where this holds that line, plus 1
+  mem spr_line: u32[256];   // ... valid where this holds the stamp of the line being drawn
+  reg stamp_count: u32;     // the stamp of the line drawn last: each line drawn takes the next, so none repeats
 
   reg reg0: u8;
   reg reg1: u8;
@@ -122,6 +124,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
   reg overflow: u1;
   reg collision: u1;
   reg number: u5 = SEGA == 1 ? 5'h1F : 5'h00;
+  reg fifth: u5 = 31;  // SEGA = 0: the number of the last sprite entry examined, which a status read loads into bits 4..0
   reg counter: u8;    // the line counter
   reg hint_due: u1;   // the line counter was reloaded at the start of this line
   reg hlatch: u8;
@@ -167,15 +170,12 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
         overflow = 1;
         number = n < 14 ? ((n + 1) >> 1)[4:0] : (n >> 1)[4:0];
       }
-    } else if overflow == 0 && vint == 0 {
-      overflow = 1;
-      number = n[4:0];
     }
   }
 
   // Places the pixels of one sprite row into the line's sprite layer: planes p0..p3 (only p0 for modes 0..3,
   // whose colour is c), from x, `wide` doubling its pixels; returns nothing, but sets the collision flag.
-  proc place(stamp: u9, x: u10, p0: u8, p1: u8, p2: u8, p3: u8, planar: u1, c: u4, wide: u1, blank_left: u1) {
+  proc place(stamp: u32, x: u10, p0: u8, p1: u8, p2: u8, p3: u8, planar: u1, c: u4, wide: u1, blank_left: u1) {
     for k: u5 in 0..16 {
       if k < 8 || wide == 1 {
         let b: u3 = 7 - (wide == 1 ? k[3:1] : k[2:0]);
@@ -200,18 +200,19 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
   }
 
   // The sprites of line y in modes 0..3.
-  proc tms_sprites(y: u8, stamp: u9) {
+  proc tms_sprites(y: u8, stamp: u32) {
     let tall: u1 = reg1[1];
     let zoom: u1 = reg1[0];
     let sat: u14 = cat(reg5[6:0], 7'b0);
     var found: u3 = 0;
     var ended: u1 = 0;
+    var fifth_found: u1 = 0;
     for n: u7 in 0..32 {
       if ended == 0 {
         let e: u14 = sat + zext(n, 14) * 4;
         let sy: u8 = vram[e];
-        if SEGA == 0 && overflow == 0 {
-          number = n[4:0];
+        if SEGA == 0 {
+          fifth = n[4:0];
         }
         if sy == 208 {
           ended = 1;
@@ -222,7 +223,10 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
           let row: u9 = zoom == 1 ? full >> 1 : full;
           if full < (tall == 1 ? 9'd16 : 9'd8) << zoom {
             if found == 4 {
-              too_many(y, n);
+              if SEGA == 1 {
+                too_many(y, n);
+              }
+              fifth_found = 1;
               ended = 1;
             } else {
               let flags: u8 = vram[e + 3];
@@ -242,10 +246,18 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
         }
       }
     }
+    // the TMS9918A's status: bits 4..0 take the last entry examined, and bit 6 is set for a fifth sprite, unless bit 6
+    // is already set; bit 6 is not set while the frame interrupt is raised
+    if SEGA == 0 && overflow == 0 {
+      number = fifth;
+      if fifth_found == 1 && vint == 0 {
+        overflow = 1;
+      }
+    }
   }
 
   // The sprites of line y in mode 4.
-  proc sega_sprites(y: u8, stamp: u9) {
+  proc sega_sprites(y: u8, stamp: u32) {
     let tall: u1 = reg1[1];
     let zoom: u1 = reg1[0];
     let sat: u14 = cat(reg5[6:1], 8'h00);
@@ -300,18 +312,16 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
       for x: u9 in 0..256 {
         screen[base + zext(x, 16)] = back;
       }
-      if SEGA == 0 && overflow == 0 {
-        number = 31;
-      }
       return;
     }
-    let stamp: u9 = zext(y, 9) + 1;
+    stamp_count = stamp_count + 1;
+    let stamp: u32 = stamp_count;
     if m4 == 1 {
       sega_sprites(y, stamp);
     } else if text == 0 {
       tms_sprites(y, stamp);
-    } else if SEGA == 0 && overflow == 0 {
-      number = 31;
+    } else if SEGA == 0 {
+      fifth = 31;
     }
     let m2: u1 = reg0[1];
     let m3: u1 = reg1[3];
@@ -421,9 +431,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u1 = 0, PAL: u1 = 0) {
         hint = 0;
         overflow = 0;
         collision = 0;
-        if SEGA == 1 {
-          number = 0x1F;
-        }
+        number = SEGA == 1 ? 5'h1F : fifth;
       }
     }
     if wr == 1 {
