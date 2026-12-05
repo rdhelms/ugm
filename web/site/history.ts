@@ -1,5 +1,5 @@
 // The history of the repository that the site shows, read from git at build: each claim's result at each commit
-// that changed it, and the latest commits.
+// that changed it.
 //
 // A claim's history is read from the commits that are not merges and that change its machine's claims.json, in
 // the order of their commit dates: at each, the result that the file then claimed (expect.passing of
@@ -17,12 +17,9 @@ export type History = {
   head: Commit;
   shallow: boolean; // the checkout holds only part of the history
   claims: Map<string, Point[]>; // by claimKey(machine, claim id), oldest first
-  recent: Commit[]; // the latest commits that are not merges, newest first
 };
 
 export const claimKey = (machine: string, id: string): string => `${machine}/${id}`;
-
-const RECENT = 12;
 
 // The repository's history, or null when `root` holds no git repository that git can read.
 export function readHistory(root: string, machines: string[]): History | null {
@@ -46,7 +43,6 @@ export function readHistory(root: string, machines: string[]): History | null {
     });
   const FORMAT = '--format=%H%x09%cI%x09%s';
   const head = commits(git('log', '-1', FORMAT))[0];
-  const recent = commits(git('log', '--no-merges', `-${RECENT}`, FORMAT));
   const claims = new Map<string, Point[]>();
   for (const machine of machines) {
     const path = `machines/${machine}/claims.json`;
@@ -69,7 +65,7 @@ export function readHistory(root: string, machines: string[]): History | null {
       }
     }
   }
-  return { head, shallow, claims, recent };
+  return { head, shallow, claims };
 }
 
 // The result of each claim in a claims.json as it was at some commit. The file's format has grown since claims

@@ -3,8 +3,8 @@
 // holds for the results over time, and articles/ for the articles. Nothing here is specific to one machine: every
 // page follows from that data. Every text that comes from the repository reaches the HTML escaped.
 
-import type { Claim, Claims, EvidenceKind, Origin, OriginKind, Runs } from '../../src/evidence.ts';
-import { claimKey, type History, type Point } from './history.ts';
+import type { Claim, Claims, EvidenceKind, OriginKind, Runs } from '../../src/evidence.ts';
+import { claimKey, type History } from './history.ts';
 import { blocks, escape, inline, type Article } from './markdown.ts';
 import type { About, Shelf } from '../listing.ts';
 import { HOST_KINDS, sizeText, type HostKind, type Part, type viewsOf } from '../diagram.ts';
@@ -87,21 +87,16 @@ export function headersFile(appPolicy: string, topLevel: string[], scripted: str
 // ----- text ------------------------------------------------------------------------------------------------------
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-// A date as "28 Nov 2026", and with its time as "28 Nov 2026, 07:34 UTC"; both in UTC.
+// A date as "28 Nov 2026", in UTC.
 export const day = (iso: string): string => {
   const d = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 };
-export const moment = (iso: string): string => {
-  const d = new Date(iso);
-  return `${day(iso)}, ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`;
-};
 const utc = (iso: string): string => new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso).toISOString().replace('.000Z', 'Z');
 const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
 const short = (hash: string) => hash.slice(0, 7);
-const commitUrl = (hash: string) => `${REPOSITORY}/commit/${hash}`;
-// The id of a machine's section on the progress page (claim '') and of each of its claims.
-const anchor = (machine: string, claim: string) => (claim === '' ? machine : `${machine}--${claim}`).replace(/[^A-Za-z0-9_-]/g, '-');
+// The address of a directory's tile on the progress page, which opens its panel.
+const tileUrl = (dir: string) => `/progress/#grid-${encodeURIComponent(dir)}`;
 
 // ----- the README ------------------------------------------------------------------------------------------------
 
@@ -225,97 +220,31 @@ function bar(passing: number, total: number): string {
   return `<svg class="meter" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="meter-track" width="100" height="6" rx="3"/>${w > 0 ? `<rect class="meter-fill${passing === total ? ' full' : ''}" width="${w.toFixed(2)}" height="6" rx="3"/>` : ''}</svg>`;
 }
 
-// A claim's result over time as a step chart of the share of units that pass, from its first point to the
-// commit that the site was built from. Each point carries its commit, date and result as an SVG title.
-export function chart(points: Point[], unit: string, until: string): string {
-  const W = 440;
-  const H = 128;
-  const L = 44;
-  const R = 16;
-  const T = 14;
-  const B = 28;
-  const t0 = Date.parse(points[0].date);
-  const t1 = Math.max(Date.parse(until), Date.parse(points.at(-1)!.date));
-  const span = t1 - t0 || 1;
-  const x = (iso: string) => L + ((Date.parse(iso) - t0) / span) * (W - L - R);
-  const y = (p: Point) => T + (1 - (p.total === 0 ? 0 : p.passing / p.total)) * (H - T - B);
-  const end = x(new Date(t1).toISOString());
-  let line = `M${x(points[0].date).toFixed(1)} ${y(points[0]).toFixed(1)}`;
-  for (const p of points.slice(1)) line += `H${x(p.date).toFixed(1)}V${y(p).toFixed(1)}`;
-  line += `H${end.toFixed(1)}`;
-  const base = (H - B).toFixed(1);
-  const area = `${line}V${base}H${x(points[0].date).toFixed(1)}Z`;
-  const dots = points.map((p) => `<circle class="chart-dot" cx="${x(p.date).toFixed(1)}" cy="${y(p).toFixed(1)}" r="4"><title>${escape(`${p.passing}/${p.total} ${p.unit}s · ${moment(p.date)} · ${short(p.hash)} ${p.subject}`)}</title></circle>`).join('');
-  const last = points.at(-1)!;
-  const label = `${last.passing}/${last.total}`;
-  const summary = points.map((p) => `${p.passing} of ${p.total} on ${moment(p.date)}`).join('; ');
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${escape(`Passing ${unit}s over time: ${summary}`)}">
-<line class="chart-grid" x1="${L}" x2="${W - R}" y1="${T}" y2="${T}"/><line class="chart-grid" x1="${L}" x2="${W - R}" y1="${(T + (H - T - B) / 2).toFixed(1)}" y2="${(T + (H - T - B) / 2).toFixed(1)}"/><line class="chart-axis" x1="${L}" x2="${W - R}" y1="${base}" y2="${base}"/>
-<text class="chart-label" x="${L - 8}" y="${T + 4}" text-anchor="end">100%</text><text class="chart-label" x="${L - 8}" y="${(T + (H - T - B) / 2 + 4).toFixed(1)}" text-anchor="end">50%</text><text class="chart-label" x="${L - 8}" y="${H - B + 4}" text-anchor="end">0%</text>
-<path class="chart-area" d="${area}"/><path class="chart-line" d="${line}"/>${dots}
-<text class="chart-label" x="${L}" y="${H - 8}">${escape(moment(points[0].date))}</text><text class="chart-label" x="${W - R}" y="${H - 8}" text-anchor="end">${escape(moment(new Date(t1).toISOString()))}</text>
-<text class="chart-value" x="${(end - 4).toFixed(1)}" y="${(y(last) - 8 < T + 4 ? y(last) + 18 : y(last) - 8).toFixed(1)}" text-anchor="end">${label}</text>
-</svg>`;
+// Where a claim's expected results come from, in the words of ORIGIN_WORDS.
+function originLine(c: Claim): string {
+  const source = /^https?:\/\//.test(c.source.url) ? `<a href="${escape(c.source.url)}">${escape(c.source.name)}</a>` : escape(c.source.name);
+  return `Tests: ${source}. Expected results: ${escape(ORIGIN_WORDS[c.source.origin.kind].charAt(0).toLowerCase() + ORIGIN_WORDS[c.source.origin.kind].slice(1))}.`;
 }
 
-// Where a claim's expected results come from, in the words of ORIGIN_WORDS, with what the origin names and a link to
-// the text that it rests on.
-function originDetail(o: Origin): string {
-  const named = o.from !== undefined ? `: ${escape(o.from)}` : o.kind === 'generated-by-implementation' ? ', which its publisher does not name' : '';
-  const where = /^https?:\/\//.test(o.url) ? `<a href="${escape(o.url)}">${o.kind === 'description-beneath' ? 'the description' : 'the publisher’s text'}</a>` : `<code>${escape(o.url)}</code>`;
-  return `<span class="origin">${escape(ORIGIN_WORDS[o.kind])}</span>${named} (${where})`;
-}
-
-// Who reruns a claim's check: the checks on every change, or, when the check has a recorded run (it reads a person's
-// own copy of a game), anyone with their own copy, with whether that run is current.
+// Who reruns a claim's check, said only when it is not the checks on every change: a check with a recorded run reads a
+// person's own copy of a game, so anyone with their own copy reruns it, and the run is current or due to be rerun.
 function rerunBy(m: MachineClaims, c: Claim): string {
   const run = m.runs?.runs.find((r) => r.check === c.check);
-  if (!run) return 'The checks, on every change';
+  if (!run) return '';
   const state = run.basis === m.basis
     ? 'its recorded run was made on the description as it is now'
     : '<strong>its recorded run was made on an earlier description</strong>, so it is due to be rerun';
-  return `Anyone with their own copy of the game, whose files the check names by their SHA-256; ${state}`;
+  return `<p class="claim-rerun">Rerun by anyone with their own copy of the game, whose files the check names by their SHA-256; ${state}.</p>`;
 }
 
-function claimCard(m: MachineClaims, c: Claim, history: History | null): string {
-  const machine = m.name;
-  const e = c.expect;
-  const points = history?.claims.get(claimKey(machine, c.id)) ?? [];
-  const revision = /^[0-9a-f]{40}$/.test(c.source.revision)
-    ? `<code title="${escape(c.source.revision)}">${escape(c.source.revision.slice(0, 12))}</code>`
-    : `<code>${escape(c.source.revision)}</code>`;
-  const sourceUrl = /^https?:\/\//.test(c.source.url) ? `<a href="${escape(c.source.url)}">${escape(c.source.name)}</a>` : escape(c.source.name);
-  let past = '';
-  if (points.length > 0) {
-    const rows = [...points].reverse().map((p) => `<tr><td>${escape(moment(p.date))}</td><td><a href="${commitUrl(p.hash)}"><code>${short(p.hash)}</code></a></td><td class="num">${p.passing}/${p.total}</td><td>${p.boundary ? '<span class="muted">the earliest commit this checkout holds</span>' : escape(p.subject)}</td></tr>`);
-    past = `<figure class="history">${chart(points, e.unit, history!.head.date)}
-<figcaption>Passing ${escape(e.unit)}s at each commit that changed the claimed result.</figcaption></figure>
-<details class="history-table"><summary>${plural(points.length, 'recorded result')}</summary>
-<div class="scroll"><table><thead><tr><th>Date</th><th>Commit</th><th>Passing</th><th>Commit message</th></tr></thead><tbody>${rows.join('')}</tbody></table></div></details>`;
-  }
-  return `<article class="claim" id="${anchor(machine, c.id)}"><div class="claim-main">
-<div class="claim-result"><p class="score"><span class="score-n">${e.passing}</span><span class="score-d">/${e.total} ${escape(e.unit)}s pass</span></p>${bar(e.passing, e.total)}</div>
-<p class="statement">${escape(c.statement)}</p>
-<dl class="facts">
-<div><dt>Evidence</dt><dd><span class="kind">${escape(c.evidence)}</span></dd></div>
-<div><dt>Expected results</dt><dd>${originDetail(c.source.origin)}</dd></div>
-<div><dt>Source</dt><dd>${sourceUrl}</dd></div>
-<div><dt>Revision</dt><dd>${revision}</dd></div>
-<div><dt>Licence</dt><dd>${escape(c.source.licence)}</dd></div>
-<div><dt>Check</dt><dd><code>${escape(c.check)}</code></dd></div>
-<div><dt>Rerun by</dt><dd>${rerunBy(m, c)}</dd></div>
-<div><dt>Claim</dt><dd><code>${escape(c.id)}</code></dd></div>
-</dl></div>
-${past ? `<div class="claim-history">${past}</div>` : ''}
-</article>`;
-}
-
-function historyNote(history: History | null): string {
-  if (!history) return '<p class="notice">This build had no git history, so the results over time and the latest commits are not shown.</p>';
-  const head = `Built from commit <a href="${commitUrl(history.head.hash)}"><code>${short(history.head.hash)}</code></a> of ${escape(moment(history.head.date))}.`;
-  return history.shallow
-    ? `<p class="notice">${head} This checkout holds only part of the history, so results from before its earliest commit are not shown.</p>`
-    : `<p class="built">${head}</p>`;
+// A tile's claims, for its panel: each claim's statement, its result, and where its expected results come from, with a
+// link to the claims file that states every detail of them. Hidden in the wall; the script copies it into the panel.
+function claimList(m: MachineClaims, claims: readonly Claim[]): string {
+  if (claims.length === 0) return '';
+  const items = claims.map((c) => `<li><p class="claim-result"><span class="num">${c.expect.passing}/${c.expect.total} ${escape(c.expect.unit)}s pass</span>${bar(c.expect.passing, c.expect.total)}</p>
+<p class="claim-statement">${escape(c.statement)}</p><p class="claim-from">${originLine(c)}</p>${rerunBy(m, c)}</li>`).join('');
+  return `<div class="claims"><h3>${claims.length === 1 ? 'Its claim' : `Its ${claims.length} claims`}</h3><ul>${items}</ul>
+<p class="claims-more"><a href="${REPOSITORY}/blob/main/machines/${encodeURIComponent(m.name)}/claims.json">Every detail on GitHub</a></p></div>`;
 }
 
 // ----- the grid of every machine and game ---------------------------------------------------------------------------
@@ -345,12 +274,13 @@ export function tallies(input: SiteInput): Tallies {
   return t;
 }
 
-function gameTile(g: { title: string; machine: string | null }, e: CatalogEntry, dirs: ReadonlyMap<string, Directory>): string {
-  const own = g.machine !== null ? dirs.get(g.machine) : undefined;
+// A game's tile, followed by its claims: those of its own directory, or else those of its machine that name it.
+function gameTile(g: { title: string; machine: string | null }, e: CatalogEntry, input: SiteInput, dirs: ReadonlyMap<string, Directory>): string {
   const level = gameLevel(g, dirs.get(e.id), dirs);
-  const claims = own ? own.claims?.claims ?? [] : gameClaims(dirs.get(e.id), g.title);
-  const at = claims.length > 0 ? ` data-at="${own ? anchor(own.name, '') : anchor(e.id, claims[0].id)}"` : '';
-  return `<li><button class="g ${LEVEL_CLASS[level]}"${g.machine ? ` data-dir="${escape(g.machine)}"` : ''}${at}>${escape(g.title)}</button></li>`;
+  const own = g.machine !== null ? input.machines.find((x) => x.name === g.machine) : undefined;
+  const machine = input.machines.find((x) => x.name === e.id);
+  const claims = own ? claimList(own, own.claims?.claims ?? []) : machine ? claimList(machine, gameClaims(dirs.get(e.id), g.title)) : '';
+  return `<li><button class="g ${LEVEL_CLASS[level]}"${g.machine ? ` data-dir="${escape(g.machine)}"` : ''}>${escape(g.title)}</button>${claims}</li>`;
 }
 
 // A machine's tile: its kind, year, maker and level; what has been done about it (its claims, or how many of its parts
@@ -361,7 +291,7 @@ function machineCard(e: CatalogEntry, input: SiteInput, dirs: ReadonlyMap<string
   const m = input.machines.find((x) => x.name === e.id);
   const parts = e.parts.length ? `${partsDescribed(e, dirs)}/${e.parts.length}` : '';
   const data = [`data-id="${e.id}"`, `data-kind="${e.kind}"`, e.parts.length ? `data-partids="${e.parts.join(' ')}"` : '', e.year !== null ? `data-year="${e.year}"` : '', `data-maker="${escape(e.maker)}"`,
-    level !== 'none' ? `data-dir="${e.id}"` : '', m?.drawing ? 'data-drawn' : '', (d?.claims?.claims.length ?? 0) > 0 ? `data-at="${anchor(e.id, '')}"` : '',
+    level !== 'none' ? `data-dir="${e.id}"` : '', m?.drawing ? 'data-drawn' : '',
     parts ? `data-parts="${parts}"` : '', m && m.shelf === 'inspect' ? 'data-inspect' : ''].filter(Boolean).join(' ');
   const top = [escape(KIND_WORDS[e.kind][0]), e.year !== null ? String(e.year) : ''].filter(Boolean).join(' · ');
   const claims = d?.claims?.claims ?? [];
@@ -375,8 +305,8 @@ function machineCard(e: CatalogEntry, input: SiteInput, dirs: ReadonlyMap<string
     count('tested') ? `${count('tested')} tested` : '', count('verified') ? `${count('verified')} verified` : ''].filter(Boolean).join(' · ');
   return `<article class="mc ${LEVEL_CLASS[level]}" id="grid-${e.id}" ${data}>
 <button class="mt ${LEVEL_CLASS[level]}"><span class="mt-top"><span class="mt-kind">${top}</span>${level === 'none' ? '' : `<span class="badge">${escape(LEVEL_WORDS[level].machine)}</span>`}</span><span class="mt-name">${escape(e.name)}</span><span class="mt-meta">${escape(e.maker)}</span></button>
-${facts ? `<p class="mc-facts">${facts}</p>` : ''}${parts ? `<p class="mc-parts">${partsDescribed(e, dirs)} of ${plural(e.parts.length, 'part')} described</p>` : ''}${games ? `<p class="mc-sub">${games}</p>
-<ul class="gs">${e.games.map((g) => gameTile(g, e, dirs)).join('')}</ul>` : ''}</article>`;
+${facts ? `<p class="mc-facts">${facts}</p>` : ''}${m ? claimList(m, claims) : ''}${parts ? `<p class="mc-parts">${partsDescribed(e, dirs)} of ${plural(e.parts.length, 'part')} described</p>` : ''}${games ? `<p class="mc-sub">${games}</p>
+<ul class="gs">${e.games.map((g) => gameTile(g, e, input, dirs)).join('')}</ul>` : ''}</article>`;
 }
 
 // The entries not yet described whose parts are most described: the closest to being described.
@@ -418,7 +348,7 @@ ${entries.map((e) => machineCard(e, input, dirs)).join('\n')}`;
   return `<header class="atlas-head">
 <div class="atlas-title"><p class="eyebrow">Progress</p><h1>Every machine, every game, one language</h1>
 <p class="atlas-sub">How far UGM has come, one tile at a time. Each tile is a machine or a game.</p>
-<p class="atlas-links"><a href="/contribute/">How to help</a><a href="#evidence">The evidence, claim by claim</a></p></div>
+<p class="atlas-links"><a href="/contribute/">How to help</a></p></div>
 <figure class="atlas-map"><figcaption><strong>${filled}</strong> of ${tiles} tiles filled in so far</figcaption>
 <div class="minimap" id="minimap"></div>
 <details class="atlas-key"><summary>What the colours mean</summary>${legendList()}</details></figure>
@@ -441,35 +371,10 @@ ${madeCard}
 }
 
 export function progressPage(input: SiteInput, policy: string): string {
-  const claiming = input.machines.filter((m) => (m.claims?.claims.length ?? 0) > 0);
-  const all = claiming.flatMap((m) => m.claims!.claims);
-  const full = all.filter((c) => c.expect.passing === c.expect.total).length;
-  const quiet = input.machines.filter((m) => (m.claims?.claims.length ?? 0) === 0);
-  const sections = claiming.map((m) => `<section class="machine" id="${anchor(m.name, '')}">
-<div class="machine-head"><h2>${escape(m.name)}</h2><p>${plural(m.claims!.claims.length, 'claim')} · <a href="/${APP}?machine=${encodeURIComponent(m.name)}">Open in Play</a></p></div>
-${m.claims!.claims.map((c) => claimCard(m, c, input.history)).join('\n')}
-</section>`);
-  const none = quiet.map((m) => `<li><a href="/${APP}?machine=${encodeURIComponent(m.name)}">${escape(m.name)}</a> <span class="muted">${m.claims?.original ? 'made in UGM' : m.claims ? 'no claims yet' : 'no claims.json'}</span></li>`).join('');
-  const recent = input.history?.recent.map((c) => `<li><a href="${commitUrl(c.hash)}"><code>${short(c.hash)}</code></a><span class="commit-subject">${escape(c.subject)}</span><time datetime="${escape(c.date)}">${escape(moment(c.date))}</time></li>`).join('') ?? '';
   const main = `<div class="wrap wide">
 ${grid(input)}
-</div>
-<div class="wrap">
-<section class="evidence-head" aria-labelledby="evidence"><h2 id="evidence" class="section-title">The evidence, claim by claim</h2>
-<p class="lede">How closely does each machine match the original? Each one is run against tests, and this part of the page shows the results. 9/10 tests means 9 of the 10 tests pass.</p>
-<p class="note">Each claim lists its evidence, where the results its tests expect come from (checked on the original, or generated by another implementation, say), and the check that reruns it. The checks run on every change and fail if a result differs from its claim, so a result here can only change when its claim is updated to match. A check whose evidence needs a game that UGM may not distribute is rerun by people who own the game; its claim shows its recorded run, and says whether that run was made on the description as it is now. <a href="/#words">Glossary</a></p>
-${historyNote(input.history)}</section>
-<ul class="stats">
-<li><span class="stat-n">${all.length}</span><span class="stat-l">claims</span></li>
-<li><span class="stat-n">${full}</span><span class="stat-l">at their full total</span></li>
-<li><span class="stat-n">${claiming.length}</span><span class="stat-l">machines making claims</span></li>
-</ul>
-<div class="scroll overview"><table><thead><tr><th>Machine</th><th>Claim</th><th>Evidence</th><th>Source</th><th>Expected results</th><th class="result-col">Result</th></tr></thead><tbody>${claiming.flatMap((m) => m.claims!.claims.map((c) => `<tr><td>${escape(m.name)}</td><td><a href="#${anchor(m.name, c.id)}"><code>${escape(c.id)}</code></a></td><td><span class="kind">${escape(c.evidence)}</span></td><td>${escape(c.source.name)}</td><td><span class="origin">${escape(ORIGIN_WORDS[c.source.origin.kind])}</span></td><td class="result-col"><span class="num">${c.expect.passing}/${c.expect.total} ${escape(c.expect.unit)}s</span>${bar(c.expect.passing, c.expect.total)}</td></tr>`)).join('')}</tbody></table></div>
-${sections.join('\n')}
-${none ? `<section class="machine quiet" aria-labelledby="no-claims"><div class="machine-head"><h2 id="no-claims">Making no claims</h2><p>A machine made in UGM is the original, so it has nothing to be compared with.</p></div><ul class="chips">${none}</ul></section>` : ''}
-${recent ? `<section class="machine" aria-labelledby="recent"><div class="machine-head"><h2 id="recent">Latest commits</h2></div><ol class="commits">${recent}</ol></section>` : ''}
 </div>`;
-  return page({ path: 'progress/', title: 'Progress · UGM', description: 'Every machine and game that UGM could describe, what is done for each, and every claim with its evidence.', policy, licence: input.licence, main, script: 'web/progress.js', bodyClass: 'site progress' });
+  return page({ path: 'progress/', title: 'Progress · UGM', description: 'Every machine and game that UGM could describe, what is done for each, and the claims that back it.', policy, licence: input.licence, main, script: 'web/progress.js', bodyClass: 'site progress' });
 }
 
 // ----- contributing ----------------------------------------------------------------------------------------------
@@ -657,7 +562,7 @@ function gamesAndSystems(input: SiteInput): string {
   const list = (items: string[]) => `<ul class="title-list">${items.map((x) => `<li>${escape(x)}</li>`).join('')}</ul>`;
   const card = (m: MachineClaims, body: string, links: string) => `<li><h4>${escape(m.about!.name)}</h4><p>${escape(m.about!.summary)}</p>${body}<p class="machine-links">${links}</p></li>`;
   const results = (m: MachineClaims) => [m.drawing ? `<a href="/${machinePath(m.name)}">How it is built</a>` : '',
-    (m.claims?.claims.length ?? 0) > 0 ? `<a href="/progress/#${anchor(m.name, '')}">Test results</a>` : ''].filter(Boolean).join('<span aria-hidden="true"> · </span>');
+    (m.claims?.claims.length ?? 0) > 0 ? `<a href="${tileUrl(m.name)}">Test results</a>` : ''].filter(Boolean).join('<span aria-hidden="true"> · </span>');
   return `<div class="catalog">
 ${made.length ? `<section aria-labelledby="made"><h3 id="made">Made in UGM</h3><p class="catalog-note">Included with UGM, and ready to play.</p>
 <ul class="machine-cards">${made.map((m) => card(m, '', [`<a href="${playLink(m)}">Play</a>`, results(m)].filter(Boolean).join('<span aria-hidden="true"> · </span>'))).join('')}</ul></section>` : ''}
@@ -764,7 +669,7 @@ export function feed(input: SiteInput): string {
           id: `tag:${host},${p.date.slice(0, 10)}:claims/${m.name}/${c.id}/${p.hash}`,
           updated: utc(p.date),
           title: escape(`${m.name}: ${p.passing}/${p.total} ${p.unit}s pass${was} · ${c.id}`),
-          link: `${ORIGIN}/progress/#${anchor(m.name, c.id)}`,
+          link: `${ORIGIN}${tileUrl(m.name)}`,
           summary: escape(`${before ? 'The claimed result changed' : 'The claim was made'} in commit ${short(p.hash)}, “${p.subject}”. The claim today: ${c.statement}`),
         });
       });
@@ -838,7 +743,7 @@ export function machinePage(input: SiteInput, m: MachineClaims, policy: string):
   const chain: Part[] = [];
   for (let p: Part | undefined = d.root; p && p !== d.top; p = p.children[0]) chain.push(p);
   const links = [m.shelf !== 'inspect' ? `<a class="button primary" href="${playLink(m)}">${m.shelf === 'ready' ? 'Play' : 'Open'}</a>` : '',
-    (m.claims?.claims.length ?? 0) > 0 ? `<a class="button" href="/progress/#${anchor(m.name, '')}">Test results</a>` : ''].filter(Boolean).join('');
+    (m.claims?.claims.length ?? 0) > 0 ? `<a class="button" href="${tileUrl(m.name)}">Test results</a>` : ''].filter(Boolean).join('');
   const clock = top?.graph.note ? `<p class="dg-note">Its clock runs at ${escape(top.graph.note)}.</p>` : '';
   const main = `<div class="wrap">
 <header class="page-head"><p class="eyebrow">Machine</p><h1>${escape(about.name)}</h1><p class="lede">${escape(about.summary)}</p>${links ? `<p class="actions">${links}</p>` : ''}</header>

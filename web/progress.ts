@@ -228,7 +228,6 @@ function openDetail(tile: HTMLButtonElement): void {
   const actions: HTMLElement[] = [];
   const notes: (Node | string)[] = [];
   const play = (machineDir: string, report?: string) => `/play/?${new URLSearchParams({ machine: machineDir, ...(report ? { report } : {}) }).toString()}`;
-  const evidence = tile.dataset.at ?? (isGame ? undefined : card.el.dataset.at);
   if (isGame && card.kind === 'made') {
     actions.push(link(play(tile.dataset.dir!), 'Play', true));
   } else if (isGame && level === 'none') {
@@ -252,7 +251,6 @@ function openDetail(tile: HTMLButtonElement): void {
     actions.push(link(issueLink('take-on', TITLES.takeOn(`a claim about the ${machine}`), { what: machine }), level === 'described' ? 'Add its first claim' : 'Add a claim'));
     actions.push(link(`/contribute/?${new URLSearchParams({ machine }).toString()}#machine`, 'Own one? Tell us about it'));
   }
-  if (evidence) actions.push(link(`#${evidence}`, isGame && level !== 'made' ? 'See its claims' : 'See the evidence'));
   if (level !== 'made') actions.push(link(issueSearch(title), 'Find issues about it'));
   const words = LEVEL_WORDS[level];
   const close = make('button', { className: 'detail-close', ariaLabel: 'Close' }, '×');
@@ -265,7 +263,9 @@ function openDetail(tile: HTMLButtonElement): void {
     ...(isGame ? [] : [...card.el.querySelectorAll('.mc-facts, .mc-parts, .mc-sub')].map((p) => p.cloneNode(true))),
     make('p', { className: 'detail-means' }, words.means),
     ...(notes.length ? [make('p', { className: 'detail-note' }, ...notes)] : []),
-    make('p', { className: 'detail-actions' }, ...actions));
+    make('p', { className: 'detail-actions' }, ...actions),
+    // The tile's claims, which the page puts after a game's tile and in a machine's card.
+    ...[isGame ? tile.nextElementSibling : card.el.querySelector(':scope > .claims')].filter((c) => c?.classList.contains('claims')).map((c) => c!.cloneNode(true)));
   detail.hidden = false;
 }
 
@@ -382,7 +382,9 @@ canvas.addEventListener('click', (e) => {
 readAddress();
 $('atlas-tools').hidden = false;
 update();
-// An address that names a tile (the contribute page links to some) shows that tile and opens its panel. A card is no
-// box of its own, so it is its machine's tile that is shown.
-const named = location.hash.startsWith('#grid-') ? byId.get(location.hash.slice('#grid-'.length)) : undefined;
-if (named) reveal(named.head as HTMLButtonElement);
+// An address that names a directory's tile (#grid-<directory>, as other pages and the feed link to them) shows that
+// tile and opens its panel: a machine's own tile, or else the game tile of that directory. A card is no box of its own,
+// so it is its machine's tile that is shown.
+const dirNamed = location.hash.startsWith('#grid-') ? decodeURIComponent(location.hash.slice('#grid-'.length)) : '';
+const named = dirNamed ? byId.get(dirNamed)?.head ?? cards.flatMap((c) => c.games).find((g) => g.el.dataset.dir === dirNamed)?.el : undefined;
+if (named) reveal(named as HTMLButtonElement);

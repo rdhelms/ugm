@@ -1166,16 +1166,26 @@ describe('the site', () => {
     await phone.close();
   });
 
-  test('the progress page shows every claim of every machine, with its result', async () => {
+  test('the progress page shows every claim of every machine in its tile\'s panel, with its result', async () => {
     const context = await technicalContext();
     const { page } = await visit(context, 'progress/');
-    const claims = machines().flatMap((m) => m.claims.map((c) => ({ machine: m.name, c })));
-    assert.ok(claims.length > 0);
-    for (const { machine, c } of claims) {
-      const card = page.locator(`article.claim[id="${machine}--${c.id}"]`);
-      assert.equal(await card.locator('.score-n').textContent(), String(c.expect.passing), c.id);
-      assert.equal(await card.locator('.statement').textContent(), c.statement, c.id);
+    const claiming = machines().filter((m) => m.claims.length > 0);
+    assert.ok(claiming.length > 0);
+    // Each directory's claims stand beside its tile, every one with its statement and result.
+    const lists = await page.evaluate(() => [...document.querySelectorAll('#atlas .claims')].map((list) => ({
+      dir: decodeURIComponent(list.querySelector<HTMLAnchorElement>('.claims-more a')!.pathname.split('/').at(-2)!),
+      items: [...list.querySelectorAll('li')].map((li) => [li.querySelector('.claim-statement')!.textContent, li.querySelector('.claim-result .num')!.textContent]),
+    })));
+    for (const m of claiming) {
+      const own = lists.find((l) => l.dir === m.name && l.items.length === m.claims.length);
+      assert.ok(own, `${m.name}: no tile shows all of its claims`);
+      assert.deepEqual(own.items, m.claims.map((c) => [c.statement, `${c.expect.passing}/${c.expect.total} ${c.expect.unit}s pass`]), m.name);
     }
+    // A tile's panel shows them.
+    const first = claiming.find((m) => lists.some((l) => l.dir === m.name))!;
+    const opened = (await visit(context, `progress/#grid-${first.name}`)).page;
+    await opened.waitForSelector('#atlas-detail:not([hidden]) .claims li');
+    assert.equal(await opened.locator('#atlas-detail .claims li').count(), first.claims.length);
     await context.close();
   });
 
