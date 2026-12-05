@@ -93,6 +93,7 @@ component tia {
   reg shown: u5;           // the objects' pixels as latched for the pads, one colour clock behind
   reg colours: u32;        // the four colour registers as latched for the pads: COLUBK, COLUPF, COLUP1, COLUP0
   reg pf_bit: u1;          // the playfield bit being shown
+  reg pf_next: u1;         // the playfield bit read out for the next four colour clocks
   reg collide: u15;        // the collision latches
 
   // The pixel of player i at its scan counter.
@@ -136,7 +137,7 @@ component tia {
     sync_pull = hsync ^ vsync;
     let blank: u1 = hblank | vblank_shown;
     blk_pull = blank;
-    let left: u1 = hh < 136 + 160;
+    let left: u1 = hh < 136 + 160 - 2; // SCORE takes the right-hand colour one colour clock before the second half
     let c: u8 = colour(shown, pf_bit, left);
     lum = blank == 1 ? 3'd0 : c[3:1];
     col = blank == 1 ? 4'd0 : c[7:4];
@@ -179,7 +180,7 @@ component tia {
       0x0A => { ctrlpf = d; }
       0x0B => { refp[0] = d[3]; }
       0x0C => { refp[1] = d[3]; }
-      0x0D => { pf = cat(pf[19:4], d[4], d[5], d[6], d[7]); }
+      0x0D => { pf = cat(pf[19:4], d[7], d[6], d[5], d[4]); }
       0x0E => { pf = cat(pf[19:12], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], pf[3:0]); }
       0x0F => { pf = cat(d, pf[11:0]); }
       0x1B => { grp_new[0] = d; grp_old[1] = grp_new[1]; }
@@ -370,16 +371,21 @@ component tia {
         hm_count = hm_count - 1;
       }
     }
+    // The playfield: each bit, four colour clocks wide, is read out of PF0-PF2 five half clocks before it is shown.
+    if next[2:0] == 3 && next >= 131 && next < 451 {
+      let j: u6 = (next + 5 - 136)[8:3];
+      let side: u1 = j >= 20;
+      let b: u6 = side == 0 ? j : (ctrlpf[0] == 1 ? 6'd39 - j : j - 20);
+      pf_next = (pf >> b)[0];
+    }
     if clk == 0 {
       // The pads' latch, on the colour clock's falling edge.
       shown = drawn;
       drawn = pixels();
       colours = cat(colubk, colupf, colup1, colup0);
-      let x: u9 = next - 136;
-      let j: u6 = x[8:3];
-      let side: u1 = j >= 20;
-      let b: u6 = side == 0 ? j : (ctrlpf[0] == 1 ? 6'd39 - j : j - 20);
-      pf_bit = next >= 136 && (pf >> b)[0] == 1;
+      if next[2:0] == 0 {
+        pf_bit = next >= 136 && pf_next == 1;
+      }
       if hblank == 0 && vblank_shown == 0 {
         let o: u5 = shown;
         let p: u1 = pf_bit;
