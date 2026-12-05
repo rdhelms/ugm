@@ -990,6 +990,45 @@ describe('making a new game in the browser', () => {
     return n;
   });
 
+  test('undoes and redoes a stroke of painting, in the editor and in the running game, and keeps what is left', async () => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const page = await context.newPage();
+    await page.goto(`${server.url}play/`);
+    await page.click('.card[data-template="hop"]');
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    const sky = await pixelAt(page, 0, 16);
+    const shows = (rgba: number[]) => page.waitForFunction((want) => {
+      const c = document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement;
+      return Array.from(c.getContext('2d')!.getImageData(0, 16, 1, 1).data).join() === want.join();
+    }, rgba);
+    assert.equal(await page.isDisabled('#lens-undo'), true);
+    // One stroke: two pixels of tile 0 painted in colour 9, then undone as one step, redone, and undone by Ctrl+Z.
+    await page.selectOption('#lens', 'tiles');
+    await page.click('.lens-thumb[data-index="0"]');
+    await page.click('#lens-editor .lens-palette .lens-brush[data-value="9"]');
+    await page.click('#lens-editor .lens-cell[data-path="0.0.0"]');
+    await page.click('#lens-editor .lens-cell[data-path="0.0.1"]');
+    await shows(RED);
+    await page.click('#lens-undo');
+    await shows(sky);
+    assert.deepEqual(await pixelAt(page, 1, 16), sky, 'the whole stroke is undone');
+    await page.click('#lens-redo');
+    await shows(RED);
+    assert.deepEqual(await pixelAt(page, 1, 16), RED);
+    await page.focus('#lens-undo');
+    await page.keyboard.press('Control+z');
+    await shows(sky);
+    // What is left after the undo is what the game keeps: opened again, it shows the sky.
+    await page.waitForTimeout(500);
+    await page.reload();
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    assert.deepEqual(await pixelAt(page, 0, 16), sky);
+    await context.close();
+  });
+
   test('starts a game from a template, paints a tile, changes a rule while it runs, and exports it as one file that opens as a game', async () => {
     const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1400, height: 900 } });
     const page = await context.newPage();
