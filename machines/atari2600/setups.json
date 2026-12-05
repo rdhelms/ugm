@@ -7,7 +7,7 @@
   "setups": [
     {
       "name": "A cartridge",
-      "about": "A cartridge's ROM file, which you give. Its size and its code choose the bank switching: 2 KiB and 4 KiB without switching; 8 KiB as Parker Brothers' E0 when its code reaches the E0 hotspots (1FE0h-1FF7h) at least three times, as Tigervision's 3F when it writes 3Fh at least twice, with the Super Chip's RAM when the first 256 bytes of each 4 KiB bank are all one value (where the RAM shows), and as Atari's F8 otherwise; 16 KiB as F6 and 32 KiB as F4, each with the Super Chip's RAM by the same sign.",
+      "about": "A cartridge's ROM file, which you give. Its size and its code choose the bank switching: 2 KiB and 4 KiB without switching; 8 KiB as Parker Brothers' E0 when its code reaches the E0 hotspots (1FE0h-1FF7h) at least three times, as Tigervision's 3F when it writes 3Fh at least twice, with the Super Chip's RAM when the first 256 bytes of each 4 KiB bank are all one value (where the RAM shows), as Atari's F8 when its code reaches F8's hotspots (1FF8h, 1FF9h), as Activision's FE when it calls code at D000h-DFFFh at least twice, and as F8 otherwise; 12 KiB as CBS's FA; 16 KiB as F6 and 32 KiB as F4, each with the Super Chip's RAM by the same sign.",
       "roots": [
         "atari2600",
         "atari2600_2k",
@@ -18,8 +18,29 @@
         "atari2600_f4",
         "atari2600_f4sc",
         "atari2600_e0",
-        "atari2600_3f"
+        "atari2600_3f",
+        "atari2600_fe",
+        "atari2600_fa"
       ],
+      "parameters": {
+        "TV": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (North America, Japan)",
+              0
+            ],
+            [
+              "PAL (Europe, Australia)",
+              1
+            ],
+            [
+              "SECAM (France, the Soviet Union)",
+              2
+            ]
+          ]
+        }
+      },
       "storages": {
         "cartridge": {
           "given": "the cartridge's ROM file"
@@ -84,6 +105,49 @@
           "root": "atari2600_f8",
           "bytes": [
             8192
+          ],
+          "accesses": {
+            "opcodes": [
+              173,
+              141,
+              44,
+              12,
+              174,
+              142,
+              172,
+              140
+            ],
+            "from": 8184,
+            "to": 8185,
+            "mask": 8191,
+            "at_least": 1
+          }
+        },
+        {
+          "root": "atari2600_fe",
+          "bytes": [
+            8192
+          ],
+          "accesses": {
+            "opcodes": [
+              32
+            ],
+            "from": 53248,
+            "to": 57343,
+            "mask": 65535,
+            "at_least": 2
+          }
+        },
+        {
+          "root": "atari2600_f8",
+          "bytes": [
+            8192
+          ]
+        },
+        {
+          "root": "atari2600_fa",
+          "bytes": [
+            12288
           ]
         },
         {

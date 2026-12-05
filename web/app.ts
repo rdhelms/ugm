@@ -15,8 +15,9 @@ import type { Pos } from '../src/syntax.ts';
 import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
-import { chooseRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { chooseRoot, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
 import { sha256 } from '../src/sha256.ts';
+import { parseRoot } from '../src/elaborate.ts';
 import { issueLink, MAX_LINK, TITLES } from './issues.ts';
 import { printLines, printOf, printsOf, type Print } from './prints.ts';
 import { runBasis } from '../src/evidence.ts';
@@ -53,9 +54,10 @@ const keyOf = {
   states: (design: string) => `state/${design}/`,
   work: (id: string) => `work/${id}`,
   mods: (machine: string) => `mod/${machine}/`,
-  // A file of a setups.json, by its SHA-256, as the person supplied it; the folder and command of a setup, by root.
+  // A file of a setups.json, by its SHA-256, as the person supplied it; the folder and command of a setup, by its root's
+  // component (whatever values the root gives its parameters).
   setupFile: (sha: string) => `setup-file/${sha}`,
-  setupGame: (root: string, setup: string) => `setup-game/${root}/${setup}`,
+  setupGame: (root: string, setup: string) => `setup-game/${parseRoot(root).name}/${setup}`,
   // The setup the person last chose of a description's setups, by the description's directory.
   setupChosen: (machine: string) => `setup-chosen/${machine}`,
 };
@@ -540,7 +542,7 @@ async function renderContent(): Promise<void> {
 
 // ----- setting a machine up to play (setup.ts) ---------------------------------------------------------------
 
-const setupOf = (root: string): Setup | null => setups?.setups.find((x) => x.roots.includes(root)) ?? null;
+const setupOf = (root: string): Setup | null => (setups ? setupOfRoot(setups, root) : null);
 
 // The bytes of a served medium, from the module of the site that holds them (setup.ts, servedModule).
 async function servedBytes(all: Setups, id: string): Promise<Uint8Array> {
@@ -644,6 +646,12 @@ async function renderSetup(): Promise<void> {
       `${game.folder}: ${onDisk.length} ${onDisk.length === 1 ? 'file' : 'files'}${left.length > 0 ? `; left out, as DOS cannot name them: ${left.join(', ')}` : ''}.`))];
   const command = make('input', { id: 'setup-command', value: game.command, placeholder: 'none', autocomplete: 'off', spellcheck: false });
   const commandRow = setup.command === null ? [] : [make('p', {}, make('label', { className: 'field setup-command' }, setup.command, command))];
+  // The setup's parameters: a choice for each, such as the television standard, set as the open root sets it.
+  const current = rootValues(o.root);
+  const parameters = Object.entries(setup.parameters).map(([k, p]) => {
+    const sel = make('select', { dataset: { setupParameter: k } }, ...p.choices.map(([words, v]) => make('option', { value: String(v), textContent: words, selected: (current[k] ?? p.choices[0][1]) === v })));
+    return { k, sel, row: make('p', { className: 'row' }, make('label', { className: 'field' }, p.label, sel)) };
+  });
   const start = make('button', { id: 'setup-start', className: 'button small primary', textContent: 'Start', disabled: used.some((id) => !kept.has(id)) || (usesFolder && game.files.length === 0) || (givenAt !== undefined && givenBytes === null) });
   start.onclick = async () => {
     const chosen = { ...game, command: command.value.trim() };
@@ -655,8 +663,10 @@ async function renderSetup(): Promise<void> {
     } catch (e) {
       return fail(`It can't be set up: ${(e as Error).message}.`);
     }
-    // The root: the one that the setup's rules choose for the given file, or the one open.
-    const root = setup.rootBy.length > 0 && givenBytes ? chooseRoot(setup, givenBytes) : o.root;
+    // The root: the one that the setup's rules choose for the given file, or the one open; with the parameters chosen.
+    const chosenRoot = setup.rootBy.length > 0 && givenBytes ? chooseRoot(setup, givenBytes) : o.root;
+    const values = Object.fromEntries(parameters.map((x) => [x.k, Number(x.sel.value)]));
+    const root = chosenRoot === null ? null : rootWith(setup, chosenRoot, values);
     if (root === null) return fail(`It can't be set up: no kind of ${setup.name.replace(/^An? /, '')} this setup knows has a file like ${chosen.given?.file ?? 'this one'} (${givenBytes!.length} bytes).`);
     if (root !== o.root) await store.put(keyOf.setupGame(root, setup.name), chosen);
     for (const [name, bytes] of Object.entries(made)) {
@@ -676,7 +686,7 @@ async function renderSetup(): Promise<void> {
     const next = all.setups.find((x) => x.name === choice.value);
     if (!next) return;
     void store.put(keyOf.setupChosen(all.machine), next.name);
-    open(o.sources, o.label, next.roots[0], o.content, null, o.lensFiles);
+    open(o.sources, o.label, rootWith(next, next.roots[0]), o.content, null, o.lensFiles);
   };
   const choiceRow = all.setups.length < 2 ? [] : [make('p', { className: 'row' }, make('label', { className: 'field' }, 'Set up to play', choice))];
   // What the person does comes first: their folder, the command, any file they supply, and Start. What UGM brings
@@ -688,7 +698,7 @@ async function renderSetup(): Promise<void> {
   const details = make('details', { className: 'setup-details' },
     make('summary', {}, names.length > 0 ? `What UGM provides with this page: ${series(names)}, with their licences and sources` : 'How it works'),
     make('p', { className: 'note' }, setup.about), ...(provided.length > 0 ? [make('ul', { className: 'setup-files' }, ...provided)] : []));
-  el('setup').replaceChildren(...choiceRow, ...folderRow, ...commandRow,
+  el('setup').replaceChildren(...choiceRow, ...parameters.map((x) => x.row), ...folderRow, ...commandRow,
     ...(needed.length > 0 ? [make('ul', { className: 'setup-files' }, ...needed)] : []), make('p', {}, start), error, details);
 }
 
@@ -1983,7 +1993,8 @@ else if (first) {
   setups = first.setups;
   // The setup the person last chose, when there is one: its machine opens, not the description's first root.
   const chosen = setups && (await store.get<string>(keyOf.setupChosen(setups.machine)));
-  const root = setups?.setups.find((x) => x.name === chosen)?.roots[0] ?? null;
+  const chosenSetup = setups?.setups.find((x) => x.name === chosen);
+  const root = chosenSetup ? rootWith(chosenSetup, chosenSetup.roots[0]) : null;
   open(first.sources, first.about.name, root, first.content, first.roots, first.lenses ? [first.lenses] : []);
 } else {
   await renderLibrary(machines);

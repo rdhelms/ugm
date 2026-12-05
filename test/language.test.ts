@@ -159,6 +159,18 @@ test('component parameters are constants of each instance', () => {
   rejects('component c { } component t { inst x: c(P = 1); }', /has no parameter "P"/);
 });
 
+test('a root can be named with values for its parameters, which its host declarations may use', () => {
+  const text = `component t(RATE: u24 = 100, START: u8 = 1) { reg n: u8 = START; tick { n = n + 1; } host clock main(ticks = RATE * 2); }`;
+  assert.equal(new Machine(inline(text, 't')).reg('n'), 1n);
+  const d = inline(text, 't(START = 0x20, RATE = 7)');
+  assert.equal(d.root, 't(START = 0x20, RATE = 7)');
+  assert.equal(new Machine(d).reg('n'), 0x20n);
+  assert.deepEqual([d.host.clock!.num, d.host.clock!.den], [14n, 1n]);
+  rejects(text, /has no parameter "SPEED"/, 't(SPEED = 1)');
+  rejects(text, /does not fit in u8/, 't(START = 256)');
+  rejects(text, /is not a parameter's value/, 't(START)');
+});
+
 test('a.b names constant b of component a when a is not an instance', () => {
   const d = inline(`
     component defs(K: u8 = 7) { const T: u8[2] = [K, 9]; const ONE: u4 = 1; }

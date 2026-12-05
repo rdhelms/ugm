@@ -505,6 +505,32 @@ describe('an Atari 2600 cartridge, set up in the page', () => {
     assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
     await context.close();
   });
+
+  test('the person chooses the television standard, a parameter of the root that the page opens', async () => {
+    const context = await technicalContext();
+    const page = await openApp(context, '?machine=atari2600');
+    const cart = new Uint8Array(8192);
+    cart.set(atari2600Program(), 0);
+    cart.set(atari2600Program(), 4096);
+    await page.setInputFiles('input[data-setup-given]', { name: 'rainbow.a26', mimeType: 'application/octet-stream', buffer: Buffer.from(cart) });
+    await page.waitForSelector('#setup li[data-given="cartridge"][data-kept="true"]');
+    await page.selectOption('select[data-setup-parameter="TV"]', '1');
+    await pause(page);
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#setup-start');
+    await ready(page);
+    await pause(page);
+    assert.equal(await page.inputValue('select[data-setup-parameter="TV"]'), '1', 'the panel shows the standard of the open root');
+    const ticks = 312 * 456 * 2;
+    await step(page, ticks - (await tickOf(page)));
+    const at = await tickOf(page);
+    const { hash } = await stateAt(page, at);
+    const s = new Session(machineDesign('atari2600_f8(TV = 1)', 'atari2600'), compiled);
+    s.load('cartridge', cart);
+    s.run(at);
+    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s PAL console is in');
+    await context.close();
+  });
 });
 
 // The files of a zip archive whose entries are stored (web/zip.ts), each checked against its CRC-32.

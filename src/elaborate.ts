@@ -114,10 +114,12 @@ class Elaborator {
   }
 
   design(rootName: string): I.Design {
-    const rootDecl = this.components.get(rootName);
-    if (!rootDecl) throw err(`no component named "${rootName}"`, null);
-    for (const name of this.constDecls.keys()) this.constant(name, GLOBAL, null);
-    const root = this.allocate(rootDecl, '', [rootName], this.scopeOf(rootDecl, [], GLOBAL, rootDecl.pos));
+    const { name, params } = parseRoot(rootName);
+    const rootDecl = this.components.get(name);
+    if (!rootDecl) throw err(`no component named "${name}"`, null);
+    for (const c of this.constDecls.keys()) this.constant(c, GLOBAL, null);
+    const args = params.map(([n, value]) => ({ pos: rootDecl.pos, name: n, value: { k: 'num' as const, pos: rootDecl.pos, num: { value, width: null, care: null, digitBits: 0 } } }));
+    const root = this.allocate(rootDecl, '', [name], this.scopeOf(rootDecl, args, GLOBAL, rootDecl.pos));
     this.bodies(root);
     this.hostDecls(root);
     for (const [, m] of root.members) {
@@ -1261,6 +1263,22 @@ class Elaborator {
       }
     }
   }
+}
+
+// A root as a design names it: a component's name, or its name with values for some of its parameters, each a decimal
+// or hexadecimal (0x) integer: "name(P = 1, Q = 0x10)". Parameters it leaves out take their defaults.
+export function parseRoot(root: string): { name: string; params: [string, bigint][] } {
+  const m = /^\s*([A-Za-z_]\w*)\s*(?:\((.*)\))?\s*$/s.exec(root);
+  if (!m) throw err(`"${root}" is not a root: a component's name, or its name and parameters as "name(P = 1)"`, null);
+  const params: [string, bigint][] = [];
+  if (m[2] !== undefined && m[2].trim() !== '') {
+    for (const part of m[2].split(',')) {
+      const a = /^\s*([A-Za-z_]\w*)\s*=\s*(0x[0-9A-Fa-f]+|[0-9]+)\s*$/.exec(part);
+      if (!a) throw err(`"${part.trim()}" in the root "${root}" is not a parameter's value, as "P = 1"`, null);
+      params.push([a[1], BigInt(a[2])]);
+    }
+  }
+  return { name: m[1], params };
 }
 
 export function elaborate(sources: Source[], root: string): I.Design {

@@ -35,7 +35,10 @@
 //             that module's export: a function that takes no arguments and returns the medium's bytes)
 //   setups    each: `name`, `about` (plain words), `roots` (the root components it sets up), `command` (when the
 //             setup runs a command that the person gives: what to ask for; else absent), `root_by` (optional: how
-//             the root is chosen from the file that its `given` storage holds, below), and `storages`: for each
+//             the root is chosen from the file that its `given` storage holds, below), `parameters` (optional: a
+//             choice the person makes for a parameter of whichever root it opens, by the parameter's name: {"label":
+//             plain words, "choices": [[a choice's words, its value, a whole number], ...]}, the first choice the one
+//             made until the person makes another; the page opens the root as "name(TV = 1)"), and `storages`: for each
 //             media storage it fills, by name, exactly one of
 //               file    a file's id: its content; with `entry`, the content of that entry of the file, a zip archive
 //               given   what the person gives, in plain words (such as "the cartridge's ROM file"): any file they
@@ -64,6 +67,7 @@
 import { allFiles, blankDisk, isDosName, writeFiles } from './fat.ts';
 import { unzip } from './zip.ts';
 import { sha256 } from '../src/sha256.ts';
+import { parseRoot } from '../src/elaborate.ts';
 
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
@@ -76,7 +80,8 @@ export type Part = { name: string; licence: string; notice: string; licenceFiles
 export type Served = { name: string; about: string; file: Pinned; parts: Part[]; dir: string; module: string };
 export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; entry: string | null; folder: string | null; with: string | null; write: Record<string, string>; writeServed: Record<string, string> };
 export type RootRule = { root: string; bytes: number[] | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
-export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[] };
+export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
+export type Parameter = { label: string; choices: [string, number][] };
 export type Setups = { machine: string; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; setups: Setup[] };
 
 // The licences under which UGM serves third-party media, by their SPDX ids: each with its name in plain words, phrases
@@ -239,7 +244,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
   }
   if (!Array.isArray(o.setups) || o.setups.length === 0) fail('setups is not a non-empty list');
   const setups = (o.setups as unknown[]).map((s, i): Setup => {
-    const x = obj(s, `setup ${i}`, ['name', 'about', 'roots', 'command', 'storages', 'root_by']);
+    const x = obj(s, `setup ${i}`, ['name', 'about', 'roots', 'command', 'storages', 'root_by', 'parameters']);
     const roots = Array.isArray(x.roots) && x.roots.length > 0 ? x.roots.map((r) => text(r, `setup ${i}: a root`)) : fail(`setup ${i}: roots is not a non-empty list`);
     const storages: Record<string, StorageSource> = {};
     for (const [name, v] of Object.entries(obj(x.storages, `setup ${i}: storages`, Object.keys(x.storages ?? {})))) {
@@ -306,10 +311,42 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       return { root, bytes, holds, accesses, uniform };
     });
     if (rootBy.length > 0 && givens === 0) fail(`setup ${i}: root_by with no storage given`);
-    return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages, rootBy };
+    const parameters: Record<string, Parameter> = {};
+    for (const [name, v] of Object.entries(obj(x.parameters ?? {}, `setup ${i}: parameters`, Object.keys(x.parameters ?? {})))) {
+      const at = `setup ${i}: parameter ${name}`;
+      if (!/^[A-Za-z_]\w*$/.test(name)) fail(`setup ${i}: "${name}" is not a parameter's name`);
+      const y = obj(v, at, ['label', 'choices']);
+      const choices = Array.isArray(y.choices) && y.choices.length > 0 ? y.choices.map((c: unknown, k: number): [string, number] => {
+        if (!Array.isArray(c) || c.length !== 2) fail(`${at}: choice ${k} is not [words, value]`);
+        return [text((c as unknown[])[0], `${at}: choice ${k}`), count((c as unknown[])[1], `${at}: choice ${k}'s value`)];
+      }) : fail(`${at}: choices is not a non-empty list`);
+      if (new Set(choices.map((c) => c[1])).size !== choices.length) fail(`${at}: two choices have the same value`);
+      parameters[name] = { label: text(y.label, `${at}: label`), choices };
+    }
+    return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages, rootBy, parameters };
   });
   if (new Set(setups.map((x) => x.name)).size !== setups.length) fail('two setups have the same name');
   return { machine, files, upstream, served, made, setups };
+}
+
+// The root as the setup opens it: `root`'s component with a value for each of the setup's parameters ("name(TV = 1)"),
+// from `values` where it gives one, else the first choice's.
+export function rootWith(setup: Setup, root: string, values: Record<string, number> = {}): string {
+  const p = Object.entries(setup.parameters).map(([k, v]): [string, number] => [k, values[k] ?? v.choices[0][1]]);
+  const { name } = parseRoot(root);
+  return p.length === 0 ? name : `${name}(${p.map(([k, v]) => `${k} = ${v}`).join(', ')})`;
+}
+
+// The values that `root` gives its parameters, by name.
+export function rootValues(root: string): Record<string, number> {
+  return Object.fromEntries(parseRoot(root).params.map(([k, v]) => [k, Number(v)]));
+}
+
+// The setup that opens `root`: the one that lists its component and has each parameter it gives a value, that value
+// among the parameter's choices (a parameter it gives none takes the first choice's).
+export function setupOfRoot(setups: Setups, root: string): Setup | null {
+  const { name, params } = parseRoot(root);
+  return setups.setups.find((x) => x.roots.includes(name) && params.every(([k, v]) => x.parameters[k]?.choices.some((c) => c[1] === Number(v)))) ?? null;
 }
 
 // The root that a setup's root_by chooses for the given file: the root of the first rule whose conditions it meets, or

@@ -13,7 +13,8 @@
 // The pads that the chip pulls low are outputs of 1 while it pulls: `rdy_pull` (RDY), `sync_pull` (SYNC), `blk_pull`
 // (BLK). `phi0` is the processor's clock Φ0, which the chip drives both ways. `lum` and `col` are the picture's
 // luminance (3 bits) and hue (4 bits), 0 while blanked; `aud0` and `aud1` the two sound pads' levels (AUDV while the
-// channel's output is high).
+// channel's output is high). `dump` is 1 while VBLANK's D7 has the chip ground the input pads I0-I3 (the paddles'
+// capacitors); `inpt` is what the pads show, the grounding included.
 component tia {
   in clk: u1;
   in phi2: u1;
@@ -32,6 +33,7 @@ component tia {
   out aud1: u4;
   out db_drive: u2;
   out db_out: u2;
+  out dump: u1;
 
   // The horizontal counter, in half clocks from the start of the horizontal blank: 456 a line.
   reg hh: u9;
@@ -157,6 +159,7 @@ component tia {
   comb {
     phi0 = p6 < 3;
     rdy_pull = rdy;
+    dump = vblank[7];
     let hsync: u1 = hh >= 37 && hh < 69;
     sync_pull = hsync ^ vsync;
     let blank: u1 = hblank | vblank_shown;
