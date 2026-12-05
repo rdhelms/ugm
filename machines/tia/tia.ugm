@@ -1,0 +1,524 @@
+// The Atari TIA (Television Interface Adaptor, C010444): the Atari 2600's video and sound chip.
+//
+// One tick is one half of a cycle of the colour clock (3 579 545 Hz): `clk` is the clock's level in that half, so
+// ticks alternate between its high and low halves. Sources: Andrew Towers' "Atari 2600 TIA Hardware Notes" (2003),
+// for the chip's structure; the timing of each signal against the colour clock is the one Sim2600's simulation of the
+// TIA's netlist shows on the chip's pins (machines/tia/claims.json, checks/tia-sim2600.ts).
+//
+// The bus: `phi2` is the processor's Φ2 at the chip's CLK2 pin, `cs` is 1 while the chip is selected (CS0 and CS3
+// low), `addr` is A5..A0, `din` the data bus, `rw` 1 for a read. While `phi2` is high the chip latches the access; a
+// selected write's strobe is then high for the three half clocks that `phi2` is low. A selected read drives D7 and D6
+// (`db_drive`, `db_out`) while `phi2` is high.
+//
+// The pads that the chip pulls low are outputs of 1 while it pulls: `rdy_pull` (RDY), `sync_pull` (SYNC), `blk_pull`
+// (BLK). `phi0` is the processor's clock Φ0, which the chip drives both ways. `lum` and `col` are the picture's
+// luminance (3 bits) and hue (4 bits), 0 while blanked; `aud0` and `aud1` the two sound pads' levels (AUDV while the
+// channel's output is high).
+component tia {
+  in clk: u1;
+  in phi2: u1;
+  in rw: u1;
+  in cs: u1;
+  in addr: u6;
+  in din: u8;
+  in inpt: u6;
+  out phi0: u1;
+  out rdy_pull: u1;
+  out sync_pull: u1;
+  out blk_pull: u1;
+  out lum: u3;
+  out col: u4;
+  out aud0: u4;
+  out aud1: u4;
+  out db_drive: u2;
+  out db_out: u2;
+
+  // The horizontal counter, in half clocks from the start of the horizontal blank: 456 a line.
+  reg hh: u9;
+  reg p6: u3;              // the half clock within Φ0's cycle: Φ0 is high for 0, 1 and 2
+  // The bus.
+  reg l_write: u1;         // the access latched while Φ2 was high is a selected write
+  reg l_addr: u6;
+  reg l_data: u8;
+  reg strobe: u2;          // half clocks of the write strobe left, counting this one
+  reg phi2_last: u1;
+  // Horizontal signals.
+  reg hblank: u1;
+  reg late: u1;            // the HMOVE latch: the blank ends late
+  reg rdy: u1;
+  reg rsync_at: u4;        // half clocks until RSYNC restarts the counter; 0: none pending
+  // Vertical signals.
+  reg vsync: u1;
+  reg vblank: u8;
+  reg vblank_shown: u1;
+  // Registers.
+  reg colup0: u8;
+  reg colup1: u8;
+  reg colupf: u8;
+  reg colubk: u8;
+  reg ctrlpf: u8;
+  reg pf: u20;             // the playfield's 20 bits in the order they are shown: PF0 D4-D7, PF1 D7-D0, PF2 D0-D7
+  mem nusiz: u8[2];
+  mem refp: u1[2];
+  mem grp_new: u8[2];
+  mem grp_old: u8[2];
+  mem vdelp: u1[2];
+  mem enam: u1[2];
+  mem resmp: u1[2];
+  reg enabl_new: u1;
+  reg enabl_old: u1;
+  reg vdelbl: u1;
+  mem hm: u4[5];           // HMxx with D7 inverted: the number of pulses an HMOVE gives (0 to 15)
+  // Objects: 0 P0, 1 P1, 2 M0, 3 M1, 4 BL.
+  // Each object's two-phase clock is a ring of four object clocks (0 H@1, 2 H@2); its counter counts 0 to 39, a step
+  // at each H@2. A RESxx strobe holds the ring in H@1 while it is high and sets a latch; the next H@2 then clears the
+  // counter. The clear, whether from a reset or from the counter's wrap past 39, lasts one count.
+  mem ring: u2[5];
+  mem count: u6[5];
+  mem held: u1[5];         // a RESxx strobe holds the ring now
+  mem held_from: u2[5];    // the ring's phase when the hold began
+  reg res_delay: u9 = 0x1FF; // the object whose RESxx strobe was high in each of the last three half clocks (7: none)
+  mem reset_latch: u1[5];
+  mem clear: u1[5];        // this count is a clear
+  mem clear_last: u1[5];   // the count before was a clear
+  mem start: u1[5];        // players and missiles: this count is a START of a copy
+  mem start_last: u1[5];
+  mem main_start: u1[5];   // this START is the main copy's
+  mem pending_main: u1[2];
+  mem main_copy: u1[2];    // the player's scan counter is drawing its main copy
+  mem scan: u4[2];         // the players' graphics scan counters: the pixel being drawn, 8 when idle
+  mem gate_ring: u2[2];    // the ring of each player as latched on its last clock, for the scan counter's gate
+  mem gate_size: u3[2];    // NUSIZ's size and copies as latched on the player's last clock
+  mem pending: u2[2];      // object clocks until a player's START reaches its scan counter; 0: none
+  mem moving: u1[5];       // the HMOVE latches: more motion required
+  reg hm_count: u4;        // HMOVE's ripple counter
+  reg hm_wait: u5;         // half clocks until HMOVE's process starts; 0: none pending
+  reg hm_active: u1;
+  reg shown: u5;           // the objects' pixels as latched for the pads: bit k object k
+  mem early: u1[5];        // a merged HMOVE pulse has stepped the object ahead of the motion clock
+  reg colours: u32;        // the four colour registers as latched for the pads: COLUBK, COLUPF, COLUP1, COLUP0
+  reg pf_bit: u1;          // the playfield bit being shown
+  reg pf_next: u1;         // the playfield bit read out for the next four colour clocks
+  reg collide: u16;        // the collision latches
+  // Sound, for channels 0 and 1. Each channel's tick has two phases: phase A compares its divider with AUDF and, on an
+  // enabled tick, takes the hold and the feedback from AUDC; phase B shifts its counters, and the pad changes.
+  mem audc: u4[2];
+  mem audf: u5[2];
+  mem audv: u4[2];
+  mem divider: u5[2];      // a binary counter, cleared on an enabled tick, wrapping past 31
+  mem enabled: u1[2];      // this tick is enabled: the divider equalled AUDF at phase A
+  mem enabled_before: u1[2];
+  mem noise: u5[2];        // the 5-bit counter
+  mem pulse: u4[2];        // the 4-bit counter; its bit 0 is the channel's output
+  mem hold: u1[2];         // the 4-bit counter holds at this tick's phase B
+  mem noise_in: u1[2];     // the bit shifted into the 5-bit counter at phase B
+  mem noise_out: u1[2];    // the 5-bit counter's bit 0 as phase A saw it
+
+  // The pixel of player i at its scan counter.
+  fn player_pixel(i: u1) -> u1 {
+    let k: u4 = scan[i];
+    let g: u8 = vdelp[i] == 1 ? grp_old[i] : grp_new[i];
+    let b: u3 = refp[i] == 1 ? k[2:0] : 3'd7 - k[2:0];
+    return k < 8 && (g >> b)[0] == 1;
+  }
+
+  // The colour shown for pixels of objects `o` (bit k object k) and playfield bit `p`, in the left half or not.
+  fn colour(o: u5, p: u1, left: u1) -> u8 {
+    let c0: u8 = colours[7:0];
+    let c1: u8 = colours[15:8];
+    let cpf: u8 = colours[23:16];
+    let cbk: u8 = colours[31:24];
+    let score: u1 = ctrlpf[1] == 1 && ctrlpf[2] == 0;
+    let pfc: u8 = score == 1 ? (left == 1 ? c0 : c1) : cpf;
+    let fieldish: u1 = p == 1 || o[4] == 1;
+    let p0: u1 = o[0] == 1 || o[2] == 1;
+    let p1: u1 = o[1] == 1 || o[3] == 1;
+    if ctrlpf[2] == 1 && fieldish == 1 {
+      return p == 1 ? pfc : cpf;
+    }
+    if p0 == 1 {
+      return c0;
+    }
+    if p1 == 1 {
+      return c1;
+    }
+    if fieldish == 1 {
+      return p == 1 ? pfc : cpf;
+    }
+    return cbk;
+  }
+
+  comb {
+    phi0 = p6 < 3;
+    rdy_pull = rdy;
+    let hsync: u1 = hh >= 37 && hh < 69;
+    sync_pull = hsync ^ vsync;
+    let blank: u1 = hblank | vblank_shown;
+    blk_pull = blank;
+    let left: u1 = hh < 136 + 160 - 2; // SCORE takes the right-hand colour one colour clock before the second half
+    let c: u8 = colour(shown, pf_bit, left);
+    lum = blank == 1 ? 3'd0 : c[3:1];
+    col = blank == 1 ? 4'd0 : c[7:4];
+    aud0 = pulse[0][0] == 1 ? audv[0] : 4'd0;
+    aud1 = pulse[1][0] == 1 ? audv[1] : 4'd0;
+    let reading: u1 = cs == 1 && rw == 1 && phi2 == 1;
+    db_drive = reading == 1 ? 2'b11 : 2'b00;
+    db_out = read_bits(addr[3:0]);
+  }
+
+  // D7 and D6 of a read of register r: the collision latches (register r's D7 and D6 are bits 2r + 1 and 2r), then
+  // the input ports, then two addresses that read 0.
+  fn read_bits(r: u4) -> u2 {
+    if r < 8 {
+      return (collide >> cat(r[2:0], 1'b0))[1:0];
+    }
+    if r >= 14 {
+      return 0;
+    }
+    return cat((inpt >> (r - 8))[0], 1'b0);
+  }
+
+  // The effect of a write, in the first half clock of its strobe.
+  proc write(a: u6, d: u8) {
+    match a {
+      0x00 => { vsync = d[1]; }
+      0x01 => { vblank = d; }
+      0x03 => { rsync_at = 8; }
+      0x04 => { nusiz[0] = d; }
+      0x05 => { nusiz[1] = d; }
+      0x06 => { colup0 = d; }
+      0x07 => { colup1 = d; }
+      0x08 => { colupf = d; }
+      0x09 => { colubk = d; }
+      0x0A => { ctrlpf = d; }
+      0x0B => { refp[0] = d[3]; }
+      0x0C => { refp[1] = d[3]; }
+      0x0D => { pf = cat(pf[19:4], d[7], d[6], d[5], d[4]); }
+      0x0E => { pf = cat(pf[19:12], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], pf[3:0]); }
+      0x0F => { pf = cat(d, pf[11:0]); }
+      0x15 => { audc[0] = d[3:0]; }
+      0x16 => { audc[1] = d[3:0]; }
+      0x17 => { audf[0] = d[4:0]; }
+      0x18 => { audf[1] = d[4:0]; }
+      0x19 => { audv[0] = d[3:0]; }
+      0x1A => { audv[1] = d[3:0]; }
+      0x1B => { grp_new[0] = d; grp_old[1] = grp_new[1]; }
+      0x1C => { grp_new[1] = d; grp_old[0] = grp_new[0]; enabl_old = enabl_new; }
+      0x1D => { enam[0] = d[1]; }
+      0x1E => { enam[1] = d[1]; }
+      0x1F => { enabl_new = d[1]; }
+      0x20 => { hm[0] = cat(~d[7], d[6:4]); }
+      0x21 => { hm[1] = cat(~d[7], d[6:4]); }
+      0x22 => { hm[2] = cat(~d[7], d[6:4]); }
+      0x23 => { hm[3] = cat(~d[7], d[6:4]); }
+      0x24 => { hm[4] = cat(~d[7], d[6:4]); }
+      0x25 => { vdelp[0] = d[0]; }
+      0x26 => { vdelp[1] = d[0]; }
+      0x27 => { vdelbl = d[0]; }
+      0x28 => { resmp[0] = d[1]; }
+      0x29 => { resmp[1] = d[1]; }
+      0x2A => { hm_wait = 8; }
+      0x2B => { for k: u3 in 0..5 { hm[k] = 8; } }
+      0x2C => { collide = 0; }
+      _ => {}
+    }
+  }
+
+  // The pulse that releases RDY: eight half clocks from three before the blank starts.
+  fn release(h: u9) -> u1 {
+    return h >= 453 || h <= 4;
+  }
+
+
+  // Whether count `c` is decoded as a copy's START by NUSIZ's copies: counts 3, 7 and 15 for the close, medium and far
+  // copies (count 39, the wrap, for the main copy). The START is the count after the decode.
+  fn copy_decode(c: u6, n: u3) -> u1 {
+    let close: u1 = n == 1 || n == 3;
+    let medium: u1 = n == 2 || n == 3 || n == 6;
+    let far: u1 = n == 4 || n == 6;
+    return (c == 3 && close == 1) || (c == 7 && medium == 1) || (c == 15 && far == 1);
+  }
+
+  // One clock of object k.
+  proc object_clock(k: u3) {
+    if held[k] == 1 {
+      ring[k] = 0;
+      if k < 2 {
+        gate_ring[k[0]] = 1;
+      }
+      return;
+    }
+    ring[k] = ring[k] + 1;
+    if ring[k] == 2 {
+      clear_last[k] = clear[k];
+      start_last[k] = start[k];
+      let c: u6 = count[k];
+      // START comes from the decode of the count before the step, which a reset's clear does not stop.
+      if k < 4 {
+        let n: u3 = nusiz[k[0]][2:0];
+        let copies: u3 = n == 5 || n == 7 ? 3'd0 : n;
+        let survives: u1 = reset_latch[k] == 0 || held_from[k] == 0 || held_from[k] == 3;
+        start[k] = survives == 1 && (c == 39 || copy_decode(c, copies) == 1);
+        main_start[k] = c == 39;
+      }
+      if reset_latch[k] == 1 {
+        reset_latch[k] = 0;
+        count[k] = 0;
+        clear[k] = 1;
+      } else if c == 39 {
+        count[k] = 0;
+        clear[k] = 1;
+      } else {
+        count[k] = c + 1;
+        clear[k] = 0;
+      }
+    }
+    if k < 2 {
+      let i: u1 = k[0];
+      let n: u3 = nusiz[i][2:0];
+      let size: u2 = n == 5 ? 2'd1 : (n == 7 ? 2'd3 : 2'd0);
+      // The scan counter steps every clock behind a gate: always for a single-size player; for a double-size one when
+      // the ring, as latched on the clock before, was in a phase (H@1 or H@2); for a quad-size one when it was in H@2.
+      let g: u2 = gate_ring[i];
+      let gs: u3 = gate_size[i];
+      let open: u1 = gs != 5 && gs != 7 || (gs == 5 && (g == 1 || g == 3)) || (gs == 7 && g == 3);
+      if scan[i] < 8 && open == 1 {
+        scan[i] = scan[i] + 1;
+        // RESMP locks the player's missile to it: the main copy's scan position 1 resets the missile's counter.
+        if scan[i] == 1 && main_copy[i] == 1 && resmp[i] == 1 {
+          reset_latch[2 + zext(i, 3)] = 1;
+        }
+      }
+      gate_ring[i] = ring[k];
+      gate_size[i] = n;
+      // A START reaches the scan counter one clock after its count begins, two for a stretched player.
+      if pending[i] != 0 {
+        pending[i] = pending[i] - 1;
+        if pending[i] == 0 {
+          scan[i] = 0;
+          main_copy[i] = pending_main[i];
+        }
+      }
+      if ring[k] == 2 && start[k] == 1 {
+        pending[i] = size == 0 ? 2'd1 : 2'd2;
+        pending_main[i] = main_start[k];
+      }
+    }
+  }
+
+  fn ball_width() -> u4 {
+    return 4'd1 << ctrlpf[5:4];
+  }
+
+  // A missile's or the ball's pixel: width 1 is the first clock of its START (the ball's clear), 2 the first two, 4
+  // the count, 8 that count and the next.
+  fn wide(k: u3, s: u1, s_last: u1, w: u2) -> u1 {
+    let r: u2 = ring[k];
+    let first: u1 = r == 2;
+    let two: u1 = r == 2 || r == 3;
+    return w == 0 ? s & first : (w == 1 ? s & two : (w == 2 ? s : s | s_last));
+  }
+
+  // Which objects show a pixel now.
+  fn pixels() -> u5 {
+    let m0: u1 = wide(2, start[2], start_last[2], nusiz[0][5:4]) && enam[0] == 1 && resmp[0] == 0;
+    let m1: u1 = wide(3, start[3], start_last[3], nusiz[1][5:4]) && enam[1] == 1 && resmp[1] == 0;
+    let bl: u1 = wide(4, clear[4], clear_last[4], ctrlpf[5:4]) && (vdelbl == 1 ? enabl_old : enabl_new) == 1;
+    return cat(bl, m1, m0, player_pixel(1), player_pixel(0));
+  }
+
+  // Phase A of channel c.
+  proc sound_a(c: u1) {
+    let now: u1 = divider[c] == audf[c];
+    let e: u1 = c == 0 ? now : enabled[c];
+    enabled_before[c] = enabled[c];
+    enabled[c] = now;
+    if e == 1 {
+      let a: u4 = audc[c];
+      let n: u5 = noise[c];
+      let q: u4 = pulse[c];
+      noise_out[c] = n[0];
+      // The 4-bit counter holds: modes x0 and x1 never; x2 except where the 5-bit counter shows 00010 (bits 4..1);
+      // x3 unless the 5-bit counter's bit 0 is 1.
+      match a[1:0] {
+        0 => { hold[c] = 0; }
+        1 => { hold[c] = 0; }
+        2 => { hold[c] = n[4:1] != 1; }
+        _ => { hold[c] = ~n[0]; }
+      }
+      // The 5-bit counter's feedback: in modes x0, the 4-bit counter's bit 0 against its own bit 0 (the two chained into
+      // nine bits), or 1 in mode 0; otherwise its bits 2 and 0, or 1 from the all-zero state.
+      if a[1:0] == 0 {
+        noise_in[c] = (q[0] ^ n[0]) == 1 || a[3:2] == 0;
+      } else {
+        noise_in[c] = (n[2] ^ n[0]) == 1 || n == 0;
+      }
+    }
+    divider[c] = now == 1 || divider[c] == 31 ? 5'd0 : divider[c] + 1;
+  }
+
+  // Phase B of channel c.
+  proc sound_b(c: u1) {
+    if enabled[c] == 1 {
+      let a: u4 = audc[c];
+      let q: u4 = pulse[c];
+      var feed: u1 = 0;
+      match a[3:2] {
+        0 => { feed = (q[1] ^ q[0]) == 1 && a[1:0] != 0; }
+        1 => { feed = ~q[3]; }
+        2 => { feed = ~noise_out[c]; }
+        _ => { feed = ~q[1]; }
+      }
+      noise[c] = cat(noise_in[c], noise[c][4:1]);
+      if hold[c] == 0 {
+        pulse[c] = cat(feed, ~q[3:1]);
+      }
+    }
+  }
+
+  tick {
+    // The horizontal counter and Φ0.
+    var next: u9 = hh == 455 ? 9'd0 : hh + 1;
+    if rsync_at == 1 {
+      next = 0;
+    }
+    if rsync_at != 0 {
+      rsync_at = rsync_at - 1;
+    }
+    hh = next;
+    p6 = next == 0 || p6 == 5 ? 3'd0 : p6 + 1;
+    if next == 0 {
+      hblank = 1;
+      late = 0;
+    }
+    if next == (late == 1 ? 9'd152 : 9'd136) {
+      hblank = 0;
+    }
+    // The release pulse clears RDY in its halves in which the colour clock is low.
+    if release(next) == 1 && clk == 0 {
+      rdy = 0;
+    }
+    // HMOVE: the process starts some half clocks after the strobe, then gives a pulse every 8 half clocks to each
+    // object whose latch is set, stepping its counter down from 15; a latch clears when no bit of the counter matches
+    // its HMxx (D7 inverted), so an object gets that many pulses.
+    if hm_wait != 0 {
+      hm_wait = hm_wait - 1;
+      if hm_wait == 0 {
+        hm_active = 1;
+        hm_count = 15;
+        late = 1;
+        for k: u3 in 0..5 { moving[k] = 1; }
+      }
+    }
+    let motion: u1 = hm_active == 1 && next[2:0] == 1;
+    if motion == 1 {
+      for k: u3 in 0..5 {
+        if (hm[k] ^ hm_count) == 15 {
+          moving[k] = 0;
+        }
+      }
+    }
+    // A RESxx strobe holds its object's ring for as long as it is high, and sets the object's reset latch.
+    let writing: u1 = phi2 == 0 && ((phi2_last == 1 && l_write == 1) || strobe != 0);
+    let res_now: u3 = writing == 1 && l_addr >= 0x10 && l_addr <= 0x14 ? (l_addr - 0x10)[2:0] : 3'd7;
+    let res_seen: u3 = res_delay[8:6];
+    res_delay = cat(res_delay[5:0], res_now);
+    for k: u3 in 0..5 {
+      let was: u1 = held[k];
+      held[k] = res_seen == k;
+      if held[k] == 1 {
+        if was == 0 {
+          held_from[k] = ring[k];
+        }
+        reset_latch[k] = 1;
+        ring[k] = 0;
+      }
+    }
+    if clk == 0 {
+      vblank_shown = vblank[1];
+      // The pads latch the objects' pixels on the colour clock's falling edge, as the motion clock steps them.
+      shown = pixels();
+      // The objects' clocks: the motion clock while the picture is shown. An object that a merged HMOVE pulse stepped
+      // half a colour clock early has nothing left to do on this one.
+      for k: u3 in 0..5 {
+        if hblank == 0 && early[k] == 0 {
+          object_clock(k);
+        }
+        early[k] = 0;
+      }
+    }
+    if motion == 1 {
+      // In the blank a pulse is an extra clock. Outside it the pulse merges into the motion clock and gains no count,
+      // but steps the object half a colour clock early.
+      for k: u3 in 0..5 {
+        if moving[k] == 1 {
+          object_clock(k);
+          if hblank == 0 {
+            early[k] = 1;
+          }
+        }
+      }
+      // The counter stops at 0, where its compares go on: a latch that no compare clears keeps sending pulses.
+      if hm_count != 0 {
+        hm_count = hm_count - 1;
+      }
+    }
+    // The playfield: each bit, four colour clocks wide, is read out of PF0-PF2 five half clocks before it is shown.
+    if next[2:0] == 3 && next >= 131 && next < 451 {
+      let j: u6 = (next + 5 - 136)[8:3];
+      let side: u1 = j >= 20;
+      let b: u6 = side == 0 ? j : (ctrlpf[0] == 1 ? 6'd39 - j : j - 20);
+      pf_next = (pf >> b)[0];
+    }
+    if clk == 0 {
+      // The pads' latch, on the colour clock's falling edge.
+      colours = cat(colubk, colupf, colup1, colup0);
+      if next[2:0] == 0 {
+        pf_bit = next >= 136 && pf_next == 1;
+      }
+      if hblank == 0 && vblank_shown == 0 {
+        let o: u5 = shown;
+        let p: u1 = pf_bit;
+        var c: u16 = 0;
+        c[1] = o[2] & o[1];  c[0] = o[2] & o[0];   // CXM0P: M0-P1, M0-P0
+        c[3] = o[3] & o[0];  c[2] = o[3] & o[1];   // CXM1P: M1-P0, M1-P1
+        c[5] = o[0] & p;     c[4] = o[0] & o[4];   // CXP0FB: P0-PF, P0-BL
+        c[7] = o[1] & p;     c[6] = o[1] & o[4];   // CXP1FB: P1-PF, P1-BL
+        c[9] = o[2] & p;     c[8] = o[2] & o[4];   // CXM0FB: M0-PF, M0-BL
+        c[11] = o[3] & p;    c[10] = o[3] & o[4];  // CXM1FB: M1-PF, M1-BL
+        c[13] = o[4] & p;                          // CXBLPF: BL-PF
+        c[15] = o[0] & o[1]; c[14] = o[2] & o[3];  // CXPPMM: P0-P1, M0-M1
+        collide = collide | c;
+      }
+    }
+    // Sound: phase A at counts 1 and 19 of the horizontal counter, phase B at counts 9 and 37.
+    if next == 8 * 1 || next == 8 * 19 {
+      sound_a(0);
+      sound_a(1);
+    }
+    if next == 8 * 9 + 5 || next == 8 * 37 + 5 {
+      sound_b(0);
+      sound_b(1);
+    }
+    // The bus.
+    if phi2 == 1 {
+      l_write = cs == 1 && rw == 0;
+      l_addr = addr;
+      l_data = din;
+      strobe = 0;
+    } else {
+      if phi2_last == 1 && l_write == 1 {
+        strobe = 3;
+        write(l_addr, l_data);
+      }
+      // WSYNC's strobe sets RDY in its halves outside the release pulse.
+      if strobe != 0 && l_addr == 0x02 && release(next) == 0 {
+        rdy = 1;
+      }
+      if strobe != 0 {
+        strobe = strobe - 1;
+      }
+    }
+    phi2_last = phi2;
+  }
+}

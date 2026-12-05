@@ -12,7 +12,7 @@ import { serve } from '../web/serve.ts';
 import { machines, servedMedium } from '../web/build.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
-import { CONSOLES, LEAST_SPEED } from './consoles.ts';
+import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
 import { fingerprint, parseMod, Session, sha256, snapshot } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
@@ -444,7 +444,7 @@ describe('the consoles in the browser', () => {
         const wasm = await load('/play/src/wasm.js');
         await wasm.prepareWasm(design);
         const s = new core.Session(design, wasm.wasm);
-        s.load('cartridge', Uint8Array.from(program));
+        s.load(c.storage, Uint8Array.from(program));
         s.run(c.frame * 30);
         (window as unknown as { run: (ms: number) => number }).run = (ms) => {
           const start = performance.now();
@@ -456,7 +456,7 @@ describe('the consoles in the browser', () => {
           return ticks;
         };
         return Number(design.host.clock.num) / Number(design.host.clock.den);
-      }, { c: { root: c.root, dir: c.dir, frame: c.frame }, program: [...c.program()] });
+      }, { c: { root: c.root, dir: c.dir, frame: c.frame, storage: c.storage ?? 'cartridge' }, program: [...c.program()] });
       const run = () => page.evaluate(() => (window as unknown as { run: (ms: number) => number }).run(2000));
       const before = await threadTime();
       const ticks = await run();
@@ -469,6 +469,42 @@ describe('the consoles in the browser', () => {
       await context.close();
     });
   }
+});
+
+// The Atari 2600 through its setup "A cartridge" (machines/atari2600/setups.json): the person gives a cartridge's ROM
+// file, and the page chooses the bank-switching root from the file's size and content, opens it with the file, and
+// runs it as Node runs it. The cartridge is two copies of this project's own 4 KiB program, 8 KiB: an F8 cartridge.
+describe('an Atari 2600 cartridge, set up in the page', () => {
+  beforeEach(start);
+
+  test('the page chooses the root from the cartridge it is given, and runs the cartridge as Node runs it', async () => {
+    const context = await technicalContext();
+    const page = await openApp(context, '?machine=atari2600');
+    assert.equal(await page.isVisible('#setup-panel'), true);
+    assert.equal(await page.getAttribute('#setup-start', 'disabled'), '', 'Start waits for the cartridge');
+    const cart = new Uint8Array(8192);
+    cart.set(atari2600Program(), 0);
+    cart.set(atari2600Program(), 4096);
+    await page.setInputFiles('input[data-setup-given]', { name: 'rainbow.a26', mimeType: 'application/octet-stream', buffer: Buffer.from(cart) });
+    await page.waitForSelector('#setup li[data-given="cartridge"][data-kept="true"]');
+    await pause(page);
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#setup-start');
+    await ready(page);
+    await pause(page);
+    const ticks = 262 * 456 * 3;
+    await step(page, ticks - (await tickOf(page)));
+    const at = await tickOf(page);
+    const { hash } = await stateAt(page, at);
+    const s = new Session(machineDesign('atari2600_f8', 'atari2600'), compiled);
+    s.load('cartridge', cart);
+    s.run(at);
+    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in, on the F8 root');
+    // The setup and the cartridge are kept: the page opened again needs nothing more.
+    const again = await openApp(context, '?machine=atari2600');
+    assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
+    await context.close();
+  });
 });
 
 // The files of a zip archive whose entries are stored (web/zip.ts), each checked against its CRC-32.

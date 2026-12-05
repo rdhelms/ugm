@@ -34,9 +34,13 @@
 //             TypeScript file of this repository, by its path from the repository's root) and `export` (the name of
 //             that module's export: a function that takes no arguments and returns the medium's bytes)
 //   setups    each: `name`, `about` (plain words), `roots` (the root components it sets up), `command` (when the
-//             setup runs a command that the person gives: what to ask for; else absent), and `storages`: for each
+//             setup runs a command that the person gives: what to ask for; else absent), `root_by` (optional: how
+//             the root is chosen from the file that its `given` storage holds, below), and `storages`: for each
 //             media storage it fills, by name, exactly one of
 //               file    a file's id: its content; with `entry`, the content of that entry of the file, a zip archive
+//               given   what the person gives, in plain words (such as "the cartridge's ROM file"): any file they
+//                       choose, its content; the page keeps it in the browser by its SHA-256. A setup has at most one
+//                       storage with `given`
 //               made    a made medium's id: its bytes
 //               served  a served medium's id: its bytes
 //               folder  the name by which the machine's software calls the storage, such as "B:": a blank disk of the
@@ -49,6 +53,13 @@
 //             system, by path; "{command}" in a text stands for the command the person gives ("" when none), and
 //             "{folder}" for the `folder` of the storage that the folder goes to; and `write_served`: files written
 //             onto it, by path, each a served medium's id: that medium's bytes, as UGM serves it.
+//   root_by   rules, tried in order: the first whose conditions the given file meets chooses its `root` (one of the
+//             setup's roots). Conditions, each optional: `bytes` (a list of sizes, one of which is the file's), `holds`
+//             ({"hex": a byte sequence in hexadecimal, "at_least": a count}: the file holds the sequence at least that
+//             many times), `accesses` ({"opcodes": [6502 opcodes of absolute addressing], "from": an address,
+//             "to": an address, "mask": a mask, "at_least": a count}: the file holds at least that many of those
+//             opcodes followed by an address whose bits under `mask` lie from `from` to `to`), and `uniform`
+//             ({"every": n, "first": k}: in each n-byte block of the file, the first k bytes are all one value).
 
 import { allFiles, blankDisk, isDosName, writeFiles } from './fat.ts';
 import { unzip } from './zip.ts';
@@ -63,8 +74,9 @@ export type Part = { name: string; licence: string; notice: string; licenceFiles
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
 // that holds its bytes, for the page (servedModule).
 export type Served = { name: string; about: string; file: Pinned; parts: Part[]; dir: string; module: string };
-export type StorageSource = { file: string | null; made: string | null; served: string | null; entry: string | null; folder: string | null; with: string | null; write: Record<string, string>; writeServed: Record<string, string> };
-export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource> };
+export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; entry: string | null; folder: string | null; with: string | null; write: Record<string, string>; writeServed: Record<string, string> };
+export type RootRule = { root: string; bytes: number[] | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
+export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[] };
 export type Setups = { machine: string; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; setups: Setup[] };
 
 // The licences under which UGM serves third-party media, by their SPDX ids: each with its name in plain words, phrases
@@ -227,13 +239,14 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
   }
   if (!Array.isArray(o.setups) || o.setups.length === 0) fail('setups is not a non-empty list');
   const setups = (o.setups as unknown[]).map((s, i): Setup => {
-    const x = obj(s, `setup ${i}`, ['name', 'about', 'roots', 'command', 'storages']);
+    const x = obj(s, `setup ${i}`, ['name', 'about', 'roots', 'command', 'storages', 'root_by']);
     const roots = Array.isArray(x.roots) && x.roots.length > 0 ? x.roots.map((r) => text(r, `setup ${i}: a root`)) : fail(`setup ${i}: roots is not a non-empty list`);
     const storages: Record<string, StorageSource> = {};
     for (const [name, v] of Object.entries(obj(x.storages, `setup ${i}: storages`, Object.keys(x.storages ?? {})))) {
       const at = `setup ${i}: storage ${name}`;
-      const y = obj(v, at, ['file', 'made', 'served', 'entry', 'folder', 'with', 'write', 'write_served']);
-      if ([y.file, y.made, y.served, y.folder].filter((z) => z !== undefined).length !== 1) fail(`${at} has not exactly one of file, made, served and folder`);
+      const y = obj(v, at, ['file', 'made', 'served', 'given', 'entry', 'folder', 'with', 'write', 'write_served']);
+      if ([y.file, y.made, y.served, y.given, y.folder].filter((z) => z !== undefined).length !== 1) fail(`${at} has not exactly one of file, made, served, given and folder`);
+      if (y.given !== undefined) text(y.given, `${at}: given`);
       if (y.made !== undefined && !(text(y.made, `${at}: made`) in made)) fail(`${at}: no made medium "${y.made}"`);
       if (y.served !== undefined && !(text(y.served, `${at}: served`) in served)) fail(`${at}: no served medium "${y.served}"`);
       if (y.folder !== undefined) text(y.folder, `${at}: folder`);
@@ -254,7 +267,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         if (!(text(id, `${at}: write_served ${path}`) in served)) fail(`${at}: no served medium "${id}"`);
         writeServed[path] = id as string;
       }
-      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, write, writeServed };
+      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, given: (y.given as string) ?? null, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, write, writeServed };
     }
     const command = x.command === undefined ? null : text(x.command, `setup ${i}: command`);
     const uses = Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{command}')));
@@ -262,10 +275,73 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const folders = Object.values(storages).some((st) => st.folder !== null);
     if (!folders && Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{folder}')))) fail(`setup ${i}: a text it writes holds {folder}, and no storage takes a folder`);
     for (const [name, st] of Object.entries(storages)) if (st.with !== null && storages[st.with].with !== null) fail(`setup ${i}: storage ${name} is made with ${st.with}, which is itself made with another`);
-    return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages };
+    const givens = Object.values(storages).filter((st) => st.given !== null).length;
+    if (givens > 1) fail(`setup ${i}: more than one storage is given`);
+    const count = (v: unknown, what: string): number => (Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : fail(`${what} is not a whole number`));
+    const rootBy = (x.root_by === undefined ? [] : Array.isArray(x.root_by) ? x.root_by : fail(`setup ${i}: root_by is not a list`)).map((r: unknown, k: number): RootRule => {
+      const at = `setup ${i}: root_by ${k}`;
+      const y = obj(r, at, ['root', 'bytes', 'holds', 'accesses', 'uniform']);
+      const root = text(y.root, `${at}: root`);
+      if (!roots.includes(root)) fail(`${at}: ${root} is not one of the setup's roots`);
+      const bytes = y.bytes === undefined ? null : Array.isArray(y.bytes) ? y.bytes.map((b) => count(b, `${at}: bytes`)) : fail(`${at}: bytes is not a list`);
+      let holds: RootRule['holds'] = null;
+      if (y.holds !== undefined) {
+        const h = obj(y.holds, `${at}: holds`, ['hex', 'at_least']);
+        const hex = text(h.hex, `${at}: holds: hex`);
+        if (!/^([0-9a-f]{2})+$/.test(hex)) fail(`${at}: holds: hex is not bytes in lowercase hexadecimal`);
+        holds = { hex, atLeast: count(h.at_least, `${at}: holds: at_least`) };
+      }
+      let accesses: RootRule['accesses'] = null;
+      if (y.accesses !== undefined) {
+        const a = obj(y.accesses, `${at}: accesses`, ['opcodes', 'from', 'to', 'mask', 'at_least']);
+        const opcodes = Array.isArray(a.opcodes) ? a.opcodes.map((c) => count(c, `${at}: accesses: opcodes`)) : fail(`${at}: accesses: opcodes is not a list`);
+        accesses = { opcodes, from: count(a.from, `${at}: accesses: from`), to: count(a.to, `${at}: accesses: to`), mask: count(a.mask, `${at}: accesses: mask`), atLeast: count(a.at_least, `${at}: accesses: at_least`) };
+      }
+      let uniform: RootRule['uniform'] = null;
+      if (y.uniform !== undefined) {
+        const u = obj(y.uniform, `${at}: uniform`, ['every', 'first']);
+        uniform = { every: count(u.every, `${at}: uniform: every`), first: count(u.first, `${at}: uniform: first`) };
+        if (uniform.every === 0 || uniform.first > uniform.every) fail(`${at}: uniform's first is not within a block of every bytes`);
+      }
+      return { root, bytes, holds, accesses, uniform };
+    });
+    if (rootBy.length > 0 && givens === 0) fail(`setup ${i}: root_by with no storage given`);
+    return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages, rootBy };
   });
   if (new Set(setups.map((x) => x.name)).size !== setups.length) fail('two setups have the same name');
   return { machine, files, upstream, served, made, setups };
+}
+
+// The root that a setup's root_by chooses for the given file: the root of the first rule whose conditions it meets, or
+// null when none does (or the setup has no rules).
+export function chooseRoot(setup: Setup, file: Uint8Array): string | null {
+  const times = (pattern: number[]): number => {
+    let n = 0;
+    for (let i = 0; i + pattern.length <= file.length; i++) if (pattern.every((b, k) => file[i + k] === b)) n++;
+    return n;
+  };
+  for (const r of setup.rootBy) {
+    if (r.bytes && !r.bytes.includes(file.length)) continue;
+    if (r.holds && times(r.holds.hex.match(/../g)!.map((h) => parseInt(h, 16))) < r.holds.atLeast) continue;
+    if (r.accesses) {
+      const a = r.accesses;
+      let n = 0;
+      for (let i = 0; i + 2 < file.length; i++) {
+        if (!a.opcodes.includes(file[i])) continue;
+        const address = (file[i + 1] | (file[i + 2] << 8)) & a.mask;
+        if (address >= a.from && address <= a.to) n++;
+      }
+      if (n < a.atLeast) continue;
+    }
+    if (r.uniform) {
+      const { every, first } = r.uniform;
+      let all = file.length > 0;
+      for (let b = 0; b < file.length && all; b += every) for (let k = 1; k < first; k++) if (file[b + k] !== file[b]) { all = false; break; }
+      if (!all) continue;
+    }
+    return r.root;
+  }
+  return null;
 }
 
 // Whether `bytes` is the file `f`, exactly.
@@ -284,10 +360,10 @@ export function folderFiles(folder: FolderFile[]): { kept: FolderFile[]; left: s
 
 // The content of each storage of a setup. supplied(id): the bytes of a file of setups.json, as the person supplied
 // it, or null when they have not; served(id): the bytes of a served medium, as UGM serves it; sizes: each storage's
-// size in bytes (HostInfo.media). The storages that the setup does not make this time (a folder's storage that the
+// size in bytes (HostInfo.media); given: the file the person gave for the storage with `given`, or null. The storages that the setup does not make this time (a folder's storage that the
 // folder does not go to, and the storages made with it) are absent. Throws, naming what is missing or does not fit,
 // when the content cannot be made.
-export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>): Promise<Record<string, Uint8Array>> {
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given: Uint8Array | null = null): Promise<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
   const enc = new TextEncoder();
   for (const name of Object.keys(setup.storages)) if (sizes[name] === undefined) throw new Error(`the machine has no storage "${name}"`);
@@ -330,6 +406,9 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
         if (!e) throw new Error(`${f.name} holds no ${src.entry}`);
         bytes = e.bytes;
       }
+    } else if (src.given !== null) {
+      if (!given) throw new Error(`${src.given} is not given`);
+      bytes = given;
     } else if (src.served !== null) {
       bytes = await servedMedium(src.served);
     } else if (src.made !== null) {
