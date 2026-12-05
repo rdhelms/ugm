@@ -1523,7 +1523,10 @@ function onContents(base: Record<string, Uint8Array>, current: Record<string, Ui
   el('lens-source-row').hidden = own;
   if (own) el<HTMLSelectElement>('lens-source').value = 'start';
   lensState = { lenses, base: new Map(Object.entries(base)), edited: new Map(Object.entries(current).map(([k, v]) => [k, v.slice()])) };
-  if (!same) pages.clear();
+  if (!same) {
+    pages.clear();
+    forgetLensHistory();
+  }
   if (mod === null) applied = null;
   const problems = el('mod-problems');
   problems.hidden = modError === null;
@@ -1568,27 +1571,17 @@ function renderLens(): void {
   el('lens-about').textContent = `${key}${lens.at ? ` from bit ${lens.at}` : ''}`;
   const shown = live ? liveState!.now : st.edited;
   const before = live ? liveState!.read : st.base;
-  const mine = live ? null : ownTarget(key);
   const set = (path: Path, v: Value) => {
     const c = shown.get(key)!;
     try {
       const next = encode(lens, withValueAt(decode(lens, c), path, v), c);
-      shown.set(key, next);
       el('lens-error').hidden = true;
-      if (mine) {
-        st.base.set(key, next);
-        mine.base64 = toBase64(next);
-        saveWork();
-      }
-      if (live || mine) {
-        writes++;
-        post({ t: 'write', contents: { [key]: next.slice() } });
-      }
+      rememberLens(lens.name, key, live, c, next);
+      putLens(key, live, next);
     } catch (e) {
       el('lens-error').hidden = false;
       el('lens-error').textContent = (e as Error).message;
     }
-    if (!live) renderEditCount();
   };
   // The other lenses, as they show the same contents, for the lenses this one indexes or is one per (lensview.ts).
   const decoded = new Map<string, Value>();
@@ -1601,6 +1594,80 @@ function renderLens(): void {
   };
   el('lens-editor').replaceChildren(lensView(lens, decode(lens, shown.get(key)!), decode(lens, before.get(key)!), set, pages, related));
 }
+
+// Puts new content for a lens target where the editor shows it: into the person's changes (or, in a game they are
+// making, into its own content, kept with it and written into the running machine), or into the running machine.
+function putLens(key: string, live: boolean, bytes: Uint8Array): void {
+  const st = lensState;
+  if (!st) return;
+  (live ? liveState?.now : st.edited)?.set(key, bytes);
+  const mine = live ? null : ownTarget(key);
+  if (mine) {
+    st.base.set(key, bytes);
+    mine.base64 = toBase64(bytes);
+    saveWork();
+  }
+  if (live || mine) {
+    writes++;
+    post({ t: 'write', contents: { [key]: bytes.slice() } });
+  }
+  if (!live) renderEditCount();
+}
+
+// The history of changes made through the lenses, for undo and redo: each step is one target's content before and
+// after it. Changes to one lens's target within LENS_STROKE_MS of each other (a stroke of painting) are one step.
+type LensStep = { lens: string; key: string; live: boolean; before: Uint8Array; after: Uint8Array; at: number };
+const lensSteps: LensStep[] = [];
+let lensAt = -1; // the last step done
+const LENS_STROKE_MS = 600;
+
+function rememberLens(lens: string, key: string, live: boolean, before: Uint8Array, after: Uint8Array): void {
+  const last = lensSteps[lensAt];
+  const now = Date.now();
+  lensSteps.length = lensAt + 1;
+  if (last && last.lens === lens && last.key === key && last.live === live && now - last.at < LENS_STROKE_MS) {
+    last.after = after;
+    last.at = now;
+  } else {
+    lensSteps[++lensAt] = { lens, key, live, before: before.slice(), after, at: now };
+  }
+  showLensHistory();
+}
+
+function showLensHistory(): void {
+  el<HTMLButtonElement>('lens-undo').disabled = lensAt < 0;
+  el<HTMLButtonElement>('lens-redo').disabled = lensAt >= lensSteps.length - 1;
+}
+
+// Undoes (-1) or redoes (1) a step, showing the lens it was made through.
+function travelLens(by: -1 | 1): void {
+  const step = by < 0 ? lensSteps[lensAt] : lensSteps[lensAt + 1];
+  if (!step || !lensState) return;
+  lensAt += by;
+  step.at = 0; // a change after an undo or redo is a step of its own
+  el<HTMLSelectElement>('lens').value = step.lens;
+  el<HTMLSelectElement>('lens-source').value = step.live ? 'live' : 'start';
+  putLens(step.key, step.live, (by < 0 ? step.before : step.after).slice());
+  renderLens();
+  showLensHistory();
+}
+
+function forgetLensHistory(): void {
+  lensSteps.length = 0;
+  lensAt = -1;
+  showLensHistory();
+}
+
+el('lens-undo').onclick = () => travelLens(-1);
+el('lens-redo').onclick = () => travelLens(1);
+el('lens-panel').addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.target as HTMLElement).matches('input, textarea, select')) return;
+  const k = e.key.toLowerCase();
+  if (k !== 'z' && k !== 'y') return;
+  e.preventDefault();
+  e.stopPropagation();
+  travelLens(k === 'y' || e.shiftKey ? 1 : -1);
+});
 
 // The person's changes, as a mod: one lens edit for each number or symbol that differs from the base content. (Where
 // two lenses show the same bits, a change shows through both, and the mod holds both edits, which write the same.)
@@ -1686,6 +1753,7 @@ el('edits-discard').onclick = () => {
   const st = lensState;
   if (!st) return;
   st.edited = new Map([...st.base].map(([k, v]) => [k, v.slice()]));
+  forgetLensHistory();
   renderLens();
   renderEditCount();
 };
