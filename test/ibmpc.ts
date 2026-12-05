@@ -7,8 +7,7 @@ import { Asm, byte, mem, word } from '../checks/asm86.ts';
 import type { OwnFile } from '../src/evidence.ts';
 import type { FolderFile } from '../web/setup.ts';
 
-export const GLABIOS = 'https://github.com/640-KB/GLaBIOS/releases/download/v0.4.2/GLABIOS_0.4.2_8X.ROM';
-export const GLABIOS_SHA256 = 'c2bc9ec1893c0ea4098433c862b97e546c4877c6a21c5bc23792ea2b6639c7d4';
+export { GLABIOS, GLABIOS_SHA256 } from '../checks/ibmpc-glabios.ts';
 
 export const FREEDOS = 'https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-FloppyEdition.zip';
 export const FREEDOS_SHA256 = '45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a';

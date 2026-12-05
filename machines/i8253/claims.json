@@ -1,5 +1,21 @@
 {
   "machine": "i8253",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "arduino8253-stated-values",
+      "subject": "i8253",
+      "statement": "Of the 8 test functions of Arduino8253's tests.cpp that state values for a counter or an output (test_mode0 to test_mode5, test_bcd, test_rw), interpreted as checks/i8253-arduino.ts describes on counter 2 with the clock pulses, gate, writes and reads that each test gives its chip, the 8253 gives every stated value in 2: test_mode0 (mode 0 counting down from 80h, its output rising at 0 and staying high) and test_rw (a count of BEEFh written low byte then high byte, then latched). The values that tests.cpp states but that this description does not give are of modes 1, 4 and 5, BCD counting, and the gate's rise restarting modes 2 and 3. Steps of the tests that compare the chip only with the publisher's own emulator, stating no value, judge nothing.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Arduino8253 (an Arduino interface to the Intel 8253, with a test suite)",
+        "url": "https://github.com/dbalsom/arduino_8253/tree/4bac7fa00e10f958d5232861f6be68be44fbd3b2/sketches/validate",
+        "revision": "4bac7fa00e10f958d5232861f6be68be44fbd3b2",
+        "licence": "GPL-3.0-or-later (the notice in tests.cpp and the sketch's other files; the repository's LICENSE file: MIT)",
+        "origin": { "kind": "not-stated", "url": "https://github.com/dbalsom/arduino_8253/blob/4bac7fa00e10f958d5232861f6be68be44fbd3b2/README.md" }
+      },
+      "check": "i8253-arduino8253",
+      "expect": { "unit": "test", "total": 8, "passing": 2 }
+    }
+  ]
 }
