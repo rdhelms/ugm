@@ -5,7 +5,7 @@
     {
       "id": "mooneye-test-suite-cgb-tests",
       "subject": "cgb",
-      "statement": "On the compiled tier, all 86 tests in the mooneye test suite's acceptance/, emulator-only/ and misc/ directories that the suite marks as passing on a CGB (CPU revisions A to E: no model suffix outside misc/, or the suffix C, cgb or cgbABCDE) reach the suite's pass signature. The tests are DMG cartridges, so the CGB runs them in DMG compatibility mode. The CGB starts at power-on and runs the description's own boot program (not Nintendo's), which sets what depends on the cartridge's header; the rest starts in the state that Nintendo's boot program leaves.",
+      "statement": "On the compiled tier, all 86 tests in the mooneye test suite's acceptance/, emulator-only/ and misc/ directories that the suite marks as passing on a CGB (CPU revisions A to E: no model suffix outside misc/, or the suffix C, cgb or cgbABCDE) reach the suite's pass signature. The tests are DMG cartridges, so the CGB runs them in DMG compatibility mode. The CGB starts at power-on and runs the description's own boot program (not Nintendo's), which sets what depends on the cartridge's header; the rest starts in the state that Nintendo's boot program leaves, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
       "evidence": "corpus",
       "source": {
         "name": "mooneye test suite (prebuilt release)",
@@ -35,7 +35,7 @@
     {
       "id": "blargg-cgb-tests",
       "subject": "cgb",
-      "statement": "On the compiled tier, all 7 blargg test ROMs that the collection states it verified on a CGB (CPU CGB C or E) pass, run for the emulated time that the collection gives for each: those that write their result to cartridge RAM with blargg's signature report 0, and the frame of each other matches the collection's screenshot in every pixel. They are cgb_sound, cpu_instrs, halt_bug, instr_timing, interrupt_time, mem_timing and mem_timing-2. The CGB starts in the state its boot program leaves, without running a boot program.",
+      "statement": "On the compiled tier, all 7 blargg test ROMs that the collection states it verified on a CGB (CPU CGB C or E) pass, run for the emulated time that the collection gives for each: those that write their result to cartridge RAM with blargg's signature report 0, and the frame of each other matches the collection's screenshot in every pixel. They are cgb_sound, cpu_instrs, halt_bug, instr_timing, interrupt_time, mem_timing and mem_timing-2. The CGB starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
       "evidence": "corpus",
       "source": {
         "name": "Blargg's test ROMs, with screenshots of their passing results, from the c-sp/game-boy-test-roms collection (release archive)",
@@ -50,7 +50,7 @@
     {
       "id": "age-test-roms-cgb-tests",
       "subject": "cgb",
-      "statement": "On the compiled tier, 4 of the 35 AGE test ROMs that are named as verified on the CGB CPU C (cgbC, or ncmC for a DMG cartridge in compatibility mode), or that have a screenshot named for it reach LD B,B with the pass signature in B, C, D, E, H and L, or, for a test judged by a screenshot, then draw a frame that matches the screenshot in every pixel, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program.",
+      "statement": "On the compiled tier, 4 of the 35 AGE test ROMs that are named as verified on the CGB CPU C (cgbC, or ncmC for a DMG cartridge in compatibility mode), or that have a screenshot named for it reach LD B,B with the pass signature in B, C, D, E, H and L, or, for a test judged by a screenshot, then draw a frame that matches the screenshot in every pixel, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
       "evidence": "corpus",
       "source": {
         "name": "AGE test ROMs, from the c-sp/game-boy-test-roms collection (release archive)",
@@ -65,7 +65,7 @@
     {
       "id": "mealybug-tearoom-tests-cgb-tests",
       "subject": "cgb",
-      "statement": "On the compiled tier, 13 of the 27 Mealybug Tearoom Tests that have an expected screenshot for the CGB CPU C (_cgb_c) reach LD B,B and then draw a frame that matches the expected screenshot in every pixel, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program.",
+      "statement": "On the compiled tier, 9 of the 27 Mealybug Tearoom Tests that have an expected screenshot for the CGB CPU C (_cgb_c) reach LD B,B and then draw a frame that matches the expected screenshot in every pixel, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
       "evidence": "corpus",
       "source": {
         "name": "Mealybug Tearoom Tests, with their expected screenshots, from the c-sp/game-boy-test-roms collection (release archive)",
@@ -75,12 +75,12 @@
         "origin": { "kind": "checked-on-original", "url": "https://github.com/mattcurrie/mealybug-tearoom-tests/blob/70e88fb90b59d19dfbb9c3ac36c64105202bb1f4/README.md" }
       },
       "check": "cgb-mealybug-tearoom-tests",
-      "expect": { "unit": "test", "total": 27, "passing": 13 }
+      "expect": { "unit": "test", "total": 27, "passing": 9 }
     },
     {
       "id": "samesuite-apu-cgb-tests",
       "subject": "cgb",
-      "statement": "On the compiled tier, 11 of the 21 SameSuite APU tests that its README states pass on CPU-CGB-C (the channel 3 tests and the tests of no one channel) reach LD B,B with the pass signature in B, C, D, E, H and L, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program.",
+      "statement": "On the compiled tier, 11 of the 21 SameSuite APU tests that its README states pass on CPU-CGB-C (the channel 3 tests and the tests of no one channel) reach LD B,B with the pass signature in B, C, D, E, H and L, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
       "evidence": "corpus",
       "source": {
         "name": "SameSuite APU tests, from the c-sp/game-boy-test-roms collection (release archive)",
@@ -110,7 +110,7 @@
     {
       "id": "hacktix-cgb-tests",
       "subject": "cgb",
-      "statement": "On the compiled tier, 4 of the 7 tests of Hacktix's that have a screenshot for the CGB (BullyGB and Strikethrough, after 0.5 seconds; the Scribbltests lycscx, lycscy, palettely and scxly, after 10 frames, and statcount-auto, after 4.5 seconds) draw a frame that matches the screenshot in every pixel. The collection states it checked BullyGB and Strikethrough on a CPU CGB C; the Scribbltests' author verified them on a CPU CGB D. The CGB starts at power-on and runs the description's own boot program (not Nintendo's), which sets what depends on the cartridge's header; the rest starts in the state that Nintendo's boot program leaves.",
+      "statement": "On the compiled tier, 4 of the 7 tests of Hacktix's that have a screenshot for the CGB (BullyGB and Strikethrough, after 0.5 seconds; the Scribbltests lycscx, lycscy, palettely and scxly, after 10 frames, and statcount-auto, after 4.5 seconds) draw a frame that matches the screenshot in every pixel. The collection states it checked BullyGB and Strikethrough on a CPU CGB C; the Scribbltests' author verified them on a CPU CGB D. The CGB starts at power-on and runs the description's own boot program (not Nintendo's), which sets what depends on the cartridge's header; the rest starts in the state that Nintendo's boot program leaves, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
       "evidence": "corpus",
       "source": {
         "name": "Hacktix's BullyGB, Strikethrough and Scribbltests, with screenshots of their passing results, from the c-sp/game-boy-test-roms collection (release archive)",
@@ -125,7 +125,7 @@
     {
       "id": "rtc3test-cgb-tests",
       "subject": "cgb",
-      "statement": "On the compiled tier, all 3 subtests of rtc3test, each chosen from its menu by the buttons that the collection gives and run for the emulated time it gives (basic tests 13 seconds, range tests 8, sub-second writes 26), draw a frame that matches the collection's screenshot for the CGB in every pixel. The CGB starts at power-on and runs the description's own boot program (not Nintendo's), which sets what depends on the cartridge's header; the rest starts in the state that Nintendo's boot program leaves.",
+      "statement": "On the compiled tier, all 3 subtests of rtc3test, each chosen from its menu by the buttons that the collection gives and run for the emulated time it gives (basic tests 13 seconds, range tests 8, sub-second writes 26), draw a frame that matches the collection's screenshot for the CGB in every pixel. The CGB starts at power-on and runs the description's own boot program (not Nintendo's), which sets what depends on the cartridge's header; the rest starts in the state that Nintendo's boot program leaves, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
       "evidence": "corpus",
       "source": {
         "name": "rtc3test, with screenshots of its passing results, from the c-sp/game-boy-test-roms collection (release archive)",
