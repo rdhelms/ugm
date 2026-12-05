@@ -28,7 +28,9 @@ import { i8259Htl8259 } from './i8259-htl8259.ts';
 import { tiaSim2600 } from './tia-sim2600.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
+import { sn76489Mame, sn76489MameClosure, sn76489MameCompiled, sn76489MameWasm } from './sn76489-mame.ts';
 export const CHECKS: Check[] = [
+  sn76489Mame, sn76489MameCompiled, sn76489MameClosure, sn76489MameWasm,
   mos6502SingleStep, mos6502IsaSingleStep, mos6502SingleStepCompiled, mos6502SingleStepClosure, mos6502SingleStepWasm, mos6502Link, nes6502SingleStep,
   accuracyCoin,
   z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80SingleStepWasm, z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure, z80InterruptsWasm,
