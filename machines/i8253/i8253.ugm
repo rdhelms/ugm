@@ -4,22 +4,27 @@
 // Source: the Intel 8253/8253-5 data sheet. One tick is one clock of the bus it sits on. The chip acts on the rise
 // of `wr` (a write of `din` at address `a`: 0 to 2 a counter, 3 the control word). A read takes the byte that
 // `dout` shows; its effect on which byte comes next happens as `rd` falls, at the end of the read. Each counter
-// counts on the ticks in which its input `clk` bit is 1, the rising edges of its own clock, while its `gate` bit is
-// 1.
+// counts on the ticks in which its input `clk` bit is 1, the rising edges of its own clock; its `gate` bit is its
+// GATE pin.
 //
 // Control word: bits 7..6 the counter; bits 5..4: 00 latches the counter's value for reading, 01 reads and writes
 // the low byte only, 10 the high byte only, 11 the low byte then the high byte; bits 3..1 the mode; bit 0 BCD.
 // Writing a control word stops the counter until its count is written; its output goes low in mode 0 and high in
-// modes 2 and 3. The count written (0 meaning 10000h) is loaded at the next clock edge, and counting starts at the
-// edge after it.
+// the other modes. The count written (0 meaning 10000h, or 10000 in BCD) is loaded at the next clock edge, and
+// counting starts at the edge after it; in modes 1 and 5 it is loaded instead at the edge after a rise of the gate (a
+// trigger), which may come at any later time and again.
 //   mode 0  the output stays low until the count reaches 0, then goes high and stays high; the counter wraps.
+//   mode 1  a one-shot: a trigger loads the count and sets the output low; it goes high when the count reaches 0.
 //   mode 2  the output goes low for one clock when the count reaches 1, and the count is reloaded.
 //   mode 3  the count falls by 2 at each edge (an odd count first loses 1 while the output is high, or 3 while it
 //           is low); the output toggles, and the count is reloaded, when it reaches 0: a square wave.
-// A new count written in mode 2 or 3 takes effect at the next reload.
-//
-// Not described yet: modes 1, 4 and 5, BCD counting, the gate's effect beyond pausing the count (restarting modes 2
-// and 3 on its rise), and reading a counter's status.
+//   mode 4  the output goes low for one clock when the count reaches 0, once for each count written.
+//   mode 5  as mode 4, with the count loaded by a trigger.
+// The gate low pauses counting in modes 0, 2, 3 and 4, and in modes 2 and 3 also sets the output high; its rise
+// reloads the count at the next edge in modes 2 and 3. In modes 1 and 5 the gate only triggers. Modes 6 and 7 are
+// modes 2 and 3. A new count written in mode 0 or 4 is loaded at the next edge, in mode 2 or 3 at the next reload, and
+// in mode 1 or 5 at the next trigger. In BCD each of the count's four digits counts down from 9; a digit above 9 counts
+// down as in binary.
 
 component i8253 {
   in a: u2;
@@ -42,8 +47,13 @@ component i8253 {
   mem running: u1[3];
   mem level: u1[3];        // the output
   mem wbyte: u8[3];        // the low byte of a count being written
+  mem bcd: u1[3];
+  mem written: u1[3];      // modes 1 and 5: a count has been written, so a trigger loads it
+  mem trig: u1[3];         // the gate has risen since the last edge
+  mem strobed: u1[3];      // modes 4 and 5: the output has given its pulse for this count
   reg wr_last: u1;
   reg rd_last: u1;
+  reg gate_last: u3;
 
   fn shown(i: u2) -> u16 {
     return latched[i] == 1 ? latch[i] : count[i];
@@ -68,9 +78,12 @@ component i8253 {
       }
       rw[i] = x[5:4];
       mode[i] = x[3:1];
+      bcd[i] = x[0];
       lo_next[i] = 0;
       running[i] = 0;
       armed[i] = 0;
+      written[i] = 0;
+      trig[i] = 0;
       level[i] = x[3:1] == 0 ? 0 : 1;
       return;
     }
@@ -87,32 +100,70 @@ component i8253 {
     let value: u16 = rw[i] == 1 ? zext(x, 16) : (rw[i] == 2 ? cat(x, 8'h00) : cat(x, wbyte[i]));
     lo_next[i] = 0;
     reload[i] = value;
-    if mode[i] == 0 || running[i] == 0 {
+    let m: u3 = mode[i];
+    if m == 1 || m == 5 {
+      written[i] = 1;
+    } else if m == 0 || m == 4 || running[i] == 0 {
       armed[i] = 1;
-      if mode[i] == 0 {
+      if m == 0 {
         level[i] = 0;
       }
     }
   }
 
+  // The count one below c, in binary or in BCD.
+  fn down(c: u16, d: u1) -> u16 {
+    if d == 0 || c[3:0] != 0 {
+      return c - 1;
+    }
+    if c[7:4] != 0 {
+      return c - 0x0007;
+    }
+    if c[11:8] != 0 {
+      return c - 0x0067;
+    }
+    if c[15:12] != 0 {
+      return c - 0x0667;
+    }
+    return 0x9999;
+  }
+
   proc edge(i: u2) {
+    let m: u3 = mode[i];
+    let t: u1 = trig[i];
+    trig[i] = 0;
     if armed[i] == 1 {
       count[i] = reload[i];
       armed[i] = 0;
       running[i] = 1;
+      strobed[i] = 0;
       return;
     }
-    if running[i] == 0 || (gate >> i)[0] == 0 {
+    if t == 1 && ((written[i] == 1 && (m == 1 || m == 5)) || (running[i] == 1 && m[1] == 1)) {
+      count[i] = reload[i];
+      running[i] = 1;
+      strobed[i] = 0;
+      level[i] = m == 1 ? 0 : 1;
       return;
     }
-    let m: u3 = mode[i];
+    if running[i] == 0 || ((gate >> i)[0] == 0 && m != 1 && m != 5) {
+      return;
+    }
     let c: u16 = count[i];
-    if m == 0 {
-      count[i] = c - 1;
-      if c == 1 {
+    let d: u1 = bcd[i];
+    if m[1] == 0 {
+      count[i] = down(c, d);
+      if m[2] == 0 {
+        if c == 1 {
+          level[i] = 1;
+        }
+      } else if c == 1 && strobed[i] == 0 {
+        level[i] = 0;
+        strobed[i] = 1;
+      } else {
         level[i] = 1;
       }
-    } else if m[1:0] == 2 {
+    } else if m[0] == 0 {
       if c == 2 {
         count[i] = 1;
         level[i] = 0;
@@ -120,20 +171,20 @@ component i8253 {
         count[i] = reload[i];
         level[i] = 1;
       } else {
-        count[i] = c - 1;
+        count[i] = down(c, d);
       }
-    } else if m[1:0] == 3 {
-      var d: u16 = c;
-      if d[0] == 1 {
-        d = level[i] == 1 ? d - 1 : d - 3;
-      } else {
-        d = d - 2;
+    } else {
+      var n: u16 = down(c, d);
+      if c[0] == 1 && level[i] == 0 {
+        n = down(down(n, d), d);
+      } else if c[0] == 0 {
+        n = down(n, d);
       }
-      if d == 0 {
+      if n == 0 {
         level[i] = ~level[i];
         count[i] = reload[i];
       } else {
-        count[i] = d;
+        count[i] = n;
       }
     }
   }
@@ -153,7 +204,15 @@ component i8253 {
       }
     }
     rd_last = rd;
+    let rise: u3 = gate & ~gate_last;
+    gate_last = gate;
     for i: u2 in 0..3 {
+      if (rise >> i)[0] == 1 {
+        trig[i] = 1;
+      }
+      if (gate >> i)[0] == 0 && mode[i][1] == 1 {
+        level[i] = 1;
+      }
       if (clk >> i)[0] == 1 {
         edge(i);
       }

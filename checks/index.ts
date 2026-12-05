@@ -14,12 +14,16 @@ import { chip8Link } from './chip8-link.ts';
 import { tabletennisDerivation, tabletennisLink, tabletennisMod } from './tabletennis.ts';
 import { postbotDerivation, postbotLink, postbotMod } from './postbot.ts';
 import { zx48Fusetest } from './zx48-fusetest.ts';
+import { zx48Z80testCcf, zx48Z80testFull, zx48Z80testMemptr } from './zx48-z80test.ts';
 import { masterSystemZexall } from './master-system-zexall.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { i8088SingleStep, i8088SingleStepClosure, i8088SingleStepWasm, i8088SingleStepCompiled } from './i8088-singlestep.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmClosure, ym3812YmfmCompiled, ym3812YmfmReference, ym3812YmfmWasm } from './ym3812-ymfm.ts';
 import { i8253Arduino } from './i8253-arduino.ts';
 import { ibmpcGlabiosPost } from './ibmpc-glabios.ts';
+import { ns16450Uart16750 } from './ns16450-uart16750.ts';
+import { i8255Htl8255 } from './i8255-htl8255.ts';
+import { i8259Htl8259 } from './i8259-htl8259.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 export const CHECKS: Check[] = [
@@ -33,11 +37,14 @@ export const CHECKS: Check[] = [
   tabletennisDerivation, tabletennisLink, tabletennisMod,
   postbotDerivation, postbotLink, postbotMod,
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
-  zx48Fusetest,
+  zx48Fusetest, zx48Z80testFull, zx48Z80testCcf, zx48Z80testMemptr,
   masterSystemZexall,
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
   i8088SingleStep, i8088SingleStepCompiled, i8088SingleStepClosure, i8088SingleStepWasm,
   ym3812YmfmReference, ym3812YmfmCompiled, ym3812YmfmClosure, ym3812YmfmWasm, adlibYmfm, soundBlasterYmfm,
   i8253Arduino,
   ibmpcGlabiosPost,
+  ns16450Uart16750,
+  i8255Htl8255,
+  i8259Htl8259,
 ];
