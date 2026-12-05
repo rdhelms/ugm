@@ -73,7 +73,7 @@ const GAMES: Game[] = [
     dir: 'glide',
     script: [[10, START], [11, 0], [20, 8], [21, 0], [60, 2], [61, 0], [100, 8], [101, 0], [140, 2], [141, 0]],
     frames: 280,
-    hash: '3655baef253d373b686f7c39c0ecfc9b1b4a919e697b2fba0803595440d94466',
+    hash: '5dbdd17bce49287a978768d25308c20f3db19feef7f0023559987e4869ee1993',
     check: (s) => {
       assert.equal(s.machine.reg('rules.level'), 1n, 'the second board is being played');
       assert.deepEqual([...s.read('record')], [4, 0, 0, 0, 0, 0, 0, 0], 'the first board was cleared in 4 moves');
@@ -433,6 +433,27 @@ test('glide: the board lens shows the board being played, and a mod made through
   const { contents } = applyMod(mod, base, lenses);
   writeContents(s, contents);
   play(s, [[15, 2], [16, 0]], 30, 15);
+  assert.equal(s.machine.reg('rules.state'), 3n, 'the board is cleared');
+  assert.deepEqual([...s.read('record')].slice(0, 1), [1], 'in one move');
+});
+
+test('glide: the boards lens shows the five boards from power-on, and a mod made through it before the first tick changes the game', () => {
+  const d = machineDesign('glide', 'glide');
+  const lenses = lensesOf('glide', d);
+  const boards = lenses.lenses.find((l) => l.name === 'boards')!;
+  const s = new Session(d, compiled);
+  const key = 'memory:rules.boards';
+  const base = readContents(s, [key]);
+  const all = decode(boards, base.get(key)!) as string[][][];
+  assert.equal(all.length, 5);
+  // Board 1 at power-on, as BOARD gives it.
+  assert.deepEqual(all[0][1].slice(0, 6), ['wall', 'start', 'ice', 'ice', 'wall', 'ice']);
+  assert.equal(all[0][6][8], 'gate');
+  // A mod: on board 1, the cell right of the start becomes a gate, so one move clears it.
+  const mod: Mod = { format: MOD_FORMAT, machine: 'glide', base: { [key]: fingerprint(base.get(key)!) }, edits: [{ lens: 'boards', path: [0, 1, 2], value: 'gate' }] };
+  assert.deepEqual(checkMod(mod, base, lenses), []);
+  writeContents(s, applyMod(mod, base, lenses).contents);
+  play(s, [[10, START], [11, 0], [15, 2], [16, 0]], 45);
   assert.equal(s.machine.reg('rules.state'), 3n, 'the board is cleared');
   assert.deepEqual([...s.read('record')].slice(0, 1), [1], 'in one move');
 });
