@@ -10,10 +10,10 @@
 // The binding, at each rising edge of the tester's clock (one tick of each 8259A): each chip's `a0` is abus bit 0;
 // `wr` is 1 while wrn is low and abus is the chip's port, `rd` while rdn is; `din` is dbus as the tester drives it;
 // `inta` is 1 while the tester's inta is low, for both chips, as the testbench wires it. The master's `ir` is IR(7..3),
-// the slave's `intr`, IR(1..0); the slave's is IR(15..8). A chip drives dbus with its `dout` while it is read; during
-// an acknowledge the master drives it, since this description has no cascading (which, in the 8259A, lets the slave
-// give the vector of a request on the master's cascaded line). The tester's resetn is each description's power-on
-// state, and its buffer_mode_s and cas_in have no counterpart in the description.
+// the slave's `intr`, IR(1..0); the slave's is IR(15..8). The master's `cas_in` is the tester's cas_in, the slave's the
+// master's `cas_out`; `sp` is 1 for the master and 0 for the slave (the tester sets buffered mode, in which ICW4 says
+// which is which instead). A chip drives dbus with its `dout` while it is read, and during an acknowledge while its
+// `drive` is 1. The tester's resetn is each description's power-on state.
 
 import { elaborate, Session, type Source } from '../src/index.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
@@ -55,7 +55,10 @@ class Pair implements Chip {
       s.setInput('rd', mine && low('rdn') ? 1n : 0n);
       s.setInput('din', BigInt(num(driven.get('dbus')) & 0xff));
       s.setInput('inta', inta);
+      s.setInput('sp', s === this.master ? 1n : 0n);
     }
+    this.master.setInput('cas_in', BigInt(num(driven.get('cas_in')) & 7));
+    this.slave.setInput('cas_in', BigInt(this.out(this.master, 'cas_out')));
     this.slave.setInput('ir', BigInt((ir >> 8) & 0xff));
     const cascade = this.out(this.slave, 'intr');
     this.master.setInput('ir', BigInt((ir & 0xfb) | (cascade << 2)));
@@ -70,7 +73,10 @@ class Pair implements Chip {
     if (name === 'int') return bin(this.out(this.master, 'intr'), 1);
     if (name !== 'dbus') return null;
     const abus = num(driven.get('abus')) & 0xfffe;
-    if (driven.get('inta') === '0') return bin(this.out(this.master, 'dout'), 8);
+    if (driven.get('inta') === '0') {
+      for (const s of [this.slave, this.master]) if (this.out(s, 'drive') === 1) return bin(this.out(s, 'dout'), 8);
+      return null;
+    }
     if (driven.get('rdn') === '0' && abus === 0x20) return bin(this.out(this.master, 'dout'), 8);
     if (driven.get('rdn') === '0' && abus === 0xA0) return bin(this.out(this.slave, 'dout'), 8);
     return null;
