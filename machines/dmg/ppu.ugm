@@ -34,7 +34,8 @@
 // on the CGB; on the DMG, a palette read in the dot after its write gives its old value ORed with the new one (as the
 // Mealybug Tearoom Tests' m3_bgp_change shows). In line 0, drawing starts 4 dots earlier than in other lines.
 //
-// The VRAM that the boot program leaves holds the cartridge's logo and the ® sign (see power_on_logo).
+// The VRAM that the boot program leaves holds the cartridge's logo, unpacked from the cartridge's header (see
+// power_on_logo); it does not hold the boot program's own ® tile, whose bytes are Nintendo's.
 //
 // The LY = LYC comparison runs only while the LCD is on; while it is off, STAT and the interrupt line keep its last
 // result.
@@ -117,11 +118,6 @@ component dmg_ppu(COLOR: u1 = 0) {
   const NUMBER_READ: u4 = 4;
   const LOW_READ: u4 = 6;
   mem screen: u24[23040]; // 160 x 144 pixels, 0xRRGGBB
-
-  // The ® sign that the boot program leaves in VRAM as tile 0x19, one byte a row (bit plane 0; plane 1 is 0),
-  // as the Mealybug Tearoom Tests' expected screenshots show it where their objects use that tile
-  // (m3_lcdc_tile_sel_change_dmg_blob.png, rows 128..135, x 8..15).
-  const TRADEMARK: u8[8] = [0x3C, 0x42, 0xB9, 0xA5, 0xB9, 0xA5, 0x42, 0x3C];
 
   // The four shades of the DMG's screen, from lightest (0) to darkest (3).
   const SHADES: u24[4] = [0xFFFFFF, 0xAAAAAA, 0x555555, 0x000000];
@@ -419,14 +415,14 @@ component dmg_ppu(COLOR: u1 = 0) {
     out_on[0] = 0;
   }
 
-  // The VRAM that the boot program leaves (the Pan Docs, "Power Up Sequence": the DMG's unpacks the logo from the
-  // header into VRAM, and the CGB's unpacks it in the same way but writes the logo's map only for some cartridges,
-  // which this description does not, as the Mealybug Tearoom Tests' expected screenshots for the CGB show tile 0x19
-  // as the same ® sign): each logo byte is two 4-pixel rows of a 4 x 4 tile, which the boot program doubles in width and
-  // height, so logo byte h gives rows 0..3 of half h mod 2 of tile 1 + h / 2 (each bit of a nibble doubled, bit plane
-  // 0 only); tile 0x19 is the ® sign; and the background map holds tiles 1..12 at 0x9904..0x990F, 13..24 at
-  // 0x9924..0x992F and 0x19 at 0x9910 (as SameBoy's boot ROM, BootROMs/dmg_boot.asm, Expat licence, which recreates
-  // that state, writes them). Here the logo reaches VRAM in the first 12 dots, 4 bytes a dot, before the processor can
+  // The VRAM that the boot program leaves, as far as it comes from the cartridge (the Pan Docs, "Power Up Sequence":
+  // the DMG's unpacks the logo from the header into VRAM, and the CGB's unpacks it in the same way but writes the
+  // logo's map only for some cartridges, which this description does not): each logo byte is two 4-pixel rows of a
+  // 4 x 4 tile, which the boot program doubles in width and height, so logo byte h gives rows 0..3 of half h mod 2 of
+  // tile 1 + h / 2 (each bit of a nibble doubled, bit plane 0 only); and the background map holds tiles 1..12 at
+  // 0x9904..0x990F, 13..24 at 0x9924..0x992F and 0x19 at 0x9910 (as SameBoy's boot ROM, BootROMs/dmg_boot.asm, Expat
+  // licence, which recreates that state, writes them). Tile 0x19, where the boot program puts its own ® tile from its
+  // own code, is left as 0: that tile's bytes are Nintendo's, not the cartridge's. Here the logo reaches VRAM in the first 12 dots, 4 bytes a dot, before the processor can
   // reach VRAM (its first access to a given address is in its fourth machine cycle).
   proc power_on_logo() {
     for k: u3 in 0..4 {
@@ -437,11 +433,6 @@ component dmg_ppu(COLOR: u1 = 0) {
       vram[at + 2] = double_nibble(b[7:4]);
       vram[at + 4] = double_nibble(b[3:0]);
       vram[at + 6] = double_nibble(b[3:0]);
-    }
-    if logo_group == 0 {
-      for r: u4 in 0..8 {
-        vram[0x190 + zext(r, 13) * 2] = TRADEMARK[r[2:0]];
-      }
     }
     if COLOR == 0 && logo_group == 0 {
       for t: u4 in 0..12 {
