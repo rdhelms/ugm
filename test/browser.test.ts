@@ -17,6 +17,7 @@ import { paintProgram } from './uxn-programs.ts';
 import { fingerprint, parseMod, Session, sha256, snapshot } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { makeStorages, type FolderFile } from '../web/setup.ts';
+import { defaultBindings } from '../web/controls.ts';
 import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { pdfGreys, readTable } from './manual.ts';
@@ -599,6 +600,31 @@ describe('playing', () => {
       box.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertLineBreak', cancelable: true, bubbles: true }));
     });
     assert.deepEqual(await screenRows(page, 'hi ther'), ['hi ther', 'hi ther', '_']);
+    await context.close();
+  });
+
+  test('keys kept from before named buttons give way to the named defaults, and a key the person chose stays', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    await page.goto(`${server.url}play/?machine=glide`);
+    await ready(page);
+    // Glide's keys as the page kept them before named buttons (Start on Z, Retry on X), with Left moved to J.
+    const info = new Session(machineDesign('glide', 'glide')).info;
+    const earlier = defaultBindings(info.inputs, info.keyboard, info.pads, info.places, false);
+    assert.equal(earlier.find((b) => b.label === 'Start')!.key, 'KeyZ');
+    earlier.find((b) => b.label === 'Left')!.key = 'KeyJ';
+    await page.evaluate((value) => new Promise<void>((resolve, reject) => {
+      const r = indexedDB.open('ugm', 1);
+      r.onsuccess = () => {
+        const put = r.result.transaction('kv', 'readwrite').objectStore('kv').put(value, 'bindings/glide');
+        put.onsuccess = () => resolve();
+        put.onerror = () => reject(put.error);
+      };
+      r.onerror = () => reject(r.error);
+    }), JSON.parse(JSON.stringify(earlier)));
+    await page.reload();
+    await ready(page);
+    assert.deepEqual(await page.locator('#hint span').allTextContents(), ['J→↑↓ Move', 'Return Start', 'Z Retry']);
     await context.close();
   });
 
