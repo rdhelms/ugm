@@ -15,7 +15,7 @@ component chip8(
   MEM_INCREMENT_I: u1 = 1, // FX55, FX65: I ends at I + X + 1 (1), or I is unchanged (0)
   JUMP_VX: u1 = 0,         // BNNN: jumps to NNN + V0 (0), or to XNN + VX (1)
   VF_RESET: u1 = 1,        // 8XY1, 8XY2, 8XY3 set VF to 0 (1), or leave it (0)
-  DISPLAY_WAIT: u1 = 1,    // DXYN ends the instructions of its frame (1), or does not (0)
+  DISPLAY_WAIT: u2 = 1,    // DXYN ends the instructions of its frame: always (1), never (0), or in low resolution only (2)
   CLIP: u1 = 1,            // sprites are cut at the edges of the display (1), or wrap around (0)
   SCHIP: u1 = 0,           // the SUPER-CHIP 1.1 instructions are present (1), or not (0)
   IPF: u8 = 11             // instructions per frame
@@ -206,7 +206,7 @@ component chip8(
       0xC??? => { next_random(); v[x] = random[7:0] & nn; }
       0xD??? => {
         draw(v[x], v[y], op[3:0]);
-        if DISPLAY_WAIT == 1 { frame_done = 1; }
+        if DISPLAY_WAIT == 1 || (DISPLAY_WAIT == 2 && hires == 0) { frame_done = 1; }
       }
       0xE?9E => { skip_if((keys >> v[x][3:0])[0] == 1); }
       0xE?A1 => { skip_if((keys >> v[x][3:0])[0] == 0); }
@@ -282,11 +282,13 @@ component chip8_vip {
   }
 }
 
-// SUPER-CHIP 1.1 as on the HP 48: its extensions and its behaviours.
+// SUPER-CHIP 1.1 as on the HP 48: its extensions and its behaviours. In low resolution, its "compatibility mode", DXYN
+// waits for the next frame, as Timendus's test suite found on HP 48SX and HP 48GX calculators (its
+// legacy-superchip.md); in high resolution it does not.
 component chip8_schip {
   in keys: u16;
   in entropy: u16;
-  inst m: chip8(SHIFT_VY = 0, MEM_INCREMENT_I = 0, JUMP_VX = 1, VF_RESET = 0, DISPLAY_WAIT = 0, SCHIP = 1, IPF = 30);
+  inst m: chip8(SHIFT_VY = 0, MEM_INCREMENT_I = 0, JUMP_VX = 1, VF_RESET = 0, DISPLAY_WAIT = 2, SCHIP = 1, IPF = 30);
   wire always: u1;
 
   host clock main(ticks = 15360);
