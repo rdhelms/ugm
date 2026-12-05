@@ -106,7 +106,9 @@
         <p class="row">
           <label class="field">File <select id="work-file"></select></label>
           <button id="file-remove" class="button small quiet">Remove</button>
-          <span class="row-end"><input id="file-new" class="text" placeholder="new.ugm" aria-label="Name of a new file"> <button id="file-add" class="button small">Add file</button></span>
+          <button id="undo" class="button small" title="Ctrl+Z" disabled>Undo</button>
+          <button id="redo" class="button small" title="Ctrl+Shift+Z" disabled>Redo</button>
+          <span class="row-end"><input id="file-new" class="text" placeholder="new.ugm" aria-label="Name of a new file, or the new name of this file"> <button id="file-add" class="button small">Add file</button> <button id="file-rename" class="button small">Rename</button></span>
         </p>
         <div class="code"><pre id="gutter" aria-hidden="true"></pre><textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Source"></textarea></div>
         <p id="check" class="check" aria-live="polite"></p>
@@ -117,7 +119,7 @@
       <summary id="lens-title">Change this game</summary>
       <p id="lens-note-mod" class="note">Edit this game's content, like its pictures and numbers. Your changes are saved as a mod, which holds only what you changed and is applied when the game starts.</p>
       <p id="lens-note-own" class="note" hidden>Draw this game’s tiles, paint its levels and set its colours and numbers. Each change is saved in your game and shows in it at once.</p>
-      <p class="row"><label class="field">Lens <select id="lens"></select></label> <span id="lens-about" class="muted mono tech"></span></p>
+      <p class="row"><label class="field">What to change <select id="lens"></select></label> <button id="lens-undo" class="button small" title="Ctrl+Z" disabled>Undo</button> <button id="lens-redo" class="button small" title="Ctrl+Shift+Z" disabled>Redo</button> <span id="lens-about" class="muted mono tech"></span></p>
       <p id="lens-source-row" class="row"><label class="field">Show <select id="lens-source">
         <option value="start" selected>the content the machine starts with</option>
         <option value="live">the running machine</option>

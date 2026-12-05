@@ -1,0 +1,29 @@
+{
+  "machine": "tia",
+  "original": false,
+  "claims": [
+    {
+      "id": "sim2600-pin-traces",
+      "subject": "tia",
+      "statement": "Replayed on the compiled tier as checks/tia-sim2600.ts describes, one tick per half colour clock with the inputs each record gives the die, the TIA drives the same value as Sim2600's simulated die at every scored record on all 99 pins of tia-fpga's eleven traces recorded with the console's wiring of Φ2 (nine pins each: Φ0, RDY, SYNC, luminance, hue, BLK, the two sound pads, and D7 and D6): playfield, players, missiles, ball, collisions, hmove, resets_hblank, vdel, vertical, audio and audio_modes.",
+      "evidence": "corpus",
+      "source": {
+        "name": "tia-fpga's pin traces of the TIA, recorded from Sim2600 (a transistor-level simulation of the TIA's netlist, extracted from die photographs by the Visual 6502 project)",
+        "url": "https://github.com/lrrosa/tia-fpga/tree/7bcd84ebf4715e6a1538d4c6c6b379594b03ba70/sim/traces/phi2",
+        "revision": "7bcd84ebf4715e6a1538d4c6c6b379594b03ba70",
+        "licence": "CERN-OHL-S-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Sim2600 (github.com/gregjames/Sim2600 at af3bc453e253172503967ffb826377517b95a62a, with tia-fpga's patches sim2600-py3 and sim2600-phi2), simulating the TIA 10444D's netlist",
+          "url": "https://github.com/lrrosa/tia-fpga/blob/7bcd84ebf4715e6a1538d4c6c6b379594b03ba70/sim/README.md"
+        }
+      },
+      "check": "tia-sim2600",
+      "expect": {
+        "unit": "pin",
+        "total": 99,
+        "passing": 99
+      }
+    }
+  ]
+}

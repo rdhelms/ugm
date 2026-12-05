@@ -1,0 +1,37 @@
+{
+  "machine": "msx",
+  "name": "MSX",
+  "summary": "The home computer standard of 1983 that many makers built, popular in Japan, Europe and South America. UGM describes an MSX1 with 64 KB of RAM; it starts with the free C-BIOS firmware, and games on cartridges are supplied by the person.",
+  "games": [
+    "Knightmare",
+    "The Maze of Galious",
+    "Penguin Adventure",
+    "Nemesis",
+    "King’s Valley",
+    "Antarctic Adventure"
+  ],
+  "parts": {
+    "msx": {
+      "name": "MSX1 computer",
+      "about": "The processor, the video and sound chips, the PPI that reads the keyboard and selects slots, the slots with the firmware, a cartridge and the RAM, and two joystick ports.",
+      "members": {
+        "cpu": "Processor",
+        "vdp": "Video chip (TMS9918A)",
+        "psg": "Sound chip (AY-3-8910)",
+        "ppi": "PPI (8255)",
+        "slots": "Slots",
+        "firmware": "Firmware (main ROM)",
+        "logo": "Firmware (logo ROM)",
+        "cartridge": "Cartridge",
+        "ram": "RAM"
+      }
+    },
+    "msx_slots": {
+      "name": "Slots",
+      "about": "Chooses which primary slot, and in an expanded slot which secondary slot, each 16 KB page of memory shows.",
+      "members": {
+        "secondary": "Secondary slot registers"
+      }
+    }
+  }
+}

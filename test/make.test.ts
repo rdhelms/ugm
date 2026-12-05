@@ -73,7 +73,7 @@ const GAMES: Game[] = [
     dir: 'glide',
     script: [[10, START], [11, 0], [20, 8], [21, 0], [60, 2], [61, 0], [100, 8], [101, 0], [140, 2], [141, 0]],
     frames: 280,
-    hash: '3655baef253d373b686f7c39c0ecfc9b1b4a919e697b2fba0803595440d94466',
+    hash: '5dbdd17bce49287a978768d25308c20f3db19feef7f0023559987e4869ee1993',
     check: (s) => {
       assert.equal(s.machine.reg('rules.level'), 1n, 'the second board is being played');
       assert.deepEqual([...s.read('record')], [4, 0, 0, 0, 0, 0, 0, 0], 'the first board was cleared in 4 moves');
@@ -99,7 +99,7 @@ const HOP: Game = {
   dir: 'hop',
   script: [[10, START], [11, 0], [20, 2]],
   frames: 100,
-  hash: '19192e57a58ba022d1c2d2b79c7e9185f397c0e9546781c2f755d9ee5d3a24da',
+  hash: '54429beb165a3c32619e34495b9b52e1562738f0591733be8a05882e67e6d032',
   check: (s) => {
     assert.equal(s.machine.reg('rules.state'), 2n, 'the game is being played');
     assert.equal(s.machine.reg('rules.coins'), 1n);
@@ -115,7 +115,7 @@ const VAULT: Game = {
     ...route('RRRRRDDDRRURRURRRRRLLLLLLLDDLLLLLDDDDDDRRRRRRRRDLLLLLLLLUUUUUUURRRRRDRRDDDRRRUUUDDDLLLLLUUUULLLLLDDRRRDDDDDDDRRRRRRR', 400, 4),
     ...route('RRRDDDDDDDLLLUURDDRRUUUUURRRURRRRRRULLUDDDDDDRRRRRLLLLLUULLUULLLLLDDDDDDDDRRRLLLLLDDRRUUUUUUUUURRRURRRRDDDDRDDDDRDDRRR', 1000, 4)],
   frames: 1600,
-  hash: 'c47d280fd7c0b67c60ba851f55f567bd699fe0252927aa50b02e172bc1ee4de9',
+  hash: '7e746045767cb068d9b6738ab4a7aaafbedc889723949b310b3b35caed8d7fc5',
   check: (s) => {
     assert.equal(s.machine.reg('rules.state'), 4n, 'every level is cleared');
     assert.equal(s.machine.reg('rules.moves'), 118n, 'the last level took 118 moves');
@@ -436,3 +436,47 @@ test('glide: the board lens shows the board being played, and a mod made through
   assert.equal(s.machine.reg('rules.state'), 3n, 'the board is cleared');
   assert.deepEqual([...s.read('record')].slice(0, 1), [1], 'in one move');
 });
+
+test('glide: the boards lens shows the five boards from power-on, and a mod made through it before the first tick changes the game', () => {
+  const d = machineDesign('glide', 'glide');
+  const lenses = lensesOf('glide', d);
+  const boards = lenses.lenses.find((l) => l.name === 'boards')!;
+  const s = new Session(d, compiled);
+  const key = 'memory:rules.boards';
+  const base = readContents(s, [key]);
+  const all = decode(boards, base.get(key)!) as string[][][];
+  assert.equal(all.length, 5);
+  // Board 1 at power-on, as BOARD gives it.
+  assert.deepEqual(all[0][1].slice(0, 6), ['wall', 'start', 'ice', 'ice', 'wall', 'ice']);
+  assert.equal(all[0][6][8], 'gate');
+  // A mod: on board 1, the cell right of the start becomes a gate, so one move clears it.
+  const mod: Mod = { format: MOD_FORMAT, machine: 'glide', base: { [key]: fingerprint(base.get(key)!) }, edits: [{ lens: 'boards', path: [0, 1, 2], value: 'gate' }] };
+  assert.deepEqual(checkMod(mod, base, lenses), []);
+  writeContents(s, applyMod(mod, base, lenses).contents);
+  play(s, [[10, START], [11, 0], [15, 2], [16, 0]], 45);
+  assert.equal(s.machine.reg('rules.state'), 3n, 'the board is cleared');
+  assert.deepEqual([...s.read('record')].slice(0, 1), [1], 'in one move');
+});
+
+// Every template's words are its content: a lens "words" shows them, and a mod made through it changes what the game
+// shows on its title screen.
+for (const [dir, name] of [['hop', '        HOP         '], ['vault', '       VAULT        ']] as const) {
+  test(`${dir}: the words lens shows the game's lines of text, and a mod made through it changes what the game shows`, () => {
+    const d = machineDesign(dir, dir);
+    const lenses = lensesOf(dir, d);
+    const words = lenses.lenses.find((l) => l.name === 'words')!;
+    const s = new Session(d, compiled);
+    s.load('content', readFileSync(`${root}/machines/${dir}/content.bin`));
+    const key = 'storage:content';
+    const base = readContents(s, [key]);
+    assert.equal((decode(words, base.get(key)!) as Record<string, string>).name, name);
+    const mod: Mod = { format: MOD_FORMAT, machine: dir, base: { [key]: fingerprint(base.get(key)!) }, edits: [{ lens: 'words', path: ['name'], value: '      MY GAME' }] };
+    assert.deepEqual(checkMod(mod, base, lenses), []);
+    writeContents(s, applyMod(mod, base, lenses).contents);
+    s.run(27258 * 20);
+    // The title's map row (the first row of tiles) holds the new name, as character tiles.
+    const map = s.machine.memSlot('rules.map');
+    const row = String.fromCharCode(...Array.from({ length: 20 }, (_, i) => Number(s.machine.memValue(map, i))));
+    assert.equal(row, '      MY GAME       ');
+  });
+}

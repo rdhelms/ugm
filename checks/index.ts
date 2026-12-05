@@ -17,6 +17,7 @@ import { postbotDerivation, postbotLink, postbotMod } from './postbot.ts';
 import { zx48Fusetest } from './zx48-fusetest.ts';
 import { zx48Z80testCcf, zx48Z80testFull, zx48Z80testMemptr } from './zx48-z80test.ts';
 import { masterSystemZexall } from './master-system-zexall.ts';
+import { msxZexall } from './msx-zexall.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { i8088SingleStep, i8088SingleStepClosure, i8088SingleStepWasm, i8088SingleStepCompiled } from './i8088-singlestep.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmClosure, ym3812YmfmCompiled, ym3812YmfmReference, ym3812YmfmWasm } from './ym3812-ymfm.ts';
@@ -25,9 +26,14 @@ import { ibmpcGlabiosPost } from './ibmpc-glabios.ts';
 import { ns16450Uart16750 } from './ns16450-uart16750.ts';
 import { i8255Htl8255 } from './i8255-htl8255.ts';
 import { i8259Htl8259 } from './i8259-htl8259.ts';
+import { tiaSim2600 } from './tia-sim2600.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
+import { sn76489Mame, sn76489MameClosure, sn76489MameCompiled, sn76489MameWasm } from './sn76489-mame.ts';
+import { tms9918Mame, tms9918MameClosure, tms9918MameCompiled, tms9918MameWasm } from './tms9918-mame.ts';
 export const CHECKS: Check[] = [
+  sn76489Mame, sn76489MameCompiled, sn76489MameClosure, sn76489MameWasm,
+  tms9918Mame, tms9918MameCompiled, tms9918MameClosure, tms9918MameWasm,
   mos6502SingleStep, mos6502IsaSingleStep, mos6502SingleStepCompiled, mos6502SingleStepClosure, mos6502SingleStepWasm, mos6502Link, nes6502SingleStep,
   accuracyCoin,
   z80SingleStep, z80SingleStepCompiled, z80SingleStepClosure, z80SingleStepWasm, z80Interrupts, z80InterruptsCompiled, z80InterruptsClosure, z80InterruptsWasm,
@@ -40,6 +46,7 @@ export const CHECKS: Check[] = [
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
   zx48Fusetest, zx48Z80testFull, zx48Z80testCcf, zx48Z80testMemptr,
   masterSystemZexall,
+  msxZexall,
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
   i8088SingleStep, i8088SingleStepCompiled, i8088SingleStepClosure, i8088SingleStepWasm,
   ym3812YmfmReference, ym3812YmfmCompiled, ym3812YmfmClosure, ym3812YmfmWasm, adlibYmfm, soundBlasterYmfm,
@@ -48,4 +55,5 @@ export const CHECKS: Check[] = [
   ns16450Uart16750,
   i8255Htl8255,
   i8259Htl8259,
+  tiaSim2600,
 ];

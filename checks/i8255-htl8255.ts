@@ -7,10 +7,11 @@
 //
 // The binding, at each rising edge of the tester's clock (one tick of the description): `a` is abus; `wr` is 1 while
 // wrn and csn are both low, `rd` while rdn and csn are; `din` is dbus as the tester drives it. While rdn and csn are
-// low the chip drives dbus with `dout`. A port pin is driven by the chip when its port (or half of port C) is an output
-// by the description's `mode` (whose bits 4, 3, 1 and 0 mark port A, port C's upper half, port B and port C's lower
-// half as inputs), with the latch's bit; otherwise it shows what the tester drives, 'H' (its pull-up) read as 1. The
-// tester's reset is the description's power-on state.
+// low the chip drives dbus with `dout`, and it keeps driving the byte last read until the next rising edge after the
+// read ends: within the data sheet's float delay after RD (tDF, up to 100 ns; the clock's period is 80 ns), when the
+// tester still reads dbus. A port pin shows the description's `pa`, `pb` or `pc` where `pa_oe`, `pb_oe` or `pc_oe`
+// says the chip drives it, and otherwise what the tester drives, 'H' (its pull-up) read as 1. The tester's reset is
+// the description's power-on state.
 
 import { elaborate, Session, type Source } from '../src/index.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
@@ -31,6 +32,7 @@ const bin = (v: number, w: number): Bits => v.toString(2).padStart(w, '0');
 
 class Ppi implements Chip {
   private s: Session;
+  private held: Bits | null = null; // the byte last read, while the chip still drives it
   constructor(sources: Source[]) { this.s = new Session(elaborate(sources, 'i8255')); }
   private low(driven: Map<string, Bits>, name: string): boolean { return driven.get(name) === '0'; }
   private inputs(driven: Map<string, Bits>): void {
@@ -49,22 +51,20 @@ class Ppi implements Chip {
   }
   edge(driven: Map<string, Bits>): void {
     this.inputs(driven);
+    if (!(this.low(driven, 'csn') && this.low(driven, 'rdn'))) this.held = null;
     this.s.run(1);
   }
   resolve(name: string, driven: Map<string, Bits>): Bits | null {
     this.inputs(driven);
     if (name === 'dbus') {
-      return this.low(driven, 'csn') && this.low(driven, 'rdn') ? bin(this.out('dout'), 8) : null;
+      if (this.low(driven, 'csn') && this.low(driven, 'rdn')) this.held = bin(this.out('dout'), 8);
+      return this.held;
     }
     if (name !== 'pa' && name !== 'pb' && name !== 'pc') return null;
-    const mode = this.out('mode');
-    const latch = bin(this.out(name), 8);
+    const value = bin(this.out(name), 8);
+    const oe = name === 'pc' ? this.out('pc_oe') : (this.out(`${name}_oe`) === 1 ? 0xff : 0);
     const pins = driven.get(name) ?? 'ZZZZZZZZ';
-    // Which bits the chip drives, from bit 7 down.
-    const drives = name === 'pa' ? Array(8).fill(((mode >> 4) & 1) === 0)
-      : name === 'pb' ? Array(8).fill(((mode >> 1) & 1) === 0)
-        : [...Array(4).fill(((mode >> 3) & 1) === 0), ...Array(4).fill((mode & 1) === 0)];
-    return [...pins].map((c, i) => (drives[i] ? latch[i] : c)).join('');
+    return [...pins].map((c, i) => (((oe >> (7 - i)) & 1) === 1 ? value[i] : c)).join('');
   }
 }
 

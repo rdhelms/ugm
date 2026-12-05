@@ -222,6 +222,7 @@ component game_boy(COLOR: u1 = 0) {
     ppu.dma_data = dma_data;
     ppu.dma_vram = dma_addr[12:0];
     ppu.cgb_mode = cgb_mode;
+    ppu.oam_bug = phase == 3 && copying == 0 ? oam_bug_kind() : 0;
     ppu.hdma_write = copying == 1 && hdma_dot == 1;
     ppu.hdma_addr = hdma_dest;
     ppu.hdma_data = hdma_data;
@@ -252,6 +253,16 @@ component game_boy(COLOR: u1 = 0) {
   // The serial clock: bit 8 of the system counter, or bit 3 with the CGB's fast clock.
   fn serial_bit() -> u1 {
     return cgb_mode == 1 && serial_fast == 1 ? timer.counter_bits[3] : timer.counter_bits[8];
+  }
+
+  // What the processor's machine cycle does to OAM, for the OAM corruption bug (see ppu.oam_bug).
+  fn oam_bug_kind() -> u2 {
+    let in_oam: u1 = cpu.addr[15:8] == 0xFE;
+    let idu_in_oam: u1 = cpu.idu == 1 && cpu.idu_addr[15:8] == 0xFE;
+    if cpu.rd == 1 && in_oam == 1 {
+      return idu_in_oam == 1 ? 3 : 2;
+    }
+    return (cpu.wr == 1 && in_oam == 1) || idu_in_oam == 1 ? 1 : 0;
   }
 
   // What a processor read of cpu.addr gives.

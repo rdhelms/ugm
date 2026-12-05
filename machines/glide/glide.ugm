@@ -80,8 +80,9 @@ component glide_turns {
   }
 }
 
-// What the game does: its state, how each frame changes it, and what it shows and plays. The board being played is
-// the memory `board`, so a tool that shows or changes declared memory shows or changes the board.
+// What the game does: its state, how each frame changes it, and what it shows and plays. The five boards are the
+// memory `boards`, whose contents at power-on are BOARD, and the board being played is the memory `board`, so a tool
+// that shows or changes declared memory shows or changes the boards and the board being played.
 component glide_rules {
   in frame: u1;          // 1: a frame has finished; the game takes its turn in this tick
   in held: u8;           // the buttons held
@@ -115,7 +116,8 @@ component glide_rules {
 
   const BOARDS: u8 = 5;
 
-  // The boards, 10 x 8 cells each: "#" wall, "o" stone, "." ice, "*" snow, "E" the gate, "S" where the glider starts.
+  // The boards at power-on, 10 x 8 cells each: "#" wall, "o" stone, "." ice, "*" snow, "E" the gate, "S" where the
+  // glider starts.
   const BOARD: u8[400] = [
     "##########",
     "#S..#....#",
@@ -170,7 +172,8 @@ component glide_rules {
   const START: u8 = 0x53;  // "S"
 
   mem map: u16[1024];      // 32 x 32 tiles, see display.ugm
-  mem board: u8[80];       // the board being played, as in BOARD
+  mem boards: u8[400] = BOARD; // the five boards, as BOARD gives them at power-on
+  mem board: u8[80];       // the board being played, as in boards
   mem fewest: u8[8];       // the fewest moves that cleared each board; 0: not cleared yet
 
   reg state: u3;
@@ -431,7 +434,7 @@ component glide_rules {
     clear_map();
     for cy: u8 in 0 .. 8 {
       for cx: u8 in 0 .. 10 {
-        let k: u8 = BOARD[zext(n, 16) * 80 + zext(cy, 16) * 10 + zext(cx, 16)];
+        let k: u8 = boards[zext(n, 16) * 80 + zext(cy, 16) * 10 + zext(cx, 16)];
         board[cy * 10 + cx] = k == START ? 0x2E : k;
         if k == START {
           gx = cx * 16;

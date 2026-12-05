@@ -13,8 +13,9 @@
 // - Blargg's test ROMs (https://github.com/retrio/gb-test-roms, no licence stated), from release GBTR_RELEASE of the
 //   c-sp/game-boy-test-roms collection (https://github.com/c-sp/game-boy-test-roms, MIT licence), which pins the
 //   test ROMs together with a screenshot of each test's passing result. A model runs each test that the collection
-//   states it verified on that model (BLARGG); a test passes when, after the emulated time the collection gives for
-//   it, the frame matches its screenshot in every pixel.
+//   states it verified on that model (BLARGG), for the emulated time the collection gives for it. A test that writes
+//   its result to cartridge RAM with blargg's signature (A001-A003 = DE B0 61) passes when that result (A000) is 0;
+//   any other test passes when the frame then matches its screenshot in every pixel.
 // - From the same collection, three suites whose tests end by executing LD B,B (opcode 40); a test passes when, at
 //   that point, B, C, D, E, H, L hold the pass signature, or, for a test judged by a screenshot, when the frame drawn
 //   next matches the screenshot in every pixel; it fails when it reaches neither within MAX_FRAMES frames. A model
@@ -98,9 +99,9 @@ export async function mooneye(env: CheckEnv, model: Model, only?: string): Promi
   return tests.map((f) => mooneyeTest(fresh, f.slice(f.indexOf('/') + 1), files.get(f)!));
 }
 
-// The last frame drawn in the first `frames` frames after the ROM is loaded, or null when none is drawn.
-function frameAfter(fresh: () => Session, rom: Uint8Array, frames: number): { rgba: Uint8Array } | null {
-  const s = fresh();
+// The last frame that the session draws in the first `frames` frames after the ROM is loaded into it, or null when
+// it draws none.
+function frameAfter(s: Session, rom: Uint8Array, frames: number): { rgba: Uint8Array } | null {
   s.load('cartridge', rom);
   let frame = null;
   for (let k = 0; k < frames; k++) frame = s.run(FRAME).frames.at(-1) ?? frame;
@@ -123,7 +124,7 @@ function pixelDiffs(frame: { rgba: Uint8Array } | null, reference: Image): strin
 async function acid(env: CheckEnv, model: Model, id: string, romUrl: string, referenceUrl: string): Promise<ItemResult> {
   const fresh = await session(env, model);
   const reference = await decodePng(await env.fetch(referenceUrl));
-  const diffs = pixelDiffs(frameAfter(fresh, await env.fetch(romUrl), ACID_FRAMES), reference);
+  const diffs = pixelDiffs(frameAfter(fresh(), await env.fetch(romUrl), ACID_FRAMES), reference);
   const total = reference.width * reference.height;
   return { id, passed: total - diffs.length, total, failures: diffs.slice(0, 8) };
 }
@@ -135,7 +136,7 @@ export const cgbAcidHell: Check = {
     const fresh = await session(env, CGB);
     const files = await gbtr(env);
     const reference = await decodePng(files.get('cgb-acid-hell/cgb-acid-hell.png')!);
-    const diffs = pixelDiffs(frameAfter(fresh, files.get('cgb-acid-hell/cgb-acid-hell.gbc')!, ACID_FRAMES), reference);
+    const diffs = pixelDiffs(frameAfter(fresh(), files.get('cgb-acid-hell/cgb-acid-hell.gbc')!, ACID_FRAMES), reference);
     const total = reference.width * reference.height;
     return { check: this.id, unit: 'image', items: [{ id: 'cgb-acid-hell', passed: total - diffs.length, total, failures: diffs.slice(0, 8) }] };
   },
@@ -178,7 +179,15 @@ async function screenshotTests(env: CheckEnv, model: Model, tests: ScreenshotTes
   const files = await gbtr(env);
   const out: ItemResult[] = [];
   for (const t of tests) {
-    const diffs = pixelDiffs(frameAfter(fresh, files.get(t.rom)!, Math.ceil((t.seconds * SECOND) / FRAME)), await decodePng(files.get(t.screenshot)!));
+    const s = fresh();
+    const frame = frameAfter(s, files.get(t.rom)!, Math.ceil((t.seconds * SECOND) / FRAME));
+    const ram = s.machine.memSlot('board.cart.ram');
+    const at = (i: number): number => Number(s.machine.memValue(ram, i));
+    if (at(1) === 0xde && at(2) === 0xb0 && at(3) === 0x61) {
+      out.push({ id: t.rom, passed: at(0) === 0 ? 1 : 0, total: 1, failures: at(0) === 0 ? [] : [`the test reports result ${at(0)}`] });
+      continue;
+    }
+    const diffs = pixelDiffs(frame, await decodePng(files.get(t.screenshot)!));
     out.push({ id: t.rom, passed: diffs.length === 0 ? 1 : 0, total: 1, failures: diffs.length === 0 ? [] : [`${diffs.length} pixels differ from ${t.screenshot}; ${diffs[0]}`] });
   }
   return out;

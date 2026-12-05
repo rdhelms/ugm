@@ -4,7 +4,7 @@
 // works the same way for every description.
 
 import * as store from './store.ts';
-import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, type Binding, type Pad } from './controls.ts';
+import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Related } from './lensview.ts';
 import { download, unzip, zip } from './zip.ts';
@@ -15,7 +15,8 @@ import type { Pos } from '../src/syntax.ts';
 import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
-import { diskSummary, folderFiles, isFile, LICENCES, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { chooseRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { sha256 } from '../src/sha256.ts';
 import { issueLink, MAX_LINK, TITLES } from './issues.ts';
 import { printLines, printOf, printsOf, type Print } from './prints.ts';
 import { runBasis } from '../src/evidence.ts';
@@ -58,7 +59,8 @@ const keyOf = {
   // The setup the person last chose of a description's setups, by the description's directory.
   setupChosen: (machine: string) => `setup-chosen/${machine}`,
 };
-type SetupGame = { folder: string; files: FolderFile[]; command: string };
+// given: the file the person gave for the setup's storage with `given`, kept under keyOf.setupFile(sha256).
+type SetupGame = { folder: string; files: FolderFile[]; command: string; given?: { file: string; sha256: string } };
 
 // The setups of the description opened from the repository's library, when its directory has a setups.json.
 let setups: Setups | null = null;
@@ -128,16 +130,9 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   await buildSpeakers(info);
   const stored = await store.get<Binding[]>(keyOf.bindings(root));
   const defaults = defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places);
-  // Bindings kept from before carry the labels, places and characters that the description gives now.
-  for (const b of stored ?? []) {
-    const d = defaults.find((x) => x.port === b.port && x.bit === b.bit);
-    if (d?.label === undefined) delete b.label;
-    else b.label = d.label;
-    if (d?.places === undefined) delete b.places;
-    else b.places = d.places;
-    b.char = d?.char ?? null;
-  }
-  controls = new Controls(bitInputs(info), stored ?? defaults, (name, value) => {
+  // The person's own keys and controls are kept; every other bit takes the default the description gives now.
+  const bindings = stored ? keptBindings(stored, defaults, defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places, false)) : defaults;
+  controls = new Controls(bitInputs(info), bindings, (name, value) => {
     post({ t: 'input', name, value });
     renderHeld();
   }, info.keyboard);
@@ -524,7 +519,7 @@ async function renderContent(): Promise<void> {
     const go = make('button', { className: 'button small primary', textContent: 'Set it up…' });
     go.onclick = () => el('setup-panel').scrollIntoView({ block: 'start', behavior: 'smooth' });
     const sources = Object.values(setup.storages);
-    const asks = [sources.some((st) => st.file !== null) ? 'files you supply' : '', sources.some((st) => st.folder) ? 'your game\'s folder' : ''].filter((a) => a !== '');
+    const asks = [sources.some((st) => st.file !== null) ? 'files you supply' : '', sources.some((st) => st.folder) ? 'your game\'s folder' : '', ...sources.flatMap((st) => (st.given === null ? [] : [st.given]))].filter((a) => a !== '');
     needs.replaceChildren(make('span', {}, `Set it up to play ${setup.name.replace(/^A /, 'a ')}${asks.length === 0 ? '' : ` with ${asks.join(' and ')}, which UGM doesn't include; ${asks.length === 1 && asks[0] !== 'files you supply' ? 'it stays' : 'they stay'} in your browser`}.`), go);
     return;
   }
@@ -603,6 +598,25 @@ async function renderSetup(): Promise<void> {
       kept.has(id) ? make('span', { className: 'setup-kept' }, 'Kept in this browser.') : make('span', {}, make('a', { href: f.from, target: '_blank', rel: 'noopener noreferrer' }, 'Get it from its publisher'), ', then ',
         make('label', { className: 'button small' }, 'Load it…', input)));
   });
+  // The file the person gives, if the setup takes one: any file, kept in this browser by its SHA-256.
+  const givenAt = Object.entries(setup.storages).find(([, st]) => st.given !== null);
+  const givenBytes = game.given ? await store.get<Uint8Array>(keyOf.setupFile(game.given.sha256)) : null;
+  if (givenAt) {
+    const input = make('input', { type: 'file', hidden: true, dataset: { setupGiven: givenAt[0] } });
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      const sha = sha256(bytes);
+      await store.put(keyOf.setupFile(sha), bytes);
+      await store.put(keyOf.setupGame(o.root, setup.name), { ...game, given: { file: f.name, sha256: sha } });
+      await renderSetup();
+    };
+    files.push(make('li', { dataset: { kept: String(givenBytes !== null), given: givenAt[0] } },
+      make('strong', {}, givenAt[1].given!), ' — any file you choose; UGM never has it. ',
+      givenBytes && game.given ? make('span', { className: 'setup-kept' }, `Kept in this browser: ${game.given.file}, ${givenBytes.length} bytes, SHA-256 ${game.given.sha256.slice(0, 12)}…. `) : '',
+      make('label', { className: 'button small' }, givenBytes ? 'Give another…' : 'Give it…', input)));
+  }
   // The media that UGM serves and makes come with the page: nothing to supply.
   for (const id of new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...Object.values(st.writeServed)]))) files.push(servedItem(all, id));
   const madeIds = [...new Set(Object.values(setup.storages).flatMap((st) => (st.made === null ? [] : [st.made])))];
@@ -630,26 +644,31 @@ async function renderSetup(): Promise<void> {
       `${game.folder}: ${onDisk.length} ${onDisk.length === 1 ? 'file' : 'files'}${left.length > 0 ? `; left out, as DOS cannot name them: ${left.join(', ')}` : ''}.`))];
   const command = make('input', { id: 'setup-command', value: game.command, placeholder: 'none', autocomplete: 'off', spellcheck: false });
   const commandRow = setup.command === null ? [] : [make('p', {}, make('label', { className: 'field setup-command' }, setup.command, command))];
-  const start = make('button', { id: 'setup-start', className: 'button small primary', textContent: 'Start', disabled: used.some((id) => !kept.has(id)) || (usesFolder && game.files.length === 0) });
+  const start = make('button', { id: 'setup-start', className: 'button small primary', textContent: 'Start', disabled: used.some((id) => !kept.has(id)) || (usesFolder && game.files.length === 0) || (givenAt !== undefined && givenBytes === null) });
   start.onclick = async () => {
     const chosen = { ...game, command: command.value.trim() };
     await store.put(keyOf.setupGame(o.root, setup.name), chosen);
     await store.put(keyOf.setupChosen(all.machine), setup.name);
     let made: Record<string, Uint8Array>;
     try {
-      made = await makeStorages(all, setup, (id) => kept.get(id) ?? null, (id) => servedBytes(all, id), chosen.files, chosen.command, Object.fromEntries(o.info.media.map((m) => [m.name, m.bytes])));
+      made = await makeStorages(all, setup, (id) => kept.get(id) ?? null, (id) => servedBytes(all, id), chosen.files, chosen.command, Object.fromEntries(o.info.media.map((m) => [m.name, m.bytes])), givenBytes);
     } catch (e) {
       return fail(`It can't be set up: ${(e as Error).message}.`);
     }
+    // The root: the one that the setup's rules choose for the given file, or the one open.
+    const root = setup.rootBy.length > 0 && givenBytes ? chooseRoot(setup, givenBytes) : o.root;
+    if (root === null) return fail(`It can't be set up: no kind of ${setup.name.replace(/^An? /, '')} this setup knows has a file like ${chosen.given?.file ?? 'this one'} (${givenBytes!.length} bytes).`);
+    if (root !== o.root) await store.put(keyOf.setupGame(root, setup.name), chosen);
     for (const [name, bytes] of Object.entries(made)) {
       const st = setup.storages[name];
-      const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
+      const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : st.given !== null ? chosen.given!.file : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
       const written = [...Object.keys(st.write), ...Object.keys(st.writeServed)];
-      await store.put(keyOf.media(o.root, name), { file: written.length > 0 ? `${label} with ${written.join(', ')}` : label, bytes });
+      await store.put(keyOf.media(root, name), { file: written.length > 0 ? `${label} with ${written.join(', ')}` : label, bytes });
     }
     // A storage of the setup that it does not make this time keeps nothing from an earlier start.
-    for (const name of Object.keys(setup.storages)) if (!(name in made)) await store.remove(keyOf.media(o.root, name));
-    restart();
+    for (const name of Object.keys(setup.storages)) if (!(name in made)) await store.remove(keyOf.media(root, name));
+    if (root !== o.root) open(o.sources, o.label, root, o.content, null, o.lensFiles);
+    else restart();
   };
   // The description's other setups, each for its own machine: choosing one opens its first root.
   const choice = make('select', { id: 'setup-choice' }, ...all.setups.map((x) => make('option', { value: x.name, textContent: x.name, selected: x === setup })));
@@ -659,9 +678,18 @@ async function renderSetup(): Promise<void> {
     void store.put(keyOf.setupChosen(all.machine), next.name);
     open(o.sources, o.label, next.roots[0], o.content, null, o.lensFiles);
   };
-  const choiceRow = all.setups.length < 2 ? [] : [make('p', {}, make('label', { className: 'field' }, 'Set up to play', choice))];
-  el('setup').replaceChildren(...choiceRow, make('p', { className: 'note' }, setup.about),
-    make('ul', { className: 'setup-files' }, ...files), ...folderRow, ...commandRow, make('p', {}, start), error);
+  const choiceRow = all.setups.length < 2 ? [] : [make('p', { className: 'row' }, make('label', { className: 'field' }, 'Set up to play', choice))];
+  // What the person does comes first: their folder, the command, any file they supply, and Start. What UGM brings
+  // (served and made media, with their licences and sources) and how it fits together follow, named in the summary.
+  // A file the person gives (a cartridge, say) is theirs, kept or not, so it stays with what they do.
+  const needed = files.filter((li) => li.dataset.kept === 'false' || li.dataset.given !== undefined);
+  const provided = files.filter((li) => !needed.includes(li));
+  const names = provided.map((li) => li.querySelector('strong')?.textContent ?? '').filter((n) => n !== '');
+  const details = make('details', { className: 'setup-details' },
+    make('summary', {}, names.length > 0 ? `What UGM provides with this page: ${series(names)}, with their licences and sources` : 'How it works'),
+    make('p', { className: 'note' }, setup.about), ...(provided.length > 0 ? [make('ul', { className: 'setup-files' }, ...provided)] : []));
+  el('setup').replaceChildren(...choiceRow, ...folderRow, ...commandRow,
+    ...(needed.length > 0 ? [make('ul', { className: 'setup-files' }, ...needed)] : []), make('p', {}, start), error, details);
 }
 
 // Items joined as a list in prose: "a", "a and b", "a, b, and c".
@@ -1126,6 +1154,9 @@ function openWork(w: Work): void {
   el<HTMLDetailsElement>('lens-panel').open = true;
   document.body.classList.add('making');
   el<HTMLInputElement>('work-name').value = w.name;
+  steps.length = 0;
+  stepAt = -1;
+  remember('open');
   showFiles();
   runWork();
 }
@@ -1166,6 +1197,54 @@ function checkSoon(): void {
     }
     post({ t: 'check', id: ++checkId, sources: sourcesOf(work), root: work.root });
   }, 250);
+}
+
+// The history of the work's files in the editor, for undo and redo: each entry is the files, the file shown and the
+// selection after a change. Typing in one file within TYPING_MS of the last change made by typing there is one change.
+type Step = { files: Source[]; file: number; start: number; end: number; kind: string; at: number };
+const steps: Step[] = [];
+let stepAt = -1;
+let travelled = false;
+const TYPING_MS = 1000;
+
+function remember(kind: 'open' | 'typing' | 'file'): void {
+  const w = work;
+  if (!w) return;
+  const ta = el<HTMLTextAreaElement>('code');
+  const step: Step = { files: w.files.map((f) => ({ ...f })), file: workFile, start: ta.selectionStart, end: ta.selectionEnd, kind, at: Date.now() };
+  const last = steps[stepAt];
+  steps.length = stepAt + 1;
+  if (kind === 'typing' && !travelled && last?.kind === 'typing' && last.file === workFile && step.at - last.at < TYPING_MS) steps[stepAt] = step;
+  else steps[++stepAt] = step;
+  travelled = false;
+  showHistory();
+}
+
+function showHistory(): void {
+  el<HTMLButtonElement>('undo').disabled = stepAt <= 0;
+  el<HTMLButtonElement>('redo').disabled = stepAt >= steps.length - 1;
+}
+
+// Goes `by` steps back (-1) or forward (1) in the steps.
+function travel(by: -1 | 1): void {
+  const w = work;
+  const step = steps[stepAt + by];
+  if (!w || !step) return;
+  stepAt += by;
+  // Undoing typing shows the file it was typed in, with the selection there; undoing a change of the files, and
+  // redoing any change, shows the file and selection of the state it goes to.
+  const undone = steps[stepAt + 1];
+  const shown = by < 0 && undone.kind === 'typing' ? undone : step;
+  w.files = step.files.map((f) => ({ ...f }));
+  workFile = Math.min(shown.file, w.files.length - 1);
+  showFiles();
+  const ta = el<HTMLTextAreaElement>('code');
+  ta.focus();
+  ta.setSelectionRange(Math.min(shown.start, ta.value.length), Math.min(shown.end, ta.value.length));
+  travelled = true; // typing after an undo or redo is a change of its own
+  showHistory();
+  saveWork();
+  checkSoon();
 }
 
 function showFiles(): void {
@@ -1236,6 +1315,7 @@ const code = el<HTMLTextAreaElement>('code');
 code.oninput = () => {
   if (!work) return;
   work.files[workFile].text = code.value;
+  remember('typing');
   renderGutter();
   saveWork();
   checkSoon();
@@ -1249,8 +1329,13 @@ code.onkeydown = (e) => {
   } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault();
     runWork();
+  } else if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === 'z' || (e.key.toLowerCase() === 'y' && !e.shiftKey))) {
+    e.preventDefault();
+    travel(e.key.toLowerCase() === 'y' || e.shiftKey ? 1 : -1);
   }
 };
+el('undo').onclick = () => travel(-1);
+el('redo').onclick = () => travel(1);
 el('work-file').onchange = () => {
   workFile = Number(el<HTMLSelectElement>('work-file').value);
   showFiles();
@@ -1262,21 +1347,47 @@ el('work-name').onchange = () => {
   saveWork();
 };
 el('work-run').onclick = () => runWork();
-el('file-add').onclick = () => {
-  const w = work;
-  if (!w) return;
+// The file that the name in the new-file field names, beside the file shown when it names no directory; or null,
+// after saying why, when it is no name a file of the work may have or the work has a file of that name already.
+function newFileName(w: Work): string | null {
   const name = el<HTMLInputElement>('file-new').value.trim();
   const file = name.includes('/') ? name : dirOf(w.files[workFile].file) + name;
   if (!/^[A-Za-z0-9._/-]+$/.test(name) || !(file.endsWith('.ugm') || isLensFile({ file, text: '' }))) {
-    return showCheck({ error: 'A new file needs a name that ends in .ugm, or the name lenses.json, made of letters, digits, ".", "_", "-" and "/".', at: null, ok: '' });
+    showCheck({ error: 'A file needs a name that ends in .ugm, or the name lenses.json, made of letters, digits, ".", "_", "-" and "/".', at: null, ok: '' });
+    return null;
   }
-  if (w.files.some((f) => f.file === file)) return showCheck({ error: `There is already a file ${file}.`, at: null, ok: '' });
+  if (w.files.some((f) => f.file === file)) {
+    showCheck({ error: `There is already a file ${file}.`, at: null, ok: '' });
+    return null;
+  }
+  return file;
+}
+el('file-add').onclick = () => {
+  const w = work;
+  if (!w) return;
+  const file = newFileName(w);
+  if (file === null) return;
   w.files.push({ file, text: '' });
   workFile = w.files.length - 1;
   el<HTMLInputElement>('file-new').value = '';
   showFiles();
+  remember('file');
   saveWork();
   code.focus();
+};
+el('file-rename').onclick = () => {
+  const w = work;
+  if (!w) return;
+  const file = newFileName(w);
+  if (file === null) return;
+  const old = w.files[workFile].file;
+  w.files[workFile] = { ...w.files[workFile], file };
+  if (errorAt?.file === old) errorAt = { ...errorAt, file };
+  el<HTMLInputElement>('file-new').value = '';
+  showFiles();
+  remember('file');
+  saveWork();
+  checkSoon();
 };
 el('file-remove').onclick = () => {
   const w = work;
@@ -1284,6 +1395,7 @@ el('file-remove').onclick = () => {
   w.files.splice(workFile, 1);
   workFile = Math.max(0, workFile - 1);
   showFiles();
+  remember('file');
   saveWork();
   checkSoon();
 };
@@ -1411,7 +1523,10 @@ function onContents(base: Record<string, Uint8Array>, current: Record<string, Ui
   el('lens-source-row').hidden = own;
   if (own) el<HTMLSelectElement>('lens-source').value = 'start';
   lensState = { lenses, base: new Map(Object.entries(base)), edited: new Map(Object.entries(current).map(([k, v]) => [k, v.slice()])) };
-  if (!same) pages.clear();
+  if (!same) {
+    pages.clear();
+    forgetLensHistory();
+  }
   if (mod === null) applied = null;
   const problems = el('mod-problems');
   problems.hidden = modError === null;
@@ -1456,27 +1571,17 @@ function renderLens(): void {
   el('lens-about').textContent = `${key}${lens.at ? ` from bit ${lens.at}` : ''}`;
   const shown = live ? liveState!.now : st.edited;
   const before = live ? liveState!.read : st.base;
-  const mine = live ? null : ownTarget(key);
   const set = (path: Path, v: Value) => {
     const c = shown.get(key)!;
     try {
       const next = encode(lens, withValueAt(decode(lens, c), path, v), c);
-      shown.set(key, next);
       el('lens-error').hidden = true;
-      if (mine) {
-        st.base.set(key, next);
-        mine.base64 = toBase64(next);
-        saveWork();
-      }
-      if (live || mine) {
-        writes++;
-        post({ t: 'write', contents: { [key]: next.slice() } });
-      }
+      rememberLens(lens.name, key, live, c, next);
+      putLens(key, live, next);
     } catch (e) {
       el('lens-error').hidden = false;
       el('lens-error').textContent = (e as Error).message;
     }
-    if (!live) renderEditCount();
   };
   // The other lenses, as they show the same contents, for the lenses this one indexes or is one per (lensview.ts).
   const decoded = new Map<string, Value>();
@@ -1489,6 +1594,80 @@ function renderLens(): void {
   };
   el('lens-editor').replaceChildren(lensView(lens, decode(lens, shown.get(key)!), decode(lens, before.get(key)!), set, pages, related));
 }
+
+// Puts new content for a lens target where the editor shows it: into the person's changes (or, in a game they are
+// making, into its own content, kept with it and written into the running machine), or into the running machine.
+function putLens(key: string, live: boolean, bytes: Uint8Array): void {
+  const st = lensState;
+  if (!st) return;
+  (live ? liveState?.now : st.edited)?.set(key, bytes);
+  const mine = live ? null : ownTarget(key);
+  if (mine) {
+    st.base.set(key, bytes);
+    mine.base64 = toBase64(bytes);
+    saveWork();
+  }
+  if (live || mine) {
+    writes++;
+    post({ t: 'write', contents: { [key]: bytes.slice() } });
+  }
+  if (!live) renderEditCount();
+}
+
+// The history of changes made through the lenses, for undo and redo: each step is one target's content before and
+// after it. Changes to one lens's target within LENS_STROKE_MS of each other (a stroke of painting) are one step.
+type LensStep = { lens: string; key: string; live: boolean; before: Uint8Array; after: Uint8Array; at: number };
+const lensSteps: LensStep[] = [];
+let lensAt = -1; // the last step done
+const LENS_STROKE_MS = 600;
+
+function rememberLens(lens: string, key: string, live: boolean, before: Uint8Array, after: Uint8Array): void {
+  const last = lensSteps[lensAt];
+  const now = Date.now();
+  lensSteps.length = lensAt + 1;
+  if (last && last.lens === lens && last.key === key && last.live === live && now - last.at < LENS_STROKE_MS) {
+    last.after = after;
+    last.at = now;
+  } else {
+    lensSteps[++lensAt] = { lens, key, live, before: before.slice(), after, at: now };
+  }
+  showLensHistory();
+}
+
+function showLensHistory(): void {
+  el<HTMLButtonElement>('lens-undo').disabled = lensAt < 0;
+  el<HTMLButtonElement>('lens-redo').disabled = lensAt >= lensSteps.length - 1;
+}
+
+// Undoes (-1) or redoes (1) a step, showing the lens it was made through.
+function travelLens(by: -1 | 1): void {
+  const step = by < 0 ? lensSteps[lensAt] : lensSteps[lensAt + 1];
+  if (!step || !lensState) return;
+  lensAt += by;
+  step.at = 0; // a change after an undo or redo is a step of its own
+  el<HTMLSelectElement>('lens').value = step.lens;
+  el<HTMLSelectElement>('lens-source').value = step.live ? 'live' : 'start';
+  putLens(step.key, step.live, (by < 0 ? step.before : step.after).slice());
+  renderLens();
+  showLensHistory();
+}
+
+function forgetLensHistory(): void {
+  lensSteps.length = 0;
+  lensAt = -1;
+  showLensHistory();
+}
+
+el('lens-undo').onclick = () => travelLens(-1);
+el('lens-redo').onclick = () => travelLens(1);
+el('lens-panel').addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.target as HTMLElement).matches('input, textarea, select')) return;
+  const k = e.key.toLowerCase();
+  if (k !== 'z' && k !== 'y') return;
+  e.preventDefault();
+  e.stopPropagation();
+  travelLens(k === 'y' || e.shiftKey ? 1 : -1);
+});
 
 // The person's changes, as a mod: one lens edit for each number or symbol that differs from the base content. (Where
 // two lenses show the same bits, a change shows through both, and the mod holds both edits, which write the same.)
@@ -1574,6 +1753,7 @@ el('edits-discard').onclick = () => {
   const st = lensState;
   if (!st) return;
   st.edited = new Map([...st.base].map(([k, v]) => [k, v.slice()]));
+  forgetLensHistory();
   renderLens();
   renderEditCount();
 };
@@ -1774,10 +1954,13 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
     make('p', { className: 'note shelf-note' }, 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in this browser, and you decide who else gets it.'),
     make('ul', { className: 'cards' }, ...machines.filter((m) => m.about.template).map(templateCard)),
     make('p', { className: 'actions' }, make('label', { className: 'button small', htmlFor: 'file' }, 'Open a game file…')));
+  // What plays at once comes first, as the page's heading promises; then making a game; then the rest.
+  const shelfOf = (k: Shelf) => shelf(SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template), card);
   el('shelves').replaceChildren(
     ...shelf('Your work', 'Games and copies you’ve made. They’re saved in this browser.', works, workCard),
+    ...shelfOf('ready'),
     start,
-    ...(Object.keys(SHELF_TEXT) as Shelf[]).flatMap((k) => shelf(SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template), card)));
+    ...(Object.keys(SHELF_TEXT) as Shelf[]).filter((k) => k !== 'ready').flatMap(shelfOf));
 }
 
 // The descriptions in the repository, which the build writes into machines.js.

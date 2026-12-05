@@ -29,6 +29,10 @@
 // The mode 0 condition of the STAT interrupt line rises 2 dots after STAT reads mode 0 (as hblank_ly_scx_timing
 // measures).
 //
+// On the DMG, a pixel that the shifter takes is coloured by the palettes, and reaches the screen, 6 dots later, and
+// a palette read in the dot after its write gives its old value ORed with the new one (as the Mealybug Tearoom
+// Tests' m3_bgp_change shows on every line but line 0, whose timing this description does not yet match).
+//
 // The LY = LYC comparison runs only while the LCD is on; while it is off, STAT and the interrupt line keep its last
 // result.
 //
@@ -61,6 +65,10 @@ component dmg_ppu(COLOR: u1 = 0) {
   in hdma_write: u1; // with COLOR = 1: the CGB's VRAM DMA writes vram (VBK's bank, hdma_addr) = hdma_data in this tick
   in hdma_addr: u13;
   in hdma_data: u8;
+  // The DMG's OAM corruption bug: what the processor's machine cycle does to OAM in this tick: 0 nothing; 1 a write
+  // (a write to FE00-FEFF, or an increment or decrement of a register whose value is in FE00-FEFF); 2 a read of
+  // FE00-FEFF; 3 a read of FE00-FEFF together with an increment or decrement in that range.
+  in oam_bug: u2;
   out hblank_start: u1; // 1 in the first tick of mode 0 in lines 0..143
   out dma_vram_data: u8;
   out rdata: u8;
@@ -72,6 +80,22 @@ component dmg_ppu(COLOR: u1 = 0) {
   mem bg_colours: u8[64]; // COLOR = 1: the background palettes, 2 bytes (RGB555, low byte first) a colour
   mem obj_colours: u8[64]; // COLOR = 1: the object palettes
   mem oam: u8[160];
+  // The DMG's pixel output (see shift_pixel): each pixel that the shifter takes waits PIXEL_DELAY dots, and is then
+  // coloured by the palettes as they are and written to the screen.
+  // PIXEL_DELAY is fitted to Mealybug's m3_bgp_change (see the header), which matches with 6 on every line but
+  // line 0, and differs with 4, 5 and 7.
+  const PIXEL_DELAY: u4 = 6;
+  mem out_on: u1[8]; // a pixel waits at this stage
+  mem out_px: u4[8]; // its colour number (bits 3..2), 1 for an object (bit 1), 1 for OBP1 (bit 0)
+  mem out_at: u15[8]; // its place on the screen
+  reg palette_written: u3; // BGP, OBP0, OBP1 (bits 0, 1, 2) written in the previous dot
+  reg bgp_old: u8; // the value each palette held before its last write
+  reg obp0_old: u8;
+  reg obp1_old: u8;
+  // The OAM corruption bug acts on row dot / 4 + OAM_BUG_ROW, in the dot of the processor's write. The Pan Docs do
+  // not give this alignment: it is fitted to blargg's oam_bug tests 4-scanline_timing and 5-timing_bug (in
+  // checks/game-boy-test-roms.ts), which pass with 1 and fail with 0 and with -1.
+  const OAM_BUG_ROW: u5 = 1;
   mem screen: u24[23040]; // 160 x 144 pixels, 0xRRGGBB
 
   // The four shades of the DMG's screen, from lightest (0) to darkest (3).
@@ -241,9 +265,9 @@ component dmg_ppu(COLOR: u1 = 0) {
         0x42 => { scy = wdata; }
         0x43 => { scx = wdata; }
         0x45 => { lyc = wdata; }
-        0x47 => { bgp = wdata; }
-        0x48 => { obp0 = wdata; }
-        0x49 => { obp1 = wdata; }
+        0x47 => { bgp_old = bgp; palette_written[0] = 1; bgp = wdata; }
+        0x48 => { obp0_old = obp0; palette_written[1] = 1; obp0 = wdata; }
+        0x49 => { obp1_old = obp1; palette_written[2] = 1; obp1 = wdata; }
         0x4A => { wy = wdata; }
         0x4B => { wx = wdata; }
         0x4F => {
@@ -301,6 +325,10 @@ component dmg_ppu(COLOR: u1 = 0) {
   }
 
   tick {
+    if COLOR == 0 {
+      output_pixel();
+    }
+    palette_written = 0;
     stat_line = stat_condition();
     lyc_held = lyc_equal();
     if write == 1 {
@@ -309,11 +337,73 @@ component dmg_ppu(COLOR: u1 = 0) {
     if dma_write == 1 && dma_index < 160 {
       oam[dma_index] = dma_data;
     }
+    if COLOR == 0 && lcdc[7] == 1 && mode == SCAN && oam_bug != 0 {
+      corrupt_oam(dot[6:2] + OAM_BUG_ROW, oam_bug);
+    }
     if hdma_write == 1 && vram_writable() == 1 {
       vram[vram_at(vbk, hdma_addr)] = hdma_data;
     }
     if lcdc[7] == 1 {
       run_dot();
+    }
+  }
+
+  // The DMG's pixel output: the pixel that has waited PIXEL_DELAY dots is coloured and written to the screen, and the
+  // others move on a stage. In the dot after a write to a palette, the palette reads as its old value ORed with the
+  // new one.
+  proc output_pixel() {
+    let last: u3 = PIXEL_DELAY[2:0] - 1;
+    if out_on[last] == 1 {
+      let v: u4 = out_px[last];
+      let b: u8 = palette_written[0] == 1 ? bgp | bgp_old : bgp;
+      let o0: u8 = palette_written[1] == 1 ? obp0 | obp0_old : obp0;
+      let o1: u8 = palette_written[2] == 1 ? obp1 | obp1_old : obp1;
+      let pal: u8 = v[1] == 1 ? (v[0] == 1 ? o1 : o0) : b;
+      screen[out_at[last]] = SHADES[(pal >> cat(v[3:2], 1'b0))[1:0]];
+    }
+    for i: u4 in 0..7 {
+      let j: u3 = 7 - i[2:0];
+      out_on[j] = out_on[j - 1];
+      out_px[j] = out_px[j - 1];
+      out_at[j] = out_at[j - 1];
+    }
+    out_on[0] = 0;
+  }
+
+  // ----- the OAM corruption bug (Pan Docs, "OAM Corruption Bug") -----
+
+  // Rows of OAM are 8 bytes; the scan reads one row each machine cycle. The patterns combine bytes bitwise, so they
+  // apply to each byte of a 16-bit word alike.
+  proc corrupt_oam(row: u5, kind: u2) {
+    if row != 0 && row < 20 {
+      let r: u8 = zext(row, 8) * 8;
+      let p: u8 = r - 8;
+      if kind == 3 && row >= 4 && row < 19 {
+        // read during increase or decrease: the preceding row's first word is replaced, and the preceding row is
+        // copied to this row and to the row before it
+        let q: u8 = r - 16;
+        for i: u2 in 0..2 {
+          let a: u8 = oam[q + zext(i, 8)];
+          let b: u8 = oam[p + zext(i, 8)];
+          let c: u8 = oam[r + zext(i, 8)];
+          let d: u8 = oam[p + 4 + zext(i, 8)];
+          oam[p + zext(i, 8)] = (b & (a | c | d)) | (a & c & d);
+        }
+        for i: u4 in 0..8 {
+          oam[r + zext(i, 8)] = oam[p + zext(i, 8)];
+          oam[q + zext(i, 8)] = oam[p + zext(i, 8)];
+        }
+      }
+      // a write, or a read: the first word from this row's and the preceding row's, the rest from the preceding row
+      for i: u2 in 0..2 {
+        let a: u8 = oam[r + zext(i, 8)];
+        let b: u8 = oam[p + zext(i, 8)];
+        let c: u8 = oam[p + 4 + zext(i, 8)];
+        oam[r + zext(i, 8)] = kind == 1 ? ((a ^ c) & (b ^ c)) ^ c : b | (a & c);
+      }
+      for i: u4 in 2..8 {
+        oam[r + zext(i, 8)] = oam[p + zext(i, 8)];
+      }
     }
   }
 
@@ -600,7 +690,16 @@ component dmg_ppu(COLOR: u1 = 0) {
           colour = SHADES[shade];
         }
       }
-      screen[zext(line, 15) * 160 + zext(lx, 15)] = colour;
+      if COLOR == 0 {
+        // the DMG colours the pixel later (output_pixel)
+        let bgc2: u2 = lcdc[0] == 1 ? bg : 0;
+        let top2: u1 = lcdc[1] == 1 && ob != 0 && (behind == 0 || bgc2 == 0);
+        out_on[0] = 1;
+        out_px[0] = cat(top2 == 1 ? ob : bgc2, top2, pal[0]);
+        out_at[0] = zext(line, 15) * 160 + zext(lx, 15);
+      } else {
+        screen[zext(line, 15) * 160 + zext(lx, 15)] = colour;
+      }
       lx = lx + 1;
       if lx == 160 {
         mode = HBLANK;

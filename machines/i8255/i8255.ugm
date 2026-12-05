@@ -1,16 +1,31 @@
-// The Intel 8255 programmable peripheral interface, in mode 0: the IBM PC's (port A the keyboard's scan code and the
-// configuration switches, port B the speaker and system controls, port C more switches and status).
+// The Intel 8255 programmable peripheral interface: the IBM PC's (port A the keyboard's scan code and the
+// configuration switches, port B the speaker and system controls, port C more switches and status), in mode 0 there.
 //
 // Source: the Intel 8255A data sheet. One tick is one clock of the bus it sits on. The chip acts on the rise of
 // `wr` (a write of `din` at address `a`: 0 port A, 1 port B, 2 port C, 3 the control word); `dout` is what a read at
-// `a` gives. A port set as output reads as its latch; a port set as input reads as its pins (`pa_in`, `pb_in`,
-// `pc_in`); port C's two halves are set apart. `pa`, `pb` and `pc` are the latches, and `mode` the last mode word,
-// whose bits 4, 3, 1 and 0 say which ports and halves are inputs.
+// `a` gives, and the read's effects happen as `rd` rises (its start) and falls (its end, for the address the read
+// started at). `pa_in`, `pb_in` and `pc_in`
+// are the ports' pins as the chip reads them; `pa`, `pb` and `pc` are what the chip puts on them, on the pins that
+// `pa_oe`, `pb_oe` and `pc_oe` say it drives. `mode` is the last mode word.
 //
-// Control word: bit 7 set is a mode word, which also clears every latch to 0; bit 7 clear sets (bit 0 = 1) or
-// clears the bit of port C's latch that bits 3..1 name.
+// Control word: bit 7 set is a mode word: bits 6..5 group A's mode (0, 1, or 2 for 1x), bit 4 port A input, bit 3
+// port C's upper half input, bit 2 group B's mode (0 or 1), bit 1 port B input, bit 0 port C's lower half input. A mode
+// word clears every latch and the handshake's state to 0. Bit 7 clear sets (bit 0 = 1) or clears the bit of port C's
+// latch that bits 3..1 name; on bits 2, 4 and 6 it also sets or clears the interrupt enables of modes 1 and 2 (INTE B,
+// INTE A of a strobed input or INTE 2, INTE A of a strobed output or INTE 1).
 //
-// Not described yet: modes 1 and 2 (strobed and bidirectional transfers), whose mode words are taken as mode 0.
+// Mode 0: a port set as output drives and reads as its latch; a port set as input reads as its pins.
+// Mode 1 (strobed), group A on port A with PC3..PC7, group B on port B with PC0..PC2:
+//   input   STB (PC4, PC2) low loads the port's pins into its input latch and sets IBF (PC5, PC1); a read of the port
+//           clears IBF as it ends. INTR (PC3, PC0) is 1 while STB is high, IBF and INTE are set, and the port is not
+//           being read.
+//   output  a write to the port sets OBF (PC7, PC1; the pin is low while it is set); ACK (PC6, PC2) low clears it. INTR
+//           is 1 while ACK is high, OBF is clear, INTE is set, and the port is not being written.
+// Mode 2 (group A only): port A is both: the strobed input of mode 1 on PC4 and PC5 (INTE 2), the strobed output on
+// PC6 and PC7 (INTE 1), port A driven only while ACK (PC6) is low, and INTR on PC3 for either.
+// The handshake's pins are driven by the chip (INTR, IBF, OBF) or read by it (STB, ACK); port C's other bits are as in
+// mode 0. A read of port C gives, on the handshake's bits, INTR, IBF and OBF (low while set) where they are outputs
+// and the interrupt enable where STB or ACK is, and the other bits as in mode 0.
 
 component i8255 {
   in a: u2;
@@ -24,30 +39,140 @@ component i8255 {
   out pa: u8;
   out pb: u8;
   out pc: u8;
+  out pa_oe: u1;
+  out pb_oe: u1;
+  out pc_oe: u8;
   out mode: u8;
 
   reg la: u8;
   reg lb: u8;
   reg lc: u8;
+  reg ia: u8;              // port A's input latch (modes 1 and 2)
+  reg ib: u8;              // port B's input latch (mode 1)
   reg mw: u8 = 0x9B;       // after reset every port is an input
+  reg ibf_a: u1;
+  reg obf_a: u1;           // set: the output latch is full (the OBF pin low)
+  reg ibf_b: u1;
+  reg obf_b: u1;
+  reg inte2: u1;           // INTE B
+  reg inte4: u1;           // INTE A of a strobed input; INTE 2
+  reg inte6: u1;           // INTE A of a strobed output; INTE 1
   reg wr_last: u1;
+  reg rd_last: u1;
+  reg rd_a: u2;            // the address of the read in progress
+
+  // Group A's mode: 0, 1 or 2.
+  fn mode_a() -> u2 {
+    return mw[6] == 1 ? 2 : (mw[5] == 1 ? 1 : 0);
+  }
+
+  // Port C's bits that the handshake drives, that it reads, and the values it drives.
+  fn hs_out() -> u8 {
+    let ma: u2 = mode_a();
+    let a_bits: u8 = ma == 2 ? 8'b10101000 : (ma == 1 ? (mw[4] == 1 ? 8'b00101000 : 8'b10001000) : 8'h00);
+    let b_bits: u8 = mw[2] == 1 ? 8'b00000011 : 8'h00;
+    return a_bits | b_bits;
+  }
+  fn hs_in() -> u8 {
+    let ma: u2 = mode_a();
+    let a_bits: u8 = ma == 2 ? 8'b01010000 : (ma == 1 ? (mw[4] == 1 ? 8'b00010000 : 8'b01000000) : 8'h00);
+    let b_bits: u8 = mw[2] == 1 ? 8'b00000100 : 8'h00;
+    return a_bits | b_bits;
+  }
+  fn intr_a() -> u1 {
+    let ma: u2 = mode_a();
+    let a_in: u1 = ma == 2 || (ma == 1 && mw[4] == 1);
+    let a_out: u1 = ma == 2 || (ma == 1 && mw[4] == 0);
+    let input: u1 = a_in == 1 && ibf_a == 1 && pc_in[4] == 1 && inte4 == 1 && (rd == 0 || a != 0);
+    let output: u1 = a_out == 1 && obf_a == 0 && pc_in[6] == 1 && inte6 == 1 && (wr == 0 || a != 0);
+    return input | output;
+  }
+  fn intr_b() -> u1 {
+    let input: u1 = mw[2] == 1 && mw[1] == 1 && ibf_b == 1 && pc_in[2] == 1 && inte2 == 1 && (rd == 0 || a != 1);
+    let output: u1 = mw[2] == 1 && mw[1] == 0 && obf_b == 0 && pc_in[2] == 1 && inte2 == 1 && (wr == 0 || a != 1);
+    return input | output;
+  }
+  fn hs_val() -> u8 {
+    let ob_b: u1 = mw[1] == 0 ? ~obf_b : ibf_b;
+    return cat(~obf_a, 1'b0, ibf_a, 1'b0, intr_a(), 1'b0, ob_b, intr_b());
+  }
+  fn inte_val() -> u8 {
+    return cat(1'b0, inte6, 1'b0, inte4, 3'b000, 1'b0) | cat(5'b00000, inte2, 2'b00);
+  }
 
   comb {
-    let cu: u4 = mw[3] == 1 ? pc_in[7:4] : lc[7:4];
-    let cl: u4 = mw[0] == 1 ? pc_in[3:0] : lc[3:0];
-    dout = a == 0 ? (mw[4] == 1 ? pa_in : la) : (a == 1 ? (mw[1] == 1 ? pb_in : lb) : (a == 2 ? cat(cu, cl) : mw));
+    let ma: u2 = mode_a();
+    let out_dir: u8 = cat(mw[3] == 1 ? 4'h0 : 4'hF, mw[0] == 1 ? 4'h0 : 4'hF);
+    let ho: u8 = hs_out();
+    let hi: u8 = hs_in();
+    let io: u8 = ~(ho | hi);
+    let c_io: u8 = (out_dir & lc) | (~out_dir & pc_in);
+    let c_read: u8 = (io & c_io) | (ho & hs_val()) | (hi & inte_val());
+    let a_read: u8 = ma == 2 || (ma == 1 && mw[4] == 1) ? ia : (mw[4] == 1 ? pa_in : la);
+    let b_read: u8 = mw[2] == 1 && mw[1] == 1 ? ib : (mw[1] == 1 ? pb_in : lb);
+    dout = a == 0 ? a_read : (a == 1 ? b_read : (a == 2 ? c_read : mw));
     pa = la;
     pb = lb;
-    pc = lc;
+    pc = (ho & hs_val()) | (~ho & lc);
+    pa_oe = ma == 2 ? ~pc_in[6] : ~mw[4];
+    pb_oe = ~mw[1];
+    pc_oe = ho | (io & out_dir);
     mode = mw;
   }
 
   tick {
+    let ma: u2 = mode_a();
+    let a_in: u1 = ma == 2 || (ma == 1 && mw[4] == 1);
+    let a_out: u1 = ma == 2 || (ma == 1 && mw[4] == 0);
+    let b_in: u1 = mw[2] == 1 && mw[1] == 1;
+    let b_out: u1 = mw[2] == 1 && mw[1] == 0;
+    // Strobes and acknowledges.
+    if a_in == 1 {
+      if pc_in[4] == 0 {
+        ia = pa_in;
+        ibf_a = 1;
+      }
+    }
+    if a_out == 1 {
+      if pc_in[6] == 0 {
+        obf_a = 0;
+      }
+    }
+    if b_in == 1 {
+      if pc_in[2] == 0 {
+        ib = pb_in;
+        ibf_b = 1;
+      }
+    }
+    if b_out == 1 {
+      if pc_in[2] == 0 {
+        obf_b = 0;
+      }
+    }
+    // Reads: IBF clears as a read of a strobed input ends.
+    if rd == 1 && rd_last == 0 {
+      rd_a = a;
+    }
+    if rd == 0 && rd_last == 1 {
+      if rd_a == 0 && a_in == 1 {
+        ibf_a = 0;
+      }
+      if rd_a == 1 && b_in == 1 {
+        ibf_b = 0;
+      }
+    }
+    rd_last = rd;
     if wr == 1 && wr_last == 0 {
       if a == 0 {
         la = din;
+        if a_out == 1 {
+          obf_a = 1;
+        }
       } else if a == 1 {
         lb = din;
+        if b_out == 1 {
+          obf_b = 1;
+        }
       } else if a == 2 {
         lc = din;
       } else if din[7] == 1 {
@@ -55,9 +180,25 @@ component i8255 {
         la = 0;
         lb = 0;
         lc = 0;
+        ia = 0;
+        ib = 0;
+        ibf_a = 0;
+        obf_a = 0;
+        ibf_b = 0;
+        obf_b = 0;
+        inte2 = 0;
+        inte4 = 0;
+        inte6 = 0;
       } else {
         let bit: u8 = 8'd1 << din[3:1];
         lc = din[0] == 1 ? lc | bit : lc & ~bit;
+        if din[3:1] == 2 {
+          inte2 = din[0];
+        } else if din[3:1] == 4 {
+          inte4 = din[0];
+        } else if din[3:1] == 6 {
+          inte6 = din[0];
+        }
       }
     }
     wr_last = wr;
