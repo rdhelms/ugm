@@ -5,7 +5,7 @@
     {
       "id": "htl8255-testbench-sections",
       "subject": "i8255",
-      "statement": "Run as checks/i8255-htl8255.ts describes (the tester process of HTL8255's testbench interpreted by checks/vhdl-tester.ts, one tick of the description at each rising edge of its clock), the 8255 gives every value that the tester asserts in 6 of its 25 sections: the six whose control words set mode 0 (ports A, B and C as outputs and as inputs, port C's bits set and cleared through the control word, port C's halves set apart, port C read, and the section headed \"Test Mode1 Port A/B Input, PCH in, PCL out\", whose control word 8Ah is mode 0). The other 19 sections test the strobed transfers of mode 1 and the bidirectional port of mode 2 (their handshake lines, interrupts and port C's status bits), which this description does not have.",
+      "statement": "Run as checks/i8255-htl8255.ts describes (the tester process of HTL8255's testbench interpreted by checks/vhdl-tester.ts, one tick of the description at each rising edge of its clock), the 8255 gives every value that the tester asserts in 24 of its 25 sections: mode 0 (outputs, inputs, port C's bit set and reset, its halves set apart, and its reads), the strobed inputs and outputs of mode 1 on ports A and B with their interrupts, port A's bidirectional mode 2 with port B in modes 0 and 1, port C's writes leaving the handshake's lines alone, and port C's status reads in modes 1 and 2. The section that fails, \"Test PortA Mode2, PortB Mode1 Input, PortC Output INTA\", asserts INTRA low in mode 2 with INTE 1 set, ACK high and OBF clear, where this description, as the data sheet's condition for INTR reads (and as the tester's own section \"Test PortC Status Read, PortA/B=Mode1 Output, PortC input\" asserts in mode 1), sets it.",
       "evidence": "corpus",
       "source": {
         "name": "HTL8255 (an 8255/82C55-compatible core in VHDL), its testbench",
@@ -21,7 +21,7 @@
       "expect": {
         "unit": "section",
         "total": 25,
-        "passing": 6
+        "passing": 24
       }
     }
   ]
