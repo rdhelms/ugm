@@ -156,8 +156,8 @@ function fixtureInput(history: History | null, arts = [parseArticle('2026-11-27-
   const real = siteInput(join(tmpdir(), 'no-articles-here'));
   const cpu = { id: 'cpu', name: 'A processor', kind: 'processor' as const, maker: 'Maker', year: null, parts: [], games: [{ title: 'Game <X>', machine: null }] };
   return { ...real, catalog: { machines: [...real.catalog.machines, cpu] }, machines: [
-    { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'], parts: {}, template: false }, shelf: 'inspect' },
-    { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [], parts: {}, template: false }, shelf: 'ready' },
+    { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'], parts: {}, template: false, derivedFrom: [] }, shelf: 'inspect' },
+    { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [], parts: {}, template: false, derivedFrom: [] }, shelf: 'ready' },
   ], articles: arts, history };
 }
 
@@ -272,8 +272,11 @@ test('the library\'s shelf for a description follows from what its first root sh
   assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart', optional: false }, { name: 'disk', optional: true }] }, { cart: 1 }), 'ready');
 });
 
-test('an about.json gives a machine\'s name, summary, games, and the machines it is part of, its parts, whether it is a template, and nothing else', () => {
-  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [], parts: {}, template: false });
+test('an about.json gives a machine\'s name, summary, games, and the machines it is part of, its parts, whether it is a template, the works it derives from, and nothing else', () => {
+  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [], parts: {}, template: false, derivedFrom: [] });
+  const d = { name: 'X', url: 'https://x', revision: 'r', licence: 'MIT', notice: 'Copyright X', licenceText: 'licences/x-MIT.txt' };
+  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.', derivedFrom: [d] }, 'f').derivedFrom, [d]);
+  assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', derivedFrom: [{ ...d, notice: '' }] }, 'f'), /derivedFrom/);
   assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.', parts: { c: { name: 'C', about: 'Does.', members: { x: 'X' } } } }, 'f').parts, { c: { name: 'C', about: 'Does.', members: { x: 'X' } } });
   assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', parts: { c: { name: 'C' } } }, 'f'), /parts\.c\.about is not a non-empty string/);
   assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', parts: { c: { name: 'C', about: 'A.', note: 'N' } } }, 'f'), /parts\.c: unknown field "note"/);
