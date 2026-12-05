@@ -70,12 +70,21 @@ component tia {
   reg vdelbl: u1;
   mem hm: u4[5];           // HMxx with D7 inverted: the number of pulses an HMOVE gives (0 to 15)
   // Objects: 0 P0, 1 P1, 2 M0, 3 M1, 4 BL.
-  mem pos: u8[5];          // object clocks since the object's counter was cleared, 0 to 159
-  mem reset_wait: u3[5];   // object clocks until a RESxx clears the counter; 0: none pending
+  // Each object's two-phase clock is a ring of four object clocks (0 H@1, 2 H@2); its counter counts 0 to 39, a step
+  // at each H@2. A RESxx strobe holds the ring in H@1 while it is high and sets a latch; the next H@2 then clears the
+  // counter. The clear, whether from a reset or from the counter's wrap past 39, lasts one count.
+  mem ring: u2[5];
+  mem count: u6[5];
+  mem held: u1[5];         // a RESxx strobe holds the ring now
+  reg res_delay: u9 = 0x1FF; // the object whose RESxx strobe was high in each of the last three half clocks (7: none)
+  mem reset_latch: u1[5];
+  mem clear: u1[5];        // this count is a clear
+  mem clear_last: u1[5];   // the count before was a clear
+  mem start: u1[5];        // players and missiles: this count is a START of a copy
+  mem start_last: u1[5];
   mem scan: u4[2];         // the players' graphics scan counters: the pixel being drawn, 8 when idle
   mem stretch: u2[2];      // object clocks of the current stretched pixel so far
   mem pending: u2[2];      // object clocks until a player's START reaches its scan counter; 0: none
-  mem width_left: u4[5];   // missiles and ball: pixels of the current copy left to draw
   mem moving: u1[5];       // the HMOVE latches: more motion required
   reg hm_count: u4;        // HMOVE's ripple counter
   reg hm_wait: u5;         // half clocks until HMOVE's process starts; 0: none pending
@@ -173,11 +182,6 @@ component tia {
       0x0D => { pf = cat(pf[19:4], d[4], d[5], d[6], d[7]); }
       0x0E => { pf = cat(pf[19:12], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], pf[3:0]); }
       0x0F => { pf = cat(d, pf[11:0]); }
-      0x10 => { reset_wait[0] = 4; }
-      0x11 => { reset_wait[1] = 4; }
-      0x12 => { reset_wait[2] = 4; }
-      0x13 => { reset_wait[3] = 4; }
-      0x14 => { reset_wait[4] = 4; }
       0x1B => { grp_new[0] = d; grp_old[1] = grp_new[1]; }
       0x1C => { grp_new[1] = d; grp_old[0] = grp_new[0]; enabl_old = enabl_new; }
       0x1D => { enam[0] = d[1]; }
@@ -206,32 +210,44 @@ component tia {
   }
 
 
-  // Whether a counter that has just come to `at` starts a copy, by NUSIZ's copies: the close, medium and far copies
-  // start 4 clocks after counts 3, 7 and 15 (the main copy starts at the wrap, which `wrapped` says).
-  fn copy_start(at: u8, n: u3) -> u1 {
+  // Whether the count `c` starts a copy by NUSIZ's copies: the close, medium and far copies start one count after the
+  // decodes of counts 3, 7 and 15 (the main copy starts with the clear that follows the wrap).
+  fn copy_start(c: u6, n: u3) -> u1 {
     let close: u1 = n == 1 || n == 3;
     let medium: u1 = n == 2 || n == 3 || n == 6;
     let far: u1 = n == 4 || n == 6;
-    return (at == 16 && close == 1) || (at == 32 && medium == 1) || (at == 64 && far == 1);
+    return (c == 4 && close == 1) || (c == 8 && medium == 1) || (c == 16 && far == 1);
   }
 
   // One clock of object k.
   proc object_clock(k: u3) {
-    var wrapped: u1 = 0;
-    var cleared: u1 = 0;
-    if reset_wait[k] != 0 {
-      reset_wait[k] = reset_wait[k] - 1;
-      if reset_wait[k] == 0 {
-        pos[k] = 0;
-        cleared = 1;
-      }
-    } else if pos[k] == 159 {
-      pos[k] = 0;
-      wrapped = 1;
-    } else {
-      pos[k] = pos[k] + 1;
+    if held[k] == 1 {
+      ring[k] = 0;
+      return;
     }
-    let at: u8 = pos[k];
+    ring[k] = ring[k] + 1;
+    if ring[k] == 2 {
+      clear_last[k] = clear[k];
+      start_last[k] = start[k];
+      var wrapped: u1 = 0;
+      if reset_latch[k] == 1 {
+        reset_latch[k] = 0;
+        count[k] = 0;
+        clear[k] = 1;
+      } else if count[k] == 39 {
+        count[k] = 0;
+        clear[k] = 1;
+        wrapped = 1;
+      } else {
+        count[k] = count[k] + 1;
+        clear[k] = 0;
+      }
+      if k < 4 {
+        let n: u3 = nusiz[k[0]][2:0];
+        let copies: u3 = k >= 2 && (n == 5 || n == 7) ? 3'd0 : n;
+        start[k] = wrapped == 1 || (k >= 2 || (n != 5 && n != 7)) && copy_start(count[k], copies) == 1;
+      }
+    }
     if k < 2 {
       let i: u1 = k[0];
       let n: u3 = nusiz[i][2:0];
@@ -245,7 +261,7 @@ component tia {
           stretch[i] = stretch[i] + 1;
         }
       }
-      // A START reaches the scan counter one clock later, two for a stretched player.
+      // A START reaches the scan counter one clock after its count begins, two for a stretched player.
       if pending[i] != 0 {
         pending[i] = pending[i] - 1;
         if pending[i] == 0 {
@@ -253,24 +269,8 @@ component tia {
           stretch[i] = 0;
         }
       }
-      if wrapped == 1 || (cleared == 0 && size == 0 && copy_start(at, n) == 1) {
+      if ring[k] == 2 && start[k] == 1 {
         pending[i] = size == 0 ? 2'd1 : 2'd2;
-      }
-    } else if k < 4 {
-      let i: u1 = k[0];
-      let n: u3 = nusiz[i][2:0];
-      if width_left[k] != 0 {
-        width_left[k] = width_left[k] - 1;
-      }
-      if wrapped == 1 || (cleared == 0 && copy_start(at, n == 5 || n == 7 ? 3'd0 : n) == 1) {
-        width_left[k] = 4'd1 << nusiz[i][5:4];
-      }
-    } else {
-      if width_left[4] != 0 {
-        width_left[4] = width_left[4] - 1;
-      }
-      if wrapped == 1 || cleared == 1 {
-        width_left[4] = ball_width();
       }
     }
   }
@@ -279,11 +279,20 @@ component tia {
     return 4'd1 << ctrlpf[5:4];
   }
 
+  // A missile's or the ball's pixel: width 1 is the first clock of its START (the ball's clear), 2 the first two, 4
+  // the count, 8 that count and the next.
+  fn wide(k: u3, s: u1, s_last: u1, w: u2) -> u1 {
+    let r: u2 = ring[k];
+    let first: u1 = r == 2;
+    let two: u1 = r == 2 || r == 3;
+    return w == 0 ? s & first : (w == 1 ? s & two : (w == 2 ? s : s | s_last));
+  }
+
   // Which objects show a pixel now.
   fn pixels() -> u5 {
-    let m0: u1 = width_left[2] != 0 && enam[0] == 1 && resmp[0] == 0;
-    let m1: u1 = width_left[3] != 0 && enam[1] == 1 && resmp[1] == 0;
-    let bl: u1 = width_left[4] != 0 && (vdelbl == 1 ? enabl_old : enabl_new) == 1;
+    let m0: u1 = wide(2, start[2], start_last[2], nusiz[0][5:4]) && enam[0] == 1 && resmp[0] == 0;
+    let m1: u1 = wide(3, start[3], start_last[3], nusiz[1][5:4]) && enam[1] == 1 && resmp[1] == 0;
+    let bl: u1 = wide(4, clear[4], clear_last[4], ctrlpf[5:4]) && (vdelbl == 1 ? enabl_old : enabl_new) == 1;
     return cat(bl, m1, m0, player_pixel(1), player_pixel(0));
   }
 
@@ -326,6 +335,18 @@ component tia {
         if hm[k] == hm_count {
           moving[k] = 0;
         }
+      }
+    }
+    // A RESxx strobe holds its object's ring for as long as it is high, and sets the object's reset latch.
+    let writing: u1 = phi2 == 0 && ((phi2_last == 1 && l_write == 1) || strobe != 0);
+    let res_now: u3 = writing == 1 && l_addr >= 0x10 && l_addr <= 0x14 ? (l_addr - 0x10)[2:0] : 3'd7;
+    let res_seen: u3 = res_delay[8:6];
+    res_delay = cat(res_delay[5:0], res_now);
+    for k: u3 in 0..5 {
+      held[k] = res_seen == k;
+      if held[k] == 1 {
+        reset_latch[k] = 1;
+        ring[k] = 0;
       }
     }
     if clk == 0 {
