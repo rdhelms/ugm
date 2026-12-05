@@ -3,8 +3,8 @@
 //
 // Sources: the YM3812 application manual (its registers, timers and status); the operation of its synthesis as ymfm
 // (https://github.com/aaronsgiles/ymfm, BSD-3-Clause, src/ymfm_opl.cpp and src/ymfm_fm.ipp) gives it from the work of
-// those who read the chip's die, against which test/ym3812.test.ts checks this description sample by sample. The two
-// tables of the chip's ROMs are the published formulas' values (LOGSIN, EXP), which that check also recomputes.
+// those who read the chip's die, against which checks/ym3812-ymfm.ts checks this description sample by sample. The two
+// tables of the chip's ROMs are the published formulas' values (LOGSIN, EXP), which test/ym3812.test.ts recomputes.
 //
 // Bus: on the rise of `wr`, `din` is written to the address register (a0 = 0) or to the register it names (a0 = 1);
 // `dout` is the status (bit 7 an unmasked timer flag is set, bit 6 timer 1's flag, bit 5 timer 2's; bits 2 and 1 read 1).
