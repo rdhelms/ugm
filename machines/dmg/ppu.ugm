@@ -61,6 +61,10 @@ component dmg_ppu(COLOR: u1 = 0) {
   in hdma_write: u1; // with COLOR = 1: the CGB's VRAM DMA writes vram (VBK's bank, hdma_addr) = hdma_data in this tick
   in hdma_addr: u13;
   in hdma_data: u8;
+  // The DMG's OAM corruption bug: what the processor's machine cycle does to OAM in this tick: 0 nothing; 1 a write
+  // (a write to FE00-FEFF, or an increment or decrement of a register whose value is in FE00-FEFF); 2 a read of
+  // FE00-FEFF; 3 a read of FE00-FEFF together with an increment or decrement in that range.
+  in oam_bug: u2;
   out hblank_start: u1; // 1 in the first tick of mode 0 in lines 0..143
   out dma_vram_data: u8;
   out rdata: u8;
@@ -72,6 +76,7 @@ component dmg_ppu(COLOR: u1 = 0) {
   mem bg_colours: u8[64]; // COLOR = 1: the background palettes, 2 bytes (RGB555, low byte first) a colour
   mem obj_colours: u8[64]; // COLOR = 1: the object palettes
   mem oam: u8[160];
+  const OAM_BUG_ROW: u5 = 1; // the row the OAM corruption bug acts on, after the row dot / 4
   mem screen: u24[23040]; // 160 x 144 pixels, 0xRRGGBB
 
   // The four shades of the DMG's screen, from lightest (0) to darkest (3).
@@ -309,11 +314,51 @@ component dmg_ppu(COLOR: u1 = 0) {
     if dma_write == 1 && dma_index < 160 {
       oam[dma_index] = dma_data;
     }
+    if COLOR == 0 && lcdc[7] == 1 && mode == SCAN && oam_bug != 0 {
+      corrupt_oam(dot[6:2] + OAM_BUG_ROW, oam_bug);
+    }
     if hdma_write == 1 && vram_writable() == 1 {
       vram[vram_at(vbk, hdma_addr)] = hdma_data;
     }
     if lcdc[7] == 1 {
       run_dot();
+    }
+  }
+
+  // ----- the OAM corruption bug (Pan Docs, "OAM Corruption Bug") -----
+
+  // Rows of OAM are 8 bytes; the scan reads one row each machine cycle. The patterns combine bytes bitwise, so they
+  // apply to each byte of a 16-bit word alike.
+  proc corrupt_oam(row: u5, kind: u2) {
+    if row != 0 && row < 20 {
+      let r: u8 = zext(row, 8) * 8;
+      let p: u8 = r - 8;
+      if kind == 3 && row >= 4 && row < 19 {
+        // read during increase or decrease: the preceding row's first word is replaced, and the preceding row is
+        // copied to this row and to the row before it
+        let q: u8 = r - 16;
+        for i: u2 in 0..2 {
+          let a: u8 = oam[q + zext(i, 8)];
+          let b: u8 = oam[p + zext(i, 8)];
+          let c: u8 = oam[r + zext(i, 8)];
+          let d: u8 = oam[p + 4 + zext(i, 8)];
+          oam[p + zext(i, 8)] = (b & (a | c | d)) | (a & c & d);
+        }
+        for i: u4 in 0..8 {
+          oam[r + zext(i, 8)] = oam[p + zext(i, 8)];
+          oam[q + zext(i, 8)] = oam[p + zext(i, 8)];
+        }
+      }
+      // a write, or a read: the first word from this row's and the preceding row's, the rest from the preceding row
+      for i: u2 in 0..2 {
+        let a: u8 = oam[r + zext(i, 8)];
+        let b: u8 = oam[p + zext(i, 8)];
+        let c: u8 = oam[p + 4 + zext(i, 8)];
+        oam[r + zext(i, 8)] = kind == 1 ? ((a ^ c) & (b ^ c)) ^ c : b | (a & c);
+      }
+      for i: u4 in 2..8 {
+        oam[r + zext(i, 8)] = oam[p + zext(i, 8)];
+      }
     }
   }
 

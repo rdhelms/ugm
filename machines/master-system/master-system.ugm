@@ -38,7 +38,7 @@ component master_system {
   reg io_control: u8 = 0xFF;
 
   host clock main(ticks = 3579545);
-  host video screen(memory = vdp.screen, width = 256, height = 192, frame = vdp.frame, pixel_shape = [8, 7]);
+  host video screen(memory = vdp.core.screen, width = 256, height = 192, frame = vdp.frame, pixel_shape = [8, 7]);
   host audio sound(samples = 3579545, seconds = 16, strobe = vdp.strobe, channels = [vdp.level]);
   host media cartridge(memory = rom);
   host save battery(memory = cart_ram);
