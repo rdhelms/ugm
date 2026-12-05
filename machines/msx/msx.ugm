@@ -1,0 +1,149 @@
+// An MSX1 computer (NTSC): a Z80 (machines/z80), a TMS9918A video display processor (machines/tms9918 with SEGA =
+// 0), an AY-3-8910 sound generator (machines/ay38910) and an 8255 PPI (machines/i8255), with the MSX standard's
+// slots, keyboard matrix and joystick ports. The processor runs at 3 579 545 Hz and the sound generator at half that.
+//
+// Sources: the MSX Technical Data Book (ASCII, 1983) as the MSX Assembly Page (map.grauw.nl) and the MSX
+// Resource Center's wiki give it ("Slots", "I/O ports", "Keyboard matrices", "PSG", "PPI"), and MAME's msx.cpp
+// (BSD-3-Clause, revision mame0270) where they leave a choice open.
+//
+// - Slots: the 64 KiB address space is 4 pages of 16 KiB, and each page shows one of 4 primary slots, chosen by 2
+//   bits of the PPI's port A (bits 1..0 page 0, ..., bits 7..6 page 3). A primary slot in EXPANDED (bit n for slot
+//   n) holds 4 secondary slots, chosen for each page by the 2 bits of its own secondary slot register, which a write
+//   to 0xFFFF sets while page 3 shows that primary slot, and which a read of 0xFFFF then gives inverted (msx_slots).
+//   This machine: slot 0 the firmware (32 KiB main ROM at 0x0000-0x7FFF, 16 KiB at 0x8000-0xBFFF: C-BIOS's logo
+//   ROM), slot 1 a cartridge (up to 32 KiB, at 0x4000-0xBFFF), slot 2 empty, slot 3 expanded with 64 KiB of RAM in
+//   secondary slot 0. Reads of nothing give 0xFF.
+// - Ports: 0x98 and 0x99 the VDP's data and control ports; 0xA0 the PSG's address, 0xA1 its data (a write), 0xA2
+//   its data (a read); 0xA8-0xAB the PPI's ports A, B, C and control. The PPI: port A selects the primary slots; port
+//   B reads the keyboard row that port C bits 3..0 name (0 meaning held); port C bit 4 drives the cassette motor (0:
+//   on), bit 5 the cassette output, bit 6 the CAPS lamp, bit 7 the key click.
+// - The PSG's port A reads the joystick that port B bit 6 chooses (0: port 1) in bits 0..5 (up, down, left, right,
+//   trigger A, trigger B; 0 meaning held), 1 in bit 6 (the keyboard's layout) and 1 in bit 7 (the cassette input).
+// - Keyboard: 11 rows of 8 keys (KEYMAP gives each key's character); `keys` bit 8 * row + column, 1 meaning held.
+// - Interrupts: the VDP's interrupt output drives INT; NMI is not driven.
+//
+// Not described: the wait state that MSX machines add to each M1 cycle (the Z80 description has no WAIT input);
+// the cassette; the printer port; cartridges with mappers; the key click's sound.
+component msx(EXPANDED: u4 = 8) {
+  in keys: u88;       // 1: held
+  in joy1: u6;        // 1: held. Bits 0..5 up, down, left, right, trigger A, trigger B
+  in joy2: u6;
+
+  // The character of each key of the international layout, row by row: row 6 holds SHIFT, CTRL, GRAPH, CAPS, CODE,
+  // F1, F2, F3; row 7 F4, F5, ESC, TAB, STOP, BS, SELECT, RETURN; row 8 SPACE, HOME, INS, DEL and the cursor keys;
+  // rows 9 and 10 the numeric keypad's (not on every machine).
+  const KEYMAP: u8[88] = ["01234567", "89-=", 92, "[];", 39, "`,./", 0, "ab", "cdefghij", "klmnopqr", "stuvwxyz",
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 9, 0, 8, 0, 13, 32, 0, 0, 127, 0, 0, 0, 0,
+    "*+/01234", "56789-,."];
+
+  inst cpu: z80;
+  inst vdp: tms9918;
+  inst psg: ay38910;
+  inst ppi: i8255;
+  inst slots: msx_slots(EXPANDED = EXPANDED);
+  mem firmware: u8[49152];
+  mem cartridge: u8[32768];
+  mem ram: u8[65536];
+
+  reg half: u1;       // the sound generator's clock: every other tick
+
+  host clock main(ticks = 3579545);
+  host video screen(memory = vdp.screen, width = 256, height = 192, frame = vdp.frame, pixel_shape = [8, 7]);
+  host audio sound(samples = 3579545, seconds = 16, strobe = psg.strobe, channels = [psg.level]);
+  host media firmware(memory = firmware);
+  host media cartridge(memory = cartridge, optional = 1);
+  host keyboard typing(input = keys, chars = msx.KEYMAP);
+  host pad joystick1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["A", "B"]);
+  host pad joystick2(input = joy2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["A", "B"]);
+
+  comb {
+    let a: u16 = cpu.addr;
+    let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
+    let port: u8 = a[7:0];
+
+    vdp.mode = a[0];
+    vdp.rd = io && cpu.rd && port[7:1] == 0x4C;
+    vdp.wr = io && cpu.wr && port[7:1] == 0x4C;
+    vdp.din = cpu.data;
+    vdp.th = 0;
+
+    psg.clock = half;
+    psg.latch = io && cpu.wr && port == 0xA0;
+    psg.wr = io && cpu.wr && port == 0xA1;
+    psg.din = cpu.data;
+    let joy: u6 = psg.pb[6] == 0 ? joy1 : joy2;
+    psg.pa_in = cat(2'b11, ~joy);
+    psg.pb_in = 0xFF;
+
+    ppi.a = port[1:0];
+    ppi.rd = io && cpu.rd && port[7:2] == 0x2A;
+    ppi.wr = io && cpu.wr && port[7:2] == 0x2A;
+    ppi.din = cpu.data;
+    ppi.pa_in = 0xFF;
+    let row: u4 = ppi.pc[3:0];
+    let held: u8 = row > 10 ? 8'h00 : (keys >> cat(row, 3'b000))[7:0];
+    ppi.pb_in = ~held;
+    ppi.pc_in = 0xFF;
+
+    slots.addr = a;
+    slots.primary = ppi.pa_oe == 1 ? ppi.pa : 8'h00;
+    slots.wr = cpu.mreq == 1 && cpu.wr == 1;
+    slots.din = cpu.data;
+
+    cpu.int = vdp.int;
+    cpu.nmi = 0;
+    cpu.clock_enable = 1;
+
+    let page: u2 = a[15:14];
+    let s: u2 = slots.slot;
+    let firmware_byte: u8 = page == 3 ? 8'hFF : firmware[cat(page, a[13:0])];
+    let cartridge_byte: u8 = page == 1 || page == 2 ? cartridge[cat(page[1], a[13:0])] : 8'hFF;
+    let ram_byte: u8 = slots.sub == 0 ? ram[a] : 8'hFF;
+    let memory: u8 = slots.register == 1 ? slots.dout : s == 0 ? firmware_byte : s == 1 ? cartridge_byte : s == 3 ? ram_byte : 8'hFF;
+    let in_byte: u8 = vdp.rd == 1 ? vdp.dout : port == 0xA2 ? psg.dout : ppi.rd == 1 ? ppi.dout : 8'hFF;
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? 8'hFF : in_byte) : memory;
+  }
+
+  tick {
+    half = !half;
+    let a: u16 = cpu.addr;
+    if cpu.mreq == 1 && cpu.wr == 1 && slots.register == 0 && slots.slot == 3 && slots.sub == 0 {
+      ram[a] = cpu.data;
+    }
+  }
+}
+
+// The MSX standard's slots: which primary slot (`slot`) and, where it is expanded, which secondary slot (`sub`) the
+// page of `addr` shows, from the primary slot register (`primary`, 2 bits a page) and each expanded primary slot's
+// secondary slot register. Primary slot n is expanded when bit n of EXPANDED is 1. While page 3 shows an expanded
+// primary slot, address 0xFFFF is its secondary slot register: a write (`wr`, with `din`) sets it, a read gives it
+// inverted (`dout`), and `register` is 1 so that the slot's own memory is neither read nor written there.
+component msx_slots(EXPANDED: u4 = 0) {
+  in addr: u16;
+  in primary: u8;
+  in wr: u1;
+  in din: u8;
+  out slot: u2;
+  out sub: u2;
+  out register: u1;
+  out dout: u8;
+
+  mem secondary: u8[4];
+
+  comb {
+    let page: u2 = addr[15:14];
+    let p: u2 = (primary >> cat(page, 1'b0))[1:0];
+    slot = p;
+    let expanded: u1 = (EXPANDED >> p)[0];
+    sub = expanded == 1 ? (secondary[p] >> cat(page, 1'b0))[1:0] : 2'd0;
+    let p3: u2 = primary[7:6];
+    register = addr == 0xFFFF && (EXPANDED >> p3)[0] == 1;
+    dout = ~secondary[p3];
+  }
+
+  tick {
+    if wr == 1 && register == 1 {
+      secondary[primary[7:6]] = din;
+    }
+  }
+}
