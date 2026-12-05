@@ -5,7 +5,7 @@
 // "Power Up Sequence") and Gekkio's "Game Boy: Complete Technical Reference".
 //
 // One tick is one dot: 4 194 304 per second. A machine cycle of the processor spans the ticks of phases 1, 2, 3
-// and 0: its write takes effect in the tick of phase 3, and it completes the cycle (and takes what it read) in the
+// and 0: its write takes effect in the tick of phase 3 (on the DMG, a write to the PPU's registers in phase 1), and it completes the cycle (and takes what it read) in the
 // tick of phase 0, from the state that the hardware has reached by then. The power-on state is the one that the DMG's boot program leaves when it
 // jumps to the cartridge at 0x0100 (registers A F B C D E H L SP = 01 B0 00 13 00 D8 01 4D FFFE, and the I/O
 // registers given by the Pan Docs). The boot program checks the cartridge's logo and checksum; this description
@@ -216,7 +216,11 @@ component game_boy(COLOR: u1 = 0) {
 
     ppu.addr = cpu.addr;
     ppu.wdata = cpu.data;
-    ppu.write = cpu_write == 1 && (cpu.addr[15:13] == 4 || cpu.addr[15:8] == 0xFE || ppu_register(cpu.addr) == 1);
+    // a write to the PPU's registers takes effect in phase 1 on the DMG and in phase 3 on the CGB (as the Mealybug
+    // Tearoom Tests' notes give it: "Writes will take effect immediately on the DMG. On CGB and AGB devices, writes
+    // appear to take effect 2 T-cycles later"); a write to VRAM or OAM in phase 3 on both
+    ppu.write = cpu.wr == 1 && copying == 0 && ((phase == 3 && (cpu.addr[15:13] == 4 || cpu.addr[15:8] == 0xFE))
+      || (phase == (COLOR == 1 ? 3 : 1) && ppu_register(cpu.addr) == 1));
     ppu.dma_active = dma_active;
     ppu.dma_write = dma_active == 1 && ce == 1;
     ppu.dma_index = dma_index;
