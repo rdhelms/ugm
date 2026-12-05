@@ -42,16 +42,17 @@ test('every name has exactly one part of n, and parts are named i/n', () => {
   assert.equal(selectedPart(undefined), null);
   assert.equal(selectedPart(''), null);
   assert.deepEqual(selectedPart('3/7'), { part: 3, of: 7 });
+  assert.equal(selectedPart('measured'), 'measured');
   for (const bad of ['0/3', '4/3', '1/0', '1', 'a/b', '1/2/3']) assert.throws(() => selectedPart(bad), /UGM_PART/);
 });
 
-test('CI runs each part of the division once, and npm test runs every test', () => {
+test('CI runs each part of the division once, and the tests that measure speed once, and npm test runs every test', () => {
   const ci = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
   const parts = /^\s*part: \[([\d, ]+)\]\s*$/m.exec(ci);
   assert.ok(parts, 'ci.yml has no matrix of parts');
   const list = parts[1].split(',').map((x) => Number(x.trim()));
   const env = [...ci.matchAll(/UGM_PART: (.*)$/gm)].map((m) => m[1].trim());
-  assert.deepEqual(env, [`\${{ matrix.part }}/${list.length}`], 'ci.yml sets UGM_PART other than as matrix.part of the parts');
+  assert.deepEqual(env.sort(), [`\${{ matrix.part }}/${list.length}`, 'measured'].sort(), 'ci.yml sets UGM_PART other than as matrix.part of the parts and once as measured');
   assert.deepEqual(list, Array.from({ length: list.length }, (_, i) => i + 1));
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
   assert.ok(!pkg.scripts.test.includes('UGM_PART'), 'npm test selects a part');

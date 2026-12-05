@@ -2,7 +2,8 @@
 // claim; and every check, rerun here, gives exactly the result its claim states. Results are written as data to
 // .cache/evidence/<check>.json and their per-unit counts are reported in the test output. A check that reads a
 // person's own copy is rerun only when this host holds the copy (UGM_OWN_COPIES); otherwise its recorded run in
-// runs.json is judged (test/owned.ts).
+// runs.json is judged (test/owned.ts). Any other check is rerun only when its code or a file it read has changed since
+// its kept run (test/kept.ts); UGM_RERUN=all reruns every one.
 
 import type { TestContext } from 'node:test';
 import { test } from './part.ts';
@@ -12,7 +13,8 @@ import { join } from 'node:path';
 import { judge, judgedByShares, judgeShare, parseClaims, passingItems, runBasis, shareOf, type Check, type CheckResult, type Claims, type Verdict } from '../src/evidence.ts';
 import { CHECKS } from '../checks/index.ts';
 import { nodeEnv } from './corpus.ts';
-import { outcome, recording } from './owned.ts';
+import { outcome, recording, type Outcome } from './owned.ts';
+import { codeHash, forced, keep, keptRun, reading } from './kept.ts';
 import { machineSources, root } from './load.ts';
 import { elaborate } from '../src/index.ts';
 
@@ -162,7 +164,19 @@ for (const checks of runs.values()) {
 async function rerun(t: TestContext, check: Check, division?: { slice: number; slices: number }): Promise<void> {
   const units = division ? await check.divide!.units(nodeEnv) : undefined;
   const share = units && division ? shareOf(units, division.slice, division.slices) : undefined;
-  const o = await outcome(check, nodeEnv, join(root, 'machines'), runBasis(machineSources(check.machine)), recording, share);
+  const name = division ? `${check.id}.share-${division.slice}-of-${division.slices}` : check.id;
+  // A check that reads no person's own copy runs only when an input of its kept run has changed (test/kept.ts).
+  const code = check.own ? null : await codeHash(check);
+  const kept = code !== null && !forced(check.id) ? await keptRun(name, code, share ?? null, nodeEnv) : null;
+  let o: Outcome;
+  if (kept) {
+    o = { obtained: { by: 'rerun' }, result: kept.result, problem: null };
+    t.diagnostic(`${check.id}: the result of its kept run, whose code and every one of whose ${kept.inputs.length} files are unchanged (UGM_RERUN=${check.id} reruns it)`);
+  } else {
+    const r = reading(nodeEnv);
+    o = await outcome(check, r.env, join(root, 'machines'), runBasis(machineSources(check.machine)), recording, share);
+    if (code !== null) keep(name, { code, units: share ? [...share] : null, inputs: r.inputs, result: o.result });
+  }
   assert.equal(o.problem, null, `${check.id}: ${o.problem}`);
   const r = o.result;
   assert.equal(r.check, check.id);
@@ -171,7 +185,6 @@ async function rerun(t: TestContext, check: Check, division?: { slice: number; s
     t.diagnostic(`${check.id}: judged by its recorded run, ${o.obtained.current ? 'which is current' : 'which was made on an earlier description'}: this host holds no copy of ${names}`);
   } else {
     mkdirSync(join(root, '.cache', 'evidence'), { recursive: true });
-    const name = division ? `${check.id}.share-${division.slice}-of-${division.slices}` : check.id;
     writeFileSync(join(root, '.cache', 'evidence', `${name}.json`), JSON.stringify(r, null, 1));
   }
   const cases = r.items.reduce((n, i) => n + i.passed, 0);
@@ -183,7 +196,7 @@ async function rerun(t: TestContext, check: Check, division?: { slice: number; s
   }
   t.diagnostic('');
   for (const i of r.items) for (const f of i.failures) t.diagnostic(`  ${i.id} ${f}`);
-  if (o.obtained.by === 'rerun' && (!division || division.slice === 1)) for (const note of (await check.notes?.(nodeEnv, share)) ?? []) t.diagnostic(`${check.id}: ${note}`);
+  if (!kept && o.obtained.by === 'rerun' && (!division || division.slice === 1)) for (const note of (await check.notes?.(nodeEnv, share)) ?? []) t.diagnostic(`${check.id}: ${note}`);
   if (units && share) holds(t, judgeShare(claimsOfCheck(check.id), check, units, share, r));
   else holds(t, judge(claimsOfCheck(check.id), [check], new Map([[check.id, r]])));
 }

@@ -1547,14 +1547,14 @@ async function nodeSession(files: FolderFile[], command: string, name = 'A DOS g
   return s;
 }
 
-// Steps the page's machine `ticks` ticks (a part of a tick runs as a whole one, as Session.run runs it). One step
-// runs for at most the worker's time budget, so the page steps until it has run them all.
+// Steps the page's machine `ticks` ticks (a part of a tick runs as a whole one, as Session.run runs it). The worker
+// runs a step in turns, reporting its tick after each, so the page waits while the tick goes on rising to the target.
 const step = async (page: Page, ticks: number) => {
   const target = (await tickOf(page)) + Math.ceil(ticks);
+  await page.fill('#step-ticks', String(target - (await tickOf(page))));
+  await page.click('#step');
   for (let at = await tickOf(page); at < target; at = await tickOf(page)) {
-    await page.fill('#step-ticks', String(target - at));
-    await page.click('#step');
-    await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at);
+    await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at, { polling: 100 });
   }
   assert.equal(await tickOf(page), target);
 };
@@ -2185,12 +2185,12 @@ describe('a DOS game with the mouse, set up in the page', () => {
     // presses nothing else.
     const pageStep = async (ticks: number) => {
       const target = (await tickOf(page)) + Math.ceil(ticks);
+      await page.evaluate((n) => {
+        (document.getElementById('step-ticks') as HTMLInputElement).value = String(n);
+        document.getElementById('step')!.click();
+      }, Math.ceil(ticks));
       for (let at = await tickOf(page); at < target; at = await tickOf(page)) {
-        await page.evaluate((n) => {
-          (document.getElementById('step-ticks') as HTMLInputElement).value = String(n);
-          document.getElementById('step')!.click();
-        }, target - at);
-        await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at);
+        await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, at, { polling: 100 });
       }
     };
     const both = async (ticks: number) => {

@@ -1,18 +1,25 @@
 # Runs every check on each push and pull request, and deploys the site that the checks built to Cloudflare Pages:
 # from main to https://ugm.daventry.io, from any other branch to a preview address.
 #
-# Two kinds of job check a commit. The quick job runs the quick check, `npm run check`, which a session also runs before
-# every push (a few minutes on one host): the type check, the build, the checks of what the site publishes (its pages,
-# its licences and its catalog), and every root of every machine on every tier (test/roots.test.ts). The test jobs run
-# every check, each job on its own runner and each one part of the tests (test/part.ts says which tests a part holds),
-# the long evidence runs among them. The site deploys once the quick job passes, without waiting for the test jobs; a
-# test job that fails still fails the run, on main as on any branch. A commit is checked once: when main receives a
-# commit that a run on another branch has already checked, main deploys the site that run built.
+# Three kinds of job check a commit. The quick job runs the quick check, `npm run check`, which a session also runs
+# before every push (a few minutes on one host): the type check, the build, the checks of what the site publishes (its
+# pages, its licences and its catalog), and every root of every machine on every tier (test/roots.test.ts). The test
+# jobs run every other check too, each job on its own runner and each one part of the tests (test/part.ts says which
+# tests a part holds), the long evidence runs among them. The measured job runs the tests that measure speed
+# (UGM_PART=measured), alone on its runner, so that no other test slows them or waits for them. The site deploys once
+# the quick job passes, without waiting for the other jobs; a job that fails still fails the run, on main as on any
+# branch. A commit is checked once: when main receives a commit that a run on another branch has already checked, main
+# deploys the site that run built.
 name: checks
 
+# Every night, and when run by hand, every check of main runs from scratch, whatever runs are kept (UGM_RERUN=all);
+# such a run deploys nothing.
 on:
   push:
   pull_request:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -98,10 +105,47 @@ jobs:
             .cache/served
           key: corpus-${{ hashFiles('checks/**', 'machines/*/claims.json', 'machines/*/setups.json') }}
           restore-keys: corpus-
+      # The kept runs of the checks (test/kept.ts): a check whose code and files are those of its kept run is not rerun.
+      # Each run of a part keeps what it ran for the next run of that part.
+      - uses: actions/cache@v4
+        with:
+          path: .cache/kept
+          key: kept-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: kept-${{ matrix.part }}-
       # `npm test`, running only the tests of this part.
       - run: npm test
         env:
           UGM_PART: ${{ matrix.part }}/10
+          UGM_RERUN: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'all' || '' }}
+
+  measured:
+    needs: checked
+    if: needs.checked.outputs.run == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the progress page is built from the history of every claims.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chromium
+      # Corpora that checks fetch name fixed revisions, so a cached copy is valid for ever (src/evidence.ts); the files
+      # of served media that the build fetches are each pinned by SHA-256 (web/setup.ts), so they are too.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .cache/fetch
+            .cache/served
+          key: corpus-${{ hashFiles('checks/**', 'machines/*/claims.json', 'machines/*/setups.json') }}
+          restore-keys: corpus-
+      # `npm test`, running only the tests that measure speed.
+      - run: npm test
+        env:
+          UGM_PART: measured
 
   # A branch other than main: deploy to its preview address once the quick job passes.
   preview:

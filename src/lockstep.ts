@@ -29,7 +29,14 @@ export type LockstepOptions = {
   start?: Uint8Array; // an encoded state of the Design (state.ts) that both runs start from (default: the initial state)
 };
 
-type Point = { a: SessionSnapshot; b: SessionSnapshot; tick: number };
+// Where a bisection starts: both runs' snapshots at `tick`, taken before the input events of that tick, which are
+// applied again after each restore (so that no snapshot is taken after the events, when the runs then agree).
+type Point = { a: SessionSnapshot; b: SessionSnapshot; tick: number; events: readonly InputEvent[] };
+
+function apply(s: Session, e: InputEvent): void {
+  if (e.kind === 'input') s.setInput(e.name, e.value);
+  else s.load(e.name, e.bytes);
+}
 
 export function lockstep(design: Design, candidate: Tier, log: readonly InputEvent[], ticks: number, options: LockstepOptions = {}): Divergence | null {
   const [ta, tb] = options.tiers ?? [interpreter, candidate];
@@ -45,18 +52,14 @@ export function lockstep(design: Design, candidate: Tier, log: readonly InputEve
   let t = 0;
   while (t < ticks) {
     const events = k;
+    const from: Point = { a: { tick: t, logLength: a.log.length, state: c.a }, b: { tick: t, logLength: b.log.length, state: c.b }, tick: t, events: [] };
     for (; k < log.length && log[k].tick <= t; k++) {
       const e = log[k];
       if (e.tick < t) throw new Error('log events are not in tick order');
-      for (const s of [a, b]) {
-        if (e.kind === 'input') s.setInput(e.name, e.value);
-        else s.load(e.name, e.bytes);
-      }
+      apply(a, e);
+      apply(b, e);
     }
-    // The states just compared are the snapshots to bisect from, unless events have changed them since.
-    const from: Point = k === events
-      ? { a: { tick: t, logLength: a.log.length, state: c.a }, b: { tick: t, logLength: b.log.length, state: c.b }, tick: t }
-      : { a: a.snapshot(), b: b.snapshot(), tick: t };
+    from.events = log.slice(events, k);
     const next = Math.min(t + every, ticks, k < log.length ? Math.max(log[k].tick, t + 1) : Infinity);
     const oa = a.run(next - t);
     const ob = b.run(next - t);
@@ -127,9 +130,16 @@ function sameBytes(x: Uint8Array, y: Uint8Array): boolean {
 
 // The runs agree after from.tick ticks and disagree after hi ticks, with no input events in between.
 function bisect(design: Design, a: Session, b: Session, from: Point, hi: number): Divergence {
-  const probe = (n: number): string[] | null => {
+  const back = (): void => {
     a.restore(from.a);
     b.restore(from.b);
+    for (const e of from.events) {
+      apply(a, e);
+      apply(b, e);
+    }
+  };
+  const probe = (n: number): string[] | null => {
+    back();
     const oa = a.run(n - from.tick);
     const ob = b.run(n - from.tick);
     return compare(design, a, b, oa, ob, true).differences;
@@ -140,8 +150,7 @@ function bisect(design: Design, a: Session, b: Session, from: Point, hi: number)
     if (probe(mid)) hi = mid;
     else lo = mid;
   }
-  a.restore(from.a);
-  b.restore(from.b);
+  back();
   a.run(lo - from.tick);
   b.run(lo - from.tick);
   const agreed = encodeState(a.machine);

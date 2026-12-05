@@ -42,6 +42,9 @@ let kept = new Map<string, Uint32Array | string>();
 let keepMedia = true;
 let measured = { wall: 0, tick: 0, rate: 0 };
 let timer: ReturnType<typeof setTimeout> | null = null;
+// A step of a number of ticks that is still running: it runs in turns of at most BUDGET_MS, yielding to messages
+// between them, until it has run them all or something else stops it (pause, run, or another session).
+let stepping: { session: Session; left: number } | null = null;
 // Each change of an input holds for at least one video frame (one tick, for a description without video), so that a
 // key pressed and released between two frames is seen: a change of an input that has already changed since the
 // last frame waits in `queued`, in order, until a frame has passed.
@@ -312,7 +315,31 @@ function pace(): void {
   timer = setTimeout(pace, rate === null ? 0 : 4);
 }
 
+function stepMore(): void {
+  timer = null;
+  const st = stepping;
+  if (!st || st.session !== session) {
+    stepping = null;
+    return;
+  }
+  const before = st.session.tick;
+  advance(st.left, false, false);
+  st.left -= st.session.tick - before;
+  if (st.left > 0) {
+    timer = setTimeout(stepMore, 0);
+    return status();
+  }
+  stepping = null;
+  checkSave();
+  status();
+}
+
 function resume(): void {
+  if (stepping) {
+    stepping = null;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  }
   if (running || !session) return;
   running = true;
   paceWall = performance.now();
@@ -324,6 +351,7 @@ function resume(): void {
 
 function pause(): void {
   running = false;
+  stepping = null;
   if (timer !== null) clearTimeout(timer);
   timer = null;
   measured.rate = 0;
@@ -486,9 +514,13 @@ async function handle(m: ToRunner): Promise<void> {
         return pause();
       case 'step':
         pause();
-        advance(m.ticks, m.untilFrame, false);
-        checkSave();
-        return status();
+        if (m.untilFrame) {
+          advance(m.ticks, true, false);
+          checkSave();
+          return status();
+        }
+        stepping = { session: session!, left: m.ticks };
+        return stepMore();
       case 'speed':
         speed = m.factor;
         paceWall = performance.now();
