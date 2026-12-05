@@ -681,8 +681,9 @@ async function renderSetup(): Promise<void> {
   const choiceRow = all.setups.length < 2 ? [] : [make('p', { className: 'row' }, make('label', { className: 'field' }, 'Set up to play', choice))];
   // What the person does comes first: their folder, the command, any file they supply, and Start. What UGM brings
   // (served and made media, with their licences and sources) and how it fits together follow, named in the summary.
-  const needed = files.filter((li) => li.dataset.kept === 'false');
-  const provided = files.filter((li) => li.dataset.kept !== 'false');
+  // A file the person gives (a cartridge, say) is theirs, kept or not, so it stays with what they do.
+  const needed = files.filter((li) => li.dataset.kept === 'false' || li.dataset.given !== undefined);
+  const provided = files.filter((li) => !needed.includes(li));
   const names = provided.map((li) => li.querySelector('strong')?.textContent ?? '').filter((n) => n !== '');
   const details = make('details', { className: 'setup-details' },
     make('summary', {}, names.length > 0 ? `What UGM provides with this page: ${series(names)}, with their licences and sources` : 'How it works'),
