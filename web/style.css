@@ -425,6 +425,8 @@ body.technical #screens figcaption { margin-top: 8px; color: rgba(255, 255, 255,
 /* What the machine needs before it can run, over its screens. */
 .stage { position: relative; }
 .stage:has(.needs:not([hidden])) { min-height: 240px; }
+/* While a machine needs a file, its request is all the stage shows: the screens it cannot yet draw keep their place. */
+.stage:has(.needs:not([hidden])) #screens { visibility: hidden; }
 .needs { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100% - 24px)); display: flex; flex-direction: column; align-items: center; gap: 14px; margin: 0; padding: 20px; border-radius: var(--radius); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-lift); font-size: 15px; text-align: center; }
 .hint { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; margin: 0 0 20px; color: var(--muted); font-size: 13px; }
 .hint span { display: inline-flex; align-items: center; gap: 4px; }

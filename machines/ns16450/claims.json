@@ -1,5 +1,28 @@
 {
   "machine": "ns16450",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "uart16750-stimulus-16450-sections",
+      "subject": "ns16450",
+      "statement": "Played as checks/ns16450-uart16750.ts describes (register writes, reads and waits on the testbench's time, the crystal at its 1.85 MHz), the NS16450 gives every value that UART16750's stimulus file states for its reads in 261 of the 262 sections, up to the first that enables the FIFO, that hold a read: the registers after reset, local loopback, the divisor latch at 115 200 baud, interrupt enabling, the modem control lines through loopback, interrupt priorities, and, for each of the 64 line control values 00h to 3Fh, a single byte, ten bytes, an overrun and a break. The section that fails is the registers after reset: the file states 0Fh for MSR (all four change bits set), where this description, as National's data sheet gives it, resets them to 0. The sections after the first that enables the FIFO (FIFOs, the 64-byte FIFO and automatic flow control, which the 16450 lacks) are not played.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UART16750 (a 16550/16750-compatible UART core), its stimulus file and testbench",
+        "url": "https://github.com/andkae/uart16750/tree/1e379013f6fa74b27bf700c5fac0f327f090cba0/sim/rtl_sim",
+        "revision": "1e379013f6fa74b27bf700c5fac0f327f090cba0",
+        "licence": "BSD-3-Clause",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/andkae/uart16750/blob/1e379013f6fa74b27bf700c5fac0f327f090cba0/README.md"
+        }
+      },
+      "check": "ns16450-uart16750",
+      "expect": {
+        "unit": "section",
+        "total": 262,
+        "passing": 261
+      }
+    }
+  ]
 }

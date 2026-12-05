@@ -146,6 +146,8 @@ component xt_board {
     pic.wr = iow && in_range(p, 0x20, 0x3F);
     pic.din = d;
     pic.inta = cpu.inta;
+    pic.sp = 1;              // SP/EN tied high: the only 8259A, a master
+    pic.cas_in = 0;
     pic.ir = cat(card_irq[7], fdc.irq | card_irq[6], card_irq[5:2], kfull, pit.outs[0]);
 
     pit.a = p[1:0];
