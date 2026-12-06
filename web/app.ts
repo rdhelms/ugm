@@ -401,7 +401,8 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       return showRoots(m.roots, null);
     case 'error':
       if (work) showCheck({ error: m.message, at: m.at, ok: '' });
-      return showError(m.message);
+      showError(m.message);
+      return viewBack();
     case 'frame': {
       const ctx = screens.get(m.name);
       if (!ctx) return;
@@ -431,7 +432,11 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       if (opened) void keepWritten(opened, m.name, m.bytes).then(renderContent);
       return;
     case 'view':
-      return renderView(m.view);
+      renderView(m.view);
+      return viewBack();
+    case 'recording':
+      if (opened) download(`${slug(opened.root)}.inputs.json`, JSON.stringify(m.recording, null, 1) + '\n', 'application/json');
+      return;
     case 'snapshot':
       void store.put(`${keyOf.states(m.state.design)}${String(Date.now()).padStart(16, '0')}`, { saved: Date.now(), state: m.state } satisfies Kept).then(renderStates);
       return;
@@ -1039,8 +1044,25 @@ const hex = (v: bigint, width: number) => v.toString(16).padStart(Math.ceil(widt
 const MEM_ROWS = 16;
 const MEM_COLUMNS = 16;
 
+// At most one view is asked for at a time: a request made while one is out is made when that one comes back (or the
+// worker answers it with an error), so that a page that renders views more slowly than the worker sends its status
+// renders the newest state once, not every state it fell behind.
+let viewOut = false;
+let viewAgain = false;
+function viewBack(): void {
+  viewOut = false;
+  if (viewAgain) {
+    viewAgain = false;
+    requestView();
+  }
+}
 function requestView(): void {
   if (!opened || !el<HTMLDetailsElement>('state-panel').open) return;
+  if (viewOut) {
+    viewAgain = true;
+    return;
+  }
+  viewOut = true;
   const memory = el<HTMLSelectElement>('mem').value || null;
   const from = Math.max(0, Number(el<HTMLInputElement>('mem-from').value) || 0);
   post({ t: 'view', memory, from, count: MEM_ROWS * MEM_COLUMNS });
@@ -1125,6 +1147,7 @@ el('mem').onchange = () => {
   requestView();
 };
 el('mem-from').onchange = requestView;
+el('save-inputs').onclick = () => post({ t: 'recording' });
 const page = (d: number) => () => {
   const f = el<HTMLInputElement>('mem-from');
   f.value = String(Math.max(0, (Number(f.value) || 0) + d * MEM_ROWS * MEM_COLUMNS));

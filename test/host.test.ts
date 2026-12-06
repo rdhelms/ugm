@@ -2,7 +2,7 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { elaborate, interpreter, Session, type Tier } from '../src/index.ts';
+import { elaborate, interpreter, recordingOf, Session, sha256, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { wasm } from '../src/wasm.ts';
@@ -179,6 +179,31 @@ test('input moves the square, and holds until the host changes it', () => {
   s.run(3 * FRAME);
   assert.deepEqual([s.machine.reg('x'), s.machine.reg('y')], [33n, 23n]);
   assert.deepEqual(s.log.map((e) => [e.tick, e.kind]), [[0, 'load'], [0, 'input'], [5 * FRAME, 'input']]);
+});
+
+test('a recording names each load by its SHA-256 and holds each input at its tick; the same loads and inputs reach the state it ends in', () => {
+  const s = session();
+  s.setInput('buttons', 0b00010n);
+  s.run(5 * FRAME);
+  s.setInput('buttons', 0b01000n);
+  s.run(3 * FRAME + 7);
+  const r = recordingOf(s, { tick: 0, hash: new Session(design('square', 'machines/square')).hash() });
+  assert.deepEqual(r.events, [
+    { tick: 0, kind: 'load', name: 'cartridge', sha256: sha256(cartridge) },
+    { tick: 0, kind: 'input', name: 'buttons', value: '2' },
+    { tick: 5 * FRAME, kind: 'input', name: 'buttons', value: '8' },
+  ]);
+  assert.ok(JSON.stringify(r).length < 1000, 'the recording holds no bytes of the cartridge');
+  const again = new Session(design('square', 'machines/square'));
+  assert.equal(again.hash(), r.start.hash);
+  for (const e of r.events) {
+    again.run(e.tick - again.tick);
+    if (e.kind === 'load') again.load(e.name, cartridge);
+    else again.setInput(e.name, BigInt(e.value));
+  }
+  again.run(r.end.tick - again.tick);
+  assert.deepEqual(r.end, { tick: 8 * FRAME + 7, hash: s.hash() });
+  assert.equal(again.hash(), r.end.hash);
 });
 
 test('sound: one sample per strobe, signed', () => {

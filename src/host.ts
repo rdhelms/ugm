@@ -31,6 +31,7 @@ import type { Design, Directions, PixelShape, Rational } from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits, interpreter } from './interpret.ts';
 import { restore as restoreState, snapshot as snapshotState, stateHash } from './state.ts';
+import { sha256 } from './sha256.ts';
 
 export type HostInfo = {
   clock: Rational | null; // ticks per second, as num / den
@@ -240,6 +241,25 @@ function toRGBA(pixels: Uint32Array): Uint8Array {
     rgba[i * 4 + 3] = 0xff;
   }
   return rgba;
+}
+
+// A Session's log in the form a host keeps or shares it: each input with its value (in decimal), and each load named by
+// the SHA-256 of its bytes, never by the bytes, which may be a person's own copy of a game. `start` is the state the
+// Session started from: its tick as the host counts ticks, and its state hash. Each event's tick counts from `start`,
+// as the log's do, so that a Session started from that state and given the same events reaches the same states. `end`
+// is the state the Session was in when the recording was made, by its tick and state hash.
+export type Recording = {
+  start: { tick: number; hash: string };
+  end: { tick: number; hash: string };
+  events: ({ tick: number; kind: 'input'; name: string; value: string } | { tick: number; kind: 'load'; name: string; sha256: string })[];
+};
+
+export function recordingOf(s: Session, start: Recording['start']): Recording {
+  return {
+    start,
+    end: { tick: start.tick + s.tick, hash: s.hash() },
+    events: s.log.map((e) => (e.kind === 'input' ? { tick: e.tick, kind: e.kind, name: e.name, value: e.value.toString() } : { tick: e.tick, kind: e.kind, name: e.name, sha256: sha256(e.bytes) })),
+  };
 }
 
 // Runs a Design from its initial state for `ticks` ticks, applying each logged event before the tick it names.

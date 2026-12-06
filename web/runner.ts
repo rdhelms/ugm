@@ -3,7 +3,7 @@
 // machine makes to a storage (a `host save` memory, or a `host media` memory such as a disk it writes), for the page
 // to keep. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
-import { applyMod, carryState, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
+import { applyMod, carryState, recordingOf, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
@@ -30,6 +30,7 @@ let session: Session | null = null;
 let run = ''; // identifies the current Session among the Sessions of every visit
 let generation = 0; // counts the restores that cut back this Session's log
 let tickBase = 0; // the tick of the state the Session started from
+let startHash = ''; // the state hash of the state the Session started from
 let running = false;
 let speed: number | null = 1;
 let paceWall = 0; // performance.now() when pacing last started
@@ -196,6 +197,7 @@ function startSession(from: SaveState | null): void {
     restoreState(session.machine, from.state);
     tickBase = from.tick;
   }
+  startHash = session.hash();
 }
 
 const tick = (): number => tickBase + (session ? session.tick : 0);
@@ -541,6 +543,8 @@ async function handle(m: ToRunner): Promise<void> {
         return restore(m.state);
       case 'view':
         return send({ t: 'view', view: view(m.memory, m.from, m.count) });
+      case 'recording':
+        return send({ t: 'recording', recording: recordingOf(session, { tick: tickBase, hash: startHash }) });
       case 'activity':
         return send({ t: 'activity', changed: activity() });
     }

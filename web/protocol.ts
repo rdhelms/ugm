@@ -1,6 +1,6 @@
 // The messages between the page (app.ts) and the worker that runs the Session (runner.ts).
 
-import type { HostInfo, Lenses, Mod, Source } from '../src/index.ts';
+import type { HostInfo, Lenses, Mod, Recording, Source } from '../src/index.ts';
 import type { Labels } from './diagram.ts';
 import type { Pos } from '../src/syntax.ts';
 import type { PixelShape } from '../src/ir.ts';
@@ -61,6 +61,8 @@ export type ToRunner =
   | { t: 'snapshot' }
   | { t: 'restore'; state: SaveState }
   | { t: 'view'; memory: string | null; from: number; count: number }
+  // Asks for the Session's log (host.ts, Recording), and answers with 'recording'.
+  | { t: 'recording' }
   // Asks which registers and memories have changed since the last 'activity' (or since the description opened), and
   // answers with 'activity'.
   | { t: 'activity' };
@@ -96,4 +98,5 @@ export type FromRunner =
   | { t: 'status'; tick: number; running: boolean; ticksPerSecond: number }
   | { t: 'save'; name: string; bytes: Uint8Array } // the machine changed the content of a save or media memory
   | { t: 'view'; view: StateView }
+  | { t: 'recording'; recording: Recording }
   | { t: 'snapshot'; state: SaveState };
