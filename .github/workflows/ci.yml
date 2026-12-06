@@ -2,9 +2,9 @@
 # from main to https://ugm.daventry.io, from any other branch to a preview address.
 #
 # Three kinds of job check a commit. The quick job runs the quick check, `npm run check`, which a session also runs
-# before every push (a few minutes on one host): the type check, the build, the checks of what the site publishes (its
-# pages, its licences and its catalog), and every root of every machine on every tier (test/roots.test.ts). The test
-# jobs run every other check too, each job on its own runner and each one part of the tests (test/part.ts says which
+# before every push (a few minutes on one host): the type check, the build, and every test that test/part.ts puts in the
+# quick check (every test but those measured as long, those that rerun a check, and those that need a browser). The
+# test jobs run every other check too, each job on its own runner and each one part of the tests (test/part.ts says which
 # tests a part holds), the long evidence runs among them. The measured job runs the tests that measure speed
 # (UGM_PART=measured), alone on its runner, so that no other test slows them or waits for them. The site deploys once
 # the quick job passes, without waiting for the other jobs; a job that fails still fails the run, on main as on any
@@ -63,13 +63,15 @@ jobs:
           node-version: 22.x
           cache: npm
       - run: npm ci
-      # The files of served media that the build fetches are each pinned by SHA-256 (web/setup.ts), so a cached copy is
-      # valid for ever.
+      # Corpora and sources that tests fetch name fixed revisions, and the files of served media that the build fetches
+      # are each pinned by SHA-256 (web/setup.ts), so a cached copy is valid for ever.
       - uses: actions/cache@v4
         with:
-          path: .cache/served
-          key: served-${{ hashFiles('machines/*/setups.json') }}
-          restore-keys: served-
+          path: |
+            .cache/fetch
+            .cache/served
+          key: quick-${{ hashFiles('checks/**', 'machines/*/claims.json', 'machines/*/setups.json') }}
+          restore-keys: quick-
       - run: npm run check
       - uses: actions/upload-artifact@v4
         with:

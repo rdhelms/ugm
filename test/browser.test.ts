@@ -1,7 +1,7 @@
 // Checks of the app in a real browser (Chromium, driven by Playwright), against the built site in dist/.
 
 import { after, beforeEach } from 'node:test';
-import { describe, measuredTest, test } from './part.ts';
+import { describe, measuredTest, partsOnlyTest as test } from './part.ts'; // every test here needs a browser
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { holdsIn, partOf, selectedPart, test } from './part.ts';
+import { holdsIn, inQuick, partOf, selectedPart, test } from './part.ts';
 import { root } from './load.ts';
 
 test('every test file declares its tests and suites through part.ts', () => {
@@ -43,6 +43,7 @@ test('every name has exactly one part of n, and parts are named i/n', () => {
   assert.equal(selectedPart(''), null);
   assert.deepEqual(selectedPart('3/7'), { part: 3, of: 7 });
   assert.equal(selectedPart('measured'), 'measured');
+  assert.equal(selectedPart('quick'), 'quick');
   for (const bad of ['0/3', '4/3', '1/0', '1', 'a/b', '1/2/3']) assert.throws(() => selectedPart(bad), /UGM_PART/);
 });
 
@@ -56,6 +57,27 @@ test('CI runs each part of the division once, and the tests that measure speed o
   assert.deepEqual(list, Array.from({ length: list.length }, (_, i) => i + 1));
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
   assert.ok(!pkg.scripts.test.includes('UGM_PART'), 'npm test selects a part');
+});
+
+test('the quick check holds every test of a numbered part that costs.json does not name, and npm run check runs it over every test file', () => {
+  const costs = { long: 5 };
+  assert.equal(inQuick('short', 'quick', costs), true);
+  assert.equal(inQuick('long', 'quick', costs), false);
+  assert.equal(inQuick('short', 'parts', costs), false);
+  assert.equal(inQuick('short', 'measured', costs), false);
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
+  const files = (script: string): string => /node --use-env-proxy --test (.*)$/.exec(script)?.[1] ?? '';
+  assert.equal(files(pkg.scripts.check), files(pkg.scripts.test), 'npm run check runs other test files than npm test');
+  assert.match(pkg.scripts.check, /(^|&& )UGM_PART=quick node /);
+});
+
+test('a test file that drives a browser declares none of its tests as one that may be in the quick check', () => {
+  for (const f of readdirSync(join(root, 'test')).filter((x) => x.endsWith('.test.ts'))) {
+    const text = readFileSync(join(root, 'test', f), 'utf8');
+    if (!/^import [^;]* from 'playwright-core';/m.test(text)) continue;
+    const names = /import\s*\{([^}]*)\}\s*from '\.\/part\.ts'/.exec(text)?.[1] ?? '';
+    assert.ok(!names.split(',').some((x) => x.trim() === 'test'), `${f} drives a browser, which the quick check's host does not have, and declares tests by test, not partsOnlyTest`);
+  }
 });
 
 test('a measuring test\'s exclusive hold waits for the shared holds of tests in other processes, keeps new ones from starting, and passes over those of processes that have ended', async () => {

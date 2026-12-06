@@ -6,7 +6,7 @@
 // its kept run (test/kept.ts); UGM_RERUN=all reruns every one.
 
 import type { TestContext } from 'node:test';
-import { test } from './part.ts';
+import { partsOnlyTest, test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -149,13 +149,13 @@ for (const checks of runs.values()) {
   const subject = `the ${ids.length > 1 ? 'checks' : 'check'} ${ids.join(', ')}, rerun now`;
   const gives = ids.length > 1 ? 'give the results their claims state' : 'gives the result its claims state';
   if (slices === 1) {
-    test(`${subject}, ${ids.length > 1 ? 'give the results' : 'gives the result'} their claims state`, async (t) => {
+    partsOnlyTest(`${subject}, ${ids.length > 1 ? 'give the results' : 'gives the result'} their claims state`, async (t) => {
       const r = reading(nodeEnv);
       for (const check of checks) await rerun(t, check, r);
     });
   } else {
     for (let slice = 1; slice <= slices; slice++) {
-      test(`${subject} on share ${slice} of ${slices} of their units, ${gives}`, async (t) => {
+      partsOnlyTest(`${subject} on share ${slice} of ${slices} of their units, ${gives}`, async (t) => {
         const r = reading(nodeEnv);
         for (const check of checks) await rerun(t, check, r, { slice, slices });
       });
