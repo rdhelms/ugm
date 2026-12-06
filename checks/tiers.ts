@@ -30,6 +30,7 @@ import { FILES as mos6502Files } from './mos6502-singlesteptests.ts';
 import { FILES as sm83Files } from './sm83-singlestep.ts';
 import { FILES as z80Files } from './z80-singlestep.ts';
 import { FILES as sn76489Files } from './sn76489-mame.ts';
+import { FILES as ay38910Files } from './ay38910-mame.ts';
 import { FILES as tms9918Files } from './tms9918-mame.ts';
 import { FILES as sega315_5124Files } from './sega315-5124-mame.ts';
 import { FILES as ym3812Files } from './ym3812-ymfm.ts';
@@ -219,6 +220,7 @@ export const mos6502Tiers = tierAgreement('mos6502-tiers', 'mos6502', mos6502Fil
 export const sm83Tiers = tierAgreement('sm83-tiers', 'sm83', sm83Files, ['sm83_bench']);
 export const z80Tiers = tierAgreement('z80-tiers', 'z80', z80Files, ['z80_bench']);
 export const sn76489Tiers = tierAgreement('sn76489-tiers', 'sn76489', sn76489Files, ['sn76489', 'sega_psg']);
+export const ay38910Tiers = tierAgreement('ay38910-tiers', 'ay38910', ay38910Files, ['ay38910']);
 export const tms9918Tiers = tierAgreement('tms9918-tiers', 'tms9918', tms9918Files, ['tms9918']);
 export const sega315_5124Tiers = tierAgreement('sega315-5124-tiers', 'sega315-5124', sega315_5124Files, ['sega315_5124']);
 export const ym3812Tiers = tierAgreement('ym3812-tiers', 'ym3812', ym3812Files, ['ym3812']);

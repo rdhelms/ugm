@@ -6,20 +6,24 @@
 // the AY-3-8910 (ay8910_param: pull-up 800 000 ohms, pull-down 8 000 000 ohms, and a resistance for each level, with
 // level 0 not pulled up), into its default load of 1000 ohms, as its build_single_table computes the output's
 // fraction of the supply, scaled from 0 at level 0 to 10922 at level 15 so that three channels at full volume fit one
-// output.
-// No evidence covers the chip yet.
+// output. The envelope's level 0 is pulled up (ay8910.cpp's envelope table), and is 50 on that scale.
+// Evidence: machines/ay38910/claims.json (checks/ay38910-mame.ts).
 //
 // - Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. Every 8th cycle is a step, and
 //   `strobe` is 1 in the tick of each step.
-// - Bus: `latch` = 1 in a tick writes `din` (bits 3..0) as the register address; `wr` = 1 writes `din` into the
-//   register addressed; `dout` is the register addressed (the ports' pins for registers 14 and 15 while they are
-//   inputs). Registers 0..5: the tone periods of channels A, B and C, 12 bits each (fine, then coarse bits 3..0); 6:
-//   the noise period (bits 4..0); 7: the mixer: bits 0..2 turn off the tones of A, B, C, bits 3..5 the noise on them,
-//   bits 6 and 7 make ports A and B outputs; 8..10: the channels' levels (bits 3..0), or the envelope's (bit 4);
-//   11, 12: the envelope period (fine, coarse); 13: the envelope's shape (bits 3..0), whose write restarts the
-//   envelope; 14, 15: the ports' output latches. Unused bits read 0.
-// - Tones: at each step a channel's counter increments; when it is at least the period (0 counting as 1), it goes
-//   down by the period and the channel's tone output flips.
+// - Bus: `latch` = 1 in a tick latches `din`: when its bits 7..4 are 0 (the chip's mask-programmed upper address), the
+//   chip is selected and bits 3..0 are the register address; otherwise the chip is deselected. While the chip is
+//   selected, `wr` = 1 writes `din` into the register addressed, and `dout` is the register addressed (the ports' pins
+//   for registers 14 and 15 while they are inputs); while it is deselected, writes do nothing and `dout` is 0xFF. The
+//   chip starts deselected. Registers 0..5: the tone periods of channels A, B and C, 12 bits each (fine, then coarse
+//   bits 3..0); 6: the noise period (bits 4..0); 7: the mixer: bits 0..2 turn off the tones of A, B, C, bits 3..5 the
+//   noise on them, bits 6 and 7 make ports A and B outputs; 8..10: the channels' levels (bits 3..0), or the envelope's
+//   (bit 4); 11, 12: the envelope period (fine, coarse); 13: the envelope's shape (bits 3..0), whose write restarts the
+//   envelope at step 15, its count of steps within a step of the envelope kept; 14, 15: the ports' output latches.
+//   Unused bits read 0.
+// - Tones: at each step a channel's counter increments; while it is at least the period (0 counting as 1), it goes
+//   down by the period and the channel's tone output flips (more than once only after the period was lowered below
+//   the count).
 // - Noise: at each step a counter increments; when it is at least the noise period, it is cleared and a prescaler
 //   flips, and each time it flips to 0 the 17-bit shift register shifts right with bit 16 taking bit 0 XOR bit 3. The
 //   noise output is bit 0; the register starts at 1.
@@ -28,7 +32,9 @@
 //   with shape bit 3 = 0 or bit 0 = 1 it holds (inverted after the cycle when bit 1, or with bit 3 = 0 bit 2, is 1),
 //   otherwise it starts again from 15, inverted when bit 1 is 1. Its level is the step, inverted while attacking
 //   (shape bit 2 = 1 at the start).
-// - Output: `level` is the sum of the volumes of the channels that sound, each from its level.
+// - Output: `out_a`, `out_b` and `out_c` are the channels' volumes: a channel at a fixed level has that level's
+//   volume while it sounds and 0 while it does not; a channel on the envelope has the envelope level's volume while
+//   it sounds and the envelope's level 0's while it does not. `level` is their sum.
 //
 // Not described: the AY-3-8912's and 8913's smaller packages (the same chip with fewer ports); the YM2149's
 // 32-step envelope and its divider.
@@ -45,12 +51,18 @@ component ay38910 {
   out pb: u8;
   out pb_oe: u1;
   out strobe: u1;
+  out out_a: u16;
+  out out_b: u16;
+  out out_c: u16;
   out level: u16;     // two's complement
 
   // From ay8910_param's resistances r(l): f(l) = (1/r(l) + u) / (1/8000000 + 1/1000 + 1/r(l) + u), where u is 1/800000
   // for levels 1..15 and 0 for level 0; VOLUME[l] = round(10922 * (f(l) - f(0)) / (f(15) - f(0))).
   const VOLUME: u16[16] = [0, 148, 193, 252, 343, 476, 639, 1040, 1283, 2101, 2909, 3863, 5161, 6539, 8656, 10922];
+  // The envelope's level 0, pulled up: round(10922 * (f'(0) - f(0)) / (f(15) - f(0))), where f'(0) is f(0) with u.
+  const ENV_ZERO: u16 = 50;
 
+  reg selected: u1;
   reg address: u4;
   reg prescale: u3;
   reg period_a: u12;
@@ -80,10 +92,14 @@ component ay38910 {
   reg hold: u1 = 1;
   reg alternate: u1;
   reg holding: u1;
-  reg sum: u16;
+  reg va: u16;
+  reg vb: u16;
+  reg vc: u16;
 
-  fn volume(l: u5, env: u4) -> u16 {
-    return VOLUME[l[4] == 1 ? env : l[3:0]];
+  // A channel's volume, from its level register, the envelope's level, and whether it sounds.
+  fn volume(l: u5, env: u4, on: u1) -> u16 {
+    let lv: u4 = on == 0 ? 4'd0 : l[4] == 1 ? env : l[3:0];
+    return l[4] == 1 && lv == 0 ? ENV_ZERO : VOLUME[lv];
   }
 
   comb {
@@ -93,19 +109,25 @@ component ay38910 {
     pb = port_b;
     pb_oe = mixer[7];
     let a: u4 = address;
-    dout = a == 0 ? period_a[7:0] : a == 1 ? zext(period_a[11:8], 8) : a == 2 ? period_b[7:0]
+    dout = selected == 0 ? 8'hFF : a == 0 ? period_a[7:0] : a == 1 ? zext(period_a[11:8], 8) : a == 2 ? period_b[7:0]
       : a == 3 ? zext(period_b[11:8], 8) : a == 4 ? period_c[7:0] : a == 5 ? zext(period_c[11:8], 8)
       : a == 6 ? zext(noise_period, 8) : a == 7 ? mixer : a == 8 ? zext(level_a, 8) : a == 9 ? zext(level_b, 8)
       : a == 10 ? zext(level_c, 8) : a == 11 ? env_period[7:0] : a == 12 ? env_period[15:8] : a == 13 ? zext(shape, 8)
       : a == 14 ? (mixer[6] == 1 ? port_a : pa_in) : (mixer[7] == 1 ? port_b : pb_in);
-    level = sum;
+    out_a = va;
+    out_b = vb;
+    out_c = vc;
+    level = va + vb + vc;
   }
 
   tick {
     if latch == 1 {
-      address = din[3:0];
+      selected = din[7:4] == 0;
+      if din[7:4] == 0 {
+        address = din[3:0];
+      }
     }
-    if wr == 1 {
+    if wr == 1 && selected == 1 {
       match address {
         0 => { period_a = cat(period_a[11:8], din); }
         1 => { period_a = cat(din[3:0], period_a[7:0]); }
@@ -132,7 +154,6 @@ component ay38910 {
             alternate = din[1];
           }
           env_step = 15;
-          env_count = 0;
           holding = 0;
         }
         14 => { port_a = din; }
@@ -156,9 +177,16 @@ component ay38910 {
     let ca: u12 = count_a + 1;
     let cb: u12 = count_b + 1;
     let cc: u12 = count_c + 1;
-    if ca >= pa_ { ta = !ta; count_a = ca - pa_; } else { count_a = ca; }
-    if cb >= pb_ { tb = !tb; count_b = cb - pb_; } else { count_b = cb; }
-    if cc >= pc_ { tc = !tc; count_c = cc - pc_; } else { count_c = cc; }
+    // The number of times the counter goes down by the period is ca / period; the output flips that many times.
+    let qa: u12 = ca / pa_;
+    let qb: u12 = cb / pb_;
+    let qc: u12 = cc / pc_;
+    ta = ta ^ qa[0];
+    tb = tb ^ qb[0];
+    tc = tc ^ qc[0];
+    count_a = ca % pa_;
+    count_b = cb % pb_;
+    count_c = cc % pc_;
     tone_a = ta;
     tone_b = tb;
     tone_c = tc;
@@ -210,7 +238,8 @@ component ay38910 {
     let on_a: u1 = (ta | mixer[0]) & (noise | mixer[3]);
     let on_b: u1 = (tb | mixer[1]) & (noise | mixer[4]);
     let on_c: u1 = (tc | mixer[2]) & (noise | mixer[5]);
-    sum = (on_a == 1 ? volume(level_a, env) : 16'd0) + (on_b == 1 ? volume(level_b, env) : 16'd0)
-      + (on_c == 1 ? volume(level_c, env) : 16'd0);
+    va = volume(level_a, env, on_a);
+    vb = volume(level_b, env, on_b);
+    vc = volume(level_c, env, on_c);
   }
 }

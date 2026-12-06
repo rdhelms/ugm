@@ -1,5 +1,52 @@
 {
   "machine": "ay38910",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "matches-mame-ay8910",
+      "subject": "ay38910",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 14 runs of checks/ay38910-mame.ts (tones at periods 0, 1 and 0xFFF and a period lowered below the count, every fixed level on every channel, the noise at several periods alone and with tones, every envelope shape with a channel on the envelope and gated by its tone, envelope period 0 and the shape rewritten partway through a cycle, reads of every register but the ports' after writes of every bit, the chip deselected by an address byte, and random writes, each run beginning by writing every register but the ports') give, after every step, exactly the volume of each of the three outputs that MAME's ay8910_device gives for them, and give every byte read as MAME's gives it. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's AY-3-8910 (src/devices/sound/ay8910.cpp), driven by test/ay38910-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/ay8910.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's ay8910.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/ay8910.cpp"
+        }
+      },
+      "check": "ay38910-mame",
+      "expect": {
+        "unit": "run",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "ay38910",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ay38910 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ay38910 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ay38910).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "ay38910-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
 }
