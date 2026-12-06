@@ -26,8 +26,8 @@
 // Not described: the chip's busy times (3.3 us after an address write, 23 us after a data write), which games wait
 // out and nothing here enforces, and the test register's bits other than bit 5.
 
-// The operators of Yamaha's FM chips, which share them (this chip, and machines/ym2151): the tables of their ROMs
-// and the steps of their envelopes.
+// The operators of Yamaha's FM chips, which share them (this chip, machines/ym2151 and machines/ym2612): the tables of
+// their ROMs and the steps of their envelopes.
 
 // -log2(sin((2i + 1) pi / 1024)) * 256, rounded: a quarter of a sine wave as attenuation in 4.8 fixed point.
 const FM_LOGSIN: u12[256] = [
@@ -92,6 +92,50 @@ fn fm_linear(x: u13) -> u14 {
 // An envelope's step at a rate (0-63), by the 3 bits of the envelope's count that follow the rate's period.
 fn fm_increment(rate: u6, idx: u3) -> u4 {
   return (FM_INC[rate] >> cat(idx, 2'b00))[3:0];
+}
+
+// Detune's step, by key code (5 bits) and detune's 2 bits of magnitude (machines/ym2151, machines/ym2612).
+const FM_DETUNE: u5[128] = [
+  0, 0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 2,
+  0, 1, 2, 2, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3,
+  0, 1, 2, 4, 0, 1, 3, 4, 0, 1, 3, 4, 0, 1, 3, 5,
+  0, 2, 4, 5, 0, 2, 4, 6, 0, 2, 4, 6, 0, 2, 5, 7,
+  0, 2, 5, 8, 0, 3, 6, 8, 0, 3, 6, 9, 0, 3, 7, 10,
+  0, 4, 8, 11, 0, 4, 8, 12, 0, 4, 9, 13, 0, 5, 10, 14,
+  0, 5, 11, 16, 0, 6, 12, 17, 0, 6, 13, 19, 0, 7, 14, 20,
+  0, 8, 16, 22, 0, 8, 16, 22, 0, 8, 16, 22, 0, 8, 16, 22,
+];
+
+fn fm_detune(keycode: u5, dt: u2) -> u5 {
+  return FM_DETUNE[cat(keycode, dt)];
+}
+
+// An envelope's attenuation after a step of the envelope's clock at count n, at rate r. A rate steps at the counts
+// that are multiples of 2^(11 - r DIV 4), by fm_increment for the count's next 3 bits: in the attack, down by
+// (att + 1) * step / 16, rounded up (at rates 62 and 63 not at all); otherwise up by the step, or with SSG-EG (`ssg`)
+// by four steps below 0x200 and none from 0x200, and at most to 0x3FF.
+fn fm_envelope(att: u10, r: u6, n: u30, attack: u1, ssg: u1) -> u10 {
+  let shift: u4 = r[5:2];
+  let count: u32 = zext(n, 32) << shift;
+  if count[10:0] != 0 {
+    return att;
+  }
+  let idx: u3 = (count >> (shift <= 11 ? 4'd11 : shift))[2:0];
+  let inc: u4 = fm_increment(r, idx);
+  if attack == 1 {
+    if r >= 62 {
+      return att;
+    }
+    let m: u14 = zext(zext(att, 11) + 1, 14) * zext(inc, 14);
+    let d: u14 = (m + 15) >> 4;
+    return att - d[9:0];
+  }
+  var step: u11 = zext(inc, 11);
+  if ssg == 1 {
+    step = att < 0x200 ? step << 2 : 11'd0;
+  }
+  let x: u11 = zext(att, 11) + step;
+  return x >= 0x400 ? 10'h3FF : x[9:0];
 }
 
 component ym3812 {
@@ -213,9 +257,7 @@ component ym3812 {
     return rate(op, oreg(0x80, op)[3:0]);
   }
 
-  // One sample of an operator's envelope. A rate r steps at the samples whose count is a multiple of
-  // 2^(11 - r DIV 4), by INC's value for the count's next 3 bits: up in ATTACK by (att + 1) * step / 16, rounded up,
-  // down otherwise.
+  // One sample of an operator's envelope: a step of the envelope's clock at the sample's count (fm_envelope).
   proc envelope(op: u5) {
     var st: u3 = state[op];
     let a: u10 = att[op];
@@ -228,26 +270,7 @@ component ym3812 {
       st = SUSTAIN;
     }
     state[op] = st;
-    let r: u6 = rate_of(op, st);
-    let shift: u4 = r[5:2];
-    var idx: u3 = eg_count[2:0];
-    if shift < 11 {
-      if (eg_count & ((15'd1 << (11 - shift)) - 1)) != 0 {
-        return;
-      }
-      idx = (eg_count >> (11 - shift))[2:0];
-    }
-    let inc: u4 = fm_increment(r, idx);
-    if st == ATTACK {
-      if r < 62 {
-        let m: u14 = zext(zext(a, 11) + 1, 14) * zext(inc, 14);
-        let d: u14 = (m + 15) >> 4;
-        att[op] = a - d[9:0];
-      }
-    } else {
-      let n: u11 = zext(a, 11) + zext(inc, 11);
-      att[op] = n >= 0x400 ? 10'h3FF : n[9:0];
-    }
+    att[op] = fm_envelope(a, rate_of(op, st), zext(eg_count, 30), st == ATTACK, 0);
   }
 
   // How far an operator's phase moves in one sample: the frequency number (moved by vibrato) shifted by its block,

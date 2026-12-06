@@ -1,0 +1,31 @@
+{
+  "machine": "ym2612",
+  "name": "Yamaha YM2612 (OPN2)",
+  "summary": "The FM sound chip of 1988 in the Sega Mega Drive (Genesis): six voices of four operators each, eight ways to connect them, vibrato and tremolo, a third voice whose operators can each take their own pitch, a DAC for sampled sound, and two timers.",
+  "partOf": [
+    "Sega Genesis (Mega Drive)"
+  ],
+  "parts": {
+    "ym2612": {
+      "name": "YM2612",
+      "about": "Twenty-four operators, each a sine wave shaped by its envelope, four to a channel and connected by the channel's algorithm; each channel in turn goes through the chip's 9-bit DAC, to the left, the right or both.",
+      "members": {
+        "regs": "Registers",
+        "phase": "Phases",
+        "att": "Envelopes",
+        "state": "Envelope states",
+        "keyed": "Keys"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ymfm (src/ymfm_opn.cpp, src/ymfm_fm.ipp)",
+      "url": "https://github.com/aaronsgiles/ymfm/tree/81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "licence": "BSD-3-Clause",
+      "notice": "Copyright (c) 2021, Aaron Giles\nAll rights reserved.",
+      "licenceText": "licences/ymfm-BSD-3-Clause.txt"
+    }
+  ]
+}

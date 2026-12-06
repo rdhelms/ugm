@@ -7,8 +7,8 @@
 // which checks/ym2151-ymfm.ts checks this description sample by sample: ymfm gives the envelope generator, the phase
 // generator and the operators from the work of those who read the die of its sibling chips, and the frequencies of
 // the key codes (PHASE) from David Viens' analysis of a YM2151. Its operators' ROM tables and envelope steps are those
-// that Yamaha's FM chips share (FM_LOGSIN, FM_EXP and FM_INC, with fm_log_sin, fm_linear and fm_increment, in
-// machines/ym3812).
+// that Yamaha's FM chips share (FM_LOGSIN, FM_EXP, FM_INC and FM_DETUNE, with fm_log_sin, fm_linear,
+// fm_envelope and fm_detune, in machines/ym3812).
 //
 // Bus: on the rise of `wr`, `din` is written to the address register (a0 = 0) or to the register it names (a0 = 1);
 // `dout`, with a0 = 1, is the status (bit 1 timer B's flag, bit 0 timer A's), and 0xFF with a0 = 0. One sample is 64
@@ -105,17 +105,6 @@ component ym2151 {
     79616, 79680, 79744, 79808, 79840, 79936, 79968, 80064, 80128, 80192, 80256, 80320, 80416, 80512, 80544, 80640,
     80768, 80832, 80896, 80960, 80992, 81088, 81120, 81216, 81280, 81344, 81408, 81472, 81568, 81664, 81696, 81792,
     81952, 82016, 82080, 82144, 82176, 82272, 82304, 82400, 82464, 82528, 82592, 82656, 82752, 82848, 82880, 82976,
-  ];
-  // Detune 1's step, by key code (bits 12..8 of the block and frequency) and detune 1's bits 1..0.
-  const DT1: u5[128] = [
-    0, 0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 2,
-    0, 1, 2, 2, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3,
-    0, 1, 2, 4, 0, 1, 3, 4, 0, 1, 3, 4, 0, 1, 3, 5,
-    0, 2, 4, 5, 0, 2, 4, 6, 0, 2, 4, 6, 0, 2, 5, 7,
-    0, 2, 5, 8, 0, 3, 6, 8, 0, 3, 6, 9, 0, 3, 7, 10,
-    0, 4, 8, 11, 0, 4, 8, 12, 0, 4, 9, 13, 0, 5, 10, 14,
-    0, 5, 11, 16, 0, 6, 12, 17, 0, 6, 13, 19, 0, 7, 14, 20,
-    0, 8, 16, 22, 0, 8, 16, 22, 0, 8, 16, 22, 0, 8, 16, 22,
   ];
   // Detune 2's offset, in 1/64 of a note: 0, 600, 781 and 950 cents.
   const DT2: u10[4] = [0, 384, 500, 608];
@@ -229,9 +218,7 @@ component ym2151 {
     }
   }
 
-  // One step of an operator's envelope, at count n of the envelope's clock. A rate r steps at the counts that are
-  // multiples of 2^(11 - r DIV 4), by INC's value for the count's next 3 bits: down in ATTACK by (att + 1) * step / 16,
-  // rounded up, up otherwise.
+  // One step of an operator's envelope, at count n of the envelope's clock (fm_envelope).
   proc envelope(s: u5, n: u30) {
     var st: u2 = state[s];
     let a: u10 = att[s];
@@ -244,24 +231,7 @@ component ym2151 {
       st = SUSTAIN;
     }
     state[s] = st;
-    let r: u6 = rate(s, st);
-    let shift: u4 = r[5:2];
-    let count: u32 = zext(n, 32) << shift;
-    if count[10:0] != 0 {
-      return;
-    }
-    let idx: u3 = (count >> (shift <= 11 ? 4'd11 : shift))[2:0];
-    let inc: u4 = fm_increment(r, idx);
-    if st == ATTACK {
-      if r < 62 {
-        let m: u14 = zext(zext(a, 11) + 1, 14) * zext(inc, 14);
-        let d: u14 = (m + 15) >> 4;
-        att[s] = a - d[9:0];
-      }
-    } else {
-      let x: u11 = zext(a, 11) + zext(inc, 11);
-      att[s] = x >= 0x400 ? 10'h3FF : x[9:0];
-    }
+    att[s] = fm_envelope(a, rate(s, st), n, st == ATTACK, 0);
   }
 
   // The phase step of a block, key code and fraction moved by `delta` 64ths of a note: the key code's 16 values hold
@@ -307,7 +277,7 @@ component ym2151 {
     }
     let bf: u13 = block_freq(c);
     let dt1: u3 = regs[0x40 + o][6:4];
-    let d: u5 = DT1[cat(bf[12:8], dt1[1:0])];
+    let d: u5 = fm_detune(bf[12:8], dt1[1:0]);
     let base: u17 = key_step(bf, delta);
     let detuned: u18 = dt1[2] == 1 ? zext(base, 18) - zext(d, 18) : zext(base, 18) + zext(d, 18);
     let mul: u4 = regs[0x40 + o][3:0];

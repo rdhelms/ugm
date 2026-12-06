@@ -1,7 +1,7 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
 import type { Check } from '../src/evidence.ts';
-import { ay38910Tiers, i8237Tiers, i8088Tiers, m68000Tiers, mos6502Tiers, sm83Tiers, z80Tiers, sn76489Tiers, tms9918Tiers, sega315_5124Tiers, ym3812Tiers, ym2151Tiers, nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, atari2600Tiers, dpcTiers, mos6532Tiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers, agiTiers, serialmouseTiers, ataTiers } from './tiers.ts';
+import { ay38910Tiers, i8237Tiers, i8088Tiers, m68000Tiers, mos6502Tiers, sm83Tiers, z80Tiers, sn76489Tiers, tms9918Tiers, sega315_5124Tiers, ym3812Tiers, ym2151Tiers, ym2612Tiers, nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, atari2600Tiers, dpcTiers, mos6532Tiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers, agiTiers, serialmouseTiers, ataTiers } from './tiers.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
 import { mos6502IsaSingleStep, mos6502SingleStep, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
@@ -25,6 +25,7 @@ import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-te
 import { i8088SingleStep } from './i8088-singlestep.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmWasm } from './ym3812-ymfm.ts';
 import { ym2151YmfmWasm } from './ym2151-ymfm.ts';
+import { ym2612YmfmWasm } from './ym2612-ymfm.ts';
 import { i8253Arduino } from './i8253-arduino.ts';
 import { ibmpcGlabiosPost } from './ibmpc-glabios.ts';
 import { ns16450Uart16750 } from './ns16450-uart16750.ts';
@@ -70,6 +71,7 @@ export const CHECKS: Check[] = [
   i8088SingleStep, i8088Tiers,
   ym3812YmfmWasm, ym3812Tiers, adlibYmfm, soundBlasterYmfm,
   ym2151YmfmWasm, ym2151Tiers,
+  ym2612YmfmWasm, ym2612Tiers,
   i8253Arduino,
   ibmpcGlabiosPost,
   ns16450Uart16750,

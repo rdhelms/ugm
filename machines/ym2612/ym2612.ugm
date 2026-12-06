@@ -1,0 +1,615 @@
+// The Yamaha YM2612 (OPN2): six channels of four-operator FM synthesis with eight connection algorithms, SSG-type
+// envelopes, a low-frequency oscillator for tremolo and vibrato, a third channel whose operators can each have their
+// own frequency, a 9-bit DAC that can take the sixth channel's place, and two timers; the sound chip of the Sega Mega
+// Drive (Genesis).
+//
+// Sources: the YM2612's and the YM2608's application manuals (registers, timers and status). The operation of its
+// synthesis is derived from ymfm's src/ymfm_opn.cpp and src/ymfm_fm.ipp (BSD-3-Clause, revision 81aec25; see
+// about.json derivedFrom), against which checks/ym2612-ymfm.ts checks this description sample by sample: ymfm gives
+// the envelope generator, the phase generator, the LFO and the operators from the work of those who read the die
+// (Nuked-OPN2). Its operators' ROM tables, envelope steps and detunes are those that Yamaha's FM chips share
+// (FM_LOGSIN, FM_EXP, FM_INC and FM_DETUNE, with fm_log_sin, fm_linear, fm_envelope and fm_detune, in machines/ym3812).
+//
+// Bus: on the rise of `wr`, `din` is written to the address register of part I (a = 0) or of part II (a = 2), which
+// also chooses the part that the data writes reach, or to the register that the address names (a = 1 for part I, a = 3
+// for part II; a write to the other part's data port is ignored). `dout`, with a = 0, is the status (bit 1 timer B's
+// flag, bit 0 timer A's), and 0 otherwise. One sample is 144 cycles of the chip's clock; the chip makes one in each
+// tick in which `step` is 1 (a board gives step at its clock / 144), after the writes of that tick. In a sample its DAC
+// gives each of the six channels in turn, each as a 9-bit value made one step larger away from 0 (by 4 above, by 3
+// below: the DAC's discontinuity); `left` and `right` hold the sum of the six values of the last sample on each side, so
+// the mean of the output over the sample is the sum / 6. `irq` is set while either timer's flag is.
+//
+// Registers of part I (part II has 30-B6 for channels 3-5, at the same offsets; channel c in bits 1..0, an operator's
+// offset 0, 4, 8 or C for operators 1, 3, 2 and 4):
+//   22 bit 3 the LFO on; bits 2..0 its frequency      24, 25 timer A's count (10 bits, 25's bits 1..0 the lowest)
+//   26 timer B's count (it steps every 16 samples)
+//   27 bits 7..6: 01 the third channel's operators have their own frequencies, 10 the same and CSM (timer A's overflow
+//      keys every operator of the third channel); bits 5..0 as the YM2151's 14 (resets, enables, starts)
+//   28 bits 7..4 key operators 4, 3, 2, 1 of channel bits 2..0 (bit 2 part II; 3 and 7 are no channel)
+//   2A the DAC's top 8 bits (offset binary)            2B bit 7 the DAC replaces channel 5
+//   2C bit 3 the DAC's lowest bit
+//   30+op detune, multiple    40+op total level    50+op key scale rate, attack rate    60+op AM on, first decay rate
+//   70+op second decay rate    80+op sustain level, release rate    90+op SSG-EG on (bit 3), its mode
+//   A0+c frequency number's low 8 bits; A4+c block and its high 3 bits, held until A0+c is written
+//   A8-AA and AC-AE: the frequencies of operators 3, 1 and 2 of the third channel, held likewise
+//   B0+c feedback, algorithm    B4+c left, right, AM sensitivity (bits 5..4), PM sensitivity (bits 2..0)
+//
+// At power-on every register is 0 except B4-B6 of each part, which are C0 (both outputs on), as ymfm resets them.
+//
+// Not described: the chip's busy time, the status's busy bit, and the test registers (21, 2C bits other than 3).
+
+component ym2612 {
+  in a: u2;
+  in wr: u1;
+  in din: u8;
+  in step: u1;
+  out dout: u8;
+  out irq: u1;
+  out left: u12;
+  out right: u12;
+
+  // Each operator's register offset (operator s = 12 * part + 3 * k + c, at offset 0x100 * part + 4 * k + c), and
+  // each channel's.
+  const OP_OFFSET: u9[24] = [
+    0x000, 0x001, 0x002, 0x004, 0x005, 0x006, 0x008, 0x009, 0x00A, 0x00C, 0x00D, 0x00E,
+    0x100, 0x101, 0x102, 0x104, 0x105, 0x106, 0x108, 0x109, 0x10A, 0x10C, 0x10D, 0x10E,
+  ];
+  const CH_OFFSET: u9[6] = [0x000, 0x001, 0x002, 0x100, 0x101, 0x102];
+  // Each channel's operators 1, 2, 3 and 4.
+  const OP1: u5[6] = [0, 1, 2, 12, 13, 14];
+  const OP2: u5[6] = [6, 7, 8, 18, 19, 20];
+  const OP3: u5[6] = [3, 4, 5, 15, 16, 17];
+  const OP4: u5[6] = [9, 10, 11, 21, 22, 23];
+  // Each algorithm's connections, as for the YM2151 (machines/ym2151).
+  const ALG: u10[8] = [0x035, 0x03A, 0x064, 0x071, 0x131, 0x313, 0x301, 0x380];
+  // The LFO's period, in samples, of each of its 128 steps, less one, by its frequency.
+  const LFO_COUNT: u7[8] = [109, 78, 72, 68, 63, 45, 9, 6];
+  // Vibrato's two shifts of the frequency number's top 7 bits, by PM sensitivity and the LFO's PM value's 3 bits.
+  const PM_SHIFTS: u8[64] = [
+    0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77,
+    0x77, 0x77, 0x77, 0x77, 0x72, 0x72, 0x72, 0x72,
+    0x77, 0x77, 0x77, 0x72, 0x72, 0x72, 0x17, 0x17,
+    0x77, 0x77, 0x72, 0x72, 0x17, 0x17, 0x12, 0x12,
+    0x77, 0x77, 0x72, 0x17, 0x17, 0x17, 0x12, 0x07,
+    0x77, 0x77, 0x17, 0x12, 0x07, 0x07, 0x02, 0x01,
+    0x77, 0x77, 0x17, 0x12, 0x07, 0x07, 0x02, 0x01,
+    0x77, 0x77, 0x17, 0x12, 0x07, 0x07, 0x02, 0x01,
+  ];
+
+  const SILENT: u10[24] = [
+    0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF,
+    0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x3FF,
+  ];
+  const RELEASED: u2[24] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3];
+  const OUTPUTS_ON: u8[512] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC0, 0xC0, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC0, 0xC0, 0xC0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  ];
+  const ATTACK: u2 = 0;
+  const DECAY: u2 = 1;
+  const SUSTAIN: u2 = 2;
+  const RELEASE: u2 = 3;
+
+  mem regs: u8[512] = OUTPUTS_ON;
+  reg address: u9;
+  reg wr_last: u1;
+  reg latch_ch: u6;          // A4-A6's last write, held for A0-A2
+  reg latch_3ch: u6;         // AC-AE's last write, held for A8-AA
+  reg dac_data: u9;          // two's complement
+  reg dac_on: u1;
+  mem phase: u20[24];        // 10.10: the operator's place in its wave
+  mem att: u10[24] = SILENT; // the envelope's attenuation, 4.6 fixed point (0x3FF silent)
+  mem state: u2[24] = RELEASED;
+  mem inverted: u1[24];      // SSG-EG has inverted the envelope
+  mem keyed: u1[24];         // the operator's key as the envelope last took it
+  mem key_on: u1[24];        // its key as register 28 last set it
+  mem key_csm: u1[24];       // keyed by CSM since the envelope last took the keys
+  mem fb: u14[6];            // each channel's operator 1: its output two samples ago
+  mem fb_last: u14[6];       // and one sample ago
+  mem fb_in: u14[6];         // and in this sample
+  mem active: u1[6];         // the channel was sounding when the keys were last taken
+  reg changed: u1 = 1;       // a register has been written since the keys were last taken
+  reg idle: u13;             // samples since the keys were last taken
+  reg env_count: u32;        // counts the envelope's clock: one step in 3 samples, in bits 31..2
+  reg samples: u4;           // samples, for timer B's divider
+  reg lfo_count: u32;        // bits 14..8 the LFO's step, bits 7..0 the samples in it
+  reg lfo_am: u6;
+  reg lfo_pm: u4;            // two's complement
+  reg flags: u2;             // bit 1 timer B overflowed, bit 0 timer A
+  reg ta_on: u1;
+  reg ta_left: u11;          // samples to timer A's overflow
+  reg tb_on: u1;
+  reg tb_left: u13;
+  reg channel_out: u10;      // the output of the channel last computed, two's complement
+  reg sum_left: u12;
+  reg sum_right: u12;
+
+  comb {
+    irq = flags != 0;
+    dout = a == 0 ? cat(6'b000000, flags) : 8'h00;
+    left = sum_left;
+    right = sum_right;
+  }
+
+  fn oreg(base: u9, s: u5) -> u8 {
+    return regs[base + OP_OFFSET[s]];
+  }
+
+  fn creg(base: u9, ch: u3) -> u8 {
+    return regs[base + CH_OFFSET[ch]];
+  }
+
+  fn timer_a() -> u11 {
+    return 11'd1024 - zext(cat(regs[0x24], regs[0x25][1:0]), 11);
+  }
+
+  fn timer_b() -> u13 {
+    return cat(9'd256 - zext(regs[0x26], 9), 4'b0000);
+  }
+
+  fn channel_of(s: u5) -> u3 {
+    let r: u5 = s >= 12 ? s - 12 : s;
+    let c: u2 = r == 0 || r == 3 || r == 6 || r == 9 ? 2'd0 : (r == 1 || r == 4 || r == 7 || r == 10 ? 2'd1 : 2'd2);
+    return s >= 12 ? zext(c, 3) + 3 : zext(c, 3);
+  }
+
+  // An operator's block (3 bits) and frequency number (11 bits): its channel's, or in the third channel with its own
+  // frequencies (register 27 bits 7..6 not 0), A9/AD's for operator 1, AA/AE's for operator 2 and A8/AC's for operator 3.
+  fn block_freq(s: u5) -> u14 {
+    if regs[0x27][7:6] != 0 {
+      if s == 2 {
+        return cat(regs[0xAD][5:0], regs[0xA9]);
+      }
+      if s == 8 {
+        return cat(regs[0xAE][5:0], regs[0xAA]);
+      }
+      if s == 5 {
+        return cat(regs[0xAC][5:0], regs[0xA8]);
+      }
+    }
+    let ch: u3 = channel_of(s);
+    return cat(creg(0xA4, ch)[5:0], creg(0xA0, ch));
+  }
+
+  // The key code: the block, the frequency number's top bit, and one bit from its next three.
+  fn keycode(bf: u14) -> u5 {
+    let f: u4 = bf[10:7];
+    return cat(bf[13:10], (16'hFE80 >> f)[0]);
+  }
+
+  // An envelope's rate (0-63) in a state, raised by the key scale rate.
+  fn rate(s: u5, st: u2) -> u6 {
+    var raw: u6 = 0;
+    if st == ATTACK {
+      raw = cat(oreg(0x50, s)[4:0], 1'b0);
+    } else if st == DECAY {
+      raw = cat(oreg(0x60, s)[4:0], 1'b0);
+    } else if st == SUSTAIN {
+      raw = cat(oreg(0x70, s)[4:0], 1'b0);
+    } else {
+      raw = cat(oreg(0x80, s)[3:0], 2'b10);
+    }
+    if raw == 0 {
+      return 0;
+    }
+    let ksr: u5 = keycode(block_freq(s)) >> (oreg(0x50, s)[7:6] ^ 3);
+    let r: u7 = zext(raw, 7) + zext(ksr, 7);
+    return r > 63 ? 6'd63 : r[5:0];
+  }
+
+  fn ssg_on(s: u5) -> u1 {
+    return oreg(0x90, s)[3];
+  }
+
+  proc start_attack(s: u5) {
+    if state[s] != ATTACK {
+      state[s] = ATTACK;
+      inverted[s] = ssg_on(s) & oreg(0x90, s)[2];
+      phase[s] = 0;
+      if rate(s, ATTACK) >= 62 {
+        att[s] = 0;
+      }
+    }
+  }
+
+  proc start_release(s: u5) {
+    if state[s] != RELEASE {
+      state[s] = RELEASE;
+      if inverted[s] == 1 {
+        att[s] = 10'h200 - att[s];
+        inverted[s] = 0;
+      }
+    }
+  }
+
+  // SSG-EG, in each sample, once the attenuation reaches 0x200: a holding mode (bit 0) holds the envelope at its end,
+  // inverted or not (bits 2 and 1 differ); a repeating mode restarts the attack from the decay or sustain, inverting
+  // it each time in the alternating modes (bit 1) and starting the phase again in the others; in the release the
+  // attenuation goes to 0x3FF.
+  proc ssg(s: u5) {
+    if ssg_on(s) == 0 {
+      inverted[s] = 0;
+      return;
+    }
+    if att[s][9] == 0 {
+      return;
+    }
+    let mode: u3 = oreg(0x90, s)[2:0];
+    if mode[0] == 1 {
+      inverted[s] = mode[2] ^ mode[1];
+      if state[s] != ATTACK {
+        att[s] = inverted[s] == 1 ? 10'h200 : 10'h3FF;
+      }
+    } else {
+      inverted[s] = inverted[s] ^ mode[1];
+      if state[s] == DECAY || state[s] == SUSTAIN {
+        state[s] = ATTACK;
+        if rate(s, ATTACK) >= 62 {
+          att[s] = 0;
+        }
+      }
+      if mode[1] == 0 {
+        phase[s] = 0;
+      }
+    }
+    if state[s] == RELEASE {
+      att[s] = 0x3FF;
+    }
+  }
+
+  // One step of an operator's envelope, at count n of the envelope's clock (fm_envelope).
+  proc envelope(s: u5, n: u30) {
+    var st: u2 = state[s];
+    let level: u10 = att[s];
+    if st == ATTACK && level == 0 {
+      st = DECAY;
+    }
+    let sl4: u4 = oreg(0x80, s)[7:4];
+    let sl: u10 = sl4 == 15 ? 10'h3E0 : cat(1'b0, sl4, 5'b00000);
+    if st == DECAY && level >= sl {
+      st = SUSTAIN;
+    }
+    state[s] = st;
+    att[s] = fm_envelope(level, rate(s, st), n, st == ATTACK, ssg_on(s));
+  }
+
+  // How far an operator's phase moves in one sample, with the LFO's PM value `pm`: the frequency number (moved by
+  // vibrato) shifted by the block, then detune, times the multiple (0 is one half).
+  fn phase_step(s: u5, pm: u4) -> u20 {
+    let ch: u3 = channel_of(s);
+    let bf: u14 = block_freq(s);
+    var fnum: u12 = cat(bf[10:0], 1'b0);
+    let pms: u3 = creg(0xB4, ch)[2:0];
+    if pms != 0 {
+      let mag: u3 = pm[3] == 1 ? (0 - pm)[2:0] : pm[2:0];
+      let shifts: u8 = PM_SHIFTS[cat(pms, mag)];
+      let top: u7 = bf[10:4];
+      var adjust: u12 = zext(top >> shifts[3:0], 12) + zext(top >> shifts[7:4], 12);
+      if pms > 5 {
+        adjust = adjust << (pms - 5);
+      }
+      adjust = adjust >> 2;
+      fnum = pm[3] == 1 ? fnum - adjust : fnum + adjust;
+    }
+    let shifted: u20 = (zext(fnum, 20) << bf[13:11]) >> 2;
+    let dt: u3 = oreg(0x30, s)[6:4];
+    let d: u5 = fm_detune(keycode(bf), dt[1:0]);
+    let detuned: u17 = dt[2] == 1 ? shifted[16:0] - zext(d, 17) : shifted[16:0] + zext(d, 17);
+    let mul: u4 = oreg(0x30, s)[3:0];
+    let m: u22 = zext(detuned, 22) * (mul == 0 ? 22'd1 : zext(cat(mul, 1'b0), 22));
+    return m[20:1];
+  }
+
+  // The LFO's AM offset for a channel.
+  fn am_of(ch: u3) -> u10 {
+    let ams: u2 = creg(0xB4, ch)[5:4];
+    return zext(cat(lfo_am, 1'b0), 10) >> ((4'd1 << (ams ^ 3)) - 1);
+  }
+
+  // An operator's attenuation from its envelope (inverted by SSG-EG), with tremolo and its total level.
+  fn attenuation(s: u5, am: u10) -> u10 {
+    let level: u10 = inverted[s] == 1 ? 10'h200 - att[s] : att[s];
+    var e: u12 = zext(level, 12) + zext(cat(oreg(0x40, s)[6:0], 3'b000), 12);
+    if oreg(0x60, s)[7] == 1 {
+      e = e + zext(am, 12);
+    }
+    return e > 0x3FF ? 10'h3FF : e[9:0];
+  }
+
+  // An operator's output at phase p (a period is 1024), as 14-bit two's complement.
+  fn volume(s: u5, p: u10, am: u10) -> u14 {
+    if att[s] > 0x380 {
+      return 0;
+    }
+    let x: u13 = zext(fm_log_sin(p[8:0]), 13) + zext(cat(attenuation(s, am), 2'b00), 13);
+    let v: u14 = fm_linear(x);
+    return p[9] == 1 ? 0 - v : v;
+  }
+
+  // Half of a modulating sum, as a phase offset.
+  fn half(v: u16) -> u10 {
+    return sar(v, 1)[9:0];
+  }
+
+  // A value as 9 bits, beyond which it is held (-257 to 256, as ymfm clips it).
+  fn clip(v: u16) -> u16 {
+    if slt(v, 16'hFEFF) {
+      return 16'hFEFF;
+    }
+    if sgt(v, 16'h0100) {
+      return 16'h0100;
+    }
+    return v;
+  }
+
+  // The DAC's value for a channel's 9-bit output: one step larger away from 0.
+  fn dac(v: u10) -> u12 {
+    return v[9] == 1 ? sext(v, 12) - 3 : sext(v, 12) + 4;
+  }
+
+  proc write_register(r: u9, x: u8) {
+    changed = 1;
+    if r == 0x27 {
+      regs[0x27] = x;
+      if x[5] == 1 {
+        flags = flags & 1;
+      }
+      if x[4] == 1 {
+        flags = flags & 2;
+      }
+      if x[1] == 0 {
+        tb_on = 0;
+      } else if tb_on == 0 {
+        tb_on = 1;
+        tb_left = timer_b() - zext(samples, 13);
+      }
+      if x[0] == 0 {
+        ta_on = 0;
+      } else if ta_on == 0 {
+        ta_on = 1;
+        ta_left = timer_a();
+      }
+      return;
+    }
+    if r[7:4] == 0xA {
+      if r[1:0] != 3 {
+        if r[2] == 1 {
+          if r[3] == 1 {
+            latch_3ch = x[5:0];
+          } else {
+            latch_ch = x[5:0];
+          }
+        } else {
+          regs[r] = x;
+          regs[r | 4] = zext(r[3] == 1 ? latch_3ch : latch_ch, 8);
+        }
+      }
+      return;
+    }
+    if r[7:3] == 0x17 {
+      return;
+    }
+    regs[r] = x;
+    if r == 0x28 && x[1:0] != 3 {
+      let ch: u3 = zext(x[1:0], 3) + (x[2] == 1 ? 3'd3 : 3'd0);
+      key_on[OP1[ch]] = x[4];
+      key_on[OP2[ch]] = x[5];
+      key_on[OP3[ch]] = x[6];
+      key_on[OP4[ch]] = x[7];
+    }
+  }
+
+  proc write(x: u8) {
+    if a[0] == 0 {
+      address = cat(a[1], x);
+      return;
+    }
+    if address[8] != a[1] {
+      return;
+    }
+    if address == 0x2A {
+      dac_data = cat(x[7] ^ 1, x[6:0], dac_data[0]);
+    } else if address == 0x2B {
+      dac_on = x[7];
+    } else if address == 0x2C {
+      dac_data = cat(dac_data[8:1], x[3]);
+    } else {
+      write_register(address, x);
+    }
+  }
+
+  proc timers() {
+    if ta_on == 1 {
+      ta_left = ta_left - 1;
+      if ta_left == 0 {
+        if regs[0x27][2] == 1 {
+          flags = flags | 1;
+        }
+        if regs[0x27][7:6] == 2 {
+          key_csm[2] = 1;
+          key_csm[5] = 1;
+          key_csm[8] = 1;
+          key_csm[11] = 1;
+          changed = 1;
+        }
+        ta_left = timer_a();
+      }
+    }
+    if tb_on == 1 {
+      tb_left = tb_left - 1;
+      if tb_left == 0 {
+        if regs[0x27][3] == 1 {
+          flags = flags | 2;
+        }
+        tb_left = timer_b();
+      }
+    }
+  }
+
+  // The LFO, for one sample: off, it stays at its start (AM 0x3F, PM 0); on, it steps every LFO_COUNT + 1 samples
+  // through 128 steps, AM a triangle (its first half inverted), PM a sine of 32 steps.
+  proc lfo() {
+    if regs[0x22][3] == 0 {
+      lfo_count = 0;
+      lfo_am = 0x3F;
+      lfo_pm = 0;
+      return;
+    }
+    let sub: u8 = lfo_count[7:0];
+    lfo_count = lfo_count + 1;
+    if sub >= zext(LFO_COUNT[regs[0x22][2:0]], 8) {
+      lfo_count = lfo_count + 0x101 - zext(sub, 32);
+    }
+    let am6: u6 = lfo_count[13:8];
+    lfo_am = lfo_count[14] == 0 ? am6 ^ 0x3F : am6;
+    let pm3: u3 = lfo_count[13] == 1 ? lfo_count[12:10] ^ 7 : lfo_count[12:10];
+    lfo_pm = lfo_count[14] == 1 ? 4'd0 - zext(pm3, 4) : zext(pm3, 4);
+  }
+
+  // A channel's output: its four operators connected by its algorithm, as 9 bits (each operator's output shifted
+  // right 5, and each sum clipped).
+  proc channel(ch: u3) {
+    let r20: u8 = creg(0xB0, ch);
+    let am: u10 = am_of(ch);
+    let fbl: u3 = r20[5:3];
+    var mod1: u10 = 0;
+    if fbl != 0 {
+      mod1 = sar(sext(fb[ch], 15) + sext(fb_last[ch], 15), 4'd10 - zext(fbl, 4))[9:0];
+    }
+    let s1: u5 = OP1[ch];
+    let o1: u14 = volume(s1, phase[s1][19:10] + mod1, am);
+    fb_in[ch] = o1;
+    channel_out = 0;
+    if creg(0xB4, ch)[7:6] == 0 {
+      return;
+    }
+    let alg: u10 = ALG[r20[2:0]];
+    let s2: u5 = OP2[ch];
+    let s3: u5 = OP3[ch];
+    let s4: u5 = OP4[ch];
+    let v1: u16 = sext(o1, 16);
+    let o2: u14 = volume(s2, phase[s2][19:10] + (alg[0] == 1 ? half(v1) : 10'd0), am);
+    let v2: u16 = sext(o2, 16);
+    let i3: u3 = alg[3:1];
+    let m3: u16 = i3 == 1 ? v1 : (i3 == 2 ? v2 : (i3 == 5 ? v1 + v2 : 16'd0));
+    let o3: u14 = volume(s3, phase[s3][19:10] + half(m3), am);
+    let v3: u16 = sext(o3, 16);
+    let i4: u3 = alg[6:4];
+    var m4: u16 = 0;
+    if i4 == 1 {
+      m4 = v1;
+    } else if i4 == 2 {
+      m4 = v2;
+    } else if i4 == 3 {
+      m4 = v3;
+    } else if i4 == 5 {
+      m4 = v1 + v2;
+    } else if i4 == 6 {
+      m4 = v1 + v3;
+    } else if i4 == 7 {
+      m4 = v2 + v3;
+    }
+    var total: u16 = sar(sext(volume(s4, phase[s4][19:10] + half(m4), am), 16), 5);
+    if alg[7] == 1 {
+      total = clip(total + sar(v1, 5));
+    }
+    if alg[8] == 1 {
+      total = clip(total + sar(v2, 5));
+    }
+    if alg[9] == 1 {
+      total = clip(total + sar(v3, 5));
+    }
+    channel_out = total[9:0];
+  }
+
+  proc sample() {
+    samples = samples + 1;
+    // The keys are taken, and the channels' sounding marked, in a sample after a register is written, and once in
+    // every 4097 samples otherwise, as for the YM2151 (machines/ym2151).
+    if changed == 1 || idle >= 4096 {
+      for k: u5 in 0..24 {
+        let s: u5 = k;
+        let key: u1 = key_on[s] | key_csm[s];
+        if key != keyed[s] {
+          keyed[s] = key;
+          if key == 1 {
+            start_attack(s);
+          } else {
+            start_release(s);
+          }
+        }
+        key_csm[s] = 0;
+      }
+      for c: u3 in 0..6 {
+        let on: u1 = state[OP1[c]] != RELEASE || att[OP1[c]] < 0x380 || state[OP2[c]] != RELEASE || att[OP2[c]] < 0x380
+          || state[OP3[c]] != RELEASE || att[OP3[c]] < 0x380 || state[OP4[c]] != RELEASE || att[OP4[c]] < 0x380;
+        active[c] = on;
+      }
+      changed = 0;
+      idle = 0;
+    } else {
+      idle = idle + 1;
+    }
+    env_count = env_count + 1;
+    if env_count[1:0] == 3 {
+      env_count = env_count + 1;
+    }
+    lfo();
+    for c: u3 in 0..6 {
+      fb[c] = fb_last[c];
+      fb_last[c] = fb_in[c];
+    }
+    for k: u5 in 0..24 {
+      ssg(k);
+      if env_count[1:0] == 0 {
+        envelope(k, env_count[31:2]);
+      }
+      phase[k] = phase[k] + phase_step(k, lfo_pm);
+    }
+    // Each channel in turn on the DAC: a silent channel gives 0, and with the DAC on, channel 5's place is the DAC's
+    // value where channel 5's left or right output is on, and 0 where it is off.
+    var l: u12 = 0;
+    var r: u12 = 0;
+    for c: u3 in 0..6 {
+      var vl: u10 = 0;
+      var vr: u10 = 0;
+      if c == 5 && dac_on == 1 {
+        vl = creg(0xB4, 5)[7] == 1 ? sext(dac_data, 10) : 10'd0;
+        vr = creg(0xB4, 5)[6] == 1 ? sext(dac_data, 10) : 10'd0;
+      } else if active[c] == 1 {
+        channel(c);
+        vl = creg(0xB4, c)[7] == 1 ? channel_out : 10'd0;
+        vr = creg(0xB4, c)[6] == 1 ? channel_out : 10'd0;
+      }
+      l = l + dac(vl);
+      r = r + dac(vr);
+    }
+    sum_left = l;
+    sum_right = r;
+  }
+
+  tick {
+    if wr == 1 && wr_last == 0 {
+      write(din);
+    }
+    wr_last = wr;
+    if step == 1 {
+      timers();
+      sample();
+    }
+  }
+}
