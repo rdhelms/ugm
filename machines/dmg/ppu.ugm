@@ -430,7 +430,9 @@ component dmg_ppu(COLOR: u1 = 0) {
       let i: u3 = k[2:0];
       if wq_on[i] == 1 {
         let d: u8 = wq_data[i];
-        // in double speed the write arrives 2 dots later in its machine cycle, so each latency is 2 dots shorter
+        // in double speed the write arrives 2 dots later in its machine cycle, so its latency to the register as the
+        // processor reads it is 2 dots shorter; its latency to drawing is 4 dots shorter (as AGE's m3-bg-lcdc-ds
+        // measures)
         let ahead: u4 = wq_fast[i] == 1 ? 2 : 0;
         if zext(i, 4) + ahead == REGISTER_LATENCY {
           register_write(wq_addr[i], d);
@@ -446,7 +448,8 @@ component dmg_ppu(COLOR: u1 = 0) {
         let q: u4 = queued(wq_addr[i]);
         let r: u3 = q[2:0];
         let full: u4 = COLOR == 1 ? LATENCY_CGB[r] : LATENCY_DMG[r];
-        let lat: u4 = q == 8 ? 15 : (full > ahead ? full - ahead : 0);
+        let drawing_ahead: u4 = wq_fast[i] == 1 ? 4 : 0;
+        let lat: u4 = q == 8 ? 15 : (full > drawing_ahead ? full - drawing_ahead : 0);
         if COLOR == 0 && zext(i, 4) + 1 == lat {
           // the DMG's stage before the latency (see wq_on)
           match r {

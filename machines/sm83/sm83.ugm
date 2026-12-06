@@ -21,13 +21,16 @@
 //
 // HALT: while halted and no request is present, each machine cycle is an internal cycle (addr and data keep HALT's
 // address and opcode). A halted cycle in which a request is present is the fetch of the opcode after HALT, and it
-// completes as any other fetch does (with IME = 1 it becomes the dispatch's first cycle). A halted processor sees the
-// requests in `halt_irq`, which the machine gives as they are when a halted processor sees them (machines/dmg: 2 dots
-// before the end of the machine cycle, as GBMicrotest's int_hblank_halt and int_timer_halt tests measure); a running
-// one sees them in `irq`. The evidence for the
-// internal cycles is the SingleStepTests sm83 corpus; the evidence for the timing of the wake is the mooneye test
-// suite's HALT and interrupt timing tests run on machines/dmg (halt_ime0_nointr_timing, halt_ime1_timing2-GS,
-// di_timing-GS, timer/rapid_toggle).
+// completes as any other fetch does (with IME = 1 it becomes the dispatch's first cycle). The first halted cycle is
+// the one after HALT's fetch, in which the chip, having fetched HALT in the cycle before (see above), carries HALT
+// out (GBMicrotest's halt tests: "halt takes two cycles"): it sees the requests in `irq`, as a running processor
+// does, and with IME = 0 a request present then is the HALT bug: that cycle's fetch does not advance PC, so the
+// opcode after HALT runs twice (as AGE's halt-m0-interrupt measures, with a request that arrives in that cycle). From
+// the second halted cycle on, the processor sees the requests in `halt_irq`, which the machine gives as they are when
+// a halted processor sees them (machines/dmg: 2 dots before the end of the machine cycle, as GBMicrotest's
+// int_hblank_halt and int_timer_halt tests measure). The evidence for the internal cycles is the SingleStepTests sm83
+// corpus; the evidence for the timing of the wake is the mooneye test suite's HALT and interrupt timing tests run on
+// machines/dmg (halt_ime0_nointr_timing, halt_ime1_timing2-GS, di_timing-GS, timer/rapid_toggle).
 //
 // Evidence: checks/sm83-singlestep.ts runs the SingleStepTests sm83 corpus against this description (claims.json).
 
@@ -37,7 +40,7 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   in din: u8;
   in ce: u1;
   in irq: u5;
-  in halt_irq: u5; // the requests as a halted processor sees them at the end of a machine cycle (see HALT)
+  in halt_irq: u5; // the requests as a halted processor sees them at the end of its second and later cycles (see HALT)
   in wake: u1; // 1: a processor stopped by STOP resumes, as it does when the machine ends a speed switch
   out addr: u16;
   out data: u8;
@@ -90,9 +93,10 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   reg step: u3; // the machine cycles of this instruction completed after its first
   reg tmp: u16;
   reg halt_bug: u1; // 1 when the next fetch does not advance PC (HALT with IME = 0 and a request pending)
+  reg halt_first: u1; // 1 in the first halted cycle (see HALT)
 
   // 1 in a halted cycle in which a request is present: that cycle fetches the opcode at PC.
-  fn waking() -> u1 { return state == HALTED && halt_irq != 0; }
+  fn waking() -> u1 { return state == HALTED && (halt_first == 1 ? irq : halt_irq) != 0; }
 
   comb {
     addr = waking() == 1 ? pc : ab;
@@ -109,7 +113,9 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
     if ce == 1 {
       ack_bits = 0;
       idu_on = 0;
-      let fetching: u1 = cycle == FETCH || waking() == 1;
+      let woken: u1 = waking();
+      halt_first = 0;
+      let fetching: u1 = cycle == FETCH || woken == 1;
       if fetching == 1 || cycle == READ {
         dbus = din;
       } else if cycle == WRITE {
@@ -124,8 +130,9 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
           state = RUN;
           fetch();
         }
-      } else if state == HALTED && halt_irq == 0 {
-        // halted: an internal cycle
+      } else if state == HALTED && woken == 0 {
+        // halted: an internal cycle, after which no request makes the HALT bug
+        halt_bug = 0;
       } else if fetching == 1 && ime == 1 && irq != 0 {
         // an interrupt requested by the end of the opcode fetch is served instead: the opcode is discarded and
         // PC is not advanced; this fetch is the first of the dispatch's five machine cycles
@@ -488,13 +495,11 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
           // on HALT, and the interrupt served at the next fetch returns to HALT, which runs again
           pc = pc - 1;
           fetch();
-        } else if ime == 1 && irq != 0 {
-          fetch();
-        } else if ime == 0 && irq != 0 {
-          halt_bug = 1;
-          done();
         } else {
+          // the first halted cycle decides (see HALT); with IME = 0, a request present then is the HALT bug
           state = HALTED;
+          halt_first = 1;
+          halt_bug = ~ime;
           idle();
         }
       }
