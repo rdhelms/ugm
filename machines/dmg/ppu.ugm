@@ -430,11 +430,10 @@ component dmg_ppu(COLOR: u1 = 0) {
       let i: u3 = k[2:0];
       if wq_on[i] == 1 {
         let d: u8 = wq_data[i];
-        // in double speed the write arrives 2 dots later in its machine cycle, so its latency to the register as the
-        // processor reads it is 2 dots shorter; its latency to drawing is 4 dots shorter (as AGE's m3-bg-lcdc-ds
-        // measures)
-        let ahead: u4 = wq_fast[i] == 1 ? 2 : 0;
-        if zext(i, 4) + ahead == REGISTER_LATENCY {
+        // in double speed a write reaches the register as the processor reads it REGISTER_LATENCY dots after its
+        // tick, as in single speed (as AGE's ly measures, in double speed from the LCD turned on); it reaches drawing
+        // 4 dots sooner than in single speed (as AGE's m3-bg-lcdc-ds measures)
+        if zext(i, 4) == REGISTER_LATENCY {
           register_write(wq_addr[i], d);
           // the DMG's STAT write bug (Pan Docs, "STAT Modes"): for the dot of the write, all four of STAT's interrupt
           // conditions are selected, and the written ones from the next dot
