@@ -8,7 +8,7 @@ import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBi
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Related } from './lensview.ts';
 import { download, unzip, zip } from './zip.ts';
-import type { HostInfo, Source } from '../src/index.ts';
+import type { HostInfo, Recording, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
 import { labelsFor, type About, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
@@ -434,6 +434,12 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'view':
       renderView(m.view);
       return viewBack();
+    case 'replayed':
+      el('replay-result').textContent = m.hash === m.end.hash
+        ? `Replayed to tick ${m.tick}: the machine is in the state the inputs ended in (state hash ${m.hash}).`
+        : `Replayed to tick ${m.tick}: the machine is in state ${m.hash}, not in ${m.end.hash}, the state the inputs ended in.`;
+      el('replay-result').dataset.same = String(m.hash === m.end.hash);
+      return;
     case 'recording':
       if (opened) download(`${slug(opened.root)}.inputs.json`, JSON.stringify(m.recording, null, 1) + '\n', 'application/json');
       return;
@@ -1148,6 +1154,20 @@ el('mem').onchange = () => {
 };
 el('mem-from').onchange = requestView;
 el('save-inputs').onclick = () => post({ t: 'recording' });
+el<HTMLInputElement>('replay-inputs').onchange = async () => {
+  const input = el<HTMLInputElement>('replay-inputs');
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  el('replay-result').textContent = '';
+  delete el('replay-result').dataset.same;
+  wantRunning = false;
+  try {
+    post({ t: 'replay', recording: JSON.parse(await file.text()) as Recording });
+  } catch (err) {
+    showError(`${file.name}: ${(err as Error).message}`);
+  }
+};
 const page = (d: number) => () => {
   const f = el<HTMLInputElement>('mem-from');
   f.value = String(Math.max(0, (Number(f.value) || 0) + d * MEM_ROWS * MEM_COLUMNS));

@@ -63,6 +63,9 @@ export type ToRunner =
   | { t: 'view'; memory: string | null; from: number; count: number }
   // Asks for the Session's log (host.ts, Recording), and answers with 'recording'.
   | { t: 'recording' }
+  // Starts the Session again from the state it started in and makes the recording's loads and inputs at their ticks,
+  // up to the tick at which it ended (runner.ts, replay), and answers with 'replayed'.
+  | { t: 'replay'; recording: Recording }
   // Asks which registers and memories have changed since the last 'activity' (or since the description opened), and
   // answers with 'activity'.
   | { t: 'activity' };
@@ -99,4 +102,7 @@ export type FromRunner =
   | { t: 'save'; name: string; bytes: Uint8Array } // the machine changed the content of a save or media memory
   | { t: 'view'; view: StateView }
   | { t: 'recording'; recording: Recording }
+  // A replay has reached the tick at which its recording ended: the state the recording ended in, and the state the
+  // Session is in.
+  | { t: 'replayed'; end: Recording['end']; tick: number; hash: string }
   | { t: 'snapshot'; state: SaveState };

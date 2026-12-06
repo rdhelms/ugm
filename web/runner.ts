@@ -3,7 +3,7 @@
 // machine makes to a storage (a `host save` memory, or a `host media` memory such as a disk it writes), for the page
 // to keep. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
-import { applyMod, carryState, recordingOf, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
+import { applyMod, carryState, recordingOf, type InputEvent, type Recording, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
@@ -31,6 +31,10 @@ let run = ''; // identifies the current Session among the Sessions of every visi
 let generation = 0; // counts the restores that cut back this Session's log
 let tickBase = 0; // the tick of the state the Session started from
 let startHash = ''; // the state hash of the state the Session started from
+let startFrom: SaveState | null = null; // the state the Session started from, when not the design's initial state
+// A replay of a recording (host.ts, Recording) in progress: the events still to make, each at its tick of the
+// Session, and the state the recording ended in. While it lasts the person's own inputs are not taken.
+let replaying: { events: InputEvent[]; end: Recording['end'] } | null = null;
 let running = false;
 let speed: number | null = 1;
 let paceWall = 0; // performance.now() when pacing last started
@@ -56,6 +60,7 @@ let queued: { name: string; value: bigint }[] = [];
 // values between matter to no one: the positions a pointer passed over (a count of motion holds the motion of the
 // values it replaces), the seconds of a clock.
 function setInput(name: string, value: bigint): void {
+  if (replaying) return;
   if (changed.has(name)) {
     const waiting = latestOnly.has(name) ? queued.findIndex((q) => q.name === name) : -1;
     if (waiting >= 0) queued[waiting].value = value;
@@ -190,6 +195,8 @@ function startSession(from: SaveState | null): void {
   queued = [];
   latestOnly = new Set<string>([...session.info.pointers.flatMap((p) => [p.x, p.y, p.motionX, p.motionY]), ...session.info.time.map((t) => t.input)].filter((n): n is string => n !== null));
   lastSecond = -1;
+  replaying = null;
+  startFrom = from;
   run = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   generation = 0;
   tickBase = 0;
@@ -215,10 +222,25 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
   let left = ticks;
   const start = performance.now();
   while (left > 0) {
+    let n = Math.min(left, slice);
+    if (replaying) {
+      const r = replaying;
+      while (r.events.length > 0 && r.events[0].tick === s.tick) {
+        const e = r.events.shift()!;
+        if (e.kind === 'input') s.setInput(e.name, e.value);
+        else s.load(e.name, e.bytes);
+      }
+      n = Math.min(n, (r.events.length > 0 ? r.events[0].tick : r.end.tick - tickBase) - s.tick);
+      if (n <= 0) {
+        replayed();
+        break;
+      }
+    }
     const t0 = performance.now();
-    const out = s.run(Math.min(left, slice), { untilFrame: untilFrame || queued.length > 0 });
+    const out = s.run(n, { untilFrame: untilFrame || queued.length > 0 });
     const dt = performance.now() - t0;
     left -= out.ticks;
+    if (replaying && replaying.events.length === 0 && tick() === replaying.end.tick) replayed();
     if (out.frames.length > 0 || (s.info.video.length === 0 && out.ticks > 0)) framePassed();
     for (const f of out.frames) latest.set(f.name, f);
     out.audio.forEach((a, k) => a.channels.forEach((c, j) => audio[k][j].push(c)));
@@ -351,6 +373,34 @@ function resume(): void {
   status();
 }
 
+// Starts the Session again from the state it started from, with the loads of its log that the recording names (by
+// SHA-256), and makes each input of the recording at its tick as the machine runs, stepping to the tick at which the
+// recording ended; then answers with 'replayed'.
+function replay(r: Recording): void {
+  if (r.start.tick !== tickBase || r.start.hash !== startHash) throw new Error('those inputs start from a state other than the one this run started in');
+  const files = new Map<string, Uint8Array>();
+  for (const e of session!.log) if (e.kind === 'load') files.set(`${e.name} ${sha256(e.bytes)}`, e.bytes);
+  const events: InputEvent[] = r.events.map((e) => {
+    if (e.kind === 'input') return { tick: e.tick, kind: 'input', name: e.name, value: BigInt(e.value) };
+    const bytes = files.get(`${e.name} ${e.sha256}`);
+    if (!bytes) throw new Error(`those inputs load into ${e.name} the file whose SHA-256 is ${e.sha256}, which this run has not loaded`);
+    return { tick: e.tick, kind: 'load', name: e.name, bytes };
+  });
+  if (events.some((e, i) => i > 0 && e.tick < events[i - 1].tick) || r.end.tick - tickBase < (events.at(-1)?.tick ?? 0)) throw new Error('those inputs are not in the order of their ticks');
+  pause();
+  startSession(startFrom);
+  replaying = { events, end: r.end };
+  kept = new Map();
+  stepping = { session: session!, left: r.end.tick - tickBase };
+  stepMore();
+}
+
+function replayed(): void {
+  const r = replaying!;
+  replaying = null;
+  send({ t: 'replayed', end: r.end, tick: tick(), hash: session!.hash() });
+}
+
 function pause(): void {
   running = false;
   stepping = null;
@@ -376,6 +426,7 @@ function restore(state: SaveState): void {
   const s = session!;
   if (state.run === run && state.generation === generation && state.logLength <= s.log.length) {
     // A state from this Session's own history: the Session returns to it, log and all.
+    replaying = null;
     s.restore({ tick: state.tick - tickBase, logLength: state.logLength, state: state.state });
     generation++;
   } else {
@@ -543,6 +594,8 @@ async function handle(m: ToRunner): Promise<void> {
         return restore(m.state);
       case 'view':
         return send({ t: 'view', view: view(m.memory, m.from, m.count) });
+      case 'replay':
+        return replay(m.recording);
       case 'recording':
         return send({ t: 'recording', recording: recordingOf(session, { tick: tickBase, hash: startHash }) });
       case 'activity':

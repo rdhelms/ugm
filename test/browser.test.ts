@@ -257,6 +257,52 @@ describe('the browser host', () => {
     await context.close();
   });
 
+  test('the inputs of a run, saved, replay it from where it started to the state it ended in; other inputs end elsewhere, and a file the run never loaded is named', async () => {
+    const context = await technicalContext();
+    const page = await openApp(context);
+    await page.click('#state-panel summary');
+    // Held while the machine runs, so at a tick that real time chooses.
+    await page.keyboard.down('ArrowDown');
+    await page.waitForSelector('#state tr[data-path="y"]:not([data-value="20"])');
+    await page.keyboard.up('ArrowDown');
+    await page.waitForSelector('#bindings td[data-port="buttons"][data-bit="3"]:text("0")', { state: 'attached' });
+    await pause(page);
+    const save = async () => {
+      const [saved] = await Promise.all([page.waitForEvent('download'), page.click('#save-inputs')]);
+      return JSON.parse(readFileSync(await saved.path(), 'utf8')) as Recording;
+    };
+    const recording = await save();
+    assert.equal(recording.start.tick, 0);
+    assert.equal(recording.end.tick, await tickOf(page));
+    assert.equal((await stateAt(page, recording.end.tick)).hash, recording.end.hash);
+    const cartridge = readFileSync(join(root, 'machines/square/cartridge.bin'));
+    assert.deepEqual(recording.events.find((e) => e.kind === 'load' && e.name === 'cartridge'), { tick: 0, kind: 'load', name: 'cartridge', sha256: sha256(cartridge) });
+    assert.deepEqual(recording.events.filter((e) => e.kind === 'input' && e.name === 'buttons').map((e) => e.kind === 'input' && e.value).slice(-2), ['8', '0']);
+    // The machine runs on past the end; the replay starts it again and stops where the inputs ended.
+    await step(page, 5 * FRAME);
+    const replay = async (r: Recording) => {
+      await page.evaluate(() => delete document.getElementById('replay-result')!.dataset.same);
+      await page.setInputFiles('#replay-inputs', { name: 'square.inputs.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(r)) });
+      return page.waitForFunction(() => document.getElementById('replay-result')!.dataset.same ?? null).then((h) => h.jsonValue());
+    };
+    assert.equal(await replay(recording), 'true');
+    assert.equal(await tickOf(page), recording.end.tick);
+    assert.equal((await stateAt(page, recording.end.tick)).hash, recording.end.hash);
+    assert.deepEqual((await save()).events, recording.events, 'the replayed run took the same loads and inputs at the same ticks');
+    // Right held in place of down is another run.
+    const right = structuredClone(recording);
+    const press = right.events.find((e) => e.kind === 'input' && e.name === 'buttons' && e.value === '8')!;
+    if (press.kind === 'input') press.value = '2';
+    assert.equal(await replay(right), 'false');
+    // A recording that loads a file this run has not loaded is not replayed.
+    const other = structuredClone(recording);
+    const load = other.events.findIndex((e) => e.kind === 'load' && e.name === 'cartridge');
+    other.events[load] = { tick: 0, kind: 'load', name: 'cartridge', sha256: '0'.repeat(64) };
+    await page.setInputFiles('#replay-inputs', { name: 'other.inputs.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(other)) });
+    await page.waitForSelector(`#error:text("${'0'.repeat(64)}")`);
+    await context.close();
+  });
+
   test('save states restore the exact state, within a visit and on a later visit', async () => {
     const context = await technicalContext();
     const page = await openApp(context);
