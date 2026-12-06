@@ -247,12 +247,24 @@ component dmg_ppu(COLOR: u1 = 0) {
   // The colour palettes are open to the processor in CGB mode, except while drawing.
   fn colours_open() -> u1 { return COLOR == 1 && cgb_mode == 1 && vram_writable() == 1; }
 
-  // VRAM closes to reads from dot 77 of the OAM scan, before STAT reads mode 3 (at dot 80).
-  fn vram_open() -> u1 { return (mode != DRAW && !(mode == SCAN && dot >= 77)) || lcdc[7] == 0; }
+  // VRAM closes to reads from dot 77 of the OAM scan, before STAT reads mode 3 (at dot 80), and opens to them when
+  // drawing ends, except in line 0 and in the first line after the LCD is turned on, where it opens when STAT reads
+  // mode 0 (as AGE's vram-read measures; see late_end).
+  fn vram_open() -> u1 {
+    return (mode != DRAW && !(mode == SCAN && dot >= 77) && late_end() == 0) || lcdc[7] == 0;
+  }
+  // Drawing has ended in line 0 or in the first line after the LCD is turned on, and STAT still reads mode 3.
+  fn late_end() -> u1 {
+    return mode == HBLANK && ((first_line == 1 && drawn != 0) || (line == 0 && first_line == 0 && drawn > 2));
+  }
   // Writes to VRAM pass until drawing starts.
   fn vram_writable() -> u1 { return mode != DRAW || lcdc[7] == 0; }
-  // OAM closes to reads from dot 453 of lines 0..142, before the next line's scan starts.
-  fn oam_open() -> u1 { return ((mode == HBLANK && !(dot >= 453 && line < 143)) || mode == VBLANK || lcdc[7] == 0) && dma_active == 0; }
+  // OAM closes to reads from dot 453 of lines 0..142 and 153, before the next line's scan starts, and opens to them as
+  // VRAM does (as AGE's oam-read measures).
+  fn oam_open() -> u1 {
+    let closing: u1 = dot >= 453 && (line < 143 || line == 153);
+    return (((mode == HBLANK && late_end() == 0) || mode == VBLANK) && closing == 0 || lcdc[7] == 0) && dma_active == 0;
+  }
   // Writes to OAM pass where reads do, and also in the last dots before the scan (from dot 453) and in the last 4
   // dots of the scan (dots 76..79), where reads give 0xFF.
   fn oam_writable() -> u1 { return (mode == HBLANK || mode == VBLANK || lcdc[7] == 0 || (mode == SCAN && dot >= 76)) && dma_active == 0; }
@@ -288,9 +300,10 @@ component dmg_ppu(COLOR: u1 = 0) {
 
   // The mode that STAT gives: in line 0, where drawing starts and ends LINE0_EARLY dots early, STAT still gives mode 2
   // until dot 80 and mode 3 until LINE0_EARLY dots after drawing has ended (as GBMicrotest's
-  // line_153_lyc0_stat_timing tests measure), while VRAM opens and closes with drawing (as its vram_read_l0 and
-  // vram_write_l0 tests measure). In the last 4 dots of line 153 it gives mode 0 (as line_153_lyc153_stat_timing_e and
-  // line_153_lyc0_stat_timing_f measure).
+  // line_153_lyc0_stat_timing tests measure). In the last 4 dots of line 153 it gives mode 0 (as line_153_lyc153_stat_timing_e and
+  // line_153_lyc0_stat_timing_f measure). In the first line after the LCD is turned on, STAT gives mode 3 until the mode
+  // 0 condition of the interrupt line rises, 2 dots longer than in other lines (as AGE's stat-mode measures, while
+  // GBMicrotest's int_hblank tests measure that interrupt as in other lines).
   fn stat_mode() -> u2 {
     if line == 0 && first_line == 0 && mode == DRAW && dot < 80 {
       return SCAN;
@@ -298,7 +311,7 @@ component dmg_ppu(COLOR: u1 = 0) {
     if line == 153 && dot >= 452 {
       return HBLANK;
     }
-    return mode == HBLANK && drawn > 2 ? DRAW : mode;
+    return mode == HBLANK && drawn > (first_line == 1 ? 0 : 2) ? DRAW : mode;
   }
 
   // The LY = LYC comparison: it runs while the LCD is on, and holds its last result while the LCD is off. It compares
