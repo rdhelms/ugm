@@ -30,6 +30,8 @@
 // Timing: a command is done, or its transfer ready, in the tick after it is written; a reset is done in the tick after
 // SRST falls. A real drive takes milliseconds. Not described yet: the time a drive takes, the interrupt request (an
 // 8-bit card of the XT does not wire it), 48-bit addresses, DMA, and device 1.
+//
+// Evidence: machines/ata/claims.json (checks/ata-mame.ts, against MAME's ATA hard disk).
 
 component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
   in a: u3;
@@ -180,8 +182,9 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
     error = IDNF;
   }
 
-  // The state after power-on or a reset (ATA-2, 9.1): device 0's signature in the task file, its diagnostic passed.
-  proc reset() {
+  // Device 0's signature in the task file, its diagnostic passed with no device 1 (ATA-2, 9.1): after power-on, a
+  // reset and EXECUTE DEVICE DIAGNOSTIC.
+  proc signature() {
     error = 0x01;
     count = 1;
     sector = 1;
@@ -189,6 +192,11 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
     cyl_hi = 0;
     dev_head = 0;
     status = DRDY | DSC;
+  }
+
+  // The state after power-on or a reset.
+  proc reset() {
+    signature();
     eight = 0;
     multiple = 0;
     log_heads = HEADS;
@@ -220,6 +228,10 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
   }
 
   proc command(c: u8) {
+    if c == 0x90 {
+      signature();
+      return;
+    }
     if dev_head[4] == 1 {
       return;                                          // device 1, which is not there
     }

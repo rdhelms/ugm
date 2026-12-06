@@ -1,0 +1,7 @@
+// Stands in for MAME's multibyte.h (see emu.h): the byte orders that atastorage.cpp uses. UGM's own work (MIT OR
+// Apache-2.0).
+#pragma once
+#include <cstdint>
+inline void put_u16le(uint8_t *p, uint16_t v) { p[0] = uint8_t(v); p[1] = uint8_t(v >> 8); }
+inline void put_u32be(uint8_t *p, uint32_t v) { p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16); p[2] = uint8_t(v >> 8); p[3] = uint8_t(v); }
+inline uint16_t get_u16le(const uint8_t *p) { return uint16_t(p[0] | (p[1] << 8)); }
