@@ -37,6 +37,7 @@ import { FILES as ataFiles } from './ata-mame.ts';
 import { FILES as tms9918Files } from './tms9918-mame.ts';
 import { FILES as sega315_5124Files } from './sega315-5124-mame.ts';
 import { FILES as ym3812Files } from './ym3812-ymfm.ts';
+import { FILES as ym2151Files } from './ym2151-ymfm.ts';
 import { NES_FILES as nesFiles } from './accuracycoin.ts';
 import { FILES as gameBoyFiles } from './game-boy-test-roms.ts';
 import { ibmpcSources } from './ibmpc-glabios.ts';
@@ -230,6 +231,7 @@ export const ataTiers = tierAgreement('ata-tiers', 'ata', ataFiles, ['ata_disk']
 export const tms9918Tiers = tierAgreement('tms9918-tiers', 'tms9918', tms9918Files, ['tms9918']);
 export const sega315_5124Tiers = tierAgreement('sega315-5124-tiers', 'sega315-5124', sega315_5124Files, ['sega315_5124']);
 export const ym3812Tiers = tierAgreement('ym3812-tiers', 'ym3812', ym3812Files, ['ym3812']);
+export const ym2151Tiers = tierAgreement('ym2151-tiers', 'ym2151', ym2151Files, ['ym2151']);
 export const nesTiers = tierAgreement('nes-tiers', 'nes', nesFiles, ['nes']);
 export const dmgTiers = tierAgreement('dmg-tiers', 'dmg', gameBoyFiles, ['dmg']);
 export const cgbTiers = tierAgreement('cgb-tiers', 'cgb', gameBoyFiles, ['cgb']);

@@ -1,0 +1,33 @@
+{
+  "machine": "ym2151",
+  "name": "Yamaha YM2151 (OPM)",
+  "summary": "The FM sound chip of 1984 on many arcade boards and the Sharp X68000: eight voices of four operators each, eight ways to connect them, vibrato and tremolo from its own oscillator, noise, and two timers.",
+  "partOf": [
+    "Sega System 16",
+    "Capcom CP System",
+    "Sharp X68000"
+  ],
+  "parts": {
+    "ym2151": {
+      "name": "YM2151",
+      "about": "Thirty-two operators, each a sine wave shaped by its envelope, four to a channel and connected by the channel's algorithm, summed to the left and right outputs and sent to the YM3012 DAC.",
+      "members": {
+        "regs": "Registers",
+        "phase": "Phases",
+        "att": "Envelopes",
+        "state": "Envelope states",
+        "keyed": "Keys"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ymfm (src/ymfm_opm.cpp, src/ymfm_fm.ipp)",
+      "url": "https://github.com/aaronsgiles/ymfm/tree/81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "licence": "BSD-3-Clause",
+      "notice": "Copyright (c) 2021, Aaron Giles\nAll rights reserved.",
+      "licenceText": "licences/ymfm-BSD-3-Clause.txt"
+    }
+  ]
+}

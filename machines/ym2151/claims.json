@@ -1,0 +1,52 @@
+{
+  "machine": "ym2151",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ymfm-ym2151",
+      "subject": "ym2151",
+      "statement": "In each of the 16 runs of checks/ym2151-ymfm.ts (8 written to exercise the envelopes' rates, levels and key scaling, the eight algorithms with each feedback level, the key codes and fractions of every octave with the multiples and both detunes, the LFO's four waveforms with AM and PM at each sensitivity, the noise, the timers and CSM, and the outputs to the left and right; and 8 of random writes to every register), every sample the YM2151 makes on its left and right outputs (as the YM3012 DAC's floating point gives them) and every status byte equal those that ymfm's YM2151 at revision 81aec25 makes, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "ymfm's YM2151 (src/ymfm_opm.cpp and src/ymfm_fm.ipp), driven by test/ym2151-oracle.cpp",
+        "url": "https://github.com/aaronsgiles/ymfm/blob/81aec25ccbb98f4873a255f7551ac4dadac59b4a/src/ymfm_opm.cpp",
+        "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of ymfm's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ymfm's ymfm_opm.cpp and ymfm_fm.ipp at revision 81aec25",
+          "url": "https://github.com/aaronsgiles/ymfm/blob/81aec25ccbb98f4873a255f7551ac4dadac59b4a/src/ymfm_opm.cpp"
+        }
+      },
+      "check": "ym2151-ymfm",
+      "expect": {
+        "unit": "run",
+        "total": 16,
+        "passing": 16
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "ym2151",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ym2151 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ym2151 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ym2151).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "ym2151-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
