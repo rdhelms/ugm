@@ -15,7 +15,7 @@ import { wasm } from '../src/wasm.ts';
 import { YMFM_REVISION } from './ym3812-ymfm.ts';
 
 export { YMFM_REVISION };
-export const FILES = ['machines/ym2151/ym2151.ugm'];
+export const FILES = ['machines/ym2151/ym2151.ugm', 'machines/ym3812/ym3812.ugm'];
 
 // A run: register writes ([register, value]) and runs of samples (a count).
 export type Command = [number, number] | number;

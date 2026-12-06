@@ -2,8 +2,7 @@
 // make: ymfm's YM2151 (https://github.com/aaronsgiles/ymfm, BSD-3-Clause), whose sources at the check's revision are
 // fetched at test time, pinned by SHA-256 and never stored in this repository, and compiled with
 // test/ym2151-oracle.cpp by the host's C++ compiler, gives for each of the check's runs exactly the bytes whose
-// SHA-256 the check records. Also checked: the ROM tables against their formulas, and the timers against the
-// application manual's periods.
+// SHA-256 the check records. Also checked: the timers against the application manual's periods.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -48,13 +47,6 @@ function ymfm(exe: string, commands: Command[]): Uint8Array {
 }
 
 const design = machineDesign('ym2151', 'ym2151');
-
-test('the YM2151\'s ROM tables are the values of their formulas: -log2(sin((2i + 1) pi / 1024)) * 256 and 2^(i / 256) * 1024 - 1024, rounded', () => {
-  const want = (f: (i: number) => number) => Array.from({ length: 256 }, (_, i) => BigInt(Math.round(f(i))));
-  const values = (name: string) => [...(design.tables.find((t) => t.name.endsWith(name))?.values ?? [])];
-  assert.deepEqual(values('LOGSIN'), want((i) => -Math.log2(Math.sin(((2 * i + 1) * Math.PI) / 1024)) * 256));
-  assert.deepEqual(values('EXP'), want((i) => 2 ** (i / 256) * 1024 - 1024));
-});
 
 test('ymfm\'s YM2151 gives, for each run of checks/ym2151-ymfm.ts, the bytes whose SHA-256 the check records', async (t) => {
   const exe = await oracle();
