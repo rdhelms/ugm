@@ -2,7 +2,8 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { descriptionOf, elaborate, interpreter, recordingOf, Session, sha256, type Tier } from '../src/index.ts';
+import { descriptionOf, elaborate, interpreter, recordingOf, Session, sha256, type Source, type Tier } from '../src/index.ts';
+import { zip } from '../web/zip.ts';
 import { replayRecording } from '../web/replay.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -227,7 +228,7 @@ test('a recording names its description, and web/replay.ts finds it in machines/
   if (press.kind === 'input') press.value = '8';
   assert.equal((await replayRecording(other, [new Uint8Array(cartridge)])).same, false, 'other inputs end in another state');
   await assert.rejects(replayRecording(r, []), new RegExp(sha256(cartridge)), 'a file not given is named by its SHA-256');
-  await assert.rejects(replayRecording({ ...r, description: { root: 'square', sources: '0'.repeat(64) } }, [cartridge]), /no description in machines\//);
+  await assert.rejects(replayRecording({ ...r, description: { root: 'square', sources: '0'.repeat(64) } }, [cartridge]), /no description given or in machines\//);
   await assert.rejects(replayRecording({ ...r, start: { tick: 0, hash: '0'.repeat(64) } }, [cartridge]), /power-on state/);
   // From the command line: the exit status says whether the replay ended in the recording's end state.
   const dir = mkdtempSync(join(tmpdir(), 'ugm-replay-'));
@@ -236,6 +237,33 @@ test('a recording names its description, and web/replay.ts finds it in machines/
   const cli = (file: string) => execFileSync(process.execPath, [join(root, 'web/replay.ts'), join(dir, file), join(root, 'machines/square/cartridge.bin')], { encoding: 'utf8', stdio: 'pipe' });
   assert.match(cli('square.inputs.json'), new RegExp(`in the recording's end state, ${r.end.hash}`));
   assert.throws(() => cli('other.inputs.json'), (e: { status: number }) => e.status === 1);
+});
+
+test('web/replay.ts replays a recording of a description that is not in machines/, given as the page exports a work or as .ugm files', async () => {
+  // An edit of the square machine: the same machine with a comment added, so a description of its own.
+  const edited = machineSources('square').map((f, i) => (i === 0 ? { ...f, text: `// an edit\n${f.text}` } : f));
+  const run = (sources: Source[]) => {
+    const s = new Session(elaborate(sources, 'square'));
+    s.load('cartridge', cartridge);
+    s.setInput('buttons', 0b01000n);
+    s.run(2 * FRAME + 5);
+    return recordingOf(s, descriptionOf(sources, 'square'), { tick: 0, hash: new Session(elaborate(sources, 'square')).hash() });
+  };
+  const fromArchive = run(edited);
+  const archive = zip([...edited.map((f) => ({ name: f.file, bytes: new TextEncoder().encode(f.text) })), { name: 'machines/square/cartridge.bin', bytes: new Uint8Array(cartridge) }]);
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-replay-'));
+  writeFileSync(join(dir, 'edited.zip'), archive);
+  writeFileSync(join(dir, 'edited.inputs.json'), JSON.stringify(fromArchive));
+  const cli = (...args: string[]) => execFileSync(process.execPath, [join(root, 'web/replay.ts'), ...args], { encoding: 'utf8', stdio: 'pipe' });
+  // The archive gives both the description and the cartridge it loads.
+  assert.match(cli(join(dir, 'edited.inputs.json'), join(dir, 'edited.zip')), new RegExp(`in the recording's end state, ${fromArchive.end.hash}`));
+  assert.throws(() => cli(join(dir, 'edited.inputs.json'), join(root, 'machines/square/cartridge.bin')), /no description given or in machines\//);
+  // Loose .ugm files are the sources in the order given, each named by its file's name.
+  const loose = edited.map((f) => ({ file: f.file.split('/').at(-1)!, text: f.text }));
+  const fromFiles = run(loose);
+  writeFileSync(join(dir, 'loose.inputs.json'), JSON.stringify(fromFiles));
+  for (const f of loose) writeFileSync(join(dir, f.file), f.text);
+  assert.match(cli(join(dir, 'loose.inputs.json'), ...loose.map((f) => join(dir, f.file)), join(root, 'machines/square/cartridge.bin')), /in the recording's end state/);
 });
 
 test('sound: one sample per strobe, signed', () => {
