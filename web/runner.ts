@@ -3,7 +3,7 @@
 // machine makes to a storage (a `host save` memory, or a `host media` memory such as a disk it writes), for the page
 // to keep. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
-import { applyMod, carryState, recordingOf, type InputEvent, type Recording, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
+import { applyMod, carryState, descriptionOf, eventsOf, recordingOf, type Description, type InputEvent, type Recording, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
@@ -26,6 +26,7 @@ let design: Design | null = null;
 let lenses: Lenses | null = null;
 let tier: Tier | null = null; // null: the reference interpreter
 let designId = '';
+let description: Description | null = null; // the description open, as a recording names it (host.ts)
 let session: Session | null = null;
 let run = ''; // identifies the current Session among the Sessions of every visit
 let generation = 0; // counts the restores that cut back this Session's log
@@ -171,6 +172,7 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
   lenses = l.lenses;
   tier = t.tier;
   designId = designKey(sources, chosen);
+  description = descriptionOf(sources, chosen);
   startSession(null);
   let carried = 0;
   if (before) {
@@ -377,16 +379,12 @@ function resume(): void {
 // SHA-256), and makes each input of the recording at its tick as the machine runs, stepping to the tick at which the
 // recording ended; then answers with 'replayed'.
 function replay(r: Recording): void {
+  const d = r.description;
+  if (!d || d.root !== description!.root || d.sources !== description!.sources) throw new Error('those inputs are of a description other than the one open');
   if (r.start.tick !== tickBase || r.start.hash !== startHash) throw new Error('those inputs start from a state other than the one this run started in');
   const files = new Map<string, Uint8Array>();
-  for (const e of session!.log) if (e.kind === 'load') files.set(`${e.name} ${sha256(e.bytes)}`, e.bytes);
-  const events: InputEvent[] = r.events.map((e) => {
-    if (e.kind === 'input') return { tick: e.tick, kind: 'input', name: e.name, value: BigInt(e.value) };
-    const bytes = files.get(`${e.name} ${e.sha256}`);
-    if (!bytes) throw new Error(`those inputs load into ${e.name} the file whose SHA-256 is ${e.sha256}, which this run has not loaded`);
-    return { tick: e.tick, kind: 'load', name: e.name, bytes };
-  });
-  if (events.some((e, i) => i > 0 && e.tick < events[i - 1].tick) || r.end.tick - tickBase < (events.at(-1)?.tick ?? 0)) throw new Error('those inputs are not in the order of their ticks');
+  for (const e of session!.log) if (e.kind === 'load') files.set(sha256(e.bytes), e.bytes);
+  const events = eventsOf(r, (sha) => files.get(sha) ?? null);
   pause();
   startSession(startFrom);
   replaying = { events, end: r.end };
@@ -502,14 +500,18 @@ function start(mod: Mod | null): void {
   if (mod && lenses) {
     try {
       current = applyMod(mod, base, lenses).contents;
-      writeContents(s, new Map([...current].filter(([k]) => k in mod.base)));
+      const written = [...current].filter(([k]) => k in mod.base);
+      writeContents(s, new Map(written));
+      // As with any state edit (see `write`), a mod that writes more than storages starts a new Session from the state
+      // it made, so that the Session's log, and a recording of it, start from that state.
+      if (written.some(([k]) => !k.startsWith('storage:'))) startSession(snapshot());
     } catch (e) {
       modError = (e as Error).message;
       current = base;
     }
   }
   keepMedia = mod === null;
-  kept = contentsOf(s);
+  kept = contentsOf(session!);
   send({ t: 'contents', base: Object.fromEntries(base), current: Object.fromEntries(current), mod: modError === null ? mod : null, modError });
 }
 
@@ -597,7 +599,7 @@ async function handle(m: ToRunner): Promise<void> {
       case 'replay':
         return replay(m.recording);
       case 'recording':
-        return send({ t: 'recording', recording: recordingOf(session, { tick: tickBase, hash: startHash }) });
+        return send({ t: 'recording', recording: recordingOf(session, description!, { tick: tickBase, hash: startHash }) });
       case 'activity':
         return send({ t: 'activity', changed: activity() });
     }

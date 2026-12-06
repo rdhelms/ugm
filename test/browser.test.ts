@@ -14,7 +14,8 @@ import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.
 import { screenReader } from '../checks/zmachine-czech.ts';
 import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
-import { fingerprint, parseMod, Session, sha256, snapshot, type Recording } from '../src/index.ts';
+import { descriptionOf, fingerprint, parseMod, Session, sha256, snapshot, type Recording } from '../src/index.ts';
+import { replayRecording } from '../web/replay.ts';
 import { compiled } from '../src/compile.ts';
 import { makeStorages, type FolderFile } from '../web/setup.ts';
 import { defaultBindings } from '../web/controls.ts';
@@ -22,7 +23,7 @@ import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { pdfGreys, readTable } from './manual.ts';
 import { sci0ScreenLines } from '../checks/sci.ts';
-import { machineDesign, root } from './load.ts';
+import { machineDesign, machineSources, root } from './load.ts';
 import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED, mouseFolder, MOUSE_SECONDS, MOUSE_STATE } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
@@ -272,8 +273,11 @@ describe('the browser host', () => {
       return JSON.parse(readFileSync(await saved.path(), 'utf8')) as Recording;
     };
     const recording = await save();
+    assert.deepEqual(recording.description, descriptionOf(machineSources('square'), 'square'));
     assert.equal(recording.start.tick, 0);
     assert.equal(recording.end.tick, await tickOf(page));
+    // Node replays the page's recording from the description it names, with the cartridge it names.
+    assert.deepEqual(await replayRecording(recording, [new Uint8Array(readFileSync(join(root, 'machines/square/cartridge.bin')))]), { tick: recording.end.tick, hash: recording.end.hash, same: true });
     assert.equal((await stateAt(page, recording.end.tick)).hash, recording.end.hash);
     const cartridge = readFileSync(join(root, 'machines/square/cartridge.bin'));
     assert.deepEqual(recording.events.find((e) => e.kind === 'load' && e.name === 'cartridge'), { tick: 0, kind: 'load', name: 'cartridge', sha256: sha256(cartridge) });
@@ -300,6 +304,9 @@ describe('the browser host', () => {
     other.events[load] = { tick: 0, kind: 'load', name: 'cartridge', sha256: '0'.repeat(64) };
     await page.setInputFiles('#replay-inputs', { name: 'other.inputs.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(other)) });
     await page.waitForSelector(`#error:text("${'0'.repeat(64)}")`);
+    // A recording of another description is not replayed.
+    await page.setInputFiles('#replay-inputs', { name: 'another.inputs.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...recording, description: { root: 'square', sources: '1'.repeat(64) } })) });
+    await page.waitForSelector('#error:text("a description other than the one open")');
     await context.close();
   });
 

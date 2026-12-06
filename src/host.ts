@@ -28,6 +28,7 @@
 // every tier (executor.ts); the reference interpreter is the tier unless the host chooses another.
 
 import type { Design, Directions, PixelShape, Rational } from './ir.ts';
+import type { Source } from './elaborate.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits, interpreter } from './interpret.ts';
 import { restore as restoreState, snapshot as snapshotState, stateHash } from './state.ts';
@@ -243,23 +244,52 @@ function toRGBA(pixels: Uint32Array): Uint8Array {
   return rgba;
 }
 
+// A description as a recording names it: the root that was opened (its component, with the values it gives its
+// parameters), and the SHA-256 of its sources: the UTF-8 bytes of the JSON array of [file, text], one per source, in
+// the order in which they were elaborated. The same sources, in the same order, with the same root, elaborate to the
+// same Design, so a host that has them can run the recording again.
+export type Description = { root: string; sources: string };
+
+export function descriptionOf(sources: readonly Source[], root: string): Description {
+  return { root, sources: sha256(new TextEncoder().encode(JSON.stringify(sources.map((s) => [s.file, s.text])))) };
+}
+
 // A Session's log in the form a host keeps or shares it: each input with its value (in decimal), and each load named by
-// the SHA-256 of its bytes, never by the bytes, which may be a person's own copy of a game. `start` is the state the
-// Session started from: its tick as the host counts ticks, and its state hash. Each event's tick counts from `start`,
-// as the log's do, so that a Session started from that state and given the same events reaches the same states. `end`
-// is the state the Session was in when the recording was made, by its tick and state hash.
+// the SHA-256 of its bytes, never by the bytes, which may be a person's own copy of a game. `description` is the
+// description the Session ran. `start` is the state the Session started from: its tick as the host counts ticks, and
+// its state hash. Each event's tick counts from `start`, as the log's do, so that a Session started from that state and
+// given the same events reaches the same states. `end` is the state the Session was in when the recording was made, by
+// its tick and state hash.
 export type Recording = {
+  description: Description;
   start: { tick: number; hash: string };
   end: { tick: number; hash: string };
   events: ({ tick: number; kind: 'input'; name: string; value: string } | { tick: number; kind: 'load'; name: string; sha256: string })[];
 };
 
-export function recordingOf(s: Session, start: Recording['start']): Recording {
+export function recordingOf(s: Session, description: Description, start: Recording['start']): Recording {
   return {
+    description,
     start,
     end: { tick: start.tick + s.tick, hash: s.hash() },
     events: s.log.map((e) => (e.kind === 'input' ? { tick: e.tick, kind: e.kind, name: e.name, value: e.value.toString() } : { tick: e.tick, kind: e.kind, name: e.name, sha256: sha256(e.bytes) })),
   };
+}
+
+// A recording's events as a log (InputEvent), with the bytes of each load from `file`, which gives the bytes whose
+// SHA-256 is the one named, or null when the host has none. Throws when a file is missing, or when the events are not in
+// the order of their ticks or run past the recording's end.
+export function eventsOf(r: Recording, file: (sha256: string) => Uint8Array | null): InputEvent[] {
+  const events: InputEvent[] = r.events.map((e) => {
+    if (e.kind === 'input') return { tick: e.tick, kind: 'input', name: e.name, value: BigInt(e.value) };
+    const bytes = file(e.sha256);
+    if (!bytes) throw new Error(`the recording loads into ${e.name} the file whose SHA-256 is ${e.sha256}, which was not given`);
+    return { tick: e.tick, kind: 'load', name: e.name, bytes };
+  });
+  if (events.some((e, i) => i > 0 && e.tick < events[i - 1].tick) || r.end.tick - r.start.tick < (events.at(-1)?.tick ?? 0)) {
+    throw new Error('the recording\'s events are not in the order of their ticks, or run past its end');
+  }
+  return events;
 }
 
 // Runs a Design from its initial state for `ticks` ticks, applying each logged event before the tick it names.

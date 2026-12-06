@@ -2,13 +2,17 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { elaborate, interpreter, recordingOf, Session, sha256, type Tier } from '../src/index.ts';
+import { descriptionOf, elaborate, interpreter, recordingOf, Session, sha256, type Tier } from '../src/index.ts';
+import { replayRecording } from '../web/replay.ts';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { wasm } from '../src/wasm.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { design, machineDesign, root } from './load.ts';
+import { design, machineDesign, machineSources, root } from './load.ts';
 import { pixelAt, shownSize } from '../web/picture.ts';
 
 const FRAME = 3072; // ticks per frame of the square machine
@@ -187,7 +191,7 @@ test('a recording names each load by its SHA-256 and holds each input at its tic
   s.run(5 * FRAME);
   s.setInput('buttons', 0b01000n);
   s.run(3 * FRAME + 7);
-  const r = recordingOf(s, { tick: 0, hash: new Session(design('square', 'machines/square')).hash() });
+  const r = recordingOf(s, descriptionOf(machineSources('square'), 'square'), { tick: 0, hash: new Session(design('square', 'machines/square')).hash() });
   assert.deepEqual(r.events, [
     { tick: 0, kind: 'load', name: 'cartridge', sha256: sha256(cartridge) },
     { tick: 0, kind: 'input', name: 'buttons', value: '2' },
@@ -204,6 +208,34 @@ test('a recording names each load by its SHA-256 and holds each input at its tic
   again.run(r.end.tick - again.tick);
   assert.deepEqual(r.end, { tick: 8 * FRAME + 7, hash: s.hash() });
   assert.equal(again.hash(), r.end.hash);
+});
+
+test('a recording names its description, and web/replay.ts finds it in machines/ and replays it, on every tier, with the files it names', async () => {
+  const s = new Session(machineDesign('square', 'square'));
+  s.load('cartridge', cartridge);
+  s.setInput('buttons', 0b00010n);
+  s.run(2 * FRAME + 3);
+  s.setInput('buttons', 0b10000n);
+  s.run(FRAME);
+  const r = recordingOf(s, descriptionOf(machineSources('square'), 'square'), { tick: 0, hash: new Session(machineDesign('square', 'square')).hash() });
+  assert.equal(r.description.root, 'square');
+  for (const tier of ['reference', 'compiled', 'closure', 'wasm'] as const) {
+    assert.deepEqual(await replayRecording(r, [new Uint8Array(cartridge)], tier), { tick: r.end.tick, hash: r.end.hash, same: true }, tier);
+  }
+  const other = structuredClone(r);
+  const press = other.events.find((e) => e.kind === 'input' && e.value === '16')!;
+  if (press.kind === 'input') press.value = '8';
+  assert.equal((await replayRecording(other, [new Uint8Array(cartridge)])).same, false, 'other inputs end in another state');
+  await assert.rejects(replayRecording(r, []), new RegExp(sha256(cartridge)), 'a file not given is named by its SHA-256');
+  await assert.rejects(replayRecording({ ...r, description: { root: 'square', sources: '0'.repeat(64) } }, [cartridge]), /no description in machines\//);
+  await assert.rejects(replayRecording({ ...r, start: { tick: 0, hash: '0'.repeat(64) } }, [cartridge]), /power-on state/);
+  // From the command line: the exit status says whether the replay ended in the recording's end state.
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-replay-'));
+  writeFileSync(join(dir, 'square.inputs.json'), JSON.stringify(r));
+  writeFileSync(join(dir, 'other.inputs.json'), JSON.stringify(other));
+  const cli = (file: string) => execFileSync(process.execPath, [join(root, 'web/replay.ts'), join(dir, file), join(root, 'machines/square/cartridge.bin')], { encoding: 'utf8', stdio: 'pipe' });
+  assert.match(cli('square.inputs.json'), new RegExp(`in the recording's end state, ${r.end.hash}`));
+  assert.throws(() => cli('other.inputs.json'), (e: { status: number }) => e.status === 1);
 });
 
 test('sound: one sample per strobe, signed', () => {

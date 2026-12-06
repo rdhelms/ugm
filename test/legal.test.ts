@@ -80,7 +80,9 @@ test('the built site holds exactly the files built from the repository, and the 
   const programs = compiledModules();
   const pages = sitePages(siteInput());
   const sources = ['src', 'web'].flatMap((d) => files(join(root, d)).map((f) => relative(root, f)));
-  const browserCode = (f: string) => f.endsWith('.ts') && !['web/build.ts', 'web/serve.ts'].includes(f) && !f.startsWith('web/site/');
+  // The browser's code: every TypeScript file of src/ and web/ except those that tsconfig.web.json leaves out of it.
+  const notBrowser = (JSON.parse(readFileSync(join(root, 'tsconfig.web.json'), 'utf8')) as { exclude: string[] }).exclude;
+  const browserCode = (f: string) => f.endsWith('.ts') && !notBrowser.some((x) => f === x || f.startsWith(`${x}/`));
   const expected = [
     ...pages.keys(),
     MACHINES,
