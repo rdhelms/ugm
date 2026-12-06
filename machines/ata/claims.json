@@ -4,7 +4,7 @@
   "claims": [
     {
       "id": "matches-mame-ata-hard-disk",
-      "subject": "ata",
+      "subject": "ata_disk",
       "statement": "On the compiled tier, all 13 runs of checks/ata-mame.ts (the task file at power-on; READ SECTORS, WRITE SECTORS and READ VERIFY SECTORS by CHS and by LBA, up to the last sector; SEEK and RECALIBRATE; INITIALIZE DEVICE PARAMETERS and CHS addresses in its geometry; READ MULTIPLE and WRITE MULTIPLE in blocks of 1, 2, 4, 8 and 16 sectors; 8-bit transfers by SET FEATURES 01h and words again by 81h; a software reset that cuts off a transfer; EXECUTE DEVICE DIAGNOSTIC; and random reads and writes), on a drive of 615 cylinders, 4 heads and 17 sectors that is device 0 with no device 1, give the same value for every register read, data words and bytes included, as MAME's ATA hard disk (ide_hdd_device_base) gives for them, with each read made once MAME's drive has finished what the writes before it started, and with the status's index bit, the address registers after RECALIBRATE, and the words of IDENTIFY DEVICE other than 1, 3, 6, 60 and 61 not compared. Sectors that are not on the disk, device 1, and commands and features other than those named are not in the runs. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
@@ -27,8 +27,8 @@
     },
     {
       "id": "fast-tiers-agree",
-      "subject": "ata",
-      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ata runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ata uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ata).",
+      "subject": "ata_disk",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ata_disk runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ata_disk uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ata_disk).",
       "evidence": "corpus",
       "source": {
         "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
