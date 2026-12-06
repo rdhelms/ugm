@@ -24,8 +24,7 @@
 // The pipeline starts LEAD dots after STAT reads mode 3, and mode 3 ends HBLANK_AHEAD dots before the pipeline does:
 // those offsets, and the latencies with which the processor's writes reach drawing (LATENCY_DMG, LATENCY_CGB), place
 // the pipeline against the processor as the Mealybug Tearoom Tests (m3_bgp_change, m3_scx_high_5_bits, m3_scy_change,
-// m3_window_timing, m3_lcdc_*) and the mooneye test suite's mode timing tests measure it. In line 0, drawing starts 4
-// dots earlier than in other lines.
+// m3_window_timing, m3_lcdc_*) and the mooneye test suite's mode timing tests measure it.
 //
 // The processor's accesses: reads of the PPU's addresses are answered in `rdata`; a write to VRAM or OAM takes effect
 // in the tick in which `write` is 1, and a write to a register REGISTER_LATENCY dots later. VRAM reads give 0xFF and
@@ -109,8 +108,8 @@ component dmg_ppu(COLOR: u1 = 0) {
   mem wq_fast: u1[8]; // CGB: written in double speed
   mem wq_addr: u8[8]; // the register: FF00 + wq_addr
   mem wq_data: u8[8];
-  const LATENCY_DMG: u4[8] = [1, 0, 0, 1, 1, 1, 2, 2];
-  const LATENCY_CGB: u4[8] = [2, 2, 2, 1, 1, 1, 2, 3];
+  const LATENCY_DMG: u4[8] = [5, 4, 4, 5, 5, 5, 6, 6];
+  const LATENCY_CGB: u4[8] = [6, 6, 6, 5, 5, 5, 6, 7];
   reg v_lcdc: u8 = COLOR == 1 ? 0x11 : 0x91;
   reg v_scy: u8;
   reg v_scx: u8;
@@ -124,10 +123,6 @@ component dmg_ppu(COLOR: u1 = 0) {
   // not give this alignment: it is fitted to blargg's oam_bug tests 4-scanline_timing and 5-timing_bug (in
   // checks/game-boy-test-roms.ts), which pass with 1 and fail with 0 and with -1.
   const OAM_BUG_ROW: u5 = 1;
-  // Drawing in line 0 starts this many dots earlier than in other lines, relative to the STAT interrupt of mode 2 (as
-  // the Mealybug Tearoom Tests' line_0_fix, which takes 4 dots less in line 0, compensates, while the mooneye test
-  // suite's intr_1_2_timing measures that interrupt as in other lines).
-  const LINE0_EARLY: u9 = 4;
   // The processor's write to a register reaches it, as the processor reads it, REGISTER_LATENCY dots after the tick of
   // the write: at once on the DMG, and 2 dots later on the CGB (as the Mealybug Tearoom Tests' notes give it: "On CGB
   // and AGB devices, writes appear to take effect 2 T-cycles later").
@@ -251,14 +246,14 @@ component dmg_ppu(COLOR: u1 = 0) {
   fn colours_open() -> u1 { return COLOR == 1 && cgb_mode == 1 && vram_writable() == 1; }
 
   // VRAM closes to reads from dot 77 of the OAM scan, before STAT reads mode 3 (at dot 80), and opens to them when
-  // drawing ends, except in line 0 and in the first line after the LCD is turned on, where it opens when STAT reads
-  // mode 0 (as AGE's vram-read measures; see late_end).
+  // drawing ends, except in the first line after the LCD is turned on, where it opens when STAT reads mode 0 (as
+  // AGE's vram-read measures; see late_end).
   fn vram_open() -> u1 {
     return (mode != DRAW && !(mode == SCAN && dot >= 77) && late_end() == 0) || lcdc[7] == 0;
   }
-  // Drawing has ended in line 0 or in the first line after the LCD is turned on, and STAT still reads mode 3.
+  // Drawing has ended in the first line after the LCD is turned on, and STAT still reads mode 3.
   fn late_end() -> u1 {
-    return mode == HBLANK && ((first_line == 1 && drawn != 0) || (line == 0 && first_line == 0 && drawn > 2));
+    return mode == HBLANK && first_line == 1 && drawn != 0;
   }
   // Writes to VRAM pass until drawing starts.
   fn vram_writable() -> u1 { return mode != DRAW || lcdc[7] == 0; }
@@ -301,16 +296,11 @@ component dmg_ppu(COLOR: u1 = 0) {
     }
   }
 
-  // The mode that STAT gives: in line 0, where drawing starts and ends LINE0_EARLY dots early, STAT still gives mode 2
-  // until dot 80 and mode 3 until LINE0_EARLY dots after drawing has ended (as GBMicrotest's
-  // line_153_lyc0_stat_timing tests measure). In the last 4 dots of line 153 it gives mode 0 (as line_153_lyc153_stat_timing_e and
+  // The mode that STAT gives: in the last 4 dots of line 153 it gives mode 0 (as line_153_lyc153_stat_timing_e and
   // line_153_lyc0_stat_timing_f measure). In the first line after the LCD is turned on, STAT gives mode 3 until the mode
   // 0 condition of the interrupt line rises, 2 dots longer than in other lines (as AGE's stat-mode measures, while
   // GBMicrotest's int_hblank tests measure that interrupt as in other lines).
   fn stat_mode() -> u2 {
-    if line == 0 && first_line == 0 && mode == DRAW && dot < 80 {
-      return SCAN;
-    }
     if line == 153 && dot >= 452 {
       return HBLANK;
     }
@@ -331,16 +321,17 @@ component dmg_ppu(COLOR: u1 = 0) {
     return dot < 452 && lyc == line;
   }
 
-  // The STAT interrupt line: the OR of the conditions that STAT selects. The mode 2 condition holds only in the first
-  // dot of the scan (as SameBoy's Core/display.c raises it, and as GBMicrotest's stat_write_glitch tests measure with
-  // the STAT write bug); vertical blanking also raises it in its first dot; on the CGB, from 4 dots earlier, when LY reads 144 (as the mooneye test suite's
-  // vblank_stat_intr-C measures).
+  // The STAT interrupt line: the OR of the conditions that STAT selects. The mode 2 condition holds for one dot: dot 453
+  // of the line before the scan, 3 dots before the scan starts (as GBMicrotest's oam_int and line_144_oam_int tests
+  // measure), except for line 0, where it holds in the scan's first dot (as the mooneye test suite's intr_1_2_timing
+  // measures); vertical blanking also raises it, in dot 453 of line 143, and on the CGB from dot 452 to the line's end
+  // (as the mooneye test suite's vblank_stat_intr-C measures).
   fn stat_condition() -> u1 {
     let lyc_hit: u1 = stat_select[3] == 1 && lyc_equal() == 1;
     if lcdc[7] == 0 {
       return lyc_hit;
     }
-    let scan_hit: u1 = stat_select[2] == 1 && ((stat_mode() == SCAN && dot == 0) || (line == 144 && dot == 0) || (COLOR == 1 && line == 143 && dot >= 452));
+    let scan_hit: u1 = stat_select[2] == 1 && ((dot == 453 && line < 143) || (line == 0 && dot == 0 && stat_mode() == SCAN) || (line == 143 && dot >= 452 && (COLOR == 1 || dot == 453)));
     let vblank_hit: u1 = stat_select[1] == 1 && mode == VBLANK;
     let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && drawn <= (first_line == 1 ? 0 : 2) && (first_line == 0 || dot >= 80);
     return lyc_hit || scan_hit || vblank_hit || hblank_hit;
@@ -657,7 +648,7 @@ component dmg_ppu(COLOR: u1 = 0) {
       if line == 153 && dot == LY0_DOT {
         ly = 0;
       }
-      if mode == SCAN && dot == (line == 0 ? 80 - LINE0_EARLY : 80) {
+      if mode == SCAN && dot == 80 {
         start_drawing();
       } else if first_line == 1 && line == 0 && dot == 80 {
         start_drawing();
@@ -1201,7 +1192,7 @@ component dmg_ppu(COLOR: u1 = 0) {
   // Mode 3 ends HBLANK_AHEAD dots before the pipeline does.
   proc end_drawing() {
     mode = HBLANK;
-    drawn = line == 0 && first_line == 0 ? 2 + LINE0_EARLY[2:0] : 2;
+    drawn = 2;
   }
 
   // The pipeline ends: what the LCD's X has not reached (after the window fell it back) takes the line's last pixel.
