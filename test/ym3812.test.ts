@@ -65,7 +65,7 @@ function ugm(commands: Command[]): { level: Int16Array; status: Uint8Array } {
   };
 }
 
-test('the ROM tables of Yamaha\'s FM operators (FM_LOGSIN, FM_EXP), which the YM3812 and the YM2151 share, are the values of their formulas: -log2(sin((2i + 1) pi / 1024)) * 256 and 2^(i / 256) * 1024 - 1024, rounded', () => {
+test('the ROM tables of Yamaha\'s FM operators (FM_LOGSIN, FM_EXP), which the YM3812, the YM2151 and the YM2612 share, are the values of their formulas: -log2(sin((2i + 1) pi / 1024)) * 256 and 2^(i / 256) * 1024 - 1024, rounded', () => {
   const want = (f: (i: number) => number) => Array.from({ length: 256 }, (_, i) => BigInt(Math.round(f(i))));
   const values = (name: string) => [...(design.tables.find((t) => t.name.endsWith(name))?.values ?? [])];
   assert.deepEqual(values('LOGSIN'), want((i) => -Math.log2(Math.sin(((2 * i + 1) * Math.PI) / 1024)) * 256));

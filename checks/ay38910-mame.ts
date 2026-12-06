@@ -7,6 +7,10 @@
 // port gives the pins, whatever the port's direction, and replaces the port's latch with them, which the description
 // does not follow. The check runs each run on the WebAssembly tier (the other tiers agree with it by the machine's
 // tier agreement check, checks/tiers.ts). The unit of the result is one run.
+//
+// The YM2149 (machines/ym2149: machines/ay38910 with YM = 1) is checked against MAME's ym2149_device in the same file,
+// on the same runs, each with the SHA-256 of what MAME's code gives for it (MAME_HEARD_YM, which the driver gives when
+// built with UGM_YM2149 defined).
 
 import { elaborate } from '../src/elaborate.ts';
 import { Session } from '../src/host.ts';
@@ -17,6 +21,7 @@ import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.t
 
 export const MAME_REVISION = 'mame0270';
 export const FILES = ['machines/ay38910/ay38910.ugm'];
+export const FILES_YM = ['machines/ym2149/ym2149.ugm', 'machines/ay38910/ay38910.ugm'];
 
 // A command: a byte written to the address latch (['a', byte]) or to the register addressed (['w', byte]), a read
 // of the register addressed (['r']), or a run of steps (a count).
@@ -111,6 +116,24 @@ export const MAME_HEARD: string[] = [
   "8a9262ead76a1c6fd5e7528897606e4b7a49a760ccdee1d544a0db21e515680b",
 ];
 
+// The SHA-256 of MAME's bytes for each run from its ym2149_device, in the order of RUNS.
+export const MAME_HEARD_YM: string[] = [
+  "09cec5a5bd8afffbb758753810a20c55ccb06a46d7bf54eda69ecd2ad645ef11",
+  "ca6b4f456b8ef0dd69a7368301fd06fae9916b6acb3a85d51c3c3d7db4bbfc05",
+  "ca0082766e8148fb470e9a170833c24f29646699a406e9aa2acadc5df371b201",
+  "d2712044146cfdabbd6b61cfae766ad78d08c697f3c34bff6a65a1de890c9ec7",
+  "3717b9685240e65a28beb47f52714ee43a73383e582343e292bc4c206b457b0a",
+  "feb294dd12ffdb8890a68464b36c6e27a19c7058703f205fda9a141d04862731",
+  "75c2284d16353c0d62aefbe4769d88ebdf5daf0874bbc97c358e2a6c75819e0d",
+  "858841d816e853e1a2f411a0e879d034d11e89ab26347d20539d59394be45ddc",
+  "7c5e0dd513b444e59c458de6fd91bd22ed3e4eee3e2232095c8eaf8225e868be",
+  "688036a2f85222acf401cc46e4b644cfc9fe813e4d26660a10a1c2fdad181165",
+  "f9df295c69aa00a9f68d00c6af37fc146dc80ff591175ed48ec759783d8d683f",
+  "4c0cefa57f740146e32af1f9602cfe41acb85fa5ce540309607634261867bb0c",
+  "19308320a14e3f86cc7dc264fae62f9c5e34620b8637a153b5ef7cbbe0eaec2f",
+  "8511beb8d1fbf390c31fe2f61a37b24e483cb30aed76a2c22939b3e9c225c0cb",
+];
+
 // What the chip gives for a run, in the bytes test/ay38910-oracle.cpp writes: a write takes one tick without a clock
 // cycle; a read takes the register addressed, with no tick; a step is 8 ticks with a clock cycle, after which the
 // outputs are taken. The ports' pins are high, as nothing drives them.
@@ -146,11 +169,11 @@ export function heard(s: Session, commands: Command[]): Uint8Array {
   return Uint8Array.from(out);
 }
 
-async function runAll(env: CheckEnv, tier: Tier): Promise<ItemResult[]> {
-  const sources = await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) })));
-  const design = elaborate(sources, 'ay38910');
+async function runAll(env: CheckEnv, tier: Tier, files: string[], root: string, hashes: string[]): Promise<ItemResult[]> {
+  const sources = await Promise.all(files.map(async (file) => ({ file, text: await env.text(file) })));
+  const design = elaborate(sources, root);
   return RUNS.map(([name, commands], k) => {
-    const ok = sha256(heard(new Session(design, tier), commands)) === MAME_HEARD[k];
+    const ok = sha256(heard(new Session(design, tier), commands)) === hashes[k];
     return { id: name, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : ['the output differs from MAME\'s'] };
   });
 }
@@ -159,6 +182,14 @@ export const ay38910Mame: Check = {
   id: 'ay38910-mame',
   machine: 'ay38910',
   async run(env: CheckEnv): Promise<CheckResult> {
-    return { check: 'ay38910-mame', unit: 'run', items: await runAll(env, wasm) };
+    return { check: 'ay38910-mame', unit: 'run', items: await runAll(env, wasm, FILES, 'ay38910', MAME_HEARD) };
+  },
+};
+
+export const ym2149Mame: Check = {
+  id: 'ym2149-mame',
+  machine: 'ym2149',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: 'ym2149-mame', unit: 'run', items: await runAll(env, wasm, FILES_YM, 'ym2149', MAME_HEARD_YM) };
   },
 };

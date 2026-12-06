@@ -1,0 +1,41 @@
+// The Yamaha YM2149 SSG: machines/ay38910 with YM = 1, its pin 26 high (no divider). Its ports are the AY-3-8910's.
+
+component ym2149 {
+  in clock: u1;
+  in latch: u1;
+  in wr: u1;
+  in din: u8;
+  in pa_in: u8;
+  in pb_in: u8;
+  out dout: u8;
+  out pa: u8;
+  out pa_oe: u1;
+  out pb: u8;
+  out pb_oe: u1;
+  out strobe: u1;
+  out out_a: u16;
+  out out_b: u16;
+  out out_c: u16;
+  out level: u16;
+
+  inst psg: ay38910(YM = 1);
+
+  comb {
+    psg.clock = clock;
+    psg.latch = latch;
+    psg.wr = wr;
+    psg.din = din;
+    psg.pa_in = pa_in;
+    psg.pb_in = pb_in;
+    dout = psg.dout;
+    pa = psg.pa;
+    pa_oe = psg.pa_oe;
+    pb = psg.pb;
+    pb_oe = psg.pb_oe;
+    strobe = psg.strobe;
+    out_a = psg.out_a;
+    out_b = psg.out_b;
+    out_c = psg.out_c;
+    level = psg.level;
+  }
+}

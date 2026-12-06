@@ -36,9 +36,16 @@
 //   volume while it sounds and 0 while it does not; a channel on the envelope has the envelope level's volume while
 //   it sounds and the envelope's level 0's while it does not. `level` is their sum.
 //
-// Not described: the AY-3-8912's and 8913's smaller packages (the same chip with fewer ports); the YM2149's
-// 32-step envelope and its divider.
-component ay38910 {
+// YM = 1 gives Yamaha's YM2149 as ay8910.cpp gives it (ym2149_device, its pin 26 high): its registers read back all
+// 8 bits as written; its envelope has 32 steps (counting down from 31) and takes a step every `period` steps of the
+// chip rather than every 2 * period; and its volumes are those of ay8910.cpp's resistor model of the YM2149
+// (ym2149_param, 16 levels, and ym2149_param_env, 32 envelope levels: pull-up 630 ohms, pull-down 801 ohms, every
+// level pulled up) into the same load, on the same scale, from 0 at level 0 to 10922 at level 15 (VOLUME_YM, ENV_YM;
+// the envelope's level 0 is below the fixed level 0, at -22, two's complement).
+//
+// Not described: the AY-3-8912's and 8913's smaller packages (the same chip with fewer ports); the YM2149's divider
+// (pin 26 low).
+component ay38910(YM: u1 = 0) {
   in clock: u1;
   in latch: u1;
   in wr: u1;
@@ -61,6 +68,16 @@ component ay38910 {
   const VOLUME: u16[16] = [0, 148, 193, 252, 343, 476, 639, 1040, 1283, 2101, 2909, 3863, 5161, 6539, 8656, 10922];
   // The envelope's level 0, pulled up: round(10922 * (f'(0) - f(0)) / (f(15) - f(0))), where f'(0) is f(0) with u.
   const ENV_ZERO: u16 = 50;
+  // The YM2149's: g(l) = (1/r(l) + 1/630) / (1/801 + 1/1000 + 1/r(l) + 1/630), as ay8910.cpp keeps each in single
+  // precision; VOLUME_YM[l] = round(10922 * (g(l) - g(0)) / (g(15) - g(0))) for ym2149_param's resistances, and ENV_YM
+  // the same for ym2149_param_env's (with g(0) and g(15) still ym2149_param's).
+  const VOLUME_YM: u16[16] = [0, 73, 127, 183, 273, 370, 537, 721, 1044, 1412, 2037, 2741, 3991, 5427, 7979, 10922];
+  const ENV_YM: u16[32] = [
+    0xFFEA, 0, 30, 73, 98, 127, 153, 183, 225, 273, 318, 370, 447, 537, 623, 721,
+    870, 1044, 1216, 1412, 1699, 2037, 2367, 2741, 3319, 3991, 4670, 5427, 6634, 7979, 9419, 10922,
+  ];
+  // The envelope's last step: 15, or the YM2149's 31.
+  const ENV_TOP: u5 = YM == 1 ? 5'd31 : 5'd15;
 
   reg selected: u1;
   reg address: u4;
@@ -87,8 +104,8 @@ component ay38910 {
   reg prescale_noise: u1;
   reg rng: u17 = 1;
   reg env_count: u17;
-  reg env_step: u5 = 15;    // two's complement while counting down past 0
-  reg attack: u4;
+  reg env_step: u6 = zext(ENV_TOP, 6); // two's complement while counting down past 0
+  reg attack: u5;
   reg hold: u1 = 1;
   reg alternate: u1;
   reg holding: u1;
@@ -96,10 +113,21 @@ component ay38910 {
   reg vb: u16;
   reg vc: u16;
 
-  // A channel's volume, from its level register, the envelope's level, and whether it sounds.
-  fn volume(l: u5, env: u4, on: u1) -> u16 {
-    let lv: u4 = on == 0 ? 4'd0 : l[4] == 1 ? env : l[3:0];
-    return l[4] == 1 && lv == 0 ? ENV_ZERO : VOLUME[lv];
+  // The registers as written, which the YM2149 reads back whole.
+  mem written: u8[14];
+
+  // A channel's volume, from its level register, the envelope's level (0-15, or the YM2149's 0-31), and whether it
+  // sounds.
+  fn volume(l: u5, env: u5, on: u1) -> u16 {
+    if l[4] == 1 {
+      let e: u5 = on == 0 ? 5'd0 : env;
+      if YM == 1 {
+        return ENV_YM[e];
+      }
+      return e == 0 ? ENV_ZERO : VOLUME[e[3:0]];
+    }
+    let lv: u4 = on == 0 ? 4'd0 : l[3:0];
+    return YM == 1 ? VOLUME_YM[lv] : VOLUME[lv];
   }
 
   comb {
@@ -109,7 +137,7 @@ component ay38910 {
     pb = port_b;
     pb_oe = mixer[7];
     let a: u4 = address;
-    dout = selected == 0 ? 8'hFF : a == 0 ? period_a[7:0] : a == 1 ? zext(period_a[11:8], 8) : a == 2 ? period_b[7:0]
+    dout = selected == 0 ? 8'hFF : YM == 1 && a < 14 ? written[a] : a == 0 ? period_a[7:0] : a == 1 ? zext(period_a[11:8], 8) : a == 2 ? period_b[7:0]
       : a == 3 ? zext(period_b[11:8], 8) : a == 4 ? period_c[7:0] : a == 5 ? zext(period_c[11:8], 8)
       : a == 6 ? zext(noise_period, 8) : a == 7 ? mixer : a == 8 ? zext(level_a, 8) : a == 9 ? zext(level_b, 8)
       : a == 10 ? zext(level_c, 8) : a == 11 ? env_period[7:0] : a == 12 ? env_period[15:8] : a == 13 ? zext(shape, 8)
@@ -128,6 +156,9 @@ component ay38910 {
       }
     }
     if wr == 1 && selected == 1 {
+      if address < 14 {
+        written[address] = din;
+      }
       match address {
         0 => { period_a = cat(period_a[11:8], din); }
         1 => { period_a = cat(din[3:0], period_a[7:0]); }
@@ -144,7 +175,7 @@ component ay38910 {
         12 => { env_period = cat(din, env_period[7:0]); }
         13 => {
           shape = din[3:0];
-          let att: u4 = din[2] == 1 ? 4'hF : 4'h0;
+          let att: u5 = din[2] == 1 ? ENV_TOP : 5'd0;
           attack = att;
           if din[3] == 0 {
             hold = 1;
@@ -153,7 +184,7 @@ component ay38910 {
             hold = din[0];
             alternate = din[1];
           }
-          env_step = 15;
+          env_step = zext(ENV_TOP, 6);
           holding = 0;
         }
         14 => { port_a = din; }
@@ -205,25 +236,25 @@ component ay38910 {
     }
     rng = r;
     // The envelope.
-    var es: u5 = env_step;
-    var at: u4 = attack;
+    var es: u6 = env_step;
+    var at: u5 = attack;
     if holding == 0 {
       let ec: u17 = env_count + 1;
-      if ec >= zext(env_period, 17) * 2 {
+      if ec >= zext(env_period, 17) * (YM == 1 ? 17'd1 : 17'd2) {
         env_count = 0;
         es = es - 1;
-        if es[4] == 1 {
+        if es[5] == 1 {
           if hold == 1 {
             if alternate == 1 {
-              at = ~at;
+              at = at ^ ENV_TOP;
             }
             holding = 1;
             es = 0;
           } else {
             if alternate == 1 {
-              at = ~at;
+              at = at ^ ENV_TOP;
             }
-            es = es & 15;
+            es = es & zext(ENV_TOP, 6);
           }
         }
       } else {
@@ -232,7 +263,7 @@ component ay38910 {
     }
     env_step = es;
     attack = at;
-    let env: u4 = es[3:0] ^ at;
+    let env: u5 = es[4:0] ^ at;
     // The mixer.
     let noise: u1 = r[0];
     let on_a: u1 = (ta | mixer[0]) & (noise | mixer[3]);

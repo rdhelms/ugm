@@ -3,7 +3,8 @@
 // with test/ay38910-oracle/emu.h in place of MAME's framework, to compare machines/ay38910 with it. This file is UGM's
 // own work (MIT OR Apache-2.0).
 //
-// The chip is MAME's ay8910_device, with three outputs and AY8910_DISCRETE_OUTPUT, so that each output sample is the
+// The chip is MAME's ay8910_device (built with UGM_YM2149 defined, its ym2149_device, pin 26 high), with three outputs and
+// AY8910_DISCRETE_OUTPUT, so that each output sample is the
 // fraction of the supply that ay8910.cpp's resistor model gives the output into its load. It reads commands from
 // standard input, one per line: "a D" writes byte D (hexadecimal) to the address latch, "w D" writes it to the
 // register addressed, "r" reads the register addressed, "s N" runs N steps (8 clock cycles each, one sample of the
@@ -21,7 +22,11 @@
 
 int main() {
   machine_config config;
+#ifdef UGM_YM2149
+  ym2149_device chip(config, "psg", nullptr, 1789773);
+#else
   ay8910_device chip(config, "psg", nullptr, 1789773);
+#endif
   chip.set_flags(AY8910_DISCRETE_OUTPUT);
   chip.device_start();
   chip.device_reset();
