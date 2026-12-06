@@ -22,6 +22,8 @@
 //
 // Not described: how long a mouse takes to wake after its power comes (the protocol gives no time; this mouse sends at
 // the next bit), the extra byte of the Logitech three-button mode, and the mouse's resolution (its counts per inch).
+//
+// Evidence: machines/serialmouse/claims.json (checks/serialmouse-mame.ts, against MAME's Microsoft serial mouse).
 component ms_serial_mouse(TICKS: u32 = 4772727) {
   in dtr: u1;
   in rts: u1;

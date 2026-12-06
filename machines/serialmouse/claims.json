@@ -1,5 +1,52 @@
 {
   "machine": "serialmouse",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "matches-mame-microsoft-mouse",
+      "subject": "serialmouse",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 9 runs of checks/serialmouse-mame.ts (DTR and RTS each dropped and asserted again; small motions on each axis in each direction, and each button pressed and released; motions beyond -128..127; the counts wrapping across 0 and across 4096; motion and buttons while the mouse has no power; and random use) give the same characters on the mouse's TxD line, in the same order, as MAME's Microsoft serial mouse (hle_msft_mouse_device, with MAME's serial interface) gives for them, read as characters of a start bit, 7 data bits and a mark, with every change of DTR, RTS, the motion or the buttons made while the mouse sends nothing, and each change of X or Y within -2047..2047. The characters' timing is not compared. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's Microsoft serial mouse (src/devices/bus/rs232/hlemouse.cpp) and serial interface (src/emu/diserial.cpp), driven by test/serialmouse-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/rs232/hlemouse.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's hlemouse.cpp and diserial.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/rs232/hlemouse.cpp"
+        }
+      },
+      "check": "serialmouse-mame",
+      "expect": {
+        "unit": "run",
+        "total": 9,
+        "passing": 9
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "serialmouse",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), serialmouse runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that serialmouse uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs serialmouse).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "serialmouse-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
 }
