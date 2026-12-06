@@ -172,7 +172,11 @@ component dmg_ppu(COLOR: u1 = 0) {
   reg dot: u9; // the dot of the line, 0..455
   reg mode: u2 = SCAN;
   reg drawn: u3; // dots left in which STAT or its interrupt line still sees mode 3 after drawing has ended
-  reg ly: u8; // what LY reads: `line`, except in the last 4 dots of lines 0..152, where it is `line` + 1
+  reg ly: u8; // what LY reads: `line`, except in the last 4 dots of lines 0..152, where it is `line` + 1, and from dot
+              // LY0_DOT of line 153, where it is 0
+  // LY reads 0 from this dot of line 153: on the DMG from its first dot, on the CGB 2 dots later (as GBMicrotest's
+  // line_153_ly tests measure on the DMG, and as they state for the CGB).
+  const LY0_DOT: u9 = COLOR == 1 ? 2 : 0;
   reg stat_line: u1; // the STAT interrupt line in the last tick
   reg first_line: u1; // 1 in the first line after the LCD is turned on, which has no OAM scan
   reg lyc_held: u1; // the LY = LYC comparison when the LCD was last on: the comparison holds it while the LCD is off
@@ -285,31 +289,44 @@ component dmg_ppu(COLOR: u1 = 0) {
   // The mode that STAT gives: in line 0, where drawing starts and ends LINE0_EARLY dots early, STAT still gives mode 2
   // until dot 80 and mode 3 until LINE0_EARLY dots after drawing has ended (as GBMicrotest's
   // line_153_lyc0_stat_timing tests measure), while VRAM opens and closes with drawing (as its vram_read_l0 and
-  // vram_write_l0 tests measure).
+  // vram_write_l0 tests measure). In the last 4 dots of line 153 it gives mode 0 (as line_153_lyc153_stat_timing_e and
+  // line_153_lyc0_stat_timing_f measure).
   fn stat_mode() -> u2 {
     if line == 0 && first_line == 0 && mode == DRAW && dot < 80 {
       return SCAN;
     }
+    if line == 153 && dot >= 452 {
+      return HBLANK;
+    }
     return mode == HBLANK && drawn > 2 ? DRAW : mode;
   }
 
-  // The LY = LYC comparison: it runs while the LCD is on, and holds its last result while the LCD is off.
-  // In the last 4 dots of lines 0..152, LY already reads the next line and the comparison gives 0.
+  // The LY = LYC comparison: it runs while the LCD is on, and holds its last result while the LCD is off. It compares
+  // LYC with the line, except that it gives 0 in the last 4 dots of lines 0..152 (where LY already reads the next
+  // line); in line 153 it compares LYC with 153 in dots 0..3, gives 0 in dots 4..7, and compares LYC with 0 from dot 8
+  // (as GBMicrotest's line_153_lyc tests measure).
   fn lyc_equal() -> u1 {
-    return lcdc[7] == 1 ? ly == lyc && ly == line : lyc_held;
+    if lcdc[7] == 0 {
+      return lyc_held;
+    }
+    if line == 153 {
+      return dot < 4 ? lyc == 153 : dot >= 8 && lyc == 0;
+    }
+    return dot < 452 && lyc == line;
   }
 
-  // The STAT interrupt line: the OR of the conditions that STAT selects. Vertical blanking also raises the mode 2
-  // condition in its first dot; on the CGB, from 4 dots earlier, when LY reads 144 (as the mooneye test suite's
+  // The STAT interrupt line: the OR of the conditions that STAT selects. The mode 2 condition holds only in the first
+  // dot of the scan (as SameBoy's Core/display.c raises it, and as GBMicrotest's stat_write_glitch tests measure with
+  // the STAT write bug); vertical blanking also raises it in its first dot; on the CGB, from 4 dots earlier, when LY reads 144 (as the mooneye test suite's
   // vblank_stat_intr-C measures).
   fn stat_condition() -> u1 {
     let lyc_hit: u1 = stat_select[3] == 1 && lyc_equal() == 1;
     if lcdc[7] == 0 {
       return lyc_hit;
     }
-    let scan_hit: u1 = stat_select[2] == 1 && (stat_mode() == SCAN || (line == 144 && dot == 0) || (COLOR == 1 && line == 143 && dot >= 452));
+    let scan_hit: u1 = stat_select[2] == 1 && ((stat_mode() == SCAN && dot == 0) || (line == 144 && dot == 0) || (COLOR == 1 && line == 143 && dot >= 452));
     let vblank_hit: u1 = stat_select[1] == 1 && mode == VBLANK;
-    let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && drawn == 0 && first_line == 0;
+    let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && drawn == 0 && (first_line == 0 || dot >= 80);
     return lyc_hit || scan_hit || vblank_hit || hblank_hit;
   }
 
@@ -410,6 +427,14 @@ component dmg_ppu(COLOR: u1 = 0) {
         let ahead: u4 = wq_fast[i] == 1 ? 2 : 0;
         if zext(i, 4) + ahead == REGISTER_LATENCY {
           register_write(wq_addr[i], d);
+          // the DMG's STAT write bug (Pan Docs, "STAT Modes"): for the dot of the write, all four of STAT's interrupt
+          // conditions are selected, and the written ones from the next dot
+          if COLOR == 0 && wq_addr[i] == 0x41 {
+            stat_select = 4'hF;
+          }
+        }
+        if COLOR == 0 && wq_addr[i] == 0x41 && zext(i, 4) == REGISTER_LATENCY + 1 {
+          stat_select = d[6:3];
         }
         let q: u4 = queued(wq_addr[i]);
         let r: u3 = q[2:0];
@@ -613,6 +638,9 @@ component dmg_ppu(COLOR: u1 = 0) {
       if dot == 452 && line < 153 {
         ly = line + 1;
       }
+      if line == 153 && dot == LY0_DOT {
+        ly = 0;
+      }
       if mode == SCAN && dot == (line == 0 ? 80 - LINE0_EARLY : 80) {
         start_drawing();
       } else if first_line == 1 && line == 0 && dot == 80 {
@@ -636,7 +664,7 @@ component dmg_ppu(COLOR: u1 = 0) {
       start_scan();
     } else {
       line = line + 1;
-      ly = line;
+      ly = line == 153 && LY0_DOT == 0 ? 0 : line;
       if line < 144 {
         start_scan();
       } else {
