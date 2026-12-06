@@ -168,9 +168,11 @@ component dmg_ppu(COLOR: u1 = 0) {
   reg opri: u1 = 1; // OPRI bit 0
 
   // ----- timing -----
-  reg line: u8; // the line being processed, 0..153
-  reg dot: u9; // the dot of the line, 0..455
-  reg mode: u2 = SCAN;
+  // The DMG starts where its boot program leaves the PPU: in line 153, dot 396 (as GBMicrotest's poweron_stat and
+  // poweron_ly tests measure); the CGB's starts with the LCD off (see game_boy).
+  reg line: u8 = COLOR == 1 ? 0 : 153; // the line being processed, 0..153
+  reg dot: u9 = COLOR == 1 ? 0 : 396; // the dot of the line, 0..455
+  reg mode: u2 = COLOR == 1 ? SCAN : VBLANK;
   reg drawn: u3; // dots left in which STAT or its interrupt line still sees mode 3 after drawing has ended
   reg ly: u8; // what LY reads: `line`, except in the last 4 dots of lines 0..152, where it is `line` + 1, and from dot
               // LY0_DOT of line 153, where it is 0
