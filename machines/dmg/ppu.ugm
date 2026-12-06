@@ -35,8 +35,9 @@
 // the next line's scan; VRAM closes to reads 3 dots before STAT reads mode 3, and to writes when it does; and OAM
 // takes writes, though not reads, in the last 4 dots of the scan.
 //
-// The mode 0 condition of the STAT interrupt line rises 2 dots after STAT reads mode 0 (as hblank_ly_scx_timing
-// measures).
+// The mode 0 condition of the STAT interrupt line rises in the dot in which STAT reads mode 0 (as GBMicrotest's
+// hblank_int_scx tests measure; the mooneye test suite's hblank_ly_scx_timing, which waits for it in HALT, measures it
+// with the HALT's wake as machines/dmg gives it).
 //
 // The VRAM that the boot program leaves holds the cartridge's logo, unpacked from the cartridge's header (see
 // power_on_logo); it does not hold the boot program's own ® tile, whose bytes are Nintendo's.
@@ -341,7 +342,7 @@ component dmg_ppu(COLOR: u1 = 0) {
     }
     let scan_hit: u1 = stat_select[2] == 1 && ((stat_mode() == SCAN && dot == 0) || (line == 144 && dot == 0) || (COLOR == 1 && line == 143 && dot >= 452));
     let vblank_hit: u1 = stat_select[1] == 1 && mode == VBLANK;
-    let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && drawn == 0 && (first_line == 0 || dot >= 80);
+    let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && drawn <= (first_line == 1 ? 0 : 2) && (first_line == 0 || dot >= 80);
     return lyc_hit || scan_hit || vblank_hit || hblank_hit;
   }
 

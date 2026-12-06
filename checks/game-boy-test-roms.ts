@@ -404,8 +404,10 @@ export async function gbmicrotest(env: CheckEnv, only?: string): Promise<ItemRes
   return romsOf(files, 'gbmicrotest/').filter((rom) => !only || rom.includes(only)).map((rom) => {
     const s = fresh();
     frameAfter(s, files.get(rom)!, rom.endsWith('/is_if_set_during_ime0.gb') ? Math.ceil((0.4 * SECOND) / FRAME) : 2);
-    const result = Number(s.machine.memValue(s.machine.memSlot('board.hram'), 0xff82 - 0xff80));
-    return { id: rom, passed: result === 0x01 ? 1 : 0, total: 1, failures: result === 0x01 ? [] : [`0xFF82 is ${result.toString(16).padStart(2, '0')}`] };
+    const hram = (a: number): string => Number(s.machine.memValue(s.machine.memSlot('board.hram'), a - 0xff80)).toString(16).padStart(2, '0');
+    const result = hram(0xff82);
+    // The tests that end by comparing a value leave it at 0xFF80 and the value they expect at 0xFF81.
+    return { id: rom, passed: result === '01' ? 1 : 0, total: 1, failures: result === '01' ? [] : [`0xFF82 is ${result} (0xFF80 is ${hram(0xff80)}, 0xFF81 is ${hram(0xff81)})`] };
   });
 }
 

@@ -165,6 +165,8 @@ component game_boy(COLOR: u1 = 0) {
   reg key0: u8; // KEY0
   reg prepare: u1; // KEY1 bit 0
   reg double_speed: u1; // KEY1 bit 7
+  reg halt_irq: u5; // the enabled requests as they were in phase 2, which a halted processor sees in phase 0 (in double
+                    // speed it sees them as they are)
   reg switching: u14; // dots until a speed switch ends
   reg wake: u1; // the processor resumes from a speed switch at its next machine cycle
   reg svbk: u3; // SVBK
@@ -207,6 +209,7 @@ component game_boy(COLOR: u1 = 0) {
 
     cpu.ce = ce;
     cpu.irq = ie[4:0] & iflag;
+    cpu.halt_irq = double_speed == 1 ? ie[4:0] & iflag : halt_irq;
     cpu.din = read_value();
     cpu.wake = wake;
 
@@ -332,6 +335,9 @@ component game_boy(COLOR: u1 = 0) {
       logo_left = logo_left - 1;
     }
     // in double speed a machine cycle is phases 3 and 0; the processor's machine cycle waits while the VRAM DMA copies
+    if phase == 2 {
+      halt_irq = ie[4:0] & iflag;
+    }
     if copying == 0 {
       phase = double_speed == 1 ? (phase == 3 ? 0 : 3) : phase + 1;
     }
