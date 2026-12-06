@@ -216,11 +216,11 @@ component game_boy(COLOR: u1 = 0) {
 
     ppu.addr = cpu.addr;
     ppu.wdata = cpu.data;
-    // a write to the PPU's registers takes effect in phase 1 on the DMG and in phase 3 on the CGB (as the Mealybug
-    // Tearoom Tests' notes give it: "Writes will take effect immediately on the DMG. On CGB and AGB devices, writes
-    // appear to take effect 2 T-cycles later"); a write to VRAM or OAM in phase 3 on both
+    // a write to the PPU's registers reaches the PPU in phase 1 (in double speed, whose machine cycle has phases 3 and
+    // 0 only, in phase 3), and the PPU applies it after its latencies; a write to VRAM or OAM in phase 3
     ppu.write = cpu.wr == 1 && copying == 0 && ((phase == 3 && (cpu.addr[15:13] == 4 || cpu.addr[15:8] == 0xFE))
-      || (phase == (COLOR == 1 ? 3 : 1) && ppu_register(cpu.addr) == 1));
+      || (phase == (double_speed == 1 ? 3 : 1) && ppu_register(cpu.addr) == 1));
+    ppu.double_speed = double_speed;
     ppu.dma_active = dma_active;
     ppu.dma_write = dma_active == 1 && ce == 1;
     ppu.dma_index = dma_index;

@@ -7,32 +7,36 @@
 // scans OAM for the line's objects (mode 2, 80 dots), draws 160 pixels (mode 3), then waits (mode 0); lines
 // 144..153 are vertical blanking (mode 1).
 //
-// Drawing (mode 3) runs a background fetcher and a pixel shifter. The fetcher reads a tile number, then the
-// tile's two bytes for the line, each with the registers as they are in the dot of its read (see FETCH_LEN), and
-// pushes the 8 pixels into the background FIFO once that is empty. Each dot the shifter takes one pixel from the
-// FIFO. The line's first tile is fetched twice: the first time (its bytes held 4 dots into drawing), its 8 pixels
-// are shifted out undrawn, at positions 0..7; then the first SCX mod 8 pixels are dropped and the others are drawn,
-// at positions 8..167. A position is an object X coordinate. When the window starts, the FIFO is cleared and the
-// fetcher starts over on the window's tiles. When an object's X is the position of the next pixel, the shifter
-// waits until the fetcher is 2 dots from holding a tile's bytes, then for the 6 dots in which the object's bytes are
-// fetched (while the background fetcher runs on), and the object's pixels are merged into the object FIFO where it is
-// transparent. So drawing takes 172 dots, plus SCX mod 8, plus 6 if the window starts, plus 6 to 11 for
-// each object (as the Pan Docs give it, and as the mooneye test suite's intr_2_mode0_timing_sprites measures).
+// Drawing (mode 3) runs a pixel pipeline (as SameBoy's Core/display.c, Expat licence, describes it, and as the Mealybug
+// Tearoom Tests show it): a background fetcher, a background FIFO, an object FIFO, and a position counter. Each dot
+// the pipeline takes a pixel from the background FIFO (and one from the object FIFO) and the fetcher takes a step.
+// The fetcher's three reads (the tile number from the map, then the tile's two bytes for the line) take 2 dots each,
+// the address formed in the first from the registers as they are then; it pushes the 8 pixels into the background
+// FIFO once that is empty. The pipeline starts with 8 pixels of colour 0 in the FIFO, at positions 0xF0..0xF7 that
+// are taken but not drawn, and waits there for SCX mod 8; the pixels at positions 0..159 are drawn, each mixed and
+// coloured by the registers as they are when it is taken. When the window starts (WX = position + 7), the FIFO is
+// emptied and the fetcher starts over on the window's tiles. When an object's X is the position + 8, the pipeline
+// stops while the fetcher steps on until it holds a tile's bytes and the FIFO is not empty, then fetches the object
+// (6 dots), and merges its pixels into the object FIFO where that is transparent. So drawing takes 172 dots, plus
+// SCX mod 8, plus 6 if the window starts, plus 6 to 11 for each object (as the Pan Docs give it, and as the mooneye
+// test suite's intr_2_mode0_timing_sprites measures).
 //
-// The processor's accesses: reads of the PPU's addresses are answered in `rdata`; a write takes effect in the tick
-// in which `write` is 1. VRAM reads give 0xFF and writes are ignored while drawing; OAM likewise while scanning or
-// drawing, or while OAM DMA runs. At the edges of those modes (as the mooneye test suite's lcdon_timing and
-// lcdon_write_timing measure): in the last 4 dots of lines 0..152, LY already reads the next line and the LY = LYC
-// comparison reads 0, and OAM closes to reads 3 dots before the next line's scan; VRAM closes to reads 3 dots
-// before STAT reads mode 3, and to writes when it does; and OAM takes writes, though not reads, in the last 4 dots
-// of the scan.
+// The pipeline starts LEAD dots after STAT reads mode 3, and mode 3 ends HBLANK_AHEAD dots before the pipeline does:
+// those offsets, and the latencies with which the processor's writes reach drawing (LATENCY_DMG, LATENCY_CGB), place
+// the pipeline against the processor as the Mealybug Tearoom Tests (m3_bgp_change, m3_scx_high_5_bits, m3_scy_change,
+// m3_window_timing, m3_lcdc_*) and the mooneye test suite's mode timing tests measure it. In line 0, drawing starts 4
+// dots earlier than in other lines.
+//
+// The processor's accesses: reads of the PPU's addresses are answered in `rdata`; a write to VRAM or OAM takes effect
+// in the tick in which `write` is 1, and a write to a register REGISTER_LATENCY dots later. VRAM reads give 0xFF and
+// writes are ignored while drawing; OAM likewise while scanning or drawing, or while OAM DMA runs. At the edges of
+// those modes (as the mooneye test suite's lcdon_timing and lcdon_write_timing measure): in the last 4 dots of lines
+// 0..152, LY already reads the next line and the LY = LYC comparison reads 0, and OAM closes to reads 3 dots before
+// the next line's scan; VRAM closes to reads 3 dots before STAT reads mode 3, and to writes when it does; and OAM
+// takes writes, though not reads, in the last 4 dots of the scan.
 //
 // The mode 0 condition of the STAT interrupt line rises 2 dots after STAT reads mode 0 (as hblank_ly_scx_timing
 // measures).
-//
-// A pixel that the shifter takes is coloured by the palettes, and reaches the screen, 6 dots later on the DMG and 5
-// on the CGB; on the DMG, a palette read in the dot after its write gives its old value ORed with the new one (as the
-// Mealybug Tearoom Tests' m3_bgp_change shows). In line 0, drawing starts 4 dots earlier than in other lines.
 //
 // The VRAM that the boot program leaves holds the cartridge's logo, unpacked from the cartridge's header (see
 // power_on_logo); it does not hold the boot program's own ® tile, whose bytes are Nintendo's.
@@ -69,6 +73,7 @@ component dmg_ppu(COLOR: u1 = 0) {
   in hdma_write: u1; // with COLOR = 1: the CGB's VRAM DMA writes vram (VBK's bank, hdma_addr) = hdma_data in this tick
   in hdma_addr: u13;
   in hdma_data: u8;
+  in double_speed: u1; // with COLOR = 1: a register write arrives in phase 3 of the processor's machine cycle, not 1
   // The DMG's OAM corruption bug: what the processor's machine cycle does to OAM in this tick: 0 nothing; 1 a write
   // (a write to FE00-FEFF, or an increment or decrement of a register whose value is in FE00-FEFF); 2 a read of
   // FE00-FEFF; 3 a read of FE00-FEFF together with an increment or decrement in that range.
@@ -89,19 +94,31 @@ component dmg_ppu(COLOR: u1 = 0) {
   mem bg_colours: u8[64]; // COLOR = 1: the background palettes, 2 bytes (RGB555, low byte first) a colour
   mem obj_colours: u8[64]; // COLOR = 1: the object palettes
   mem oam: u8[160];
-  // The pixel output (see shift_pixel): each pixel that the shifter takes waits PIXEL_DELAY dots, and is then
-  // coloured by the palettes as they are and written to the screen. PIXEL_DELAY is fitted to the Mealybug Tearoom
-  // Tests' m3_bgp_change: on the DMG it matches with 4 and differs with 3 and 5; on the CGB with 5, and differs with 4 and
-  // 6.
-  const PIXEL_DELAY: u4 = COLOR == 1 ? 5 : 4;
-  mem out_on: u1[8]; // a pixel waits at this stage
-  mem out_px: u6[8]; // its colour number (bits 5..4), 1 for an object (bit 3), its palette (bits 2..0: in CGB mode the
-                     // palette number; otherwise bit 0, 1 for OBP1)
-  mem out_at: u15[8]; // its place on the screen
-  reg palette_written: u3; // BGP, OBP0, OBP1 (bits 0, 1, 2) written in the previous dot
-  reg bgp_old: u8; // the value each palette held before its last write
-  reg obp0_old: u8;
-  reg obp1_old: u8;
+  // The processor's writes to the registers wait in a queue (stage k: written k dots ago). A write reaches the
+  // register as the processor reads it at stage REGISTER_LATENCY, and the register as drawing reads it (v_lcdc ...
+  // v_wx) at the stage that LATENCY_DMG or LATENCY_CGB gives for it: LCDC, SCY, SCX, BGP, OBP0, OBP1, WY, WX. On the
+  // DMG, at the stage before: a palette gives its old value ORed with the new one (as m3_bgp_change shows), and LCDC's
+  // bits 7..2 take the new value except that bit 5 takes a 0 there but a 1 only at the stage, while bit 1 takes a 0
+  // when the pipeline is at position 0 or an object is being fetched (which ends that fetch). The latencies are fitted
+  // to the Mealybug Tearoom Tests that write each register during mode 3: on the DMG, m3_bgp_change (palettes),
+  // m3_scx_high_5_bits (SCX), m3_scy_change (SCY), m3_lcdc_bg_en_change (LCDC bit 0), m3_lcdc_win_en_change_multiple_wx
+  // (bit 5) and m3_wx_4_change (WX); on the CGB, m3_bgp_change, m3_scx_high_5_bits, m3_scy_change and
+  // m3_lcdc_bg_map_change2 (LCDC).
+  mem wq_on: u1[8];
+  mem wq_fast: u1[8]; // CGB: written in double speed
+  mem wq_addr: u8[8]; // the register: FF00 + wq_addr
+  mem wq_data: u8[8];
+  const LATENCY_DMG: u4[8] = [1, 0, 0, 1, 1, 1, 2, 2];
+  const LATENCY_CGB: u4[8] = [2, 2, 2, 1, 1, 1, 2, 3];
+  reg v_lcdc: u8 = COLOR == 1 ? 0x11 : 0x91;
+  reg v_scy: u8;
+  reg v_scx: u8;
+  reg v_bgp: u8 = 0xFC;
+  reg v_obp0: u8;
+  reg v_obp1: u8;
+  reg v_wy: u8;
+  reg v_wx: u8;
+  reg wx_changed: u1; // DMG: WX reached drawing in the previous dot
   // The OAM corruption bug acts on row dot / 4 + OAM_BUG_ROW, in the dot of the processor's write. The Pan Docs do
   // not give this alignment: it is fitted to blargg's oam_bug tests 4-scanline_timing and 5-timing_bug (in
   // checks/game-boy-test-roms.ts), which pass with 1 and fail with 0 and with -1.
@@ -110,13 +127,20 @@ component dmg_ppu(COLOR: u1 = 0) {
   // the Mealybug Tearoom Tests' line_0_fix, which takes 4 dots less in line 0, compensates, while the mooneye test
   // suite's intr_1_2_timing measures that interrupt as in other lines).
   const LINE0_EARLY: u9 = 4;
-  // A tile fetch takes FETCH_LEN dots after the push of the previous tile: the fetcher reads the tile number in its dot
-  // NUMBER_READ, the low byte in dot LOW_READ and the high byte in dot FETCH_LEN, and then holds the bytes until the
-  // background FIFO is empty. These are fitted to the Mealybug Tearoom Tests (m3_scy_change, m3_lcdc_bg_map_change and
-  // the others whose writes fall between the reads), which match with them on both models.
-  const FETCH_LEN: u4 = 8;
-  const NUMBER_READ: u4 = 4;
-  const LOW_READ: u4 = 6;
+  // The processor's write to a register reaches it, as the processor reads it, REGISTER_LATENCY dots after the tick of
+  // the write: at once on the DMG, and 2 dots later on the CGB (as the Mealybug Tearoom Tests' notes give it: "On CGB
+  // and AGB devices, writes appear to take effect 2 T-cycles later").
+  const REGISTER_LATENCY: u4 = COLOR == 1 ? 2 : 0;
+  // The pixel pipeline starts LEAD dots after mode 3 starts, and mode 3 ends HBLANK_AHEAD dots before the pipeline
+  // does, so that mode 3 lasts 172 dots with SCX mod 8 = 0 and no objects or window (as the mooneye test suite's
+  // intr_2_mode0_timing measures), while the pipeline's pixels fall where m3_bgp_change shows them.
+  const LEAD: u4 = 7;
+  const HBLANK_AHEAD: u4 = 3;
+  // The steps of an object's fetch (see object_step) in which its low and high bytes are read, with LCDC bit 2 as it is
+  // then: one step earlier on the CGB than on the DMG (as m3_lcdc_obj_size_change and m3_lcdc_obj_size_change_scx show
+  // on each).
+  const OBJ_LOW_STEP: u3 = COLOR == 1 ? 3 : 4;
+  const OBJ_HIGH_STEP: u3 = COLOR == 1 ? 5 : 6;
   mem screen: u24[23040]; // 160 x 144 pixels, 0xRRGGBB
 
   // The four shades of the DMG's screen, from lightest (0) to darkest (3).
@@ -159,32 +183,46 @@ component dmg_ppu(COLOR: u1 = 0) {
   reg chosen_done: u10; // the objects already drawn
 
   // ----- drawing -----
-  reg lx: u8; // pixels drawn so far
-  reg hidden: u4; // pixels of the line's first fetched tile still to shift out undrawn, at positions 0..7
-  reg drop: u3; // pixels still to drop for SCX
-  reg fetch_dots: u4; // dots spent in the current tile fetch; FETCH_LEN: its bytes are held
-  reg fetch_x: u5; // the fetcher's tile counter: tiles fetched on the line (or in the window) before the next
-  reg fetch_first: u1; // 1 until the line's first tile is pushed the first time
+  reg lead: u4; // dots left before the pipeline starts
+  reg piping: u1; // the pipeline runs
+  reg pos: u8; // the pipeline's X: 0xF0 (-16) when it starts; the pixels it takes at 0..159 are drawn
+  reg lx: u8; // where the next drawn pixel goes on the line
+  reg fstate: u3; // the fetcher's step: 0..5, the two dots of each of its three reads; 6, waiting to push
+  reg fetch_at: u14; // the address of the fetcher's read, set in the first dot of the read
   reg fetch_tile_no: u8; // the tile number that the fetcher read
+  reg fetch_attr: u8; // CGB mode: the attribute of the tile that the fetcher holds
   reg fetch_lo: u8;
   reg fetch_hi: u8;
+  reg fetch_sel: u1; // LCDC bit 4 as the address of the fetcher's tile byte read was formed
+  reg last_hi: u8; // the last high byte that the fetcher or an object fetch read
+  reg tile_sel_glitch: u1; // CGB: a reset of LCDC bit 4, written in single speed, reaches drawing in this dot
   reg bg_lo: u8; // the background FIFO: bit 7 is the next pixel
   reg bg_hi: u8;
   reg bg_count: u4;
+  reg bg_attr: u8; // CGB mode: the attribute of the tile in the background FIFO
+  reg insert_px: u1; // the next pixel taken is a background pixel of colour 0, inserted before the FIFO's
   reg obj_lo: u8; // the object FIFO
   reg obj_hi: u8;
   reg obj_palette: u8; // bit 0 of each object pixel's palette: OBP1 (1) or OBP0 (0), or in CGB mode bit 0 of the number
   reg obj_palette1: u8; // CGB mode: bits 1 and 2 of each object pixel's palette number
   reg obj_palette2: u8;
   reg obj_owner: u32; // COLOR = 1: the chosen slot of each object pixel's object, 4 bits a pixel (bits 31..28: the next)
-  reg bg_attr: u8; // CGB mode: the attribute of the tile in the background FIFO
-  reg fetch_attr: u8; // CGB mode: the attribute of the tile that the fetcher holds
   reg obj_behind: u8; // 1: the object pixel is behind background colours 1..3
-  reg obj_fetch: u3; // dots spent fetching an object; 0 when none is fetched
+  reg ostate: u3; // the object fetch's step (see object_step); 0 when none is fetched
   reg obj_slot: u4; // the chosen object being fetched
-  reg window: u1; // 1 once the window has started on this line
-  reg window_y_hit: u1; // 1 once LY = WY in this frame
-  reg window_line: u8; // the window's line, counted in lines where the window was drawn
+  reg obj_tile: u8; // its tile number and flags, read from OAM
+  reg obj_flags: u8;
+  reg obj_data_lo: u8;
+  reg obj_data_hi: u8;
+  reg during_obj: u1; // an object fetch holds the fetcher (from its start until its high byte is read)
+  reg stalled: u1; // the window's start ended the pipeline's step in this dot
+  reg resume: u1; // the dot after an object fetch or a window stall: the window is not checked again
+  reg window: u1; // the fetcher fetches the window's tiles
+  reg window_fetching: u1; // the window has started and its first pixel is not yet taken
+  reg window_tile_x: u5;
+  reg window_y_hit: u1; // 1 once WY = the line while the window is enabled, in this frame
+  reg window_line: u8; // the window's line: 0xFF at the frame's start, counted up each time the window starts
+  reg no_insert_glitch: u1; // DMG: the window was disabled while its first tile was fetched (see push_step)
 
   comb {
     rdata = read_value();
@@ -285,55 +323,155 @@ component dmg_ppu(COLOR: u1 = 0) {
         oam[addr[7:0]] = wdata;
       }
     } else {
-      match addr[7:0] {
-        0x40 => {
-          if lcdc[7] == 1 && wdata[7] == 0 {
-            lcd_off();
-          } else if lcdc[7] == 0 && wdata[7] == 1 {
-            lcd_on();
-          }
-          lcdc = wdata;
+      wq_on[0] = 1;
+      wq_fast[0] = COLOR == 1 && double_speed == 1;
+      wq_addr[0] = addr[7:0];
+      wq_data[0] = wdata;
+    }
+  }
+
+  // A write to the register at FF00 + a, as the processor reads it back.
+  proc register_write(a: u8, d: u8) {
+    match a {
+      0x40 => {
+        if lcdc[7] == 1 && d[7] == 0 {
+          lcd_off();
+        } else if lcdc[7] == 0 && d[7] == 1 {
+          lcd_on();
         }
-        0x41 => { stat_select = wdata[6:3]; }
-        0x42 => { scy = wdata; }
-        0x43 => { scx = wdata; }
-        0x45 => { lyc = wdata; }
-        0x47 => { bgp_old = bgp; palette_written[0] = 1; bgp = wdata; }
-        0x48 => { obp0_old = obp0; palette_written[1] = 1; obp0 = wdata; }
-        0x49 => { obp1_old = obp1; palette_written[2] = 1; obp1 = wdata; }
-        0x4A => { wy = wdata; }
-        0x4B => { wx = wdata; }
-        0x4F => {
-          if cgb_mode == 1 {
-            vbk = wdata[0];
+        lcdc = d;
+      }
+      0x41 => { stat_select = d[6:3]; }
+      0x42 => { scy = d; }
+      0x43 => { scx = d; }
+      0x45 => { lyc = d; }
+      0x47 => { bgp = d; }
+      0x48 => { obp0 = d; }
+      0x49 => { obp1 = d; }
+      0x4A => { wy = d; }
+      0x4B => { wx = d; }
+      0x4F => {
+        if cgb_mode == 1 {
+          vbk = d[0];
+        }
+      }
+      0x68 => { bcps = cat(d[7], d[5:0]); }
+      0x69 => {
+        if colours_open() == 1 {
+          bg_colours[bcps[5:0]] = d;
+        }
+        if bcps[6] == 1 {
+          bcps[5:0] = bcps[5:0] + 1;
+        }
+      }
+      0x6A => { ocps = cat(d[7], d[5:0]); }
+      0x6B => {
+        if colours_open() == 1 {
+          obj_colours[ocps[5:0]] = d;
+        }
+        if ocps[6] == 1 {
+          ocps[5:0] = ocps[5:0] + 1;
+        }
+      }
+      0x6C => {
+        if cgb_mode == 1 {
+          opri = d[0];
+        }
+      }
+      _ => { }
+    }
+  }
+
+  // The register of the write queue that a processor's write to FF00 + a reaches; 8 for none.
+  fn queued(a: u8) -> u4 {
+    match a {
+      0x40 => { return 0; }
+      0x42 => { return 1; }
+      0x43 => { return 2; }
+      0x47 => { return 3; }
+      0x48 => { return 4; }
+      0x49 => { return 5; }
+      0x4A => { return 6; }
+      0x4B => { return 7; }
+      _ => { return 8; }
+    }
+  }
+
+  // The writes that reach their registers in this dot, applied before the dot's drawing; then every write in the
+  // queue waits one dot more.
+  proc apply_writes() {
+    wx_changed = 0;
+    tile_sel_glitch = 0;
+    for k: u4 in 0..8 {
+      let i: u3 = k[2:0];
+      if wq_on[i] == 1 {
+        let d: u8 = wq_data[i];
+        // in double speed the write arrives 2 dots later in its machine cycle, so each latency is 2 dots shorter
+        let ahead: u4 = wq_fast[i] == 1 ? 2 : 0;
+        if zext(i, 4) + ahead == REGISTER_LATENCY {
+          register_write(wq_addr[i], d);
+        }
+        let q: u4 = queued(wq_addr[i]);
+        let r: u3 = q[2:0];
+        let full: u4 = COLOR == 1 ? LATENCY_CGB[r] : LATENCY_DMG[r];
+        let lat: u4 = q == 8 ? 15 : (full > ahead ? full - ahead : 0);
+        if COLOR == 0 && zext(i, 4) + 1 == lat {
+          // the DMG's stage before the latency (see wq_on)
+          match r {
+            0 => {
+              var early: u8 = cat(d[7:6], d[5] & v_lcdc[5], d[4:2], v_lcdc[1:0]);
+              if d[1] == 0 && (pos == 0 || during_obj == 1) {
+                early = early & 0xFD;
+                if during_obj == 1 {
+                  ostate = 0;
+                  during_obj = 0;
+                  resume = 1;
+                }
+              }
+              if v_lcdc[5] == 1 && d[5] == 0 && window_fetching == 1 {
+                no_insert_glitch = 1;
+              }
+              v_lcdc = early;
+            }
+            3 => { v_bgp = v_bgp | d; }
+            4 => { v_obp0 = v_obp0 | d; }
+            5 => { v_obp1 = v_obp1 | d; }
+            _ => { }
           }
         }
-        0x68 => { bcps = cat(wdata[7], wdata[5:0]); }
-        0x69 => {
-          if colours_open() == 1 {
-            bg_colours[bcps[5:0]] = wdata;
-          }
-          if bcps[6] == 1 {
-            bcps[5:0] = bcps[5:0] + 1;
-          }
-        }
-        0x6A => { ocps = cat(wdata[7], wdata[5:0]); }
-        0x6B => {
-          if colours_open() == 1 {
-            obj_colours[ocps[5:0]] = wdata;
-          }
-          if ocps[6] == 1 {
-            ocps[5:0] = ocps[5:0] + 1;
-          }
-        }
-        0x6C => {
-          if cgb_mode == 1 {
-            opri = wdata[0];
+        if zext(i, 4) == lat {
+          match r {
+            0 => {
+              if COLOR == 1 && wq_fast[i] == 0 && v_lcdc[4] == 1 && d[4] == 0 {
+                tile_sel_glitch = 1;
+              }
+              v_lcdc = d;
+            }
+            1 => { v_scy = d; }
+            2 => { v_scx = d; }
+            3 => { v_bgp = d; }
+            4 => { v_obp0 = d; }
+            5 => { v_obp1 = d; }
+            6 => { v_wy = d; }
+            _ => {
+              v_wx = d;
+              wx_changed = 1;
+            }
           }
         }
-        _ => { }
       }
     }
+  }
+
+  proc shift_writes() {
+    for k: u4 in 0..7 {
+      let j: u3 = 7 - k[2:0];
+      wq_on[j] = wq_on[j - 1];
+      wq_addr[j] = wq_addr[j - 1];
+      wq_fast[j] = wq_fast[j - 1];
+      wq_data[j] = wq_data[j - 1];
+    }
+    wq_on[0] = 0;
   }
 
   proc lcd_off() {
@@ -355,12 +493,11 @@ component dmg_ppu(COLOR: u1 = 0) {
     first_line = 1;
     chosen_count = 0;
     window_y_hit = 0;
-    window_line = 0;
+    window_line = 0xFF;
+    window = 0;
   }
 
   tick {
-    output_pixel();
-    palette_written = 0;
     stat_line = stat_condition();
     lyc_held = lyc_equal();
     if write == 1 {
@@ -378,41 +515,11 @@ component dmg_ppu(COLOR: u1 = 0) {
     if hdma_write == 1 && vram_writable() == 1 {
       vram[vram_at(vbk, hdma_addr)] = hdma_data;
     }
+    apply_writes();
     if lcdc[7] == 1 {
       run_dot();
     }
-  }
-
-  // The pixel output: the pixel that has waited PIXEL_DELAY dots is coloured and written to the screen, and the
-  // others move on a stage. On the DMG, in the dot after a write to a palette, the palette reads as its old value ORed
-  // with the new one.
-  proc output_pixel() {
-    let last: u3 = PIXEL_DELAY[2:0] - 1;
-    if out_on[last] == 1 {
-      let v: u6 = out_px[last];
-      let number: u2 = v[5:4];
-      let obj: u1 = v[3];
-      if COLOR == 1 && cgb_mode == 1 {
-        let at: u6 = cat(v[2:0], number, 1'b0);
-        screen[out_at[last]] = obj == 1 ? rgb(obj_colours[at], obj_colours[at + 1]) : rgb(bg_colours[at], bg_colours[at + 1]);
-      } else {
-        let quirk: u3 = COLOR == 0 ? palette_written : 0;
-        let b: u8 = quirk[0] == 1 ? bgp | bgp_old : bgp;
-        let o0: u8 = quirk[1] == 1 ? obp0 | obp0_old : obp0;
-        let o1: u8 = quirk[2] == 1 ? obp1 | obp1_old : obp1;
-        let pal: u8 = obj == 1 ? (v[0] == 1 ? o1 : o0) : b;
-        let shade: u2 = (pal >> cat(number, 1'b0))[1:0];
-        let at: u6 = cat(2'b00, obj == 1 ? v[0] : 1'b0, shade, 1'b0);
-        screen[out_at[last]] = COLOR == 0 ? SHADES[shade] : (obj == 1 ? rgb(obj_colours[at], obj_colours[at + 1]) : rgb(bg_colours[at], bg_colours[at + 1]));
-      }
-    }
-    for i: u4 in 0..7 {
-      let j: u3 = 7 - i[2:0];
-      out_on[j] = out_on[j - 1];
-      out_px[j] = out_px[j - 1];
-      out_at[j] = out_at[j - 1];
-    }
-    out_on[0] = 0;
+    shift_writes();
   }
 
   // The VRAM that the boot program leaves, as far as it comes from the cartridge (the Pan Docs, "Power Up Sequence":
@@ -490,10 +597,14 @@ component dmg_ppu(COLOR: u1 = 0) {
     if drawn != 0 {
       drawn = drawn - 1;
     }
-    match mode {
-      SCAN => { scan_step(); }
-      DRAW => { draw_step(); }
-      _ => { }
+    // the window's Y condition: WY equals the line while the window is enabled, in lines 0..143
+    if line < 144 && v_lcdc[5] == 1 && v_wy == line {
+      window_y_hit = 1;
+    }
+    if mode == SCAN {
+      scan_step();
+    } else if mode == DRAW || piping == 1 {
+      draw_step();
     }
     if dot == 455 {
       next_line();
@@ -515,16 +626,13 @@ component dmg_ppu(COLOR: u1 = 0) {
     if mode == DRAW {
       mode = HBLANK; // unreachable in practice: drawing ends within the line
     }
-    if window == 1 {
-      window_line = window_line + 1;
-    }
-    window = 0;
     first_line = 0;
     if line == 153 {
       line = 0;
       ly = 0;
       window_y_hit = 0;
-      window_line = 0;
+      window_line = 0xFF;
+      window = 0;
       start_scan();
     } else {
       line = line + 1;
@@ -541,9 +649,6 @@ component dmg_ppu(COLOR: u1 = 0) {
     mode = SCAN;
     chosen_count = 0;
     chosen_done = 0;
-    if ly == wy {
-      window_y_hit = 1;
-    }
   }
 
   // Each OAM entry takes 2 dots; an object is chosen when the line falls within its rows.
@@ -560,19 +665,20 @@ component dmg_ppu(COLOR: u1 = 0) {
     }
   }
 
+  // Drawing (mode 3). After LEAD dots, the pixel pipeline runs one step a dot (pipeline_dot): it starts with 8
+  // pixels of colour 0 in the background FIFO, at positions 0xF0..0xF7, which are taken and not drawn.
   proc start_drawing() {
     mode = DRAW;
+    lead = LEAD;
+    piping = 1;
+    pos = 0xF0;
     lx = 0;
-    hidden = 8;
-    drop = 0; // set from SCX when the second fetch has its bytes (fetch_plane)
-    fetch_dots = FETCH_LEN - 4; // the first fetch's bytes are held 4 dots into drawing
-    fetch_x = 0;
-    fetch_number();
-    if FETCH_LEN - 4 >= LOW_READ {
-      fetch_lo = fetch_plane(0);
-    }
-    fetch_first = 1;
-    bg_count = 0;
+    fstate = 0;
+    bg_lo = 0;
+    bg_hi = 0;
+    bg_attr = 0;
+    bg_count = 8;
+    insert_px = 0;
     obj_lo = 0;
     obj_hi = 0;
     obj_palette = 0;
@@ -580,19 +686,36 @@ component dmg_ppu(COLOR: u1 = 0) {
     obj_palette2 = 0;
     obj_behind = 0;
     obj_owner = 0;
-    obj_fetch = 0;
-    window = 0;
+    ostate = 0;
+    during_obj = 0;
+    resume = 0;
+    window_fetching = 0;
+    no_insert_glitch = 0;
   }
 
-  // The chosen object, not yet drawn, whose X is the position of the next pixel, which the FIFO holds; 15 when there
-  // is none. Positions 0..7 are the hidden pixels, 8 + lx the drawn ones; the pixels dropped for SCX have none.
+  proc draw_step() {
+    if lead != 0 {
+      lead = lead - 1;
+    } else if piping == 1 {
+      pipeline_dot();
+    }
+  }
+
+  // The X of the objects that the pipeline fetches at its position: position + 8, and 0 for positions 0xF0..0xF7.
+  fn object_x() -> u8 {
+    let x: u8 = pos + 8;
+    return x > 0xF0 ? 0 : x;
+  }
+
+  // The chosen object, not yet fetched, whose X is object_x(), first in OAM order; 15 when there is none. On the DMG,
+  // objects are fetched only while LCDC bit 1 is set.
   fn object_here() -> u4 {
     var found: u4 = 15;
-    if bg_count != 0 && (hidden != 0 || drop == 0) {
-      let position: u8 = hidden != 0 ? 8 - zext(hidden, 8) : lx + 8;
+    if COLOR == 1 || v_lcdc[1] == 1 {
+      let x: u8 = object_x();
       for k: u4 in 0..10 {
         if found == 15 && k < chosen_count && (chosen_done >> k)[0] == 0 {
-          if oam[chosen[k] * 4 + 1] == position {
+          if oam[chosen[k] * 4 + 1] == x {
             found = k;
           }
         }
@@ -601,114 +724,331 @@ component dmg_ppu(COLOR: u1 = 0) {
     return found;
   }
 
-  proc draw_step() {
-    // the shifter
-    let obj: u4 = lcdc[1] == 1 && obj_fetch == 0 ? object_here() : 15;
-    var waiting: u1 = obj_fetch != 0 || obj != 15;
-    let window_here: u1 = lx + 7 == wx || (wx < 7 && lx == 0);
-    if waiting == 0 && window == 0 && window_y_hit == 1 && lcdc[5] == 1 && wx <= 166 && hidden == 0 && drop == 0 && window_here == 1 {
-      window = 1;
-      bg_count = 0;
-      fetch_dots = FETCH_LEN - 6; // the window's first fetch takes 6 dots
-      fetch_x = 0;
-      waiting = 1;
-    }
-    if waiting == 0 && bg_count != 0 {
-      shift_pixel();
-    }
-    // the fetcher, which runs on while an object is fetched (as the Mealybug Tearoom Tests' m3_scy_change and
-    // m3_lcdc_tile_sel_change show on the DMG, where the fetcher's reads during the object's fetch fall in its dots)
-    var ready: u1 = 0;
-    if fetch_dots != FETCH_LEN {
-      fetch_dots = fetch_dots + 1;
-      if fetch_dots == NUMBER_READ {
-        fetch_number();
-      } else if fetch_dots == LOW_READ {
-        fetch_lo = fetch_plane(0);
-      } else if fetch_dots == FETCH_LEN {
-        fetch_hi = fetch_plane(1);
-      }
-      if fetch_dots == FETCH_LEN - 4 && fetch_first == 0 && hidden != 0 && lx == 0 {
-        // in dot 4 of the line's second fetch, the pixels to drop for SCX are taken from SCX (as the Mealybug
-        // Tearoom Tests' m3_scx_low_3_bits shows on both models, where dot 2 differs on the DMG and dot 6 on the CGB)
-        drop = scx[2:0];
+  // The chosen objects whose X the pipeline has passed are not fetched.
+  proc pass_objects() {
+    let x: u8 = object_x();
+    for k: u4 in 0..10 {
+      if k < chosen_count && oam[chosen[k] * 4 + 1] < x {
+        chosen_done = chosen_done | (10'd1 << k);
       }
     }
-    if fetch_dots == FETCH_LEN {
-      ready = 1;
-      if bg_count == 0 {
-        bg_lo = fetch_lo;
-        bg_hi = fetch_hi;
-        bg_count = 8;
-        bg_attr = fetch_attr;
-        if fetch_first == 1 {
-          fetch_first = 0; // the hidden pixels: the same tile is fetched again for the first drawn pixels
-        } else {
-          fetch_x = fetch_x + 1;
-        }
-        fetch_dots = 0;
+  }
+
+  // One dot of the pipeline. Unless an object is being fetched: the window may start; then an object at the
+  // pipeline's X starts being fetched, or else the pipeline takes a pixel and the fetcher takes a step. Drawing ends
+  // when the pipeline's position reaches 160.
+  proc pipeline_dot() {
+    pipeline_step();
+    if mode == DRAW && ends_within(HBLANK_AHEAD) == 1 {
+      end_drawing();
+    }
+    if pos == 160 {
+      end_pipeline();
+    }
+  }
+
+  proc pipeline_step() {
+    if ostate != 0 {
+      object_step();
+      return;
+    }
+    if resume == 0 {
+      check_window();
+      if stalled == 1 {
+        return;
+      }
+      let p7: u8 = pos + 7;
+      if v_wx == p7 && (COLOR == 0 || v_wx == 0) && window == 1 && window_fetching == 0 && fstate == 0 && bg_count == 8 {
+        insert_px = 1;
       }
     }
-    // an object's fetch starts once the fetcher is 2 dots from holding a tile's bytes (or holds them, or has just
-    // pushed them), and takes 6 dots
-    if obj_fetch == 0 && obj != 15 && (ready == 1 || fetch_dots >= FETCH_LEN - 2) {
+    resume = 0;
+    pass_objects();
+    let obj: u4 = object_here();
+    if obj != 15 {
       obj_slot = obj;
-      obj_fetch = 1;
-    } else if obj_fetch != 0 {
-      obj_fetch = obj_fetch + 1;
-      if obj_fetch == 6 {
-        merge_object();
-        obj_fetch = 0;
+      during_obj = 1;
+      object_step();
+      return;
+    }
+    take_pixel();
+    fetcher_step();
+  }
+
+  // Whether the pipeline, as it is after this dot, reaches position 160 within the next `n` dots, with the registers
+  // as they are now: its next dots are followed step by step (pixels taken, the fetcher's steps, and the fetches of
+  // the objects it reaches), from position 0x98 on.
+  fn ends_within(n: u4) -> u1 {
+    var p: u8 = pos;
+    var f: u3 = fstate;
+    var c: u4 = bg_count;
+    var os: u3 = ostate;
+    var slot: u4 = obj_slot;
+    var done: u10 = chosen_done;
+    var ended: u1 = 0;
+    if p >= 0x98 && p < 0xF0 {
+      for t: u4 in 0..8 {
+        if t < n && ended == 0 {
+          var step_fetcher: u1 = 0;
+          if os == 0 {
+            // the objects passed, then an object at this position, else a pixel
+            let x: u8 = p + 8;
+            var found: u4 = 15;
+            for k: u4 in 0..10 {
+              if k < chosen_count && (done >> k)[0] == 0 {
+                let ox: u8 = oam[chosen[k] * 4 + 1];
+                if ox < x {
+                  done = done | (10'd1 << k);
+                } else if ox == x && found == 15 && (COLOR == 1 || v_lcdc[1] == 1) {
+                  found = k;
+                }
+              }
+            }
+            if found != 15 {
+              slot = found;
+              os = 1;
+            } else {
+              if c != 0 {
+                c = c - 1;
+                p = p + 1;
+              }
+              step_fetcher = 1;
+              if p == 160 {
+                ended = 1;
+              }
+            }
+          }
+          if os == 1 {
+            step_fetcher = 1;
+            if !(f < 5 || c == 0) {
+              os = 2;
+            }
+          } else if os == 2 {
+            step_fetcher = 1;
+            os = 3;
+          } else if os == 6 {
+            os = 0;
+            done = done | (10'd1 << slot);
+          } else if os != 0 {
+            os = os + 1;
+          }
+          if step_fetcher == 1 {
+            if f < 5 {
+              f = f + 1;
+            } else if c == 0 {
+              c = 8;
+              f = 0;
+            } else {
+              f = 6;
+            }
+          }
+        }
+      }
+    }
+    return ended;
+  }
+
+  // The window starts when WX is the pipeline's position + 7 (WX = 0: at the start of the line), in a line at or
+  // below WY, while it is enabled: the background FIFO is emptied, the fetcher starts on the window's tiles, and the
+  // window's line counts up. On the DMG it also starts at position + 6 unless WX was written in the dot before, and
+  // then the LCD's X falls back one pixel. `stalled`: this dot ends here (the stall at WX = 0 with SCX mod 8 > 0).
+  proc check_window() {
+    stalled = 0;
+    if window == 0 && window_y_hit == 1 && v_lcdc[5] == 1 {
+      let p7: u8 = pos + 7;
+      let p6: u8 = pos + 6;
+      var start: u1 = 0;
+      if v_wx == 0 {
+        start = pos == 0xF9 || (pos == 0xF0 && v_scx[2:0] != 0) || (pos >= 0xF1 && pos <= 0xF8);
+      } else if zext(v_wx, 9) < 166 + zext(COLOR, 9) {
+        if v_wx == p7 {
+          start = 1;
+        } else if COLOR == 0 && v_wx == p6 && wx_changed == 0 {
+          start = 1;
+        }
+      }
+      if start == 1 {
+        window_line = window_line + 1;
+        window_tile_x = 0;
+        bg_count = 0;
+        window = 1;
+        fstate = 0;
+        window_fetching = 1;
+        if v_wx == 0 && v_scx[2:0] != 0 {
+          stalled = 1;
+          resume = 1;
+        }
+      } else if COLOR == 0 && v_wx == 166 && v_wx == p7 {
+        window_line = window_line + 1;
       }
     }
   }
 
-  // The fetcher's three reads, each with the registers as they are in its dot: the tile number (and in CGB mode its
-  // attribute) from the map, then the tile's two bytes for the line. LCDC's map bits and SCY are read for the tile
-  // number, and LCDC's tile data bit and SCY again for each byte, so a write between the reads mixes them (as the
-  // Mealybug Tearoom Tests' m3_lcdc_tile_sel_change, m3_lcdc_bg_map_change and m3_scy_change show).
-  fn fetch_y() -> u8 { return window == 1 ? window_line : line + scy; }
-
-  proc fetch_number() {
-    let y: u8 = fetch_y();
-    // the map column: the window's tile counter, or the background's offset by SCX as it is now (Pan Docs, "Pixel FIFO":
-    // ((SCX / 8) + the fetcher's X) & 0x1F; as the Mealybug Tearoom Tests' m3_scx_high_5_bits shows)
-    let column: u5 = window == 1 ? fetch_x : scx[7:3] + fetch_x;
-    let map_at: u13 = cat(2'b11, window == 1 ? lcdc[6] : lcdc[3], y[7:3], column);
-    fetch_tile_no = vram[map_at];
-    fetch_attr = COLOR == 1 && cgb_mode == 1 ? vram[vram_at(1, map_at)] : 0;
+  // An object's fetch, one step a dot: the fetcher steps on until it holds a tile's bytes and the background FIFO is
+  // not empty (step 1), then once more (step 2); then the fetcher steps once more and the object's tile number and
+  // flags are read from OAM (step 3), its low byte 2 dots later (step 5), and its high byte 2 dots after that (step 7,
+  // whose dot is the fetch's last), when its pixels are merged into the object FIFO.
+  proc object_step() {
+    if ostate <= 1 {
+      if fstate < 5 || bg_count == 0 {
+        fetcher_step();
+        ostate = 1;
+      } else {
+        fetcher_step();
+        ostate = 2;
+      }
+    } else if ostate == 2 {
+      fetcher_step();
+      let entry: u8 = chosen[obj_slot];
+      obj_tile = oam[entry * 4 + 2];
+      obj_flags = oam[entry * 4 + 3];
+      ostate = 3;
+    } else if ostate < 6 {
+      if ostate == OBJ_LOW_STEP {
+        obj_data_lo = object_byte(0);
+      }
+      if ostate == OBJ_HIGH_STEP {
+        obj_data_hi = object_byte(1);
+      }
+      ostate = ostate + 1;
+    } else {
+      during_obj = 0;
+      if ostate == OBJ_HIGH_STEP {
+        obj_data_hi = object_byte(1);
+      }
+      last_hi = obj_data_hi;
+      merge_object(obj_data_lo, obj_data_hi);
+      ostate = 0;
+      resume = 1;
+    }
   }
 
-  fn fetch_plane(plane: u1) -> u8 {
+  // A byte of the object's row for this line, its tile chosen with LCDC bit 2 as it is now.
+  fn object_byte(plane: u1) -> u8 {
+    let entry: u8 = chosen[obj_slot];
+    let y: u8 = oam[entry * 4];
+    let tall: u1 = v_lcdc[2];
+    let height: u8 = tall == 1 ? 16 : 8;
+    var row: u8 = line + 16 - y;
+    if obj_flags[6] == 1 {
+      row = height - 1 - row;
+    }
+    let t: u8 = tall == 1 ? cat(obj_tile[7:1], row[3]) : obj_tile;
+    let bank: u1 = COLOR == 1 && cgb_mode == 1 ? obj_flags[3] : 0;
+    let b: u8 = vram[vram_at(bank, cat(1'b0, t, row[2:0], plane))];
+    return obj_flags[5] == 1 ? reverse(b) : b;
+  }
+
+  // The fetcher's steps: each of its reads (the tile number, and in CGB mode its attribute, from the map; then the
+  // tile's low and high bytes for the line) takes 2 dots: the address is formed in the first, from the registers as
+  // they are then, and read in the second. Then the 8 pixels are pushed into the background FIFO once it is empty.
+  fn fetch_y() -> u8 { return window == 1 ? window_line : line + v_scy; }
+
+  proc fetcher_step() {
+    match fstate {
+      0 => {
+        if v_lcdc[5] == 0 {
+          window = 0;
+        }
+        let y: u8 = fetch_y();
+        // the map column: the window's tile counter, or the background's, offset by SCX
+        var column: u5 = window_tile_x;
+        if window == 0 {
+          if pos >= 0xF0 && pos <= 0xF7 {
+            column = v_scx[7:3];
+          } else {
+            let early: u8 = COLOR == 1 && during_obj == 0 ? 1 : 0;
+            let x: u8 = v_scx + pos + 8 - early;
+            column = x[7:3];
+          }
+        }
+        fetch_at = zext(cat(2'b11, window == 1 ? v_lcdc[6] : v_lcdc[3], y[7:3], column), 14);
+        fstate = 1;
+      }
+      1 => {
+        fetch_tile_no = vram[fetch_at];
+        fetch_attr = COLOR == 1 && cgb_mode == 1 ? vram[vram_at(1, fetch_at[12:0])] : 0;
+        fstate = 2;
+      }
+      2 => {
+        fetch_at = tile_byte_at(0);
+        fetch_sel = v_lcdc[4];
+        fstate = 3;
+      }
+      3 => {
+        fetch_lo = tile_byte();
+        fstate = 4;
+      }
+      4 => {
+        fetch_at = tile_byte_at(1);
+        fetch_sel = v_lcdc[4];
+        fstate = 5;
+      }
+      5 => {
+        fetch_hi = tile_byte();
+        last_hi = fetch_hi;
+        if window == 1 {
+          window_tile_x = window_tile_x + 1;
+        }
+        push_step();
+      }
+      _ => { push_step(); }
+    }
+  }
+
+  // The tile byte that the fetcher reads. On the CGB, a read in the dot in which a reset of LCDC bit 4, written in
+  // single speed, reaches drawing gives instead the tile number, when bit 4 was set as the read's address was formed
+  // and the tile number is below 0x80, or the last high byte read (of a tile or an object) when bit 4 was reset (Matt
+  // Currie's "The Comprehensive Game Boy PPU Documentation", LCDC TILE_SEL, and SameBoy's Core/display.c for the CPU
+  // CGB C). The Mealybug Tearoom Tests' m3_lcdc_tile_sel_change2 and AGE's m3-bg-lcdc, which write bit 4 in mode 3,
+  // still differ from their screenshots in some pixels.
+  fn tile_byte() -> u8 {
+    if COLOR == 1 && tile_sel_glitch == 1 {
+      if fetch_sel == 0 {
+        return last_hi;
+      }
+      if fetch_tile_no[7] == 0 {
+        return fetch_tile_no;
+      }
+    }
+    return vram[fetch_at];
+  }
+
+  fn tile_byte_at(plane: u1) -> u14 {
     let y: u8 = fetch_y();
     let row: u3 = fetch_attr[6] == 1 ? ~y[2:0] : y[2:0];
-    let base: u13 = lcdc[4] == 1 ? cat(1'b0, fetch_tile_no, 4'h0) : cat(~fetch_tile_no[7], fetch_tile_no, 4'h0);
-    let b: u8 = vram[vram_at(fetch_attr[3], base + zext(cat(row, plane), 13))];
-    return fetch_attr[5] == 1 ? reverse(b) : b;
+    let base: u13 = v_lcdc[4] == 1 ? cat(1'b0, fetch_tile_no, 4'h0) : cat(~fetch_tile_no[7], fetch_tile_no, 4'h0);
+    return vram_at(fetch_attr[3], base + zext(cat(row, plane), 13));
+  }
+
+  // The push, once the background FIFO is empty. On the DMG, while the window is disabled in a line at or below WY,
+  // a push when WX is the pipeline's position + 7 pushes one pixel of colour 0 instead (and the fetcher pushes its
+  // tile after it), unless the window was disabled while its first tile was fetched.
+  proc push_step() {
+    fstate = 6;
+    if bg_count == 0 {
+      var p7: u8 = pos + 7;
+      if p7 > 167 {
+        p7 = 0;
+      }
+      if COLOR == 0 && window_y_hit == 1 && v_lcdc[5] == 0 && no_insert_glitch == 0 && v_wx == p7 {
+        bg_lo = 0;
+        bg_hi = 0;
+        bg_attr = 0;
+        bg_count = 1;
+      } else {
+        bg_lo = fetch_attr[5] == 1 ? reverse(fetch_lo) : fetch_lo;
+        bg_hi = fetch_attr[5] == 1 ? reverse(fetch_hi) : fetch_hi;
+        bg_attr = fetch_attr;
+        bg_count = 8;
+        fstate = 0;
+      }
+    }
   }
 
   // The object's 8 pixels for this line, merged into the object FIFO where it is transparent.
-  proc merge_object() {
-    let entry: u8 = chosen[obj_slot];
-    let y: u8 = oam[entry * 4];
-    let tile: u8 = oam[entry * 4 + 2];
-    let flags: u8 = oam[entry * 4 + 3];
-    let tall: u1 = lcdc[2];
-    let height: u8 = tall == 1 ? 16 : 8;
-    var row: u8 = line + 16 - y;
-    if flags[6] == 1 {
-      row = height - 1 - row;
-    }
-    let t: u8 = tall == 1 ? cat(tile[7:1], row[3]) : tile;
-    let at: u13 = cat(1'b0, t, row[2:0], 1'b0);
+  proc merge_object(lo: u8, hi: u8) {
     let colour_mode: u1 = COLOR == 1 && cgb_mode == 1;
-    let bank: u1 = colour_mode == 1 ? flags[3] : 0;
-    var lo: u8 = vram[vram_at(bank, at)];
-    var hi: u8 = vram[vram_at(bank, at + 1)];
-    if flags[5] == 1 {
-      lo = reverse(lo);
-      hi = reverse(hi);
-    }
     let opaque: u8 = lo | hi;
     // the pixels that an object of a later OAM position holds, which this object takes when OPRI is 0
     var later: u8 = 0;
@@ -722,11 +1062,11 @@ component dmg_ppu(COLOR: u1 = 0) {
     let free: u8 = (~(obj_lo | obj_hi) | later) & opaque;
     obj_lo = (obj_lo & ~free) | (lo & free);
     obj_hi = (obj_hi & ~free) | (hi & free);
-    let palette: u3 = colour_mode == 1 ? flags[2:0] : cat(2'b00, flags[4]);
+    let palette: u3 = colour_mode == 1 ? obj_flags[2:0] : cat(2'b00, obj_flags[4]);
     obj_palette = (obj_palette & ~free) | (palette[0] == 1 ? free : 0);
     obj_palette1 = (obj_palette1 & ~free) | (palette[1] == 1 ? free : 0);
     obj_palette2 = (obj_palette2 & ~free) | (palette[2] == 1 ? free : 0);
-    obj_behind = (obj_behind & ~free) | (flags[7] == 1 ? free : 0);
+    obj_behind = (obj_behind & ~free) | (obj_flags[7] == 1 ? free : 0);
     if COLOR == 1 {
       for p: u4 in 0..8 {
         if (free >> p[2:0])[0] == 1 {
@@ -747,14 +1087,22 @@ component dmg_ppu(COLOR: u1 = 0) {
     return cat(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
   }
 
-  proc shift_pixel() {
-    let bg: u2 = cat(bg_hi[7], bg_lo[7]);
-    bg_lo = bg_lo << 1;
-    bg_hi = bg_hi << 1;
-    bg_count = bg_count - 1;
-    if hidden == 0 && drop != 0 {
-      drop = drop - 1;
-    } else {
+  // The pipeline takes a pixel from the background FIFO (and one from the object FIFO) when the background FIFO is
+  // not empty. At positions 0xF0..0xF7 it waits for SCX mod 8: the pixel taken at the position whose low 3 bits are
+  // SCX mod 8 moves the position to 0xF8 (and when SCX changed so that none matched, the position goes back to 0xF0
+  // after 0xF7). Pixels at positions 0xF0..0xFF are not drawn; the others are mixed and coloured by the registers as
+  // they are, and written at the LCD's X.
+  proc take_pixel() {
+    if bg_count != 0 {
+      var bg: u2 = 0;
+      if insert_px == 1 {
+        insert_px = 0;
+      } else {
+        bg = cat(bg_hi[7], bg_lo[7]);
+        bg_lo = bg_lo << 1;
+        bg_hi = bg_hi << 1;
+        bg_count = bg_count - 1;
+      }
       let ob: u2 = cat(obj_hi[7], obj_lo[7]);
       let pal: u3 = cat(obj_palette2[7], obj_palette1[7], obj_palette[7]);
       let behind: u1 = obj_behind[7];
@@ -765,26 +1113,78 @@ component dmg_ppu(COLOR: u1 = 0) {
       obj_palette2 = obj_palette2 << 1;
       obj_behind = obj_behind << 1;
       obj_owner = obj_owner << 4;
-      if hidden != 0 {
-        hidden = hidden - 1;
-        return;
+      var skip: u1 = 0;
+      if pos >= 0xF0 && pos <= 0xF7 {
+        if pos[2:0] == v_scx[2:0] || (window_fetching == 1 && pos[2:0] == 6 && v_scx[2:0] == 7) {
+          pos = 0xF8;
+        } else if pos == 0xF7 {
+          pos = 0xF0;
+          skip = 1;
+        }
       }
-      // which pixel shows, and its colour number and palette; it is coloured later (output_pixel)
-      out_on[0] = 1;
-      out_at[0] = zext(line, 15) * 160 + zext(lx, 15);
+      if skip == 0 {
+        window_fetching = 0;
+        if pos >= 160 {
+          pos = pos + 1;
+        } else {
+          draw_pixel(bg, ob, pal, behind);
+          pos = pos + 1;
+          lx = lx + 1;
+        }
+      }
+    }
+  }
+
+  proc draw_pixel(bg: u2, ob: u2, pal: u3, behind: u1) {
+    if lx < 160 {
+      let at: u15 = zext(line, 15) * 160 + zext(lx, 15);
+      let obj_on: u1 = v_lcdc[1] == 1 && ob != 0;
       if COLOR == 1 && cgb_mode == 1 {
-        let on_top: u1 = lcdc[1] == 1 && ob != 0 && (lcdc[0] == 0 || bg == 0 || (bg_attr[7] == 0 && behind == 0));
-        out_px[0] = on_top == 1 ? cat(ob, 1'b1, pal) : cat(bg, 1'b0, bg_attr[2:0]);
+        let on_top: u1 = obj_on == 1 && (v_lcdc[0] == 0 || bg == 0 || (bg_attr[7] == 0 && behind == 0));
+        let c: u6 = on_top == 1 ? cat(pal, ob, 1'b0) : cat(bg_attr[2:0], bg, 1'b0);
+        screen[at] = on_top == 1 ? rgb(obj_colours[c], obj_colours[c + 1]) : rgb(bg_colours[c], bg_colours[c + 1]);
       } else {
-        let bgc: u2 = lcdc[0] == 1 ? bg : 0;
-        let on_top: u1 = lcdc[1] == 1 && ob != 0 && (behind == 0 || bgc == 0);
-        out_px[0] = cat(on_top == 1 ? ob : bgc, on_top, 2'b00, pal[0]);
+        let bgc: u2 = v_lcdc[0] == 1 ? bg : 0;
+        let on_top: u1 = obj_on == 1 && (behind == 0 || bgc == 0);
+        let palette: u8 = on_top == 1 ? (pal[0] == 1 ? v_obp1 : v_obp0) : v_bgp;
+        let shade: u2 = (palette >> cat(on_top == 1 ? ob : bgc, 1'b0))[1:0];
+        let c: u6 = cat(2'b00, on_top == 1 ? pal[0] : 1'b0, shade, 1'b0);
+        screen[at] = COLOR == 0 ? SHADES[shade] : (on_top == 1 ? rgb(obj_colours[c], obj_colours[c + 1]) : rgb(bg_colours[c], bg_colours[c + 1]));
       }
-      lx = lx + 1;
-      if lx == 160 {
-        mode = HBLANK;
-        drawn = line == 0 && first_line == 0 ? 2 + LINE0_EARLY[2:0] : 2;
+    }
+  }
+
+  // Mode 3 ends HBLANK_AHEAD dots before the pipeline does.
+  proc end_drawing() {
+    mode = HBLANK;
+    drawn = line == 0 && first_line == 0 ? 2 + LINE0_EARLY[2:0] : 2;
+  }
+
+  // The pipeline ends: what the LCD's X has not reached (after the window fell it back) takes the line's last pixel.
+  // On the DMG, with WX = 166 in a line at or below WY while the window is enabled, the next line starts with the
+  // window's second tile (and the window's line counts up); otherwise the next line starts with the background.
+  proc end_pipeline() {
+    piping = 0;
+    if mode == DRAW {
+      end_drawing();
+    }
+    if lx < 160 && lx != 0 {
+      let base: u15 = zext(line, 15) * 160;
+      for x: u8 in 0..160 {
+        if x >= lx {
+          screen[base + zext(x, 15)] = screen[base + zext(lx, 15) - 1];
+        }
       }
+    }
+    if line == 143 {
+      window_line = 0xFF;
+    }
+    if COLOR == 0 && window_y_hit == 1 && v_lcdc[5] == 1 && v_wx == 166 {
+      window = 1;
+      window_tile_x = 1;
+      window_line = window_line + 1;
+    } else {
+      window = 0;
     }
   }
 }
