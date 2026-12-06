@@ -1,30 +1,41 @@
 // The Intel 8237A DMA controller: four channels that move bytes between a device and memory without the processor,
 // the IBM PC's (channel 0 memory refresh, channel 2 the floppy disk controller).
 //
-// Source: the Intel 8237A data sheet. One tick is one clock. The processor reaches its registers on the rise of
-// `wr` (writing `din` at address `a`) and with `rd` (`dout` shows the byte read; the read's effects, on the
-// flip-flop and the status, happen as `rd` falls):
+// Derived from MAME's am9517a.cpp (BSD-3-Clause, revision mame0270), whose behaviour this description follows, with
+// the pins and the four clocks of a transfer as the Intel 8237A data sheet gives them; see about.json derivedFrom.
+// Evidence: machines/i8237/claims.json (checks/i8237-mame.ts). One tick is one clock. The processor reaches its
+// registers on the rise of `wr` (writing `din` at address `a`) and with `rd` (`dout` shows the byte read; the read's
+// effects, on the flip-flop and the status, happen as `rd` falls):
 //   0, 2, 4, 6  a channel's address, 1, 3, 5, 7 its count: low byte, then high byte (the first/last flip-flop);
 //               a write sets both the base and the current register
-//   8           write the command (bit 2 disables the controller); read the status (bits 3..0 a channel reached its
-//               terminal count, cleared by the read; bits 7..4 requests)
+//   8           write the command: bit 2 disables the controller, bit 4 rotates the priority, bit 6 makes the DREQ
+//               inputs active low; read the status: bits 3..0 a channel reached its terminal count (cleared by the
+//               read), bits 7..4 the DREQ inputs that are active
 //   9           write a request (bit 2 sets, bits 1..0 the channel)
 //   10          write one mask bit (bit 2 sets, bits 1..0 the channel)
-//   11          write a channel's mode: bits 7..6 the mode, bit 5 decrement, bit 4 autoinitialize, bits 3..2 the
+//   11          write a channel's mode, which also clears its terminal count's status bit: bits 7..6 the mode (00
+//               demand, 01 single, 10 block, 11 cascade), bit 5 decrement, bit 4 autoinitialize, bits 3..2 the
 //               transfer (00 verify, 01 write to memory, 10 read from memory)
-//   12          clear the flip-flop;  13 master clear (masks set, everything else clear);  14 clear every mask;
-//   15          write every mask bit
+//   12          clear the flip-flop;  13 master clear (masks set; command, terminal counts, requests, flip-flop clear;
+//               channel 3 the last served);  14 clear every mask;  15 write every mask bit; read every mask bit
+//   9..14       read 0 (13, the temporary register, is not described)
 //
-// A channel whose request (`dreq` bit, or its request register bit) is active and unmasked asks for the bus (`hrq`).
-// When `hlda` grants it, the controller makes one transfer of four clocks for the active channel of highest priority
-// (0 first): it drives the channel's current address on `addr` and `dack`, and asserts memr and iow (read
-// transfer) or ior and memw (write transfer) in the second and third clocks; `aen` is 1 while it holds the bus. The
-// address then steps by one, the count falls by one, and when the count passes below zero the channel reaches its
-// terminal count: `tc` is 1 in the transfer's last clock, the status bit is set, and the channel reloads its base
-// registers (autoinitialize) or masks itself. Then the controller gives the bus back.
+// A channel asks for service while its DREQ input is active and it is unmasked, or while its request register bit is
+// set and it is in block mode (masked or not). While one asks and the controller is enabled, the controller asks for
+// the bus (`hrq`). When `hlda` grants it, the controller serves the channel that asks with the highest priority:
+// channel 0 first, or, when the priority rotates, the channel after the one served last. In cascade mode it only
+// acknowledges the channel (`dack`) while its DREQ stays active and unmasked. Otherwise it makes a transfer of four
+// clocks: it drives the channel's current address on `addr` and `dack`, and asserts memr and iow (read transfer) or
+// ior and memw (write transfer) in the second and third clocks; `aen` is 1 while it makes a transfer. The address
+// then steps by one and the count falls by one; when the count passes below zero the channel reaches its terminal
+// count: `tc` is 1 in the transfer's last clock, the status bit is set, the request bit is cleared, the channel
+// reloads its base registers (autoinitialize) or masks itself, and the controller gives the bus back. Otherwise the
+// next transfer follows at once in block mode, and in demand mode while the channel's DREQ stays active and unmasked;
+// in single mode the controller gives the bus back.
 //
-// Not described yet: the demand, block and cascade modes (each transfer is made as in single mode), memory-to-memory
-// transfers, rotating priority, extended and compressed timing, and the temporary register.
+// Not described: memory-to-memory transfers (command bit 0) and the address hold of channel 0 (bit 1), compressed and
+// extended timing (bits 3 and 5), the DACK outputs' polarity (bit 7: `dack` is 1 for the channel acknowledged), the
+// temporary register, READY and an external EOP.
 
 component i8237 {
   in a: u4;
@@ -48,30 +59,52 @@ component i8237 {
   mem cur_addr: u16[4];
   mem base_count: u16[4];
   mem cur_count: u16[4];
-  mem mode: u6[4];
+  mem mode: u6[4];         // the mode register's bits 7..2
   reg command: u8;
   reg status: u4;          // terminal counts reached
   reg request: u4;
   reg mask: u4 = 0xF;
   reg ff: u1;              // the next byte is the high one
-  reg phase: u3;           // the clock of the transfer in progress, 1 to 4; 0: no transfer
-  reg ch: u2;              // its channel
-  reg last: u1;            // it reaches the terminal count
+  reg phase: u3;           // the clock of the transfer in progress, 1 to 4; 5: a channel in cascade; 0: neither
+  reg ch: u2;              // the channel served
+  reg served: u2 = 3;      // the channel served last
+  reg last: u1;            // the transfer in progress reaches the terminal count
   reg wr_last: u1;
   reg rd_last: u1;
 
-  fn active() -> u4 {
-    return (dreq | request) & ~mask;
+  // The DREQ inputs that are active.
+  fn drq() -> u4 {
+    return command[6] == 1 ? ~dreq : dreq;
   }
 
-  fn pick(v: u4) -> u2 {
+  // The channels whose DREQ is active and that are unmasked.
+  fn hardware() -> u4 {
+    return drq() & ~mask;
+  }
+
+  // The channels that ask for service.
+  fn asking() -> u4 {
+    let block: u4 = cat(mode[3][5:4] == 2, mode[2][5:4] == 2, mode[1][5:4] == 2, mode[0][5:4] == 2);
+    return hardware() | (request & block);
+  }
+
+  fn first(v: u4) -> u2 {
     return v[0] == 1 ? 0 : (v[1] == 1 ? 1 : (v[2] == 1 ? 2 : 3));
+  }
+
+  // The channel of highest priority among v: from channel 0, or, when the priority rotates, from the channel after
+  // the one served last.
+  fn pick(v: u4) -> u2 {
+    let from: u2 = command[4] == 1 ? served + 1 : 0;
+    let r: u8 = cat(v, v) >> from;
+    return first(r[3:0]) + from;
   }
 
   comb {
     let busy: u1 = phase != 0;
-    hrq = command[2] == 0 && (busy || active() != 0);
-    aen = busy;
+    let moving: u1 = phase != 0 && phase != 5;
+    hrq = busy || (command[2] == 0 && asking() != 0);
+    aen = moving;
     addr = cur_addr[ch];
     dack = busy ? 4'd1 << ch : 0;
     let kind: u2 = mode[ch][1:0];
@@ -83,7 +116,7 @@ component i8237 {
     tc = phase == 4 && last == 1;
     let i: u2 = a[2:1];
     let reg16: u16 = a[0] == 0 ? cur_addr[i] : cur_count[i];
-    dout = a[3] == 0 ? (ff == 1 ? reg16[15:8] : reg16[7:0]) : (a == 8 ? cat(dreq | request, status) : 0);
+    dout = a[3] == 0 ? (ff == 1 ? reg16[15:8] : reg16[7:0]) : (a == 8 ? cat(drq(), status) : (a == 15 ? zext(mask, 8) : 0));
   }
 
   proc write(x: u8) {
@@ -109,6 +142,7 @@ component i8237 {
       mask = x[2] == 1 ? mask | bit : mask & ~bit;
     } else if a == 11 {
       mode[x[1:0]] = x[7:2];
+      status = status & ~(4'd1 << x[1:0]);
     } else if a == 12 {
       ff = 0;
     } else if a == 13 {
@@ -117,6 +151,8 @@ component i8237 {
       request = 0;
       mask = 0xF;
       ff = 0;
+      served = 3;
+      phase = 0;
     } else if a == 14 {
       mask = 0;
     } else if a == 15 {
@@ -125,6 +161,47 @@ component i8237 {
   }
 
   tick {
+    if phase == 0 {
+      if hlda == 1 && command[2] == 0 && asking() != 0 {
+        let c: u2 = pick(asking());
+        ch = c;
+        served = c;
+        if mode[c][5:4] == 3 {
+          phase = 5;
+        } else {
+          last = cur_count[c] == 0;
+          phase = 1;
+        }
+      }
+    } else if phase == 5 {
+      let bit: u4 = 4'd1 << ch;
+      if (hardware() & bit) == 0 {
+        phase = 0;
+      }
+    } else if phase == 4 {
+      let i: u2 = ch;
+      let m: u6 = mode[i];
+      let bit: u4 = 4'd1 << i;
+      let count: u16 = cur_count[i] - 1;
+      cur_addr[i] = m[3] == 1 ? cur_addr[i] - 1 : cur_addr[i] + 1;
+      cur_count[i] = count;
+      phase = 0;
+      if last == 1 {
+        status = status | bit;
+        request = request & ~bit;
+        if m[2] == 1 {
+          cur_addr[i] = base_addr[i];
+          cur_count[i] = base_count[i];
+        } else {
+          mask = mask | bit;
+        }
+      } else if m[5:4] == 2 || (m[5:4] == 0 && (hardware() & bit) != 0) {
+        last = count == 0;
+        phase = 1;
+      }
+    } else {
+      phase = phase + 1;
+    }
     if wr == 1 && wr_last == 0 {
       write(din);
     }
@@ -137,30 +214,5 @@ component i8237 {
       }
     }
     rd_last = rd;
-    if phase == 0 {
-      if hlda == 1 && command[2] == 0 && active() != 0 {
-        ch = pick(active());
-        last = cur_count[pick(active())] == 0;
-        phase = 1;
-      }
-    } else if phase == 4 {
-      let i: u2 = ch;
-      let m: u6 = mode[i];
-      cur_addr[i] = m[3] == 1 ? cur_addr[i] - 1 : cur_addr[i] + 1;
-      cur_count[i] = cur_count[i] - 1;
-      request = request & ~(4'd1 << i);
-      if last == 1 {
-        status = status | (4'd1 << i);
-        if m[2] == 1 {
-          cur_addr[i] = base_addr[i];
-          cur_count[i] = base_count[i];
-        } else {
-          mask = mask | (4'd1 << i);
-        }
-      }
-      phase = 0;
-    } else {
-      phase = phase + 1;
-    }
   }
 }

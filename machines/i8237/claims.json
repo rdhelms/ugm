@@ -1,5 +1,52 @@
 {
   "machine": "i8237",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "matches-mame-8237a",
+      "subject": "i8237",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 17 runs of checks/i8237-mame.ts (the registers read back and the flip-flop; single mode with each kind of transfer, decrement and autoinitialize; demand mode stopped and resumed by DREQ; block mode started by DREQ and by software requests, and software requests ignored outside block mode; fixed and rotating priority among several requests; the controller disabled, the masks written together, DREQ active low; cascade mode; a mode write clearing its channel's terminal count; a master clear; and random programming, each run beginning with a master clear and every channel's registers written) give the same bytes for every register read, and the same transfers in the same order (each with its channel, address, kind and whether it ends the count), as MAME's am9517a_device gives for them, with registers reached only while no transfer is made and the temporary register not read. The transfers' clocks are not compared. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's 8237A (src/devices/machine/am9517a.cpp), driven by test/i8237-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/am9517a.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's am9517a.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/am9517a.cpp"
+        }
+      },
+      "check": "i8237-mame",
+      "expect": {
+        "unit": "run",
+        "total": 17,
+        "passing": 17
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "i8237",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i8237 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that i8237 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs i8237).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "i8237-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
 }
