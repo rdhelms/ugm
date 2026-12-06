@@ -279,3 +279,25 @@ test('the rule of derived works rejects a citation without an entry, a licence n
   assert.deepEqual(derivedProblems('m', '// Derived from X.', [entry({ licenceText: 'machines/m/x-MIT.txt' })], read), ['m: X: machines/m/x-MIT.txt is not a file under licences/']);
   assert.deepEqual(derivedProblems('m', '// Derived from X.', [entry({ licenceText: 'licences/x-other.txt' })], read), ['m: X: licences/x-other.txt does not hold the text of the MIT License']);
 });
+
+// The Game Boy's boot program leaves its own ® tile in VRAM, and those bytes are Nintendo's: machines/dmg places in
+// power-on VRAM only tile data that it unpacks from the cartridge's header. So with a cartridge whose header logo is
+// all zero, VRAM's tile data (0x8000-0x97FF, in each bank) holds nothing but zero after power-on, on the DMG and on the
+// CGB (whose boot program here is the description's own).
+test('the Game Boy\'s power-on tile data holds only what comes from the cartridge', async () => {
+  const { elaborate } = await import('../src/elaborate.ts');
+  const { Session } = await import('../src/host.ts');
+  const { compiled } = await import('../src/compile.ts');
+  const { FILES } = await import('../checks/game-boy-test-roms.ts');
+  const rom = new Uint8Array(0x8000);
+  rom.set([0x18, 0xfe], 0x100); // jr -2 at the entry point
+  for (const model of ['dmg', 'cgb']) {
+    const s = new Session(elaborate(FILES.map((f) => ({ file: f, text: readFileSync(join(root, f), 'utf8') })), model), compiled);
+    s.load('cartridge', rom);
+    s.run(2 * 70224);
+    const vram = s.machine.memSlot('board.ppu.vram');
+    const tileData = Array.from({ length: 0x1800 }, (_, i) => i).flatMap((i) => (model === 'cgb' ? [i, 0x2000 + i] : [i]));
+    const nonzero = tileData.filter((i) => s.machine.memValue(vram, i) !== 0n);
+    assert.deepEqual(nonzero.slice(0, 8), [], `${model}: tile data is not zero at ${nonzero.length} addresses`);
+  }
+});
