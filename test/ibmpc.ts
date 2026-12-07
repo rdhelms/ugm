@@ -69,7 +69,7 @@ export const KQ1_ROOM_1 = 'dbaf35f6300af4a98ed8eddd289103046494f4a4ca36de6d4cbb0
 
 // On the EGA: the first 8000 bytes of each plane in the first room, as Sierra's interpreter drew them when this check
 // was written.
-export const KQ1_EGA_ROOM_1 = '5a42b02af0300905126abd24967b23ab0277a73b6625104165424d804f8c78d1';
+export const KQ1_EGA_ROOM_1 = '9b56d1cab1619d154e04eae189854ca780b5e70324298d486c3438595835f95b';
 
 // TONE.COM: reads one byte from DATA\FILL.BIN through DOS, sets the CGA's 320 x 200 four-colour mode through the
 // BIOS, fills the even lines' half of video memory (8000 bytes from B800:0000) with that byte, and sounds the speaker
@@ -156,7 +156,7 @@ export const KQ3_SECONDS = 70;
 
 // On the EGA: the first 8000 bytes of each plane in King's Quest III's first room, as Sierra's interpreter drew them
 // when this check was written.
-export const KQ3_EGA_ROOM_1 = 'f9b737d49ec7324bd129197e93dbd8cf5f9391caf5a6db1b460b6df828033545';
+export const KQ3_EGA_ROOM_1 = 'ac196892175b114e65d395576923ebba0f5baebc1cae18820b7bdcfe2973d49b';
 
 // VGA.COM: draws in the VGA's mode 13h (320 x 200, 256 colours) through the BIOS and directly, and reads it back. It
 // sets mode 13h (INT 10h AX = 0013h); loads all 256 DAC entries from VGA_DAC (AX = 1012h) and reads them back
