@@ -26,6 +26,29 @@
       }
     },
     {
+      "id": "sim2600-console-traces",
+      "subject": "atari2600",
+      "statement": "On the compiled tier (src/compile.ts), the whole console (its 6507, TIA, RIOT and a 4 KiB cartridge), running each of tia-fpga's eleven test cartridges from power-on as checks/atari2600-sim2600.ts does and aligned by the cartridge's own writes to the TIA, drives the same value as Sim2600's simulated console at every scored half colour clock on 29 of the 99 pins of the traces (nine pins of each of the eleven): the two sound pads of nine traces and one sound pad of another, and luminance and hue in players, ball, vdel, audio and audio_modes. The TIA's Φ0, RDY, SYNC, BLK and data bus drive differ in every trace, as do luminance and hue in the other six: the console's Φ0 does not keep the phase to the TIA's horizontal counter that Sim2600's does from its power-on state. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "tia-fpga's pin traces of the console, recorded from Sim2600 (a transistor-level simulation of the 6507's and the TIA's netlists, extracted from die photographs by the Visual 6502 project), running tia-fpga's own test cartridges, which its sim/roms/make.py builds",
+        "url": "https://github.com/lrrosa/tia-fpga/tree/7bcd84ebf4715e6a1538d4c6c6b379594b03ba70/sim/traces/phi2",
+        "revision": "7bcd84ebf4715e6a1538d4c6c6b379594b03ba70",
+        "licence": "CERN-OHL-S-2.0; Sim2600: MIT",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Sim2600 (github.com/gregjames/Sim2600 at af3bc453e253172503967ffb826377517b95a62a, with tia-fpga's patches sim2600-py3 and sim2600-phi2), simulating the 6507's and the TIA 10444D's netlists",
+          "url": "https://github.com/lrrosa/tia-fpga/blob/7bcd84ebf4715e6a1538d4c6c6b379594b03ba70/sim/README.md"
+        }
+      },
+      "check": "atari2600-sim2600",
+      "expect": {
+        "unit": "pin",
+        "total": 99,
+        "passing": 29
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "atari2600",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), the Atari 2600 runs, with each cartridge scheme and television standard that its setup opens, as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that atari2600 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs atari2600). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",

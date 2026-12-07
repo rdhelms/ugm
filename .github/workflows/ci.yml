@@ -117,6 +117,15 @@ jobs:
           path: .cache/kept
           key: kept-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: kept-${{ matrix.part }}-
+      # tia-fpga's test cartridges (checks/atari2600-sim2600.ts): built by its own script at the revision the checks pin,
+      # run with Python's isolated mode from a directory of their own, and read as a person's own files are
+      # (UGM_OWN_COPIES); they are never committed.
+      - run: |
+          rev=$(sed -n "s/^export const REVISION = '\([0-9a-f]*\)';$/\1/p" checks/tia-sim2600.ts)
+          mkdir -p "$RUNNER_TEMP/tia-fpga" "$RUNNER_TEMP/tia-run"
+          curl -fsSL "https://codeload.github.com/lrrosa/tia-fpga/tar.gz/$rev" | tar xz -C "$RUNNER_TEMP/tia-fpga" --strip-components=1
+          (cd "$RUNNER_TEMP/tia-run" && python3 -I "$RUNNER_TEMP/tia-fpga/sim/roms/make.py" --roms-only)
+          echo "UGM_OWN_COPIES=$RUNNER_TEMP/tia-fpga/sim/roms/build" >> "$GITHUB_ENV"
       # `npm test`, running only the tests of this part.
       - run: npm test
         env:
