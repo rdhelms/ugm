@@ -8,19 +8,28 @@
 // Machines that model third-party hardware or software never carry content; their corpora and the content people
 // play are fetched at test time or supplied by the person, and the third-party media that their setups name as
 // served (web/setup.ts) are fetched from their publishers when the site is built, and never committed.
+//
+// Three rules keep out third-party files that are text, which the rule above admits:
+// - No tracked file outside licences/ has content whose SHA-256 a tracked file names: a file named by its hash is one
+//   that the project fetches pinned or that a person supplies (a game, firmware, a cartridge built at test time, an
+//   archive of an outside oracle's source), and it is named so precisely because the repository never holds it.
+//   licences/ holds the licence texts that the project carries to meet their licences' conditions.
+// - No tracked file outside licences/ carries the notice by which a source file of third-party code states its
+//   licence (NOTICE: an SPDX licence identifier, the GNU licences' notice, or a project's statement that the file is part
+//   of it). UGM's own files state their licence once, in LICENSE-MIT and LICENSE-APACHE.
+// - Where this host holds a person's own copies (UGM_OWN_COPIES), no tracked file has the content of any file in them.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseClaims } from '../src/evidence.ts';
 import { parseLenses } from '../src/lens.ts';
 import { elaborate } from '../src/index.ts';
 import { machineSources, root, sources } from './load.ts';
-import { machines } from '../web/build.ts';
-import { pinnedFiles } from '../web/setup.ts';
 import { sha256 } from '../src/sha256.ts';
+import { ownCopyDirs } from './corpus.ts';
 
 const DESCRIPTION_FILES = (f: string) => f.endsWith('.ugm') || f === 'claims.json' || f === 'runs.json' || f === 'lenses.json' || f === 'about.json' || f === 'setups.json';
 
@@ -84,8 +93,84 @@ test('the provenance rule rejects content of machines that are not original, unn
   ]);
 });
 
-test('the repository holds none of the third-party files that setups name as served', () => {
-  const pinned = new Set(machines().flatMap((m) => Object.values(m.setups?.served ?? {}).flatMap(pinnedFiles)).map((p) => p.sha256));
-  assert.ok(pinned.size > 0);
-  assert.deepEqual(tracked().filter((f) => pinned.has(sha256(readFileSync(join(root, f))))), []);
+// Licence texts that the project carries to meet their licences' conditions.
+const isLicenceText = (f: string) => f.startsWith('licences/');
+
+// The SHA-256 hashes that a text names: every run of exactly 64 hexadecimal digits, in lower case.
+const namedHashes = (text: string): string[] => [...text.matchAll(/(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])/g)].map((m) => m[0].toLowerCase());
+
+// Each phrase ends in a bracketed letter, so that this file does not carry the notice it describes.
+const NOTICE = /SPDX-License-Identifie[r]|This program is free softwar[e]|This file is part o[f]/;
+const SPDX = ['SPDX-License', 'Identifier'].join('-');
+const GNU = ['This program is free', 'software'].join(' ');
+const PART = ['This file is part', 'of'].join(' ');
+
+// The tracked files that hold a third-party file: one whose content the repository names by its hash, one that carries
+// a third-party source file's licence notice, or one whose content is a file of a person's own copy (`own` holds the
+// SHA-256 of each such file this host holds).
+function thirdPartyProblems(files: string[], read: (f: string) => Uint8Array, own: ReadonlySet<string>): string[] {
+  const named = new Set<string>();
+  const text = new Map<string, string>();
+  for (const f of files) {
+    const bytes = read(f);
+    if (!isText(bytes)) continue;
+    const t = new TextDecoder().decode(bytes);
+    text.set(f, t);
+    for (const h of namedHashes(t)) named.add(h);
+  }
+  const problems: string[] = [];
+  for (const f of files) {
+    const h = sha256(read(f));
+    if (own.has(h)) problems.push(`${f} is a file of a person's own copy`);
+    if (isLicenceText(f)) continue;
+    if (named.has(h)) problems.push(`${f} has the content that the repository names by its SHA-256, ${h}, which it never holds`);
+    const t = text.get(f);
+    if (t !== undefined && NOTICE.test(t)) problems.push(`${f} carries a third-party source file's licence notice (${NOTICE.exec(t)![0]})`);
+  }
+  return problems;
+}
+
+// The SHA-256 of every file under the directories of a person's own copies that this host holds.
+function ownHashes(dirs: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  const walk = (dir: string): void => {
+    for (const name of readdirSync(dir)) {
+      if (name === '.git') continue;
+      const path = join(dir, name);
+      const s = statSync(path);
+      if (s.isDirectory()) walk(path);
+      else if (s.isFile()) out.add(sha256(readFileSync(path)));
+    }
+  };
+  for (const d of dirs) if (existsSync(d)) walk(d);
+  return out;
+}
+
+test('the repository holds no file it names by its hash, no third-party source file, and nothing of the own copies this host holds', () => {
+  const files = tracked();
+  assert.deepEqual(thirdPartyProblems(files, (f) => readFileSync(join(root, f)), ownHashes(ownCopyDirs)), []);
+});
+
+test('the rule of third-party files rejects a file named by its hash, a licence notice of third-party source, and a file of an own copy, and admits licence texts', () => {
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const cart = Uint8Array.from([0xa9, 0x00, 0x85, 0x02]);
+  const quiz = enc('ANSWER\n'); // a game's file that is text
+  const licence = enc('Permission is hereby granted, free of charge');
+  const content: Record<string, Uint8Array> = {
+    'checks/x.ts': enc(`const CART = '${sha256(cart).toUpperCase()}'; const LICENCE = '${sha256(licence)}';`),
+    'machines/orig/cart.bin': cart,
+    'licences/x-MIT.txt': licence,
+    'test/oracle.v': enc(`// ${SPDX}: CERN-OHL-S-2.0\nmodule m; endmodule\n`),
+    'test/oracle.c': enc(`/*\n * ${PART} the X distribution.\n */\n`),
+    'test/vga.c': enc(`/* ${GNU}; you can redistribute it */\n`),
+    'test/QUIZ.QA': quiz,
+  };
+  const read = (f: string) => content[f];
+  assert.deepEqual(thirdPartyProblems(Object.keys(content), read, new Set([sha256(quiz)])), [
+    `machines/orig/cart.bin has the content that the repository names by its SHA-256, ${sha256(cart)}, which it never holds`,
+    `test/oracle.v carries a third-party source file's licence notice (${SPDX})`,
+    `test/oracle.c carries a third-party source file's licence notice (${PART})`,
+    `test/vga.c carries a third-party source file's licence notice (${GNU})`,
+    'test/QUIZ.QA is a file of a person\'s own copy',
+  ]);
 });
