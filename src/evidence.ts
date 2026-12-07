@@ -72,6 +72,7 @@ export type OwnFile = { name: string; bytes: number; sha256: string };
 // when it holds no file with that content.
 export type CheckEnv = {
   text(path: string): Promise<string>;
+  list(path: string): Promise<string[]>; // the names of the entries of a directory of the repository, in name order
   fetch(url: string): Promise<Uint8Array>;
   own(file: OwnFile): Promise<Uint8Array | null>;
 };

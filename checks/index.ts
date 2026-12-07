@@ -1,7 +1,7 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
 import type { Check } from '../src/evidence.ts';
-import { ay38910Tiers, ym2149Tiers, i8237Tiers, upd765Tiers, i8088Tiers, m68000Tiers, mos6502Tiers, sm83Tiers, z80Tiers, sn76489Tiers, tms9918Tiers, sega315_5124Tiers, ym3812Tiers, ym2151Tiers, ym2612Tiers, nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, atari2600Tiers, dpcTiers, mos6532Tiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers, colecovisionTiers, agiTiers, serialmouseTiers, ataTiers, cgaTiers, egaTiers, vgaTiers } from './tiers.ts';
+import { MACHINE_TIERS } from './tiers.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
 import { mos6502IsaSingleStep, mos6502SingleStep, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
@@ -50,24 +50,24 @@ import { ega86box } from './ega-86box.ts';
 import { vga86box } from './vga-86box.ts';
 import { agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2 } from './agi-sierra.ts';
 export const CHECKS: Check[] = [
-  sn76489Mame, sn76489Tiers,
-  ay38910Mame, ay38910Tiers,
-  ym2149Mame, ym2149Tiers,
-  i8237Mame, i8237Tiers,
-  upd765Mame, upd765Tiers,
-  serialmouseMame, serialmouseTiers,
-  ataMame, ataTiers,
-  tms9918Mame, tms9918Tiers,
-  sega315_5124Mame, sega315_5124Tiers,
-  cga86box, cgaTiers,
-  ega86box, egaTiers,
-  vga86box, vgaTiers,
+  sn76489Mame,
+  ay38910Mame,
+  ym2149Mame,
+  i8237Mame,
+  upd765Mame,
+  serialmouseMame,
+  ataMame,
+  tms9918Mame,
+  sega315_5124Mame,
+  cga86box,
+  ega86box,
+  vga86box,
   agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2,
-  mos6502SingleStep, mos6502IsaSingleStep, mos6502Tiers, mos6502Link, nes6502SingleStep,
+  mos6502SingleStep, mos6502IsaSingleStep, mos6502Link, nes6502SingleStep,
   accuracyCoin,
-  z80SingleStep, z80Interrupts, z80Tiers,
-  m68000SingleStep, m68000Tiers,
-  sm83SingleStep, sm83Tiers,
+  z80SingleStep, z80Interrupts,
+  m68000SingleStep,
+  sm83SingleStep,
   dmgMooneye, dmgAcid2, dmgBlargg, dmgAge, dmgMealybug, dmgSameSuite, dmgGbmicrotest, dmgHacktix, dmgRtc3test,
   cgbMooneye, cgbAcid2, cgbAcidHell, cgbBlargg, cgbAge, cgbMealybug, cgbSameSuite, cgbHacktix, cgbRtc3test,
   chip8Corax89, chip8Link, chip8Timendus,
@@ -80,15 +80,15 @@ export const CHECKS: Check[] = [
   sg1000Zexall,
   gameGearZexall,
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
-  i8088SingleStep, i8088Tiers,
-  ym3812YmfmWasm, ym3812Tiers, adlibYmfm, soundBlasterYmfm,
-  ym2151YmfmWasm, ym2151Tiers,
-  ym2612YmfmWasm, ym2612Tiers,
+  i8088SingleStep,
+  ym3812YmfmWasm, adlibYmfm, soundBlasterYmfm,
+  ym2151YmfmWasm,
+  ym2612YmfmWasm,
   i8253Arduino,
   ibmpcGlabiosPost,
   ns16450Uart16750,
   i8255Htl8255,
   i8259Htl8259,
-  tiaSim2600, atari2600Sim2600, vcsCartridgeMame, atari2600Tiers, dpcMame, dpcTiers, mos6532Mame, mos6532Tiers,
-  nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers, colecovisionTiers, agiTiers,
+  tiaSim2600, atari2600Sim2600, vcsCartridgeMame, dpcMame, mos6532Mame,
+  ...MACHINE_TIERS,
 ];

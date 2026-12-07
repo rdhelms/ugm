@@ -24,40 +24,8 @@ import { wasm, wasmSupport } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { randomDescription, randomExpression, type Generated } from '../test/random.ts';
-import { FILES as i8088Files } from './i8088-singlestep.ts';
-import { FILES as m68000Files } from './m68000-singlestep.ts';
-import { FILES as mos6502Files } from './mos6502-singlesteptests.ts';
-import { FILES as sm83Files } from './sm83-singlestep.ts';
-import { FILES as z80Files } from './z80-singlestep.ts';
-import { FILES as sn76489Files } from './sn76489-mame.ts';
-import { FILES as ay38910Files, FILES_YM as ym2149Files } from './ay38910-mame.ts';
-import { FILES as i8237Files } from './i8237-mame.ts';
-import { FILES as upd765Files } from './upd765-mame.ts';
-import { FILES as serialmouseFiles } from './serialmouse-mame.ts';
-import { FILES as ataFiles } from './ata-mame.ts';
-import { FILES as tms9918Files } from './tms9918-mame.ts';
-import { FILES as sega315_5124Files } from './sega315-5124-mame.ts';
-import { FILES as ym3812Files } from './ym3812-ymfm.ts';
-import { FILES as ym2151Files } from './ym2151-ymfm.ts';
-import { FILES as cgaFiles } from './cga-86box.ts';
-import { FILES as egaFiles } from './ega-86box.ts';
-import { FILES as vgaFiles } from './vga-86box.ts';
-import { FILES as ym2612Files } from './ym2612-ymfm.ts';
-import { NES_FILES as nesFiles } from './accuracycoin.ts';
-import { FILES as gameBoyFiles } from './game-boy-test-roms.ts';
-import { ibmpcSources } from './ibmpc-glabios.ts';
-import { FILES as masterSystemFiles } from './master-system-zexall.ts';
-import { FILES as msxFiles } from './msx-zexall.ts';
-import { FILES as gameGearFiles } from './game-gear-zexall.ts';
-import { FILES as sg1000Files } from './sg1000-zexall.ts';
-import { FILES as postbotFiles } from './postbot.ts';
-import { FILES as tabletennisFiles } from './tabletennis.ts';
-import { FILES as tiaFiles } from './tia-sim2600.ts';
-
-const ATARI2600_FILES = ['machines/atari2600/atari2600.ugm', 'machines/mos6502/mos6502.ugm', 'machines/tia/tia.ugm', 'machines/mos6532/mos6532.ugm', 'machines/dpc/dpc.ugm'];
-import { FILES as uxnFiles } from './uxn-tests.ts';
-import { FILES as zmachineFiles } from './zmachine-czech.ts';
-import { FILES as zx48Files } from './zx48-z80test.ts';
+import { sourcesFor } from '../src/sources.ts';
+import { roots } from '../web/roots.ts';
 
 export const FAST_TIERS: [string, Tier][] = [['compiled', compiled], ['closure', closures], ['wasm', wasm]];
 
@@ -104,16 +72,16 @@ const generatedRuns = (): Map<string, TierRun> => {
   return generated;
 };
 
-// The tier agreement check of a machine, whose descriptions are the Designs of `roots` (or the roots that `roots`
-// reads) elaborated from `files` (or the sources that `files` reads).
-export function tierAgreement(id: string, machine: string, files: readonly string[] | ((env: CheckEnv) => Promise<Source[]>), roots: readonly string[] | ((env: CheckEnv) => Promise<string[]>)): Check {
+// The tier agreement check of the machine in machines/<dir>, whose descriptions are the Designs of its roots
+// (machineDescription).
+export function tierAgreement(dir: string): Check {
   return {
-    id,
-    machine,
+    id: `${dir}-tiers`,
+    machine: dir,
     sharedRun: 'tier-agreement',
     async run(env: CheckEnv): Promise<CheckResult> {
-      const sources = typeof files === 'function' ? await files(env) : await Promise.all(files.map(async (file) => ({ file, text: await env.text(file) })));
-      const designs = (typeof roots === 'function' ? await roots(env) : roots).map((r) => elaborate(sources, r));
+      const { sources, roots } = await machineDescription(env, dir);
+      const designs = roots.map((r) => elaborate(sources, r));
       const runs = generatedRuns();
       const items: ItemResult[] = FAST_TIERS.map(([name, tier]) => {
         const g = runs.get(name)!;
@@ -127,7 +95,7 @@ export function tierAgreement(id: string, machine: string, files: readonly strin
         }
         return item;
       });
-      return { check: id, unit: 'tier', items };
+      return { check: `${dir}-tiers`, unit: 'tier', items };
     },
   };
 }
@@ -221,39 +189,6 @@ export function features(d: Design): Set<string> {
   return out;
 }
 
-// The tier agreement check of each machine whose claims rest on a run on a fast tier, over the files that its claims'
-// checks read.
-export const i8088Tiers = tierAgreement('i8088-tiers', 'i8088', i8088Files, ['i8088_bench']);
-export const m68000Tiers = tierAgreement('m68000-tiers', 'm68000', m68000Files, ['m68000_bench']);
-export const mos6502Tiers = tierAgreement('mos6502-tiers', 'mos6502', mos6502Files, ['mos6502_bench']);
-export const sm83Tiers = tierAgreement('sm83-tiers', 'sm83', sm83Files, ['sm83_bench']);
-export const z80Tiers = tierAgreement('z80-tiers', 'z80', z80Files, ['z80_bench']);
-export const sn76489Tiers = tierAgreement('sn76489-tiers', 'sn76489', sn76489Files, ['sn76489', 'sega_psg']);
-export const ay38910Tiers = tierAgreement('ay38910-tiers', 'ay38910', ay38910Files, ['ay38910']);
-export const ym2149Tiers = tierAgreement('ym2149-tiers', 'ym2149', ym2149Files, ['ym2149']);
-export const i8237Tiers = tierAgreement('i8237-tiers', 'i8237', i8237Files, ['i8237']);
-export const upd765Tiers = tierAgreement('upd765-tiers', 'upd765', upd765Files, ['upd765']);
-export const serialmouseTiers = tierAgreement('serialmouse-tiers', 'serialmouse', serialmouseFiles, ['ms_serial_mouse']);
-export const ataTiers = tierAgreement('ata-tiers', 'ata', ataFiles, ['ata_disk']);
-export const tms9918Tiers = tierAgreement('tms9918-tiers', 'tms9918', tms9918Files, ['tms9918']);
-export const sega315_5124Tiers = tierAgreement('sega315-5124-tiers', 'sega315-5124', sega315_5124Files, ['sega315_5124']);
-export const ym3812Tiers = tierAgreement('ym3812-tiers', 'ym3812', ym3812Files, ['ym3812']);
-export const ym2151Tiers = tierAgreement('ym2151-tiers', 'ym2151', ym2151Files, ['ym2151']);
-export const ym2612Tiers = tierAgreement('ym2612-tiers', 'ym2612', ym2612Files, ['ym2612']);
-export const nesTiers = tierAgreement('nes-tiers', 'nes', nesFiles, ['nes']);
-export const dmgTiers = tierAgreement('dmg-tiers', 'dmg', gameBoyFiles, ['dmg']);
-export const cgbTiers = tierAgreement('cgb-tiers', 'cgb', gameBoyFiles, ['cgb']);
-export const ibmpcTiers = tierAgreement('ibmpc-tiers', 'ibmpc', ibmpcSources, ['ibm_pc_xt']);
-export const masterSystemTiers = tierAgreement('master-system-tiers', 'master-system', masterSystemFiles, ['master_system']);
-export const msxTiers = tierAgreement('msx-tiers', 'msx', msxFiles, ['msx']);
-export const gameGearTiers = tierAgreement('game-gear-tiers', 'game-gear', gameGearFiles, ['game_gear']);
-export const sg1000Tiers = tierAgreement('sg1000-tiers', 'sg1000', sg1000Files, ['sg1000']);
-export const postbotTiers = tierAgreement('postbot-tiers', 'postbot', postbotFiles, ['dmg', 'postbot']);
-export const tabletennisTiers = tierAgreement('tabletennis-tiers', 'tabletennis', tabletennisFiles, ['nes', 'table_tennis']);
-export const cgaTiers = tierAgreement('cga-tiers', 'cga', cgaFiles, ['cga']);
-export const egaTiers = tierAgreement('ega-tiers', 'ega', egaFiles, ['ega']);
-export const vgaTiers = tierAgreement('vga-tiers', 'vga', vgaFiles, ['vga']);
-export const tiaTiers = tierAgreement('tia-tiers', 'tia', tiaFiles, ['tia']);
 // Every root that the setups of machines/<dir> open (web/setup.ts): each root that a setup lists or that its root_by
 // chooses, with each combination of its parameters' choices.
 export const setupRoots = (dir: string) => async (env: CheckEnv): Promise<string[]> => {
@@ -269,13 +204,25 @@ export const setupRoots = (dir: string) => async (env: CheckEnv): Promise<string
   }
   return [...out];
 };
-export const mos6532Tiers = tierAgreement('mos6532-tiers', 'mos6532', ['machines/mos6532/mos6532.ugm'], ['mos6532']);
-export const dpcTiers = tierAgreement('dpc-tiers', 'dpc', ['machines/dpc/dpc.ugm'], ['dpc']);
-export const atari2600Tiers = tierAgreement('atari2600-tiers', 'atari2600', ATARI2600_FILES, setupRoots('atari2600'));
-export const uxnTiers = tierAgreement('uxn-tiers', 'uxn', uxnFiles, ['varvara_computer']);
-export const zmachineTiers = tierAgreement('zmachine-tiers', 'zmachine', zmachineFiles, ['zmachine_v3', 'zmachine_v4', 'zmachine_v5', 'zmachine_v8']);
-export const zx48Tiers = tierAgreement('zx48-tiers', 'zx48', zx48Files, ['zx48']);
-export const adlibTiers = tierAgreement('adlib-tiers', 'adlib', ['machines/adlib/adlib.ugm', ...ym3812Files], ['adlib_card']);
-export const colecovisionTiers = tierAgreement('colecovision-tiers', 'colecovision', ['machines/colecovision/colecovision.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'], ['colecovision']);
-export const soundblasterTiers = tierAgreement('soundblaster-tiers', 'soundblaster', ['machines/soundblaster/soundblaster.ugm', ...ym3812Files], ['sound_blaster']);
-export const agiTiers = tierAgreement('agi-tiers', 'agi', ['machines/agi/agi.ugm'], ['agi_v2']);
+// The description in machines/<dir>: its sources, as src/sources.ts finds them among the .ugm files of every directory
+// of machines/, and its roots: every root that its setups open (setupRoots) when it has setups.json, else every
+// component of its own files that can be a root (web/roots.ts), as the app offers them.
+export async function machineDescription(env: CheckEnv, dir: string): Promise<{ sources: Source[]; roots: string[] }> {
+  const ugm = async (d: string): Promise<Source[]> =>
+    Promise.all((await env.list(`machines/${d}`)).filter((f) => f.endsWith('.ugm')).map(async (f) => ({ file: `machines/${d}/${f}`, text: await env.text(`machines/${d}/${f}`) })));
+  const dirs = await Promise.all((await env.list('machines')).map(async (name) => ({ name, sources: await ugm(name) })));
+  const sources = sourcesFor(dirs, dir);
+  const own = dirs.find((d) => d.name === dir)?.sources ?? [];
+  const setups = (await env.list(`machines/${dir}`)).includes('setups.json');
+  return { sources, roots: setups ? await setupRoots(dir)(env) : roots(sources, own) };
+}
+
+// Every machine that is not itself an original (claims.json: original false; test/evidence.test.ts holds that this is
+// the list of them), and the tier agreement check of each: every root of its description, on every fast tier.
+export const MACHINES = [
+  'adlib', 'agi', 'ata', 'atari2600', 'ay38910', 'cga', 'cgb', 'chip8', 'colecovision', 'dmg', 'dpc', 'ega', 'game-gear',
+  'i8088', 'i8237', 'i8253', 'i8255', 'i8259', 'ibmpc', 'm68000', 'master-system', 'mos6502', 'mos6532', 'msx', 'nes',
+  'ns16450', 'postbot', 'sega315-5124', 'serialmouse', 'sg1000', 'sm83', 'sn76489', 'soundblaster', 'tabletennis', 'tia',
+  'tms9918', 'upd765', 'uxn', 'vga', 'ym2149', 'ym2151', 'ym2612', 'ym3812', 'z80', 'zmachine', 'zx48',
+];
+export const MACHINE_TIERS: Check[] = MACHINES.map(tierAgreement);

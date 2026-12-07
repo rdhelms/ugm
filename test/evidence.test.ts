@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import { judge, judgedByShares, judgeShare, parseClaims, passingItems, runBasis, shareOf, type Check, type CheckResult, type Claims, type Verdict } from '../src/evidence.ts';
 import { CHECKS } from '../checks/index.ts';
+import { MACHINES } from '../checks/tiers.ts';
 import { nodeEnv } from './corpus.ts';
 import { outcome, recording, type Outcome } from './owned.ts';
 import { codeHash, forced, keep, keptRun, reading } from './kept.ts';
@@ -110,6 +111,11 @@ test('every machine states its claims, about components it describes', () => {
   }
   for (const check of CHECKS) assert.ok(machineDirs.includes(check.machine), `check ${check.id} names an unknown machine`);
   assert.equal(new Set(CHECKS.map((c) => c.id)).size, CHECKS.length, 'check ids repeat');
+});
+
+test('every machine that is not itself an original has a tier agreement check over every root of its description', () => {
+  assert.deepEqual(MACHINES, machineDirs.filter((dir) => !claimsOf(dir).original));
+  for (const dir of MACHINES) assert.ok(CHECKS.some((c) => c.id === `${dir}-tiers` && c.machine === dir), `machines/${dir} has no check ${dir}-tiers`);
 });
 
 // Each check is in one test, so that the checks can run in different parts (part.ts). Together the tests judge

@@ -37,17 +37,19 @@ test('the hash of a module covers every module it imports, transitively, and not
 });
 
 test('a kept run is current only while its code, its units and every file it read are unchanged', async () => {
-  const content = new Map<string, string>([['a.ugm', 'one'], ['b.ugm', 'two']]);
+  const content = new Map<string, string>([['a.ugm', 'one'], ['b.ugm', 'two'], ['d/x.ugm', 'three']]);
   const fetched = new Map<string, Uint8Array>([['https://x/f', new Uint8Array([1, 2])]]);
   const env: CheckEnv = {
     text: async (p) => content.get(p) ?? Promise.reject(new Error(`no ${p}`)),
+    list: async (p) => [...content.keys()].filter((k) => k.startsWith(`${p}/`)).map((k) => k.slice(p.length + 1)).sort(),
     fetch: async (u) => fetched.get(u) ?? Promise.reject(new Error(`no ${u}`)),
     own: async () => null,
   };
   const r = reading(env);
   await r.env.text('a.ugm');
   await r.env.fetch('https://x/f');
-  assert.deepEqual(r.inputs.map((i) => [i.kind, i.name]), [['text', 'a.ugm'], ['fetch', 'https://x/f']]);
+  assert.deepEqual(await r.env.list('d'), ['x.ugm']);
+  assert.deepEqual(r.inputs.map((i) => [i.kind, i.name]), [['text', 'a.ugm'], ['fetch', 'https://x/f'], ['list', 'd']]);
   const name = `kept-test-${process.pid}`;
   const result = { check: 'c', unit: 'u', items: [] };
   try {
@@ -61,6 +63,11 @@ test('a kept run is current only while its code, its units and every file it rea
     content.set('a.ugm', 'changed');
     assert.equal(await keptRun(name, 'k', ['u1'], env), null, 'a file it read');
     content.set('a.ugm', 'one');
+    content.set('d/x.ugm', 'changed');
+    assert.notEqual(await keptRun(name, 'k', ['u1'], env), null, 'a file of a directory it listed, which it did not read');
+    content.set('d/y.ugm', 'new');
+    assert.equal(await keptRun(name, 'k', ['u1'], env), null, 'a directory it listed');
+    content.delete('d/y.ugm');
     fetched.set('https://x/f', new Uint8Array([1, 3]));
     assert.equal(await keptRun(name, 'k', ['u1'], env), null, 'a file it fetched');
     fetched.delete('https://x/f');

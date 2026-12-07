@@ -72,6 +72,7 @@ export const ownCopyDirs = (process.env.UGM_OWN_COPIES ?? '').split(delimiter).f
 
 export const nodeEnv: CheckEnv = {
   text: async (path) => readFileSync(join(root, path), 'utf8'),
+  list: async (path) => readdirSync(join(root, path)).sort(),
   fetch: cachedFetch,
   own: ownCopies(ownCopyDirs),
 };

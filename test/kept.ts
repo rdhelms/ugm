@@ -4,7 +4,8 @@
 // The inputs of a run are:
 // - its code: the check's module and every module that it imports, transitively (codeHash), with the Node version;
 // - every file it read through its CheckEnv, by the SHA-256 of the content it got: each repository file (env.text,
-//   which is how a check reads descriptions and every file they include) and each fetched file (env.fetch);
+//   which is how a check reads descriptions and every file they include) and each fetched file (env.fetch), and each
+//   directory of the repository it listed (env.list), by the SHA-256 of its list of names;
 // - the units it ran, for a share of a divided check.
 // A check reads the world only through its CheckEnv (test/kept.test.ts holds that no check imports node:fs or reads
 // the process's environment), and its run is a function of its inputs, so a kept run whose code, units and every file
@@ -22,11 +23,12 @@ import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import { root } from './load.ts';
 
-export type Input = { kind: 'text' | 'fetch'; name: string; sha256: string };
+export type Input = { kind: 'text' | 'fetch' | 'list'; name: string; sha256: string };
 export type KeptRun = { code: string; units: string[] | null; inputs: Input[]; result: CheckResult };
 
 const utf8 = new TextEncoder();
 const hashText = (s: string): string => sha256(utf8.encode(s));
+const hashList = (names: string[]): string => hashText(JSON.stringify(names));
 
 // The env that the check runs with, and the list of every input it reads, in the order it reads them.
 export function reading(env: CheckEnv): { env: CheckEnv; inputs: Input[] } {
@@ -39,6 +41,11 @@ export function reading(env: CheckEnv): { env: CheckEnv; inputs: Input[] } {
         const t = await env.text(path);
         inputs.push({ kind: 'text', name: path, sha256: hashText(t) });
         return t;
+      },
+      list: async (path) => {
+        const names = await env.list(path);
+        inputs.push({ kind: 'list', name: path, sha256: hashList(names) });
+        return names;
       },
       fetch: async (url) => {
         const b = await env.fetch(url);
@@ -96,7 +103,7 @@ export function graphHash(entry: string, base: string, read: (file: string) => s
 
 const readOrNull = (file: string): string | null => (existsSync(file) ? readFileSync(file, 'utf8') : null);
 
-// The module of checks/ that exports each check.
+// The module of checks/ that exports each check, alone or in an exported array of checks.
 let modules: Map<Check, string> | null = null;
 async function moduleOf(check: Check): Promise<string | null> {
   if (!modules) {
@@ -104,7 +111,7 @@ async function moduleOf(check: Check): Promise<string | null> {
     const dir = join(root, 'checks');
     for (const f of readdirSync(dir).filter((x) => x.endsWith('.ts')).sort()) {
       const ns = (await import(pathToFileURL(join(dir, f)).href)) as Record<string, unknown>;
-      for (const v of Object.values(ns)) if (typeof v === 'object' && v !== null && !modules.has(v as Check)) modules.set(v as Check, join(dir, f));
+      for (const v of Object.values(ns).flatMap((x) => (Array.isArray(x) ? x : [x]))) if (typeof v === 'object' && v !== null && !modules.has(v as Check)) modules.set(v as Check, join(dir, f));
     }
   }
   return modules.get(check) ?? null;
@@ -138,7 +145,7 @@ export async function keptRun(name: string, code: string, units: readonly string
   for (const i of kept.inputs) {
     let now: string;
     try {
-      now = i.kind === 'text' ? hashText(await env.text(i.name)) : sha256(await env.fetch(i.name));
+      now = i.kind === 'text' ? hashText(await env.text(i.name)) : i.kind === 'list' ? hashList(await env.list(i.name)) : sha256(await env.fetch(i.name));
     } catch {
       return null;
     }
