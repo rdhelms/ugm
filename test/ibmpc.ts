@@ -219,7 +219,7 @@ export const vgaColour = (i: number): number => {
   return (eight(r) << 16) | (eight(g) << 8) | eight(b);
 };
 
-// CGA.COM: draws in CGA's mode 4 (320 x 200, 4 colours) on the VGA, through the BIOS and directly. It sets mode 4
+// CGA.COM: draws in CGA's mode 4 (320 x 200, 4 colours) on an EGA or a VGA, through the BIOS and directly. It sets mode 4
 // (INT 10h AX = 0004h); fills the even lines' bank (B800:0000) with bytes 1Bh, pixels 0, 1, 2, 3 from the left, and
 // the odd lines' bank (B800:2000) with E4h, pixels 3, 2, 1, 0; writes pixel (319, 199) in colour 2 (AH = 0Ch) and
 // reads it back (AH = 0Dh); then, when it read 2, waits.
@@ -237,12 +237,14 @@ export function cgaProgram(): Uint8Array {
   return a.build();
 }
 export const cgaFolder = (): FolderFile[] => [{ path: 'CGA.COM', bytes: cgaProgram() }];
-// The colour index of pixel (x, y) that CGA.COM leaves, and the colour of each of mode 4's colour indices: the palette
-// registers of IBM's VGA BIOS for mode 4 (00h, 13h, 15h, 17h) through the EGA's 64 colours in the DAC (bits 0, 1, 2
+// The colour index of pixel (x, y) that CGA.COM leaves, and the colour of each of mode 4's colour indices on each card:
+// the palette registers of IBM's BIOS for mode 4 (00h, 13h, 15h, 17h), on the EGA as the Color Display shows them (bits
+// 0, 1, 2 and 4 blue, green, red and intensity) and on the VGA through the EGA's 64 colours in the DAC (bits 0, 1, 2
 // blue, green and red at two thirds, bits 3, 4, 5 at one third).
 export const cgaPixel = (x: number, y: number): number => (x === 319 && y === 199 ? 2 : y % 2 === 0 ? x & 3 : 3 - (x & 3));
-export const cgaColour = (i: number): number => {
+export const cgaColour = (card: 'ega' | 'vga', i: number): number => {
   const e = [0x00, 0x13, 0x15, 0x17][i];
+  if (card === 'ega') return [0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA, 0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF][((e >> 1) & 8) | (e & 7)];
   const six = (bit: number) => ((e >> bit) & 1) * 42 + ((e >> (bit + 3)) & 1) * 21;
   const eight = (v: number) => (v << 2) | (v >> 4);
   return (eight(six(2)) << 16) | (eight(six(1)) << 8) | eight(six(0));

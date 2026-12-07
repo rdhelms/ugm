@@ -416,19 +416,24 @@ test('a DOS program draws in the VGA\'s mode 13h through the setup "A DOS game i
   assert.deepEqual([at(17, 0), at(100, 150), at(319, 199)], [vgaPixel(17, 0), vgaPixel(100, 150), 0xAB]);
 });
 
-test('a DOS program draws in CGA\'s mode 4 on the VGA, set through UGM\'s VGA BIOS, through the system BIOS and directly in both banks of lines; the picture is 320 x 200 pixels of 5:6, through mode 4\'s palette', async () => {
-  const { setups, supplied, served } = await dosSetup('A DOS game in 256 colours');
-  const setup = setups.setups.find((x) => x.name === 'A DOS game in 256 colours')!;
-  const s = new Session(machineDesign('ibm_pc_xt_vga', 'ibmpc'), compiled);
-  const made = await makeStorages(setups, setup, supplied, served, cgaFolder(), 'CGA', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
-  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
-  const f = s.run(4772727 * VGA_SECONDS).frames.at(-1)!;
-  assert.deepEqual([f.width, f.height, f.pixelShape], [320, 200, { across: 5, down: 6 }], 'mode 4, which CGA.COM leaves when it read back its pixel');
-  const colour = (x: number, y: number) => (f.rgba[(y * 320 + x) * 4] << 16) | (f.rgba[(y * 320 + x) * 4 + 1] << 8) | f.rgba[(y * 320 + x) * 4 + 2];
-  const wrong: string[] = [];
-  for (let y = 0; y < 200; y++) for (let x = 0; x < 320; x++) if (colour(x, y) !== cgaColour(cgaPixel(x, y))) wrong.push(`${x},${y}`);
-  assert.deepEqual(wrong.slice(0, 5), []);
-});
+// On the EGA the frame is the card's 640 dots a line, each of mode 4's pixels two of them; on the VGA it is mode 4's
+// 320 pixels a line.
+for (const [card, machine, setupName, shape] of [['ega', 'ibm_pc_xt_ega', 'A DOS game in 16 colours', [640, 200, { across: 5, down: 12 }, 2]], ['vga', 'ibm_pc_xt_vga', 'A DOS game in 256 colours', [320, 200, { across: 5, down: 6 }, 1]]] as const) {
+  test(`a DOS program draws in CGA's mode 4 on the ${card.toUpperCase()}, set through UGM's ${card.toUpperCase()} BIOS, through the system BIOS and directly in both banks of lines, through mode 4's palette`, async () => {
+    const { setups, supplied, served } = await dosSetup(setupName);
+    const setup = setups.setups.find((x) => x.name === setupName)!;
+    const s = new Session(machineDesign(machine, 'ibmpc'), compiled);
+    const made = await makeStorages(setups, setup, supplied, served, cgaFolder(), 'CGA', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+    for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+    const f = s.run(4772727 * VGA_SECONDS).frames.at(-1)!;
+    const [width, height, pixelShape, dots] = shape;
+    assert.deepEqual([f.width, f.height, f.pixelShape], [width, height, pixelShape], 'mode 4, which CGA.COM leaves when it read back its pixel');
+    const colour = (x: number, y: number) => (f.rgba[(y * width + x) * 4] << 16) | (f.rgba[(y * width + x) * 4 + 1] << 8) | f.rgba[(y * width + x) * 4 + 2];
+    const wrong: string[] = [];
+    for (let y = 0; y < 200; y++) for (let x = 0; x < width; x++) if (colour(x, y) !== cgaColour(card, cgaPixel(Math.floor(x / dots), y))) wrong.push(`${x},${y}`);
+    assert.deepEqual(wrong.slice(0, 5), []);
+  });
+}
 
 // The files of a person's own copy that `list` names, as a folder; null when this host holds one of them not.
 async function ownFolder(list: import('../src/evidence.ts').OwnFile[]): Promise<{ path: string; bytes: Uint8Array }[] | null> {
