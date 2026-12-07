@@ -11,15 +11,13 @@
 // picture (one byte of its commands, one pixel of a line, or one pixel of a fill), or copies one row of the picture.
 // Between interpreter cycles the machine waits for the delay that variable 10 sets, in twentieths of a second.
 //
-// Described: resources read from the volumes (version 2: uncompressed); pictures (commands F0 to F8 and FF, and F9
-// and FA as one pixel at each point); logics: the conditions on variables and flags, the commands on variables and
+// Described: resources read from the volumes (version 2: uncompressed); pictures (commands F0 to FA and FF); logics: the conditions on variables and flags, the commands on variables and
 // flags, call, return, new.room, random, the multiplication and division commands, and draw.pic, overlay.pic and
 // show.pic; the interpreter cycle and the clock in variables 11 to 14.
 //
 // Not described yet, so their commands are passed over by their numbers of arguments and their conditions are false:
 // views and animated objects, motion, the text of messages, windows, menus, the parser and said, the inventory,
-// sound, saving and restoring, the keyboard, and the pen's brushes and splatter patterns. The screen shows the
-// picture alone.
+// sound, saving and restoring, and the keyboard. The screen shows the picture alone.
 
 component agi {
   in entropy: u16;   // a seed for the random generator
@@ -120,6 +118,7 @@ component agi {
   reg pcx: u8;              // the pen's position
   reg pcy: u8;
   reg pen: u8;              // F9's pen: bit 5 splatter, bit 4 rectangle, bits 2..0 size
+  reg ptex: u8;             // FA's texture number, with splatter
   reg vis_on: u1;
   reg pri_on: u1;
   reg vcol: u4;
@@ -414,6 +413,69 @@ component agi {
     if pri_on == 1 { pri[i] = pcol; }
   }
 
+  // The pen's brush (F9, FA), as the AGI Specifications ("Pictures": "Brush style", "Texture data") give it: a
+  // rectangle or a circle size + 1 pixels wide and size * 2 + 1 tall, whose pixel at column (size + 1) / 2 and row size
+  // is the point plotted; with splatter, each pixel of the shape, row by row, takes the next bit of TEXTURE (from bit 7
+  // of each byte), from the bit TEX_START gives for the texture number's bits 7..1 on, and is drawn when the bit is 1;
+  // after bit 254 comes bit 0. CIRCLE gives each row of each size's circle, its leftmost pixel in bit `size`, from
+  // row CIRCLE_AT[size]; size 1's circle, which the specification's figure does not show whole, is its rectangle.
+  const TEXTURE: u8[32] = [
+    0x20, 0x94, 0x02, 0x24, 0x90, 0x82, 0xA4, 0xA2, 0x82, 0x09, 0x0A, 0x22, 0x12, 0x10, 0x42, 0x14,
+    0x91, 0x4A, 0x91, 0x11, 0x08, 0x12, 0x25, 0x10, 0x22, 0xA8, 0x14, 0x24, 0x00, 0x50, 0x24, 0x04,
+  ];
+  const TEX_START: u8[120] = [
+    0x00, 0x18, 0x30, 0xC4, 0xDC, 0x65, 0xEB, 0x48, 0x60, 0xBD, 0x89, 0x04, 0x0A, 0xF4, 0x7D, 0x6D,
+    0x85, 0xB0, 0x8E, 0x95, 0x1F, 0x22, 0x0D, 0xDF, 0x2A, 0x78, 0xD5, 0x73, 0x1C, 0xB4, 0x40, 0xA1,
+    0xB9, 0x3C, 0xCA, 0x58, 0x92, 0x34, 0xCC, 0xCE, 0xD7, 0x42, 0x90, 0x0F, 0x8B, 0x7F, 0x32, 0xED,
+    0x5C, 0x9D, 0xC8, 0x99, 0xAD, 0x4E, 0x56, 0xA6, 0xF7, 0x68, 0xB7, 0x25, 0x82, 0x37, 0x3A, 0x51,
+    0x69, 0x26, 0x38, 0x52, 0x9E, 0x9A, 0x4F, 0xA7, 0x43, 0x10, 0x80, 0xEE, 0x3D, 0x59, 0x35, 0xCF,
+    0x79, 0x74, 0xB5, 0xA2, 0xB1, 0x96, 0x23, 0xE0, 0xBE, 0x05, 0xF5, 0x6E, 0x19, 0xC5, 0x66, 0x49,
+    0xF0, 0xD1, 0x54, 0xA9, 0x70, 0x4B, 0xA4, 0xE2, 0xE6, 0xE5, 0xAB, 0xE4, 0xD2, 0xAA, 0x4C, 0xE3,
+    0x06, 0x6F, 0xC6, 0x4A, 0x75, 0xA3, 0x97, 0xE1,
+  ];
+  const CIRCLE_AT: u8[8] = [0, 1, 4, 9, 16, 25, 36, 49];
+  const CIRCLE: u8[64] = [
+    0x01,
+    0x03, 0x03, 0x03,
+    0x02, 0x07, 0x07, 0x07, 0x02,
+    0x06, 0x06, 0x0F, 0x0F, 0x0F, 0x06, 0x06,
+    0x04, 0x0E, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x0E, 0x04,
+    0x0C, 0x1E, 0x1E, 0x1E, 0x3F, 0x3F, 0x3F, 0x1E, 0x1E, 0x1E, 0x0C,
+    0x1C, 0x3E, 0x3E, 0x3E, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x3E, 0x3E, 0x3E, 0x1C,
+    0x18, 0x3C, 0x7E, 0x7E, 0x7E, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7E, 0x7E, 0x7E, 0x3C, 0x18,
+  ];
+
+  // The brush at point (x, y). A brush that would start left of column 0, above row 0 or end below row 167 is moved
+  // to lie within those; its pixels right of column 159 are not drawn, but take their bits of the texture (as Sierra's
+  // interpreter draws Space Quest II's picture 15, whose brushes reach column 160).
+  proc brush(x: u8, y: u8) {
+    let size: u8 = zext(pen[2:0], 8);
+    let back: u8 = (size + 1) >> 1;
+    let left: u8 = x < back ? 0 : x - back;
+    var top: u8 = y < size ? 0 : y - size;
+    if top + size * 2 > 167 {
+      top = 167 - size * 2;
+    }
+    var bit: u8 = TEX_START[ptex[7:1]];
+    for r: u8 in 0..15 {
+      if r <= size * 2 {
+        let shape: u8 = pen[4] == 1 ? 0xFF : CIRCLE[CIRCLE_AT[pen[2:0]] + r];
+        for c: u8 in 0..8 {
+          if c <= size && (shape >> (size - c))[0] == 1 {
+            var draw: u1 = 1;
+            if pen[5] == 1 {
+              draw = (TEXTURE[bit[7:3]] >> (7 - zext(bit[2:0], 8)))[0];
+              bit = bit == 254 ? 0 : bit + 1;
+            }
+            if draw == 1 && left + c <= 159 {
+              plot(left + c, top + r);
+            }
+          }
+        }
+      }
+    }
+  }
+
   fn cx(b: u8) -> u8 { return b > 159 ? 159 : b; }
   fn cy(b: u8) -> u8 { return b > 167 ? 167 : b; }
 
@@ -557,8 +619,9 @@ component agi {
         pstage = 0;
       }
     } else if pcmd == 0xFA {
-      // With splatter, each point is a texture byte, then x and y; the brush is drawn as one pixel.
+      // With splatter, each point is a texture number, then x and y.
       if pstage == 0 && pen[5] == 1 {
+        ptex = b;
         pstage = 1;
       } else if pstage != 2 {
         pnx = cx(b);
@@ -566,7 +629,7 @@ component agi {
       } else {
         pcx = pnx;
         pcy = cy(b);
-        plot(pcx, pcy);
+        brush(pcx, pcy);
         pstage = 0;
       }
     }
