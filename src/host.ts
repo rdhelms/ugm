@@ -27,7 +27,7 @@
 // Design from its initial state with the same log gives the same states, frames, and samples on every host and on
 // every tier (executor.ts); the reference interpreter is the tier unless the host chooses another.
 
-import type { Design, Directions, PixelShape, Rational } from './ir.ts';
+import type { Design, Directions, PixelShape, Rational, Storage } from './ir.ts';
 import type { Source } from './elaborate.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits, interpreter } from './interpret.ts';
@@ -103,9 +103,11 @@ export class Session {
   }
 
   // Replaces the content of a media or save memory. Each element takes ceil(width / 8) bytes, little-endian;
-  // elements past the end of `bytes` become 0.
+  // elements past the end of `bytes` become 0. The storage's `length` register, when it has one, becomes the number of
+  // elements that `bytes` fills.
   load(name: string, bytes: Uint8Array): void {
-    const slot = this.storageSlot(name);
+    const storage = this.storage(name);
+    const slot = storage.mem;
     const mem = this.design.mems[slot];
     const per = Math.ceil(mem.width / 8);
     if (bytes.length % per !== 0 || bytes.length / per > mem.size) {
@@ -130,11 +132,12 @@ export class Session {
       }
       for (let i = 0; i < mem.size; i++) this.machine.setMemValue(slot, i, values[i]);
     }
+    if (storage.length !== null) this.machine.setRegValue(storage.length, BigInt(bytes.length / per));
     this.log.push({ tick: this.ticks, kind: 'load', name, bytes: bytes.slice() });
   }
 
   read(name: string): Uint8Array {
-    const slot = this.storageSlot(name);
+    const slot = this.storage(name).mem;
     const mem = this.design.mems[slot];
     const per = Math.ceil(mem.width / 8);
     const out = new Uint8Array(mem.size * per);
@@ -210,10 +213,10 @@ export class Session {
     return stateHash(this.machine);
   }
 
-  private storageSlot(name: string): number {
+  private storage(name: string): Storage {
     const s = [...this.design.host.media, ...this.design.host.save].find((x) => x.name === name);
     if (!s) throw new Error(`no host media or save memory named "${name}"`);
-    return s.mem;
+    return s;
   }
 
   private frame(name: string, mem: number, width: number, height: number, tick: number, shown: { width: number; height: number } | null, pixelShape: PixelShape): VideoFrame {

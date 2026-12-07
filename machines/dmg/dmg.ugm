@@ -55,7 +55,7 @@ component dmg {
   host clock main(ticks = 4194304);
   host video screen(memory = board.ppu.screen, width = 160, height = 144, frame = board.ppu.frame);
   host audio speaker(samples = 65536, strobe = board.apu.strobe, channels = [board.apu.left, board.apu.right]);
-  host media cartridge(memory = board.cart.rom);
+  host media cartridge(memory = board.cart.rom, length = board.cart.rom_length);
   host save battery(memory = board.cart.ram);
   host pad player(input = buttons, right = 0, left = 1, up = 2, down = 3, buttons = [5, 4, 6, 7], labels = ["B", "A", "Select", "Start"]);
 

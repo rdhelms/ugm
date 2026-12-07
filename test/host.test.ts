@@ -305,3 +305,32 @@ test('a point on a picture shown in any shape gives the pixel under it, and a po
   assert.deepEqual(pixelAt(799.9, 599.9, 800, 600, 640, 200), { column: 639, row: 199 });
   assert.deepEqual(pixelAt(-5, 700, 800, 600, 640, 200), { column: 0, row: 199 });
 });
+
+// A machine whose ROM of up to 16 two-byte elements wraps within the size of the content the host loads, which the
+// host gives it in `size` (host media ... length).
+const SIZED = `component t {
+  out first_past: u16;
+  mem rom: u16[16];
+  reg size: u5;
+  comb { first_past = rom[size == 0 ? 0 : (5'd16 % size)[3:0]]; }
+  tick { }
+  host media cartridge(memory = rom, length = size);
+}`;
+
+test("a host media memory's length register is the number of elements that each load fills, on every tier", () => {
+  for (const tier of [interpreter, compiled, closures, wasm] as Tier[]) {
+    const s = new Session(elaborate([{ file: 'sized.ugm', text: SIZED }], 't'), tier);
+    assert.equal(s.machine.reg('size'), 0n, 'before any load');
+    s.load('cartridge', Uint8Array.from([1, 0, 2, 0, 3, 0]));
+    assert.equal(s.machine.reg('size'), 3n);
+    s.machine.settle();
+    assert.equal(s.machine.signal('first_past'), 2n, 'element 16 mod 3 of the content');
+    s.load('cartridge', new Uint8Array(32));
+    assert.equal(s.machine.reg('size'), 16n);
+    s.load('cartridge', new Uint8Array(0));
+    assert.equal(s.machine.reg('size'), 0n);
+  }
+  const bad = (length: string): string => SIZED.replace('length = size', length);
+  assert.throws(() => elaborate([{ file: 'sized.ugm', text: bad('length = first_past') }], 't'), /"length" is a register/);
+  assert.throws(() => elaborate([{ file: 'sized.ugm', text: bad('length = size').replace('reg size: u5', 'reg size: u4').replace(/comb \{[^}]*\}/, 'comb { first_past = 0; }') }], 't'), /too narrow/);
+});

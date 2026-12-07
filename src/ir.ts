@@ -78,8 +78,10 @@ export type Rational = { num: bigint; den: bigint };
 export type Video = { name: string; mem: number; width: number; height: number; frame: number; shown: { columns: number; rows: number } | null; pixelShape: PixelShape | { acrossSignal: number; downSignal: number } };
 export type PixelShape = { across: number; down: number };
 export type Audio = { name: string; rate: Rational; strobe: number; channels: number[] };
-// A storage: `optional` media is content that the machine runs without, so that a host need not ask for it.
-export type Storage = { name: string; mem: number; optional: boolean };
+// A storage: `optional` media is content that the machine runs without, so that a host need not ask for it. `length`,
+// when not null, is a register that the host sets, each time it loads the storage, to the number of the memory's
+// elements that the content fills (the size of the medium that a person inserts, such as a cartridge's ROM).
+export type Storage = { name: string; mem: number; optional: boolean; length: number | null };
 // A keyboard: bit k of the `in` port `input` is 1 while the person holds the key that types character chars[k], a
 // Unicode code point, with 8 for backspace, 9 for tab, 13 for return, 27 for escape and 127 for delete; 0: no key of
 // the keyboard sets bit k. With `held` empty, the keys type `chars` while no bit that another keyboard of the input

@@ -114,8 +114,8 @@ component dmg_ppu(COLOR: u1 = 0) {
   reg v_scy: u8;
   reg v_scx: u8;
   reg v_bgp: u8 = 0xFC;
-  reg v_obp0: u8;
-  reg v_obp1: u8;
+  reg v_obp0: u8 = COLOR == 1 ? 0x00 : 0xFF;
+  reg v_obp1: u8 = COLOR == 1 ? 0x00 : 0xFF;
   reg v_wy: u8;
   reg v_wx: u8;
   reg wx_changed: u1; // DMG: WX reached drawing in the previous dot
@@ -154,8 +154,10 @@ component dmg_ppu(COLOR: u1 = 0) {
   reg scx: u8;
   reg lyc: u8;
   reg bgp: u8 = 0xFC;
-  reg obp0: u8;
-  reg obp1: u8;
+  // The DMG's boot program writes neither OBP0 nor OBP1, which then read 0xFF (as GBMicrotest's poweron_obp0_000 and
+  // poweron_obp1_000 measure).
+  reg obp0: u8 = COLOR == 1 ? 0x00 : 0xFF;
+  reg obp1: u8 = COLOR == 1 ? 0x00 : 0xFF;
   reg wy: u8;
   reg wx: u8;
   reg vbk: u1; // COLOR = 1: the VRAM bank that the processor reaches

@@ -646,7 +646,15 @@ class Elaborator {
           const opt = m.kind === 'media' ? optional('optional') : null;
           const flag = opt === null ? 0 : int(opt);
           if (flag !== 0 && flag !== 1) throw err('"optional" is 1 (the machine runs without the content) or 0', opt!.pos);
-          this.host[m.kind].push({ name: m.name, mem, optional: flag === 1 });
+          const lengthArg = optional('length');
+          let length: number | null = null;
+          if (lengthArg) {
+            const r = this.memberAt(single(lengthArg), root);
+            if (!r || r.k !== 'reg') throw err('"length" is a register, which the host sets to the number of elements the content fills', lengthArg.pos);
+            if (2 ** r.width <= this.mems[mem].size) throw err(`"length" is a register of ${r.width} bits, too narrow for the memory's ${this.mems[mem].size} elements`, lengthArg.pos);
+            length = r.slot;
+          }
+          this.host[m.kind].push({ name: m.name, mem, optional: flag === 1, length });
           break;
         }
         case 'keyboard': {

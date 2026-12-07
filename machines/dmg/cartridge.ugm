@@ -2,9 +2,10 @@
 //
 // Sources: the Pan Docs ("The Cartridge Header", "MBCs", "No MBC", "MBC1", "MBC2", "MBC3", "MBC5").
 //
-// The header byte 0x147 gives the board (the memory bank controller and whether the RAM is kept by a battery),
-// 0x148 the ROM size (32 KiB << n) and 0x149 the RAM size. A ROM offset past the end of the ROM wraps, as the
-// unconnected high address lines of a smaller ROM do. RAM that the board does not enable, or that the header does
+// The header byte 0x147 gives the board (the memory bank controller and whether the RAM is kept by a battery) and
+// 0x149 the RAM size. The ROM's size is the size of the file that the person supplies (rom_length), not the header's
+// byte 0x148: an MBC drives every bank bit it has, and a ROM offset past the end of the ROM wraps, as the unconnected
+// high address lines of a smaller ROM do (GBMicrotest's mbc1_rom_banks gives a 2 MiB ROM whose header says 32 KiB). RAM that the board does not enable, or that the header does
 // not declare, reads 0xFF.
 //
 // Boards: no MBC (with or without RAM), MBC1 (and its wiring in multi-game cartridges, MBC1M), MBC2 (its 512 x 4-bit
@@ -37,6 +38,7 @@ component dmg_cartridge {
   out peek_data: u32;
 
   mem rom: u8[8388608]; // up to 8 MiB
+  reg rom_length: u24; // the bytes of the ROM file, which the host sets as it loads it (dmg's host media cartridge)
   mem ram: u8[131072]; // up to 128 KiB
 
   const NONE: u3 = 0;
@@ -69,9 +71,15 @@ component dmg_cartridge {
     return NONE;
   }
 
+  // The ROM's offsets wrap within the smallest power of two of bytes that holds it.
   fn rom_mask() -> u23 {
-    let n: u8 = rom[0x148];
-    return n <= 8 ? (23'h7FFF << n) | 23'h7FFF : 23'h7FFFFF;
+    var m: u24 = rom_length - 1;
+    m = m | (m >> 1);
+    m = m | (m >> 2);
+    m = m | (m >> 4);
+    m = m | (m >> 8);
+    m = m | (m >> 16);
+    return m[22:0];
   }
 
   fn ram_size() -> u18 {
@@ -90,7 +98,7 @@ component dmg_cartridge {
 
   // 1 for an MBC1 cartridge wired as MBC1M (see above).
   fn multicart() -> u1 {
-    if rom[0x148] != 5 {
+    if rom_length != 0x100000 {
       return 0;
     }
     for i: u6 in 0..48 {
