@@ -397,11 +397,21 @@ export const cgbRtc3test: Check = {
   },
 };
 
-// GBMicrotest's tests, each run for the time the collection gives and judged by the byte at 0xFF82.
+// Whether a program writes a result where GBMicrotest's tests write theirs: it holds the instruction LDH (82h),A
+// (bytes E0h 82h), with which the suite's macro test_end2 writes 0xFF82. The suite's other programs (screen tests, which
+// write what they read to VRAM, and experiments such as minimal.gb and temp.gb) write no result, so 0xFF82 says
+// nothing of them on any Game Boy.
+export function writesResult(rom: Uint8Array): boolean {
+  for (let i = 0; i + 1 < rom.length; i++) if (rom[i] === 0xe0 && rom[i + 1] === 0x82) return true;
+  return false;
+}
+
+// GBMicrotest's tests (its programs that write a result), each run for the time the collection gives and judged by the
+// byte at 0xFF82.
 export async function gbmicrotest(env: CheckEnv, only?: string): Promise<ItemResult[]> {
   const fresh = await session(env, DMG);
   const files = await gbtr(env);
-  return romsOf(files, 'gbmicrotest/').filter((rom) => !only || rom.includes(only)).map((rom) => {
+  return romsOf(files, 'gbmicrotest/').filter((rom) => writesResult(files.get(rom)!) && (!only || rom.includes(only))).map((rom) => {
     const s = fresh();
     frameAfter(s, files.get(rom)!, rom.endsWith('/is_if_set_during_ime0.gb') ? Math.ceil((0.4 * SECOND) / FRAME) : 2);
     const hram = (a: number): string => Number(s.machine.memValue(s.machine.memSlot('board.hram'), a - 0xff80)).toString(16).padStart(2, '0');
