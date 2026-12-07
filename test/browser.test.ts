@@ -863,7 +863,7 @@ describe('the shape of the picture', () => {
       }
     `);
     await page.setInputFiles('#file', ugm);
-    await page.waitForFunction(() => /root dots/.test(document.getElementById('title')!.textContent!));
+    await page.waitForFunction(() => /root dots/.test(document.getElementById('run-with')!.textContent!));
     await ready(page);
     assert.ok(hasShape(await shown(page), 8, 12));
     for (const [x, y] of [[5, 2], [1, 3], [7, 0]]) {
@@ -905,7 +905,7 @@ describe('making in the browser', () => {
     await page.fill('#code', text.replace("8'h40", "8'hC0"));
     await page.waitForSelector('#check[data-state="ok"]');
     await page.click('#work-run');
-    await page.waitForSelector('#run-with[data-tier="WebAssembly"]');
+    await page.waitForSelector('#run-with[data-tier="WebAssembly"]', { state: 'attached' });
     await ready(page);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 2 * 3072);
     await pause(page);
