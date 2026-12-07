@@ -22,8 +22,6 @@
     <p class="eyebrow">Play</p>
     <h1>The library</h1>
     <p class="lede">Pick something to play. It all runs in your browser.</p>
-    <p class="note tech">Every description in the repository, run in this browser by one runtime. A machine made in UGM starts with its own content; any other runs the content you supply, which stays in this browser.</p>
-    <p class="actions tech"><label class="button" for="file">Open .ugm files…</label></p>
     <p class="note">To make your own game, <a href="#make-game">start from one of the games under Make a game</a>, or open anything and choose Edit a copy under Edit the code. <a href="/#words">Glossary</a></p>
   </header>
   <div id="shelves"></div>
@@ -34,17 +32,11 @@
     <a class="back" href="/play/">Library</a>
     <div class="player-title">
       <h1 id="name"></h1>
-      <p id="title" class="tech"></p>
+      <!-- What the opened description's tests show, with a link to their results (app.ts, showTested). -->
+      <p id="tested" hidden></p>
     </div>
     <div class="player-options">
-      <label class="field tech">Tier <select id="tier">
-        <option value="fastest" selected>the fastest that the description and the browser support</option>
-        <option value="wasm">WebAssembly, else closure tree</option>
-        <option value="compiled">compiled for the repository's descriptions, else closure tree</option>
-        <option value="closure">closure tree</option>
-        <option value="reference">reference interpreter</option>
-      </select></label>
-      <span id="root-choice" class="field tech" hidden><label>Root component <select id="root"></select></label> <button id="root-go" class="button small">Open</button></span>
+      <span id="root-choice" class="field" hidden><label>Root component <select id="root"></select></label> <button id="root-go" class="button small">Open</button></span>
     </div>
   </header>
 
@@ -62,12 +54,7 @@
         <button id="run" class="tool" aria-pressed="false" title="Run"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z"/></svg><span>Run</span></button>
         <button id="pause" class="tool" aria-pressed="false" title="Pause"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3h3v10H4zM9 3h3v10H9z"/></svg><span>Pause</span></button>
       </div>
-      <div class="group tech" role="group" aria-label="Step">
-        <label class="step-ticks"><input id="step-ticks" type="number" min="1" value="1" aria-label="Ticks per step"><span>ticks</span></label>
-        <button id="step" class="tool"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3v10l7-5zM11 3h2v10h-2z"/></svg><span>Step</span></button>
-        <button id="step-frame" class="tool"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3v10l5-5zM8 3v10l5-5zM13 3h1.5v10H13z"/></svg><span>Next frame</span></button>
-      </div>
-      <div class="group tech" role="group" aria-label="Speed">
+      <div class="group" role="group" aria-label="Speed">
         <label class="field compact">Speed <select id="speed">
           <option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option>
           <option value="2">2×</option><option value="4">4×</option><option value="max">as fast as possible</option>
@@ -82,7 +69,6 @@
         <button id="fullscreen" class="tool" aria-pressed="false" title="Full screen"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h4.5v1.5h-3v3H2zm7.5 0H14v4.5h-1.5v-3h-3zM2 9.5h1.5v3h3V14H2zm10.5 0H14V14H9.5v-1.5h3z"/></svg><span>Full screen</span></button>
       </div>
       <button id="sound" class="tool accent" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3.5v11L5 10H2zM11 5.2a4 4 0 0 1 0 5.6l-1-1a2.6 2.6 0 0 0 0-3.6zM12.8 3.4a6.5 6.5 0 0 1 0 9.2l-1-1a5 5 0 0 0 0-7.2z"/></svg><span>Turn sound on</span></button>
-      <span id="status" class="tech" aria-live="off"></span>
     </section>
   </div>
   <p id="hint" class="hint" hidden></p>
@@ -119,7 +105,7 @@
       <summary id="lens-title">Change this game</summary>
       <p id="lens-note-mod" class="note">Edit this game's content, like its pictures and numbers. Your changes are saved as a mod, which holds only what you changed and is applied when the game starts.</p>
       <p id="lens-note-own" class="note" hidden>Draw this game’s tiles, paint its levels and set its colours and numbers. Each change is saved in your game and shows in it at once.</p>
-      <p class="row"><label class="field">What to change <select id="lens"></select></label> <button id="lens-undo" class="button small" title="Ctrl+Z" disabled>Undo</button> <button id="lens-redo" class="button small" title="Ctrl+Shift+Z" disabled>Redo</button> <span id="lens-about" class="muted mono tech"></span></p>
+      <p class="row"><label class="field">What to change <select id="lens"></select></label> <button id="lens-undo" class="button small" title="Ctrl+Z" disabled>Undo</button> <button id="lens-redo" class="button small" title="Ctrl+Shift+Z" disabled>Redo</button> <span id="lens-about" class="muted mono"></span></p>
       <p id="lens-source-row" class="row"><label class="field">Show <select id="lens-source">
         <option value="start" selected>the content the machine starts with</option>
         <option value="live">the running machine</option>
@@ -201,8 +187,24 @@
       <div id="drawing"></div>
     </details>
 
-    <details id="state-panel" class="panel tech">
+    <!-- Inspecting the run: how it is run, stepping it, and its state. A description without a video output opens
+         with this panel open (app.ts, onOpened). -->
+    <details id="state-panel" class="panel">
       <summary>State</summary>
+      <p class="row"><label class="field">Run by <select id="tier">
+        <option value="fastest" selected>the fastest that the description and the browser support</option>
+        <option value="wasm">WebAssembly, else closure tree</option>
+        <option value="compiled">compiled for the repository's descriptions, else closure tree</option>
+        <option value="closure">closure tree</option>
+        <option value="reference">reference interpreter</option>
+      </select></label></p>
+      <p id="run-with" class="mono"></p>
+      <p class="row" role="group" aria-label="Step">
+        <label class="field">Step <input id="step-ticks" type="number" min="1" value="1" aria-label="Ticks per step"> ticks</label>
+        <button id="step" class="button small">Step</button>
+        <button id="step-frame" class="button small">Next frame</button>
+        <span id="status" class="mono muted" aria-live="off"></span>
+      </p>
       <p id="state-head" class="mono"></p>
       <p class="row"><button id="save-inputs" class="button small">Save the inputs</button> <label class="button small">Replay inputs…<input id="replay-inputs" type="file" accept=".json,application/json"></label> <span class="muted">the files loaded, by their SHA-256, and every input, each at the tick it took effect, from the state this run started in; a replay starts this run again with them and says whether the machine reaches the state they ended in</span></p>
       <p id="replay-result" class="note" aria-live="polite"></p>
@@ -215,16 +217,13 @@
       <div class="scroll"><pre id="mem-view"></pre></div>
     </details>
 
-    <details class="panel tech">
+    <details class="panel">
       <summary>Host interface</summary>
       <div class="scroll"><pre id="info"></pre></div>
     </details>
 
   </div>
 </section>
-<!-- Technical details: the tools and data for inspecting how a description runs. Off by default; every element
-     with the class "tech" is shown only while it is on (app.ts). -->
-<p class="wrap mode"><button id="technical" class="switch" aria-pressed="false"><span class="switch-track" aria-hidden="true"></span>Technical details</button></p>
 </main>
 </body>
 </html>

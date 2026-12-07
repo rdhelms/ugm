@@ -226,6 +226,13 @@ test('the site builds with no articles and no history; each page declares the po
   assert.match(withArticle.get('index.html')!, /href="\/articles\/first\/"/);
 });
 
+test('the contribute page runs no script, every link within it has its target, and it tells an owner of an original machine how to make what it does evidence', () => {
+  const html = sitePages(fixtureInput(null, [])).get('contribute/index.html')!;
+  assert.doesNotMatch(html, /<script|<form/);
+  for (const [, id] of html.matchAll(/href="#([^"]+)"/g)) assert.match(html, new RegExp(`id="${id}"`), id);
+  assert.match(html, /If you own the original machine, what it does is the strongest evidence\. Record what it shows when it runs a published test program, and write a claim whose expected results are that recording/);
+});
+
 test('the history of a claim comes from the commits that change it; a shallow checkout marks its boundary', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ugm-history-'));
   try {

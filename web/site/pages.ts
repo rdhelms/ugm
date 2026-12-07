@@ -6,7 +6,7 @@
 import type { Claim, Claims, EvidenceKind, OriginKind, Runs } from '../../src/evidence.ts';
 import { claimKey, type History } from './history.ts';
 import { blocks, escape, inline, type Article } from './markdown.ts';
-import type { About, Shelf } from '../listing.ts';
+import { tileUrl, type About, type Shelf } from '../listing.ts';
 import { HOST_KINDS, sizeText, type HostKind, type Part, type viewsOf } from '../diagram.ts';
 import { figureOf, type Graph } from '../drawing.ts';
 import { TIERS } from '../protocol.ts';
@@ -95,8 +95,6 @@ export const day = (iso: string): string => {
 const utc = (iso: string): string => new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso).toISOString().replace('.000Z', 'Z');
 const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
 const short = (hash: string) => hash.slice(0, 7);
-// The address of a directory's tile on the progress page, which opens its panel.
-const tileUrl = (dir: string) => `/progress/#grid-${encodeURIComponent(dir)}`;
 
 // ----- the README ------------------------------------------------------------------------------------------------
 
@@ -379,12 +377,8 @@ ${grid(input)}
 
 // ----- contributing ----------------------------------------------------------------------------------------------
 //
-// How anyone can help: test a game they own, tell about a machine they own, write a description or a check, or add
-// to the catalog. The page's script (web/contribute.ts) fingerprints a person's files in their browser and fills in
-// the form of a machine owner's report; the page sends nothing anywhere.
-
-const field = (id: string, label: string, hint: string, area = false) =>
-  `<label class="form-field" for="${id}"><span class="form-label">${escape(label)}</span><span class="form-hint">${escape(hint)}</span>${area ? `<textarea id="${id}" rows="3"></textarea>` : `<input id="${id}" class="text"${id === 'owner-machine' ? ' list="catalog-names" autocomplete="off"' : ''}>`}</label>`;
+// How anyone can help: test a game they own, write a description or a check, or add to the catalog. The page runs no
+// script.
 
 export function contributePage(input: SiteInput, policy: string): string {
   const t = tallies(input);
@@ -392,7 +386,6 @@ export function contributePage(input: SiteInput, policy: string): string {
   const near = closest(input, 3);
   const ways: [string, string, string][] = [
     ['game', 'Test a game you own', 'Run your own copy in Play, then report how it went. Your files stay with you.'],
-    ['machine', 'Tell us about a machine you own', 'What is on its board, and what it does when it runs a test program: the ground truth that descriptions are checked against.'],
     ['describe', 'Describe a machine, or write a check', 'For people and for AI agents: every description and claim is accepted on the same checks.'],
     ['catalog', 'Add to the grid', 'A machine or a game that the grid is missing is one line of catalog.json away.'],
   ];
@@ -411,24 +404,6 @@ export function contributePage(input: SiteInput, policy: string): string {
 </ol>
 <p class="note">A report is not evidence by itself. It tells the project where to look, and the fingerprints let anyone with the same files rerun what you did. When a check runs those files and its result is recorded, the game’s tile turns tested.</p></section>
 
-<section class="contribute-section" aria-labelledby="machine"><h2 id="machine" class="section-title">Tell us about a machine you own</h2>
-<p class="section-lede">An original machine is the ground truth. What is printed on its chips, what its crystals run at, and what it does when it runs a published test program are the facts that every description is checked against. Results recorded on the original can become evidence that the checks rerun on every change.</p>
-<form class="owner-form" id="owner-form" hidden>
-${field('owner-machine', 'Machine', 'As the grid names it, if it is there.')}
-${field('owner-model', 'Model and revision', 'The model number, and the board’s revision if it is printed on it.')}
-${field('owner-region', 'Region', 'For example NTSC (North America), PAL (Europe) or Japan.')}
-${field('owner-chips', 'Chips on the board', 'The markings on each chip, one per line.', true)}
-${field('owner-clocks', 'Crystals and clocks', 'The frequencies printed on them, and any you measured, with how.', true)}
-${field('owner-tests', 'Tests you ran on it, and what it did', 'The test program, its address and version, and the results your machine showed. You can attach photos or recordings on GitHub.', true)}
-<div class="form-field"><span class="form-label">Fingerprints of your dumps</span><span class="form-hint">Choose the files you dumped from it, such as its BIOS or ROMs. They are read here, in your browser, only to compute their SHA-256; the report holds the fingerprints and never the files.</span>
-<p class="row"><label class="button small">Choose files…<input id="owner-files" type="file" multiple></label> <button type="button" class="button small quiet" id="owner-clear" disabled>Clear</button></p>
-<pre id="owner-prints" class="prints" hidden></pre></div>
-<p class="row"><a class="button primary" id="owner-open" href="#">Open the report on GitHub</a> <button type="button" class="button" id="owner-copy">Copy the report</button> <span id="owner-status" class="muted" aria-live="polite"></span></p>
-<p class="note">This page cannot send anything anywhere. What you enter goes to GitHub only when you open the report there and send it yourself.</p>
-</form>
-<noscript><p><a href="${escape(issueLink('machine-owner', TITLES.machineOwner('')))}" class="button primary">Open the form on GitHub</a></p></noscript>
-<datalist id="catalog-names">${input.catalog.machines.map((e) => `<option value="${escape(e.name)}">`).join('')}</datalist></section>
-
 <section class="contribute-section" aria-labelledby="describe"><h2 id="describe" class="section-title">Describe a machine, or write a check</h2>
 <p class="section-lede">A machine is supported by writing its description in UGM’s one language, never by writing a new emulator. Its claims of accuracy name their evidence, and checks rerun them on every change.</p>
 <ol class="steps">
@@ -442,6 +417,7 @@ npm test</code></pre></li>
 <li>Read the <a href="${REPOSITORY}#readme">README</a>. Its rules bind every change. A new machine is a directory of <code>machines/</code> holding its description, its <code>about.json</code> and its <code>claims.json</code>; nothing in the core changes for it.</li>
 <li>Open a pull request. It is accepted when <code>npm test</code> passes and every claim it makes names evidence that anyone can rerun.</li>
 </ol>
+<p class="note">If you own the original machine, what it does is the strongest evidence. Record what it shows when it runs a published test program, and write a claim whose expected results are that recording: a check reruns the claim on every change, and a machine whose claims pass in full on results from the original is verified.</p>
 <p class="note">AI agents are welcome under the same rules: their work is accepted only when it passes the same checks as anyone’s. The repository’s CLAUDE.md, also read as AGENTS.md, points every agent at the README. Give your agent the Take on issue as its task.</p></section>
 
 <section class="contribute-section" aria-labelledby="catalog"><h2 id="catalog" class="section-title">Add to the grid</h2>
@@ -456,7 +432,7 @@ npm test</code></pre></li>
 <li>Third-party code whose licence does not permit it, or without what its licence asks for.</li>
 </ul></section>
 </div>`;
-  return page({ path: 'contribute/', title: 'Contribute · UGM', description: 'How anyone can help UGM describe every game machine: test a game you own, tell about a machine you own, or write a description.', policy, licence: input.licence, main, script: 'web/contribute.js', bodyClass: 'site contribute' });
+  return page({ path: 'contribute/', title: 'Contribute · UGM', description: 'How anyone can help UGM describe every game machine: test a game you own, write a description or a check, or add to the grid.', policy, licence: input.licence, main, bodyClass: 'site contribute' });
 }
 
 // ----- words --------------------------------------------------------------------------------------------------
@@ -808,7 +784,7 @@ export function sitePages(input: SiteInput): Map<string, string> {
   out.set('style.css', input.style);
   out.set('favicon.svg', FAVICON);
   out.set('progress/index.html', progressPage(input, scripted));
-  out.set('contribute/index.html', contributePage(input, scripted));
+  out.set('contribute/index.html', contributePage(input, policy));
   out.set('articles/index.html', articlesIndex(input, policy));
   for (const a of input.articles) out.set(`articles/${a.slug}/index.html`, articlePage(input, a, policy));
   for (const m of input.machines) if (m.about && m.drawing) out.set(`${machinePath(m.name)}index.html`, machinePage(input, m, policy));
@@ -823,7 +799,7 @@ export function sitePages(input: SiteInput): Map<string, string> {
 const NOT_FOUND = '404.html';
 
 // The top-level paths whose pages run their own script (scriptedPolicy).
-export const SCRIPTED = ['progress', 'contribute'];
+export const SCRIPTED = ['progress'];
 
 // Where web/index.html takes the site's navigation bar.
 export const NAV_MARK = '<!-- site navigation -->';

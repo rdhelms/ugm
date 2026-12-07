@@ -7,12 +7,10 @@ export const REPOSITORY = 'https://github.com/rdhelms/ugm';
 
 // Each form's fields that a link can fill in, by the id that the form gives each.
 //   game-report    how a game ran in UGM on the person's own copy
-//   machine-owner  what a person who owns a machine can tell about it, and what they ran on it
 //   take-on        a machine, a game or a check that someone means to describe or write: the one issue in which that
 //                  effort is coordinated
 export const ISSUE_FORMS = {
   'game-report': ['game', 'machine', 'files', 'build', 'outcome', 'what'],
-  'machine-owner': ['machine', 'model', 'region', 'chips', 'clocks', 'files', 'tests'],
   'take-on': ['what', 'plan'],
 } as const;
 export type Form = keyof typeof ISSUE_FORMS;
@@ -38,6 +36,5 @@ export const issueSearch = (text: string): string => `${REPOSITORY}/issues?${new
 // The title of each form's issue, so that the issues about one thing can be found by their titles.
 export const TITLES = {
   gameReport: (game: string, machine: string) => `Game report: ${game} on ${machine}`,
-  machineOwner: (machine: string) => `Machine owner: ${machine}`,
   takeOn: (what: string) => `Take on: ${what}`,
 };

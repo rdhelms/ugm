@@ -75,3 +75,6 @@ export function labelsFor(sources: { file: string }[], abouts: About[]): Record<
   const dirs = new Set(sources.map((s) => s.file.split('/').slice(0, -1).join('/')));
   return Object.assign({}, ...abouts.filter((a) => dirs.has(`machines/${a.machine}`)).map((a) => a.parts));
 }
+
+// The address of a machine directory's tile on the progress page, where the results of its claims are shown.
+export const tileUrl = (dir: string): string => `/progress/#grid-${encodeURIComponent(dir)}`;

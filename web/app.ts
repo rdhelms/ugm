@@ -10,7 +10,7 @@ import { lensView, type Related } from './lensview.ts';
 import { download, unzip, zip } from './zip.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
-import { labelsFor, type About, type Shelf } from './listing.ts';
+import { labelsFor, tileUrl, type About, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
@@ -89,6 +89,7 @@ function open(sources: Source[], label: string, root: string | null = null, cont
   opening = { sources, lensFiles, label, content, roots };
   const chosen = root ?? roots?.[0] ?? null;
   showRoots(roots ?? [], chosen);
+  showTested(sources);
   post({ t: 'open', sources, root: chosen, roots, tier: el<HTMLSelectElement>('tier').value as TierChoice, lenses: lensFiles.map((f) => f.text),
     labels: labelsFor(sources, machines.map((m) => m.about)), carry });
 }
@@ -103,8 +104,20 @@ function showRoots(roots: string[], chosen: string | null): void {
   sel.replaceChildren(...roots.map((r) => make('option', { value: r, textContent: r })));
   if (chosen !== null) sel.value = chosen;
   el('root-choice').hidden = roots.length < 2;
-  // A choice the person must make is never a technical detail: with no root chosen, the choice is always shown.
-  el('root-choice').classList.toggle('tech', chosen !== null);
+}
+
+// Under the name of a description from the repository: whether it is made in UGM or what its claims say of its
+// accuracy, with a link to their results on the progress page. A description the person made or opened from a file
+// has no line.
+function showTested(sources: Source[]): void {
+  const m = machines.find((x) => x.sources === sources);
+  const line = el('tested');
+  line.hidden = m === undefined;
+  if (!m) return line.replaceChildren();
+  const passing = m.claims.filter((c) => c.expect.passing === c.expect.total).length;
+  line.replaceChildren(m.original ? 'Made in UGM.' : m.claims.length === 0 ? 'Not tested against the original yet.'
+    : `Tested against the original: ${passing} of ${m.claims.length} ${m.claims.length === 1 ? 'claim passes' : 'claims pass'} in full.`);
+  if (m.claims.length > 0) line.append(' ', make('a', { href: tileUrl(m.name) }, 'Test results'));
 }
 
 async function onOpened(info: HostInfo, root: string, design: string, tier: string, lenses: Lenses | null, lensError: string | null, carried: number | null): Promise<void> {
@@ -125,10 +138,12 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   }
   el('name').textContent = o.label;
   renderDerived(o.sources);
-  el('title').textContent = `${o.label} — root ${root} — ${tier}`;
-  el('title').dataset.tier = tier;
+  el('run-with').textContent = `root ${root} · ${tier}`;
+  el('run-with').dataset.tier = tier;
   el('info').textContent = JSON.stringify(info, (_, v) => (typeof v === 'bigint' ? Number(v) : v), 2);
   buildScreens(info);
+  // What a description without a video output does is seen in its state.
+  if (info.video.length === 0) el<HTMLDetailsElement>('state-panel').open = true;
   buildPointers(info);
   await buildSpeakers(info);
   const stored = await store.get<Binding[]>(keyOf.bindings(root));
@@ -183,7 +198,7 @@ function buildScreens(info: HostInfo): void {
     // A video whose frames each give their pixels' shape is shown square until its first frame.
     canvas.dataset.across = String(v.pixelShape?.across ?? 1);
     canvas.dataset.down = String(v.pixelShape?.down ?? 1);
-    box.append(make('figure', {}, canvas, make('figcaption', { className: 'tech' }, `${v.name} · ${v.width}×${v.height}`)));
+    box.append(make('figure', {}, canvas));
     screens.set(v.name, canvas.getContext('2d')!);
   }
   fitScreens();
@@ -1857,29 +1872,6 @@ el<HTMLInputElement>('mod-file').onchange = async () => {
   }
 };
 
-// ----- technical details -----------------------------------------------------------------------------------------
-
-// Whether the page shows its technical details: every element with the class "tech" (style.css). The choice is
-// kept in this browser; where the browser keeps nothing, the page starts without them.
-const TECHNICAL = 'ugm-technical';
-function showTechnical(on: boolean): void {
-  document.body.classList.toggle('technical', on);
-  el('technical').setAttribute('aria-pressed', String(on));
-  try {
-    localStorage.setItem(TECHNICAL, on ? '1' : '0');
-  } catch {
-    // The choice holds for this page only.
-  }
-}
-let technicalKept = false;
-try {
-  technicalKept = localStorage.getItem(TECHNICAL) === '1';
-} catch {
-  // Nothing kept: the page starts without the technical details.
-}
-showTechnical(technicalKept);
-el('technical').onclick = () => showTechnical(!document.body.classList.contains('technical'));
-
 // ----- reporting how a game ran (issues.ts) --------------------------------------------------------------------------
 //
 // A report is a GitHub issue that the person opens and sends themselves. It names the files they ran by their
@@ -1960,24 +1952,13 @@ function show(view: 'library' | 'player'): void {
 }
 
 // A card for each description: its name and summary from its about.json, and whether it was made in UGM or is
-// tested against an original; with the technical details, its directory, the components that can be its root, and
-// a summary of each claim its claims.json makes.
+// tested against an original. The player says what its claims show (showTested).
 function card(m: Listing): HTMLLIElement {
   const kicker = m.original ? 'Made in UGM' : m.claims.length > 0 ? 'Tested against the original' : 'Not tested yet';
-  const claims = m.claims.map((c) => {
-    const fill = make('span', { className: c.expect.passing === c.expect.total ? 'meter-fill full' : 'meter-fill' });
-    fill.style.width = `${c.expect.total === 0 ? 0 : (c.expect.passing / c.expect.total) * 100}%`;
-    return make('li', { title: c.statement },
-      make('span', { className: 'claim-line' }, make('span', { className: 'kind' }, c.evidence), make('span', { className: 'claim-source' }, c.source.name)),
-      make('span', { className: 'meter' }, fill),
-      make('span', { className: 'claim-count' }, `${c.expect.passing}/${c.expect.total} ${c.expect.unit}s`));
-  });
   const link = make('a', { className: 'card', href: `?machine=${encodeURIComponent(m.name)}` },
     make('span', { className: m.original ? 'kicker original' : 'kicker' }, kicker),
     make('h3', {}, m.about.name),
     make('span', { className: 'card-about', title: m.about.summary }, m.about.summary),
-    make('span', { className: 'card-roots tech' }, `machines/${m.name} · ${m.roots.join(' · ')}`),
-    ...(claims.length > 0 ? [make('ul', { className: 'card-claims tech' }, ...claims)] : []),
     make('span', { className: 'card-go', ariaHidden: 'true' }, m.shelf === 'inspect' ? 'Open →' : 'Play →'));
   return make('li', {}, link);
 }
@@ -2006,7 +1987,7 @@ function workCard(w: Work): HTMLLIElement {
 const SHELF_TEXT: Record<Shelf, { title: string; note: string }> = {
   ready: { title: 'Ready to play', note: 'These work right away.' },
   supply: { title: 'Bring your own game', note: 'You’ll need a game file you own. UGM doesn’t include games for these machines, and your file stays in your browser.' },
-  inspect: { title: 'Without a screen', note: 'These don’t show a picture. Turn on Technical details to step through one and see what’s going on inside.' },
+  inspect: { title: 'Without a screen', note: 'These don’t show a picture. Each opens to its state, which you can step through to see what’s going on inside.' },
 };
 
 async function renderLibrary(machines: Listing[]): Promise<void> {

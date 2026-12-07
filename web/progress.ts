@@ -233,7 +233,6 @@ function openDetail(tile: HTMLButtonElement): void {
   } else if (isGame && level === 'none') {
     notes.push(`It waits for a description of the ${machine}. Once the machine is described, anyone with their own copy can run it.`);
     actions.push(link(issueLink('take-on', TITLES.takeOn(machine), { what: machine }), `Help describe the ${machine}`, true));
-    actions.push(link(`/contribute/?${new URLSearchParams({ machine }).toString()}#machine`, `Own a ${machine}? Tell us about it`));
   } else if (isGame) {
     notes.push('If you own a copy, run it in Play and tell everyone how it went. Your files stay with you: a report names them by their fingerprints.');
     const gameDir = tile.dataset.dir;
@@ -241,15 +240,13 @@ function openDetail(tile: HTMLButtonElement): void {
     actions.push(link(issueLink('game-report', TITLES.gameReport(title, machine), { game: title, machine }), 'Report how it ran'));
     if (level === 'described') actions.push(link(issueLink('take-on', TITLES.takeOn(`a check of ${title} on the ${machine}`), { what: `${title} on the ${machine}` }), 'Write a check for it'));
   } else if (level === 'none') {
-    notes.push(`Describing it means writing its description in UGM’s language${card.el.dataset.partids ? ', using the descriptions of its parts that exist' : ''}, with claims that compare it with evidence. Anyone who owns one can help by telling what is on its board and what it does.`);
+    notes.push(`Describing it means writing its description in UGM’s language${card.el.dataset.partids ? ', using the descriptions of its parts that exist' : ''}, with claims that compare it with evidence. Anyone who owns one can help by recording what it shows when it runs a published test program: results from the original are the strongest evidence.`);
     actions.push(link(issueLink('take-on', TITLES.takeOn(machine), { what: machine }), 'Take on describing it', true));
-    actions.push(link(`/contribute/?${new URLSearchParams({ machine }).toString()}#machine`, 'Own one? Tell us about it'));
   } else {
     if (dir) actions.push(link(play(dir), card.el.dataset.inspect !== undefined ? 'Open in Play' : 'Play', true));
     if (card.el.hasAttribute('data-drawn') && dir) actions.push(link(`/machines/${dir}/`, 'How it is built'));
     if (level === 'described') notes.push('Its description runs, and no claim compares it with evidence yet. A claim needs evidence that anyone can rerun: a test suite, a recording of the original, or the original’s own code.');
     actions.push(link(issueLink('take-on', TITLES.takeOn(`a claim about the ${machine}`), { what: machine }), level === 'described' ? 'Add its first claim' : 'Add a claim'));
-    actions.push(link(`/contribute/?${new URLSearchParams({ machine }).toString()}#machine`, 'Own one? Tell us about it'));
   }
   if (level !== 'made') actions.push(link(issueSearch(title), 'Find issues about it'));
   const words = LEVEL_WORDS[level];
