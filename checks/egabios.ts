@@ -20,13 +20,15 @@
 //             system BIOS's 8 x 8 font; in other modes INT 42h.
 //
 // VGA: its mode tables are the register values of IBM's VGA for those modes, except that the text modes are its
-// 200-line form (8 x 8 characters, each line shown twice), which the system BIOS's font fills; each mode set holds
-// the sequencer in reset while it programs the registers, and clears the CRT controller's write protection first.
-// It adds the modes 12h (640 x 480, 16 colours; 60 rows of 8 x 8 characters) and 13h (320 x 200, 256 colours), and
-// loads the DAC: for modes 13h, entries 0 to 15 with the 16 colours of the Color Display, 16 to 31 with a ramp of
-// greys from black to white, and the rest black; for the others, entries 0 to 63 with the EGA's 64 colours (bits 0, 1,
-// 2 blue, green and red at two thirds, bits 3, 4, 5 at one third), which the palette registers 00h-05h, 14h, 07h,
-// 38h-3Fh make the Color Display's 16. Graphics modes clear all four planes; text modes clear the text to grey spaces.
+// 200-line form (8 x 8 characters, each line shown twice), which the system BIOS's font fills; each mode set holds the
+// sequencer in reset while it programs the registers, and clears the CRT controller's write protection first. It adds
+// the modes 12h (640 x 480, 16 colours; 60 rows of 8 x 8 characters) and 13h (320 x 200, 256 colours), sets CGA's
+// graphics modes 4 and 5 (320 x 200, 4 colours) and 6 (640 x 200, 2 colours) as it sets the text modes, clearing their
+// memory at B8000h, and loads the DAC: for modes 13h, entries 0 to 15 with the 16 colours of the Color Display, 16 to
+// 31 with a ramp of greys from black to white, and the rest black; for the others, entries 0 to 63 with the EGA's 64
+// colours (bits 0, 1, 2 blue, green and red at two thirds, bits 3, 4, 5 at one third), which the palette registers
+// 00h-05h, 14h, 07h, 38h-3Fh make the Color Display's 16. Modes 0Dh, 0Eh, 12h and 13h clear all four planes; text modes
+// clear the text to grey spaces.
 //   AH = 0Ch, 0Dh  in mode 13h: writes pixel CX, DX in colour AL, or reads it into AL; in other modes INT 42h.
 //   AH = 10h  AL = 10h sets DAC entry BX to DH, CH, CL (red, green, blue); 12h CX entries from BX, from ES:DX;
 //             15h reads entry BX into DH, CH, CL; 17h CX entries from BX into ES:DX.
@@ -34,7 +36,7 @@
 //   AH = 06h, 09h, 0Ah  also in mode 12h.
 // Not yet: writing and reading pixels (AH = 0Ch, 0Dh) and teletype (AH = 0Eh) in the planar modes, the 350-line modes,
 // the character generator functions (AH = 11h), the other subfunctions of AH = 10h and 12h, and the VGA's other modes
-// (4 to 7, 0Fh to 11h).
+// (7, 0Fh to 11h).
 
 import { Asm, byte, mem, word } from './asm86.ts';
 
@@ -119,6 +121,20 @@ export const VGA_TABLES: Record<string, number[]> = {
     0x40, 0x96, 0xB9, 0xA3, 0xFF,
     ...Array.from({ length: 16 }, (_, i) => i), 0x41, 0x00, 0x0F, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x0F, 0xFF,
+  ],
+  mode04: [
+    0x09, 0x03, 0x00, 0x02, 0x63,
+    0x2D, 0x27, 0x28, 0x90, 0x2B, 0x80, 0xBF, 0x1F, 0x00, 0xC1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x14,
+    0x00, 0x96, 0xB9, 0xA2, 0xFF,
+    0x00, 0x13, 0x15, 0x17, 0x02, 0x04, 0x06, 0x07, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x01, 0x00, 0x03, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x0F, 0x00, 0xFF,
+  ],
+  mode06: [
+    0x01, 0x01, 0x00, 0x06, 0x63,
+    0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0xC1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x28,
+    0x00, 0x96, 0xB9, 0xC2, 0xFF,
+    0x00, ...Array.from({ length: 15 }, () => 0x17), 0x01, 0x00, 0x01, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0D, 0x00, 0xFF,
   ],
 };
 
@@ -387,6 +403,7 @@ function videoBios(vga: boolean): Uint8Array {
   a.cmp('bl', 0x0E).j('je', 'm0e');
   if (vga) a.cmp('bl', 0x12).j('je', 'm12').cmp('bl', 0x13).j('je', 'm13');
   a.cmp('bl', 0x03).j('jbe', 'mtext');
+  if (vga) a.cmp('bl', 0x06).j('ja', 'not_cga').jmp('mcga').label('not_cga');
   // Not a mode of this ROM's: the system BIOS's.
   a.pop('es').pop('ds').pop('di').pop('si').pop('dx').pop('cx').pop('bx').pop('ax');
   a.jmp('chain');
@@ -464,6 +481,21 @@ function videoBios(vga: boolean): Uint8Array {
   a.mov('dx', 0x3DA).in('al', 'dx').mov('dx', 0x3C0).mov('al', 0x20).out('dx', 'al');
   a.pop('es').pop('ds').pop('di').pop('si').pop('dx').pop('cx').pop('bx').pop('ax');
   a.iret();
+
+  if (vga) {
+    // CGA's graphics modes 4 to 6: the system BIOS sets the mode (the data area and the cursor), then the VGA's
+    // registers and DAC, and the memory at B8000h is cleared.
+    a.label('mcga');
+    a.int(0x42);
+    a.db(0xBE).dwLabel('t_mode06');
+    a.cmp('bl', 0x06).j('je', 'mcga2');
+    a.db(0xBE).dwLabel('t_mode04');
+    a.label('mcga2');
+    a.call('program');
+    a.call('dac64');
+    a.mov('ax', 0xB800).mov('es', 'ax').xor('di', 'di').xor('ax', 'ax').mov('cx', 0x2000).cld().rep().stosw();
+    a.jmp('mdone');
+  }
 
   // Writes the 59 bytes of the table at CS:SI to the registers.
   a.label('program');

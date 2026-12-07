@@ -15,7 +15,7 @@ import { allFiles, blank720k, blankHardDisk, readFile, writeFile } from '../web/
 import { folderFiles, makeStorages, optionRom, parseSetups } from '../web/setup.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
-import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_DELAYS, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, withWait, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC, mouseFolder, mouseLogProgram, MOUSE_RESET, MOUSE_SECONDS, MOUSE_STATE, MOUSELOG_SEGMENT, MOUSELOG_TABLE, SQ3_MOUSE_KEYS, SQ3_MOUSE_SECONDS, KQ4_MOUSE_SECONDS } from './ibmpc.ts';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_DELAYS, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, withWait, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, cgaColour, cgaFolder, cgaPixel, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC, mouseFolder, mouseLogProgram, MOUSE_RESET, MOUSE_SECONDS, MOUSE_STATE, MOUSELOG_SEGMENT, MOUSELOG_TABLE, SQ3_MOUSE_KEYS, SQ3_MOUSE_SECONDS, KQ4_MOUSE_SECONDS } from './ibmpc.ts';
 import { egaBios, vgaBios } from '../checks/egabios.ts';
 import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
@@ -414,6 +414,20 @@ test('a DOS program draws in the VGA\'s mode 13h through the setup "A DOS game i
   const m = s.machine;
   const at = (x: number, y: number) => { const a = y * 320 + x; return Number(m.memValue(m.memSlot('card.vram'), (a & 3) * 65536 + ((a & 0xFFFC) | (a >> 14)))); };
   assert.deepEqual([at(17, 0), at(100, 150), at(319, 199)], [vgaPixel(17, 0), vgaPixel(100, 150), 0xAB]);
+});
+
+test('a DOS program draws in CGA\'s mode 4 on the VGA, set through UGM\'s VGA BIOS, through the system BIOS and directly in both banks of lines; the picture is 320 x 200 pixels of 5:6, through mode 4\'s palette', async () => {
+  const { setups, supplied, served } = await dosSetup('A DOS game in 256 colours');
+  const setup = setups.setups.find((x) => x.name === 'A DOS game in 256 colours')!;
+  const s = new Session(machineDesign('ibm_pc_xt_vga', 'ibmpc'), compiled);
+  const made = await makeStorages(setups, setup, supplied, served, cgaFolder(), 'CGA', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+  const f = s.run(4772727 * VGA_SECONDS).frames.at(-1)!;
+  assert.deepEqual([f.width, f.height, f.pixelShape], [320, 200, { across: 5, down: 6 }], 'mode 4, which CGA.COM leaves when it read back its pixel');
+  const colour = (x: number, y: number) => (f.rgba[(y * 320 + x) * 4] << 16) | (f.rgba[(y * 320 + x) * 4 + 1] << 8) | f.rgba[(y * 320 + x) * 4 + 2];
+  const wrong: string[] = [];
+  for (let y = 0; y < 200; y++) for (let x = 0; x < 320; x++) if (colour(x, y) !== cgaColour(cgaPixel(x, y))) wrong.push(`${x},${y}`);
+  assert.deepEqual(wrong.slice(0, 5), []);
 });
 
 // The files of a person's own copy that `list` names, as a folder; null when this host holds one of them not.

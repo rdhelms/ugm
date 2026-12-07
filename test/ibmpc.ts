@@ -219,6 +219,35 @@ export const vgaColour = (i: number): number => {
   return (eight(r) << 16) | (eight(g) << 8) | eight(b);
 };
 
+// CGA.COM: draws in CGA's mode 4 (320 x 200, 4 colours) on the VGA, through the BIOS and directly. It sets mode 4
+// (INT 10h AX = 0004h); fills the even lines' bank (B800:0000) with bytes 1Bh, pixels 0, 1, 2, 3 from the left, and
+// the odd lines' bank (B800:2000) with E4h, pixels 3, 2, 1, 0; writes pixel (319, 199) in colour 2 (AH = 0Ch) and
+// reads it back (AH = 0Dh); then, when it read 2, waits.
+export function cgaProgram(): Uint8Array {
+  const a = new Asm(0x100);
+  a.mov('ax', 0x0004).int(0x10);
+  a.mov('ax', 0xB800).mov('es', 'ax').xor('di', 'di').cld();
+  a.mov('al', 0x1B).mov('cx', 8000).rep().stosb();
+  a.mov('di', 0x2000).mov('al', 0xE4).mov('cx', 8000).rep().stosb();
+  a.mov('ax', 0x0C02).mov('bh', 0).mov('cx', 319).mov('dx', 199).int(0x10);
+  a.mov('ax', 0x0D00).mov('bh', 0).mov('cx', 319).mov('dx', 199).int(0x10);
+  a.cmp('al', 2).j('jne', 'wrong');
+  a.label('wait').jmp('wait');
+  a.label('wrong').mov('ax', 0x0003).int(0x10).jmp('wait');
+  return a.build();
+}
+export const cgaFolder = (): FolderFile[] => [{ path: 'CGA.COM', bytes: cgaProgram() }];
+// The colour index of pixel (x, y) that CGA.COM leaves, and the colour of each of mode 4's colour indices: the palette
+// registers of IBM's VGA BIOS for mode 4 (00h, 13h, 15h, 17h) through the EGA's 64 colours in the DAC (bits 0, 1, 2
+// blue, green and red at two thirds, bits 3, 4, 5 at one third).
+export const cgaPixel = (x: number, y: number): number => (x === 319 && y === 199 ? 2 : y % 2 === 0 ? x & 3 : 3 - (x & 3));
+export const cgaColour = (i: number): number => {
+  const e = [0x00, 0x13, 0x15, 0x17][i];
+  const six = (bit: number) => ((e >> bit) & 1) * 42 + ((e >> (bit + 3)) & 1) * 21;
+  const eight = (v: number) => (v << 2) | (v >> 4);
+  return (eight(six(2)) << 16) | (eight(six(1)) << 8) | eight(six(0));
+};
+
 // How many seconds VGA.COM takes to have drawn, read back and marked its result, from power on, with the setup "A DOS
 // game in 256 colours".
 export const VGA_SECONDS = 25;
