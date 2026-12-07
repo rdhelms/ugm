@@ -45,6 +45,7 @@ import { ataMame } from './ata-mame.ts';
 import { tms9918Mame } from './tms9918-mame.ts';
 import { sega315_5124Mame } from './sega315-5124-mame.ts';
 import { cga86box } from './cga-86box.ts';
+import { ega86box } from './ega-86box.ts';
 import { agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2 } from './agi-sierra.ts';
 export const CHECKS: Check[] = [
   sn76489Mame, sn76489Tiers,
@@ -56,6 +57,7 @@ export const CHECKS: Check[] = [
   tms9918Mame, tms9918Tiers,
   sega315_5124Mame, sega315_5124Tiers,
   cga86box,
+  ega86box,
   agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2,
   mos6502SingleStep, mos6502IsaSingleStep, mos6502Tiers, mos6502Link, nes6502SingleStep,
   accuracyCoin,
