@@ -276,5 +276,6 @@ export const uxnTiers = tierAgreement('uxn-tiers', 'uxn', uxnFiles, ['varvara_co
 export const zmachineTiers = tierAgreement('zmachine-tiers', 'zmachine', zmachineFiles, ['zmachine_v3', 'zmachine_v4', 'zmachine_v5', 'zmachine_v8']);
 export const zx48Tiers = tierAgreement('zx48-tiers', 'zx48', zx48Files, ['zx48']);
 export const adlibTiers = tierAgreement('adlib-tiers', 'adlib', ['machines/adlib/adlib.ugm', ...ym3812Files], ['adlib_card']);
+export const colecovisionTiers = tierAgreement('colecovision-tiers', 'colecovision', ['machines/colecovision/colecovision.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'], ['colecovision']);
 export const soundblasterTiers = tierAgreement('soundblaster-tiers', 'soundblaster', ['machines/soundblaster/soundblaster.ugm', ...ym3812Files], ['sound_blaster']);
 export const agiTiers = tierAgreement('agi-tiers', 'agi', ['machines/agi/agi.ugm'], ['agi_v2']);
