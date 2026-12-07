@@ -1,7 +1,7 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
 import type { Check } from '../src/evidence.ts';
-import { ay38910Tiers, ym2149Tiers, i8237Tiers, i8088Tiers, m68000Tiers, mos6502Tiers, sm83Tiers, z80Tiers, sn76489Tiers, tms9918Tiers, sega315_5124Tiers, ym3812Tiers, ym2151Tiers, ym2612Tiers, nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, atari2600Tiers, dpcTiers, mos6532Tiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers, agiTiers, serialmouseTiers, ataTiers } from './tiers.ts';
+import { ay38910Tiers, ym2149Tiers, i8237Tiers, i8088Tiers, m68000Tiers, mos6502Tiers, sm83Tiers, z80Tiers, sn76489Tiers, tms9918Tiers, sega315_5124Tiers, ym3812Tiers, ym2151Tiers, ym2612Tiers, nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, atari2600Tiers, dpcTiers, mos6532Tiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers, agiTiers, serialmouseTiers, ataTiers, cgaTiers, egaTiers, vgaTiers } from './tiers.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
 import { mos6502IsaSingleStep, mos6502SingleStep, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
@@ -57,9 +57,9 @@ export const CHECKS: Check[] = [
   ataMame, ataTiers,
   tms9918Mame, tms9918Tiers,
   sega315_5124Mame, sega315_5124Tiers,
-  cga86box,
-  ega86box,
-  vga86box,
+  cga86box, cgaTiers,
+  ega86box, egaTiers,
+  vga86box, vgaTiers,
   agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2,
   mos6502SingleStep, mos6502IsaSingleStep, mos6502Tiers, mos6502Link, nes6502SingleStep,
   accuracyCoin,

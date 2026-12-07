@@ -5,7 +5,7 @@
     {
       "id": "matches-86box-ega",
       "subject": "ega",
-      "statement": "On the compiled tier (src/compile.ts), each of the 14 runs of checks/ega-86box.ts gives exactly the frame that 86Box's EGA draws for them, each of its 200 lines of 640 dots in the colour of each dot among the Color Display's 16: 320 x 200 and 640 x 200 in 16 colours, with the default palette and others, with two colour planes enabled, from start address 0123h, and with rows of 64 bytes; the graphics controller's write mode 0 with set/reset, rotation and XOR with the latches, write mode 2 through the bit mask with AND, write mode 1, read mode 1, and the sequencer's map mask; 80 and 40 columns of text with the font in plane 2, with the default palette and another; and 640 x 200 with the display off. Each run sets the card's registers for a 200-line mode as IBM's BIOS sets them for the Color Display, writes its planes through the card's slot, and draws a frame; the cursor and blinking characters are not compared. The EGA's other tiers are not claimed here: the machine has no tier agreement claim of its own.",
+      "statement": "On the compiled tier (src/compile.ts), each of the 14 runs of checks/ega-86box.ts gives exactly the frame that 86Box's EGA draws for them, each of its 200 lines of 640 dots in the colour of each dot among the Color Display's 16: 320 x 200 and 640 x 200 in 16 colours, with the default palette and others, with two colour planes enabled, from start address 0123h, and with rows of 64 bytes; the graphics controller's write mode 0 with set/reset, rotation and XOR with the latches, write mode 2 through the bit mask with AND, write mode 1, read mode 1, and the sequencer's map mask; 80 and 40 columns of text with the font in plane 2, with the default palette and another; and 640 x 200 with the display off. Each run sets the card's registers for a 200-line mode as IBM's BIOS sets them for the Color Display, writes its planes through the card's slot, and draws a frame; the cursor and blinking characters are not compared. The EGA's other tiers agree with the compiled tier by its tier agreement claim (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "86Box's EGA (src/video/vid_ega.c and src/video/vid_ega_render.c), driven by test/ega-86box-oracle.c",
@@ -23,6 +23,29 @@
         "unit": "run",
         "total": 14,
         "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "ega",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ega runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ega uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ega).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "ega-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
       }
     }
   ]

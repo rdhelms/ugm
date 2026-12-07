@@ -38,6 +38,9 @@ import { FILES as tms9918Files } from './tms9918-mame.ts';
 import { FILES as sega315_5124Files } from './sega315-5124-mame.ts';
 import { FILES as ym3812Files } from './ym3812-ymfm.ts';
 import { FILES as ym2151Files } from './ym2151-ymfm.ts';
+import { FILES as cgaFiles } from './cga-86box.ts';
+import { FILES as egaFiles } from './ega-86box.ts';
+import { FILES as vgaFiles } from './vga-86box.ts';
 import { FILES as ym2612Files } from './ym2612-ymfm.ts';
 import { NES_FILES as nesFiles } from './accuracycoin.ts';
 import { FILES as gameBoyFiles } from './game-boy-test-roms.ts';
@@ -245,6 +248,9 @@ export const gameGearTiers = tierAgreement('game-gear-tiers', 'game-gear', gameG
 export const sg1000Tiers = tierAgreement('sg1000-tiers', 'sg1000', sg1000Files, ['sg1000']);
 export const postbotTiers = tierAgreement('postbot-tiers', 'postbot', postbotFiles, ['dmg', 'postbot']);
 export const tabletennisTiers = tierAgreement('tabletennis-tiers', 'tabletennis', tabletennisFiles, ['nes', 'table_tennis']);
+export const cgaTiers = tierAgreement('cga-tiers', 'cga', cgaFiles, ['cga']);
+export const egaTiers = tierAgreement('ega-tiers', 'ega', egaFiles, ['ega']);
+export const vgaTiers = tierAgreement('vga-tiers', 'vga', vgaFiles, ['vga']);
 export const tiaTiers = tierAgreement('tia-tiers', 'tia', tiaFiles, ['tia']);
 // Every root that the setups of machines/<dir> open (web/setup.ts): each root that a setup lists or that its root_by
 // chooses, with each combination of its parameters' choices.
