@@ -43,6 +43,7 @@ import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
 import { tms9918Mame } from './tms9918-mame.ts';
 import { sega315_5124Mame } from './sega315-5124-mame.ts';
+import { cga86box } from './cga-86box.ts';
 export const CHECKS: Check[] = [
   sn76489Mame, sn76489Tiers,
   ay38910Mame, ay38910Tiers,
@@ -52,6 +53,7 @@ export const CHECKS: Check[] = [
   ataMame, ataTiers,
   tms9918Mame, tms9918Tiers,
   sega315_5124Mame, sega315_5124Tiers,
+  cga86box,
   mos6502SingleStep, mos6502IsaSingleStep, mos6502Tiers, mos6502Link, nes6502SingleStep,
   accuracyCoin,
   z80SingleStep, z80Interrupts, z80Tiers,

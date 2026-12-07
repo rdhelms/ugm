@@ -100,8 +100,9 @@ component cga {
       }
       return;
     }
-    // Graphics: 80 bytes a line, even lines from 0000h and odd lines from 2000h.
-    let at: u14 = ((zext(y[0], 14) << 13) + zext(y[8:1], 14) * 80 + zext(c, 14) + (start << 1)) & 0x3FFF;
+    // Graphics: 80 bytes a line, even lines from 0000h and odd lines from 2000h. The address is the 6845's MA0 to MA11
+    // on A1 to A12, with the cell's half on A0 and the row's line RA0 on A13, so it wraps within each 8 KiB half.
+    let at: u14 = cat(y[0], (zext(y[8:1], 13) * 80 + zext(c, 13) + (start[12:0] << 1))[12:0]);
     let b: u8 = vram[at];
     if mode[4] == 1 {
       let fg: u24 = RGBI[colour[3:0]];
