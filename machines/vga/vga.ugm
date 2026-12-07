@@ -38,13 +38,18 @@
 // 1/4,773 of a dot, which takes the processor's clock as 4.773 MHz (it is 4.7727 MHz). While the sequencer is held
 // in reset (sequencer register 0 bits 1..0 not both set), the card shows nothing and gives no frame.
 //
-// The picture: each shown line is drawn whole at its start, from the planes and registers as they are then. Each
-// character clock of the line reads one address: the start address (registers 0Ch, 0Dh), plus the row times twice
-// the offset (register 13h), plus the character; where register 17h bit 0 is clear, the row's scan line bit 0 is
-// address bit 13 (bit 1 and address bit 14 likewise for register 17h bit 1); then in doubleword mode (register 14h
-// bit 6) the address is shifted left 2 with bits 13..12 below, in word mode (register 17h bit 6 clear) left 1 with
-// bit 13 (or 15, with register 17h bit 5) below, and in byte mode used as it is. Register 9 bit 7 shows each line
-// twice; its bits 4..0 are the scan lines of a row less one. In text (attribute register 10h bit 0 clear) planes 0
+// The picture: each shown line is drawn whole at its start, from the planes and registers as they are then. The CRT
+// controller counts rows: at the start of line 0 the row's address is the start address (registers 0Ch, 0Dh) plus
+// the byte panning (register 8 bits 6..5) and the row scan is the preset row scan (register 8 bits 4..0). After each
+// shown line, with register 9 bit 7 set (each line shown twice) every first of two lines leaves both as they are;
+// otherwise a row scan equal to register 9 bits 4..0 (the scan lines of a row less one) becomes 0 and the row's
+// address moves on by twice the offset (register 13h), and any other row scan moves on by 1 (of 5 bits). Then when
+// the next line is the line compare (register 18h, register 7 bit 4 and register 9 bit 6) plus 1, the row's address
+// and the row scan become 0 (the split screen), the first-of-two-lines count going on as it was. Each character clock
+// of a line reads one address: the row's address plus the character; where register 17h bit 0 is clear, the row
+// scan's bit 0 is address bit 13 (bit 1 and address bit 14 likewise for register 17h bit 1); then in doubleword mode
+// (register 14h bit 6) the address is shifted left 2 with bits 13..12 below, in word mode (register 17h bit 6 clear)
+// left 1 with bit 13 (or 15, with register 17h bit 5) below, and in byte mode used as it is. In text (attribute register 10h bit 0 clear) planes 0
 // and 1 give the character and attribute at the address and plane 2 the font, 32 bytes a character; a 9th dot is the
 // background, or for characters C0h-DFh with attribute register 10h bit 2 set the 8th dot again; with bit 3 set,
 // attribute bit 7 blinks the foreground every 16 frames. In graphics the four planes' bytes at the address are 8
@@ -58,15 +63,16 @@
 // `screen` holds the picture as its pixels are in memory: one column a pixel (each 4-bit pixel is two dots wide
 // where the dot clock is halved, and each 8-bit pixel two dots wide, as the display shows them) and one row a line
 // that differs (graphics rows of more than one scan line, without register 17h bit 0's interleave, and lines shown
-// twice, are one row). `columns` and `rows` give its size, and `across` and `down` the shape of each pixel: the
+// twice, are one row), and one row a line in a frame whose preset row scan is not 0 or whose line compare is before
+// its vertical display end, where the rows' lines are not all alike. `columns` and `rows` give its size, and `across` and `down` the shape of each pixel: the
 // display fills a 4:3 picture whatever its lines (an analog monitor sizes 350, 400 and 480 lines to the same height),
 // so a pixel is 4 x rows wide for 3 x columns tall: 320 x 200 at 5:6 and 640 x 480 square, as Wikipedia's articles
 // "Video Graphics Array" and "Mode 13h" give them. They hold the sizes of the frame last drawn.
 //
 // Not described yet: the monochrome addresses (3B4h, 3B5h, 3BAh), the cursor, the CGA-compatible graphics shifts
-// (graphics register 5 bit 5: modes 4 to 6), horizontal panning, the preset row scan, splitting the screen (the
-// line compare), the count-by-2 and count-by-4 modes, the second character map (sequencer register 3), the light
-// pen, input status 0's switch sense, and the time a line's change takes inside a line.
+// (graphics register 5 bit 5: modes 4 to 6), horizontal panning (attribute register 13h), the count-by-2 and
+// count-by-4 modes, the second character map (sequencer register 3), the light pen, input status 0's switch sense,
+// and the time a line's change takes inside a line.
 
 component vga {
   in addr: u20;
@@ -108,6 +114,9 @@ component vga {
   reg dac_reading: u1;     // 3C7h was written last: the DAC's state reads 3
   reg phase: u32;          // the line's dots so far, in units of 1/4,773 of a dot
   reg begun: u1;           // this tick is a line's first
+  reg row_ma: u16;         // the CRT controller's address of the next line's row
+  reg row_scan: u5;        // and its row scan
+  reg second: u1;          // with each line shown twice: the next line is the second of two
   reg line: u11;
   reg frames: u5;
   reg shown_columns: u10;
@@ -197,12 +206,20 @@ component vga {
     let c: u12 = (zext(crtc[1], 12) + 1) * zext(graphics() == 1 ? 4'd8 : char_dots(), 12);
     return attr[16][6] == 1 ? c >> 1 : c;
   }
-  fn row_lines() -> u6 {
-    return graphics() == 1 && crtc[23][0] == 1 ? zext(crtc[9][4:0], 6) + 1 : 1;
+  fn line_compare() -> u10 {
+    return cat(crtc[9][6], crtc[7][4], crtc[24]);
+  }
+  // The lines of each row of `screen`: those of a row of the picture, when every row's lines are alike, else 1.
+  fn row_lines() -> u7 {
+    let alike: u1 = crtc[8][4:0] == 0 && zext(line_compare(), 12) + 1 >= zext(display_end(), 12);
+    if alike == 0 {
+      return 1;
+    }
+    let scans: u7 = graphics() == 1 && crtc[23][0] == 1 ? zext(crtc[9][4:0], 7) + 1 : 1;
+    return crtc[9][7] == 1 ? scans << 1 : scans;
   }
   fn picture_rows() -> u11 {
-    let lines: u11 = crtc[9][7] == 1 ? display_end() >> 1 : display_end();
-    return lines / zext(row_lines(), 11);
+    return display_end() / zext(row_lines(), 11);
   }
 
   fn port_value(p: u10) -> u8 {
@@ -409,16 +426,10 @@ component vga {
     return m;
   }
 
-  // Draws the shown line `line` as row `row` of the picture.
-  proc draw(row: u10) {
+  // Draws a shown line, of the row at address `ma` and with row scan `scan`, as row `row` of the picture.
+  proc draw(row: u10, ma: u16, scan: u5) {
     let base: u19 = zext(row, 19) * zext(shown_columns, 19);
     let ncols: u12 = picture_columns();
-    let s: u11 = crtc[9][7] == 1 ? line >> 1 : line;
-    let per: u6 = zext(crtc[9][4:0], 6) + 1;
-    let crow: u11 = s / zext(per, 11);
-    let scan: u5 = (s % zext(per, 11))[4:0];
-    let start: u16 = cat(crtc[12], crtc[13]);
-    let row_ma: u16 = start + zext(crow, 16) * (zext(crtc[19], 16) << 1);
     let cells: u8 = crtc[1] + 1;
     if display_on == 0 {
       for k: u10 in 0..720 {
@@ -431,7 +442,7 @@ component vga {
     if attr[16][0] == 1 {
       for c: u8 in 0..128 {
         if c < cells {
-          let at: u16 = address(row_ma + zext(c, 16), scan);
+          let at: u16 = address(ma + zext(c, 16), scan);
           let p0: u8 = plane(0, at);
           let p1: u8 = plane(1, at);
           let p2: u8 = plane(2, at);
@@ -458,7 +469,7 @@ component vga {
     let dots: u4 = char_dots();
     for c: u8 in 0..128 {
       if c < cells {
-        let at: u16 = address(row_ma + zext(c, 16), 0);
+        let at: u16 = address(ma + zext(c, 16), 0);
         let ch: u8 = plane(0, at);
         let a: u8 = plane(1, at);
         let bits: u8 = plane(2, cat(3'b000, ch, scan));
@@ -527,15 +538,25 @@ component vga {
         shown_rows = r > 480 ? 480 : r[9:0];
       }
       if line < display_end() {
-        let s: u11 = crtc[9][7] == 1 ? line >> 1 : line;
-        let first: u1 = crtc[9][7] == 0 || line[0] == 0;
-        let per: u6 = row_lines();
-        if first == 1 && (s % zext(per, 11)) == 0 {
-          let row: u11 = s / zext(per, 11);
+        let ma: u16 = line == 0 ? cat(crtc[12], crtc[13]) + zext(crtc[8][6:5], 16) : row_ma;
+        let scan: u5 = line == 0 ? crtc[8][4:0] : row_scan;
+        let twice: u1 = line == 0 ? 0 : second;
+        let per: u7 = row_lines();
+        if line % zext(per, 11) == 0 {
+          let row: u11 = line / zext(per, 11);
           if row < zext(shown_rows, 11) && zext(row, 19) * zext(shown_columns, 19) + zext(shown_columns, 19) <= 307200 {
-            draw(row[9:0]);
+            draw(row[9:0], ma, scan);
           }
         }
+        // The counters for the next line.
+        let split: u1 = zext(line, 12) == zext(line_compare(), 12);
+        let hold: u1 = crtc[9][7] == 1 && twice == 0;
+        let end: u1 = hold == 0 && scan == crtc[9][4:0];
+        let next_ma: u16 = end == 1 ? ma + (zext(crtc[19], 16) << 1) : ma;
+        let next_scan: u5 = hold == 1 ? scan : (end == 1 ? 0 : scan + 1);
+        row_ma = split == 1 ? 0 : next_ma;
+        row_scan = split == 1 ? 0 : next_scan;
+        second = hold;
       }
     }
     let clock: u32 = misc[3:2] == 1 ? 28322 : 25175;

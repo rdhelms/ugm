@@ -116,6 +116,14 @@ export function runs(font: Uint8Array): [string, Command[]][] {
     ['80 columns of text, 9 dots a character, 16 lines a row (mode 3)', text(8)],
     ['mode 3 with line graphics: characters C0h to DFh repeat their 8th dot', text(9, {}, { 0x10: 0x04 })],
     ['mode 3 with 8 dots a character', [...text(10), ...reg(0x3C4, 1, 0x01)]],
+    // The line compare: lines after it show the planes from address 0, at row scan 0.
+    ['mode 13h from start address 1000h, split after line 8Fh', [...setMode(MODE_13, 11, { 0x07: 0x0F, 0x09: 0x01, 0x0C: 0x10, 0x18: 0x8F }), { at: 0xA0000, bytes: bytes(Math.imul(11, 0x9E3779B1), 65536) }]],
+    ['mode 12h from start address 2000h, split after line 150h', [...setMode(MODE_12, 12, { 0x09: 0x00, 0x0C: 0x20, 0x18: 0x50 }), ...planes(fill(12, 65536))]],
+    ['mode 0Dh from start address 0800h, split after line 64h, the first of its two lines', [...setMode(MODE_0D, 13, { 0x07: 0x0F, 0x09: 0x80, 0x0C: 0x08, 0x18: 0x64 }), ...planes(fill(13, 16384))]],
+    ['mode 3 from start address 0050h with preset row scan 5, split after line C8h, inside a row', text(14, { 0x07: 0x0F, 0x08: 0x05, 0x09: 0x0F, 0x0D: 0x50, 0x18: 0xC8 })],
+    // The preset row scan and the byte panning (CRT controller register 8).
+    ['mode 13h with preset row scan 1 and byte panning 1', [...setMode(MODE_13, 15, { 0x08: 0x21 }), { at: 0xA0000, bytes: bytes(Math.imul(15, 0x9E3779B1), 65536) }]],
+    ['mode 12h with byte panning 3', [...setMode(MODE_12, 16, { 0x08: 0x60 }), ...planes(fill(16, 38400))]],
   ];
 }
 
@@ -131,6 +139,12 @@ export const BOX86_SAW: string[] = [
   '7e5a7355c185a343f42b155a32e8eccfe92054314f1caee85a3bf506ed2ee705',
   '8e911a7c3ce1e3eae842e88684954e814413ac0a96b3e703c5376d14d2e7b7ee',
   '27f8f055783d368f1fbf720ce735f47c00d9cf1cb66d41ae0e7ea26e154f4f3c',
+  'b00ccc4331f65b39624ce343f1ca4b31748c63d81fa643771b2b8b7ee15e5c55',
+  'a2018c7ca2988296fbc31468710808ab6d5ba6062e21eace0ee8603869db0df4',
+  'add742a6d6139f48dfd985e6a315e501a5f3005cd492e19cfce0b1b675a5d8e9',
+  '5c37824173bab87198ea590b28d0606a258e6b39e05877023a39b8304d18d126',
+  'eccf96a16df7e5e31a38270f164bb78171c6077b6476a5de5f11db15f012bfa9',
+  'd8131664279a1026ab35715868e35c781fde6d1fca3cd72635eee4cf9b2017f3',
 ];
 
 // The frame the description draws for a run, in the text test/vga-86box-oracle.c writes.
