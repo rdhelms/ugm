@@ -28,19 +28,23 @@
 // equal to register 9 bits 4..0 (the scan lines of a row less one) becomes 0 and the row's address moves on by twice
 // the offset (register 13h); any other row scan moves on by 1 (of 5 bits). Then when the next line is the line compare
 // (register 18h and register 7 bit 4) plus 1, the row's address and the row scan become 0 (the split screen). Each
-// character clock of a line reads one address, the row's address plus the character: in graphics (graphics register 6
-// bit 0) that offset of the planes, whose bits are 8 pixels; each pixel's four plane bits, masked by the colour plane
-// enable, pick a palette register. In text, the address times 2, the offset of the character and its attribute in
-// planes 0 and 1, and plane 2 the font, 32 bytes a character, its line the row scan. With sequencer register 1 bit 3
+// character clock of a line reads one offset of the planes: the row's address plus the character, in word mode
+// (register 17h bit 6 clear) shifted left 1 with its bit 13 (or 15, with register 17h bit 5) below, and in byte mode as
+// it is; then where register 17h bit 0 is clear, the row scan's bit 0 is the offset's bit 13 (bit 1 and the offset's
+// bit 14 likewise for register 17h bit 1). In graphics (graphics register 6 bit 0) the four planes' bytes there are 8
+// pixels of 4 bits (plane 0 the lowest bit), or with graphics register 5 bit 5 set (the shift register interleave, as
+// CGA's modes 4 and 5 use it) 8 pixels of 4 bits whose bits 1..0 are 2 bits of plane 0's byte for the first four and of
+// plane 1's for the last four, from the top, and whose bits 3..2 are those of planes 2 and 3 likewise; each pixel,
+// masked by the colour plane enable, picks a palette register. In text, planes 0 and 1 give the character and its
+// attribute there, and plane 2 the font, 32 bytes a character, its line the row scan. With sequencer register 1 bit 3
 // set, each pixel is two dots wide, a character clock 16 dots. Horizontal panning (attribute register 13h, as the
 // frame begins) moves the picture to the left by the value, in pixels, bringing in those of the characters after the
 // line's last. At 200 lines a palette register's bits 0, 1, 2 and 4 are blue, green, red and intensity, as the Color
 // Display shows them (dark yellow as brown).
 //
 // Not described yet: the 350-line modes (and the Enhanced Color Display's 64 colours), the light pen, the cursor's
-// shape, the CRT controller's timing registers and its address modes (word mode's wrap, the CGA interleave of
-// register 17h bits 0 and 1, the byte panning of register 8 bits 6..5), horizontal panning by values from 8, the
-// monochrome addresses, and the 64 and 128 KiB cards.
+// shape, the CRT controller's timing registers, the byte panning of register 8 bits 6..5, horizontal panning by values
+// from 8, the monochrome addresses, and the 64 and 128 KiB cards.
 
 component ega(SWITCHES: u4 = 0x9) {
   in addr: u20;
@@ -233,6 +237,24 @@ component ega(SWITCHES: u4 = 0x9) {
     return RGBI[cat(pal[4], pal[2], pal[1], pal[0])];
   }
 
+  // The offset in the planes that character clock `ma` of a row reads, by the CRT controller's address mode: in word
+  // mode (register 17h bit 6 clear) `ma` shifted left 1 with its bit 13 (or 15, with register 17h bit 5) below; then
+  // where register 17h bit 0 is clear, the row scan's bit 0 is the offset's bit 13 (bit 1 and the offset's bit 14
+  // likewise for register 17h bit 1).
+  fn address(ma: u16) -> u16 {
+    var m: u16 = ma;
+    if crtc[23][6] == 0 {
+      m = cat(ma[14:0], crtc[23][5] == 1 ? ma[15] : ma[13]);
+    }
+    if crtc[23][0] == 0 {
+      m = cat(m[15:14], row_scan[0], m[12:0]);
+    }
+    if crtc[23][1] == 0 {
+      m = cat(m[15], row_scan[1], m[13:0]);
+    }
+    return m;
+  }
+
   // The 8 dots of cell c (0 to 81) of line y, each put `pan` dots to the left of its place where that is inside the
   // line's 640.
   proc put(c: u7, k: u4, v: u24) {
@@ -250,20 +272,30 @@ component ega(SWITCHES: u4 = 0x9) {
       return;
     }
     let wide: u1 = seq[1][3];
-    // The address that the cell's character clock reads.
-    let clock: u16 = row_ma + (wide == 1 ? zext(c >> 1, 16) : zext(c, 16));
+    let at: u16 = address(row_ma + (wide == 1 ? zext(c >> 1, 16) : zext(c, 16)));
     if gc[6][0] == 1 {
       let enable: u4 = attr[18][3:0];
+      let p0: u8 = plane(0, at);
+      let p1: u8 = plane(1, at);
+      let p2: u8 = plane(2, at);
+      let p3: u8 = plane(3, at);
       for k: u4 in 0..8 {
         let dot: u3 = wide == 1 ? cat(c[0], k[2:1]) : k[2:0];
         let b: u3 = 7 - dot;
-        let ci: u4 = cat((plane(3, clock) >> b)[0], (plane(2, clock) >> b)[0], (plane(1, clock) >> b)[0], (plane(0, clock) >> b)[0]) & enable;
-        put(c, k, colour(ci));
+        var ci: u4 = cat((p3 >> b)[0], (p2 >> b)[0], (p1 >> b)[0], (p0 >> b)[0]);
+        if gc[5][5] == 1 {
+          // The shift register interleave: pixels of 2 bits, four from plane 0 then four from plane 1, from the top
+          // (bits 1..0), and from planes 2 and 3 likewise (bits 3..2).
+          let t: u3 = cat(~dot[1:0], 1'b0);
+          let lo: u8 = dot[2] == 0 ? p0 : p1;
+          let hi: u8 = dot[2] == 0 ? p2 : p3;
+          ci = cat((hi >> t)[1:0], (lo >> t)[1:0]);
+        }
+        put(c, k, colour(ci & enable));
       }
       return;
     }
     // Text: the character and attribute at the same offset of planes 0 and 1.
-    let at: u16 = clock << 1;
     let ch: u8 = plane(0, at);
     let a: u8 = plane(1, at);
     let bits: u8 = plane(2, cat(3'b000, ch, row_scan));
