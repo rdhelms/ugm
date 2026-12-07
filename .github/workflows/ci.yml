@@ -63,16 +63,33 @@ jobs:
           node-version: 22.x
           cache: npm
       - run: npm ci
-      # Corpora and sources that tests fetch name fixed revisions, and the files of served media that the build fetches
-      # are each pinned by SHA-256 (web/setup.ts), so a cached copy is valid for ever.
-      - uses: actions/cache@v4
+      # The store of fetched files that every job shares (the corpus job says how it grows).
+      - &corpus-restore
+        uses: actions/cache/restore@v4
         with:
           path: |
             .cache/fetch
             .cache/served
-          key: quick-${{ hashFiles('checks/**', 'machines/*/claims.json', 'machines/*/setups.json') }}
-          restore-keys: quick-
+          key: corpus-${{ github.run_id }}
+          restore-keys: corpus-
+      - &corpus-before
+        run: find .cache/fetch .cache/served -type f ! -name '*.partial' 2>/dev/null | sort > "$RUNNER_TEMP/corpus-before" || true
       - run: npm run check
+      # The files that this job fetched and the store lacked, for the corpus job to add to the store.
+      - &corpus-new
+        if: ${{ !cancelled() }}
+        run: |
+          find .cache/fetch .cache/served -type f ! -name '*.partial' 2>/dev/null | sort | comm -13 "$RUNNER_TEMP/corpus-before" - > "$RUNNER_TEMP/corpus-new" || true
+          if [ -s "$RUNNER_TEMP/corpus-new" ]; then tar cf "$RUNNER_TEMP/corpus-new.tar" -T "$RUNNER_TEMP/corpus-new"; fi
+      - &corpus-upload
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fetched-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/corpus-new.tar
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: site
@@ -101,15 +118,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright-core install --with-deps chromium
-      # Corpora that checks fetch name fixed revisions, so a cached copy is valid for ever (src/evidence.ts); the files
-      # of served media that the build fetches are each pinned by SHA-256 (web/setup.ts), so they are too.
-      - uses: actions/cache@v4
-        with:
-          path: |
-            .cache/fetch
-            .cache/served
-          key: corpus-${{ hashFiles('checks/**', 'machines/*/claims.json', 'machines/*/setups.json') }}
-          restore-keys: corpus-
+      - *corpus-restore
+      - *corpus-before
       # The kept runs of the checks (test/kept.ts): a check whose code and files are those of its kept run is not rerun.
       # Each run of a part keeps what it ran for the next run of that part.
       - uses: actions/cache@v4
@@ -131,6 +141,8 @@ jobs:
         env:
           UGM_PART: ${{ matrix.part }}/10
           UGM_RERUN: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'all' || '' }}
+      - *corpus-new
+      - *corpus-upload
 
   measured:
     needs: checked
@@ -147,19 +159,53 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright-core install --with-deps chromium
-      # Corpora that checks fetch name fixed revisions, so a cached copy is valid for ever (src/evidence.ts); the files
-      # of served media that the build fetches are each pinned by SHA-256 (web/setup.ts), so they are too.
-      - uses: actions/cache@v4
-        with:
-          path: |
-            .cache/fetch
-            .cache/served
-          key: corpus-${{ hashFiles('checks/**', 'machines/*/claims.json', 'machines/*/setups.json') }}
-          restore-keys: corpus-
+      - *corpus-restore
+      - *corpus-before
       # `npm test`, running only the tests that measure speed.
       - run: npm test
         env:
           UGM_PART: measured
+      - *corpus-new
+      - *corpus-upload
+
+  # The store of fetched files. Every file that a check, a test or the build fetches names a fixed revision or is pinned
+  # by SHA-256 (src/evidence.ts, web/setup.ts), so a copy of it is valid for ever. Every job starts from the newest
+  # store (the newest cache whose key begins corpus-) and uploads the files it fetched that the store lacked; this job
+  # adds them all to that store and saves it as a newer one. So the store only grows, a file that any job has fetched
+  # once is never fetched again by any job, whichever part a test moves to, and an outage of the host that a file came
+  # from cannot fail a check that the store holds the file for.
+  corpus:
+    needs: [checked, quick, test, measured]
+    if: ${{ !cancelled() && needs.checked.outputs.run == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fetched-*
+          path: ${{ runner.temp }}/fetched
+      - id: new
+        run: |
+          n=$(find "$RUNNER_TEMP/fetched" -name corpus-new.tar 2>/dev/null | wc -l)
+          echo "tars=$n" >> "$GITHUB_OUTPUT"
+          echo "::notice::$n jobs fetched files that the store lacked."
+      - if: steps.new.outputs.tars != '0'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .cache/fetch
+            .cache/served
+          key: corpus-${{ github.run_id }}
+          restore-keys: corpus-
+      - if: steps.new.outputs.tars != '0'
+        run: find "$RUNNER_TEMP/fetched" -name corpus-new.tar -exec tar xf {} \;
+      - if: steps.new.outputs.tars != '0'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .cache/fetch
+            .cache/served
+          key: corpus-${{ github.run_id }}-${{ github.run_attempt }}
 
   # A branch other than main: deploy to its preview address once the quick job passes.
   preview:

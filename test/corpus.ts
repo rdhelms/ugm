@@ -8,10 +8,17 @@ import { delimiter, dirname, join } from 'node:path';
 import type { CheckEnv, OwnFile } from '../src/evidence.ts';
 import { root } from './load.ts';
 
-class HttpError extends Error {}
+class HttpError extends Error {
+  readonly transient: boolean;
+  constructor(message: string, transient: boolean) {
+    super(message);
+    this.transient = transient;
+  }
+}
 
-// A network error (the request or its body cut off before the server answered in full) is retried, waiting 1, 2, 4,
-// 8, 16 and 32 seconds; an HTTP error status fails at once, as does any check that compares a fetched file's SHA-256.
+// A network error (the request or its body cut off before the server answered in full) and a status that says the
+// server cannot answer now (429, or 500 and above) are retried, waiting 1, 2, 4, 8, 16 and 32 seconds; any other HTTP
+// error status fails at once, as does any check that compares a fetched file's SHA-256.
 async function cachedFetch(url: string): Promise<Uint8Array> {
   const file = join(root, '.cache', 'fetch', url.replace(/^https:\/\//, ''));
   if (existsSync(file)) return readFileSync(file);
@@ -20,10 +27,10 @@ async function cachedFetch(url: string): Promise<Uint8Array> {
     let data: Uint8Array;
     try {
       const res = await fetch(url);
-      if (!res.ok) throw new HttpError(`${url}: HTTP ${res.status}`);
+      if (!res.ok) throw new HttpError(`${url}: HTTP ${res.status}`, res.status === 429 || res.status >= 500);
       data = new Uint8Array(await res.arrayBuffer());
     } catch (e) {
-      if (e instanceof HttpError || attempt >= waits.length) throw e;
+      if ((e instanceof HttpError && !e.transient) || attempt >= waits.length) throw e;
       await new Promise((r) => setTimeout(r, 1000 * waits[attempt]));
       continue;
     }
