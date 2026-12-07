@@ -67,12 +67,12 @@ const tickOf = async (page: Page) => Number(await page.getAttribute('#status', '
 
 async function pause(page: Page): Promise<void> {
   await page.click('#pause');
-  await page.waitForSelector('#status[data-running="false"]');
+  await page.waitForSelector('#status[data-running="false"]', { state: 'attached' });
 }
 
 // Opens the state panel, where the run is inspected: its tier, its Step, and its state.
 async function openState(page: Page): Promise<void> {
-  if (!(await page.$eval('#state-panel', (d) => (d as HTMLDetailsElement).open))) await openState(page);
+  if (!(await page.$eval('#state-panel', (d) => (d as HTMLDetailsElement).open))) await page.click('#state-panel summary');
 }
 
 // Opens the state panel and returns the state view once it shows the given tick.
