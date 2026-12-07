@@ -67,9 +67,11 @@ component cga {
   proc cell(c: u7) {
     let start: u14 = cat(crtc[12][5:0], crtc[13]);
     let out_at: u17 = zext(y, 17) * 640 + zext(c, 17) * 8;
+    // With the video off (mode bit 3 clear), every dot of the picture has the colour of the colour select's bits 3..0,
+    // the colour that the adapter gives the border.
     if mode[3] == 0 {
       for k: u4 in 0..8 {
-        screen[out_at + zext(k, 17)] = 0;
+        screen[out_at + zext(k, 17)] = RGBI[colour[3:0]];
       }
       return;
     }
