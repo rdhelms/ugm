@@ -287,12 +287,13 @@ test('storage: the host loads and reads save memory; outputs report the last tic
   assert.throws(() => s.setInput('buttons', 32n), /does not fit in u5/);
 });
 
-test('the PC tells the host that its display showed its 640 x 200 pixels in a 4:3 picture, on either card', () => {
-  for (const component of ['ibm_pc_xt', 'ibm_pc_xt_ega']) {
-    const [v] = new Session(machineDesign(component, 'ibmpc')).info.video;
-    assert.deepEqual(v, { name: 'screen', width: 640, height: 200, pixelShape: { across: 5, down: 12 } });
-    const size = shownSize(v.width, v.height, v.pixelShape);
-    assert.equal(size.width * 3, size.height * 4);
+test('the PC with the CGA tells the host that its display showed its 640 x 200 pixels in a 4:3 picture; with the EGA or the VGA, the card gives the size and shape in each frame', () => {
+  const [v] = new Session(machineDesign('ibm_pc_xt', 'ibmpc')).info.video;
+  assert.deepEqual(v, { name: 'screen', width: 640, height: 200, pixelShape: { across: 5, down: 12 } });
+  const size = shownSize(v.width, v.height, v.pixelShape);
+  assert.equal(size.width * 3, size.height * 4);
+  for (const [component, width, height] of [['ibm_pc_xt_ega', 640, 350], ['ibm_pc_xt_vga', 640, 480]] as const) {
+    assert.deepEqual(new Session(machineDesign(component, 'ibmpc')).info.video, [{ name: 'screen', width, height, pixelShape: null }]);
   }
 });
 
