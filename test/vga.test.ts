@@ -109,8 +109,8 @@ test('the VGA in mode 13h: chain 4 puts each byte in the plane of its address\'s
   assert.equal(c.pixel(c.frames(SECOND / 10).at(-1)!, 318, 199), 0x000000);
 });
 
-test('the VGA times its frames from its CRT controller and dot clock: mode 13h at 70.09 frames a second, mode 12h at 59.94, with vertical retrace in input status 1', () => {
-  for (const [name, rate, size, shape] of [['mode13', 70.086, [320, 200], [5, 6]], ['mode12', 59.94, [640, 480], [1, 1]]] as const) {
+test('the VGA times its frames from its CRT controller and dot clock: mode 13h at 70.09 frames a second, mode 10h at 70.09 in 350 lines, mode 12h at 59.94, with vertical retrace in input status 1', () => {
+  for (const [name, rate, size, shape] of [['mode13', 70.086, [320, 200], [5, 6]], ['mode10', 70.086, [640, 350], [35, 48]], ['mode12', 59.94, [640, 480], [1, 1]]] as const) {
     const c = card();
     c.mode(name);
     c.frames(SECOND / 10);

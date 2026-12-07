@@ -26,20 +26,20 @@
 // VGA: its mode tables are the register values of IBM's VGA for those modes, except that the text modes are its
 // 200-line form (8 x 8 characters, each line shown twice), which the system BIOS's font fills; each mode set holds the
 // sequencer in reset while it programs the registers, and clears the CRT controller's write protection first. It adds
-// the modes 12h (640 x 480, 16 colours; 60 rows of 8 x 8 characters) and 13h (320 x 200, 256 colours), and loads the
-// DAC: for modes 13h, entries 0 to 15 with the 16 colours of the Color Display, 16 to
-// 31 with a ramp of greys from black to white, and the rest black; for the others, entries 0 to 63 with the EGA's 64
-// colours (bits 0, 1, 2 blue, green and red at two thirds, bits 3, 4, 5 at one third), which the palette registers
-// 00h-05h, 14h, 07h, 38h-3Fh make the Color Display's 16. Modes 0Dh, 0Eh, 12h and 13h clear all four planes; text modes
-// clear the text to grey spaces.
+// the modes 12h (640 x 480, 16 colours; 60 rows of 8 x 8 characters) and 13h (320 x 200, 256 colours), sets mode 10h
+// at the VGA's 70 frames a second, and loads the DAC: for mode 13h, entries 0 to 15 with the 16 colours of the Color
+// Display, 16 to 31 with a ramp of greys from black to white, and the rest black; for the others, entries 0 to 63 with
+// the EGA's 64 colours (bits 0, 1, 2 blue, green and red at two thirds, bits 3, 4, 5 at one third), which the palette
+// registers 00h-05h, 14h, 07h, 38h-3Fh make the Color Display's 16. Modes 0Dh, 0Eh, 10h, 12h and 13h clear all four
+// planes; text modes clear the text to grey spaces.
 //   AH = 0Ch, 0Dh  in mode 13h: writes pixel CX, DX in colour AL, or reads it into AL; in other modes INT 42h.
 //   AH = 10h  AL = 10h sets DAC entry BX to DH, CH, CL (red, green, blue); 12h CX entries from BX, from ES:DX;
 //             15h reads entry BX into DH, CH, CL; 17h CX entries from BX into ES:DX.
 //   AH = 1Ah  AL = 00h returns AL = 1Ah, BL = 08h (VGA, analog colour display), BH = 00h; AL = 01h AL = 1Ah.
-//   AH = 06h, 09h, 0Ah  in mode 12h, and not in mode 10h, which the VGA BIOS does not set.
+//   AH = 06h, 09h, 0Ah  in mode 12h as well.
 // Not yet: writing and reading pixels (AH = 0Ch, 0Dh) and teletype (AH = 0Eh) in the planar modes, the 350-line text
 // modes and mode 0Fh, the character generator functions (AH = 11h), the other subfunctions of AH = 10h and 12h, and
-// the VGA's other modes (7, 0Fh to 11h).
+// the VGA's other modes (7, 0Fh and 11h).
 
 import { Asm, byte, mem, word } from './asm86.ts';
 
@@ -129,6 +129,13 @@ export const VGA_TABLES: Record<string, number[]> = {
     0x01, 0x0F, 0x00, 0x06, 0x63,
     0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x28,
     0x00, 0x96, 0xB9, 0xE3, 0xFF,
+    ...VGA_PALETTE, 0x01, 0x00, 0x0F, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF,
+  ],
+  mode10: [
+    0x01, 0x0F, 0x00, 0x06, 0xA3,
+    0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x83, 0x85, 0x5D, 0x28,
+    0x0F, 0x63, 0xBA, 0xE3, 0xFF,
     ...VGA_PALETTE, 0x01, 0x00, 0x0F, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF,
   ],
@@ -332,7 +339,8 @@ function videoBios(vga: boolean): Uint8Array {
   // rest. The font: the system BIOS's at F000:FA6E for characters 0..127, INT 1Fh's table for 128..255.
   a.label('gchar');
   a.push('ds').push('ax').xor('ax', 'ax').mov('ds', 'ax').mov('al', mem('', 0x449));
-  a.cmp('al', 0x0D).j('je', 'gc_ok').cmp('al', 0x0E).j('je', 'gc_ok').cmp('al', vga ? 0x12 : 0x10).j('je', 'gc_ok');
+  a.cmp('al', 0x0D).j('je', 'gc_ok').cmp('al', 0x0E).j('je', 'gc_ok').cmp('al', 0x10).j('je', 'gc_ok');
+  if (vga) a.cmp('al', 0x12).j('je', 'gc_ok');
   a.pop('ax').pop('ds').jmp('chain');
   a.label('gc_ok');
   a.pop('ax').pop('ds');
@@ -375,7 +383,8 @@ function videoBios(vga: boolean): Uint8Array {
   // right. Rows move in write mode 1 (through the latches); the rows it leaves are filled in write mode 2.
   a.label('gscroll');
   a.push('ds').push('ax').xor('ax', 'ax').mov('ds', 'ax').mov('al', mem('', 0x449));
-  a.cmp('al', 0x0D).j('je', 'gs_ok').cmp('al', 0x0E).j('je', 'gs_ok').cmp('al', vga ? 0x12 : 0x10).j('je', 'gs_ok');
+  a.cmp('al', 0x0D).j('je', 'gs_ok').cmp('al', 0x0E).j('je', 'gs_ok').cmp('al', 0x10).j('je', 'gs_ok');
+  if (vga) a.cmp('al', 0x12).j('je', 'gs_ok');
   a.pop('ax').pop('ds').jmp('chain');
   a.label('gs_ok');
   a.pop('ax').pop('ds');
@@ -422,9 +431,9 @@ function videoBios(vga: boolean): Uint8Array {
   a.push('ax').push('bx').push('cx').push('dx').push('si').push('di').push('ds').push('es');
   a.mov('bl', 'al').and('bl', 0x7F);
   a.cmp('bl', 0x0D).j('je', 'm0d');
-  a.cmp('bl', 0x0E).j('je', 'm0e');
+  a.cmp('bl', 0x0E).j('jne', 'not_0e').jmp('m0e').label('not_0e');
+  a.cmp('bl', 0x10).j('je', 'm10');
   if (vga) a.cmp('bl', 0x12).j('je', 'm12').cmp('bl', 0x13).j('je', 'm13');
-  else a.cmp('bl', 0x10).j('je', 'm10');
   a.cmp('bl', 0x03).j('jbe', 'mtext');
   a.cmp('bl', 0x06).j('ja', 'not_cga').jmp('mcga').label('not_cga');
   // Not a mode of this ROM's: the system BIOS's.
@@ -460,12 +469,10 @@ function videoBios(vga: boolean): Uint8Array {
     a.mov('cx', 40).mov('dx', 0xFA00);
     a.jmp('mgraph');
   }
-  if (!vga) {
-    a.label('m10');
-    a.db(0xBE).dwLabel('t_mode10');
-    a.mov('cx', 80).mov('dx', 0x8000);
-    a.jmp('mgraph');
-  }
+  a.label('m10');
+  a.db(0xBE).dwLabel('t_mode10');
+  a.mov('cx', 80).mov('dx', 0x8000);
+  a.jmp('mgraph');
   a.label('m0e');
   a.db(0xBE).dwLabel('t_mode0e');
   a.mov('cx', 80).mov('dx', 0x4000);
@@ -499,8 +506,10 @@ function videoBios(vga: boolean): Uint8Array {
   a.mov(byte(mem('', 0x462)), 0);
   a.mov(word(mem('', 0x463)), 0x3D4);
   a.mov(byte(mem('', 0x484)), 24);
-  a.cmp('bl', vga ? 0x12 : 0x10).j('jne', 'm_rows');
-  a.mov(byte(mem('', 0x484)), vga ? 59 : 42);
+  a.cmp('bl', 0x10).j('jne', 'm_rows10');
+  a.mov(byte(mem('', 0x484)), 42);
+  a.label('m_rows10');
+  if (vga) a.cmp('bl', 0x12).j('jne', 'm_rows').mov(byte(mem('', 0x484)), 59);
   a.label('m_rows');
   a.mov(word(mem('', 0x485)), 8);
   a.label('mdone');
