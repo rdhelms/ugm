@@ -5,7 +5,7 @@
     {
       "id": "matches-86box-vga",
       "subject": "vga",
-      "statement": "On the compiled tier (src/compile.ts), each of the 27 runs of checks/vga-86box.ts gives exactly the frame that 86Box's VGA draws for them, each dot of the display in its 24-bit colour: 320 x 200 in 256 colours (mode 13h), with the DAC's pixel mask 3Fh and from start address 0100h; 640 x 480 in 16 colours (mode 12h), with the colour select giving the palette's bits 7 to 4, and with the graphics controller's write mode 3; 320 x 200 in 16 colours with each line shown twice (mode 0Dh); and 80 columns of text with 16 lines a row (mode 3), with 9 dots a character, with the line graphics characters C0h to DFh repeating their 8th dot, and with 8 dots a character; the split screen of the CRT controller's line compare in modes 13h, 12h, 0Dh (after the first of a line's two showings) and 3 (inside a row of text, with preset row scan 5); the CRT controller's preset row scan and byte panning in modes 13h and 12h; and horizontal panning in modes 13h (by even numbers of dots), 12h, 0Dh and 3 (with 9 and with 8 dots a character), ending at the split with attribute register 10h bit 5 set and going on past it without; and text in the two character maps that attribute bit 3 selects between (sequencer register 3). Each run sets the card's registers for its mode as IBM's BIOS sets them, loads the DAC with generated colours, writes its planes through the card's slot, and draws a frame; the description keeps each pixel once, and the check makes the display's dots from it. The cursor and blinking characters are not compared. The VGA's other tiers agree with the compiled tier by its tier agreement claim (checks/tiers.ts).",
+      "statement": "On the compiled tier (src/compile.ts), each of the 30 runs of checks/vga-86box.ts gives exactly the frame that 86Box's VGA draws for them, each dot of the display in its 24-bit colour: 320 x 200 in 256 colours (mode 13h), with the DAC's pixel mask 3Fh and from start address 0100h; 640 x 480 in 16 colours (mode 12h), with the colour select giving the palette's bits 7 to 4, and with the graphics controller's write mode 3; 320 x 200 in 16 colours with each line shown twice (mode 0Dh); CGA's 320 x 200 in 4 colours through the shift register interleave (mode 4), with IBM's palette and with another, and 640 x 200 in 2 colours (mode 6), each with its even and odd lines in two banks of memory; 80 columns of text with 16 lines a row (mode 3), with 9 dots a character, with the line graphics characters C0h to DFh repeating their 8th dot, and with 8 dots a character; the split screen of the CRT controller's line compare in modes 13h, 12h, 0Dh (after the first of a line's two showings) and 3 (inside a row of text, with preset row scan 5); the CRT controller's preset row scan and byte panning in modes 13h and 12h; horizontal panning in modes 13h (by even numbers of dots), 12h, 0Dh and 3 (with 9 and with 8 dots a character), ending at the split with attribute register 10h bit 5 set and going on past it without; and text in the two character maps that attribute bit 3 selects between (sequencer register 3). Each run sets the card's registers for its mode as IBM's BIOS sets them, loads the DAC with generated colours, writes its planes through the card's slot, and draws a frame; the description keeps each pixel once, and the check makes the display's dots from it. The cursor and blinking characters are not compared. The VGA's other tiers agree with the compiled tier by its tier agreement claim (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "86Box's VGA (src/video/vid_vga.c, with src/video/vid_svga.c and src/video/vid_svga_render.c), driven by test/vga-86box-oracle.c",
@@ -21,8 +21,8 @@
       "check": "vga-86box",
       "expect": {
         "unit": "run",
-        "total": 27,
-        "passing": 27
+        "total": 30,
+        "passing": 30
       }
     },
     {

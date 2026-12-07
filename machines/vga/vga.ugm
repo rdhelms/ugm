@@ -46,24 +46,26 @@
 // twice the offset (register 13h), and any other row scan moves on by 1 (of 5 bits). Then when the next line is the
 // line compare (register 18h, register 7 bit 4 and register 9 bit 6) plus 1, the row's address and the row scan become
 // 0 (the split screen), the first-of-two-lines count going on as it was. Each character clock of a line reads one
-// address: the row's address plus the character; where register 17h bit 0 is clear, the row scan's bit 0 is address bit
-// 13 (bit 1 and address bit 14 likewise for register 17h bit 1); then in doubleword mode (register 14h bit 6) the
-// address is shifted left 2 with bits 13..12 below, in word mode (register 17h bit 6 clear) left 1 with bit 13 (or 15,
-// with register 17h bit 5) below, and in byte mode used as it is. Horizontal panning (attribute register 13h, as the
-// frame begins) moves a line's pixels to the left, bringing in those of one more character: in 16 colours by the
-// value's bits 2..0, in pixels; in 256 colours by its bits 2..1 (the value taken as 7 when it is above 7), in pixels;
-// in text of 8 dots by its bits 2..0, in dots; and in text of 9 dots by the value plus 1, in dots (0 for values from
-// 8). With attribute register 10h bit 5 set, the panning is 0 from the split to the end of the frame. In text
-// (attribute register 10h bit 0 clear) planes 0 and 1 give the character and attribute at the address and plane 2 the
-// font, 32 bytes a character, in the character map that attribute bit 3 selects (sequencer register 3); a 9th dot is
-// the background, or for characters C0h-DFh with attribute register 10h bit 2 set the 8th dot again; with bit 3 set,
+// address: the row's address plus the character, in doubleword mode (register 14h bit 6) shifted left 2 with bits
+// 13..12 below, in word mode (register 17h bit 6 clear) left 1 with bit 13 (or 15, with register 17h bit 5) below, and
+// in byte mode as it is; then where register 17h bit 0 is clear, the row scan's bit 0 is the address's bit 13 (bit 1
+// and the address's bit 14 likewise for register 17h bit 1). Horizontal panning (attribute register 13h, as the frame
+// begins) moves a line's pixels to the left, bringing in those of one more character: in 16 colours by the value's bits
+// 2..0, in pixels; in 256 colours by its bits 2..1 (the value taken as 7 when it is above 7), in pixels; in text of 8
+// dots by its bits 2..0, in dots; and in text of 9 dots by the value plus 1, in dots (0 for values from 8). With
+// attribute register 10h bit 5 set, the panning is 0 from the split to the end of the frame. In text (attribute
+// register 10h bit 0 clear) planes 0 and 1 give the character and attribute at the address and plane 2 the font, 32
+// bytes a character, in the character map that attribute bit 3 selects (sequencer register 3); a 9th dot is the
+// background, or for characters C0h-DFh with attribute register 10h bit 2 set the 8th dot again; with bit 3 set,
 // attribute bit 7 blinks the foreground every 16 frames. In graphics the four planes' bytes at the address are 8 pixels
-// of 4 bits (plane 0 the lowest bit), or with attribute register 10h bit 6 set (8-bit colour), 4 pixels of 8 bits,
-// plane 0's byte the first. A 4-bit pixel, masked by the colour plane enable (attribute register 12h), picks a palette
-// register; its 6 bits, with bits 7..6 (and with attribute register 10h bit 7, bits 5..4) from the colour select
-// (register 14h), are the DAC's index. An 8-bit pixel is the DAC's index as it is (the palette registers are not
-// applied to it). The index, ANDed with the pixel mask, picks a DAC entry, whose 6-bit red, green and blue are shown as
-// 8 bits each (the 6 bits, then their top 2).
+// of 4 bits (plane 0 the lowest bit), or with graphics register 5 bit 5 set (the shift register interleave, as CGA's
+// modes 4 and 5 use it) 8 pixels of 4 bits whose bits 1..0 are 2 bits of plane 0's byte for the first four and of plane
+// 1's for the last four, from the top, and whose bits 3..2 are those of planes 2 and 3 likewise, or with attribute
+// register 10h bit 6 set (8-bit colour), 4 pixels of 8 bits, plane 0's byte the first. A 4-bit pixel, masked by the
+// colour plane enable (attribute register 12h), picks a palette register; its 6 bits, with bits 7..6 (and with
+// attribute register 10h bit 7, bits 5..4) from the colour select (register 14h), are the DAC's index. An 8-bit pixel
+// is the DAC's index as it is (the palette registers are not applied to it). The index, ANDed with the pixel mask,
+// picks a DAC entry, whose 6-bit red, green and blue are shown as 8 bits each (the 6 bits, then their top 2).
 //
 // `screen` holds the picture as its pixels are in memory: one column a pixel (each 4-bit pixel is two dots wide where
 // the dot clock is halved, and each 8-bit pixel two dots wide, as the display shows them) and one row a line that
@@ -74,10 +76,9 @@
 // the same height), so a pixel is 4 x rows wide for 3 x columns tall: 320 x 200 at 5:6 and 640 x 480 square, as
 // Wikipedia's articles "Video Graphics Array" and "Mode 13h" give them. They hold the sizes of the frame last drawn.
 //
-// Not described yet: the monochrome addresses (3B4h, 3B5h, 3BAh), the cursor, the CGA-compatible graphics shifts
-// (graphics register 5 bit 5: modes 4 to 6), the half pixel (one dot) of an odd horizontal panning in 256 colours, the
-// count-by-2 and count-by-4 modes, the light pen, input status 0's switch sense, and the time a line's change takes
-// inside a line.
+// Not described yet: the monochrome addresses (3B4h, 3B5h, 3BAh), the cursor, the half pixel (one dot) of an odd
+// horizontal panning in 256 colours, the count-by-2 and count-by-4 modes, the light pen, input status 0's switch sense,
+// and the time a line's change takes inside a line.
 
 component vga {
   in addr: u20;
@@ -417,17 +418,16 @@ component vga {
   // The memory address of character clock c of a row, from the CRT controller's address and its address mode.
   fn address(ma: u16, scan: u5) -> u16 {
     var m: u16 = ma;
+    if crtc[20][6] == 1 {
+      m = cat(ma[13:0], ma[13:12]);
+    } else if crtc[23][6] == 0 {
+      m = cat(ma[14:0], crtc[23][5] == 1 ? ma[15] : ma[13]);
+    }
     if crtc[23][0] == 0 {
       m = cat(m[15:14], scan[0], m[12:0]);
     }
     if crtc[23][1] == 0 {
       m = cat(m[15], scan[1], m[13:0]);
-    }
-    if crtc[20][6] == 1 {
-      return cat(m[13:0], m[13:12]);
-    }
-    if crtc[23][6] == 0 {
-      return cat(m[14:0], crtc[23][5] == 1 ? m[15] : m[13]);
     }
     return m;
   }
@@ -493,7 +493,13 @@ component vga {
             let o: u12 = zext(c, 12) * 8;
             for k: u4 in 0..8 {
               let b: u3 = 7 - k[2:0];
-              let v: u4 = cat((p3 >> b)[0], (p2 >> b)[0], (p1 >> b)[0], (p0 >> b)[0]);
+              // With the shift register interleave (graphics register 5 bit 5), pixels of 2 bits: four from plane 0
+              // (bits 1..0) and plane 2 (bits 3..2), then four from planes 1 and 3, each the next 2 bits from the top.
+              let lo: u8 = k < 4 ? p0 : p1;
+              let hi: u8 = k < 4 ? p2 : p3;
+              let t: u3 = 6 - cat(k[1:0], 1'b0);
+              let v: u4 = gc[5][5] == 1 ? cat((hi >> t)[1:0], (lo >> t)[1:0])
+                : cat((p3 >> b)[0], (p2 >> b)[0], (p1 >> b)[0], (p0 >> b)[0]);
               put(base, o + zext(k, 12), pan, ncols, colour(index16(v)));
             }
           }
