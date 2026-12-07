@@ -4,7 +4,8 @@
 // Source: the IBM Enhanced Graphics Adapter technical reference (1984). One tick is one clock of the IBM PC's
 // processor (4.77 MHz): three dots of 14.318 MHz. The display is driven as for the IBM Color Display, at 200 lines:
 // 304 ticks a line, 262 lines a frame, lines 0 to 199 shown, each drawn one cell of 8 dots in each of the line's
-// first 80 ticks from the planes and registers as they are then; `screen` is 640 x 200 pixels.
+// first 82 ticks (the 80 of the picture and 2 that panning brings in) from the planes and registers as they are then;
+// `screen` is 640 x 200 pixels.
 //
 // The slot: `addr`, `data` and the strobes `ior`, `iow`, `memr`, `memw` are the bus's; `hit` says that the card
 // answers the access on the bus, with `dout`. Ports (colour addresses): 3C0h the attribute controller (index then
@@ -22,17 +23,24 @@
 // four latches; read mode 0 gives the latch of the plane that graphics register 4 selects, and mode 1 a 1 for each
 // pixel whose colour, in the planes that graphics register 7 counts, is that of graphics register 2.
 //
-// The display: in graphics (graphics register 6 bit 0), each pixel's four plane bits, masked by the colour plane
-// enable, pick a palette register; in text, planes 0 and 1 give the character and attribute and plane 2 the font, 32
-// bytes a character, 8 lines a row. A row is the CRT controller's offset register times 2 bytes in graphics, and
-// times 2 characters in text; the start address is
-// its registers 0Ch, 0Dh; with sequencer register 1 bit 3 set, each pixel is two dots wide. At 200 lines a palette
-// register's bits 0, 1, 2 and 4 are blue, green, red and intensity, as the Color Display shows them (dark yellow as
-// brown).
+// The display: the CRT controller counts rows. At the start of line 0 the row's address is the start address
+// (registers 0Ch, 0Dh) and the row scan is the preset row scan (register 8 bits 4..0). After each shown line, a row scan
+// equal to register 9 bits 4..0 (the scan lines of a row less one) becomes 0 and the row's address moves on by twice
+// the offset (register 13h); any other row scan moves on by 1 (of 5 bits). Then when the next line is the line compare
+// (register 18h and register 7 bit 4) plus 1, the row's address and the row scan become 0 (the split screen). Each
+// character clock of a line reads one address, the row's address plus the character: in graphics (graphics register 6
+// bit 0) that offset of the planes, whose bits are 8 pixels; each pixel's four plane bits, masked by the colour plane
+// enable, pick a palette register. In text, the address times 2, the offset of the character and its attribute in
+// planes 0 and 1, and plane 2 the font, 32 bytes a character, its line the row scan. With sequencer register 1 bit 3
+// set, each pixel is two dots wide, a character clock 16 dots. Horizontal panning (attribute register 13h, as the
+// frame begins) moves the picture to the left by the value, in pixels, bringing in those of the characters after the
+// line's last. At 200 lines a palette register's bits 0, 1, 2 and 4 are blue, green, red and intensity, as the Color
+// Display shows them (dark yellow as brown).
 //
 // Not described yet: the 350-line modes (and the Enhanced Color Display's 64 colours), the light pen, the cursor's
-// shape, the CRT controller's timing registers, horizontal panning, splitting the screen, the monochrome addresses,
-// and the 64 and 128 KiB cards.
+// shape, the CRT controller's timing registers and its address modes (word mode's wrap, the CGA interleave of
+// register 17h bits 0 and 1, the byte panning of register 8 bits 6..5), horizontal panning by values from 8, the
+// monochrome addresses, and the 64 and 128 KiB cards.
 
 component ega(SWITCHES: u4 = 0x9) {
   in addr: u20;
@@ -68,6 +76,9 @@ component ega(SWITCHES: u4 = 0x9) {
   reg x: u9;
   reg y: u9;
   reg frames: u5;
+  reg row_ma: u16;         // the CRT controller's address of this line's row
+  reg row_scan: u5;        // and its row scan
+  reg pan: u4;             // this frame's horizontal panning, in dots
   reg iow_last: u1;
   reg ior_last: u1;
   reg memw_last: u1;
@@ -222,42 +233,46 @@ component ega(SWITCHES: u4 = 0x9) {
     return RGBI[cat(pal[4], pal[2], pal[1], pal[0])];
   }
 
-  // The 8 dots of cell c (0 to 79) of line y.
+  // The 8 dots of cell c (0 to 81) of line y, each put `pan` dots to the left of its place where that is inside the
+  // line's 640.
+  proc put(c: u7, k: u4, v: u24) {
+    let d: u10 = zext(c, 10) * 8 + zext(k, 10);
+    if d >= zext(pan, 10) && d - zext(pan, 10) < 640 {
+      screen[zext(y, 17) * 640 + zext(d - zext(pan, 10), 17)] = v;
+    }
+  }
+
   proc cell(c: u7) {
-    let out_at: u17 = zext(y, 17) * 640 + zext(c, 17) * 8;
     if display_on == 0 {
       for k: u4 in 0..8 {
-        screen[out_at + zext(k, 17)] = 0;
+        put(c, k, 0);
       }
       return;
     }
-    let start: u16 = cat(crtc[12], crtc[13]);
-    let row_bytes: u16 = zext(crtc[19], 16) << 1;
     let wide: u1 = seq[1][3];
+    // The address that the cell's character clock reads.
+    let clock: u16 = row_ma + (wide == 1 ? zext(c >> 1, 16) : zext(c, 16));
     if gc[6][0] == 1 {
-      let byte: u16 = start + zext(y, 16) * row_bytes + (wide == 1 ? zext(c >> 1, 16) : zext(c, 16));
       let enable: u4 = attr[18][3:0];
       for k: u4 in 0..8 {
         let dot: u3 = wide == 1 ? cat(c[0], k[2:1]) : k[2:0];
         let b: u3 = 7 - dot;
-        let ci: u4 = cat((plane(3, byte) >> b)[0], (plane(2, byte) >> b)[0], (plane(1, byte) >> b)[0], (plane(0, byte) >> b)[0]) & enable;
-        screen[out_at + zext(k, 17)] = colour(ci);
+        let ci: u4 = cat((plane(3, clock) >> b)[0], (plane(2, clock) >> b)[0], (plane(1, clock) >> b)[0], (plane(0, clock) >> b)[0]) & enable;
+        put(c, k, colour(ci));
       }
       return;
     }
-    // Text: 8 lines a row; the character and attribute at the same offset of planes 0 and 1.
-    let col: u7 = wide == 1 ? c >> 1 : c;
-    // In text the controller counts words, a character and its attribute: a row is the offset times 2 characters.
-    let at: u16 = (start + zext(y[8:3], 16) * row_bytes + zext(col, 16)) << 1;
+    // Text: the character and attribute at the same offset of planes 0 and 1.
+    let at: u16 = clock << 1;
     let ch: u8 = plane(0, at);
     let a: u8 = plane(1, at);
-    let bits: u8 = plane(2, cat(3'b000, ch, 2'b00, y[2:0]));
+    let bits: u8 = plane(2, cat(3'b000, ch, row_scan));
     let fg: u24 = colour(a[3:0]);
     let bg: u24 = colour(attr[16][3] == 1 ? zext(a[6:4], 4) : a[7:4]);
     let shown: u8 = attr[16][3] == 1 && a[7] == 1 && frames[4] == 1 ? 0 : bits;
     for k: u4 in 0..8 {
       let dot: u3 = wide == 1 ? cat(c[0], k[2:1]) : k[2:0];
-      screen[out_at + zext(k, 17)] = (shown >> (7 - dot))[0] == 1 ? fg : bg;
+      put(c, k, (shown >> (7 - dot))[0] == 1 ? fg : bg);
     }
   }
 
@@ -287,10 +302,27 @@ component ega(SWITCHES: u4 = 0x9) {
     ior_last = ior;
     memw_last = memw;
     memr_last = memr;
-    if y < 200 && x < 80 {
+    if x == 0 && y == 0 {
+      row_ma = cat(crtc[12], crtc[13]);
+      row_scan = crtc[8][4:0];
+      pan = cat(1'b0, attr[19][2:0]) << seq[1][3];
+    }
+    if y < 200 && x < 82 {
       cell(x[6:0]);
     }
     if x == 303 {
+      if y < 200 {
+        if row_scan == crtc[9][4:0] {
+          row_scan = 0;
+          row_ma = row_ma + (zext(crtc[19], 16) << 1);
+        } else {
+          row_scan = row_scan + 1;
+        }
+      }
+      if y == cat(crtc[7][4], crtc[24]) {
+        row_ma = 0;
+        row_scan = 0;
+      }
       x = 0;
       if y == 261 {
         y = 0;

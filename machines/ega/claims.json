@@ -5,7 +5,7 @@
     {
       "id": "matches-86box-ega",
       "subject": "ega",
-      "statement": "On the compiled tier (src/compile.ts), each of the 14 runs of checks/ega-86box.ts gives exactly the frame that 86Box's EGA draws for them, each of its 200 lines of 640 dots in the colour of each dot among the Color Display's 16: 320 x 200 and 640 x 200 in 16 colours, with the default palette and others, with two colour planes enabled, from start address 0123h, and with rows of 64 bytes; the graphics controller's write mode 0 with set/reset, rotation and XOR with the latches, write mode 2 through the bit mask with AND, write mode 1, read mode 1, and the sequencer's map mask; 80 and 40 columns of text with the font in plane 2, with the default palette and another; and 640 x 200 with the display off. Each run sets the card's registers for a 200-line mode as IBM's BIOS sets them for the Color Display, writes its planes through the card's slot, and draws a frame; the cursor and blinking characters are not compared. The EGA's other tiers agree with the compiled tier by its tier agreement claim (checks/tiers.ts).",
+      "statement": "On the compiled tier (src/compile.ts), each of the 22 runs of checks/ega-86box.ts gives exactly the frame that 86Box's EGA draws for them, each of its 200 lines of 640 dots in the colour of each dot among the Color Display's 16: 320 x 200 and 640 x 200 in 16 colours, with the default palette and others, with two colour planes enabled, from start address 0123h, and with rows of 64 bytes; the graphics controller's write mode 0 with set/reset, rotation and XOR with the latches, write mode 2 through the bit mask with AND, write mode 1, read mode 1, and the sequencer's map mask; 80 and 40 columns of text with the font in plane 2, with the default palette and another; the CRT controller's row counters, with rows of 3 and 11 lines, the preset row scan (in text, and in graphics past its rows' last scan line), and the split screen of the line compare, in graphics and in text; horizontal panning in 320 x 200, 640 x 200 and 80 and 40 columns of text; and 640 x 200 with the display off. Each run sets the card's registers for a 200-line mode as IBM's BIOS sets them for the Color Display, writes its planes through the card's slot, and draws a frame; the cursor and blinking characters are not compared. The EGA's other tiers agree with the compiled tier by its tier agreement claim (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "86Box's EGA (src/video/vid_ega.c and src/video/vid_ega_render.c), driven by test/ega-86box-oracle.c",
@@ -21,8 +21,8 @@
       "check": "ega-86box",
       "expect": {
         "unit": "run",
-        "total": 14,
-        "passing": 14
+        "total": 22,
+        "passing": 22
       }
     },
     {

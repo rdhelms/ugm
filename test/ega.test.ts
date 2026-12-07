@@ -34,7 +34,7 @@ function card() {
   const mode0d = () => {
     reg(1, 0x0B, 0x3C4); reg(2, 0x0F, 0x3C4); reg(4, 0x06, 0x3C4);
     reg(5, 0x00, 0x3CE); reg(6, 0x05, 0x3CE); reg(7, 0x0F, 0x3CE); reg(8, 0xFF, 0x3CE);
-    reg(19, 20, 0x3D4); reg(12, 0, 0x3D4); reg(13, 0, 0x3D4);
+    reg(19, 20, 0x3D4); reg(12, 0, 0x3D4); reg(13, 0, 0x3D4); reg(24, 0xFF, 0x3D4);
     inp(0x3DA);
     [0, 1, 2, 3, 4, 5, 6, 7, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17].forEach((v, i) => { out(0x3C0, i); out(0x3C0, v); });
     out(0x3C0, 0x10); out(0x3C0, 0x01);
@@ -87,6 +87,8 @@ test('the EGA shows 80-column text from planes 0 and 1 with the font in plane 2'
   c.reg(1, 0x01, 0x3C4); c.reg(4, 0x02, 0x3C4); // odd/even
   c.reg(5, 0x10, 0x3CE); c.reg(6, 0x0E, 0x3CE); // text, B8000h
   c.reg(19, 40, 0x3D4); // 80 characters a row
+  c.reg(9, 7, 0x3D4); // 8 lines a row
+  c.reg(24, 0xFF, 0x3D4); // the line compare past the picture: no split
   c.inp(0x3DA);
   for (let i = 0; i < 16; i++) { c.out(0x3C0, i); c.out(0x3C0, i < 8 ? i : i + 8); }
   c.out(0x3C0, 0x10); c.out(0x3C0, 0x00);
@@ -98,7 +100,7 @@ test('the EGA shows 80-column text from planes 0 and 1 with the font in plane 2'
   c.reg(4, 0x02, 0x3C4); c.reg(2, 0x03, 0x3C4); c.reg(5, 0x10, 0x3CE);
   c.poke(0xB8000, 1); // character 1
   c.poke(0xB8001, 0x1E); // yellow on blue
-  c.s.run(FRAME);
+  c.s.run(2 * FRAME); // a whole frame from its start, whose row counters began with these registers
   assert.equal(c.pixel(0, 0), 0xFFFF55);
   assert.equal(c.pixel(7, 0), 0xFFFF55);
   assert.equal(c.pixel(0, 1), 0x0000AA, 'line 1 of the glyph is empty: the background');

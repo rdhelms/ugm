@@ -71,6 +71,9 @@ const PALETTE = [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x10, 0x11, 0x1
 export const out = (port: number, value: number): Command => ({ out: port, value });
 export const reg = (port: number, index: number, value: number): Command[] => [out(port, index), out(port + 1, value)];
 
+// Horizontal panning (attribute register 13h) by `v`, the display left on.
+const panning = (v: number): Command[] => [{ in: 0x3DA }, out(0x3C0, 0x33), out(0x3C0, v)];
+
 // The commands that set a mode, with a palette and changes to the CRT controller's registers.
 function setMode(m: Mode, palette = PALETTE, crtc: Record<number, number> = {}): Command[] {
   return [
@@ -91,11 +94,11 @@ function setMode(m: Mode, palette = PALETTE, crtc: Record<number, number> = {}):
 const planes = (data: number[][]): Command[] => data.flatMap((b, p) => [...reg(0x3C4, 2, 1 << p), { at: 0xA0000, bytes: b }]).concat(reg(0x3C4, 2, 0x0F));
 
 // The font in plane 2, 32 bytes a character, then characters and attributes at B8000h (odd/even).
-function text(m: Mode, font: Uint8Array, seed: number, palette = PALETTE): Command[] {
+function text(m: Mode, font: Uint8Array, seed: number, palette = PALETTE, crtc: Record<number, number> = {}): Command[] {
   const glyphsInPlane2: number[] = [];
   for (let c = 0; c < 256; c++) for (let r = 0; r < 32; r++) glyphsInPlane2.push(r < 8 ? font[c * 8 + r] : 0);
   return [
-    ...setMode(m, palette),
+    ...setMode(m, palette, crtc),
     ...reg(0x3C4, 4, 0x06), ...reg(0x3C4, 2, 0x04), ...reg(0x3CE, 5, 0x00), ...reg(0x3CE, 6, 0x04),
     { at: 0xA0000, bytes: glyphsInPlane2 },
     ...reg(0x3C4, 4, m.seq[3]), ...reg(0x3C4, 2, m.seq[1]), ...reg(0x3CE, 5, m.gc[5]), ...reg(0x3CE, 6, m.gc[6]),
@@ -136,6 +139,14 @@ export function runs(font: Uint8Array): [string, Command[]][] {
     ['80 columns of text', text(MODE_3, font, 11)],
     ['40 columns of text', text(MODE_1, font, 12)],
     ['80 columns of text with a palette of other colours', text(MODE_3, font, 13, bytes(13, 16, 0x3F))],
+    ['mode 0Eh split after line 99, from start address 2000h', [...setMode(MODE_0E, PALETTE, { 0x07: 0x01, 0x0C: 0x20, 0x18: 99 }), ...planes(fill(15, 16384))]],
+    ['mode 0Dh with rows of 3 lines from row scan 1, split after line 160', [...setMode(MODE_0D, PALETTE, { 0x08: 0x01, 0x07: 0x01, 0x09: 0x02, 0x18: 160 }), ...planes(fill(16, 8000))]],
+    ['mode 0Dh from row scan 5, past the last scan line of its rows', [...setMode(MODE_0D, PALETTE, { 0x08: 0x05 }), ...planes(fill(17, 8000))]],
+    ['mode 0Eh panned by 5 pixels', [...setMode(MODE_0E), ...planes(fill(18, 16384)), ...panning(0x05)]],
+    ['mode 0Dh panned by 3 pixels, split after line 42', [...setMode(MODE_0D, PALETTE, { 0x07: 0x01, 0x18: 42 }), ...planes(fill(19, 8192)), ...panning(0x03)]],
+    ['80 columns of text from row scan 3, split after line 123, from start address 0050h', text(MODE_3, font, 20, PALETTE, { 0x07: 0x01, 0x08: 0x03, 0x0D: 0x50, 0x18: 123 })],
+    ['80 columns of text in rows of 11 lines, panned by 7 dots', [...text(MODE_3, font, 21, PALETTE, { 0x09: 0x0A }), ...panning(0x07)]],
+    ['40 columns of text panned by 2 pixels', [...text(MODE_1, font, 22), ...panning(0x02)]],
     ['mode 0Eh with the display off', [...setMode(MODE_0E), ...planes(fill(14, 16000)), { in: 0x3DA }, out(0x3C0, 0x00)]],
   ];
 }
@@ -155,6 +166,14 @@ export const BOX86_SAW: string[] = [
   '5e9f2c9cfde42fcfb2f195643fee4cfcf76294abe392a897c758791ae9f34723',
   'a8ceafa9858f626adfb192ef9172acbe482efbefc49a95896b7969f988c69b7b',
   '32fa547598887f1fce4cd49314f7b0e47cdec06d433c9132f502e53eb3e3a222',
+  '795563f20d65acfd6eb42304d78c6c15df77d4f5329de5ee06e671f68281ac13',
+  '521871d40db81c60298aab3dea1a542ea6f8eb820272cf3b82f36c6a7852f8d8',
+  '5c52efdd54126ecb6e440b1e18716cdd40e00b7a114a6d6028f8175f50a415e0',
+  '21e74a48a941be6908825f0a42c89b84658bc2afa08ba444cd610797220fb405',
+  'c09c2d90e64bec006fc7362ac2d992a0e7247e36f2cb0c47bc5ea8fc1148d711',
+  '1f8aa6c33f10e9bad9237d6f9677e15cafa221e7327d1a331ed83bca5bb73a4e',
+  '0aa01f792726de3fab9d182be99865a3637b280e921554d0dcd881b31fd3885b',
+  'b5cfdcafc0798c558399d772c79921c8cf7730536b0f2bb5e780fe44f9a3590d',
   'c4a1ad4f9dfb357fe6949978b1d1808b9b104214b3477b5f495d1edb7130d11d',
 ];
 
