@@ -13,11 +13,13 @@
 //
 // Commands (bits 4..0 of the first byte; bit 7 MT continues a read or write on head 1): 03h SPECIFY, 04h SENSE
 // DRIVE STATUS, 05h WRITE DATA, 06h READ DATA, 07h RECALIBRATE, 08h SENSE INTERRUPT STATUS, 0Ah READ ID, 0Dh FORMAT
-// TRACK, 0Fh SEEK. Any other is invalid: its result is ST0 = 80h. Data moves by DMA: `drq` asks for a transfer of the
+// TRACK, 0Fh SEEK; SPECIFY, SENSE DRIVE STATUS, RECALIBRATE, SENSE INTERRUPT STATUS and SEEK only with bits 7..5 0.
+// Any other first byte is invalid: its result is ST0 = 80h. Data moves by DMA: `drq` asks for a transfer of the
 // next byte; during `dack` the controller drives the byte read on `dout`, or takes the byte written from `din` while
 // `dma_wr` is 1; each byte is done as `dack` falls, and the next is asked for 153 ticks after (32 us, a double-density
-// disk's rate). `tc` (the DMA's terminal count), seen during `dack`, ends a transfer at the end of its sector. Seeking takes 4,772 ticks
-// (1 ms) a cylinder. When a seek, a recalibration, or the end of a reset is done, or a command reaches its result
+// disk's rate). `tc` (the DMA's terminal count), seen during `dack`, ends a transfer at the end of its sector: no
+// more bytes are asked for, and a write fills the rest of the sector with 0. Seeking takes 4,772 ticks (1 ms) a
+// cylinder. When a seek, a recalibration, or the end of a reset is done, or a command reaches its result
 // phase, the controller asks for an interrupt (`irq`, with DMA and interrupt enabled) until SENSE INTERRUPT STATUS or
 // the reading of the result. After a reset it holds a ready change of each of the four drives (ST0 C0h to C3h), each
 // given by a SENSE INTERRUPT STATUS; the first ends the interrupt.
@@ -109,6 +111,16 @@ component upd765 {
     dout = dack == 1 ? disk_byte(xd, at) : (a == 4 ? msr : (a == 5 && phase == RESULT ? res[ires] : 8'hFF));
   }
 
+  // The command that a first byte names (bits 4..0), or 0 if it names none: SPECIFY, SENSE DRIVE STATUS,
+  // RECALIBRATE, SENSE INTERRUPT STATUS and SEEK have no option bits, so any other value of bits 7..5 is invalid.
+  fn command(x: u8) -> u5 {
+    if x == 0x03 || x == 0x04 || x == 0x07 || x == 0x08 || x == 0x0F {
+      return x[4:0];
+    }
+    let c: u5 = x[4:0];
+    return c == 0x05 || c == 0x06 || c == 0x0A || c == 0x0D ? c : 0;
+  }
+
   fn args(c: u5) -> u4 {
     match c {
       0x03 => { return 3; }
@@ -145,7 +157,7 @@ component upd765 {
 
   // Runs a command whose bytes are all in `cmd`.
   proc run() {
-    let c: u5 = cmd[0][4:0];
+    let c: u5 = command(cmd[0]);
     let d: u1 = cmd[1][0];
     if c == 0x03 {
       phase = IDLE;
@@ -173,7 +185,7 @@ component upd765 {
         nres = 1;
       } else {
         res[0] = int_st0[k[1:0]];
-        res[1] = pcn[k[0]];
+        res[1] = k[2:1] == 0 ? pcn[k[0]] : 8'h00; // drives 2 and 3 are absent, and never seek
         int_due[k[1:0]] = 0;
         nres = 2;
       }
@@ -228,7 +240,7 @@ component upd765 {
     if phase == IDLE {
       cmd[0] = x;
       ncmd = 1;
-      need = args(x[4:0]);
+      need = args(command(x));
       phase = COMMAND;
       if need == 1 {
         run();
@@ -312,8 +324,11 @@ component upd765 {
         if xmt == 1 && xh == 0 {
           xh = 1;
         } else {
+          // The next cylinder, on head 0 after MT's head 1, and on the same head without MT.
           xc = xc + 1;
-          xh = 0;
+          if xmt == 1 {
+            xh = 0;
+          }
         }
       } else {
         xr = xr + 1;
@@ -388,7 +403,14 @@ component upd765 {
         byte_done();
       } else if asking == 0 && dack == 0 {
         if wait == 0 {
-          asking = 1;
+          if ending == 1 && xformat == 0 {
+            // After the terminal count no more bytes are asked for: the sector goes on to its end, a write
+            // filling it with 0.
+            byte_in = 0;
+            byte_done();
+          } else {
+            asking = 1;
+          }
         } else {
           wait = wait - 1;
         }

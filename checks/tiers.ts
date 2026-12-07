@@ -32,6 +32,7 @@ import { FILES as z80Files } from './z80-singlestep.ts';
 import { FILES as sn76489Files } from './sn76489-mame.ts';
 import { FILES as ay38910Files, FILES_YM as ym2149Files } from './ay38910-mame.ts';
 import { FILES as i8237Files } from './i8237-mame.ts';
+import { FILES as upd765Files } from './upd765-mame.ts';
 import { FILES as serialmouseFiles } from './serialmouse-mame.ts';
 import { FILES as ataFiles } from './ata-mame.ts';
 import { FILES as tms9918Files } from './tms9918-mame.ts';
@@ -231,6 +232,7 @@ export const sn76489Tiers = tierAgreement('sn76489-tiers', 'sn76489', sn76489Fil
 export const ay38910Tiers = tierAgreement('ay38910-tiers', 'ay38910', ay38910Files, ['ay38910']);
 export const ym2149Tiers = tierAgreement('ym2149-tiers', 'ym2149', ym2149Files, ['ym2149']);
 export const i8237Tiers = tierAgreement('i8237-tiers', 'i8237', i8237Files, ['i8237']);
+export const upd765Tiers = tierAgreement('upd765-tiers', 'upd765', upd765Files, ['upd765']);
 export const serialmouseTiers = tierAgreement('serialmouse-tiers', 'serialmouse', serialmouseFiles, ['ms_serial_mouse']);
 export const ataTiers = tierAgreement('ata-tiers', 'ata', ataFiles, ['ata_disk']);
 export const tms9918Tiers = tierAgreement('tms9918-tiers', 'tms9918', tms9918Files, ['tms9918']);

@@ -1,5 +1,52 @@
 {
   "machine": "upd765",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "matches-mame-pc-fdc",
+      "subject": "upd765",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 16 runs of checks/upd765-mame.ts (the controller reset by the digital output register and its four ready interrupts; SPECIFY; SENSE DRIVE STATUS; SENSE INTERRUPT STATUS with and without an interrupt owed; invalid commands, among them first bytes whose bits 7..5 SPECIFY, SENSE DRIVE STATUS, RECALIBRATE, SENSE INTERRUPT STATUS and SEEK do not allow; RECALIBRATE and SEEK on both drives; READ DATA and WRITE DATA of one sector and of several, with and without MT, ended by the DMA's terminal count at the end of a sector, and READ DATA ended by it within a sector; READ DATA of a sector number beyond the track and of a cylinder the head is not on; READ ID; FORMAT TRACK and the track read back; the interrupt held while the digital output register disables it; and random work on both drives, each run beginning with a reset, its interrupts sensed, and SPECIFY) give the same result bytes, the same bytes moved by DMA from the controller, the same main status register at each read, and the same interrupts at each wait, in the same order, as MAME's upd765a_device inside MAME's pc_fdc_xt_device gives for them, reading disks of 80 cylinders, 2 heads and 9 sectors of 512 bytes recorded in MFM by test/upd765-oracle/imagedev/floppy.h. Not compared: when anything happens; READ ID's sector number; FORMAT TRACK's cylinder, head and sector numbers; the head bit of ST0 after a read or write with MT. Not in the runs: a read or write that reaches the end of the track without the terminal count, a write ended by the terminal count within a sector, the commands that the description does not describe, FM recording, other sector sizes, transfers without DMA, and commands given while the controller is held in reset. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's IBM PC floppy disk controller (src/devices/machine/upd765.cpp, fdc_pll.cpp and pc_fdc.cpp), driven by test/upd765-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/upd765.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's upd765.cpp, fdc_pll.cpp and pc_fdc.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/upd765.cpp"
+        }
+      },
+      "check": "upd765-mame",
+      "expect": {
+        "unit": "run",
+        "total": 16,
+        "passing": 16
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "upd765",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), upd765 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that upd765 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs upd765).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "upd765-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
 }

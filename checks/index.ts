@@ -1,7 +1,7 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
 import type { Check } from '../src/evidence.ts';
-import { ay38910Tiers, ym2149Tiers, i8237Tiers, i8088Tiers, m68000Tiers, mos6502Tiers, sm83Tiers, z80Tiers, sn76489Tiers, tms9918Tiers, sega315_5124Tiers, ym3812Tiers, ym2151Tiers, ym2612Tiers, nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, atari2600Tiers, dpcTiers, mos6532Tiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers, agiTiers, serialmouseTiers, ataTiers, cgaTiers, egaTiers, vgaTiers } from './tiers.ts';
+import { ay38910Tiers, ym2149Tiers, i8237Tiers, upd765Tiers, i8088Tiers, m68000Tiers, mos6502Tiers, sm83Tiers, z80Tiers, sn76489Tiers, tms9918Tiers, sega315_5124Tiers, ym3812Tiers, ym2151Tiers, ym2612Tiers, nesTiers, dmgTiers, cgbTiers, ibmpcTiers, masterSystemTiers, msxTiers, gameGearTiers, sg1000Tiers, postbotTiers, tabletennisTiers, tiaTiers, atari2600Tiers, dpcTiers, mos6532Tiers, uxnTiers, zmachineTiers, zx48Tiers, adlibTiers, soundblasterTiers, agiTiers, serialmouseTiers, ataTiers, cgaTiers, egaTiers, vgaTiers } from './tiers.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
 import { mos6502IsaSingleStep, mos6502SingleStep, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
@@ -40,6 +40,7 @@ import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachin
 import { sn76489Mame } from './sn76489-mame.ts';
 import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
+import { upd765Mame } from './upd765-mame.ts';
 import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
 import { tms9918Mame } from './tms9918-mame.ts';
@@ -53,6 +54,7 @@ export const CHECKS: Check[] = [
   ay38910Mame, ay38910Tiers,
   ym2149Mame, ym2149Tiers,
   i8237Mame, i8237Tiers,
+  upd765Mame, upd765Tiers,
   serialmouseMame, serialmouseTiers,
   ataMame, ataTiers,
   tms9918Mame, tms9918Tiers,
