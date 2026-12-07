@@ -212,7 +212,7 @@ function startSession(from: SaveState | null): void {
 const tick = (): number => tickBase + (session ? session.tick : 0);
 
 function status(): void {
-  send({ t: 'status', tick: tick(), running, ticksPerSecond: measured.rate });
+  send({ t: 'status', tick: tick(), running, advancing: running || stepping !== null, ticksPerSecond: measured.rate });
 }
 
 // Runs `ticks` ticks and sends the newest frame of each video output, the samples of each audio output, and any
@@ -399,16 +399,22 @@ function replayed(): void {
   send({ t: 'replayed', end: r.end, tick: tick(), hash: session!.hash() });
 }
 
+// Stops running or stepping, and says so in a status.
 function pause(): void {
+  halt();
+  if (session) {
+    checkSave();
+    status();
+  }
+}
+
+// Stops running or stepping without a status, for a caller that goes on to advance the machine at once.
+function halt(): void {
   running = false;
   stepping = null;
   if (timer !== null) clearTimeout(timer);
   timer = null;
   measured.rate = 0;
-  if (session) {
-    checkSave();
-    status();
-  }
 }
 
 function snapshot(): SaveState {
@@ -472,7 +478,9 @@ function view(memory: string | null, from: number, count: number): StateView {
   // Registers, then memories (only the window shown of each), then host inputs (state.ts).
   const slot = d.mems.findIndex((x) => x.path === memory);
   const start = slot < 0 ? 0 : Math.max(0, Math.min(from, d.mems[slot].size - 1));
-  const values = decodeState(d, s.snapshot().state, { from: start, count });
+  // One encoding of the state gives both its values and its hash (Session.hash hashes the same encoding).
+  const state = s.snapshot().state;
+  const values = decodeState(d, state, { from: start, count });
   // Signals are not state. The last tick settled them before its clock phase changed the state, so they are
   // settled again here, from the state shown. Settling writes only signals, and the next tick settles first.
   s.machine.settle();
@@ -481,7 +489,7 @@ function view(memory: string | null, from: number, count: number): StateView {
   if (slot >= 0) window = { path: d.mems[slot].path, width: d.mems[slot].width, from: start, values: values[d.regs.length + slot] };
   return {
     tick: tick(),
-    hash: s.hash(),
+    hash: sha256(state),
     regs: d.regs.map((r, i) => ({ path: r.path, width: r.width, value: values[i][0] })),
     inputs: d.host.inputs.map((x, i) => ({ path: d.signals[x].path, width: d.signals[x].width, value: values[d.regs.length + d.mems.length + i][0] })),
     signals: d.signals.map((_, i) => i).filter((i) => d.signals[i].role !== 'input').map(sig),
@@ -568,7 +576,7 @@ async function handle(m: ToRunner): Promise<void> {
       case 'pause':
         return pause();
       case 'step':
-        pause();
+        halt();
         if (m.untilFrame) {
           advance(m.ticks, true, false);
           checkSave();

@@ -442,6 +442,8 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       return;
     }
     case 'status':
+      advancing = m.advancing;
+      el('status').dataset.advancing = String(m.advancing);
       return renderStatus(m.tick, m.running, m.ticksPerSecond);
     case 'save':
       if (opened) void keepWritten(opened, m.name, m.bytes).then(renderContent);
@@ -1065,13 +1067,25 @@ const hex = (v: bigint, width: number) => v.toString(16).padStart(Math.ceil(widt
 const MEM_ROWS = 16;
 const MEM_COLUMNS = 16;
 
-// At most one view is asked for at a time: a request made while one is out is made when that one comes back (or the
-// worker answers it with an error), so that a page that renders views more slowly than the worker sends its status
-// renders the newest state once, not every state it fell behind.
+// A view costs the worker a snapshot and a hash of the whole state, which for a machine with disks is many
+// megabytes, and the worker sends its status after each turn of ticks (runner.ts, BUDGET_MS), far more often than a
+// person can read. So a view is asked for only while the state panel is open, and at most one at a time. While the
+// machine advances, a view is asked for at most once per VIEW_MS, and no sooner after the last one came back than
+// VIEW_SHARE times as long as it took, so that views take at most 1 / (VIEW_SHARE + 1) of the worker's time. A
+// request made sooner, or while one is out, is made once it may be, so that the panel always comes to show the
+// newest state, once, not every state in between; at rest, the machine waits for nothing, and the view is asked for
+// at once.
+const VIEW_MS = 250;
+const VIEW_SHARE = 9;
+let advancing = false; // from the worker's last status
 let viewOut = false;
 let viewAgain = false;
+let viewAt = -Infinity; // performance.now() when the last view was asked for
+let viewCost = 0; // how long, in ms, the last view took to come back
+let viewTimer: ReturnType<typeof setTimeout> | null = null;
 function viewBack(): void {
   viewOut = false;
+  viewCost = performance.now() - viewAt;
   if (viewAgain) {
     viewAgain = false;
     requestView();
@@ -1083,6 +1097,18 @@ function requestView(): void {
     viewAgain = true;
     return;
   }
+  const now = performance.now();
+  const wait = advancing ? Math.max(viewAt + VIEW_MS, viewAt + viewCost * (VIEW_SHARE + 1)) - now : 0;
+  if (wait > 0) {
+    viewTimer ??= setTimeout(() => {
+      viewTimer = null;
+      requestView();
+    }, wait);
+    return;
+  }
+  if (viewTimer !== null) clearTimeout(viewTimer);
+  viewTimer = null;
+  viewAt = now;
   viewOut = true;
   const memory = el<HTMLSelectElement>('mem').value || null;
   const from = Math.max(0, Number(el<HTMLInputElement>('mem-from').value) || 0);

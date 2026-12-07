@@ -98,7 +98,8 @@ export type FromRunner =
   | { t: 'checked'; id: number; roots: string[]; root: string | null; error: string | null; at: Pos | null; ms: number }
   | { t: 'frame'; name: string; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
   | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1
-  | { t: 'status'; tick: number; running: boolean; ticksPerSecond: number }
+  // advancing: the machine is running or stepping, so the worker spends its time running ticks.
+  | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number }
   | { t: 'save'; name: string; bytes: Uint8Array } // the machine changed the content of a save or media memory
   | { t: 'view'; view: StateView }
   | { t: 'recording'; recording: Recording }

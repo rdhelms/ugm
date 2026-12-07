@@ -67,7 +67,7 @@ const tickOf = async (page: Page) => Number(await page.getAttribute('#status', '
 
 async function pause(page: Page): Promise<void> {
   await page.click('#pause');
-  await page.waitForSelector('#status[data-running="false"]', { state: 'attached' });
+  await page.waitForSelector('#status[data-advancing="false"]', { state: 'attached' });
 }
 
 // Opens the state panel, where the run is inspected: its tier, its Step, and its state.
@@ -174,6 +174,43 @@ describe('the browser host', () => {
     await ready(page);
     await page.click('#states li button:text("Restore")');
     await page.waitForFunction((h) => document.getElementById('state-head')?.dataset.hash === h, saved.hash);
+    await context.close();
+  });
+
+  // A state view costs the worker a snapshot and a hash of the whole state; asked for at each status the worker sends
+  // (every turn of ticks), the views took most of the worker's time, and stepping a PC with the panel open ran ten
+  // times slower.
+  test('the page asks the worker for a state view only while the state panel is open, and while the machine runs or steps at most 4 times a second', async () => {
+    const context = await browser.newContext();
+    await context.addInitScript(() => {
+      const w = window as unknown as { views: number[] };
+      w.views = [];
+      const send = Worker.prototype.postMessage as (this: Worker, ...a: unknown[]) => void;
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        if ((args[0] as { t?: string } | null)?.t === 'view') w.views.push(performance.now());
+        return send.apply(this, args);
+      };
+    });
+    const page = await openApp(context);
+    const views = () => page.evaluate(() => (window as unknown as { views: number[] }).views);
+    const runFor = async (ms: number) => {
+      const from = await tickOf(page);
+      await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t + 1, from);
+      await page.waitForTimeout(ms);
+    };
+    await runFor(1000);
+    assert.deepEqual(await views(), [], 'the panel is closed');
+    await openState(page);
+    await runFor(2000);
+    await page.fill('#step-ticks', String(FRAME * 1_000_000)); // more than the page can run in the test's time
+    await page.click('#step');
+    await page.waitForTimeout(1000);
+    const asked = await views();
+    assert.ok(asked.length >= 4, `${asked.length} views`);
+    for (let i = 1; i < asked.length; i++) assert.ok(asked[i] - asked[i - 1] >= 249, `views ${i - 1} and ${i} are ${asked[i] - asked[i - 1]} ms apart`);
+    // At rest, the panel shows the state the machine stopped in.
+    await pause(page);
+    await stateAt(page, await tickOf(page));
     await context.close();
   });
 
