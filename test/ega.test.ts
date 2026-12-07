@@ -30,18 +30,20 @@ function card() {
   const peek = (a: number) => strobe('memr', a);
   const pixel = (x: number, y: number) => Number(m.memValue(m.memSlot('screen'), y * 640 + x));
   const reg = (index: number, data: number, at: number) => { out(at, index); out(at + 1, data); };
+  // The CRT controller's 25 registers, from register 0.
+  const crtc = (values: number[]) => values.forEach((v, i) => reg(i, v, 0x3D4));
   // Mode 0Dh, 320 x 200 in 16 colours, as IBM's BIOS sets it for the Color Display.
   const mode0d = () => {
     reg(1, 0x0B, 0x3C4); reg(2, 0x0F, 0x3C4); reg(4, 0x06, 0x3C4);
     reg(5, 0x00, 0x3CE); reg(6, 0x05, 0x3CE); reg(7, 0x0F, 0x3CE); reg(8, 0xFF, 0x3CE);
-    reg(19, 20, 0x3D4); reg(12, 0, 0x3D4); reg(13, 0, 0x3D4); reg(24, 0xFF, 0x3D4); reg(23, 0xE3, 0x3D4);
+    crtc([0x37, 0x27, 0x2D, 0x37, 0x30, 0x14, 0x04, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xE1, 0x24, 0xC7, 0x14, 0x00, 0xE0, 0xF0, 0xE3, 0xFF]);
     inp(0x3DA);
     [0, 1, 2, 3, 4, 5, 6, 7, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17].forEach((v, i) => { out(0x3C0, i); out(0x3C0, v); });
     out(0x3C0, 0x10); out(0x3C0, 0x01);
     out(0x3C0, 0x12); out(0x3C0, 0x0F);
     out(0x3C0, 0x20); // the display on
   };
-  return { s, out, inp, poke, peek, pixel, reg, mode0d };
+  return { s, out, inp, poke, peek, pixel, reg, crtc, mode0d };
 }
 
 test('the EGA in mode 0Dh draws a pixel that write mode 2 sets through the bit mask, two dots wide', () => {
@@ -86,10 +88,8 @@ test('the EGA shows 80-column text from planes 0 and 1 with the font in plane 2'
   const c = card();
   c.reg(1, 0x01, 0x3C4); c.reg(4, 0x02, 0x3C4); // odd/even
   c.reg(5, 0x10, 0x3CE); c.reg(6, 0x0E, 0x3CE); // text, B8000h
-  c.reg(19, 40, 0x3D4); // 80 characters a row
-  c.reg(9, 7, 0x3D4); // 8 lines a row
-  c.reg(24, 0xFF, 0x3D4); // the line compare past the picture: no split
-  c.reg(23, 0xA3, 0x3D4); // word mode, without CGA's banks
+  // Mode 3's: 80 characters of 8 lines a row, word mode without CGA's banks, and the line compare past the picture.
+  c.crtc([0x70, 0x4F, 0x5C, 0x2F, 0x5F, 0x07, 0x04, 0x11, 0x00, 0x07, 0x06, 0x07, 0x00, 0x00, 0x00, 0x00, 0xE1, 0x24, 0xC7, 0x28, 0x08, 0xE0, 0xF0, 0xA3, 0xFF]);
   c.inp(0x3DA);
   for (let i = 0; i < 16; i++) { c.out(0x3C0, i); c.out(0x3C0, i < 8 ? i : i + 8); }
   c.out(0x3C0, 0x10); c.out(0x3C0, 0x00);

@@ -457,8 +457,8 @@ component ibm_pc_xt {
   }
 }
 
-// The IBM PC XT with an Enhanced Graphics Adapter, whose option ROM (at C0000h) the person supplies, the IBM Color
-// Display, and an ATA hard disk card.
+// The IBM PC XT with an Enhanced Graphics Adapter, whose option ROM (at C0000h) the person supplies, the IBM Enhanced
+// Color Display (the card's switches at 1001b), and an ATA hard disk card.
 component ibm_pc_xt_ega {
   in keys: u84;
   inst board: xt_board;
@@ -466,11 +466,9 @@ component ibm_pc_xt_ega {
   inst disk_card: ata_card;
 
   host clock main(ticks = 4772727);
-  // The display showed each of the 640 x 200 pixels 1 wide for every 2.4 tall (5:12), filling a 4:3 picture: the
-  // pixel aspect ratio of 640 x 200 that the Wikipedia article "Enhanced Graphics Adapter" gives (its 200-line modes
-  // send the Color Graphics Adapter's 15.7 kHz signal; "Color Graphics Adapter" gives 1:1.2 for 320 x 200, the same
-  // picture).
-  host video screen(memory = card.screen, width = 640, height = 200, frame = card.frame, pixel_shape = [5, 12]);
+  // The picture's size and its dots' shape change with the mode: the card gives them in each frame (machines/ega).
+  host video screen(memory = card.screen, width = 640, height = 350, frame = card.frame, shown_width = card.columns,
+    shown_height = card.rows, pixel_shape = [card.across, card.down]);
   host audio speaker(samples = 4772727, seconds = 108, strobe = board.sample, channels = [board.level]);
   host media bios(memory = board.bios);
   host media video_bios(memory = card.rom);

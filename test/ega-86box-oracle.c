@@ -4,12 +4,13 @@
 // Apache-2.0): it defines the few parts of 86Box's framework that those files call, each doing only what this driver
 // needs, and drives the card through its own entry points.
 //
-// The card is IBM's EGA with 256 KiB and the IBM Color Display (switches 1001b), with no option ROM. The driver reads
+// The card is IBM's EGA with 256 KiB and the IBM Enhanced Color Display (switches 1001b), with no option ROM. The driver reads
 // commands from standard input, one per line, numbers in hexadecimal: "o P V" writes V to port P; "i P" reads port P;
 // "w A H" writes the bytes of the hexadecimal string H to memory from address A (each byte one processor write);
 // "r A" reads memory at address A (which loads the latches); "f" runs the card to the start of the next frame, then
-// through it, and writes the frame's first 200 displayed lines, each a line of 640 hexadecimal digits: the number
-// (0 to F) of each of the line's first 640 dots' colour among the Color Display's 16 colours, or "?" for any other.
+// through it, and writes each of the frame's displayed lines (at most 350), each a line of 640 pairs of hexadecimal
+// digits: the number (00 to 3F) of each of the line's first 640 dots' colour among the Enhanced Color Display's 64
+// (bits 0, 1, 2 blue, green and red at AAh, bits 3, 4, 5 at 55h), or "??" for any other.
 
 #include <stdio.h>
 #include <stdint.h>
@@ -97,8 +98,10 @@ static void tables(void) {
   for (int x = 0; x < 256; x++) egaremap2bpp[x] = (uint8_t) ((x & 1) | ((x >> 1) & 2) | ((x >> 2) & 4) | ((x >> 3) & 8));
 }
 
-static const uint32_t COLOURS[16] = { 0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
-                                      0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF };
+static uint32_t colour64(int k) {
+  return (uint32_t) ((((k >> 2) & 1) * 0xAA + ((k >> 5) & 1) * 0x55) << 16 | (((k >> 1) & 1) * 0xAA + ((k >> 4) & 1) * 0x55) << 8
+                     | ((k & 1) * 0xAA + ((k >> 3) & 1) * 0x55));
+}
 
 static int hex(int c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; }
 
@@ -114,7 +117,7 @@ int main(void) {
   ega_set_type(ega, EGA_IBM);
   ega_init(ega, 0x09, 0);
   static char line[1 << 20];
-  static char out[200][641];
+  static char out[350][1281];
   while (fgets(line, sizeof line, stdin)) {
     unsigned a, v;
     int n;
@@ -128,24 +131,27 @@ int main(void) {
       for (char *h = line + 1 + n; h[0] && h[1] && h[0] != '\n'; h += 2, a++) ega_write(a, (uint8_t) (hex(h[0]) << 4 | hex(h[1])), ega);
     } else if (line[0] == 'f') {
       // Runs to the start of the next frame (the line counter returns to 0 when the vertical total is reached), then
-      // takes each displayed line as the card draws it. 86Box shows each line of a 200-line mode (vres) twice; the
-      // first of the two is taken.
+      // takes each displayed line as the card draws it, until the frame after starts. 86Box shows each line of a
+      // 200-line mode (vres) twice; the first of the two is taken.
       int started = 0, rows = 0;
-      for (long k = 0; k < 10000000 && rows < 200; k++) {
+      for (long k = 0; k < 10000000; k++) {
         int before = ega->displine, vc = ega->vc, drawing = ega->linepos == 0 && ega->dispon;
         ega_poll(ega);
-        if (!started) { started = ega->vc == 0 && vc != 0; continue; }
-        if (!drawing) continue;
+        int wrapped = ega->vc == 0 && vc != 0;
+        if (!started) { started = wrapped; continue; }
+        if (wrapped) break;
+        if (!drawing || rows == 350) continue;
         for (int x = 0; x < 640; x++) {
           uint32_t c = bitmap.line[(before + ega->y_add) * (ega->vres + 1)][x + (overscan_x >> 1)] & 0xFFFFFF;
-          int k16 = 0;
-          while (k16 < 16 && COLOURS[k16] != c) k16++;
-          out[rows][x] = k16 < 16 ? "0123456789ABCDEF"[k16] : '?';
+          int k64 = 0;
+          while (k64 < 64 && colour64(k64) != c) k64++;
+          out[rows][2 * x] = k64 < 64 ? "0123456789ABCDEF"[k64 >> 4] : '?';
+          out[rows][2 * x + 1] = k64 < 64 ? "0123456789ABCDEF"[k64 & 15] : '?';
         }
-        out[rows][640] = 0;
+        out[rows][1280] = 0;
         rows++;
       }
-      for (int y = 0; y < 200; y++) printf("%s\n", rows > y ? out[y] : "");
+      for (int y = 0; y < rows; y++) printf("%s\n", out[y]);
       fflush(stdout);
     }
   }

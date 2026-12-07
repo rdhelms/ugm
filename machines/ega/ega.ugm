@@ -2,10 +2,18 @@
 // sequencer, graphics controller, attribute controller and CRT controller, and the option ROM the person supplies.
 //
 // Source: the IBM Enhanced Graphics Adapter technical reference (1984). One tick is one clock of the IBM PC's
-// processor (4.77 MHz): three dots of 14.318 MHz. The display is driven as for the IBM Color Display, at 200 lines:
-// 304 ticks a line, 262 lines a frame, lines 0 to 199 shown, each drawn one cell of 8 dots in each of the line's
-// first 82 ticks (the 80 of the picture and 2 that panning brings in) from the planes and registers as they are then;
-// `screen` is 640 x 200 pixels.
+// processor (4.77 MHz), which is a third of 14.318 MHz.
+//
+// Timing: the dot clock is 14.318 MHz or 16.257 MHz (miscellaneous output bits 3..2: 0 or 1), halved when sequencer
+// register 1 bit 3 is set. A line is the CRT controller's horizontal total (register 0) plus 2 characters of 8 dots
+// (sequencer register 1 bit 0 set) or 9, the first `horizontal display end` (register 1) plus 1 of them shown; a frame
+// is its vertical total (register 6 and register 7 bit 0) plus 2 lines, the first `vertical display end` (register 12h
+// and register 7 bit 1) plus 1 of them shown; vertical retrace begins at the line of register 10h and register 7 bit 2
+// and lasts until the line whose low 4 bits are register 11h's. Each tick moves the beam on by 3 dots of 14.318 MHz,
+// or 3.40624 dots of 16.257 MHz, counted in units of 1/100,000 of a dot.
+//
+// SWITCHES are the card's four configuration switches, as input status 0 reads them (1001b: the Enhanced Color Display
+// in its enhanced mode).
 //
 // The slot: `addr`, `data` and the strobes `ior`, `iow`, `memr`, `memw` are the bus's; `hit` says that the card
 // answers the access on the bus, with `dout`. Ports (colour addresses): 3C0h the attribute controller (index then
@@ -39,11 +47,19 @@
 // attribute there, and plane 2 the font, 32 bytes a character, its line the row scan. With sequencer register 1 bit 3
 // set, each pixel is two dots wide, a character clock 16 dots. Horizontal panning (attribute register 13h, as the
 // frame begins) moves the picture to the left by the value, in pixels, bringing in those of the characters after the
-// line's last. At 200 lines a palette register's bits 0, 1, 2 and 4 are blue, green, red and intensity, as the Color
-// Display shows them (dark yellow as brown).
+// line's last. The display takes its colours as the Enhanced Color Display does, by the vertical sync's polarity: with
+// miscellaneous output bit 7 clear (a 200-line mode, whose colours the Color Display takes the same way) a palette
+// register's bits 0, 1, 2 and 4 are blue, green, red and intensity (dark yellow shown as brown); with it set, bits 0, 1,
+// 2 are blue, green and red at two thirds and bits 3, 4, 5 at one third, 64 colours.
 //
-// Not described yet: the 350-line modes (and the Enhanced Color Display's 64 colours), the light pen, the cursor's
-// shape, the CRT controller's timing registers, the byte panning of register 8 bits 6..5, horizontal panning by values
+// The picture: each shown line is drawn whole at its start, from the planes and registers as they are then: the 640
+// dots of 80 cells of 8, and of the 2 cells after them that panning brings in. `screen` holds the frame's first 350
+// shown lines, 640 dots each; `columns` and `rows` give the picture's size (640 by the shown lines, at most 350), and
+// `across` and `down` the shape of each dot: the display fills a 4:3 picture whatever its lines, so a dot is 4 x rows
+// wide for 3 x 640 tall (5:12 at 200 lines, as the Wikipedia article "Enhanced Graphics Adapter" gives it).
+//
+// Not described yet: characters of 9 dots, the light pen, the cursor, the dot clocks that miscellaneous output bits
+// 3..2 select at 2 and 3 (from the feature connector; taken here as 14.318 MHz), the byte panning of register 8 bits 6..5, horizontal panning by values
 // from 8, the monochrome addresses, and the 64 and 128 KiB cards.
 
 component ega(SWITCHES: u4 = 0x9) {
@@ -56,6 +72,10 @@ component ega(SWITCHES: u4 = 0x9) {
   out hit: u1;
   out dout: u8;
   out frame: u1;
+  out columns: u10;
+  out rows: u10;
+  out across: u12;
+  out down: u12;
 
   const RGBI: u24[16] = [
     0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
@@ -69,7 +89,7 @@ component ega(SWITCHES: u4 = 0x9) {
   mem attr: u8[20];
   mem crtc: u8[25];
   mem latch: u8[4];
-  mem screen: u24[128000];
+  mem screen: u24[224000];
   reg seq_index: u3;
   reg gc_index: u4;
   reg attr_index: u5;
@@ -77,8 +97,10 @@ component ega(SWITCHES: u4 = 0x9) {
   reg display_on: u1;      // attribute index bit 5
   reg crtc_index: u5;
   reg misc: u8;
-  reg x: u9;
-  reg y: u9;
+  reg phase: u32;          // the line's dots so far, in units of 1/100,000 of a dot
+  reg begun: u1;           // this tick is a line's first
+  reg line: u10;
+  reg shown_rows: u10;     // the shown lines of this frame, at most 350
   reg frames: u5;
   reg row_ma: u16;         // the CRT controller's address of this line's row
   reg row_scan: u5;        // and its row scan
@@ -126,6 +148,28 @@ component ega(SWITCHES: u4 = 0x9) {
     return v;
   }
 
+  // The parts of the frame's timing, from the CRT controller's registers.
+  fn vertical_total() -> u11 {
+    return zext(cat(crtc[7][0], crtc[6]), 11) + 2;
+  }
+  fn display_end() -> u10 {
+    return zext(cat(crtc[7][1], crtc[18]), 10) + 1;
+  }
+  fn char_dots() -> u32 {
+    return (seq[1][0] == 1 ? 32'd8 : 32'd9) * (seq[1][3] == 1 ? 32'd2 : 32'd1) * 100000;
+  }
+  fn line_length() -> u32 {
+    return (zext(crtc[0], 32) + 2) * char_dots();
+  }
+  fn shown_length() -> u32 {
+    return (zext(crtc[1], 32) + 1) * char_dots();
+  }
+  fn in_retrace() -> u1 {
+    let start: u9 = cat(crtc[7][2], crtc[16]);
+    let len: u4 = crtc[17][3:0] - start[3:0];
+    return zext(line, 11) >= zext(start, 11) && zext(line, 11) < zext(start, 11) + zext(len, 11);
+  }
+
   fn port_value(p: u10, vretrace: u1, outside: u1) -> u8 {
     if p == 0x3DA {
       return cat(4'h0, vretrace, 2'b00, outside);
@@ -151,11 +195,14 @@ component ega(SWITCHES: u4 = 0x9) {
     let rom_hit: u1 = addr >= 0xC0000 && addr < 0xC4000;
     let port_hit: u1 = ior == 1 && port(p);
     hit = port_hit || (memr == 1 && (w[16] == 1 || rom_hit));
-    let outside: u1 = x >= 214 || y >= 200;
-    let vretrace: u1 = y >= 224 && y < 240;
-    let pv: u8 = port_value(p, vretrace, outside);
+    let outside: u1 = phase >= shown_length() || line >= display_end();
+    let pv: u8 = port_value(p, in_retrace(), outside);
     dout = port_hit == 1 ? pv : (rom_hit == 1 ? rom[addr[13:0]] : read_value());
-    frame = x == 0 && y == 0;
+    frame = line == 0 && begun == 1;
+    columns = 640;
+    rows = shown_rows;
+    across = zext(shown_rows, 12) * 4;
+    down = 1920;
   }
 
   proc write_port(p: u10, v: u8) {
@@ -234,7 +281,13 @@ component ega(SWITCHES: u4 = 0x9) {
   // The colour of palette register i.
   fn colour(i: u4) -> u24 {
     let pal: u8 = attr[i];
-    return RGBI[cat(pal[4], pal[2], pal[1], pal[0])];
+    if misc[7] == 0 {
+      return RGBI[cat(pal[4], pal[2], pal[1], pal[0])];
+    }
+    let r: u24 = (pal[2] == 1 ? 24'hAA : 24'h00) + (pal[5] == 1 ? 24'h55 : 24'h00);
+    let g: u24 = (pal[1] == 1 ? 24'hAA : 24'h00) + (pal[4] == 1 ? 24'h55 : 24'h00);
+    let b: u24 = (pal[0] == 1 ? 24'hAA : 24'h00) + (pal[3] == 1 ? 24'h55 : 24'h00);
+    return (r << 16) | (g << 8) | b;
   }
 
   // The offset in the planes that character clock `ma` of a row reads, by the CRT controller's address mode: in word
@@ -255,12 +308,12 @@ component ega(SWITCHES: u4 = 0x9) {
     return m;
   }
 
-  // The 8 dots of cell c (0 to 81) of line y, each put `pan` dots to the left of its place where that is inside the
+  // The 8 dots of cell c (0 to 81) of this line, each put `pan` dots to the left of its place where that is inside the
   // line's 640.
   proc put(c: u7, k: u4, v: u24) {
     let d: u10 = zext(c, 10) * 8 + zext(k, 10);
     if d >= zext(pan, 10) && d - zext(pan, 10) < 640 {
-      screen[zext(y, 17) * 640 + zext(d - zext(pan, 10), 17)] = v;
+      screen[zext(line, 18) * 640 + zext(d - zext(pan, 10), 18)] = v;
     }
   }
 
@@ -334,16 +387,21 @@ component ega(SWITCHES: u4 = 0x9) {
     ior_last = ior;
     memw_last = memw;
     memr_last = memr;
-    if x == 0 && y == 0 {
-      row_ma = cat(crtc[12], crtc[13]);
-      row_scan = crtc[8][4:0];
-      pan = cat(1'b0, attr[19][2:0]) << seq[1][3];
-    }
-    if y < 200 && x < 82 {
-      cell(x[6:0]);
-    }
-    if x == 303 {
-      if y < 200 {
+    // A line starts: at line 0 the frame's start address, preset row scan and panning; a shown line is drawn, then
+    // the row counters move on.
+    if begun == 1 {
+      if line == 0 {
+        row_ma = cat(crtc[12], crtc[13]);
+        row_scan = crtc[8][4:0];
+        pan = cat(1'b0, attr[19][2:0]) << seq[1][3];
+        shown_rows = display_end() > 350 ? 350 : display_end();
+      }
+      if line < display_end() {
+        if line < 350 {
+          for c: u7 in 0..82 {
+            cell(c);
+          }
+        }
         if row_scan == crtc[9][4:0] {
           row_scan = 0;
           row_ma = row_ma + (zext(crtc[19], 16) << 1);
@@ -351,19 +409,24 @@ component ega(SWITCHES: u4 = 0x9) {
           row_scan = row_scan + 1;
         }
       }
-      if y == cat(crtc[7][4], crtc[24]) {
+      if zext(line, 11) == zext(cat(crtc[7][4], crtc[24]), 11) {
         row_ma = 0;
         row_scan = 0;
       }
-      x = 0;
-      if y == 261 {
-        y = 0;
+    }
+    let next: u32 = phase + (misc[3:2] == 1 ? 32'd340624 : 32'd300000);
+    let length: u32 = line_length();
+    begun = next >= length;
+    if next >= length {
+      phase = next - length;
+      if zext(line, 11) + 1 >= vertical_total() {
+        line = 0;
         frames = frames + 1;
       } else {
-        y = y + 1;
+        line = line + 1;
       }
     } else {
-      x = x + 1;
+      phase = next;
     }
   }
 }
