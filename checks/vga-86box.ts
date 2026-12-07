@@ -134,6 +134,18 @@ export function runs(font: Uint8Array): [string, Command[]][] {
     ['mode 3 with 8 dots a character, panned by 5', [...text(23, {}, { 0x13: 0x05 }), ...reg(0x3C4, 1, 0x01)]],
     ['mode 12h panned by 4, split after line 120h, with the panning ending at the split', [...setMode(MODE_12, 24, { 0x09: 0x00, 0x0C: 0x20, 0x18: 0x20 }, { 0x10: 0x21, 0x13: 0x04 }), ...planes(fill(24, 65536))]],
     ['mode 13h panned by 4, split after line 0F0h, with the panning going on past the split', [...setMode(MODE_13, 25, { 0x07: 0x0F, 0x09: 0x01, 0x0C: 0x10, 0x18: 0xF0 }, { 0x13: 0x04 }), { at: 0xA0000, bytes: bytes(Math.imul(25, 0x9E3779B1), 65536) }]],
+    // The character maps (sequencer register 3) that attribute bit 3 selects between, with generated glyphs in them.
+    ['mode 3 with character map 5 where attribute bit 3 is 1 and map 0 where it is 0', [...text(26), ...font2([[0x6000, 26]]), ...reg(0x3C4, 3, 0x24)]],
+    ['mode 3 with character map 2 where attribute bit 3 is 1 and map 7 where it is 0', [...text(27), ...font2([[0x8000, 27], [0xE000, 28]]), ...reg(0x3C4, 3, 0x1B)]],
+  ];
+}
+
+// Generated glyphs for 256 characters, written to plane 2 at each offset given with its seed, through the map mask.
+function font2(maps: [number, number][]): Command[] {
+  return [
+    ...reg(0x3C4, 4, 0x06), ...reg(0x3C4, 2, 0x04), ...reg(0x3CE, 5, 0x00), ...reg(0x3CE, 6, 0x04),
+    ...maps.map(([at, seed]): Command => ({ at: 0xA0000 + at, bytes: bytes(Math.imul(seed, 0x2545F491), 8192) })),
+    ...reg(0x3C4, 4, 0x02), ...reg(0x3C4, 2, 0x03), ...reg(0x3CE, 5, 0x10), ...reg(0x3CE, 6, 0x0E),
   ];
 }
 
@@ -164,6 +176,8 @@ export const BOX86_SAW: string[] = [
   'ced6ecc6a7e28a0ea4136df8c76ea431ce06e1f3df3255e67527fee44662b0bd',
   'f23e50e06c9b2c9c552517633fe50a3d9a7489c61916c4f9640459b7c38abc75',
   'd2866793d355456dd2fc75c7f8e10f4ae6e7966cba52f2ae87c162ff5cac5877',
+  '46d4c0b2c245e124eba4ea23193720fad805235e927b8e3fc125b04e3c9c3c24',
+  'ef488f10ca603ee287b7c3548f086687c3cd5d0d79905b15d216581984e9468c',
 ];
 
 // The frame the description draws for a run, in the text test/vga-86box-oracle.c writes.

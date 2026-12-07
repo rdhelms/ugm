@@ -55,14 +55,15 @@
 // in text of 8 dots by its bits 2..0, in dots; and in text of 9 dots by the value plus 1, in dots (0 for values from
 // 8). With attribute register 10h bit 5 set, the panning is 0 from the split to the end of the frame. In text
 // (attribute register 10h bit 0 clear) planes 0 and 1 give the character and attribute at the address and plane 2 the
-// font, 32 bytes a character; a 9th dot is the background, or for characters C0h-DFh with attribute register 10h bit 2
-// set the 8th dot again; with bit 3 set, attribute bit 7 blinks the foreground every 16 frames. In graphics the four
-// planes' bytes at the address are 8 pixels of 4 bits (plane 0 the lowest bit), or with attribute register 10h bit 6
-// set (8-bit colour), 4 pixels of 8 bits, plane 0's byte the first. A 4-bit pixel, masked by the colour plane enable
-// (attribute register 12h), picks a palette register; its 6 bits, with bits 7..6 (and with attribute register 10h bit
-// 7, bits 5..4) from the colour select (register 14h), are the DAC's index. An 8-bit pixel is the DAC's index as it is
-// (the palette registers are not applied to it). The index, ANDed with the pixel mask, picks a DAC entry, whose 6-bit
-// red, green and blue are shown as 8 bits each (the 6 bits, then their top 2).
+// font, 32 bytes a character, in the character map that attribute bit 3 selects (sequencer register 3); a 9th dot is
+// the background, or for characters C0h-DFh with attribute register 10h bit 2 set the 8th dot again; with bit 3 set,
+// attribute bit 7 blinks the foreground every 16 frames. In graphics the four planes' bytes at the address are 8 pixels
+// of 4 bits (plane 0 the lowest bit), or with attribute register 10h bit 6 set (8-bit colour), 4 pixels of 8 bits,
+// plane 0's byte the first. A 4-bit pixel, masked by the colour plane enable (attribute register 12h), picks a palette
+// register; its 6 bits, with bits 7..6 (and with attribute register 10h bit 7, bits 5..4) from the colour select
+// (register 14h), are the DAC's index. An 8-bit pixel is the DAC's index as it is (the palette registers are not
+// applied to it). The index, ANDed with the pixel mask, picks a DAC entry, whose 6-bit red, green and blue are shown as
+// 8 bits each (the 6 bits, then their top 2).
 //
 // `screen` holds the picture as its pixels are in memory: one column a pixel (each 4-bit pixel is two dots wide where
 // the dot clock is halved, and each 8-bit pixel two dots wide, as the display shows them) and one row a line that
@@ -75,8 +76,8 @@
 //
 // Not described yet: the monochrome addresses (3B4h, 3B5h, 3BAh), the cursor, the CGA-compatible graphics shifts
 // (graphics register 5 bit 5: modes 4 to 6), the half pixel (one dot) of an odd horizontal panning in 256 colours, the
-// count-by-2 and count-by-4 modes, the second character map (sequencer register 3), the light pen, input status 0's
-// switch sense, and the time a line's change takes inside a line.
+// count-by-2 and count-by-4 modes, the light pen, input status 0's switch sense, and the time a line's change takes
+// inside a line.
 
 component vga {
   in addr: u20;
@@ -431,6 +432,15 @@ component vga {
     return m;
   }
 
+  // The address in plane 2 of line `scan` of character `ch`'s glyph, in the character map that attribute bit 3
+  // selects (sequencer register 3: map A, bits 5, 3..2, where the bit is 1; map B, bits 4, 1..0, where it is 0). Map n
+  // is at (n bits 1..0) x 16 KiB + (n bit 2) x 8 KiB, and each glyph is 32 bytes.
+  fn font_at(bit3: u1, ch: u8, scan: u5) -> u16 {
+    let s: u8 = seq[3];
+    let map: u3 = bit3 == 1 ? cat(s[5], s[3:2]) : cat(s[4], s[1:0]);
+    return cat(map[1:0], map[2], ch, scan);
+  }
+
   // The pixels by which horizontal panning (attribute register 13h) moves the picture to the left.
   fn panning() -> u4 {
     let v: u4 = attr[19][3:0];
@@ -498,7 +508,7 @@ component vga {
         let at: u16 = address(ma + zext(c, 16), 0);
         let ch: u8 = plane(0, at);
         let a: u8 = plane(1, at);
-        let bits: u8 = plane(2, cat(3'b000, ch, scan));
+        let bits: u8 = plane(2, font_at(a[3], ch, scan));
         let fg: u24 = colour(index16(a[3:0]));
         let blink: u1 = attr[16][3];
         let bg: u24 = colour(index16(blink == 1 ? zext(a[6:4], 4) : a[7:4]));
