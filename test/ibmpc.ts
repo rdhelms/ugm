@@ -250,6 +250,30 @@ export const cgaColour = (card: 'ega' | 'vga', i: number): number => {
   return (eight(six(2)) << 16) | (eight(six(1)) << 8) | eight(six(0));
 };
 
+// EGA10.COM: sets mode 10h (INT 10h AX = 0010h), 640 x 350 in 16 colours, then fills 16 bands of 22 lines (the last
+// cut to 20 by the picture's end), band k in colour k through set/reset, and waits.
+export function ega10Program(): Uint8Array {
+  const a = new Asm(0x100);
+  a.mov('ax', 0x0010).int(0x10);
+  a.mov('ax', 0xA000).mov('es', 'ax').xor('di', 'di').cld();
+  a.mov('dx', 0x3CE).mov('ax', 0x0F01).out('dx', 'ax'); // set/reset enabled on every plane
+  a.xor('bl', 'bl');
+  a.label('band');
+  a.mov('al', 0).mov('ah', 'bl').out('dx', 'ax'); // set/reset: colour BL
+  a.mov('cx', 22 * 80).rep().stosb();
+  a.inc('bl').cmp('bl', 16).j('jne', 'band');
+  a.label('wait').jmp('wait');
+  return a.build();
+}
+export const ega10Folder = (): FolderFile[] => [{ path: 'EGA10.COM', bytes: ega10Program() }];
+// The colour of the band of line y that EGA10.COM leaves: the palette register of IBM's BIOS for mode 10h, as the
+// Enhanced Color Display shows its 64 colours (bits 0, 1, 2 blue, green and red at AAh, bits 3, 4, 5 at 55h).
+export const ega10Colour = (y: number): number => {
+  const e = [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F][Math.floor(y / 22)];
+  const level = (bit: number) => ((e >> bit) & 1) * 0xAA + ((e >> (bit + 3)) & 1) * 0x55;
+  return (level(2) << 16) | (level(1) << 8) | level(0);
+};
+
 // How many seconds VGA.COM takes to have drawn, read back and marked its result, from power on, with the setup "A DOS
 // game in 256 colours".
 export const VGA_SECONDS = 25;

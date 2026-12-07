@@ -15,7 +15,7 @@ import { allFiles, blank720k, blankHardDisk, readFile, writeFile } from '../web/
 import { folderFiles, makeStorages, optionRom, parseSetups } from '../web/setup.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
-import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_DELAYS, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, withWait, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, cgaColour, cgaFolder, cgaPixel, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC, mouseFolder, mouseLogProgram, MOUSE_RESET, MOUSE_SECONDS, MOUSE_STATE, MOUSELOG_SEGMENT, MOUSELOG_TABLE, SQ3_MOUSE_KEYS, SQ3_MOUSE_SECONDS, KQ4_MOUSE_SECONDS } from './ibmpc.ts';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_DELAYS, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, withWait, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, cgaColour, cgaFolder, cgaPixel, ega10Colour, ega10Folder, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC, mouseFolder, mouseLogProgram, MOUSE_RESET, MOUSE_SECONDS, MOUSE_STATE, MOUSELOG_SEGMENT, MOUSELOG_TABLE, SQ3_MOUSE_KEYS, SQ3_MOUSE_SECONDS, KQ4_MOUSE_SECONDS } from './ibmpc.ts';
 import { egaBios, vgaBios } from '../checks/egabios.ts';
 import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
@@ -434,6 +434,20 @@ for (const [card, machine, setupName, shape] of [['ega', 'ibm_pc_xt_ega', 'A DOS
     assert.deepEqual(wrong.slice(0, 5), []);
   });
 }
+
+test('a DOS program draws in the EGA\'s mode 10h, set through UGM\'s EGA BIOS: the picture is 640 x 350 dots of 35:48, in 16 of the Enhanced Color Display\'s 64 colours', async () => {
+  const { setups, supplied, served } = await dosSetup('A DOS game in 16 colours');
+  const setup = setups.setups.find((x) => x.name === 'A DOS game in 16 colours')!;
+  const s = new Session(machineDesign('ibm_pc_xt_ega', 'ibmpc'), compiled);
+  const made = await makeStorages(setups, setup, supplied, served, ega10Folder(), 'EGA10', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+  const f = s.run(4772727 * VGA_SECONDS).frames.at(-1)!;
+  assert.deepEqual([f.width, f.height, f.pixelShape], [640, 350, { across: 35, down: 48 }]);
+  const colour = (x: number, y: number) => (f.rgba[(y * 640 + x) * 4] << 16) | (f.rgba[(y * 640 + x) * 4 + 1] << 8) | f.rgba[(y * 640 + x) * 4 + 2];
+  const wrong: string[] = [];
+  for (let y = 0; y < 350; y++) for (let x = 0; x < 640; x += 7) if (colour(x, y) !== ega10Colour(y)) wrong.push(`${x},${y}`);
+  assert.deepEqual(wrong.slice(0, 5), []);
+});
 
 // The files of a person's own copy that `list` names, as a folder; null when this host holds one of them not.
 async function ownFolder(list: import('../src/evidence.ts').OwnFile[]): Promise<{ path: string; bytes: Uint8Array }[] | null> {
