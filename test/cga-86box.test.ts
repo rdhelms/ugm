@@ -6,12 +6,12 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sha256 } from '../src/index.ts';
 import { BOX86_REVISION, BOX86_SAW, RUNS, glyphs, type Command } from '../checks/cga-86box.ts';
-import { nodeEnv } from './corpus.ts';
+import { box86Oracle } from './box86.ts';
 import { root } from './load.ts';
 
 const BOX86_FILES: [string, string][] = [
@@ -31,23 +31,6 @@ const BOX86_FILES: [string, string][] = [
   ['src/include/86box/video.h', '1e7b15683f2dc9d5c262498fbdb80746d9ef3cafd6b1bcb204dab975321d47c0'],
 ];
 
-// 86Box's CGA, built into .cache once per revision; null when the host has no C compiler.
-async function oracle(): Promise<string | null> {
-  if (spawnSync('cc', ['--version']).status !== 0) return null;
-  const dir = join(root, '.cache', '86box-cga', BOX86_REVISION);
-  const exe = join(dir, 'cga-oracle');
-  if (existsSync(exe)) return exe;
-  for (const [path, hash] of BOX86_FILES) {
-    const bytes = await nodeEnv.fetch(`https://raw.githubusercontent.com/86Box/86Box/${BOX86_REVISION}/${path}`);
-    assert.equal(sha256(bytes), hash, `86Box's ${path} at the revision this check was written for`);
-    mkdirSync(dirname(join(dir, path)), { recursive: true });
-    writeFileSync(join(dir, path), bytes);
-  }
-  execFileSync('cc', ['-O2', `-I${join(dir, 'src', 'include')}`, `-I${join(dir, 'src', 'cpu')}`, '-o', exe,
-    join(root, 'test', 'cga-86box-oracle.c'), join(dir, 'src', 'video', 'vid_cga.c'), '-lm']);
-  return exe;
-}
-
 // The frame 86Box's CGA draws for a run, in the text that test/cga-86box-oracle.c writes.
 function box86(exe: string, font: string, commands: Command[]): Uint8Array {
   const hex = (n: number) => n.toString(16);
@@ -56,7 +39,7 @@ function box86(exe: string, font: string, commands: Command[]): Uint8Array {
 }
 
 test('86Box\'s CGA gives, for each run of checks/cga-86box.ts, the frame whose SHA-256 the check records', async (t) => {
-  const exe = await oracle();
+  const exe = await box86Oracle('cga', BOX86_REVISION, BOX86_FILES);
   if (!exe) return t.skip('this host has no C compiler');
   const font = join(dirname(exe), 'font.bin');
   writeFileSync(font, glyphs(readFileSync(join(root, 'machines/kit/font.ugm'), 'utf8')));

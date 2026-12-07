@@ -34,7 +34,7 @@ export type Command = { out: number; value: number } | { in: number } | { at: nu
 const COLOURS = [0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA, 0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF];
 
 // A generator of bytes (a 32-bit xorshift), so that each run's memory is the same on every host.
-function bytes(seed: number, n: number, mask = 0xFF): number[] {
+export function bytes(seed: number, n: number, mask = 0xFF): number[] {
   let x = seed >>> 0 || 1;
   return Array.from({ length: n }, () => {
     x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0;
@@ -68,8 +68,8 @@ const MODE_1: Mode = {
 };
 const PALETTE = [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17];
 
-const out = (port: number, value: number): Command => ({ out: port, value });
-const reg = (port: number, index: number, value: number): Command[] => [out(port, index), out(port + 1, value)];
+export const out = (port: number, value: number): Command => ({ out: port, value });
+export const reg = (port: number, index: number, value: number): Command[] => [out(port, index), out(port + 1, value)];
 
 // The commands that set a mode, with a palette and changes to the CRT controller's registers.
 function setMode(m: Mode, palette = PALETTE, crtc: Record<number, number> = {}): Command[] {
@@ -158,9 +158,8 @@ export const BOX86_SAW: string[] = [
   'c4a1ad4f9dfb357fe6949978b1d1808b9b104214b3477b5f495d1edb7130d11d',
 ];
 
-// The frame the description draws for a run, in the text test/ega-86box-oracle.c writes.
-export function frame(s: Session, commands: Command[]): string {
-  const m = s.machine;
+// Runs the commands on a card's slot: each port access and each memory access a strobe of two ticks.
+export function drive(s: Session, commands: Command[]): void {
   const strobe = (name: string, addr: number, data = 0): void => {
     s.setInput('addr', BigInt(addr));
     s.setInput('data', BigInt(data));
@@ -175,6 +174,12 @@ export function frame(s: Session, commands: Command[]): string {
     else if ('read' in c) strobe('memr', c.read);
     else c.bytes.forEach((b, k) => strobe('memw', c.at + k, b));
   }
+}
+
+// The frame the description draws for a run, in the text test/ega-86box-oracle.c writes.
+export function frame(s: Session, commands: Command[]): string {
+  const m = s.machine;
+  drive(s, commands);
   s.run(2 * 304 * 262);
   const screen = m.memSlot('screen');
   const lines: string[] = [];
