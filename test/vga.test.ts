@@ -164,6 +164,7 @@ test('the VGA shows text of 9-dot characters, with the 8th dot repeated for C0h-
   c.reg(1, 0x00, 0x3C4); // 9 dots a character
   c.inp(0x3DA);
   c.out(0x3C0, 0x10); c.out(0x3C0, 0x0C); // blink, line graphics
+  c.out(0x3C0, 0x13); c.out(0x3C0, 0x08); // horizontal panning 8: none, with 9 dots a character
   c.out(0x3C0, 0x20);
   for (let i = 0; i < 16; i++) c.dac(i, (i & 4) * 10, (i & 2) * 20, (i & 1) * 40);
   c.dac(0x07, 42, 42, 42);

@@ -18,9 +18,9 @@
 // frames for FRAME_TICKS ticks. The unit is one run.
 //
 // The runs leave out what the description does not yet describe as the card does it, which the check therefore does
-// not compare: the cursor (each run turns it off in CRT controller register 0Ah), characters that blink (the text
-// runs turn blinking off), and horizontal panning (attribute register 13h is 0 in graphics and 8 in 9-dot text,
-// where neither shifts the picture). The glyphs written to plane 2 are the description kit's (machines/kit/font.ugm),
+// not compare: the cursor (each run turns it off in CRT controller register 0Ah) and characters that blink (the text
+// runs turn blinking off). In 256 colours they pan only by even numbers of dots, which move the picture by whole
+// pixels. The glyphs written to plane 2 are the description kit's (machines/kit/font.ugm),
 // the printable characters of ASCII, and generated glyphs for codes 80h to FFh, each 8 lines drawn twice for a 16-line
 // row: the check compares how the card draws
 // glyphs, not the glyphs.
@@ -124,6 +124,16 @@ export function runs(font: Uint8Array): [string, Command[]][] {
     // The preset row scan and the byte panning (CRT controller register 8).
     ['mode 13h with preset row scan 1 and byte panning 1', [...setMode(MODE_13, 15, { 0x08: 0x21 }), { at: 0xA0000, bytes: bytes(Math.imul(15, 0x9E3779B1), 65536) }]],
     ['mode 12h with byte panning 3', [...setMode(MODE_12, 16, { 0x08: 0x60 }), ...planes(fill(16, 38400))]],
+    // Horizontal panning (attribute register 13h), and its end at the split with attribute register 10h bit 5.
+    ['mode 13h panned by 2', [...setMode(MODE_13, 17, {}, { 0x13: 0x02 }), { at: 0xA0000, bytes: bytes(Math.imul(17, 0x9E3779B1), 65536) }]],
+    ['mode 13h panned by 6', [...setMode(MODE_13, 18, {}, { 0x13: 0x06 }), { at: 0xA0000, bytes: bytes(Math.imul(18, 0x9E3779B1), 65536) }]],
+    ['mode 12h panned by 5', [...setMode(MODE_12, 19, {}, { 0x13: 0x05 }), ...planes(fill(19, 38400))]],
+    ['mode 0Dh panned by 3', [...setMode(MODE_0D, 20, {}, { 0x13: 0x03 }), ...planes(fill(20, 8000))]],
+    ['mode 3 panned by 3', text(21, {}, { 0x13: 0x03 })],
+    ['mode 3 panned by 7', text(22, {}, { 0x13: 0x07 })],
+    ['mode 3 with 8 dots a character, panned by 5', [...text(23, {}, { 0x13: 0x05 }), ...reg(0x3C4, 1, 0x01)]],
+    ['mode 12h panned by 4, split after line 120h, with the panning ending at the split', [...setMode(MODE_12, 24, { 0x09: 0x00, 0x0C: 0x20, 0x18: 0x20 }, { 0x10: 0x21, 0x13: 0x04 }), ...planes(fill(24, 65536))]],
+    ['mode 13h panned by 4, split after line 0F0h, with the panning going on past the split', [...setMode(MODE_13, 25, { 0x07: 0x0F, 0x09: 0x01, 0x0C: 0x10, 0x18: 0xF0 }, { 0x13: 0x04 }), { at: 0xA0000, bytes: bytes(Math.imul(25, 0x9E3779B1), 65536) }]],
   ];
 }
 
@@ -145,6 +155,15 @@ export const BOX86_SAW: string[] = [
   '5c37824173bab87198ea590b28d0606a258e6b39e05877023a39b8304d18d126',
   'eccf96a16df7e5e31a38270f164bb78171c6077b6476a5de5f11db15f012bfa9',
   'd8131664279a1026ab35715868e35c781fde6d1fca3cd72635eee4cf9b2017f3',
+  '39ff01a9d5dcc81b65fc93e2845a9868118f5a891f748990913453a208ab0de4',
+  '44f3047e5b5a73f1c16a0c1506584da5bd7217f40e529807990f3db774ed1c2e',
+  '7534731835dad62648a68bb24ffcac67beff2f791f2b30ffdd868df6aa8d8fc5',
+  'aed9ac20bd08510614234640a30251cd748d18b7689533788d0bf5d4acae3e8c',
+  'e8345f422f65a30918645eebb0d713b91f9dcd5420b669bc361501503db5e010',
+  '2a7cef7fcdd18c3412d223efe12b15d1ef5175f1fb4729d17ad35bdafa66969e',
+  'ced6ecc6a7e28a0ea4136df8c76ea431ce06e1f3df3255e67527fee44662b0bd',
+  'f23e50e06c9b2c9c552517633fe50a3d9a7489c61916c4f9640459b7c38abc75',
+  'd2866793d355456dd2fc75c7f8e10f4ae6e7966cba52f2ae87c162ff5cac5877',
 ];
 
 // The frame the description draws for a run, in the text test/vga-86box-oracle.c writes.

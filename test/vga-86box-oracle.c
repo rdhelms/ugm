@@ -141,7 +141,8 @@ int main(void) {
       for (char *h = line + 1 + n; h[0] && h[1] && h[0] != '\n'; h += 2, a++) svga_write(a, (uint8_t) (hex(h[0]) << 4 | hex(h[1])), svga);
     } else if (line[0] == 'f') {
       // Runs to the start of the next frame (the line counter returns to 0 when the vertical total is reached), then
-      // takes each displayed line as the card draws it.
+      // takes each displayed line as the card draws it, from the dot where the display's picture begins (the left
+      // overscan's end), which horizontal panning moves the card's drawing to the left of.
       int started = 0, rows = 0, width = 0, moved = 0;
       for (long k = 0; k < 20000000 && !(moved && svga->vc == 0); k++) {
         int before = svga->displine, vc = svga->vc, drawing = svga->linepos == 0 && svga->dispon;
@@ -150,7 +151,7 @@ int main(void) {
         moved |= svga->vc != 0;
         if (!drawing || rows >= 1024) continue;
         width = svga->hdisp < 1024 ? svga->hdisp : 1024;
-        for (int x = 0; x < width; x++) frame[rows][x] = bitmap.line[before + svga->y_add][x + svga->x_add] & 0xFFFFFF;
+        for (int x = 0; x < width; x++) frame[rows][x] = bitmap.line[before + svga->y_add][x + svga->left_overscan] & 0xFFFFFF;
         rows++;
       }
       printf("%d %d\n", width, rows);
