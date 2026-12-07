@@ -1,11 +1,11 @@
 // 86Box (GPL-2.0-or-later), an outside implementation that checks compare descriptions with: the files of one of its
 // devices and the headers they include, fetched at test time at the check's revision, pinned by SHA-256 and never
 // stored in this repository, compiled by the host's C compiler with a driver of UGM's own (test/*-86box-oracle.c)
-// into .cache, once per revision.
+// into .cache, once per revision and content of the driver.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sha256 } from '../src/index.ts';
 import { nodeEnv } from './corpus.ts';
@@ -16,8 +16,9 @@ import type { Command as SlotCommand } from '../checks/ega-86box.ts';
 // under src/video/ are compiled; null when the host has no C compiler.
 export async function box86Oracle(name: string, revision: string, files: [string, string][]): Promise<string | null> {
   if (spawnSync('cc', ['--version']).status !== 0) return null;
+  const driver = join(root, 'test', `${name}-86box-oracle.c`);
   const dir = join(root, '.cache', `86box-${name}`, revision);
-  const exe = join(dir, `${name}-oracle`);
+  const exe = join(dir, `${name}-oracle-${sha256(readFileSync(driver)).slice(0, 16)}`);
   if (existsSync(exe)) return exe;
   for (const [path, hash] of files) {
     const bytes = await nodeEnv.fetch(`https://raw.githubusercontent.com/86Box/86Box/${revision}/${path}`);
@@ -27,7 +28,7 @@ export async function box86Oracle(name: string, revision: string, files: [string
   }
   const sources = files.map(([path]) => path).filter((path) => path.startsWith('src/video/')).map((path) => join(dir, path));
   execFileSync('cc', ['-O2', `-I${join(dir, 'src', 'include')}`, `-I${join(dir, 'src', 'cpu')}`, '-o', exe,
-    join(root, 'test', `${name}-86box-oracle.c`), ...sources, '-lm']);
+    driver, ...sources, '-lm']);
   return exe;
 }
 
