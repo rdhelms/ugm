@@ -33,7 +33,7 @@ const NAME_OFFSET = 65; // in a test's data: three cases of 20 bytes, the CRC (4
 
 export type ZexallSms = { rom: Uint8Array; operand: number; table: number; names: string[] };
 
-// zexall.sms, its table of tests and their names (checks/sg1000-zexall.ts runs it too).
+// zexall.sms, its table of tests and their names.
 export async function zexallSms(env: CheckEnv): Promise<ZexallSms> {
   const rom = (await unzip(await env.fetch(ARCHIVE))).get('zexall.sms');
   if (!rom || sha256(rom) !== ZEXALL_SHA256) throw new Error('ZEXALL-SMS 0.20: zexall.sms is missing from the archive, or is not the file this check names');
@@ -67,8 +67,7 @@ export function oneTest(p: ZexallSms, k: number): Uint8Array {
   return rom;
 }
 
-// Runs test k alone on `design` (a root whose board is sega_8bit_board) and returns its item (checks/game-gear-zexall.ts
-// runs it too).
+// Runs test k alone on `design` (a root whose board is sega_8bit_board) and returns its item.
 export function runTest(design: Design, p: ZexallSms, k: number): ItemResult {
   const name = p.names[k];
   const rom = oneTest(p, k);

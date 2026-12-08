@@ -18,9 +18,9 @@ import { postbotDerivation, postbotLink, postbotMod } from './postbot.ts';
 import { zx48Fusetest } from './zx48-fusetest.ts';
 import { zx48Z80testCcf, zx48Z80testFull, zx48Z80testMemptr } from './zx48-z80test.ts';
 import { masterSystemZexall } from './master-system-zexall.ts';
-import { msxZexall } from './msx-zexall.ts';
-import { sg1000Zexall } from './sg1000-zexall.ts';
-import { gameGearZexall } from './game-gear-zexall.ts';
+import { msxWiring } from './msx-wiring.ts';
+import { sg1000Wiring } from './sg1000-wiring.ts';
+import { gameGearWiring } from './game-gear-wiring.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { i8088SingleStep } from './i8088-singlestep.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmWasm } from './ym3812-ymfm.ts';
@@ -76,9 +76,9 @@ export const CHECKS: Check[] = [
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
   zx48Fusetest, zx48Z80testFull, zx48Z80testCcf, zx48Z80testMemptr,
   masterSystemZexall,
-  msxZexall,
-  sg1000Zexall,
-  gameGearZexall,
+  msxWiring,
+  sg1000Wiring,
+  gameGearWiring,
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
   i8088SingleStep,
   ym3812YmfmWasm, adlibYmfm, soundBlasterYmfm,

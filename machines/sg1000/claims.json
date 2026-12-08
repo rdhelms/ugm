@@ -3,25 +3,26 @@
   "original": false,
   "claims": [
     {
-      "id": "zexall-sms-passes",
+      "id": "z80-of-zexall-and-wiring",
       "subject": "sg1000",
-      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 79 tests of ZEXALL-SMS 0.20 (zexall.sms, which includes the undocumented flags), each run on its own from power-on as checks/sg1000-zexall.ts describes, shows \"OK\" on the screen in the TMS9918A's text mode, which the check reads from VRAM: the CRC of the processor's results over each test's states equals the CRC that its author recorded on a Master System. The counts that its SCF/CCF pre-test prints are not judged.",
+      "statement": "Its processor is the Z80 on which the Master System's claim zexall-sms-passes runs ZEXALL-SMS in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it, on which that claim states that every one of the 79 tests of ZEXALL-SMS 0.20 passes (checks/shared-component.ts). And on the WebAssembly tier (src/wasm.ts), the wiring program of checks/sg1000-wiring.ts, run from power-on as the cartridge, reads and writes the machine as its memory map and ports state: the cartridge at 0x0000-0xBFFF; 1 KiB of RAM at 0xC000-0xFFFF, mirrored every 1 KiB; the VDP written and read through ports 0x80-0xBF; the sound generator written through ports 0x40-0x7F; the joypads read through ports 0xC0-0xFF; and 0xFF from ports 0x00-0x7F.",
       "evidence": "corpus",
       "source": {
-        "name": "ZEXALL-SMS (the Z80 instruction exerciser for Sega's 8-bit machines)",
-        "url": "https://github.com/maxim-zhao/zexall-sms/releases/download/v0.20/ZEXALL-SMS-0.20.zip",
-        "revision": "v0.20",
-        "licence": "GPL-2.0",
+        "name": "The SG-1000's memory map and ports, as MAME's sg1000.cpp gives them and machines/sg1000/sg1000.ugm states them",
+        "url": "checks/sg1000-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
         "origin": {
-          "kind": "recorded-from-original",
-          "url": "https://github.com/maxim-zhao/zexall-sms/blob/d1df7e1c79377f81e6396119d64b6ce06d08325b/README.md"
+          "kind": "written-from-specification",
+          "from": "MAME's sg1000.cpp (BSD-3-Clause, revision mame0270)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/sg1000.cpp"
         }
       },
-      "check": "sg1000-zexall",
+      "check": "sg1000-z80-wiring",
       "expect": {
-        "unit": "test",
-        "total": 79,
-        "passing": 79
+        "unit": "part",
+        "total": 8,
+        "passing": 8
       }
     },
     {

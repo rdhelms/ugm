@@ -3,25 +3,26 @@
   "original": false,
   "claims": [
     {
-      "id": "zexall-passes",
+      "id": "z80-of-zexall-and-wiring",
       "subject": "msx",
-      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 67 tests of ZEXALL (zexall.com, which includes the undocumented flags), each run on its own from power-on as checks/msx-zexall.ts describes, prints \"OK\": the CRC of the processor's results over each test's states equals the CRC that its source says was found on a real Z80. C-BIOS 0.29a starts the check's own cartridge, which selects the RAM of slot 3 in pages 0, 2 and 3 through the PPI and the secondary slot register and gives ZEXALL a BDOS that prints into RAM.",
+      "statement": "Its processor is the Z80 on which the Master System's claim zexall-sms-passes runs ZEXALL-SMS in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it, on which that claim states that every one of the 79 tests of ZEXALL-SMS 0.20 passes (checks/shared-component.ts). And on the WebAssembly tier (src/wasm.ts), the wiring program of checks/msx-wiring.ts, a cartridge in slot 1 that C-BIOS 0.29a starts, reads and writes the machine as its slots and ports state: the primary slots chosen through the PPI's port A; slot 0 the firmware's main and logo ROMs, slot 1 the cartridge, slot 2 nothing; slot 3's secondary slots chosen at 0xFFFF, read inverted, with the RAM in secondary slot 0; the VDP written and read through ports 0x98 and 0x99; the PSG's registers through 0xA0-0xA2, and the joysticks through its port A; the keyboard's rows through the PPI's ports B and C; and 0xFF from the other ports.",
       "evidence": "corpus",
       "source": {
-        "name": "ZEXALL (the Z80 instruction exerciser), CP/M build",
-        "url": "https://github.com/agn453/ZEXALL",
-        "revision": "8f71d418bae69a476a5a0e5c6e122c8801b8d9f4",
-        "licence": "GPL-2.0",
+        "name": "The MSX1's slots and ports, as the MSX Technical Data Book gives them and machines/msx/msx.ugm states them",
+        "url": "checks/msx-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
         "origin": {
-          "kind": "recorded-from-original",
-          "url": "https://github.com/agn453/ZEXALL/blob/8f71d418bae69a476a5a0e5c6e122c8801b8d9f4/zexall.z80"
+          "kind": "written-from-specification",
+          "from": "the MSX Technical Data Book (ASCII, 1983), as the MSX Assembly Page gives it",
+          "url": "https://map.grauw.nl/resources/msx_io_ports.php"
         }
       },
-      "check": "msx-zexall",
+      "check": "msx-z80-wiring",
       "expect": {
-        "unit": "test",
-        "total": 67,
-        "passing": 67
+        "unit": "part",
+        "total": 14,
+        "passing": 14
       }
     },
     {

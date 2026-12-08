@@ -3,25 +3,26 @@
   "original": false,
   "claims": [
     {
-      "id": "zexall-sms-passes",
+      "id": "z80-of-zexall-and-wiring",
       "subject": "game_gear",
-      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 79 tests of ZEXALL-SMS 0.20 (zexall.sms, which includes the undocumented flags), each run on its own from power-on as checks/game-gear-zexall.ts describes, prints \"OK\" into the cartridge's RAM: the CRC of the processor's results over each test's states equals the CRC that its author recorded on a Master System. The run goes through the board's mapper and cartridge RAM and the 315-5378's mode 4; the counts that its SCF/CCF pre-test prints are not judged.",
+      "statement": "Its processor is the Z80 on which the Master System's claim zexall-sms-passes runs ZEXALL-SMS in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it, on which that claim states that every one of the 79 tests of ZEXALL-SMS 0.20 passes (checks/shared-component.ts). And on the WebAssembly tier (src/wasm.ts), the wiring program of checks/game-gear-wiring.ts, run from power-on as the cartridge, reads and writes the machine as its memory map and ports state: Sega's mapper choosing the cartridge's banks at 0xFFFD-0xFFFF and its cartridge RAM at 0xFFFC, those writes going to RAM too; 8 KiB of RAM at 0xC000-0xFFFF, mirrored every 8 KiB; the VDP written and read through ports 0x80-0xBF; the sound generator written through ports 0x40-0x7F and its stereo register through port 0x06; the Game Gear's ports 0x00-0x05; the joypad read through ports 0xC0-0xFF; and 0xFF from the other ports.",
       "evidence": "corpus",
       "source": {
-        "name": "ZEXALL-SMS (the Z80 instruction exerciser for Sega's 8-bit machines)",
-        "url": "https://github.com/maxim-zhao/zexall-sms/releases/download/v0.20/ZEXALL-SMS-0.20.zip",
-        "revision": "v0.20",
-        "licence": "GPL-2.0",
+        "name": "The Game Gear's memory map and ports, as SMS Power's development pages and MAME's sms.cpp and sms_m.cpp give them and machines/master-system/master-system.ugm states them",
+        "url": "checks/game-gear-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
         "origin": {
-          "kind": "recorded-from-original",
-          "url": "https://github.com/maxim-zhao/zexall-sms/blob/d1df7e1c79377f81e6396119d64b6ce06d08325b/README.md"
+          "kind": "written-from-specification",
+          "from": "SMS Power's development pages and MAME's sms.cpp and sms_m.cpp (BSD-3-Clause, revision mame0270)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/sms_m.cpp"
         }
       },
-      "check": "game-gear-zexall",
+      "check": "game-gear-z80-wiring",
       "expect": {
-        "unit": "test",
-        "total": 79,
-        "passing": 79
+        "unit": "part",
+        "total": 13,
+        "passing": 13
       }
     },
     {
