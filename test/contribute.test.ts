@@ -43,13 +43,19 @@ test('a level follows only from the repository: none, described, tested, verifie
   assert.equal(directoryLevel(dir('a', null)), 'described');
   assert.equal(directoryLevel(dir('a', [])), 'described');
   assert.equal(directoryLevel(dir('a', [], true)), 'made');
-  // Verified: every claim passes in full, and the expected results of one at least come from the original itself.
-  assert.equal(levelOfClaims([claim(2, 'checked-on-original')]), 'verified');
-  assert.equal(levelOfClaims([claim(2, 'generated-by-implementation'), claim(2, 'recorded-from-original')]), 'verified');
-  assert.equal(levelOfClaims([claim(1, 'checked-on-original')]), 'tested');
-  assert.equal(levelOfClaims([claim(2, 'generated-by-implementation')]), 'tested');
+  // Verified: every claim passes in full and is checked at the site's commit, and the expected results of one at
+  // least come from the original itself.
+  const all = (...cs: Claim[]) => new Set(cs.map((c) => c.id));
+  const full = claim(2, 'checked-on-original');
+  assert.equal(levelOfClaims([full], all(full)), 'verified');
+  assert.equal(levelOfClaims([full]), 'tested', 'a claim not checked at the commit');
+  const pair = [claim(2, 'generated-by-implementation'), claim(2, 'recorded-from-original')];
+  assert.equal(levelOfClaims(pair, all(...pair)), 'verified');
+  assert.equal(levelOfClaims(pair, all(pair[1])), 'tested', 'one claim of two not checked at the commit');
+  assert.equal(levelOfClaims([claim(1, 'checked-on-original')], all(claim(1, 'checked-on-original'))), 'tested');
+  assert.equal(levelOfClaims([claim(2, 'generated-by-implementation')], all(claim(2, 'generated-by-implementation'))), 'tested');
   // A game takes its own directory's level, or that of the claims about it, or its machine's description.
-  const box = dir('box', [claim(2, 'checked-on-original', 'A')]);
+  const box = { ...dir('box', [claim(2, 'checked-on-original', 'A')]), checked: all(claim(2, 'checked-on-original', 'A')) };
   const dirs = new Map([['box', box], ['b', dir('b', [], true)]]);
   assert.equal(gameLevel({ title: 'A', machine: null }, box, dirs), 'verified');
   assert.equal(gameLevel({ title: 'C', machine: null }, box, dirs), 'described');

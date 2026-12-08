@@ -1,19 +1,27 @@
-# Runs every check on each push and pull request, and deploys the site that the checks built to Cloudflare Pages:
-# from main to https://ugm.daventry.io, from any other branch to a preview address.
+# Checks each push and pull request by a narrow gate, makes the full run of every check each night and when run by hand,
+# and deploys the site to Cloudflare Pages: from main to https://ugm.daventry.io, from any other branch to a preview
+# address.
 #
-# Three kinds of job check a commit. The quick job runs the quick check, `npm run check`, which a session also runs
-# before every push (a few minutes on one host): the type check, the build, and every test that test/part.ts puts in the
-# quick check (every test but those measured as long, those that rerun a check, and those that need a browser). The
-# test jobs run every other check too, each job on its own runner and each one part of the tests (test/part.ts says which
-# tests a part holds), the long evidence runs among them. The measured job runs the tests that measure speed
-# (UGM_PART=measured), alone on its runner, so that no other test slows them or waits for them. The site deploys once
-# the quick job passes, without waiting for the other jobs; a job that fails still fails the run, on main as on any
+# The gate (test/part.ts says which tests it holds): the quick job runs the quick check, `npm run check`, which a session
+# also runs before every push (the type check, the build, and the gate's tests that test/costs.json does not name and
+# that need no browser and rerun no check), and the gate jobs run the gate's other tests, each job on its own runner
+# and each one part of them: every test whose measured cost in test/costs.json is below test/part.ts's GATE_SECONDS.
+# The full run, each night and when run by hand, is the test jobs, which run every test that does not measure speed,
+# each job one part of them (the long evidence runs among them), with every check rerun from scratch (UGM_RERUN=all);
+# and the measured job, which runs the tests that measure speed (UGM_PART=measured) alone on its runner, so that no
+# other test slows them or waits for them.
+#
+# Every job that reruns checks keeps each run in the shared store of kept runs (test/kept.ts, the corpus job), named
+# by its CI run and commit, so that a check whose code and files are unchanged is not rerun. The site job builds the
+# site once every check of the run has ended, from the store as the run left it: each claim on the site says which CI
+# runs proved it on the code and files of the site's commit, or that none has (web/build.ts, checkedClaims). The site
+# deploys once the quick job has passed and the site is built; a job that fails still fails the run, on main as on any
 # branch. A commit is checked once: when main receives a commit that a run on another branch has already checked, main
 # deploys the site that run built.
 name: checks
 
-# Every night, and when run by hand, every check of main runs from scratch, whatever runs are kept (UGM_RERUN=all);
-# such a run deploys nothing.
+# Every night, and when run by hand, the full run: every check of main runs from scratch, whatever runs are kept
+# (UGM_RERUN=all), and the site it builds deploys while its commit is still main's newest.
 on:
   push:
   pull_request:
@@ -28,7 +36,7 @@ permissions:
 # A newer push to a branch cancels the run for the older one; on main every run has a group of its own, so that every run
 # starts at once and finishes, and a deploy never waits for the test jobs of an earlier push.
 concurrency:
-  group: checks-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: checks-${{ github.ref == 'refs/heads/main' && format('{0}-{1}', github.event_name, github.sha) || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -48,22 +56,24 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
           if [ -n "$run" ]; then echo "::notice::Commit already checked by run $run; deploying its site."; fi
 
-  # The quick check, which builds the site that is deployed, so that a deploy does not wait for every check.
+  # The quick check.
   quick:
     needs: checked
     if: needs.checked.outputs.run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - &checkout
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0 # the progress page is built from the history of every claims.json
-      - uses: actions/setup-node@v5
+      - &setup-node
+        uses: actions/setup-node@v5
         with:
           node-version: 22.x
           cache: npm
       - run: npm ci
-      # The store of fetched files that every job shares (the corpus job says how it grows).
+      # The store of fetched files, which every job shares (the corpus job says how it grows).
       - &corpus-restore
         uses: actions/cache/restore@v4
         with:
@@ -73,13 +83,13 @@ jobs:
           key: corpus-${{ github.run_id }}
           restore-keys: corpus-
       - &corpus-before
-        run: find .cache/fetch .cache/served -type f ! -name '*.partial' 2>/dev/null | sort > "$RUNNER_TEMP/corpus-before" || true
+        run: touch "$RUNNER_TEMP/corpus-before"
       - run: npm run check
-      # The files that this job fetched and the store lacked, for the corpus job to add to the store.
+      # The files of the stores that this job wrote, for the corpus job to add to the stores.
       - &corpus-new
         if: ${{ !cancelled() }}
         run: |
-          find .cache/fetch .cache/served -type f ! -name '*.partial' 2>/dev/null | sort | comm -13 "$RUNNER_TEMP/corpus-before" - > "$RUNNER_TEMP/corpus-new" || true
+          find .cache/fetch .cache/served .cache/kept -type f ! -name '*.partial' -newer "$RUNNER_TEMP/corpus-before" 2>/dev/null | sort > "$RUNNER_TEMP/corpus-new" || true
           if [ -s "$RUNNER_TEMP/corpus-new" ]; then tar cf "$RUNNER_TEMP/corpus-new.tar" -T "$RUNNER_TEMP/corpus-new"; fi
       - &corpus-upload
         if: ${{ !cancelled() }}
@@ -90,76 +100,92 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
           retention-days: 1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: site
-          path: dist
-          retention-days: 7
 
-  test:
+  # The gate's other tests, on each push and pull request: part i of n of them in each job (UGM_PART=gate:i/n).
+  gate:
     needs: checked
-    if: needs.checked.outputs.run == ''
+    if: needs.checked.outputs.run == '' && (github.event_name == 'push' || github.event_name == 'pull_request')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
-      # At most 8 parts of a run at once, so that the runners the account may use at once (20) leave room for the
-      # quick job of a newer push, which a deploy waits for.
-      max-parallel: 8
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        part: [1, 2, 3, 4, 5, 6]
     steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0 # the progress page is built from the history of every claims.json
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22.x
-          cache: npm
+      - *checkout
+      - *setup-node
       - run: npm ci
-      - run: npx playwright-core install --with-deps chromium
+      - &browser
+        run: npx playwright-core install --with-deps chromium
       - *corpus-restore
-      - *corpus-before
-      # The kept runs of the checks (test/kept.ts): a check whose code and files are those of its kept run is not rerun.
-      # Each run of a part keeps what it ran for the next run of that part.
-      - uses: actions/cache@v4
+      # The store of kept runs, which every job that reruns checks shares (the corpus job says how it grows).
+      - &kept-restore
+        uses: actions/cache/restore@v4
         with:
           path: .cache/kept
-          key: kept-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: kept-${{ matrix.part }}-
+          key: kept-runs-${{ github.run_id }}
+          restore-keys: kept-runs-
+      - *corpus-before
       # tia-fpga's test cartridges (checks/atari2600-sim2600.ts): built by its own script at the revision the checks pin,
       # run with Python's isolated mode from a directory of their own, and read as a person's own files are
       # (UGM_OWN_COPIES); they are never committed.
-      - run: |
+      - &tia-fpga
+        run: |
           rev=$(sed -n "s/^export const REVISION = '\([0-9a-f]*\)';$/\1/p" checks/tia-sim2600.ts)
           mkdir -p "$RUNNER_TEMP/tia-fpga" "$RUNNER_TEMP/tia-run"
           curl -fsSL "https://codeload.github.com/lrrosa/tia-fpga/tar.gz/$rev" | tar xz -C "$RUNNER_TEMP/tia-fpga" --strip-components=1
           (cd "$RUNNER_TEMP/tia-run" && python3 -I "$RUNNER_TEMP/tia-fpga/sim/roms/make.py" --roms-only)
           echo "UGM_OWN_COPIES=$RUNNER_TEMP/tia-fpga/sim/roms/build" >> "$GITHUB_ENV"
-      # `npm test`, running only the tests of this part.
+      # `npm test`, running only the tests of this part of the gate.
       - run: npm test
         env:
-          UGM_PART: ${{ matrix.part }}/10
-          UGM_RERUN: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'all' || '' }}
+          UGM_PART: gate:${{ matrix.part }}/6
       - *corpus-new
       - *corpus-upload
 
+  # The full run's tests, each night and when run by hand: part i of n of every test in each job (UGM_PART=i/n).
+  test:
+    needs: checked
+    if: needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # At most 8 parts of a run at once, so that the runners the account may use at once (20) leave room for the
+      # jobs of a push.
+      max-parallel: 8
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - *checkout
+      - *setup-node
+      - run: npm ci
+      - *browser
+      - *corpus-restore
+      - *kept-restore
+      - *corpus-before
+      - *tia-fpga
+      # `npm test`, running only the tests of this part, with every check rerun from scratch.
+      - run: npm test
+        env:
+          UGM_PART: ${{ matrix.part }}/10
+          UGM_RERUN: all
+      - *corpus-new
+      - *corpus-upload
+
+  # The full run's tests that measure speed.
   measured:
     needs: checked
-    if: needs.checked.outputs.run == ''
+    if: needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0 # the progress page is built from the history of every claims.json
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22.x
-          cache: npm
+      - *checkout
+      - *setup-node
       - run: npm ci
-      - run: npx playwright-core install --with-deps chromium
+      - *browser
       - *corpus-restore
+      - *kept-restore
       - *corpus-before
       # `npm test`, running only the tests that measure speed.
       - run: npm test
@@ -168,14 +194,17 @@ jobs:
       - *corpus-new
       - *corpus-upload
 
-  # The store of fetched files. Every file that a check, a test or the build fetches names a fixed revision or is pinned
-  # by SHA-256 (src/evidence.ts, web/setup.ts), so a copy of it is valid for ever. Every job starts from the newest
-  # store (the newest cache whose key begins corpus-) and uploads the files it fetched that the store lacked; this job
-  # adds them all to that store and saves it as a newer one. So the store only grows, a file that any job has fetched
-  # once is never fetched again by any job, whichever part a test moves to, and an outage of the host that a file came
-  # from cannot fail a check that the store holds the file for.
+  # The two stores. The store of fetched files: every file that a check, a test or the build fetches names a fixed
+  # revision or is pinned by SHA-256 (src/evidence.ts, web/setup.ts), so a copy of it is valid for ever. The store of
+  # kept runs: each kept run is named by its check and by the SHA-256 of its code, units and inputs (test/kept.ts), and
+  # is used only while those are the checkout's. Every job starts from the newest of each store (the newest cache whose
+  # key begins corpus- or kept-runs-) and uploads the files it wrote; this job adds them all to the stores and saves
+  # each as a newer one, keeping the newest 4 kept runs of each check. So a file that any job has fetched once is never
+  # fetched again by any job, whichever part a test moves to; an outage of the host that a file came from cannot fail a
+  # check that the store holds the file for; and a check that any job has run is not rerun while its code and files
+  # are unchanged.
   corpus:
-    needs: [checked, quick, test, measured]
+    needs: [checked, quick, gate, test, measured]
     if: ${{ !cancelled() && needs.checked.outputs.run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -188,7 +217,7 @@ jobs:
         run: |
           n=$(find "$RUNNER_TEMP/fetched" -name corpus-new.tar 2>/dev/null | wc -l)
           echo "tars=$n" >> "$GITHUB_OUTPUT"
-          echo "::notice::$n jobs fetched files that the store lacked."
+          echo "::notice::$n jobs wrote files that the stores lacked."
       - if: steps.new.outputs.tars != '0'
         uses: actions/cache/restore@v4
         with:
@@ -198,7 +227,19 @@ jobs:
           key: corpus-${{ github.run_id }}
           restore-keys: corpus-
       - if: steps.new.outputs.tars != '0'
-        run: find "$RUNNER_TEMP/fetched" -name corpus-new.tar -exec tar xf {} \;
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/kept
+          key: kept-runs-${{ github.run_id }}
+          restore-keys: kept-runs-
+      - if: steps.new.outputs.tars != '0'
+        run: |
+          find "$RUNNER_TEMP/fetched" -name corpus-new.tar -exec tar xf {} \;
+          if [ -d .cache/kept ]; then
+            find .cache/kept -mindepth 1 -maxdepth 1 -type d | while read -r d; do
+              ls -t "$d" | tail -n +5 | while read -r f; do rm -f -- "${d:?}/${f:?}"; done
+            done
+          fi
       - if: steps.new.outputs.tars != '0'
         uses: actions/cache/save@v4
         with:
@@ -206,11 +247,36 @@ jobs:
             .cache/fetch
             .cache/served
           key: corpus-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: steps.new.outputs.tars != '0'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/kept
+          key: kept-runs-${{ github.run_id }}-${{ github.run_attempt }}
 
-  # A branch other than main: deploy to its preview address once the quick job passes.
+  # The site, built once every check of the run has ended, from the stores as the corpus job saved them, so that each
+  # claim names the runs that proved it on this commit's code and files, this run's among them.
+  site:
+    needs: [checked, corpus]
+    if: ${{ !cancelled() && needs.checked.outputs.run == '' && needs.corpus.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - *setup-node
+      - run: npm ci
+      - *corpus-restore
+      - *kept-restore
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: dist
+          retention-days: 7
+
+  # A branch other than main: deploy to its preview address once the quick job passes and the site is built.
   preview:
-    needs: [checked, quick]
-    if: github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.quick.result == 'success'
+    needs: [checked, quick, site]
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.quick.result == 'success' && needs.site.result == 'success'
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-${{ github.ref }}
@@ -246,13 +312,13 @@ jobs:
           wranglerVersion: 4.20.0
           command: pages deploy dist --project-name=ugm --branch=${{ github.ref_name }} --commit-hash=${{ github.sha }}
 
-  # main: deploy to https://ugm.daventry.io once the quick job passes, or without it when an earlier run already checked
-  # this commit.
+  # main: deploy to https://ugm.daventry.io once the quick job passes and the site is built, after a push or the full
+  # run, or without them when an earlier run already checked this commit.
   deploy:
-    needs: [checked, quick]
+    needs: [checked, quick, site]
     if: >-
-      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      (needs.quick.result == 'success' || (needs.quick.result == 'skipped' && needs.checked.outputs.run != ''))
+      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      ((needs.quick.result == 'success' && needs.site.result == 'success') || (needs.quick.result == 'skipped' && needs.checked.outputs.run != ''))
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-${{ github.ref }}

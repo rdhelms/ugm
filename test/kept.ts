@@ -1,5 +1,6 @@
 // Kept runs: the result of each run of a check, kept with the hash of everything the run depended on, so that the
-// check is rerun only when one of those inputs changes.
+// check is rerun only when one of those inputs changes, and so that a claim's check is known to hold at a commit
+// whose inputs are those of a kept run (proofOf).
 //
 // The inputs of a run are:
 // - its code: the check's module and every module that it imports, transitively (codeHash), with the Node version;
@@ -11,20 +12,31 @@
 // the process's environment), and its run is a function of its inputs, so a kept run whose code, units and every file
 // read are unchanged gives the result that a rerun would give: a rerun reads the same files in the same order.
 //
-// A run is kept only after it really ran in this process on those inputs (.cache/kept, which CI keeps between runs
-// of the same part). A check whose code cannot be hashed (an import by a computed name) or that reads a person's own
-// copy (judged by its runs.json instead) is never kept. UGM_RERUN=all reruns every check from scratch, and
-// UGM_RERUN=<id>,<id> those checks; their new runs are kept.
+// A run is kept only after it really ran in this process on those inputs, in .cache/kept/<name>/<digest>.json, where
+// the digest is the SHA-256 of its code, units and inputs, so that the runs of one check on different inputs are kept
+// side by side and a store of kept runs only grows (CI keeps one such store for every job, as it keeps the fetched
+// files). Each kept run names the CI run that ran it and that run's commit (Proved). A check whose code cannot be
+// hashed (an import by a computed name) or that reads a person's own copy (judged by its runs.json instead) is never
+// kept. UGM_RERUN=all reruns every check from scratch, and UGM_RERUN=<id>,<id> those checks; their new runs are kept.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sha256 } from '../src/sha256.ts';
-import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
+import { judge, judgeShare, shareOf, type Check, type CheckEnv, type CheckResult, type Claim } from '../src/evidence.ts';
 import { root } from './load.ts';
 
 export type Input = { kind: 'text' | 'fetch' | 'list'; name: string; sha256: string };
-export type KeptRun = { code: string; units: string[] | null; inputs: Input[]; result: CheckResult };
+// The CI run in which a kept run really ran: the commit it checked out (GITHUB_SHA) and the run's id (GITHUB_RUN_ID)
+// in this repository's GitHub Actions; null for a run made outside CI, which names no commit, since its checkout may
+// hold changes that no commit holds.
+export type Proved = { commit: string; run: string } | null;
+export type KeptRun = { code: string; units: string[] | null; inputs: Input[]; result: CheckResult; proved: Proved };
+
+// The CI run that this process runs in (Proved), from the environment GitHub Actions gives it.
+export function provedHere(env: Record<string, string | undefined> = process.env): Proved {
+  return env.GITHUB_ACTIONS === 'true' && env.GITHUB_SHA && env.GITHUB_RUN_ID ? { commit: env.GITHUB_SHA, run: env.GITHUB_RUN_ID } : null;
+}
 
 const utf8 = new TextEncoder();
 const hashText = (s: string): string => sha256(utf8.encode(s));
@@ -129,34 +141,82 @@ export function forced(id: string, spec = process.env.UGM_RERUN ?? ''): boolean 
   return ids.includes('all') || ids.includes(id);
 }
 
-const keptFile = (name: string): string => join(root, '.cache', 'kept', `${name}.json`);
+export const KEPT = join(root, '.cache', 'kept');
 
-// The kept run of `name`, when its code and units are these and every input it read still has the content it had.
-export async function keptRun(name: string, code: string, units: readonly string[] | null, env: CheckEnv): Promise<KeptRun | null> {
-  const file = keptFile(name);
-  if (!existsSync(file)) return null;
-  let kept: KeptRun;
-  try {
-    kept = JSON.parse(readFileSync(file, 'utf8')) as KeptRun;
-  } catch {
-    return null;
+// The kept runs of `name` in the store `dir`, in the order of their file names.
+function keptRuns(name: string, dir: string): KeptRun[] {
+  const d = join(dir, name);
+  if (!existsSync(d)) return [];
+  const out: KeptRun[] = [];
+  for (const f of readdirSync(d).filter((x) => x.endsWith('.json')).sort()) {
+    try {
+      out.push(JSON.parse(readFileSync(join(d, f), 'utf8')) as KeptRun);
+    } catch {
+      // a file cut off, which no run can be read from
+    }
   }
-  if (kept.code !== code || JSON.stringify(kept.units) !== JSON.stringify(units ?? null)) return null;
+  return out;
+}
+
+// Whether a kept run's code and units are these and every input it read still has the content it had.
+async function current(kept: KeptRun, code: string, units: readonly string[] | null, env: CheckEnv): Promise<boolean> {
+  if (kept.code !== code || JSON.stringify(kept.units) !== JSON.stringify(units ?? null) || !Array.isArray(kept.inputs)) return false;
   for (const i of kept.inputs) {
     let now: string;
     try {
       now = i.kind === 'text' ? hashText(await env.text(i.name)) : i.kind === 'list' ? hashList(await env.list(i.name)) : sha256(await env.fetch(i.name));
     } catch {
-      return null;
+      return false;
     }
-    if (now !== i.sha256) return null;
+    if (now !== i.sha256) return false;
   }
-  return kept;
+  return true;
 }
 
-export function keep(name: string, run: KeptRun): void {
-  const file = keptFile(name);
+// A kept run of `name` whose code and units are these and every input it read still has the content it had.
+export async function keptRun(name: string, code: string, units: readonly string[] | null, env: CheckEnv, dir = KEPT): Promise<KeptRun | null> {
+  for (const kept of keptRuns(name, dir)) if (await current(kept, code, units, env)) return kept;
+  return null;
+}
+
+export function keep(name: string, run: KeptRun, dir = KEPT): void {
+  const digest = hashText(JSON.stringify([run.code, run.units, run.inputs]));
+  const file = join(dir, name, `${digest}.json`);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(run));
+  const partial = `${file}.${process.pid}.partial`;
+  writeFileSync(partial, JSON.stringify(run));
+  renameSync(partial, file);
 }
 
+// The name under which a run of a check is kept: its id, or for share `slice` of `slices` of its units, the id and the
+// share.
+export const keptName = (id: string, division?: { slice: number; slices: number }): string =>
+  division ? `${id}.share-${division.slice}-of-${division.slices}` : id;
+
+// What proves a claim at the checkout as it is now: the kept runs of its check, over the whole run or over every share
+// of a division of it (Check.divide), whose code, units and every input are as they are now and whose results give
+// the claim (judge, judgeShare); their CI runs, in the order of the shares. Null when no such kept runs exist, and for
+// a check that reads a person's own copy, which its recorded run judges instead (runs.json). `code` is the hash of the
+// check's code (codeHash) when it is given.
+export async function proofOf(machine: string, claim: Claim, check: Check, env: CheckEnv, dir = KEPT, code?: string | null): Promise<Proved[] | null> {
+  if (check.own) return null;
+  const held = (name: string): boolean => existsSync(join(dir, name));
+  const slices = check.divide?.slices ?? 0;
+  const shares = Array.from({ length: slices }, (_, k) => keptName(check.id, { slice: k + 1, slices }));
+  if (!held(keptName(check.id)) && (slices === 0 || !shares.every(held))) return null;
+  if (code === undefined) code = await codeHash(check);
+  if (code === null) return null;
+  const claims = [{ machine, original: false, claims: [claim] }];
+  const whole = await keptRun(keptName(check.id), code, null, env, dir);
+  if (whole && judge(claims, [check], new Map([[check.id, whole.result]])).every((v) => v.problem === null)) return [whole.proved];
+  if (!check.divide || !shares.every(held)) return null;
+  const units = await check.divide.units(env);
+  const out: Proved[] = [];
+  for (let slice = 1; slice <= slices; slice++) {
+    const share = shareOf(units, slice, slices);
+    const kept = await keptRun(shares[slice - 1], code, share, env, dir);
+    if (!kept || judgeShare(claims, check, units, share, kept.result).some((v) => v.problem !== null)) return null;
+    out.push(kept.proved);
+  }
+  return out;
+}

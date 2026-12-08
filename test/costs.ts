@@ -1,14 +1,12 @@
-// Writes test/costs.json (part.ts) from the TAP output of a run of every numbered part with every check rerun
-// (UGM_RERUN=all, as the nightly run does), such as the logs of CI's test jobs; not the measured job's, whose tests
-// are in no numbered part:
+// Writes test/costs.json (part.ts) from the TAP output of a full run, of every numbered part with every check rerun
+// (UGM_RERUN=all, as CI's nightly run does), such as the logs of CI's test jobs in that run; not the measured job's,
+// whose tests are in no numbered part:
 // node test/costs.ts <output of part 1> <output of part 2> ...
 // It keeps each test, at the top level or inside a suite, that took at least MIN_SECONDS, rounded to whole seconds; a
 // suite is no test of its own (part.ts places each of its tests).
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import type { Costs } from './part.ts';
-
-const MIN_SECONDS = 5;
+import { MIN_SECONDS, type Costs } from './part.ts';
 
 const costs: Costs = {};
 for (const file of process.argv.slice(2)) {

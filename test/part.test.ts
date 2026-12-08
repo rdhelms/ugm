@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { holdsIn, inQuick, partOf, selectedPart, test } from './part.ts';
+import { gateCosts, GATE_SECONDS, holdsIn, inGate, inPart, inQuick, MIN_SECONDS, partOf, selectedPart, test, type Costs, type Kind } from './part.ts';
 import { root } from './load.ts';
 
 test('every test file declares its tests and suites through part.ts', () => {
@@ -41,22 +41,94 @@ test('every name has exactly one part of n, and parts are named i/n', () => {
   assert.equal(partOf('not measured', 3, costs), partOf('not measured', 3, {}));
   assert.equal(selectedPart(undefined), null);
   assert.equal(selectedPart(''), null);
-  assert.deepEqual(selectedPart('3/7'), { part: 3, of: 7 });
+  assert.deepEqual(selectedPart('3/7'), { part: 3, of: 7, gate: false });
+  assert.deepEqual(selectedPart('gate:2/6'), { part: 2, of: 6, gate: true });
   assert.equal(selectedPart('measured'), 'measured');
   assert.equal(selectedPart('quick'), 'quick');
-  for (const bad of ['0/3', '4/3', '1/0', '1', 'a/b', '1/2/3']) assert.throws(() => selectedPart(bad), /UGM_PART/);
+  for (const bad of ['0/3', '4/3', '1/0', '1', 'a/b', '1/2/3', 'gate:', 'gate:0/3', 'gate3/4', 'gate:1']) assert.throws(() => selectedPart(bad), /UGM_PART/);
 });
 
-test('CI runs each part of the division once, and the tests that measure speed once, and npm test runs every test', () => {
+// Each job of the workflow by name, with its text.
+function jobs(ci: string): Map<string, string> {
+  const body = ci.slice(ci.indexOf('\njobs:\n'));
+  const out = new Map<string, string>();
+  const heads = [...body.matchAll(/^ {2}([\w-]+):$/gm)];
+  heads.forEach((m, k) => out.set(m[1], body.slice(m.index!, heads[k + 1]?.index ?? body.length)));
+  return out;
+}
+
+test('CI checks each push and pull request by the quick job and each part of the gate once, and each night and when run by hand runs each part of the full run once with every check rerun, and the tests that measure speed once; npm test runs every test', () => {
   const ci = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
-  const parts = /^\s*part: \[([\d, ]+)\]\s*$/m.exec(ci);
-  assert.ok(parts, 'ci.yml has no matrix of parts');
-  const list = parts[1].split(',').map((x) => Number(x.trim()));
+  const all = jobs(ci);
+  const matrix = (job: string): number[] => {
+    const parts = /^\s*part: \[([\d, ]+)\]\s*$/m.exec(all.get(job) ?? '');
+    assert.ok(parts, `ci.yml's ${job} job has no matrix of parts`);
+    const list = parts[1].split(',').map((x) => Number(x.trim()));
+    assert.deepEqual(list, Array.from({ length: list.length }, (_, i) => i + 1));
+    return list;
+  };
+  const gate = matrix('gate').length;
+  const full = matrix('test').length;
   const env = [...ci.matchAll(/UGM_PART: (.*)$/gm)].map((m) => m[1].trim());
-  assert.deepEqual(env.sort(), [`\${{ matrix.part }}/${list.length}`, 'measured'].sort(), 'ci.yml sets UGM_PART other than as matrix.part of the parts and once as measured');
-  assert.deepEqual(list, Array.from({ length: list.length }, (_, i) => i + 1));
+  assert.deepEqual(env.sort(), [`gate:\${{ matrix.part }}/${gate}`, `\${{ matrix.part }}/${full}`, 'measured'].sort(), 'ci.yml sets UGM_PART other than once for each part of the gate, of the full run, and once as measured');
+  assert.match(all.get('gate')!, /UGM_PART: gate:/);
+  assert.match(all.get('test')!, /UGM_PART: \$\{\{ matrix\.part \}\}\/\d+\n\s+UGM_RERUN: all\n/, 'the full run does not rerun every check');
+  assert.match(all.get('measured')!, /UGM_PART: measured/);
+  assert.match(all.get('quick')!, /run: npm run check\n/);
+  // The gate on each push and pull request; the full run each night and by hand, and on no push.
+  const onlyOn = (job: string, events: string[]) => {
+    const cond = /^ {4}if: (.*)$/m.exec(all.get(job)!)?.[1] ?? '';
+    const named = [...cond.matchAll(/github\.event_name == '(\w+)'/g)].map((m) => m[1]);
+    assert.deepEqual(named.sort(), [...events].sort(), `the ${job} job runs on ${named.join(', ')}`);
+  };
+  onlyOn('gate', ['push', 'pull_request']);
+  onlyOn('test', ['schedule', 'workflow_dispatch']);
+  onlyOn('measured', ['schedule', 'workflow_dispatch']);
+  assert.match(ci, /^on:\n(?: {2}\w+:\n(?: {4}.*\n)*)*? {2}schedule:\n {4}- cron: '[^']+'\n/m, 'ci.yml runs on no schedule');
+  assert.match(ci, /^ {2}workflow_dispatch:$/m);
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
   assert.ok(!pkg.scripts.test.includes('UGM_PART'), 'npm test selects a part');
+});
+
+test('the gate is decided by measured cost alone, against one threshold in one place', () => {
+  // A test is in the gate exactly when its measured cost is below GATE_SECONDS; a test that costs.json does not name
+  // costs less than MIN_SECONDS, which is no more than GATE_SECONDS.
+  assert.ok(MIN_SECONDS <= GATE_SECONDS);
+  const costs: Costs = { below: GATE_SECONDS - 1, at: GATE_SECONDS, above: GATE_SECONDS + 100 };
+  for (const kind of ['quick', 'parts'] as Kind[]) {
+    assert.equal(inGate('below', kind, costs), true);
+    assert.equal(inGate('unnamed', kind, costs), true);
+    assert.equal(inGate('at', kind, costs), false);
+    assert.equal(inGate('above', kind, costs), false);
+    // Two names of one cost are alike: the name decides nothing.
+    for (const c of [0, GATE_SECONDS - 1, GATE_SECONDS, GATE_SECONDS * 3]) assert.equal(inGate('x', kind, { x: c }), inGate('a quite different name', kind, { 'a quite different name': c }));
+  }
+  assert.equal(inGate('below', 'measured', costs), false);
+  assert.deepEqual(gateCosts(costs), { below: GATE_SECONDS - 1 });
+  // Every test of the gate runs once in it: in the quick check or in exactly one of the gate's parts; every other test
+  // of a numbered part runs in none of them, and every test runs once in the full run.
+  const named: Costs = Object.fromEntries(Array.from({ length: 60 }, (_, k) => [`t${k}`, k * 3]));
+  for (const n of [1, 4, 6]) {
+    for (const name of [...Object.keys(named), 'unnamed one', 'unnamed two']) {
+      for (const kind of ['quick', 'parts'] as Kind[]) {
+        const gateRuns = Array.from({ length: n }, (_, k) => inPart(name, kind, { part: k + 1, of: n, gate: true }, named)).filter(Boolean).length + (inPart(name, kind, 'quick', named) ? 1 : 0);
+        assert.equal(gateRuns, inGate(name, kind, named) ? 1 : 0, `${name} (${kind}) runs ${gateRuns} times in the gate of ${n} parts`);
+        assert.equal(Array.from({ length: n }, (_, k) => inPart(name, kind, { part: k + 1, of: n, gate: false }, named)).filter(Boolean).length, 1);
+      }
+    }
+  }
+  // costs.json names only tests measured at MIN_SECONDS or more.
+  const measured = JSON.parse(readFileSync(join(root, 'test', 'costs.json'), 'utf8')) as Costs;
+  for (const [name, c] of Object.entries(measured)) assert.ok(Number.isInteger(c) && c >= MIN_SECONDS, `costs.json gives "${name}" ${c} s`);
+  // The threshold is one number, declared once, in part.ts; nothing else selects tests by name or by a number of its own.
+  const files = ['src', 'test', 'checks', 'web'].flatMap((d) => readdirSync(join(root, d), { recursive: true }).map(String).filter((f) => f.endsWith('.ts')).map((f) => join(d, f)));
+  const declaring = files.filter((f) => /\bGATE_SECONDS\s*=/.test(readFileSync(join(root, f), 'utf8')));
+  assert.deepEqual(declaring, [join('test', 'part.ts')]);
+  const ci = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8').replace(/^\s*#.*$/gm, ''); // without its comments
+  const pkg = readFileSync(join(root, 'package.json'), 'utf8');
+  for (const [what, text] of [['ci.yml', ci], ['package.json', pkg]]) {
+    assert.doesNotMatch(text, /--test-(name|skip)-pattern|--test-only|UGM_GATE|GATE_SECONDS/, `${what} selects tests other than by UGM_PART`);
+  }
 });
 
 test('the quick check holds every test of a numbered part that costs.json does not name, and npm run check runs it over every test file', () => {

@@ -3,12 +3,14 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CHECKS } from '../checks/index.ts';
-import type { CheckEnv } from '../src/evidence.ts';
-import { codeHash, forced, graphHash, importsOf, keep, keptRun, reading } from './kept.ts';
+import type { Check, CheckEnv, CheckResult, Claim } from '../src/evidence.ts';
+import { codeHash, forced, graphHash, importsOf, keep, keptName, keptRun, proofOf, provedHere, reading } from './kept.ts';
 import { root } from './load.ts';
+import { sha256 } from '../src/sha256.ts';
 
 test('the imports of a module are found, and an import by a computed name cannot be followed', () => {
   assert.deepEqual(importsOf(`import { a } from './a.ts';\nimport type { B } from "../b.ts";\nexport { c } from './c.ts';\nimport './d.ts';\nconst e = await import('./e.ts');`),
@@ -53,7 +55,7 @@ test('a kept run is current only while its code, its units and every file it rea
   const name = `kept-test-${process.pid}`;
   const result = { check: 'c', unit: 'u', items: [] };
   try {
-    keep(name, { code: 'k', units: ['u1'], inputs: r.inputs, result });
+    keep(name, { code: 'k', units: ['u1'], inputs: r.inputs, result, proved: null });
     assert.deepEqual((await keptRun(name, 'k', ['u1'], env))?.result, result);
     assert.equal(await keptRun(name, 'other code', ['u1'], env), null, 'other code');
     assert.equal(await keptRun(name, 'k', ['u2'], env), null, 'other units');
@@ -73,7 +75,56 @@ test('a kept run is current only while its code, its units and every file it rea
     fetched.delete('https://x/f');
     assert.equal(await keptRun(name, 'k', ['u1'], env), null, 'a file it can no longer fetch');
   } finally {
-    rmSync(join(root, '.cache', 'kept', `${name}.json`), { force: true });
+    rmSync(join(root, '.cache', 'kept', name), { recursive: true, force: true });
+  }
+});
+
+test('a kept run names the CI run that ran it, and its commit, and a run outside CI names none', () => {
+  assert.deepEqual(provedHere({ GITHUB_ACTIONS: 'true', GITHUB_SHA: 'abc', GITHUB_RUN_ID: '12' }), { commit: 'abc', run: '12' });
+  assert.equal(provedHere({ GITHUB_SHA: 'abc', GITHUB_RUN_ID: '12' }), null);
+  assert.equal(provedHere({}), null);
+});
+
+test('a claim is proved at a checkout by kept runs of its check, whole or every share, on its inputs now, whose results give it; and by nothing else', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-kept-'));
+  try {
+    const content = new Map([['a.ugm', 'one']]);
+    const env: CheckEnv = {
+      text: async (p) => content.get(p) ?? Promise.reject(new Error(`no ${p}`)),
+      list: async () => [], fetch: async (u) => Promise.reject(new Error(`no ${u}`)), own: async () => null,
+    };
+    const units = ['u0', 'u1', 'u2'];
+    const check: Check = { id: 'c', machine: 'm', divide: { slices: 2, units: async () => units }, run: async () => ({ check: 'c', unit: 'opcode', items: [] }) };
+    const claim = { id: 'k', subject: 's', statement: 's', evidence: 'corpus', check: 'c', expect: { unit: 'opcode', total: 3, passing: 3 },
+      source: { name: 'n', url: 'u', revision: 'r', licence: 'l', origin: { kind: 'not-stated', url: 'o' } } } as Claim;
+    const result = (ids: string[], failing: string[] = []): CheckResult => ({ check: 'c', unit: 'opcode', items: ids.map((id) => ({ id, passed: failing.includes(id) ? 0 : 1, total: 1, failures: [] })) });
+    const inputs = [{ kind: 'text' as const, name: 'a.ugm', sha256: sha256(new TextEncoder().encode('one')) }];
+    const proof = (division?: { slice: number; slices: number }) => (division ? { commit: `s${division.slice}`, run: String(division.slice) } : { commit: 'w', run: '9' });
+    const share = (slice: number, failing: string[] = []) => {
+      const ids = units.filter((_, k) => k % 2 === slice - 1);
+      keep(keptName('c', { slice, slices: 2 }), { code: 'h', units: ids, inputs, result: result(ids, failing), proved: proof({ slice, slices: 2 }) }, dir);
+    };
+    assert.equal(await proofOf('m', claim, check, env, dir, 'h'), null, 'no kept run');
+    share(1);
+    assert.equal(await proofOf('m', claim, check, env, dir, 'h'), null, 'one share of two');
+    share(2, ['u1']);
+    assert.equal(await proofOf('m', claim, check, env, dir, 'h'), null, 'a share whose result does not give the claim');
+    rmSync(join(dir, keptName('c', { slice: 2, slices: 2 })), { recursive: true });
+    share(2);
+    assert.deepEqual(await proofOf('m', claim, check, env, dir, 'h'), [proof({ slice: 1, slices: 2 }), proof({ slice: 2, slices: 2 })], 'every share');
+    assert.equal(await proofOf('m', claim, check, env, dir, 'other code'), null, 'other code');
+    keep('c', { code: 'h', units: null, inputs, result: result(units), proved: proof() }, dir);
+    assert.deepEqual(await proofOf('m', claim, check, env, dir, 'h'), [proof()], 'the whole run');
+    content.set('a.ugm', 'changed');
+    assert.equal(await proofOf('m', claim, check, env, dir, 'h'), null, 'a file read that has changed');
+    content.set('a.ugm', 'one');
+    assert.equal(await proofOf('m', claim, { ...check, own: [{ name: 'x', bytes: 1, sha256: 'a'.repeat(64) }] }, env, dir, 'h'), null, 'a check of a person\'s own copy');
+    // The runs of one check on other inputs are kept beside each other.
+    keep('c', { code: 'h2', units: null, inputs, result: result(units), proved: { commit: 'x', run: '10' } }, dir);
+    assert.deepEqual(await proofOf('m', claim, check, env, dir, 'h'), [proof()]);
+    assert.deepEqual(await proofOf('m', claim, check, env, dir, 'h2'), [{ commit: 'x', run: '10' }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

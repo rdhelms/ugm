@@ -15,7 +15,7 @@ import { CHECKS } from '../checks/index.ts';
 import { MACHINES } from '../checks/tiers.ts';
 import { nodeEnv } from './corpus.ts';
 import { outcome, recording, type Outcome } from './owned.ts';
-import { codeHash, forced, keep, keptRun, reading } from './kept.ts';
+import { codeHash, forced, keep, keptName, keptRun, provedHere, reading } from './kept.ts';
 import { machineSources, root } from './load.ts';
 import { elaborate } from '../src/index.ts';
 
@@ -174,7 +174,7 @@ for (const checks of runs.values()) {
 async function rerun(t: TestContext, check: Check, read: ReturnType<typeof reading>, division?: { slice: number; slices: number }): Promise<void> {
   const units = division ? await check.divide!.units(nodeEnv) : undefined;
   const share = units && division ? shareOf(units, division.slice, division.slices) : undefined;
-  const name = division ? `${check.id}.share-${division.slice}-of-${division.slices}` : check.id;
+  const name = keptName(check.id, division);
   // A check that reads no person's own copy runs only when an input of its kept run has changed (test/kept.ts).
   const code = check.own ? null : await codeHash(check);
   const kept = code !== null && !forced(check.id) ? await keptRun(name, code, share ?? null, nodeEnv) : null;
@@ -184,7 +184,7 @@ async function rerun(t: TestContext, check: Check, read: ReturnType<typeof readi
     t.diagnostic(`${check.id}: the result of its kept run, whose code and every one of whose ${kept.inputs.length} files are unchanged (UGM_RERUN=${check.id} reruns it)`);
   } else {
     o = await outcome(check, read.env, join(root, 'machines'), runBasis(machineSources(check.machine)), recording, share);
-    if (code !== null) keep(name, { code, units: share ? [...share] : null, inputs: [...read.inputs], result: o.result });
+    if (code !== null) keep(name, { code, units: share ? [...share] : null, inputs: [...read.inputs], result: o.result, proved: provedHere() });
   }
   assert.equal(o.problem, null, `${check.id}: ${o.problem}`);
   const r = o.result;

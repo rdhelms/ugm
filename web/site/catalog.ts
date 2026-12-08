@@ -77,21 +77,23 @@ export function parseCatalog(data: unknown, file = 'catalog.json'): Catalog {
 // The origins of expected results that come from the original itself (src/evidence.ts).
 export const FROM_ORIGINAL: readonly OriginKind[] = ['recorded-from-original', 'checked-on-original', 'derived-from-original-code'];
 
-// What the repository holds for one directory of machines/: its claims.json (null when it has none) and whether it
-// holds a description.
-export type Directory = { name: string; claims: Claims | null; described: boolean };
+// What the repository holds for one directory of machines/: its claims.json (null when it has none), whether it
+// holds a description, and the ids of its claims that are checked at the commit the site is built from (Checked in
+// pages.ts; none when absent).
+export type Directory = { name: string; claims: Claims | null; described: boolean; checked?: ReadonlySet<string> };
 
-// The level that a set of claims gives something that is described.
-export function levelOfClaims(claims: readonly Claim[]): Level {
+// The level that a set of claims gives something that is described, given the ids of the claims checked at the
+// commit the site is built from: verified only when every claim is checked there.
+export function levelOfClaims(claims: readonly Claim[], checked: ReadonlySet<string> = new Set()): Level {
   if (claims.length === 0) return 'described';
-  const full = claims.every((c) => c.expect.passing === c.expect.total);
+  const full = claims.every((c) => c.expect.passing === c.expect.total && checked.has(c.id));
   return full && claims.some((c) => FROM_ORIGINAL.includes(c.source.origin.kind)) ? 'verified' : 'tested';
 }
 
 export function directoryLevel(d: Directory | undefined): Level {
   if (!d || !d.described) return 'none';
   if (d.claims?.original) return 'made';
-  return levelOfClaims(d.claims?.claims ?? []);
+  return levelOfClaims(d.claims?.claims ?? [], d.checked);
 }
 
 // The claims of an entry's directory whose check runs a game's files (Claim.game).
@@ -104,7 +106,7 @@ export function gameClaims(d: Directory | undefined, title: string): Claim[] {
 export function gameLevel(g: CatalogGame, machine: Directory | undefined, dirs: ReadonlyMap<string, Directory>): Level {
   if (g.machine !== null) return directoryLevel(dirs.get(g.machine));
   if (directoryLevel(machine) === 'none') return 'none';
-  return levelOfClaims(gameClaims(machine, g.title));
+  return levelOfClaims(gameClaims(machine, g.title), machine?.checked);
 }
 
 // How many of an entry's parts are described.

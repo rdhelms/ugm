@@ -34,7 +34,7 @@ export const LEVEL_CLASS: Record<Level, string> = { none: 'l0', described: 'l1',
 export const LEVEL_WORDS: Record<Level, { machine: string; game: string; means: string }> = {
   none: { machine: 'Not described yet', game: 'Waiting for its machine', means: 'No description of it is in UGM yet. For a game: no description of the machine it was made for is in UGM yet.' },
   described: { machine: 'Described', game: 'Its machine is described', means: 'Its description is in UGM, and it runs in Play. For a game: the machine it was made for is described, so anyone with their own copy can run it and report how it went.' },
-  tested: { machine: 'Tested', game: 'Tested', means: 'At least one claim compares it with evidence, and a check reruns every claim on every change.' },
-  verified: { machine: 'Verified', game: 'Verified', means: 'Every one of its claims gives its full total, and at least one of them takes its expected results from the original itself: recorded from it, checked on it, or derived from its own code.' },
+  tested: { machine: 'Tested', game: 'Tested', means: 'At least one claim compares it with evidence, and every claim\'s check reruns each night.' },
+  verified: { machine: 'Verified', game: 'Verified', means: 'Every one of its claims gives its full total, checked at the commit this site was built from, and at least one of them takes its expected results from the original itself: recorded from it, checked on it, or derived from its own code.' },
   made: { machine: 'Made in UGM', game: 'Made in UGM', means: 'It was made in UGM, so it is the original, and there is nothing to compare it with.' },
 };

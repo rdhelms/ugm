@@ -106,9 +106,9 @@ function showRoots(roots: string[], chosen: string | null): void {
   el('root-choice').hidden = roots.length < 2;
 }
 
-// Under the name of a description from the repository: whether it is made in UGM or what its claims say of its
-// accuracy, with a link to their results on the progress page. A description the person made or opened from a file
-// has no line.
+// Under the name of a description from the repository: whether it is made in UGM or what its claims state of its
+// accuracy, with a link to the progress page, which says whether each claim is checked at the site's commit. A
+// description the person made or opened from a file has no line.
 function showTested(sources: Source[]): void {
   const m = machines.find((x) => x.sources === sources);
   const line = el('tested');
@@ -116,7 +116,8 @@ function showTested(sources: Source[]): void {
   if (!m) return line.replaceChildren();
   const passing = m.claims.filter((c) => c.expect.passing === c.expect.total).length;
   line.replaceChildren(m.original ? 'Made in UGM.' : m.claims.length === 0 ? 'Not tested against the original yet.'
-    : `Tested against the original: ${passing} of ${m.claims.length} ${m.claims.length === 1 ? 'claim passes' : 'claims pass'} in full.`);
+    : m.claims.length === 1 ? `Tested against the original: 1 claim, ${passing === 1 ? 'at its' : 'below its'} full total.`
+    : `Tested against the original: ${m.claims.length} claims, ${passing === m.claims.length ? 'all' : passing} at their full total.`);
   if (m.claims.length > 0) line.append(' ', make('a', { href: tileUrl(m.name) }, 'Test results'));
 }
 

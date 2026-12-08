@@ -14,7 +14,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { elaborate, parseLenses } from '../src/index.ts';
-import { parseClaims, parseRuns, runBasis, type Claim } from '../src/evidence.ts';
+import { judge, parseClaims, parseRuns, recordedResult, runBasis, type Claim } from '../src/evidence.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { labelsFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
@@ -26,7 +26,10 @@ import { parse } from '../src/syntax.ts';
 import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
-import { APP, directoryOf, sitePages, type MachineClaims, type SiteInput } from './site/pages.ts';
+import { APP, directoryOf, sitePages, type Checked, type MachineClaims, type SiteInput } from './site/pages.ts';
+import { CHECKS } from '../checks/index.ts';
+import { nodeEnv } from '../test/corpus.ts';
+import { KEPT, proofOf } from '../test/kept.ts';
 import { catalogProblems, parseCatalog, type Catalog } from './site/catalog.ts';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
@@ -217,6 +220,30 @@ export function siteInput(articlesDir?: string): SiteInput {
   };
 }
 
+// How each claim of each machine is checked at the checkout as it is now (Checked in pages.ts): by the kept runs in the
+// store `kept` that prove it (test/kept.ts, proofOf), or by its recorded run from a person's own copy, current and
+// giving the claim. A claim that neither checks is left out, and the site says that it is not checked.
+export async function checkedClaims(machines: readonly MachineClaims[], kept = KEPT): Promise<MachineClaims[]> {
+  const out: MachineClaims[] = [];
+  for (const m of machines) {
+    const checked = new Map<string, Checked>();
+    for (const c of m.claims?.claims ?? []) {
+      const check = CHECKS.find((k) => k.id === c.check && k.machine === m.name);
+      if (!check) continue;
+      const run = m.runs?.runs.find((r) => r.check === c.check);
+      if (check.own) {
+        const claims = [{ machine: m.name, original: false, claims: [c] }];
+        if (run && run.basis === m.basis && judge(claims, [check], new Map([[check.id, recordedResult(run)]])).every((v) => v.problem === null)) checked.set(c.id, { by: 'recorded' });
+        continue;
+      }
+      const runs = await proofOf(m.name, c, check, nodeEnv, kept);
+      if (runs) checked.set(c.id, { by: 'kept', runs });
+    }
+    out.push({ ...m, checked });
+  }
+  return out;
+}
+
 // The catalog of every machine that UGM could describe (web/site/catalog.ts).
 export function readCatalog(): Catalog {
   return parseCatalog(JSON.parse(readFileSync(join(root, 'catalog.json'), 'utf8')));
@@ -338,7 +365,8 @@ export function servedSite(list: Machine[] = machines()): { path: string; sha256
 
 // Builds the site into `out`, with the articles of `articlesDir`.
 export async function build(out = dist, articlesDir?: string): Promise<void> {
-  const input = siteInput(articlesDir); // first, so that an article that is not in the format stops the build
+  const read = siteInput(articlesDir); // first, so that an article that is not in the format stops the build
+  const input = { ...read, machines: await checkedClaims(read.machines) };
   rmSync(out, { recursive: true, force: true });
   const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
   execFileSync(process.execPath, [tsc, '-p', join(root, 'tsconfig.web.json'), '--outDir', join(out, APP)], { stdio: 'inherit' });

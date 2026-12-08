@@ -25,7 +25,15 @@ export const APP = 'play/';
 // claims null: the directory holds no claims.json. about and shelf null: the directory holds no description.
 export type Drawing = ReturnType<typeof viewsOf>;
 // runs: its runs.json, null when it has none; basis: the basis of its sources now (runBasis), null when it has none.
-export type MachineClaims = { name: string; claims: Claims | null; runs?: Runs | null; basis?: string | null; about: About | null; shelf: Shelf | null; drawing?: Drawing | null };
+// checked: how each of its claims that is checked at the commit the site is built from is checked, by claim id; a claim
+// it does not hold is not checked at that commit.
+export type MachineClaims = { name: string; claims: Claims | null; runs?: Runs | null; basis?: string | null; checked?: ReadonlyMap<string, Checked>; about: About | null; shelf: Shelf | null; drawing?: Drawing | null };
+
+// How a claim is checked at the commit the site is built from: by kept runs of its check whose code and every file
+// read are that commit's and whose results give the claim (test/kept.ts, proofOf), each named by the CI run that ran
+// it and that run's commit (null: a run outside CI, which names no commit); or by its recorded run from a person's own
+// copy (runs.json), made on the description as it is at that commit, whose result gives the claim.
+export type Checked = { by: 'kept'; runs: ({ commit: string; run: string } | null)[] } | { by: 'recorded' };
 
 export type SiteInput = {
   readme: string; // README.md
@@ -224,8 +232,23 @@ function originLine(c: Claim): string {
   return `Tests: ${source}. Expected results: ${escape(ORIGIN_WORDS[c.source.origin.kind].charAt(0).toLowerCase() + ORIGIN_WORDS[c.source.origin.kind].slice(1))}.`;
 }
 
-// Who reruns a claim's check, said only when it is not the checks on every change: a check with a recorded run reads a
-// person's own copy of a game, so anyone with their own copy reruns it, and the run is current or due to be rerun.
+// Whether a claim is checked at the commit the site is built from, and by which runs (Checked). A claim judged by a
+// recorded run that is checked says nothing here: rerunBy says that its recorded run is current.
+function checkedLine(m: MachineClaims, c: Claim): string {
+  const k = m.checked?.get(c.id);
+  const recorded = m.runs?.runs.some((r) => r.check === c.check) ?? false;
+  if (!k) return `<p class="claim-unchecked"><strong>Not checked at the commit this site was built from.</strong>${recorded ? '' : ' No run of its check on that commit’s code and files is kept yet; every check reruns each night.'}</p>`;
+  if (k.by === 'recorded') return '';
+  const seen = new Set<string>();
+  const runs = k.runs.filter((r) => { const key = JSON.stringify(r); return seen.has(key) ? false : (seen.add(key), true); });
+  const words = runs.map((r) => r === null ? 'a run outside CI'
+    : `CI run <a href="${REPOSITORY}/actions/runs/${encodeURIComponent(r.run)}">${escape(r.run)}</a> of commit <a href="${REPOSITORY}/commit/${encodeURIComponent(r.commit)}"><code>${escape(r.commit.slice(0, 7))}</code></a>`);
+  const list = words.length === 1 ? words[0] : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+  return `<p class="claim-checked">Checked by ${list}, on the code and files of the commit this site was built from.</p>`;
+}
+
+// Who reruns a claim's check, said only when it is not CI: a check with a recorded run reads a person's own copy of a
+// game, so anyone with their own copy reruns it, and the run is current or due to be rerun.
 function rerunBy(m: MachineClaims, c: Claim): string {
   const run = m.runs?.runs.find((r) => r.check === c.check);
   if (!run) return '';
@@ -240,7 +263,7 @@ function rerunBy(m: MachineClaims, c: Claim): string {
 function claimList(m: MachineClaims, claims: readonly Claim[]): string {
   if (claims.length === 0) return '';
   const items = claims.map((c) => `<li><p class="claim-result"><span class="num">${c.expect.passing}/${c.expect.total} ${escape(c.expect.unit)}s pass</span>${bar(c.expect.passing, c.expect.total)}</p>
-<p class="claim-statement">${escape(c.statement)}</p><p class="claim-from">${originLine(c)}</p>${rerunBy(m, c)}</li>`).join('');
+<p class="claim-statement">${escape(c.statement)}</p><p class="claim-from">${originLine(c)}</p>${checkedLine(m, c)}${rerunBy(m, c)}</li>`).join('');
   return `<div class="claims"><h3>${claims.length === 1 ? 'Its claim' : `Its ${claims.length} claims`}</h3><ul>${items}</ul>
 <p class="claims-more"><a href="${REPOSITORY}/blob/main/machines/${encodeURIComponent(m.name)}/claims.json">Every detail on GitHub</a></p></div>`;
 }
@@ -252,7 +275,7 @@ function claimList(m: MachineClaims, claims: readonly Claim[]): string {
 // its games. What is known about a machine (its claims, its parts, its games' levels) is in the page beside its tile,
 // for the panel that the script (web/progress.ts) opens on it; the script also adds searching, filtering and sorting.
 
-export const directoryOf = (m: MachineClaims): Directory => ({ name: m.name, claims: m.claims, described: m.about !== null });
+export const directoryOf = (m: MachineClaims): Directory => ({ name: m.name, claims: m.claims, described: m.about !== null, checked: new Set(m.checked?.keys() ?? []) });
 
 // The levels as the grid shows them, from the most done; `made` stands apart.
 const SHOWN_LEVELS: Level[] = ['verified', 'tested', 'described', 'none'];
@@ -405,7 +428,7 @@ export function contributePage(input: SiteInput, policy: string): string {
 <p class="note">A report is not evidence by itself. It tells the project where to look, and the fingerprints let anyone with the same files rerun what you did. When a check runs those files and its result is recorded, the game’s tile turns tested.</p></section>
 
 <section class="contribute-section" aria-labelledby="describe"><h2 id="describe" class="section-title">Describe a machine, or write a check</h2>
-<p class="section-lede">A machine is supported by writing its description in UGM’s one language, never by writing a new emulator. Its claims of accuracy name their evidence, and checks rerun them on every change.</p>
+<p class="section-lede">A machine is supported by writing its description in UGM’s one language, never by writing a new emulator. Its claims of accuracy name their evidence, and checks rerun them each night.</p>
 <ol class="steps">
 <li>Pick a tile in <a href="/progress/">the grid</a>.${near.length ? ` The machines closest to described need the least new work: ${near.map((e) => `<a href="/progress/#grid-${e.id}">${escape(e.name)}</a>`).join(', ')}.` : ''}</li>
 <li><a href="${escape(issueLink('take-on', TITLES.takeOn('')))}">Open a Take on issue</a>, so that others can join you instead of starting the same work. That issue is where the effort is coordinated, and it is closed when the effort ends.</li>
@@ -417,7 +440,7 @@ npm test</code></pre></li>
 <li>Read the <a href="${REPOSITORY}#readme">README</a>. Its rules bind every change. A new machine is a directory of <code>machines/</code> holding its description, its <code>about.json</code> and its <code>claims.json</code>; nothing in the core changes for it.</li>
 <li>Open a pull request. It is accepted when <code>npm test</code> passes and every claim it makes names evidence that anyone can rerun.</li>
 </ol>
-<p class="note">If you own the original machine, what it does is the strongest evidence. Record what it shows when it runs a published test program, and write a claim whose expected results are that recording: a check reruns the claim on every change, and a machine whose claims pass in full on results from the original is verified.</p>
+<p class="note">If you own the original machine, what it does is the strongest evidence. Record what it shows when it runs a published test program, and write a claim whose expected results are that recording: a check reruns the claim each night, and a machine whose claims pass in full on results from the original is verified.</p>
 <p class="note">AI agents are welcome under the same rules: their work is accepted only when it passes the same checks as anyone’s. The repository’s CLAUDE.md, also read as AGENTS.md, points every agent at the README. Give your agent the Take on issue as its task.</p></section>
 
 <section class="contribute-section" aria-labelledby="catalog"><h2 id="catalog" class="section-title">Add to the grid</h2>
@@ -504,7 +527,7 @@ const DO: [string, string, string, string][] = [
 // How UGM differs from what came before it: [title, text].
 const DIFFERENT: [string, string][] = [
   ['Machines are written down, not programmed', 'An emulator is a program, usually written for one system, and even an emulator that runs many systems has separate code for each of them. In UGM, each system is a description in one language, and the engine contains nothing specific to any system. Adding a system never means writing a new emulator.'],
-  ['Every accuracy claim can be rerun', 'Emulators usually describe their accuracy in compatibility lists and notes. Each of UGM’s claims names its evidence, such as a test suite, where the results that the evidence expects come from, such as the original hardware or another emulator, and a check that reruns it on every change. The results are public, including the tests that fail.'],
+  ['Every accuracy claim can be rerun', 'Emulators usually describe their accuracy in compatibility lists and notes. Each of UGM’s claims names its evidence, such as a test suite, where the results that the evidence expects come from, such as the original hardware or another emulator, and a check that reruns it each night. The results are public, including the tests that fail.'],
   ['Old and new games share one set of tools', 'Game engines make new games, and emulators run old ones. A game made in UGM is a description, just as a console is, so the same tools play, inspect, and modify both.'],
   ['One machine, described at more than one level', 'A processor can be described cycle by cycle, and again instruction by instruction. UGM runs the two descriptions side by side to check that they agree, and the most detailed description stays the ground truth.'],
 ];
@@ -524,7 +547,7 @@ function layers(input: SiteInput, claims: number): string {
 <div class="dg-frame">${figureOf(ugmGraph(input, claims), 'ugm', 'How UGM is built: descriptions are elaborated into one Design, which one runtime runs in any of three tiers, reaching the hosts only through the host boundary; every claim of accuracy is rerun as evidence.', (h) => h)}</div>
 <figcaption class="layers-caption"><p>Each machine is drawn the same way, from its own description. Select one to see how it is built.</p>
 ${group('Systems', systems)}${group('Made in UGM', made, ' made')}${group('Parts', parts, ' part')}
-<p class="layers-evidence-line"><span>${claims}</span> claims, each rerun on every change. <a href="/progress/">See every result</a></p></figcaption>
+<p class="layers-evidence-line"><span>${claims}</span> claims, each rerun each night. <a href="/progress/">See every result</a></p></figcaption>
 </figure>`;
 }
 
@@ -748,7 +771,7 @@ export function ugmGraph(input: SiteInput, claims: number): Graph {
       { from: 'elaboration', to: 'runtime', both: false, tip: 'one flat, checked Design' },
       { from: 'runtime', to: 'boundary', both: true, tip: 'pixels, sound and saves out · buttons, keys, media and time in' },
       { from: 'boundary', to: 'hosts', both: true, tip: 'the only way in or out' },
-      { from: 'runtime', to: 'evidence', both: false, tip: 'claims rerun on every change' },
+      { from: 'runtime', to: 'evidence', both: false, tip: 'claims rerun each night' },
     ],
     nodes: [
       { id: 'descriptions', kind: 'group', side: 'in', title: 'Descriptions', detail: 'one language', tip: 'Every machine, written as a description in one language', children: [
