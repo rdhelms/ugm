@@ -10,7 +10,7 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { compiledIndex, compiledModules, machines, machinesModule, servedSite, siteInput } from '../web/build.ts';
+import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machinesModule, servedSite, siteInput, type CheckedRecord } from '../web/build.ts';
 import { LICENCES, servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
 import type { Derived } from '../web/listing.ts';
 import { blankFloppy, writeFile } from '../web/fat.ts';
@@ -75,10 +75,15 @@ const MACHINES = `${APP}machines.js`;
 const served = servedSite();
 const isServed = (f: string) => served.some((g) => `${APP}${g.path}` === relative(dist, f).split(sep).join('/'));
 
-test('the built site holds exactly the files built from the repository, and the served media', () => {
+test('the built site holds exactly the files built from the repository, and the served media', async () => {
   const built = files(dist).map((f) => relative(dist, f).split(sep).join('/')).sort();
   const programs = compiledModules();
-  const pages = sitePages(siteInput());
+  // The claims as the build found them checked, each of which is checked now too: the store of kept runs only grows.
+  const record = JSON.parse(readFileSync(CHECKED_FILE, 'utf8')) as CheckedRecord;
+  assert.equal(record.out, distDir, `${CHECKED_FILE} records a build into another directory`);
+  const now = await checkedClaims(siteInput().machines);
+  for (const m of now) for (const id of Object.keys(record.machines[m.name] ?? {})) assert.ok(m.checked?.has(id), `the build found ${m.name}'s claim ${id} checked, and it is not checked now`);
+  const pages = sitePages({ ...siteInput(), machines: now.map((m) => ({ ...m, checked: new Map(Object.entries(record.machines[m.name] ?? {})) })) });
   const sources = ['src', 'web'].flatMap((d) => files(join(root, d)).map((f) => relative(root, f)));
   // The browser's code: every TypeScript file of src/ and web/ except those that tsconfig.web.json leaves out of it.
   const notBrowser = (JSON.parse(readFileSync(join(root, 'tsconfig.web.json'), 'utf8')) as { exclude: string[] }).exclude;

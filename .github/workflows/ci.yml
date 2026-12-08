@@ -276,7 +276,7 @@ jobs:
   # A branch other than main: deploy to its preview address once the quick job passes and the site is built.
   preview:
     needs: [checked, quick, site]
-    if: github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.quick.result == 'success' && needs.site.result == 'success'
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.quick.result == 'success' && needs.site.result == 'success' }}
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-${{ github.ref }}

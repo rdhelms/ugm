@@ -244,6 +244,17 @@ export async function checkedClaims(machines: readonly MachineClaims[], kept = K
   return out;
 }
 
+// Where a build records how it found each claim checked (checkedClaims), by the directory it built into: the store of
+// kept runs grows while the tests run, so a check of a built site regenerates its pages from what the build found.
+export const CHECKED_FILE = join(root, '.cache', 'site-checked.json');
+export type CheckedRecord = { out: string; machines: Record<string, Record<string, Checked>> };
+
+function writeCheckedClaims(out: string, machines: readonly MachineClaims[]): void {
+  const record: CheckedRecord = { out, machines: Object.fromEntries(machines.map((m) => [m.name, Object.fromEntries(m.checked ?? [])])) };
+  mkdirSync(dirname(CHECKED_FILE), { recursive: true });
+  writeFileSync(CHECKED_FILE, JSON.stringify(record));
+}
+
 // The catalog of every machine that UGM could describe (web/site/catalog.ts).
 export function readCatalog(): Catalog {
   return parseCatalog(JSON.parse(readFileSync(join(root, 'catalog.json'), 'utf8')));
@@ -367,6 +378,7 @@ export function servedSite(list: Machine[] = machines()): { path: string; sha256
 export async function build(out = dist, articlesDir?: string): Promise<void> {
   const read = siteInput(articlesDir); // first, so that an article that is not in the format stops the build
   const input = { ...read, machines: await checkedClaims(read.machines) };
+  writeCheckedClaims(out, input.machines);
   rmSync(out, { recursive: true, force: true });
   const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
   execFileSync(process.execPath, [tsc, '-p', join(root, 'tsconfig.web.json'), '--outDir', join(out, APP)], { stdio: 'inherit' });

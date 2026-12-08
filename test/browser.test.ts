@@ -1493,10 +1493,11 @@ describe('the site', () => {
     for (const id of ['#tier', '#run-with', '#step', '#step-frame', '#status']) assert.equal(await page.isVisible(id), false, id);
     await openState(page);
     for (const id of ['#tier', '#run-with', '#step', '#step-frame', '#status']) assert.equal(await page.isVisible(id), true, id);
-    // A description whose claims compare it with the original links to their results on the progress page.
-    const tested = machines().find((m) => !m.original && m.claims.length > 0)!;
+    // A description whose claims compare it with the original says how many of them state their full total, and links
+    // to the progress page, which says whether each is checked at the site's commit.
+    const tested = machines().find((m) => !m.original && m.claims.length > 1)!;
     const claims = await openApp(context, `?machine=${tested.name}`);
-    assert.match((await claims.textContent('#tested'))!, new RegExp(`^Tested against the original: \\d+ of ${tested.claims.length} claims? pass`));
+    assert.match((await claims.textContent('#tested'))!, new RegExp(`^Tested against the original: ${tested.claims.length} claims, (all|\\d+) at their full total\\.`));
     assert.equal(await claims.getAttribute('#tested a', 'href'), `/progress/#grid-${tested.name}`);
     // A description without a video output opens with its state shown.
     const inspected = machines().find((m) => m.shelf === 'inspect')!;
