@@ -19,8 +19,10 @@ export interface Executor {
   step(): void;
   // Runs up to `ticks` ticks. In each tick, after settling and before clocking, if any signal in `watch` is 1, it
   // calls visit(n), where n is the number of ticks this call has finished so far; when visit returns true, that
-  // tick is clocked and run returns. Returns the number of ticks run.
-  run(ticks: number, watch: readonly number[], visit: (n: number) => boolean): number;
+  // tick is clocked and run returns. Returns the number of ticks run. Given `reads`, visit reads no signal but those
+  // (registers and memories it may read), so an executor may leave every other signal of the tick unsettled when it
+  // calls visit; without it, every signal is settled.
+  run(ticks: number, watch: readonly number[], visit: (n: number) => boolean, reads?: readonly number[]): number;
 
   // Values by slot (an index into design.regs, design.mems, or design.signals). A value written must fit in the
   // width of its slot.

@@ -20,7 +20,7 @@
 import type * as I from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
-import { Analysis, fnWidth, forChildren, guards, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
+import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
 
 // ----- the binary format -----------------------------------------------------------------------------------------
 
@@ -452,6 +452,8 @@ class Generator {
     const fRefresh = m.declare('refresh', [], []);
     const fClock = m.declare('clock', [], [], 'clock');
     const fRun = m.declare('run', [T_I32], [T_I32], 'run');
+    const fSettleHost = m.declare('settleHost', [], []);
+    const fRunHost = m.declare('runHost', [T_I32], [T_I32], 'runHost');
     const fInit = m.declare('init', [], [], 'init');
     d.fns.forEach((r, i) => {
       this.raw = this.a.pure[i];
@@ -480,6 +482,8 @@ class Generator {
     this.clock();
     m.define(fClock, this.b);
     this.run(fRun, fSettle, fRefresh, fSettleRest);
+    this.settleHost(fSettleHost);
+    this.run(fRunHost, fSettle, fRefresh, fSettleHost);
     this.refresh(fRefresh);
     this.init(fInit);
     m.pages = Math.max(1, Math.ceil(this.top / 65536));
@@ -762,6 +766,55 @@ class Generator {
       g.forEach((x) => this.b.gget(x));
       this.m.define(this.getter[k], this.b);
     }
+  }
+
+  // settleHost: what settleRest computes that the host's reads in a visit (hostReads) depend on: the guarded signals
+  // that those signals' values read, at any depth, whatever their guards, after the lazy signals are made to be
+  // computed again; and the getters of the lazy signals among those that the host reads.
+  private settleHost(f: number): void {
+    const d = this.d;
+    const a = this.a;
+    const guard = guards(a);
+    const reads = new Set(hostReads(d).map((s) => a.target[s]));
+    const value = new Map(d.comb.map((c) => [c.signal, c.value]));
+    const cone = new Set<number>();
+    const fnsSeen = new Set<number>();
+    const pending = [...reads];
+    const scan = (e: I.Expr): void => {
+      if (e.k === 'sig') pending.push(a.target[e.slot]);
+      if (e.k === 'call' && !fnsSeen.has(e.fn)) {
+        fnsSeen.add(e.fn);
+        exprsOf(d.fns[e.fn].body, scan);
+      }
+      forChildren(e, scan);
+    };
+    while (pending.length > 0) {
+      const k = pending.pop()!;
+      if (cone.has(k)) continue;
+      cone.add(k);
+      const v = value.get(k);
+      if (v) scan(v);
+    }
+    const guarded = d.comb.filter((c) => cone.has(c.signal) && a.ownValue(c.signal) && !a.fixedSig[c.signal] && !a.lazy[c.signal] && (guard[c.signal]?.length ?? 0) > 0);
+    this.shared = null;
+    this.hoisted = new Map();
+    this.begin(0);
+    if (guarded.length) {
+      this.b.gget(this.E);
+      this.b.i64(1);
+      this.b.op(0x7c);
+      this.b.gset(this.E);
+    }
+    for (const c of guarded) {
+      this.expr(c.value);
+      this.storeSig(c.signal);
+    }
+    for (const c of d.comb) {
+      if (!a.lazy[c.signal] || !reads.has(c.signal)) continue;
+      this.b.call(this.getter[c.signal]);
+      for (let j = 0; j < typesOf(kindOf(d.signals[c.signal].width)).length; j++) this.b.op(0x1a);
+    }
+    this.m.define(f, this.b);
   }
 
   private storeSig(k: number): void {
@@ -1594,6 +1647,7 @@ type Exports = {
   settle: () => void;
   clock: () => void;
   run: (ticks: number) => number;
+  runHost: (ticks: number) => number;
   init: () => void;
   [name: string]: unknown;
 };
@@ -1613,6 +1667,7 @@ export class WasmMachine implements Executor {
   private readonly views: (Uint8Array | Uint16Array | Uint32Array | BigUint64Array)[];
   private readonly stale: WebAssembly.Global;
   private readonly hostWatch: Set<number>;
+  private readonly hostReads: Set<number>;
   private visit: (n: number) => boolean = () => false;
 
   constructor(design: I.Design, module: WebAssembly.Module, layout: Layout) {
@@ -1624,6 +1679,7 @@ export class WasmMachine implements Executor {
     this.sigs = layout.sigs.map((x) => (typeof x === 'bigint' ? x : x.map(g)));
     this.stale = g(layout.stale);
     this.hostWatch = new Set(layout.hostWatch);
+    this.hostReads = new Set(hostReads(design));
     const buffer = this.ex.memory.buffer;
     this.views = design.mems.map((m, i) => {
       const { at, bytes } = layout.mems[i];
@@ -1643,11 +1699,12 @@ export class WasmMachine implements Executor {
     this.ex.clock();
   }
 
-  run(ticks: number, watch: readonly number[], visit: (n: number) => boolean): number {
+  run(ticks: number, watch: readonly number[], visit: (n: number) => boolean, reads?: readonly number[]): number {
     if (watch.length === this.hostWatch.size && watch.every((s) => this.hostWatch.has(s))) {
       this.visit = visit;
       try {
-        return this.ex.run(ticks);
+        // A visitor that reads only the host's signals needs only what they depend on settled (settleHost).
+        return reads && reads.every((s) => this.hostReads.has(s)) ? this.ex.runHost(ticks) : this.ex.run(ticks);
       } finally {
         this.visit = () => false;
       }

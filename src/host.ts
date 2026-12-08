@@ -33,6 +33,7 @@ import type { Executor, Tier } from './executor.ts';
 import { checkFits, interpreter } from './interpret.ts';
 import { restore as restoreState, snapshot as snapshotState, stateHash } from './state.ts';
 import { sha256 } from './sha256.ts';
+import { hostReads } from './analysis.ts';
 
 export type HostInfo = {
   clock: Rational | null; // ticks per second, as num / den
@@ -65,6 +66,7 @@ export class Session {
   readonly log: InputEvent[] = [];
   private ticks = 0;
   private readonly watch: number[];
+  private readonly reads: number[]; // the signals that run's visits read (hostReads)
 
   constructor(design: Design, tier: Tier = interpreter) {
     this.design = design;
@@ -90,6 +92,7 @@ export class Session {
       time: h.time.map((t) => ({ name: t.name, input: design.signals[t.input].path })),
     };
     this.watch = [...new Set([...h.video.map((v) => v.frame), ...h.audio.map((a) => a.strobe)])];
+    this.reads = hostReads(design);
   }
 
   // The number of ticks run so far.
@@ -188,7 +191,7 @@ export class Session {
       }
       return options.untilFrame === true && frames.length > 0;
     };
-    const ran = m.run(ticks, this.watch, visit);
+    const ran = m.run(ticks, this.watch, visit, this.reads);
     this.ticks += ran;
     return {
       ticks: ran,
@@ -223,7 +226,12 @@ export class Session {
     const size = shown ?? { width, height };
     const pixels = new Uint32Array(size.width * size.height);
     this.machine.copyMemory(mem, pixels);
-    return { name, tick, width: size.width, height: size.height, pixelShape, rgba: toRGBA(pixels) };
+    // The pixels are copied now, while they are the frame's; their RGBA bytes are made when first read, since a host
+    // that runs without showing the picture (a check, say) never reads them.
+    let rgba: Uint8Array | null = null;
+    const frame = { name, tick, width: size.width, height: size.height, pixelShape } as VideoFrame;
+    Object.defineProperty(frame, 'rgba', { enumerable: true, get: () => (rgba ??= toRGBA(pixels)) });
+    return frame;
   }
 }
 

@@ -536,3 +536,30 @@ test('generated source is made only of a fixed vocabulary, so no text of a descr
     assert.deepEqual(outside, [], d.root);
   }
 });
+
+// A visitor that reads only the host's signals (Executor.run's `reads`) lets the WebAssembly tier settle only what
+// those signals depend on in the ticks it visits. Every root that has a picture or a sound gives, so run, exactly the
+// frames and samples that it gives when every signal is settled, from power-on and from random states.
+for (const dir of readdirSync(join(root, 'machines')).sort()) {
+  test(`every root of machines/${dir} gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals`, () => {
+    const srcs = machineSources(dir);
+    for (const name of roots(srcs, sources(`machines/${dir}`))) {
+      const d = rootOf(srcs, name);
+      if (!d || (d.host.video.length === 0 && d.host.audio.length === 0) || !runs(wasm, d)) continue;
+      // The WebAssembly tier, with every signal settled in each visited tick.
+      const settlingAll: Tier = (x) => {
+        const m = wasm(x);
+        return new Proxy(m, { get: (t, p) => (p === 'run' ? (n: number, w: readonly number[], v: (k: number) => boolean) => t.run(n, w, v) : typeof (t as never)[p] === 'function' ? ((t as never)[p] as (...a: unknown[]) => unknown).bind(t) : (t as never)[p]) });
+      };
+      for (const seed of [0, 1]) {
+        const outputs = (tier: Tier) => {
+          const s = new Session(d, tier);
+          if (seed > 0) restore(s.machine, randomState(d, seed));
+          const out = s.run(150_000);
+          return JSON.stringify({ ticks: out.ticks, frames: out.frames.map((f) => [f.tick, f.width, f.height, f.pixelShape, Buffer.from(f.rgba).toString('base64')]), audio: out.audio.map((a) => a.channels.map((c) => Buffer.from(c.buffer).toString('base64'))), hash: s.hash() });
+        };
+        assert.ok(outputs(wasm) === outputs(settlingAll), `machines/${dir} ${name}, from ${seed ? `random state ${seed}` : 'power-on'}`);
+      }
+    }
+  });
+}

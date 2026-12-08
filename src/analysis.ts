@@ -29,6 +29,20 @@ export function forChildren(e: I.Expr, f: (e: I.Expr) => void): void {
 }
 
 // The result width of a fn, from its return statements (elaboration guarantees that a fn returns).
+// The signals of a Design's host interface that a host reads in the tick of a visit (Executor.run's `reads`): each
+// video's frame signal, the signals of its shown size and of its pixel shape, and each audio output's strobe and
+// channel signals.
+export function hostReads(d: I.Design): number[] {
+  const out = new Set<number>();
+  for (const v of d.host.video) {
+    out.add(v.frame);
+    if (v.shown) { out.add(v.shown.columns); out.add(v.shown.rows); }
+    if (!('across' in v.pixelShape)) { out.add(v.pixelShape.acrossSignal); out.add(v.pixelShape.downSignal); }
+  }
+  for (const a of d.host.audio) { out.add(a.strobe); a.channels.forEach((c) => out.add(c)); }
+  return [...out];
+}
+
 export function fnWidth(r: I.Routine): number {
   let w = 1;
   const visit = (body: I.Stmt[]): void => {
