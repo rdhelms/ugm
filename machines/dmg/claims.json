@@ -71,7 +71,7 @@
     {
       "id": "age-test-roms-dmg-tests",
       "subject": "dmg",
-      "statement": "On the compiled tier, 11 of the 14 AGE test ROMs that are named as verified on the DMG CPU C (dmgC), or that have a screenshot named for it reach LD B,B with the pass signature in B, C, D, E, H and L, or, for a test judged by a screenshot, then draw a frame that matches the screenshot in every pixel, within 600 frames. The DMG starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
+      "statement": "On the compiled tier, 12 of the 14 AGE test ROMs that are named as verified on the DMG CPU C (dmgC), or that have a screenshot named for it reach LD B,B with the pass signature in B, C, D, E, H and L, or, for a test judged by a screenshot, then draw a frame that matches the screenshot in every pixel, within 600 frames. The DMG starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
       "evidence": "corpus",
       "source": {
         "name": "AGE test ROMs, from the c-sp/game-boy-test-roms collection (release archive)",
@@ -87,7 +87,7 @@
       "expect": {
         "unit": "test",
         "total": 14,
-        "passing": 11
+        "passing": 12
       }
     },
     {
@@ -137,7 +137,7 @@
     {
       "id": "gbmicrotest-dmg-tests",
       "subject": "dmg",
-      "statement": "On the compiled tier, 480 of the 513 GBMicrotest tests, each run for 2 frames (is_if_set_during_ime0 for 0.4 seconds), leave 0x01, the test's pass result, at 0xFF82. The collection takes the DMG-CPU-08 on which the suite's README states the tests were checked as a DMG CPU B or C. The DMG starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
+      "statement": "On the compiled tier, 480 of the 482 GBMicrotest tests, each run for 2 frames (is_if_set_during_ime0 for 0.4 seconds), leave 0x01, the test's pass result, at 0xFF82. The tests are the 482 of the suite's 513 programs that end as its README says a test ends, by writing the result to 0xFF82 and then showing it in VRAM (the bytes E0 82 21 00 80 77 2C 18 FC, with which the suite's macro test_end2 ends); the other 31 are experiments that write no result. The collection takes the DMG-CPU-08 on which the suite's README states the tests were checked as a DMG CPU B or C. The DMG starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
       "evidence": "corpus",
       "source": {
         "name": "GBMicrotest, from the c-sp/game-boy-test-roms collection (release archive)",
@@ -152,14 +152,14 @@
       "check": "dmg-gbmicrotest",
       "expect": {
         "unit": "test",
-        "total": 513,
+        "total": 482,
         "passing": 480
       }
     },
     {
       "id": "hacktix-dmg-tests",
       "subject": "dmg",
-      "statement": "On the compiled tier, 5 of the 6 tests of Hacktix's that have a screenshot for the DMG (Strikethrough, after 0.5 seconds; the Scribbltests lycscx, lycscy, palettely and scxly, after 10 frames, and statcount-auto, after 4.5 seconds) draw a frame that matches the screenshot in every pixel. The collection states it checked Strikethrough on a DMG-CPU-08 (DMG CPU C); the Scribbltests' author verified them on an MGB. The DMG starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
+      "statement": "On the compiled tier, all 6 tests of Hacktix's that have a screenshot for the DMG (Strikethrough, after 0.5 seconds; the Scribbltests lycscx, lycscy, palettely and scxly, after 10 frames, and statcount-auto, after 4.5 seconds) draw a frame that matches the screenshot in every pixel. The collection states it checked Strikethrough on a DMG-CPU-08 (DMG CPU C); the Scribbltests' author verified them on an MGB. The DMG starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
       "evidence": "corpus",
       "source": {
         "name": "Hacktix's Strikethrough and Scribbltests, with screenshots of their passing results, from the c-sp/game-boy-test-roms collection (release archive)",
@@ -175,7 +175,7 @@
       "expect": {
         "unit": "test",
         "total": 6,
-        "passing": 5
+        "passing": 6
       }
     },
     {

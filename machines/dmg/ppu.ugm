@@ -183,6 +183,13 @@ component dmg_ppu(COLOR: u1 = 0) {
 
   // ----- OAM scan -----
   mem chosen: u8[10]; // the OAM indices of the line's objects, in OAM order
+  mem chosen_y: u8[10]; // their Y and X, as the scan read them
+  mem chosen_x: u8[10];
+  // The bytes that the PPU last read from OAM: the scan reads each entry's Y and X, an object's fetch reads its tile
+  // number over the Y. While OAM DMA runs the scan reads nothing, so it compares the bytes it read last with every
+  // entry (as SameBoy's Core/display.c, add_object_from_index, gives it, and as Hacktix's Strikethrough shows).
+  reg oam_y_bus: u8;
+  reg oam_x_bus: u8;
   reg chosen_count: u4;
   reg chosen_done: u10; // the objects already drawn
 
@@ -690,18 +697,31 @@ component dmg_ppu(COLOR: u1 = 0) {
     chosen_done = 0;
   }
 
-  // Each OAM entry takes 2 dots; an object is chosen when the line falls within its rows.
+  // Each OAM entry takes 2 dots; an object is chosen when the line falls within its rows, with its Y and X as the
+  // scan reads them (see oam_y_bus).
   proc scan_step() {
-    if dot[0] == 1 && chosen_count < 10 {
+    if dot[0] == 1 {
       let entry: u8 = zext(dot[6:1], 8);
-      let y: u8 = oam[entry * 4];
+      if dma_active == 0 {
+        oam_y_bus = oam[entry * 4];
+        oam_x_bus = oam[entry * 4 + 1];
+      }
+      let y: u8 = oam_y_bus;
       let height: u8 = lcdc[2] == 1 ? 16 : 8;
       let row: u8 = line + 16 - y;
-      if line + 16 >= y && row < height {
+      if chosen_count < 10 && line + 16 >= y && row < height {
         chosen[chosen_count] = entry;
+        chosen_y[chosen_count] = y;
+        chosen_x[chosen_count] = oam_x_bus;
         chosen_count = chosen_count + 1;
       }
     }
+  }
+
+  // The byte that drawing reads at OAM address a: while OAM DMA runs, once it has written its first byte, the byte of
+  // the word that it writes next (as SameBoy's Core/display.c, oam_read, gives it).
+  fn drawing_oam(a: u8) -> u8 {
+    return dma_active == 1 && dma_index != 0 ? oam[cat(dma_index[7:1], a[0])] : oam[a];
   }
 
   // Drawing (mode 3). After LEAD dots, the pixel pipeline runs one step a dot (pipeline_dot): it starts with 8
@@ -754,7 +774,7 @@ component dmg_ppu(COLOR: u1 = 0) {
       let x: u8 = object_x();
       for k: u4 in 0..10 {
         if found == 15 && k < chosen_count && (chosen_done >> k)[0] == 0 {
-          if oam[chosen[k] * 4 + 1] == x {
+          if chosen_x[k] == x {
             found = k;
           }
         }
@@ -767,7 +787,7 @@ component dmg_ppu(COLOR: u1 = 0) {
   proc pass_objects() {
     let x: u8 = object_x();
     for k: u4 in 0..10 {
-      if k < chosen_count && oam[chosen[k] * 4 + 1] < x {
+      if k < chosen_count && chosen_x[k] < x {
         chosen_done = chosen_done | (10'd1 << k);
       }
     }
@@ -815,8 +835,8 @@ component dmg_ppu(COLOR: u1 = 0) {
   }
 
   // Whether the pipeline, as it is after this dot, reaches position 160 within the next `n` dots, with the registers
-  // as they are now: its next dots are followed step by step (pixels taken, the fetcher's steps, and the fetches of
-  // the objects it reaches), from position 0x98 on.
+  // as they are now: its next dots are followed step by step (the window's start, pixels taken, the fetcher's steps,
+  // and the fetches of the objects it reaches), from position 0x98 on.
   fn ends_within(n: u4) -> u1 {
     var p: u8 = pos;
     var f: u3 = fstate;
@@ -824,18 +844,27 @@ component dmg_ppu(COLOR: u1 = 0) {
     var os: u3 = ostate;
     var slot: u4 = obj_slot;
     var done: u10 = chosen_done;
+    var win: u1 = window;
     var ended: u1 = 0;
     if p >= 0x98 && p < 0xF0 {
       for t: u4 in 0..8 {
         if t < n && ended == 0 {
           var step_fetcher: u1 = 0;
+          // the window starts as check_window starts it (WX = 0 starts it only at the line's start): the background
+          // FIFO is emptied and the fetcher starts over
+          if os == 0 && win == 0 && (t != 0 || resume == 0) && window_y_hit == 1 && v_lcdc[5] == 1 && v_wx != 0 &&
+              zext(v_wx, 9) < 166 + zext(COLOR, 9) && (v_wx == p + 7 || (COLOR == 0 && v_wx == p + 6)) {
+            win = 1;
+            c = 0;
+            f = 0;
+          }
           if os == 0 {
             // the objects passed, then an object at this position, else a pixel
             let x: u8 = p + 8;
             var found: u4 = 15;
             for k: u4 in 0..10 {
               if k < chosen_count && (done >> k)[0] == 0 {
-                let ox: u8 = oam[chosen[k] * 4 + 1];
+                let ox: u8 = chosen_x[k];
                 if ox < x {
                   done = done | (10'd1 << k);
                 } else if ox == x && found == 15 && (COLOR == 1 || v_lcdc[1] == 1) {
@@ -939,8 +968,9 @@ component dmg_ppu(COLOR: u1 = 0) {
     } else if ostate == 2 {
       fetcher_step();
       let entry: u8 = chosen[obj_slot];
-      obj_tile = oam[entry * 4 + 2];
-      obj_flags = oam[entry * 4 + 3];
+      obj_tile = drawing_oam(entry * 4 + 2);
+      obj_flags = drawing_oam(entry * 4 + 3);
+      oam_y_bus = obj_tile;
       ostate = 3;
     } else if ostate < 6 {
       if ostate == OBJ_LOW_STEP {
@@ -964,8 +994,7 @@ component dmg_ppu(COLOR: u1 = 0) {
 
   // A byte of the object's row for this line, its tile chosen with LCDC bit 2 as it is now.
   fn object_byte(plane: u1) -> u8 {
-    let entry: u8 = chosen[obj_slot];
-    let y: u8 = oam[entry * 4];
+    let y: u8 = chosen_y[obj_slot];
     let tall: u1 = v_lcdc[2];
     let height: u8 = tall == 1 ? 16 : 8;
     var row: u8 = line + 16 - y;

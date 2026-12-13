@@ -34,8 +34,9 @@
 // - From the same collection, tests judged after the emulated time that the collection gives for each
 //   (game-boy-test-roms-howto.md of each suite in the archive):
 //   - GBMicrotest (https://github.com/aappleby/GBMicrotest, MIT licence), on the DMG only (its README states it
-//     checked the tests on a DMG-CPU-08, which the collection takes as a DMG CPU B or C): each test runs for 2 frames
-//     (is_if_set_during_ime0 for 0.4 seconds) and passes when the byte at 0xFF82 is 0x01;
+//     checked the tests on a DMG-CPU-08, which the collection takes as a DMG CPU B or C): its tests are its programs
+//     that end as a test gives its result (isGbmicrotestTest); each runs for 2 frames (is_if_set_during_ime0 for 0.4
+//     seconds) and passes when the byte at 0xFF82 is 0x01;
 //   - Hacktix's BullyGB (https://github.com/Hacktix/BullyGB, MIT licence), on the CGB only (the collection states it
 //     fails on its DMG CPU C), Strikethrough (https://github.com/Hacktix/strikethrough.gb, MIT licence) and the
 //     Scribbltests (https://github.com/Hacktix/scribbltests, MIT licence) that have a screenshot (their author
@@ -397,11 +398,27 @@ export const cgbRtc3test: Check = {
   },
 };
 
+// The ending with which GBMicrotest's tests give their result: LDH (82h),A writes it to 0xFF82, then LD HL,8000h;
+// LD (HL),A; INC L; JR -4 shows it in VRAM for ever (the macro test_end2 in the suite's tests/macros.inc; the two
+// mbc1 tests end the same way through their own display_a). The README states that a test writes its result to
+// 0xFF80-0xFF82 and then shows it on the LCD.
+const RESULT_ENDING = [0xe0, 0x82, 0x21, 0x00, 0x80, 0x77, 0x2c, 0x18, 0xfc];
+
+// Whether a program of the suite is one of its tests: it holds the ending that gives a test's result. The suite's
+// other programs (screen experiments such as 000-oam_lock and the 800-ppu-latch programs, which leave what they read
+// in VRAM, and testbenches such as minimal, temp and audio_testbench) give no result at 0xFF82.
+export function isGbmicrotestTest(rom: Uint8Array): boolean {
+  for (let i = 0; i + RESULT_ENDING.length <= rom.length; i++) {
+    if (RESULT_ENDING.every((b, k) => rom[i + k] === b)) return true;
+  }
+  return false;
+}
+
 // GBMicrotest's tests, each run for the time the collection gives and judged by the byte at 0xFF82.
 export async function gbmicrotest(env: CheckEnv, only?: string): Promise<ItemResult[]> {
   const fresh = await session(env, DMG);
   const files = await gbtr(env);
-  return romsOf(files, 'gbmicrotest/').filter((rom) => !only || rom.includes(only)).map((rom) => {
+  return romsOf(files, 'gbmicrotest/').filter((rom) => isGbmicrotestTest(files.get(rom)!) && (!only || rom.includes(only))).map((rom) => {
     const s = fresh();
     frameAfter(s, files.get(rom)!, rom.endsWith('/is_if_set_during_ime0.gb') ? Math.ceil((0.4 * SECOND) / FRAME) : 2);
     const hram = (a: number): string => Number(s.machine.memValue(s.machine.memSlot('board.hram'), a - 0xff80)).toString(16).padStart(2, '0');
