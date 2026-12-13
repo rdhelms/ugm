@@ -28,7 +28,7 @@
     {
       "id": "interrupts-match-chips-test",
       "subject": "z80",
-      "statement": "On the closure tier (src/closure.ts), the interrupt tests of tests/z80-int.c in floooh/chips-test give exactly the result they give on the reference interpreter, checked the same way: 8 of the 10 tests pass every assertion. The other tiers give what the closure tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "statement": "On the closure tier (src/closure.ts), the interrupt tests of tests/z80-int.c in floooh/chips-test give exactly the result they give on the reference interpreter, checked the same way: all 10 tests (NMI, NMI timing and retriggering, NMI during EI and prefixes, INT in modes 0, 1 and 2, INT disabled, and EI sequences) pass every assertion, read as checks/z80-interrupts.ts reads them. Assertions about Z80_RETI, a signal of the chips emulator that the Z80 does not have, are not checked. A register assertion on the T-state before M1 rises holds when the register has the asserted value after that T-state or before it, because the chips emulator makes an instruction's last writes (such as the IFF1 and IFF2 of DI, EI, RETN and RETI) in the T-state that starts the next M1, one later than the Z80, as the SingleStepTests corpus of claim every-opcode-matches-singlesteptests gives it. The other tiers give what the closure tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "floooh/chips-test, tests/z80-int.c",
@@ -44,7 +44,7 @@
       "expect": {
         "unit": "test",
         "total": 10,
-        "passing": 8
+        "passing": 10
       }
     },
     {

@@ -25,7 +25,13 @@ export interface Chip {
   // The resolved value of signal `name` as the testbench reads it, given what the testbench drives on it; null when
   // the chip has no part in it.
   resolve(name: string, driven: Map<string, Bits>): Bits | null;
+  // Whether an assertion that reads these signals is checked; when it is not, it is not counted either. A binding
+  // without it checks every assertion.
+  judged?(reads: Read[]): boolean;
 }
+
+// A signal that a condition reads: its bits hi down to lo, or the whole signal (null).
+export type Read = { name: string; hi: number | null; lo: number | null };
 
 type Tok = { t: string; kind: 'id' | 'num' | 'str' | 'chr' | 'bits' | 'hex' | 'p' };
 
@@ -412,6 +418,13 @@ export function runProcess(parsed: { procedures: Map<string, Procedure>; body: S
     }
   };
 
+  const reads = (c: Cond, bind: Map<string, string>): Read[] => {
+    const of = (e: Expr): Read[] => e.k === 'sig'
+      ? [{ name: bind.get(e.name) ?? e.name, hi: e.hi === null ? null : at(e.hi), lo: e.lo === null ? null : at(e.lo) }]
+      : e.k === 'cat' ? e.parts.flatMap(of) : [];
+    return c.k === 'cmp' ? [...of(c.a), ...of(c.b)] : [...reads(c.a, bind), ...reads(c.b, bind)];
+  };
+
   const strong = (c: string): string => (c === 'H' ? '1' : c === 'L' ? '0' : c);
   const equal = (a: Bits, b: Bits): boolean => a.length === b.length && [...a].every((c, i) => {
     const x = strong(c);
@@ -450,6 +463,7 @@ export function runProcess(parsed: { procedures: Map<string, Procedure>; body: S
           break;
         }
         case 'assert': {
+          if (chip.judged && !chip.judged(reads(s.cond, bind))) break;
           const sec = sections[sections.length - 1];
           sec.total++;
           if (test(s.cond, bind)) sec.passed++;

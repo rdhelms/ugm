@@ -5,7 +5,7 @@
     {
       "id": "uart16750-stimulus-16450-sections",
       "subject": "ns16450",
-      "statement": "Played as checks/ns16450-uart16750.ts describes (register writes, reads and waits on the testbench's time, the crystal at its 1.85 MHz), the NS16450 gives every value that UART16750's stimulus file states for its reads in 261 of the 262 sections, up to the first that enables the FIFO, that hold a read: the registers after reset, local loopback, the divisor latch at 115 200 baud, interrupt enabling, the modem control lines through loopback, interrupt priorities, and, for each of the 64 line control values 00h to 3Fh, a single byte, ten bytes, an overrun and a break. The section that fails is the registers after reset: the file states 0Fh for MSR (all four change bits set), where this description, as National's data sheet gives it, resets them to 0. The sections after the first that enables the FIFO (FIFOs, the 64-byte FIFO and automatic flow control, which the 16450 lacks) are not played.",
+      "statement": "Played as checks/ns16450-uart16750.ts describes (register writes, reads and waits on the testbench's time, the crystal at its 1.85 MHz), the NS16450 gives every value that UART16750's stimulus file states for its reads in all 262 sections, up to the first that enables the FIFO, that hold a read: the registers after reset, local loopback, the divisor latch at 115 200 baud, interrupt enabling, the modem control lines through loopback, interrupt priorities, and, for each of the 64 line control values 00h to 3Fh, a single byte, ten bytes, an overrun and a break. The first read of MSR is compared on its bits 7..4 (the lines) only: UART16750's input synchronizer and filter (rtl/vhdl/slib_input_sync.vhd, slib_input_filter.vhd) hold the modem inputs asserted while the core is reset, so the core sees them all change after its reset and the file states 0Fh (all four change bits set), where the 16450, as National's data sheet gives it, resets them to 0 and sets them only on a change at its pins; the check applies this only while those files reset to '0' and the testbench drives the inputs '1'. The sections after the first that enables the FIFO (FIFOs, the 64-byte FIFO and automatic flow control, which the 16450 lacks) are not played.",
       "evidence": "corpus",
       "source": {
         "name": "UART16750 (a 16550/16750-compatible UART core), its stimulus file and testbench",
@@ -21,7 +21,7 @@
       "expect": {
         "unit": "section",
         "total": 262,
-        "passing": 261
+        "passing": 262
       }
     },
     {

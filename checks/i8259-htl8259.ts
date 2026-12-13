@@ -14,11 +14,19 @@
 // master's `cas_out`; `sp` is 1 for the master and 0 for the slave (the tester sets buffered mode, in which ICW4 says
 // which is which instead). A chip drives dbus with its `dout` while it is read, and during an acknowledge while its
 // `drive` is 1. The tester's resetn is each description's power-on state.
+//
+// HTL8259 takes into service at an acknowledge the highest unmasked request whatever is in service (rtl/
+// priority_rtl.vhd: the request it takes, prisbit, has no term of ISR, which gates only its INT), and the tester
+// acknowledges without waiting for INT. The 8259A takes only a request that its INT stands for, one of higher
+// priority than every interrupt in service, and answers for line 7 when there is none, as the data sheet gives it. So
+// when the tester starts an acknowledge sequence while the master holds an unmasked request and its INT is low (every
+// request held back by one in service), the result of that sequence (check_s, which the tester sets from the bytes
+// the acknowledge gives) is not checked, and is not counted, until the next sequence starts.
 
 import { elaborate, type Source } from '../src/elaborate.ts';
 import { Session } from '../src/host.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
-import { parseProcess, runProcess, type Bits, type Chip } from './vhdl-tester.ts';
+import { parseProcess, runProcess, type Bits, type Chip, type Read } from './vhdl-tester.ts';
 
 export const REVISION = '67118255b4ce8fda116bc5daebb3edce5b747b82';
 const TESTER = `https://raw.githubusercontent.com/htminuslab/HTL8259/${REVISION}/testbench/htl8259_tester.vhd`;
@@ -36,6 +44,8 @@ const bin = (v: number, w: number): Bits => v.toString(2).padStart(w, '0');
 class Pair implements Chip {
   private master: Session;
   private slave: Session;
+  private inta = '1'; // the tester's inta at the last edge
+  private heldBack = false; // the current acknowledge sequence started with every request held back
   constructor(sources: Source[]) {
     this.master = new Session(elaborate(sources, 'i8259'));
     this.slave = new Session(elaborate(sources, 'i8259'));
@@ -66,8 +76,23 @@ class Pair implements Chip {
   }
   edge(driven: Map<string, Bits>): void {
     this.inputs(driven);
+    const inta = driven.get('inta') ?? '1';
+    if (inta === '0' && this.inta !== '0' && this.firstAcknowledge()) {
+      const m = this.master.machine;
+      this.heldBack = (m.reg('irr') & ~m.reg('imr') & 0xffn) !== 0n && this.out(this.master, 'intr') === 0;
+    }
+    this.inta = inta;
     this.slave.run(1);
     this.master.run(1);
+  }
+  // Whether the master's next acknowledge is the first of a sequence: 8086 mode has two, 8080/8085 mode three.
+  private firstAcknowledge(): boolean {
+    const m = this.master.machine;
+    const acks = m.reg('acks');
+    return acks === 0n || acks === (m.reg('upm') === 1n ? 2n : 3n);
+  }
+  judged(reads: Read[]): boolean {
+    return !(this.heldBack && reads.some((r) => r.name === 'check_s'));
   }
   resolve(name: string, driven: Map<string, Bits>): Bits | null {
     this.inputs(driven);

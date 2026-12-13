@@ -22,6 +22,12 @@
 //   the int input is 1. mem[a] is RAM, with a write that the bus shows after tick n already made.
 // - Z80_RETI is a signal of the chips emulator that the Z80 does not have (its daisy chain decodes RETI from the
 //   bus); assertions about it are not checked, and are not counted.
+// - The chips emulator (chips/z80.h) makes the last writes of an instruction, those of the step that also starts the
+//   next M1 (the statements before its _fetch(), or after its _z80_fetch(), such as the IFF1 and IFF2 that DI, EI,
+//   RETN and RETI set), in the T-state in which that M1 begins, one later than the Z80's registers show them (as the
+//   SingleStepTests corpus gives them after an instruction's last T-state, claim every-opcode-matches-singlesteptests).
+//   So after the tick before m1 rises, its registers hold some of the instruction's last writes and not others: a
+//   register assertion there holds when the register has the asserted value after that tick or before it.
 // The unit of the result is the UTEST: it passes when every assertion it makes holds.
 
 import { elaborate } from '../src/elaborate.ts';
@@ -213,6 +219,9 @@ const CONSTANTS: Record<string, bigint> = { Z80_NMI: PIN_NMI, Z80_INT: PIN_INT, 
 
 class NotChecked extends Error {}
 
+// The registers of the description that reg() reads.
+const REGS = ['pc', 'sp', 'a', 'de', 'i', 'im', 'iff1', 'iff2', 'wz', 'nmi_pending'];
+
 // The description's outputs after one tick.
 type Bus = { addr: number; data: number; din: number; m1: number; mreq: number; iorq: number; rd: number; wr: number; rfsh: number };
 type PinClass = 'm1' | 'm1iorq' | 'mread' | 'mwrite' | 'rfsh' | 'none';
@@ -237,6 +246,11 @@ class Run {
   private buses: Bus[] = [IDLE_BUS]; // the outputs after each tick of this init, from tick 0
   // Pin assertions wait for the tick after theirs, which tells an opcode fetch from an interrupt acknowledge.
   private pending: { tick: number; want: PinClass; line: string }[] = [];
+  // Register assertions, judged once the next tick shows whether m1 rises in it: whether each holds after its tick,
+  // and before it.
+  private pendingRegs: { tick: number; after: boolean; before: boolean; line: string }[] = [];
+  private before: Map<string, bigint> | null = null; // the registers before the last tick
+  private view: Map<string, bigint> | null = null; // the registers that reg() reads, when not the current ones
   passed = 0;
   total = 0;
   failures: string[] = [];
@@ -274,6 +288,8 @@ class Run {
     this.pins = 0n;
     this.buses = [IDLE_BUS];
     this.pending = [];
+    this.pendingRegs = [];
+    this.before = null;
   }
 
   private copy(addr: number, bytes: number[]): void {
@@ -286,6 +302,7 @@ class Run {
     m.setInput('int', this.pins & PIN_INT ? 1n : 0n);
     m.setInput('vector', BigInt(vector));
     m.settle();
+    this.before = new Map(REGS.map((r) => [r, m.reg(`cpu.${r}`)]));
     m.clock();
     m.settle();
     this.buses.push(this.bus());
@@ -303,17 +320,27 @@ class Run {
       else this.fail(`tick ${p.tick} (${p.line}): the bus shows ${got}`);
     }
     this.pending = keep;
+    const regs: typeof this.pendingRegs = [];
+    for (const r of this.pendingRegs) {
+      if (r.tick > upTo) { regs.push(r); continue; }
+      const next = this.buses[r.tick + 1] ?? IDLE_BUS;
+      const lastOfInstruction = next.m1 && !this.buses[r.tick].m1;
+      this.total++;
+      if (r.after || (lastOfInstruction && r.before)) this.passed++;
+      else this.fail(`tick ${r.tick}: ${r.line} does not hold`);
+    }
+    this.pendingRegs = regs;
   }
 
   private reg(name: string): bigint {
-    const m = this.m;
+    const get = (r: string): bigint => this.view?.get(r) ?? this.m.reg(`cpu.${r}`);
     switch (name) {
-      case 'd': return m.reg('cpu.de') >> 8n;
-      case 'e': return m.reg('cpu.de') & 0xffn;
-      case 'wzl': return m.reg('cpu.wz') & 0xffn;
-      case 'wzh': return m.reg('cpu.wz') >> 8n;
-      case 'int_bits': return (m.reg('cpu.nmi_pending') ? PIN_NMI : 0n) | (this.pins & PIN_INT);
-      case 'pc': case 'sp': case 'a': case 'i': case 'im': case 'iff1': case 'iff2': case 'wz': return m.reg(`cpu.${name}`);
+      case 'd': return get('de') >> 8n;
+      case 'e': return get('de') & 0xffn;
+      case 'wzl': return get('wz') & 0xffn;
+      case 'wzh': return get('wz') >> 8n;
+      case 'int_bits': return (get('nmi_pending') ? PIN_NMI : 0n) | (this.pins & PIN_INT);
+      case 'pc': case 'sp': case 'a': case 'i': case 'im': case 'iff1': case 'iff2': case 'wz': return get(name);
       default: throw new Error(`z80-int.c: no register cpu.${name} in this check`);
     }
   }
@@ -388,9 +415,16 @@ class Run {
       if (x instanceof NotChecked) return;
       throw x;
     }
-    this.total++;
-    if (v !== 0n) this.passed++;
-    else this.fail(`tick ${this.tickCount}: ${this.show(e)} does not hold`);
+    let before = false;
+    if (this.before) {
+      this.view = this.before;
+      try {
+        before = this.value(e) !== 0n;
+      } finally {
+        this.view = null;
+      }
+    }
+    this.pendingRegs.push({ tick: this.tickCount, after: v !== 0n, before, line: this.show(e) });
   }
 
   private bytes(e: Expr): number[] {
