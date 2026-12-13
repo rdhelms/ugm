@@ -28,7 +28,8 @@
 //   - (cgb-acid-hell, below, is judged as the acid2 tests are)
 //   - SameSuite's APU tests (https://github.com/LIJI32/SameSuite, X11 licence), by their pass signature: those that its
 //     README (apu/README.md) states pass on the device (pre-CGB devices: div_write_trigger and div_write_trigger_10;
-//     CPU-CGB-C: the channel 3 tests and the tests of no one channel).
+//     CPU-CGB-C: the channel 3 tests and the tests of no one channel), without those whose name gives other CPU
+//     revisions (channel_3_extra_length_clocking-cgb0 and -cgbB).
 // - cgb-acid-hell (https://github.com/mattcurrie/cgb-acid-hell, MIT licence), from the same collection: judged as
 //   cgb-acid2 is, against the reference image in the archive.
 // - From the same collection, tests judged after the emulated time that the collection gives for each
@@ -290,12 +291,18 @@ export function mealybugTests(files: Map<string, Uint8Array>, model: 'dmg' | 'cg
     .filter((t) => files.has(t.screenshot));
 }
 
-// SameSuite's APU tests that its README states pass on the model.
+// SameSuite's APU tests that its README states pass on the model, except those whose name ends in the CPU revisions
+// that they are written for (-cgb0, -cgbB: as their comments state, behaviour that CPU CGB C no longer has), when
+// those do not include the model's revision.
 export function sameSuiteTests(files: Map<string, Uint8Array>, model: 'dmg' | 'cgb'): ExitTest[] {
   const chosen = model === 'dmg'
     ? (f: string) => /^same-suite\/apu\/div_write_trigger(_10)?\.gb$/.test(f)
     : (f: string) => /^same-suite\/apu\/(channel_3\/[^/]+|[^/]+)\.gb$/.test(f);
-  return romsOf(files, 'same-suite/apu/').filter(chosen).map((rom) => ({ rom }));
+  const forRevision = (f: string): boolean => {
+    const m = /-cgb([0A-E]+)\.gb$/.exec(f);
+    return m === null || (model === 'cgb' && m[1].includes(REVISION.cgb));
+  };
+  return romsOf(files, 'same-suite/apu/').filter((f) => chosen(f) && forRevision(f)).map((rom) => ({ rom }));
 }
 
 const suiteCheck = (id: string, model: 'dmg' | 'cgb', choose: (files: Map<string, Uint8Array>, model: 'dmg' | 'cgb') => ExitTest[]): Check => ({

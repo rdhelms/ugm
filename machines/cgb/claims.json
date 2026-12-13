@@ -115,7 +115,7 @@
     {
       "id": "samesuite-apu-cgb-tests",
       "subject": "cgb",
-      "statement": "On the compiled tier, 11 of the 21 SameSuite APU tests that its README states pass on CPU-CGB-C (the channel 3 tests and the tests of no one channel) reach LD B,B with the pass signature in B, C, D, E, H and L, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
+      "statement": "On the compiled tier, all 19 SameSuite APU tests that its README states pass on CPU-CGB-C (the channel 3 tests and the tests of no one channel), without the two whose names give the CPU revisions they are written for (channel_3_extra_length_clocking-cgb0 and -cgbB, whose comments state that CPU CGB C no longer behaves so), reach LD B,B with the pass signature in B, C, D, E, H and L, within 600 frames. The CGB starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
       "evidence": "corpus",
       "source": {
         "name": "SameSuite APU tests, from the c-sp/game-boy-test-roms collection (release archive)",
@@ -130,8 +130,8 @@
       "check": "cgb-samesuite-apu",
       "expect": {
         "unit": "test",
-        "total": 21,
-        "passing": 11
+        "total": 19,
+        "passing": 19
       }
     },
     {

@@ -70,6 +70,7 @@ component dmg_apu(COLOR: u1 = 0) {
   reg duty_step2: u3;
   reg wave_position: u5;
   reg wave_sample: u4;
+  reg wave_byte: u8; // the byte of wave RAM that channel 3 last read
   reg wave_age: u3; // dots since channel 3 last read wave RAM, up to 7
   reg lfsr: u15 = 0x7FFF;
   reg sweep_enabled: u1;
@@ -188,6 +189,10 @@ component dmg_apu(COLOR: u1 = 0) {
           for r: u5 in 0..22 {
             regs[r] = 0;
           }
+          // channel 3's sample and the byte it last read go too (as SameSuite's channel_3_first_sample and
+          // channel_3_delay measure on the CGB)
+          wave_sample = 0;
+          wave_byte = 0;
           for ch: u3 in 0..4 {
             on[ch[1:0]] = 0;
             // the CGB also clears the length counters; the DMG keeps them
@@ -298,8 +303,11 @@ component dmg_apu(COLOR: u1 = 0) {
     let env: u8 = ch == 0 ? regs[0x02] : (ch == 1 ? regs[0x07] : regs[0x11]);
     volume[ch] = env[7:4];
     envelope_timer[ch] = env[2:0];
+    // channel 3 outputs the high half of the byte it last read until it reads its first sample (as SameBoy's
+    // Core/apu.c, Expat licence, gives it, and as SameSuite's channel_3_restart_during_delay measures on the CGB)
     if ch == 2 {
       wave_position = 0;
+      wave_sample = wave_byte[7:4];
     }
     if ch == 3 {
       lfsr = 0x7FFF;
@@ -406,10 +414,11 @@ component dmg_apu(COLOR: u1 = 0) {
       }
     }
     last_bit12 = bit12;
-    // the channels' waveforms
+    // the waveforms of the channels that are on (a channel that is off keeps its step and reads no wave RAM, as
+    // SameBoy's Core/apu.c gives it and as SameSuite's channel_3_restart_during_delay measures on the CGB)
     for ch: u3 in 0..4 {
       let c: u2 = ch[1:0];
-      if timer[c] <= 1 {
+      if on[c] == 1 && timer[c] <= 1 {
         timer[c] = step_dots(c);
         match c {
           0 => { duty_step1 = duty_step1 + 1; }
@@ -418,6 +427,7 @@ component dmg_apu(COLOR: u1 = 0) {
             wave_age = 0;
             wave_position = wave_position + 1;
             let b: u8 = wave[wave_position[4:1]];
+            wave_byte = b;
             wave_sample = wave_position[0] == 0 ? b[7:4] : b[3:0];
           }
           _ => {
@@ -429,7 +439,7 @@ component dmg_apu(COLOR: u1 = 0) {
             lfsr = next;
           }
         }
-      } else {
+      } else if on[c] == 1 {
         timer[c] = timer[c] - 1;
       }
     }
