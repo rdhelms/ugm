@@ -8,13 +8,16 @@
 // on the host that runs the check, and are read as a person's own files are, named by their SHA-256: they are never
 // stored in this repository, and a host that holds none judges the claim by the check's recorded run (runs.json).
 //
-// Alignment: the console starts at power-on, as the trace does, but neither the die's state at power-on nor the
-// console's reset takes the same number of half clocks, so each run is aligned by the cartridge's own writes to the TIA.
-// A write is the first record of a TIA write strobe (CS0 and CS3 low, R/W low). The k-th write of the trace is its first
-// after record WARM; the console's k-th write starts OFFSET half clocks later than the trace's record of it shows (a
-// record shows the bus after the 6507 has moved it: sim/README.md, "Which clock the TIA sees"). The addresses of the
-// first k writes must be the same on both (their data is not compared: a strobe's data is no input). Records are scored
-// from the trace's k-th write to its end; the console's tick for record r is r plus the difference.
+// Timing: the console starts at power-on, as the trace does, and its tick t is the trace's record t: nothing aligns the
+// two. The cartridge's own writes to the TIA show that the processor keeps to the trace's time. A write is the first
+// record of a TIA write strobe (CS0 and CS3 low, R/W low). The console must make the trace's writes and no others, each
+// to the same address (their data is not compared: a strobe's data is no input) and LAG half clocks after the trace's
+// record of it: a record shows the bus after the 6507 has moved it, in the half clock in which Φ2 falls (sim/README.md,
+// "Which clock the TIA sees"), while the description's 6507 moves it at that half clock's end. Records are scored from
+// the trace's first write to its end: before it the 6507 is in its reset sequence, whose addresses the trace does not
+// show (it shows the bus only while the TIA is selected). The pins are read as a record shows them: those that the die
+// drives from its state after the tick, and the data bus drive, which follows the bus, with the half clock's own
+// inputs, before the tick.
 //
 // The units are each pin of each trace (such as "players lum"), as in checks/tia-sim2600.ts: a unit passes when the pin
 // matches at every scored record of its trace.
@@ -27,8 +30,7 @@ import { NAMES, PINS, REVISION, parseTrace } from './tia-sim2600.ts';
 
 const TRACES = `https://raw.githubusercontent.com/lrrosa/tia-fpga/${REVISION}/sim/traces/phi2`;
 export const FILES = ['machines/atari2600/atari2600.ugm', 'machines/mos6532/mos6532.ugm', 'machines/tia/tia.ugm', 'machines/mos6502/bench.ugm', 'machines/mos6502/isa.ugm', 'machines/mos6502/link.ugm', 'machines/mos6502/mos6502.ugm', 'machines/dpc/dpc.ugm'];
-const WARM = 2000;
-const OFFSET = -3;
+const LAG = 1;
 
 // tia-fpga's test cartridges, as its sim/roms/make.py --roms-only builds them at REVISION.
 export const CARTRIDGES: Record<string, string> = {
@@ -61,14 +63,13 @@ function writes(selected: (i: number) => boolean, count: number, address: (i: nu
 function compare(design: ReturnType<typeof elaborate>, name: string, rom: Uint8Array, records: Uint8Array[]): ItemResult[] {
   const fail = (why: string): ItemResult[] => PINS.map((p) => ({ id: `${name} ${p}`, passed: 0, total: 1, failures: [why] }));
   const traced = writes((i) => records[i][3] === 0 && records[i][4] === 0 && records[i][2] === 0, records.length, (i) => records[i][5] & 0x3F);
-  const k = traced.findIndex(([r]) => r > WARM);
-  if (k < 0) return fail('the trace has no write after its warm-up');
-  // The console's pins after each tick, and its writes, for as many ticks as the trace has records and a margin.
+  if (traced.length === 0) return fail('the trace has no write');
+  // The console's pins at each tick, for as many ticks as the trace has records, and its writes, until LAG ticks later.
   const s = new Session(design, compiled);
   s.load('cartridge', rom);
   const m = s.machine;
   const v = (n: string): number => Number(m.signal(n));
-  const ticks = records.length + 4 * WARM;
+  const ticks = records.length + LAG;
   const pins = PINS.map(() => new Uint8Array(ticks));
   const sel = new Uint8Array(ticks);
   const addr = new Uint8Array(ticks);
@@ -76,27 +77,28 @@ function compare(design: ReturnType<typeof elaborate>, name: string, rom: Uint8A
     m.settle();
     sel[t] = v('video.cs') === 1 && v('video.rw') === 0 ? 1 : 0;
     addr[t] = v('video.addr');
-    s.run(1);
-    m.settle();
     const drive = v('video.db_drive');
     const out = v('video.db_out');
+    s.run(1);
+    m.settle();
     const pair = (bit: number): number => ((drive >> bit) & 1) === 0 ? 0 : ((out >> bit) & 1) === 1 ? 2 : 1;
     const got = [v('video.phi0'), v('video.rdy_pull'), v('video.sync_pull'), v('video.lum'), v('video.col'), v('video.blk_pull'), v('video.aud0'), v('video.aud1'), (pair(1) << 2) | pair(0)];
     got.forEach((x, p) => { pins[p][t] = x; });
   }
   const made = writes((t) => sel[t] === 1, ticks, (t) => addr[t]);
-  if (made.length <= k) return fail(`the console makes ${made.length} writes, the trace ${k + 1} by its first scored record`);
-  for (let j = 0; j <= k; j++) if (made[j][1] !== traced[j][1]) return fail(`write ${j} is to ${made[j][1].toString(16)}, the trace's to ${traced[j][1].toString(16)}`);
-  const shift = made[k][0] - traced[k][0] + OFFSET;
-  const start = traced[k][0];
+  if (made.length !== traced.length) return fail(`the console makes ${made.length} writes, the trace ${traced.length}`);
+  for (let j = 0; j < traced.length; j++) {
+    if (made[j][1] !== traced[j][1]) return fail(`write ${j} is to ${made[j][1].toString(16)}, the trace's to ${traced[j][1].toString(16)}`);
+    if (made[j][0] !== traced[j][0] + LAG) return fail(`write ${j} is at tick ${made[j][0]}, the trace's at record ${traced[j][0]}`);
+  }
+  const start = traced[0][0];
   return PINS.map((p, n) => {
     let passed = 0;
     const failures: string[] = [];
     for (let r = start; r < records.length; r++) {
-      const t = r + shift;
       const want = records[r][8 + n];
-      if (t >= 0 && t < ticks && pins[n][t] === want) passed++;
-      else if (failures.length < 3) failures.push(`record ${r}: ${t >= 0 && t < ticks ? pins[n][t].toString(16) : 'none'}, the die ${want.toString(16)}`);
+      if (pins[n][r] === want) passed++;
+      else if (failures.length < 3) failures.push(`record ${r}: ${pins[n][r].toString(16)}, the die ${want.toString(16)}`);
     }
     return { id: `${name} ${p}`, passed, total: records.length - start, failures };
   });

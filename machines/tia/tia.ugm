@@ -35,8 +35,10 @@ component tia {
   out db_out: u2;
   out dump: u1;
 
-  // The horizontal counter, in half clocks from the start of the horizontal blank: 456 a line.
-  reg hh: u9;
+  // The horizontal counter, in half clocks from the start of the horizontal blank: 456 a line. At power-on it is 6
+  // half clocks before a line's end, and VBLANK blanks: the state that Sim2600's simulated die settles to at power-on
+  // (checks/atari2600-sim2600.ts).
+  reg hh: u9 = 450;
   reg p6: u3;              // the half clock within Φ0's cycle: Φ0 is high for 0, 1 and 2
   // The bus.
   reg l_write: u1;         // the access latched while Φ2 was high is a selected write
@@ -51,8 +53,8 @@ component tia {
   reg rsync_at: u4;        // half clocks until RSYNC restarts the counter; 0: none pending
   // Vertical signals.
   reg vsync: u1;
-  reg vblank: u8;
-  reg vblank_shown: u1;
+  reg vblank: u8 = 0x02;
+  reg vblank_shown: u1 = 1;
   // Registers.
   reg colup0: u8;
   reg colup1: u8;

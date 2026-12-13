@@ -28,7 +28,7 @@
     {
       "id": "sim2600-console-traces",
       "subject": "atari2600",
-      "statement": "On the compiled tier (src/compile.ts), the whole console (its 6507, TIA, RIOT and a 4 KiB cartridge), running each of tia-fpga's eleven test cartridges from power-on as checks/atari2600-sim2600.ts does and aligned by the cartridge's own writes to the TIA, drives the same value as Sim2600's simulated console at every scored half colour clock on 29 of the 99 pins of the traces (nine pins of each of the eleven): the two sound pads of nine traces and one sound pad of another, and luminance and hue in players, ball, vdel, audio and audio_modes. The TIA's Φ0, RDY, SYNC, BLK and data bus drive differ in every trace, as do luminance and hue in the other six: the console's Φ0 does not keep the phase to the TIA's horizontal counter that Sim2600's does from its power-on state. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "statement": "On the compiled tier (src/compile.ts), the whole console (its 6507, TIA, RIOT and a 4 KiB cartridge), running each of tia-fpga's eleven test cartridges from power-on as checks/atari2600-sim2600.ts does, in step with the trace from power-on with nothing aligning the two, makes the trace's writes to the TIA and no others, each to the same address and in the half clock after the trace's record of it (a record shows the bus after the 6507 has moved it), and drives the same value as Sim2600's simulated console at every half colour clock from the cartridge's first write to the trace's end on all 99 pins of the traces (nine pins of each of the eleven: Φ0, RDY, SYNC, luminance, hue, BLK, the two sound pads, and the drive of D7 and D6): playfield, players, missiles, ball, collisions, hmove, resets_hblank, vdel, vertical, audio and audio_modes. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "tia-fpga's pin traces of the console, recorded from Sim2600 (a transistor-level simulation of the 6507's and the TIA's netlists, extracted from die photographs by the Visual 6502 project), running tia-fpga's own test cartridges, which its sim/roms/make.py builds",
@@ -45,7 +45,7 @@
       "expect": {
         "unit": "pin",
         "total": 99,
-        "passing": 29
+        "passing": 99
       }
     },
     {

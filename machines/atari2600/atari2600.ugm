@@ -3,9 +3,11 @@
 // ports, the console's switches, and the cartridge that the person supplies.
 //
 // One tick is half a cycle of the 3 579 545 Hz colour clock, the TIA's tick. The TIA drives the processor's clock Φ0;
-// Φ2, which the TIA and the RIOT take back, is Φ0 one half clock later. The processor's bus cycle ends, and it and the
-// RIOT act, in the last half clock of Φ2's high half; the processor then shows the next cycle's address. The TIA pulls
-// RDY to stop the processor (WSYNC).
+// Φ2, which the TIA and the RIOT take back, follows Φ0 by one half clock: in each half clock it is at the level that
+// the TIA's previous half clock left Φ0 at. The processor's bus cycle ends, and it and the RIOT act, in the half clock
+// in which Φ2 falls, taking a read's data as the bus held it at the end of Φ2's high half; the processor then shows
+// the next cycle's address. The TIA pulls RDY to stop the processor (WSYNC). At power-on the processor's RES is held
+// for its first two bus cycles.
 //
 // Memory, by A12, A9 and A7 (the 6507's 13 address lines; the rest are mirrors): A12 = 1 the cartridge's 4 KiB
 // window; A12 = 0 and A7 = 0 the TIA (CS0 is A12, CS3 is A7, both active low); A12 = 0 and A7 = 1 the RIOT, its RAM
@@ -17,7 +19,8 @@
 // 0 for B). A paddle is plugged into the left port as paddle 0, its button on port A's bit 7 (with player 1's right)
 // and its capacitor on I0: VBLANK's D7 grounds the capacitor, and after that I0 reads 1 once the capacitor has
 // charged, which takes 3/2 of a line for each step of the paddle's turn (0 to 159, as the host's pointer is across the
-// picture). The time is this description's choice, which no claim rests on. I1..I3 have nothing plugged in and read 1.
+// picture). The time is this description's choice, which no claim rests on. I1..I3 have nothing plugged in: they read
+// 1, and 0 while VBLANK's D7 grounds them.
 //
 // The picture: a television's sync separator on the TIA's SYNC: a short pulse ends a line, a long one (VSYNC, which
 // inverts SYNC) starts a picture. The picture is 160 colour clocks across, from the end of the horizontal blank, and
@@ -245,9 +248,9 @@ component atari2600(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_
   host pointer paddle(video = screen, x = paddle_x, y = paddle_y, buttons = paddle_button);
   mem picture: u24[160 * LINES];
   reg clock: u1 = 1;       // the colour clock's level in this half
-  reg phi2: u1;
-  reg bus: u8;             // the last value on the data bus
-  reg power: u3;           // cycles since power-on, up to 7
+  reg phi2_before: u1;     // Φ2 in the previous half clock
+  reg bus: u8;             // the data bus as the last half clock of Φ2 high left it, which it holds while undriven
+  reg power: u2;           // bus cycles since power-on, up to 2
   reg sync_len: u9;        // half clocks that SYNC has been low
   reg since_sync: u9;      // half clocks since the last line's sync pulse ended
   reg line: u9;
@@ -264,7 +267,7 @@ component atari2600(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_
 
   comb {
     let a: u13 = cpu.addr[12:0];
-    cycle_end = video.phi0 == 0 && phi2 == 1;
+    cycle_end = video.phi0 == 0 && phi2_before == 1; // Φ2 falls
     let tia_sel: u1 = a[12] == 0 && a[7] == 0;
     let riot_sel: u1 = a[12] == 0 && a[7] == 1;
     let tia_byte: u8 = cat(video.db_drive[1] == 1 ? video.db_out[1] : bus[7], video.db_drive[0] == 1 ? video.db_out[0] : bus[6], bus[5:0]);
@@ -275,17 +278,18 @@ component atari2600(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_
     cpu.clock_enable = cycle_end;
     cpu.irq = 0;
     cpu.nmi = 0;
-    cpu.res = power != 7;
+    cpu.res = power != 2;
     cpu.rdy = ~video.rdy_pull;
 
     video.clk = clock;
-    video.phi2 = phi2;
+    video.phi2 = video.phi0; // Φ2: Φ0 as the TIA's previous half clock left it
     video.rw = cpu.rw;
     video.cs = tia_sel;
     video.addr = a[5:0];
     video.din = data;
     let paddle0: u1 = video.dump == 0 && charge >= zext(paddle_x, 24) * 684;
-    video.inpt = cat(~pad2[4], ~pad1[4], 3'b111, paddle0);
+    let open: u1 = ~video.dump; // I1..I3, with nothing plugged in: 1, unless VBLANK's D7 grounds them
+    video.inpt = cat(~pad2[4], ~pad1[4], open, open, open, paddle0);
 
     riot.clock_enable = cycle_end;
     riot.cs = riot_sel;
@@ -309,13 +313,15 @@ component atari2600(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_
 
   tick {
     frame_end = 0;
-    if cycle_end == 1 {
+    if video.phi0 == 1 {
       bus = data;
-      if power != 7 {
+    }
+    if cycle_end == 1 {
+      if power != 2 {
         power = power + 1;
       }
     }
-    phi2 = video.phi0;
+    phi2_before = video.phi0;
     clock = ~clock;
     if DPC == 1 {
       osc_phase = osc_phase + OSC_HZ >= HALF_CLOCKS ? osc_phase + OSC_HZ - HALF_CLOCKS : osc_phase + OSC_HZ;
