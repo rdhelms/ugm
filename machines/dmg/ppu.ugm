@@ -30,9 +30,10 @@
 // in the tick in which `write` is 1, and a write to a register REGISTER_LATENCY dots later. VRAM reads give 0xFF and
 // writes are ignored while drawing; OAM likewise while scanning or drawing, or while OAM DMA runs. At the edges of
 // those modes (as the mooneye test suite's lcdon_timing and lcdon_write_timing measure): in the last 4 dots of lines
-// 0..152, LY already reads the next line and the LY = LYC comparison reads 0, and OAM closes to reads 3 dots before
-// the next line's scan; VRAM closes to reads 3 dots before STAT reads mode 3, and to writes when it does; and OAM
-// takes writes, though not reads, in the last 4 dots of the scan.
+// 0..152, LY already reads the next line and the LY = LYC comparison reads 0; on the DMG, OAM closes to reads 3 dots
+// before the next line's scan, VRAM closes to reads 3 dots before STAT reads mode 3, and to writes when it does, and
+// OAM takes writes, though not reads, in the last 4 dots of the scan (the CGB's edges: see vram_open, oam_open and
+// oam_writable). How these reach the processor in the CGB's double speed: see SEEN_CLOCKS.
 //
 // The mode 0 condition of the STAT interrupt line rises in the dot in which STAT reads mode 0 (as GBMicrotest's
 // hblank_int_scx tests measure; the mooneye test suite's hblank_ly_scx_timing, which waits for it in HALT, measures it
@@ -239,7 +240,8 @@ component dmg_ppu(COLOR: u1 = 0) {
     rdata = read_value();
     dma_vram_data = vram[vram_at(vbk, dma_vram)];
     hblank_start = mode == HBLANK && drawn == 2;
-    vblank_irq = mode == HBLANK && line == 143 && dot == 455 && lcdc[7] == 1;
+    let k: u2 = ahead(IRQ_CLOCKS);
+    vblank_irq = later_mode(k) == HBLANK && later_line(k) == 143 && later_dot(k) == 455 && lcdc[7] == 1;
     stat_irq = stat_line == 0 && stat_condition() == 1;
     frame = vblank_irq;
   }
@@ -251,41 +253,144 @@ component dmg_ppu(COLOR: u1 = 0) {
     return cat(bank & COLOR, a);
   }
 
-  // The colour palettes are open to the processor in CGB mode, except while drawing.
-  fn colours_open() -> u1 { return COLOR == 1 && cgb_mode == 1 && vram_writable() == 1; }
+  // ----- what the processor meets of the PPU, and when -----
+  //
+  // The processor and the PPU pass signals through synchronisers that the processor's clock steps: what the processor
+  // reads of the PPU's state (STAT's mode, and whether VRAM, OAM and the colour palettes are open) reaches it
+  // SEEN_CLOCKS processor clocks after the PPU's state has it, an interrupt request IRQ_CLOCKS after, and a write
+  // reaches the PPU WRITE_CLOCKS after it (to VRAM, to OAM, and to the registers as drawing reads them). The timings in
+  // this description are those that the processor meets in single speed, where a processor clock lasts a dot, and
+  // include those delays; in double speed a processor clock lasts half a dot, so each synchroniser delivers its signal
+  // `clocks` / 2 dots sooner than in single speed, and the processor meets the PPU's state as it is that many dots later
+  // (as AGE's stat-mode-ds, stat-mode-sprites-ds, stat-mode-window-ds, stat-int, vram-read, oam-read, oam-write and
+  // m3-bg-lcdc-ds measure). LY and the LY = LYC comparison reach the processor without a synchroniser (as AGE's ly
+  // measures in double speed).
+  const SEEN_CLOCKS: u3 = 2;
+  const IRQ_CLOCKS: u3 = 4;
+  const WRITE_CLOCKS: u3 = 2;
 
-  // VRAM closes to reads from dot 77 of the OAM scan, before STAT reads mode 3 (at dot 80), and opens to them when
-  // drawing ends, except in the first line after the LCD is turned on, where it opens when STAT reads mode 0 (as
-  // AGE's vram-read measures; see late_end).
-  fn vram_open() -> u1 {
-    return (mode != DRAW && !(mode == SCAN && dot >= 77) && late_end() == 0) || lcdc[7] == 0;
+  // How many dots sooner than in single speed a synchroniser of `clocks` processor clocks delivers its signal.
+  fn ahead(clocks: u3) -> u2 {
+    return COLOR == 1 && double_speed == 1 ? clocks[2:1] : 0;
   }
-  // Drawing has ended in the first line after the LCD is turned on, and STAT still reads mode 3.
-  fn late_end() -> u1 {
-    return mode == HBLANK && first_line == 1 && drawn != 0;
+
+  // The PPU's line, dot, mode, first_line and drawn as they are k dots later (k <= 2), with the LCD on and as far as
+  // the PPU's own state decides them (a register write that reaches the PPU meanwhile is not foreseen).
+  fn later_wraps(k: u2) -> u1 { return zext(dot, 10) + zext(k, 10) >= 456; }
+  fn later_dot(k: u2) -> u9 {
+    let d: u10 = zext(dot, 10) + zext(k, 10);
+    return later_wraps(k) == 1 ? (d - 456)[8:0] : d[8:0];
   }
+  fn later_line(k: u2) -> u8 { return later_wraps(k) == 0 ? line : (line == 153 ? 0 : line + 1); }
+  fn later_first(k: u2) -> u1 { return later_wraps(k) == 1 ? 0 : first_line; }
+  // Drawing ends (mode 3 gives way to mode 0) within the next k dots.
+  fn ends_in(k: u2) -> u1 {
+    if k == 0 || mode != DRAW || lead != 0 || piping == 0 {
+      return 0;
+    }
+    return ends_within(HBLANK_AHEAD + zext(k, 4));
+  }
+  fn later_mode(k: u2) -> u2 {
+    if k == 0 {
+      return mode;
+    }
+    if later_wraps(k) == 1 {
+      return later_line(k) < 144 ? SCAN : VBLANK;
+    }
+    if (mode == SCAN || (first_line == 1 && line == 0)) && dot < 80 && later_dot(k) >= 80 {
+      return DRAW;
+    }
+    return ends_in(k) == 1 ? HBLANK : mode;
+  }
+  fn later_drawn(k: u2) -> u3 {
+    if ends_in(k) == 1 {
+      return ends_in(k - 1) == 1 ? 3 - zext(k, 3) : 2;
+    }
+    return drawn > zext(k, 3) ? drawn - zext(k, 3) : 0;
+  }
+
+  // The mode as the processor meets it k dots later: in the first line after the LCD is turned on, mode 3 starts
+  // FIRST_DRAW_SEEN, not 80, dots into the line; and drawing has ended in that line while STAT still gives mode 3
+  // (`late`, see stat_mode).
+  fn seen_mode(k: u2) -> u2 {
+    let m: u2 = later_mode(k);
+    let first: u1 = later_first(k);
+    if first == 1 && m == DRAW && later_dot(k) < FIRST_DRAW_SEEN {
+      return HBLANK;
+    }
+    return m == HBLANK && first == 1 && later_drawn(k) != 0 ? DRAW : m;
+  }
+  // In the first line after the LCD is turned on, the CGB's STAT gives mode 3, and OAM closes to reads, from dot 82, 2
+  // dots after drawing starts (as AGE's stat-mode-ds, oam-read and vram-read measure in double speed, where the
+  // processor meets dot 81; in single speed it meets dots 79 and 83 only).
+  const FIRST_DRAW_SEEN: u9 = COLOR == 1 ? 82 : 80;
+
+  // The colour palettes are open to the processor in CGB mode, except while drawing.
+  fn colours_open(k: u2) -> u1 { return COLOR == 1 && cgb_mode == 1 && vram_writable(k) == 1; }
+
+  // VRAM closes to reads when STAT gives mode 3, on the DMG 3 dots before that (from dot 77 of the OAM scan), and opens
+  // to them when STAT gives mode 0 (as AGE's vram-read measures). In the first line after the LCD is turned on, the
+  // CGB's VRAM closes to reads from dot FIRST_VRAM_CLOSED in single speed, later than STAT gives mode 3, while in double
+  // speed it closes with mode 3 (as vram-read measures).
+  fn vram_open(k: u2) -> u1 {
+    if lcdc[7] == 0 {
+      return 1;
+    }
+    let m: u2 = seen_mode(k);
+    let d: u9 = later_dot(k);
+    if m == DRAW && later_first(k) == 1 && later_mode(k) == DRAW && COLOR == 1 && double_speed == 0 {
+      return d < FIRST_VRAM_CLOSED;
+    }
+    return m != DRAW && !(COLOR == 0 && m == SCAN && d >= 77);
+  }
+  const FIRST_VRAM_CLOSED: u9 = 84;
   // Writes to VRAM pass until drawing starts.
-  fn vram_writable() -> u1 { return mode != DRAW || lcdc[7] == 0; }
-  // OAM closes to reads from dot 453 of lines 0..142 and 153, before the next line's scan starts, and opens to them as
-  // VRAM does (as AGE's oam-read measures).
-  fn oam_open() -> u1 {
-    let closing: u1 = dot >= 453 && (line < 143 || line == 153);
-    return (((mode == HBLANK && late_end() == 0) || mode == VBLANK) && closing == 0 || lcdc[7] == 0) && dma_active == 0;
+  fn vram_writable(k: u2) -> u1 { return later_mode(k) != DRAW || lcdc[7] == 0; }
+  // OAM closes to reads from dot OAM_CLOSED of lines 0..142 and 153, before the next line's scan starts, and opens to
+  // them when STAT gives mode 0 (as AGE's oam-read measures).
+  fn oam_open(k: u2) -> u1 {
+    if dma_active == 1 {
+      return 0;
+    }
+    if lcdc[7] == 0 {
+      return 1;
+    }
+    let m: u2 = seen_mode(k);
+    let l: u8 = later_line(k);
+    let closing: u1 = later_dot(k) >= OAM_CLOSED && (l < 143 || l == 153);
+    return (m == HBLANK || m == VBLANK) && closing == 0;
   }
-  // Writes to OAM pass where reads do, and also in the last dots before the scan (from dot 453) and in the last 4
-  // dots of the scan (dots 76..79), where reads give 0xFF.
-  fn oam_writable() -> u1 { return (mode == HBLANK || mode == VBLANK || lcdc[7] == 0 || (mode == SCAN && dot >= 76)) && dma_active == 0; }
+  const OAM_CLOSED: u9 = COLOR == 1 ? 455 : 453;
+  // Writes to OAM pass on the DMG while the PPU is in mode 0 or 1, including the last dots before the scan (from dot
+  // 453), where reads give 0xFF, and in the last 4 dots of the scan (dots 76..79). On the CGB they pass as the PPU's
+  // mode is one dot after the write: from one dot before STAT gives mode 0, in mode 1, and in the last 5 dots of the
+  // scan (dots 75..79), but not from dot 453 before the scan, nor in the dot before drawing starts (as AGE's oam-write
+  // measures on each, and on the CGB in both speeds).
+  fn oam_writable(k: u2) -> u1 {
+    if dma_active == 1 {
+      return 0;
+    }
+    if lcdc[7] == 0 {
+      return 1;
+    }
+    let j: u2 = k + zext(COLOR, 2);
+    let m: u2 = later_mode(j);
+    let l: u8 = later_line(j);
+    let closing: u1 = COLOR == 1 && later_dot(j) >= 454 && (l < 143 || l == 153);
+    let late: u1 = COLOR == 1 && later_first(j) == 1 && later_drawn(j) != 0;
+    return (m == HBLANK && late == 0 || m == VBLANK) && closing == 0 || (m == SCAN && later_dot(j) >= 76);
+  }
 
   fn read_value() -> u8 {
     if addr[15:13] == 4 {
-      return vram_open() == 1 ? vram[vram_at(vbk, addr[12:0])] : 0xFF;
+      return vram_open(ahead(SEEN_CLOCKS)) == 1 ? vram[vram_at(vbk, addr[12:0])] : 0xFF;
     }
     if addr[15:8] == 0xFE {
-      return oam_open() == 1 && addr[7:0] < 160 ? oam[addr[7:0]] : 0xFF;
+      return oam_open(ahead(SEEN_CLOCKS)) == 1 && addr[7:0] < 160 ? oam[addr[7:0]] : 0xFF;
     }
     match addr[7:0] {
       0x40 => { return lcdc; }
-      0x41 => { return cat(1'b1, stat_select, lyc_equal(), lcdc[7] == 1 ? stat_mode() : 2'b00); }
+      0x41 => { return cat(1'b1, stat_select, lyc_equal(), lcdc[7] == 1 ? stat_mode(ahead(SEEN_CLOCKS)) : 2'b00); }
       0x42 => { return scy; }
       0x43 => { return scx; }
       0x44 => { return ly; }
@@ -297,24 +402,26 @@ component dmg_ppu(COLOR: u1 = 0) {
       0x4B => { return wx; }
       0x4F => { return COLOR == 1 ? cat(7'h7F, vbk) : 0xFF; }
       0x68 => { return COLOR == 1 ? cat(bcps[6], 1'b1, bcps[5:0]) : 0xFF; }
-      0x69 => { return colours_open() == 1 ? bg_colours[bcps[5:0]] : 0xFF; }
+      0x69 => { return colours_open(ahead(SEEN_CLOCKS)) == 1 ? bg_colours[bcps[5:0]] : 0xFF; }
       0x6A => { return COLOR == 1 ? cat(ocps[6], 1'b1, ocps[5:0]) : 0xFF; }
-      0x6B => { return colours_open() == 1 ? obj_colours[ocps[5:0]] : 0xFF; }
+      0x6B => { return colours_open(ahead(SEEN_CLOCKS)) == 1 ? obj_colours[ocps[5:0]] : 0xFF; }
       0x6C => { return COLOR == 1 && cgb_mode == 1 ? cat(7'h7F, opri) : 0xFF; }
       _ => { return 0xFF; }
     }
   }
 
-  // The mode that STAT gives: in the last 4 dots of line 153 it gives mode 0 (as line_153_lyc153_stat_timing_e and
-  // line_153_lyc0_stat_timing_f measure). In the first line after the LCD is turned on, STAT gives mode 3 until the mode
-  // 0 condition of the interrupt line rises, 2 dots longer than in other lines (as AGE's stat-mode measures, while
-  // GBMicrotest's int_hblank tests measure that interrupt as in other lines).
-  fn stat_mode() -> u2 {
-    if line == 153 && dot >= 452 {
+  // The mode that STAT gives k dots later: from dot LINE_153_HBLANK of line 153 it gives mode 0 (on the DMG in the last
+  // 4 dots, as line_153_lyc153_stat_timing_e and line_153_lyc0_stat_timing_f measure; on the CGB in the last dot, as
+  // AGE's stat-mode measures in single speed and stat-mode-ds in double speed). In the first line after the LCD is
+  // turned on, STAT gives mode 3 until the mode 0 condition of the interrupt line rises, 2 dots longer than in other
+  // lines (as AGE's stat-mode measures, while GBMicrotest's int_hblank tests measure that interrupt as in other lines).
+  fn stat_mode(k: u2) -> u2 {
+    if later_line(k) == 153 && later_dot(k) >= LINE_153_HBLANK {
       return HBLANK;
     }
-    return mode == HBLANK && drawn > (first_line == 1 ? 0 : 2) ? DRAW : mode;
+    return seen_mode(k);
   }
+  const LINE_153_HBLANK: u9 = COLOR == 1 ? 455 : 452;
 
   // The LY = LYC comparison: it runs while the LCD is on, and holds its last result while the LCD is off. It compares
   // LYC with the line, except that it gives 0 in the last 4 dots of lines 0..152 (where LY already reads the next
@@ -340,19 +447,25 @@ component dmg_ppu(COLOR: u1 = 0) {
     if lcdc[7] == 0 {
       return lyc_hit;
     }
-    let scan_hit: u1 = stat_select[2] == 1 && ((dot == 453 && line < 143) || (line == 0 && dot == 0 && stat_mode() == SCAN) || (line == 143 && dot >= 452 && (COLOR == 1 || dot == 453)));
-    let vblank_hit: u1 = stat_select[1] == 1 && mode == VBLANK;
-    let hblank_hit: u1 = stat_select[0] == 1 && mode == HBLANK && drawn <= (first_line == 1 ? 0 : 2) && (first_line == 0 || dot >= 80);
+    // the conditions as they are when the request reaches the processor (see IRQ_CLOCKS)
+    let k: u2 = ahead(IRQ_CLOCKS);
+    let d: u9 = later_dot(k);
+    let l: u8 = later_line(k);
+    let m: u2 = later_mode(k);
+    let first: u1 = later_first(k);
+    let scan_hit: u1 = stat_select[2] == 1 && ((d == 453 && l < 143) || (l == 0 && d == 0 && m == SCAN) || (l == 143 && d >= 452 && (COLOR == 1 || d == 453)));
+    let vblank_hit: u1 = stat_select[1] == 1 && m == VBLANK;
+    let hblank_hit: u1 = stat_select[0] == 1 && m == HBLANK && later_drawn(k) <= (first == 1 ? 0 : 2) && (first == 0 || d >= 80);
     return lyc_hit || scan_hit || vblank_hit || hblank_hit;
   }
 
   proc cpu_write() {
     if addr[15:13] == 4 {
-      if vram_writable() == 1 {
+      if vram_writable(ahead(WRITE_CLOCKS)) == 1 {
         vram[vram_at(vbk, addr[12:0])] = wdata;
       }
     } else if addr[15:8] == 0xFE {
-      if oam_writable() == 1 && addr[7:0] < 160 {
+      if oam_writable(ahead(WRITE_CLOCKS)) == 1 && addr[7:0] < 160 {
         oam[addr[7:0]] = wdata;
       }
     } else {
@@ -390,7 +503,7 @@ component dmg_ppu(COLOR: u1 = 0) {
       }
       0x68 => { bcps = cat(d[7], d[5:0]); }
       0x69 => {
-        if colours_open() == 1 {
+        if colours_open(0) == 1 {
           bg_colours[bcps[5:0]] = d;
         }
         if bcps[6] == 1 {
@@ -399,7 +512,7 @@ component dmg_ppu(COLOR: u1 = 0) {
       }
       0x6A => { ocps = cat(d[7], d[5:0]); }
       0x6B => {
-        if colours_open() == 1 {
+        if colours_open(0) == 1 {
           obj_colours[ocps[5:0]] = d;
         }
         if ocps[6] == 1 {
@@ -441,7 +554,7 @@ component dmg_ppu(COLOR: u1 = 0) {
         let d: u8 = wq_data[i];
         // in double speed a write reaches the register as the processor reads it REGISTER_LATENCY dots after its
         // tick, as in single speed (as AGE's ly measures, in double speed from the LCD turned on); it reaches drawing
-        // 4 dots sooner than in single speed (as AGE's m3-bg-lcdc-ds measures)
+        // through the synchroniser of WRITE_CLOCKS processor clocks, WRITE_CLOCKS / 2 dots sooner than in single speed
         if zext(i, 4) == REGISTER_LATENCY {
           register_write(wq_addr[i], d);
           // the DMG's STAT write bug (Pan Docs, "STAT Modes"): for the dot of the write, all four of STAT's interrupt
@@ -456,7 +569,7 @@ component dmg_ppu(COLOR: u1 = 0) {
         let q: u4 = queued(wq_addr[i]);
         let r: u3 = q[2:0];
         let full: u4 = COLOR == 1 ? LATENCY_CGB[r] : LATENCY_DMG[r];
-        let drawing_ahead: u4 = wq_fast[i] == 1 ? 4 : 0;
+        let drawing_ahead: u4 = wq_fast[i] == 1 ? zext(WRITE_CLOCKS[2:1], 4) : 0;
         let lat: u4 = q == 8 ? 15 : (full > drawing_ahead ? full - drawing_ahead : 0);
         if COLOR == 0 && zext(i, 4) + 1 == lat {
           // the DMG's stage before the latency (see wq_on)
@@ -555,7 +668,7 @@ component dmg_ppu(COLOR: u1 = 0) {
     if logo_write == 1 {
       power_on_logo();
     }
-    if hdma_write == 1 && vram_writable() == 1 {
+    if hdma_write == 1 && vram_writable(0) == 1 {
       vram[vram_at(vbk, hdma_addr)] = hdma_data;
     }
     apply_writes();
