@@ -32,6 +32,14 @@
 // corpus; the evidence for the timing of the wake is the mooneye test suite's HALT and interrupt timing tests run on
 // machines/dmg (halt_ime0_nointr_timing, halt_ime1_timing2-GS, di_timing-GS, timer/rapid_toggle).
 //
+// STOP: `stop` is 1 in the machine cycle after STOP's fetch. With no request present (irq = 0) the processor stops:
+// each machine cycle is an internal cycle (`stopped` = 1) until one ends with a request present or with `wake` = 1;
+// the cycle after that fetches the opcode two bytes after STOP's, so the byte after STOP is never executed (as AGE's
+// spsw-stop-prefetch measures). With a request present, STOP does not stop the processor: the next cycle fetches the
+// byte after STOP, and an EI just before STOP sets IME only when that byte's instruction ends (as AGE's
+// spsw-interrupts measures with EI, STOP, NOP). The corpus gives STOP's cycles with no request present. An undefined
+// opcode locks the processor up: it does nothing more.
+//
 // Evidence: checks/sm83-singlestep.ts runs the SingleStepTests sm83 corpus against this description (claims.json).
 
 // The parameters give the registers' values at power-on: a machine that starts where its boot program would
@@ -41,13 +49,14 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   in ce: u1;
   in irq: u5;
   in halt_irq: u5; // the requests as a halted processor sees them at the end of its second and later cycles (see HALT)
-  in wake: u1; // 1: a processor stopped by STOP resumes, as it does when the machine ends a speed switch
+  in wake: u1; // 1: a processor stopped by STOP resumes, as it does when the machine ends a speed switch (see STOP)
   out addr: u16;
   out data: u8;
   out rd: u1;
   out wr: u1;
   out ack: u5;
-  out stopped: u1; // 1 while STOP (or an opcode that locks the processor up) has stopped the processor
+  out stopped: u1; // 1 while STOP has stopped the processor
+  out stop: u1; // 1 in the machine cycle after STOP's, whether or not STOP stopped the processor (see STOP)
   // The increment and decrement unit: 1 in a machine cycle in which it increments or decrements BC, DE, HL or SP,
   // with that register's value (before the change) in idu_addr; on the chip that value is driven as an address, and
   // a machine sees it in OAM's range (the DMG's OAM corruption bug). Not described: its increments of PC.
@@ -63,7 +72,7 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   // What the processor is doing between instructions.
   const RUN: u2 = 0; // executing instructions
   const HALTED: u2 = 1; // after HALT, until an interrupt is requested
-  const STOPPED: u2 = 2; // after STOP, until an interrupt is requested
+  const STOPPED: u2 = 2; // after STOP, until an interrupt is requested or `wake`; or locked up
   const DISPATCH: u2 = 3; // serving an interrupt
 
   // ----- the programmer's registers -----
@@ -94,6 +103,8 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   reg tmp: u16;
   reg halt_bug: u1; // 1 when the next fetch does not advance PC (HALT with IME = 0 and a request pending)
   reg halt_first: u1; // 1 in the first halted cycle (see HALT)
+  reg stop_cycle: u1; // 1 in the machine cycle after STOP's
+  reg locked: u1; // 1 after an opcode that locks the processor up
 
   // 1 in a halted cycle in which a request is present: that cycle fetches the opcode at PC.
   fn waking() -> u1 { return state == HALTED && (halt_first == 1 ? irq : halt_irq) != 0; }
@@ -106,13 +117,15 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
     ack = ack_bits;
     idu = idu_on;
     idu_addr = idu_at;
-    stopped = state == STOPPED;
+    stopped = state == STOPPED && locked == 0;
+    stop = stop_cycle;
   }
 
   tick {
     if ce == 1 {
       ack_bits = 0;
       idu_on = 0;
+      stop_cycle = 0;
       let woken: u1 = waking();
       halt_first = 0;
       let fetching: u1 = cycle == FETCH || woken == 1;
@@ -126,8 +139,9 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
         dispatch();
       } else if state == STOPPED {
         // stopped: idle until an interrupt is requested or the machine wakes the processor
-        if irq != 0 || wake == 1 {
+        if locked == 0 && (irq != 0 || wake == 1) {
           state = RUN;
+          pc = pc + 1;
           fetch();
         }
       } else if state == HALTED && woken == 0 {
@@ -372,7 +386,15 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
           _ => { done(); }
         }
       }
-      0x10 => { state = STOPPED; idle(); } // STOP
+      0x10 => { // STOP
+        stop_cycle = 1;
+        if irq == 0 {
+          state = STOPPED;
+          idle();
+        } else {
+          fetch();
+        }
+      }
       0x18 | 0x20 | 0x28 | 0x30 | 0x38 => { // JR e, JR cc,e
         match step {
           0 => { read_pc(); }
@@ -705,6 +727,7 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
       0xFB => { done(); ime_next = 1; } // EI
       _ => { // D3 DB DD E3 E4 EB EC ED F4 FC FD: the processor locks up
         state = STOPPED;
+        locked = 1;
         idle();
       }
     }

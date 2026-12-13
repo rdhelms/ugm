@@ -15,6 +15,13 @@
 // 160 machine cycles. While it runs, OAM is closed to the processor, and a processor read on the bus that the DMA reads
 // (the external bus, or VRAM) gives the byte that the DMA reads.
 //
+// STOP clears the timer's system counter, on every model: its bits 15..9 from the tick that ends the machine cycle
+// after STOP's, and its bits 8..0 in the tick that ends the one after that (see the timer); while STOP keeps the
+// processor stopped without a speed switch, the counter stays 0. The two steps fit AGE's spsw-tima on the CGB, whose
+// comments state that the STOP from which the clear increments TIMA is one machine cycle later for the 4096 Hz timer
+// (bit 9) than the falling edge of that bit gives, and not later for the timers of bits 3, 5 and 7. (The processor's
+// side of STOP: machines/sm83.)
+//
 // Serial port: with the internal clock, a transfer shifts one bit each time bit 8 of the timer's system counter falls
 // (8192 times a second), so its bits align with the system counter, not with the write to SC that starts it.
 //
@@ -33,10 +40,12 @@
 // - KEY0 (FF4C), written only while the boot program is mapped: bit 2 = 1 is DMG compatibility mode. In that mode
 //   the registers of the CGB's features (KEY1, VBK, HDMA1-5, BCPD, OCPD, OPRI, SVBK, FF74) are closed: they read
 //   0xFF (VBK 0xFE) and ignore writes.
-// - KEY1 (FF4D) and double speed: STOP with KEY1 bit 0 set switches the speed and clears that bit; the processor
-//   then stays stopped for 8200 dots (2050 machine cycles of single speed). In double speed a machine cycle is 2
-//   dots (phases 3 and 0), so the processor, the timer's system counter, OAM DMA and the serial clock run twice as
-//   fast, and the PPU, the APU and the VRAM DMA do not.
+// - KEY1 (FF4D) and double speed: in CGB mode, STOP with KEY1 bit 0 set switches the speed, and clears that bit, in the
+//   tick in which STOP clears the counter's bits 8..0. The processor then stays stopped until the counter has counted
+//   SWITCH_COUNTS (0x20000) from that clear, so that DIV reads 0 when it resumes (AGE's spsw-div), or until an
+//   interrupt is requested (AGE's spsw-interrupts); with a request present at STOP it does not stop at all, and the
+//   speed still switches. In double speed a machine cycle is 2 dots (phases 3 and 0), so the processor, the timer's
+//   system counter, OAM DMA and the serial clock run twice as fast, and the PPU, the APU and the VRAM DMA do not.
 // - SVBK (FF70) bits 2..0: the WRAM bank at D000-DFFF, 1..7 (0 gives 1).
 // - VRAM DMA (HDMA1-5, FF51-FF55): copies 16-byte blocks from 0000-7FFF, A000-BFFF or C000-DFFF to VRAM, one byte
 //   every 2 dots in either speed, while the processor waits at a machine-cycle boundary. A write to FF55 with bit
@@ -141,6 +150,9 @@ component game_boy(COLOR: u1 = 0) {
     0xE0, 0x50,             // 00FE ldh ($50),a: the boot program is unmapped; it continues at 0x0100
   ];
 
+  // A speed switch keeps the processor stopped for SWITCH_COUNTS counts of the system counter (see KEY1 above).
+  const SWITCH_COUNTS: u18 = 0x20000;
+
   mem wram: u8[8192 + 24576 * COLOR]; // with COLOR = 1, banks 0..7 of 4 KiB
   mem hram: u8[127];
 
@@ -158,6 +170,8 @@ component game_boy(COLOR: u1 = 0) {
   reg dma_pending: u2; // machine cycles until a DMA started by a write to FF46 begins
   reg dma_active: u1;
   reg dma_index: u8;
+  reg stop_seen: u1; // cpu.stop in the last tick
+  reg stop_cycles: u2 = 3; // the machine cycles completed since STOP's, while STOP clears the system counter; 3: none
   reg logo_left: u4 = 12; // the groups of 4 logo bytes still to reach VRAM (see the PPU's logo inputs)
 
   // COLOR = 1
@@ -167,7 +181,7 @@ component game_boy(COLOR: u1 = 0) {
   reg double_speed: u1; // KEY1 bit 7
   reg halt_irq: u5; // the enabled requests as they were in phase 2, which a halted processor sees in phase 0 (in double
                     // speed it sees them as they are)
-  reg switching: u14; // dots until a speed switch ends
+  reg switching: u18; // counts of the system counter until a speed switch ends
   reg wake: u1; // the processor resumes from a speed switch at its next machine cycle
   reg svbk: u3; // SVBK
   reg serial_fast: u1; // SC bit 1
@@ -194,10 +208,12 @@ component game_boy(COLOR: u1 = 0) {
   wire cgb_mode: u1; // the CGB in CGB mode
   wire copying: u1; // the VRAM DMA copies in this tick
   wire hdma_data: u8;
+  wire stop_hold: u1; // the processor is stopped by STOP, and no speed switch is in progress: the counter is held
 
   comb {
     cgb_mode = COLOR == 1 && key0[2] == 0;
     copying = hdma_left != 0;
+    stop_hold = cpu.stopped == 1 && cpu.stop == 0 && stop_cycles == 3 && switching == 0 && wake == 0;
     ce = phase == 0 && copying == 0;
     cpu_write = cpu.wr == 1 && phase == 3 && copying == 0;
     dma_addr = cat(dma_source >= 0xE0 ? dma_source - 0x20 : dma_source, dma_index);
@@ -243,6 +259,7 @@ component game_boy(COLOR: u1 = 0) {
     timer.wdata = cpu.data;
     timer.write = cpu_write == 1 && cpu.addr[15:2] == 0x3FC1 && cpu.addr[1:0] != 0 || (cpu_write == 1 && cpu.addr == 0xFF04);
     timer.double_speed = double_speed;
+    timer.clear = cat(stop_cycles == 1 || stop_cycles == 2 || stop_hold == 1, stop_cycles == 2 || stop_hold == 1);
 
     apu.addr = cpu.addr;
     apu.wdata = cpu.data;
@@ -331,6 +348,7 @@ component game_boy(COLOR: u1 = 0) {
   }
 
   tick {
+    let cycle_ending: u1 = phase == 3; // the tick before the one that ends a machine cycle
     if logo_left != 0 {
       logo_left = logo_left - 1;
     }
@@ -370,6 +388,17 @@ component game_boy(COLOR: u1 = 0) {
     if COLOR == 1 {
       cgb_tick();
     }
+    // STOP clears the system counter: its bits 15..9 from the second machine cycle after STOP's, and its bits 8..0
+    // in the first tick of the third
+    let since_stop: u2 = cpu.stop == 1 && stop_seen == 0 ? 0 : stop_cycles;
+    if since_stop == 2 {
+      stop_cycles = 3;
+    } else if since_stop < 2 && cycle_ending == 1 {
+      stop_cycles = since_stop + 1;
+    } else {
+      stop_cycles = since_stop;
+    }
+    stop_seen = cpu.stop;
 
     // OAM DMA
     if ce == 1 {
@@ -471,15 +500,16 @@ component game_boy(COLOR: u1 = 0) {
     if ce == 1 {
       wake = 0;
     }
+    let step: u18 = double_speed == 1 ? 2 : 1;
     if switching != 0 {
-      switching = switching - 1;
+      switching = switching <= step ? 0 : switching - step;
       if switching == 0 {
         wake = 1;
       }
-    } else if cpu.stopped == 1 && prepare == 1 && cgb_mode == 1 && wake == 0 {
-      double_speed = ~double_speed;
+    } else if stop_cycles == 2 && prepare == 1 && cgb_mode == 1 {
       prepare = 0;
-      switching = 8200;
+      switching = SWITCH_COUNTS;
+      double_speed = ~double_speed;
     }
 
     // the VRAM DMA

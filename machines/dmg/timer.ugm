@@ -9,6 +9,10 @@
 // interrupt is requested. A write to TIMA in those 4 dots cancels the load; in the 4 dots after the load, writes to
 // TIMA are ignored and writes to TMA also load TIMA.
 //
+// STOP clears the counter in two steps (`clear`, as machines/dmg gives it): bits 15..9, then bits 8..0. In each tick
+// in which `clear` gives a step, that step's bits are 0 at the end of the tick, and TIMA counts a falling edge that
+// this makes.
+//
 // In the CGB's double speed (double_speed = 1) the processor's clock, which clocks the counter, runs at 2 a dot: the
 // counter counts 2 a dot, and the 4 clocks of the TIMA reload are 2 dots.
 
@@ -17,6 +21,7 @@ component dmg_timer(INIT_COUNTER: u16 = 0xABCC) { // INIT_COUNTER: the system co
   in wdata: u8;
   in write: u1; // a processor write to addr takes effect in this tick
   in double_speed: u1;
+  in clear: u2; // STOP clears and holds the counter: bit 1, its bits 15..9; bit 0, its bits 8..0 (see the header)
   out rdata: u8;
   out irq: u1; // 1 in the tick in which TIMA is loaded from TMA after an overflow
   out counter_bits: u16; // the system counter, for the parts of the DMG that it also clocks
@@ -62,7 +67,13 @@ component dmg_timer(INIT_COUNTER: u16 = 0xABCC) { // INIT_COUNTER: the system co
     // a write to DIV clears the counter at the start of the tick, and the tick still counts
     let step: u16 = double_speed == 1 ? 2 : 1;
     let reload: u3 = double_speed == 1 ? 2 : 4; // dots
-    let next_counter: u16 = writes_div == 1 ? step : counter + step;
+    var next_counter: u16 = writes_div == 1 ? step : counter + step;
+    if clear[1] == 1 {
+      next_counter[15:9] = 0;
+    }
+    if clear[0] == 1 {
+      next_counter[8:0] = 0;
+    }
     let next_tac: u3 = writes_tac == 1 ? wdata[2:0] : tac;
     let falling: u1 = edge_input(counter, tac) == 1 && edge_input(next_counter, next_tac) == 0;
     counter = next_counter;
