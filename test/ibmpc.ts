@@ -9,8 +9,7 @@ import type { FolderFile } from '../web/setup.ts';
 
 export { GLABIOS, GLABIOS_SHA256 } from '../checks/ibmpc-glabios.ts';
 
-export const FREEDOS = 'https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-FloppyEdition.zip';
-export const FREEDOS_SHA256 = '45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a';
+export { FREEDOS, FREEDOS_SHA256 } from '../checks/dos-pc-freedos.ts';
 
 // King's Quest I as the King's Quest Collection (Steam) has it, without saved games.
 export const KQ1: OwnFile[] = [

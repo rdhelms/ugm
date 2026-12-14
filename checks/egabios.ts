@@ -186,6 +186,230 @@ export function vgaBios(): Uint8Array {
   return videoBios(true);
 }
 
+// VGA: the text modes' services, which the VGA BIOS gives itself (the system BIOS's own are not used). The data area
+// (0040:xxxx): 49h the mode, 4Ah the columns, 4Ch a page's bytes, 4Eh the active page's start, 50h-5Fh each page's
+// cursor (column, row), 60h the cursor's shape (end, start), 62h the active page, 63h the CRT controller's port, 65h
+// the mode control register's value, 66h the palette's, 84h the rows less one, 85h the character's height.
+//   AH = 01h  the cursor's shape from CH (start) and CL (end): the data area, CRT controller registers 0Ah and 0Bh.
+//   AH = 02h  page BH's cursor to row DH, column DL; the CRT controller's (registers 0Eh, 0Fh) when BH is active.
+//   AH = 03h  page BH's cursor in DX, the shape in CX.
+//   AH = 05h  page AL active: the data area, the start address (CRT controller registers 0Ch, 0Dh), the cursor.
+//   AH = 0Fh  AL the mode, AH the columns, BH the active page.
+//   In the text modes only (others go on as before):
+//   AH = 06h, 07h  the window CH,CL-DH,DL of the active page scrolled up or down AL rows (0: cleared), one row at a
+//             time, the rows left filled with spaces of attribute BH.
+//   AH = 08h  page BH's character and attribute at its cursor in AL, AH.
+//   AH = 09h, 0Ah  AL written CX times from page BH's cursor, with attribute BL (09h) or the attributes there (0Ah);
+//             the cursor does not move.
+//   AH = 0Eh  AL written at the active page's cursor, keeping the attribute there, and the cursor moved on: 07h
+//             (bell) writes nothing; 08h moves it back a column (not past the first); 0Dh to the first column; 0Ah
+//             down a row; after the last column, to the first of the next row; below the last row, the page scrolls up
+//             a row, filling it with the attribute at the cursor.
+//   AH = 13h  the string at ES:BP, CX characters (AL bit 1: each followed by its attribute; otherwise attribute BL),
+//             written from row DH, column DL of page BH as AH = 09h then AH = 0Eh write each (control characters by
+//             AH = 0Eh alone); the cursor stays after it with AL bit 0 set, and goes back otherwise.
+function textServices(a: Asm): void {
+  const bda = (at: number) => mem('', at);
+  const pushAll = (): void => { a.push('ax').push('bx').push('cx').push('dx').push('si').push('di').push('bp').push('ds').push('es'); };
+  const popAll = (): void => { a.pop('es').pop('ds').pop('bp').pop('di').pop('si').pop('dx').pop('cx').pop('bx').pop('ax'); };
+
+  // The data area of a text mode set: BL the mode (00h-03h).
+  a.label('textdata');
+  a.push('ax').push('cx').push('di').push('ds').push('es');
+  a.xor('ax', 'ax').mov('ds', 'ax').mov('es', 'ax');
+  a.mov(bda(0x449), 'bl');
+  a.mov(word(bda(0x44A)), 80).mov(word(bda(0x44C)), 0x1000);
+  a.cmp('bl', 1).j('ja', 'td_80');
+  a.mov(word(bda(0x44A)), 40).mov(word(bda(0x44C)), 0x0800);
+  a.label('td_80');
+  a.mov('di', 0x44E).mov('cx', 9).cld().rep().stosw(); // 4Eh, and the 8 cursors
+  a.mov(word(bda(0x460)), 0x0607).mov(byte(bda(0x462)), 0).mov(word(bda(0x463)), 0x3D4);
+  // The mode control register's value of modes 00h-03h: 2Ch, 28h, 2Dh, 29h.
+  a.mov('al', 0x2C).cmp('bl', 1).j('jne', 'td_m1').mov('al', 0x28).label('td_m1');
+  a.cmp('bl', 2).j('jne', 'td_m2').mov('al', 0x2D).label('td_m2');
+  a.cmp('bl', 3).j('jne', 'td_m3').mov('al', 0x29).label('td_m3');
+  a.mov(bda(0x465), 'al').mov(byte(bda(0x466)), 0x30).mov(byte(bda(0x484)), 24).mov(word(bda(0x485)), 8);
+  a.pop('es').pop('ds').pop('di').pop('cx').pop('ax');
+  a.ret();
+
+  // Syncs the CRT controller's cursor with the active page's (DS = 0).
+  a.label('tsync');
+  a.push('ax').push('bx').push('cx').push('dx');
+  a.mov('bl', bda(0x462)).mov('bh', 0).shl('bx').mov('dx', mem('bx', 0x450));
+  a.mov('cl', 'dl').mov('al', 'dh').mov('ah', 0).mul(word(bda(0x44A)));
+  a.add('al', 'cl').alu('adc', 'ah', 0);
+  a.mov('bx', bda(0x44E)).shr('bx').add('ax', 'bx');
+  a.mov('bx', 'ax').mov('dx', 0x3D4).mov('al', 0x0E).mov('ah', 'bh').out('dx', 'ax').mov('al', 0x0F).mov('ah', 'bl').out('dx', 'ax');
+  a.pop('dx').pop('cx').pop('bx').pop('ax');
+  a.ret();
+
+  // DI: the address in B800h (ES) of page BL's row DH, column DL (DS = 0).
+  a.label('taddr');
+  a.push('ax').push('cx').push('dx');
+  a.mov('al', 'dh').mov('ah', 0).mul(word(bda(0x44A)));
+  a.pop('dx').push('dx');
+  a.add('al', 'dl').alu('adc', 'ah', 0).shl('ax').mov('di', 'ax');
+  a.mov('al', 'bl').mov('ah', 0).mul(word(bda(0x44C))).add('di', 'ax');
+  a.mov('ax', 0xB800).mov('es', 'ax');
+  a.pop('dx').pop('cx').pop('ax');
+  a.ret();
+
+  a.label('tgetmode');
+  a.push('ds').xor('bx', 'bx').mov('ds', 'bx');
+  a.mov('al', bda(0x449)).mov('ah', bda(0x44A)).mov('bh', bda(0x462));
+  a.pop('ds');
+  a.iret();
+
+  a.label('tshape');
+  a.push('ds').push('ax').push('dx').xor('ax', 'ax').mov('ds', 'ax');
+  a.mov(bda(0x460), 'cx');
+  a.mov('dx', 0x3D4).mov('al', 0x0A).mov('ah', 'ch').out('dx', 'ax').mov('al', 0x0B).mov('ah', 'cl').out('dx', 'ax');
+  a.pop('dx').pop('ax').pop('ds');
+  a.iret();
+
+  a.label('tsetpos');
+  a.push('ds').push('ax').push('bx').xor('ax', 'ax').mov('ds', 'ax');
+  a.mov('bl', 'bh').mov('bh', 0).shl('bx').mov(mem('bx', 0x450), 'dx');
+  a.call('tsync');
+  a.pop('bx').pop('ax').pop('ds');
+  a.iret();
+
+  a.label('tgetpos');
+  a.push('ds').push('ax').push('bx').xor('ax', 'ax').mov('ds', 'ax');
+  a.mov('bl', 'bh').mov('bh', 0).shl('bx').mov('dx', mem('bx', 0x450)).mov('cx', bda(0x460));
+  a.pop('bx').pop('ax').pop('ds');
+  a.iret();
+
+  a.label('tpage');
+  a.push('ds').push('ax').push('bx').push('dx');
+  a.xor('bx', 'bx').mov('ds', 'bx');
+  a.mov(bda(0x462), 'al').mov('ah', 0).mul(word(bda(0x44C))).mov(bda(0x44E), 'ax');
+  a.shr('ax').mov('bx', 'ax').mov('dx', 0x3D4).mov('al', 0x0C).mov('ah', 'bh').out('dx', 'ax').mov('al', 0x0D).mov('ah', 'bl').out('dx', 'ax');
+  a.call('tsync');
+  a.pop('dx').pop('bx').pop('ax').pop('ds');
+  a.iret();
+
+  a.label('tread');
+  a.push('ds').push('es').push('bx').push('dx').push('di');
+  a.xor('ax', 'ax').mov('ds', 'ax');
+  a.mov('bl', 'bh').mov('bh', 0).mov('di', 'bx').shl('di').mov('dx', mem('di', 0x450));
+  a.call('taddr').mov('ax', mem('di', 0, 'es'));
+  a.pop('di').pop('dx').pop('bx').pop('es').pop('ds');
+  a.iret();
+
+  a.label('twrite');
+  pushAll();
+  a.push('ax').xor('ax', 'ax').mov('ds', 'ax').pop('ax');
+  a.push('bx').mov('bl', 'bh').mov('bh', 0).mov('di', 'bx').shl('di').mov('dx', mem('di', 0x450)).pop('bx');
+  a.push('bx').mov('bl', 'bh').call('taddr').pop('bx');
+  a.j('jcxz', 'tw_done');
+  a.label('tw_loop');
+  a.mov(mem('di', 0, 'es'), 'al');
+  a.cmp('ah', 0x0A).j('je', 'tw_next');
+  a.mov(mem('di', 1, 'es'), 'bl');
+  a.label('tw_next');
+  a.add('di', 2).j('loop', 'tw_loop');
+  a.label('tw_done');
+  popAll();
+  a.iret();
+
+  // Fills BL words at ES:DI with spaces of attribute BH; DI and CX kept.
+  a.label('tfill');
+  a.push('ax').push('cx').push('di');
+  a.mov('al', 0x20).mov('ah', 'bh').mov('cl', 'bl').mov('ch', 0).cld().rep().stosw();
+  a.pop('di').pop('cx').pop('ax');
+  a.ret();
+
+  a.label('tscroll');
+  pushAll();
+  a.xor('si', 'si').mov('ds', 'si');
+  a.mov('bp', bda(0x44A)).shl('bp'); // BP: a row's bytes
+  a.mov('di', bda(0x44E));
+  a.mov('bl', 'dl').sub('bl', 'cl').inc('bl'); // BL: the window's width
+  a.sub('dh', 'ch').inc('dh'); // DH: its height
+  a.push('ax').mov('al', 'cl').mov('ah', 0).shl('ax').add('di', 'ax').pop('ax');
+  a.mov('dl', 'ch');
+  a.label('ts_top').or('dl', 'dl').j('jz', 'ts_topok').add('di', 'bp').dec('dl').jmp('ts_top').label('ts_topok');
+  a.mov('si', 0xB800).mov('ds', 'si').mov('es', 'si');
+  a.cmp('al', 0).j('je', 'ts_clear').cmp('al', 'dh').j('jae', 'ts_clear');
+  a.label('ts_one');
+  a.push('ax').push('di');
+  a.mov('cl', 'dh').mov('ch', 0).dec('cx'); // the rows that move
+  a.cmp('ah', 0x06).j('jne', 'ts_down');
+  a.label('ts_uploop');
+  a.j('jcxz', 'ts_upfill');
+  a.push('cx').push('di').mov('si', 'di').add('si', 'bp').mov('cl', 'bl').mov('ch', 0).cld().rep().movsw().pop('di').pop('cx');
+  a.add('di', 'bp').dec('cx').jmp('ts_uploop');
+  a.label('ts_upfill');
+  a.call('tfill').jmp('ts_next');
+  a.label('ts_down');
+  a.push('cx');
+  a.label('ts_bottom').j('jcxz', 'ts_atbottom').add('di', 'bp').dec('cx').jmp('ts_bottom').label('ts_atbottom');
+  a.pop('cx');
+  a.label('ts_dnloop');
+  a.j('jcxz', 'ts_dnfill');
+  a.push('cx').push('di').mov('si', 'di').sub('si', 'bp').mov('cl', 'bl').mov('ch', 0).cld().rep().movsw().pop('di').pop('cx');
+  a.sub('di', 'bp').dec('cx').jmp('ts_dnloop');
+  a.label('ts_dnfill');
+  a.call('tfill');
+  a.label('ts_next');
+  a.pop('di').pop('ax').dec('al').j('jz', 'ts_done').jmp('ts_one');
+  a.label('ts_clear');
+  a.mov('cl', 'dh').mov('ch', 0);
+  a.label('ts_cloop').call('tfill').add('di', 'bp').j('loop', 'ts_cloop');
+  a.label('ts_done');
+  popAll();
+  a.iret();
+
+  a.label('ttty');
+  pushAll();
+  a.push('ax').xor('ax', 'ax').mov('ds', 'ax').pop('ax');
+  a.mov('bl', bda(0x462)).mov('bh', 0).mov('si', 'bx').shl('si').mov('dx', mem('si', 0x450));
+  a.cmp('al', 0x07).j('jne', 'tt_not7').jmp('tt_done').label('tt_not7');
+  a.cmp('al', 0x08).j('jne', 'tt_not8');
+  a.or('dl', 'dl').j('jz', 'tt_set8').dec('dl').label('tt_set8').jmp('tt_set');
+  a.label('tt_not8');
+  a.cmp('al', 0x0D).j('jne', 'tt_notd').mov('dl', 0).jmp('tt_set').label('tt_notd');
+  a.cmp('al', 0x0A).j('je', 'tt_lf');
+  a.call('taddr').mov(mem('di', 0, 'es'), 'al');
+  a.inc('dl').cmp('dl', bda(0x44A)).j('jb', 'tt_set');
+  a.mov('dl', 0);
+  a.label('tt_lf');
+  a.cmp('dh', bda(0x484)).j('jae', 'tt_scroll').inc('dh').jmp('tt_set');
+  a.label('tt_scroll');
+  a.call('taddr').mov('bh', mem('di', 1, 'es'));
+  a.push('dx').mov('ax', 0x0601).xor('cx', 'cx').mov('dh', bda(0x484)).mov('dl', bda(0x44A)).dec('dl').int(0x10).pop('dx');
+  a.label('tt_set');
+  a.mov(mem('si', 0x450), 'dx');
+  a.call('tsync');
+  a.label('tt_done');
+  popAll();
+  a.iret();
+
+  a.label('tstring');
+  pushAll(); // the call's AX at SP + 16
+  a.push('cx').push('dx').mov('ah', 0x03).int(0x10).mov('si', 'dx').pop('dx').pop('cx');
+  a.push('si'); // page BH's cursor before the string; the call's AX now at SP + 18
+  a.mov('ah', 0x02).int(0x10);
+  a.j('jcxz', 'tsr_end');
+  a.label('tsr_loop');
+  a.mov('al', mem('bp', 0, 'es')).inc('bp');
+  a.mov('si', 'sp').mov('ah', mem('si', 18, 'ss'));
+  a.test('ah', 0x02).j('jz', 'tsr_attr').mov('bl', mem('bp', 0, 'es')).inc('bp').label('tsr_attr');
+  a.cmp('al', 0x0D).j('je', 'tsr_tty').cmp('al', 0x0A).j('je', 'tsr_tty').cmp('al', 0x08).j('je', 'tsr_tty').cmp('al', 0x07).j('je', 'tsr_tty');
+  a.push('cx').mov('cx', 1).mov('ah', 0x09).int(0x10).pop('cx');
+  a.label('tsr_tty');
+  a.mov('ah', 0x0E).int(0x10);
+  a.j('loop', 'tsr_loop');
+  a.label('tsr_end');
+  a.pop('dx');
+  a.mov('si', 'sp').test(byte(mem('si', 16, 'ss')), 0x01).j('jnz', 'tsr_keep');
+  a.mov('ah', 0x02).int(0x10);
+  a.label('tsr_keep');
+  popAll();
+  a.iret();
+}
+
 function videoBios(vga: boolean): Uint8Array {
   const a = new Asm();
   // The option ROM's header: its signature, its length in 512-byte blocks, and its entry.
@@ -211,6 +435,23 @@ function videoBios(vga: boolean): Uint8Array {
 
   // ----- INT 10h -----
   a.label('int10');
+  if (vga) {
+    a.cmp('ah', 0x0F).j('jne', 'v_not0f').jmp('tgetmode').label('v_not0f');
+    a.cmp('ah', 0x01).j('jne', 'v_not01').jmp('tshape').label('v_not01');
+    a.cmp('ah', 0x02).j('jne', 'v_not02').jmp('tsetpos').label('v_not02');
+    a.cmp('ah', 0x03).j('jne', 'v_not03').jmp('tgetpos').label('v_not03');
+    a.cmp('ah', 0x05).j('jne', 'v_not05').jmp('tpage').label('v_not05');
+    // The rest of these in the text modes (00h to 03h) only.
+    a.push('ds').push('ax').xor('ax', 'ax').mov('ds', 'ax').cmp(byte(mem('', 0x449)), 3).pop('ax').pop('ds').j('ja', 'v_graphic');
+    a.cmp('ah', 0x06).j('jne', 'v_t06').jmp('tscroll').label('v_t06');
+    a.cmp('ah', 0x07).j('jne', 'v_t07').jmp('tscroll').label('v_t07');
+    a.cmp('ah', 0x08).j('jne', 'v_t08').jmp('tread').label('v_t08');
+    a.cmp('ah', 0x09).j('jne', 'v_t09').jmp('twrite').label('v_t09');
+    a.cmp('ah', 0x0A).j('jne', 'v_t0a').jmp('twrite').label('v_t0a');
+    a.cmp('ah', 0x0E).j('jne', 'v_t0e').jmp('ttty').label('v_t0e');
+    a.cmp('ah', 0x13).j('jne', 'v_t13').jmp('tstring').label('v_t13');
+    a.label('v_graphic');
+  }
   a.cmp('ah', 0x00).j('jne', 'not00').jmp('setmode');
   a.label('not00');
   a.cmp('ah', 0x10).j('jne', 'not10').jmp('palette');
@@ -441,7 +682,8 @@ function videoBios(vga: boolean): Uint8Array {
   a.jmp('chain');
 
   a.label('mtext');
-  a.int(0x42); // the system BIOS sets its text mode: the data area, the cursor, the screen's characters
+  if (vga) a.call('textdata');
+  else a.int(0x42); // the system BIOS sets its text mode: the data area, the cursor, the screen's characters
   a.db(0xBE).dwLabel('t_text80'); // MOV SI, offset table
   a.cmp('bl', 0x01).j('ja', 'mtext2');
   a.db(0xBE).dwLabel('t_text40');
@@ -590,6 +832,8 @@ function videoBios(vga: boolean): Uint8Array {
   a.mov('dx', 0x3C4).mov('ax', 0x0302).out('dx', 'ax').mov('ax', 0x0304).out('dx', 'ax');
   a.mov('dx', 0x3CE).mov('ax', 0x1005).out('dx', 'ax').mov('ax', 0x0E06).out('dx', 'ax');
   a.ret();
+
+  if (vga) textServices(a);
 
   for (const [name, t] of Object.entries(vga ? VGA_TABLES : TABLES)) {
     if (t.length !== (vga ? 60 : 59)) throw new Error(`table ${name} has ${t.length} bytes`);

@@ -5,7 +5,8 @@
 //
 // The setup memory (CMOS) is this check's own (cmos()): the clock running at 12:00:00 on 14 December 2026, two 720 KiB
 // floppy drives, 640 KiB of base memory and 15,360 KiB above 1 MiB, the floppy disk first in the boot order, and the
-// BIOS's "fast boot" bit (byte 3Fh bit 0), which skips its three-second wait for F12. Drive A holds a disk whose boot
+// BIOS's "fast boot" bit (byte 3Fh bit 0), which skips its three-second wait for F12. The IDE card's hard disk is
+// blank. Drive A holds a disk whose boot
 // sector is this check's own (bootSector()). The BIOS's POST loads and runs that boot sector only when its POST
 // ended without a panic: rombios's BX_PANIC (among them its keyboard tests' "Keyboard error", and its floppy driver's)
 // writes to port 400h or 401h and halts. The boot sector asks the BIOS for the memory above 1 MiB (INT 15h AH = 88h
@@ -20,6 +21,8 @@
 //   boot sector reached        the boot sector's first mark is in memory
 //   no BIOS panic              nothing was written to port 400h or 401h
 //   booting reported           the BIOS's port 402h shows "Booting from 0000:7c00"
+//   hard disk identified       its port 402h shows the IDE card's disk as it reads it with IDENTIFY DEVICE (256 words
+//                              of the data register, read with REP INSW: 16-bit transfers), "ata0-0: PCHS=615/4/17"
 //   INT 15h AH=88h             gives 3C00h (15,360 KiB)
 //   INT 15h AX=E801h           gives AX = 3C00h, BX = 0
 //   INT 15h AH=87h             both copies return AH = 0, and the 512 bytes come back equal
@@ -43,7 +46,7 @@ export const ROMBIOS = `https://raw.githubusercontent.com/bochs-emu/Bochs/${REVI
 export const ROMBIOS_SHA256 = '0e9e0621e168d620cd0816b238f8c6422d9c00085914399b39919be0c5c32a22';
 export const SOURCE = `https://github.com/bochs-emu/Bochs/blob/${REVISION}/bochs/bios/rombios.c`;
 const CLOCK = 19090908;
-const RUN = 2 * CLOCK;
+const RUN = 5 * CLOCK;
 
 // The setup memory: the MC146818's 64 bytes as the BIOS's setup would leave them.
 export function cmos(): Uint8Array {
@@ -197,6 +200,7 @@ export const dosPcRombiosPost: Check = {
         item('boot sector reached', w(0x500) === 0x4755, `no mark after ${p.ticks} ticks: ${p.info}`),
         item('no BIOS panic', !p.panicked, p.info),
         item('booting reported', p.info.includes('Booting from 0000:7c00'), p.info),
+        item('hard disk identified', p.info.includes('ata0-0: PCHS=615/4/17'), p.info),
         item('INT 15h AH=88h', w(0x502) === 0x3C00, `AX = ${hex(w(0x502))}h`),
         item('INT 15h AX=E801h', w(0x504) === 0x3C00 && w(0x506) === 0, `AX = ${hex(w(0x504))}h, BX = ${hex(w(0x506))}h`),
         item('INT 15h AH=87h', w(0x508) === 0 && w(0x50A) === 512, `AH = ${hex(w(0x508) & 0xFF)}h and ${hex(w(0x508) >> 8)}h, ${w(0x50A)} bytes equal`),

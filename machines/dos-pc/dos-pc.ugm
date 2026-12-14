@@ -59,6 +59,7 @@ component at_board {
   in keys: u84;
   in card_hit: u1;
   in card_dout: u16;
+  in card_io16: u1;
   in card_irq: u16;
   in card_drq: u8;
   out isa_addr: u20;
@@ -98,6 +99,8 @@ component at_board {
   reg crystal: u32;        // the clock's crystal: 32,768 more of the 19,090,908ths of a tick at each tick
   reg p92: u2;
   reg fast_reset: u1;
+  reg io_half: u1;         // the I/O cycle of an access's even byte was joined into a 16-bit cycle
+  reg io_hold: u8;         // that cycle's other byte: read from the card, or written by the processor
   reg span: u9;            // ticks into the speaker's current span of 432
   reg pushed: u9;          // ticks of the current span in which the cone was pushed out
   reg heard: u16;          // the last span's sample
@@ -138,10 +141,15 @@ component at_board {
     let iow: u1 = cpu.wr == 1 && cpu.io == 1;
     let d: u8 = cpu.data;
 
+    // The 16-bit I/O cycle of a card that asks for it (IOCS16): the processor's even byte of a word, or more, at the
+    // card's port, and the next byte, are one cycle of the card's.
+    let first16: u1 = card_io16 == 1 && cpu.access_byte[0] == 0 && cpu.access_bytes - cpu.access_byte >= 2;
+    let second16: u1 = io_half == 1 && cpu.access_byte[0] == 1;
     let kbc_port: u1 = in_range(p, 0x60, 0x6F) && p[1:0] == 0;
     let b_port: u1 = in_range(p, 0x60, 0x6F) && p[1:0] == 1;
     let page_port: u1 = in_range(p, 0x80, 0x9F) && p != 0x92;
     let dma2_port: u1 = in_range(p, 0xC0, 0xDF);
+    let fdc_port: u1 = in_range(p, 0x3F0, 0x3F7) && p != 0x3F6;
 
     dma1.a = p[3:0];
     dma1.rd = ior && p < 0x20;
@@ -204,17 +212,17 @@ component at_board {
     let moving: u1 = dma1.aen == 1 || dma2.aen == 1;
 
     fdc.a = p[2:0];
-    fdc.rd = ior && in_range(p, 0x3F0, 0x3F7);
-    fdc.wr = iow && in_range(p, 0x3F0, 0x3F7);
+    fdc.rd = ior && fdc_port;
+    fdc.wr = iow && fdc_port;
     fdc.din = dma1.aen == 1 ? dma_word[7:0] : d;
     fdc.dack = dma1.dack[2];
     fdc.dma_wr = dma1.iow;
     fdc.tc = dma1.tc;
 
-    isa_addr = a[19:0];
-    isa_data = moving == 1 ? (dma1.aen == 1 ? zext(dma_word[7:0], 16) : dma_word) : zext(d, 16);
-    isa_ior = ior;
-    isa_iow = iow;
+    isa_addr = second16 == 1 ? cat(a[19:1], 1'b0) : a[19:0];
+    isa_data = moving == 1 ? (dma1.aen == 1 ? zext(dma_word[7:0], 16) : dma_word) : (second16 == 1 ? cat(d, io_hold) : zext(d, 16));
+    isa_ior = ior && second16 == 0;
+    isa_iow = iow && (second16 == 1 || first16 == 0);
     isa_memr = cpu.rd == 1 && cpu.io == 0 && a < 0x100000;
     isa_memw = cpu.wr == 1 && cpu.io == 0 && a < 0x100000;
     isa_dack = cat(dma2.dack[3:1], 1'b0, dma1.dack[3], 1'b0, dma1.dack[1:0]);
@@ -231,8 +239,8 @@ component at_board {
     let port_in: u8 = p < 0x20 ? dma1.dout : (in_range(p, 0x20, 0x3F) ? pic1.dout : (in_range(p, 0x40, 0x5F) ? pit.dout :
       (kbc_port == 1 ? kbc.dout : (b_port == 1 ? cat(2'b00, pit.outs[2], toggle, port_b) :
       (in_range(p, 0x70, 0x7F) ? rtc.dout : (p == 0x92 ? zext(p92, 8) : (page_port == 1 ? page[p[3:0]] :
-      (in_range(p, 0xA0, 0xBF) ? pic2.dout : (dma2_port == 1 ? dma2.dout : (in_range(p, 0x3F0, 0x3F7) ? fdc.dout :
-      (card_hit == 1 ? card_dout[7:0] : 8'hFF)))))))))));
+      (in_range(p, 0xA0, 0xBF) ? pic2.dout : (dma2_port == 1 ? dma2.dout : (fdc_port == 1 ? fdc.dout :
+      (second16 == 1 ? io_hold : (card_hit == 1 ? card_dout[7:0] : 8'hFF))))))))))));
     let rom: u1 = (a >= 0xF0000 && a < 0x100000) || a >= 0xFFFF0000;
     let mem_in: u8 = rom == 1 ? bios[a[15:0]] : (is_ram(a) == 1 ? ram[a[23:0]] : (card_hit == 1 && a < 0x100000 ? card_dout[7:0] : 8'hFF));
     cpu.din = cpu.inta == 1 ? (pic1.drive == 1 ? pic1.dout : pic2.dout) : (cpu.io == 1 ? port_in : mem_in);
@@ -257,6 +265,14 @@ component at_board {
       }
       if is_ram(zext(da + 1, 32)) == 1 {
         ram[da + 1] = card_dout[15:8];
+      }
+    }
+    // A 16-bit I/O cycle's other byte: the card's high byte read, or the processor's low byte written.
+    if cpu.io == 1 && (cpu.rd == 1 || cpu.wr == 1) && cpu.access_byte[0] == 0 {
+      let first16: u1 = card_io16 == 1 && cpu.access_bytes - cpu.access_byte >= 2;
+      io_half = first16;
+      if first16 == 1 {
+        io_hold = cpu.rd == 1 ? card_dout[15:8] : cpu.data;
       }
     }
     fast_reset = 0;
@@ -290,12 +306,43 @@ component at_board {
   }
 }
 
-// The PC with a Video Graphics Array, whose option ROM (at C0000h) the person supplies, an analog colour display, and
-// two floppy disk drives.
+// The PC AT's fixed disk adapter as the 16-bit IDE cards of AT-class PCs put an ATA disk (machines/ata) on the I/O
+// channel: the drive's command block at ports 1F0h-1F7h (address bits 2..0 its register), its control block's
+// register 6 (the alternate status and the device control) at 3F6h, its data register 16 bits wide (the card asks
+// for 16-bit cycles at 1F0h, `io16`). The disk is that of machines/ibmpc's
+// ATA card: 615 cylinders, 4 heads and 17 sectors of 512 bytes. Not described: the drive's interrupt request, which
+// machines/ata does not describe; the card wires none.
+component at_ata_card {
+  in addr: u20;
+  in data: u16;
+  in ior: u1;
+  in iow: u1;
+  out hit: u1;
+  out dout: u16;
+  out io16: u1;
+  inst disk: ata_disk(CYLINDERS = 615, HEADS = 4, SECTORS = 17);
+
+  comb {
+    let p: u10 = addr[9:0];
+    let ports: u1 = (p >= 0x1F0 && p <= 0x1F7) || p == 0x3F6;
+    disk.a = p[2:0];
+    disk.cs = p[9];
+    disk.rd = ior && ports;
+    disk.wr = iow && ports;
+    disk.din = data;
+    hit = ior == 1 && ports;
+    dout = disk.dout;
+    io16 = p == 0x1F0;
+  }
+}
+
+// The PC with a Video Graphics Array, whose option ROM (at C0000h) the person supplies, an analog colour display, two
+// floppy disk drives and an IDE hard disk.
 component dos_pc {
   in keys: u84;
   inst board: at_board;
   inst card: vga(CLOCK = 19090908);
+  inst disk_card: at_ata_card;
 
   host clock main(ticks = 19090908);
   // The picture's size and its pixels' shape change with the mode: the card gives them in each frame (machines/vga).
@@ -307,6 +354,7 @@ component dos_pc {
   host media video_bios(memory = card.rom);
   host media drive_a(memory = board.fdc.disk0, optional = 1);
   host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media drive_c(memory = disk_card.disk.image, optional = 1);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);
@@ -321,8 +369,13 @@ component dos_pc {
     card.iow = board.isa_iow;
     card.memr = board.isa_memr;
     card.memw = board.isa_memw;
-    board.card_hit = card.hit;
-    board.card_dout = zext(card.dout, 16);
+    disk_card.addr = board.isa_addr;
+    disk_card.data = board.isa_data;
+    disk_card.ior = board.isa_ior;
+    disk_card.iow = board.isa_iow;
+    board.card_hit = card.hit || disk_card.hit;
+    board.card_dout = card.hit == 1 ? zext(card.dout, 16) : disk_card.dout;
+    board.card_io16 = disk_card.io16;
     board.card_irq = 0;
     board.card_drq = 0;
   }

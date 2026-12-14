@@ -5,7 +5,7 @@
     {
       "id": "rombios-post-boots",
       "subject": "dos_pc",
-      "statement": "On the compiled tier, the PC with a VGA runs the power-on self-test of the Bochs project's legacy ROM BIOS (BIOS-bochs-legacy of Bochs 2.8, pinned by SHA-256), with UGM's own VGA BIOS and the setup memory of checks/dos-pc-rombios.ts, to its end: within 2 seconds of the machine's time it loads and runs the boot sector of the disk in drive A without a panic (the BIOS halts with a panic when its tests of the keyboard controller and the keyboard, or its floppy disk driver, fail), and reports booting from 0000:7C00. In that boot sector the BIOS's INT 15h gives the 15,360 KiB above 1 MiB (AH = 88h and AX = E801h) and copies 512 bytes to 2 MiB and back through its protected mode (AH = 87h); the A20 gate closes and opens through port 92h (INT 15h AX = 2400h and 2401h) and through the 8042's output port, a write at FFFF:0530h reaching 0000:0520h exactly while it is closed; and the processor is reset by the 8042's command FEh, by a triple fault, and by port 92h's bit 0, after each of which the BIOS resumes through 0040:0067h as CMOS byte 0Fh asks. These outcomes judge only what the BIOS's code and the boot sector require of the machine, not every behaviour of its chips.",
+      "statement": "On the compiled tier, the PC with a VGA runs the power-on self-test of the Bochs project's legacy ROM BIOS (BIOS-bochs-legacy of Bochs 2.8, pinned by SHA-256), with UGM's own VGA BIOS and the setup memory of checks/dos-pc-rombios.ts, to its end: within 5 seconds of the machine's time it identifies the IDE card's hard disk (615 cylinders, 4 heads, 17 sectors, as IDENTIFY DEVICE's 256 words give them through 16-bit transfers of the data register), and loads and runs the boot sector of the disk in drive A without a panic (the BIOS halts with a panic when its tests of the keyboard controller and the keyboard, or its floppy disk driver, fail), and reports booting from 0000:7C00. In that boot sector the BIOS's INT 15h gives the 15,360 KiB above 1 MiB (AH = 88h and AX = E801h) and copies 512 bytes to 2 MiB and back through its protected mode (AH = 87h); the A20 gate closes and opens through port 92h (INT 15h AX = 2400h and 2401h) and through the 8042's output port, a write at FFFF:0530h reaching 0000:0520h exactly while it is closed; and the processor is reset by the 8042's command FEh, by a triple fault, and by port 92h's bit 0, after each of which the BIOS resumes through 0040:0067h as CMOS byte 0Fh asks. These outcomes judge only what the BIOS's code and the boot sector require of the machine, not every behaviour of its chips.",
       "evidence": "corpus",
       "source": {
         "name": "The Bochs project's legacy ROM BIOS (rombios, BIOS-bochs-legacy) at Bochs's release 2.8, its power-on self-test",
@@ -20,8 +20,30 @@
       "check": "dos-pc-rombios-post",
       "expect": {
         "unit": "outcome",
-        "total": 11,
-        "passing": 11
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "freedos-boots-from-hard-disk",
+      "subject": "dos_pc",
+      "statement": "On the compiled tier, the PC with a VGA, with the Bochs project's legacy ROM BIOS (BIOS-bochs-legacy of Bochs 2.8) and UGM's own VGA BIOS, boots FreeDOS 1.4 (its kernel and COMMAND.COM from the floppy edition's 720 KB boot disk, pinned by SHA-256) from the IDE card's hard disk, which checks/dos-pc-freedos.ts makes: a master boot record of its own and one FAT12 partition whose boot sector is FreeDOS's. Within 20 seconds of the machine's time the screen shows the BIOS booting from the hard disk, FreeDOS's kernel's banner, the kernel's line for drive C, the line that AUTOEXEC.BAT echoes, and COMMAND.COM's prompt. FreeDOS is not booted from a floppy disk: rombios's floppy disk driver reads a track without seeking to it first, as only a controller that moves its heads unasked allows (Bochs's does; the uPD765, which machines/upd765 describes, does not), so on this PC it reads only the first track of a floppy disk.",
+      "evidence": "corpus",
+      "source": {
+        "name": "FreeDOS 1.4 (its kernel and FreeCOM, from the floppy edition's boot disk), started by the Bochs project's legacy ROM BIOS at Bochs's release 2.8",
+        "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-FloppyEdition.zip",
+        "revision": "FreeDOS 1.4 Floppy Edition (FD14-FloppyEdition.zip, SHA-256 45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a)",
+        "licence": "GPL-2.0",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://www.freedos.org"
+        }
+      },
+      "check": "dos-pc-freedos",
+      "expect": {
+        "unit": "outcome",
+        "total": 5,
+        "passing": 5
       }
     },
     {

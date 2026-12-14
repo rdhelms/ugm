@@ -23,7 +23,9 @@
 //
 // Every cycle moves one byte: this is the 8088's bus. Generation 3's own bus (the 80386's 32-bit bus, or the 16-bit
 // bus of the 386SX and 386EX) is not described yet: its accesses are made one byte at a time on this bus, in the
-// order of their bytes, so its memory and ports see the right bytes, but not its cycles. Every access takes the
+// order of their bytes, so its memory and ports see the right bytes, but not its cycles. `access_bytes` and
+// `access_byte` (not pins) tell a board which byte of which access a cycle moves, from which it can join the byte
+// cycles of a word into the one 16-bit cycle that a 16-bit device takes. Every access takes the
 // shortest time the bus allows: READY is never withdrawn. The BIU fills the queue with the bytes at CS:pf (code
 // fetches) whenever the execution unit (EU) has no access waiting and the queue has room. The EU takes one byte of
 // an instruction from the queue in each clock, and then runs the instruction in steps, each of which takes a clock
@@ -70,6 +72,8 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   out inta: u1;        // an interrupt acknowledge cycle (T2, T3)
   out hlda: u1;        // the bus is given to the master that asked with `hold`
   out shut: u1;        // the processor is shut down (generation 3's shutdown cycle, which a board decodes)
+  out access_bytes: u3; // the bytes of the access that the bus cycle shown is part of (1, 2 or 4; 1 for a code fetch)
+  out access_byte: u3;  // which of them the cycle moves, from 0, in the order of their addresses
   out done: u1;
 
   // The width of the general registers, of IP and of the flags; the segment registers; the bits that number them.
@@ -329,6 +333,9 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     inta = active && bk == INTA;
     hlda = hold == 1 && bt == 0;
     shut = shutdown;
+    let own: u1 = wk == 0 && bk != CODE;
+    access_bytes = own == 1 ? rq_n : 1;
+    access_byte = own == 1 ? rq_i : 0;
     done = fin;
   }
 

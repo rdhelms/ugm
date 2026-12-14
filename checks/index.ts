@@ -46,6 +46,7 @@ import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
 import { dosPcRombiosPost, i8042Rombios } from './dos-pc-rombios.ts';
+import { dosPcFreedos } from './dos-pc-freedos.ts';
 import { upd765Mame } from './upd765-mame.ts';
 import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
@@ -97,6 +98,7 @@ export const CHECKS: Check[] = [
   i8253Arduino,
   ibmpcGlabiosPost,
   dosPcRombiosPost,
+  dosPcFreedos,
   i8042Rombios,
   ns16450Uart16750,
   i8255Htl8255,
