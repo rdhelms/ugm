@@ -29,8 +29,9 @@ export const GLABIOS = 'https://github.com/640-KB/GLaBIOS/releases/download/v0.4
 export const GLABIOS_SHA256 = 'c2bc9ec1893c0ea4098433c862b97e546c4877c6a21c5bc23792ea2b6639c7d4';
 // The directories that the PC's description may use, with their files (src/sources.ts takes those it needs).
 const DIRS: Record<string, string[]> = {
-  ibmpc: ['ibmpc.ugm'], i8088: ['i8088.ugm', 'bench.ugm'], i8259: ['i8259.ugm'], i8253: ['i8253.ugm'], i8255: ['i8255.ugm'],
-  i8237: ['i8237.ugm'], upd765: ['upd765.ugm'], cga: ['cga.ugm'], ega: ['ega.ugm'], vga: ['vga.ugm'], ata: ['ata.ugm'],
+  ibmpc: ['ibmpc.ugm'], i8088: ['i8088.ugm', 'bench.ugm'], x86: ['x86.ugm'], i8259: ['i8259.ugm'], i8253: ['i8253.ugm'],
+  i8255: ['i8255.ugm'], i8237: ['i8237.ugm'], upd765: ['upd765.ugm'], cga: ['cga.ugm'], ega: ['ega.ugm'], vga: ['vga.ugm'],
+  ata: ['ata.ugm'],
   ns16450: ['ns16450.ugm'], serialmouse: ['serialmouse.ugm'], ym3812: ['ym3812.ugm'], adlib: ['adlib.ugm'],
   soundblaster: ['soundblaster.ugm'], kit: ['display.ugm', 'font.ugm', 'pad.ugm', 'random.ugm', 'sound.ugm'],
 };

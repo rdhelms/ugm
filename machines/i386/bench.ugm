@@ -1,0 +1,28 @@
+// An 80386 with 2 MiB of RAM at the addresses below 2 MiB, which real mode's addresses (to 10FFEFh) all are, and
+// ports that nothing drives, which read as 0FFh, but for ports 22h and 23h, which read as 7Fh and 42h: the machine
+// that the SingleStepTests 80386 corpus's real-mode cases assume. The corpus was recorded on an 80386EX, whose own
+// registers answer at some ports; its REMAPCFG register, at ports 22h and 23h, is the one that the corpus's inputs
+// read.
+
+component i386_bench {
+  in intr: u1;
+  in nmi: u1;
+  in vector: u8;       // the vector that the interrupting device gives
+  inst cpu: i386;
+  mem ram: u8[2097152];
+
+  comb {
+    cpu.intr = intr;
+    cpu.nmi = nmi;
+    cpu.hold = 0;
+    let port: u16 = cpu.addr[15:0];
+    let port_in: u8 = port == 0x22 ? 8'h7F : (port == 0x23 ? 8'h42 : 8'hFF);
+    cpu.din = cpu.inta == 1 ? vector : (cpu.io == 1 ? port_in : ram[cpu.addr[20:0]]);
+  }
+
+  tick {
+    if cpu.wr == 1 && cpu.io == 0 {
+      ram[cpu.addr[20:0]] = cpu.data;
+    }
+  }
+}

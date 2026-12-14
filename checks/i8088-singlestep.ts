@@ -19,7 +19,7 @@ import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.t
 import { CaseRunner, runOnce, unitsOfRun, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = 'a5ac055e1fc4a264ee0b60d96bd94d47d373a067';
-export const FILES = ['machines/i8088/i8088.ugm', 'machines/i8088/bench.ugm'];
+export const FILES = ['machines/x86/x86.ugm', 'machines/i8088/i8088.ugm', 'machines/i8088/bench.ugm'];
 const BASE = `https://raw.githubusercontent.com/SingleStepTests/8088/${CORPUS_REVISION}/v2`;
 const MAX_TICKS = 40000;
 

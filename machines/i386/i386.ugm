@@ -1,0 +1,17 @@
+// The Intel 80386 central processing unit, in real mode: the processor of the 386 PCs. It is a model of the x86
+// family's description (machines/x86): generation 3, a 32-bit address, and a queue of 16 bytes.
+//
+// Where the Intel 80386 Programmer's Reference Manual (1986) leaves a detail open, the detail is that of the
+// SingleStepTests 80386 corpus, recorded from an Intel 80386EX (KU80C386EX33): the scale of a SIB byte with no index
+// register applied to the base register; a segment register pushed or popped with 32-bit operands as its 2 bytes,
+// with SP moving by 4; PUSHA's registers written from the lowest address up, and POPAD taking ESP's top half from the
+// stack; the second word of a far pointer at an offset that wraps at 64 KiB with 16-bit addressing; LOCK with BT an
+// invalid opcode; the flags that the manual leaves undefined of BT, BTS, BTR and BTC (OF that of a rotation by the
+// bit's offset), of SHLD and SHRD (and their result when a 16-bit operand is shifted by more than 16), of a byte
+// shifted by 16 or 24, of DAS (CF takes the borrow of its first adjustment) and of AAM with a base of 0; and the
+// value 0FFh of an input from a port that nothing drives.
+//
+// Evidence: checks/i386-singlestep.ts runs the SingleStepTests 80386 corpus (real mode) against this description and
+// compares every case's registers and memory after the instruction (claims.json).
+
+component i386 = x86(GEN = 3, ADDR = 32, QUEUE_BITS = 4);

@@ -221,8 +221,8 @@ export async function machineDescription(env: CheckEnv, dir: string): Promise<{ 
 // the list of them), and the tier agreement check of each: every root of its description, on every fast tier.
 export const MACHINES = [
   'adlib', 'agi', 'ata', 'atari2600', 'ay38910', 'cga', 'cgb', 'chip8', 'colecovision', 'dmg', 'dpc', 'ega', 'game-gear',
-  'i8088', 'i8237', 'i8253', 'i8255', 'i8259', 'ibmpc', 'm68000', 'master-system', 'mos6502', 'mos6532', 'msx', 'nes',
-  'ns16450', 'postbot', 'sega315-5124', 'serialmouse', 'sg1000', 'sm83', 'sn76489', 'soundblaster', 'tabletennis', 'tia',
-  'tms9918', 'upd765', 'uxn', 'vga', 'ym2149', 'ym2151', 'ym2612', 'ym3812', 'z80', 'zmachine', 'zx48',
+  'i386', 'i8088', 'i8237', 'i8253', 'i8255', 'i8259', 'ibmpc', 'm68000', 'master-system', 'mos6502', 'mos6532', 'msx',
+  'nes', 'ns16450', 'postbot', 'sega315-5124', 'serialmouse', 'sg1000', 'sm83', 'sn76489', 'soundblaster', 'tabletennis',
+  'tia', 'tms9918', 'upd765', 'uxn', 'vga', 'x86', 'ym2149', 'ym2151', 'ym2612', 'ym3812', 'z80', 'zmachine', 'zx48',
 ];
 export const MACHINE_TIERS: Check[] = MACHINES.map(tierAgreement);
