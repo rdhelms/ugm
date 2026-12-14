@@ -3,9 +3,32 @@
   "original": false,
   "claims": [
     {
+      "id": "z80-of-zexall-wiring-and-interrupts",
+      "subject": "colecovision",
+      "statement": "Its processor is the Z80 on which the Master System's claim zexall-sms-passes runs ZEXALL-SMS in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it, on which that claim states that every one of the 79 tests of ZEXALL-SMS 0.20 passes (checks/shared-component.ts). And on the WebAssembly tier (src/wasm.ts), the wiring program of checks/colecovision-wiring.ts, run from power-on in the place of the BIOS, reads and writes the machine as its memory map, ports, controllers and interrupts state: the BIOS at 0x0000-0x1FFF and the cartridge at 0x8000-0xFFFF, which writes do not change; 1 KiB of RAM at 0x6000-0x63FF, mirrored through 0x7FFF; the VDP written and read through ports 0xA0-0xBF; the sound generator written through ports 0xE0-0xFF; both hand controllers read through ports 0xE0-0xFF (A1 choosing the controller) in joystick mode after a write to ports 0xC0-0xDF and in keypad mode after a write to ports 0x80-0x9F; the VDP's frame interrupt taken as an NMI, only at a rise of the VDP's interrupt output, none while the VDP's interrupt is disabled, and 59736 processor clocks apart; and nothing taken through INT. Not judged: what reads of 0x2000-0x5FFF and of ports 0x00-0x9F and 0xC0-0xDF give, the controllers' mode at power-on, the expansion port, and Coleco's own BIOS.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The ColecoVision's memory map, ports, controllers and interrupts, as MAME's coleco.cpp, coleco.h, coleco_m.cpp and tms9928a.h give them and machines/colecovision/colecovision.ugm states them",
+        "url": "checks/colecovision-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's coleco.cpp, coleco.h and coleco_m.cpp, and tms9928a.h (BSD-3-Clause, revision mame0270)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/coleco/coleco.cpp"
+        }
+      },
+      "check": "colecovision-z80-wiring",
+      "expect": {
+        "unit": "part",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "colecovision",
-      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), colecovision runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that colecovision uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs colecovision).",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), colecovision runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that colecovision uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs colecovision). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
       "evidence": "corpus",
       "source": {
         "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",

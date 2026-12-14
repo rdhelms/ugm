@@ -6,6 +6,9 @@
 // program wrote to. An item passes when every one of its bytes is the one stated.
 //
 // The programs share ROUTINES: `rec` records A; `sum` records the 16-bit sum (low byte first) of the BC bytes from HL.
+//
+// A wiring may also name an interrupt input of the processor (`rises`): the run notes the tick of each rise of that
+// signal, and one more item passes when the first `count` rises are each `period` ticks after the one before.
 
 import { Session } from '../src/host.ts';
 import type { Design } from '../src/ir.ts';
@@ -55,6 +58,7 @@ export type Wiring = {
   record: number; // the record's index in it
   frames: number; // the most frames the program may take
   frame: number; // ticks in a frame
+  rises?: { signal: string; count: number; period: number; id: string };
 };
 
 export function runWiring(design: Design, w: Wiring, expected: readonly Expected[]): ItemResult[] {
@@ -63,16 +67,40 @@ export function runWiring(design: Design, w: Wiring, expected: readonly Expected
   for (const [name, value] of w.inputs ?? []) s.setInput(name, value);
   const m = s.machine;
   const ram = m.memSlot(w.ram);
+  const signal = w.rises && m.signalSlot(w.rises.signal);
+  const rises: number[] = [];
+  const limit = w.frames * w.frame;
+  let tick = 0;
+  let high = false; // the signal is 1 in the next tick
   let done = false;
-  for (let f = 0; f < w.frames && !done; f++) {
-    s.run(w.frame);
+  while (tick < limit && !done) {
+    if (signal === undefined) {
+      tick += s.run(w.frame).ticks;
+    } else if (!high) {
+      let rose = false;
+      tick += m.run(w.frame, [signal], () => (rose = true), [signal]);
+      if (rose) rises.push(tick - 1);
+      high = rose;
+    } else {
+      m.step();
+      tick++;
+      m.settle();
+      high = m.signalNumber(signal) === 1;
+    }
     done = Number(m.memValue(ram, w.record - 1)) === DONE;
   }
-  return expected.map((e) => {
+  const items = expected.map((e): ItemResult => {
     if (!done) return { id: e.id, passed: 0, total: 1, failures: [`the program did not finish within ${w.frames} frames`] };
     const got = e.read ? e.read(m) : e.bytes.map((_, k) => Number(m.memValue(ram, w.record + e.at! + k)));
     const same = got.length === e.bytes.length && got.every((b, k) => b === e.bytes[k]);
     const hex = (b: number[]) => b.map((x) => x.toString(16).padStart(2, '0')).join(' ');
     return { id: e.id, passed: same ? 1 : 0, total: 1, failures: same ? [] : [`read ${hex(got)}, not ${hex(e.bytes)}`] };
   });
+  if (w.rises) {
+    const { count, period, id } = w.rises;
+    const gaps = rises.slice(1, count).map((r, k) => r - rises[k]);
+    const steady = rises.length >= count && gaps.every((g) => g === period);
+    items.push({ id, passed: steady ? 1 : 0, total: 1, failures: steady ? [] : [`the first ${Math.min(rises.length, count)} rises of ${w.rises.signal} are ${gaps.join(', ')} ticks apart, not ${period}`] });
+  }
+  return items;
 }

@@ -20,6 +20,7 @@ import { zx48Z80testCcf, zx48Z80testFull, zx48Z80testMemptr } from './zx48-z80te
 import { masterSystemZexall } from './master-system-zexall.ts';
 import { msxWiring } from './msx-wiring.ts';
 import { sg1000Wiring } from './sg1000-wiring.ts';
+import { colecovisionWiring } from './colecovision-wiring.ts';
 import { gameGearWiring } from './game-gear-wiring.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { i8088SingleStep } from './i8088-singlestep.ts';
@@ -78,6 +79,7 @@ export const CHECKS: Check[] = [
   masterSystemZexall,
   msxWiring,
   sg1000Wiring,
+  colecovisionWiring,
   gameGearWiring,
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
   i8088SingleStep,
