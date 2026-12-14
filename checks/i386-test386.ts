@@ -1,7 +1,7 @@
 // Runs test386.asm (https://github.com/barotto/test386.asm, GPL-3.0-or-later), an 80386 tester that runs as a PC's
 // BIOS, on the 80386 ROM bench (machines/i386/rom-bench.ugm, root i386_rom_bench) on the WebAssembly tier.
 //
-// test386.asm is assembled by NASM from its own sources at REVISION, configured as CONFIGURATION says (its 128 KiB
+// test386.asm is assembled by NASM (NASM_DEB) from its own sources at REVISION, configured as CONFIGURATION says (its 128 KiB
 // ROM, which adds the tests of task switches, and its ASCII results written to port E9h), on the host that runs the
 // check; the ROM is read as a person's own files are, named by its SHA-256 (ROM), and is never committed. CI builds it
 // (.github/workflows/ci.yml). The ROM fills the bench's ROM, which the processor reads at E0000h to FFFFFh and at
@@ -29,7 +29,13 @@ export const FILES = ['machines/x86/x86.ugm', 'machines/i386/i386.ugm', 'machine
 // The equates of test386.asm's src/configuration.asm that the build sets; every other keeps its value at REVISION.
 export const CONFIGURATION: Record<string, string> = { ROM128: '1', OUT_PORT: '0xE9' };
 
-export const ROM: OwnFile = { name: 'test386.bin (test386.asm at cfd052d1, ROM128 equ 1, OUT_PORT equ 0xE9)', bytes: 131072, sha256: '163f390043ed4e78a3b3cc37a689cb45d4b4ea7ad13e3be1bed0a94bc6bede52' };
+// The NASM that assembles it: Ubuntu 24.04's package of NASM 2.16.01, fetched and pinned by SHA-256 (another NASM, such
+// as 3.01, assembles other bytes).
+export const NASM_DEB = 'http://archive.ubuntu.com/ubuntu/pool/universe/n/nasm/nasm_2.16.01-1build1_amd64.deb';
+export const NASM_DEB_SHA256 = '22eede0f2dd62343b0298182f62f7485704fe02f166395b02c92a8883377e0b3';
+
+export const ROM_SHA256 = '163f390043ed4e78a3b3cc37a689cb45d4b4ea7ad13e3be1bed0a94bc6bede52';
+export const ROM: OwnFile = { name: 'test386.bin (test386.asm at cfd052d1, ROM128 equ 1, OUT_PORT equ 0xE9)', bytes: 131072, sha256: ROM_SHA256 };
 export const REFERENCE = { url: `https://raw.githubusercontent.com/barotto/test386.asm/${REVISION}/test386-EE-reference.txt`, sha256: '2adb13adf0931c7c2f4e71e620d1390f1f333ff12adc1dc000e4903060c2867c' };
 
 // The stages, in the order in which the 128 KiB ROM runs them (test386.asm's README).
