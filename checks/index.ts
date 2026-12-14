@@ -47,6 +47,7 @@ import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
 import { dosPcRombiosPost, i8042Rombios } from './dos-pc-rombios.ts';
 import { dosPcFreedos } from './dos-pc-freedos.ts';
+import { dosPcCwsdpmi } from './dos-pc-cwsdpmi.ts';
 import { upd765Mame } from './upd765-mame.ts';
 import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
@@ -99,6 +100,7 @@ export const CHECKS: Check[] = [
   ibmpcGlabiosPost,
   dosPcRombiosPost,
   dosPcFreedos,
+  dosPcCwsdpmi,
   i8042Rombios,
   ns16450Uart16750,
   i8255Htl8255,

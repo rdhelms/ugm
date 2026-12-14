@@ -78,8 +78,8 @@ function chs(lba: number): number[] {
   return [h, s | ((c >> 8) << 6), c & 255];
 }
 
-// The hard disk (see above), from FreeDOS's 720 KB boot disk.
-export function hardDisk(boot: Uint8Array): Uint8Array {
+// The hard disk (see above), from FreeDOS's 720 KB boot disk, with AUTOEXEC.BAT's commands and other files.
+export function hardDisk(boot: Uint8Array, autoexec = `echo ${ECHOED}\n`, more: { path: string; bytes: Uint8Array }[] = []): Uint8Array {
   const img = new Uint8Array(BYTES);
   img.set(masterBootRecord(), 0);
   img.set([0x80, ...chs(START), 0x01, ...chs(START + SECTORS - 1)], 446);
@@ -117,7 +117,8 @@ export function hardDisk(boot: Uint8Array): Uint8Array {
     { path: 'KERNEL.SYS', bytes: file('KERNEL.SYS') },
     { path: 'COMMAND.COM', bytes: file('FREEDOS/BIN/COMMAND.COM') },
     { path: 'FDCONFIG.SYS', bytes: text('FILES=20\nBUFFERS=20\nSHELL=C:\\COMMAND.COM C:\\ /E:1024 /P=C:\\AUTOEXEC.BAT\n') },
-    { path: 'AUTOEXEC.BAT', bytes: text(`@echo off\necho ${ECHOED}\n`) },
+    { path: 'AUTOEXEC.BAT', bytes: text(`@echo off\n${autoexec}`) },
+    ...more,
   ]);
 }
 
@@ -131,29 +132,43 @@ export function vgaText(s: Session): string[] {
   }).join('').trimEnd());
 }
 
+// FreeDOS's 720 KB boot disk, from its release.
+export async function freedosBootDisk(env: CheckEnv): Promise<Uint8Array> {
+  const zip = await env.fetch(FREEDOS);
+  if (sha256(zip) !== FREEDOS_SHA256) throw new Error('FreeDOS: the file fetched is not the release this check was written for');
+  const boot = (await unzip(zip)).get('720k/x86BOOT.img');
+  if (!boot) throw new Error('FreeDOS\'s archive has no 720k/x86BOOT.img');
+  return boot;
+}
+
+// The PC started with rombios, UGM's VGA BIOS and the setup memory with the hard disk first in the boot order, and
+// `disk` as its hard disk, run until the screen's text satisfies `done` (looked at every quarter of a second) or for
+// RUN ticks.
+export async function bootFromHardDisk(env: CheckEnv, disk: Uint8Array, done: (text: string) => boolean): Promise<{ s: Session; text: string }> {
+  const rom = await env.fetch(ROMBIOS);
+  if (sha256(rom) !== ROMBIOS_SHA256) throw new Error('rombios: the file fetched is not the one this check was written for');
+  const { sources } = await machineDescription(env, 'dos-pc');
+  const s = new Session(elaborate(sources, 'dos_pc'), compiled);
+  const setup = cmos();
+  setup[0x3D] = 0x12; // the hard disk first, then the floppy disk
+  s.load('bios', rom);
+  s.load('cmos', setup);
+  s.load('video_bios', vgaBios());
+  s.load('drive_c', disk);
+  let text = '';
+  for (let ticks = 0; ticks < RUN && !done(text); ticks += CLOCK / 4) {
+    s.run(CLOCK / 4);
+    text = vgaText(s).join('\n');
+  }
+  return { s, text };
+}
+
 export const dosPcFreedos: Check = {
   id: 'dos-pc-freedos',
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
-    const rom = await env.fetch(ROMBIOS);
-    if (sha256(rom) !== ROMBIOS_SHA256) throw new Error('rombios: the file fetched is not the one this check was written for');
-    const zip = await env.fetch(FREEDOS);
-    if (sha256(zip) !== FREEDOS_SHA256) throw new Error('FreeDOS: the file fetched is not the release this check was written for');
-    const boot = (await unzip(zip)).get('720k/x86BOOT.img');
-    if (!boot) throw new Error('FreeDOS\'s archive has no 720k/x86BOOT.img');
-    const { sources } = await machineDescription(env, 'dos-pc');
-    const s = new Session(elaborate(sources, 'dos_pc'), compiled);
-    const setup = cmos();
-    setup[0x3D] = 0x12; // the hard disk first, then the floppy disk
-    s.load('bios', rom);
-    s.load('cmos', setup);
-    s.load('video_bios', vgaBios());
-    s.load('drive_c', hardDisk(boot));
-    let text = '';
-    for (let ticks = 0; ticks < RUN && !/C:\\>/.test(text); ticks += CLOCK / 4) {
-      s.run(CLOCK / 4);
-      text = vgaText(s).join('\n');
-    }
+    const boot = await freedosBootDisk(env);
+    const { text } = await bootFromHardDisk(env, hardDisk(boot), (t) => /C:\\>/.test(t));
     const shows = (id: string, what: string): ItemResult => {
       const ok = text.includes(what);
       return { id, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [`the screen does not show "${what}":\n${text}`] };

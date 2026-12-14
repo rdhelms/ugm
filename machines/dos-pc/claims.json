@@ -47,6 +47,28 @@
       }
     },
     {
+      "id": "cwsdpmi-serves-a-dpmi-client",
+      "subject": "dos_pc",
+      "statement": "On the compiled tier, on FreeDOS 1.4 booted from the hard disk as the claim freedos-boots-from-hard-disk states, CWSDPMI r7 (CWSDPMI.EXE of csdpmi7b.zip, pinned by SHA-256) stays resident with \"CWSDPMI -p\", and a DPMI client of checks/dos-pc-cwsdpmi.ts's own switches to protected mode through it as a 32-bit client, is given DPMI version 0.90, allocates 1 MiB of memory and reads back two words written through a selector for it, and ends back in DOS, whose COMMAND.COM goes on to its prompt, within 20 seconds of the machine's time. This judges only what that client asks of the host and the host asks of the machine: no DJGPP program, and none of Retrograde's, is run.",
+      "evidence": "corpus",
+      "source": {
+        "name": "CWSDPMI r7 (csdpmi7b.zip), Charles W. Sandmann's DPMI host, on FreeDOS 1.4",
+        "url": "https://www.delorie.com/pub/djgpp/current/v2misc/csdpmi7b.zip",
+        "revision": "csdpmi7b.zip, SHA-256 deacda0488e1cdd7c4a9f32fab45662b34c0ed6b2d7d4d13bc07041b62004a8c; its source: csdpmi7s.zip",
+        "licence": "GPL-2.0 (the binary redistributable unmodified)",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://www.delorie.com/pub/djgpp/current/v2misc/csdpmi7s.zip"
+        }
+      },
+      "check": "dos-pc-cwsdpmi",
+      "expect": {
+        "unit": "outcome",
+        "total": 5,
+        "passing": 5
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "dos_pc",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), dos_pc runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that dos_pc uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs dos_pc). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
