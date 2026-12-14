@@ -6,7 +6,10 @@
 //
 // Sim2600 (github.com/gregjames/Sim2600, MIT) simulates the 6507 and the TIA transistor by transistor; its console
 // (sim2600Console.py) joins them in Python and puts a byte on the 6507's data bus for each read: for an address of the
-// TIA, D7 and D6 as the TIA's drivers drive them and the other bits 0. Its RIOT is not simulated from a netlist but
+// TIA, D7 and D6 as the TIA's drivers drive them and the other bits 0. It puts that byte there when the 6507 shows the
+// read's address, before the TIA has seen it, so that the 6507 would take D7 and D6 as the TIA drove them in the cycle
+// before; test/sim2600-console.py puts the byte there again in the half clock in which the 6507 takes it (Φ2 falls),
+// with D7 and D6 as the TIA then drives them. That is the one change to Sim2600's console. Its RIOT is not simulated from a netlist but
 // emulated in Python (emuPIA.py), so these cartridges read only the TIA, and the claim says nothing of the RIOT's
 // reads. test/sim2600-console.test.ts runs Sim2600 (with tia-fpga's MIT patches sim2600-py3 and sim2600-phi2, which
 // port it to Python 3 and wire the TIA's CLK2 to the 6507's Φ2 as the console does) on each cartridge, through

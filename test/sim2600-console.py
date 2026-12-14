@@ -28,6 +28,20 @@ def main():
     from sim2600Console import Sim2600Console
     console = Sim2600Console(cartridge)
     tia = console.simTIA
+    cpu = console.sim6507
+    # The one change to Sim2600's console. It puts a read's byte on the 6507's data pads (readMemory) when the 6507
+    # shows the cycle's address, at Φ2's rise, before the TIA has seen that address, so that D7 and D6 of a read of
+    # the TIA are what the TIA drove in the cycle before. The 6507 takes the byte when Φ2 falls (its CLK0 falls),
+    # so here the byte is put on its pads again just before that, with D7 and D6 as the TIA then drives them.
+    recalc = cpu.recalcWire
+
+    def recalc_clk0(wire):
+        if wire == cpu.padIndCLK0 and cpu.isLow(cpu.padIndCLK0) and cpu.isHigh(cpu.padIndRW):
+            console.readMemory(cpu.getAddressBusValue())
+        recalc(wire)
+
+    cpu.recalcWire = recalc_clk0
+
     w = tia.getWireIndex
     sync_low, blk_low = w('SYNC_lowCtrl'), w('BL_lowCtrl')
     # Sim2600's AU1_* taps follow AUDV0 and its AU0_* taps AUDV1; each list is the least significant tap first.
