@@ -1,0 +1,206 @@
+// The Motorola MC146818 real-time clock and its 64 bytes of battery-backed RAM: the clock and the setup memory (the
+// "CMOS") of the IBM PC AT and its successors, with a 32.768 kHz crystal.
+//
+// Source: the Motorola MC146818 data sheet. One tick is one clock of the bus it sits on; the crystal's cycles reach
+// the chip as rises of `osc`, one a cycle. The processor reaches it at two addresses: a write at `a` = 0 latches the
+// address of a byte (its low 6 bits: the chip has 64 bytes, and higher addresses reach them again); a write at `a` = 1
+// writes that byte and a read at `a` = 1 reads it (`dout`). A write acts on the rise of `wr`; a read's effects (on
+// register C and D) happen as `rd` falls.
+//
+//   00h-09h  seconds, alarm seconds, minutes, alarm minutes, hours, alarm hours, day of the week (1-7), day of the
+//            month, month, year (00-99): in BCD, or in binary with register B bit 2 set; the hours run 0-23 with
+//            register B bit 1 set, otherwise 1-12 with bit 7 set for PM
+//   0Ah  A   bit 7 UIP (read only): an update is in progress; bits 6..4 the divider: 010 runs from the 32.768 kHz
+//            crystal, 110 and 111 hold the divider chain in reset; bits 3..0 the rate of the periodic flag
+//   0Bh  B   bit 7 SET stops the updates (setting it clears UIE); bit 6 PIE, 5 AIE, 4 UIE enable the periodic, alarm
+//            and update-ended interrupts; bit 3 the square wave; bit 2 binary; bit 1 24-hour; bit 0 daylight saving
+//   0Ch  C   (read only) bit 7 IRQF: a flag and its enable both set (the interrupt request, `irq`); bit 6 PF, the
+//            periodic flag; bit 5 AF, the alarm; bit 4 UF, an update ended; bits 3..0 read 0. A read clears bits 7..4.
+//   0Dh  D   (read only) bit 7 VRT: the RAM and time are valid (the battery is good); bits 6..0 read 0
+//   0Eh-3Fh  RAM
+//
+// The divider chain counts the crystal's cycles from the moment it leaves reset. An update starts each second, the
+// first half a second after the chain leaves reset: unless SET is 1, UIP rises, 8 cycles (244 us) later the time
+// advances one second (carrying through the minutes, hours, day of the week, day of the month by the month's length,
+// with February's 29th day in years divisible by 4, the month and the year) and AF is set when each alarm byte equals
+// its time byte or has its top two bits set, and 65 cycles (1984 us) after that UIP falls and UF is set. The periodic
+// flag PF is set once each period of the rate that register A's bits 3..0 select (0: none; 1 and 2: 128 and 256
+// cycles; 3 to 15: 2^(n-1) cycles), half a period after the divider chain leaves reset and every period after.
+//
+// Not described: the dividers for 4.194304 MHz and 1.048576 MHz crystals and the test modes of register A's bits
+// 6..4 (with any of them the chain is held as in reset), daylight saving time, the square wave output, the RESET pin
+// (the PC AT holds it inactive), and the time while a byte of it holds a value that is not one of its valid values.
+
+component mc146818 {
+  in a: u1;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in osc: u1;
+  out dout: u8;
+  out irq: u1;
+
+  const A: u6 = 0x0A;
+  const B: u6 = 0x0B;
+  const C: u6 = 0x0C;
+  const D: u6 = 0x0D;
+
+  // The days of each month (1 to 12) in a year not divisible by 4.
+  const DAYS: u5[13] = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+  mem ram: u8[64];
+  reg index: u6;
+  reg chain: u15;          // the crystal's cycles since the divider chain left reset, modulo 32768
+  reg running: u1;         // the chain is out of reset
+  reg upd: u7;             // cycles into the update in progress, from 1; 0: none
+  reg wr_last: u1;
+  reg rd_last: u1;
+  reg osc_last: u1;
+
+  fn binary() -> u1 {
+    return ram[B][2];
+  }
+
+  // A byte of the time as a number, and a number as a byte, in the mode register B selects.
+  fn num(v: u8) -> u8 {
+    return binary() == 1 ? v : zext(v[7:4], 8) * 10 + zext(v[3:0], 8);
+  }
+
+  fn byte(n: u8) -> u8 {
+    return binary() == 1 ? n : ((n / 10) << 4) | (n % 10);
+  }
+
+  fn flags() -> u8 {
+    let c: u8 = ram[C];
+    let b: u8 = ram[B];
+    let any: u1 = (c[6] & b[6]) | (c[5] & b[5]) | (c[4] & b[4]);
+    return cat(any, c[6:4], 4'd0);
+  }
+
+  // The time one second on.
+  proc advance() {
+    let s: u8 = num(ram[0]) + 1;
+    if s < 60 {
+      ram[0] = byte(s);
+      return;
+    }
+    ram[0] = byte(0);
+    let m: u8 = num(ram[2]) + 1;
+    if m < 60 {
+      ram[2] = byte(m);
+      return;
+    }
+    ram[2] = byte(0);
+    let h12: u1 = ~ram[B][1];
+    let hr: u8 = ram[4];
+    var h: u8 = num(h12 == 1 ? cat(1'b0, hr[6:0]) : hr);
+    if h12 == 1 {
+      h = (h == 12 ? 0 : h) + (hr[7] == 1 ? 12 : 0);
+    }
+    h = h + 1;
+    if h < 24 {
+      ram[4] = h12 == 1 ? (byte(h >= 12 ? (h == 12 ? 12 : h - 12) : h) | (h >= 12 ? 8'h80 : 8'h00)) : byte(h);
+      return;
+    }
+    ram[4] = h12 == 1 ? byte(12) : byte(0);
+    let w: u8 = num(ram[6]) + 1;
+    ram[6] = byte(w <= 7 ? w : 1);
+    let mo: u8 = num(ram[8]);
+    let y: u8 = num(ram[9]);
+    let leap: u1 = mo == 2 && y % 4 == 0;
+    let last: u8 = mo >= 1 && mo <= 12 ? zext(DAYS[mo[3:0]], 8) + (leap ? 1 : 0) : 31;
+    let d: u8 = num(ram[7]) + 1;
+    if d <= last {
+      ram[7] = byte(d);
+      return;
+    }
+    ram[7] = byte(1);
+    if mo + 1 <= 12 {
+      ram[8] = byte(mo + 1);
+      return;
+    }
+    ram[8] = byte(1);
+    ram[9] = byte(y + 1 <= 99 ? y + 1 : 0);
+  }
+
+  fn matches(alarm: u8, now: u8) -> u1 {
+    return alarm == now || alarm[7:6] == 3;
+  }
+
+  proc write(x: u8) {
+    if index == A {
+      let dv: u3 = x[6:4];
+      if dv == 2 && running == 0 {
+        chain = 0;
+        upd = 0;
+      }
+      running = dv == 2;
+      ram[A] = cat(ram[A][7], x[6:0]);
+    } else if index == B {
+      ram[B] = x[7] == 1 && ram[B][7] == 0 ? x & 8'hEF : x;
+    } else if index != C && index != D {
+      ram[index] = x;
+    }
+  }
+
+  // The period of the periodic flag, in cycles, for rate r (1 to 15).
+  fn period(r: u4) -> u15 {
+    return r == 1 ? 128 : (r == 2 ? 256 : 15'd1 << (r - 1));
+  }
+
+  proc cycle() {
+    if running == 0 {
+      return;
+    }
+    chain = chain + 1;
+    let r: u4 = ram[A][3:0];
+    if r != 0 {
+      let p: u15 = period(r);
+      if (chain & (p - 1)) == (p >> 1) {
+        ram[C] = ram[C] | 8'h40;
+      }
+    }
+    if upd != 0 {
+      upd = upd + 1;
+      if upd == 9 {
+        advance();
+        if matches(ram[1], ram[0]) && matches(ram[3], ram[2]) && matches(ram[5], ram[4]) {
+          ram[C] = ram[C] | 8'h20;
+        }
+      } else if upd == 74 {
+        upd = 0;
+        ram[A] = ram[A] & 8'h7F;
+        ram[C] = ram[C] | 8'h10;
+      }
+    }
+    if chain == 16384 && ram[B][7] == 0 {
+      upd = 1;
+      ram[A] = ram[A] | 8'h80;
+    }
+  }
+
+  comb {
+    let v: u8 = index == C ? flags() : (index == D ? 8'h80 : ram[index]);
+    dout = v;
+    irq = flags()[7];
+  }
+
+  tick {
+    if osc == 1 && osc_last == 0 {
+      cycle();
+    }
+    osc_last = osc;
+    if wr == 1 && wr_last == 0 {
+      if a == 0 {
+        index = din[5:0];
+      } else {
+        write(din);
+      }
+    }
+    wr_last = wr;
+    if rd == 0 && rd_last == 1 && a == 1 && index == C {
+      ram[C] = 0;
+    }
+    rd_last = rd;
+  }
+}

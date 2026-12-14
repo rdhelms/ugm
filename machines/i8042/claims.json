@@ -1,0 +1,51 @@
+{
+  "machine": "i8042",
+  "original": false,
+  "claims": [
+    {
+      "id": "rombios-keyboard-a20-reset",
+      "subject": "i8042",
+      "statement": "On the compiled tier, in the PC of machines/dos-pc running the power-on self-test of the Bochs project's legacy ROM BIOS (BIOS-bochs-legacy of Bochs 2.8, pinned by SHA-256) as checks/dos-pc-rombios.ts runs it, the 8042 passes every test of the BIOS's keyboard initialization (the POST reaches the boot sector without a panic, which it does only when the controller's self-test, command AAh, gives 55h; its keyboard interface test, ABh, 00h; the keyboard's reset, FFh, gives FAh and AAh; its disable, F5h, and enable, F4h, give FAh; and the command byte is written with 60h), its output port closes and opens the A20 gate (command D1h with DDh and DFh), and its command FEh resets the processor. These outcomes judge only what that BIOS and the boot sector require of the controller and of the keyboard behind it; the other commands, the translation of scan codes, and the controller's timing are not judged.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The Bochs project's legacy ROM BIOS (rombios, BIOS-bochs-legacy) at Bochs's release 2.8, its power-on self-test",
+        "url": "https://github.com/bochs-emu/Bochs/blob/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/rombios.c",
+        "revision": "9177c93e4e69a5c9408a1393766f882ed1313ab3",
+        "licence": "LGPL-2.0-or-later",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/bochs-emu/Bochs/blob/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/rombios.c"
+        }
+      },
+      "check": "i8042-rombios",
+      "expect": {
+        "unit": "outcome",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "i8042",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i8042 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that i8042 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs i8042).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "i8042-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

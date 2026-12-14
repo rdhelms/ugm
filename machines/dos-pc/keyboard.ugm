@@ -1,0 +1,137 @@
+// The IBM PC AT's keyboard (84 keys) as its controller (machines/i8042) sees it: the bytes it sends, scan code set 2,
+// and its answers to the controller's commands.
+//
+// Source: the IBM Personal Computer AT Technical Reference (1984), "Keyboard": the scan codes of set 2, the commands
+// and their answers. The keyboard sends its bytes one at a time, oldest first, from a queue of 16: `ready` while it has
+// one, `data` the oldest, which leaves the queue in the tick in which the controller takes it (`take`). A byte from
+// the controller arrives in a tick in which `send` is 1 (`byte_in`). The serial line's timing (about a millisecond a
+// byte) and the keyboard's self-test time are not described: answers are queued at once.
+//
+// Keys: bit k of `keys` is the key that the IBM PC's keyboard (machines/ibmpc) gives scan code k + 1 (set 1); while
+// scanning is enabled and the queue has room for two bytes, the lowest key whose state differs from what the keyboard
+// last reported is reported: its set 2 code (SET2[k]), after F0h when it is released. Typematic repeat is not
+// described.
+//
+// Commands: FFh (reset) empties the queue, enables scanning, forgets the keys reported, and answers FAh, then AAh (its
+// self-test passed); FEh answers the last byte sent again; F6h (set defaults) answers FAh; F5h (default and disable)
+// disables scanning and answers FAh; F4h (enable) enables scanning and answers FAh; F3h (typematic rate) and EDh (the
+// indicators) answer FAh, and the next byte, which they take, FAh; F2h (identify) answers FAh, ABh, 83h; F0h (scan
+// code set) answers FAh, and its next byte FAh, then 02h when that byte is 0 (set 2 is the only set described); EEh
+// (echo) answers EEh; any other byte answers FEh.
+
+component at_keyboard {
+  in keys: u84;
+  in byte_in: u8;
+  in send: u1;
+  in take: u1;
+  out data: u8;
+  out ready: u1;
+
+  const SET2: u8[83] = [
+    0x76, 0x16, 0x1E, 0x26, 0x25, 0x2E, 0x36, 0x3D, 0x3E, 0x46, 0x45, 0x4E, 0x55, 0x66, 0x0D, 0x15, 0x1D, 0x24,
+    0x2D, 0x2C, 0x35, 0x3C, 0x43, 0x44, 0x4D, 0x54, 0x5B, 0x5A, 0x14, 0x1C, 0x1B, 0x23, 0x2B, 0x34, 0x33, 0x3B,
+    0x42, 0x4B, 0x4C, 0x52, 0x0E, 0x12, 0x5D, 0x1A, 0x22, 0x21, 0x2A, 0x32, 0x31, 0x3A, 0x41, 0x49, 0x4A, 0x59,
+    0x7C, 0x11, 0x29, 0x58, 0x05, 0x06, 0x04, 0x0C, 0x03, 0x0B, 0x83, 0x0A, 0x01, 0x09, 0x77, 0x7E, 0x6C, 0x75,
+    0x7D, 0x7B, 0x6B, 0x73, 0x74, 0x79, 0x69, 0x72, 0x7A, 0x70, 0x71,
+  ];
+
+  mem queue: u8[16];
+  reg head: u4;
+  reg count: u5;
+  reg scanning: u1 = 1;
+  reg held: u84;           // the keys as the keyboard has reported them
+  reg param: u2;           // the next byte is a parameter: 1 of F3h or EDh, 2 of F0h
+  reg last: u8;            // the last byte sent
+
+  comb {
+    data = queue[head];
+    ready = count != 0;
+  }
+
+  proc push(b: u8) {
+    if count < 16 {
+      queue[head + count[3:0]] = b;
+      count = count + 1;
+    }
+  }
+
+  proc command(x: u8) {
+    if param == 1 {
+      param = 0;
+      push(0xFA);
+    } else if param == 2 {
+      param = 0;
+      push(0xFA);
+      if x == 0 {
+        push(0x02);
+      }
+    } else if x == 0xFF {
+      count = 0;
+      scanning = 1;
+      held = 0;
+      push(0xFA);
+      push(0xAA);
+    } else if x == 0xFE {
+      push(last);
+    } else if x == 0xF6 {
+      push(0xFA);
+    } else if x == 0xF5 {
+      scanning = 0;
+      push(0xFA);
+    } else if x == 0xF4 {
+      scanning = 1;
+      push(0xFA);
+    } else if x == 0xF3 || x == 0xED {
+      param = 1;
+      push(0xFA);
+    } else if x == 0xF2 {
+      push(0xFA);
+      push(0xAB);
+      push(0x83);
+    } else if x == 0xF0 {
+      param = 2;
+      push(0xFA);
+    } else if x == 0xEE {
+      push(0xEE);
+    } else {
+      push(0xFE);
+    }
+  }
+
+  proc scan() {
+    let diff: u84 = keys ^ held;
+    if diff == 0 {
+      return;
+    }
+    var k: u7 = 127;
+    for i: u7 in 0..84 {
+      if k == 127 && (diff >> i)[0] == 1 {
+        k = i;
+      }
+    }
+    if k >= 83 {
+      held = held ^ (84'd1 << k);
+      return;
+    }
+    let bit: u84 = 84'd1 << k;
+    let down: u1 = (keys >> k)[0];
+    held = down == 1 ? held | bit : held & ~bit;
+    if down == 0 {
+      push(0xF0);
+    }
+    push(SET2[k]);
+  }
+
+  tick {
+    if take == 1 && count != 0 {
+      last = queue[head];
+      head = head + 1;
+      count = count - 1;
+    }
+    if send == 1 {
+      command(byte_in);
+    } else if scanning == 1 && count <= 14 {
+      scan();
+    }
+  }
+}

@@ -1,0 +1,329 @@
+// A PC of the IBM PC AT's design with an 80386: the AT's system board around an 80386 at four times the IBM PC's
+// clock (19.09 MHz), 16 MiB of memory, the BIOS ROM the person supplies, the setup memory (CMOS) the person supplies,
+// and expansion slots; dos_pc puts a Video Graphics Array card in them, and floppy disk drives on the board's
+// controller.
+//
+// Source: the IBM Personal Computer AT Technical Reference (1984): the memory and port maps, the wiring of the
+// system board's chips (two 8237A DMA controllers and two 8259A interrupt controllers, each second one cascaded on
+// the first, the 8254 timer (described by machines/i8253: its read-back command is not), the 8042 keyboard controller, the MC146818 clock), the DMA page registers, port 61h,
+// and the 16-bit I/O channel. Port 92h's fast reset and A20 gate are those of the IBM PS/2 (its Hardware Interface
+// Technical Reference), which the PC AT lacks and later boards with an 80386 have. One tick is one clock of the
+// processor; the clock is 19,090,908 ticks a second (4 x 4,772,727).
+//
+//   memory   00000h-9FFFFh RAM; A0000h-EFFFFh what a card answers; F0000h-FFFFFh the BIOS (64 KiB), which also
+//            answers at FFFF0000h-FFFFFFFFh, where the 80386 starts; 100000h-FFFFFFh RAM; else reads FFh. Address
+//            bit 20 is held at 0 unless the A20 gate is open: the 8042's output port bit 1, or port 92h bit 1.
+//   ports    (the low 10 address bits decoded; ports nothing answers read FFh)
+//            000h-01Fh the first 8237A (channels 0-3, bytes); 020h-03Fh the first 8259A (IRQ 0-7);
+//            040h-05Fh the 8254 timer; 060h and 064h the 8042 (and their copies at 068h, 06Ch); 061h port B (and
+//            065h, 069h, 06Dh); 070h-07Fh the MC146818: even ports its address, odd ports its byte;
+//            080h-08Fh the DMA page registers (and 090h-09Fh, but for 092h), readable: 087h channel 0, 083h 1, 081h
+//            2, 082h 3, 08Fh 4, 08Bh 5, 089h 6, 08Ah 7; 092h fast reset (bit 0) and A20 (bit 1);
+//            0A0h-0BFh the second 8259A (IRQ 8-15); 0C0h-0DFh the second 8237A (channels 4-7, words), its
+//            register n at 0C0h + 2n; 3F0h-3F7h the floppy disk controller (machines/upd765, its digital output
+//            register readable, as the 82077AA's of AT-class boards), on IRQ 6 and DMA channel 2; what a card
+//            answers.
+//   timer    clocked at 1.193 MHz, every 16th tick; counter 0's output is IRQ 0; counter 2 is gated by port B
+//            bit 0, its output is read at port B bit 5; the speaker sounds counter 2's output and port B bit 1, both
+//            high. Counter 1's output is not used: the board's own refresh logic asks for a refresh every 288 ticks
+//            (15.09 us, the period the PC AT's BIOS gives counter 1), and port B bit 4 changes at each.
+//   port B   (061h) write: bit 0 counter 2's gate, bit 1 the speaker's data, bits 3..2 the parity and channel checks'
+//            enables; read: those bits, bit 4 the refresh's toggle, bit 5 counter 2's output, bits 7..6 0 (no
+//            parity or channel check: no source of NMI is described).
+//   8042     the keyboard (machines/dos-pc/keyboard.ugm) on its keyboard port; its output buffer's interrupt on
+//            IRQ 1; its input port B0h (keyboard not inhibited, colour display, no manufacturing jumper).
+//   MC146818 clocked by a 32.768 kHz crystal, whose cycles fall among the ticks as 32,768 a second among
+//            19,090,908; its interrupt request on IRQ 8.
+//   DMA      the first 8237A is cascaded on channel 4 of the second: its HRQ is the second's DREQ 0, and the
+//            second's DACK 0 is its HLDA. A transfer of the first moves a byte at its address with the page
+//            register's 8 bits above (A23-A16); one of the second moves a word, at its address shifted left by one
+//            with the page register's bits 7..1 above (A23-A17).
+//   reset    the processor is reset (and nothing else) while the 8042 asks for it, in the tick after port 92h bit
+//            0 is written from 0 to 1, and in the tick after it shuts down (a fault while a double fault is
+//            delivered), which the board decodes as the PC AT does.
+//
+// The slots (the 16-bit I/O channel): the processor's accesses as the bus gives them to the cards (`isa_*`), and
+// the answer of the card that answers a read (`card_hit`, `card_dout`); the cards' interrupt requests (`card_irq`,
+// bit n IRQ n: the channel carries IRQ 3-7, 9-12, 14 and 15, and IRQ 2 of an 8-bit card reaches IRQ 9) and their DMA
+// requests (`card_drq`, bit n DRQ n: 0-3 and 5-7). The cards see 20 address bits; a card's memory strobes
+// (`isa_memr`, `isa_memw`) are those of the channel's SMEMR and SMEMW, given only for the first MiB. In a DMA
+// transfer for a card, `isa_dack` names the channel; `isa_data` holds the byte (channels 0-3) or the word (5-7) read
+// from memory while `isa_dma_iow` is 1, and the card gives the byte or word for memory as `card_dout` while
+// `isa_dma_ior` is 1. The processor's own accesses are one byte at a time (machines/x86: the 80386's 16-bit and
+// 32-bit cycles are not described), so a card sees no 16-bit cycle of the processor's.
+//
+// Speaker: its cone follows the AND of counter 2's output and port B bit 1, heard as `level`, a sample every 432
+// ticks (44,191.9 a second): the share of those ticks in which the cone was pushed out, from 0 to 432 * 19 = 8208.
+
+component at_board {
+  in keys: u84;
+  in card_hit: u1;
+  in card_dout: u16;
+  in card_irq: u16;
+  in card_drq: u8;
+  out isa_addr: u20;
+  out isa_data: u16;
+  out isa_ior: u1;
+  out isa_iow: u1;
+  out isa_memr: u1;
+  out isa_memw: u1;
+  out isa_dack: u8;
+  out isa_dma_ior: u1;
+  out isa_dma_iow: u1;
+  out sample: u1;          // 1 in the tick that ends each span of 432 ticks: `level` holds that span's sample
+  out level: u16;
+  inst cpu: i386;
+  inst pic1: i8259;
+  inst pic2: i8259;
+  inst pit: i8253;
+  inst dma1: i8237;
+  inst dma2: i8237;
+  inst kbc: i8042;
+  inst keyboard: at_keyboard;
+  inst rtc: mc146818;
+  inst fdc: upd765(CLOCK = 19090908, DOR_READS = 1);
+
+  const CLOCK: u32 = 19090908;
+  const RAM: u32 = 16777216;
+  // The page register (its port's low 4 bits) of each channel.
+  const PAGE_OF: u4[8] = [7, 3, 1, 2, 15, 11, 9, 10];
+
+  mem ram: u8[RAM];
+  mem bios: u8[65536];
+  mem page: u8[16];
+  reg div: u4;             // the timer's clock is every 16th tick
+  reg port_b: u4;
+  reg refresh: u9;         // ticks since the last refresh
+  reg toggle: u1;          // port B bit 4
+  reg crystal: u32;        // the clock's crystal: 32,768 more of the 19,090,908ths of a tick at each tick
+  reg p92: u2;
+  reg fast_reset: u1;
+  reg span: u9;            // ticks into the speaker's current span of 432
+  reg pushed: u9;          // ticks of the current span in which the cone was pushed out
+  reg heard: u16;          // the last span's sample
+
+  fn in_range(p: u10, lo: u10, hi: u10) -> u1 {
+    return p >= lo && p <= hi;
+  }
+
+  // The processor's address as the A20 gate passes it.
+  fn gated(a: u32) -> u32 {
+    return kbc.a20 == 1 || p92[1] == 1 ? a : a & 0xFFEFFFFF;
+  }
+
+  fn is_ram(a: u32) -> u1 {
+    return a < 0xA0000 || (a >= 0x100000 && a < RAM);
+  }
+
+  // The channel a DMA controller acknowledges (0-3 of its own).
+  fn acked(dack: u4) -> u2 {
+    return dack[1] == 1 ? 1 : (dack[2] == 1 ? 2 : (dack[3] == 1 ? 3 : 0));
+  }
+
+  // The address of the DMA transfer in progress, and whether it is a word's (the second controller's).
+  fn dma_address() -> u24 {
+    let c1: u2 = acked(dma1.dack);
+    let c2: u3 = cat(1'b1, acked(dma2.dack));
+    return dma1.aen == 1 ? cat(page[PAGE_OF[c1]], dma1.addr) : cat(page[PAGE_OF[c2]][7:1], dma2.addr, 1'b0);
+  }
+
+  fn ram_byte(a: u24) -> u8 {
+    return is_ram(zext(a, 32)) == 1 ? ram[a] : 8'hFF;
+  }
+
+  comb {
+    let a: u32 = gated(cpu.addr);
+    let p: u10 = a[9:0];
+    let ior: u1 = cpu.rd == 1 && cpu.io == 1;
+    let iow: u1 = cpu.wr == 1 && cpu.io == 1;
+    let d: u8 = cpu.data;
+
+    let kbc_port: u1 = in_range(p, 0x60, 0x6F) && p[1:0] == 0;
+    let b_port: u1 = in_range(p, 0x60, 0x6F) && p[1:0] == 1;
+    let page_port: u1 = in_range(p, 0x80, 0x9F) && p != 0x92;
+    let dma2_port: u1 = in_range(p, 0xC0, 0xDF);
+
+    dma1.a = p[3:0];
+    dma1.rd = ior && p < 0x20;
+    dma1.wr = iow && p < 0x20;
+    dma1.din = d;
+    dma1.dreq = cat(card_drq[3], fdc.drq | card_drq[2], card_drq[1:0]);
+    dma1.hlda = dma2.dack[0];
+    dma2.a = p[4:1];
+    dma2.rd = ior && dma2_port;
+    dma2.wr = iow && dma2_port;
+    dma2.din = d;
+    dma2.dreq = cat(card_drq[7:5], dma1.hrq);
+    dma2.hlda = cpu.hlda;
+
+    pic1.a0 = p[0];
+    pic1.rd = ior && in_range(p, 0x20, 0x3F);
+    pic1.wr = iow && in_range(p, 0x20, 0x3F);
+    pic1.din = d;
+    pic1.inta = cpu.inta;
+    pic1.sp = 1;             // the master
+    pic1.cas_in = 0;
+    pic1.ir = cat(card_irq[7], fdc.irq | card_irq[6], card_irq[5:3], pic2.intr, kbc.irq, pit.outs[0]);
+    pic2.a0 = p[0];
+    pic2.rd = ior && in_range(p, 0xA0, 0xBF);
+    pic2.wr = iow && in_range(p, 0xA0, 0xBF);
+    pic2.din = d;
+    pic2.inta = cpu.inta;
+    pic2.sp = 0;             // the slave, on the master's IRQ 2
+    pic2.cas_in = pic1.cas_out;
+    pic2.ir = cat(card_irq[15:14], 1'b0, card_irq[12:10], card_irq[9] | card_irq[2], rtc.irq);
+
+    pit.a = p[1:0];
+    pit.rd = ior && in_range(p, 0x40, 0x5F);
+    pit.wr = iow && in_range(p, 0x40, 0x5F);
+    pit.din = d;
+    pit.clk = div == 0 ? 3'b111 : 3'b000;
+    pit.gate = cat(port_b[0], 2'b11);
+
+    kbc.a = p[2];
+    kbc.rd = ior && kbc_port;
+    kbc.wr = iow && kbc_port;
+    kbc.din = d;
+    kbc.inport = 0xB0;
+    kbc.kbd_in = keyboard.data;
+    kbc.kbd_ready = keyboard.ready;
+    keyboard.keys = keys;
+    keyboard.byte_in = kbc.kbd_out;
+    keyboard.send = kbc.kbd_send;
+    keyboard.take = kbc.kbd_take;
+
+    rtc.a = p[0];
+    rtc.rd = ior && in_range(p, 0x70, 0x7F);
+    rtc.wr = iow && in_range(p, 0x70, 0x7F);
+    rtc.din = d;
+    rtc.osc = crystal >= CLOCK - 32768;
+
+    // A DMA transfer: the byte or word at its address in memory.
+    let da: u24 = dma_address();
+    let dma_word: u16 = cat(ram_byte(da + 1), ram_byte(da));
+    let moving: u1 = dma1.aen == 1 || dma2.aen == 1;
+
+    fdc.a = p[2:0];
+    fdc.rd = ior && in_range(p, 0x3F0, 0x3F7);
+    fdc.wr = iow && in_range(p, 0x3F0, 0x3F7);
+    fdc.din = dma1.aen == 1 ? dma_word[7:0] : d;
+    fdc.dack = dma1.dack[2];
+    fdc.dma_wr = dma1.iow;
+    fdc.tc = dma1.tc;
+
+    isa_addr = a[19:0];
+    isa_data = moving == 1 ? (dma1.aen == 1 ? zext(dma_word[7:0], 16) : dma_word) : zext(d, 16);
+    isa_ior = ior;
+    isa_iow = iow;
+    isa_memr = cpu.rd == 1 && cpu.io == 0 && a < 0x100000;
+    isa_memw = cpu.wr == 1 && cpu.io == 0 && a < 0x100000;
+    isa_dack = cat(dma2.dack[3:1], 1'b0, dma1.dack[3], 1'b0, dma1.dack[1:0]);
+    isa_dma_ior = dma1.ior | dma2.ior;
+    isa_dma_iow = dma1.iow | dma2.iow;
+    sample = span == 431;
+    level = heard;
+
+    cpu.intr = pic1.intr;
+    cpu.nmi = 0;
+    cpu.hold = dma2.hrq;
+    cpu.reset = kbc.rc | fast_reset | cpu.shut;
+
+    let port_in: u8 = p < 0x20 ? dma1.dout : (in_range(p, 0x20, 0x3F) ? pic1.dout : (in_range(p, 0x40, 0x5F) ? pit.dout :
+      (kbc_port == 1 ? kbc.dout : (b_port == 1 ? cat(2'b00, pit.outs[2], toggle, port_b) :
+      (in_range(p, 0x70, 0x7F) ? rtc.dout : (p == 0x92 ? zext(p92, 8) : (page_port == 1 ? page[p[3:0]] :
+      (in_range(p, 0xA0, 0xBF) ? pic2.dout : (dma2_port == 1 ? dma2.dout : (in_range(p, 0x3F0, 0x3F7) ? fdc.dout :
+      (card_hit == 1 ? card_dout[7:0] : 8'hFF)))))))))));
+    let rom: u1 = (a >= 0xF0000 && a < 0x100000) || a >= 0xFFFF0000;
+    let mem_in: u8 = rom == 1 ? bios[a[15:0]] : (is_ram(a) == 1 ? ram[a[23:0]] : (card_hit == 1 && a < 0x100000 ? card_dout[7:0] : 8'hFF));
+    cpu.din = cpu.inta == 1 ? (pic1.drive == 1 ? pic1.dout : pic2.dout) : (cpu.io == 1 ? port_in : mem_in);
+  }
+
+  tick {
+    let a: u32 = gated(cpu.addr);
+    let p: u10 = a[9:0];
+    if cpu.wr == 1 && cpu.io == 0 && is_ram(a) == 1 {
+      ram[a[23:0]] = cpu.data;
+    }
+    // A DMA transfer to memory: the byte or word the device drives during its acknowledge.
+    let da: u24 = dma_address();
+    if dma1.memw == 1 && dma1.dack != 0 {
+      if is_ram(zext(da, 32)) == 1 {
+        ram[da] = dma1.dack[2] == 1 ? fdc.dout : card_dout[7:0];
+      }
+    }
+    if dma2.memw == 1 && dma2.dack[3:1] != 0 {
+      if is_ram(zext(da, 32)) == 1 {
+        ram[da] = card_dout[7:0];
+      }
+      if is_ram(zext(da + 1, 32)) == 1 {
+        ram[da + 1] = card_dout[15:8];
+      }
+    }
+    fast_reset = 0;
+    if cpu.wr == 1 && cpu.io == 1 {
+      if p == 0x92 {
+        fast_reset = cpu.data[0] == 1 && p92[0] == 0;
+        p92 = cpu.data[1:0];
+      } else if in_range(p, 0x80, 0x9F) {
+        page[p[3:0]] = cpu.data;
+      } else if in_range(p, 0x60, 0x6F) && p[1:0] == 1 {
+        port_b = cpu.data[3:0];
+      }
+    }
+    div = div + 1;
+    if refresh == 287 {
+      refresh = 0;
+      toggle = ~toggle;
+    } else {
+      refresh = refresh + 1;
+    }
+    crystal = crystal >= CLOCK - 32768 ? crystal - (CLOCK - 32768) : crystal + 32768;
+    let cone: u9 = pit.outs[2] == 1 && port_b[1] == 1 ? 1 : 0;
+    if span == 431 {
+      heard = zext(pushed + cone, 16) * 19;
+      pushed = 0;
+      span = 0;
+    } else {
+      pushed = pushed + cone;
+      span = span + 1;
+    }
+  }
+}
+
+// The PC with a Video Graphics Array, whose option ROM (at C0000h) the person supplies, an analog colour display, and
+// two floppy disk drives.
+component dos_pc {
+  in keys: u84;
+  inst board: at_board;
+  inst card: vga(CLOCK = 19090908);
+
+  host clock main(ticks = 19090908);
+  // The picture's size and its pixels' shape change with the mode: the card gives them in each frame (machines/vga).
+  host video screen(memory = card.screen, width = 640, height = 480, frame = card.frame, shown_width = card.columns,
+    shown_height = card.rows, pixel_shape = [card.across, card.down]);
+  host audio speaker(samples = 19090908, seconds = 432, strobe = board.sample, channels = [board.level]);
+  host media bios(memory = board.bios);
+  host media cmos(memory = board.rtc.ram);
+  host media video_bios(memory = card.rom);
+  host media drive_a(memory = board.fdc.disk0, optional = 1);
+  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
+  host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
+  host places keyboard83(input = keys, usages = xt_board.PLACES);
+  host places enhanced(input = keys, usages = xt_board.ENHANCED);
+  host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
+
+  comb {
+    board.keys = keys;
+    card.addr = board.isa_addr;
+    card.data = board.isa_data[7:0];
+    card.ior = board.isa_ior;
+    card.iow = board.isa_iow;
+    card.memr = board.isa_memr;
+    card.memw = board.isa_memw;
+    board.card_hit = card.hit;
+    board.card_dout = zext(card.dout, 16);
+    board.card_irq = 0;
+    board.card_drq = 0;
+  }
+}

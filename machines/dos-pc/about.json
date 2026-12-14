@@ -1,0 +1,43 @@
+{
+  "machine": "dos-pc",
+  "name": "DOS PCs with a 386, 486 or Pentium",
+  "summary": "The PCs on which DOS and its games of the 1990s ran, all built as IBM built the PC AT. Described so far: one with an 80386, two of each of the PC's DMA and interrupt controllers, the AT's keyboard controller and clock, 16 MiB of memory, and the 16-bit expansion bus.",
+  "partOf": [],
+  "parts": {
+    "dos_pc": {
+      "name": "The PC",
+      "about": "The system board with a Video Graphics Array card and two floppy drives.",
+      "members": {
+        "board": "System board",
+        "card": "Video Graphics Array"
+      }
+    },
+    "at_board": {
+      "name": "System board",
+      "about": "The 80386 and the chips of the PC AT's system board, wired as IBM wired them, with the memory and the BIOS ROM.",
+      "members": {
+        "cpu": "Processor",
+        "pic1": "First interrupt controller",
+        "pic2": "Second interrupt controller",
+        "pit": "Timer",
+        "dma1": "First DMA controller",
+        "dma2": "Second DMA controller",
+        "kbc": "Keyboard controller",
+        "keyboard": "Keyboard",
+        "rtc": "Clock and setup memory",
+        "fdc": "Floppy disk controller",
+        "ram": "Memory",
+        "bios": "BIOS ROM",
+        "page": "DMA page registers"
+      }
+    },
+    "at_keyboard": {
+      "name": "Keyboard",
+      "about": "The PC AT's keyboard: the codes of its keys, and its answers to the controller's commands.",
+      "members": {
+        "queue": "Bytes waiting"
+      }
+    }
+  },
+  "games": []
+}

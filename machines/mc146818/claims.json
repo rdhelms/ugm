@@ -1,0 +1,52 @@
+{
+  "machine": "mc146818",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-mc146818",
+      "subject": "mc146818",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 29 runs of checks/mc146818-mame.ts (every byte written and read back, at addresses that reach the 64 bytes again; updates through the end of a century in BCD and 24 hours; noon and midnight in 12 hours; the ends of months, of February in years divisible by 4 and not, and of a week, in binary; binary and 12 hours; SET stopping the updates and clearing UIE, and the update-ended flag and its interrupt; the alarm with bytes equal and with their top two bits set, and its interrupt; the divider chain held in reset and started again; the periodic flag at each of the 15 rates, with its interrupt enabled and not; and six runs of random use) give the same byte for every read and the same IRQ line for every reading of it as MAME's mc146818_device gives for them, with the 32.768 kHz crystal's cycles as the time line. The runs keep to what Motorola's data sheet defines, as checks/mc146818-mame.ts states and checks: register A is written only to start the divider chain from reset, hold it in reset, or with its value; while an update is in progress nothing is written and nothing but register A is read, and register A is not read at the moment an update ends (the data sheet's 1984 us is 65.01 cycles of the crystal); register C and the IRQ line are read, and the chain is held in reset, only outside the phases from a quarter to three quarters of the periodic flag's period, where the data sheet gives no phase and MAME's differs from the description's; the time is written only with valid values. Not compared: the dividers for other crystals and the test modes, daylight saving time and the square wave output, which the description does not describe. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's MC146818 (src/devices/machine/mc146818.cpp), driven by test/mc146818-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/mc146818.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's mc146818.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/mc146818.cpp"
+        }
+      },
+      "check": "mc146818-mame",
+      "expect": {
+        "unit": "run",
+        "total": 29,
+        "passing": 29
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "mc146818",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mc146818 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mc146818 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mc146818).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "mc146818-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -5,7 +5,7 @@
 // Source: IBM's VGA documentation as the IBM Personal System/2 Hardware Interface Technical Reference describes the
 // Video Graphics Array (registers and their bits, the DAC, the memory maps, chain 4, and the address modes of the CRT
 // controller); register by register, its content is also in FreeVGA (Joshua Neal, 1998). One tick is one clock of the
-// IBM PC's processor (4.77 MHz).
+// IBM PC's processor (4.77 MHz), or of the bus whose clock CLOCK gives (ticks a second).
 //
 // The slot: `addr`, `data` and the strobes `ior`, `iow`, `memr`, `memw` are the bus's; `hit` says that the card
 // answers the access on the bus, with `dout`. Ports (colour addresses only): 3C0h the attribute controller (index
@@ -35,7 +35,8 @@
 // plus 2 lines, the first `vertical display end` (register 12h and bits 1 and 6 of register 7) plus 1 of them
 // shown; vertical retrace begins at the line of registers 10h and 7 (bits 2, 7) and lasts until the line whose low 4
 // bits are register 11h's. Each tick moves the beam on by the dot clock's rate in kHz (25,175 or 28,322) in units of
-// 1/4,773 of a dot, which takes the processor's clock as 4.773 MHz (it is 4.7727 MHz). While the sequencer is held
+// 1/KHZ of a dot, KHZ being the bus's ticks in a millisecond (CLOCK, its ticks a second, by default the IBM PC's 4.77
+// MHz, divided by 1,000 and rounded: 4,773 for the PC). While the sequencer is held
 // in reset (sequencer register 0 bits 1..0 not both set), the card shows nothing and gives no frame.
 //
 // The picture: each shown line is drawn whole at its start, from the planes and registers as they are then. The CRT
@@ -80,7 +81,10 @@
 // horizontal panning in 256 colours, the count-by-2 and count-by-4 modes, the light pen, input status 0's switch sense,
 // and the time a line's change takes inside a line.
 
-component vga {
+component vga(CLOCK: u32 = 4772727) {
+  // The bus's ticks in a millisecond, rounded: the unit of the beam's position is 1/KHZ of a dot.
+  const KHZ: u32 = (CLOCK + 500) / 1000;
+
   in addr: u20;
   in data: u8;
   in ior: u1;
@@ -118,7 +122,7 @@ component vga {
   reg dac_rstep: u2;       // and that 3C9h reads next
   reg dac_held: u12;       // red and green written, waiting for blue
   reg dac_reading: u1;     // 3C7h was written last: the DAC's state reads 3
-  reg phase: u32;          // the line's dots so far, in units of 1/4,773 of a dot
+  reg phase: u32;          // the line's dots so far, in units of 1/KHZ of a dot
   reg begun: u1;           // this tick is a line's first
   reg row_ma: u16;         // the CRT controller's address of the next line's row
   reg row_scan: u5;        // and its row scan
@@ -189,12 +193,12 @@ component vga {
   fn char_dots() -> u4 {
     return seq[1][0] == 1 ? 8 : 9;
   }
-  // The whole line, and its shown part, in units of 1/4,773 of a dot.
+  // The whole line, and its shown part, in units of 1/KHZ of a dot.
   fn line_length() -> u32 {
-    return (zext(crtc[0], 32) + 5) * zext(char_dots(), 32) * (seq[1][3] == 1 ? 2 : 1) * 4773;
+    return (zext(crtc[0], 32) + 5) * zext(char_dots(), 32) * (seq[1][3] == 1 ? 2 : 1) * KHZ;
   }
   fn shown_length() -> u32 {
-    return (zext(crtc[1], 32) + 1) * zext(char_dots(), 32) * (seq[1][3] == 1 ? 2 : 1) * 4773;
+    return (zext(crtc[1], 32) + 1) * zext(char_dots(), 32) * (seq[1][3] == 1 ? 2 : 1) * KHZ;
   }
   fn in_retrace() -> u1 {
     let start: u10 = retrace_start();

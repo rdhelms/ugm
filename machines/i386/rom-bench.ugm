@@ -12,6 +12,7 @@ component i386_rom_bench {
     cpu.intr = 0;
     cpu.nmi = 0;
     cpu.hold = 0;
+    cpu.reset = 0;
     let a: u32 = cpu.addr;
     let low: u1 = a[31:20] == 0;
     let in_rom: u1 = (low == 1 && a[19:17] == 7) || a[31:17] == 0x7FFF;

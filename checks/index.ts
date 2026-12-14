@@ -44,6 +44,8 @@ import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachin
 import { sn76489Mame } from './sn76489-mame.ts';
 import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
+import { mc146818Mame } from './mc146818-mame.ts';
+import { dosPcRombiosPost, i8042Rombios } from './dos-pc-rombios.ts';
 import { upd765Mame } from './upd765-mame.ts';
 import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
@@ -58,6 +60,7 @@ export const CHECKS: Check[] = [
   ay38910Mame,
   ym2149Mame,
   i8237Mame,
+  mc146818Mame,
   upd765Mame,
   serialmouseMame,
   ataMame,
@@ -93,6 +96,8 @@ export const CHECKS: Check[] = [
   ym2612YmfmWasm,
   i8253Arduino,
   ibmpcGlabiosPost,
+  dosPcRombiosPost,
+  i8042Rombios,
   ns16450Uart16750,
   i8255Htl8255,
   i8259Htl8259,

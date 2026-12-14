@@ -1,0 +1,51 @@
+{
+  "machine": "dos-pc",
+  "original": false,
+  "claims": [
+    {
+      "id": "rombios-post-boots",
+      "subject": "dos_pc",
+      "statement": "On the compiled tier, the PC with a VGA runs the power-on self-test of the Bochs project's legacy ROM BIOS (BIOS-bochs-legacy of Bochs 2.8, pinned by SHA-256), with UGM's own VGA BIOS and the setup memory of checks/dos-pc-rombios.ts, to its end: within 2 seconds of the machine's time it loads and runs the boot sector of the disk in drive A without a panic (the BIOS halts with a panic when its tests of the keyboard controller and the keyboard, or its floppy disk driver, fail), and reports booting from 0000:7C00. In that boot sector the BIOS's INT 15h gives the 15,360 KiB above 1 MiB (AH = 88h and AX = E801h) and copies 512 bytes to 2 MiB and back through its protected mode (AH = 87h); the A20 gate closes and opens through port 92h (INT 15h AX = 2400h and 2401h) and through the 8042's output port, a write at FFFF:0530h reaching 0000:0520h exactly while it is closed; and the processor is reset by the 8042's command FEh, by a triple fault, and by port 92h's bit 0, after each of which the BIOS resumes through 0040:0067h as CMOS byte 0Fh asks. These outcomes judge only what the BIOS's code and the boot sector require of the machine, not every behaviour of its chips.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The Bochs project's legacy ROM BIOS (rombios, BIOS-bochs-legacy) at Bochs's release 2.8, its power-on self-test",
+        "url": "https://github.com/bochs-emu/Bochs/blob/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/rombios.c",
+        "revision": "9177c93e4e69a5c9408a1393766f882ed1313ab3",
+        "licence": "LGPL-2.0-or-later",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/bochs-emu/Bochs/blob/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/rombios.c"
+        }
+      },
+      "check": "dos-pc-rombios-post",
+      "expect": {
+        "unit": "outcome",
+        "total": 11,
+        "passing": 11
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "dos_pc",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), dos_pc runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that dos_pc uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs dos_pc). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "dos-pc-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -2,12 +2,13 @@
 // double-density drives: the IBM PC XT's floppy disks.
 //
 // Source: the NEC uPD765A data sheet and the IBM PC XT Technical Reference (the diskette adapter). One tick is one
-// clock of the processor (4.77 MHz). Each drive holds a disk image of 80 cylinders, 2 heads and 9 sectors of 512
+// clock of the processor: CLOCK ticks a second, by default the IBM PC's 4.77 MHz. Each drive holds a disk image of 80 cylinders, 2 heads and 9 sectors of 512
 // bytes (720 KiB); an image of 40 cylinders (360 KiB) is its first half. The bytes of cylinder c, head h, sector s
 // are at ((c * 2 + h) * 9 + s - 1) * 512 of the drive's image.
 //
 // Ports, at 3F0h + `a`: 3F2h the digital output register (write: bits 1..0 the drive, bit 2 0 holds the controller
-// in reset, bit 3 enables DMA and the interrupt, bits 7..4 the motors); 3F4h the main status register (bit 7 RQM:
+// in reset, bit 3 enables DMA and the interrupt, bits 7..4 the motors; with DOR_READS 1 it reads back, as the
+// Intel 82077AA's of later PCs does, otherwise it reads FFh, as the PC's adapter's); 3F4h the main status register (bit 7 RQM:
 // ready for a byte; bit 6 DIO: the byte goes to the processor; bit 4 CB: a command is in progress; bits 1..0 the
 // drives seeking); 3F5h the data register. The controller acts on the rise of `wr` and as `rd` falls.
 //
@@ -16,9 +17,9 @@
 // TRACK, 0Fh SEEK; SPECIFY, SENSE DRIVE STATUS, RECALIBRATE, SENSE INTERRUPT STATUS and SEEK only with bits 7..5 0.
 // Any other first byte is invalid: its result is ST0 = 80h. Data moves by DMA: `drq` asks for a transfer of the
 // next byte; during `dack` the controller drives the byte read on `dout`, or takes the byte written from `din` while
-// `dma_wr` is 1; each byte is done as `dack` falls, and the next is asked for 153 ticks after (32 us, a double-density
-// disk's rate). `tc` (the DMA's terminal count), seen during `dack`, ends a transfer at the end of its sector: no
-// more bytes are asked for, and a write fills the rest of the sector with 0. Seeking takes 4,772 ticks (1 ms) a
+// `dma_wr` is 1; each byte is done as `dack` falls, and the next is asked for 32 us after (BYTE_TICKS: 153 ticks at
+// 4.77 MHz; a double-density disk's rate). `tc` (the DMA's terminal count), seen during `dack`, ends a transfer at the end of its sector: no
+// more bytes are asked for, and a write fills the rest of the sector with 0. Seeking takes 1 ms (STEP_TICKS) a
 // cylinder. When a seek, a recalibration, or the end of a reset is done, or a command reaches its result
 // phase, the controller asks for an interrupt (`irq`, with DMA and interrupt enabled) until SENSE INTERRUPT STATUS or
 // the reading of the result. After a reset it holds a ready change of each of the four drives (ST0 C0h to C3h), each
@@ -28,7 +29,7 @@
 // protection, disks other than double density (and the data rate register of later machines), and the head's load
 // and settle times.
 
-component upd765 {
+component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
   in a: u3;
   in rd: u1;
   in wr: u1;
@@ -41,8 +42,8 @@ component upd765 {
   out irq: u1;
 
   const SECTOR_BYTES: u32 = 512;
-  const BYTE_TICKS: u16 = 153;
-  const STEP_TICKS: u16 = 4772;
+  const BYTE_TICKS: u16 = ((CLOCK * 32 + 500000) / 1000000)[15:0]; // 32 us, rounded
+  const STEP_TICKS: u16 = (CLOCK / 1000)[15:0];                     // 1 ms
   const IMAGE: u32 = 737280;
 
   // Phases.
@@ -108,7 +109,8 @@ component upd765 {
     let cb: u1 = phase != IDLE;
     let msr: u8 = cat(rqm, dio, 1'b0, cb, 2'b00, seeking[1], seeking[0]);
     let at: u32 = offset(xc, xh, xr, xi);
-    dout = dack == 1 ? disk_byte(xd, at) : (a == 4 ? msr : (a == 5 && phase == RESULT ? res[ires] : 8'hFF));
+    dout = dack == 1 ? disk_byte(xd, at) : (a == 4 ? msr : (a == 5 && phase == RESULT ? res[ires] :
+      (a == 2 && DOR_READS == 1 ? dor : 8'hFF)));
   }
 
   // The command that a first byte names (bits 4..0), or 0 if it names none: SPECIFY, SENSE DRIVE STATUS,

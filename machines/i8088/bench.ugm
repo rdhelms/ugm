@@ -12,6 +12,7 @@ component i8088_bench {
     cpu.intr = intr;
     cpu.nmi = nmi;
     cpu.hold = 0;
+    cpu.reset = 0;
     cpu.din = cpu.inta == 1 ? vector : (cpu.io == 1 ? 8'hFF : ram[cpu.addr]);
   }
 

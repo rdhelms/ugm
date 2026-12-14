@@ -193,6 +193,7 @@ component xt_board {
     cpu.intr = pic.intr;
     cpu.nmi = 0;
     cpu.hold = dma.hrq;
+    cpu.reset = 0;
 
     let port_in: u8 = p < 0x20 ? dma.dout : (in_range(p, 0x20, 0x3F) ? pic.dout : (in_range(p, 0x40, 0x5F) ? pit.dout :
       (in_range(p, 0x60, 0x7F) ? ppi.dout : (in_range(p, 0x3F0, 0x3F7) ? fdc.dout : (card_hit == 1 ? card_dout : 8'hFF)))));

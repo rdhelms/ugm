@@ -51,15 +51,17 @@
 // permission map; virtual-8086 mode (EFLAGS' VM set); paging (CR0's PG set), with two levels of page tables, their
 // accessed and dirty bits, page faults with CR2, and a TLB; the system instructions (LGDT, LIDT, LLDT, LTR, SGDT,
 // SIDT, SLDT, STR, LMSW, SMSW, LAR, LSL, VERR, VERW, ARPL, CLTS, and MOV to and from the control, debug and test
-// registers); and CR0's TS and EM, by which WAIT and the escape instructions raise fault 7. Not described yet: the
-// coprocessor, the debug registers' breakpoints (they are held, and act on nothing), the T bit of a TSS, the limit of
-// 15 bytes on an instruction's length, and the order of the 80386's own bus cycles.
+// registers); and CR0's TS and EM, by which WAIT and the escape instructions raise fault 7. A fault while a double
+// fault is delivered shuts the processor down (`shut`) until `reset`, which starts it as at power-on (power_on). Not
+// described yet: the coprocessor, the debug registers' breakpoints (they are held, and act on nothing), the T bit of a
+// TSS, the limit of 15 bytes on an instruction's length, and the order of the 80386's own bus cycles.
 
 component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   in din: u8;          // the byte that memory, a port or the interrupting device drives in T3 of a read
   in intr: u1;         // a maskable interrupt is requested (level)
   in nmi: u1;          // a rise is a non-maskable interrupt
   in hold: u1;         // another bus master asks for the bus
+  in reset: u1;        // while 1 the processor is held in reset; as it falls, the processor starts as at power-on
   out addr: u(ADDR);
   out data: u8;
   out rd: u1;
@@ -67,6 +69,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   out io: u1;          // the access is to a port
   out inta: u1;        // an interrupt acknowledge cycle (T2, T3)
   out hlda: u1;        // the bus is given to the master that asked with `hold`
+  out shut: u1;        // the processor is shut down (generation 3's shutdown cycle, which a board decodes)
   out done: u1;
 
   // The width of the general registers, of IP and of the flags; the segment registers; the bits that number them.
@@ -325,6 +328,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     io = bk == IOR || bk == IOW;
     inta = active && bk == INTA;
     hlda = hold == 1 && bt == 0;
+    shut = shutdown;
     done = fin;
   }
 
@@ -2147,7 +2151,9 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   }
 
   // The interrupt sequence of `vec`, as INT, INTO, INT 3, a divide error and a fault run it.
-  // In real mode, the vector's 4 bytes at IDTR's base plus 4 times it; in protected mode, pint_step.
+  // In real mode, the vector's 4 bytes at IDTR's base plus 4 times it; in protected mode, pint_step. On generation 3
+  // a real-mode vector whose 4 bytes are not all within IDTR's limit is fault 8 ("interrupt table limit too small",
+  // the 80386 manual's table of real-mode exceptions), and fault 8's own, a shutdown.
   proc int_step() {
     let at: u(W) = (idt_base + (zext(vec, 32) << 2))[W - 1:0];
     if st == INT0 {
@@ -2155,6 +2161,10 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
       dvec = vec;
       if pm() == 1 {
         st = PINT0;
+        return;
+      }
+      if GEN == 3 && (zext(vec, 32) << 2) + 3 > zext(idt_lim, 32) {
+        fault(8);
         return;
       }
       bus(MEMR, NOSEG, at, 2, 0, INT0 + 1);
@@ -3708,7 +3718,63 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     }
   }
 
+  // RESET: the state that power-on gives, but for the general registers, the debug and test registers, CR2, CR3 and
+  // the GDT's register, which keep their values (the 80386 leaves them undefined, but for DX, which holds its
+  // identification; the identification is not described). The bus cycle in progress is abandoned, the queue emptied,
+  // the TLB cleared, and every pending interrupt and fault forgotten.
+  proc power_on() {
+    for i: u4 in 0..NDESC {
+      sr[i[2:0]] = RESET_SEGMENTS[i[2:0]];
+      sbase[i[2:0]] = RESET_BASES[i[2:0]];
+      slim[i[2:0]] = RESET_LIMITS[i[2:0]];
+      sacc[i[2:0]] = RESET_ATTRS[i[2:0]];
+    }
+    for i: u6 in 0..32 {
+      tlb_tag[i[4:0]] = 0;
+    }
+    cpl = 0;
+    cr0 = CR0_ONES | 0x10;
+    idt_base = 0;
+    idt_lim = 0x03FF;
+    wk = 0;
+    pf_fault = 0;
+    delivering = 0;
+    shutdown = 0;
+    soft = 0;
+    has_err = 0;
+    dvecf = 13;
+    ext_ev = 0;
+    ip = RESET_IP;
+    flags = FIXED_ONES;
+    qh = 0;
+    qn = 0;
+    pf = RESET_IP;
+    pf_ok = 0;
+    bt = 0;
+    rq = 0;
+    wprobe = 0;
+    es = OPCODE;
+    st = 0;
+    seg_ov = 0;
+    rep = 0;
+    ext = 0;
+    o32 = 0;
+    a32 = 0;
+    lock = 0;
+    len = 0;
+    fin = 0;
+    tf_start = 0;
+    trap = 0;
+    inhibit = 0;
+    nmi_pending = 0;
+    nmi_last = nmi;
+  }
+
   tick {
+    if reset == 1 {
+      power_on();
+      return;
+    }
     fin = 0;
     if nmi == 1 && nmi_last == 0 {
       nmi_pending = 1;
