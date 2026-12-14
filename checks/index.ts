@@ -34,6 +34,7 @@ import { i8255Htl8255 } from './i8255-htl8255.ts';
 import { i8259Htl8259 } from './i8259-htl8259.ts';
 import { tiaSim2600 } from './tia-sim2600.ts';
 import { atari2600Sim2600 } from './atari2600-sim2600.ts';
+import { atari2600Sim2600Reads } from './atari2600-sim2600-reads.ts';
 import { dpcMame, vcsCartridgeMame } from './vcs-cartridge-mame.ts';
 import { mos6532Mame } from './mos6532-mame.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
@@ -91,6 +92,6 @@ export const CHECKS: Check[] = [
   ns16450Uart16750,
   i8255Htl8255,
   i8259Htl8259,
-  tiaSim2600, atari2600Sim2600, vcsCartridgeMame, dpcMame, mos6532Mame,
+  tiaSim2600, atari2600Sim2600, atari2600Sim2600Reads, vcsCartridgeMame, dpcMame, mos6532Mame,
   ...MACHINE_TIERS,
 ];
