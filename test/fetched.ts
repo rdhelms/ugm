@@ -1,0 +1,70 @@
+// Third-party data files that checks fetch at test time, each pinned by SHA-256, which the project never holds or
+// serves, whole or in part: test/provenance.test.ts holds every tracked file to that, and test/legal.test.ts every
+// file of the built site. A file joins NEVER_HELD when a check fetches it; the checks that fetch it take its pin from
+// here.
+
+import assert from 'node:assert/strict';
+import { sha256 } from '../src/sha256.ts';
+import { nodeEnv } from './corpus.ts';
+
+// name: what the file is; licence: the terms under which its publisher publishes it.
+export type Fetched = { name: string; url: string; sha256: string; licence: string };
+
+const SIM2600 = 'https://raw.githubusercontent.com/gregjames/Sim2600/af3bc453e253172503967ffb826377517b95a62a';
+
+// Sim2600's netlists of the 6502 and the TIA, which test/sim2600-console.test.ts runs. Sim2600's repository publishes
+// them under CC0-1.0 (its LICENSE.md; its code's notice is MIT). They derive from the Visual 6502 project's extraction
+// from die photographs.
+export const SIM2600_NETLISTS: Fetched[] = [
+  { name: "Sim2600's netlist of the 6502", url: `${SIM2600}/chips/net_6502.pkl`, sha256: '748c2fc76c6a56fce6744aea70353b9c81a852f7717e5e38e99dc8e33bd04059', licence: 'CC0-1.0' },
+  { name: "Sim2600's netlist of the TIA", url: `${SIM2600}/chips/net_TIA.pkl`, sha256: '4dbf4f66c07119f3d2b7f1f1d444e4733fa117b34d46a0094b8925236350864f', licence: 'CC0-1.0' },
+];
+
+export const NEVER_HELD: Fetched[] = [...SIM2600_NETLISTS];
+
+// The file's bytes, fetched (or read from .cache) and held to its pin.
+export async function fetched(f: Fetched): Promise<Uint8Array> {
+  const bytes = await nodeEnv.fetch(f.url);
+  assert.equal(sha256(bytes), f.sha256, `${f.name} (${f.url}) is not the file pinned`);
+  return bytes;
+}
+
+// A held part is a run of WINDOW + STEP - 1 bytes or more that a file has in common with a fetched file: every such
+// run holds one of the fetched file's windows of WINDOW bytes that start at a multiple of STEP.
+export const WINDOW = 256;
+const STEP = 64;
+
+// The rolling hash of a window: the sum of b[i] * 31^(WINDOW-1-i), modulo 2^32.
+const TOP = (() => { let p = 1; for (let i = 0; i < WINDOW - 1; i++) p = Math.imul(p, 31); return p >>> 0; })();
+function windowHash(b: Uint8Array, at: number): number {
+  let h = 0;
+  for (let i = 0; i < WINDOW; i++) h = (Math.imul(h, 31) + b[at + i]) >>> 0;
+  return h;
+}
+
+// An index of the windows of some fetched files, and the test of whether bytes hold any of them.
+export function partIndex(files: { name: string; bytes: Uint8Array }[]): (bytes: Uint8Array) => string | null {
+  const index = new Map<number, { name: string; bytes: Uint8Array; at: number }[]>();
+  for (const f of files) {
+    for (let at = 0; at + WINDOW <= f.bytes.length; at += STEP) {
+      const h = windowHash(f.bytes, at);
+      const list = index.get(h) ?? [];
+      list.push({ ...f, at });
+      index.set(h, list);
+    }
+  }
+  const same = (a: Uint8Array, i: number, b: Uint8Array, j: number) => { for (let k = 0; k < WINDOW; k++) if (a[i + k] !== b[j + k]) return false; return true; };
+  return (bytes) => {
+    if (bytes.length < WINDOW) return null;
+    let h = windowHash(bytes, 0);
+    for (let at = 0; ; at++) {
+      for (const w of index.get(h) ?? []) if (same(bytes, at, w.bytes, w.at)) return `${w.name}'s bytes ${w.at} to ${w.at + WINDOW - 1}`;
+      if (at + WINDOW >= bytes.length) return null;
+      h = (Math.imul(h - Math.imul(bytes[at], TOP), 31) + bytes[at + WINDOW]) >>> 0;
+    }
+  };
+}
+
+// The index of NEVER_HELD's files, fetched once.
+let made: Promise<(bytes: Uint8Array) => string | null> | null = null;
+export const neverHeldIndex = () => (made ??= Promise.all(NEVER_HELD.map(async (f) => ({ name: f.name, bytes: await fetched(f) }))).then(partIndex));

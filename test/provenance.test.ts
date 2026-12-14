@@ -17,6 +17,9 @@
 // - No tracked file outside licences/ carries the notice by which a source file of third-party code states its
 //   licence (NOTICE: an SPDX licence identifier, the GNU licences' notice, or a project's statement that the file is part
 //   of it). UGM's own files state their licence once, in LICENSE-MIT and LICENSE-APACHE.
+// - No tracked file holds a part of a third-party data file that a check fetches and the project never holds
+//   (NEVER_HELD, test/fetched.ts), such as Sim2600's netlists: those are text, and a part of one, or a copy changed
+//   anywhere, has another hash.
 // - Where this host holds a person's own copies (UGM_OWN_COPIES), no tracked file has the content of any file in them.
 
 import { test } from './part.ts';
@@ -30,6 +33,7 @@ import { elaborate } from '../src/index.ts';
 import { machineSources, root, sources } from './load.ts';
 import { sha256 } from '../src/sha256.ts';
 import { ownCopyDirs } from './corpus.ts';
+import { NEVER_HELD, neverHeldIndex, partIndex, WINDOW } from './fetched.ts';
 
 const DESCRIPTION_FILES = (f: string) => f.endsWith('.ugm') || f === 'claims.json' || f === 'runs.json' || f === 'lenses.json' || f === 'about.json' || f === 'setups.json';
 
@@ -173,4 +177,28 @@ test('the rule of third-party files rejects a file named by its hash, a licence 
     `test/vga.c carries a third-party source file's licence notice (${GNU})`,
     'test/QUIZ.QA is a file of a person\'s own copy',
   ]);
+});
+
+test('the repository holds no part of a file that checks fetch and the project never holds (NEVER_HELD)', async () => {
+  const held = await neverHeldIndex();
+  const named = new Set(tracked().filter((f) => !isLicenceText(f)).flatMap((f) => (isText(readFileSync(join(root, f))) ? namedHashes(readFileSync(join(root, f), 'utf8')) : [])));
+  // Each is named by its hash, so the rule of third-party files keeps out a whole copy too.
+  for (const f of NEVER_HELD) assert.ok(named.has(f.sha256), `${f.name} is not named by its SHA-256 in a tracked file`);
+  const found = tracked().flatMap((f) => { const part = held(readFileSync(join(root, f))); return part ? [`${f} holds ${part}`] : []; });
+  assert.deepEqual(found, []);
+});
+
+test('the rule of never-held files finds a part of one anywhere in a file, and nothing in a file that shares less', () => {
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const net = enc(Array.from({ length: 400 }, (_, i) => `(lp${i}\nI${(i * 7919) % 1000}\n`).join(''));
+  const held = partIndex([{ name: 'net', bytes: net }]);
+  const part = (from: number, length: number) => net.subarray(from, from + length);
+  const within = (inner: Uint8Array) => Uint8Array.from([...enc('# code before\n'), ...inner, ...enc('\n# code after\n')]);
+  for (const from of [0, 1, 63, 1000, net.length - WINDOW - 63]) assert.match(held(within(part(from, WINDOW + 63))) ?? '', /^net's bytes/, `a part from ${from}`);
+  assert.match(held(net) ?? '', /^net's bytes 0 to/);
+  assert.equal(held(within(part(5, WINDOW - 1))), null);
+  const changed = Uint8Array.from(net);
+  for (let i = 100; i < changed.length; i += 200) changed[i] ^= 1;
+  assert.equal(held(changed), null);
+  assert.equal(held(enc('short')), null);
 });

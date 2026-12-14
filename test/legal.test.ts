@@ -19,6 +19,7 @@ import { APP, declaredPolicy, SCRIPTED, scriptedPolicy, sitePages, staticPolicy 
 import { REPOSITORY } from '../web/issues.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
 import { root } from './load.ts';
+import { neverHeldIndex } from './fetched.ts';
 
 const dist = join(root, 'dist');
 const MAX_BYTES = 512 * 1024;
@@ -121,6 +122,12 @@ test('the built site holds exactly the files built from the repository, and the 
   // machines.js is exempt: it equals the module built from the repository, whose files the check above admits; and
   // so are the served files, each of which the check above holds to the file pinned or the module of its bytes.
   const found = files(dist).filter((f) => relative(dist, f) !== MACHINES && !isServed(f)).flatMap((f) => fileConcerns(dist, f));
+  assert.deepEqual(found, []);
+});
+
+test('the built site holds no part of a file that checks fetch and the project never holds (NEVER_HELD, test/fetched.ts)', async () => {
+  const held = await neverHeldIndex();
+  const found = files(dist).flatMap((f) => { const part = held(readFileSync(f)); return part ? [`${relative(dist, f)} holds ${part}`] : []; });
   assert.deepEqual(found, []);
 });
 

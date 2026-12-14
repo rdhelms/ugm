@@ -16,11 +16,12 @@ import { sha256 } from '../src/index.ts';
 import { CARTRIDGES, SIM2600_SEEN, cartridge, recordDigest } from '../checks/atari2600-sim2600-reads.ts';
 import { REVISION, parseTrace } from '../checks/tia-sim2600.ts';
 import { nodeEnv } from './corpus.ts';
+import { fetched, SIM2600_NETLISTS } from './fetched.ts';
 import { root } from './load.ts';
 
 export const SIM2600_REVISION = 'af3bc453e253172503967ffb826377517b95a62a';
 
-// The files of Sim2600 that its console imports and opens, by SHA-256.
+// The files of Sim2600 that its console imports, by SHA-256. The netlists it opens are SIM2600_NETLISTS (test/fetched.ts).
 const SIM2600_FILES: [string, string][] = [
   ['sim2600Console.py', '3e38459feb140a36f9841536ee6b02751262a4eb09a2083b3260eefe2cb4f3e4'],
   ['sim6502.py', '213f27b8cdb0725e3ed0f3066fa19dd54ca7e88473f2edbeb15dd8b5804449e7'],
@@ -31,8 +32,6 @@ const SIM2600_FILES: [string, string][] = [
   ['circuitSimulatorUsingLists.py', '80ca649f8ddc13fe2c6b63595746c51bf38b946fe8c8d02ce69af9f13be53a70'],
   ['nmosFet.py', '62e9973cb9717c8b879bdaafcd720f7dce2cebefe12c3c304c8ca7290ca656c5'],
   ['wire.py', '885bc4c788bccfa487ffd701005fb1b5153b7a2c5cc08aaf3e7974cd9bef43e6'],
-  ['chips/net_6502.pkl', '748c2fc76c6a56fce6744aea70353b9c81a852f7717e5e38e99dc8e33bd04059'],
-  ['chips/net_TIA.pkl', '4dbf4f66c07119f3d2b7f1f1d444e4733fa117b34d46a0094b8925236350864f'],
 ];
 
 // tia-fpga's patches, in the order they apply.
@@ -56,6 +55,8 @@ function sim2600(): Promise<string | null> {
       assert.equal(sha256(bytes), hash, `Sim2600's ${path} at the revision this check was written for`);
       writeFileSync(join(part, path), bytes);
     }
+    for (const f of SIM2600_NETLISTS) assert.ok(f.url.includes(`/gregjames/Sim2600/${SIM2600_REVISION}/chips/`), f.url);
+    for (const f of SIM2600_NETLISTS) writeFileSync(join(part, 'chips', f.url.slice(f.url.lastIndexOf('/') + 1)), await fetched(f));
     for (const [path, hash] of PATCHES) {
       const bytes = await nodeEnv.fetch(`https://raw.githubusercontent.com/lrrosa/tia-fpga/${REVISION}/${path}`);
       assert.equal(sha256(bytes), hash, `tia-fpga's ${path} at the revision this check was written for`);
