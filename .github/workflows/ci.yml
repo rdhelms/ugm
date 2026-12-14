@@ -115,8 +115,25 @@ jobs:
       - *checkout
       - *setup-node
       - run: npm ci
+      # Chromium and the system packages it needs. Those packages all come from Ubuntu's archive, so every apt source
+      # of the runner image that names a host outside ubuntu.com is set aside first, and an outage of such a host cannot
+      # fail the install. An outage of Ubuntu's archive or of Playwright's download host is retried with backoff, 4
+      # attempts in all; if the last attempt fails, the step fails.
       - &browser
-        run: npx playwright-core install --with-deps chromium
+        run: |
+          mkdir -p "$RUNNER_TEMP/apt-aside"
+          for f in /etc/apt/sources.list.d/*; do
+            [ -f "$f" ] || continue
+            if grep -Eo '[a-z]+://[^/[:space:]]+' "$f" | grep -Ev '://([a-z0-9-]+\.)*ubuntu\.com$' > /dev/null; then
+              echo "::notice::Setting aside $f, which names a host outside ubuntu.com."
+              sudo mv "$f" "$RUNNER_TEMP/apt-aside/"
+            fi
+          done
+          for attempt in 1 2 3 4; do
+            if npx playwright-core install --with-deps chromium; then exit 0; fi
+            if [ "$attempt" -lt 4 ]; then echo "::warning::Browser install attempt $attempt failed; retrying."; sleep $((attempt * 30)); fi
+          done
+          exit 1
       - *corpus-restore
       # The store of kept runs, which every job that reruns checks shares (the corpus job says how it grows).
       - &kept-restore
