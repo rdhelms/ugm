@@ -33,15 +33,28 @@
 //   The program takes INT in interrupt mode 1 (wiring.ts): the frame interrupt in stage 1; in stage 2 the line
 //   interrupt with register 10 = 0x2F, from line 0xC1, the INT handler recording the V counter first; in stage 3
 //   the same with register 10 = 0xC0; in stage 4 the line interrupt held and lowered, and disabled. The run notes
-//   the tick of each rise of INT with its stage. Not judged: the NMI that PAUSE gives, and the byte that the processor
-//   reads when it acknowledges an interrupt.
+//   the tick of each rise of INT with its stage;
+// - PAUSE (the Master System): one NMI when it is pressed, none while it is held and none when it is let go, as
+//   Charles MacDonald's "Sega Master System Technical Information" (2002, prose from his work on the console, with no
+//   stated licence, cited and not copied: https://www.smspower.org/uploads/Development/smstech-20021112.txt) states:
+//   "When this button is pressed an NMI is generated ... Releasing the button does nothing."; MAME's sms.cpp and
+//   315_5124.cpp agree (the VDP's /NMI-IN falls when PAUSE is pressed, and update_nmi asserts NMI at that fall only);
+// - START (the Game Gear): read at port 0x00 bit 7 (0: held), and no NMI when it is pressed or let go (MAME's
+//   sms_m.cpp: START reaches NMI only in the Master System mode, gg_pause_callback).
+//   In stages 5..8 the run changes the inputs (Change, inputStages): on the Master System it presses PAUSE, lets it
+//   go, presses it and lets it go, and changes both controllers each time; on the Game Gear it lets START go, presses
+//   it, lets it go and presses it, and changes the joypad each time. Each stage records ports 0x00, 0xDC and 0xDD and
+//   the NMIs taken in it.
+// Not judged: when within the stage's wait the NMI comes (MAME's 315_5124.cpp passes /NMI-IN to NMI once a frame, at
+// a point its own table marks "not verified"; the description passes it at once), and the byte that the processor
+// reads when it acknowledges an interrupt.
 
 import { elaborate } from '../src/elaborate.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import type { Executor } from '../src/executor.ts';
 import { assembleZ80 } from './z80asm.ts';
 import { sameComponent } from './shared-component.ts';
-import { DONE, frameInterruptParts, frameInterrupts, interruptRoutines, interruptVars, ROUTINES, runWiring, sum16, type Expected, type Vdp } from './wiring.ts';
+import { DONE, frameInterruptParts, frameInterrupts, inputStages, interruptRoutines, interruptVars, ROUTINES, runWiring, sum16, type Change, type Expected, type Vdp } from './wiring.ts';
 
 const BOARD = ['machines/master-system/master-system.ugm', 'machines/sega315-5124/sega315-5124.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'];
 export const FILES = ['machines/game-gear/game-gear.ugm', ...BOARD];
@@ -52,6 +65,16 @@ const VDP: Vdp = { vars: 0xc040, control: 0xbf, enable: 0x20, disable: 0x00, fra
 const PAD = 0b1010011n; // the Game Gear's: up, down, button 1, START
 const PAD1 = 0b100110n; // the Master System's port A: down, left, button 2
 const PAD2 = 0b011001n; // its port B: up, right, button 1
+const PAUSE = 0b1000000n; // the Master System's PAUSE in pad1, the Game Gear's START in pad
+// The inputs' stages (inputStages), from stage 5, each recording ports 0x00, 0xDC and 0xDD and the NMIs taken.
+const STAGES = [5, 6, 7, 8];
+const STAGE_PORTS = [0x00, 0xdc, 0xdd];
+const INPUTS_AT = 97; // the record of the inputs' first stage
+const inputsAt = (k: number, port: number) => INPUTS_AT + 4 * k + (port < 0 ? STAGE_PORTS.length : STAGE_PORTS.indexOf(port));
+// The Master System's controllers in those stages: PAUSE pressed, let go, pressed again and let go, and other buttons
+// each time; the Game Gear's joypad: START let go, pressed, let go and pressed, and other buttons each time.
+const PADS: [bigint, bigint][] = [[PAUSE | 0b011001n, 0b100110n], [0b110000n, 0b001111n], [PAUSE | 0b001010n, 0n], [0n, 0b110101n]];
+const GG_PADS: bigint[] = [0b011001n, PAUSE | 0b100110n, 0b110000n, PAUSE | 0b001111n];
 
 // The line interrupt's program, from INT disabled and the frame interrupt disabled. It records 15 bytes (lineParts).
 function lineInterrupts(): string {
@@ -267,7 +290,7 @@ own     in a, (c)
         call rec
         in a, (0x3f)
         call rec
-${frameInterrupts(VDP)}${lineInterrupts()}
+${frameInterrupts(VDP)}${lineInterrupts()}${inputStages(VDP, STAGES, STAGE_PORTS)}
         ld a, ${DONE}
         ld (${RECORD - 1}), a
 stop    jr stop
@@ -287,11 +310,15 @@ function cartridge(): Uint8Array {
   return rom;
 }
 
+// The record's bytes at these indices.
+const recorded = (m: Executor, at: number[]): number[] => at.map((a) => Number(m.memValue(m.memSlot('board.ram'), (RECORD & 0x1fff) + a)));
+// What the Master System's controller ports (A0 = 0, then A0 = 1) give for these inputs, the TH lines being inputs.
+const controllers = (pad1: bigint, pad2: bigint): number[] => [Number(~((pad2 & 3n) << 6n | (pad1 & 0x3fn)) & 0xffn), 0xf0 | Number(~(pad2 >> 2n) & 0xfn)];
 const bytes = (v: bigint, n: number): number[] => Array.from({ length: n }, (_, k) => Number((v >> BigInt(8 * k)) & 0xffn));
 const design = async (env: CheckEnv, files: string[], root: string) => elaborate(await Promise.all(files.map(async (file) => ({ file, text: await env.text(file) }))), root);
 
 // The parts that both machines give alike, the record's bytes from 73 on, and the rises of INT.
-function board(rom: Uint8Array, nmi: string): { before: Expected[]; after: Expected[]; rises: { signal: string; stage: number; parts: { id: string; stage: number; count: number; period: number }[] } } {
+function board(rom: Uint8Array, nmi: string): { before: Expected[]; after: Expected[]; rises: { signal: string; parts: { id: string; stage: number; count: number; period: number }[] } } {
   const banks = Array.from({ length: 8 }, (_, b) => [0x50 + b, rom[0x200], 0x10 + b, 0x10 + b]).flat();
   const ram = Array.from({ length: 16 }, (_, k) => 0x40 + k);
   return {
@@ -307,7 +334,7 @@ function board(rom: Uint8Array, nmi: string): { before: Expected[]; after: Expec
     ],
     after: [...frameInterruptParts(73, nmi), ...lineParts(82)],
     rises: {
-      signal: 'board.cpu.int', stage: interruptVars(VDP.vars).stage & 0x1fff, parts: [
+      signal: 'board.cpu.int', parts: [
         { id: `frame INTs ${FRAME} processor clocks apart`, stage: 1, count: 6, period: FRAME },
         { id: `line INTs with register 10 = 0x2F ${48 * LINE} processor clocks (48 lines) apart`, stage: 2, count: 4, period: 48 * LINE },
       ],
@@ -329,10 +356,12 @@ export const gameGearWiring: Check = {
       { id: 'joypad read through ports 0xC0-0xFF', at: 67, bytes: [joypad, 0xff, joypad, 0xff] },
       { id: 'reads of ports 0x06-0x3F give 0xFF', at: 71, bytes: [0xff, 0xff] },
       ...after,
+      { id: 'START read at port 0x00 bit 7, and the joypad at port 0xDC, as they change during the run', bytes: GG_PADS.flatMap((p) => [(p & PAUSE ? 0 : 0x80) | 0x40, 0xc0 | Number(~p & 0x3fn)]), read: (m) => recorded(m, STAGES.flatMap((_, k) => [inputsAt(k, 0x00), inputsAt(k, 0xdc)])) },
+      { id: 'no NMI when START is let go or pressed', bytes: [0, 0, 0, 0], read: (m) => recorded(m, STAGES.map((_, k) => inputsAt(k, -1))) },
     ];
     const items = [
       await sameComponent(env, 'game-gear', 'master-system', 'z80'),
-      ...runWiring(await design(env, FILES, 'game_gear'), { media: [['cartridge', rom]], inputs: [['pad', PAD]], ram: 'board.ram', record: RECORD & 0x1fff, frames: 120, frame: FRAME, rises }, expected),
+      ...runWiring(await design(env, FILES, 'game_gear'), { media: [['cartridge', rom]], inputs: [['pad', PAD]], changes: STAGES.map((stage, k): Change => ({ stage, inputs: [['pad', GG_PADS[k]]] })), ram: 'board.ram', record: RECORD & 0x1fff, stage: interruptVars(VDP.vars).stage & 0x1fff, frames: 120, frame: FRAME, rises }, expected),
     ];
     return { check: this.id, unit: 'part', items };
   },
@@ -343,15 +372,18 @@ export const masterSystemWiring: Check = {
   machine: 'master-system',
   async run(env: CheckEnv): Promise<CheckResult> {
     const rom = cartridge();
-    const portA = Number(~((PAD2 & 3n) << 6n | PAD1) & 0xffn);
-    const portB = 0xf0 | Number(~(PAD2 >> 2n) & 0xfn);
+    const [portA, portB] = controllers(PAD1, PAD2);
     const { before, after, rises } = board(rom, 'no NMI while PAUSE is not held');
     const expected: Expected[] = [
       ...before,
       { id: 'controller ports read through ports 0xC0-0xFF', at: 67, bytes: [portA, portB, portA, portB] },
       ...after,
+      { id: 'controller ports read through ports 0xC0-0xFF as their inputs change during the run', bytes: PADS.flatMap(([a, b]) => controllers(a, b)), read: (m) => recorded(m, STAGES.flatMap((_, k) => [inputsAt(k, 0xdc), inputsAt(k, 0xdd)])) },
+      { id: 'one NMI when PAUSE is pressed, and no more while it is held', bytes: [1], read: (m) => recorded(m, [inputsAt(0, -1)]) },
+      { id: 'no NMI when PAUSE is let go', bytes: [0], read: (m) => recorded(m, [inputsAt(1, -1)]) },
+      { id: 'one NMI when PAUSE is pressed again, and none when it is let go again', bytes: [1, 0], read: (m) => recorded(m, [inputsAt(2, -1), inputsAt(3, -1)]) },
     ];
-    const items = runWiring(await design(env, BOARD, 'master_system'), { media: [['cartridge', rom]], inputs: [['pad1', PAD1], ['pad2', PAD2]], ram: 'board.ram', record: RECORD & 0x1fff, frames: 120, frame: FRAME, rises }, expected);
+    const items = runWiring(await design(env, BOARD, 'master_system'), { media: [['cartridge', rom]], inputs: [['pad1', PAD1], ['pad2', PAD2]], changes: STAGES.map((stage, k): Change => ({ stage, inputs: [['pad1', PADS[k][0]], ['pad2', PADS[k][1]]] })), ram: 'board.ram', record: RECORD & 0x1fff, stage: interruptVars(VDP.vars).stage & 0x1fff, frames: 120, frame: FRAME, rises }, expected);
     return { check: this.id, unit: 'part', items };
   },
 };

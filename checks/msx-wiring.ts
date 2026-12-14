@@ -246,8 +246,8 @@ export const msxWiring: Check = {
       ...runWiring(design, {
         media: [['firmware', main], ['logo', logo], ['cartridge', cartridge]],
         inputs: [['joy1', JOY1], ['joy2', JOY2], ['keys', KEYS]],
-        ram: 'ram', record: RECORD, frames: 600, frame: FRAME,
-        rises: { signal: 'cpu.int', stage: interruptVars(VDP.vars).stage, parts: [{ id: `INTs ${FRAME} processor clocks apart`, stage: 1, count: 6, period: FRAME }] },
+        ram: 'ram', record: RECORD, stage: interruptVars(VDP.vars).stage, frames: 600, frame: FRAME,
+        rises: { signal: 'cpu.int', parts: [{ id: `INTs ${FRAME} processor clocks apart`, stage: 1, count: 6, period: FRAME }] },
       }, expected),
     ];
     return { check: this.id, unit: 'part', items };

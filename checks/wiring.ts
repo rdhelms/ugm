@@ -7,10 +7,17 @@
 //
 // The programs share ROUTINES: `rec` records A; `sum` records the 16-bit sum (low byte first) of the BC bytes from HL.
 //
+// The program's stage is the byte of `ram` at index `stage`, which the program writes (0 when the wiring names no
+// stage). The run takes its ticks in spans of at most `frame` ticks, and reads the stage between spans.
+//
+// A wiring may change the root's inputs during the run (`changes`): each change sets the inputs it names, once,
+// between spans, at the first point at which the stage is `stage`, so within `frame` ticks after the program writes
+// that stage. A program that waits at least that long after writing a stage meets the change before it goes on. The
+// inputs that `inputs` names are set before the first tick.
+//
 // A wiring may also name an interrupt input of the processor (`rises`): the run notes the tick of each rise of that
-// signal, with the stage of the program then: the byte of `ram` at index `stage`, which the program writes (0 when the
-// wiring names no stage). Each of its parts passes when the first `count` rises noted in its stage (0 when it names
-// none) are each `period` ticks after the one before.
+// signal, with the stage of the program then. Each of its parts passes when the first `count` rises noted in its stage
+// (0 when it names none) are each `period` ticks after the one before.
 //
 // The interrupt routines (interruptRoutines) and the frame interrupt's program (frameInterrupts) serve a machine whose
 // VDP's interrupt output drives INT, and whose VDP reads its status at its control port, which clears the frame
@@ -58,14 +65,19 @@ export function sum16(bytes: ArrayLike<number>): [number, number] {
 // An item: the bytes stated, and where they are read: `at` bytes into the record, or from the machine (`read`).
 export type Expected = { id: string; bytes: number[]; at?: number; read?: (m: Executor) => number[] };
 
+// A change of the root's inputs, at a stage of the program.
+export type Change = { stage: number; inputs: [string, bigint][] };
+
 export type Wiring = {
   media: [string, Uint8Array][]; // loaded before the first tick
   inputs?: [string, bigint][]; // the root's inputs, set before the first tick
+  changes?: Change[]; // the root's inputs, changed during the run
   ram: string; // the memory that holds the record
   record: number; // the record's index in it
+  stage?: number; // the stage's index in it
   frames: number; // the most frames the program may take
   frame: number; // ticks in a frame
-  rises?: { signal: string; stage?: number; parts: { id: string; stage?: number; count: number; period: number }[] };
+  rises?: { signal: string; parts: { id: string; stage?: number; count: number; period: number }[] };
 };
 
 export function runWiring(design: Design, w: Wiring, expected: readonly Expected[]): ItemResult[] {
@@ -76,17 +88,25 @@ export function runWiring(design: Design, w: Wiring, expected: readonly Expected
   const ram = m.memSlot(w.ram);
   const signal = w.rises && m.signalSlot(w.rises.signal);
   const rises: { tick: number; stage: number }[] = [];
-  const stage = (): number => (w.rises?.stage === undefined ? 0 : Number(m.memValue(ram, w.rises.stage)));
+  const stage = (): number => (w.stage === undefined ? 0 : Number(m.memValue(ram, w.stage)));
+  const pending = [...(w.changes ?? [])];
   const limit = w.frames * w.frame;
   let tick = 0;
   let high = false; // the signal is 1 in the next tick
   let done = false;
   while (tick < limit && !done) {
+    for (let k = 0; k < pending.length; k++) {
+      const c = pending[k];
+      if (c.stage !== stage()) continue;
+      for (const [name, value] of c.inputs) s.setInput(name, value);
+      pending.splice(k--, 1);
+    }
+    const span = Math.min(w.frame, limit - tick);
     if (signal === undefined) {
-      tick += s.run(w.frame).ticks;
+      tick += s.run(span).ticks;
     } else if (!high) {
       let rose = false;
-      tick += m.run(w.frame, [signal], () => (rose = true), [signal]);
+      tick += m.run(span, [signal], () => (rose = true), [signal]);
       if (rose) rises.push({ tick: tick - 1, stage: stage() });
       high = rose;
     } else {
@@ -230,4 +250,22 @@ export function frameInterruptParts(at: number, nmi: string): Expected[] {
     { id: 'no INT while the VDP\'s frame interrupt is disabled', at: at + 6, bytes: [0, 0x80] },
     { id: nmi, at: at + 8, bytes: [0] },
   ];
+}
+
+// The inputs' program, for a wiring that changes its inputs at stages (Change): in each stage of `stages`, from INT
+// disabled, it writes the stage, waits (`delay`, at least 3 frames, more than the frame within which a change at
+// that stage is made), then records each of `ports` and the NMIs taken in the stage. It records
+// stages.length * (ports.length + 1) bytes.
+export function inputStages(v: Vdp, stages: readonly number[], ports: readonly number[]): string {
+  const x = interruptVars(v.vars);
+  return stages.map((stage) => `
+        xor a
+        ld (${x.nmis}), a
+        ld a, ${stage}
+        ld (${x.stage}), a
+        call delay${ports.map((p) => `
+        in a, (${p})
+        call rec`).join('')}
+        ld a, (${x.nmis})
+        call rec`).join('');
 }
