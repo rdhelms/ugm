@@ -9,11 +9,11 @@
 // TIA, D7 and D6 as the TIA's drivers drive them and the other bits 0. It puts that byte there when the 6507 shows the
 // read's address, before the TIA has seen it, so that the 6507 would take D7 and D6 as the TIA drove them in the cycle
 // before; test/sim2600-console.py puts the byte there again in the half clock in which the 6507 takes it (Φ2 falls),
-// with D7 and D6 as the TIA then drives them. That is the one change to Sim2600's console. Its RIOT is not simulated from a netlist but
-// emulated in Python (emuPIA.py), so these cartridges read only the TIA, and the claim says nothing of the RIOT's
-// reads. test/sim2600-console.test.ts runs Sim2600 (with tia-fpga's MIT patches sim2600-py3 and sim2600-phi2, which
-// port it to Python 3 and wire the TIA's CLK2 to the 6507's Φ2 as the console does) on each cartridge, through
-// test/sim2600-console.py, and requires that it gives exactly the SHA-256 digests recorded here (SIM2600_SEEN); this
+// with D7 and D6 as the TIA then drives them. That is the one change to Sim2600's console. Its RIOT is not simulated
+// from a netlist but emulated in Python (emuPIA.py), so these cartridges read only the TIA, and the claim says nothing
+// of the RIOT's reads. test/sim2600-console.test.ts runs Sim2600 (with tia-fpga's MIT patches sim2600-py3 and
+// sim2600-phi2, which port it to Python 3 and wire the TIA's CLK2 to the 6507's Φ2 as the console does) on each
+// cartridge, through test/sim2600-console.py, and requires that it gives exactly the SHA-256 digests recorded here (SIM2600_SEEN); this
 // check runs the description on the compiled tier and requires the same digests.
 //
 // The comparison is that of checks/atari2600-sim2600.ts: the console runs from power-on in step with the record, makes
@@ -118,8 +118,8 @@ function readBlock(id: string, at: number, mask: number, value: number): string 
 
 // The collision latches: the players, missiles, ball and playfield drawn on every line, each moved by HMOVE at each
 // line's start at its own speed so that they pass over one another; on each line two of the eight registers read (at
-// one of the addresses where each shows: A5 and A4 are ignored), after 0 to 3 NOPs so that the reads fall at every
-// phase; every 6th line CXCLR, so that the latches clear and fill again; and the lines repeat.
+// one of the addresses where each shows: A5 and A4 are ignored), after 0 to 3 NOPs so that the reads fall at
+// different times; every 6th line CXCLR, so that the latches clear and fill again; and the lines repeat.
 function collisions(): string {
   const out = [TIA, START, `
   LDA #$46
@@ -170,8 +170,8 @@ lines:`];
 
 // The input ports: each line sets VBLANK's D7 (the chip grounds I0-I3) and D6 (I4 and I5 latch a low level until D6 is
 // cleared) from a sequence that takes every change of the two, then reads three of INPT0-INPT5 (at one of the
-// addresses where each shows), the first at once after the write. INPUTS presses the buttons on I4 and I5 for spans
-// both longer than a line and shorter, which only the latch holds until a read.
+// addresses where each shows), the first by the instruction after the write. The cartridge's inputs press the buttons
+// on I4 and I5 for spans both longer than a line and shorter, which only the latch holds until a read.
 function inputs(): string {
   const VBLANK = [0x00, 0x80, 0x00, 0x40, 0x40, 0xC0, 0x40, 0x00, 0x80, 0xC0, 0x00, 0x40];
   const out = [TIA, START, `
@@ -265,8 +265,34 @@ export function consoleRun(design: ReturnType<typeof elaborate>, name: string): 
 
 // Sim2600's digests of each cartridge's record, as test/sim2600-console.test.ts requires them.
 export const SIM2600_SEEN: Seen = {
-  collisions: { writes: '', pins: ['', '', '', '', '', '', '', '', ''] },
-  inputs: { writes: '', pins: ['', '', '', '', '', '', '', '', ''] },
+  collisions: {
+    writes: 'cba6771c8ca783add331d365e7e86f6828b88ee07373e4ab4f5ed4237c5e55f3',
+    pins: [
+      '941ca582d57a594d40d5001c0ad7b6c7846d58302ca1c87a2960ff1d1d6e1a31',
+      '8a383c40eb70d3c0af468834464e13445fa2b7af789fd20c0193381b2a11760b',
+      '281f6e3b7f9f62ad70381652e99ed51587f0b5994871f204db5a7b570bfd55bd',
+      '4c3e18d420b3289f2d24444b39302d4770aa21635967b4f621cf79d3e9a14e73',
+      '535361d6167d06fa67d1797a64a71824a602a81098c42a23f8c705468d0d9ff9',
+      'd037b0f1a59c4c38c1b5cade099f4ebfaf15335aeb29a4eb18867356d213fd1c',
+      '74af7a9af3030d5f80597f657bae5b64abc85846957ad0c017fedc1398ab70c0',
+      '314b336e8a722b722287928133df9168a59e713e4adf67bcc58881154cef9518',
+      '40720d6ce5f2df65266af0f23e47294f08f91059fc4c559befe6d26691006049',
+    ],
+  },
+  inputs: {
+    writes: '80e827e7bfe039963531de178e4df66f3325c83ca4004fff261e72400cb7b58f',
+    pins: [
+      '941ca582d57a594d40d5001c0ad7b6c7846d58302ca1c87a2960ff1d1d6e1a31',
+      'dd1c5edda7fffa91ba060d0fbcdb5c3a3bdac0e52b66ea1c87d287b8b6223877',
+      '281f6e3b7f9f62ad70381652e99ed51587f0b5994871f204db5a7b570bfd55bd',
+      '82d0dcc1d5b1c73b8575a24be4611ca89e37883615091c9cac120692978aafc1',
+      '9f3f49ed6e5b3fce07ffb22c43ff49d13e440ff9661834e46a13823ea15d3b94',
+      '040c1d56f2547469de17948b4c1e81286122c6a762b3a1d0c63bbb54c3262c49',
+      '77326c7323e2b9871a863becaa4e801c6239df8c96b155617ebd37dd17066a9e',
+      '82d0dcc1d5b1c73b8575a24be4611ca89e37883615091c9cac120692978aafc1',
+      '98d4d247d803b19d0487782368a04474997d3a4873ac588a14971d209d79471a',
+    ],
+  },
 };
 
 export const atari2600Sim2600Reads: Check = {

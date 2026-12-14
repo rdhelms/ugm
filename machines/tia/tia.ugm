@@ -14,7 +14,8 @@
 // (BLK). `phi0` is the processor's clock Φ0, which the chip drives both ways. `lum` and `col` are the picture's
 // luminance (3 bits) and hue (4 bits), 0 while blanked; `aud0` and `aud1` the two sound pads' levels (AUDV while the
 // channel's output is high). `dump` is 1 while VBLANK's D7 has the chip ground the input pads I0-I3 (the paddles'
-// capacitors); `inpt` is what the pads show, the grounding included.
+// capacitors); `inpt` is what the pads show, the grounding included. While VBLANK's D6 is set, INPT4 and INPT5 read
+// latches, which a low level on I4 or I5 clears and which are set again while D6 is clear.
 component tia {
   in clk: u1;
   in phi2: u1;
@@ -55,6 +56,7 @@ component tia {
   reg vsync: u1;
   reg vblank: u8 = 0x02;
   reg vblank_shown: u1 = 1;
+  reg input_latch: u2 = 3; // INPT4's and INPT5's latches (bit 0 INPT4): 0 once the pad was low while VBLANK's D6 set
   // Registers.
   reg colup0: u8;
   reg colup1: u8;
@@ -186,7 +188,11 @@ component tia {
     if r >= 14 {
       return 0;
     }
-    return cat((inpt >> (r - 8))[0], 1'b0);
+    let pad: u1 = (inpt >> (r - 8))[0];
+    if r >= 12 && vblank[6] == 1 {
+      return cat(pad & (input_latch >> (r - 12))[0], 1'b0);
+    }
+    return cat(pad, 1'b0);
   }
 
   // The effect of a write, in the first half clock of its strobe.
@@ -522,8 +528,8 @@ component tia {
       pf_next = (pf >> b)[0];
     }
     if clk == 0 {
-      // The pads' latch, on the colour clock's falling edge.
-      colours = cat(colubk, colupf, colup1, colup0);
+      // The pads' latch, on the colour clock's falling edge (the colour registers' own latch follows below, after the
+      // bus: a write whose strobe starts in this half clock reaches it).
       if next[2:0] == 0 {
         pf_bit = next >= 136 && pf_next == 1;
       }
@@ -572,5 +578,9 @@ component tia {
       }
     }
     phi2_last = phi2;
+    input_latch = vblank[6] == 0 ? 2'b11 : input_latch & inpt[5:4];
+    if clk == 0 {
+      colours = cat(colubk, colupf, colup1, colup0);
+    }
   }
 }

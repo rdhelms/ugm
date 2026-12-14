@@ -49,6 +49,29 @@
       }
     },
     {
+      "id": "sim2600-console-reads",
+      "subject": "atari2600",
+      "statement": "On the compiled tier (src/compile.ts), the whole console (its 6507, TIA, RIOT and a 4 KiB cartridge), running each of this project's two test cartridges of checks/atari2600-sim2600-reads.ts from power-on for 40 000 half colour clocks, in step with Sim2600's run from power-on with nothing aligning the two, makes Sim2600's writes to the TIA and no others, each to the same address and in the half clock after Sim2600's record of it, and drives the same value as Sim2600's simulated console at every half colour clock from the cartridge's first write to the run's end on all 18 pins of the two runs (nine of each: Φ0, RDY, SYNC, luminance, hue, BLK, the two sound pads, and the drive of D7 and D6), as SHA-256 digests of each pin's values and of the writes' list compare them. The cartridges use what the 6507 reads from the TIA: each read's D7 and D6 (D7 alone for an input port) become the background's colour, and a branch on them chooses which sound volume is written and when. collisions reads all eight collision registers (CXM0P to CXPPMM), at addresses that differ in A5 and A4, after 0 to 3 NOPs from the line's start, while the players, missiles, ball and playfield pass over one another, and clears them with CXCLR every sixth line. inputs reads INPT0 to INPT5 under every setting of VBLANK's D7 (I0 to I3 grounded) and D6 (I4 and I5 latched), the first read by the instruction after the write of VBLANK, with I4 and I5 pulled low over seven spans from 60 to 8000 half clocks (the joysticks' buttons pressed), and I0 to I3 high (the paddle at turn 0, nothing else plugged in). Sim2600's console is as tia-fpga's patches sim2600-py3 and sim2600-phi2 make it, with one change of test/sim2600-console.py's: the byte that its console code puts on the 6507's data pads for a read is put there again in the half clock in which the 6507 takes it (Φ2 falls), with D7 and D6 as the TIA then drives them; as Sim2600 comes, that byte is made when the 6507 shows the address, before the TIA has seen it. Not proved by this claim: the bits D5 to D0 of a read of the TIA (Sim2600's console makes them 0; the cartridges mask them off); any read of the RIOT (its RAM, timer, interrupt flag and ports SWCHA and SWCHB), which Sim2600 does not simulate from a netlist but emulates in Python (emuPIA.py), so the cartridges make none; the paddle's charging time, and I0 to I3 low while not grounded. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "Sim2600's simulated console (a transistor-level simulation of the 6507's and the TIA's netlists, which Sim2600 publishes, extracted from die photographs by the Visual 6502 project), run by test/sim2600-console.test.ts on this project's own test cartridges",
+        "url": "https://github.com/gregjames/Sim2600/tree/af3bc453e253172503967ffb826377517b95a62a",
+        "revision": "af3bc453e253172503967ffb826377517b95a62a",
+        "licence": "Sim2600: MIT (its code's notice), CC0-1.0 (its repository's LICENSE.md); tia-fpga's patches sim2600-py3 and sim2600-phi2: MIT; the cartridges and the digests: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Sim2600 (github.com/gregjames/Sim2600 at af3bc453e253172503967ffb826377517b95a62a, with tia-fpga's patches sim2600-py3 and sim2600-phi2 at 7bcd84ebf4715e6a1538d4c6c6b379594b03ba70, and test/sim2600-console.py's change to when the 6507 takes a read's byte), simulating the 6507's and the TIA 10444D's netlists",
+          "url": "https://github.com/gregjames/Sim2600/blob/af3bc453e253172503967ffb826377517b95a62a/README.txt"
+        }
+      },
+      "check": "atari2600-sim2600-reads",
+      "expect": {
+        "unit": "pin",
+        "total": 18,
+        "passing": 18
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "atari2600",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), the Atari 2600 runs, with each cartridge scheme and television standard that its setup opens, as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that atari2600 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs atari2600). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
