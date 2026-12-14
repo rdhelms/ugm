@@ -21,16 +21,12 @@ import { elaborate } from '../src/elaborate.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import { assembleZ80 } from './z80asm.ts';
 import { sameComponent } from './shared-component.ts';
-import { DONE, ROUTINES, runWiring, sum16, type Expected } from './wiring.ts';
+import { DONE, frameInterruptParts, frameInterrupts, interruptRoutines, interruptVars, ROUTINES, runWiring, sum16, type Expected, type Vdp } from './wiring.ts';
 
 export const FILES = ['machines/sg1000/sg1000.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'];
 const RECORD = 0xc100;
-const INTS = 0xc040; // the INTs taken
-const NMIS = 0xc041; // the NMIs taken
-const ACK = 0xc042; // 1: the INT handler reads the VDP's status, so lowering its interrupt output, and enables INT again
-const STATUS = 0xc043; // the status that the INT handler read last
 const FRAME = 59736; // the processor's clocks in one frame of the VDP
-const DELAY = 6893; // the iterations of `delay` (26 clocks each) that make at least 3 frames
+const VDP: Vdp = { vars: 0xc040, control: 0xbf, enable: 0xe0, disable: 0xc0, frame: FRAME };
 const PAD1 = 0b100110n; // down, left, button 2
 const PAD2 = 0b011001n; // up, right, button 1
 
@@ -41,34 +37,15 @@ const PROGRAM = `
         ld sp, 0xc3f0
         jp main
         org 0x38
-        push af
-        push hl
-        ld hl, ${INTS}
-        inc (hl)
-        ld a, (${ACK})
-        or a
-        jr z, int_held
-        in a, (0xbf)
-        ld (${STATUS}), a
-        pop hl
-        pop af
-        ei
-        reti
-int_held pop hl
-        pop af
-        reti
+        jp int_handler
         org 0x66
-        push hl
-        ld hl, ${NMIS}
-        inc (hl)
-        pop hl
-        retn
+        jp nmi_handler
 main    ld ix, ${RECORD}
-        xor a
-        ld (${INTS}), a
-        ld (${NMIS}), a
-        ld (${ACK}), a
-        ld (${STATUS}), a
+        ld hl, ${VDP.vars}
+        ld b, 5
+clear   ld (hl), 0
+        inc hl
+        djnz clear
         ld hl, 0x0000
         ld bc, 0x4000
         call sum
@@ -154,71 +131,10 @@ ram15   ld a, (hl)
         call rec
         in a, (0x7f)
         call rec
-        ld a, 1
-        ld (${ACK}), a
-        in a, (0xbf)
-        ei
-        ld a, 0xe0
-        out (0xbf), a
-        ld a, 0x81
-        out (0xbf), a
-wait    halt
-        ld a, (${INTS})
-        cp 6
-        jr c, wait
-        call rec
-        ld a, (${STATUS})
-        and 0x80
-        call rec
-        di
-        xor a
-        ld (${ACK}), a
-        ld (${INTS}), a
-        ei
-        call delay
-        di
-        ld a, (${INTS})
-        call rec
-        ei
-        nop
-        di
-        ld a, (${INTS})
-        call rec
-        in a, (0xbf)
-        and 0x80
-        call rec
-        ei
-        nop
-        di
-        ld a, (${INTS})
-        call rec
-        ld a, 0xc0
-        out (0xbf), a
-        ld a, 0x81
-        out (0xbf), a
-        in a, (0xbf)
-        xor a
-        ld (${INTS}), a
-        ei
-        call delay
-        di
-        ld a, (${INTS})
-        call rec
-        in a, (0xbf)
-        and 0x80
-        call rec
-        ld a, (${NMIS})
-        call rec
-        ld a, ${DONE}
+${frameInterrupts(VDP)}        ld a, ${DONE}
         ld (${RECORD - 1}), a
 stop    jr stop
-delay   ld bc, ${DELAY}
-delay_next dec bc
-        ld a, b
-        or c
-        jr nz, delay_next
-        ret
-${ROUTINES}`;
+${interruptRoutines(VDP)}${ROUTINES}`;
 
 function cartridge(): Uint8Array {
   const asm = assembleZ80(new Map([['wiring.asm', PROGRAM]]), 'wiring.asm');
@@ -247,15 +163,12 @@ export const sg1000Wiring: Check = {
       { id: 'sound generator written through ports 0x40-0x7F', bytes: [...bytes(0x15an, 2), ...bytes(0x2a5n, 2)], read: (m) => [...bytes(m.reg('psg.tone0'), 2), ...bytes(m.reg('psg.tone1'), 2)] },
       { id: 'joypads read through ports 0xC0-0xFF', at: 43, bytes: [port0, port1, port0, port1] },
       { id: 'reads of ports 0x00-0x7F give 0xFF', at: 47, bytes: [0xff, 0xff] },
-      { id: 'the VDP\'s frame interrupt taken through INT in interrupt mode 1, which reads its status', at: 49, bytes: [6, 0x80] },
-      { id: 'INT taken whenever enabled while the VDP\'s interrupt output is 1, and not after its status is read', at: 51, bytes: [1, 2, 0x80, 2] },
-      { id: 'no INT while the VDP\'s interrupt is disabled', at: 55, bytes: [0, 0x80] },
-      { id: 'no NMI while PAUSE is not held', at: 57, bytes: [0] },
+      ...frameInterruptParts(49, 'no NMI while PAUSE is not held'),
     ];
     const items = [
       await sameComponent(env, 'sg1000', 'master-system', 'z80'),
       ...runWiring(design, { media: [['cartridge', rom]], inputs: [['pad1', PAD1], ['pad2', PAD2]], ram: 'ram', record: RECORD & 0x3ff, frames: 120, frame: FRAME,
-        rises: { signal: 'cpu.int', count: 6, period: FRAME, id: `INTs ${FRAME} processor clocks apart` } }, expected),
+        rises: { signal: 'cpu.int', stage: interruptVars(VDP.vars).stage & 0x3ff, parts: [{ id: `INTs ${FRAME} processor clocks apart`, stage: 1, count: 6, period: FRAME }] } }, expected),
     ];
     return { check: this.id, unit: 'part', items };
   },

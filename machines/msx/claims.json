@@ -3,26 +3,26 @@
   "original": false,
   "claims": [
     {
-      "id": "z80-of-zexall-and-wiring",
+      "id": "z80-of-zexall-wiring-and-interrupts",
       "subject": "msx",
-      "statement": "Its processor is the Z80 on which the Master System's claim zexall-sms-passes runs ZEXALL-SMS in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it, on which that claim states that every one of the 79 tests of ZEXALL-SMS 0.20 passes (checks/shared-component.ts). And on the WebAssembly tier (src/wasm.ts), the wiring program of checks/msx-wiring.ts, a cartridge in slot 1 that C-BIOS 0.29a starts, reads and writes the machine as its slots and ports state: the primary slots chosen through the PPI's port A; slot 0 the firmware's main and logo ROMs, slot 1 the cartridge, slot 2 nothing; slot 3's secondary slots chosen at 0xFFFF, read inverted, with the RAM in secondary slot 0; the VDP written and read through ports 0x98 and 0x99; the PSG's registers through 0xA0-0xA2, and the joysticks through its port A; the keyboard's rows through the PPI's ports B and C; and 0xFF from the other ports.",
+      "statement": "Its processor is the Z80 on which the Master System's claim zexall-sms-passes runs ZEXALL-SMS in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it, on which that claim states that every one of the 79 tests of ZEXALL-SMS 0.20 passes (checks/shared-component.ts). And on the WebAssembly tier (src/wasm.ts), the wiring program of checks/msx-wiring.ts, a cartridge in slot 1 that C-BIOS 0.29a starts, reads and writes the machine as its slots and ports state: the primary slots chosen through the PPI's port A; slot 0 the firmware's main and logo ROMs, slot 1 the cartridge, slot 2 nothing; slot 3's secondary slots chosen at 0xFFFF, read inverted, with the RAM in secondary slot 0; the VDP written and read through ports 0x98 and 0x99; the PSG's registers through 0xA0-0xA2, and the joysticks through its port A; the keyboard's rows through the PPI's ports B and C; 0xFF from the other ports; the VDP's frame interrupt taken through INT in interrupt mode 1 (its handler in the RAM that page 0 shows), taken whenever INT is enabled while the VDP's interrupt output is 1 and not once its status has been read, none while the frame interrupt is disabled, and 59736 processor clocks apart; and no NMI. Not judged: the byte that the processor reads when it acknowledges an interrupt.",
       "evidence": "corpus",
       "source": {
-        "name": "The MSX1's slots and ports, as the MSX Technical Data Book gives them and machines/msx/msx.ugm states them",
+        "name": "The MSX1's slots, ports and interrupts, as the MSX Technical Data Book gives them and machines/msx/msx.ugm states them, and the TMS9918A's frame, as MAME's tms9928a.h gives it",
         "url": "checks/msx-wiring.ts",
         "revision": "the revision of this repository that holds this file",
         "licence": "MIT OR Apache-2.0",
         "origin": {
           "kind": "written-from-specification",
-          "from": "the MSX Technical Data Book (ASCII, 1983), as the MSX Assembly Page gives it",
+          "from": "the MSX Technical Data Book (ASCII, 1983), as the MSX Assembly Page gives it; MAME's tms9928a.h (BSD-3-Clause, revision mame0270) for the frame of 342 x 262 pixels",
           "url": "https://map.grauw.nl/resources/msx_io_ports.php"
         }
       },
       "check": "msx-z80-wiring",
       "expect": {
         "unit": "part",
-        "total": 14,
-        "passing": 14
+        "total": 19,
+        "passing": 19
       }
     },
     {

@@ -286,7 +286,7 @@ export const colecovisionWiring: Check = {
       await sameComponent(env, 'colecovision', 'master-system', 'z80'),
       ...runWiring(design, {
         media: [['bios', bios], ['cartridge', rom]], inputs: [['pad1', PAD1], ['pad2', PAD2]], ram: 'ram', record: RECORD & 0x3ff, frames: 120, frame: FRAME,
-        rises: { signal: 'cpu.nmi', count: 6, period: FRAME, id: `NMIs ${FRAME} processor clocks apart` },
+        rises: { signal: 'cpu.nmi', parts: [{ id: `NMIs ${FRAME} processor clocks apart`, count: 6, period: FRAME }] },
       }, expected),
     ];
     return { check: this.id, unit: 'part', items };

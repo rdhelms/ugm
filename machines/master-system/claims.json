@@ -25,6 +25,29 @@
       }
     },
     {
+      "id": "wiring-and-interrupts",
+      "subject": "master_system",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the wiring program of checks/sega-8bit-board-wiring.ts, run from power-on as the cartridge, reads and writes the machine as its memory map, ports and interrupts state: Sega's mapper choosing the cartridge's banks at 0xFFFD-0xFFFF and its cartridge RAM at 0xFFFC, those writes going to RAM too; 8 KiB of RAM at 0xC000-0xFFFF, mirrored every 8 KiB; the VDP written and read through ports 0x80-0xBF; the sound generator written through ports 0x40-0x7F; the controller ports read through ports 0xC0-0xFF, with the TH lines as inputs and RESET not pressed; the VDP's frame interrupt taken through INT in interrupt mode 1, taken whenever INT is enabled while the VDP's interrupt output is 1 and not once its status has been read, none while the frame interrupt is disabled, and 59736 processor clocks apart; the VDP's line interrupt taken through INT from its line counter: with register 10 = 0x2F in lines 0x2F, 0x5F, 0x8F and 0xBF of each frame as the V counter reads them, 10944 processor clocks (48 lines) apart, and with register 10 = 0xC0 in line 0xC0 of each frame, so the counter counts in lines 0..192 and is reloaded in the others; taken whenever INT is enabled while the line interrupt is raised and not once the status has been read; and none while register 0 bit 4 disables it; and no NMI while PAUSE is not held. Not judged: the reads of ports 0x00-0x3F, the I/O control's TH outputs, the NMI that PAUSE gives, and the byte that the processor reads when it acknowledges an interrupt.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The Master System's memory map, ports and interrupts, as SMS Power's development pages and MAME's sms.cpp and 315_5124.cpp give them and machines/master-system/master-system.ugm states them",
+        "url": "checks/sega-8bit-board-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "SMS Power's development pages and MAME's sms.cpp and 315_5124.cpp (BSD-3-Clause, revision mame0270)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/sms.cpp"
+        }
+      },
+      "check": "master-system-z80-wiring",
+      "expect": {
+        "unit": "part",
+        "total": 19,
+        "passing": 19
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "master_system",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), master_system runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that master_system uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs master_system). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",

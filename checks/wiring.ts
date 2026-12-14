@@ -8,7 +8,14 @@
 // The programs share ROUTINES: `rec` records A; `sum` records the 16-bit sum (low byte first) of the BC bytes from HL.
 //
 // A wiring may also name an interrupt input of the processor (`rises`): the run notes the tick of each rise of that
-// signal, and one more item passes when the first `count` rises are each `period` ticks after the one before.
+// signal, with the stage of the program then: the byte of `ram` at index `stage`, which the program writes (0 when the
+// wiring names no stage). Each of its parts passes when the first `count` rises noted in its stage (0 when it names
+// none) are each `period` ticks after the one before.
+//
+// The interrupt routines (interruptRoutines) and the frame interrupt's program (frameInterrupts) serve a machine whose
+// VDP's interrupt output drives INT, and whose VDP reads its status at its control port, which clears the frame
+// interrupt. They keep their variables from `vars`: the INTs taken, the NMIs taken, the INT handler's mode, the status
+// that the INT handler read last, and the program's stage.
 
 import { Session } from '../src/host.ts';
 import type { Design } from '../src/ir.ts';
@@ -58,7 +65,7 @@ export type Wiring = {
   record: number; // the record's index in it
   frames: number; // the most frames the program may take
   frame: number; // ticks in a frame
-  rises?: { signal: string; count: number; period: number; id: string };
+  rises?: { signal: string; stage?: number; parts: { id: string; stage?: number; count: number; period: number }[] };
 };
 
 export function runWiring(design: Design, w: Wiring, expected: readonly Expected[]): ItemResult[] {
@@ -68,7 +75,8 @@ export function runWiring(design: Design, w: Wiring, expected: readonly Expected
   const m = s.machine;
   const ram = m.memSlot(w.ram);
   const signal = w.rises && m.signalSlot(w.rises.signal);
-  const rises: number[] = [];
+  const rises: { tick: number; stage: number }[] = [];
+  const stage = (): number => (w.rises?.stage === undefined ? 0 : Number(m.memValue(ram, w.rises.stage)));
   const limit = w.frames * w.frame;
   let tick = 0;
   let high = false; // the signal is 1 in the next tick
@@ -79,7 +87,7 @@ export function runWiring(design: Design, w: Wiring, expected: readonly Expected
     } else if (!high) {
       let rose = false;
       tick += m.run(w.frame, [signal], () => (rose = true), [signal]);
-      if (rose) rises.push(tick - 1);
+      if (rose) rises.push({ tick: tick - 1, stage: stage() });
       high = rose;
     } else {
       m.step();
@@ -96,11 +104,130 @@ export function runWiring(design: Design, w: Wiring, expected: readonly Expected
     const hex = (b: number[]) => b.map((x) => x.toString(16).padStart(2, '0')).join(' ');
     return { id: e.id, passed: same ? 1 : 0, total: 1, failures: same ? [] : [`read ${hex(got)}, not ${hex(e.bytes)}`] };
   });
-  if (w.rises) {
-    const { count, period, id } = w.rises;
-    const gaps = rises.slice(1, count).map((r, k) => r - rises[k]);
-    const steady = rises.length >= count && gaps.every((g) => g === period);
-    items.push({ id, passed: steady ? 1 : 0, total: 1, failures: steady ? [] : [`the first ${Math.min(rises.length, count)} rises of ${w.rises.signal} are ${gaps.join(', ')} ticks apart, not ${period}`] });
+  for (const { id, stage = 0, count, period } of w.rises?.parts ?? []) {
+    const ticks = rises.filter((r) => r.stage === stage).slice(0, count).map((r) => r.tick);
+    const gaps = ticks.slice(1).map((t, k) => t - ticks[k]);
+    const steady = ticks.length === count && gaps.every((g) => g === period);
+    items.push({ id, passed: steady ? 1 : 0, total: 1, failures: steady ? [] : [`the first ${ticks.length} rises of ${w.rises!.signal} in stage ${stage} are ${gaps.join(', ')} ticks apart, not ${count} rises ${period} apart`] });
   }
   return items;
+}
+
+// A machine's VDP, as the interrupt routines meet it: its control port (`control`), the values of its register 1 with
+// the frame interrupt enabled and disabled, the processor's clocks in its frame, and the port of its V counter
+// (`counter`), which the INT handler then records first when its mode's bit 1 is 1.
+export type Vdp = { vars: number; control: number; enable: number; disable: number; frame: number; counter?: number };
+
+export const interruptVars = (vars: number) => ({ ints: vars, nmis: vars + 1, mode: vars + 2, status: vars + 3, stage: vars + 4 });
+
+// `int_handler` counts the INTs taken; when its mode's bit 0 is 1 it reads the VDP's status, so lowering a raised
+// interrupt, and enables INT again. `nmi_handler` counts the NMIs taken. `delay` takes at least 3 frames, 26 clocks
+// an iteration.
+export function interruptRoutines(v: Vdp): string {
+  const x = interruptVars(v.vars);
+  const counter = v.counter === undefined ? '' : `
+        bit 1, a
+        jr z, int_count
+        in a, (${v.counter})
+        call rec
+        ld a, (${x.mode})`;
+  return `
+int_handler push af
+        ld a, (${x.mode})${counter}
+int_count push hl
+        ld hl, ${x.ints}
+        inc (hl)
+        pop hl
+        rra
+        jr nc, int_held
+        in a, (${v.control})
+        ld (${x.status}), a
+        pop af
+        ei
+        reti
+int_held pop af
+        reti
+nmi_handler push hl
+        ld hl, ${x.nmis}
+        inc (hl)
+        pop hl
+        retn
+delay   ld bc, ${Math.ceil((3 * v.frame) / 26)}
+delay_next dec bc
+        ld a, b
+        or c
+        jr nz, delay_next
+        ret
+`;
+}
+
+// The frame interrupt's program, in stage 1, from the variables cleared, interrupt mode 1 and INT disabled. It records
+// 9 bytes (frameInterruptParts).
+export function frameInterrupts(v: Vdp): string {
+  const x = interruptVars(v.vars);
+  const reg1 = (value: number) => `
+        ld a, ${value}
+        out (${v.control}), a
+        ld a, 0x81
+        out (${v.control}), a`;
+  return `
+        ld a, 1
+        ld (${x.stage}), a
+        ld (${x.mode}), a
+        in a, (${v.control})
+        ei${reg1(v.enable)}
+fi_wait halt
+        ld a, (${x.ints})
+        cp 6
+        jr c, fi_wait
+        call rec
+        ld a, (${x.status})
+        and 0x80
+        call rec
+        di
+        xor a
+        ld (${x.mode}), a
+        ld (${x.ints}), a
+        ei
+        call delay
+        di
+        ld a, (${x.ints})
+        call rec
+        ei
+        nop
+        di
+        ld a, (${x.ints})
+        call rec
+        in a, (${v.control})
+        and 0x80
+        call rec
+        ei
+        nop
+        di
+        ld a, (${x.ints})
+        call rec${reg1(v.disable)}
+        in a, (${v.control})
+        xor a
+        ld (${x.ints}), a
+        ei
+        call delay
+        di
+        ld a, (${x.ints})
+        call rec
+        in a, (${v.control})
+        and 0x80
+        call rec
+        ld a, (${x.nmis})
+        call rec
+`;
+}
+
+// The parts of the frame interrupt's record, from `at`; `nmi` names the part that no NMI was taken.
+export function frameInterruptParts(at: number, nmi: string): Expected[] {
+  return [
+    { id: 'the VDP\'s frame interrupt taken through INT in interrupt mode 1, which reads its status', at, bytes: [6, 0x80] },
+    { id: 'INT taken whenever enabled while the VDP\'s interrupt output is 1, and not after its status is read', at: at + 2, bytes: [1, 2, 0x80, 2] },
+    { id: 'no INT while the VDP\'s frame interrupt is disabled', at: at + 6, bytes: [0, 0x80] },
+    { id: nmi, at: at + 8, bytes: [0] },
+  ];
 }

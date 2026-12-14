@@ -21,7 +21,7 @@ import { masterSystemZexall } from './master-system-zexall.ts';
 import { msxWiring } from './msx-wiring.ts';
 import { sg1000Wiring } from './sg1000-wiring.ts';
 import { colecovisionWiring } from './colecovision-wiring.ts';
-import { gameGearWiring } from './game-gear-wiring.ts';
+import { gameGearWiring, masterSystemWiring } from './sega-8bit-board-wiring.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { i8088SingleStep } from './i8088-singlestep.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmWasm } from './ym3812-ymfm.ts';
@@ -76,7 +76,7 @@ export const CHECKS: Check[] = [
   postbotDerivation, postbotLink, postbotMod,
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
   zx48Fusetest, zx48Z80testFull, zx48Z80testCcf, zx48Z80testMemptr,
-  masterSystemZexall,
+  masterSystemZexall, masterSystemWiring,
   msxWiring,
   sg1000Wiring,
   colecovisionWiring,

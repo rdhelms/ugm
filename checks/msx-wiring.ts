@@ -17,7 +17,12 @@
 // - ports: 0x98 and 0x99 the VDP's data and control ports; 0xA0 the PSG's address, 0xA1 its data written, 0xA2 its data
 //   read; the PSG's port A reads the joystick that its port B bit 6 chooses (0: port 1) in bits 0..5 (up, down, left,
 //   right, trigger A, trigger B; 0 meaning held) and 1 in bits 6 and 7; 0xA8-0xAB the PPI's ports A, B, C and control,
-//   port B reading the keyboard row that port C bits 3..0 name (0 meaning held); a read of any other port gives 0xFF.
+//   port B reading the keyboard row that port C bits 3..0 name (0 meaning held); a read of any other port gives 0xFF;
+// - interrupts: the VDP's interrupt output drives INT, and nothing drives NMI; the processor at 3 579 545 Hz and the
+//   VDP at 3 times that, whose frame of 342 x 262 pixels at half its clock (MAME's tms9928a.h: TOTAL_HORZ,
+//   TOTAL_VERT_NTSC) is 59 736 processor clocks. The program puts its interrupt routines' jumps at 0x0038 and 0x0066 of the RAM that page
+//   0 shows and takes the frame interrupt in interrupt mode 1 (wiring.ts), in stage 1; the run notes the tick of each
+//   rise of INT with its stage. Not judged: the byte that the processor reads when it acknowledges an interrupt.
 
 import { elaborate } from '../src/elaborate.ts';
 import { sha256 } from '../src/sha256.ts';
@@ -26,13 +31,15 @@ import type { Executor } from '../src/executor.ts';
 import { unzip } from './formats.ts';
 import { assembleZ80 } from './z80asm.ts';
 import { sameComponent } from './shared-component.ts';
-import { DONE, ROUTINES, runWiring, sum16, type Expected } from './wiring.ts';
+import { DONE, frameInterruptParts, frameInterrupts, interruptRoutines, interruptVars, ROUTINES, runWiring, sum16, type Expected, type Vdp } from './wiring.ts';
 
 const CBIOS = 'https://downloads.sourceforge.net/project/cbios/cbios/0.29/cbios-0.29a.zip';
 const CBIOS_MAIN = { name: 'cbios-0.29a/roms/cbios_main_msx1.rom', sha256: '921d35edf143f1fde8e53570f92f85e05854610d6a5ea76cce881f2f9040cd9c' };
 const CBIOS_LOGO = { name: 'cbios-0.29a/roms/cbios_logo_msx1.rom', sha256: '8ad88a4653e26bdbd4c38329fe0a115846e9aa0866b0ac1fe1dd2c260c9932b3' };
 export const FILES = ['machines/msx/msx.ugm', 'machines/tms9918/tms9918.ugm', 'machines/ay38910/ay38910.ugm', 'machines/i8255/i8255.ugm', 'machines/z80/z80.ugm'];
 const RECORD = 0xc100;
+const FRAME = 59736; // the processor's clocks in one frame of the VDP
+const VDP: Vdp = { vars: 0xc040, control: 0x99, enable: 0xe0, disable: 0xc0, frame: FRAME };
 const JOY1 = 0b010101n; // up, left, trigger A
 const JOY2 = 0b101010n; // down, right, trigger B
 const KEYS = (1n << 1n) | (1n << 64n) | (1n << 71n); // "1" (row 0), SPACE and the last key of row 8
@@ -55,6 +62,11 @@ init    di
         ld (0xffff), a
         ld sp, 0xf0f0
         ld ix, ${RECORD}
+        ld hl, ${VDP.vars}
+        ld b, 5
+clear   ld (hl), 0
+        inc hl
+        djnz clear
         in a, (0xa8)
         call rec
         ld a, 0x5a
@@ -175,10 +187,20 @@ init    di
         call rec
         in a, (0x9a)
         call rec
+        im 1
+        ld a, 0xc3
+        ld (0x0038), a
+        ld (0x0066), a
+        ld hl, int_handler
+        ld (0x0039), hl
+        ld hl, nmi_handler
+        ld (0x0067), hl
+${frameInterrupts(VDP)}
         ld a, ${DONE}
         ld (${RECORD - 1}), a
 stop    jr stop
-${ROUTINES}`;
+${ROUTINES}
+${interruptRoutines(VDP)}`;
 
 async function media(env: CheckEnv): Promise<{ cartridge: Uint8Array; main: Uint8Array; logo: Uint8Array }> {
   const archive = await unzip(await env.fetch(CBIOS));
@@ -217,13 +239,15 @@ export const msxWiring: Check = {
       { id: 'joysticks read through the PSG\'s port A, chosen by its port B bit 6', at: 22, bytes: [joystick(JOY1), joystick(JOY2)] },
       { id: 'keyboard rows read through the PPI\'s port B, chosen by its port C', at: 24, bytes: [row(8), 0x08, row(0)] },
       { id: 'reads of other ports give 0xFF', at: 27, bytes: [0xff, 0xff] },
+      ...frameInterruptParts(29, 'no NMI: nothing drives it'),
     ];
     const items = [
       await sameComponent(env, 'msx', 'master-system', 'z80'),
       ...runWiring(design, {
         media: [['firmware', main], ['logo', logo], ['cartridge', cartridge]],
         inputs: [['joy1', JOY1], ['joy2', JOY2], ['keys', KEYS]],
-        ram: 'ram', record: RECORD, frames: 600, frame: 59736,
+        ram: 'ram', record: RECORD, frames: 600, frame: FRAME,
+        rises: { signal: 'cpu.int', stage: interruptVars(VDP.vars).stage, parts: [{ id: `INTs ${FRAME} processor clocks apart`, stage: 1, count: 6, period: FRAME }] },
       }, expected),
     ];
     return { check: this.id, unit: 'part', items };
