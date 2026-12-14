@@ -1,11 +1,13 @@
 // Checks of the PC AT's keyboard controller (machines/i8042) with the keyboard behind it (machines/dos-pc/keyboard.ugm),
-// and of the 80386's reset (machines/x86), driving their pins from here. They check these descriptions' own behaviour
-// as the descriptions state it; the claims of machines/dos-pc and machines/i8042 rest on checks/dos-pc-rombios.ts.
+// of the 80386's reset (machines/x86), and of the word transfers of the board's second DMA controller, driving their
+// pins from here. They check these descriptions' own behaviour as the descriptions state it; the claims of
+// machines/dos-pc and machines/i8042 rest on checks/dos-pc-rombios.ts and the checks beside it.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { elaborate, Session } from '../src/index.ts';
 import { machineSources } from './load.ts';
+import { Asm } from '../checks/asm86.ts';
 
 // The controller and the keyboard, wired as the board wires them.
 const BENCH = `
@@ -182,4 +184,32 @@ test('the 80386 shuts down at a fault while a double fault is delivered, and a r
   s.setInput('reset', 0n);
   assert.notEqual(shutAfter(), -1, 'and the program runs again from FFFFFFF0h');
   assert.equal(bx(), 2, 'BX was kept, and incremented again');
+});
+
+// The board's second 8237A moves words: channel 5, programmed by a program in the BIOS ROM, writes the word a card
+// gives (`card_dout`) at its address shifted left by one, with page register 8Bh's bits 7..1 above, twice.
+test('the board\'s channel 5 moves the card\'s words into memory at twice its address, with page register 8Bh above', () => {
+  const s = new Session(elaborate(machineSources('dos-pc'), 'at_board'));
+  const m = s.machine;
+  const prog = new Asm(0xF000);
+  const out = (port: number, v: number): void => { prog.mov('al', v).out(port, 'al'); };
+  out(0xD8, 0); // the flip-flop cleared
+  out(0xC4, 0x00); out(0xC4, 0x08); // channel 5's address: 0800h (words), byte 001000h of its page
+  out(0xC6, 0x01); out(0xC6, 0x00); // its count: 1 (two words)
+  out(0x8B, 0x12); // page register: bits 7..1 are A23..A17 (A16 not given): 120000h
+  out(0xD6, 0x45); // channel 5: single mode, write to memory
+  out(0xD4, 0x01); // channel 5 unmasked
+  prog.label('wait').jmp('wait');
+  const code = prog.build();
+  const rom = new Uint32Array(65536);
+  rom.set(code, 0xF000);
+  rom.set([0xEA, 0x00, 0xF0, 0x00, 0xF0], 0xFFF0); // at FFFF0h: JMP F000:F000
+  m.writeMemory(m.memSlot('bios'), rom);
+  s.setInput('card_dout', 0xBEEFn);
+  s.run(2000);
+  s.setInput('card_drq', 1n << 5n);
+  s.run(400);
+  const ram = (a: number): number => Number(m.memValue(m.memSlot('ram'), a));
+  assert.deepEqual([0x121000, 0x121001, 0x121002, 0x121003].map(ram), [0xEF, 0xBE, 0xEF, 0xBE]);
+  assert.equal(ram(0x121004), 0, 'the count ended after two words');
 });
