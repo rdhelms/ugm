@@ -3,14 +3,14 @@
 // each model (machines/i8088, machines/i386):
 //
 //   GEN         the generation whose instruction set and behaviour the processor has: 0, that of the 8086 and the
-//               8088; 3, that of the 80386 in real mode. Generations 1 (80186) and 2 (80286) are not described.
+//               8088; 3, that of the 80386. Generations 1 (80186) and 2 (80286) are not described.
 //   ADDR        the bits of the address that the processor drives on `addr`.
 //   QUEUE_BITS  the processor's instruction queue holds 2^QUEUE_BITS bytes.
 //
 // Sources: the Intel 8086 Family User's Manual (October 1979) for the instruction set of generation 0, its flags and
-// its bus cycle; the Intel 80386 Programmer's Reference Manual (1986) for what generation 3 adds and changes in real
-// mode. Where they leave a detail open, the detail is that of the SingleStepTests corpus of the model (see each
-// model's description), which its claims compare this description with.
+// its bus cycle; the Intel 80386 Programmer's Reference Manual (1986) for what generation 3 adds and changes. Where
+// they leave a detail open, the detail is that of the evidence that each model's claims compare this description with
+// (see each model's description).
 //
 // One tick is one clock. The bus interface unit (BIU) runs one bus cycle of four clocks at a time, or idles; while
 // `hold` is 1 it starts none, and `hlda` is 1 once the cycle in progress has ended (a board's arbitration in place of
@@ -34,15 +34,26 @@
 // memory and port accesses is described, and their timing is not. `done` (not a pin) is 1 in the clock after which
 // an instruction is complete.
 //
-// Generation 3 in real mode: every segment's base is 16 times its selector and its limit is FFFFh; an access to an
-// operand any byte of which lies past the limit is a fault (12, stack fault, through SS; 13, general protection,
-// otherwise), as is the execution of a byte of an instruction past CS's limit and a jump to an offset past it. An
-// instruction that faults leaves ESP, EIP and CS as they were when it began (bytes of memory it wrote, and flags it
-// set, before the fault stay as they are), and its fault pushes the IP of its first byte. Its stack is a 16-bit one,
-// SP, as real mode's is: ESP's top half stays as it is. Not described yet: the control registers (CR0 beyond what
-// CLTS changes), the debug registers, protected mode, paging, the descriptor caches, the limit of 15 bytes on an
-// instruction's length, and the escape instructions. The opcodes of two bytes that real mode has besides those
-// described here (0Fh 00h, 01h, 20h-23h and others) run as an invalid opcode.
+// Generation 3 keeps a descriptor cache for each segment register (and LDTR and TR): the segment's base, limit and
+// attributes, through which every access is made. Real mode loads a segment register's base with 16 times its
+// selector and leaves its limit and attributes as they are (FFFFh and 16 bits from reset). An access to an operand
+// any byte of which lies past the limit (or, of an expand-down segment, at or below it) is a fault (12, stack fault,
+// through SS; 13, general protection, otherwise), as is the execution of a byte of an instruction past CS's limit and
+// a jump to an offset past it. An instruction that faults leaves ESP, EIP, CS and SS (with their caches) and the
+// privilege level as they were when it began (bytes of memory it wrote, and flags it set, before the fault stay as
+// they are), and its fault pushes the EIP of its first byte. CS's D bit gives the default operand and address size,
+// and SS's B bit the stack's size.
+//
+// Generation 3's protected mode (CR0's PE set): the GDT, LDT and IDT; segment loads checked against their
+// descriptors; privilege levels 0 to 3, with far transfers through call gates, interrupt and trap gates (of the 80286
+// and of the 80386) and returns between levels, which switch the stack through the TSS; hardware task switches
+// through TSS descriptors and task gates; exceptions with error codes, and the double fault; IOPL and the I/O
+// permission map; virtual-8086 mode (EFLAGS' VM set); paging (CR0's PG set), with two levels of page tables, their
+// accessed and dirty bits, page faults with CR2, and a TLB; the system instructions (LGDT, LIDT, LLDT, LTR, SGDT,
+// SIDT, SLDT, STR, LMSW, SMSW, LAR, LSL, VERR, VERW, ARPL, CLTS, and MOV to and from the control, debug and test
+// registers); and CR0's TS and EM, by which WAIT and the escape instructions raise fault 7. Not described yet: the
+// coprocessor, the debug registers' breakpoints (they are held, and act on nothing), the T bit of a TSS, the limit of
+// 15 bytes on an instruction's length, and the order of the 80386's own bus cycles.
 
 component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   in din: u8;          // the byte that memory, a port or the interrupting device drives in T3 of a read
@@ -107,22 +118,136 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   const HALTED: u3 = 6;
   const SIB: u3 = 7;
 
-  // The steps of an instruction that every instruction shares: the interrupt sequence, a fault, and the end.
-  const ACK: u5 = 23;
-  const INT0: u5 = 24;
-  const FAULT: u5 = 30;
-  const FINISH: u5 = 31;
+  // The steps that instructions share (an instruction's own steps are below IOP0): the check of the I/O permission
+  // map, the fetch of a descriptor and the load of a segment register, the far transfers of protected mode, the
+  // interrupt sequences, a fault, and the end.
+  const IOP0: u7 = 40;
+  const DESC1: u7 = 44;
+  const DESC2: u7 = 45;
+  const LOAD1: u7 = 46;
+  const FAR1: u7 = 48;
+  const ACK: u7 = 63;
+  const INT0: u7 = 64;
+  const PINT0: u7 = 70;
+  const FAULT: u7 = 126;
+  const FINISH: u7 = 127;
 
-  // At reset CS is FFFFh (generation 0) or F000h (generation 3) and the other segment registers 0, and IP 0 or
-  // FFF0h, so the first instruction is fetched at FFFF0h. (Generation 3's base of FFFF0000h for CS until its first
-  // far jump is not described.)
-  const RESET_SEGMENTS: u16[NSEG] = [0, GEN == 3 ? 0xF000 : 0xFFFF, 0; NSEG - 2];
+  // Generation 3's descriptor caches are numbered as the segment registers, then LDTR and TR.
+  const NDESC: u4 = GEN == 3 ? 8 : 4;
+  const LDTR: u3 = 6;
+  const TR: u3 = 7;
+
+  // At reset CS is FFFFh (generation 0) or F000h with a base of FFFF0000h (generation 3) and the other segment
+  // registers 0, and IP 0 or FFF0h, so the first instruction is fetched at FFFF0h, or at FFFFFFF0h until CS is next
+  // loaded. Generation 3's caches hold a limit of FFFFh and the attributes of a present, accessed data segment (a
+  // code segment for CS) that is writable, readable, and of 16 bits.
+  const RESET_SEGMENTS: u16[NDESC] = [0, GEN == 3 ? 0xF000 : 0xFFFF, 0; NDESC - 2];
+  const RESET_BASES: u32[NDESC] = [0, GEN == 3 ? 0xFFFF0000 : 0, 0; NDESC - 2];
+  const RESET_LIMITS: u32[NDESC] = [0xFFFF; NDESC];
+  const RESET_ATTRS: u12[NDESC] = [0x093, 0x09B, 0x093; NDESC - 4, 0x082, 0x08B];
   const RESET_IP: u(W) = GEN == 3 ? 0xFFF0 : 0;
+
+  // CR0's bits: PE 0, MP 1, EM 2, TS 3, ET 4 and PG 31 are held; bits 5 to 30 read as the 80386EX of the
+  // SingleStepTests corpus reads them, 16 to 30 as 1 and 5 to 15 as 0.
+  const CR0_HELD: u32 = 0x8000001F;
+  const CR0_ONES: u32 = 0x7FFF0000;
 
   // ----- state ----------------------------------------------------------------------------------------------------
 
   mem r: u(W)[8];          // AX CX DX BX SP BP SI DI (EAX .. EDI on generation 3)
-  mem sr: u16[NSEG] = RESET_SEGMENTS; // ES CS SS DS (and FS GS on generation 3)
+  mem sr: u16[NDESC] = RESET_SEGMENTS; // ES CS SS DS (and FS GS, LDTR and TR on generation 3)
+  // Generation 3's descriptor caches: each segment's base, its limit in bytes, and its attributes: bits 0 to 7 the
+  // descriptor's access byte (type 0-3, S 4, DPL 5-6, P 7), bit 8 AVL, 10 D/B and 11 G. A null selector loaded in
+  // protected mode leaves an attribute of 0: P clear, and an access through it is a fault.
+  mem sbase: u32[NDESC] = RESET_BASES;
+  mem slim: u32[NDESC] = RESET_LIMITS;
+  mem sacc: u12[NDESC] = RESET_ATTRS;
+  reg cpl: u2;             // the current privilege level
+  reg cr0: u32 = CR0_ONES | 0x10;
+  reg cr2: u32;            // the linear address of the last page fault
+  reg cr3: u32;            // the page directory's physical address (bits 12-31)
+  mem dr: u32[8];          // the debug registers, held and not acted on
+  mem trr: u32[8];         // the test registers TR6 and TR7, held and not acted on
+  reg gdt_base: u32;
+  reg gdt_lim: u16;
+  reg idt_base: u32;
+  reg idt_lim: u16 = 0x03FF;
+
+  // Paging's translation lookaside buffer: 32 entries, each of one page, chosen by bits 12-16 of the linear address
+  // (the 80386's own has 32 entries in 4 ways, whose replacement is not described). tlb_tag: 1 (valid) and bits
+  // 12-31 of the linear address; tlb_pte: bits 12-31 of the physical address, then U/S (both tables' bits ANDed),
+  // R/W (both ANDed) and D.
+  mem tlb_tag: u21[32];
+  mem tlb_pte: u23[32];
+  // A walk of the page tables, which the BIU makes in bus cycles before the access that needs it: wk 0 none, 1 the
+  // directory entry read, 3 the table entry read, 2 the directory entry's accessed bit written, 4 the table entry's
+  // accessed and dirty bits written.
+  reg wk: u3;
+  reg wk_i: u3;
+  reg wk_la: u32;
+  reg wk_w: u1;            // for a write
+  reg wk_u: u1;            // at user level
+  reg wk_f: u1;            // for a code fetch
+  reg wk_pde: u32;
+  reg wk_v: u32;
+  // A code fetch that faulted: the fault is taken only if the EU comes to need the byte.
+  reg pf_fault: u1;
+  reg pf_err: u3;
+  reg pf_la: u32;
+
+  // The exception being delivered: its error code, and whether one is pushed; whether a software interrupt (INT n,
+  // INT 3, INTO) raised it; whether one is being delivered (for a double fault).
+  reg err: u16;
+  reg has_err: u1;
+  reg soft: u1;
+  reg delivering: u1;
+  reg dvec: u8;
+  reg shutdown: u1;
+
+  // A descriptor fetched: its selector, its 8 bytes, and its linear address; the step to continue at.
+  reg dsel: u16;
+  reg dlo: u32;
+  reg dhi: u32;
+  reg daddr: u32;
+  reg dret: u7;
+  reg dprobe: u1;          // a selector past its table's limit gives dfound 0 in place of a fault
+  reg dfound: u1;
+  // A segment register being loaded, and the step that follows.
+  reg ld_s: u3;
+  reg ld_next: u7;
+  // A far transfer: its kind (FJMP FCALL FRET FIRET FINT), its selector and offset, its pushes' size in bytes, the
+  // privilege level it goes to, a gate's offset, parameter count and size, the code segment's descriptor, the stack
+  // that a change of privilege leaves, and the flags that IRET pops.
+  reg f_kind: u3;
+  reg f_sel: u16;
+  reg f_off: u32;
+  reg f_n: u3;
+  reg f_imm: u16;
+  reg f_cpl: u2;
+  reg g_cnt: u5;
+  reg c_lo: u32;
+  reg c_hi: u32;
+  reg c_addr: u32;
+  reg o_ss: u16;
+  reg o_sp: u32;
+  reg o_ssbase: u32;
+  reg o_fl: u32;
+  reg f_fl: u32;
+  reg f_inner: u1;
+  reg io_ok: u1;           // the instruction's port access is permitted
+  reg io_port: u16;
+  reg io_n: u3;
+  reg io_next: u7;
+  reg o_cs: u16;           // CS, EIP and the flags as a transfer or an interrupt began
+  reg o_ip: u32;
+  reg o_ss32: u1;
+  reg n_ss: u16;           // the stack that a change of privilege level goes to
+  reg n_sp: u32;
+  reg g_trap: u1;          // the interrupt's gate is a trap gate
+  reg dvecf: u8 = 13;
+  reg ext_ev: u1;
+  mem vp: u32[6];          // what IRET to virtual-8086 mode pops after the flags
+  mem tv: u32[18];         // what a task switch reads from the new TSS
   reg ip: u(W) = RESET_IP; // the offset of the next byte of the instruction stream that the EU takes
   reg flags: u(W) = FIXED_ONES;
 
@@ -141,13 +266,15 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   reg rq_s: u3;            //   through segment register rq_s (or NOSEG: at address rq_off, or port rq_off)
   reg rq_off: u(W);        //   at rq_off + i, for i = 0 .. rq_n - 1
   reg rq_n: u3;
+  reg rq_w: u1;            //   checked and translated as a write (a write, or a read that probes one: wprobe)
+  reg wprobe: u1;
   reg rq_i: u3;
   reg rq_v: u(W);          //   the value written, low byte first
   reg rbuf: u(W);          //   the value read, low byte first
 
   // The execution unit.
   reg es: u3;
-  reg st: u5;              // the step of the instruction
+  reg st: u7;              // the step of the instruction
   reg op: u8;
   reg modrm: u8;
   reg disp: u(W);
@@ -179,6 +306,14 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   reg ip0: u(W);           // EIP, ESP and CS as the instruction began
   reg sp0: u(W);
   reg cs0: u16;
+  reg cs0_base: u32;       // CS's and SS's caches, SS and the privilege level as the instruction began
+  reg cs0_lim: u32;
+  reg cs0_acc: u12;
+  reg ss0: u16;
+  reg ss0_base: u32;
+  reg ss0_lim: u32;
+  reg ss0_acc: u12;
+  reg cpl0: u2;
 
   comb {
     addr = baddr;
@@ -373,9 +508,132 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
 
   // ----- the bus interface unit -----------------------------------------------------------------------------------
 
-  // The address of offset `off` in the segment whose selector is sg (16 times the selector, plus the offset).
-  fn phys(sg: u16, off: u(W)) -> u(ADDR) {
-    return (zext(sg, ADDR) << 4) + zext(off, ADDR);
+  // Generation 3's modes: protected mode (CR0's PE set), and within it virtual-8086 mode (EFLAGS' VM set).
+  fn pm() -> u1 {
+    return GEN == 3 && cr0[0] == 1;
+  }
+
+  fn v86() -> u1 {
+    return pm() == 1 && zext(flags, 32)[17] == 1;
+  }
+
+  fn iopl() -> u2 {
+    return flags[13:12];
+  }
+
+  fn paging() -> u1 {
+    return GEN == 3 && cr0[31] == 1;
+  }
+
+  // The default operand and address size (CS's D bit) and the stack's size (SS's B bit): 32 bits when set.
+  fn code32() -> u1 {
+    return GEN == 3 && sacc[CS][10] == 1;
+  }
+
+  fn stack32() -> u1 {
+    return GEN == 3 && sacc[SS][10] == 1;
+  }
+
+  // The linear address of offset `off` in the segment of segment register s: the segment's base (on generation 0, 16
+  // times its selector) plus the offset; with s NOSEG, `off` itself.
+  fn linear(s: u3, off: u(W)) -> u32 {
+    if s == NOSEG {
+      return zext(off, 32);
+    }
+    if GEN == 3 {
+      return sbase[s] + zext(off, 32);
+    }
+    return (zext(sr[s], 32) << 4) + zext(off, 32);
+  }
+
+  // The TLB permits an access to linear address la: its entry is the page's, and for a write its D is set; at user
+  // level (privilege level 3), the page's U/S is set, and for a write its R/W. (The 80386 at levels 0 to 2 writes a
+  // page whose R/W is clear.)
+  fn tlb_ok(la: u32, w: u1, u: u1) -> u1 {
+    let i: u5 = la[16:12];
+    let e: u23 = tlb_pte[i];
+    return tlb_tag[i] == cat(1'b1, la[31:12]) && (u == 0 || e[2] == 1) && (w == 0 || (e[0] == 1 && (u == 0 || e[1] == 1)));
+  }
+
+  fn tlb_phys(la: u32) -> u32 {
+    return cat(tlb_pte[la[16:12]][22:3], la[11:0]);
+  }
+
+  proc tlb_flush() {
+    for k: u6 in 0..32 {
+      tlb_tag[k[4:0]] = 0;
+    }
+  }
+
+  // A walk of the page tables for linear address la: the directory entry at CR3 plus 4 times bits 22-31, then the
+  // table entry at its frame plus 4 times bits 12-21, each read a byte at a time; an entry whose P is clear is a page
+  // fault, as is an access at user level that the entries' U/S or R/W (both entries' ANDed) do not permit. Once the
+  // translation is found, the directory entry's accessed bit (A, bit 5) is set, then the table entry's, and for a write
+  // its dirty bit (D, bit 6), each by a write of the entry's low byte where it was clear; a fault sets none of them.
+  proc walk(la: u32, w: u1, u: u1, f: u1) {
+    wk = 1;
+    wk_i = 0;
+    wk_la = la;
+    wk_w = w;
+    wk_u = u;
+    wk_f = f;
+    wk_v = 0;
+  }
+
+  proc tlb_fill() {
+    let i: u5 = wk_la[16:12];
+    tlb_tag[i] = cat(1'b1, wk_la[31:12]);
+    tlb_pte[i] = cat(wk_v[31:12], wk_pde[2] & wk_v[2], wk_pde[1] & wk_v[1], wk_v[6] | wk_w);
+  }
+
+  // A page fault found by a walk: its error code is P (the page was present), W/R and U/S. One for a code fetch is
+  // taken only if the EU comes to need the byte: the fetches stop, and the fault waits (pf_fault).
+  proc walk_fault(p: u1) {
+    wk = 0;
+    let e: u3 = cat(wk_u, wk_w, p);
+    if wk_f == 1 {
+      if wk_la == linear(zext(CS, 3), pf) {
+        pf_fault = 1;
+        pf_err = e;
+        pf_la = wk_la;
+      }
+      return;
+    }
+    rq = 0;
+    cr2 = wk_la;
+    fault_err(14, zext(e, 16));
+  }
+
+  // The walk's entry of 4 bytes has been read.
+  proc walk_read() {
+    wk_i = 0;
+    if wk == 1 {
+      wk_pde = wk_v;
+      wk_v = 0;
+      if wk_pde[0] == 0 {
+        walk_fault(0);
+      } else {
+        wk = 3;
+      }
+    } else if wk_v[0] == 0 {
+      walk_fault(0);
+    } else if wk_u == 1 && ((wk_pde[2] & wk_v[2]) == 0 || (wk_w == 1 && (wk_pde[1] & wk_v[1]) == 0)) {
+      walk_fault(1);
+    } else {
+      walk_marks();
+    }
+  }
+
+  // The walk's accessed and dirty bits, written where clear, then the TLB filled.
+  proc walk_marks() {
+    if wk_pde[5] == 0 {
+      wk = 2;
+    } else if wk_v[5] == 0 || (wk_w == 1 && wk_v[6] == 0) {
+      wk = 4;
+    } else {
+      tlb_fill();
+      wk = 0;
+    }
   }
 
   // Empties the queue: the next byte fetched is at CS:ip.
@@ -384,28 +642,68 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     qh = 0;
     pf = ip;
     pf_ok = 0;
+    pf_fault = 0;
   }
 
-  // Starts the next bus cycle in T1, or idles.
+  // Starts the next bus cycle in T1, or idles. A walk's cycles come first; then the EU's accesses, then code fetches.
+  // An access whose linear address the TLB does not permit starts a walk in its place.
   proc start_cycle() {
-    if rq == 1 {
-      let off: u(W) = GEN == 3 ? rq_off + zext(rq_i, W) : zext(rq_off[15:0] + zext(rq_i, 16), W);
-      bk = rq_k;
-      baddr = rq_s == NOSEG ? zext(off, ADDR) : phys(sr[rq_s], off);
-      bdata = rq_v[7:0];
-      bt = 1;
-    } else if qn < QUEUE {
-      bk = CODE;
-      baddr = phys(sr[CS], pf);
-      pf_ok = 1;
-      bt = 1;
-    } else {
-      bt = 0;
+    if wk == 0 {
+      if rq == 1 {
+        let off: u(W) = GEN == 3 ? rq_off + zext(rq_i, W) : zext(rq_off[15:0] + zext(rq_i, 16), W);
+        let memory: u1 = rq_k == MEMR || rq_k == MEMW;
+        var a: u32 = memory == 1 ? linear(rq_s, off) : zext(off, 32);
+        let u: u1 = cpl == 3 && rq_s != NOSEG;
+        if paging() == 1 && memory == 1 && tlb_ok(a, rq_w, u) == 0 {
+          walk(a, rq_w, u, 0);
+        } else {
+          bk = rq_k;
+          baddr = (paging() == 1 && memory == 1 ? tlb_phys(a) : a)[ADDR - 1:0];
+          bdata = rq_v[7:0];
+          bt = 1;
+          return;
+        }
+      } else if qn < QUEUE && pf_fault == 0 {
+        let a: u32 = linear(zext(CS, 3), pf);
+        if paging() == 1 && tlb_ok(a, 0, cpl == 3) == 0 {
+          walk(a, 0, cpl == 3, 1);
+        } else {
+          bk = CODE;
+          baddr = (paging() == 1 ? tlb_phys(a) : a)[ADDR - 1:0];
+          pf_ok = 1;
+          bt = 1;
+          return;
+        }
+      } else {
+        bt = 0;
+        return;
+      }
     }
+    let at: u32 = wk <= 2 ? cat(cr3[31:12], wk_la[31:22], 2'b0) : cat(wk_pde[31:12], wk_la[21:12], 2'b0);
+    bk = wk == 2 || wk == 4 ? MEMW : MEMR;
+    baddr = (at + zext(wk_i, 32))[ADDR - 1:0];
+    bdata = wk == 2 ? wk_pde[7:0] | 0x20 : wk_v[7:0] | 0x20 | (wk_w == 1 ? 8'h40 : 8'h00);
+    bt = 1;
   }
 
   // The end of T3: a read takes its byte.
   proc end_t3() {
+    if wk != 0 {
+      if wk == 1 || wk == 3 {
+        wk_v = wk_v | (zext(din, 32) << (zext(wk_i, 6) * 8));
+        wk_i = wk_i + 1;
+        if wk_i == 4 {
+          walk_read();
+        }
+      } else if wk == 2 {
+        wk_pde = wk_pde | 0x20;
+        walk_marks();
+      } else {
+        tlb_fill();
+        wk = 0;
+      }
+      return;
+    }
     if bk == CODE {
       if pf_ok == 1 && qn < QUEUE {
         q[qh + qn[QUEUE_BITS - 1:0]] = din;
@@ -444,14 +742,38 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
 
   // ----- the execution unit: accesses -----------------------------------------------------------------------------
 
+  // Generation 3's checks of an access of n bytes at offset `off` through segment register s: a byte past the limit
+  // (of an expand-down data segment, a byte at or below the limit, or past FFFFh, or FFFFFFFFh with B set); in
+  // protected mode, a segment not usable (a null selector's), a write to a code segment or to data that is read-only,
+  // or a read of code that is execute-only.
+  fn seg_bad(s: u3, off: u(W), n: u3, w: u1) -> u1 {
+    let a: u12 = sacc[s];
+    let o: u33 = zext(off, 33);
+    let last: u33 = o + zext(n, 33) - 1;
+    var bad: u1 = 0;
+    if a[4] == 1 && a[3] == 0 && a[2] == 1 {
+      bad = o <= zext(slim[s], 33) || last > (a[10] == 1 ? 33'hFFFFFFFF : 33'hFFFF);
+    } else {
+      bad = last > zext(slim[s], 33);
+    }
+    if pm() == 1 && v86() == 0 {
+      bad = bad || a[7] == 0 || (w == 1 && (a[3] == 1 || a[1] == 0)) || (w == 0 && a[3] == 1 && a[1] == 0);
+    }
+    return bad;
+  }
+
   // Asks the BIU for n accesses of kind k, of the bytes at offset `off` in the segment of segment register s (or, with
-  // s NOSEG, at address `off`, or of port `off`); the instruction continues at step `next` when they are done. On
-  // generation 3, an access to memory of which a byte lies past the segment's limit is a fault instead.
-  proc bus(k: u3, s: u3, off: u(W), n: u3, v: u(W), next: u5) {
-    if GEN == 3 && s != NOSEG && (k == MEMR || k == MEMW) && zext(off, W + 1) + zext(n, W + 1) > 0x10000 {
+  // s NOSEG, at linear address `off`, or of port `off`); the instruction continues at step `next` when they are done.
+  // On generation 3, an access to memory that seg_bad finds is a fault instead: a stack fault (12) through SS, a
+  // general protection fault (13) otherwise.
+  proc bus(k: u3, s: u3, off: u(W), n: u3, v: u(W), next: u7) {
+    if GEN == 3 && s != NOSEG && (k == MEMR || k == MEMW) && seg_bad(s, off, n, k == MEMW || wprobe == 1) == 1 {
+      wprobe = 0;
       fault(s == zext(SS, 3) ? 12 : 13);
       return;
     }
+    rq_w = k == MEMW || wprobe == 1;
+    wprobe = 0;
     rq = 1;
     rq_k = k;
     rq_s = s;
@@ -464,30 +786,43 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     es = WAITBUS;
   }
 
-  // A fault: the instruction ends, and from the next step, ESP, EIP and CS are as the instruction began, and the
-  // interrupt sequence of vector n runs.
-  proc fault(n: u8) {
+  // A fault: the instruction ends, and from the next step, the state that it began with (ESP, EIP, CS and SS, with
+  // their caches, and the privilege level) is restored, and the interrupt sequence of vector n runs. In protected
+  // mode, faults 8 and 10 to 14 and 17 push an error code: `code`, or 0 for fault().
+  proc fault_err(n: u8, code: u16) {
     vec = n;
+    err = code;
+    has_err = pm() == 1 && (n == 8 || (n >= 10 && n <= 14) || n == 17);
+    soft = 0;
     st = FAULT;
     es = EXEC;
   }
 
-  // The stack pointer: SP (generation 3's stack in real mode is a 16-bit one: ESP's top half stays as it is).
+  proc fault(n: u8) {
+    fault_err(n, 0);
+  }
+
+  // The stack pointer: SP, or ESP when SS's B bit is set (in real mode, as SS's cache holds it).
   fn sp() -> u(W) {
-    return zext(r[SP][15:0], W);
+    return stack32() == 1 ? r[SP] : zext(r[SP][15:0], W);
   }
 
   proc set_sp(v: u(W)) {
-    setr(1, SP, v);
+    setr(stack32() == 1 ? 2 : 1, SP, v);
+  }
+
+  // An offset in the stack: of 16 bits, wrapping at 64 KiB, unless SS's B bit is set.
+  fn sadr(x: u(W)) -> u(W) {
+    return stack32() == 1 ? x : zext(x[15:0], W);
   }
 
   // Pushes or pops n bytes.
-  proc pushn(v: u(W), n: u3, next: u5) {
+  proc pushn(v: u(W), n: u3, next: u7) {
     set_sp(sp() - zext(n, W));
     bus(MEMW, zext(SS, 3), sp(), n, v, next);
   }
 
-  proc popn(n: u3, next: u5) {
+  proc popn(n: u3, next: u7) {
     bus(MEMR, zext(SS, 3), sp(), n, 0, next);
     set_sp(sp() + zext(n, W));
   }
@@ -503,11 +838,11 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     set_sp(sp() + zext(nbytes(opsz(1)), W));
   }
 
-  proc push(v: u(W), next: u5) {
+  proc push(v: u(W), next: u7) {
     pushn(v, 2, next);
   }
 
-  proc pop(next: u5) {
+  proc pop(next: u7) {
     popn(2, next);
   }
 
@@ -522,7 +857,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   fn rmf() -> u3 { return modrm[2:0]; }
 
   // The r/m operand into rbuf: a register at once, or memory through the BIU.
-  proc read_rm(sz: u2, next: u5) {
+  proc read_rm(sz: u2, next: u7) {
     if md() == 3 {
       rbuf = getr(sz, rmf());
       st = next;
@@ -546,6 +881,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     return seg_ov[SEGB] == 1 ? zext(seg_ov[SEGB - 1:0], 3) : zext(DS, 3);
   }
 
+  // The end of an instruction. The next one's operand and address sizes start as CS's default.
   proc finish() {
     trap = es == EXEC && tf_start == 1;
     inhibit = es == EXEC && ext == 0 && (op == 0xFB || op == 0x17 || (op == 0x8E && sreg_field() == SS));
@@ -553,16 +889,19 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     seg_ov = 0;
     rep = 0;
     ext = 0;
-    o32 = 0;
-    a32 = 0;
+    o32 = code32();
+    a32 = code32();
     lock = 0;
     len = 0;
     fin = 1;
+    delivering = 0;
+    io_ok = 0;
+    ext_ev = 0;
   }
 
   // Generation 3 faults on a jump past CS's limit.
   proc jump(to: u(W)) {
-    if GEN == 3 && to > 0xFFFF {
+    if GEN == 3 && zext(to, 32) > slim[CS] {
       fault(13);
       return;
     }
@@ -576,16 +915,921 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     return o32 == 1 ? to : zext(to[15:0], W);
   }
 
+  // An interrupt that an instruction raises: soft for INT n, INT 3 and INTO, whose gate's DPL is checked.
   proc interrupt(n: u8) {
     vec = n;
+    has_err = 0;
+    soft = 0;
     st = INT0;
+  }
+
+  proc soft_interrupt(n: u8) {
+    interrupt(n);
+    soft = 1;
+  }
+
+  // ----- generation 3: protected mode ------------------------------------------------------------------------------
+
+  // A descriptor's base, its limit in bytes (G set: in 4 KiB units, the low 12 bits all 1), and its attributes (as
+  // sacc holds them), from its low (lo) and high (hi) doublewords. Of hi: the type is bits 8-11, S 12, DPL 13-14, P 15.
+  // A linear address as the BIU takes it (of W bits: the 8088's 16-bit offsets never reach here).
+  fn lin(x: u32) -> u(W) {
+    return x[W - 1:0];
+  }
+
+  fn d_base(lo: u32, hi: u32) -> u32 {
+    return cat(hi[31:24], hi[7:0], lo[31:16]);
+  }
+
+  fn d_limit(lo: u32, hi: u32) -> u32 {
+    let l: u20 = cat(hi[19:16], lo[15:0]);
+    return hi[23] == 1 ? cat(l, 12'hFFF) : zext(l, 32);
+  }
+
+  fn d_attr(hi: u32) -> u12 {
+    return cat(hi[23:20], hi[15:8]);
+  }
+
+  // An error code that names a selector: its index and TI, with EXT set while an event external to the program (an
+  // interrupt from a device, or an exception) is being delivered.
+  fn sel_err(sel: u16) -> u16 {
+    return (sel & 0xFFFC) | zext(ext_ev, 16);
+  }
+
+  // Fetches the descriptor of selector sel from the GDT (TI 0) or the LDT (TI 1) into dlo and dhi, and continues at
+  // step next. A selector whose descriptor lies past its table's limit (or in the LDT while LDTR is null) is fault
+  // dvecf (13, or 10 for a stack segment named by a TSS) with the selector as its error code; with dprobe set, it
+  // gives dfound 0 instead.
+  proc fetch_desc(sel: u16, next: u7) {
+    let ldt: u1 = sel[2];
+    let base: u32 = ldt == 1 ? sbase[LDTR] : gdt_base;
+    let lim: u32 = ldt == 1 ? slim[LDTR] : zext(gdt_lim, 32);
+    dsel = sel;
+    dret = next;
+    if (ldt == 1 && sacc[LDTR][7] == 0) || zext(sel | 7, 32) > lim {
+      if dprobe == 1 {
+        dfound = 0;
+        st = next;
+      } else {
+        fault_err(dvecf, sel_err(sel));
+      }
+      return;
+    }
+    dfound = 1;
+    daddr = base + zext(sel & 0xFFF8, 32);
+    bus(MEMR, NOSEG, lin(daddr), 4, 0, DESC1);
+  }
+
+  // Loads cache s from the descriptor lo, hi, with selector sel; the accessed bit (type bit 0) is set.
+  proc load_cache(s: u3, sel: u16, lo: u32, hi: u32) {
+    sr[s] = sel;
+    sbase[s] = d_base(lo, hi);
+    slim[s] = d_limit(lo, hi);
+    sacc[s] = d_attr(hi) | 1;
+  }
+
+  // Sets the accessed bit of the descriptor hi at linear address at, where it is clear, then continues at step next.
+  proc mark_accessed(at: u32, hi: u32, next: u7) {
+    if hi[8] == 0 {
+      bus(MEMW, NOSEG, lin(at + 5), 1, zext(hi[15:8] | 1, W), next);
+    } else {
+      st = next;
+    }
+  }
+
+  // A segment register loaded as real mode loads it (and virtual-8086 mode, which also sets the limit FFFFh and the
+  // attributes of a present, accessed, writable segment of privilege level 3, of 16 bits).
+  proc real_sreg(s: u3, sel: u16) {
+    sr[s] = sel;
+    if GEN == 3 {
+      sbase[s] = zext(sel, 32) << 4;
+      if v86() == 1 {
+        slim[s] = 0xFFFF;
+        sacc[s] = s == zext(CS, 3) ? 0x0FB : 0x0F3;
+      }
+    }
+  }
+
+  // Loads data or stack segment register s with selector sel (MOV, POP, LDS and the like), then continues at step
+  // next. In protected mode: a null selector (index 0, TI 0) loads a segment that cannot be used (into SS it is a
+  // general protection fault); otherwise the descriptor must be a data segment or a readable code segment whose DPL
+  // is at least CPL and the selector's RPL (a conforming code segment, of any DPL), present (else fault 11, not
+  // present); for SS, a writable data segment whose DPL and the selector's RPL are CPL, present (else fault 12).
+  proc load_sreg(s: u3, sel: u16, next: u7) {
+    if pm() == 0 || v86() == 1 {
+      real_sreg(s, sel);
+      st = next;
+      return;
+    }
+    if sel[15:2] == 0 {
+      if s == zext(SS, 3) {
+        fault(13);
+      } else {
+        sr[s] = sel;
+        sacc[s] = 0;
+        st = next;
+      }
+      return;
+    }
+    if s == zext(SS, 3) && sel[1:0] != cpl {
+      fault_err(13, sel_err(sel));
+      return;
+    }
+    ld_s = s;
+    ld_next = next;
+    dprobe = 0;
+    dvecf = 13;
+    fetch_desc(sel, LOAD1);
+  }
+
+  // A segment register loaded by an instruction that then ends: in protected mode through load_sreg, otherwise at once.
+  proc seg_load_finish(s: u3, sel: u16) {
+    if pm() == 1 && v86() == 0 {
+      load_sreg(s, sel, FINISH);
+    } else {
+      real_sreg(s, sel);
+      finish();
+    }
+  }
+
+  proc load_check() {
+    let typ: u4 = dhi[11:8];
+    let dpl: u2 = dhi[14:13];
+    let rpl: u2 = dsel[1:0];
+    var bad: u1 = 0;
+    if ld_s == zext(SS, 3) {
+      bad = dhi[12] == 0 || typ[3] == 1 || typ[1] == 0 || dpl != cpl;
+    } else {
+      let code: u1 = typ[3];
+      bad = dhi[12] == 0 || (code == 1 && typ[1] == 0) || ((code == 0 || typ[2] == 0) && (dpl < cpl || dpl < rpl));
+    }
+    if bad == 1 {
+      fault_err(13, sel_err(dsel));
+    } else if dhi[15] == 0 {
+      fault_err(ld_s == zext(SS, 3) ? 12 : 11, sel_err(dsel));
+    } else {
+      load_cache(ld_s, dsel, dlo, dhi);
+      mark_accessed(daddr, dhi, ld_next);
+    }
+  }
+
+  // ----- far transfers ---------------------------------------------------------------------------------------------
+  //
+  // A far JMP or CALL, a far return, IRET, and an interrupt through the IDT, in protected mode. The code segment's
+  // descriptor is fetched and checked; through a call gate, the gate's own checks come first, and its target's
+  // descriptor is then fetched. A CALL through a gate to a non-conforming segment of a lower DPL, and an interrupt to
+  // one, changes the privilege level to that DPL and the stack to the one that the TSS gives for it (STK0): the old SS
+  // and ESP are pushed on the new stack (and a CALL's parameters copied from the old one; an interrupt from
+  // virtual-8086 mode first pushes GS, FS, DS and ES, and loads them with null selectors). Then the flags (interrupts),
+  // CS and EIP, and an exception's error code, are pushed, each of the gate's size (2 bytes through a 286 gate, 4
+  // through a 386 gate) or the operand size (direct transfers); CS is loaded with its RPL the new privilege level, and
+  // the jump is made to the offset (ENTER). A return to an outer privilege level pops ESP and SS too, and loads every
+  // data segment register whose segment the new level may not use with a null selector. A transfer to a task gate or
+  // a TSS is a task switch (below).
+
+  const FJMP: u3 = 0;
+  const FCALL: u3 = 1;
+  const FRET: u3 = 2;
+  const FIRET: u3 = 3;
+  const FINT: u3 = 4;
+
+  const STK0: u7 = 32;
+  const STK1: u7 = 33;
+  const STK2: u7 = 34;
+  const STK3: u7 = 35;
+  const STK4: u7 = 36;
+  const STK5: u7 = 37;
+  const PARAM0: u7 = 38;
+  const PARAM1: u7 = 39;
+  const PSEG: u7 = 41;
+  const PFLAGS: u7 = 42;
+  const PCS: u7 = 43;
+  const PIP: u7 = 49;
+  const PERR: u7 = 50;
+  const ENTER0: u7 = 51;
+  const ENTER1: u7 = 52;
+  const FAR2: u7 = 53;
+  const RET1: u7 = 54;
+  const RET2: u7 = 55;
+  const RET3: u7 = 56;
+  const RET4: u7 = 57;
+  const IOP1: u7 = 58;
+  const V86RET: u7 = 59;
+  const PINT1: u7 = 71;
+  const PINT2: u7 = 72;
+  const PINT3: u7 = 73;
+
+  proc far_start(kind: u3, sel: u16, off: u32, n: u3) {
+    f_kind = kind;
+    f_sel = sel;
+    f_off = off;
+    f_n = n;
+    o_cs = sr[CS];
+    o_ip = zext(ip, 32);
+    if sel[15:2] == 0 {
+      fault(13);
+      return;
+    }
+    dprobe = 0;
+    dvecf = 13;
+    fetch_desc(sel, FAR1);
+  }
+
+  // The code segment fetched (dlo, dhi) as a transfer's target, for selector f_sel: it is checked as code that the
+  // transfer may reach from CPL, and kept (c_lo, c_hi, c_addr).
+  proc keep_code() {
+    c_lo = dlo;
+    c_hi = dhi;
+    c_addr = daddr;
+  }
+
+  // A JMP or CALL's descriptor: a code segment, or a call gate.
+  proc far1() {
+    let typ: u4 = dhi[11:8];
+    let dpl: u2 = dhi[14:13];
+    let rpl: u2 = f_sel[1:0];
+    if dhi[12] == 1 {
+      if typ[3] == 0 || (typ[2] == 1 && dpl > cpl) || (typ[2] == 0 && (rpl > cpl || dpl != cpl)) {
+        fault_err(13, sel_err(f_sel));
+      } else if dhi[15] == 0 {
+        fault_err(11, sel_err(f_sel));
+      } else {
+        keep_code();
+        f_cpl = cpl;
+        st = f_kind == FCALL ? PCS : ENTER0;
+      }
+    } else if typ[2:0] == 4 {
+      if dpl < cpl || dpl < rpl {
+        fault_err(13, sel_err(f_sel));
+      } else if dhi[15] == 0 {
+        fault_err(11, sel_err(f_sel));
+      } else if dlo[31:18] == 0 {
+        fault(13);
+      } else {
+        g_cnt = dhi[4:0];
+        f_n = typ[3] == 1 ? 4 : 2;
+        f_off = typ[3] == 1 ? cat(dhi[31:16], dlo[15:0]) : zext(dlo[15:0], 32);
+        f_sel = dlo[31:16];
+        fetch_desc(f_sel, FAR2);
+      }
+    } else if typ == 5 || typ == 1 || typ == 9 {
+      // A task gate (naming a TSS) or a TSS: of a DPL at least CPL and the selector's RPL, present.
+      if dpl < cpl || dpl < rpl {
+        fault_err(13, sel_err(f_sel));
+      } else if dhi[15] == 0 {
+        fault_err(11, sel_err(f_sel));
+      } else if typ == 5 {
+        task_start(dlo[31:16]);
+      } else {
+        st = TS0;
+      }
+    } else {
+      fault_err(13, sel_err(f_sel));
+    }
+  }
+
+  // A call gate's target, or an interrupt gate's (`int` set): a code segment of DPL at most CPL.
+  proc far2(int: u1) {
+    let typ: u4 = dhi[11:8];
+    let dpl: u2 = dhi[14:13];
+    if dhi[12] == 0 || typ[3] == 0 || dpl > cpl {
+      fault_err(13, sel_err(f_sel));
+      return;
+    }
+    if dhi[15] == 0 {
+      fault_err(11, sel_err(f_sel));
+      return;
+    }
+    keep_code();
+    let inner: u1 = typ[2] == 0 && dpl < cpl;
+    if v86() == 1 && (inner == 0 || dpl != 0) {
+      fault_err(13, sel_err(f_sel));
+      return;
+    }
+    if f_kind == FJMP && typ[2] == 0 && dpl != cpl {
+      fault_err(13, sel_err(f_sel));
+      return;
+    }
+    if f_kind != FJMP && inner == 1 {
+      f_cpl = dpl;
+      st = STK0;
+    } else {
+      f_cpl = cpl;
+      st = f_kind == FJMP ? ENTER0 : (int == 1 ? PFLAGS : PCS);
+    }
+  }
+
+  // The TSS's stack for privilege level f_cpl: in a 386 TSS (type 9 or 11), ESP at 4 + 8 times the level and SS
+  // after it; in a 286 TSS, SP at 2 + 4 times the level and SS after it. Past the TSS's limit is fault 10 (invalid
+  // TSS).
+  fn tss32() -> u1 {
+    return sacc[TR][3] == 1;
+  }
+
+  fn tss_stack() -> u32 {
+    return tss32() == 1 ? 4 + (zext(f_cpl, 32) << 3) : 2 + (zext(f_cpl, 32) << 2);
+  }
+
+  proc stack_step() {
+    if st == STK0 {
+      let at: u32 = tss_stack();
+      if at + (tss32() == 1 ? 7 : 3) > slim[TR] {
+        fault_err(10, sel_err(sr[TR]));
+      } else {
+        bus(MEMR, NOSEG, lin(sbase[TR] + at), tss32() == 1 ? 4 : 2, 0, STK1);
+      }
+    } else if st == STK1 {
+      n_sp = zext(rbuf, 32);
+      bus(MEMR, NOSEG, lin(sbase[TR] + tss_stack() + (tss32() == 1 ? 4 : 2)), 2, 0, STK2);
+    } else if st == STK2 {
+      n_ss = rbuf[15:0];
+      if n_ss[15:2] == 0 {
+        fault_err(10, zext(ext_ev, 16));
+      } else if n_ss[1:0] != f_cpl {
+        fault_err(10, sel_err(n_ss));
+      } else {
+        dvecf = 10;
+        fetch_desc(n_ss, STK3);
+      }
+    } else if st == STK3 {
+      let typ: u4 = dhi[11:8];
+      if dhi[12] == 0 || typ[3] == 1 || typ[1] == 0 || dhi[14:13] != f_cpl {
+        fault_err(10, sel_err(n_ss));
+      } else if dhi[15] == 0 {
+        fault_err(12, sel_err(n_ss));
+      } else {
+        o_ss = sr[SS];
+        o_sp = zext(r[SP], 32);
+        o_ssbase = sbase[SS];
+        o_ss32 = stack32();
+        load_cache(zext(SS, 3), n_ss, dlo, dhi);
+        r[SP] = n_sp[W - 1:0];
+        cpl = f_cpl;
+        f_inner = 1;
+        cnt = 0;
+        mark_accessed(daddr, dhi, f_kind == FINT && o_fl[17] == 1 ? PSEG : STK4);
+      }
+    } else if st == STK4 {
+      pushn(zext(o_ss, W), f_n, STK5);
+    } else {
+      cnt = f_kind == FINT ? 0 : zext(g_cnt, 8);
+      pushn(o_sp[W - 1:0], f_n, f_kind == FINT ? PFLAGS : PARAM0);
+    }
+  }
+
+  // A CALL's parameters, copied from the old stack, the last (at the highest address) first.
+  proc param_step() {
+    if st == PARAM0 {
+      if cnt == 0 {
+        st = PCS;
+      } else {
+        let at: u32 = o_sp + zext(f_n, 32) * (zext(cnt, 32) - 1);
+        bus(MEMR, NOSEG, lin(o_ssbase + (o_ss32 == 1 ? at : zext(at[15:0], 32))), f_n, 0, PARAM1);
+      }
+    } else {
+      cnt = cnt - 1;
+      pushn(rbuf, f_n, PARAM0);
+    }
+  }
+
+  // The pushes of an interrupt (from virtual-8086 mode, first GS, FS, DS and ES, each then loaded with a null
+  // selector, and then SS and ESP), and of a CALL.
+  proc push_step() {
+    if st == PSEG {
+      // cnt counts the four pushes: GS (5), FS (4), DS (3), ES (0).
+      let k: u3 = cnt == 0 ? 3'd5 : (cnt == 1 ? 3'd4 : (cnt == 2 ? 3'd3 : 3'd0));
+      cnt = cnt + 1;
+      pushn(zext(sr[k], W), f_n, cnt == 4 ? STK4 : PSEG);
+      if cnt == 4 {
+        for j: u3 in 0..4 {
+          let s: u3 = j == 3 ? 3'd5 : (j == 2 ? 3'd4 : (j == 1 ? 3'd3 : 3'd0));
+          sr[s] = 0;
+          sacc[s] = 0;
+        }
+      }
+    } else if st == PFLAGS {
+      pushn(o_fl[W - 1:0], f_n, PCS);
+    } else if st == PCS {
+      pushn(zext(o_cs, W), f_n, PIP);
+    } else if st == PIP {
+      pushn(o_ip[W - 1:0], f_n, f_kind == FINT && has_err == 1 ? PERR : ENTER0);
+    } else {
+      pushn(zext(err, W), f_n, ENTER0);
+    }
+  }
+
+  // The new CS: the offset must lie within its limit; IRET's flags are taken (at the privilege level it began at);
+  // a return to an outer level makes unusable each of ES, DS, FS and GS whose segment is data or non-conforming code
+  // of a DPL below the new level; an interrupt clears TF, NT, RF and VM, and through an interrupt gate IF.
+  proc enter_step() {
+    if st == ENTER0 {
+      if f_off > d_limit(c_lo, c_hi) {
+        fault(13);
+        return;
+      }
+      if f_kind == FIRET {
+        iret_flags(f_fl);
+      }
+      let outer: u1 = (f_kind == FRET || f_kind == FIRET) && f_cpl > cpl;
+      load_cache(zext(CS, 3), (f_sel & 0xFFFC) | zext(f_cpl, 16), c_lo, c_hi);
+      cpl = f_cpl;
+      if outer == 1 {
+        for j: u3 in 0..4 {
+          let s: u3 = j == 3 ? 3'd5 : (j == 2 ? 3'd4 : (j == 1 ? 3'd3 : 3'd0));
+          let a: u12 = sacc[s];
+          if (a[3] == 0 || a[2] == 0) && a[6:5] < f_cpl {
+            sr[s] = 0;
+            sacc[s] = 0;
+          }
+        }
+      }
+      if f_kind == FINT {
+        flags = (zext(flags, 32) & ~(g_trap == 1 ? 32'h00034100 : 32'h00034300))[W - 1:0];
+      }
+      mark_accessed(c_addr, c_hi, ENTER1);
+    } else {
+      jump(f_off[W - 1:0]);
+    }
+  }
+
+  // IRET's flags v (of f_n bytes; 2 keep the top half): IOPL stays below privilege level 0, IF above IOPL, and VM
+  // always.
+  proc iret_flags(v: u32) {
+    let nv: u32 = f_n == 4 ? v : (zext(flags, 32) & 0xFFFF0000) | zext(v[15:0], 32);
+    var keep: u32 = 0x20000;
+    if cpl > 0 {
+      keep = keep | 0x3000;
+    }
+    if cpl > iopl() {
+      keep = keep | 0x0200;
+    }
+    let f: u32 = (nv & ~keep) | (zext(flags, 32) & keep);
+    flags = ((f & (zext(FLAG_BITS, 32) | 0x30000)) | zext(FIXED_ONES, 32))[W - 1:0];
+  }
+
+  // A far return (RETF, kind FRET, which then adds imm to the stack pointer) or IRET (FIRET, with flags fl) to sel:off
+  // in protected mode: the code segment must be one of DPL equal to the selector's RPL (at most it, conforming), and
+  // the RPL at least CPL; at a greater RPL, ESP and SS are popped, and SS checked as a stack for that level.
+  proc ret_start(kind: u3, sel: u16, off: u32, n: u3, extra: u16, fl: u32) {
+    f_kind = kind;
+    f_sel = sel;
+    f_off = off;
+    f_n = n;
+    f_imm = extra;
+    f_fl = fl;
+    if sel[15:2] == 0 {
+      fault(13);
+    } else if sel[1:0] < cpl {
+      fault_err(13, sel_err(sel));
+    } else {
+      dprobe = 0;
+      dvecf = 13;
+      fetch_desc(sel, RET1);
+    }
+  }
+
+  proc ret_step() {
+    let typ: u4 = dhi[11:8];
+    let dpl: u2 = dhi[14:13];
+    if st == RET1 {
+      let rpl: u2 = f_sel[1:0];
+      if dhi[12] == 0 || typ[3] == 0 || (typ[2] == 1 && dpl > rpl) || (typ[2] == 0 && dpl != rpl) {
+        fault_err(13, sel_err(f_sel));
+      } else if dhi[15] == 0 {
+        fault_err(11, sel_err(f_sel));
+      } else {
+        keep_code();
+        f_cpl = rpl;
+        set_sp(sp() + zext(f_imm, W));
+        if rpl == cpl {
+          st = ENTER0;
+        } else {
+          popn(f_n, RET2);
+        }
+      }
+    } else if st == RET2 {
+      o_sp = zext(rbuf, 32);
+      popn(f_n, RET3);
+    } else if st == RET3 {
+      n_ss = rbuf[15:0];
+      if n_ss[15:2] == 0 {
+        fault(13);
+      } else if n_ss[1:0] != f_cpl {
+        fault_err(13, sel_err(n_ss));
+      } else {
+        dvecf = 13;
+        fetch_desc(n_ss, RET4);
+      }
+    } else {
+      if dhi[12] == 0 || typ[3] == 1 || typ[1] == 0 || dpl != f_cpl {
+        fault_err(13, sel_err(n_ss));
+      } else if dhi[15] == 0 {
+        fault_err(12, sel_err(n_ss));
+      } else {
+        load_cache(zext(SS, 3), n_ss, dlo, dhi);
+        r[SP] = o_sp[W - 1:0];
+        set_sp(sp() + zext(f_imm, W));
+        mark_accessed(daddr, dhi, ENTER0);
+      }
+    }
+  }
+
+  // IRET at privilege level 0 with 32-bit operands, whose flags set VM: a return to virtual-8086 mode, which pops ESP,
+  // SS, ES, DS, FS and GS (4 bytes each) after the flags, and loads each segment register as virtual-8086 mode does.
+  proc v86_ret() {
+    vp[cnt[2:0]] = zext(rbuf, 32);
+    cnt = cnt + 1;
+    if cnt < 6 {
+      popn(4, V86RET);
+      return;
+    }
+    flags = ((f_fl & (zext(FLAG_BITS, 32) | 0x30000)) | zext(FIXED_ONES, 32))[W - 1:0];
+    cpl = 3;
+    r[SP] = vp[0][W - 1:0];
+    real_sreg(zext(SS, 3), vp[1][15:0]);
+    real_sreg(zext(ES, 3), vp[2][15:0]);
+    real_sreg(zext(DS, 3), vp[3][15:0]);
+    real_sreg(4, vp[4][15:0]);
+    real_sreg(5, vp[5][15:0]);
+    real_sreg(zext(CS, 3), f_sel);
+    jump(f_off[W - 1:0]);
+  }
+
+  // The interrupt sequence in protected mode (interrupts, exceptions and INT n): the IDT's gate for the vector (8
+  // bytes at IDTR's base plus 8 times it, within IDTR's limit) must be an interrupt or trap gate (286 or 386) whose
+  // DPL, for INT n, INT 3 and INTO, is at least CPL, present; its selector names the code segment (far2). From
+  // virtual-8086 mode, INT n, INT 3 and INTO with IOPL below 3 are general protection faults. Faults while delivering
+  // use error codes with EXT set (but for INT n's own). A task gate switches tasks (below).
+  proc pint_step() {
+    let gate_err: u16 = (zext(vec, 16) << 3) | 2 | zext(ext_ev, 16);
+    if st == PINT0 {
+      ext_ev = ~soft;
+      o_cs = sr[CS];
+      o_ip = zext(ip, 32);
+      o_fl = zext(flags, 32);
+      if soft == 1 && v86() == 1 && iopl() < 3 {
+        fault(13);
+      } else if (zext(vec, 32) << 3) + 7 > zext(idt_lim, 32) {
+        fault_err(13, (zext(vec, 16) << 3) | 2 | zext(~soft, 16));
+      } else {
+        bus(MEMR, NOSEG, lin(idt_base + (zext(vec, 32) << 3)), 4, 0, PINT1);
+      }
+    } else if st == PINT1 {
+      dlo = zext(rbuf, 32);
+      bus(MEMR, NOSEG, lin(idt_base + (zext(vec, 32) << 3) + 4), 4, 0, PINT2);
+    } else if st == PINT2 {
+      dhi = zext(rbuf, 32);
+      let typ: u4 = dhi[11:8];
+      if dhi[12] == 1 || (typ[2:1] != 3 && typ != 5) {
+        fault_err(13, gate_err);
+      } else if soft == 1 && dhi[14:13] < cpl {
+        fault_err(13, (zext(vec, 16) << 3) | 2);
+      } else if dhi[15] == 0 {
+        fault_err(11, gate_err);
+      } else if typ == 5 {
+        f_kind = FINT;
+        task_start(dlo[31:16]);
+      } else if dlo[31:18] == 0 {
+        fault_err(13, zext(ext_ev, 16));
+      } else {
+        f_kind = FINT;
+        f_n = typ[3] == 1 ? 4 : 2;
+        f_off = typ[3] == 1 ? cat(dhi[31:16], dlo[15:0]) : zext(dlo[15:0], 32);
+        g_trap = typ[0];
+        f_sel = dlo[31:16];
+        dprobe = 0;
+        dvecf = 13;
+        fetch_desc(f_sel, PINT3);
+      }
+    } else {
+      far2(1);
+    }
+  }
+
+  // The steps that instructions share.
+  proc shared_step() {
+    if st == DESC1 {
+      dlo = zext(rbuf, 32);
+      bus(MEMR, NOSEG, lin(daddr + 4), 4, 0, DESC2);
+    } else if st == DESC2 {
+      dhi = zext(rbuf, 32);
+      st = dret;
+    } else if st == LOAD1 {
+      load_check();
+    } else if st == FAR1 {
+      far1();
+    } else if st == FAR2 {
+      far2(0);
+    } else if st >= STK0 && st <= STK5 {
+      stack_step();
+    } else if st == PARAM0 || st == PARAM1 {
+      param_step();
+    } else if (st >= PSEG && st <= PCS) || st == PIP || st == PERR {
+      push_step();
+    } else if st == ENTER0 || st == ENTER1 {
+      enter_step();
+    } else if st >= RET1 && st <= RET4 {
+      ret_step();
+    } else if st == IOP0 || st == IOP1 {
+      io_step();
+    } else if st == V86RET {
+      v86_ret();
+    } else if st >= TS0 && st <= TSB {
+      task_step();
+    }
+  }
+
+  // ----- task switches ---------------------------------------------------------------------------------------------
+  //
+  // A JMP or CALL to a TSS's descriptor or to a task gate (which names one), an interrupt through a task gate, and
+  // IRET with NT set (to the task that the TSS's back link names) switch tasks. The new TSS's descriptor must be in
+  // the GDT, of an available TSS (a busy one for IRET), present (else fault 11), with a limit of at least 67h (386 TSS)
+  // or 2Bh (286 TSS) (else fault 10). The current task's EIP, EFLAGS, general registers and segment selectors are
+  // written into its TSS (386: 4 bytes each from offset 20h; 286: 2 bytes each from 0Eh, of IP, FLAGS, the eight
+  // registers and ES, CS, SS, DS), with NT cleared for IRET; JMP and IRET mark the old TSS available, CALL and an
+  // interrupt write the old TR into the new TSS's back link (offset 0) and set NT. The new TSS is marked busy and
+  // loaded into TR, and the new task's state read from it (386: CR3 from 1Ch, then the same layout, then the LDT's
+  // selector at 60h; 286: the same layout, the LDT's selector at 2Ah, each general register's top half becoming
+  // FFFFh, and FS and GS, which a 286 TSS lacks, null); CR0's
+  // TS is set. The LDT, then CS, SS, DS, ES, FS and GS are loaded and checked in the new task (fault 10, or 11 or 12
+  // for a segment not present, with the selector), or as virtual-8086 mode loads them when the new EFLAGS set VM; the
+  // privilege level becomes CS's RPL. An exception through a task gate pushes its error code on the new task's stack.
+  // The T bit (the trap on a switch to the task) is not described.
+
+  const TS0: u7 = 80;
+  const TS1: u7 = 81;
+  const TS2: u7 = 82;
+  const TS3: u7 = 83;
+  const TS4: u7 = 84;
+  const TS5: u7 = 85;
+  const TS6: u7 = 86;
+  const TS7: u7 = 87;
+  const TS8: u7 = 88;
+  const TSL1: u7 = 89;
+  const TSEG0: u7 = 90;
+  const TSEG1: u7 = 91;
+  const TSEND: u7 = 92;
+  const TSJMP: u7 = 93;
+  const TSB: u7 = 94;
+
+  // The new TSS is a 386 one (type 9 or 11) rather than a 286 one, by its descriptor c_hi.
+  fn new32() -> u1 {
+    return c_hi[11] == 1;
+  }
+
+  // The segment registers in the order the new task loads them: CS, SS, DS, ES, FS, GS.
+  fn task_seg(k: u3) -> u3 {
+    return k == 0 ? 3'd1 : (k == 1 ? 3'd2 : (k == 2 ? 3'd3 : (k == 3 ? 3'd0 : k)));
+  }
+
+  // Starts a task switch of kind f_kind to the TSS whose selector is sel.
+  proc task_start(sel: u16) {
+    if sel[2] == 1 {
+      fault_err(f_kind == FIRET ? 10 : 13, sel_err(sel));
+      return;
+    }
+    dprobe = 0;
+    dvecf = 13;
+    fetch_desc(sel, TS0);
+  }
+
+  proc task_step() {
+    if st == TS0 {
+      let typ: u4 = dhi[11:8];
+      let want: u1 = f_kind == FIRET;
+      if dhi[12] == 1 || typ[2] == 1 || typ[0] == 0 || typ[1] != want {
+        fault_err(f_kind == FIRET ? 10 : 13, sel_err(dsel));
+      } else if dhi[15] == 0 {
+        fault_err(11, sel_err(dsel));
+      } else if d_limit(dlo, dhi) < (typ[3] == 1 ? 0x67 : 0x2B) {
+        fault_err(10, sel_err(dsel));
+      } else {
+        keep_code();
+        f_sel = dsel;
+        o_fl = zext(flags, 32) & (f_kind == FIRET ? 32'hFFFFBFFF : 32'hFFFFFFFF);
+        cnt = 0;
+        st = TS1;
+      }
+    } else if st == TS1 {
+      // The old task's state, into the old TSS.
+      let big: u1 = tss32();
+      let k: u8 = cnt;
+      if k < (big == 1 ? 16 : 14) {
+        var v: u32 = 0;
+        if k == 0 {
+          v = zext(ip, 32);
+        } else if k == 1 {
+          v = o_fl;
+        } else if k < 10 {
+          v = zext(r[(k - 2)[2:0]], 32);
+        } else {
+          v = zext(sr[(k - 10)[2:0]], 32);
+        }
+        cnt = cnt + 1;
+        let at: u32 = big == 1 ? 0x20 + (zext(k, 32) << 2) : 0x0E + (zext(k, 32) << 1);
+        bus(MEMW, NOSEG, lin(sbase[TR] + at), big == 1 ? 4 : 2, v[W - 1:0], TS1);
+      } else {
+        st = TS2;
+      }
+    } else if st == TS2 {
+      if f_kind == FJMP || f_kind == FIRET {
+        bus(MEMW, NOSEG, lin(gdt_base + zext(sr[TR] & 0xFFF8, 32) + 5), 1, zext(sacc[TR][7:0] & 0xFD, W), TS3);
+      } else {
+        st = TS3;
+      }
+    } else if st == TS3 {
+      if f_kind == FCALL || f_kind == FINT {
+        bus(MEMW, NOSEG, lin(d_base(c_lo, c_hi)), 2, zext(sr[TR], W), TS4);
+      } else {
+        st = TS4;
+      }
+    } else if st == TS4 {
+      if f_kind != FIRET {
+        bus(MEMW, NOSEG, lin(c_addr + 5), 1, zext(c_hi[15:8] | 2, W), TS5);
+      } else {
+        st = TS5;
+      }
+    } else if st == TS5 {
+      sr[TR] = f_sel;
+      sbase[TR] = d_base(c_lo, c_hi);
+      slim[TR] = d_limit(c_lo, c_hi);
+      sacc[TR] = d_attr(c_hi) | 2;
+      cnt = 0;
+      st = TS6;
+    } else if st == TS6 {
+      let big: u1 = tss32();
+      if cnt < (big == 1 ? 18 : 15) {
+        let at: u32 = big == 1 ? 0x1C + (zext(cnt, 32) << 2) : 0x0E + (zext(cnt, 32) << 1);
+        bus(MEMR, NOSEG, lin(sbase[TR] + at), big == 1 ? 4 : 2, 0, TS7);
+      } else {
+        st = TS8;
+      }
+    } else if st == TS7 {
+      tv[cnt[4:0]] = zext(rbuf, 32);
+      cnt = cnt + 1;
+      st = TS6;
+    } else if st == TS8 {
+      task_commit();
+    } else if st == TSL1 {
+      let typ: u4 = dhi[11:8];
+      if dhi[12] == 1 || typ != 2 || dhi[15] == 0 {
+        fault_err(10, sel_err(dsel));
+      } else {
+        sr[LDTR] = dsel;
+        sbase[LDTR] = d_base(dlo, dhi);
+        slim[LDTR] = d_limit(dlo, dhi);
+        sacc[LDTR] = d_attr(dhi);
+        cnt = 0;
+        st = TSEG0;
+      }
+    } else if st == TSEG0 {
+      if cnt == 6 || v86() == 1 {
+        st = TSEND;
+        return;
+      }
+      let s: u3 = task_seg(cnt[2:0]);
+      let sel: u16 = sr[s];
+      if sel[15:2] == 0 {
+        if s == zext(CS, 3) || s == zext(SS, 3) {
+          fault_err(10, sel_err(sel));
+        } else {
+          sacc[s] = 0;
+          cnt = cnt + 1;
+        }
+      } else if s == zext(SS, 3) && sel[1:0] != cpl {
+        fault_err(10, sel_err(sel));
+      } else {
+        dvecf = 10;
+        fetch_desc(sel, TSEG1);
+      }
+    } else if st == TSEG1 {
+      let s: u3 = task_seg(cnt[2:0]);
+      let typ: u4 = dhi[11:8];
+      let dpl: u2 = dhi[14:13];
+      var bad: u1 = 0;
+      if s == zext(CS, 3) {
+        bad = dhi[12] == 0 || typ[3] == 0 || (typ[2] == 0 && dpl != cpl) || (typ[2] == 1 && dpl > cpl);
+      } else if s == zext(SS, 3) {
+        bad = dhi[12] == 0 || typ[3] == 1 || typ[1] == 0 || dpl != cpl;
+      } else {
+        bad = dhi[12] == 0 || (typ[3] == 1 && typ[1] == 0) || ((typ[3] == 0 || typ[2] == 0) && (dpl < cpl || dpl < dsel[1:0]));
+      }
+      if bad == 1 {
+        fault_err(10, sel_err(dsel));
+      } else if dhi[15] == 0 {
+        fault_err(s == zext(SS, 3) ? 12 : 11, sel_err(dsel));
+      } else {
+        load_cache(s, dsel, dlo, dhi);
+        cnt = cnt + 1;
+        mark_accessed(daddr, dhi, TSEG0);
+      }
+    } else if st == TSEND {
+      if f_kind == FINT && has_err == 1 {
+        pushn(zext(err, W), new32() == 1 ? 4 : 2, TSJMP);
+      } else {
+        st = TSJMP;
+      }
+    } else if st == TSJMP {
+      jump(ip);
+    } else {
+      // TSB: IRET's back link, read from the current TSS.
+      f_kind = FIRET;
+      task_start(rbuf[15:0]);
+    }
+  }
+
+  // The new task's state, read into tv, becomes the processor's. From here faults are the new task's.
+  proc task_commit() {
+    let big: u1 = tss32();
+    let b: u5 = big == 1 ? 1 : 0;
+    if big == 1 {
+      cr3 = tv[0];
+      tlb_flush();
+    }
+    ip = tv[b][W - 1:0];
+    var fl: u32 = big == 1 ? tv[b + 1] : zext(tv[b + 1][15:0], 32);
+    if f_kind == FCALL || f_kind == FINT {
+      fl = fl | 0x4000;
+    }
+    flags = ((fl & (zext(FLAG_BITS, 32) | 0x30000)) | zext(FIXED_ONES, 32))[W - 1:0];
+    for k: u4 in 0..8 {
+      r[k[2:0]] = (big == 1 ? tv[b + 2 + zext(k, 5)] : 32'hFFFF0000 | zext(tv[b + 2 + zext(k, 5)][15:0], 32))[W - 1:0];
+    }
+    for k: u4 in 0..6 {
+      sr[k[2:0]] = k < 4 || big == 1 ? tv[b + 10 + zext(k, 5)][15:0] : 0;
+    }
+    cr0 = cr0 | 0x8;
+    let ldt: u16 = tv[big == 1 ? 5'd17 : 5'd14][15:0];
+    if v86() == 1 {
+      cpl = 3;
+      for k: u4 in 0..6 {
+        real_sreg(k[2:0], sr[k[2:0]]);
+      }
+    } else {
+      cpl = sr[CS][1:0];
+    }
+    ip0 = ip;
+    sp0 = r[SP];
+    cs0 = sr[CS];
+    ss0 = sr[SS];
+    cpl0 = cpl;
+    if ldt[15:2] == 0 {
+      sr[LDTR] = ldt;
+      sacc[LDTR] = 0;
+      cnt = 0;
+      st = TSEG0;
+    } else if ldt[2] == 1 {
+      fault_err(10, sel_err(ldt));
+    } else {
+      dvecf = 10;
+      fetch_desc(ldt, TSL1);
+    }
+  }
+
+  // ----- the I/O permission map ------------------------------------------------------------------------------------
+
+  // In protected mode, a port access at a privilege level above IOPL, or in virtual-8086 mode, is permitted only when
+  // the 386 TSS's I/O permission map (at the offset that the TSS's word at 66h gives) has a 0 for each of the port's
+  // bytes; a bit past the TSS's limit, or a TSS that is not a 386 one, is a general protection fault.
+  fn io_needed() -> u1 {
+    return pm() == 1 && (v86() == 1 || cpl > iopl()) && io_ok == 0;
+  }
+
+  proc io_check(port: u16, n: u3, next: u7) {
+    io_port = port;
+    io_n = n;
+    io_next = next;
+    if tss32() == 0 || slim[TR] < 0x67 {
+      fault(13);
+    } else {
+      bus(MEMR, NOSEG, lin(sbase[TR] + 0x66), 2, 0, IOP0);
+    }
+  }
+
+  proc io_step() {
+    if st == IOP0 {
+      let at: u32 = zext(rbuf[15:0], 32) + zext(io_port >> 3, 32);
+      if at + 1 > slim[TR] {
+        fault(13);
+      } else {
+        bus(MEMR, NOSEG, lin(sbase[TR] + at), 2, 0, IOP1);
+      }
+    } else {
+      let mask: u16 = ((16'd1 << zext(io_n, 16)) - 1) << zext(io_port[2:0], 16);
+      if (rbuf[15:0] & mask) != 0 {
+        fault(13);
+      } else {
+        io_ok = 1;
+        st = io_next;
+      }
+    }
   }
 
   // ----- the execution unit: decoding ------------------------------------------------------------------------------
 
   fn has_modrm(o: u8) -> u1 {
     if GEN == 3 && ext == 1 {
-      return o < 0x04 || (o >= 0x20 && o <= 0x23) || (o >= 0x90 && o <= 0x9F) || o == 0xA3 || o == 0xA4 || o == 0xA5 ||
+      return o < 0x04 || (o >= 0x20 && o <= 0x24) || o == 0x26 || (o >= 0x90 && o <= 0x9F) || o == 0xA3 || o == 0xA4 || o == 0xA5 ||
         o == 0xAB || o == 0xAC || o == 0xAD || o == 0xAF || (o >= 0xB2 && o <= 0xB7) || o >= 0xBA && o <= 0xBF;
     }
     if o < 0x40 {
@@ -739,9 +1983,9 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     } else if b == 0x64 || b == 0x65 {
       seg_ov = cat(1'b1, (8'd4 | zext(b[0], 8))[SEGB - 1:0]);
     } else if b == 0x66 {
-      o32 = 1;
+      o32 = ~code32();
     } else if b == 0x67 {
-      a32 = 1;
+      a32 = ~code32();
     } else if b == 0xF0 {
       lock = 1;
     } else if b == 0xF2 || b == 0xF3 {
@@ -756,6 +2000,21 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   // instruction's. HLT waits for either.
   proc decode() {
     if es == OPCODE && seg_ov == 0 && rep == 0 && len == 0 {
+      if GEN == 3 {
+        ip0 = ip;
+        sp0 = r[SP];
+        cs0 = sr[CS];
+        cs0_base = sbase[CS];
+        cs0_lim = slim[CS];
+        cs0_acc = sacc[CS];
+        ss0 = sr[SS];
+        ss0_base = sbase[SS];
+        ss0_lim = slim[SS];
+        ss0_acc = sacc[SS];
+        cpl0 = cpl;
+      }
+      has_err = 0;
+      soft = 0;
       if nmi_pending == 1 {
         nmi_pending = 0;
         tf_start = 0;
@@ -778,16 +2037,20 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
         return;
       }
       tf_start = flags[8];
-      if GEN == 3 {
-        ip0 = ip;
-        sp0 = r[SP];
-        cs0 = sr[CS];
-      }
     }
+    // Generation 3: a byte past CS's limit is a fault, as is a code fetch's page fault once the queue is empty.
     if qn == 0 {
+      if pf_fault == 1 {
+        if zext(ip, 32) > slim[CS] {
+          fault(13);
+        } else {
+          cr2 = pf_la;
+          fault_err(14, zext(pf_err, 16));
+        }
+      }
       return;
     }
-    if GEN == 3 && ip > 0xFFFF {
+    if GEN == 3 && zext(ip, 32) > slim[CS] {
       fault(13);
       return;
     }
@@ -828,7 +2091,8 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
       modrm = b;
       disp = 0;
       got = 0;
-      let m: u2 = b[7:6];
+      // MOV to and from the control, debug and test registers takes the mod field as 3 whatever it holds.
+      let m: u2 = GEN == 3 && ext == 1 && op >= 0x20 && op <= 0x26 ? 3 : b[7:6];
       if GEN == 3 && a32 == 1 {
         if m != 3 && b[2:0] == 4 {
           es = SIB;
@@ -883,9 +2147,16 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   }
 
   // The interrupt sequence of `vec`, as INT, INTO, INT 3, a divide error and a fault run it.
+  // In real mode, the vector's 4 bytes at IDTR's base plus 4 times it; in protected mode, pint_step.
   proc int_step() {
-    let at: u(W) = zext(vec, W) << 2;
+    let at: u(W) = (idt_base + (zext(vec, 32) << 2))[W - 1:0];
     if st == INT0 {
+      delivering = 1;
+      dvec = vec;
+      if pm() == 1 {
+        st = PINT0;
+        return;
+      }
       bus(MEMR, NOSEG, at, 2, 0, INT0 + 1);
     } else if st == INT0 + 1 {
       t1 = rbuf;
@@ -899,7 +2170,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     } else if st == INT0 + 4 {
       push(ip, INT0 + 5);
     } else {
-      sr[CS] = t2[15:0];
+      real_sreg(zext(CS, 3), t2[15:0]);
       jump(t1);
     }
   }
@@ -920,6 +2191,10 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     if st == 0 {
       if rep != 0 && count == 0 {
         finish();
+        return;
+      }
+      if (ins == 1 || outs == 1) && io_needed() == 1 {
+        io_check(r[DX][15:0], nbytes(sz), 0);
         return;
       }
       if ins == 1 {
@@ -1163,8 +2438,14 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   fn invalid3() -> u1 {
     let g: u3 = fld();
     let inmem: u1 = md() != 3;
+    let prot: u1 = pm() == 1 && v86() == 0;
     if ext == 1 {
-      let known: u1 = op == 0x06 || (op >= 0x80 && op <= 0xA1) || op == 0xA3 || op == 0xA4 || op == 0xA5 ||
+      // 0Fh 00h (SLDT STR LLDT LTR VERR VERW), LAR and LSL exist only in protected mode; LGDT, LIDT, SGDT and SIDT
+      // only with a memory operand; MOV to and from CR0, CR2 and CR3, the debug registers, and TR6 and TR7.
+      let system: u1 = (op == 0x00 && prot == 1 && g < 6) || (op == 0x01 && g != 5 && g != 7 && (g >= 4 || inmem == 1)) ||
+        ((op == 0x02 || op == 0x03) && prot == 1) || ((op == 0x20 || op == 0x22) && (g == 0 || g == 2 || g == 3)) ||
+        op == 0x21 || op == 0x23 || ((op == 0x24 || op == 0x26) && g >= 6);
+      let known: u1 = system == 1 || op == 0x06 || (op >= 0x80 && op <= 0xA1) || op == 0xA3 || op == 0xA4 || op == 0xA5 ||
         op == 0xA8 || op == 0xA9 || op == 0xAB || op == 0xAC || op == 0xAD || op == 0xAF ||
         (op >= 0xB2 && op <= 0xB7) ||
         (op == 0xBA && g >= 4) || op >= 0xBB && op <= 0xBF;
@@ -1179,7 +2460,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     if lock == 1 && lockable == 0 {
       return 1;
     }
-    if op == 0x63 {
+    if op == 0x63 && prot == 0 {
       return 1;
     }
     if (op == 0x62 || op == 0x8D || op == 0xC4 || op == 0xC5) && inmem == 0 {
@@ -1217,13 +2498,240 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     return cat(cf, v);
   }
 
+  // ----- generation 3: the system instructions --------------------------------------------------------------------
+
+  // CR0 written: with PE clear the privilege level is 0; a change of PG empties the TLB.
+  proc cr0_write(v: u32) {
+    let old: u32 = cr0;
+    cr0 = (v & CR0_HELD) | CR0_ONES;
+    if v[0] == 0 {
+      cpl = 0;
+    }
+    if old[31] != v[31] {
+      tlb_flush();
+    }
+  }
+
+  // 0Fh 00h: SLDT and STR (the selector: to memory its 2 bytes, to a register of operand size zero-extended); LLDT
+  // and LTR at privilege level 0, of a selector in the GDT naming an LDT (type 2), or an available TSS (type 1 or 9),
+  // present (else fault 11), which LTR marks busy (in the descriptor too); a null selector loads a null LDTR, and is
+  // a fault for LTR. VERR and VERW: ZF set when the selector names a segment that may be read (data, or readable
+  // code), or written (writable data), at CPL and the selector's RPL (a conforming code segment at any).
+  proc exec0f00() {
+    let g: u3 = fld();
+    if g < 2 {
+      write_rm(md() == 3 ? opsz(1) : 1, zext(sr[g == 0 ? LDTR : TR], W));
+    } else if g < 4 {
+      if st == 0 {
+        if cpl != 0 {
+          fault(13);
+        } else {
+          read_rm(1, 1);
+        }
+      } else if st == 1 {
+        let sel: u16 = rbuf[15:0];
+        if sel[15:2] == 0 && g == 2 {
+          sr[LDTR] = sel;
+          sacc[LDTR] = 0;
+          finish();
+        } else if sel[15:2] == 0 {
+          fault(13);
+        } else if sel[2] == 1 {
+          fault_err(13, sel & 0xFFFC);
+        } else {
+          dprobe = 0;
+          dvecf = 13;
+          fetch_desc(sel, 2);
+        }
+      } else {
+        let typ: u4 = dhi[11:8];
+        if dhi[12] == 1 || (g == 2 ? typ != 2 : (typ != 1 && typ != 9)) {
+          fault_err(13, dsel & 0xFFFC);
+        } else if dhi[15] == 0 {
+          fault_err(11, dsel & 0xFFFC);
+        } else {
+          let k: u3 = g == 2 ? LDTR : TR;
+          sr[k] = dsel;
+          sbase[k] = d_base(dlo, dhi);
+          slim[k] = d_limit(dlo, dhi);
+          sacc[k] = d_attr(dhi) | (g == 3 ? 12'h002 : 12'h000);
+          if g == 3 {
+            bus(MEMW, NOSEG, lin(daddr + 5), 1, zext(dhi[15:8] | 2, W), FINISH);
+          } else {
+            finish();
+          }
+        }
+      }
+    } else {
+      if st == 0 {
+        read_rm(1, 1);
+      } else if st == 1 {
+        let sel: u16 = rbuf[15:0];
+        if sel[15:2] == 0 {
+          set_flags(setb(flags, 6, 0));
+          finish();
+        } else {
+          dprobe = 1;
+          fetch_desc(sel, 2);
+        }
+      } else {
+        dprobe = 0;
+        let typ: u4 = dhi[11:8];
+        let dpl: u2 = dhi[14:13];
+        let code: u1 = typ[3];
+        let priv: u1 = (code == 1 && typ[2] == 1) || (dpl >= cpl && dpl >= dsel[1:0]);
+        let kind: u1 = g == 4 ? (code == 0 || typ[1] == 1) : (code == 0 && typ[1] == 1);
+        set_flags(setb(flags, 6, dfound == 1 && dhi[12] == 1 && priv == 1 && kind == 1));
+        finish();
+      }
+    }
+  }
+
+  // 0Fh 01h: SGDT and SIDT (the limit's 2 bytes, then the base's 4; with 16-bit operands, the base's top byte as 0),
+  // LGDT and LIDT (at privilege level 0; with 16-bit operands, the base's top byte taken as 0), SMSW (CR0: to
+  // memory its low 16 bits, to a register of operand size), LMSW (at privilege level 0: CR0's PE, MP, EM and TS from the operand, but for PE, which it cannot clear).
+  proc exec0f01() {
+    let g: u3 = fld();
+    if g < 2 {
+      let base: u32 = g == 0 ? gdt_base : idt_base;
+      if st == 0 {
+        bus(MEMW, eseg, ea, 2, zext(g == 0 ? gdt_lim : idt_lim, W), 1);
+      } else {
+        bus(MEMW, eseg, adr(ea + 2), 4, (o32 == 1 ? base : base & 0x00FFFFFF)[W - 1:0], FINISH);
+      }
+    } else if g < 4 {
+      if st == 0 {
+        if cpl != 0 {
+          fault(13);
+        } else {
+          bus(MEMR, eseg, ea, 2, 0, 1);
+        }
+      } else if st == 1 {
+        t1 = rbuf;
+        bus(MEMR, eseg, adr(ea + 2), 4, 0, 2);
+      } else {
+        let b: u32 = o32 == 1 ? zext(rbuf, 32) : zext(rbuf, 32) & 0x00FFFFFF;
+        if g == 2 {
+          gdt_lim = t1[15:0];
+          gdt_base = b;
+        } else {
+          idt_lim = t1[15:0];
+          idt_base = b;
+        }
+        finish();
+      }
+    } else if g == 4 {
+      write_rm(md() == 3 ? opsz(1) : 1, cr0[W - 1:0]);
+    } else {
+      if st == 0 {
+        if cpl != 0 {
+          fault(13);
+        } else {
+          read_rm(1, 1);
+        }
+      } else {
+        cr0_write((cr0 & ~0xF) | zext(rbuf[3:0], 32) | (cr0 & 1));
+        finish();
+      }
+    }
+  }
+
+  // LAR and LSL: of a selector whose descriptor is a code or data segment or a system one of the types they accept
+  // (LAR: 1, 2, 3, 4, 5, 9, 11, 12; LSL: 1, 2, 3, 9, 11), at CPL and the selector's RPL (a conforming code segment at
+  // any): ZF set, and the register given the descriptor's second doubleword masked with 00FFFF00h (LAR) or its limit
+  // in bytes (LSL); otherwise ZF clear.
+  proc lar_lsl() {
+    let sz: u2 = opsz(1);
+    let g: u3 = fld();
+    if st == 0 {
+      read_rm(1, 1);
+    } else if st == 1 {
+      let sel: u16 = rbuf[15:0];
+      if sel[15:2] == 0 {
+        set_flags(setb(flags, 6, 0));
+        finish();
+      } else {
+        dprobe = 1;
+        fetch_desc(sel, 2);
+      }
+    } else {
+      dprobe = 0;
+      let typ: u4 = dhi[11:8];
+      let dpl: u2 = dhi[14:13];
+      var valid: u1 = 1;
+      if dhi[12] == 0 {
+        valid = op == 0x02 ? (typ == 1 || typ == 2 || typ == 3 || typ == 4 || typ == 5 || typ == 9 || typ == 11 || typ == 12) :
+          (typ == 1 || typ == 2 || typ == 3 || typ == 9 || typ == 11);
+      }
+      let priv: u1 = (dhi[12] == 1 && typ[3] == 1 && typ[2] == 1) || (dpl >= cpl && dpl >= dsel[1:0]);
+      if dfound == 1 && valid == 1 && priv == 1 {
+        setr(sz, g, (op == 0x02 ? dhi & 0x00FFFF00 : d_limit(dlo, dhi))[W - 1:0]);
+        set_flags(setb(flags, 6, 1));
+      } else {
+        set_flags(setb(flags, 6, 0));
+      }
+      finish();
+    }
+  }
+
+  // MOV to and from CR0, CR2 and CR3 (20h, 22h), the debug registers (21h, 23h) and TR6 and TR7 (24h, 26h), of the
+  // register that the r/m field names, at privilege level 0. CR0 with PG set and PE clear is a fault; a write of CR3
+  // empties the TLB.
+  proc mov_special() {
+    let n: u3 = fld();
+    let k: u3 = rmf();
+    let v: u32 = zext(r[k], 32);
+    if cpl != 0 {
+      fault(13);
+      return;
+    }
+    if op == 0x20 {
+      r[k] = (n == 0 ? cr0 : (n == 2 ? cr2 : cr3))[W - 1:0];
+    } else if op == 0x22 {
+      if n == 0 {
+        if v[31] == 1 && v[0] == 0 {
+          fault(13);
+          return;
+        }
+        cr0_write(v);
+      } else if n == 2 {
+        cr2 = v;
+      } else {
+        cr3 = v;
+        tlb_flush();
+      }
+    } else if op == 0x21 {
+      r[k] = dr[n][W - 1:0];
+    } else if op == 0x23 {
+      dr[n] = v;
+    } else if op == 0x24 {
+      r[k] = trr[n][W - 1:0];
+    } else {
+      trr[n] = v;
+    }
+    finish();
+  }
+
   // Generation 3's opcodes of two bytes (0Fh, then op).
   proc exec0f() {
     let sz: u2 = opsz(1);
     let g: u3 = fld();
     if op == 0x06 {
-      // CLTS: CR0's TS, which is not described, is cleared.
-      finish();
+      // CLTS: CR0's TS is cleared (in protected mode, only at privilege level 0).
+      if pm() == 1 && cpl != 0 {
+        fault(13);
+      } else {
+        cr0 = cr0 & ~0x8;
+        finish();
+      }
+    } else if op == 0x00 {
+      exec0f00();
+    } else if op == 0x01 {
+      exec0f01();
+    } else if op == 0x02 || op == 0x03 {
+      lar_lsl();
+    } else if op >= 0x20 && op <= 0x26 {
+      mov_special();
     } else if op >= 0x80 && op <= 0x8F {
       // Jcc rel16/rel32.
       if cond(op[3:0]) == 1 {
@@ -1243,8 +2751,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
       if st == 0 {
         pop_sreg();
       } else {
-        sr[op == 0xA1 ? 3'd4 : 3'd5] = rbuf[15:0];
-        finish();
+        seg_load_finish(op == 0xA1 ? 3'd4 : 3'd5, rbuf[15:0]);
       }
     } else if op == 0xA3 || op == 0xAB || op == 0xB3 || op == 0xBB || op == 0xBA {
       // BT BTS BTR BTC r/m, reg or imm8. With a register bit offset and a memory operand, the offset (signed)
@@ -1323,9 +2830,17 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
       } else if st == 1 {
         t1 = rbuf;
         bus(MEMR, eseg, adr(ea + zext(nbytes(sz), W)), 2, 0, 2);
+      } else if st == 2 {
+        let s: u3 = op == 0xB2 ? 3'd2 : (op == 0xB4 ? 3'd4 : 3'd5);
+        if pm() == 1 && v86() == 0 {
+          load_sreg(s, rbuf[15:0], 3);
+        } else {
+          real_sreg(s, rbuf[15:0]);
+          setr(sz, g, t1);
+          finish();
+        }
       } else {
         setr(sz, g, t1);
-        sr[op == 0xB2 ? 3'd2 : (op == 0xB4 ? 3'd4 : 3'd5)] = rbuf[15:0];
         finish();
       }
     } else if op == 0xB6 || op == 0xB7 || op == 0xBE || op == 0xBF {
@@ -1376,24 +2891,66 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     finish();
   }
 
+  // A fault restores the state that the instruction began with, and runs the interrupt sequence of its vector. A
+  // fault while an exception is being delivered is a double fault (8, with an error code of 0) when both are
+  // contributory (0, 10, 11, 12 and 13), or the first a page fault and the second a page fault or contributory; a
+  // fault while a double fault is being delivered shuts the processor down: it halts, and only a reset ends that.
+  fn contributory(v: u8) -> u1 {
+    return v == 0 || (v >= 10 && v <= 13);
+  }
+
+  proc fault_restore() {
+    if GEN == 3 {
+      r[SP] = sp0;
+      ip = ip0;
+      sr[CS] = cs0;
+      sbase[CS] = cs0_base;
+      slim[CS] = cs0_lim;
+      sacc[CS] = cs0_acc;
+      sr[SS] = ss0;
+      sbase[SS] = ss0_base;
+      slim[SS] = ss0_lim;
+      sacc[SS] = ss0_acc;
+      cpl = cpl0;
+      if delivering == 1 {
+        if dvec == 8 {
+          shutdown = 1;
+          es = HALTED;
+          return;
+        }
+        if (contributory(dvec) == 1 && contributory(vec) == 1) || (dvec == 14 && (vec == 14 || contributory(vec) == 1)) {
+          vec = 8;
+          err = 0;
+          has_err = pm();
+        }
+      }
+    }
+    st = INT0;
+  }
+
   proc exec() {
     if st == FINISH {
       finish();
       return;
     }
     if st == FAULT {
-      r[SP] = sp0;
-      ip = ip0;
-      sr[CS] = cs0;
-      st = INT0;
+      fault_restore();
       return;
     }
     if st == ACK {
       interrupt(rbuf[15:8]);
       return;
     }
-    if st >= INT0 {
+    if st >= PINT0 && st <= PINT3 {
+      pint_step();
+      return;
+    }
+    if st >= INT0 && st < PINT0 {
       int_step();
+      return;
+    }
+    if GEN == 3 && st >= STK0 {
+      shared_step();
       return;
     }
     if GEN == 3 && st == 0 && invalid3() == 1 {
@@ -1441,8 +2998,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
       } else if st == 0 {
         pop_sreg();
       } else {
-        sr[op[4:3]] = rbuf[15:0];
-        finish();
+        seg_load_finish(zext(op[4:3], 3), rbuf[15:0]);
       }
     } else if op == 0x27 || op == 0x2F {
       // DAA, DAS. The second adjustment is made when AL was above 99h, or above 9Fh when AF was set (generation 0;
@@ -1564,8 +3120,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
       if st == 0 {
         read_rm(1, 1);
       } else {
-        sr[sreg_field()] = rbuf[15:0];
-        finish();
+        seg_load_finish(zext(sreg_field(), 3), rbuf[15:0]);
       }
     } else if op == 0x8F {
       // POP r/m: the stack is read, SP rises, then the operand is written (on generation 3 at an offset computed with
@@ -1599,24 +3154,47 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     } else if op == 0x9A {
       // CALL far: CS, then IP, are pushed.
       let n: u3 = nbytes(opsz(1));
-      if st == 0 {
+      if st == 0 && pm() == 1 && v86() == 0 {
+        far_start(FCALL, far_selector(), zext(near(imm[W - 1:0]), 32), n);
+      } else if st == 0 {
         pushn(zext(sr[CS], W), n, 1);
       } else if st == 1 {
         pushn(ip, n, 2);
       } else {
-        sr[CS] = far_selector();
+        real_sreg(zext(CS, 3), far_selector());
         jump(near(imm[W - 1:0]));
       }
     } else if op == 0x9B {
-      finish();
+      // WAIT: with CR0's TS and MP set, fault 7 (no coprocessor). The coprocessor is not described yet.
+      if cr0[3] == 1 && cr0[1] == 1 {
+        fault(7);
+      } else {
+        finish();
+      }
     } else if op == 0x9C {
-      // PUSHF (PUSHFD: RF and VM are pushed as 0).
-      pushn(flags & ~KEPT_BITS, nbytes(opsz(1)), FINISH);
+      // PUSHF (PUSHFD: RF and VM are pushed as 0); in virtual-8086 mode with IOPL below 3, a fault.
+      if v86() == 1 && iopl() < 3 {
+        fault(13);
+      } else {
+        pushn(flags & ~KEPT_BITS, nbytes(opsz(1)), FINISH);
+      }
     } else if op == 0x9D {
-      if st == 0 {
+      // POPF: in protected mode IOPL changes only at privilege level 0, and IF only at a level at most IOPL; in
+      // virtual-8086 mode with IOPL below 3, a fault.
+      if st == 0 && v86() == 1 && iopl() < 3 {
+        fault(13);
+      } else if st == 0 {
         popn(nbytes(opsz(1)), 1);
       } else {
-        set_flags(o32 == 1 ? rbuf : (flags & ~0xFFFF) | zext(rbuf[15:0], W));
+        let v: u(W) = o32 == 1 ? rbuf : (flags & ~0xFFFF) | zext(rbuf[15:0], W);
+        var keep: u(W) = 0;
+        if pm() == 1 && cpl > 0 {
+          keep = keep | 0x3000;
+        }
+        if pm() == 1 && cpl > iopl() {
+          keep = keep | 0x0200;
+        }
+        set_flags((v & ~keep) | (flags & keep));
         finish();
       }
     } else if op == 0x9E {
@@ -1668,9 +3246,17 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
       } else if st == 1 {
         t1 = rbuf;
         bus(MEMR, eseg, adr(ea + zext(n, W)), 2, 0, 2);
+      } else if st == 2 {
+        let s: u3 = zext(op[0] == 0 ? ES : DS, 3);
+        if pm() == 1 && v86() == 0 {
+          load_sreg(s, rbuf[15:0], 3);
+        } else {
+          real_sreg(s, rbuf[15:0]);
+          setr(opsz(1), g, t1);
+          finish();
+        }
       } else {
         setr(opsz(1), g, t1);
-        sr[op[0] == 0 ? ES : DS] = rbuf[15:0];
         finish();
       }
     } else if op == 0xC6 || op == 0xC7 {
@@ -1694,27 +3280,34 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
       } else if st == 1 {
         t1 = rbuf;
         popn(n, 2);
+      } else if pm() == 1 && v86() == 0 {
+        ret_start(FRET, rbuf[15:0], zext(near(t1), 32), n, op[0] == 0 ? imm[15:0] : 0, 0);
       } else {
         if op[0] == 0 {
           set_sp(sp() + zext(imm[15:0], W));
         }
-        sr[CS] = rbuf[15:0];
+        real_sreg(zext(CS, 3), rbuf[15:0]);
         jump(near(t1));
       }
     } else if op == 0xCC {
-      interrupt(3);
+      soft_interrupt(3);
     } else if op == 0xCD {
-      interrupt(imm[7:0]);
+      soft_interrupt(imm[7:0]);
     } else if op == 0xCE {
       if flags[11] == 1 {
-        interrupt(4);
+        soft_interrupt(4);
       } else {
         finish();
       }
     } else if op == 0xCF {
-      // IRET: IP, CS, then the flags are popped (IRETD: 4 bytes each).
+      // IRET: IP, CS, then the flags are popped (IRETD: 4 bytes each). In virtual-8086 mode with IOPL below 3, a
+      // fault; with NT set in protected mode, a return to the task that the TSS's back link names (a task switch).
       let n: u3 = nbytes(opsz(1));
-      if st == 0 {
+      if st == 0 && v86() == 1 && iopl() < 3 {
+        fault(13);
+      } else if st == 0 && pm() == 1 && flags[14] == 1 {
+        bus(MEMR, NOSEG, lin(sbase[TR]), 2, 0, TSB);
+      } else if st == 0 {
         popn(n, 1);
       } else if st == 1 {
         t1 = rbuf;
@@ -1722,12 +3315,22 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
       } else if st == 2 {
         t2 = rbuf;
         popn(n, 3);
-      } else if GEN == 3 && near(t1) > 0xFFFF {
+      } else if pm() == 1 && v86() == 0 && cpl == 0 && n == 4 && zext(rbuf, 32)[17] == 1 {
+        f_fl = zext(rbuf, 32);
+        f_sel = t2[15:0];
+        f_off = zext(t1, 32);
+        cnt = 0;
+        popn(4, V86RET);
+      } else if pm() == 1 && v86() == 0 {
+        ret_start(FIRET, t2[15:0], zext(near(t1), 32), n, 0, zext(rbuf, 32));
+      } else if GEN == 3 && zext(near(t1), 32) > slim[CS] {
         // An IP past CS's limit is a fault before the flags are taken.
         fault(13);
       } else {
-        set_flags(o32 == 1 ? rbuf : (flags & ~0xFFFF) | zext(rbuf[15:0], W));
-        sr[CS] = t2[15:0];
+        let v: u(W) = o32 == 1 ? rbuf : (flags & ~0xFFFF) | zext(rbuf[15:0], W);
+        // Virtual-8086 mode keeps IOPL.
+        set_flags(v86() == 1 ? (v & ~0x3000) | (flags & 0x3000) : v);
+        real_sreg(zext(CS, 3), t2[15:0]);
         jump(near(t1));
       }
     } else if op >= 0xD0 && op <= 0xD3 {
@@ -1792,7 +3395,13 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
         finish();
       }
     } else if op >= 0xD8 && op <= 0xDF {
-      finish();
+      // The escape instructions: with CR0's EM or TS set, fault 7 (no coprocessor). The coprocessor and the escape
+      // instructions' access to their operand are not described yet.
+      if cr0[2] == 1 || cr0[3] == 1 {
+        fault(7);
+      } else {
+        finish();
+      }
     } else if op >= 0xE0 && op <= 0xE3 {
       // LOOPNE, LOOPE, LOOP, JCXZ (with 32-bit addressing, of ECX).
       let wide: u2 = GEN == 3 && a32 == 1 ? 2 : 1;
@@ -1811,7 +3420,9 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     } else if (op >= 0xE4 && op <= 0xE7) || (op >= 0xEC && op <= 0xEF) {
       // IN and OUT, at an immediate port or at DX.
       let port: u(W) = op[3] == 1 ? zext(r[DX][15:0], W) : zext(imm[7:0], W);
-      if op[1] == 1 {
+      if st == 0 && io_needed() == 1 {
+        io_check(port[15:0], nbytes(sz), 0);
+      } else if op[1] == 1 {
         bus(IOW, NOSEG, port, nbytes(sz), r[AX], FINISH);
       } else if st == 0 {
         bus(IOR, NOSEG, port, nbytes(sz), 0, 1);
@@ -1828,15 +3439,24 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     } else if op == 0xE9 {
       jump(near(ip + imm[W - 1:0]));
     } else if op == 0xEA {
-      sr[CS] = far_selector();
-      jump(near(imm[W - 1:0]));
+      if pm() == 1 && v86() == 0 {
+        far_start(FJMP, far_selector(), zext(near(imm[W - 1:0]), 32), 0);
+      } else {
+        real_sreg(zext(CS, 3), far_selector());
+        jump(near(imm[W - 1:0]));
+      }
     } else if op == 0xEB {
       jump(near(ip + sext(imm[7:0], W)));
     } else if GEN == 3 && op == 0xF1 {
       // ICEBP: interrupt 1.
       interrupt(1);
     } else if op == 0xF4 {
-      es = HALTED;
+      // HLT: in protected mode, only at privilege level 0.
+      if pm() == 1 && cpl != 0 {
+        fault(13);
+      } else {
+        es = HALTED;
+      }
     } else if op == 0xF5 {
       set_flags(flags ^ 0x0001);
       finish();
@@ -1858,9 +3478,15 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
       }
     } else if op >= 0xF8 && op <= 0xFD {
       // CLC STC CLI STI CLD STD.
+      // In protected mode, CLI and STI at a privilege level above IOPL are faults (in virtual-8086 mode, with IOPL
+      // below 3).
       let bit: u5 = op[2:1] == 0 ? 0 : (op[2:1] == 1 ? 9 : 10);
-      set_flags(setb(flags, bit, op[0]));
-      finish();
+      if bit == 9 && pm() == 1 && (v86() == 1 ? iopl() < 3 : cpl > iopl()) {
+        fault(13);
+      } else {
+        set_flags(setb(flags, bit, op[0]));
+        finish();
+      }
     } else if op == 0xFE || op == 0xFF {
       if g < 2 {
         if st == 0 {
@@ -1894,18 +3520,20 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
         } else if st == 1 {
           t1 = rbuf;
           bus(MEMR, eseg, adr(ea + zext(n, W)), 2, 0, 2);
+        } else if st == 2 && pm() == 1 && v86() == 0 {
+          far_start(g == 3 ? FCALL : FJMP, rbuf[15:0], zext(near(t1), 32), n);
         } else if st == 2 {
           t2 = rbuf;
           if g == 3 {
             pushn(zext(sr[CS], W), n, 3);
           } else {
-            sr[CS] = t2[15:0];
+            real_sreg(zext(CS, 3), t2[15:0]);
             jump(near(t1));
           }
         } else if st == 3 {
           pushn(ip, n, 4);
         } else {
-          sr[CS] = t2[15:0];
+          real_sreg(zext(CS, 3), t2[15:0]);
           jump(near(t1));
         }
       } else {
@@ -1922,7 +3550,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     }
   }
 
-  // Generation 3's opcodes 60h-6Fh: PUSHA POPA BOUND (ARPL is invalid in real mode) PUSH imm IMUL imm INS OUTS.
+  // Generation 3's opcodes 60h-6Fh: PUSHA POPA BOUND ARPL (invalid in real mode) PUSH imm IMUL imm INS OUTS.
   proc exec6x() {
     let sz: u2 = opsz(1);
     let n: u3 = nbytes(sz);
@@ -1937,7 +3565,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
         st = 1;
       } else if cnt < 8 {
         let k: u3 = 7 - cnt[2:0];
-        let at: u(W) = zext((t2 + zext(n, W) * zext(cnt, W))[15:0], W);
+        let at: u(W) = sadr(t2 + zext(n, W) * zext(cnt, W));
         cnt = cnt + 1;
         bus(MEMW, zext(SS, 3), at, n, k == SP ? t1 : r[k], 1);
       } else {
@@ -1956,8 +3584,8 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
         let k: u3 = 7 - cnt[2:0];
         if k != SP {
           setr(sz, k, rbuf);
-        } else if sz == 2 {
-          // POPAD takes ESP's top half from the doubleword where ESP was pushed.
+        } else if sz == 2 && stack32() == 0 {
+          // POPAD with a 16-bit stack takes ESP's top half from the doubleword where ESP was pushed.
           r[SP] = (rbuf & ~0xFFFF) | (r[SP] & 0xFFFF);
         }
         cnt = cnt + 1;
@@ -1979,6 +3607,21 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
         if slt(i, sext_of(sz, t1)) || sgt(i, sext_of(sz, rbuf)) {
           fault(5);
         } else {
+          finish();
+        }
+      }
+    } else if op == 0x63 {
+      // ARPL r/m16, r16 (protected mode): the operand's RPL raised to the register's, with ZF set, when below it.
+      if st == 0 {
+        read_rm(1, 1);
+      } else {
+        let d: u16 = rbuf[15:0];
+        let src: u16 = r[g][15:0];
+        if d[1:0] < src[1:0] {
+          set_flags(setb(flags, 6, 1));
+          write_rm(1, zext((d & 0xFFFC) | zext(src[1:0], 16), W));
+        } else {
+          set_flags(setb(flags, 6, 0));
           finish();
         }
       }
@@ -2028,7 +3671,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     }
   }
 
-  // Generation 3's ENTER imm16, imm8: BP pushed; then, for a nesting level L (imm8 modulo 32) above 0, L - 1 frame
+  // Generation 3's ENTER imm16, imm8: a write at the final stack pointer checked; BP pushed; then, for a nesting level L (imm8 modulo 32) above 0, L - 1 frame
   // pointers copied from the frame at BP, and the new frame pointer pushed; BP takes the new frame pointer, and SP
   // falls by imm16 more.
   proc enter() {
@@ -2036,15 +3679,21 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     let n: u3 = nbytes(sz);
     let level: u5 = imm[20:16];
     if st == 0 {
+      // The 80386 first checks that a byte at the final stack pointer may be written (a read made as a write's
+      // checks and translation are made).
+      let frames: u(W) = level == 0 ? 0 : zext(level, W) * zext(n, W);
+      wprobe = 1;
+      bus(MEMR, zext(SS, 3), sadr(sp() - zext(n, W) - frames - zext(imm[15:0], W)), 1, 0, 5);
+    } else if st == 5 {
       pushn(r[BP], n, 1);
     } else if st == 1 {
-      t1 = sp();
-      t2 = getr(1, BP);
+      t1 = r[SP];
+      t2 = stack32() == 1 ? r[BP] : getr(1, BP);
       cnt = 1;
       st = level == 0 ? 4 : 2;
     } else if st == 2 {
       if cnt < zext(level, 8) {
-        t2 = zext(t2[15:0] - zext(n, 16), W);
+        t2 = sadr(t2 - zext(n, W));
         bus(MEMR, zext(SS, 3), t2, n, 0, 3);
       } else {
         pushn(t1, n, 4);
@@ -2065,7 +3714,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
       nmi_pending = 1;
     }
     nmi_last = nmi;
-    if es == HALTED && (nmi_pending == 1 || (intr == 1 && flags[9] == 1)) {
+    if es == HALTED && shutdown == 0 && (nmi_pending == 1 || (intr == 1 && flags[9] == 1)) {
       es = OPCODE;
     }
     if es == EXEC {

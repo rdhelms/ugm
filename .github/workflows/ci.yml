@@ -153,6 +153,19 @@ jobs:
           curl -fsSL "https://codeload.github.com/lrrosa/tia-fpga/tar.gz/$rev" | tar xz -C "$RUNNER_TEMP/tia-fpga" --strip-components=1
           (cd "$RUNNER_TEMP/tia-run" && python3 -I "$RUNNER_TEMP/tia-fpga/sim/roms/make.py" --roms-only)
           echo "UGM_OWN_COPIES=$RUNNER_TEMP/tia-fpga/sim/roms/build" >> "$GITHUB_ENV"
+      # test386.asm's ROM (checks/i386-test386.ts): assembled from its sources at the revision the check pins, with the
+      # configuration the check names (CONFIGURATION), by the runner's NASM (Ubuntu's package), in a directory of its own;
+      # read as a person's own files are (UGM_OWN_COPIES), by its SHA-256, so that a ROM that differs from the one the
+      # check names is not taken; never committed.
+      - &test386
+        run: |
+          rev=$(sed -n "s/^export const REVISION = '\([0-9a-f]*\)';$/\1/p" checks/i386-test386.ts)
+          sudo apt-get update -q && sudo apt-get install -y -q nasm
+          mkdir -p "$RUNNER_TEMP/test386" "$RUNNER_TEMP/test386-rom"
+          curl -fsSL "https://codeload.github.com/barotto/test386.asm/tar.gz/$rev" | tar xz -C "$RUNNER_TEMP/test386" --strip-components=1
+          sed -i 's/^ROM128 equ 0$/ROM128 equ 1/; s/^OUT_PORT equ 0$/OUT_PORT equ 0xE9/' "$RUNNER_TEMP/test386/src/configuration.asm"
+          nasm -i"$RUNNER_TEMP/test386/src/" -f bin "$RUNNER_TEMP/test386/src/test386.asm" -w-all -o "$RUNNER_TEMP/test386-rom/test386.bin"
+          echo "UGM_OWN_COPIES=$UGM_OWN_COPIES:$RUNNER_TEMP/test386-rom" >> "$GITHUB_ENV"
       # `npm test`, running only the tests of this part of the gate.
       - run: npm test
         env:
@@ -182,6 +195,7 @@ jobs:
       - *kept-restore
       - *corpus-before
       - *tia-fpga
+      - *test386
       # `npm test`, running only the tests of this part, with every check rerun from scratch.
       - run: npm test
         env:

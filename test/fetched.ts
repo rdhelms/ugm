@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { sha256 } from '../src/sha256.ts';
 import { nodeEnv } from './corpus.ts';
+import { REFERENCE } from '../checks/i386-test386.ts';
 
 // name: what the file is; licence: the terms under which its publisher publishes it.
 export type Fetched = { name: string; url: string; sha256: string; licence: string };
@@ -20,7 +21,11 @@ export const SIM2600_NETLISTS: Fetched[] = [
   { name: "Sim2600's netlist of the TIA", url: `${SIM2600}/chips/net_TIA.pkl`, sha256: '4dbf4f66c07119f3d2b7f1f1d444e4733fa117b34d46a0094b8925236350864f', licence: 'CC0-1.0' },
 ];
 
-export const NEVER_HELD: Fetched[] = [...SIM2600_NETLISTS];
+// test386.asm's reference of what an 80386 gives in its stage EEh, which checks/i386-test386.ts compares with. Its
+// repository publishes it under GPL-3.0-or-later.
+export const TEST386_REFERENCE: Fetched = { name: "test386.asm's reference results of stage EEh", url: REFERENCE.url, sha256: REFERENCE.sha256, licence: 'GPL-3.0-or-later' };
+
+export const NEVER_HELD: Fetched[] = [...SIM2600_NETLISTS, TEST386_REFERENCE];
 
 // The file's bytes, fetched (or read from .cache) and held to its pin.
 export async function fetched(f: Fetched): Promise<Uint8Array> {

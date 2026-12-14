@@ -5,7 +5,7 @@
     {
       "id": "real-mode-files-match-singlesteptests",
       "subject": "i386",
-      "statement": "The 80386, run on the WebAssembly tier, matches every case of 927 of the 941 files of the SingleStepTests 80386 corpus's real-mode cases (v1_ex_real_mode: one file for each opcode, or operation of a group opcode, with each combination of the operand size and address size prefixes that the corpus has cases for), less the one case that the publisher's revocation list names: EAX ECX EDX EBX ESP EBP ESI EDI, the six segment registers and EIP after the instruction and the HLT that follows it, bits 0 to 17 of EFLAGS with the flags that the file's own mask marks undefined left out, and every memory byte that the case lists (the flags that an exception pushed compared under that same mask). Bits 18 to 31 of EFLAGS, which the corpus records as 1 in every state, and CR0, CR3, DR6 and DR7, which no case changes, are not compared. The 14 files that do not pass are the 4 of IMUL reg, r/m (0Fh AFh), the 4 of BSF (0Fh BCh) and the 4 of BSR (0Fh BDh), whose flags that Intel leaves undefined and the files leave unmasked are not described, and the 2 of IDIV r/m8 (F6h /7, with and without 67h), in 9 of whose cases the 80386 gives a quotient of -128 where this description takes a divide error. The bus cycle by cycle is not compared. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "statement": "The 80386, run on the WebAssembly tier from each case's registers (each segment register's descriptor cache holding the base that real mode loads with its selector, 16 times it, and the limit FFFFh and attributes of 16 bits that reset leaves), matches every case of 927 of the 941 files of the SingleStepTests 80386 corpus's real-mode cases (v1_ex_real_mode: one file for each opcode, or operation of a group opcode, with each combination of the operand size and address size prefixes that the corpus has cases for), less the one case that the publisher's revocation list names: EAX ECX EDX EBX ESP EBP ESI EDI, the six segment registers and EIP after the instruction and the HLT that follows it, bits 0 to 17 of EFLAGS with the flags that the file's own mask marks undefined left out, and every memory byte that the case lists (the flags that an exception pushed compared under that same mask). Bits 18 to 31 of EFLAGS, which the corpus records as 1 in every state, and CR0, CR3, DR6 and DR7, which no case changes, are not compared. The 14 files that do not pass are the 4 of IMUL reg, r/m (0Fh AFh), the 4 of BSF (0Fh BCh) and the 4 of BSR (0Fh BDh), whose flags that Intel leaves undefined and the files leave unmasked are not described, and the 2 of IDIV r/m8 (F6h /7, with and without 67h), in 9 of whose cases the 80386 gives a quotient of -128 where this description takes a divide error. The bus cycle by cycle is not compared. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "SingleStepTests 80386 (v1, real mode)",
@@ -27,7 +27,7 @@
     {
       "id": "fast-tiers-agree",
       "subject": "i386_bench",
-      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i386_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that i386_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs i386_bench).",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i386_bench and i386_rom_bench run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs them).",
       "evidence": "corpus",
       "source": {
         "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
@@ -45,6 +45,28 @@
         "unit": "tier",
         "total": 3,
         "passing": 3
+      }
+    },
+    {
+      "id": "test386-passes",
+      "subject": "i386_rom_bench",
+      "statement": "test386.asm at revision cfd052d1 (assembled by NASM in its 128 KiB configuration, with its results written to port E9h), run as the BIOS of the 80386 ROM bench on the WebAssembly tier, ends every one of its 33 stages, writing their POST codes in order (00h to 06h, 08h, 09h, 20h to 22h, 0Bh to 1Ch, E0h, EEh) and FFh, then halting; and the 44,926 lines of results that its stage EEh writes are byte for byte its publisher's reference (test386-EE-reference.txt). test386.asm's checks and its reference are its publisher's: the publisher does not state where the reference's results come from, and states that test386.asm was never run on an 80386 itself, so this claim rests on them as a test suite written for the 80386, not as a recording of one. What the stages test is what test386.asm's source tests in them: real mode's instructions; the entry to protected mode with paging, the GDT, the LDT and the TSS; the stack with 16-bit and 32-bit stack segments; ring 3 and back through IRET, call gates (with parameters) and interrupt and trap gates (386 and 286), with the stack switched through the TSS and faults with error codes; virtual-8086 mode with IOPL 0 and 3 and the I/O permission map; task switches through task gates and TSS descriptors, 386 and 286 TSSs, back links, NT and busy bits; segment register loads, addressing, string instructions, page faults with the accessed and dirty bits and CR2, other memory access faults, BSF/BSR, BT, SETcc, calls, ARPL, BOUND, XCHG, ENTER (with its check of the final stack pointer) and LEAVE, VERR and VERW in protected mode; and the arithmetic and logical results of stage EEh. Not proved: what test386.asm does not test, among it the debug registers, the T bit of a TSS, and the timing of the bus; test386.asm's configuration with undefined behaviour tested (TEST_UNDEF), which this run leaves off. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "test386.asm (128 KiB ROM, assembled by NASM; its reference results of stage EEh)",
+        "url": "https://github.com/barotto/test386.asm",
+        "revision": "cfd052d1e64d5375dea5a681c1eadeed64ceda2c",
+        "licence": "GPL-3.0-or-later",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/barotto/test386.asm/blob/cfd052d1e64d5375dea5a681c1eadeed64ceda2c/README.md"
+        }
+      },
+      "check": "i386-test386",
+      "expect": {
+        "unit": "outcome",
+        "total": 34,
+        "passing": 34
       }
     }
   ]

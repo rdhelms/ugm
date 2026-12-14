@@ -1,7 +1,7 @@
 {
   "machine": "i386",
   "name": "Intel 80386 processor",
-  "summary": "A 32-bit processor of 1985, the first of the x86 family with 32-bit registers and paging: the processor of the 386 PCs, on which the DOS games of the early 1990s ran. Described in real mode.",
+  "summary": "A 32-bit processor of 1985, the first of the x86 family with 32-bit registers and paging: the processor of the 386 PCs, on which the DOS games of the early 1990s ran. Described in real mode, protected mode (with paging, privilege levels, gates and task switches) and virtual-8086 mode.",
   "partOf": [
     "IBM PC compatibles with an 80386 (386 PCs)",
     "Compaq Deskpro 386"
@@ -22,6 +22,15 @@
       "members": {
         "cpu": "Processor",
         "ram": "Memory"
+      }
+    },
+    "i386_rom_bench": {
+      "name": "80386 ROM bench",
+      "about": "The processor with 1 MiB of memory and a ROM of 128 KiB at the top of the first MiB and of the 4 GiB, for running a program built as a PC's BIOS from the reset vector.",
+      "members": {
+        "cpu": "Processor",
+        "ram": "Memory",
+        "rom": "ROM"
       }
     }
   }

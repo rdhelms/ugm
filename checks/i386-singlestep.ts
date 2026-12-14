@@ -103,6 +103,13 @@ function registerCells(r: MooRegs): Cell[] {
   ];
 }
 
+// Before the instruction, each segment register's descriptor cache holds what real mode loads into it with the
+// selector: a base of 16 times the selector (the limit and attributes are the description's at reset: FFFFh, of 16
+// bits).
+function cacheCells(r: MooRegs): Cell[] {
+  return SEGMENT.map((k, index) => ({ mem: 'cpu.sbase', index, value: BigInt(r[k]) << 4n }));
+}
+
 const hex = (n: number | bigint): string => n.toString(16);
 
 class Bench {
@@ -140,7 +147,7 @@ class Bench {
     const diffs = this.runner.run({
       name: c.name,
       regs: [['cpu.ip', BigInt(before.eip >>> 0)], ['cpu.pf', BigInt(before.eip >>> 0)], ['cpu.flags', BigInt(before.eflags & EFLAGS_BITS)]],
-      cells: [...registerCells(before), ...c.initial.ram.map(([index, v]) => ({ mem: 'ram', index, value: BigInt(v) }))],
+      cells: [...registerCells(before), ...cacheCells(before), ...c.initial.ram.map(([index, v]) => ({ mem: 'ram', index, value: BigInt(v) }))],
       ticks: MAX_TICKS,
       signals: (m) => {
         if (m.signalValue(this.wr) === 1n && m.signalValue(this.io) === 0n) this.runner.touch('ram', Number(m.signalValue(this.addr)) % RAM_BYTES);

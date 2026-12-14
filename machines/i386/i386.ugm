@@ -1,4 +1,4 @@
-// The Intel 80386 central processing unit, in real mode: the processor of the 386 PCs. It is a model of the x86
+// The Intel 80386 central processing unit: the processor of the 386 PCs. It is a model of the x86
 // family's description (machines/x86): generation 3, a 32-bit address, and a queue of 16 bytes.
 //
 // Where the Intel 80386 Programmer's Reference Manual (1986) leaves a detail open, the detail is that of the
@@ -9,9 +9,14 @@
 // invalid opcode; the flags that the manual leaves undefined of BT, BTS, BTR and BTC (OF that of a rotation by the
 // bit's offset), of SHLD and SHRD (and their result when a 16-bit operand is shifted by more than 16), of a byte
 // shifted by 16 or 24, of DAS (CF takes the borrow of its first adjustment) and of AAM with a base of 0; and the
-// value 0FFh of an input from a port that nothing drives.
+// value 0FFh of an input from a port that nothing drives. Where the manual leaves a detail of protected mode open, the
+// detail is the one that test386.asm checks: SMSW to a 32-bit register gives all of CR0; a switch to a 286 TSS gives
+// each general register's top half as FFFFh; paging sets no accessed bit when it faults; ENTER first checks a write
+// at the final stack pointer; POPAD with a 32-bit stack leaves ESP's top half as it is.
 //
 // Evidence: checks/i386-singlestep.ts runs the SingleStepTests 80386 corpus (real mode) against this description and
-// compares every case's registers and memory after the instruction (claims.json).
+// compares every case's registers and memory after the instruction; checks/i386-test386.ts runs test386.asm as the
+// BIOS of the ROM bench (rom-bench.ugm), through real mode, protected mode, paging, virtual-8086 mode and task
+// switches (claims.json).
 
 component i386 = x86(GEN = 3, ADDR = 32, QUEUE_BITS = 4);
