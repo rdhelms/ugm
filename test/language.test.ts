@@ -159,6 +159,69 @@ test('component parameters are constants of each instance', () => {
   rejects('component c { } component t { inst x: c(P = 1); }', /has no parameter "P"/);
 });
 
+test('a width may be a constant expression of the scope it is written in, such as a parameter', () => {
+  const d = inline(`
+    const G: u8 = 3;
+    component reg_of(W: u6 = 8) {
+      const HALF: u6 = W / 2;
+      in d: u(W);
+      out q: u(W);
+      out top: u(HALF);
+      reg r: u(W);
+      mem m: u(W + G)[2];
+      fn twice(x: u(W)) -> u(W + 1) { let y: u(W + 1) = zext(x, W + 1); return y + y; }
+      comb { q = r; top = r[W - 1:HALF]; }
+      tick { r = d; m[0] = zext(twice(d), W + G); }
+    }
+    component t {
+      in a: u8; in b: u16;
+      out p: u8; out q: u16;
+      inst x: reg_of;
+      inst y: reg_of(W = 16);
+      comb { x.d = a; y.d = b; p = x.q; q = y.q; }
+    }`, 't');
+  assert.deepEqual(d.regs.map((r) => [r.path, r.width]), [['x.r', 8], ['y.r', 16]]);
+  assert.deepEqual(d.mems.map((m) => [m.path, m.width]), [['x.m', 11], ['y.m', 19]]);
+  assert.deepEqual(d.signals.filter((x) => x.path.endsWith('top')).map((x) => [x.path, x.width]), [['x.top', 4], ['y.top', 8]]);
+  const m = new Machine(d);
+  m.setInput('a', 0xc8n);
+  m.setInput('b', 0xfedcn);
+  m.step();
+  assert.deepEqual([m.reg('x.r'), m.reg('y.r'), m.mems[0][0], m.mems[1][0]], [0xc8n, 0xfedcn, 0x190n, 0x1fdb8n]);
+  rejects('component c(W: u4 = 0) { reg r: u(W); } component t { inst x: c; }', /a width is at least 1 bit/);
+  rejects('component t { reg r: u(Q); }', /"Q" is not a constant/);
+  rejects('component t(W: u(4) = 1) { }', /expected a type such as u8/);
+});
+
+test('a value of a table\'s list may be repeated a constant number of times', () => {
+  const d = inline(`
+    component c(N: u4 = 2) {
+      const T: u8[N + 2] = [1, 0; N, 7];
+      mem m: u8[N + 2] = T;
+    }
+    component t { inst a: c; inst b: c(N = 0); }`, 't');
+  assert.deepEqual(d.tables.map((x) => [x.name, x.values]), [['c(N=2).T', [1n, 0n, 0n, 7n]], ['c(N=0).T', [1n, 7n]]]);
+  rejects('component t { const T: u8[3] = [1; 2, 2; 2]; mem m: u8[3] = T; }', /declares 3 values but lists 4/);
+});
+
+test('a model is a component with some of its parameters set, and its instances are instances of that component', () => {
+  const d = inline(`
+    component counter(STEP: u8 = 1, START: u8 = 0) { reg n: u8 = START; tick { n = n + STEP; } }
+    component by_three = counter(STEP = 3);
+    component t { inst a: by_three; inst b: counter; }`, 't');
+  assert.deepEqual(d.instances.map((i) => [i.path, i.component]), [['', 't'], ['a', 'by_three'], ['b', 'counter']]);
+  const m = new Machine(d);
+  m.step();
+  assert.deepEqual([m.reg('a.n'), m.reg('b.n')], [3n, 1n]);
+  const root = new Machine(inline('component c(S: u8 = 1) { reg n: u8; tick { n = n + S; } } component m = c(S = 5);', 'm'));
+  root.step();
+  assert.equal(root.reg('n'), 5n);
+  rejects('component c(S: u8 = 1) { } component m = c(S = 2); component t { inst x: m(S = 3); }', /is a model, whose parameters are set by its declaration/);
+  rejects('component c(S: u8 = 1) { } component m = c(T = 2); component t { inst x: m; }', /has no parameter "T"/);
+  rejects('component m = nothing; component t { inst x: m; }', /no component named "nothing"/);
+  rejects('component c(S: u8 = 1) { } component m = c; component n = m; component t { inst x: n; }', /is itself a model/);
+});
+
 test('a root can be named with values for its parameters, which its host declarations may use', () => {
   const text = `component t(RATE: u24 = 100, START: u8 = 1) { reg n: u8 = START; tick { n = n + 1; } host clock main(ticks = RATE * 2); }`;
   assert.equal(new Machine(inline(text, 't')).reg('n'), 1n);

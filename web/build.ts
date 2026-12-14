@@ -100,16 +100,20 @@ export function machines(): Machine[] {
 }
 
 // What is wrong with the `parts` of the about.json files: each directory's about.json names every component that
-// the directory's own sources declare, and only those, and gives names only to memories and instances of them.
+// the directory's own sources declare, and only those, and gives names only to memories and instances of them (of a
+// model, those of the component it is a model of).
 export function partsProblems(list: Machine[] = machines()): string[] {
   const problems: string[] = [];
   for (const m of list) {
     const own = m.sources.filter((s) => s.file.startsWith(`machines/${m.name}/`));
     const comps = own.flatMap((s) => parse(s.text, s.file)).flatMap((d) => (d.k === 'component' ? [d] : []));
+    const all = m.sources.flatMap((s) => parse(s.text, s.file)).flatMap((d) => (d.k === 'component' ? [d] : []));
     for (const c of comps) {
       const part = m.about.parts[c.name];
       if (!part) { problems.push(`machines/${m.name}/about.json: parts has no "${c.name}"`); continue; }
-      const members = new Set(c.members.flatMap((x) => (x.k === 'mem' || x.k === 'inst' ? [x.name] : [])));
+      // A model's members are those of the component it is a model of.
+      const of = c.model ? all.find((d) => d.name === c.model!.component) ?? c : c;
+      const members = new Set(of.members.flatMap((x) => (x.k === 'mem' || x.k === 'inst' ? [x.name] : [])));
       for (const k of Object.keys(part.members)) if (!members.has(k)) problems.push(`machines/${m.name}/about.json: ${c.name} has no memory or instance "${k}"`);
     }
     for (const k of Object.keys(m.about.parts)) if (!comps.some((c) => c.name === k)) problems.push(`machines/${m.name}/about.json: its sources declare no component "${k}"`);

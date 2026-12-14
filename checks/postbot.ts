@@ -23,7 +23,7 @@ import { parseLenses, type Lenses } from '../src/lens.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Executor } from '../src/executor.ts';
 import type { Link } from '../src/ir.ts';
-import { parse, type Expr as SyntaxExpr } from '../src/syntax.ts';
+import { parse, type Expr as SyntaxExpr, type TableItem } from '../src/syntax.ts';
 import type * as I from '../src/ir.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
@@ -192,7 +192,7 @@ function array(text: string, name: string): number[] {
 // The constants of the logic's component, by name: a number, or a table of numbers.
 function logicConstants(text: string): Map<string, number | number[]> {
   const out = new Map<string, number | number[]>();
-  const num = (e: SyntaxExpr): number => {
+  const num = (e: SyntaxExpr | TableItem): number => {
     if (e.k !== 'num') throw new Error('a constant that is not a number');
     return Number(e.num.value);
   };

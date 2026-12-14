@@ -41,6 +41,7 @@ function sourceNames(s: Source): SourceNames {
     else if (typeof o.name === 'string') declares.add(o.name);
     if (o.k === 'member') used.add(o.obj as string);
     if (o.k === 'inst') used.add(o.component as string);
+    if (o.k === 'component' && o.model) used.add((o.model as { component: string }).component);
     if (o.k === 'link') {
       used.add(o.lower as string);
       used.add(o.higher as string);

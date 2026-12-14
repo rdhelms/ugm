@@ -119,7 +119,8 @@ class Elaborator {
     if (!rootDecl) throw err(`no component named "${name}"`, null);
     for (const c of this.constDecls.keys()) this.constant(c, GLOBAL, null);
     const args = params.map(([n, value]) => ({ pos: rootDecl.pos, name: n, value: { k: 'num' as const, pos: rootDecl.pos, num: { value, width: null, care: null, digitBits: 0 } } }));
-    const root = this.allocate(rootDecl, '', [name], this.scopeOf(rootDecl, args, GLOBAL, rootDecl.pos));
+    const made = this.instanceOf(rootDecl, args, GLOBAL, rootDecl.pos);
+    const root = this.allocate(made.comp, '', [name], made.scope, name);
     this.bodies(root);
     this.hostDecls(root);
     for (const [, m] of root.members) {
@@ -271,20 +272,29 @@ class Elaborator {
     this.constInProgress.add(key);
     const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null, scope: found.scope };
     let result: ConstValue;
+    const width = this.width(d.width, found.scope);
     if (d.size === null) {
-      const e = this.exprAt(d.init as S.Expr, d.width, ctx);
-      result = { width: d.width, value: evaluateConstant(e, this.tables) };
+      const e = this.exprAt(d.init as S.Expr, width, ctx);
+      result = { width, value: evaluateConstant(e, this.tables) };
     } else {
       const size = this.intConst(d.size, found.scope);
-      const list = d.init as S.Expr[];
+      const list = (d.init as S.TableItem[]).flatMap((x) => (x.k === 'repeat' ? new Array<S.Expr>(this.intConst(x.count, found.scope)).fill(x.value) : [x]));
       if (list.length !== size) throw err(`table "${name}" declares ${size} values but lists ${list.length}`, d.pos);
-      const values = list.map((x) => evaluateConstant(this.exprAt(x, d.width, ctx), this.tables));
-      this.tables.push({ name: found.scope.key === '' ? name : `${found.scope.key}.${name}`, width: d.width, values });
-      result = { table: this.tables.length - 1, width: d.width };
+      const values = list.map((x) => evaluateConstant(this.exprAt(x, width, ctx), this.tables));
+      this.tables.push({ name: found.scope.key === '' ? name : `${found.scope.key}.${name}`, width, values });
+      result = { table: this.tables.length - 1, width };
     }
     this.constInProgress.delete(key);
     this.constValues.set(key, result);
     return result;
+  }
+
+  // A width in bits: a number, or the value of a constant expression of `scope` (type "u(expr)").
+  private width(w: S.Width, scope: Scope): number {
+    if (typeof w === 'number') return w;
+    const n = this.intConst(w, scope);
+    if (n < 1) throw err(`a width is at least 1 bit; this one is ${n}`, w.pos);
+    return n;
   }
 
   // An integer constant used for a size, a bit position, a width, or a loop bound. Its arithmetic is unbounded.
@@ -350,9 +360,22 @@ class Elaborator {
     return { key: values === '' ? comp.name : `${comp.name}(${values})`, comp: comp.name, params };
   }
 
-  private allocate(comp: S.ComponentDecl, path: string, stack: string[], scope: Scope): Inst {
+  // The component of an instance of `comp` and the instance's scope: for a model, the component that it is a model of,
+  // with the parameters that the model sets (each evaluated among the global constants) and the others at their
+  // defaults.
+  private instanceOf(comp: S.ComponentDecl, args: { pos: Pos; name: string; value: S.Expr }[], parent: Scope, pos: Pos): { comp: S.ComponentDecl; scope: Scope } {
+    if (comp.model === null) return { comp, scope: this.scopeOf(comp, args, parent, pos) };
+    if (args.length > 0) throw err(`"${comp.name}" is a model, whose parameters are set by its declaration`, args[0].pos);
+    const of = this.components.get(comp.model.component);
+    if (!of) throw err(`no component named "${comp.model.component}"`, comp.model.pos);
+    if (of.model !== null) throw err(`"${comp.model.component}" is itself a model; a model is of a component declared with its members`, comp.model.pos);
+    return { comp: of, scope: this.scopeOf(of, comp.model.args, GLOBAL, comp.model.pos) };
+  }
+
+  // `name`: the name of the component instantiated, which for a model is the model's name.
+  private allocate(comp: S.ComponentDecl, path: string, stack: string[], scope: Scope, name: string): Inst {
     const inst: Inst = { path, scope, comp, members: new Map(), fnIds: new Map(), procIds: new Map() };
-    this.instances.push({ path, component: comp.name });
+    this.instances.push({ path, component: name });
     let combs = 0;
     let ticks = 0;
     const names = new Set<string>(comp.params.map((p) => p.name));
@@ -368,45 +391,51 @@ class Elaborator {
           this.constant(m.name, scope, m.pos);
           break;
         case 'port': {
+          const width = this.width(m.width, scope);
           const role = path === '' ? (m.dir === 'in' ? 'input' : 'output') : 'internal';
-          this.signals.push({ path: full, width: m.width, role });
-          inst.members.set(m.name, { k: 'sig', slot: this.signals.length - 1, dir: m.dir, width: m.width });
+          this.signals.push({ path: full, width, role });
+          inst.members.set(m.name, { k: 'sig', slot: this.signals.length - 1, dir: m.dir, width });
           break;
         }
-        case 'wire':
-          this.signals.push({ path: full, width: m.width, role: 'internal' });
-          inst.members.set(m.name, { k: 'sig', slot: this.signals.length - 1, dir: 'wire', width: m.width });
+        case 'wire': {
+          const width = this.width(m.width, scope);
+          this.signals.push({ path: full, width, role: 'internal' });
+          inst.members.set(m.name, { k: 'sig', slot: this.signals.length - 1, dir: 'wire', width });
           break;
+        }
         case 'reg': {
           const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null, scope };
-          const init = m.init === null ? 0n : evaluateConstant(this.exprAt(m.init, m.width, ctx), this.tables);
-          this.regs.push({ path: full, width: m.width, init });
-          inst.members.set(m.name, { k: 'reg', slot: this.regs.length - 1, width: m.width });
+          const width = this.width(m.width, scope);
+          const init = m.init === null ? 0n : evaluateConstant(this.exprAt(m.init, width, ctx), this.tables);
+          this.regs.push({ path: full, width, init });
+          inst.members.set(m.name, { k: 'reg', slot: this.regs.length - 1, width });
           break;
         }
         case 'mem': {
           const size = this.intConst(m.size, scope);
+          const width = this.width(m.width, scope);
           if (size < 1) throw err('a memory has at least one element', m.pos);
           let init: number | null = null;
           if (m.init !== null) {
             const c = this.constant(m.init.s, scope, m.init.pos);
             if (!('table' in c)) throw err(`"${m.init.s}" is not a table`, m.init.pos);
             const t = this.tables[c.table];
-            if (t.width !== m.width || t.values.length !== size) {
-              throw err(`table "${m.init.s}" holds ${t.values.length} values of u${t.width}; the memory holds ${size} of u${m.width}`, m.init.pos);
+            if (t.width !== width || t.values.length !== size) {
+              throw err(`table "${m.init.s}" holds ${t.values.length} values of u${t.width}; the memory holds ${size} of u${width}`, m.init.pos);
             }
             init = c.table;
           }
-          this.mems.push({ path: full, width: m.width, size, init });
-          inst.members.set(m.name, { k: 'mem', slot: this.mems.length - 1, width: m.width, size });
+          this.mems.push({ path: full, width, size, init });
+          inst.members.set(m.name, { k: 'mem', slot: this.mems.length - 1, width, size });
           break;
         }
         case 'inst': {
           const child = this.components.get(m.component);
           if (!child) throw err(`no component named "${m.component}"`, m.pos);
           if (stack.includes(m.component)) throw err(`component "${m.component}" contains itself`, m.pos);
-          const childScope = this.scopeOf(child, m.args, scope, m.pos);
-          inst.members.set(m.name, { k: 'inst', inst: this.allocate(child, full, [...stack, m.component], childScope) });
+          const made = this.instanceOf(child, m.args, scope, m.pos);
+          if (made.comp !== child && stack.includes(made.comp.name)) throw err(`component "${made.comp.name}" contains itself`, m.pos);
+          inst.members.set(m.name, { k: 'inst', inst: this.allocate(made.comp, full, [...stack, m.component, made.comp.name], made.scope, m.component) });
           break;
         }
         case 'fn':
@@ -444,7 +473,7 @@ class Elaborator {
     for (const s of body) {
       if (s.k === 'let') {
         if (s.mutable) throw err('a comb block binds values with "let", not "var"', s.pos);
-        const expr = this.exprAt(s.init, s.width, ctx);
+        const expr = this.exprAt(s.init, s.width === null ? null : this.width(s.width, ctx.scope), ctx);
         this.checkFreeName(s.name, ctx, s.pos);
         ctx.scopes[0].set(s.name, { k: 'inline', expr });
       } else if (s.k === 'assign') {
@@ -845,11 +874,13 @@ class Elaborator {
     const key = `${inst ? inst.path : ''}/${decl.name}`;
     if (this.routineInProgress.has(key)) throw err(`"${decl.name}" calls itself; recursion is not allowed`, pos);
     this.routineInProgress.add(key);
-    const ctx: Ctx = { inst, mode: decl.k, scopes: [new Map()], locals: [], ret: decl.k === 'fn' ? decl.ret : null, scope: inst ? inst.scope : GLOBAL };
-    for (const p of decl.params) this.bindLocal(p.name, p.width, false, ctx, p.pos);
+    const scope = inst ? inst.scope : GLOBAL;
+    const ctx: Ctx = { inst, mode: decl.k, scopes: [new Map()], locals: [], ret: decl.k === 'fn' ? this.width(decl.ret, scope) : null, scope };
+    const params = decl.params.map((p) => this.width(p.width, scope));
+    decl.params.forEach((p, i) => this.bindLocal(p.name, params[i], false, ctx, p.pos));
     const body = this.block(decl.body, ctx, false);
     if (decl.k === 'fn' && !this.returns(body)) throw err(`fn "${decl.name}" can reach its end without "return"`, decl.pos);
-    const r: I.Routine = { name: inst && inst.path !== '' ? `${inst.path}.${decl.name}` : decl.name, params: decl.params.map((p) => p.width), locals: ctx.locals, body };
+    const r: I.Routine = { name: inst && inst.path !== '' ? `${inst.path}.${decl.name}` : decl.name, params, locals: ctx.locals, body };
     this.routineInProgress.delete(key);
     let id: number;
     if (decl.k === 'fn') {
@@ -903,7 +934,7 @@ class Elaborator {
   private stmt(s: S.Stmt, ctx: Ctx): I.Stmt {
     switch (s.k) {
       case 'let': {
-        const value = this.exprAt(s.init, s.width, ctx);
+        const value = this.exprAt(s.init, s.width === null ? null : this.width(s.width, ctx.scope), ctx);
         const local = this.bindLocal(s.name, value.w, s.mutable, ctx, s.pos);
         return { k: 'set', place: { k: 'local', slot: local.slot }, lo: 0, w: value.w, value };
       }
@@ -923,9 +954,10 @@ class Elaborator {
         const from = BigInt(this.intConst(s.from, ctx.scope));
         const to = BigInt(this.intConst(s.to, ctx.scope));
         if (to < from) throw err('a loop range runs from a lower bound to a higher bound', s.pos);
-        if (to - 1n > maskOf(s.width)) throw err(`the loop range does not fit in u${s.width}`, s.pos);
+        const width = this.width(s.width, ctx.scope);
+        if (to - 1n > maskOf(width)) throw err(`the loop range does not fit in u${width}`, s.pos);
         ctx.scopes.push(new Map());
-        const local = this.bindLocal(s.name, s.width, false, ctx, s.pos);
+        const local = this.bindLocal(s.name, width, false, ctx, s.pos);
         const body = this.block(s.body, ctx);
         ctx.scopes.pop();
         return { k: 'for', local: local.slot, from, to, body };
@@ -1120,10 +1152,10 @@ class Elaborator {
 
   private fnRet(name: string, ctx: Ctx, pos: Pos): number {
     const m = ctx.inst?.members.get(name);
-    if (m && m.k === 'fn') return m.decl.ret;
+    if (m && m.k === 'fn') return this.width(m.decl.ret, ctx.inst!.scope);
     const g = this.globalFns.get(name);
     if (!g) throw err(`no function named "${name}"`, pos);
-    return g.ret;
+    return this.width(g.ret, GLOBAL);
   }
 
   private childPort(e: S.Expr & { k: 'member' }, ctx: Ctx): Member & { k: 'sig' } {

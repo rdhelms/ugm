@@ -4,6 +4,10 @@
 //
 //   file       = { component | fn | const | link }
 //   component  = "component" IDENT [ "(" cparam { "," cparam } ")" ] "{" { member } "}"
+//              | "component" IDENT "=" IDENT [ "(" IDENT "=" expr { "," IDENT "=" expr } ")" ] ";"
+//                                           (a model: the second component with the parameters given set, each
+//                                           other one at its default; an instance of the model is an instance of
+//                                           that component with those parameters, and the model has none of its own)
 //   cparam     = IDENT ":" type [ "=" expr ]       (a constant of each instance, set by "inst"; expr is its default)
 //   member     = ("in" | "out") IDENT ":" type ";"
 //              | "reg" IDENT ":" type [ "=" expr ] ";"
@@ -19,7 +23,8 @@
 //   proc       = "proc" IDENT "(" [ param { "," param } ] ")" block
 //   param      = IDENT ":" type
 //   const      = "const" IDENT ":" type [ "[" expr "]" ] "=" ( expr | "[" item { "," item } [","] "]" | TEXT ) ";"
-//   item       = expr | TEXT              (a TEXT among the values of a table stands for the code of each character)
+//   item       = expr [ ";" expr ] | TEXT  (a TEXT among the values of a table stands for the code of each character;
+//                                         "v ; n" stands for n values v, n a constant expression, which may be 0)
 //   link       = "link" IDENT "{" "lower" IDENT ";" "higher" IDENT ";" "at" "lower" point ";" [ "at" "higher" point ";" ]
 //                { path [ "[" IDENT "]" ] "=" ( expr | path "[" expr ".." expr "]" ) ";" } "}"
 //              (a mapping from the state of the lower root component to the state of the higher one; see link.ts;
@@ -31,6 +36,9 @@
 //                                           that Design's state and signals is 1)
 //   path       = IDENT { "." IDENT }
 //   type       = "u" DIGITS                 (an N-bit value, N >= 1)
+//              | "u" "(" expr ")"           (an N-bit value, N the value of a constant expression of the scope in
+//                                           which the type is written: a component's parameters and constants, and
+//                                           the global constants; not the type of a component's parameter)
 //   block      = "{" { stmt } "}"
 //   stmt       = ("let" | "var") IDENT [ ":" type ] "=" expr ";"
 //              | lvalue "=" expr ";"
@@ -87,27 +95,30 @@ export type BinaryOp =
 export type Pattern = { pos: Pos; num: Num | null; name: string | null }; // both null: "_", matches every value
 
 export type Stmt =
-  | { k: 'let'; pos: Pos; name: string; mutable: boolean; width: number | null; init: Expr }
+  | { k: 'let'; pos: Pos; name: string; mutable: boolean; width: Width | null; init: Expr }
   | { k: 'assign'; pos: Pos; target: Expr; value: Expr }
   | { k: 'if'; pos: Pos; cond: Expr; then: Stmt[]; else: Stmt[] | null }
   | { k: 'match'; pos: Pos; subject: Expr; arms: { pos: Pos; patterns: Pattern[]; body: Stmt[] }[] }
-  | { k: 'for'; pos: Pos; name: string; width: number; from: Expr; to: Expr; body: Stmt[] }
+  | { k: 'for'; pos: Pos; name: string; width: Width; from: Expr; to: Expr; body: Stmt[] }
   | { k: 'call'; pos: Pos; name: string; args: Expr[] }
   | { k: 'return'; pos: Pos; value: Expr | null };
 
-export type Param = { pos: Pos; name: string; width: number };
+// A width: a number of bits, or a constant expression that gives one (type "u(expr)").
+export type Width = number | Expr;
 
-export type FnDecl = { k: 'fn'; pos: Pos; name: string; params: Param[]; ret: number; body: Stmt[] };
+export type Param = { pos: Pos; name: string; width: Width };
+
+export type FnDecl = { k: 'fn'; pos: Pos; name: string; params: Param[]; ret: Width; body: Stmt[] };
 export type ProcDecl = { k: 'proc'; pos: Pos; name: string; params: Param[]; body: Stmt[] };
 
 export type HostItem = Expr | { k: 'text'; pos: Pos; s: string };
 export type HostArg = { pos: Pos; key: string; value: Expr | HostItem[] };
 
 export type Member =
-  | { k: 'port'; pos: Pos; dir: 'in' | 'out'; name: string; width: number }
-  | { k: 'reg'; pos: Pos; name: string; width: number; init: Expr | null }
-  | { k: 'mem'; pos: Pos; name: string; width: number; size: Expr; init: { s: string; pos: Pos } | null }
-  | { k: 'wire'; pos: Pos; name: string; width: number }
+  | { k: 'port'; pos: Pos; dir: 'in' | 'out'; name: string; width: Width }
+  | { k: 'reg'; pos: Pos; name: string; width: Width; init: Expr | null }
+  | { k: 'mem'; pos: Pos; name: string; width: Width; size: Expr; init: { s: string; pos: Pos } | null }
+  | { k: 'wire'; pos: Pos; name: string; width: Width }
   | { k: 'inst'; pos: Pos; name: string; component: string; args: { pos: Pos; name: string; value: Expr }[] }
   | { k: 'comb'; pos: Pos; body: Stmt[] }
   | { k: 'tick'; pos: Pos; body: Stmt[] }
@@ -117,15 +128,21 @@ export type Member =
   | { k: 'host'; pos: Pos; kind: string; name: string; args: HostArg[] };
 
 export type ComponentParam = { pos: Pos; name: string; width: number; default: Expr | null };
-export type ComponentDecl = { k: 'component'; pos: Pos; name: string; params: ComponentParam[]; members: Member[] };
+// model: for a component declared as a model of another (it then has no parameters and no members of its own), that
+// component and the parameters set; null for a component declared with its members.
+export type ModelOf = { pos: Pos; component: string; args: { pos: Pos; name: string; value: Expr }[] };
+export type ComponentDecl = { k: 'component'; pos: Pos; name: string; params: ComponentParam[]; members: Member[]; model: ModelOf | null };
+
+// A value of a table's list, or `count` copies of it ("v ; n").
+export type TableItem = Expr | { k: 'repeat'; pos: Pos; value: Expr; count: Expr };
 
 export type ConstDecl = {
   k: 'const';
   pos: Pos;
   name: string;
-  width: number;
+  width: Width;
   size: Expr | null; // null: a single value; otherwise a table of `size` values
-  init: Expr | Expr[];
+  init: Expr | TableItem[];
 };
 
 export type LinkDecl = {
@@ -312,7 +329,19 @@ class Parser {
     this.p++;
     return { s: t.s, pos: t.pos };
   }
-  private type(): number {
+  // A type whose width is a constant expression, or a number.
+  private type(): Width {
+    if (this.peek().t === 'ident' && this.peek().s === 'u' && this.peek(1).s === '(') {
+      this.p++;
+      this.expect('(');
+      const e = this.expr();
+      this.expect(')');
+      return e;
+    }
+    return this.typeNumber();
+  }
+
+  private typeNumber(): number {
     const t = this.peek();
     const w = t.t === 'ident' ? parseWidth(t.s) : null;
     if (w === null) throw new DescriptionError(`expected a type such as u8, found "${t.s || 'end of file'}"`, t.pos);
@@ -407,15 +436,20 @@ class Parser {
       do {
         const n = this.ident();
         this.expect(':');
-        const width = this.type();
+        const width = this.typeNumber();
         params.push({ pos: n.pos, name: n.s, width, default: this.accept('=') ? this.expr() : null });
       } while (this.accept(','));
       this.expect(')');
+    } else if (this.accept('=')) {
+      const of = this.ident();
+      const args = this.peek().s === '(' ? this.instArgs() : [];
+      this.expect(';');
+      return { k: 'component', pos, name, params, members: [], model: { pos: of.pos, component: of.s, args } };
     }
     this.expect('{');
     const members: Member[] = [];
     while (!this.accept('}')) members.push(this.member());
-    return { k: 'component', pos, name, params, members };
+    return { k: 'component', pos, name, params, members, model: null };
   }
 
   private member(): Member {
@@ -459,15 +493,7 @@ class Parser {
       const name = this.ident().s;
       this.expect(':');
       const component = this.ident().s;
-      const args: { pos: Pos; name: string; value: Expr }[] = [];
-      if (this.accept('(')) {
-        do {
-          const n = this.ident();
-          this.expect('=');
-          args.push({ pos: n.pos, name: n.s, value: this.expr() });
-        } while (this.accept(','));
-        this.expect(')');
-      }
+      const args = this.peek().s === '(' ? this.instArgs() : [];
       this.expect(';');
       return { k: 'inst', pos, name, component, args };
     }
@@ -512,7 +538,20 @@ class Parser {
     throw new DescriptionError(`expected a component member, found "${t.s || 'end of file'}"`, pos);
   }
 
-  private params(): Param[] {
+  // "(" IDENT "=" expr { "," IDENT "=" expr } ")": the parameters that an instance or a model sets.
+  private instArgs(): { pos: Pos; name: string; value: Expr }[] {
+    const args: { pos: Pos; name: string; value: Expr }[] = [];
+    this.expect('(');
+    do {
+      const n = this.ident();
+      this.expect('=');
+      args.push({ pos: n.pos, name: n.s, value: this.expr() });
+    } while (this.accept(','));
+    this.expect(')');
+    return args;
+  }
+
+    private params(): Param[] {
     this.expect('(');
     const ps: Param[] = [];
     if (!this.is(')')) {
@@ -553,15 +592,18 @@ class Parser {
       this.expect(']');
     }
     this.expect('=');
-    let init: Expr | Expr[];
+    let init: Expr | TableItem[];
     if (size !== null && this.peek().t === 'text') {
       init = this.text();
     } else if (size !== null) {
       this.expect('[');
-      const list: Expr[] = [];
+      const list: TableItem[] = [];
       while (!this.is(']')) {
         if (this.peek().t === 'text') list.push(...this.text());
-        else list.push(this.expr());
+        else {
+          const value = this.expr();
+          list.push(this.accept(';') ? { k: 'repeat', pos: value.pos, value, count: this.expr() } : value);
+        }
         if (!this.accept(',')) break;
       }
       this.expect(']');
