@@ -309,6 +309,9 @@ const DISPATCH_BITS = 12; // the widest match subject compiled to a table from e
 const SWITCH_VALUES = 4096; // the most values a match of whole patterns may jump among by a table of branches
 const TABLED_BITS = 12; // the most bits that the parameters of a fn compiled to a table of its results may have
 const INLINE_SIZE = 40; // the largest routine (in statements and expression nodes) written in place of every call
+// The largest routine written in place of its one call. A larger one stays a function of its own, so that no function
+// of the module grows past what an engine compiles in bounded memory (a browser's worker has less than Node).
+const ONCE_SIZE = 3000;
 
 const bytesOf = (w: number): number => (w <= 8 ? 1 : w <= 16 ? 2 : w <= 32 ? 4 : 8);
 const alignOf = (b: number): number => (b === 1 ? 0 : b === 2 ? 1 : b === 4 ? 2 : 3);
@@ -406,7 +409,7 @@ class Generator {
     }
     this.tabled = d.fns.map((_, i) => this.isTabled(i));
     this.remembers = d.fns.map((_, i) => !this.tabled[i] && this.isRemembering(i));
-    // The routines written in place of their calls: those called from one place, and small ones.
+    // The routines written in place of their calls: small ones, and those called from one place up to ONCE_SIZE.
     const fnCalls = d.fns.map(() => 0);
     const procCalls = d.procs.map(() => 0);
     const countCalls = (e: I.Expr): void => {
@@ -419,8 +422,32 @@ class Generator {
     };
     [...d.fns, ...d.procs, ...d.ticks].forEach((r) => countBody(r.body));
     d.comb.forEach((c) => countCalls(c.value));
-    this.inlineFn = d.fns.map((r, i) => !this.tabled[i] && !this.remembers[i] && (fnCalls[i] === 1 || size(r.body) <= INLINE_SIZE));
-    this.inlineProc = d.procs.map((r, i) => procCalls[i] === 1 || size(r.body) <= INLINE_SIZE);
+    // A routine's size once the routines written in place in it are: a routine called from one place is written in
+    // place only while that size is at most ONCE_SIZE.
+    const fnIn: (boolean | null)[] = d.fns.map(() => null);
+    const procIn: (boolean | null)[] = d.procs.map(() => null);
+    const grown = new Map<I.Routine, number>();
+    const expanded = (r: I.Routine): number => {
+      let n = grown.get(r);
+      if (n !== undefined) return n;
+      n = 0;
+      walk(r.body, (st) => {
+        n!++;
+        if (st.k === 'proc' && procInPlace(st.proc)) n! += expanded(d.procs[st.proc]);
+      });
+      exprsOf(r.body, function visit(e: I.Expr): void {
+        n!++;
+        if (e.k === 'call' && fnInPlace(e.fn)) n! += expanded(d.fns[e.fn]);
+        forChildren(e, visit);
+      });
+      grown.set(r, n);
+      return n;
+    };
+    const inPlace = (calls: number, r: I.Routine): boolean => size(r.body) <= INLINE_SIZE || (calls === 1 && expanded(r) <= ONCE_SIZE);
+    const fnInPlace = (i: number): boolean => (fnIn[i] ??= !this.tabled[i] && !this.remembers[i] && inPlace(fnCalls[i], d.fns[i]));
+    const procInPlace = (i: number): boolean => (procIn[i] ??= inPlace(procCalls[i], d.procs[i]));
+    this.inlineFn = d.fns.map((_, i) => fnInPlace(i));
+    this.inlineProc = d.procs.map((_, i) => procInPlace(i));
     // Functions, in a fixed order, so that every call knows its callee's index.
     const sig = (r: I.Routine): number[] => r.params.flatMap((w) => typesOf(kindOf(w)));
     d.fns.forEach((r, i) => {
