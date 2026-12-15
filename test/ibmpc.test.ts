@@ -16,7 +16,7 @@ import { folderFiles, makeStorages, optionRom, parseSetups } from '../web/setup.
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
 import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_DELAYS, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, withWait, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, cgaColour, cgaFolder, cgaPixel, mode10Colour, mode10Folder, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC, mouseFolder, mouseLogProgram, MOUSE_RESET, MOUSE_SECONDS, MOUSE_STATE, MOUSELOG_SEGMENT, MOUSELOG_TABLE, SQ3_MOUSE_KEYS, SQ3_MOUSE_SECONDS, KQ4_MOUSE_SECONDS } from './ibmpc.ts';
-import { egaBios, vgaBios } from '../checks/egabios.ts';
+import { egaBios, svgaBios, vgaBios } from '../checks/egabios.ts';
 import { Asm } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
 import { nodeEnv } from './corpus.ts';
@@ -104,8 +104,8 @@ test('the IBM PC XT runs King\'s Quest I on Sierra\'s own interpreter, from Free
   assert.equal(sha256(vram), KQ1_ROOM_1);
 });
 
-test('UGM\'s EGA BIOS and VGA BIOS are option ROMs: their signature, their length, and a checksum of 0', () => {
-  for (const rom of [egaBios(), vgaBios()]) {
+test('UGM\'s EGA BIOS and VGA BIOSes are option ROMs: their signature, their length, and a checksum of 0', () => {
+  for (const rom of [egaBios(), vgaBios(), svgaBios()]) {
     assert.deepEqual([rom[0], rom[1], rom[2] * 512], [0x55, 0xAA, rom.length]);
     assert.equal(rom.reduce((s, b) => (s + b) & 0xFF, 0), 0);
   }

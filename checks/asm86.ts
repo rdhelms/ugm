@@ -197,7 +197,7 @@ export class Asm {
     return this;
   }
 
-  // SHL and SHR (sel 4, 5) by 1 or by CL.
+  // RCL, RCR, SHL and SHR (sel 2, 3, 4, 5) by 1 or by CL.
   private shift(sel: number, o: Operand, by: 1 | 'cl'): this {
     const w = this.width(o);
     this.prefix(o);
@@ -208,6 +208,8 @@ export class Asm {
 
   shl(o: Operand, by: 1 | 'cl' = 1): this { return this.shift(4, o, by); }
   shr(o: Operand, by: 1 | 'cl' = 1): this { return this.shift(5, o, by); }
+  rcl(o: Operand, by: 1 | 'cl' = 1): this { return this.shift(2, o, by); }
+  rcr(o: Operand, by: 1 | 'cl' = 1): this { return this.shift(3, o, by); }
 
   // MUL (unsigned): of AX by a 16-bit operand, or of AL by an 8-bit one.
   mul(o: Operand): this {
@@ -215,6 +217,15 @@ export class Asm {
     this.prefix(o);
     this.db(w === 2 ? 0xF7 : 0xF6);
     this.modrm(4, o);
+    return this;
+  }
+
+  // DIV (unsigned): of DX:AX by a 16-bit operand (quotient in AX, remainder in DX), or of AX by an 8-bit one.
+  div(o: Operand): this {
+    const w = this.width(o);
+    this.prefix(o);
+    this.db(w === 2 ? 0xF7 : 0xF6);
+    this.modrm(6, o);
     return this;
   }
 

@@ -79,11 +79,55 @@
 //
 // Not described yet: the monochrome addresses (3B4h, 3B5h, 3BAh), the cursor, the half pixel (one dot) of an odd
 // horizontal panning in 256 colours, the count-by-2 and count-by-4 modes, the light pen, input status 0's switch sense,
-// and the time a line's change takes inside a line.
+// and the time a line's change takes inside a line.//
+// CL_GD5422 = 1: the card is a Cirrus Logic CL-GD5422 with 1 MiB of display memory, which is the VGA above with the
+// extensions that follow. Source: Cirrus Logic's CL-GD542X Technical Reference Manual (May 1995, with the CL-GD542X
+// Preliminary Data Book v7.0); the numbers in brackets are its sections. Each plane is 256 KiB, and display memory is
+// the four planes as its 32-bit memory interface holds them: byte x of display memory is byte x / 4 of plane x mod 4.
+//   SR6 (9.1)   a write of a value whose bits 4, 2, 1, 0 are 1, 0, 1, 0 unlocks the extension registers, and SR6 then
+//               reads 12h; any other value locks them, and SR6 reads 0Fh. They are locked at power-on. While they are
+//               locked, the extension registers (SR7-SR1Fh, GR9-GRBh, CR19h-CR27h) are neither written nor read: a read
+//               gives what a register the card does not decode gives (the sequencer's register 0, the graphics
+//               controller's register 0, the CRT controller's register 0, as the VGA's do).
+//   CR27 (9.56) reads 8Ch, the CL-GD5422's ID (100011b in bits 7..2); writes leave it.
+//   SR7 (9.2)   bit 0 selects the high-resolution 256-colour mode: true packed-pixel addressing, in which a CPU access
+//               at display memory address x is to byte x of display memory, whatever chain 4 is, and the picture's
+//               character clock of 8 pixels, each a byte of display memory shown through the DAC as it is (the
+//               attribute controller's palette not applied, and no pixel two dots wide), the 8 bytes from the CRT
+//               controller's address and the next one (an address being 4 bytes: a byte of each plane), the address
+//               moving on by 2 each character clock.
+//   GR9, GRA, GRB (9.19-9.21, Appendix D1 8)  the CPU's memory address in the window that graphics register 6 selects
+//               (bits 16..0 of it in the 128 KiB window, 15..0 in the 64 KiB one, 14..0 in the 32 KiB ones) plus
+//               offset register 0 (GR9) times 4 KiB is the display memory address (XMA, of 20 bits); with GRB bit 0
+//               set (dual-page), the 64 KiB window's half that the address's bit 15 selects is a 32 KiB page, the lower
+//               offset by GR9 and the upper by offset register 1 (GRA), its address's bits 14..0 the CPU's.
+//               In chain 4 (without SR7 bit 0), XMA's bits 1..0 choose the plane and the plane's byte is at XMA with
+//               bits 1..0 replaced by bits 15..14 (bits 17..16 with CR1B bit 1 set); in odd/even and planar
+//               addressing, XMA is the planes' address.
+//   CR1B (9.52) bits 0 and 2 are bits 16 and 17 of the start address; bit 4 is bit 8 of the offset (CR13h); bit 1
+//               (extended address wrap) set makes the CRT controller's address 18 bits wide (else 16, as the VGA's) and
+//               the planes' address too (bits 17..0 of XMA in odd/even and planar addressing, else bits 15..0), and in
+//               doubleword mode puts the address's bits 15..14 (not 13..12) in the planes' address's bits 1..0.
+//   SR8 to SR1Fh, CR19h, CR1Ah and the rest of these registers hold what is written and do nothing else here.
+// Not described yet of the CL-GD5422: its 16-bit cycles on the I/O channel (MCS16 and IOCS16: the card is an 8-bit
+// card here), its programmable dot clocks (VCLK0-3: miscellaneous output bits 3..2 give 25.175 or 28.322 MHz, as the
+// VGA's), linear addressing (SR7 bits 7..4), the clock divisions for 16- and 24-bit pixels (SR7 bits 2..1), the hidden
+// DAC register and its pixels of 15, 16 and 24 bits, the extended write modes and BY8 addressing (GRB bits 4..1),
+// horizontal panning in packed-pixel addressing (taken as 0), interlace (CR1A), the hardware cursor, the scratch and
+// EEPROM registers' effects, and the readback registers CR22h, CR24h, CR26h.
 
-component vga(CLOCK: u32 = 4772727) {
+component vga(CLOCK: u32 = 4772727, CL_GD5422: u1 = 0) {
   // The bus's ticks in a millisecond, rounded: the unit of the beam's position is 1/KHZ of a dot.
   const KHZ: u32 = (CLOCK + 500) / 1000;
+  // What the CL-GD5422 makes wider: the display memory (4 planes of 64 KiB, or of 256 KiB); the sequencer's, graphics
+  // controller's and CRT controller's index registers; the planes' address and a CPU access's address in display
+  // memory (XMA), both AW bits; and the CRT controller's address, CW bits.
+  const VRAM: u32 = CL_GD5422 == 1 ? 1048576 : 262144;
+  const SEQ_W: u8 = CL_GD5422 == 1 ? 5 : 3;
+  const GC_W: u8 = CL_GD5422 == 1 ? 6 : 4;
+  const CRTC_W: u8 = CL_GD5422 == 1 ? 6 : 5;
+  const AW: u8 = CL_GD5422 == 1 ? 20 : 16;
+  const CW: u8 = CL_GD5422 == 1 ? 18 : 16;
 
   in addr: u20;
   in data: u8;
@@ -99,21 +143,25 @@ component vga(CLOCK: u32 = 4772727) {
   out across: u12;
   out down: u12;
 
-  mem vram: u8[262144];    // plane p at p * 65536
+  mem vram: u8[VRAM];      // plane p at p * VRAM / 4
   mem rom: u8[32768];      // the option ROM, from the person
   mem seq: u8[5];
   mem gc: u8[9];
   mem attr: u8[21];
   mem crtc: u8[25];
+  mem xseq: u8[32];        // CL-GD5422: the extension registers SR7-SR1Fh, at their index
+  mem xgc: u8[16];         // GR9-GRBh
+  mem xcrtc: u8[64];       // CR19h-CR26h
   mem latch: u8[4];
   mem dac: u18[256];       // red (bits 17..12), green (11..6), blue (5..0)
   mem screen: u24[307200];
-  reg seq_index: u3;
-  reg gc_index: u4;
+  reg seq_index: u(SEQ_W);
+  reg gc_index: u(GC_W);
   reg attr_index: u5;
   reg attr_data: u1;       // the next write to 3C0h is data
   reg display_on: u1;      // attribute index bit 5
-  reg crtc_index: u5;
+  reg crtc_index: u(CRTC_W);
+  reg unlocked: u1;        // CL-GD5422: the extension registers are unlocked (SR6)
   reg misc: u8;
   reg pel_mask: u8;
   reg dac_write: u8;       // the DAC's write index
@@ -124,7 +172,7 @@ component vga(CLOCK: u32 = 4772727) {
   reg dac_reading: u1;     // 3C7h was written last: the DAC's state reads 3
   reg phase: u32;          // the line's dots so far, in units of 1/KHZ of a dot
   reg begun: u1;           // this tick is a line's first
-  reg row_ma: u16;         // the CRT controller's address of the next line's row
+  reg row_ma: u(CW);       // the CRT controller's address of the next line's row
   reg row_scan: u5;        // and its row scan
   reg second: u1;          // with each line shown twice: the next line is the second of two
   reg row_pan: u4;         // the next line's horizontal panning, in pixels
@@ -137,6 +185,85 @@ component vga(CLOCK: u32 = 4772727) {
   reg read_port: u10;      // the port of the read in progress
   reg memw_last: u1;
   reg memr_last: u1;
+
+  // CL-GD5422: packed pixels (SR7 bit 0), and the extended address wrap (CR1B bit 1).
+  fn packed() -> u1 {
+    return xseq[7][0];
+  }
+  fn wide() -> u1 {
+    return xcrtc[27][1];
+  }
+
+  // CL-GD5422: the display memory address (XMA) of a memory address, and whether the window holds it (bit 20).
+  fn window_cl(a: u20) -> u21 {
+    let map: u2 = gc[6][3:2];
+    var inside: u1 = 0;
+    var xa: u17 = 0;
+    if map == 0 {
+      inside = a >= 0xA0000 && a < 0xC0000;
+      xa = a[16:0];
+    } else if map == 1 {
+      inside = a >= 0xA0000 && a < 0xB0000;
+      xa = zext(a[15:0], 17);
+    } else if map == 2 {
+      inside = a >= 0xB0000 && a < 0xB8000;
+      xa = zext(a[14:0], 17);
+    } else {
+      inside = a >= 0xB8000 && a < 0xC0000;
+      xa = zext(a[14:0], 17);
+    }
+    // Dual-page: the 64 KiB window's halves are two pages of 32 KiB.
+    let dual: u1 = xgc[11][0] == 1 && map == 1;
+    let off: u8 = dual == 1 && a[15] == 1 ? xgc[10] : xgc[9];
+    let x: u17 = dual == 1 ? zext(a[14:0], 17) : xa;
+    return cat(inside, zext(x, 20) + (zext(off, 20) << 12));
+  }
+
+  // CL-GD5422: the planes' address of a CPU access at display memory address x: in packed-pixel addressing x / 4; in
+  // chain 4, x with bits 1..0 replaced by bits 15..14 (bits 17..16 with the extended wrap); in odd/even addressing, x
+  // with bit 0 clear; otherwise x (bits 15..0, or 17..0 with the extended wrap).
+  fn at_planes(x: u20) -> u20 {
+    if packed() == 1 {
+      return zext(x[19:2], 20);
+    }
+    if seq[4][3] == 1 {
+      return wide() == 1 ? zext(cat(x[17:2], x[17:16]), 20) : zext(cat(x[15:2], x[15:14]), 20);
+    }
+    let w: u18 = wide() == 1 ? x[17:0] : zext(x[15:0], 18);
+    return zext(seq[4][2] == 0 ? cat(w[17:1], 1'b0) : w, 20);
+  }
+
+  // CL-GD5422: the planes' address of the CRT controller's address ma, as address() gives the VGA's, with the counter
+  // 18 bits wide under the extended wrap (else 16) and doubleword mode then taking bits 15..14 into bits 1..0.
+  fn address_cl(ma: u18, scan: u5) -> u20 {
+    var m: u18 = wide() == 1 ? ma : zext(ma[15:0], 18);
+    if crtc[20][6] == 1 {
+      m = wide() == 1 ? cat(ma[15:0], ma[15:14]) : zext(cat(ma[13:0], ma[13:12]), 18);
+    } else if crtc[23][6] == 0 {
+      m = zext(cat(ma[14:0], crtc[23][5] == 1 ? ma[15] : ma[13]), 18);
+    }
+    if crtc[23][0] == 0 {
+      m = cat(m[17:14], scan[0], m[12:0]);
+    }
+    if crtc[23][1] == 0 {
+      m = cat(m[17:15], scan[1], m[13:0]);
+    }
+    return zext(m, 20);
+  }
+
+  // CL-GD5422: the index in `vram` of byte `off` of plane p (planes of 256 KiB).
+  fn cell_cl(p: u2, off: u20) -> u22 {
+    return zext(cat(p, off[17:0]), 22);
+  }
+
+  // CL-GD5422: the start address (CR1B bits 2 and 0 above registers 0Ch, 0Dh) and the offset (CR1B bit 4 above
+  // register 13h).
+  fn start_cl() -> u18 {
+    return cat(xcrtc[27][2], xcrtc[27][0], crtc[12], crtc[13]);
+  }
+  fn offset_cl() -> u18 {
+    return zext(cat(xcrtc[27][4], crtc[19]), 18);
+  }
 
   // The offset in the planes of a memory address, and whether the window holds it.
   fn window(a: u20) -> u17 {
@@ -157,17 +284,17 @@ component vga(CLOCK: u32 = 4772727) {
     return p >= 0x3C0 && p <= 0x3DF;
   }
 
-  fn plane(p: u2, off: u16) -> u8 {
-    return vram[cat(p, off)];
+  fn plane(p: u2, off: u(AW)) -> u8 {
+    return vram[CL_GD5422 == 1 ? cell_cl(p, zext(off, 20))[AW + 1:0] : cat(p, off)];
   }
 
   fn chain4() -> u1 {
     return seq[4][3];
   }
 
-  fn read_value(off: u16) -> u8 {
+  fn read_value(off: u(AW)) -> u8 {
     if gc[5][3] == 0 {
-      return chain4() == 1 ? latch[off[1:0]] : latch[gc[4][1:0]];
+      return chain4() == 1 || (CL_GD5422 == 1 && packed() == 1) ? latch[off[1:0]] : latch[gc[4][1:0]];
     }
     // Colour compare: a pixel's bit is 1 where every plane counted (colour don't care) matches.
     var v: u8 = 0xFF;
@@ -215,7 +342,7 @@ component vga(CLOCK: u32 = 4772727) {
   // The picture's size as the registers now give it.
   fn picture_columns() -> u12 {
     let c: u12 = (zext(crtc[1], 12) + 1) * zext(graphics() == 1 ? 4'd8 : char_dots(), 12);
-    return attr[16][6] == 1 ? c >> 1 : c;
+    return attr[16][6] == 1 && !(CL_GD5422 == 1 && packed() == 1) ? c >> 1 : c;
   }
   fn line_compare() -> u10 {
     return cat(crtc[9][6], crtc[7][4], crtc[24]);
@@ -246,6 +373,22 @@ component vga(CLOCK: u32 = 4772727) {
     }
     if p == 0x3C2 {
       return 0x00;
+    }
+    // CL-GD5422: SR6, the extension registers (while unlocked) and the ID; other indexes as the VGA's.
+    if CL_GD5422 == 1 && p == 0x3C5 && seq_index >= 5 {
+      if seq_index == 6 {
+        return unlocked == 1 ? 0x12 : 0x0F;
+      }
+      return unlocked == 1 && seq_index >= 7 ? xseq[seq_index] : seq[0];
+    }
+    if CL_GD5422 == 1 && p == 0x3CF && gc_index >= 9 {
+      return unlocked == 1 && gc_index < 12 ? xgc[gc_index] : gc[0];
+    }
+    if CL_GD5422 == 1 && p == 0x3D5 && crtc_index >= 25 {
+      if unlocked == 1 && zext(crtc_index, 6) == 39 {
+        return 0x8C;
+      }
+      return unlocked == 1 && zext(crtc_index, 6) < 39 ? xcrtc[crtc_index] : crtc[0];
     }
     if p == 0x3C4 {
       return zext(seq_index, 8);
@@ -286,11 +429,11 @@ component vga(CLOCK: u32 = 4772727) {
 
   comb {
     let p: u10 = addr[9:0];
-    let w: u17 = window(addr);
+    let w: u(AW + 1) = CL_GD5422 == 1 ? window_cl(addr)[AW:0] : zext(window(addr), AW + 1);
     let rom_hit: u1 = addr >= 0xC0000 && addr < 0xC8000;
     let port_hit: u1 = ior == 1 && port(p);
-    hit = port_hit || (memr == 1 && (w[16] == 1 || rom_hit));
-    dout = port_hit == 1 ? port_value(p) : (rom_hit == 1 ? rom[addr[14:0]] : read_value(w[15:0]));
+    hit = port_hit || (memr == 1 && (w[AW] == 1 || rom_hit));
+    dout = port_hit == 1 ? port_value(p) : (rom_hit == 1 ? rom[addr[14:0]] : read_value(w[AW - 1:0]));
     frame = running() == 1 && line == 0 && begun == 1;
     columns = shown_columns;
     rows = shown_rows;
@@ -299,7 +442,18 @@ component vga(CLOCK: u32 = 4772727) {
   }
 
   proc write_port(p: u10, v: u8) {
-    if p == 0x3C0 {
+    // CL-GD5422: SR6, and the extension registers while unlocked; other indexes as the VGA's.
+    if CL_GD5422 == 1 && ((p == 0x3C5 && seq_index >= 5) || (p == 0x3CF && gc_index >= 9) || (p == 0x3D5 && crtc_index >= 25)) {
+      if p == 0x3C5 && seq_index == 6 {
+        unlocked = (v & 0x17) == 0x12;
+      } else if p == 0x3C5 && seq_index >= 7 && unlocked == 1 {
+        xseq[seq_index] = v;
+      } else if p == 0x3CF && gc_index < 12 && unlocked == 1 {
+        xgc[gc_index] = v;
+      } else if p == 0x3D5 && zext(crtc_index, 6) < 39 && unlocked == 1 {
+        xcrtc[crtc_index] = v;
+      }
+    } else if p == 0x3C0 {
       if attr_data == 0 {
         attr_index = v[4:0];
         display_on = v[5];
@@ -310,7 +464,7 @@ component vga(CLOCK: u32 = 4772727) {
     } else if p == 0x3C2 {
       misc = v;
     } else if p == 0x3C4 {
-      seq_index = v[2:0];
+      seq_index = v[SEQ_W - 1:0];
     } else if p == 0x3C5 {
       if seq_index < 5 {
         seq[seq_index] = v;
@@ -335,13 +489,13 @@ component vga(CLOCK: u32 = 4772727) {
         dac_step = dac_step + 1;
       }
     } else if p == 0x3CE {
-      gc_index = v[3:0];
+      gc_index = v[GC_W - 1:0];
     } else if p == 0x3CF {
       if gc_index < 9 {
         gc[gc_index] = v;
       }
     } else if p == 0x3D4 {
-      crtc_index = v[4:0];
+      crtc_index = v[CRTC_W - 1:0];
     } else if p == 0x3D5 {
       if crtc_index < 25 {
         if crtc[17][7] == 1 && crtc_index < 8 {
@@ -364,13 +518,14 @@ component vga(CLOCK: u32 = 4772727) {
     }
   }
 
-  proc write_mem(off: u16, v: u8) {
+  proc write_mem(off: u(AW), v: u8) {
     let mode: u2 = gc[5][1:0];
     let n: u3 = gc[3][2:0];
     let rotated: u8 = n == 0 ? v : ((v >> n) | (v << (4'd8 - zext(n, 4))));
-    let c4: u1 = chain4();
+    let c4: u1 = chain4() | (CL_GD5422 == 1 && packed() == 1);
     let oddeven: u1 = c4 == 0 && seq[4][2] == 0;
-    let at: u16 = c4 == 1 ? cat(off[15:2], off[15:14]) : (oddeven == 1 ? cat(off[15:1], 1'b0) : off);
+    let at: u(AW) = CL_GD5422 == 1 ? at_planes(zext(off, 20))[AW - 1:0]
+      : (c4 == 1 ? zext(cat(off[15:2], off[15:14]), AW) : (oddeven == 1 ? zext(cat(off[15:1], 1'b0), AW) : off));
     for i: u3 in 0..4 {
       let pl: u2 = i[1:0];
       var enabled: u1 = (seq[2] >> pl)[0];
@@ -398,7 +553,7 @@ component vga(CLOCK: u32 = 4772727) {
           let r: u8 = logic(src, l);
           x8 = oddeven == 1 || c4 == 1 ? r : ((r & gc[8]) | (l & ~gc[8]));
         }
-        vram[cat(pl, at)] = x8;
+        vram[CL_GD5422 == 1 ? cell_cl(pl, zext(at, 20))[AW + 1:0] : cat(pl, at)] = x8;
       }
     }
   }
@@ -420,20 +575,23 @@ component vga(CLOCK: u32 = 4772727) {
   }
 
   // The memory address of character clock c of a row, from the CRT controller's address and its address mode.
-  fn address(ma: u16, scan: u5) -> u16 {
-    var m: u16 = ma;
+  fn address(ma: u(CW), scan: u5) -> u(AW) {
+    if CL_GD5422 == 1 {
+      return address_cl(zext(ma, 18), scan)[AW - 1:0];
+    }
+    var m: u(CW) = ma;
     if crtc[20][6] == 1 {
-      m = cat(ma[13:0], ma[13:12]);
+      m = zext(cat(ma[13:0], ma[13:12]), CW);
     } else if crtc[23][6] == 0 {
-      m = cat(ma[14:0], crtc[23][5] == 1 ? ma[15] : ma[13]);
+      m = zext(cat(ma[14:0], crtc[23][5] == 1 ? ma[15] : ma[13]), CW);
     }
     if crtc[23][0] == 0 {
-      m = cat(m[15:14], scan[0], m[12:0]);
+      m = zext(cat(m[15:14], scan[0], m[12:0]), CW);
     }
     if crtc[23][1] == 0 {
-      m = cat(m[15], scan[1], m[13:0]);
+      m = zext(cat(m[15], scan[1], m[13:0]), CW);
     }
-    return m;
+    return zext(m, AW);
   }
 
   // The address in plane 2 of line `scan` of character `ch`'s glyph, in the character map that attribute bit 3
@@ -467,7 +625,7 @@ component vga(CLOCK: u32 = 4772727) {
 
   // Draws a shown line, of the row at address `ma` and with row scan `scan`, moved `pan` pixels to the left, as row
   // `row` of the picture: its characters and one more, from which the panning brings pixels in.
-  proc draw(row: u10, ma: u16, scan: u5, pan: u4) {
+  proc draw(row: u10, ma: u(CW), scan: u5, pan: u4) {
     let base: u19 = zext(row, 19) * zext(shown_columns, 19);
     let ncols: u12 = picture_columns();
     let cells: u8 = crtc[1] + 1;
@@ -479,10 +637,24 @@ component vga(CLOCK: u32 = 4772727) {
       }
       return;
     }
+    if CL_GD5422 == 1 && attr[16][0] == 1 && packed() == 1 {
+      // CL-GD5422, packed pixels: 8 a character clock, the bytes of two addresses.
+      for c: u8 in 0..129 {
+        if c <= cells {
+          let a0: u(AW) = address(ma + (zext(c, CW) << 1), scan);
+          let a1: u(AW) = address(ma + (zext(c, CW) << 1) + 1, scan);
+          let o: u12 = zext(c, 12) * 8;
+          for k: u4 in 0..8 {
+            put(base, o + zext(k, 12), 0, ncols, colour(plane(k[1:0], k[2] == 1 ? a1 : a0)));
+          }
+        }
+      }
+      return;
+    }
     if attr[16][0] == 1 {
       for c: u8 in 0..129 {
         if c <= cells {
-          let at: u16 = address(ma + zext(c, 16), scan);
+          let at: u(AW) = address(ma + zext(c, CW), scan);
           let p0: u8 = plane(0, at);
           let p1: u8 = plane(1, at);
           let p2: u8 = plane(2, at);
@@ -515,10 +687,10 @@ component vga(CLOCK: u32 = 4772727) {
     let dots: u4 = char_dots();
     for c: u8 in 0..129 {
       if c <= cells {
-        let at: u16 = address(ma + zext(c, 16), 0);
+        let at: u(AW) = address(ma + zext(c, CW), 0);
         let ch: u8 = plane(0, at);
         let a: u8 = plane(1, at);
-        let bits: u8 = plane(2, font_at(a[3], ch, scan));
+        let bits: u8 = plane(2, zext(font_at(a[3], ch, scan), AW));
         let fg: u24 = colour(index16(a[3:0]));
         let blink: u1 = attr[16][3];
         let bg: u24 = colour(index16(blink == 1 ? zext(a[6:4], 4) : a[7:4]));
@@ -557,13 +729,14 @@ component vga(CLOCK: u32 = 4772727) {
         }
       }
     }
-    let w: u17 = window(addr);
-    if memw == 1 && memw_last == 0 && w[16] == 1 {
-      write_mem(w[15:0], data);
+    let w: u(AW + 1) = CL_GD5422 == 1 ? window_cl(addr)[AW:0] : zext(window(addr), AW + 1);
+    if memw == 1 && memw_last == 0 && w[AW] == 1 {
+      write_mem(w[AW - 1:0], data);
     }
-    if memr == 1 && memr_last == 0 && w[16] == 1 {
-      let c4: u1 = chain4();
-      let off: u16 = c4 == 1 ? cat(w[15:2], w[15:14]) : (seq[4][2] == 0 ? cat(w[15:1], 1'b0) : w[15:0]);
+    if memr == 1 && memr_last == 0 && w[AW] == 1 {
+      let c4: u1 = chain4() | (CL_GD5422 == 1 && packed() == 1);
+      let off: u(AW) = CL_GD5422 == 1 ? at_planes(zext(w[AW - 1:0], 20))[AW - 1:0]
+        : (c4 == 1 ? zext(cat(w[15:2], w[15:14]), AW) : (seq[4][2] == 0 ? zext(cat(w[15:1], 1'b0), AW) : w[AW - 1:0]));
       for i: u3 in 0..4 {
         latch[i[1:0]] = plane(i[1:0], off);
       }
@@ -584,7 +757,7 @@ component vga(CLOCK: u32 = 4772727) {
         shown_rows = r > 480 ? 480 : r[9:0];
       }
       if line < display_end() {
-        let ma: u16 = line == 0 ? cat(crtc[12], crtc[13]) + zext(crtc[8][6:5], 16) : row_ma;
+        let ma: u(CW) = line == 0 ? (CL_GD5422 == 1 ? start_cl()[CW - 1:0] : zext(cat(crtc[12], crtc[13]), CW)) + zext(crtc[8][6:5], CW) : row_ma;
         let scan: u5 = line == 0 ? crtc[8][4:0] : row_scan;
         let twice: u1 = line == 0 ? 0 : second;
         let pan: u4 = line == 0 ? panning() : row_pan;
@@ -599,7 +772,7 @@ component vga(CLOCK: u32 = 4772727) {
         let split: u1 = zext(line, 12) == zext(line_compare(), 12);
         let hold: u1 = crtc[9][7] == 1 && twice == 0;
         let end: u1 = hold == 0 && scan == crtc[9][4:0];
-        let next_ma: u16 = end == 1 ? ma + (zext(crtc[19], 16) << 1) : ma;
+        let next_ma: u(CW) = end == 1 ? ma + ((CL_GD5422 == 1 ? offset_cl()[CW - 1:0] : zext(crtc[19], CW)) << 1) : ma;
         let next_scan: u5 = hold == 1 ? scan : (end == 1 ? 0 : scan + 1);
         row_ma = split == 1 ? 0 : next_ma;
         row_scan = split == 1 ? 0 : next_scan;
@@ -624,3 +797,6 @@ component vga(CLOCK: u32 = 4772727) {
     }
   }
 }
+
+// The Cirrus Logic CL-GD5422 with 1 MiB of display memory, at the IBM PC's clock: the VGA with that chip's extensions.
+component cl_gd5422 = vga(CL_GD5422 = 1);

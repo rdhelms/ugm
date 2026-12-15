@@ -179,6 +179,29 @@
       }
     },
     {
+      "id": "vbe-1-2-on-the-cl-gd5422",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 (checks/egabios.ts, svgaBios), boots the disk of checks/dos-pc-vbe.ts from drive A, whose program calls the VESA BIOS Extension, and each of the 11 outcomes that check states holds by the rules of the VESA Super VGA Standard VS911022 (VBE 1.2): 4F00h fills the VgaInfoBlock ('VESA', version 1.2, the OEM string, the modes 100h and 101h, 16 blocks of 64 KiB); 4F01h fills the ModeInfoBlocks of 101h (640 x 480) and 100h (640 x 400), 256 colours in packed pixels, window A of 64 KiB at A000h with a granularity of 4 KiB, the unused bytes 0, and fails a mode it does not list; 4F02h sets mode 101h and 4F03h returns it, after which the picture is 640 x 480; 4F05h moves window A by INT 10h and by the far call of WinFuncPtr; every one of the picture's 307,200 pixels shows the byte that the program wrote through the window at its five positions; 4F06h gives 640 bytes and 1,638 lines a line of 640 pixels; 4F07h moves the picture's start to pixel 4 of line 1 and gives it back; 4F08h gives a DAC 6 bits wide. These outcomes judge the BIOS and the card as the program sees them, not their speed; the CL-GD5422 itself is held to its manual by the claim cl-gd5422-follows-its-manual of machines/vga. Not given by the BIOS: 4F04h (save and restore the state), modes of other sizes and depths, and the output functions (teletype, pixels) in modes 100h and 101h. Clocks and cache as the claim rombios-post-boots-486 states them.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The VESA Super VGA Standard VS911022 (the VESA BIOS Extension 1.2), as checks/dos-pc-vbe.ts states its rules",
+        "url": "checks/dos-pc-vbe.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the VESA Super VGA Standard VS911022 (VBE 1.2), as Appendix E1 of Cirrus Logic's CL-GD542X Technical Reference Manual (May 1995) reproduces it (the Internet Archive's scan, CL_GD542X_Technical_Reference_Manual_199505.pdf, SHA-256 5519ed82781e201c020b42595841b66f1ddeb83218da42f43b6527a315792e54)",
+          "url": "https://archive.org/details/bitsavers_cirrusLogichnicalReferenceManual199505_2518370"
+        }
+      },
+      "check": "dos-pc-vbe",
+      "expect": {
+        "unit": "outcome",
+        "total": 11,
+        "passing": 11
+      }
+    },
+    {
       "id": "retrograde-vga2d-runs",
       "subject": "dos_pc_486",
       "statement": "On the compiled tier, the PC with an 80486DX (dos_pc_486), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS, boots FreeDOS 1.4 from the hard disk as the claim freedos-boots-from-hard-disk-486 states, and its AUTOEXEC.BAT runs VGA2D.EXE, its VGA demo of 2D drawing of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, without the engine's folder of assets (pictures, sounds and music) that its build puts beside it, so that it goes on without the files it would read there; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the video mode 13h, and its picture still changes between 20 and 30 seconds (of its frames at each whole second from 20 to 30, two differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. This judges only that the program starts, takes its video mode and goes on drawing: not that it draws what it draws on another PC. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486: on the 80386 (dos_pc) its run-time library's first XADD is an invalid opcode.",
@@ -484,6 +507,314 @@
         "unit": "outcome",
         "total": 2,
         "passing": 2
+      }
+    },
+    {
+      "id": "svga-retrograde-vga2d-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs VGA2D.EXE, its VGA demo of 2D drawing of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, without the engine's folder of assets (pictures, sounds and music) that its build puts beside it, so that it goes on without the files it would read there; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the video mode 13h, as on the PC with the VGA (the claim retrograde-vga2d-runs), and its picture still changes between 20 and 30 seconds (of its frames at each whole second from 20 to 30, two differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. This judges only that the program starts on the CL-GD5422, takes its video mode and goes on drawing: not that it draws what it draws on another PC. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's VGA2D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the file whose length and SHA-256 checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-vga2d",
+      "expect": {
+        "unit": "outcome",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "svga-retrograde-cga2d-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs CGA2D.EXE, its CGA demo of 2D drawing of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, without the engine's folder of assets (pictures, sounds and music) that its build puts beside it, so that it goes on without the files it would read there; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the video mode 04h, as on the PC with the VGA (the claim retrograde-cga2d-runs), and its picture still changes between 20 and 30 seconds (of its frames at each whole second from 20 to 30, two differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. This judges only that the program starts on the CL-GD5422, takes its video mode and goes on drawing: not that it draws what it draws on another PC. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's CGA2D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the file whose length and SHA-256 checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-cga2d",
+      "expect": {
+        "unit": "outcome",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "svga-retrograde-ega2d-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs EGA2D.EXE, its EGA demo of 2D drawing of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, without the engine's folder of assets (pictures, sounds and music) that its build puts beside it, so that it goes on without the files it would read there; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the video mode 0Dh, as on the PC with the VGA (the claim retrograde-ega2d-runs), and its picture still changes between 20 and 30 seconds (of its frames at each whole second from 20 to 30, two differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. This judges only that the program starts on the CL-GD5422, takes its video mode and goes on drawing: not that it draws what it draws on another PC. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's EGA2D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the file whose length and SHA-256 checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-ega2d",
+      "expect": {
+        "unit": "outcome",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "svga-retrograde-wire3d-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs WIRE3D.EXE, its wireframe 3D demo, which asks for SVGA of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, without the engine's folder of assets (pictures, sounds and music) that its build puts beside it, so that it goes on without the files it would read there; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the VESA mode 101h, 640 x 480 in 256 colours, through the BIOS's VBE (the BIOS data area's mode is then 5Fh, the BIOS's own number for it), every one of its frames at each whole second from 20 to 30 is the full 640 x 480 picture, and its picture still changes between 20 and 30 seconds (two of those frames differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. What its screen shows (seen in frames of its runs on this description, and not judged): the program moves its window by AX = 4F05h with DX counting blocks of 64 KiB, the window's size, where the standard counts DX in units of the window's granularity, which the ModeInfoBlock gives as 4 KiB (the CL-GD5422's step, GR9). So each copy of its 640 x 480 surface to the screen puts the surface's later blocks of 64 KiB 4 KiB apart, near the start of display memory, and not 64 KiB apart: only the picture's top lines (in the frames seen, the first 120 or so of its 480) show anything, overlapping pieces of its surface, among them its counters and parts of its turning wireframe objects, and the rest of the picture is black. Each copy takes the program about half a second of the machine's time (its own counter of it reads about 447 ms), the card being described as an 8-bit card on the I/O channel (machines/vga: its 16-bit cycles are not described yet). This judges that the program takes the 640 x 480 mode, that the whole of that picture is presented, and that it keeps changing: not that its frames match a real PC's, nor that they show what the program draws in the order it draws it. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's WIRE3D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the file whose length and SHA-256 checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-wire3d",
+      "expect": {
+        "unit": "outcome",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "svga-retrograde-solid3d-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs SOLID3D.EXE, its solid 3D demo, which asks for SVGA of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, without the engine's folder of assets (pictures, sounds and music) that its build puts beside it, so that it goes on without the files it would read there; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the VESA mode 101h, 640 x 480 in 256 colours, through the BIOS's VBE (the BIOS data area's mode is then 5Fh, the BIOS's own number for it), every one of its frames at each whole second from 20 to 30 is the full 640 x 480 picture, and its picture still changes between 20 and 30 seconds (two of those frames differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. What its screen shows (seen in frames of its runs on this description, and not judged): the program moves its window by AX = 4F05h with DX counting blocks of 64 KiB, the window's size, where the standard counts DX in units of the window's granularity, which the ModeInfoBlock gives as 4 KiB (the CL-GD5422's step, GR9). So each copy of its 640 x 480 surface to the screen puts the surface's later blocks of 64 KiB 4 KiB apart, near the start of display memory, and not 64 KiB apart: only the picture's top lines (in the frames seen, the first 120 or so of its 480) show anything, overlapping pieces of its surface, among them its counters, and the rest of the picture is black. Each copy takes the program about half a second of the machine's time (its own counter of it reads about 447 ms), the card being described as an 8-bit card on the I/O channel (machines/vga: its 16-bit cycles are not described yet). This judges that the program takes the 640 x 480 mode, that the whole of that picture is presented, and that it keeps changing: not that its frames match a real PC's, nor that they show what the program draws in the order it draws it. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's SOLID3D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the file whose length and SHA-256 checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-solid3d",
+      "expect": {
+        "unit": "outcome",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "svga-retrograde-tex3d-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs TEX3D.EXE, its textured 3D demo, which asks for SVGA of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, without the engine's folder of assets (pictures, sounds and music) that its build puts beside it, so that it goes on without the files it would read there; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the VESA mode 101h, 640 x 480 in 256 colours, through the BIOS's VBE (the BIOS data area's mode is then 5Fh, the BIOS's own number for it), every one of its frames at each whole second from 20 to 30 is the full 640 x 480 picture, and its picture still changes between 20 and 30 seconds (two of those frames differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. What its screen shows (seen in frames of its runs on this description, and not judged): the program moves its window by AX = 4F05h with DX counting blocks of 64 KiB, the window's size, where the standard counts DX in units of the window's granularity, which the ModeInfoBlock gives as 4 KiB (the CL-GD5422's step, GR9). So each copy of its 640 x 480 surface to the screen puts the surface's later blocks of 64 KiB 4 KiB apart, near the start of display memory, and not 64 KiB apart: only the picture's top lines (in the frames seen, the first 120 or so of its 480) show anything, overlapping pieces of its surface, among them its counters, and the rest of the picture is black. Each copy takes the program about half a second of the machine's time (its own counter of it reads about 447 ms), the card being described as an 8-bit card on the I/O channel (machines/vga: its 16-bit cycles are not described yet). This judges that the program takes the 640 x 480 mode, that the whole of that picture is presented, and that it keeps changing: not that its frames match a real PC's, nor that they show what the program draws in the order it draws it. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's TEX3D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the file whose length and SHA-256 checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-tex3d",
+      "expect": {
+        "unit": "outcome",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "svga-retrograde-svga2d-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs SVGA2D.EXE, its SVGA demo of 2D drawing of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, without the engine's folder of assets (pictures, sounds and music) that its build puts beside it, so that it goes on without the files it would read there; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the VESA mode 101h, 640 x 480 in 256 colours, through the BIOS's VBE (the BIOS data area's mode is then 5Fh, the BIOS's own number for it), every one of its frames at each whole second from 20 to 30 is the full 640 x 480 picture, and its picture still changes between 20 and 30 seconds (two of those frames differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. What its screen shows (seen in frames of its runs on this description, and not judged): the program moves its window by AX = 4F05h with DX counting blocks of 64 KiB, the window's size, where the standard counts DX in units of the window's granularity, which the ModeInfoBlock gives as 4 KiB (the CL-GD5422's step, GR9). So each copy of its 640 x 480 surface to the screen puts the surface's later blocks of 64 KiB 4 KiB apart, near the start of display memory, and not 64 KiB apart: only the picture's top lines (in the frames seen, the first 120 or so of its 480) show anything, overlapping pieces of its surface, among them its counters, and the rest of the picture is black. Each copy takes the program about half a second of the machine's time (its own counter of it reads about 447 ms), the card being described as an 8-bit card on the I/O channel (machines/vga: its 16-bit cycles are not described yet). This judges that the program takes the 640 x 480 mode, that the whole of that picture is presented, and that it keeps changing: not that its frames match a real PC's, nor that they show what the program draws in the order it draws it. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's SVGA2D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the file whose length and SHA-256 checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-svga2d",
+      "expect": {
+        "unit": "outcome",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "svga-retrograde-vga2d-assets-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs VGA2D.EXE, its VGA demo of 2D drawing of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, with the engine's folder of assets (pictures, sounds and music) at the same revision on the disk beside it, as its build puts it, each of its 11 files read from a person's own copy and named by its length and SHA-256 in checks/dos-pc-programs.ts; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the video mode 13h, as on the PC with the VGA (the claim retrograde-vga2d-assets-runs), and its picture still changes between 20 and 30 seconds (of its frames at each whole second from 20 to 30, two differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. This judges only that the program starts on the CL-GD5422, takes its video mode and goes on drawing: not that it draws what it draws on another PC. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's VGA2D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7, with the engine's folder of assets",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the files whose lengths and SHA-256s checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-vga2d-assets",
+      "expect": {
+        "unit": "outcome",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "svga-retrograde-cga2d-assets-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs CGA2D.EXE, its CGA demo of 2D drawing of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, with the engine's folder of assets (pictures, sounds and music) at the same revision on the disk beside it, as its build puts it, each of its 11 files read from a person's own copy and named by its length and SHA-256 in checks/dos-pc-programs.ts; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the video mode 04h, as on the PC with the VGA (the claim retrograde-cga2d-assets-runs), and its picture still changes between 20 and 30 seconds (of its frames at each whole second from 20 to 30, two differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. This judges only that the program starts on the CL-GD5422, takes its video mode and goes on drawing: not that it draws what it draws on another PC. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's CGA2D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7, with the engine's folder of assets",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the files whose lengths and SHA-256s checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-cga2d-assets",
+      "expect": {
+        "unit": "outcome",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "svga-retrograde-ega2d-assets-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs EGA2D.EXE, its EGA demo of 2D drawing of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, with the engine's folder of assets (pictures, sounds and music) at the same revision on the disk beside it, as its build puts it, each of its 11 files read from a person's own copy and named by its length and SHA-256 in checks/dos-pc-programs.ts; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the video mode 0Dh, as on the PC with the VGA (the claim retrograde-ega2d-assets-runs), and its picture still changes between 20 and 30 seconds (of its frames at each whole second from 20 to 30, two differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. This judges only that the program starts on the CL-GD5422, takes its video mode and goes on drawing: not that it draws what it draws on another PC. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's EGA2D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7, with the engine's folder of assets",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the files whose lengths and SHA-256s checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-ega2d-assets",
+      "expect": {
+        "unit": "outcome",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "svga-retrograde-wire3d-assets-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs WIRE3D.EXE, its wireframe 3D demo, which asks for SVGA of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, with the engine's folder of assets (pictures, sounds and music) at the same revision on the disk beside it, as its build puts it, each of its 11 files read from a person's own copy and named by its length and SHA-256 in checks/dos-pc-programs.ts; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the VESA mode 101h, 640 x 480 in 256 colours, through the BIOS's VBE (the BIOS data area's mode is then 5Fh, the BIOS's own number for it), every one of its frames at each whole second from 20 to 30 is the full 640 x 480 picture, and its picture still changes between 20 and 30 seconds (two of those frames differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. What its screen shows (seen in frames of its runs on this description, and not judged): the program moves its window by AX = 4F05h with DX counting blocks of 64 KiB, the window's size, where the standard counts DX in units of the window's granularity, which the ModeInfoBlock gives as 4 KiB (the CL-GD5422's step, GR9). So each copy of its 640 x 480 surface to the screen puts the surface's later blocks of 64 KiB 4 KiB apart, near the start of display memory, and not 64 KiB apart: only the picture's top lines (in the frames seen, the first 120 or so of its 480) show anything, overlapping pieces of its surface, among them its counters and parts of its turning wireframe objects, and the rest of the picture is black. Each copy takes the program about half a second of the machine's time (its own counter of it reads about 447 ms), the card being described as an 8-bit card on the I/O channel (machines/vga: its 16-bit cycles are not described yet). This judges that the program takes the 640 x 480 mode, that the whole of that picture is presented, and that it keeps changing: not that its frames match a real PC's, nor that they show what the program draws in the order it draws it. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's WIRE3D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7, with the engine's folder of assets",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the files whose lengths and SHA-256s checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-wire3d-assets",
+      "expect": {
+        "unit": "outcome",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "svga-retrograde-solid3d-assets-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs SOLID3D.EXE, its solid 3D demo, which asks for SVGA of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, with the engine's folder of assets (pictures, sounds and music) at the same revision on the disk beside it, as its build puts it, each of its 11 files read from a person's own copy and named by its length and SHA-256 in checks/dos-pc-programs.ts; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the VESA mode 101h, 640 x 480 in 256 colours, through the BIOS's VBE (the BIOS data area's mode is then 5Fh, the BIOS's own number for it), every one of its frames at each whole second from 20 to 30 is the full 640 x 480 picture, and its picture still changes between 20 and 30 seconds (two of those frames differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. What its screen shows (seen in frames of its runs on this description, and not judged): the program moves its window by AX = 4F05h with DX counting blocks of 64 KiB, the window's size, where the standard counts DX in units of the window's granularity, which the ModeInfoBlock gives as 4 KiB (the CL-GD5422's step, GR9). So each copy of its 640 x 480 surface to the screen puts the surface's later blocks of 64 KiB 4 KiB apart, near the start of display memory, and not 64 KiB apart: only the picture's top lines (in the frames seen, the first 120 or so of its 480) show anything, overlapping pieces of its surface, among them its counters, and the rest of the picture is black. Each copy takes the program about half a second of the machine's time (its own counter of it reads about 447 ms), the card being described as an 8-bit card on the I/O channel (machines/vga: its 16-bit cycles are not described yet). This judges that the program takes the 640 x 480 mode, that the whole of that picture is presented, and that it keeps changing: not that its frames match a real PC's, nor that they show what the program draws in the order it draws it. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's SOLID3D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7, with the engine's folder of assets",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the files whose lengths and SHA-256s checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-solid3d-assets",
+      "expect": {
+        "unit": "outcome",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "svga-retrograde-tex3d-assets-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs TEX3D.EXE, its textured 3D demo, which asks for SVGA of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, with the engine's folder of assets (pictures, sounds and music) at the same revision on the disk beside it, as its build puts it, each of its 11 files read from a person's own copy and named by its length and SHA-256 in checks/dos-pc-programs.ts; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the VESA mode 101h, 640 x 480 in 256 colours, through the BIOS's VBE (the BIOS data area's mode is then 5Fh, the BIOS's own number for it), every one of its frames at each whole second from 20 to 30 is the full 640 x 480 picture, and its picture still changes between 20 and 30 seconds (two of those frames differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. What its screen shows (seen in frames of its runs on this description, and not judged): the program moves its window by AX = 4F05h with DX counting blocks of 64 KiB, the window's size, where the standard counts DX in units of the window's granularity, which the ModeInfoBlock gives as 4 KiB (the CL-GD5422's step, GR9). So each copy of its 640 x 480 surface to the screen puts the surface's later blocks of 64 KiB 4 KiB apart, near the start of display memory, and not 64 KiB apart: only the picture's top lines (in the frames seen, the first 120 or so of its 480) show anything, overlapping pieces of its surface, among them its counters, and the rest of the picture is black. Each copy takes the program about half a second of the machine's time (its own counter of it reads about 447 ms), the card being described as an 8-bit card on the I/O channel (machines/vga: its 16-bit cycles are not described yet). This judges that the program takes the 640 x 480 mode, that the whole of that picture is presented, and that it keeps changing: not that its frames match a real PC's, nor that they show what the program draws in the order it draws it. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's TEX3D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7, with the engine's folder of assets",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the files whose lengths and SHA-256s checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-tex3d-assets",
+      "expect": {
+        "unit": "outcome",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "svga-retrograde-svga2d-assets-runs",
+      "subject": "dos_pc_486_svga",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 (dos_pc_486_svga), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT runs SVGA2D.EXE, its SVGA demo of 2D drawing of the Retrograde engine (FreePascal for DOS), built unmodified for go32v2 and read from a person's own copy, with the engine's folder of assets (pictures, sounds and music) at the same revision on the disk beside it, as its build puts it, each of its 11 files read from a person's own copy and named by its length and SHA-256 in checks/dos-pc-programs.ts; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the VESA mode 101h, 640 x 480 in 256 colours, through the BIOS's VBE (the BIOS data area's mode is then 5Fh, the BIOS's own number for it), every one of its frames at each whole second from 20 to 30 is the full 640 x 480 picture, and its picture still changes between 20 and 30 seconds (two of those frames differ); the checks record the SHA-256 of the frames at 10 seconds and at each second from 20 to 30, by which a rerun on another host is compared. What its screen shows (seen in frames of its runs on this description, and not judged): the program moves its window by AX = 4F05h with DX counting blocks of 64 KiB, the window's size, where the standard counts DX in units of the window's granularity, which the ModeInfoBlock gives as 4 KiB (the CL-GD5422's step, GR9). So each copy of its 640 x 480 surface to the screen puts the surface's later blocks of 64 KiB 4 KiB apart, near the start of display memory, and not 64 KiB apart: only the picture's top lines (in the frames seen, the first 120 or so of its 480) show anything, overlapping pieces of its surface, among them its counters, and the rest of the picture is black. Each copy takes the program about half a second of the machine's time (its own counter of it reads about 447 ms), the card being described as an 8-bit card on the I/O channel (machines/vga: its 16-bit cycles are not described yet). This judges that the program takes the 640 x 480 mode, that the whole of that picture is presented, and that it keeps changing: not that its frames match a real PC's, nor that they show what the program draws in the order it draws it. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom: WBINVD, then CR0's CD and NW cleared), which rombios runs as its POST ends. The 80486DX's clocks and cache are checked against Intel's text, not a chip (test/i486-clocks.test.ts, test/i486-cache.test.ts), and the board's memory and DMA timing are no real board's, so the machine's seconds are not a real 80486 PC's. The program needs an 80486.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's SVGA2D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7, with the engine's folder of assets",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the files whose lengths and SHA-256s checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-retrograde-svga2d-assets",
+      "expect": {
+        "unit": "outcome",
+        "total": 3,
+        "passing": 3
       }
     },
     {

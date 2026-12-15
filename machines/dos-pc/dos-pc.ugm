@@ -522,11 +522,12 @@ component at_rom_card {
 
 // The PC with a Video Graphics Array, whose option ROM (at C0000h) the person supplies, an analog colour display, two
 // floppy disk drives, an IDE hard disk, and a socket for one more option ROM (at_rom_card). CLOCK is the processor's
-// clock (ticks a second); BCLK, CYCLE8 and CYCLE16 are the I/O channel's (at_board).
-component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 3, CYCLE16: u4 = 3) {
+// clock (ticks a second); BCLK, CYCLE8 and CYCLE16 are the I/O channel's (at_board). With CL_GD5422 = 1 the video
+// card is a Cirrus Logic CL-GD5422 with 1 MiB, the VGA with that chip's extensions (machines/vga).
+component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 3, CYCLE16: u4 = 3, CL_GD5422: u1 = 0) {
   in keys: u84;
   inst board: at_board(GEN = GEN, CLOCK = CLOCK, BCLK = BCLK, CYCLE8 = CYCLE8, CYCLE16 = CYCLE16, SPAN = SPAN);
-  inst card: vga(CLOCK = CLOCK);
+  inst card: vga(CLOCK = CLOCK, CL_GD5422 = CL_GD5422);
   inst disk_card: at_ata_card;
   inst rom_card: at_rom_card;
 
@@ -577,3 +578,7 @@ component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 
 // The PC with an 80486DX (machines/i486, the x86 family's generation 4) in place of the 80386 and its 80387, at 33 MHz,
 // with the I/O channel at 8.25 MHz and the PC AT's channel cycles: the same board and cards.
 component dos_pc_486 = dos_pc(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 = 6, CYCLE16 = 3);
+
+// The PC with an 80486DX whose video card is a Cirrus Logic CL-GD5422 with 1 MiB of display memory (machines/vga,
+// CL_GD5422): the same board and cards otherwise.
+component dos_pc_486_svga = dos_pc(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 = 6, CYCLE16 = 3, CL_GD5422 = 1);

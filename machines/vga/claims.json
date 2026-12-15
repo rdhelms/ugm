@@ -26,6 +26,29 @@
       }
     },
     {
+      "id": "cl-gd5422-follows-its-manual",
+      "subject": "cl_gd5422",
+      "statement": "On the compiled tier, the Cirrus Logic CL-GD5422 with 1 MiB of display memory (cl_gd5422: the VGA with CL_GD5422 = 1), driven through its slot, follows each of the 10 rules of Cirrus Logic's CL-GD542X Technical Reference Manual (May 1995) that checks/vga-cl-gd5422.ts states and tests: SR6 unlocks the extension registers after a write whose bits 4, 2, 1, 0 are 1, 0, 1, 0, reading 12h, and locks them after any other, reading 0Fh (9.1); while they are locked a write to them is lost and a read gives an undecoded register's value (9.1); CR27h reads the CL-GD5422's ID, 8Ch (9.56); offset register 0 (GR9) moves the window over display memory in steps of 4 KiB (9.19), and with GRB bit 0 set the window's two halves take offset registers 0 and 1 (9.20, 9.21); with SR7 bit 0 set consecutive CPU addresses are consecutive bytes of display memory, and chain 4 without it puts XMA's bits 15..14, or with CR1B bit 1 its bits 17..16, in the planes' address's bits 1..0 (9.2, 9.52); in the 640 x 480 mode of UGM's VGA BIOS for it, the picture is 640 x 480 pixels of one byte each through the DAC, 8 a character clock (9.2); CR1B bits 0 and 2 are bits 16 and 17 of the start address, its bit 4 bit 8 of the offset, and its bit 1 makes the CRT controller's address 18 bits wide in place of the VGA's 16 (9.52). These rules are what the description takes from the manual, checked against the description, not against a chip: no recording of a CL-GD5422 backs them. The VGA's other behaviour, which the CL-GD5422 keeps, is that of the claim matches-86box-vga, made on the VGA without these extensions. Not described yet: its 16-bit cycles on the I/O channel, its programmable dot clocks, linear addressing, pixels of 15, 16 and 24 bits, the extended write modes, horizontal panning in packed pixels, interlace and the hardware cursor (machines/vga).",
+      "evidence": "corpus",
+      "source": {
+        "name": "Cirrus Logic's CL-GD542X Technical Reference Manual (May 1995): its extension registers (chapter 9) and extended video modes (Appendix D1), as checks/vga-cl-gd5422.ts states its rules",
+        "url": "checks/vga-cl-gd5422.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Cirrus Logic's CL-GD542X Technical Reference Manual (May 1995, with the CL-GD542X Preliminary Data Book v7.0), as the Internet Archive holds bitsavers' scan of it (CL_GD542X_Technical_Reference_Manual_199505.pdf, SHA-256 5519ed82781e201c020b42595841b66f1ddeb83218da42f43b6527a315792e54)",
+          "url": "https://archive.org/details/bitsavers_cirrusLogichnicalReferenceManual199505_2518370"
+        }
+      },
+      "check": "vga-cl-gd5422",
+      "expect": {
+        "unit": "rule",
+        "total": 10,
+        "passing": 10
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "vga",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), vga runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that vga uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs vga).",

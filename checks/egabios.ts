@@ -40,6 +40,35 @@
 // Not yet: writing and reading pixels (AH = 0Ch, 0Dh) and teletype (AH = 0Eh) in the planar modes, the 350-line text
 // modes and mode 0Fh, the character generator functions (AH = 11h), the other subfunctions of AH = 10h and 12h, and
 // the VGA's other modes (7, 0Fh and 11h).
+//
+// SVGA (svgaBios): the VGA BIOS for the Cirrus Logic CL-GD5422 (machines/vga, CL_GD5422), with the VESA BIOS
+// Extension 1.2 (VESA Super VGA Standard VS911022, as Appendix E1 of Cirrus Logic's CL-GD542X Technical Reference
+// Manual reproduces it) for two modes of 256 colours in packed pixels: VESA mode 100h (640 x 400, the CL-GD542X's mode
+// 5Eh) and 101h (640 x 480, its mode 5Fh). Every mode set first unlocks the extension registers (SR6 = 12h) and clears
+// them (SR7, GR9-GRBh, CR1Ah, CR1Bh to 0); modes 5Eh and 5Fh then set SR7 = 01h (packed pixels) and CR1B = 02h (the
+// extended address wrap), with the CRT controller in byte mode and an offset of 50h (640 bytes a line). Their timing is
+// that of IBM's modes 13h (400 lines, 70 frames a second) and 12h (480 lines, 60), at 25.175 MHz with 8 dots a character.
+// A mode set clears the mode's picture (all of it, through the window) unless bit 7 of AL (AH = 00h) or bit 15 of BX
+// (4F02h) is set, loads the DAC as for mode 13h, and sets the data area: the mode, 80 columns, rows of 16 lines.
+//   AH = 00h  modes 5Eh and 5Fh as well.
+//   AX = 4F00h  the VgaInfoBlock (256 bytes) at ES:DI: 'VESA', version 1.2, the OEM string, capabilities 0 (the DAC 6
+//             bits wide, fixed), the mode list (100h, 101h, FFFFh), 16 blocks of 64 KiB.
+//   AX = 4F01h  the ModeInfoBlock (256 bytes, the unused ones 0) of mode CX (100h or 101h) at ES:DI: attributes 1Bh (in
+//             the hardware, extended information, colour, graphics; no BIOS output functions), window A readable and
+//             writable at A000h, 64 KiB, its granularity 4 KiB, no window B, the window function's address, 640 bytes a
+//             line, 640 x 400 or 480, characters 8 x 16, 1 plane, 8 bits a pixel, 1 bank, the packed-pixel model, and
+//             the further whole pictures that 1 MiB holds (3, 2).
+//   AX = 4F02h  mode BX: 100h or 101h, or a VGA mode below 100h (as AH = 00h sets it).
+//   AX = 4F03h  BX the mode: 100h or 101h in those modes, else the VGA mode.
+//   AX = 4F05h  window A (BL = 0): BH = 0 puts it at DX units of 4 KiB (GR9), BH = 1 returns that in DX. The same
+//             function is called far at the ModeInfoBlock's WinFuncPtr (AX and DX then not kept).
+//   AX = 4F06h  in modes 5Eh and 5Fh: BL = 0 sets a line's length to CX pixels (16 to 4,088), rounded up to 8 (the
+//             offset, CR13h and CR1B bit 4); BL = 1 returns it: BX its bytes, CX its pixels, DX the lines that 1 MiB
+//             holds.
+//   AX = 4F07h  in modes 5Eh and 5Fh: BL = 0 (or 80h) shows pixel CX of line DX at the picture's top left, to the
+//             4-pixel unit of the start address (CR0Ch, CR0Dh, CR1B bits 0 and 2); BL = 1 returns CX and DX of it.
+//   AX = 4F08h  BH = 6: the DAC is 6 bits wide and cannot be switched.
+//   AX = 4F04h and the other functions of AH = 4Fh fail (AX = 014Fh).
 
 import { Asm, byte, mem, word } from './asm86.ts';
 
@@ -185,6 +214,215 @@ export function egaBios(): Uint8Array {
 export function vgaBios(): Uint8Array {
   return videoBios(true);
 }
+
+export function svgaBios(): Uint8Array {
+  return videoBios(true, true);
+}
+
+// The CL-GD5422's packed-pixel modes (svgaBios): mode number, VESA number, lines, rows of text less 1, and their VGA
+// registers (as VGA_TABLES): IBM's modes 13h (400 lines) and 12h (480 lines) shown once a line, with SR4 = 0Eh
+// (chain 4), 640 bytes a line (CR13h = 50h) in byte mode (CR14h = 00h, CR17h = E3h), and 8-bit colour (AR10h = 41h,
+// GR5 = 40h) at A0000h-AFFFFh (GR6 = 05h).
+export const SVGA_MODES = [
+  { mode: 0x5E, vesa: 0x100, lines: 400, rows: 24, table: [
+    0x01, 0x0F, 0x00, 0x0E, 0x63,
+    0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x50,
+    0x00, 0x96, 0xB9, 0xE3, 0xFF,
+    ...Array.from({ length: 16 }, (_, i) => i), 0x41, 0x00, 0x0F, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x0F, 0xFF,
+  ] },
+  { mode: 0x5F, vesa: 0x101, lines: 480, rows: 29, table: [
+    0x01, 0x0F, 0x00, 0x0E, 0xE3,
+    0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0x0B, 0x3E, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xEA, 0x8C, 0xDF, 0x50,
+    0x00, 0xE7, 0x04, 0xE3, 0xFF,
+    ...Array.from({ length: 16 }, (_, i) => i), 0x41, 0x00, 0x0F, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x0F, 0xFF,
+  ] },
+];
+const MIB = 1 << 20;
+
+// A ModeInfoBlock's first 31 bytes (VBE 1.2), the window function's segment left 0 (the ROM's own is put there).
+function modeInfo(lines: number): number[] {
+  const w = (v: number) => [v & 0xFF, v >> 8];
+  return [...w(0x1B), 0x07, 0x00, ...w(4), ...w(64), ...w(0xA000), ...w(0), ...w(0), ...w(0), ...w(640), ...w(640), ...w(lines),
+    8, 16, 1, 8, 1, 4, 0, Math.floor(MIB / (640 * lines)) - 1, 1];
+}
+
+// The VESA BIOS Extension's functions (AH = 4Fh) for the CL-GD5422's packed-pixel modes; the header says what each does.
+function vbeServices(a: Asm): void {
+  const bda = (at: number) => mem('', at);
+  a.label('vbe');
+  a.cmp('al', 0x00).j('jne', 'vbe_n0').jmp('vbe0').label('vbe_n0');
+  a.cmp('al', 0x01).j('jne', 'vbe_n1').jmp('vbe1').label('vbe_n1');
+  a.cmp('al', 0x02).j('jne', 'vbe_n2').jmp('vbe2').label('vbe_n2');
+  a.cmp('al', 0x03).j('jne', 'vbe_n3').jmp('vbe3').label('vbe_n3');
+  a.cmp('al', 0x05).j('jne', 'vbe_n5').jmp('vbe5').label('vbe_n5');
+  a.cmp('al', 0x06).j('jne', 'vbe_n6').jmp('vbe6').label('vbe_n6');
+  a.cmp('al', 0x07).j('jne', 'vbe_n7').jmp('vbe7').label('vbe_n7');
+  a.cmp('al', 0x08).j('jne', 'vbe_fail').jmp('vbe8');
+  a.label('vbe_fail');
+  a.mov('ax', 0x014F);
+  a.iret();
+  a.label('vbe_ok');
+  a.mov('ax', 0x004F);
+  a.iret();
+
+  // Clears CX bytes at ES:DI, then copies CX' bytes from CS:SI there (DI kept).
+  a.label('vbe_fill');
+  a.push('ax').push('cx').push('di').push('ds');
+  a.push('cx').mov('cx', 256).xor('ax', 'ax').cld().rep().stosb().pop('cx');
+  a.pop('ds').pop('di').push('di').push('ds');
+  a.push('cs').pop('ds').rep().movsb();
+  a.pop('ds').pop('di').pop('cx').pop('ax');
+  a.ret();
+
+  // 4F00h: the VgaInfoBlock.
+  a.label('vbe0');
+  a.push('cx').push('si');
+  a.db(0xBE).dwLabel('v_info'); // MOV SI, offset v_info
+  a.mov('cx', 20).call('vbe_fill');
+  a.mov(mem('di', 8, 'es'), 'cs');
+  a.mov(mem('di', 16, 'es'), 'cs');
+  a.pop('si').pop('cx');
+  a.jmp('vbe_ok');
+
+  // 4F01h: the ModeInfoBlock of mode CX.
+  a.label('vbe1');
+  a.push('cx').push('si');
+  for (const m of SVGA_MODES) {
+    a.db(0xBE).dwLabel(`v_mi${m.mode}`);
+    a.cmp('cx', m.vesa).j('je', 'vbe1_found');
+  }
+  a.pop('si').pop('cx').jmp('vbe_fail');
+  a.label('vbe1_found');
+  a.mov('cx', 31).call('vbe_fill');
+  a.db(0xB8).dwLabel('v_window').mov(mem('di', 0x0C, 'es'), 'ax'); // MOV AX, offset v_window
+  a.mov(mem('di', 0x0E, 'es'), 'cs');
+  a.pop('si').pop('cx');
+  a.jmp('vbe_ok');
+
+  // 4F02h: mode BX.
+  a.label('vbe2');
+  a.push('bx').push('ax');
+  a.mov('al', 'bh').and('al', 0x80).mov('ah', 'al'); // AH: the "don't clear" bit, as AL's bit 7
+  a.and('bh', 0x7F);
+  a.cmp('bh', 0).j('jne', 'vbe2_vesa');
+  a.mov('al', 'bl').and('al', 0x7F).or('al', 'ah').mov('ah', 0).int(0x10);
+  a.pop('ax').pop('bx').jmp('vbe_ok');
+  a.label('vbe2_vesa');
+  for (const m of SVGA_MODES) {
+    a.cmp('bx', m.vesa).j('jne', `vbe2_not${m.mode}`);
+    a.mov('al', m.mode).or('al', 'ah').mov('ah', 0).int(0x10);
+    a.pop('ax').pop('bx').jmp('vbe_ok');
+    a.label(`vbe2_not${m.mode}`);
+  }
+  a.pop('ax').pop('bx').jmp('vbe_fail');
+
+  // 4F03h: the mode.
+  a.label('vbe3');
+  a.push('ds').xor('bx', 'bx').mov('ds', 'bx').mov('bl', bda(0x449)).pop('ds');
+  for (const m of SVGA_MODES) a.cmp('bl', m.mode).j('jne', `vbe3_not${m.mode}`).mov('bx', m.vesa).label(`vbe3_not${m.mode}`);
+  a.jmp('vbe_ok');
+
+  // 4F05h: window A. v_window is its far entry.
+  a.label('vbe5');
+  a.cmp('bl', 0).j('jne', 'vbe5_fail').cmp('bh', 1).j('ja', 'vbe5_fail');
+  a.push('ax').call('v_win').pop('ax').jmp('vbe_ok');
+  a.label('vbe5_fail').jmp('vbe_fail');
+  a.label('v_window');
+  a.call('v_win').retf();
+  a.label('v_win'); // BH = 0: GR9 = DL; BH = 1: DX = GR9. AX not kept.
+  a.cmp('bh', 1).j('je', 'v_win_get');
+  a.push('dx').mov('ah', 'dl').mov('al', 0x09).mov('dx', 0x3CE).out('dx', 'ax').pop('dx').ret();
+  a.label('v_win_get');
+  a.mov('dx', 0x3CE).mov('al', 0x09).out('dx', 'al').inc('dx').in('al', 'dx').mov('dl', 'al').mov('dh', 0).ret();
+
+  // In modes 5Eh and 5Fh only: carry clear, else set.
+  a.label('v_svga');
+  a.push('ds').push('ax').xor('ax', 'ax').mov('ds', 'ax').mov('al', bda(0x449));
+  a.cmp('al', 0x5E).j('je', 'v_svga_yes').cmp('al', 0x5F).j('je', 'v_svga_yes');
+  a.pop('ax').pop('ds').stc().ret();
+  a.label('v_svga_yes').pop('ax').pop('ds').clc().ret();
+
+  // BX: a line's bytes, from the offset (CR13h and CR1B bit 4) times 8.
+  a.label('v_pitch');
+  a.push('ax').push('dx');
+  a.mov('dx', 0x3D4).mov('al', 0x1B).out('dx', 'al').inc('dx').in('al', 'dx').mov('bh', 'al').shr('bh').shr('bh').shr('bh').shr('bh').and('bh', 1);
+  a.dec('dx').mov('al', 0x13).out('dx', 'al').inc('dx').in('al', 'dx').mov('bl', 'al');
+  a.shl('bx').shl('bx').shl('bx');
+  a.pop('dx').pop('ax').ret();
+
+  // 4F06h: a line's length.
+  a.label('vbe6');
+  a.call('v_svga').j('jnc', 'vbe6_mode').jmp('vbe_fail').label('vbe6_mode');
+  a.cmp('bl', 1).j('je', 'vbe6_get');
+  a.cmp('bl', 0).j('je', 'vbe6_set').jmp('vbe_fail');
+  a.label('vbe6_set');
+  a.cmp('cx', 16).j('jb', 'vbe6_bad').cmp('cx', 4088).j('jbe', 'vbe6_fits').label('vbe6_bad').jmp('vbe_fail').label('vbe6_fits');
+  a.push('ax').push('cx').push('dx');
+  a.add('cx', 7).shr('cx').shr('cx').shr('cx'); // the offset, of 9 bits
+  a.mov('dx', 0x3D4).mov('al', 0x13).mov('ah', 'cl').out('dx', 'ax');
+  a.mov('al', 0x1B).out('dx', 'al').inc('dx').in('al', 'dx').and('al', 0xEF);
+  a.and('ch', 1).shl('ch').shl('ch').shl('ch').shl('ch').or('al', 'ch').out('dx', 'al');
+  a.pop('dx').pop('cx').pop('ax');
+  a.label('vbe6_get');
+  a.call('v_pitch').mov('cx', 'bx');
+  a.push('ax').mov('dx', MIB >> 16).xor('ax', 'ax').div('bx').mov('dx', 'ax').pop('ax');
+  a.jmp('vbe_ok');
+
+  // 4F07h: the picture's start.
+  a.label('vbe7');
+  a.call('v_svga').j('jnc', 'vbe7_mode').jmp('vbe_fail').label('vbe7_mode');
+  a.cmp('bl', 1).j('je', 'vbe7_get');
+  a.cmp('bl', 0).j('je', 'vbe7_set').cmp('bl', 0x80).j('je', 'vbe7_set').jmp('vbe_fail');
+  a.label('vbe7_set');
+  a.push('ax').push('bx').push('cx').push('dx');
+  a.call('v_pitch').mov('ax', 'dx').mul('bx').add('ax', 'cx').alu('adc', 'dx', 0); // DX:AX: the pixel's byte
+  a.shr('dx').rcr('ax').shr('dx').rcr('ax'); // in units of 4 bytes
+  a.mov('bx', 'ax').mov('cl', 'dl');
+  a.mov('dx', 0x3D4).mov('al', 0x0C).mov('ah', 'bh').out('dx', 'ax').mov('al', 0x0D).mov('ah', 'bl').out('dx', 'ax');
+  a.mov('al', 0x1B).out('dx', 'al').inc('dx').in('al', 'dx').and('al', 0xFA);
+  a.mov('ch', 'cl').and('ch', 1).or('al', 'ch'); // bit 16
+  a.and('cl', 2).shl('cl').or('al', 'cl').out('dx', 'al'); // bit 17
+  a.pop('dx').pop('cx').pop('bx').pop('ax');
+  a.jmp('vbe_ok');
+  a.label('vbe7_get');
+  a.push('ax').push('bx');
+  a.mov('dx', 0x3D4).mov('al', 0x1B).out('dx', 'al').inc('dx').in('al', 'dx');
+  a.mov('cl', 'al').and('cl', 1).mov('ch', 'al').and('ch', 4).shr('ch').or('cl', 'ch').mov('ch', 0).push('cx'); // bits 17..16
+  a.dec('dx').mov('al', 0x0C).out('dx', 'al').inc('dx').in('al', 'dx').mov('bh', 'al');
+  a.dec('dx').mov('al', 0x0D).out('dx', 'al').inc('dx').in('al', 'dx').mov('bl', 'al');
+  a.pop('dx').mov('ax', 'bx'); // DX:AX: the start address
+  a.shl('ax').rcl('dx').shl('ax').rcl('dx'); // in bytes
+  a.call('v_pitch').div('bx').mov('cx', 'dx').mov('dx', 'ax');
+  a.pop('bx').pop('ax').mov('bh', 0);
+  a.jmp('vbe_ok');
+
+  // 4F08h: the DAC's width.
+  a.label('vbe8');
+  a.cmp('bl', 1).j('ja', 'vbe8_fail').mov('bh', 6).jmp('vbe_ok');
+  a.label('vbe8_fail').jmp('vbe_fail');
+
+  // The packed-pixel modes' sets: SI the table of mode BL, then SR7, CR1B, the picture cleared unless AL bit 7 is set.
+  a.label('msvga');
+  a.push('ax');
+  a.call('program');
+  a.mov('dx', 0x3C4).mov('ax', 0x0107).out('dx', 'ax');
+  a.mov('dx', 0x3D4).mov('ax', 0x021B).out('dx', 'ax');
+  a.call('dac256');
+  a.pop('ax');
+  a.test('al', 0x80).j('jnz', 'ms_kept');
+  a.mov('ax', 0xA000).mov('es', 'ax');
+  a.mov('dx', 0x3CE).xor('bh', 'bh'); // BH: the window's place, in 4 KiB
+  a.label('ms_bank');
+  a.mov('al', 0x09).mov('ah', 'bh').out('dx', 'ax');
+  a.xor('di', 'di').xor('ax', 'ax').mov('cx', 0x8000).cld().rep().stosw();
+  a.add('bh', 0x10).cmp('bh', 'bl').j('jb', 'ms_bank');
+  a.mov('ax', 0x0009).out('dx', 'ax');
+  a.label('ms_kept');
+  a.ret();
+}
+
 
 // VGA: the text modes' services, which the VGA BIOS gives itself (the system BIOS's own are not used). The data area
 // (0040:xxxx): 49h the mode, 4Ah the columns, 4Ch a page's bytes, 4Eh the active page's start, 50h-5Fh each page's
@@ -423,7 +661,7 @@ function textServices(a: Asm): void {
   a.iret();
 }
 
-function videoBios(vga: boolean): Uint8Array {
+function videoBios(vga: boolean, cirrus = false): Uint8Array {
   const a = new Asm();
   // The option ROM's header: its signature, its length in 512-byte blocks, and its entry.
   a.db(0x55, 0xAA, vga ? 0x40 : 0x20);
@@ -448,6 +686,15 @@ function videoBios(vga: boolean): Uint8Array {
 
   // ----- INT 10h -----
   a.label('int10');
+  if (cirrus) {
+    a.cmp('ah', 0x4F).j('jne', 'v_not4f').jmp('vbe').label('v_not4f');
+    // AH = 00h of the packed-pixel modes: their sets (below), with the registers kept as the other mode sets keep them.
+    a.cmp('ah', 0x00).j('jne', 'v_notsvga');
+    a.push('ax').and('al', 0x7F);
+    for (const m of SVGA_MODES) a.cmp('al', m.mode).j('jne', `v_not${m.mode}`).pop('ax').jmp(`v_set${m.mode}`).label(`v_not${m.mode}`);
+    a.pop('ax');
+    a.label('v_notsvga');
+  }
   if (vga) {
     a.cmp('ah', 0x0F).j('jne', 'v_not0f').jmp('tgetmode').label('v_not0f');
     a.cmp('ah', 0x01).j('jne', 'v_not01').jmp('tshape').label('v_not01');
@@ -788,9 +1035,29 @@ function videoBios(vga: boolean): Uint8Array {
   a.mov('ax', 0xB800).mov('es', 'ax').xor('di', 'di').xor('ax', 'ax').mov('cx', 0x2000).cld().rep().stosw();
   a.jmp('mdone');
 
+  if (cirrus) {
+    for (const m of SVGA_MODES) {
+      a.label(`v_set${m.mode}`);
+      a.push('ax').push('bx').push('cx').push('dx').push('si').push('di').push('ds').push('es');
+      a.db(0xBE).dwLabel(`t_svga${m.mode}`);
+      a.mov('bl', Math.ceil((640 * m.lines) / 65536) * 0x10); // the window's places to clear, in 4 KiB
+      a.call('msvga');
+      a.xor('ax', 'ax').mov('ds', 'ax');
+      a.mov(byte(mem('', 0x449)), m.mode).mov(word(mem('', 0x44A)), 80).mov(word(mem('', 0x44C)), 0).mov(word(mem('', 0x44E)), 0);
+      a.mov('di', 0x450).push('ds').pop('es').mov('cx', 8).rep().stosw();
+      a.mov(byte(mem('', 0x462)), 0).mov(word(mem('', 0x463)), 0x3D4).mov(byte(mem('', 0x484)), m.rows).mov(word(mem('', 0x485)), 16);
+      a.jmp('mdone');
+    }
+  }
   // Writes the 59 bytes of the table at CS:SI to the registers.
   a.label('program');
   a.push('ds').push('cs').pop('ds');
+  // CL-GD5422: the extension registers unlocked, and SR7, GR9-GRBh, CR1Ah and CR1Bh cleared.
+  if (cirrus) {
+    a.mov('dx', 0x3C4).mov('ax', 0x1206).out('dx', 'ax').mov('ax', 0x0007).out('dx', 'ax');
+    a.mov('dx', 0x3CE).mov('ax', 0x0009).out('dx', 'ax').mov('ax', 0x000A).out('dx', 'ax').mov('ax', 0x000B).out('dx', 'ax');
+    a.mov('dx', 0x3D4).mov('ax', 0x001A).out('dx', 'ax').mov('ax', 0x001B).out('dx', 'ax');
+  }
   // VGA: the sequencer held in reset, and the CRT controller's registers 0 to 7 unprotected.
   if (vga) a.mov('dx', 0x3C4).mov('ax', 0x0100).out('dx', 'ax').mov('dx', 0x3D4).mov('ax', 0x0011).out('dx', 'ax');
   // Sequencer 1..4.
@@ -849,12 +1116,20 @@ function videoBios(vga: boolean): Uint8Array {
   a.ret();
 
   if (vga) textServices(a);
+  if (cirrus) vbeServices(a);
 
   for (const [name, t] of Object.entries(vga ? VGA_TABLES : TABLES)) {
     if (t.length !== (vga ? 60 : 59)) throw new Error(`table ${name} has ${t.length} bytes`);
     a.label(`t_${name}`).db(...t);
   }
   if (vga) a.label('d_dac64').db(...DAC64).label('d_dac256').db(...DAC256);
+  if (cirrus) {
+    for (const m of SVGA_MODES) a.label(`t_svga${m.mode}`).db(...m.table).label(`v_mi${m.mode}`).db(...modeInfo(m.lines));
+    const text = (t: string) => [...t].map((c) => c.charCodeAt(0));
+    a.label('v_info').db(...text('VESA'), 0x02, 0x01).dwLabel('v_oem').db(0, 0, 0, 0, 0, 0).dwLabel('v_modes').db(0, 0, 16, 0);
+    a.label('v_oem').db(...text('UGM VGA BIOS for the Cirrus Logic CL-GD5422'), 0);
+    a.label('v_modes').db(...SVGA_MODES.flatMap((m) => [m.vesa & 0xFF, m.vesa >> 8]), 0xFF, 0xFF);
+  }
 
   // 16 KiB (EGA) or 32 KiB (VGA), with the last byte making the sum of every byte 0 (mod 256), as the system BIOS
   // checks.

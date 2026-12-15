@@ -12,6 +12,7 @@
 //   its video mode         at the end, the BIOS data area's video mode (0040:0049h) is the mode that the program is
 //                          stated to set
 //   its picture moves      two of the frames at MOVING seconds (every second from 20 to 30) differ
+//   its picture size       (for a program whose picture's size is stated) every frame at MOVING seconds is that size
 // Each outcome's checkpoints are the SHA-256 of the screen's frame (its pixels as RGBA) at each of CHECKPOINTS seconds,
 // so that a run on another host is compared with this one frame by frame. These outcomes judge only that the program
 // starts, takes its video mode, and goes on drawing: not that what it draws is what it draws on any other PC.
@@ -28,9 +29,10 @@ export const RUN_SECONDS = 30;
 export const MOVING = [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30];
 export const CHECKPOINTS = [10, ...MOVING];
 
-// A program: its check's id, the file, the video mode it sets (a mode of INT 10h AH = 00h), and the files put on the
-// disk beside it, each at its path there (none: the program alone).
-export type DosProgram = { id: string; file: OwnFile; mode: number; beside: { path: string; file: OwnFile }[] };
+// A program: its check's id, the PC's root it runs on, the file, the video mode it sets (a mode of INT 10h AH = 00h),
+// its picture's size where that is judged (width and height), and the files put on the disk beside it, each at its
+// path there (none: the program alone).
+export type DosProgram = { id: string; root: string; file: OwnFile; mode: number; size?: [number, number]; beside: { path: string; file: OwnFile }[] };
 
 // Retrograde's demos (a FreePascal engine for DOS and Linux), built unmodified from its revision
 // 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2's compiler for go32v2, made so:
@@ -84,9 +86,25 @@ const ASSETS: { path: string; file: OwnFile }[] = [
   { path: 'ASSETS/WAV/BOUNCE2.WAV', file: { name: 'bounce2.wav', bytes: 128082, sha256: 'f2b9cc42730e71c2544df26abe392c76905a59af8bef2c00daae57139ab05902' } },
 ];
 
+// The demos again on the PC whose video card is the CL-GD5422 (dos_pc_486_svga, machines/dos-pc), whose ROM is UGM's
+// VGA BIOS with the VESA BIOS Extension (checks/egabios.ts, svgaBios): each check's id begins "dos-pc-svga-". Those
+// that ask for SVGA of 640 x 480 get VBE mode 101h (the BIOS's mode 5Fh), and their picture is 640 x 480; the others
+// set the same VGA modes as on the VGA. The 640 x 480 demos move their window with AX = 4F05h counting DX in blocks of
+// 64 KiB, the window's size, where VBE 1.2 counts it in the window's granularity, which the BIOS gives as 4 KiB (the
+// CL-GD5422's): so their surface's blocks land 4 KiB apart, and only the top of their picture shows anything (the
+// claims say what).
+const ON_SVGA: Record<string, { mode: number; size: [number, number] } | undefined> = {
+  'retrograde-wire3d': { mode: 0x5F, size: [640, 480] },
+  'retrograde-solid3d': { mode: 0x5F, size: [640, 480] },
+  'retrograde-tex3d': { mode: 0x5F, size: [640, 480] },
+  'retrograde-svga2d': { mode: 0x5F, size: [640, 480] },
+};
+
 export const PROGRAMS: DosProgram[] = [
-  ...DEMOS.map((d) => ({ ...d, beside: [] })),
-  ...DEMOS.map((d) => ({ ...d, id: `${d.id}-assets`, beside: ASSETS })),
+  ...DEMOS.map((d) => ({ ...d, root: 'dos_pc_486', beside: [] })),
+  ...DEMOS.map((d) => ({ ...d, root: 'dos_pc_486', id: `${d.id}-assets`, beside: ASSETS })),
+  ...DEMOS.map((d) => ({ ...d, ...ON_SVGA[d.id], root: 'dos_pc_486_svga', id: `svga-${d.id}`, beside: [] })),
+  ...DEMOS.map((d) => ({ ...d, ...ON_SVGA[d.id], root: 'dos_pc_486_svga', id: `svga-${d.id}-assets`, beside: ASSETS })),
 ];
 
 function programCheck(p: DosProgram): Check {
@@ -108,29 +126,34 @@ function programCheck(p: DosProgram): Check {
       const { sources } = await machineDescription(env, 'dos-pc');
       const setup = cmos();
       setup[0x3D] = 0x12; // the hard disk first, then the floppy disk
-      const s = startPc(sources, 'dos_pc_486', rom, setup);
+      const s = startPc(sources, p.root, rom, setup);
       s.load('drive_c', disk);
       const clock = ticksPerSecond(s);
       const checkpoints: Checkpoint[] = [];
+      const sizes: string[] = [];
       let at = 0;
       for (const t of CHECKPOINTS) {
         let frame: Uint8Array | null = null;
+        let size = 'no frame';
         while (at < t * clock) {
           const n = Math.min(clock / 4, t * clock - at);
           const f = s.run(n).frames.at(-1);
-          if (f) frame = f.rgba;
+          if (f) { frame = f.rgba; size = `${f.width} x ${f.height}`; }
           at += n;
         }
         checkpoints.push({ at: t, hash: frame ? sha256(frame) : '' });
+        if (MOVING.includes(t)) sizes.push(size);
       }
       const mode = Number(s.machine.memValue(s.machine.memSlot('board.ram'), 0x449));
       const hex = (n: number): string => `${n.toString(16).toUpperCase().padStart(2, '0')}h`;
       const moving = checkpoints.filter((c) => MOVING.includes(c.at));
       const item = (id: string, ok: boolean, why: string): ItemResult => ({ id, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [why], checkpoints });
+      const size = p.size ? `${p.size[0]} x ${p.size[1]}` : '';
       return {
         check: this.id, unit: 'outcome', items: [
           item('its video mode', mode === p.mode, `the video mode is ${hex(mode)}, not ${hex(p.mode)}`),
           item('its picture moves', moving.every((c) => c.hash !== '') && new Set(moving.map((c) => c.hash)).size > 1, 'every frame from 20 to 30 seconds is the same'),
+          ...(p.size ? [item('its picture size', sizes.every((z) => z === size), `the frames from 20 to 30 seconds are ${[...new Set(sizes)].join(', ')}, not ${size}`)] : []),
         ],
       };
     },

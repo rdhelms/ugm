@@ -1,7 +1,7 @@
 {
   "machine": "dos-pc",
   "name": "DOS PCs with a 386, 486 or Pentium",
-  "summary": "The PCs on which DOS and its games of the 1990s ran, all built as IBM built the PC AT. Described so far: one with an 80386, two of each of the PC's DMA and interrupt controllers, the AT's keyboard controller and clock, 16 MiB of memory, and the 16-bit expansion bus with an IDE hard disk on it.",
+  "summary": "The PCs on which DOS and its games of the 1990s ran, all built as IBM built the PC AT. Described so far: one with an 80386 or an 80486DX, two of each of the PC's DMA and interrupt controllers, the AT's keyboard controller and clock, 16 MiB of memory, and the 16-bit expansion bus with an IDE hard disk on it, and a video card that is either a VGA or a Cirrus Logic CL-GD5422 SVGA with the VESA BIOS Extension in UGM's own BIOS.",
   "partOf": [],
   "parts": {
     "dos_pc": {
@@ -20,6 +20,16 @@
       "members": {
         "board": "System board",
         "card": "Video Graphics Array",
+        "disk_card": "IDE card",
+        "rom_card": "Option ROM socket"
+      }
+    },
+    "dos_pc_486_svga": {
+      "name": "The PC with an 80486DX and SVGA",
+      "about": "The PC with an 80486DX, whose video card is a Cirrus Logic CL-GD5422 with 1 MiB of display memory: the Video Graphics Array with that chip's extensions, which UGM's own VGA BIOS serves with the VESA BIOS Extension's modes of 640 x 400 and 640 x 480 in 256 colours.",
+      "members": {
+        "board": "System board",
+        "card": "Cirrus Logic CL-GD5422",
         "disk_card": "IDE card",
         "rom_card": "Option ROM socket"
       }

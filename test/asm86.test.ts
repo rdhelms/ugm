@@ -25,6 +25,8 @@ test('the assembler encodes instructions as the 8086 manual gives them', () => {
   assert.equal(one((a) => a.xor('ax', 'ax')), '31 c0');
   assert.equal(one((a) => a.shl('ax')), 'd1 e0');
   assert.equal(one((a) => a.shr('bl', 'cl')), 'd2 eb');
+  assert.equal(one((a) => a.rcr('dx').rcl('ax')), 'd1 da d1 d0');
+  assert.equal(one((a) => a.div('bx').div(byte(mem('si')))), 'f7 f3 f6 34');
   assert.equal(one((a) => a.out('dx', 'al').in('al', 0x60).push('es').pop('ds').rep().stosw()), 'ee e4 60 06 1f f3 ab');
   assert.equal(one((a) => a.label('top').inc('cx').j('jnz', 'top').jmp('top').call('top')), '41 75 fd e9 fa ff e8 f7 ff');
 });

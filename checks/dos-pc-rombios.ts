@@ -39,7 +39,7 @@ import { elaborate } from '../src/elaborate.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { Asm, byte, mem, word } from './asm86.ts';
-import { vgaBios } from './egabios.ts';
+import { svgaBios, vgaBios } from './egabios.ts';
 import { machineDescription } from './tiers.ts';
 
 export const REVISION = '9177c93e4e69a5c9408a1393766f882ed1313ab3'; // Bochs's tag REL_2_8_FINAL
@@ -51,7 +51,11 @@ const RUN_SECONDS = 5;
 // The roots whose processor is an 80486, on which the PC starts the processor's cache as a 486's power-on self-test
 // does: UGM's own option ROM (cacheStartRom()) is in the board's ROM socket (machines/dos-pc, at_rom_card). rombios
 // does not start the cache itself.
-export const CACHE_STARTED = new Set(['dos_pc_486']);
+export const CACHE_STARTED = new Set(['dos_pc_486', 'dos_pc_486_svga']);
+
+// The roots whose video card is the Cirrus Logic CL-GD5422 (machines/vga, CL_GD5422), whose ROM is UGM's VGA BIOS for
+// it, with the VESA BIOS Extension (checks/egabios.ts, svgaBios); every other root's is UGM's VGA BIOS (vgaBios).
+export const SVGA_ROOTS = new Set(['dos_pc_486_svga']);
 
 // UGM's own option ROM for the PC with an 80486 (2 KiB, at C8000h), which starts the processor's cache as a 486 BIOS's
 // power-on self-test does. rombios runs it as its POST ends, just before INT 19h (its rom_scan of C8000h-DFFFFh). Its
@@ -83,7 +87,7 @@ export function startPc(sources: { file: string; text: string }[], root: string,
   const s = new Session(elaborate(sources, root), compiled);
   s.load('bios', rom);
   s.load('cmos', setup);
-  s.load('video_bios', vgaBios());
+  s.load('video_bios', SVGA_ROOTS.has(root) ? svgaBios() : vgaBios());
   if (CACHE_STARTED.has(root)) s.load('option_rom', cacheStartRom());
   return s;
 }

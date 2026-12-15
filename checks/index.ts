@@ -53,6 +53,7 @@ import { dosPcCwsdpmi, dosPcCwsdpmi486 } from './dos-pc-cwsdpmi.ts';
 import { dosPcDjgpp, dosPcDjgpp486 } from './dos-pc-djgpp.ts';
 import { i486Host } from './i486-host.ts';
 import { DOS_PROGRAM_CHECKS } from './dos-pc-programs.ts';
+import { vbeCheck } from './dos-pc-vbe.ts';
 import { upd765Mame } from './upd765-mame.ts';
 import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
@@ -61,6 +62,7 @@ import { sega315_5124Mame } from './sega315-5124-mame.ts';
 import { cga86box } from './cga-86box.ts';
 import { ega86box } from './ega-86box.ts';
 import { vga86box } from './vga-86box.ts';
+import { vgaClGd5422 } from './vga-cl-gd5422.ts';
 import { agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2 } from './agi-sierra.ts';
 export const CHECKS: Check[] = [
   sn76489Mame,
@@ -76,6 +78,7 @@ export const CHECKS: Check[] = [
   cga86box,
   ega86box,
   vga86box,
+  vgaClGd5422,
   agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2,
   mos6502SingleStep, mos6502IsaSingleStep, mos6502Link, nes6502SingleStep,
   accuracyCoin,
@@ -118,6 +121,7 @@ export const CHECKS: Check[] = [
   dosPcDjgpp486,
   i486Host,
   ...DOS_PROGRAM_CHECKS,
+  vbeCheck,
   i8042Rombios,
   ns16450Uart16750,
   i8255Htl8255,
