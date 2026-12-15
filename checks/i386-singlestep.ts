@@ -13,8 +13,18 @@
 // says to do. Bits 18 to 31 of EFLAGS, which the 80386 holds at 0, are 1 in every state that the corpus records:
 // the check requires that of every case, and does not compare them. The corpus records CR0, CR3, DR6 and DR7, which
 // this description does not have: the check requires of every case that the instruction leave them unchanged. A case
-// whose hash the publisher's revocation list names is left out of its file's cases. Not compared yet: the bus cycle
-// by cycle. The unit of the result is the corpus file: it passes when all of its cases pass.
+// whose hash the publisher's revocation list names is left out of its file's cases. The unit of the result is the
+// corpus file: it passes when all of its cases pass.
+//
+// The same run gives three more results. The data cycles (i386-singlesteptests-bus): each memory and I/O cycle's
+// kind, address, byte enables, T2 clocks and written bytes, in order. The clocks (i386-singlesteptests-clocks): the
+// corpus records every clock of a case, each a T1, a T2 or an idle clock (Ti), from the first code fetch's T1 to the
+// T1 of the halt cycle that the HLT after the instruction makes, the last clock it records; a case passes when the
+// description halts (its EU's state HALTED, machines/x86) in the clock in which the corpus records the halt cycle's
+// T1, counted from the clock of the first code fetch's T1. That count holds every clock of the instruction, of the
+// HLT, and of the queue's filling after the jump that begins each case: the corpus has no queue status, and its
+// README gives the halt cycle as the only mark of where an instruction ends. The cycle clocks (i386-singlesteptests-cycle-clocks): the case halts in that clock, and each of
+// its data cycles begins in the clock in which the corpus records its T1. Code fetches' clocks are not compared.
 //
 // Each case starts with the queue empty at CS:EIP, so the instruction's bytes are fetched from memory (which the case
 // holds), and ends when the processor has halted.
@@ -138,6 +148,20 @@ function recordedCycles(c: MooCase): DataCycle[] {
   return out;
 }
 
+// Each clock that the corpus records for a case, from its first to the last before its halt cycle's T1: "T1", the
+// cycle's kind and the address of its low lane; "T2"; or "Ti", idle. The halt cycle's T1 is the clock in which the
+// processor halts after the instruction and the HLT that follows it.
+const OUR_KINDS = ['CODE', 'MEMR', 'MEMW', 'IOR', 'IOW', 'INTA']; // the description's kinds of cycle, by number
+function recordedClocks(c: MooCase): string[] {
+  const out: string[] = [];
+  for (const y of c.cycles ?? []) {
+    const kind = KINDS[y.status];
+    if (kind === 'HALT' && y.tState === 1) break;
+    out.push(y.tState === 1 ? `T1 ${kind} ${hex(y.address & 0xfffffe)}` : y.tState === 2 ? 'T2' : 'Ti');
+  }
+  return out;
+}
+
 class Bench {
   private readonly runner: CaseRunner<Executor>;
   private readonly flags: number;
@@ -149,8 +173,13 @@ class Bench {
   private readonly addr: number;
   private readonly be: number;
   private readonly data: number;
+  private readonly bt: number;
+  private readonly bk: number;
   // The data cycles of the case last run.
   cycles: DataCycle[] = [];
+  // The clocks of the case last run, from its first to the last before the one in which it halted, each as
+  // recordedClocks shows the corpus's.
+  clocks: string[] = [];
 
   constructor(runner: CaseRunner<Executor>) {
     this.runner = runner;
@@ -164,6 +193,22 @@ class Bench {
     this.addr = m.signalSlot('cpu.addr');
     this.be = m.signalSlot('cpu.be');
     this.data = m.signalSlot('cpu.data');
+    this.bt = m.regSlot('cpu.bt');
+    this.bk = m.regSlot('cpu.bk');
+  }
+
+  // Whether the case last run halted in the clock that the corpus records (counted from the first clock of its first
+  // code fetch), and whether, besides, each of its data cycles began in the clock that the corpus records; with a
+  // description of the first clock that differs.
+  clockDiff(c: MooCase): { halt: boolean; data: boolean; why: string } {
+    const want = recordedClocks(c);
+    const got = this.clocks;
+    const halt = want.length === got.length;
+    const dataOf = (l: string[]): string => l.map((x, k) => (/^T1 (MEM|IO)/.test(x) ? `${k}:${x}` : '')).filter((x) => x).join(',');
+    const data = halt && dataOf(want) === dataOf(got);
+    let k = 0;
+    while (k < Math.max(want.length, got.length) && want[k] === got[k]) k++;
+    return { halt, data, why: `${c.name} (${c.hash}): halts in clock ${got.length}, recorded ${want.length}; clock ${k} is ${got[k] ?? 'the halt'}, recorded ${want[k] ?? 'the halt'}` };
   }
 
   // Where the case's data cycles first differ from those the corpus records, or null. The two bytes of the flags that
@@ -206,13 +251,19 @@ class Bench {
     const pushed = c.exception ? c.exception.flagAddress : -1;
     const ramAfter = c.final.ram.filter(([a]) => a !== pushed && a !== pushed + 1);
     this.cycles = [];
+    this.clocks = [];
     const diffs = this.runner.run({
       name: c.name,
       regs: [['cpu.ip', BigInt(before.eip >>> 0)], ['cpu.pf', BigInt(before.eip >>> 0)], ['cpu.flags', BigInt(before.eflags & EFLAGS_BITS)]],
       cells: [...registerCells(before), ...cacheCells(before), ...c.initial.ram.map(([index, v]) => ({ mem: 'ram', index, value: BigInt(v) }))],
       ticks: MAX_TICKS,
       // The bench gives READY in every T2, so a cycle's T2 is one clock, the one in which its rd or wr is 1.
-      signals: (m) => {
+      signals: (m, t) => {
+        // The state after t ticks shows clock t - 1.
+        if (t > 0) {
+          const bt = m.regValue(this.bt);
+          this.clocks.push(bt === 1n ? `T1 ${OUR_KINDS[Number(m.regValue(this.bk))]} ${hex(Number(m.signalValue(this.addr)) & 0xfffffe)}` : bt === 2n ? 'T2' : 'Ti');
+        }
         const rd = m.signalValue(this.rd) === 1n;
         const wr = m.signalValue(this.wr) === 1n;
         if (!(rd || wr) || m.signalValue(this.code) === 1n) return null;
@@ -224,7 +275,12 @@ class Bench {
         this.cycles.push({ kind, addr: addr & 0xfffffe, be, data: wr ? Number(m.signalValue(this.data)) & laneBits(be) : 0, t2: 1 });
         return null;
       },
-      until: (m) => m.regValue(this.es) === HALTED,
+      // The clock in which the processor halts is its halt cycle's T1, which `clocks` does not hold.
+      until: (m) => {
+        if (m.regValue(this.es) !== HALTED) return false;
+        this.clocks.pop();
+        return true;
+      },
       expectRegs: [['cpu.ip', BigInt(after.eip >>> 0)]],
       expectCells: [...registerCells(after), ...ramAfter.map(([index, v]) => ({ mem: 'ram', index, value: BigInt(v) }))],
     });
@@ -263,7 +319,7 @@ export async function runCorpus(env: CheckEnv, only?: readonly string[], tiers: 
   const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'i386_bench');
   const files = unitsOfRun(CORPUS_FILES, only);
   const left = await revoked(env);
-  const benches = tiers.map(([name, tier]) => ({ name, bench: new Bench(new CaseRunner<Executor>(design, tier)), items: [] as ItemResult[], bus: [] as ItemResult[] }));
+  const benches = tiers.map(([name, tier]) => ({ name, bench: new Bench(new CaseRunner<Executor>(design, tier)), items: [] as ItemResult[], bus: [] as ItemResult[], halt: [] as ItemResult[], data: [] as ItemResult[] }));
   const url = (f: string): string => `${BASE}/v1_ex_real_mode/${f}.MOO.gz`;
   // Fetch up to four files ahead of the one being run, and read and run one file at a time.
   const fetching: Promise<Uint8Array>[] = [];
@@ -276,6 +332,8 @@ export async function runCorpus(env: CheckEnv, only?: readonly string[], tiers: 
     for (const b of benches) {
       const item: ItemResult = { id: files[k], passed: 0, total: cases.length, failures: [] };
       const bus: ItemResult = { id: files[k], passed: 0, total: cases.length, failures: [] };
+      const halt: ItemResult = { id: files[k], passed: 0, total: cases.length, failures: [] };
+      const data: ItemResult = { id: files[k], passed: 0, total: cases.length, failures: [] };
       for (const c of cases) {
         const f = b.bench.run(c, c.final.masks?.eflags ?? mask);
         if (f === null) item.passed++;
@@ -283,12 +341,19 @@ export async function runCorpus(env: CheckEnv, only?: readonly string[], tiers: 
         const g = b.bench.busDiff(c, c.final.masks?.eflags ?? mask);
         if (g === null) bus.passed++;
         else if (bus.failures.length < 3) bus.failures.push(g);
+        const h = b.bench.clockDiff(c);
+        if (h.halt) halt.passed++;
+        else if (halt.failures.length < 3) halt.failures.push(h.why);
+        if (h.data) data.passed++;
+        else if (data.failures.length < 3) data.failures.push(h.why);
       }
       b.items.push(item);
       b.bus.push(bus);
+      b.halt.push(halt);
+      b.data.push(data);
     }
   }
-  return new Map(benches.flatMap((b) => [[b.name, b.items], [`${b.name} bus`, b.bus]]));
+  return new Map(benches.flatMap((b) => [[b.name, b.items], [`${b.name} bus`, b.bus], [`${b.name} halt`, b.halt], [`${b.name} data`, b.data]]));
 }
 
 // The corpus's data cycles on the WebAssembly tier: the evidence that the description's 16-bit bus moves each
@@ -300,6 +365,30 @@ export const i386SingleStepBus: Check = {
   divide,
   async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
     return { check: this.id, unit: 'file', items: (await corpusRun(env, units)).get('wasm bus')! };
+  },
+};
+
+// The clock in which each case halts, on the WebAssembly tier: the evidence for the clocks of generation 3's
+// instructions.
+export const i386SingleStepClocks: Check = {
+  id: 'i386-singlesteptests-clocks',
+  machine: 'i386',
+  sharedRun: 'i386-singlesteptests',
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'file', items: (await corpusRun(env, units)).get('wasm halt')! };
+  },
+};
+
+// The clock in which each case halts and in which each of its data cycles begins: the evidence for how generation
+// 3's execution overlaps its bus cycles.
+export const i386SingleStepCycleClocks: Check = {
+  id: 'i386-singlesteptests-cycle-clocks',
+  machine: 'i386',
+  sharedRun: 'i386-singlesteptests',
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'file', items: (await corpusRun(env, units)).get('wasm data')! };
   },
 };
 

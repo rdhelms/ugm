@@ -15,7 +15,8 @@
 // at the final stack pointer; POPAD with a 32-bit stack leaves ESP's top half as it is.
 //
 // Evidence: checks/i386-singlestep.ts runs the SingleStepTests 80386 corpus (real mode) against this description and
-// compares every case's registers and memory after the instruction; checks/i386-test386.ts runs test386.asm as the
+// compares every case's registers and memory after the instruction, its bus cycles, and the clocks in which they
+// begin and in which the processor halts; checks/i386-test386.ts runs test386.asm as the
 // BIOS of the ROM bench (rom-bench.ugm), through real mode, protected mode, paging, virtual-8086 mode and task
 // switches (claims.json).
 

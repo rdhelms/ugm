@@ -48,16 +48,47 @@
 // 1 for a code fetch. Not described: the 80386's address pipelining (NA#), and the 80486's cache, its burst cycles
 // and its cache line fills.
 //
-// The BIU fills the queue with the bytes at CS:pf (code fetches), from pf to the end of the bus's width, whenever the
-// execution unit (EU) has no access waiting and the queue has room for all of them. The EU takes one byte of an
-// instruction from the queue in each clock, and then runs the instruction in steps, each of which takes a clock or
-// waits for the accesses it asks the BIU for. A jump empties the queue; a code fetch then in progress completes, and
-// its bytes are not kept.
+// The BIU fills the queue with the bytes at CS:pf (code fetches) whenever the execution unit (EU) has no access that
+// the BIU knows of and the queue has room for the fetch's bytes: on generation 0, those from pf to the end of the
+// bus's width; on generations 3 and 4, those from pf to the end of its doubleword, in as many cycles as the bus's
+// width needs, the queue taking them as the last of those cycles ends. A jump empties the queue; a code fetch then in
+// progress completes, and its bytes are not kept.
 //
-// The clocks between the accesses of an instruction are the 8088's, as machines/i8088's claims show them, and not
-// those of the 80386 or the 80486: for them, the order of an instruction's memory and port accesses and each bus
-// cycle's clocks are described, and the clocks between the cycles are not. `done` (not a pin) is 1 in the clock after
-// which an instruction is complete.
+// Generation 0: the EU takes one byte of an instruction from the queue in each clock, and then runs the instruction
+// in steps, each of which takes a clock or waits for the accesses it asks the BIU for; the clocks between the
+// accesses of an instruction are the 8088's, as machines/i8088's claims show them.
+//
+// Generations 3 and 4 run an instruction in the same steps, with these rules for their clocks:
+//   decoding   the decoder takes one component of an instruction in each clock, once all of its bytes are in the
+//              queue: each prefix, the 0Fh of a two-byte opcode, the opcode, the ModR/M byte and the SIB byte, and the
+//              whole displacement and the whole immediate (the components of Intel's clock counts); generation 4 takes
+//              every component after the opcode in the opcode's clock. It decodes ahead while the EU runs an
+//              instruction: of the clocks in which the EU ran with bytes in the queue, up to DECODE_AHEAD are taken
+//              by the next instruction's components without clocks of their own. As it hands an instruction to the
+//              EU, it reads a register operand of r/m (operands_ready).
+//   executing  an instruction takes at least clocks(): on generation 3, OP_CLOCKS3 and GROUP_CLOCKS3 for each opcode
+//              (and operation of a group opcode), operand size, and register or memory operand, the forms that the
+//              SingleStepTests 80386 corpus has, each the count that best places the halt of its cases where the
+//              corpus records it, and listed_clocks() for the forms that the corpus lacks; on generation 4,
+//              clocks4(), the counts of Intel's i486 Processor Programmer's Reference Manual (1990), chapter 26. A
+//              jump taken, each element of a repeated string instruction, and an interrupt or fault add their clocks
+//              (taken_clocks, per_element, INT_CLOCKS). The clocks that the EU waits for its accesses count among
+//              them; when it is done before them, it waits (eu_wait) while the decoder takes the next instruction.
+//   accesses   the BIU may start the first cycle of an access REQ_CLOCKS clocks after the EU asks for it (the
+//              address pipeline), and starts no code fetch in the VISIBLE_CLOCKS before; an address of a base and an
+//              index register adds a clock, and an access in two pieces SPLIT_CLOCKS. An access that follows another
+//              of the same instruction is in the pipeline already, but a write of what the instruction read at the
+//              same address. The EU goes on as a write's last cycle starts; a write that ends an instruction it
+//              leaves to the BIU (unless paging could fault on it), and the next instruction that may access memory
+//              begins once the BIU has started it. When an instruction overruns its clocks waiting for a read, up to
+//              REQ_CLOCKS of the overrun are taken from the next instruction's clocks (eu_lead), as the 80386 runs on
+//              while its read is in the address pipeline.
+//   HLT        halts HALT_CLOCKS clocks after it begins, once the BIU has no write left.
+// These rules and the generation 3 counts come from the SingleStepTests 80386 corpus, recorded from an 80386EX on its
+// 16-bit bus: machines/i386's claims say how far they place its clocks (the 80386EX's IN, OUT, HLT and MOV to CR0
+// take up to four clocks more than the 80386DX's, for its system management mode, which this description does not
+// tell apart). Generation 4's counts are checked against Intel's text, not against an 80486 (test/i486-clocks.test.ts).
+// `done` (not a pin) is 1 in the clock after which an instruction is complete.
 //
 // Generation 3 keeps a descriptor cache for each segment register (and LDTR and TR): the segment's base, limit and
 // attributes, through which every access is made. Real mode loads a segment register's base with 16 times its
@@ -91,8 +122,13 @@
 // to 2 to a page whose R/W is clear is a page fault, as at level 3; and with NE set, an escape instruction that waits,
 // or WAIT, faults 16 while an exception whose mask is clear is pending (with NE clear the board's `busy` and `error`
 // decide, as for the 80387). Not described for generation 4: the cache (there is none, so CD and NW change nothing),
-// the alignment check (AM and AC are held and change nothing), the test registers TR3 to TR5, CPUID (which the first
-// 80486s lack), and the 80486's own instruction timing.
+// the alignment check (AM and AC are held and change nothing), the test registers TR3 to TR5, and CPUID (which the
+// first 80486s lack). Without the cache, every code fetch and every access is a bus cycle: where Intel's counts take
+// an access as a hit in the cache (one clock, with no cycle), it takes this description its bus cycle (two clocks
+// with no wait state) and the clocks that the EU waits for it, so an instruction with a memory operand takes more
+// clocks than chapter 26 gives it, and a jump's target is fetched over the bus four bytes in a cycle, where the
+// 80486 takes sixteen from its cache in a clock. The 80486's line fills, burst cycles and write buffers, and the
+// penalty of its Appendix E for a base register written by the instruction before, are not described.
 
 component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: u2 = 0) {
   in din: u(8 << BUS); // what memory, a port or the interrupting device drives on the data bus, taken as a cycle ends
@@ -315,6 +351,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   reg qn: u(QUEUE_BITS + 1); // its bytes
   reg pf: u(W) = RESET_IP; // the offset in CS of the next byte to fetch into it
   reg pf_ok: u1;           // the code fetch in progress is still wanted
+  reg cbuf: u32;           // generation 3: the bytes of the doubleword being fetched that its cycles have moved so far
+  reg cbn: u3;             //   and their number
   reg bt: u3;              // the T-state of the bus cycle shown on the outputs, 1 to 4; 0: idle
   reg bk: u3;              // its kind
   reg baddr: u(ADDR);
@@ -322,6 +360,11 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   reg bbe: u(LANES);
   reg blane: u3;           // its first lane
   reg bn: u3;              // the lanes it enables, from blane
+  reg bdone: u1;           // generation 3: it is the last cycle of a write that the EU no longer waits for
+  reg bc_on: u1;           //   whose bytes that a narrower device left the BIU moves in a cycle of its own:
+  reg bc_pa: u32;          //   at this physical address,
+  reg bc_n: u3;            //   so many,
+  reg bc_v: u32;           //   these, low byte first
   reg rq: u1;              // the EU waits for accesses
   reg rq_k: u3;            //   of this kind
   reg rq_s: u3;            //   through segment register rq_s (or NOSEG: at address rq_off, or port rq_off)
@@ -336,6 +379,17 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
 
   // The execution unit.
   reg es: u3;
+  reg eclk: u24;           // generation 3: the clocks that the instruction being run has taken so far
+  reg ebud: u24;           //   the clocks that it takes at least (clocks(), with what cost() adds)
+  reg bud0: u24;           //   the clocks() of the instruction last begun
+  reg eu_wait: u24;        //   the clocks that the EU still owes the instruction last finished
+  reg dcred: u3;           //   the clocks in which the decoder could have decoded ahead while the EU was busy
+  reg ea2: u1;             //   the operand's address has a base and an index register, and is not yet used
+  reg rq_lat: u4;          //   the clocks before the BIU may start the EU's access
+  reg rq_x: u4;            //   of them, after the BIU knows of it (for a base and an index, or two pieces)
+  reg acc_k: u3;           //   the kind of the instruction's last access (0, CODE, when it has made none)
+  reg acc_at: u32;         //   and its linear address
+  reg eu_lead: u4;         //   the clocks by which the last instruction overran its clocks waiting for a read
   reg st: u7;              // the step of the instruction
   reg op: u8;
   reg modrm: u8;
@@ -746,6 +800,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     pf = ip;
     pf_ok = 0;
     pf_fault = 0;
+    cbn = 0;
+    cbuf = 0;
+    dcred = 0;
   }
 
   // The lane of the data bus that carries the byte at address a.
@@ -779,55 +836,101 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     return v[DB - 1:0];
   }
 
+  // The bytes that the next code fetch brings into the queue: to the end of the bus's width (generation 0); to the end
+  // of the doubleword that holds pf (generation 3, which fetches a doubleword at a time, and on a bus narrower than 32
+  // bits in more than one cycle, the queue taking its bytes as the last ends).
+  fn fetch_room() -> u3 {
+    let a: u32 = linear(zext(CS, 3), pf);
+    return GEN >= 3 ? 4 - zext(a[1:0], 3) : LANES - lane_of(a);
+  }
+
+  // Starts a code fetch, or a walk for one, when the queue has room for its bytes; otherwise idles.
+  proc rq_fetch() {
+    if pf_fault == 0 && zext(qn, 6) + zext(cbn, 6) + zext(fetch_room(), 6) <= zext(QUEUE, 6) {
+      let a: u32 = linear(zext(CS, 3), pf);
+      if paging() == 1 && tlb_ok(a, 0, cpl == 3) == 0 {
+        walk(a, 0, cpl == 3, 1);
+        walk_cycle();
+      } else {
+        let lane: u3 = lane_of(a);
+        let to_end: u3 = LANES - lane;
+        let in_dword: u3 = 4 - zext(a[1:0], 3);
+        bk = CODE;
+        set_cycle(paging() == 1 ? tlb_phys(a) : a, lane, GEN >= 3 && in_dword < to_end ? in_dword : to_end);
+        pf_ok = 1;
+        bt = 1;
+      }
+    } else {
+      bt = 0;
+    }
+  }
+
   // Starts the next bus cycle in T1, or idles. A walk's cycles come first; then the EU's accesses, then code fetches.
   // An access whose linear address the TLB does not permit starts a walk in its place. A cycle moves the bytes of its
   // access from the next one to move up to the end of the bus's width (an interrupt acknowledge cycle, one byte on
   // lane 0); a code fetch, the bytes from the next one to fetch to the end of the bus's width, once the queue has room
   // for all of them.
   proc start_cycle() {
-    if wk == 0 {
-      if rq == 1 {
-        let off: u(W) = GEN >= 3 ? rq_off + zext(rq_i, W) : zext(rq_off[15:0] + zext(rq_i, 16), W);
-        let memory: u1 = rq_k == MEMR || rq_k == MEMW || rq_k == PROBE;
-        var a: u32 = memory == 1 ? linear(rq_s, off) : zext(off, 32);
-        let u: u1 = cpl == 3 && rq_s != NOSEG;
-        if paging() == 1 && memory == 1 && tlb_ok(a, rq_w, u) == 0 {
-          walk(a, rq_w, u, 0);
-        } else if rq_k == PROBE {
-          rq = 0;
-          if es == WAITBUS {
-            es = EXEC;
-          }
-          bt = 0;
-          return;
-        } else {
-          let pa: u32 = paging() == 1 && memory == 1 ? tlb_phys(a) : a;
-          let lane: u3 = rq_k == INTA ? 0 : lane_of(pa);
-          let room: u3 = LANES - lane;
-          let left: u3 = rq_e - rq_i;
-          bk = rq_k;
-          set_cycle(pa, lane, rq_k == INTA ? 1 : (left < room ? left : room));
-          bdata = lanes_out(zext(rq_v >> (zext(rq_i, 6) * 8), 32) << (zext(lane, 6) * 8), lane);
-          bt = 1;
-          return;
+    if GEN >= 3 && bc_on == 1 {
+      let lane: u3 = lane_of(bc_pa);
+      bk = MEMW;
+      set_cycle(bc_pa, lane, bc_n);
+      bdata = lanes_out(bc_v << (zext(lane, 6) * 8), lane);
+      bc_on = 0;
+      bdone = 1;
+      bt = 1;
+      return;
+    }
+    if wk != 0 {
+      walk_cycle();
+      return;
+    }
+    if rq == 0 || (GEN >= 3 && rq_lat > VISIBLE_CLOCKS + rq_x) {
+      // No access of the EU's, or one not yet known to the BIU (generation 3): a code fetch.
+      rq_fetch();
+      return;
+    }
+    if GEN >= 3 && rq_lat != 0 {
+      bt = 0;
+      return;
+    }
+    let off: u(W) = GEN >= 3 ? rq_off + zext(rq_i, W) : zext(rq_off[15:0] + zext(rq_i, 16), W);
+    let memory: u1 = rq_k == MEMR || rq_k == MEMW || rq_k == PROBE;
+    var a: u32 = memory == 1 ? linear(rq_s, off) : zext(off, 32);
+    let u: u1 = cpl == 3 && rq_s != NOSEG;
+    if paging() == 1 && memory == 1 && tlb_ok(a, rq_w, u) == 0 {
+      walk(a, rq_w, u, 0);
+      walk_cycle();
+    } else if rq_k == PROBE {
+      rq = 0;
+      if es == WAITBUS {
+        es = EXEC;
+      }
+      bt = 0;
+    } else {
+      let pa: u32 = paging() == 1 && memory == 1 ? tlb_phys(a) : a;
+      let lane: u3 = rq_k == INTA ? 0 : lane_of(pa);
+      let room: u3 = LANES - lane;
+      let left: u3 = rq_e - rq_i;
+      bk = rq_k;
+      set_cycle(pa, lane, rq_k == INTA ? 1 : (left < room ? left : room));
+      bdata = lanes_out(zext(rq_v >> (zext(rq_i, 6) * 8), 32) << (zext(lane, 6) * 8), lane);
+      bt = 1;
+      // Generation 3: the EU goes on as the last cycle of a write starts (a device that answers it with BS16 or BS8
+      // has the EU wait for the bytes left).
+      bdone = 0;
+      if GEN >= 3 && rq_k == MEMW && rq_lo == 0 && left <= room {
+        bdone = 1;
+        rq = 0;
+        if es == WAITBUS {
+          es = EXEC;
         }
-      } else if pf_fault == 0 && zext(qn, 6) + zext(LANES - lane_of(linear(zext(CS, 3), pf)), 6) <= zext(QUEUE, 6) {
-        let a: u32 = linear(zext(CS, 3), pf);
-        if paging() == 1 && tlb_ok(a, 0, cpl == 3) == 0 {
-          walk(a, 0, cpl == 3, 1);
-        } else {
-          let lane: u3 = lane_of(a);
-          bk = CODE;
-          set_cycle(paging() == 1 ? tlb_phys(a) : a, lane, LANES - lane);
-          pf_ok = 1;
-          bt = 1;
-          return;
-        }
-      } else {
-        bt = 0;
-        return;
       }
     }
+  }
+
+  // A cycle of the page walk in progress.
+  proc walk_cycle() {
     let at: u32 = wk <= 2 ? cat(cr3[31:12], wk_la[31:22], 2'b0) : cat(wk_pde[31:12], wk_la[21:12], 2'b0);
     let pa: u32 = at + zext(wk_i, 32);
     let lane: u3 = lane_of(pa);
@@ -870,13 +973,38 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     }
     if bk == CODE {
       if pf_ok == 1 {
-        for k: u3 in 0..4 {
-          if k < m {
-            q[qh + qn[QUEUE_BITS - 1:0]] = (bytes >> (zext(k, 6) * 8))[7:0];
-            qn = qn + 1;
+        pf = pf + zext(m, W);
+        if GEN >= 3 {
+          cbuf = cbuf | (bytes << (zext(cbn, 6) * 8));
+          cbn = cbn + m;
+          if linear(zext(CS, 3), pf)[1:0] == 0 {
+            for k: u3 in 0..4 {
+              if k < cbn {
+                q[qh + qn[QUEUE_BITS - 1:0]] = (cbuf >> (zext(k, 6) * 8))[7:0];
+                qn = qn + 1;
+              }
+            }
+            cbn = 0;
+            cbuf = 0;
+          }
+        } else {
+          for k: u3 in 0..4 {
+            if k < m {
+              q[qh + qn[QUEUE_BITS - 1:0]] = (bytes >> (zext(k, 6) * 8))[7:0];
+              qn = qn + 1;
+            }
           }
         }
-        pf = pf + zext(m, W);
+      }
+      return;
+    }
+    if bdone == 1 {
+      bdone = 0;
+      if m < bn {
+        bc_on = 1;
+        bc_pa = zext(baddr, 32) + zext(blane + m, 32);
+        bc_n = bn - m;
+        bc_v = zext(bdata, 32) >> (zext(blane + m, 6) * 8);
       }
       return;
     }
@@ -979,6 +1107,35 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     rbuf = 0;
     st = next;
     es = WAITBUS;
+    if GEN >= 3 {
+      // An access that follows another of the same instruction is in the address pipeline already: a write at
+      // once, a read a clock later; but a write of what the instruction read at the same address waits for it.
+      let la: u32 = linear(s, off);
+      let piped: u1 = acc_k != CODE && !(k == MEMW && acc_k == MEMR && la == acc_at);
+      let split: u4 = k0 < n && k != INTA ? (k == MEMW && piped == 1 ? SPLIT_CLOCKS - 1 : SPLIT_CLOCKS) : 0;
+      if k == MEMW {
+        cost(zext(split, 24));
+      }
+      rq_x = (ea2 == 1 && s == eseg && piped == 0 ? 1 : 0) + split;
+      rq_lat = (piped == 1 ? (k == MEMW ? 0 : 1) : REQ_CLOCKS) + rq_x;
+      acc_k = k;
+      acc_at = la;
+      ea2 = 0;
+      // A write that ends the instruction is left to the BIU: the EU takes one clock more, and the instruction ends.
+      if k == MEMW && next == FINISH && posted_ok(s, off, n) == 1 {
+        es = EXEC;
+      }
+    }
+  }
+
+  // Whether a write that ends an instruction may be left to the BIU while the EU goes on (generation 3): unless
+  // paging could fault on it (its first or last byte's page not in the TLB for a write).
+  fn posted_ok(s: u3, off: u(W), n: u3) -> u1 {
+    if paging() == 0 {
+      return 1;
+    }
+    let u: u1 = cpl == 3 && s != NOSEG;
+    return tlb_ok(linear(s, off), 1, u) == 1 && tlb_ok(linear(s, off + zext(n, W) - 1), 1, u) == 1;
   }
 
   // A fault: the instruction ends, and from the next step, the state that it began with (ESP, EIP, CS and SS, with
@@ -1078,6 +1235,14 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
 
   // The end of an instruction. The next one's operand and address sizes start as CS's default.
   proc finish() {
+    if GEN >= 3 {
+      eu_wait = ebud > eclk + 1 ? ebud - eclk - 1 : 0;
+      let over: u24 = eclk + 1 > ebud ? eclk + 1 - ebud : 0;
+      eu_lead = rq_k == MEMR && over != 0 ? (over > zext(REQ_CLOCKS, 24) ? REQ_CLOCKS : over[3:0]) : 0;
+      eclk = 0;
+      ebud = 0;
+      acc_k = CODE;
+    }
     trap = es == EXEC && tf_start == 1;
     inhibit = es == EXEC && ext == 0 && (op == 0xFB || op == 0x17 || (op == 0x8E && sreg_field() == SS));
     es = OPCODE;
@@ -1100,6 +1265,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       fault(13);
       return;
     }
+    cost(taken_clocks());
     ip = to;
     flush();
     finish();
@@ -4141,6 +4307,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       _ => { base = r[BX][15:0]; }
     }
     ea = zext(base + disp[15:0], W);
+    ea2 = m != 3 && rmf() <= 3;
     eseg = seg_ov[SEGB] == 1 ? zext(seg_ov[SEGB - 1:0], 3) : (stack == 1 ? zext(SS, 3) : zext(DS, 3));
   }
 
@@ -4170,6 +4337,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       stack = rmf() == BP;
     }
     ea = base + index + disp;
+    ea2 = m != 3 && rmf() == 4 && sib[5:3] != 4 && !(sib[2:0] == 5 && m == 0);
     eseg = seg_ov[SEGB] == 1 ? zext(seg_ov[SEGB - 1:0], 3) : (stack == 1 ? zext(SS, 3) : zext(DS, 3));
   }
 
@@ -4187,6 +4355,30 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     need = imm_size(op, fld());
     es = need != 0 ? IMM : EXEC;
     st = 0;
+    if need == 0 {
+      operands_ready();
+    }
+  }
+
+  // Generation 3: the decoder reads a register operand of r/m as it hands the instruction to the EU, so that an
+  // instruction whose first step reads r/m (rm_first) begins at its second, with the register in rbuf.
+  proc operands_ready() {
+    if GEN >= 3 && md() == 3 && lock == 0 && rm_first() == 1 {
+      let movx: u1 = ext == 1 && (op == 0xB6 || op == 0xB7 || op == 0xBE || op == 0xBF);
+      let from: u2 = movx == 1 ? (op[0] == 0 ? 0 : 1) : (ext == 1 ? opsz(1) : opsz(op[0]));
+      rbuf = getr(from, rmf());
+      st = 1;
+    }
+  }
+
+  // Whether the instruction's first step is read_rm of its operand (of MOVZX and MOVSX, of their source's size).
+  fn rm_first() -> u1 {
+    if ext == 1 {
+      return op == 0xA4 || op == 0xA5 || op == 0xAC || op == 0xAD || op == 0xAF || op == 0xB6 || op == 0xB7 ||
+        op == 0xBC || op == 0xBD || op == 0xBE || op == 0xBF;
+    }
+    return (op < 0x40 && op[2] == 0) || (op >= 0x80 && op <= 0x87) || op == 0x8A || op == 0x8B || op == 0xC0 ||
+      op == 0xC1 || (op >= 0xD0 && op <= 0xD3) || op == 0xF6 || op == 0xF7 || op == 0x69 || op == 0x6B;
   }
 
   // Takes a prefix byte b of generation 3, or returns 0 when b is no prefix.
@@ -4242,6 +4434,10 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         return;
       }
       if intr == 1 && flags[9] == 1 && inhibit == 0 {
+        // Generation 3: once the BIU has started a write left to it.
+        if rq == 1 {
+          return;
+        }
         tf_start = 0;
         bus(INTA, NOSEG, 0, 2, 0, ACK);
         return;
@@ -4270,6 +4466,37 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     }
     if GEN >= 3 && zext(ip, 32) > slim[CS] {
       fault(13);
+      return;
+    }
+    // Generation 3 decodes a displacement, or an immediate, whole in one clock, once its bytes are all in the queue
+    // (within CS's limit; past it, a byte at a time, to the byte that faults).
+    if GEN >= 3 && (es == DISP || es == IMM) && zext(ip, 33) + zext(need - got, 33) - 1 <= zext(slim[CS], 33) {
+      if zext(qn, 6) < zext(need - got, 6) {
+        return;
+      }
+      for k: u3 in 0..6 {
+        if got < need {
+          let c: u8 = q[qh];
+          qh = qh + 1;
+          qn = qn - 1;
+          ip = ip + 1;
+          len = len + 1;
+          if es == DISP {
+            disp = need == 1 ? sext(c, W) : disp | (zext(c, W) << (zext(got, 6) * 8));
+          } else {
+            imm = imm | (zext(c, W + 16) << (zext(got, 6) * 8));
+          }
+          got = got + 1;
+        }
+      }
+      if es == DISP {
+        compute_ea();
+        after_operands();
+      } else {
+        es = EXEC;
+        st = 0;
+        operands_ready();
+      }
       return;
     }
     let b: u8 = q[qh];
@@ -4353,6 +4580,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       if got == need {
         es = EXEC;
         st = 0;
+        operands_ready();
       }
     }
   }
@@ -4371,6 +4599,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   proc int_step() {
     let at: u(W) = (idt_base + (zext(vec, 32) << 2))[W - 1:0];
     if st == INT0 {
+      cost(INT_CLOCKS);
       delivering = 1;
       dvec = vec;
       if pm() == 1 {
@@ -4416,6 +4645,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       if rep != 0 && count == 0 {
         finish();
         return;
+      }
+      if rep != 0 {
+        cost(per_element());
       }
       if (ins == 1 || outs == 1) && io_needed() == 1 {
         io_check(r[DX][15:0], nbytes(sz), 0);
@@ -5240,6 +5472,439 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     st = INT0;
   }
 
+  // ----- generations 3 and 4: an instruction's clocks --------------------------------------------------------------
+
+  // The clocks that HLT takes before the processor halts.
+  const HALT_CLOCKS: u24 = GEN >= 4 ? 4 : 8;
+  // The clocks from the EU's asking for an access to the clock in which the BIU may start its first cycle; those
+  // before it in which the BIU knows of it, and starts no code fetch; and those added for an access that crosses a
+  // boundary of 4 bytes (on generation 4, the manual's 3 clocks for a misaligned access).
+  const REQ_CLOCKS: u4 = GEN >= 4 ? 0 : 3;
+  const VISIBLE_CLOCKS: u4 = GEN >= 4 ? 0 : 1;
+  const SPLIT_CLOCKS: u4 = GEN >= 4 ? 3 : 4;
+  // Generation 3: the clocks that a jump adds to its instruction's (generation 4: taken_clocks()), and that an
+  // interrupt or a fault adds (generation 4: the manual's 26 of INT 3 in real mode).
+  const JUMP_CLOCKS: u24 = 7;
+  const INT_CLOCKS: u24 = GEN >= 4 ? 26 : 66;
+  // The clocks of decoding that the decoder may have done ahead of the EU.
+  const DECODE_AHEAD: u3 = 3;
+  const DECODE_LOOP: u3 = GEN >= 4 ? 5 : DECODE_AHEAD;
+
+  // Generation 3's clocks of each form that the SingleStepTests 80386 corpus has (0xFF: a form it lacks), from the
+  // corpus: OP_CLOCKS3 by cat(the 0Fh prefix, the opcode, a memory operand, 32-bit operands), GROUP_CLOCKS3 by
+  // cat(group_of(), the ModR/M byte's reg field, a memory operand, 32-bit operands). Each is the count with which the
+  // most cases of the form halt in the clock that the corpus records.
+  const OP_CLOCKS3: u8[2048] = [
+    255, 255, 8, 255, 255, 255, 8, 10, 255, 255, 255, 255, 255, 255, 6, 14, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 5, 5, 255, 255,
+    255, 255, 8, 255, 255, 255, 8, 10, 255, 255, 255, 255, 255, 255, 6, 14, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 8, 255, 255, 255, 8, 10, 255, 255, 255, 255, 255, 255, 6, 14, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 5, 5, 255, 255,
+    255, 255, 8, 255, 255, 255, 8, 10, 255, 255, 255, 255, 255, 255, 6, 14, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 5, 5, 255, 255,
+    255, 255, 8, 255, 255, 255, 8, 10, 255, 255, 255, 255, 255, 255, 6, 14, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 8, 255, 255, 255, 8, 10, 255, 255, 255, 255, 255, 255, 6, 14, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 8, 255, 255, 255, 8, 10, 255, 255, 255, 255, 255, 255, 6, 14, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 5, 13, 255, 255, 255, 255, 255, 255, 6, 14, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 4, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 4, 255, 255, 255, 4, 255, 255, 255, 8, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    24, 13, 255, 255, 0, 0, 255, 255, 255, 255, 18, 25, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 4, 255, 255, 25, 41, 26, 50, 255, 8, 255, 255, 17, 17, 18, 26, 17, 255, 255, 255, 17, 25, 255, 255, 18, 255, 255, 255, 18, 31, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 5, 13, 255, 255, 2, 255, 255, 255, 2, 255,
+    255, 255, 255, 255, 255, 255, 255, 5, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 5, 5, 4, 255, 2, 8,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 14, 16, 255, 255, 6, 255, 255, 255, 8, 8, 255, 255, 8, 14, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 8, 255, 255, 7, 255, 255, 255, 7, 5, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 4, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 8, 255, 255, 255, 8, 16, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 6, 12, 255, 255, 6, 12, 255, 255, 255, 255, 4, 4, 255, 255, 4, 4, 255, 255, 255, 255, 255, 255, 255, 5,
+    13, 83, 255, 255, 5, 12, 255, 255, 17, 28, 255, 255, 15, 28, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 21, 27, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    11, 11, 255, 255, 11, 11, 255, 255, 11, 11, 255, 255, 255, 255, 255, 255, 14, 255, 255, 255, 14, 22, 255, 255, 14, 255, 255, 255, 14, 22, 255, 255,
+    4, 10, 255, 255, 3, 3, 255, 255, 16, 17, 255, 255, 3, 3, 255, 255, 15, 255, 255, 255, 15, 23, 255, 255, 15, 255, 255, 255, 15, 23, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    2, 255, 255, 255, 2, 255, 255, 255, 3, 255, 255, 255, 3, 255, 255, 255, 2, 255, 255, 255, 2, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 4, 255, 255, 255, 4, 255, 255, 255, 6, 255, 255, 255, 4, 255, 255, 255, 6, 255, 255, 255, 4, 255, 255, 255, 6, 255, 255, 255, 4, 255,
+    255, 255, 6, 255, 255, 255, 4, 255, 255, 255, 6, 255, 255, 255, 4, 255, 255, 255, 6, 255, 255, 255, 4, 255, 255, 255, 6, 255, 255, 255, 4, 255,
+    255, 255, 255, 255, 5, 5, 255, 255, 255, 255, 255, 255, 255, 255, 255, 20, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 5, 5, 255, 255, 255, 255, 255, 255, 255, 255, 255, 21, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 255, 255, 24, 40, 27, 51,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 4, 4, 255, 255, 255, 21, 255, 255, 4, 4, 255, 255, 4, 4, 255, 255, 255, 255, 255, 255, 6, 6,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 21, 255, 255, 255, 21, 9, 9, 12, 20, 255, 255, 255, 255, 255, 255, 6, 6,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255
+  ];
+  const GROUP_CLOCKS3: u8[1024] = [
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 255, 255,
+    255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 5, 13,
+    255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 8, 255, 255, 255, 255, 255,
+    255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 8, 10, 255, 255, 5, 13,
+    255, 255, 0, 255, 255, 255, 0, 255, 8, 255, 2, 255, 8, 255, 2, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255,
+    255, 255, 0, 0, 255, 255, 0, 0, 8, 8, 255, 0, 8, 8, 255, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 8, 0, 255, 255, 0, 0,
+    255, 255, 2, 255, 255, 255, 2, 255, 3, 255, 3, 255, 3, 255, 3, 255, 255, 255, 2, 255, 255, 255, 2, 255, 255, 255, 2, 255, 255, 255, 2, 255,
+    255, 255, 2, 17, 255, 255, 2, 17, 3, 3, 3, 16, 3, 3, 3, 16, 255, 255, 2, 17, 255, 255, 2, 17, 255, 255, 2, 17, 255, 255, 2, 17,
+    255, 255, 0, 255, 255, 255, 0, 255, 8, 255, 3, 255, 8, 255, 3, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255,
+    255, 255, 8, 0, 255, 255, 8, 0, 8, 8, 255, 0, 8, 8, 255, 0, 255, 255, 0, 0, 255, 255, 8, 0, 255, 255, 8, 0, 255, 255, 8, 0,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2, 255, 255, 255, 2, 255, 17, 255, 20, 255, 16, 255, 19, 255, 15, 255, 16, 255, 20, 255, 20, 255,
+    255, 255, 5, 13, 255, 255, 5, 13, 255, 255, 2, 8, 255, 255, 2, 8, 25, 41, 28, 52, 24, 40, 27, 51, 23, 39, 24, 48, 28, 44, 29, 51,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 6, 14, 255, 255, 9, 16, 255, 255, 9, 16, 255, 255, 9, 16,
+    255, 255, 2, 255, 255, 255, 2, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 2, 255, 255, 255, 2, 255, 7, 255, 2, 255, 255, 255, 22, 255, 3, 255, 255, 255, 255, 255, 19, 255, 1, 255, 2, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255
+  ];
+
+  // The clocks that the EU takes, at least, to run the instruction just decoded, as it begins (generation 4: those of
+  // clocks4()): what depends on the operands (a jump taken, the elements of a repeated string instruction) cost()
+  // adds as it runs.
+  fn clocks() -> u24 {
+    if GEN >= 4 {
+      return clocks4();
+    }
+    let m: u1 = has_modrm(op) == 1 && md() != 3;
+    let g: u5 = group_of();
+    let t: u8 = g != 0 ? GROUP_CLOCKS3[cat(g, fld(), m, o32)] : OP_CLOCKS3[cat(ext, op, m, o32)];
+    return t != 0xFF ? zext(t, 24) : listed_clocks();
+  }
+
+  // The opcodes whose operation is the ModR/M byte's reg field, numbered from 1 (0: another opcode).
+  fn group_of() -> u5 {
+    if ext == 1 {
+      return op == 0x00 ? 14 : (op == 0x01 ? 15 : (op == 0xBA ? 16 : 0));
+    }
+    if op >= 0x80 && op <= 0x83 { return 1 + zext(op[1:0], 5); }
+    if op == 0xC0 || op == 0xC1 { return 5 + zext(op[0], 5); }
+    if op >= 0xD0 && op <= 0xD3 { return 7 + zext(op[1:0], 5); }
+    if op == 0xF6 || op == 0xF7 { return 11 + zext(op[0], 5); }
+    if op == 0xFE || op == 0xFF { return 17 + zext(op[0], 5); }
+    return 0;
+  }
+
+  // Generation 3's clocks of a form that the tables do not give: counts near the 80386 Programmer's Reference Manual's
+  // (1986), which no evidence here checks.
+  fn listed_clocks() -> u24 {
+    let m: u1 = md() != 3;
+    let o: u8 = op;
+    if ext == 1 {
+      if o >= 0x80 && o <= 0x8F { return 3; }
+      if o >= 0x90 && o <= 0x9F { return m == 1 ? 5 : 4; }
+      if o == 0xA0 || o == 0xA8 { return 2; }
+      if o == 0xA1 || o == 0xA9 { return 7; }
+      if o == 0xA3 { return m == 1 ? 12 : 3; }
+      if o == 0xAB || o == 0xB3 || o == 0xBB { return m == 1 ? 13 : 6; }
+      if o == 0xBA { return m == 1 ? (fld() == 4 ? 6 : 8) : (fld() == 4 ? 3 : 6); }
+      if o == 0xA4 || o == 0xAC || o == 0xA5 || o == 0xAD { return m == 1 ? 7 : 3; }
+      if o == 0xAF { return m == 1 ? 12 : 9; }
+      if o == 0xB2 || o == 0xB4 || o == 0xB5 { return 7; }
+      if o == 0xB6 || o == 0xB7 || o == 0xBE || o == 0xBF { return m == 1 ? 6 : 3; }
+      if o == 0xBC || o == 0xBD { return m == 1 ? 13 : 10; }
+      return 2;
+    }
+    if o < 0x40 && o[2] == 0 {
+      if o[5:3] == 7 { return m == 1 ? (o[1] == 1 ? 6 : 5) : 2; }
+      return m == 1 ? (o[1] == 1 ? 6 : 7) : 2;
+    }
+    if o < 0x40 && o[2:1] == 2 { return 2; }
+    if o < 0x40 && (o[2:0] == 6 || o[2:0] == 7) && o != 0x0F {
+      if o[3:0] == 7 || o[3:0] == 15 { return o[5] == 1 ? 4 : 7; }
+      return 2;
+    }
+    if o >= 0x40 && o <= 0x4F { return 2; }
+    if o >= 0x50 && o <= 0x57 { return 2; }
+    if o >= 0x58 && o <= 0x5F { return 4; }
+    if o == 0x60 { return 18; }
+    if o == 0x61 { return 24; }
+    if o == 0x62 { return 10; }
+    if o == 0x68 || o == 0x6A { return 2; }
+    if o == 0x69 || o == 0x6B { return m == 1 ? 12 : 9; }
+    if o >= 0x70 && o <= 0x7F { return 3; }
+    if o >= 0x80 && o <= 0x83 {
+      if fld() == 7 { return m == 1 ? 5 : 2; }
+      return m == 1 ? 7 : 2;
+    }
+    if o == 0x84 || o == 0x85 { return m == 1 ? 5 : 2; }
+    if o == 0x86 || o == 0x87 { return m == 1 ? 5 : 3; }
+    if o == 0x88 || o == 0x89 { return 2; }
+    if o == 0x8A || o == 0x8B { return m == 1 ? 4 : 2; }
+    if o == 0x8C { return 2; }
+    if o == 0x8D { return 2; }
+    if o == 0x8E { return m == 1 ? 5 : 2; }
+    if o == 0x8F { return 5; }
+    if o == 0x90 { return 3; }
+    if o >= 0x91 && o <= 0x97 { return 3; }
+    if o == 0x98 { return 3; }
+    if o == 0x99 { return 2; }
+    if o == 0x9A { return 17; }
+    if o == 0x9B { return 6; }
+    if o == 0x9C { return 4; }
+    if o == 0x9D { return 5; }
+    if o == 0x9E { return 3; }
+    if o == 0x9F { return 2; }
+    if o == 0xA0 || o == 0xA1 { return 4; }
+    if o == 0xA2 || o == 0xA3 { return 2; }
+    if o == 0xA8 || o == 0xA9 { return 2; }
+    if o >= 0xA4 && o <= 0xAF {
+      let k: u3 = o[3:1];
+      return k == 2 ? 7 : (k == 3 ? 10 : (k == 5 ? 4 : (k == 6 ? 5 : 7)));
+    }
+    if o >= 0x6C && o <= 0x6F { return o <= 0x6D ? 15 : 14; }
+    if o >= 0xB0 && o <= 0xBF { return 2; }
+    if o == 0xC0 || o == 0xC1 || (o >= 0xD0 && o <= 0xD3) {
+      return fld() == 2 || fld() == 3 ? (m == 1 ? 10 : 9) : (m == 1 ? 7 : 3);
+    }
+    if o == 0xC2 || o == 0xC3 { return 10; }
+    if o == 0xC4 || o == 0xC5 { return 7; }
+    if o == 0xC6 || o == 0xC7 { return 2; }
+    if o == 0xC8 { return 10; }
+    if o == 0xC9 { return 4; }
+    if o == 0xCA || o == 0xCB { return 18; }
+    if o == 0xCC { return 33; }
+    if o == 0xCD { return 37; }
+    if o == 0xCE { return 3; }
+    if o == 0xCF { return 22; }
+    if o == 0xD4 { return 17; }
+    if o == 0xD5 { return 19; }
+    if o == 0xD6 { return 2; }
+    if o == 0xD7 { return 5; }
+    if o >= 0xE0 && o <= 0xE2 { return 11; }
+    if o == 0xE3 { return 5; }
+    if o == 0xE4 || o == 0xE5 { return 12; }
+    if o == 0xE6 || o == 0xE7 { return 10; }
+    if o == 0xE8 { return 7; }
+    if o == 0xE9 || o == 0xEB { return 7; }
+    if o == 0xEA { return 12; }
+    if o == 0xEC || o == 0xED { return 13; }
+    if o == 0xEE || o == 0xEF { return 11; }
+    if o == 0xF4 { return HALT_CLOCKS; }
+    if o == 0xF5 || o == 0xF8 || o == 0xF9 || o == 0xFC || o == 0xFD { return 2; }
+    if o == 0xFA || o == 0xFB { return 3; }
+    if o == 0xF6 || o == 0xF7 {
+      let g: u3 = fld();
+      if g <= 1 { return m == 1 ? 5 : 2; }
+      if g <= 3 { return m == 1 ? 6 : 2; }
+      if g <= 5 { return m == 1 ? 12 : 9; }
+      let n: u24 = o == 0xF6 ? 14 : (o32 == 1 ? 38 : 22);
+      return (g == 7 ? n + 5 : n) + (m == 1 ? 3 : 0);
+    }
+    if o == 0xFE || o == 0xFF {
+      let g: u3 = fld();
+      if g <= 1 { return m == 1 ? 6 : 2; }
+      if g == 2 { return m == 1 ? 10 : 7; }
+      if g == 3 { return 22; }
+      if g == 4 { return m == 1 ? 10 : 7; }
+      if g == 5 { return 12; }
+      return 5;
+    }
+    return 2;
+  }
+
+  // Whether the instruction just decoded may access memory or a port: all but those that only read and write registers.
+  fn may_access() -> u1 {
+    if st > 1 {
+      return 1;
+    }
+    if has_modrm(op) == 1 {
+      return md() != 3 || (ext == 1 && op <= 0x03) ||
+        (ext == 0 && (op == 0x8E || op == 0x8F || (op == 0xFF && fld() >= 2) || op == 0x62 || op == 0xC4 || op == 0xC5));
+    }
+    if ext == 1 {
+      return op == 0xA0 || op == 0xA1 || op == 0xA8 || op == 0xA9;
+    }
+    return !((op >= 0x40 && op <= 0x4F) || (op >= 0x90 && op <= 0x99) || (op >= 0xB0 && op <= 0xBF) || op == 0x9E ||
+      op == 0x9F || op == 0xF5 || (op >= 0xF8 && op <= 0xFD) || (op < 0x40 && op[2:1] == 2) || op == 0x27 ||
+      op == 0x2F || op == 0x37 || op == 0x3F ||
+      op == 0xA8 || op == 0xA9 || op == 0xD4 || op == 0xD5 || op == 0xD6 || (op >= 0x70 && op <= 0x7F) || op == 0xEB ||
+      op == 0xE9 || (op >= 0xE0 && op <= 0xE3) || op == 0xF4);
+  }
+
+  // Generation 4: the clocks of the Intel i486 Processor Programmer's Reference Manual (1990), chapter 26, in real
+  // mode, with the operands in the cache: of a register operand, or of a memory operand (the manual's "reg/mem").
+  // A jump's clocks when taken are taken_clocks() more than when not; a repeated string instruction's are its
+  // rep_clocks() and per_element() for each element; an interrupt's are INT_CLOCKS more. Where the manual gives a
+  // range (a multiplication, RCL and RCR by more than 1, BSF and BSR), this is its low end.
+  fn clocks4() -> u24 {
+    let m: u1 = has_modrm(op) == 1 && md() != 3;
+    let g: u3 = fld();
+    let o: u8 = op;
+    if ext == 1 {
+      if o >= 0x80 && o <= 0x8F { return 1; }
+      if o >= 0x90 && o <= 0x9F { return m == 1 ? 3 : 4; }
+      if o == 0xA0 || o == 0xA8 || o == 0xA1 || o == 0xA9 { return 3; }
+      if o == 0xA3 { return m == 1 ? 8 : 3; }
+      if o == 0xAB || o == 0xB3 || o == 0xBB { return m == 1 ? 13 : 6; }
+      if o == 0xBA { return g == 4 ? 3 : (m == 1 ? 8 : 6); }
+      if o == 0xA4 || o == 0xAC { return m == 1 ? 3 : 2; }
+      if o == 0xA5 || o == 0xAD { return m == 1 ? 4 : 3; }
+      if o == 0xAF { return 13; }
+      if o == 0xB2 || o == 0xB4 || o == 0xB5 { return 6; }
+      if o == 0xB6 || o == 0xB7 || o == 0xBE || o == 0xBF { return 3; }
+      if o == 0xBC || o == 0xBD { return m == 1 ? 7 : 6; }
+      if o == 0xC0 || o == 0xC1 { return m == 1 ? 4 : 3; }
+      if o == 0xB0 || o == 0xB1 { return m == 1 ? 7 : 6; }
+      if o >= 0xC8 { return 1; }
+      if o == 0x20 { return 4; }
+      if o == 0x22 { return modrm[5:3] == 0 ? 16 : 4; }
+      if o == 0x06 { return 7; }
+      if o == 0x08 { return 4; }
+      if o == 0x09 { return 5; }
+      if o == 0x01 && g == 7 { return 12; }
+      return 11;
+    }
+    if o < 0x40 && o[2] == 0 { return m == 0 ? 1 : (o[1] == 1 || o[5:3] == 7 ? 2 : 3); }
+    if o < 0x40 && o[2:1] == 2 { return 1; }
+    if o < 0x40 && (o[2:0] == 6 || o[2:0] == 7) {
+      if o == 0x27 || o == 0x2F { return 2; }
+      return 3;
+    }
+    if o <= 0x4F { return 1; }
+    if o <= 0x57 { return 1; }
+    if o <= 0x5F { return 4; }
+    if o == 0x60 { return 11; }
+    if o == 0x61 { return 9; }
+    if o == 0x62 { return 7; }
+    if o == 0x68 || o == 0x6A { return 1; }
+    if o == 0x69 || o == 0x6B { return 13; }
+    if o >= 0x6C && o <= 0x6F { return rep != 0 ? (o <= 0x6D ? 16 : 17) : 17; }
+    if o <= 0x7F { return 1; }
+    if o <= 0x83 { return m == 0 ? 1 : (g == 7 ? 2 : 3); }
+    if o == 0x84 || o == 0x85 { return m == 1 ? 2 : 1; }
+    if o == 0x86 || o == 0x87 { return m == 1 ? 5 : 3; }
+    if o <= 0x8B { return 1; }
+    if o == 0x8C || o == 0x8E { return 3; }
+    if o == 0x8D { return 1; }
+    if o == 0x8F { return 6; }
+    if o == 0x90 { return 1; }
+    if o <= 0x97 { return 3; }
+    if o == 0x98 || o == 0x99 { return 3; }
+    if o == 0x9A { return 18; }
+    if o == 0x9B { return 1; }
+    if o == 0x9C { return 4; }
+    if o == 0x9D { return 9; }
+    if o == 0x9E { return 2; }
+    if o == 0x9F { return 3; }
+    if o <= 0xA3 { return 1; }
+    if o == 0xA8 || o == 0xA9 { return 1; }
+    if o <= 0xAF {
+      if rep != 0 { return o <= 0xA5 ? 12 : 7; }
+      let k: u3 = o[3:1];
+      return k == 2 ? 7 : (k == 3 ? 8 : (k == 7 ? 6 : 5));
+    }
+    if o <= 0xBF { return 1; }
+    if o == 0xC0 || o == 0xC1 || (o >= 0xD0 && o <= 0xD3) {
+      let by_one: u1 = o == 0xD0 || o == 0xD1;
+      if g == 2 || g == 3 { return by_one == 1 ? (m == 1 ? 4 : 3) : (m == 1 ? 9 : 8); }
+      return m == 1 ? 4 : (o <= 0xC1 ? 2 : 3);
+    }
+    if o == 0xC2 || o == 0xC3 { return 5; }
+    if o == 0xC4 || o == 0xC5 { return 6; }
+    if o == 0xC6 || o == 0xC7 { return 1; }
+    if o == 0xC8 { return imm[20:16] == 0 ? 14 : 17 + (imm[20:16] == 1 ? 0 : 3 * zext(imm[20:16], 24)); }
+    if o == 0xC9 { return 5; }
+    if o == 0xCA { return 14; }
+    if o == 0xCB { return 13; }
+    if o == 0xCC { return 0; }
+    if o == 0xCD { return 4; }
+    if o == 0xCE { return 3; }
+    if o == 0xCF { return 15; }
+    if o == 0xD4 { return 15; }
+    if o == 0xD5 { return 14; }
+    if o == 0xD7 { return 4; }
+    if o >= 0xE0 && o <= 0xE2 { return 6; }
+    if o == 0xE3 { return 5; }
+    if o == 0xE4 || o == 0xE5 || o == 0xEC || o == 0xED { return 14; }
+    if o == 0xE6 || o == 0xE7 || o == 0xEE || o == 0xEF { return 16; }
+    if o == 0xE8 || o == 0xE9 || o == 0xEB { return 3; }
+    if o == 0xEA { return 17; }
+    if o == 0xF4 { return HALT_CLOCKS; }
+    if o == 0xF5 || o == 0xF8 || o == 0xF9 || o == 0xFC || o == 0xFD { return 2; }
+    if o == 0xFA || o == 0xFB { return 5; }
+    if o == 0xF6 || o == 0xF7 {
+      if g <= 1 { return m == 1 ? 2 : 1; }
+      if g <= 3 { return m == 1 ? 3 : 1; }
+      if g <= 5 { return 13; }
+      let d: u24 = o == 0xF6 ? 16 : (o32 == 1 ? 40 : 24);
+      return (g == 7 ? d + 3 : d) + (g == 7 && m == 1 ? 1 : 0);
+    }
+    if o == 0xFE || o == 0xFF {
+      if g <= 1 { return m == 1 ? 3 : 1; }
+      if g == 2 || g == 4 { return 5; }
+      if g == 3 { return 17; }
+      if g == 5 { return 13; }
+      return 4;
+    }
+    return 1;
+  }
+
+  // Generation 4: the clocks that a jump taken adds to the clocks of its instruction when not taken.
+  fn taken_clocks() -> u24 {
+    if GEN < 4 {
+      return JUMP_CLOCKS;
+    }
+    if (ext == 1 && op >= 0x80 && op <= 0x8F) || (ext == 0 && op >= 0x70 && op <= 0x7F) { return 2; }
+    if ext == 0 && op == 0xE2 { return 1; }
+    if ext == 0 && (op == 0xE0 || op == 0xE1 || op == 0xE3) { return 3; }
+    return 0;
+  }
+
+  // The clocks that each element of a repeated string instruction adds (generation 4: the manual's).
+  fn per_element() -> u24 {
+    let ins: u1 = op == 0x6C || op == 0x6D;
+    let outs: u1 = op == 0x6E || op == 0x6F;
+    let k: u3 = op[3:1];
+    if GEN >= 4 {
+      return ins == 1 ? 8 : (outs == 1 ? 5 : (k == 2 ? 3 : (k == 3 ? 7 : (k == 7 ? 5 : 4))));
+    }
+    return ins == 1 ? 6 : (outs == 1 ? 5 : (k == 2 ? 4 : (k == 3 ? 9 : (k == 7 ? 8 : (k == 5 ? 5 : 6)))));
+  }
+
+  // Adds n to the clocks that the instruction being run takes at least.
+  proc cost(n: u24) {
+    if GEN >= 3 {
+      ebud = ebud + n;
+    }
+  }
+
   proc exec() {
     if st == FINISH {
       finish();
@@ -5764,8 +6429,10 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       // HLT: in protected mode, only at privilege level 0.
       if pm() == 1 && cpl != 0 {
         fault(13);
-      } else {
+      } else if GEN < 3 || (eclk + 1 >= ebud && rq == 0 && bc_on == 0 && bdone == 0) {
         es = HALTED;
+        eclk = 0;
+        ebud = 0;
       }
     } else if op == 0xF5 {
       set_flags(flags ^ 0x0001);
@@ -5902,7 +6569,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         if cnt == 8 {
           finish();
         } else {
-          st = 1;
+          popn(n, 2);
         }
       }
     } else if op == 0x62 {
@@ -6051,6 +6718,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     pf = RESET_IP;
     pf_ok = 0;
     bt = 0;
+    bdone = 0;
+    bc_on = 0;
     rq = 0;
     es = OPCODE;
     st = 0;
@@ -6067,6 +6736,17 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     inhibit = 0;
     nmi_pending = 0;
     nmi_last = nmi;
+    eclk = 0;
+    ebud = 0;
+    eu_wait = 0;
+    cbn = 0;
+    cbuf = 0;
+    dcred = 0;
+    ea2 = 0;
+    rq_lat = 0;
+    rq_x = 0;
+    eu_lead = 0;
+    acc_k = CODE;
     finit();
   }
 
@@ -6083,11 +6763,57 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     if es == HALTED && shutdown == 0 && (nmi_pending == 1 || (intr == 1 && flags[9] == 1)) {
       es = OPCODE;
     }
+    let owed: u1 = GEN >= 3 && eu_wait != 0;
+    if owed == 1 {
+      eu_wait = eu_wait - 1;
+    }
+    // Generation 3: the components that the decoder decoded ahead of the EU, taken without a clock of their own; on
+    // generation 4, also every component of an instruction after its opcode (the 80486 decodes an instruction in a
+    // clock, and a prefix in a clock of its own).
+    if GEN >= 3 {
+      for k: u3 in 0..DECODE_LOOP {
+        let rest: u1 = GEN >= 4 && (es == MODRM || es == SIB || es == DISP || es == IMM);
+        if (dcred != 0 || rest == 1) && qn != 0 && es != EXEC && es != WAITBUS && es != HALTED {
+          if rest == 0 {
+            dcred = dcred - 1;
+          }
+          decode();
+        }
+      }
+    }
     if es == EXEC {
-      exec();
-    } else if es != WAITBUS && es != HALTED {
+      // Generation 3: an instruction that may access memory, and a step that instructions share (an interrupt, a
+      // fault, the load of a segment register), begin once the BIU has started a write left to it.
+      if owed == 0 && !(GEN >= 3 && rq == 1 && (st >= IOP0 || (eclk == 0 && may_access() == 1))) {
+        if GEN >= 3 && eclk == 0 {
+          let c: u24 = clocks();
+          bud0 = c;
+          ebud = c > zext(eu_lead, 24) ? c - zext(eu_lead, 24) : 0;
+          eu_lead = 0;
+        }
+        exec();
+        if GEN >= 3 {
+          if es != OPCODE && es != HALTED {
+            eclk = eclk + 1;
+          }
+          if qn != 0 && dcred < DECODE_AHEAD {
+            dcred = dcred + 1;
+          }
+        }
+      }
+    } else if es == WAITBUS {
+      if GEN >= 3 {
+        eclk = eclk + 1;
+        if qn != 0 && dcred < DECODE_AHEAD {
+          dcred = dcred + 1;
+        }
+      }
+    } else if es != HALTED {
       decode();
     }
     biu();
+    if GEN >= 3 && rq_lat != 0 {
+      rq_lat = rq_lat - 1;
+    }
   }
 }

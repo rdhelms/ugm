@@ -27,7 +27,7 @@
     {
       "id": "real-mode-bus-matches-singlesteptests",
       "subject": "i386",
-      "statement": "The 80386 on the 80386EX's 16-bit bus (machines/i386's i386ex), run on the WebAssembly tier as the claim real-mode-files-match-singlesteptests runs it, makes the memory and I/O cycles that the SingleStepTests 80386 corpus records for every case of 939 of its 941 real-mode files (v1_ex_real_mode), less the one case that the publisher's revocation list names: the same cycles in the same order, each with the same kind (memory or I/O, read or write), the same address of the bus's low lane (A23-A1), the same byte enables (BHE# and BLE#), the same number of clocks of T2 (one, with no wait state: the bench gives READY in every T2), and for a write the same bytes on its enabled lanes (the two bytes of the flags that an exception pushed compared under the file's mask of undefined flags, as the registers are). Of 1,758,699 cases, 1,758,690 match. So it shows, as the 80386EX's bus gives them, how an access is divided into cycles of the 16-bit bus and in which order: an access that crosses a boundary of 4 bytes in two pieces, the bytes past the boundary first, each piece in cycles of ascending addresses; a byte, or a word at an odd address, with one byte enable. The 2 files that do not pass are those of IDIV r/m8 (F6h /7, with and without 67h) that the registers claim names, in whose 9 failing cases this description takes a divide error where the 80386 does not. Not compared: code fetches (their number and timing follow the queue, which the corpus says it does not exercise), the halt cycle, and the clocks of an instruction (this description's are not the 80386's). The 80386DX's 32-bit bus, its BS16#, READY#, and the 80486's BS8# and BS16# are checked against the rules of Intel's documents by test/x86-bus.test.ts, not against a recording. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "statement": "The 80386 on the 80386EX's 16-bit bus (machines/i386's i386ex), run on the WebAssembly tier as the claim real-mode-files-match-singlesteptests runs it, makes the memory and I/O cycles that the SingleStepTests 80386 corpus records for every case of 939 of its 941 real-mode files (v1_ex_real_mode), less the one case that the publisher's revocation list names: the same cycles in the same order, each with the same kind (memory or I/O, read or write), the same address of the bus's low lane (A23-A1), the same byte enables (BHE# and BLE#), the same number of clocks of T2 (one, with no wait state: the bench gives READY in every T2), and for a write the same bytes on its enabled lanes (the two bytes of the flags that an exception pushed compared under the file's mask of undefined flags, as the registers are). Of 1,758,699 cases, 1,758,690 match. So it shows, as the 80386EX's bus gives them, how an access is divided into cycles of the 16-bit bus and in which order: an access that crosses a boundary of 4 bytes in two pieces, the bytes past the boundary first, each piece in cycles of ascending addresses; a byte, or a word at an odd address, with one byte enable. The 2 files that do not pass are those of IDIV r/m8 (F6h /7, with and without 67h) that the registers claim names, in whose 9 failing cases this description takes a divide error where the 80386 does not. Not compared here: code fetches (their number and timing follow the queue, which the corpus says it does not exercise), the halt cycle, and the clocks in which the cycles begin, which the claims real-mode-halt-clock-matches-singlesteptests and real-mode-cycle-clocks-match-singlesteptests compare. The 80386DX's 32-bit bus, its BS16#, READY#, and the 80486's BS8# and BS16# are checked against the rules of Intel's documents by test/x86-bus.test.ts, not against a recording. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "SingleStepTests 80386 (v1, real mode)",
@@ -44,6 +44,50 @@
         "unit": "file",
         "total": 941,
         "passing": 939
+      }
+    },
+    {
+      "id": "real-mode-halt-clock-matches-singlesteptests",
+      "subject": "i386",
+      "statement": "The 80386 on the 80386EX's 16-bit bus (machines/i386's i386ex), run on the WebAssembly tier as the claim real-mode-files-match-singlesteptests runs it, halts after the instruction and the HLT that follows it in the clock in which the SingleStepTests 80386 corpus records the T1 of its halt cycle, counted from the T1 of the first code fetch after the jump that begins the case, for every case of 113 of the corpus's 941 real-mode files (v1_ex_real_mode), less the one case that the publisher's revocation list names; of its 1,758,699 cases, 603,922 halt in that clock. That clock is the only mark of an instruction's end that the corpus has (it has no queue status), so it holds every clock of the instruction, of the HLT, and of the queue's filling after the jump: it shows the description's generation 3 timing whole, the queue's doubleword fetches, the decoding of an instruction's components, the instruction's clocks, its address pipeline and its writes left to the bus (machines/x86). The counts of the forms of instructions (machines/x86's OP_CLOCKS3 and GROUP_CLOCKS3) were chosen from this corpus, each the one that places the halt of the most cases of its form, so this claim shows how far one count for each form, with the description's general rules, places every case of the form; it is not a test of counts taken from elsewhere. Not proved: the cases of the 828 files that do not pass, among which the cases of one form halt in different clocks where the operand's alignment changes its bus cycles, where an exception is taken (the interrupt sequence's clocks, INT_CLOCKS, are one count for every case), and where a repeated string instruction's elements vary; the clocks of the 80386DX, whose IN, OUT, HLT and MOV to CR0 the corpus's README says take up to four clocks fewer than the 80386EX's; protected mode's instructions, which the corpus does not have. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 80386 (v1, real mode)",
+        "url": "https://github.com/SingleStepTests/80386",
+        "revision": "96d4dca7dca4111928391204e0bec7b15ebae757",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/SingleStepTests/80386/blob/96d4dca7dca4111928391204e0bec7b15ebae757/README.md"
+        }
+      },
+      "check": "i386-singlesteptests-clocks",
+      "expect": {
+        "unit": "file",
+        "total": 941,
+        "passing": 113
+      }
+    },
+    {
+      "id": "real-mode-cycle-clocks-match-singlesteptests",
+      "subject": "i386",
+      "statement": "The 80386 on the 80386EX's 16-bit bus (machines/i386's i386ex), run on the WebAssembly tier as the claim real-mode-files-match-singlesteptests runs it, halts in the clock that the claim real-mode-halt-clock-matches-singlesteptests compares, and begins each memory and I/O cycle (in the order that the claim real-mode-bus-matches-singlesteptests compares) in the clock in which the SingleStepTests 80386 corpus records its T1, for every case of 109 of the corpus's 941 real-mode files (v1_ex_real_mode), less the one case that the publisher's revocation list names; of its 1,758,699 cases, 530,376 do. It shows where in an instruction's clocks the description's generation 3 makes its accesses: the clocks from the EU's asking for an access to its first cycle, the clocks in which the bus is idle before it, and how the execution of an instruction overlaps its bus cycles and the queue's code fetches. The clocks in which code fetches begin are not compared (the corpus's README says that it does not exercise the queue). The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 80386 (v1, real mode)",
+        "url": "https://github.com/SingleStepTests/80386",
+        "revision": "96d4dca7dca4111928391204e0bec7b15ebae757",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/SingleStepTests/80386/blob/96d4dca7dca4111928391204e0bec7b15ebae757/README.md"
+        }
+      },
+      "check": "i386-singlesteptests-cycle-clocks",
+      "expect": {
+        "unit": "file",
+        "total": 941,
+        "passing": 109
       }
     },
     {

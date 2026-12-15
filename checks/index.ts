@@ -26,7 +26,7 @@ import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-te
 import { i8088SingleStep } from './i8088-singlestep.ts';
 import { x87Host } from './x87-host.ts';
 import { x87Trans } from './x87-trans.ts';
-import { i386SingleStep, i386SingleStepBus } from './i386-singlestep.ts';
+import { i386SingleStep, i386SingleStepBus, i386SingleStepClocks, i386SingleStepCycleClocks } from './i386-singlestep.ts';
 import { i386Test386 } from './i386-test386.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmWasm } from './ym3812-ymfm.ts';
 import { ym2151YmfmWasm } from './ym2151-ymfm.ts';
@@ -98,6 +98,8 @@ export const CHECKS: Check[] = [
   i8088SingleStep,
   i386SingleStep,
   i386SingleStepBus,
+  i386SingleStepClocks,
+  i386SingleStepCycleClocks,
   i386Test386,
   x87Host,
   x87Trans,

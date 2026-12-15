@@ -56,8 +56,9 @@ export type DosProgram = { id: string; file: OwnFile; mode: number };
 // Each runs without the engine's folder of assets (pictures, sounds and music), which its build puts beside it, and
 // goes on without the files it would read there, as it does wherever one is missing: with them, the demos that read
 // pictures convert each picture's pixels to the palette before their first frame, which on this PC takes longer than
-// RUN_SECONDS of its time (VGA2D's first frame came at 71 seconds): its processor's instructions take the x86 family
-// description's clocks, not an 80486's (about 2.9 million instructions a second in that conversion).
+// RUN_SECONDS of its time (VGA2D's first frame comes at 47 seconds): its 80486's instructions take Intel's counts, but
+// the x86 family description has no cache, so that each of their accesses and code fetches is a bus cycle (about 4.3
+// million instructions a second in that conversion, 4.4 clocks each).
 export const PROGRAMS: DosProgram[] = [
   { id: 'retrograde-vga2d', file: { name: 'VGA2D.EXE', bytes: 420988, sha256: '13e1604420cb171d252184a2636aa64a03d71dcc0a1e01e9f706f815674b362e' }, mode: 0x13 },
   { id: 'retrograde-cga2d', file: { name: 'CGA2D.EXE', bytes: 420988, sha256: 'b4a907e08f9ef030e4e41a0dd99e94d840f4897227fbaa529008bce449ab3ab7' }, mode: 0x04 },
