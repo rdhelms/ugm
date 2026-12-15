@@ -95,7 +95,7 @@ type Scope = {
   ret: number | null;
 };
 
-const WIDTHS = [1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 9, 12, 15, 16, 16, 17, 24, 30, 31, 31, 32, 32, 32, 33, 33, 40, 48, 53, 63, 64, 64, 65, 100];
+const WIDTHS = [1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 9, 12, 15, 16, 16, 17, 24, 30, 31, 31, 32, 32, 32, 33, 33, 40, 48, 53, 63, 64, 64, 65, 80, 100, 127, 128];
 const mask = (w: number): bigint => (1n << BigInt(w)) - 1n;
 const bitLength = (n: number): number => (n <= 1 ? 1 : Math.ceil(Math.log2(n)));
 

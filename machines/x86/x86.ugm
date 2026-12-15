@@ -6,9 +6,12 @@
 //               8088; 3, that of the 80386. Generations 1 (80186) and 2 (80286) are not described.
 //   ADDR        the bits of the address that the processor drives on `addr`.
 //   QUEUE_BITS  the processor's instruction queue holds 2^QUEUE_BITS bytes.
+//   FPU         the numeric coprocessor coupled to the processor: 0 none; 3 the 80387, with generation 3 (below, "the
+//               80387"). 1 (the 8087, with generation 0) and 2 (the 80287) are not described.
 //
 // Sources: the Intel 8086 Family User's Manual (October 1979) for the instruction set of generation 0, its flags and
-// its bus cycle; the Intel 80386 Programmer's Reference Manual (1986) for what generation 3 adds and changes. Where
+// its bus cycle; the Intel 80386 Programmer's Reference Manual (1986) for what generation 3 adds and changes; the
+// Intel 80387 Programmer's Reference Manual (1987) for the 80387; IEEE 754-1985 for its arithmetic. Where
 // they leave a detail open, the detail is that of the evidence that each model's claims compare this description with
 // (see each model's description).
 //
@@ -54,16 +57,19 @@
 // accessed and dirty bits, page faults with CR2, and a TLB; the system instructions (LGDT, LIDT, LLDT, LTR, SGDT,
 // SIDT, SLDT, STR, LMSW, SMSW, LAR, LSL, VERR, VERW, ARPL, CLTS, and MOV to and from the control, debug and test
 // registers); and CR0's TS and EM, by which WAIT and the escape instructions raise fault 7. A fault while a double
-// fault is delivered shuts the processor down (`shut`) until `reset`, which starts it as at power-on (power_on). Not
-// described yet: the coprocessor, the debug registers' breakpoints (they are held, and act on nothing), the T bit of a
+// fault is delivered shuts the processor down (`shut`) until `reset`, which starts it as at power-on (power_on). With
+// no coprocessor (FPU 0) an escape instruction that does not fault 7 does nothing, and reads no operand. Not
+// described yet: the debug registers' breakpoints (they are held, and act on nothing), the T bit of a
 // TSS, the limit of 15 bytes on an instruction's length, and the order of the 80386's own bus cycles.
 
-component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
+component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
   in din: u8;          // the byte that memory, a port or the interrupting device drives in T3 of a read
   in intr: u1;         // a maskable interrupt is requested (level)
   in nmi: u1;          // a rise is a non-maskable interrupt
   in hold: u1;         // another bus master asks for the bus
   in reset: u1;        // while 1 the processor is held in reset; as it falls, the processor starts as at power-on
+  in busy: u1;         // the processor's BUSY#: escape instructions and WAIT wait while it is 1
+  in error: u1;        // the processor's ERROR#: escape instructions that wait, and WAIT, fault 16 while it is 1
   out addr: u(ADDR);
   out data: u8;
   out rd: u1;
@@ -72,6 +78,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   out inta: u1;        // an interrupt acknowledge cycle (T2, T3)
   out hlda: u1;        // the bus is given to the master that asked with `hold`
   out shut: u1;        // the processor is shut down (generation 3's shutdown cycle, which a board decodes)
+  out ferr: u1;        // the coprocessor's ERROR#: an exception is pending whose mask is clear (its status word's ES)
   out access_bytes: u3; // the bytes of the access that the bus cycle shown is part of (1, 2 or 4; 1 for a code fetch)
   out access_byte: u3;  // which of them the cycle moves, from 0, in the order of their addresses
   out done: u1;
@@ -322,6 +329,24 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
   reg ss0_acc: u12;
   reg cpl0: u2;
 
+  // The 80387: its registers, physical register p holding sign and exponent in fexp[p] and significand in fsig[p];
+  // its control, status and tag words; the address of the last instruction that was not a control instruction
+  // (offset, selector) and its opcode (11 bits), and that of its memory operand.
+  mem fexp: u16[8];
+  mem fsig: u64[8];
+  reg fcw: u16 = 0x037F;
+  reg fsw: u16;
+  reg ftw: u16 = 0xFFFF;
+  reg fip: u32;
+  reg fcs: u16;
+  reg fop: u11;
+  reg fdp: u32;
+  reg fds: u16;
+  reg fbuf: u80;           // a memory operand moved, from its first byte at bit 0
+  reg fk: u6;              // its words (of 2 bytes) moved so far
+  reg fnw: u6;             // its words in all
+  reg fpend: u7;           // a store's C1 (bit 6) and exceptions, raised after its last word
+
   comb {
     addr = baddr;
     data = bdata;
@@ -333,6 +358,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     inta = active && bk == INTA;
     hlda = hold == 1 && bt == 0;
     shut = shutdown;
+    ferr = FPU != 0 && fsw[7] == 1;
     let own: u1 = wk == 0 && bk != CODE;
     access_bytes = own == 1 ? rq_n : 1;
     access_byte = own == 1 ? rq_i : 0;
@@ -1836,6 +1862,1577 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     }
   }
 
+  // ----- the 80387 coprocessor (FPU 3) -----------------------------------------------------------------------------
+
+  // Its registers hold values of the 80-bit extended real format: a sign (bit 79), a biased exponent of 15 bits
+  // (78-64, bias 16383) and a significand of 64 bits whose bit 63 is the integer bit. A value is (by its exponent e
+  // and its significand's integer bit j): a zero (e 0, all 0), a denormal (e 0, j 0: 0.f x 2^-16382), a pseudo-denormal
+  // (e 0, j 1: taken as the denormal of the same value), a normal (e 1 to 7FFEh, j 1), an infinity (e 7FFFh, f 0), a
+  // NaN (e 7FFFh, j 1, f not 0; quiet when bit 62 is set), or of a format the 80387 does not support (an unnormal: e
+  // 1 to 7FFEh and j 0; a pseudo-infinity or pseudo-NaN: e 7FFFh and j 0), which every operation takes as an invalid
+  // operand.
+  //
+  // Arithmetic gives the exact result rounded once: to 24, 53 or 64 bits of significand as the control word's
+  // precision control (bits 8-9: 0, 2, 3; 1 is taken as 3) asks for addition, subtraction, multiplication, division
+  // and the square root, and to 64 bits for every other operation; in the direction that its rounding control (bits
+  // 10-11) asks for: to nearest (ties to even), down, up, toward zero. A result is tiny when, so rounded with an
+  // exponent of unbounded range, it is below the smallest normal (tininess after rounding). With the underflow
+  // exception masked, a tiny result is made a denormal before it is rounded, and underflow is raised only when it is
+  // inexact; unmasked, underflow is raised by every tiny result, and one for a register is the normal result with
+  // 24576 added to its exponent. Overflow, masked, gives an infinity or the largest finite value of the precision,
+  // as the rounding control directs; unmasked, a result for a register is the normal result with 24576 taken from its
+  // exponent. A store to memory raises the same exceptions in the format stored, and with overflow or underflow
+  // unmasked writes nothing.
+  //
+  // The exceptions are those of the status word's bits 0-5: invalid operation (IE), denormal operand (DE), zero
+  // divide (ZE), overflow (OE), underflow (UE) and precision (PE); stack fault (SF, bit 6) comes with IE when an
+  // operation reads an empty register (C1 0) or pushes onto a full one (C1 1). An exception whose mask (the control
+  // word's bits 0-5) is set is answered by the response above, and the operation completes: an invalid operation's
+  // result is the indefinite (a quiet NaN of sign 1 and significand C000000000000000h), or a NaN operand made quiet
+  // (of two NaNs, the one of the larger significand, a quiet one before a signaling one). An unmasked IE, DE or ZE
+  // leaves the destination and the stack as they were, and raises only itself (not the result's OE, UE or PE); but a
+  // comparison still sets its condition codes, and a load from memory still loads after an unmasked DE. An unmasked
+  // OE or UE of a store raises only itself. Any flag raised while its mask is clear sets ES (bit 7) and B (bit 15),
+  // and `ferr` (the 80387's ERROR#) follows ES. C1 otherwise tells whether rounding raised the result's magnitude.
+  //
+  // DE is raised by an arithmetic operation, comparison or load with a denormal or pseudo-denormal operand (one of
+  // the 80-bit format as the register holds it, or a denormal of the 32-bit or 64-bit format in memory), except when
+  // another operand is a NaN or of an unsupported format, or the operation divides by zero; never by a store, nor
+  // by FLD of the 80-bit format. A signaling NaN loaded from memory for an arithmetic operation stays signaling into
+  // it. FPREM's and FPREM1's result with an infinite divisor, and FSCALE's by 0, is the operand, a pseudo-denormal
+  // taking its canonical encoding (the exponent 1); their remainder of an operand whose exponent is below the
+  // divisor's by 2 or more is the operand rounded (a tiny one with underflow unmasked is adjusted by 24576).
+  //
+  // Not described yet: the transcendental instructions (F2XM1, FYL2X, FPTAN, FPATAN, FYL2XP1, FSINCOS, FSIN, FCOS),
+  // which leave the coprocessor as it was but for the address and opcode they record.
+  //
+  // The coupling (the 80386's to its 80387): every escape instruction (D8h-DFh) first faults 7 when CR0's EM or TS is
+  // set (WAIT when TS and MP are); then waits while `busy` (the 80386's BUSY#) is 1; then, but for FNINIT, FNCLEX,
+  // FNSTENV, FNSAVE, FNSTCW, FNSTSW and FNENI, FNDISI, FNSETPM (and WAIT does too), faults 16 when `error` (the 80386's
+  // ERROR#) is 1. The 80387 takes no time of its own: each instruction completes before the next starts, and BUSY#
+  // and ERROR# reach the processor only through `busy` and `error`, which the board drives (an AT's board routes
+  // ERROR# to IRQ 13 and holds BUSY# until port F0h is written; machines/dos-pc). A memory operand moves 2 bytes at a
+  // time, from its lowest address up, through the processor's accesses (the faults of an access are the processor's);
+  // a store writes once every exception has been found, and its pop, flags and the instruction's other effects come
+  // after its last byte. Every instruction but the control instructions (FINIT, FCLEX, FLDCW, FSTCW, FSTSW, FSTENV,
+  // FLDENV, FSAVE, FRSTOR and FENI, FDISI, FSETPM) records its first byte's CS:EIP, its opcode (the low 3 bits of the
+  // first byte and the ModR/M byte), and a memory operand's selector and offset, which FSTENV and FSAVE store (in real
+  // mode as the linear address of 20 or 32 bits). FSTENV and FSAVE store the tag of each register that is not empty
+  // as its value gives it (0 valid, 1 zero, 2 special); FLDCW, FLDENV and FRSTOR set ES and B from the flags and
+  // masks they load. The control word keeps bits 0-5 and 8-12, and reads bit 6 as 1. The reserved halves of
+  // FSTENV's 32-bit formats are stored as FFFFh.
+
+  const F_IE: u6 = 0x01;
+  const F_DE: u6 = 0x02;
+  const F_ZE: u6 = 0x04;
+  const F_OE: u6 = 0x08;
+  const F_UE: u6 = 0x10;
+  const F_PE: u6 = 0x20;
+  const F_NONE: u6 = 0;
+  const QNAN_IND: u80 = 0xFFFFC000000000000000;
+  const FBIAS: u32 = 16383;
+  const ONE128: u128 = 1;
+  const SIG_ONE: u64 = 0x8000000000000000;
+
+  // The classes of a value.
+  const FC_ZERO: u3 = 0;
+  const FC_NORM: u3 = 1;
+  const FC_DEN: u3 = 2;
+  const FC_INF: u3 = 3;
+  const FC_QNAN: u3 = 4;
+  const FC_SNAN: u3 = 5;
+  const FC_UNS: u3 = 6;
+
+  fn fclass(x: u80) -> u3 {
+    let e: u15 = x[78:64];
+    let f: u63 = x[62:0];
+    if e == 0 {
+      return x[63] == 0 && f == 0 ? FC_ZERO : FC_DEN;
+    }
+    if x[63] == 0 {
+      return FC_UNS;
+    }
+    if e == 0x7FFF {
+      return f == 0 ? FC_INF : (f[62] == 1 ? FC_QNAN : FC_SNAN);
+    }
+    return FC_NORM;
+  }
+
+  fn fnan(c: u3) -> u1 {
+    return c == FC_QNAN || c == FC_SNAN;
+  }
+
+  fn clz64(x: u64) -> u7 {
+    var n: u7 = 0;
+    var v: u64 = x;
+    if v[63:32] == 0 { n = n + 32; v = v << 32; }
+    if v[63:48] == 0 { n = n + 16; v = v << 16; }
+    if v[63:56] == 0 { n = n + 8; v = v << 8; }
+    if v[63:60] == 0 { n = n + 4; v = v << 4; }
+    if v[63:62] == 0 { n = n + 2; v = v << 2; }
+    if v[63] == 0 { n = n + 1; }
+    return n;
+  }
+
+  fn clz128(x: u128) -> u8 {
+    if x[127:64] == 0 {
+      return 64 + zext(clz64(x[63:0]), 8);
+    }
+    return zext(clz64(x[127:64]), 8);
+  }
+
+  // x shifted right by d bits, with a 1 in bit 0 when any bit shifted out was 1.
+  fn shr_sticky(x: u128, d: u32) -> u128 {
+    if d >= 128 {
+      return x != 0 ? 1 : 0;
+    }
+    let lost: u128 = x & ((ONE128 << d) - 1);
+    return (x >> d) | (lost != 0 ? 1 : 0);
+  }
+
+  // A finite value that is not 0, as cat(sign, biased exponent (of 32 bits, two's complement: below 1 for a
+  // denormal), significand with bit 63 set).
+  fn funpack(x: u80) -> u97 {
+    let e: u15 = x[78:64];
+    let n: u7 = clz64(x[63:0]);
+    let e1: u32 = e == 0 ? 1 : zext(e, 32);
+    return cat(x[79], e1 - zext(n, 32), x[63:0] << n);
+  }
+
+  // Whether rounding raises the magnitude: by the rounding control rc, of a value of sign s whose bits rounded off
+  // are rem, of which `half` is the half of the last bit kept, whose value is odd.
+  fn fincr(rc: u2, s: u1, rem: u128, half: u128, odd: u1) -> u1 {
+    if rem == 0 {
+      return 0;
+    }
+    if rc == 0 {
+      return rem > half || (rem == half && odd == 1);
+    }
+    if rc == 1 {
+      return s;
+    }
+    if rc == 2 {
+      return ~s;
+    }
+    return 0;
+  }
+
+  // Rounds the value of sign s, (m / 2^127) x 2^(e - 16383) (m's bit 127 set), to pc's precision (0: 24 bits, 2: 53,
+  // else 64) by rounding control rc, into a format whose normal values have biased exponents emin to emax (in the
+  // extended format's bias): unmasked (um bit 1 overflow, bit 0 underflow) a tiny or huge result is adjusted by
+  // 24576 when `toreg` (the result is for a register). Returns cat(C1, PE, UE, OE, s, the biased exponent (of 32 bits: emin with bit 63 of the
+  // significand 0 for a denormal or a zero; 7FFFh for an infinity), the significand of 64 bits).
+  fn fround(s: u1, e: u32, m: u128, pc: u2, rc: u2, emin: u32, emax: u32, um: u2, toreg: u1) -> u101 {
+    let sh: u7 = pc == 0 ? 104 : (pc == 2 ? 75 : 64);
+    let lsb: u128 = ONE128 << sh;
+    let low: u128 = lsb - 1;
+    var tiny: u1 = slt(e, emin);
+    if tiny == 1 && e == emin - 1 && (m | low) == ~0 && fincr(rc, s, m & low, lsb >> 1, (m >> sh)[0]) == 1 {
+      tiny = 0;
+    }
+    var mm: u128 = m;
+    var ee: u32 = e;
+    if tiny == 1 && um[0] == 0 {
+      mm = shr_sticky(m, emin - e);
+      ee = emin;
+    }
+    let rem: u128 = mm & low;
+    let up: u1 = fincr(rc, s, rem, lsb >> 1, (mm >> sh)[0]);
+    var res: u128 = mm & ~low;
+    if up == 1 {
+      res = res + lsb;
+      if res == 0 {
+        res = ONE128 << 127;
+        ee = ee + 1;
+      }
+    }
+    var pe: u1 = rem != 0;
+    let ue: u1 = tiny == 1 && (pe == 1 || um[0] == 1);
+    var oe: u1 = 0;
+    var c1: u1 = up;
+    if tiny == 1 && um[0] == 1 && toreg == 1 {
+      ee = ee + 24576;
+    }
+    if sgt(ee, emax) {
+      oe = 1;
+      if um[1] == 1 {
+        if toreg == 1 {
+          ee = ee - 24576;
+        }
+      } else {
+        pe = 1;
+        if rc == 0 || (rc == 1 && s == 1) || (rc == 2 && s == 0) {
+          ee = 32767;
+          res = ONE128 << 127;
+          c1 = 1;
+        } else {
+          ee = emax;
+          res = ~low;
+          c1 = 0;
+        }
+      }
+    }
+    return cat(c1, pe, ue, oe, s, ee, res[127:64]);
+  }
+
+  // fround's value (bits 96-0) in the extended format.
+  fn fpack80(res: u97) -> u80 {
+    let e: u32 = res[95:64];
+    return cat(res[96], res[63] == 1 ? e[14:0] : 15'd0, res[63:0]);
+  }
+
+  // The masks of overflow (bit 1) and underflow (bit 0), as fround's um takes them: 1 when unmasked.
+  fn fum() -> u2 {
+    return cat(~fcw[3], ~fcw[4]);
+  }
+
+  // A result: cat(C1, exceptions (IE DE ZE OE UE PE, as bits 0-5), value).
+  fn fres(fl: u6, v: u80) -> u87 {
+    return cat(1'b0, fl, v);
+  }
+
+  // The value of sign s, (m / 2^127) x 2^(e - 16383), rounded for a register at the precision pc; with exceptions fl.
+  fn fround_reg(s: u1, e: u32, m: u128, pc: u2, fl: u6) -> u87 {
+    let res: u101 = fround(s, e, m, pc, fcw[11:10], 1, 32766, fum(), 1);
+    return cat(res[100], fl | cat(res[99], res[98], res[97], 3'b0), fpack80(res[96:0]));
+  }
+
+  // The precision control's precision, for the operations it applies to.
+  fn fpc() -> u2 {
+    return fcw[9:8];
+  }
+
+  // x with a pseudo-denormal given its canonical encoding (the exponent 1).
+  fn fcanon(x: u80) -> u80 {
+    return x[78:63] == 1 ? x | 0x00010000000000000000 : x;
+  }
+
+  // The quiet bit of a NaN x (0 for any other value).
+  fn fquiet(x: u80) -> u80 {
+    return fnan(fclass(x)) == 1 ? 0x00004000000000000000 : 0;
+  }
+
+  fn fzero(s: u1) -> u80 {
+    return cat(s, 79'd0);
+  }
+
+  fn finf(s: u1) -> u80 {
+    return cat(s, 15'h7FFF, SIG_ONE);
+  }
+
+  // The value of sign s and magnitude mag x 2^scale (mag not 0).
+  fn fscaled(s: u1, mag: u64, scale: u32) -> u80 {
+    let n: u7 = clz64(mag);
+    let e: u32 = FBIAS + 63 - zext(n, 32) + scale;
+    return cat(s, e[14:0], mag << n);
+  }
+
+  // The result of an operation with a NaN operand (a, b of classes ca, cb): of two NaNs the one of the larger
+  // significand (a quiet one before a signaling one; of equal ones, a's when their signs are equal or a's is 0), made
+  // quiet; IE when either is signaling.
+  fn fnan2(a: u80, b: u80, ca: u3, cb: u3) -> u87 {
+    let ie: u6 = ca == FC_SNAN || cb == FC_SNAN ? F_IE : F_NONE;
+    let quo: u80 = 0x00004000000000000000;
+    if fnan(ca) == 0 {
+      return fres(ie, b | quo);
+    }
+    if fnan(cb) == 0 {
+      return fres(ie, a | quo);
+    }
+    if ca == FC_SNAN && cb == FC_QNAN {
+      return fres(ie, b);
+    }
+    if ca == FC_QNAN && cb == FC_SNAN {
+      return fres(ie, a);
+    }
+    let ma: u63 = a[62:0] | 0x4000000000000000;
+    let mb: u63 = b[62:0] | 0x4000000000000000;
+    if ma > mb || (ma == mb && (a[79] == 0 || b[79] == 1)) {
+      return fres(ie, a | quo);
+    }
+    return fres(ie, b | quo);
+  }
+
+  // Addition (f 0), subtraction (1), multiplication (2) and division (3) of a by b, rounded for a register.
+  fn farith(f: u2, a: u80, b: u80) -> u87 {
+    let ca: u3 = fclass(a);
+    let cb: u3 = fclass(b);
+    if ca == FC_UNS || cb == FC_UNS {
+      return fres(F_IE, QNAN_IND);
+    }
+    if fnan(ca) == 1 || fnan(cb) == 1 {
+      return fnan2(a, b, ca, cb);
+    }
+    let de: u6 = ca == FC_DEN || cb == FC_DEN ? F_DE : F_NONE;
+    let sa: u1 = a[79];
+    let sb: u1 = f == 1 ? ~b[79] : b[79];
+    let ua: u97 = funpack(a);
+    let ub: u97 = funpack(b);
+    let xea: u32 = ua[95:64];
+    let xeb: u32 = ub[95:64];
+    if f <= 1 {
+      if ca == FC_INF && cb == FC_INF {
+        return sa == sb ? fres(de, finf(sa)) : fres(F_IE, QNAN_IND);
+      }
+      if ca == FC_INF {
+        return fres(de, finf(sa));
+      }
+      if cb == FC_INF {
+        return fres(de, finf(sb));
+      }
+      if ca == FC_ZERO && cb == FC_ZERO {
+        return fres(de, fzero(sa == sb ? sa : fcw[11:10] == 1));
+      }
+      if cb == FC_ZERO {
+        return fround_reg(sa, xea, zext(ua[63:0], 128) << 64, fpc(), de);
+      }
+      if ca == FC_ZERO {
+        return fround_reg(sb, xeb, zext(ub[63:0], 128) << 64, fpc(), de);
+      }
+      let bigb: u1 = slt(xea, xeb) || (xea == xeb && ub[63:0] > ua[63:0]);
+      let eh: u32 = bigb == 1 ? xeb : xea;
+      let el: u32 = bigb == 1 ? xea : xeb;
+      let sh: u1 = bigb == 1 ? sb : sa;
+      let mh: u128 = zext(bigb == 1 ? ub[63:0] : ua[63:0], 128) << 63;
+      let ml: u128 = shr_sticky(zext(bigb == 1 ? ua[63:0] : ub[63:0], 128) << 63, eh - el);
+      let m: u128 = sa == sb ? mh + ml : mh - ml;
+      if m == 0 {
+        return fres(de, fzero(fcw[11:10] == 1));
+      }
+      let n: u8 = clz128(m);
+      return fround_reg(sh, eh + 1 - zext(n, 32), m << n, fpc(), de);
+    }
+    let s: u1 = sa ^ sb;
+    if f == 2 {
+      if (ca == FC_INF && cb == FC_ZERO) || (ca == FC_ZERO && cb == FC_INF) {
+        return fres(F_IE, QNAN_IND);
+      }
+      if ca == FC_INF || cb == FC_INF {
+        return fres(de, finf(s));
+      }
+      if ca == FC_ZERO || cb == FC_ZERO {
+        return fres(de, fzero(s));
+      }
+      let p: u128 = zext(ua[63:0], 128) * zext(ub[63:0], 128);
+      let n: u8 = clz128(p);
+      return fround_reg(s, xea + xeb - FBIAS + 1 - zext(n, 32), p << n, fpc(), de);
+    }
+    if (ca == FC_INF && cb == FC_INF) || (ca == FC_ZERO && cb == FC_ZERO) {
+      return fres(F_IE, QNAN_IND);
+    }
+    if ca == FC_INF {
+      return fres(de, finf(s));
+    }
+    if cb == FC_INF {
+      return fres(de, fzero(s));
+    }
+    if cb == FC_ZERO {
+      return fres(F_ZE, finf(s));
+    }
+    if ca == FC_ZERO {
+      return fres(de, fzero(s));
+    }
+    let y: u128 = zext(ub[63:0], 128);
+    let x: u128 = zext(ua[63:0], 128) << 64;
+    let quo: u128 = x / y;
+    let res: u128 = x - quo * y;
+    let x2: u128 = res << 64;
+    let q2: u128 = x2 / y;
+    let r2: u128 = x2 - q2 * y;
+    if quo[64] == 1 {
+      let m: u128 = (quo << 63) | (q2 >> 1) | (q2[0] == 1 || r2 != 0 ? 1 : 0);
+      return fround_reg(s, xea - xeb + FBIAS, m, fpc(), de);
+    }
+    let m: u128 = (quo << 64) | q2 | (r2 != 0 ? 1 : 0);
+    return fround_reg(s, xea - xeb + FBIAS - 1, m, fpc(), de);
+  }
+
+  // The square root.
+  fn fsqrt(a: u80) -> u87 {
+    let c: u3 = fclass(a);
+    if c == FC_UNS || (a[79] == 1 && c != FC_ZERO && fnan(c) == 0) {
+      return fres(F_IE, QNAN_IND);
+    }
+    if fnan(c) == 1 {
+      return fnan2(a, a, c, c);
+    }
+    if c == FC_ZERO || c == FC_INF {
+      return fres(F_NONE, a);
+    }
+    let de: u6 = c == FC_DEN ? F_DE : F_NONE;
+    let u: u97 = funpack(a);
+    let e: u32 = u[95:64] - FBIAS;
+    // The radicand R / 2^64 x 2^k with k even, R of 65 or 66 bits; the root's 67 bits by pairs of R x 2^68's bits.
+    let odd: u1 = e[0];
+    let rad: u66 = zext(u[63:0], 66) << (odd == 1 ? 2'd2 : 2'd1);
+    let k: u32 = odd == 1 ? e - 1 : e;
+    var rem: u72 = 0;
+    var root: u72 = 0;
+    for i: u7 in 0..67 {
+      let at: u7 = 66 - i;
+      var pair: u72 = 0;
+      if at >= 34 {
+        pair = zext((rad >> (zext(at, 8) * 2 - 68))[1:0], 72);
+      }
+      rem = (rem << 2) | pair;
+      let t: u72 = (root << 2) | 1;
+      if rem >= t {
+        rem = rem - t;
+        root = (root << 1) | 1;
+      } else {
+        root = root << 1;
+      }
+    }
+    let m: u128 = (zext(root, 128) << 61) | (rem != 0 ? 1 : 0);
+    return fround_reg(0, sar(k, 1) + FBIAS, m, fpc(), de);
+  }
+
+  // A value rounded to an integer by rounding control rc: cat(the magnitude is 2^64 or more, inexact, rounded up,
+  // the magnitude). x is finite.
+  fn fint(x: u80, rc: u2) -> u67 {
+    if fclass(x) == FC_ZERO {
+      return 0;
+    }
+    let u: u97 = funpack(x);
+    let e: u32 = u[95:64] - FBIAS;
+    if sge(e, 64) {
+      return cat(1'b1, 66'd0);
+    }
+    if e == 63 {
+      return cat(3'b0, u[63:0]);
+    }
+    let v: u128 = shr_sticky(zext(u[63:0], 128) << 64, 63 - e);
+    let rem: u128 = zext(v[63:0], 128);
+    let up: u1 = fincr(rc, x[79], rem, ONE128 << 63, v[64]);
+    return cat(1'b0, rem != 0, up, v[127:64] + zext(up, 64));
+  }
+
+  // FRNDINT.
+  fn frndint(a: u80) -> u87 {
+    let c: u3 = fclass(a);
+    if c == FC_UNS {
+      return fres(F_IE, QNAN_IND);
+    }
+    if fnan(c) == 1 {
+      return fnan2(a, a, c, c);
+    }
+    if c == FC_ZERO || c == FC_INF {
+      return fres(F_NONE, a);
+    }
+    let de: u6 = c == FC_DEN ? F_DE : F_NONE;
+    let u: u97 = funpack(a);
+    if sge(u[95:64] - FBIAS, 63) {
+      return fres(de, a);
+    }
+    let t: u67 = fint(a, fcw[11:10]);
+    let v: u80 = t[63:0] == 0 ? fzero(a[79]) : fscaled(a[79], t[63:0], 0);
+    return cat(t[64], de | (t[65] == 1 ? F_PE : F_NONE), v);
+  }
+
+  // A value from a two's complement integer of 64 bits.
+  fn fload_int(v: u64) -> u80 {
+    let mag: u64 = v[63] == 1 ? 0 - v : v;
+    return mag == 0 ? fzero(0) : fscaled(v[63], mag, 0);
+  }
+
+  // A real of 32 bits (w 0) or 64 bits (w 1) as a value: cat(exceptions, value). A signaling NaN stays signaling (with
+  // IE among the exceptions), for the operation that takes it to judge.
+  fn fload_real(v: u64, w: u1) -> u86 {
+    let s: u1 = w == 1 ? v[63] : v[31];
+    let e: u11 = w == 1 ? v[62:52] : zext(v[30:23], 11);
+    let f: u52 = w == 1 ? v[51:0] : zext(v[22:0], 52) << 29;
+    let top: u11 = w == 1 ? 0x7FF : 0xFF;
+    if e == top {
+      if f == 0 {
+        return cat(F_NONE, finf(s));
+      }
+      return cat(f[51] == 0 ? F_IE : F_NONE, s, 15'h7FFF, 1'b1, f, 11'd0);
+    }
+    if e == 0 {
+      if f == 0 {
+        return cat(F_NONE, fzero(s));
+      }
+      return cat(F_DE, fscaled(s, zext(f, 64), 0 - (w == 1 ? 1074 : 178)));
+    }
+    let bias: u15 = w == 1 ? 15360 : 16256;
+    return cat(F_NONE, s, zext(e, 15) + bias, 1'b1, f, 11'd0);
+  }
+
+  // A store of ST(0)'s value x as a real of 32 bits (w 0) or 64 bits (w 1): cat(C1, exceptions, the bits).
+  fn fstore_real(x: u80, w: u1) -> u71 {
+    let c: u3 = fclass(x);
+    let s: u1 = x[79];
+    let top: u11 = w == 1 ? 0x7FF : 0xFF;
+    if c == FC_UNS {
+      return cat(1'b0, F_IE, w == 1 ? 64'hFFF8000000000000 : 64'h00000000FFC00000);
+    }
+    var e: u11 = 0;
+    var f: u52 = 0;
+    var c1: u1 = 0;
+    var fl: u6 = F_NONE;
+    if fnan(c) == 1 {
+      fl = c == FC_SNAN ? F_IE : F_NONE;
+      e = top;
+      f = x[62:11] | (ONE128 << 51)[51:0];
+    } else if c == FC_INF {
+      e = top;
+    } else if c != FC_ZERO {
+      let u: u97 = funpack(x);
+      let res: u101 = fround(s, u[95:64], zext(u[63:0], 128) << 64, w == 1 ? 2 : 0, fcw[11:10],
+        w == 1 ? 15361 : 16257, w == 1 ? 17406 : 16510, fum(), 0);
+      c1 = res[100];
+      fl = fl | cat(res[99], res[98], res[97], 3'b0);
+      let ee: u32 = res[95:64];
+      if ee == 32767 {
+        e = top;
+      } else if res[63] == 1 {
+        e = (ee - (w == 1 ? 15360 : 16256))[10:0];
+        f = res[62:11];
+      } else {
+        f = res[62:11];
+      }
+    }
+    if w == 1 {
+      return cat(c1, fl, s, e, f);
+    }
+    return cat(c1, fl, 32'd0, s, e[7:0], f[51:29]);
+  }
+
+  // A store of ST(0)'s value x as an integer of 16 (n 1), 32 (n 2) or 64 bits (n 3): cat(C1, exceptions, the bits).
+  fn fstore_int(x: u80, n: u2) -> u71 {
+    let c: u3 = fclass(x);
+    let ind: u64 = n == 1 ? 0x8000 : (n == 2 ? 0x80000000 : 0x8000000000000000);
+    if c == FC_ZERO {
+      return 0;
+    }
+    if c == FC_UNS || c == FC_INF || fnan(c) == 1 {
+      return cat(1'b0, F_IE, ind);
+    }
+    let t: u67 = fint(x, fcw[11:10]);
+    let mag: u64 = t[63:0];
+    let limit: u64 = ind - (x[79] == 1 ? 0 : 1);
+    if t[66] == 1 || mag > limit {
+      return cat(1'b0, F_IE, ind);
+    }
+    let v: u64 = x[79] == 1 ? 0 - mag : mag;
+    let mask: u64 = n == 1 ? 0xFFFF : (n == 2 ? 0xFFFFFFFF : 0xFFFFFFFFFFFFFFFF);
+    return cat(t[64], t[65] == 1 ? F_PE : F_NONE, v & mask);
+  }
+
+  // FBLD: 18 digits of packed BCD and a sign.
+  fn fload_bcd(v: u80) -> u80 {
+    var mag: u64 = 0;
+    for i: u5 in 0..18 {
+      mag = mag * 10 + zext((v >> (zext(17 - i, 7) * 4))[3:0], 64);
+    }
+    return mag == 0 ? fzero(v[79]) : fscaled(v[79], mag, 0);
+  }
+
+  // FBSTP: cat(C1, exceptions, packed BCD); the indefinite's bytes are those of QNAN_IND.
+  fn fstore_bcd(x: u80) -> u87 {
+    let c: u3 = fclass(x);
+    if c == FC_ZERO {
+      return fres(F_NONE, fzero(x[79]));
+    }
+    if c == FC_UNS || c == FC_INF || fnan(c) == 1 {
+      return fres(F_IE, QNAN_IND);
+    }
+    let t: u67 = fint(x, fcw[11:10]);
+    if t[66] == 1 || t[63:0] > 999999999999999999 {
+      return fres(F_IE, QNAN_IND);
+    }
+    var mag: u64 = t[63:0];
+    var d: u72 = 0;
+    for i: u5 in 0..18 {
+      d = d | (zext((mag % 10)[3:0], 72) << (zext(i, 7) * 4));
+      mag = mag / 10;
+    }
+    return cat(t[64], t[65] == 1 ? F_PE : F_NONE, x[79], 7'd0, d);
+  }
+
+  // Whether the magnitude of a is below that of b (both finite or infinite, not NaN).
+  fn fmag_lt(a: u80, b: u80) -> u1 {
+    let ca: u3 = fclass(a);
+    let cb: u3 = fclass(b);
+    if cb == FC_ZERO {
+      return 0;
+    }
+    if ca == FC_ZERO {
+      return 1;
+    }
+    let ua: u97 = funpack(a);
+    let ub: u97 = funpack(b);
+    return slt(ua[95:64], ub[95:64]) || (ua[95:64] == ub[95:64] && ua[63:0] < ub[63:0]);
+  }
+
+  // A comparison of a with b: cat(exceptions, C3, C2, C0): 000 a > b, 001 a < b, 100 equal, 111 unordered. Any NaN
+  // is an invalid operand unless `quiet` (FUCOM), when only a signaling one is.
+  fn fcmp(a: u80, b: u80, quiet: u1) -> u9 {
+    let ca: u3 = fclass(a);
+    let cb: u3 = fclass(b);
+    if ca == FC_UNS || cb == FC_UNS {
+      return cat(F_IE, 3'b111);
+    }
+    if fnan(ca) == 1 || fnan(cb) == 1 {
+      return cat(ca == FC_SNAN || cb == FC_SNAN || quiet == 0 ? F_IE : F_NONE, 3'b111);
+    }
+    let de: u6 = ca == FC_DEN || cb == FC_DEN ? F_DE : F_NONE;
+    if ca == FC_ZERO && cb == FC_ZERO {
+      return cat(de, 3'b100);
+    }
+    let sa: u1 = ca == FC_ZERO ? ~b[79] : a[79];
+    let sb: u1 = cb == FC_ZERO ? ~a[79] : b[79];
+    if sa != sb {
+      return cat(de, 2'b00, sa);
+    }
+    let lt: u1 = fmag_lt(a, b);
+    let gt: u1 = fmag_lt(b, a);
+    if lt == 0 && gt == 0 {
+      return cat(de, 3'b100);
+    }
+    return cat(de, 2'b00, sa == 1 ? gt : lt);
+  }
+
+  // The constants of FLD1, FLDL2T, FLDL2E, FLDPI, FLDLG2, FLDLN2 and FLDZ (D9h E8h-EEh), rounded by the rounding
+  // control from their first 128 bits: 1 (exact), log2(10), log2(e), pi, log10(2), ln(2), 0 (exact).
+  const KEXP: u15[8] = [0x3FFF, 0x4000, 0x3FFF, 0x4000, 0x3FFD, 0x3FFE, 0, 0];
+  const KHI: u64[8] = [0x8000000000000000, 0xD49A784BCD1B8AFE, 0xB8AA3B295C17F0BB, 0xC90FDAA22168C234,
+    0x9A209A84FBCFF798, 0xB17217F7D1CF79AB, 0, 0];
+  const KLO: u64[8] = [0, 0x492BF6FF4DAFDB4C, 0xBE87FED0691D3E88, 0xC4C6628B80DC1CD1, 0x8F8959AC0B7C9178,
+    0xC9E3B39803F2F6AF, 0, 0];
+
+  fn fconst(k: u3) -> u80 {
+    let lo: u64 = KLO[k];
+    var hi: u64 = KHI[k];
+    let rc: u2 = fcw[11:10];
+    if (rc == 0 && lo[63] == 1) || (rc == 2 && lo != 0) {
+      hi = hi + 1;
+    }
+    return cat(1'b0, KEXP[k], hi);
+  }
+
+  // The tag of a value in a register: 0 valid, 1 zero, 2 special.
+  fn ftag_of(x: u80) -> u2 {
+    let c: u3 = fclass(x);
+    return c == FC_ZERO ? 1 : (c == FC_NORM ? 0 : 2);
+  }
+
+  // ST(i): the physical register TOP + i.
+  fn fphys(i: u3) -> u3 {
+    return fsw[13:11] + i;
+  }
+
+  fn ftag(p: u3) -> u2 {
+    return (ftw >> (zext(p, 5) * 2))[1:0];
+  }
+
+  fn fempty(i: u3) -> u1 {
+    return ftag(fphys(i)) == 3;
+  }
+
+  fn fget(i: u3) -> u80 {
+    let p: u3 = fphys(i);
+    return cat(fexp[p], fsig[p]);
+  }
+
+  proc fset_tag(p: u3, t: u2) {
+    let sh: u5 = zext(p, 5) * 2;
+    ftw = (ftw & ~(16'd3 << sh)) | (zext(t, 16) << sh);
+  }
+
+  proc fput(i: u3, x: u80) {
+    let p: u3 = fphys(i);
+    fexp[p] = x[79:64];
+    fsig[p] = x[63:0];
+    fset_tag(p, ftag_of(x));
+  }
+
+  proc fset_top(t: u3) {
+    fsw = (fsw & ~0x3800) | (zext(t, 16) << 11);
+  }
+
+  proc fpush(x: u80) {
+    fset_top(fsw[13:11] - 1);
+    fput(0, x);
+  }
+
+  proc fpop() {
+    fset_tag(fphys(0), 3);
+    fset_top(fsw[13:11] + 1);
+  }
+
+  proc fpops(n: u2) {
+    if n >= 1 {
+      fpop();
+    }
+    if n == 2 {
+      fpop();
+    }
+  }
+
+  proc fcc(c3: u1, c2: u1, c1: u1, c0: u1) {
+    fsw = (fsw & ~0x4700) | (zext(c3, 16) << 14) | (zext(c2, 16) << 10) | (zext(c1, 16) << 9) | zext(c0, 16) << 8;
+  }
+
+  proc fc1(c1: u1) {
+    fsw = (fsw & ~0x0200) | (zext(c1, 16) << 9);
+  }
+
+  // ES and B: set when any flag is raised whose mask is clear.
+  proc fes() {
+    fsw = (fsw & ~0x8080) | ((fsw[5:0] & ~fcw[5:0]) != 0 ? 16'h8080 : 16'h0000);
+  }
+
+  // Raises exceptions (bits 0-5, and SF as bit 6).
+  proc fraise(fl: u7) {
+    fsw = fsw | zext(fl, 16);
+    fes();
+  }
+
+  // Raises an operation's exceptions: when an unmasked IE, DE or ZE stops it, only those (its result's overflow,
+  // underflow and precision are not reached).
+  proc fraise_op(fl: u6) {
+    fraise(zext(fstops(fl) == 1 ? fl & 0x07 : fl, 7));
+  }
+
+  // An unmasked IE, DE or ZE among fl: the operation leaves its destination as it was.
+  fn fstops(fl: u6) -> u1 {
+    return (fl[2:0] & ~fcw[2:0]) != 0;
+  }
+
+  // A stack fault: an empty register read (C1 0), or a push onto a full stack (C1 1). Returns whether IE is masked,
+  // and so the operation goes on with the indefinite.
+  proc fstack_fault(c1: u1) {
+    fraise(0x41);
+    fc1(c1);
+  }
+
+  proc finit() {
+    fcw = 0x037F;
+    fsw = 0;
+    ftw = 0xFFFF;
+    fip = 0;
+    fcs = 0;
+    fop = 0;
+    fdp = 0;
+    fds = 0;
+  }
+
+  // Pushes x, which its conversion raised exceptions fl for; onto a full stack, a stack fault.
+  proc fpush_checked(fl: u6, x: u80) {
+    if fempty(7) == 0 {
+      fstack_fault(1);
+      if fcw[0] == 1 {
+        fpush(QNAN_IND);
+      }
+      return;
+    }
+    fraise(zext(fl, 7));
+    if (fl[0] & ~fcw[0]) == 0 {
+      fpush(x);
+      fc1(0);
+    }
+  }
+
+  // The denormal operand exception of a memory operand's conversion (pre): not raised when either operand is a NaN or
+  // of an unsupported format, or the operation divides by zero (ze).
+  fn fpre(pre: u6, a: u80, b: u80, ze: u1) -> u6 {
+    let ca: u3 = fclass(a);
+    let cb: u3 = fclass(b);
+    let odd: u1 = fnan(ca) == 1 || fnan(cb) == 1 || ca == FC_UNS || cb == FC_UNS || ze == 1;
+    return odd == 1 ? pre & ~F_DE : pre;
+  }
+
+  // ST(di) = a op b for the arithmetic operations of the reg field g (0 FADD, 1 FMUL, 4 FSUB, 5 FSUBR, 6 FDIV, 7
+  // FDIVR), with exceptions pre raised by an operand's conversion; `empty` when an operand's register is empty; then
+  // a pop when `pop`.
+  proc f_arith(g: u3, di: u3, a: u80, b: u80, pre: u6, empty: u1, popit: u1) {
+    if empty == 1 {
+      fstack_fault(0);
+      if fcw[0] == 1 {
+        fput(di, QNAN_IND);
+        if popit == 1 {
+          fpop();
+        }
+      }
+      return;
+    }
+    var res: u87 = 0;
+    if g == 0 {
+      res = farith(0, a, b);
+    } else if g == 1 {
+      res = farith(2, a, b);
+    } else if g == 4 {
+      res = farith(1, a, b);
+    } else if g == 5 {
+      res = farith(1, b, a);
+    } else if g == 6 {
+      res = farith(3, a, b);
+    } else {
+      res = farith(3, b, a);
+    }
+    let fl: u6 = fpre(pre, a, b, res[82]) | res[85:80];
+    fraise_op(fl);
+    if fstops(fl) == 1 {
+      return;
+    }
+    fput(di, res[79:0]);
+    fc1(res[86]);
+    if popit == 1 {
+      fpop();
+    }
+  }
+
+  // A comparison of a with b into C3, C2 and C0, then `pops` pops.
+  proc f_compare(a: u80, b: u80, pre: u6, empty: u1, npops: u2, quiet: u1) {
+    if empty == 1 {
+      fstack_fault(0);
+      fcc(1, 1, 0, 1);
+      if fcw[0] == 1 {
+        fpops(npops);
+      }
+      return;
+    }
+    let res: u9 = fcmp(a, b, quiet);
+    let fl: u6 = fpre(pre, a, b, 0) | res[8:3];
+    fraise_op(fl);
+    fcc(res[2], res[1], 0, res[0]);
+    if fstops(fl) == 0 {
+      fpops(npops);
+    }
+  }
+
+  // ST(0) = r, a one-operand operation's result; ST(0) empty is a stack fault.
+  proc f_unary(res: u87) {
+    if fempty(0) == 1 {
+      fstack_fault(0);
+      if fcw[0] == 1 {
+        fput(0, QNAN_IND);
+      }
+      return;
+    }
+    fraise_op(res[85:80]);
+    if fstops(res[85:80]) == 0 {
+      fput(0, res[79:0]);
+      fc1(res[86]);
+    }
+  }
+
+  // FST and FSTP ST(i).
+  proc fst_reg(i: u3, popit: u1) {
+    if fempty(0) == 1 {
+      fstack_fault(0);
+      if fcw[0] == 1 {
+        fput(i, QNAN_IND);
+        if popit == 1 {
+          fpop();
+        }
+      }
+      return;
+    }
+    fput(i, fget(0));
+    fc1(0);
+    if popit == 1 {
+      fpop();
+    }
+  }
+
+  proc fxch(i: u3) {
+    let e0: u1 = fempty(0);
+    let ei: u1 = fempty(i);
+    if e0 == 1 || ei == 1 {
+      fstack_fault(0);
+      if fcw[0] == 0 {
+        return;
+      }
+    } else {
+      fc1(0);
+    }
+    let a: u80 = e0 == 1 ? QNAN_IND : fget(0);
+    let b: u80 = ei == 1 ? QNAN_IND : fget(i);
+    fput(0, b);
+    fput(i, a);
+  }
+
+  // FXAM: C1 the sign; C3 C2 C0 the class.
+  proc fxam() {
+    let x: u80 = fget(0);
+    let c: u3 = fclass(x);
+    var k: u3 = 0;
+    if fempty(0) == 1 {
+      k = 5;
+    } else if fnan(c) == 1 {
+      k = 1;
+    } else if c == FC_NORM {
+      k = 2;
+    } else if c == FC_INF {
+      k = 3;
+    } else if c == FC_ZERO {
+      k = 4;
+    } else if c == FC_DEN {
+      k = 6;
+    }
+    fcc(k[2], k[1], x[79], k[0]);
+  }
+
+  // FSCALE: ST(0) x 2^(ST(1) truncated to an integer).
+  proc fscale() {
+    let a: u80 = fget(0);
+    let b: u80 = fget(1);
+    if fempty(0) == 1 || fempty(1) == 1 {
+      fstack_fault(0);
+      if fcw[0] == 1 {
+        fput(0, QNAN_IND);
+      }
+      return;
+    }
+    let ca: u3 = fclass(a);
+    let cb: u3 = fclass(b);
+    var res: u87 = 0;
+    if ca == FC_UNS || cb == FC_UNS {
+      res = fres(F_IE, QNAN_IND);
+    } else if fnan(ca) == 1 || fnan(cb) == 1 {
+      res = fnan2(a, b, ca, cb);
+    } else {
+      let de: u6 = ca == FC_DEN || cb == FC_DEN ? F_DE : F_NONE;
+      if cb == FC_INF {
+        if (b[79] == 1 && ca == FC_INF) || (b[79] == 0 && ca == FC_ZERO) {
+          res = fres(F_IE, QNAN_IND);
+        } else {
+          res = fres(de, b[79] == 1 ? fzero(a[79]) : finf(a[79]));
+        }
+      } else if ca == FC_ZERO || ca == FC_INF || cb == FC_ZERO {
+        res = fres(de, fcanon(a));
+      } else {
+        let t: u67 = fint(b, 3);
+        let mag: u32 = t[66] == 1 || t[63:0] > 65536 ? 65536 : t[31:0];
+        let n: u32 = b[79] == 1 ? 0 - mag : mag;
+        let u: u97 = funpack(a);
+        res = fround_reg(a[79], u[95:64] + n, zext(u[63:0], 128) << 64, 3, de);
+      }
+    }
+    f_unary(res);
+  }
+
+  // FXTRACT: ST(0) its exponent, then its significand pushed.
+  proc fxtract() {
+    let x: u80 = fget(0);
+    if fempty(0) == 1 || fempty(7) == 0 {
+      fstack_fault(fempty(0) == 0);
+      if fcw[0] == 1 {
+        fput(0, QNAN_IND);
+        fpush(QNAN_IND);
+      }
+      return;
+    }
+    let c: u3 = fclass(x);
+    var fl: u6 = F_NONE;
+    var ex: u80 = 0;
+    var sg: u80 = 0;
+    if c == FC_UNS {
+      fl = F_IE;
+      ex = QNAN_IND;
+      sg = QNAN_IND;
+    } else if fnan(c) == 1 {
+      let res: u87 = fnan2(x, x, c, c);
+      fl = res[85:80];
+      ex = res[79:0];
+      sg = res[79:0];
+    } else if c == FC_ZERO {
+      fl = F_ZE;
+      ex = finf(1);
+      sg = x;
+    } else if c == FC_INF {
+      ex = finf(0);
+      sg = x;
+    } else {
+      fl = c == FC_DEN ? F_DE : F_NONE;
+      let u: u97 = funpack(x);
+      let e: u32 = u[95:64] - FBIAS;
+      ex = e == 0 ? fzero(0) : fscaled(e[31], zext(e[31] == 1 ? 0 - e : e, 64), 0);
+      sg = cat(x[79], 15'h3FFF, u[63:0]);
+    }
+    fraise_op(fl);
+    if fstops(fl) == 0 {
+      fput(0, ex);
+      fpush(sg);
+      fc1(0);
+    }
+  }
+
+  // FPREM (`ieee` 0: the quotient truncated) and FPREM1 (1: the quotient rounded to nearest, ties to even): ST(0)
+  // less ST(1) times the quotient. When the exponents differ by more than 63 the reduction is partial: by a quotient
+  // truncated to its first 64 bits, C2 then set.
+  proc fprem(ieee: u1) {
+    let a: u80 = fget(0);
+    let b: u80 = fget(1);
+    if fempty(0) == 1 || fempty(1) == 1 {
+      fstack_fault(0);
+      if fcw[0] == 1 {
+        fput(0, QNAN_IND);
+      }
+      return;
+    }
+    let ca: u3 = fclass(a);
+    let cb: u3 = fclass(b);
+    var res: u87 = 0;
+    var quo: u3 = 0;
+    var partial: u1 = 0;
+    if ca == FC_UNS || cb == FC_UNS {
+      res = fres(F_IE, QNAN_IND);
+    } else if fnan(ca) == 1 || fnan(cb) == 1 {
+      res = fnan2(a, b, ca, cb);
+    } else if ca == FC_INF || cb == FC_ZERO {
+      res = fres(F_IE, QNAN_IND);
+    } else {
+      let de: u6 = ca == FC_DEN || cb == FC_DEN ? F_DE : F_NONE;
+      if ca == FC_ZERO {
+        res = fres(de, a);
+      } else if cb == FC_INF {
+        res = fres(de, fcanon(a));
+      } else {
+        let ua: u97 = funpack(a);
+        let ub: u97 = funpack(b);
+        let d: u32 = ua[95:64] - ub[95:64];
+        if slt(d, 0 - 1) {
+          res = fround_reg(a[79], ua[95:64], zext(ua[63:0], 128) << 64, 3, de);
+        } else {
+          var s: u1 = a[79];
+          var x: u128 = 0;
+          var y: u128 = zext(ub[63:0], 128) << 1;
+          var xeb: u32 = ub[95:64];
+          if sgt(d, 63) {
+            partial = 1;
+            x = zext(ua[63:0], 128) << 63;
+            y = zext(ub[63:0], 128);
+            xeb = ub[95:64] + d - 62;
+          } else {
+            x = zext(ua[63:0], 128) << (d + 1);
+          }
+          let qq: u128 = x / y;
+          var rr: u128 = x - qq * y;
+          var qv: u128 = qq;
+          if ieee == 1 && partial == 0 && (rr << 1 > y || (rr << 1 == y && qq[0] == 1)) {
+            rr = y - rr;
+            s = ~s;
+            qv = qq + 1;
+          }
+          if partial == 0 {
+            quo = qv[2:0];
+          }
+          if rr == 0 {
+            res = fres(de, fzero(a[79]));
+          } else {
+            let n: u8 = clz128(rr);
+            res = fround_reg(s, xeb + 63 - zext(n, 32), rr << n, 3, de);
+          }
+        }
+      }
+    }
+    f_unary(res);
+    if fstops(res[85:80]) == 0 {
+      fcc(quo[1], partial, quo[0], quo[2]);
+    }
+  }
+
+  // The escape instruction waits for ERROR#: all but the no-wait control instructions.
+  fn fwaits() -> u1 {
+    let x: u3 = op[2:0];
+    let g: u3 = fld();
+    if md() != 3 {
+      return !((x == 1 || x == 5) && g >= 6);
+    }
+    return !((x == 3 && g == 4 && rmf() <= 4) || (x == 7 && g == 4 && rmf() == 0));
+  }
+
+  // A control instruction, which does not record its address, opcode and operand.
+  fn fcontrol() -> u1 {
+    let x: u3 = op[2:0];
+    let g: u3 = fld();
+    if md() != 3 {
+      return (x == 1 && g >= 4) || (x == 5 && g >= 4 && g != 5);
+    }
+    return (x == 3 && g == 4) || (x == 7 && g == 4);
+  }
+
+  // FLDENV, FRSTOR, FNSTENV, FNSAVE.
+  fn fenvop() -> u1 {
+    let x: u3 = op[2:0];
+    let g: u3 = fld();
+    return (x == 1 || x == 5) && (g == 4 || g == 6);
+  }
+
+  // The words of the environment: 7, or 14 with 32-bit operands.
+  fn fenv_words() -> u6 {
+    return o32 == 1 ? 14 : 7;
+  }
+
+  // The words (of 2 bytes) of the memory operand; 0 for the reserved forms.
+  fn fwords() -> u6 {
+    let x: u3 = op[2:0];
+    let g: u3 = fld();
+    let st_ld: u1 = g == 0 || g == 2 || g == 3;
+    if x == 0 || x == 2 {
+      return 2;
+    }
+    if x == 4 {
+      return 4;
+    }
+    if x == 6 {
+      return 1;
+    }
+    if x == 1 {
+      return st_ld == 1 ? 2 : (g == 4 || g == 6 ? fenv_words() : (g == 5 || g == 7 ? 1 : 0));
+    }
+    if x == 3 {
+      return st_ld == 1 ? 2 : (g == 5 || g == 7 ? 5 : 0);
+    }
+    if x == 5 {
+      return st_ld == 1 ? 4 : (g == 4 || g == 6 ? fenv_words() + 40 : (g == 7 ? 1 : 0));
+    }
+    return st_ld == 1 ? 1 : (g == 4 || g == 6 ? 5 : (g == 5 || g == 7 ? 4 : 0));
+  }
+
+  // The memory operand is written.
+  fn fstoring() -> u1 {
+    let x: u3 = op[2:0];
+    let g: u3 = fld();
+    return (x[0] == 1 && (g == 2 || g == 3)) || ((x == 1 || x == 5) && g >= 6) || (x == 3 && g == 7) || (x == 7 && g >= 6);
+  }
+
+  // The environment is in real mode's formats (real mode and virtual-8086 mode).
+  fn freal() -> u1 {
+    return pm() == 0 || v86() == 1;
+  }
+
+  // Word k of the environment that FNSTENV and FNSAVE store, and of the registers that follow it in FNSAVE's image.
+  fn fenv_out(k: u6) -> u16 {
+    let n: u6 = fenv_words();
+    if k >= n {
+      let j: u6 = k - n;
+      let p: u3 = fphys((j / 5)[2:0]);
+      let part: u6 = j % 5;
+      return part == 4 ? fexp[p] : (fsig[p] >> (zext(part, 7) * 16))[15:0];
+    }
+    let f: u4 = o32 == 1 ? zext(k[4:1], 4) : k[3:0];
+    let h: u1 = o32 == 1 && k[0] == 1;
+    let rl: u1 = freal();
+    let ipl: u32 = rl == 1 ? (zext(fcs, 32) << 4) + fip : fip;
+    let dpl: u32 = rl == 1 ? (zext(fds, 32) << 4) + fdp : fdp;
+    if f <= 2 {
+      if h == 1 {
+        return 0xFFFF;
+      }
+      if f == 0 {
+        return fcw;
+      }
+      if f == 1 {
+        return fsw;
+      }
+      var t: u16 = 0;
+      for i: u4 in 0..8 {
+        let p: u3 = i[2:0];
+        let tg: u2 = ftag(p) == 3 ? 3 : ftag_of(cat(fexp[p], fsig[p]));
+        t = t | (zext(tg, 16) << (zext(p, 5) * 2));
+      }
+      return t;
+    }
+    if f == 3 || f == 5 {
+      let v: u32 = f == 3 ? ipl : dpl;
+      if h == 1 {
+        return rl == 1 ? 0xFFFF : v[31:16];
+      }
+      return v[15:0];
+    }
+    if f == 4 {
+      if rl == 1 {
+        return h == 1 ? zext(ipl[31:20], 16) : cat(ipl[19:16], 1'b0, fop);
+      }
+      return h == 1 ? zext(fop, 16) : fcs;
+    }
+    if rl == 1 {
+      return h == 1 ? zext(dpl[31:20], 16) : cat(dpl[19:16], 12'd0);
+    }
+    return h == 1 ? 0xFFFF : fds;
+  }
+
+  // Word k of the image that FLDENV and FRSTOR load.
+  proc fenv_in(k: u6, w: u16) {
+    let n: u6 = fenv_words();
+    if k >= n {
+      let j: u6 = k - n;
+      let p: u3 = fphys((j / 5)[2:0]);
+      let part: u6 = j % 5;
+      if part == 4 {
+        fexp[p] = w;
+      } else {
+        let sh: u7 = zext(part, 7) * 16;
+        fsig[p] = (fsig[p] & ~(64'hFFFF << sh)) | (zext(w, 64) << sh);
+      }
+      return;
+    }
+    let f: u4 = o32 == 1 ? zext(k[4:1], 4) : k[3:0];
+    let h: u1 = o32 == 1 && k[0] == 1;
+    let rl: u1 = freal();
+    if f == 0 && h == 0 {
+      fcw = (w & 0x1F3F) | 0x0040;
+    } else if f == 1 && h == 0 {
+      fsw = w;
+    } else if f == 2 && h == 0 {
+      ftw = w;
+    } else if f == 3 || f == 5 {
+      let v: u32 = f == 3 ? fip : fdp;
+      var nv: u32 = 0;
+      if h == 1 {
+        nv = rl == 1 ? v : cat(w, v[15:0]);
+      } else {
+        nv = o32 == 1 || rl == 1 ? cat(v[31:16], w) : zext(w, 32);
+      }
+      if f == 3 {
+        fip = nv;
+        if rl == 1 {
+          fcs = 0;
+        }
+      } else {
+        fdp = nv;
+        if rl == 1 {
+          fds = 0;
+        }
+      }
+    } else if f == 4 {
+      if rl == 1 {
+        if h == 1 {
+          fip = cat(w[11:0], fip[19:0]);
+        } else {
+          fip = cat(fip[31:20], w[15:12], fip[15:0]);
+          fop = w[10:0];
+        }
+      } else if h == 1 {
+        fop = w[10:0];
+      } else {
+        fcs = w;
+      }
+    } else if f == 6 {
+      if rl == 1 {
+        if h == 1 {
+          fdp = cat(w[11:0], fdp[19:0]);
+        } else {
+          fdp = cat(fdp[31:20], w[15:12], fdp[15:0]);
+        }
+      } else if h == 0 {
+        fds = w;
+      }
+    }
+  }
+
+  // The value that a store of ST(0) writes, computed before its first word: into fbuf, and its C1 and exceptions
+  // into fpend. Returns 0 when nothing is written (an unmasked exception, which is raised now).
+  proc fstore_begin() {
+    let x: u3 = op[2:0];
+    let g: u3 = fld();
+    fpend = 0;
+    if x == 1 && g == 7 {
+      fbuf = zext(fcw, 80);
+    } else if x == 5 && g == 7 {
+      fbuf = zext(fsw, 80);
+    } else if fenvop() == 0 {
+      // The format: 0 real32, 1 real64, 2 int16, 3 int32, 4 int64, 5 real80, 6 BCD.
+      let k: u3 = x == 1 ? 0 : (x == 5 ? 1 : (x == 7 && g < 6 ? 2 : (x == 3 && g < 6 ? 3 : (x == 7 && g == 7 ? 4 :
+        (x == 3 ? 5 : 6)))));
+      if fempty(0) == 1 {
+        fstack_fault(0);
+        if fcw[0] == 0 {
+          finish();
+          return;
+        }
+        fbuf = k == 0 ? 0xFFC00000 : (k == 1 ? 0xFFF8000000000000 : (k == 2 ? 0x8000 : (k == 3 ? 0x80000000 :
+          (k == 4 ? 0x8000000000000000 : QNAN_IND))));
+      } else {
+        let v: u80 = fget(0);
+        var res: u87 = 0;
+        if k <= 1 {
+          let t: u71 = fstore_real(v, k[0]);
+          res = cat(t[70:64], 16'd0, t[63:0]);
+        } else if k <= 4 {
+          let t: u71 = fstore_int(v, k == 2 ? 1 : (k == 3 ? 2 : 3));
+          res = cat(t[70:64], 16'd0, t[63:0]);
+        } else if k == 5 {
+          res = fres(F_NONE, v);
+        } else {
+          res = fstore_bcd(v);
+        }
+        let fl: u6 = res[85:80];
+        let ou: u6 = fl & ~fcw[5:0] & (F_OE | F_UE);
+        if fstops(fl) == 1 || ou != 0 {
+          fraise_op(ou != 0 ? ou : fl);
+          finish();
+          return;
+        }
+        fbuf = res[79:0];
+        fpend = cat(res[86], fl);
+      }
+    }
+    bus(MEMW, eseg, ea, 2, zext(fstore_word(0), W), 2);
+  }
+
+  fn fstore_word(k: u6) -> u16 {
+    if fenvop() == 1 {
+      return fenv_out(k);
+    }
+    return (fbuf >> (zext(k, 7) * 16))[15:0];
+  }
+
+  // After the last word of a store.
+  proc fstore_end() {
+    let x: u3 = op[2:0];
+    let g: u3 = fld();
+    if x == 1 && g == 6 {
+      fcw = fcw | 0x003F;
+    } else if x == 5 && g == 6 {
+      finit();
+    } else if !((x == 1 || x == 5) && g == 7) {
+      fraise(zext(fpend[5:0], 7));
+      fc1(fpend[6]);
+      if g == 3 || g == 6 || g == 7 {
+        fpop();
+      }
+    }
+  }
+
+  // After the last word of a load.
+  proc fload_end() {
+    let x: u3 = op[2:0];
+    let g: u3 = fld();
+    let v: u80 = fbuf;
+    if x[0] == 0 {
+      var b: u86 = 0;
+      if x == 0 {
+        b = fload_real(zext(v[31:0], 64), 0);
+      } else if x == 4 {
+        b = fload_real(v[63:0], 1);
+      } else if x == 2 {
+        b = cat(F_NONE, fload_int(sext(v[31:0], 64)));
+      } else {
+        b = cat(F_NONE, fload_int(sext(v[15:0], 64)));
+      }
+      let pre: u6 = b[85:80] & ~F_IE;
+      if g == 2 || g == 3 {
+        f_compare(fget(0), b[79:0], pre, fempty(0), zext(g == 3, 2), 0);
+      } else {
+        f_arith(g, 0, fget(0), b[79:0], pre, fempty(0), 0);
+      }
+    } else if x == 1 {
+      if g == 0 {
+        let b: u86 = fload_real(zext(v[31:0], 64), 0);
+        fpush_checked(b[85:80], b[79:0] | fquiet(b[79:0]));
+      } else if g == 5 {
+        fcw = (v[15:0] & 0x1F3F) | 0x0040;
+        fes();
+      } else {
+        fes();
+      }
+    } else if x == 3 {
+      fpush_checked(F_NONE, g == 0 ? fload_int(sext(v[31:0], 64)) : v);
+    } else if x == 5 {
+      if g == 0 {
+        let b: u86 = fload_real(v[63:0], 1);
+        fpush_checked(b[85:80], b[79:0] | fquiet(b[79:0]));
+      } else {
+        fes();
+      }
+    } else {
+      fpush_checked(F_NONE, g == 0 ? fload_int(sext(v[15:0], 64)) : (g == 4 ? fload_bcd(v) : fload_int(v[63:0])));
+    }
+  }
+
+  // The register forms (mod 3).
+  proc fpu_reg() {
+    let x: u3 = op[2:0];
+    let g: u3 = fld();
+    let i: u3 = rmf();
+    let e0: u1 = fempty(0);
+    let ei: u1 = fempty(i);
+    if x == 0 {
+      if g == 2 || g == 3 {
+        f_compare(fget(0), fget(i), F_NONE, e0 | ei, zext(g == 3, 2), 0);
+      } else {
+        f_arith(g, 0, fget(0), fget(i), F_NONE, e0 | ei, 0);
+      }
+    } else if x == 4 || x == 6 {
+      let p: u1 = x == 6;
+      if g == 2 || (g == 3 && x == 4) {
+        // DCh D0h-DFh and DEh D0h-D7h: FCOM and FCOMP's aliases.
+        f_compare(fget(0), fget(i), F_NONE, e0 | ei, zext(g == 3 || p == 1, 2), 0);
+      } else if g == 3 {
+        if i == 1 {
+          f_compare(fget(0), fget(1), F_NONE, e0 | fempty(1), 2, 0);
+        }
+      } else {
+        f_arith(g >= 4 ? g ^ 1 : g, i, fget(i), fget(0), F_NONE, e0 | ei, p);
+      }
+    } else if x == 1 {
+      if g == 0 {
+        if fempty(7) == 0 {
+          fpush_checked(F_NONE, 0);
+        } else if ei == 1 {
+          fstack_fault(0);
+          if fcw[0] == 1 {
+            fpush(QNAN_IND);
+          }
+        } else {
+          fpush(fget(i));
+          fc1(0);
+        }
+      } else if g == 1 {
+        fxch(i);
+      } else if g == 3 {
+        fst_reg(i, 1);
+      } else if g == 4 {
+        let v: u80 = fget(0);
+        if i == 0 || i == 1 {
+          f_unary(fres(F_NONE, cat(i == 0 ? ~v[79] : 1'b0, v[78:0])));
+        } else if i == 4 {
+          f_compare(v, 0, F_NONE, e0, 0, 0);
+        } else if i == 5 {
+          fxam();
+        }
+      } else if g == 5 {
+        if i != 7 {
+          fpush_checked(F_NONE, fconst(i));
+        }
+      } else if g == 6 || g == 7 {
+        fpu_misc(cat(g[0], i));
+      }
+    } else if x == 2 {
+      if g == 5 && i == 1 {
+        f_compare(fget(0), fget(1), F_NONE, e0 | fempty(1), 2, 1);
+      }
+    } else if x == 3 {
+      if g == 4 && i == 2 {
+        fsw = fsw & 0x7F00;
+      } else if g == 4 && i == 3 {
+        finit();
+      }
+    } else if x == 5 {
+      if g == 0 {
+        fset_tag(fphys(i), 3);
+      } else if g == 1 {
+        fxch(i);
+      } else if g == 2 || g == 3 {
+        fst_reg(i, g[0]);
+      } else if g == 4 || g == 5 {
+        f_compare(fget(0), fget(i), F_NONE, e0 | ei, zext(g == 5, 2), 1);
+      }
+    } else {
+      if g == 0 {
+        fset_tag(fphys(i), 3);
+        fpop();
+      } else if g == 1 {
+        fxch(i);
+      } else if g == 2 || g == 3 {
+        fst_reg(i, 1);
+      } else if g == 4 && i == 0 {
+        setr(1, AX, zext(fsw, W));
+      }
+    }
+  }
+
+  // D9h F0h-FFh, by their low 4 bits.
+  proc fpu_misc(k: u4) {
+    if k == 4 {
+      fxtract();
+    } else if k == 5 {
+      fprem(1);
+    } else if k == 6 {
+      fset_top(fsw[13:11] - 1);
+      fc1(0);
+    } else if k == 7 {
+      fset_top(fsw[13:11] + 1);
+      fc1(0);
+    } else if k == 8 {
+      fprem(0);
+    } else if k == 10 {
+      f_unary(fsqrt(fget(0)));
+    } else if k == 12 {
+      f_unary(frndint(fget(0)));
+    } else if k == 13 {
+      fscale();
+    } else {
+      ftrans(k);
+    }
+  }
+
+  // The escape instructions (D8h-DFh) and their steps: 1 a word of the operand read, 2 one written.
+  proc exec_fpu() {
+    let inmem: u1 = md() != 3;
+    if st == 0 {
+      if cr0[2] == 1 || cr0[3] == 1 {
+        fault(7);
+        return;
+      }
+      if FPU == 0 {
+        finish();
+        return;
+      }
+      if busy == 1 {
+        return;
+      }
+      if error == 1 && fwaits() == 1 {
+        fault(16);
+        return;
+      }
+      if fcontrol() == 0 {
+        fip = zext(ip0, 32);
+        fcs = cs0;
+        fop = cat(op[2:0], modrm);
+        if inmem == 1 {
+          fdp = zext(ea, 32);
+          fds = sr[eseg];
+        }
+      }
+      if inmem == 0 {
+        fpu_reg();
+        finish();
+        return;
+      }
+      fk = 0;
+      fnw = fwords();
+      fbuf = 0;
+      if fnw == 0 {
+        finish();
+      } else if fstoring() == 1 {
+        fstore_begin();
+      } else {
+        bus(MEMR, eseg, ea, 2, 0, 1);
+      }
+    } else if st == 1 {
+      if fenvop() == 1 {
+        fenv_in(fk, rbuf[15:0]);
+      } else {
+        fbuf = fbuf | (zext(rbuf[15:0], 80) << (zext(fk, 7) * 16));
+      }
+      fk = fk + 1;
+      if fk == fnw {
+        fload_end();
+        finish();
+      } else {
+        bus(MEMR, eseg, adr(ea + zext(fk, W) * 2), 2, 0, 1);
+      }
+    } else {
+      fk = fk + 1;
+      if fk == fnw {
+        fstore_end();
+        finish();
+      } else {
+        bus(MEMW, eseg, adr(ea + zext(fk, W) * 2), 2, zext(fstore_word(fk), W), 2);
+      }
+    }
+  }
+
+  // The transcendental instructions (D9h F0h-F3h, F9h, FBh, FEh, FFh): not described yet.
+  proc ftrans(k: u4) {
+  }
+
   // ----- the execution unit: decoding ------------------------------------------------------------------------------
 
   fn has_modrm(o: u8) -> u1 {
@@ -3182,9 +4779,13 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
         jump(near(imm[W - 1:0]));
       }
     } else if op == 0x9B {
-      // WAIT: with CR0's TS and MP set, fault 7 (no coprocessor). The coprocessor is not described yet.
+      // WAIT: with CR0's TS and MP set, fault 7; then, with a coprocessor, it waits while BUSY#, and faults 16 on
+      // ERROR#.
       if cr0[3] == 1 && cr0[1] == 1 {
         fault(7);
+      } else if FPU != 0 && busy == 1 {
+      } else if FPU != 0 && error == 1 {
+        fault(16);
       } else {
         finish();
       }
@@ -3412,13 +5013,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
         finish();
       }
     } else if op >= 0xD8 && op <= 0xDF {
-      // The escape instructions: with CR0's EM or TS set, fault 7 (no coprocessor). The coprocessor and the escape
-      // instructions' access to their operand are not described yet.
-      if cr0[2] == 1 || cr0[3] == 1 {
-        fault(7);
-      } else {
-        finish();
-      }
+      exec_fpu();
     } else if op >= 0xE0 && op <= 0xE3 {
       // LOOPNE, LOOPE, LOOP, JCXZ (with 32-bit addressing, of ECX).
       let wide: u2 = GEN == 3 && a32 == 1 ? 2 : 1;
@@ -3775,6 +5370,7 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2) {
     inhibit = 0;
     nmi_pending = 0;
     nmi_last = nmi;
+    finit();
   }
 
   tick {

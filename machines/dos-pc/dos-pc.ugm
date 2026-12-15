@@ -1,5 +1,5 @@
-// A PC of the IBM PC AT's design with an 80386: the AT's system board around an 80386 at four times the IBM PC's
-// clock (19.09 MHz), 16 MiB of memory, the BIOS ROM the person supplies, the setup memory (CMOS) the person supplies,
+// A PC of the IBM PC AT's design with an 80386: the AT's system board around an 80386 and its 80387 coprocessor
+// (machines/i387) at four times the IBM PC's clock (19.09 MHz), 16 MiB of memory, the BIOS ROM the person supplies, the setup memory (CMOS) the person supplies,
 // and expansion slots; dos_pc puts a Video Graphics Array card in them, and floppy disk drives on the board's
 // controller.
 //
@@ -38,6 +38,10 @@
 //            second's DACK 0 is its HLDA. A transfer of the first moves a byte at its address with the page
 //            register's 8 bits above (A23-A16); one of the second moves a word, at its address shifted left by one
 //            with the page register's bits 7..1 above (A23-A17).
+//   80387    the coprocessor's ERROR# (`ferr`) is wired as the PC AT wires its 80287's: as it rises it sets a latch,
+//            which asks for IRQ 13 and holds the processor's BUSY# (so its next escape instruction or WAIT waits)
+//            until a write to port 0F0h clears it; the processor's own ERROR# is held inactive, so it never takes
+//            fault 16 itself. Port 0F1h (the AT's reset of its coprocessor) is not decoded.
 //   reset    the processor is reset (and nothing else) while the 8042 asks for it, in the tick after port 92h bit
 //            0 is written from 0 to 1, and in the tick after it shuts down (a fault while a double fault is
 //            delivered), which the board decodes as the PC AT does.
@@ -73,7 +77,7 @@ component at_board {
   out isa_dma_iow: u1;
   out sample: u1;          // 1 in the tick that ends each span of 432 ticks: `level` holds that span's sample
   out level: u16;
-  inst cpu: i386;
+  inst cpu: i386_387;
   inst pic1: i8259;
   inst pic2: i8259;
   inst pit: i8253;
@@ -104,6 +108,8 @@ component at_board {
   reg span: u9;            // ticks into the speaker's current span of 432
   reg pushed: u9;          // ticks of the current span in which the cone was pushed out
   reg heard: u16;          // the last span's sample
+  reg npx_err: u1;         // the coprocessor's error latch: IRQ 13, and the processor's BUSY#
+  reg npx_last: u1;        // the coprocessor's ERROR# in the last tick
 
   fn in_range(p: u10, lo: u10, hi: u10) -> u1 {
     return p >= lo && p <= hi;
@@ -179,7 +185,7 @@ component at_board {
     pic2.inta = cpu.inta;
     pic2.sp = 0;             // the slave, on the master's IRQ 2
     pic2.cas_in = pic1.cas_out;
-    pic2.ir = cat(card_irq[15:14], 1'b0, card_irq[12:10], card_irq[9] | card_irq[2], rtc.irq);
+    pic2.ir = cat(card_irq[15:14], npx_err, card_irq[12:10], card_irq[9] | card_irq[2], rtc.irq);
 
     pit.a = p[1:0];
     pit.rd = ior && in_range(p, 0x40, 0x5F);
@@ -235,6 +241,8 @@ component at_board {
     cpu.nmi = 0;
     cpu.hold = dma2.hrq;
     cpu.reset = kbc.rc | fast_reset | cpu.shut;
+    cpu.busy = npx_err;
+    cpu.error = 0;
 
     let port_in: u8 = p < 0x20 ? dma1.dout : (in_range(p, 0x20, 0x3F) ? pic1.dout : (in_range(p, 0x40, 0x5F) ? pit.dout :
       (kbc_port == 1 ? kbc.dout : (b_port == 1 ? cat(2'b00, pit.outs[2], toggle, port_b) :
@@ -276,8 +284,14 @@ component at_board {
       }
     }
     fast_reset = 0;
+    if cpu.ferr == 1 && npx_last == 0 {
+      npx_err = 1;
+    }
+    npx_last = cpu.ferr;
     if cpu.wr == 1 && cpu.io == 1 {
-      if p == 0x92 {
+      if p == 0xF0 {
+        npx_err = 0;
+      } else if p == 0x92 {
         fast_reset = cpu.data[0] == 1 && p92[0] == 0;
         p92 = cpu.data[1:0];
       } else if in_range(p, 0x80, 0x9F) {

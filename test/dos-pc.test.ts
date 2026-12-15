@@ -1,6 +1,6 @@
 // Checks of the PC AT's keyboard controller (machines/i8042) with the keyboard behind it (machines/dos-pc/keyboard.ugm),
 // of the 80386's reset (machines/x86), and of the word transfers of the board's second DMA controller, driving their
-// pins from here. They check these descriptions' own behaviour as the descriptions state it; the claims of
+// pins from here, and the board's path from the 80387's ERROR# to IRQ 13. They check these descriptions' own behaviour as the descriptions state it; the claims of
 // machines/dos-pc and machines/i8042 rest on checks/dos-pc-rombios.ts and the checks beside it.
 
 import { test } from './part.ts';
@@ -153,6 +153,8 @@ component reset_bench {
     cpu.nmi = 0;
     cpu.hold = 0;
     cpu.reset = reset;
+    cpu.busy = 0;
+    cpu.error = 0;
     cpu.din = cpu.io == 1 ? 8'hFF : rom[cpu.addr[3:0]];
     shut = cpu.shut;
   }
@@ -212,4 +214,45 @@ test('the board\'s channel 5 moves the card\'s words into memory at twice its ad
   const ram = (a: number): number => Number(m.memValue(m.memSlot('ram'), a));
   assert.deepEqual([0x121000, 0x121001, 0x121002, 0x121003].map(ram), [0xEF, 0xBE, 0xEF, 0xBE]);
   assert.equal(ram(0x121004), 0, 'the count ended after two words');
+});
+
+// The board's coprocessor error path: an unmasked exception of the 80387 (1 / 0 with ZE unmasked) sets the latch,
+// which asks for IRQ 13 (vector 75h, through the second 8259A) and holds BUSY#; the handler writes port 0F0h (clearing
+// both) before its own escape instructions, and the program's WAIT after the exception then completes.
+test('an unmasked 80387 exception raises IRQ 13, whose handler clears the error latch at port 0F0h, and the WAIT after it completes', () => {
+  const s = new Session(elaborate(machineSources('dos-pc'), 'at_board'));
+  const m = s.machine;
+  const prog = new Asm(0xF000);
+  const out = (port: number, v: number): void => { prog.mov('al', v).out(port, 'al'); };
+  prog.db(0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0x00, 0x70); // CLI; DS = SS = 0; SP = 7000h
+  prog.db(0xC7, 0x06, 0xD4, 0x01).dw(0xF100); // INT 75h's vector: F000:F100
+  prog.db(0xC7, 0x06, 0xD6, 0x01).dw(0xF000);
+  out(0x20, 0x11); out(0x21, 0x08); out(0x21, 0x04); out(0x21, 0x01); out(0x21, 0xFB); // IRQ 2 only
+  out(0xA0, 0x11); out(0xA1, 0x70); out(0xA1, 0x02); out(0xA1, 0x01); out(0xA1, 0xDF); // IRQ 13 only
+  prog.db(0xDB, 0xE3); // FNINIT
+  prog.db(0xC7, 0x06, 0x00, 0x06).dw(0x037B); // [600h] = 037Bh: ZE unmasked
+  prog.db(0xD9, 0x2E, 0x00, 0x06, 0xD9, 0xEE, 0xD9, 0xE8); // FLDCW [600h]; FLDZ; FLD1
+  prog.db(0xFB, 0xD8, 0xF1); // STI; FDIV ST(0), ST(1)
+  prog.db(0x90, 0x90, 0x90, 0x90, 0x9B); // NOPs (IRQ 13 is taken); WAIT
+  prog.db(0xDD, 0x3E, 0x02, 0x06, 0xC6, 0x06, 0x04, 0x06, 0x01); // FNSTSW [602h]; [604h] = 1
+  prog.label('wait').jmp('wait');
+  const handler = new Asm(0xF100);
+  handler.db(0xFE, 0x06, 0x10, 0x06); // INC BYTE [610h]
+  handler.mov('al', 0).out(0xF0, 'al'); // the latch cleared
+  handler.db(0xDD, 0x3E, 0x12, 0x06, 0xDB, 0xE2); // FNSTSW [612h]; FNCLEX
+  handler.mov('al', 0x20).out(0xA0, 'al').out(0x20, 'al'); // EOI to both
+  handler.db(0xCF); // IRET
+  const rom = new Uint32Array(65536);
+  rom.set(prog.build(), 0xF000);
+  rom.set(handler.build(), 0xF100);
+  rom.set([0xEA, 0x00, 0xF0, 0x00, 0xF0], 0xFFF0); // at FFFF0h: JMP F000:F000
+  m.writeMemory(m.memSlot('bios'), rom);
+  s.run(20000);
+  const ram = (a: number): number => Number(m.memValue(m.memSlot('ram'), a));
+  const word = (a: number): number => ram(a) | (ram(a + 1) << 8);
+  assert.equal(ram(0x610), 1, 'the IRQ 13 handler ran once');
+  assert.equal(word(0x612) & 0x8084, 0x8084, 'in it, the status word holds ZE, ES and B');
+  assert.equal(ram(0x604), 1, 'the program went on past its WAIT');
+  assert.equal(word(0x602) & 0x80FF, 0, 'after the handler\'s FNCLEX no exception is pending');
+  assert.equal(Number(m.reg('npx_err')), 0, 'the latch is clear');
 });

@@ -1,0 +1,29 @@
+{
+  "machine": "i387",
+  "name": "Intel 80387 numeric coprocessor",
+  "summary": "The floating-point coprocessor of 1987 that sat beside the 80386: eight 80-bit registers used as a stack, IEEE 754 arithmetic with its rounding and exceptions, and the instructions that DOS games and their compilers used for real numbers.",
+  "partOf": [
+    "IBM PC compatibles with an 80386 and an 80387 (386 PCs)"
+  ],
+  "parts": {
+    "i386_387": {
+      "name": "80386 with 80387",
+      "about": "The x86 family's processor of generation 3 (machines/x86) coupled to its coprocessor 3, the 80387.",
+      "members": {
+        "r": "General registers",
+        "sr": "Segment registers",
+        "q": "Instruction queue",
+        "fexp": "Coprocessor registers: sign and exponent",
+        "fsig": "Coprocessor registers: significand"
+      }
+    },
+    "i387_bench": {
+      "name": "80387 test bench",
+      "about": "The processor and its coprocessor with 2 MiB of memory, and ports that nothing drives, for running their tests.",
+      "members": {
+        "cpu": "Processor and coprocessor",
+        "ram": "Memory"
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+// The Intel 80387 numeric coprocessor, coupled to the Intel 80386: a model of the x86 family's description
+// (machines/x86) with generation 3, a 32-bit address, a queue of 16 bytes, and the coprocessor 3. The 80387's
+// registers, its arithmetic, and the escape instructions that it runs are the family description's (FPU 3).
+
+component i386_387 = x86(GEN = 3, ADDR = 32, QUEUE_BITS = 4, FPU = 3);
+
+// An 80386 with its 80387 and 2 MiB of RAM at the addresses below 2 MiB (each address taken modulo 2 MiB), and ports
+// that nothing drives, which read as 0FFh. The 80387's ERROR# is the processor's ERROR#, so an exception whose mask is
+// clear is fault 16 at the next escape instruction that waits (the 80386's own error reporting, not an AT's), and
+// BUSY# is never asserted.
+
+component i387_bench {
+  in intr: u1;
+  in vector: u8;       // the vector that the interrupting device gives
+  inst cpu: i386_387;
+  mem ram: u8[2097152];
+
+  comb {
+    cpu.intr = intr;
+    cpu.nmi = 0;
+    cpu.hold = 0;
+    cpu.reset = 0;
+    cpu.busy = 0;
+    cpu.error = cpu.ferr;
+    cpu.din = cpu.inta == 1 ? vector : (cpu.io == 1 ? 8'hFF : ram[cpu.addr[20:0]]);
+  }
+
+  tick {
+    if cpu.wr == 1 && cpu.io == 0 {
+      ram[cpu.addr[20:0]] = cpu.data;
+    }
+  }
+}

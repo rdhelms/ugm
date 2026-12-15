@@ -24,6 +24,7 @@ import { colecovisionWiring } from './colecovision-wiring.ts';
 import { gameGearWiring, masterSystemWiring } from './sega-8bit-board-wiring.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { i8088SingleStep } from './i8088-singlestep.ts';
+import { x87Host } from './x87-host.ts';
 import { i386SingleStep } from './i386-singlestep.ts';
 import { i386Test386 } from './i386-test386.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmWasm } from './ym3812-ymfm.ts';
@@ -93,6 +94,7 @@ export const CHECKS: Check[] = [
   i8088SingleStep,
   i386SingleStep,
   i386Test386,
+  x87Host,
   ym3812YmfmWasm, adlibYmfm, soundBlasterYmfm,
   ym2151YmfmWasm,
   ym2612YmfmWasm,
