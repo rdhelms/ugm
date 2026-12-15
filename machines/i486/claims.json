@@ -1,0 +1,52 @@
+{
+  "machine": "i486",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-host-i486-additions",
+      "subject": "i486dx",
+      "statement": "On the compiled tier, the 80486DX of the x86 family's description (generation 4) gives, for each of the 14 units of checks/i486-host.ts (XADD and CMPXCHG with 8-, 16- and 32-bit operands, each with a register and with a memory destination, and BSWAP with 32-bit and with 16-bit operand size; 256 cases each, of values chosen at random and at the edges of the operand sizes, half of CMPXCHG's with the accumulator equal to the destination), the same EAX, EBX, ECX, memory doubleword and flags CF, PF, AF, ZF, SF and OF (for BSWAP, no flag) as the x86-64 processor that runs test/i486-host.test.ts, a later member of the 80486's family, gives for them. BSWAP with a 16-bit operand size, which the i486 Microprocessor Programmer's Reference Manual leaves undefined, is checked only to agree with that host. Not judged: what generation 4 adds that a program at the host's user level cannot run (INVD, WBINVD, INVLPG, EFLAGS' AC, CR0's NE, WP, AM, NW and CD, and paging with WP), which test/i486.test.ts checks against the manual's text only; the floating-point unit, which is the 80387's of machines/i387 and whose claims are made on i386_387; LOCK's bus locking; and the 80486's timing.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The x86-64 processor that runs test/i486-host.test.ts, driven by test/i486-host-oracle.c",
+        "url": "checks/i486-host.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0 (the corpus, the driver, and the SHA-256 of the host processor's results for it)",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "an x86-64 processor (a later member of the 80486's family), run by test/i486-host.test.ts",
+          "url": "test/i486-host.test.ts"
+        }
+      },
+      "check": "i486-host",
+      "expect": {
+        "unit": "instruction",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "i486_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i386_387 and i486_bench run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs them).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "i486-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

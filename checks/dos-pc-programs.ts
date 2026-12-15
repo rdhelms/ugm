@@ -1,0 +1,100 @@
+// Runs a person's own DOS programs, each a DJGPP-style protected-mode program (go32-v2) that CWSDPMI serves, on the PC
+// with an 80486DX (machines/dos-pc, root dos_pc_486) on the compiled tier, and records what they show. Each program's
+// file is read from a person's own copy, named by its length and SHA-256, and never stored anywhere; FreeDOS and
+// CWSDPMI are fetched from their publishers, pinned by SHA-256, as checks/dos-pc-freedos.ts and checks/dos-pc-cwsdpmi.ts
+// fetch them.
+//
+// The PC boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, with CWSDPMI.EXE and the
+// program on the disk, and AUTOEXEC.BAT runs the program by its name; no key is pressed, and nothing else is given to
+// it. The machine runs for RUN_SECONDS seconds of its own time from power-on.
+//
+// The outcomes (the unit) of a program:
+//   its video mode         at the end, the BIOS data area's video mode (0040:0049h) is the mode that the program is
+//                          stated to set
+//   its picture moves      the frames at the last two checkpoints differ
+// Each outcome's checkpoints are the SHA-256 of the screen's frame (its pixels as RGBA) at each of CHECKPOINTS seconds,
+// so that a run on another host is compared with this one frame by frame. These outcomes judge only that the program
+// starts, takes its video mode, and goes on drawing: not that what it draws is what it draws on any other PC.
+
+import { elaborate } from '../src/elaborate.ts';
+import { Session } from '../src/host.ts';
+import { compiled } from '../src/compile.ts';
+import { sha256 } from '../src/sha256.ts';
+import type { Check, CheckEnv, CheckResult, Checkpoint, ItemResult, OwnFile } from '../src/evidence.ts';
+import { vgaBios } from './egabios.ts';
+import { cmos, ROMBIOS, ROMBIOS_SHA256 } from './dos-pc-rombios.ts';
+import { freedosBootDisk, hardDisk } from './dos-pc-freedos.ts';
+import { cwsdpmi } from './dos-pc-cwsdpmi.ts';
+import { machineDescription } from './tiers.ts';
+
+const CLOCK = 19090908;
+export const RUN_SECONDS = 30;
+export const CHECKPOINTS = [10, 20, 30];
+
+// A program: its check's id, the file, and the video mode it sets (a mode of INT 10h AH = 00h).
+export type DosProgram = { id: string; file: OwnFile; mode: number };
+
+// Retrograde's demos (a FreePascal engine for DOS and Linux), built unmodified from its revision
+// 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2's compiler for go32v2. Those that ask for SVGA (VBE)
+// fall back to the VGA's mode 13h, as the program does where no VBE answers, and the VGA BIOS of these runs has none.
+// Each runs without the engine's folder of assets (pictures, sounds and music), which its build puts beside it, and
+// goes on without the files it would read there, as it does wherever one is missing: with them, the demos that read
+// pictures convert each picture's pixels to the palette, which on this PC (whose processor moves every access a byte
+// at a time, far slower than an 80486's own bus) takes longer than 90 seconds of its time before the first frame.
+export const PROGRAMS: DosProgram[] = [
+  { id: 'retrograde-vga2d', file: { name: 'VGA2D.EXE', bytes: 420988, sha256: '13e1604420cb171d252184a2636aa64a03d71dcc0a1e01e9f706f815674b362e' }, mode: 0x13 },
+  { id: 'retrograde-cga2d', file: { name: 'CGA2D.EXE', bytes: 420988, sha256: 'b4a907e08f9ef030e4e41a0dd99e94d840f4897227fbaa529008bce449ab3ab7' }, mode: 0x04 },
+  { id: 'retrograde-ega2d', file: { name: 'EGA2D.EXE', bytes: 420988, sha256: '758c887da0a1150d3fd7c84e85e53bebdda6a30db19ea5c84dd483bf2e5ff635' }, mode: 0x0D },
+  { id: 'retrograde-wire3d', file: { name: 'WIRE3D.EXE', bytes: 433503, sha256: 'cc4938931420c9e18a351cfb4f5ca3cb39d7bb15ece879ce2510cd01cc7ee0b6' }, mode: 0x13 },
+  { id: 'retrograde-solid3d', file: { name: 'SOLID3D.EXE', bytes: 447293, sha256: '7a83504a57bdc2c07518b12a62060dd131c29821c0bb21fe4859ca68a4c65607' }, mode: 0x13 },
+  { id: 'retrograde-tex3d', file: { name: 'TEX3D.EXE', bytes: 453157, sha256: '77b54ca97cbcd1e39a0f470395381147bd011aa06cb1194411d56af5b484eb4e' }, mode: 0x13 },
+  { id: 'retrograde-svga2d', file: { name: 'SVGA2D.EXE', bytes: 425116, sha256: '889e9937d2edccb483be6c6084acb15a368d029ee4119d87342df832eb46ba46' }, mode: 0x13 },
+];
+
+function programCheck(p: DosProgram): Check {
+  return {
+    id: `dos-pc-${p.id}`,
+    machine: 'dos-pc',
+    own: [p.file],
+    async run(env: CheckEnv): Promise<CheckResult> {
+      const exe = await env.own(p.file);
+      if (!exe) throw new Error(`${p.file.name}: this host holds no copy`);
+      const disk = hardDisk(await freedosBootDisk(env), `${p.file.name.replace(/\.EXE$/, '')}\n`,
+        [{ path: 'CWSDPMI.EXE', bytes: await cwsdpmi(env) }, { path: p.file.name, bytes: exe }]);
+      const rom = await env.fetch(ROMBIOS);
+      if (sha256(rom) !== ROMBIOS_SHA256) throw new Error('rombios: the file fetched is not the one this check was written for');
+      const { sources } = await machineDescription(env, 'dos-pc');
+      const s = new Session(elaborate(sources, 'dos_pc_486'), compiled);
+      const setup = cmos();
+      setup[0x3D] = 0x12; // the hard disk first, then the floppy disk
+      s.load('bios', rom);
+      s.load('cmos', setup);
+      s.load('video_bios', vgaBios());
+      s.load('drive_c', disk);
+      const checkpoints: Checkpoint[] = [];
+      let at = 0;
+      for (const t of CHECKPOINTS) {
+        let frame: Uint8Array | null = null;
+        while (at < t * CLOCK) {
+          const n = Math.min(CLOCK / 4, t * CLOCK - at);
+          const f = s.run(n).frames.at(-1);
+          if (f) frame = f.rgba;
+          at += n;
+        }
+        checkpoints.push({ at: t, hash: frame ? sha256(frame) : '' });
+      }
+      const mode = Number(s.machine.memValue(s.machine.memSlot('board.ram'), 0x449));
+      const hex = (n: number): string => `${n.toString(16).toUpperCase().padStart(2, '0')}h`;
+      const [, before, last] = checkpoints;
+      const item = (id: string, ok: boolean, why: string): ItemResult => ({ id, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [why], checkpoints });
+      return {
+        check: this.id, unit: 'outcome', items: [
+          item('its video mode', mode === p.mode, `the video mode is ${hex(mode)}, not ${hex(p.mode)}`),
+          item('its picture moves', last.hash !== '' && before.hash !== last.hash, 'the last two frames are the same'),
+        ],
+      };
+    },
+  };
+}
+
+export const DOS_PROGRAM_CHECKS: Check[] = PROGRAMS.map(programCheck);

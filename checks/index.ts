@@ -51,6 +51,8 @@ import { dosPcRombiosPost, i8042Rombios } from './dos-pc-rombios.ts';
 import { dosPcFreedos } from './dos-pc-freedos.ts';
 import { dosPcCwsdpmi } from './dos-pc-cwsdpmi.ts';
 import { dosPcDjgpp } from './dos-pc-djgpp.ts';
+import { i486Host } from './i486-host.ts';
+import { DOS_PROGRAM_CHECKS } from './dos-pc-programs.ts';
 import { upd765Mame } from './upd765-mame.ts';
 import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
@@ -107,6 +109,8 @@ export const CHECKS: Check[] = [
   dosPcFreedos,
   dosPcCwsdpmi,
   dosPcDjgpp,
+  i486Host,
+  ...DOS_PROGRAM_CHECKS,
   i8042Rombios,
   ns16450Uart16750,
   i8255Htl8255,

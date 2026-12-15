@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { elaborate, Session } from '../src/index.ts';
 import { machineSources } from './load.ts';
 import { Asm } from '../checks/asm86.ts';
+import { vgaBios } from '../checks/egabios.ts';
 
 // The controller and the keyboard, wired as the board wires them.
 const BENCH = `
@@ -296,4 +297,38 @@ test('the IDE drive\'s interrupt request reaches the processor as IRQ 14, withdr
   const ram = (a: number): number => Number(m.memValue(m.memSlot('board.ram'), a));
   assert.equal(ram(0x604), 1, 'the program reached its end');
   assert.equal(ram(0x610), 1, 'the IRQ 14 handler ran exactly once');
+});
+
+// UGM's VGA BIOS (checks/egabios.ts) sets the BIOS data area of CGA's graphics modes itself, as of its text modes, so
+// that a system BIOS without video services (as the Bochs project's rombios is) leaves no mode unrecorded: a system
+// BIOS of this test's own, whose INT 10h only returns, starts the VGA BIOS, then sets mode 04h and mode 06h.
+test('the VGA BIOS records CGA\'s graphics modes 04h and 06h in the BIOS data area itself', () => {
+  const s = new Session(elaborate(machineSources('dos-pc'), 'dos_pc'));
+  const m = s.machine;
+  const prog = new Asm(0xF000);
+  prog.db(0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0x00, 0x70); // CLI; DS = SS = 0; SP = 7000h
+  prog.db(0xC7, 0x06, 0x40, 0x00).dw(0xF100).db(0xC7, 0x06, 0x42, 0x00).dw(0xF000); // INT 10h: an IRET
+  prog.db(0x9A).dw(0x0003).dw(0xC000); // CALL FAR C000:0003, the VGA BIOS's start-up
+  const mode = (n: number, at: number): void => {
+    prog.mov('ax', n).int(0x10);
+    prog.db(0xA0).dw(0x449).db(0xA2).dw(at); // [at] = the mode
+    prog.db(0xA1).dw(0x44A).db(0xA3).dw(at + 2); // the columns
+    prog.db(0xA1).dw(0x44C).db(0xA3).dw(at + 4); // a page's bytes
+    prog.db(0xA1).dw(0x465).db(0xA3).dw(at + 6); // the mode control and palette registers' values
+  };
+  mode(0x0004, 0x600);
+  mode(0x0006, 0x610);
+  prog.db(0xC6, 0x06).dw(0x620).db(1).label('wait').jmp('wait');
+  const rom = new Uint32Array(65536);
+  rom.set(prog.build(), 0xF000);
+  rom.set([0xCF], 0xF100);
+  rom.set([0xEA, 0x00, 0xF0, 0x00, 0xF0], 0xFFF0);
+  m.writeMemory(m.memSlot('board.bios'), rom);
+  s.load('video_bios', vgaBios());
+  for (let k = 0; k < 40 && Number(m.memValue(m.memSlot('board.ram'), 0x620)) !== 1; k++) s.run(500000);
+  const ram = (a: number): number => Number(m.memValue(m.memSlot('board.ram'), a));
+  const word = (a: number): number => ram(a) | (ram(a + 1) << 8);
+  assert.equal(ram(0x620), 1, 'the program ended');
+  assert.deepEqual([ram(0x600), word(0x602), word(0x604), ram(0x606), ram(0x607)], [0x04, 40, 0x4000, 0x2A, 0x30], 'mode 04h');
+  assert.deepEqual([ram(0x610), word(0x612), word(0x614), ram(0x616), ram(0x617)], [0x06, 80, 0x4000, 0x1E, 0x3F], 'mode 06h');
 });

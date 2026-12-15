@@ -1,0 +1,30 @@
+// The Intel 80486DX (i486 DX), whose floating-point unit is on the chip: a model of the x86 family's description
+// (machines/x86) with generation 4, a 32-bit address, a queue of 32 bytes, and the floating-point unit 3, whose
+// instructions and results are the 80387's.
+
+component i486dx = x86(GEN = 4, ADDR = 32, QUEUE_BITS = 5, FPU = 3);
+
+// An 80486DX with 2 MiB of RAM at the addresses below 2 MiB (each address taken modulo 2 MiB), and ports that nothing
+// drives, which read as 0FFh. BUSY# and ERROR# (the 80386's pins, which the 80486 lacks) are never asserted.
+component i486_bench {
+  in intr: u1;
+  in vector: u8;       // the vector that the interrupting device gives
+  inst cpu: i486dx;
+  mem ram: u8[2097152];
+
+  comb {
+    cpu.intr = intr;
+    cpu.nmi = 0;
+    cpu.hold = 0;
+    cpu.reset = 0;
+    cpu.busy = 0;
+    cpu.error = 0;
+    cpu.din = cpu.inta == 1 ? vector : (cpu.io == 1 ? 8'hFF : ram[cpu.addr[20:0]]);
+  }
+
+  tick {
+    if cpu.wr == 1 && cpu.io == 0 {
+      ram[cpu.addr[20:0]] = cpu.data;
+    }
+  }
+}

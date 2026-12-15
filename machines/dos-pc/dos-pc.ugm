@@ -1,5 +1,5 @@
 // A PC of the IBM PC AT's design with an 80386: the AT's system board around an 80386 and its 80387 coprocessor
-// (machines/i387) at four times the IBM PC's clock (19.09 MHz), 16 MiB of memory, the BIOS ROM the person supplies, the setup memory (CMOS) the person supplies,
+// (machines/i387), or with GEN 4 an 80486DX (machines/i486), at four times the IBM PC's clock (19.09 MHz), 16 MiB of memory, the BIOS ROM the person supplies, the setup memory (CMOS) the person supplies,
 // and expansion slots; dos_pc puts a Video Graphics Array card in them, and floppy disk drives on the board's
 // controller.
 //
@@ -59,7 +59,7 @@
 // Speaker: its cone follows the AND of counter 2's output and port B bit 1, heard as `level`, a sample every 432
 // ticks (44,191.9 a second): the share of those ticks in which the cone was pushed out, from 0 to 432 * 19 = 8208.
 
-component at_board {
+component at_board(GEN: u3 = 3) {
   in keys: u84;
   in card_hit: u1;
   in card_dout: u16;
@@ -77,7 +77,7 @@ component at_board {
   out isa_dma_iow: u1;
   out sample: u1;          // 1 in the tick that ends each span of 432 ticks: `level` holds that span's sample
   out level: u16;
-  inst cpu: i386_387;
+  inst cpu: x86(GEN = GEN, ADDR = 32, QUEUE_BITS = GEN >= 4 ? 5 : 4, FPU = 3);
   inst pic1: i8259;
   inst pic2: i8259;
   inst pit: i8253;
@@ -354,9 +354,9 @@ component at_ata_card {
 
 // The PC with a Video Graphics Array, whose option ROM (at C0000h) the person supplies, an analog colour display, two
 // floppy disk drives and an IDE hard disk.
-component dos_pc {
+component dos_pc(GEN: u3 = 3) {
   in keys: u84;
-  inst board: at_board;
+  inst board: at_board(GEN = GEN);
   inst card: vga(CLOCK = 19090908);
   inst disk_card: at_ata_card;
 
@@ -396,3 +396,7 @@ component dos_pc {
     board.card_drq = 0;
   }
 }
+
+// The PC with an 80486DX (machines/i486, the x86 family's generation 4) in place of the 80386 and its 80387: the same
+// board, clock and cards.
+component dos_pc_486 = dos_pc(GEN = 4);

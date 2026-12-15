@@ -213,7 +213,9 @@ function textServices(a: Asm): void {
   const pushAll = (): void => { a.push('ax').push('bx').push('cx').push('dx').push('si').push('di').push('bp').push('ds').push('es'); };
   const popAll = (): void => { a.pop('es').pop('ds').pop('bp').pop('di').pop('si').pop('dx').pop('cx').pop('bx').pop('ax'); };
 
-  // The data area of a text mode set: BL the mode (00h-03h).
+  // The data area of a mode set of 00h-06h (the text modes and CGA's graphics modes): BL the mode. The columns are 40
+  // in modes 00h, 01h, 04h and 05h, else 80; a page is 800h bytes in modes 00h and 01h, 1000h in 02h and 03h, 4000h
+  // in the graphics modes.
   a.label('textdata');
   a.push('ax').push('cx').push('di').push('ds').push('es');
   a.xor('ax', 'ax').mov('ds', 'ax').mov('es', 'ax');
@@ -222,13 +224,24 @@ function textServices(a: Asm): void {
   a.cmp('bl', 1).j('ja', 'td_80');
   a.mov(word(bda(0x44A)), 40).mov(word(bda(0x44C)), 0x0800);
   a.label('td_80');
+  a.cmp('bl', 4).j('jb', 'td_text');
+  a.mov(word(bda(0x44C)), 0x4000);
+  a.cmp('bl', 6).j('je', 'td_text');
+  a.mov(word(bda(0x44A)), 40);
+  a.label('td_text');
   a.mov('di', 0x44E).mov('cx', 9).cld().rep().stosw(); // 4Eh, and the 8 cursors
   a.mov(word(bda(0x460)), 0x0607).mov(byte(bda(0x462)), 0).mov(word(bda(0x463)), 0x3D4);
   // The mode control register's value of modes 00h-03h: 2Ch, 28h, 2Dh, 29h.
   a.mov('al', 0x2C).cmp('bl', 1).j('jne', 'td_m1').mov('al', 0x28).label('td_m1');
   a.cmp('bl', 2).j('jne', 'td_m2').mov('al', 0x2D).label('td_m2');
   a.cmp('bl', 3).j('jne', 'td_m3').mov('al', 0x29).label('td_m3');
-  a.mov(bda(0x465), 'al').mov(byte(bda(0x466)), 0x30).mov(byte(bda(0x484)), 24).mov(word(bda(0x485)), 8);
+  // And of modes 04h-06h: 2Ah, 2Eh, 1Eh; the palette register's, 30h, and 3Fh in mode 06h.
+  a.cmp('bl', 4).j('jne', 'td_m4').mov('al', 0x2A).label('td_m4');
+  a.cmp('bl', 5).j('jne', 'td_m5').mov('al', 0x2E).label('td_m5');
+  a.cmp('bl', 6).j('jne', 'td_m6').mov('al', 0x1E).label('td_m6');
+  a.mov(bda(0x465), 'al').mov(byte(bda(0x466)), 0x30);
+  a.cmp('bl', 6).j('jne', 'td_p6').mov(byte(bda(0x466)), 0x3F).label('td_p6');
+  a.mov(byte(bda(0x484)), 24).mov(word(bda(0x485)), 8);
   a.pop('es').pop('ds').pop('di').pop('cx').pop('ax');
   a.ret();
 
@@ -760,10 +773,12 @@ function videoBios(vga: boolean): Uint8Array {
   a.pop('es').pop('ds').pop('di').pop('si').pop('dx').pop('cx').pop('bx').pop('ax');
   a.iret();
 
-  // CGA's graphics modes 4 to 6: the system BIOS sets the mode (the data area and the cursor), then the card's
-  // registers (and the VGA's DAC), and the memory at B8000h is cleared.
+  // CGA's graphics modes 4 to 6: the system BIOS sets the mode (the data area and the cursor, and what its own pixel
+  // services keep; the VGA BIOS then sets the data area itself, for a system BIOS that has no video services), then
+  // the card's registers (and the VGA's DAC), and the memory at B8000h is cleared.
   a.label('mcga');
   a.int(0x42);
+  if (vga) a.call('textdata');
   a.db(0xBE).dwLabel('t_mode06');
   a.cmp('bl', 0x06).j('je', 'mcga2');
   a.db(0xBE).dwLabel('t_mode04');
