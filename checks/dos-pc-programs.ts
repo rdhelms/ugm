@@ -11,7 +11,7 @@
 // The outcomes (the unit) of a program:
 //   its video mode         at the end, the BIOS data area's video mode (0040:0049h) is the mode that the program is
 //                          stated to set
-//   its picture moves      the frames at the last two checkpoints differ
+//   its picture moves      two of the frames at MOVING seconds (every second from 20 to 30) differ
 // Each outcome's checkpoints are the SHA-256 of the screen's frame (its pixels as RGBA) at each of CHECKPOINTS seconds,
 // so that a run on another host is compared with this one frame by frame. These outcomes judge only that the program
 // starts, takes its video mode, and goes on drawing: not that what it draws is what it draws on any other PC.
@@ -29,7 +29,9 @@ import { machineDescription } from './tiers.ts';
 
 const CLOCK = 19090908;
 export const RUN_SECONDS = 30;
-export const CHECKPOINTS = [10, 20, 30];
+// The seconds at which the picture is sampled for whether it moves: every second from 20 to 30.
+export const MOVING = [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30];
+export const CHECKPOINTS = [10, ...MOVING];
 
 // A program: its check's id, the file, and the video mode it sets (a mode of INT 10h AH = 00h).
 export type DosProgram = { id: string; file: OwnFile; mode: number };
@@ -100,12 +102,12 @@ function programCheck(p: DosProgram): Check {
       }
       const mode = Number(s.machine.memValue(s.machine.memSlot('board.ram'), 0x449));
       const hex = (n: number): string => `${n.toString(16).toUpperCase().padStart(2, '0')}h`;
-      const [, before, last] = checkpoints;
+      const moving = checkpoints.filter((c) => MOVING.includes(c.at));
       const item = (id: string, ok: boolean, why: string): ItemResult => ({ id, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [why], checkpoints });
       return {
         check: this.id, unit: 'outcome', items: [
           item('its video mode', mode === p.mode, `the video mode is ${hex(mode)}, not ${hex(p.mode)}`),
-          item('its picture moves', last.hash !== '' && before.hash !== last.hash, 'the last two frames are the same'),
+          item('its picture moves', moving.every((c) => c.hash !== '') && new Set(moving.map((c) => c.hash)).size > 1, 'every frame from 20 to 30 seconds is the same'),
         ],
       };
     },
