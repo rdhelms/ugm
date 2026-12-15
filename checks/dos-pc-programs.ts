@@ -53,8 +53,9 @@ export type DosProgram = { id: string; file: OwnFile; mode: number };
 // fall back to the VGA's mode 13h, as the program does where no VBE answers, and the VGA BIOS of these runs has none.
 // Each runs without the engine's folder of assets (pictures, sounds and music), which its build puts beside it, and
 // goes on without the files it would read there, as it does wherever one is missing: with them, the demos that read
-// pictures convert each picture's pixels to the palette, which on this PC (whose processor moves every access a byte
-// at a time, far slower than an 80486's own bus) takes longer than 90 seconds of its time before the first frame.
+// pictures convert each picture's pixels to the palette before their first frame, which on this PC takes longer than
+// RUN_SECONDS of its time (VGA2D's first frame came at 71 seconds): its processor's instructions take the x86 family
+// description's clocks, not an 80486's (about 2.9 million instructions a second in that conversion).
 export const PROGRAMS: DosProgram[] = [
   { id: 'retrograde-vga2d', file: { name: 'VGA2D.EXE', bytes: 420988, sha256: '13e1604420cb171d252184a2636aa64a03d71dcc0a1e01e9f706f815674b362e' }, mode: 0x13 },
   { id: 'retrograde-cga2d', file: { name: 'CGA2D.EXE', bytes: 420988, sha256: 'b4a907e08f9ef030e4e41a0dd99e94d840f4897227fbaa529008bce449ab3ab7' }, mode: 0x04 },

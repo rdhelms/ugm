@@ -5,7 +5,7 @@
     {
       "id": "real-mode-files-match-singlesteptests",
       "subject": "i386",
-      "statement": "The 80386, run on the WebAssembly tier from each case's registers (each segment register's descriptor cache holding the base that real mode loads with its selector, 16 times it, and the limit FFFFh and attributes of 16 bits that reset leaves), matches every case of 927 of the 941 files of the SingleStepTests 80386 corpus's real-mode cases (v1_ex_real_mode: one file for each opcode, or operation of a group opcode, with each combination of the operand size and address size prefixes that the corpus has cases for), less the one case that the publisher's revocation list names: EAX ECX EDX EBX ESP EBP ESI EDI, the six segment registers and EIP after the instruction and the HLT that follows it, bits 0 to 17 of EFLAGS with the flags that the file's own mask marks undefined left out, and every memory byte that the case lists (the flags that an exception pushed compared under that same mask). Bits 18 to 31 of EFLAGS, which the corpus records as 1 in every state, and CR0, CR3, DR6 and DR7, which no case changes, are not compared. The 14 files that do not pass are the 4 of IMUL reg, r/m (0Fh AFh), the 4 of BSF (0Fh BCh) and the 4 of BSR (0Fh BDh), whose flags that Intel leaves undefined and the files leave unmasked are not described, and the 2 of IDIV r/m8 (F6h /7, with and without 67h), in 9 of whose cases the 80386 gives a quotient of -128 where this description takes a divide error. The bus cycle by cycle is not compared. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "statement": "The 80386 (the x86 family's generation 3 on the 80386EX's 16-bit bus, machines/i386's i386ex), run on the WebAssembly tier from each case's registers (each segment register's descriptor cache holding the base that real mode loads with its selector, 16 times it, and the limit FFFFh and attributes of 16 bits that reset leaves), matches every case of 927 of the 941 files of the SingleStepTests 80386 corpus's real-mode cases (v1_ex_real_mode: one file for each opcode, or operation of a group opcode, with each combination of the operand size and address size prefixes that the corpus has cases for), less the one case that the publisher's revocation list names: EAX ECX EDX EBX ESP EBP ESI EDI, the six segment registers and EIP after the instruction and the HLT that follows it, bits 0 to 17 of EFLAGS with the flags that the file's own mask marks undefined left out, and every memory byte that the case lists (the flags that an exception pushed compared under that same mask). Bits 18 to 31 of EFLAGS, which the corpus records as 1 in every state, and CR0, CR3, DR6 and DR7, which no case changes, are not compared. The 14 files that do not pass are the 4 of IMUL reg, r/m (0Fh AFh), the 4 of BSF (0Fh BCh) and the 4 of BSR (0Fh BDh), whose flags that Intel leaves undefined and the files leave unmasked are not described, and the 2 of IDIV r/m8 (F6h /7, with and without 67h), in 9 of whose cases the 80386 gives a quotient of -128 where this description takes a divide error. The bus cycles that move data are compared by the claim real-mode-bus-matches-singlesteptests. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "SingleStepTests 80386 (v1, real mode)",
@@ -22,6 +22,28 @@
         "unit": "file",
         "total": 941,
         "passing": 927
+      }
+    },
+    {
+      "id": "real-mode-bus-matches-singlesteptests",
+      "subject": "i386",
+      "statement": "The 80386 on the 80386EX's 16-bit bus (machines/i386's i386ex), run on the WebAssembly tier as the claim real-mode-files-match-singlesteptests runs it, makes the memory and I/O cycles that the SingleStepTests 80386 corpus records for every case of 939 of its 941 real-mode files (v1_ex_real_mode), less the one case that the publisher's revocation list names: the same cycles in the same order, each with the same kind (memory or I/O, read or write), the same address of the bus's low lane (A23-A1), the same byte enables (BHE# and BLE#), the same number of clocks of T2 (one, with no wait state: the bench gives READY in every T2), and for a write the same bytes on its enabled lanes (the two bytes of the flags that an exception pushed compared under the file's mask of undefined flags, as the registers are). Of 1,758,699 cases, 1,758,690 match. So it shows, as the 80386EX's bus gives them, how an access is divided into cycles of the 16-bit bus and in which order: an access that crosses a boundary of 4 bytes in two pieces, the bytes past the boundary first, each piece in cycles of ascending addresses; a byte, or a word at an odd address, with one byte enable. The 2 files that do not pass are those of IDIV r/m8 (F6h /7, with and without 67h) that the registers claim names, in whose 9 failing cases this description takes a divide error where the 80386 does not. Not compared: code fetches (their number and timing follow the queue, which the corpus says it does not exercise), the halt cycle, and the clocks of an instruction (this description's are not the 80386's). The 80386DX's 32-bit bus, its BS16#, READY#, and the 80486's BS8# and BS16# are checked against the rules of Intel's documents by test/x86-bus.test.ts, not against a recording. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 80386 (v1, real mode)",
+        "url": "https://github.com/SingleStepTests/80386",
+        "revision": "96d4dca7dca4111928391204e0bec7b15ebae757",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/SingleStepTests/80386/blob/96d4dca7dca4111928391204e0bec7b15ebae757/README.md"
+        }
+      },
+      "check": "i386-singlesteptests-bus",
+      "expect": {
+        "unit": "file",
+        "total": 941,
+        "passing": 939
       }
     },
     {

@@ -2,7 +2,7 @@
 // (machines/x86) with generation 3, a 32-bit address, a queue of 16 bytes, and the coprocessor 3. The 80387's
 // registers, its arithmetic, and the escape instructions that it runs are the family description's (FPU 3).
 
-component i386_387 = x86(GEN = 3, ADDR = 32, QUEUE_BITS = 4, FPU = 3);
+component i386_387 = x86(GEN = 3, ADDR = 32, QUEUE_BITS = 4, FPU = 3, BUS = 2);
 
 // An 80386 with its 80387 and 2 MiB of RAM at the addresses below 2 MiB (each address taken modulo 2 MiB), and ports
 // that nothing drives, which read as 0FFh. The 80387's ERROR# is the processor's ERROR#, so an exception whose mask is
@@ -22,12 +22,21 @@ component i387_bench {
     cpu.reset = 0;
     cpu.busy = 0;
     cpu.error = cpu.ferr;
-    cpu.din = cpu.inta == 1 ? vector : (cpu.io == 1 ? 8'hFF : ram[cpu.addr[20:0]]);
+    cpu.ready = 1;
+    cpu.bs16 = 0;
+    cpu.bs8 = 0;
+    let a: u21 = cpu.addr[20:0];
+    let word: u32 = cat(ram[a + 3], ram[a + 2], ram[a + 1], ram[a]);
+    cpu.din = cpu.inta == 1 ? zext(vector, 32) : (cpu.io == 1 ? 32'hFFFFFFFF : word);
   }
 
   tick {
     if cpu.wr == 1 && cpu.io == 0 {
-      ram[cpu.addr[20:0]] = cpu.data;
+      for k: u3 in 0..4 {
+        if ((cpu.be >> k[1:0]) & 1) == 1 {
+          ram[cpu.addr[20:0] + zext(k, 21)] = (cpu.data >> (zext(k, 6) * 8))[7:0];
+        }
+      }
     }
   }
 }

@@ -151,21 +151,27 @@ export async function rombiosPost(env: CheckEnv, root = 'dos_pc'): Promise<Post>
   const io = m.signalSlot('board.cpu.io');
   const addr = m.signalSlot('board.cpu.addr');
   const data = m.signalSlot('board.cpu.data');
+  const be = m.signalSlot('board.cpu.be');
   const ram = m.memSlot('board.ram');
   const words = (at: number): number => Number(m.memValue(ram, at)) | (Number(m.memValue(ram, at + 1)) << 8);
   let info = '';
   let panicked = false;
   let ticks = 0;
   let last = -2;
-  // A write holds wr for two ticks (T2 and T3): each is taken once, in its first.
+  // A write holds wr through its T2, which the board lengthens while it makes the cycle on the I/O channel: each is
+  // taken once, in its first tick. Each byte written is the byte of an enabled lane k of the 32-bit bus, to port
+  // addr + k.
   while (ticks < RUN && words(0x518) !== 0x0092) {
     const base = ticks;
     ticks += m.run(Math.min(1_000_000, RUN - ticks), [wr], (k) => {
       const t = base + k;
       if (m.signalNumber(io) === 1 && t !== last + 1) {
-        const port = m.signalNumber(addr) & 0xFFFF;
-        if (port === 0x400 || port === 0x401) panicked = true;
-        if (port === 0x402) info += String.fromCharCode(m.signalNumber(data));
+        for (let lane = 0; lane < 4; lane++) {
+          if (((m.signalNumber(be) >>> lane) & 1) === 0) continue;
+          const port = (m.signalNumber(addr) + lane) & 0xFFFF;
+          if (port === 0x400 || port === 0x401) panicked = true;
+          if (port === 0x402) info += String.fromCharCode((m.signalNumber(data) >>> (8 * lane)) & 0xFF);
+        }
       }
       if (m.signalNumber(io) === 1) last = t;
       return false;

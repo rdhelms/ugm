@@ -9,7 +9,16 @@
   "parts": {
     "i386": {
       "name": "80386",
-      "about": "The x86 family's processor of generation 3 (machines/x86), with a 32-bit address and a 16-byte queue.",
+      "about": "The x86 family's processor of generation 3 (machines/x86), with a 32-bit address, a 16-byte queue and a 32-bit bus.",
+      "members": {
+        "r": "General registers",
+        "sr": "Segment registers",
+        "q": "Instruction queue"
+      }
+    },
+    "i386ex": {
+      "name": "80386EX",
+      "about": "The x86 family's processor of generation 3 (machines/x86) on the 80386EX's 16-bit bus, with 26 address bits: the processor that recorded the SingleStepTests 80386 corpus, and the bench's.",
       "members": {
         "r": "General registers",
         "sr": "Segment registers",
@@ -18,7 +27,7 @@
     },
     "i386_bench": {
       "name": "80386 test bench",
-      "about": "The processor with 2 MiB of memory, and ports that nothing drives, for running its tests.",
+      "about": "The 80386EX with 2 MiB of memory, and ports that nothing drives, for running its tests.",
       "members": {
         "cpu": "Processor",
         "ram": "Memory"

@@ -1,15 +1,19 @@
-// An 80386 with 2 MiB of RAM at the addresses below 2 MiB, which real mode's addresses (to 10FFEFh) all are, and
+// An 80386EX with 2 MiB of RAM at the addresses below 2 MiB, which real mode's addresses (to 10FFEFh) all are, and
 // ports that nothing drives, which read as 0FFh, but for ports 22h and 23h, which read as 7Fh and 42h: the machine
 // that the SingleStepTests 80386 corpus's real-mode cases assume. The corpus was recorded on an 80386EX, whose own
 // registers answer at some ports; its REMAPCFG register, at ports 22h and 23h, is the one that the corpus's inputs
-// read.
+// read. Memory and ports answer every cycle in its first T2 (READY), on both byte lanes of the 16-bit bus.
 
 component i386_bench {
   in intr: u1;
   in nmi: u1;
   in vector: u8;       // the vector that the interrupting device gives
-  inst cpu: i386;
+  inst cpu: i386ex;
   mem ram: u8[2097152];
+
+  fn port_in(port: u16) -> u8 {
+    return port == 0x22 ? 8'h7F : (port == 0x23 ? 8'h42 : 8'hFF);
+  }
 
   comb {
     cpu.intr = intr;
@@ -18,14 +22,23 @@ component i386_bench {
     cpu.reset = 0;
     cpu.busy = 0;
     cpu.error = 0;
+    cpu.ready = 1;
+    cpu.bs16 = 0;
+    cpu.bs8 = 0;
+    let a: u21 = cpu.addr[20:0];
     let port: u16 = cpu.addr[15:0];
-    let port_in: u8 = port == 0x22 ? 8'h7F : (port == 0x23 ? 8'h42 : 8'hFF);
-    cpu.din = cpu.inta == 1 ? vector : (cpu.io == 1 ? port_in : ram[cpu.addr[20:0]]);
+    cpu.din = cpu.inta == 1 ? zext(vector, 16) : (cpu.io == 1 ? cat(port_in(port + 1), port_in(port)) : cat(ram[a + 1], ram[a]));
   }
 
   tick {
+    let a: u21 = cpu.addr[20:0];
     if cpu.wr == 1 && cpu.io == 0 {
-      ram[cpu.addr[20:0]] = cpu.data;
+      if cpu.be[0] == 1 {
+        ram[a] = cpu.data[7:0];
+      }
+      if cpu.be[1] == 1 {
+        ram[a + 1] = cpu.data[15:8];
+      }
     }
   }
 }

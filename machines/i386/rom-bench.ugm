@@ -1,12 +1,21 @@
 // An 80386 with 1 MiB of RAM at the addresses below 1 MiB, a ROM of 128 KiB that the addresses E0000h to FFFFFh
 // read in place of the RAM's, and that the top 128 KiB of the 4 GiB (FFFE0000h to FFFFFFFFh) read too, and ports
 // that nothing drives, which read as 0FFh: the machine that a program built to run as a PC's BIOS, from the reset
-// vector, needs and no more. Every other address reads as 0FFh and ignores a write, as does the ROM.
+// vector, needs and no more. Every other address reads as 0FFh and ignores a write, as does the ROM. Memory and ports
+// answer every cycle in its first T2 (READY), on all four byte lanes of the 32-bit bus.
 
 component i386_rom_bench {
   inst cpu: i386;
   mem ram: u8[1048576];
   mem rom: u8[131072];
+
+  fn in_rom(a: u32) -> u1 {
+    return (a[31:20] == 0 && a[19:17] == 7) || a[31:17] == 0x7FFF;
+  }
+
+  fn byte_at(a: u32) -> u8 {
+    return in_rom(a) == 1 ? rom[a[16:0]] : (a[31:20] == 0 ? ram[a[19:0]] : 8'hFF);
+  }
 
   comb {
     cpu.intr = 0;
@@ -15,17 +24,22 @@ component i386_rom_bench {
     cpu.reset = 0;
     cpu.busy = 0;
     cpu.error = 0;
+    cpu.ready = 1;
+    cpu.bs16 = 0;
+    cpu.bs8 = 0;
     let a: u32 = cpu.addr;
-    let low: u1 = a[31:20] == 0;
-    let in_rom: u1 = (low == 1 && a[19:17] == 7) || a[31:17] == 0x7FFF;
-    let byte: u8 = in_rom == 1 ? rom[a[16:0]] : (low == 1 ? ram[a[19:0]] : 8'hFF);
-    cpu.din = cpu.inta == 1 ? 8'hFF : (cpu.io == 1 ? 8'hFF : byte);
+    let word: u32 = cat(byte_at(a + 3), byte_at(a + 2), byte_at(a + 1), byte_at(a));
+    cpu.din = cpu.inta == 1 || cpu.io == 1 ? 32'hFFFFFFFF : word;
   }
 
   tick {
-    let a: u32 = cpu.addr;
-    if cpu.wr == 1 && cpu.io == 0 && a[31:20] == 0 && a[19:17] != 7 {
-      ram[a[19:0]] = cpu.data;
+    if cpu.wr == 1 && cpu.io == 0 {
+      for k: u3 in 0..4 {
+        let a: u32 = cpu.addr + zext(k, 32);
+        if ((cpu.be >> k[1:0]) & 1) == 1 && a[31:20] == 0 && in_rom(a) == 0 {
+          ram[a[19:0]] = (cpu.data >> (zext(k, 6) * 8))[7:0];
+        }
+      }
     }
   }
 }

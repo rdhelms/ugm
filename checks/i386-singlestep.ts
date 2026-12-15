@@ -112,22 +112,83 @@ function cacheCells(r: MooRegs): Cell[] {
 
 const hex = (n: number | bigint): string => n.toString(16);
 
+// A bus cycle that moves data (not a code fetch, an interrupt acknowledge or a halt): its kind, the address of its
+// 16-bit bus's low lane (A23-A1, with A0 0), its byte enables (bit 0 BLE#, bit 1 BHE#, each 1 when asserted), and for
+// a write the bytes of its enabled lanes (the others 0), and its clocks of T2 (more than 1 with wait states).
+type DataCycle = { kind: 'MEMR' | 'MEMW' | 'IOR' | 'IOW'; addr: number; be: number; data: number; t2: number };
+const showCycle = (y: DataCycle): string => `${y.kind} ${hex(y.addr)} be ${y.be}${y.kind.endsWith('W') ? ` ${hex(y.data)}` : ''} T2 x${y.t2}`;
+const laneBits = (be: number): number => ((be & 1) ? 0xff : 0) | ((be & 2) ? 0xff00 : 0);
+
+// The data cycles that the corpus records for a case: each cycle's T1 gives its kind and address, and its last T2
+// the data. The 80386EX has no A0: the recorder's address bit 0 is set when BLE# is not asserted, and BHE# is
+// pin_bitfield0's bit 1 (MOO format 1.2).
+const KINDS = ['INTA', 'PASV', 'IOR', 'IOW', 'CODE', 'HALT', 'MEMR', 'MEMW'];
+function recordedCycles(c: MooCase): DataCycle[] {
+  const out: DataCycle[] = [];
+  const cycles = c.cycles ?? [];
+  for (let k = 0; k < cycles.length; k++) {
+    const y = cycles[k];
+    const kind = KINDS[y.status];
+    if (y.tState !== 1 || !(kind === 'MEMR' || kind === 'MEMW' || kind === 'IOR' || kind === 'IOW')) continue;
+    let last = k;
+    while (last + 1 < cycles.length && cycles[last + 1].tState === 2) last++;
+    const be = ((y.address & 1) === 0 ? 1 : 0) | (((y.pins0 >> 1) & 1) === 0 ? 2 : 0);
+    out.push({ kind, addr: (y.address & 0xfffffe) >>> 0, be, data: kind.endsWith('W') ? cycles[last].data & laneBits(be) : 0, t2: last - k });
+  }
+  return out;
+}
+
 class Bench {
   private readonly runner: CaseRunner<Executor>;
   private readonly flags: number;
   private readonly es: number;
+  private readonly rd: number;
   private readonly wr: number;
   private readonly io: number;
+  private readonly code: number;
   private readonly addr: number;
+  private readonly be: number;
+  private readonly data: number;
+  // The data cycles of the case last run.
+  cycles: DataCycle[] = [];
 
   constructor(runner: CaseRunner<Executor>) {
     this.runner = runner;
     const m = runner.machine;
     this.flags = m.regSlot('cpu.flags');
     this.es = m.regSlot('cpu.es');
+    this.rd = m.signalSlot('cpu.rd');
     this.wr = m.signalSlot('cpu.wr');
     this.io = m.signalSlot('cpu.io');
+    this.code = m.signalSlot('cpu.code_fetch');
     this.addr = m.signalSlot('cpu.addr');
+    this.be = m.signalSlot('cpu.be');
+    this.data = m.signalSlot('cpu.data');
+  }
+
+  // Where the case's data cycles first differ from those the corpus records, or null. The two bytes of the flags that
+  // an exception pushed (at the address the case gives) are compared under `mask`, as the registers check compares
+  // them.
+  busDiff(c: MooCase, mask: number): string | null {
+    const pushed = c.exception ? c.exception.flagAddress : -2;
+    const masked = (y: DataCycle): DataCycle => {
+      if (y.kind !== 'MEMW') return y;
+      let data = y.data;
+      for (const lane of [0, 1]) {
+        const at = y.addr + lane;
+        const m = at === pushed ? mask & 0xff : at === pushed + 1 ? (mask >>> 8) & 0xff : 0xff;
+        data &= ~((~m & 0xff) << (8 * lane));
+      }
+      return { ...y, data };
+    };
+    const want = recordedCycles(c).map(masked);
+    const got = this.cycles.map(masked);
+    for (let k = 0; k < Math.max(want.length, got.length); k++) {
+      const w = want[k] ? showCycle(want[k]) : 'none';
+      const g = got[k] ? showCycle(got[k]) : 'none';
+      if (w !== g) return `${c.name} (${c.hash}): data cycle ${k} is ${g}, recorded ${w}`;
+    }
+    return null;
   }
 
   // `mask`: the file's mask of the EFLAGS bits that are defined.
@@ -144,13 +205,23 @@ class Bench {
     // The flags that an exception pushed are compared under the mask.
     const pushed = c.exception ? c.exception.flagAddress : -1;
     const ramAfter = c.final.ram.filter(([a]) => a !== pushed && a !== pushed + 1);
+    this.cycles = [];
     const diffs = this.runner.run({
       name: c.name,
       regs: [['cpu.ip', BigInt(before.eip >>> 0)], ['cpu.pf', BigInt(before.eip >>> 0)], ['cpu.flags', BigInt(before.eflags & EFLAGS_BITS)]],
       cells: [...registerCells(before), ...cacheCells(before), ...c.initial.ram.map(([index, v]) => ({ mem: 'ram', index, value: BigInt(v) }))],
       ticks: MAX_TICKS,
+      // The bench gives READY in every T2, so a cycle's T2 is one clock, the one in which its rd or wr is 1.
       signals: (m) => {
-        if (m.signalValue(this.wr) === 1n && m.signalValue(this.io) === 0n) this.runner.touch('ram', Number(m.signalValue(this.addr)) % RAM_BYTES);
+        const rd = m.signalValue(this.rd) === 1n;
+        const wr = m.signalValue(this.wr) === 1n;
+        if (!(rd || wr) || m.signalValue(this.code) === 1n) return null;
+        const io = m.signalValue(this.io) === 1n;
+        const addr = Number(m.signalValue(this.addr));
+        const be = Number(m.signalValue(this.be));
+        if (wr && !io) for (const lane of [0, 1]) if (be & (1 << lane)) this.runner.touch('ram', (addr + lane) % RAM_BYTES);
+        const kind = io ? (wr ? 'IOW' : 'IOR') : (wr ? 'MEMW' : 'MEMR');
+        this.cycles.push({ kind, addr: addr & 0xfffffe, be, data: wr ? Number(m.signalValue(this.data)) & laneBits(be) : 0, t2: 1 });
         return null;
       },
       until: (m) => m.regValue(this.es) === HALTED,
@@ -192,33 +263,51 @@ export async function runCorpus(env: CheckEnv, only?: readonly string[], tiers: 
   const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'i386_bench');
   const files = unitsOfRun(CORPUS_FILES, only);
   const left = await revoked(env);
-  const benches = tiers.map(([name, tier]) => ({ name, bench: new Bench(new CaseRunner<Executor>(design, tier)), items: [] as ItemResult[] }));
+  const benches = tiers.map(([name, tier]) => ({ name, bench: new Bench(new CaseRunner<Executor>(design, tier)), items: [] as ItemResult[], bus: [] as ItemResult[] }));
   const url = (f: string): string => `${BASE}/v1_ex_real_mode/${f}.MOO.gz`;
   // Fetch up to four files ahead of the one being run, and read and run one file at a time.
   const fetching: Promise<Uint8Array>[] = [];
   for (let k = 0; k < files.length; k++) {
     while (fetching.length < Math.min(k + 4, files.length)) fetching.push(env.fetch(url(files[fetching.length])));
-    const moo = readMoo(await gunzip(await fetching[k]));
+    const moo = readMoo(await gunzip(await fetching[k]), { cycles: true });
     delete fetching[k];
     const mask = moo.masks?.eflags ?? 0xffffffff;
     const cases = moo.cases.filter((c) => !left.has(c.hash));
     for (const b of benches) {
       const item: ItemResult = { id: files[k], passed: 0, total: cases.length, failures: [] };
+      const bus: ItemResult = { id: files[k], passed: 0, total: cases.length, failures: [] };
       for (const c of cases) {
         const f = b.bench.run(c, c.final.masks?.eflags ?? mask);
         if (f === null) item.passed++;
         else if (item.failures.length < 3) item.failures.push(f);
+        const g = b.bench.busDiff(c, c.final.masks?.eflags ?? mask);
+        if (g === null) bus.passed++;
+        else if (bus.failures.length < 3) bus.failures.push(g);
       }
       b.items.push(item);
+      b.bus.push(bus);
     }
   }
-  return new Map(benches.map((b) => [b.name, b.items]));
+  return new Map(benches.flatMap((b) => [[b.name, b.items], [`${b.name} bus`, b.bus]]));
 }
+
+// The corpus's data cycles on the WebAssembly tier: the evidence that the description's 16-bit bus moves each
+// access as the 80386EX moved it.
+export const i386SingleStepBus: Check = {
+  id: 'i386-singlesteptests-bus',
+  machine: 'i386',
+  sharedRun: 'i386-singlesteptests',
+  divide,
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    return { check: this.id, unit: 'file', items: (await corpusRun(env, units)).get('wasm bus')! };
+  },
+};
 
 // The corpus on the WebAssembly tier: the evidence that the description matches the original.
 export const i386SingleStep: Check = {
   id: 'i386-singlesteptests',
   machine: 'i386',
+  sharedRun: 'i386-singlesteptests',
   divide,
   async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
     return { check: this.id, unit: 'file', items: (await corpusRun(env, units)).get('wasm')! };

@@ -19,4 +19,8 @@
 // BIOS of the ROM bench (rom-bench.ugm), through real mode, protected mode, paging, virtual-8086 mode and task
 // switches (claims.json).
 
-component i386 = x86(GEN = 3, ADDR = 32, QUEUE_BITS = 4);
+component i386 = x86(GEN = 3, ADDR = 32, QUEUE_BITS = 4, BUS = 2);
+
+// The Intel 80386EX, the processor that recorded the SingleStepTests 80386 corpus: the 80386's generation 3 with a
+// bus of 16 bits (the 80386SX's, whose BHE# and BLE# are `be`'s bits 1 and 0) and 26 address bits.
+component i386ex = x86(GEN = 3, ADDR = 26, QUEUE_BITS = 4, BUS = 1);

@@ -46,15 +46,27 @@
 //            0 is written from 0 to 1, and in the tick after it shuts down (a fault while a double fault is
 //            delivered), which the board decodes as the PC AT does.
 //
-// The slots (the 16-bit I/O channel): the processor's accesses as the bus gives them to the cards (`isa_*`), and
-// the answer of the card that answers a read (`card_hit`, `card_dout`); the cards' interrupt requests (`card_irq`,
-// bit n IRQ n: the channel carries IRQ 3-7, 9-12, 14 and 15, and IRQ 2 of an 8-bit card reaches IRQ 9) and their DMA
-// requests (`card_drq`, bit n DRQ n: 0-3 and 5-7). The cards see 20 address bits; a card's memory strobes
-// (`isa_memr`, `isa_memw`) are those of the channel's SMEMR and SMEMW, given only for the first MiB. In a DMA
-// transfer for a card, `isa_dack` names the channel; `isa_data` holds the byte (channels 0-3) or the word (5-7) read
-// from memory while `isa_dma_iow` is 1, and the card gives the byte or word for memory as `card_dout` while
-// `isa_dma_ior` is 1. The processor's own accesses are one byte at a time (machines/x86: the 80386's 16-bit and
-// 32-bit cycles are not described), so a card sees no 16-bit cycle of the processor's.
+// The processor's bus (machines/x86, BUS 2): 32 bits wide. The board's memory (RAM and the BIOS ROM, every memory
+// address but A0000h-EFFFFh) is 32 bits wide and answers every cycle in its first T2. A cycle to a port, or to memory
+// at A0000h-EFFFFh, is made on the 16-bit I/O channel: the board asks for BS16# as it ends, so the processor gives
+// the channel at most one half of its bus at a time (the half that holds the cycle's first enabled lane: D15-D0, or
+// D31-D16, which the 80386 moves on D15-D0 and the 80486 on its own lanes, the board's swapping them), and the board
+// holds the processor in T2 (READY) while it makes the channel's cycles for that half: one 16-bit cycle when both of
+// the half's bytes move and the card at its even address asks for 16 bits (`card_io16`, IOCS16, for a port;
+// `card_mem16`, MEMCS16, for memory), otherwise one 8-bit cycle for each byte, the low byte first. The board's own
+// ports (the DMA controllers, the interrupt controllers, the timer, the 8042, port B, the clock, the page registers,
+// port 92h, the floppy disk controller) are 8-bit devices on the channel. Each channel cycle holds its strobe for 2
+// clocks and then its address and data for 1 clock more; an interrupt acknowledge cycle is held for 2 clocks of T2.
+// These clocks are the board's, and not those of any chipset.
+//
+// The slots (the 16-bit I/O channel): the channel's cycles (`isa_*`): `isa_addr`, the address of the byte (or of the
+// even byte of a 16-bit cycle); `isa_data`, the byte written (on bits 7..0) or the word; and the answer of the card
+// that answers a read (`card_hit`, `card_dout`: a byte on bits 7..0, or the word of a 16-bit cycle); the cards'
+// interrupt requests (`card_irq`, bit n IRQ n: the channel carries IRQ 3-7, 9-12, 14 and 15, and IRQ 2 of an 8-bit card
+// reaches IRQ 9) and their DMA requests (`card_drq`, bit n DRQ n: 0-3 and 5-7). The cards see 20 address bits; a
+// card's memory strobes (`isa_memr`, `isa_memw`) are those of the channel's SMEMR and SMEMW. In a DMA transfer for a
+// card, `isa_dack` names the channel; `isa_data` holds the byte (channels 0-3) or the word (5-7) read from memory while
+// `isa_dma_iow` is 1, and the card gives the byte or word for memory as `card_dout` while `isa_dma_ior` is 1.
 //
 // Speaker: its cone follows the AND of counter 2's output and port B bit 1, heard as `level`, a sample every 432
 // ticks (44,191.9 a second): the share of those ticks in which the cone was pushed out, from 0 to 432 * 19 = 8208.
@@ -64,6 +76,7 @@ component at_board(GEN: u3 = 3) {
   in card_hit: u1;
   in card_dout: u16;
   in card_io16: u1;
+  in card_mem16: u1;
   in card_irq: u16;
   in card_drq: u8;
   out isa_addr: u20;
@@ -77,7 +90,7 @@ component at_board(GEN: u3 = 3) {
   out isa_dma_iow: u1;
   out sample: u1;          // 1 in the tick that ends each span of 432 ticks: `level` holds that span's sample
   out level: u16;
-  inst cpu: x86(GEN = GEN, ADDR = 32, QUEUE_BITS = GEN >= 4 ? 5 : 4, FPU = 3);
+  inst cpu: x86(GEN = GEN, ADDR = 32, QUEUE_BITS = GEN >= 4 ? 5 : 4, FPU = 3, BUS = 2);
   inst pic1: i8259;
   inst pic2: i8259;
   inst pit: i8253;
@@ -103,8 +116,9 @@ component at_board(GEN: u3 = 3) {
   reg crystal: u32;        // the clock's crystal: 32,768 more of the 19,090,908ths of a tick at each tick
   reg p92: u2;
   reg fast_reset: u1;
-  reg io_half: u1;         // the I/O cycle of an access's even byte was joined into a 16-bit cycle
-  reg io_hold: u8;         // that cycle's other byte: read from the card, or written by the processor
+  reg xt: u3;              // clocks of the processor's cycle spent on the I/O channel
+  reg x_lo: u8;            // the bytes that the channel cycles read, for the low and high lanes of the half
+  reg x_hi: u8;
   reg span: u9;            // ticks into the speaker's current span of 432
   reg pushed: u9;          // ticks of the current span in which the cone was pushed out
   reg heard: u16;          // the last span's sample
@@ -140,23 +154,51 @@ component at_board(GEN: u3 = 3) {
     return is_ram(zext(a, 32)) == 1 ? ram[a] : 8'hFF;
   }
 
-  comb {
-    let a: u32 = gated(cpu.addr);
-    let p: u10 = a[9:0];
-    let ior: u1 = cpu.rd == 1 && cpu.io == 1;
-    let iow: u1 = cpu.wr == 1 && cpu.io == 1;
-    let d: u8 = cpu.data;
+  // The byte of the board's own memory at address x: the BIOS ROM, the RAM, or FFh.
+  fn board_byte(x: u32) -> u8 {
+    let rom: u1 = (x >= 0xF0000 && x < 0x100000) || x >= 0xFFFF0000;
+    return rom == 1 ? bios[x[15:0]] : (is_ram(x) == 1 ? ram[x[23:0]] : 8'hFF);
+  }
 
-    // The 16-bit I/O cycle of a card that asks for it (IOCS16): the processor's even byte of a word, or more, at the
-    // card's port, and the next byte, are one cycle of the card's.
-    let first16: u1 = card_io16 == 1 && cpu.access_byte[0] == 0 && cpu.access_bytes - cpu.access_byte >= 2;
-    let second16: u1 = io_half == 1 && cpu.access_byte[0] == 1;
+  comb {
+    // The processor's cycle. Its memory but the addresses A0000h to EFFFFh is the board's own, 32 bits wide, which
+    // answers every cycle in its first T2; a cycle to a port or to A0000h-EFFFFh is made on the I/O channel.
+    let a: u32 = gated(cpu.addr);
+    let be: u4 = cpu.be;
+    let strobe: u1 = (cpu.rd == 1 || cpu.wr == 1) && cpu.inta == 0;
+    let on_channel: u1 = strobe == 1 && (cpu.io == 1 || (a >= 0xA0000 && a < 0xF0000));
+    // The channel takes the half of the bus (h) that holds the cycle's first enabled lane, and asks the processor
+    // for 16-bit cycles (BS16), so that the other half comes in a cycle of its own. The half's bytes are at the
+    // channel's addresses ga (low) and ga + 1 (high).
+    let h: u1 = be[1:0] == 0;
+    let lo_en: u1 = h == 1 ? be[2] : be[0];
+    let hi_en: u1 = h == 1 ? be[3] : be[1];
+    let ga: u32 = a + (h == 1 ? 2 : 0);
+    // The half's bytes are on D31-D16 for the 80486, which drives and reads each byte on its own lanes, so the board
+    // swaps them to and from the channel's SD15-SD0; the 80386 drives and reads them on D15-D0 when it is told BS16
+    // (its write data duplicated there), so no swap is needed (up: the half is on D31-D16).
+    let up: u1 = h == 1 && GEN >= 4;
+    let lane_lo: u8 = up == 1 ? cpu.data[23:16] : cpu.data[7:0];
+    let lane_hi: u8 = up == 1 ? cpu.data[31:24] : cpu.data[15:8];
+    // Both bytes move in one 16-bit channel cycle when the card at the even address asks for it (IOCS16 for a port,
+    // MEMCS16 for memory); otherwise each byte moves in an 8-bit channel cycle of its own, the low byte first. Each
+    // channel cycle holds its strobe for 2 clocks (xt 0 and 1, or 3 and 4) and then its address and data for 1 more
+    // with the strobe released, so that a device that acts as the strobe falls sees them; the processor's T2 ends with
+    // that clock (READY). What a read takes is latched in the strobe's last clock (x_lo, x_hi).
+    let second: u1 = xt >= 3;
+    let sa: u32 = second == 1 || lo_en == 0 ? ga + 1 : ga;
+    let wide: u1 = lo_en == 1 && hi_en == 1 && (cpu.io == 1 ? card_io16 : card_mem16) == 1;
+    let two: u1 = lo_en == 1 && hi_en == 1 && wide == 0;
+    let active: u1 = on_channel == 1 && (xt <= 1 || (two == 1 && (xt == 3 || xt == 4)));
+    let p: u10 = sa[9:0];
+    let ior: u1 = active && cpu.io == 1 && cpu.rd == 1;
+    let iow: u1 = active && cpu.io == 1 && cpu.wr == 1;
+    let d: u8 = second == 1 || lo_en == 0 ? lane_hi : lane_lo;
     let kbc_port: u1 = in_range(p, 0x60, 0x6F) && p[1:0] == 0;
     let b_port: u1 = in_range(p, 0x60, 0x6F) && p[1:0] == 1;
     let page_port: u1 = in_range(p, 0x80, 0x9F) && p != 0x92;
     let dma2_port: u1 = in_range(p, 0xC0, 0xDF);
     let fdc_port: u1 = in_range(p, 0x3F0, 0x3F7) && p != 0x3F6;
-
     dma1.a = p[3:0];
     dma1.rd = ior && p < 0x20;
     dma1.wr = iow && p < 0x20;
@@ -225,12 +267,12 @@ component at_board(GEN: u3 = 3) {
     fdc.dma_wr = dma1.iow;
     fdc.tc = dma1.tc;
 
-    isa_addr = second16 == 1 ? cat(a[19:1], 1'b0) : a[19:0];
-    isa_data = moving == 1 ? (dma1.aen == 1 ? zext(dma_word[7:0], 16) : dma_word) : (second16 == 1 ? cat(d, io_hold) : zext(d, 16));
-    isa_ior = ior && second16 == 0;
-    isa_iow = iow && (second16 == 1 || first16 == 0);
-    isa_memr = cpu.rd == 1 && cpu.io == 0 && a < 0x100000;
-    isa_memw = cpu.wr == 1 && cpu.io == 0 && a < 0x100000;
+    isa_addr = sa[19:0];
+    isa_data = moving == 1 ? (dma1.aen == 1 ? zext(dma_word[7:0], 16) : dma_word) : (wide == 1 ? cat(lane_hi, lane_lo) : zext(d, 16));
+    isa_ior = ior;
+    isa_iow = iow;
+    isa_memr = active && cpu.io == 0 && cpu.rd == 1;
+    isa_memw = active && cpu.io == 0 && cpu.wr == 1;
     isa_dack = cat(dma2.dack[3:1], 1'b0, dma1.dack[3], 1'b0, dma1.dack[1:0]);
     isa_dma_ior = dma1.ior | dma2.ior;
     isa_dma_iow = dma1.iow | dma2.iow;
@@ -243,23 +285,58 @@ component at_board(GEN: u3 = 3) {
     cpu.reset = kbc.rc | fast_reset | cpu.shut;
     cpu.busy = npx_err;
     cpu.error = 0;
+    cpu.bs8 = 0;
+    cpu.bs16 = on_channel;
+    // An interrupt acknowledge cycle is held for 2 clocks of T2, so that a slave 8259A, which takes its request as
+    // the second acknowledge begins, drives its vector before the processor takes it.
+    cpu.ready = cpu.inta == 1 ? xt == 1 : (on_channel == 0 || xt == (two == 1 ? 5 : 2));
 
     let port_in: u8 = p < 0x20 ? dma1.dout : (in_range(p, 0x20, 0x3F) ? pic1.dout : (in_range(p, 0x40, 0x5F) ? pit.dout :
       (kbc_port == 1 ? kbc.dout : (b_port == 1 ? cat(2'b00, pit.outs[2], toggle, port_b) :
       (in_range(p, 0x70, 0x7F) ? rtc.dout : (p == 0x92 ? zext(p92, 8) : (page_port == 1 ? page[p[3:0]] :
       (in_range(p, 0xA0, 0xBF) ? pic2.dout : (dma2_port == 1 ? dma2.dout : (fdc_port == 1 ? fdc.dout :
-      (second16 == 1 ? io_hold : (card_hit == 1 ? card_dout[7:0] : 8'hFF))))))))))));
-    let rom: u1 = (a >= 0xF0000 && a < 0x100000) || a >= 0xFFFF0000;
-    let mem_in: u8 = rom == 1 ? bios[a[15:0]] : (is_ram(a) == 1 ? ram[a[23:0]] : (card_hit == 1 && a < 0x100000 ? card_dout[7:0] : 8'hFF));
-    cpu.din = cpu.inta == 1 ? (pic1.drive == 1 ? pic1.dout : pic2.dout) : (cpu.io == 1 ? port_in : mem_in);
+      (card_hit == 1 ? card_dout[7:0] : 8'hFF)))))))))));
+    // What the channel cycle reads while its strobe is asserted: the 16-bit card's word, or a byte on its own lane of
+    // half h; once the strobe is released, what was latched.
+    let byte_in: u8 = cpu.io == 1 ? port_in : (card_hit == 1 ? card_dout[7:0] : 8'hFF);
+    let live: u16 = wide == 1 ? card_dout : (second == 0 && lo_en == 1 ? zext(byte_in, 16) : cat(byte_in, 8'h00));
+    let half_in: u16 = active == 1 ? live : cat(x_hi, x_lo);
+    let board_in: u32 = cat(board_byte(a + 3), board_byte(a + 2), board_byte(a + 1), board_byte(a));
+    cpu.din = cpu.inta == 1 ? zext(pic1.drive == 1 ? pic1.dout : pic2.dout, 32) :
+      (on_channel == 1 ? (up == 1 ? cat(half_in, 16'h0000) : zext(half_in, 32)) : board_in);
   }
 
   tick {
     let a: u32 = gated(cpu.addr);
-    let p: u10 = a[9:0];
-    if cpu.wr == 1 && cpu.io == 0 && is_ram(a) == 1 {
-      ram[a[23:0]] = cpu.data;
+    if cpu.wr == 1 && cpu.io == 0 {
+      for k: u3 in 0..4 {
+        let x: u32 = a + zext(k, 32);
+        if ((cpu.be >> k[1:0]) & 1) == 1 && is_ram(x) == 1 && (x < 0xA0000 || x >= 0x100000) {
+          ram[x[23:0]] = (cpu.data >> (zext(k, 6) * 8))[7:0];
+        }
+      }
     }
+    // The channel's cycle: its clocks counted while the processor waits for it; the byte of the first of two 8-bit
+    // reads kept.
+    let on_channel: u1 = (cpu.rd == 1 || cpu.wr == 1) && cpu.inta == 0 && (cpu.io == 1 || (a >= 0xA0000 && a < 0xF0000));
+    if (on_channel == 1 || cpu.inta == 1) && cpu.ready == 0 {
+      // The last clock of a strobe: what is read, on the lanes of the half (cpu.din), latched.
+      if xt == 1 || xt == 4 {
+        let hv: u16 = cpu.be[1:0] == 0 && GEN >= 4 ? cpu.din[31:16] : cpu.din[15:0];
+        let low_lane: u1 = xt == 1 && (cpu.be[1:0] == 0 ? cpu.be[2] : cpu.be[0]) == 1;
+        let both: u1 = (cpu.be[1:0] == 0 ? cpu.be[3:2] : cpu.be[1:0]) == 3;
+        if low_lane == 1 {
+          x_lo = hv[7:0];
+        }
+        if low_lane == 0 || (both == 1 && cpu.io == 1 && card_io16 == 1) || (both == 1 && cpu.io == 0 && card_mem16 == 1) {
+          x_hi = hv[15:8];
+        }
+      }
+      xt = xt + 1;
+    } else {
+      xt = 0;
+    }
+    let p: u10 = isa_addr[9:0];
     // A DMA transfer to memory: the byte or word the device drives during its acknowledge.
     let da: u24 = dma_address();
     if dma1.memw == 1 && dma1.dack != 0 {
@@ -275,29 +352,22 @@ component at_board(GEN: u3 = 3) {
         ram[da + 1] = card_dout[15:8];
       }
     }
-    // A 16-bit I/O cycle's other byte: the card's high byte read, or the processor's low byte written.
-    if cpu.io == 1 && (cpu.rd == 1 || cpu.wr == 1) && cpu.access_byte[0] == 0 {
-      let first16: u1 = card_io16 == 1 && cpu.access_bytes - cpu.access_byte >= 2;
-      io_half = first16;
-      if first16 == 1 {
-        io_hold = cpu.rd == 1 ? card_dout[15:8] : cpu.data;
-      }
-    }
     fast_reset = 0;
     if cpu.ferr == 1 && npx_last == 0 {
       npx_err = 1;
     }
     npx_last = cpu.ferr;
-    if cpu.wr == 1 && cpu.io == 1 {
+    if isa_iow == 1 {
+      let d: u8 = isa_data[7:0];
       if p == 0xF0 {
         npx_err = 0;
       } else if p == 0x92 {
-        fast_reset = cpu.data[0] == 1 && p92[0] == 0;
-        p92 = cpu.data[1:0];
+        fast_reset = d[0] == 1 && p92[0] == 0;
+        p92 = d[1:0];
       } else if in_range(p, 0x80, 0x9F) {
-        page[p[3:0]] = cpu.data;
+        page[p[3:0]] = d;
       } else if in_range(p, 0x60, 0x6F) && p[1:0] == 1 {
-        port_b = cpu.data[3:0];
+        port_b = d[3:0];
       }
     }
     div = div + 1;
@@ -392,6 +462,7 @@ component dos_pc(GEN: u3 = 3) {
     board.card_hit = card.hit || disk_card.hit;
     board.card_dout = card.hit == 1 ? zext(card.dout, 16) : disk_card.dout;
     board.card_io16 = disk_card.io16;
+    board.card_mem16 = 0;
     board.card_irq = cat(1'b0, disk_card.irq, 14'h0000);
     board.card_drq = 0;
   }

@@ -11,36 +11,53 @@
 //               80387"), or the 80486DX's floating-point unit, with generation 4, which this description gives the
 //               80387's instruction set and results. 1 (the 8087, with generation 0) and 2 (the 80287) are not
 //               described.
+//   BUS         the width of the data bus: 2^BUS bytes, each a byte lane. 0, 8 bits (the 8088); 1, 16 bits (the
+//               80386SX and 80386EX); 2, 32 bits (the 80386DX and the 80486). Generation 0 with BUS 1 (the 8086,
+//               whose queue of 6 bytes QUEUE_BITS cannot give) is not described.
 //
 // Sources: the Intel 8086 Family User's Manual (October 1979) for the instruction set of generation 0, its flags and
-// its bus cycle; the Intel 80386 Programmer's Reference Manual (1986) for what generation 3 adds and changes; the
-// Intel 80387 Programmer's Reference Manual (1987) for the 80387; IEEE 754-1985 for its arithmetic. Where
+// its bus cycle; the Intel 80386 Programmer's Reference Manual (1986) for what generation 3 adds and changes, and the
+// Intel 80386 Hardware Reference Manual (1986) for its bus; the Intel 80387 Programmer's Reference Manual (1987) for
+// the 80387; IEEE 754-1985 for its arithmetic; the i486 Microprocessor data sheet (1989) for the 80486's bus. Where
 // they leave a detail open, the detail is that of the evidence that each model's claims compare this description with
 // (see each model's description).
 //
-// One tick is one clock. The bus interface unit (BIU) runs one bus cycle of four clocks at a time, or idles; while
-// `hold` is 1 it starts none, and `hlda` is 1 once the cycle in progress has ended (a board's arbitration in place of
-// the 8088's request/grant pins):
+// One tick is one clock. The bus interface unit (BIU) runs one bus cycle at a time, or idles; while `hold` is 1 it
+// starts none, and `hlda` is 1 once the cycle in progress has ended (a board's arbitration in place of the 8088's
+// request/grant pins). Generation 0's cycle is four clocks, generation 3's (and 4's) two:
 //
-//   T1  the address
-//   T2  rd, or wr with the byte written on `data`; io for a port
-//   T3  the same; a read takes `din` at the end of T3
+//   generation 0                                    generations 3 and 4
+//   T1  the address                                 T1  the address
+//   T2  rd, or wr with the data on `data`; io       T2  rd, or wr with the data on `data`; io for a port; a read
+//       for a port                                      takes `din` at its end; T2 repeats while `ready` is 0
+//   T3  the same; a read takes `din` at its end;    (the next cycle's T1 may follow at once)
+//       T3 repeats (Tw) while `ready` is 0
 //   T4  nothing asserted
 //
-// Every cycle moves one byte: this is the 8088's bus. Generation 3's own bus (the 80386's 32-bit bus, or the 16-bit
-// bus of the 386SX and 386EX) is not described yet: its accesses are made one byte at a time on this bus, in the
-// order of their bytes, so its memory and ports see the right bytes, but not its cycles. `access_bytes` and
-// `access_byte` (not pins) tell a board which byte of which access a cycle moves, from which it can join the byte
-// cycles of a word into the one 16-bit cycle that a 16-bit device takes. Every access takes the
-// shortest time the bus allows: READY is never withdrawn. The BIU fills the queue with the bytes at CS:pf (code
-// fetches) whenever the execution unit (EU) has no access waiting and the queue has room. The EU takes one byte of
-// an instruction from the queue in each clock, and then runs the instruction in steps, each of which takes a clock
-// or waits for the accesses it asks the BIU for. A jump empties the queue; a code fetch then in progress completes,
-// and its byte is not kept.
+// `addr` is the address of the bus's first lane; `be` enables the lanes that the cycle moves, and each byte is on its
+// own lane (the byte at address addr + k on lane k). A cycle moves the bytes of its access from the next one not yet
+// moved to the end of the bus's width, or to the access's end; an access that crosses the bus's width so takes more
+// than one cycle. Generation 3 moves an access that crosses a boundary of 4 bytes in two pieces, the bytes past the
+// boundary first, each piece in cycles of ascending addresses (the 80386 Hardware Reference Manual's Table 3-4, and
+// the order of the 80386EX of the SingleStepTests corpus on its 16-bit bus); generation 4 is given the same order,
+// which no evidence here shows for the 80486. A device narrower than the bus says so as the cycle ends, with `bs16`
+// (BS16#) or `bs8` (BS8#, the 80486's): the cycle then moves only the bytes of the device's group of lanes that holds
+// its first enabled lane, and the next cycle, at the same address, the bytes left (the 80486 data sheet's Table 7.3).
+// The 80386 with BS16 moves the bytes of D31-D16 on D15-D0, duplicating its write data there; the 80486 moves every
+// byte on its own lane. An interrupt acknowledge cycle moves one byte, on lane 0. `code_fetch` (the 80386's D/C#) is
+// 1 for a code fetch. Not described: the 80386's address pipelining (NA#), and the 80486's cache, its burst cycles
+// and its cache line fills.
 //
-// The clocks between the accesses of an instruction are not yet those of the chips: the order of an instruction's
-// memory and port accesses is described, and their timing is not. `done` (not a pin) is 1 in the clock after which
-// an instruction is complete.
+// The BIU fills the queue with the bytes at CS:pf (code fetches), from pf to the end of the bus's width, whenever the
+// execution unit (EU) has no access waiting and the queue has room for all of them. The EU takes one byte of an
+// instruction from the queue in each clock, and then runs the instruction in steps, each of which takes a clock or
+// waits for the accesses it asks the BIU for. A jump empties the queue; a code fetch then in progress completes, and
+// its bytes are not kept.
+//
+// The clocks between the accesses of an instruction are the 8088's, as machines/i8088's claims show them, and not
+// those of the 80386 or the 80486: for them, the order of an instruction's memory and port accesses and each bus
+// cycle's clocks are described, and the clocks between the cycles are not. `done` (not a pin) is 1 in the clock after
+// which an instruction is complete.
 //
 // Generation 3 keeps a descriptor cache for each segment register (and LDTR and TR): the segment's base, limit and
 // attributes, through which every access is made. Real mode loads a segment register's base with 16 times its
@@ -63,7 +80,7 @@
 // fault is delivered shuts the processor down (`shut`) until `reset`, which starts it as at power-on (power_on). With
 // no coprocessor (FPU 0) an escape instruction that does not fault 7 does nothing, and reads no operand. Not
 // described yet: the debug registers' breakpoints (they are held, and act on nothing), the T bit of a
-// TSS, the limit of 15 bytes on an instruction's length, and the order of the 80386's own bus cycles.
+// TSS, and the limit of 15 bytes on an instruction's length.
 //
 // Generation 4 (the Intel i486 Microprocessor Programmer's Reference Manual, 1990) adds: XADD and CMPXCHG (0Fh C0h,
 // C1h, B0h, B1h), which LOCK may prefix with a memory operand; BSWAP (0Fh C8h-CFh), whose result with a 16-bit operand
@@ -75,27 +92,30 @@
 // or WAIT, faults 16 while an exception whose mask is clear is pending (with NE clear the board's `busy` and `error`
 // decide, as for the 80387). Not described for generation 4: the cache (there is none, so CD and NW change nothing),
 // the alignment check (AM and AC are held and change nothing), the test registers TR3 to TR5, CPUID (which the first
-// 80486s lack), and the 80486's own bus cycles and timing.
+// 80486s lack), and the 80486's own instruction timing.
 
-component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
-  in din: u8;          // the byte that memory, a port or the interrupting device drives in T3 of a read
+component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: u2 = 0) {
+  in din: u(8 << BUS); // what memory, a port or the interrupting device drives on the data bus, taken as a cycle ends
+  in ready: u1;        // READY: a cycle's last T-state ends only in a clock in which this is 1
+  in bs16: u1;         // BS16: the device answering the cycle takes 2 bytes of the bus at a time (sampled with READY)
+  in bs8: u1;          // BS8: the device answering the cycle takes 1 byte at a time (sampled with READY)
   in intr: u1;         // a maskable interrupt is requested (level)
   in nmi: u1;          // a rise is a non-maskable interrupt
   in hold: u1;         // another bus master asks for the bus
   in reset: u1;        // while 1 the processor is held in reset; as it falls, the processor starts as at power-on
   in busy: u1;         // the processor's BUSY#: escape instructions and WAIT wait while it is 1
   in error: u1;        // the processor's ERROR#: escape instructions that wait, and WAIT, fault 16 while it is 1
-  out addr: u(ADDR);
-  out data: u8;
+  out addr: u(ADDR);   // the address of the bus's first byte lane (its low BUS bits 0)
+  out data: u(8 << BUS); // the bytes written, each on its lane: the byte for addr + k on bits 8k + 7 .. 8k
+  out be: u(1 << BUS); // the byte enables: bit k is 1 when lane k moves a byte in the cycle
   out rd: u1;
   out wr: u1;
   out io: u1;          // the access is to a port
-  out inta: u1;        // an interrupt acknowledge cycle (T2, T3)
+  out code_fetch: u1;  // a code fetch (the 8088's S2-S0 at 100b; the 80386's D/C# low with M/IO# high)
+  out inta: u1;        // an interrupt acknowledge cycle
   out hlda: u1;        // the bus is given to the master that asked with `hold`
   out shut: u1;        // the processor is shut down (generation 3's shutdown cycle, which a board decodes)
   out ferr: u1;        // the coprocessor's ERROR#: an exception is pending whose mask is clear (its status word's ES)
-  out access_bytes: u3; // the bytes of the access that the bus cycle shown is part of (1, 2 or 4; 1 for a code fetch)
-  out access_byte: u3;  // which of them the cycle moves, from 0, in the order of their addresses
   out done: u1;
 
   // The width of the general registers, of IP and of the flags; the segment registers; the bits that number them.
@@ -103,6 +123,12 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
   const NSEG: u3 = GEN >= 3 ? 6 : 4;
   const SEGB: u2 = GEN >= 3 ? 3 : 2;
   const QUEUE: u(QUEUE_BITS + 1) = 1 << QUEUE_BITS;
+  // The data bus: its byte lanes, and its bits.
+  const LANES: u3 = 1 << BUS;
+  const DB: u6 = 8 << BUS;
+  // The T-state at whose end a cycle takes its data and samples READY: T3 of generation 0's cycle of four clocks
+  // (T1 to T4), T2 of generation 3's cycle of two (T1, T2).
+  const LAST_T: u3 = GEN >= 3 ? 2 : 3;
   const ONE: u(W) = 1;
 
   // Registers, in the order of their 3-bit numbers in instructions.
@@ -133,6 +159,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
   const IOR: u3 = 3;
   const IOW: u3 = 4;
   const INTA: u3 = 5;
+  // Not a bus cycle: the checks and translation of a write of the access's bytes, made with no cycle (ENTER's).
+  const PROBE: u3 = 6;
 
   // The segment register number of an access that no segment register makes: a port, an interrupt vector.
   const NOSEG: u3 = 7;
@@ -290,15 +318,19 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
   reg bt: u3;              // the T-state of the bus cycle shown on the outputs, 1 to 4; 0: idle
   reg bk: u3;              // its kind
   reg baddr: u(ADDR);
-  reg bdata: u8;
+  reg bdata: u(DB);
+  reg bbe: u(LANES);
+  reg blane: u3;           // its first lane
+  reg bn: u3;              // the lanes it enables, from blane
   reg rq: u1;              // the EU waits for accesses
   reg rq_k: u3;            //   of this kind
   reg rq_s: u3;            //   through segment register rq_s (or NOSEG: at address rq_off, or port rq_off)
   reg rq_off: u(W);        //   at rq_off + i, for i = 0 .. rq_n - 1
   reg rq_n: u3;
-  reg rq_w: u1;            //   checked and translated as a write (a write, or a read that probes one: wprobe)
-  reg wprobe: u1;
-  reg rq_i: u3;
+  reg rq_e: u3;            //   the bytes rq_i to rq_e - 1 being moved (one piece of the access: see bus)
+  reg rq_lo: u3;           //   then bytes 0 to rq_lo - 1, when not 0
+  reg rq_w: u1;            //   checked and translated as a write (a write, or a PROBE)
+  reg rq_i: u3;            //   the next byte to move
   reg rq_v: u(W);          //   the value written, low byte first
   reg rbuf: u(W);          //   the value read, low byte first
 
@@ -366,18 +398,17 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
   comb {
     addr = baddr;
     data = bdata;
+    be = bbe;
     let reading: u1 = bk == CODE || bk == MEMR || bk == IOR;
-    let active: u1 = bt == 2 || bt == 3;
+    let active: u1 = bt == 2 || (GEN < 3 && bt == 3);
     rd = active && reading;
     wr = active && (bk == MEMW || bk == IOW);
     io = bk == IOR || bk == IOW;
+    code_fetch = bk == CODE;
     inta = active && bk == INTA;
     hlda = hold == 1 && bt == 0;
     shut = shutdown;
     ferr = FPU != 0 && fsw[7] == 1;
-    let own: u1 = wk == 0 && bk != CODE;
-    access_bytes = own == 1 ? rq_n : 1;
-    access_byte = own == 1 ? rq_i : 0;
     done = fin;
   }
 
@@ -717,31 +748,77 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
     pf_fault = 0;
   }
 
+  // The lane of the data bus that carries the byte at address a.
+  fn lane_of(a: u32) -> u3 {
+    return a[2:0] & (LANES - 1);
+  }
+
+  // The bits of the first n bytes (n from 0 to 4).
+  fn bytes_mask(n: u3) -> u32 {
+    return n >= 4 ? 32'hFFFFFFFF : ((32'h1 << (zext(n, 6) * 8)) - 1);
+  }
+
+  // A cycle at physical address pa that moves n bytes from lane `lane`: the address of the bus's first lane, and
+  // the byte enables of lanes lane to lane + n - 1.
+  proc set_cycle(pa: u32, lane: u3, n: u3) {
+    baddr = (pa - zext(lane_of(pa), 32))[ADDR - 1:0];
+    blane = lane;
+    bn = n;
+    let e: u8 = ((8'h1 << n) - 1) << lane;
+    bbe = e[LANES - 1:0];
+  }
+
+  // The data bus of a write whose bytes are on their own lanes from `lane`. Generation 3 on a 32-bit bus (the 80386)
+  // also drives D31-D16 on D15-D0 when the cycle enables neither of the low lanes (BE0# and BE1# inactive), so that
+  // a 16-bit device on D15-D0 can take them (the Intel 80386 Hardware Reference Manual, 1986, 3.1.10); generation 4
+  // (the 80486) does not (the i486 Microprocessor data sheet, 1989, 7.1.3).
+  fn lanes_out(v: u32, lane: u3) -> u(DB) {
+    if GEN == 3 && BUS == 2 && lane >= 2 {
+      return cat(v[31:16], v[31:16])[DB - 1:0];
+    }
+    return v[DB - 1:0];
+  }
+
   // Starts the next bus cycle in T1, or idles. A walk's cycles come first; then the EU's accesses, then code fetches.
-  // An access whose linear address the TLB does not permit starts a walk in its place.
+  // An access whose linear address the TLB does not permit starts a walk in its place. A cycle moves the bytes of its
+  // access from the next one to move up to the end of the bus's width (an interrupt acknowledge cycle, one byte on
+  // lane 0); a code fetch, the bytes from the next one to fetch to the end of the bus's width, once the queue has room
+  // for all of them.
   proc start_cycle() {
     if wk == 0 {
       if rq == 1 {
         let off: u(W) = GEN >= 3 ? rq_off + zext(rq_i, W) : zext(rq_off[15:0] + zext(rq_i, 16), W);
-        let memory: u1 = rq_k == MEMR || rq_k == MEMW;
+        let memory: u1 = rq_k == MEMR || rq_k == MEMW || rq_k == PROBE;
         var a: u32 = memory == 1 ? linear(rq_s, off) : zext(off, 32);
         let u: u1 = cpl == 3 && rq_s != NOSEG;
         if paging() == 1 && memory == 1 && tlb_ok(a, rq_w, u) == 0 {
           walk(a, rq_w, u, 0);
+        } else if rq_k == PROBE {
+          rq = 0;
+          if es == WAITBUS {
+            es = EXEC;
+          }
+          bt = 0;
+          return;
         } else {
+          let pa: u32 = paging() == 1 && memory == 1 ? tlb_phys(a) : a;
+          let lane: u3 = rq_k == INTA ? 0 : lane_of(pa);
+          let room: u3 = LANES - lane;
+          let left: u3 = rq_e - rq_i;
           bk = rq_k;
-          baddr = (paging() == 1 && memory == 1 ? tlb_phys(a) : a)[ADDR - 1:0];
-          bdata = rq_v[7:0];
+          set_cycle(pa, lane, rq_k == INTA ? 1 : (left < room ? left : room));
+          bdata = lanes_out(zext(rq_v >> (zext(rq_i, 6) * 8), 32) << (zext(lane, 6) * 8), lane);
           bt = 1;
           return;
         }
-      } else if qn < QUEUE && pf_fault == 0 {
+      } else if pf_fault == 0 && zext(qn, 6) + zext(LANES - lane_of(linear(zext(CS, 3), pf)), 6) <= zext(QUEUE, 6) {
         let a: u32 = linear(zext(CS, 3), pf);
         if paging() == 1 && tlb_ok(a, 0, cpl == 3) == 0 {
           walk(a, 0, cpl == 3, 1);
         } else {
+          let lane: u3 = lane_of(a);
           bk = CODE;
-          baddr = (paging() == 1 ? tlb_phys(a) : a)[ADDR - 1:0];
+          set_cycle(paging() == 1 ? tlb_phys(a) : a, lane, LANES - lane);
           pf_ok = 1;
           bt = 1;
           return;
@@ -752,18 +829,33 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
       }
     }
     let at: u32 = wk <= 2 ? cat(cr3[31:12], wk_la[31:22], 2'b0) : cat(wk_pde[31:12], wk_la[21:12], 2'b0);
+    let pa: u32 = at + zext(wk_i, 32);
+    let lane: u3 = lane_of(pa);
+    let room: u3 = LANES - lane;
+    let left: u3 = 4 - wk_i;
     bk = wk == 2 || wk == 4 ? MEMW : MEMR;
-    baddr = (at + zext(wk_i, 32))[ADDR - 1:0];
-    bdata = wk == 2 ? wk_pde[7:0] | 0x20 : wk_v[7:0] | 0x20 | (wk_w == 1 ? 8'h40 : 8'h00);
+    set_cycle(pa, lane, bk == MEMW ? 1 : (left < room ? left : room));
+    let b: u8 = wk == 2 ? wk_pde[7:0] | 0x20 : wk_v[7:0] | 0x20 | (wk_w == 1 ? 8'h40 : 8'h00);
+    bdata = lanes_out(zext(b, 32) << (zext(lane, 6) * 8), lane);
     bt = 1;
   }
 
-  // The end of T3: a read takes its byte.
-  proc end_t3() {
+  // The end of a cycle's last T-state: the bytes it moved are taken. A device that answers with BS8 or BS16 takes
+  // only the bytes of its own width's group of lanes that holds the cycle's first lane; the bytes that it did not take
+  // are left to the next cycle.
+  proc end_cycle() {
+    let dw: u3 = bs8 == 1 ? 1 : (bs16 == 1 && LANES >= 2 ? 2 : LANES);
+    let group_end: u3 = (blane | (dw - 1)) + 1;
+    let m: u3 = bn < group_end - blane ? bn : group_end - blane;
+    // The 80386 with BS16 reads a cycle's bytes of D31-D16 on D15-D0 (its Hardware Reference Manual, 3.1.10); the
+    // 80486 reads every byte on its own lane (its data sheet, 7.1.3, Table 7.4).
+    let swapped: u1 = GEN == 3 && BUS == 2 && bs16 == 1 && blane >= 2;
+    let lanes: u32 = swapped == 1 ? zext(zext(din, 32)[15:0], 32) << 16 : zext(din, 32);
+    let bytes: u32 = (lanes >> (zext(blane, 6) * 8)) & bytes_mask(m);
     if wk != 0 {
       if wk == 1 || wk == 3 {
-        wk_v = wk_v | (zext(din, 32) << (zext(wk_i, 6) * 8));
-        wk_i = wk_i + 1;
+        wk_v = wk_v | (bytes << (zext(wk_i, 6) * 8));
+        wk_i = wk_i + m;
         if wk_i == 4 {
           walk_read();
         }
@@ -777,38 +869,61 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
       return;
     }
     if bk == CODE {
-      if pf_ok == 1 && qn < QUEUE {
-        q[qh + qn[QUEUE_BITS - 1:0]] = din;
-        qn = qn + 1;
-        pf = pf + 1;
+      if pf_ok == 1 {
+        for k: u3 in 0..4 {
+          if k < m {
+            q[qh + qn[QUEUE_BITS - 1:0]] = (bytes >> (zext(k, 6) * 8))[7:0];
+            qn = qn + 1;
+          }
+        }
+        pf = pf + zext(m, W);
       }
       return;
     }
     if bk == MEMR || bk == IOR || bk == INTA {
-      rbuf = rbuf | (zext(din, W) << (zext(rq_i, 6) * 8));
+      rbuf = rbuf | (bytes << (zext(rq_i, 6) * 8))[W - 1:0];
     }
-    rq_v = rq_v >> 8;
-    rq_i = rq_i + 1;
-    if rq_i == rq_n {
-      rq = 0;
-      if es == WAITBUS {
-        es = EXEC;
+    rq_i = rq_i + m;
+    if rq_i == rq_e {
+      if rq_lo != 0 {
+        rq_i = 0;
+        rq_e = rq_lo;
+        rq_lo = 0;
+      } else {
+        rq = 0;
+        if es == WAITBUS {
+          es = EXEC;
+        }
       }
     }
   }
 
-  proc biu() {
-    if bt == 1 {
-      bt = 2;
-    } else if bt == 2 {
-      bt = 3;
-    } else if bt == 3 {
-      end_t3();
-      bt = 4;
-    } else if hold == 1 {
+  proc next_cycle() {
+    if hold == 1 {
       bt = 0;
     } else {
       start_cycle();
+    }
+  }
+
+  // T1, then T2 (and on generation 0, T3 and T4); the last T-state that takes the data (T3, or T2) repeats until
+  // READY. Generation 3 starts its next cycle in the clock after T2.
+  proc biu() {
+    if bt == 1 {
+      bt = 2;
+    } else if bt == LAST_T {
+      if ready == 1 {
+        end_cycle();
+        if GEN >= 3 {
+          next_cycle();
+        } else {
+          bt = 4;
+        }
+      }
+    } else if bt == 2 {
+      bt = 3;
+    } else {
+      next_cycle();
     }
   }
 
@@ -839,19 +954,27 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
   // On generation 3, an access to memory that seg_bad finds is a fault instead: a stack fault (12) through SS, a
   // general protection fault (13) otherwise.
   proc bus(k: u3, s: u3, off: u(W), n: u3, v: u(W), next: u7) {
-    if GEN >= 3 && s != NOSEG && (k == MEMR || k == MEMW) && seg_bad(s, off, n, k == MEMW || wprobe == 1) == 1 {
-      wprobe = 0;
+    if GEN >= 3 && s != NOSEG && (k == MEMR || k == MEMW || k == PROBE) && seg_bad(s, off, n, k != MEMR) == 1 {
       fault(s == zext(SS, 3) ? 12 : 13);
       return;
     }
-    rq_w = k == MEMW || wprobe == 1;
-    wprobe = 0;
+    rq_w = k == MEMW || k == PROBE;
     rq = 1;
     rq_k = k;
     rq_s = s;
     rq_off = off;
     rq_n = n;
-    rq_i = 0;
+    // Generation 3 moves an access that crosses a boundary of 4 bytes of its linear address (or port) in two pieces,
+    // the bytes past the boundary first: the order of the 80386EX of the SingleStepTests corpus.
+    let k0: u3 = 4 - zext(linear(s, off)[1:0], 3);
+    if GEN >= 3 && k0 < n {
+      rq_i = k0;
+      rq_lo = k0;
+    } else {
+      rq_i = 0;
+      rq_lo = 0;
+    }
+    rq_e = n;
     rq_v = v;
     rbuf = 0;
     st = next;
@@ -4299,7 +4422,15 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
         return;
       }
       if ins == 1 {
-        bus(IOR, NOSEG, zext(r[DX][15:0], W), nbytes(sz), 0, 1);
+        // Generation 3 checks the element's write through ES before its input cycle.
+        if seg_bad(zext(ES, 3), di, nbytes(sz), 1) == 1 {
+          fault(13);
+        } else {
+          bus(IOR, NOSEG, zext(r[DX][15:0], W), nbytes(sz), 0, 1);
+        }
+      } else if GEN >= 3 && kind == 3 {
+        // Generation 3's CMPS reads the destination (ES:DI) first, as the 80386EX of the SingleStepTests corpus does.
+        bus(MEMR, zext(ES, 3), di, nbytes(sz), 0, 4);
       } else if kind == 2 || kind == 3 || kind == 6 {
         bus(MEMR, data_seg(), si, nbytes(sz), 0, 1);
       } else if kind == 5 {
@@ -4321,6 +4452,13 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
         setr(sz, AX, t1);
         st = 3;
       }
+    } else if st == 4 {
+      t2 = rbuf;
+      bus(MEMR, data_seg(), si, nbytes(sz), 0, 5);
+    } else if st == 5 {
+      let v: u(2 * W) = sub(sz, fit(sz, rbuf), fit(sz, t2), 0, flags);
+      set_flags(v[2 * W - 1:W]);
+      st = 3;
     } else if st == 2 {
       // CMPS compares the source with the destination; SCAS the accumulator with the destination.
       let a: u(W) = kind == 3 ? t1 : getr(sz, AX);
@@ -4891,7 +5029,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
         }
       }
     } else if op == 0xA4 || op == 0xA5 || op == 0xAC || op == 0xAD {
-      // SHLD and SHRD r/m, reg, imm8 or CL: the count modulo 32; 0 changes nothing.
+      // SHLD and SHRD r/m, reg, imm8 or CL: the count modulo 32; 0 changes no flag, and writes the operand back
+      // unchanged, as a shift by 0 does (shift3).
       if st == 0 {
         read_rm(sz, 1);
       } else {
@@ -4900,7 +5039,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
         let y: u(W) = getr(sz, g);
         let bits: u6 = nbits(sz);
         if c == 0 {
-          finish();
+          write_rm(sz, x);
           return;
         }
         // SHLD: the operand, the register and the register again, each of the operand's size, as one value shifted
@@ -5812,7 +5951,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
   }
 
   // Generation 3's shifts and rotations (C0h, C1h by imm8; D0h-D3h by 1 or CL): the count modulo 32; a count of 0
-  // changes nothing. One bit in each step.
+  // changes no flag, and writes the operand back unchanged (a memory operand's write cycle is made, as the 80386EX of
+  // the SingleStepTests corpus makes it). One bit in each step.
   proc shift3() {
     let sz: u2 = opsz(op[0]);
     let g: u3 = fld();
@@ -5827,7 +5967,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
         cnt = 8;
       }
       if cnt == 0 {
-        finish();
+        write_rm(sz, t1);
       } else {
         st = 2;
       }
@@ -5850,11 +5990,10 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
     let n: u3 = nbytes(sz);
     let level: u5 = imm[20:16];
     if st == 0 {
-      // The 80386 first checks that a byte at the final stack pointer may be written (a read made as a write's
-      // checks and translation are made).
+      // The 80386 first checks that a byte at the final stack pointer may be written, with no bus cycle: the first
+      // cycle of the 80386EX of the SingleStepTests corpus is the push of BP.
       let frames: u(W) = level == 0 ? 0 : zext(level, W) * zext(n, W);
-      wprobe = 1;
-      bus(MEMR, zext(SS, 3), sadr(sp() - zext(n, W) - frames - zext(imm[15:0], W)), 1, 0, 5);
+      bus(PROBE, zext(SS, 3), sadr(sp() - zext(n, W) - frames - zext(imm[15:0], W)), 1, 0, 5);
     } else if st == 5 {
       pushn(r[BP], n, 1);
     } else if st == 1 {
@@ -5913,7 +6052,6 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
     pf_ok = 0;
     bt = 0;
     rq = 0;
-    wprobe = 0;
     es = OPCODE;
     st = 0;
     seg_ov = 0;

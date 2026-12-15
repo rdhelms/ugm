@@ -63,20 +63,26 @@ export async function runTest386(env: CheckEnv, rom: Uint8Array): Promise<{ post
   const io = m.signalSlot('cpu.io');
   const addr = m.signalSlot('cpu.addr');
   const data = m.signalSlot('cpu.data');
+  const be = m.signalSlot('cpu.be');
   const es = m.regSlot('cpu.es');
   const posts: number[] = [];
   const out: number[] = [];
   let ticks = 0;
   let last = -2;
-  // A write holds wr for two ticks (T2 and T3): each write is taken once, in its first.
+  // A write holds wr through its T2: each write is taken once, in its first tick. Each byte written is the byte of an
+  // enabled lane k of the 32-bit bus, to port addr + k.
   while (ticks < RUN && m.regValue(es) !== HALTED) {
     const base = ticks;
     ticks += m.run(Math.min(10_000_000, RUN - ticks), [wr], (k) => {
       const t = base + k;
       if (m.signalNumber(io) === 1 && t !== last + 1) {
-        const port = m.signalNumber(addr) & 0xFFFF;
-        if (port === POST_PORT) posts.push(m.signalNumber(data));
-        if (port === OUT_PORT) out.push(m.signalNumber(data));
+        for (let lane = 0; lane < 4; lane++) {
+          if (((m.signalNumber(be) >>> lane) & 1) === 0) continue;
+          const port = (m.signalNumber(addr) + lane) & 0xFFFF;
+          const byte = (m.signalNumber(data) >>> (8 * lane)) & 0xFF;
+          if (port === POST_PORT) posts.push(byte);
+          if (port === OUT_PORT) out.push(byte);
+        }
       }
       if (m.signalNumber(io) === 1) last = t;
       return false;

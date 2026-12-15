@@ -156,7 +156,11 @@ component reset_bench {
     cpu.reset = reset;
     cpu.busy = 0;
     cpu.error = 0;
-    cpu.din = cpu.io == 1 ? 8'hFF : rom[cpu.addr[3:0]];
+    cpu.ready = 1;
+    cpu.bs16 = 0;
+    cpu.bs8 = 0;
+    let a: u4 = cpu.addr[3:0];
+    cpu.din = cpu.io == 1 ? 32'hFFFFFFFF : cat(rom[a + 3], rom[a + 2], rom[a + 1], rom[a]);
     shut = cpu.shut;
   }
 }`;
@@ -332,3 +336,49 @@ test('the VGA BIOS records CGA\'s graphics modes 04h and 06h in the BIOS data ar
   assert.deepEqual([ram(0x600), word(0x602), word(0x604), ram(0x606), ram(0x607)], [0x04, 40, 0x4000, 0x2A, 0x30], 'mode 04h');
   assert.deepEqual([ram(0x610), word(0x612), word(0x614), ram(0x616), ram(0x617)], [0x06, 80, 0x4000, 0x1E, 0x3F], 'mode 06h');
 });
+
+// The board's I/O channel, as the processor's 32-bit cycles reach it (machines/dos-pc, at_board): a word from the IDE
+// card's data register (1F0h, IOCS16) is one 16-bit cycle, and a doubleword from it that cycle and then, for the half
+// that the processor's next BS16 cycle gives (1F2h, the sector count, where the card does not ask for 16 bits), two
+// 8-bit cycles; a word of the board's 8-bit page registers (80h, 81h), written and read, and a word written
+// to the VGA's memory (A0000h, an 8-bit card) are two 8-bit cycles each, the low byte first; a doubleword read from the
+// VGA's ROM (C0000h) gives its four bytes. Both processors: the 80386, which moves the upper half of its bus on D15-D0
+// with BS16#, and the 80486, whose upper half the board swaps.
+for (const root of ['dos_pc', 'dos_pc_486']) {
+  test(`${root}: the channel sees 16-bit cycles where the card asks for them and 8-bit cycles elsewhere, the low byte first`, () => {
+    const s = new Session(elaborate(machineSources('dos-pc'), root));
+    const m = s.machine;
+    const prog = new Asm(0xF000);
+    prog.db(0x31, 0xC0, 0x8E, 0xD8); // DS = 0
+    prog.db(0xBA).dw(0x1F0).db(0xED, 0x66, 0xED); // MOV DX, 1F0h; IN AX, DX; IN EAX, DX
+    prog.db(0xB8).dw(0xBBAA).db(0xE7, 0x80, 0xE5, 0x80); // MOV AX, 0BBAAh; OUT 80h, AX; IN AX, 80h
+    prog.db(0xA3).dw(0x500); // MOV [500h], AX
+    prog.db(0xB8).dw(0xA000).db(0x8E, 0xC0, 0x26, 0xC7, 0x06).dw(0).dw(0x1234); // ES = A000h; MOV WORD ES:[0], 1234h
+    prog.db(0xB8).dw(0xC000).db(0x8E, 0xC0, 0x26, 0x66, 0xA1).dw(0).db(0x66, 0xA3).dw(0x504); // ES = C000h; [504h] = ES:[0]
+    prog.label('halt').db(0xF4).jmp('halt');
+    const rom = new Uint8Array(65536);
+    rom.set(prog.build(), 0xF000);
+    rom.set([0xEA, 0x00, 0xF0, 0x00, 0xF0], 0xFFF0); // at FFFF0h: JMP F000:F000
+    s.load('bios', rom);
+    s.load('video_bios', vgaBios());
+    const sig = (n: string): number => Number(m.signal(`board.${n}`));
+    const seen: string[] = [];
+    const last = { ior: 0, iow: 0, memw: 0 };
+    for (let t = 0; t < 4000; t++) {
+      m.settle();
+      for (const k of ['ior', 'iow', 'memw'] as const) {
+        const v = sig(`isa_${k}`);
+        if (v === 1 && last[k] === 0) {
+          const a = sig('isa_addr').toString(16).toUpperCase();
+          seen.push(k === 'ior' ? `IOR ${a}` : `${k === 'iow' ? 'IOW' : 'MEMW'} ${a} ${sig('isa_data').toString(16).toUpperCase()}`);
+        }
+        last[k] = v;
+      }
+      s.run(1);
+    }
+    assert.deepEqual(seen, ['IOR 1F0', 'IOR 1F0', 'IOR 1F2', 'IOR 1F3', 'IOW 80 AA', 'IOW 81 BB', 'IOR 80', 'IOR 81', 'MEMW A0000 34', 'MEMW A0001 12']);
+    const ram = (a: number): number => Number(m.memValue(m.memSlot('board.ram'), a));
+    assert.deepEqual([ram(0x500), ram(0x501)], [0xAA, 0xBB], 'the page registers read back');
+    assert.deepEqual([0x504, 0x505, 0x506, 0x507].map(ram), [...vgaBios().subarray(0, 4)], 'the VGA\'s ROM read in four 8-bit cycles');
+  });
+}
