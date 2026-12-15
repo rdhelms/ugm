@@ -10,7 +10,8 @@
 // of the command block (C = 0) or the control block (C = 1); "r C A" reads register A and writes a line "r V", the
 // value in hexadecimal (a status without its index bit, IDX, which MAME's drive pulses as time passes); "i" reads 256
 // words from the data register and writes a line "i" followed by words 1, 3, 6, 60 and 61 of them (the
-// drive's geometry and capacity). After each write the drive's timers are fired until none is pending, so that what
+// drive's geometry and capacity); "q" writes a line "q V", V 1 while the drive's interrupt request (INTRQ) is
+// asserted, else 0. After each write the drive's timers are fired until none is pending, so that what
 // the write starts is done.
 
 #include "emu.h"
@@ -26,7 +27,8 @@ const device_type_impl ORACLE_DRIVE;
 class oracle_drive : public ide_hdd_device_base {
 public:
   oracle_drive(const machine_config &config) : ide_hdd_device_base(config, ORACLE_DRIVE, "drive", nullptr, 0) {}
-  void set_irq_out(int) override {}
+  int intrq = 0;
+  void set_irq_out(int state) override { intrq = state == ASSERT_LINE; }
   void set_dmarq_out(int) override {}
   void set_dasp_out(int) override {}
   void set_pdiag_out(int) override {}
@@ -75,6 +77,8 @@ int main(int argc, char **argv) {
       if (is_status(c, a)) v &= ~0x02u;
       std::printf("r %x\n", v);
       settle();
+    } else if (line[0] == 'q') {
+      std::printf("q %d\n", drive.intrq);
     } else if (line[0] == 'i') {
       uint16_t w[256];
       for (int k = 0; k < 256; k++) { w[k] = drive.command_r(0); settle(); }

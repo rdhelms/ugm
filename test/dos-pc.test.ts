@@ -1,6 +1,6 @@
 // Checks of the PC AT's keyboard controller (machines/i8042) with the keyboard behind it (machines/dos-pc/keyboard.ugm),
 // of the 80386's reset (machines/x86), and of the word transfers of the board's second DMA controller, driving their
-// pins from here, and the board's path from the 80387's ERROR# to IRQ 13. They check these descriptions' own behaviour as the descriptions state it; the claims of
+// pins from here, the board's path from the 80387's ERROR# to IRQ 13, and the IDE card's from the drive's INTRQ to IRQ 14. They check these descriptions' own behaviour as the descriptions state it; the claims of
 // machines/dos-pc and machines/i8042 rest on checks/dos-pc-rombios.ts and the checks beside it.
 
 import { test } from './part.ts';
@@ -255,4 +255,45 @@ test('an unmasked 80387 exception raises IRQ 13, whose handler clears the error 
   assert.equal(ram(0x604), 1, 'the program went on past its WAIT');
   assert.equal(word(0x602) & 0x80FF, 0, 'after the handler\'s FNCLEX no exception is pending');
   assert.equal(Number(m.reg('npx_err')), 0, 'the latch is clear');
+});
+
+// The IDE card's path from the drive's INTRQ to IRQ 14 (vector 76h, through the second 8259A): RECALIBRATE with nIEN 0
+// interrupts once, and the handler's read of the status register withdraws the request; with nIEN 1 a second
+// RECALIBRATE does not interrupt.
+test('the IDE drive\'s interrupt request reaches the processor as IRQ 14, withdrawn by the status read and released by nIEN', () => {
+  const s = new Session(elaborate(machineSources('dos-pc'), 'dos_pc'));
+  const m = s.machine;
+  const prog = new Asm(0xF000);
+  const out = (port: number, v: number): void => {
+    if (port < 0x100) prog.mov('al', v).out(port, 'al');
+    else prog.mov('dx', port).mov('al', v).out('dx', 'al');
+  };
+  prog.db(0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0x00, 0x70); // CLI; DS = SS = 0; SP = 7000h
+  prog.db(0xC7, 0x06, 0xD8, 0x01).dw(0xF100); // INT 76h's vector: F000:F100
+  prog.db(0xC7, 0x06, 0xDA, 0x01).dw(0xF000);
+  out(0x20, 0x11); out(0x21, 0x08); out(0x21, 0x04); out(0x21, 0x01); out(0x21, 0xFB); // IRQ 2 only
+  out(0xA0, 0x11); out(0xA1, 0x70); out(0xA1, 0x02); out(0xA1, 0x01); out(0xA1, 0xBF); // IRQ 14 only
+  out(0x3F6, 0x00); // nIEN 0
+  prog.sti();
+  out(0x1F7, 0x10); // RECALIBRATE
+  prog.label('first').db(0x80, 0x3E, 0x10, 0x06, 0x00).j('jz', 'first'); // until [610h] is not 0
+  out(0x3F6, 0x02); // nIEN 1
+  out(0x1F7, 0x10);
+  prog.mov('cx', 0x400).label('delay').db(0xE2, 0xFE); // LOOP $: time for an interrupt that does not come
+  prog.db(0xC6, 0x06, 0x04, 0x06, 0x01); // [604h] = 1
+  prog.label('wait').jmp('wait');
+  const handler = new Asm(0xF100);
+  handler.db(0xFE, 0x06, 0x10, 0x06); // INC BYTE [610h]
+  handler.mov('dx', 0x1F7).in('al', 'dx'); // the status read
+  handler.mov('al', 0x20).out(0xA0, 'al').out(0x20, 'al'); // EOI to both
+  handler.iret();
+  const rom = new Uint32Array(65536);
+  rom.set(prog.build(), 0xF000);
+  rom.set(handler.build(), 0xF100);
+  rom.set([0xEA, 0x00, 0xF0, 0x00, 0xF0], 0xFFF0); // at FFFF0h: JMP F000:F000
+  m.writeMemory(m.memSlot('board.bios'), rom);
+  s.run(200000);
+  const ram = (a: number): number => Number(m.memValue(m.memSlot('board.ram'), a));
+  assert.equal(ram(0x604), 1, 'the program reached its end');
+  assert.equal(ram(0x610), 1, 'the IRQ 14 handler ran exactly once');
 });

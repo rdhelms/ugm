@@ -27,9 +27,17 @@
 // a reset: the drive's own). When a command ends, the address registers hold the address of the last sector it
 // reached, and the sector count the sectors it did not reach.
 //
+// The interrupt request, INTRQ (`irq`), as ATA-2 specifies it for PIO transfers: the drive asks for an interrupt when a
+// command without data ends (its error included), when the data of a command that reads (READ SECTORS, READ MULTIPLE,
+// IDENTIFY DEVICE) is ready in the data register, for each sector or for each block of READ MULTIPLE, and when each
+// sector, or block of WRITE MULTIPLE, written has been taken, the last included; not when the host may first write
+// the data of a command that writes, and not when the last sector of a read has been read. Reading the status register
+// (not the alternate status), writing the command register, and a software reset withdraw the request. `irq` is 1 only
+// while the drive asks, device 0 is selected, and nIEN is 0 (ATA-2: the device releases INTRQ otherwise).
+//
 // Timing: a command is done, or its transfer ready, in the tick after it is written; a reset is done in the tick after
-// SRST falls. A real drive takes milliseconds. Not described yet: the time a drive takes, the interrupt request (an
-// 8-bit card of the XT does not wire it), 48-bit addresses, DMA, and device 1.
+// SRST falls. A real drive takes milliseconds. Not described yet: the time a drive takes, 48-bit addresses, DMA, and
+// device 1.
 //
 // Evidence: machines/ata/claims.json (checks/ata-mame.ts, against MAME's ATA hard disk).
 
@@ -40,6 +48,7 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
   in wr: u1;
   in din: u16;
   out dout: u16;
+  out irq: u1;
 
   const TOTAL: u32 = zext(CYLINDERS, 32) * zext(HEADS, 32) * zext(SECTORS, 32);
   // The name it gives in IDENTIFY DEVICE: 40 characters, two to a word, the first in its high byte.
@@ -71,6 +80,9 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
   reg x_lba: u32;
   reg x_byte: u10;
   reg x_left: u9;
+  reg x_block: u8;         // the sectors of a block: SET MULTIPLE MODE's for READ and WRITE MULTIPLE, else 1
+  reg x_until: u8;         // the sectors left of the block that this sector is in
+  reg asks: u1;            // the drive asks for an interrupt
   reg low: u8;             // with 8-bit transfers, the low byte of the word being written
   reg rd_last: u1;
   reg wr_last: u1;
@@ -205,8 +217,10 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
   }
 
   // Starts the transfer of `n` sectors (0: 256) from the address registers; IDNF when the first is not on the disk.
-  proc start(writing: u1, ident_words: u1) {
+  proc start(writing: u1, ident_words: u1, block: u8) {
     x_write = writing;
+    x_block = block;
+    x_until = block;
     x_ident = ident_words;
     x_byte = 0;
     if ident_words == 1 {
@@ -230,24 +244,31 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
   proc command(c: u8) {
     if c == 0x90 {
       signature();
+      asks = 1;
       return;
     }
     if dev_head[4] == 1 {
       return;                                          // device 1, which is not there
     }
+    act(c);
+    // Every command asks for an interrupt as it ends or its data is ready, but for one that waits for data to write.
+    asks = status[3] == 0 || x_write == 0;
+  }
+
+  proc act(c: u8) {
     if c[7:4] == 0x1 {
       cyl_lo = 0;
       cyl_hi = 0;
       done();
     } else if c == 0x20 || c == 0x21 {
-      start(0, 0);
+      start(0, 0, 1);
     } else if c == 0x30 || c == 0x31 {
-      start(1, 0);
+      start(1, 0, 1);
     } else if c == 0xC4 || c == 0xC5 {
       if multiple == 0 {
         abort();
       } else {
-        start(c == 0xC5, 0);
+        start(c == 0xC5, 0, multiple);
       }
     } else if c == 0x40 || c == 0x41 {
       let n: u32 = count == 0 ? 256 : zext(count, 32);
@@ -286,7 +307,7 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
       }
       done();
     } else if c == 0xEC {
-      start(0, 1);
+      start(0, 1, 1);
     } else if c == 0xEF {
       if features == 0x01 {
         eight = 1;
@@ -325,20 +346,29 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
       done();
       return;
     }
+    let block_ends: u1 = x_until == 1;
+    x_until = block_ends == 1 ? x_block : x_until - 1;
     if x_left == 0 {
       set_address(x_lba);
       count = 0;
       done();
+      if x_write == 1 {
+        asks = 1;                                      // the last sector written
+      }
       return;
     }
     if x_lba + 1 >= TOTAL {
       set_address(x_lba);
       count = x_left[7:0];
       not_found();
+      asks = 1;
       return;
     }
     x_lba = x_lba + 1;
     x_left = x_left - 1;
+    if block_ends == 1 {
+      asks = 1;                                        // a block written, or the next block's data ready
+    }
   }
 
   // What a read of register `a` of the block `cs` gives.
@@ -364,6 +394,7 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
 
   comb {
     dout = register();
+    irq = asks == 1 && nien == 0 && dev_head[4] == 0;
   }
 
   tick {
@@ -373,6 +404,7 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
           if din[2] == 1 {
             srst = 1;
             status = BSY;
+            asks = 0;
           } else if srst == 1 {
             srst = 0;
             reset();
@@ -409,6 +441,9 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
     wr_last = wr;
     if rd == 0 && rd_last == 1 && cs == 0 && a == 0 && status[3] == 1 && x_write == 0 && srst == 0 {
       advance(eight == 1 ? 1 : 2);
+    }
+    if rd == 0 && rd_last == 1 && cs == 0 && a == 7 && dev_head[4] == 0 {
+      asks = 0;                                        // the status read
     }
     rd_last = rd;
   }

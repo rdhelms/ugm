@@ -5,7 +5,7 @@
     {
       "id": "matches-mame-ata-hard-disk",
       "subject": "ata_disk",
-      "statement": "On the compiled tier, all 13 runs of checks/ata-mame.ts (the task file at power-on; READ SECTORS, WRITE SECTORS and READ VERIFY SECTORS by CHS and by LBA, up to the last sector; SEEK and RECALIBRATE; INITIALIZE DEVICE PARAMETERS and CHS addresses in its geometry; READ MULTIPLE and WRITE MULTIPLE in blocks of 1, 2, 4, 8 and 16 sectors; 8-bit transfers by SET FEATURES 01h and words again by 81h; a software reset that cuts off a transfer; EXECUTE DEVICE DIAGNOSTIC; and random reads and writes), on a drive of 615 cylinders, 4 heads and 17 sectors that is device 0 with no device 1, give the same value for every register read, data words and bytes included, as MAME's ATA hard disk (ide_hdd_device_base) gives for them, with each read made once MAME's drive has finished what the writes before it started, and with the status's index bit, the address registers after RECALIBRATE, and the words of IDENTIFY DEVICE other than 1, 3, 6, 60 and 61 not compared. Sectors that are not on the disk, device 1, and commands and features other than those named are not in the runs. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "statement": "On the compiled tier, all 16 runs of checks/ata-mame.ts (the task file at power-on; READ SECTORS, WRITE SECTORS and READ VERIFY SECTORS by CHS and by LBA, up to the last sector; SEEK and RECALIBRATE; INITIALIZE DEVICE PARAMETERS and CHS addresses in its geometry; READ MULTIPLE and WRITE MULTIPLE in blocks of 1, 2, 4, 8 and 16 sectors; 8-bit transfers by SET FEATURES 01h and words again by 81h; a software reset that cuts off a transfer; EXECUTE DEVICE DIAGNOSTIC; the interrupt request (INTRQ) for each of those commands, each sector and each block of READ and WRITE MULTIPLE, withdrawn by a read of the status register, a command and a software reset, and released by nIEN and by selecting device 1; and random reads and writes, two of them with the interrupt request seen after each command and each sector), on a drive of 615 cylinders, 4 heads and 17 sectors that is device 0 with no device 1, give the same value for every register read, data words and bytes included, and the same interrupt request wherever a run looks at it, as MAME's ATA hard disk (ide_hdd_device_base) gives for them, with each read made once MAME's drive has finished what the writes before it started, and with the status's index bit, the address registers after RECALIBRATE, and the words of IDENTIFY DEVICE other than 1, 3, 6, 60 and 61 not compared. Sectors that are not on the disk, device 1 (but for selecting it while the drive asks for an interrupt), and commands and features other than those named are not in the runs. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "MAME's ATA hard disk (src/devices/machine/atahle.cpp and atastorage.cpp), driven by test/ata-oracle.cpp",
@@ -21,8 +21,8 @@
       "check": "ata-mame",
       "expect": {
         "unit": "run",
-        "total": 13,
-        "passing": 13
+        "total": 16,
+        "passing": 16
       }
     },
     {

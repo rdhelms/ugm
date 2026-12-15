@@ -324,8 +324,8 @@ component at_board {
 // channel: the drive's command block at ports 1F0h-1F7h (address bits 2..0 its register), its control block's
 // register 6 (the alternate status and the device control) at 3F6h, its data register 16 bits wide (the card asks
 // for 16-bit cycles at 1F0h, `io16`). The disk is that of machines/ibmpc's
-// ATA card: 615 cylinders, 4 heads and 17 sectors of 512 bytes. Not described: the drive's interrupt request, which
-// machines/ata does not describe; the card wires none.
+// ATA card: 615 cylinders, 4 heads and 17 sectors of 512 bytes. The drive's interrupt request (INTRQ) is the card's
+// IRQ 14, as on the PC AT's fixed disk adapter.
 component at_ata_card {
   in addr: u20;
   in data: u16;
@@ -334,6 +334,7 @@ component at_ata_card {
   out hit: u1;
   out dout: u16;
   out io16: u1;
+  out irq: u1;
   inst disk: ata_disk(CYLINDERS = 615, HEADS = 4, SECTORS = 17);
 
   comb {
@@ -347,6 +348,7 @@ component at_ata_card {
     hit = ior == 1 && ports;
     dout = disk.dout;
     io16 = p == 0x1F0;
+    irq = disk.irq;
   }
 }
 
@@ -390,7 +392,7 @@ component dos_pc {
     board.card_hit = card.hit || disk_card.hit;
     board.card_dout = card.hit == 1 ? zext(card.dout, 16) : disk_card.dout;
     board.card_io16 = disk_card.io16;
-    board.card_irq = 0;
+    board.card_irq = cat(1'b0, disk_card.irq, 14'h0000);
     board.card_drq = 0;
   }
 }
