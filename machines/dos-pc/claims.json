@@ -69,6 +69,28 @@
       }
     },
     {
+      "id": "djgpp-program-runs",
+      "subject": "dos_pc",
+      "statement": "On the compiled tier, on FreeDOS 1.4 booted from the hard disk as the claim freedos-boots-from-hard-disk states, a program built with DJGPP, djecho.exe of DJGPP 2.05's development kit (djdev205.zip, pinned by SHA-256 with the program), runs from AUTOEXEC.BAT: its stub starts CWSDPMI r7 (CWSDPMI.EXE of csdpmi7b.zip, pinned, beside it on the disk and not made resident before), the program writes the words it is given through DJGPP's C library, and it ends back in DOS, whose COMMAND.COM goes on to its next line and its prompt, within 20 seconds of the machine's time. This judges what one small DJGPP program, its stub and CWSDPMI ask of the machine: no use of the coprocessor, of graphics, of the keyboard or of the timer by a DJGPP program is judged, and none of Retrograde's programs is run.",
+      "evidence": "corpus",
+      "source": {
+        "name": "DJGPP 2.05's djecho.exe (djdev205.zip), with CWSDPMI r7, on FreeDOS 1.4",
+        "url": "https://www.delorie.com/pub/djgpp/current/v2/djdev205.zip",
+        "revision": "djdev205.zip, SHA-256 4557dfb6c161d326680ae5fa71f0098ac49425a1b11b90a020b83162eb705dda; bin/djecho.exe, SHA-256 21de074f9e0f47d0277a6f3b16735996e8e032cf8d939349091386313a4a9bcb; its source: djlsr205.zip",
+        "licence": "GPL-2.0 with the exceptions of DJGPP's copying.dj (its runtime under the LGPL)",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://www.delorie.com/pub/djgpp/current/v2/djlsr205.zip"
+        }
+      },
+      "check": "dos-pc-djgpp",
+      "expect": {
+        "unit": "outcome",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "dos_pc",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), dos_pc runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that dos_pc uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs dos_pc). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",

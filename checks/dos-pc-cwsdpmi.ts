@@ -34,6 +34,15 @@ export const CWSDPMI_EXE_SHA256 = '2de899fecaa90632b8b9bdfc0305cb0375e59ae252c37
 export const SOURCE = 'https://www.delorie.com/pub/djgpp/current/v2misc/csdpmi7s.zip';
 const AFTER = 'UGM: the DPMI client has ended';
 
+// CWSDPMI.EXE of its pinned release.
+export async function cwsdpmi(env: CheckEnv): Promise<Uint8Array> {
+  const zip = await env.fetch(CWSDPMI_ZIP);
+  if (sha256(zip) !== CWSDPMI_ZIP_SHA256) throw new Error('CWSDPMI: the file fetched is not the release this check was written for');
+  const exe = (await unzip(zip)).get('bin/CWSDPMI.EXE');
+  if (!exe || sha256(exe) !== CWSDPMI_EXE_SHA256) throw new Error('CWSDPMI: the release holds no CWSDPMI.EXE pinned');
+  return exe;
+}
+
 // The client (see above), a .COM program; its data at 0200h: the host's entry (0200h), the version (0204h), the
 // selector of the memory allocated (0206h).
 export function client(): Uint8Array {
@@ -80,10 +89,7 @@ export const dosPcCwsdpmi: Check = {
   id: 'dos-pc-cwsdpmi',
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
-    const zip = await env.fetch(CWSDPMI_ZIP);
-    if (sha256(zip) !== CWSDPMI_ZIP_SHA256) throw new Error('CWSDPMI: the file fetched is not the release this check was written for');
-    const exe = (await unzip(zip)).get('bin/CWSDPMI.EXE');
-    if (!exe || sha256(exe) !== CWSDPMI_EXE_SHA256) throw new Error('CWSDPMI: the release holds no CWSDPMI.EXE pinned');
+    const exe = await cwsdpmi(env);
     const disk = hardDisk(await freedosBootDisk(env), `CWSDPMI -p\nDPMITEST\necho ${AFTER}\n`,
       [{ path: 'CWSDPMI.EXE', bytes: exe }, { path: 'DPMITEST.COM', bytes: client() }]);
     const { s, text } = await bootFromHardDisk(env, disk, (t) => /C:\\>/.test(t));
