@@ -24,8 +24,10 @@
 // only of 18 decimal digits, with the sign byte's bits 0 to 6 0; an image for FLDENV and FRSTOR whose ES and B bits
 // are those that its flags and masks give, and whose tag word marks a register empty exactly when its value is to
 // be ignored. The transcendental instructions (F2XM1, FYL2X, FPTAN, FPATAN, FYL2XP1, FSINCOS, FSIN, FCOS), whose
-// results the 80387 and later members compute differently, and FNSTSW AX (whose result is in AX, which the case
-// does not record), are not in this corpus.
+// approximations the 80387 and later members compute differently, are here only with operands whose results need
+// none: zeros, infinities, NaNs, unsupported encodings and empty registers (and, for FPATAN, FYL2X and FYL2XP1, such
+// an operand with an ordinary one); checks/x87-trans.ts checks the others. FNSTSW AX (whose result is in AX, which
+// the case does not record) is not in this corpus.
 
 import { elaborate } from '../src/elaborate.ts';
 import { compiled } from '../src/compile.ts';
@@ -42,7 +44,7 @@ export type Case = { cw: number; loads: bigint[]; op: number; modrm: number; pre
 
 // ----- a deterministic generator --------------------------------------------------------------------------------
 
-class Rand {
+export class Rand {
   private s: number;
   constructor(seed: number) {
     this.s = seed >>> 0 || 1;
@@ -70,8 +72,8 @@ class Rand {
   }
 }
 
-const J = 1n << 63n;
-const ext = (s: number, e: number, sig: bigint): bigint => (BigInt(s) << 79n) | (BigInt(e) << 64n) | sig;
+export const J = 1n << 63n;
+export const ext = (s: number, e: number, sig: bigint): bigint => (BigInt(s) << 79n) | (BigInt(e) << 64n) | sig;
 
 // Significands that make rounding's cases: ties, the last bit kept at each precision, carries.
 function significand(r: Rand): bigint {
@@ -209,7 +211,7 @@ function environment(r: Rand, wide: boolean, empty: (p: number, i: number) => bo
 
 type Unit = { id: string; cases: (r: Rand) => Case };
 
-const blank = (): Uint8Array => new Uint8Array(112).fill(0xA5);
+export const blank = (): Uint8Array => new Uint8Array(112).fill(0xA5);
 const withMem = (b: number[]): Uint8Array => {
   const m = blank();
   m.set(b);
@@ -253,6 +255,20 @@ const scaleOperands = (r: Rand, prev: bigint[]): bigint => {
   return r.int(5) === 0 ? ext(r.int(2), 0, r.int(2) ? 0n : r.bits(20)) : ext(r.int(2), Math.max(1, e), J | r.bits(63));
 };
 
+// A value of a class whose transcendental result needs no approximation: a zero, an infinity, a NaN, the indefinite
+// or an unsupported encoding (or, for a second operand, an ordinary value).
+function special(r: Rand): bigint {
+  const s = r.int(2);
+  switch (r.int(7)) {
+    case 0: case 1: return ext(s, 0, 0n);
+    case 2: case 3: return ext(s, 0x7FFF, J);
+    case 4: return ext(s, 0x7FFF, J | (BigInt(r.int(2)) << 62n) | (r.bits(62) || 1n));
+    case 5: return QNAN_IND;
+    default: return ext(s, 1 + r.int(0x7FFE), r.bits(63));
+  }
+}
+const specialPair = (r: Rand, prev: bigint[]): bigint => (prev.length === 1 && r.int(2) ? value(r) : special(r));
+
 export const UNITS: Unit[] = [
   ...ARITH.map((name, g) => regUnit(`${name} ST(0), ST(i) (D8h ${hexb(0xC0 + 8 * g)}h-${hexb(0xC7 + 8 * g)}h)`, 0xD8, range(0xC0 + 8 * g, 8), 2, pair)),
   ...ARITH.map((name, g) => memUnit(`${name} m32real (D8h /${g})`, 0xD8, g, 1, (r) => bytesOf(real32(r), 4))),
@@ -279,6 +295,8 @@ export const UNITS: Unit[] = [
   regUnit('FSQRT (D9h FAh)', 0xD9, [0xFA], 1),
   regUnit('FRNDINT (D9h FCh)', 0xD9, [0xFC], 1),
   regUnit('FSCALE (D9h FDh)', 0xD9, [0xFD], 2, scaleOperands),
+  regUnit('F2XM1, FSIN, FCOS, FSINCOS, FPTAN of zeros, infinities, NaNs and unsupported encodings (D9h F0h, FEh, FFh, FBh, F2h)', 0xD9, [0xF0, 0xFE, 0xFF, 0xFB, 0xF2], 1, (r) => special(r)),
+  regUnit('FPATAN, FYL2X, FYL2XP1 with an operand that is a zero, an infinity, a NaN or of an unsupported encoding (D9h F3h, F1h, F9h)', 0xD9, [0xF3, 0xF1, 0xF9], 2, specialPair),
   regUnit('FNENI, FNDISI, FNCLEX, FNINIT, FNSETPM (DBh E0h-E4h)', 0xDB, range(0xE0, 5), 1),
   regUnit('FFREE ST(i) (DDh C0h-C7h)', 0xDD, range(0xC0, 8), 2),
   regUnit('FST ST(i) (DDh D0h-D7h)', 0xDD, range(0xD0, 8), 2),
@@ -502,35 +520,37 @@ export const HOST_SAW: string[] = [
   "38f2438935edbed1d1e895e708a63454c7b68bbbd0898a6ca07fd274a39e6875",
   "a50daab0b18d477fc858eff1fc2e1457a2acf5b6f94f49f141470e7ebd1ea33c",
   "5b0e8b9f264cff1808a431be446c611ed1ffddb45e4fbcc2c5bc30f017d528d0",
-  "a01e01208cc268e6b1c92815fc5e33196ced03b8abb2f4d7a945360639f525b6",
-  "baca37efdf23ecbde86caa9fd078ff433e9bfce837934a7b5cb4850c98061ed1",
-  "1a426a4964027dc1f5d484844f66de7538d093ccaf59a02241ee4326e0ca26c7",
-  "8a808391c5cd008ac5a66dfbcf485f0b25164af9db9e32b97dbd1c8db666f7b6",
-  "343e3f4f65750ecd5f8883abf9b2768d41e8639de87ecedd45ff12147f1e3b69",
-  "d70adbf2f75e4ccd3a0fec38bc54ae1596c08f3bfbfa7ca922afaf2b114b5bd6",
-  "5c651111f6db64740c4ef8edcfbc8172a8863affedc917d4d59db74778aabf3c",
-  "e1324f23279c236ee11e90e195026e7125c8a273ae1c2e5eff7b040d7047116a",
-  "702ab318b969b08c390c0ddc78bd6a0ebf33d47a959ee9a274e02e1d2caa41dd",
-  "da13bdfa2aec1557cf9111fc0fe1243d08d5519c7046ba1727fb8f9eb332e226",
-  "067a48771a92546e3e5db3876a59e5db5480e0cd1ea843b1ef3cd9c75d0c2331",
-  "2c650d13f2e51f6ae76d5d99db1087e3f502e4cc979e5ffb2eb348e5e6012641",
-  "cd5d6e9a6087cf2b5c26f9e6cf513c8ce2d7ace143e08981125269dfcc271b91",
-  "3d8be024dbdd4b5d8e8366fd519989c5267d530dbba5a7482bef61243669a75c",
-  "35d3e6e6afaab34da83acac8fe3d8d48b95564f6bed1af198d70ee293ff422b2",
-  "c54818a50ca97e85eb738b8704b406955ea2f19d9e2702f5dc0c2d01fb024721",
-  "7f4f8c8686bf35061fc315bed07e5d6d93b54f40ec3f94c2447f9d6c4ce49f87",
-  "8b7238ff7aa04fb8dc18f025c5d2cf743abfdf96a42747dbad43d7bb228b8737",
-  "7ecdf1d42dfb9375c33dc4f7eef2ede83a4d9864fd8468508b37f5fbfacccb81",
-  "ba3d772ee2e82fa4965c3cd12040a2b71771f3e7fb6d9c842ded0309893079b4",
-  "e3e1a00eaddb05f0c762d2e98e71141b4cb5927220e92fb217e2f4ef3808bc8d",
-  "e71a837a19bbf35459fbe69f4ae522b63ab239949ebb8693985cbbe7f2abe728",
-  "bc734f7d04748f73ed1340883da1b31b1dca97598a9594117b1e54286f69a520",
-  "03803fa4a092362a92c6dd0ed7ee7eb5a8c64aaab6e13ef7ba1e42f068003963",
-  "59e3fc89f9b5971299e07d024b82c977ee61a0e69b2465fd9a114f2e43e4433c",
-  "64edc8e97b6da710e143950d7973aca7da39da58a367810b07127ceb866d93a4",
-  "947646f1ce0e923d220ca2f4f138e3891bfdc6d39e26dc50a81ab5c8ba91ec4c",
-  "6e36214a48ce5712a78c8248c005737038f2a01e55e5cf79798f272f7b122765",
-  "0979f03ffd0d11d86b34b7be3b89dc1528b837283046544c016953074391a61d",
+  "16375c746d6bffbd2d870ac9b18ac4f070effe7f1c3904d39dfddc96a41c4942",
+  "522e9ebe16a0b7b121c2568f52afa6f2cbfe4e0c085c8837fac2129fc34fab63",
+  "254728835e97a9b7307ac0a2c650a21a6a1a612329e14d8d02a85535c5c095d2",
+  "52934a250920a6785b01245ef1d6883355205f32363718d7953ddb8df6a10fea",
+  "baefab4bc10ecff11e6fc1f1f5bdc81de5d93590af71e1f0b132bbbb3224a15b",
+  "796ac0cd11f8fb53ebb289b2108e2cf339abba7ac79b7f891ebdb8c900559698",
+  "569d3d173ae3094db67b463306fe753fda8ae430c409f37099ff3f96312a2af9",
+  "77300d307ed45f5106334dc7109993d665eeabe9c5d8d620eb88e3fe3f026884",
+  "1c2294c6d0f290885c9bd5766937c10734e1a26db5a0d6b40194b31621ebd610",
+  "a610de326194f74af1a494aada8fc3a358967515aba29ab02af6a8ac2753a5de",
+  "77abf795ba32929d30279dff8525c96b5dcea899a65c81dda871fcdcea75f86a",
+  "c951fc568c1f695770125a4d0e9bdad187709c85b35cc5523333e5d7460386d1",
+  "4581075057ca71d4df1280526002777dfaa1eae9c6f34837db77480de236b1db",
+  "b7607ead784f3e74d70aad82ec6ab99a7a4e5a41089b2ef54837cfb638606847",
+  "e241c5c17b91db05a1d9948eface639c567a7843e512c434b40af34764030e25",
+  "35f1d2d3ef31443b26ea616c1cc2f5a94eba3c12f207bb5561aeb102a34e04be",
+  "801745aeb4a4295c2ac40f17fceddfa2aa0382e2076b59a246434c96224be563",
+  "8740f679a28cc6098f1e074df85cb8d8bbbea538a121ca6dc252f63aed84f55e",
+  "c15f5df290a1e87e8e125e266aa0b6ed7762ef7feb76dea70a229d6a4323fb35",
+  "1efad18c299b7a4c66ae43d27cb1a622ca12a64fbfe97717f8eba624fbf58011",
+  "a4c39860e13b9725b9417b821815284013a122e367b50c22dd9b7bcfff8f349c",
+  "1ec3383d5569ba519c7cb9c1aa41f975d2b523296debe7b48d2dfc01f0894d2f",
+  "6ca5af9cbfb1bf42a53759565ae76916d1781e62def468384d842ec62606e25e",
+  "69d85948d87774cc0865e1faabe7a1a8dceec7a9a4e4da46bbb0f81e722a7275",
+  "5d8ac931f9bdaf5952e0ddaee18b9f431248d0c88e62056086365e123e58c8d2",
+  "b81a295377fd37a3a5d166eda79bfc0eb0d7b8d9738ae677b496e7c2e32cbf86",
+  "190a07333a9d9942d3d8e19ed062f2a5728cb32258db0abb5349d19631195c76",
+  "786b141f791d6775b5c38e247582e16dd14660e24aa5067282914f8ea8b79df8",
+  "ae6aaab5c9e5e4112b16b67403d835e305819ba7ddf5cf963a7e7e61b9a40054",
+  "6fd711e933a3f6ee288b06048c88ab944d431369331df5d928165e2bd8fae1ac",
+  "9c45cda39dba09d7d90e93e82ca97e345b7b2af7a1df610f1dab5300a2bf73a2",
 ];
 
 export const x87Host: Check = {

@@ -1903,9 +1903,6 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
   // taking its canonical encoding (the exponent 1); their remainder of an operand whose exponent is below the
   // divisor's by 2 or more is the operand rounded (a tiny one with underflow unmasked is adjusted by 24576).
   //
-  // Not described yet: the transcendental instructions (F2XM1, FYL2X, FPTAN, FPATAN, FYL2XP1, FSINCOS, FSIN, FCOS),
-  // which leave the coprocessor as it was but for the address and opcode they record.
-  //
   // The coupling (the 80386's to its 80387): every escape instruction (D8h-DFh) first faults 7 when CR0's EM or TS is
   // set (WAIT when TS and MP are); then waits while `busy` (the 80386's BUSY#) is 1; then, but for FNINIT, FNCLEX,
   // FNSTENV, FNSAVE, FNSTCW, FNSTSW and FNENI, FNDISI, FNSETPM (and WAIT does too), faults 16 when `error` (the 80386's
@@ -3429,8 +3426,462 @@ component x86(GEN: u2 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0) {
     }
   }
 
-  // The transcendental instructions (D9h F0h-F3h, F9h, FBh, FEh, FFh): not described yet.
+  // ----- the 80387's transcendental instructions ----------------------------------------------------------------
+
+  // They compute in a working format of 128 bits: cat(sign, exponent (20 bits, two's complement), significand of
+  // 107 bits with bit 106 set), whose value is significand / 2^106 x 2^exponent (0 when the significand is 0). Each
+  // operation truncates to 107 bits, so a result carries a relative error of some 2^-100, and is then rounded once
+  // to the extended format by the rounding control (not the precision control), as inexact.
+  //
+  // FSIN, FCOS, FSINCOS and FPTAN take an operand x of magnitude below 2^63 (else C2 is set and the stack left as it
+  // was) and evaluate the function at x pi / p, p being pi rounded to 66 bits, as Intel documents for the x87 units:
+  // |x| is reduced exactly by multiples of p / 4, |x| = j p / 4 + t with 0 <= t < p / 4, and the function is evaluated
+  // at j pi / 4 + t pi / p, from pi / 4 - t pi / p when j is odd. FPATAN gives the angle of the point (ST(0), ST(1)), from -pi to pi. F2XM1 gives 2^x - 1 (the 80387
+  // defines it for -1 <= x <= 1), FYL2X ST(1) x log2(ST(0)), FYL2XP1 ST(1) x log2(ST(0) + 1) (defined for |ST(0)| <
+  // 1 - sqrt(2)/2). Their series are Taylor's (sine, cosine, e^y), and arctangent's and the inverse hyperbolic
+  // tangent's (logarithms) after a reduction by atan(k / 8). FSINCOS leaves the cosine in ST(0) and the sine in
+  // ST(1); FPTAN pushes 1 above the tangent; FPATAN, FYL2X and FYL2XP1 leave their result in ST(1) and pop. Zeros,
+  // infinities and NaNs give the results of IEEE 754's rules for the function (FYL2X of 0 raises ZE, but not with
+  // y infinite; F2XM1 of minus infinity is -1), and an argument outside a function's domain (an infinity for FSIN,
+  // a negative x for FYL2X) is an invalid operation.
+
+  const XONE: u128 = 0x00000400000000000000000000000000;
+  const XTWO: u128 = 0x00000C00000000000000000000000000;
+  const P66: u128 = 0x3243F6A8885A308D3;
+  // pi, pi/2, pi/4, 3pi/4, pi/p, ln 2, log2(e); atan(k/8) for k 0 to 8.
+  const XKE: u20[7] = [1, 0, 1048575, 1, 0, 1048575, 0];
+  const XKH: u43[7] = [0x6487ED5110B, 0x6487ED5110B, 0x6487ED5110B, 0x4B65F1FCCC8, 0x40000000000, 0x58B90BFBE8E,
+    0x5C551D94AE0];
+  const XKL: u64[7] = [0x4611A62633145C07, 0x4611A62633145C07, 0x4611A62633145C07, 0x748D3C9CA64F4505,
+    0x00000018518E2DA3, 0x7BCD5E4F1D9CC020, 0xBF85DDF43FF68349];
+  const XAE: u20[9] = [0, 1048572, 1048573, 1048574, 1048574, 1048575, 1048575, 1048575, 1048575];
+  const XAH: u43[9] = [0, 0x7F56EA6AB0B, 0x7D6DD7E4B20, 0x5BD86507937, 0x76B19C1586E, 0x47802EAF7BF, 0x525E3E8C9A7,
+    0x5C029F15E11, 0x6487ED5110B];
+  const XAL: u64[9] = [0, 0xDB719644BCC4F9F4, 0x3758AB6E3CF7AFBD, 0xBC239C55190916E8, 0xD3DA2B7F222F65E2,
+    0xACFCDAE41AF0B32E, 0xB84920CD43F9522C, 0x8CF39E596D2A9085, 0x4611A62633145C07];
+  const XPI: u3 = 0;
+  const XPI2: u3 = 1;
+  const XPI4: u3 = 2;
+  const XPI34: u3 = 3;
+  const XPIP: u3 = 4;
+  const XLN2: u3 = 5;
+  const XLOG2E: u3 = 6;
+
+  fn xk(i: u3) -> u128 {
+    return cat(1'b0, XKE[i], XKH[i], XKL[i]);
+  }
+
+  fn xneg(a: u128) -> u128 {
+    return a ^ (ONE128 << 127);
+  }
+
+  fn xabs(a: u128) -> u128 {
+    return a & ~(ONE128 << 127);
+  }
+
+  // The value of sign s, m / 2^106 x 2^e (m of any size), in the working format.
+  fn xnorm(s: u1, e: u20, m: u128) -> u128 {
+    if m == 0 {
+      return 0;
+    }
+    let n: u8 = clz128(m);
+    if n >= 21 {
+      return cat(s, e - zext(n - 21, 20), (m << (n - 21))[106:0]);
+    }
+    return cat(s, e + zext(21 - n, 20), (m >> (21 - n))[106:0]);
+  }
+
+  // A finite value of the extended format that is not 0.
+  fn xfrom(x: u80) -> u128 {
+    let u: u97 = funpack(x);
+    return cat(x[79], (u[95:64] - FBIAS)[19:0], zext(u[63:0], 107) << 43);
+  }
+
+  fn xmul(a: u128, b: u128) -> u128 {
+    if a[106:0] == 0 || b[106:0] == 0 {
+      return 0;
+    }
+    let ah: u128 = zext(a[106:64], 128);
+    let al: u128 = zext(a[63:0], 128);
+    let bh: u128 = zext(b[106:64], 128);
+    let bl: u128 = zext(b[63:0], 128);
+    let p: u128 = ((ah * bh) << 22) + ((ah * bl + al * bh) >> 42) + ((al * bl) >> 106);
+    return xnorm(a[127] ^ b[127], a[126:107] + b[126:107], p);
+  }
+
+  fn xadd(a: u128, b: u128) -> u128 {
+    if a[106:0] == 0 {
+      return b;
+    }
+    if b[106:0] == 0 {
+      return a;
+    }
+    let xea: u20 = a[126:107];
+    let xeb: u20 = b[126:107];
+    let big: u1 = sgt(xea, xeb) || (xea == xeb && a[106:0] >= b[106:0]);
+    let h: u128 = big == 1 ? a : b;
+    let l: u128 = big == 1 ? b : a;
+    let d: u20 = h[126:107] - l[126:107];
+    let mh: u128 = zext(h[106:0], 128) << 20;
+    let ml: u128 = d >= 127 ? 0 : (zext(l[106:0], 128) << 20) >> d;
+    return xnorm(h[127], h[126:107] - 20, h[127] == l[127] ? mh + ml : mh - ml);
+  }
+
+  fn xsub(a: u128, b: u128) -> u128 {
+    return xadd(a, xneg(b));
+  }
+
+  // a / n for a small integer n.
+  fn xdivn(a: u128, n: u16) -> u128 {
+    return xnorm(a[127], a[126:107] - 20, (zext(a[106:0], 128) << 20) / zext(n, 128));
+  }
+
+  fn xdiv(a: u128, b: u128) -> u128 {
+    if a[106:0] == 0 {
+      return 0;
+    }
+    var rr: u128 = zext(a[106:0], 128);
+    let d: u128 = zext(b[106:0], 128);
+    var qq: u128 = 0;
+    for i: u7 in 0..110 {
+      qq = qq << 1;
+      if rr >= d {
+        rr = rr - d;
+        qq = qq | 1;
+      }
+      rr = rr << 1;
+    }
+    return xnorm(a[127] ^ b[127], a[126:107] - b[126:107] - 3, qq);
+  }
+
+  // The value a, rounded for a register; inexact (`approx`) unless it is exact.
+  fn xround(a: u128, approx: u1, fl: u6) -> u87 {
+    if a[106:0] == 0 {
+      return fres(fl, fzero(a[127]));
+    }
+    let m: u128 = (zext(a[106:0], 128) << 21) | (approx == 1 ? 1 : 0);
+    return fround_reg(a[127], sext(a[126:107], 32) + FBIAS, m, 3, fl);
+  }
+
+  // sin(f) and cos(f) for 0 <= f <= pi/4.
+  fn xsin(f: u128) -> u128 {
+    let f2: u128 = xmul(f, f);
+    var t: u128 = XONE;
+    for i: u5 in 0..16 {
+      let k: u16 = zext(16 - i, 16);
+      t = xsub(XONE, xdivn(xmul(f2, t), (k * 2) * (k * 2 + 1)));
+    }
+    return xmul(f, t);
+  }
+
+  fn xcos(f: u128) -> u128 {
+    let f2: u128 = xmul(f, f);
+    var t: u128 = XONE;
+    for i: u5 in 0..16 {
+      let k: u16 = zext(16 - i, 16);
+      t = xsub(XONE, xdivn(xmul(f2, t), (k * 2 - 1) * (k * 2)));
+    }
+    return t;
+  }
+
+  // x's reduction by p/4 (|x| at least 1/2, below 2^63): cat(j mod 8, t x 2^66).
+  fn xreduce(x: u80) -> u71 {
+    let u: u97 = funpack(x);
+    let e: u32 = u[95:64] - FBIAS;
+    let v: u128 = zext(u[63:0], 128) << (e + 1);
+    let q1: u128 = v / P66;
+    let r1: u128 = (v - q1 * P66) << 2;
+    let q2: u128 = r1 / P66;
+    let r2: u128 = r1 - q2 * P66;
+    return cat(q1[0], q2[1:0], r2[67:0]);
+  }
+
+  // sin (c 0) or cos (c 1) of finite x (|x| below 2^63).
+  fn xtrig(x: u80, c: u1) -> u128 {
+    let small: u1 = fclass(x) == FC_ZERO || slt(funpack(x)[95:64] - FBIAS, 0 - 1);
+    let red: u71 = small == 1 ? 0 : xreduce(x);
+    let odd: u1 = red[68];
+    let k: u2 = red[70:69] + zext(c, 2) + zext(odd, 2);
+    var f: u128 = 0;
+    if small == 1 {
+      f = fclass(x) == FC_ZERO ? 0 : xmul(xabs(xfrom(x)), xk(XPIP));
+    } else {
+      f = xmul(xnorm(0, 40, odd == 0 ? zext(red[67:0], 128) : P66 - zext(red[67:0], 128)), xk(XPIP));
+    }
+    let v: u128 = k[0] == 1 ? xcos(f) : xsin(f);
+    var neg: u1 = k[0] == 1 ? k == 3 : (k == 2) ^ odd;
+    if c == 0 && x[79] == 1 {
+      neg = ~neg;
+    }
+    return neg == 1 ? xneg(v) : v;
+  }
+
+  // atan(z) for 0 <= z <= 1: atan(k/8) + atan(w), w = (z - k/8) / (1 + z k/8), k the nearest to 8z.
+  fn xatan(z: u128) -> u128 {
+    let e: u20 = z[126:107];
+    var k: u4 = 0;
+    if z[106:0] != 0 && sge(e, 0 - 8) {
+      let t: u128 = zext(z[106:0], 128) >> (98 - (e + 8)[7:0] + 8);
+      k = ((t + 16) >> 5)[3:0];
+    }
+    let c: u128 = xnorm(0, 103, zext(k, 128));
+    let w: u128 = k == 0 ? z : xdiv(xsub(z, c), xadd(XONE, xmul(z, c)));
+    let w2: u128 = xmul(w, w);
+    var t: u128 = xdivn(XONE, 29);
+    for i: u4 in 0..14 {
+      let n: u16 = zext(13 - i, 16);
+      t = xsub(xdivn(XONE, n * 2 + 1), xmul(w2, t));
+    }
+    return xadd(cat(1'b0, XAE[k], XAH[k], XAL[k]), xmul(w, t));
+  }
+
+  // ln((1 + u) / (1 - u)) / ln 2 = 2 atanh(u) log2(e), for |u| up to 0.18.
+  fn xatanh2(u: u128) -> u128 {
+    let u2: u128 = xmul(u, u);
+    var t: u128 = xdivn(XONE, 49);
+    for i: u5 in 0..24 {
+      let n: u16 = zext(23 - i, 16);
+      t = xadd(xdivn(XONE, n * 2 + 1), xmul(u2, t));
+    }
+    let rr: u128 = xmul(xmul(u, t), xk(XLOG2E));
+    return cat(rr[127], rr[126:107] + 1, rr[106:0]);
+  }
+
+  // log2 of v > 0 (in the working format; exact when v is a power of 2). v = r 2^e, r in [sqrt(2)/2, sqrt(2));
+  // log2(r) = 2 atanh((r - 1) / (r + 1)) log2(e).
+  fn xlog2(v: u128) -> u128 {
+    let m: u128 = zext(v[106:0], 128);
+    var e: u20 = v[126:107];
+    var num: u128 = 0;
+    var den: u128 = 0;
+    if m < 0x5A827999FCEF32422CBEC4D9BAA {
+      num = xnorm(0, 0, m - (ONE128 << 106));
+      den = xnorm(0, 0, m + (ONE128 << 106));
+    } else {
+      num = xnorm(1, 0 - 1, (ONE128 << 107) - m);
+      den = xnorm(0, 0 - 1, m + (ONE128 << 107));
+      e = e + 1;
+    }
+    let lm: u128 = num == 0 ? 0 : xatanh2(xdiv(num, den));
+    let ei: u128 = xnorm(e[19], 106, zext(e[19] == 1 ? 0 - e : e, 128));
+    return xadd(ei, lm);
+  }
+
+  // FSIN (k 14), FCOS (15), FSINCOS (11), FPTAN (2).
+  proc ftrig(k: u4) {
+    let x: u80 = fget(0);
+    let two: u1 = k == 11 || k == 2;
+    if fempty(0) == 1 || (two == 1 && fempty(7) == 0) {
+      fstack_fault(fempty(0) == 0);
+      if fcw[0] == 1 {
+        fput(0, QNAN_IND);
+        if two == 1 {
+          fpush(QNAN_IND);
+        }
+      }
+      return;
+    }
+    let c: u3 = fclass(x);
+    var a: u87 = 0;
+    var b: u87 = 0;
+    if c == FC_UNS || c == FC_INF {
+      a = fres(F_IE, QNAN_IND);
+      b = a;
+    } else if fnan(c) == 1 {
+      a = fnan2(x, x, c, c);
+      b = a;
+    } else if c != FC_ZERO && sge(funpack(x)[95:64] - FBIAS, 63) {
+      fcc(fsw[14], 1, 0, fsw[8]);
+      return;
+    } else {
+      let de: u6 = c == FC_DEN ? F_DE : F_NONE;
+      if c == FC_ZERO {
+        a = fres(de, k == 15 ? cat(16'h3FFF, SIG_ONE) : x);
+        b = fres(de, k == 2 ? cat(16'h3FFF, SIG_ONE) : cat(16'h3FFF, SIG_ONE));
+      } else if k == 14 {
+        a = xround(xtrig(x, 0), 1, de);
+      } else if k == 15 {
+        a = xround(xtrig(x, 1), 1, de);
+      } else if k == 11 {
+        a = xround(xtrig(x, 0), 1, de);
+        b = xround(xtrig(x, 1), 1, de);
+      } else {
+        a = xround(xdiv(xtrig(x, 0), xtrig(x, 1)), 1, de);
+        b = fres(F_NONE, cat(16'h3FFF, SIG_ONE));
+      }
+    }
+    let fl: u6 = a[85:80] | (two == 1 ? b[85:80] : F_NONE);
+    fraise_op(fl);
+    if fstops(fl) == 1 {
+      return;
+    }
+    fput(0, a[79:0]);
+    fc1(a[86]);
+    if two == 1 {
+      fpush(b[79:0]);
+      fc1(k == 11 ? b[86] : a[86]);
+    }
+    fcc(fsw[14], 0, fsw[9], fsw[8]);
+  }
+
+  // F2XM1: 2^x - 1 = y (1 + y/2 (1 + y/3 (...))), y = x ln 2.
+  fn f2xm1(x: u80) -> u87 {
+    let c: u3 = fclass(x);
+    if c == FC_UNS {
+      return fres(F_IE, QNAN_IND);
+    }
+    if fnan(c) == 1 {
+      return fnan2(x, x, c, c);
+    }
+    if c == FC_ZERO || (c == FC_INF && x[79] == 0) {
+      return fres(F_NONE, x);
+    }
+    if c == FC_INF {
+      return fres(F_NONE, cat(16'hBFFF, SIG_ONE));
+    }
+    let y: u128 = xmul(xfrom(x), xk(XLN2));
+    var t: u128 = XONE;
+    for i: u5 in 0..29 {
+      t = xadd(XONE, xdivn(xmul(y, t), zext(30 - i, 16)));
+    }
+    return xround(xmul(y, t), 1, c == FC_DEN ? F_DE : F_NONE);
+  }
+
+  // FPATAN: the angle of (x, y) = (ST(0), ST(1)).
+  fn fpatan(x: u80, y: u80) -> u87 {
+    let cx: u3 = fclass(x);
+    let cy: u3 = fclass(y);
+    if cx == FC_UNS || cy == FC_UNS {
+      return fres(F_IE, QNAN_IND);
+    }
+    if fnan(cx) == 1 || fnan(cy) == 1 {
+      return fnan2(x, y, cx, cy);
+    }
+    let de: u6 = cx == FC_DEN || cy == FC_DEN ? F_DE : F_NONE;
+    let sy: u1 = y[79];
+    var ang: u128 = 0;
+    var approx: u1 = 1;
+    if cy == FC_ZERO {
+      if x[79] == 0 {
+        return fres(de, y);
+      }
+      ang = xk(XPI);
+    } else if cy == FC_INF {
+      ang = cx == FC_INF ? (x[79] == 0 ? xk(XPI4) : xk(XPI34)) : xk(XPI2);
+    } else if cx == FC_INF {
+      if x[79] == 0 {
+        return fres(de, fzero(sy));
+      }
+      ang = xk(XPI);
+    } else if cx == FC_ZERO {
+      ang = xk(XPI2);
+    } else {
+      let ax: u128 = xabs(xfrom(x));
+      let ay: u128 = xabs(xfrom(y));
+      let swap: u1 = fmag_lt(cat(1'b0, x[78:0]), cat(1'b0, y[78:0]));
+      let a: u128 = xatan(swap == 1 ? xdiv(ax, ay) : xdiv(ay, ax));
+      if swap == 1 {
+        ang = x[79] == 0 ? xsub(xk(XPI2), a) : xadd(xk(XPI2), a);
+      } else {
+        ang = x[79] == 0 ? a : xsub(xk(XPI), a);
+      }
+    }
+    return xround(sy == 1 ? xneg(ang) : ang, approx, de);
+  }
+
+  // FYL2X (p1 0): y log2(x); FYL2XP1 (p1 1): y log2(x + 1). x is ST(0), y ST(1).
+  fn fyl2x(x: u80, y: u80, p1: u1) -> u87 {
+    let cx: u3 = fclass(x);
+    let cy: u3 = fclass(y);
+    if cx == FC_UNS || cy == FC_UNS {
+      return fres(F_IE, QNAN_IND);
+    }
+    if fnan(cx) == 1 || fnan(cy) == 1 {
+      return fnan2(x, y, cx, cy);
+    }
+    let de: u6 = cx == FC_DEN || cy == FC_DEN ? F_DE : F_NONE;
+    // The logarithm's class: its sign, and whether it is 0, infinite, or (lz 0, li 0) finite.
+    var ls: u1 = 0;
+    var lz: u1 = 0;
+    var li: u1 = 0;
+    var ze: u1 = 0;
+    if p1 == 0 {
+      if x[79] == 1 && cx != FC_ZERO {
+        return fres(F_IE, QNAN_IND);
+      }
+      if cx == FC_ZERO {
+        li = 1;
+        ls = 1;
+        ze = 1;
+      } else if cx == FC_INF {
+        li = 1;
+      } else {
+        lz = x[78:0] == 0x3FFF8000000000000000;
+        ls = x[78:64] < 0x3FFF;
+      }
+    } else {
+      if cx == FC_INF {
+        if x[79] == 1 {
+          return fres(F_IE, QNAN_IND);
+        }
+        li = 1;
+      } else {
+        lz = cx == FC_ZERO;
+        ls = x[79];
+      }
+    }
+    let s: u1 = ls ^ y[79];
+    if (li == 1 && cy == FC_ZERO) || (lz == 1 && cy == FC_INF) {
+      return fres(F_IE, QNAN_IND);
+    }
+    if li == 1 {
+      return fres(cy == FC_INF ? de : (ze == 1 ? F_ZE : de), finf(s));
+    }
+    if cy == FC_INF {
+      return fres(de, finf(s));
+    }
+    if lz == 1 || cy == FC_ZERO {
+      return fres(de, fzero(s));
+    }
+    let xf: u128 = xfrom(x);
+    if p1 == 1 && slt(xf[126:107], 0 - 2) {
+      return xround(xmul(xfrom(y), xatanh2(xdiv(xf, xadd(xf, XTWO)))), 1, de);
+    }
+    let v: u128 = p1 == 1 ? xadd(xf, XONE) : xf;
+    return xround(xmul(xfrom(y), xlog2(v)), zext(v[106:0], 128) != ONE128 << 106, de);
+  }
+
+  // FPATAN (k 3), FYL2X (1) and FYL2XP1 (9): ST(1) = the result, then a pop.
+  proc fbinary(k: u4) {
+    if fempty(0) == 1 || fempty(1) == 1 {
+      fstack_fault(0);
+      if fcw[0] == 1 {
+        fput(1, QNAN_IND);
+        fpop();
+      }
+      return;
+    }
+    let x: u80 = fget(0);
+    let y: u80 = fget(1);
+    let res: u87 = k == 3 ? fpatan(x, y) : fyl2x(x, y, k == 9);
+    fraise_op(res[85:80]);
+    if fstops(res[85:80]) == 1 {
+      return;
+    }
+    fput(1, res[79:0]);
+    fc1(res[86]);
+    fpop();
+  }
+
+  // The transcendental instructions (D9h F0h-F3h, F9h, FBh, FEh, FFh), by the low 4 bits of their second byte.
   proc ftrans(k: u4) {
+    if k == 0 {
+      f_unary(f2xm1(fget(0)));
+    } else if k == 1 || k == 3 || k == 9 {
+      fbinary(k);
+    } else {
+      ftrig(k);
+    }
   }
 
   // ----- the execution unit: decoding ------------------------------------------------------------------------------

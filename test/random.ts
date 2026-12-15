@@ -96,6 +96,9 @@ type Scope = {
 };
 
 const WIDTHS = [1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 9, 12, 15, 16, 16, 17, 24, 30, 31, 31, 32, 32, 32, 33, 33, 40, 48, 53, 63, 64, 64, 65, 80, 100, 127, 128];
+// The widths of the elements of memories and tables: fewer of more than 64 bits, which the WebAssembly tier does not
+// hold (a description with such a memory has no module), so that it runs most descriptions.
+const ELEMENT_WIDTHS = [1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 9, 12, 15, 16, 16, 17, 24, 30, 31, 31, 32, 32, 32, 33, 33, 40, 48, 53, 63, 64, 64, 65, 100];
 const mask = (w: number): bigint => (1n << BigInt(w)) - 1n;
 const bitLength = (n: number): number => (n <= 1 ? 1 : Math.ceil(Math.log2(n)));
 
@@ -124,6 +127,10 @@ class Generator {
     let w = this.r.pick(WIDTHS);
     while (w > max) w = this.r.pick(WIDTHS);
     return w;
+  }
+
+  private elementWidth(): number {
+    return this.r.pick(ELEMENT_WIDTHS);
   }
 
   // ----- numbers -----------------------------------------------------------------------------------------------
@@ -248,7 +255,7 @@ class Generator {
   // A shift amount: any width, or an unsized constant.
   private amount(sc: Scope, w: number, depth: number): string {
     if (this.r.chance(0.6)) return `${this.r.pick([0, 1, 2, 3, w - 1, w, w + 1, 64, 200, this.r.int(w + 2)])}`;
-    return this.expr(sc, this.r.pick([1, 3, 5, 6, 7, 8, 16, 32, 33, 64]), true, depth);
+    return this.expr(sc, this.r.pick([1, 3, 5, 6, 7, 8, 16, 32, 32, 33, 64]), true, depth);
   }
 
   // A memory index: any width, or an unsized constant; sometimes past the end.
@@ -400,7 +407,7 @@ class Generator {
       this.consts.push({ code: name, w });
     }
     for (let i = this.r.range(0, 2); i > 0; i--) {
-      const w = this.width();
+      const w = this.elementWidth();
       const size = this.r.range(1, 9);
       const name = this.name('t');
       const values = Array.from({ length: size }, () => this.expr(this.constScope(), w, false, 1));
@@ -439,7 +446,7 @@ class Generator {
       ins: ports('p', r.range(0, 3)),
       outs: ports('q', r.range(root ? 0 : 1, 3)),
       regs: ports('r', r.range(1, 4)),
-      mems: Array.from({ length: r.range(0, 3) }, () => ({ name: this.name('m'), w: this.width(), size: r.pick([1, 2, 3, 5, 8, 16, 17, 64]) })),
+      mems: Array.from({ length: r.range(0, 3) }, () => ({ name: this.name('m'), w: this.elementWidth(), size: r.pick([1, 2, 3, 5, 8, 16, 17, 64]) })),
       wires: ports('w', r.range(0, 3)),
       insts: children.length ? Array.from({ length: r.range(0, 2) }, () => ({ name: this.name('c'), comp: r.pick(children) })) : [],
       fns: [],
@@ -506,7 +513,7 @@ class Generator {
       own.push({ code: name, w });
     }
     if (r.chance(0.3)) {
-      const w = this.width();
+      const w = this.elementWidth();
       const size = r.range(1, 5);
       const name = this.name('t');
       lines.push(`const ${name}: u${w}[${size}] = [${Array.from({ length: size }, () => this.expr(paramScope(), w, false, 1)).join(', ')}];`);
@@ -608,7 +615,7 @@ class Generator {
   expression(): Generated {
     const r = this.r;
     const regs = Array.from({ length: r.range(1, 4) }, () => ({ code: this.name('r'), w: this.width() }));
-    const mems = Array.from({ length: r.range(0, 2) }, () => ({ name: this.name('m'), w: this.width(), size: r.pick([1, 3, 4, 17]) }));
+    const mems = Array.from({ length: r.range(0, 2) }, () => ({ name: this.name('m'), w: this.elementWidth(), size: r.pick([1, 3, 4, 17]) }));
     const sc: Scope = { mode: 'tick', values: regs, vars: [], regs: [], mems, wmems: [], fns: [], procs: [], ret: null };
     const w = this.width();
     const lines = [
