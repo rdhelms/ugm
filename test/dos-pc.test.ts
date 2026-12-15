@@ -7,6 +7,7 @@
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { elaborate, Session } from '../src/index.ts';
+import { compiled } from '../src/compile.ts';
 import { machineSources } from './load.ts';
 import { Asm, mem } from '../checks/asm86.ts';
 import { vgaBios } from '../checks/egabios.ts';
@@ -408,22 +409,62 @@ for (const root of ['dos_pc', 'dos_pc_486']) {
     s.load('video_bios', vgaBios());
     const sig = (n: string): number => Number(m.signal(`board.${n}`));
     const seen: string[] = [];
+    // Each strobe's first tick and its ticks.
+    const strobes: { at: number; ticks: number }[] = [];
     const last = { ior: 0, iow: 0, memw: 0 };
-    for (let t = 0; t < 4000; t++) {
+    for (let t = 0; t < 8000; t++) {
       m.settle();
       for (const k of ['ior', 'iow', 'memw'] as const) {
         const v = sig(`isa_${k}`);
         if (v === 1 && last[k] === 0) {
           const a = sig('isa_addr').toString(16).toUpperCase();
           seen.push(k === 'ior' ? `IOR ${a}` : `${k === 'iow' ? 'IOW' : 'MEMW'} ${a} ${sig('isa_data').toString(16).toUpperCase()}`);
+          strobes.push({ at: t, ticks: 0 });
         }
+        if (v === 1) strobes[strobes.length - 1].ticks++;
         last[k] = v;
       }
       s.run(1);
     }
     assert.deepEqual(seen, ['IOR 1F0', 'IOR 1F0', 'IOR 1F2', 'IOR 1F3', 'IOW 80 AA', 'IOW 81 BB', 'IOR 80', 'IOR 81', 'MEMW A0000 34', 'MEMW A0001 12']);
+    // The channel's clock: dos_pc's is the processor's, and each cycle 3 of its clocks; dos_pc_486's is a quarter of
+    // the processor's, each cycle begins at its edge (every 4th tick from the first), and a 16-bit cycle takes 3 of its
+    // clocks and an 8-bit one 6 (the PC AT's). A strobe is held for all of a cycle's clocks but its last; the second of
+    // two 8-bit cycles begins as the first ends.
+    const [bclk, c16, c8] = root === 'dos_pc' ? [1, 3, 3] : [4, 3, 6];
+    assert.deepEqual(strobes.map((x) => x.ticks), seen.map((x) => bclk * ((x === 'IOR 1F0' ? c16 : c8) - 1)), 'the strobes\' ticks');
+    assert.ok(strobes.every((x) => x.at % bclk === 0), 'every cycle begins at an edge of the channel\'s clock');
+    for (const k of [2, 4, 6, 8]) assert.equal(strobes[k + 1].at - strobes[k].at, bclk * c8, `the second of two 8-bit cycles (${seen[k + 1]})`);
     const ram = (a: number): number => Number(m.memValue(m.memSlot('board.ram'), a));
     assert.deepEqual([ram(0x500), ram(0x501)], [0xAA, 0xBB], 'the page registers read back');
     assert.deepEqual([0x504, 0x505, 0x506, 0x507].map(ram), [...vgaBios().subarray(0, 4)], 'the VGA\'s ROM read in four 8-bit cycles');
   });
 }
+
+// The PC with an 80486DX at 33 MHz keeps its other clocks their own: in 0.01 seconds of its time (330,000 ticks) the
+// timer is clocked 11,932 times (4,772,727 / 4 a second: 11,931.8 in that time, the first in its first tick), the clock
+// chip's crystal ticks 327 times (32,768 a second: 327.7, the first after 1,007 ticks), the refresh comes every 498 ticks (15.09 us, 662 times), and the
+// speaker gives a sample every 748 ticks (44,117.6 a second, 441 times).
+test('dos_pc_486 at 33 MHz keeps the timer\'s 1.193 MHz, the clock chip\'s 32.768 kHz, the refresh\'s 15.09 us and the speaker\'s 44.1 kHz', () => {
+  const s = new Session(elaborate(machineSources('dos-pc'), 'dos_pc_486'), compiled);
+  const m = s.machine;
+  const rom = new Uint8Array(65536);
+  rom.set([0xF4, 0xEB, 0xFD], 0xF000); // HLT; JMP back to it
+  rom.set([0xEA, 0x00, 0xF0, 0x00, 0xF0], 0xFFF0);
+  s.load('bios', rom);
+  const slot = (n: string): number => m.signalSlot(`board.${n}`);
+  const [clk, osc, sample] = [slot('pit.clk'), slot('rtc.osc'), slot('sample')];
+  const toggle = m.regSlot('board.toggle');
+  let [timer, crystal, samples, toggles, was] = [0, 0, 0, 0, 0];
+  for (let t = 0; t < 330000; t++) {
+    m.settle();
+    if (m.signalNumber(clk) !== 0) timer++;
+    if (m.signalNumber(osc) === 1) crystal++;
+    if (m.signalNumber(sample) === 1) samples++;
+    const now = Number(m.regValue(toggle));
+    if (now !== was) toggles++;
+    was = now;
+    m.clock();
+  }
+  assert.deepEqual([timer, crystal, toggles, samples], [11932, 327, 662, 441]);
+});

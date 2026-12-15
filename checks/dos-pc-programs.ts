@@ -16,25 +16,21 @@
 // so that a run on another host is compared with this one frame by frame. These outcomes judge only that the program
 // starts, takes its video mode, and goes on drawing: not that what it draws is what it draws on any other PC.
 
-import { elaborate } from '../src/elaborate.ts';
-import { Session } from '../src/host.ts';
-import { compiled } from '../src/compile.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, Checkpoint, ItemResult, OwnFile } from '../src/evidence.ts';
-import { vgaBios } from './egabios.ts';
-import { cmos, ROMBIOS, ROMBIOS_SHA256 } from './dos-pc-rombios.ts';
+import { cmos, ROMBIOS, ROMBIOS_SHA256, startPc, ticksPerSecond } from './dos-pc-rombios.ts';
 import { freedosBootDisk, hardDisk } from './dos-pc-freedos.ts';
 import { cwsdpmi } from './dos-pc-cwsdpmi.ts';
 import { machineDescription } from './tiers.ts';
 
-const CLOCK = 19090908;
 export const RUN_SECONDS = 30;
 // The seconds at which the picture is sampled for whether it moves: every second from 20 to 30.
 export const MOVING = [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30];
 export const CHECKPOINTS = [10, ...MOVING];
 
-// A program: its check's id, the file, and the video mode it sets (a mode of INT 10h AH = 00h).
-export type DosProgram = { id: string; file: OwnFile; mode: number };
+// A program: its check's id, the file, the video mode it sets (a mode of INT 10h AH = 00h), and the files put on the
+// disk beside it, each at its path there (none: the program alone).
+export type DosProgram = { id: string; file: OwnFile; mode: number; beside: { path: string; file: OwnFile }[] };
 
 // Retrograde's demos (a FreePascal engine for DOS and Linux), built unmodified from its revision
 // 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2's compiler for go32v2, made so:
@@ -51,15 +47,17 @@ export type DosProgram = { id: string; file: OwnFile; mode: number };
 //     -FE./built` with compile.sh's -Fu paths (src/engine/core, platform, input, render, src/app, screens, actors).
 // The run-time library holds the date of the day it was built ("FPC 3.2.2 [yyyy/mm/dd]"), so a build on another day
 // gives other files. A second toolchain built the same way from scratch on the same day gave the same eight files,
-// byte for byte. Those that ask for SVGA (VBE)
-// fall back to the VGA's mode 13h, as the program does where no VBE answers, and the VGA BIOS of these runs has none.
-// Each runs without the engine's folder of assets (pictures, sounds and music), which its build puts beside it, and
-// goes on without the files it would read there, as it does wherever one is missing: with them, the demos that read
-// pictures convert each picture's pixels to the palette before their first frame, which on this PC takes longer than
-// RUN_SECONDS of its time. The BIOS leaves the 80486's cache off (CR0's CD and NW set, as at reset; FreeDOS, CWSDPMI
-// and the program leave them so), and with it the write buffers, so that every access and code fetch is a bus cycle:
-// VGA2D's first frame comes at 57 seconds.
-export const PROGRAMS: DosProgram[] = [
+// byte for byte. Those that ask for SVGA (VBE) fall back to the VGA's mode 13h, as the program does where no VBE
+// answers, and the VGA BIOS of these runs has none.
+//
+// Each demo is run twice: alone (its check's id is the demo's), and with the engine's folder of assets (pictures,
+// sounds and music) on the disk beside it, as its build puts it (ASSETS; the check's id ends in -assets). Alone, it goes
+// on without the files it would read there, as it does wherever one is missing; with them, the demos that read pictures
+// convert each picture's pixels to the palette before their first frame. Every run is on the PC with an 80486DX as
+// machines/dos-pc gives it (dos_pc_486: the processor at 33 MHz, the I/O channel at 8.25 MHz), whose cache UGM's own
+// option ROM starts as rombios's POST ends (checks/dos-pc-rombios.ts, cacheStartRom); FreeDOS, CWSDPMI and the
+// program leave CR0's CD and NW clear.
+const DEMOS: { id: string; file: OwnFile; mode: number }[] = [
   { id: 'retrograde-vga2d', file: { name: 'VGA2D.EXE', bytes: 420988, sha256: '13e1604420cb171d252184a2636aa64a03d71dcc0a1e01e9f706f815674b362e' }, mode: 0x13 },
   { id: 'retrograde-cga2d', file: { name: 'CGA2D.EXE', bytes: 420988, sha256: 'b4a907e08f9ef030e4e41a0dd99e94d840f4897227fbaa529008bce449ab3ab7' }, mode: 0x04 },
   { id: 'retrograde-ega2d', file: { name: 'EGA2D.EXE', bytes: 420988, sha256: '758c887da0a1150d3fd7c84e85e53bebdda6a30db19ea5c84dd483bf2e5ff635' }, mode: 0x0D },
@@ -69,32 +67,54 @@ export const PROGRAMS: DosProgram[] = [
   { id: 'retrograde-svga2d', file: { name: 'SVGA2D.EXE', bytes: 425116, sha256: '889e9937d2edccb483be6c6084acb15a368d029ee4119d87342df832eb46ba46' }, mode: 0x13 },
 ];
 
+// The engine's folder of assets at the same revision (its assets/), each file at its path there.
+const ASSETS: { path: string; file: OwnFile }[] = [
+  { path: 'ASSETS/MID/HEADS.MID', file: { name: 'heads.mid', bytes: 45958, sha256: '36818b6a9472411641dd26ee6ff183d084af04a8302aa26e5058fb4ca4c3cad2' } },
+  { path: 'ASSETS/MID/LEVENT.MID', file: { name: 'levent.mid', bytes: 13642, sha256: '95788ab7deb62b7c041be1f6e3f6f545087f86bb92a57f40806ef03f4f7c7bde' } },
+  { path: 'ASSETS/PCS/BEEP1.PCS', file: { name: 'beep1.pcs', bytes: 34, sha256: '4f7f7e49815d060f6a5fcc591f479703b0e9c970f80946915e8f3fd1cfe33aa2' } },
+  { path: 'ASSETS/PCS/BEEP2.PCS', file: { name: 'beep2.pcs', bytes: 46, sha256: 'bd882858a5839ab8e81b01679bfc1da4b602e1bf6e3849aee36f172be8bbd0ce' } },
+  { path: 'ASSETS/PCX/BALL.PCX', file: { name: 'ball.pcx', bytes: 5075, sha256: 'cfb1ca85d86ef68daf49664be77674e9a4a6ac813ba07e891f2515aa70b6b59d' } },
+  { path: 'ASSETS/PCX/BALL2.PCX', file: { name: 'ball2.pcx', bytes: 5075, sha256: 'e81336d5a62b53e09dde7efdec13661c442a595f5892e8826a5c13203ad238cd' } },
+  { path: 'ASSETS/PCX/BALL3.PCX', file: { name: 'ball3.pcx', bytes: 5075, sha256: '5d4dfdf0af71b6738966bacde9373f18eb4727d536b0cc61abbda8962c1d547d' } },
+  { path: 'ASSETS/PCX/GRASS.PCX', file: { name: 'grass.pcx', bytes: 12387, sha256: 'a74d7811c3c3893cdf810e8ff84ae15655e2a4e9a4cbf48fd331ad01b150da3f' } },
+  { path: 'ASSETS/PCX/MCRATE.PCX', file: { name: 'mcrate.pcx', bytes: 12334, sha256: '6decc49c26fa358c768dd4a2108db089e537d7f42836753df211fc71bbb3f68a' } },
+  { path: 'ASSETS/WAV/BOUNCE.WAV', file: { name: 'bounce.wav', bytes: 59530, sha256: 'ec21ce3e8ade2de1b49ef0c5ec40c6b6a57e72e7e08c4f2dea37e433378d5a82' } },
+  { path: 'ASSETS/WAV/BOUNCE2.WAV', file: { name: 'bounce2.wav', bytes: 128082, sha256: 'f2b9cc42730e71c2544df26abe392c76905a59af8bef2c00daae57139ab05902' } },
+];
+
+export const PROGRAMS: DosProgram[] = [
+  ...DEMOS.map((d) => ({ ...d, beside: [] })),
+  ...DEMOS.map((d) => ({ ...d, id: `${d.id}-assets`, beside: ASSETS })),
+];
+
 function programCheck(p: DosProgram): Check {
   return {
     id: `dos-pc-${p.id}`,
     machine: 'dos-pc',
-    own: [p.file],
+    own: [p.file, ...p.beside.map((b) => b.file)],
     async run(env: CheckEnv): Promise<CheckResult> {
-      const exe = await env.own(p.file);
-      if (!exe) throw new Error(`${p.file.name}: this host holds no copy`);
+      const read = async (f: OwnFile): Promise<Uint8Array> => {
+        const bytes = await env.own(f);
+        if (!bytes) throw new Error(`${f.name}: this host holds no copy`);
+        return bytes;
+      };
+      const beside = await Promise.all(p.beside.map(async (b) => ({ path: b.path, bytes: await read(b.file) })));
       const disk = hardDisk(await freedosBootDisk(env), `${p.file.name.replace(/\.EXE$/, '')}\n`,
-        [{ path: 'CWSDPMI.EXE', bytes: await cwsdpmi(env) }, { path: p.file.name, bytes: exe }]);
+        [{ path: 'CWSDPMI.EXE', bytes: await cwsdpmi(env) }, { path: p.file.name, bytes: await read(p.file) }, ...beside]);
       const rom = await env.fetch(ROMBIOS);
       if (sha256(rom) !== ROMBIOS_SHA256) throw new Error('rombios: the file fetched is not the one this check was written for');
       const { sources } = await machineDescription(env, 'dos-pc');
-      const s = new Session(elaborate(sources, 'dos_pc_486'), compiled);
       const setup = cmos();
       setup[0x3D] = 0x12; // the hard disk first, then the floppy disk
-      s.load('bios', rom);
-      s.load('cmos', setup);
-      s.load('video_bios', vgaBios());
+      const s = startPc(sources, 'dos_pc_486', rom, setup);
       s.load('drive_c', disk);
+      const clock = ticksPerSecond(s);
       const checkpoints: Checkpoint[] = [];
       let at = 0;
       for (const t of CHECKPOINTS) {
         let frame: Uint8Array | null = null;
-        while (at < t * CLOCK) {
-          const n = Math.min(CLOCK / 4, t * CLOCK - at);
+        while (at < t * clock) {
+          const n = Math.min(clock / 4, t * clock - at);
           const f = s.run(n).frames.at(-1);
           if (f) frame = f.rgba;
           at += n;

@@ -15,29 +15,25 @@
 // KERNEL.SYS and COMMAND.COM from FreeDOS's boot disk, FDCONFIG.SYS, which names COMMAND.COM as the shell, and
 // AUTOEXEC.BAT, which writes a line of its own.
 //
-// The outcomes (the unit) are what the screen shows within RUN ticks:
+// The outcomes (the unit) are what the screen shows within 20 seconds of the machine's time (RUN_SECONDS):
 //   booting from the hard disk     the BIOS's "Booting from Hard Disk..."
 //   FreeDOS's kernel starts        the kernel's banner, "FreeDOS kernel"
 //   the kernel finds drive C       its line for the partition, "C: HD1, Pri[ 1]"
 //   AUTOEXEC.BAT runs              COMMAND.COM writes the line AUTOEXEC.BAT echoes
 //   the prompt                     COMMAND.COM's prompt, "C:\>"
 
-import { Session } from '../src/host.ts';
-import { compiled } from '../src/compile.ts';
-import { elaborate } from '../src/elaborate.ts';
+import type { Session } from '../src/host.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { readFile, writeFiles } from '../web/fat.ts';
 import { Asm, mem } from './asm86.ts';
-import { vgaBios } from './egabios.ts';
 import { unzip } from './formats.ts';
-import { cmos, ROMBIOS, ROMBIOS_SHA256 } from './dos-pc-rombios.ts';
+import { cmos, ROMBIOS, ROMBIOS_SHA256, startPc, ticksPerSecond } from './dos-pc-rombios.ts';
 import { machineDescription } from './tiers.ts';
 
 export const FREEDOS = 'https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-FloppyEdition.zip';
 export const FREEDOS_SHA256 = '45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a';
-const CLOCK = 19090908;
-const RUN = 20 * CLOCK;
+const RUN_SECONDS = 20;
 export const ECHOED = 'UGM: FreeDOS runs on the PC AT with an 80386';
 
 const BYTES = 21411840;
@@ -143,21 +139,19 @@ export async function freedosBootDisk(env: CheckEnv): Promise<Uint8Array> {
 
 // The PC started with rombios, UGM's VGA BIOS and the setup memory with the hard disk first in the boot order, and
 // `disk` as its hard disk, run until the screen's text satisfies `done` (looked at every quarter of a second) or for
-// RUN ticks.
+// RUN_SECONDS of the machine's time.
 export async function bootFromHardDisk(env: CheckEnv, disk: Uint8Array, done: (text: string) => boolean, root = 'dos_pc'): Promise<{ s: Session; text: string }> {
   const rom = await env.fetch(ROMBIOS);
   if (sha256(rom) !== ROMBIOS_SHA256) throw new Error('rombios: the file fetched is not the one this check was written for');
   const { sources } = await machineDescription(env, 'dos-pc');
-  const s = new Session(elaborate(sources, root), compiled);
   const setup = cmos();
   setup[0x3D] = 0x12; // the hard disk first, then the floppy disk
-  s.load('bios', rom);
-  s.load('cmos', setup);
-  s.load('video_bios', vgaBios());
+  const s = startPc(sources, root, rom, setup);
   s.load('drive_c', disk);
+  const clock = ticksPerSecond(s);
   let text = '';
-  for (let ticks = 0; ticks < RUN && !done(text); ticks += CLOCK / 4) {
-    s.run(CLOCK / 4);
+  for (let ticks = 0; ticks < RUN_SECONDS * clock && !done(text); ticks += clock / 4) {
+    s.run(clock / 4);
     text = vgaText(s).join('\n');
   }
   return { s, text };

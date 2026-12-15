@@ -4,6 +4,12 @@
 // code that a design's parameters make unreachable and the state that nothing reads, so these designs run as they ran
 // then, tick for tick, whatever the description adds for generation 4 alone. A change to how generation 0 or 3 runs
 // changes its pin, and is then a decision of its own, made with the evidence that the change needs.
+//
+// dos_pc's pin is not f00c887's: its board (machines/dos-pc, at_board) was given its clocks as parameters (the
+// processor's, the I/O channel's, and the timer's taken from the board's oscillator) and a socket for an option ROM,
+// which changed its design but not its processor's (i386_387's pin is f00c887's). With dos_pc's parameters
+// the board runs as before: booting FreeDOS, the RAM, the VGA's memory and the processor's address were the same at
+// every half second for 4 seconds, and every claim on dos_pc was rerun on it.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -11,7 +17,8 @@ import { elaborate } from '../src/index.ts';
 import { machineSources } from './load.ts';
 import { canonicalHash } from './canonical.ts';
 
-// [the directory of machines/ whose sources the root needs, the root, the SHA-256 of its canonical form at f00c887].
+// [the directory of machines/ whose sources the root needs, the root, the SHA-256 of its canonical form at f00c887 (but
+// dos_pc's, above)].
 const PINS: [string, string, string][] = [
   ['i8088', 'i8088', '69bb38c49b2b1e1e9ce6577f3d1607564de5bef2fd6e573d269de76a38b71e0b'],
   ['i8088', 'i8088_bench', '73d55275299f7949af0cd15595c3ee83c6aadff4d9462ab4fb329519c2439258'],
@@ -26,11 +33,11 @@ const PINS: [string, string, string][] = [
   ['ibmpc', 'ibm_pc_xt_vga', 'b41c31d7962d593436587797a42d22c56d1d1d8748a3063dd821f18c450f74d9'],
   ['ibmpc', 'ibm_pc_xt_vga_adlib', '096a40c20efd088288b4c9a19a178e61f962fec7e12a4acb30b720399968af05'],
   ['ibmpc', 'ibm_pc_xt_vga_sb', '8667b785042a79465ee0b978cdfb535f2a0190116dc880419b8b7532ab224899'],
-  ['dos-pc', 'dos_pc', 'e0120d83a72b894b156a8c87f0737e2f9fc5f575fc4a5e844e47952e05cccb18'],
+  ['dos-pc', 'dos_pc', '9bb7ac02fde58a0d124027c35349f9b70c42ef8d00551b8387efd5856a935b48'],
 ];
 
 for (const [dir, root, pinned] of PINS) {
-  test(`x86 generations 0 and 3: ${root} is the design it was at f00c887`, () => {
+  test(`x86 generations 0 and 3: ${root} is the design it was at its pin`, () => {
     assert.equal(canonicalHash(elaborate(machineSources(dir), root)), pinned);
   });
 }

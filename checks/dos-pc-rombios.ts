@@ -17,7 +17,7 @@
 // set to 0Ah, which the BIOS's POST answers by jumping through 0040:0067h, back into the boot sector: with the 8042's
 // command FEh, with a triple fault (LIDT with a limit of 0, then INT 3), and with port 92h's bit 0.
 //
-// The outcomes (the unit) are what the check reads after at most RUN ticks:
+// The outcomes (the unit) are what the check reads after at most 5 seconds of the machine's time (RUN_SECONDS):
 //   boot sector reached        the boot sector's first mark is in memory
 //   no BIOS panic              nothing was written to port 400h or 401h
 //   booting reported           the BIOS's port 402h shows "Booting from 0000:7c00"
@@ -31,6 +31,7 @@
 //   reset by the 8042          the boot sector runs again after command FEh
 //   reset by a triple fault    the boot sector runs again after the triple fault
 //   reset by port 92h          the boot sector runs again after bit 0 is set
+//   the cache started          (on a root of CACHE_STARTED alone) CR0's CD and NW are clear as the boot sector begins
 
 import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
@@ -45,8 +46,54 @@ export const REVISION = '9177c93e4e69a5c9408a1393766f882ed1313ab3'; // Bochs's t
 export const ROMBIOS = `https://raw.githubusercontent.com/bochs-emu/Bochs/${REVISION}/bochs/bios/BIOS-bochs-legacy`;
 export const ROMBIOS_SHA256 = '0e9e0621e168d620cd0816b238f8c6422d9c00085914399b39919be0c5c32a22';
 export const SOURCE = `https://github.com/bochs-emu/Bochs/blob/${REVISION}/bochs/bios/rombios.c`;
-const CLOCK = 19090908;
-const RUN = 5 * CLOCK;
+const RUN_SECONDS = 5;
+
+// The roots whose processor is an 80486, on which the PC starts the processor's cache as a 486's power-on self-test
+// does: UGM's own option ROM (cacheStartRom()) is in the board's ROM socket (machines/dos-pc, at_rom_card). rombios
+// does not start the cache itself.
+export const CACHE_STARTED = new Set(['dos_pc_486']);
+
+// UGM's own option ROM for the PC with an 80486 (2 KiB, at C8000h), which starts the processor's cache as a 486 BIOS's
+// power-on self-test does. rombios runs it as its POST ends, just before INT 19h (its rom_scan of C8000h-DFFFFh). Its
+// entry, in real mode: WBINVD, which empties the cache (after reset it holds no line, and CD and NW set kept it from
+// filling, so that nothing is lost), and then CR0's CD (bit 30) and NW (bit 29) cleared, which turns on the cache's
+// line fills and its write-through (the i486 Processor Programmer's Reference Manual, 1990, and the i486 data sheet's
+// Table 5.1: CD 0 and NW 0 is the cache's normal mode); EAX is kept, and it returns. Its header: 55h, AAh, its length
+// in blocks of 512 bytes (4), a jump to its entry, no PnP header (the word at 1Ah is 0); its last byte makes its bytes
+// sum to 0.
+export function cacheStartRom(): Uint8Array {
+  const rom = new Uint8Array(2048);
+  rom.set([0x55, 0xAA, 0x04, 0xEB, 0x1B]); // JMP SHORT 20h
+  rom.set([
+    0x66, 0x50, // PUSH EAX
+    0x0F, 0x09, // WBINVD
+    0x0F, 0x20, 0xC0, // MOV EAX, CR0
+    0x66, 0x25, 0xFF, 0xFF, 0xFF, 0x9F, // AND EAX, 9FFFFFFFh
+    0x0F, 0x22, 0xC0, // MOV CR0, EAX
+    0x66, 0x58, // POP EAX
+    0xCB, // RETF
+  ], 0x20);
+  rom[2047] = (256 - (rom.reduce((a, b) => a + b, 0) & 0xFF)) & 0xFF;
+  return rom;
+}
+
+// The PC `root` with rombios (`rom`), the setup memory, UGM's VGA BIOS and, on a root of CACHE_STARTED, UGM's cache
+// start-up ROM in the board's ROM socket.
+export function startPc(sources: { file: string; text: string }[], root: string, rom: Uint8Array, setup: Uint8Array): Session {
+  const s = new Session(elaborate(sources, root), compiled);
+  s.load('bios', rom);
+  s.load('cmos', setup);
+  s.load('video_bios', vgaBios());
+  if (CACHE_STARTED.has(root)) s.load('option_rom', cacheStartRom());
+  return s;
+}
+
+// The ticks of a second on the PC that session `s` runs.
+export function ticksPerSecond(s: Session): number {
+  const c = s.info.clock;
+  if (!c || c.den !== 1n) throw new Error('the PC has no whole number of ticks in a second');
+  return Number(c.num);
+}
 
 // The setup memory: the MC146818's 64 bytes as the BIOS's setup would leave them.
 export function cmos(): Uint8Array {
@@ -89,6 +136,7 @@ export function bootSector(): Uint8Array {
     .cmp('al', 2).j('jne', 'not2').jmp('after2').label('not2').jmp('after3');
   a.label('main').cli().xor('ax', 'ax').mov('ds', 'ax').mov('es', 'ax').mov('ss', 'ax').mov('sp', 0x7C00).cld();
   a.mov(w(0x500), 0x4755);
+  a.db(0x0F, 0x20, 0xC0, 0x66, 0xC1, 0xE8, 0x10).mov(w(0x51A), 'ax'); // MOV EAX, CR0; SHR EAX, 16: CR0's high word
   a.mov('ah', 0x88).int(0x15).mov(w(0x502), 'ax');
   a.mov('ax', 0xE801).int(0x15).mov(w(0x504), 'ax').mov(w(0x506), 'bx');
   // INT 15h AH = 87h's table at 0600h: the source's descriptor at 0610h, the destination's at 0618h.
@@ -134,15 +182,13 @@ export function bootSector(): Uint8Array {
 
 export type Post = { words: (at: number) => number; info: string; panicked: boolean; ticks: number };
 
-// The POST and the boot sector, until the last mark or RUN ticks.
+// The POST and the boot sector, until the last mark or RUN_SECONDS of the machine's time.
 export async function rombiosPost(env: CheckEnv, root = 'dos_pc'): Promise<Post> {
   const rom = await env.fetch(ROMBIOS);
   if (sha256(rom) !== ROMBIOS_SHA256) throw new Error('rombios: the file fetched is not the one this check was written for');
   const { sources } = await machineDescription(env, 'dos-pc');
-  const s = new Session(elaborate(sources, root), compiled);
-  s.load('bios', rom);
-  s.load('cmos', cmos());
-  s.load('video_bios', vgaBios());
+  const s = startPc(sources, root, rom, cmos());
+  const RUN = RUN_SECONDS * ticksPerSecond(s);
   const disk = new Uint8Array(737280);
   disk.set(bootSector());
   s.load('drive_a', disk);
@@ -217,6 +263,8 @@ export const rombiosPostCheck = (root: string): Check => ({
         resetBy8042(p),
         item('reset by a triple fault', w(0x516) === 0x3F17, 'the boot sector did not run again after the triple fault'),
         item('reset by port 92h', w(0x518) === 0x0092, 'the boot sector did not run again after port 92h bit 0 was set'),
+        ...(CACHE_STARTED.has(root) ? [item('the cache started', w(0x500) === 0x4755 && (w(0x51A) & 0x6000) === 0,
+          `as the boot sector began, CR0's high word was ${hex(w(0x51A))}h (CD is its bit 14, NW its bit 13)`)] : []),
       ],
     };
   },

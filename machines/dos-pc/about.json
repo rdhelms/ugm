@@ -6,20 +6,22 @@
   "parts": {
     "dos_pc": {
       "name": "The PC",
-      "about": "The system board with a Video Graphics Array card, two floppy drives and an IDE hard disk.",
+      "about": "The system board with a Video Graphics Array card, two floppy drives, an IDE hard disk and a socket for an option ROM.",
       "members": {
         "board": "System board",
         "card": "Video Graphics Array",
-        "disk_card": "IDE card"
+        "disk_card": "IDE card",
+        "rom_card": "Option ROM socket"
       }
     },
     "dos_pc_486": {
       "name": "The PC with an 80486DX",
-      "about": "The same PC with an 80486DX (machines/i486) in place of the 80386 and its 80387: what programs built for the 486, such as those of FreePascal's DOS compiler, need.",
+      "about": "The same PC with an 80486DX (machines/i486) in place of the 80386 and its 80387, at 33 MHz, its I/O channel at 8.25 MHz with the PC AT's channel cycles, and the option ROM socket, in which UGM's checks put UGM's own option ROM (checks/dos-pc-rombios.ts), which starts the 486's cache as a 486 BIOS's power-on self-test does: what programs built for the 486, such as those of FreePascal's DOS compiler, need.",
       "members": {
         "board": "System board",
         "card": "Video Graphics Array",
-        "disk_card": "IDE card"
+        "disk_card": "IDE card",
+        "rom_card": "Option ROM socket"
       }
     },
     "at_board": {
@@ -53,6 +55,13 @@
       "about": "The 16-bit card that puts an ATA hard disk at the PC AT's fixed disk ports, its data register 16 bits wide.",
       "members": {
         "disk": "ATA disk"
+      }
+    },
+    "at_rom_card": {
+      "name": "Option ROM socket",
+      "about": "An 8-bit card with a socket for a 2 KiB option ROM at C8000h, which answers only while a ROM is in it.",
+      "members": {
+        "rom": "ROM"
       }
     }
   },
