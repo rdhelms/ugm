@@ -48,7 +48,9 @@ export type DosProgram = { id: string; file: OwnFile; mode: number; beside: { pa
 // The run-time library holds the date of the day it was built ("FPC 3.2.2 [yyyy/mm/dd]"), so a build on another day
 // gives other files. A second toolchain built the same way from scratch on the same day gave the same eight files,
 // byte for byte. Those that ask for SVGA (VBE) fall back to the VGA's mode 13h, as the program does where no VBE
-// answers, and the VGA BIOS of these runs has none.
+// answers, and the VGA BIOS of these runs has none; they still draw into a surface of 640x480 and copy only its first
+// 64,000 bytes to the screen (the engine's VGA backend), so that only the surface's top 100 rows are seen (the 3D demos'
+// counters, and not their objects, at its centre).
 //
 // Each demo is run twice: alone (its check's id is the demo's), and with the engine's folder of assets (pictures,
 // sounds and music) on the disk beside it, as its build puts it (ASSETS; the check's id ends in -assets). Alone, it goes
