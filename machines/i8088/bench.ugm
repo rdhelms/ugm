@@ -18,6 +18,13 @@ component i8088_bench {
     cpu.ready = 1;
     cpu.bs16 = 0;
     cpu.bs8 = 0;
+    // Generation 4's pins, which this processor does not read.
+    cpu.brdy = 0;
+    cpu.ken = 0;
+    cpu.cache_flush = 0;
+    cpu.eads = 0;
+    cpu.eaddr = 0;
+    cpu.a20m = 0;
     cpu.din = cpu.inta == 1 ? vector : (cpu.io == 1 ? 8'hFF : ram[cpu.addr]);
   }
 

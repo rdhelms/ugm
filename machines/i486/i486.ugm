@@ -19,9 +19,19 @@ component i486_bench {
     cpu.reset = 0;
     cpu.busy = 0;
     cpu.error = 0;
-    cpu.ready = 1;
+    // A memory read is answered with BRDY# (a transfer of more than one doubleword bursts: a line, a prefetch), every
+    // other cycle with RDY#, each in its first T2. Every memory read may be cached; no FLUSH#, no other master, no
+    // A20M#.
+    let mem_read: u1 = cpu.rd == 1 && cpu.io == 0 && cpu.inta == 0;
+    cpu.ready = mem_read == 0;
+    cpu.brdy = mem_read;
     cpu.bs16 = 0;
     cpu.bs8 = 0;
+    cpu.ken = 1;
+    cpu.cache_flush = 0;
+    cpu.eads = 0;
+    cpu.eaddr = 0;
+    cpu.a20m = 0;
     let a: u21 = cpu.addr[20:0];
     let word: u32 = cat(ram[a + 3], ram[a + 2], ram[a + 1], ram[a]);
     cpu.din = cpu.inta == 1 ? zext(vector, 32) : (cpu.io == 1 ? 32'hFFFFFFFF : word);

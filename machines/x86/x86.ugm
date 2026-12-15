@@ -18,7 +18,8 @@
 // Sources: the Intel 8086 Family User's Manual (October 1979) for the instruction set of generation 0, its flags and
 // its bus cycle; the Intel 80386 Programmer's Reference Manual (1986) for what generation 3 adds and changes, and the
 // Intel 80386 Hardware Reference Manual (1986) for its bus; the Intel 80387 Programmer's Reference Manual (1987) for
-// the 80387; IEEE 754-1985 for its arithmetic; the i486 Microprocessor data sheet (1989) for the 80486's bus. Where
+// the 80387; IEEE 754-1985 for its arithmetic; the i486 Microprocessor data sheet (1989) and the i486 Processor
+// Hardware Reference Manual (1990) for the 80486's bus, cache and write buffers. Where
 // they leave a detail open, the detail is that of the evidence that each model's claims compare this description with
 // (see each model's description).
 //
@@ -45,13 +46,16 @@
 // its first enabled lane, and the next cycle, at the same address, the bytes left (the 80486 data sheet's Table 7.3).
 // The 80386 with BS16 moves the bytes of D31-D16 on D15-D0, duplicating its write data there; the 80486 moves every
 // byte on its own lane. An interrupt acknowledge cycle moves one byte, on lane 0. `code_fetch` (the 80386's D/C#) is
-// 1 for a code fetch. Not described: the 80386's address pipelining (NA#), and the 80486's cache, its burst cycles
-// and its cache line fills.
+// 1 for a code fetch. Generation 4 takes BS16# and BS8# as the clock before ready samples them, and has its cache and
+// its burst bus, write buffers and prefetches of 16 bytes ("generation 4: the cache, the write buffers and the burst
+// bus", below), and gives the generations before it 0 on `blast`, `pcd` and `pwt` and reads none of its own pins
+// (`brdy`, `ken`, `cache_flush`, `eads`, `eaddr`, `a20m`). Not described: the 80386's address pipelining (NA#).
 //
 // The BIU fills the queue with the bytes at CS:pf (code fetches) whenever the execution unit (EU) has no access that
 // the BIU knows of and the queue has room for the fetch's bytes: on generation 0, those from pf to the end of the
-// bus's width; on generations 3 and 4, those from pf to the end of its doubleword, in as many cycles as the bus's
-// width needs, the queue taking them as the last of those cycles ends. A jump empties the queue; a code fetch then in
+// bus's width; on generation 3, those from pf to the end of its doubleword, in as many cycles as the bus's width
+// needs, the queue taking them as the last of those cycles ends; on generation 4, those from pf to the end of its line
+// of 16 bytes, from the cache or in one transfer of the line (below). A jump empties the queue; a code fetch then in
 // progress completes, and its bytes are not kept.
 //
 // Generation 0: the EU takes one byte of an instruction from the queue in each clock, and then runs the instruction
@@ -121,14 +125,12 @@
 // ET (4) held at 1 and a write of NW without CD a fault (13), and 60000010h at reset; with WP set, a write at levels 0
 // to 2 to a page whose R/W is clear is a page fault, as at level 3; and with NE set, an escape instruction that waits,
 // or WAIT, faults 16 while an exception whose mask is clear is pending (with NE clear the board's `busy` and `error`
-// decide, as for the 80387). Not described for generation 4: the cache (there is none, so CD and NW change nothing),
-// the alignment check (AM and AC are held and change nothing), the test registers TR3 to TR5, and CPUID (which the
-// first 80486s lack). Without the cache, every code fetch and every access is a bus cycle: where Intel's counts take
-// an access as a hit in the cache (one clock, with no cycle), it takes this description its bus cycle (two clocks
-// with no wait state) and the clocks that the EU waits for it, so an instruction with a memory operand takes more
-// clocks than chapter 26 gives it, and a jump's target is fetched over the bus four bytes in a cycle, where the
-// 80486 takes sixteen from its cache in a clock. The 80486's line fills, burst cycles and write buffers, and the
-// penalty of its Appendix E for a base register written by the instruction before, are not described.
+// decide, as for the 80387). Its cache, write buffers and burst bus, and what CD, NW, PCD, PWT, INVD, WBINVD and
+// INVLPG do to them, are described below ("generation 4: the cache, the write buffers and the burst bus"); an access
+// that the cache answers takes no clock of its own, so that with its code and operands in the cache an instruction
+// takes chapter 26's clocks (test/i486-cache.test.ts). Not described for generation 4: the alignment check (AM and AC
+// are held and change nothing), the test registers TR3 to TR5 (and so the cache's test interface), CPUID (which the
+// first 80486s lack), and the penalty of its Appendix E for a base register written by the instruction before.
 
 component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: u2 = 0) {
   in din: u(8 << BUS); // what memory, a port or the interrupting device drives on the data bus, taken as a cycle ends
@@ -141,6 +143,13 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   in reset: u1;        // while 1 the processor is held in reset; as it falls, the processor starts as at power-on
   in busy: u1;         // the processor's BUSY#: escape instructions and WAIT wait while it is 1
   in error: u1;        // the processor's ERROR#: escape instructions that wait, and WAIT, fault 16 while it is 1
+  // Generation 4's pins (other generations read none of them, and drive `blast`, `pcd` and `pwt` at 0):
+  in brdy: u1;         // BRDY#: a burst's ready; a read that moves more than one item goes on to its next in the next clock
+  in ken: u1;          // KEN#: the cycle's data may be cached (sampled in the clock before RDY# or BRDY#)
+  in cache_flush: u1;  // FLUSH#: in a clock in which it is 1, every line of the cache is invalidated
+  in eads: u1;         // EADS#: in a clock in which it is 1, the line that holds address `eaddr` is invalidated
+  in eaddr: u(ADDR);   //   the address that another bus master drives (A31-A4 are used)
+  in a20m: u1;         // A20M#: while 1, bit 20 of every physical memory address is taken as 0
   out addr: u(ADDR);   // the address of the bus's first byte lane (its low BUS bits 0)
   out data: u(8 << BUS); // the bytes written, each on its lane: the byte for addr + k on bits 8k + 7 .. 8k
   out be: u(1 << BUS); // the byte enables: bit k is 1 when lane k moves a byte in the cycle
@@ -152,6 +161,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   out hlda: u1;        // the bus is given to the master that asked with `hold`
   out shut: u1;        // the processor is shut down (generation 3's shutdown cycle, which a board decodes)
   out ferr: u1;        // the coprocessor's ERROR#: an exception is pending whose mask is clear (its status word's ES)
+  out blast: u1;       // BLAST#: the next RDY# or BRDY# ends the transfer
+  out pcd: u1;         // PCD and PWT: the page's cache controls (PCD 1 while CR0's CD is 1)
+  out pwt: u1;
   out done: u1;
 
   // The width of the general registers, of IP and of the flags; the segment registers; the bits that number them.
@@ -197,6 +209,13 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   const INTA: u3 = 5;
   // Not a bus cycle: the checks and translation of a write of the access's bytes, made with no cycle (ENTER's).
   const PROBE: u3 = 6;
+
+  // Generation 4: what a transfer on the bus is for: the EU's access, a walk of the page tables, a buffered write, a
+  // prefetch.
+  const XF_EU: u2 = 0;
+  const XF_WALK: u2 = 1;
+  const XF_WB: u2 = 2;
+  const XF_CODE: u2 = 3;
 
   // The segment register number of an access that no segment register makes: a port, an interrupt vector.
   const NOSEG: u3 = 7;
@@ -377,6 +396,57 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   reg rq_v: u(W);          //   the value written, low byte first
   reg rbuf: u(W);          //   the value read, low byte first
 
+  // Generation 4: the 80486's cache, its write buffers and the transfer of its bus in progress (the i486
+  // Microprocessor data sheet, 1989, sections 5 and 6.3 and 7.2; the i486 Processor Hardware Reference Manual, 1990,
+  // 2.2 and 2.3). The cache: 128 sets of 4 lines (ways) of 16 bytes; line l of set s is entry cat(s, l) of c_tag (bits
+  // 31-11 of its physical address), and its doubleword d is entry cat(s, l, d) of c_data; c_valid holds each set's 4
+  // valid bits (bit l, line l) and c_lru its pseudo-LRU bits B0, B1 and B2 (bits 0, 1 and 2).
+  const CACHE_SETS: u8 = GEN >= 4 ? 128 : 1;
+  const CACHE_LINES: u10 = GEN >= 4 ? 512 : 1;
+  const CACHE_WORDS: u12 = GEN >= 4 ? 2048 : 1;
+  const WBUFS: u3 = GEN >= 4 ? 4 : 1;
+  mem c_valid: u4[CACHE_SETS];
+  mem c_lru: u3[CACHE_SETS];
+  mem c_tag: u21[CACHE_LINES];
+  mem c_data: u32[CACHE_WORDS];
+  // The write buffers, oldest first from wb_h: each a write of wb_n bytes at physical address wb_pa (within one
+  // doubleword), its bytes wb_v (low byte first), and whether it is flagged a hit in the cache (wb_hit).
+  mem wb_pa: u32[WBUFS];
+  mem wb_v: u32[WBUFS];
+  mem wb_n: u3[WBUFS];
+  mem wb_hit: u1[WBUFS];
+  mem wb_pc: u2[WBUFS];    //   and its PCD and PWT
+  reg wb_h: u2;
+  reg wb_c: u3;
+  // The transfer on the bus: one item (a doubleword's bytes) or, for a line fill or a prefetch, the 4 doublewords of a
+  // line, item k being its doubleword xf_d0 ^ k (Table 7.7's order); xf_need the lanes of the current item still to
+  // move; xf_src what it is for (XF_EU, XF_WALK, XF_WB, XF_CODE); xf_fill a read that KEN# may make a line fill (a
+  // memory read or a prefetch that is not locked, of a page whose PCD is 0, with CR0's CD 0), xf_line one that it made
+  // one, and xf_inv a line fill whose line EADS# named after its first data (it is not put in the cache); x_buf the
+  // doublewords read, by their place in the line. ken_last, bs16_last and bs8_last: KEN#, BS16# and BS8# as the last
+  // clock sampled them.
+  reg xf_src: u2;
+  reg xf_k: u2;
+  reg xf_d0: u2;
+  reg xf_many: u1;
+  reg xf_need: u4;
+  reg xf_line_pa: u32;
+  reg xf_fill: u1;
+  reg xf_line: u1;
+  reg xf_inv: u1;
+  reg xf_pcd: u1;
+  reg xf_pwt: u1;
+  reg xf_lane: u3;         // the first lane, and the bytes, of the EU's piece that the transfer moves
+  reg xf_n: u3;
+  mem x_buf: u32[WBUFS];
+  reg ken_last: u1;
+  reg bs16_last: u1;
+  reg bs8_last: u1;
+  reg port_used: u1;       // the cache's port has answered the EU in this clock already
+  // The page-level cache controls of each TLB entry: PCD (bit 1) and PWT (bit 0) of its page table entry.
+  const TLB_PCS: u6 = GEN >= 4 ? 32 : 1;
+  mem tlb_pc: u2[TLB_PCS];
+
   // The execution unit.
   reg es: u3;
   reg eclk: u24;           // generation 3: the clocks that the instruction being run has taken so far
@@ -464,6 +534,14 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     shut = shutdown;
     ferr = FPU != 0 && fsw[7] == 1;
     done = fin;
+    // Generation 4: BLAST# by the transfer's items and lanes left after this cycle, with KEN#, BS16# and BS8# as the
+    // last clock sampled them (a read that KEN# would make a line fill has the line's items to come).
+    let conv: u1 = xf_line == 1 || (xf_k == 0 && xf_fill == 1 && ken_last == 1);
+    let lanes_left: u4 = conv == 1 && xf_k == 0 ? 4'hF : xf_need;
+    let more: u1 = (lanes_left & ~width_lanes(blane, bs16_last, bs8_last)) != 0 || ((xf_many == 1 || conv == 1) && xf_k != 3);
+    blast = GEN >= 4 ? !more : 0;
+    pcd = GEN >= 4 ? xf_pcd | cr0[30] : 0;
+    pwt = GEN >= 4 ? xf_pwt : 0;
   }
 
   // ----- registers and flags --------------------------------------------------------------------------------------
@@ -741,6 +819,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     let i: u5 = wk_la[16:12];
     tlb_tag[i] = cat(1'b1, wk_la[31:12]);
     tlb_pte[i] = cat(wk_v[31:12], wk_pde[2] & wk_v[2], wk_pde[1] & wk_v[1], wk_v[6] | wk_w);
+    if GEN >= 4 {
+      tlb_pc[i] = wk_v[4:3];
+    }
   }
 
   // A page fault found by a walk: its error code is P (the page was present), W/R and U/S. One for a code fetch is
@@ -1055,6 +1136,547 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     }
   }
 
+  // ----- generation 4: the cache, the write buffers and the burst bus ---------------------------------------------
+  //
+  // The i486 Microprocessor data sheet (240440-002, 1989), sections 5, 6.2.7 to 6.2.12, 6.3 and 7.2.2 to 7.2.8, and
+  // the i486 Processor Hardware Reference Manual (1990), 2.2 and 2.3 and 3.2.2, the source of each rule below:
+  //   the cache      8 KiB, 4-way set-associative, lines of 16 bytes; a line's set is bits 10-4 of its physical
+  //                  address, its tag bits 31-11 (5.1; HRM 2.3.1). A read is answered from the cache when its line is
+  //                  valid there (a hit), with no bus cycle. Only reads fill lines: a write updates a line only when it
+  //                  hits, and every write goes to the bus as well (write-through, 5.1). A line is put in the set's first
+  //                  line that is not valid (in the order 0 to 3), else in the one that the pseudo-LRU bits B0-B2 choose;
+  //                  each hit and each line put updates them (5.5, Figure 5.2). Reset and a flush clear every valid bit
+  //                  and every LRU bit.
+  //   CD and NW      CD 1: no line is filled; NW 1 (with CD): a write that hits is not written to the bus, and EADS#
+  //                  invalidates nothing (Table 5.1). Hits are answered whatever CD and NW are. With CD 1 the write
+  //                  buffers are not used (HRM 2.2.2: "Disabling the cache unit disables the write buffers").
+  //   line fills     a memory read that is not locked, or a prefetch, becomes a line fill when KEN# was 1 in the
+  //                  clock before the first RDY# or BRDY# of its first item, the page's PCD (or CR3's, with paging
+  //                  off; the directory entry's for a table entry, CR3's for a directory entry) is 0, and CD is 0
+  //                  (7.2.3, 5.6); the first item's data is then taken on the whole bus whatever its byte enables were
+  //                  (7.2.3.1), and the line is put in the cache when KEN# was 1 also in the clock before the last
+  //                  ready (7.2.3) and EADS# did not name the line from its first data on (7.2.8.2). Locked reads,
+  //                  I/O reads and interrupt acknowledges are never cached, and a locked read is never looked up.
+  //   prefetches     a prefetch reads the aligned 16 bytes of the line that holds the next byte to fetch, from the
+  //                  cache in one clock when it hits, else on the bus, cacheable or not, as one transfer of the line's
+  //                  4 doublewords (HRM 3.2.2.6; data sheet 7.2.2: "a 128-bit pre-fetch"); the queue takes the bytes
+  //                  from that byte to the line's end once the transfer ends, when it has room for all of them.
+  //   transfers      a transfer of more than one item (a line fill, a prefetch, or an item that a narrower device
+  //                  moves in parts) takes its doublewords in the order of Table 7.7 (the first address's, then
+  //                  addresses XOR 4, 8 and 12 within the line), each doubleword's bytes before the next's, its lowest
+  //                  lanes first (7.2.4.2). Each of its reads that ends with BRDY# (and not RDY#) goes on to the next
+  //                  item in the next clock, with no T1 (a burst); RDY# ends the cycle, and the next item has a cycle
+  //                  of its own (6.2.7, 7.2.4.3). BLAST# is 1 when the next ready ends the transfer, by KEN#, BS16#
+  //                  and BS8# as the clock before sampled them (HRM 3.2.2.2); BS16# and BS8# take effect from the
+  //                  clock before ready (6.2.14). A write ends with BRDY# as with RDY#.
+  //   write buffers  4, each of one write (the bytes of an access within a doubleword). The EU's memory write is put
+  //                  in a free buffer in the clock that the BIU takes it, and the EU goes on; the cache takes it at
+  //                  once when it hits. Buffered writes go to the bus in order. A read that needs the bus goes
+  //                  before them only when every buffered write is flagged a hit, and then flags them all misses; an
+  //                  invalidation flags them all misses too (6.3; HRM 2.2.2). I/O reads and writes, interrupt
+  //                  acknowledges, locked reads and a walk's writes wait until every buffer is written; an I/O write
+  //                  and a write while the buffers are not used hold the EU until their cycles end (6.3.1).
+  //   FLUSH#, EADS#  FLUSH# invalidates every line, INVD and WBINVD likewise (5.7); EADS# the line that holds `eaddr`
+  //                  (6.2.10). The cache is consulted while another master holds the bus: hits and buffered writes go
+  //                  on (6.2.9), and the BIU starts no cycle until `hold` falls.
+  //   A20M#          masks bit 20 of every physical memory address before the cache looks it up (6.2.15).
+  // Not described: the special cycles (flush, write-back, halt, shutdown, 7.2.11), BOFF#, AHOLD (EADS# is taken in any
+  // clock), PLOCK# and a 64-bit operand's single transfer (the description reads an FPU operand in transfers of at
+  // most 4 bytes), parity, the limit of one invalidation a clock, LOCK#'s pin (a locked read is the LOCK prefix's, or
+  // XCHG's with memory; a walk's and a descriptor's reads are not locked), and the 4 idle clocks between interrupt
+  // acknowledges. A write by the EU to a line that a fill in progress is reading keeps the line out of the cache.
+
+  // The lanes of a device's width (BS8, BS16, or the whole bus) that hold lane `lane`.
+  fn width_lanes(lane: u3, b16: u1, b8: u1) -> u4 {
+    return b8 == 1 ? (4'h1 << lane[1:0]) : (b16 == 1 ? (lane[1] == 1 ? 4'hC : 4'h3) : 4'hF);
+  }
+
+  // The lanes from `lane`, n of them.
+  fn lanes_of(lane: u3, n: u3) -> u4 {
+    let m: u8 = ((8'h1 << n) - 1) << lane;
+    return m[3:0];
+  }
+
+  // The lowest lane that mask m holds.
+  fn low_lane(m: u4) -> u3 {
+    return m[0] == 1 ? 0 : (m[1] == 1 ? 1 : (m[2] == 1 ? 2 : 3));
+  }
+
+  // The bits of the bytes of lanes m.
+  fn lane_bits(m: u4) -> u32 {
+    return cat(m[3] == 1 ? 8'hFF : 8'h00, m[2] == 1 ? 8'hFF : 8'h00, m[1] == 1 ? 8'hFF : 8'h00, m[0] == 1 ? 8'hFF : 8'h00);
+  }
+
+  // A physical memory address as A20M# passes it.
+  fn masked(pa: u32) -> u32 {
+    return a20m == 1 ? pa & 0xFFEFFFFF : pa;
+  }
+
+  // The line of the cache (0 to 3) of its set that holds physical address pa; 4 when none does (a miss).
+  fn c_way(pa: u32) -> u3 {
+    let s: u7 = pa[10:4];
+    let v: u4 = c_valid[s];
+    var w: u3 = 4;
+    for k: u3 in 0..4 {
+      if w == 4 && ((v >> k[1:0]) & 1) == 1 && c_tag[cat(s, k[1:0])] == pa[31:11] {
+        w = k;
+      }
+    }
+    return w;
+  }
+
+  // The doubleword of the cache that holds pa, in line w.
+  fn c_word(pa: u32, w: u3) -> u32 {
+    return c_data[cat(pa[10:4], w[1:0], pa[3:2])];
+  }
+
+  // A hit in, or a line put in, line w of set s: B0 1 for lines 0 and 1, 0 for 2 and 3; B1 1 when it is line 0 (of
+  // 0 and 1), B2 1 when it is line 2 (of 2 and 3).
+  proc c_touch(s: u7, w: u2) {
+    let b: u3 = c_lru[s];
+    c_lru[s] = w[1] == 0 ? cat(b[2], w[0] == 0 ? 1'b1 : 1'b0, 1'b1) : cat(w[0] == 0 ? 1'b1 : 1'b0, b[1], 1'b0);
+  }
+
+  // The line of set s that a new line takes: the first that is not valid, else by the LRU bits (Figure 5.2).
+  fn c_victim(s: u7) -> u2 {
+    let v: u4 = c_valid[s];
+    let b: u3 = c_lru[s];
+    if v != 0xF {
+      return v[0] == 0 ? 0 : (v[1] == 0 ? 1 : (v[2] == 0 ? 2 : 3));
+    }
+    return b[0] == 0 ? (b[1] == 0 ? 0 : 1) : (b[2] == 0 ? 2 : 3);
+  }
+
+  // Every buffered write flagged a miss.
+  proc wb_misses() {
+    for k: u3 in 0..4 {
+      wb_hit[k[1:0]] = 0;
+    }
+  }
+
+  // Every line invalidated, and every LRU bit cleared; a line fill in progress is kept out of the cache.
+  proc c_flush() {
+    for k: u8 in 0..128 {
+      c_valid[k[6:0]] = 0;
+      c_lru[k[6:0]] = 0;
+    }
+    wb_misses();
+    xf_inv = 1;
+  }
+
+  // The line that holds physical address a invalidated, if the cache holds it; a line fill of it in progress is kept
+  // out of the cache.
+  proc c_snoop(a: u32) {
+    let w: u3 = c_way(a);
+    if w != 4 {
+      c_valid[a[10:4]] = c_valid[a[10:4]] & ~(4'h1 << w[1:0]);
+      wb_misses();
+    }
+    if bt != 0 && (xf_fill == 1 || xf_line == 1) && xf_line_pa[31:4] == a[31:4] {
+      xf_inv = 1;
+    }
+  }
+
+  // A write of n bytes v at physical address pa, into the cache when it hits there.
+  proc c_write(pa: u32, n: u3, v: u32) {
+    let w: u3 = c_way(pa);
+    if w != 4 {
+      let i: u11 = cat(pa[10:4], w[1:0], pa[3:2]);
+      let m: u32 = lane_bits(lanes_of(zext(pa[1:0], 3), n));
+      c_data[i] = (c_data[i] & ~m) | ((v << (zext(pa[1:0], 6) * 8)) & m);
+      c_touch(pa[10:4], w[1:0]);
+    }
+    if bt != 0 && (xf_fill == 1 || xf_line == 1) && xf_line_pa[31:4] == pa[31:4] {
+      xf_inv = 1;
+    }
+  }
+
+  // The line that the transfer read put in the cache.
+  proc c_fill() {
+    let s: u7 = xf_line_pa[10:4];
+    let w: u2 = c_victim(s);
+    c_tag[cat(s, w)] = xf_line_pa[31:11];
+    for d: u3 in 0..4 {
+      c_data[cat(s, w, d[1:0])] = x_buf[d[1:0]];
+    }
+    c_valid[s] = c_valid[s] | (4'h1 << w);
+    c_touch(s, w);
+  }
+
+  // Whether a read that needs the bus must wait for the buffered writes: unless every one is flagged a hit.
+  fn read_waits() -> u1 {
+    var w: u1 = 0;
+    for k: u3 in 0..4 {
+      if k < wb_c && wb_hit[wb_h + k[1:0]] == 0 {
+        w = 1;
+      }
+    }
+    return w;
+  }
+
+  // A read goes to the bus ahead of the buffered writes: they are all flagged misses.
+  proc read_ahead() {
+    if wb_c != 0 {
+      wb_misses();
+    }
+  }
+
+  // The physical address of the EU's piece in progress (or its port), its PCD and PWT, and whether paging has yet to
+  // permit it (a walk is then needed).
+  fn eu_la() -> u32 {
+    let off: u(W) = rq_off + zext(rq_i, W);
+    let memory: u1 = rq_k == MEMR || rq_k == MEMW || rq_k == PROBE;
+    return memory == 1 ? linear(rq_s, off) : zext(off, 32);
+  }
+
+  fn eu_memory() -> u1 {
+    return rq_k == MEMR || rq_k == MEMW || rq_k == PROBE;
+  }
+
+  fn eu_pa() -> u32 {
+    let a: u32 = eu_la();
+    return eu_memory() == 1 ? masked(paging() == 1 ? tlb_phys(a) : a) : a;
+  }
+
+  fn eu_pc() -> u2 {
+    return eu_memory() == 1 && paging() == 1 ? tlb_pc[eu_la()[16:12]] : cr3[4:3];
+  }
+
+  fn eu_walks() -> u1 {
+    return paging() == 1 && eu_memory() == 1 && tlb_ok(eu_la(), rq_w, cpl == 3 && rq_s != NOSEG) == 0;
+  }
+
+  // The LOCK prefix, or XCHG with a memory operand: its read is locked.
+  fn locked() -> u1 {
+    return lock == 1 || (ext == 0 && (op == 0x86 || op == 0x87));
+  }
+
+  // The physical address of the entry that a walk reads or writes, and the PCD and PWT of its cycles: CR3's for the
+  // directory entry, the directory entry's for the table entry.
+  fn walk_at() -> u32 {
+    return masked(wk <= 2 ? cat(cr3[31:12], wk_la[31:22], 2'b0) : cat(wk_pde[31:12], wk_la[21:12], 2'b0));
+  }
+
+  fn walk_pc() -> u2 {
+    return wk <= 2 ? cr3[4:3] : wk_pde[4:3];
+  }
+
+  // The bytes of the next prefetch: the line's, from the next byte to fetch to its end; whether the queue has room for
+  // them.
+  fn pf_room() -> u1 {
+    let a: u32 = linear(zext(CS, 3), pf);
+    return zext(qn, 6) + 16 - zext(a[3:0], 6) <= zext(QUEUE, 6);
+  }
+
+  // The queue takes the line's bytes from the next byte to fetch to its end, from `line` (its doublewords by place).
+  proc pf_take(off: u4, d0: u32, d1: u32, d2: u32, d3: u32) {
+    let line: u128 = cat(d3, d2, d1, d0);
+    for k: u5 in 0..16 {
+      if k >= zext(off, 5) {
+        q[qh + qn[QUEUE_BITS - 1:0]] = (line >> (zext(k, 8) * 8))[7:0];
+        qn = qn + 1;
+      }
+    }
+    pf = pf + 16 - zext(off, W);
+  }
+
+  // The start of a transfer: its first cycle's T1 at physical address pa, moving lanes `first` (its first item's).
+  proc xfer(k: u3, src: u2, pa: u32, first: u4, many: u1, fill: u1, pc: u2) {
+    bk = k;
+    baddr = (pa & 0xFFFFFFFC)[ADDR - 1:0];
+    bbe = first[LANES - 1:0];
+    blane = low_lane(first);
+    xf_src = src;
+    xf_need = first;
+    xf_many = many;
+    xf_fill = fill;
+    xf_line = 0;
+    xf_inv = 0;
+    xf_k = 0;
+    xf_d0 = pa[3:2];
+    xf_line_pa = pa & 0xFFFFFFF0;
+    xf_pcd = pc[1];
+    xf_pwt = pc[0];
+    x_buf[pa[3:2]] = 0;
+    bt = 1;
+  }
+
+  // The cycle of the oldest buffered write.
+  proc wb_cycle() {
+    let pa: u32 = wb_pa[wb_h];
+    let lane: u3 = zext(pa[1:0], 3);
+    xfer(MEMW, XF_WB, pa, lanes_of(lane, wb_n[wb_h]), 0, 0, wb_pc[wb_h]);
+    bdata = (wb_v[wb_h] << (zext(lane, 6) * 8))[DB - 1:0];
+  }
+
+  // The EU's piece moved: m bytes of it (all of it); the access done when no piece is left.
+  proc eu_moved(m: u3) {
+    rq_i = rq_i + m;
+    if rq_i == rq_e {
+      if rq_lo != 0 {
+        rq_i = 0;
+        rq_e = rq_lo;
+        rq_lo = 0;
+      } else {
+        rq = 0;
+        if es == WAITBUS {
+          es = EXEC;
+        }
+      }
+    }
+  }
+
+  // The cache's port, once a clock: a walk's read, else the EU's access, else a prefetch, answered from the cache (or,
+  // for the EU's write, taken by a write buffer) when it can be; what it cannot be is left to bus4.
+  proc port4() {
+    if wk != 0 {
+      if (wk == 1 || wk == 3) && !(bt != 0 && xf_src == XF_WALK) {
+        let at: u32 = walk_at();
+        let w: u3 = c_way(at);
+        if w != 4 {
+          wk_v = c_word(at, w);
+          c_touch(at[10:4], w[1:0]);
+          walk_read();
+        }
+      }
+      return;
+    }
+    if rq == 1 && rq_lat == 0 && !(bt != 0 && xf_src == XF_EU) {
+      if eu_walks() == 1 {
+        let u: u1 = cpl == 3 && rq_s != NOSEG;
+        walk(eu_la(), rq_w, u, 0);
+        return;
+      }
+      if rq_k == PROBE {
+        rq = 0;
+        if es == WAITBUS {
+          es = EXEC;
+        }
+        return;
+      }
+      let pa: u32 = eu_pa();
+      let left: u3 = rq_e - rq_i;
+      if rq_k == MEMR && locked() == 0 {
+        let w: u3 = c_way(pa);
+        if w != 4 {
+          let bytes: u32 = (c_word(pa, w) >> (zext(pa[1:0], 6) * 8)) & bytes_mask(left);
+          rbuf = rbuf | (bytes << (zext(rq_i, 6) * 8))[W - 1:0];
+          c_touch(pa[10:4], w[1:0]);
+          eu_moved(left);
+        }
+        return;
+      }
+      if rq_k == MEMW {
+        let v: u32 = zext(rq_v >> (zext(rq_i, 6) * 8), 32) & bytes_mask(left);
+        let hit: u1 = c_way(pa) != 4;
+        if cr0[30] == 1 && cr0[29] == 1 && hit == 1 {
+          c_write(pa, left, v);
+          eu_moved(left);
+        } else if cr0[30] == 0 && wb_c < 4 {
+          let i: u2 = wb_h + wb_c[1:0];
+          wb_pa[i] = pa;
+          wb_v[i] = v;
+          wb_n[i] = left;
+          wb_hit[i] = hit;
+          wb_pc[i] = eu_pc();
+          wb_c = wb_c + 1;
+          c_write(pa, left, v);
+          eu_moved(left);
+        }
+        return;
+      }
+      if rq_k == MEMR || rq_k == IOR || rq_k == IOW || rq_k == INTA {
+        return;
+      }
+    }
+    if pf_fault == 0 && pf_room() == 1 && !(bt != 0 && xf_src == XF_CODE && pf_ok == 1) {
+      let la: u32 = linear(zext(CS, 3), pf);
+      if paging() == 1 && tlb_ok(la, 0, cpl == 3) == 0 {
+        walk(la, 0, cpl == 3, 1);
+        return;
+      }
+      let pa: u32 = masked(paging() == 1 ? tlb_phys(la) : la);
+      let w: u3 = c_way(pa);
+      if w != 4 {
+        let i: u11 = cat(pa[10:4], w[1:0], 2'b00);
+        pf_take(pa[3:0], c_data[i], c_data[i + 1], c_data[i + 2], c_data[i + 3]);
+        c_touch(pa[10:4], w[1:0]);
+      }
+    }
+  }
+
+  // The bus idle: the next transfer, if one is needed and `hold` is 0: a walk's cycle, the EU's, a buffered write, a
+  // prefetch (a read that needs the bus going ahead of buffered writes only as read_waits permits).
+  proc bus4() {
+    if hold == 1 {
+      return;
+    }
+    if wk != 0 {
+      if wk == 2 || wk == 4 {
+        if wb_c != 0 {
+          wb_cycle();
+        } else {
+          let at: u32 = walk_at();
+          let b: u8 = wk == 2 ? wk_pde[7:0] | 0x20 : wk_v[7:0] | 0x20 | (wk_w == 1 ? 8'h40 : 8'h00);
+          xfer(MEMW, XF_WALK, at, 4'h1, 0, 0, walk_pc());
+          bdata = zext(b, DB);
+          c_write(at, 1, zext(b, 32));
+        }
+      } else if read_waits() == 1 {
+        wb_cycle();
+      } else if c_way(walk_at()) == 4 {
+        read_ahead();
+        let pc: u2 = walk_pc();
+        xfer(MEMR, XF_WALK, walk_at(), 4'hF, 0, cr0[30] == 0 && pc[1] == 0, pc);
+      }
+      return;
+    }
+    if rq == 1 && rq_lat == 0 {
+      if eu_walks() == 1 || rq_k == PROBE {
+        return;
+      }
+      let pa: u32 = eu_pa();
+      let left: u3 = rq_e - rq_i;
+      let lane: u3 = rq_k == INTA ? 0 : zext(pa[1:0], 3);
+      let n: u3 = rq_k == INTA ? 1 : left;
+      let pc: u2 = eu_pc();
+      let cacheable: u1 = rq_k == MEMR && locked() == 0;
+      // A hit, or a write that the cache or a free buffer takes, is left to the port's next clock.
+      let hit: u1 = c_way(pa) != 4;
+      if (cacheable == 1 && hit == 1) || (rq_k == MEMW && ((cr0[30] == 1 && cr0[29] == 1 && hit == 1) || (cr0[30] == 0 && wb_c < 4))) {
+        return;
+      }
+      if cacheable == 1 ? read_waits() == 1 : wb_c != 0 {
+        wb_cycle();
+        return;
+      }
+      if cacheable == 1 {
+        read_ahead();
+      }
+      xf_lane = lane;
+      xf_n = n;
+      xfer(rq_k, XF_EU, pa, lanes_of(lane, n), 0, cacheable == 1 && cr0[30] == 0 && pc[1] == 0, pc);
+      if rq_k == MEMW || rq_k == IOW {
+        let v: u32 = zext(rq_v >> (zext(rq_i, 6) * 8), 32) & bytes_mask(left);
+        bdata = (v << (zext(lane, 6) * 8))[DB - 1:0];
+        if rq_k == MEMW {
+          c_write(pa, left, v);
+        }
+      }
+      return;
+    }
+    let la: u32 = linear(zext(CS, 3), pf);
+    let ready_pf: u1 = pf_fault == 0 && pf_room() == 1 && !(paging() == 1 && tlb_ok(la, 0, cpl == 3) == 0);
+    let pa: u32 = masked(paging() == 1 ? tlb_phys(la) : la);
+    let wanted: u1 = ready_pf == 1 && c_way(pa) == 4;
+    if wb_c != 0 && (wanted == 0 || read_waits() == 1) {
+      wb_cycle();
+      return;
+    }
+    if wanted == 1 {
+      read_ahead();
+      let pc: u2 = paging() == 1 ? tlb_pc[la[16:12]] : cr3[4:3];
+      xf_lane = zext(pa[1:0], 3);
+      xfer(CODE, XF_CODE, pa, lanes_of(zext(pa[1:0], 3), 4 - zext(pa[1:0], 3)), 1, cr0[30] == 0 && pc[1] == 0, pc);
+      pf_ok = 1;
+    }
+  }
+
+  // A ready (RDY# or BRDY#) in T2: the bytes of the lanes that the device's width takes (by BS16# and BS8# as the
+  // clock before sampled them) are moved; the item goes on in another cycle while it has lanes left, the transfer to
+  // its next item while it has items left; at its end, what it read is used.
+  proc xfer_end() {
+    let reading: u1 = bk == CODE || bk == MEMR || bk == IOR || bk == INTA;
+    let burst: u1 = reading == 1 && brdy == 1 && ready == 0;
+    let idx: u2 = xf_d0 ^ xf_k;
+    if xf_k == 0 && xf_line == 0 && xf_fill == 1 && ken_last == 1 {
+      xf_line = 1;
+      xf_need = 0xF;
+    }
+    let moved: u4 = width_lanes(blane, bs16_last, bs8_last) & xf_need;
+    if reading == 1 {
+      x_buf[idx] = x_buf[idx] | (zext(din, 32) & lane_bits(moved));
+    }
+    xf_need = xf_need & ~moved;
+    if xf_need != 0 {
+      bbe = xf_need[LANES - 1:0];
+      blane = low_lane(xf_need);
+      bt = burst == 1 ? 2 : 1;
+      return;
+    }
+    if xf_k == 0 {
+      if xf_src == XF_EU {
+        if reading == 1 {
+          let bytes: u32 = (x_buf[idx] >> (zext(xf_lane, 6) * 8)) & bytes_mask(xf_n);
+          rbuf = rbuf | (bytes << (zext(rq_i, 6) * 8))[W - 1:0];
+        }
+        eu_moved(xf_n);
+      } else if xf_src == XF_WALK {
+        if reading == 1 {
+          wk_v = x_buf[idx];
+          walk_read();
+        } else if wk == 2 {
+          wk_pde = wk_pde | 0x20;
+          walk_marks();
+        } else {
+          tlb_fill();
+          wk = 0;
+        }
+      } else if xf_src == XF_WB {
+        wb_h = wb_h + 1;
+        wb_c = wb_c - 1;
+      }
+    }
+    if (xf_line == 1 || xf_many == 1) && xf_k != 3 {
+      let nx: u2 = xf_d0 ^ (xf_k + 1);
+      let all: u4 = 0xF;
+      xf_k = xf_k + 1;
+      x_buf[nx] = 0;
+      xf_need = 0xF;
+      baddr = (xf_line_pa + zext(cat(nx, 2'b00), 32))[ADDR - 1:0];
+      bbe = all[LANES - 1:0];
+      blane = 0;
+      bt = burst == 1 ? 2 : 1;
+      return;
+    }
+    if xf_line == 1 && ken_last == 1 && xf_inv == 0 {
+      c_fill();
+    }
+    if xf_src == XF_CODE && pf_ok == 1 {
+      pf_take(cat(xf_d0, xf_lane[1:0]), x_buf[0], x_buf[1], x_buf[2], x_buf[3]);
+    }
+    if xf_src == XF_CODE {
+      pf_ok = 0;
+    }
+    bt = 0;
+  }
+
+  // Generation 4's BIU, each clock: FLUSH# and EADS#; the bus's T-states; the cache's port; and, with the bus idle,
+  // the next transfer.
+  proc biu4() {
+    if cache_flush == 1 {
+      c_flush();
+    }
+    if bt == 1 {
+      bt = 2;
+    } else if bt == 2 && (ready == 1 || brdy == 1) {
+      xfer_end();
+    }
+    if eads == 1 && !(cr0[30] == 1 && cr0[29] == 1) {
+      c_snoop(zext(eaddr, 32));
+    }
+    ken_last = ken;
+    bs16_last = bs16;
+    bs8_last = bs8;
+    if port_used == 0 {
+      port4();
+    }
+    port_used = 0;
+    if bt == 0 {
+      bus4();
+    }
+  }
+
   // ----- the execution unit: accesses -----------------------------------------------------------------------------
 
   // Generation 3's checks of an access of n bytes at offset `off` through segment register s: a byte past the limit
@@ -1122,8 +1744,11 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       acc_at = la;
       ea2 = 0;
       // A write that ends the instruction is left to the BIU: the EU takes one clock more, and the instruction ends.
-      if k == MEMW && next == FINISH && posted_ok(s, off, n) == 1 {
-        es = EXEC;
+      // (Generation 4's write buffers take a write in the clock that the BIU takes it.)
+      if GEN < 4 {
+        if k == MEMW && next == FINISH && posted_ok(s, off, n) == 1 {
+          es = EXEC;
+        }
       }
     }
   }
@@ -5360,10 +5985,12 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         finish();
       }
     } else if GEN >= 4 && (op == 0x08 || op == 0x09) {
-      // INVD, WBINVD: at privilege level 0; with no cache they do nothing else.
+      // INVD, WBINVD: at privilege level 0; every line of the cache invalidated (the cache is write-through, so
+      // WBINVD writes nothing back; their special cycles are not described).
       if cpl != 0 {
         fault(13);
       } else {
+        c_flush();
         finish();
       }
     } else if GEN >= 4 && op >= 0xC8 {
@@ -6429,7 +7056,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       // HLT: in protected mode, only at privilege level 0.
       if pm() == 1 && cpl != 0 {
         fault(13);
-      } else if GEN < 3 || (eclk + 1 >= ebud && rq == 0 && bc_on == 0 && bdone == 0) {
+      } else if GEN < 3 || (eclk + 1 >= ebud && rq == 0 && bc_on == 0 && bdone == 0 && (GEN < 4 || wb_c == 0)) {
         es = HALTED;
         eclk = 0;
         ebud = 0;
@@ -6747,6 +7374,16 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     rq_x = 0;
     eu_lead = 0;
     acc_k = CODE;
+    if GEN >= 4 {
+      c_flush();
+      wb_c = 0;
+      wb_h = 0;
+      xf_fill = 0;
+      xf_line = 0;
+      xf_many = 0;
+      xf_need = 0;
+      xf_k = 0;
+    }
     finit();
   }
 
@@ -6792,6 +7429,18 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
           eu_lead = 0;
         }
         exec();
+        // Generation 4: an access that the cache's port can answer at once (a hit, or a write that a buffer takes) is
+        // answered in the clock in which the EU asks for it, and the step that follows runs in that clock too: the
+        // 80486 starts an instruction's memory access in its second decode stage, before the instruction executes
+        // (HRM 2.1: "data can be loaded from the cache with one instruction and used by the next instruction in the
+        // next clock").
+        if GEN >= 4 && es == WAITBUS && rq_lat == 0 {
+          port4();
+          port_used = 1;
+          if es == EXEC {
+            exec();
+          }
+        }
         if GEN >= 3 {
           if es != OPCODE && es != HALTED {
             eclk = eclk + 1;
@@ -6802,8 +7451,19 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         }
       }
     } else if es == WAITBUS {
+      // Generation 4: an access that waited (for a write buffer to be free, or for a line fill) and that the port can
+      // now answer is answered at the EU's turn, and its next step runs in this clock.
+      if GEN >= 4 && rq_lat == 0 {
+        port4();
+        port_used = 1;
+        if es == EXEC {
+          exec();
+        }
+      }
       if GEN >= 3 {
-        eclk = eclk + 1;
+        if GEN < 4 || (es != OPCODE && es != HALTED) {
+          eclk = eclk + 1;
+        }
         if qn != 0 && dcred < DECODE_AHEAD {
           dcred = dcred + 1;
         }
@@ -6811,7 +7471,11 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     } else if es != HALTED {
       decode();
     }
-    biu();
+    if GEN >= 4 {
+      biu4();
+    } else {
+      biu();
+    }
     if GEN >= 3 && rq_lat != 0 {
       rq_lat = rq_lat - 1;
     }

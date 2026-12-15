@@ -199,6 +199,13 @@ component xt_board {
     cpu.ready = 1;
     cpu.bs16 = 0;
     cpu.bs8 = 0;
+    // Generation 4's pins, which this processor does not read.
+    cpu.brdy = 0;
+    cpu.ken = 0;
+    cpu.cache_flush = 0;
+    cpu.eads = 0;
+    cpu.eaddr = 0;
+    cpu.a20m = 0;
 
     let port_in: u8 = p < 0x20 ? dma.dout : (in_range(p, 0x20, 0x3F) ? pic.dout : (in_range(p, 0x40, 0x5F) ? pit.dout :
       (in_range(p, 0x60, 0x7F) ? ppi.dout : (in_range(p, 0x3F0, 0x3F7) ? fdc.dout : (card_hit == 1 ? card_dout : 8'hFF)))));

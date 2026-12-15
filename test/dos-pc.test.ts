@@ -1,13 +1,14 @@
 // Checks of the PC AT's keyboard controller (machines/i8042) with the keyboard behind it (machines/dos-pc/keyboard.ugm),
 // of the 80386's reset (machines/x86), and of the word transfers of the board's second DMA controller, driving their
-// pins from here, the board's path from the 80387's ERROR# to IRQ 13, and the IDE card's from the drive's INTRQ to IRQ 14. They check these descriptions' own behaviour as the descriptions state it; the claims of
+// pins from here, the board's EADS# for DMA writes into memory that an 80486's cache holds, the board's path from the
+// 80387's ERROR# to IRQ 13, and the IDE card's from the drive's INTRQ to IRQ 14. They check these descriptions' own behaviour as the descriptions state it; the claims of
 // machines/dos-pc and machines/i8042 rest on checks/dos-pc-rombios.ts and the checks beside it.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { elaborate, Session } from '../src/index.ts';
 import { machineSources } from './load.ts';
-import { Asm } from '../checks/asm86.ts';
+import { Asm, mem } from '../checks/asm86.ts';
 import { vgaBios } from '../checks/egabios.ts';
 
 // The controller and the keyboard, wired as the board wires them.
@@ -159,6 +160,12 @@ component reset_bench {
     cpu.ready = 1;
     cpu.bs16 = 0;
     cpu.bs8 = 0;
+    cpu.brdy = 0;
+    cpu.ken = 0;
+    cpu.cache_flush = 0;
+    cpu.eads = 0;
+    cpu.eaddr = 0;
+    cpu.a20m = 0;
     let a: u4 = cpu.addr[3:0];
     cpu.din = cpu.io == 1 ? 32'hFFFFFFFF : cat(rom[a + 3], rom[a + 2], rom[a + 1], rom[a]);
     shut = cpu.shut;
@@ -219,6 +226,44 @@ test('the board\'s channel 5 moves the card\'s words into memory at twice its ad
   const ram = (a: number): number => Number(m.memValue(m.memSlot('ram'), a));
   assert.deepEqual([0x121000, 0x121001, 0x121002, 0x121003].map(ram), [0xEF, 0xBE, 0xEF, 0xBE]);
   assert.equal(ram(0x121004), 0, 'the count ended after two words');
+});
+
+// With an 80486 (GEN 4) the board names each DMA write's address on EADS#, so that the line of the processor's cache
+// that holds it is invalidated (the i486 data sheet, 6.2.10 and 7.2.8): a program in the BIOS ROM turns the cache on
+// (CR0's CD and NW cleared), reads the word at 1000h (its line is filled: the RAM there is cacheable, KEN#), and
+// programs channel 5 to write the card's word there; it then reads 1000h again until the word changes (at most 3000
+// times, each a hit while the line stays in the cache) and keeps what it read last at 3000h. Without the
+// invalidation it would read the cached word every time.
+test('with an 80486, a DMA write to memory that the cache holds invalidates the line: the program reads the DMA\'s word', () => {
+  const s = new Session(elaborate(machineSources('dos-pc'), 'at_board(GEN = 4)'));
+  const m = s.machine;
+  const prog = new Asm(0xF000);
+  prog.db(0x0F, 0x20, 0xC0, 0x66, 0x25, 0xFF, 0xFF, 0xFF, 0x9F, 0x0F, 0x22, 0xC0); // CR0's CD and NW cleared
+  prog.mov('ax', 0).mov('ds', 'ax').mov('ax', mem('', 0x1000));
+  const out = (port: number, v: number): void => { prog.mov('al', v).out(port, 'al'); };
+  out(0xD8, 0); // the flip-flop cleared
+  out(0xC4, 0x00); out(0xC4, 0x08); // channel 5's address: 0800h (words), byte 001000h of its page
+  out(0xC6, 0x00); out(0xC6, 0x00); // its count: 0 (one word)
+  out(0x8B, 0x00); // page register: page 0
+  out(0xD6, 0x45); // channel 5: single mode, write to memory
+  out(0xD4, 0x01); // channel 5 unmasked
+  prog.mov('cx', 3000).label('again').mov('ax', mem('', 0x1000)).cmp('ax', 0x1111).j('jne', 'seen').j('loop', 'again');
+  prog.label('seen').mov(mem('', 0x3000), 'ax').label('wait').jmp('wait');
+  const rom = new Uint32Array(65536);
+  rom.set(prog.build(), 0xF000);
+  rom.set([0xEA, 0x00, 0xF0, 0x00, 0xF0], 0xFFF0); // at FFFF0h: JMP F000:F000
+  m.writeMemory(m.memSlot('bios'), rom);
+  const ram = new Uint32Array(16777216);
+  ram.set([0x11, 0x11], 0x1000);
+  m.writeMemory(m.memSlot('ram'), ram);
+  s.setInput('card_dout', 0xBEEFn);
+  s.run(1500);
+  assert.equal(Number(m.memValue(m.memSlot('cpu.c_valid'), 0x00)) & 1, 1, 'the line of 1000h is in the cache');
+  s.setInput('card_drq', 1n << 5n);
+  s.run(30000);
+  const at = (a: number): number => Number(m.memValue(m.memSlot('ram'), a));
+  assert.deepEqual([at(0x1000), at(0x1001)], [0xEF, 0xBE], 'the DMA wrote the word');
+  assert.deepEqual([at(0x3000), at(0x3001)], [0xEF, 0xBE], 'the program read the DMA\'s word, not the cached one');
 });
 
 // The board's coprocessor error path: an unmasked exception of the 80387 (1 / 0 with ZE unmasked) sets the latch,

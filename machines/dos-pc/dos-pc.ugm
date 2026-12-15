@@ -57,7 +57,14 @@
 // ports (the DMA controllers, the interrupt controllers, the timer, the 8042, port B, the clock, the page registers,
 // port 92h, the floppy disk controller) are 8-bit devices on the channel. Each channel cycle holds its strobe for 2
 // clocks and then its address and data for 1 clock more; an interrupt acknowledge cycle is held for 2 clocks of T2.
-// These clocks are the board's, and not those of any chipset.
+// These clocks are the board's, and not those of any chipset. With an 80486 (GEN 4) the board also drives the pins of
+// its cache: a read of the board's own memory is answered with BRDY# (so that a line fill or a prefetch of 16 bytes
+// bursts, a doubleword a clock after its first); KEN# marks the board's RAM, and nothing else, as memory that may be
+// cached, by the rule of the i486 Processor Hardware Reference Manual (1990), 8.6.2, which keeps video RAM, BIOS ROMs,
+// add-in cards and their ROMs out of the cache (here: A0000h-FFFFFh, the ROM at FFFF0000h, and every address the board
+// does not answer); EADS# names the address of each DMA transfer that writes memory, so that the processor's cache
+// invalidates the line that holds it (the 8237As are the board's only other bus masters); A20M# is asserted while the
+// A20 gate is closed; FLUSH# is never asserted.
 //
 // The slots (the 16-bit I/O channel): the channel's cycles (`isa_*`): `isa_addr`, the address of the byte (or of the
 // even byte of a 16-bit cycle); `isa_data`, the byte written (on bits 7..0) or the word; and the answer of the card
@@ -288,8 +295,23 @@ component at_board(GEN: u3 = 3) {
     cpu.bs8 = 0;
     cpu.bs16 = on_channel;
     // An interrupt acknowledge cycle is held for 2 clocks of T2, so that a slave 8259A, which takes its request as
-    // the second acknowledge begins, drives its vector before the processor takes it.
-    cpu.ready = cpu.inta == 1 ? xt == 1 : (on_channel == 0 || xt == (two == 1 ? 5 : 2));
+    // the second acknowledge begins, drives its vector before the processor takes it. With GEN 4, a read of the board's
+    // own memory is answered with BRDY# in place of RDY#, so that a transfer of more than one doubleword bursts.
+    let burst: u1 = GEN >= 4 && strobe == 1 && on_channel == 0 && cpu.io == 0 && cpu.rd == 1;
+    cpu.ready = burst == 1 ? 0 : (cpu.inta == 1 ? xt == 1 : (on_channel == 0 || xt == (two == 1 ? 5 : 2)));
+    cpu.brdy = burst;
+    // KEN#: the board's RAM may be cached; nothing else may (the i486 Processor Hardware Reference Manual, 1990,
+    // 8.6.2: video RAM, BIOS ROMs, add-in cards and their ROMs non-cacheable): A0000h-FFFFFh (the I/O channel's
+    // memory and the BIOS ROM), the ROM at FFFF0000h, and every address the board does not answer.
+    cpu.ken = cpu.io == 0 && is_ram(a) == 1;
+    cpu.cache_flush = 0;
+    // EADS#: each DMA transfer that writes the board's memory names its address, so that the processor's cache
+    // drops the line that holds it.
+    cpu.eads = (dma1.memw == 1 && dma1.dack != 0) || (dma2.memw == 1 && dma2.dack[3:1] != 0);
+    cpu.eaddr = zext(dma_address(), 32);
+    // A20M#: the A20 gate closed (the processor masks bit 20 before its cache; the board's own gate then changes
+    // nothing).
+    cpu.a20m = kbc.a20 == 0 && p92[1] == 0;
 
     let port_in: u8 = p < 0x20 ? dma1.dout : (in_range(p, 0x20, 0x3F) ? pic1.dout : (in_range(p, 0x40, 0x5F) ? pit.dout :
       (kbc_port == 1 ? kbc.dout : (b_port == 1 ? cat(2'b00, pit.outs[2], toggle, port_b) :

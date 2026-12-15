@@ -47,8 +47,17 @@ component bus_bench {
     cpu.error = 0;
     let data_cycle: u1 = (cpu.rd == 1 || cpu.wr == 1) && cpu.code_fetch == 0;
     cpu.ready = data_cycle == 0 || w == waits;
-    cpu.bs16 = data_cycle == 1 && bs16 == 1;
-    cpu.bs8 = data_cycle == 1 && bs8 == 1;
+    // BS16# and BS8# for every cycle but a code fetch, from its T1 on (the 80486 takes them in the clock before ready,
+    // its data sheet's 6.2.14).
+    cpu.bs16 = cpu.code_fetch == 0 && bs16 == 1;
+    cpu.bs8 = cpu.code_fetch == 0 && bs8 == 1;
+    // The 80486's other pins: no memory that may be cached, no burst, no other master.
+    cpu.brdy = 0;
+    cpu.ken = 0;
+    cpu.cache_flush = 0;
+    cpu.eads = 0;
+    cpu.eaddr = 0;
+    cpu.a20m = 0;
     let a: u16 = cpu.addr[15:0];
     cpu.din = ${low16}${word};
   }

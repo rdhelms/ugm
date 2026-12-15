@@ -7,9 +7,9 @@
 // description takes. Then, in straight-line code, instructions of register operands are seen to take those clocks
 // each, one after another, as the manual's counts add. This checks the description against Intel's text, not against
 // an 80486: no recording of an 80486's clocks is used. The manual's counts assume that every access hits the
-// 80486's cache, which the description does not have (machines/x86 says what that leaves out), so the instructions
-// with a memory operand are checked here by the clocks that the description gives them, not by how long they take
-// on the bench.
+// 80486's cache; here (on the bench, whose cache CR0's CD leaves off from reset) the instructions with a memory
+// operand are checked by the clocks that the description gives them, and test/i486-cache.test.ts sees them take those
+// clocks with their code and operands in the cache.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
