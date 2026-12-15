@@ -76,5 +76,7 @@ export function labelsFor(sources: { file: string }[], abouts: About[]): Record<
   return Object.assign({}, ...abouts.filter((a) => dirs.has(`machines/${a.machine}`)).map((a) => a.parts));
 }
 
-// The address of a machine directory's tile on the progress page, where the results of its claims are shown.
-export const tileUrl = (dir: string): string => `/progress/#grid-${encodeURIComponent(dir)}`;
+// The address of a machine directory's claims page, which shows each of its claims with its result and evidence; with
+// a claim's id, the address of that claim on it.
+export const claimsUrl = (dir: string, claim?: string): string => `/claims/${encodeURIComponent(dir)}/${claim === undefined ? '' : `#${claimAnchor(claim)}`}`;
+export const claimAnchor = (claim: string): string => `claim-${claim.replace(/[^A-Za-z0-9_-]/g, '-')}`;

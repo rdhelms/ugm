@@ -1297,7 +1297,7 @@ describe('the site', () => {
     const app = declaredPolicy(readFileSync(join(root, 'web/index.html'), 'utf8'));
     const context = await browser.newContext();
     const page = await context.newPage();
-    for (const [path, policy] of [['play/', app], ['play/web/runner.js', app], ['', staticPolicy(app)], ['progress/', scriptedPolicy(app)], ['contribute/', staticPolicy(app)], ['articles/', staticPolicy(app)], ['feed.xml', staticPolicy(app)]]) {
+    for (const [path, policy] of [['play/', app], ['play/web/runner.js', app], ['', staticPolicy(app)], ['progress/', scriptedPolicy(app)], ['claims/dos-pc/', staticPolicy(app)], ['contribute/', staticPolicy(app)], ['articles/', staticPolicy(app)], ['feed.xml', staticPolicy(app)]]) {
       const headers = (await page.goto(server.url + path))!.headers();
       assert.equal(headers['content-security-policy'], policy, path);
       assert.equal(headers['x-content-type-options'], 'nosniff', path);
@@ -1318,9 +1318,9 @@ describe('the site', () => {
     await context.close();
   });
 
-  test('the home, progress, contribute and articles pages load without errors and link to each other', async () => {
+  test('the home, progress, claims, contribute and articles pages load without errors and link to each other', async () => {
     const context = await browser.newContext();
-    for (const path of ['', 'progress/', 'contribute/', 'articles/']) {
+    for (const path of ['', 'progress/', 'claims/dos-pc/', 'contribute/', 'articles/']) {
       const { page, response, errors } = await visit(context, path);
       assert.equal(response.status(), 200, path);
       assert.deepEqual(errors, [], path);
@@ -1436,7 +1436,7 @@ describe('the site', () => {
 
   test('the pages of the site fit the narrowest phone: nothing, not even text, reaches past the screen\'s edge', async () => {
     const phone = await browser.newContext({ ...devices['iPhone SE'] });
-    for (const path of ['', 'progress/', 'contribute/', 'articles/', 'machines/nes/']) {
+    for (const path of ['', 'progress/', 'claims/dos-pc/', 'contribute/', 'articles/', 'machines/nes/']) {
       const { page, errors } = await visit(phone, path);
       // An element, or the text inside it, that reaches past the right edge or before the left, outside a scroller
       // (whose content may be wider than the screen by design) and outside a fixed panel.
@@ -1462,26 +1462,25 @@ describe('the site', () => {
     await phone.close();
   });
 
-  test('the progress page shows every claim of every machine in its tile\'s panel, with its result', async () => {
+  test('every claim of every machine is on its claims page, with its result, and the progress grid\'s panel of its tile leads there', async () => {
     const context = await browser.newContext();
-    const { page } = await visit(context, 'progress/');
     const claiming = machines().filter((m) => m.claims.length > 0);
     assert.ok(claiming.length > 0);
-    // Each directory's claims stand beside its tile, every one with its statement and result.
-    const lists = await page.evaluate(() => [...document.querySelectorAll('#atlas .claims')].map((list) => ({
-      dir: decodeURIComponent(list.querySelector<HTMLAnchorElement>('.claims-more a')!.pathname.split('/').at(-2)!),
-      items: [...list.querySelectorAll('li')].map((li) => [li.querySelector('.claim-statement')!.textContent, li.querySelector('.claim-result .num')!.textContent]),
-    })));
+    // Each directory's claims page shows every one of its claims, with its statement and result.
     for (const m of claiming) {
-      const own = lists.find((l) => l.dir === m.name && l.items.length === m.claims.length);
-      assert.ok(own, `${m.name}: no tile shows all of its claims`);
-      assert.deepEqual(own.items, m.claims.map((c) => [c.statement, `${c.expect.passing}/${c.expect.total} ${c.expect.unit}s pass`]), m.name);
+      const { page } = await visit(context, `claims/${m.name}/`);
+      const items = await page.evaluate(() => [...document.querySelectorAll('.claim-list > li')].map((li) => [li.querySelector('.claim-statement')!.textContent, li.querySelector('.claim-result .num')!.textContent]));
+      assert.deepEqual(items, m.claims.map((c) => [c.statement, `${c.expect.passing}/${c.expect.total} ${c.expect.unit}s pass`]), m.name);
+      await page.close();
     }
-    // A tile's panel shows them.
-    const first = claiming.find((m) => lists.some((l) => l.dir === m.name))!;
+    // A tile's panel leads to its claims page.
+    const { page } = await visit(context, 'progress/');
+    const linked = await page.evaluate(() => [...document.querySelectorAll('#atlas .mc > .claims .claims-more a')].map((a) => (a as HTMLAnchorElement).pathname));
+    const first = claiming.find((m) => linked.includes(`/claims/${m.name}/`))!;
+    assert.ok(first, 'no tile links to a claims page');
     const opened = (await visit(context, `progress/#grid-${first.name}`)).page;
-    await opened.waitForSelector('#atlas-detail:not([hidden]) .claims li');
-    assert.equal(await opened.locator('#atlas-detail .claims li').count(), first.claims.length);
+    await opened.waitForSelector('#atlas-detail:not([hidden]) .claims .claims-more a');
+    assert.equal(await opened.getAttribute('#atlas-detail .claims .claims-more a', 'href'), `/claims/${first.name}/`);
     await context.close();
   });
 
@@ -1494,11 +1493,11 @@ describe('the site', () => {
     await openState(page);
     for (const id of ['#tier', '#run-with', '#step', '#step-frame', '#status']) assert.equal(await page.isVisible(id), true, id);
     // A description whose claims compare it with the original says how many of them state their full total, and links
-    // to the progress page, which says whether each is checked at the site's commit.
+    // to its claims page, which says whether each is checked at the site's commit.
     const tested = machines().find((m) => !m.original && m.claims.length > 1)!;
     const claims = await openApp(context, `?machine=${tested.name}`);
     assert.match((await claims.textContent('#tested'))!, new RegExp(`^Tested against the original: ${tested.claims.length} claims, (all|\\d+) at their full total\\.`));
-    assert.equal(await claims.getAttribute('#tested a', 'href'), `/progress/#grid-${tested.name}`);
+    assert.equal(await claims.getAttribute('#tested a', 'href'), `/claims/${tested.name}/`);
     // A description without a video output opens with its state shown.
     const inspected = machines().find((m) => m.shelf === 'inspect')!;
     const part = await openApp(context, `?machine=${inspected.name}`);

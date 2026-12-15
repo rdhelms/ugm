@@ -6,7 +6,7 @@
 import type { Claim, Claims, EvidenceKind, OriginKind, Runs } from '../../src/evidence.ts';
 import { claimKey, type History } from './history.ts';
 import { blocks, escape, inline, type Article } from './markdown.ts';
-import { tileUrl, type About, type Shelf } from '../listing.ts';
+import { claimAnchor, claimsUrl, type About, type Shelf } from '../listing.ts';
 import { HOST_KINDS, sizeText, type HostKind, type Part, type viewsOf } from '../diagram.ts';
 import { figureOf, type Graph } from '../drawing.ts';
 import { TIERS } from '../protocol.ts';
@@ -258,15 +258,40 @@ function rerunBy(m: MachineClaims, c: Claim): string {
   return `<p class="claim-rerun">Rerun by anyone with their own copy of the game, whose files the check names by their SHA-256; ${state}.</p>`;
 }
 
-// A tile's claims, for its panel: each claim's statement, its result, and where its expected results come from, with a
-// link to the claims file that states every detail of them. Hidden in the wall; the script copies it into the panel.
+// Claims, each with its statement, its result and where its expected results come from, and a link to the claims file
+// that states every detail of them. Each claim's item is the target of its anchor (claimAnchor).
 function claimList(m: MachineClaims, claims: readonly Claim[]): string {
-  if (claims.length === 0) return '';
-  const items = claims.map((c) => `<li><p class="claim-result"><span class="num">${c.expect.passing}/${c.expect.total} ${escape(c.expect.unit)}s pass</span>${bar(c.expect.passing, c.expect.total)}</p>
+  const items = claims.map((c) => `<li id="${claimAnchor(c.id)}"><p class="claim-result"><span class="num">${c.expect.passing}/${c.expect.total} ${escape(c.expect.unit)}s pass</span>${bar(c.expect.passing, c.expect.total)}</p>
 <p class="claim-statement">${escape(c.statement)}</p><p class="claim-from">${originLine(c)}</p>${checkedLine(m, c)}${rerunBy(m, c)}</li>`).join('');
-  return `<div class="claims"><h3>${claims.length === 1 ? 'Its claim' : `Its ${claims.length} claims`}</h3><ul>${items}</ul>
-<p class="claims-more"><a href="${REPOSITORY}/blob/main/machines/${encodeURIComponent(m.name)}/claims.json">Every detail on GitHub</a></p></div>`;
+  return `<ul class="claim-list">${items}</ul>
+<p class="claims-more"><a href="${REPOSITORY}/blob/main/machines/${encodeURIComponent(m.name)}/claims.json">Every detail on GitHub</a></p>`;
 }
+
+// A tile's claims, for its panel: how many there are and how many state their full total, with a link to where its
+// claims page shows them (the first of them, when they are some of a directory's claims). Hidden in the wall; the
+// script copies it into the panel. The claims themselves are on the claims page, so that the progress page's size
+// does not grow with the words of the claims.
+function claimLink(m: MachineClaims, claims: readonly Claim[]): string {
+  if (claims.length === 0) return '';
+  const full = claims.filter((c) => c.expect.passing === c.expect.total).length;
+  const all = claims.length === (m.claims?.claims.length ?? 0);
+  return `<div class="claims"><h3>${claims.length === 1 ? 'Its claim' : `Its ${claims.length} claims`}</h3><p class="claims-tally">${full} of ${claims.length} at ${claims.length === 1 ? 'its' : 'their'} full total</p>
+<p class="claims-more"><a href="${claimsUrl(m.name, all ? undefined : claims[0].id)}">Each claim, with its result and evidence</a></p></div>`;
+}
+
+// A directory's claims page: every claim of the directory, in the order of its claims.json.
+export function claimsPage(input: SiteInput, m: MachineClaims, policy: string): string {
+  const name = m.about?.name ?? m.name;
+  const claims = m.claims!.claims;
+  const main = `<div class="wrap">
+<header class="page-head"><p class="eyebrow">Claims</p><h1>${escape(name)}</h1><p class="lede">${claims.length === 1 ? 'Its claim' : `Its ${claims.length} claims`}, each with its result and the evidence that it rests on.</p>
+<p class="actions"><a class="button" href="/progress/#grid-${encodeURIComponent(m.name)}">Its tile in the progress grid</a></p></header>
+<section class="claims-page">${claimList(m, claims)}</section>
+</div>`;
+  return page({ path: claimsPath(m.name), title: `Claims of ${escape(name)} · UGM`, description: `The claims of ${escape(name)}, each with its result and the evidence that it rests on.`, policy, licence: input.licence, main });
+}
+
+export const claimsPath = (name: string): string => `claims/${name}/`;
 
 // ----- the grid of every machine and game ---------------------------------------------------------------------------
 //
@@ -300,7 +325,7 @@ function gameTile(g: { title: string; machine: string | null }, e: CatalogEntry,
   const level = gameLevel(g, dirs.get(e.id), dirs);
   const own = g.machine !== null ? input.machines.find((x) => x.name === g.machine) : undefined;
   const machine = input.machines.find((x) => x.name === e.id);
-  const claims = own ? claimList(own, own.claims?.claims ?? []) : machine ? claimList(machine, gameClaims(dirs.get(e.id), g.title)) : '';
+  const claims = own ? claimLink(own, own.claims?.claims ?? []) : machine ? claimLink(machine, gameClaims(dirs.get(e.id), g.title)) : '';
   return `<li><button class="g ${LEVEL_CLASS[level]}"${g.machine ? ` data-dir="${escape(g.machine)}"` : ''}>${escape(g.title)}</button>${claims}</li>`;
 }
 
@@ -326,7 +351,7 @@ function machineCard(e: CatalogEntry, input: SiteInput, dirs: ReadonlyMap<string
     count('tested') ? `${count('tested')} tested` : '', count('verified') ? `${count('verified')} verified` : ''].filter(Boolean).join(' · ');
   return `<article class="mc ${LEVEL_CLASS[level]}" id="grid-${e.id}" ${data}>
 <button class="mt ${LEVEL_CLASS[level]}"><span class="mt-top"><span class="mt-kind">${top}</span>${level === 'none' ? '' : `<span class="badge">${escape(LEVEL_WORDS[level].machine)}</span>`}</span><span class="mt-name">${escape(e.name)}</span><span class="mt-meta">${escape(e.maker)}</span></button>
-${facts ? `<p class="mc-facts">${facts}</p>` : ''}${m ? claimList(m, claims) : ''}${parts ? `<p class="mc-parts">${partsDescribed(e, dirs)} of ${plural(e.parts.length, 'part')} described</p>` : ''}${games ? `<p class="mc-sub">${games}</p>
+${facts ? `<p class="mc-facts">${facts}</p>` : ''}${m ? claimLink(m, claims) : ''}${parts ? `<p class="mc-parts">${partsDescribed(e, dirs)} of ${plural(e.parts.length, 'part')} described</p>` : ''}${games ? `<p class="mc-sub">${games}</p>
 <ul class="gs">${e.games.map((g) => gameTile(g, e, input, dirs)).join('')}</ul>` : ''}</article>`;
 }
 
@@ -561,7 +586,7 @@ function gamesAndSystems(input: SiteInput): string {
   const list = (items: string[]) => `<ul class="title-list">${items.map((x) => `<li>${escape(x)}</li>`).join('')}</ul>`;
   const card = (m: MachineClaims, body: string, links: string) => `<li><h4>${escape(m.about!.name)}</h4><p>${escape(m.about!.summary)}</p>${body}<p class="machine-links">${links}</p></li>`;
   const results = (m: MachineClaims) => [m.drawing ? `<a href="/${machinePath(m.name)}">How it is built</a>` : '',
-    (m.claims?.claims.length ?? 0) > 0 ? `<a href="${tileUrl(m.name)}">Test results</a>` : ''].filter(Boolean).join('<span aria-hidden="true"> · </span>');
+    (m.claims?.claims.length ?? 0) > 0 ? `<a href="${claimsUrl(m.name)}">Test results</a>` : ''].filter(Boolean).join('<span aria-hidden="true"> · </span>');
   return `<div class="catalog">
 ${made.length ? `<section aria-labelledby="made"><h3 id="made">Made in UGM</h3><p class="catalog-note">Included with UGM, and ready to play.</p>
 <ul class="machine-cards">${made.map((m) => card(m, '', [`<a href="${playLink(m)}">Play</a>`, results(m)].filter(Boolean).join('<span aria-hidden="true"> · </span>'))).join('')}</ul></section>` : ''}
@@ -668,7 +693,7 @@ export function feed(input: SiteInput): string {
           id: `tag:${host},${p.date.slice(0, 10)}:claims/${m.name}/${c.id}/${p.hash}`,
           updated: utc(p.date),
           title: escape(`${m.name}: ${p.passing}/${p.total} ${p.unit}s pass${was} · ${c.id}`),
-          link: `${ORIGIN}${tileUrl(m.name)}`,
+          link: `${ORIGIN}${claimsUrl(m.name, c.id)}`,
           summary: escape(`${before ? 'The claimed result changed' : 'The claim was made'} in commit ${short(p.hash)}, “${p.subject}”. The claim today: ${c.statement}`),
         });
       });
@@ -742,7 +767,7 @@ export function machinePage(input: SiteInput, m: MachineClaims, policy: string):
   const chain: Part[] = [];
   for (let p: Part | undefined = d.root; p && p !== d.top; p = p.children[0]) chain.push(p);
   const links = [m.shelf !== 'inspect' ? `<a class="button primary" href="${playLink(m)}">${m.shelf === 'ready' ? 'Play' : 'Open'}</a>` : '',
-    (m.claims?.claims.length ?? 0) > 0 ? `<a class="button" href="${tileUrl(m.name)}">Test results</a>` : ''].filter(Boolean).join('');
+    (m.claims?.claims.length ?? 0) > 0 ? `<a class="button" href="${claimsUrl(m.name)}">Test results</a>` : ''].filter(Boolean).join('');
   const clock = top?.graph.note ? `<p class="dg-note">Its clock runs at ${escape(top.graph.note)}.</p>` : '';
   const main = `<div class="wrap">
 <header class="page-head"><p class="eyebrow">Machine</p><h1>${escape(about.name)}</h1><p class="lede">${escape(about.summary)}</p>${links ? `<p class="actions">${links}</p>` : ''}</header>
@@ -811,6 +836,7 @@ export function sitePages(input: SiteInput): Map<string, string> {
   out.set('articles/index.html', articlesIndex(input, policy));
   for (const a of input.articles) out.set(`articles/${a.slug}/index.html`, articlePage(input, a, policy));
   for (const m of input.machines) if (m.about && m.drawing) out.set(`${machinePath(m.name)}index.html`, machinePage(input, m, policy));
+  for (const m of input.machines) if ((m.claims?.claims.length ?? 0) > 0) out.set(`${claimsPath(m.name)}index.html`, claimsPage(input, m, policy));
   out.set('feed.xml', feed(input));
   if (!input.appPage.includes(NAV_MARK)) throw new Error(`web/index.html has no ${NAV_MARK}`);
   out.set(`${APP}index.html`, input.appPage.replace(NAV_MARK, navigation(APP)));

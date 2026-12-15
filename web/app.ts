@@ -10,7 +10,7 @@ import { lensView, type Related } from './lensview.ts';
 import { download, unzip, zip } from './zip.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
-import { labelsFor, tileUrl, type About, type Shelf } from './listing.ts';
+import { claimsUrl, labelsFor, type About, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
@@ -107,7 +107,7 @@ function showRoots(roots: string[], chosen: string | null): void {
 }
 
 // Under the name of a description from the repository: whether it is made in UGM or what its claims state of its
-// accuracy, with a link to the progress page, which says whether each claim is checked at the site's commit. A
+// accuracy, with a link to its claims page, which says whether each claim is checked at the site's commit. A
 // description the person made or opened from a file has no line.
 function showTested(sources: Source[]): void {
   const m = machines.find((x) => x.sources === sources);
@@ -118,7 +118,7 @@ function showTested(sources: Source[]): void {
   line.replaceChildren(m.original ? 'Made in UGM.' : m.claims.length === 0 ? 'Not tested against the original yet.'
     : m.claims.length === 1 ? `Tested against the original: 1 claim, ${passing === 1 ? 'at its' : 'below its'} full total.`
     : `Tested against the original: ${m.claims.length} claims, ${passing === m.claims.length ? 'all' : passing} at their full total.`);
-  if (m.claims.length > 0) line.append(' ', make('a', { href: tileUrl(m.name) }, 'Test results'));
+  if (m.claims.length > 0) line.append(' ', make('a', { href: claimsUrl(m.name) }, 'Test results'));
 }
 
 async function onOpened(info: HostInfo, root: string, design: string, tier: string, lenses: Lenses | null, lensError: string | null, carried: number | null): Promise<void> {
