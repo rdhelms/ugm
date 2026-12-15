@@ -1,7 +1,7 @@
 // Checks of what generation 4 of the x86 family's description (machines/x86, machines/i486) adds that
 // checks/i486-host.ts cannot judge on the host (its system instructions, EFLAGS' AC, CR0's bits, and WP in paging), as
 // the i486 Microprocessor Programmer's Reference Manual (1990) states them, and of the 80386 (machines/i387's
-// i386_387) where the two differ: hand-assembled programs on each model's bench (2 MiB of RAM), started at 0:1000h
+// i386_387) where the two differ, so that generation 4 is seen to leave generation 3 as it was: hand-assembled programs on each model's bench (2 MiB of RAM), started at 0:1000h
 // from a far jump at the reset vector, run until they halt. They check the description's own behaviour against the
 // manual's text; the machine's claims rest on checks/i486-host.ts.
 
@@ -124,4 +124,19 @@ test('INVLPG empties the TLB\'s entry for its page, and a page table entry chang
   const g4 = run(...I486, ENTER, paged(code32, [[0x21000, dw(0xAAAAAAAA)], [0x22000, dw(0xBBBBBBBB)]]));
   assert.equal(g4(0x508), 0xAAAAAAAA, 'the TLB\'s mapping');
   assert.equal(g4(0x50C), 0xBBBBBBBB, 'after INVLPG, the table\'s');
+});
+
+// Generation 4 changes nothing of the 80386's: CMPXCHG and BSWAP (as XADD, above) are its invalid opcode, and CR0
+// written with the 80486's bits (NE, WP, AM, NW without CD) holds none of them and is no fault.
+test('on the 80386, CMPXCHG and BSWAP are fault 6, and CR0 holds none of the 80486\'s bits', () => {
+  for (const instruction of [[0x0F, 0xB1, 0xCB], [0x0F, 0xB0, 0xCB], [0x66, 0x0F, 0xCB]]) {
+    const g3 = run(...I386, [...instruction, 0xC6, 0x06, 0x04, 0x05, 0x01, 0xF4], handlers([6]));
+    assert.equal(g3(0x500) & 0xFF, 6, `${instruction.map((b) => b.toString(16)).join(' ')}: fault 6`);
+    assert.equal(g3(0x504) & 0xFF, 0, 'and nothing after it');
+  }
+  // MOV EAX, 20050020h (NW, AM, WP, NE); MOV CR0, EAX; MOV EAX, CR0; [50Ch] = EAX.
+  const code = [0x66, 0xB8, ...dw(0x20050020), 0x0F, 0x22, 0xC0, 0x0F, 0x20, 0xC0, 0x66, 0xA3, 0x0C, 0x05, 0xF4];
+  const g3 = run(...I386, code, handlers([13]));
+  assert.equal(g3(0x500) & 0xFF, 0, 'no fault');
+  assert.equal(g3(0x50C), 0x7FFF0000, 'the 80386\'s CR0: bits 16 to 30 read as 1, ET as written (0), the rest clear');
 });

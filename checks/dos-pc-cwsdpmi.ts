@@ -85,14 +85,15 @@ export function client(): Uint8Array {
   return t.build();
 }
 
-export const dosPcCwsdpmi: Check = {
-  id: 'dos-pc-cwsdpmi',
+// The check on the PC `root` (dos_pc, or dos_pc_486 with the 80486DX, whose check's id ends in -486).
+export const dosPcCwsdpmiCheck = (root: string): Check => ({
+  id: root === 'dos_pc' ? 'dos-pc-cwsdpmi' : 'dos-pc-cwsdpmi-486',
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
     const exe = await cwsdpmi(env);
     const disk = hardDisk(await freedosBootDisk(env), `CWSDPMI -p\nDPMITEST\necho ${AFTER}\n`,
       [{ path: 'CWSDPMI.EXE', bytes: exe }, { path: 'DPMITEST.COM', bytes: client() }]);
-    const { s, text } = await bootFromHardDisk(env, disk, (t) => /C:\\>/.test(t));
+    const { s, text } = await bootFromHardDisk(env, disk, (t) => /C:\\>/.test(t), root);
     const m = s.machine;
     const ram = m.memSlot('board.ram');
     const word = (a: number): number => Number(m.memValue(ram, a)) | (Number(m.memValue(ram, a + 1)) << 8);
@@ -110,4 +111,6 @@ export const dosPcCwsdpmi: Check = {
       ],
     };
   },
-};
+});
+export const dosPcCwsdpmi = dosPcCwsdpmiCheck('dos_pc');
+export const dosPcCwsdpmi486 = dosPcCwsdpmiCheck('dos_pc_486');

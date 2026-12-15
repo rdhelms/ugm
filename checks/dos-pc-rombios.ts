@@ -135,11 +135,11 @@ export function bootSector(): Uint8Array {
 export type Post = { words: (at: number) => number; info: string; panicked: boolean; ticks: number };
 
 // The POST and the boot sector, until the last mark or RUN ticks.
-export async function rombiosPost(env: CheckEnv): Promise<Post> {
+export async function rombiosPost(env: CheckEnv, root = 'dos_pc'): Promise<Post> {
   const rom = await env.fetch(ROMBIOS);
   if (sha256(rom) !== ROMBIOS_SHA256) throw new Error('rombios: the file fetched is not the one this check was written for');
   const { sources } = await machineDescription(env, 'dos-pc');
-  const s = new Session(elaborate(sources, 'dos_pc'), compiled);
+  const s = new Session(elaborate(sources, root), compiled);
   s.load('bios', rom);
   s.load('cmos', cmos());
   s.load('video_bios', vgaBios());
@@ -189,11 +189,12 @@ export function keyboardTests(p: Post): ItemResult {
     `the POST ${p.words(0x500) === 0x4755 ? 'reached' : 'did not reach'} the boot sector${p.panicked ? ', and panicked' : ''}: ${p.info}`);
 }
 
-export const dosPcRombiosPost: Check = {
-  id: 'dos-pc-rombios-post',
+// The check on the PC `root` (dos_pc, or dos_pc_486 with the 80486DX, whose check's id ends in -486).
+export const rombiosPostCheck = (root: string): Check => ({
+  id: root === 'dos_pc' ? 'dos-pc-rombios-post' : 'dos-pc-rombios-post-486',
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
-    const p = await rombiosPost(env);
+    const p = await rombiosPost(env, root);
     const w = p.words;
     return {
       check: this.id, unit: 'outcome', items: [
@@ -213,7 +214,9 @@ export const dosPcRombiosPost: Check = {
       ],
     };
   },
-};
+});
+export const dosPcRombiosPost = rombiosPostCheck('dos_pc');
+export const dosPcRombiosPost486 = rombiosPostCheck('dos_pc_486');
 
 // The 8042's part of the same run: the BIOS's tests of the controller and the keyboard (its POST reaches the boot
 // sector without a panic, as it does only when every one of them has passed: the controller's self-test, AAh, gives

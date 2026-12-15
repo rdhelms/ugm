@@ -144,11 +144,11 @@ export async function freedosBootDisk(env: CheckEnv): Promise<Uint8Array> {
 // The PC started with rombios, UGM's VGA BIOS and the setup memory with the hard disk first in the boot order, and
 // `disk` as its hard disk, run until the screen's text satisfies `done` (looked at every quarter of a second) or for
 // RUN ticks.
-export async function bootFromHardDisk(env: CheckEnv, disk: Uint8Array, done: (text: string) => boolean): Promise<{ s: Session; text: string }> {
+export async function bootFromHardDisk(env: CheckEnv, disk: Uint8Array, done: (text: string) => boolean, root = 'dos_pc'): Promise<{ s: Session; text: string }> {
   const rom = await env.fetch(ROMBIOS);
   if (sha256(rom) !== ROMBIOS_SHA256) throw new Error('rombios: the file fetched is not the one this check was written for');
   const { sources } = await machineDescription(env, 'dos-pc');
-  const s = new Session(elaborate(sources, 'dos_pc'), compiled);
+  const s = new Session(elaborate(sources, root), compiled);
   const setup = cmos();
   setup[0x3D] = 0x12; // the hard disk first, then the floppy disk
   s.load('bios', rom);
@@ -163,12 +163,13 @@ export async function bootFromHardDisk(env: CheckEnv, disk: Uint8Array, done: (t
   return { s, text };
 }
 
-export const dosPcFreedos: Check = {
-  id: 'dos-pc-freedos',
+// The check on the PC `root` (dos_pc, or dos_pc_486 with the 80486DX, whose check's id ends in -486).
+export const freedosCheck = (root: string): Check => ({
+  id: root === 'dos_pc' ? 'dos-pc-freedos' : 'dos-pc-freedos-486',
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
     const boot = await freedosBootDisk(env);
-    const { text } = await bootFromHardDisk(env, hardDisk(boot), (t) => /C:\\>/.test(t));
+    const { text } = await bootFromHardDisk(env, hardDisk(boot), (t) => /C:\\>/.test(t), root);
     const shows = (id: string, what: string): ItemResult => {
       const ok = text.includes(what);
       return { id, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [`the screen does not show "${what}":\n${text}`] };
@@ -183,4 +184,6 @@ export const dosPcFreedos: Check = {
       ],
     };
   },
-};
+});
+export const dosPcFreedos = freedosCheck('dos_pc');
+export const dosPcFreedos486 = freedosCheck('dos_pc_486');

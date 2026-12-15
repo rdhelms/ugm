@@ -28,8 +28,9 @@ export const SOURCE = 'https://www.delorie.com/pub/djgpp/current/v2/djlsr205.zip
 const LINE = 'UGM: a DJGPP program runs on the PC';
 const AFTER = 'UGM: the DJGPP program has ended';
 
-export const dosPcDjgpp: Check = {
-  id: 'dos-pc-djgpp',
+// The check on the PC `root` (dos_pc, or dos_pc_486 with the 80486DX, whose check's id ends in -486).
+export const dosPcDjgppCheck = (root: string): Check => ({
+  id: root === 'dos_pc' ? 'dos-pc-djgpp' : 'dos-pc-djgpp-486',
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
     const zip = await env.fetch(DJDEV);
@@ -38,7 +39,7 @@ export const dosPcDjgpp: Check = {
     if (!djecho || sha256(djecho) !== DJECHO_SHA256) throw new Error('DJGPP: the kit holds no djecho.exe pinned');
     const disk = hardDisk(await freedosBootDisk(env), `DJECHO ${LINE}\necho ${AFTER}\n`,
       [{ path: 'CWSDPMI.EXE', bytes: await cwsdpmi(env) }, { path: 'DJECHO.EXE', bytes: djecho }]);
-    const { text } = await bootFromHardDisk(env, disk, (t) => t.includes(AFTER) && /C:\\>\s*$/.test(t));
+    const { text } = await bootFromHardDisk(env, disk, (t) => t.includes(AFTER) && /C:\\>\s*$/.test(t), root);
     const lines = text.split('\n');
     const at = lines.indexOf(LINE);
     const item = (id: string, ok: boolean): ItemResult => ({ id, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [text] });
@@ -49,4 +50,6 @@ export const dosPcDjgpp: Check = {
       ],
     };
   },
-};
+});
+export const dosPcDjgpp = dosPcDjgppCheck('dos_pc');
+export const dosPcDjgpp486 = dosPcDjgppCheck('dos_pc_486');

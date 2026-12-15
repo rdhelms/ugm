@@ -35,7 +35,21 @@ export const CHECKPOINTS = [10, 20, 30];
 export type DosProgram = { id: string; file: OwnFile; mode: number };
 
 // Retrograde's demos (a FreePascal engine for DOS and Linux), built unmodified from its revision
-// 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2's compiler for go32v2. Those that ask for SVGA (VBE)
+// 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2's compiler for go32v2, made so:
+//   GNU binutils 2.42 (binutils-2.42.tar.xz, SHA-256 f6e4d41fd5fc778b06b7891457b3620da5ecea1006c6a4a41ae998109f85a800),
+//     configured --target=i386-pc-msdosdjgpp --disable-nls --disable-werror --disable-gdb --disable-gprofng
+//     MAKEINFO=true, built and installed with MAKEINFO=true;
+//   FreePascal 3.2.2's sources (fpc-3.2.2.source.tar.gz, SHA-256
+//     d542e349de246843d4f164829953d1f5b864126c5b62fd17c9b45b33e23d2f44), built by the upstream compiler of
+//     fpc-3.2.2.x86_64-linux.tar (SHA-256 5adac308a5534b6a76446d8311fc340747cbb7edeaacfe6b651493ff3fe31e83; its ppcx64,
+//     a52213d8...) with `make crossall CPU_TARGET=i386 OS_TARGET=go32v2 PP=<ppcx64> BINUTILSPREFIX=i386-pc-msdosdjgpp-
+//     OPT=-v0`, then `make crossinstall` with the same and INSTALL_PREFIX; the ppcross386 made has SHA-256
+//     e5c0907f2a1518c05b39bde9e3d47df720083ed1082451084dc04e26d9222d29 on the day it was built;
+//   each demo, in the engine's checkout: `ppcross386 -Tgo32v2 -XPi386-pc-msdosdjgpp- -Fu<units>/go32v2/* src/app/bin/<demo>.pas
+//     -FE./built` with compile.sh's -Fu paths (src/engine/core, platform, input, render, src/app, screens, actors).
+// The run-time library holds the date of the day it was built ("FPC 3.2.2 [yyyy/mm/dd]"), so a build on another day
+// gives other files. A second toolchain built the same way from scratch on the same day gave the same eight files,
+// byte for byte. Those that ask for SVGA (VBE)
 // fall back to the VGA's mode 13h, as the program does where no VBE answers, and the VGA BIOS of these runs has none.
 // Each runs without the engine's folder of assets (pictures, sounds and music), which its build puts beside it, and
 // goes on without the files it would read there, as it does wherever one is missing: with them, the demos that read

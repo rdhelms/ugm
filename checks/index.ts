@@ -47,10 +47,10 @@ import { sn76489Mame } from './sn76489-mame.ts';
 import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
-import { dosPcRombiosPost, i8042Rombios } from './dos-pc-rombios.ts';
-import { dosPcFreedos } from './dos-pc-freedos.ts';
-import { dosPcCwsdpmi } from './dos-pc-cwsdpmi.ts';
-import { dosPcDjgpp } from './dos-pc-djgpp.ts';
+import { dosPcRombiosPost, dosPcRombiosPost486, i8042Rombios } from './dos-pc-rombios.ts';
+import { dosPcFreedos, dosPcFreedos486 } from './dos-pc-freedos.ts';
+import { dosPcCwsdpmi, dosPcCwsdpmi486 } from './dos-pc-cwsdpmi.ts';
+import { dosPcDjgpp, dosPcDjgpp486 } from './dos-pc-djgpp.ts';
 import { i486Host } from './i486-host.ts';
 import { DOS_PROGRAM_CHECKS } from './dos-pc-programs.ts';
 import { upd765Mame } from './upd765-mame.ts';
@@ -109,6 +109,10 @@ export const CHECKS: Check[] = [
   dosPcFreedos,
   dosPcCwsdpmi,
   dosPcDjgpp,
+  dosPcRombiosPost486,
+  dosPcFreedos486,
+  dosPcCwsdpmi486,
+  dosPcDjgpp486,
   i486Host,
   ...DOS_PROGRAM_CHECKS,
   i8042Rombios,
