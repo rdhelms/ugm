@@ -839,6 +839,72 @@
         "total": 3,
         "passing": 3
       }
+    },
+    {
+      "id": "svga-sb16-retrograde-svga2d-assets-runs",
+      "subject": "dos_pc_486_svga_sb16",
+      "statement": "On the compiled tier, the PC with an 80486DX, the Cirrus Logic CL-GD5422 and a Sound Blaster 16 (dos_pc_486_svga_sb16), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS for the CL-GD5422 with the VESA BIOS Extension (checks/egabios.ts, svgaBios), boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT sets BLASTER to \"A220 I5 D1 H5 P330\", the card's setting as Creative's guide gives it, and then runs SVGA2D.EXE, the Retrograde engine's SVGA demo of 2D drawing (FreePascal for DOS), which asks for the Sound Blaster 16 and plays a WAV file of its assets as its ball bounces, built unmodified for go32v2 and read from a person's own copy, with the engine's folder of assets (pictures, sounds and music) at the same revision on the disk beside it, as its build puts it, each of its 11 files read from a person's own copy and named by its length and SHA-256 in checks/dos-pc-programs.ts; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the VESA mode 101h (the BIOS data area's mode 5Fh), every one of its frames at each whole second from 20 to 30 is the full 640 x 480 picture, and its picture still changes between 20 and 30 seconds, as on the PC without the card (claim svga-retrograde-svga2d-assets-runs says what its screen shows). The program resets the DSP and reads AAh, and reads the version 4.05 that E1h gives (it finds the DSP 4.xx); it sends a 16-bit auto-initialize output command (Bxh with bit 2 set and bit 3 clear) and words move on DMA channel 5 in every second from 20 to 30 (it starts 16-bit auto-init DMA); and the DSP's samples from 20 to 30 seconds are not all one value (its sound is produced and changes). The checks record the SHA-256 of the bytes it read from the DSP, of every byte it wrote to the DSP's command port, of the words moved on channel 5 in each second from 20 to 30, and of the DSP's left and right samples in each of those seconds, by which a rerun on another host is compared. This judges what the program asks of the card and that sound comes out and changes: not that it sounds as it does on a real Sound Blaster 16. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom), which rombios runs as its POST ends. The card's behaviour is checked against Creative's guide (machines/sb16, claim follows-the-guide), not against a card: no recording of a Sound Blaster 16 backs any of this, and the board's memory and DMA timing are no real board's.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's SVGA2D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7, with the engine's folder of assets",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the files whose lengths and SHA-256s checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-svga-sb16-retrograde-svga2d-assets",
+      "expect": {
+        "unit": "outcome",
+        "total": 6,
+        "passing": 6
+      }
+    },
+    {
+      "id": "sb16-retrograde-svga2d-assets-runs",
+      "subject": "dos_pc_486_sb16",
+      "statement": "On the compiled tier, the PC with an 80486DX, a VGA and a Sound Blaster 16 (dos_pc_486_sb16), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS, boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT sets BLASTER to \"A220 I5 D1 H5 P330\", the card's setting as Creative's guide gives it, and then runs SVGA2D.EXE, the Retrograde engine's SVGA demo of 2D drawing (FreePascal for DOS), which asks for the Sound Blaster 16 and plays a WAV file of its assets as its ball bounces, built unmodified for go32v2 and read from a person's own copy, with the engine's folder of assets (pictures, sounds and music) at the same revision on the disk beside it, as its build puts it, each of its 11 files read from a person's own copy and named by its length and SHA-256 in checks/dos-pc-programs.ts; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the VGA's mode 13h, its fallback where no VBE answers. Its picture at each whole second from 20 to 30 is one and the same, so the outcome that its picture moves fails: in this fallback the screen shows only the top 100 rows of its 640 x 480 surface (claim retrograde-svga2d-assets-runs says why), and on the PC without the card the same demo's picture differed at only one of those 11 seconds. The program resets the DSP and reads AAh, and reads the version 4.05 that E1h gives (it finds the DSP 4.xx); it sends a 16-bit auto-initialize output command (Bxh with bit 2 set and bit 3 clear) and words move on DMA channel 5 in every second from 20 to 30 (it starts 16-bit auto-init DMA); and the DSP's samples from 20 to 30 seconds are not all one value (its sound is produced and changes). The checks record the SHA-256 of the bytes it read from the DSP, of every byte it wrote to the DSP's command port, of the words moved on channel 5 in each second from 20 to 30, and of the DSP's left and right samples in each of those seconds, by which a rerun on another host is compared. This judges what the program asks of the card and that sound comes out and changes: not that it sounds as it does on a real Sound Blaster 16. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom), which rombios runs as its POST ends. The card's behaviour is checked against Creative's guide (machines/sb16, claim follows-the-guide), not against a card: no recording of a Sound Blaster 16 backs any of this, and the board's memory and DMA timing are no real board's.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's SVGA2D.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7, with the engine's folder of assets",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the files whose lengths and SHA-256s checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-sb16-retrograde-svga2d-assets",
+      "expect": {
+        "unit": "outcome",
+        "total": 5,
+        "passing": 4
+      }
+    },
+    {
+      "id": "sb16-retrograde-pcsdemo-assets-runs",
+      "subject": "dos_pc_486_sb16",
+      "statement": "On the compiled tier, the PC with an 80486DX, a VGA and a Sound Blaster 16 (dos_pc_486_sb16), with the Bochs project's legacy ROM BIOS and UGM's own VGA BIOS, boots FreeDOS 1.4 from the hard disk as checks/dos-pc-freedos.ts boots it, and its AUTOEXEC.BAT sets BLASTER to \"A220 I5 D1 H5 P330\", the card's setting as Creative's guide gives it, and then runs PCSDEMO.EXE, the Retrograde engine's demo of the PC speaker and of MIDI music through an MPU-401 at 330h, built unmodified for go32v2 by the same compiler on the same day as the engine's other demos (checks/dos-pc-programs.ts names it by its length and SHA-256) and read from a person's own copy, with the engine's folder of assets (pictures, sounds and music) at the same revision on the disk beside it, as its build puts it, each of its 11 files read from a person's own copy and named by its length and SHA-256 in checks/dos-pc-programs.ts; CWSDPMI r7 serves it, and no key is pressed. Within 30 seconds of the machine's time the program sets the text mode 03h, and its screen is the same at each whole second from 20 to 30 (no key is pressed), so the outcome that its picture moves fails. It sends FFh, the reset, to the MPU-401's command port, and the card puts the acknowledgement FEh at 330h with bit 7 of 331h 0, which Creative's guide says means a byte waits; the program waits instead for bit 7 to be 1 before it reads, so it never reads the acknowledgement, never sends 3Fh, and sends no MIDI: the outcomes that it enters UART mode and sends MIDI fail. UGM's card is not changed to suit it: it follows the guide (machines/sb16, claim follows-the-guide). The checks record the SHA-256 of the program's commands to 331h and of the MIDI bytes sent, by which a rerun on another host is compared. The seconds are the machine's own. Clocks: the 80486DX at 33 MHz; the I/O channel at 8.25 MHz, with the PC AT's channel cycles (machines/dos-pc). The cache is started by UGM's own option ROM (checks/dos-pc-rombios.ts, cacheStartRom), which rombios runs as its POST ends. The card's behaviour is checked against Creative's guide (machines/sb16, claim follows-the-guide), not against a card: no recording of a Sound Blaster 16 backs any of this, and the board's memory and DMA timing are no real board's.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Retrograde's PCSDEMO.EXE, built from the engine's revision 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2 for go32v2, run on FreeDOS 1.4 with CWSDPMI r7, with the engine's folder of assets",
+        "url": "checks/dos-pc-programs.ts",
+        "revision": "the files whose lengths and SHA-256s checks/dos-pc-programs.ts names, read from a person's own copy",
+        "licence": "its author's own; read from a person's own copy, never stored or distributed by UGM",
+        "origin": {
+          "kind": "not-stated",
+          "url": "checks/dos-pc-programs.ts"
+        }
+      },
+      "check": "dos-pc-sb16-retrograde-pcsdemo-assets",
+      "expect": {
+        "unit": "outcome",
+        "total": 4,
+        "passing": 1
+      }
     }
   ]
 }
