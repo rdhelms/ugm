@@ -5,7 +5,7 @@
     {
       "id": "follows-the-guide",
       "subject": "sound_blaster_16",
-      "statement": "On the compiled tier, the Sound Blaster 16 (sound_blaster_16, clocked at 33 MHz), driven through its slot as a program and the board's DMA controllers drive it, follows each of the 12 rules of Creative's Sound Blaster Series Hardware Programming Guide (1993) that checks/sb16.ts states and tests: its DSP resets to AAh and reads version 4.05 for E1h (2; 6); 41h and 42h set the sample rate, taken as at least 5,000 a second (6); Cxh and Bxh move 8-bit and 16-bit samples by DMA, single-cycle or auto-initialized, on the 8-bit channel or the 16-bit one, mono or stereo, the left sample first, and interrupt after each block, an 8-bit transfer's interrupt acknowledged at 22Eh and a 16-bit one's at 22Fh, D9h ending a 16-bit auto-initialized transfer (2; 3; 6); D5h and D6h pause and resume a 16-bit transfer, D0h not (6); with no 16-bit channel selected, 16-bit samples move as two bytes on the 8-bit channel (2); D1h and D3h change only what D8h reads (6); mixer registers 80h and 81h choose the interrupt and DMA channels, 82h shows which part interrupts (2); the CT1745's registers hold their defaults, map the CT1345's volumes onto the CT1745's, and are reset by register 00h (4); the MPU-401 in UART mode acknowledges FFh and 3Fh with FEh and an interrupt, and sends the bytes written to it only in UART mode (5); and the FM chip's status reads 06h, an OPL2's (Introduction; A). These rules are what the description takes from the guide, checked against the description, not against a card: no recording of a Sound Blaster 16 backs them. Not described: the card's YMF262 (its FM is described as a YM3812, an OPL2), the mixer's effect on the sounds, the DSP's FIFO and its MIDI commands, the CD-ROM interface and the Advanced Signal Processor.",
+      "statement": "On the compiled tier, the Sound Blaster 16 (sound_blaster_16, clocked at 33 MHz), driven through its slot as a program and the board's DMA controllers drive it, follows each of the 12 rules of Creative's Sound Blaster Series Hardware Programming Guide (1993) that checks/sb16.ts states and tests: its DSP resets to AAh and reads version 4.05 for E1h (2; 6); 41h and 42h set the sample rate, taken as at least 5,000 a second (6); Cxh and Bxh move 8-bit and 16-bit samples by DMA, single-cycle or auto-initialized, on the 8-bit channel or the 16-bit one, mono or stereo, the left sample first, and interrupt after each block, an 8-bit transfer's interrupt acknowledged at 22Eh and a 16-bit one's at 22Fh, D9h ending a 16-bit auto-initialized transfer (2; 3; 6); D5h and D6h pause and resume a 16-bit transfer, D0h not (6); with no 16-bit channel selected, 16-bit samples move as two bytes on the 8-bit channel (2); D1h and D3h change only what D8h reads (6); mixer registers 80h and 81h choose the interrupt and DMA channels, 82h shows which part interrupts (2); the CT1745's registers hold their defaults, map the CT1345's volumes onto the CT1745's, and are reset by register 00h (4); the MPU-401 acknowledges FFh (outside UART mode) and 3Fh with FEh and an interrupt, and sends the bytes written to it only in UART mode (5); and the FM chip's status reads 06h, an OPL2's (Introduction; A). These rules are what the description takes from the guide, checked against the description, not against a card: no recording of a Sound Blaster 16 backs them. Not described: the card's YMF262 (its FM is described as a YM3812, an OPL2), the mixer's effect on the sounds, the DSP's FIFO and its MIDI commands, the CD-ROM interface and the Advanced Signal Processor.",
       "evidence": "corpus",
       "source": {
         "name": "Creative's Sound Blaster Series Hardware Programming Guide (1993): its chapters on the DSP, the mixer chips and MIDI, its DSP commands and its I/O address maps, as checks/sb16.ts states its rules",
@@ -23,6 +23,29 @@
         "unit": "rule",
         "total": 12,
         "passing": 12
+      }
+    },
+    {
+      "id": "mpu401-follows-roland",
+      "subject": "mpu401_uart",
+      "statement": "On the compiled tier, the card's MPU-401 (mpu401_uart, in sound_blaster_16) follows each of the 3 rules of Roland's MPU-401 Technical Reference Manual (version 1.5A) that checks/sb16.ts states and tests: bit 7 (DSR) and bit 6 (DRR) of its status port are active low, so 331h reads bit 7 0 only while a byte waits at 330h (its host interface); a reset (FFh) sent in UART mode leaves UART mode and returns no acknowledgement (4.1, 5.3); and in UART mode no command but FFh is taken (5.3). DOSBox's and 86Box's MPU-401 (read as outside implementations only) agree on both the status port's polarity and the reset out of UART mode. These rules are checked against the description, not against an interface: no recording backs them.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Roland's MPU-401 Technical Reference Manual (version 1.5A): its host interface, ACK (4.1) and UART mode (5.3), as checks/sb16.ts states its rules",
+        "url": "checks/sb16.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Roland's MPU-401 Technical Reference Manual (version 1.5A, 1985), as shot.org's mirror holds a scan of it (MPU-401 technical reference manual.pdf, SHA-256 b576ec08d64c07dc6be93013efb9b5925432c573d6bd75223cfad47c99c68510)",
+          "url": "https://www.shot.org/mirrors/misc/mindcandydvd.com/pub/drivers/Roland/MPU-401%20technical%20reference%20manual.pdf"
+        }
+      },
+      "check": "sb16-mpu401-roland",
+      "expect": {
+        "unit": "rule",
+        "total": 3,
+        "passing": 3
       }
     },
     {

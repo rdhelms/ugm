@@ -27,11 +27,18 @@
 //                                     is IRQ 10, and with 81h 28h 8-bit transfers ask on channel 3
 //   the CT1745 (4)                    30h reads C0h and 22h CCh at power-on; 22h FFh sets 30h and 31h to F8h; 3Ch,
 //                                     3Dh, 3Eh and 44h read 1Fh, 15h, 0Bh and 80h; a write to 00h restores them all
-//   the MPU-401 in UART mode (5)      331h reads bit 7 1 (nothing to read) and bit 6 0; FFh puts FEh at 330h, with bit
-//                                     7 0, interrupt 5 and bit 2 of register 82h until 330h is read; 3Fh too; in UART
-//                                     mode a byte written to 330h is sent, outside it it is not
+//   the MPU-401 in UART mode (5)      FFh (outside UART mode) puts FEh at 330h, with interrupt 5 and bit 2 of register
+//                                     82h until 330h is read; 3Fh too; in UART mode a byte written to 330h is sent,
+//                                     outside it it is not
 //   the FM chip's status (Introduction; A) 388h, 228h and 220h read 06h, an OPL2's status (machines/sb16: the YMF262
 //                                     is not described)
+//
+// Roland's MPU-401 Technical Reference Manual (version 1.5A, 1985; mpuRoland), whose interface the card's MPU-401 has:
+//   the status port (host interface)  bit 7 (DSR) and bit 6 (DRR) are active low: 331h reads bit 7 1 with nothing to
+//                                     read and 0 while a byte waits, and bit 6 0 (the interface takes a byte)
+//   no acknowledgement out of UART mode (4.1, 5.3)  FFh sent in UART mode leaves it and puts nothing at 330h; a byte
+//                                     written to 330h then is not sent
+//   UART mode takes only FFh (5.3)    in UART mode, 3Fh at 331h puts nothing at 330h
 //
 // The IBM Game Control Adapter's technical reference (in IBM's Options and Adapters Technical Reference; gameIbm):
 //   the one-shots (Interface)         a write to 201h starts them: bits 3..0 read 1, and bits 0 and 1 (joystick A's
@@ -278,7 +285,6 @@ const GUIDE: Rule[] = [
   ['the MPU-401 in UART mode', (c) => {
     const bad: string[] = [];
     const status = () => c.inp(0x331) ?? -1;
-    if ((status() & 0xC0) !== 0x80) bad.push(`at power-on 331h reads ${hex(status())}`);
     const sent: number[] = [];
     const write = (v: number) => {
       c.s.setInput('addr', 0x330n);
@@ -313,6 +319,50 @@ const GUIDE: Rule[] = [
 
 // The ticks of a one-shot at r ohms: 24.2 us + 0.011 us x r.
 const shot = (r: number): number => CLOCK * (24.2 + 0.011 * r) / 1e6;
+
+// Sends a byte to the MPU-401's data port and gives the bytes it sent as MIDI.
+function mpuWrite(c: Card, v: number): number[] {
+  const sent: number[] = [];
+  c.s.setInput('addr', 0x330n);
+  c.s.setInput('data', BigInt(v));
+  c.s.setInput('iow', 1n);
+  for (let t = 0; t < 5; t++) {
+    if (t === 2) c.s.setInput('iow', 0n);
+    c.s.run(1);
+    if (c.sig('midi_sent') === 1) sent.push(c.sig('midi'));
+  }
+  return sent;
+}
+
+const MPU_ROLAND: Rule[] = [
+  ['the status port', (c) => {
+    const bad: string[] = [];
+    const status = () => c.inp(0x331) ?? -1;
+    if ((status() & 0xC0) !== 0x80) bad.push(`with nothing to read 331h reads ${hex(status())}`);
+    c.out(0x331, 0xFF);
+    if ((status() & 0xC0) !== 0x00) bad.push(`with FEh waiting 331h reads ${hex(status())}`);
+    c.inp(0x330);
+    if ((status() & 0xC0) !== 0x80) bad.push(`after the read 331h reads ${hex(status())}`);
+    return bad.join('; ');
+  }],
+  ['no acknowledgement out of UART mode', (c) => {
+    const bad: string[] = [];
+    c.out(0x331, 0x3F);
+    c.inp(0x330);
+    if (mpuWrite(c, 0x90).length !== 1) bad.push('in UART mode a byte was not sent');
+    c.out(0x331, 0xFF);
+    if (((c.inp(0x331) ?? 0) & 0x80) === 0 || c.sig('irq') !== 0) bad.push('FFh in UART mode put a byte at 330h');
+    if (mpuWrite(c, 0x90).length !== 0) bad.push('after FFh a byte was still sent: UART mode was not left');
+    return bad.join('; ');
+  }],
+  ['UART mode takes only FFh', (c) => {
+    c.out(0x331, 0x3F);
+    c.inp(0x330);
+    c.out(0x331, 0x3F);
+    const v = c.inp(0x331) ?? 0;
+    return (v & 0x80) === 0 ? '3Fh in UART mode put a byte at 330h' : (mpuWrite(c, 0x80).length === 1 ? '' : 'UART mode was left');
+  }],
+];
 
 const GAME_PORT: Rule[] = [
   ['the one-shots', (c) => {
@@ -368,3 +418,4 @@ function rulesCheck(id: string, rules: Rule[]): Check {
 
 export const sb16Guide = rulesCheck('sb16-guide', GUIDE);
 export const sb16GamePort = rulesCheck('sb16-game-port', GAME_PORT);
+export const sb16MpuRoland = rulesCheck('sb16-mpu401-roland', MPU_ROLAND);

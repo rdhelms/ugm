@@ -63,7 +63,7 @@ import { cga86box } from './cga-86box.ts';
 import { ega86box } from './ega-86box.ts';
 import { vga86box } from './vga-86box.ts';
 import { vgaClGd5422 } from './vga-cl-gd5422.ts';
-import { sb16GamePort, sb16Guide } from './sb16.ts';
+import { sb16GamePort, sb16Guide, sb16MpuRoland } from './sb16.ts';
 import { agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2 } from './agi-sierra.ts';
 export const CHECKS: Check[] = [
   sn76489Mame,
@@ -82,6 +82,7 @@ export const CHECKS: Check[] = [
   vgaClGd5422,
   sb16Guide,
   sb16GamePort,
+  sb16MpuRoland,
   agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2,
   mos6502SingleStep, mos6502IsaSingleStep, mos6502Link, nes6502SingleStep,
   accuracyCoin,
