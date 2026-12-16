@@ -23,6 +23,7 @@ import { cmos, ROMBIOS, ROMBIOS_SHA256, startPc, ticksPerSecond } from './dos-pc
 import { freedosBootDisk, hardDisk } from './dos-pc-freedos.ts';
 import { cwsdpmi } from './dos-pc-cwsdpmi.ts';
 import { machineDescription } from './tiers.ts';
+import type { Session } from '../src/host.ts';
 
 export const RUN_SECONDS = 30;
 // The seconds at which the picture is sampled for whether it moves: every second from 20 to 30.
@@ -32,7 +33,7 @@ export const CHECKPOINTS = [10, ...MOVING];
 // A program: its check's id, the PC's root it runs on, the file, the video mode it sets (a mode of INT 10h AH = 00h),
 // its picture's size where that is judged (width and height), and the files put on the disk beside it, each at its
 // path there (none: the program alone).
-export type DosProgram = { id: string; root: string; file: OwnFile; mode: number; size?: [number, number]; beside: { path: string; file: OwnFile }[] };
+export type DosProgram = { id: string; root: string; file: OwnFile; mode: number; size?: [number, number]; beside: { path: string; file: OwnFile }[]; sound?: Sound };
 
 // Retrograde's demos (a FreePascal engine for DOS and Linux), built unmodified from its revision
 // 5f554f3a5ad85debef0eab63576502138f6e3ac6 by FreePascal 3.2.2's compiler for go32v2, made so:
@@ -100,12 +101,89 @@ const ON_SVGA: Record<string, { mode: number; size: [number, number] } | undefin
   'retrograde-svga2d': { mode: 0x5F, size: [640, 480] },
 };
 
+// The demos that play sound, on the PCs with a Sound Blaster 16 (machines/dos-pc, dos_pc_486_sb16 and
+// dos_pc_486_svga_sb16; their ids begin "sb16-" and "svga-sb16-"), with the engine's assets beside them, its sounds
+// being among them: SVGA2D, which asks for the SB16 (its sound mode smSB16) and plays a WAV file as its ball bounces,
+// and PCSDEMO, which plays the PC speaker and MIDI files through the MPU-401 at 330h. PCSDEMO is built as the others
+// are, by the same compiler on the same day (PCSDEMO.EXE, below).
+const PCSDEMO: OwnFile = { name: 'PCSDEMO.EXE', bytes: 400427, sha256: 'c4befaf8cbbb33146fb3ac16b0a8dde0959adc7f4cd5ecc2232eb8f38306f32c' };
+const SOUND_DEMOS: { id: string; file: OwnFile; mode: number; sound: Sound; svga?: { mode: number; size: [number, number] } }[] = [
+  { id: 'retrograde-svga2d', file: DEMOS.find((d) => d.id === 'retrograde-svga2d')!.file, mode: 0x13, sound: 'sb16', svga: ON_SVGA['retrograde-svga2d'] },
+  { id: 'retrograde-pcsdemo', file: PCSDEMO, mode: 0x03, sound: 'mpu' },
+];
+
 export const PROGRAMS: DosProgram[] = [
   ...DEMOS.map((d) => ({ ...d, root: 'dos_pc_486', beside: [] })),
   ...DEMOS.map((d) => ({ ...d, root: 'dos_pc_486', id: `${d.id}-assets`, beside: ASSETS })),
   ...DEMOS.map((d) => ({ ...d, ...ON_SVGA[d.id], root: 'dos_pc_486_svga', id: `svga-${d.id}`, beside: [] })),
   ...DEMOS.map((d) => ({ ...d, ...ON_SVGA[d.id], root: 'dos_pc_486_svga', id: `svga-${d.id}-assets`, beside: ASSETS })),
+  ...SOUND_DEMOS.map((d) => ({ id: `sb16-${d.id}-assets`, file: d.file, mode: d.mode, sound: d.sound, root: 'dos_pc_486_sb16', beside: ASSETS })),
+  ...SOUND_DEMOS.filter((d) => d.svga).map((d) => ({ id: `svga-sb16-${d.id}-assets`, file: d.file, ...d.svga!, sound: d.sound, root: 'dos_pc_486_svga_sb16', beside: ASSETS })),
 ];
+
+// The sound of a program on a PC with a Sound Blaster 16 (machines/sb16), whose BLASTER setting AUTOEXEC.BAT sets as
+// the guide gives it (BLASTER, below) before it runs the program, and what is judged of it (each an outcome):
+//   sb16   it finds the DSP 4.xx      the program reset the DSP and read AAh, and then read 04h and 05h, the version
+//                                    that E1h gives
+//          it starts 16-bit auto-init DMA   it sent a command Bxh with bit 2 set (auto-initialize) and bit 3 clear
+//                                    (output), and words moved on DMA channel 5 in every second from 20 to 30
+//          its sound is produced and changes   the DSP's samples (`voice`) from 20 to 30 seconds are not all one value
+//   mpu    it enters UART mode        the program sent 3Fh to the MPU-401's command port (331h)
+//          it sends MIDI              the MPU-401 sent MIDI bytes in every second from 20 to 30
+// Each outcome's checkpoints are SHA-256s: of the bytes that the program read from the DSP (at 30), of the DSP's
+// commands and their bytes (at 30), of the words or bytes moved by DMA in each second t from 20 to 30 (at t), of the
+// DSP's two channels' samples in each second t (at t: left and right, each a 16-bit two's complement number,
+// little-endian), and of the MIDI bytes sent (at 30). These judge what the program asks of the card and that sound comes
+// out: not that it sounds as on a real card, against which none of it is checked.
+export type Sound = 'sb16' | 'mpu';
+export const BLASTER = 'A220 I5 D1 H5 P330';
+// The commands that the DSP takes with data bytes, and how many (machines/soundblaster, sb_dsp).
+const OPERANDS = (c: number): number => (c === 0x10 || c === 0x40 || c === 0xE0 ? 1 : c === 0x14 || c === 0x48 || c === 0x41 || c === 0x42 ? 2 : (c >> 4) === 0xB || (c >> 4) === 0xC ? 3 : 0);
+
+// What a run taps of the card: its signals' rises, each with the value it carried.
+type Tapped = { reads: number[]; written: number[]; dma: { at: number; word: boolean; v: number }[]; mpuCommands: number[]; midi: { at: number; v: number }[] };
+
+function tapCard(s: Session, clock: number): { signals: string[]; visit: (tick: number) => void; got: Tapped } {
+  const m = s.machine;
+  const got: Tapped = { reads: [], written: [], dma: [], mpuCommands: [], midi: [] };
+  const signals = ['blaster.dsp.rd', 'blaster.dsp.wr', 'blaster.dsp.dma_wr', 'blaster.mpu.wr', 'blaster.midi_sent'];
+  const last = new Map<string, number>();
+  const n = (p: string): number => Number(m.signal(p));
+  const rose = (p: string, tick: number): boolean => {
+    if (n(p) !== 1) return false;
+    const r = last.get(p) !== tick - 1;
+    last.set(p, tick);
+    return r;
+  };
+  const visit = (tick: number): void => {
+    if (rose('blaster.dsp.rd', tick) && n('blaster.dsp.a') === 0xA) got.reads.push(n('blaster.dsp.dout'));
+    if (rose('blaster.dsp.wr', tick) && n('blaster.dsp.a') === 0xC) got.written.push(n('blaster.dsp.din'));
+    if (rose('blaster.dsp.dma_wr', tick)) {
+      const word = n('blaster.dsp.hdack') === 1;
+      got.dma.push({ at: tick / clock, word, v: word ? n('blaster.dsp.din16') : n('blaster.dsp.din') });
+    }
+    if (rose('blaster.mpu.wr', tick) && n('blaster.mpu.a') === 1) got.mpuCommands.push(n('blaster.mpu.din'));
+    if (rose('blaster.midi_sent', tick)) got.midi.push({ at: tick / clock, v: n('blaster.midi') });
+  };
+  return { signals, visit, got };
+}
+
+// The DSP's commands among the bytes written to it, each with its data bytes.
+function dspCommands(bytes: number[]): number[][] {
+  const out: number[][] = [];
+  for (let i = 0; i < bytes.length;) {
+    const k = OPERANDS(bytes[i]);
+    out.push(bytes.slice(i, i + 1 + k));
+    i += 1 + k;
+  }
+  return out;
+}
+
+const bytesOf = (xs: number[], size: 1 | 2): Uint8Array => {
+  const b = new Uint8Array(xs.length * size);
+  xs.forEach((x, i) => { b[i * size] = x & 0xFF; if (size === 2) b[i * size + 1] = (x >> 8) & 0xFF; });
+  return b;
+};
 
 function programCheck(p: DosProgram): Check {
   return {
@@ -119,7 +197,7 @@ function programCheck(p: DosProgram): Check {
         return bytes;
       };
       const beside = await Promise.all(p.beside.map(async (b) => ({ path: b.path, bytes: await read(b.file) })));
-      const disk = hardDisk(await freedosBootDisk(env), `${p.file.name.replace(/\.EXE$/, '')}\n`,
+      const disk = hardDisk(await freedosBootDisk(env), `${p.sound ? `SET BLASTER=${BLASTER}\n` : ''}${p.file.name.replace(/\.EXE$/, '')}\n`,
         [{ path: 'CWSDPMI.EXE', bytes: await cwsdpmi(env) }, { path: p.file.name, bytes: await read(p.file) }, ...beside]);
       const rom = await env.fetch(ROMBIOS);
       if (sha256(rom) !== ROMBIOS_SHA256) throw new Error('rombios: the file fetched is not the one this check was written for');
@@ -131,14 +209,25 @@ function programCheck(p: DosProgram): Check {
       const clock = ticksPerSecond(s);
       const checkpoints: Checkpoint[] = [];
       const sizes: string[] = [];
+      const tap = p.sound ? tapCard(s, clock) : null;
+      // The DSP's samples (left and right) in each second t from 20 to 30, at t.
+      const voice = new Map<number, number[]>();
       let at = 0;
       for (const t of CHECKPOINTS) {
         let frame: Uint8Array | null = null;
         let size = 'no frame';
         while (at < t * clock) {
           const n = Math.min(clock / 4, t * clock - at);
-          const f = s.run(n).frames.at(-1);
+          const out = s.run(n, tap ? { taps: tap } : {});
+          const f = out.frames.at(-1);
           if (f) { frame = f.rgba; size = `${f.width} x ${f.height}`; }
+          const v = out.audio.find((a) => a.name === 'voice');
+          const second = Math.ceil((at + n) / clock);
+          if (v && second > MOVING[0]) {
+            const into = voice.get(second) ?? [];
+            for (let i = 0; i < v.channels[0].length; i++) into.push(v.channels[0][i], v.channels[1][i]);
+            voice.set(second, into);
+          }
           at += n;
         }
         checkpoints.push({ at: t, hash: frame ? sha256(frame) : '' });
@@ -154,10 +243,42 @@ function programCheck(p: DosProgram): Check {
           item('its video mode', mode === p.mode, `the video mode is ${hex(mode)}, not ${hex(p.mode)}`),
           item('its picture moves', moving.every((c) => c.hash !== '') && new Set(moving.map((c) => c.hash)).size > 1, 'every frame from 20 to 30 seconds is the same'),
           ...(p.size ? [item('its picture size', sizes.every((z) => z === size), `the frames from 20 to 30 seconds are ${[...new Set(sizes)].join(', ')}, not ${size}`)] : []),
+          ...(tap ? soundItems(p.sound!, tap.got, voice) : []),
         ],
       };
     },
   };
+}
+
+// The outcomes of a program's sound (Sound, above).
+function soundItems(sound: Sound, got: Tapped, voice: Map<number, number[]>): ItemResult[] {
+  const seconds = MOVING.slice(1);
+  const item = (id: string, ok: boolean, why: string, checkpoints: Checkpoint[]): ItemResult => ({ id, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [why], checkpoints });
+  const hex = (n: number): string => `${n.toString(16).toUpperCase().padStart(2, '0')}h`;
+  if (sound === 'mpu') {
+    const sent = seconds.map((t) => got.midi.filter((x) => x.at > t - 1 && x.at <= t).length);
+    return [
+      item('it enters UART mode', got.mpuCommands.includes(0x3F), `its commands to 331h were ${got.mpuCommands.map(hex).join(', ') || 'none'}`, [{ at: 30, hash: sha256(bytesOf(got.mpuCommands, 1)) }]),
+      item('it sends MIDI', sent.every((k) => k > 0), `MIDI bytes sent in the seconds to 21-30: ${sent.join(', ')}`, [{ at: 30, hash: sha256(bytesOf(got.midi.map((x) => x.v), 1)) }]),
+    ];
+  }
+  const reads = got.reads.map(hex).join(' ');
+  const reset = got.reads.indexOf(0xAA);
+  const found = reset >= 0 && got.reads.slice(reset + 1).some((x, k, after) => x === 0x04 && after[k + 1] === 0x05);
+  const commands = dspCommands(got.written);
+  const autoOut = commands.some((c) => (c[0] >> 4) === 0xB && (c[0] & 0x0C) === 0x04);
+  const words = seconds.map((t) => got.dma.filter((x) => x.word && x.at > t - 1 && x.at <= t));
+  const dmaPoints = seconds.map((t, i) => ({ at: t, hash: sha256(bytesOf(words[i].map((x) => x.v), 2)) }));
+  const samples = seconds.map((t) => voice.get(t) ?? []);
+  const all = samples.flat();
+  return [
+    item('it finds the DSP 4.xx', found, `it read ${reads || 'nothing'} from the DSP`, [{ at: 30, hash: sha256(bytesOf(got.reads, 1)) }]),
+    item('it starts 16-bit auto-init DMA', autoOut && words.every((w) => w.length > 0),
+      `its commands: ${commands.slice(0, 12).map((c) => c.map(hex).join(' ')).join(', ')}; words on channel 5 in the seconds to 21-30: ${words.map((w) => w.length).join(', ')}`,
+      [{ at: 30, hash: sha256(bytesOf(got.written, 1)) }, ...dmaPoints]),
+    item('its sound is produced and changes', all.length > 0 && new Set(all).size > 1, `the DSP's ${all.length} samples from 20 to 30 seconds are ${all.length ? 'all one value' : 'none'}`,
+      seconds.map((t, i) => ({ at: t, hash: sha256(bytesOf(samples[i], 2)) }))),
+  ];
 }
 
 export const DOS_PROGRAM_CHECKS: Check[] = PROGRAMS.map(programCheck);

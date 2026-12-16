@@ -582,3 +582,78 @@ component dos_pc_486 = dos_pc(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 = 6, C
 // The PC with an 80486DX whose video card is a Cirrus Logic CL-GD5422 with 1 MiB of display memory (machines/vga,
 // CL_GD5422): the same board and cards otherwise.
 component dos_pc_486_svga = dos_pc(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 = 6, CYCLE16 = 3, CL_GD5422 = 1);
+
+// The PC of dos_pc with a Sound Blaster 16 (machines/sb16) in one more slot, and a joystick on that card's port: the
+// same board and cards otherwise, with the same parameters. Its sounds are the speaker's, the DSP's two channels
+// (`voice`) and the FM chip's (`fm`), each its own (machines/sb16 says why); the joystick is joystick A of the card's
+// port (`joystick`: bit 0 up, 1 down, 2 left, 3 right, 4 and 5 its buttons). The card's interrupt and DMA requests
+// are the card's (its mixer selects them: IRQ 5, DMA channels 1 and 5 at power-on), on the board's I/O channel; its
+// DMA transfers are the board's DMA controllers' (the second's channels 5-7 move words).
+component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 3, CYCLE16: u4 = 3, CL_GD5422: u1 = 0) {
+  in keys: u84;
+  in joystick: u6;
+  inst board: at_board(GEN = GEN, CLOCK = CLOCK, BCLK = BCLK, CYCLE8 = CYCLE8, CYCLE16 = CYCLE16, SPAN = SPAN);
+  inst card: vga(CLOCK = CLOCK, CL_GD5422 = CL_GD5422);
+  inst disk_card: at_ata_card;
+  inst rom_card: at_rom_card;
+  inst blaster: sound_blaster_16(CLOCK = CLOCK);
+
+  // The ticks of one of the speaker's samples, and of the DSP's, at about 44.1 kHz.
+  const SPAN: u16 = (CLOCK / 44100)[15:0];
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = card.screen, width = 640, height = 480, frame = card.frame, shown_width = card.columns,
+    shown_height = card.rows, pixel_shape = [card.across, card.down]);
+  host audio speaker(samples = CLOCK, seconds = SPAN, strobe = board.sample, channels = [board.level]);
+  host audio voice(samples = CLOCK, seconds = SPAN, strobe = blaster.dsp_sample, channels = [blaster.left, blaster.right]);
+  host audio fm(samples = 4772727, seconds = 96, strobe = blaster.fm_sample, channels = [blaster.fm_level]);
+  host media bios(memory = board.bios);
+  host media cmos(memory = board.rtc.ram);
+  host media video_bios(memory = card.rom);
+  host media option_rom(memory = rom_card.rom, length = rom_card.size, optional = 1);
+  host media drive_a(memory = board.fdc.disk0, optional = 1);
+  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
+  host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
+  host places keyboard83(input = keys, usages = xt_board.PLACES);
+  host places enhanced(input = keys, usages = xt_board.ENHANCED);
+  host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
+  host pad stick(input = joystick, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
+
+  comb {
+    board.keys = keys;
+    card.addr = board.isa_addr;
+    card.data = board.isa_data[7:0];
+    card.ior = board.isa_ior;
+    card.iow = board.isa_iow;
+    card.memr = board.isa_memr;
+    card.memw = board.isa_memw;
+    disk_card.addr = board.isa_addr;
+    disk_card.data = board.isa_data;
+    disk_card.ior = board.isa_ior;
+    disk_card.iow = board.isa_iow;
+    rom_card.addr = board.isa_addr;
+    rom_card.memr = board.isa_memr;
+    blaster.addr = board.isa_addr;
+    blaster.data = board.isa_data;
+    blaster.ior = board.isa_ior;
+    blaster.iow = board.isa_iow;
+    blaster.dack = board.isa_dack;
+    blaster.dma_ior = board.isa_dma_ior;
+    blaster.dma_iow = board.isa_dma_iow;
+    blaster.stick = joystick;
+    board.card_hit = card.hit || disk_card.hit || rom_card.hit || blaster.hit;
+    board.card_dout = blaster.acked == 1 ? blaster.dout : (card.hit == 1 ? zext(card.dout, 16) : (rom_card.hit == 1 ? zext(rom_card.dout, 16) :
+      (blaster.hit == 1 ? blaster.dout : disk_card.dout)));
+    board.card_io16 = disk_card.io16;
+    board.card_mem16 = 0;
+    board.card_irq = cat(1'b0, disk_card.irq, 14'h0000) | blaster.irq;
+    board.card_drq = blaster.drq;
+  }
+}
+
+// The PC with an 80486DX and a Sound Blaster 16 (dos_pc_486's parameters), and with the CL-GD5422 too
+// (dos_pc_486_svga's).
+component dos_pc_486_sb16 = dos_pc_sb16(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 = 6, CYCLE16 = 3);
+component dos_pc_486_svga_sb16 = dos_pc_sb16(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 = 6, CYCLE16 = 3, CL_GD5422 = 1);

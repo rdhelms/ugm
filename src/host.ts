@@ -164,8 +164,11 @@ export class Session {
     return this.machine.signalValue(i);
   }
 
-  // Runs `ticks` ticks, or, with untilFrame, stops after the first tick that produced a video frame.
-  run(ticks: number, options: { untilFrame?: boolean } = {}): RunOutput {
+  // Runs `ticks` ticks, or, with untilFrame, stops after the first tick that produced a video frame. With `taps`, in
+  // each tick in which one of the signals `taps.signals` (paths) is 1, after the tick's frames and samples are taken
+  // and before it is clocked, `taps.visit` is called with the tick's number (this session's count) and may read any
+  // signal: a way for a check to watch what happens inside a machine, which never changes the machine's run.
+  run(ticks: number, options: { untilFrame?: boolean; taps?: { signals: string[]; visit: (tick: number) => void } } = {}): RunOutput {
     const m = this.machine;
     const h = this.design.host;
     const frames: VideoFrame[] = [];
@@ -189,9 +192,11 @@ export class Session {
         if (m.signalNumber(a.strobe) !== 1) continue;
         for (const c of a.channels) c.out.push((m.signalNumber(c.slot) << c.shift) >> c.shift);
       }
+      if (taps) for (const t of taps.slots) if (m.signalNumber(t) === 1) { taps.visit(start + n); break; }
       return options.untilFrame === true && frames.length > 0;
     };
-    const ran = m.run(ticks, this.watch, visit, this.reads);
+    const taps = options.taps && { slots: options.taps.signals.map((p) => m.signalSlot(p)), visit: options.taps.visit };
+    const ran = taps ? m.run(ticks, [...new Set([...this.watch, ...taps.slots])], visit) : m.run(ticks, this.watch, visit, this.reads);
     this.ticks += ran;
     return {
       ticks: ran,

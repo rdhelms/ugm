@@ -1,0 +1,75 @@
+{
+  "machine": "sb16",
+  "original": false,
+  "claims": [
+    {
+      "id": "follows-the-guide",
+      "subject": "sound_blaster_16",
+      "statement": "On the compiled tier, the Sound Blaster 16 (sound_blaster_16, clocked at 33 MHz), driven through its slot as a program and the board's DMA controllers drive it, follows each of the 12 rules of Creative's Sound Blaster Series Hardware Programming Guide (1993) that checks/sb16.ts states and tests: its DSP resets to AAh and reads version 4.05 for E1h (2; 6); 41h and 42h set the sample rate, taken as at least 5,000 a second (6); Cxh and Bxh move 8-bit and 16-bit samples by DMA, single-cycle or auto-initialized, on the 8-bit channel or the 16-bit one, mono or stereo, the left sample first, and interrupt after each block, an 8-bit transfer's interrupt acknowledged at 22Eh and a 16-bit one's at 22Fh, D9h ending a 16-bit auto-initialized transfer (2; 3; 6); D5h and D6h pause and resume a 16-bit transfer, D0h not (6); with no 16-bit channel selected, 16-bit samples move as two bytes on the 8-bit channel (2); D1h and D3h change only what D8h reads (6); mixer registers 80h and 81h choose the interrupt and DMA channels, 82h shows which part interrupts (2); the CT1745's registers hold their defaults, map the CT1345's volumes onto the CT1745's, and are reset by register 00h (4); the MPU-401 in UART mode acknowledges FFh and 3Fh with FEh and an interrupt, and sends the bytes written to it only in UART mode (5); and the FM chip's status reads 06h, an OPL2's (Introduction; A). These rules are what the description takes from the guide, checked against the description, not against a card: no recording of a Sound Blaster 16 backs them. Not described: the card's YMF262 (its FM is described as a YM3812, an OPL2), the mixer's effect on the sounds, the DSP's FIFO and its MIDI commands, the CD-ROM interface and the Advanced Signal Processor.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Creative's Sound Blaster Series Hardware Programming Guide (1993): its chapters on the DSP, the mixer chips and MIDI, its DSP commands and its I/O address maps, as checks/sb16.ts states its rules",
+        "url": "checks/sb16.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Creative Technology's Sound Blaster Series Hardware Programming Guide (1993), as MIT's course 6.1810 holds a copy (SoundBlaster.pdf, SHA-256 5df7493038454abb42bafb58e5db13a9ec4c659a8e4e117e10578369e20a1280)",
+          "url": "https://pdos.csail.mit.edu/6.1810/2004/readings/hardware/SoundBlaster.pdf"
+        }
+      },
+      "check": "sb16-guide",
+      "expect": {
+        "unit": "rule",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "game-port-follows-ibm",
+      "subject": "game_port",
+      "statement": "On the compiled tier, the card's joystick port (game_port, clocked at 33 MHz) follows each of the 3 rules of IBM's technical reference of its Game Control Adapter that checks/sb16.ts states and tests: a write to 201h starts the four one-shots, and each of joystick A's axes reads 1 for 24.2 us + 0.011 us x r, r its resistance (0, 50 or 100 kilohms as the description's stick stands at an end or the centre); its buttons read 1 open and 0 pressed; and the axes of joystick B, which is not attached, stay 1. These rules are checked against the description, not against an adapter: no recording backs them.",
+      "evidence": "corpus",
+      "source": {
+        "name": "IBM's Game Control Adapter technical reference (IBM Personal Computer Options and Adapters Technical Reference), as checks/sb16.ts states its rules",
+        "url": "checks/sb16.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "IBM's technical reference of the Game Control Adapter, as minuszerodegrees.net's mirror holds a scan of it (OA - IBM Game Control Adapter.pdf, SHA-256 5038fe745f6514832cac4611c0d42042ffc3e4b6749b0c7286bc1275f8f82e19)",
+          "url": "https://shot.org/mirrors/www.minuszerodegrees.net/oa/OA%20-%20IBM%20Game%20Control%20Adapter.pdf"
+        }
+      },
+      "check": "sb16-game-port",
+      "expect": {
+        "unit": "rule",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "sound_blaster_16",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sound_blaster_16 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sound_blaster_16 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sound_blaster_16). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sb16-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

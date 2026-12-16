@@ -51,11 +51,11 @@ const RUN_SECONDS = 5;
 // The roots whose processor is an 80486, on which the PC starts the processor's cache as a 486's power-on self-test
 // does: UGM's own option ROM (cacheStartRom()) is in the board's ROM socket (machines/dos-pc, at_rom_card). rombios
 // does not start the cache itself.
-export const CACHE_STARTED = new Set(['dos_pc_486', 'dos_pc_486_svga']);
+export const CACHE_STARTED = new Set(['dos_pc_486', 'dos_pc_486_svga', 'dos_pc_486_sb16', 'dos_pc_486_svga_sb16']);
 
 // The roots whose video card is the Cirrus Logic CL-GD5422 (machines/vga, CL_GD5422), whose ROM is UGM's VGA BIOS for
 // it, with the VESA BIOS Extension (checks/egabios.ts, svgaBios); every other root's is UGM's VGA BIOS (vgaBios).
-export const SVGA_ROOTS = new Set(['dos_pc_486_svga']);
+export const SVGA_ROOTS = new Set(['dos_pc_486_svga', 'dos_pc_486_svga_sb16']);
 
 // UGM's own option ROM for the PC with an 80486 (2 KiB, at C8000h), which starts the processor's cache as a 486 BIOS's
 // power-on self-test does. rombios runs it as its POST ends, just before INT 19h (its rom_scan of C8000h-DFFFFh). Its

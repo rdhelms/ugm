@@ -1,0 +1,36 @@
+{
+  "machine": "sb16",
+  "name": "Sound Blaster 16",
+  "summary": "Creative's 16-bit sound card of 1992: the Sound Blaster's digital sound processor grown to 16-bit and stereo samples by DMA, a mixer that also chooses the card's interrupt and DMA channels, an MPU-401 MIDI port in UART mode, and a joystick port. Its FM chip is described as the OPL2 it is compatible with: its OPL3 is not described yet.",
+  "partOf": [
+    "PC compatibles"
+  ],
+  "parts": {
+    "sound_blaster_16": {
+      "name": "Sound Blaster 16",
+      "about": "The digital sound processor (version 4.05) at 226h-22Fh, the FM chip at 228h and 388h, the CT1745 mixer at 224h, the MPU-401 at 330h and the joystick port at 201h, on interrupt 5 and DMA channels 1 and 5 until its mixer chooses others.",
+      "members": {
+        "dsp": "Digital sound processor",
+        "opl": "FM chip (as a YM3812)",
+        "mixer": "Mixer",
+        "mpu": "MPU-401 MIDI port",
+        "joy": "Joystick port"
+      }
+    },
+    "ct1745": {
+      "name": "CT1745 mixer",
+      "about": "The volumes, gains, tone and switches of the card's sources, kept and read back, and the registers that choose the card's interrupt and DMA channels and show which of its parts interrupts.",
+      "members": {
+        "r": "Registers"
+      }
+    },
+    "mpu401_uart": {
+      "name": "MPU-401 MIDI port",
+      "about": "Roland's MIDI interface as the card has it, in UART mode only: it acknowledges its reset and UART commands, and sends the bytes written to it."
+    },
+    "game_port": {
+      "name": "Joystick port",
+      "about": "IBM's game control adapter: four one-shot timers that a joystick's resistances time, and four buttons, read at port 201h."
+    }
+  }
+}
