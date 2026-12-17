@@ -98,7 +98,8 @@ component dmg_ppu(COLOR: u1 = 0) {
   // The processor's writes to the registers wait in a queue (stage k: written k dots ago). A write reaches the
   // register as the processor reads it at stage REGISTER_LATENCY, and the register as drawing reads it (v_lcdc ...
   // v_wx) at the stage that LATENCY_DMG or LATENCY_CGB gives for it: LCDC, SCY, SCX, BGP, OBP0, OBP1, WY, WX. On the
-  // DMG, at the stage before: a palette gives its old value ORed with the new one (as m3_bgp_change shows), and LCDC's
+  // DMG, at the stage before: a palette gives its old value ORed with the new one (as m3_bgp_change shows), except that
+  // BGP gives the new value alone to the line's first drawn pixel (as AGE's m3-bg-bgp shows), and LCDC's
   // bits 7..2 take the new value except that bit 5 takes a 0 there but a 1 only at the stage, while bit 1 takes a 0
   // when the pipeline is at position 0 or an object is being fetched (which ends that fetch). The latencies are fitted
   // to the Mealybug Tearoom Tests that write each register during mode 3: on the DMG, m3_bgp_change (palettes),
@@ -120,6 +121,8 @@ component dmg_ppu(COLOR: u1 = 0) {
   reg v_wy: u8;
   reg v_wx: u8;
   reg wx_changed: u1; // DMG: WX reached drawing in the previous dot
+  reg bgp_before: u1; // DMG: a write of the value bgp_written to BGP is at the stage before its latency in this dot
+  reg bgp_written: u8;
   // The OAM corruption bug acts on row dot / 4 + OAM_BUG_ROW, in the dot of the processor's write. The Pan Docs do
   // not give this alignment: it is fitted to blargg's oam_bug tests 4-scanline_timing and 5-timing_bug (in
   // checks/game-boy-test-roms.ts), which pass with 1 and fail with 0 and with -1.
@@ -547,6 +550,7 @@ component dmg_ppu(COLOR: u1 = 0) {
   // queue waits one dot more.
   proc apply_writes() {
     wx_changed = 0;
+    bgp_before = 0;
     tile_sel_glitch = 0;
     for k: u4 in 0..8 {
       let i: u3 = k[2:0];
@@ -589,7 +593,11 @@ component dmg_ppu(COLOR: u1 = 0) {
               }
               v_lcdc = early;
             }
-            3 => { v_bgp = v_bgp | d; }
+            3 => {
+              v_bgp = v_bgp | d;
+              bgp_before = 1;
+              bgp_written = d;
+            }
             4 => { v_obp0 = v_obp0 | d; }
             5 => { v_obp1 = v_obp1 | d; }
             _ => { }
@@ -1327,7 +1335,8 @@ component dmg_ppu(COLOR: u1 = 0) {
       } else {
         let bgc: u2 = v_lcdc[0] == 1 ? bg : 0;
         let on_top: u1 = obj_on == 1 && (behind == 0 || bgc == 0);
-        let palette: u8 = on_top == 1 ? (pal[0] == 1 ? v_obp1 : v_obp0) : v_bgp;
+        let bg_palette: u8 = bgp_before == 1 && lx == 0 ? bgp_written : v_bgp;
+        let palette: u8 = on_top == 1 ? (pal[0] == 1 ? v_obp1 : v_obp0) : bg_palette;
         let shade: u2 = (palette >> cat(on_top == 1 ? ob : bgc, 1'b0))[1:0];
         let c: u6 = cat(2'b00, on_top == 1 ? pal[0] : 1'b0, shade, 1'b0);
         screen[at] = COLOR == 0 ? SHADES[shade] : (on_top == 1 ? rgb(obj_colours[c], obj_colours[c + 1]) : rgb(bg_colours[c], bg_colours[c + 1]));
