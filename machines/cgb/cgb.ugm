@@ -15,5 +15,38 @@ component cgb {
 
   comb {
     board.buttons = buttons;
+    board.link_in = 1;
+    board.link_falls = 0;
+  }
+}
+
+// Two Game Boy Colors joined by a link cable, each with its own cartridge, screen, speaker and pad: each one's SO is the other's
+// SI, and the clock that either one drives falls at the other's link port.
+component cgb_link {
+  in buttons_1: u8; // the first Game Boy Color's buttons, as cgb's
+  in buttons_2: u8; // the second Game Boy Color's buttons
+
+  inst one: game_boy(COLOR = 1);
+  inst two: game_boy(COLOR = 1);
+
+  host clock main(ticks = 4194304);
+  host video screen_1(memory = one.ppu.screen, width = 160, height = 144, frame = one.ppu.frame);
+  host video screen_2(memory = two.ppu.screen, width = 160, height = 144, frame = two.ppu.frame);
+  host audio speaker_1(samples = 65536, strobe = one.apu.strobe, channels = [one.apu.left, one.apu.right]);
+  host audio speaker_2(samples = 65536, strobe = two.apu.strobe, channels = [two.apu.left, two.apu.right]);
+  host media cartridge_1(memory = one.cart.rom, length = one.cart.rom_length);
+  host media cartridge_2(memory = two.cart.rom, length = two.cart.rom_length);
+  host save battery_1(memory = one.cart.ram);
+  host save battery_2(memory = two.cart.ram);
+  host pad player_1(input = buttons_1, right = 0, left = 1, up = 2, down = 3, buttons = [5, 4, 6, 7], labels = ["B", "A", "Select", "Start"]);
+  host pad player_2(input = buttons_2, right = 0, left = 1, up = 2, down = 3, buttons = [5, 4, 6, 7], labels = ["B", "A", "Select", "Start"]);
+
+  comb {
+    one.buttons = buttons_1;
+    two.buttons = buttons_2;
+    one.link_in = two.link_out;
+    two.link_in = one.link_out;
+    one.link_falls = two.link_clock_falls;
+    two.link_falls = one.link_clock_falls;
   }
 }
