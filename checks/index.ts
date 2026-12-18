@@ -6,6 +6,7 @@ import { m68000SingleStep } from './m68000-singlestep.ts';
 import { mos6502IsaSingleStep, mos6502SingleStep, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
 import { mos6502Link } from './mos6502-link.ts';
+import { mos6502Nestest } from './mos6502-nestest.ts';
 import { sm83SingleStep } from './sm83-singlestep.ts';
 import { cgbAcid2, cgbAcidHell, cgbAge, cgbBlargg, cgbHacktix, cgbMealybug, cgbMooneye, cgbRtc3test, cgbSameSuite, dmgAcid2, dmgAge, dmgBlargg, dmgGbmicrotest, dmgHacktix, dmgMealybug, dmgMooneye, dmgRtc3test, dmgSameSuite } from './game-boy-test-roms.ts';
 import { z80SingleStep } from './z80-singlestep.ts';
@@ -18,6 +19,7 @@ import { postbotDerivation, postbotLink, postbotMod } from './postbot.ts';
 import { zx48Fusetest } from './zx48-fusetest.ts';
 import { zx48Z80testCcf, zx48Z80testFull, zx48Z80testMemptr } from './zx48-z80test.ts';
 import { masterSystemZexall } from './master-system-zexall.ts';
+import { sharedComponentCheck } from './shared-component.ts';
 import { msxWiring } from './msx-wiring.ts';
 import { sg1000Wiring } from './sg1000-wiring.ts';
 import { colecovisionWiring } from './colecovision-wiring.ts';
@@ -84,11 +86,13 @@ export const CHECKS: Check[] = [
   sb16GamePort,
   sb16MpuRoland,
   agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2,
-  mos6502SingleStep, mos6502IsaSingleStep, mos6502Link, nes6502SingleStep,
-  accuracyCoin,
+  mos6502SingleStep, mos6502IsaSingleStep, mos6502Link, nes6502SingleStep, mos6502Nestest,
+  accuracyCoin, sharedComponentCheck('nes-mos6502-of-mos6502', 'nes', 'mos6502', 'mos6502'),
   z80SingleStep, z80Interrupts,
+  sharedComponentCheck('z80-z80-of-zx48', 'z80', 'zx48', 'z80'),
   m68000SingleStep,
   sm83SingleStep,
+  sharedComponentCheck('sm83-sm83-of-dmg', 'sm83', 'dmg', 'sm83'),
   dmgMooneye, dmgAcid2, dmgBlargg, dmgAge, dmgMealybug, dmgSameSuite, dmgGbmicrotest, dmgHacktix, dmgRtc3test,
   cgbMooneye, cgbAcid2, cgbAcidHell, cgbBlargg, cgbAge, cgbMealybug, cgbSameSuite, cgbHacktix, cgbRtc3test,
   chip8Corax89, chip8Link, chip8Timendus,
@@ -97,12 +101,12 @@ export const CHECKS: Check[] = [
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
   zx48Fusetest, zx48Z80testFull, zx48Z80testCcf, zx48Z80testMemptr,
   masterSystemZexall, masterSystemWiring,
-  msxWiring,
-  sg1000Wiring,
-  colecovisionWiring,
-  gameGearWiring,
+  msxWiring, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
+  sg1000Wiring, sharedComponentCheck('sg1000-z80-of-master-system', 'sg1000', 'master-system', 'z80'),
+  colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
+  gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
-  i8088SingleStep,
+  i8088SingleStep, sharedComponentCheck('x86-x86-of-i8088', 'x86', 'i8088', 'x86'),
   i386SingleStep,
   i386SingleStepBus,
   i386SingleStepClocks,
@@ -130,6 +134,6 @@ export const CHECKS: Check[] = [
   ns16450Uart16750,
   i8255Htl8255,
   i8259Htl8259,
-  tiaSim2600, atari2600Sim2600, atari2600Sim2600Reads, vcsCartridgeMame, dpcMame, mos6532Mame,
+  tiaSim2600, sharedComponentCheck('atari2600-mos6502-of-mos6502', 'atari2600', 'mos6502', 'mos6502'), atari2600Sim2600, atari2600Sim2600Reads, vcsCartridgeMame, dpcMame, mos6532Mame,
   ...MACHINE_TIERS,
 ];

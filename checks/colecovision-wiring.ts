@@ -1,8 +1,5 @@
-// The ColecoVision's processor, its wiring and its interrupts (machines/colecovision, root colecovision), on the
+// The ColecoVision's wiring and its interrupts (machines/colecovision, root colecovision), on the
 // WebAssembly tier (src/wasm.ts).
-//
-// The processor: the description takes the component z80 from a source of the same SHA-256 as the description of the
-// Master System does (shared-component.ts), the source on which checks/master-system-zexall.ts runs ZEXALL-SMS.
 //
 // The wiring: a wiring program (wiring.ts) of this project's own, in the place of the console's BIOS (the person's
 // own file, which no check here needs), run from power-on at 0x0000. Each byte of the BIOS's 8 KiB after the program
@@ -26,7 +23,6 @@
 import { elaborate } from '../src/elaborate.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import { assembleZ80 } from './z80asm.ts';
-import { sameComponent } from './shared-component.ts';
 import { DONE, ROUTINES, runWiring, sum16, type Expected } from './wiring.ts';
 
 export const FILES = ['machines/colecovision/colecovision.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'];
@@ -283,7 +279,6 @@ export const colecovisionWiring: Check = {
     // The rises of NMI noted are those of the 6 NMIs that the program waits for first, with the VDP's interrupt enabled
     // and its status read in each NMI.
     const items = [
-      await sameComponent(env, 'colecovision', 'master-system', 'z80'),
       ...runWiring(design, {
         media: [['bios', bios], ['cartridge', rom]], inputs: [['pad1', PAD1], ['pad2', PAD2]], ram: 'ram', record: RECORD & 0x3ff, frames: 120, frame: FRAME,
         rises: { signal: 'cpu.nmi', parts: [{ id: `NMIs ${FRAME} processor clocks apart`, count: 6, period: FRAME }] },

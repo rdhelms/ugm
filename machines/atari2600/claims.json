@@ -36,8 +36,8 @@
         "revision": "7bcd84ebf4715e6a1538d4c6c6b379594b03ba70",
         "licence": "CERN-OHL-S-2.0; Sim2600: MIT",
         "origin": {
-          "kind": "generated-by-implementation",
-          "from": "Sim2600 (github.com/gregjames/Sim2600 at af3bc453e253172503967ffb826377517b95a62a, with tia-fpga's patches sim2600-py3 and sim2600-phi2), simulating the 6507's and the TIA 10444D's netlists",
+          "kind": "simulated-from-die-netlist",
+          "from": "Sim2600 (github.com/gregjames/Sim2600 at af3bc453e253172503967ffb826377517b95a62a, with tia-fpga's patches sim2600-py3 and sim2600-phi2), simulating the 6507's and the TIA 10444D's netlists, traced from photographs of the chips' dies by the Visual 6502 project",
           "url": "https://github.com/lrrosa/tia-fpga/blob/7bcd84ebf4715e6a1538d4c6c6b379594b03ba70/sim/README.md"
         }
       },
@@ -59,8 +59,8 @@
         "revision": "af3bc453e253172503967ffb826377517b95a62a",
         "licence": "Sim2600: MIT (its code's notice), CC0-1.0 (its repository's LICENSE.md); tia-fpga's patches sim2600-py3 and sim2600-phi2: MIT; the cartridges and the digests: MIT OR Apache-2.0",
         "origin": {
-          "kind": "generated-by-implementation",
-          "from": "Sim2600 (github.com/gregjames/Sim2600 at af3bc453e253172503967ffb826377517b95a62a, with tia-fpga's patches sim2600-py3 and sim2600-phi2 at 7bcd84ebf4715e6a1538d4c6c6b379594b03ba70, and test/sim2600-console.py's change to when the 6507 takes a read's byte), simulating the 6507's and the TIA 10444D's netlists",
+          "kind": "simulated-from-die-netlist",
+          "from": "Sim2600 (github.com/gregjames/Sim2600 at af3bc453e253172503967ffb826377517b95a62a, with tia-fpga's patches sim2600-py3 and sim2600-phi2 at 7bcd84ebf4715e6a1538d4c6c6b379594b03ba70, and test/sim2600-console.py's change to when the 6507 takes a read's byte), simulating the 6507's and the TIA 10444D's netlists, traced from photographs of the chips' dies by the Visual 6502 project",
           "url": "https://github.com/gregjames/Sim2600/blob/af3bc453e253172503967ffb826377517b95a62a/README.txt"
         }
       },
@@ -69,6 +69,28 @@
         "unit": "pin",
         "total": 18,
         "passing": 18
+      }
+    },
+    {
+      "id": "mos6502-runs-nestest",
+      "subject": "mos6502",
+      "statement": "Its processor runs nestest V1.00 in full: the description takes the component mos6502 from a source whose SHA-256 is that of the source of machines/mos6502 (checks/shared-component.ts), on which the claim decimal-disabled-passes-nestest of machines/mos6502 states that, with decimal_enable = 0, every test of both of nestest's groups, the official opcodes and the invalid opcodes, passes. The console's 6507 takes this source's mos6502 with decimal_enable = 1, so its decimal arithmetic, which the run leaves out, is not judged by this claim. nestest.txt states that its tests pass on the original: \"Nintendulator passes, as does a real NES (naturally).\"",
+      "evidence": "corpus",
+      "source": {
+        "name": "nestest V1.00 (Kevin Horton), from the nes-test-roms collection",
+        "url": "https://github.com/christopherpow/nes-test-roms/tree/95d8f621ae55cee0d09b91519a8989ae0e64753b/other",
+        "revision": "95d8f621ae55cee0d09b91519a8989ae0e64753b",
+        "licence": "none stated (neither nestest.txt nor the collection states one)",
+        "origin": {
+          "kind": "checked-on-original",
+          "url": "https://github.com/christopherpow/nes-test-roms/blob/95d8f621ae55cee0d09b91519a8989ae0e64753b/other/nestest.txt"
+        }
+      },
+      "check": "atari2600-mos6502-of-mos6502",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
       }
     },
     {

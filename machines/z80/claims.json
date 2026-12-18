@@ -26,6 +26,28 @@
       }
     },
     {
+      "id": "runs-z80test",
+      "subject": "z80",
+      "statement": "z80test 1.2a runs in full on this description: machines/zx48 takes the component z80 from a source whose SHA-256 is that of this description's source (checks/shared-component.ts), and on that source the ZX Spectrum's claims z80test-full-passes, z80test-ccf-passes and z80test-memptr-passes state that every one of the 156 tests of each of z80full.tap, z80ccf.tap and z80memptr.tap prints OK on a Zilog Z80. z80test's readme states where the expected results come from: each program \"compares the results with values obtained from a real 48K Spectrum with Zilog Z80 CPU\".",
+      "evidence": "corpus",
+      "source": {
+        "name": "z80test 1.2a (Patrik Rak), the release archive z80test-1.2a.zip, SHA-256 7df0443d703e6b3114ea04b4cdef3e13b91421c62e37185c1036d06864cacbaf",
+        "url": "https://github.com/raxoft/z80test/releases/download/v1.2a/z80test-1.2a.zip",
+        "revision": "v1.2a (commit c490c0ca94f1021509f8bd656b413861bd7cfb41)",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/raxoft/z80test/blob/c490c0ca94f1021509f8bd656b413861bd7cfb41/readme.txt"
+        }
+      },
+      "check": "z80-z80-of-zx48",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
       "id": "interrupts-match-chips-test",
       "subject": "z80",
       "statement": "On the closure tier (src/closure.ts), the interrupt tests of tests/z80-int.c in floooh/chips-test give exactly the result they give on the reference interpreter, checked the same way: all 10 tests (NMI, NMI timing and retriggering, NMI during EI and prefixes, INT in modes 0, 1 and 2, INT disabled, and EI sequences) pass every assertion, read as checks/z80-interrupts.ts reads them. Assertions about Z80_RETI, a signal of the chips emulator that the Z80 does not have, are not checked. A register assertion on the T-state before M1 rises holds when the register has the asserted value after that T-state or before it, because the chips emulator makes an instruction's last writes (such as the IFF1 and IFF2 of DI, EI, RETN and RETI) in the T-state that starts the next M1, one later than the Z80, as the SingleStepTests corpus of claim every-opcode-matches-singlesteptests gives it. The other tiers give what the closure tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",

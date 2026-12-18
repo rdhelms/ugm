@@ -5,7 +5,7 @@
     {
       "id": "accuracycoin-tests-pass",
       "subject": "nes",
-      "statement": "All 147 tests of AccuracyCoin, a collection of NES hardware tests checked on an NTSC console (RP2A03G, RP2C02G), pass when the whole collection is run from its menu. They cover the CPU (instructions, timing, dummy reads and writes, open bus, interrupts), DMA, the APU, the controllers, and the PPU (registers, VBlank and NMI timing, sprite evaluation, sprite 0 hit, rendering details).",
+      "statement": "All 147 tests of AccuracyCoin, a collection of NES hardware tests designed for an NTSC console (RP2A03G, RP2C02G), pass when the whole collection is run from its menu. They cover the CPU (instructions, timing, dummy reads and writes, open bus, interrupts), DMA, the APU, the controllers, and the PPU (registers, VBlank and NMI timing, sprite evaluation, sprite 0 hit, rendering details).",
       "evidence": "corpus",
       "source": {
         "name": "AccuracyCoin",
@@ -13,7 +13,7 @@
         "revision": "fa5e13463e497626cc3c460662f9d56a08d75603",
         "licence": "MIT",
         "origin": {
-          "kind": "checked-on-original",
+          "kind": "not-stated",
           "url": "https://github.com/100thCoin/AccuracyCoin/blob/fa5e13463e497626cc3c460662f9d56a08d75603/README.md"
         }
       },
@@ -22,6 +22,28 @@
         "unit": "test",
         "total": 147,
         "passing": 147
+      }
+    },
+    {
+      "id": "mos6502-runs-nestest",
+      "subject": "mos6502",
+      "statement": "Its processor runs nestest V1.00 in full: the description takes the component mos6502 from a source whose SHA-256 is that of the source of machines/mos6502 (checks/shared-component.ts), on which the claim decimal-disabled-passes-nestest of machines/mos6502 states that, with decimal_enable = 0, every test of both of nestest's groups, the official opcodes and the invalid opcodes, passes. The NES's 2A03 takes this source's mos6502 with decimal_enable = 0, as the run does. nestest.txt states that its tests pass on the original: \"Nintendulator passes, as does a real NES (naturally).\"",
+      "evidence": "corpus",
+      "source": {
+        "name": "nestest V1.00 (Kevin Horton), from the nes-test-roms collection",
+        "url": "https://github.com/christopherpow/nes-test-roms/tree/95d8f621ae55cee0d09b91519a8989ae0e64753b/other",
+        "revision": "95d8f621ae55cee0d09b91519a8989ae0e64753b",
+        "licence": "none stated (neither nestest.txt nor the collection states one)",
+        "origin": {
+          "kind": "checked-on-original",
+          "url": "https://github.com/christopherpow/nes-test-roms/blob/95d8f621ae55cee0d09b91519a8989ae0e64753b/other/nestest.txt"
+        }
+      },
+      "check": "nes-mos6502-of-mos6502",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
       }
     },
     {

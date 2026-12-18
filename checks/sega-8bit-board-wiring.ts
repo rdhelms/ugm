@@ -1,10 +1,6 @@
-// The Game Gear's and the Master System's processor and wiring (machines/game-gear, root game_gear, and
+// The Game Gear's and the Master System's wiring (machines/game-gear, root game_gear, and
 // machines/master-system, root master_system: the board sega_8bit_board with GAME_GEAR = 1 and 0), on the WebAssembly
 // tier (src/wasm.ts). Both run the same wiring program (wiring.ts).
-//
-// The Game Gear's processor: the description takes the component z80 from a source of the same SHA-256 as the
-// description of the Master System does (shared-component.ts), the source on which checks/master-system-zexall.ts runs
-// ZEXALL-SMS.
 //
 // The wiring: a wiring program in a cartridge of 128 KiB, eight banks of 16 KiB in which bank b holds 0x10 + b at its
 // byte 0x2000 and 0x50 + b at its byte 0x3000, and every other byte after the program is (7k + k / 256) mod 256 at its
@@ -53,7 +49,6 @@ import { elaborate } from '../src/elaborate.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import type { Executor } from '../src/executor.ts';
 import { assembleZ80 } from './z80asm.ts';
-import { sameComponent } from './shared-component.ts';
 import { DONE, frameInterruptParts, frameInterrupts, inputStages, interruptRoutines, interruptVars, ROUTINES, runWiring, sum16, type Change, type Expected, type Vdp } from './wiring.ts';
 
 const BOARD = ['machines/master-system/master-system.ugm', 'machines/sega315-5124/sega315-5124.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'];
@@ -360,7 +355,6 @@ export const gameGearWiring: Check = {
       { id: 'no NMI when START is let go or pressed', bytes: [0, 0, 0, 0], read: (m) => recorded(m, STAGES.map((_, k) => inputsAt(k, -1))) },
     ];
     const items = [
-      await sameComponent(env, 'game-gear', 'master-system', 'z80'),
       ...runWiring(await design(env, FILES, 'game_gear'), { media: [['cartridge', rom]], inputs: [['pad', PAD]], changes: STAGES.map((stage, k): Change => ({ stage, inputs: [['pad', GG_PADS[k]]] })), ram: 'board.ram', record: RECORD & 0x1fff, stage: interruptVars(VDP.vars).stage & 0x1fff, frames: 120, frame: FRAME, rises }, expected),
     ];
     return { check: this.id, unit: 'part', items };
