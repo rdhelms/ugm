@@ -4,6 +4,8 @@ import type { HostInfo, Lenses, Mod, Recording, Source } from '../src/index.ts';
 import type { Labels } from './diagram.ts';
 import type { Pos } from '../src/syntax.ts';
 import type { PixelShape } from '../src/ir.ts';
+import type { Message, Plan } from '../src/together.ts';
+import type { Manifest } from './together.ts';
 
 // A save state: a Session snapshot, and which Session of which description it was taken in.
 export type SaveState = {
@@ -68,7 +70,19 @@ export type ToRunner =
   | { t: 'replay'; recording: Recording }
   // Asks which registers and memories have changed since the last 'activity' (or since the description opened), and
   // answers with 'activity'.
-  | { t: 'activity' };
+  | { t: 'activity' }
+  // Playing together (src/together.ts, web/together.ts). 'room-manifest' asks what the worker runs, to compare it with
+  // the other browsers', and is answered with 'room-manifest'. 'room-start' starts a new Session from the description's
+  // initial state with the content last loaded into each media (and none into the saves) and plays it in lockstep by
+  // the plan. 'room-in' is a message from another browser. 'room-end' plays on alone, from where the game is.
+  | { t: 'room-manifest' }
+  | { t: 'room-start'; plan: Plan }
+  | { t: 'room-in'; message: Message }
+  | { t: 'room-end' };
+
+// While playing together: the turn the Session is in, the seats whose inputs for the next turn it waits for, and the
+// first turn at which the digests of the browsers' states differed, if any.
+export type RoomStatus = { turn: number; waitingFor: number[]; diverged: { turn: number } | null };
 
 export type Value = { path: string; width: number; value: bigint };
 
@@ -99,11 +113,16 @@ export type FromRunner =
   | { t: 'frame'; name: string; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
   | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1
   // advancing: the machine is running or stepping, so the worker spends its time running ticks.
-  | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number }
+  | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number; room: RoomStatus | null }
   | { t: 'save'; name: string; bytes: Uint8Array } // the machine changed the content of a save or media memory
   | { t: 'view'; view: StateView }
   | { t: 'recording'; recording: Recording }
   // A replay has reached the tick at which its recording ended: the state the recording ended in, and the state the
   // Session is in.
   | { t: 'replayed'; end: Recording['end']; tick: number; hash: string }
-  | { t: 'snapshot'; state: SaveState };
+  | { t: 'snapshot'; state: SaveState }
+  // manifest: null when the description cannot be played together, and why. digestMs: how long a digest of the state
+  // took here, for the plan's digestEvery.
+  | { t: 'room-manifest'; manifest: Manifest | null; why: string | null; digestMs: number }
+  // Messages for the other browsers.
+  | { t: 'room-out'; messages: Message[] };

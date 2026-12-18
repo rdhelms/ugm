@@ -156,6 +156,49 @@ export function stateHash(m: Executor): string {
   return sha256(encodeState(m));
 }
 
+// A 64-bit digest of the same values that the encoded state holds (every register, memory element and host input, in
+// Design order), as 16 hexadecimal digits, made without encoding the state: for hosts that compare the states of
+// machines often and cheaply, such as browsers playing together (together.ts). It is not a cryptographic hash: two
+// different states can share a digest, which only something that searches for one would find. Where a state must be
+// named so that no one can forge another with the same name, stateHash names it.
+export function stateDigest(m: Executor): string {
+  let a = 0x6a09e667 | 0;
+  let b = 0x3c6ef372 | 0;
+  const mix = (v: number): void => {
+    a = Math.imul(a ^ v, 0x85ebca6b);
+    a = (a << 13) | (a >>> 19);
+    b = Math.imul(b + v, 0xc2b2ae35) ^ (b >>> 16);
+  };
+  const big = (v: bigint, width: number): void => {
+    for (let k = 0; k < width; k += 32) mix(Number((v >> BigInt(k)) & 0xffffffffn));
+  };
+  for (const e of layout(m.design)) {
+    mix(e.size);
+    if (e.kind === 2 && e.width <= 32) {
+      if (cells32.length < e.size) cells32 = new Uint32Array(e.size);
+      const cells = cells32.subarray(0, e.size);
+      m.copyMemory(e.slot, cells);
+      [a, b] = digestCells(cells, a, b);
+    } else for (let i = 0; i < e.size; i++) big(valueAt(m, e, i), e.width);
+  }
+  a = Math.imul(a ^ (a >>> 16), 0x85ebca6b) ^ b;
+  b = Math.imul(b ^ (b >>> 13), 0xc2b2ae35) ^ a;
+  const hex = (x: number) => (x >>> 0).toString(16).padStart(8, '0');
+  return hex(a) + hex(b);
+}
+
+// The digest's lanes after mixing in each element of `cells` (a function of its own, whose lanes stay in locals, so that
+// the engine keeps its loop optimized).
+function digestCells(cells: Uint32Array, a: number, b: number): [number, number] {
+  for (let i = 0; i < cells.length; i++) {
+    const v = cells[i];
+    a = Math.imul(a ^ v, 0x85ebca6b);
+    a = (a << 13) | (a >>> 19);
+    b = Math.imul(b + v, 0xc2b2ae35) ^ (b >>> 16);
+  }
+  return [a, b];
+}
+
 export type Difference = { path: string; index: number | null; a: bigint; b: bigint };
 
 // Every value that differs between two encoded states of one Design. `index` is null for registers and inputs.

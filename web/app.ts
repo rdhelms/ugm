@@ -21,6 +21,7 @@ import { parseRoot } from '../src/elaborate.ts';
 import { issueLink, MAX_LINK, TITLES } from './issues.ts';
 import { printLines, printOf, printsOf, type Print } from './prints.ts';
 import { runBasis } from '../src/evidence.ts';
+import { mismatch, newCode, Room, TURNS_PER_SECOND, type Manifest, type PeerMessage, type StartPlan } from './together.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
@@ -84,6 +85,8 @@ let previous = new Map<string, bigint>(); // values in the last state view, to m
 // With `carry`, the description starts from the running machine's state where the two have the same state (an edit
 // applied to the running game); otherwise from its first tick.
 function open(sources: Source[], label: string, root: string | null = null, content: Content = null, roots: string[] | null = null, lensFiles: Source[] = [], carry = false): void {
+  // Opening anything, or starting again, ends a game played together for this browser.
+  if (room && together.plan) room.leave();
   delete document.body.dataset.ready; // set again once the description is open and its input is mapped
   show('player');
   el('name').textContent = label;
@@ -149,16 +152,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   if (info.video.length === 0) el<HTMLDetailsElement>('state-panel').open = true;
   buildPointers(info);
   await buildSpeakers(info);
-  const stored = await store.get<Binding[]>(keyOf.bindings(root));
-  const defaults = defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places);
-  // The person's own keys and controls are kept; every other bit takes the default the description gives now.
-  const bindings = stored ? keptBindings(stored, defaults, defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places, false)) : defaults;
-  controls = new Controls(bitInputs(info), bindings, (name, value) => {
-    post({ t: 'input', name, value });
-    renderHeld();
-  }, info.keyboard);
-  renderBindings();
-  buildPad(info.pads[0] ?? null, info.keyboard.length > 0);
+  await bindControls(info, root);
   // On a touch screen, the player fills the window from its head down, past the site's navigation.
   if (document.body.classList.contains('touch') && !document.body.classList.contains('immersive')) el(wide.matches ? 'play' : 'player').scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
   // Before the first tick, each storage gets the content the person keeps for it, or else the machine's own.
@@ -182,7 +176,28 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   post({ t: 'speed', factor: speedFactor() });
   if (wantRunning) post({ t: 'run' });
   else requestView();
+  el('together-panel').hidden = info.pads.length < 2 && room === null && roomAsked === null;
+  if (room && together.hello) void answerHello();
   document.body.dataset.ready = design;
+}
+
+// The person's keys and controls for the open description: those they keep for its root, and the description's defaults
+// for every other bit.
+async function bindControls(info: HostInfo, root: string): Promise<void> {
+  const stored = await store.get<Binding[]>(keyOf.bindings(root));
+  const defaults = defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places);
+  // The person's own keys and controls are kept; every other bit takes the default the description gives now.
+  const bindings = stored ? keptBindings(stored, defaults, defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places, false)) : defaults;
+  useControls(info, bindings, info.pads[0] ?? null);
+}
+
+function useControls(info: HostInfo, bindings: Binding[], pad: Pad | null): void {
+  controls = new Controls(bitInputs(info), bindings, (name, value) => {
+    post({ t: 'input', name, value });
+    renderHeld();
+  }, info.keyboard);
+  renderBindings();
+  buildPad(pad, info.keyboard.length > 0);
 }
 
 // The machine's own content for a storage, when the description came from the repository with it.
@@ -447,7 +462,15 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'status':
       advancing = m.advancing;
       el('status').dataset.advancing = String(m.advancing);
+      together.status = m.room;
+      renderTogether();
       return renderStatus(m.tick, m.running, m.ticksPerSecond);
+    case 'room-manifest':
+      together.manifestAsked.shift()?.(m);
+      return;
+    case 'room-out':
+      for (const message of m.messages) if (together.plan) room?.broadcast({ t: 'play', game: together.plan.game, message });
+      return;
     case 'save':
       if (opened) void keepWritten(opened, m.name, m.bytes).then(renderContent);
       return;
@@ -1051,6 +1074,222 @@ const pollPads = () => {
   requestAnimationFrame(pollPads);
 };
 requestAnimationFrame(pollPads);
+
+// ----- playing together ------------------------------------------------------------------------------------------
+
+// The room this browser is in (web/together.ts), and what it knows of the game played in it. The browser that opens a
+// room says what its game is (hello), learns which browsers run the same (answers), and starts the game for them
+// (plan); the others answer it and follow.
+let room: Room | null = null;
+// The code of a room that the page's address asks the person to join (a link that the opener gives).
+const roomAsked = new URLSearchParams(location.search).get('room');
+const together = {
+  opener: false,
+  hello: null as Extract<PeerMessage, { t: 'hello' }> | null, // the opener's, as a browser that joined has it
+  from: '', // the opener's id, as a browser that joined has it
+  peers: [] as string[],
+  answers: new Map<string, { manifest: Manifest } | { why: string }>(),
+  rtt: new Map<string, number>(),
+  plan: null as StartPlan | null,
+  seat: null as number | null,
+  status: null as { turn: number; waitingFor: number[]; diverged: { turn: number } | null } | null,
+  note: '',
+  // Messages of a game that this browser has not started yet: another browser can start it, and send them, before the
+  // opener's word that it starts reaches this one.
+  early: new Map<string, PeerMessage[]>(),
+  manifestAsked: [] as ((m: Extract<FromRunner, { t: 'room-manifest' }>) => void)[],
+};
+
+const askManifest = () => new Promise<Extract<FromRunner, { t: 'room-manifest' }>>((ok) => {
+  together.manifestAsked.push(ok);
+  post({ t: 'room-manifest' });
+});
+
+const player = (seat: number | null) => (seat === null ? 'watching' : `player ${seat + 1}`);
+
+function renderTogether(): void {
+  el('together-idle').hidden = room !== null;
+  el('together-room').hidden = room === null;
+  el('together-shown').textContent = room?.code ?? '';
+  const link = el<HTMLAnchorElement>('together-link');
+  link.hidden = !room || !together.opener || !setups;
+  if (room && setups) link.href = `${location.origin}${location.pathname}?machine=${encodeURIComponent(setups.machine)}&room=${room.code}`;
+  const start = el<HTMLButtonElement>('together-start');
+  start.hidden = !together.opener;
+  start.textContent = together.plan ? 'Start again together' : 'Start together';
+  start.disabled = ![...together.answers.values()].some((a) => 'manifest' in a);
+  const people: HTMLElement[] = [];
+  if (room) {
+    const seatOf = together.plan?.seatOf ?? {};
+    people.push(make('li', {}, `You${together.opener ? ', who opened the room' : ''}${together.plan ? ` · ${player(seatOf[room.id] ?? null)}` : ''}`));
+    for (const id of together.peers) {
+      const answer = together.answers.get(id);
+      const rtt = together.rtt.get(id);
+      const what = id === together.from ? 'The browser that opened the room' : `A browser (${id.slice(0, 4)})`;
+      const state = together.opener ? (answer === undefined ? 'checking its game…' : 'manifest' in answer ? 'runs the same game' : `can't play: ${answer.why}`) : '';
+      const li = make('li', {}, [what, state, together.plan ? player(seatOf[id] ?? null) : '', rtt === undefined ? '' : `${Math.round(rtt)} ms there and back`].filter(Boolean).join(' · '));
+      li.dataset.peer = id;
+      people.push(li);
+    }
+  }
+  el('together-people').replaceChildren(...people);
+  const st = together.status;
+  let line = together.note;
+  if (st && together.plan) {
+    const seats = together.plan.seats;
+    line = st.diverged ? `The browsers' games differ from turn ${st.diverged.turn}, so the game has stopped. Start again together to play on.`
+      : `Playing together as ${player(together.seat)} of ${seats} · turn ${st.turn}${st.waitingFor.length > 0 ? ` · waiting for ${st.waitingFor.map(player).join(', ')}` : ''}`;
+    el('together-status').dataset.turn = String(st.turn);
+    el('together-status').dataset.diverged = String(st.diverged !== null);
+  }
+  el('together-status').textContent = line;
+}
+
+function enterRoom(code: string, as: 'open' | 'join'): void {
+  if (room) return;
+  together.early.clear();
+  Object.assign(together, { opener: as === 'open', hello: null, from: '', peers: [], plan: null, seat: null, status: null, note: as === 'open' ? 'Waiting for others to join. Give them the room code.' : 'Joining…' });
+  together.answers.clear();
+  together.rtt.clear();
+  room = new Room(code, as, {
+    welcome: () => {
+      if (!together.opener) together.note = 'In the room. Waiting for the browser that opened it.';
+      renderTogether();
+    },
+    peers: (ids) => {
+      const fresh = ids.filter((id) => !together.peers.includes(id));
+      together.peers = ids;
+      for (const id of [...together.answers.keys()]) if (!ids.includes(id)) together.answers.delete(id);
+      if (together.opener) for (const id of fresh) void greet(id);
+      for (const id of fresh) room?.send(id, { t: 'ping', at: performance.now() });
+      renderTogether();
+    },
+    message: (from, m) => void heard(from, m),
+    closed: (why) => {
+      const playing = together.plan !== null;
+      room = null;
+      Object.assign(together, { opener: false, hello: null, from: '', peers: [], plan: null, seat: null, status: null, note: `Out of the room: ${why}.` });
+      if (playing) {
+        post({ t: 'room-end' });
+        if (opened) void bindControls(opened.info, opened.root);
+      }
+      renderTogether();
+    },
+  });
+  renderTogether();
+}
+
+// The opener tells a browser that has connected what the room's game is.
+async function greet(id: string): Promise<void> {
+  const r = await askManifest();
+  if (!room) return;
+  if (!r.manifest) {
+    together.note = `This game can't be played together: ${r.why}.`;
+    return renderTogether();
+  }
+  room.send(id, { t: 'hello', manifest: r.manifest, machine: setups?.machine ?? null, setup: setupChosen });
+}
+
+async function heard(from: string, m: PeerMessage): Promise<void> {
+  if (!room) return;
+  switch (m.t) {
+    case 'ping':
+      return room.send(from, { t: 'pong', at: m.at });
+    case 'pong':
+      together.rtt.set(from, performance.now() - m.at);
+      return renderTogether();
+    case 'hello':
+      if (together.opener) return;
+      together.hello = m;
+      together.from = from;
+      return answerHello();
+    case 'ready':
+    case 'unready':
+      if (!together.opener) return;
+      together.answers.set(from, m.t === 'ready' ? { manifest: m.manifest } : { why: m.why });
+      return renderTogether();
+    case 'start':
+      if (together.opener || from !== together.from) return;
+      return play(m.plan, m.plan.seatOf[room.id] ?? null);
+    case 'play':
+      if (together.plan?.game === m.game) post({ t: 'room-in', message: m.message });
+      else if (together.early.size < 4 || together.early.has(m.game)) together.early.set(m.game, [...(together.early.get(m.game) ?? []), m]);
+      return;
+  }
+}
+
+// A browser that joined compares what it runs with the room's game: when the page runs another of the site's machines,
+// it opens the room's, with the room's setup, and compares again once it is open (onOpened).
+async function answerHello(): Promise<void> {
+  const hello = together.hello!;
+  const mine = await askManifest();
+  if (!room || together.hello !== hello) return;
+  const why = mine.manifest ? mismatch(mine.manifest, hello.manifest) : mine.why;
+  const listing = machines.find((x) => x.name === hello.machine);
+  const sameDescription = mine.manifest && mine.manifest.description.root === hello.manifest.description.root && mine.manifest.description.sources === hello.manifest.description.sources;
+  if (why !== null && !sameDescription && listing && opened?.root !== hello.manifest.description.root) {
+    together.note = `Opening the room's game, ${listing.about.name}…`;
+    renderTogether();
+    setups = listing.setups;
+    setupChosen = hello.setup;
+    if (setups && hello.setup) await store.put(keyOf.setupChosen(setups.machine), hello.setup);
+    open(listing.sources, listing.about.name, hello.manifest.description.root, listing.content, listing.roots, listing.lenses ? [listing.lenses] : []);
+    return;
+  }
+  together.note = why === null ? 'Ready: this page runs the room\'s game. Waiting for the browser that opened the room to start it.'
+    : `This page can't play the room's game yet: ${why}. Set it up below to match, and this page checks again.`;
+  room.send(together.from, why === null ? { t: 'ready', manifest: mine.manifest! } : { t: 'unready', why });
+  renderTogether();
+}
+
+// The game starts, or starts again, for this browser: from the first tick, in lockstep with the others, the person's
+// keys and controls driving the pad of this browser's seat.
+function play(plan: StartPlan, seat: number | null): void {
+  if (!opened) return;
+  together.plan = plan;
+  together.seat = seat;
+  together.note = '';
+  const info = opened.info;
+  post({ t: 'room-start', plan: { seats: plan.seats, seat, turnTicks: plan.turnTicks, delay: plan.delay, digestEvery: plan.digestEvery } });
+  for (const e of together.early.get(plan.game) ?? []) if (e.t === 'play') post({ t: 'room-in', message: e.message });
+  together.early.clear();
+  const pads = seat !== null && seat < info.pads.length ? [info.pads[seat], ...info.pads.filter((_, k) => k !== seat)] : info.pads;
+  useControls(info, defaultBindings(bitInputs(info), info.keyboard, pads, info.places), seat === null ? null : pads[0] ?? null);
+  renderTogether();
+}
+
+el('together-open').onclick = () => enterRoom(newCode(), 'open');
+el('together-join').onclick = () => {
+  const code = el<HTMLInputElement>('together-code').value.trim().toUpperCase();
+  if (code) enterRoom(code, 'join');
+};
+el('together-leave').onclick = () => room?.leave();
+el('together-start').onclick = async () => {
+  if (!room || !opened) return;
+  const r = await askManifest();
+  if (!r.manifest) return;
+  const ready = together.peers.filter((id) => { const a = together.answers.get(id); return a && 'manifest' in a && mismatch(a.manifest, r.manifest!) === null; });
+  // A seat for this browser and for each browser that runs the same game, as many as the game has pads; any more watch.
+  const seated = [room.id, ...ready].slice(0, Math.max(1, opened.info.pads.length));
+  const turnMs = 1000 / TURNS_PER_SECOND;
+  const slowest = Math.max(0, ...ready.map((id) => together.rtt.get(id) ?? 0));
+  const plan: StartPlan = {
+    game: newCode(),
+    seats: seated.length,
+    seatOf: Object.fromEntries(seated.map((id, k) => [id, k])),
+    turnTicks: r.manifest.turnTicks,
+    // Inputs take effect after the time a message takes one way, and a turn more for the time a turn takes to run.
+    delay: Math.ceil(slowest / 2 / turnMs) + 1,
+    // The browsers compare digests at most once a second, and so that making them takes about a hundredth of the time.
+    digestEvery: Math.max(TURNS_PER_SECOND, Math.ceil(r.digestMs / (turnMs / 100))),
+  };
+  room.broadcast({ t: 'start', plan });
+  play(plan, 0);
+};
+if (roomAsked) {
+  el<HTMLInputElement>('together-code').value = roomAsked.toUpperCase();
+  el<HTMLDetailsElement>('together-panel').open = true;
+}
 
 // ----- the drawing ---------------------------------------------------------------------------------------------
 

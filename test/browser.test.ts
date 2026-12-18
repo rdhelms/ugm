@@ -15,7 +15,9 @@ import { screenReader } from '../checks/zmachine-czech.ts';
 import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
 import { nrom, picture } from './nes-programs.ts';
-import { descriptionOf, fingerprint, parseMod, Session, sha256, snapshot, type Recording } from '../src/index.ts';
+import { descriptionOf, eventsOf, fingerprint, parseMod, replay, Session, sha256, snapshot, type Recording } from '../src/index.ts';
+import { arrived, departed, newId, received, refusal, type Peer } from '../rooms/relay.ts';
+import { ROOMS } from '../web/together.ts';
 import { replayRecording } from '../web/replay.ts';
 import { compiled } from '../src/compile.ts';
 import { makeStorages, type FolderFile } from '../web/setup.ts';
@@ -41,7 +43,9 @@ let started: Promise<void> | null = null;
 const start = (): Promise<void> => (started ??= (async () => {
   assert.ok(existsSync(join(dist, 'index.html')), 'build the site first: node web/build.ts');
   server = await serve(dist);
-  browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  // Browsers that play together connect directly (WebRTC) by the addresses of this computer, which Chromium otherwise
+  // hides behind names that only a network that resolves them (mDNS) can find.
+  browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
   scratch = mkdtempSync(join(tmpdir(), 'ugm-browser-'));
 })());
 
@@ -215,7 +219,7 @@ describe('the browser host', () => {
     await context.close();
   });
 
-  test('the page can send nothing anywhere', async () => {
+  test('the page can send nothing anywhere but to the rooms service', async () => {
     const context = await browser.newContext();
     const page = await openApp(context);
     const outcomes = await page.evaluate(async () => {
@@ -703,6 +707,118 @@ describe('a game that UGM serves, set up in the page', () => {
       s.run(at);
       assert.equal(hash, s.hash(), 'the page\'s machines are in the state that Node\'s are in');
       await context.close();
+    });
+  }
+});
+
+// Playing together (src/together.ts, web/together.ts): two browsers, each with storage of its own, play F-Sub on two
+// Game Boys joined by a link cable, one player in each. The rooms service is the one the deployed service runs
+// (rooms/relay.ts), standing in for it in this process. Neither page sends anything anywhere until the person opens or
+// joins a room, and then only to the rooms service (and to the other browser, directly); each browser's pad reaches
+// both machines at the same tick; and both pages' machines go through the same states as Node's.
+describe('playing together', () => {
+  beforeEach(start);
+
+  // The rooms service, in this process: each room by its code, with the browsers in it.
+  const rooms = new Map<string, Peer[]>();
+  const withRooms = async (context: BrowserContext): Promise<string[]> => {
+    const sockets: string[] = [];
+    await context.routeWebSocket(`${ROOMS}**`, (ws) => {
+      sockets.push(ws.url());
+      const url = new URL(ws.url());
+      const code = url.pathname.split('/').at(-1)!;
+      const inRoom = rooms.get(code) ?? [];
+      const why = refusal(inRoom.length, url.searchParams.get('as'));
+      if (why) return void ws.close({ code: 4000, reason: why });
+      const peer: Peer = { id: newId(), send: (text) => ws.send(text) };
+      rooms.set(code, [...inRoom, peer]);
+      const others = () => rooms.get(code)!.filter((p) => p !== peer);
+      arrived(others(), peer, []);
+      ws.onMessage((text) => { if (received(others(), peer, String(text))) ws.close({ code: 4000 }); });
+      ws.onClose(() => {
+        rooms.set(code, others());
+        departed(others(), peer);
+      });
+    });
+    return sockets;
+  };
+
+  for (const [machine, served] of [['dmg', 'fsub_gb'], ['cgb', 'fsub_gbc']]) {
+    test(`${machine}: two browsers play F-Sub for two players together, each with one pad, and their machines go through the same states`, async () => {
+      const setups = machines().find((m) => m.name === machine)!.setups!;
+      const contexts = [await browser.newContext(), await browser.newContext()];
+      const sockets = await Promise.all(contexts.map(withRooms));
+      const requests: string[] = [];
+      for (const c of contexts) c.on('request', (r) => requests.push(r.url()));
+      const [a, b] = await Promise.all(contexts.map((c) => openApp(c, `?machine=${machine}`)));
+      // The first browser sets up F-Sub for two players and opens a room.
+      await a.evaluate(() => delete document.body.dataset.ready);
+      await a.selectOption('#setup-choice', 'F-Sub, two players by link cable');
+      await ready(a);
+      await a.waitForSelector(`#setup li[data-served="${served}"][data-kept="true"]`, { state: 'attached' });
+      await a.evaluate(() => delete document.body.dataset.ready);
+      await a.click('#setup-start');
+      await ready(a);
+      assert.ok(await a.isVisible('#together-panel'), 'a game with two pads offers to play together');
+      assert.deepEqual(sockets.map((x) => x.length), [0, 0], 'nothing is sent anywhere until a room is opened');
+      assert.deepEqual(requests.filter((u) => !u.startsWith(server.url)), []);
+      await a.click('#together-panel summary');
+      await a.click('#together-open');
+      const code = (await (await a.waitForSelector('#together-shown:not(:empty)')).textContent())!;
+      // The second browser, which runs one Game Boy with no cartridge, joins: it opens the room's game, says what it
+      // lacks, and is ready once the person sets the game up.
+      const link = (await a.getAttribute('#together-link', 'href'))!;
+      assert.equal(new URL(link).searchParams.get('room'), code);
+      await b.goto(link);
+      await ready(b);
+      assert.equal(await b.inputValue('#together-code'), code);
+      await b.evaluate(() => delete document.body.dataset.ready);
+      await b.click('#together-join');
+      await ready(b);
+      await b.waitForSelector('#together-status:has-text("needs the file")');
+      assert.equal(await b.inputValue('#setup-choice'), 'F-Sub, two players by link cable');
+      await b.evaluate(() => delete document.body.dataset.ready);
+      await b.click('#setup-start');
+      await ready(b);
+      await b.waitForSelector('#together-status:has-text("Ready")');
+      await a.waitForSelector('#together-people li:has-text("runs the same game")');
+      await a.click('#together-start');
+      await Promise.all([a, b].map((p) => p.waitForSelector('#together-status:has-text("Playing together")')));
+      assert.match((await a.textContent('#together-status'))!, /as player 1 of 2/);
+      assert.match((await b.textContent('#together-status'))!, /as player 2 of 2/);
+      // Each person's arrow key drives the pad of their own Game Boy, on both machines.
+      await a.keyboard.down('ArrowLeft'); // buttons_1, bit 1
+      await b.keyboard.down('ArrowRight'); // buttons_2, bit 0
+      const turnAtLeast = (p: Page, turn: number) => p.waitForFunction((t) => Number(document.getElementById('together-status')!.dataset.turn) >= t, turn, { timeout: 120000 });
+      const now = Number(await a.getAttribute('#together-status', 'data-turn'));
+      await Promise.all([a, b].map((p) => turnAtLeast(p, now + 30)));
+      await a.keyboard.up('ArrowLeft');
+      await b.keyboard.up('ArrowRight');
+      await b.keyboard.press('Enter'); // Start, on the second Game Boy
+      await Promise.all([a, b].map((p) => turnAtLeast(p, 150)));
+      for (const p of [a, b]) assert.equal(await p.getAttribute('#together-status', 'data-diverged'), 'false');
+      await pause(a);
+      await pause(b);
+      // Each page's inputs and loads, as it saves them, replayed in Node, give the state each page ended in; the two
+      // pages gave every input at the same tick.
+      const recordings: Recording[] = [];
+      for (const p of [a, b]) {
+        const [saved] = await Promise.all([p.waitForEvent('download'), p.evaluate(() => document.getElementById('save-inputs')!.click())]);
+        recordings.push(JSON.parse(readFileSync(await saved.path(), 'utf8')) as Recording);
+      }
+      const design = machineDesign(`${machine}_link`, machine);
+      const cartridge = servedMedium(setups, served);
+      const until = Math.min(...recordings.map((r) => r.end.tick));
+      const logs = recordings.map((r) => eventsOf(r, (sha) => (sha === sha256(cartridge) ? cartridge : null)));
+      const upTo = (log: typeof logs[0]) => log.filter((e) => e.tick < until).map((e) => (e.kind === 'input' ? `${e.tick} ${e.name}=${e.value}` : `${e.tick} load ${e.name}`));
+      assert.deepEqual(upTo(logs[1]), upTo(logs[0]));
+      const inputs = upTo(logs[0]).filter((e) => !e.includes(' load '));
+      assert.ok(inputs.some((e) => e.endsWith('buttons_1=2')) && inputs.some((e) => e.endsWith('buttons_2=1')) && inputs.some((e) => e.endsWith('buttons_2=128')), inputs.join('; '));
+      recordings.forEach((r, k) => assert.equal(replay(design, logs[k], r.end.tick, compiled).hash(), r.end.hash, `page ${k + 1}'s machine is in the state Node's is in`));
+      // Nothing was sent but to the site, the rooms service, and (unseen here) the other browser.
+      assert.deepEqual(requests.filter((u) => !u.startsWith(server.url)), []);
+      assert.deepEqual(sockets.map((s) => s.map((u) => u.replace(/\/[A-Z0-9]{6}\?as=\w+$/, ''))), [[ROOMS.replace(/\/$/, '')], [ROOMS.replace(/\/$/, '')]]);
+      await Promise.all(contexts.map((c) => c.close()));
     });
   }
 });

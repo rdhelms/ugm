@@ -48,7 +48,7 @@ export type SiteInput = {
 
 // ----- policies --------------------------------------------------------------------------------------------------
 
-const POLICY_META = /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/;
+export const POLICY_META = /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/;
 
 // The content security policy that a page declares in its <meta http-equiv="Content-Security-Policy">.
 export function declaredPolicy(html: string): string {
@@ -58,10 +58,11 @@ export function declaredPolicy(html: string): string {
 }
 
 // The policy of the pages that run no script: the app's policy (web/index.html, the single source) with every
-// directive that admits a script or a worker set to 'none'.
+// directive that admits a script or a worker, or a connection (which the app makes only to play together), set to
+// 'none'.
 export function staticPolicy(app: string): string {
   const directives = app.split(';').map((d) => d.trim()).filter(Boolean).map((d) => d.split(/\s+/));
-  for (const name of ['script-src', 'worker-src']) {
+  for (const name of ['script-src', 'worker-src', 'connect-src']) {
     const d = directives.find(([k]) => k === name);
     if (d) d.splice(1, d.length - 1, "'none'");
     else directives.push([name, "'none'"]);
@@ -70,7 +71,7 @@ export function staticPolicy(app: string): string {
 }
 
 // The policy of a page that runs its own script and nothing else: the static policy with scripts from the site's own
-// origin. It admits no worker and, like every policy of the site, lets the page send nothing anywhere.
+// origin. It admits no worker and no connection: the page can send nothing anywhere.
 export function scriptedPolicy(app: string): string {
   return staticPolicy(app).replace("script-src 'none'", "script-src 'self'");
 }
