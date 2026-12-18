@@ -111,10 +111,13 @@ export function boardMame(source: string, revision = MAME_REVISION): string | nu
     mkdirSync(dirname(tree), { recursive: true });
     execFileSync('git', ['clone', '--quiet', '--depth', '1', '--branch', revision, `${MAME_REPOSITORY}.git`, tree], { stdio: 'inherit' });
   }
-  // GCC 14 and later make an error of a template body that cannot be valid, which the sol2 that MAME_REVISION holds
-  // has (-Wtemplate-body); earlier compilers ignore the option that turns it off.
+  // The compilers are CC and CXX where they are set (GCC 15's headers no longer give what MAME_REVISION's sources
+  // take from them, so a host whose own GCC is 15 or later sets an earlier one). GCC 14 makes an error of a template
+  // body that cannot be valid, which the sol2 that MAME_REVISION holds has (-Wtemplate-body); earlier compilers ignore
+  // the option that turns it off.
+  const compilers = [...(process.env.CC ? [`OVERRIDE_CC=${process.env.CC}`] : []), ...(process.env.CXX ? [`OVERRIDE_CXX=${process.env.CXX}`] : [])];
   execFileSync('make', [`-j${availableParallelism()}`, 'REGENIE=1', `SUBTARGET=${name}`, `SOURCES=${source}`, 'NOWERROR=1', 'USE_QTDEBUG=0',
-    'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2', 'ARCHOPTS_CXX=-Wno-template-body'],
+    'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2', 'ARCHOPTS_CXX=-Wno-template-body', ...compilers],
   { cwd: tree, stdio: ['ignore', 'ignore', 'inherit'] });
   mkdirSync(dirname(exe), { recursive: true });
   execFileSync('cp', [join(tree, name), exe]);
