@@ -24,7 +24,8 @@
 //     (dmgC; cgbC, or ncmC for a DMG cartridge on the CGB), by their pass signature, and those judged by a
 //     screenshot named for the revision;
 //   - the Mealybug Tearoom Tests (https://github.com/mattcurrie/mealybug-tearoom-tests, MIT licence): those with a
-//     screenshot for the revision (_dmg_blob, the DMG CPU C; _cgb_c);
+//     screenshot for the revision (_dmg_blob, the DMG CPU C; _cgb_c); on the DMG, after a person's own copy of the
+//     DMG's boot program (DMG_BOOT_ROM), run from power-on, since their objects draw the ® tile that it leaves in VRAM;
 //   - (cgb-acid-hell, below, is judged as the acid2 tests are)
 //   - SameSuite's APU tests (https://github.com/LIJI32/SameSuite, X11 licence), by their pass signature: those that its
 //     README (apu/README.md) states pass on the device (pre-CGB devices: div_write_trigger and div_write_trigger_10;
@@ -49,13 +50,13 @@
 //     the subtest's time matches its screenshot for the model in every pixel.
 //
 // Each machine starts in the state its boot program leaves (Nintendo's boot program is not run), as
-// machines/dmg/dmg.ugm describes.
+// machines/dmg/dmg.ugm describes, except the DMG that runs the Mealybug Tearoom Tests (above).
 
 import { elaborate } from '../src/elaborate.ts';
 import { Session } from '../src/host.ts';
 import { sha256 } from '../src/sha256.ts';
 import { compiled } from '../src/compile.ts';
-import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
+import type { Check, CheckEnv, CheckResult, ItemResult, OwnFile } from '../src/evidence.ts';
 import { decodePng, unzip, type Image } from './formats.ts';
 
 export const MOONEYE_RELEASE = 'mts-20240926-1737-443f6e1';
@@ -79,6 +80,13 @@ const SECOND = 4194304; // dots in a second
 type Model = { root: string; suffixes: Set<string> };
 const DMG: Model = { root: 'dmg', suffixes: new Set(['dmgABC', 'dmgABCmgb', 'GS']) };
 const CGB: Model = { root: 'cgb', suffixes: new Set(['C', 'cgb', 'cgbABCDE']) };
+// The DMG that runs a person's own copy of its boot program from power-on (machines/dmg, root dmg_with_boot_rom).
+const DMG_BOOTING: Model = { root: 'dmg_with_boot_rom', suffixes: DMG.suffixes };
+
+// Nintendo's boot program of the DMG (DMG CPU revisions A, B and C), which UGM may not distribute: read from a person's
+// own copy, named by its SHA-256, and never committed. Its SHA-1 is the one that Gekkio's "Game Boy: Complete
+// Technical Reference" gives for the DMG's boot ROM, 4ed31ec6b0b175bb109c0eb5fd3d193da823339f.
+export const DMG_BOOT_ROM: OwnFile = { name: 'dmg_boot.bin', bytes: 256, sha256: 'SHA256_PENDING' };
 
 // Whether the suite marks a test (its path in the archive) as passing on the model.
 function passesOn(model: Model, path: string): boolean {
@@ -227,12 +235,14 @@ function runToExit(s: Session, frames: number): boolean {
   return exited;
 }
 
-async function exitTests(env: CheckEnv, model: Model, tests: ExitTest[]): Promise<ItemResult[]> {
+// boot: the boot program that the model runs from power-on, when it runs one that the host loads.
+async function exitTests(env: CheckEnv, model: Model, tests: ExitTest[], boot?: Uint8Array): Promise<ItemResult[]> {
   const fresh = await session(env, model);
   const files = await gbtr(env);
   const out: ItemResult[] = [];
   for (const t of tests) {
     const s = fresh();
+    if (boot) s.load('boot', boot);
     s.load('cartridge', files.get(t.rom)!);
     const item: ItemResult = { id: t.rom, passed: 0, total: 1, failures: [] };
     if (!runToExit(s, MAX_FRAMES)) {
@@ -315,7 +325,17 @@ const suiteCheck = (id: string, model: 'dmg' | 'cgb', choose: (files: Map<string
 
 export const dmgAge = suiteCheck('dmg-age-test-roms', 'dmg', ageTests);
 export const cgbAge = suiteCheck('cgb-age-test-roms', 'cgb', ageTests);
-export const dmgMealybug = suiteCheck('dmg-mealybug-tearoom-tests', 'dmg', mealybugTests);
+// On the DMG, the Mealybug Tearoom Tests run after the DMG's own boot program, whose ® tile their objects draw.
+export const dmgMealybug: Check = {
+  id: 'dmg-mealybug-tearoom-tests',
+  machine: 'dmg',
+  own: [DMG_BOOT_ROM],
+  async run(env: CheckEnv): Promise<CheckResult> {
+    const boot = await env.own(DMG_BOOT_ROM);
+    if (boot === null) throw new Error(`no copy of ${DMG_BOOT_ROM.name}`);
+    return { check: this.id, unit: 'test', items: await exitTests(env, DMG_BOOTING, mealybugTests(await gbtr(env), 'dmg'), boot) };
+  },
+};
 export const cgbMealybug = suiteCheck('cgb-mealybug-tearoom-tests', 'cgb', mealybugTests);
 export const dmgSameSuite = suiteCheck('dmg-samesuite-apu', 'dmg', sameSuiteTests);
 export const cgbSameSuite = suiteCheck('cgb-samesuite-apu', 'cgb', sameSuiteTests);

@@ -61,7 +61,9 @@
 // OPRI (FF6C) bit 0 chooses how objects that overlap take priority: 0, by OAM position; 1, as on the DMG, by X and
 // then by OAM position. It is open to the processor in CGB mode only.
 
-component dmg_ppu(COLOR: u1 = 0) {
+// LCD_OFF = 1: the PPU starts with the LCD off, for a boot program to turn it on (the CGB's, and the DMG's with
+// BOOT_ROM = 1: see game_boy); 0: it starts where the DMG's boot program leaves it.
+component dmg_ppu(COLOR: u1 = 0, LCD_OFF: u1 = 0) {
   in addr: u16;
   in wdata: u8;
   in write: u1;
@@ -112,7 +114,7 @@ component dmg_ppu(COLOR: u1 = 0) {
   mem wq_data: u8[8];
   const LATENCY_DMG: u4[8] = [5, 4, 4, 5, 5, 5, 6, 6];
   const LATENCY_CGB: u4[8] = [6, 6, 6, 5, 5, 5, 6, 7];
-  reg v_lcdc: u8 = COLOR == 1 ? 0x11 : 0x91;
+  reg v_lcdc: u8 = COLOR == 1 ? 0x11 : (LCD_OFF == 1 ? 0x00 : 0x91);
   reg v_scy: u8;
   reg v_scx: u8;
   reg v_bgp: u8 = 0xFC;
@@ -157,7 +159,9 @@ component dmg_ppu(COLOR: u1 = 0) {
   const DRAW: u2 = 3;
 
   // ----- registers -----
-  reg lcdc: u8 = COLOR == 1 ? 0x11 : 0x91; // initial values: the state the DMG's boot program leaves (the CGB's: see game_boy)
+  // initial values: the state the DMG's boot program leaves (the CGB's: see game_boy); with the DMG's own boot program,
+  // LCDC is 0
+  reg lcdc: u8 = COLOR == 1 ? 0x11 : (LCD_OFF == 1 ? 0x00 : 0x91);
   reg stat_select: u4; // STAT bits 6..3: interrupt on LY = LYC, mode 2, mode 1, mode 0
   reg scy: u8;
   reg scx: u8;
@@ -176,10 +180,10 @@ component dmg_ppu(COLOR: u1 = 0) {
 
   // ----- timing -----
   // The DMG starts where its boot program leaves the PPU: in line 153, dot 396 (as GBMicrotest's poweron_stat and
-  // poweron_ly tests measure); the CGB's starts with the LCD off (see game_boy).
-  reg line: u8 = COLOR == 1 ? 0 : 153; // the line being processed, 0..153
-  reg dot: u9 = COLOR == 1 ? 0 : 396; // the dot of the line, 0..455
-  reg mode: u2 = COLOR == 1 ? SCAN : VBLANK;
+  // poweron_ly tests measure); with LCD_OFF = 1 the LCD starts off.
+  reg line: u8 = LCD_OFF == 1 ? 0 : 153; // the line being processed, 0..153
+  reg dot: u9 = LCD_OFF == 1 ? 0 : 396; // the dot of the line, 0..455
+  reg mode: u2 = LCD_OFF == 1 ? SCAN : VBLANK;
   reg drawn: u3; // dots left in which STAT or its interrupt line still sees mode 3 after drawing has ended
   reg ly: u8; // what LY reads: `line`, except in the last 4 dots of lines 0..152, where it is `line` + 1, and from dot
               // LY0_DOT of line 153, where it is 0
