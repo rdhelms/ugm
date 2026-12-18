@@ -1,0 +1,30 @@
+{
+  "machine": "snes-ppu",
+  "name": "SNES picture processing units (S-PPU1 and S-PPU2)",
+  "summary": "The two chips that draw the Super Nintendo's picture, described as one: four backgrounds in eight modes (mode 7 rotating and scaling one), 128 objects, two windows, colour math between the main and sub screens, mosaic, and the H and V counters, with 64 KiB of VRAM, 512 bytes of CGRAM and 544 bytes of OAM. UGM describes the NTSC chips dot by dot.",
+  "partOf": [
+    "Super Nintendo Entertainment System"
+  ],
+  "parts": {
+    "snes_ppu": {
+      "name": "S-PPU1 and S-PPU2",
+      "about": "Fetches each line's tiles and objects from VRAM and OAM, draws the main and sub screens with their windows and priorities, mixes them by colour math into the line's pixels, and gives the ports of 2100-213F.",
+      "members": {
+        "vram": "VRAM",
+        "cgram": "CGRAM",
+        "oam": "OAM",
+        "screen": "Picture"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's accurate PPU",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/sfc/ppu",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}

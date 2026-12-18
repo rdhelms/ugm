@@ -38,7 +38,7 @@ function upload(blocks: [number, number[]][], entry: number, start: number): Com
 // UGM's test program, at 0x0200: it writes the S-DSP registers listed at 0x0300 (register, value; 0xFF ends the list),
 // starts timer 0 with target `beat`, and at each count of timer 0 increments 0x10, shows it at port 0, sets voice 0's
 // pitch's low byte to it, and keys on voices 0 and 1 at each eighth count.
-const program = (beat: number): number[] => [
+export const program = (beat: number): number[] => [
   0xCD, 0x00,       // 0200 MOV X,#$00
   0xF5, 0x00, 0x03, // 0202 MOV A,!$0300+X
   0x68, 0xFF,       // 0205 CMP A,#$FF
@@ -107,7 +107,7 @@ const probe = (): number[] => [
 ];
 
 // The S-DSP's registers for the program: the sample table at 0x0400, two voices, the echo at 0x8000.
-const registers = (echo: boolean): number[] => [
+export const registers = (echo: boolean): number[] => [
   0x5D, 0x04, 0x6C, 0x20, 0x0C, 0x7F, 0x1C, 0x7F,
   0x00, 0x60, 0x01, 0x40, 0x03, 0x10, 0x04, 0x00, 0x05, 0x8F, 0x06, 0xE0,
   0x10, 0x30, 0x11, 0x70, 0x12, 0x00, 0x13, 0x08, 0x14, 0x00, 0x15, 0x00, 0x17, 0x7F,
@@ -118,8 +118,8 @@ const wave = (k: number) => Array.from({ length: 8 }, (_, i) => {
   const s = (n: number) => Math.round(7.4 * Math.sin((2 * Math.PI * (n + 16 * k)) / 32)) & 15;
   return (s(2 * i) << 4) | s(2 * i + 1);
 });
-const BRR = [0xC0, ...wave(0), 0xC3, ...wave(1)];
-const DIRECTORY = [0x00, 0x05, 0x00, 0x05];
+export const BRR = [0xC0, ...wave(0), 0xC3, ...wave(1)];
+export const DIRECTORY = [0x00, 0x05, 0x00, 0x05];
 
 const run = (code: number[], echo: boolean, start: number, end: number): Command[] =>
   [...upload([[0x0200, code], [0x0300, registers(echo)], [0x0400, DIRECTORY], [0x0500, BRR]], 0x0200, start), ['t', end]];

@@ -1,0 +1,1272 @@
+// The SNES's picture processing units, the S-PPU1 (5C77) and the S-PPU2 (5C78), as one component, NTSC: the four
+// backgrounds in modes 0-7 with offset-per-tile and mosaic, the 128 objects, the two windows, colour math, the
+// H and V counters and their latches, and 64 KiB of VRAM, 512 bytes of CGRAM and 544 bytes of OAM.
+//
+// Derived from ares's accurate PPU (ares/sfc/ppu, ISC, revision 99a40a48677075c4b6b120ef69c656fe48fbed98); see
+// about.json derivedFrom. This description follows ares's choices in what it draws, when it fetches from VRAM and
+// what its ports read and write, except where the list at the end of this comment says otherwise. Evidence:
+// checks/snes-ares.ts runs UGM-built programs on the whole console and compares its pictures with ares's.
+//
+// Clock. One tick is 2 cycles of the master clock (21 477 272 Hz). `h` counts the line's cycles of the master clock,
+// in steps of 2, from 0: a line is 1364 cycles, except line 240 of every second frame without interlace, 1360. `v`
+// counts the lines from 0: 262 in a frame, 263 in every second frame with interlace (SETINI bit 0, as it was at line
+// 128). The picture is lines 1-224, or 1-239 with SETINI bit 2 (overscan). `field` changes at each frame's start.
+// The H counter that OPHCT reads counts dots of 4 cycles, of which dots 323 and 327 are 6 cycles (not in the line of
+// 1360 cycles). `h`, `v`, `field` and `dot` give the position of the dot that the PPU draws in the tick, which it
+// draws after the effects of the tick's access; the registers `hc`, `vc` and `fld` hold the position of the tick
+// before.
+//
+// Ports. `addr` is A5..A0 of an access to 2100-213F through the B bus, `rd` or `wr` 1 in the tick of the access.
+// `dout` is what a read gives, from the state before the tick; the effects of the access come first in the tick.
+// Registers that cannot be read give the PPU1's last data (its MDR); bits that a register does not drive give the
+// MDR of the PPU (1 or 2) that drives the rest. `cpu_mdr` is the main processor's data bus, which SLHV (2137) gives.
+// `pio7` is bit 7 of WRIO (4201); `latch` is 1 in the tick of a write of 4201 that changes that bit from 1 to 0.
+// Either, or a read of SLHV while `pio7` is 1, latches `latch_h` and `latch_v` for OPHCT and OPVCT: the counters
+// (`dot` and `v`) as they were at the access, which its port may bring a tick later.
+// - VRAM is 32768 words, addressed by VMADD through the mapping that VMAIN bits 3..2 choose. While the picture is
+//   drawn (forced blank off, V below the picture's last line + 1), VRAM writes reach nothing and reads give 0; OAM
+//   accesses reach the bytes of the object that the PPU last fetched; CGRAM accesses within H 88-1095 of lines 1 to
+//   the picture's last reach the colour that the PPU last fetched.
+// - Writes to scroll registers combine the written byte with the PPU's latches (the 8-bit latch of the last scroll
+//   write, and its low 3 bits for horizontal scrolls); mode 7's registers with the latch of the last mode 7 write.
+//
+// Drawing, in each line 1-240 (as ares's cycle schedule): every 8 cycles from H 0 to 1016 the object at the next
+// index (from the first object, OAMADD's with OAMADDH bit 7) is tested for being on the next line; every 4 cycles from
+// H 0 to 1054 the backgrounds fetch from VRAM in the slots that the mode gives (a tile map entry, character words, or
+// offset-per-tile entries); from H 56 to 1078 each dot draws one pixel: the backgrounds' sub screen pixel (hires
+// modes) at its first half, the main screen pixel at its second, then the objects, the windows and the colour math.
+// From H 1080 the PPU fetches the tiles of the objects found, the last found first, 8 cycles a tile (up to 34); an
+// object without its tiles in VRAM in time is not drawn. Each line's picture is the line before's evaluation.
+// The pixel's colour: the main screen's highest-priority pixel (or the backdrop, CGRAM 0) combined, where the colour
+// window allows, with the sub screen's (CGWSEL bit 1) or the fixed colour (COLDATA) by addition or subtraction, halved
+// (not against a transparent sub screen); the brightness (INIDISP bits 3..0) scales it.
+//
+// `screen` holds 512 pixels a line for lines 1-239 (row v - 1): two per dot, the sub screen pixel then the main's in
+// modes 5 and 6 and with pseudo-hires (SETINI bit 3), else the main screen's twice. A pixel is red, green and blue,
+// 8 bits each, from the 5-bit colour c and brightness b: c's 8 bits (c * 8 + c / 4) times (b + 1) / 16, or / 64 at
+// b = 0 (ares's levels, without its "deep black boost"). `frame` is 1 in the tick at the start of line 240.
+//
+// Where this description departs from ares: the picture of an interlaced frame is one field (ares: both fields'
+// lines, interleaved); VRAM, CGRAM, OAM and the registers start at 0 (ares: random values where the hardware's are
+// unknown), forced blank on and the brightness 0, as in ares.
+component snes_ppu {
+  in addr: u6;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in cpu_mdr: u8;
+  in pio7: u1;
+  in latch: u1;
+  in latch_h: u9;           // the H and V counters that a latch takes (`dot` and `v` in the tick of the access)
+  in latch_v: u9;
+  out dout: u8;
+  out h: u11;               // cycles of the master clock since the line's start
+  out v: u9;                // the line
+  out field: u1;
+  out vdisp: u9;            // the first line after the picture: 225, or 240 with overscan
+  out last_hperiod: u11;    // the length of the line before
+  out last_vperiod: u9;     // the length of the frame before
+  out frame: u1;
+  out shown_rows: u9;       // lines shown: 224, or 239 with overscan
+  out dot: u9;              // the H counter as OPHCT gives it
+  out shown_columns: u10;   // 512, the screen's width
+
+  const BPP2: u3 = 0;
+  const BPP4: u3 = 1;
+  const BPP8: u3 = 2;
+  const MODE7: u3 = 3;
+  const OFF: u3 = 4;
+  // Objects' widths and heights (OBSEL bits 7..5, then the object's size bit).
+  const OBJ_W: u7[16] = [8, 8, 8, 16, 16, 32, 16, 16, 16, 32, 64, 32, 64, 64, 32, 32];
+  const OBJ_H: u7[16] = [8, 8, 8, 16, 16, 32, 32, 32, 16, 32, 64, 32, 64, 64, 64, 32];
+
+  mem vram: u16[32768];
+  mem cgram: u15[256];
+  mem oam: u8[544];
+  mem screen: u24[122368];  // 512 x 239
+
+  // The counters.
+  // The counters of the drawing, a tick behind the ports' (see "Clock"): at power-on, one tick before line 0.
+  reg hc: u11 = 1362;
+  reg vc: u9 = 261;
+  reg fld: u1 = 1;
+  reg tinterlace: u1;       // interlace as the counters took it at line 128
+  reg vperiod: u9 = 262;
+  reg hperiod: u11 = 1364;
+  reg lvperiod: u9;
+  reg lhperiod: u11;
+  reg st_interlace: u1;     // interlace and overscan as taken at line 0
+  reg st_overscan: u1;
+
+  reg ppu1_mdr: u8;
+  reg ppu2_mdr: u8;
+
+  // Registers.
+  reg brightness: u4;
+  reg disable: u1 = 1;
+  reg oam_base: u10;
+  reg oam_addr: u10;
+  reg oam_priority: u1;
+  reg bg_mode: u3;
+  reg bg_priority: u1;
+  reg hofs7: u16;
+  reg vofs7: u16;
+  reg vinc_size: u8 = 1;
+  reg vmapping: u2;
+  reg vinc_mode: u1;
+  reg vaddr: u16;
+  reg m7_hflip: u1;
+  reg m7_vflip: u1;
+  reg m7_repeat: u2;
+  reg m7a: u16;
+  reg m7b: u16;
+  reg m7c: u16;
+  reg m7d: u16;
+  reg m7x: u16;
+  reg m7y: u16;
+  reg cg_addr: u8;
+  reg cg_hi: u1;            // the next CGDATA access is a colour's high byte
+  reg interlace: u1;
+  reg overscan: u1;
+  reg pseudo_hires: u1;
+  reg extbg: u1;
+  reg oph: u9;              // the latched H and V counters
+  reg opv: u9;
+
+  // Latches.
+  reg l_vram: u16;
+  reg l_oam: u8;
+  reg l_cgram: u8;
+  reg l_bgofs1: u8;
+  reg l_bgofs2: u3;
+  reg l_mode7: u8;
+  reg l_counters: u1;
+  reg l_hcounter: u1;
+  reg l_vcounter: u1;
+  reg l_oam_index: u7;      // the object that the PPU last fetched
+  reg l_cg_addr: u8;        // the colour that the PPU last fetched
+
+  // Mosaic.
+  reg mosaic_size: u5 = 1;
+  reg mosaic_v: u5;
+
+  // The backgrounds, indexed 0-3 for BG1-BG4.
+  mem bg_screen_size: u2[4];
+  mem bg_screen_addr: u16[4];
+  mem bg_tiledata: u16[4];
+  mem bg_tile_size: u1[4];
+  mem bg_above: u1[4];
+  mem bg_below: u1[4];
+  mem bg_hofs: u16[4];
+  mem bg_vofs: u16[4];
+  mem bg_mosaic: u1[4];
+  mem bg_mosaic_h: u16[4];
+  mem bg_mosaic_hoffset: u16[4];
+  mem bg_mosaic_prio: u8[4];
+  mem bg_mosaic_pal: u8[4];
+  mem bg_mosaic_group: u3[4];
+  reg opt_h: u16;           // BG3's offset-per-tile entries
+  reg opt_v: u16;
+  mem bg_index: u7[4];      // the tile being drawn
+  mem bg_pixel: u3[4];      // the pixel within it
+  // The tiles of a line, 66 for each background (index bg * 128 + tile): from the tile map entry, and the character
+  // words as 2-bit pixels, the leftmost lowest.
+  mem t_addr: u16[512];
+  mem t_char: u10[512];
+  mem t_pal: u8[512];
+  mem t_group: u3[512];
+  mem t_prio: u8[512];
+  mem t_hmirror: u1[512];
+  mem t_vmirror: u1[512];
+  mem t_data: u16[2048];    // index (bg * 128 + tile) * 4 + word
+  // Each background's pixel for the main (above) and sub (below) screens: priority (0: none), colour, palette.
+  mem out_a_prio: u8[4];
+  mem out_a_pal: u8[4];
+  mem out_a_group: u3[4];
+  mem out_b_prio: u8[4];
+  mem out_b_pal: u8[4];
+  mem out_b_group: u3[4];
+
+  // The objects.
+  reg obj_above: u1;
+  reg obj_below: u1;
+  reg obj_interlace: u1;
+  reg obj_tiledata: u16;
+  reg obj_nameselect: u2;
+  reg obj_base_size: u3;
+  reg obj_first: u7;
+  reg obj_first_latch: u7;
+  reg range_over: u1;
+  reg time_over: u1;
+  reg ot_x: u9;
+  reg ot_y: u9;
+  reg item_count: u6;
+  reg tile_count: u6;
+  reg ot_active: u1;
+  mem item_valid: u1[64];   // index list * 32 + item
+  mem item_index: u7[64];
+  mem otile_valid: u1[128]; // index list * 64 + tile (34 a list)
+  mem otile_x: u9[128];
+  mem otile_prio: u2[128];
+  mem otile_pal: u8[128];
+  mem otile_hflip: u1[128];
+  mem otile_data: u32[128];
+  reg obj_a_prio: u8;
+  reg obj_a_pal: u8;
+  reg obj_b_prio: u8;
+  reg obj_b_pal: u8;
+  // The fetch of the objects' tiles from H 1080: the item, the tile within it, and ticks to wait.
+  reg f_item: u6;
+  reg f_tile: u4;
+  reg f_wait: u3;
+  reg f_half: u1;
+  reg f_addr: u16;
+  reg f_n: u6;
+
+  // The windows: layers 0-3 BG1-BG4, 4 the objects, 5 the colour window.
+  mem w_one_inv: u1[6];
+  mem w_one_en: u1[6];
+  mem w_two_inv: u1[6];
+  mem w_two_en: u1[6];
+  mem w_mask: u2[6];
+  mem w_above: u1[5];
+  mem w_below: u1[5];
+  reg w_col_above: u2;
+  reg w_col_below: u2;
+  reg w_one_left: u8;
+  reg w_one_right: u8;
+  reg w_two_left: u8;
+  reg w_two_right: u8;
+  reg w_x: u8;
+  reg w_one_active: u1;
+  reg w_one_stopped: u1;
+  reg w_two_active: u1;
+  reg w_two_stopped: u1;
+  reg w_out_above: u1;
+  reg w_out_below: u1;
+
+  // Colour math.
+  reg direct_color: u1;
+  reg blend_mode: u1;
+  mem color_en: u1[6];      // BG1-BG4, objects, backdrop
+  reg color_halve: u1;
+  reg color_sub: u1;
+  reg fixed_r: u5;
+  reg fixed_g: u5;
+  reg fixed_b: u5;
+  reg m_above: u15;
+  reg m_above_en: u1;
+  reg m_below: u15;
+  reg m_below_en: u1;
+  reg m_transparent: u1;
+  reg m_blend: u1;
+  reg m_halve: u1;
+
+  // The mode's depth of each background.
+  fn depth(b: u2) -> u3 {
+    match bg_mode {
+      0 => { return BPP2; }
+      1 => { return b == 3 ? OFF : b == 2 ? BPP2 : BPP4; }
+      2 => { return b >= 2 ? OFF : BPP4; }
+      3 => { return b >= 2 ? OFF : b == 0 ? BPP8 : BPP4; }
+      4 => { return b >= 2 ? OFF : b == 0 ? BPP8 : BPP2; }
+      5 => { return b >= 2 ? OFF : b == 0 ? BPP4 : BPP2; }
+      6 => { return b >= 1 ? OFF : BPP4; }
+      _ => { return b == 0 || (b == 1 && extbg == 1) ? MODE7 : OFF; }
+    }
+  }
+
+  // The layers' priorities (ares's numbers: higher is in front), by the mode's set (`prio_set`): a background's by
+  // background and the tile's priority bit, an object's by its priority.
+  const BG_PRIO: u8[64] = [
+    8, 11, 7, 10, 2, 5, 1, 4,   // mode 0
+    6, 9, 5, 8, 1, 3, 0, 0,     // mode 1
+    5, 8, 4, 7, 1, 10, 0, 0,    // mode 1, BGMODE bit 3
+    3, 7, 1, 5, 0, 0, 0, 0,     // modes 2-5
+    2, 5, 0, 0, 0, 0, 0, 0,     // mode 6
+    2, 2, 0, 0, 0, 0, 0, 0,     // mode 7
+    3, 3, 1, 5, 0, 0, 0, 0,     // mode 7, EXTBG
+    0, 0, 0, 0, 0, 0, 0, 0
+  ];
+  const OBJ_PRIO: u8[32] = [3, 6, 9, 12, 2, 4, 7, 10, 2, 3, 6, 9, 2, 4, 6, 8, 1, 3, 4, 6, 1, 3, 4, 5, 2, 4, 6, 7, 0, 0, 0, 0];
+  const VINC: u8[4] = [1, 32, 128, 128];
+
+  fn prio_set() -> u3 {
+    match bg_mode {
+      0 => { return 0; }
+      1 => { return bg_priority == 1 ? 3'd2 : 3'd1; }
+      6 => { return 4; }
+      7 => { return extbg == 1 ? 3'd6 : 3'd5; }
+      _ => { return 3; }
+    }
+  }
+  fn bg_prio(b: u2, p: u1) -> u8 { return BG_PRIO[cat(prio_set(), b, p)]; }
+  fn obj_prio(p: u2) -> u8 { return OBJ_PRIO[cat(prio_set(), p)]; }
+
+  fn hires() -> u1 { return bg_mode == 5 || bg_mode == 6 ? 1'd1 : 1'd0; }
+  fn vdisp_now() -> u9 { return overscan == 1 ? 9'd240 : 9'd225; }
+  fn rendering() -> u1 { return disable == 0 && vc < vdisp_now() ? 1'd1 : 1'd0; }
+  fn mosaic_enable() -> u1 { return bg_mosaic[0] | bg_mosaic[1] | bg_mosaic[2] | bg_mosaic[3]; }
+  fn mosaic_voffset() -> u32 { return zext(mosaic_size, 32) - zext(mosaic_v, 32); }
+
+  // The H counter in dots, as OPHCT reads it.
+  fn hdot_of(hh: u11, period: u11) -> u9 {
+    if period == 1360 { return (hh >> 2)[8:0]; }
+    let extra: u11 = (hh > 1292 ? 11'd2 : 11'd0) + (hh > 1310 ? 11'd2 : 11'd0);
+    return ((hh - extra) >> 2)[8:0];
+  }
+
+  fn vram_address() -> u15 {
+    let a: u16 = vaddr;
+    match vmapping {
+      0 => { return a[14:0]; }
+      1 => { return cat(a[14:8], a[4:0], a[7:5]); }
+      2 => { return cat(a[14:9], a[5:0], a[8:6]); }
+      _ => { return cat(a[14:10], a[6:0], a[9:7]); }
+    }
+  }
+
+  fn read_vram() -> u16 { return rendering() == 1 ? 16'd0 : vram[vram_address()]; }
+
+  // OAM as bytes: 0-511 four bytes an object, 512-543 two bits an object (X bit 8, size).
+  fn oam_at(a: u10) -> u10 {
+    if rendering() == 0 { return a; }
+    if a[9] == 0 { return cat(1'd0, l_oam_index, 1'd0, a[0]); }
+    return cat(5'b10000, l_oam_index[6:2]);
+  }
+  fn oam_byte(a: u10) -> u8 { return a[9] == 1 ? oam[cat(5'b10000, a[4:0])] : oam[a]; }
+
+  fn cg_at(a: u8) -> u8 {
+    if disable == 0 && vc > 0 && vc < vdisp_now() && hc >= 88 && hc < 1096 { return l_cg_addr; }
+    return a;
+  }
+
+  // An object's fields.
+  fn o_x(n: u7) -> u9 { return cat((oam[cat(5'b10000, n[6:2])] >> cat(n[1:0], 1'd0))[0], oam[cat(1'd0, n, 2'd0)]); }
+  fn o_y(n: u7) -> u8 { return oam[cat(1'd0, n, 2'd1)]; }
+  fn o_char(n: u7) -> u8 { return oam[cat(1'd0, n, 2'd2)]; }
+  fn o_attr(n: u7) -> u8 { return oam[cat(1'd0, n, 2'd3)]; }
+  fn o_size(n: u7) -> u1 { return (oam[cat(5'b10000, n[6:2])] >> cat(n[1:0], 1'd1))[0]; }
+  fn o_width(n: u7) -> u32 { return zext(OBJ_W[cat(o_size(n), obj_base_size)], 32); }
+  fn o_height(n: u7) -> u32 {
+    if o_size(n) == 0 && obj_interlace == 1 && obj_base_size >= 6 { return 16; }
+    return zext(OBJ_H[cat(o_size(n), obj_base_size)], 32);
+  }
+
+  fn first_sprite() -> u7 { return oam_priority == 1 ? oam_addr[8:2] : 7'd0; }
+
+  fn reads(a: u6) -> u8 {
+    match a {
+      0x04 | 0x05 | 0x06 | 0x08 | 0x09 | 0x0A | 0x14 | 0x15 | 0x16 | 0x18 | 0x19 | 0x1A | 0x24 | 0x25 | 0x26 | 0x28 |
+      0x29 | 0x2A => { return ppu1_mdr; }
+      0x34 => { return product()[7:0]; }
+      0x35 => { return product()[15:8]; }
+      0x36 => { return product()[23:16]; }
+      0x37 => { return cpu_mdr; }
+      0x38 => { return oam_byte(oam_at(oam_addr)); }
+      0x39 => { return l_vram[7:0]; }
+      0x3A => { return l_vram[15:8]; }
+      0x3B => {
+        let c: u15 = cgram[cg_at(cg_addr)];
+        return cg_hi == 0 ? c[7:0] : cat(ppu2_mdr[7], c[14:8]);
+      }
+      0x3C => { return l_hcounter == 0 ? oph[7:0] : cat(ppu2_mdr[7:1], oph[8]); }
+      0x3D => { return l_vcounter == 0 ? opv[7:0] : cat(ppu2_mdr[7:1], opv[8]); }
+      0x3E => { return cat(time_over, range_over, 1'd0, ppu1_mdr[4], 4'd1); }
+      0x3F => { return cat(fld, pio7 == 0 ? 1'd1 : l_counters, ppu2_mdr[5], 1'd0, 4'd3); }
+      _ => { return cpu_mdr; }
+    }
+  }
+
+  fn product() -> u24 { return (sext(m7a, 32) * sext(m7b[15:8], 32))[23:0]; }
+
+  comb {
+    dout = reads(addr);
+    // The counters at the ports: those of the drawing after this tick's advance.
+    let wrap: u1 = hc + 2 == hperiod ? 1'd1 : 1'd0;
+    let nv1: u9 = vc + 1;
+    let vp1: u9 = vperiod + (nv1 == 128 && st_interlace == 1 && fld == 0 ? 9'd1 : 9'd0);
+    let vwrap: u1 = wrap == 1 && nv1 == vp1 ? 1'd1 : 1'd0;
+    let nh: u11 = wrap == 1 ? 11'd0 : hc + 2;
+    let nv: u9 = wrap == 0 ? vc : (vwrap == 1 ? 9'd0 : nv1);
+    let nfld: u1 = vwrap == 1 ? ~fld : fld;
+    let ntint: u1 = wrap == 1 && nv1 == 128 ? st_interlace : tinterlace;
+    let nhp: u11 = wrap == 0 ? hperiod : (ntint == 0 && nfld == 1 && nv == 240 ? 11'd1360 : 11'd1364);
+    h = nh;
+    v = nv;
+    field = nfld;
+    vdisp = vdisp_now();
+    last_hperiod = wrap == 1 ? hperiod : lhperiod;
+    last_vperiod = vwrap == 1 ? vp1 : lvperiod;
+    frame = nv == 240 && nh == 0 ? 1'd1 : 1'd0;
+    shown_rows = st_overscan == 1 ? 9'd239 : 9'd224;
+    shown_columns = 512;
+    dot = hdot_of(nh, nhp);
+  }
+
+  proc latch_counters() {
+    oph = latch_h;
+    opv = latch_v;
+    l_counters = 1;
+  }
+
+  proc address_reset() {
+    oam_addr = oam_base;
+    obj_first = oam_priority == 1 ? oam_base[8:2] : 7'd0;
+  }
+
+  proc write_oam(a: u10, d: u8) {
+    let at: u10 = oam_at(a);
+    if at[9] == 1 { oam[cat(5'b10000, at[4:0])] = d; } else { oam[at] = d; }
+  }
+
+  proc write_hofs(b: u2, d: u8) {
+    bg_hofs[b] = cat(d, l_bgofs1[7:3], l_bgofs2);
+    l_bgofs1 = d;
+    l_bgofs2 = d[2:0];
+  }
+
+  proc write_vofs(b: u2, d: u8) {
+    bg_vofs[b] = cat(d, l_bgofs1);
+    l_bgofs1 = d;
+  }
+
+  proc io_read(a: u6) {
+    match a {
+      0x34 | 0x35 | 0x36 => { ppu1_mdr = reads(a); }
+      0x37 => { if pio7 == 1 { latch_counters(); } }
+      0x38 => {
+        ppu1_mdr = reads(a);
+        oam_addr = oam_addr + 1;
+        obj_first = first_sprite();
+      }
+      0x39 => {
+        ppu1_mdr = l_vram[7:0];
+        if vinc_mode == 0 {
+          l_vram = read_vram();
+          vaddr = vaddr + zext(vinc_size, 16);
+        }
+      }
+      0x3A => {
+        ppu1_mdr = l_vram[15:8];
+        if vinc_mode == 1 {
+          l_vram = read_vram();
+          vaddr = vaddr + zext(vinc_size, 16);
+        }
+      }
+      0x3B => {
+        ppu2_mdr = reads(a);
+        if cg_hi == 1 { cg_addr = cg_addr + 1; }
+        cg_hi = ~cg_hi;
+      }
+      0x3C => { ppu2_mdr = reads(a); l_hcounter = ~l_hcounter; }
+      0x3D => { ppu2_mdr = reads(a); l_vcounter = ~l_vcounter; }
+      0x3E => { ppu1_mdr = reads(a); }
+      0x3F => {
+        ppu2_mdr = reads(a);
+        l_hcounter = 0;
+        l_vcounter = 0;
+        if pio7 == 1 { l_counters = 0; }
+      }
+      _ => {}
+    }
+  }
+
+  proc io_write(a: u6, d: u8) {
+    match a {
+      0x00 => {
+        if disable == 1 && vc == vdisp_now() { address_reset(); }
+        brightness = d[3:0];
+        disable = d[7];
+      }
+      0x01 => {
+        obj_tiledata = cat(d[2:0], 13'd0);
+        obj_nameselect = d[4:3];
+        obj_base_size = d[7:5];
+      }
+      0x02 => { oam_base = cat(oam_base[9], d, 1'd0); address_reset(); }
+      0x03 => { oam_base = cat(d[0], oam_base[8:0]); oam_priority = d[7]; address_reset(); }
+      0x04 => {
+        let low: u1 = oam_addr[0];
+        let at: u10 = oam_addr;
+        oam_addr = oam_addr + 1;
+        if low == 0 { l_oam = d; }
+        if at[9] == 1 {
+          write_oam(at, d);
+        } else {
+          if low == 1 {
+            write_oam(cat(at[9:1], 1'd0), l_oam);
+            write_oam(cat(at[9:1], 1'd1), d);
+          }
+        }
+        obj_first = first_sprite();
+      }
+      0x05 => {
+        bg_mode = d[2:0];
+        bg_priority = d[3];
+        bg_tile_size[0] = d[4];
+        bg_tile_size[1] = d[5];
+        bg_tile_size[2] = d[6];
+        bg_tile_size[3] = d[7];
+      }
+      0x06 => {
+        let was: u1 = mosaic_enable();
+        bg_mosaic[0] = d[0];
+        bg_mosaic[1] = d[1];
+        bg_mosaic[2] = d[2];
+        bg_mosaic[3] = d[3];
+        mosaic_size = zext(d[7:4], 5) + 1;
+        if was == 0 && (d[3:0] != 0) { mosaic_v = mosaic_size + 1; }
+      }
+      0x07 | 0x08 | 0x09 | 0x0A => {
+        let b: u2 = (a - 7)[1:0];
+        bg_screen_size[b] = d[1:0];
+        bg_screen_addr[b] = cat(d[7:2], 10'd0);
+      }
+      0x0B => { bg_tiledata[0] = cat(d[3:0], 12'd0); bg_tiledata[1] = cat(d[7:4], 12'd0); }
+      0x0C => { bg_tiledata[2] = cat(d[3:0], 12'd0); bg_tiledata[3] = cat(d[7:4], 12'd0); }
+      0x0D => {
+        hofs7 = cat(d, l_mode7);
+        l_mode7 = d;
+        write_hofs(0, d);
+      }
+      0x0E => {
+        vofs7 = cat(d, l_mode7);
+        l_mode7 = d;
+        write_vofs(0, d);
+      }
+      0x0F => { write_hofs(1, d); }
+      0x10 => { write_vofs(1, d); }
+      0x11 => { write_hofs(2, d); }
+      0x12 => { write_vofs(2, d); }
+      0x13 => { write_hofs(3, d); }
+      0x14 => { write_vofs(3, d); }
+      0x15 => {
+        vinc_size = VINC[d[1:0]];
+        vmapping = d[3:2];
+        vinc_mode = d[7];
+      }
+      0x16 => { vaddr = cat(vaddr[15:8], d); l_vram = read_vram(); }
+      0x17 => { vaddr = cat(d, vaddr[7:0]); l_vram = read_vram(); }
+      0x18 => {
+        if rendering() == 0 {
+          let w: u16 = vram[vram_address()];
+          vram[vram_address()] = cat(w[15:8], d);
+        }
+        if vinc_mode == 0 { vaddr = vaddr + zext(vinc_size, 16); }
+      }
+      0x19 => {
+        if rendering() == 0 {
+          let w: u16 = vram[vram_address()];
+          vram[vram_address()] = cat(d, w[7:0]);
+        }
+        if vinc_mode == 1 { vaddr = vaddr + zext(vinc_size, 16); }
+      }
+      0x1A => { m7_hflip = d[0]; m7_vflip = d[1]; m7_repeat = d[7:6]; }
+      0x1B => { m7a = cat(d, l_mode7); l_mode7 = d; }
+      0x1C => { m7b = cat(d, l_mode7); l_mode7 = d; }
+      0x1D => { m7c = cat(d, l_mode7); l_mode7 = d; }
+      0x1E => { m7d = cat(d, l_mode7); l_mode7 = d; }
+      0x1F => { m7x = cat(d, l_mode7); l_mode7 = d; }
+      0x20 => { m7y = cat(d, l_mode7); l_mode7 = d; }
+      0x21 => { cg_addr = d; cg_hi = 0; }
+      0x22 => {
+        if cg_hi == 0 {
+          l_cgram = d;
+        } else {
+          cgram[cg_at(cg_addr)] = cat(d[6:0], l_cgram);
+          cg_addr = cg_addr + 1;
+        }
+        cg_hi = ~cg_hi;
+      }
+      0x23 | 0x24 => {
+        let b: u3 = a == 0x23 ? 3'd0 : 3'd2;
+        w_one_inv[b] = d[0]; w_one_en[b] = d[1]; w_two_inv[b] = d[2]; w_two_en[b] = d[3];
+        w_one_inv[b + 1] = d[4]; w_one_en[b + 1] = d[5]; w_two_inv[b + 1] = d[6]; w_two_en[b + 1] = d[7];
+      }
+      0x25 => {
+        w_one_inv[4] = d[0]; w_one_en[4] = d[1]; w_two_inv[4] = d[2]; w_two_en[4] = d[3];
+        w_one_inv[5] = d[4]; w_one_en[5] = d[5]; w_two_inv[5] = d[6]; w_two_en[5] = d[7];
+      }
+      0x26 => { w_one_left = d; }
+      0x27 => { w_one_right = d; }
+      0x28 => { w_two_left = d; }
+      0x29 => { w_two_right = d; }
+      0x2A => { w_mask[0] = d[1:0]; w_mask[1] = d[3:2]; w_mask[2] = d[5:4]; w_mask[3] = d[7:6]; }
+      0x2B => { w_mask[4] = d[1:0]; w_mask[5] = d[3:2]; }
+      0x2C => {
+        bg_above[0] = d[0]; bg_above[1] = d[1]; bg_above[2] = d[2]; bg_above[3] = d[3]; obj_above = d[4];
+      }
+      0x2D => {
+        bg_below[0] = d[0]; bg_below[1] = d[1]; bg_below[2] = d[2]; bg_below[3] = d[3]; obj_below = d[4];
+      }
+      0x2E => { for k: u3 in 0..5 { w_above[k] = (d >> k)[0]; } }
+      0x2F => { for k: u3 in 0..5 { w_below[k] = (d >> k)[0]; } }
+      0x30 => { direct_color = d[0]; blend_mode = d[1]; w_col_below = d[5:4]; w_col_above = d[7:6]; }
+      0x31 => {
+        for k: u3 in 0..6 { color_en[k] = (d >> k)[0]; }
+        color_halve = d[6];
+        color_sub = d[7];
+      }
+      0x32 => {
+        if d[5] == 1 { fixed_r = d[4:0]; }
+        if d[6] == 1 { fixed_g = d[4:0]; }
+        if d[7] == 1 { fixed_b = d[4:0]; }
+      }
+      0x33 => {
+        interlace = d[0];
+        obj_interlace = d[1];
+        overscan = d[2];
+        pseudo_hires = d[3];
+        extbg = d[6];
+      }
+      _ => {}
+    }
+  }
+
+  // Line start (H 0).
+  proc start_line() {
+    if vc == 0 {
+      st_interlace = interlace;
+      st_overscan = overscan;
+      time_over = 0;
+      range_over = 0;
+    }
+    // Mosaic.
+    if vc == 1 { mosaic_v = mosaic_enable() == 1 ? mosaic_size + 1 : 5'd0; }
+    if mosaic_v != 0 {
+      mosaic_v = mosaic_v - 1;
+      if mosaic_v == 0 { mosaic_v = mosaic_enable() == 1 ? mosaic_size : 5'd0; }
+    }
+    // The backgrounds.
+    for b: u3 in 0..4 {
+      bg_mosaic_h[b[1:0]] = zext(mosaic_size, 16);
+      bg_mosaic_hoffset[b[1:0]] = 0;
+      bg_index[b[1:0]] = 0;
+      bg_pixel[b[1:0]] = (bg_hofs[b[1:0]][2:0] << hires())[2:0];
+    }
+    opt_h = 0;
+    opt_v = 0;
+    // The objects.
+    obj_first_latch = obj_first;
+    ot_x = 0;
+    ot_y = vc;
+    item_count = 0;
+    tile_count = 0;
+    ot_active = ~ot_active;
+    for n: u7 in 0..32 { item_valid[cat(ot_active, n[4:0])] = 0; }
+    for n: u7 in 0..34 { otile_valid[cat(ot_active, n[5:0])] = 0; }
+    if vc == vdisp_now() && disable == 0 { address_reset(); }
+    // The windows.
+    w_x = 0;
+    w_one_active = 0;
+    w_one_stopped = 0;
+    w_two_active = 0;
+    w_two_stopped = 0;
+    // The colour math.
+    m_above = cgram[0];
+    m_below = cgram[0];
+    m_above_en = 0;
+    m_below_en = 0;
+    m_transparent = 1;
+    m_blend = 0;
+    m_halve = 0;
+  }
+
+  // Tests object `index` (from the first) for the next line.
+  proc evaluate(index: u7) {
+    if disable == 1 { return; }
+    if item_count > 32 { return; }
+    let n: u7 = obj_first_latch + index;
+    let x: u32 = zext(o_x(n), 32);
+    if x > 256 && x + o_width(n) - 1 < 512 { return; }
+    let height: u32 = o_height(n) >> obj_interlace;
+    if ((zext(ot_y, 32) - zext(o_y(n), 32)) & 255) >= height { return; }
+    l_oam_index = n;
+    if item_count < 32 {
+      item_valid[cat(ot_active, item_count[4:0])] = 1;
+      item_index[cat(ot_active, item_count[4:0])] = n;
+    }
+    item_count = item_count + 1;
+  }
+
+  // A tile map entry of background b, at the H of this slot.
+  proc fetch_name(b: u2) {
+    if vc == 0 { return; }
+    let hi: u1 = hires();
+    var index: u7 = (hc >> 5)[6:0] << hi;
+    var hpixel: u32 = zext((hc & 0x7E0) >> 2, 32) << hi;
+    var vpixel: u32 = zext(vc, 32);
+    var hscroll: u32 = zext(bg_hofs[b], 32);
+    let vscroll: u32 = zext(bg_vofs[b], 32);
+    if hi == 1 {
+      hscroll = hscroll << 1;
+      if interlace == 1 { vpixel = (vpixel << 1) | zext(fld & ~bg_mosaic[b], 32); }
+    }
+    if bg_mosaic[b] == 1 { vpixel = vpixel - (mosaic_voffset() << (hi & interlace)); }
+    for pass: u2 in 0..2 {
+      if pass == 0 || hi == 1 {
+        var hoffset: u32 = hpixel + hscroll;
+        var voffset: u32 = vpixel + vscroll;
+        if bg_mode == 2 || bg_mode == 4 || bg_mode == 6 {
+          let valid: u5 = 13 + zext(b, 5);
+          if bg_mode == 4 {
+            if (opt_h >> valid)[0] == 1 {
+              if opt_h[15] == 0 {
+                hoffset = hpixel + zext(opt_h & 0xFFF8, 32) + (hscroll & 7);
+              } else {
+                voffset = vpixel + zext(opt_v, 32);
+              }
+            }
+          } else {
+            if (opt_h >> valid)[0] == 1 { hoffset = hpixel + zext(opt_h & 0xFFF8, 32) + (hscroll & 7); }
+            if (opt_v >> valid)[0] == 1 { voffset = vpixel + zext(opt_v, 32); }
+          }
+        }
+        let width: u32 = 32'd256 << hi;
+        let ts: u1 = bg_tile_size[b];
+        let ss: u2 = bg_screen_size[b];
+        let hsize: u32 = width << ts << ss[0];
+        let vsize: u32 = width << ts << ss[1];
+        hoffset = hoffset & (hsize - 1);
+        voffset = voffset & (vsize - 1);
+        let vtiles: u32 = 3 + zext(ts, 32);
+        let htiles: u32 = hi == 0 ? vtiles : 32'd4;
+        let htile: u32 = hoffset >> htiles;
+        let vtile: u32 = voffset >> vtiles;
+        let hscreen: u32 = ss[0] == 1 ? 32'd1024 : 32'd0;
+        let vscreen: u32 = ss[1] == 1 ? (32'd1024 << ss[0]) : 32'd0;
+        var offset: u16 = cat(6'd0, vtile[4:0], htile[4:0]);
+        if (htile & 0x20) != 0 { offset = offset + hscreen[15:0]; }
+        if (vtile & 0x20) != 0 { offset = offset + vscreen[15:0]; }
+        let address: u16 = bg_screen_addr[b] + offset;
+        let attributes: u16 = vram[address[14:0]];
+        let t: u9 = cat(b, index);
+        var character: u10 = attributes[9:0];
+        let group: u3 = attributes[12:10];
+        let hm: u1 = attributes[14];
+        let vm: u1 = attributes[15];
+        if htiles == 4 && hoffset[3] != hm { character = character + 1; }
+        if vtiles == 4 && voffset[3] != vm { character = character + 16; }
+        let mode: u3 = depth(b);
+        let shift: u32 = 3 + zext(mode, 32);
+        let char_mask: u32 = 0x7FFF >> shift;
+        let char_index: u32 = zext(bg_tiledata[b], 32) >> shift;
+        let origin: u32 = (zext(character, 32) + char_index) & char_mask;
+        if vm == 1 { voffset = voffset ^ 7; }
+        t_addr[t] = ((origin << shift) + (voffset & 7))[15:0];
+        t_char[t] = character;
+        t_group[t] = group;
+        t_prio[t] = bg_prio(b, attributes[13]);
+        t_hmirror[t] = hm;
+        t_vmirror[t] = vm;
+        let palette_offset: u32 = bg_mode == 0 ? zext(b, 32) << 5 : 32'd0;
+        t_pal[t] = (palette_offset + (zext(group, 32) << (32'd2 << mode)))[7:0];
+        index = index + 1;
+        hpixel = hpixel + 8;
+      }
+    }
+  }
+
+  // BG3's offset-per-tile entry, of row y (0 or 8).
+  proc fetch_offset(y: u4) {
+    if vc == 0 { return; }
+    let hi: u1 = hires();
+    let x: u32 = zext(hc >> 5, 32) << 3;
+    let hoffset: u32 = x + zext(bg_hofs[2] & 0xFFF8, 32);
+    let voffset: u32 = zext(y, 32) + zext(bg_vofs[2], 32);
+    let ts: u1 = bg_tile_size[2];
+    let ss: u2 = bg_screen_size[2];
+    let vtiles: u32 = 3 + zext(ts, 32);
+    let htiles: u32 = hi == 0 ? vtiles : 32'd3;
+    let htile: u32 = hoffset >> htiles;
+    let vtile: u32 = voffset >> vtiles;
+    let hscreen: u32 = ss[0] == 1 ? 32'd1024 : 32'd0;
+    let vscreen: u32 = ss[1] == 1 ? (32'd1024 << ss[0]) : 32'd0;
+    var offset: u16 = cat(6'd0, vtile[4:0], htile[4:0]);
+    if (htile & 0x20) != 0 { offset = offset + hscreen[15:0]; }
+    if (vtile & 0x20) != 0 { offset = offset + vscreen[15:0]; }
+    let address: u16 = bg_screen_addr[2] + offset;
+    if y == 0 { opt_h = vram[address[14:0]]; } else { opt_v = vram[address[14:0]]; }
+  }
+
+  // Character word `index` of background b's tile in this slot (`half`: the second tile of a hires pair).
+  proc fetch_char(b: u2, index: u2, half: u1) {
+    if vc == 0 { return; }
+    let k: u7 = ((hc >> 5)[6:0] << hires()) + zext(half, 7);
+    let t: u9 = cat(b, k);
+    let w: u16 = vram[(t_addr[t] + cat(11'd0, index, 3'd0))[14:0]];
+    var lo: u16 = 0;
+    for p: u4 in 0..8 {
+      let src: u4 = t_hmirror[t] == 1 ? p : 7 - p;
+      lo = lo | (zext((w >> src)[0], 16) << cat(p[2:0], 1'd0)) | (zext((w >> (src + 8))[0], 16) << cat(p[2:0], 1'd1));
+    }
+    t_data[cat(t, index)] = lo;
+  }
+
+  proc fetch_slot(slot: u3) {
+    match bg_mode {
+      0 => {
+        match slot {
+          0 => { fetch_name(3); } 1 => { fetch_name(2); } 2 => { fetch_name(1); } 3 => { fetch_name(0); }
+          4 => { fetch_char(3, 0, 0); } 5 => { fetch_char(2, 0, 0); } 6 => { fetch_char(1, 0, 0); }
+          _ => { fetch_char(0, 0, 0); }
+        }
+      }
+      1 => {
+        match slot {
+          0 => { fetch_name(2); } 1 => { fetch_name(1); } 2 => { fetch_name(0); } 3 => { fetch_char(2, 0, 0); }
+          4 => { fetch_char(1, 0, 0); } 5 => { fetch_char(1, 1, 0); } 6 => { fetch_char(0, 0, 0); }
+          _ => { fetch_char(0, 1, 0); }
+        }
+      }
+      2 => {
+        match slot {
+          0 => { fetch_name(1); } 1 => { fetch_name(0); } 2 => { fetch_offset(0); } 3 => { fetch_offset(8); }
+          4 => { fetch_char(1, 0, 0); } 5 => { fetch_char(1, 1, 0); } 6 => { fetch_char(0, 0, 0); }
+          _ => { fetch_char(0, 1, 0); }
+        }
+      }
+      3 => {
+        match slot {
+          0 => { fetch_name(1); } 1 => { fetch_name(0); } 2 => { fetch_char(1, 0, 0); } 3 => { fetch_char(1, 1, 0); }
+          4 => { fetch_char(0, 0, 0); } 5 => { fetch_char(0, 1, 0); } 6 => { fetch_char(0, 2, 0); }
+          _ => { fetch_char(0, 3, 0); }
+        }
+      }
+      4 => {
+        match slot {
+          0 => { fetch_name(1); } 1 => { fetch_name(0); } 2 => { fetch_offset(0); } 3 => { fetch_char(1, 0, 0); }
+          4 => { fetch_char(0, 0, 0); } 5 => { fetch_char(0, 1, 0); } 6 => { fetch_char(0, 2, 0); }
+          _ => { fetch_char(0, 3, 0); }
+        }
+      }
+      5 => {
+        match slot {
+          0 => { fetch_name(1); } 1 => { fetch_name(0); } 2 => { fetch_char(1, 0, 0); } 3 => { fetch_char(1, 0, 1); }
+          4 => { fetch_char(0, 0, 0); } 5 => { fetch_char(0, 1, 0); } 6 => { fetch_char(0, 0, 1); }
+          _ => { fetch_char(0, 1, 1); }
+        }
+      }
+      6 => {
+        match slot {
+          0 => { fetch_name(1); } 1 => { fetch_name(0); } 2 => { fetch_offset(0); } 3 => { fetch_offset(8); }
+          4 => { fetch_char(0, 0, 0); } 5 => { fetch_char(0, 1, 0); } 6 => { fetch_char(0, 0, 1); }
+          _ => { fetch_char(0, 1, 1); }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // H 56: drops the pixels of the first tile that the fine scroll puts left of the screen.
+  proc begin_line() {
+    for b: u3 in 0..4 {
+      let t: u9 = cat(b[1:0], 7'd0);
+      for w: u3 in 0..4 {
+        t_data[cat(t, w[1:0])] = t_data[cat(t, w[1:0])] >> cat(bg_pixel[b[1:0]], 1'd0);
+      }
+    }
+  }
+
+  // Background b's pixel for the sub screen (below = 1, the first half of a dot) or the main screen.
+  proc bg_run(b: u2, below: u1) {
+    if vc == 0 { return; }
+    let hi: u1 = hires();
+    if below == 1 {
+      out_a_prio[b] = 0;
+      out_b_prio[b] = 0;
+      if hi == 0 { return; }
+    }
+    // A background that the mode leaves out draws what its tiles last held (ares), as 8 bits a pixel.
+    let mode: u3 = depth(b);
+    if mode == MODE7 { run_mode7(b); return; }
+    let t: u9 = cat(b, bg_index[b]);
+    let words: u4 = mode == BPP2 ? 4'd1 : mode == BPP4 ? 4'd2 : 4'd4;
+    var color: u8 = 0;
+    for w: u3 in 0..4 {
+      if zext(w, 4) < words {
+        let d: u16 = t_data[cat(t, w[1:0])];
+        color = color | (zext(d[1:0], 8) << cat(w[1:0], 1'd0));
+        t_data[cat(t, w[1:0])] = d >> 2;
+      }
+    }
+    var prio: u8 = t_prio[t];
+    var pal: u8 = color != 0 ? t_pal[t] + color : 8'd0;
+    var group: u3 = t_group[t];
+    bg_pixel[b] = bg_pixel[b] + 1;
+    if bg_pixel[b] == 0 { bg_index[b] = bg_index[b] + 1; }
+    let x: u11 = (hc - 56) >> 2;
+    if x == 0 && (hi == 0 || below == 1) {
+      bg_mosaic_h[b] = zext(mosaic_size, 16);
+      bg_mosaic_prio[b] = prio; bg_mosaic_pal[b] = pal; bg_mosaic_group[b] = group;
+    } else {
+      var reload: u1 = 0;
+      if hi == 0 || below == 1 {
+        bg_mosaic_h[b] = bg_mosaic_h[b] - 1;
+        if bg_mosaic_h[b] == 0 { reload = 1; }
+      }
+      if reload == 1 {
+        bg_mosaic_h[b] = zext(mosaic_size, 16);
+        bg_mosaic_prio[b] = prio; bg_mosaic_pal[b] = pal; bg_mosaic_group[b] = group;
+      } else {
+        if bg_mosaic[b] == 1 {
+          prio = bg_mosaic_prio[b]; pal = bg_mosaic_pal[b]; group = bg_mosaic_group[b];
+        }
+      }
+    }
+    if pal == 0 { return; }
+    if (hi == 0 || below == 0) && bg_above[b] == 1 { out_a_prio[b] = prio; out_a_pal[b] = pal; out_a_group[b] = group; }
+    if (hi == 0 || below == 1) && bg_below[b] == 1 { out_b_prio[b] = prio; out_b_pal[b] = pal; out_b_group[b] = group; }
+  }
+
+  fn s13(x: u16) -> u32 { return sext(x[12:0], 32); }
+  fn clip(n: u32) -> u32 { return (n & 0x2000) != 0 ? (n | 0xFFFFFC00) : (n & 1023); }
+
+  proc run_mode7(b: u2) {
+    let a: u32 = sext(m7a, 32);
+    let bb: u32 = sext(m7b, 32);
+    let c: u32 = sext(m7c, 32);
+    let d: u32 = sext(m7d, 32);
+    let hcenter: u32 = s13(m7x);
+    let vcenter: u32 = s13(m7y);
+    let hoffset: u32 = s13(hofs7);
+    let voffset: u32 = s13(vofs7);
+    var x: u32 = zext(bg_mosaic_hoffset[b], 32);
+    var y: u32 = zext(vc, 32);
+    if bg_mosaic[0] == 1 { y = y - mosaic_voffset(); }
+    if bg_mosaic[b] == 0 {
+      bg_mosaic_hoffset[b] = bg_mosaic_hoffset[b] + 1;
+    } else {
+      bg_mosaic_h[b] = bg_mosaic_h[b] - 1;
+      if bg_mosaic_h[b] == 0 {
+        bg_mosaic_h[b] = zext(mosaic_size, 16);
+        bg_mosaic_hoffset[b] = bg_mosaic_hoffset[b] + zext(mosaic_size, 16);
+      }
+    }
+    if m7_hflip == 1 { x = 255 - x; }
+    if m7_vflip == 1 { y = 255 - y; }
+    let ch: u32 = clip(hoffset - hcenter);
+    let cv: u32 = clip(voffset - vcenter);
+    let origin_x: u32 = ((a * ch) & 0xFFFFFFC0) + ((bb * cv) & 0xFFFFFFC0) + ((bb * y) & 0xFFFFFFC0) + (hcenter << 8);
+    let origin_y: u32 = ((c * ch) & 0xFFFFFFC0) + ((d * cv) & 0xFFFFFFC0) + ((d * y) & 0xFFFFFFC0) + (vcenter << 8);
+    let px: u32 = (origin_x + a * x) >> 8;
+    let py: u32 = (origin_y + c * x) >> 8;
+    let pal_addr: u6 = cat(py[2:0], px[2:0]);
+    let tile_addr: u14 = cat(py[9:3], px[9:3]);
+    let oob: u1 = ((px | py) & 0xFFFFFC00) != 0 ? 1'd1 : 1'd0;
+    let tile: u8 = m7_repeat == 3 && oob == 1 ? 8'd0 : vram[zext(tile_addr, 15)][7:0];
+    var palette: u8 = m7_repeat == 2 && oob == 1 ? 8'd0 : vram[cat(1'd0, tile, pal_addr)][15:8];
+    var prio: u8 = bg_prio(0, 0);
+    if b == 1 {
+      prio = bg_prio(1, palette[7]);
+      palette = cat(1'd0, palette[6:0]);
+    }
+    if palette == 0 { return; }
+    if bg_above[b] == 1 { out_a_prio[b] = prio; out_a_pal[b] = palette; out_a_group[b] = 0; }
+    if bg_below[b] == 1 { out_b_prio[b] = prio; out_b_pal[b] = palette; out_b_group[b] = 0; }
+  }
+
+  proc obj_run() {
+    obj_a_prio = 0;
+    obj_b_prio = 0;
+    let x: u32 = zext(ot_x, 32);
+    ot_x = ot_x + 1;
+    var stop: u1 = 0;
+    for n: u7 in 0..34 {
+      let k: u7 = cat(~ot_active, n[5:0]);
+      if otile_valid[k] == 0 { stop = 1; }
+      if stop == 0 {
+        let px: u32 = x - sext(otile_x[k], 32);
+        if (px & 0xFFFFFFF8) == 0 {
+          let shift: u32 = otile_hflip[k] == 1 ? px : 7 - px;
+          let data: u32 = otile_data[k];
+          let color: u8 = cat(4'd0, (data >> (shift + 24))[0], (data >> (shift + 16))[0], (data >> (shift + 8))[0], (data >> shift)[0]);
+          if color != 0 {
+            if obj_above == 1 { obj_a_pal = otile_pal[k] + color; obj_a_prio = obj_prio(otile_prio[k]); }
+            if obj_below == 1 { obj_b_pal = otile_pal[k] + color; obj_b_prio = obj_prio(otile_prio[k]); }
+          }
+        }
+      }
+    }
+  }
+
+  fn win_test(one_en: u1, one: u1, two_en: u1, two: u1, mask: u2) -> u1 {
+    if one_en == 0 { return two & two_en; }
+    if two_en == 0 { return one; }
+    if mask == 0 { return one | two; }
+    if mask == 1 { return one & two; }
+    return (one ^ two) == (mask == 2 ? 1'd1 : 1'd0) ? 1'd1 : 1'd0;
+  }
+
+  proc window_run() {
+    if w_x == w_one_left { w_one_active = 1; }
+    if w_x == w_two_left { w_two_active = 1; }
+    let one: u1 = w_one_active & ~w_one_stopped;
+    let two: u1 = w_two_active & ~w_two_stopped;
+    if w_x == w_one_right { w_one_stopped = 1; }
+    if w_x == w_two_right { w_two_stopped = 1; }
+    w_x = w_x + 1;
+    for k: u3 in 0..5 {
+      if win_test(w_one_en[k], one ^ w_one_inv[k], w_two_en[k], two ^ w_two_inv[k], w_mask[k]) == 1 {
+        if k == 4 {
+          if w_above[4] == 1 { obj_a_prio = 0; }
+          if w_below[4] == 1 { obj_b_prio = 0; }
+        } else {
+          if w_above[k] == 1 { out_a_prio[k[1:0]] = 0; }
+          if w_below[k] == 1 { out_b_prio[k[1:0]] = 0; }
+        }
+      }
+    }
+    let value: u1 = win_test(w_one_en[5], one ^ w_one_inv[5], w_two_en[5], two ^ w_two_inv[5], w_mask[5]);
+    let table: u4 = cat(1'd0, ~value, value, 1'd1);
+    w_out_above = (table >> w_col_above)[0];
+    w_out_below = (table >> w_col_below)[0];
+  }
+
+  fn direct(pal: u8, group: u3) -> u15 {
+    return cat(pal[7:6], group[2], 2'd0, pal[5:3], group[1], 1'd0, pal[2:0], group[0], 1'd0);
+  }
+  fn fixed() -> u15 { return cat(fixed_b, fixed_g, fixed_r); }
+
+  fn blend(x: u15, y: u15, halve: u1) -> u15 {
+    let a: u32 = zext(x, 32);
+    let b: u32 = zext(y, 32);
+    if color_sub == 0 {
+      if halve == 0 {
+        let sum: u32 = a + b;
+        let carry: u32 = (sum - ((a ^ b) & 0x0421)) & 0x8420;
+        return ((sum - carry) | (carry - (carry >> 5)))[14:0];
+      }
+      return ((a + b - ((a ^ b) & 0x0421)) >> 1)[14:0];
+    }
+    let diff: u32 = a - b + 0x8420;
+    let borrow: u32 = (diff - ((a ^ b) & 0x8420)) & 0x8420;
+    if halve == 0 { return ((diff - borrow) & (borrow - (borrow >> 5)))[14:0]; }
+    return ((((diff - borrow) & (borrow - (borrow >> 5))) & 0x7BDE) >> 1)[14:0];
+  }
+
+  fn rgb(c: u15) -> u24 {
+    return cat(level(c[4:0]), level(c[9:5]), level(c[14:10]));
+  }
+  fn level(c: u5) -> u8 {
+    let n: u16 = zext(cat(c, c[4:2]), 16);
+    return brightness == 0 ? (n >> 6)[7:0] : ((n * (zext(brightness, 16) + 1)) >> 4)[7:0];
+  }
+
+  proc dac_run() {
+    if vc == 0 { return; }
+    let hi: u1 = pseudo_hires | hires();
+    let blank: u1 = disable == 1 || (overscan == 0 && vc >= 225) ? 1'd1 : 1'd0;
+    let dc: u1 = direct_color == 1 && (bg_mode == 3 || bg_mode == 4 || bg_mode == 7) ? 1'd1 : 1'd0;
+    var below_out: u15 = 0;
+    var above_out: u15 = 0;
+    if blank == 0 {
+      // The sub screen.
+      var prio: u8 = 0;
+      if out_b_prio[0] != 0 {
+        prio = out_b_prio[0];
+        if dc == 1 { m_below = direct(out_b_pal[0], out_b_group[0]); } else { m_below = cgram[out_b_pal[0]]; l_cg_addr = out_b_pal[0]; }
+      }
+      for k: u3 in 1..4 {
+        if out_b_prio[k[1:0]] > prio { prio = out_b_prio[k[1:0]]; m_below = cgram[out_b_pal[k[1:0]]]; l_cg_addr = out_b_pal[k[1:0]]; }
+      }
+      if obj_b_prio > prio { prio = obj_b_prio; m_below = cgram[obj_b_pal]; l_cg_addr = obj_b_pal; }
+      m_transparent = prio == 0 ? 1'd1 : 1'd0;
+      if prio == 0 { m_below = cgram[0]; l_cg_addr = 0; }
+      if hi == 1 {
+        if m_below_en == 0 {
+          below_out = m_above_en == 1 ? m_below : 15'd0;
+        } else {
+          below_out = blend(m_above_en == 1 ? m_below : 15'd0, m_blend == 1 ? m_above : fixed(), m_halve);
+        }
+      }
+      // The main screen.
+      prio = 0;
+      if out_a_prio[0] != 0 {
+        prio = out_a_prio[0];
+        if dc == 1 { m_above = direct(out_a_pal[0], out_a_group[0]); } else { m_above = cgram[out_a_pal[0]]; l_cg_addr = out_a_pal[0]; }
+        m_below_en = color_en[0];
+      }
+      for k: u3 in 1..4 {
+        if out_a_prio[k[1:0]] > prio {
+          prio = out_a_prio[k[1:0]];
+          m_above = cgram[out_a_pal[k[1:0]]];
+          l_cg_addr = out_a_pal[k[1:0]];
+          m_below_en = color_en[k];
+        }
+      }
+      if obj_a_prio > prio {
+        prio = obj_a_prio;
+        m_above = cgram[obj_a_pal];
+        l_cg_addr = obj_a_pal;
+        m_below_en = color_en[4] == 1 && obj_a_pal >= 192 ? 1'd1 : 1'd0;
+      }
+      if prio == 0 {
+        m_above = cgram[0];
+        l_cg_addr = 0;
+        m_below_en = color_en[5];
+      }
+      if w_out_below == 0 { m_below_en = 0; }
+      m_above_en = w_out_above;
+      if m_below_en == 0 {
+        above_out = m_above_en == 1 ? m_above : 15'd0;
+      } else {
+        if blend_mode == 1 && m_transparent == 1 {
+          m_blend = 0;
+          m_halve = 0;
+        } else {
+          m_blend = blend_mode;
+          m_halve = color_halve & m_above_en;
+        }
+        above_out = blend(m_above_en == 1 ? m_above : 15'd0, m_blend == 1 ? m_below : fixed(), m_halve);
+      }
+    }
+    if vc < 240 {
+      let row: u32 = (zext(vc, 32) - 1) * 512 + (zext((hc - 58) >> 2, 32) << 1);
+      screen[row[16:0]] = rgb(hi == 1 ? below_out : above_out);
+      screen[(row + 1)[16:0]] = rgb(above_out);
+    }
+  }
+
+  // One step of the fetch of the objects' tiles (from H 1080).
+  proc obj_fetch() {
+    if f_wait != 0 { f_wait = f_wait - 1; return; }
+    if f_half == 1 {
+      if disable == 0 { otile_data[cat(ot_active, f_n)] = otile_data[cat(ot_active, f_n)] | (zext(vram[(f_addr + 8)[14:0]], 32) << 16); }
+      f_half = 0;
+      f_wait = 1;
+      return;
+    }
+    // Find the next tile to fetch, from item f_item (counting down) and tile f_tile.
+    var done: u1 = 0;
+    for step: u7 in 0..72 {
+      if done == 0 && f_item != 0 {
+        let i: u5 = (f_item - 1)[4:0];
+        let li: u6 = cat(ot_active, i);
+        if item_valid[li] == 0 {
+          f_item = f_item - 1;
+          f_tile = 0;
+        } else {
+          if disable == 1 || zext(vc, 10) + 1 >= zext(vdisp_now(), 10) {
+            f_item = f_item - 1;
+            f_tile = 0;
+            f_wait = 3;
+            done = 1;
+          } else {
+            let n: u7 = item_index[li];
+            l_oam_index = n;
+            let width: u32 = o_width(n);
+            let tile_width: u32 = width >> 3;
+            if zext(f_tile, 32) >= tile_width {
+              f_item = f_item - 1;
+              f_tile = 0;
+            } else {
+              let attr: u8 = o_attr(n);
+              let vflip: u1 = attr[7];
+              let hflip: u1 = attr[6];
+              let height: u32 = o_height(n);
+              let x: u32 = zext(o_x(n), 32);
+              var y: u32 = (zext(ot_y, 32) - zext(o_y(n), 32)) & 255;
+              if obj_interlace == 1 { y = y << 1; }
+              if vflip == 1 {
+                if width == height {
+                  y = height - 1 - y;
+                } else {
+                  if y < width { y = width - 1 - y; } else { y = width + (width - 1) - (y - width); }
+                }
+              }
+              if obj_interlace == 1 { y = vflip == 0 ? y + zext(fld, 32) : y - zext(fld, 32); }
+              y = y & 255;
+              var base: u16 = obj_tiledata;
+              if attr[0] == 1 { base = base + cat(1'd0, zext(obj_nameselect, 3) + 1, 12'd0); }
+              let chrx: u16 = zext(o_char(n)[3:0], 16);
+              let chry: u16 = ((zext(o_char(n)[7:4], 16) + (y >> 3)[15:0]) & 15) << 4;
+              let sx: u32 = (x + (zext(f_tile, 32) << 3)) & 511;
+              f_tile = f_tile + 1;
+              if x != 256 && sx >= 256 && sx + 7 < 512 {
+                // Off the screen: no fetch, no time.
+              } else {
+                let full: u1 = tile_count >= 34 ? 1'd1 : 1'd0;
+                tile_count = tile_count + 1;
+                if full == 1 {
+                  f_item = f_item - 1;
+                  f_tile = 0;
+                } else {
+                  let k: u6 = (tile_count - 1);
+                  let slot: u7 = cat(ot_active, k);
+                  otile_valid[slot] = 1;
+                  otile_x[slot] = sx[8:0];
+                  otile_prio[slot] = attr[5:4];
+                  otile_pal[slot] = 128 + cat(1'd0, attr[3:1], 4'd0);
+                  otile_hflip[slot] = hflip;
+                  let mx: u16 = hflip == 0 ? zext(f_tile - 1, 16) : (tile_width - zext(f_tile, 32))[15:0];
+                  let pos: u16 = base + ((chry + ((chrx + mx) & 15)) << 4);
+                  f_addr = (pos & 0xFFF0) + (y & 7)[15:0];
+                  f_n = k;
+                  otile_data[slot] = disable == 0 ? zext(vram[((pos & 0xFFF0) + (y & 7)[15:0])[14:0]], 32) : 32'd0;
+                  f_half = 1;
+                  f_wait = 1;
+                  done = 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  tick {
+    if rd == 1 { io_read(addr); }
+    if wr == 1 { io_write(addr, din); }
+    if latch == 1 { latch_counters(); }
+
+    if hc == 0 { start_line(); }
+    if vc <= 240 {
+      if hc <= 1016 && (hc & 7) == 0 { evaluate((hc >> 3)[6:0]); }
+      if hc <= 1054 && (hc & 3) == 0 { fetch_slot((hc >> 2)[2:0]); }
+      if hc == 56 { begin_line(); }
+      if hc >= 56 && hc <= 1078 {
+        if (hc & 3) == 0 {
+          for b: u3 in 0..4 { bg_run(b[1:0], 1); }
+        } else {
+          for b: u3 in 0..4 { bg_run(b[1:0], 0); }
+          obj_run();
+          window_run();
+          dac_run();
+        }
+      }
+      if hc == 1080 {
+        f_item = 32;
+        f_tile = 0;
+        f_wait = 0;
+        f_half = 0;
+      }
+      if hc >= 1080 { obj_fetch(); }
+      if hc == 1362 || (hperiod == 1360 && hc == 1358) {
+        range_over = range_over | (item_count > 32 ? 1'd1 : 1'd0);
+        time_over = time_over | (tile_count > 34 ? 1'd1 : 1'd0);
+      }
+    }
+
+    // The counters.
+    hc = hc + 2;
+    if hc == hperiod {
+      lhperiod = hperiod;
+      hc = 0;
+      vc = vc + 1;
+      if vc == 128 {
+        tinterlace = st_interlace;
+        vperiod = vperiod + (st_interlace == 1 && fld == 0 ? 9'd1 : 9'd0);
+      }
+      if vc == vperiod {
+        lvperiod = vperiod;
+        vperiod = 262;
+        vc = 0;
+        fld = ~fld;
+      }
+      hperiod = tinterlace == 0 && fld == 1 && vc == 240 ? 11'd1360 : 11'd1364;
+    }
+  }
+}

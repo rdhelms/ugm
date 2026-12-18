@@ -114,6 +114,7 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'BSD-3-Clause': { name: 'the BSD 3-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Neither the name of'], source: false },
   'BSD-2-Clause': { name: 'the BSD 2-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Redistributions in binary form must reproduce the above copyright notice'], source: false },
   'MIT': { name: 'the MIT License', phrases: ['Permission is hereby granted, free of charge', 'The above copyright notice and this permission notice shall be included'], source: false },
+  'ISC': { name: 'the ISC License', phrases: ['Permission to use, copy, modify, and/or distribute this software for any', 'copyright notice and this permission notice appear in all copies'], source: false },
 };
 
 // A file completed as a PC option ROM of `size` bytes, as a PC's BIOS checks one before it runs it (GLaBIOS 0.4.2:
