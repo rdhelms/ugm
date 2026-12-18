@@ -1,0 +1,52 @@
+{
+  "machine": "snes",
+  "original": false,
+  "claims": [
+    {
+      "id": "sound-unit-matches-snes-spc",
+      "subject": "snes_sound",
+      "statement": "In each of the 4 runs of checks/snes-sound-snes-spc.ts (the main processor's side uploads one of UGM's two test programs through the unit's boot ROM, UGM's loader, by the boot ROM's protocol, and starts it at a given clock; the programs set up the S-DSP through DSPADDR and DSPDATA, run the timers, key voices on by timer 0, read the S-DSP's registers through a DSPADDR above 0x7F, write the ports, and use CONTROL's clears; two runs use the echo), every sample that the unit makes, the 64 KiB of RAM at the end, and the bytes that the SPC700 last wrote to the four ports equal those of the sound unit of blargg's snes_spc 0.9.0 (SNES_SPC.cpp with its SPC700 and S-DSP) at revision ec8ee2b, given the same boot ROM and the same power-on state, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The programs write to RAM and to the S-DSP nothing that depends on the clock within an instruction at which a timer is read.",
+      "evidence": "corpus",
+      "source": {
+        "name": "snes_spc's sound unit (snes_spc/SNES_SPC.cpp, SPC_CPU.h, SPC_DSP.cpp), driven by test/snes-sound-oracle.cpp",
+        "url": "https://github.com/blarggs-audio-libraries/snes_spc/blob/ec8ee2bbe30451614c1d02a83f7af1c97d497d45/snes_spc/SNES_SPC.cpp",
+        "revision": "ec8ee2bbe30451614c1d02a83f7af1c97d497d45",
+        "licence": "LGPL-2.1; the corpus and the SHA-256 of snes_spc's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "snes_spc's SNES_SPC.cpp, SPC_CPU.h and SPC_DSP.cpp at revision ec8ee2b",
+          "url": "https://github.com/blarggs-audio-libraries/snes_spc/blob/ec8ee2bbe30451614c1d02a83f7af1c97d497d45/snes_spc/SNES_SPC.cpp"
+        }
+      },
+      "check": "snes-sound-snes-spc",
+      "expect": {
+        "unit": "run",
+        "total": 4,
+        "passing": 4
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "snes_sound",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), snes_sound runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that snes_sound uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs snes_sound).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "snes-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

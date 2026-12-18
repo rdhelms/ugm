@@ -36,6 +36,7 @@ import { adlibYmfm, soundBlasterYmfm, ym3812YmfmWasm } from './ym3812-ymfm.ts';
 import { ym2151YmfmWasm } from './ym2151-ymfm.ts';
 import { ym2612YmfmWasm } from './ym2612-ymfm.ts';
 import { sdspSnesSpcWasm } from './sdsp-snes-spc.ts';
+import { snesSoundSnesSpcWasm } from './snes-sound-snes-spc.ts';
 import { i8253Arduino } from './i8253-arduino.ts';
 import { ibmpcGlabiosPost } from './ibmpc-glabios.ts';
 import { ns16450Uart16750 } from './ns16450-uart16750.ts';
@@ -138,6 +139,7 @@ export const CHECKS: Check[] = [
   ym2151YmfmWasm,
   ym2612YmfmWasm,
   sdspSnesSpcWasm,
+  snesSoundSnesSpcWasm,
   i8253Arduino,
   ibmpcGlabiosPost,
   dosPcRombiosPost,

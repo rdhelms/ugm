@@ -27,7 +27,7 @@ const SNES_SPC_FILES: [string, string][] = [
 // snes_spc's S-DSP, built into .cache once per revision; null when the host has no C++ compiler.
 async function oracle(): Promise<string | null> {
   if (spawnSync('c++', ['--version']).status !== 0) return null;
-  const dir = join(root, '.cache', 'snes-spc', SNES_SPC_REVISION);
+  const dir = join(root, '.cache', 'snes-spc', SNES_SPC_REVISION, 'sdsp');
   const exe = join(dir, 'sdsp-oracle');
   if (existsSync(exe)) return exe;
   mkdirSync(join(dir, 'snes_spc'), { recursive: true });
