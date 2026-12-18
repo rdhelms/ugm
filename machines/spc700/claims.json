@@ -1,0 +1,51 @@
+{
+  "machine": "spc700",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-opcode-matches-singlesteptests",
+      "subject": "spc700",
+      "statement": "On the compiled tier (src/compile.ts), every one of the 256 opcodes matches every case of SingleStepTests spc700 (v1), 256 000 cases in all: the kind of every bus cycle (read, write or internal), and the address and data of every read and write where the corpus gives them, and the final registers and RAM. Not judged: reset. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests spc700",
+        "url": "https://github.com/SingleStepTests/spc700",
+        "revision": "67d15f492b2740964abd4efd1229e0ec9c342228",
+        "licence": "MIT",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/SingleStepTests/spc700/tree/67d15f492b2740964abd4efd1229e0ec9c342228"
+        }
+      },
+      "check": "spc700-singlesteptests",
+      "expect": {
+        "unit": "opcode",
+        "total": 256,
+        "passing": 256
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "spc700_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), spc700_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that spc700_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs spc700_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "spc700-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

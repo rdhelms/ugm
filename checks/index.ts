@@ -3,6 +3,7 @@
 import type { Check } from '../src/evidence.ts';
 import { MACHINE_TIERS } from './tiers.ts';
 import { wdc65816SingleStep } from './wdc65816-singlesteptests.ts';
+import { spc700SingleStep } from './spc700-singlesteptests.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
 import { mos6502IsaSingleStep, mos6502SingleStep, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
@@ -34,6 +35,7 @@ import { i386Test386 } from './i386-test386.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmWasm } from './ym3812-ymfm.ts';
 import { ym2151YmfmWasm } from './ym2151-ymfm.ts';
 import { ym2612YmfmWasm } from './ym2612-ymfm.ts';
+import { sdspSnesSpcWasm } from './sdsp-snes-spc.ts';
 import { i8253Arduino } from './i8253-arduino.ts';
 import { ibmpcGlabiosPost } from './ibmpc-glabios.ts';
 import { ns16450Uart16750 } from './ns16450-uart16750.ts';
@@ -108,6 +110,7 @@ export const CHECKS: Check[] = [
   sharedComponentCheck('z80-z80-of-zx48', 'z80', 'zx48', 'z80'),
   m68000SingleStep,
   wdc65816SingleStep,
+  spc700SingleStep,
   sm83SingleStep,
   sharedComponentCheck('sm83-sm83-of-dmg', 'sm83', 'dmg', 'sm83'),
   dmgMooneye, dmgAcid2, dmgBlargg, dmgAge, dmgMealybug, dmgSameSuite, dmgGbmicrotest, dmgHacktix, dmgRtc3test,
@@ -134,6 +137,7 @@ export const CHECKS: Check[] = [
   ym3812YmfmWasm, adlibYmfm, soundBlasterYmfm,
   ym2151YmfmWasm,
   ym2612YmfmWasm,
+  sdspSnesSpcWasm,
   i8253Arduino,
   ibmpcGlabiosPost,
   dosPcRombiosPost,
