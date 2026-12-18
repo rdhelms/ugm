@@ -640,6 +640,74 @@ async function screenChanges(page: Page, before: number): Promise<number> {
   assert.fail('the screen did not change');
 }
 
+// A game that UGM serves, through the setups of machines/dmg/setups.json and machines/cgb/setups.json: the person
+// chooses F-Sub, a game whose licence lets UGM pass it on, in place of the first setup, "A cartridge" (a file the person
+// gives); the page names the game's licence, puts the cartridge that UGM serves in the machine, and runs it as Node
+// runs it; and the page opened again opens the setup chosen.
+describe('a game that UGM serves, set up in the page', () => {
+  beforeEach(start);
+
+  for (const [machine, served] of [['dmg', 'fsub_gb'], ['cgb', 'fsub_gbc']]) {
+    test(`${machine}: the person chooses F-Sub of the machine's setups, and the page runs the cartridge UGM serves as Node runs it`, async () => {
+      const context = await browser.newContext();
+      const page = await openApp(context, `?machine=${machine}`);
+      assert.equal(await page.inputValue('#setup-choice'), 'A cartridge');
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await page.selectOption('#setup-choice', 'F-Sub');
+      await ready(page);
+      await page.waitForFunction(() => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === 'F-Sub');
+      await page.waitForSelector(`#setup li[data-served="${served}"][data-kept="true"]`, { state: 'attached' });
+      const setups = machines().find((m) => m.name === machine)!.setups!;
+      const medium = setups.served[served];
+      const hrefs = await page.$$eval(`#setup li[data-served="${served}"] a`, (as) => as.map((a) => a.getAttribute('href')));
+      assert.deepEqual([...new Set(hrefs)].sort(), [medium.file, ...medium.parts.flatMap((p) => p.licenceFiles)].map((f) => `${medium.dir}/${f.path}`).sort());
+      for (const p of medium.parts) assert.ok((await page.textContent(`#setup li[data-served="${served}"]`))!.includes(p.notice));
+      await pause(page);
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await page.click('#setup-start');
+      await ready(page);
+      await pause(page);
+      await step(page, 70224 * 30 - (await tickOf(page)));
+      const at = await tickOf(page);
+      const { hash } = await stateAt(page, at);
+      const s = new Session(machineDesign(machine, machine), compiled);
+      s.load('cartridge', servedMedium(setups, served));
+      s.run(at);
+      assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in with F-Sub\'s cartridge');
+      const again = await openApp(context, `?machine=${machine}`);
+      assert.equal(await again.inputValue('#setup-choice'), 'F-Sub', 'the page opens the setup chosen');
+      assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
+      await context.close();
+    });
+
+    test(`${machine}: the person chooses F-Sub for two players, and the page opens two of the console joined by a link cable, with UGM's cartridge in each, and runs them as Node runs them`, async () => {
+      const context = await browser.newContext();
+      const page = await openApp(context, `?machine=${machine}`);
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await page.selectOption('#setup-choice', 'F-Sub, two players by link cable');
+      await ready(page);
+      await page.waitForFunction(() => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === 'F-Sub, two players by link cable');
+      await page.waitForSelector(`#setup li[data-served="${served}"][data-kept="true"]`, { state: 'attached' });
+      await pause(page);
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await page.click('#setup-start');
+      await ready(page);
+      await pause(page);
+      assert.equal(await page.locator('canvas[data-name]').count(), 2, 'the page shows both screens');
+      await step(page, 70224 * 30 - (await tickOf(page)));
+      const at = await tickOf(page);
+      const { hash } = await stateAt(page, at);
+      const setups = machines().find((m) => m.name === machine)!.setups!;
+      const s = new Session(machineDesign(`${machine}_link`, machine), compiled);
+      s.load('cartridge_1', servedMedium(setups, served));
+      s.load('cartridge_2', servedMedium(setups, served));
+      s.run(at);
+      assert.equal(hash, s.hash(), 'the page\'s machines are in the state that Node\'s are in');
+      await context.close();
+    });
+  }
+});
+
 describe('playing', () => {
   beforeEach(start);
 

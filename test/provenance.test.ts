@@ -201,4 +201,6 @@ test('the rule of never-held files finds a part of one anywhere in a file, and n
   for (let i = 100; i < changed.length; i += 200) changed[i] ^= 1;
   assert.equal(held(changed), null);
   assert.equal(held(enc('short')), null);
+  const padded = Uint8Array.from([...net.subarray(0, 300), ...new Uint8Array(600), ...net.subarray(300, 600)]);
+  assert.equal(partIndex([{ name: 'rom', bytes: padded }])(new Uint8Array(1000)), null);
 });

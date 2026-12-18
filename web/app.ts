@@ -66,6 +66,8 @@ type SetupGame = { folder: string; files: FolderFile[]; command: string; given?:
 
 // The setups of the description opened from the repository's library, when its directory has a setups.json.
 let setups: Setups | null = null;
+// The name of the setup the person last chose of those setups (keyOf.setupChosen), or null when they have chosen none.
+let setupChosen: string | null = null;
 
 let opened: Opened | null = null;
 let opening: { sources: Source[]; lensFiles: Source[]; label: string; content: Content; roots: string[] | null } | null = null;
@@ -587,7 +589,7 @@ function renderDerived(sources: { file: string }[]): void {
 
 // ----- setting a machine up to play (setup.ts) ---------------------------------------------------------------
 
-const setupOf = (root: string): Setup | null => (setups ? setupOfRoot(setups, root) : null);
+const setupOf = (root: string): Setup | null => (setups ? setupOfRoot(setups, root, setupChosen) : null);
 
 // The bytes of a served medium, from the module of the site that holds them (setup.ts, servedModule).
 async function servedBytes(all: Setups, id: string): Promise<Uint8Array> {
@@ -717,6 +719,7 @@ async function renderSetup(): Promise<void> {
     const chosen = { ...game, command: command.value.trim() };
     await store.put(keyOf.setupGame(o.root, setup.name), chosen);
     await store.put(keyOf.setupChosen(all.machine), setup.name);
+    setupChosen = setup.name;
     let made: Record<string, Uint8Array>;
     try {
       made = await makeStorages(all, setup, (id) => kept.get(id) ?? null, (id) => servedBytes(all, id), chosen.files, chosen.command, Object.fromEntries(o.info.media.map((m) => [m.name, m.bytes])), givenBytes);
@@ -740,12 +743,13 @@ async function renderSetup(): Promise<void> {
     if (root !== o.root) open(o.sources, o.label, root, o.content, null, o.lensFiles);
     else restart();
   };
-  // The description's other setups, each for its own machine: choosing one opens its first root.
+  // The description's setups: choosing one opens its first root, set up by it (setupOf).
   const choice = make('select', { id: 'setup-choice' }, ...all.setups.map((x) => make('option', { value: x.name, textContent: x.name, selected: x === setup })));
   choice.onchange = () => {
     const next = all.setups.find((x) => x.name === choice.value);
     if (!next) return;
     void store.put(keyOf.setupChosen(all.machine), next.name);
+    setupChosen = next.name;
     open(o.sources, o.label, rootWith(next, next.roots[0]), o.content, null, o.lensFiles);
   };
   const choiceRow = all.setups.length < 2 ? [] : [make('p', { className: 'row' }, make('label', { className: 'field' }, 'Set up to play', choice))];
@@ -2099,6 +2103,7 @@ else if (first) {
   // The setup the person last chose, when there is one: its machine opens, not the description's first root; with
   // none chosen, the first setup's first root, so that a description with setups opens set up to play.
   const chosen = setups && (await store.get<string>(keyOf.setupChosen(setups.machine)));
+  setupChosen = chosen ?? null;
   const chosenSetup = setups?.setups.find((x) => x.name === chosen);
   const root = chosenSetup ? rootWith(chosenSetup, chosenSetup.roots[0]) : setups ? setups.setups[0].roots[0] : null;
   open(first.sources, first.about.name, root, first.content, first.roots, first.lenses ? [first.lenses] : []);
