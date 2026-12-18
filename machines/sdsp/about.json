@@ -1,0 +1,29 @@
+{
+  "machine": "sdsp",
+  "name": "Sony S-DSP",
+  "summary": "The sound generator of the Super Nintendo's sound unit: eight voices playing compressed samples from the unit's 64 KiB of RAM, each with its own pitch, envelope and stereo volume, a noise generator, and an echo through an 8-tap filter. UGM describes it clock by clock, 32 clocks to each 32 kHz stereo sample.",
+  "partOf": [
+    "Super Nintendo Entertainment System (in its sound unit, beside the S-SMP)"
+  ],
+  "parts": {
+    "sdsp": {
+      "name": "S-DSP",
+      "about": "Decodes each voice's BRR samples, interpolates them at the voice's pitch, shapes them by the voice's envelope, and mixes them with the echo into one stereo sample every 32 clocks.",
+      "members": {
+        "regs": "Registers",
+        "ram": "Sound RAM",
+        "buf": "Decoded samples",
+        "env": "Envelopes",
+        "echo_hist": "Echo filter history"
+      }
+    },
+    "sdsp_bench": {
+      "name": "S-DSP test bench",
+      "about": "The S-DSP with 64 KiB of RAM, for running its tests.",
+      "members": {
+        "dsp": "S-DSP",
+        "ram": "Sound RAM"
+      }
+    }
+  }
+}

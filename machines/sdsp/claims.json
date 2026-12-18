@@ -1,0 +1,52 @@
+{
+  "machine": "sdsp",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-snes-spc-dsp",
+      "subject": "sdsp_bench",
+      "statement": "In each of the 16 runs of checks/sdsp-snes-spc.ts (10 written to exercise each voice's ADSR envelope through attack, decay, sustain and release, BRR blocks with every shift and every filter at several pitches, the gain modes at several rates, a sample that ends and mutes its voice with ENDX and its clearing, pitch modulation, noise at several rates, the echo with its FIR filters, feedback, volumes, delays, a moved buffer and writes held off, KON and KOFF written at each clock of two samples, soft reset, mute and extreme volumes, and writes to ENVX, OUTX and ENDX; and 6 of random writes to every register over random RAM), the left and right values of every sample, the 128 registers after each sample, and the 64 KiB of RAM at the end of the run equal those of the accurate S-DSP of blargg's snes_spc 0.9.0 (SPC_DSP.cpp) at revision ec8ee2b, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "snes_spc's S-DSP (snes_spc/SPC_DSP.cpp), driven by test/sdsp-oracle.cpp",
+        "url": "https://github.com/blarggs-audio-libraries/snes_spc/blob/ec8ee2bbe30451614c1d02a83f7af1c97d497d45/snes_spc/SPC_DSP.cpp",
+        "revision": "ec8ee2bbe30451614c1d02a83f7af1c97d497d45",
+        "licence": "LGPL-2.1; the corpus and the SHA-256 of snes_spc's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "snes_spc's SPC_DSP.cpp at revision ec8ee2b",
+          "url": "https://github.com/blarggs-audio-libraries/snes_spc/blob/ec8ee2bbe30451614c1d02a83f7af1c97d497d45/snes_spc/SPC_DSP.cpp"
+        }
+      },
+      "check": "sdsp-snes-spc",
+      "expect": {
+        "unit": "run",
+        "total": 16,
+        "passing": 16
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "sdsp_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sdsp_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sdsp_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sdsp_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sdsp-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

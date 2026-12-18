@@ -1,0 +1,21 @@
+// An SPC700 with 64 KiB of RAM at every address: the machine that the SingleStepTests spc700 corpus assumes. Its reset
+// input is held inactive.
+
+component spc700_bench {
+  inst cpu: spc700;
+  mem ram: u8[65536];
+  wire data: u8; // the data bus: driven by the processor when it writes, by the RAM when the processor reads
+
+  comb {
+    data = cpu.wr == 1 ? cpu.dout : ram[cpu.addr];
+    cpu.din = data;
+    cpu.clock_enable = 1;
+    cpu.res = 0;
+  }
+
+  tick {
+    if cpu.wr == 1 {
+      ram[cpu.addr] = cpu.dout;
+    }
+  }
+}
