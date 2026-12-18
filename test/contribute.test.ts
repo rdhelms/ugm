@@ -54,6 +54,7 @@ test('a level follows only from the repository: none, described, tested, verifie
   assert.equal(levelOfClaims(pair, all(pair[1])), 'tested', 'one claim of two not checked at the commit');
   assert.equal(levelOfClaims([claim(1, 'checked-on-original')], all(claim(1, 'checked-on-original'))), 'tested');
   assert.equal(levelOfClaims([claim(2, 'generated-by-implementation')], all(claim(2, 'generated-by-implementation'))), 'tested');
+  assert.equal(levelOfClaims([claim(2, 'simulated-from-die-netlist')], all(claim(2, 'simulated-from-die-netlist'))), 'tested', 'a simulation of a netlist traced from the die is not the original');
   // A game takes its own directory's level, or that of the claims about it, or its machine's description.
   const box = { ...dir('box', [claim(2, 'checked-on-original', 'A')]), checked: all(claim(2, 'checked-on-original', 'A')) };
   const dirs = new Map([['box', box], ['b', dir('b', [], true)]]);

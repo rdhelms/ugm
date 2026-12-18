@@ -1,7 +1,4 @@
-// The MSX1's processor and its wiring (machines/msx, root msx), on the WebAssembly tier (src/wasm.ts).
-//
-// The processor: the description takes the component z80 from a source of the same SHA-256 as the description of the
-// Master System does (shared-component.ts), the source on which checks/master-system-zexall.ts runs ZEXALL-SMS.
+// The MSX1's wiring (machines/msx, root msx), on the WebAssembly tier (src/wasm.ts).
 //
 // The wiring: a wiring program (wiring.ts) in a cartridge of 32 KiB in slot 1, whose "AB" header C-BIOS 0.29a
 // (BSD-2-Clause; the main and logo ROMs of its release archive, fetched from SourceForge and named by their SHA-256)
@@ -30,7 +27,6 @@ import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import type { Executor } from '../src/executor.ts';
 import { unzip } from './formats.ts';
 import { assembleZ80 } from './z80asm.ts';
-import { sameComponent } from './shared-component.ts';
 import { DONE, frameInterruptParts, frameInterrupts, interruptRoutines, interruptVars, ROUTINES, runWiring, sum16, type Expected, type Vdp } from './wiring.ts';
 
 const CBIOS = 'https://downloads.sourceforge.net/project/cbios/cbios/0.29/cbios-0.29a.zip';
@@ -242,7 +238,6 @@ export const msxWiring: Check = {
       ...frameInterruptParts(29, 'no NMI: nothing drives it'),
     ];
     const items = [
-      await sameComponent(env, 'msx', 'master-system', 'z80'),
       ...runWiring(design, {
         media: [['firmware', main], ['logo', logo], ['cartridge', cartridge]],
         inputs: [['joy1', JOY1], ['joy2', JOY2], ['keys', KEYS]],

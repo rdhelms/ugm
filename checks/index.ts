@@ -18,6 +18,7 @@ import { postbotDerivation, postbotLink, postbotMod } from './postbot.ts';
 import { zx48Fusetest } from './zx48-fusetest.ts';
 import { zx48Z80testCcf, zx48Z80testFull, zx48Z80testMemptr } from './zx48-z80test.ts';
 import { masterSystemZexall } from './master-system-zexall.ts';
+import { sharedComponentCheck } from './shared-component.ts';
 import { msxWiring } from './msx-wiring.ts';
 import { sg1000Wiring } from './sg1000-wiring.ts';
 import { colecovisionWiring } from './colecovision-wiring.ts';
@@ -87,8 +88,10 @@ export const CHECKS: Check[] = [
   mos6502SingleStep, mos6502IsaSingleStep, mos6502Link, nes6502SingleStep,
   accuracyCoin,
   z80SingleStep, z80Interrupts,
+  sharedComponentCheck('z80-z80-of-zx48', 'z80', 'zx48', 'z80'),
   m68000SingleStep,
   sm83SingleStep,
+  sharedComponentCheck('sm83-sm83-of-dmg', 'sm83', 'dmg', 'sm83'),
   dmgMooneye, dmgAcid2, dmgBlargg, dmgAge, dmgMealybug, dmgSameSuite, dmgGbmicrotest, dmgHacktix, dmgRtc3test,
   cgbMooneye, cgbAcid2, cgbAcidHell, cgbBlargg, cgbAge, cgbMealybug, cgbSameSuite, cgbHacktix, cgbRtc3test,
   chip8Corax89, chip8Link, chip8Timendus,
@@ -97,10 +100,10 @@ export const CHECKS: Check[] = [
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
   zx48Fusetest, zx48Z80testFull, zx48Z80testCcf, zx48Z80testMemptr,
   masterSystemZexall, masterSystemWiring,
-  msxWiring,
-  sg1000Wiring,
-  colecovisionWiring,
-  gameGearWiring,
+  msxWiring, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
+  sg1000Wiring, sharedComponentCheck('sg1000-z80-of-master-system', 'sg1000', 'master-system', 'z80'),
+  colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
+  gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
   i8088SingleStep,
   i386SingleStep,

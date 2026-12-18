@@ -26,6 +26,50 @@
       }
     },
     {
+      "id": "runs-blargg-dmg-tests",
+      "subject": "sm83",
+      "statement": "Blargg's test ROMs that the c-sp/game-boy-test-roms collection states it verified on a DMG pass on this description: machines/dmg takes the component sm83 from a source whose SHA-256 is that of this description's source (checks/shared-component.ts), and on that source the DMG's claim blargg-dmg-tests states that all 7 of them pass, among them cpu_instrs, instr_timing, mem_timing, mem_timing-2 and halt_bug, which test the processor's instructions, their timing, the timing of their memory accesses, and HALT. The collection's guide to blargg's tests states: \"Tests have been verified on DMG-CPU-08 (DMG-CPU C blob)\".",
+      "evidence": "corpus",
+      "source": {
+        "name": "Blargg's test ROMs, with screenshots of their passing results, from the c-sp/game-boy-test-roms collection (release archive)",
+        "url": "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip",
+        "revision": "v7.0 / 791133bec9a99e3b593aba3649ab11050dd863c4",
+        "licence": "the ROMs (https://github.com/retrio/gb-test-roms): none stated; the collection: MIT",
+        "origin": {
+          "kind": "checked-on-original",
+          "url": "https://github.com/c-sp/game-boy-test-roms/blob/791133bec9a99e3b593aba3649ab11050dd863c4/src/howto/blargg.md"
+        }
+      },
+      "check": "sm83-sm83-of-dmg",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
+      "id": "runs-mooneye-dmg-tests",
+      "subject": "sm83",
+      "statement": "The mooneye test suite's tests that the suite marks as passing on a DMG pass on this description: machines/dmg takes the component sm83 from a source whose SHA-256 is that of this description's source (checks/shared-component.ts), and on that source the DMG's claim mooneye-test-suite-dmg-tests states that all 94 of them in the suite's acceptance/ and emulator-only/ directories reach the suite's pass signature, among them its tests of the timing of the processor's instructions and interrupts, of EI, DI and HALT, of the bits of register F, and of DAA. The suite's README states how its tests are made: \"Write a test ROM for such behaviour\", then \"Run the test ROM on real hardware. If the test ROM made an invalid hypothesis, go back to 1.\"",
+      "evidence": "corpus",
+      "source": {
+        "name": "mooneye test suite (prebuilt release)",
+        "url": "https://gekkio.fi/files/mooneye-test-suite/mts-20240926-1737-443f6e1/mts-20240926-1737-443f6e1.zip",
+        "revision": "mts-20240926-1737-443f6e1",
+        "licence": "MIT",
+        "origin": {
+          "kind": "checked-on-original",
+          "url": "https://github.com/Gekkio/mooneye-test-suite/blob/443f6e1f2a8d83ad9da051cbb960311c5aaaea66/README.markdown#hardware-testing"
+        }
+      },
+      "check": "sm83-sm83-of-dmg",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "sm83_bench",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sm83_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sm83_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sm83_bench).",

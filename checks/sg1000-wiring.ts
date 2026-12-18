@@ -1,7 +1,4 @@
-// The SG-1000's processor and its wiring (machines/sg1000, root sg1000), on the WebAssembly tier (src/wasm.ts).
-//
-// The processor: the description takes the component z80 from a source of the same SHA-256 as the description of the
-// Master System does (shared-component.ts), the source on which checks/master-system-zexall.ts runs ZEXALL-SMS.
+// The SG-1000's wiring (machines/sg1000, root sg1000), on the WebAssembly tier (src/wasm.ts).
 //
 // The wiring: a wiring program (wiring.ts) in a cartridge of 48 KiB, which the processor starts at 0x0000, each of
 // whose bytes after the program is (7k + k / 256) mod 256 at its index k. The memory map and ports it is held to are
@@ -28,7 +25,6 @@
 import { elaborate } from '../src/elaborate.ts';
 import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import { assembleZ80 } from './z80asm.ts';
-import { sameComponent } from './shared-component.ts';
 import { DONE, frameInterruptParts, frameInterrupts, inputStages, interruptRoutines, interruptVars, ROUTINES, runWiring, sum16, type Change, type Expected, type Vdp } from './wiring.ts';
 
 export const FILES = ['machines/sg1000/sg1000.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'];
@@ -187,7 +183,6 @@ export const sg1000Wiring: Check = {
       { id: 'one NMI when PAUSE is pressed again, and none when it is let go again', bytes: [1, 0], read: (m) => [2, 3].map((k) => Number(m.memValue(m.memSlot('ram'), (RECORD & 0x3ff) + at(k) + 2))) },
     ];
     const items = [
-      await sameComponent(env, 'sg1000', 'master-system', 'z80'),
       ...runWiring(design, { media: [['cartridge', rom]], inputs: [['pad1', PAD1], ['pad2', PAD2]], changes: CHANGES, ram: 'ram', record: RECORD & 0x3ff, stage: interruptVars(VDP.vars).stage & 0x3ff, frames: 120, frame: FRAME,
         rises: { signal: 'cpu.int', parts: [{ id: `INTs ${FRAME} processor clocks apart`, stage: 1, count: 6, period: FRAME }] } }, expected),
     ];

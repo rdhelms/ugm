@@ -3,9 +3,31 @@
   "original": false,
   "claims": [
     {
-      "id": "z80-of-zexall-wiring-and-interrupts",
+      "id": "z80-runs-zexall-sms",
+      "subject": "z80",
+      "statement": "Its processor runs ZEXALL-SMS 0.20 in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it (checks/shared-component.ts), and on that source the Master System's claim zexall-sms-passes states that every one of the 79 tests of ZEXALL-SMS 0.20 prints \"OK\": the CRC of the processor's results over each test's states equals the CRC that the suite's author recorded on a Master System. ZEXALL-SMS's README states where those CRCs come from: \"Then I ran it on a real SMS and noted the results.\"",
+      "evidence": "corpus",
+      "source": {
+        "name": "ZEXALL-SMS (the Z80 instruction exerciser for the Sega Master System)",
+        "url": "https://github.com/maxim-zhao/zexall-sms/releases/download/v0.20/ZEXALL-SMS-0.20.zip",
+        "revision": "v0.20",
+        "licence": "GPL-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/maxim-zhao/zexall-sms/blob/d1df7e1c79377f81e6396119d64b6ce06d08325b/README.md"
+        }
+      },
+      "check": "sg1000-z80-of-master-system",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
+      "id": "wiring-and-interrupts",
       "subject": "sg1000",
-      "statement": "Its processor is the Z80 on which the Master System's claim zexall-sms-passes runs ZEXALL-SMS in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it, on which that claim states that every one of the 79 tests of ZEXALL-SMS 0.20 passes (checks/shared-component.ts). And on the WebAssembly tier (src/wasm.ts), the wiring program of checks/sg1000-wiring.ts, run from power-on as the cartridge, reads and writes the machine as its memory map and ports state: the cartridge at 0x0000-0xBFFF; 1 KiB of RAM at 0xC000-0xFFFF, mirrored every 1 KiB; the VDP written and read through ports 0x80-0xBF; the sound generator written through ports 0x40-0x7F; the joypads read through ports 0xC0-0xFF; 0xFF from ports 0x00-0x7F; the VDP's frame interrupt taken through INT in interrupt mode 1, taken whenever INT is enabled while the VDP's interrupt output is 1 and not once its status has been read, none while the VDP's interrupt is disabled, and 59736 processor clocks apart; no NMI while PAUSE is not held; and, as the run changes the root's inputs during the run (checks/wiring.ts, Change): the joypads read through ports 0xC0-0xFF as they change, and one NMI when PAUSE is pressed, none more while it is held, none when it is let go, and so again when it is pressed and let go a second time. The NMI on the press rests on Omar Cornut's \"Sega Game 1000 Specifications\" (a draft of 1999 on SMS Power, prose with no stated licence, cited and not copied), which states that an NMI occurs when PAUSE is pressed; MAME's sg1000.cpp gives the NMI when PAUSE is let go instead, and no schematic or test of the console that settles it was found. Not judged: when within its stage's wait of at least 3 frames the NMI comes, and the byte that the processor reads when it acknowledges an interrupt.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the wiring program of checks/sg1000-wiring.ts, run from power-on as the cartridge, reads and writes the machine as its memory map and ports state: the cartridge at 0x0000-0xBFFF; 1 KiB of RAM at 0xC000-0xFFFF, mirrored every 1 KiB; the VDP written and read through ports 0x80-0xBF; the sound generator written through ports 0x40-0x7F; the joypads read through ports 0xC0-0xFF; 0xFF from ports 0x00-0x7F; the VDP's frame interrupt taken through INT in interrupt mode 1, taken whenever INT is enabled while the VDP's interrupt output is 1 and not once its status has been read, none while the VDP's interrupt is disabled, and 59736 processor clocks apart; no NMI while PAUSE is not held; and, as the run changes the root's inputs during the run (checks/wiring.ts, Change): the joypads read through ports 0xC0-0xFF as they change, and one NMI when PAUSE is pressed, none more while it is held, none when it is let go, and so again when it is pressed and let go a second time. The NMI on the press rests on Omar Cornut's \"Sega Game 1000 Specifications\" (a draft of 1999 on SMS Power, prose with no stated licence, cited and not copied), which states that an NMI occurs when PAUSE is pressed; MAME's sg1000.cpp gives the NMI when PAUSE is let go instead, and no schematic or test of the console that settles it was found. Not judged: when within its stage's wait of at least 3 frames the NMI comes, and the byte that the processor reads when it acknowledges an interrupt.",
       "evidence": "corpus",
       "source": {
         "name": "The SG-1000's memory map, ports and interrupts, as MAME's sg1000.cpp and tms9928a.h, and Omar Cornut's \"Sega Game 1000 Specifications\", give them and machines/sg1000/sg1000.ugm states them",
@@ -21,8 +43,8 @@
       "check": "sg1000-z80-wiring",
       "expect": {
         "unit": "part",
-        "total": 17,
-        "passing": 17
+        "total": 16,
+        "passing": 16
       }
     },
     {

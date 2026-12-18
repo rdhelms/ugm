@@ -3,9 +3,31 @@
   "original": false,
   "claims": [
     {
-      "id": "z80-of-zexall-wiring-and-interrupts",
+      "id": "z80-runs-zexall-sms",
+      "subject": "z80",
+      "statement": "Its processor runs ZEXALL-SMS 0.20 in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it (checks/shared-component.ts), and on that source the Master System's claim zexall-sms-passes states that every one of the 79 tests of ZEXALL-SMS 0.20 prints \"OK\": the CRC of the processor's results over each test's states equals the CRC that the suite's author recorded on a Master System. ZEXALL-SMS's README states where those CRCs come from: \"Then I ran it on a real SMS and noted the results.\"",
+      "evidence": "corpus",
+      "source": {
+        "name": "ZEXALL-SMS (the Z80 instruction exerciser for the Sega Master System)",
+        "url": "https://github.com/maxim-zhao/zexall-sms/releases/download/v0.20/ZEXALL-SMS-0.20.zip",
+        "revision": "v0.20",
+        "licence": "GPL-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/maxim-zhao/zexall-sms/blob/d1df7e1c79377f81e6396119d64b6ce06d08325b/README.md"
+        }
+      },
+      "check": "msx-z80-of-master-system",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
+      "id": "wiring-and-interrupts",
       "subject": "msx",
-      "statement": "Its processor is the Z80 on which the Master System's claim zexall-sms-passes runs ZEXALL-SMS in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it, on which that claim states that every one of the 79 tests of ZEXALL-SMS 0.20 passes (checks/shared-component.ts). And on the WebAssembly tier (src/wasm.ts), the wiring program of checks/msx-wiring.ts, a cartridge in slot 1 that C-BIOS 0.29a starts, reads and writes the machine as its slots and ports state: the primary slots chosen through the PPI's port A; slot 0 the firmware's main and logo ROMs, slot 1 the cartridge, slot 2 nothing; slot 3's secondary slots chosen at 0xFFFF, read inverted, with the RAM in secondary slot 0; the VDP written and read through ports 0x98 and 0x99; the PSG's registers through 0xA0-0xA2, and the joysticks through its port A; the keyboard's rows through the PPI's ports B and C; 0xFF from the other ports; the VDP's frame interrupt taken through INT in interrupt mode 1 (its handler in the RAM that page 0 shows), taken whenever INT is enabled while the VDP's interrupt output is 1 and not once its status has been read, none while the frame interrupt is disabled, and 59736 processor clocks apart; and no NMI. Not judged: the byte that the processor reads when it acknowledges an interrupt.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the wiring program of checks/msx-wiring.ts, a cartridge in slot 1 that C-BIOS 0.29a starts, reads and writes the machine as its slots and ports state: the primary slots chosen through the PPI's port A; slot 0 the firmware's main and logo ROMs, slot 1 the cartridge, slot 2 nothing; slot 3's secondary slots chosen at 0xFFFF, read inverted, with the RAM in secondary slot 0; the VDP written and read through ports 0x98 and 0x99; the PSG's registers through 0xA0-0xA2, and the joysticks through its port A; the keyboard's rows through the PPI's ports B and C; 0xFF from the other ports; the VDP's frame interrupt taken through INT in interrupt mode 1 (its handler in the RAM that page 0 shows), taken whenever INT is enabled while the VDP's interrupt output is 1 and not once its status has been read, none while the frame interrupt is disabled, and 59736 processor clocks apart; and no NMI. Not judged: the byte that the processor reads when it acknowledges an interrupt.",
       "evidence": "corpus",
       "source": {
         "name": "The MSX1's slots, ports and interrupts, as the MSX Technical Data Book gives them and machines/msx/msx.ugm states them, and the TMS9918A's frame, as MAME's tms9928a.h gives it",
@@ -21,8 +43,8 @@
       "check": "msx-z80-wiring",
       "expect": {
         "unit": "part",
-        "total": 19,
-        "passing": 19
+        "total": 18,
+        "passing": 18
       }
     },
     {

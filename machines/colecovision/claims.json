@@ -3,9 +3,31 @@
   "original": false,
   "claims": [
     {
-      "id": "z80-of-zexall-wiring-and-interrupts",
+      "id": "z80-runs-zexall-sms",
+      "subject": "z80",
+      "statement": "Its processor runs ZEXALL-SMS 0.20 in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it (checks/shared-component.ts), and on that source the Master System's claim zexall-sms-passes states that every one of the 79 tests of ZEXALL-SMS 0.20 prints \"OK\": the CRC of the processor's results over each test's states equals the CRC that the suite's author recorded on a Master System. ZEXALL-SMS's README states where those CRCs come from: \"Then I ran it on a real SMS and noted the results.\"",
+      "evidence": "corpus",
+      "source": {
+        "name": "ZEXALL-SMS (the Z80 instruction exerciser for the Sega Master System)",
+        "url": "https://github.com/maxim-zhao/zexall-sms/releases/download/v0.20/ZEXALL-SMS-0.20.zip",
+        "revision": "v0.20",
+        "licence": "GPL-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/maxim-zhao/zexall-sms/blob/d1df7e1c79377f81e6396119d64b6ce06d08325b/README.md"
+        }
+      },
+      "check": "colecovision-z80-of-master-system",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
+      "id": "wiring-and-interrupts",
       "subject": "colecovision",
-      "statement": "Its processor is the Z80 on which the Master System's claim zexall-sms-passes runs ZEXALL-SMS in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it, on which that claim states that every one of the 79 tests of ZEXALL-SMS 0.20 passes (checks/shared-component.ts). And on the WebAssembly tier (src/wasm.ts), the wiring program of checks/colecovision-wiring.ts, run from power-on in the place of the BIOS, reads and writes the machine as its memory map, ports, controllers and interrupts state: the BIOS at 0x0000-0x1FFF and the cartridge at 0x8000-0xFFFF, which writes do not change; 1 KiB of RAM at 0x6000-0x63FF, mirrored through 0x7FFF; the VDP written and read through ports 0xA0-0xBF; the sound generator written through ports 0xE0-0xFF; both hand controllers read through ports 0xE0-0xFF (A1 choosing the controller) in joystick mode after a write to ports 0xC0-0xDF and in keypad mode after a write to ports 0x80-0x9F; the VDP's frame interrupt taken as an NMI, only at a rise of the VDP's interrupt output, none while the VDP's interrupt is disabled, and 59736 processor clocks apart; and nothing taken through INT. Not judged: what reads of 0x2000-0x5FFF and of ports 0x00-0x9F and 0xC0-0xDF give, the controllers' mode at power-on, the expansion port, and Coleco's own BIOS.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the wiring program of checks/colecovision-wiring.ts, run from power-on in the place of the BIOS, reads and writes the machine as its memory map, ports, controllers and interrupts state: the BIOS at 0x0000-0x1FFF and the cartridge at 0x8000-0xFFFF, which writes do not change; 1 KiB of RAM at 0x6000-0x63FF, mirrored through 0x7FFF; the VDP written and read through ports 0xA0-0xBF; the sound generator written through ports 0xE0-0xFF; both hand controllers read through ports 0xE0-0xFF (A1 choosing the controller) in joystick mode after a write to ports 0xC0-0xDF and in keypad mode after a write to ports 0x80-0x9F; the VDP's frame interrupt taken as an NMI, only at a rise of the VDP's interrupt output, none while the VDP's interrupt is disabled, and 59736 processor clocks apart; and nothing taken through INT. Not judged: what reads of 0x2000-0x5FFF and of ports 0x00-0x9F and 0xC0-0xDF give, the controllers' mode at power-on, the expansion port, and Coleco's own BIOS.",
       "evidence": "corpus",
       "source": {
         "name": "The ColecoVision's memory map, ports, controllers and interrupts, as MAME's coleco.cpp, coleco.h, coleco_m.cpp and tms9928a.h give them and machines/colecovision/colecovision.ugm states them",
@@ -21,8 +43,8 @@
       "check": "colecovision-z80-wiring",
       "expect": {
         "unit": "part",
-        "total": 13,
-        "passing": 13
+        "total": 12,
+        "passing": 12
       }
     },
     {

@@ -6,7 +6,7 @@
 import { parse } from '../src/syntax.ts';
 import { sha256 } from '../src/sha256.ts';
 import { sourcesFor } from '../src/sources.ts';
-import type { CheckEnv, ItemResult } from '../src/evidence.ts';
+import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 // The file among the sources of machines/<machine> that declares `component` at its top level, and the SHA-256 of its
 // text; null when none does.
@@ -33,4 +33,15 @@ export async function sameComponent(env: CheckEnv, machine: string, reference: s
   if (!mine || !theirs) return { id, passed: 0, total: 1, failures: [`${!mine ? machine : reference} declares no component ${component}`] };
   if (mine.sha256 !== theirs.sha256) return { id, passed: 0, total: 1, failures: [`${mine.file} has SHA-256 ${mine.sha256}; ${reference} takes ${component} from ${theirs.file}, of SHA-256 ${theirs.sha256}`] };
   return { id, passed: 1, total: 1, failures: [] };
+}
+
+// A check whose one item is sameComponent(machine, reference, component): that machines/<machine> runs the evidence of
+// machines/<reference>'s claims about `component`, because it takes `component` from that very source.
+export function sharedComponentCheck(id: string, machine: string, reference: string, component: string): Check {
+  return {
+    id, machine,
+    async run(env: CheckEnv): Promise<CheckResult> {
+      return { check: id, unit: 'component', items: [await sameComponent(env, machine, reference, component)] };
+    },
+  };
 }

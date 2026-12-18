@@ -28,15 +28,18 @@ export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 // generated-by-implementation: produced by running an implementation other than the original; origin.from names it
 // when the publisher does, and is absent when the publisher does not.
 // written-from-specification: written by the publisher from a specification of the original, which origin.from names.
+// simulated-from-die-netlist: produced by simulating, transistor by transistor, a netlist of the original that was
+// traced from photographs of the original's die; origin.from names the simulation and the netlist. A model written by
+// hand, even one informed by photographs of the die, is no such netlist, and its results are generated-by-implementation.
 // derived-from-original-code: derived from the original's own code.
 // description-beneath: the description beneath a link's higher-level description, in this repository.
 // not-stated: the publisher does not state where the expected results come from.
-export const ORIGIN_KINDS = ['recorded-from-original', 'checked-on-original', 'generated-by-implementation', 'written-from-specification', 'derived-from-original-code', 'description-beneath', 'not-stated'] as const;
+export const ORIGIN_KINDS = ['recorded-from-original', 'checked-on-original', 'generated-by-implementation', 'written-from-specification', 'simulated-from-die-netlist', 'derived-from-original-code', 'description-beneath', 'not-stated'] as const;
 export type OriginKind = (typeof ORIGIN_KINDS)[number];
 
 // The origins that each kind of evidence can have.
 export const ORIGINS_OF: Record<EvidenceKind, readonly OriginKind[]> = {
-  corpus: ['recorded-from-original', 'checked-on-original', 'generated-by-implementation', 'written-from-specification', 'not-stated'],
+  corpus: ['recorded-from-original', 'checked-on-original', 'generated-by-implementation', 'written-from-specification', 'simulated-from-die-netlist', 'not-stated'],
   trace: ['recorded-from-original'],
   derivation: ['derived-from-original-code'],
   link: ['description-beneath'],
@@ -261,7 +264,7 @@ export function parseClaims(data: unknown): Claims {
     if (!(ORIGIN_KINDS as readonly string[]).includes(originKind)) fail(`${what}.source.origin.kind is not one of ${ORIGIN_KINDS.join(', ')}`);
     if (!ORIGINS_OF[evidence as EvidenceKind].includes(originKind as OriginKind)) fail(`${what}.source.origin.kind ${originKind} is not an origin of ${evidence} evidence`);
     const origin: Origin = { kind: originKind as OriginKind, url: str(org, 'url', `${what}.source.origin`) };
-    if (originKind === 'written-from-specification' || (originKind === 'generated-by-implementation' && 'from' in org)) origin.from = str(org, 'from', `${what}.source.origin`);
+    if (originKind === 'written-from-specification' || originKind === 'simulated-from-die-netlist' || (originKind === 'generated-by-implementation' && 'from' in org)) origin.from = str(org, 'from', `${what}.source.origin`);
     else if ('from' in org) fail(`${what}.source.origin.from is given, but ${originKind} names nothing`);
     const exp = obj(o.expect, `${what}.expect`);
     only(exp, ['unit', 'total', 'passing'], `${what}.expect`);
