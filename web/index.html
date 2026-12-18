@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<!-- connect-src 'none': the page cannot send anything anywhere; everything a person supplies stays in this browser. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<!-- connect-src: the page can send nothing anywhere but to UGM's rooms service (web/together.ts), which it reaches only
+     once the person opens or joins a room to play with others; everything a person supplies stays in this browser. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self'; connect-src wss://ugm-rooms.daventry.io; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="color-scheme" content="light dark">
 <title>Play · UGM</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -128,6 +129,17 @@
       <p id="mod-running" class="note"></p>
       <ol id="mods" class="states"></ol>
       </div>
+    </details>
+
+    <!-- Playing together (web/together.ts, src/together.ts): browsers that run one game in lockstep, each player's
+         browser setting its own pad. -->
+    <details class="panel" id="together-panel" hidden>
+      <summary>Play together</summary>
+      <p class="note">Play this game with people at other computers. Each browser runs the whole game from the start, with its own copy of every file, and the browsers send each other only the buttons pressed. Nothing is sent anywhere until you open or join a room. Then this page talks only to UGM’s room service, which introduces the browsers in the room, and to those browsers.</p>
+      <p class="row" id="together-idle"><button id="together-open" class="button small primary">Open a room</button> <span class="row-end"><input id="together-code" class="text" placeholder="Room code" aria-label="Room code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="6"> <button id="together-join" class="button small">Join</button></span></p>
+      <p class="row" id="together-room" hidden><span>Room <strong id="together-shown" class="mono"></strong></span> <a id="together-link" hidden>Link to join</a> <button id="together-start" class="button small primary" hidden>Start together</button> <button id="together-leave" class="button small">Leave</button></p>
+      <ol id="together-people" class="states"></ol>
+      <p id="together-status" class="note" aria-live="polite"></p>
     </details>
 
     <details open class="panel">

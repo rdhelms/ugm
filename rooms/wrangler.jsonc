@@ -1,0 +1,11 @@
+// The rooms service (rooms/worker.ts), which CI bundles on every push and deploys from main (.github/workflows/ci.yml,
+// the rooms job).
+{
+  "name": "ugm-rooms",
+  "main": "worker.ts",
+  "compatibility_date": "2025-06-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "ugm-rooms.daventry.io", "custom_domain": true }],
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+}

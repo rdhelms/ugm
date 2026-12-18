@@ -15,7 +15,8 @@ import { LICENCES, servedModule, servedProblems, type Pinned, type Served } from
 import type { Derived } from '../web/listing.ts';
 import { blankFloppy, writeFile } from '../web/fat.ts';
 import { sha256 } from '../src/sha256.ts';
-import { APP, declaredPolicy, SCRIPTED, scriptedPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
+import { APP, declaredPolicy, POLICY_META, SCRIPTED, scriptedPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
+import { ROOMS } from '../web/together.ts';
 import { REPOSITORY } from '../web/issues.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
 import { root } from './load.ts';
@@ -131,16 +132,19 @@ test('the built site holds no part of a file that checks fetch and the project n
   assert.deepEqual(found, []);
 });
 
-test('the built site can send nothing anywhere', () => {
+test('the built site can send nothing anywhere but to UGM\'s rooms service, and only from the app', () => {
   // The app's policy, the single source of every policy of the site.
   const app = declaredPolicy(readFileSync(join(root, 'web/index.html'), 'utf8'));
-  // Exactly this policy: nothing may be fetched or sent (connect-src, form-action), and scripts come only from the site
-  // itself. 'wasm-unsafe-eval' lets the page's own scripts compile WebAssembly (the WebAssembly tier, src/wasm.ts); it
-  // admits no other evaluation of code.
-  assert.equal(app, "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'");
+  // Exactly this policy: nothing may be fetched or sent (connect-src, form-action) but a WebSocket to the rooms service,
+  // which the app opens only to play together (web/together.ts), and scripts come only from the site itself.
+  // 'wasm-unsafe-eval' lets the page's own scripts compile WebAssembly (the WebAssembly tier, src/wasm.ts); it admits no
+  // other evaluation of code.
+  assert.equal(app, "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self'; connect-src wss://ugm-rooms.daventry.io; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'");
+  assert.ok(ROOMS.startsWith('wss://ugm-rooms.daventry.io/'));
   const scriptless = staticPolicy(app);
   assert.match(scriptless, /(^|; )script-src 'none'(;|$)/);
   assert.match(scriptless, /(^|; )worker-src 'none'(;|$)/);
+  assert.match(scriptless, /(^|; )connect-src 'none'(;|$)/);
   // The policy of the pages that run their own script: scripts from the site only, no worker, and the rest as strict as
   // the app's.
   const scripted = scriptedPolicy(app);
@@ -165,7 +169,7 @@ test('the built site can send nothing anywhere', () => {
       assert.equal(declaredPolicy(html), policy, url(f));
       // In a page, an absolute URL appears only as the target of a link that the person follows.
       for (const tag of html.matchAll(/<[^>]*>/g)) {
-        if (/\b(https?|wss?):\/\//i.test(tag[0])) assert.match(tag[0], /^<a href="https?:\/\/[^"]*"[^<>]*>$/, `${url(f)}: ${tag[0]}`);
+        if (/\b(https?|wss?):\/\//i.test(tag[0]) && !POLICY_META.test(tag[0])) assert.match(tag[0], /^<a href="https?:\/\/[^"]*"[^<>]*>$/, `${url(f)}: ${tag[0]}`);
       }
       // A scripted page loads exactly one script, a module of the app's own code; every other page outside the app
       // loads none.
@@ -177,16 +181,22 @@ test('the built site can send nothing anywhere', () => {
     }
   }
   // The worker takes no policy from the page, so no script may use any way of reaching the network, nor hold an address
-  // on it. The one address that a script holds is the repository's, in web/issues.js, from which the scripts make
-  // links to its issue forms that a person follows (web/issues.ts).
+  // on it, but two. The repository's address, in web/issues.js, from which the scripts make links to its issue forms
+  // that a person follows (web/issues.ts). And web/together.js, the page's part of playing together, which holds the
+  // rooms service's address and nothing else, and reaches the network only by a WebSocket to it and by WebRTC
+  // connections to the browsers it introduces.
   const network = /\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bWebTransport\b|\bEventSource\b|\bsendBeacon\b|\bRTCPeerConnection\b|\bimportScripts\b|\bhttps?:\/\/|\bwss?:\/\//;
   const ISSUES = `${APP}web/issues.js`;
   const addresses = [...readFileSync(join(dist, ISSUES), 'utf8').matchAll(/\b(https?|wss?):\/\/[^'"`\s]*/g)].map((a) => a[0]);
   assert.deepEqual(addresses, [REPOSITORY]);
+  const TOGETHER = `${APP}web/together.js`;
+  const together = readFileSync(join(dist, TOGETHER), 'utf8');
+  assert.deepEqual([...together.matchAll(/\b(https?|wss?):\/\/[^'"`\s]*/g)].map((a) => a[0]), [ROOMS]);
+  assert.deepEqual([...new Set([...together.matchAll(/\b(fetch\s*\(|XMLHttpRequest|WebSocket|WebTransport|EventSource|sendBeacon|RTCPeerConnection|importScripts)/g)].map((a) => a[0]))].sort(), ['RTCPeerConnection', 'WebSocket']);
   const withoutRepository = (f: string) => { const t = readFileSync(f, 'utf8'); return relative(dist, f).split(sep).join('/') === ISSUES ? t.replace(`'${REPOSITORY}'`, "''") : t; };
   // machines.js is exempt: the check above holds it to exactly one exported JSON value of description texts; and so
   // are the modules of served media, each held to exactly one exported string of base64.
-  const code = files(dist).filter((f) => f.endsWith('.js') && relative(dist, f) !== MACHINES && !isServed(f));
+  const code = files(dist).filter((f) => f.endsWith('.js') && relative(dist, f) !== MACHINES && relative(dist, f).split(sep).join('/') !== TOGETHER && !isServed(f));
   assert.ok(code.length > 0);
   const found = code.filter((f) => network.test(withoutRepository(f))).map((f) => relative(dist, f));
   assert.deepEqual(found, []);
