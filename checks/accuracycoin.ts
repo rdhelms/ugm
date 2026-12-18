@@ -1,5 +1,5 @@
 // Reruns AccuracyCoin (https://github.com/100thCoin/AccuracyCoin, MIT licence, Copyright (c) 2025 Chris Siebert)
-// on machines/nes: a collection of NES hardware tests on one NROM cartridge, written and checked on an NTSC console
+// on machines/nes: a collection of NES hardware tests on one NROM cartridge, designed for an NTSC console
 // (RP2A03G, RP2C02G). The program is fetched at a fixed revision and never committed.
 //
 // The check presses Start on the program's menu, which runs every test, and reads each test's result byte: bits
