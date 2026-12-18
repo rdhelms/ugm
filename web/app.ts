@@ -200,9 +200,10 @@ function useControls(info: HostInfo, bindings: Binding[], pad: Pad | null): void
   buildPad(pad, info.keyboard.length > 0);
 }
 
-// The machine's own content for a storage, when the description came from the repository with it.
+// The machine's own content for a storage, when the description came from the repository with it (for the root's
+// component, with any values of its parameters).
 function own(o: Opened, storage: string): { file: string; bytes: Uint8Array } | null {
-  const c = o.content?.root === o.root ? o.content.storages[storage] : undefined;
+  const c = o.content?.root === parseRoot(o.root).name ? o.content.storages[storage] : undefined;
   return c ? { file: c.file, bytes: Uint8Array.from(atob(c.base64), (ch) => ch.charCodeAt(0)) } : null;
 }
 

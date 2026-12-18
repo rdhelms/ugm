@@ -8,6 +8,7 @@ import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
 import { roots } from './roots.ts';
+import { parseRoot } from '../src/elaborate.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { ACTIVITY_LIMIT, tierName } from './protocol.ts';
 import { viewsOf, type Labels } from './diagram.ts';
@@ -143,7 +144,8 @@ function designKey(sources: Source[], root: string): string {
   return sha256(new TextEncoder().encode(text));
 }
 
-// The lenses of the root, from the lenses.json whose root it is; an error in that file is reported, not thrown.
+// The lenses of the root, from the lenses.json whose root is its component; an error in that file is reported, not
+// thrown.
 function lensesFor(d: Design, texts: string[]): { lenses: Lenses | null; error: string | null } {
   for (const text of texts) {
     let data: unknown;
@@ -152,7 +154,7 @@ function lensesFor(d: Design, texts: string[]): { lenses: Lenses | null; error: 
     } catch (e) {
       return { lenses: null, error: `lenses.json: ${(e as Error).message}` };
     }
-    if ((data as { root?: unknown } | null)?.root !== d.root) continue;
+    if ((data as { root?: unknown } | null)?.root !== parseRoot(d.root).name) continue;
     try {
       return { lenses: parseLenses(data, d), error: null };
     } catch (e) {

@@ -97,10 +97,25 @@
   "setups": [
     {
       "name": "A cartridge",
-      "about": "The NES with a cartridge whose file (iNES or NES 2.0) you give.",
+      "about": "The NES, or the Family Computer, with a cartridge whose file (iNES or NES 2.0) you give. The Family Computer also plays the sound of a cartridge that has its own, such as the MMC5's; the NES does not connect it.",
       "roots": [
         "nes"
       ],
+      "parameters": {
+        "FAMICOM": {
+          "label": "Console",
+          "choices": [
+            [
+              "NES (North America, Europe)",
+              0
+            ],
+            [
+              "Family Computer (Japan), which also plays a cartridge's own sound",
+              1
+            ]
+          ]
+        }
+      },
       "storages": {
         "cartridge": {
           "given": "the cartridge's file"
@@ -109,10 +124,25 @@
     },
     {
       "name": "F-Sub",
-      "about": "The NES with F-Sub's MMC5 cartridge, which UGM serves under its licence: MODE SPLIT on its menu is two players, a controller each, on a split screen. The NES does not connect a cartridge's own sound, so the MMC5's two voices, which play the engine note and some of the music, are silent, as on the console.",
+      "about": "F-Sub's MMC5 cartridge, which UGM serves under its licence, on the Family Computer or the NES: MODE SPLIT on its menu is two players, a controller each, on a split screen. The Family Computer plays the cartridge's own sound, the MMC5's two voices, which play the engine note and some of the music; the NES does not connect it, so on the NES they are silent, as on the console.",
       "roots": [
         "nes"
       ],
+      "parameters": {
+        "FAMICOM": {
+          "label": "Console",
+          "choices": [
+            [
+              "Family Computer (Japan), which plays the MMC5's sound",
+              1
+            ],
+            [
+              "NES (North America, Europe), which does not",
+              0
+            ]
+          ]
+        }
+      },
       "storages": {
         "cartridge": {
           "served": "fsub_nes"
