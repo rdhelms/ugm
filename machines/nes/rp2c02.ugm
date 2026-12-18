@@ -1,7 +1,9 @@
 // The Ricoh 2C02, the picture processing unit (PPU) of the NTSC NES, one tick per dot (one PPU clock).
 //
 // A frame has 262 lines of 341 dots: lines 0 to 239 are drawn, 240 is idle, 241 to 260 are vertical blanking, and
-// 261 is the pre-render line. With rendering enabled, every other frame skips the last dot of line 261.
+// 261 is the pre-render line. With rendering enabled, every other frame goes from dot 339 of line 261 straight to
+// dot 0 of line 0, and the /RD of the last nametable read of line 261, which dot 340 would have done, is done in
+// that dot 0 instead.
 //
 // The PPU's own bus (pattern tables on the cartridge, nametables) multiplexes the low byte of the address with the
 // data on the pins AD7..0; PA13..8 carry the high byte. An access takes two dots or more. In a dot with ALE the PPU
@@ -83,6 +85,7 @@ component rp2c02 {
   reg ln: u9;
   reg dt: u9;
   reg odd: u1; // the frame is odd
+  reg skipped: u1; // this dot 0 of line 0 came straight after dot 339 of line 261: it does dot 340's /RD
 
   mem oam: u8[256];
   mem sec: u8[32]; // secondary OAM: the sprites found for the next line
@@ -145,7 +148,7 @@ component rp2c02 {
     nmi = vblank_after() & nmi_enable_after();
     let fetching: u1 = render_bus();
     let render_ale: u1 = fetching & dt[0];
-    let render_read: u1 = fetching & !dt[0] & (dt != 0);
+    let render_read: u1 = fetching & !dt[0] & ((dt != 0) | skipped);
     let a: u14 = fetching == 1 ? render_address() : access_addr;
     bus_pa = fetching == 1 || (seq_ale | seq_read | seq_write) != 0 ? a[13:8] : v[13:8];
     bus_ale = render_ale | seq_ale[0];
@@ -174,7 +177,8 @@ component rp2c02 {
     return ln < 240 || ln == 261;
   }
 
-  // Rendering owns the bus: every odd dot puts out an address with ALE, every even dot from 2 reads it with /RD.
+  // Rendering owns the bus: every odd dot puts out an address with ALE, every even dot from 2 reads it with /RD (and
+  // dot 0 of line 0 after the skip of dot 340).
   fn render_bus() -> u1 {
     return rendering() & render_line();
   }
@@ -786,7 +790,9 @@ component rp2c02 {
       overflow = 0;
       warm = 1;
     }
+    skipped = 0;
     if ln == 261 && (dt == 340 || (dt == 339 && odd == 1 && rendering() == 1)) {
+      skipped = dt == 339;
       ln = 0;
       dt = 0;
       odd = !odd;

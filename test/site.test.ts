@@ -129,7 +129,8 @@ const POLICY = "default-src 'none'; script-src 'self'; worker-src 'self'; style-
 test('the headers file gives the app its policy, the scripted pages theirs, and every other path the policy without scripts, on disjoint paths', () => {
   const scriptless = staticPolicy(POLICY);
   assert.equal(scriptless, "default-src 'none'; script-src 'none'; worker-src 'none'; style-src 'self'; connect-src 'none'");
-  assert.equal(staticPolicy("default-src 'none'"), "default-src 'none'; script-src 'none'; worker-src 'none'");
+  assert.equal(staticPolicy("default-src 'none'"), "default-src 'none'; script-src 'none'; worker-src 'none'; connect-src 'none'");
+  assert.equal(staticPolicy("default-src 'none'; connect-src wss://rooms.example"), "default-src 'none'; connect-src 'none'; script-src 'none'; worker-src 'none'");
   assert.equal(scriptedPolicy(POLICY), "default-src 'none'; script-src 'self'; worker-src 'none'; style-src 'self'; connect-src 'none'");
   const rules = headerRules(headersFile(POLICY, ['index.html', 'play', 'progress', 'articles', 'feed.xml'], ['progress']));
   const csp = (path: string) => headersFor(rules, path)['content-security-policy'];

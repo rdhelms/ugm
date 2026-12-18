@@ -12,6 +12,9 @@ import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './p
 import { ACTIVITY_LIMIT, tierName } from './protocol.ts';
 import { viewsOf, type Labels } from './diagram.ts';
 import { figureOf } from './drawing.ts';
+import { Together, type Plan } from '../src/together.ts';
+import { stateDigest } from '../src/state.ts';
+import { turnTicksOf } from './together.ts';
 
 const scope = self as unknown as {
   postMessage(message: FromRunner, options?: { transfer: Transferable[] }): void;
@@ -56,12 +59,18 @@ let stepping: { session: Session; left: number } | null = null;
 // last frame waits in `queued`, in order, until a frame has passed.
 let changed = new Set<string>();
 let queued: { name: string; value: bigint }[] = [];
+// While playing together: the lockstep of the Session with the other browsers' (src/together.ts). The person's inputs
+// go to it, and it sets the Session's inputs at the start of each turn.
+let together: Together | null = null;
+// The content last loaded into each media memory of the open description, which a game played together starts with.
+let mediaLoaded = new Map<string, Uint8Array>();
 
 // An input that holds a position, a count of motion or a time takes only its newest value while it waits, since the
 // values between matter to no one: the positions a pointer passed over (a count of motion holds the motion of the
 // values it replaces), the seconds of a clock.
 function setInput(name: string, value: bigint): void {
   if (replaying) return;
+  if (together) return together.set(name, value);
   if (changed.has(name)) {
     const waiting = latestOnly.has(name) ? queued.findIndex((q) => q.name === name) : -1;
     if (waiting >= 0) queued[waiting].value = value;
@@ -167,6 +176,8 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
   }
   const d = elaborate(sources, chosen);
   const t = await tierFor(d, choice);
+  together = null;
+  mediaLoaded = new Map();
   const l = lensesFor(d, lensTexts);
   design = d;
   lenses = l.lenses;
@@ -212,7 +223,8 @@ function startSession(from: SaveState | null): void {
 const tick = (): number => tickBase + (session ? session.tick : 0);
 
 function status(): void {
-  send({ t: 'status', tick: tick(), running, advancing: running || stepping !== null, ticksPerSecond: measured.rate });
+  const room = together && { turn: together.turn, waitingFor: together.waitingFor(), diverged: together.diverged };
+  send({ t: 'status', tick: tick(), running, advancing: running || stepping !== null, ticksPerSecond: measured.rate, room });
 }
 
 // Runs `ticks` ticks and sends the newest frame of each video output, the samples of each audio output, and any
@@ -237,6 +249,11 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
         replayed();
         break;
       }
+    }
+    if (together) {
+      n = Math.min(n, together.ready());
+      sendRoom();
+      if (n === 0) break;
     }
     const t0 = performance.now();
     const out = s.run(n, { untilFrame: untilFrame || queued.length > 0 });
@@ -269,6 +286,8 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
 
 // The storages that the page keeps, and the memory slot of each.
 function keptStorages(s: Session): { name: string; mem: number }[] {
+  // A game played together starts with no save of the person's, and what it writes is not theirs to keep.
+  if (together) return [];
   return [...s.design.host.save, ...(keepMedia ? s.design.host.media : [])];
 }
 
@@ -539,6 +558,47 @@ function write(contents: Record<string, Uint8Array>): void {
   live();
 }
 
+// Sends the other browsers the messages of the lockstep; when the browsers' states have diverged, the game stops.
+function sendRoom(): void {
+  const messages = together!.take();
+  if (messages.length > 0) send({ t: 'room-out', messages });
+  if (together!.diverged && running) pause();
+}
+
+function roomManifest(): void {
+  const s = session!;
+  const turnTicks = turnTicksOf(s.info);
+  const t0 = performance.now();
+  stateDigest(s.machine);
+  const digestMs = performance.now() - t0;
+  if (turnTicks === null) return send({ t: 'room-manifest', manifest: null, why: 'this machine declares no clock, by which browsers keep turns', digestMs });
+  const media = s.info.media.map((m) => ({ name: m.name, sha256: mediaLoaded.has(m.name) ? sha256(mediaLoaded.get(m.name)!) : null }));
+  send({ t: 'room-manifest', manifest: { description: description!, media, turnTicks }, why: null, digestMs });
+}
+
+function roomStart(plan: Plan): void {
+  halt();
+  startSession(null);
+  const s = session!;
+  for (const m of s.info.media) {
+    const bytes = mediaLoaded.get(m.name);
+    if (bytes) s.load(m.name, bytes);
+  }
+  together = new Together(s, plan, latestOnly);
+  kept = new Map();
+  resume();
+}
+
+// Leaves the lockstep: the game plays on alone from where it is, its inputs from this browser alone.
+function roomEnd(): void {
+  together = null;
+  status();
+}
+
+function notTogether(): void {
+  if (together) throw new Error('not while playing together');
+}
+
 function check(id: number, sources: Source[], root: string | null): void {
   const t0 = performance.now();
   let candidates: string[] = [];
@@ -566,10 +626,12 @@ async function handle(m: ToRunner): Promise<void> {
     if (!session) throw new Error('no description is open');
     switch (m.t) {
       case 'start':
+        notTogether();
         return start(m.mod);
       case 'read':
         return live();
       case 'write':
+        notTogether();
         return write(m.contents);
       case 'run':
         return resume();
@@ -592,6 +654,8 @@ async function handle(m: ToRunner): Promise<void> {
       case 'input':
         return setInput(m.name, m.value);
       case 'load':
+        notTogether();
+        if (session.info.media.some((x) => x.name === m.name)) mediaLoaded.set(m.name, m.bytes.slice());
         session.load(m.name, m.bytes);
         {
           const x = keptStorages(session).find((k) => k.name === m.name);
@@ -601,15 +665,27 @@ async function handle(m: ToRunner): Promise<void> {
       case 'snapshot':
         return send({ t: 'snapshot', state: snapshot() });
       case 'restore':
+        notTogether();
         return restore(m.state);
       case 'view':
         return send({ t: 'view', view: view(m.memory, m.from, m.count) });
       case 'replay':
+        notTogether();
         return replay(m.recording);
       case 'recording':
         return send({ t: 'recording', recording: recordingOf(session, description!, { tick: tickBase, hash: startHash }) });
       case 'activity':
         return send({ t: 'activity', changed: activity() });
+      case 'room-manifest':
+        return roomManifest();
+      case 'room-start':
+        return roomStart(m.plan);
+      case 'room-in':
+        if (!together) return; // a message that comes after this browser left the game
+        together.receive(m.message);
+        return;
+      case 'room-end':
+        return roomEnd();
     }
   } catch (err) {
     send({ t: 'error', message: (err as Error).message, at: err instanceof DescriptionError ? err.pos : null });

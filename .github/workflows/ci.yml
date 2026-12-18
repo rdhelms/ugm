@@ -347,6 +347,42 @@ jobs:
           wranglerVersion: 4.20.0
           command: pages deploy dist --project-name=ugm --branch=${{ github.ref_name }} --commit-hash=${{ github.sha }}
 
+  # The rooms service (rooms/), which the page reaches only to play together: on every push and pull request it is bundled
+  # as Cloudflare deploys it (a dry run, which needs no secret); on a push to main that passed the quick job, it is
+  # deployed to https://ugm-rooms.daventry.io with the CLOUDFLARE_WORKERS_TOKEN secret, a token that may create and
+  # deploy Workers and set their custom domains on daventry.io. Without that secret it is not deployed.
+  rooms:
+    needs: [checked, quick]
+    if: ${{ !cancelled() && (needs.quick.result == 'success' || (needs.quick.result == 'skipped' && needs.checked.outputs.run != '')) }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: rooms-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      HAS_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_TOKEN != '' }}
+    steps:
+      - *checkout
+      - *setup-node
+      - run: npx --yes wrangler@4.20.0 deploy --dry-run --config rooms/wrangler.jsonc --outdir "$RUNNER_TEMP/rooms"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deploy=false
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            deploy=$HAS_TOKEN
+            if [ "$deploy" != true ]; then echo "::notice::No CLOUDFLARE_WORKERS_TOKEN secret, so the rooms service is not deployed."; fi
+            newest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            if [ "$deploy" = true ] && [ "$newest" != "$GITHUB_SHA" ]; then deploy=false; echo "::notice::main is now $newest, whose run deploys it."; fi
+          fi
+          echo "DEPLOY=$deploy" >> "$GITHUB_ENV"
+      - if: env.DEPLOY == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: 4.20.0
+          command: deploy --config rooms/wrangler.jsonc
+
   # main: deploy to https://ugm.daventry.io once the quick job passes and the site is built, after a push or the full
   # run, or without them when an earlier run already checked this commit.
   deploy:
