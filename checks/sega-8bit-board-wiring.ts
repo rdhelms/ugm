@@ -51,7 +51,7 @@ import type { Executor } from '../src/executor.ts';
 import { assembleZ80 } from './z80asm.ts';
 import { DONE, frameInterruptParts, frameInterrupts, inputStages, interruptRoutines, interruptVars, ROUTINES, runWiring, sum16, type Change, type Expected, type Vdp } from './wiring.ts';
 
-const BOARD = ['machines/master-system/master-system.ugm', 'machines/sega315-5124/sega315-5124.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/z80/z80.ugm'];
+const BOARD = ['machines/master-system/master-system.ugm', 'machines/sega315-5124/sega315-5124.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/sn76489/sega-psg.ugm', 'machines/z80/z80.ugm'];
 export const FILES = ['machines/game-gear/game-gear.ugm', ...BOARD];
 const RECORD = 0xc100;
 const FRAME = 59736; // the processor's clocks in one frame of the VDP: 262 lines of 228
