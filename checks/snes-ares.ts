@@ -1,0 +1,754 @@
+// The SNES (machines/snes, root snes) against the whole SNES of ares (https://github.com/ares-emulator/ares, ISC),
+// its accurate PPU, at revision ARES_REVISION.
+// The corpus is UGM's own: cartridges that this file builds (asm65816.ts), under UGM's licence. Each run powers the
+// console on with a cartridge (in the LoROM or HiROM layout, without cartridge RAM) and the buttons of controller 1
+// held, runs a number of frames, and takes the picture of the last (its shown lines, two pixels a dot, red, green and
+// blue at machines/snes-ppu's levels), then WRAM and the sound unit's RAM. Each run has the SHA-256 of those bytes as
+// ares gives them, driven by test/snes-ares-oracle.cpp; test/snes-ares.test.ts compiles ares at that revision (fetched
+// at test time, never stored here) and requires that it gives exactly these hashes. ares starts its memories with
+// patterns; the oracle sets them to 0 after power-on, as machines/snes starts them, and every cartridge writes every
+// register it depends on. ares's reset writes the processor's state to the stack (01FD-01FF), where the 65C816's
+// reset reads (its data sheet), so every cartridge first writes 0 there. The check runs each run on the WebAssembly tier and requires the same bytes. The unit of
+// the result is one run.
+
+import { elaborate } from '../src/elaborate.ts';
+import { sha256 } from '../src/sha256.ts';
+import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
+import { Session } from '../src/host.ts';
+import { wasm } from '../src/wasm.ts';
+import { assemble65816, hirom, lorom } from './asm65816.ts';
+import { BRR, DIRECTORY, program as spcProgram, registers as spcRegisters } from './snes-sound-snes-spc.ts';
+
+export const ARES_REVISION = '99a40a48677075c4b6b120ef69c656fe48fbed98';
+export const FILES = [
+  'machines/snes/snes.ugm', 'machines/snes/sound.ugm', 'machines/snes-ppu/snes-ppu.ugm', 'machines/wdc65816/wdc65816.ugm',
+  'machines/spc700/spc700.ugm', 'machines/sdsp/sdsp.ugm',
+];
+
+// A pseudo-random sequence (a 32-bit xorshift), so that the cartridges' tables need no listing here.
+function sequence(seed: number): () => number {
+  let s = seed >>> 0 || 1;
+  return () => {
+    s ^= s << 13; s >>>= 0;
+    s ^= s >>> 17;
+    s ^= s << 5; s >>>= 0;
+    return s;
+  };
+}
+
+// A tile of 8 x 8 colour indices (row by row) in the PPU's planar layout, as VRAM words: 2, 4 or 8 bits a pixel.
+function tileWords(pixels: number[], bpp: 2 | 4 | 8): number[] {
+  const words: number[] = [];
+  for (let pair = 0; pair < bpp / 2; pair++) {
+    for (let y = 0; y < 8; y++) {
+      let lo = 0;
+      let hi = 0;
+      for (let x = 0; x < 8; x++) {
+        const c = pixels[y * 8 + x];
+        lo |= ((c >> (2 * pair)) & 1) << (7 - x);
+        hi |= ((c >> (2 * pair + 1)) & 1) << (7 - x);
+      }
+      words.push(lo | (hi << 8));
+    }
+  }
+  return words;
+}
+
+// Tiles whose pixels follow from k: stripes, blocks and noise, with colour 0 (transparent) in some of them.
+function tiles(count: number, bpp: 2 | 4 | 8, seed: number): number[] {
+  const next = sequence(seed);
+  const colours = 1 << bpp;
+  const words: number[] = [];
+  for (let k = 0; k < count; k++) {
+    const kind = k % 4;
+    const a = next() % colours;
+    const b = next() % colours;
+    const pixels = Array.from({ length: 64 }, (_, i) => {
+      const x = i & 7;
+      const y = i >> 3;
+      if (kind === 0) return ((x + y) & 2) ? a : b;
+      if (kind === 1) return x < 4 === y < 4 ? a : 0;
+      if (kind === 2) return next() % colours;
+      return x === y || x === 7 - y ? b : (y & 1 ? a : 0);
+    });
+    words.push(...tileWords(pixels, bpp));
+  }
+  return words;
+}
+
+// A data block: its 24-bit address in the cartridge and its bytes.
+type Block = { at: number; bytes: number[] };
+const words = (w: number[]): number[] => w.flatMap((v) => [v & 0xff, (v >> 8) & 0xff]);
+
+// A cartridge's description: registers (address, value) written in order during forced blank after every register is
+// set, uploads to VRAM (word address, words), CGRAM (colours from 0) and OAM (bytes from 0), HDMA channels, code of
+// its own (run after the uploads and the writes; it may end in a loop of its own), and its layout.
+export type Cartridge = {
+  regs: [number, number][];
+  vram?: [number, number[]][];
+  cgram?: number[];
+  oam?: number[];
+  hdma?: { channel: number; control: number; target: number; table: number[]; indirect?: number[] }[];
+  code?: string;
+  data?: Block[];
+  layout?: 'lorom' | 'hirom';
+};
+
+// The registers that every cartridge writes first, in forced blank: INIDISP, then every other PPU register 0 (the
+// scroll and mode 7 registers twice), VMAIN 0x80, and the 5A22's NMITIMEN to MEMSEL 0, WRIO 0xFF.
+function init(): string[] {
+  const out = ['  lda #$8f', '  sta $2100'];
+  for (let r = 0x2101; r <= 0x2133; r++) {
+    if (r === 0x2104 || r === 0x2118 || r === 0x2119 || r === 0x2122 || r === 0x2115) continue;
+    out.push(`  stz $${r.toString(16)}`);
+    if ((r >= 0x210d && r <= 0x2114) || (r >= 0x211b && r <= 0x2120)) out.push(`  stz $${r.toString(16)}`);
+  }
+  out.push('  lda #$80', '  sta $2115', '  stz $4200', '  lda #$ff', '  sta $4201');
+  for (let r = 0x4202; r <= 0x420d; r++) out.push(`  stz $${r.toString(16)}`);
+  return out;
+}
+
+// The code that copies a block to a PPU port by DMA channel 0: mode, B-bus register, block, length.
+function dma(mode: number, port: number, at: number, length: number): string[] {
+  return [
+    `  lda #$${mode.toString(16)}`, '  sta $4300', `  lda #$${port.toString(16)}`, '  sta $4301',
+    `  ldx #$${(at & 0xffff).toString(16)}`, '  stx $4302', `  lda #$${(at >> 16).toString(16)}`, '  sta $4304',
+    `  ldx #$${(length & 0xffff).toString(16)}`, '  stx $4305', '  lda #$01', '  sta $420b',
+  ];
+}
+
+// The cartridge's image: its code at 00:8000 (or C0:8000 in HiROM, mirrored at 00:8000), its blocks after it.
+export function build(c: Cartridge): Uint8Array {
+  const high = c.layout === 'hirom';
+  const blocks: Block[] = [...(c.data ?? [])];
+  // Places the data in banks from 01 (LoROM 32 KiB a bank at 8000; HiROM 64 KiB a bank from C1:0000).
+  let bank = 1;
+  let offset = 0;
+  const place = (bytes: number[]): number => {
+    const size = high ? 0x10000 : 0x8000;
+    if (bytes.length > size) throw new Error('a block larger than a bank');
+    if (offset + bytes.length > size) { bank++; offset = 0; }
+    const at = high ? ((0xc0 + bank) << 16) | offset : (bank << 16) | (0x8000 + offset);
+    offset += bytes.length;
+    blocks.push({ at, bytes });
+    return at;
+  };
+  const code: string[] = ['  .org $008000', 'reset:', '  sei', '  clc', '  xce', '  rep #$10', '  .i16', '  sep #$20', '  .a8',
+    '  stz $01fd', '  stz $01fe', '  stz $01ff', '  ldx #$1fff', '  txs', '  pea $0000', '  pld', '  phk', '  plb', ...init()];
+  for (const [at, w] of c.vram ?? []) {
+    code.push('  lda #$80', '  sta $2115', `  ldx #$${at.toString(16)}`, '  stx $2116', ...dma(1, 0x18, place(words(w)), w.length * 2));
+  }
+  if (c.cgram) code.push('  stz $2121', ...dma(0, 0x22, place(words(c.cgram)), c.cgram.length * 2));
+  if (c.oam) code.push('  stz $2102', '  stz $2103', ...dma(0, 0x04, place(c.oam), c.oam.length));
+  for (const [r, v] of c.regs) code.push(`  lda #$${v.toString(16)}`, `  sta $${r.toString(16)}`);
+  let hdmaEnable = 0;
+  for (const h of c.hdma ?? []) {
+    const base = 0x4300 + 16 * h.channel;
+    const table = place(h.table);
+    code.push(
+      `  lda #$${h.control.toString(16)}`, `  sta $${base.toString(16)}`, `  lda #$${h.target.toString(16)}`, `  sta $${(base + 1).toString(16)}`,
+      `  ldx #$${(table & 0xffff).toString(16)}`, `  stx $${(base + 2).toString(16)}`, `  lda #$${(table >> 16).toString(16)}`, `  sta $${(base + 4).toString(16)}`,
+    );
+    if (h.indirect) {
+      const data = place(h.indirect);
+      if ((data >> 16) !== (table >> 16)) throw new Error('an indirect HDMA table and its data in two banks');
+      code.push(`  lda #$${(data >> 16).toString(16)}`, `  sta $${(base + 7).toString(16)}`);
+    }
+    hdmaEnable |= 1 << h.channel;
+  }
+  if (hdmaEnable) code.push(`  lda #$${hdmaEnable.toString(16)}`, '  sta $420c');
+  code.push(...(c.code ?? '').split('\n'), 'forever:', '  bra forever');
+  code.push('  .org $00ffea', '  .word nmi', '  .org $00ffee', '  .word irq', '  .org $00fffc', '  .word reset');
+  if (!/^nmi:/m.test(c.code ?? '')) code.push('  .org $00f000', 'nmi:', 'irq:', '  rti');
+  const a = assemble65816(code.join('\n'));
+  // The code's bytes, in HiROM at C0:xxxx for 00:xxxx.
+  if (high) {
+    const moved = new Map<number, number>();
+    for (const [at, b] of a.bytes) moved.set(at < 0x10000 ? 0xc00000 | at : at, b);
+    a.bytes = moved;
+  }
+  for (const b of blocks) b.bytes.forEach((v, i) => a.bytes.set(b.at + i, v));
+  // The image's size: whole banks, to the last bank written.
+  let banks = 1;
+  for (const at of a.bytes.keys()) banks = Math.max(banks, ((at >> 16) & (high ? 0x3f : 0x7f)) + 1);
+  const size = banks * (high ? 0x10000 : 0x8000);
+  return high ? hirom(a, size) : lorom(a, size);
+}
+
+// A tile map of n entries: tile numbers below `tilesCount`, palettes below `palettes`, flips and priority.
+function tileMap(n: number, tilesCount: number, palettes: number, seed: number): number[] {
+  const next = sequence(seed);
+  return Array.from({ length: n }, () => {
+    const r = next();
+    return (r % tilesCount) | (((r >>> 12) % palettes) << 10) | (r & 0xe000);
+  });
+}
+const colours = (n: number, seed: number): number[] => {
+  const next = sequence(seed);
+  return Array.from({ length: n }, () => next() & 0x7fff);
+};
+
+
+// OAM: 128 objects at positions, tiles, palettes, priorities and flips from the sequence, then the high table (bit 0
+// of each pair X's bit 8, bit 1 the size); `xHigh` masks which objects may take X's bit 8.
+function objects(seed: number, sizeMask: number): number[] {
+  const next = sequence(seed);
+  const low: number[] = [];
+  const high = new Array(32).fill(0);
+  for (let k = 0; k < 128; k++) {
+    const r = next();
+    const x = r & 0x1ff;
+    low.push(x & 0xff, (r >>> 9) % 240, (r >>> 17) & 0xff, ((r >>> 25) & 0x7f) | ((r & 1) << 7));
+    const big = (next() & sizeMask) === 0 ? 1 : 0;
+    high[k >> 2] |= (((x >> 8) & 1) | (big << 1)) << (2 * (k & 3));
+  }
+  return [...low, ...high];
+}
+
+// An offset-per-tile map (BG3's): entries with the sequence's offsets, each with the bits `enable` (13 BG1, 14 BG2,
+// 15 vertical in mode 4).
+function offsets(n: number, seed: number, enable: number): number[] {
+  const next = sequence(seed);
+  return Array.from({ length: n }, () => {
+    const r = next();
+    return (r & 0x3ff) | (r & enable);
+  });
+}
+
+// Mode 7's VRAM: the map of 128 x 128 tile numbers in the low bytes, 256 tiles of 8 x 8 bytes in the high bytes.
+function mode7(seed: number): number[] {
+  const next = sequence(seed);
+  const out: number[] = [];
+  for (let i = 0; i < 0x4000; i++) {
+    const tile = i >> 6;
+    const x = i & 7;
+    const y = (i >> 3) & 7;
+    const pixel = tile % 3 === 0 ? (x === 0 || y === 0 ? 0 : tile) : (x ^ y ^ tile) & 0xff;
+    out.push((next() & 0xff) | (pixel << 8));
+  }
+  return out;
+}
+
+// Code that waits for n frames' starts of vertical blank (polling HVBJOY), then the code that writes registers.
+function wait(n: number): string {
+  const out: string[] = [];
+  for (let k = 0; k < n; k++) out.push(`wa${k}:`, '  lda $4212', `  bmi wa${k}`, `wb${k}:`, '  lda $4212', `  bpl wb${k}`);
+  return out.join('\n') + '\n';
+}
+const regsCode = (regs: [number, number][]): string => regs.map(([r, v]) => `  lda #$${v.toString(16)}\n  sta $${r.toString(16)}`).join('\n');
+
+// HDMA tables: BG1's horizontal scroll in steps (mode 2: two bytes for the same register), CGRAM's colour 0 by line
+// pair (mode 3 indirect: address, address, colour low, high), the fixed colour, and window 1's edges (mode 1).
+function scrollTable(): number[] {
+  const out: number[] = [];
+  for (let k = 0; k < 28; k++) out.push(8, (k * 11) & 0xff, (k * 11) >> 8);
+  return [...out, 0];
+}
+function cgramWrites(seed: number): number[] {
+  const next = sequence(seed);
+  const out: number[] = [];
+  for (let k = 0; k < 0x10 + 12; k++) {
+    const c = next() & 0x7fff;
+    out.push(0, 0, c & 0xff, c >> 8);
+  }
+  return out;
+}
+function fixedTable(): number[] {
+  const out: number[] = [0x80 | 40];
+  for (let k = 0; k < 40; k++) out.push(0x20 | (k & 31));
+  out.push(30, 0x45, 0x81 | 0x7f, ...Array.from({ length: 0x7f }, (_, k) => 0x80 | (k & 31)), 0);
+  return out;
+}
+function windowTable(): number[] {
+  const out: number[] = [];
+  for (let k = 0; k < 56; k++) out.push(4, (k * 3) & 0xff, (255 - k * 2) & 0xff);
+  return [...out, 0];
+}
+
+// The 5A22's timing, recorded in WRAM from 7E:1000 (one byte each, in order): the multiplier's and divider's results
+// read during and after their 8 and 16 cycles; the H and V counters latched by SLHV and by WRIO (each read twice,
+// low then high, and STAT78); the same after a DMA of 2 KiB; the iterations (16 bits) of a loop between two starts of
+// vertical blank in banks 00 (2.68 MHz) and 80 with MEMSEL's FastROM (3.58 MHz), with HDMA running; the counters at
+// the entry of an H and V IRQ and of a V IRQ; the bits of controller 1 read by hand through 4016; and then, while NMI
+// and the automatic reading run, each frame's count, the counters at the NMI handler's entry and JOY1.
+function timing(): string {
+  let r = 0x7e1000;
+  const out: string[] = [];
+  const keep = () => { out.push(`  sta $${r.toString(16)}`); r++; };
+  const read = (reg: number) => { out.push(`  lda $${reg.toString(16)}`); keep(); };
+  const COUNTERS = [0x213c, 0x213c, 0x213d, 0x213d, 0x213f];
+  const counters = () => { for (const reg of COUNTERS) read(reg); };
+  const loop = (name: string) => {
+    out.push(`${name}a:`, '  lda $4212', `  bpl ${name}a`, `${name}b:`, '  lda $4212', `  bmi ${name}b`, '  ldx #$0000',
+      `${name}c:`, '  inx', '  lda $4212', `  bpl ${name}c`, '  rep #$20', '  .a16', '  txa', `  sta $${r.toString(16)}`, '  sep #$20', '  .a8');
+    r += 2;
+  };
+  out.push('  lda #$5a', '  sta $4202', '  lda #$c3', '  sta $4203');
+  for (let k = 0; k < 3; k++) { read(0x4216); read(0x4217); }
+  out.push('  ldx #$abcd', '  stx $4204', '  lda #$37', '  sta $4206');
+  for (let k = 0; k < 4; k++) { read(0x4214); read(0x4215); read(0x4216); read(0x4217); }
+  out.push('ta:', '  lda $4212', '  bpl ta', '  lda $2137');
+  counters();
+  out.push('  nop', '  nop', '  lda #$7f', '  sta $4201', '  lda #$ff', '  sta $4201');
+  counters();
+  out.push('  lda $2137', '  lda #$80', '  sta $2115', '  ldx #$0000', '  stx $2116', '  lda #$01', '  sta $4300', '  lda #$18', '  sta $4301',
+    '  ldx #$8000', '  stx $4302', '  stz $4304', '  ldx #$0800', '  stx $4305', '  lda #$01', '  sta $420b', '  lda $2137');
+  counters();
+  out.push('  lda #$02', '  sta $4310', '  lda #$0d', '  sta $4311', '  ldx #$8000', '  stx $4312', '  stz $4314', '  lda #$02', '  sta $420c');
+  loop('lp');
+  out.push('  lda #$01', '  sta $420d', '  jml fast', 'fa0:', 'fast = fa0 + $800000', '  .org fast');
+  loop('lf');
+  out.push('  jml slow', 'sl0:', 'slow = sl0 - $800000', '  .org slow', '  stz $420c', '  stz $420d');
+  out.push('  lda #$50', '  sta $4207', '  stz $4208', '  lda #$64', '  sta $4209', '  stz $420a', '  stz $10', '  lda #$30', '  sta $4200', '  cli',
+    'ti:', '  lda $10', '  beq ti', '  lda #$80', '  sta $4209', '  lda #$20', '  sta $4200', 'tj:', '  lda $10', '  cmp #$02', '  bne tj', '  sei', '  stz $4200');
+  const irqAt = r;
+  r += 10;
+  out.push('  lda #$01', '  sta $4016', '  stz $4016');
+  for (let k = 0; k < 16; k++) read(0x4016);
+  const nmiAt = r;
+  out.push('  lda #$81', '  sta $4200', 'tk:', '  bra tk');
+  // IRQ: the counters, at irqAt for the first and irqAt + 5 for the second.
+  out.push('irq:', '  lda $2137', '  lda $10', '  bne iq2');
+  for (const [k, reg] of COUNTERS.entries()) out.push(`  lda $${reg.toString(16)}`, `  sta $${(irqAt + k).toString(16)}`);
+  out.push('  bra iq3', 'iq2:');
+  for (const [k, reg] of COUNTERS.entries()) out.push(`  lda $${reg.toString(16)}`, `  sta $${(irqAt + 5 + k).toString(16)}`);
+  out.push('iq3:', '  lda $4211', '  inc $10', '  rti');
+  // NMI: the frame count, the counters, JOY1 after the automatic reading.
+  out.push('nmi:', '  lda $2137', '  lda $4210');
+  for (const [k, reg] of COUNTERS.entries()) out.push(`  lda $${reg.toString(16)}`, `  sta $${(nmiAt + 1 + k).toString(16)}`);
+  out.push(`  lda $${nmiAt.toString(16)}`, '  inc a', `  sta $${nmiAt.toString(16)}`, 'nj:', '  lda $4212', '  lsr', '  bcs nj', '  lda $4218', `  sta $${(nmiAt + 6).toString(16)}`,
+    '  lda $4219', `  sta $${(nmiAt + 7).toString(16)}`, '  rti');
+  return out.join('\n');
+}
+
+// The sound unit's program (checks/snes-sound-snes-spc.ts's first, with its S-DSP registers, sample directory and
+// samples), as one block from 0x0200, sent through the ports by the boot ROM's protocol (fullsnes, "Uploader"), then
+// started; after it the main processor records port 0 at each of 64 changes, from 7E:1000.
+function sound(): Cartridge {
+  const block = new Array(0x300 + BRR.length).fill(0);
+  const put = (at: number, bytes: number[]) => bytes.forEach((b, i) => { block[at - 0x200 + i] = b; });
+  put(0x200, spcProgram(8));
+  put(0x300, spcRegisters(true));
+  put(0x400, DIRECTORY);
+  put(0x500, BRR);
+  return {
+    regs: [[0x2100, 0x80]],
+    data: [{ at: 0x018000, bytes: block }],
+    code: [
+      'sw1:', '  ldx $2140', '  cpx #$bbaa', '  bne sw1',
+      '  ldx #$0200', '  stx $2142', '  lda #$01', '  sta $2141', '  lda #$cc', '  sta $2140',
+      'sw2:', '  cmp $2140', '  bne sw2',
+      '  ldx #$0000',
+      'sw3:', '  lda $018000,x', '  sta $2141', '  txa', '  sta $2140',
+      'sw4:', '  cmp $2140', '  bne sw4', '  inx', `  cpx #$${block.length.toString(16)}`, '  bne sw3',
+      '  ldy #$0200', '  sty $2142', '  stz $2141', '  txa', '  inc a', '  inc a', '  ora #$01', '  sta $2140',
+      'sw5:', '  cmp $2140', '  bne sw5',
+      '  ldx #$0000',
+      'sw6:', '  lda $2140', 'sw7:', '  cmp $2140', '  beq sw7', '  lda $2140', '  sta $7e1000,x', '  inx', '  cpx #$0040', '  bne sw6',
+    ].join('\n'),
+  };
+}
+
+// The B bus and the A bus's ports, recorded in WRAM: VRAM written with VMAIN's four mappings and both increments and
+// read back through VMDATAREAD by DMA (B to A) to 7E:2000; CGRAM and OAM read back by DMA to 7E:2400 and 7E:2600;
+// bytes sent by DMA to WMDATA (2180) from the cartridge and from WRAM (which the 5A22 does not carry); then single
+// reads from 7E:1000: WMDATA, STAT77, STAT78, a register that cannot be read (2104), 4000 (no device) and the
+// multiplier's registers read as 16 bits.
+function ports(): Cartridge {
+  const dmaB = (mode: number, port: number, to: number, length: number): string[] => [
+    `  lda #$${(0x80 | mode).toString(16)}`, '  sta $4300', `  lda #$${port.toString(16)}`, '  sta $4301',
+    `  ldx #$${(to & 0xffff).toString(16)}`, '  stx $4302', `  lda #$${(to >> 16).toString(16)}`, '  sta $4304',
+    `  ldx #$${length.toString(16)}`, '  stx $4305', '  lda #$01', '  sta $420b',
+  ];
+  const out: string[] = [];
+  for (const [k, vmain] of [0x80, 0x84, 0x88, 0x8c, 0x00, 0x01].entries()) {
+    out.push(`  lda #$${vmain.toString(16)}`, '  sta $2115', `  ldx #$${(0x100 * k + 0x40).toString(16)}`, '  stx $2116', '  ldx $2139');
+    out.push(...dmaB(1, 0x39, 0x7e2000 + 0x40 * k, 0x40));
+  }
+  out.push('  stz $2121', ...dmaB(0, 0x3b, 0x7e2400, 0x200));
+  out.push('  stz $2102', '  stz $2103', ...dmaB(0, 0x38, 0x7e2600, 0x220));
+  out.push('  ldx #$3000', '  stx $2181', '  stz $2183');
+  out.push('  lda #$00', '  sta $4300', '  lda #$80', '  sta $4301', '  ldx #$8000', '  stx $4302', '  stz $4304', '  ldx #$0100', '  stx $4305', '  lda #$01', '  sta $420b');
+  out.push('  ldx #$2000', '  stx $4302', '  lda #$7e', '  sta $4304', '  ldx #$0040', '  stx $4305', '  lda #$01', '  sta $420b');
+  out.push('  ldx #$3010', '  stx $2181', '  stz $2183');
+  let r = 0x7e1000;
+  const keep = (reg: number) => { out.push(`  lda $${reg.toString(16)}`, `  sta $${(r++).toString(16)}`); };
+  for (const reg of [0x2180, 0x2180, 0x213e, 0x213f, 0x2104, 0x2106, 0x4000, 0x4016, 0x4017]) keep(reg);
+  out.push('  lda #$12', '  sta $4202', '  lda #$34', '  sta $4203', '  nop', '  nop', '  nop', '  nop', '  rep #$20', '  .a16', '  lda $4216',
+    `  sta $${r.toString(16)}`, '  sep #$20', '  .a8');
+  return {
+    vram: [[0x0000, Array.from({ length: 0x800 }, (_, i) => (i * 0x9e37 + 0x1234) & 0xffff)]],
+    cgram: colours(256, 151),
+    oam: Array.from({ length: 544 }, (_, i) => (i * 37 + 11) & 0xff),
+    regs: [[0x2100, 0x80]],
+    code: out.join('\n'),
+  };
+}
+
+// A HiROM cartridge of 192 KiB (mirrored by ares's rule to 256 KiB of address space): bytes read from banks C0-C3,
+// 40-43, 00 and 80 (8000-FFFF) and 3F, recorded from 7E:1000, then a block moved from C1:0000 to WRAM by MVN.
+function hiromReads(): Cartridge {
+  const out: string[] = [];
+  let r = 0x7e1000;
+  for (const a of [0xc00010, 0xc10123, 0xc2fffe, 0xc30001, 0xc3abcd, 0x400010, 0x41f000, 0x438001, 0x009000, 0x80fff0, 0x3f8123, 0xbfc000, 0xfe0010, 0x7d1234]) {
+    out.push(`  lda.l $${a.toString(16)}`, `  sta $${(r++).toString(16)}`);
+  }
+  out.push('  rep #$30', '  .a16', '  ldx #$0000', '  ldy #$2000', '  lda #$00ff', '  mvn $c1,$7e', '  sep #$20', '  .a8', '  phk', '  plb');
+  const fill = (bank: number) => Array.from({ length: 0x10000 }, (_, i) => (i * 7 + bank * 31 + (i >> 8)) & 0xff);
+  return {
+    layout: 'hirom',
+    regs: [[0x2100, 0x80]],
+    data: [{ at: 0xc10000, bytes: fill(1) }, { at: 0xc20000, bytes: fill(2) }],
+    code: out.join('\n'),
+  };
+}
+
+// A LoROM cartridge of 96 KiB (mirrored by ares's rule to 128 KiB of address space): bytes read from banks 00-05,
+// 40-45, 80-85, C0-C5 and 7D, recorded from 7E:1000.
+function loromReads(): Cartridge {
+  const out: string[] = [];
+  let r = 0x7e1000;
+  for (const a of [0x018123, 0x02fffe, 0x038001, 0x04c000, 0x05ffff, 0x408000, 0x420123, 0x450010, 0x818123, 0x83ffff, 0xc20123, 0xc50010, 0x7d8000, 0xff8000]) {
+    out.push(`  lda.l $${a.toString(16)}`, `  sta $${(r++).toString(16)}`);
+  }
+  const fill = (bank: number) => Array.from({ length: 0x8000 }, (_, i) => (i * 13 + bank * 71 + (i >> 9)) & 0xff);
+  return { regs: [[0x2100, 0x80]], data: [{ at: 0x018000, bytes: fill(1) }, { at: 0x028000, bytes: fill(2) }], code: out.join('\n') };
+}
+
+// Raster effects: an H IRQ on every line (HTIME 0x60) whose handler latches the counters, reads OPVCT three times
+// (low byte, high bit, low byte) and writes the last (the line) to the fixed colour, to BG1's horizontal scroll and,
+// from line 100, to the brightness, mid-line. It writes nothing to WRAM but its stack: ares's processor may have run past the
+// frame's end when ares takes WRAM.
+function raster(): Cartridge {
+  return {
+    vram: [[0x0000, tileMap(0x400, 256, 8, 161)], [0x2000, tiles(256, 4, 162)]],
+    cgram: colours(256, 163),
+    regs: [
+      [0x2105, 0x01], [0x2107, 0x00], [0x210b, 0x02], [0x212c, 0x01], [0x2130, 0x00], [0x2131, 0x21],
+      [0x4207, 0x60], [0x4208, 0x00], [0x2100, 0x0f],
+    ],
+    code: [
+      '  lda #$10', '  sta $4200', '  cli',
+      'rl:', '  bra rl',
+      'irq:', '  pha', '  lda $4211', '  lda $2137', '  lda $213d', '  lda $213d', '  lda $213d', '  sta $2132', '  sta $210d', '  stz $210d',
+      '  cmp #$64', '  bcc ir1', '  and #$0f', '  sta $2100',
+      'ir1:', '  pla', '  rti',
+      'nmi:', '  rti',
+    ].join('\n'),
+  };
+}
+
+export type Run = { name: string; cartridge: () => Cartridge; frames: number; lines: 224 | 239; buttons: number };
+
+export const RUNS: Run[] = [
+  {
+    name: 'mode 0: four backgrounds of 2-bit tiles, maps of 64 x 32, 32 x 64, 32 x 32 and 64 x 64 entries, 16 x 16 tiles on BG3, scrolls',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [
+        [0x0000, tileMap(0x800, 128, 8, 1)], [0x0800, tileMap(0x800, 128, 8, 2)], [0x1000, tileMap(0x400, 128, 8, 3)],
+        [0x1800, tileMap(0x1000, 128, 8, 4)], [0x4000, tiles(128, 2, 5)], [0x5000, tiles(256, 2, 6)],
+      ],
+      cgram: colours(128, 7),
+      regs: [
+        [0x2105, 0x40], [0x2107, 0x01], [0x2108, 0x0a], [0x2109, 0x10], [0x210a, 0x1b], [0x210b, 0x44], [0x210c, 0x55],
+        [0x210d, 13], [0x210d, 0], [0x210e, 7], [0x210e, 0], [0x210f, 0x30], [0x210f, 0x01], [0x2110, 0xf0], [0x2110, 0x00],
+        [0x2111, 3], [0x2111, 0], [0x2112, 0x99], [0x2112, 0], [0x2113, 0x40], [0x2113, 0x02], [0x2114, 0x22], [0x2114, 0x01],
+        [0x212c, 0x0f], [0x2100, 0x0f],
+      ],
+    }),
+  },
+  {
+    name: 'mode 1: two backgrounds of 4-bit tiles and one of 2-bit tiles with its priority bit, 128 objects of 16 x 16 and 32 x 32 (more than 32 on some lines)',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [
+        [0x0000, tileMap(0x1000, 256, 8, 11)], [0x1000, tileMap(0x400, 256, 8, 12)], [0x1400, tileMap(0x400, 128, 8, 13)],
+        [0x2000, tiles(256, 4, 14)], [0x4000, tiles(128, 2, 15)], [0x6000, tiles(512, 4, 16)],
+      ],
+      cgram: colours(256, 17),
+      oam: objects(18, 0x0f),
+      regs: [
+        [0x2101, 0x63], [0x2105, 0x09], [0x2107, 0x03], [0x2108, 0x10], [0x2109, 0x14], [0x210b, 0x22], [0x210c, 0x04],
+        [0x210d, 0x21], [0x210d, 0x00], [0x210e, 0x80], [0x210e, 0x01], [0x210f, 0x05], [0x210f, 0x00], [0x2110, 0x11], [0x2110, 0x00],
+        [0x2111, 0x77], [0x2111, 0x00], [0x2112, 0x00], [0x2112, 0x00], [0x212c, 0x17], [0x2100, 0x0f],
+      ],
+    }),
+  },
+  {
+    name: 'mode 1 objects of 8 x 8 and 64 x 64, the second name table, OAM priority rotation (OAMADDH bit 7), objects past the left and right edges',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [[0x0000, tileMap(0x400, 64, 8, 21)], [0x2000, tiles(64, 4, 22)], [0x4000, tiles(1024, 4, 23)]],
+      cgram: colours(256, 24),
+      oam: objects(25, 0x1f),
+      regs: [
+        [0x2101, 0xaa], [0x2102, 0x40], [0x2103, 0x80], [0x2105, 0x01], [0x2107, 0x00], [0x210b, 0x02], [0x212c, 0x11],
+        [0x2100, 0x0c],
+      ],
+    }),
+  },
+  {
+    name: 'mode 2: offset-per-tile from BG3\'s map moving BG1 and BG2 by columns, horizontally and vertically',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [
+        [0x0000, tileMap(0x800, 256, 8, 31)], [0x0800, tileMap(0x400, 256, 8, 32)],
+        [0x0c00, offsets(0x400, 33, 0x6000)], [0x2000, tiles(256, 4, 34)],
+      ],
+      cgram: colours(256, 35),
+      regs: [
+        [0x2105, 0x02], [0x2107, 0x01], [0x2108, 0x08], [0x2109, 0x0c], [0x210b, 0x22],
+        [0x210d, 0x13], [0x210d, 0x00], [0x210e, 0x05], [0x210e, 0x00], [0x210f, 0x40], [0x210f, 0x00], [0x2110, 0x03], [0x2110, 0x00],
+        [0x2111, 0x08], [0x2111, 0x00], [0x2112, 0x00], [0x2112, 0x00], [0x212c, 0x03], [0x2100, 0x0f],
+      ],
+    }),
+  },
+  {
+    name: 'mode 3: BG1 of 8-bit tiles in direct colour, BG2 of 4-bit tiles, 16 x 16 tiles on BG1',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [[0x0000, tileMap(0x400, 256, 8, 41)], [0x0400, tileMap(0x400, 256, 8, 42)], [0x2000, tiles(256, 8, 43)], [0x6000, tiles(256, 4, 44)]],
+      cgram: colours(256, 45),
+      regs: [
+        [0x2105, 0x13], [0x2107, 0x00], [0x2108, 0x04], [0x210b, 0x62], [0x2130, 0x01],
+        [0x210d, 0x31], [0x210d, 0x00], [0x210e, 0x09], [0x210e, 0x00], [0x212c, 0x03], [0x2100, 0x0f],
+      ],
+    }),
+  },
+  {
+    name: 'mode 4: offset-per-tile from BG3\'s map choosing horizontal or vertical by entry, BG1 of 8-bit tiles, BG2 of 2-bit tiles',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [
+        [0x0000, tileMap(0x400, 256, 8, 51)], [0x0400, tileMap(0x400, 256, 8, 52)], [0x0800, offsets(0x400, 53, 0xe000)],
+        [0x2000, tiles(256, 8, 54)], [0x6000, tiles(256, 2, 55)],
+      ],
+      cgram: colours(256, 56),
+      regs: [
+        [0x2105, 0x04], [0x2107, 0x00], [0x2108, 0x04], [0x2109, 0x08], [0x210b, 0x62],
+        [0x210d, 0x07], [0x210d, 0x00], [0x210e, 0x02], [0x210e, 0x00], [0x210f, 0x11], [0x210f, 0x00],
+        [0x212c, 0x03], [0x2100, 0x0f],
+      ],
+    }),
+  },
+  {
+    name: 'mode 5: two backgrounds of high-resolution tiles (4-bit and 2-bit), main and sub screens, objects',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [[0x0000, tileMap(0x800, 512, 8, 61)], [0x0800, tileMap(0x400, 256, 8, 62)], [0x2000, tiles(512, 4, 63)], [0x5000, tiles(256, 2, 64)], [0x6000, tiles(256, 4, 65)]],
+      cgram: colours(256, 66),
+      oam: objects(67, 0x07),
+      regs: [
+        [0x2101, 0x03], [0x2105, 0x05], [0x2107, 0x01], [0x2108, 0x08], [0x210b, 0x52],
+        [0x210d, 0x0b], [0x210d, 0x00], [0x210e, 0x03], [0x210e, 0x00], [0x212c, 0x11], [0x212d, 0x02], [0x2100, 0x0f],
+      ],
+    }),
+  },
+  {
+    name: 'mode 6: offset-per-tile on one background of high-resolution 4-bit tiles; mode 1 with pseudo-high resolution (SETINI bit 3)',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [[0x0000, tileMap(0x400, 256, 8, 71)], [0x0800, offsets(0x400, 72, 0x2000)], [0x2000, tiles(512, 4, 73)], [0x0400, tileMap(0x400, 256, 8, 74)]],
+      cgram: colours(256, 75),
+      regs: [
+        [0x2105, 0x06], [0x2107, 0x00], [0x2109, 0x08], [0x210b, 0x02],
+        [0x210d, 0x05], [0x210d, 0x00], [0x212c, 0x01], [0x212d, 0x01], [0x2100, 0x0f],
+      ],
+      code: wait(1) + regsCode([[0x2105, 0x01], [0x2108, 0x04], [0x210b, 0x22], [0x2133, 0x08], [0x212c, 0x01], [0x212d, 0x02]]),
+    }),
+  },
+  {
+    name: 'mode 7: a rotation and scaling about a centre, with scrolls and the screen flipped; outside the map, tile 0 (M7SEL bits 7..6 = 3)',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [[0x0000, mode7(81)]],
+      cgram: colours(256, 82),
+      regs: [
+        [0x2105, 0x07], [0x211a, 0xc3], [0x211b, 0xd0], [0x211b, 0x00], [0x211c, 0x80], [0x211c, 0x00], [0x211d, 0x80], [0x211d, 0xff],
+        [0x211e, 0xd0], [0x211e, 0x00], [0x211f, 0x80], [0x211f, 0x00], [0x2120, 0x70], [0x2120, 0x00],
+        [0x210d, 0x10], [0x210d, 0x00], [0x210e, 0x08], [0x210e, 0x00], [0x212c, 0x01], [0x2100, 0x0f],
+      ],
+    }),
+  },
+  {
+    name: 'mode 7: the map repeated (M7SEL bits 7..6 = 0) and transparent outside it (2), with EXTBG on BG2, and a scale below 1',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [[0x0000, mode7(91)]],
+      cgram: colours(256, 92),
+      regs: [
+        [0x2105, 0x07], [0x211a, 0x00], [0x211b, 0x40], [0x211b, 0x02], [0x211c, 0x20], [0x211c, 0x00], [0x211d, 0xe0], [0x211d, 0xff],
+        [0x211e, 0x40], [0x211e, 0x02], [0x211f, 0x80], [0x211f, 0x00], [0x2120, 0x80], [0x2120, 0x00],
+        [0x210d, 0x40], [0x210d, 0x00], [0x210e, 0x30], [0x210e, 0x00], [0x212c, 0x01], [0x2100, 0x0f],
+      ],
+      code: wait(1) + regsCode([[0x211a, 0x80], [0x2133, 0x40], [0x212c, 0x03]]),
+    }),
+  },
+  {
+    name: 'windows and colour math: two windows on every layer with each logic, the colour window, the sub screen and the fixed colour, added, subtracted and halved',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [
+        [0x0000, tileMap(0x400, 256, 8, 101)], [0x0400, tileMap(0x400, 256, 8, 102)], [0x0800, tileMap(0x400, 128, 8, 103)],
+        [0x2000, tiles(256, 4, 104)], [0x4000, tiles(128, 2, 105)], [0x6000, tiles(256, 4, 106)],
+      ],
+      cgram: colours(256, 107),
+      oam: objects(108, 0x07),
+      regs: [
+        [0x2101, 0x03], [0x2105, 0x01], [0x2107, 0x00], [0x2108, 0x04], [0x2109, 0x08], [0x210b, 0x22], [0x210c, 0x04],
+        [0x2123, 0x3a], [0x2124, 0xc9], [0x2125, 0xb3], [0x2126, 0x30], [0x2127, 0xa0], [0x2128, 0x60], [0x2129, 0xe8],
+        [0x212a, 0x6c], [0x212b, 0x09], [0x212c, 0x13], [0x212d, 0x04], [0x212e, 0x13], [0x212f, 0x04],
+        [0x2130, 0x12], [0x2131, 0x73], [0x2132, 0x2a], [0x2132, 0x45], [0x2132, 0x9c], [0x2100, 0x0f],
+      ],
+    }),
+  },
+  {
+    name: 'colour math subtracted and halved against the fixed colour, outside the colour window, brightness 9',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [[0x0000, tileMap(0x400, 256, 8, 111)], [0x0400, tileMap(0x400, 256, 8, 112)], [0x2000, tiles(256, 4, 113)]],
+      cgram: colours(256, 114),
+      oam: objects(115, 0x07),
+      regs: [
+        [0x2101, 0x03], [0x2105, 0x01], [0x2107, 0x00], [0x2108, 0x04], [0x210b, 0x22],
+        [0x2125, 0x20], [0x2126, 0x58], [0x2127, 0xc0], [0x2128, 0x10], [0x2129, 0x40], [0x212b, 0x04],
+        [0x212c, 0x13], [0x212d, 0x00], [0x2130, 0x20], [0x2131, 0xd5], [0x2132, 0xe7], [0x2100, 0x09],
+      ],
+    }),
+  },
+  {
+    name: 'mosaic of sizes 4 and 16 on backgrounds in modes 1 and 7, with the mosaic\'s start line set mid-frame',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [[0x0000, tileMap(0x400, 256, 8, 121)], [0x0400, tileMap(0x400, 128, 8, 122)], [0x2000, tiles(256, 4, 123)], [0x4000, tiles(128, 2, 124)]],
+      cgram: colours(256, 125),
+      regs: [
+        [0x2105, 0x01], [0x2106, 0x35], [0x2107, 0x00], [0x2108, 0x04], [0x210b, 0x22], [0x210c, 0x04],
+        [0x210d, 0x03], [0x210d, 0x00], [0x212c, 0x07], [0x2100, 0x0f],
+      ],
+    }),
+  },
+  {
+    name: 'HDMA: BG1\'s scroll by line (mode 2, two registers written twice), CGRAM by line (indirect, mode 3), the fixed colour by line with repeated entries, and a window\'s edges',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => ({
+      vram: [[0x0000, tileMap(0x400, 256, 8, 131)], [0x0400, tileMap(0x400, 256, 8, 132)], [0x2000, tiles(256, 4, 133)]],
+      cgram: colours(256, 134),
+      regs: [
+        [0x2105, 0x01], [0x2107, 0x00], [0x2108, 0x04], [0x210b, 0x22], [0x212c, 0x03], [0x2123, 0x02], [0x2126, 0x10], [0x2127, 0x80],
+        [0x212e, 0x01], [0x2131, 0x22], [0x2130, 0x00], [0x2100, 0x0f],
+      ],
+      hdma: [
+        { channel: 1, control: 0x03, target: 0x0d, table: scrollTable() },
+        { channel: 2, control: 0x43, target: 0x21, table: [0x90, 0x00, 0x00, 0x8c, 0x04, 0x00, 0x00], indirect: cgramWrites(140) },
+        { channel: 3, control: 0x00, target: 0x32, table: fixedTable() },
+        { channel: 4, control: 0x01, target: 0x26, table: windowTable() },
+      ],
+    }),
+  },
+  {
+    name: 'overscan (SETINI bit 2): 239 lines, with objects on the lines past 224',
+    frames: 3, lines: 239, buttons: 0,
+    cartridge: () => ({
+      vram: [[0x0000, tileMap(0x400, 256, 8, 141)], [0x2000, tiles(256, 4, 142)], [0x6000, tiles(512, 4, 143)]],
+      cgram: colours(256, 144),
+      oam: objects(145, 0x0f),
+      regs: [[0x2101, 0x03], [0x2105, 0x01], [0x2107, 0x00], [0x210b, 0x02], [0x2133, 0x04], [0x212c, 0x11], [0x2100, 0x0f]],
+    }),
+  },
+  {
+    name: 'the 5A22\'s timing: multiplier, divider, counter latches, DMA, loops at 2.68 and 3.58 MHz with HDMA, H/V and V IRQs, controller reads by hand and automatic, NMI',
+    frames: 6, lines: 224, buttons: 0x999,
+    cartridge: () => ({ regs: [[0x2100, 0x80]], code: timing() }),
+  },
+  {
+    name: 'the sound unit: a program sent through the ports by the boot ROM\'s protocol and started, its timers and the S-DSP with echo, and the main processor reading port 0',
+    frames: 40, lines: 224, buttons: 0,
+    cartridge: sound,
+  },
+  {
+    name: 'the B bus\'s ports: VRAM by its four mappings and both increments, CGRAM and OAM read back by DMA; WMDATA by DMA and reads; STAT77, STAT78 and open bus',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: ports,
+  },
+  {
+    name: 'HiROM: a cartridge of 192 KiB read through banks 00-3F, 40-7D, 80-BF and C0-FF with its mirror, and a block moved by MVN',
+    frames: 2, lines: 224, buttons: 0,
+    cartridge: hiromReads,
+  },
+  {
+    name: 'LoROM: a cartridge of 96 KiB read through banks 00-7D and 80-FF with its mirror',
+    frames: 2, lines: 224, buttons: 0,
+    cartridge: loromReads,
+  },
+  {
+    name: 'raster effects: an H IRQ on every line writing the fixed colour, BG1\'s scroll and the brightness mid-line',
+    frames: 4, lines: 224, buttons: 0,
+    cartridge: raster,
+  },
+];
+
+// The SHA-256 of ares's bytes for each run, in the order of RUNS.
+export const ARES_SAW: string[] = [
+  'd20eb47c74ec09ec78e61ab6e907ae73648e6f72a3417f0ba3c8a718acdf1b12',
+  '0001c04fa340cc213d2d795af67d5ac2b686557425d507d246da5f69582867d5',
+  '042acbf92366bcef6e54af888c756ae22b9ab2e173b2c5f153811e07ba7b2cd5',
+  'c043a7daa2cc9db5867057fc24d3319756d2e61debfdb29e328b87aa1fba6076',
+  '69805a504a518c1d837cf78627c07324ea51de33a8a7a7015440881f78e33197',
+  '76ac56f2eed23219c6d29a58010acf71d270e3d3adee8e26f1510639229abdf8',
+  '14b6cf971862a97aca455363b5adf2a9e54df79cc04f3ae1291586bd6012f428',
+  'f0ab8d05dad2721c10de053e46fdfe0c0dd8f1f7d2a041e4b1a1c434fac8cd52',
+  '9c76c17bfc39a1baaf07bcabe928c33854f898cdc78ec67b0afcca4cdf8ff71b',
+  '7243f2f6875c287098dc1fd490c6655a384750b7c4c9283f4366bb97a923fb73',
+  '7a14b1ea4ace4e4f518db8cc22c4c9eb6b383bafc8a4322b679183f78275ece9',
+  '38911b76827c29057474da854dcad336975f8ab5a261814c41aed5b0bf1d1258',
+  '11d5270af6c3cf467fc3ca8c18e4e5f57c65647182fbbb56c67f27609d174242',
+  'b718ba7df4c645eb7e0a73f0320c051684386d7f0181691c0348cc3fb7ebcfd4',
+  '052eae4688e4ea999a96939dadca485b53af6fe526b42da98d9e2918a7bcef56',
+  '2558dd9859d0759400d79e69da70fc247d8e85742af5ef18128caa35a6963e62',
+  '693830d9d73c818932d7687e492e59727641b707545d55be3ea46d09bfade4a5',
+  'cb4057b97ab2c08a6d11d207d755d67a9926cff9b2d2e207e6bec99854e9d5c8',
+  '5ad9c22eca8f64c6acdcab4b7c8b6e089bf69f243146c7a77d98ce01561cb42d',
+  '2faa5b1fbe2a7ac85395ad247c60ec67be235bf2e786322330fb15ddefc37384',
+  '82f9b753a0d8e20f5e83635a191db49a63c33b2f6833fe7256e73de4ab49c9c2',
+];
+
+// The run's bytes on UGM: the picture's lines, WRAM and the sound unit's RAM.
+export function ugmBytes(s: Session, run: Run): Uint8Array {
+  s.load('cartridge', build(run.cartridge()));
+  if (run.buttons) s.setInput('pad1', BigInt(run.buttons));
+  let frame = null;
+  for (let k = 0; k < run.frames; k++) frame = s.run(400000, { untilFrame: true }).frames[0] ?? null;
+  const m = s.machine;
+  const wram = m.memSlot('board.wram');
+  const aram = m.memSlot('board.sound.aram');
+  const out = new Uint8Array(run.lines * 512 * 3 + 131072 + 65536);
+  if (frame && frame.width === 512 && frame.height === run.lines) {
+    for (let i = 0; i < run.lines * 512; i++) out.set(frame.rgba.subarray(i * 4, i * 4 + 3), i * 3);
+  }
+  const cells = new Uint32Array(131072);
+  m.copyMemory(wram, cells);
+  out.set(cells, run.lines * 512 * 3);
+  const sound = new Uint32Array(65536);
+  m.copyMemory(aram, sound);
+  out.set(sound, run.lines * 512 * 3 + 131072);
+  return out;
+}
+
+export const snesAresWasm: Check = {
+  id: 'snes-ares',
+  machine: 'snes',
+  async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
+    const sources = await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) })));
+    const designs = { lorom: elaborate(sources, 'snes'), hirom: elaborate(sources, 'snes(HIROM = 1)') };
+    const items: ItemResult[] = [];
+    RUNS.forEach((run, k) => {
+      if (units && !units.includes(run.name)) return;
+      const got = sha256(ugmBytes(new Session(designs[run.cartridge().layout ?? 'lorom'], wasm), run));
+      const ok = got === ARES_SAW[k];
+      items.push({ id: run.name, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [`SHA-256 ${got}; ares's ${ARES_SAW[k]}`] });
+    });
+    return { check: 'snes-ares', unit: 'run', items };
+  },
+};

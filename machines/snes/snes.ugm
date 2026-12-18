@@ -1,0 +1,1193 @@
+// The Super Nintendo Entertainment System (NTSC, SNS-001): the 5A22 (a 65C816, machines/wdc65816, with the 5A22's
+// DMA and HDMA, multiplier and divider, timers and interrupts, and controller ports), 128 KiB of work RAM, the PPU
+// (machines/snes-ppu), the sound unit (sound.ugm), two standard controllers, and the cartridge that the person
+// supplies: its ROM, as a LoROM board (HIROM = 0) or a HiROM board (HIROM = 1).
+//
+// Derived from ares's S-CPU (ares/sfc/cpu, ISC, revision 99a40a48677075c4b6b120ef69c656fe48fbed98), its bus and its
+// LoROM and HiROM boards' maps (ares/sfc/memory, mia/Database/Super Famicom Boards.bml); see about.json derivedFrom.
+// Evidence: checks/snes-ares.ts runs UGM-built programs on this console and compares its pictures and its sound RAM
+// with ares's.
+//
+// Clock. One tick is 2 cycles of the master clock (21 477 272 Hz, 6 x 315 / 88 MHz). The sound unit's clock is 1/24
+// of 24 606 720 Hz (the sound unit's own oscillator, at ares's 32 040 samples a second): its ticks fall in the ticks
+// in which `sclock` is 1.
+//
+// The 5A22's time, as ares's S-CPU spends it. Everything that takes time takes it in steps of whole ticks; between
+// steps come the 5A22's checks (the DRAM refresh, 40 cycles once a line from H 538 - the 3 low bits of its own
+// cycle count, in which the processor waits; HDMA's start at line 0, H 12 + those bits; HDMA in each line of the
+// picture at H 1104) and its accesses, which take no time. A bus cycle of the processor is 6 cycles (no access, and
+// 2000-3FFF and 4200-5FFF of banks 00-3F and 80-BF), 12 (4000-41FF there), or 8 (the rest; the ROM of banks 80-FF is
+// 6 with MEMSEL bit 0): a read takes its data 4 cycles before the cycle's end, a write writes at its end. Before a
+// bus cycle, a DMA or HDMA that was asked for waits one bus cycle, then runs: it starts at the next multiple of 8 of
+// the 5A22's cycle count; DMA takes 8 cycles, then for each enabled channel 8 and 8 a byte; HDMA takes 8, then 8 a
+// byte, and 8 for each table entry that a channel reads; then the processor waits to the end of a whole bus cycle of
+// its kind. Each 2 cycles the 5A22 polls NMI and IRQ (when H's bit 1 is 1), and each 128 the controllers.
+//
+// Interrupts. NMI: the V blank's start (V = the PPU's first line after the picture, as V was 2 cycles before) sets
+// RDNMI bit 7 and, 4 cycles later with NMITIMEN bit 7, an NMI. IRQ: with NMITIMEN bits 5 or 4, at V = VTIME and/or
+// H = HTIME (in dots, as ares counts them: H 10 cycles before, and V as it was then), sets TIMEUP bit 7, which holds
+// the processor's IRQ input until TIMEUP is read.
+//
+// Memory, by bank and address (banks 80-FF as 00-7F, except the ROM's speed):
+// - 00-3F: 0000-1FFF the first 8 KiB of the work RAM; 2100-213F the PPU; 2140-217F the sound unit's ports (address
+//   bits 1..0); 2180 the work RAM at WMADD (which counts up); 2181-2183 WMADD; 4016-4017 the controller ports; 4200-421F
+//   the 5A22's registers; 4300-437F the DMA channels' registers.
+// - 7E-7F: the work RAM.
+// - The ROM, at an offset that the board's map gives, mirrored to the ROM's size as ares mirrors it: LoROM, banks
+//   00-7D at 8000-FFFF and 40-7D at 0000-7FFF, offset (bank x 32 KiB) + (address modulo 32 KiB); HiROM, banks 00-3F at
+//   8000-FFFF and 40-7D at 0000-FFFF, offset (bank x 64 KiB) + address.
+// - Anything else reads as the last value on the data bus (the 5A22's MDR) and is not written. Reads of 4000-43FF do
+//   not change the MDR.
+//
+// Controllers: each standard controller latches its 12 buttons while the latch (JOYSER0 bit 0, or the automatic
+// reading's) is 1, and gives them one at a time on each read of its port, in the order B, Y, Select, Start, Up, Down,
+// Left, Right, A, X, L, R, then 4 zeros, then ones.
+//
+// Where this description departs from ares: the interrupt lock after DMA, HDMA and writes to NMITIMEN (ares delays an
+// interrupt by an instruction there); the reset's start (here the processor is held in reset to cycle 134, then its
+// reset sequence starts with an internal cycle of 6; ares holds it to cycle 132, then reads for 8 cycles in that
+// cycle's place); WRAM, VRAM and the registers start at 0 (ares: random values).
+//
+// Not described: cartridge RAM and coprocessors (SA-1, Super FX, DSP-n and others); PAL; the expansion port; other
+// controllers; the controllers' second data lines (multitap).
+component snes(HIROM: u1 = 0) {
+  // The controllers' buttons, 1 held: bits 0..11 up, down, left, right, B, A, Y, X, L, R, Select, Start.
+  in pad1: u12;
+  in pad2: u12;
+
+  inst board: snes_board(HIROM = HIROM);
+
+  host clock main(ticks = 945000000, seconds = 88);
+  host video screen(memory = board.ppu.screen, width = 512, height = 239, frame = board.ppu.frame,
+    shown_width = board.ppu.shown_columns, shown_height = board.ppu.shown_rows, pixel_shape = [4, 7]);
+  host audio dsp(samples = 32040, seconds = 1, strobe = board.sample, channels = [board.sound.left, board.sound.right]);
+  host media cartridge(memory = board.rom, length = board.rom_length);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [5, 4, 7, 6, 8, 9, 10, 11],
+    labels = ["A", "B", "X", "Y", "L", "R", "Select", "Start"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [5, 4, 7, 6, 8, 9, 10, 11],
+    labels = ["A", "B", "X", "Y", "L", "R", "Select", "Start"]);
+
+  comb {
+    board.pad1 = pad1;
+    board.pad2 = pad2;
+  }
+}
+
+component snes_board(HIROM: u1 = 0) {
+  in pad1: u12;
+  in pad2: u12;
+  out sample: u1;
+
+  // The micro-program's phases (below, "tick").
+  const CYC: u6 = 0;
+  const CYC_GO: u6 = 1;
+  const CYC_READ: u6 = 2;
+  const CYC_READ_END: u6 = 3;
+  const CYC_WRITE: u6 = 4;
+  const CYC_IDLE_END: u6 = 5;
+  const E0: u6 = 6;
+  const E_HDMA_END: u6 = 7;
+  const E_HDMA_END2: u6 = 8;
+  const E1: u6 = 9;
+  const E2: u6 = 10;
+  const D_RUN: u6 = 11;
+  const D1: u6 = 12;
+  const D2: u6 = 13;
+  const DC: u6 = 14;
+  const DC1: u6 = 15;
+  const DC2: u6 = 16;
+  const DX: u6 = 17;
+  const DX2: u6 = 18;
+  const DX3: u6 = 19;
+  const D_DONE: u6 = 20;
+  const D_END: u6 = 21;
+  const H_BODY: u6 = 22;
+  const HS1: u6 = 23;
+  const HT: u6 = 24;
+  const HA: u6 = 25;
+  const RL1: u6 = 26;
+  const RL2: u6 = 27;
+  const RL3: u6 = 28;
+  const RL4: u6 = 29;
+  const RL5: u6 = 30;
+  const RL6: u6 = 31;
+  const X1: u6 = 32;
+  const X2: u6 = 33;
+  const HT2: u6 = 34;
+  const HA2: u6 = 35;
+  const HS2: u6 = 36;
+
+  // The ticks that reset holds the processor after power-on: its reset sequence's first cycle (an internal cycle of 6
+  // master clock cycles) then starts at 134 cycles, so that the first instruction's fetch starts at H 186, as in ares
+  // (132 cycles, then a read of 8 cycles in place of the internal cycle).
+  const RESET: u7 = 67;
+
+  // HDMA's bytes a line by transfer mode.
+  const HDMA_LEN: u3[8] = [1, 2, 2, 4, 4, 4, 2, 4];
+
+  inst cpu: wdc65816 clock cpu_step;
+  inst ppu: snes_ppu;
+  mem apu_in: u8[4];        // the bytes that the main processor last wrote to the sound unit's ports
+  mem apu_out: u8[4];       // the bytes that the sound unit last wrote to its ports
+  inst sound: snes_sound(from_main = apu_in, to_main = apu_out) clock sclock;
+
+  mem wram: u8[131072];
+  mem rom: u8[4194304];
+  reg rom_length: u32;
+
+  wire cpu_step: u1;
+  wire sclock: u1;
+  reg sacc: u32;            // the sound unit's clock: 281952 of every 2953125 ticks
+
+  reg ck: u8;               // the 5A22's cycles since power-on (low bits), in steps of 2
+  reg reset_ticks: u7;      // ticks of the power-on reset, up to RESET
+
+  // The micro-program.
+  reg ph: u6;
+  reg left: u6;             // ticks left of the current step
+  reg post: u1;             // a step has just ended: the checks come first
+  reg final: u1;            // the current step is the last of the processor's bus cycle
+  reg lvl: u1;              // the DMA check is the one inside a DMA (1) or before a bus cycle (0)
+  reg ret0: u6;
+  reg ret1: u6;
+  reg xret: u6;
+  reg rlret: u6;
+
+  // The processor's bus cycle.
+  reg clock_count: u5;      // its length in cycles: 6, 8 or 12
+  reg c_kind: u2;           // 0 no access, 1 read, 2 write
+  reg c_addr: u24;
+  reg c_data: u8;
+  reg rdata: u8;
+  reg mdr: u8;
+
+  // The refresh.
+  reg ref_pos: u11 = 538;
+  reg ref_done: u1;
+  reg in_ref: u1;
+  reg ref_n: u4;
+  reg ref_ret: u6;
+
+  // NMI and IRQ.
+  reg nmi_valid: u1;
+  reg nmi_line: u1;
+  reg nmi_transition: u1;
+  reg nmi_hold: u1;
+  reg irq_valid: u1;
+  reg irq_line: u1;
+  reg irq_hold: u1;
+  reg irq_transition: u1;
+  // The processor takes the requests as ares's 5A22 does: at the start of an instruction's last bus cycle (the
+  // pipeline's early test). The processor polls at that cycle's end, so `irq` is irq_transition as it stood at the
+  // cycle's start (irq_snap), and `nmi` rises at the end of the cycle before (its edge is held from there). A request
+  // the processor has polled (its next cycle is an opcode fetch) is cleared, but not one raised after the snapshot or
+  // after the processor's last clock.
+  reg irq_snap: u1;
+  reg irq_after: u1;
+  reg nmi_seen: u1;         // the processor has been clocked with `nmi` 1
+
+  // The 5A22's registers.
+  reg wram_addr: u17;
+  reg hirq_en: u1;
+  reg virq_en: u1;
+  reg nmi_en: u1;
+  reg auto_joy: u1;
+  reg pio: u8 = 0xFF;
+  reg wrmpya: u8 = 0xFF;
+  reg wrmpyb: u8 = 0xFF;
+  reg wrdiva: u16 = 0xFFFF;
+  reg wrdivb: u8 = 0xFF;
+  reg htime: u12 = 0x800;   // (HTIME + 1) x 4
+  reg vtime: u9 = 0x1FF;
+  reg rom_fast: u1;
+  reg rddiv: u16;
+  reg rdmpy: u16;
+  mem joy: u16[4];
+  reg mpyctr: u4;
+  reg divctr: u5;
+  reg shift: u32;
+
+  // The controllers and their reading.
+  reg cpu_latch: u1;
+  reg auto_latch: u1;
+  reg joy_counter: u6 = 33; // the automatic reading's state: 33 is idle
+  reg auto_port1: u1;
+  reg auto_port2: u1;
+  mem pad_latched: u1[2];
+  mem pad_counter: u5[2];
+  mem pad_bits: u16[2];     // the buttons as latched, in the order shifted out (B first, in bit 0)
+
+  // DMA and HDMA.
+  reg dma_active: u1;
+  reg dma_pending: u1;
+  reg hdma_pending: u1;
+  reg hdma_mode: u1;        // 0 the frame's setup, 1 a line's transfer
+  reg dma_transferring: u1;
+  reg hdma_setup_pos: u11;
+  reg hdma_setup_trig: u1;
+  reg hdma_pos: u11 = 1104;
+  reg hdma_trig: u1;
+  reg cdma: u32;            // the cycles of the current DMA, for the wait after it
+  mem dma_en: u1[8];
+  mem hdma_en: u1[8];
+  mem ch_mode: u3[8];
+  mem ch_fixed: u1[8];
+  mem ch_reverse: u1[8];
+  mem ch_unused: u1[8];
+  mem ch_indirect: u1[8];
+  mem ch_dir: u1[8];
+  mem ch_target: u8[8];
+  mem ch_src: u16[8];
+  mem ch_bank: u8[8];
+  mem ch_size: u16[8];
+  mem ch_ibank: u8[8];
+  mem ch_haddr: u16[8];
+  mem ch_line: u8[8];
+  mem ch_unknown: u8[8];
+  mem ch_completed: u1[8];
+  mem ch_do: u1[8];
+  mem ch_iaddr: u16[8];
+  reg d_ch: u4;
+  reg d_index: u2;
+  reg h_ch: u4;
+  reg h_index: u3;
+  reg x_addr: u24;          // the transfer: its A-bus address, its B-bus address and whether the B access is valid
+  reg x_b: u8;
+  reg x_valid: u1;
+  reg x_dir: u1;
+  reg x_data: u8;
+  reg rl_ch: u3;
+
+  // An access to the PPU's port (2100-213F) reaches the PPU in the tick after the micro-program makes it: a read's
+  // value goes to the processor (pb_dest 0) or the transfer (1) in that tick.
+  reg pb_rd: u1;
+  reg pb_wr: u1;
+  reg pb_latch: u1;
+  reg pb_addr: u6;
+  reg pb_din: u8;
+  reg pb_dest: u1;
+  reg pb_dot: u9;           // the PPU's counters at the access
+  reg pb_v: u9;
+
+  // ROM offset as ares mirrors it to `size` bytes.
+  fn mirror(address: u32, size: u32) -> u32 {
+    if size == 0 { return 0; }
+    var a: u32 = address;
+    var s: u32 = size;
+    var base: u32 = 0;
+    var mask: u32 = 0x800000;
+    for k: u5 in 0..24 {
+      if a >= s {
+        for j: u5 in 0..24 {
+          if (a & mask) == 0 { mask = mask >> 1; }
+        }
+        a = a - mask;
+        if s > mask {
+          s = s - mask;
+          base = base + mask;
+        }
+        mask = mask >> 1;
+      }
+    }
+    return base + a;
+  }
+
+  fn is_rom(a: u24) -> u1 {
+    let bank: u8 = a[23:16];
+    let low: u7 = bank[6:0];
+    if low >= 0x7E { return bank >= 0xFE ? 1'd1 : 1'd0; }
+    if HIROM == 1 {
+      return (low >= 0x40 || a[15] == 1) ? 1'd1 : 1'd0;
+    }
+    return (a[15] == 1 || low >= 0x40) ? 1'd1 : 1'd0;
+  }
+
+  fn rom_offset(a: u24) -> u32 {
+    if HIROM == 1 { return mirror(zext(a, 32), rom_length); }
+    return mirror(cat(9'd0, a[23:16], a[14:0]), rom_length);
+  }
+
+  // The cycles of a bus cycle at address a.
+  fn wait(a: u24) -> u5 {
+    if (a & 0x408000) != 0 { return a[23] == 1 && rom_fast == 1 ? 5'd6 : 5'd8; }
+    if ((a + 0x6000) & 0x4000) != 0 { return 8; }
+    if ((a - 0x4000) & 0x7E00) != 0 { return 6; }
+    return 12;
+  }
+
+  // The A bus's reach: 1 for the system's registers (B bus, 5A22) and their mirrors.
+  fn is_io(a: u24) -> u1 { return a[22] == 0 && a[15:13] == 1 ? 1'd1 : 1'd0; }
+  fn valid_a(a: u24) -> u1 {
+    if (a & 0x40FF00) == 0x2100 { return 0; }
+    if (a & 0x40FE00) == 0x4000 { return 0; }
+    if (a & 0x40FFE0) == 0x4200 { return 0; }
+    if (a & 0x40FF80) == 0x4300 { return 0; }
+    return 1;
+  }
+
+  fn dma_enable() -> u1 {
+    var any: u1 = 0;
+    for c: u4 in 0..8 { any = any | dma_en[c[2:0]]; }
+    return any;
+  }
+  fn hdma_enable() -> u1 {
+    var any: u1 = 0;
+    for c: u4 in 0..8 { any = any | hdma_en[c[2:0]]; }
+    return any;
+  }
+  fn ch_active(c: u3) -> u1 { return hdma_en[c] & ~ch_completed[c]; }
+  fn hdma_active() -> u1 {
+    var any: u1 = 0;
+    for c: u4 in 0..8 { any = any | ch_active(c[2:0]); }
+    return any;
+  }
+  // No channel after c is active.
+  fn hdma_finished(c: u3) -> u1 {
+    var any: u1 = 0;
+    for k: u4 in 0..8 { if k > zext(c, 4) { any = any | ch_active(k[2:0]); } }
+    return ~any;
+  }
+  fn hdma_requested() -> u1 {
+    if hdma_pending == 0 { return 0; }
+    let age: u11 = ppu.h - (hdma_mode == 0 ? hdma_setup_pos : hdma_pos);
+    if dma_transferring == 1 { return age >= 16 ? 1'd1 : 1'd0; }
+    return age != 0 ? 1'd1 : 1'd0;
+  }
+
+  // The counters `offset` cycles ago (ares's vcounter(offset) and hcounter(offset)).
+  fn v_ago(offset: u11) -> u9 {
+    if offset <= ppu.h { return ppu.v; }
+    if ppu.v > 0 { return ppu.v - 1; }
+    return ppu.last_vperiod - 1;
+  }
+  fn h_ago(offset: u11) -> u11 {
+    if offset <= ppu.h { return ppu.h - offset; }
+    return ppu.h + ppu.last_hperiod - offset;
+  }
+
+  // What a read of the bus at a gives (the A bus and, at 2100-21FF, the B bus).
+  fn read_bus(a: u24) -> u8 {
+    let bank: u8 = a[23:16];
+    let low: u16 = a[15:0];
+    if bank[7:1] == 0x3F { return wram[a[16:0]]; }
+    if is_rom(a) == 1 { return rom_length == 0 ? mdr : rom[rom_offset(a)[21:0]]; }
+    if bank[6] == 1 { return mdr; }
+    if low < 0x2000 { return wram[cat(4'd0, low[12:0])]; }
+    if low >= 0x2100 && low < 0x2140 { return ppu.dout; }
+    if low >= 0x2140 && low < 0x2180 { return apu_out[low[1:0]]; }
+    if low == 0x2180 { return wram[wram_addr]; }
+    if low == 0x4016 { return cat(mdr[7:2], 1'd0, pad_data(0)); }
+    if low == 0x4017 { return cat(mdr[7:5], 3'b111, 1'd0, pad_data(1)); }
+    if low >= 0x4200 && low < 0x4220 { return read_cpu(low[4:0]); }
+    if low >= 0x4300 && low < 0x4380 { return read_dma(low[6:4], low[3:0]); }
+    return mdr;
+  }
+
+  fn read_cpu(r: u5) -> u8 {
+    match r {
+      0x10 => { return cat(nmi_line, mdr[6:4], 4'd2); }
+      0x11 => { return cat(irq_line, mdr[6:0]); }
+      0x12 => {
+        let hb: u1 = ppu.h <= 2 || ppu.h >= 1096 ? 1'd1 : 1'd0;
+        let vb: u1 = ppu.v >= ppu.vdisp ? 1'd1 : 1'd0;
+        let busy: u1 = auto_joy == 1 && joy_counter < 33 ? 1'd1 : 1'd0;
+        return cat(vb, hb, mdr[5:1], busy);
+      }
+      0x13 => { return pio; }
+      0x14 => { return rddiv[7:0]; }
+      0x15 => { return rddiv[15:8]; }
+      0x16 => { return rdmpy[7:0]; }
+      0x17 => { return rdmpy[15:8]; }
+      0x18 => { return joy[0][7:0]; }
+      0x19 => { return joy[0][15:8]; }
+      0x1A => { return joy[1][7:0]; }
+      0x1B => { return joy[1][15:8]; }
+      0x1C => { return joy[2][7:0]; }
+      0x1D => { return joy[2][15:8]; }
+      0x1E => { return joy[3][7:0]; }
+      0x1F => { return joy[3][15:8]; }
+      _ => { return mdr; }
+    }
+  }
+
+  fn read_dma(c: u3, r: u4) -> u8 {
+    match r {
+      0x0 => { return cat(ch_dir[c], ch_indirect[c], ch_unused[c], ch_reverse[c], ch_fixed[c], ch_mode[c]); }
+      0x1 => { return ch_target[c]; }
+      0x2 => { return ch_src[c][7:0]; }
+      0x3 => { return ch_src[c][15:8]; }
+      0x4 => { return ch_bank[c]; }
+      0x5 => { return ch_size[c][7:0]; }
+      0x6 => { return ch_size[c][15:8]; }
+      0x7 => { return ch_ibank[c]; }
+      0x8 => { return ch_haddr[c][7:0]; }
+      0x9 => { return ch_haddr[c][15:8]; }
+      0xA => { return ch_line[c]; }
+      0xB | 0xF => { return ch_unknown[c]; }
+      _ => { return mdr; }
+    }
+  }
+
+  // A controller's data line, as a read of its port gives it.
+  fn pad_data(p: u1) -> u1 {
+    if pad_latched[p] == 1 { return p == 0 ? pad1[4] : pad2[4]; }
+    if pad_counter[p] >= 16 { return 1; }
+    return (pad_bits[p] >> pad_counter[p])[0];
+  }
+  // A controller's buttons in the order it shifts them out (B, Y, Select, Start, Up, Down, Left, Right, A, X, L, R).
+  fn pad_order(b: u12) -> u16 {
+    return cat(4'd0, b[9], b[8], b[7], b[5], b[3], b[2], b[1], b[0], b[11], b[10], b[6], b[4]);
+  }
+
+  // B-bus decoding of the PPU's port for an access at a.
+  fn ppu_hit(a: u24) -> u1 {
+    return a[22] == 0 && a[15:6] == 0x084 ? 1'd1 : 1'd0;  // 2100-213F
+  }
+
+  comb {
+    // The sound unit's clock.
+    sclock = sacc + 281952 >= 2953125 ? 1'd1 : 1'd0;
+    sample = sclock & sound.strobe;
+    sound.port = 0;
+    sound.port_wr = 0;
+    sound.port_din = 0;
+    // The processor advances in the last tick of its bus cycle.
+    // While reset holds, it is clocked each tick (it holds; its reset sequence starts at its first cycle after).
+    cpu_step = reset_ticks < RESET || (final == 1 && left == 1 && in_ref == 0) ? 1'd1 : 1'd0;
+    cpu.clock_enable = 1;
+    cpu.din = pb_rd == 1 && pb_dest == 0 ? ppu.dout : rdata;
+    cpu.res = reset_ticks < RESET ? 1'd1 : 1'd0;
+    cpu.nmi = nmi_transition == 1 || (ppu.h[1] == 1 && nmi_hold == 1 && nmi_en == 1) ? 1'd1 : 1'd0;
+    cpu.irq = irq_snap;
+    // The PPU's port: the access that the micro-program made in the tick before.
+    ppu.addr = pb_addr;
+    ppu.rd = pb_rd;
+    ppu.wr = pb_wr;
+    ppu.din = pb_din;
+    ppu.cpu_mdr = mdr;
+    ppu.pio7 = pio[7];
+    ppu.latch = pb_latch;
+    ppu.latch_h = pb_dot;
+    ppu.latch_v = pb_v;
+  }
+
+  // The checks between steps, and the start of a step of n cycles.
+  proc step(n: u32) {
+    left = (n >> 1)[5:0];
+  }
+
+  proc alu_edge() {
+    if mpyctr != 0 {
+      mpyctr = mpyctr - 1;
+      if rddiv[0] == 1 { rdmpy = rdmpy + shift[15:0]; }
+      rddiv = rddiv >> 1;
+      shift = shift << 1;
+    }
+    if divctr != 0 {
+      divctr = divctr - 1;
+      rddiv = rddiv << 1;
+      shift = shift >> 1;
+      if zext(rdmpy, 32) >= shift {
+        rdmpy = rdmpy - shift[15:0];
+        rddiv = rddiv | 1;
+      }
+    }
+  }
+
+  proc pad_latch(p: u1, d: u1) {
+    if pad_latched[p] != d {
+      pad_latched[p] = d;
+      pad_counter[p] = 0;
+      if d == 0 { pad_bits[p] = pad_order(p == 0 ? pad1 : pad2); }
+    }
+  }
+  proc pad_read(p: u1) {
+    if pad_latched[p] == 0 && pad_counter[p] < 16 { pad_counter[p] = pad_counter[p] + 1; }
+    if pad_counter[p] >= 16 { pad_counter[p] = 16; }
+  }
+
+  proc nmitimen(d: u8) {
+    hirq_en = d[4];
+    virq_en = d[5];
+    let irq_en: u1 = d[4] | d[5];
+    if d[5] == 1 && d[4] == 0 && irq_line == 1 {
+      irq_transition = 1; irq_after = 1;
+    } else {
+      if irq_en == 0 {
+        irq_line = 0;
+        irq_transition = 0; irq_after = 0;
+      }
+    }
+    if nmi_en == 0 && d[7] == 1 && nmi_line == 1 { nmi_transition = 1; }
+    nmi_en = d[7];
+  }
+
+  proc irq_poll() {
+    irq_hold = 0;
+    let en: u1 = hirq_en | virq_en;
+    if irq_line == 1 && en == 1 { irq_transition = 1; irq_after = 1; }
+    var vt: u9 = v_ago(10);
+    if ppu.v == 0 && ppu.h == 6 { vt = 0; }
+    let ht: u11 = h_ago(htime == 4 ? 11'd6 : 11'd10);
+    let now: u1 = en == 1 && (virq_en == 0 || vt == vtime) && (hirq_en == 0 || zext(ht, 12) == htime) ? 1'd1 : 1'd0;
+    if irq_valid == 0 && now == 1 {
+      irq_line = 1;
+      irq_hold = 1;
+    }
+    irq_valid = now;
+  }
+
+  proc nmi_poll() {
+    if nmi_hold == 1 {
+      nmi_hold = 0;
+      if nmi_en == 1 { nmi_transition = 1; }
+    }
+    let now: u1 = v_ago(2) >= ppu.vdisp ? 1'd1 : 1'd0;
+    if nmi_valid != now {
+      nmi_valid = now;
+      nmi_line = now;
+      if now == 1 { nmi_hold = 1; }
+    }
+  }
+
+  proc joypad_edge() {
+    if ppu.v == ppu.vdisp && ck == 0 && ppu.h >= 130 && ppu.h <= 384 {
+      joy_counter = 0;
+    } else {
+      if joy_counter >= 33 { return; }
+      joy_counter = joy_counter + 1;
+    }
+    if joy_counter == 0 {
+      auto_latch = auto_joy;
+      pad_latch(0, auto_latch | cpu_latch);
+      pad_latch(1, auto_latch | cpu_latch);
+      if auto_joy == 1 {
+        joy[0] = 0; joy[1] = 0; joy[2] = 0; joy[3] = 0;
+      }
+    }
+    if joy_counter == 1 {
+      auto_latch = 0;
+      pad_latch(0, cpu_latch);
+      pad_latch(1, cpu_latch);
+    }
+    if joy_counter != 1 && auto_joy == 0 {
+      joy_counter = 33;
+      return;
+    }
+    if joy_counter >= 2 {
+      if joy_counter[0] == 0 {
+        auto_port1 = pad_data(0);
+        auto_port2 = pad_data(1);
+        pad_read(0);
+        pad_read(1);
+      } else {
+        joy[0] = cat(joy[0][14:0], auto_port1);
+        joy[1] = cat(joy[1][14:0], auto_port2);
+        joy[2] = cat(joy[2][14:0], 1'd0);
+        joy[3] = cat(joy[3][14:0], 1'd0);
+      }
+    }
+  }
+
+  // A read of the bus at a, its value to the processor (dest 0) or the transfer (1).
+  proc load(a: u24, dest: u1) {
+    if ppu_hit(a) == 1 {
+      pb_rd = 1;
+      pb_addr = a[5:0];
+      pb_dest = dest;
+      pb_dot = ppu.dot;
+      pb_v = ppu.v;
+      return;
+    }
+    let d: u8 = read_bus(a);
+    if dest == 0 {
+      rdata = d;
+      if (a & 0x40FC00) != 0x4000 { mdr = d; }
+    } else {
+      x_data = d;
+      mdr = d;
+    }
+    read_effects(a);
+  }
+
+  // A write of the bus at a.
+  proc write_bus(a: u24, d: u8) {
+    let bank: u8 = a[23:16];
+    let low: u16 = a[15:0];
+    if ppu_hit(a) == 1 {
+      pb_wr = 1;
+      pb_addr = a[5:0];
+      pb_din = d;
+      return;
+    }
+    if bank[7:1] == 0x3F { wram[a[16:0]] = d; return; }
+    if is_rom(a) == 1 { return; }
+    if bank[6] == 1 { return; }
+    if low < 0x2000 { wram[cat(4'd0, low[12:0])] = d; return; }
+    if low >= 0x2140 && low < 0x2180 { apu_in[low[1:0]] = d; return; }
+    if low == 0x2180 { wram[wram_addr] = d; wram_addr = wram_addr + 1; return; }
+    if low == 0x2181 { wram_addr = cat(wram_addr[16:8], d); return; }
+    if low == 0x2182 { wram_addr = cat(wram_addr[16], d, wram_addr[7:0]); return; }
+    if low == 0x2183 { wram_addr = cat(d[0], wram_addr[15:0]); return; }
+    if low == 0x4016 {
+      cpu_latch = d[0];
+      pad_latch(0, auto_latch | cpu_latch);
+      pad_latch(1, auto_latch | cpu_latch);
+      return;
+    }
+    if low >= 0x4200 && low < 0x4220 { write_cpu(low[4:0], d); return; }
+    if low >= 0x4300 && low < 0x4380 { write_dma(low[6:4], low[3:0], d); return; }
+  }
+
+  proc write_cpu(r: u5, d: u8) {
+    match r {
+      0x00 => {
+        auto_joy = d[0];
+        if joy_counter == 0 {
+          auto_latch = auto_joy;
+          pad_latch(0, auto_latch | cpu_latch);
+          pad_latch(1, auto_latch | cpu_latch);
+        } else {
+          if auto_joy == 0 && joy_counter >= 2 { joy_counter = 33; }
+        }
+        nmitimen(d);
+      }
+      0x01 => {
+        if pio[7] == 1 && d[7] == 0 {
+          pb_latch = 1;
+          pb_dot = ppu.dot;
+          pb_v = ppu.v;
+        }
+        pio = d;
+      }
+      0x02 => { wrmpya = d; }
+      0x03 => {
+        rdmpy = 0;
+        if mpyctr == 0 && divctr == 0 {
+          wrmpyb = d;
+          rddiv = cat(d, wrmpya);
+          mpyctr = 8;
+          shift = zext(d, 32);
+        }
+      }
+      0x04 => { wrdiva = cat(wrdiva[15:8], d); }
+      0x05 => { wrdiva = cat(d, wrdiva[7:0]); }
+      0x06 => {
+        rdmpy = wrdiva;
+        if mpyctr == 0 && divctr == 0 {
+          wrdivb = d;
+          divctr = 16;
+          shift = zext(d, 32) << 16;
+        }
+      }
+      0x07 => {
+        let t: u12 = (htime >> 2) - 1;
+        htime = (cat(t[11:8], d) + 1) << 2;
+        irq_poll();
+      }
+      0x08 => {
+        let t: u12 = (htime >> 2) - 1;
+        htime = (cat(t[11:9], d[0], t[7:0]) + 1) << 2;
+        irq_poll();
+      }
+      0x09 => { vtime = cat(vtime[8], d); irq_poll(); }
+      0x0A => { vtime = cat(d[0], vtime[7:0]); irq_poll(); }
+      0x0B => {
+        for c: u4 in 0..8 { dma_en[c[2:0]] = (d >> c)[0]; }
+        if d != 0 { dma_pending = 1; }
+      }
+      0x0C => { for c: u4 in 0..8 { hdma_en[c[2:0]] = (d >> c)[0]; } }
+      0x0D => { rom_fast = d[0]; }
+      _ => {}
+    }
+  }
+
+  proc write_dma(c: u3, r: u4, d: u8) {
+    match r {
+      0x0 => {
+        ch_mode[c] = d[2:0]; ch_fixed[c] = d[3]; ch_reverse[c] = d[4]; ch_unused[c] = d[5];
+        ch_indirect[c] = d[6]; ch_dir[c] = d[7];
+      }
+      0x1 => { ch_target[c] = d; }
+      0x2 => { ch_src[c] = cat(ch_src[c][15:8], d); }
+      0x3 => { ch_src[c] = cat(d, ch_src[c][7:0]); }
+      0x4 => { ch_bank[c] = d; }
+      0x5 => { ch_size[c] = cat(ch_size[c][15:8], d); }
+      0x6 => { ch_size[c] = cat(d, ch_size[c][7:0]); }
+      0x7 => { ch_ibank[c] = d; }
+      0x8 => { ch_haddr[c] = cat(ch_haddr[c][15:8], d); }
+      0x9 => { ch_haddr[c] = cat(d, ch_haddr[c][7:0]); }
+      0xA => { ch_line[c] = d; }
+      0xB | 0xF => { ch_unknown[c] = d; }
+      _ => {}
+    }
+  }
+
+  // The effects of a read of the bus at a (beyond the value read_bus gives).
+  proc read_effects(a: u24) {
+    let bank: u8 = a[23:16];
+    let low: u16 = a[15:0];
+    if bank[6] == 0 {
+      if low == 0x2180 { wram_addr = wram_addr + 1; }
+      if low == 0x4016 { pad_read(0); }
+      if low == 0x4017 { pad_read(1); }
+      if low == 0x4210 { if nmi_hold == 0 { nmi_line = 0; } }
+      if low == 0x4211 {
+        if irq_hold == 0 {
+          irq_line = 0;
+          irq_transition = 0; irq_after = 0;
+        }
+      }
+    }
+  }
+
+  // Begins transfer `index` of channel c's at A-bus address a (the B-bus address from the channel's mode).
+  proc transfer(c: u3, a: u24, index: u2, ret: u6) {
+    var b: u8 = ch_target[c];
+    match ch_mode[c] {
+      1 | 5 => { b = b + zext(index[0], 8); }
+      3 | 7 => { b = b + zext(index[1], 8); }
+      4 => { b = b + zext(index, 8); }
+      _ => {}
+    }
+    x_addr = a;
+    x_b = b;
+    x_valid = b != 0x80 || ((a & 0xFE0000) != 0x7E0000 && (a & 0x40E000) != 0) ? 1'd1 : 1'd0;
+    x_dir = ch_dir[c];
+    xret = ret;
+    cdma = cdma + 4;
+    step(4);
+    ph = X1;
+  }
+
+  // Starts the reload of HDMA channel c's table entry (a read of the A bus, 8 cycles), returning to `ret`.
+  proc reload(c: u3, ret: u6) {
+    rl_ch = c;
+    rlret = ret;
+    x_addr = cat(ch_bank[c], ch_haddr[c]);
+    cdma = cdma + 4;
+    step(4);
+    ph = RL1;
+  }
+
+  // The 5A22's checks between steps: the refresh, and the starts of HDMA.
+  proc checks() {
+    if in_ref == 0 && ref_done == 0 && ppu.h >= ref_pos {
+      ref_done = 1;
+      in_ref = 1;
+      ref_n = 0;
+      step(6);
+      return;
+    }
+    hdma_checks();
+  }
+  proc hdma_checks() {
+    if hdma_setup_trig == 0 && ppu.h >= hdma_setup_pos {
+      hdma_setup_trig = 1;
+      for c: u4 in 0..8 { ch_completed[c[2:0]] = 0; ch_do[c[2:0]] = 0; }
+      if hdma_enable() == 1 {
+        hdma_pending = 1;
+        hdma_mode = 0;
+      }
+    }
+    if hdma_trig == 0 && ppu.h >= hdma_pos {
+      hdma_trig = 1;
+      if hdma_active() == 1 {
+        hdma_pending = 1;
+        hdma_mode = 1;
+      }
+    }
+  }
+
+  // One action of the micro-program at a boundary between steps; it either starts a step or moves to another phase.
+  proc act() {
+    match ph {
+      CYC => {
+        final = 0;
+        let a: u24 = cpu.addr;
+        if cpu.vda == 1 && cpu.vpa == 1 {
+          if nmi_seen == 1 {
+            nmi_transition = 0;
+            nmi_seen = 0;
+          }
+          if irq_snap == 1 { irq_transition = irq_after; }
+        }
+        irq_snap = irq_transition;
+        irq_after = 0;
+        if cpu.vda == 0 && cpu.vpa == 0 {
+          c_kind = 0;
+          clock_count = 6;
+        } else {
+          c_kind = cpu.rw == 1 ? 2'd1 : 2'd2;
+          clock_count = wait(a);
+        }
+        c_addr = a;
+        c_data = cpu.dout;
+        if c_kind == 2 { alu_edge(); }
+        lvl = 0;
+        ret0 = CYC_GO;
+        ph = E0;
+      }
+      CYC_GO => {
+        if c_kind == 1 {
+          step(zext(clock_count, 32) - 4);
+          ph = CYC_READ;
+        } else {
+          final = 1;
+          step(zext(clock_count, 32));
+          ph = c_kind == 2 ? CYC_WRITE : CYC_IDLE_END;
+        }
+      }
+      CYC_READ => {
+        load(c_addr, 0);
+        final = 1;
+        step(4);
+        ph = CYC_READ_END;
+      }
+      CYC_READ_END => { final = 0; alu_edge(); ph = CYC; }
+      CYC_WRITE => {
+        final = 0;
+        mdr = c_data;
+        write_bus(c_addr, c_data);
+        ph = CYC;
+      }
+      CYC_IDLE_END => { final = 0; alu_edge(); ph = CYC; }
+
+      // dmaEdge.
+      E0 => {
+        if dma_active == 1 {
+          if hdma_requested() == 1 {
+            hdma_pending = 0;
+            if hdma_enable() == 1 {
+              let a: u32 = 8 - zext(ck[2:0], 32);
+              if dma_enable() == 0 { cdma = a; }
+              step(a);
+              ph = H_BODY;
+            } else {
+              if dma_enable() == 0 { dma_active = 0; }
+              ph = E1;
+            }
+          } else {
+            ph = E1;
+          }
+        } else {
+          ph = E2;
+        }
+      }
+      E_HDMA_END => {
+        if dma_enable() == 0 {
+          let cc: u32 = zext(clock_count, 32);
+          step(cc - cdma % cc);
+          ph = E_HDMA_END2;
+        } else {
+          ph = E1;
+        }
+      }
+      E_HDMA_END2 => { dma_active = 0; ph = E1; }
+      E1 => {
+        if dma_pending == 1 {
+          dma_pending = 0;
+          if dma_enable() == 1 {
+            let a: u32 = 8 - zext(ck[2:0], 32);
+            cdma = a;
+            step(a);
+            ph = D_RUN;
+          } else {
+            ph = E2;
+          }
+        } else {
+          ph = E2;
+        }
+      }
+      E2 => {
+        if dma_active == 0 && (dma_pending == 1 || hdma_requested() == 1) { dma_active = 1; }
+        if lvl == 1 { lvl = 0; ph = ret1; } else { ph = ret0; }
+      }
+
+      // DMA.
+      D_RUN => { cdma = cdma + 8; step(8); ph = D1; }
+      D1 => { lvl = 1; ret1 = D2; ph = E0; }
+      D2 => { dma_transferring = 1; d_ch = 0; ph = DC; }
+      DC => {
+        var found: u1 = 0;
+        for k: u4 in 0..8 {
+          if found == 0 && k >= d_ch && dma_en[k[2:0]] == 1 { found = 1; d_ch = k; }
+        }
+        if found == 0 {
+          ph = D_DONE;
+        } else {
+          cdma = cdma + 8;
+          step(8);
+          ph = DC1;
+        }
+      }
+      DC1 => { lvl = 1; ret1 = DC2; ph = E0; }
+      DC2 => {
+        d_index = 0;
+        let c: u3 = d_ch[2:0];
+        transfer(c, cat(ch_bank[c], ch_src[c]), 0, DX2);
+      }
+      DX => {
+        let c: u3 = d_ch[2:0];
+        transfer(c, cat(ch_bank[c], ch_src[c]), d_index, DX2);
+      }
+      DX2 => {
+        let c: u3 = d_ch[2:0];
+        if ch_fixed[c] == 0 { ch_src[c] = ch_reverse[c] == 0 ? ch_src[c] + 1 : ch_src[c] - 1; }
+        lvl = 1;
+        ret1 = DX3;
+        ph = E0;
+      }
+      DX3 => {
+        let c: u3 = d_ch[2:0];
+        d_index = d_index + 1;
+        var more: u1 = 0;
+        if dma_en[c] == 1 {
+          ch_size[c] = ch_size[c] - 1;
+          if ch_size[c] != 0 { more = 1; }
+        }
+        if more == 1 {
+          ph = DX;
+        } else {
+          dma_en[c] = 0;
+          d_ch = d_ch + 1;
+          ph = DC;
+        }
+      }
+      D_DONE => {
+        dma_transferring = 0;
+        let cc: u32 = zext(clock_count, 32);
+        step(cc - cdma % cc);
+        ph = D_END;
+      }
+      D_END => { dma_active = 0; ph = E2; }
+
+      // A transfer: the read 4 cycles in, the write at its end.
+      X1 => {
+        x_data = 0;
+        if x_dir == 0 {
+          if valid_a(x_addr) == 1 { load(x_addr, 1); }
+        } else {
+          if x_valid == 1 { load(cat(16'h0021, x_b), 1); }
+        }
+        cdma = cdma + 4;
+        step(4);
+        ph = X2;
+      }
+      X2 => {
+        if x_dir == 0 {
+          if x_valid == 1 { write_bus(cat(16'h0021, x_b), x_data); }
+        } else {
+          if valid_a(x_addr) == 1 { write_bus(x_addr, x_data); }
+        }
+        ph = xret;
+      }
+
+      // HDMA: the frame's setup or a line's transfers.
+      H_BODY => {
+        cdma = cdma + 8;
+        step(8);
+        h_ch = 0;
+        ph = hdma_mode == 0 ? HS1 : HT;
+      }
+      HS1 => {
+        var found: u1 = 0;
+        for k: u4 in 0..8 {
+          if found == 0 && k >= h_ch {
+            ch_do[k[2:0]] = 1;
+            if hdma_en[k[2:0]] == 1 { found = 1; h_ch = k; }
+          }
+        }
+        if found == 0 {
+          ph = E_HDMA_END;
+        } else {
+          let c: u3 = h_ch[2:0];
+          dma_en[c] = 0;
+          ch_haddr[c] = ch_src[c];
+          ch_line[c] = 0;
+          reload(c, HS2);
+        }
+      }
+      HS2 => { h_ch = h_ch + 1; ph = HS1; }
+      HT => {
+        var found: u1 = 0;
+        for k: u4 in 0..8 {
+          if found == 0 && k >= h_ch && ch_active(k[2:0]) == 1 {
+            dma_en[k[2:0]] = 0;
+            if ch_do[k[2:0]] == 1 { found = 1; h_ch = k; }
+          }
+        }
+        if found == 0 {
+          h_ch = 0;
+          ph = HA;
+        } else {
+          h_index = 0;
+          ph = HT2;
+        }
+      }
+      HT2 => {
+        let c: u3 = h_ch[2:0];
+        if h_index == HDMA_LEN[ch_mode[c]] {
+          h_ch = h_ch + 1;
+          ph = HT;
+        } else {
+          var a: u24 = 0;
+          if ch_indirect[c] == 0 {
+            a = cat(ch_bank[c], ch_haddr[c]);
+            ch_haddr[c] = ch_haddr[c] + 1;
+          } else {
+            a = cat(ch_ibank[c], ch_iaddr[c]);
+            ch_iaddr[c] = ch_iaddr[c] + 1;
+          }
+          let i: u2 = h_index[1:0];
+          h_index = h_index + 1;
+          transfer(c, a, i, HT2);
+        }
+      }
+      HA => {
+        var found: u1 = 0;
+        for k: u4 in 0..8 {
+          if found == 0 && k >= h_ch && ch_active(k[2:0]) == 1 { found = 1; h_ch = k; }
+        }
+        if found == 0 {
+          ph = E_HDMA_END;
+        } else {
+          let c: u3 = h_ch[2:0];
+          ch_line[c] = ch_line[c] - 1;
+          ch_do[c] = ch_line[c][7];
+          reload(c, HA2);
+        }
+      }
+      HA2 => { h_ch = h_ch + 1; ph = HA; }
+
+      // The reload of an HDMA channel's table entry.
+      RL1 => {
+        x_data = valid_a(x_addr) == 1 ? read_bus(x_addr) : 8'd0;
+        if valid_a(x_addr) == 1 { read_effects(x_addr); }
+        mdr = x_data;
+        cdma = cdma + 4;
+        step(4);
+        ph = RL2;
+      }
+      RL2 => {
+        let c: u3 = rl_ch;
+        if ch_line[c][6:0] == 0 {
+          ch_line[c] = x_data;
+          ch_haddr[c] = ch_haddr[c] + 1;
+          ch_completed[c] = x_data == 0 ? 1'd1 : 1'd0;
+          ch_do[c] = x_data != 0 ? 1'd1 : 1'd0;
+          if ch_indirect[c] == 1 {
+            x_addr = cat(ch_bank[c], ch_haddr[c]);
+            ch_haddr[c] = ch_haddr[c] + 1;
+            cdma = cdma + 4;
+            step(4);
+            ph = RL3;
+          } else {
+            ph = rlret;
+          }
+        } else {
+          ph = rlret;
+        }
+      }
+      RL3 => {
+        x_data = valid_a(x_addr) == 1 ? read_bus(x_addr) : 8'd0;
+        mdr = x_data;
+        cdma = cdma + 4;
+        step(4);
+        ph = RL4;
+      }
+      RL4 => {
+        let c: u3 = rl_ch;
+        ch_iaddr[c] = cat(x_data, 8'd0);
+        if ch_completed[c] == 1 && hdma_finished(c) == 1 {
+          ph = rlret;
+        } else {
+          x_addr = cat(ch_bank[c], ch_haddr[c]);
+          ch_haddr[c] = ch_haddr[c] + 1;
+          cdma = cdma + 4;
+          step(4);
+          ph = RL5;
+        }
+      }
+      RL5 => {
+        x_data = valid_a(x_addr) == 1 ? read_bus(x_addr) : 8'd0;
+        mdr = x_data;
+        cdma = cdma + 4;
+        step(4);
+        ph = RL6;
+      }
+      RL6 => {
+        let c: u3 = rl_ch;
+        ch_iaddr[c] = cat(x_data, ch_iaddr[c][15:8]);
+        ph = rlret;
+      }
+      _ => {}
+    }
+  }
+
+  tick {
+    if cpu_step == 1 && cpu.nmi == 1 { nmi_seen = 1; }
+
+    // The PPU's port: the access of the tick before has reached it.
+    if pb_rd == 1 {
+      if pb_dest == 0 { rdata = ppu.dout; } else { x_data = ppu.dout; }
+      mdr = ppu.dout;
+    }
+    pb_rd = 0;
+    pb_wr = 0;
+    pb_latch = 0;
+
+    // The sound unit's clock.
+    sacc = sclock == 1 ? sacc + 281952 - 2953125 : sacc + 281952;
+
+    // The 5A22's events of each 2 cycles, at the counters as they now stand.
+    if ppu.h == 0 {
+      if ppu.v == 0 {
+        hdma_setup_pos = 12 + zext(ck[2:0], 11);
+        hdma_setup_trig = 0;
+        joy_counter = 33;
+      }
+      ref_pos = 538 - zext(ck[2:0], 11);
+      ref_done = 0;
+      if ppu.v < ppu.vdisp {
+        hdma_pos = 1104;
+        hdma_trig = 0;
+      }
+    }
+    if ppu.h[1] == 1 {
+      nmi_poll();
+      irq_poll();
+    }
+    if ck[6:0] == 0 { joypad_edge(); }
+
+    // The micro-program: at a boundary (no step left), the checks and actions until a step starts.
+    if left == 0 && reset_ticks >= RESET {
+      for k: u5 in 0..24 {
+        if left == 0 {
+          if post == 1 {
+            post = 0;
+            if in_ref == 1 {
+              hdma_checks();
+              ref_n = ref_n + 1;
+              if ref_n[0] == 1 {
+                step(2);
+              } else {
+                alu_edge();
+                if ref_n == 10 { in_ref = 0; } else { step(6); }
+              }
+            }
+            if left == 0 { checks(); }
+          }
+          if left == 0 && in_ref == 0 { act(); }
+        }
+      }
+    }
+    // This tick's 2 cycles of the step.
+    if left != 0 {
+      left = left - 1;
+      if left == 0 { post = 1; }
+    }
+    ck = ck + 2;
+    if reset_ticks < RESET { reset_ticks = reset_ticks + 1; }
+  }
+}
