@@ -1,7 +1,8 @@
 // Evidence for the cartridge boards of machines/nes/cartridge.ugm: test programs written for this project,
 // assembled at test time into iNES files built in memory, and run on the reference interpreter through the host
 // boundary. Every expected value is written from the NESdev wiki pages "INES", "NES 2.0", "MMC1", "UxROM",
-// "CNROM", "MMC3", "AxROM", "GxROM", "MMC5" and "Mirroring"; none is recorded from hardware.
+// "CNROM", "MMC3", "AxROM", "GxROM", "MMC5", "MMC5 audio", "Mirroring" and "Family Computer"; none is recorded from
+// hardware.
 //
 // The ROM contents make every read reveal its bank: each byte of PRG bank n is n (except the last 4 KiB of every
 // bank, which hold the program at $F000), and each byte of the n-th KiB of CHR is n. A program stores what it
@@ -865,4 +866,180 @@ test('MMC5 picture, vertical split left of tile 8: tiles 0..7 from ExRAM and $52
 test('MMC5 picture, vertical split from tile 8 on: tiles 8.. from ExRAM and $5202', () => {
   const s = pictureOf(mmc5Picture(splitSetup(0xc8), 0));
   assert.deepEqual(pixels(s, [[30, 100], [63, 100], [64, 100], [130, 100], [250, 230]]), [0x01, 0x01, 0x32, 0x32, 0x32]);
+});
+
+// The MMC5's sound (mmc5_sound), from the NESdev wiki pages "MMC5 audio", "APU Pulse", "APU Envelope", "APU Length
+// Counter" and "APU Mixer". The NES connects nothing to the cartridge's sound line, which then holds 0x20000 (the
+// level 0): what the MMC5 takes from it is its own output.
+const mmc5Level = (pulses: number, pcm: number) => Math.floor((pulses * 65535 * 752 + pcm * 65535 * 335) / 100000);
+
+// What the MMC5 takes from the sound line in each of the next `cycles` processor cycles.
+function mmc5Levels(s: Session, cycles: number): number[] {
+  const slot = s.machine.signalSlot('cart.audio_out');
+  return Array.from({ length: cycles }, () => {
+    s.run(3);
+    return 0x20000 - Number(s.machine.signalValue(slot));
+  });
+}
+
+// The processor cycles from each start of a run of `level` to the next.
+function periods(levels: number[], level: number): number[] {
+  const starts = levels.flatMap((l, i) => (l === level && i > 0 && levels[i - 1] !== level ? [i] : []));
+  return starts.slice(1).map((at, i) => at - starts[i]);
+}
+
+const mmc5Sound = (body: string, irq?: string) => boot(ines(prgBanks(8192, 16, program(`${body}
+  LDA #1
+  STA stage`, irq)), mmc5ChrUnits(128), { mapper: 5 }));
+
+test('MMC5 sound: $5015 gives the length counters; they load when enabled, halt with bit 5, and count every 7424 cycles', () => {
+  const s = mmc5Sound(`
+${put('$5015', 3)}
+${put('$5000', '$1F')}
+${put('$5003', '$18')}
+  LDA $5015
+  JSR put                  ; pulse 1's length counter is 2 (index 3)
+${put('$5004', '$3F')}
+${put('$5007', '$08')}
+  LDA $5015
+  JSR put                  ; pulse 2's is 254 (index 1), halted
+  LDY #16
+delay:
+  DEX
+  BNE delay
+  DEY
+  BNE delay
+  LDA $5015
+  JSR put                  ; about 20500 cycles later: pulse 1's counter has been clocked twice; pulse 2's is halted
+${put('$5015', 1)}
+  LDA $5015
+  JSR put                  ; disabling pulse 2 clears its counter
+${put('$5007', '$08')}
+  LDA $5015
+  JSR put                  ; a disabled channel's counter does not load
+`);
+  runUntil(s, 0x11, 1);
+  assert.deepEqual(results(s), [1, 3, 2, 0, 0]);
+});
+
+test('MMC5 sound: the envelope decays one step every 7424 cycles; a timer period below 8 still sounds (the 2A03 silences it)', () => {
+  // Pulse 1: duty 2 (half), the envelope with period 0, timer period 3.
+  const s = mmc5Sound(`
+${put('$5015', 1)}
+${put('$5000', '$80')}
+${put('$5002', 3)}
+${put('$5003', '$08')}
+`);
+  runUntil(s, 0x11, 1);
+  const levels = mmc5Levels(s, 8 * 7424);
+  assert.deepEqual([...new Set(periods(levels.map((l) => (l > 0 ? 1 : 0)), 1))], [64], '16 * (3 + 1) cycles a period');
+  // The volume in each period: the level of its high half.
+  const volumes: number[] = [];
+  for (let at = 0; at + 64 <= levels.length; at += 64) {
+    const peak = Math.max(...levels.slice(at, at + 64));
+    volumes.push([...Array(16).keys()].find((v) => mmc5Level(v, 0) === peak) ?? -1);
+  }
+  const changes = volumes.flatMap((v, i) => (i > 0 && v !== volumes[i - 1] ? [[i * 64, volumes[i - 1], v]] : []));
+  // The write to $5003 restarts the envelope, which takes volume 15 at the divider's next clock.
+  assert.deepEqual(changes[0].slice(1), [0, 15], `the envelope starts: ${JSON.stringify(changes)}`);
+  assert.ok(changes.length >= 7, `the envelope decays: ${JSON.stringify(changes)}`);
+  for (const [, from, to] of changes.slice(1)) assert.equal(to, from - 1, 'one step down');
+  for (let i = 1; i < changes.length; i++) assert.ok(Math.abs(changes[i][0] - changes[i - 1][0] - 7424) <= 64, `${changes[i][0] - changes[i - 1][0]} cycles between steps`);
+});
+
+test('MMC5 sound: pulse 2 with timer period 100 repeats every 16 * 101 cycles; duty 0 is high an eighth of them, at constant volume', () => {
+  const s = mmc5Sound(`
+${put('$5015', 2)}
+${put('$5004', '$1F')}
+${put('$5006', 100)}
+${put('$5007', '$08')}
+`);
+  runUntil(s, 0x11, 1);
+  const levels = mmc5Levels(s, 4 * 1616);
+  assert.deepEqual([...new Set(levels)].sort((a, b) => a - b), [0, mmc5Level(15, 0)]);
+  assert.deepEqual([...new Set(periods(levels, mmc5Level(15, 0)))], [1616]);
+  const high = levels.slice(1616, 3 * 1616).filter((l) => l > 0).length;
+  assert.equal(high, 2 * 202, 'one step of eight: 2 * 101 cycles a period');
+});
+
+test('MMC5 sound: $5011 sets the PCM output; a write of 0 sets the PCM interrupt flag, which $5010 gives and clears', () => {
+  const s = mmc5Sound(`
+${put('$5011', '$80')}
+${put('$5010', '$80')}
+${put('$5011', 0)}
+  LDA irqs
+  JSR put                  ; 0: interrupts are disabled
+  CLI
+  NOP
+  SEI
+  LDA irqs
+  JSR put                  ; 1: /IRQ was low
+  LDA $13
+  JSR put                  ; $80: the handler's read of $5010 gave the flag (and the letterless MMC5's bit 0)
+  LDA $5010
+  JSR put                  ; 0: that read cleared it
+${put('$5010', 1)}
+${put('$5011', '$40')}
+`, `PHA
+  INC irqs
+  LDA $5010
+  STA $13
+  PLA
+  RTI`);
+  runUntil(s, 0x11, 1);
+  assert.deepEqual(results(s), [0, 1, 0x80, 0]);
+  assert.deepEqual([...new Set(mmc5Levels(s, 100))], [mmc5Level(0, 0x80)], 'the output is $80; in read mode a write does nothing');
+});
+
+// The Family Computer (nes with FAMICOM = 1): its sound passes through the cartridge, and its second controller has
+// no Select or Start (the NESdev wiki pages "Family Computer" and "Cartridge connector").
+const FAMICOM = design('nes(FAMICOM = 1)', 'machines/mos6502', 'machines/nes');
+
+test('Famicom: the speaker plays the sound line through the cartridge, with the MMC5\'s pulse; the NES\'s speaker has only the 2A03', () => {
+  const file = ines(prgBanks(8192, 16, program(`
+${put('$5015', 2)}
+${put('$5004', '$1F')}
+${put('$5006', 100)}
+${put('$5007', '$08')}
+  LDA #1
+  STA stage`)), mmc5ChrUnits(128), { mapper: 5 });
+  const samples = (d: typeof NES) => {
+    const s = new Session(d);
+    s.load('cartridge', file);
+    runUntil(s, 0x11, 1);
+    return [...s.run(30000).audio[0].channels[0]];
+  };
+  // A sample: the line's level less 32768 over 40 processor cycles, a quarter of it on the Famicom. The 2A03's
+  // output is steady (its triangle rests at step 0); the MMC5's pulse, at constant volume 15, takes 7392 from the
+  // line while it is high.
+  const nes = [...new Set(samples(NES))];
+  assert.equal(nes.length, 1, 'the NES plays the 2A03 alone');
+  const famicom = samples(FAMICOM);
+  assert.equal(Math.max(...famicom), nes[0] >> 2);
+  assert.equal(Math.min(...famicom), (nes[0] - mmc5Level(15, 0)) >> 2);
+});
+
+test('Famicom: the second controller has no Select or Start; the NES\'s has', () => {
+  const file = ines(prgBanks(16384, 2, program(`
+${put('$4016', 1)}
+${put('$4016', 0)}
+  LDY #8
+read:
+  LDA $4017
+  AND #1
+  JSR put
+  DEY
+  BNE read
+  LDA #1
+  STA stage`)), chrUnits(8));
+  const buttons = (d: typeof NES) => {
+    const s = new Session(d);
+    s.load('cartridge', file);
+    s.setInput('pad2', 0xffn);
+    runUntil(s, 0x11, 1);
+    return results(s);
+  };
+  // In the order the controller gives them: A, B, Select, Start, Up, Down, Left, Right.
+  assert.deepEqual(buttons(NES), [1, 1, 1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(buttons(FAMICOM), [1, 1, 0, 0, 1, 1, 1, 1]);
 });

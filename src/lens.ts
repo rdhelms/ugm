@@ -38,6 +38,7 @@
 // gives the value back, and encoding the decoded value of a content leaves the content unchanged.
 
 import type { Design } from './ir.ts';
+import { parseRoot } from './elaborate.ts';
 
 export type Layout =
   | { uint: number }
@@ -206,12 +207,13 @@ function parseLayout(v: unknown, what: string, measures: Measure[] = [], place: 
   return fail(`${what} is not a layout`);
 }
 
-// Reads and validates lenses.json against the root Design of its machine.
+// Reads and validates lenses.json against a root Design of its machine: one whose root is the component lenses.root
+// names, with any values of its parameters.
 export function parseLenses(data: unknown, design: Design): Lenses {
   if (!isObj(data)) return fail('lenses is not an object');
   keysOnly(data, ['machine', 'root', 'content', 'lenses'], 'lenses');
   if (typeof data.machine !== 'string' || typeof data.root !== 'string') fail('lenses.machine and lenses.root are names');
-  if (data.root !== design.root) fail(`lenses.root is "${data.root}", not the Design's root "${design.root}"`);
+  if (data.root !== parseRoot(design.root).name) fail(`lenses.root is "${data.root}", not the component of the Design's root "${design.root}"`);
   const content: Record<string, string> = {};
   if (data.content !== undefined) {
     if (!isObj(data.content)) fail('lenses.content is not an object');

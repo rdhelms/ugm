@@ -14,7 +14,7 @@
   "parts": {
     "nes": {
       "name": "NES console",
-      "about": "The console’s board: its chips, its memories, the controller ports and the cartridge slot.",
+      "about": "The console’s board: its chips, its memories, the controller ports and the cartridge slot. As a Famicom, it also plays the cartridge’s own sound.",
       "members": {
         "cpu": "Processor and sound (2A03)",
         "ppu": "Picture processor (2C02)",
@@ -115,11 +115,17 @@
     },
     "board_exrom": {
       "name": "ExROM board (MMC5)",
-      "about": "Switches small banks of ROM and RAM, keeps its own extra memory for a third background or colours for each tile, splits the screen, counts lines to interrupt the processor, and multiplies.",
+      "about": "Switches small banks of ROM and RAM, keeps its own extra memory for a third background or colours for each tile, splits the screen, counts lines to interrupt the processor, multiplies, and plays two pulse voices and a sample voice.",
       "members": {
         "chr": "Picture bank registers",
-        "exram": "Extra memory (ExRAM)"
+        "exram": "Extra memory (ExRAM)",
+        "sound": "Sound (MMC5)"
       }
+    },
+    "mmc5_sound": {
+      "name": "MMC5 sound",
+      "about": "Two pulse voices like the 2A03’s, without their sweep, and a voice that plays 8-bit samples the processor writes. A Famicom plays them; an NES has no way to hear them.",
+      "members": {}
     },
     "standard_controller": {
       "name": "Controller",

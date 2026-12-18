@@ -651,8 +651,9 @@ async function screenChanges(page: Page, before: number): Promise<number> {
 describe('a game that UGM serves, set up in the page', () => {
   beforeEach(start);
 
-  // The person chooses F-Sub of the machine's setups; `frame` is about one frame of the machine, in ticks.
-  const choose = async (machine: string, served: string, frame: number) => {
+  // The person chooses F-Sub of the machine's setups; `frame` is about one frame of the machine, in ticks; `root` is the
+  // root that the setup opens with the first choice of each of its parameters.
+  const choose = async (machine: string, served: string, frame: number, root = machine) => {
     const context = await browser.newContext();
     const page = await openApp(context, `?machine=${machine}`);
     assert.equal(await page.inputValue('#setup-choice'), 'A cartridge');
@@ -674,7 +675,7 @@ describe('a game that UGM serves, set up in the page', () => {
     await step(page, frame * 30 - (await tickOf(page)));
     const at = await tickOf(page);
     const { hash } = await stateAt(page, at);
-    const s = new Session(machineDesign(machine, machine), compiled);
+    const s = new Session(machineDesign(root, machine), compiled);
     s.load('cartridge', servedMedium(setups, served));
     s.run(at);
     assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in with F-Sub\'s cartridge');
@@ -684,7 +685,7 @@ describe('a game that UGM serves, set up in the page', () => {
     await context.close();
   };
 
-  test('nes: the person chooses F-Sub (MMC5) of the machine\'s setups, and the page runs the cartridge UGM serves as Node runs it', () => choose('nes', 'fsub_nes', 341 * 262));
+  test('nes: the person chooses F-Sub (MMC5) of the machine\'s setups, and the page runs the cartridge UGM serves as Node runs it, on the Family Computer, which plays the MMC5\'s sound', () => choose('nes', 'fsub_nes', 341 * 262, 'nes(FAMICOM = 1)'));
 
   for (const [machine, served] of [['dmg', 'fsub_gb'], ['cgb', 'fsub_gbc']]) {
     test(`${machine}: the person chooses F-Sub of the machine's setups, and the page runs the cartridge UGM serves as Node runs it`, () => choose(machine, served, 70224));

@@ -1,13 +1,20 @@
 // The Nintendo Entertainment System (NTSC, NES-001): a 2A03, a 2C02, 2 KiB of work RAM, 2 KiB of nametable RAM
 // (CIRAM), two standard controllers, and the cartridge that the person supplies.
 //
+// With FAMICOM = 1, the Family Computer (HVC-001), the same chips on Nintendo's Japanese board, which differs in
+// what this description holds in two ways. Its sound passes through the cartridge: the 2A03's output goes out on the
+// cartridge's pin 45 and the console plays what comes back on pin 46, so a cartridge can add sound of its own (the
+// NES-001's cartridge slot carries no sound). Its second controller, wired to the console, has no Select or Start.
+//
 // One tick is one PPU dot, a quarter of the 236.25 / 11 MHz master clock; the processor performs one bus cycle
 // every third tick. The power-on reset holds the processor in reset for its first cycles.
 //
-// Sources: the NESdev wiki pages "CPU memory map", "PPU memory map", "Cycle reference chart", "Open bus behavior"
-// and "Standard controller".
+// Sources: the NESdev wiki pages "CPU memory map", "PPU memory map", "Cycle reference chart", "Open bus behavior",
+// "Standard controller", "Family Computer" and "Cartridge connector".
+// Not described: the Famicom's microphone on its second controller (bit 2 of a read of $4016 is 0) and its
+// expansion port.
 
-component nes {
+component nes(FAMICOM: u1 = 0) {
   // The standard controllers: bit 0 A, 1 B, 2 Select, 3 Start, 4 Up, 5 Down, 6 Left, 7 Right; 1 is pressed.
   in pad1: u8;
   in pad2: u8;
@@ -17,7 +24,7 @@ component nes {
   inst ppu: rp2c02;
   inst cart: cartridge;
   inst tv: ntsc_tv;
-  inst speaker: audio_sampler;
+  inst speaker: audio_sampler(SHIFT = FAMICOM == 1 ? 2 : 0);
   inst port1: standard_controller;
   inst port2: standard_controller;
 
@@ -36,6 +43,8 @@ component nes {
   reg ppu_ad: u8;
   wire ppu_addr: u14; // the address that memory sees: PA13..8 and the latch
   wire ppu_data: u8;  // the value on AD7..0
+  // The 2A03's sound as a level on a sound line (cartridge.ugm: in units of the 2A03 mixer's output, plus 0x20000).
+  wire console_sound: u18;
 
   host clock master(ticks = 236250000, seconds = 44);
   // An NTSC television showed each pixel 8 wide for every 7 tall: the PPU's pixel rate (a quarter of the master
@@ -104,6 +113,8 @@ component nes {
     cart.ppu_din = ppu_data;
     cart.ppu_read = ppu.bus_read;
     cart.ppu_write = ppu.bus_write;
+    console_sound = zext(cpu.audio, 18) + 0x20000;
+    cart.audio_in = FAMICOM == 1 ? console_sound : 18'h20000;
 
     tv.valid = ppu.video_valid;
     tv.x = ppu.video_x;
@@ -112,12 +123,12 @@ component nes {
     tv.emphasis = ppu.video_emphasis;
 
     speaker.cpu_end = cpu_end;
-    speaker.input = cpu.audio;
+    speaker.input = FAMICOM == 1 ? cart.audio_out : console_sound;
 
     port1.buttons = pad1;
     port1.strobe = cpu.out0;
     port1.clock = cpu.oe1;
-    port2.buttons = pad2;
+    port2.buttons = FAMICOM == 1 ? pad2 & 0xF3 : pad2;
     port2.strobe = cpu.out0;
     port2.clock = cpu.oe2;
   }
@@ -196,15 +207,17 @@ component ntsc_tv {
   }
 }
 
-// The audio output: the average of the 2A03's output over each 40 processor cycles, as a signed 16-bit sample.
-component audio_sampler {
+// The audio output: the average of the sound line's level (cartridge.ugm) over each 40 processor cycles, less 0.5
+// (32768), divided by 2^SHIFT, as a signed 16-bit sample. The NES's line holds the 2A03's output alone (0 to 1.0);
+// the Famicom's, the cartridge's sound too, so its samples take a quarter of the level to fit.
+component audio_sampler(SHIFT: u2 = 0) {
   in cpu_end: u1;
-  in input: u16;
+  in input: u18;
   out strobe: u1;
   out level: u16;
 
   reg count: u6;
-  reg sum: u22;
+  reg sum: u24;
   reg sample: u16;
   reg ready: u1;
 
@@ -216,9 +229,10 @@ component audio_sampler {
   tick {
     ready = 0;
     if cpu_end == 1 {
-      let total: u22 = sum + zext(input, 22);
+      let total: u24 = sum + zext(input, 24);
       if count == 39 {
-        sample = (total / 40)[15:0] ^ 0x8000;
+        let centred: u18 = (total / 40)[17:0] - 0x28000;
+        sample = (sext(centred, 32) >> SHIFT)[15:0];
         ready = 1;
         sum = 0;
         count = 0;

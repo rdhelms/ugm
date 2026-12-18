@@ -5,15 +5,16 @@
 // PRG RAM is kept by a battery, and in NES 2.0 the sizes of its PRG RAM chips. Each board is a component with the
 // same ports: from the processor's and the PPU's accesses it computes offsets into PRG ROM, PRG RAM and CHR,
 // whether PRG RAM answers and is writable, how the console's nametable RAM (CIRAM) is selected, whether the board
-// answers an access itself (its own registers; nametable bytes of its own), and its /IRQ output. Only the board
-// that the header selects changes its state. The cartridge does the memory accesses for every board. Offsets past
-// the end of a ROM wrap (modulo its size), as the unconnected high address lines of a smaller ROM do.
+// answers an access itself (its own registers; nametable bytes of its own), its /IRQ output, and what it drives on
+// the cartridge's sound line. Only the board that the header selects changes its state. The cartridge does the
+// memory accesses for every board. Offsets past the end of a ROM wrap (modulo its size), as the unconnected high
+// address lines of a smaller ROM do.
 //
 // Bus conflicts: for mappers 2, 3 and 7, NES 2.0 submapper 2 means AND-type bus conflicts: the board latches the
 // written value ANDed with the PRG ROM byte at the address written. Every other header has no bus conflicts.
 //
 // Sources: the NESdev wiki pages "INES", "NES 2.0", "Mapper", "Cartridge connector", "Mirroring", "MMC1",
-// "UxROM", "CNROM", "MMC3", "AxROM", "GxROM", "MMC5" and "ExROM".
+// "UxROM", "CNROM", "MMC3", "AxROM", "GxROM", "MMC5", "ExROM" and "MMC5 audio".
 // Evidence: test/nes-cartridge.test.ts runs test programs written for this project; their expectations are
 // written from those documents, not recorded from hardware.
 // Not described: four-screen nametable RAM, trainers' loading into PRG RAM, the PRG RAM banks of SOROM, SXROM and
@@ -40,6 +41,12 @@ component cartridge {
   out ciram_a10: u1; // address line 10 of the nametable RAM
 
   out irq: u1; // 1: the board pulls /IRQ low
+
+  // The sound line through the cartridge (the Famicom's pins 45 and 46; the NES's cartridge slot has neither): the
+  // level, in units of the 2A03 mixer's output (apu.ugm: 65535 is 1.0), plus 0x20000. A board without sound of its
+  // own connects the two.
+  in audio_in: u18;
+  out audio_out: u18;
 
   // 16-byte header + 512-byte trainer + up to 1 MiB of PRG ROM and 1 MiB of CHR ROM.
   mem file: u8[2097680];
@@ -262,6 +269,19 @@ component cartridge {
       _ => { return nrom.irq; }
     }
   }
+  fn board_audio() -> u18 {
+    match which {
+      SXROM => { return sxrom.audio_out; }
+      UXROM => { return uxrom.audio_out; }
+      CNROM => { return cnrom.audio_out; }
+      TXROM => { return txrom.audio_out; }
+      AXROM => { return axrom.audio_out; }
+      GXROM => { return gxrom.audio_out; }
+      EXROM => { return exrom.audio_out; }
+      _ => { return nrom.audio_out; }
+    }
+  }
+
   fn reg_drive() -> u1 {
     match which {
       SXROM => { return sxrom.reg_drive; }
@@ -351,6 +371,7 @@ component cartridge {
     ciram_ce = ppu_addr[13] & !own;
     ciram_a10 = a10();
     irq = board_irq();
+    audio_out = board_audio();
 
     nrom.selected = which == NROM;
     nrom.vertical = vertical();
@@ -363,6 +384,7 @@ component cartridge {
     nrom.ppu_din = ppu_din;
     nrom.ppu_read = ppu_read;
     nrom.ppu_write = ppu_write;
+    nrom.audio_in = audio_in;
     sxrom.selected = which == SXROM;
     sxrom.vertical = vertical();
     sxrom.cpu_addr = cpu_addr;
@@ -374,6 +396,7 @@ component cartridge {
     sxrom.ppu_din = ppu_din;
     sxrom.ppu_read = ppu_read;
     sxrom.ppu_write = ppu_write;
+    sxrom.audio_in = audio_in;
     uxrom.selected = which == UXROM;
     uxrom.vertical = vertical();
     uxrom.cpu_addr = cpu_addr;
@@ -385,6 +408,7 @@ component cartridge {
     uxrom.ppu_din = ppu_din;
     uxrom.ppu_read = ppu_read;
     uxrom.ppu_write = ppu_write;
+    uxrom.audio_in = audio_in;
     cnrom.selected = which == CNROM;
     cnrom.vertical = vertical();
     cnrom.cpu_addr = cpu_addr;
@@ -396,6 +420,7 @@ component cartridge {
     cnrom.ppu_din = ppu_din;
     cnrom.ppu_read = ppu_read;
     cnrom.ppu_write = ppu_write;
+    cnrom.audio_in = audio_in;
     txrom.selected = which == TXROM;
     txrom.vertical = vertical();
     txrom.cpu_addr = cpu_addr;
@@ -407,6 +432,7 @@ component cartridge {
     txrom.ppu_din = ppu_din;
     txrom.ppu_read = ppu_read;
     txrom.ppu_write = ppu_write;
+    txrom.audio_in = audio_in;
     axrom.selected = which == AXROM;
     axrom.vertical = vertical();
     axrom.cpu_addr = cpu_addr;
@@ -418,6 +444,7 @@ component cartridge {
     axrom.ppu_din = ppu_din;
     axrom.ppu_read = ppu_read;
     axrom.ppu_write = ppu_write;
+    axrom.audio_in = audio_in;
     gxrom.selected = which == GXROM;
     gxrom.vertical = vertical();
     gxrom.cpu_addr = cpu_addr;
@@ -429,6 +456,7 @@ component cartridge {
     gxrom.ppu_din = ppu_din;
     gxrom.ppu_read = ppu_read;
     gxrom.ppu_write = ppu_write;
+    gxrom.audio_in = audio_in;
     exrom.selected = which == EXROM;
     exrom.vertical = vertical();
     exrom.cpu_addr = cpu_addr;
@@ -440,6 +468,7 @@ component cartridge {
     exrom.ppu_din = ppu_din;
     exrom.ppu_read = ppu_read;
     exrom.ppu_write = ppu_write;
+    exrom.audio_in = audio_in;
   }
 
   tick {
@@ -468,6 +497,7 @@ component cartridge {
 //   in ppu_din: u8       the value on the PPU's AD7..0
 //   in ppu_read: u1      1: /RD: the PPU reads in this tick
 //   in ppu_write: u1     1: /WR: the PPU writes in this tick
+//   in audio_in: u18     the level on the cartridge's sound line from the console (as the cartridge's audio_in)
 //   out prg_offset: u21  the offset into PRG ROM of a read at cpu_addr ($8000..$FFFF)
 //   out ram_enable: u1   1: PRG RAM answers an access at cpu_addr (and PRG ROM does not)
 //   out ram_write: u1    1: writes to the enabled PRG RAM store
@@ -481,6 +511,7 @@ component cartridge {
 //   out ppu_own: u1      1: the board answers the PPU's access at ppu_addr itself: neither CHR nor the console's
 //                        nametable RAM is selected, and in a read the board drives ppu_value on AD7..0
 //   out ppu_value: u8
+//   out audio_out: u18   the level that the board drives on the sound line back to the console
 
 // NROM (mapper 0): 16 or 32 KiB of PRG ROM at $8000 (16 KiB appears twice), 8 KiB of CHR, mirroring wired on the
 // board, and optional PRG RAM at $6000.
@@ -496,6 +527,7 @@ component board_nrom {
   in ppu_din: u8;
   in ppu_read: u1;
   in ppu_write: u1;
+  in audio_in: u18;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
@@ -508,8 +540,10 @@ component board_nrom {
   out reg_value: u8;
   out ppu_own: u1;
   out ppu_value: u8;
+  out audio_out: u18;
 
   comb {
+    audio_out = audio_in;
     prg_offset = zext(cpu_addr[14:0], 21);
     ram_enable = cpu_addr[15:13] == 3;
     ram_write = 1;
@@ -550,6 +584,7 @@ component board_sxrom {
   in ppu_din: u8;
   in ppu_read: u1;
   in ppu_write: u1;
+  in audio_in: u18;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
@@ -562,6 +597,7 @@ component board_sxrom {
   out reg_value: u8;
   out ppu_own: u1;
   out ppu_value: u8;
+  out audio_out: u18;
 
   reg shift: u5;  // the bits written so far, the latest in bit 4
   reg count: u3;  // the number of bits written so far
@@ -598,6 +634,7 @@ component board_sxrom {
   }
 
   comb {
+    audio_out = audio_in;
     prg_offset = zext(cat(chr_bank()[4], prg_bank(), cpu_addr[13:0]), 21);
     ram_enable = cpu_addr[15:13] == 3 && prg[4] == 0;
     ram_write = prg[4] == 0;
@@ -656,6 +693,7 @@ component board_uxrom {
   in ppu_din: u8;
   in ppu_read: u1;
   in ppu_write: u1;
+  in audio_in: u18;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
@@ -668,10 +706,12 @@ component board_uxrom {
   out reg_value: u8;
   out ppu_own: u1;
   out ppu_value: u8;
+  out audio_out: u18;
 
   reg bank: u8;
 
   comb {
+    audio_out = audio_in;
     prg_offset = cat(cpu_addr[14] == 0 ? bank[6:0] : 7'h7F, cpu_addr[13:0]);
     ram_enable = cpu_addr[15:13] == 3;
     ram_write = 1;
@@ -706,6 +746,7 @@ component board_cnrom {
   in ppu_din: u8;
   in ppu_read: u1;
   in ppu_write: u1;
+  in audio_in: u18;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
@@ -718,10 +759,12 @@ component board_cnrom {
   out reg_value: u8;
   out ppu_own: u1;
   out ppu_value: u8;
+  out audio_out: u18;
 
   reg bank: u8;
 
   comb {
+    audio_out = audio_in;
     prg_offset = zext(cpu_addr[14:0], 21);
     ram_enable = cpu_addr[15:13] == 3;
     ram_write = 1;
@@ -771,6 +814,7 @@ component board_txrom {
   in ppu_din: u8;
   in ppu_read: u1;
   in ppu_write: u1;
+  in audio_in: u18;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
@@ -783,6 +827,7 @@ component board_txrom {
   out reg_value: u8;
   out ppu_own: u1;
   out ppu_value: u8;
+  out audio_out: u18;
 
   reg bank_select: u8;
   mem r: u8[8];
@@ -827,6 +872,7 @@ component board_txrom {
   }
 
   comb {
+    audio_out = audio_in;
     prg_offset = zext(cat(prg_bank(), cpu_addr[12:0]), 21);
     ram_enable = cpu_addr[15:13] == 3 && protect[7];
     ram_write = protect[7] & !protect[6];
@@ -887,6 +933,7 @@ component board_axrom {
   in ppu_din: u8;
   in ppu_read: u1;
   in ppu_write: u1;
+  in audio_in: u18;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
@@ -899,10 +946,12 @@ component board_axrom {
   out reg_value: u8;
   out ppu_own: u1;
   out ppu_value: u8;
+  out audio_out: u18;
 
   reg bank: u8;
 
   comb {
+    audio_out = audio_in;
     prg_offset = zext(cat(bank[2:0], cpu_addr[14:0]), 21);
     ram_enable = cpu_addr[15:13] == 3;
     ram_write = 1;
@@ -938,6 +987,7 @@ component board_gxrom {
   in ppu_din: u8;
   in ppu_read: u1;
   in ppu_write: u1;
+  in audio_in: u18;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
@@ -950,10 +1000,12 @@ component board_gxrom {
   out reg_value: u8;
   out ppu_own: u1;
   out ppu_value: u8;
+  out audio_out: u18;
 
   reg bank: u8;
 
   comb {
+    audio_out = audio_in;
     prg_offset = zext(cat(bank[5:4], cpu_addr[14:0]), 21);
     ram_enable = cpu_addr[15:13] == 3;
     ram_write = 1;
@@ -1007,6 +1059,8 @@ component board_gxrom {
 //   Extended attributes (ExRAM mode 1): the background tile whose nametable byte is at offset n of a nametable takes
 //         its palette from ExRAM[n] bits 7..6 and its pattern from the 4 KiB CHR bank whose bits 5..0 are ExRAM[n]
 //         bits 5..0 and bits 7..6 are $5130 bits 1..0. Sprites are banked as usual.
+//   $5000..$5015 the MMC5's sound (mmc5_sound): it drives the cartridge's sound line, which the Famicom plays and
+//         the NES-001 does not have.
 // Lines: the PPU reads the same nametable address three times at the end of each line it renders (the two dummy
 // reads of dots 337..340 and the first read of the next line). The read after those three detects a line: the
 // first one sets "in a frame" and the line counter to 0; each later one adds 1 to the counter and, if the counter
@@ -1019,13 +1073,11 @@ component board_gxrom {
 // line, then the dummy reads.
 // Sources: the NESdev wiki pages "MMC5" and "ExROM". Where the page does not settle a detail, this description
 // chooses: the read that detects a line is the one after the three identical reads (the page's prose; its
-// pseudo-code acts on the third), the split's columns are the
-// tiles that the reads give (column = tile number), the split's line counts from $5201 at the first line, and goes
-// from 239 to 0; ExRAM writes out of a frame in modes 0 and 1 store 0. $5100 powers on as 3 and $5117 as $FF; the
-// other registers power on at 0.
-// Not described: the MMC5's sound ($5000..$5015, which the NES-001 does not connect to its audio output), the
-// MMC5A's registers ($5207..$5209, $5800..$5BFF), the abnormal M2 flag ($5204 bit 0), a 241st line, the split's
-// behaviour on CL boards (fine Y not taken from $5201), and the snoop of $2000 at its mirrors.
+// pseudo-code acts on the third), the split's columns are the tiles that the reads give (column = tile number), the
+// split's line counts from $5201 at the first line, and goes from 239 to 0; ExRAM writes out of a frame in modes 0
+// and 1 store 0. $5100 powers on as 3 and $5117 as $FF; the other registers power on at 0.
+// Not described: the MMC5A's registers ($5207..$5209, $5800..$5BFF), the abnormal M2 flag ($5204 bit 0), a 241st
+// line, the split's behaviour on CL boards (fine Y not taken from $5201), and the snoop of $2000 at its mirrors.
 component board_exrom {
   in selected: u1;
   in vertical: u1;
@@ -1038,6 +1090,7 @@ component board_exrom {
   in ppu_din: u8;
   in ppu_read: u1;
   in ppu_write: u1;
+  in audio_in: u18;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
@@ -1050,6 +1103,7 @@ component board_exrom {
   out reg_value: u8;
   out ppu_own: u1;
   out ppu_value: u8;
+  out audio_out: u18;
 
   reg prg_mode: u2 = 3;
   reg chr_mode: u2;
@@ -1079,6 +1133,7 @@ component board_exrom {
   reg factor_a: u8;
   reg factor_b: u8;
   mem exram: u8[1024];
+  inst sound: mmc5_sound;
 
   reg last_addr: u14; // the address of the last PPU read
   reg last_valid: u1; // 0: last_addr is forgotten (after the PPU stops reading, and after a read of the NMI vector)
@@ -1258,11 +1313,14 @@ component board_exrom {
   }
 
   fn register_drive() -> u1 {
-    return cpu_addr == 0x5204 || cpu_addr == 0x5205 || cpu_addr == 0x5206 || (cpu_addr[15:10] == 0x17 && ex_mode[1] == 1);
+    return sound.drive == 1 || cpu_addr == 0x5204 || cpu_addr == 0x5205 || cpu_addr == 0x5206 || (cpu_addr[15:10] == 0x17 && ex_mode[1] == 1);
   }
 
   fn register_value() -> u8 {
     let product: u16 = zext(factor_a, 16) * zext(factor_b, 16);
+    if sound.drive == 1 {
+      return sound.value;
+    }
     match cpu_addr {
       0x5204 => { return cat(pending, in_frame, 6'b000000); }
       0x5205 => { return product[7:0]; }
@@ -1272,6 +1330,7 @@ component board_exrom {
   }
 
   comb {
+    audio_out = audio_in - zext(sound.level, 18);
     let i: u8 = fetch_now();
     let rom: u1 = e_window() == 1 || window()[7] == 1;
     let bank: u3 = ram_bank();
@@ -1284,7 +1343,13 @@ component board_exrom {
     ciram_a10 = nt_source()[0];
     ppu_own = nametable_own(i);
     ppu_value = nametable_value(i);
-    irq = pending & irq_enable;
+    irq = (pending & irq_enable) | sound.irq;
+    sound.active = selected;
+    sound.cpu_addr = cpu_addr;
+    sound.cpu_din = cpu_din;
+    sound.cpu_write = cpu_write;
+    sound.cpu_read = cpu_read;
+    sound.cpu_end = cpu_end;
     reg_drive = register_drive();
     reg_value = register_value();
   }
@@ -1378,5 +1443,189 @@ component board_exrom {
         exram[ppu_addr[9:0]] = ppu_din;
       }
     }
+  }
+}
+
+// The MMC5's sound: two pulse channels and a PCM channel, which it mixes and drives, inverted, on the cartridge's
+// sound line (the cartridge's audio_out is its audio_in less `level`).
+//   $5000 / $5004 (pulse 1 / 2) bits 7..6 the duty, bit 5 1: the length counter halts and the envelope loops, bit 4
+//         1: constant volume, bits 3..0 the volume, or the envelope's period. $5001 / $5005 nothing (no sweep).
+//         $5002 / $5006 bits 7..0 and $5003 / $5007 bits 2..0 the timer period; a write to $5003 / $5007 also loads
+//         the length counter from bits 7..3 (if the channel is enabled), restarts the duty sequence and restarts the
+//         envelope.
+//   $5015: a write enables the pulse channels (bit 0 pulse 1, bit 1 pulse 2); a disabled channel's length counter is
+//         cleared. A read gives bit c 1 while pulse c + 1's length counter is not 0, and 0 in bits 7..2.
+//   $5010: a write sets the PCM interrupt's enable (bit 7) and the PCM mode (bit 0; 0: write mode). A read gives bit 7
+//         the PCM interrupt flag, and 0 in bits 6..0 (bit 0 0: the letterless MMC5, not the MMC5A), and clears the
+//         flag.
+//   $5011 in write mode: a write of a value other than 0 sets the PCM output to it; a write of 0 sets the PCM
+//         interrupt flag instead. In read mode writes do nothing.
+//   /IRQ is low while the PCM interrupt flag and its enable are both 1.
+// The pulse channels are the 2A03's (apu.ugm) without the sweep unit: the timer counts every other processor cycle,
+// and a period below 8 does not silence the channel. The envelopes and length counters are clocked together every
+// 7424 processor cycles (about 240 times a second) by the MMC5's own divider, not by the 2A03's frame counter.
+// The level: as the 2A03's linear mixer approximation gives its own pulse and DMC channels, 0.00752 for each step of
+// each pulse channel's output and 0.00335 for each step of the PCM output, times 65535, rounded down.
+// Sources: the NESdev wiki pages "MMC5 audio", "APU Pulse", "APU Envelope", "APU Length Counter" and "APU Mixer".
+// Where the page does not settle a detail, this description chooses: the divider's period is the 7424 cycles that the
+// page estimates from the die (it notes that a bench test has not confirmed it), the length counters are clocked
+// with the envelopes, $5015's bits 7..2 read 0, and the PCM output powers on at 0.
+// Not described: the PCM read mode's samples (a read of $8000..$BFFF that sets the output), the reset detection of
+// $5010, and the MMC5A.
+component mmc5_sound {
+  in active: u1;    // the board is the one selected; only then does the sound change its state
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_write: u1; // 1: a processor write ends in this tick
+  in cpu_read: u1;  // 1: a processor read ends in this tick
+  in cpu_end: u1;   // 1: a processor cycle ends in this tick
+  out drive: u1;    // 1: a processor read at cpu_addr reads one of the sound's registers
+  out value: u8;
+  out irq: u1;
+  out level: u17;   // the mixed output, in units of the 2A03 mixer's output (apu.ugm: 65535 is 1.0)
+
+  // Length counter loads, indexed by bits 7..3 of $5003 and $5007 (the 2A03's table).
+  const LENGTH: u8[32] = [
+    10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
+    12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30,
+  ];
+  // The pulse waveforms, indexed by cat(duty, sequencer step). The step counts down: 0, 7, 6, .. 1.
+  const DUTY: u1[32] = [
+    0, 1, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 0, 0, 0,
+    1, 0, 0, 1, 1, 1, 1, 1,
+  ];
+  const DIVIDER: u13 = 7424;
+
+  mem control: u8[2];   // $5000, $5004
+  mem period: u11[2];
+  mem timer: u11[2];
+  mem step: u3[2];
+  mem length: u8[2];
+  mem env_start: u1[2];
+  mem env_divider: u4[2];
+  mem env_decay: u4[2];
+  reg enabled: u2;
+  reg odd: u1;          // the next processor cycle is the second of a timer clock's two
+  reg divider: u13;     // processor cycles since the last envelope and length counter clock
+  reg pcm: u8;
+  reg pcm_read_mode: u1;
+  reg pcm_irq_enable: u1;
+  reg pcm_flag: u1;
+
+  fn output(c: u1) -> u4 {
+    let k: u8 = control[c];
+    if length[c] == 0 || DUTY[cat(k[7:6], step[c])] == 0 {
+      return 0;
+    }
+    return k[4] == 1 ? k[3:0] : env_decay[c];
+  }
+
+  fn mixed() -> u17 {
+    let pulses: u40 = zext(output(0), 40) + zext(output(1), 40);
+    return ((pulses * 65535 * 752 + zext(pcm, 40) * 65535 * 335) / 100000)[16:0];
+  }
+
+  proc clock_units() {
+    for c: u1 in 0..2 {
+      let k: u8 = control[c];
+      if env_start[c] == 1 {
+        env_start[c] = 0;
+        env_decay[c] = 15;
+        env_divider[c] = k[3:0];
+      } else if env_divider[c] == 0 {
+        env_divider[c] = k[3:0];
+        if env_decay[c] != 0 {
+          env_decay[c] = env_decay[c] - 1;
+        } else if k[5] == 1 {
+          env_decay[c] = 15;
+        }
+      } else {
+        env_divider[c] = env_divider[c] - 1;
+      }
+      if length[c] != 0 && k[5] == 0 {
+        length[c] = length[c] - 1;
+      }
+    }
+  }
+
+  proc write_register() {
+    if cpu_addr[15:4] == 0x500 && cpu_addr[3] == 0 {
+      let c: u1 = cpu_addr[2];
+      match cpu_addr[1:0] {
+        0 => { control[c] = cpu_din; }
+        2 => { period[c][7:0] = cpu_din; }
+        3 => {
+          period[c][10:8] = cpu_din[2:0];
+          if ((enabled >> c) & 1) == 1 {
+            length[c] = LENGTH[cpu_din[7:3]];
+          }
+          step[c] = 0;
+          env_start[c] = 1;
+        }
+        _ => {}
+      }
+    }
+    match cpu_addr {
+      0x5010 => {
+        pcm_irq_enable = cpu_din[7];
+        pcm_read_mode = cpu_din[0];
+      }
+      0x5011 => {
+        if pcm_read_mode == 0 {
+          if cpu_din == 0 {
+            pcm_flag = 1;
+          } else {
+            pcm = cpu_din;
+          }
+        }
+      }
+      0x5015 => {
+        enabled = cpu_din[1:0];
+        for c: u1 in 0..2 {
+          if ((cpu_din >> c) & 1) == 0 {
+            length[c] = 0;
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  comb {
+    drive = cpu_addr == 0x5010 || cpu_addr == 0x5015;
+    value = cpu_addr == 0x5010 ? cat(pcm_flag, 7'b0000000) : cat(6'b000000, length[1] != 0, length[0] != 0);
+    irq = pcm_flag & pcm_irq_enable;
+    level = mixed();
+  }
+
+  tick {
+    if active == 0 || cpu_end == 0 {
+      return;
+    }
+    if cpu_write == 1 {
+      write_register();
+    }
+    if cpu_read == 1 && cpu_addr == 0x5010 {
+      pcm_flag = 0;
+    }
+    if divider == DIVIDER - 1 {
+      divider = 0;
+      clock_units();
+    } else {
+      divider = divider + 1;
+    }
+    if odd == 1 {
+      for c: u1 in 0..2 {
+        if timer[c] == 0 {
+          timer[c] = period[c];
+          step[c] = step[c] - 1;
+        } else {
+          timer[c] = timer[c] - 1;
+        }
+      }
+    }
+    odd = !odd;
   }
 }
