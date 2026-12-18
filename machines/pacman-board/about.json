@@ -1,0 +1,70 @@
+{
+  "machine": "pacman-board",
+  "name": "Namco Pac-Man board",
+  "summary": "Namco’s arcade board of 1980 for Pac-Man, which Midway built under licence: a Z80, a tile layer and eight sprites on a monitor turned on its side, and Namco’s waveform sound. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "Pac-Man",
+    "Ms. Pac-Man",
+    "Pac-Man Plus",
+    "Eyes",
+    "Ponpoko",
+    "Crush Roller"
+  ],
+  "parts": {
+    "pacman": {
+      "name": "Pac-Man board",
+      "about": "The processor, the program ROM, tile and colour RAM, the work RAM, the tile and sprite video, the colour PROMs, the sound generator and its waveform PROM, the inputs and DIP switches.",
+      "members": {
+        "cpu": "Processor (Z80)",
+        "wsg": "Sound generator",
+        "maincpu": "Program ROM",
+        "gfx1": "Tile and sprite ROM",
+        "proms": "Colour PROMs",
+        "namco": "Waveform PROM",
+        "ram": "Work memory"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's pacman.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/pacman/pacman.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria,Stephane Humbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's pacman_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/pacman/pacman_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's pacman.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/pacman/pacman.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 74259.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/74259.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:AJR",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's resnet.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/video/resnet.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "machine": "pacman-board",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-pacman",
+      "subject": "pacman",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 7 runs of checks/pacman-mame.ts, UGM's own programs and graphics run from power-on as the set's files, give exactly what MAME's own Pac-Man driver gives for them: every frame's picture as the monitor shows it, the 4 KiB at 4000-4FFF after the last frame, and every sound sample at 192 kHz. The runs cover the tile layer with random tiles and colours, flipped and not, the eight sprites at random places, numbers, colours and flips, the sound generator's 31 registers written at random with random waveform PROMs, the memory map's mirrors and the empty range, and the inputs, read each frame as they change, and the DIP switches at their factory settings. The programs change the video state only in the vertical blank, never turn the sound off, and write the sound generator only away from a sample's time, where MAME's way of drawing and its sound's timing differ from the board's. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's Pac-Man driver (src/mame/pacman/pacman.cpp), built by test/mame.ts with only that source file's drivers and run as the set pacman",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/pacman/pacman.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's pacman.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/pacman/pacman.cpp"
+        }
+      },
+      "check": "pacman-mame",
+      "expect": {
+        "unit": "run",
+        "total": 7,
+        "passing": 7
+      }
+    },
+    {
+      "id": "z80-runs-zexall-sms",
+      "subject": "z80",
+      "statement": "Its processor runs ZEXALL-SMS 0.20 in full: the description takes the component z80 from a source whose SHA-256 is that of the source from which machines/master-system takes it (checks/shared-component.ts), and on that source the Master System's claim zexall-sms-passes states that every one of the 79 tests of ZEXALL-SMS 0.20 prints \"OK\": the CRC of the processor's results over each test's states equals the CRC that the suite's author recorded on a Master System. ZEXALL-SMS's README states where those CRCs come from: \"Then I ran it on a real SMS and noted the results.\"",
+      "evidence": "corpus",
+      "source": {
+        "name": "ZEXALL-SMS (the Z80 instruction exerciser for the Sega Master System)",
+        "url": "https://github.com/maxim-zhao/zexall-sms/releases/download/v0.20/ZEXALL-SMS-0.20.zip",
+        "revision": "v0.20",
+        "licence": "GPL-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/maxim-zhao/zexall-sms/blob/d1df7e1c79377f81e6396119d64b6ce06d08325b/README.md"
+        }
+      },
+      "check": "pacman-board-z80-of-master-system",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "pacman",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), pacman runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that pacman uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs pacman). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "pacman-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

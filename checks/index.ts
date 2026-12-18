@@ -50,6 +50,7 @@ import { mos6532Mame } from './mos6532-mame.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 import { sn76489Mame } from './sn76489-mame.ts';
+import { pacmanMame } from './pacman-mame.ts';
 import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
@@ -124,6 +125,7 @@ export const CHECKS: Check[] = [
   masterSystemZexall, masterSystemWiring,
   msxWiring, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
   sg1000Wiring, sharedComponentCheck('sg1000-z80-of-master-system', 'sg1000', 'master-system', 'z80'),
+  pacmanMame, sharedComponentCheck('pacman-board-z80-of-master-system', 'pacman-board', 'master-system', 'z80'),
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
