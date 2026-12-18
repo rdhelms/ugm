@@ -2,6 +2,7 @@
 
 import type { Check } from '../src/evidence.ts';
 import { MACHINE_TIERS } from './tiers.ts';
+import { wdc65816SingleStep } from './wdc65816-singlesteptests.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
 import { mos6502IsaSingleStep, mos6502SingleStep, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
@@ -106,6 +107,7 @@ export const CHECKS: Check[] = [
   z80SingleStep, z80Interrupts,
   sharedComponentCheck('z80-z80-of-zx48', 'z80', 'zx48', 'z80'),
   m68000SingleStep,
+  wdc65816SingleStep,
   sm83SingleStep,
   sharedComponentCheck('sm83-sm83-of-dmg', 'sm83', 'dmg', 'sm83'),
   dmgMooneye, dmgAcid2, dmgBlargg, dmgAge, dmgMealybug, dmgSameSuite, dmgGbmicrotest, dmgHacktix, dmgRtc3test,
