@@ -359,12 +359,14 @@ export function rootValues(root: string): Record<string, number> {
   return Object.fromEntries(parseRoot(root).params.map(([k, v]) => [k, Number(v)]));
 }
 
-// The setup that opens `root`: the first that lists its component and offers, for each of the setup's parameters that
-// `root` gives a value, that value among the parameter's choices.
-export function setupOfRoot(setups: Setups, root: string): Setup | null {
+// The setup that opens `root`, of those that list its component and offer, for each of the setup's parameters that
+// `root` gives a value, that value among the parameter's choices: the one named `chosen` when it is one of them, else
+// the first.
+export function setupOfRoot(setups: Setups, root: string, chosen: string | null = null): Setup | null {
   const { name, params } = parseRoot(root);
   const offers = (x: Setup) => params.every(([k, v]) => !(k in x.parameters) || x.parameters[k].choices.some((c) => BigInt(c[1]) === v));
-  return setups.setups.find((x) => x.roots.includes(name) && offers(x)) ?? null;
+  const fits = setups.setups.filter((x) => x.roots.includes(name) && offers(x));
+  return fits.find((x) => x.name === chosen) ?? fits[0] ?? null;
 }
 
 // The root that a setup's root_by chooses for the given file: the root of the first rule whose conditions it meets, or
