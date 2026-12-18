@@ -51,7 +51,8 @@
          description's `host keyboard`. -->
     <input id="type" class="type" aria-label="Type to the machine" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
     <section class="bar" aria-label="Run controls">
-      <div class="group" role="group" aria-label="Run or pause">
+      <div class="group" role="group" aria-label="Go back, run or pause">
+        <button id="back" class="tool" title="Back: hold to go back in time"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6L1.5 8zM14.5 3.2v9.6L8 8z"/></svg><span>Back</span></button>
         <button id="run" class="tool" aria-pressed="false" title="Run"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z"/></svg><span>Run</span></button>
         <button id="pause" class="tool" aria-pressed="false" title="Pause"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3h3v10H4zM9 3h3v10H9z"/></svg><span>Pause</span></button>
       </div>
@@ -59,12 +60,6 @@
         <label class="field compact"><span>Speed</span> <select id="speed" aria-label="Speed">
           <option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option>
           <option value="2">2×</option><option value="4">4×</option><option value="max">fastest</option>
-        </select></label>
-      </div>
-      <div class="group" role="group" aria-label="Rewind and run-ahead">
-        <button id="back" class="tool" title="Back: hold to go back in time"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6L1.5 8zM14.5 3.2v9.6L8 8z"/></svg><span>Back</span></button>
-        <label class="field compact" title="Show what the machine shows this many frames later, with the inputs as they are, so that it answers sooner"><span>Run-ahead</span> <select id="run-ahead" aria-label="Run-ahead">
-          <option value="0" selected>no run-ahead</option><option value="1">1 frame ahead</option><option value="2">2 frames ahead</option><option value="3">3 frames ahead</option><option value="4">4 frames ahead</option>
         </select></label>
       </div>
       <div class="group" role="group" aria-label="Machine">
@@ -225,6 +220,8 @@
       </p>
       <p class="row"><label class="field">Going back keeps <select id="rewind-budget">
         <option value="0">nothing</option><option value="16">16 MiB</option><option value="64" selected>64 MiB</option><option value="256">256 MiB</option><option value="1024">1 GiB</option>
+      </select></label> <label class="field" title="Show what the machine shows this many frames later, with the inputs as they are, so that it answers sooner">Run-ahead <select id="run-ahead">
+        <option value="0" selected>no run-ahead</option><option value="1">1 frame ahead</option><option value="2">2 frames ahead</option><option value="3">3 frames ahead</option><option value="4">4 frames ahead</option>
       </select></label> <span id="rewind-status" class="mono muted" aria-live="off"></span></p>
       <p id="state-head" class="mono"></p>
       <p class="row"><button id="save-inputs" class="button small">Save the inputs</button> <label class="button small">Replay inputs…<input id="replay-inputs" type="file" accept=".json,application/json"></label> <span class="muted">the files loaded, by their SHA-256, and every input, each at the tick it took effect, from the state this run started in; a replay starts this run again with them and says whether the machine reaches the state they ended in</span></p>
