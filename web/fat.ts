@@ -321,7 +321,7 @@ export const blank720k = (): Uint8Array => blankFloppy(737280);
 
 // The hard disks of the machines that UGM describes, by their size in bytes: cylinders, heads, sectors per track.
 const HARD_DISKS: Record<number, [number, number, number]> = {
-  21411840: [615, 4, 17], // the ATA disk of the IBM PC XT's ATA card (machines/ibmpc)
+  21411840: [615, 4, 17], // the ATA disk of the IBM PC XT's ATA card (machines/ibmpc) and of the PC AT's IDE card (machines/dos-pc)
 };
 
 // The code of the master boot record of a blank hard disk: the disk holds no system, so it starts the one in drive A.
@@ -335,6 +335,42 @@ export const BOOT_DRIVE_A = [
   0x01, 0x00, 0x31, 0xD2, 0xCD, 0x13, 0x73, 0x09, 0x31, 0xC0, 0xCD, 0x13, 0x4D, 0x75, 0xEA, 0xCD, 0x18, 0xEA, 0x00, 0x7C,
   0x00, 0x00,
 ];
+
+// The code of the master boot record of a hard disk whose volume holds a system (withBootSector): run at 0:7C00h, it
+// moves itself to 0:0600h, finds the active entry of the partition table, reads that partition's first sector to
+// 0:7C00h through INT 13h by the entry's CHS address and runs it with DL = 80h, as a BIOS starts a hard disk's system;
+// with no active entry, or a read that fails, it calls INT 18h. Its source is in test/fat.test.ts, written with the
+// assembler of checks/asm86.ts, which makes these bytes.
+export const BOOT_ACTIVE = [
+  0xFA, 0x31, 0xC0, 0x8E, 0xD0, 0xBC, 0x00, 0x7C, 0x8E, 0xD8, 0x8E, 0xC0, 0xFB, 0xFC, 0xBE, 0x00, 0x7C, 0xBF, 0x00, 0x06,
+  0xB9, 0x00, 0x01, 0xF3, 0xA5, 0xEA, 0x1E, 0x06, 0x00, 0x00, 0xBE, 0xBE, 0x07, 0xB9, 0x04, 0x00, 0x80, 0x3C, 0x80, 0x74,
+  0x07, 0x83, 0xC6, 0x10, 0xE2, 0xF6, 0xCD, 0x18, 0x8B, 0x14, 0x8B, 0x4C, 0x02, 0xB2, 0x80, 0xBB, 0x00, 0x7C, 0xB8, 0x01,
+  0x02, 0xCD, 0x13, 0x72, 0x05, 0xEA, 0x00, 0x7C, 0x00, 0x00, 0xCD, 0x18,
+];
+
+// The disk `image` with the code of `sector`, a FAT12 or FAT16 volume's boot sector that starts a system, in its
+// volume's boot sector: the sector's jump (bytes 0-2) and its code and signature (bytes 62-511), around the volume's
+// own OEM name and BIOS parameter blocks (bytes 3-61), so that the code reads this volume as its BIOS parameter block
+// gives it. On a hard disk, the master boot record's code becomes BOOT_ACTIVE, which starts the active partition's
+// boot sector. A new image. Throws when `sector` is not a boot sector of 512 bytes with the signature 55h AAh at its
+// end, or when the file system its extended BIOS parameter block names (bytes 54-61, "FAT12   " or "FAT16   ") is not
+// the volume's.
+export function withBootSector(image: Uint8Array, sector: Uint8Array): Uint8Array {
+  if (sector.length !== 512 || sector[510] !== 0x55 || sector[511] !== 0xAA) throw new Error('the boot sector is not 512 bytes ending in 55h AAh');
+  const v = layout(image);
+  const kind = (s: Uint8Array) => String.fromCharCode(...s.subarray(54, 62));
+  const needed = v.fat16 ? 'FAT16   ' : 'FAT12   ';
+  if (kind(sector) !== needed) throw new Error(`the boot sector's code is for "${kind(sector).trim()}", and the volume is ${needed.trim()}`);
+  const img = image.slice();
+  const at = volumeStart(img);
+  img.set(sector.subarray(0, 3), at);
+  img.set(sector.subarray(62, 512), at + 62);
+  if (at > 0) {
+    img.fill(0, 0, 446);
+    img.set(BOOT_ACTIVE, 0);
+  }
+  return img;
+}
 
 // The sectors per cluster of a FAT16 volume of `sectors` sectors, from the table of Microsoft's FAT specification
 // (DskTableFAT16), which is what DOS's FORMAT gives; 0 below 8401 sectors, where a volume is FAT12.

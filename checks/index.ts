@@ -51,6 +51,7 @@ import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
 import { dosPcRombiosPost, dosPcRombiosPost486, i8042Rombios } from './dos-pc-rombios.ts';
 import { dosPcFreedos, dosPcFreedos486 } from './dos-pc-freedos.ts';
+import { dosPcSetupMemory } from './dos-pc-setup.ts';
 import { dosPcCwsdpmi, dosPcCwsdpmi486 } from './dos-pc-cwsdpmi.ts';
 import { dosPcDjgpp, dosPcDjgpp486 } from './dos-pc-djgpp.ts';
 import { i486Host } from './i486-host.ts';
@@ -138,6 +139,7 @@ export const CHECKS: Check[] = [
   dosPcFreedos486,
   dosPcCwsdpmi486,
   dosPcDjgpp486,
+  dosPcSetupMemory,
   i486Host,
   ...DOS_PROGRAM_CHECKS,
   vbeCheck,

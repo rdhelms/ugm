@@ -1,11 +1,12 @@
 // Checks of the FAT disk images of web/fat.ts: files written to a blank disk read back as written, a file written
 // again replaces the old one without leaking its clusters, subdirectories grow as files go in, and a hard disk's
-// partition holds a FAT16 file system.
+// partition holds a FAT16 file system, which a system's boot sector can be put on.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { allFiles, blank720k, blankDisk, blankFloppy, blankHardDisk, BOOT_DRIVE_A, bpbOf, readFile, rootFiles, volumeStart, writeFile, writeFiles } from '../web/fat.ts';
-import { Asm } from '../checks/asm86.ts';
+import { allFiles, blank720k, blankDisk, blankFloppy, blankHardDisk, BOOT_ACTIVE, BOOT_DRIVE_A, bpbOf, readFile, rootFiles, volumeStart, withBootSector, writeFile, writeFiles } from '../web/fat.ts';
+import { Asm, mem } from '../checks/asm86.ts';
+import { masterBootRecord } from '../checks/dos-pc-freedos.ts';
 
 test('a blank 720 KB disk takes files in its root directory, which read back as written', () => {
   let img = blank720k();
@@ -102,4 +103,51 @@ test('a hard disk\'s FAT16 volume takes more files than a FAT12 volume can count
   assert.throws(() => writeFile(img, 'HUGE.BIN', new Uint8Array(21_000_000)), /no room for HUGE\.BIN/);
   img = writeFile(img, 'HUGE.BIN', new Uint8Array(21_000_000 - 5000 * 2048 - 2048 * 8));
   assert.equal(readFile(img, 'GAME/RESOURCE.001')!.length, 10);
+});
+
+// The source of BOOT_ACTIVE, the code of the master boot record of a hard disk whose volume holds a system.
+function bootActive(): Uint8Array {
+  const a = new Asm(0x600); // run at 0:7C00h, it moves itself to 0:0600h
+  a.cli().xor('ax', 'ax').mov('ss', 'ax').mov('sp', 0x7C00).mov('ds', 'ax').mov('es', 'ax').sti().cld();
+  a.mov('si', 0x7C00).mov('di', 0x0600).mov('cx', 256).rep().movsw();
+  a.db(0xEA).dwLabel('moved').dw(0); // jmp 0000:moved
+  a.label('moved').mov('si', 0x7BE).mov('cx', 4); // the partition table, four entries
+  a.label('find').cmp(mem('si', 0, null, 1), 0x80).j('je', 'found').add('si', 16).j('loop', 'find').int(0x18); // no active entry
+  // The entry's CHS address of its first sector, read to 0:7C00h from drive 80h.
+  a.label('found').mov('dx', mem('si', 0)).mov('cx', mem('si', 2)).mov('dl', 0x80).mov('bx', 0x7C00).mov('ax', 0x0201).int(0x13);
+  a.j('jc', 'fail').db(0xEA).dw(0x7C00).dw(0); // jmp 0000:7C00h, with DL = 80h
+  a.label('fail').int(0x18);
+  return a.build();
+}
+
+test('a system\'s boot sector put on a blank hard disk keeps the volume\'s parameters, and its master boot record starts the active partition', () => {
+  assert.deepEqual(Uint8Array.from(BOOT_ACTIVE), bootActive());
+  // The same code as the master boot record of checks/dos-pc-freedos.ts, with which FreeDOS boots on the PC AT.
+  assert.deepEqual(Uint8Array.from(BOOT_ACTIVE), masterBootRecord().subarray(0, BOOT_ACTIVE.length));
+  const blank = blankHardDisk(21411840);
+  const at = 17 * 512;
+  const sector = new Uint8Array(512);
+  sector.set([0xEB, 0x3C, 0x90, ...'SYSTEM  '.split('').map((c) => c.charCodeAt(0))]);
+  sector.set([...'FAT16   '].map((c) => c.charCodeAt(0)), 54);
+  for (let k = 62; k < 510; k++) sector[k] = k & 255;
+  sector[510] = 0x55;
+  sector[511] = 0xAA;
+  const img = withBootSector(blank, sector);
+  assert.deepEqual([...img.subarray(0, BOOT_ACTIVE.length)], BOOT_ACTIVE);
+  assert.deepEqual([...img.subarray(BOOT_ACTIVE.length, 446)], new Array(446 - BOOT_ACTIVE.length).fill(0));
+  assert.deepEqual(img.subarray(446, 512), blank.subarray(446, 512)); // the partition table and signature
+  assert.deepEqual(img.subarray(at, at + 3), sector.subarray(0, 3));
+  assert.deepEqual(img.subarray(at + 3, at + 62), blank.subarray(at + 3, at + 62)); // the OEM name and parameters
+  assert.deepEqual(img.subarray(at + 62, at + 512), sector.subarray(62));
+  assert.deepEqual(img.subarray(at + 512), blank.subarray(at + 512));
+  assert.deepEqual(readFile(writeFile(img, 'KERNEL.SYS', Uint8Array.of(1, 2)), 'KERNEL.SYS'), Uint8Array.of(1, 2));
+  const fat12 = sector.slice();
+  fat12.set([...'FAT12   '].map((c) => c.charCodeAt(0)), 54);
+  assert.throws(() => withBootSector(blank, fat12), /for "FAT12", and the volume is FAT16/);
+  assert.throws(() => withBootSector(blank, sector.subarray(0, 511)), /not 512 bytes/);
+  // A floppy disk has no master boot record: only its boot sector takes the code.
+  const floppy = blank720k();
+  const f = withBootSector(floppy, fat12);
+  assert.deepEqual(f.subarray(3, 62), floppy.subarray(3, 62));
+  assert.deepEqual(f.subarray(62, 512), fat12.subarray(62));
 });

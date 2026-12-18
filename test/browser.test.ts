@@ -18,7 +18,8 @@ import { nrom, picture } from './nes-programs.ts';
 import { descriptionOf, fingerprint, parseMod, Session, sha256, snapshot, type Recording } from '../src/index.ts';
 import { replayRecording } from '../web/replay.ts';
 import { compiled } from '../src/compile.ts';
-import { makeStorages, type FolderFile } from '../web/setup.ts';
+import { makeStorages, zipFolder, type FolderFile } from '../web/setup.ts';
+import { unzip as unzipEntries, zip } from '../web/zip.ts';
 import { defaultBindings } from '../web/controls.ts';
 import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
@@ -1800,6 +1801,42 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     const again = await openApp(context, '?machine=ibmpc');
     assert.equal(await again.isVisible('#needs'), false);
     assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
+    await context.close();
+  });
+
+  // The PC with an 80486DX (machines/dos-pc), which opens set up to play: the person opens a .zip of a game's files in
+  // place of a folder, and the page makes drive C from them, bootable by the FreeDOS that UGM serves, as Node makes it
+  // from the same files (makeStorages, zipFolder).
+  test('the DOS PC opens set up to play, takes a .zip of a game\'s files as its folder, and runs as it runs in Node', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=dos-pc');
+    assert.equal(await page.inputValue('#setup-choice'), 'A DOS game');
+    const setups = machines().find((m) => m.name === 'dos-pc')!.setups!;
+    const setup = setups.setups[0];
+    for (const id of ['rombios', 'freedos_boot', 'freedos_kernel', 'freecom', 'jemmex']) await page.waitForSelector(`#setup li[data-served="${id}"][data-kept="true"]`, { state: 'attached' });
+    const files = toneFolder();
+    const archive = zip(files.map((f) => ({ name: `TONE/${f.path}`, bytes: f.bytes })));
+    const path = join(scratch, 'tone.zip');
+    writeFileSync(path, archive);
+    await page.setInputFiles('input[data-setup-zip]', path);
+    await page.waitForFunction(() => document.getElementById('setup-folder')!.textContent!.startsWith('TONE: '));
+    assert.match((await page.textContent('#setup-folder'))!, /^TONE: 2 files; left out, as DOS cannot name them: Read me first\.txt\.$/);
+    await page.fill('#setup-command', 'TONE');
+    await pause(page);
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#setup-start');
+    await ready(page);
+    assert.equal(await tickOf(page), 0);
+    const ticks = 2_000_000;
+    await step(page, ticks);
+    const { hash } = await stateAt(page, ticks);
+    const s = new Session(machineDesign(setup.roots[0], 'dos-pc'), compiled);
+    const { folder, files: unzipped } = zipFolder('tone.zip', (await unzipEntries(archive)).files);
+    assert.equal(folder, 'TONE');
+    const made = await makeStorages(setups, setup, () => null, async (id) => servedMedium(setups, id), unzipped, 'TONE', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+    for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+    s.run(ticks);
+    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
     await context.close();
   });
 

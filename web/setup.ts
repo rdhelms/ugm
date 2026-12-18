@@ -27,7 +27,9 @@
 //             work the disk's boot sector is); every file of the disk is held by exactly one part. A medium that is
 //             not a FAT disk has one part, with neither. A pinned file: `path` (where the site serves it, from the
 //             medium's own directory), `from` (an upstream id), `steps` (each making one file of the one before
-//             it: {"zip": an entry's name} or {"iso": a path on an ISO 9660 image}, the file it holds; {"option_rom":
+//             it: {"zip": an entry's name}, {"iso": a path on an ISO 9660 image} or {"fat": a path on a FAT disk image,
+//             with "/" between names}, the file it holds; {"range": [offset, length]}, the `length` bytes of the file
+//             from byte `offset`; {"option_rom":
 //             N}, the file completed as a PC option ROM of N bytes (optionRom), a change to the work that the part's
 //             notice states; none for the upstream file itself), `bytes` and `sha256` (the file, exactly)
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
@@ -56,7 +58,10 @@
 //                       are listed as left out. Of a setup's storages with `folder`, the folder goes to the first, in
 //                       the order of `storages`, whose disk holds it; the others are not made
 //             and optionally `with` (another storage of the setup: this one is made only when that one is, such as
-//             the option ROM that drives a disk), `write`: text files written onto the content's FAT file
+//             the option ROM that drives a disk), `boot` (with `folder`: a served medium, a FAT12 or FAT16 volume's
+//             boot sector that starts a system, whose code the disk's volume takes, fat.ts withBootSector, so that
+//             the machine starts the system from this disk; the system's own files are written with `write_served`),
+//             `write`: text files written onto the content's FAT file
 //             system, by path; "{command}" in a text stands for the command the person gives ("" when none), and
 //             "{folder}" for the `folder` of the storage that the folder goes to; and `write_served`: files written
 //             onto it, by path, each a served medium's id: that medium's bytes, as UGM serves it.
@@ -69,7 +74,7 @@
 //             opcodes followed by an address whose bits under `mask` lie from `from` to `to`), and `uniform`
 //             ({"every": n, "first": k}: in each n-byte block of the file, the first k bytes are all one value).
 
-import { allFiles, blankDisk, isDosName, writeFiles } from './fat.ts';
+import { allFiles, blankDisk, isDosName, withBootSector, writeFiles } from './fat.ts';
 import { unzip } from './zip.ts';
 import { sha256 } from '../src/sha256.ts';
 import { formatRoot, parseRoot } from '../src/elaborate.ts';
@@ -77,14 +82,14 @@ import { formatRoot, parseRoot } from '../src/elaborate.ts';
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
 export type Upstream = { url: string; bytes: number; sha256: string };
-export type Step = { zip: string } | { iso: string } | { option_rom: number };
+export type Step = { zip: string } | { iso: string } | { fat: string } | { range: [number, number] } | { option_rom: number };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
 // that holds its bytes, for the page (servedModule).
 export type Served = { name: string; about: string; file: Pinned; parts: Part[]; dir: string; module: string };
 export type Into = { made: string; at: number; lengthAt: number; lengthBytes: number };
-export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; into: Into | null; entry: string | null; folder: string | null; with: string | null; write: Record<string, string>; writeServed: Record<string, string> };
+export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; into: Into | null; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeServed: Record<string, string> };
 export type RootRule = { root: string; bytes: number[] | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
 export type Parameter = { label: string; choices: [string, number][] };
@@ -92,16 +97,20 @@ export type Setups = { machine: string; files: Record<string, SetupFile>; upstre
 
 // The licences under which UGM serves third-party media, by their SPDX ids: each with its name in plain words, phrases
 // that its text holds (whitespace aside), and whether it asks that whoever passes the work on also give its complete
-// source. For the GNU GPL, UGM gives the source from the same place as the work: GPL 2.0 section 3 ("If distribution
-// of executable or object code is made by offering access to copy from a designated place, then offering equivalent
-// access to copy the source code from the same place counts as distribution of the source code"), and GPL 3.0 section
-// 6(d) ("Convey the object code by offering access from a designated place ..., and offer equivalent access to the
-// Corresponding Source in the same way through the same place").
+// source. For the GNU GPL and LGPL, UGM gives the source from the same place as the work: LGPL 2.1 section 4 ("If
+// distribution of object code is made by offering access to copy from a designated place, then offering equivalent
+// access to copy the source code from the same place satisfies the requirement to distribute the source code"), GPL
+// 2.0 section 3 ("If distribution of executable or object code is made by offering access to copy from a designated
+// place, then offering equivalent access to copy the source code from the same place counts as distribution of the
+// source code"), and GPL 3.0 section 6(d) ("Convey the object code by offering access from a designated place ...,
+// and offer equivalent access to the Corresponding Source in the same way through the same place").
 export const LICENCES: Record<string, { name: string; phrases: string[]; source: boolean }> = {
   'GPL-1.0-or-later': { name: 'the GNU General Public License, version 1 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 1, February 1989'], source: true },
   'GPL-2.0-only': { name: 'the GNU General Public License, version 2', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 2, June 1991'], source: true },
   'GPL-2.0-or-later': { name: 'the GNU General Public License, version 2 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 2, June 1991'], source: true },
   'GPL-3.0-or-later': { name: 'the GNU General Public License, version 3 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 3, 29 June 2007'], source: true },
+  'LGPL-2.1-or-later': { name: 'the GNU Lesser General Public License, version 2.1 or any later version', phrases: ['GNU LESSER GENERAL PUBLIC LICENSE', 'Version 2.1, February 1999'], source: true },
+  'Artistic-1.0': { name: 'the Artistic License (version 1.0)', phrases: ['The Artistic License', 'distribute a Standard Version of the executables and library files, together with instructions'], source: false },
   'BSD-3-Clause': { name: 'the BSD 3-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Neither the name of'], source: false },
   'BSD-2-Clause': { name: 'the BSD 2-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Redistributions in binary form must reproduce the above copyright notice'], source: false },
   'MIT': { name: 'the MIT License', phrases: ['Permission is hereby granted, free of charge', 'The above copyright notice and this permission notice shall be included'], source: false },
@@ -205,8 +214,18 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
       const steps = (Array.isArray(y.steps ?? []) ? (y.steps ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
-        const z = obj(st, `${what}: step ${i}`, ['zip', 'iso', 'option_rom']);
-        if ([z.zip, z.iso, z.option_rom].filter((x) => x !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of zip, iso and option_rom`);
+        const z = obj(st, `${what}: step ${i}`, ['zip', 'iso', 'fat', 'range', 'option_rom']);
+        if ([z.zip, z.iso, z.fat, z.range, z.option_rom].filter((x) => x !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of zip, iso, fat, range and option_rom`);
+        if (z.range !== undefined) {
+          const r = z.range;
+          if (!Array.isArray(r) || r.length !== 2 || !Number.isSafeInteger(r[0]) || r[0] < 0 || !Number.isSafeInteger(r[1]) || r[1] <= 0) fail(`${what}: step ${i}: range is not [offset, length], whole numbers, the length positive`);
+          return { range: [(r as number[])[0], (r as number[])[1]] };
+        }
+        if (z.fat !== undefined) {
+          const f = text(z.fat, `${what}: step ${i}: fat`);
+          if (!f.split('/').every(isDosName)) fail(`${what}: step ${i}: fat is not a path of DOS names`);
+          return { fat: f };
+        }
         if (z.option_rom !== undefined) {
           const n = z.option_rom;
           if (!Number.isSafeInteger(n) || (n as number) < 512 || (n as number) > 65536 || (n as number) % 512 !== 0) fail(`${what}: step ${i}: option_rom is not a whole number of 512-byte blocks, up to 64 KiB`);
@@ -256,7 +275,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const storages: Record<string, StorageSource> = {};
     for (const [name, v] of Object.entries(obj(x.storages, `setup ${i}: storages`, Object.keys(x.storages ?? {})))) {
       const at = `setup ${i}: storage ${name}`;
-      const y = obj(v, at, ['file', 'made', 'served', 'given', 'into', 'entry', 'folder', 'with', 'write', 'write_served']);
+      const y = obj(v, at, ['file', 'made', 'served', 'given', 'into', 'entry', 'folder', 'with', 'boot', 'write', 'write_served']);
       if ([y.file, y.made, y.served, y.given, y.folder].filter((z) => z !== undefined).length !== 1) fail(`${at} has not exactly one of file, made, served, given and folder`);
       if (y.given !== undefined) text(y.given, `${at}: given`);
       let into: Into | null = null;
@@ -276,6 +295,8 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (y.with === name) fail(`${at}: with names the storage itself`);
       if (y.file !== undefined && !(text(y.file, `${at}: file`) in files)) fail(`${at}: no file "${y.file}"`);
       if (y.entry !== undefined && y.file === undefined) fail(`${at}: entry without file`);
+      if (y.boot !== undefined && y.folder === undefined) fail(`${at}: boot without folder`);
+      if (y.boot !== undefined && !(text(y.boot, `${at}: boot`) in served)) fail(`${at}: no served medium "${y.boot}"`);
       const write: Record<string, string> = {};
       for (const [path, t] of Object.entries(obj(y.write ?? {}, `${at}: write`, Object.keys(y.write ?? {})))) {
         if (!path.split('/').every(isDosName)) fail(`${at}: "${path}" is not a path of DOS names`);
@@ -289,7 +310,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         if (!(text(id, `${at}: write_served ${path}`) in served)) fail(`${at}: no served medium "${id}"`);
         writeServed[path] = id as string;
       }
-      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, given: (y.given as string) ?? null, into, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, write, writeServed };
+      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, given: (y.given as string) ?? null, into, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, boot: (y.boot as string) ?? null, write, writeServed };
     }
     const command = x.command === undefined ? null : text(x.command, `setup ${i}: command`);
     const uses = Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{command}')));
@@ -415,6 +436,19 @@ export function folderFiles(folder: FolderFile[]): { kept: FolderFile[]; left: s
   };
 }
 
+// The folder that a .zip archive of a game's files stands for, from the archive's name and its entries (zip.ts
+// unzip): its files, by their paths in the archive; when every entry is in one directory at the archive's top, by
+// their paths in that directory, which names the folder, as a folder that a person opens names its files from itself.
+// Otherwise the folder is named by the archive's name.
+export function zipFolder(name: string, entries: { name: string; bytes: Uint8Array }[]): { folder: string; files: FolderFile[] } {
+  const tops = new Set(entries.map((e) => (e.name.includes('/') ? e.name.split('/')[0] : '')));
+  const top = tops.size === 1 && !tops.has('') ? [...tops][0] : '';
+  return {
+    folder: top || name,
+    files: entries.map((e) => ({ path: top ? e.name.slice(top.length + 1) : e.name, bytes: e.bytes })),
+  };
+}
+
 // The content of each storage of a setup. supplied(id): the bytes of a file of setups.json, as the person supplied
 // it, or null when they have not; served(id): the bytes of a served medium, as UGM serves it; sizes: each storage's
 // size in bytes (HostInfo.media); given: the file the person gave for the storage with `given`, or null. The storages that the setup does not make this time (a folder's storage that the
@@ -471,7 +505,7 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     } else if (src.made !== null) {
       bytes = Uint8Array.from(atob(setups.made[src.made].base64), (ch) => ch.charCodeAt(0));
     } else {
-      bytes = disk!.bytes;
+      bytes = src.boot === null ? disk!.bytes : withBootSector(disk!.bytes, await servedMedium(src.boot));
     }
     const texts: { path: string; bytes: Uint8Array }[] = Object.entries(src.write).map(([path, text]) => ({ path, bytes: enc.encode(text.replaceAll('{command}', command).replaceAll('{folder}', disk === null ? '' : setup.storages[disk.name].folder!)) }));
     for (const [path, id] of Object.entries(src.writeServed)) texts.push({ path, bytes: await servedMedium(id) });
