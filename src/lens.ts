@@ -8,14 +8,25 @@
 //   { "bits": [o0, o1, ...] }             a number whose bit j is the bit at offset oj
 //   { "array": N, "stride": S, "start": B, "of": L }   N values of layout L; value k starts at offset B + k * S
 //                                         ("start" defaults to 0; S may be negative)
+//   { "array": N, "offsets": [o0, ...], "of": L }   N values of layout L; value k starts at offset ok
 //   { "record": [{ "name": F, "at": B, "of": L }, ...] }   named values; field F starts at offset B
 //   { "enum": L, "names": { "<code>": "<symbol>", ... } } a number of layout L, shown as its symbol where it has one
 //   { "rgb": B }                          a colour: a 3B-bit number (1 <= B <= 8) whose top B bits are red, middle B
 //                                         bits green and low B bits blue, as 0xRRGGBB is for B = 8
+//   { "rgb": B, "red": R, "green": G, "blue": U }   the same colour number, read from B bits from offset R for red,
+//                                         B bits from offset G for green and B bits from offset U for blue
 //   { "text": N }                         N characters (1 <= N <= 4096), one byte each, in order: a string of N
 //                                         characters whose codes (0 to 255) are the bytes; a shorter string is encoded
 //                                         with spaces after it
 // Offsets are in bits, relative to where the enclosing layout starts; a lens starts at bit "at" of its target.
+// A lens's "at", and the "array", "stride" and "start" of its arrays, may be a sum instead of an integer, for content
+// whose place or size another part of the content gives (a header field, or a register that holds a base address):
+//   { "sum": [T0, T1, ...] }              the sum of the terms; a term is an integer, or
+//                                         { "lens": NAME, "path": [...], "times": K }: K times the number (a uint or
+//                                         bits leaf) at that path of what lens NAME shows; lens NAME has no sums
+// Such a lens is fixed (`fix`) against the contents of the lenses it names before it is read or written; a fixed
+// lens is checked as every lens is, and also must not read a bit that it is fixed by. With every number its sums
+// name 0, a lens must fix.
 // Two optional fields of a lens relate it to another lens of the same lenses.json, whose view is an array:
 //   "indexes": NAME   each number of this lens picks an element of lens NAME, and tools draw the number as that
 //                     element (a colour, or a picture whose own numbers are drawn the same way)
@@ -32,9 +43,10 @@ export type Layout =
   | { uint: number }
   | { bits: number[] }
   | { array: number; stride: number; start?: number; of: Layout }
+  | { array: number; offsets: number[]; of: Layout }
   | { record: { name: string; at: number; of: Layout }[] }
   | { enum: Layout; names: Record<string, string> }
-  | { rgb: number }
+  | { rgb: number; red?: number; green?: number; blue?: number }
   | { text: number };
 
 export type Value = number | string | Value[] | { [field: string]: Value };
@@ -42,7 +54,13 @@ export type Value = number | string | Value[] | { [field: string]: Value };
 // What a content is: a host media or save memory by its host name, a memory by path, or a register by path.
 export type Target = { storage: string } | { memory: string } | { register: string };
 
-export type Lens = { name: string; target: Target; at: number; view: Layout; indexes?: string; one_per?: string };
+// A sum's term: an integer, or K times the number at a path of what another lens shows.
+export type Term = number | { lens: string; path: Path; times: number };
+// A place in a lens that a sum gives: "at" (place ["at"]), or a field of an array of the view (place ["view", ...]).
+// The lens holds 0 at that place until it is fixed.
+export type Measure = { place: string[]; sum: Term[] };
+
+export type Lens = { name: string; target: Target; at: number; view: Layout; indexes?: string; one_per?: string; measures?: Measure[] };
 
 export type Lenses = {
   machine: string;
@@ -93,7 +111,25 @@ const keysOnly = (o: Record<string, unknown>, keys: string[], what: string): voi
   for (const k of Object.keys(o)) if (!keys.includes(k)) fail(`${what} has unknown field "${k}"`);
 };
 
-function parseLayout(v: unknown, what: string): Layout {
+// A sum: { "sum": [terms] }.
+function parseSum(v: unknown, what: string): Term[] {
+  if (!isObj(v)) return fail(`${what} is not a sum`);
+  keysOnly(v, ['sum'], what);
+  if (!Array.isArray(v.sum) || v.sum.length < 1) fail(`${what}.sum is not a list of terms`);
+  return (v.sum as unknown[]).map((t, i): Term => {
+    const w = `${what}.sum[${i}]`;
+    if (!isObj(t)) return int(t, w);
+    keysOnly(t, ['lens', 'path', 'times'], w);
+    if (typeof t.lens !== 'string' || t.lens === '') fail(`${w}.lens is not the name of a lens`);
+    if (!Array.isArray(t.path)) fail(`${w}.path is not a list`);
+    for (const p of t.path as unknown[]) if (typeof p !== 'string' && !Number.isSafeInteger(p)) fail(`${w}.path has a part that is not a name or an index`);
+    return { lens: t.lens as string, path: t.path as Path, times: int(t.times, `${w}.times`) };
+  });
+}
+
+// `measures` collects the sums found in arrays, by their place within the view (`place`); none are allowed when it
+// is omitted.
+function parseLayout(v: unknown, what: string, measures: Measure[] = [], place: string[] = []): Layout {
   if (!isObj(v)) return fail(`${what} is not an object`);
   if ('uint' in v) {
     keysOnly(v, ['uint'], what);
@@ -106,11 +142,24 @@ function parseLayout(v: unknown, what: string): Layout {
     if (!Array.isArray(v.bits) || v.bits.length < 1 || v.bits.length > 53) fail(`${what}.bits is not a list of 1 to 53 offsets`);
     return { bits: (v.bits as unknown[]).map((b, i) => int(b, `${what}.bits[${i}]`)) };
   }
-  if ('array' in v) {
-    keysOnly(v, ['array', 'stride', 'start', 'of'], what);
+  if ('array' in v && 'offsets' in v) {
+    keysOnly(v, ['array', 'offsets', 'of'], what);
     const n = int(v.array, `${what}.array`);
     if (n < 1) fail(`${what}.array is not a positive count`);
-    return { array: n, stride: int(v.stride, `${what}.stride`), start: v.start === undefined ? 0 : int(v.start, `${what}.start`), of: parseLayout(v.of, `${what}.of`) };
+    if (!Array.isArray(v.offsets) || v.offsets.length !== n) fail(`${what}.offsets is not a list of ${n} offsets`);
+    return { array: n, offsets: (v.offsets as unknown[]).map((o, i) => int(o, `${what}.offsets[${i}]`)), of: parseLayout(v.of, `${what}.of`) };
+  }
+  if ('array' in v) {
+    keysOnly(v, ['array', 'stride', 'start', 'of'], what);
+    const size = (k: 'array' | 'stride' | 'start'): number => {
+      if (!isObj(v[k])) return int(v[k], `${what}.${k}`);
+      measures.push({ place: [...place, k], sum: parseSum(v[k], `${what}.${k}`) });
+      return 0;
+    };
+    const literal = !isObj(v.array);
+    const n = size('array');
+    if (literal && n < 1) fail(`${what}.array is not a positive count`);
+    return { array: n, stride: size('stride'), start: v.start === undefined ? 0 : size('start'), of: parseLayout(v.of, `${what}.of`, measures, [...place, 'of']) };
   }
   if ('record' in v) {
     keysOnly(v, ['record'], what);
@@ -119,7 +168,7 @@ function parseLayout(v: unknown, what: string): Layout {
       if (!isObj(f)) return fail(`${what}.record[${i}] is not an object`);
       keysOnly(f, ['name', 'at', 'of'], `${what}.record[${i}]`);
       if (typeof f.name !== 'string' || f.name === '') fail(`${what}.record[${i}].name is not a name`);
-      return { name: f.name as string, at: int(f.at, `${what}.record[${i}].at`), of: parseLayout(f.of, `${what}.record[${i}].of`) };
+      return { name: f.name as string, at: int(f.at, `${what}.record[${i}].at`), of: parseLayout(f.of, `${what}.record[${i}].of`, measures, [...place, 'record', String(i), 'of']) };
     });
     if (new Set(fields.map((f) => f.name)).size !== fields.length) fail(`${what}.record has a field name twice`);
     return { record: fields };
@@ -131,10 +180,13 @@ function parseLayout(v: unknown, what: string): Layout {
     return { text: n };
   }
   if ('rgb' in v) {
-    keysOnly(v, ['rgb'], what);
+    keysOnly(v, ['rgb', 'red', 'green', 'blue'], what);
     const n = int(v.rgb, `${what}.rgb`);
     if (n < 1 || n > 8) fail(`${what}.rgb is not between 1 and 8`);
-    return { rgb: n };
+    const given = ['red', 'green', 'blue'].filter((k) => k in v).length;
+    if (given === 0) return { rgb: n };
+    if (given !== 3) fail(`${what} gives the offsets of some colour channels but not of all three`);
+    return { rgb: n, red: int(v.red, `${what}.red`), green: int(v.green, `${what}.green`), blue: int(v.blue, `${what}.blue`) };
   }
   if ('enum' in v) {
     keysOnly(v, ['enum', 'names'], what);
@@ -179,21 +231,19 @@ export function parseLenses(data: unknown, design: Design): Lenses {
     const [kind, name] = Object.entries(l.target)[0];
     if (!['storage', 'memory', 'register'].includes(kind) || typeof name !== 'string') fail(`${what}.target names one storage, memory or register`);
     const target = { [kind]: name } as Target;
-    const lens: Lens = { name: l.name as string, target, at: int(l.at, `${what}.at`), view: parseLayout(l.view, `${what}.view`) };
+    targetBytes(design, target);
+    const measures: Measure[] = [];
+    let at = 0;
+    if (isObj(l.at)) measures.push({ place: ['at'], sum: parseSum(l.at, `${what}.at`) });
+    else at = int(l.at, `${what}.at`);
+    const lens: Lens = { name: l.name as string, target, at, view: parseLayout(l.view, `${what}.view`, measures, ['view']) };
+    if (measures.length > 0) lens.measures = measures;
     for (const k of ['indexes', 'one_per'] as const) {
       if (l[k] === undefined) continue;
       if (typeof l[k] !== 'string' || l[k] === '') fail(`${what}.${k} is not the name of a lens`);
       lens[k] = l[k] as string;
     }
-    const size = targetBytes(design, target) * 8;
-    const seen = new Set<number>();
-    leaves(lens.view, lens.at, (addrs) => {
-      for (const a of addrs) {
-        if (a < 0 || a >= size) fail(`lens "${lens.name}" reads bit ${a}, outside the ${size} bits of ${targetKey(target)}`);
-        if (seen.has(a)) fail(`lens "${lens.name}" reads bit ${a} twice`);
-        seen.add(a);
-      }
-    });
+    if (!lens.measures) checkBits(lens, targetBytes(design, target) * 8, []);
     return lens;
   });
   if (new Set(lenses.map((l) => l.name)).size !== lenses.length) fail('two lenses have the same name');
@@ -210,9 +260,29 @@ export function parseLenses(data: unknown, design: Design): Lenses {
       if (!numbersOnly(l.view)) fail(`lens "${l.name}" indexes "${l.indexes}", but holds values that are not numbers`);
     }
     if (l.one_per !== undefined) {
-      const o = other('one_per');
-      if (!('array' in l.view) || l.view.array !== o.array) fail(`lens "${l.name}" is one_per "${l.one_per}", but its view is not an array of ${o.array} elements`);
+      other('one_per');
+      // The count of a view's array: its number, or the sum that gives it.
+      const count = (x: Lens) => JSON.stringify(x.measures?.find((m) => m.place.join('.') === 'view.array')?.sum ?? (x.view as { array: number }).array);
+      if (!('array' in l.view) || count(l) !== count(lenses.find((x) => x.name === l.one_per)!)) fail(`lens "${l.name}" is one_per "${l.one_per}", but its view is not an array of as many elements`);
     }
+    for (const m of l.measures ?? []) {
+      for (const t of m.sum) {
+        if (typeof t === 'number') continue;
+        const ref = lenses.find((x) => x.name === t.lens);
+        if (!ref) fail(`lens "${l.name}" is placed by lens "${t.lens}", which is not a lens`);
+        if (ref!.measures) fail(`lens "${l.name}" is placed by lens "${t.lens}", which is itself placed by sums`);
+        const leaf = layoutAt(ref!.view, t.path);
+        if (!leaf || !('uint' in leaf || 'bits' in leaf)) fail(`lens "${l.name}" is placed by the number at ${JSON.stringify(t.path)} of lens "${t.lens}", which shows no number there`);
+      }
+    }
+  }
+  // With every number that its sums name 0, a lens fixes.
+  for (const l of lenses.filter((x) => x.measures)) {
+    const zero = new Map<string, Uint8Array>();
+    fix(l, lenses, (key) => {
+      if (!zero.has(key)) zero.set(key, new Uint8Array(targetBytes(design, parseKey(key))));
+      return zero.get(key);
+    });
   }
   return { machine: data.machine as string, root: data.root as string, content, lenses };
 }
@@ -225,18 +295,125 @@ function numbersOnly(l: Layout): boolean {
   return false;
 }
 
-// The number layout that a leaf reads: an rgb colour is a number of 3B bits.
-const numberOf = (l: { uint: number } | { bits: number[] } | { rgb: number }): { uint: number } | { bits: number[] } => ('rgb' in l ? { uint: 3 * l.rgb } : l);
+// The layout at a path of a layout (array indices and field names), or null where it has no such part.
+function layoutAt(l: Layout, path: Path): Layout | null {
+  let x: Layout = l;
+  for (const p of path) {
+    if ('array' in x && typeof p === 'number' && p >= 0 && p < x.array) x = x.of;
+    else if ('record' in x && typeof p === 'string' && x.record.some((f) => f.name === p)) x = x.record.find((f) => f.name === p)!.of;
+    else return null;
+  }
+  return x;
+}
+
+const parseKey = (key: string): Target => {
+  const i = key.indexOf(':');
+  return { [key.slice(0, i)]: key.slice(i + 1) } as Target;
+};
+
+// Checks that a fixed lens reads only bits inside its target's `size` bits, each at most once, and none of `avoid`.
+function checkBits(lens: Lens, size: number, avoid: number[]): void {
+  const seen = new Set<number>();
+  const banned = new Set(avoid);
+  leaves(lens.view, lens.at, (addrs) => {
+    for (const a of addrs) {
+      if (a < 0 || a >= size) fail(`lens "${lens.name}" reads bit ${a}, outside the ${size} bits of ${targetKey(lens.target)}`);
+      if (seen.has(a)) fail(`lens "${lens.name}" reads bit ${a} twice`);
+      if (banned.has(a)) fail(`lens "${lens.name}" reads bit ${a}, which places it`);
+      seen.add(a);
+    }
+  });
+}
+
+// The lens that `lens` is in the given contents (by target key): itself when it has no sums, or else a copy with
+// each sum replaced by its value there, checked as every lens is. Throws when the lens does not fit there.
+export function fix(lens: Lens, lenses: Lens[] | Lenses, contentOf: (key: string) => Uint8Array | undefined): Lens {
+  if (!lens.measures) return lens;
+  const all = Array.isArray(lenses) ? lenses : lenses.lenses;
+  const out = JSON.parse(JSON.stringify({ ...lens, measures: undefined })) as Lens;
+  delete out.measures;
+  const avoid: number[] = [];
+  let size = -1;
+  for (const m of lens.measures) {
+    let v = 0;
+    for (const t of m.sum) {
+      if (typeof t === 'number') {
+        v += t;
+        continue;
+      }
+      const ref = all.find((x) => x.name === t.lens);
+      if (!ref) throw new Error(`lens "${lens.name}" is placed by lens "${t.lens}", which is not a lens`);
+      const key = targetKey(ref.target);
+      const c = contentOf(key);
+      if (!c) throw new Error(`lens "${lens.name}" needs the content of ${key}`);
+      const n = valueAt(decode(ref, c), t.path);
+      if (typeof n !== 'number') throw new Error(`lens "${lens.name}" is placed by a value of lens "${t.lens}" that is not a number`);
+      v += t.times * n;
+      if (key === targetKey(lens.target)) {
+        size = c.length * 8;
+        leaves(layoutAt(ref.view, t.path)!, ref.at + pathOffset(ref.view, t.path), (addrs) => avoid.push(...addrs));
+      }
+    }
+    if (m.place[0] === 'view' && m.place[m.place.length - 1] === 'array' && v < 0) throw new Error(`lens "${lens.name}" has ${v} elements here`);
+    let o = out as unknown as Record<string, unknown>;
+    for (const p of m.place.slice(0, -1)) o = o[p] as Record<string, unknown>;
+    o[m.place[m.place.length - 1]] = v;
+  }
+  const c = contentOf(targetKey(lens.target));
+  if (!c) throw new Error(`lens "${lens.name}" needs the content of ${targetKey(lens.target)}`);
+  try {
+    checkBits(out, size < 0 ? c.length * 8 : size, avoid);
+  } catch (e) {
+    throw new Error(`${(e as Error).message.replace(/^invalid lens: /, '')} here`);
+  }
+  return out;
+}
+
+// The target keys of the lenses whose numbers place `lens`.
+export function placedBy(lens: Lens, lenses: Lens[] | Lenses): string[] {
+  const all = Array.isArray(lenses) ? lenses : lenses.lenses;
+  const keys = (lens.measures ?? []).flatMap((m) => m.sum.flatMap((t) => (typeof t === 'number' ? [] : all.filter((x) => x.name === t.lens).map((x) => targetKey(x.target)))));
+  return [...new Set(keys)];
+}
+
+// The bit offset, from the start of a layout, at which the part at `path` starts.
+function pathOffset(l: Layout, path: Path): number {
+  let x: Layout = l;
+  let at = 0;
+  for (const p of path) {
+    if ('array' in x) {
+      at += 'offsets' in x ? x.offsets[p as number] : (x.start ?? 0) + (p as number) * x.stride;
+      x = x.of;
+    } else if ('record' in x) {
+      const f = x.record.find((r) => r.name === p)!;
+      at += f.at;
+      x = f.of;
+    }
+  }
+  return at;
+}
+
+// The number layout that a leaf reads: an rgb colour is a number of 3B bits, bit j of which is bit j % B of its blue
+// (j < B), green (j < 2B) or red channel.
+const numberOf = (l: { uint: number } | { bits: number[] } | { rgb: number; red?: number; green?: number; blue?: number }): { uint: number } | { bits: number[] } => {
+  if (!('rgb' in l)) return l;
+  if (l.red === undefined) return { uint: 3 * l.rgb };
+  const from = [l.blue!, l.green!, l.red];
+  return { bits: Array.from({ length: 3 * l.rgb }, (_, j) => from[Math.floor(j / l.rgb)] + (j % l.rgb)) };
+};
 
 // ----- the meaning of layouts ------------------------------------------------------------------------------------
 
+// Where element k of an array starts, from the start of the array.
+const elementAt = (l: Extract<Layout, { array: number }>, k: number): number => ('offsets' in l ? l.offsets[k] : (l.start ?? 0) + k * l.stride);
+
 // Calls f with the bit addresses of every leaf, in order (bit j of the leaf's number first).
+
 function leaves(l: Layout, base: number, f: (addrs: number[]) => void): void {
   if ('uint' in l) f(Array.from({ length: l.uint }, (_, j) => base + j));
-  else if ('rgb' in l) f(Array.from({ length: 3 * l.rgb }, (_, j) => base + j));
-  else if ('bits' in l) f(l.bits.map((o) => base + o));
+  else if ('rgb' in l || 'bits' in l) f(numberAddrs(numberOf(l), base));
   else if ('text' in l) for (let k = 0; k < l.text; k++) f(Array.from({ length: 8 }, (_, j) => base + 8 * k + j));
-  else if ('array' in l) for (let k = 0; k < l.array; k++) leaves(l.of, base + (l.start ?? 0) + k * l.stride, f);
+  else if ('array' in l) for (let k = 0; k < l.array; k++) leaves(l.of, base + elementAt(l, k), f);
   else if ('record' in l) for (const fl of l.record) leaves(fl.of, base + fl.at, f);
   else leaves(l.enum, base, f);
 }
@@ -269,7 +446,7 @@ function numberAddrs(l: { uint: number } | { bits: number[] }, base: number): nu
 function decodeAt(l: Layout, bytes: Uint8Array, base: number): Value {
   if ('uint' in l || 'bits' in l || 'rgb' in l) return readNumber(bytes, numberAddrs(numberOf(l), base));
   if ('text' in l) return String.fromCharCode(...Array.from({ length: l.text }, (_, k) => readNumber(bytes, numberAddrs({ uint: 8 }, base + 8 * k))));
-  if ('array' in l) return Array.from({ length: l.array }, (_, k) => decodeAt(l.of, bytes, base + (l.start ?? 0) + k * l.stride));
+  if ('array' in l) return Array.from({ length: l.array }, (_, k) => decodeAt(l.of, bytes, base + elementAt(l, k)));
   if ('record' in l) return Object.fromEntries(l.record.map((f) => [f.name, decodeAt(f.of, bytes, base + f.at)]));
   const code = readNumber(bytes, numberAddrs(l.enum as { uint: number } | { bits: number[] }, base));
   return l.names[String(code)] ?? code;
@@ -290,7 +467,7 @@ function encodeAt(l: Layout, v: Value, bytes: Uint8Array, base: number, what: st
     }
   } else if ('array' in l) {
     if (!Array.isArray(v) || v.length !== l.array) throw new Error(`${what} is not a list of ${l.array} values`);
-    v.forEach((x, k) => encodeAt(l.of, x, bytes, base + (l.start ?? 0) + k * l.stride, `${what}[${k}]`));
+    v.forEach((x, k) => encodeAt(l.of, x, bytes, base + elementAt(l, k), `${what}[${k}]`));
   } else if ('record' in l) {
     if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error(`${what} is not a record`);
     const names = l.record.map((f) => f.name);
@@ -315,13 +492,19 @@ function encodeAt(l: Layout, v: Value, bytes: Uint8Array, base: number, what: st
   }
 }
 
+const unfixed = (lens: Lens): void => {
+  if (lens.measures) throw new Error(`lens "${lens.name}" is placed by other lenses: fix it in the contents first`);
+};
+
 // The value that `lens` shows in `content`.
 export function decode(lens: Lens, content: Uint8Array): Value {
+  unfixed(lens);
   return decodeAt(lens.view, content, lens.at);
 }
 
 // `content` with the part that `lens` shows replaced by `value`; every other bit is unchanged.
 export function encode(lens: Lens, value: Value, content: Uint8Array): Uint8Array {
+  unfixed(lens);
   const out = content.slice();
   encodeAt(lens.view, value, out, lens.at, lens.name);
   return out;

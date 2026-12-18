@@ -1,0 +1,411 @@
+{
+  "machine": "msx",
+  "root": "msx",
+  "lenses": [
+    {
+      "name": "cartridge header",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "identifier",
+            "at": 0,
+            "of": {
+              "text": 2
+            }
+          },
+          {
+            "name": "INIT address",
+            "at": 16,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "STATEMENT address",
+            "at": 32,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "DEVICE address",
+            "at": 48,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "TEXT address",
+            "at": 64,
+            "of": {
+              "uint": 16
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "name table place",
+      "target": {
+        "register": "vdp.reg2"
+      },
+      "at": 0,
+      "view": {
+        "uint": 4
+      }
+    },
+    {
+      "name": "colour table place",
+      "target": {
+        "register": "vdp.reg3"
+      },
+      "at": 0,
+      "view": {
+        "uint": 8
+      }
+    },
+    {
+      "name": "pattern table place",
+      "target": {
+        "register": "vdp.reg4"
+      },
+      "at": 0,
+      "view": {
+        "uint": 3
+      }
+    },
+    {
+      "name": "sprite attribute table place",
+      "target": {
+        "register": "vdp.reg5"
+      },
+      "at": 0,
+      "view": {
+        "uint": 7
+      }
+    },
+    {
+      "name": "sprite pattern table place",
+      "target": {
+        "register": "vdp.reg6"
+      },
+      "at": 0,
+      "view": {
+        "uint": 3
+      }
+    },
+    {
+      "name": "backdrop and text colours",
+      "target": {
+        "register": "vdp.reg7"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "backdrop",
+            "at": 0,
+            "of": {
+              "enum": {
+                "uint": 4
+              },
+              "names": {
+                "0": "transparent",
+                "1": "black",
+                "2": "medium green",
+                "3": "light green",
+                "4": "dark blue",
+                "5": "light blue",
+                "6": "dark red",
+                "7": "cyan",
+                "8": "medium red",
+                "9": "light red",
+                "10": "dark yellow",
+                "11": "light yellow",
+                "12": "dark green",
+                "13": "magenta",
+                "14": "gray",
+                "15": "white"
+              }
+            }
+          },
+          {
+            "name": "text",
+            "at": 4,
+            "of": {
+              "enum": {
+                "uint": 4
+              },
+              "names": {
+                "0": "transparent",
+                "1": "black",
+                "2": "medium green",
+                "3": "light green",
+                "4": "dark blue",
+                "5": "light blue",
+                "6": "dark red",
+                "7": "cyan",
+                "8": "medium red",
+                "9": "light red",
+                "10": "dark yellow",
+                "11": "light yellow",
+                "12": "dark green",
+                "13": "magenta",
+                "14": "gray",
+                "15": "white"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "name table",
+      "target": {
+        "memory": "vdp.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "name table place",
+            "path": [],
+            "times": 8192
+          }
+        ]
+      },
+      "view": {
+        "array": 24,
+        "stride": 256,
+        "of": {
+          "array": 32,
+          "stride": 8,
+          "of": {
+            "uint": 8
+          }
+        }
+      },
+      "indexes": "patterns"
+    },
+    {
+      "name": "patterns",
+      "target": {
+        "memory": "vdp.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "pattern table place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "view": {
+        "array": 256,
+        "stride": 64,
+        "of": {
+          "array": 8,
+          "stride": 8,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "uint": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "pattern colours",
+      "target": {
+        "memory": "vdp.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "colour table place",
+            "path": [],
+            "times": 512
+          }
+        ]
+      },
+      "view": {
+        "array": 32,
+        "stride": 8,
+        "of": {
+          "record": [
+            {
+              "name": "background",
+              "at": 0,
+              "of": {
+                "enum": {
+                  "uint": 4
+                },
+                "names": {
+                  "0": "transparent",
+                  "1": "black",
+                  "2": "medium green",
+                  "3": "light green",
+                  "4": "dark blue",
+                  "5": "light blue",
+                  "6": "dark red",
+                  "7": "cyan",
+                  "8": "medium red",
+                  "9": "light red",
+                  "10": "dark yellow",
+                  "11": "light yellow",
+                  "12": "dark green",
+                  "13": "magenta",
+                  "14": "gray",
+                  "15": "white"
+                }
+              }
+            },
+            {
+              "name": "foreground",
+              "at": 4,
+              "of": {
+                "enum": {
+                  "uint": 4
+                },
+                "names": {
+                  "0": "transparent",
+                  "1": "black",
+                  "2": "medium green",
+                  "3": "light green",
+                  "4": "dark blue",
+                  "5": "light blue",
+                  "6": "dark red",
+                  "7": "cyan",
+                  "8": "medium red",
+                  "9": "light red",
+                  "10": "dark yellow",
+                  "11": "light yellow",
+                  "12": "dark green",
+                  "13": "magenta",
+                  "14": "gray",
+                  "15": "white"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "sprite attributes",
+      "target": {
+        "memory": "vdp.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "sprite attribute table place",
+            "path": [],
+            "times": 1024
+          }
+        ]
+      },
+      "view": {
+        "array": 32,
+        "stride": 32,
+        "of": {
+          "record": [
+            {
+              "name": "y",
+              "at": 0,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "x",
+              "at": 8,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "pattern",
+              "at": 16,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "colour",
+              "at": 24,
+              "of": {
+                "enum": {
+                  "uint": 4
+                },
+                "names": {
+                  "0": "transparent",
+                  "1": "black",
+                  "2": "medium green",
+                  "3": "light green",
+                  "4": "dark blue",
+                  "5": "light blue",
+                  "6": "dark red",
+                  "7": "cyan",
+                  "8": "medium red",
+                  "9": "light red",
+                  "10": "dark yellow",
+                  "11": "light yellow",
+                  "12": "dark green",
+                  "13": "magenta",
+                  "14": "gray",
+                  "15": "white"
+                }
+              }
+            },
+            {
+              "name": "early clock",
+              "at": 31,
+              "of": {
+                "uint": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "sprite patterns",
+      "target": {
+        "memory": "vdp.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "sprite pattern table place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "view": {
+        "array": 256,
+        "stride": 64,
+        "of": {
+          "array": 8,
+          "stride": 8,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "uint": 1
+            }
+          }
+        }
+      }
+    }
+  ]
+}

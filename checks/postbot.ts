@@ -314,7 +314,7 @@ export const postbotDerivation: Check = {
         const dir = fieldOf('direction');
         const fx = fieldOf('x');
         const fy = fieldOf('y');
-        if (!startLens || !('array' in startLens.view) || startLens.at !== constant('START') * 8 || startLens.view.stride !== constant('START_STRIDE') * 8
+        if (!startLens || !('stride' in startLens.view) || startLens.at !== constant('START') * 8 || startLens.view.stride !== constant('START_STRIDE') * 8
           || dir?.at !== places.START_DIRECTION * 8 || !fx || !('bits' in fx.of) || fx.of.bits.join() !== bitsAt(places.START_X, places.START_X_HIGH)
           || !fy || !('bits' in fy.of) || fy.of.bits.join() !== bitsAt(places.START_Y, places.START_Y_HIGH)) failures.push('the lens does not view these values');
       }

@@ -1,16 +1,18 @@
 // Mods (src/mod.ts), end to end on the square machine and its original cartridge: a mod made through lenses or from
 // edited bytes holds only its maker's changes, applies only to the base content it names, composes, reverts, and
-// gives the same machine on every application.
+// gives the same machine on every application; and a mod of an NES game made through the NES's lenses.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  applyMod, applyUndo, BASE_RUN, checkMod, compose, decode, diffMod, elaborate, encode, lensEdits, withValueAt, fingerprint, MOD_FORMAT, parseLenses, parseMod,
-  readContents, Session, writeContents, type Contents, type Lens, type Mod,
+  applyMod, applyUndo, BASE_RUN, checkMod, compose, decode, diffMod, elaborate, encode, fix, lensEdits, withValueAt, fingerprint, MOD_FORMAT, parseLenses, parseMod,
+  readContents, Session, writeContents, type Contents, type Lens, type Mod, type Value,
 } from '../src/index.ts';
 import { root, sources } from './load.ts';
+import { ntscColor } from './nes-palette.ts';
+import { nrom, picture } from './nes-programs.ts';
 
 const FRAME = 3072;
 const design = elaborate(sources('machines/square'), 'square');
@@ -137,4 +139,47 @@ test('mod files are validated', () => {
   assert.throws(() => parseMod({ ...good, edits: [{ target: 'storage:other', offset: 0, bytes: '00' }] }), /no fingerprint in base/);
   assert.throws(() => parseMod({ ...good, edits: [{ target: CART, offset: 0, bytes: 'XY' }] }), /not lowercase hexadecimal/);
   assert.throws(() => parseMod({ ...good, extra: 1 }), /unknown field "extra"/);
+});
+
+// A mod of an NES game through the NES's lenses (machines/nes/lenses.json): the cartridge file's header places its
+// CHR-ROM, a tile is repainted through the lens of it, and the console draws the repainted tile.
+test('a mod made through a console lens: an NES game\'s CHR-ROM tile, repainted, applied and drawn, then reverted', () => {
+  const NES = elaborate(sources('machines/mos6502', 'machines/nes'), 'nes');
+  const nesLenses = parseLenses(JSON.parse(readFileSync(join(root, 'machines/nes/lenses.json'), 'utf8')), NES);
+  const boot = (): Session => {
+    const s = new Session(NES);
+    s.load('cartridge', nrom(picture()));
+    return s;
+  };
+  const before = readContents(boot(), [CART]);
+  const spec = nesLenses.lenses.find((l) => l.name === 'CHR-ROM tiles')!;
+  const chr = fix(spec, nesLenses, (k) => before.get(k));
+  const header = decode(nesLenses.lenses.find((l) => l.name === 'iNES header')!, before.get(CART)!) as Record<string, Value>;
+  assert.equal(header.identifier, 'NES\u001a');
+  assert.equal(header['PRG-ROM size in 16 KiB units, low byte'], 2);
+  assert.equal(chr.at, (16 + 2 * 16384) * 8); // after the header and the 32 KiB of PRG-ROM
+  const tiles = decode(chr, before.get(CART)!) as number[][][][];
+  assert.equal(tiles.length, 1); // one 8 KiB bank
+  assert.deepEqual(tiles[0][0], Array.from({ length: 8 }, () => Array(8).fill(0))); // tile 0: colour 0 everywhere
+  // Tile 0 painted as a checkerboard of colours 2 and 0, starting with 2 at its top left.
+  const painted = withValueAt(tiles, [0, 0], Array.from({ length: 8 }, (_, y) => Array.from({ length: 8 }, (_, x) => ((x + y) % 2 === 0 ? 2 : 0))));
+  const mod: Mod = { format: MOD_FORMAT, machine: 'nes', base: { [CART]: fingerprint(before.get(CART)!) }, edits: lensEdits('CHR-ROM tiles', tiles, painted) };
+  assert.equal(mod.edits.length, 32);
+  assert.deepEqual(checkMod(mod, before, nesLenses), []);
+  const { contents, undo } = applyMod(mod, before, nesLenses);
+  const at = 16 + 2 * 16384;
+  assert.deepEqual([...contents.get(CART)!.subarray(at, at + 16)], [0, 0, 0, 0, 0, 0, 0, 0, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55]);
+  assert.deepEqual(applyUndo(undo, contents), before);
+  // The picture program's leftmost column of tiles is tile 0, in background palette 0: colour 0 is $0F, colour 2 $2A.
+  // Line 120 is a tile's top row, whose leftmost pixel the mod paints.
+  const leftColour = (s: Session): number => {
+    let f = s.run(2 * 341 * 262, { untilFrame: true }).frames[0];
+    for (let n = 0; n < 3; n++) f = s.run(2 * 341 * 262, { untilFrame: true }).frames[0];
+    const i = 120 * 256 * 4;
+    return (f.rgba[i] << 16) | (f.rgba[i + 1] << 8) | f.rgba[i + 2];
+  };
+  assert.equal(leftColour(boot()), ntscColor(0x0f));
+  const modded = boot();
+  writeContents(modded, new Map([[CART, contents.get(CART)!]]));
+  assert.equal(leftColour(modded), ntscColor(0x2a));
 });

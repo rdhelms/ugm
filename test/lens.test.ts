@@ -5,7 +5,7 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { decode, elaborate, encode, generate, parseLenses, targetBytes, valueAt, withValueAt, type Lens, type Lenses } from '../src/index.ts';
+import { applyMod, decode, elaborate, encode, fingerprint, fix, generate, MOD_FORMAT, parseLenses, placedBy, targetBytes, targetKey, valueAt, withValueAt, type Layout, type Lens, type Lenses, type Mod } from '../src/index.ts';
 import { inline, machineSources, root } from './load.ts';
 
 // xorshift32: the same inputs on every host.
@@ -28,21 +28,44 @@ function lensesOf(dir: string): { lenses: Lenses; sizes: Map<string, number> } {
   const design = elaborate(machineSources(dir), data.root);
   const lenses = parseLenses(data, design);
   assert.equal(lenses.machine, dir);
-  return { lenses, sizes: new Map(lenses.lenses.map((l) => [l.name, targetBytes(design, l.target)])) };
+  return { lenses, sizes: new Map(lenses.lenses.map((l) => [targetKey(l.target), targetBytes(design, l.target)])) };
 }
+
+// The leaves of a view; an array whose count a sum gives counts as 64 elements.
+const leafCount = (l: Layout): number =>
+  'array' in l ? Math.max(l.array, 64) * leafCount(l.of) : 'record' in l ? l.record.reduce((n, f) => n + leafCount(f.of), 0) : 1;
 
 test('every lens of every machine keeps the lens laws on generated contents and values', () => {
   assert.ok(machinesWithLenses.length > 0);
   for (const dir of machinesWithLenses) {
     const { lenses, sizes } = lensesOf(dir);
-    for (const lens of lenses.lenses) {
-      const next = generator(0x1e45 + lens.name.length);
-      for (let trial = 0; trial < 300; trial++) {
-        // Four bytes of content from each number of the generator.
-        const size = sizes.get(lens.name)!;
-        const words = new Uint32Array(Math.ceil(size / 4));
-        for (let i = 0; i < words.length; i++) words[i] = next();
-        const content = new Uint8Array(words.buffer, 0, size);
+    for (const spec of lenses.lenses) {
+      const next = generator(0x1e45 + spec.name.length);
+      const key = targetKey(spec.target);
+      const keys = [key, ...placedBy(spec, lenses)];
+      // Fewer trials for larger views and contents, so that each lens takes about the same time.
+      const trials = Math.max(4, Math.min(300, Math.floor(400000 / Math.max(1, leafCount(spec.view), sizes.get(key)! / 16))));
+      for (let trial = 0; trial < trials; trial++) {
+        // Four bytes of content from each number of the generator, for the lens's target and the targets that place it.
+        const contents = new Map(keys.map((k) => {
+          const words = new Uint32Array(Math.ceil(sizes.get(k)! / 4));
+          for (let i = 0; i < words.length; i++) words[i] = next();
+          return [k, new Uint8Array(words.buffer, 0, sizes.get(k)!)];
+        }));
+        let lens: Lens;
+        try {
+          lens = fix(spec, lenses, (k) => contents.get(k));
+        } catch {
+          // Where the lens does not fit, it fits once every number that places it is 0.
+          for (const m of spec.measures ?? []) for (const t of m.sum) {
+            if (typeof t === 'number') continue;
+            const ref = lenses.lenses.find((x) => x.name === t.lens)!;
+            const k = targetKey(ref.target);
+            contents.set(k, encode(ref, withValueAt(decode(ref, contents.get(k)!), t.path, 0), contents.get(k)!) as Uint8Array<ArrayBuffer>);
+          }
+          lens = fix(spec, lenses, (k) => contents.get(k));
+        }
+        const content = contents.get(key)!;
         const value = generate(lens, next);
         const edited = encode(lens, value, content);
         const what = `${dir} lens "${lens.name}", trial ${trial}`;
@@ -52,6 +75,8 @@ test('every lens of every machine keeps the lens laws on generated contents and 
         assert.deepEqual(encode(lens, decode(lens, content), content), content, what);
         // An edit changes only what the lens shows: putting the old value back restores every byte.
         assert.deepEqual(encode(lens, decode(lens, content), edited), content, what);
+        // An edit through a lens does not move it.
+        assert.deepEqual(fix(spec, lenses, (k) => (k === key ? edited : contents.get(k))), lens, what);
       }
     }
   }
@@ -62,7 +87,8 @@ test('every lens keeps the lens laws on the original content its machine provide
     const { lenses } = lensesOf(dir);
     for (const [storage, file] of Object.entries(lenses.content)) {
       const content = new Uint8Array(readFileSync(join(root, 'machines', dir, file)));
-      for (const lens of lenses.lenses.filter((l) => 'storage' in l.target && l.target.storage === storage)) {
+      for (const spec of lenses.lenses.filter((l) => 'storage' in l.target && l.target.storage === storage)) {
+        const lens = fix(spec, lenses, (k) => (k === targetKey(spec.target) ? content : undefined));
         assert.deepEqual(encode(lens, decode(lens, content), content), content, `${dir} lens "${lens.name}" on ${file}`);
       }
     }
@@ -136,4 +162,58 @@ test('parts of a value are read and replaced by path', () => {
   assert.deepEqual(v.rows[1], [3, 4]); // the original is unchanged
   assert.throws(() => valueAt(v, ['rows', 2]), /no part/);
   assert.throws(() => withValueAt(v, ['missing'], 1), /no part/);
+});
+
+test('rgb: a colour whose channels lie at given offsets, and arrays whose elements lie at listed offsets', () => {
+  const bgr = lensOn({ rgb: 4, red: 0, green: 4, blue: 8 }); // ----BBBB GGGGRRRR, low byte first
+  assert.equal(decode(bgr, Uint8Array.from([0x21, 0x03, 0, 0])), 0x123);
+  assert.deepEqual(encode(bgr, 0xabc, bytes), Uint8Array.from([0xba, 0x3c, 0x56, 0x78]));
+  assert.throws(() => lensOn({ rgb: 4, red: 0, green: 4 }), /not of all three/);
+  assert.throws(() => lensOn({ rgb: 4, red: 0, green: 2, blue: 8 }), /reads bit 2 twice/);
+  // Pixels of two to a byte, the left one in the high four bits.
+  const nibbles = lensOn({ array: 4, offsets: [4, 0, 12, 8], of: { uint: 4 } });
+  assert.deepEqual(decode(nibbles, bytes), [1, 2, 3, 4]);
+  assert.throws(() => lensOn({ array: 4, offsets: [4, 0, 12], of: { uint: 4 } }), /not a list of 4 offsets/);
+});
+
+// A machine whose register `base` says where in memory `m` a table of two bytes starts, and how many of them.
+const placed = inline('component t { mem m: u8[8]; reg base: u4; }', 't');
+const placedLenses = (data: unknown) => parseLenses({ machine: 't', root: 't', lenses: [
+  { name: 'base', target: { register: 'base' }, at: 0, view: { record: [{ name: 'place', at: 0, of: { uint: 2 } }, { name: 'count', at: 2, of: { uint: 2 } }] } },
+  { name: 'table', target: { memory: 'm' }, at: { sum: [8, { lens: 'base', path: ['place'], times: 16 }] }, view: data },
+] }, placed);
+
+test('sums: a lens that another lens places and sizes is fixed in the contents before it is read', () => {
+  const lenses = placedLenses({ array: { sum: [1, { lens: 'base', path: ['count'], times: 1 }] }, stride: 8, of: { uint: 8 } });
+  const table = lenses.lenses[1];
+  const m = Uint8Array.from([0, 1, 2, 3, 4, 5, 6, 7]);
+  const at = (base: number) => fix(table, lenses, (k) => (k === 'register:base' ? Uint8Array.from([base]) : m));
+  assert.throws(() => decode(table, m), /fix it in the contents first/);
+  assert.deepEqual(decode(at(0), m), [1]); // place 0: from byte 1; count 0: one byte
+  assert.deepEqual(decode(at(0b0110), m), [5, 6]); // place 2: from byte 5; count 1: two bytes
+  assert.throws(() => at(0b1111), /reads bit 64, outside the 64 bits of memory:m here/);
+  assert.deepEqual(placedBy(table, lenses), ['register:base']);
+  // A mod through such a lens needs the fingerprint of what places it.
+  const contents = new Map([['memory:m', m], ['register:base', Uint8Array.from([0b0001])]]);
+  const edit = { lens: 'table', path: [0], value: 9 };
+  assert.throws(() => applyMod({ format: MOD_FORMAT, machine: 't', base: { 'memory:m': fingerprint(m) }, edits: [edit] }, contents, lenses), /placed by register:base, which has no fingerprint/);
+  const mod: Mod = { format: MOD_FORMAT, machine: 't', base: { 'memory:m': fingerprint(m), 'register:base': fingerprint(contents.get('register:base')!) }, edits: [edit] };
+  assert.deepEqual(applyMod(mod, contents, lenses).contents.get('memory:m'), Uint8Array.from([0, 1, 2, 9, 4, 5, 6, 7]));
+});
+
+test('sums: a lens must fix when every number it names is 0, must not read what places it, and names only lenses without sums', () => {
+  assert.throws(() => placedLenses({ array: 8, stride: 8, of: { uint: 8 } }), /reads bit 64, outside/);
+  const same = inline('component t { mem m: u8[4]; }', 't');
+  assert.throws(() => parseLenses({ machine: 't', root: 't', lenses: [
+    { name: 'place', target: { memory: 'm' }, at: 0, view: { uint: 2 } },
+    { name: 'data', target: { memory: 'm' }, at: { sum: [0, { lens: 'place', path: [], times: 8 }] }, view: { uint: 8 } },
+  ] }, same), /reads bit 0, which places it/);
+  assert.throws(() => parseLenses({ machine: 't', root: 't', lenses: [
+    { name: 'a', target: { memory: 'm' }, at: { sum: [0] }, view: { uint: 2 } },
+    { name: 'b', target: { memory: 'm' }, at: { sum: [8, { lens: 'a', path: [], times: 8 }] }, view: { uint: 8 } },
+  ] }, same), /which is itself placed by sums/);
+  assert.throws(() => parseLenses({ machine: 't', root: 't', lenses: [
+    { name: 'a', target: { memory: 'm' }, at: 0, view: { text: 1 } },
+    { name: 'b', target: { memory: 'm' }, at: { sum: [8, { lens: 'a', path: [], times: 8 }] }, view: { uint: 8 } },
+  ] }, same), /shows no number there/);
 });

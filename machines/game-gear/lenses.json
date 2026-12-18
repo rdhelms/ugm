@@ -1,0 +1,292 @@
+{
+  "machine": "game-gear",
+  "root": "game_gear",
+  "lenses": [
+    {
+      "name": "cartridge header",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 262016,
+      "view": {
+        "record": [
+          {
+            "name": "identifier",
+            "at": 0,
+            "of": {
+              "text": 8
+            }
+          },
+          {
+            "name": "checksum",
+            "at": 80,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "product code, low four digits",
+            "at": 96,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "product code, high digit",
+            "at": 116,
+            "of": {
+              "uint": 4
+            }
+          },
+          {
+            "name": "version",
+            "at": 112,
+            "of": {
+              "uint": 4
+            }
+          },
+          {
+            "name": "ROM size",
+            "at": 120,
+            "of": {
+              "enum": {
+                "uint": 4
+              },
+              "names": {
+                "10": "size 8 KiB",
+                "11": "size 16 KiB",
+                "12": "size 32 KiB",
+                "13": "size 48 KiB",
+                "14": "size 64 KiB",
+                "15": "size 128 KiB",
+                "0": "size 256 KiB",
+                "1": "size 512 KiB",
+                "2": "size 1 MiB"
+              }
+            }
+          },
+          {
+            "name": "region",
+            "at": 124,
+            "of": {
+              "enum": {
+                "uint": 4
+              },
+              "names": {
+                "3": "SMS Japan",
+                "4": "SMS export",
+                "5": "GG Japan",
+                "6": "GG export",
+                "7": "GG international"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "colours",
+      "target": {
+        "memory": "board.vdp.core.cram"
+      },
+      "at": 0,
+      "view": {
+        "array": 32,
+        "stride": 16,
+        "of": {
+          "rgb": 4,
+          "red": 0,
+          "green": 4,
+          "blue": 8
+        }
+      }
+    },
+    {
+      "name": "tiles",
+      "target": {
+        "memory": "board.vdp.core.vram"
+      },
+      "at": 0,
+      "view": {
+        "array": 512,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 32,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "bits": [
+                0,
+                8,
+                16,
+                24
+              ]
+            }
+          }
+        }
+      },
+      "indexes": "colours"
+    },
+    {
+      "name": "name table place",
+      "target": {
+        "register": "board.vdp.core.reg2"
+      },
+      "at": 1,
+      "view": {
+        "uint": 3
+      }
+    },
+    {
+      "name": "sprite attribute table place",
+      "target": {
+        "register": "board.vdp.core.reg5"
+      },
+      "at": 1,
+      "view": {
+        "uint": 6
+      }
+    },
+    {
+      "name": "name table tiles",
+      "target": {
+        "memory": "board.vdp.core.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "name table place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "view": {
+        "array": 28,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "uint": 9
+          }
+        }
+      },
+      "indexes": "tiles"
+    },
+    {
+      "name": "name table flags",
+      "target": {
+        "memory": "board.vdp.core.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "name table place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "view": {
+        "array": 28,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "record": [
+              {
+                "name": "flip horizontally",
+                "at": 9,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "flip vertically",
+                "at": 10,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "sprite palette",
+                "at": 11,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "in front of sprites",
+                "at": 12,
+                "of": {
+                  "uint": 1
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "sprites",
+      "target": {
+        "memory": "board.vdp.core.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "sprite attribute table place",
+            "path": [],
+            "times": 2048
+          }
+        ]
+      },
+      "view": {
+        "record": [
+          {
+            "name": "y",
+            "at": 0,
+            "of": {
+              "array": 64,
+              "stride": 8,
+              "of": {
+                "uint": 8
+              }
+            }
+          },
+          {
+            "name": "x and tile",
+            "at": 1024,
+            "of": {
+              "array": 64,
+              "stride": 16,
+              "of": {
+                "record": [
+                  {
+                    "name": "x",
+                    "at": 0,
+                    "of": {
+                      "uint": 8
+                    }
+                  },
+                  {
+                    "name": "tile",
+                    "at": 8,
+                    "of": {
+                      "uint": 8
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

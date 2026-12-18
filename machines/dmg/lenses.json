@@ -1,0 +1,451 @@
+{
+  "machine": "dmg",
+  "root": "dmg",
+  "lenses": [
+    {
+      "name": "cartridge header",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 2464,
+      "view": {
+        "record": [
+          {
+            "name": "title",
+            "at": 0,
+            "of": {
+              "text": 15
+            }
+          },
+          {
+            "name": "CGB flag",
+            "at": 120,
+            "of": {
+              "enum": {
+                "uint": 8
+              },
+              "names": {
+                "128": "works on the DMG and the CGB",
+                "192": "CGB only"
+              }
+            }
+          },
+          {
+            "name": "new licensee code",
+            "at": 128,
+            "of": {
+              "text": 2
+            }
+          },
+          {
+            "name": "SGB flag",
+            "at": 144,
+            "of": {
+              "enum": {
+                "uint": 8
+              },
+              "names": {
+                "0": "no SGB functions",
+                "3": "SGB functions"
+              }
+            }
+          },
+          {
+            "name": "cartridge type",
+            "at": 152,
+            "of": {
+              "enum": {
+                "uint": 8
+              },
+              "names": {
+                "0": "ROM only",
+                "1": "MBC1",
+                "2": "MBC1 + RAM",
+                "3": "MBC1 + RAM + battery",
+                "5": "MBC2",
+                "6": "MBC2 + battery",
+                "8": "ROM + RAM",
+                "9": "ROM + RAM + battery",
+                "11": "MMM01",
+                "12": "MMM01 + RAM",
+                "13": "MMM01 + RAM + battery",
+                "15": "MBC3 + timer + battery",
+                "16": "MBC3 + timer + RAM + battery",
+                "17": "MBC3",
+                "18": "MBC3 + RAM",
+                "19": "MBC3 + RAM + battery",
+                "25": "MBC5",
+                "26": "MBC5 + RAM",
+                "27": "MBC5 + RAM + battery",
+                "28": "MBC5 + rumble",
+                "29": "MBC5 + rumble + RAM",
+                "30": "MBC5 + rumble + RAM + battery",
+                "32": "MBC6",
+                "34": "MBC7 + sensor + rumble + RAM + battery",
+                "252": "pocket camera",
+                "253": "Bandai TAMA5",
+                "254": "HuC3",
+                "255": "HuC1 + RAM + battery"
+              }
+            }
+          },
+          {
+            "name": "ROM size",
+            "at": 160,
+            "of": {
+              "enum": {
+                "uint": 8
+              },
+              "names": {
+                "0": "size 32 KiB",
+                "1": "size 64 KiB",
+                "2": "size 128 KiB",
+                "3": "size 256 KiB",
+                "4": "size 512 KiB",
+                "5": "size 1 MiB",
+                "6": "size 2 MiB",
+                "7": "size 4 MiB",
+                "8": "size 8 MiB"
+              }
+            }
+          },
+          {
+            "name": "RAM size",
+            "at": 168,
+            "of": {
+              "enum": {
+                "uint": 8
+              },
+              "names": {
+                "0": "none",
+                "2": "size 8 KiB",
+                "3": "size 32 KiB",
+                "4": "size 128 KiB",
+                "5": "size 64 KiB"
+              }
+            }
+          },
+          {
+            "name": "destination",
+            "at": 176,
+            "of": {
+              "enum": {
+                "uint": 8
+              },
+              "names": {
+                "0": "Japan",
+                "1": "overseas"
+              }
+            }
+          },
+          {
+            "name": "old licensee code",
+            "at": 184,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "version",
+            "at": 192,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "header checksum",
+            "at": 200,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "global checksum",
+            "at": 208,
+            "of": {
+              "bits": [
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                15,
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "tiles",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": 0,
+      "view": {
+        "array": 384,
+        "stride": 128,
+        "of": {
+          "array": 8,
+          "stride": 16,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "bits": [
+                0,
+                8
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "tile map 9800",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": 49152,
+      "view": {
+        "array": 32,
+        "stride": 256,
+        "of": {
+          "array": 32,
+          "stride": 8,
+          "of": {
+            "uint": 8
+          }
+        }
+      },
+      "indexes": "tiles"
+    },
+    {
+      "name": "tile map 9C00",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": 57344,
+      "view": {
+        "array": 32,
+        "stride": 256,
+        "of": {
+          "array": 32,
+          "stride": 8,
+          "of": {
+            "uint": 8
+          }
+        }
+      },
+      "indexes": "tiles"
+    },
+    {
+      "name": "objects",
+      "target": {
+        "memory": "board.ppu.oam"
+      },
+      "at": 0,
+      "view": {
+        "array": 40,
+        "stride": 32,
+        "of": {
+          "record": [
+            {
+              "name": "y",
+              "at": 0,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "x",
+              "at": 8,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "tile",
+              "at": 16,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "DMG palette",
+              "at": 28,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "flip horizontally",
+              "at": 29,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "flip vertically",
+              "at": 30,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "behind background",
+              "at": 31,
+              "of": {
+                "uint": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "BGP",
+      "target": {
+        "register": "board.ppu.bgp"
+      },
+      "at": 0,
+      "view": {
+        "array": 4,
+        "stride": 2,
+        "of": {
+          "enum": {
+            "uint": 2
+          },
+          "names": {
+            "0": "white",
+            "1": "light gray",
+            "2": "dark gray",
+            "3": "black"
+          }
+        }
+      }
+    },
+    {
+      "name": "OBP0",
+      "target": {
+        "register": "board.ppu.obp0"
+      },
+      "at": 0,
+      "view": {
+        "array": 4,
+        "stride": 2,
+        "of": {
+          "enum": {
+            "uint": 2
+          },
+          "names": {
+            "0": "white",
+            "1": "light gray",
+            "2": "dark gray",
+            "3": "black"
+          }
+        }
+      }
+    },
+    {
+      "name": "OBP1",
+      "target": {
+        "register": "board.ppu.obp1"
+      },
+      "at": 0,
+      "view": {
+        "array": 4,
+        "stride": 2,
+        "of": {
+          "enum": {
+            "uint": 2
+          },
+          "names": {
+            "0": "white",
+            "1": "light gray",
+            "2": "dark gray",
+            "3": "black"
+          }
+        }
+      }
+    },
+    {
+      "name": "LCDC",
+      "target": {
+        "register": "board.ppu.lcdc"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "background and window on",
+            "at": 0,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "objects on",
+            "at": 1,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "objects 8 x 16",
+            "at": 2,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "background tile map 9C00",
+            "at": 3,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "tiles from 8000",
+            "at": 4,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "window on",
+            "at": 5,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "window tile map 9C00",
+            "at": 6,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "LCD on",
+            "at": 7,
+            "of": {
+              "uint": 1
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
