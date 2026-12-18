@@ -15,6 +15,7 @@ import { viewsOf, type Labels } from './diagram.ts';
 import { figureOf } from './drawing.ts';
 import { Together, type Plan } from '../src/together.ts';
 import { stateDigest } from '../src/state.ts';
+import { Rewind, runAhead } from '../src/rewind.ts';
 import { turnTicksOf } from './together.ts';
 
 const scope = self as unknown as {
@@ -65,6 +66,33 @@ let queued: { name: string; value: bigint }[] = [];
 let together: Together | null = null;
 // The content last loaded into each media memory of the open description, which a game played together starts with.
 let mediaLoaded = new Map<string, Uint8Array>();
+
+// Rewind and run-ahead (src/rewind.ts). The Rewind of the Session is made when the Session first runs, and a Session
+// returned or written in any other way gets a new one. Captures are made at least CAPTURE_MS apart, and at least
+// CAPTURE_SHARE times as long apart as the last capture took, so that captures take at most 1 / CAPTURE_SHARE of the
+// time.
+const CAPTURE_MS = 100;
+const CAPTURE_SHARE = 30;
+let rewind: Rewind | null = null;
+let rewindBudget = 64 * 2 ** 20;
+let lastCapture = 0; // performance.now() at the last capture made for the rewind
+let aheadFrames = 0; // the frames that run-ahead runs ahead; 0: off
+let aheadMs = 0; // how long the last run-ahead took
+// The ticks of the frames that the Session made, oldest first, from the rewind's earliest tick on: the frames that
+// stepping back goes to.
+let frameTicks: number[] = [];
+// While stepping back through frames that the last seek made (`backFrames`, by tick), the place shown: the machine is
+// still at the tick the seek went to, and goes to this place (`settleBack`) before anything else is done.
+let shownBack: { tick: number; from: number } | null = null;
+let backFrames = new Map<number, VideoFrame[]>();
+// Holding back: stepping back one frame each HOLD_MS, and whether the machine ran before.
+const HOLD_MS = 1000 / 60;
+// The most frames that a seek back keeps to show next.
+const BACK_FRAMES = 300;
+let holding: { timer: ReturnType<typeof setTimeout> | null; wasRunning: boolean } | null = null;
+// The value that the person last gave each input, which the machine takes again when it runs on after going back.
+const wanted = new Map<string, bigint>();
+let wentBack = false;
 
 // An input that holds a position, a count of motion or a time takes only its newest value while it waits, since the
 // values between matter to no one: the positions a pointer passed over (a count of motion holds the motion of the
@@ -220,13 +248,131 @@ function startSession(from: SaveState | null): void {
     tickBase = from.tick;
   }
   startHash = session.hash();
+  forgetRewind();
+}
+
+// The Session was returned or written other than by its rewind: the rewind starts again.
+function forgetRewind(): void {
+  rewind = null;
+  frameTicks = [];
+  shownBack = null;
+  backFrames = new Map();
+}
+
+function rewinder(): Rewind {
+  if (!rewind) {
+    rewind = new Rewind(session!, rewindBudget);
+    lastCapture = performance.now();
+  }
+  return rewind;
+}
+
+// Makes a capture for the rewind when the time for one has come (see CAPTURE_MS).
+function maybeCapture(now: number): void {
+  const r = rewinder();
+  const interval = Math.max(CAPTURE_MS, CAPTURE_SHARE * r.lastCaptureMs);
+  if (now - lastCapture < interval) return;
+  const rate = ticksPerSecond() ?? measured.rate;
+  r.spacing = Math.floor((rate * interval) / 1000);
+  r.capture();
+  lastCapture = now;
+  while (frameTicks.length > 0 && frameTicks[0] < r.earliest) frameTicks.shift();
+}
+
+// Goes to the place shown while stepping back, if the machine is not there.
+function settleBack(): void {
+  if (!shownBack) return;
+  const b = shownBack;
+  shownBack = null;
+  backFrames = new Map();
+  rewinder().seek(b.tick, b.from);
+  frameTicks = frameTicks.filter((f) => f < session!.tick);
+}
+
+// Steps back to the frame before the one shown, and shows it: returns false when the rewind does not reach it.
+function back(): boolean {
+  const s = session!;
+  const r = rewinder();
+  const at = shownBack ? shownBack.tick : s.tick;
+  let i = frameTicks.length - 1;
+  while (i >= 0 && frameTicks[i] >= at) i--;
+  // frameTicks[i] is the frame shown; frameTicks[i - 1] the one before it.
+  let to: { tick: number; from: number };
+  if (s.info.video.length > 0) {
+    if (i < 1 || frameTicks[i - 1] < r.earliest) return false;
+    to = { tick: frameTicks[i - 1] + 1, from: frameTicks[i - 1] };
+  } else {
+    // A description without a video goes back a sixtieth of a second of its clock (or 1000 ticks) at a time.
+    const c = s.info.clock;
+    const tick = Math.max(r.earliest, at - (c ? Math.max(1, Math.round(Number(c.num) / Number(c.den) / 60)) : 1000));
+    if (tick >= at) return false;
+    to = { tick, from: tick };
+  }
+  wentBack = true;
+  const cached = backFrames.get(to.from);
+  if (cached) {
+    shownBack = to;
+    for (const f of cached) send({ t: 'frame', name: f.name, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba.slice() }, []);
+    return true;
+  }
+  shownBack = null;
+  const frames = r.seek(to.tick, to.from, undefined, BACK_FRAMES * Math.max(1, s.info.video.length));
+  frameTicks = frameTicks.filter((f) => f < s.tick);
+  backFrames = new Map();
+  for (const f of frames) backFrames.set(f.tick, [...(backFrames.get(f.tick) ?? []), f]);
+  for (const f of backFrames.get(to.from) ?? []) send({ t: 'frame', name: f.name, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba.slice() }, []);
+  return true;
+}
+
+// Starts or stops holding back. While held, the machine steps back a frame each HOLD_MS; when let go, it runs on if it
+// ran before.
+function hold(on: boolean): void {
+  if (on) {
+    if (holding) return;
+    if (replaying) throw new Error('not while replaying inputs');
+    notTogether();
+    holding = { timer: null, wasRunning: running };
+    halt();
+    const stepBack = (): void => {
+      if (!holding) return;
+      holding.timer = null;
+      try {
+        back();
+      } catch (err) {
+        send({ t: 'error', message: (err as Error).message, at: null });
+      }
+      status();
+      holding.timer = setTimeout(stepBack, HOLD_MS);
+    };
+    stepBack();
+    return;
+  }
+  if (!holding) return;
+  if (holding.timer !== null) clearTimeout(holding.timer);
+  const wasRunning = holding.wasRunning;
+  holding = null;
+  settleBack();
+  checkSave();
+  if (wasRunning) resume();
+  else status();
+}
+
+// After going back, the machine takes the inputs as the person gives them now, at the tick it runs on from.
+function takeWanted(): void {
+  if (!wentBack) return;
+  wentBack = false;
+  const m = session!.machine;
+  for (const [name, value] of wanted) if (m.signalValue(m.signalSlot(name)) !== value) setInput(name, value);
+  lastSecond = -1;
 }
 
 const tick = (): number => tickBase + (session ? session.tick : 0);
 
 function status(): void {
   const room = together && { turn: together.turn, waitingFor: together.waitingFor(), diverged: together.diverged };
-  send({ t: 'status', tick: tick(), running, advancing: running || stepping !== null, ticksPerSecond: measured.rate, room });
+  const r = rewind;
+  const keeps = r && { earliest: tickBase + r.earliest, bytes: r.bytes, budget: r.budget, stateBytes: r.shadowBytes, captureMs: r.lastCaptureMs, aheadMs };
+  send({ t: 'status', tick: tickBase + (shownBack ? shownBack.tick : session ? session.tick : 0), running, advancing: running || stepping !== null || holding !== null, ticksPerSecond: measured.rate, room, rewind: keeps });
 }
 
 // Runs `ticks` ticks and sends the newest frame of each video output, the samples of each audio output, and any
@@ -263,12 +409,24 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
     left -= out.ticks;
     if (replaying && replaying.events.length === 0 && tick() === replaying.end.tick) replayed();
     if (out.frames.length > 0 || (s.info.video.length === 0 && out.ticks > 0)) framePassed();
-    for (const f of out.frames) latest.set(f.name, f);
+    for (const f of out.frames) {
+      latest.set(f.name, f);
+      if (rewindBudget > 0 && frameTicks.at(-1) !== f.tick) frameTicks.push(f.tick);
+    }
     out.audio.forEach((a, k) => a.channels.forEach((c, j) => audio[k][j].push(c)));
     if (dt < 1 && out.ticks === slice) slice *= 2;
     else if (dt > 4 && slice > 1) slice = Math.max(1, slice >> 1);
     if (untilFrame && out.frames.length > 0) break;
     if (performance.now() - start > BUDGET_MS) break;
+  }
+  // Run-ahead: the frames shown are those the machine makes `aheadFrames` frames later with the inputs as they are.
+  if (aheadFrames > 0 && running && latest.size > 0 && !replaying) {
+    const a0 = performance.now();
+    const last = frameTicks.length >= 2 ? frameTicks[frameTicks.length - 1] - frameTicks[frameTicks.length - 2] : 0;
+    const c = s.info.clock;
+    const per = Math.max(last, c ? Math.round(Number(c.num) / Number(c.den) / 30) : 0, 1);
+    for (const f of runAhead(rewinder(), aheadFrames, 2 * aheadFrames * per)) latest.set(f.name, f);
+    aheadMs = performance.now() - a0;
   }
   for (const [name, f] of latest) send({ t: 'frame', name, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba }, [f.rgba.buffer]);
   if (withAudio) {
@@ -353,6 +511,7 @@ function pace(): void {
     }
   }
   if (want > 0) advance(want, false, true);
+  if (rewindBudget > 0) maybeCapture(performance.now());
   if (now - measured.wall >= 500) {
     if (measured.wall > 0) measured.rate = ((tick() - measured.tick) * 1000) / (now - measured.wall);
     measured = { wall: now, tick: tick(), rate: measured.rate };
@@ -388,6 +547,8 @@ function resume(): void {
     timer = null;
   }
   if (running || !session) return;
+  settleBack();
+  takeWanted();
   running = true;
   paceWall = performance.now();
   paceTick = session.tick;
@@ -454,6 +615,7 @@ function restore(state: SaveState): void {
     replaying = null;
     s.restore({ tick: state.tick - tickBase, logLength: state.logLength, state: state.state });
     generation++;
+    forgetRewind();
   } else {
     // Any other state of this description starts a new Session from that state.
     startSession(state);
@@ -626,6 +788,22 @@ async function handle(m: ToRunner): Promise<void> {
     if (m.t === 'open') return await open(m.sources, m.root, m.roots, m.tier, m.lenses, m.labels, m.carry);
     if (m.t === 'check') return check(m.id, m.sources, m.root);
     if (!session) throw new Error('no description is open');
+    if (m.t === 'rewind') return hold(m.hold);
+    if (m.t === 'run-ahead') {
+      aheadFrames = m.frames;
+      return;
+    }
+    if (m.t === 'rewind-budget') {
+      rewindBudget = m.bytes;
+      if (rewind) rewind.budget = m.bytes;
+      if (m.bytes === 0) frameTicks = [];
+      return;
+    }
+    // While holding back, the views of the state that each status asks for show the machine where it is; anything else
+    // ends the hold, and goes first to the place shown.
+    const looks = m.t === 'view' || m.t === 'activity' || m.t === 'read';
+    if (holding && !looks) hold(false);
+    if (!holding) settleBack();
     switch (m.t) {
       case 'start':
         notTogether();
@@ -641,6 +819,7 @@ async function handle(m: ToRunner): Promise<void> {
         return pause();
       case 'step':
         halt();
+        takeWanted();
         if (m.untilFrame) {
           advance(m.ticks, true, false);
           checkSave();
@@ -654,6 +833,7 @@ async function handle(m: ToRunner): Promise<void> {
         paceTick = session.tick;
         return;
       case 'input':
+        wanted.set(m.name, m.value);
         return setInput(m.name, m.value);
       case 'load':
         notTogether();

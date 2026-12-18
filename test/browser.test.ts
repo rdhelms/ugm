@@ -351,6 +351,49 @@ describe('the browser host', () => {
     await context.close();
   });
 
+  test('held, Back goes back a frame at a time; the run goes on from there, and its inputs replay to its state; run-ahead keeps the run as it is', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    await openState(page);
+    await page.keyboard.down('ArrowDown');
+    await page.waitForSelector('#state tr[data-path="y"]:not([data-value="20"])');
+    await page.keyboard.up('ArrowDown');
+    await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, 40 * FRAME);
+    await pause(page);
+    const paused = await tickOf(page);
+    // Held while paused, the machine goes back; let go, it stays paused where it went, just after a frame was made.
+    await page.hover('#back');
+    await page.mouse.down();
+    await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) < t, paused - 5 * FRAME);
+    await page.mouse.up();
+    await page.waitForSelector('#status[data-advancing="false"]', { state: 'attached' });
+    const back = await tickOf(page);
+    assert.ok(back < paused - 5 * FRAME, `went back from tick ${paused} to tick ${back}`);
+    assert.equal(back % FRAME, 1, 'the frame shown is the one made at the tick before');
+    assert.ok(Number(await page.getAttribute('#rewind-status', 'data-earliest')) <= back);
+    const save = async () => {
+      const [saved] = await Promise.all([page.waitForEvent('download'), page.click('#save-inputs')]);
+      return JSON.parse(readFileSync(await saved.path(), 'utf8')) as Recording;
+    };
+    const cartridge = [new Uint8Array(readFileSync(join(root, 'machines/square/cartridge.bin')))];
+    const went = await save();
+    assert.equal(went.end.tick, back);
+    assert.deepEqual(await replayRecording(went, cartridge), { tick: back, hash: went.end.hash, same: true }, 'the state gone back to is the one its inputs reach');
+    // Run on with run-ahead of 2 frames and a key pressed: the run, its inputs and its state are those a run without
+    // run-ahead has.
+    await page.selectOption('#run-ahead', '2');
+    await page.click('#run');
+    await page.keyboard.down('ArrowRight');
+    await page.waitForSelector('#state tr[data-path="x"]:not([data-value="28"])');
+    await page.keyboard.up('ArrowRight');
+    await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, back + 10 * FRAME);
+    await pause(page);
+    const ahead = await save();
+    assert.ok(ahead.events.some((e) => e.kind === 'input' && e.name === 'buttons' && e.value === '2'));
+    assert.deepEqual(await replayRecording(ahead, cartridge), { tick: ahead.end.tick, hash: ahead.end.hash, same: true }, 'run-ahead changed nothing of the run');
+    await context.close();
+  });
+
   test('save states restore the exact state, within a visit and on a later visit', async () => {
     const context = await browser.newContext();
     const page = await openApp(context);

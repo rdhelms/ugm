@@ -217,6 +217,14 @@ export class Session {
     this.log.length = s.logLength;
   }
 
+  // Sets the Session's tick and cuts its log back to its first `logLength` events, for a tool that has itself returned
+  // the machine to the state that the Session had when it was at that tick with that many events logged (rewind.ts).
+  returnTo(tick: number, logLength: number): void {
+    if (tick > this.ticks || logLength > this.log.length) throw new Error('the Session has not been at that tick yet');
+    this.ticks = tick;
+    this.log.length = logLength;
+  }
+
   hash(): string {
     return stateHash(this.machine);
   }
