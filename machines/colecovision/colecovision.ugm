@@ -82,6 +82,7 @@ component colecovision {
     cpu.nmi = vdp.int;
     cpu.int = 0;
     cpu.clock_enable = 1;
+    cpu.reset = 0;
 
     let pads: u8 = a[1] == 0 ? controller(pad1, keypad_mode) : controller(pad2, keypad_mode);
     let in_byte: u8 = space == 5 ? vdp.dout : space == 7 ? pads : 0xFF;

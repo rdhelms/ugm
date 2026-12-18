@@ -5,6 +5,9 @@ component m68000_bench {
   mem ram: u8[16777216];
 
   comb {
+    cpu.ipl = 0;
+    cpu.vpa = 0;
+    cpu.br = 0;
     cpu.din = cat(ram[cat(cpu.addr, 1'b0)], ram[cat(cpu.addr, 1'b1)]);
   }
 

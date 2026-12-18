@@ -1,0 +1,53 @@
+{
+  "machine": "genesis",
+  "name": "Sega Genesis (Mega Drive)",
+  "summary": "Sega’s 16-bit home console of 1988 (the North American model 1, without the TMSS): a 68000 and a Z80, Sega’s video chip, and FM and square-wave sound, with games on cartridges that the person supplies.",
+  "games": [
+    "Sonic the Hedgehog",
+    "Streets of Rage 2",
+    "Gunstar Heroes",
+    "Phantasy Star IV",
+    "Ecco the Dolphin",
+    "Golden Axe"
+  ],
+  "parts": {
+    "genesis": {
+      "name": "Genesis",
+      "about": "The console with two 3-button pads.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "genesis_board": {
+      "name": "Board",
+      "about": "The 68000 with its memory and the cartridge slot, the Z80 with its memory and the YM2612, the video chip with its sound generator, and the I/O chip with the pads’ ports.",
+      "members": {
+        "cpu": "68000",
+        "zcpu": "Z80",
+        "vdp": "Video chip",
+        "ym": "FM sound chip",
+        "rom": "Cartridge",
+        "ram": "Work memory",
+        "zram": "Z80 memory"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's megadriv.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/megadriv.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's mdioport.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/mdioport.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Vas Crabb",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "machine": "genesis",
+  "original": false,
+  "claims": [
+    {
+      "id": "wiring-and-interrupts",
+      "subject": "genesis",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the wiring program of checks/genesis-wiring.ts (a 68000 program that UGM assembles, with a Z80 program that it loads), run from power-on as the cartridge with two 3-button pads held in fixed patterns, reads and writes the machine as its memory map, ports and interrupts state, in 16 parts: the cartridge at 000000-3FFFFF by bytes and words; the RAM at E00000-FFFFFF, mirrored every 64 KiB and written by byte lanes; the version register at A10001 (0xA0); ports A, B and C at A10003-A10007 with TH as an output and as an input, and port A's control, transmit, receive and serial control registers; the Z80's reset at power-on and its bus taken and given back through A11100 and A11200; the Z80's RAM and the YM2612 from the 68000 while it holds the Z80's bus, timer B's flag included; the Z80 running its own program: the bank window at 8000 on the cartridge, its RAM's mirror, the YM2612's flags reset and timer A's flag, and the VDP's interrupt through INT; the VDP's data and control ports; a transfer from the cartridge to VRAM and one from the RAM to CRAM; and the V interrupt (level 6) and H interrupt (level 4) through their autovectors in the lines that the V counter reads. Not judged: bus timing (wait states, refresh, the Z80's waits on the 68000's bus), the TMSS, and the sound that the YM2612 and the sound generator make.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The Genesis's memory map, ports and interrupts, as MAME's megadriv.cpp and mdioport.cpp give them and machines/genesis/genesis.ugm states them",
+        "url": "checks/genesis-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's megadriv.cpp and mdioport.cpp (BSD-3-Clause, revision mame0270)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/megadriv.cpp"
+        }
+      },
+      "check": "genesis-wiring",
+      "expect": {
+        "unit": "part",
+        "total": 16,
+        "passing": 16
+      }
+    },
+    {
+      "id": "test-card",
+      "subject": "genesis",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/genesis-test-card.ts, the made medium of the setup \"UGM's test card\"), run from power-on as the cartridge: its 20th frame is, pixel for pixel over 320 x 224, the picture that its tables give by the 315-5313's rules as MAME's 315_5313.cpp follows them (colour bars on plane A over a checkerboard on plane B, eight sprites over the checkerboard, CRAM's colours at MAME's levels); over the 60 frames after it, the YM2612's left channel carries its channel 1's tone at 440.1 Hz within 1 Hz (frequency number 0x43B at block 4, with the chip's clock the master clock / 7), and the sound generator's output its tone 0 at 880.8 Hz within 1 Hz (divider 0x7F, with its clock the master clock / 15). Not judged: the tones' levels and waveforms, which checks/ym2612-ymfm.ts and checks/sn76489-mame.ts judge for each chip on its own.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's Genesis test card and the picture and tones that its tables give",
+        "url": "checks/genesis-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's 315_5313.cpp (BSD-3-Clause, revision mame0270) for the picture; the YM2612's application manual and MAME's sn76496.cpp (BSD-3-Clause, revision mame0270) for the tones' frequencies",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5313.cpp"
+        }
+      },
+      "check": "genesis-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "genesis",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), genesis runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that genesis uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs genesis). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "genesis-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

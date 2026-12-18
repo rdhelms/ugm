@@ -61,6 +61,9 @@ import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
 import { tms9918Mame } from './tms9918-mame.ts';
 import { sega315_5124Mame } from './sega315-5124-mame.ts';
+import { sega315_5313Mame } from './sega315-5313-mame.ts';
+import { genesisWiring } from './genesis-wiring.ts';
+import { genesisTestCard } from './genesis-test-card.ts';
 import { cga86box } from './cga-86box.ts';
 import { ega86box } from './ega-86box.ts';
 import { vga86box } from './vga-86box.ts';
@@ -78,6 +81,9 @@ export const CHECKS: Check[] = [
   ataMame,
   tms9918Mame,
   sega315_5124Mame,
+  sega315_5313Mame,
+  genesisWiring,
+  genesisTestCard,
   cga86box,
   ega86box,
   vga86box,

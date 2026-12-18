@@ -16,7 +16,7 @@ import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const MAME_REVISION = 'mame0270';
-export const FILES = ['machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/sega315-5124/sega315-5124.ugm'];
+export const FILES = ['machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/sega315-5124/sega315-5124.ugm', 'machines/sn76489/sega-psg.ugm'];
 
 // A run: a write of a byte to a port ([port, byte]; 0 data, 1 control), a read of a port (['r', port]), a read whose
 // byte is not compared (['x', port]), the rest of the frame up to the end of its picture ('f'), or a picture taken

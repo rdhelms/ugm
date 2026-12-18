@@ -1,0 +1,278 @@
+// The Sega Genesis (Mega Drive), model 1, NTSC, without the TMSS: a 68000 (machines/m68000) with 64 KiB of RAM and the
+// cartridge, a Z80 (machines/z80) with 8 KiB of RAM and the YM2612 (machines/ym2612), the 315-5313 VDP with its sound
+// generator (machines/sega315-5313), and the I/O chip with two 3-button pads. The person supplies the cartridge, a
+// file whose bytes are those of the ROM from address 0; no BIOS is used.
+//
+// Sources: the memory maps, the I/O chip and the pads are derived from MAME's megadriv.cpp and mdioport.cpp
+// (BSD-3-Clause, revision mame0270; see about.json derivedFrom). Evidence: checks/genesis-wiring.ts runs a UGM-built
+// program on this board.
+//
+// Clock. One tick is one cycle of the 68000's clock (the master clock, 53 693 175 Hz, / 7). The Z80's clock and the
+// sound generator's are the master clock / 15: their cycles fall in 7 of every 15 ticks (`zclock`). The YM2612's
+// clock is the 68000's; it makes one sample every 144 ticks (`fm_step`).
+//
+// The 68000's bus. The 68000, the VDP's transfers and the Z80 share it: while the VDP asks for it (`br`) or the Z80
+// reaches through it, the 68000 is asked for it and, once it grants it, the VDP takes it first. An access by the
+// 68000 takes effect in the second tick in which its AS is asserted, the tick in which a read takes its data; an
+// access by the Z80 in the tick in which it is granted the bus; the VDP's transfers read without other effect. The
+// write of TAS's read-modify-write cycle reaches nothing (MAME: Sega's board blocks it). Byte addresses:
+// - 000000-3FFFFF the cartridge (4 MiB); writes reach nothing.
+// - A00000-A0FFFF the Z80's side, while the 68000 holds the Z80's bus and the Z80 is not reset (MAME): A00000-A03FFF
+//   its RAM (8 KiB, mirrored; a word read gives the byte at the even address, then the odd; a word write writes its
+//   high byte at the even address, MAME), A04000-A04003 the YM2612. Otherwise reads give 0 and writes reach nothing.
+//   A06000-A06001: a write shifts bit 0 of the data into the Z80's bank register, as the Z80's own writes do.
+// - A10000-A1001F the I/O chip, a byte in both halves of each word: 0 the version (0xA0: overseas, NTSC, no Mega-CD,
+//   version 0, which MAME's megadriv.cpp states for the models without the TMSS); then ports A, B and C's data (1-3),
+//   control (4-6), and serial registers (7-15: transmit, receive, serial control for each port). A data read gives bit
+//   7 and the bits that the control makes outputs from the data written, and the other bits from the port; a pad's TH
+//   is the data's bit 6 while the control makes it an output, else 1. A 3-button pad gives, active low, with TH = 1 C,
+//   B, right, left, down, up in bits 5..0, and with TH = 0 Start, A, 0, 0, down, up. Port C has nothing attached (bits
+//   5..0 read 1). The serial registers keep what is written but transmit and receive nothing (receive reads 0).
+// - A11100 (a word, or its high byte): bit 8 written 1 asks for the Z80's bus, 0 gives it back; read, bit 8 is 1
+//   while the Z80 has its bus (it stops at the end of its machine cycle) or is reset, and the other bits are those of
+//   the last word the 68000 read (MAME gives random bits there, and notes the next instruction's word as the source).
+//   A11200: bit 8 written 0 resets the Z80, 1 lets it run.
+// - C00000-C0001F and D00000-D0001F the VDP (MAME's map).
+// - E00000-FFFFFF the RAM (64 KiB, mirrored).
+// - Other addresses read 0 and are not written.
+// Interrupt acknowledge cycles take the autovector (VPA) and tell the VDP the level.
+//
+// The Z80's memory: 0000-3FFF its RAM (8 KiB, mirrored); 4000-4003 the YM2612; 6000-6001 a write shifts bit 0 of
+// the byte into the bank register's bit 23, the other bits moving down (MAME); 7F00-7F1F the VDP, through the 68000's
+// bus at C00000-C0001F (the sound generator at 7F11, as at C00011); 8000-FFFF the 68000's bus at the bank register's
+// bits 23..15 and the address's bits 14..0; other addresses read 0xFF. Its inputs and outputs read 0xFF. Its INT is
+// the VDP's `z80_int`. At power-on the Z80 is reset, and has its bus.
+//
+// Not described: the TMSS and the model 2's differences; PAL; the Z80's reset of the YM2612; cartridge RAM and
+// mappers; 6-button pads and other peripherals; the bus's wait states and the 68000's refresh delays; the RESET
+// button.
+component genesis {
+  in pad1: u8;        // 1: held. Bits 0..7: up, down, left, right, B, C, A, Start
+  in pad2: u8;
+
+  inst board: genesis_board;
+
+  host clock main(ticks = 53693175, seconds = 7);
+  host video screen(memory = board.vdp.screen, width = 320, height = 240, frame = board.vdp.frame,
+    shown_width = board.vdp.columns, shown_height = board.vdp.rows, pixel_shape = [board.vdp.across, board.vdp.down]);
+  host audio fm(samples = 53693175, seconds = 1008, strobe = board.fm_step, channels = [board.ym.left, board.ym.right]);
+  host audio psg(samples = 53693175, seconds = 240, strobe = board.vdp.strobe, channels = [board.vdp.level]);
+  host media cartridge(memory = board.rom);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [6, 4, 5, 7],
+    labels = ["A", "B", "C", "Start"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [6, 4, 5, 7],
+    labels = ["A", "B", "C", "Start"]);
+
+  comb {
+    board.pad1 = pad1;
+    board.pad2 = pad2;
+  }
+}
+
+// The board: the processors, the VDP, the YM2612, the memories and the I/O chip.
+component genesis_board {
+  in pad1: u8;
+  in pad2: u8;
+  out fm_step: u1;
+
+  const IO_DATA: u8[3] = [0xFF, 0xFF, 0xFF];
+
+  inst cpu: m68000;
+  inst zcpu: z80;
+  inst vdp: sega315_5313;
+  inst ym: ym2612;
+  mem rom: u8[4194304];
+  mem ram: u8[65536];
+  mem zram: u8[8192];
+  mem io_data: u8[3] = IO_DATA;
+  mem io_ctrl: u8[3];
+  mem io_tx: u8[3];
+  mem io_sctrl: u8[3];
+
+  reg as_ticks: u2;           // ticks in which the 68000's AS has been asserted, up to 2
+  reg open_bus: u16;          // the last word the 68000 read
+  reg zphase: u4;             // the master clock's cycles modulo 15
+  reg fm_phase: u8;           // ticks since the YM2612's last sample
+  reg z80_busreq: u1;         // the 68000 asks for the Z80's bus
+  reg z80_reset: u1 = 1;      // the Z80 is reset
+  reg bank: u24;              // the Z80's window on the 68000's bus: bits 23..15
+
+  wire m68k_has_z80: u1;      // the 68000 holds the Z80's bus, and the Z80 is not reset
+  wire strobe: u1;            // an access by the 68000 or the Z80 takes effect on the 68000's bus in this tick
+  wire by_cpu: u1;
+  wire ba: u24;               // the 68000's bus: the byte address, whether it is read, the byte lanes, the data
+  wire reading: u1;
+  wire upper: u1;
+  wire lower: u1;
+  wire wdata: u16;
+  wire word: u16;             // the word that a read of the bus gives
+
+  // A port's data register as read: bit 7 and the outputs from the data written, the inputs from what is attached
+  // (`pins`, bits 5..0) and TH (bit 6) 1 as an input.
+  fn port(data: u8, ctrl: u8, pins: u6) -> u8 {
+    let outputs: u8 = ctrl | 0x80;
+    return (data & outputs) | (~outputs & cat(2'b01, pins));
+  }
+
+  // A 3-button pad's pins (active low) for its buttons (1: held; bits up, down, left, right, B, C, A, Start) and TH.
+  fn pad(held: u8, th: u1) -> u6 {
+    return th == 1 ? ~held[5:0] : ~cat(held[7], held[6], 2'b00, held[1], held[0]);
+  }
+
+  // The TH that a port's data and control give a pad.
+  fn pad_th(data: u8, ctrl: u8) -> u1 {
+    return ctrl[6] == 1 ? data[6] : 1'b1;
+  }
+
+  comb {
+    // The clocks.
+    let zclock: u1 = zphase >= 8;
+    vdp.psg_clock = zclock;
+    fm_step = fm_phase == 143;
+    ym.step = fm_step;
+
+    // The Z80's accesses that go through the 68000's bus.
+    let za: u16 = zcpu.addr;
+    let z_mem: u1 = zcpu.mreq == 1 && (zcpu.rd == 1 || zcpu.wr == 1);
+    let z_far: u1 = z_mem == 1 && (za[15] == 1 || za[15:5] == 0x3F8);
+    let z_bus: u24 = za[15] == 1 ? (bank & 0xFF8000) | zext(za[14:0], 24) : 24'hC00000 | zext(za[4:0], 24);
+    let z_stopped: u1 = z80_busreq == 1 && zcpu.cycle_ends == 1;
+    m68k_has_z80 = z_stopped == 1 && z80_reset == 0;
+
+    // Who drives the 68000's bus in this tick: the VDP's transfer, else the Z80, else the 68000.
+    let granted: u1 = cpu.bg == 1;
+    let by_dma: u1 = granted && vdp.br == 1;
+    let by_z80: u1 = granted && vdp.br == 0 && z_far == 1 && zclock == 1;
+    by_cpu = !granted && cpu.as == 1;
+    let iack: u1 = by_cpu && cpu.fc == 7;
+    ba = by_dma == 1 ? vdp.dma_addr : by_z80 == 1 ? z_bus : cat(cpu.addr, cpu.uds == 0 && cpu.lds == 1);
+    reading = by_dma == 1 || (by_z80 == 1 ? zcpu.rd == 1 : cpu.rw == 1);
+    upper = by_dma == 1 || (by_z80 == 1 ? ba[0] == 0 : cpu.uds == 1);
+    lower = by_dma == 1 || (by_z80 == 1 ? ba[0] == 1 : cpu.lds == 1);
+    wdata = by_z80 == 1 ? cat(zcpu.data, zcpu.data) : cpu.data;
+    strobe = (by_z80 == 1 || (by_cpu == 1 && as_ticks == 1)) && iack == 0;
+
+    // The regions of the 68000's bus.
+    let in_rom: u1 = ba[23:22] == 0;
+    let in_z80: u1 = ba[23:16] == 0xA0;
+    let in_zram: u1 = in_z80 && ba[15:14] == 0;
+    let in_ym: u1 = in_z80 && ba[15:2] == 0x1000;
+    let in_io: u1 = ba[23:5] == 0x50800;
+    let in_busreq: u1 = ba[23:1] == 0x508880;
+    let in_vdp: u1 = ba[23:21] == 6 && ba[19:5] == 0;
+    let in_ram: u1 = ba[23:21] == 7;
+
+    // The YM2612: from the Z80's side, or from the 68000's while it holds the Z80's bus.
+    let bus_ym: u1 = strobe == 1 && in_ym == 1 && m68k_has_z80 == 1;
+    let z_ym: u1 = zcpu.mreq == 1 && za[15:2] == 0x1000;
+    ym.a = bus_ym == 1 ? ba[1:0] : za[1:0];
+    ym.din = bus_ym == 1 ? (ba[0] == 1 ? wdata[7:0] : wdata[15:8]) : zcpu.data;
+    ym.wr = (bus_ym == 1 && reading == 0) || (z_ym == 1 && zcpu.wr == 1);
+
+    // The VDP.
+    vdp.a = ba[4:1];
+    vdp.uds = upper;
+    vdp.lds = lower;
+    vdp.din = wdata;
+    vdp.rd = strobe == 1 && in_vdp == 1 && reading == 1;
+    vdp.wr = strobe == 1 && in_vdp == 1 && reading == 0;
+    vdp.bg = by_dma;
+    vdp.iack = iack == 1 && as_ticks == 1 ? cpu.addr[2:0] : 3'd0;
+
+    // The word that a read gives.
+    let r: u4 = ba[4:1];
+    let io: u8 = r == 0 ? 8'hA0
+      : r == 1 ? port(io_data[0], io_ctrl[0], pad(pad1, pad_th(io_data[0], io_ctrl[0])))
+      : r == 2 ? port(io_data[1], io_ctrl[1], pad(pad2, pad_th(io_data[1], io_ctrl[1])))
+      : r == 3 ? port(io_data[2], io_ctrl[2], 6'h3F)
+      : r <= 6 ? io_ctrl[(r - 4)[1:0]]
+      : r == 7 ? io_tx[0] : r == 9 ? io_sctrl[0] : r == 10 ? io_tx[1] : r == 12 ? io_sctrl[1]
+      : r == 13 ? io_tx[2] : r == 15 ? io_sctrl[2] : 8'h00;
+    word = in_rom == 1 ? cat(rom[cat(ba[21:1], 1'b0)], rom[cat(ba[21:1], 1'b1)])
+      : in_ram == 1 ? cat(ram[cat(ba[15:1], 1'b0)], ram[cat(ba[15:1], 1'b1)])
+      : in_zram == 1 && m68k_has_z80 == 1 ? cat(zram[cat(ba[12:1], 1'b0)], zram[cat(ba[12:1], 1'b1)])
+      : in_ym == 1 && m68k_has_z80 == 1 ? cat(ym.dout, ym.dout)
+      : in_io == 1 ? cat(io, io)
+      : in_busreq == 1 ? cat(open_bus[15:9], !z_stopped || z80_reset == 1, open_bus[7:0])
+      : in_vdp == 1 ? vdp.dout
+      : 16'h0000;
+    vdp.dma_din = word;
+    cpu.din = word;
+    cpu.vpa = iack;
+    cpu.ipl = vdp.ipl;
+    cpu.br = vdp.br == 1 || z_far == 1;
+
+    // The Z80's side. It runs in its clock's cycles, but stops at the end of a machine cycle while the 68000 asks for
+    // its bus, and waits within an access through the 68000's bus until it is granted that bus.
+    let zlocal: u8 = za[15:14] == 0 ? zram[za[12:0]] : z_ym == 1 ? ym.dout : 8'hFF;
+    zcpu.din = zcpu.iorq == 1 ? 8'hFF : z_far == 1 ? (za[0] == 1 ? word[7:0] : word[15:8]) : zlocal;
+    zcpu.int = vdp.z80_int;
+    zcpu.nmi = 0;
+    zcpu.reset = z80_reset;
+    zcpu.clock_enable = zclock == 1 && z_stopped == 0 && (z_far == 0 || by_z80 == 1);
+  }
+
+  // The bank register: bit 0 of a write shifts into bit 23.
+  proc bank_write(d: u1) {
+    bank = ((bank >> 1) | (zext(d, 24) << 23)) & 0xFF8000;
+  }
+
+  tick {
+    // Writes on the 68000's bus.
+    if strobe == 1 && reading == 0 {
+      let d: u16 = wdata;
+      if ba[23:21] == 7 {
+        if upper == 1 {
+          ram[cat(ba[15:1], 1'b0)] = d[15:8];
+        }
+        if lower == 1 {
+          ram[cat(ba[15:1], 1'b1)] = d[7:0];
+        }
+      } else if ba[23:16] == 0xA0 {
+        if ba[15:14] == 0 && m68k_has_z80 == 1 {
+          if upper == 1 {
+            zram[cat(ba[12:1], 1'b0)] = d[15:8];
+          } else {
+            zram[cat(ba[12:1], 1'b1)] = d[7:0];
+          }
+        }
+        if ba[15:1] == 0x3000 {
+          bank_write(d[0]);
+        }
+      } else if ba[23:5] == 0x50800 {
+        let r: u4 = ba[4:1];
+        if r >= 1 && r <= 3 {
+          io_data[(r - 1)[1:0]] = d[7:0];
+        } else if r >= 4 && r <= 6 {
+          io_ctrl[(r - 4)[1:0]] = d[7:0];
+        } else if r == 7 || r == 10 || r == 13 {
+          io_tx[(r == 7 ? 2'd0 : r == 10 ? 2'd1 : 2'd2)] = d[7:0];
+        } else if r == 9 || r == 12 || r == 15 {
+          io_sctrl[(r == 9 ? 2'd0 : r == 12 ? 2'd1 : 2'd2)] = d[7:0] & 0xF8;
+        }
+      } else if ba[23:1] == 0x508880 {
+        z80_busreq = upper == 1 ? d[8] : d[0];
+      } else if ba[23:1] == 0x508900 {
+        z80_reset = upper == 1 ? !d[8] : !d[0];
+      }
+    }
+    if by_cpu == 1 && as_ticks == 1 && reading == 1 {
+      open_bus = word;
+    }
+
+    // Writes on the Z80's side.
+    let za: u16 = zcpu.addr;
+    if zcpu.clock_enable == 1 && zcpu.mreq == 1 && zcpu.wr == 1 {
+      if za[15:14] == 0 {
+        zram[za[12:0]] = zcpu.data;
+      } else if za[15:1] == 0x3000 {
+        bank_write(zcpu.data[0]);
+      }
+    }
+
+    // The clocks.
+    zphase = zphase >= 8 ? zphase - 8 : zphase + 7;
+    fm_phase = fm_phase == 143 ? 8'd0 : fm_phase + 1;
+    as_ticks = cpu.as == 0 || cpu.bg == 1 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+  }
+}
