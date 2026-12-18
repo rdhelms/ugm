@@ -1,6 +1,7 @@
 // Mods: a person's changes to a machine's content, kept apart from that content.
 //
-// A mod names the machine, the SHA-256 fingerprint of each base content it changes (by target key, see lens.ts),
+// A mod names the machine, the SHA-256 fingerprint of each base content it changes or that places a lens it edits
+// through (by target key, see lens.ts),
 // and a list of edits, applied in order:
 //   { "lens": NAME, "path": [...], "value": V }       the part at path of what lens NAME shows becomes V
 //   { "target": KEY, "offset": N, "bytes": "HEX" }    the bytes at byte offset N of the target become these
@@ -13,7 +14,7 @@
 import type { Design } from './ir.ts';
 import type { Executor } from './executor.ts';
 import type { Session } from './host.ts';
-import { decode, encode, targetBytes, targetKey, targetMemory, withValueAt, type Lenses, type Path, type Target, type Value } from './lens.ts';
+import { decode, encode, fix, placedBy, targetBytes, targetKey, targetMemory, withValueAt, type Lenses, type Path, type Target, type Value } from './lens.ts';
 import { sha256 } from './sha256.ts';
 
 export const MOD_FORMAT = 'ugm mod 0';
@@ -105,7 +106,11 @@ export function applyMod(mod: Mod, contents: Contents, lenses: Lenses): { conten
     if (!(key in mod.base)) throw new Error(`an edit changes ${key}, which has no fingerprint in the mod`);
     const c = out.get(key)!;
     if ('lens' in e) {
-      const lens = lensOf(lenses, e.lens);
+      // A lens placed by other content is fixed in the content as the edits before this one left it; that content
+      // must have a fingerprint too, so that the edit lands where its maker saw it.
+      const spec = lensOf(lenses, e.lens);
+      for (const k of placedBy(spec, lenses)) if (!(k in mod.base)) throw new Error(`lens "${e.lens}" is placed by ${k}, which has no fingerprint in the mod`);
+      const lens = fix(spec, lenses, (k) => out.get(k));
       out.set(key, encode(lens, withValueAt(decode(lens, c), e.path, e.value), c));
     } else {
       const b = unhex(e.bytes, 'bytes');

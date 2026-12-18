@@ -14,6 +14,7 @@ import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.
 import { screenReader } from '../checks/zmachine-czech.ts';
 import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
+import { nrom, picture } from './nes-programs.ts';
 import { descriptionOf, fingerprint, parseMod, Session, sha256, snapshot, type Recording } from '../src/index.ts';
 import { replayRecording } from '../web/replay.ts';
 import { compiled } from '../src/compile.ts';
@@ -1062,6 +1063,37 @@ describe('making in the browser', () => {
     await page.waitForSelector('#lens-editor input.lens-input.changed');
     const t = await tickOf(page);
     assert.equal((await stateAt(page, t)).values.get('x'), 3n);
+    await context.close();
+  });
+});
+
+describe('changing a console game in the browser', () => {
+  beforeEach(start);
+
+  test('an NES game\'s CHR-ROM, placed by its header, is a sheet of tile pictures that a mod repaints', async () => {
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await openApp(context, '?machine=nes');
+    await page.locator('#needs input[type="file"]').setInputFiles({ name: 'picture.nes', mimeType: 'application/octet-stream', buffer: Buffer.from(nrom(picture())) });
+    await page.waitForSelector('#needs[hidden]', { state: 'attached' });
+    await ready(page);
+    await page.click('#lens-panel summary');
+    await page.selectOption('#lens', 'CHR-ROM tiles');
+    // One 8 KiB bank of 512 tiles, after the 16-byte header and 32 KiB of PRG-ROM; each tile is drawn as a picture.
+    assert.equal(await page.textContent('#lens-about'), `storage:cartridge from bit ${(16 + 32768) * 8}`);
+    assert.equal(await page.locator('#lens-editor .lens-thumb').count(), 512);
+    assert.equal(await page.locator('#lens-editor .lens-thumb canvas').count(), 512);
+    await page.click('#lens-editor .lens-thumb[data-index="5"]');
+    await page.click('#lens-editor .lens-palette .lens-brush[data-value="3"]');
+    await page.click('#lens-editor .lens-cell[data-path="0.5.0.0"]');
+    await page.waitForSelector('#edit-count[data-count="1"]');
+    await page.fill('#mod-name', 'tile');
+    await page.click('#mod-save');
+    await page.waitForSelector('#mods li[data-mod="tile"]');
+    // The mod holds the one pixel painted, as an edit through the lens, and the fingerprint of the cartridge file.
+    const [saved] = await Promise.all([page.waitForEvent('download'), page.click('#mods li[data-mod="tile"] button:text("Export")')]);
+    const mod = parseMod(JSON.parse(readFileSync((await saved.path())!, 'utf8')));
+    assert.deepEqual(mod.edits, [{ lens: 'CHR-ROM tiles', path: [0, 5, 0, 0], value: 3 }]);
+    assert.deepEqual(Object.keys(mod.base), ['storage:cartridge']);
     await context.close();
   });
 });

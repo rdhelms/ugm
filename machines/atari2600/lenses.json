@@ -1,0 +1,235 @@
+{
+  "machine": "atari2600",
+  "root": "atari2600",
+  "lenses": [
+    {
+      "name": "RIOT RAM",
+      "target": {
+        "memory": "riot.ram"
+      },
+      "at": 0,
+      "view": {
+        "array": 128,
+        "stride": 8,
+        "of": {
+          "uint": 8
+        }
+      }
+    },
+    {
+      "name": "playfield",
+      "target": {
+        "register": "video.pf"
+      },
+      "at": 0,
+      "view": {
+        "array": 20,
+        "stride": 1,
+        "of": {
+          "uint": 1
+        }
+      }
+    },
+    {
+      "name": "player graphics",
+      "target": {
+        "memory": "video.grp_new"
+      },
+      "at": 0,
+      "view": {
+        "array": 2,
+        "stride": 8,
+        "of": {
+          "array": 8,
+          "stride": -1,
+          "start": 7,
+          "of": {
+            "uint": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "player reflection",
+      "target": {
+        "memory": "video.refp"
+      },
+      "at": 0,
+      "view": {
+        "array": 2,
+        "stride": 8,
+        "of": {
+          "uint": 1
+        }
+      }
+    },
+    {
+      "name": "player and missile number and size",
+      "target": {
+        "memory": "video.nusiz"
+      },
+      "at": 0,
+      "view": {
+        "array": 2,
+        "stride": 8,
+        "of": {
+          "record": [
+            {
+              "name": "copies and player size",
+              "at": 0,
+              "of": {
+                "uint": 3
+              }
+            },
+            {
+              "name": "missile size",
+              "at": 4,
+              "of": {
+                "uint": 2
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "COLUP0",
+      "target": {
+        "register": "video.colup0"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "luminance",
+            "at": 1,
+            "of": {
+              "uint": 3
+            }
+          },
+          {
+            "name": "hue",
+            "at": 4,
+            "of": {
+              "uint": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "COLUP1",
+      "target": {
+        "register": "video.colup1"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "luminance",
+            "at": 1,
+            "of": {
+              "uint": 3
+            }
+          },
+          {
+            "name": "hue",
+            "at": 4,
+            "of": {
+              "uint": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "COLUPF",
+      "target": {
+        "register": "video.colupf"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "luminance",
+            "at": 1,
+            "of": {
+              "uint": 3
+            }
+          },
+          {
+            "name": "hue",
+            "at": 4,
+            "of": {
+              "uint": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "COLUBK",
+      "target": {
+        "register": "video.colubk"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "luminance",
+            "at": 1,
+            "of": {
+              "uint": 3
+            }
+          },
+          {
+            "name": "hue",
+            "at": 4,
+            "of": {
+              "uint": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "CTRLPF",
+      "target": {
+        "register": "video.ctrlpf"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "reflect",
+            "at": 0,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "score",
+            "at": 1,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "playfield in front",
+            "at": 2,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "ball size",
+            "at": 4,
+            "of": {
+              "uint": 2
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

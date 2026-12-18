@@ -12,7 +12,7 @@ import type { HostInfo, Recording, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
 import { claimsUrl, labelsFor, type About, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
-import { decode, encode, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
+import { decode, encode, fix, placedBy, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
 import { chooseRoot, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
@@ -1672,16 +1672,24 @@ function onLive(contents: Record<string, Uint8Array>): void {
 
 function renderLens(): void {
   const st = lensState;
-  const lens = lensOf(el<HTMLSelectElement>('lens').value);
+  const spec = lensOf(el<HTMLSelectElement>('lens').value);
   const live = showingLive();
   el('mod-tools').hidden = live || st?.lenses.lenses.every(isOwnLens) === true;
   el('live-note').hidden = !live;
   el('lens-read').hidden = !live;
-  if (!st || !lens || (live && !liveState)) return void el('lens-editor').replaceChildren();
-  const key = targetKey(lens.target);
-  el('lens-about').textContent = `${key}${lens.at ? ` from bit ${lens.at}` : ''}`;
+  if (!st || !spec || (live && !liveState)) return void el('lens-editor').replaceChildren();
+  const key = targetKey(spec.target);
   const shown = live ? liveState!.now : st.edited;
   const before = live ? liveState!.read : st.base;
+  // A lens that other content places is shown where that content places it now.
+  let lens: Lens;
+  try {
+    lens = fix(spec, st.lenses, (k) => shown.get(k));
+  } catch (e) {
+    el('lens-about').textContent = key;
+    return void el('lens-editor').replaceChildren(make('p', { className: 'muted', textContent: `This lens shows nothing in this content: ${(e as Error).message}.` }));
+  }
+  el('lens-about').textContent = `${key}${lens.at ? ` from bit ${lens.at}` : ''}`;
   const set = (path: Path, v: Value) => {
     const c = shown.get(key)!;
     try {
@@ -1697,9 +1705,15 @@ function renderLens(): void {
   // The other lenses, as they show the same contents, for the lenses this one indexes or is one per (lensview.ts).
   const decoded = new Map<string, Value>();
   const related: Related = (name) => {
-    const l = lensOf(name);
-    const c = l && shown.get(targetKey(l.target));
-    if (!l || !c) return null;
+    const found = lensOf(name);
+    const c = found && shown.get(targetKey(found.target));
+    if (!found || !c) return null;
+    let l: Lens;
+    try {
+      l = fix(found, st.lenses, (k) => shown.get(k));
+    } catch {
+      return null;
+    }
     if (!decoded.has(name)) decoded.set(name, decode(l, c));
     return { lens: l, value: decoded.get(name)! };
   };
@@ -1787,10 +1801,19 @@ function changes(): Mod | null {
   if (!st) return null;
   const edits: Edit[] = [];
   const base: Record<string, string> = {};
-  for (const l of st.lenses.lenses.filter((x) => !isOwnLens(x))) {
-    const key = targetKey(l.target);
+  // Lenses that other content places come last, fixed where the edited content places them, so that a mod's edits
+  // of that content come first and its edits through those lenses land where the person made them.
+  const order = [...st.lenses.lenses.filter((x) => !isOwnLens(x) && !x.measures), ...st.lenses.lenses.filter((x) => !isOwnLens(x) && x.measures)];
+  for (const spec of order) {
+    const key = targetKey(spec.target);
+    let l: Lens;
+    try {
+      l = fix(spec, st.lenses, (k) => st.edited.get(k));
+    } catch {
+      continue; // it shows nothing in the edited content, so nothing was changed through it
+    }
     const found = lensEdits(l.name, decode(l, st.base.get(key)!), decode(l, st.edited.get(key)!));
-    if (found.length > 0) base[key] = fingerprint(st.base.get(key)!);
+    if (found.length > 0) for (const k of [key, ...placedBy(spec, st.lenses)]) base[k] = fingerprint(st.base.get(k)!);
     edits.push(...found);
   }
   return { format: MOD_FORMAT, machine: st.lenses.machine, base, edits };

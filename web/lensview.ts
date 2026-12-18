@@ -9,7 +9,8 @@
 //   - any other number is a field: decimal up to 16 bits, hexadecimal above;
 //   - a record is its named fields, an array of anything else is its numbered elements;
 //   - an array with more than PAGE_LEAVES numbers in it shows a page of its elements at a time.
-// A lens that `indexes` another draws each number as the element it picks: a colour, or a picture drawn the same way.
+// A lens that `indexes` another draws each number as the element it picks: a colour, or a picture drawn the same way;
+// the numbers of a lens that indexes none are drawn in the colours the editor paints them with.
 // A lens that is `one_per` another shows each of its elements beside a picture of that lens's element.
 // Each change is reported with the path of the number or symbol changed (lens.ts `Path`).
 
@@ -49,38 +50,56 @@ export function rgbColour(v: number, bits: number): string {
 
 const hex2 = (n: number) => n.toString(16).padStart(2, '0');
 
-// Draws element k of lens `name`: a colour as a 1 x 1 picture, an array of arrays of numbers as a picture whose
-// pixels are the elements its lens indexes (each drawn the same way), anything else as nothing.
+// The colour in which a picture shows number v of a lens that indexes no other lens: the colour that the editor paints
+// it with (see paint), with 0 the darkest.
+const numberColour = (v: number): string => (v === 0 ? '#1d2129' : `hsl(${(v * 137.508 + 210) % 360} 62% 50%)`);
+
+// Pictures of the values of lenses: a colour is a 1 x 1 picture; a number of a lens that indexes another is the picture
+// of the element it picks; an array of arrays of numbers is a picture whose pixels are its numbers, each drawn as the
+// element it picks when its lens indexes another (drawn the same way) and in its numberColour otherwise; anything
+// else is no picture. `draw` gives the picture of element k of lens `name`; `of` that of any part of a lens's value.
 function makeDrawer(related: Related) {
   const cache = new Map<string, HTMLCanvasElement | null>();
+  const picture = (name: string, l: Layout, v: Value, depth: number): HTMLCanvasElement | null => {
+    if ('rgb' in l && typeof v === 'number') {
+      const out = canvas(1, 1);
+      const ctx = out.getContext('2d')!;
+      ctx.fillStyle = rgbColour(v, l.rgb);
+      ctx.fillRect(0, 0, 1, 1);
+      return out;
+    }
+    const indexes = related(name)?.lens.indexes;
+    if (isNumber(l) && typeof v === 'number') return indexes ? draw(indexes, v, depth + 1) : null;
+    if (!isGrid(l) || !isNumber(l.of.of) || !Array.isArray(v) || v.length === 0) return null;
+    const rows = v as number[][];
+    if (!indexes) {
+      const out = canvas(rows[0].length, rows.length);
+      const ctx = out.getContext('2d')!;
+      rows.forEach((row, y) => row.forEach((n, x) => {
+        ctx.fillStyle = numberColour(n);
+        ctx.fillRect(x, y, 1, 1);
+      }));
+      return out;
+    }
+    const parts = rows.map((row) => row.map((n) => draw(indexes, n, depth + 1)));
+    const first = parts.flat().find((p) => p);
+    const pw = first?.width ?? 1;
+    const ph = first?.height ?? 1;
+    const out = canvas(rows[0].length * pw, rows.length * ph);
+    const ctx = out.getContext('2d')!;
+    parts.forEach((row, y) => row.forEach((p, x) => p && ctx.drawImage(p, x * pw, y * ph, pw, ph)));
+    return out;
+  };
   const draw = (name: string, k: number, depth = 0): HTMLCanvasElement | null => {
     const key = `${name}\u0000${k}`;
     if (cache.has(key)) return cache.get(key)!;
     const r = related(name);
     let out: HTMLCanvasElement | null = null;
-    if (r && 'array' in r.lens.view && depth < 4 && Array.isArray(r.value) && k >= 0 && k < r.value.length) {
-      const l = r.lens.view.of;
-      const v = r.value[k];
-      if ('rgb' in l && typeof v === 'number') {
-        out = canvas(1, 1);
-        const ctx = out.getContext('2d')!;
-        ctx.fillStyle = rgbColour(v, l.rgb);
-        ctx.fillRect(0, 0, 1, 1);
-      } else if (isGrid(l) && r.lens.indexes && Array.isArray(v)) {
-        const rows = v as number[][];
-        const parts = rows.map((row) => row.map((n) => draw(r.lens.indexes!, n, depth + 1)));
-        const first = parts.flat().find((p) => p);
-        const pw = first?.width ?? 1;
-        const ph = first?.height ?? 1;
-        out = canvas(rows[0].length * pw, rows.length * ph);
-        const ctx = out.getContext('2d')!;
-        parts.forEach((row, y) => row.forEach((p, x) => p && ctx.drawImage(p, x * pw, y * ph, pw, ph)));
-      }
-    }
+    if (r && 'array' in r.lens.view && depth < 4 && Array.isArray(r.value) && k >= 0 && k < r.value.length) out = picture(name, r.lens.view.of, r.value[k], depth);
     cache.set(key, out);
     return out;
   };
-  return { draw, forget: (name: string, k: number) => cache.delete(`${name}\u0000${k}`), clear: () => cache.clear() };
+  return { draw, of: (name: string, l: Layout, v: Value) => picture(name, l, v, 0), forget: (name: string, k: number) => cache.delete(`${name}\u0000${k}`), clear: () => cache.clear() };
 }
 
 function canvas(w: number, h: number): HTMLCanvasElement {
@@ -167,6 +186,7 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
   };
 
   const node = (l: Layout, path: Path): HTMLElement => {
+    if ('array' in l && l.array === 0) return el('p', 'muted', 'No elements here.');
     if (path.length === 0 && lens.one_per && 'array' in l) return pairs(l, path);
     if ('array' in l && isGrid(l.of) && paintable(l.of)) return sheet(l, path);
     if ('array' in l && 'rgb' in l.of) return colours(l, path);
@@ -275,7 +295,7 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
       b.dataset.index = String(i);
       b.title = `${i}`;
       const draw = () => {
-        const pic = own ? drawer.draw(lens.name, i) : null;
+        const pic = own ? drawer.draw(lens.name, i) : drawer.of(lens.name, l.of, valueAt(current, [...path, i]));
         b.replaceChildren(pic ? copyOf(pic, 'lens-picture') : el('span', 'lens-index', String(i)), el('span', 'lens-thumb-label', String(i)));
         b.classList.toggle('changed', changedAt([...path, i]));
       };

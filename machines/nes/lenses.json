@@ -1,0 +1,309 @@
+{
+  "machine": "nes",
+  "root": "nes",
+  "lenses": [
+    {
+      "name": "iNES header",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "identifier",
+            "at": 0,
+            "of": {
+              "text": 4
+            }
+          },
+          {
+            "name": "PRG-ROM size in 16 KiB units, low byte",
+            "at": 32,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "CHR-ROM size in 8 KiB units, low byte",
+            "at": 40,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "nametable mirroring",
+            "at": 48,
+            "of": {
+              "enum": {
+                "uint": 1
+              },
+              "names": {
+                "0": "horizontal",
+                "1": "vertical"
+              }
+            }
+          },
+          {
+            "name": "battery-backed PRG RAM",
+            "at": 49,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "trainer",
+            "at": 50,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "four-screen nametables",
+            "at": 51,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "mapper",
+            "at": 52,
+            "of": {
+              "bits": [
+                0,
+                1,
+                2,
+                3,
+                8,
+                9,
+                10,
+                11
+              ]
+            }
+          },
+          {
+            "name": "console type",
+            "at": 56,
+            "of": {
+              "uint": 2
+            }
+          },
+          {
+            "name": "NES 2.0 identifier",
+            "at": 58,
+            "of": {
+              "uint": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "CHR-ROM tiles",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": {
+        "sum": [
+          128,
+          {
+            "lens": "iNES header",
+            "path": [
+              "PRG-ROM size in 16 KiB units, low byte"
+            ],
+            "times": 131072
+          },
+          {
+            "lens": "iNES header",
+            "path": [
+              "trainer"
+            ],
+            "times": 4096
+          }
+        ]
+      },
+      "view": {
+        "array": {
+          "sum": [
+            {
+              "lens": "iNES header",
+              "path": [
+                "CHR-ROM size in 8 KiB units, low byte"
+              ],
+              "times": 1
+            }
+          ]
+        },
+        "stride": 65536,
+        "of": {
+          "array": 512,
+          "stride": 128,
+          "of": {
+            "array": 8,
+            "stride": 8,
+            "of": {
+              "array": 8,
+              "stride": -1,
+              "start": 7,
+              "of": {
+                "bits": [
+                  0,
+                  64
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "CHR-RAM tiles",
+      "target": {
+        "memory": "cart.chr_ram"
+      },
+      "at": 0,
+      "view": {
+        "array": 512,
+        "stride": 128,
+        "of": {
+          "array": 8,
+          "stride": 8,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "bits": [
+                0,
+                64
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "palette RAM",
+      "target": {
+        "memory": "ppu.palette"
+      },
+      "at": 0,
+      "view": {
+        "array": 32,
+        "stride": 8,
+        "of": {
+          "uint": 6
+        }
+      }
+    },
+    {
+      "name": "nametable RAM",
+      "target": {
+        "memory": "ciram"
+      },
+      "at": 0,
+      "view": {
+        "array": 2,
+        "stride": 8192,
+        "of": {
+          "record": [
+            {
+              "name": "tiles",
+              "at": 0,
+              "of": {
+                "array": 30,
+                "stride": 256,
+                "of": {
+                  "array": 32,
+                  "stride": 8,
+                  "of": {
+                    "uint": 8
+                  }
+                }
+              }
+            },
+            {
+              "name": "attributes",
+              "at": 7680,
+              "of": {
+                "array": 8,
+                "stride": 64,
+                "of": {
+                  "array": 8,
+                  "stride": 8,
+                  "of": {
+                    "uint": 8
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "sprites",
+      "target": {
+        "memory": "ppu.oam"
+      },
+      "at": 0,
+      "view": {
+        "array": 64,
+        "stride": 32,
+        "of": {
+          "record": [
+            {
+              "name": "y",
+              "at": 0,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "tile",
+              "at": 8,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "palette",
+              "at": 16,
+              "of": {
+                "uint": 2
+              }
+            },
+            {
+              "name": "behind background",
+              "at": 21,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "flip horizontally",
+              "at": 22,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "flip vertically",
+              "at": 23,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "x",
+              "at": 24,
+              "of": {
+                "uint": 8
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
