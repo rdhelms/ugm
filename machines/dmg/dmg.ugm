@@ -22,11 +22,17 @@
 // (bit 9) than the falling edge of that bit gives, and not later for the timers of bits 3, 5 and 7. (The processor's
 // side of STOP: machines/sm83.)
 //
-// Serial port: with the internal clock, a transfer shifts one bit each time bit 8 of the timer's system counter falls
-// (8192 times a second), so its bits align with the system counter, not with the write to SC that starts it.
+// Serial port (Pan Docs, "Serial Data Transfer (Link Cable)"): with the internal clock, a transfer shifts one bit each
+// time bit 8 of the timer's system counter falls (8192 times a second), so its bits align with the system counter, not
+// with the write to SC that starts it. The link port's lines are game_boy's ports: SO (link_out, bit 7 of SB), SI
+// (link_in), and the clock SCK, which the Game Boy that clocks a transfer drives and the other receives. The clock's
+// falling edge is a port of its own each way (link_clock_falls out, link_falls in): 1 in the tick in which the
+// internal clock falls during a transfer that it clocks. In that tick each Game Boy whose transfer is under way, with
+// the internal clock or the external one, shifts SB one bit left and takes SI as its bit 0, so two Game Boys joined by
+// a cable (dmg_link, below) swap their bytes; SI is the other's SO before that tick's shift. With no cable (dmg), SI
+// is 1 and the external clock never falls, so a transfer with the external clock waits.
 //
-// Not described: the serial port's external clock and link partner (with the internal clock, every bit received
-// is 1), STOP's effect on the LCD, and the infrared port.
+// Not described: STOP's effect on the LCD, and the infrared port.
 //
 // COLOR = 1 gives the Game Boy Color (CGB) (Pan Docs: "CGB Registers", "Power Up Sequence", "CPU Speed Switch",
 // "VRAM DMA Transfers", "WRAM Banks"), whose PPU and APU are those components with COLOR = 1:
@@ -70,11 +76,48 @@ component dmg {
 
   comb {
     board.buttons = buttons;
+    board.link_in = 1;
+    board.link_falls = 0;
+  }
+}
+
+// Two Game Boys joined by a link cable, each with its own cartridge, screen, speaker and pad: each one's SO is the other's
+// SI, and the clock that either one drives falls at the other's link port.
+component dmg_link {
+  in buttons_1: u8; // the first Game Boy's buttons, as dmg's
+  in buttons_2: u8; // the second Game Boy's buttons
+
+  inst one: game_boy(COLOR = 0);
+  inst two: game_boy(COLOR = 0);
+
+  host clock main(ticks = 4194304);
+  host video screen_1(memory = one.ppu.screen, width = 160, height = 144, frame = one.ppu.frame);
+  host video screen_2(memory = two.ppu.screen, width = 160, height = 144, frame = two.ppu.frame);
+  host audio speaker_1(samples = 65536, strobe = one.apu.strobe, channels = [one.apu.left, one.apu.right]);
+  host audio speaker_2(samples = 65536, strobe = two.apu.strobe, channels = [two.apu.left, two.apu.right]);
+  host media cartridge_1(memory = one.cart.rom, length = one.cart.rom_length);
+  host media cartridge_2(memory = two.cart.rom, length = two.cart.rom_length);
+  host save battery_1(memory = one.cart.ram);
+  host save battery_2(memory = two.cart.ram);
+  host pad player_1(input = buttons_1, right = 0, left = 1, up = 2, down = 3, buttons = [5, 4, 6, 7], labels = ["B", "A", "Select", "Start"]);
+  host pad player_2(input = buttons_2, right = 0, left = 1, up = 2, down = 3, buttons = [5, 4, 6, 7], labels = ["B", "A", "Select", "Start"]);
+
+  comb {
+    one.buttons = buttons_1;
+    two.buttons = buttons_2;
+    one.link_in = two.link_out;
+    two.link_in = one.link_out;
+    one.link_falls = two.link_clock_falls;
+    two.link_falls = one.link_clock_falls;
   }
 }
 
 component game_boy(COLOR: u1 = 0) {
   in buttons: u8; // 1: pressed. bit 0 right, 1 left, 2 up, 3 down, 4 A, 5 B, 6 select, 7 start
+  in link_in: u1; // the link port's SI
+  in link_falls: u1; // 1 in a tick in which the link port's clock, driven by the other end, falls
+  out link_out: u1; // the link port's SO
+  out link_clock_falls: u1; // 1 in a tick in which this Game Boy's internal clock falls during a transfer it clocks
 
   // The CGB's registers at power-on are not known; BOOT sets those it leaves.
   inst cpu: sm83(INIT_AF = COLOR == 1 ? 0 : 0x01B0, INIT_BC = COLOR == 1 ? 0 : 0x0013, INIT_DE = COLOR == 1 ? 0 : 0x00D8,
@@ -211,6 +254,8 @@ component game_boy(COLOR: u1 = 0) {
   wire stop_hold: u1; // the processor is stopped by STOP, and no speed switch is in progress: the counter is held
 
   comb {
+    link_out = serial_data[7];
+    link_clock_falls = serial_start == 1 && serial_internal == 1 && serial_edge() == 1;
     cgb_mode = COLOR == 1 && key0[2] == 0;
     copying = hdma_left != 0;
     stop_hold = cpu.stopped == 1 && cpu.stop == 0 && stop_cycles == 3 && switching == 0 && wake == 0;
@@ -374,9 +419,9 @@ component game_boy(COLOR: u1 = 0) {
     joypad_lines = lines;
 
     // the serial port
-    if serial_start == 1 && serial_internal == 1 {
-      if serial_edge() == 1 {
-        serial_data = cat(serial_data[6:0], 1'b1);
+    if serial_start == 1 {
+      if serial_shift() == 1 {
+        serial_data = cat(serial_data[6:0], link_in);
         serial_bits = serial_bits - 1;
         if serial_bits == 0 {
           serial_start = 0;
@@ -551,7 +596,12 @@ component game_boy(COLOR: u1 = 0) {
 
   // 1 in the tick in which a serial transfer completes.
   fn serial_done() -> u1 {
-    return serial_start == 1 && serial_internal == 1 && serial_edge() == 1 && serial_bits == 1;
+    return serial_start == 1 && serial_shift() == 1 && serial_bits == 1;
+  }
+
+  // 1 in a tick in which the serial port's clock falls: the internal one, or with the external clock, the link port's.
+  fn serial_shift() -> u1 {
+    return serial_internal == 1 ? serial_edge() : link_falls;
   }
 
   // 1 in the tick in which the internal serial clock falls.

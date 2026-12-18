@@ -1,0 +1,485 @@
+{
+  "machine": "dos-pc",
+  "upstream": {
+    "freedos_1_4_lite": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-LiteUSB.zip",
+      "bytes": 17671175,
+      "sha256": "857dcd2ebf9d3d094320154db5fb5b830acba6fb98f981a95a0ca7ab3350338b"
+    },
+    "bochs_2_8_rombios_bin": {
+      "url": "https://raw.githubusercontent.com/bochs-emu/Bochs/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/BIOS-bochs-legacy",
+      "bytes": 65536,
+      "sha256": "0e9e0621e168d620cd0816b238f8c6422d9c00085914399b39919be0c5c32a22"
+    },
+    "bochs_2_8_bochs_copying": {
+      "url": "https://raw.githubusercontent.com/bochs-emu/Bochs/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/COPYING",
+      "bytes": 26426,
+      "sha256": "1e71c5e18d5a0e3723bf07314404f07b27c38fcdeae2a4b1f3088477baf61efa"
+    },
+    "bochs_2_8_bochs_license": {
+      "url": "https://raw.githubusercontent.com/bochs-emu/Bochs/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/LICENSE",
+      "bytes": 301,
+      "sha256": "c1e96db20d4598f889e24411a1a09e31a4411e3231c20d8cbff984de50a02884"
+    },
+    "bochs_2_8_rombios_c": {
+      "url": "https://raw.githubusercontent.com/bochs-emu/Bochs/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/rombios.c",
+      "bytes": 325523,
+      "sha256": "bc7715d276e0a600bf9dcd05bf5d760cd5a1bb2d50ce6fe150b0971059cfef97"
+    },
+    "bochs_2_8_rombios_h": {
+      "url": "https://raw.githubusercontent.com/bochs-emu/Bochs/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/rombios.h",
+      "bytes": 9112,
+      "sha256": "9efa165621bd896411c199037f0c6d48bd877a6053166db471a394fbd97851c0"
+    },
+    "bochs_2_8_apmbios_s": {
+      "url": "https://raw.githubusercontent.com/bochs-emu/Bochs/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/apmbios.S",
+      "bytes": 6546,
+      "sha256": "af9f36c078f2709db7f65385f4eefddfae0f3c5558aff6eb8a4ffa265222d137"
+    },
+    "bochs_2_8_biossums_c": {
+      "url": "https://raw.githubusercontent.com/bochs-emu/Bochs/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/biossums.c",
+      "bytes": 15585,
+      "sha256": "751f5d72f7c3299f6c3e3fe7f3dc4734a935fa4248d67c0f7d40f311df40182d"
+    },
+    "bochs_2_8_makesym_perl": {
+      "url": "https://raw.githubusercontent.com/bochs-emu/Bochs/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/makesym.perl",
+      "bytes": 921,
+      "sha256": "4cea27a129635faa82d32cb640306a3100a1fdd64310bd69017abe327bf680b5"
+    },
+    "bochs_2_8_makefile_in": {
+      "url": "https://raw.githubusercontent.com/bochs-emu/Bochs/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/Makefile.in",
+      "bytes": 3474,
+      "sha256": "6195451165eb08d05769bc2b9bb5d7fbafadafecfa340cb3c515c1351160efdf"
+    }
+  },
+  "served": {
+    "rombios": {
+      "name": "rombios (Bochs 2.8)",
+      "about": "The Bochs project's legacy ROM BIOS for ISA PCs (BIOS-bochs-legacy of Bochs 2.8, built from rombios.c), a free BIOS for the PC AT and its successors",
+      "file": {
+        "path": "BIOS-bochs-legacy",
+        "from": "bochs_2_8_rombios_bin",
+        "bytes": 65536,
+        "sha256": "0e9e0621e168d620cd0816b238f8c6422d9c00085914399b39919be0c5c32a22"
+      },
+      "parts": [
+        {
+          "name": "rombios (Bochs 2.8)",
+          "licence": "LGPL-2.1-or-later",
+          "notice": "rombios, copyright (C) 2001-2023 The Bochs Project. Its source (rombios.c) puts it under the GNU Lesser General Public License, version 2 or (at your option) any later version; UGM passes it on under version 2.1, whose text the Bochs project gives with it. It comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "COPYING.txt",
+              "from": "bochs_2_8_bochs_copying",
+              "bytes": 26426,
+              "sha256": "1e71c5e18d5a0e3723bf07314404f07b27c38fcdeae2a4b1f3088477baf61efa"
+            }
+          ],
+          "source": [
+            {
+              "path": "source/bochs/LICENSE",
+              "from": "bochs_2_8_bochs_license",
+              "bytes": 301,
+              "sha256": "c1e96db20d4598f889e24411a1a09e31a4411e3231c20d8cbff984de50a02884"
+            },
+            {
+              "path": "source/bochs/COPYING",
+              "from": "bochs_2_8_bochs_copying",
+              "bytes": 26426,
+              "sha256": "1e71c5e18d5a0e3723bf07314404f07b27c38fcdeae2a4b1f3088477baf61efa"
+            },
+            {
+              "path": "source/bochs/bios/rombios.c",
+              "from": "bochs_2_8_rombios_c",
+              "bytes": 325523,
+              "sha256": "bc7715d276e0a600bf9dcd05bf5d760cd5a1bb2d50ce6fe150b0971059cfef97"
+            },
+            {
+              "path": "source/bochs/bios/rombios.h",
+              "from": "bochs_2_8_rombios_h",
+              "bytes": 9112,
+              "sha256": "9efa165621bd896411c199037f0c6d48bd877a6053166db471a394fbd97851c0"
+            },
+            {
+              "path": "source/bochs/bios/apmbios.S",
+              "from": "bochs_2_8_apmbios_s",
+              "bytes": 6546,
+              "sha256": "af9f36c078f2709db7f65385f4eefddfae0f3c5558aff6eb8a4ffa265222d137"
+            },
+            {
+              "path": "source/bochs/bios/biossums.c",
+              "from": "bochs_2_8_biossums_c",
+              "bytes": 15585,
+              "sha256": "751f5d72f7c3299f6c3e3fe7f3dc4734a935fa4248d67c0f7d40f311df40182d"
+            },
+            {
+              "path": "source/bochs/bios/makesym.perl",
+              "from": "bochs_2_8_makesym_perl",
+              "bytes": 921,
+              "sha256": "4cea27a129635faa82d32cb640306a3100a1fdd64310bd69017abe327bf680b5"
+            },
+            {
+              "path": "source/bochs/bios/Makefile.in",
+              "from": "bochs_2_8_makefile_in",
+              "bytes": 3474,
+              "sha256": "6195451165eb08d05769bc2b9bb5d7fbafadafecfa340cb3c515c1351160efdf"
+            }
+          ]
+        }
+      ]
+    },
+    "freedos_boot": {
+      "name": "FreeDOS 1.4's FAT16 boot sector",
+      "about": "The boot sector that the FreeDOS kernel 2043's SYS writes on a FAT16 volume, which loads KERNEL.SYS: the first sector of the partition of FreeDOS 1.4's Lite USB image (FD14LITE.img)",
+      "file": {
+        "path": "fat16-boot-sector.bin",
+        "from": "freedos_1_4_lite",
+        "steps": [
+          {
+            "zip": "FD14LITE.img"
+          },
+          {
+            "range": [
+              32256,
+              512
+            ]
+          }
+        ],
+        "bytes": 512,
+        "sha256": "58a9154e3607063377948b0ecc2ff7498cf9ebc94d06b0c2f46712c79e9e94ce"
+      },
+      "parts": [
+        {
+          "name": "The FAT16 boot sector of the FreeDOS kernel 2043 (its source is boot/boot.asm of the kernel's source)",
+          "licence": "GPL-2.0-or-later",
+          "notice": "The FreeDOS kernel, by the FreeDOS kernel developers. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "licences/GPL-2.0.txt",
+              "from": "freedos_1_4_lite",
+              "steps": [
+                {
+                  "zip": "FD14LITE.img"
+                },
+                {
+                  "fat": "PACKAGES/BASE/KERNEL.ZIP"
+                },
+                {
+                  "zip": "DOC/KERNEL/COPYING"
+                }
+              ],
+              "bytes": 18330,
+              "sha256": "2ec21c4f10e9fc6bafbc619cf905424162a0b6443e482d599a6d0d7718e9ae58"
+            }
+          ],
+          "source": [
+            {
+              "path": "kernel/KERNEL.ZIP",
+              "from": "freedos_1_4_lite",
+              "steps": [
+                {
+                  "zip": "FD14LITE.img"
+                },
+                {
+                  "fat": "PACKAGES/BASE/KERNEL.ZIP"
+                }
+              ],
+              "bytes": 772721,
+              "sha256": "38ce3c63e399c8f18ab6230d8988a5d1a1aa9be4e109d15c6f4842b5e8fe61e6"
+            }
+          ]
+        }
+      ]
+    },
+    "freedos_kernel": {
+      "name": "The FreeDOS kernel 2043",
+      "about": "The FreeDOS kernel 2043 for the 80386 and later (KERNL386.SYS of FreeDOS 1.4's kernel package), a free DOS made by the FreeDOS Project",
+      "file": {
+        "path": "KERNL386.SYS",
+        "from": "freedos_1_4_lite",
+        "steps": [
+          {
+            "zip": "FD14LITE.img"
+          },
+          {
+            "fat": "PACKAGES/BASE/KERNEL.ZIP"
+          },
+          {
+            "zip": "BIN/KERNL386.SYS"
+          }
+        ],
+        "bytes": 46256,
+        "sha256": "932c0c155701eddb7b902f7269a1b2ce31f5c82a6dc195172f2336d18a74e1fb"
+      },
+      "parts": [
+        {
+          "name": "The FreeDOS kernel 2043",
+          "licence": "GPL-2.0-or-later",
+          "notice": "The FreeDOS kernel, by the FreeDOS kernel developers. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "licences/GPL-2.0.txt",
+              "from": "freedos_1_4_lite",
+              "steps": [
+                {
+                  "zip": "FD14LITE.img"
+                },
+                {
+                  "fat": "PACKAGES/BASE/KERNEL.ZIP"
+                },
+                {
+                  "zip": "DOC/KERNEL/COPYING"
+                }
+              ],
+              "bytes": 18330,
+              "sha256": "2ec21c4f10e9fc6bafbc619cf905424162a0b6443e482d599a6d0d7718e9ae58"
+            }
+          ],
+          "source": [
+            {
+              "path": "kernel/KERNEL.ZIP",
+              "from": "freedos_1_4_lite",
+              "steps": [
+                {
+                  "zip": "FD14LITE.img"
+                },
+                {
+                  "fat": "PACKAGES/BASE/KERNEL.ZIP"
+                }
+              ],
+              "bytes": 772721,
+              "sha256": "38ce3c63e399c8f18ab6230d8988a5d1a1aa9be4e109d15c6f4842b5e8fe61e6"
+            }
+          ]
+        }
+      ]
+    },
+    "freecom": {
+      "name": "FreeCOM 0.86",
+      "about": "FreeCOM 0.86, the FreeDOS command shell (COMMAND.COM of FreeDOS 1.4's FreeCOM package)",
+      "file": {
+        "path": "COMMAND.COM",
+        "from": "freedos_1_4_lite",
+        "steps": [
+          {
+            "zip": "FD14LITE.img"
+          },
+          {
+            "fat": "PACKAGES/BASE/FREECOM.ZIP"
+          },
+          {
+            "zip": "BIN/COMMAND.COM"
+          }
+        ],
+        "bytes": 87772,
+        "sha256": "077808379e896476f7f69d62e6c8989d8fc23e8ef58d1c8492db1ac106784107"
+      },
+      "parts": [
+        {
+          "name": "FreeCOM 0.86, the FreeDOS command shell",
+          "licence": "GPL-2.0-or-later",
+          "notice": "FreeCOM, by the FreeDOS developers. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "freecom/license.txt",
+              "from": "freedos_1_4_lite",
+              "steps": [
+                {
+                  "zip": "FD14LITE.img"
+                },
+                {
+                  "fat": "PACKAGES/BASE/FREECOM.ZIP"
+                },
+                {
+                  "zip": "SOURCE/FREECOM/SOURCES.ZIP"
+                },
+                {
+                  "zip": "license"
+                }
+              ],
+              "bytes": 18323,
+              "sha256": "45ece956c40ccac10202a455c0841da8bf42b28412f8c992357da826bb107eae"
+            }
+          ],
+          "source": [
+            {
+              "path": "freecom/FREECOM.ZIP",
+              "from": "freedos_1_4_lite",
+              "steps": [
+                {
+                  "zip": "FD14LITE.img"
+                },
+                {
+                  "fat": "PACKAGES/BASE/FREECOM.ZIP"
+                }
+              ],
+              "bytes": 2037468,
+              "sha256": "2529cf15c2ee7d7030ed99a6a88df2cf5eef87b9fe10f1c0fb643c38ea6aaa8e"
+            }
+          ]
+        }
+      ]
+    },
+    "jemmex": {
+      "name": "JemmEx 5.85",
+      "about": "JemmEx 5.85 (JEMMEX.EXE of FreeDOS 1.4's Jemm package), a memory manager that gives DOS programs extended memory (XMS), expanded memory (EMS), VCPI and the high memory area",
+      "file": {
+        "path": "JEMMEX.EXE",
+        "from": "freedos_1_4_lite",
+        "steps": [
+          {
+            "zip": "FD14LITE.img"
+          },
+          {
+            "fat": "PACKAGES/BASE/JEMM.ZIP"
+          },
+          {
+            "zip": "BIN/JEMMEX.EXE"
+          }
+        ],
+        "bytes": 32597,
+        "sha256": "4b3046802518739652e0d90b92bbe240ac58870c572e3db9f6bbb94cc7d10ec2"
+      },
+      "parts": [
+        {
+          "name": "JemmEx 5.85",
+          "licence": "Artistic-1.0",
+          "notice": "JemmEx, by Japheth, from the source of FreeDOS EMM386 by Michael Devore and of FreeDOS HIMEM by Till Gerken and Tom Ehlert. As its Readme says, it is in part under the Artistic License and in part in the public domain. UGM serves its Standard Version, unmodified, with its source; the Standard Version is published at https://github.com/Baron-von-Riedesel/Jemm and in FreeDOS 1.4 (its package JEMM.ZIP). It comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "jemm/Artistic.txt",
+              "from": "freedos_1_4_lite",
+              "steps": [
+                {
+                  "zip": "FD14LITE.img"
+                },
+                {
+                  "fat": "PACKAGES/BASE/JEMM.ZIP"
+                },
+                {
+                  "zip": "DOC/JEMM/Artistic.txt"
+                }
+              ],
+              "bytes": 4922,
+              "sha256": "47e9026e597eb214ec7e9c0a5fe72311b67a81d26bcf4a3cfa6ab21eb8ffeca0"
+            }
+          ],
+          "source": [
+            {
+              "path": "jemm/JEMM.ZIP",
+              "from": "freedos_1_4_lite",
+              "steps": [
+                {
+                  "zip": "FD14LITE.img"
+                },
+                {
+                  "fat": "PACKAGES/BASE/JEMM.ZIP"
+                }
+              ],
+              "bytes": 502097,
+              "sha256": "c571724c2025cc493ba3b194ec68d29a2a9913a5e9b844828d3cdb4c21548994"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "made": {
+    "hard_disk_first": {
+      "name": "UGM's setup memory",
+      "about": "UGM's own contents of the PC's setup memory (CMOS): 640 KiB and 15 MiB of memory, two 720 KiB floppy drives, the hard disk first in the boot order; under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/dos-pc-media.ts",
+      "export": "hardDiskFirst"
+    },
+    "cache_start": {
+      "name": "UGM's cache start-up ROM",
+      "about": "UGM's own option ROM that starts the 80486's cache as a 486 BIOS's power-on self-test does, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/dos-pc-media.ts",
+      "export": "cacheStart"
+    },
+    "vga_bios": {
+      "name": "UGM's VGA BIOS",
+      "about": "UGM's own BIOS for the Video Graphics Array, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/egabios.ts",
+      "export": "vgaBios"
+    },
+    "svga_bios": {
+      "name": "UGM's SVGA BIOS",
+      "about": "UGM's own BIOS for the Cirrus Logic CL-GD5422, with the VESA BIOS Extension's modes of 640 x 400 and 640 x 480 in 256 colours, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/egabios.ts",
+      "export": "svgaBios"
+    }
+  },
+  "setups": [
+    {
+      "name": "A DOS game",
+      "about": "The PC with an 80486DX at 33 MHz, a VGA, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. Then FreeDOS runs your command from drive C.",
+      "roots": [
+        "dos_pc_486_sb16"
+      ],
+      "command": "The command that starts the game from drive C, such as the name of its .EXE file; with none, DOS waits at drive C's prompt",
+      "storages": {
+        "bios": {
+          "served": "rombios"
+        },
+        "cmos": {
+          "made": "hard_disk_first"
+        },
+        "video_bios": {
+          "made": "vga_bios"
+        },
+        "option_rom": {
+          "made": "cache_start"
+        },
+        "drive_c": {
+          "folder": "C:",
+          "boot": "freedos_boot",
+          "write": {
+            "FDCONFIG.SYS": "DOS=HIGH,UMB\r\nDEVICE=C:\\FREEDOS\\JEMMEX.EXE\r\nFILES=40\r\nBUFFERS=20\r\nSHELL=C:\\FREEDOS\\COMMAND.COM C:\\FREEDOS /E:1024 /P=C:\\FREEDOS\\AUTOEXEC.BAT\r\n",
+            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\n{folder}\r\n{command}\r\n"
+          },
+          "write_served": {
+            "KERNEL.SYS": "freedos_kernel",
+            "FREEDOS/COMMAND.COM": "freecom",
+            "FREEDOS/JEMMEX.EXE": "jemmex"
+          }
+        }
+      }
+    },
+    {
+      "name": "A DOS game with SVGA",
+      "about": "The PC with an 80486DX at 33 MHz, a Cirrus Logic CL-GD5422 SVGA card with 1 MiB, whose BIOS has the VESA BIOS Extension, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. Then FreeDOS runs your command from drive C.",
+      "roots": [
+        "dos_pc_486_svga_sb16"
+      ],
+      "command": "The command that starts the game from drive C, such as the name of its .EXE file; with none, DOS waits at drive C's prompt",
+      "storages": {
+        "bios": {
+          "served": "rombios"
+        },
+        "cmos": {
+          "made": "hard_disk_first"
+        },
+        "video_bios": {
+          "made": "svga_bios"
+        },
+        "option_rom": {
+          "made": "cache_start"
+        },
+        "drive_c": {
+          "folder": "C:",
+          "boot": "freedos_boot",
+          "write": {
+            "FDCONFIG.SYS": "DOS=HIGH,UMB\r\nDEVICE=C:\\FREEDOS\\JEMMEX.EXE\r\nFILES=40\r\nBUFFERS=20\r\nSHELL=C:\\FREEDOS\\COMMAND.COM C:\\FREEDOS /E:1024 /P=C:\\FREEDOS\\AUTOEXEC.BAT\r\n",
+            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\n{folder}\r\n{command}\r\n"
+          },
+          "write_served": {
+            "KERNEL.SYS": "freedos_kernel",
+            "FREEDOS/COMMAND.COM": "freecom",
+            "FREEDOS/JEMMEX.EXE": "jemmex"
+          }
+        }
+      }
+    }
+  ]
+}

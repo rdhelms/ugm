@@ -18,7 +18,8 @@ import { nrom, picture } from './nes-programs.ts';
 import { descriptionOf, fingerprint, parseMod, Session, sha256, snapshot, type Recording } from '../src/index.ts';
 import { replayRecording } from '../web/replay.ts';
 import { compiled } from '../src/compile.ts';
-import { makeStorages, type FolderFile } from '../web/setup.ts';
+import { makeStorages, zipFolder, type FolderFile } from '../web/setup.ts';
+import { unzip as unzipEntries, zip } from '../web/zip.ts';
 import { defaultBindings } from '../web/controls.ts';
 import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
@@ -638,6 +639,74 @@ async function screenChanges(page: Page, before: number): Promise<number> {
   }
   assert.fail('the screen did not change');
 }
+
+// A game that UGM serves, through the setups of machines/dmg/setups.json and machines/cgb/setups.json: the person
+// chooses F-Sub, a game whose licence lets UGM pass it on, in place of the first setup, "A cartridge" (a file the person
+// gives); the page names the game's licence, puts the cartridge that UGM serves in the machine, and runs it as Node
+// runs it; and the page opened again opens the setup chosen.
+describe('a game that UGM serves, set up in the page', () => {
+  beforeEach(start);
+
+  for (const [machine, served] of [['dmg', 'fsub_gb'], ['cgb', 'fsub_gbc']]) {
+    test(`${machine}: the person chooses F-Sub of the machine's setups, and the page runs the cartridge UGM serves as Node runs it`, async () => {
+      const context = await browser.newContext();
+      const page = await openApp(context, `?machine=${machine}`);
+      assert.equal(await page.inputValue('#setup-choice'), 'A cartridge');
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await page.selectOption('#setup-choice', 'F-Sub');
+      await ready(page);
+      await page.waitForFunction(() => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === 'F-Sub');
+      await page.waitForSelector(`#setup li[data-served="${served}"][data-kept="true"]`, { state: 'attached' });
+      const setups = machines().find((m) => m.name === machine)!.setups!;
+      const medium = setups.served[served];
+      const hrefs = await page.$$eval(`#setup li[data-served="${served}"] a`, (as) => as.map((a) => a.getAttribute('href')));
+      assert.deepEqual([...new Set(hrefs)].sort(), [medium.file, ...medium.parts.flatMap((p) => p.licenceFiles)].map((f) => `${medium.dir}/${f.path}`).sort());
+      for (const p of medium.parts) assert.ok((await page.textContent(`#setup li[data-served="${served}"]`))!.includes(p.notice));
+      await pause(page);
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await page.click('#setup-start');
+      await ready(page);
+      await pause(page);
+      await step(page, 70224 * 30 - (await tickOf(page)));
+      const at = await tickOf(page);
+      const { hash } = await stateAt(page, at);
+      const s = new Session(machineDesign(machine, machine), compiled);
+      s.load('cartridge', servedMedium(setups, served));
+      s.run(at);
+      assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in with F-Sub\'s cartridge');
+      const again = await openApp(context, `?machine=${machine}`);
+      assert.equal(await again.inputValue('#setup-choice'), 'F-Sub', 'the page opens the setup chosen');
+      assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
+      await context.close();
+    });
+
+    test(`${machine}: the person chooses F-Sub for two players, and the page opens two of the console joined by a link cable, with UGM's cartridge in each, and runs them as Node runs them`, async () => {
+      const context = await browser.newContext();
+      const page = await openApp(context, `?machine=${machine}`);
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await page.selectOption('#setup-choice', 'F-Sub, two players by link cable');
+      await ready(page);
+      await page.waitForFunction(() => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === 'F-Sub, two players by link cable');
+      await page.waitForSelector(`#setup li[data-served="${served}"][data-kept="true"]`, { state: 'attached' });
+      await pause(page);
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await page.click('#setup-start');
+      await ready(page);
+      await pause(page);
+      assert.equal(await page.locator('canvas[data-name]').count(), 2, 'the page shows both screens');
+      await step(page, 70224 * 30 - (await tickOf(page)));
+      const at = await tickOf(page);
+      const { hash } = await stateAt(page, at);
+      const setups = machines().find((m) => m.name === machine)!.setups!;
+      const s = new Session(machineDesign(`${machine}_link`, machine), compiled);
+      s.load('cartridge_1', servedMedium(setups, served));
+      s.load('cartridge_2', servedMedium(setups, served));
+      s.run(at);
+      assert.equal(hash, s.hash(), 'the page\'s machines are in the state that Node\'s are in');
+      await context.close();
+    });
+  }
+});
 
 describe('playing', () => {
   beforeEach(start);
@@ -1732,6 +1801,42 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     const again = await openApp(context, '?machine=ibmpc');
     assert.equal(await again.isVisible('#needs'), false);
     assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
+    await context.close();
+  });
+
+  // The PC with an 80486DX (machines/dos-pc), which opens set up to play: the person opens a .zip of a game's files in
+  // place of a folder, and the page makes drive C from them, bootable by the FreeDOS that UGM serves, as Node makes it
+  // from the same files (makeStorages, zipFolder).
+  test('the DOS PC opens set up to play, takes a .zip of a game\'s files as its folder, and runs as it runs in Node', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=dos-pc');
+    assert.equal(await page.inputValue('#setup-choice'), 'A DOS game');
+    const setups = machines().find((m) => m.name === 'dos-pc')!.setups!;
+    const setup = setups.setups[0];
+    for (const id of ['rombios', 'freedos_boot', 'freedos_kernel', 'freecom', 'jemmex']) await page.waitForSelector(`#setup li[data-served="${id}"][data-kept="true"]`, { state: 'attached' });
+    const files = toneFolder();
+    const archive = zip(files.map((f) => ({ name: `TONE/${f.path}`, bytes: f.bytes })));
+    const path = join(scratch, 'tone.zip');
+    writeFileSync(path, archive);
+    await page.setInputFiles('input[data-setup-zip]', path);
+    await page.waitForFunction(() => document.getElementById('setup-folder')!.textContent!.startsWith('TONE: '));
+    assert.match((await page.textContent('#setup-folder'))!, /^TONE: 2 files; left out, as DOS cannot name them: Read me first\.txt\.$/);
+    await page.fill('#setup-command', 'TONE');
+    await pause(page);
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#setup-start');
+    await ready(page);
+    assert.equal(await tickOf(page), 0);
+    const ticks = 2_000_000;
+    await step(page, ticks);
+    const { hash } = await stateAt(page, ticks);
+    const s = new Session(machineDesign(setup.roots[0], 'dos-pc'), compiled);
+    const { folder, files: unzipped } = zipFolder('tone.zip', (await unzipEntries(archive)).files);
+    assert.equal(folder, 'TONE');
+    const made = await makeStorages(setups, setup, () => null, async (id) => servedMedium(setups, id), unzipped, 'TONE', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+    for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+    s.run(ticks);
+    assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in');
     await context.close();
   });
 

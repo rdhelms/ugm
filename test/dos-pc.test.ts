@@ -8,9 +8,17 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { elaborate, Session } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
-import { machineSources } from './load.ts';
+import { machineDesign, machineSources, root } from './load.ts';
 import { Asm, mem } from '../checks/asm86.ts';
-import { vgaBios } from '../checks/egabios.ts';
+import { svgaBios, vgaBios } from '../checks/egabios.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { sha256 } from '../src/sha256.ts';
+import { blankHardDisk, BOOT_ACTIVE, readFile, volumeStart } from '../web/fat.ts';
+import { makeStorages, parseSetups, zipFolder } from '../web/setup.ts';
+import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
+import { cacheStartRom, ROMBIOS_SHA256 } from '../checks/dos-pc-rombios.ts';
+import { hardDiskFirst } from '../checks/dos-pc-media.ts';
 
 // The controller and the keyboard, wired as the board wires them.
 const BENCH = `
@@ -467,4 +475,71 @@ test('dos_pc_486 at 33 MHz keeps the timer\'s 1.193 MHz, the clock chip\'s 32.76
     m.clock();
   }
   assert.deepEqual([timer, crystal, toggles, samples], [11932, 327, 662, 441]);
+});
+
+// The PC's setups (machines/dos-pc/setups.json), with the media that UGM serves as the build fetched them: each makes
+// drive C from a folder, with FreeDOS's FAT16 boot sector on its volume (fat.ts withBootSector), and the BIOS, setup
+// memory, video BIOS and cache start-up ROM of the checks that boot FreeDOS on the PC from its hard disk.
+test('the PC\'s setups make, from a folder, a drive C that FreeDOS starts from, with the BIOS and ROMs of the checks that boot FreeDOS on the PC', async () => {
+  const setups = setupsOf(join(root, 'machines', 'dos-pc'))!;
+  await servedBytes(setups);
+  const served = async (id: string) => servedMedium(setups, id);
+  assert.deepEqual(setups.setups.map((x) => [x.name, x.roots]), [['A DOS game', ['dos_pc_486_sb16']], ['A DOS game with SVGA', ['dos_pc_486_svga_sb16']]]);
+  const game = new Uint8Array(3000).fill(0x90);
+  const folder = [{ path: 'GAME.EXE', bytes: game }, { path: 'DATA/LEVEL1.DAT', bytes: Uint8Array.of(1, 2, 3) }, { path: 'Read me first.txt', bytes: Uint8Array.of(0) }];
+  for (const setup of setups.setups) {
+    const s = new Session(machineDesign(setup.roots[0], 'dos-pc'), compiled);
+    const sizes = Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes]));
+    const made = await makeStorages(setups, setup, () => null, served, folder, 'GAME', sizes);
+    assert.deepEqual(Object.keys(made).sort(), ['bios', 'cmos', 'drive_c', 'option_rom', 'video_bios']);
+    assert.equal(sha256(made.bios), ROMBIOS_SHA256);
+    assert.deepEqual(made.cmos, hardDiskFirst());
+    assert.equal(made.cmos[0x3D], 0x12);
+    assert.deepEqual(made.video_bios, setup.roots[0].includes('svga') ? svgaBios() : vgaBios());
+    assert.deepEqual(made.option_rom, cacheStartRom());
+    const c = made.drive_c;
+    assert.equal(c.length, 21411840);
+    const blank = blankHardDisk(21411840);
+    const at = volumeStart(c);
+    const boot = await served('freedos_boot');
+    assert.deepEqual([...c.subarray(0, BOOT_ACTIVE.length)], BOOT_ACTIVE);
+    assert.deepEqual(c.subarray(446, 512), blank.subarray(446, 512));
+    assert.deepEqual(c.subarray(at + 3, at + 62), blank.subarray(at + 3, at + 62));
+    assert.deepEqual(c.subarray(at + 62, at + 512), boot.subarray(62));
+    assert.deepEqual(readFile(c, 'KERNEL.SYS'), await served('freedos_kernel'));
+    assert.deepEqual(readFile(c, 'FREEDOS/COMMAND.COM'), await served('freecom'));
+    assert.deepEqual(readFile(c, 'FREEDOS/JEMMEX.EXE'), await served('jemmex'));
+    assert.deepEqual(readFile(c, 'GAME.EXE'), game);
+    assert.deepEqual(readFile(c, 'DATA/LEVEL1.DAT'), Uint8Array.of(1, 2, 3));
+    const text = (path: string) => new TextDecoder().decode(readFile(c, path)!);
+    assert.match(text('FDCONFIG.SYS'), /^DEVICE=C:\\FREEDOS\\JEMMEX\.EXE\r$/m);
+    assert.match(text('FREEDOS/AUTOEXEC.BAT'), /\r\nC:\r\nGAME\r\n$/);
+  }
+});
+
+test('a setup\'s pinned file may be a file of a FAT disk or a range of a file, and a folder\'s disk may take a served boot sector', () => {
+  const base = JSON.parse(readFileSync(join(root, 'machines', 'dos-pc', 'setups.json'), 'utf8'));
+  const parse = (change: (x: typeof base) => void) => {
+    const x = structuredClone(base);
+    change(x);
+    return parseSetups(x, 'setups.json', () => Uint8Array.of(1));
+  };
+  assert.deepEqual(parse(() => {}).served.freedos_boot.file.steps, [{ zip: 'FD14LITE.img' }, { range: [32256, 512] }]);
+  assert.deepEqual(parse(() => {}).served.jemmex.file.steps[1], { fat: 'PACKAGES/BASE/JEMM.ZIP' });
+  assert.equal(parse(() => {}).setups[0].storages.drive_c.boot, 'freedos_boot');
+  assert.throws(() => parse((x) => { x.served.freedos_boot.file.steps[1] = { range: [32256] }; }), /range is not \[offset, length\]/);
+  assert.throws(() => parse((x) => { x.served.freedos_boot.file.steps[1] = { range: [-1, 512] }; }), /range is not \[offset, length\]/);
+  assert.throws(() => parse((x) => { x.served.jemmex.file.steps[1] = { fat: 'PACKAGES/BASE/A LONG NAME.ZIP' }; }), /fat is not a path of DOS names/);
+  assert.throws(() => parse((x) => { x.served.jemmex.file.steps[1] = { fat: 'A.ZIP', zip: 'B' }; }), /not exactly one of zip, iso, fat, range and option_rom/);
+  assert.throws(() => parse((x) => { x.setups[0].storages.bios.boot = 'freedos_boot'; }), /storage bios: boot without folder/);
+  assert.throws(() => parse((x) => { x.setups[0].storages.drive_c.boot = 'nothing'; }), /no served medium "nothing"/);
+});
+
+test('a .zip of a game\'s files stands for its folder, named by the one directory that holds them all, or by the archive', () => {
+  const f = (name: string) => ({ name, bytes: Uint8Array.of(name.length) });
+  assert.deepEqual(zipFolder('rap12.zip', [f('RAPTOR/RAP.EXE'), f('RAPTOR/FILE0000.GLB')]),
+    { folder: 'RAPTOR', files: [{ path: 'RAP.EXE', bytes: Uint8Array.of(14) }, { path: 'FILE0000.GLB', bytes: Uint8Array.of(19) }] });
+  assert.deepEqual(zipFolder('tv.zip', [f('TV.EXE'), f('DATA/A.DAT')]),
+    { folder: 'tv.zip', files: [{ path: 'TV.EXE', bytes: Uint8Array.of(6) }, { path: 'DATA/A.DAT', bytes: Uint8Array.of(10) }] });
+  assert.deepEqual(zipFolder('two.zip', [f('A/X.EXE'), f('B/Y.EXE')]).files.map((x) => x.path), ['A/X.EXE', 'B/Y.EXE']);
 });
