@@ -905,6 +905,28 @@
         "total": 4,
         "passing": 1
       }
+    },
+    {
+      "id": "setup-a-dos-game-memory",
+      "subject": "dos_pc_486_sb16",
+      "statement": "On the compiled tier, the PC with an 80486DX and a Sound Blaster 16 (dos_pc_486_sb16), set up by the setup \"A DOS game\" of machines/dos-pc/setups.json as the Play page sets it up (web/setup.ts, makeStorages), with a folder of its check's own (checks/dos-pc-setup.ts: EMSSTAT.EXE, XMSSTAT.EXE and VCPI.EXE of FreeDOS 1.4's Jemm package, and RUN.BAT) and the command RUN, boots FreeDOS 1.4 from drive C, which holds that folder's files on a FAT16 volume whose boot sector is the one FreeDOS's SYS writes, and JemmEx 5.85 loads from FDCONFIG.SYS. Within 20 seconds of the machine's time the screen shows FreeDOS's kernel's banner and its line for drive C, and \"JemmEx loaded\"; XMSSTAT reports XMS 3.0 and the high memory area allocated (DOS=HIGH); EMSSTAT reports EMS 4.0 and a page frame; VCPI.EXE reports VCPI 1.0 and a switch to protected mode through the VCPI host and back; and the line RUN.BAT echoes at its end is followed by COMMAND.COM's prompt. These are what DOS games of the early 1990s ask of the PC's memory managers (XMS, EMS, and VCPI, through which DOS extenders such as DOS/4GW reach protected mode under an EMS manager); no game is run. rombios, FreeDOS and JemmEx are fetched from their publishers (Bochs 2.8; FreeDOS 1.4's Lite USB image), pinned by SHA-256 as setups.json pins them.",
+      "evidence": "corpus",
+      "source": {
+        "name": "FreeDOS 1.4 (its kernel, its FAT16 boot sector, FreeCOM, and JemmEx 5.85 with the Jemm package's reporting programs, from the Lite USB image), started by the Bochs project's legacy ROM BIOS at Bochs's release 2.8",
+        "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-LiteUSB.zip",
+        "revision": "FreeDOS 1.4 Lite USB (FD14-LiteUSB.zip, SHA-256 857dcd2ebf9d3d094320154db5fb5b830acba6fb98f981a95a0ca7ab3350338b)",
+        "licence": "GPL-2.0 (FreeDOS's kernel and FreeCOM); Artistic-1.0 and public domain (Jemm)",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://www.freedos.org"
+        }
+      },
+      "check": "dos-pc-setup-memory",
+      "expect": {
+        "unit": "outcome",
+        "total": 7,
+        "passing": 7
+      }
     }
   ]
 }

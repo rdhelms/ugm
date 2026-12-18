@@ -15,7 +15,7 @@ import type { Pos } from '../src/syntax.ts';
 import { decode, encode, fix, placedBy, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
-import { chooseRoot, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { chooseRoot, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, zipFolder, type FolderFile, type Setup, type Setups } from './setup.ts';
 import { sha256 } from '../src/sha256.ts';
 import { parseRoot } from '../src/elaborate.ts';
 import { issueLink, MAX_LINK, TITLES } from './issues.ts';
@@ -665,7 +665,7 @@ async function renderSetup(): Promise<void> {
       make('label', { className: 'button small' }, givenBytes ? 'Give another…' : 'Give it…', input)));
   }
   // The media that UGM serves and makes come with the page: nothing to supply.
-  for (const id of new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...Object.values(st.writeServed)]))) files.push(servedItem(all, id));
+  for (const id of new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...(st.boot === null ? [] : [st.boot]), ...Object.values(st.writeServed)]))) files.push(servedItem(all, id));
   const madeIds = [...new Set(Object.values(setup.storages).flatMap((st) => (st.made === null ? [] : [st.made])))];
   for (const id of madeIds) {
     const m = all.made[id];
@@ -683,10 +683,25 @@ async function renderSetup(): Promise<void> {
     await store.put(keyOf.setupGame(o.root, setup.name), { ...game, folder: folder || 'the folder', files });
     await renderSetup();
   };
+  // A .zip of the game's files serves as its folder: the files it holds, by their paths in it.
+  const zipInput = make('input', { type: 'file', hidden: true, accept: '.zip,application/zip', dataset: { setupZip: setup.name } });
+  zipInput.onchange = async () => {
+    const file = zipInput.files?.[0];
+    if (!file) return;
+    let opened: { folder: string; files: FolderFile[] };
+    try {
+      opened = zipFolder(file.name, (await unzip(new Uint8Array(await file.arrayBuffer()))).files);
+    } catch (e) {
+      return fail(`${file.name} can't be opened: ${(e as Error).message}.`);
+    }
+    await store.put(keyOf.setupGame(o.root, setup.name), { ...game, ...opened });
+    await renderSetup();
+  };
   const usesFolder = Object.values(setup.storages).some((st) => st.folder);
   const { kept: onDisk, left } = folderFiles(game.files);
   const folderRow = !usesFolder ? [] : [make('p', { className: 'setup-folder' },
     make('label', { className: 'button small' }, game.files.length > 0 ? 'Open another folder…' : 'Open your game\'s folder…', folderInput), ' ',
+    make('label', { className: 'button small' }, 'or a .zip of its files…', zipInput), ' ',
     make('span', { id: 'setup-folder' }, game.files.length === 0 ? 'No folder yet.' :
       `${game.folder}: ${onDisk.length} ${onDisk.length === 1 ? 'file' : 'files'}${left.length > 0 ? `; left out, as DOS cannot name them: ${left.join(', ')}` : ''}.`))];
   const command = make('input', { id: 'setup-command', value: game.command, placeholder: 'none', autocomplete: 'off', spellcheck: false });
@@ -2081,10 +2096,11 @@ if (kept) openWork(kept);
 else if (template) await startFrom(template);
 else if (first) {
   setups = first.setups;
-  // The setup the person last chose, when there is one: its machine opens, not the description's first root.
+  // The setup the person last chose, when there is one: its machine opens, not the description's first root; with
+  // none chosen, the first setup's first root, so that a description with setups opens set up to play.
   const chosen = setups && (await store.get<string>(keyOf.setupChosen(setups.machine)));
   const chosenSetup = setups?.setups.find((x) => x.name === chosen);
-  const root = chosenSetup ? rootWith(chosenSetup, chosenSetup.roots[0]) : null;
+  const root = chosenSetup ? rootWith(chosenSetup, chosenSetup.roots[0]) : setups ? setups.setups[0].roots[0] : null;
   open(first.sources, first.about.name, root, first.content, first.roots, first.lenses ? [first.lenses] : []);
 } else {
   await renderLibrary(machines);

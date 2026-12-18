@@ -18,7 +18,8 @@ import { judge, parseClaims, parseRuns, recordedResult, runBasis, type Claim } f
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { labelsFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
-import { optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Upstream } from './setup.ts';
+import { optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Step, type Upstream } from './setup.ts';
+import { readFile } from './fat.ts';
 import { isoFile } from './iso9660.ts';
 import { sha256 } from '../src/sha256.ts';
 import { viewsOf } from './diagram.ts';
@@ -323,6 +324,23 @@ function zipEntry(data: Uint8Array, name: string): Uint8Array {
   throw new Error(`the archive holds no ${name}`);
 }
 
+// The file that a step of a pinned file makes of the file before it (setup.ts, Step).
+function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
+  if ('zip' in st) return zipEntry(bytes, st.zip);
+  if ('iso' in st) return isoFile(bytes, st.iso);
+  if ('fat' in st) {
+    const f = readFile(bytes, st.fat);
+    if (!f) throw new Error(`the disk image holds no ${st.fat}`);
+    return f;
+  }
+  if ('range' in st) {
+    const [offset, length] = st.range;
+    if (offset + length > bytes.length) throw new Error(`the file has ${bytes.length} bytes, fewer than ${offset} + ${length}`);
+    return bytes.slice(offset, offset + length);
+  }
+  return optionRom(bytes, st.option_rom);
+}
+
 // The bytes of every pinned file of the served media of `setups`, by SHA-256: from the cache, or taken out of their
 // upstream files. Throws when a file is not the one pinned, or when a medium's files do not meet its licences
 // (servedProblems).
@@ -343,7 +361,7 @@ export async function servedBytes(setups: Setups): Promise<Map<string, Uint8Arra
       let key = '';
       for (const st of p.steps) {
         const next = `${key}\u0000${JSON.stringify(st)}`;
-        if (!steps.has(next)) steps.set(next, 'zip' in st ? zipEntry(steps.get(key)!, st.zip) : 'iso' in st ? isoFile(steps.get(key)!, st.iso) : optionRom(steps.get(key)!, st.option_rom));
+        if (!steps.has(next)) steps.set(next, takeStep(steps.get(key)!, st));
         key = next;
       }
       const b = steps.get(key)!;
