@@ -1,0 +1,135 @@
+{
+  "machine": "nes",
+  "upstream": {
+    "fsub_nes": {
+      "url": "https://raw.githubusercontent.com/fireflyk64/fireflyk64.github.io/b7cbaf1466d15f9980929f8e068d704d09d4565a/fsub/nes/fsub.nes",
+      "bytes": 2097168,
+      "sha256": "9ef28cbc77e150886ebc25d15dbcdd0a9c1cd4903954e12507de006a6e06ea39"
+    },
+    "fsub_solo_nes": {
+      "url": "https://raw.githubusercontent.com/fireflyk64/fireflyk64.github.io/b7cbaf1466d15f9980929f8e068d704d09d4565a/fsub/nes/fsub-solo.nes",
+      "bytes": 327696,
+      "sha256": "b26bb309f242ddfee1bc1824b89e90d3cf3284120d766d1ca523ce6db256ed8b"
+    },
+    "fsub_license": {
+      "url": "https://raw.githubusercontent.com/fireflyk64/fsub/6407170d613daf155e6edb22972f46d2af927f06/LICENSE",
+      "bytes": 1265,
+      "sha256": "f87fbbb0a0e73e5dec060cd01fc3968e024b9831d94570978eff3631abf24744"
+    },
+    "hugedriver_readme_md": {
+      "url": "https://raw.githubusercontent.com/SuperDisk/hUGEDriver/d6863d29472e1e2fa75e75c3c826cda7e70b0c8e/README.md",
+      "bytes": 3316,
+      "sha256": "b4d9721257e3185308b37647633f898bd702976d0c646a175f27de0e2ffdba05"
+    }
+  },
+  "served": {
+    "fsub_nes": {
+      "name": "F-Sub",
+      "about": "F-Sub, a racing game written for the NES by fireflyk64 on an MMC5 cartridge, with two players on a split screen (the build its maker publishes as fsub.nes), with its song player, a 6502 port of a changed copy of hUGEDriver",
+      "file": {
+        "path": "fsub.nes",
+        "from": "fsub_nes",
+        "steps": [],
+        "bytes": 2097168,
+        "sha256": "9ef28cbc77e150886ebc25d15dbcdd0a9c1cd4903954e12507de006a6e06ea39"
+      },
+      "parts": [
+        {
+          "name": "F-Sub",
+          "licence": "BSD-2-Clause",
+          "notice": "F-Sub, copyright (c) 2025 anderrh, free software under the BSD 2-Clause License (its LICENSE), with no warranty. Its song player is a 6502 port of a changed copy of hUGEDriver, which hUGEDriver's authors dedicated to the public domain (hUGEDriver's README.md, under \"License\").",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "fsub_license",
+              "steps": [],
+              "bytes": 1265,
+              "sha256": "f87fbbb0a0e73e5dec060cd01fc3968e024b9831d94570978eff3631abf24744"
+            },
+            {
+              "path": "hUGEDriver-README.md",
+              "from": "hugedriver_readme_md",
+              "steps": [],
+              "bytes": 3316,
+              "sha256": "b4d9721257e3185308b37647633f898bd702976d0c646a175f27de0e2ffdba05"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "fsub_solo_nes": {
+      "name": "F-Sub, one player (MMC3)",
+      "about": "F-Sub for one player on an MMC3 cartridge, written for the NES by fireflyk64 (the build its maker publishes as fsub-solo.nes), with its song player, a 6502 port of a changed copy of hUGEDriver",
+      "file": {
+        "path": "fsub-solo.nes",
+        "from": "fsub_solo_nes",
+        "steps": [],
+        "bytes": 327696,
+        "sha256": "b26bb309f242ddfee1bc1824b89e90d3cf3284120d766d1ca523ce6db256ed8b"
+      },
+      "parts": [
+        {
+          "name": "F-Sub",
+          "licence": "BSD-2-Clause",
+          "notice": "F-Sub, copyright (c) 2025 anderrh, free software under the BSD 2-Clause License (its LICENSE), with no warranty. Its song player is a 6502 port of a changed copy of hUGEDriver, which hUGEDriver's authors dedicated to the public domain (hUGEDriver's README.md, under \"License\").",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "fsub_license",
+              "steps": [],
+              "bytes": 1265,
+              "sha256": "f87fbbb0a0e73e5dec060cd01fc3968e024b9831d94570978eff3631abf24744"
+            },
+            {
+              "path": "hUGEDriver-README.md",
+              "from": "hugedriver_readme_md",
+              "steps": [],
+              "bytes": 3316,
+              "sha256": "b4d9721257e3185308b37647633f898bd702976d0c646a175f27de0e2ffdba05"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The NES with a cartridge whose file (iNES or NES 2.0) you give.",
+      "roots": [
+        "nes"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's file"
+        }
+      }
+    },
+    {
+      "name": "F-Sub",
+      "about": "The NES with F-Sub's MMC5 cartridge, which UGM serves under its licence: MODE SPLIT on its menu is two players, a controller each, on a split screen. The NES does not connect a cartridge's own sound, so the MMC5's two voices, which play the engine note and some of the music, are silent, as on the console.",
+      "roots": [
+        "nes"
+      ],
+      "storages": {
+        "cartridge": {
+          "served": "fsub_nes"
+        }
+      }
+    },
+    {
+      "name": "F-Sub, one player (MMC3)",
+      "about": "The NES with F-Sub's one-player MMC3 cartridge, which UGM serves under its licence.",
+      "roots": [
+        "nes"
+      ],
+      "storages": {
+        "cartridge": {
+          "served": "fsub_solo_nes"
+        }
+      }
+    }
+  ]
+}

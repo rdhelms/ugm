@@ -162,8 +162,9 @@ export function assemble(source: string): Assembled {
 }
 
 // An iNES file: `prg` is a multiple of 16 KiB, `chr` a multiple of 8 KiB (or empty for CHR RAM). The mapper is
-// 0 (NROM) unless given. With `submapper`, the header is NES 2.0 and carries the submapper number.
-export function ines(prg: Uint8Array, chr: Uint8Array, options: { vertical?: boolean; mapper?: number; battery?: boolean; submapper?: number } = {}): Uint8Array {
+// 0 (NROM) unless given. With `submapper`, the header is NES 2.0 and carries the submapper number, and `prgRam` is
+// its byte 10 (the PRG RAM sizes).
+export function ines(prg: Uint8Array, chr: Uint8Array, options: { vertical?: boolean; mapper?: number; battery?: boolean; submapper?: number; prgRam?: number } = {}): Uint8Array {
   const mapper = options.mapper ?? 0;
   const nes2 = options.submapper !== undefined;
   const prgUnits = prg.length / 16384;
@@ -174,7 +175,7 @@ export function ines(prg: Uint8Array, chr: Uint8Array, options: { vertical?: boo
   const header = [0x4e, 0x45, 0x53, 0x1a, prgUnits & 0xff, chrUnits & 0xff,
     ((mapper & 0x0f) << 4) | (options.battery ? 2 : 0) | (options.vertical ? 1 : 0), (mapper & 0xf0) | (nes2 ? 0x08 : 0),
     nes2 ? ((options.submapper! & 0x0f) << 4) | ((mapper >> 8) & 0x0f) : 0, nes2 ? ((chrUnits >> 8) << 4) | (prgUnits >> 8) : 0,
-    0, 0, 0, 0, 0, 0];
+    nes2 ? options.prgRam ?? 0 : 0, 0, 0, 0, 0, 0];
   const file = new Uint8Array(16 + prg.length + chr.length);
   file.set(header, 0);
   file.set(prg, 16);

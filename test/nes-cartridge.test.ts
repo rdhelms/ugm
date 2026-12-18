@@ -1,7 +1,7 @@
 // Evidence for the cartridge boards of machines/nes/cartridge.ugm: test programs written for this project,
 // assembled at test time into iNES files built in memory, and run on the reference interpreter through the host
 // boundary. Every expected value is written from the NESdev wiki pages "INES", "NES 2.0", "MMC1", "UxROM",
-// "CNROM", "MMC3", "AxROM", "GxROM" and "Mirroring"; none is recorded from hardware.
+// "CNROM", "MMC3", "AxROM", "GxROM", "MMC5" and "Mirroring"; none is recorded from hardware.
 //
 // The ROM contents make every read reveal its bank: each byte of PRG bank n is n (except the last 4 KiB of every
 // bank, which hold the program at $F000), and each byte of the n-th KiB of CHR is n. A program stores what it
@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { Session } from '../src/index.ts';
 import { assemble, image, ines } from './asm6502.ts';
 import { design } from './load.ts';
+import { ntscColor } from './nes-palette.ts';
 
 const NES = design('nes', 'machines/mos6502', 'machines/nes');
 const FRAME_TICKS = 341 * 262;
@@ -532,4 +533,336 @@ ${nt(0x30)}
   runUntil(s, 0x10, 1);
   const units = (first: number) => Array.from({ length: 8 }, (_, i) => first + i);
   assert.deepEqual(results(s), [2, 2, 2, 2, ...units(8), 1, 1, 1, 1, ...units(24), ...VERTICAL(0x30)]);
+});
+
+// The MMC5 (mapper 5). The NES 2.0 header gives two PRG RAM chips of 8 KiB, the first battery-backed (ETROM).
+// The CHR ROM of 512 KiB: the n-th KiB is filled with n below 256, and with n's low 7 bits plus $80 from 256 on.
+const mmc5Chr = (n: number) => (n < 256 ? n : (n & 0x7f) | 0x80);
+function mmc5ChrUnits(kib: number): Uint8Array {
+  const chr = new Uint8Array(kib * 1024);
+  for (let n = 0; n < kib; n++) chr.fill(mmc5Chr(n), n * 1024, (n + 1) * 1024);
+  return chr;
+}
+const put = (addr: string, value: number | string) => `  LDA #${value}\n  STA ${addr}`;
+
+test('MMC5 (128 KiB PRG, 512 KiB CHR, two 8 KiB PRG RAM chips): PRG modes, PRG RAM banks and protection, CHR modes and register sets, nametables, ExRAM, multiplier', () => {
+  const s = boot(ines(prgBanks(8192, 16, program(`
+${put('$5102', 2)}
+${put('$5103', 1)}
+${put('$5113', 0)}
+${put('$6000', '$A1')}
+${put('$5113', 4)}
+${put('$6000', '$B2')}
+${put('$5113', 0)}
+  LDA $6000
+  JSR put                  ; bank 0: chip 0
+${put('$5113', 4)}
+  LDA $6000
+  JSR put                  ; bank 4: chip 1
+${put('$5113', 1)}
+  LDA $6000
+  JSR put                  ; bank 1: chip 0 again, which has no address line for bank bit 0
+${put('$5113', 0)}
+${put('$5102', 0)}
+${put('$6000', '$C3')}
+  LDA $6000
+  JSR put                  ; $5102 not 2: the write did not store
+${put('$5102', 2)}
+${put('$5114', '$81')}
+${put('$5115', '$82')}
+${put('$5116', '$83')}
+  JSR probe_prg            ; mode 3 (power-on): $5114, $5115, $5116, $5117 ($FF: the last bank)
+${put('$5117', '$85')}
+  JSR probe_prg
+${put('$5117', '$FF')}
+${put('$5100', 2)}
+${put('$5115', '$84')}
+${put('$5116', '$87')}
+  JSR probe_prg            ; mode 2: 16 KiB at $8000, 8 KiB at $C000 and $E000
+${put('$5100', 1)}
+${put('$5115', '$86')}
+  JSR probe_prg            ; mode 1: 16 KiB at $8000 and $C000
+${put('$5100', 0)}
+  JSR probe_prg            ; mode 0: 32 KiB
+${put('$5100', 3)}
+${put('$5114', '$00')}
+  LDA $8000
+  JSR put                  ; bit 7 = 0: PRG RAM bank 0 at $8000
+${put('$8001', '$D4')}
+  LDA $6001
+  JSR put
+${put('$5114', '$04')}
+  LDA $8000
+  JSR put                  ; PRG RAM bank 4 at $8000
+${put('$5205', '$12')}
+${put('$5206', '$34')}
+  LDA $5205
+  JSR put
+  LDA $5206
+  JSR put                  ; $12 * $34 = $03A8
+  JSR warm
+${put('$5101', 3)}
+  LDX #0
+chr_a:
+  TXA
+  CLC
+  ADC #10
+  STA $5120,X
+  INX
+  CPX #8
+  BNE chr_a
+${put('$5128', 20)}
+${put('$5129', 21)}
+${put('$512A', 22)}
+${put('$512B', 23)}
+  JSR probe_chr            ; 8x8 sprites: $5120..$5127 only
+${put('PPUCTRL', '$20')}
+  JSR probe_chr            ; 8x16 sprites, out of a frame: the set written last, $5128..$512B
+${put('$5120', 10)}
+  JSR probe_chr            ; now $5120..$5127
+${put('$5101', 2)}
+${put('$5121', 3)}
+${put('$5123', 4)}
+${put('$5125', 5)}
+${put('$5127', 6)}
+  JSR probe_chr            ; 2 KiB
+${put('$5129', 7)}
+${put('$512B', 8)}
+  JSR probe_chr
+${put('$5101', 1)}
+${put('$5123', 1)}
+${put('$5127', 2)}
+  JSR probe_chr            ; 4 KiB
+${put('$512B', 3)}
+  JSR probe_chr
+${put('$5101', 0)}
+${put('$5127', 1)}
+  JSR probe_chr            ; 8 KiB
+${put('$512B', 2)}
+  JSR probe_chr
+${put('PPUCTRL', 0)}
+${put('$5101', 3)}
+${put('$5130', 1)}
+${put('$5120', 2)}
+${put('$5130', 0)}
+  JSR probe_chr            ; 1 KiB: $5120 took $5130's bits as bits 9..8: 1 KiB bank $102
+${put('$5101', 1)}
+${put('$5130', 1)}
+${put('$5123', 2)}
+${put('$5130', 0)}
+  JSR probe_chr            ; 4 KiB pages do not use bits 9..8
+${put('$5104', 0)}
+${put('$5105', '$E4')}
+${put('$5106', '$77')}
+${put('$5107', 2)}
+${nt(0x30)}
+  LDA #$2F
+  STA PPUADDR
+  LDA #$C0
+  STA PPUADDR
+  LDA PPUDATA
+  LDA PPUDATA
+  JSR put                  ; fill mode's attribute byte: $5107 bits 1..0 in all four places
+${put('$5104', 2)}
+  LDA $5C00
+  JSR put                  ; ExRAM mode 2: the processor reads what the PPU wrote to $2800
+${nt(0x40)}
+  LDA $5C00
+  JSR put                  ; in mode 2 the nametable of ExRAM reads 0, and the PPU's write did not store
+${put('$5C01', '$99')}
+  LDA $5C01
+  JSR put
+${put('$5104', 3)}
+${put('$5C01', '$11')}
+  LDA $5C01
+  JSR put                  ; mode 3: read-only
+${put('$5104', 0)}
+${put('$5C02', '$55')}
+  LDA $5C01
+  JSR put                  ; mode 0: reads are open bus, which keeps $5C from the address
+${put('$5104', 2)}
+  LDA $5C02
+  JSR put                  ; a write in mode 0 out of a frame stores 0
+`)), mmc5ChrUnits(512), { mapper: 5, submapper: 0, prgRam: 0x77 }));
+  runUntil(s, 0x10, 1, 6);
+  const units = (...list: number[]) => list.map(mmc5Chr);
+  const range = (first: number, count: number) => Array.from({ length: count }, (_, i) => first + i);
+  assert.deepEqual(results(s), [
+    0xa1, 0xb2, 0xa1, 0xa1,
+    1, 2, 3, 15, 1, 2, 3, 5, 4, 5, 7, 15, 6, 7, 14, 15, 12, 13, 14, 15,
+    0xa1, 0xd4, 0xb2,
+    0xa8, 0x03,
+    ...range(10, 8), ...range(20, 4), ...range(20, 4), ...range(10, 8),
+    ...range(6, 8), ...range(14, 4), ...range(14, 4),
+    ...range(4, 8), ...range(12, 4), ...range(12, 4),
+    ...range(8, 8), ...range(16, 8),
+    ...units(0x102, 3, 12, 1, 14, 5, 16, 1),
+    ...range(8, 4), ...range(4, 4),
+    0x30, 0x31, 0x32, 0x77, 0xaa,
+    0x32,
+    0x40, 0x41, 0, 0x77, 0x32,
+    0x99, 0x99, 0x5c, 0,
+  ]);
+  const battery = s.read('battery');
+  assert.deepEqual([battery[0], battery[1]], [0xa1, 0xd4], 'chip 0 has the battery: the host keeps it');
+  const wram = NES.mems.findIndex((m) => m.path === 'cart.wram');
+  assert.equal(Number(s.machine.memValue(wram, 0x8000)), 0xb2, 'chip 1 has no battery');
+  assert.equal(ciram(s, 0x000), 0x40, '$5105 bits 1..0 = 0: the first page of CIRAM');
+  assert.equal(ciram(s, 0x400), 0x41, '$5105 bits 3..2 = 1: the second page of CIRAM');
+});
+
+test('MMC5 line interrupt: with $5203 = N, line N\'s dot 4 sets pending each frame; $5204 gives pending and in a frame', () => {
+  const N = 40;
+  const s = boot(ines(prgBanks(8192, 16, program(`
+  JSR warm
+${put('PPUMASK', '%00011110')}
+  BIT PPUSTATUS
+wait_vblank:
+  BIT PPUSTATUS
+  BPL wait_vblank
+${put('$5203', N)}
+${put('$5204', '$80')}
+  LDA #1
+  STA stage
+  CLI
+wait:
+  JMP wait
+`, `PHA
+  LDA $5204
+  STA $13
+  INC irqs
+  PLA
+  RTI`)), mmc5ChrUnits(128), { mapper: 5 }));
+  runUntil(s, 0x11, 1);
+  const m = s.machine;
+  const irq = m.signalSlot('cart.irq');
+  const ln = m.regSlot('ppu.ln');
+  const dt = m.regSlot('ppu.dt');
+  const inFrame = m.regSlot('cart.exrom.in_frame');
+  const until = (level: bigint): [number, number] => {
+    for (let i = 0; i < 2 * FRAME_TICKS; i++) {
+      const at: [number, number] = [Number(m.regValue(ln)), Number(m.regValue(dt))];
+      s.run(1);
+      if (m.signalValue(irq) === level) return at;
+    }
+    throw new Error(`/IRQ did not become ${level}`);
+  };
+  const fired: [number, number][] = [];
+  for (let k = 0; k < 3; k++) {
+    fired.push(until(1n));
+    until(0n); // the handler's read of $5204
+    s.run(60);
+    assert.equal(ram(s, 0x12), k + 1, 'the IRQ handler ran and acknowledged the IRQ');
+    assert.equal(ram(s, 0x13), 0xc0, '$5204: pending and in a frame');
+  }
+  // The first line detected (line 0) sets the counter to 0; line N's detection, by the read of its dot 4, makes it N,
+  // and /IRQ is low from the next dot.
+  assert.deepEqual(fired, [[N, 5], [N, 5], [N, 5]]);
+  const at = (line: number) => {
+    while (Number(m.regValue(ln)) !== line) s.run(1);
+    return Number(m.regValue(inFrame));
+  };
+  assert.deepEqual([at(239), at(241), at(10)], [1, 0, 1], 'in a frame from line 0 until the PPU stops reading after line 239');
+});
+
+// CHR ROM of 64 4 KiB banks in which every pixel of every tile of bank k has the value k & 3.
+function solidBanks(): Uint8Array {
+  const chr = new Uint8Array(64 * 4096);
+  for (let k = 0; k < 64; k++) {
+    for (let o = 0; o < 4096; o++) chr[k * 4096 + o] = (o & 8 ? k & 2 : k & 1) ? 0xff : 0;
+  }
+  return chr;
+}
+
+// A picture program: the palettes give background palette p's value c the colour $p0 + c ($0B for value 0) and
+// sprite palette 0's value c the colour $13 + c; sprite 0 is at (200, 150), tile 0; the rest of OAM is off the
+// screen. `setup` runs with rendering off; then the program turns rendering on at a vertical blank.
+function mmc5Picture(setup: string, ctrl: number): Uint8Array {
+  return ines(prgBanks(8192, 16, program(`
+  JSR warm
+  LDA #$3F
+  STA PPUADDR
+  LDA #0
+  STA PPUADDR
+  LDX #0
+palette:
+  LDA colours,X
+  STA PPUDATA
+  INX
+  CPX #32
+  BNE palette
+  LDA #0
+  STA $2003
+  LDX #0
+oam:
+  LDA sprite,X
+  STA $2004
+  INX
+  BNE oam
+${put('$5101', 1)}
+${setup}
+${put('PPUCTRL', ctrl)}
+  LDA #0
+  STA $2005
+  STA $2005
+  BIT PPUSTATUS
+vblank:
+  BIT PPUSTATUS
+  BPL vblank
+${put('PPUMASK', '%00011110')}
+  JMP end
+colours:
+  .byte $0B, $01, $02, $03, $0B, $11, $12, $13, $0B, $21, $22, $23, $0B, $31, $32, $33
+  .byte $0B, $14, $15, $16, $0F, $0F, $0F, $0F, $0F, $0F, $0F, $0F, $0F, $0F, $0F, $0F
+sprite:
+  .byte 149, 0, 0, 200
+  .fill 252, $FF
+end:
+`)), solidBanks(), { mapper: 5 });
+}
+
+// The palette index that drew each pixel at (x, y).
+function pixels(s: Session, points: [number, number][]): number[] {
+  const picture = NES.mems.findIndex((m) => m.path === 'tv.picture');
+  const byColour = new Map<number, number>();
+  for (let v = 0x3f; v >= 0; v--) byColour.set(ntscColor(v), v);
+  return points.map(([x, y]) => byColour.get(Number(s.machine.memValue(picture, y * 256 + x))) ?? -1);
+}
+
+const exramWrites = (entries: [number, number][]) =>
+  [put('$5104', 2), ...entries.map(([at, value]) => put(`$${(0x5c00 + at).toString(16)}`, value)), put('$5104', 0)].join('\n');
+
+// Runs a picture program until its picture is complete: rendering starts at the third vertical blank.
+function pictureOf(file: Uint8Array): Session {
+  const s = boot(file);
+  s.run(5 * FRAME_TICKS);
+  return s;
+}
+
+test('MMC5 picture, 8x16 sprites: in a frame the background takes $5128..$512B and the sprites $5120..$5127', () => {
+  // The background's 4 KiB bank is 3 ($512B), the sprites' bank 1 ($5123), though $5123 was written last.
+  const s = pictureOf(mmc5Picture(`${put('$512B', 3)}\n${put('$5127', 1)}\n${put('$5123', 1)}`, 0x20));
+  assert.deepEqual(pixels(s, [[128, 100], [8, 200], [203, 152]]), [0x03, 0x03, 0x14]);
+});
+
+test('MMC5 picture, extended attributes: ExRAM byte n gives the tile at nametable offset n its palette and 4 KiB bank', () => {
+  // Row 10 alternates palette 2 with bank 1 and palette 3 with bank 2; the other bytes are 0. Sprites keep $5123.
+  const row10 = Array.from({ length: 32 }, (_, c): [number, number] => [10 * 32 + c, c % 2 === 0 ? 0x81 : 0xc2]);
+  const s = pictureOf(mmc5Picture(`${exramWrites(row10)}\n${put('$5104', 1)}\n${put('$5123', 1)}`, 0));
+  assert.deepEqual(pixels(s, [[35, 84], [43, 84], [35, 44], [203, 152]]), [0x21, 0x32, 0x0b, 0x14]);
+});
+
+// The vertical split: ExRAM's attribute bytes select palette 3, $5202 bank 2; outside the split, CIRAM's tiles in
+// bank 1 ($5123) with palette 0.
+const splitSetup = (ctrl: number) =>
+  `${exramWrites(Array.from({ length: 64 }, (_, i): [number, number] => [0x3c0 + i, 0xff]))}\n${put('$5123', 1)}\n${put('$5200', ctrl)}\n${put('$5202', 2)}`;
+
+test('MMC5 picture, vertical split left of tile 8: tiles 0..7 from ExRAM and $5202', () => {
+  const s = pictureOf(mmc5Picture(splitSetup(0x88), 0));
+  assert.deepEqual(pixels(s, [[30, 100], [63, 100], [64, 100], [130, 100], [30, 230]]), [0x32, 0x32, 0x01, 0x01, 0x32]);
+});
+
+test('MMC5 picture, vertical split from tile 8 on: tiles 8.. from ExRAM and $5202', () => {
+  const s = pictureOf(mmc5Picture(splitSetup(0xc8), 0));
+  assert.deepEqual(pixels(s, [[30, 100], [63, 100], [64, 100], [130, 100], [250, 230]]), [0x01, 0x01, 0x32, 0x32, 0x32]);
 });
