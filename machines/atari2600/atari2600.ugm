@@ -280,6 +280,7 @@ component atari2600(ROM_BITS: u5 = 12, SLICE: u4 = 12, HOT_LO: u12 = 0xFFF, HOT_
     cpu.nmi = 0;
     cpu.res = power != 2;
     cpu.rdy = ~video.rdy_pull;
+    cpu.so = 0;  // the 6507 has no S.O. pin
 
     video.clk = clock;
     video.phi2 = video.phi0; // Φ2: Φ0 as the TIA's previous half clock left it

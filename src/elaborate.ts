@@ -32,6 +32,7 @@ type Inst = {
   members: Map<string, Member>;
   fnIds: Map<string, number>;
   procIds: Map<string, number>;
+  clock: { name: string; pos: Pos } | null; // the signal of its container that clocks it (syntax.ts, "inst ... clock")
 };
 
 type Local = { slot: number; width: number; mutable: boolean };
@@ -128,7 +129,7 @@ class Elaborator {
     const args = params.map(([n, value]) => ({ pos: rootDecl.pos, name: n, value: { k: 'num' as const, pos: rootDecl.pos, num: { value, width: null, care: null, digitBits: 0 } } }));
     const made = this.instanceOf(rootDecl, args, GLOBAL, rootDecl.pos);
     const root = this.allocate(made.comp, '', [name], made.scope, name, new Map());
-    this.bodies(root);
+    this.bodies(root, null);
     this.hostDecls(root);
     for (const [, m] of root.members) {
       if (m.k === 'sig' && m.dir === 'in') this.host.inputs.push(m.slot);
@@ -382,7 +383,7 @@ class Elaborator {
   // `name`: the name of the component instantiated, which for a model is the model's name.
   // `given`: the state that the instance's container gives it, by the name of its memory or register.
   private allocate(comp: S.ComponentDecl, path: string, stack: string[], scope: Scope, name: string, given: Map<string, Member>): Inst {
-    const inst: Inst = { path, scope, comp, members: new Map(), fnIds: new Map(), procIds: new Map() };
+    const inst: Inst = { path, scope, comp, members: new Map(), fnIds: new Map(), procIds: new Map(), clock: null };
     this.instances.push({ path, component: name });
     let combs = 0;
     let ticks = 0;
@@ -465,7 +466,9 @@ class Elaborator {
             if (gives.has(a.name)) throw err(`"${a.name}" is given twice`, a.pos);
             gives.set(a.name, this.give(a, made.comp, made.scope, inst));
           }
-          inst.members.set(m.name, { k: 'inst', inst: this.allocate(made.comp, full, [...stack, m.component, made.comp.name], made.scope, m.component, gives) });
+          const allocated = this.allocate(made.comp, full, [...stack, m.component, made.comp.name], made.scope, m.component, gives);
+          allocated.clock = m.clock;
+          inst.members.set(m.name, { k: 'inst', inst: allocated });
           break;
         }
         case 'fn':
@@ -544,19 +547,32 @@ class Elaborator {
     return this.components.has(name) || this.globalFns.has(name) || this.constDecls.has(name) || this.links.has(name) || BUILTINS.has(name);
   }
 
-  private bodies(inst: Inst): void {
+  // enable: when not null, the u1 expression that is 1 in the ticks in which the instance ticks (its clock, and its
+  // containers' clocks); its tick body runs only then.
+  private bodies(inst: Inst, enable: I.Expr | null): void {
     for (const m of inst.comp.members) {
       if (m.k === 'comb') this.comb(inst, m.body);
       if (m.k === 'tick') {
         const ctx: Ctx = { inst, mode: 'tick', scopes: [new Map()], locals: [], ret: null, scope: inst.scope };
         const body = this.block(m.body, ctx);
-        this.ticks.push({ instance: inst.path === '' ? inst.comp.name : inst.path, locals: ctx.locals, body });
+        this.ticks.push({ instance: inst.path === '' ? inst.comp.name : inst.path, locals: ctx.locals, body: enable === null ? body : [{ k: 'if', cond: enable, then: body, else: [] }] });
       }
       if (m.k === 'host' && inst.path !== '') {
         throw err('host declarations take effect only in the root component; this component is not the root', m.pos);
       }
     }
-    for (const [, m] of inst.members) if (m.k === 'inst') this.bodies(m.inst);
+    for (const [, m] of inst.members) {
+      if (m.k !== 'inst') continue;
+      let inner = enable;
+      const c = m.inst.clock;
+      if (c !== null) {
+        const s = inst.members.get(c.name);
+        if (!s || s.k !== 'sig' || s.width !== 1) throw err(`the clock "${c.name}" is not a u1 signal of this component`, c.pos);
+        const own: I.Expr = { k: 'sig', w: 1, slot: s.slot };
+        inner = inner === null ? own : { k: 'bin', w: 1, op: 'and', l: inner, r: own };
+      }
+      this.bodies(m.inst, inner);
+    }
   }
 
   private comb(inst: Inst, body: S.Stmt[]): void {

@@ -365,7 +365,7 @@ async function runTests(env: CheckEnv, names: readonly string[]): Promise<ItemRe
     s.load('cartridge', cart);
     // The run stops in the cycle in which the processor writes $D7FF, a register of the SID's.
     const m = s.machine;
-    const [access, rw, addr, dout] = [m.signalSlot('sid.access'), m.signalSlot('cpu.rw'), m.signalSlot('cpu.addr'), m.signalSlot('cpu.dout')];
+    const [access, rw, addr, dout] = [m.signalSlot('board.sid.access'), m.signalSlot('board.cpu.rw'), m.signalSlot('board.cpu.addr'), m.signalSlot('board.cpu.dout')];
     let code: number | null = null;
     let ran = 0;
     while (code === null && ran < cycles) {

@@ -35,6 +35,18 @@
       "about": "UGM's own Ultimax cartridge that draws colour bars, a checkerboard and eight sprites and plays a tone, with no ROMs of the computer's own, under UGM's licence (MIT or Apache 2.0)",
       "module": "checks/c64-test-card.ts",
       "export": "testCard"
+    },
+    "ugm_dos": {
+      "name": "UGM's DOS for the 1541",
+      "about": "UGM's own DOS for the 1541 disk drive, the 16 KiB of its ROM, which loads programs and the directory from a disk and runs the M-W, M-R and M-E commands, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/c1541-dos.ts",
+      "export": "ugmDos"
+    },
+    "test_disk": {
+      "name": "UGM's test disk",
+      "about": "UGM's own D64 disk image, which holds one program of 22 blocks that checks its own bytes and says whether they loaded right, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/c1541-load.ts",
+      "export": "testDisk"
     }
   },
   "setups": [
@@ -50,6 +62,36 @@
         "basic": { "file": "open_roms_basic" },
         "chargen": { "file": "open_roms_chargen" },
         "cartridge": { "given": "the program's .prg file", "into": { "made": "prg_loader", "at": 8192, "length_at": 9, "length_bytes": 2 } }
+      }
+    },
+    {
+      "name": "A disk",
+      "about": "Open ROMs, a free KERNAL, BASIC and character set that you download from their publisher, start the computer with a 1541 disk drive, running UGM's own DOS, that holds the disk image (.d64) that you give. Type LOAD\"*\",8,1 and then RUN to run the disk's first program, or LOAD\"$\",8 and then LIST to see its directory.",
+      "roots": ["c64_1541"],
+      "parameters": {
+        "CART": { "label": "Expansion port", "choices": [["Nothing", 0]] }
+      },
+      "storages": {
+        "kernal": { "file": "open_roms_kernal" },
+        "basic": { "file": "open_roms_basic" },
+        "chargen": { "file": "open_roms_chargen" },
+        "dos": { "made": "ugm_dos" },
+        "disk": { "given": "the disk image (.d64)" }
+      }
+    },
+    {
+      "name": "UGM's test disk",
+      "about": "Open ROMs, a free KERNAL, BASIC and character set that you download from their publisher, start the computer with a 1541 disk drive, running UGM's own DOS, that holds UGM's own test disk. Type LOAD\"*\",8,1 and then RUN: the program checks the bytes that it loaded and says whether they are right.",
+      "roots": ["c64_1541"],
+      "parameters": {
+        "CART": { "label": "Expansion port", "choices": [["Nothing", 0]] }
+      },
+      "storages": {
+        "kernal": { "file": "open_roms_kernal" },
+        "basic": { "file": "open_roms_basic" },
+        "chargen": { "file": "open_roms_chargen" },
+        "dos": { "made": "ugm_dos" },
+        "disk": { "made": "test_disk" }
       }
     },
     {

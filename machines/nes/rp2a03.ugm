@@ -76,6 +76,7 @@ component rp2a03 {
     core.nmi = nmi;
     core.res = res;
     core.rdy = !dma_wanted;
+    core.so = 0;  // the 2A03 has no S.O. pin
     out0 = strobe;
     oe1 = apu_select & rw & (addr[4:0] == 0x16) & clock_enable;
     oe2 = apu_select & rw & (addr[4:0] == 0x17) & clock_enable;

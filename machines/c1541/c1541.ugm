@@ -1,0 +1,461 @@
+// The Commodore 1541 disk drive: a 6502 (machines/mos6502), 2 KiB of RAM, the 16 KiB DOS ROM, two 6522 VIAs
+// (machines/mos6522), the serial bus's interface, and the drive mechanism with its read/write head over a disk whose
+// sectors a D64 image holds (c1541_mechanism).
+//
+// One tick is one cycle of the drive's clock: its 16 MHz crystal divided by 16, 1 MHz.
+//
+// - The processor's memory: with A15 high, the ROM (A13..A0, so that it is at $8000 and again at $C000); with A15
+//   low: A12 low, the RAM (A10..A0); A12, A11 high and A10 low, VIA 1; A12, A11 and A10 high, VIA 2 (each at every 16
+//   bytes); else nothing, which reads as the byte that was last on the data bus.
+// - VIA 1, the serial bus: PB0 reads 1 while DATA is low, PB2 while CLK is low, PB7 and CA1 while ATN is low; PB1 and
+//   PB3, at 1, pull DATA and CLK low; PB6..PB5 read the device number's jumpers, DEVICE (the device is 8 + DEVICE); PB4 is ATN acknowledge: while ATN is low and PB4 is 0, or ATN is high and PB4 is 1, the
+//   drive pulls DATA low (the 7486 exclusive or of ATN IN and ATNA). Its IRQ goes to the processor's /IRQ.
+// - VIA 2, the drive mechanism: PB1..PB0 the stepper motor's phases, PB2 the spindle motor (1 on), PB3 the LED, PB4
+//   reads the write protect sensor (0: protected), PB6..PB5 the density (bit rate), PB7 reads 0 while the head reads a
+//   sync mark; port A is the byte that the head read, or the byte to write; CA1 is BYTE READY (falling), which also
+//   pulls the processor's S.O. low while CA2 (SOE) is high; CB2 is the head's mode (1 read, 0 write). Its IRQ goes to
+//   /IRQ.
+// - A pin of a VIA that the VIA does not drive is pulled high, so that a reset leaves the drive pulling CLK and DATA
+//   low until its program sets VIA 1's directions.
+// - At power-on, and while `reset` is 1, the processor and the VIAs are held in reset for the first 8 cycles.
+//
+// Sources: the 1541's schematic (Commodore 1540049) and the memory map, VIA uses and serial bus interface that
+// "Inside Commodore DOS" (Immers and Neufeld, 1984) gives in its chapters 8 to 10.
+
+component c1541(DEVICE: u2 = 0) {
+  in atn: u1;      // 1: another device pulls ATN low
+  in clk: u1;      // 1: another device pulls CLK low
+  in data: u1;     // 1: another device pulls DATA low
+  in reset: u1;
+  out clk_pull: u1;  // 1: the drive pulls CLK low
+  out data_pull: u1; // 1: the drive pulls DATA low
+  out led: u1;       // 1: the LED is lit
+
+  inst cpu: mos6502;
+  inst via1: mos6522;
+  inst via2: mos6522;
+  inst mech: c1541_mechanism;
+
+  mem ram: u8[2048];
+  mem rom: u8[16384];
+
+  reg power: u4;
+  reg bus: u8;      // the byte last on the data bus
+
+  wire res: u1;
+  wire data_bus: u8;
+  wire pb1: u8;     // the levels of the VIAs' port B pins
+  wire pb2: u8;
+  wire atn_low: u1;
+  wire clk_low: u1;
+  wire data_low: u1;
+
+  const AREA_RAM: u2 = 0;
+  const AREA_VIA1: u2 = 1;
+  const AREA_VIA2: u2 = 2;
+  const AREA_NONE: u2 = 3;
+
+  fn area_of(a: u16) -> u2 {
+    if a[12] == 0 {
+      return AREA_RAM;
+    }
+    if a[11] == 0 {
+      return AREA_NONE;
+    }
+    return a[10] == 0 ? AREA_VIA1 : AREA_VIA2;
+  }
+
+  // The level of each pin of a VIA's port: driven where its direction bit is 1, pulled high elsewhere.
+  fn pins(drive: u8, dir: u8) -> u8 {
+    return (drive & dir) | ~dir;
+  }
+
+  comb {
+    res = power != 8 || reset == 1;
+    let a: u16 = cpu.addr;
+    let area: u2 = area_of(a);
+    let reads: u8 = a[15] == 1 ? rom[a[13:0]] : (area == AREA_RAM ? ram[a[10:0]] : (area == AREA_VIA1 ? via1.dout : (area == AREA_VIA2 ? via2.dout : bus)));
+    data_bus = cpu.rw == 0 ? cpu.dout : reads;
+
+    // The serial bus.
+    let out1: u8 = pins(via1.pb_out, via1.pb_dir);
+    atn_low = atn;
+    clk_low = clk | out1[3];
+    data_low = data | data_pull;
+    clk_pull = out1[3];
+    data_pull = out1[1] | (atn ^ out1[4]);
+    pb1 = cat(atn_low, DEVICE, out1[4], out1[3], clk_low, out1[1], data_low);
+
+    // The drive mechanism.
+    let out2: u8 = pins(via2.pb_out, via2.pb_dir);
+    pb2 = cat(mech.sync_n, out2[6:5], mech.protect_n, out2[3:0]);
+    mech.res = res;
+    mech.phases = out2[1:0];
+    mech.motor = out2[2];
+    mech.density = out2[6:5];
+    mech.write_mode = via2.cb2_out == 0;
+    mech.write_byte = pins(via2.pa_out, via2.pa_dir);
+    led = out2[3];
+
+    cpu.din = data_bus;
+    cpu.clock_enable = 1;
+    cpu.irq = via1.irq | via2.irq;
+    cpu.nmi = 0;
+    cpu.res = res;
+    cpu.rdy = 1;
+    cpu.so = mech.byte_ready & via2.ca2_out;
+
+    via1.res = res;
+    via1.access = a[15] == 0 && area == AREA_VIA1;
+    via1.rs = a[3:0];
+    via1.rw = cpu.rw;
+    via1.din = cpu.dout;
+    via1.pa_in = pins(via1.pa_out, via1.pa_dir);
+    via1.pb_in = pb1;
+    via1.ca1 = atn_low;
+    via1.ca2 = via1.ca2_out;
+    via1.cb1 = 1;
+    via1.cb2 = via1.cb2_out;
+
+    via2.res = res;
+    via2.access = a[15] == 0 && area == AREA_VIA2;
+    via2.rs = a[3:0];
+    via2.rw = cpu.rw;
+    via2.din = cpu.dout;
+    via2.pa_in = (mech.read_byte & ~via2.pa_dir) | (via2.pa_out & via2.pa_dir);
+    via2.pb_in = pb2;
+    via2.ca1 = ~mech.byte_ready;
+    via2.ca2 = via2.ca2_out;
+    via2.cb1 = 1;
+    via2.cb2 = via2.cb2_out;
+  }
+
+  tick {
+    if power != 8 {
+      power = power + 1;
+    }
+    bus = data_bus;
+    if res == 1 || cpu.rw == 1 || cpu.addr[15] == 1 || cpu.addr[12] == 1 {
+      return;
+    }
+    ram[cpu.addr[10:0]] = cpu.dout;
+  }
+}
+
+// The drive mechanism: the stepper motor that moves the head over the disk's tracks, the spindle motor, the write
+// protect sensor, and the read/write head with the circuits that make bits and bytes of its signal; the disk's sectors
+// are those of a D64 image.
+//
+// - The head: at half-track h (0..83; 0 is track 1, 68 track 35), moved one half-track inwards (to a higher track)
+//   when the stepper's phases change from p to p + 1 (modulo 4), outwards when they change to p - 1, and not past 0 or
+//   83. At an odd half-track, and at a track that the disk does not have, the head reads no signal: no bit is 1.
+// - The disk turns while the spindle motor is on, at 300 turns a minute; it has no spin-up time. Bits pass the head at
+//   the rate of the density that VIA 2 chooses: 16 MHz / (4 x (16 - density)), 250 000 to 307 692 a second.
+// - A track's surface is the bytes of the 1541's format, from the D64's sectors (`d64`, 683 sectors of 256 bytes,
+//   track 1's first): the track's L bytes (7692, 7142, 6666 and 6250 for tracks 1-17, 18-24, 25-30 and 31-35: the bits
+//   of one turn at that zone's density, by 8) hold its n sectors (21, 19, 18 and 17) in order, each in floor(L / n)
+//   bytes: 5 bytes FFh (a sync mark), the header block (8 bytes: 08h, the exclusive or of the next four, the sector,
+//   the track, the disk's ID's second and first characters, 0Fh, 0Fh) in 10 bytes of GCR, 9 bytes 55h, 5 bytes FFh,
+//   the data block (260 bytes: 07h, the sector's 256 bytes, their exclusive or, 00h, 00h) in 325 bytes of GCR, and
+//   bytes 55h to the end; the bytes past the n sectors are 55h. The disk's ID is the bytes at offsets A2h and A3h of
+//   track 18's sector 0 (the BAM), as the 1541's DOS writes them there. GCR writes each 4 bits as 5: the 4 bits' value
+//   v as GCR[v], 4 bytes as 5. The bytes are read with their most significant bit first.
+// - Reading: while 10 or more of the last bits read are 1, `sync_n` is 0 and no byte is counted; else, every 8 bits
+//   after the last 0 that ended a sync mark make a byte: `read_byte` gives the last 8 bits read, and `byte_ready` is 1
+//   from the bit that completes a byte until the next bit.
+// - Writing (`write_mode`): the bits are counted on as in reading, without sync marks; at the bit that completes a
+//   byte, `byte_ready` is 1 as in reading and the head takes `write_byte`, whose bits, most significant first, it
+//   writes in place of the surface's over the next 8 bits. The bytes written change the
+//   D64's sectors as the 1541's DOS reads them back: after a written sync mark (bytes FFh), the bytes of a block, by
+//   GCR; a header block gives the sector of the data blocks after it; a data block's 256 bytes become that sector's.
+//   The track's surface stays the format above, from the D64. A disk whose write protect notch is covered is not
+//   described: `protect_n` reads 1.
+//
+// Sources: the 1541's schematic (Commodore 1540049: the bit rate's counter UE7, the sync detector, the byte counter
+// UE3 and BYTE READY); the GCR code and the format of the blocks and sectors in "Inside Commodore DOS" (Immers and
+// Neufeld, 1984), chapter 7; the D64 format as VICE documents it (VICE's manual, "The emulator file formats").
+
+component c1541_mechanism {
+  in res: u1;
+  in phases: u2;
+  in motor: u1;
+  in density: u2;
+  in write_mode: u1;
+  in write_byte: u8;
+  out read_byte: u8;
+  out byte_ready: u1;
+  out sync_n: u1;
+  out protect_n: u1;
+
+  mem d64: u8[174848];
+  reg present: u18;  // the D64's length in bytes, which the host sets (0: no disk)
+
+  reg half_track: u7 = 34;
+  reg last_phases: u2;
+  reg bit_clock: u7;  // sixteenths of a microsecond towards the next bit
+  reg pos: u13;       // the byte of the track under the head
+  reg bit: u3;        // the bit of that byte (0 the most significant)
+  reg surface: u8;    // the byte of the track under the head
+  reg shift: u10;     // the last bits read, the last in bit 0
+  reg count: u3;      // bits of the byte being read or written
+  reg ready: u1;
+  reg sum: u8;        // the exclusive or of the bytes of the data block of the sector under the head
+  reg wsr: u8;        // the bits of the byte being written that are still to be written
+  reg wbyte: u8;      // the byte being written
+  // The bytes written: a block's GCR bytes, after a sync mark.
+  reg w_sync: u1;     // the last byte written was FFh
+  reg w_block: u1;    // a block is being written
+  reg w_index: u9;    // its next byte, in GCR bytes
+  reg w_group: u40;   // its GCR bytes of the current group of 5
+  reg w_kind: u8;     // its first byte (07h data, 08h header)
+  reg w_sector: u5;   // the sector of the last header block read or written
+
+  const GCR: u5[16] = [0x0A, 0x0B, 0x12, 0x13, 0x0E, 0x0F, 0x16, 0x17, 0x09, 0x19, 0x1A, 0x1B, 0x0D, 0x1D, 0x1E, 0x15];
+  // The value of each 5-bit GCR code (16: not a code).
+  const UNGCR: u5[32] = [
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 0, 1, 16, 12, 4, 5,
+    16, 16, 2, 3, 16, 15, 6, 7, 16, 9, 10, 11, 16, 13, 14, 16,
+  ];
+
+  comb {
+    read_byte = shift[7:0];
+    byte_ready = ready;
+    sync_n = !(write_mode == 0 && shift == 0x3FF);
+    protect_n = 1;
+  }
+
+  // The track (1..35) under the head, or 0 where it reads no signal.
+  fn track() -> u6 {
+    if half_track[0] == 1 || present == 0 || half_track > 68 {
+      return 0;
+    }
+    return zext(half_track[6:1], 6) + 1;
+  }
+
+  // The zone of track t: 3 for tracks 1-17 .. 0 for 31-35.
+  fn zone(t: u6) -> u2 {
+    return t <= 17 ? 2'd3 : (t <= 24 ? 2'd2 : (t <= 30 ? 2'd1 : 2'd0));
+  }
+
+  fn track_bytes(t: u6) -> u13 {
+    match zone(t) {
+      3 => { return 7692; }
+      2 => { return 7142; }
+      1 => { return 6666; }
+      _ => { return 6250; }
+    }
+  }
+
+  fn sectors(t: u6) -> u5 {
+    match zone(t) {
+      3 => { return 21; }
+      2 => { return 19; }
+      1 => { return 18; }
+      _ => { return 17; }
+    }
+  }
+
+  // The D64 offset of track t's sector s.
+  fn offset(t: u6, s: u5) -> u18 {
+    let n: u18 = zext(s, 18);
+    if t <= 17 {
+      return (zext(t - 1, 18) * 21 + n) << 8;
+    }
+    if t <= 24 {
+      return (357 + zext(t - 18, 18) * 19 + n) << 8;
+    }
+    if t <= 30 {
+      return (490 + zext(t - 25, 18) * 18 + n) << 8;
+    }
+    return (598 + zext(t - 31, 18) * 17 + n) << 8;
+  }
+
+  // Byte i of the header block (8 bytes) of track t's sector s.
+  fn header(t: u6, s: u5, i: u3) -> u8 {
+    let bam: u18 = offset(18, 0);
+    let id1: u8 = d64[bam + 0xA2];
+    let id2: u8 = d64[bam + 0xA3];
+    match i {
+      0 => { return 0x08; }
+      1 => { return zext(s, 8) ^ zext(t, 8) ^ id2 ^ id1; }
+      2 => { return zext(s, 8); }
+      3 => { return zext(t, 8); }
+      4 => { return id2; }
+      5 => { return id1; }
+      _ => { return 0x0F; }
+    }
+  }
+
+  // Byte i of the data block (260 bytes) of the sector at D64 offset at, whose bytes' exclusive or is x.
+  fn data(at: u18, x: u8, i: u9) -> u8 {
+    if i == 0 {
+      return 0x07;
+    }
+    if i <= 256 {
+      return d64[at + zext(i - 1, 18)];
+    }
+    return i == 257 ? x : 8'd0;
+  }
+
+  // Byte k (0..4) of the GCR of the 4 bytes b.
+  fn gcr(b: u32, k: u3) -> u8 {
+    var bits: u40 = 0;
+    for j: u4 in 0..8 {
+      bits = (bits << 5) | zext(GCR[(b >> (28 - 4 * zext(j, 5)))[3:0]], 40);
+    }
+    return (bits >> (32 - 8 * zext(k, 6)))[7:0];
+  }
+
+  // The byte at position p of track t.
+  fn surface_at(t: u6, p: u13) -> u8 {
+    let n: u5 = sectors(t);
+    let span: u13 = track_bytes(t) / zext(n, 13);
+    let s: u13 = p / span;
+    let o: u13 = p % span;
+    if t == 0 || s >= zext(n, 13) {
+      return t == 0 ? 8'h00 : 8'h55;
+    }
+    if o < 5 || (o >= 24 && o < 29) {
+      return 0xFF;
+    }
+    if o >= 5 && o < 15 {
+      let k: u13 = o - 5;
+      let g: u3 = (k / 5)[2:0];
+      var b: u32 = 0;
+      for j: u3 in 0..4 {
+        b = (b << 8) | zext(header(t, s[4:0], cat(g[0], j[1:0])), 32);
+      }
+      return gcr(b, (k % 5)[2:0]);
+    }
+    if o >= 29 && o < 354 {
+      let k: u13 = o - 29;
+      let g: u9 = (k / 5)[8:0];
+      let at: u18 = offset(t, s[4:0]);
+      var b: u32 = 0;
+      for j: u9 in 0..4 {
+        b = (b << 8) | zext(data(at, sum, g * 4 + j), 32);
+      }
+      return gcr(b, (k % 5)[2:0]);
+    }
+    return 0x55;
+  }
+
+  // The exclusive or of the 256 bytes of the sector at D64 offset at.
+  fn checksum(at: u18) -> u8 {
+    var x: u8 = 0;
+    for i: u9 in 0..256 {
+      x = x ^ d64[at + zext(i, 18)];
+    }
+    return x;
+  }
+
+  // Takes a byte written at the end of a write mode byte: its part in the block being written.
+  proc written(b: u8) {
+    let t: u6 = track();
+    if w_block == 0 {
+      if b == 0xFF {
+        w_sync = 1;
+        return;
+      }
+      if w_sync == 0 {
+        return;
+      }
+      w_block = 1;
+      w_index = 0;
+    }
+    w_sync = b == 0xFF;
+    w_group = (w_group << 8) | zext(b, 40);
+    w_index = w_index + 1;
+    if w_index % 5 != 0 {
+      return;
+    }
+    // A whole group: its 4 bytes.
+    for j: u3 in 0..4 {
+      let hi: u5 = UNGCR[(w_group >> (35 - 10 * zext(j, 6)))[4:0]];
+      let lo: u5 = UNGCR[(w_group >> (30 - 10 * zext(j, 6)))[4:0]];
+      if hi[4] == 1 || lo[4] == 1 {
+        w_block = 0;
+        return;
+      }
+      let value: u8 = cat(hi[3:0], lo[3:0]);
+      let i: u9 = (w_index / 5 - 1) * 4 + zext(j, 9);
+      if i == 0 {
+        w_kind = value;
+      } else {
+        if w_kind == 0x08 && i == 2 {
+          w_sector = value[4:0];
+        }
+        if w_kind == 0x07 && i <= 256 && t != 0 && w_sector < sectors(t) {
+          d64[offset(t, w_sector) + zext(i - 1, 18)] = value;
+        }
+      }
+    }
+    if w_index == (w_kind == 0x08 ? 9'd10 : 9'd325) || (w_kind != 0x07 && w_kind != 0x08) {
+      w_block = 0;
+    }
+  }
+
+  tick {
+    // The stepper motor.
+    if phases == last_phases + 1 && half_track < 83 {
+      half_track = half_track + 1;
+    }
+    if phases == last_phases - 1 && half_track > 0 {
+      half_track = half_track - 1;
+    }
+    last_phases = phases;
+    if res == 1 || motor == 0 {
+      ready = 0;
+      return;
+    }
+    // A bit passes the head each 4 x (16 - density) sixteenths of a microsecond.
+    let period: u7 = cat(3'd0, ~zext(density, 4)) * 4 + 4;
+    if bit_clock + 16 < period {
+      bit_clock = bit_clock + 16;
+      return;
+    }
+    bit_clock = bit_clock + 16 - period;
+    let t: u6 = track();
+    let length: u13 = t == 0 ? 13'd6250 : track_bytes(t);
+    if pos >= length {
+      pos = 0;
+      bit = 0;
+      surface = surface_at(t, 0);
+    }
+    ready = 0;
+    if write_mode == 1 {
+      wsr = wsr << 1;
+      count = count + 1;
+      if count == 0 {
+        ready = 1;
+        written(wbyte);
+        wsr = write_byte;
+        wbyte = write_byte;
+      }
+    } else {
+      let b: u1 = (surface >> (7 - zext(bit, 4)))[0];
+      shift = (shift << 1) | zext(b, 10);
+      if shift == 0x3FF {
+        count = 0;
+      } else {
+        count = count + 1;
+        if count == 0 {
+          ready = 1;
+        }
+      }
+    }
+    // The next bit.
+    bit = bit + 1;
+    if bit == 0 {
+      pos = pos + 1 == length ? 13'd0 : pos + 1;
+      let span: u13 = track_bytes(t) / zext(sectors(t), 13);
+      if t != 0 && pos % span == 0 && pos / span < zext(sectors(t), 13) {
+        sum = checksum(offset(t, (pos / span)[4:0]));
+        if write_mode == 0 {
+          w_sector = (pos / span)[4:0];
+        }
+      }
+      surface = surface_at(t, pos);
+    }
+  }
+}

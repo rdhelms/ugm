@@ -47,7 +47,7 @@ async function runProgram(prg: Uint8Array, frames: number): Promise<Session> {
   return s;
 }
 
-const peek = (s: Session, a: number): number => Number(s.machine.memValue(s.machine.memSlot('ram'), a));
+const peek = (s: Session, a: number): number => Number(s.machine.memValue(s.machine.memSlot('board.ram'), a));
 
 test('UGM\'s loader cartridge runs a BASIC program by typing RUN, with the end of the program where the KERNAL\'s LOAD leaves it', async () => {
   // 10 POKE 49152,42  (tokenised: POKE is $97)

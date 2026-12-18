@@ -1,7 +1,7 @@
 {
   "machine": "c64",
   "name": "Commodore 64",
-  "summary": "Commodore’s home computer of 1982, PAL: a 6510, the VIC-II, the SID and two CIAs, with 64 KB of RAM. The KERNAL, BASIC and character ROMs are files that the person supplies; programs run from .prg files through UGM’s own loader cartridge.",
+  "summary": "Commodore’s home computer of 1982, PAL: a 6510, the VIC-II, the SID and two CIAs, with 64 KB of RAM. The KERNAL, BASIC and character ROMs are files that the person supplies; programs run from .prg files through UGM’s own loader cartridge, or from D64 disk images in a 1541 disk drive.",
   "games": [
     "Impossible Mission",
     "Paradroid",
@@ -13,6 +13,21 @@
   "parts": {
     "c64": {
       "name": "Commodore 64",
+      "about": "The computer alone: its board, with the keyboard, the joysticks and RESTORE, and nothing on the serial bus.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "c64_1541": {
+      "name": "Commodore 64 with a 1541",
+      "about": "The computer and a 1541 disk drive (device 8) joined by the serial bus. It ticks at the drive’s 1 MHz, and the board ticks in 985 248 of every 1 000 000 of its ticks, at the computer’s own clock rate.",
+      "members": {
+        "board": "Board",
+        "drive": "Disk drive (1541)"
+      }
+    },
+    "c64_board": {
+      "name": "Commodore 64 board",
       "about": "The board: the PLA’s memory map, the RAM and colour RAM, the ROMs, the keyboard’s matrix, two joystick ports, the serial bus’s lines, the 50 Hz clock of the CIAs’ time of day, and the expansion port with the cartridge of the kind the setup names.",
       "members": {
         "cpu": "Processor (6510)",

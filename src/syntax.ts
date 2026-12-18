@@ -14,7 +14,13 @@
 //              | "mem" IDENT ":" type "[" expr "]" [ "=" IDENT ] ";"   (IDENT names a table of the memory's width
 //                                                 and size: the memory's contents at power-on; without it, all 0)
 //              | "wire" IDENT ":" type ";"
-//              | "inst" IDENT ":" IDENT [ "(" setting { "," setting } ")" ] ";"
+//              | "inst" IDENT ":" IDENT [ "(" setting { "," setting } ")" ] [ "clock" IDENT ] ";"
+//                                           (with "clock" s: the instance ticks only in the ticks in which s, a u1
+//                                           signal of this component, is 1; in the others, the tick bodies of the
+//                                           instance and of every instance inside it do not run, so that its state
+//                                           holds. Its signals are settled in every tick. Instances whose clocks are
+//                                           slower than the root's tick, or not a whole fraction of it, are joined
+//                                           this way in one machine)
 //              | "comb" block | "tick" block | fn | proc | const
 //              | "host" IDENT IDENT "(" [ hostarg { "," hostarg } ] ")" ";"
 //   hostarg    = IDENT "=" ( expr | "[" hostitem { "," hostitem } "]" )
@@ -131,7 +137,7 @@ export type Member =
   | { k: 'reg'; pos: Pos; name: string; width: Width; init: Expr | null }
   | { k: 'mem'; pos: Pos; name: string; width: Width; size: Expr; init: { s: string; pos: Pos } | null }
   | { k: 'wire'; pos: Pos; name: string; width: Width }
-  | { k: 'inst'; pos: Pos; name: string; component: string; args: Setting[] }
+  | { k: 'inst'; pos: Pos; name: string; component: string; args: Setting[]; clock: { name: string; pos: Pos } | null }
   | { k: 'comb'; pos: Pos; body: Stmt[] }
   | { k: 'tick'; pos: Pos; body: Stmt[] }
   | FnDecl
@@ -511,8 +517,14 @@ class Parser {
       this.expect(':');
       const component = this.ident().s;
       const args = this.peek().s === '(' ? this.instArgs() : [];
+      let clock: { name: string; pos: Pos } | null = null;
+      if (this.peek().s === 'clock') {
+        this.ident();
+        const c = this.ident();
+        clock = { name: c.s, pos: c.pos };
+      }
       this.expect(';');
-      return { k: 'inst', pos, name, component, args };
+      return { k: 'inst', pos, name, component, args, clock };
     }
     if (this.accept('comb')) return { k: 'comb', pos, body: this.block() };
     if (this.accept('tick')) return { k: 'tick', pos, body: this.block() };

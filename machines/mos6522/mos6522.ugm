@@ -1,0 +1,365 @@
+// The MOS Technology 6522 Versatile Interface Adapter (VIA): two 8-bit ports with their control lines CA1, CA2, CB1
+// and CB2, two 16-bit timers, a shift register, and interrupt flags with their enable mask.
+//
+// One tick is one cycle of the chip's clock (phi2). An access ends in the tick where `access` is 1: its register
+// (`rs`, 0..15), direction and data are those of that tick; a read's byte is `dout` in that tick, and its side effects
+// (clearing interrupt flags, the handshake on CA2) and a write's effect take place at the end of it.
+//
+// - Ports: each pin is driven by the chip where its direction bit is 1, to its output register's bit; `pa_out` and
+//   `pb_out` give the output registers and `pa_dir` and `pb_dir` the pins that the chip drives (PB7 too while ACR bit 7
+//   gives it to timer 1, with timer 1's level in `pb_out`). The board gives back each pin's level (`pa_in`, `pb_in`). A
+//   read of port A gives the levels of its pins; a read of port B gives the output register's bit where the pin is an
+//   output and the pin's level where it is an input (timer 1's level in bit 7 while ACR bit 7 is 1). With ACR bit 0 = 1
+//   (latching), a read of port A gives the levels that its pins had in the cycle of the last active transition of CA1;
+//   with bit 1 = 1, port B's input bits are those of the last active transition of CB1.
+// - Control lines: CA1 and CB1 are inputs whose active transition (PCR bit 0, bit 4: 1 rising, 0 falling) sets
+//   flag 1 (CA1) or flag 4 (CB1). CA2 (PCR bits 3..1) and CB2 (bits 7..5) are inputs whose active transition (bit 2 of
+//   the field: 1 rising) sets flag 0 (CA2) or 3 (CB2), or outputs: 100, handshake: low from a read or write of port A
+//   (CA2; for CB2 a write of port B) until the next active transition of CA1 (CB1); 101, pulse: low for one cycle after
+//   that access; 110 low; 111 high. A read or write of port A (register 1) clears flag 1 and, unless CA2 is an
+//   independent input (field 001 or 011), flag 0; likewise port B (register 0) flags 4 and 3. An active transition is
+//   seen in the tick in which the line's level first differs from its level in the tick before, and sets its flag at
+//   the end of that tick.
+// - Timer 1: a write of T1C-H (register 5) copies the latches to the counter and clears flag 6; T1L-H (7) writes the
+//   latch's high byte and clears flag 6; T1C-L and T1L-L (4, 6 written) write the latch's low byte; a read of T1C-L
+//   clears flag 6. The counter is loaded at the end of the write's cycle and counts down at the end of every other
+//   cycle, so that reads after a write of N in cycle t give N in t + 1, N - 1 in t + 2, and FFFFh in t + N + 2. The
+//   count from 0 to FFFFh sets flag 6 and inverts timer 1's PB7 level when the timer is armed: a write of T1C-H arms
+//   it (and sets its PB7 level low when ACR bit 7 = 1), and the count disarms it in one-shot mode (ACR bit 6 = 0); in
+//   free-running mode (bit 6 = 1) it stays armed. So a one-shot started with PB7 as timer 1's output gives a low pulse
+//   on PB7, a one-shot started without it inverts the level that PB7 then shows, and a change to free-running mode
+//   after a one-shot time-out gives no flag until the next write of T1C-H (as the reference data of VICE's viavarious
+//   tests VIA3 to VIA14, recorded from a 1541, show). The count after FFFFh loads the counter from the
+//   latches, in both modes, so that the counter runs N, ..., 0, FFFFh, N, ... (a period of N + 2 cycles); a load in
+//   the cycle of a write of a latch takes the byte written.
+// - Timer 2: a write of T2C-L (register 8) writes its latch, which holds only a low byte; a write of T2C-H (9) loads
+//   the counter with that byte and the written high byte and clears flag 5; a read of T2C-L clears flag 5. With ACR
+//   bit 5 = 0 the counter counts down at the end of every cycle but the write's, as timer 1's does, and never
+//   reloads; with bit 5 = 1 it counts each falling edge of PB6. The count from 0 to FFFFh sets flag 5, once after
+//   each write of T2C-H. In the shift register's modes that T2 times (ACR bits 4..2 = 001, 100 or 101) the count
+//   after one that took the low byte from 0 to FFh loads the low byte from the latch instead (so the low byte runs N,
+//   ..., 0, FFh, N, ...), and the high byte counts the low byte's times through 0: flag 5 is set when both are 0, as
+//   the reference data of VICE's viavarious tests VIA20 and VIA21, recorded from a 1541, show.
+// - Interrupts: IFR (register 13) holds the flags in bits 6..0 and, in bit 7, whether any flag whose enable bit is 1
+//   is set; a write of IFR clears the flags where its bits are 1. A write of IER (14) with bit 7 = 1 sets the enable
+//   bits where its bits are 1, with bit 7 = 0 clears them; a read gives them with bit 7 = 1. /IRQ is low (`irq`)
+//   while IFR bit 7 is 1.
+// - Shift register (10): read and written as a register; a read or write clears flag 2. Not described: its shifting
+//   (ACR bits 4..2 other than 000), and with it the CB1 and CB2 levels that shifting drives.
+// - Register 15 is port A without the handshake: it reads and writes port A, and clears no flag.
+// - A reset clears every register but the timers and the shift register, and sets timer 1's PB7 level high.
+//
+// Sources: the MCS6522 data sheet (MOS Technology, 1977) and Rockwell's R6522 data sheet; for the cycles in which the
+// timers load, count, reload and set their flags, Andre Fachat's timing diagram in VICE's viacore.c (01 April 1998,
+// "One-shot Timing, partly from 6522-VIA.txt"); and, where the data sheets leave a behaviour open, the reference data
+// of VICE's viavarious tests, recorded from a 1541 (checks/mos6522-viavarious.ts).
+
+component mos6522 {
+  in access: u1;   // 1: an access to the chip ends in this tick (CS1 high and /CS2 low)
+  in rs: u4;       // the register selected (RS3..RS0)
+  in rw: u1;       // 1: read, 0: write
+  in din: u8;
+  in pa_in: u8;    // the level of each pin of port A
+  in pb_in: u8;    // the level of each pin of port B
+  in ca1: u1;      // the levels of the control lines (1 high); CA2 and CB2 while they are inputs
+  in ca2: u1;
+  in cb1: u1;
+  in cb2: u1;
+  in res: u1;      // the /RES pin is low
+  out dout: u8;
+  out pa_out: u8;  // the output registers
+  out pb_out: u8;
+  out pa_dir: u8;  // 1: the chip drives the pin
+  out pb_dir: u8;
+  out ca2_out: u1; // the level that the chip drives on CA2 (1 while it drives none)
+  out cb2_out: u1;
+  out irq: u1;     // 1: /IRQ is low
+
+  reg ora: u8;
+  reg orb: u8;
+  reg ddra: u8;
+  reg ddrb: u8;
+  reg t1: u16;
+  reg t1_latch: u16;
+  reg t1_armed: u1;   // timer 1 sets its flag at its counts to FFFFh
+  reg t1_reload: u1;  // the counter reached FFFFh by a count: the next count loads it from the latches
+  reg t1_pb7: u1 = 1; // timer 1's level on PB7
+  reg t2: u16;
+  reg t2_latch: u8;
+  reg t2_armed: u1;
+  reg t2_reload: u1;  // the low byte reached FFh by a count (it reloads in the T2 modes of the shift register)
+  reg sr: u8;
+  reg acr: u8;
+  reg pcr: u8;
+  reg ifr: u7;
+  reg ier: u7;
+  reg ira_latch: u8;
+  reg irb_latch: u8;
+  reg ca1_last: u1;
+  reg ca2_last: u1;
+  reg cb1_last: u1;
+  reg cb2_last: u1;
+  reg pb6_last: u1;
+  reg ca2_level: u1 = 1; // CA2's level in the handshake and pulse modes
+  reg cb2_level: u1 = 1;
+
+  const F_CA2: u7 = 0x01;
+  const F_CA1: u7 = 0x02;
+  const F_SR: u7 = 0x04;
+  const F_CB2: u7 = 0x08;
+  const F_CB1: u7 = 0x10;
+  const F_T2: u7 = 0x20;
+  const F_T1: u7 = 0x40;
+
+  // The level of a control line that the chip drives, from its PCR field (3 bits) and its handshake level.
+  fn c2_out(field: u3, level: u1) -> u1 {
+    match field {
+      0b100 | 0b101 => { return level; }
+      0b110 => { return 0; }
+      0b111 => { return 1; }
+      _ => { return 1; }
+    }
+  }
+
+  fn port_b() -> u8 {
+    let read: u8 = (orb & ddrb) | (pb_in & ~ddrb);
+    return acr[7] == 1 ? cat(t1_pb7, read[6:0]) : read;
+  }
+
+  // The byte that a read of register rs gives.
+  fn read_value() -> u8 {
+    match rs {
+      0 => {
+        let b: u8 = acr[1] == 1 ? (orb & ddrb) | (irb_latch & ~ddrb) : port_b();
+        return acr[7] == 1 ? cat(t1_pb7, b[6:0]) : b;
+      }
+      1 | 15 => { return acr[0] == 1 ? ira_latch : pa_in; }
+      2 => { return ddrb; }
+      3 => { return ddra; }
+      4 => { return t1[7:0]; }
+      5 => { return t1[15:8]; }
+      6 => { return t1_latch[7:0]; }
+      7 => { return t1_latch[15:8]; }
+      8 => { return t2[7:0]; }
+      9 => { return t2[15:8]; }
+      10 => { return sr; }
+      11 => { return acr; }
+      12 => { return pcr; }
+      13 => { return cat((ifr & ier) != 0, ifr); }
+      _ => { return cat(1'b1, ier); }
+    }
+    return 0;
+  }
+
+  comb {
+    pa_out = ora;
+    pa_dir = ddra;
+    pb_out = acr[7] == 1 ? cat(t1_pb7, orb[6:0]) : orb;
+    pb_dir = acr[7] == 1 ? ddrb | 0x80 : ddrb;
+    ca2_out = c2_out(pcr[3:1], ca2_level);
+    cb2_out = c2_out(pcr[7:5], cb2_level);
+    irq = (ifr & ier) != 0;
+    dout = read_value();
+  }
+
+  tick {
+    if res == 1 {
+      ora = 0;
+      orb = 0;
+      ddra = 0;
+      ddrb = 0;
+      acr = 0;
+      pcr = 0;
+      ifr = 0;
+      ier = 0;
+      t1_armed = 0;
+      t2_armed = 0;
+      t1_pb7 = 1;
+      ca2_level = 1;
+      cb2_level = 1;
+      ca1_last = ca1;
+      ca2_last = ca2;
+      cb1_last = cb1;
+      cb2_last = cb2;
+      pb6_last = pb_in[6];
+      return;
+    }
+    var flags: u7 = ifr;
+    let write: u1 = access == 1 && rw == 0;
+
+    // The control lines' transitions.
+    let ca1_active: u1 = ca1 != ca1_last && ca1 == pcr[0];
+    let cb1_active: u1 = cb1 != cb1_last && cb1 == pcr[4];
+    if ca1_active == 1 {
+      flags = flags | F_CA1;
+      ira_latch = pa_in;
+      if pcr[3:1] == 0b100 {
+        ca2_level = 1;
+      }
+    }
+    if cb1_active == 1 {
+      flags = flags | F_CB1;
+      irb_latch = pb_in;
+      if pcr[7:5] == 0b100 {
+        cb2_level = 1;
+      }
+    }
+    if pcr[3] == 0 && ca2 != ca2_last && ca2 == pcr[2] {
+      flags = flags | F_CA2;
+    }
+    if pcr[7] == 0 && cb2 != cb2_last && cb2 == pcr[6] {
+      flags = flags | F_CB2;
+    }
+    ca1_last = ca1;
+    ca2_last = ca2;
+    cb1_last = cb1;
+    cb2_last = cb2;
+    // A pulse lasts one cycle.
+    if pcr[3:1] == 0b101 {
+      ca2_level = 1;
+    }
+    if pcr[7:5] == 0b101 {
+      cb2_level = 1;
+    }
+
+    // Timer 1. A reload in the cycle of a write of a latch takes the written byte.
+    let t1_latch_now: u16 = write == 1 && (rs == 4 || rs == 6) ? cat(t1_latch[15:8], din) : (write == 1 && rs == 7 ? cat(din, t1_latch[7:0]) : t1_latch);
+    let t1_load: u1 = write == 1 && rs == 5;
+    if t1_load == 0 {
+      if t1_reload == 1 {
+        t1 = t1_latch_now;
+        t1_reload = 0;
+      } else {
+        if t1 == 0 {
+          t1_reload = 1;
+          if t1_armed == 1 {
+            flags = flags | F_T1;
+            t1_pb7 = ~t1_pb7;
+            t1_armed = acr[6];
+          }
+        }
+        t1 = t1 - 1;
+      }
+    }
+
+    // Timer 2.
+    let t2_load: u1 = write == 1 && rs == 9;
+    let pb6_fall: u1 = pb6_last == 1 && pb_in[6] == 0;
+    pb6_last = pb_in[6];
+    let t2_shifts: u1 = acr[4:2] == 0b001 || acr[4:2] == 0b100 || acr[4:2] == 0b101;
+    if t2_load == 0 && (acr[5] == 0 || pb6_fall == 1) {
+      if t2_reload == 1 && t2_shifts == 1 {
+        t2 = cat(t2[15:8], write == 1 && rs == 8 ? din : t2_latch);
+        t2_reload = 0;
+      } else {
+        t2_reload = t2[7:0] == 0;
+        if t2 == 0 && t2_armed == 1 {
+          flags = flags | F_T2;
+          t2_armed = 0;
+        }
+        t2 = t2 - 1;
+      }
+    }
+
+    // The access.
+    if access == 1 {
+      match rs {
+        0 => {
+          flags = flags & ~(F_CB1 | (pcr[7:5] == 0b001 || pcr[7:5] == 0b011 ? 7'd0 : F_CB2));
+          if write == 1 {
+            orb = din;
+            if pcr[7:6] == 0b10 {
+              cb2_level = 0;
+            }
+          }
+        }
+        1 => {
+          flags = flags & ~(F_CA1 | (pcr[3:1] == 0b001 || pcr[3:1] == 0b011 ? 7'd0 : F_CA2));
+          if write == 1 {
+            ora = din;
+          }
+          if pcr[3:2] == 0b10 {
+            ca2_level = 0;
+          }
+        }
+        2 => { if write == 1 { ddrb = din; } }
+        3 => { if write == 1 { ddra = din; } }
+        4 => {
+          if write == 1 {
+            t1_latch = cat(t1_latch[15:8], din);
+          } else {
+            flags = flags & ~F_T1;
+          }
+        }
+        5 => {
+          if write == 1 {
+            t1_latch = cat(din, t1_latch[7:0]);
+            t1 = cat(din, t1_latch[7:0]);
+            t1_reload = 0;
+            t1_armed = 1;
+            flags = flags & ~F_T1;
+            if acr[7] == 1 {
+              t1_pb7 = 0;
+            }
+          }
+        }
+        6 => { if write == 1 { t1_latch = cat(t1_latch[15:8], din); } }
+        7 => {
+          if write == 1 {
+            t1_latch = cat(din, t1_latch[7:0]);
+            flags = flags & ~F_T1;
+          }
+        }
+        8 => {
+          if write == 1 {
+            t2_latch = din;
+          } else {
+            flags = flags & ~F_T2;
+          }
+        }
+        9 => {
+          if write == 1 {
+            t2 = cat(din, t2_latch);
+            t2_reload = 0;
+            t2_armed = 1;
+            flags = flags & ~F_T2;
+          }
+        }
+        10 => {
+          flags = flags & ~F_SR;
+          if write == 1 {
+            sr = din;
+          }
+        }
+        11 => {
+          if write == 1 {
+            acr = din;
+          }
+        }
+        12 => {
+          if write == 1 {
+            pcr = din;
+            ca2_level = 1;
+            cb2_level = 1;
+          }
+        }
+        13 => {
+          if write == 1 {
+            flags = flags & ~din[6:0];
+          }
+        }
+        14 => {
+          if write == 1 {
+            ier = din[7] == 1 ? ier | din[6:0] : ier & ~din[6:0];
+          }
+        }
+        _ => {
+          if write == 1 {
+            ora = din;
+          }
+        }
+      }
+    }
+    ifr = flags;
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "machine": "c1541",
+  "name": "Commodore 1541 disk drive",
+  "summary": "Commodore’s 5¼-inch floppy disk drive of 1982 for the Commodore 64: a computer of its own, with a 6502, two 6522 VIAs, 2 KiB of RAM and its DOS in ROM, on the serial bus. The DOS ROM is a file that the setup gives: UGM’s own DOS, or the person’s. Its disks are D64 images.",
+  "partOf": [
+    "Commodore 64"
+  ],
+  "parts": {
+    "c1541": {
+      "name": "1541",
+      "about": "The drive’s board: the memory map of its RAM, ROM and VIAs, VIA 1 on the serial bus (ATN, CLK and DATA, with the ATN acknowledge and the device number’s jumpers), VIA 2 on the mechanism (stepper, motor, LED, write protect, density, SYNC, and the byte to and from the head), and BYTE READY on the processor’s S.O. pin.",
+      "members": {
+        "cpu": "Processor (6502)",
+        "via1": "VIA 1 (serial bus)",
+        "via2": "VIA 2 (mechanism)",
+        "mech": "Mechanism",
+        "ram": "RAM",
+        "rom": "DOS ROM"
+      }
+    },
+    "c1541_mechanism": {
+      "name": "Mechanism",
+      "about": "The disk turning under the head: the stepper’s half tracks, the four speed zones’ bit rates, each track’s blocks as GCR with their sync marks, headers and gaps, made from the D64 image as the head reads, and the blocks written back into the image as the head writes.",
+      "members": {
+        "d64": "Disk (D64 image)"
+      }
+    }
+  }
+}
