@@ -323,23 +323,24 @@ function timing(): string {
 
 // The sound unit's program (checks/snes-sound-snes-spc.ts's first, with its S-DSP registers, sample directory and
 // samples), as one block from 0x0200, sent through the ports by the boot ROM's protocol (fullsnes, "Uploader"), then
-// started; after it the main processor records port 0 at each of 64 changes, from 7E:1000.
-function sound(): Cartridge {
+// started; after it the main processor records port 0 at each of 64 changes, from 7E:1000. The block is in the
+// cartridge at `from`; `dsp` is the S-DSP's registers that the program writes.
+function sound(from = 0x018000, dsp = spcRegisters(true)): Cartridge {
   const block = new Array(0x300 + BRR.length).fill(0);
   const put = (at: number, bytes: number[]) => bytes.forEach((b, i) => { block[at - 0x200 + i] = b; });
   put(0x200, spcProgram(8));
-  put(0x300, spcRegisters(true));
+  put(0x300, dsp);
   put(0x400, DIRECTORY);
   put(0x500, BRR);
   return {
     regs: [[0x2100, 0x80]],
-    data: [{ at: 0x018000, bytes: block }],
+    data: [{ at: from, bytes: block }],
     code: [
       'sw1:', '  ldx $2140', '  cpx #$bbaa', '  bne sw1',
       '  ldx #$0200', '  stx $2142', '  lda #$01', '  sta $2141', '  lda #$cc', '  sta $2140',
       'sw2:', '  cmp $2140', '  bne sw2',
       '  ldx #$0000',
-      'sw3:', '  lda $018000,x', '  sta $2141', '  txa', '  sta $2140',
+      'sw3:', `  lda $${from.toString(16).padStart(6, '0')},x`, '  sta $2141', '  txa', '  sta $2140',
       'sw4:', '  cmp $2140', '  bne sw4', '  inx', `  cpx #$${block.length.toString(16)}`, '  bne sw3',
       '  ldy #$0200', '  sty $2142', '  stz $2141', '  txa', '  inc a', '  inc a', '  ora #$01', '  sta $2140',
       'sw5:', '  cmp $2140', '  bne sw5',
@@ -436,6 +437,47 @@ function raster(): Cartridge {
       'nmi:', '  rti',
     ].join('\n'),
   };
+}
+
+// UGM's test card, which Play serves (machines/snes/setups.json): in mode 1, BG1 shows columns of colours 0 to 15
+// by rows of palettes 0 to 6 (each 4-bit tile one solid colour; palette p's colour i is red 2i, green 4p + 3, blue
+// 31 - 2i; colour 0 is transparent and shows the backdrop, dark blue), 8 objects of 16 x 16 (concentric squares in 4 colours) along a diagonal over them; then
+// the 5A22 sends the sound unit the program of the sound run, which keys two voices on again and again, without the
+// echo and at a quarter of the main volume.
+function testCardCartridge(): Cartridge {
+  const cgram = new Array(256).fill(0);
+  cgram[0] = 8 << 10;
+  for (let p = 0; p < 8; p++) for (let i = 1; i < 16; i++) cgram[16 * p + i] = (2 * i) | ((4 * p + 3) << 5) | ((31 - 2 * i) << 10);
+  [0x7fff, 0x03ff, 0x7c1f, 0x0010].forEach((c, i) => { cgram[129 + i] = c; });
+  const solid = Array.from({ length: 16 }, (_, k) => tileWords(new Array(64).fill(k), 4)).flat();
+  const map = Array.from({ length: 1024 }, (_, i) => (((i & 31) >> 1) & 15) | ((((i >> 5) >> 2) & 7) << 10));
+  // The objects' 16 x 16 tile: four 8 x 8 tiles (0, 1, 16, 17), concentric squares from the centre.
+  const square = (tx: number, ty: number) => tileWords(Array.from({ length: 64 }, (_, i) => {
+    const x = tx * 8 + (i & 7);
+    const y = ty * 8 + (i >> 3);
+    return 1 + (Math.floor(Math.max(Math.abs(x - 7.5), Math.abs(y - 7.5)) / 2) & 3);
+  }), 4);
+  const objectTiles = new Array(16 * 32).fill(0);
+  [[0, 0, 0], [1, 1, 0], [16, 0, 1], [17, 1, 1]].forEach(([n, tx, ty]) => square(tx, ty).forEach((w, j) => { objectTiles[16 * n + j] = w; }));
+  const oam: number[] = [];
+  for (let k = 0; k < 128; k++) oam.push(...(k < 8 ? [24 + 28 * k, 16 + 24 * k, 0, 0x30] : [0, 240, 0, 0]));
+  oam.push(0xaa, 0xaa, ...new Array(30).fill(0));
+  // The sound run's S-DSP registers without the echo, at a quarter of its main volume.
+  const dsp = spcRegisters(false).map((v, i, all) => (i % 2 === 1 && (all[i - 1] === 0x0c || all[i - 1] === 0x1c) ? 0x20 : v));
+  const s = sound(0x0f8000, dsp);
+  return {
+    vram: [[0x0000, map], [0x2000, solid], [0x6000, objectTiles]],
+    cgram,
+    oam,
+    regs: [[0x2101, 0x03], [0x2105, 0x01], [0x2107, 0x00], [0x210b, 0x02], [0x212c, 0x11], [0x2100, 0x0f]],
+    data: s.data,
+    code: s.code,
+  };
+}
+
+// UGM's test card, as the file of a LoROM cartridge.
+export function testCard(): Uint8Array {
+  return build(testCardCartridge());
 }
 
 export type Run = { name: string; cartridge: () => Cartridge; frames: number; lines: 224 | 239; buttons: number };
@@ -687,6 +729,11 @@ export const RUNS: Run[] = [
     frames: 4, lines: 224, buttons: 0,
     cartridge: raster,
   },
+  {
+    name: 'UGM\'s test card: colour bars of 7 palettes in mode 1 with 8 objects of 16 x 16, and the sound run\'s program playing',
+    frames: 30, lines: 224, buttons: 0,
+    cartridge: testCardCartridge,
+  },
 ];
 
 // The SHA-256 of ares's bytes for each run, in the order of RUNS.
@@ -712,11 +759,13 @@ export const ARES_SAW: string[] = [
   '5ad9c22eca8f64c6acdcab4b7c8b6e089bf69f243146c7a77d98ce01561cb42d',
   '2faa5b1fbe2a7ac85395ad247c60ec67be235bf2e786322330fb15ddefc37384',
   '82f9b753a0d8e20f5e83635a191db49a63c33b2f6833fe7256e73de4ab49c9c2',
+  'edf4944ead4f0917f97b5c1e797ce487d0f8170a40680380c983fe7a6ebadd78',
 ];
 
-// The run's bytes on UGM: the picture's lines, WRAM and the sound unit's RAM.
-export function ugmBytes(s: Session, run: Run): Uint8Array {
-  s.load('cartridge', build(run.cartridge()));
+// The run's bytes on UGM, with the cartridge's file (by default the run's): the picture's lines, WRAM and the sound
+// unit's RAM.
+export function ugmBytes(s: Session, run: Run, file = build(run.cartridge())): Uint8Array {
+  s.load('cartridge', file);
   if (run.buttons) s.setInput('pad1', BigInt(run.buttons));
   let frame = null;
   for (let k = 0; k < run.frames; k++) frame = s.run(400000, { untilFrame: true }).frames[0] ?? null;

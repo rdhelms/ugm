@@ -1,0 +1,54 @@
+{
+  "machine": "snes",
+  "made": {
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own LoROM cartridge that draws colour bars of seven palettes with eight objects over them and plays two voices keyed on again and again, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/snes-ares.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Super Nintendo with a cartridge whose ROM file (.sfc or .smc) you give; a copier's header of 512 bytes before the ROM is skipped. Choose the cartridge's board: LoROM (most games) or HiROM. If the screen stays black, try the other. Cartridges with their own RAM or a coprocessor (SA-1, Super FX, DSP-n and others) are not described yet.",
+      "roots": [
+        "snes"
+      ],
+      "parameters": {
+        "HIROM": {
+          "label": "Board",
+          "choices": [
+            ["LoROM", 0],
+            ["HiROM", 1]
+          ]
+        }
+      },
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (.sfc or .smc)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge: colour bars of seven palettes in mode 1 with eight objects over them, and two voices of the sound unit keyed on again and again. Its picture, work RAM and sound RAM after 30 frames are those of ares's Super Famicom.",
+      "roots": [
+        "snes"
+      ],
+      "parameters": {
+        "HIROM": {
+          "label": "Board",
+          "choices": [
+            ["LoROM", 0]
+          ]
+        }
+      },
+      "storages": {
+        "cartridge": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

@@ -1,7 +1,9 @@
 // The Super Nintendo Entertainment System (NTSC, SNS-001): the 5A22 (a 65C816, machines/wdc65816, with the 5A22's
 // DMA and HDMA, multiplier and divider, timers and interrupts, and controller ports), 128 KiB of work RAM, the PPU
 // (machines/snes-ppu), the sound unit (sound.ugm), two standard controllers, and the cartridge that the person
-// supplies: its ROM, as a LoROM board (HIROM = 0) or a HiROM board (HIROM = 1).
+// supplies: its ROM, as a LoROM board (HIROM = 0) or a HiROM board (HIROM = 1). The cartridge's file is its ROM,
+// after a copier's header of 512 bytes when the file's length is 512 more than a multiple of 1024 (a ROM's length is
+// a multiple of 1024).
 //
 // Derived from ares's S-CPU (ares/sfc/cpu, ISC, revision 99a40a48677075c4b6b120ef69c656fe48fbed98), its bus and its
 // LoROM and HiROM boards' maps (ares/sfc/memory, mia/Database/Super Famicom Boards.bml); see about.json derivedFrom.
@@ -35,7 +37,8 @@
 // - 7E-7F: the work RAM.
 // - The ROM, at an offset that the board's map gives, mirrored to the ROM's size as ares mirrors it: LoROM, banks
 //   00-7D at 8000-FFFF and 40-7D at 0000-7FFF, offset (bank x 32 KiB) + (address modulo 32 KiB); HiROM, banks 00-3F at
-//   8000-FFFF and 40-7D at 0000-FFFF, offset (bank x 64 KiB) + address.
+//   8000-FFFF and 40-7D at 0000-FFFF, offset (bank x 64 KiB) + address. Banks FE-FF, unlike 7E-7F, are ROM at every
+//   address, by the same offsets (with the bank's own number).
 // - Anything else reads as the last value on the data bus (the 5A22's MDR) and is not written. Reads of 4000-43FF do
 //   not change the MDR.
 //
@@ -132,7 +135,7 @@ component snes_board(HIROM: u1 = 0) {
   inst sound: snes_sound(from_main = apu_in, to_main = apu_out) clock sclock;
 
   mem wram: u8[131072];
-  mem rom: u8[4194304];
+  mem rom: u8[4194816];      // the cartridge's file: up to 4 MiB of ROM, after a copier's header of 512 bytes or none
   reg rom_length: u32;
 
   wire cpu_step: u1;
@@ -302,9 +305,11 @@ component snes_board(HIROM: u1 = 0) {
     return (a[15] == 1 || low >= 0x40) ? 1'd1 : 1'd0;
   }
 
+  // The offset in the cartridge's file of the ROM's byte at address a.
   fn rom_offset(a: u24) -> u32 {
-    if HIROM == 1 { return mirror(zext(a, 32), rom_length); }
-    return mirror(cat(9'd0, a[23:16], a[14:0]), rom_length);
+    let header: u32 = rom_length[9:0] == 512 ? 32'd512 : 32'd0;
+    if HIROM == 1 { return header + mirror(zext(a, 32), rom_length - header); }
+    return header + mirror(cat(9'd0, a[23:16], a[14:0]), rom_length - header);
   }
 
   // The cycles of a bus cycle at address a.
@@ -370,7 +375,7 @@ component snes_board(HIROM: u1 = 0) {
     let bank: u8 = a[23:16];
     let low: u16 = a[15:0];
     if bank[7:1] == 0x3F { return wram[a[16:0]]; }
-    if is_rom(a) == 1 { return rom_length == 0 ? mdr : rom[rom_offset(a)[21:0]]; }
+    if is_rom(a) == 1 { return rom_length == 0 ? mdr : rom[rom_offset(a)[22:0]]; }
     if bank[6] == 1 { return mdr; }
     if low < 0x2000 { return wram[cat(4'd0, low[12:0])]; }
     if low >= 0x2100 && low < 0x2140 { return ppu.dout; }
