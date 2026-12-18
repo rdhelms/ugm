@@ -9,8 +9,10 @@
 // One tick of a machine:
 //   1. settle: evaluate every combinational assignment, in `comb` order, from the state and the host inputs.
 //   2. clock:  run every tick body, in `ticks` order, with signals frozen at their settled values.
-// A tick body writes only the state of its own instance and reads only that state and signals, so the order of
-// tick bodies does not change the result.
+// A tick body reads and writes the state of its own instance, and reads signals. An instance's state can be state
+// that its container gives it, so one register or memory can be the state of more than one instance. Tick bodies run
+// one after another, in `ticks` order (each instance before the instances inside it, these in the order of their
+// declarations), and each reads the state as the bodies before it in the tick left it.
 
 export type Width = number;
 

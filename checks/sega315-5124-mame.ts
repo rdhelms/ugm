@@ -97,12 +97,16 @@ export const MAME_SEEN: string[] = [
   "f6321a5437ab80f7bf2c6f57833c9a6321b13c60383301a823e47748e8d91280",
 ];
 
-// What the chip gives for a run, in the bytes test/tms9918-oracle.cpp writes: a port access takes one tick; a frame
-// runs until the tick after the picture's last line (`frame` is 1).
-export function seen(s: Session, commands: Command[]): Uint8Array {
+// The names of a root's port signals and of the memory that holds its picture, 256 pixels a line from element 0.
+export type Ports = { addr: string; rd: string; wr: string; din: string; dout: string; screen: string };
+const PORTS: Ports = { addr: 'io_addr', rd: 'io_rd', wr: 'io_wr', din: 'din', dout: 'dout', screen: 'core.screen' };
+
+// What the chip gives for a run, in the bytes test/sega315-5124-oracle.cpp writes: a port access takes one tick; a
+// frame runs until the tick after the picture's last line (`frame` is 1).
+export function seen(s: Session, commands: Command[], ports: Ports = PORTS): Uint8Array {
   const out: number[] = [];
   const m = s.machine;
-  const screen = m.memSlot('core.screen');
+  const screen = m.memSlot(ports.screen);
   const port = (p: number): bigint => BigInt(p === 0 ? 0xBE : 0xBF);
   for (const c of commands) {
     if (c === 'f') {
@@ -119,18 +123,18 @@ export function seen(s: Session, commands: Command[]): Uint8Array {
         out.push((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
       }
     } else if (c[0] === 'r' || c[0] === 'x') {
-      s.setInput('io_addr', port(c[1]));
-      s.setInput('io_rd', 1n);
+      s.setInput(ports.addr, port(c[1]));
+      s.setInput(ports.rd, 1n);
       m.settle();
-      if (c[0] === 'r') out.push(Number(m.signal('dout')));
+      if (c[0] === 'r') out.push(Number(m.signal(ports.dout)));
       s.run(1);
-      s.setInput('io_rd', 0n);
+      s.setInput(ports.rd, 0n);
     } else {
-      s.setInput('io_addr', port(c[0]));
-      s.setInput('din', BigInt(c[1]));
-      s.setInput('io_wr', 1n);
+      s.setInput(ports.addr, port(c[0]));
+      s.setInput(ports.din, BigInt(c[1]));
+      s.setInput(ports.wr, 1n);
       s.run(1);
-      s.setInput('io_wr', 0n);
+      s.setInput(ports.wr, 0n);
     }
   }
   return Uint8Array.from(out);

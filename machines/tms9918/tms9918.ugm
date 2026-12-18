@@ -1,14 +1,17 @@
 // The Texas Instruments TMS9918A video display processor and the Sega VDPs built on it (the 315-5124 of the Master
-// System, with REVISION = 1 the 315-5246 of the Master System II, and with REVISION = 2 the 315-5378 of the Game Gear),
-// on an NTSC set or, with PAL = 1, a PAL one.
+// System, with REVISION = 1 the 315-5246 of the Master System II, with REVISION = 2 the 315-5378 of the Game Gear, and
+// with REVISION = 3 the mode 4 of the 315-5313 of the Mega Drive, machines/sega315-5313), on an NTSC set or, with
+// PAL = 1, a PAL one.
 // SEGA = 0 gives the TMS9918A; SEGA = 1 adds Sega's mode 4, colour RAM, line interrupt and counters.
 //
 // Derived from MAME's tms9928a.cpp and 315_5124.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
 // This description follows their choices: the TMS9918A's modes 0..3 and sprites as tms9928a.cpp draws them, and everything about Sega's VDPs as
-// 315_5124.cpp does. Evidence: checks/tms9918-mame.ts compares the TMS9918A (SEGA = 0) with tms9928a.cpp, and
-// checks/sega315-5124-mame.ts the 315-5124 (SEGA = 1) with 315_5124.cpp.
+// 315_5124.cpp does (for REVISION = 3, as its sega315_5313_mode4_device does). Evidence: checks/tms9918-mame.ts
+// compares the TMS9918A (SEGA = 0) with tms9928a.cpp, checks/sega315-5124-mame.ts the 315-5124 (SEGA = 1) with
+// 315_5124.cpp, and checks/sega315-5313-mode4-mame.ts REVISION = 3 with its sega315_5313_mode4_device.
 //
-// One tick is one cycle of the processor's clock, two thirds of a pixel's clock: a line of 342 pixels is 228 ticks.
+// One tick is one cycle of the processor's clock, two thirds of a pixel's clock: a line of 342 pixels is 228 ticks. A
+// tick in which `hold` is 1 is not one: the VDP's state does not change in it.
 // `line` counts the lines of a frame from the first line of the picture: the picture (HEIGHT lines: 192, or 224 or
 // 240 in the 315-5246's taller modes), the bottom border, 3 lines of blanking, 3 of sync, 13 of blanking, and the
 // top border, as FRAME gives them: 262 lines a frame, or 313 with PAL = 1. `hc` counts the ticks of a line, and
@@ -31,6 +34,11 @@
 //   mode and at power-on), Sega's VDPs set them to 0x1F.
 // - Counters (SEGA = 1): `vcount` is `line`, with the lines after the bottom blanking counted down from 0xFF, and
 //   the line before while the position is below 23 pixels; `hcount` is (position - 47) / 2 latched at a rise of `th`.
+// - REVISION = 3 (MAME's sega315_5313_mode4_device): mode 4 whatever M1..M4 are, 192 lines only; a control port write
+//   that begins a pair keeps its byte apart, and the second sets the address from both; a data port write does not
+//   load the read buffer; register numbers 16..31 write no register; sprites are never doubled; the pixels left of the
+//   first whole column take CRAM entry 0x10 or 0x00 by the palette bit of that column's tile; the counters, the
+//   frame interrupt and the colours' levels (0, 99, 162, 255) follow MAME's for it.
 // - Interrupts: the frame interrupt is raised in line HEIGHT + 1 at position 24 (`hc` = 16). With SEGA = 1, in lines
 //   0..HEIGHT at position 0, a line counter that is 0 is reloaded from register 10 and raises the line interrupt at
 //   position 26 (`hc` = 18), and is otherwise decremented; in every other line it is reloaded. `int` is 1 while a
@@ -76,6 +84,7 @@
 //
 // Not described: the timing of accesses to VRAM; the border; the external video input.
 component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
+  in hold: u1;        // 1: the VDP's clock has no cycle in this tick
   in mode: u1;
   in rd: u1;
   in wr: u1;
@@ -92,8 +101,8 @@ component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
   const BLANK: u9[6] = [219, 235, 243, 243, 259, 267];
   const LINES: u9[2] = [262, 313];
   const MASK: u8[8] = [0x03, 0xFB, 0x0F, 0xFF, 0x07, 0x7F, 0x07, 0xFF];
-  const LEVEL: u8[8] = [0, 78, 160, 238, 0, 89, 174, 255];  // the 315-5124's, then the 315-5246's
-  const BLUE: u8[8] = [0, 98, 160, 238, 0, 89, 174, 255];
+  const LEVEL: u8[12] = [0, 78, 160, 238, 0, 89, 174, 255, 0, 99, 162, 255];  // the 315-5124's, the 315-5246's, the 315-5313's
+  const BLUE: u8[12] = [0, 98, 160, 238, 0, 89, 174, 255, 0, 99, 162, 255];
   const TMS_COLOURS: u24[16] = [0x000000, 0x000000, 0x21C842, 0x5EDC78, 0x5455ED, 0x7D76FC, 0xD4524D, 0x42EBF5,
     0xFC5554, 0xFF7978, 0xD4C154, 0xE6CE80, 0x21B03B, 0xC95BBA, 0xCCCCCC, 0xFFFFFF];
   // Sega's palette of modes 0..3, as CRAM colours (2 bits each of blue, green and red).
@@ -101,7 +110,8 @@ component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
 
   mem vram: u8[16384];
   mem cram: u8[64];          // 32 colours of 1 byte (REVISION 0, 1) or 2 bytes (REVISION 2)
-  mem screen: u24[256 * (192 + 48 * (REVISION % 2)) - 26112 * (REVISION / 2)]; // 160 x 144, 256 x 240 or 256 x 192 pixels
+  // 256 x 192 pixels; with REVISION = 1, 256 x 240; with REVISION = 2, 160 x 144
+  mem screen: u24[49152 + 12288 * (REVISION % 2) * (1 - REVISION / 2) - 26112 * (REVISION / 2) * (1 - REVISION % 2)];
   mem spr_colour: u5[256];  // the sprite colour at each pixel of the line being drawn...
   mem spr_line: u32[256];   // ... valid where this holds the stamp of the line being drawn
   reg stamp_count: u32;     // the stamp of the line drawn last: each line drawn takes the next, so none repeats
@@ -121,6 +131,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
   reg addr: u14;
   reg code: u2;
   reg pending: u1;    // the first byte of a control pair has been written
+  reg latch: u8;      // REVISION = 3: the first byte of a control pair
   reg buffer: u8;
   reg vint: u1;
   reg hint: u1;
@@ -139,10 +150,10 @@ component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
   wire m4: u1;
 
   fn cram_colour(c: u6) -> u24 {
-    let later: u1 = REVISION != 0;
-    let r: u3 = cat(later, c[1:0]);
-    let g: u3 = cat(later, c[3:2]);
-    let b: u3 = cat(later, c[5:4]);
+    let set: u2 = REVISION == 0 ? 2'd0 : REVISION == 3 ? 2'd2 : 2'd1;
+    let r: u4 = cat(set, c[1:0]);
+    let g: u4 = cat(set, c[3:2]);
+    let b: u4 = cat(set, c[5:4]);
     return cat(LEVEL[r], LEVEL[g], BLUE[b]);
   }
 
@@ -164,12 +175,12 @@ component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
   }
 
   comb {
-    m4 = SEGA == 1 && reg0[2] == 1;
-    let tall: u2 = REVISION != 0 && m4 == 1 && reg0[1] == 1 ? (reg1[4] == 1 && reg1[3] == 0 ? 2'd1 : reg1[4] == 0 && reg1[3] == 1 ? 2'd2 : 2'd0) : 2'd0;
+    m4 = SEGA == 1 && (reg0[2] == 1 || REVISION == 3);
+    let tall: u2 = (REVISION == 1 || REVISION == 2) && m4 == 1 && reg0[1] == 1 ? (reg1[4] == 1 && reg1[3] == 0 ? 2'd1 : reg1[4] == 0 && reg1[3] == 1 ? 2'd2 : 2'd0) : 2'd0;
     height = tall == 1 ? 9'd224 : tall == 2 ? 9'd240 : 9'd192;
     let pos: u9 = (zext(hc, 9) * 3) >> 1;
     let total: u9 = LINES[PAL];
-    let v: u9 = pos < (REVISION == 2 ? 9'd28 : 9'd23) ? (line == 0 ? total - 1 : line - 1) : line;
+    let v: u9 = pos < (REVISION >= 2 ? 9'd28 : 9'd23) ? (line == 0 ? total - 1 : line - 1) : line;
     let blank: u9 = BLANK[zext(PAL, 3) * 3 + zext(tall, 3)];
     vcount = v >= blank ? (v - total)[7:0] : v[7:0];
     hcount = hlatch;
@@ -287,7 +298,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
         } else {
           var top: u9 = sy >= 240 ? zext(sy, 9) - 256 : zext(sy, 9);
           var at: u9 = zext(y, 9) - 1;
-          if zoom == 1 && found < 8 {
+          if zoom == 1 && found < 8 && REVISION != 3 {
             top = cat(top[8], top[8:1]);
             at = cat(at[8], at[8:1]);
           }
@@ -306,7 +317,7 @@ component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
                 tile = cat(tile[8:1], row[3]);
               }
               let pat: u14 = cat(tile, row[2:0], 2'b00);
-              let wide: u1 = zoom == 1 && (found < 4 || REVISION != 0);
+              let wide: u1 = zoom == 1 && (found < 4 || REVISION != 0) && REVISION != 3;
               let x: u10 = zext(vram[extra + zext(n, 14) * 2], 10) - (reg0[3] == 1 ? 10'd8 : 10'd0);
               place(stamp, x, vram[pat], vram[pat + 1], vram[pat + 2], vram[pat + 3], 1, 0, wide, reg0[5]);
               found = found + 1;
@@ -398,7 +409,8 @@ component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
           let flip: u1 = vram[entry + 1][2];
           let tr: u3 = flip == 1 ? 7 - r[2:0] : r[2:0];
           let before: u3 = tr - 1;
-          pc = vram[0x2000 + zext(cat(before, 2'b01), 14)][3] == 1 ? 5'h10 : 5'h00;
+          let bit: u1 = REVISION == 3 ? vram[entry + 1][3] : vram[0x2000 + zext(cat(before, 2'b01), 14)][3];
+          pc = bit == 1 ? 5'h10 : 5'h00;
         }
         if spr_line[x[7:0]] == stamp && front == 0 {
           pc = spr_colour[x[7:0]];
@@ -460,6 +472,9 @@ component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
   }
 
   tick {
+    if hold == 1 {
+      return;
+    }
     // The processor's accesses.
     if rd == 1 {
       pending = 0;
@@ -487,21 +502,27 @@ component tms9918(SEGA: u1 = 0, REVISION: u2 = 0, PAL: u1 = 0) {
         } else {
           vram[addr] = din;
         }
-        buffer = din;
+        if REVISION != 3 {
+          buffer = din;
+        }
         addr = addr + 1;
       } else if pending == 0 {
         pending = 1;
-        addr = cat(addr[13:8], din);
+        if REVISION == 3 {
+          latch = din;
+        } else {
+          addr = cat(addr[13:8], din);
+        }
       } else {
         pending = 0;
-        let a: u14 = cat(din[5:0], addr[7:0]);
+        let a: u14 = cat(din[5:0], REVISION == 3 ? latch : addr[7:0]);
         code = din[7:6];
         addr = a;
         if din[7:6] == 0 {
           buffer = vram[a];
           addr = a + 1;
         }
-        if (SEGA == 1 && din[7:6] == 2) || (SEGA == 0 && din[7] == 1) {
+        if (SEGA == 1 && din[7:6] == 2 && (REVISION != 3 || din[4] == 0)) || (SEGA == 0 && din[7] == 1) {
           let r: u4 = SEGA == 1 ? din[3:0] : cat(1'b0, din[2:0]);
           let value: u8 = SEGA == 1 ? a[7:0] : a[7:0] & MASK[r[2:0]];
           match r {

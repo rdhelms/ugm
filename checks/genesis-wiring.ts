@@ -31,7 +31,7 @@ import { assembleZ80 } from './z80asm.ts';
 import { DONE, runWiring, type Expected } from './wiring.ts';
 
 export const FILES = ['machines/genesis/genesis.ugm', 'machines/m68000/m68000.ugm', 'machines/z80/z80.ugm', 'machines/ym2612/ym2612.ugm',
-  'machines/sega315-5313/sega315-5313.ugm', 'machines/sn76489/sn76489.ugm', 'machines/sn76489/sega-psg.ugm', 'machines/ym3812/ym3812.ugm'];
+  'machines/sega315-5313/sega315-5313.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/sn76489/sega-psg.ugm', 'machines/ym3812/ym3812.ugm'];
 
 const RECORD = 0xff8000;
 const STAGE = 0xff7ff0;

@@ -6,8 +6,10 @@
 // test/sega315-5313.test.ts compiles MAME's files at that revision (fetched at test time, never stored here) and
 // requires that they give exactly these hashes. The runs avoid what the description says it does otherwise than MAME
 // (machines/sega315-5313): the status's sprite overflow bit is not compared, no status or HV counter is read but at a
-// frame's end, VSRAM's words are compared in their 11 bits, and each transfer stays within its source's 128 KiB. A run takes pictures only of frames drawn wholly
-// after its writes. Where the chip makes a transfer from the 68000's memory, it is granted the bus at once; and before
+// frame's end, VSRAM's words are compared in their 11 bits, each transfer stays within its source's 128 KiB, and each
+// run sets register 1 bit 2 (mode 5) before it accesses VRAM or runs a frame (with that bit 0 the chip is in mode 4,
+// which checks/sega315-5313-mode4-mame.ts judges and MAME's sega315_5313_device does not have). A run takes pictures
+// only of frames drawn wholly after its writes. Where the chip makes a transfer from the 68000's memory, it is granted the bus at once; and before
 // each access the run waits for a transfer, fill or copy in progress to end, as a program waits on the status's DMA
 // bit. The check runs each run on the WebAssembly tier, the fastest tier on it as measured (the other tiers agree
 // with it by the machine's tier agreement check, checks/tiers.ts). The unit of the result is one run.
@@ -20,7 +22,7 @@ import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const MAME_REVISION = 'mame0270';
-export const FILES = ['machines/sn76489/sn76489.ugm', 'machines/sn76489/sega-psg.ugm', 'machines/sega315-5313/sega315-5313.ugm'];
+export const FILES = ['machines/sn76489/sn76489.ugm', 'machines/sn76489/sega-psg.ugm', 'machines/sega315-5313/sega315-5313.ugm', 'machines/tms9918/tms9918.ugm'];
 
 // A run: a write of a word at a word offset of the VDP (['w', offset, word]), a read at one whose bits of the mask
 // are compared (['r', offset, mask]), a word of the 68000's memory (['m', byte address, word]), the rest of the frame
@@ -143,7 +145,7 @@ const SCENES: [string, Command[]][] = [
     ];
   })()],
   ['port accesses: commands, auto-increments, reads of each memory, writes at odd addresses, register writes', [
-    reg(15, 2), ...words(VRAM_WRITE, 0x1000, [0x1122, 0x3344, 0x5566]), ...words(VRAM_WRITE, 0x1007, [0x7788, 0x99AA]),
+    reg(1, 0x04), reg(15, 2), ...words(VRAM_WRITE, 0x1000, [0x1122, 0x3344, 0x5566]), ...words(VRAM_WRITE, 0x1007, [0x7788, 0x99AA]),
     ...reads(VRAM_READ, 0x1000, 6), reg(15, 4), ...reads(VRAM_READ, 0x1000, 3), reg(15, 2),
     ...words(CRAM_WRITE, 0x007E, [0x0ACE, 0x0246]), ...reads(CRAM_READ, 0x007E, 2), ...reads(CRAM_READ, 0x0000, 1),
     ...words(VSRAM_WRITE, 0x004E, [0x0123, 0x0456]), ...reads(VSRAM_READ, 0x004E, 2),

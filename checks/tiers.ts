@@ -8,7 +8,9 @@
 // The generated descriptions: 3000 single expressions and 400 descriptions compared tick for tick, the same 400
 // compared every 5 ticks (so that the ticks between comparisons run inside one call of run, where the compiled tier
 // computes a guarded signal only in the ticks in which its guard holds), and 400 descriptions whose state changes now
-// and then, tick for tick (so that the closure tier's settle computes only some signals in each tick). The WebAssembly
+// and then, tick for tick (so that the closure tier's settle computes only some signals in each tick), and 400 whose
+// components give some of their registers and memories to their instances, tick for tick (so that the tick bodies of
+// several instances read and write one register or memory, in their order). The WebAssembly
 // tier runs those that wasmSupport accepts; the others are no case of it, and cover nothing for it.
 //
 // The unit is the tier. A tier's cases are the generated descriptions it ran, each agreeing in lockstep, and the
@@ -37,6 +39,7 @@ export function generatedPrograms(): Program[] {
   for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed}`, g: randomDescription(seed), every: 1 });
   for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed} (every 5 ticks)`, g: randomDescription(seed), every: 5 });
   for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed} (state changes now and then)`, g: randomDescription(seed, true), every: 1 });
+  for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed} (state given to instances)`, g: randomDescription(seed, false, true), every: 1 });
   return out;
 }
 
@@ -185,8 +188,59 @@ export function features(d: Design): Set<string> {
     if (n) out.add(`host ${k}`);
   }
   if (d.ticks.length > 1) out.add('instances');
+  if (givesState(d)) out.add('state of more than one instance');
   if (d.mems.some((m) => m.init !== null)) out.add('mem initial contents');
   return out;
+}
+
+// Whether a tick body (or a procedure or fn that it calls) reads or writes a register or memory of another instance
+// than its own: state that the instance's container gave it.
+function givesState(d: Design): boolean {
+  const paths = new Set(d.instances.slice(1).map((i) => i.path));
+  const visited = new Set<string>();
+  let found = false;
+  const within = (path: string, of: string): boolean => of === '' || path === of || path.startsWith(`${of}.`);
+  const expr = (e: Expr, of: string): void => {
+    if (e.k === 'reg' && !within(d.regs[e.slot].path, of)) found = true;
+    if (e.k === 'mem' && !within(d.mems[e.slot].path, of)) found = true;
+    if (e.k === 'call') routine('fn', e.fn, of);
+    switch (e.k) {
+      case 'mem': case 'table': expr(e.index, of); break;
+      case 'slice': case 'not': case 'neg': case 'zext': case 'sext': expr(e.e, of); break;
+      case 'bin': expr(e.l, of); expr(e.r, of); break;
+      case 'mux': expr(e.c, of); expr(e.t, of); expr(e.f, of); break;
+      case 'cat': e.parts.forEach((x) => expr(x, of)); break;
+      case 'call': e.args.forEach((x) => expr(x, of)); break;
+      default: break;
+    }
+  };
+  const stmts = (body: Stmt[], of: string): void => {
+    for (const s of body) {
+      switch (s.k) {
+        case 'set':
+          if (s.place.k === 'reg' && !within(d.regs[s.place.slot].path, of)) found = true;
+          if (s.place.k === 'mem') {
+            if (!within(d.mems[s.place.slot].path, of)) found = true;
+            expr(s.place.index, of);
+          }
+          expr(s.value, of);
+          break;
+        case 'if': expr(s.cond, of); stmts(s.then, of); stmts(s.else, of); break;
+        case 'match': expr(s.subject, of); s.arms.forEach((a) => stmts(a.body, of)); break;
+        case 'for': stmts(s.body, of); break;
+        case 'proc': s.args.forEach((x) => expr(x, of)); routine('proc', s.proc, of); break;
+        case 'return': if (s.value) expr(s.value, of); break;
+      }
+    }
+  };
+  const routine = (k: 'fn' | 'proc', id: number, of: string): void => {
+    const key = `${k} ${id} ${of}`;
+    if (visited.has(key)) return;
+    visited.add(key);
+    stmts((k === 'fn' ? d.fns : d.procs)[id].body, of);
+  };
+  for (const t of d.ticks) stmts(t.body, paths.has(t.instance) ? t.instance : '');
+  return found;
 }
 
 // Every root that the setups of machines/<dir> open (web/setup.ts): each root that a setup lists or that its root_by

@@ -371,6 +371,13 @@ test('the random descriptions use every construct of the language, at every widt
   assert.deepEqual(expected.filter((f) => !seen.has(f)), []);
 });
 
+test('the random descriptions that give state to instances read and write one register or memory from several tick bodies', () => {
+  let shared = 0;
+  for (let seed = 1; seed <= 400; seed++) if (features(elaborated(randomDescription(seed, false, true))).has('state of more than one instance')) shared++;
+  assert.ok(shared >= 50, `${shared} of 400 random descriptions that give state`);
+  for (let seed = 1; seed <= 400; seed++) assert.ok(!features(elaborated(randomDescription(seed))).has('state of more than one instance'), `seed ${seed}`);
+});
+
 // Every machine's descriptions are covered by the generated descriptions (checks/tiers.ts): each construct that a root
 // of a description in machines/ uses, at each width class of the tiers, is one that some generated description uses.
 test('every construct that every root of every machine uses, at every width class, is one that the generated descriptions use', () => {

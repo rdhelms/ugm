@@ -5,16 +5,22 @@
 import * as S from './syntax.ts';
 import type * as I from './ir.ts';
 import { DescriptionError, parse, type Pos } from './syntax.ts';
-import { evaluateConstant } from './interpret.ts';
+import { constantFunction, evaluateConstant } from './interpret.ts';
 
 export type Source = { file: string; text: string };
 
 const BUILTINS = new Set(['zext', 'sext', 'cat', 'slt', 'sle', 'sgt', 'sge', 'sar']);
 
+// A register is register `slot`, or with `cell` an element of a memory; a memory is memory `slot`, its elements at
+// the indices that `map` gives (null: the same indices). Both are other than the instance's own when its container
+// gives them (syntax.ts, setting).
+type Cell = { mem: number; index: I.Expr };
+type IndexMap = (index: I.Expr) => I.Expr;
+
 type Member =
   | { k: 'sig'; slot: number; dir: 'in' | 'out' | 'wire'; width: number }
-  | { k: 'reg'; slot: number; width: number }
-  | { k: 'mem'; slot: number; width: number; size: number }
+  | { k: 'reg'; slot: number; width: number; cell: Cell | null }
+  | { k: 'mem'; slot: number; width: number; size: number; map: IndexMap | null }
   | { k: 'inst'; inst: Inst }
   | { k: 'fn'; decl: S.FnDecl }
   | { k: 'proc'; decl: S.ProcDecl };
@@ -51,8 +57,9 @@ type LinkedState = {
 
 // What a name or a.b refers to.
 type Ref =
-  | { k: 'sig' | 'reg'; slot: number; width: number; own: boolean }
-  | { k: 'mem'; slot: number; width: number; size: number; own: boolean }
+  | { k: 'sig'; slot: number; width: number; own: boolean }
+  | { k: 'reg'; slot: number; width: number; own: boolean; cell?: Cell | null }
+  | { k: 'mem'; slot: number; width: number; size: number; own: boolean; map?: IndexMap | null }
   | { k: 'const'; width: number; value: bigint }
   | { k: 'table'; table: number; width: number };
 
@@ -120,7 +127,7 @@ class Elaborator {
     for (const c of this.constDecls.keys()) this.constant(c, GLOBAL, null);
     const args = params.map(([n, value]) => ({ pos: rootDecl.pos, name: n, value: { k: 'num' as const, pos: rootDecl.pos, num: { value, width: null, care: null, digitBits: 0 } } }));
     const made = this.instanceOf(rootDecl, args, GLOBAL, rootDecl.pos);
-    const root = this.allocate(made.comp, '', [name], made.scope, name);
+    const root = this.allocate(made.comp, '', [name], made.scope, name, new Map());
     this.bodies(root);
     this.hostDecls(root);
     for (const [, m] of root.members) {
@@ -373,7 +380,8 @@ class Elaborator {
   }
 
   // `name`: the name of the component instantiated, which for a model is the model's name.
-  private allocate(comp: S.ComponentDecl, path: string, stack: string[], scope: Scope, name: string): Inst {
+  // `given`: the state that the instance's container gives it, by the name of its memory or register.
+  private allocate(comp: S.ComponentDecl, path: string, stack: string[], scope: Scope, name: string, given: Map<string, Member>): Inst {
     const inst: Inst = { path, scope, comp, members: new Map(), fnIds: new Map(), procIds: new Map() };
     this.instances.push({ path, component: name });
     let combs = 0;
@@ -407,14 +415,26 @@ class Elaborator {
           const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null, scope };
           const width = this.width(m.width, scope);
           const init = m.init === null ? 0n : evaluateConstant(this.exprAt(m.init, width, ctx), this.tables);
+          const g = given.get(m.name);
+          if (g) {
+            if (g.k !== 'reg' || g.width !== width) throw err(`register "${m.name}" is u${width}; it is given state of another kind or width`, m.pos);
+            inst.members.set(m.name, g);
+            break;
+          }
           this.regs.push({ path: full, width, init });
-          inst.members.set(m.name, { k: 'reg', slot: this.regs.length - 1, width });
+          inst.members.set(m.name, { k: 'reg', slot: this.regs.length - 1, width, cell: null });
           break;
         }
         case 'mem': {
           const size = this.intConst(m.size, scope);
           const width = this.width(m.width, scope);
           if (size < 1) throw err('a memory has at least one element', m.pos);
+          const g = given.get(m.name);
+          if (g) {
+            if (g.k !== 'mem' || g.width !== width || g.size !== size) throw err(`memory "${m.name}" holds ${size} elements of u${width}; it is given state of another kind, width or size`, m.pos);
+            inst.members.set(m.name, g);
+            break;
+          }
           let init: number | null = null;
           if (m.init !== null) {
             const c = this.constant(m.init.s, scope, m.init.pos);
@@ -426,16 +446,26 @@ class Elaborator {
             init = c.table;
           }
           this.mems.push({ path: full, width, size, init });
-          inst.members.set(m.name, { k: 'mem', slot: this.mems.length - 1, width, size });
+          inst.members.set(m.name, { k: 'mem', slot: this.mems.length - 1, width, size, map: null });
           break;
         }
         case 'inst': {
           const child = this.components.get(m.component);
           if (!child) throw err(`no component named "${m.component}"`, m.pos);
           if (stack.includes(m.component)) throw err(`component "${m.component}" contains itself`, m.pos);
-          const made = this.instanceOf(child, m.args, scope, m.pos);
+          const of = child.model === null ? child : this.components.get(child.model.component);
+          const stateNames = new Set((of?.members ?? []).flatMap((x) => (x.k === 'reg' || x.k === 'mem' ? [x.name] : [])));
+          const params = m.args.filter((a) => !stateNames.has(a.name));
+          const indexed = params.find((a) => a.index !== null);
+          if (indexed) throw err(`"${indexed.name}" is not a memory of "${m.component}"`, indexed.pos);
+          const made = this.instanceOf(child, params, scope, m.pos);
           if (made.comp !== child && stack.includes(made.comp.name)) throw err(`component "${made.comp.name}" contains itself`, m.pos);
-          inst.members.set(m.name, { k: 'inst', inst: this.allocate(made.comp, full, [...stack, m.component, made.comp.name], made.scope, m.component) });
+          const gives = new Map<string, Member>();
+          for (const a of m.args.filter((x) => stateNames.has(x.name))) {
+            if (gives.has(a.name)) throw err(`"${a.name}" is given twice`, a.pos);
+            gives.set(a.name, this.give(a, made.comp, made.scope, inst));
+          }
+          inst.members.set(m.name, { k: 'inst', inst: this.allocate(made.comp, full, [...stack, m.component, made.comp.name], made.scope, m.component, gives) });
           break;
         }
         case 'fn':
@@ -447,6 +477,67 @@ class Elaborator {
       }
     }
     return inst;
+  }
+
+  // The state that setting `a` of an instance of `comp` gives it: state of `inst`, the instance's container, declared
+  // before the instance (syntax.ts, setting).
+  private give(a: S.Setting, comp: S.ComponentDecl, scope: Scope, inst: Inst): Member {
+    const decl = comp.members.find((x) => (x.k === 'reg' || x.k === 'mem') && x.name === a.name) as S.Member & { k: 'reg' | 'mem' };
+    const own = (e: S.Expr): Member | null => (e.k === 'name' ? inst.members.get(e.name) ?? null : null);
+    const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null, scope: inst.scope };
+    // Element `index` (an I.Expr) of memory `m`, as the elements of the memory that holds it are indexed.
+    const at = (m: Member & { k: 'mem' }, index: I.Expr): I.Expr => (m.map ? m.map(index) : index);
+    if (decl.k === 'reg') {
+      if (a.index !== null) throw err(`"${a.name}" is a register of "${comp.name}"; it is given a register or an element of a memory`, a.pos);
+      const v = a.value;
+      const whole = own(v);
+      if (whole && whole.k === 'reg') return whole;
+      if (v.k === 'index') {
+        const m = own(v.base);
+        if (m && m.k === 'mem') {
+          const k = this.intConstBig(v.index, inst.scope);
+          if (k < 0n || k >= BigInt(m.size)) throw err(`element ${k} is not within a memory of ${m.size} elements`, v.index.pos);
+          return { k: 'reg', slot: -1, width: m.width, cell: { mem: m.slot, index: at(m, { k: 'const', w: bitLength(k), v: k }) } };
+        }
+      }
+      throw err(`register "${a.name}" is given a register of this component, or an element of one of its memories`, v.pos);
+    }
+    const m = a.index === null ? own(a.value) : a.value.k === 'index' ? own(a.value.base) : null;
+    if (!m || m.k !== 'mem') {
+      throw err(a.index === null ? `memory "${a.name}" is given a memory of this component` : `"${a.name}[${a.index}]" is given an element of a memory of this component`, a.value.pos);
+    }
+    if (a.index === null) return m;
+    // m[i] = M[e]: the index of each element, computed from e by the reference interpreter.
+    const size = this.intConst((decl as S.Member & { k: 'mem' }).size, scope);
+    const iw = bitLength(BigInt(size - 1));
+    ctx.scopes = [new Map([[a.index, { k: 'local', local: { slot: 0, width: iw, mutable: false } }]])];
+    ctx.locals = [iw];
+    const e = this.indexExpr((a.value as S.Expr & { k: 'index' }).index, ctx);
+    const element = constantFunction(e, this.tables);
+    const values: bigint[] = [];
+    let same = size <= m.size;
+    for (let i = 0; i < size; i++) {
+      const v = element(BigInt(i));
+      if (v >= BigInt(m.size)) throw err(`element ${i} of "${a.name}" would be element ${v} of a memory of ${m.size} elements`, a.value.pos);
+      if (v !== BigInt(i)) same = false;
+      values.push(v);
+    }
+    let table = -1;
+    if (!same) {
+      this.tables.push({ name: `${inst.path === '' ? inst.comp.name : inst.path}: ${a.name}[${a.index}]`, width: bitLength(BigInt(m.size - 1)), values });
+      table = this.tables.length - 1;
+    }
+    // An index at or past the end of the instance's memory is past the end of the memory that holds it, so that reads
+    // there give 0 and writes there change nothing, as for a memory of the instance's own.
+    const map: IndexMap = (index) => {
+      let x: I.Expr = table < 0 ? index : { k: 'table', w: this.tables[table].width, table, index };
+      if (index.w < 53 && 2 ** index.w <= size) return at(m, x);
+      const w = Math.max(x.w, bitLength(BigInt(m.size)));
+      if (x.w < w) x = { k: 'zext', w, e: x };
+      x = { k: 'mux', w, c: { k: 'bin', w: 1, op: 'ltu', l: index, r: { k: 'const', w: index.w, v: BigInt(size) } }, t: x, f: { k: 'const', w, v: BigInt(m.size) } };
+      return at(m, x);
+    };
+    return { k: 'mem', slot: m.slot, width: m.width, size, map };
   }
 
   private isGlobal(name: string): boolean {
@@ -679,7 +770,7 @@ class Elaborator {
           let length: number | null = null;
           if (lengthArg) {
             const r = this.memberAt(single(lengthArg), root);
-            if (!r || r.k !== 'reg') throw err('"length" is a register, which the host sets to the number of elements the content fills', lengthArg.pos);
+            if (!r || r.k !== 'reg' || r.cell) throw err('"length" is a register, which the host sets to the number of elements the content fills', lengthArg.pos);
             if (2 ** r.width <= this.mems[mem].size) throw err(`"length" is a register of ${r.width} bits, too narrow for the memory's ${this.mems[mem].size} elements`, lengthArg.pos);
             length = r.slot;
           }
@@ -818,6 +909,7 @@ class Elaborator {
   private hostMem(e: S.Expr, root: Inst): number {
     const m = this.memberAt(e, root);
     if (!m || m.k !== 'mem') throw err('expected a memory', e.pos);
+    if (m.map) throw err('this memory is given to its instance element by element; name the memory that holds it', e.pos);
     return m.slot;
   }
 
@@ -1012,7 +1104,10 @@ class Elaborator {
           return { place: { k: 'local', slot: b.local.slot }, w: b.local.width };
         }
         const m = ctx.inst?.members.get(e.name);
-        if (m && m.k === 'reg') { writeState(e.pos); return { place: { k: 'reg', slot: m.slot }, w: m.width }; }
+        if (m && m.k === 'reg') {
+          writeState(e.pos);
+          return { place: m.cell ? { k: 'mem', slot: m.cell.mem, index: m.cell.index } : { k: 'reg', slot: m.slot }, w: m.width };
+        }
         if (m && m.k === 'sig') throw err('signals are assigned only in comb blocks', e.pos);
         throw err(`"${e.name}" cannot be assigned`, e.pos);
       }
@@ -1020,7 +1115,8 @@ class Elaborator {
         const m = ctx.inst?.members.get(e.base.name);
         if (m && m.k === 'mem' && !this.lookupLocal(e.base.name, ctx)) {
           writeState(e.pos);
-          return { place: { k: 'mem', slot: m.slot, index: this.indexExpr(e.index, ctx) }, w: m.width };
+          const index = this.indexExpr(e.index, ctx);
+          return { place: { k: 'mem', slot: m.slot, index: m.map ? m.map(index) : index }, w: m.width };
         }
       }
       throw err('cannot assign to this', e.pos);
@@ -1205,6 +1301,7 @@ class Elaborator {
         switch (r.k) {
           case 'sig': case 'reg':
             if (r.own) this.readState(ctx, e.pos);
+            if (r.k === 'reg' && r.cell) return { k: 'mem', w, slot: r.cell.mem, index: r.cell.index };
             return { k: r.k, w, slot: r.slot };
           case 'const':
             return { k: 'const', w, v: r.value };
@@ -1218,7 +1315,7 @@ class Elaborator {
           const index = this.indexExpr(e.index, ctx);
           if (r.k === 'mem') {
             if (r.own) this.readState(ctx, e.pos);
-            return { k: 'mem', w, slot: r.slot, index };
+            return { k: 'mem', w, slot: r.slot, index: r.map ? r.map(index) : index };
           }
           return { k: 'table', w, table: (r as { table: number }).table, index };
         }

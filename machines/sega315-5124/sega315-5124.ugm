@@ -37,6 +37,7 @@ component sega315_5124(REVISION: u2 = 0, PAL: u1 = 0) {
 
   comb {
     let space: u2 = io_addr[7:6];
+    core.hold = 0;
     core.mode = io_addr[0];
     core.rd = io_rd == 1 && space == 2;
     core.wr = io_wr == 1 && space == 2;

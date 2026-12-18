@@ -71,6 +71,7 @@ component colecovision {
     let a: u16 = cpu.addr;
     let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
     let space: u3 = a[7:5];
+    vdp.hold = 0;
     vdp.mode = a[0];
     vdp.rd = io && cpu.rd && space == 5;
     vdp.wr = io && cpu.wr && space == 5;
