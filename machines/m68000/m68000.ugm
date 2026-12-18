@@ -36,13 +36,18 @@
 // STOP loads SR from its operand (a privilege violation in user mode), then runs idle clocks until an interrupt
 // starts.
 //
+// Reset. At power-on the processor runs the reset exception (40 clocks: 16 idle clocks, then the four reads of the
+// initial SSP and PC from addresses 0 to 7, and the two prefetches) with SR at 0x2700: supervisor mode, no trace,
+// mask 7.
+//
 // Bus arbitration. While `br` is 1 at the end of a bus cycle or idle period, the processor starts no other: `bg` is 1
 // and every bus output but the address is released (as, uds, lds are 0) until `br` is 0.
 //
 // Evidence: checks/m68000-singlestep.ts runs the SingleStepTests 680x0 corpus (68000/v1) against this description
-// (claims.json). Not covered by that evidence: interrupts, STOP and bus arbitration. Not described yet: the trace
-// exception, the HALT, RESET (as an input) and BERR signals, the E clock (an acknowledge cycle with `vpa` takes 4
-// clocks here, where the chip waits for the E clock), and DTACK (every access takes the shortest time the bus allows).
+// (claims.json). Not covered by that evidence: the reset exception, interrupts, STOP and bus arbitration. Not described
+// yet: the trace exception, the HALT, RESET (as an input) and BERR signals, the E clock (an acknowledge cycle with
+// `vpa` takes 4 clocks here, where the chip waits for the E clock), and DTACK (every access takes the shortest time the
+// bus allows).
 
 component m68000 {
   in din: u16;
@@ -138,7 +143,7 @@ component m68000 {
   mem d: u32[8]; // D0..D7
   mem a: u32[8]; // A0..A6, and in a[7] the stack pointer of the current mode
   reg osp: u32; // the other stack pointer: USP in supervisor mode, SSP in user mode
-  reg sr: u16; // T - S - - I2 I1 I0 - - - X N Z V C
+  reg sr: u16 = 0x2700; // T - S - - I2 I1 I0 - - - X N Z V C
 
   // ----- prefetch -----
   reg prefetch_at: u32;
@@ -163,13 +168,13 @@ component m68000 {
   reg next_data: u16;
   reg next_fill: u1;
   reg scheduled: u1; // 1 once the instruction has chosen the next cycle
-  reg boundary: u1 = 1; // 1 when the next tick starts an instruction
+  reg boundary: u1 = 0; // 1 when the next tick starts an instruction
 
   // ----- the instruction in progress -----
   reg opcode: u16;
   reg start: u32; // the address of the instruction
-  reg family: u6;
-  reg stage: u5;
+  reg family: u6 = F_EXCEPTION;
+  reg stage: u5 = 16; // power-on starts the reset exception (run_exception)
   reg size: u2;
   reg smode: u3;
   reg sreg: u3;
@@ -687,6 +692,15 @@ component m68000 {
       11 => { idle(2); stage = 12; }
       12 => { np(); stage = 13; }
       14 => { read(0xFFFFF1 | (zext(exc_level, 32) << 1), 1, 7); stage = 15; } // the interrupt acknowledge cycle
+      // The reset exception, at power-on: 16 idle clocks; SSP from address 0 and PC from address 4, read in
+      // supervisor program space; the prefetches. SR starts at 0x2700.
+      16 => { idle(16); stage = 17; }
+      17 => { read(0, 0, 6); stage = 18; }
+      18 => { target[31:16] = latched; read(2, 0, 6); stage = 19; }
+      19 => { a[7] = cat(target[31:16], latched); read(4, 0, 6); stage = 20; }
+      20 => { target[31:16] = latched; read(6, 0, 6); stage = 21; }
+      21 => { target[15:0] = latched; jump(target); np(); stage = 22; }
+      22 => { np(); stage = 23; }
       15 => {
         exc_vector = vpa == 1 ? 24 + zext(exc_level, 8) : latched[7:0];
         idle(4);

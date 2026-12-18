@@ -135,7 +135,7 @@ export class Bench {
     const clocks: Pins[] = [];
     const test: Case<Executor> = {
       name: c.name,
-      regs: before.regs,
+      regs: [...before.regs, ['cpu.boundary', 1n]], // at an instruction, not at the reset exception of power-on
       cells: [...before.cells, ...ramCells(c.initial)],
       ticks: c.length,
       // The outputs after each clock; the transactions are compared once all have run.
