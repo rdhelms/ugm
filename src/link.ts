@@ -17,8 +17,9 @@ export type LinkDivergence = {
 };
 
 // ended: 'points' when the requested number of corresponding ticks matched; 'stopped' when neither machine reached
-// another corresponding tick within the tick budget (for example, both halted).
-export type LinkRun = { points: number; lowerTicks: number; higherTicks: number; ended: 'points' | 'stopped' | 'diverged'; divergence: LinkDivergence | null };
+// another corresponding tick within the tick budget (for example, both halted); 'limit' when the lower machine
+// reached no corresponding tick before its limit of ticks in all, and the higher machine did within the budget.
+export type LinkRun = { points: number; lowerTicks: number; higherTicks: number; ended: 'points' | 'stopped' | 'limit' | 'diverged'; divergence: LinkDivergence | null };
 
 type Reached = { at: boolean; ticks: number };
 
@@ -35,11 +36,13 @@ export class LinkChecker {
   private readonly lower: Executor;
   private readonly higher: Executor;
   // fixed: neither Design's ticks write the memory on either side, so it changes only between runs
-  private readonly maps: (
+  // when: whether the map holds at the current corresponding tick (always, without a condition); compared: whether it
+  // has been compared in full since run() began
+  private readonly maps: ((
     | { k: 'reg'; path: string; higher: number; value: () => bigint }
     | { k: 'mem'; path: string; higher: number; lower: number; offset: number; fixed: boolean }
     | { k: 'elem'; path: string; higher: number; value: (index: bigint) => bigint }
-  )[];
+  ) & { when: () => boolean; compared: boolean })[];
   private readonly whenLower: (() => bigint) | null;
   private readonly whenHigher: (() => bigint) | null;
 
@@ -50,9 +53,13 @@ export class LinkChecker {
     this.higher = higher;
     const lowerFixed = new Analysis(link.lower).readOnly;
     const higherFixed = new Analysis(link.higher).readOnly;
-    this.maps = link.maps.map((m) => (m.k === 'mem'
-      ? { ...m, fixed: lowerFixed[m.lower] && higherFixed[m.higher] }
-      : { ...m, value: evaluatorFor(lower, m.value, link.tables) }));
+    this.maps = link.maps.map((m) => {
+      const cond = m.when === null ? null : evaluatorFor(lower, m.when, link.tables);
+      const extra = { when: cond === null ? () => true : () => cond() === 1n, compared: false };
+      return m.k === 'mem'
+        ? { ...m, ...extra, fixed: lowerFixed[m.lower] && higherFixed[m.higher] }
+        : { ...m, ...extra, value: evaluatorFor(lower, m.value, link.tables) };
+    });
     this.whenLower = link.whenLower ? evaluatorFor(lower, link.whenLower, link.tables) : null;
     this.whenHigher = link.whenHigher ? evaluatorFor(higher, link.whenHigher, link.tables) : null;
   }
@@ -88,9 +95,11 @@ export class LinkChecker {
   // Runs both machines from their current states through `points` corresponding ticks. `budget` is the most ticks
   // either machine may run between two corresponding ticks. `inputs`, when given, is called at each pair of
   // corresponding ticks once their states agree, before either machine clocks, with the number of pairs before it;
-  // the inputs it sets on either machine hold from that tick on. Each machine runs through its executor's `run`, so
-  // that ticks between corresponding ones run at the executor's full speed.
-  run(points: number, budget: number, inputs?: (point: number) => void): LinkRun {
+  // the inputs it sets on either machine hold from that tick on. `limit`, when given, is the most ticks that the lower
+  // machine may run in all: the run ends at the last pair of corresponding ticks within it ('stopped' when the higher
+  // machine, too, reaches no other within the budget). Each machine runs through its executor's `run`, so that ticks
+  // between corresponding ones run at the executor's full speed.
+  run(points: number, budget: number, inputs?: (point: number) => void, limit = Infinity): LinkRun {
     const result: LinkRun = { points: 0, lowerTicks: 0, higherTicks: 0, ended: 'points', divergence: null };
     const lo = this.lower;
     const hi = this.higher;
@@ -100,12 +109,19 @@ export class LinkChecker {
       lo.recordWrites(true);
       hi.recordWrites(true);
     }
+    for (const m of this.maps) m.compared = false;
     try {
       let first = true;
       while (result.points < points) {
         let higher: Reached | null = null;
         let differences: LinkDifference[] = [];
-        const lower = this.reach(lo, this.link.atLower, this.whenLower, budget, () => {
+        // reach runs up to room + 1 ticks, the corresponding one included.
+        const room = Math.min(budget, limit - result.lowerTicks - 1);
+        if (room < 0) {
+          result.ended = 'limit';
+          return result;
+        }
+        const lower = this.reach(lo, this.link.atLower, this.whenLower, room, () => {
           higher = this.reach(hi, this.link.atHigher, this.whenHigher, budget, () => {
             differences = this.compare(first, !incremental);
             first = false;
@@ -121,6 +137,11 @@ export class LinkChecker {
         result.higherTicks += h.ticks;
         if (!lower.at && !h.at) {
           result.ended = 'stopped';
+          return result;
+        }
+        // The higher machine reached one, and the lower one might have past its limit.
+        if (!lower.at && room < budget) {
+          result.ended = 'limit';
           return result;
         }
         if (lower.at !== h.at) {
@@ -165,11 +186,11 @@ export class LinkChecker {
     return { at: reached, ticks };
   }
 
-  // Compares every mapped element. At the first corresponding tick of a run every memory is compared in full; at
-  // the others, none of a memory that neither Design writes, and of the others the elements that either executor
-  // wrote since the previous corresponding tick, or every element when `full`. A memory mapped element by element
-  // from expressions is compared in full at every corresponding tick, since any part of the lower state may change
-  // an element.
+  // Compares every mapped element of the maps that hold at this corresponding tick. The first time in a run that a
+  // memory's map holds, the memory is compared in full; after that, none of a memory that neither Design writes, and
+  // of the others the elements that either executor wrote since the map was last compared, or every element when
+  // `full`. A memory mapped element by element from expressions is compared in full whenever its map holds, since any
+  // part of the lower state may change an element.
   private compare(first: boolean, full: boolean): LinkDifference[] {
     const out: LinkDifference[] = [];
     const lo = this.lower;
@@ -185,7 +206,17 @@ export class LinkChecker {
     };
     const hiWritten = new Map<number, number[]>();
     const loWritten = new Map<number, number[]>();
+    // The memories of maps that do not hold here, whose writes are kept until their maps are compared.
+    const keepHigher = new Set<number>();
+    const keepLower = new Set<number>();
     for (const m of this.maps) {
+      if (!m.when()) {
+        if (m.k !== 'reg') keepHigher.add(m.higher);
+        if (m.k === 'mem') keepLower.add(m.lower);
+        continue;
+      }
+      const whole = !m.compared;
+      m.compared = true;
       if (m.k === 'reg') {
         const mapped = m.value();
         const higher = hi.regValue(m.higher);
@@ -198,8 +229,12 @@ export class LinkChecker {
         continue;
       }
       const size = this.link.higher.mems[m.higher].size;
-      if (m.fixed && !first) continue;
-      if (first || full) {
+      if (m.fixed && !whole) continue;
+      if (whole || full) {
+        if (!first && !full) {
+          written(hi, m.higher, hiWritten);
+          written(lo, m.lower, loWritten);
+        }
         out.push(...this.compareAll(m.path, m.higher, m.lower, m.offset));
         continue;
       }
@@ -212,8 +247,8 @@ export class LinkChecker {
       }
     }
     if ((first || full) && recordsWrites(lo) && recordsWrites(hi)) {
-      for (let i = 0; i < this.link.higher.mems.length; i++) hi.takeWrites(i);
-      for (let i = 0; i < this.link.lower.mems.length; i++) lo.takeWrites(i);
+      for (let i = 0; i < this.link.higher.mems.length; i++) if (!keepHigher.has(i)) hi.takeWrites(i);
+      for (let i = 0; i < this.link.lower.mems.length; i++) if (!keepLower.has(i)) lo.takeWrites(i);
     }
     return out;
   }

@@ -1,0 +1,43 @@
+// The 80486DX at the level of instructions (i486_isa_bench: machines/x86 with TICK 1) as an abstraction of the
+// clock-level one (i486_bench): in the tick after each instruction ends (`done`), the instruction-level processor's
+// registers equal the clock-level processor's, and its memory equals the clock-level machine's memory with the writes
+// that the processor's write buffers still hold. Evidence: checks/i486-link.ts runs both side by side.
+
+link i486_instructions {
+  lower i486_bench;
+  higher i486_isa_bench;
+  at lower cpu.done;
+  at higher cpu.done;
+  cpu.r = cpu.r;
+  cpu.sr = cpu.sr;
+  cpu.sbase = cpu.sbase;
+  cpu.slim = cpu.slim;
+  cpu.sacc = cpu.sacc;
+  cpu.cpl = cpu.cpl;
+  cpu.cr0 = cpu.cr0;
+  cpu.cr2 = cpu.cr2;
+  cpu.cr3 = cpu.cr3;
+  cpu.dr = cpu.dr;
+  cpu.trr = cpu.trr;
+  cpu.gdt_base = cpu.gdt_base;
+  cpu.gdt_lim = cpu.gdt_lim;
+  cpu.idt_base = cpu.idt_base;
+  cpu.idt_lim = cpu.idt_lim;
+  cpu.ip = cpu.ip;
+  cpu.flags = cpu.flags;
+  cpu.trap = cpu.trap;
+  cpu.inhibit = cpu.inhibit;
+  cpu.nmi_pending = cpu.nmi_pending;
+  cpu.shutdown = cpu.shutdown;
+  cpu.fexp = cpu.fexp;
+  cpu.fsig = cpu.fsig;
+  cpu.fcw = cpu.fcw;
+  cpu.fsw = cpu.fsw;
+  cpu.ftw = cpu.ftw;
+  cpu.fip = cpu.fip;
+  cpu.fcs = cpu.fcs;
+  cpu.fop = cpu.fop;
+  cpu.fdp = cpu.fdp;
+  cpu.fds = cpu.fds;
+  ram = ram when cpu.wb_c == 0;
+}

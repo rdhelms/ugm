@@ -153,14 +153,17 @@ export type Design = {
 // it has one, corresponds to the k-th such tick of the higher Design (every higher tick when atHigher is null). At
 // each pair of corresponding ticks, before either clocks, every mapped element of the higher state equals its value
 // mapped from the lower state.
-export type LinkMap =
+// `when`: a u1 expression over the lower state; when not null, the map holds (and is compared) only at the
+// corresponding ticks at which it is 1.
+export type LinkMap = (
   | { k: 'reg'; path: string; higher: number; value: Expr } // a higher register = an expression over the lower state
   // a higher memory = a lower memory from element `offset`, element by element: higher[i] = lower[offset + i]
   | { k: 'mem'; path: string; higher: number; lower: number; offset: number }
   // a higher memory, element by element: higher[i] = an expression over the lower state in which local 0 is i (a
   // value of as many bits as the highest index needs, at least 1), so that an element can be any function of the
   // lower state: a bit or a few bits of a lower element, or an element at a place that the lower state gives
-  | { k: 'elem'; path: string; higher: number; value: Expr };
+  | { k: 'elem'; path: string; higher: number; value: Expr }
+) & { when: Expr | null };
 
 export type Link = {
   name: string;

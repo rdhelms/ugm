@@ -7,9 +7,13 @@
 //
 // dos_pc's pin is not f00c887's: its board (machines/dos-pc, at_board) was given its clocks as parameters (the
 // processor's, the I/O channel's, and the timer's taken from the board's oscillator) and a socket for an option ROM,
-// which changed its design but not its processor's (i386_387's pin is f00c887's). With dos_pc's parameters
+// which changed its design but not its processor's (i386_387's canonical form was f00c887's). With dos_pc's parameters
 // the board runs as before: booting FreeDOS, the RAM, the VGA's memory and the processor's address were the same at
 // every half second for 4 seconds, and every claim on dos_pc was rerun on it.
+//
+// Every pin was then taken again when the description gained the parameters TICK, RAM_BITS and ROM_BITS (one tick is
+// one instruction, with TICK 1): with TICK 0 each of these designs' canonical forms is the one pinned before, but for
+// the names of its tables, which name the component's parameters.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -17,23 +21,22 @@ import { elaborate } from '../src/index.ts';
 import { machineSources } from './load.ts';
 import { canonicalHash } from './canonical.ts';
 
-// [the directory of machines/ whose sources the root needs, the root, the SHA-256 of its canonical form at f00c887 (but
-// dos_pc's, above)].
+// [the directory of machines/ whose sources the root needs, the root, the SHA-256 of its canonical form (above)].
 const PINS: [string, string, string][] = [
-  ['i8088', 'i8088', '69bb38c49b2b1e1e9ce6577f3d1607564de5bef2fd6e573d269de76a38b71e0b'],
-  ['i8088', 'i8088_bench', '73d55275299f7949af0cd15595c3ee83c6aadff4d9462ab4fb329519c2439258'],
-  ['i386', 'i386', 'f70050f4767b3d5b2bb53172387b1aed3b37e568f165e5c3dd6deae3a711a236'],
-  ['i386', 'i386ex', 'd21443cf4abf20451885c3ba230931c5c68dde59bc7c903b629811592c1357c5'],
-  ['i386', 'i386_bench', 'fba239a165e1def711e0f8c40dc3e51947b233b9f53b25f7631040a2ffac488c'],
-  ['i386', 'i386_rom_bench', '5c2c66f57fb7e4f0b1b1e066588762ca0098234577f0a34d6e8bbf90c5beec0e'],
-  ['i387', 'i386_387', '1c10048e27ad7c1459c7c68ff143c8d0eb373e5534b376228198346fa6f0e45a'],
-  ['i387', 'i387_bench', 'cb53700c6dcfaae2ad59c594ed300afd078b1a6aeb47b7b7fc7f5a2ab3a5db11'],
-  ['ibmpc', 'ibm_pc_xt', 'f0345519000e77995c8130ed358988da70857a02765b874e553b4b4e72194542'],
-  ['ibmpc', 'ibm_pc_xt_ega', '2f5b9105356ac15809e5b061679d8dc15a79dc22e3535fc919e2cb3fd1d5ae62'],
-  ['ibmpc', 'ibm_pc_xt_vga', 'b41c31d7962d593436587797a42d22c56d1d1d8748a3063dd821f18c450f74d9'],
-  ['ibmpc', 'ibm_pc_xt_vga_adlib', '096a40c20efd088288b4c9a19a178e61f962fec7e12a4acb30b720399968af05'],
-  ['ibmpc', 'ibm_pc_xt_vga_sb', '8667b785042a79465ee0b978cdfb535f2a0190116dc880419b8b7532ab224899'],
-  ['dos-pc', 'dos_pc', '9bb7ac02fde58a0d124027c35349f9b70c42ef8d00551b8387efd5856a935b48'],
+  ['i8088', 'i8088', '4e52b901aef7d5bf0431032bf20b12e2e98b3c42d796a71f9ef311a8d771c80a'],
+  ['i8088', 'i8088_bench', 'c5005180279a13d0558732dd21d0c0b1dd262db15c25a55e83052a8a56ae02c7'],
+  ['i386', 'i386', '69e8f1814a1a22e1411868a6b51c13baef7f196571ad4fab30fdc4e5c201cd1c'],
+  ['i386', 'i386ex', '277eae38eb5d373e88413259e938333b778acaec70baf96aa9c00134450d79b6'],
+  ['i386', 'i386_bench', '824c0e1d822afe383b58b1ec7058d014de84047984a33d42a72918f615013024'],
+  ['i386', 'i386_rom_bench', '4f2af61c72449a279d4b835240a4e296cd6df8c1c815b2e1491e355f3ad03521'],
+  ['i387', 'i386_387', '54f016d269f89b18a30034188e1e1063128739be33593b0abb40dccaddde6aa3'],
+  ['i387', 'i387_bench', '2e6ae8d7ee356173bb4fc71d9d12d077f62c4885144411ef35af2e598cfa5872'],
+  ['ibmpc', 'ibm_pc_xt', 'eddd092e8462bbc22bbf3f001851a47f2cc3835e58365ee8e28a046d0a24e65d'],
+  ['ibmpc', 'ibm_pc_xt_ega', '36f28c3c5dd09f6cb5227094e2ef6aaf73b882fc8cdbe4156bd009e9f4c5e8b9'],
+  ['ibmpc', 'ibm_pc_xt_vga', '38ce62588a49450822cfdbe8c642296b7ef1f4e03e005e63fe832e04c3a32c92'],
+  ['ibmpc', 'ibm_pc_xt_vga_adlib', '487b73206c226eb78f398d8de9c3c61216c69652b7eada64f5a7bc54f37ca9fc'],
+  ['ibmpc', 'ibm_pc_xt_vga_sb', 'e937ed88c1bf3695141b52d75f1a0801bf4231cfdd14b9749ec4339b0f014859'],
+  ['dos-pc', 'dos_pc', 'f73415418cf32bd13527e2704ffb3e9de6cef135880c430177cf058dfa2ee8d1'],
 ];
 
 for (const [dir, root, pinned] of PINS) {

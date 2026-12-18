@@ -38,12 +38,13 @@
 //   item       = expr [ ";" expr ] | TEXT  (a TEXT among the values of a table stands for the code of each character;
 //                                         "v ; n" stands for n values v, n a constant expression, which may be 0)
 //   link       = "link" IDENT "{" "lower" IDENT ";" "higher" IDENT ";" "at" "lower" point ";" [ "at" "higher" point ";" ]
-//                { path [ "[" IDENT "]" ] "=" ( expr | path "[" expr ".." expr "]" ) ";" } "}"
+//                { path [ "[" IDENT "]" ] "=" ( expr | path "[" expr ".." expr "]" ) [ "when" expr ] ";" } "}"
 //              (a mapping from the state of the lower root component to the state of the higher one; see link.ts;
 //              a path that names an instance maps every register and memory below it, from the same paths below the
 //              lower instance that expr names; m[a .. b] is the elements a to b - 1 of lower memory m, a and b
 //              constant, from which a higher memory of b - a elements is mapped; m[i] = expr maps each element i of
-//              higher memory m from expr, in which i is the element's index)
+//              higher memory m from expr, in which i is the element's index; a map with "when" expr, a u1 expression
+//              over the lower Design's state and signals, is compared only at the corresponding ticks at which it is 1)
 //   point      = path [ "when" expr ]       (the ticks in which u1 signal path is 1 and, when given, the u1 expr over
 //                                           that Design's state and signals is 1)
 //   path       = IDENT { "." IDENT }
@@ -175,9 +176,10 @@ export type LinkPoint = { pos: Pos; path: string; when: Expr | null };
 
 // A map of a higher register or memory: from an expression, or (`from`) from elements first .. end - 1 of a lower memory.
 // `index`, when given, names the index of each element of a higher memory in `value`, which maps that element.
+// `when`, when given, is the condition at which the map is compared.
 export type LinkMapDecl =
-  | { pos: Pos; path: string; index: string | null; value: Expr; from: null }
-  | { pos: Pos; path: string; index: null; value: null; from: { pos: Pos; path: string; first: Expr; end: Expr } };
+  | { pos: Pos; path: string; index: string | null; value: Expr; from: null; when: Expr | null }
+  | { pos: Pos; path: string; index: null; value: null; from: { pos: Pos; path: string; first: Expr; end: Expr }; when: Expr | null };
 
 export type Decl = ComponentDecl | FnDecl | ConstDecl | LinkDecl;
 
@@ -410,10 +412,12 @@ class Parser {
         const index = this.ident().s;
         this.expect(']');
         this.expect('=');
-        maps.push({ pos: target.pos, path: target.path, index, value: this.expr(), from: null });
+        const value = this.expr();
+        maps.push({ pos: target.pos, path: target.path, index, value, from: null, when: this.accept('when') ? this.expr() : null });
       } else {
         this.expect('=');
-        maps.push({ pos: target.pos, path: target.path, index: null, ...this.mapSource() });
+        const source = this.mapSource();
+        maps.push({ pos: target.pos, path: target.path, index: null, ...source, when: this.accept('when') ? this.expr() : null });
       }
       this.expect(';');
     }
