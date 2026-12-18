@@ -1,23 +1,24 @@
 // An NES cartridge, configured by the iNES or NES 2.0 header of the file that the person supplies.
 //
 // The file holds a 16-byte header, an optional 512-byte trainer, the PRG ROM, then the CHR ROM. The header gives
-// the board (the mapper number), the ROM sizes, the nametable mirroring wired on the board, and whether the
-// board's PRG RAM is kept by a battery. Each board is a component with the same ports: from the processor's and
-// the PPU's addresses (and the writes to its registers) it computes offsets into PRG ROM, PRG RAM and CHR, whether
-// PRG RAM is enabled and writable, how the console's nametable RAM (CIRAM) is selected, and its /IRQ output. Only
-// the board that the header selects changes its state. The cartridge does the memory accesses for every board.
-// Offsets past the end of a ROM wrap (modulo its size), as the unconnected high address lines of a smaller ROM do.
+// the board (the mapper number), the ROM sizes, the nametable mirroring wired on the board, whether the board's
+// PRG RAM is kept by a battery, and in NES 2.0 the sizes of its PRG RAM chips. Each board is a component with the
+// same ports: from the processor's and the PPU's accesses it computes offsets into PRG ROM, PRG RAM and CHR,
+// whether PRG RAM answers and is writable, how the console's nametable RAM (CIRAM) is selected, whether the board
+// answers an access itself (its own registers; nametable bytes of its own), and its /IRQ output. Only the board
+// that the header selects changes its state. The cartridge does the memory accesses for every board. Offsets past
+// the end of a ROM wrap (modulo its size), as the unconnected high address lines of a smaller ROM do.
 //
 // Bus conflicts: for mappers 2, 3 and 7, NES 2.0 submapper 2 means AND-type bus conflicts: the board latches the
 // written value ANDed with the PRG ROM byte at the address written. Every other header has no bus conflicts.
 //
 // Sources: the NESdev wiki pages "INES", "NES 2.0", "Mapper", "Cartridge connector", "Mirroring", "MMC1",
-// "UxROM", "CNROM", "MMC3", "AxROM" and "GxROM".
+// "UxROM", "CNROM", "MMC3", "AxROM", "GxROM", "MMC5" and "ExROM".
 // Evidence: test/nes-cartridge.test.ts runs test programs written for this project; their expectations are
 // written from those documents, not recorded from hardware.
-// Not described: four-screen nametable RAM, trainers' loading into PRG RAM, PRG RAM larger than 8 KiB (the
-// SOROM, SXROM and SZROM PRG RAM banks), SNROM's PRG RAM disable through CHR bit 4, MMC1A's PRG bit 4, the
-// MMC3A/NEC "old" IRQ behaviour, the MMC3 reload glitch, CNROM's security diodes, and boards not listed in
+// Not described: four-screen nametable RAM, trainers' loading into PRG RAM, the PRG RAM banks of SOROM, SXROM and
+// SZROM (MMC1 boards with more than 8 KiB of PRG RAM), SNROM's PRG RAM disable through CHR bit 4, MMC1A's PRG bit
+// 4, the MMC3A/NEC "old" IRQ behaviour, the MMC3 reload glitch, CNROM's security diodes, and boards not listed in
 // board().
 
 component cartridge {
@@ -40,11 +41,13 @@ component cartridge {
 
   out irq: u1; // 1: the board pulls /IRQ low
 
-  // 16-byte header + 512-byte trainer + up to 1 MiB of ROM.
-  mem file: u8[1049104];
+  // 16-byte header + 512-byte trainer + up to 1 MiB of PRG ROM and 1 MiB of CHR ROM.
+  mem file: u8[2097680];
   mem chr_ram: u8[8192];
-  mem wram: u8[8192];        // PRG RAM without a battery
-  mem battery_ram: u8[8192]; // PRG RAM with a battery: the host keeps it
+  // PRG RAM: up to two chips of up to 32 KiB each; chip k is at 32768 * k. A chip with a battery is in
+  // battery_ram, which the host keeps; a chip without one is in wram.
+  mem wram: u8[65536];
+  mem battery_ram: u8[65536];
 
   // The boards, by the number that board() gives.
   const NROM: u4 = 0;
@@ -54,6 +57,7 @@ component cartridge {
   const TXROM: u4 = 4;
   const AXROM: u4 = 5;
   const GXROM: u4 = 6;
+  const EXROM: u4 = 7;
 
   inst nrom: board_nrom;
   inst sxrom: board_sxrom;
@@ -62,9 +66,11 @@ component cartridge {
   inst txrom: board_txrom;
   inst axrom: board_axrom;
   inst gxrom: board_gxrom;
+  inst exrom: board_exrom;
 
   wire which: u4;   // the selected board
   wire latched: u8; // the value that a write to a board's registers latches
+  wire own: u1;     // the board answers the PPU's access itself
 
   fn nes2() -> u1 {
     return file[7][3:2] == 2;
@@ -102,6 +108,44 @@ component cartridge {
     return file[6][2] == 1 ? 528 : 16;
   }
 
+  // A NES 2.0 RAM size field: 0 is none, n is 64 << n bytes. Sizes past 32 KiB are not described; they read as
+  // 32 KiB.
+  fn ram_field_size(n: u4) -> u16 {
+    if n == 0 {
+      return 0;
+    }
+    return n >= 9 ? 16'h8000 : (16'h0040 << n);
+  }
+
+  // The PRG RAM chips. NES 2.0: byte 10 bits 7..4 give the battery-backed RAM and bits 3..0 the RAM without a
+  // battery; chip 0 is the battery-backed RAM if there is any, and the other RAM is then chip 1. iNES: two chips of
+  // 32 KiB, both battery-backed if the header's battery bit is set; a board that addresses 8 KiB sees chip 0 as
+  // 8 KiB, since a chip's address lines past those a board drives are not connected.
+  fn nv_size() -> u16 {
+    return ram_field_size(file[10][7:4]);
+  }
+
+  fn v_size() -> u16 {
+    return ram_field_size(file[10][3:0]);
+  }
+
+  fn chip_size(chip: u1) -> u16 {
+    if nes2() == 0 {
+      return 16'h8000;
+    }
+    if nv_size() != 0 {
+      return chip == 0 ? nv_size() : v_size();
+    }
+    return chip == 0 ? v_size() : 0;
+  }
+
+  fn chip_battery(chip: u1) -> u1 {
+    if nes2() == 0 {
+      return battery();
+    }
+    return chip == 0 && nv_size() != 0;
+  }
+
   // A mapper number without a board here selects NROM.
   fn board() -> u4 {
     match mapper() {
@@ -109,6 +153,7 @@ component cartridge {
       2 => { return UXROM; }
       3 => { return CNROM; }
       4 => { return TXROM; }
+      5 => { return EXROM; }
       7 => { return AXROM; }
       66 => { return GXROM; }
       _ => { return NROM; }
@@ -129,10 +174,10 @@ component cartridge {
       TXROM => { return txrom.prg_offset; }
       AXROM => { return axrom.prg_offset; }
       GXROM => { return gxrom.prg_offset; }
+      EXROM => { return exrom.prg_offset; }
       _ => { return nrom.prg_offset; }
     }
   }
-
   fn ram_enable() -> u1 {
     match which {
       SXROM => { return sxrom.ram_enable; }
@@ -141,10 +186,10 @@ component cartridge {
       TXROM => { return txrom.ram_enable; }
       AXROM => { return axrom.ram_enable; }
       GXROM => { return gxrom.ram_enable; }
+      EXROM => { return exrom.ram_enable; }
       _ => { return nrom.ram_enable; }
     }
   }
-
   fn ram_write() -> u1 {
     match which {
       SXROM => { return sxrom.ram_write; }
@@ -153,11 +198,23 @@ component cartridge {
       TXROM => { return txrom.ram_write; }
       AXROM => { return axrom.ram_write; }
       GXROM => { return gxrom.ram_write; }
+      EXROM => { return exrom.ram_write; }
       _ => { return nrom.ram_write; }
     }
   }
-
-  fn ram_offset() -> u13 {
+  fn ram_chip() -> u1 {
+    match which {
+      SXROM => { return sxrom.ram_chip; }
+      UXROM => { return uxrom.ram_chip; }
+      CNROM => { return cnrom.ram_chip; }
+      TXROM => { return txrom.ram_chip; }
+      AXROM => { return axrom.ram_chip; }
+      GXROM => { return gxrom.ram_chip; }
+      EXROM => { return exrom.ram_chip; }
+      _ => { return nrom.ram_chip; }
+    }
+  }
+  fn ram_offset() -> u15 {
     match which {
       SXROM => { return sxrom.ram_offset; }
       UXROM => { return uxrom.ram_offset; }
@@ -165,10 +222,10 @@ component cartridge {
       TXROM => { return txrom.ram_offset; }
       AXROM => { return axrom.ram_offset; }
       GXROM => { return gxrom.ram_offset; }
+      EXROM => { return exrom.ram_offset; }
       _ => { return nrom.ram_offset; }
     }
   }
-
   fn chr_offset() -> u21 {
     match which {
       SXROM => { return sxrom.chr_offset; }
@@ -177,10 +234,10 @@ component cartridge {
       TXROM => { return txrom.chr_offset; }
       AXROM => { return axrom.chr_offset; }
       GXROM => { return gxrom.chr_offset; }
+      EXROM => { return exrom.chr_offset; }
       _ => { return nrom.chr_offset; }
     }
   }
-
   fn a10() -> u1 {
     match which {
       SXROM => { return sxrom.ciram_a10; }
@@ -189,10 +246,10 @@ component cartridge {
       TXROM => { return txrom.ciram_a10; }
       AXROM => { return axrom.ciram_a10; }
       GXROM => { return gxrom.ciram_a10; }
+      EXROM => { return exrom.ciram_a10; }
       _ => { return nrom.ciram_a10; }
     }
   }
-
   fn board_irq() -> u1 {
     match which {
       SXROM => { return sxrom.irq; }
@@ -201,18 +258,77 @@ component cartridge {
       TXROM => { return txrom.irq; }
       AXROM => { return axrom.irq; }
       GXROM => { return gxrom.irq; }
+      EXROM => { return exrom.irq; }
       _ => { return nrom.irq; }
     }
   }
-
+  fn reg_drive() -> u1 {
+    match which {
+      SXROM => { return sxrom.reg_drive; }
+      UXROM => { return uxrom.reg_drive; }
+      CNROM => { return cnrom.reg_drive; }
+      TXROM => { return txrom.reg_drive; }
+      AXROM => { return axrom.reg_drive; }
+      GXROM => { return gxrom.reg_drive; }
+      EXROM => { return exrom.reg_drive; }
+      _ => { return nrom.reg_drive; }
+    }
+  }
+  fn reg_value() -> u8 {
+    match which {
+      SXROM => { return sxrom.reg_value; }
+      UXROM => { return uxrom.reg_value; }
+      CNROM => { return cnrom.reg_value; }
+      TXROM => { return txrom.reg_value; }
+      AXROM => { return axrom.reg_value; }
+      GXROM => { return gxrom.reg_value; }
+      EXROM => { return exrom.reg_value; }
+      _ => { return nrom.reg_value; }
+    }
+  }
+  fn ppu_own() -> u1 {
+    match which {
+      SXROM => { return sxrom.ppu_own; }
+      UXROM => { return uxrom.ppu_own; }
+      CNROM => { return cnrom.ppu_own; }
+      TXROM => { return txrom.ppu_own; }
+      AXROM => { return axrom.ppu_own; }
+      GXROM => { return gxrom.ppu_own; }
+      EXROM => { return exrom.ppu_own; }
+      _ => { return nrom.ppu_own; }
+    }
+  }
+  fn ppu_value() -> u8 {
+    match which {
+      SXROM => { return sxrom.ppu_value; }
+      UXROM => { return uxrom.ppu_value; }
+      CNROM => { return cnrom.ppu_value; }
+      TXROM => { return txrom.ppu_value; }
+      AXROM => { return axrom.ppu_value; }
+      GXROM => { return gxrom.ppu_value; }
+      EXROM => { return exrom.ppu_value; }
+      _ => { return nrom.ppu_value; }
+    }
+  }
   fn prg_read() -> u8 {
     let size: u21 = prg_size();
     let at: u21 = size == 0 ? 0 : prg_offset() % size;
     return file[prg_start() + at];
   }
 
+  // The PRG RAM access at cpu_addr: present, and its index in wram or battery_ram.
+  fn ram_present() -> u1 {
+    return chip_size(ram_chip()) != 0;
+  }
+
+  fn ram_index() -> u16 {
+    let size: u16 = chip_size(ram_chip());
+    let at: u16 = size == 0 ? 0 : zext(ram_offset(), 16) % size;
+    return cat(ram_chip(), at[14:0]);
+  }
+
   fn ram_read() -> u8 {
-    return battery() == 1 ? battery_ram[ram_offset()] : wram[ram_offset()];
+    return chip_battery(ram_chip()) == 1 ? battery_ram[ram_index()] : wram[ram_index()];
   }
 
   fn chr_read() -> u8 {
@@ -226,11 +342,13 @@ component cartridge {
   comb {
     which = board();
     latched = bus_conflicts() == 1 ? cpu_din & prg_read() : cpu_din;
+    own = ppu_own();
 
-    cpu_drive = cpu_rw == 1 && (cpu_addr[15] == 1 || (cpu_addr[15:13] == 3 && ram_enable() == 1));
-    cpu_dout = cpu_addr[15] == 1 ? prg_read() : ram_read();
-    ppu_dout = chr_read();
-    ciram_ce = ppu_addr[13];
+    let ram: u1 = ram_enable() & ram_present();
+    cpu_drive = cpu_rw == 1 && (reg_drive() == 1 || ram == 1 || (cpu_addr[15] == 1 && ram_enable() == 0));
+    cpu_dout = reg_drive() == 1 ? reg_value() : (ram_enable() == 1 ? ram_read() : prg_read());
+    ppu_dout = own == 1 ? ppu_value() : chr_read();
+    ciram_ce = ppu_addr[13] & !own;
     ciram_a10 = a10();
     irq = board_irq();
 
@@ -239,67 +357,100 @@ component cartridge {
     nrom.cpu_addr = cpu_addr;
     nrom.cpu_din = latched;
     nrom.cpu_write = cpu_end & !cpu_rw;
+    nrom.cpu_read = cpu_end & cpu_rw;
     nrom.cpu_end = cpu_end;
     nrom.ppu_addr = ppu_addr;
-
+    nrom.ppu_din = ppu_din;
+    nrom.ppu_read = ppu_read;
+    nrom.ppu_write = ppu_write;
     sxrom.selected = which == SXROM;
     sxrom.vertical = vertical();
     sxrom.cpu_addr = cpu_addr;
     sxrom.cpu_din = latched;
     sxrom.cpu_write = cpu_end & !cpu_rw;
+    sxrom.cpu_read = cpu_end & cpu_rw;
     sxrom.cpu_end = cpu_end;
     sxrom.ppu_addr = ppu_addr;
-
+    sxrom.ppu_din = ppu_din;
+    sxrom.ppu_read = ppu_read;
+    sxrom.ppu_write = ppu_write;
     uxrom.selected = which == UXROM;
     uxrom.vertical = vertical();
     uxrom.cpu_addr = cpu_addr;
     uxrom.cpu_din = latched;
     uxrom.cpu_write = cpu_end & !cpu_rw;
+    uxrom.cpu_read = cpu_end & cpu_rw;
     uxrom.cpu_end = cpu_end;
     uxrom.ppu_addr = ppu_addr;
-
+    uxrom.ppu_din = ppu_din;
+    uxrom.ppu_read = ppu_read;
+    uxrom.ppu_write = ppu_write;
     cnrom.selected = which == CNROM;
     cnrom.vertical = vertical();
     cnrom.cpu_addr = cpu_addr;
     cnrom.cpu_din = latched;
     cnrom.cpu_write = cpu_end & !cpu_rw;
+    cnrom.cpu_read = cpu_end & cpu_rw;
     cnrom.cpu_end = cpu_end;
     cnrom.ppu_addr = ppu_addr;
-
+    cnrom.ppu_din = ppu_din;
+    cnrom.ppu_read = ppu_read;
+    cnrom.ppu_write = ppu_write;
     txrom.selected = which == TXROM;
     txrom.vertical = vertical();
     txrom.cpu_addr = cpu_addr;
     txrom.cpu_din = latched;
     txrom.cpu_write = cpu_end & !cpu_rw;
+    txrom.cpu_read = cpu_end & cpu_rw;
     txrom.cpu_end = cpu_end;
     txrom.ppu_addr = ppu_addr;
-
+    txrom.ppu_din = ppu_din;
+    txrom.ppu_read = ppu_read;
+    txrom.ppu_write = ppu_write;
     axrom.selected = which == AXROM;
     axrom.vertical = vertical();
     axrom.cpu_addr = cpu_addr;
     axrom.cpu_din = latched;
     axrom.cpu_write = cpu_end & !cpu_rw;
+    axrom.cpu_read = cpu_end & cpu_rw;
     axrom.cpu_end = cpu_end;
     axrom.ppu_addr = ppu_addr;
-
+    axrom.ppu_din = ppu_din;
+    axrom.ppu_read = ppu_read;
+    axrom.ppu_write = ppu_write;
     gxrom.selected = which == GXROM;
     gxrom.vertical = vertical();
     gxrom.cpu_addr = cpu_addr;
     gxrom.cpu_din = latched;
     gxrom.cpu_write = cpu_end & !cpu_rw;
+    gxrom.cpu_read = cpu_end & cpu_rw;
     gxrom.cpu_end = cpu_end;
     gxrom.ppu_addr = ppu_addr;
+    gxrom.ppu_din = ppu_din;
+    gxrom.ppu_read = ppu_read;
+    gxrom.ppu_write = ppu_write;
+    exrom.selected = which == EXROM;
+    exrom.vertical = vertical();
+    exrom.cpu_addr = cpu_addr;
+    exrom.cpu_din = latched;
+    exrom.cpu_write = cpu_end & !cpu_rw;
+    exrom.cpu_read = cpu_end & cpu_rw;
+    exrom.cpu_end = cpu_end;
+    exrom.ppu_addr = ppu_addr;
+    exrom.ppu_din = ppu_din;
+    exrom.ppu_read = ppu_read;
+    exrom.ppu_write = ppu_write;
   }
 
   tick {
-    if cpu_end == 1 && cpu_rw == 0 && cpu_addr[15:13] == 3 && ram_enable() == 1 && ram_write() == 1 {
-      if battery() == 1 {
-        battery_ram[ram_offset()] = cpu_din;
+    if cpu_end == 1 && cpu_rw == 0 && ram_enable() == 1 && ram_write() == 1 && ram_present() == 1 {
+      if chip_battery(ram_chip()) == 1 {
+        battery_ram[ram_index()] = cpu_din;
       } else {
-        wram[ram_offset()] = cpu_din;
+        wram[ram_index()] = cpu_din;
       }
     }
-    if ppu_write == 1 && ppu_addr[13] == 0 && chr_size() == 0 {
+    if ppu_write == 1 && ppu_addr[13] == 0 && own == 0 && chr_size() == 0 {
       chr_ram[chr_offset()[12:0]] = ppu_din;
     }
   }
@@ -312,14 +463,24 @@ component cartridge {
 //   in cpu_din: u8       the value that a write to the board's registers latches
 //   in cpu_write: u1     1: a processor write ends in this tick
 //   in cpu_end: u1       1: a processor cycle ends in this tick (M2 falls)
+//   in cpu_read: u1      1: a processor read ends in this tick
 //   in ppu_addr: u14     the PPU's address
+//   in ppu_din: u8       the value on the PPU's AD7..0
+//   in ppu_read: u1      1: /RD: the PPU reads in this tick
+//   in ppu_write: u1     1: /WR: the PPU writes in this tick
 //   out prg_offset: u21  the offset into PRG ROM of a read at cpu_addr ($8000..$FFFF)
-//   out ram_enable: u1   1: PRG RAM at $6000..$7FFF is enabled
+//   out ram_enable: u1   1: PRG RAM answers an access at cpu_addr (and PRG ROM does not)
 //   out ram_write: u1    1: writes to the enabled PRG RAM store
-//   out ram_offset: u13  the offset into PRG RAM of an access at cpu_addr
+//   out ram_chip: u1     the PRG RAM chip of an access at cpu_addr
+//   out ram_offset: u15  the offset into that chip of an access at cpu_addr
 //   out chr_offset: u21  the offset into CHR of an access at ppu_addr
 //   out ciram_a10: u1    address line 10 of the nametable RAM
 //   out irq: u1          1: the board pulls /IRQ low
+//   out reg_drive: u1    1: the board's own registers drive the data bus in a processor read at cpu_addr
+//   out reg_value: u8    the value they drive
+//   out ppu_own: u1      1: the board answers the PPU's access at ppu_addr itself: neither CHR nor the console's
+//                        nametable RAM is selected, and in a read the board drives ppu_value on AD7..0
+//   out ppu_value: u8
 
 // NROM (mapper 0): 16 or 32 KiB of PRG ROM at $8000 (16 KiB appears twice), 8 KiB of CHR, mirroring wired on the
 // board, and optional PRG RAM at $6000.
@@ -330,23 +491,37 @@ component board_nrom {
   in cpu_din: u8;
   in cpu_write: u1;
   in cpu_end: u1;
+  in cpu_read: u1;
   in ppu_addr: u14;
+  in ppu_din: u8;
+  in ppu_read: u1;
+  in ppu_write: u1;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
-  out ram_offset: u13;
+  out ram_chip: u1;
+  out ram_offset: u15;
   out chr_offset: u21;
   out ciram_a10: u1;
   out irq: u1;
+  out reg_drive: u1;
+  out reg_value: u8;
+  out ppu_own: u1;
+  out ppu_value: u8;
 
   comb {
     prg_offset = zext(cpu_addr[14:0], 21);
-    ram_enable = 1;
+    ram_enable = cpu_addr[15:13] == 3;
     ram_write = 1;
-    ram_offset = cpu_addr[12:0];
+    ram_chip = 0;
+    ram_offset = zext(cpu_addr[12:0], 15);
     chr_offset = zext(ppu_addr[12:0], 21);
     ciram_a10 = vertical == 1 ? ppu_addr[10] : ppu_addr[11];
     irq = 0;
+    reg_drive = 0;
+    reg_value = 0;
+    ppu_own = 0;
+    ppu_value = 0;
   }
 }
 
@@ -370,14 +545,23 @@ component board_sxrom {
   in cpu_din: u8;
   in cpu_write: u1;
   in cpu_end: u1;
+  in cpu_read: u1;
   in ppu_addr: u14;
+  in ppu_din: u8;
+  in ppu_read: u1;
+  in ppu_write: u1;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
-  out ram_offset: u13;
+  out ram_chip: u1;
+  out ram_offset: u15;
   out chr_offset: u21;
   out ciram_a10: u1;
   out irq: u1;
+  out reg_drive: u1;
+  out reg_value: u8;
+  out ppu_own: u1;
+  out ppu_value: u8;
 
   reg shift: u5;  // the bits written so far, the latest in bit 4
   reg count: u3;  // the number of bits written so far
@@ -415,12 +599,17 @@ component board_sxrom {
 
   comb {
     prg_offset = zext(cat(chr_bank()[4], prg_bank(), cpu_addr[13:0]), 21);
-    ram_enable = prg[4] == 0;
+    ram_enable = cpu_addr[15:13] == 3 && prg[4] == 0;
     ram_write = prg[4] == 0;
-    ram_offset = cpu_addr[12:0];
+    ram_chip = 0;
+    ram_offset = zext(cpu_addr[12:0], 15);
     chr_offset = zext(cat(chr_bank(), ppu_addr[11:0]), 21);
     ciram_a10 = a10();
     irq = 0;
+    reg_drive = 0;
+    reg_value = 0;
+    ppu_own = 0;
+    ppu_value = 0;
   }
 
   tick {
@@ -462,25 +651,39 @@ component board_uxrom {
   in cpu_din: u8;
   in cpu_write: u1;
   in cpu_end: u1;
+  in cpu_read: u1;
   in ppu_addr: u14;
+  in ppu_din: u8;
+  in ppu_read: u1;
+  in ppu_write: u1;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
-  out ram_offset: u13;
+  out ram_chip: u1;
+  out ram_offset: u15;
   out chr_offset: u21;
   out ciram_a10: u1;
   out irq: u1;
+  out reg_drive: u1;
+  out reg_value: u8;
+  out ppu_own: u1;
+  out ppu_value: u8;
 
   reg bank: u8;
 
   comb {
     prg_offset = cat(cpu_addr[14] == 0 ? bank[6:0] : 7'h7F, cpu_addr[13:0]);
-    ram_enable = 1;
+    ram_enable = cpu_addr[15:13] == 3;
     ram_write = 1;
-    ram_offset = cpu_addr[12:0];
+    ram_chip = 0;
+    ram_offset = zext(cpu_addr[12:0], 15);
     chr_offset = zext(ppu_addr[12:0], 21);
     ciram_a10 = vertical == 1 ? ppu_addr[10] : ppu_addr[11];
     irq = 0;
+    reg_drive = 0;
+    reg_value = 0;
+    ppu_own = 0;
+    ppu_value = 0;
   }
 
   tick {
@@ -498,25 +701,39 @@ component board_cnrom {
   in cpu_din: u8;
   in cpu_write: u1;
   in cpu_end: u1;
+  in cpu_read: u1;
   in ppu_addr: u14;
+  in ppu_din: u8;
+  in ppu_read: u1;
+  in ppu_write: u1;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
-  out ram_offset: u13;
+  out ram_chip: u1;
+  out ram_offset: u15;
   out chr_offset: u21;
   out ciram_a10: u1;
   out irq: u1;
+  out reg_drive: u1;
+  out reg_value: u8;
+  out ppu_own: u1;
+  out ppu_value: u8;
 
   reg bank: u8;
 
   comb {
     prg_offset = zext(cpu_addr[14:0], 21);
-    ram_enable = 1;
+    ram_enable = cpu_addr[15:13] == 3;
     ram_write = 1;
-    ram_offset = cpu_addr[12:0];
+    ram_chip = 0;
+    ram_offset = zext(cpu_addr[12:0], 15);
     chr_offset = cat(bank, ppu_addr[12:0]);
     ciram_a10 = vertical == 1 ? ppu_addr[10] : ppu_addr[11];
     irq = 0;
+    reg_drive = 0;
+    reg_value = 0;
+    ppu_own = 0;
+    ppu_value = 0;
   }
 
   tick {
@@ -549,14 +766,23 @@ component board_txrom {
   in cpu_din: u8;
   in cpu_write: u1;
   in cpu_end: u1;
+  in cpu_read: u1;
   in ppu_addr: u14;
+  in ppu_din: u8;
+  in ppu_read: u1;
+  in ppu_write: u1;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
-  out ram_offset: u13;
+  out ram_chip: u1;
+  out ram_offset: u15;
   out chr_offset: u21;
   out ciram_a10: u1;
   out irq: u1;
+  out reg_drive: u1;
+  out reg_value: u8;
+  out ppu_own: u1;
+  out ppu_value: u8;
 
   reg bank_select: u8;
   mem r: u8[8];
@@ -602,12 +828,17 @@ component board_txrom {
 
   comb {
     prg_offset = zext(cat(prg_bank(), cpu_addr[12:0]), 21);
-    ram_enable = protect[7];
+    ram_enable = cpu_addr[15:13] == 3 && protect[7];
     ram_write = protect[7] & !protect[6];
-    ram_offset = cpu_addr[12:0];
+    ram_chip = 0;
+    ram_offset = zext(cpu_addr[12:0], 15);
     chr_offset = zext(cat(chr_bank(), ppu_addr[9:0]), 21);
     ciram_a10 = mirroring == 0 ? ppu_addr[10] : ppu_addr[11];
     irq = pending;
+    reg_drive = 0;
+    reg_value = 0;
+    ppu_own = 0;
+    ppu_value = 0;
   }
 
   tick {
@@ -651,25 +882,39 @@ component board_axrom {
   in cpu_din: u8;
   in cpu_write: u1;
   in cpu_end: u1;
+  in cpu_read: u1;
   in ppu_addr: u14;
+  in ppu_din: u8;
+  in ppu_read: u1;
+  in ppu_write: u1;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
-  out ram_offset: u13;
+  out ram_chip: u1;
+  out ram_offset: u15;
   out chr_offset: u21;
   out ciram_a10: u1;
   out irq: u1;
+  out reg_drive: u1;
+  out reg_value: u8;
+  out ppu_own: u1;
+  out ppu_value: u8;
 
   reg bank: u8;
 
   comb {
     prg_offset = zext(cat(bank[2:0], cpu_addr[14:0]), 21);
-    ram_enable = 1;
+    ram_enable = cpu_addr[15:13] == 3;
     ram_write = 1;
-    ram_offset = cpu_addr[12:0];
+    ram_chip = 0;
+    ram_offset = zext(cpu_addr[12:0], 15);
     chr_offset = zext(ppu_addr[12:0], 21);
     ciram_a10 = bank[4];
     irq = 0;
+    reg_drive = 0;
+    reg_value = 0;
+    ppu_own = 0;
+    ppu_value = 0;
   }
 
   tick {
@@ -688,30 +933,450 @@ component board_gxrom {
   in cpu_din: u8;
   in cpu_write: u1;
   in cpu_end: u1;
+  in cpu_read: u1;
   in ppu_addr: u14;
+  in ppu_din: u8;
+  in ppu_read: u1;
+  in ppu_write: u1;
   out prg_offset: u21;
   out ram_enable: u1;
   out ram_write: u1;
-  out ram_offset: u13;
+  out ram_chip: u1;
+  out ram_offset: u15;
   out chr_offset: u21;
   out ciram_a10: u1;
   out irq: u1;
+  out reg_drive: u1;
+  out reg_value: u8;
+  out ppu_own: u1;
+  out ppu_value: u8;
 
   reg bank: u8;
 
   comb {
     prg_offset = zext(cat(bank[5:4], cpu_addr[14:0]), 21);
-    ram_enable = 1;
+    ram_enable = cpu_addr[15:13] == 3;
     ram_write = 1;
-    ram_offset = cpu_addr[12:0];
+    ram_chip = 0;
+    ram_offset = zext(cpu_addr[12:0], 15);
     chr_offset = zext(cat(bank[1:0], ppu_addr[12:0]), 21);
     ciram_a10 = vertical == 1 ? ppu_addr[10] : ppu_addr[11];
     irq = 0;
+    reg_drive = 0;
+    reg_value = 0;
+    ppu_own = 0;
+    ppu_value = 0;
   }
 
   tick {
     if selected == 1 && cpu_write == 1 && cpu_addr[15] == 1 {
       bank = cpu_din;
+    }
+  }
+}
+
+// ExROM (mapper 5): the MMC5.
+//   $5100 bits 1..0 PRG mode: 0: one 32 KiB window at $8000 ($5117); 1: two 16 KiB windows ($5115 at $8000, $5117
+//         at $C000); 2: a 16 KiB window at $8000 ($5115) and 8 KiB windows at $C000 ($5116) and $E000 ($5117); 3:
+//         four 8 KiB windows ($5114, $5115, $5116, $5117).
+//   $5113 the 8 KiB PRG RAM bank at $6000. $5114..$5117: bits 6..0 the 8 KiB bank (a 16 KiB window ignores bit 0,
+//         the 32 KiB window bits 1..0, and the processor's A13 and A14 take their place); bit 7 1: PRG ROM, 0: PRG
+//         RAM ($5114..$5116 only; $5117 always maps PRG ROM). A PRG RAM bank's bit 2 selects the chip and bits
+//         1..0 the 8 KiB page in it.
+//   $5102 bits 1..0 = 2 and $5103 bits 1..0 = 1: PRG RAM writes store; otherwise they do not.
+//   $5101 bits 1..0 CHR mode: 0: 8 KiB pages ($5127; $512B); 1: 4 KiB ($5123, $5127; $512B); 2: 2 KiB ($5121,
+//         $5123, $5125, $5127; $5129, $512B); 3: 1 KiB ($5120..$5127; $5128..$512B). A write to $5120..$512B also
+//         stores $5130 bits 1..0 as bits 9..8 of the register; the 1 KiB and 2 KiB modes use them.
+//   With 8x16 sprites ($2000 bit 5, which the MMC5 takes from the processor's writes to $2000), $5120..$5127 bank
+//         the sprites' fetches and $5128..$512B the background's while the MMC5 is in a frame; out of a frame the set
+//         written last banks every access. With 8x8 sprites $5120..$5127 bank everything.
+//   $5104 bits 1..0 ExRAM mode: 0: a nametable; 1: a nametable, and extended attributes; 2: RAM that the processor
+//         reads and writes at $5C00..$5FFF; 3: the same, read-only. In modes 0 and 1 the processor's reads of
+//         $5C00..$5FFF are open bus, and a write stores its value in a frame and 0 out of one.
+//   $5105 the source of each nametable, bits 1..0 for $2000, 3..2 $2400, 5..4 $2800, 7..6 $2C00: 0 and 1 the console's
+//         nametable RAM page 0 or 1; 2 ExRAM (all 0 in ExRAM modes 2 and 3); 3 fill mode: every tile is $5106 and
+//         every attribute $5107 bits 1..0.
+//   $5200 the vertical split: bit 7 enable, bit 6 1: the split is right of the dividing tile, 0: left of it, bits
+//         4..0 the dividing tile. $5201 the split's scroll: the line of the split's picture on the first line of the
+//         frame. $5202 the 4 KiB CHR bank of the split's tiles. In the split the tiles and attributes come from ExRAM
+//         (in ExRAM modes 0 and 1) as one nametable 32 tiles wide, at the split's own line, and the fine Y of the
+//         pattern fetches is the split line's.
+//   $5203 the line of the line interrupt. $5204: a write sets the interrupt's enable (bit 7); a read gives bit 7
+//         pending and bit 6 in a frame, and clears pending.
+//   $5205, $5206: written, the two factors; read, the low and high byte of their product.
+//   Extended attributes (ExRAM mode 1): the background tile whose nametable byte is at offset n of a nametable takes
+//         its palette from ExRAM[n] bits 7..6 and its pattern from the 4 KiB CHR bank whose bits 5..0 are ExRAM[n]
+//         bits 5..0 and bits 7..6 are $5130 bits 1..0. Sprites are banked as usual.
+// Lines: the PPU reads the same nametable address three times at the end of each line it renders (the two dummy
+// reads of dots 337..340 and the first read of the next line). The read after those three detects a line: the
+// first one sets "in a frame" and the line counter to 0; each later one adds 1 to the counter and, if the counter
+// is then $5203 (not 0), sets pending. /IRQ is low while pending and the enable are both 1. "In a frame" is
+// cleared when three processor cycles end with no PPU read, and by a processor read of $FFFA or $FFFB (the NMI
+// vector), which also clears pending; both also make the MMC5 forget the address of the last read, so that the
+// next read starts a new run of identical reads.
+// The reads of a line, counted from the third of the three (0): 0..127 the background tiles 2..33 (four reads each:
+// nametable, attribute, two pattern planes), 128..159 the sprites, 160..167 the background tiles 0..1 of the next
+// line, then the dummy reads.
+// Sources: the NESdev wiki pages "MMC5" and "ExROM". Where the page does not settle a detail, this description
+// chooses: the read that detects a line is the one after the three identical reads (the page's prose; its
+// pseudo-code acts on the third), the split's columns are the
+// tiles that the reads give (column = tile number), the split's line counts from $5201 at the first line, and goes
+// from 239 to 0; ExRAM writes out of a frame in modes 0 and 1 store 0. $5100 powers on as 3 and $5117 as $FF; the
+// other registers power on at 0.
+// Not described: the MMC5's sound ($5000..$5015, which the NES-001 does not connect to its audio output), the
+// MMC5A's registers ($5207..$5209, $5800..$5BFF), the abnormal M2 flag ($5204 bit 0), a 241st line, the split's
+// behaviour on CL boards (fine Y not taken from $5201), and the snoop of $2000 at its mirrors.
+component board_exrom {
+  in selected: u1;
+  in vertical: u1;
+  in cpu_addr: u16;
+  in cpu_din: u8;
+  in cpu_write: u1;
+  in cpu_end: u1;
+  in cpu_read: u1;
+  in ppu_addr: u14;
+  in ppu_din: u8;
+  in ppu_read: u1;
+  in ppu_write: u1;
+  out prg_offset: u21;
+  out ram_enable: u1;
+  out ram_write: u1;
+  out ram_chip: u1;
+  out ram_offset: u15;
+  out chr_offset: u21;
+  out ciram_a10: u1;
+  out irq: u1;
+  out reg_drive: u1;
+  out reg_value: u8;
+  out ppu_own: u1;
+  out ppu_value: u8;
+
+  reg prg_mode: u2 = 3;
+  reg chr_mode: u2;
+  reg protect1: u2;
+  reg protect2: u2;
+  reg ex_mode: u2;
+  reg nt_map: u8;
+  reg fill_tile: u8;
+  reg fill_color: u2;
+  reg prg_6: u8; // $5113
+  reg prg_8: u8; // $5114
+  reg prg_a: u8; // $5115
+  reg prg_c: u8; // $5116
+  reg prg_e: u8 = 0xFF; // $5117
+  mem chr: u10[12]; // $5120..$512B, with $5130's bits as bits 9..8
+  reg chr_upper: u2; // $5130
+  reg last_b: u1;    // the last CHR bank register written was one of $5128..$512B
+  reg large: u1;     // $2000 bit 5: 8x16 sprites
+  reg split_ctrl: u8;
+  reg split_scroll: u8;
+  reg split_bank: u8;
+  reg target: u8;
+  reg irq_enable: u1;
+  reg pending: u1;
+  reg in_frame: u1;
+  reg counter: u8;
+  reg factor_a: u8;
+  reg factor_b: u8;
+  mem exram: u8[1024];
+
+  reg last_addr: u14; // the address of the last PPU read
+  reg last_valid: u1; // 0: last_addr is forgotten (after the PPU stops reading, and after a read of the NMI vector)
+  reg matches: u2;    // how many reads before the last one had its address, up to 2 (only for $2000..$2FFF)
+  reg fetch: u8 = 255; // the number of the last PPU read in its line (255: not counted)
+  reg quiet: u2;      // processor cycles ended since the last PPU read, up to 3
+  reg tile_addr: u10; // the nametable offset of the last background tile's nametable read
+  reg split_y: u8;    // the split's line for the line whose background tiles 2..33 are being read
+
+  // The PPU read in this tick: the third read of one nametable address, and its number in its line.
+  fn third() -> u1 {
+    return last_valid == 1 && ppu_addr == last_addr && ppu_addr[13:12] == 2 && matches == 1;
+  }
+
+  fn fetch_now() -> u8 {
+    if third() == 1 {
+      return 0;
+    }
+    return fetch == 255 ? 255 : fetch + 1;
+  }
+
+  fn background(i: u8) -> u1 {
+    return i < 128 || (i >= 160 && i < 168);
+  }
+
+  fn sprite(i: u8) -> u1 {
+    return i >= 128 && i < 160;
+  }
+
+  // The tile (column) that background read i is for.
+  fn column(i: u8) -> u6 {
+    return i < 128 ? zext(i[6:2], 6) + 2 : zext(i[2], 6);
+  }
+
+  fn next_y() -> u8 {
+    return split_y == 239 ? 0 : split_y + 1;
+  }
+
+  // The split's line for read i: reads 160.. are for the next line; so is read 0, which comes before split_y moves on.
+  fn y_of(i: u8) -> u8 {
+    return i == 0 || i >= 160 ? next_y() : split_y;
+  }
+
+  fn split_column(c: u6) -> u1 {
+    let divide: u6 = zext(split_ctrl[4:0], 6);
+    return split_ctrl[6] == 1 ? c >= divide && c <= 32 : c < divide;
+  }
+
+  // The background read i is in the split, or takes extended attributes.
+  fn in_split(i: u8) -> u1 {
+    return in_frame == 1 && ppu_read == 1 && background(i) == 1 && split_ctrl[7] == 1 && ex_mode[1] == 0 && split_column(column(i)) == 1;
+  }
+
+  fn extended(i: u8) -> u1 {
+    return in_frame == 1 && ppu_read == 1 && background(i) == 1 && ex_mode == 1 && in_split(i) == 0;
+  }
+
+  fn four(p: u2) -> u8 {
+    return cat(p, p, p, p);
+  }
+
+  fn nt_source() -> u2 {
+    match ppu_addr[11:10] {
+      0 => { return nt_map[1:0]; }
+      1 => { return nt_map[3:2]; }
+      2 => { return nt_map[5:4]; }
+      _ => { return nt_map[7:6]; }
+    }
+  }
+
+  // The nametable byte, or attribute byte, of the split at line y and column c.
+  fn split_nt(y: u8, c: u6) -> u8 {
+    return exram[cat(y[7:3], 5'b00000) | zext(c, 10)];
+  }
+
+  fn split_at(y: u8, c: u6) -> u8 {
+    let a: u8 = exram[cat(4'hF, y[7:5], c[4:2])];
+    let p: u2 = (a >> cat(y[4], c[1], 1'b0))[1:0];
+    return four(p);
+  }
+
+  // The 8 KiB PRG bank register of the window at cpu_addr ($8000..$FFFF), and whether it is $5117's.
+  fn window() -> u8 {
+    match prg_mode {
+      0 => { return prg_e; }
+      1 => { return cpu_addr[14] == 0 ? prg_a : prg_e; }
+      2 => { return cpu_addr[14] == 0 ? prg_a : (cpu_addr[13] == 0 ? prg_c : prg_e); }
+      _ => {
+        match cpu_addr[14:13] {
+          0 => { return prg_8; }
+          1 => { return prg_a; }
+          2 => { return prg_c; }
+          _ => { return prg_e; }
+        }
+      }
+    }
+  }
+
+  fn e_window() -> u1 {
+    return prg_mode == 0 || (prg_mode == 1 && cpu_addr[14] == 1) || cpu_addr[14:13] == 3;
+  }
+
+  fn prg_bank() -> u7 {
+    let r: u8 = window();
+    match prg_mode {
+      0 => { return cat(r[6:2], cpu_addr[14:13]); }
+      1 => { return cat(r[6:1], cpu_addr[13]); }
+      2 => { return cpu_addr[14] == 0 ? cat(r[6:1], cpu_addr[13]) : r[6:0]; }
+      _ => { return r[6:0]; }
+    }
+  }
+
+  // The PRG RAM bank of an access at cpu_addr.
+  fn ram_bank() -> u3 {
+    return cpu_addr[15] == 0 ? prg_6[2:0] : prg_bank()[2:0];
+  }
+
+  // The CHR offset of a pattern access at ppu_addr through the registers of set A ($5120..$5127) or B.
+  fn banked(a: u1) -> u21 {
+    match chr_mode {
+      0 => {
+        let r: u10 = a == 1 ? chr[7] : chr[11];
+        return cat(r[7:0], ppu_addr[12:0]);
+      }
+      1 => {
+        let r: u10 = a == 1 ? (ppu_addr[12] == 0 ? chr[3] : chr[7]) : chr[11];
+        return zext(cat(r[7:0], ppu_addr[11:0]), 21);
+      }
+      2 => {
+        let r: u10 = a == 1 ? chr[cat(1'b0, ppu_addr[12:11], 1'b1)] : chr[cat(2'b10, ppu_addr[11], 1'b1)];
+        return cat(r, ppu_addr[10:0]);
+      }
+      _ => {
+        let r: u10 = a == 1 ? chr[cat(1'b0, ppu_addr[12:10])] : chr[cat(2'b10, ppu_addr[11:10])];
+        return zext(cat(r, ppu_addr[9:0]), 21);
+      }
+    }
+  }
+
+  fn set_a(i: u8) -> u1 {
+    if large == 0 {
+      return 1;
+    }
+    if in_frame == 1 {
+      return ppu_read == 1 && sprite(i) == 1;
+    }
+    return !last_b;
+  }
+
+  fn pattern_offset(i: u8) -> u21 {
+    if in_split(i) == 1 {
+      return zext(cat(split_bank, ppu_addr[11:3], y_of(i)[2:0]), 21);
+    }
+    if extended(i) == 1 {
+      let ext: u8 = exram[tile_addr];
+      return zext(cat(chr_upper, ext[5:0], ppu_addr[11:0]), 21);
+    }
+    return banked(set_a(i));
+  }
+
+  // Whether the MMC5 answers the PPU's access at a nametable address itself, and what it drives in a read.
+  fn nametable_own(i: u8) -> u1 {
+    return ppu_addr[13] == 1 && (in_split(i) == 1 || (extended(i) == 1 && i[1:0] == 1) || nt_source()[1] == 1);
+  }
+
+  fn nametable_value(i: u8) -> u8 {
+    if in_split(i) == 1 {
+      return i[1:0] == 0 ? split_nt(y_of(i), column(i)) : split_at(y_of(i), column(i));
+    }
+    if extended(i) == 1 && i[1:0] == 1 {
+      return four(exram[tile_addr][7:6]);
+    }
+    if nt_source() == 2 {
+      return ex_mode[1] == 0 ? exram[ppu_addr[9:0]] : 0;
+    }
+    return ppu_addr[9:6] == 0xF ? four(fill_color) : fill_tile;
+  }
+
+  fn register_drive() -> u1 {
+    return cpu_addr == 0x5204 || cpu_addr == 0x5205 || cpu_addr == 0x5206 || (cpu_addr[15:10] == 0x17 && ex_mode[1] == 1);
+  }
+
+  fn register_value() -> u8 {
+    let product: u16 = zext(factor_a, 16) * zext(factor_b, 16);
+    match cpu_addr {
+      0x5204 => { return cat(pending, in_frame, 6'b000000); }
+      0x5205 => { return product[7:0]; }
+      0x5206 => { return product[15:8]; }
+      _ => { return exram[cpu_addr[9:0]]; }
+    }
+  }
+
+  comb {
+    let i: u8 = fetch_now();
+    let rom: u1 = e_window() == 1 || window()[7] == 1;
+    let bank: u3 = ram_bank();
+    prg_offset = zext(cat(prg_bank(), cpu_addr[12:0]), 21);
+    ram_enable = cpu_addr[15:13] == 3 || (cpu_addr[15] == 1 && rom == 0);
+    ram_write = protect1 == 2 && protect2 == 1;
+    ram_chip = bank[2];
+    ram_offset = cat(bank[1:0], cpu_addr[12:0]);
+    chr_offset = pattern_offset(i);
+    ciram_a10 = nt_source()[0];
+    ppu_own = nametable_own(i);
+    ppu_value = nametable_value(i);
+    irq = pending & irq_enable;
+    reg_drive = register_drive();
+    reg_value = register_value();
+  }
+
+  tick {
+    if selected == 1 {
+      if cpu_write == 1 {
+        if cpu_addr == 0x2000 {
+          large = cpu_din[5];
+        }
+        if cpu_addr[15:10] == 0x17 && ex_mode != 3 {
+          exram[cpu_addr[9:0]] = ex_mode[1] == 1 || in_frame == 1 ? cpu_din : 0;
+        }
+        if cpu_addr >= 0x5120 && cpu_addr <= 0x512B {
+          chr[(cpu_addr - 0x5120)[3:0]] = cat(chr_upper, cpu_din);
+          last_b = cpu_addr >= 0x5128;
+        }
+        match cpu_addr {
+          0x5100 => { prg_mode = cpu_din[1:0]; }
+          0x5101 => { chr_mode = cpu_din[1:0]; }
+          0x5102 => { protect1 = cpu_din[1:0]; }
+          0x5103 => { protect2 = cpu_din[1:0]; }
+          0x5104 => { ex_mode = cpu_din[1:0]; }
+          0x5105 => { nt_map = cpu_din; }
+          0x5106 => { fill_tile = cpu_din; }
+          0x5107 => { fill_color = cpu_din[1:0]; }
+          0x5113 => { prg_6 = cpu_din; }
+          0x5114 => { prg_8 = cpu_din; }
+          0x5115 => { prg_a = cpu_din; }
+          0x5116 => { prg_c = cpu_din; }
+          0x5117 => { prg_e = cpu_din; }
+          0x5130 => { chr_upper = cpu_din[1:0]; }
+          0x5200 => { split_ctrl = cpu_din; }
+          0x5201 => { split_scroll = cpu_din; }
+          0x5202 => { split_bank = cpu_din; }
+          0x5203 => { target = cpu_din; }
+          0x5204 => { irq_enable = cpu_din[7]; }
+          0x5205 => { factor_a = cpu_din; }
+          0x5206 => { factor_b = cpu_din; }
+          _ => {}
+        }
+      }
+      if cpu_read == 1 {
+        if cpu_addr == 0x5204 {
+          pending = 0;
+        }
+        if cpu_addr == 0xFFFA || cpu_addr == 0xFFFB {
+          in_frame = 0;
+          pending = 0;
+          last_valid = 0;
+        }
+      }
+      if ppu_read == 1 {
+        quiet = 0;
+      } else if cpu_end == 1 {
+        if quiet == 2 {
+          in_frame = 0;
+          last_valid = 0;
+        }
+        if quiet != 3 {
+          quiet = quiet + 1;
+        }
+      }
+      if ppu_read == 1 {
+        let i: u8 = fetch_now();
+        if matches == 2 {
+          if in_frame == 0 {
+            in_frame = 1;
+            counter = 0;
+            split_y = split_scroll;
+          } else {
+            counter = counter + 1;
+            if counter == target && target != 0 {
+              pending = 1;
+            }
+          }
+        }
+        if i == 0 && in_frame == 1 {
+          split_y = next_y();
+        }
+        let same: u1 = last_valid == 1 && ppu_addr == last_addr && ppu_addr[13:12] == 2;
+        matches = same == 0 ? 0 : (matches == 2 ? 2 : matches + 1);
+        last_addr = ppu_addr;
+        last_valid = 1;
+        fetch = i;
+        if background(i) == 1 && i[1:0] == 0 {
+          tile_addr = ppu_addr[9:0];
+        }
+      }
+      if ppu_write == 1 && ppu_addr[13] == 1 && nt_source() == 2 && ex_mode[1] == 0 {
+        exram[ppu_addr[9:0]] = ppu_din;
+      }
     }
   }
 }

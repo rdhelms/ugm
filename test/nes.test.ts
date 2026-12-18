@@ -32,7 +32,7 @@ test('the host learns the NES from info: NTSC master clock / 4, a 256x240 screen
   assert.deepEqual(s.info.video, [{ name: 'screen', width: 256, height: 240, pixelShape: { across: 8, down: 7 } }]);
   assert.deepEqual(s.info.inputs.map((i) => i.name), ['pad1', 'pad2', 'reset_button']);
   assert.deepEqual(s.info.media.map((m) => m.name), ['cartridge']);
-  assert.deepEqual(s.info.save, [{ name: 'battery', bytes: 8192 }]);
+  assert.deepEqual(s.info.save, [{ name: 'battery', bytes: 65536 }]);
   assert.equal(s.info.audio[0].rate.num * 5280n, 236250000n * s.info.audio[0].rate.den);
 });
 
