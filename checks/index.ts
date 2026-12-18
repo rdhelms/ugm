@@ -65,6 +65,8 @@ import { sega315_5313Mame } from './sega315-5313-mame.ts';
 import { sega315_5313Mode4Mame } from './sega315-5313-mode4-mame.ts';
 import { genesisWiring } from './genesis-wiring.ts';
 import { genesisTestCard } from './genesis-test-card.ts';
+import { c64TestCard } from './c64-test-card.ts';
+import { c64Lorenz, mos6510Lorenz, mos6526Lorenz } from './c64-lorenz.ts';
 import { cga86box } from './cga-86box.ts';
 import { ega86box } from './ega-86box.ts';
 import { vga86box } from './vga-86box.ts';
@@ -86,6 +88,7 @@ export const CHECKS: Check[] = [
   sega315_5313Mode4Mame,
   genesisWiring,
   genesisTestCard,
+  c64TestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz,
   cga86box,
   ega86box,
   vga86box,

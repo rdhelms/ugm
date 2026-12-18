@@ -25,7 +25,16 @@ export const SIM2600_NETLISTS: Fetched[] = [
 // repository publishes it under GPL-3.0-or-later.
 export const TEST386_REFERENCE: Fetched = { name: "test386.asm's reference results of stage EEh", url: REFERENCE.url, sha256: REFERENCE.sha256, licence: 'GPL-3.0-or-later' };
 
-export const NEVER_HELD: Fetched[] = [...SIM2600_NETLISTS, TEST386_REFERENCE];
+// Open ROMs' KERNAL, BASIC and character set for the Commodore 64, which the setups of machines/c64 ask the person to
+// supply and checks/c64-lorenz.ts and test/c64.test.ts run. Their repository publishes them under LGPL-3.0-or-later.
+const OPEN_ROMS_BIN = 'https://raw.githubusercontent.com/MEGA65/open-roms/ad178dbe4d48cd6a317737a8e0e7e662f7e33d32/bin';
+export const OPEN_ROMS: Fetched[] = [
+  { name: "Open ROMs' KERNAL", url: `${OPEN_ROMS_BIN}/kernal_generic.rom`, sha256: '88e86ed3d0c710edab8f90ad146faa8de1ead11f43494b176c7b54724ca721c6', licence: 'LGPL-3.0-or-later' },
+  { name: "Open ROMs' BASIC", url: `${OPEN_ROMS_BIN}/basic_generic.rom`, sha256: '54a1464b4b27c9dc61bbd62a818fdd12ec99af9089111005a5add0ad0e6bd5ec', licence: 'LGPL-3.0-or-later' },
+  { name: "Open ROMs' character set", url: `${OPEN_ROMS_BIN}/chargen_openroms.rom`, sha256: '5e3451466841b93df7e01e4b635b07b8d8633351bae483b1961d96b3131186e7', licence: 'LGPL-3.0-or-later' },
+];
+
+export const NEVER_HELD: Fetched[] = [...SIM2600_NETLISTS, TEST386_REFERENCE, ...OPEN_ROMS];
 
 // The file's bytes, fetched (or read from .cache) and held to its pin.
 export async function fetched(f: Fetched): Promise<Uint8Array> {
@@ -35,7 +44,8 @@ export async function fetched(f: Fetched): Promise<Uint8Array> {
 }
 
 // A held part is a run of WINDOW + STEP - 1 bytes or more that a file has in common with a fetched file: every such
-// run holds one of the fetched file's windows of WINDOW bytes that start at a multiple of STEP.
+// run holds one of the fetched file's windows of WINDOW bytes that start at a multiple of STEP. A window of one byte
+// value repeated (a ROM's padding) is no part of a file: every file may hold such a run.
 export const WINDOW = 256;
 const STEP = 64;
 
@@ -52,6 +62,7 @@ export function partIndex(files: { name: string; bytes: Uint8Array }[]): (bytes:
   const index = new Map<number, { name: string; bytes: Uint8Array; at: number }[]>();
   for (const f of files) {
     for (let at = 0; at + WINDOW <= f.bytes.length; at += STEP) {
+      if (f.bytes.subarray(at, at + WINDOW).every((b) => b === f.bytes[at])) continue;
       const h = windowHash(f.bytes, at);
       const list = index.get(h) ?? [];
       list.push({ ...f, at });

@@ -44,7 +44,10 @@
 //               file    a file's id: its content; with `entry`, the content of that entry of the file, a zip archive
 //               given   what the person gives, in plain words (such as "the cartridge's ROM file"): any file they
 //                       choose, its content; the page keeps it in the browser by its SHA-256. A setup has at most one
-//                       storage with `given`
+//                       storage with `given`. With `into` ({"made": a made medium's id, "at": an offset, "length_at":
+//                       an offset, "length_bytes": a count}), the content is the made medium's first `at` bytes
+//                       (zeros where it has fewer) followed by the given file, with the file's length in bytes written
+//                       over them at `length_at`, as a number of `length_bytes` bytes, least significant byte first
 //               made    a made medium's id: its bytes
 //               served  a served medium's id: its bytes
 //               folder  the name by which the machine's software calls the storage, such as "B:": a blank disk of the
@@ -80,7 +83,8 @@ export type Part = { name: string; licence: string; notice: string; licenceFiles
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
 // that holds its bytes, for the page (servedModule).
 export type Served = { name: string; about: string; file: Pinned; parts: Part[]; dir: string; module: string };
-export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; entry: string | null; folder: string | null; with: string | null; write: Record<string, string>; writeServed: Record<string, string> };
+export type Into = { made: string; at: number; lengthAt: number; lengthBytes: number };
+export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; into: Into | null; entry: string | null; folder: string | null; with: string | null; write: Record<string, string>; writeServed: Record<string, string> };
 export type RootRule = { root: string; bytes: number[] | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
 export type Parameter = { label: string; choices: [string, number][] };
@@ -252,9 +256,19 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const storages: Record<string, StorageSource> = {};
     for (const [name, v] of Object.entries(obj(x.storages, `setup ${i}: storages`, Object.keys(x.storages ?? {})))) {
       const at = `setup ${i}: storage ${name}`;
-      const y = obj(v, at, ['file', 'made', 'served', 'given', 'entry', 'folder', 'with', 'write', 'write_served']);
+      const y = obj(v, at, ['file', 'made', 'served', 'given', 'into', 'entry', 'folder', 'with', 'write', 'write_served']);
       if ([y.file, y.made, y.served, y.given, y.folder].filter((z) => z !== undefined).length !== 1) fail(`${at} has not exactly one of file, made, served, given and folder`);
       if (y.given !== undefined) text(y.given, `${at}: given`);
+      let into: Into | null = null;
+      if (y.into !== undefined) {
+        if (y.given === undefined) fail(`${at}: into without given`);
+        const z = obj(y.into, `${at}: into`, ['made', 'at', 'length_at', 'length_bytes']);
+        if (!(text(z.made, `${at}: into: made`) in made)) fail(`${at}: into: no made medium "${z.made}"`);
+        const whole = (n: unknown, what: string): number => (Number.isSafeInteger(n) && (n as number) >= 0 ? (n as number) : fail(`${at}: into: ${what} is not a whole number`));
+        into = { made: z.made as string, at: whole(z.at, 'at'), lengthAt: whole(z.length_at, 'length_at'), lengthBytes: whole(z.length_bytes, 'length_bytes') };
+        if (into.lengthBytes < 1 || into.lengthBytes > 6) fail(`${at}: into: length_bytes is not from 1 to 6`);
+        if (into.lengthAt + into.lengthBytes > into.at) fail(`${at}: into: the length is not written before the offset at`);
+      }
       if (y.made !== undefined && !(text(y.made, `${at}: made`) in made)) fail(`${at}: no made medium "${y.made}"`);
       if (y.served !== undefined && !(text(y.served, `${at}: served`) in served)) fail(`${at}: no served medium "${y.served}"`);
       if (y.folder !== undefined) text(y.folder, `${at}: folder`);
@@ -275,7 +289,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         if (!(text(id, `${at}: write_served ${path}`) in served)) fail(`${at}: no served medium "${id}"`);
         writeServed[path] = id as string;
       }
-      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, given: (y.given as string) ?? null, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, write, writeServed };
+      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, given: (y.given as string) ?? null, into, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, write, writeServed };
     }
     const command = x.command === undefined ? null : text(x.command, `setup ${i}: command`);
     const uses = Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{command}')));
@@ -449,7 +463,7 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
       }
     } else if (src.given !== null) {
       if (!given) throw new Error(`${src.given} is not given`);
-      bytes = given;
+      bytes = src.into === null ? given : placeGiven(Uint8Array.from(atob(setups.made[src.into.made].base64), (ch) => ch.charCodeAt(0)), given, src.into);
     } else if (src.served !== null) {
       bytes = await servedMedium(src.served);
     } else if (src.made !== null) {
@@ -463,6 +477,16 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     if (bytes.length > size) throw new Error(`${name} holds ${size} bytes; its content is ${bytes.length}`);
     out[name] = bytes;
   }
+  return out;
+}
+
+// A made medium's bytes with a given file placed in them, as `into` says (setups.json, `given`).
+export function placeGiven(medium: Uint8Array, given: Uint8Array, into: Into): Uint8Array {
+  if (given.length >= 2 ** (8 * into.lengthBytes)) throw new Error(`the file has ${given.length} bytes, more than ${into.lengthBytes} bytes can count`);
+  const out = new Uint8Array(into.at + given.length);
+  out.set(medium.subarray(0, into.at));
+  out.set(given, into.at);
+  for (let i = 0, n = given.length; i < into.lengthBytes; i++, n = Math.floor(n / 256)) out[into.lengthAt + i] = n % 256;
   return out;
 }
 

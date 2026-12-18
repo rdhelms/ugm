@@ -1,0 +1,506 @@
+// The MOS Technology 6526 Complex Interface Adapter (CIA): two 8-bit ports, two 16-bit interval timers, a time-of-day
+// clock, a serial shift register and an interrupt control register.
+//
+// One tick is one cycle of the chip's clock (phi2). An access ends in the tick where `access` is 1: its address
+// (`rs`, the register 0..15), direction and data are those of that tick; a read's byte is `dout` in that tick, and its
+// side effects (clearing the interrupt flags, unlatching the time of day) and a write's effect take place at the end
+// of it.
+//
+// - Ports A and B: each pin is driven by the chip where its direction bit is 1, to its data bit, and pulled high
+//   inside the chip where it is 0; `pa_out` and `pb_out` give those levels. The board gives back each pin's level as
+//   it is with what else drives it (`pa_in`, `pb_in`), and a read of a data register gives those levels. Timer A's
+//   output replaces PB6 and timer B's PB7 while their control registers' PBON bits are 1: a pulse of one cycle at each
+//   underflow (OUTMODE 0) or a level that each underflow inverts (OUTMODE 1), which a write that starts the timer sets
+//   high and which other writes keep.
+// - Timers: a timer counts while its START bit is 1, each cycle of phi2 (INMODE 0), each rising edge of CNT (INMODE 1),
+//   each underflow of timer A (timer B: INMODE 2), or each underflow of timer A while CNT is high (timer B: INMODE 3).
+//   A count of phi2 takes effect two cycles after the cycle that set START: a timer started by a write in cycle t is
+//   first decremented at the end of cycle t + 2, and a timer stopped by a write in cycle t is last decremented at the
+//   end of cycle t + 1. Timer B's count of an underflow of timer A comes two cycles after the cycle that flags that
+//   underflow. A count that finds the counter at 0 is an underflow: the counter takes the latch's value at the end of
+//   that cycle (with a write of the latch in that cycle), and a read of the counter in that cycle gives the latch's
+//   value. A count of phi2 or of timer A's underflows is known a cycle ahead, and its underflow is flagged at the end
+//   of the cycle before it, also when a load then takes that count's place; the underflow of a count of CNT is
+//   flagged at the end of its own cycle. Flagging an underflow sets the timer's interrupt flag, gives its PB output
+//   a pulse or inverts it, and in one-shot mode (RUNMODE 1, before or after a write in that cycle) makes START 0. A
+//   write of the latch's high byte while the timer is stopped, or of 1 to the LOAD bit, loads the counter from the
+//   latch at the end of the next cycle (after that cycle's count, with a write of the latch in that cycle), and no
+//   count of phi2 or of timer A's underflows follows in the cycle after the load.
+// - Interrupts: a flag set in the interrupt control register whose mask bit is 1 pulls /IRQ low one cycle after it is
+//   set (`irq`, 1 while low). A read of the register gives the flags and, in bit 7, whether /IRQ is low, and clears
+//   the flags and releases /IRQ. A write with bit 7 = 1 sets the mask bits that its other bits give; with
+//   bit 7 = 0, it clears them. A falling edge of FLAG sets flag 4.
+// - Time of day: tenths of seconds, seconds, minutes (BCD) and hours (BCD 1-12, bit 7 PM), counting `tod` pulses: a
+//   tenth each 5 pulses with CRA bit 7 = 1 (50 Hz), each 6 with it 0 (60 Hz). A write of the hours stops the clock
+//   until the tenths are written; a read of the hours latches all four registers until the tenths are read. With CRB
+//   bit 7 = 1, writes set the alarm; when the clock equals the alarm, flag 2 is set.
+// - Serial port: with CRA bit 6 = 1 (output), a write of the data register sends its 8 bits on SP, most significant
+//   first, each over two underflows of timer A, with CNT low then high for each; flag 3 is set when the 8th bit has been
+//   sent. With CRA bit 6 = 0 (input), each rising edge of CNT shifts SP in, and the 8th fills the data register and
+//   sets flag 3.
+//
+// Sources: the MOS 6526 data sheet (Commodore 64 Programmer's Reference Guide, appendix M); for the cycles in which the
+// timers count, load, underflow and stop, the PB outputs and the interrupt register's bit 7, what Wolfgang Lorenz's
+// test suite (version 2.15, checks/c64-lorenz.ts) reads on a Commodore 64. Not described: the differences of the
+// 6526A, whose /IRQ falls in the same cycle as its flag, and the PC handshake output.
+
+component mos6526 {
+  in access: u1;   // 1: an access to the chip ends in this tick (/CS low)
+  in rs: u4;       // the register selected
+  in rw: u1;       // 1: read, 0: write
+  in din: u8;
+  in pa_in: u8;    // the level of each pin of port A
+  in pb_in: u8;    // the level of each pin of port B
+  in flag: u1;     // the level of the /FLAG pin (1 high)
+  in cnt: u1;      // the level of the CNT pin (1 high) that the chip does not drive
+  in sp: u1;       // the level of the SP pin (1 high) that the chip does not drive
+  in tod: u1;      // a pulse of the time-of-day clock's input (50 or 60 Hz) in this tick
+  in res: u1;      // the /RES pin is low
+  out dout: u8;
+  out pa_out: u8;  // the level that the chip gives each pin of port A
+  out pb_out: u8;
+  out irq: u1;     // 1: /IRQ is low
+  out cnt_out: u1; // the level that the chip drives on CNT (1 while it drives none)
+  out sp_out: u1;  // the level that the chip drives on SP (1 while it drives none)
+
+  reg pra: u8;
+  reg prb: u8;
+  reg ddra: u8;
+  reg ddrb: u8;
+  reg ta: u16;
+  reg ta_latch: u16 = 0xFFFF;
+  reg tb: u16;
+  reg tb_latch: u16 = 0xFFFF;
+  reg cra: u8;
+  reg crb: u8;
+  reg icr: u5;     // the interrupt flags
+  reg imr: u5;     // the interrupt mask
+  reg irq_pin: u1; // /IRQ is low
+  reg irq_next: u1; // /IRQ falls at the end of this cycle
+  // The counts in flight of phi2 (and for timer B of timer A's underflows): bit 0 counts in this cycle, bit 1 in the
+  // next.
+  reg a_pipe: u2;
+  reg b_pipe: u2;
+  reg a_load: u1;  // the counter loads from the latch at the end of this cycle
+  reg b_load: u1;
+  reg pulse_a: u1; // timer A's pulse (OUTMODE 0)
+  reg pulse_b: u1;
+  reg pb6: u1;     // timer A's level that underflows invert (OUTMODE 1)
+  reg pb7: u1;
+  reg cnt_last: u1;
+  reg flag_last: u1 = 1;
+  // Time of day: the clock, the alarm, the latch that a read of the hours fills, and the count of input pulses.
+  mem clock: u8[4];  // tenths, seconds, minutes, hours
+  mem alarm: u8[4];
+  mem shown: u8[4];
+  reg latched: u1;   // a read of the hours latched `shown`
+  reg stopped: u1 = 1; // a write of the hours stopped the clock (it is stopped at power-on until the tenths are written)
+  reg pulses: u3;
+  reg alarmed: u1;   // the clock equals the alarm
+  // The serial port.
+  reg sdr: u8;
+  reg shift: u8;
+  reg bits: u4;      // bits left to send or bits received
+  reg sending: u1;
+  reg pending: u1;   // a written byte waits to be sent
+  reg half: u1;      // the second underflow of a bit's two
+  reg cnt_drive: u1 = 1;
+
+  // A latch as this cycle's write leaves it, `low` being the register of its low byte.
+  fn latch_now(latch: u16, low: u4) -> u16 {
+    if access == 0 || rw == 1 {
+      return latch;
+    }
+    if rs == low {
+      return cat(latch[15:8], din);
+    }
+    if rs == low + 1 {
+      return cat(din, latch[7:0]);
+    }
+    return latch;
+  }
+
+  // The counters as a read gives them: the latch's value in the cycle of a count that finds the counter at 0.
+  fn a_value() -> u16 {
+    return ta == 0 && a_pipe[0] == 1 ? ta_latch : ta;
+  }
+
+  fn b_value() -> u16 {
+    return tb == 0 && b_pipe[0] == 1 ? tb_latch : tb;
+  }
+
+  fn read(r: u4) -> u8 {
+    match r {
+      0 => { return pa_in; }
+      1 => { return pb_in; }
+      2 => { return ddra; }
+      3 => { return ddrb; }
+      4 => { return a_value()[7:0]; }
+      5 => { return a_value()[15:8]; }
+      6 => { return b_value()[7:0]; }
+      7 => { return b_value()[15:8]; }
+      8 => { return latched == 1 ? shown[0] : clock[0]; }
+      9 => { return latched == 1 ? shown[1] : clock[1]; }
+      10 => { return latched == 1 ? shown[2] : clock[2]; }
+      11 => { return latched == 1 ? shown[3] : clock[3]; }
+      12 => { return sdr; }
+      13 => { return cat(irq_pin, 2'b00, icr); }
+      14 => { return cra & 0xEF; }
+      _ => { return crb & 0xEF; }
+    }
+  }
+
+  // The level given to each pin of port B: the data register where it is an output, else high, with the timers'
+  // outputs over PB6 and PB7.
+  fn port_b() -> u8 {
+    var v: u8 = prb | ~ddrb;
+    if cra[1] == 1 {
+      v[6] = cra[2] == 1 ? pb6 : pulse_a;
+    }
+    if crb[1] == 1 {
+      v[7] = crb[2] == 1 ? pb7 : pulse_b;
+    }
+    return v;
+  }
+
+  // Whether timer B counts in a cycle, by INMODE (`mode`), while it is started.
+  fn b_source(mode: u2, a_under: u1) -> u1 {
+    match mode {
+      0 => { return 1; }
+      1 => { return 0; }
+      2 => { return a_under; }
+      _ => { return a_under & cnt; }
+    }
+  }
+
+  comb {
+    dout = read(rs);
+    pa_out = pra | ~ddra;
+    pb_out = port_b();
+    irq = irq_pin;
+    cnt_out = cnt_drive;
+    sp_out = sending == 1 ? shift[7] : 1;
+  }
+
+  // The BCD value after v, which counts from 0 to `last` (BCD) and then wraps to 0.
+  fn bcd_next(v: u8, last: u8) -> u8 {
+    if v == last {
+      return 0;
+    }
+    if v[3:0] == 9 {
+      return cat(v[7:4] + 1, 4'h0);
+    }
+    return v + 1;
+  }
+
+  proc tod_tick() {
+    let ticks: u3 = cra[7] == 1 ? 3'd5 : 3'd6;
+    pulses = pulses + 1;
+    if pulses != ticks {
+      return;
+    }
+    pulses = 0;
+    clock[0] = bcd_next(clock[0], 0x09);
+    if clock[0] != 0 {
+      return;
+    }
+    clock[1] = bcd_next(clock[1], 0x59);
+    if clock[1] != 0 {
+      return;
+    }
+    clock[2] = bcd_next(clock[2], 0x59);
+    if clock[2] != 0 {
+      return;
+    }
+    let h: u5 = clock[3][4:0];
+    let pm: u1 = clock[3][7];
+    if h == 0x11 {
+      clock[3] = cat(!pm, 7'h12);
+    } else if h == 0x12 {
+      clock[3] = cat(pm, 7'h01);
+    } else {
+      clock[3] = cat(pm, 2'b00, bcd_next(zext(h, 8), 0x12)[4:0]);
+    }
+  }
+
+  tick {
+    if res == 1 {
+      pra = 0;
+      prb = 0;
+      ddra = 0;
+      ddrb = 0;
+      ta = 0;
+      tb = 0;
+      ta_latch = 0xFFFF;
+      tb_latch = 0xFFFF;
+      cra = 0;
+      crb = 0;
+      icr = 0;
+      imr = 0;
+      irq_pin = 0;
+      irq_next = 0;
+      a_pipe = 0;
+      b_pipe = 0;
+      a_load = 0;
+      b_load = 0;
+      sending = 0;
+      pending = 0;
+      bits = 0;
+      cnt_drive = 1;
+      return;
+    }
+    var flags: u5 = icr;
+    var next_cra: u8 = cra;
+    var next_crb: u8 = crb;
+
+    // Timer A. An underflow is flagged here (`a_under`), and the counter takes the latch's value after this cycle's
+    // write (`a_reload`).
+    let cnt_rise: u1 = cnt == 1 && cnt_last == 0;
+    let a_count: u1 = a_pipe[0] == 1 || (cra[0] == 1 && cra[5] == 1 && cnt_rise == 1);
+    var a_next: u1 = a_pipe[1];
+    var a_under: u1 = 0;
+    var a_reload: u1 = a_load;
+    var a_counted: u1 = 0;
+    if a_count == 1 {
+      if ta == 0 {
+        a_reload = 1;
+        a_under = a_pipe[0] == 0;
+      } else {
+        ta = ta - 1;
+        a_counted = 1;
+      }
+    }
+    // The counter is at 0 other than by a count that found it there.
+    let a_zero: u1 = ta == 0 && (a_count == 0 || a_counted == 1);
+    if a_reload == 1 {
+      ta = latch_now(ta_latch, 4);
+    }
+    if a_next == 1 && (a_zero == 1 || ta == 0) {
+      a_under = 1;
+    }
+    if a_under == 1 {
+      flags[0] = 1;
+      pb6 = !pb6;
+    }
+    pulse_a = a_under;
+    if a_load == 1 {
+      a_next = 0;
+    }
+    a_load = 0;
+
+    // Timer B, the same.
+    let b_count: u1 = b_pipe[0] == 1 || (crb[0] == 1 && crb[6:5] == 1 && cnt_rise == 1);
+    var b_next: u1 = b_pipe[1];
+    var b_under: u1 = 0;
+    var b_reload: u1 = b_load;
+    var b_counted: u1 = 0;
+    if b_count == 1 {
+      if tb == 0 {
+        b_reload = 1;
+        b_under = b_pipe[0] == 0;
+      } else {
+        tb = tb - 1;
+        b_counted = 1;
+      }
+    }
+    // The counter is at 0 other than by a count that found it there.
+    let b_zero: u1 = tb == 0 && (b_count == 0 || b_counted == 1);
+    if b_reload == 1 {
+      tb = latch_now(tb_latch, 6);
+    }
+    if b_next == 1 && (b_zero == 1 || tb == 0) {
+      b_under = 1;
+    }
+    if b_under == 1 {
+      flags[1] = 1;
+      pb7 = !pb7;
+    }
+    pulse_b = b_under;
+    if b_load == 1 {
+      b_next = 0;
+    }
+    b_load = 0;
+
+    // The serial port.
+    if cra[6] == 1 {
+      if a_under == 1 && (sending == 1 || pending == 1) {
+        if sending == 0 {
+          sending = 1;
+          pending = 0;
+          shift = sdr;
+          bits = 8;
+          half = 0;
+          cnt_drive = 0;
+        } else if half == 0 {
+          half = 1;
+          cnt_drive = 1;
+        } else {
+          half = 0;
+          shift = shift << 1;
+          bits = bits - 1;
+          if bits == 1 {
+            // The 8th bit has been sent: the next byte, when one waits, follows at once.
+            flags[3] = 1;
+            if pending == 1 {
+              pending = 0;
+              shift = sdr;
+              bits = 8;
+              cnt_drive = 0;
+            } else {
+              sending = 0;
+              cnt_drive = 1;
+            }
+          } else {
+            cnt_drive = 0;
+          }
+        }
+      }
+    } else if cnt_rise == 1 {
+      shift = cat(shift[6:0], sp);
+      bits = bits + 1;
+      if bits == 7 {
+        bits = 0;
+        sdr = cat(shift[6:0], sp);
+        flags[3] = 1;
+      }
+    }
+    cnt_last = cnt;
+
+    // FLAG.
+    if flag == 0 && flag_last == 1 {
+      flags[4] = 1;
+    }
+    flag_last = flag;
+
+    // Time of day.
+    if tod == 1 && stopped == 0 {
+      tod_tick();
+    }
+    let equal: u1 = clock[0] == alarm[0] && clock[1] == alarm[1] && clock[2] == alarm[2] && clock[3] == alarm[3];
+    if equal == 1 && alarmed == 0 {
+      flags[2] = 1;
+    }
+    alarmed = equal;
+
+    // The access.
+    var cleared: u1 = 0;
+    if access == 1 && rw == 1 {
+      match rs {
+        8 => { latched = 0; }
+        11 => {
+          shown[0] = clock[0];
+          shown[1] = clock[1];
+          shown[2] = clock[2];
+          shown[3] = clock[3];
+          latched = 1;
+        }
+        13 => { cleared = 1; }
+        _ => { }
+      }
+    }
+    if access == 1 && rw == 0 {
+      match rs {
+        0 => { pra = din; }
+        1 => { prb = din; }
+        2 => { ddra = din; }
+        3 => { ddrb = din; }
+        4 => { ta_latch[7:0] = din; }
+        5 => {
+          ta_latch[15:8] = din;
+          if next_cra[0] == 0 {
+            a_load = 1;
+          }
+        }
+        6 => { tb_latch[7:0] = din; }
+        7 => {
+          tb_latch[15:8] = din;
+          if next_crb[0] == 0 {
+            b_load = 1;
+          }
+        }
+        8 | 9 | 10 | 11 => {
+          var v: u8 = din;
+          if rs == 8 {
+            v = din & 0x0F;
+          } else if rs == 11 {
+            v = din & 0x9F;
+          } else {
+            v = din & 0x7F;
+          }
+          if crb[7] == 1 {
+            alarm[rs[1:0]] = v;
+          } else {
+            clock[rs[1:0]] = v;
+            if rs == 11 {
+              stopped = 1;
+            }
+            if rs == 8 {
+              stopped = 0;
+              pulses = 0;
+            }
+          }
+        }
+        12 => {
+          sdr = din;
+          if cra[6] == 1 {
+            pending = 1;
+          }
+        }
+        13 => {
+          if din[7] == 1 {
+            imr = imr | din[4:0];
+          } else {
+            imr = imr & ~din[4:0];
+          }
+        }
+        14 => {
+          if din[4] == 1 {
+            a_load = 1;
+          }
+          if din[0] == 1 && cra[0] == 0 {
+            pb6 = 1;
+          }
+          if din[6] != cra[6] {
+            sending = 0;
+            pending = 0;
+            bits = 0;
+            cnt_drive = 1;
+          }
+          next_cra = din & 0xEF;
+        }
+        15 => {
+          if din[4] == 1 {
+            b_load = 1;
+          }
+          if din[0] == 1 && crb[0] == 0 {
+            pb7 = 1;
+          }
+          next_crb = din & 0xEF;
+        }
+        _ => { }
+      }
+    }
+    // One-shot mode, before or after this cycle's write, stops a timer whose underflow is flagged in this cycle.
+    if a_under == 1 && (cra[3] == 1 || next_cra[3] == 1) {
+      next_cra[0] = 0;
+    }
+    if b_under == 1 && (crb[3] == 1 || next_crb[3] == 1) {
+      next_crb[0] = 0;
+    }
+    cra = next_cra;
+    crb = next_crb;
+    a_pipe = cat(next_cra[0] == 1 && next_cra[5] == 0, a_next);
+    b_pipe = cat(next_crb[0] == 1 && b_source(next_crb[6:5], a_under), b_next);
+
+    // Interrupts: a flag set this cycle (or a mask that now selects a set flag) pulls /IRQ low one cycle later.
+    if cleared == 1 {
+      icr = flags & ~icr;
+      irq_pin = 0;
+      irq_next = (icr & imr) != 0;
+    } else {
+      icr = flags;
+      irq_pin = irq_pin | irq_next;
+      irq_next = irq_pin == 0 && (flags & imr) != 0;
+    }
+  }
+}
