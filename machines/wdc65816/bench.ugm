@@ -1,0 +1,24 @@
+// A 65C816 with 16 MiB of RAM at every address: the machine that the SingleStepTests 65816 corpus assumes. Its
+// interrupt and control inputs are held at their inactive levels. A write reaches the RAM only in a cycle with VDA
+// active, as in the machine that the corpus was recorded on.
+
+component wdc65816_bench {
+  inst cpu: wdc65816;
+  mem ram: u8[16777216];
+  wire data: u8; // the data bus: driven by the processor when it writes, by the RAM when the processor reads
+
+  comb {
+    data = cpu.rw == 1 ? ram[cpu.addr] : cpu.dout;
+    cpu.din = data;
+    cpu.clock_enable = 1;
+    cpu.irq = 0;
+    cpu.nmi = 0;
+    cpu.res = 0;
+  }
+
+  tick {
+    if cpu.rw == 0 && cpu.vda == 1 {
+      ram[cpu.addr] = cpu.dout;
+    }
+  }
+}

@@ -1,0 +1,1199 @@
+// The Western Design Center W65C816S (the 65C816), one tick per bus cycle.
+//
+// Each tick is one bus cycle. During the tick the processor drives `addr` (24 bits: the bank address that the chip
+// puts on its data pins while PHI2 is low, then the 16 address pins), `rw`, `vda`, `vpa`, `vpb` and `mlb` from its
+// bus registers, and `dout` when it writes; it reads `din` when it reads. At the end of the tick it uses what it
+// read and sets its bus registers for the next cycle. A cycle with vda = vpa = 0 is an internal operation: the
+// processor reads nothing that it uses, and the address is the one that the source below lists for that cycle.
+// An opcode fetch is the cycle with vda = vpa = 1.
+//
+// Register t counts the cycles of the current instruction's addressing sequence (t == 0 is the opcode fetch); phase
+// counts those of its operand access, once the effective address is known (below, "Operand access").
+//
+// Sources: the W65C816S data sheet (Western Design Center): the instruction set, the operation of each instruction
+// and its flags, the emulation mode, and the cycle-by-cycle bus activity of each addressing mode (its table "Op Codes,
+// Addressing Modes and Execution Times" and its notes); and the decimal arithmetic of ADC and SBC as byuu's bsnes
+// (higan) describes the 65C816's (each digit's sum is corrected as it is formed; V from the sum before the last digit's
+// correction). Where the data sheet's table leaves the address of an internal cycle or of an emulation-mode stack or
+// direct-page access open, this description gives what the SingleStepTests 65816 corpus gives.
+// Evidence: the claims in claims.json, rerun by checks/wdc65816-singlesteptests.ts: every opcode in both modes
+// against every case of the SingleStepTests 65816 corpus (bus cycles and final state).
+//
+// Not described: the ABORT input, RDY (and the WAI that it signals), and the bus enable.
+//
+// Interrupts (not judged by the corpus, which runs one instruction at a time): `nmi` is the /NMI pin low; a change
+// from 0 to 1 requests a non-maskable interrupt. `irq` is the /IRQ pin low; an interrupt is requested while it is 1
+// and I == 0. The processor polls the requests in the last cycle of each instruction; when one is pending, the next
+// opcode fetch is discarded (PC is not advanced) and the interrupt's sequence runs in place of the instruction. `res`
+// is the /RES pin low: while it is 1 the processor holds; when it returns to 0 the reset sequence runs. WAI stops the
+// processor until `irq` or `nmi` is 1 or a reset; with I == 1, an irq ends WAI without its interrupt sequence.
+
+component wdc65816 {
+  // Addressing sequences.
+  const IMP: u6 = 0;    // implied and accumulator
+  const IMM: u6 = 1;    // #
+  const DP: u6 = 2;     // d
+  const DPX: u6 = 3;    // d,X
+  const DPY: u6 = 4;    // d,Y
+  const DPI: u6 = 5;    // (d)
+  const DPIX: u6 = 6;   // (d,X)
+  const DPIY: u6 = 7;   // (d),Y
+  const DPIL: u6 = 8;   // [d]
+  const DPILY: u6 = 9;  // [d],Y
+  const ABS: u6 = 10;   // a
+  const ABX: u6 = 11;   // a,X
+  const ABY: u6 = 12;   // a,Y
+  const ABL: u6 = 13;   // al
+  const ALX: u6 = 14;   // al,X
+  const SR: u6 = 15;    // d,S
+  const SRIY: u6 = 16;  // (d,S),Y
+  const REL: u6 = 17;   // branches
+  const BRL: u6 = 18;
+  const JMP: u6 = 19;   // JMP a
+  const JML: u6 = 20;   // JML al
+  const JMPI: u6 = 21;  // JMP (a)
+  const JMPIX: u6 = 22; // JMP (a,X)
+  const JMLI: u6 = 23;  // JML [a]
+  const JSR: u6 = 24;   // JSR a
+  const JSL: u6 = 25;   // JSL al
+  const JSRIX: u6 = 26; // JSR (a,X)
+  const RTS: u6 = 27;
+  const RTL: u6 = 28;
+  const RTI: u6 = 29;
+  const BRK: u6 = 30;   // BRK and COP, and the sequences of interrupts and reset
+  const PSH: u6 = 31;   // PHA PHX PHY PHP PHB PHD PHK
+  const PUL: u6 = 32;   // PLA PLX PLY PLP PLB PLD
+  const PEA: u6 = 33;
+  const PEI: u6 = 34;
+  const PER: u6 = 35;
+  const MOV: u6 = 36;   // MVN and MVP
+  const REP: u6 = 37;   // REP and SEP
+  const XBA: u6 = 38;
+  const WAI: u6 = 39;
+  const STP: u6 = 40;
+  const WDM: u6 = 41;
+
+  // Operations.
+  const xxx: u7 = 0;
+  const LDA: u7 = 1;
+  const LDX: u7 = 2;
+  const LDY: u7 = 3;
+  const EOR: u7 = 4;
+  const AND: u7 = 5;
+  const ORA: u7 = 6;
+  const ADC: u7 = 7;
+  const SBC: u7 = 8;
+  const CMP: u7 = 9;
+  const CPX: u7 = 10;
+  const CPY: u7 = 11;
+  const BIT: u7 = 12;
+  const STA: u7 = 13;
+  const STX: u7 = 14;
+  const STY: u7 = 15;
+  const STZ: u7 = 16;
+  const ASL: u7 = 17;
+  const LSR: u7 = 18;
+  const ROL: u7 = 19;
+  const ROR: u7 = 20;
+  const INC: u7 = 21;
+  const DEC: u7 = 22;
+  const TSB: u7 = 23;
+  const TRB: u7 = 24;
+  const TAX: u7 = 25;
+  const TXA: u7 = 26;
+  const TAY: u7 = 27;
+  const TYA: u7 = 28;
+  const TSX: u7 = 29;
+  const TXS: u7 = 30;
+  const TXY: u7 = 31;
+  const TYX: u7 = 32;
+  const TCD: u7 = 33;
+  const TDC: u7 = 34;
+  const TCS: u7 = 35;
+  const TSC: u7 = 36;
+  const INX: u7 = 37;
+  const INY: u7 = 38;
+  const DEX: u7 = 39;
+  const DEY: u7 = 40;
+  const CLC: u7 = 41;
+  const SEC: u7 = 42;
+  const CLI: u7 = 43;
+  const SEI: u7 = 44;
+  const CLV: u7 = 45;
+  const CLD: u7 = 46;
+  const SED: u7 = 47;
+  const XCE: u7 = 48;
+  const NOP: u7 = 49;
+  const BPL: u7 = 50;
+  const BMI: u7 = 51;
+  const BVC: u7 = 52;
+  const BVS: u7 = 53;
+  const BCC: u7 = 54;
+  const BCS: u7 = 55;
+  const BNE: u7 = 56;
+  const BEQ: u7 = 57;
+  const BRA: u7 = 58;
+  const PHA: u7 = 59;
+  const PHX: u7 = 60;
+  const PHY: u7 = 61;
+  const PHP: u7 = 62;
+  const PHB: u7 = 63;
+  const PHD: u7 = 64;
+  const PHK: u7 = 65;
+  const PLA: u7 = 66;
+  const PLX: u7 = 67;
+  const PLY: u7 = 68;
+  const PLP: u7 = 69;
+  const PLB: u7 = 70;
+  const PLD: u7 = 71;
+  const MVN: u7 = 72;
+  const MVP: u7 = 73;
+  const REPF: u7 = 74; // REP
+  const SEPF: u7 = 75; // SEP
+  const BRKV: u7 = 76; // BRK
+  const COPV: u7 = 77; // COP
+
+  // How an operation uses its memory operand.
+  const R: u2 = 0;    // reads it
+  const W: u2 = 1;    // writes it
+  const RMW: u2 = 2;  // reads it, then writes the result
+
+  // The width of an operation's operand: that of the accumulator (M), of the index registers (X), or 8 or 16 bits.
+  const WM: u2 = 0;
+  const WX: u2 = 1;
+  const W8: u2 = 2;
+  const W16: u2 = 3;
+
+  // Operation -> kind of access, and width.
+  const KIND: u2[128] = [
+    R, R, R, R, R, R, R, R, R, R, R, R, R, W, W, W,                     // xxx .. STY
+    W, RMW, RMW, RMW, RMW, RMW, RMW, RMW, RMW, R, R, R, R, R, R, R,       // STZ .. TSX
+    R; 96,
+  ];
+  const WIDTH: u2[128] = [
+    WM, WM, WX, WX, WM, WM, WM, WM, WM, WM, WX, WX, WM, WM, WX, WX,     // xxx .. STY
+    WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM,     // STZ ..
+    WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM,
+    WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WM, WX, WX, W8, W8,     // .. PHA PHX PHY PHP PHB
+    W16, W8, WM, WX, WX, W8, W8, W16, W8, W8, W8, W8, W8, W8, W8, W8,   // PHD PHK PLA PLX PLY PLP PLB PLD ..
+    W8; 48,
+  ];
+
+  // Opcode -> addressing sequence. Rows are the high nibble of the opcode, columns the low nibble.
+  const MODE: u6[256] = [
+  //  x0     x1     x2     x3     x4     x5     x6     x7     x8     x9     xA     xB     xC     xD     xE     xF
+     BRK,   DPIX,  BRK,   SR,    DP,    DP,    DP,    DPIL,  PSH,   IMM,   IMP,   PSH,   ABS,   ABS,   ABS,   ABL,   // 0x
+     REL,   DPIY,  DPI,   SRIY,  DP,    DPX,   DPX,   DPILY, IMP,   ABY,   IMP,   IMP,   ABS,   ABX,   ABX,   ALX,   // 1x
+     JSR,   DPIX,  JSL,   SR,    DP,    DP,    DP,    DPIL,  PUL,   IMM,   IMP,   PUL,   ABS,   ABS,   ABS,   ABL,   // 2x
+     REL,   DPIY,  DPI,   SRIY,  DPX,   DPX,   DPX,   DPILY, IMP,   ABY,   IMP,   IMP,   ABX,   ABX,   ABX,   ALX,   // 3x
+     RTI,   DPIX,  WDM,   SR,    MOV,   DP,    DP,    DPIL,  PSH,   IMM,   IMP,   PSH,   JMP,   ABS,   ABS,   ABL,   // 4x
+     REL,   DPIY,  DPI,   SRIY,  MOV,   DPX,   DPX,   DPILY, IMP,   ABY,   PSH,   IMP,   JML,   ABX,   ABX,   ALX,   // 5x
+     RTS,   DPIX,  PER,   SR,    DP,    DP,    DP,    DPIL,  PUL,   IMM,   IMP,   RTL,   JMPI,  ABS,   ABS,   ABL,   // 6x
+     REL,   DPIY,  DPI,   SRIY,  DPX,   DPX,   DPX,   DPILY, IMP,   ABY,   PUL,   IMP,   JMPIX, ABX,   ABX,   ALX,   // 7x
+     REL,   DPIX,  BRL,   SR,    DP,    DP,    DP,    DPIL,  IMP,   IMM,   IMP,   PSH,   ABS,   ABS,   ABS,   ABL,   // 8x
+     REL,   DPIY,  DPI,   SRIY,  DPX,   DPX,   DPY,   DPILY, IMP,   ABY,   IMP,   IMP,   ABS,   ABX,   ABX,   ALX,   // 9x
+     IMM,   DPIX,  IMM,   SR,    DP,    DP,    DP,    DPIL,  IMP,   IMM,   IMP,   PUL,   ABS,   ABS,   ABS,   ABL,   // Ax
+     REL,   DPIY,  DPI,   SRIY,  DPX,   DPX,   DPY,   DPILY, IMP,   ABY,   IMP,   IMP,   ABX,   ABX,   ABY,   ALX,   // Bx
+     IMM,   DPIX,  REP,   SR,    DP,    DP,    DP,    DPIL,  IMP,   IMM,   IMP,   WAI,   ABS,   ABS,   ABS,   ABL,   // Cx
+     REL,   DPIY,  DPI,   SRIY,  PEI,   DPX,   DPX,   DPILY, IMP,   ABY,   PSH,   STP,   JMLI,  ABX,   ABX,   ALX,   // Dx
+     IMM,   DPIX,  REP,   SR,    DP,    DP,    DP,    DPIL,  IMP,   IMM,   IMP,   XBA,   ABS,   ABS,   ABS,   ABL,   // Ex
+     REL,   DPIY,  DPI,   SRIY,  PEA,   DPX,   DPX,   DPILY, IMP,   ABY,   PUL,   IMP,   JSRIX, ABX,   ABX,   ALX,   // Fx
+  ];
+
+  // Opcode -> operation.
+  const OP: u7[256] = [
+  //  x0    x1    x2    x3    x4    x5    x6    x7    x8    x9    xA    xB    xC    xD    xE    xF
+     BRKV, ORA,  COPV, ORA,  TSB,  ORA,  ASL,  ORA,  PHP,  ORA,  ASL,  PHD,  TSB,  ORA,  ASL,  ORA,  // 0x
+     BPL,  ORA,  ORA,  ORA,  TRB,  ORA,  ASL,  ORA,  CLC,  ORA,  INC,  TCS,  TRB,  ORA,  ASL,  ORA,  // 1x
+     xxx,  AND,  xxx,  AND,  BIT,  AND,  ROL,  AND,  PLP,  AND,  ROL,  PLD,  BIT,  AND,  ROL,  AND,  // 2x
+     BMI,  AND,  AND,  AND,  BIT,  AND,  ROL,  AND,  SEC,  AND,  DEC,  TSC,  BIT,  AND,  ROL,  AND,  // 3x
+     xxx,  EOR,  xxx,  EOR,  MVP,  EOR,  LSR,  EOR,  PHA,  EOR,  LSR,  PHK,  xxx,  EOR,  LSR,  EOR,  // 4x
+     BVC,  EOR,  EOR,  EOR,  MVN,  EOR,  LSR,  EOR,  CLI,  EOR,  PHY,  TCD,  xxx,  EOR,  LSR,  EOR,  // 5x
+     xxx,  ADC,  xxx,  ADC,  STZ,  ADC,  ROR,  ADC,  PLA,  ADC,  ROR,  xxx,  xxx,  ADC,  ROR,  ADC,  // 6x
+     BVS,  ADC,  ADC,  ADC,  STZ,  ADC,  ROR,  ADC,  SEI,  ADC,  PLY,  TDC,  xxx,  ADC,  ROR,  ADC,  // 7x
+     BRA,  STA,  xxx,  STA,  STY,  STA,  STX,  STA,  DEY,  BIT,  TXA,  PHB,  STY,  STA,  STX,  STA,  // 8x
+     BCC,  STA,  STA,  STA,  STY,  STA,  STX,  STA,  TYA,  STA,  TXS,  TXY,  STZ,  STA,  STZ,  STA,  // 9x
+     LDY,  LDA,  LDX,  LDA,  LDY,  LDA,  LDX,  LDA,  TAY,  LDA,  TAX,  PLB,  LDY,  LDA,  LDX,  LDA,  // Ax
+     BCS,  LDA,  LDA,  LDA,  LDY,  LDA,  LDX,  LDA,  CLV,  LDA,  TSX,  TYX,  LDY,  LDA,  LDX,  LDA,  // Bx
+     CPY,  CMP,  REPF, CMP,  CPY,  CMP,  DEC,  CMP,  INY,  CMP,  DEX,  xxx,  CPY,  CMP,  DEC,  CMP,  // Cx
+     BNE,  CMP,  CMP,  CMP,  xxx,  CMP,  DEC,  CMP,  CLD,  CMP,  PHX,  xxx,  xxx,  CMP,  DEC,  CMP,  // Dx
+     CPX,  SBC,  SEPF, SBC,  CPX,  SBC,  INC,  SBC,  INX,  SBC,  NOP,  xxx,  CPX,  SBC,  INC,  SBC,  // Ex
+     BEQ,  SBC,  SBC,  SBC,  xxx,  SBC,  INC,  SBC,  SED,  SBC,  PLX,  XCE,  xxx,  SBC,  INC,  SBC,  // Fx
+  ];
+
+  in din: u8;
+  out addr: u24;
+  out dout: u8;
+  out rw: u1;        // 1: read, 0: write
+  out vda: u1;       // valid data address
+  out vpa: u1;       // valid program address
+  out vpb: u1;       // vector pull: the cycle reads an interrupt vector
+  out mlb: u1;       // memory lock: the cycle belongs to a read-modify-write instruction's operand access
+  out emulation: u1; // the E pin: 1 in emulation mode
+  out mx_m: u1;      // the MX pin while PHI2 is high: the M flag (1: 8-bit accumulator and memory)
+  out mx_x: u1;      // the MX pin while PHI2 is low: the X flag (1: 8-bit index registers)
+
+  // 1: this tick is one bus cycle of the processor. 0: the processor holds every register, so that a machine whose
+  // tick is shorter than a bus cycle runs the processor at a fraction of its tick rate.
+  in clock_enable: u1;
+  in irq: u1; // the /IRQ pin is low
+  in nmi: u1; // the /NMI pin is low
+  in res: u1; // the /RES pin is low
+
+  // Programmer-visible registers.
+  reg a: u16;   // the accumulator C: A is its low byte, B its high byte
+  reg x: u16;
+  reg y: u16;
+  reg s: u16;   // the stack pointer; in emulation mode its high byte is 0x01
+  reg d: u16;   // the direct register
+  reg dbr: u8;  // the data bank register
+  reg pbr: u8;  // the program bank register
+  reg pc: u16;
+  reg p: u8;    // N V M X D I Z C; in emulation mode M and X are 1 (X is B in the status that BRK and PHP push)
+  reg e: u1;    // the emulation flag
+
+  // Bus and sequencing.
+  reg ab: u24;     // address of the current cycle
+  reg write: u1;   // 1 when the current cycle writes
+  reg dor: u8;     // data written by the current cycle
+  reg da: u1;      // VDA of the current cycle
+  reg pa: u1;      // VPA of the current cycle
+  reg vector: u1;  // VPB of the current cycle
+  reg lock: u1;    // MLB of the current cycle
+  reg ir: u8;      // the opcode being executed
+  reg t: u4;       // cycle of the addressing sequence; 0 reads the opcode
+  reg phase: u3;   // 0: addressing; otherwise the step of the operand access (see "Operand access")
+  reg ea: u24;     // effective address
+  reg wrap: u1;    // 1: the operand's second byte is in bank 0 after the first (direct page and stack), wrapping there
+  reg aa: u16;     // address latch: an operand's address or a pointer
+  reg off: u16;    // the direct page or stack offset of a pointer
+  reg bank: u8;    // a bank byte read from an operand
+  reg data: u16;   // data latch
+  reg halted: u1;  // STP stopped the processor
+  reg waiting: u1; // WAI stopped the processor
+
+  // Interrupts.
+  reg nmi_seen: u1;    // nmi as sampled in the previous cycle
+  reg nmi_pending: u1; // nmi changed from 0 to 1, and no interrupt sequence has yet taken it
+  reg take: u1;        // the next opcode fetch begins an interrupt sequence instead of an instruction
+  reg forced: u1;      // the BRK sequence being run was forced by an interrupt or a reset, not read as an opcode
+  reg resetting: u1;   // the BRK sequence being run is a reset: its stack cycles read instead of writing
+  reg vec: u16;        // the vector of the BRK sequence being run
+
+  comb {
+    addr = ab;
+    dout = dor;
+    rw = !write;
+    vda = da;
+    vpa = pa;
+    vpb = vector;
+    mlb = lock;
+    emulation = e;
+    mx_m = p[5];
+    mx_x = p[4];
+  }
+
+  // ----- widths and flags -----
+
+  fn wide(op: u7) -> u1 {
+    match WIDTH[op] {
+      WM => { return !p[5]; }
+      WX => { return !p[4]; }
+      W8 => { return 0; }
+      _ => { return 1; }
+    }
+  }
+
+  proc nz(value: u16, w16: u1) {
+    if w16 == 1 {
+      p[7] = value[15];
+      p[1] = value == 0;
+    } else {
+      p[7] = value[7];
+      p[1] = value[7:0] == 0;
+    }
+  }
+
+  // P = v, with M and X held at 1 in emulation mode; an 8-bit index clears the high bytes of X and Y.
+  proc set_p(v: u8) {
+    p = v;
+    if e == 1 {
+      p[5] = 1;
+      p[4] = 1;
+    }
+    if p[4] == 1 {
+      x[15:8] = 0;
+      y[15:8] = 0;
+    }
+  }
+
+  proc set_a(v: u16, w16: u1) {
+    if w16 == 1 {
+      a = v;
+    } else {
+      a[7:0] = v[7:0];
+    }
+  }
+
+  // X or Y as an index register of the current width.
+  fn index_value(v: u16) -> u16 {
+    return p[4] == 1 ? zext(v[7:0], 16) : v;
+  }
+
+  // ----- addresses -----
+
+  fn prog(at: u16) -> u24 {
+    return cat(pbr, at);
+  }
+
+  fn stack() -> u24 {
+    return cat(8'h00, s);
+  }
+
+  // A direct page address: D + offset in bank 0. In emulation mode with DL == 0, for the addressing modes of the
+  // 6502 and 65C02, the offset's low byte selects the address within the page DH.
+  fn direct(offset: u16) -> u24 {
+    if e == 1 && d[7:0] == 0 && MODE[ir] != PEI && MODE[ir] != DPIL && MODE[ir] != DPILY {
+      return cat(8'h00, d[15:8], offset[7:0]);
+    }
+    return cat(8'h00, d + offset);
+  }
+
+  fn next(at: u24) -> u24 {
+    return wrap == 1 ? cat(at[23:16], at[15:0] + 1) : at + 1;
+  }
+
+  // In emulation mode the instructions of the 6502 move the stack pointer within page 1; those that the 65C816 adds
+  // move it as 16 bits, and the high byte returns to 0x01 when the instruction ends (fetch).
+  fn page_stack() -> u1 {
+    match OP[ir] {
+      PHD | PLD | PLB => { return 0; }
+      _ => {
+        match MODE[ir] {
+          JSL | RTL | PEA | PEI | PER | JSRIX => { return 0; }
+          _ => { return e; }
+        }
+      }
+    }
+  }
+
+  proc s_inc() {
+    s = page_stack() == 1 ? cat(8'h01, s[7:0] + 1) : s + 1;
+  }
+
+  proc s_dec() {
+    s = page_stack() == 1 ? cat(8'h01, s[7:0] - 1) : s - 1;
+  }
+
+  // ----- bus cycles: each sets the bus registers for the next cycle and moves t on -----
+
+  proc bus(at: u24, w: u1, value: u8, valid_data: u1, valid_program: u1) {
+    ab = at;
+    write = w;
+    dor = value;
+    da = valid_data;
+    pa = valid_program;
+    vector = 0;
+    lock = 0;
+    t = t + 1;
+  }
+
+  proc read_program() {
+    bus(prog(pc), 0, 0, 0, 1);
+  }
+
+  proc read_data(at: u24) {
+    bus(at, 0, 0, 1, 0);
+  }
+
+  proc write_data(at: u24, value: u8) {
+    bus(at, 1, value, 1, 0);
+  }
+
+  proc internal(at: u24) {
+    bus(at, 0, 0, 0, 0);
+  }
+
+  // The next cycle pushes `value` (or, in a reset, reads the stack address).
+  proc push(value: u8) {
+    if resetting == 1 {
+      read_data(stack());
+    } else {
+      write_data(stack(), value);
+    }
+    s_dec();
+  }
+
+  // The next cycle reads the next opcode.
+  proc fetch() {
+    ab = prog(pc);
+    write = 0;
+    da = 1;
+    pa = 1;
+    vector = 0;
+    lock = 0;
+    t = 0;
+    phase = 0;
+    if e == 1 {
+      s[15:8] = 0x01;
+    }
+    // The requests polled in an instruction's last cycle decide whether an interrupt sequence follows.
+    take = nmi_pending | (irq & !p[2]);
+  }
+
+  // ----- operations -----
+
+  // ADC and SBC (SBC adds the operand's complement). In decimal mode each digit's sum is corrected as it is formed;
+  // V is taken from the sum before the last digit's correction. Sums are held in 24 bits, bit 23 being their sign.
+  proc add(v: u16, subtract: u1, w16: u1) {
+    let operand: u16 = subtract == 1 ? ~v : v;
+    let digits: u3 = w16 == 1 ? 4 : 2;
+    var result: u24 = 0;
+    var carry: u1 = p[0];
+    if p[3] == 0 {
+      if w16 == 1 {
+        result = zext(a, 24) + zext(operand, 24) + zext(p[0], 24);
+      } else {
+        result = zext(a[7:0], 24) + zext(operand[7:0], 24) + zext(p[0], 24);
+      }
+    } else {
+      for k: u3 in 0..4 {
+        if k < digits {
+          let shift: u24 = zext(k, 24) * 4;
+          let mask: u24 = 24'hF << shift;
+          let below: u24 = (24'h1 << shift) - 1;
+          result = (zext(a, 24) & mask) + (zext(operand, 24) & mask) + (zext(carry, 24) << shift) + (result & below);
+          if k + 1 < digits {
+            if subtract == 0 {
+              if !result[23] && result > (24'h9 << shift) + below {
+                result = result + (24'h6 << shift);
+              }
+            } else {
+              if result[23] || result <= (24'hF << shift) + below {
+                result = result - (24'h6 << shift);
+              }
+            }
+            carry = !result[23] && result > (24'hF << shift) + below;
+          }
+        }
+      }
+    }
+    let top: u24 = w16 == 1 ? 24'h8000 : 24'h80;
+    let wa: u24 = w16 == 1 ? zext(a, 24) : zext(a[7:0], 24);
+    let wv: u24 = w16 == 1 ? zext(operand, 24) : zext(operand[7:0], 24);
+    p[6] = (~(wa ^ wv) & (wa ^ result) & top) != 0;
+    let limit: u24 = w16 == 1 ? 24'hFFFF : 24'hFF;
+    let last: u24 = w16 == 1 ? 24'h9FFF : 24'h9F;
+    if p[3] == 1 {
+      if subtract == 0 {
+        if !result[23] && result > last {
+          result = result + (w16 == 1 ? 24'h6000 : 24'h60);
+        }
+      } else {
+        if result[23] || result <= limit {
+          result = result - (w16 == 1 ? 24'h6000 : 24'h60);
+        }
+      }
+    }
+    p[0] = !result[23] && result > limit;
+    set_a(result[15:0], w16);
+    nz(result[15:0], w16);
+  }
+
+  proc compare(r: u16, v: u16, w16: u1) {
+    if w16 == 1 {
+      p[0] = r >= v;
+    } else {
+      p[0] = r[7:0] >= v[7:0];
+    }
+    nz(r - v, w16);
+  }
+
+  proc read_op(op: u7, v: u16) {
+    let w16: u1 = wide(op);
+    match op {
+      LDA => { set_a(v, w16); nz(v, w16); }
+      LDX => { x = w16 == 1 ? v : zext(v[7:0], 16); nz(v, w16); }
+      LDY => { y = w16 == 1 ? v : zext(v[7:0], 16); nz(v, w16); }
+      EOR => { set_a(a ^ v, w16); nz(a, w16); }
+      AND => { set_a(a & v, w16); nz(a, w16); }
+      ORA => { set_a(a | v, w16); nz(a, w16); }
+      ADC => { add(v, 0, w16); }
+      SBC => { add(v, 1, w16); }
+      CMP => { compare(a, v, w16); }
+      CPX => { compare(x, v, w16); }
+      CPY => { compare(y, v, w16); }
+      BIT => {
+        // BIT # changes only Z.
+        p[1] = w16 == 1 ? (a & v) == 0 : (a[7:0] & v[7:0]) == 0;
+        if MODE[ir] != IMM {
+          p[7] = w16 == 1 ? v[15] : v[7];
+          p[6] = w16 == 1 ? v[14] : v[6];
+        }
+      }
+      _ => { }
+    }
+  }
+
+  fn store_value(op: u7) -> u16 {
+    match op {
+      STA => { return a; }
+      STX => { return x; }
+      STY => { return y; }
+      _ => { return 0; } // STZ
+    }
+  }
+
+  // A read-modify-write operation on data, which it replaces with the result; sets the flags.
+  proc modify(op: u7, w16: u1) {
+    let carry_in: u1 = p[0];
+    let top: u1 = w16 == 1 ? data[15] : data[7];
+    let same_z: u1 = w16 == 1 ? (a & data) == 0 : (a[7:0] & data[7:0]) == 0;
+    var r: u16 = data;
+    match op {
+      ASL => { p[0] = top; r = data << 1; }
+      LSR => { p[0] = data[0]; r = data >> 1; if w16 == 0 { r[7] = 0; } }
+      ROL => { p[0] = top; r = cat(data[14:0], carry_in); }
+      ROR => { p[0] = data[0]; r = data >> 1; if w16 == 1 { r[15] = carry_in; } else { r[7] = carry_in; } }
+      INC => { r = data + 1; }
+      DEC => { r = data - 1; }
+      TSB => { p[1] = same_z; r = data | a; }
+      _ => { p[1] = same_z; r = data & ~a; } // TRB
+    }
+    if op != TSB && op != TRB {
+      nz(r, w16);
+    }
+    data = r;
+  }
+
+  proc implied(op: u7) {
+    let mw: u1 = !p[5];
+    let xw: u1 = !p[4];
+    match op {
+      TAX => { x = xw == 1 ? a : zext(a[7:0], 16); nz(x, xw); }
+      TAY => { y = xw == 1 ? a : zext(a[7:0], 16); nz(y, xw); }
+      TXA => { set_a(x, mw); nz(a, mw); }
+      TYA => { set_a(y, mw); nz(a, mw); }
+      TSX => { x = xw == 1 ? s : zext(s[7:0], 16); nz(x, xw); }
+      TXS => { s = e == 1 ? cat(8'h01, x[7:0]) : x; }
+      TXY => { y = x; nz(y, xw); }
+      TYX => { x = y; nz(x, xw); }
+      TCD => { d = a; nz(d, 1); }
+      TDC => { a = d; nz(a, 1); }
+      TCS => { s = e == 1 ? cat(8'h01, a[7:0]) : a; }
+      TSC => { a = s; nz(a, 1); }
+      INX => { x = index_value(x + 1); nz(x, xw); }
+      INY => { y = index_value(y + 1); nz(y, xw); }
+      DEX => { x = index_value(x - 1); nz(x, xw); }
+      DEY => { y = index_value(y - 1); nz(y, xw); }
+      CLC => { p[0] = 0; }
+      SEC => { p[0] = 1; }
+      CLI => { p[2] = 0; }
+      SEI => { p[2] = 1; }
+      CLV => { p[6] = 0; }
+      CLD => { p[3] = 0; }
+      SED => { p[3] = 1; }
+      XCE => {
+        let was: u1 = e;
+        e = p[0];
+        p[0] = was;
+        if e == 1 {
+          s[15:8] = 0x01;
+        }
+        set_p(e == 1 ? p | 0x30 : p);
+      }
+      ASL | LSR | ROL | ROR | INC | DEC => { data = a; modify(op, mw); set_a(data, mw); }
+      _ => { }
+    }
+  }
+
+  fn taken(op: u7) -> u1 {
+    match op {
+      BPL => { return p[7] == 0; }
+      BMI => { return p[7] == 1; }
+      BVC => { return p[6] == 0; }
+      BVS => { return p[6] == 1; }
+      BCC => { return p[0] == 0; }
+      BCS => { return p[0] == 1; }
+      BNE => { return p[1] == 0; }
+      BEQ => { return p[1] == 1; }
+      _ => { return 1; } // BRA
+    }
+  }
+
+  fn push_value(op: u7) -> u16 {
+    match op {
+      PHA => { return a; }
+      PHX => { return x; }
+      PHY => { return y; }
+      PHP => { return zext(p, 16); }
+      PHB => { return zext(dbr, 16); }
+      PHD => { return d; }
+      _ => { return zext(pbr, 16); } // PHK
+    }
+  }
+
+  proc pull(op: u7, v: u16) {
+    let w16: u1 = wide(op);
+    match op {
+      PLA => { set_a(v, w16); nz(v, w16); }
+      PLX => { x = index_value(v); nz(v, w16); }
+      PLY => { y = index_value(v); nz(v, w16); }
+      PLP => { set_p(v[7:0]); }
+      PLB => { dbr = v[7:0]; nz(v, 0); }
+      _ => { d = v; nz(v, 1); } // PLD
+    }
+  }
+
+  // ----- operand access -----
+  //
+  // phase 1: the operand's first byte was read; 2: its second byte was read; 3: a read-modify-write's internal cycle
+  // (in emulation mode, the write of the unchanged byte) is done; 4: a read-modify-write wrote its result's second
+  // byte; 5: the last byte of a write or a read-modify-write was written; 6: a write wrote its first byte.
+
+  proc begin_access() {
+    let op: u7 = OP[ir];
+    match KIND[op] {
+      W => {
+        data = store_value(op);
+        write_data(ea, data[7:0]);
+        phase = 6;
+      }
+      _ => {
+        read_data(ea);
+        lock = KIND[op] == RMW;
+        phase = 1;
+      }
+    }
+  }
+
+  // The operand has been read.
+  proc operand_read(op: u7) {
+    if KIND[op] == R {
+      read_op(op, data);
+      fetch();
+    } else if e == 1 {
+      bus(ab, 1, data[7:0], 0, 0);
+      lock = 1;
+      phase = 3;
+    } else {
+      internal(ab);
+      lock = 1;
+      phase = 3;
+    }
+  }
+
+  proc access() {
+    let op: u7 = OP[ir];
+    let w16: u1 = wide(op);
+    match phase {
+      1 => {
+        data[7:0] = din;
+        if w16 == 1 {
+          read_data(next(ea));
+          lock = KIND[op] == RMW;
+          phase = 2;
+        } else {
+          data[15:8] = 0;
+          operand_read(op);
+        }
+      }
+      2 => { data[15:8] = din; operand_read(op); }
+      3 => {
+        modify(op, w16);
+        if w16 == 1 {
+          write_data(next(ea), data[15:8]);
+          phase = 4;
+        } else {
+          write_data(ea, data[7:0]);
+          phase = 5;
+        }
+        lock = 1;
+      }
+      4 => { write_data(ea, data[7:0]); lock = 1; phase = 5; }
+      6 => {
+        if w16 == 1 {
+          write_data(next(ea), data[15:8]);
+          phase = 5;
+        } else {
+          fetch();
+        }
+      }
+      _ => { fetch(); }
+    }
+  }
+
+  // ----- addressing -----
+
+  // The effective address base + index in the data bank, for a,X a,Y and (d),Y: a write, a read-modify-write, a
+  // 16-bit index, or an index that carries out of the low byte first takes an internal cycle at the address with the
+  // original high byte.
+  proc indexed(base: u16, index: u16) {
+    let lo: u9 = zext(base[7:0], 9) + zext(index[7:0], 9);
+    ea = cat(dbr, base) + zext(index, 24);
+    wrap = 0;
+    if lo[8] == 1 || p[4] == 0 || KIND[OP[ir]] != R {
+      internal(cat(dbr, base[15:8], lo[7:0]));
+    } else {
+      begin_access();
+    }
+  }
+
+  // The modes that begin with a direct page offset (d, d,X, d,Y, (d), (d,X), (d),Y, [d], [d],Y and PEI), from the
+  // cycle after the offset, or after the internal cycle that a direct register with DL != 0 adds.
+  proc after_offset() {
+    match MODE[ir] {
+      DP => { ea = direct(off); wrap = 1; begin_access(); }
+      DPX | DPY | DPIX => { internal(prog(pc - 1)); t = 3; }
+      _ => { read_data(direct(off)); t = 4; } // (d), (d),Y, [d], [d],Y, PEI: the pointer's low byte
+    }
+  }
+
+  proc addressing() {
+    let op: u7 = OP[ir];
+    match MODE[ir] {
+      IMP => { implied(op); fetch(); }
+      IMM => {
+        match t {
+          1 => {
+            data = zext(din, 16);
+            pc = pc + 1;
+            if wide(op) == 1 { read_program(); } else { read_op(op, data); fetch(); }
+          }
+          _ => { data[15:8] = din; pc = pc + 1; read_op(op, data); fetch(); }
+        }
+      }
+      DP | DPX | DPY | DPI | DPIX | DPIY | DPIL | DPILY | PEI => {
+        match t {
+          1 => {
+            off = zext(din, 16);
+            pc = pc + 1;
+            if d[7:0] != 0 { internal(prog(pc - 1)); } else { after_offset(); }
+          }
+          2 => { after_offset(); }
+          3 => {
+            // d,X and d,Y address the operand; (d,X) reads the pointer's low byte.
+            match MODE[ir] {
+              DPX => { ea = direct(off + x); wrap = 1; begin_access(); }
+              DPY => { ea = direct(off + y); wrap = 1; begin_access(); }
+              _ => { off = off + x; read_data(direct(off)); t = 4; }
+            }
+          }
+          4 => { aa[7:0] = din; read_data(direct(off + 1)); }
+          5 => {
+            aa[15:8] = din;
+            match MODE[ir] {
+              DPI | DPIX => { ea = cat(dbr, aa); wrap = 0; begin_access(); }
+              DPIY => { indexed(aa, y); t = 7; }
+              PEI => { push(aa[15:8]); t = 8; }
+              _ => { read_data(direct(off + 2)); } // [d] and [d],Y: the pointer's bank byte
+            }
+          }
+          6 => {
+            ea = cat(din, aa) + (MODE[ir] == DPILY ? zext(y, 24) : 0);
+            wrap = 0;
+            begin_access();
+          }
+          7 => { begin_access(); }
+          8 => { push(aa[7:0]); }
+          _ => { fetch(); } // PEI
+        }
+      }
+      ABS | ABX | ABY => {
+        match t {
+          1 => { aa[7:0] = din; pc = pc + 1; read_program(); }
+          2 => {
+            aa[15:8] = din;
+            pc = pc + 1;
+            match MODE[ir] {
+              ABS => { ea = cat(dbr, aa); wrap = 0; begin_access(); }
+              ABX => { indexed(aa, x); }
+              _ => { indexed(aa, y); }
+            }
+          }
+          _ => { begin_access(); }
+        }
+      }
+      ABL | ALX => {
+        match t {
+          1 => { aa[7:0] = din; pc = pc + 1; read_program(); }
+          2 => { aa[15:8] = din; pc = pc + 1; read_program(); }
+          _ => {
+            pc = pc + 1;
+            ea = cat(din, aa) + (MODE[ir] == ALX ? zext(x, 24) : 0);
+            wrap = 0;
+            begin_access();
+          }
+        }
+      }
+      SR | SRIY => {
+        match t {
+          1 => { off = zext(din, 16); pc = pc + 1; internal(prog(pc - 1)); }
+          2 => {
+            if MODE[ir] == SR {
+              ea = cat(8'h00, s + off);
+              wrap = 1;
+              begin_access();
+            } else {
+              read_data(cat(8'h00, s + off));
+            }
+          }
+          3 => { aa[7:0] = din; read_data(cat(8'h00, s + off + 1)); }
+          4 => { aa[15:8] = din; internal(cat(8'h00, s + off + 1)); }
+          _ => { ea = cat(dbr, aa) + zext(y, 24); wrap = 0; begin_access(); }
+        }
+      }
+      REL => {
+        match t {
+          1 => {
+            data = sext(din, 16);
+            pc = pc + 1;
+            if taken(op) == 1 { internal(prog(pc - 1)); } else { fetch(); }
+          }
+          2 => {
+            let target: u16 = pc + data;
+            if e == 1 && target[15:8] != pc[15:8] {
+              internal(prog(pc - 1));
+              pc = target;
+            } else {
+              pc = target;
+              fetch();
+            }
+          }
+          _ => { fetch(); }
+        }
+      }
+      BRL => {
+        match t {
+          1 => { data[7:0] = din; pc = pc + 1; read_program(); }
+          2 => { data[15:8] = din; pc = pc + 1; internal(prog(pc - 1)); }
+          _ => { pc = pc + data; fetch(); }
+        }
+      }
+      JMP => {
+        match t {
+          1 => { aa[7:0] = din; pc = pc + 1; read_program(); }
+          _ => { pc = cat(din, aa[7:0]); fetch(); }
+        }
+      }
+      JML => {
+        match t {
+          1 => { aa[7:0] = din; pc = pc + 1; read_program(); }
+          2 => { aa[15:8] = din; pc = pc + 1; read_program(); }
+          _ => { pbr = din; pc = aa; fetch(); }
+        }
+      }
+      JMPI | JMLI => {
+        match t {
+          1 => { aa[7:0] = din; pc = pc + 1; read_program(); }
+          2 => { aa[15:8] = din; pc = pc + 1; read_data(cat(8'h00, aa)); }
+          3 => { data[7:0] = din; read_data(cat(8'h00, aa + 1)); }
+          4 => {
+            if MODE[ir] == JMPI {
+              pc = cat(din, data[7:0]);
+              fetch();
+            } else {
+              data[15:8] = din;
+              read_data(cat(8'h00, aa + 2));
+            }
+          }
+          _ => { pbr = din; pc = data; fetch(); }
+        }
+      }
+      JMPIX => {
+        match t {
+          1 => { aa[7:0] = din; pc = pc + 1; read_program(); }
+          2 => { aa[15:8] = din; internal(prog(pc)); }
+          3 => { read_program_at(aa + x); }
+          4 => { data[7:0] = din; read_program_at(aa + x + 1); }
+          _ => { pc = cat(din, data[7:0]); fetch(); }
+        }
+      }
+      JSR => {
+        match t {
+          1 => { aa[7:0] = din; pc = pc + 1; read_program(); }
+          2 => { aa[15:8] = din; internal(prog(pc)); }
+          3 => { push(pc[15:8]); }
+          4 => { push(pc[7:0]); }
+          _ => { pc = aa; fetch(); }
+        }
+      }
+      JSL => {
+        match t {
+          1 => { aa[7:0] = din; pc = pc + 1; read_program(); }
+          2 => { aa[15:8] = din; pc = pc + 1; push(pbr); }
+          3 => { internal(ab); }
+          4 => { read_program(); }
+          5 => { bank = din; push(pc[15:8]); }
+          6 => { push(pc[7:0]); }
+          _ => { pbr = bank; pc = aa; fetch(); }
+        }
+      }
+      JSRIX => {
+        match t {
+          1 => { aa[7:0] = din; pc = pc + 1; push(pc[15:8]); }
+          2 => { push(pc[7:0]); }
+          3 => { read_program(); }
+          4 => { aa[15:8] = din; internal(prog(pc)); }
+          5 => { read_program_at(aa + x); }
+          6 => { data[7:0] = din; read_program_at(aa + x + 1); }
+          _ => { pc = cat(din, data[7:0]); fetch(); }
+        }
+      }
+      RTS | RTL => {
+        match t {
+          1 => { internal(prog(pc)); }
+          2 => { s_inc(); read_data(stack()); }
+          3 => { data[7:0] = din; s_inc(); read_data(stack()); }
+          4 => {
+            data[15:8] = din;
+            if MODE[ir] == RTS {
+              internal(stack());
+            } else {
+              s_inc();
+              read_data(stack());
+            }
+          }
+          _ => {
+            if MODE[ir] == RTL {
+              pbr = din;
+            }
+            pc = data + 1;
+            fetch();
+          }
+        }
+      }
+      RTI => {
+        match t {
+          1 => { internal(prog(pc)); }
+          2 => { s_inc(); read_data(stack()); }
+          3 => { bank = din; s_inc(); read_data(stack()); }
+          4 => { data[7:0] = din; s_inc(); read_data(stack()); }
+          5 => {
+            pc = cat(din, data[7:0]);
+            if e == 0 {
+              s_inc();
+              read_data(stack());
+            } else {
+              set_p(bank);
+              fetch();
+            }
+          }
+          _ => { pbr = din; set_p(bank); fetch(); }
+        }
+      }
+      BRK => {
+        // BRK and COP; also the sequence of an interrupt or a reset (forced == 1), which leaves pc unchanged, pushes
+        // P with B == 0 in emulation mode, and, for a reset, reads the stack addresses instead of writing them.
+        match t {
+          1 => {
+            if forced == 0 {
+              pc = pc + 1;
+            }
+            if e == 0 { push(pbr); } else { push(pc[15:8]); t = 3; }
+          }
+          2 => { push(pc[15:8]); }
+          3 => { push(pc[7:0]); }
+          4 => {
+            let pushed: u8 = e == 1 && forced == 1 ? p & 0xEF : p;
+            push(pushed);
+            vec = vector_of(op);
+            if forced == 1 && resetting == 0 && nmi_pending == 1 {
+              nmi_pending = 0;
+            }
+          }
+          5 => {
+            p[2] = 1;
+            p[3] = 0;
+            read_data(cat(8'h00, vec));
+            vector = 1;
+          }
+          6 => { data[7:0] = din; read_data(cat(8'h00, vec + 1)); vector = 1; }
+          _ => { pbr = 0; pc = cat(din, data[7:0]); forced = 0; resetting = 0; fetch(); }
+        }
+      }
+      PSH => {
+        match t {
+          1 => {
+            data = push_value(op);
+            if wide(op) == 1 { push(data[15:8]); } else { push(data[7:0]); t = 3; }
+          }
+          2 => { push(data[7:0]); }
+          _ => { fetch(); }
+        }
+      }
+      PUL => {
+        match t {
+          1 => { internal(prog(pc)); }
+          2 => { s_inc(); read_data(stack()); }
+          3 => {
+            data = zext(din, 16);
+            if wide(op) == 1 { s_inc(); read_data(stack()); } else { pull(op, data); fetch(); }
+          }
+          _ => { data[15:8] = din; pull(op, data); fetch(); }
+        }
+      }
+      PEA => {
+        match t {
+          1 => { aa[7:0] = din; pc = pc + 1; read_program(); }
+          2 => { aa[15:8] = din; pc = pc + 1; push(aa[15:8]); }
+          3 => { push(aa[7:0]); }
+          _ => { fetch(); }
+        }
+      }
+      PER => {
+        match t {
+          1 => { aa[7:0] = din; pc = pc + 1; read_program(); }
+          2 => { aa[15:8] = din; pc = pc + 1; internal(prog(pc - 1)); }
+          3 => { data = pc + aa; push(data[15:8]); }
+          4 => { push(data[7:0]); }
+          _ => { fetch(); }
+        }
+      }
+      MOV => {
+        // One byte of the block per run of the instruction; the instruction runs again (PC goes back to its opcode)
+        // until C, counting down, passes 0.
+        match t {
+          1 => { dbr = din; pc = pc + 1; read_program(); }
+          2 => { bank = din; pc = pc + 1; read_data(cat(bank, x)); }
+          3 => { data[7:0] = din; write_data(cat(dbr, y), din); }
+          4 => { internal(cat(dbr, y)); }
+          5 => { internal(cat(dbr, y)); }
+          _ => {
+            if op == MVN {
+              x = index_value(x + 1);
+              y = index_value(y + 1);
+            } else {
+              x = index_value(x - 1);
+              y = index_value(y - 1);
+            }
+            a = a - 1;
+            if a != 0xFFFF {
+              pc = pc - 3;
+            }
+            fetch();
+          }
+        }
+      }
+      REP => {
+        match t {
+          1 => { data[7:0] = din; internal(prog(pc)); pc = pc + 1; }
+          _ => { set_p(op == REPF ? p & ~data[7:0] : p | data[7:0]); fetch(); }
+        }
+      }
+      XBA => {
+        match t {
+          1 => { internal(prog(pc)); }
+          _ => { a = cat(a[7:0], a[15:8]); nz(a, 0); fetch(); }
+        }
+      }
+      WAI | STP => {
+        match t {
+          1 => { internal(prog(pc)); }
+          _ => {
+            if MODE[ir] == WAI { waiting = 1; } else { halted = 1; }
+            fetch();
+          }
+        }
+      }
+      _ => { pc = pc + 1; fetch(); } // WDM: its operand byte is read as an internal cycle
+    }
+  }
+
+  proc read_program_at(at: u16) {
+    bus(prog(at), 0, 0, 1, 0);
+  }
+
+  fn vector_of(op: u7) -> u16 {
+    if resetting == 1 {
+      return 0xFFFC;
+    }
+    if forced == 1 {
+      if nmi_pending == 1 {
+        return e == 1 ? 0xFFFA : 0xFFEA;
+      }
+      return e == 1 ? 0xFFFE : 0xFFEE;
+    }
+    if op == COPV {
+      return e == 1 ? 0xFFF4 : 0xFFE4;
+    }
+    return e == 1 ? 0xFFFE : 0xFFE6;
+  }
+
+  // The first cycle after the opcode fetch.
+  proc begin(op_byte: u8) {
+    ir = op_byte;
+    t = 0;
+    match MODE[ir] {
+      IMP | XBA | WAI | STP | PSH | PUL | RTS | RTL | RTI | WDM => { internal(prog(pc)); }
+      _ => { read_program(); }
+    }
+  }
+
+  // One bus cycle.
+  proc cycle() {
+    if res == 1 {
+      // Held in reset; when res returns to 0 the next cycle begins the reset sequence.
+      e = 1;
+      p = p | 0x34;
+      p[3] = 0;
+      x[15:8] = 0;
+      y[15:8] = 0;
+      s[15:8] = 0x01;
+      d = 0;
+      dbr = 0;
+      pbr = 0;
+      halted = 0;
+      waiting = 0;
+      take = 1;
+      resetting = 1;
+      ab = prog(pc);
+      write = 0;
+      da = 0;
+      pa = 0;
+      vector = 0;
+      lock = 0;
+      t = 0;
+      phase = 0;
+      return;
+    }
+    if halted == 1 {
+      return;
+    }
+    if waiting == 1 {
+      if irq == 0 && nmi_pending == 0 {
+        return;
+      }
+      waiting = 0;
+      take = nmi_pending | !p[2];
+    }
+    if t == 0 && phase == 0 {
+      if take == 1 {
+        // The opcode read is discarded and BRK's sequence runs in its place.
+        forced = 1;
+        take = 0;
+        ir = 0x00;
+        t = 0;
+        internal(prog(pc));
+      } else {
+        pc = pc + 1;
+        begin(din);
+      }
+    } else if phase == 0 {
+      addressing();
+    } else {
+      access();
+    }
+  }
+
+  tick {
+    if clock_enable == 0 {
+      return;
+    }
+    cycle();
+    if nmi == 1 && nmi_seen == 0 {
+      nmi_pending = 1;
+    }
+    nmi_seen = nmi;
+  }
+}

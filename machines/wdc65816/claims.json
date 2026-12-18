@@ -1,0 +1,51 @@
+{
+  "machine": "wdc65816",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-opcode-matches-singlesteptests",
+      "subject": "wdc65816",
+      "statement": "On the compiled tier (src/compile.ts), every one of the 256 opcodes, in emulation mode and in native mode, matches every case of SingleStepTests 65816 (v1), 5 080 400 cases in all: the address, data where the corpus gives it, and VDA, VPA, VPB, R/W, E, M, X and MLB of every bus cycle, and the final registers and RAM. In emulation mode a case starts with the stack pointer's high byte at 0x01, where the processor holds it (checks/wdc65816-singlesteptests.ts). Not judged: interrupts, reset, and the cycles after WAI and STP stop the processor. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 65816",
+        "url": "https://github.com/SingleStepTests/65816",
+        "revision": "307c63f5673c8c6b861c52f71ddb89212a227480",
+        "licence": "MIT",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/SingleStepTests/65816/blob/307c63f5673c8c6b861c52f71ddb89212a227480/README.md"
+        }
+      },
+      "check": "wdc65816-singlesteptests",
+      "expect": {
+        "unit": "opcode and mode",
+        "total": 512,
+        "passing": 512
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "wdc65816_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), wdc65816_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that wdc65816_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs wdc65816_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "wdc65816-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

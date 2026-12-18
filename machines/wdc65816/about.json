@@ -1,0 +1,23 @@
+{
+  "machine": "wdc65816",
+  "name": "WDC 65C816 processor",
+  "summary": "A 16-bit processor of 1985 that also runs 6502 code in its emulation mode, with a 24-bit address. UGM describes it bus cycle by bus cycle.",
+  "partOf": [
+    "Super Nintendo Entertainment System (inside its 5A22 chip)",
+    "Apple IIGS"
+  ],
+  "parts": {
+    "wdc65816": {
+      "name": "65C816 processor",
+      "about": "Runs 65C816 machine code, one bus cycle at a time, in native or emulation mode."
+    },
+    "wdc65816_bench": {
+      "name": "65C816 test bench",
+      "about": "The processor with 16 MiB of memory, for running its tests.",
+      "members": {
+        "cpu": "Processor",
+        "ram": "Memory"
+      }
+    }
+  }
+}
