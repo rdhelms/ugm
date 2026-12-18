@@ -1146,8 +1146,11 @@ describe('changing a console game in the browser', () => {
   test('an NES game\'s CHR-ROM, placed by its header, is a sheet of tile pictures that a mod repaints', async () => {
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await openApp(context, '?machine=nes');
-    await page.locator('#needs input[type="file"]').setInputFiles({ name: 'picture.nes', mimeType: 'application/octet-stream', buffer: Buffer.from(nrom(picture())) });
-    await page.waitForSelector('#needs[hidden]', { state: 'attached' });
+    // The cartridge is given through the NES's setup "A cartridge" (machines/nes/setups.json).
+    await page.setInputFiles('input[data-setup-given]', { name: 'picture.nes', mimeType: 'application/octet-stream', buffer: Buffer.from(nrom(picture())) });
+    await page.waitForSelector('#setup li[data-given="cartridge"][data-kept="true"]');
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#setup-start');
     await ready(page);
     await page.click('#lens-panel summary');
     await page.selectOption('#lens', 'CHR-ROM tiles');
