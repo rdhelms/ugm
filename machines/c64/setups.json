@@ -1,0 +1,80 @@
+{
+  "machine": "c64",
+  "files": {
+    "open_roms_kernal": {
+      "name": "kernal_generic.rom",
+      "about": "The KERNAL of Open ROMs, its generic build: a free KERNAL for the Commodore 64 made by the Open ROMs team (MEGA65 project), under the GNU Lesser General Public License, version 3 or any later version",
+      "from": "https://github.com/MEGA65/open-roms/tree/ad178dbe4d48cd6a317737a8e0e7e662f7e33d32/bin",
+      "bytes": 8192,
+      "sha256": "88e86ed3d0c710edab8f90ad146faa8de1ead11f43494b176c7b54724ca721c6"
+    },
+    "open_roms_basic": {
+      "name": "basic_generic.rom",
+      "about": "The BASIC of Open ROMs, its generic build: a free BASIC for the Commodore 64 made by the Open ROMs team (MEGA65 project), under the GNU Lesser General Public License, version 3 or any later version",
+      "from": "https://github.com/MEGA65/open-roms/tree/ad178dbe4d48cd6a317737a8e0e7e662f7e33d32/bin",
+      "bytes": 8192,
+      "sha256": "54a1464b4b27c9dc61bbd62a818fdd12ec99af9089111005a5add0ad0e6bd5ec"
+    },
+    "open_roms_chargen": {
+      "name": "chargen_openroms.rom",
+      "about": "The character set of Open ROMs: a free character ROM for the Commodore 64 made by the Open ROMs team (MEGA65 project), under the GNU Lesser General Public License, version 3 or any later version",
+      "from": "https://github.com/MEGA65/open-roms/tree/ad178dbe4d48cd6a317737a8e0e7e662f7e33d32/bin",
+      "bytes": 4096,
+      "sha256": "5e3451466841b93df7e01e4b635b07b8d8633351bae483b1961d96b3131186e7"
+    }
+  },
+  "made": {
+    "prg_loader": {
+      "name": "UGM's loader cartridge",
+      "about": "UGM's own cartridge that loads a program file into memory and types RUN or SYS for it, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/c64-prg-loader.ts",
+      "export": "prgLoader"
+    },
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own Ultimax cartridge that draws colour bars, a checkerboard and eight sprites and plays a tone, with no ROMs of the computer's own, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/c64-test-card.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A program",
+      "about": "Open ROMs, a free KERNAL, BASIC and character set that you download from their publisher, start the computer, and UGM's own loader cartridge loads the program file (.prg) that you give and types RUN for a BASIC program, or SYS and its address for one that loads elsewhere.",
+      "roots": ["c64"],
+      "parameters": {
+        "CART": { "label": "Expansion port", "choices": [["UGM's loader cartridge", 4]] }
+      },
+      "storages": {
+        "kernal": { "file": "open_roms_kernal" },
+        "basic": { "file": "open_roms_basic" },
+        "chargen": { "file": "open_roms_chargen" },
+        "cartridge": { "given": "the program's .prg file", "into": { "made": "prg_loader", "at": 8192, "length_at": 9, "length_bytes": 2 } }
+      }
+    },
+    {
+      "name": "BASIC",
+      "about": "Open ROMs, a free KERNAL, BASIC and character set that you download from their publisher, start the computer at BASIC's READY prompt.",
+      "roots": ["c64"],
+      "parameters": {
+        "CART": { "label": "Expansion port", "choices": [["Nothing", 0]] }
+      },
+      "storages": {
+        "kernal": { "file": "open_roms_kernal" },
+        "basic": { "file": "open_roms_basic" },
+        "chargen": { "file": "open_roms_chargen" }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own test cartridge draws colour bars, a checkerboard and eight sprites and plays a tone, with no ROMs of the computer's own.",
+      "roots": ["c64"],
+      "parameters": {
+        "CART": { "label": "Expansion port", "choices": [["UGM's test card (Ultimax)", 3]] }
+      },
+      "storages": {
+        "cartridge": { "made": "test_card" }
+      }
+    }
+  ]
+}

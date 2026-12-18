@@ -1,0 +1,399 @@
+// The Commodore 64, PAL: a 6510 (machines/mos6510), a 6569 VIC-II (machines/vic-ii), a 6581 SID (machines/sid), two
+// 6526 CIAs (machines/mos6526), 64 KiB of RAM, 1 KiB of 4-bit colour RAM, the KERNAL, BASIC and character ROMs that
+// the person supplies, the keyboard, two joystick ports, and the expansion port with the cartridge that the setup
+// names (c64_cartridge).
+//
+// One tick is one cycle of the system clock phi2: 17 734 475 / 18 Hz. In each cycle the VIC-II reads memory in the
+// first phase, and the processor in the second unless the VIC-II has taken the bus (its `aec2`); the processor's RDY is
+// the VIC-II's BA.
+//
+// - The processor's memory, by the PLA from the 6510's port (bit 0 LORAM, 1 HIRAM, 2 CHAREN, each pulled high where the
+//   port does not drive it) and the cartridge's /EXROM and /GAME: $0000-$0FFF RAM; $1000-$7FFF RAM; $8000-$9FFF the
+//   cartridge's ROML with /EXROM low, LORAM and HIRAM high, else RAM; $A000-$BFFF the cartridge's ROMH with /EXROM and
+//   /GAME low and HIRAM high, BASIC with LORAM, HIRAM and /GAME high, else RAM; $C000-$CFFF RAM; $D000-$DFFF, while
+//   LORAM or HIRAM is high, the I/O area with CHAREN high and the character ROM with it low, else RAM; $E000-$FFFF the
+//   KERNAL with HIRAM high, else RAM. With /GAME low and /EXROM high (Ultimax), $8000-$9FFF is ROML, $E000-$FFFF ROMH,
+//   $D000-$DFFF the I/O area, $0000-$0FFF RAM and the rest nothing. A write to a ROM's area writes the RAM beneath,
+//   except in Ultimax. A read of nothing, of I/O 1 and I/O 2 without a cartridge there, and the upper nybble of the
+//   colour RAM, gives the byte that the VIC-II read in the cycle's first phase (Bauer's article, section 4). A write of
+//   address 0 or 1 writes that byte to the RAM beneath the port (section 4).
+// - The I/O area: $D000-$D3FF the VIC-II (every 64 bytes), $D400-$D7FF the SID (every 32), $D800-$DBFF the colour RAM,
+//   $DC00 CIA 1 and $DD00 CIA 2 (every 16), $DE00 I/O 1 and $DF00 I/O 2 (the cartridge's).
+// - The VIC-II's memory: its 14 address bits, with bits 15 and 14 the inverted levels of CIA 2's PA1 and PA0; the
+//   character ROM at $1000-$1FFF of the banks at $0000 and $8000; in Ultimax, ROMH's upper 4 KiB at $3000-$3FFF of
+//   every bank; else the RAM. The colour RAM gives the upper 4 bits of its data at the 10 lower address bits.
+// - Interrupts: /IRQ from the VIC-II and CIA 1; /NMI from CIA 2 and the RESTORE key.
+// - The keyboard: CIA 1's port A selects the columns and port B reads the rows: a held key joins column line c and row
+//   line r (bit 8 * c + r of `keys`, by KEYMAP), so that a line pulled low pulls the other low. Joystick port 2 pulls
+//   port A's lines 0-4 low and port 1 port B's (bit 0 up, 1 down, 2 left, 3 right, 4 fire); port B's line 4 is also
+//   the VIC-II's light pen input.
+// - CIA 2's port A: bits 3-5 drive the serial bus's ATN, CLK and DATA lines through inverters, and bits 6 and 7 read
+//   the CLK and DATA lines, which nothing else pulls low. Port B (the user port) and the CIAs' FLAG, CNT and SP pins
+//   have nothing attached and read high. Both CIAs' time-of-day inputs count a 50 Hz mains clock, every 19 705 cycles.
+// - The 6510's port where the port does not drive it: bits 0-2 and the cassette's sense line (bit 4) read high (no
+//   button held), and the cassette motor's line (bit 5) reads low. Bits 3, 6 and 7, which nothing else drives, keep
+//   the level that the port last drove on them (low from power-on, a choice of this description); the slow loss of
+//   that charge on a real board is not described.
+// - At power-on, and while the reset button is held, the processor, the chips and the cartridge are held in reset for
+//   the first 8 cycles.
+// - Sound: the SID's output, every 20 cycles.
+//
+// Sources: Christian Bauer's "The MOS 6567/6569 video controller (VIC-II) and its application in the Commodore 64"
+// (1996), sections 2 and 4; the Commodore 64 Programmer's Reference Guide (memory management, the keyboard's matrix,
+// the expansion port); the C64's schematic (251469); for the 6510 port's undriven bits, what Wolfgang Lorenz's test
+// suite (version 2.15, test cpuport) reads on a Commodore 64.
+
+component c64(CART: u3 = 0) {
+  in keys: u64;        // 1: held. Bit 8 * c + r: the key on column c and row r (KEYMAP)
+  in restore: u1;      // 1: the RESTORE key is held
+  in joy1: u5;         // 1: held. Bit 0 up, 1 down, 2 left, 3 right, 4 fire
+  in joy2: u5;
+  in reset_button: u1;
+
+  inst cpu: mos6510;
+  inst vic: mos6569;
+  inst sid: mos6581;
+  inst cia1: mos6526;
+  inst cia2: mos6526;
+  inst cart: c64_cartridge(KIND = CART);
+
+  mem ram: u8[65536];
+  mem color: u4[1024];
+  mem kernal: u8[8192];
+  mem basic: u8[8192];
+  mem chargen: u8[4096];
+
+  reg power: u4;
+  reg tod_count: u15;
+  reg sample_count: u5;
+  reg kept: u8;       // the levels that the 6510's port last drove on bits 3, 6 and 7
+
+  wire res: u1;
+  wire port: u8;      // the levels of the 6510's port
+  wire ultimax: u1;
+  wire area: u3;      // what the processor's address selects (AREA_...)
+  wire io: u1;        // the processor accesses the I/O area in this cycle's second phase
+  wire cpu_bus: u1;   // the processor has the bus in this cycle's second phase
+  wire data: u8;      // the processor's data bus
+  wire pa1: u8;       // the lines of CIA 1's ports
+  wire pb1: u8;
+  wire pa2: u8;
+
+  const AREA_RAM: u3 = 0;
+  const AREA_BASIC: u3 = 1;
+  const AREA_KERNAL: u3 = 2;
+  const AREA_CHAR: u3 = 3;
+  const AREA_IO: u3 = 4;
+  const AREA_ROML: u3 = 5;
+  const AREA_ROMH: u3 = 6;
+  const AREA_NONE: u3 = 7;
+
+  // The characters that the keys type, by bit (0: none). Column 0: INST/DEL, RETURN, CRSR right, F7, F1, F3, F5,
+  // CRSR down; column 6: pound, *, ;, CLR/HOME, right SHIFT, =, up arrow, /; column 7: 1, left arrow, CTRL, 2, SPACE,
+  // C=, Q, RUN/STOP; column 1 holds the left SHIFT at row 7.
+  const KEYMAP: u8[64] = [
+    8, 13, 0, 0, 0, 0, 0, 0,
+    "3wa4zse", 0,
+    "5rd6cftx",
+    "7yg8bhuv",
+    "9ij0mkon",
+    "+pl-.:@,",
+    0, "*;", 0, 0, "=^/",
+    "1_", 0, "2 ", 0, "q", 0,
+  ];
+  // The characters that the keys type with the left SHIFT held.
+  const SHIFTED: u8[64] = [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    "#", 0, 0, "$", 0, 0, 0, 0,
+    "%", 0, 0, "&", 0, 0, 0, 0,
+    "'", 0, 0, "(", 0, 0, 0, 0,
+    ")", 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, ">[", 0, "<",
+    0, 0, "]", 0, 0, 0, 0, "?",
+    "!", 0, 0, 34, 0, 0, 0, 0,
+  ];
+  // The place of each key on a PC keyboard, as USB HID usages: the C64's keys where a PC keyboard has keys of the same
+  // place or use (CTRL at Tab, C= at the left Ctrl, RUN/STOP at Esc, INST/DEL at Backspace).
+  const PLACES: u8[64] = [
+    0x2A, 0x28, 0x4F, 0x40, 0x3A, 0x3C, 0x3E, 0x51,
+    0x20, 0x1A, 0x04, 0x21, 0x1D, 0x16, 0x08, 0xE1,
+    0x22, 0x15, 0x07, 0x23, 0x06, 0x09, 0x17, 0x1B,
+    0x24, 0x1C, 0x0A, 0x25, 0x05, 0x0B, 0x18, 0x19,
+    0x26, 0x0C, 0x0D, 0x27, 0x10, 0x0E, 0x12, 0x11,
+    0x2D, 0x13, 0x0F, 0x2E, 0x37, 0x33, 0x2F, 0x36,
+    0x31, 0x30, 0x34, 0x4A, 0xE5, 0x32, 0x4B, 0x38,
+    0x1E, 0x35, 0x2B, 0x1F, 0x2C, 0xE0, 0x14, 0x29,
+  ];
+
+  host clock main(ticks = 17734475, seconds = 18);
+  host video screen(memory = vic.picture, width = 384, height = 272, frame = vic.frame, pixel_shape = [15, 16]);
+  host audio sound(samples = 17734475, seconds = 360, strobe = sample, channels = [sid.audio]);
+  host media kernal(memory = kernal);
+  host media basic(memory = basic);
+  host media chargen(memory = chargen);
+  host media cartridge(memory = cart.rom, optional = 1);
+  host keyboard typing(input = keys, chars = KEYMAP);
+  host keyboard shifted(input = keys, chars = SHIFTED, held = [15]);
+  host places keyboard(input = keys, usages = PLACES);
+  host pad port1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad port2(input = joy2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+
+  wire sample: u1;
+
+  fn area_of(a: u16) -> u3 {
+    let loram: u1 = port[0];
+    let hiram: u1 = port[1];
+    let charen: u1 = port[2];
+    let exrom: u1 = cart.exrom;
+    let game: u1 = cart.game;
+    match a[15:12] {
+      0 => { return AREA_RAM; }
+      8 | 9 => {
+        if ultimax == 1 || (exrom == 0 && loram == 1 && hiram == 1) {
+          return AREA_ROML;
+        }
+        return AREA_RAM;
+      }
+      10 | 11 => {
+        if ultimax == 1 {
+          return AREA_NONE;
+        }
+        if exrom == 0 && game == 0 && hiram == 1 {
+          return AREA_ROMH;
+        }
+        return loram == 1 && hiram == 1 && game == 1 ? AREA_BASIC : AREA_RAM;
+      }
+      13 => {
+        if ultimax == 1 {
+          return AREA_IO;
+        }
+        if loram == 0 && hiram == 0 {
+          return AREA_RAM;
+        }
+        return charen == 1 ? AREA_IO : AREA_CHAR;
+      }
+      14 | 15 => {
+        if ultimax == 1 {
+          return AREA_ROMH;
+        }
+        return hiram == 1 ? AREA_KERNAL : AREA_RAM;
+      }
+      _ => { return ultimax == 1 ? AREA_NONE : AREA_RAM; }
+    }
+  }
+
+  // The byte that the processor reads at a.
+  fn cpu_read(a: u16) -> u8 {
+    let open: u8 = vic.d1;
+    match area {
+      AREA_BASIC => { return basic[a[12:0]]; }
+      AREA_KERNAL => { return kernal[a[12:0]]; }
+      AREA_CHAR => { return chargen[a[11:0]]; }
+      AREA_ROML => { return cart.roml; }
+      AREA_ROMH => { return cart.romh; }
+      AREA_NONE => { return open; }
+      AREA_IO => {
+        match a[11:8] {
+          0 | 1 | 2 | 3 => { return vic.dout; }
+          4 | 5 | 6 | 7 => { return sid.dout; }
+          8 | 9 | 10 | 11 => { return cat(open[7:4], color[a[9:0]]); }
+          12 => { return cia1.dout; }
+          13 => { return cia2.dout; }
+          _ => { return cart.io_drive == 1 ? cart.io_dout : open; }
+        }
+      }
+      _ => { return ram[a]; }
+    }
+  }
+
+  // The byte at the VIC-II's address va, with romh the byte that the cartridge's ROMH gives there.
+  fn vic_read(va: u14, romh: u8) -> u8 {
+    let bank: u2 = ~pa2[1:0];
+    if ultimax == 1 && va[13:12] == 3 {
+      return romh;
+    }
+    if va[13:12] == 1 && bank[0] == 0 {
+      return chargen[va[11:0]];
+    }
+    return ram[cat(bank, va)];
+  }
+
+  // The levels of CIA 1's port A (rows == 0) or port B (rows == 1), with the lines that the CIA and the joysticks
+  // drive at pa_ext and pb_ext: a held key pulls its column line low where its row line is low, and its row line where
+  // its column line is low.
+  fn matrix(pa_ext: u8, pb_ext: u8, rows: u1) -> u8 {
+    var pa: u8 = pa_ext;
+    var pb: u8 = pb_ext;
+    for k: u7 in 0..64 {
+      let c: u3 = k[5:3];
+      let r: u3 = k[2:0];
+      if (keys >> k)[0] == 1 {
+        if (pb_ext >> r)[0] == 0 {
+          pa = pa & ~(8'd1 << c);
+        }
+        if (pa_ext >> c)[0] == 0 {
+          pb = pb & ~(8'd1 << r);
+        }
+      }
+    }
+    return rows == 1 ? pb : pa;
+  }
+
+  comb {
+    res = power != 8 || reset_button == 1;
+    port = (cpu.port_out & cpu.port_dir) | ((8'h17 | (kept & 8'hC8)) & ~cpu.port_dir);
+    ultimax = cart.game == 0 && cart.exrom == 1;
+    area = area_of(cpu.addr);
+    cpu_bus = vic.aec2 == 0;
+    io = cpu_bus == 1 && area == AREA_IO && cpu.internal == 0;
+    data = cpu.rw == 0 ? cpu.dout : cpu_read(cpu.addr);
+
+    cpu.clock_enable = 1;
+    cpu.din = data;
+    cpu.irq = vic.irq | cia1.irq;
+    cpu.nmi = cia2.irq | restore;
+    cpu.res = res;
+    cpu.rdy = vic.ba;
+    cpu.port_in = 8'h17 | (kept & 8'hC8);
+
+    // The keyboard and the joysticks on CIA 1's ports.
+    let pa_ext: u8 = cia1.pa_out & ~zext(joy2, 8);
+    let pb_ext: u8 = cia1.pb_out & ~zext(joy1, 8);
+    pa1 = matrix(pa_ext, pb_ext, 0);
+    pb1 = matrix(pa_ext, pb_ext, 1);
+    // The serial bus: each output bit pulls its line low through an inverter.
+    pa2 = cia2.pa_out & ~cat(cia2.pa_out[5:4], 6'h00);
+
+    vic.res = res;
+    vic.reg_access = io == 1 && cpu.addr[11:10] == 0;
+    vic.reg_rw = cpu.rw;
+    vic.reg_addr = cpu.addr[5:0];
+    vic.reg_din = cpu.dout;
+    vic.d1 = vic_read(vic.addr1, cart.romh_vic1);
+    vic.d2 = vic_read(vic.addr2, cart.romh_vic2);
+    vic.c2 = color[vic.addr2[9:0]];
+    vic.cpu_data = data;
+    vic.lp = pb1[4];
+
+    sid.res = res;
+    sid.access = io == 1 && cpu.addr[11:10] == 1;
+    sid.rs = cpu.addr[4:0];
+    sid.rw = cpu.rw;
+    sid.din = cpu.dout;
+
+    cia1.res = res;
+    cia1.access = io == 1 && cpu.addr[11:8] == 12;
+    cia1.rs = cpu.addr[3:0];
+    cia1.rw = cpu.rw;
+    cia1.din = cpu.dout;
+    cia1.pa_in = pa1;
+    cia1.pb_in = pb1;
+    cia1.flag = 1;
+    cia1.cnt = 1;
+    cia1.sp = 1;
+    cia1.tod = tod_count == 0;
+
+    cia2.res = res;
+    cia2.access = io == 1 && cpu.addr[11:8] == 13;
+    cia2.rs = cpu.addr[3:0];
+    cia2.rw = cpu.rw;
+    cia2.din = cpu.dout;
+    cia2.pa_in = pa2;
+    cia2.pb_in = cia2.pb_out;
+    cia2.flag = 1;
+    cia2.cnt = 1;
+    cia2.sp = 1;
+    cia2.tod = tod_count == 0;
+
+    cart.res = res;
+    cart.addr = cpu.addr;
+    cart.din = cpu.dout;
+    cart.vic_addr1 = vic.addr1;
+    cart.vic_addr2 = vic.addr2;
+    cart.io_write = io == 1 && cpu.rw == 0 && cpu.addr[11:9] == 7;
+    cart.io_read = io == 1 && cpu.rw == 1 && cpu.addr[11:9] == 7;
+
+    sample = sample_count == 0;
+  }
+
+  tick {
+    if power != 8 {
+      power = power + 1;
+    }
+    tod_count = tod_count == 19704 ? 15'd0 : tod_count + 1;
+    sample_count = sample_count == 19 ? 5'd0 : sample_count + 1;
+    kept = port;
+    if res == 1 || cpu_bus == 0 || cpu.rw == 1 {
+      return;
+    }
+    let a: u16 = cpu.addr;
+    if cpu.internal == 1 {
+      ram[a] = vic.d1;
+      return;
+    }
+    match area {
+      AREA_NONE => { }
+      AREA_IO => {
+        if a[11:10] == 2 {
+          color[a[9:0]] = cpu.dout[3:0];
+        }
+      }
+      AREA_ROML | AREA_ROMH => {
+        if ultimax == 0 {
+          ram[a] = cpu.dout;
+        }
+      }
+      _ => { ram[a] = cpu.dout; }
+    }
+  }
+}
+
+// The cartridge in the expansion port, of the kind KIND, with its ROM (the storage `cartridge`) at the offsets below:
+// - 0: none: /EXROM and /GAME high.
+// - 1: 8 KiB: /EXROM low; ROML is the ROM's first 8 KiB.
+// - 2: 16 KiB: /EXROM and /GAME low; ROML the first 8 KiB and ROMH the next.
+// - 3: Ultimax: /GAME low; ROML the first 8 KiB and ROMH the next.
+// - 4: Magic Desk's banks: /EXROM low and ROML the 8 KiB bank that a write of I/O 1 ($DE00-$DEFF) chooses by its bits
+//   6..0 (bank 0 after a reset); a write with bit 7 = 1 sets /EXROM high, which leaves the C64 without the cartridge's
+//   ROM until a reset.
+component c64_cartridge(KIND: u3 = 0) {
+  in res: u1;
+  in addr: u16;       // the processor's address
+  in din: u8;
+  in vic_addr1: u14;  // the VIC-II's address in the first phase
+  in vic_addr2: u14;  // and in the second
+  in io_write: u1;    // the processor writes I/O 1 or I/O 2 in this cycle
+  in io_read: u1;
+  out exrom: u1;      // the /EXROM line's level
+  out game: u1;
+  out roml: u8;       // the byte that ROML gives at addr
+  out romh: u8;
+  out romh_vic1: u8;  // the byte that ROMH's upper 4 KiB gives at the VIC-II's address in the first phase
+  out romh_vic2: u8;  // and in the second
+  out io_drive: u1;   // the cartridge drives the data bus in a read of I/O 1 or I/O 2
+  out io_dout: u8;
+
+  mem rom: u8[131072];
+  reg bank: u8;
+
+  comb {
+    exrom = KIND == 0 || KIND == 3 || (KIND == 4 && bank[7] == 1);
+    game = KIND != 2 && KIND != 3;
+    roml = rom[cat(KIND == 4 ? bank[3:0] : 4'd0, addr[12:0])];
+    romh = rom[cat(4'd1, addr[12:0])];
+    romh_vic1 = rom[cat(5'b00011, vic_addr1[11:0])];
+    romh_vic2 = rom[cat(5'b00011, vic_addr2[11:0])];
+    io_drive = 0;
+    io_dout = 0;
+  }
+
+  tick {
+    if res == 1 {
+      bank = 0;
+      return;
+    }
+    if KIND == 4 && io_write == 1 && addr[8] == 0 {
+      bank = din;
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "machine": "mos6526",
+  "original": false,
+  "claims": [
+    {
+      "id": "lorenz-test-suite",
+      "subject": "mos6526",
+      "statement": "Of the 20 tests of Wolfgang Lorenz's C64 Emulator Test Suite on its disk 3, for the old CIAs (the 6526's timers, their outputs on port B, the interrupt control register, and the processor's interrupts that the CIAs raise), run on the Commodore 64 of machines/c64 (root c64 with CART = 4) on the WebAssembly tier, each from power-on, as the setup \"A program\" runs a program: Open ROMs' KERNAL, BASIC and character set (commit ad178dbe4d48cd6a317737a8e0e7e662f7e33d32) and UGM's loader cartridge (checks/c64-prg-loader.ts), which types RUN, 18 write $00 to $D7FF (passed) within the cycles that VICE's testbench gives them. The others (cia2ta, cia2tb) do not. CIA2TA and CIA2TB time the CIA's timers against the processor's NMI entry, and Open ROMs' KERNAL runs SEI, CLD, PHA, LDA $0319, BEQ and PLA before JMP ($0318) on an NMI; with SEI and JMP ($0318) alone there, both pass. The other tiers give what the WebAssembly tier gives by the tier agreement claims of machines/mos6526 and machines/c64.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Wolfgang Lorenz's C64 Emulator Test Suite 2.15, as VICE's test programs keep it (testprogs/general/Lorenz-2.15/src), with the cycles that VICE's testbench gives each test (testprogs/testbench/c64-testlist.in)",
+        "url": "https://sourceforge.net/p/vice-emu/code/46550/tree/testprogs/general/Lorenz-2.15/",
+        "revision": "VICE's Subversion revision 46550",
+        "licence": "public domain (the suite's readme.txt)",
+        "origin": {
+          "kind": "checked-on-original",
+          "url": "https://sourceforge.net/p/vice-emu/code/46550/tree/testprogs/general/Lorenz-2.15/readme.txt"
+        }
+      },
+      "check": "mos6526-lorenz",
+      "expect": {
+        "unit": "test",
+        "total": 20,
+        "passing": 18
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "mos6526",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mos6526 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mos6526 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mos6526). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "mos6526-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

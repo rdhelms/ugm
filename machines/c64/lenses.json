@@ -1,0 +1,391 @@
+{
+  "machine": "c64",
+  "root": "c64",
+  "lenses": [
+    {
+      "name": "VIC-II bank lines",
+      "target": {
+        "register": "cia2.pra"
+      },
+      "at": 0,
+      "view": {
+        "uint": 2
+      }
+    },
+    {
+      "name": "VIC-II memory places",
+      "target": {
+        "register": "vic.mem_ptr"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "character set",
+            "at": 0,
+            "of": {
+              "uint": 3
+            }
+          },
+          {
+            "name": "screen",
+            "at": 3,
+            "of": {
+              "uint": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "screen",
+      "target": {
+        "memory": "ram"
+      },
+      "at": {
+        "sum": [
+          393216,
+          {
+            "lens": "VIC-II bank lines",
+            "path": [],
+            "times": -131072
+          },
+          {
+            "lens": "VIC-II memory places",
+            "path": [
+              "screen"
+            ],
+            "times": 8192
+          }
+        ]
+      },
+      "view": {
+        "array": 25,
+        "stride": 320,
+        "of": {
+          "array": 40,
+          "stride": 8,
+          "of": {
+            "uint": 8
+          }
+        }
+      },
+      "indexes": "character ROM"
+    },
+    {
+      "name": "colour RAM",
+      "target": {
+        "memory": "color"
+      },
+      "at": 0,
+      "view": {
+        "array": 25,
+        "stride": 320,
+        "of": {
+          "array": 40,
+          "stride": 8,
+          "of": {
+            "enum": {
+              "uint": 4
+            },
+            "names": {
+              "0": "black",
+              "1": "white",
+              "2": "red",
+              "3": "cyan",
+              "4": "purple",
+              "5": "green",
+              "6": "blue",
+              "7": "yellow",
+              "8": "orange",
+              "9": "brown",
+              "10": "light red",
+              "11": "dark grey",
+              "12": "grey",
+              "13": "light green",
+              "14": "light blue",
+              "15": "light grey"
+            }
+          }
+        }
+      },
+      "one_per": "screen"
+    },
+    {
+      "name": "character ROM",
+      "target": {
+        "memory": "chargen"
+      },
+      "at": 0,
+      "view": {
+        "array": 512,
+        "stride": 64,
+        "of": {
+          "array": 8,
+          "stride": 8,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "uint": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "character set in RAM",
+      "target": {
+        "memory": "ram"
+      },
+      "at": {
+        "sum": [
+          393216,
+          {
+            "lens": "VIC-II bank lines",
+            "path": [],
+            "times": -131072
+          },
+          {
+            "lens": "VIC-II memory places",
+            "path": [
+              "character set"
+            ],
+            "times": 16384
+          }
+        ]
+      },
+      "view": {
+        "array": 256,
+        "stride": 64,
+        "of": {
+          "array": 8,
+          "stride": 8,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "uint": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "sprite pointers",
+      "target": {
+        "memory": "ram"
+      },
+      "at": {
+        "sum": [
+          393216,
+          {
+            "lens": "VIC-II bank lines",
+            "path": [],
+            "times": -131072
+          },
+          8128,
+          {
+            "lens": "VIC-II memory places",
+            "path": [
+              "screen"
+            ],
+            "times": 8192
+          }
+        ]
+      },
+      "view": {
+        "array": 8,
+        "stride": 8,
+        "of": {
+          "uint": 8
+        }
+      },
+      "indexes": "sprite shapes"
+    },
+    {
+      "name": "sprite shapes",
+      "target": {
+        "memory": "ram"
+      },
+      "at": {
+        "sum": [
+          393216,
+          {
+            "lens": "VIC-II bank lines",
+            "path": [],
+            "times": -131072
+          }
+        ]
+      },
+      "view": {
+        "array": 256,
+        "stride": 512,
+        "of": {
+          "array": 21,
+          "stride": 24,
+          "of": {
+            "array": 24,
+            "offsets": [
+              7,
+              6,
+              5,
+              4,
+              3,
+              2,
+              1,
+              0,
+              15,
+              14,
+              13,
+              12,
+              11,
+              10,
+              9,
+              8,
+              23,
+              22,
+              21,
+              20,
+              19,
+              18,
+              17,
+              16
+            ],
+            "of": {
+              "uint": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "sprite X",
+      "target": {
+        "memory": "vic.sx"
+      },
+      "at": 0,
+      "view": {
+        "array": 8,
+        "stride": 16,
+        "of": {
+          "uint": 9
+        }
+      }
+    },
+    {
+      "name": "sprite Y",
+      "target": {
+        "memory": "vic.sy"
+      },
+      "at": 0,
+      "view": {
+        "array": 8,
+        "stride": 8,
+        "of": {
+          "uint": 8
+        }
+      }
+    },
+    {
+      "name": "sprite colours",
+      "target": {
+        "memory": "vic.scol"
+      },
+      "at": 0,
+      "view": {
+        "array": 8,
+        "stride": 8,
+        "of": {
+          "enum": {
+            "uint": 4
+          },
+          "names": {
+            "0": "black",
+            "1": "white",
+            "2": "red",
+            "3": "cyan",
+            "4": "purple",
+            "5": "green",
+            "6": "blue",
+            "7": "yellow",
+            "8": "orange",
+            "9": "brown",
+            "10": "light red",
+            "11": "dark grey",
+            "12": "grey",
+            "13": "light green",
+            "14": "light blue",
+            "15": "light grey"
+          }
+        }
+      }
+    },
+    {
+      "name": "border colour",
+      "target": {
+        "register": "vic.ec"
+      },
+      "at": 0,
+      "view": {
+        "enum": {
+          "uint": 4
+        },
+        "names": {
+          "0": "black",
+          "1": "white",
+          "2": "red",
+          "3": "cyan",
+          "4": "purple",
+          "5": "green",
+          "6": "blue",
+          "7": "yellow",
+          "8": "orange",
+          "9": "brown",
+          "10": "light red",
+          "11": "dark grey",
+          "12": "grey",
+          "13": "light green",
+          "14": "light blue",
+          "15": "light grey"
+        }
+      }
+    },
+    {
+      "name": "background colours",
+      "target": {
+        "memory": "vic.bgc"
+      },
+      "at": 0,
+      "view": {
+        "array": 4,
+        "stride": 8,
+        "of": {
+          "enum": {
+            "uint": 4
+          },
+          "names": {
+            "0": "black",
+            "1": "white",
+            "2": "red",
+            "3": "cyan",
+            "4": "purple",
+            "5": "green",
+            "6": "blue",
+            "7": "yellow",
+            "8": "orange",
+            "9": "brown",
+            "10": "light red",
+            "11": "dark grey",
+            "12": "grey",
+            "13": "light green",
+            "14": "light blue",
+            "15": "light grey"
+          }
+        }
+      }
+    }
+  ]
+}

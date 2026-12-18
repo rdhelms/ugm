@@ -1,0 +1,667 @@
+// The MOS Technology 6569 VIC-II, the video chip of the PAL Commodore 64.
+//
+// One tick is one cycle of the system clock (phi2), 8 pixels. A line has 63 cycles, numbered 1 to 63 (`cyc`), and a
+// frame 312 lines (`line`). The X coordinate of the first pixel of cycle c is $194 + 8 * (c - 1), counted modulo $1F8:
+// X runs from $194 to $1F7, then from 0 to $193; sprites and the border are placed by X.
+//
+// Each cycle has two phases. In the first the chip reads memory at `addr1` and gets `d1`; in the second the processor
+// has the bus, except when the chip has taken it (`aec2`), when the chip reads at `addr2` and gets `d2` and the colour
+// RAM's nybble `c2`. The board gives the bytes of the chip's 16 KiB address space (with the colour RAM in bits 11..8
+// of a c-access). The accesses of each cycle, BA and AEC, VC, VCBASE, RC, VMLI, MC, MCBASE, the sprites' DMA and
+// display and their expansion flip-flops, the Bad Line Condition, the idle and display states, the graphics modes,
+// the sprites' priorities and collisions, the border's two flip-flops, the light pen and the interrupts are as
+// Christian Bauer's "The MOS 6567/6569 video controller (VIC-II) and its application in the Commodore 64" (1996)
+// describes them for the 6569, in its sections 3.2 to 3.13 and 3.14.6:
+// - c-accesses (video matrix and colour RAM) in the second phases of cycles 15-54 of a line whose Bad Line Condition
+//   started them (in cycles 12-54); g-accesses in the first phases of cycles 16-55; sprite n's p-access in the first
+//   phase of cycle 58 + 2n (n = 0..2) or 1 + 2(n - 3) (n = 3..7), and its three s-accesses in the second phase of that
+//   cycle and both phases of the next, while its DMA is on; refresh accesses in cycles 11-15 at $3F00 + REF, REF
+//   counting down from $FF at line 0; otherwise an idle access at $3FFF.
+// - BA is low in cycles 12-54 under a Bad Line Condition, and from three cycles before a sprite's p-access to the end
+//   of its s-accesses while its DMA is on. AEC stays low in the second phase once BA has been low for three cycles; an
+//   access of the second phase before that reads $FF, and a c-access takes as its colour the low nybble of what the
+//   processor has on the data bus (`cpu_data`) (section 3.14.6).
+// - The graphics data are shown from the pixel at which X modulo 8 equals XSCROLL, after the g-access's phase:
+//   pixels 4-7 of the access's cycle or pixels 0-3 of the next.
+// - One rule follows VICE's cycle-exact VIC-II (https://sourceforge.net/p/vice-emu/code/HEAD/tree/trunk/vice/src/viciisc/
+//   vicii-cycle.c, check_sprite_display) and not Bauer's rule 8: in cycle 16 a sprite whose MCBASE has reached 63 has
+//   its DMA turned off, and its display is turned off in cycle 58 of a line in which its DMA is off, so that the line
+//   that shows its last row is shown whole.
+// The registers that a pixel uses are those at the start of its cycle: a write by the processor takes effect from the
+// next cycle's first pixel. A register that the processor writes in cycle c is written at the end of c.
+//
+// The picture is 384 x 272 pixels: X from $1F0 to $177 (through $1F7 and 0), lines 16 to 287, which holds the
+// 320 x 200 display window with 32 pixels of border on the left and right, 35 lines above and 37 below. A pixel is
+// 0.936 as wide as it is tall (the dot clock against PAL's square-pixel rate at 288 lines), drawn as 15 by 16. The
+// colours are Philip Timmermann's model ("pepto"'s colodore, 2017) for the chips' later revisions, with its example's
+// settings (brightness 50, contrast 100, saturation 50), an approximation which no claim rests on.
+//
+// Not described: the 6567 (NTSC), the light pen's trigger at the start of a frame, a raster interrupt on writing the
+// compare value of the current line, and the differences between the chip's revisions.
+
+component mos6569 {
+  in res: u1;
+  in reg_access: u1;  // 1: the processor accesses a register in this cycle (/CS low, AEC high)
+  in reg_rw: u1;      // 1: read
+  in reg_addr: u6;
+  in reg_din: u8;
+  in d1: u8;          // the byte at addr1
+  in d2: u8;          // the byte at addr2
+  in c2: u4;          // the colour RAM's nybble at addr2's bits 9..0
+  in cpu_data: u8;    // the byte on the processor's data bus in this cycle's second phase
+  in lp: u1;          // the light pen input's level (1 high)
+  out addr1: u14;
+  out addr2: u14;
+  out ba: u1;         // 1: BA high (the bus is available to the processor)
+  out aec2: u1;       // 1: the chip has the bus in the second phase (AEC low)
+  out irq: u1;        // 1: /IRQ low
+  out dout: u8;       // the register read
+  out frame: u1;      // 1 in the tick after the last line of the picture has been drawn
+
+  const PALETTE: u24[16] = [
+    0x000000, 0xFFFFFF, 0x813338, 0x75CEC8, 0x8E3C97, 0x56AC4D, 0x2E2C9B, 0xEDF171,
+    0x8E5029, 0x553800, 0xC46C71, 0x4A4A4A, 0x7B7B7B, 0xA9FF9F, 0x706DEB, 0xB2B2B2,
+  ];
+  // The cycle of each sprite's p-access.
+  const P_CYCLE: u6[8] = [58, 60, 62, 1, 3, 5, 7, 9];
+  const WIDTH: u9 = 384;
+  const FIRST_LINE: u9 = 16;
+  const LINES: u9 = 272;
+
+  mem picture: u24[104448]; // 384 x 272
+
+  // Registers.
+  mem sx: u9[8];     // sprite X
+  mem sy: u8[8];     // sprite Y
+  mem scol: u4[8];   // sprite colours
+  reg cr1: u7;       // $D011 bits 6..0: ECM, BMM, DEN, RSEL, YSCROLL
+  reg compare: u9;   // the raster compare line
+  reg cr2: u6;       // $D016 bits 5..0: RES, MCM, CSEL, XSCROLL
+  reg mem_ptr: u7;   // $D018 bits 7..1: VM13..VM10, CB13..CB11
+  reg sprite_on: u8; // $D015
+  reg yexp: u8;      // $D017
+  reg prio: u8;      // $D01B
+  reg smc: u8;       // $D01C
+  reg xexp: u8;      // $D01D
+  reg mm: u8;        // $D01E sprite-sprite collisions
+  reg md: u8;        // $D01F sprite-graphics collisions
+  reg ec: u4;
+  mem bgc: u4[4];
+  reg mm0: u4;
+  reg mm1: u4;
+  reg irq_latch: u4;
+  reg irq_enable: u4;
+  reg lpx: u8;
+  reg lpy: u8;
+
+  // The beam and the counters.
+  reg line: u9;
+  reg cyc: u6 = 1;
+  reg vc: u10;
+  reg vcbase: u10;
+  reg rc: u3;
+  reg vmli: u6;
+  reg display: u1;     // display state (0: idle state)
+  reg den_seen: u1;    // DEN was 1 in a cycle of line $30
+  reg c_started: u1;   // the c-accesses of this line have started
+  reg ref: u8 = 0xFF;
+  reg ba_streak: u2;   // cycles before this one in which BA was low, up to 3
+  mem matrix: u12[40]; // the video matrix/colour line
+  // The graphics data sequencer.
+  reg gnext: u8;       // the byte of the last g-access, not yet shown
+  reg gnext_c: u12;    // its video matrix data
+  reg gpending: u1;
+  reg gsr: u8;         // the shift register
+  reg gc: u12;         // the video matrix data of the byte being shown
+  reg gpair: u2;       // the multicolour pair being shown
+  reg gtoggle: u1;     // the second pixel of a multicolour pair
+  // Sprites.
+  mem ptr: u8[8];
+  mem mc: u6[8];
+  mem mcbase: u6[8];
+  mem ssr: u24[8];     // the shift registers
+  reg dma: u8;
+  reg shown: u8;       // display of each sprite
+  reg expflop: u8 = 0xFF;
+  mem left: u6[8];     // shifts left in the sprite's showing in this line
+  mem sxtoggle: u1[8]; // the second pixel of an X-expanded sprite's pixel
+  mem spair: u2[8];    // the multicolour pair being shown
+  mem smtoggle: u1[8]; // the second shift of a multicolour pair
+  // The border.
+  reg main_border: u1 = 1;
+  reg vborder: u1 = 1;
+  // The light pen.
+  reg lp_last: u1 = 1;
+  reg lp_done: u1;
+
+  wire raster: u9;     // RASTER as the processor reads it
+  wire badline: u1;
+  wire c_access: u1;   // a c-access in this cycle's second phase
+  wire s_first: u8;    // sprite n's first s-access in this cycle's second phase
+  wire s_third: u8;    // sprite n's second and third s-accesses in this cycle
+  wire ba_low: u1;
+  wire disp: u1;       // display state in this cycle: as left by the last cycle, or set by a Bad Line Condition now
+
+  fn xstart(c: u6) -> u9 {
+    let x: u10 = 10'h194 + zext(c - 1, 10) * 8;
+    return (x >= 0x1F8 ? x - 0x1F8 : x)[8:0];
+  }
+
+  // Whether cycle c is within sprite n's BA window, from three cycles before its p-access to the cycle after it.
+  fn in_window(n: u3, c: u6) -> u1 {
+    // The cycle's place counted from three cycles before p, modulo 63: c + 66 - p is from 4 to 128.
+    let d: u8 = zext(c, 8) + 66 - zext(P_CYCLE[n], 8);
+    let once: u8 = d >= 63 ? d - 63 : d;
+    return (once >= 63 ? once - 63 : once) <= 4;
+  }
+
+  fn g_address() -> u14 {
+    let ecm: u1 = cr1[6];
+    var a: u14 = 0x3FFF;
+    if disp == 1 {
+      if cr1[5] == 0 {
+        a = cat(mem_ptr[2:0], matrix[vmli][7:0], rc);
+      } else {
+        a = cat(mem_ptr[2], vc, rc);
+      }
+    }
+    if ecm == 1 {
+      a[10:9] = 0;
+    }
+    return a;
+  }
+
+  fn read(r: u6) -> u8 {
+    if r < 16 {
+      return r[0] == 0 ? sx[r[3:1]][7:0] : sy[r[3:1]];
+    }
+    match r {
+      16 => { return cat(sx[7][8], sx[6][8], sx[5][8], sx[4][8], sx[3][8], sx[2][8], sx[1][8], sx[0][8]); }
+      17 => { return cat(raster[8], cr1); }
+      18 => { return raster[7:0]; }
+      19 => { return lpx; }
+      20 => { return lpy; }
+      21 => { return sprite_on; }
+      22 => { return cat(2'b11, cr2); }
+      23 => { return yexp; }
+      24 => { return cat(mem_ptr, 1'b1); }
+      25 => { return cat((irq_latch & irq_enable) != 0, 3'b111, irq_latch); }
+      26 => { return cat(4'hF, irq_enable); }
+      27 => { return prio; }
+      28 => { return smc; }
+      29 => { return xexp; }
+      30 => { return mm; }
+      31 => { return md; }
+      32 => { return cat(4'hF, ec); }
+      33 | 34 | 35 | 36 => { return cat(4'hF, bgc[(r - 33)[1:0]]); }
+      37 => { return cat(4'hF, mm0); }
+      38 => { return cat(4'hF, mm1); }
+      _ => { return r < 47 ? cat(4'hF, scol[(r - 39)[2:0]]) : 0xFF; }
+    }
+  }
+
+  // Bit n of x, and x with bit n set to b.
+  fn bit8(x: u8, n: u3) -> u1 {
+    return (x >> n)[0];
+  }
+
+  fn with8(x: u8, n: u3, b: u1) -> u8 {
+    return (x & ~(8'd1 << n)) | (zext(b, 8) << n);
+  }
+
+  // Whether this cycle is within the BA window of a sprite whose DMA is on.
+  fn sprite_ba() -> u1 {
+    var sw: u1 = 0;
+    for k: u4 in 0..8 {
+      if bit8(dma, k[2:0]) == 1 && in_window(k[2:0], cyc) == 1 {
+        sw = 1;
+      }
+    }
+    return sw;
+  }
+
+  // The sprites whose first s-access (third == 0) or second and third (third == 1) are in this cycle.
+  fn s_accesses(third: u1) -> u8 {
+    var m: u8 = 0;
+    for k: u4 in 0..8 {
+      let n: u3 = k[2:0];
+      let after: u6 = P_CYCLE[n] == 63 ? 6'd1 : P_CYCLE[n] + 1;
+      if bit8(dma, n) == 1 && cyc == (third == 1 ? after : P_CYCLE[n]) {
+        m = with8(m, n, 1);
+      }
+    }
+    return m;
+  }
+
+  // The first phase's access.
+  fn access1() -> u14 {
+    var a: u14 = 0x3FFF;
+    for k: u4 in 0..8 {
+      let n: u3 = k[2:0];
+      if cyc == P_CYCLE[n] {
+        a = cat(mem_ptr[6:3], 7'h7F, n);
+      }
+      if bit8(s_third, n) == 1 {
+        a = cat(ptr[n], mc[n]);
+      }
+    }
+    if cyc >= 11 && cyc <= 15 {
+      a = cat(6'h3F, ref);
+    }
+    if cyc >= 16 && cyc <= 55 {
+      a = g_address();
+    }
+    return a;
+  }
+
+  // The second phase's access. The c-access follows this cycle's g-access, which has counted VC on in display
+  // state. A first s-access follows its p-access in the same cycle (and, for sprite 0 in cycle 58, MC's load from
+  // MCBASE); a third follows the second.
+  fn access2() -> u14 {
+    var a: u14 = 0x3FFF;
+    if c_access == 1 {
+      a = cat(mem_ptr[6:3], vc + zext(cyc >= 16 && cyc <= 55 && disp == 1, 10));
+    }
+    for k: u4 in 0..8 {
+      let n: u3 = k[2:0];
+      if bit8(s_first, n) == 1 {
+        a = cat(d1, cyc == 58 ? mcbase[n] : mc[n]);
+      }
+      if bit8(s_third, n) == 1 {
+        a = cat(ptr[n], mc[n] + 1);
+      }
+    }
+    return a;
+  }
+
+  comb {
+    raster = line == 0 && cyc == 1 ? 9'd311 : line;
+    let den_now: u1 = den_seen == 1 || (line == 0x30 && cr1[4] == 1);
+    badline = line >= 0x30 && line <= 0xF7 && line[2:0] == cr1[2:0] && den_now == 1;
+    s_first = s_accesses(0);
+    s_third = s_accesses(1);
+    ba_low = (badline == 1 && cyc >= 12 && cyc <= 54) || sprite_ba() == 1;
+    c_access = cyc >= 15 && cyc <= 54 && (c_started == 1 || (badline == 1 && cyc >= 12));
+    disp = display == 1 || badline == 1;
+    ba = !ba_low;
+    aec2 = ba_low == 1 && ba_streak == 3;
+    irq = (irq_latch & irq_enable) != 0;
+    dout = read(reg_addr);
+    frame = line == FIRST_LINE + LINES && cyc == 1;
+    addr1 = access1();
+    addr2 = access2();
+  }
+
+  // The second phase's byte: from memory when the chip has the bus, else $FF.
+  fn phase2() -> u8 {
+    return aec2 == 1 ? d2 : 0xFF;
+  }
+
+  // One pixel at X, with the graphics' foreground and colour, the sprites, the priorities, the collisions and the
+  // border.
+  proc pixel(x: u9) {
+    let mcm: u1 = cr2[4];
+    let bmm: u1 = cr1[5];
+    let ecm: u1 = cr1[6];
+    // The graphics data sequencer.
+    if gpending == 1 && x[2:0] == cr2[2:0] {
+      gsr = gnext;
+      gc = gnext_c;
+      gpending = 0;
+      gtoggle = 0;
+    }
+    let multi: u1 = mcm == 1 && (bmm == 1 || gc[11] == 1);
+    var bits: u2 = 0;
+    if multi == 1 {
+      if gtoggle == 0 {
+        gpair = gsr[7:6];
+      }
+      bits = gpair;
+    } else {
+      bits = cat(gsr[7], 1'b0);
+    }
+    gsr = gsr << 1;
+    gtoggle = !gtoggle;
+    var fg: u1 = bits[1];
+    var color: u4 = 0;
+    match cat(ecm, bmm, mcm) {
+      0 => { color = bits[1] == 1 ? gc[11:8] : bgc[0]; }
+      1 => {
+        if multi == 1 {
+          match bits {
+            0 => { color = bgc[0]; }
+            1 => { color = bgc[1]; }
+            2 => { color = bgc[2]; }
+            _ => { color = cat(1'b0, gc[10:8]); }
+          }
+        } else {
+          color = bits[1] == 1 ? cat(1'b0, gc[10:8]) : bgc[0];
+        }
+      }
+      2 => { color = bits[1] == 1 ? gc[7:4] : gc[3:0]; }
+      3 => {
+        match bits {
+          0 => { color = bgc[0]; }
+          1 => { color = gc[7:4]; }
+          2 => { color = gc[3:0]; }
+          _ => { color = gc[11:8]; }
+        }
+      }
+      4 => { color = bits[1] == 1 ? gc[11:8] : bgc[gc[7:6]]; }
+      _ => { color = 0; }
+    }
+    if vborder == 1 {
+      fg = 0;
+      color = bgc[0];
+    }
+    // The sprites, sprite 0 first.
+    var spr: u8 = 0;
+    var scolor: u4 = 0;
+    var sfront: u1 = 0;
+    var found: u1 = 0;
+    for k: u4 in 0..8 {
+      let n: u3 = k[2:0];
+      if bit8(shown, n) == 1 && x == sx[n] {
+        left[n] = bit8(smc, n) == 1 ? 6'd12 : 6'd24;
+        sxtoggle[n] = 0;
+        smtoggle[n] = 0;
+      }
+      if left[n] != 0 {
+        var sbits: u2 = 0;
+        if bit8(smc, n) == 1 {
+          if smtoggle[n] == 0 && sxtoggle[n] == 0 {
+            spair[n] = ssr[n][23:22];
+          }
+          sbits = spair[n];
+        } else {
+          sbits = cat(ssr[n][23], 1'b0);
+        }
+        // A shift: every pixel, or every second when X-expanded; a multicolour sprite shifts its pair out at once.
+        let shift_now: u1 = bit8(xexp, n) == 0 || sxtoggle[n] == 1;
+        if shift_now == 1 {
+          if bit8(smc, n) == 1 {
+            if smtoggle[n] == 1 {
+              ssr[n] = ssr[n] << 2;
+              left[n] = left[n] - 1;
+            }
+            smtoggle[n] = !smtoggle[n];
+          } else {
+            ssr[n] = ssr[n] << 1;
+            left[n] = left[n] - 1;
+          }
+        }
+        sxtoggle[n] = bit8(xexp, n) == 1 ? !sxtoggle[n] : 0;
+        if sbits != 0 {
+          spr = with8(spr, n, 1);
+          if found == 0 {
+            found = 1;
+            sfront = bit8(prio, n) == 0;
+            match sbits {
+              1 => { scolor = mm0; }
+              2 => { scolor = scol[n]; }
+              _ => { scolor = mm1; }
+            }
+          }
+        }
+      }
+    }
+    if found == 1 && (sfront == 1 || fg == 0) {
+      color = scolor;
+    }
+    if spr != 0 && (spr & (spr - 1)) != 0 {
+      if mm == 0 {
+        irq_latch[2] = 1;
+      }
+      mm = mm | spr;
+    }
+    if spr != 0 && fg == 1 {
+      if md == 0 {
+        irq_latch[1] = 1;
+      }
+      md = md | spr;
+    }
+    // The border.
+    let csel: u1 = cr2[3];
+    let rsel: u1 = cr1[3];
+    let top: u9 = rsel == 1 ? 9'd51 : 9'd55;
+    let bottom: u9 = rsel == 1 ? 9'd251 : 9'd247;
+    if x == (csel == 1 ? 9'd344 : 9'd335) {
+      main_border = 1;
+    }
+    if x == (csel == 1 ? 9'd24 : 9'd31) {
+      if line == bottom {
+        vborder = 1;
+      }
+      if line == top && cr1[4] == 1 {
+        vborder = 0;
+      }
+      if vborder == 0 {
+        main_border = 0;
+      }
+    }
+    if main_border == 1 {
+      color = ec;
+    }
+    // The picture.
+    let px: u10 = x >= 0x1F0 ? zext(x, 10) - 0x1F0 : zext(x, 10) + 8;
+    if line >= FIRST_LINE && line < FIRST_LINE + LINES && px < zext(WIDTH, 10) {
+      picture[zext(line - FIRST_LINE, 17) * 384 + zext(px, 17)] = PALETTE[color];
+    }
+  }
+
+  tick {
+    if res == 1 {
+      return;
+    }
+    // Events at the start of the cycle.
+    if cyc == 1 {
+      if line == 0 {
+        vcbase = 0;
+        ref = 0xFF;
+        lp_done = 0;
+      }
+      if line == 0x30 {
+        den_seen = 0;
+      }
+      c_started = 0;
+    }
+    if line == 0x30 && cr1[4] == 1 {
+      den_seen = 1;
+    }
+    if (cyc == 1 && line != 0) || (cyc == 2 && line == 0) {
+      if raster == compare {
+        irq_latch[0] = 1;
+      }
+    }
+    if badline == 1 {
+      display = 1;
+      if cyc >= 12 && cyc <= 54 {
+        c_started = 1;
+      }
+    }
+    if cyc == 14 {
+      vc = vcbase;
+      vmli = 0;
+      if badline == 1 {
+        rc = 0;
+      }
+    }
+    for k: u4 in 0..8 {
+      let n: u3 = k[2:0];
+      if bit8(yexp, n) == 0 {
+        expflop = with8(expflop, n, 1);
+      }
+      if cyc == 15 && bit8(expflop, n) == 1 {
+        mcbase[n] = mcbase[n] + 2;
+      }
+      if cyc == 16 {
+        if bit8(expflop, n) == 1 {
+          mcbase[n] = mcbase[n] + 1;
+        }
+        if mcbase[n] == 63 {
+          dma = with8(dma, n, 0);
+        }
+      }
+      if cyc == 55 && bit8(yexp, n) == 1 {
+        expflop = with8(expflop, n, !bit8(expflop, n));
+      }
+      if (cyc == 55 || cyc == 56) && bit8(sprite_on, n) == 1 && sy[n] == raster[7:0] && bit8(dma, n) == 0 {
+        dma = with8(dma, n, 1);
+        mcbase[n] = 0;
+        if bit8(yexp, n) == 1 {
+          expflop = with8(expflop, n, 0);
+        }
+      }
+      if cyc == 58 {
+        mc[n] = mcbase[n];
+        if bit8(dma, n) == 0 {
+          shown = with8(shown, n, 0);
+        } else if sy[n] == raster[7:0] {
+          shown = with8(shown, n, 1);
+        }
+      }
+    }
+    if cyc == 58 {
+      if rc == 7 {
+        vcbase = vc;
+        if badline == 0 {
+          display = 0;
+        }
+      }
+      if display == 1 {
+        rc = rc + 1;
+      }
+    }
+
+    // The first phase's access.
+    for k: u4 in 0..8 {
+      let n: u3 = k[2:0];
+      if cyc == P_CYCLE[n] {
+        ptr[n] = d1;
+      }
+      if bit8(s_third, n) == 1 {
+        ssr[n][15:8] = d1;
+        mc[n] = mc[n] + 1;
+      }
+    }
+    if cyc >= 11 && cyc <= 15 {
+      ref = ref - 1;
+    }
+
+    // Pixels 0-3, then the g-access's byte, then pixels 4-7.
+    let x0: u9 = xstart(cyc);
+    for i: u4 in 0..4 {
+      pixel(x0 + zext(i, 9));
+    }
+    if cyc >= 16 && cyc <= 55 {
+      gnext = d1;
+      gnext_c = disp == 1 ? matrix[vmli] : 0;
+      gpending = 1;
+      if disp == 1 {
+        vc = vc + 1;
+        vmli = vmli + 1;
+      }
+    }
+    for i: u4 in 4..8 {
+      let x: u10 = zext(x0, 10) + zext(i, 10);
+      pixel((x >= 0x1F8 ? x - 0x1F8 : x)[8:0]);
+    }
+
+    // The second phase's access.
+    if c_access == 1 {
+      matrix[vmli] = aec2 == 1 ? cat(c2, d2) : cat(cpu_data[3:0], 8'hFF);
+    }
+    for k: u4 in 0..8 {
+      let n: u3 = k[2:0];
+      if bit8(s_first, n) == 1 {
+        ssr[n][23:16] = phase2();
+        mc[n] = mc[n] + 1;
+      }
+      if bit8(s_third, n) == 1 {
+        ssr[n][7:0] = phase2();
+        mc[n] = mc[n] + 1;
+      }
+    }
+    ba_streak = ba_low == 0 ? 2'd0 : (ba_streak == 3 ? 2'd3 : ba_streak + 1);
+
+    // The light pen: the X at the end of this cycle and the line.
+    if lp == 0 && lp_last == 1 && lp_done == 0 {
+      let xe: u10 = zext(x0, 10) + 8;
+      lpx = (xe >= 0x1F8 ? xe - 0x1F8 : xe)[8:1];
+      lpy = raster[7:0];
+      lp_done = 1;
+      irq_latch[3] = 1;
+    }
+    lp_last = lp;
+
+    // The vertical border at the end of the line.
+    if cyc == 63 {
+      let rsel: u1 = cr1[3];
+      if line == (rsel == 1 ? 9'd251 : 9'd247) {
+        vborder = 1;
+      }
+      if line == (rsel == 1 ? 9'd51 : 9'd55) && cr1[4] == 1 {
+        vborder = 0;
+      }
+    }
+
+    // The processor's access to a register.
+    if reg_access == 1 {
+      let r: u6 = reg_addr;
+      if reg_rw == 1 {
+        if r == 30 {
+          mm = 0;
+        }
+        if r == 31 {
+          md = 0;
+        }
+      } else {
+        let v: u8 = reg_din;
+        if r < 16 {
+          if r[0] == 0 {
+            sx[r[3:1]][7:0] = v;
+          } else {
+            sy[r[3:1]] = v;
+          }
+        }
+        match r {
+          16 => {
+            for k: u4 in 0..8 {
+              sx[k[2:0]][8] = bit8(v, k[2:0]);
+            }
+          }
+          17 => { cr1 = v[6:0]; compare[8] = v[7]; }
+          18 => { compare[7:0] = v; }
+          21 => { sprite_on = v; }
+          22 => { cr2 = v[5:0]; }
+          23 => {
+            yexp = v;
+          }
+          24 => { mem_ptr = v[7:1]; }
+          25 => { irq_latch = irq_latch & ~v[3:0]; }
+          26 => { irq_enable = v[3:0]; }
+          27 => { prio = v; }
+          28 => { smc = v; }
+          29 => { xexp = v; }
+          32 => { ec = v[3:0]; }
+          33 | 34 | 35 | 36 => { bgc[(r - 33)[1:0]] = v[3:0]; }
+          37 => { mm0 = v[3:0]; }
+          38 => { mm1 = v[3:0]; }
+          _ => {
+            if r >= 39 && r < 47 {
+              scol[(r - 39)[2:0]] = v[3:0];
+            }
+          }
+        }
+      }
+    }
+
+    // The next cycle.
+    if cyc == 63 {
+      cyc = 1;
+      line = line == 311 ? 9'd0 : line + 1;
+    } else {
+      cyc = cyc + 1;
+    }
+  }
+}
