@@ -1,0 +1,52 @@
+{
+  "machine": "sega315-5313",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-315-5313",
+      "subject": "sega315_5313",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 18 runs of checks/sega315-5313-mame.ts give, for the 315-5313 of the Mega Drive (NTSC, mode 5), exactly the bytes that MAME's sega315_5313_device gives: every picture and every word read, with the bits that the check compares. The runs fill VRAM, CRAM and VSRAM with random words and cover H32 and H40, 224 and 240 lines, every plane size and the invalid size codes, each horizontal and vertical scroll mode, the window on each side with MAME's window bug, shadow and highlight, colours of 1 bit each, the picture off, sprites crowded and overlapping with collisions, a sprite at X = 0 masking the sprites after it, the VDP's copy of the sprite table, transfers from the 68000's memory to VRAM, CRAM and VSRAM, a fill and a copy, and the ports' commands, auto-increments and reads. Pictures are taken only of frames drawn wholly after a run's writes. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's 315-5313 (src/devices/video/315_5313.cpp), driven by test/sega315-5313-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5313.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's 315_5313.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5313.cpp"
+        }
+      },
+      "check": "sega315-5313-mame",
+      "expect": {
+        "unit": "run",
+        "total": 18,
+        "passing": 18
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "sega315_5313",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sega315_5313 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sega315_5313 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sega315_5313).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sega315-5313-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -26,12 +26,29 @@
 // into prefetch0 and reads the word at prefetch_at into prefetch1. An instruction takes its extension words from
 // prefetch1, each just before the prefetch that replaces it.
 //
+// Interrupts. `ipl` is the level that the IPL2..IPL0 pins request (0: none; on the chip the pins are low for a level).
+// At the start of each instruction, a level above the interrupt mask in SR, or a level of 7 that was not 7 at the
+// start of the instruction before, starts the interrupt's exception, in the order of Jorge Cwik's YACHT (44 clocks
+// when the acknowledge cycle takes 4): 6 idle clocks; PC's low word pushed; an interrupt acknowledge cycle, a byte
+// read with function code 7 whose A3..A1 give the level; 4 idle clocks; SR and then PC's high word pushed; the
+// vector read; and the prefetches. SR is set to supervisor mode without trace, with the mask at the level. The vector
+// is the byte that the acknowledge cycle reads, or, when `vpa` is 1 in it, the level's autovector (24 + level).
+// STOP loads SR from its operand (a privilege violation in user mode), then runs idle clocks until an interrupt
+// starts.
+//
+// Bus arbitration. While `br` is 1 at the end of a bus cycle or idle period, the processor starts no other: `bg` is 1
+// and every bus output but the address is released (as, uds, lds are 0) until `br` is 0.
+//
 // Evidence: checks/m68000-singlestep.ts runs the SingleStepTests 680x0 corpus (68000/v1) against this description
-// (claims.json). Not covered by that evidence, and not described yet: interrupts, the trace exception, the
-// HALT, RESET (as an input), BERR, BR/BG, VPA and E signals, and STOP.
+// (claims.json). Not covered by that evidence: interrupts, STOP and bus arbitration. Not described yet: the trace
+// exception, the HALT, RESET (as an input) and BERR signals, the E clock (an acknowledge cycle with `vpa` takes 4
+// clocks here, where the chip waits for the E clock), and DTACK (every access takes the shortest time the bus allows).
 
 component m68000 {
   in din: u16;
+  in ipl: u3;
+  in vpa: u1;
+  in br: u1;
   out addr: u23;
   out fc: u3;
   out as: u1;
@@ -39,6 +56,7 @@ component m68000 {
   out uds: u1;
   out lds: u1;
   out data: u16;
+  out bg: u1;
 
   // ----- constants -----
 
@@ -103,6 +121,7 @@ component m68000 {
   const F_TAS: u6 = 46;
   const F_ILLEGAL: u6 = 47; // an opcode that the 68000 does not define: the illegal instruction exception
   const F_PRIVILEGE: u6 = 48; // a privileged instruction in user mode: the privilege violation exception
+  const F_STOP: u6 = 49;
 
   // Exception vectors.
   const V_ADDRESS_ERROR: u8 = 3;
@@ -186,12 +205,17 @@ component m68000 {
   reg exc_sp: u32;
   reg exc_pre: u8;
   reg faulted: u1; // 1 when the micro-step running has started an exception
+  reg exc_level: u3; // the interrupt's level, or 0 for an exception that is not an interrupt
+  reg stopped: u1; // 1 after STOP, until an interrupt starts
+  reg ipl_before: u3; // `ipl` at the start of the instruction before
+  reg granted: u1; // the bus is granted: `br` held the processor at the end of a cycle
 
   comb {
-    let busy: u1 = cycle != IDLE && clock >= 2;
+    let busy: u1 = cycle != IDLE && clock >= 2 && granted == 0;
     addr = bus_addr[23:1];
     fc = bus_fc;
     as = busy;
+    bg = granted;
     rw = !(cycle == WRITE || (cycle == RMW && clock >= 7));
     uds = busy && (bus_byte == 0 || bus_addr[0] == 0);
     lds = busy && (bus_byte == 0 || bus_addr[0] == 1);
@@ -199,11 +223,26 @@ component m68000 {
   }
 
   tick {
+    if br == 1 && clock == cycle_len {
+      granted = 1;
+      return;
+    }
+    granted = 0;
     if clock == cycle_len {
       if boundary == 1 {
         boundary = 0;
-        decode();
-        advance();
+        let due: u1 = ipl != 0 && (ipl > sr[10:8] || (ipl == 7 && ipl_before != 7));
+        ipl_before = ipl;
+        if due == 1 {
+          interrupt(ipl);
+          advance();
+        } else if stopped == 1 {
+          idle(1);
+          boundary = 1;
+        } else {
+          decode();
+          advance();
+        }
       }
       begin();
     } else {
@@ -589,6 +628,19 @@ component m68000 {
     exc_pc = pushed;
     exc_pre = pre;
     exc_group0 = 0;
+    exc_level = 0;
+  }
+
+  // Starts the exception of an interrupt of level n, at the start of an instruction.
+  proc interrupt(n: u3) {
+    family = F_EXCEPTION;
+    stage = 0;
+    stopped = 0;
+    exc_vector = 24 + zext(n, 8);
+    exc_pc = prefetch_at - 4;
+    exc_pre = 6;
+    exc_group0 = 0;
+    exc_level = n;
   }
 
   proc address_error(at: u32, reading: u1, code: u3) {
@@ -610,10 +662,11 @@ component m68000 {
       }
       1 => {
         exc_sr = sr;
-        set_sr((sr | 0x2000) & 0x7FFF);
+        let s: u16 = (sr | 0x2000) & 0x7FFF;
+        set_sr(exc_level == 0 ? s : (s & 0xF8FF) | (zext(exc_level, 16) << 8));
         exc_sp = a[7];
         write(exc_sp - 2, 0, exc_pc[15:0]);
-        stage = 2;
+        stage = exc_level == 0 ? 2 : 14;
       }
       2 => { write(exc_sp - 6, 0, exc_sr); stage = 3; }
       3 => {
@@ -633,6 +686,12 @@ component m68000 {
       10 => { target[15:0] = latched; jump(target); np(); stage = 11; }
       11 => { idle(2); stage = 12; }
       12 => { np(); stage = 13; }
+      14 => { read(0xFFFFF1 | (zext(exc_level, 32) << 1), 1, 7); stage = 15; } // the interrupt acknowledge cycle
+      15 => {
+        exc_vector = vpa == 1 ? 24 + zext(exc_level, 8) : latched[7:0];
+        idle(4);
+        stage = 2;
+      }
       _ => { finish(); }
     }
   }
@@ -840,7 +899,8 @@ component m68000 {
                   5 => { fam(F_RTS, WORD, 0, 0, 0, 0, 0); }
                   6 => { fam(F_TRAPV, WORD, 0, 0, 0, 0, 0); }
                   7 => { fam(F_RTR, WORD, 0, 0, 0, 0, 0); }
-                  _ => { family = F_ILLEGAL; } // STOP is not described yet
+                  2 => { fam(F_STOP, WORD, 0, 0, 0, 0, 0); }
+                  _ => { family = F_ILLEGAL; }
                 }
               }
             }
@@ -854,7 +914,7 @@ component m68000 {
       }
     }
     // Privileged instructions in user mode.
-    if sr[13] == 0 && (family == F_RESET || family == F_RTE || family == F_USP || (family == F_TO_SR && kind == 1)) {
+    if sr[13] == 0 && (family == F_RESET || family == F_RTE || family == F_USP || family == F_STOP || (family == F_TO_SR && kind == 1)) {
       family = F_PRIVILEGE;
     }
   }
@@ -965,6 +1025,19 @@ component m68000 {
         }
       }
       F_TAS => { run_tas(); }
+      F_STOP => {
+        // SR from the operand, which the prefetch holds; the next instruction is after it. The prefetch is not refilled:
+        // the interrupt that ends the stop fills it from its vector.
+        if stage == 0 {
+          set_sr(prefetch1);
+          prefetch_at = prefetch_at + 2;
+          idle(4);
+          stage = 1;
+        } else {
+          stopped = 1;
+          finish();
+        }
+      }
       _ => { finish(); }
     }
   }

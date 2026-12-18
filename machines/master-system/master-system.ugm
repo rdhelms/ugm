@@ -75,6 +75,7 @@ component sega_8bit_board(GAME_GEAR: u1 = 0) {
     cpu.int = vdp.int;
     cpu.nmi = GAME_GEAR == 0 && pad1[6] == 1;
     cpu.clock_enable = 1;
+    cpu.reset = 0;
 
     let port_a: u8 = GAME_GEAR == 1 ? cat(2'b11, ~pad1[5:0]) : ~cat(pad2[1:0], pad1[5:0]);
     let port_b: u8 = GAME_GEAR == 1 ? 8'hFF : cat(th_b, th_a, 2'b11, ~pad2[5:2]);

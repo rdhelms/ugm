@@ -13,6 +13,7 @@ component z80_bench {
     cpu.int = int;
     cpu.nmi = nmi;
     cpu.clock_enable = 1;
+    cpu.reset = 0;
     cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? vector : ports[cpu.addr]) : ram[cpu.addr];
   }
 

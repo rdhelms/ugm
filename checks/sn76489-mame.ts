@@ -1,6 +1,6 @@
 // The SN76489 (machines/sn76489) against MAME's SN76496 family (src/devices/sound/sn76496.cpp, BSD-3-Clause, at
 // revision MAME_REVISION), from which the description takes its variants' constants: the SN76489A (the component's
-// defaults, MAME's sn76489a_device) and Sega's PSG (machines/sn76489/bench.ugm, MAME's segapsg_device). The corpus is
+// defaults, MAME's sn76489a_device) and Sega's PSG (machines/sn76489/sega-psg.ugm, MAME's segapsg_device). The corpus is
 // UGM's own: the runs below (byte writes among runs of steps), each with the SHA-256 of what MAME's code gives for it,
 // driven by test/sn76489-oracle.cpp: the output after each step, 16-bit little-endian two's complement.
 // test/sn76489.test.ts compiles MAME's file at that revision (fetched at test time, never stored here) and requires
@@ -16,7 +16,7 @@ import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
 export const MAME_REVISION = 'mame0270';
-export const FILES = ['machines/sn76489/sn76489.ugm', 'machines/sn76489/bench.ugm'];
+export const FILES = ['machines/sn76489/sn76489.ugm', 'machines/sn76489/sega-psg.ugm'];
 
 // A run: a byte written (as [byte]) or a run of steps (a count).
 export type Command = [number] | number;

@@ -45,6 +45,7 @@ component sg1000 {
     cpu.int = vdp.int;
     cpu.nmi = pad1[6];
     cpu.clock_enable = 1;
+    cpu.reset = 0;
 
     let pads: u8 = a[0] == 0 ? ~cat(pad2[1:0], pad1[5:0]) : cat(4'hF, ~pad2[5:2]);
     let in_byte: u8 = space == 2 ? vdp.dout : space == 3 ? pads : 0xFF;

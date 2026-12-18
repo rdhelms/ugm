@@ -97,6 +97,7 @@ component msx(EXPANDED: u4 = 8) {
     cpu.int = vdp.int;
     cpu.nmi = 0;
     cpu.clock_enable = 1;
+    cpu.reset = 0;
 
     let page: u2 = a[15:14];
     let s: u2 = slots.slot;

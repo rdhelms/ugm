@@ -48,11 +48,15 @@
 // pins show only at half-T-state resolution (MREQ and IORQ change at falling clock edges), so that a board that
 // stops the clock can tell which T-state comes next.
 //
+// Reset. While `reset` is 1 (in a tick whose clock is enabled), the processor is held in the state that RESET gives
+// it: PC, I and R are 0, IFF1 and IFF2 are 0, the interrupt mode is 0, no NMI is pending, and no machine cycle is in
+// progress; the other registers keep their values. The first tick after `reset` is 0 starts an opcode fetch at 0.
+//
 // Evidence: checks/z80-singlestep.ts runs every case of the SingleStepTests Z80 corpus against this description
 // (claims.json), and checks/z80-interrupts.ts runs the interrupt tests of floooh/chips-test against it. Not
-// described yet: the WAIT, BUSREQ and RESET inputs, the BUSACK output, and in interrupt mode 0 a prefix byte from
+// described yet: the WAIT and BUSREQ inputs, the BUSACK output, and in interrupt mode 0 a prefix byte from
 // the interrupting device (the opcode after it is fetched from memory). Not covered by that evidence: the
-// P/V flag of LD A,I and LD A,R when an interrupt follows, and the `halt` output.
+// P/V flag of LD A,I and LD A,R when an interrupt follows, the `halt` output, and reset.
 
 component z80 {
   // Machine cycle kinds.
@@ -196,6 +200,7 @@ component z80 {
   in int: u1;
   in nmi: u1;
   in clock_enable: u1;
+  in reset: u1;
   out addr: u16;
   out data: u8;
   out mreq: u1;
@@ -277,6 +282,27 @@ component z80 {
 
   tick {
     if clock_enable == 0 {
+      return;
+    }
+    if reset == 1 {
+      pc = 0;
+      i = 0;
+      r = 0;
+      iff1 = 0;
+      iff2 = 0;
+      im = 0;
+      halted = 0;
+      nmi_pending = 0;
+      respond = NO_RESPONSE;
+      after_ei = 0;
+      after_ld_a_ir = 0;
+      page = BASE;
+      index = 0;
+      cycle = IDLE;
+      cycle_len = 1;
+      tstate = 1;
+      next_cycle = FETCH;
+      next_len = 4;
       return;
     }
     if tstate == cycle_len {
