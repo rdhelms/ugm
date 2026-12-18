@@ -61,6 +61,12 @@
           <option value="2">2×</option><option value="4">4×</option><option value="max">fastest</option>
         </select></label>
       </div>
+      <div class="group" role="group" aria-label="Rewind and run-ahead">
+        <button id="back" class="tool" title="Back: hold to go back in time"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6L1.5 8zM14.5 3.2v9.6L8 8z"/></svg><span>Back</span></button>
+        <label class="field compact" title="Show what the machine shows this many frames later, with the inputs as they are, so that it answers sooner"><span>Run-ahead</span> <select id="run-ahead" aria-label="Run-ahead">
+          <option value="0" selected>no run-ahead</option><option value="1">1 frame ahead</option><option value="2">2 frames ahead</option><option value="3">3 frames ahead</option><option value="4">4 frames ahead</option>
+        </select></label>
+      </div>
       <div class="group" role="group" aria-label="Machine">
         <button id="reset" class="tool" title="Reset"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5a5.5 5.5 0 1 1-5.2 3.7l1.4.5A4 4 0 1 0 8 4v2L4.8 3.3 8 .5z"/></svg><span>Reset</span></button>
         <button id="snapshot" class="tool" title="Save state"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h8a1 1 0 0 1 1 1v12l-5-3-5 3v-12a1 1 0 0 1 1-1z"/></svg><span>Save state</span></button>
@@ -217,6 +223,9 @@
         <button id="step-frame" class="button small">Next frame</button>
         <span id="status" class="mono muted" aria-live="off"></span>
       </p>
+      <p class="row"><label class="field">Going back keeps <select id="rewind-budget">
+        <option value="0">nothing</option><option value="16">16 MiB</option><option value="64" selected>64 MiB</option><option value="256">256 MiB</option><option value="1024">1 GiB</option>
+      </select></label> <span id="rewind-status" class="mono muted" aria-live="off"></span></p>
       <p id="state-head" class="mono"></p>
       <p class="row"><button id="save-inputs" class="button small">Save the inputs</button> <label class="button small">Replay inputs…<input id="replay-inputs" type="file" accept=".json,application/json"></label> <span class="muted">the files loaded, by their SHA-256, and every input, each at the tick it took effect, from the state this run started in; a replay starts this run again with them and says whether the machine reaches the state they ended in</span></p>
       <p id="replay-result" class="note" aria-live="polite"></p>

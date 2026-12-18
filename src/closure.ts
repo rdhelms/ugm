@@ -1572,16 +1572,16 @@ export class ClosureMachine implements Executor {
     this.stale = true;
   }
 
-  copyMemory(slot: number, into: Uint32Array): void {
+  copyMemory(slot: number, into: Uint32Array, at = 0): void {
     const c = this.b.M[slot];
     if (Array.isArray(c)) throw new Error(`memory ${this.design.mems[slot].path} is wider than 32 bits`);
-    into.set(into.length < c.length ? c.subarray(0, into.length) : c);
+    into.set(c.subarray(at, Math.min(c.length, at + into.length)));
   }
 
-  writeMemory(slot: number, from: Uint32Array): void {
+  writeMemory(slot: number, from: Uint32Array, at = 0): void {
     const c = this.b.M[slot];
     if (Array.isArray(c)) throw new Error(`memory ${this.design.mems[slot].path} is wider than 32 bits`);
-    c.set(from.length > c.length ? from.subarray(0, c.length) : from);
+    c.set(from.length > c.length - at ? from.subarray(0, Math.max(0, c.length - at)) : from, at);
     this.stale = true;
   }
 

@@ -78,7 +78,17 @@ export type ToRunner =
   | { t: 'room-manifest' }
   | { t: 'room-start'; plan: Plan }
   | { t: 'room-in'; message: Message }
-  | { t: 'room-end' };
+  | { t: 'room-end' }
+  // Rewind and run-ahead (src/rewind.ts). 'rewind' starts (hold true) or stops holding back: while held, the machine
+  // steps back a frame at a time through what the rewind keeps; when let go, it runs on if it ran before. 'rewind-budget'
+  // sets how many bytes the rewind keeps; 'run-ahead' how many frames the frames shown run ahead (0: none).
+  | { t: 'rewind'; hold: boolean }
+  | { t: 'rewind-budget'; bytes: number }
+  | { t: 'run-ahead'; frames: number };
+
+// What the rewind keeps: from which tick on, the bytes it keeps and may keep, the bytes of the state it holds whole,
+// how long its last capture took, and how long the last run-ahead took.
+export type RewindStatus = { earliest: number; bytes: number; budget: number; stateBytes: number; captureMs: number; aheadMs: number };
 
 // While playing together: the turn the Session is in, the seats whose inputs for the next turn it waits for, and the
 // first turn at which the digests of the browsers' states differed, if any.
@@ -113,7 +123,7 @@ export type FromRunner =
   | { t: 'frame'; name: string; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
   | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1
   // advancing: the machine is running or stepping, so the worker spends its time running ticks.
-  | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number; room: RoomStatus | null }
+  | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number; room: RoomStatus | null; rewind: RewindStatus | null }
   | { t: 'save'; name: string; bytes: Uint8Array } // the machine changed the content of a save or media memory
   | { t: 'view'; view: StateView }
   | { t: 'recording'; recording: Recording }

@@ -376,11 +376,11 @@ export class Machine implements Executor, RecordsWrites {
   // had taken then: while no write has come since, a copy is made from them rather than from each element again.
   private readonly copies = new Map<number, { count: number; cells: Uint32Array }>();
 
-  copyMemory(slot: number, into: Uint32Array): void {
+  copyMemory(slot: number, into: Uint32Array, at = 0): void {
     const cells = this.mems[slot];
-    const n = Math.min(cells.length, into.length);
+    const n = Math.max(0, Math.min(cells.length - at, into.length));
     if (cells.length <= 1 << 20) {
-      for (let i = 0; i < n; i++) into[i] = Number(cells[i]);
+      for (let i = 0; i < n; i++) into[i] = Number(cells[at + i]);
       return;
     }
     const count = this.env.writes.counts[slot];
@@ -390,12 +390,12 @@ export class Machine implements Executor, RecordsWrites {
       for (let i = 0; i < cells.length; i++) copy.cells[i] = Number(cells[i]);
       this.copies.set(slot, copy);
     }
-    into.set(copy.cells.subarray(0, n));
+    into.set(copy.cells.subarray(at, at + n));
   }
 
-  writeMemory(slot: number, from: Uint32Array): void {
+  writeMemory(slot: number, from: Uint32Array, at = 0): void {
     const cells = this.mems[slot];
-    for (let i = 0, n = Math.min(cells.length, from.length); i < n; i++) cells[i] = from[i] === 0 ? 0n : BigInt(from[i]);
+    for (let i = 0, n = Math.min(cells.length - at, from.length); i < n; i++) cells[at + i] = from[i] === 0 ? 0n : BigInt(from[i]);
     this.env.writes.counts[slot]++;
   }
 

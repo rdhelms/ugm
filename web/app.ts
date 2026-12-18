@@ -5,7 +5,7 @@
 
 import * as store from './store.ts';
 import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
-import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
+import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Related } from './lensview.ts';
 import { download, unzip, zip } from './zip.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
@@ -174,6 +174,8 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   el<HTMLSelectElement>('mem').replaceChildren();
   previous = new Map();
   post({ t: 'speed', factor: speedFactor() });
+  post({ t: 'rewind-budget', bytes: rewindBudget() });
+  post({ t: 'run-ahead', frames: Number(el<HTMLSelectElement>('run-ahead').value) });
   if (wantRunning) post({ t: 'run' });
   else requestView();
   el('together-panel').hidden = info.pads.length < 2 && room === null && roomAsked === null;
@@ -465,6 +467,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       el('status').dataset.advancing = String(m.advancing);
       together.status = m.room;
       renderTogether();
+      renderRewind(m.tick, m.rewind);
       return renderStatus(m.tick, m.running, m.ticksPerSecond);
     case 'room-manifest':
       together.manifestAsked.shift()?.(m);
@@ -526,6 +529,17 @@ function renderStatus(tick: number, running: boolean, ticksPerSecond: number): v
   el('run').setAttribute('aria-pressed', String(running));
   el('pause').setAttribute('aria-pressed', String(!running));
   requestView();
+}
+
+// How far back the rewind reaches, and what it costs.
+function renderRewind(tick: number, r: RewindStatus | null): void {
+  const line = el('rewind-status');
+  if (!r) return void (line.textContent = '');
+  const clock = opened?.info.clock;
+  const mib = (b: number) => `${(b / 2 ** 20).toFixed(1)} MiB`;
+  const back = clock ? `${((tick - r.earliest) * Number(clock.den) / Number(clock.num)).toFixed(1)} s` : `${tick - r.earliest} ticks`;
+  line.textContent = `back to tick ${r.earliest} (${back}) · ${mib(r.bytes)} of ${mib(r.budget)} kept · state ${mib(r.stateBytes)} · a capture ${r.captureMs.toFixed(1)} ms${r.aheadMs > 0 ? ` · run-ahead ${r.aheadMs.toFixed(1)} ms` : ''}`;
+  line.dataset.earliest = String(r.earliest);
 }
 
 function describeOwn(o: Opened, storage: string): string {
@@ -1437,6 +1451,26 @@ el('step-frame').onclick = () => {
   post({ t: 'step', ticks: Number.MAX_SAFE_INTEGER, untilFrame: true });
 };
 el('speed').onchange = () => post({ t: 'speed', factor: speedFactor() });
+// Back: held (by a pointer, or by Space or Enter on the button), the machine goes back a frame at a time.
+const back = el('back');
+const holdBack = (on: boolean) => post({ t: 'rewind', hold: on });
+back.onpointerdown = (e) => {
+  back.setPointerCapture(e.pointerId);
+  holdBack(true);
+};
+back.onpointerup = back.onpointercancel = () => holdBack(false);
+back.onkeydown = (e) => {
+  if (e.key !== ' ' && e.key !== 'Enter') return;
+  e.preventDefault();
+  if (!e.repeat) holdBack(true);
+};
+back.onkeyup = (e) => {
+  if (e.key === ' ' || e.key === 'Enter') holdBack(false);
+};
+back.oncontextmenu = (e) => e.preventDefault();
+el('run-ahead').onchange = () => post({ t: 'run-ahead', frames: Number(el<HTMLSelectElement>('run-ahead').value) });
+const rewindBudget = () => Number(el<HTMLSelectElement>('rewind-budget').value) * 2 ** 20;
+el('rewind-budget').onchange = () => post({ t: 'rewind-budget', bytes: rewindBudget() });
 el('reset').onclick = restart;
 el('tier').onchange = restart;
 el('sound').onclick = resumeSound;
