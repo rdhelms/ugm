@@ -212,6 +212,7 @@ component nes6502_bench {
     cpu.clock_enable = 1;
     cpu.irq = 0;
     cpu.nmi = 0;
+    cpu.so = 0;
     cpu.res = 0;
     cpu.rdy = 1;
   }

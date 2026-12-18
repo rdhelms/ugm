@@ -1,4 +1,4 @@
-// Checks of the 6502's interrupt and control inputs (machines/mos6502: clock_enable, irq, nmi, res, rdy) and of its
+// Checks of the 6502's interrupt and control inputs (machines/mos6502: clock_enable, irq, nmi, res, rdy, so) and of its
 // decimal_enable parameter. SingleStepTests has no cases for these inputs. The expected bus cycles here are written from the MCS6500
 // hardware manual and the NESdev wiki pages "CPU interrupts" and "CPU pin out and signal description"; they are
 // derived from documentation, not recorded from hardware.
@@ -14,6 +14,7 @@ component pins_bench {
   in nmi: u1;
   in res: u1;
   in rdy: u1;
+  in so: u1;
   in clock_enable: u1;
   inst cpu: mos6502(decimal_enable = ${decimal});
   inst ram: ram64k;
@@ -29,6 +30,7 @@ component pins_bench {
     cpu.nmi = nmi;
     cpu.res = res;
     cpu.rdy = rdy;
+    cpu.so = so;
   }
 }`;
 
@@ -250,4 +252,25 @@ test('decimal_enable = 0: ADC and SBC compute in binary although D is set', () =
   };
   assert.deepEqual(run(1), [0x47, 0x19, 1]);
   assert.deepEqual(run(0), [0x41, 0x1f, 1]);
+});
+
+test('S.O.: a change from 0 to 1 sets V at the end of the cycle that sees it; holding it or releasing it does not', () => {
+  // CLV at 0200, then BVC to itself: the loop that waits for S.O. A taken branch to itself takes three cycles.
+  const b = new Bench({ 0x0200: [0xb8, 0x50, 0xfe, ...nops(4)], ...VECTORS }, { v: 1 });
+  b.run(2);
+  assert.equal(b.reg('v'), 0);
+  assert.ok(b.run(9).every((c) => ['R 0201', 'R 0202', 'R 0203'].includes(c)), 'BVC loops while V is clear');
+  b.pins({ so: 1 });
+  b.run(1);
+  assert.equal(b.reg('v'), 1);
+  b.m.setReg('cpu.v', 0n);
+  b.run(4);
+  assert.equal(b.reg('v'), 0, 'S.O. held: no new change, V stays as the program left it');
+  b.pins({ so: 0 });
+  b.run(1);
+  assert.equal(b.reg('v'), 0);
+  b.pins({ so: 1 });
+  b.run(1);
+  assert.equal(b.reg('v'), 1);
+  assert.ok(b.run(6).includes('R 0203'), 'BVC falls through once V is set');
 });

@@ -276,6 +276,43 @@ test('tick bodies see signals as settled before any tick runs, so their order do
   assert.equal(m.reg('b.v'), 1n);
 });
 
+test('an instance with a clock ticks only in the ticks in which its clock is 1, and so do the instances inside it', () => {
+  const d = inline(`
+    component counter {
+      out q: u8;
+      reg n: u8;
+      comb { q = n; }
+      tick { if n == 200 { return; } n = n + 1; }
+    }
+    component pair {
+      out q: u8;
+      reg n: u8;
+      inst inner: counter;
+      comb { q = inner.q; }
+      tick { n = n + 1; }
+    }
+    component t {
+      reg phase: u2;
+      wire even: u1;
+      wire third: u1;
+      inst every: counter;
+      inst half: counter clock even;
+      inst sixth: pair clock third;
+      comb { even = phase[0] == 0; third = sixth.q == 0 || phase == 1; }
+      tick { phase = phase == 2 ? 2'd0 : phase + 1; }
+    }`, 't');
+  const m = new Machine(d);
+  for (let k = 0; k < 6; k++) m.step();
+  assert.equal(m.reg('every.n'), 6n);
+  assert.equal(m.reg('half.n'), 4n, 'the ticks of phases 0 and 2 (0, 1, 2, 0, 1, 2)');
+  assert.equal(m.reg('sixth.n'), 3n, 'the first tick (its counter at 0), then the ticks of phase 1');
+  assert.equal(m.reg('sixth.inner.n'), 3n, 'an instance inside a clocked instance ticks with it');
+  m.settle();
+  assert.equal(m.signal('sixth.q'), 3n, 'its signals settle in every tick');
+  rejects('component c { reg n: u1; tick { n = 1; } } component t { reg w: u2; inst a: c clock w; }', /clock "w" is not a u1 signal/);
+  rejects('component c { reg n: u1; tick { n = 1; } } component t { inst a: c clock nothing; }', /clock "nothing" is not a u1 signal/);
+});
+
 test('a component gives its memories and registers to its instances, which then hold them in place of their own', () => {
   const d = inline(`
     component writer {

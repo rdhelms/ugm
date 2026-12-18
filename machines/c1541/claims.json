@@ -1,0 +1,52 @@
+{
+  "machine": "c1541",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-disk",
+      "subject": "c1541",
+      "statement": "On the WebAssembly tier, the 1541 of machines/c1541 joined to the Commodore 64 of machines/c64 (root c64_1541), with UGM's DOS (checks/c1541-dos.ts) and UGM's test disk (checks/c1541-load.ts, made media of the setup \"UGM's test disk\") and Open ROMs' KERNAL, BASIC and character set (commit ad178dbe4d48cd6a317737a8e0e7e662f7e33d32), loads the disk's program of 22 blocks over tracks 1 and 2 by both commands, LOAD\"*\",8,1 and LOAD\"UGM TEST\",8, each typed after power-on and followed by RUN: the program finds the 16-bit sum of its data that it holds and writes $00 to $D7FF. This is the drive's whole path from a disk to the computer: the head's steps and zones, the GCR of each block's header and data as the head reads it, BYTE READY on the processor's S.O. pin, and the serial bus's handshakes with the computer's KERNAL. Not tested here: writing, and Commodore's own DOS.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test disk for the 1541 and the program on it",
+        "url": "checks/c1541-load.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the Commodore 64 Programmer's Reference Guide (chapter 6, the serial bus), Michael Steil's article on the bus's standard serial protocol (\"Commodore Peripheral Bus: Part 4: Standard Serial\"), and \"Inside Commodore DOS\" (Immers and Neufeld, 1984: the disk's layout and its GCR)",
+          "url": "https://www.pagetable.com/?p=1135"
+        }
+      },
+      "check": "c1541-load",
+      "expect": {
+        "unit": "command",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "c1541",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), c1541 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that c1541 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs c1541). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "c1541-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

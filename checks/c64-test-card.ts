@@ -24,7 +24,7 @@ import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.t
 import { Session } from '../src/host.ts';
 import { wasm } from '../src/wasm.ts';
 
-export const C64_FILES = ['machines/c64/c64.ugm', 'machines/mos6510/mos6510.ugm', 'machines/mos6502/mos6502.ugm', 'machines/vic-ii/mos6569.ugm', 'machines/sid/mos6581.ugm', 'machines/mos6526/mos6526.ugm'];
+export const C64_FILES = ['machines/c64/c64.ugm', 'machines/c1541/c1541.ugm', 'machines/mos6522/mos6522.ugm', 'machines/mos6510/mos6510.ugm', 'machines/mos6502/mos6502.ugm', 'machines/vic-ii/mos6569.ugm', 'machines/sid/mos6581.ugm', 'machines/mos6526/mos6526.ugm'];
 
 const CLOCK = 17734475 / 18;
 export const C64_FRAME = 63 * 312; // ticks in a frame

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { sha256 } from '../src/sha256.ts';
 import { nodeEnv } from './corpus.ts';
 import { REFERENCE } from '../checks/i386-test386.ts';
+import { DISK as VIAVARIOUS_DISK } from '../checks/mos6522-viavarious.ts';
 
 // name: what the file is; licence: the terms under which its publisher publishes it.
 export type Fetched = { name: string; url: string; sha256: string; licence: string };
@@ -34,7 +35,11 @@ export const OPEN_ROMS: Fetched[] = [
   { name: "Open ROMs' character set", url: `${OPEN_ROMS_BIN}/chargen_openroms.rom`, sha256: '5e3451466841b93df7e01e4b635b07b8d8633351bae483b1961d96b3131186e7', licence: 'LGPL-3.0-or-later' },
 ];
 
-export const NEVER_HELD: Fetched[] = [...SIM2600_NETLISTS, TEST386_REFERENCE, ...OPEN_ROMS];
+// VICE's viavarious tests for the 1541's VIAs, which checks/mos6522-viavarious.ts runs. Neither their readme.txt nor
+// their sources state a licence.
+export const VIAVARIOUS: Fetched = { name: "VICE's viavarious disk", url: VIAVARIOUS_DISK.url, sha256: VIAVARIOUS_DISK.sha256, licence: 'none stated' };
+
+export const NEVER_HELD: Fetched[] = [...SIM2600_NETLISTS, TEST386_REFERENCE, ...OPEN_ROMS, VIAVARIOUS];
 
 // The file's bytes, fetched (or read from .cache) and held to its pin.
 export async function fetched(f: Fetched): Promise<Uint8Array> {
