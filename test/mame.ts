@@ -111,8 +111,11 @@ export function boardMame(source: string, revision = MAME_REVISION): string | nu
     mkdirSync(dirname(tree), { recursive: true });
     execFileSync('git', ['clone', '--quiet', '--depth', '1', '--branch', revision, `${MAME_REPOSITORY}.git`, tree], { stdio: 'inherit' });
   }
+  // GCC 14 and later make an error of a template body that cannot be valid, which the sol2 that MAME_REVISION holds
+  // has (-Wtemplate-body); earlier compilers ignore the option that turns it off.
   execFileSync('make', [`-j${availableParallelism()}`, 'REGENIE=1', `SUBTARGET=${name}`, `SOURCES=${source}`, 'NOWERROR=1', 'USE_QTDEBUG=0',
-    'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2'], { cwd: tree, stdio: ['ignore', 'ignore', 'inherit'] });
+    'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2', 'ARCHOPTS_CXX=-Wno-template-body'],
+  { cwd: tree, stdio: ['ignore', 'ignore', 'inherit'] });
   mkdirSync(dirname(exe), { recursive: true });
   execFileSync('cp', [join(tree, name), exe]);
   return exe;
