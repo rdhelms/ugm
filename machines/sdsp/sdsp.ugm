@@ -112,7 +112,7 @@ component sdsp {
   const ONES: u4[8] = [1 ; 8];
 
   mem ram: u8[65536];
-  mem regs: u8[128];
+  mem regs: u8[128] = POWER_ON;
 
   // Each voice's state, by voice number.
   mem buf: u16[128];        // voice v's last 12 decoded samples, at 16v .. 16v + 11, a ring

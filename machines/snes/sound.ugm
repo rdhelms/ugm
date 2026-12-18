@@ -1,0 +1,200 @@
+// The SNES's sound unit: the S-SMP (the SPC700 processor with its I/O ports, three timers and boot ROM), the S-DSP,
+// and the 64 KiB of RAM that both use.
+//
+// One tick is one bus cycle of the SPC700 and one clock of the S-DSP (1.024 MHz); 32 ticks make one stereo sample.
+// The main processor reaches the unit through four ports: a write (`port_wr`) sets the byte that the SPC700 reads at
+// 0xF4 + `port`, and `port_dout` is the byte that the SPC700 last wrote there.
+//
+// The SPC700's memory map: every write goes to RAM; reads give RAM, except at 0xF0 .. 0xFF (the registers below) and,
+// while CONTROL bit 7 is 1, at 0xFFC0 .. 0xFFFF (the boot ROM, `ipl`).
+//   0xF0 TEST       read as 0; written values are kept but change nothing (the timers run as at 0x0A)
+//   0xF1 CONTROL    read as 0; bits 0-2 start (with stage 2 and the output cleared) or stop timers 0-2; bit 4 clears
+//                   the bytes from the main processor at 0xF4/0xF5, bit 5 at 0xF6/0xF7; bit 7 shows the boot ROM
+//   0xF2 DSPADDR    the S-DSP register that 0xF3 reaches; at 0x80 .. 0xFF, 0xF3 reads register DSPADDR - 0x80 and
+//                   writes nothing
+//   0xF3 DSPDATA
+//   0xF4 .. 0xF7    read: the bytes from the main processor; write: the bytes to it
+//   0xF8, 0xF9      bytes kept as written
+//   0xFA .. 0xFC    timer 0-2 targets (1 .. 255, or 0 for 256); read as 0
+//   0xFD .. 0xFF    timer 0-2 outputs (4 bits); a read gives the output and clears it
+// Timers: stage 1 divides the clock by 128 (timers 0 and 1, 8 kHz) or by 16 (timer 2, 64 kHz), counted from power-on;
+// at each of its pulses an enabled timer's stage 2 counts up, and when it reaches the target it returns to 0 and the
+// output counts up.
+//
+// At power-on CONTROL is 0xB0 and the processor starts at the vector at 0xFFFE of the boot ROM. `ipl` holds UGM's
+// own loader (LOADER below), which talks to the main processor by the protocol of Nintendo's boot ROM as fullsnes
+// gives it; a person's own copy of Nintendo's boot ROM can take its place.
+//
+// Sources: Martin Korth's "fullsnes" (nocash), its chapters on the S-SMP's I/O ports and the main processor's ports.
+// Not described: TEST's effects (wait states, stopped timers, disabled RAM writes); the timing of an access within the
+// S-DSP's clock.
+
+component snes_sound {
+  in port: u2;
+  in port_wr: u1;
+  in port_din: u8;
+  out port_dout: u8;
+  out left: u16;
+  out right: u16;
+  out strobe: u1;
+
+  // UGM's loader. It clears 0x0001 .. 0x00EF, sets the stack to 0x01EF, shows 0xAA, 0xBB at ports 0, 1 and waits for
+  // 0xCC at port 0. Then, for each command: the address from ports 2, 3 goes to 0x0000; it echoes port 0 (the kick);
+  // a port 1 of 0 jumps to the address (with A, X, Y 0 and PSW 0x02); otherwise it waits for port 0 to be 0, then
+  // takes each byte from port 1 when port 0 equals its index (mod 256), stores it at the address plus the index and
+  // echoes the index at port 0; a port 0 that is ahead of the index (by 1 .. 127) is the kick of the next command.
+  const LOADER: u8[64] = [
+    0xCD, 0xEF,       // FFC0 MOV X,#$EF
+    0xBD,             // FFC2 MOV SP,X
+    0xE8, 0x00,       // FFC3 MOV A,#$00
+    0xC6,             // FFC5 MOV (X),A
+    0x1D,             // FFC6 DEC X
+    0xD0, 0xFC,       // FFC7 BNE $FFC5
+    0x8F, 0xAA, 0xF4, // FFC9 MOV $F4,#$AA
+    0x8F, 0xBB, 0xF5, // FFCC MOV $F5,#$BB
+    0x78, 0xCC, 0xF4, // FFCF CMP $F4,#$CC
+    0xD0, 0xFB,       // FFD2 BNE $FFCF
+    0xBA, 0xF6,       // FFD4 MOVW YA,$F6       next command
+    0xDA, 0x00,       // FFD6 MOVW $00,YA
+    0xBA, 0xF4,       // FFD8 MOVW YA,$F4
+    0xC4, 0xF4,       // FFDA MOV $F4,A
+    0xDD,             // FFDC MOV A,Y
+    0x5D,             // FFDD MOV X,A
+    0xD0, 0x03,       // FFDE BNE $FFE3
+    0x1F, 0x00, 0x00, // FFE0 JMP [$0000+X]
+    0xEB, 0xF4,       // FFE3 MOV Y,$F4
+    0xD0, 0xFC,       // FFE5 BNE $FFE3
+    0x7E, 0xF4,       // FFE7 CMP Y,$F4         wait for a byte
+    0xF0, 0x04,       // FFE9 BEQ $FFEF
+    0x10, 0xFA,       // FFEB BPL $FFE7
+    0x2F, 0xE5,       // FFED BRA $FFD4
+    0xE4, 0xF5,       // FFEF MOV A,$F5
+    0xCB, 0xF4,       // FFF1 MOV $F4,Y
+    0xD7, 0x00,       // FFF3 MOV [$00]+Y,A
+    0xFC,             // FFF5 INC Y
+    0xD0, 0xEF,       // FFF6 BNE $FFE7
+    0xAB, 0x01,       // FFF8 INC $01
+    0x2F, 0xEB,       // FFFA BRA $FFE7
+    0x00, 0x00,       // FFFC
+    0xC0, 0xFF        // FFFE the reset vector
+  ];
+
+  mem aram: u8[65536];
+  mem ipl: u8[64] = LOADER;
+  inst cpu: spc700;
+  inst dsp: sdsp(ram = aram);
+
+  reg started: u1;          // 0 in the first tick, in which the processor is held in reset
+  reg control: u8 = 0xB0;
+  reg test: u8 = 0x0A;
+  reg dspaddr: u8;
+  mem from_main: u8[4];
+  mem to_main: u8[4];
+  mem aux: u8[2];
+  mem target: u8[3];
+  mem stage2: u8[3];
+  mem output: u4[3];
+  reg stage1: u7;           // ticks since power-on, mod 128
+
+  wire data: u8;            // the SPC700's data bus
+  wire io: u1;              // the SPC700's address is a register's
+
+  // What the SPC700 reads at address `at`.
+  fn read(at: u16) -> u8 {
+    if at >= 0xFFC0 && control[7] == 1 {
+      return ipl[at[5:0]];
+    }
+    if at[15:4] != 0x00F {
+      return aram[at];
+    }
+    let a: u4 = at[3:0];
+    match a {
+      0x2 => { return dspaddr; }
+      0x3 => { return dsp.dout; }
+      0x4 | 0x5 | 0x6 | 0x7 => { return from_main[a[1:0]]; }
+      0x8 | 0x9 => { return aux[a[0:0]]; }
+      0xD | 0xE | 0xF => { return zext(output[(a - 0xD)[1:0]], 8); }
+      _ => { return 0; }
+    }
+  }
+
+  comb {
+    io = cpu.addr[15:4] == 0x00F;
+    let value: u8 = read(cpu.addr);
+    data = cpu.wr == 1 ? cpu.dout : value;
+    cpu.din = data;
+    cpu.clock_enable = 1;
+    cpu.res = ~started;
+    dsp.addr = dspaddr[6:0];
+    dsp.wr = cpu.wr == 1 && io == 1 && cpu.addr[3:0] == 0x3 && dspaddr[7] == 0 ? 1'd1 : 1'd0;
+    dsp.din = cpu.dout;
+    port_dout = to_main[port];
+    left = dsp.left;
+    right = dsp.right;
+    strobe = dsp.strobe;
+  }
+
+  // One pulse of stage 1 for timer k.
+  proc pulse(k: u2) {
+    if (control >> k)[0] == 1 {
+      let next: u8 = stage2[k] + 1;
+      if next == target[k] {
+        stage2[k] = 0;
+        output[k] = output[k] + 1;
+      } else {
+        stage2[k] = next;
+      }
+    }
+  }
+
+  tick {
+    started = 1;
+    let a: u4 = cpu.addr[3:0];
+    // A read of a timer's output clears it.
+    if cpu.rd == 1 && io == 1 && a >= 0xD {
+      output[(a - 0xD)[1:0]] = 0;
+    }
+    if cpu.wr == 1 {
+      aram[cpu.addr] = cpu.dout;
+      if io == 1 {
+        let d: u8 = cpu.dout;
+        match a {
+          0x0 => { test = d; }
+          0x1 => {
+            for k: u2 in 0..3 {
+              if (d >> k)[0] == 1 && (control >> k)[0] == 0 {
+                stage2[k] = 0;
+                output[k] = 0;
+              }
+            }
+            if d[4] == 1 {
+              from_main[0] = 0;
+              from_main[1] = 0;
+            }
+            if d[5] == 1 {
+              from_main[2] = 0;
+              from_main[3] = 0;
+            }
+            control = d;
+          }
+          0x2 => { dspaddr = d; }
+          0x4 | 0x5 | 0x6 | 0x7 => { to_main[a[1:0]] = d; }
+          0x8 | 0x9 => { aux[a[0:0]] = d; }
+          0xA | 0xB | 0xC => { target[(a - 0xA)[1:0]] = d; }
+          _ => { }
+        }
+      }
+    }
+    if port_wr == 1 {
+      from_main[port] = port_din;
+    }
+    stage1 = stage1 + 1;
+    if stage1 == 0 {
+      pulse(0);
+      pulse(1);
+    }
+    if stage1[3:0] == 0 {
+      pulse(2);
+    }
+  }
+}
