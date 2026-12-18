@@ -171,22 +171,23 @@ class Elaborator {
     const maps: I.LinkMap[] = d.maps.flatMap((m): I.LinkMap[] => {
       if (mapped.has(m.path)) throw err(`"${m.path}" is mapped twice`, m.pos);
       mapped.add(m.path);
+      const when = m.when === null ? null : this.exprAt(m.when, 1, ctx);
       if (m.index !== null) {
         const mem = higher.mems.findIndex((x) => x.path === m.path);
         if (mem < 0) throw err(`${higher.root} has no memory "${m.path}"`, m.pos);
         const width = bitLength(BigInt(higher.mems[mem].size - 1));
         const local: Local = { slot: 0, width, mutable: false };
         const scoped: Ctx = { ...ctx, scopes: [new Map([[m.index, { k: 'local', local }]])], locals: [width] };
-        return [{ k: 'elem', path: m.path, higher: mem, value: this.exprAt(m.value, higher.mems[mem].width, scoped) }];
+        return [{ k: 'elem', path: m.path, higher: mem, value: this.exprAt(m.value, higher.mems[mem].width, scoped), when }];
       }
       if (m.value !== null) {
-        const inst = this.instanceMap(m.path, m.value, m.pos, lower, higher, mapped);
+        const inst = this.instanceMap(m.path, m.value, m.pos, lower, higher, mapped, when);
         if (inst) return inst;
       }
       const reg = higher.regs.findIndex((r) => r.path === m.path);
       if (reg >= 0) {
         if (m.value === null) throw err('a register is mapped from an expression, not from a range of a memory', m.pos);
-        return [{ k: 'reg', path: m.path, higher: reg, value: this.exprAt(m.value, higher.regs[reg].width, ctx) }];
+        return [{ k: 'reg', path: m.path, higher: reg, value: this.exprAt(m.value, higher.regs[reg].width, ctx), when }];
       }
       const mem = higher.mems.findIndex((x) => x.path === m.path);
       if (mem < 0) throw err(`${higher.root} has no register or memory "${m.path}"`, m.pos);
@@ -199,13 +200,13 @@ class Elaborator {
         const end = this.intConst(m.from.end, GLOBAL);
         if (end > src.size || end - first !== size) throw err(`elements ${first} .. ${end} - 1 of a memory of ${src.size} do not map a memory of ${size}`, m.from.pos);
         if (src.width !== width) throw err('a memory is mapped from a memory of the same width', m.from.pos);
-        return [{ k: 'mem', path: m.path, higher: mem, lower: src.slot, offset: first }];
+        return [{ k: 'mem', path: m.path, higher: mem, lower: src.slot, offset: first, when }];
       }
       const v = m.value!;
       const src = v.k === 'name' || v.k === 'member' ? this.linkedRef(v.k === 'name' ? v.name : `${v.obj}.${v.name}`, ctx) : null;
       if (!src || src.k !== 'mem') throw err('a memory is mapped from a memory of the lower Design', v.pos);
       if (src.width !== width || src.size !== size) throw err('a memory is mapped from a memory of the same width and size', v.pos);
-      return [{ k: 'mem', path: m.path, higher: mem, lower: src.slot, offset: 0 }];
+      return [{ k: 'mem', path: m.path, higher: mem, lower: src.slot, offset: 0, when }];
     });
     const atLower = point(lower, d.atLower);
     const atHigher = d.atHigher ? point(higher, d.atHigher) : null;
@@ -225,7 +226,7 @@ class Elaborator {
   // A map `p = q;` in which p names an instance of the higher Design (a path with registers or memories below it,
   // and none of its own) and q names an instance of the lower one: every register and memory below p equals the one
   // at the same path below q. Returns null when p names a register or memory itself.
-  private instanceMap(target: string, v: S.Expr, pos: Pos, lower: I.Design, higher: I.Design, mapped: Set<string>): I.LinkMap[] | null {
+  private instanceMap(target: string, v: S.Expr, pos: Pos, lower: I.Design, higher: I.Design, mapped: Set<string>, when: I.Expr | null): I.LinkMap[] | null {
     if (higher.regs.some((r) => r.path === target) || higher.mems.some((x) => x.path === target)) return null;
     const prefix = `${target}.`;
     const regs = higher.regs.flatMap((r, slot) => (r.path.startsWith(prefix) ? [{ r, slot }] : []));
@@ -240,7 +241,7 @@ class Elaborator {
       mapped.add(r.path);
       const l = lower.regs.findIndex((x) => x.path === from + path);
       if (l < 0 || lower.regs[l].width !== r.width) throw err(`${lower.root} has no register "${from + path}" of width ${r.width}`, v.pos);
-      out.push({ k: 'reg', path: r.path, higher: slot, value: { k: 'reg', w: r.width, slot: l } });
+      out.push({ k: 'reg', path: r.path, higher: slot, value: { k: 'reg', w: r.width, slot: l }, when });
     }
     for (const { x, slot } of mems) {
       const path = x.path.slice(prefix.length);
@@ -250,7 +251,7 @@ class Elaborator {
       if (l < 0 || lower.mems[l].width !== x.width || lower.mems[l].size !== x.size) {
         throw err(`${lower.root} has no memory "${from + path}" of the same width and size`, v.pos);
       }
-      out.push({ k: 'mem', path: x.path, higher: slot, lower: l, offset: 0 });
+      out.push({ k: 'mem', path: x.path, higher: slot, lower: l, offset: 0, when });
     }
     return out;
   }

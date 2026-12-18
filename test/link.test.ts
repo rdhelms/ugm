@@ -40,6 +40,15 @@ test('a link maps the lower state to the higher state at corresponding ticks', (
   assert.deepEqual(run, { points: 100, lowerTicks: 199, higherTicks: 100, ended: 'points', divergence: null });
 });
 
+test('a run with a limit of lower ticks ends at the last corresponding tick within it', () => {
+  const l = link(counters('1'));
+  // Corresponding ticks are the lower's ticks 0, 2, 4, ...: 25 of them within 50 ticks, 26 within 51.
+  const within = (limit: number) => new LinkChecker(l, new Machine(l.lower), new Machine(l.higher)).run(100, 4, undefined, limit);
+  assert.deepEqual(within(50), { points: 25, lowerTicks: 50, higherTicks: 26, ended: 'limit', divergence: null }); // the higher machine ran to its next one
+  assert.deepEqual(within(51), { points: 26, lowerTicks: 51, higherTicks: 26, ended: 'limit', divergence: null });
+  assert.deepEqual(within(1000), { points: 100, lowerTicks: 199, higherTicks: 100, ended: 'points', divergence: null });
+});
+
 test('the checker reports the first divergence with the differing elements', () => {
   const l = link(counters('half[3] == 1 ? 2 : 1'));
   const run = new LinkChecker(l, new Machine(l.lower), new Machine(l.higher)).run(100, 4);
@@ -246,4 +255,45 @@ test('a memory maps element by element from expressions over the lower state', (
   assert.equal(run.divergence?.point, 1);
   assert.deepEqual(run.divergence?.differences.map((d) => [d.path, d.index]), [['bits', 1], ['bits', 6]]);
   assert.throws(() => elaborateLink([{ file: 'inline.ugm', text: packed('i[2:0]').replace('m = n;', 'm[i] = n;') }], 'unpacking'), /has no memory "m"/);
+});
+
+// A map may hold only at the corresponding ticks at which a condition over the lower state holds. The lower machine
+// writes n to m[n % 4] one tick after it reaches an even n; the higher one writes it at once; the memories agree at
+// the ticks at which no write is pending.
+const lagging = (higherValue: string, condition: string) => `
+  component lagging {
+    out always: u1;
+    reg n: u8;
+    reg pend: u1;
+    reg pv: u8;
+    mem m: u8[4];
+    comb { always = 1; }
+    tick {
+      if pend == 1 { m[pv[1:0]] = pv; pend = 0; }
+      if n[0] == 0 { pend = 1; pv = n; }
+      n = n + 1;
+    }
+  }
+  component prompt {
+    reg n: u8;
+    mem m: u8[4];
+    tick { if n[0] == 0 { m[n[1:0]] = ${higherValue}; } n = n + 1; }
+  }
+  link lag { lower lagging; higher prompt; at lower always; n = n; m = m${condition}; }`;
+
+test('a map with a condition is compared only at the corresponding ticks at which its condition holds', () => {
+  const lag = (higherValue: string, condition: string) => elaborateLink([{ file: 'inline.ugm', text: lagging(higherValue, condition) }], 'lag');
+  for (const [, tier] of tiers) {
+    const l = lag('n', ' when pend == 0');
+    assert.deepEqual(new LinkChecker(l, tier(l.lower), tier(l.higher)).run(100, 1), { points: 100, lowerTicks: 100, higherTicks: 100, ended: 'points', divergence: null });
+    // Without the condition the memories differ while a write is pending: at n = 3, m[2] is 2 above and 0 below.
+    const always = lag('n', '');
+    const run = new LinkChecker(always, tier(always.lower), tier(always.higher)).run(100, 1);
+    assert.deepEqual([run.divergence?.point, run.divergence?.differences], [3, [{ path: 'm', index: 2, higher: 2n, mapped: 0n }]]);
+    // A wrong value is found at the next tick at which the condition holds: n = 2, where m[0] is 1 above and 0 below.
+    const faulty = lag('n + 1', ' when pend == 0');
+    const bad = new LinkChecker(faulty, tier(faulty.lower), tier(faulty.higher)).run(100, 1);
+    assert.deepEqual([bad.divergence?.point, bad.divergence?.differences], [2, [{ path: 'm', index: 0, higher: 1n, mapped: 0n }]]);
+  }
+  assert.throws(() => lag('n', ' when pv'), (e: unknown) => e instanceof DescriptionError && /expected a u1 value, found u8/.test(e.message));
 });

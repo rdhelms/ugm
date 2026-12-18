@@ -28,7 +28,7 @@
     {
       "id": "fast-tiers-agree",
       "subject": "i486_bench",
-      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i386_387 and i486_bench run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs them).",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i386_387, i486_bench and i486_isa_bench run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs them).",
       "evidence": "corpus",
       "source": {
         "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
@@ -46,6 +46,28 @@
         "unit": "tier",
         "total": 3,
         "passing": 3
+      }
+    },
+    {
+      "id": "instructions-abstract-clocks",
+      "subject": "i486_isa_bench",
+      "statement": "The 80486DX at the level of instructions (machines/x86 with TICK 1: one instruction a tick, with no timing, cache or write buffers) is an abstraction of the clock-level 80486DX by the link i486_instructions: on 100 generated programs (2 MiB of pseudo-random memory and pseudo-random registers in real mode, each run to its 3000th instruction boundary or to the last boundary within the clock-level processor's first 2^18 clocks), the general, segment, control, debug and test registers, the descriptor caches, the descriptor tables' registers, EIP, the flags, the floating-point unit's registers and the pending single-step trap, interrupt inhibit and NMI agree at every instruction boundary, and the memory agrees at every instruction boundary at which the clock-level processor's write buffers are empty. Not judged: code that changes bytes that the clock-level processor has already fetched into its queue, which the instruction-level one reads again as each instruction begins; CR0's NW set, with which the clock-level processor's cache holds writes that memory does not; and INTR and NMI, which the programs do not raise (their software interrupts and exceptions are judged).",
+      "evidence": "link",
+      "source": {
+        "name": "the clock-level description i486_bench, through the link i486_instructions",
+        "url": "machines/i486/link.ugm",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "description-beneath",
+          "url": "machines/i486/link.ugm"
+        }
+      },
+      "check": "i486-link-instructions",
+      "expect": {
+        "unit": "program",
+        "total": 100,
+        "passing": 100
       }
     }
   ]

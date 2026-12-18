@@ -14,6 +14,10 @@
 //   BUS         the width of the data bus: 2^BUS bytes, each a byte lane. 0, 8 bits (the 8088); 1, 16 bits (the
 //               80386SX and 80386EX); 2, 32 bits (the 80386DX and the 80486). Generation 0 with BUS 1 (the 8086,
 //               whose queue of 6 bytes QUEUE_BITS cannot give) is not described.
+//   TICK        what one tick is: 0, one clock (everything below but "One tick is one instruction"); 1, one
+//               instruction, generation 4 only ("One tick is one instruction", at the end).
+//   RAM_BITS, ROM_BITS  with TICK 1, the memories that the container gives: `ram` of 2^RAM_BITS bytes and `rom` of
+//               2^ROM_BITS bytes.
 //
 // Sources: the Intel 8086 Family User's Manual (October 1979) for the instruction set of generation 0, its flags and
 // its bus cycle; the Intel 80386 Programmer's Reference Manual (1986) for what generation 3 adds and changes, and the
@@ -132,7 +136,7 @@
 // are held and change nothing), the test registers TR3 to TR5 (and so the cache's test interface), CPUID (which the
 // first 80486s lack), and the penalty of its Appendix E for a base register written by the instruction before.
 
-component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: u2 = 0) {
+component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: u2 = 0, TICK: u1 = 0, RAM_BITS: u5 = 1, ROM_BITS: u5 = 1) {
   in din: u(8 << BUS); // what memory, a port or the interrupting device drives on the data bus, taken as a cycle ends
   in ready: u1;        // READY: a cycle's last T-state ends only in a clock in which this is 1
   in bs16: u1;         // BS16: the device answering the cycle takes 2 bytes of the bus at a time (sampled with READY)
@@ -518,6 +522,11 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   reg fk: u6;              // its words (of 2 bytes) moved so far
   reg fnw: u6;             // its words in all
   reg fpend: u7;           // a store's C1 (bit 6) and exceptions, raised after its last word
+
+  // TICK 1 ("One tick is one instruction"): the memories that the container gives, and the map of its physical pages.
+  mem ram: u8[TICK * ((1 << RAM_BITS) - 1) + 1];
+  mem rom: u8[TICK * ((1 << ROM_BITS) - 1) + 1];
+  mem pages: u16[TICK * ((1 << (ADDR - 12)) - 1) + 1];
 
   comb {
     addr = baddr;
@@ -7056,7 +7065,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       // HLT: in protected mode, only at privilege level 0.
       if pm() == 1 && cpl != 0 {
         fault(13);
-      } else if GEN < 3 || (eclk + 1 >= ebud && rq == 0 && bc_on == 0 && bdone == 0 && (GEN < 4 || wb_c == 0)) {
+      } else if GEN < 3 || TICK == 1 || (eclk + 1 >= ebud && rq == 0 && bc_on == 0 && bdone == 0 && (GEN < 4 || wb_c == 0)) {
         es = HALTED;
         eclk = 0;
         ebud = 0;
@@ -7312,6 +7321,226 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     }
   }
 
+  // ----- One tick is one instruction (TICK 1) ------------------------------------------------------------------------
+  //
+  // With TICK 1 a tick runs the steps of the instruction (and of the decoding before it) that the clock-level
+  // processor runs, as many as it can, up to STEPS of them: until the instruction ends (`done` is 1 in the next tick),
+  // the processor halts, or a step needs an access that the container answers (below). Nothing of the bus interface
+  // unit's timing, the cache or the write buffers is described: an access to memory that the container gives is made
+  // in the step that asks for it, and the queue is emptied as each instruction begins and filled as it is decoded
+  // (see refill), so that the bytes of an instruction are what memory holds as it begins. A walk of the page tables reads and writes its entries at once.
+  //
+  // Memory: physical page p (4 KiB) is what entry p of `pages` says: bits 15-14 its kind, 0 the container's (an
+  // access to it is made through the pins, below), 1 RAM: page bits 13-0 of `ram` (written as well as read), 2 ROM:
+  // page bits 13-0 of `rom` (a write to it changes nothing); the container fills `pages`.
+  //
+  // An access that the container answers (a port, an interrupt acknowledge, memory of kind 0, a code fetch from it)
+  // is one cycle on the pins, of the bytes of one piece (see bus), shown from the tick after the step asked for it
+  // (`rd` or `wr`, `io`, `inta`, `code_fetch`, `addr`, `be`, `data` as for TICK 0) and ended in the first tick in
+  // which `ready` is 1, which takes `din`; the instruction then goes on in that tick.
+  const STEPS: u7 = 64;
+
+  fn page_kind(pa: u32) -> u2 {
+    return pages[pa[ADDR - 1:12]][15:14];
+  }
+
+  // The byte at physical address pa of a page of kind 1 or 2.
+  fn direct8(pa: u32) -> u8 {
+    let e: u16 = pages[pa[ADDR - 1:12]];
+    let at: u26 = cat(e[13:0], pa[11:0]);
+    return e[15:14] == 1 ? ram[at[RAM_BITS - 1:0]] : rom[at[ROM_BITS - 1:0]];
+  }
+
+  // The n bytes (1 to 4, within a doubleword) from physical address pa, low byte first.
+  fn direct_read(pa: u32, n: u3) -> u32 {
+    var v: u32 = 0;
+    for k: u3 in 0..4 {
+      if k < n {
+        v = v | (zext(direct8(pa + zext(k, 32)), 32) << (zext(k, 6) * 8));
+      }
+    }
+    return v;
+  }
+
+  proc direct_write(pa: u32, n: u3, v: u32) {
+    for k: u3 in 0..4 {
+      let a: u32 = pa + zext(k, 32);
+      let e: u16 = pages[a[ADDR - 1:12]];
+      if k < n && e[15:14] == 1 {
+        let at: u26 = cat(e[13:0], a[11:0]);
+        ram[at[RAM_BITS - 1:0]] = (v >> (zext(k, 6) * 8))[7:0];
+      }
+    }
+  }
+
+  // A walk of the page tables, made at once: its entries read from memory (an entry in a page of kind 0 reads as
+  // FFFFFFFFh), its accessed and dirty bits written.
+  proc walk_now() {
+    for k: u3 in 0..4 {
+      if wk != 0 {
+        let at: u32 = walk_at();
+        let known: u1 = page_kind(at) != 0;
+        if wk == 1 || wk == 3 {
+          wk_v = known == 1 ? direct_read(at, 4) : 32'hFFFFFFFF;
+          walk_read();
+        } else if wk == 2 {
+          direct_write(at, 1, zext(wk_pde[7:0] | 0x20, 32));
+          wk_pde = wk_pde | 0x20;
+          walk_marks();
+        } else {
+          direct_write(at, 1, zext(wk_v[7:0] | 0x20 | (wk_w == 1 ? 8'h40 : 8'h00), 32));
+          tlb_fill();
+          wk = 0;
+        }
+      }
+    }
+  }
+
+  // The queue filled, while it holds fewer than 6 bytes (the most that one step of decoding takes), from CS:pf to the
+  // end of pf's line of 16 bytes; from a page of kind 0, by a code fetch through the pins of pf's doubleword's bytes.
+  proc refill() {
+    for j: u2 in 0..2 {
+      if pf_fault == 0 && bt == 0 && qn < 6 {
+        let la: u32 = linear(zext(CS, 3), pf);
+        if paging() == 1 && tlb_ok(la, 0, cpl == 3) == 0 {
+          walk(la, 0, cpl == 3, 1);
+          walk_now();
+        }
+        if pf_fault == 0 {
+          let pa: u32 = masked(paging() == 1 ? tlb_phys(la) : la);
+          let e: u16 = pages[pa[ADDR - 1:12]];
+          if e[15:14] == 0 {
+            set_cycle(pa & 0xFFFFFFFC, 0, 4);
+            bk = CODE;
+            bt = 2;
+          } else {
+            let n: u5 = 16 - zext(pa[3:0], 5);
+            let at: u26 = cat(e[13:0], pa[11:0]);
+            for k: u5 in 0..16 {
+              if k < n {
+                let b: u26 = at + zext(k, 26);
+                q[qh + qn[QUEUE_BITS - 1:0]] = e[15:14] == 1 ? ram[b[RAM_BITS - 1:0]] : rom[b[ROM_BITS - 1:0]];
+                qn = qn + 1;
+              }
+            }
+            pf = pf + zext(n, W);
+          }
+        }
+      }
+    }
+  }
+
+  // The EU's access, its current piece: made at once, or begun as a cycle through the pins.
+  proc answer() {
+    if rq_k == INTA || rq_k == IOR || rq_k == IOW {
+      pins_start();
+      return;
+    }
+    if eu_walks() == 1 {
+      walk(eu_la(), rq_w, cpl == 3 && rq_s != NOSEG, 0);
+      walk_now();
+      if rq == 0 {
+        return;
+      }
+    }
+    if rq_k == PROBE {
+      rq = 0;
+      if es == WAITBUS {
+        es = EXEC;
+      }
+      return;
+    }
+    let pa: u32 = eu_pa();
+    if page_kind(pa) == 0 {
+      pins_start();
+      return;
+    }
+    let left: u3 = rq_e - rq_i;
+    if rq_k == MEMR {
+      rbuf = rbuf | (direct_read(pa, left) << (zext(rq_i, 6) * 8))[W - 1:0];
+    } else {
+      direct_write(pa, left, zext(rq_v >> (zext(rq_i, 6) * 8), 32));
+    }
+    eu_moved(left);
+  }
+
+  // The cycle through the pins of the EU's current piece (an interrupt acknowledge: one byte, on lane 0).
+  proc pins_start() {
+    let pa: u32 = eu_pa();
+    let n: u3 = rq_k == INTA ? 1 : rq_e - rq_i;
+    let lane: u3 = rq_k == INTA ? 0 : lane_of(pa);
+    set_cycle(pa, lane, n);
+    bk = rq_k;
+    bdata = lanes_out(zext(rq_v >> (zext(rq_i, 6) * 8), 32) << (zext(lane, 6) * 8), lane);
+    bt = 2;
+  }
+
+  // The cycle through the pins ends in a tick in which `ready` is 1.
+  proc pins_end() {
+    if ready == 0 {
+      return;
+    }
+    bt = 0;
+    let bytes: u32 = zext(din >> (zext(blane, 6) * 8), 32) & bytes_mask(bn);
+    if bk == CODE {
+      for k: u3 in 0..4 {
+        if k >= zext(pf[1:0], 3) {
+          q[qh + qn[QUEUE_BITS - 1:0]] = (zext(din, 32) >> (zext(k, 6) * 8))[7:0];
+          qn = qn + 1;
+          pf = pf + 1;
+        }
+      }
+      return;
+    }
+    if bk == MEMR || bk == IOR || bk == INTA {
+      rbuf = rbuf | (bytes << (zext(rq_i, 6) * 8))[W - 1:0];
+    }
+    eu_moved(bn);
+  }
+
+  proc instruction() {
+    fin = 0;
+    if bt != 0 {
+      pins_end();
+      if bt != 0 {
+        return;
+      }
+    }
+    if nmi == 1 && nmi_last == 0 {
+      nmi_pending = 1;
+    }
+    nmi_last = nmi;
+    if es == HALTED && shutdown == 0 && (nmi_pending == 1 || (intr == 1 && flags[9] == 1)) {
+      es = OPCODE;
+    }
+    if es == OPCODE && len == 0 && seg_ov == 0 && rep == 0 && ext == 0 && rq == 0 {
+      flush();
+    }
+    for k: u7 in 0..STEPS {
+      if fin == 1 || bt != 0 || es == HALTED {
+        return;
+      }
+      if es == WAITBUS {
+        answer();
+      } else if es == EXEC {
+        if eclk == 0 {
+          let c: u24 = clocks();
+          bud0 = c;
+          ebud = c;
+        }
+        exec();
+        if es != OPCODE && es != HALTED {
+          eclk = eclk + 1;
+        }
+      } else {
+        refill();
+        if bt == 0 {
+          decode();
+        }
+      }
+    }
+  }
+
   // RESET: the state that power-on gives, but for the general registers, the debug and test registers, CR2, CR3 and
   // the GDT's register, which keep their values (the 80386 leaves them undefined, but for DX, which holds its
   // identification; the identification is not described). The bus cycle in progress is abandoned, the queue emptied,
@@ -7390,6 +7619,10 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   tick {
     if reset == 1 {
       power_on();
+      return;
+    }
+    if TICK == 1 {
+      instruction();
       return;
     }
     fin = 0;

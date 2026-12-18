@@ -54,6 +54,7 @@ import { dosPcFreedos, dosPcFreedos486 } from './dos-pc-freedos.ts';
 import { dosPcCwsdpmi, dosPcCwsdpmi486 } from './dos-pc-cwsdpmi.ts';
 import { dosPcDjgpp, dosPcDjgpp486 } from './dos-pc-djgpp.ts';
 import { i486Host } from './i486-host.ts';
+import { i486Link } from './i486-link.ts';
 import { DOS_PROGRAM_CHECKS } from './dos-pc-programs.ts';
 import { vbeCheck } from './dos-pc-vbe.ts';
 import { upd765Mame } from './upd765-mame.ts';
@@ -136,6 +137,7 @@ export const CHECKS: Check[] = [
   dosPcCwsdpmi486,
   dosPcDjgpp486,
   i486Host,
+  i486Link,
   ...DOS_PROGRAM_CHECKS,
   vbeCheck,
   i8042Rombios,
