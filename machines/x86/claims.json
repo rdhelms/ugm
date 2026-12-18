@@ -3,6 +3,28 @@
   "original": false,
   "claims": [
     {
+      "id": "runs-8088-singlesteptests",
+      "subject": "x86",
+      "statement": "With the 8088's parameters (GEN = 0, ADDR = 20, QUEUE_BITS = 2), this description runs the SingleStepTests 8088 corpus (v2) in full: machines/i8088 takes the component x86 from a source whose SHA-256 is that of this description's source (checks/shared-component.ts), and on that source the 8088's claim every-operation-matches-singlesteptests states that every case of every one of the corpus's 315 operations matches, in every register and memory byte after the instruction and in the flags that the publisher's metadata does not mark undefined. The corpus's README states where its expected results come from: the tests were \"produced by Daniel Balsom using the Arduino8088 interface\", and \"Undefined flag state is now correctly captured from the physical CPU.\" Not judged by this claim: the bus cycle by cycle, the instruction queue, and the other models' parameters (the 80386's and the 80486's).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 8088 (v2)",
+        "url": "https://github.com/SingleStepTests/8088",
+        "revision": "a5ac055e1fc4a264ee0b60d96bd94d47d373a067",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/SingleStepTests/8088/blob/a5ac055e1fc4a264ee0b60d96bd94d47d373a067/README.md"
+        }
+      },
+      "check": "x86-x86-of-i8088",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "x86",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), x86 (with its parameters' defaults) runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that x86 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs x86).",

@@ -25,6 +25,28 @@
       }
     },
     {
+      "id": "mos6502-runs-nestest",
+      "subject": "mos6502",
+      "statement": "Its processor runs nestest V1.00 in full: the description takes the component mos6502 from a source whose SHA-256 is that of the source of machines/mos6502 (checks/shared-component.ts), on which the claim decimal-disabled-passes-nestest of machines/mos6502 states that, with decimal_enable = 0, every test of both of nestest's groups, the official opcodes and the invalid opcodes, passes. The NES's 2A03 takes this source's mos6502 with decimal_enable = 0, as the run does. nestest.txt states that its tests pass on the original: \"Nintendulator passes, as does a real NES (naturally).\"",
+      "evidence": "corpus",
+      "source": {
+        "name": "nestest V1.00 (Kevin Horton), from the nes-test-roms collection",
+        "url": "https://github.com/christopherpow/nes-test-roms/tree/95d8f621ae55cee0d09b91519a8989ae0e64753b/other",
+        "revision": "95d8f621ae55cee0d09b91519a8989ae0e64753b",
+        "licence": "none stated (neither nestest.txt nor the collection states one)",
+        "origin": {
+          "kind": "checked-on-original",
+          "url": "https://github.com/christopherpow/nes-test-roms/blob/95d8f621ae55cee0d09b91519a8989ae0e64753b/other/nestest.txt"
+        }
+      },
+      "check": "nes-mos6502-of-mos6502",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "nes",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), nes runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that nes uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs nes). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",

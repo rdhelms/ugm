@@ -198,7 +198,7 @@ const DECIMAL_OPCODES = [
 ];
 
 // The bench of mos6502_bench with the core of the NES's 2A03: the 6502 with its decimal circuit disconnected.
-const NES6502_BENCH = `
+export const NES6502_BENCH = `
 component nes6502_bench {
   inst cpu: mos6502(decimal_enable = 0);
   inst ram: ram64k;

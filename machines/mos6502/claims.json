@@ -91,6 +91,28 @@
       }
     },
     {
+      "id": "decimal-disabled-passes-nestest",
+      "subject": "mos6502",
+      "statement": "On the compiled tier (src/compile.ts), with decimal_enable = 0, as in the core of the NES's 2A03, nestest V1.00 (Kevin Horton's \"ultimate NES CPU test ROM\", pinned by SHA-256), run in its automation mode as checks/mos6502-nestest.ts describes, leaves 0 in locations 0x02 and 0x03: every test of both of its groups, the official opcodes and the invalid opcodes, passes. nestest.txt states that its tests pass on the original: \"Nintendulator passes, as does a real NES (naturally).\" Not judged: the timing of the bus cycles, interrupts, and decimal arithmetic, which the 2A03 does not have. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "nestest V1.00 (Kevin Horton), from the nes-test-roms collection",
+        "url": "https://github.com/christopherpow/nes-test-roms/tree/95d8f621ae55cee0d09b91519a8989ae0e64753b/other",
+        "revision": "95d8f621ae55cee0d09b91519a8989ae0e64753b",
+        "licence": "none stated (neither nestest.txt nor the collection states one)",
+        "origin": {
+          "kind": "checked-on-original",
+          "url": "https://github.com/christopherpow/nes-test-roms/blob/95d8f621ae55cee0d09b91519a8989ae0e64753b/other/nestest.txt"
+        }
+      },
+      "check": "mos6502-nestest",
+      "expect": {
+        "unit": "group",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "mos6502_bench",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mos6502_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mos6502_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mos6502_bench).",

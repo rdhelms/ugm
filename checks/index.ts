@@ -6,6 +6,7 @@ import { m68000SingleStep } from './m68000-singlestep.ts';
 import { mos6502IsaSingleStep, mos6502SingleStep, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
 import { mos6502Link } from './mos6502-link.ts';
+import { mos6502Nestest } from './mos6502-nestest.ts';
 import { sm83SingleStep } from './sm83-singlestep.ts';
 import { cgbAcid2, cgbAcidHell, cgbAge, cgbBlargg, cgbHacktix, cgbMealybug, cgbMooneye, cgbRtc3test, cgbSameSuite, dmgAcid2, dmgAge, dmgBlargg, dmgGbmicrotest, dmgHacktix, dmgMealybug, dmgMooneye, dmgRtc3test, dmgSameSuite } from './game-boy-test-roms.ts';
 import { z80SingleStep } from './z80-singlestep.ts';
@@ -85,8 +86,8 @@ export const CHECKS: Check[] = [
   sb16GamePort,
   sb16MpuRoland,
   agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2,
-  mos6502SingleStep, mos6502IsaSingleStep, mos6502Link, nes6502SingleStep,
-  accuracyCoin,
+  mos6502SingleStep, mos6502IsaSingleStep, mos6502Link, nes6502SingleStep, mos6502Nestest,
+  accuracyCoin, sharedComponentCheck('nes-mos6502-of-mos6502', 'nes', 'mos6502', 'mos6502'),
   z80SingleStep, z80Interrupts,
   sharedComponentCheck('z80-z80-of-zx48', 'z80', 'zx48', 'z80'),
   m68000SingleStep,
@@ -105,7 +106,7 @@ export const CHECKS: Check[] = [
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
-  i8088SingleStep,
+  i8088SingleStep, sharedComponentCheck('x86-x86-of-i8088', 'x86', 'i8088', 'x86'),
   i386SingleStep,
   i386SingleStepBus,
   i386SingleStepClocks,
@@ -133,6 +134,6 @@ export const CHECKS: Check[] = [
   ns16450Uart16750,
   i8255Htl8255,
   i8259Htl8259,
-  tiaSim2600, atari2600Sim2600, atari2600Sim2600Reads, vcsCartridgeMame, dpcMame, mos6532Mame,
+  tiaSim2600, sharedComponentCheck('atari2600-mos6502-of-mos6502', 'atari2600', 'mos6502', 'mos6502'), atari2600Sim2600, atari2600Sim2600Reads, vcsCartridgeMame, dpcMame, mos6532Mame,
   ...MACHINE_TIERS,
 ];
