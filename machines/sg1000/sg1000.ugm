@@ -34,6 +34,7 @@ component sg1000 {
     let a: u16 = cpu.addr;
     let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
     let space: u2 = a[7:6];
+    vdp.hold = 0;
     vdp.mode = a[0];
     vdp.rd = io && cpu.rd && space == 2;
     vdp.wr = io && cpu.wr && space == 2;

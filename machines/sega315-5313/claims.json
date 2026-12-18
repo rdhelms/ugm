@@ -26,6 +26,29 @@
       }
     },
     {
+      "id": "mode-4-matches-mame",
+      "subject": "sega315_5313",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 10 runs of checks/sega315-5313-mode4-mame.ts give, for the 315-5313 in mode 4 (register 1 bit 2 = 0, as at power-on) driven through its ports for a Z80, exactly the bytes that MAME's sega315_5313_mode4_device gives: every picture and every byte read. The runs are those of checks/sega315-5124-mame.ts: VRAM and CRAM filled with random bytes, mode 4 scrolled both ways, with its top rows and right columns locked and its left column blanked, the picture blanked, 8 x 8 and 8 x 16 sprites crowded with collisions, the doubling bit (which this chip ignores), sprites ended by Y = 0xD0 with background priority, the TMS9918's mode 0 registers (which this chip draws as mode 4), and the ports' reads through the read buffer and writes to VRAM and CRAM. Mode 4 here is machines/tms9918 with REVISION = 3 over the 315-5313's own VRAM (in mode 4's order of its bytes), registers 0..10 and screen. Not judged: how the 68000's accesses reach VRAM in mode 4 (Charles MacDonald's order of the address's bits, which MAME does not have). The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's sega315_5313_mode4_device (src/devices/video/315_5124.cpp, with the line timing of 315_5313.cpp), driven by test/sega315-5124-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5124.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's 315_5124.cpp and 315_5313.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/315_5124.cpp"
+        }
+      },
+      "check": "sega315-5313-mode4-mame",
+      "expect": {
+        "unit": "run",
+        "total": 10,
+        "passing": 10
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "sega315_5313",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sega315_5313 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sega315_5313 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sega315_5313).",

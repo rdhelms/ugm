@@ -128,6 +128,11 @@ component genesis_board {
     // The clocks.
     let zclock: u1 = zphase >= 8;
     vdp.psg_clock = zclock;
+    // The VDP's ports for a Z80 in the Master System's mode: the Z80's inputs and outputs reach nothing here.
+    vdp.io_addr = 0;
+    vdp.io_rd = 0;
+    vdp.io_wr = 0;
+    vdp.io_din = 0;
     fm_step = fm_phase == 143;
     ym.step = fm_step;
 

@@ -276,6 +276,104 @@ test('tick bodies see signals as settled before any tick runs, so their order do
   assert.equal(m.reg('b.v'), 1n);
 });
 
+test('a component gives its memories and registers to its instances, which then hold them in place of their own', () => {
+  const d = inline(`
+    component writer {
+      in v: u8;
+      mem m: u8[4];
+      reg seen: u8;
+      reg count: u8 = 99;
+      tick { seen = m[0]; m[1] = v; count = count + 1; }
+    }
+    component t {
+      in v: u8;
+      mem shared: u8[4];
+      reg n: u8 = 5;
+      mem cells: u8[2];
+      inst a: writer(m = shared, count = n);
+      inst b: writer(m = shared, count = cells[1]);
+      comb { a.v = v; b.v = v + 1; }
+      tick { shared[0] = shared[0] + 1; }
+    }`, 't');
+  assert.deepEqual(d.mems.map((m) => m.path), ['shared', 'cells'], 'a memory given has no slot of its own');
+  assert.deepEqual(d.regs.map((r) => r.path), ['n', 'a.seen', 'b.seen']);
+  const m = new Machine(d);
+  m.setInput('v', 10n);
+  m.step();
+  // The tick bodies run in order: t's, then a's, then b's; each reads what the ones before it wrote.
+  assert.equal(m.reg('a.seen'), 1n);
+  assert.equal(m.reg('b.seen'), 1n);
+  assert.equal(m.memValue(m.memSlot('shared'), 1), 11n, 'b wrote element 1 after a');
+  assert.equal(m.reg('n'), 6n, 'a register given keeps its own power-on value');
+  assert.equal(m.memValue(m.memSlot('cells'), 1), 1n, 'a register given as an element of a memory');
+});
+
+test('a memory is given element by element at the indices that an expression of its index gives', () => {
+  const d = inline(`
+    component view {
+      in at: u4;
+      in v: u8;
+      out q: u8;
+      mem m: u8[8];
+      comb { q = m[at]; }
+      tick { m[at] = v; }
+    }
+    component t {
+      in at: u4;
+      in v: u8;
+      out q: u8;
+      out r: u8;
+      mem big: u8[16];
+      inst odd: view(m[i] = big[cat(i, 1'b1)]);
+      inst mirror: inner;
+      comb { odd.at = at; odd.v = v; q = odd.q; r = mirror.q; mirror.at = at; }
+    }
+    component inner {
+      in at: u4;
+      out q: u8;
+      mem low: u8[4];
+      inst v: view(m[i] = low[i % 4]);
+      comb { v.at = at; v.v = 0; q = v.q; }
+    }`, 't');
+  const m = new Machine(d);
+  const big = m.memSlot('big');
+  m.setInput('at', 3n);
+  m.setInput('v', 42n);
+  m.step();
+  assert.equal(m.memValue(big, 7), 42n, 'element 3 of the view is element 7');
+  m.settle();
+  assert.equal(m.signal('q'), 42n);
+  m.setInput('at', 9n);
+  m.setInput('v', 7n);
+  m.step();
+  assert.deepEqual(Array.from({ length: 16 }, (_, i) => m.memValue(big, i)).filter((x) => x !== 0n), [42n], 'a write past the end of the view changes nothing');
+  m.settle();
+  assert.equal(m.signal('q'), 0n, 'a read past the end of the view gives 0');
+  m.setInput('at', 6n);
+  m.settle();
+  assert.equal(m.signal('r'), 0n);
+  assert.equal(m.memValue(m.memSlot('mirror.low'), 2), 0n);
+  m.setMemValue(m.memSlot('mirror.low'), 2, 5n);
+  m.settle();
+  assert.equal(m.signal('r'), 5n, 'element 6 of a memory given element i % 4 of a memory of 4');
+});
+
+test('elaboration rejects state given that does not fit, or that is given wrongly', () => {
+  const child = 'component c { mem m: u8[4]; reg r: u8; }';
+  rejects(`${child} component t { mem big: u8[8]; inst x: c(m = big); }`, /holds 4 elements of u8; it is given state of another kind, width or size/);
+  rejects(`${child} component t { mem w: u4[4]; inst x: c(m = w); }`, /holds 4 elements of u8/);
+  rejects(`${child} component t { reg s: u4; inst x: c(r = s); }`, /register "r" is u8/);
+  rejects(`${child} component t { mem big: u8[8]; inst x: c(m[i] = big[zext(i, 4) + 5]); }`, /element 3 of "m" would be element 8 of a memory of 8 elements/);
+  rejects(`${child} component t { inst x: c(m = big); mem big: u8[4]; }`, /memory "m" is given a memory of this component/);
+  rejects(`${child} component t { reg s: u8; inst x: c(r[i] = s[i]); }`, /"r" is a register of "c"/);
+  rejects(`${child} component t { mem big: u8[8]; reg s: u8; inst x: c(m[i] = big[i + s]); }`, /unknown name "s"/);
+  rejects(`${child} component t { mem big: u8[4]; inst x: c(r = big[4]); }`, /element 4 is not within a memory of 4 elements/);
+  rejects(`${child} component t { mem big: u8[4]; inst x: c(m = big, m = big); }`, /"m" is given twice/);
+  rejects(`${child} component t { reg s: u8; inst x: c(s[i] = s); }`, /"s" is not a memory of "c"/);
+  rejects(`${child} component d = c(m[i] = q[i]);`, /a model sets parameters, not state/, 'd');
+  rejects(`component c { mem m: u24[1]; } component t { mem s: u24[2]; out f: u1; inst x: c(m[i] = s[1]); comb { f = 0; } host video v(memory = x.m, width = 1, height = 1, frame = f); }`, /given to its instance element by element/);
+});
+
 test('combinational assignments are evaluated in dependency order, whatever their written order', () => {
   const d = inline(`
     component t {

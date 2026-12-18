@@ -257,6 +257,13 @@ export function evaluateConstant(e: I.Expr, tables: I.Table[]): bigint {
   return expr(e, env)([0n]);
 }
 
+// A constant expression of local 0 (and of tables), as a function of local 0's value.
+export function constantFunction(e: I.Expr, tables: I.Table[]): (local0: bigint) => bigint {
+  const env: Env = { regs: [], mems: [], sigs: [], tables, fns: [], procs: [], writes: { on: false, mems: [], counts: [] } };
+  const f = expr(e, env);
+  return (local0) => f([local0]);
+}
+
 // The reference executor: one machine described by a Design, with its state, its signals, and the two phases of a
 // tick.
 export class Machine implements Executor, RecordsWrites {

@@ -113,10 +113,14 @@ class Generator {
   // seldom: each statement of a tick block runs only when a random expression is 0, so that registers and memories
   // keep their values for some ticks and the signals that read them need not change.
   private readonly seldom: boolean;
+  // share: a component gives some of its registers and memories to its instances (syntax.ts, setting), so that tick
+  // bodies of several instances read and write one register or memory.
+  private readonly share: boolean;
 
-  constructor(seed: number, seldom = false) {
+  constructor(seed: number, seldom = false, share = false) {
     this.r = new Random(seed);
     this.seldom = seldom;
+    this.share = share;
   }
 
   private name(prefix: string): string {
@@ -500,6 +504,7 @@ class Generator {
     for (const p of c.wires) lines.push(`wire ${p.name}: u${p.w};`);
     for (const i of c.insts) {
       const args = i.comp.params.filter((p) => !p.given || r.chance(0.5)).map((p) => `${p.name} = ${this.expr(this.constScope(), p.w, false, 2)}`);
+      if (this.share) args.push(...this.gives(c, i.comp));
       lines.push(`inst ${i.name}: ${i.comp.name}${args.length ? `(${r.shuffle(args).join(', ')})` : ''};`);
     }
     lines.push(...host);
@@ -601,6 +606,32 @@ class Generator {
     return `comb {\n${lines.join('\n')}\n}`;
   }
 
+  // Settings that give state of component c to an instance of component child: a memory of the same width, whole when
+  // of the same size and otherwise element by element at indices that wrap within it; a register of the same width, or
+  // an element of a memory of that width.
+  private gives(c: Comp, child: Comp): string[] {
+    const r = this.r;
+    const out: string[] = [];
+    for (const m of child.mems) {
+      const from = c.mems.filter((x) => x.w === m.w);
+      if (from.length === 0 || r.chance(0.3)) continue;
+      const big = r.pick(from);
+      if (big.size === m.size && r.chance(0.5)) {
+        out.push(`${m.name} = ${big.name}`);
+      } else {
+        const i = this.name('i');
+        out.push(`${m.name}[${i}] = ${big.name}[(zext(${i}, 16) * ${r.range(1, 7)} + ${r.range(0, 99)}) % ${big.size}]`);
+      }
+    }
+    for (const x of child.regs) {
+      const regs = c.regs.filter((y) => y.w === x.w).map((y) => y.name);
+      const cells = c.mems.filter((y) => y.w === x.w).map((y) => `${y.name}[${r.int(y.size)}]`);
+      if (regs.length + cells.length === 0 || r.chance(0.4)) continue;
+      out.push(`${x.name} = ${r.pick([...regs, ...cells])}`);
+    }
+    return out;
+  }
+
   description(): Generated {
     const r = this.r;
     this.constants();
@@ -664,8 +695,8 @@ function groups(digits: string, size: number): string {
   return out.join('_');
 }
 
-export function randomDescription(seed: number, seldom = false): Generated {
-  return new Generator(seed, seldom).description();
+export function randomDescription(seed: number, seldom = false, share = false): Generated {
+  return new Generator(seed, seldom, share).description();
 }
 
 // A small description whose tick stores one random expression, over registers with random initial values, in a

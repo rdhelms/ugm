@@ -14,11 +14,23 @@
 //              | "mem" IDENT ":" type "[" expr "]" [ "=" IDENT ] ";"   (IDENT names a table of the memory's width
 //                                                 and size: the memory's contents at power-on; without it, all 0)
 //              | "wire" IDENT ":" type ";"
-//              | "inst" IDENT ":" IDENT [ "(" IDENT "=" expr { "," IDENT "=" expr } ")" ] ";"
+//              | "inst" IDENT ":" IDENT [ "(" setting { "," setting } ")" ] ";"
 //              | "comb" block | "tick" block | fn | proc | const
 //              | "host" IDENT IDENT "(" [ hostarg { "," hostarg } ] ")" ";"
 //   hostarg    = IDENT "=" ( expr | "[" hostitem { "," hostitem } "]" )
 //   hostitem   = expr | TEXT              (a TEXT in a host list is one item: a name, such as a button's label)
+//   setting    = IDENT "=" expr             (a parameter of the instance's component, set to a constant expression; or
+//                                           state that this component gives the instance, which the instance holds in
+//                                           place of its own: to a memory of that component, a memory of this one of
+//                                           the same width and size; to a register, a register of this one of the same
+//                                           width, or element k of a memory of this one of the same width, written
+//                                           M[k] with k a constant expression)
+//              | IDENT "[" IDENT "]" "=" IDENT "[" expr "]"
+//                                           (m[i] = M[e]: each element i of the instance's memory m is element e of
+//                                           memory M of this component, of the same width; e reads i, a value of as
+//                                           many bits as m's highest index needs, and constants, and lies within M)
+//              (State given is declared before the instance. It keeps its own power-on value; a power-on value that
+//              the instance's component declares for the memory or register given is not used.)
 //   fn         = "fn" IDENT "(" [ param { "," param } ] ")" "->" type block
 //   proc       = "proc" IDENT "(" [ param { "," param } ] ")" block
 //   param      = IDENT ":" type
@@ -119,13 +131,16 @@ export type Member =
   | { k: 'reg'; pos: Pos; name: string; width: Width; init: Expr | null }
   | { k: 'mem'; pos: Pos; name: string; width: Width; size: Expr; init: { s: string; pos: Pos } | null }
   | { k: 'wire'; pos: Pos; name: string; width: Width }
-  | { k: 'inst'; pos: Pos; name: string; component: string; args: { pos: Pos; name: string; value: Expr }[] }
+  | { k: 'inst'; pos: Pos; name: string; component: string; args: Setting[] }
   | { k: 'comb'; pos: Pos; body: Stmt[] }
   | { k: 'tick'; pos: Pos; body: Stmt[] }
   | FnDecl
   | ProcDecl
   | ConstDecl
   | { k: 'host'; pos: Pos; kind: string; name: string; args: HostArg[] };
+
+// A setting of an instance: `index` is null for "name = value", and names the element's index for "name[index] = value".
+export type Setting = { pos: Pos; name: string; index: string | null; value: Expr };
 
 export type ComponentParam = { pos: Pos; name: string; width: number; default: Expr | null };
 // model: for a component declared as a model of another (it then has no parameters and no members of its own), that
@@ -443,6 +458,8 @@ class Parser {
     } else if (this.accept('=')) {
       const of = this.ident();
       const args = this.peek().s === '(' ? this.instArgs() : [];
+      const indexed = args.find((a) => a.index !== null);
+      if (indexed) throw new DescriptionError('a model sets parameters, not state', indexed.pos);
       this.expect(';');
       return { k: 'component', pos, name, params, members: [], model: { pos: of.pos, component: of.s, args } };
     }
@@ -538,14 +555,20 @@ class Parser {
     throw new DescriptionError(`expected a component member, found "${t.s || 'end of file'}"`, pos);
   }
 
-  // "(" IDENT "=" expr { "," IDENT "=" expr } ")": the parameters that an instance or a model sets.
-  private instArgs(): { pos: Pos; name: string; value: Expr }[] {
-    const args: { pos: Pos; name: string; value: Expr }[] = [];
+  // "(" setting { "," setting } ")": the parameters (and, for an instance, the state given) that an instance or a
+  // model sets.
+  private instArgs(): Setting[] {
+    const args: Setting[] = [];
     this.expect('(');
     do {
       const n = this.ident();
+      let index: string | null = null;
+      if (this.accept('[')) {
+        index = this.ident().s;
+        this.expect(']');
+      }
       this.expect('=');
-      args.push({ pos: n.pos, name: n.s, value: this.expr() });
+      args.push({ pos: n.pos, name: n.s, index, value: this.expr() });
     } while (this.accept(','));
     this.expect(')');
     return args;

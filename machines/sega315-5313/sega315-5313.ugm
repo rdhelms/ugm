@@ -1,5 +1,5 @@
-// The Sega 315-5313 video display processor of the Mega Drive (Genesis), in its mode 5, with the sound generator built
-// into it (sega_psg, machines/sn76489). PAL = 1 gives a PAL set's timing.
+// The Sega 315-5313 video display processor of the Mega Drive (Genesis), in its mode 5 and its mode 4, with the sound
+// generator built into it (sega_psg, machines/sn76489). PAL = 1 gives a PAL set's timing.
 //
 // Derived from MAME's 315_5313.cpp (BSD-3-Clause, revision mame0270), and its palette's levels from MAME's
 // 315_5124.cpp; see about.json derivedFrom. This description follows MAME's choices in what it draws and in what its
@@ -97,10 +97,20 @@
 // the data port in a write mode give 0 and do not add to the address (MAME: a random word); CRAM and VSRAM keep only
 // their bits.
 //
-// Not described: mode 4 (the 315-5124's, which shares VRAM and registers with mode 5, and which UGM's language cannot
-// share between two components' memories yet); interlace (register 12 bits 2..1); the HV counter's latch (register 0
-// bit 1); the FIFO and the timing of accesses to VRAM; register 1 bit 0 and register 0 bit 3; the 128 KiB VRAM mode;
-// the border.
+// Mode 4 (register 1 bit 2 = 0, as at power-on; with it 1, mode 5) is the 315-5124's: the instance m4, machines/tms9918
+// with REVISION = 3 (MAME's sega315_5313_mode4_device, which checks/sega315-5313-mode4-mame.ts compares with it), which
+// holds this VDP's VRAM, its registers 0..10 and its screen as its own, and keeps its own CRAM, address, read buffer,
+// counters and status. Its clock is the sound generator's (`psg_clock`), and it stops while the VDP is in mode 5. In
+// mode 4 it draws the picture, 256 x 192 pixels, and gives `frame` and `z80_int`; a Z80 reaches it through `io_addr`,
+// `io_rd`, `io_wr`, `io_din` and `io_dout` as the 315-5124's ports (machines/sega315-5124), in ticks in which
+// `psg_clock` is 1, and `io_hit` is 1 when a read is the VDP's. Mode 4 reads byte i of its 16 KiB at byte address
+// bits 13..10, 8..1, 9 and 0 of i, as bits 13..10, 9..2, 1 and 0, of VRAM, and the 68000's accesses and the transfers
+// reach VRAM by that order of their address's bits too while the VDP is in mode 4 (Charles MacDonald, "VDP odds and
+// ends", SpritesMind forum, 2013; no check judges this).
+//
+// Not described: mode 4's colours as this VDP's CRAM holds them, and the 68000's interrupts in mode 4; interlace
+// (register 12 bits 2..1); the HV counter's latch (register 0 bit 1); the FIFO and the timing of accesses to VRAM;
+// register 1 bit 0 and register 0 bit 3; the 128 KiB VRAM mode; the border.
 component sega315_5313(PAL: u1 = 0) {
   in a: u4;
   in rd: u1;
@@ -112,7 +122,13 @@ component sega315_5313(PAL: u1 = 0) {
   in bg: u1;
   in dma_din: u16;
   in psg_clock: u1;   // 1 in a tick in which the sound generator's clock (the master clock / 15) has a cycle
+  in io_addr: u8;     // a Z80's port accesses (as the 315-5124's ports), in ticks in which psg_clock is 1
+  in io_rd: u1;
+  in io_wr: u1;
+  in io_din: u8;
   out dout: u16;
+  out io_dout: u8;
+  out io_hit: u1;
   out ipl: u3;
   out z80_int: u1;
   out br: u1;
@@ -139,7 +155,7 @@ component sega315_5313(PAL: u1 = 0) {
   const SLOTS: u8[12] = [16, 167, 18, 205, 15, 166, 17, 204, 8, 83, 9, 102];
 
   mem regs: u8[24];
-  mem vram: u16[32768];
+  mem vram: u8[65536];        // a word's high byte at its even byte address
   mem cram: u16[64];
   mem vsram: u16[64];
   mem sat: u16[512];          // the VDP's copy of the sprite table
@@ -176,12 +192,18 @@ component sega315_5313(PAL: u1 = 0) {
   reg overflow: u1;
 
   inst psg: sega_psg;
+  // Mode 4: the 315-5124's, over this VDP's VRAM in mode 4's order of its bytes, its registers 0..10 and its screen.
+  inst m4: tms9918(SEGA = 1, REVISION = 3, PAL = PAL, vram[i] = vram[cat(2'b00, i[13:10], i[8:1], i[9], i[0])],
+    screen[i] = screen[i], reg0 = regs[0], reg1 = regs[1], reg2 = regs[2], reg3 = regs[3], reg4 = regs[4],
+    reg5 = regs[5], reg6 = regs[6], reg7 = regs[7], reg8 = regs[8], reg9 = regs[9], reg10 = regs[10]);
 
+  wire m5: u1;        // register 1 bit 2: mode 5, else mode 4
   wire h40: u1;
   wire height: u9;
   wire hcounter: u8;
 
   comb {
+    m5 = regs[1][2];
     h40 = regs[12][0];
     height = regs[1][3] == 1 ? 9'd240 : 9'd224;
     // The H counter: the pixel pairs since the line's start.
@@ -194,25 +216,38 @@ component sega315_5313(PAL: u1 = 0) {
     let blanking: u1 = vblank == 1 || regs[1][6] == 0;
     let status: u16 = 0x3600 | cat(8'h00, vint_pending, overflow, collision, 1'b0, blanking, hblank, dma_kind != 0, PAL);
     let target: u4 = code[3:0];
-    let data: u16 = target == 0 ? vram[address[15:1]] : target == 4 ? vsram[address[6:1]]
+    let data: u16 = target == 0 ? word(place(address)[15:1]) : target == 4 ? vsram[address[6:1]]
       : target == 8 ? cram[address[6:1]] : 16'h0000;
     dout = a[3] == 1 ? 16'h0000 : a[2] == 1 ? cat(v[7:0], hcounter) : a[1] == 1 ? status : data;
 
     let v6: u1 = vint_pending == 1 && (line != height || since >= 46) && regs[1][5] == 1;
     let h4: u1 = hint_pending == 1 && (line != hint_line || since >= 8) && regs[0][4] == 1;
     ipl = v6 == 1 ? 3'd6 : h4 == 1 ? 3'd4 : 3'd0;
-    z80_int = line == height;
+    z80_int = m5 == 1 ? line == height : m4.int;
     br = dma_kind == 1;
     dma_addr = dma_src;
-    frame = line == height && since == 0;
-    columns = h40 == 1 ? 9'd320 : 9'd256;
-    rows = height;
-    across = h40 == 1 ? 6'd32 : 6'd8;
-    down = h40 == 1 ? 6'd35 : 6'd7;
+    frame = m5 == 1 ? line == height && since == 0 : m4.frame;
+    columns = m5 == 1 && h40 == 1 ? 9'd320 : 9'd256;
+    rows = m5 == 1 ? height : 9'd192;
+    across = m5 == 1 && h40 == 1 ? 6'd32 : 6'd8;
+    down = m5 == 1 && h40 == 1 ? 6'd35 : 6'd7;
+
+    // Mode 4's ports, decoded by A7, A6 and A0 as the 315-5124 decodes them: A7, A6 = 01 reads the V counter (A0 = 0)
+    // or the H counter (A0 = 1) and writes the sound generator; 10 is the data port (A0 = 0) and the control port.
+    let space: u2 = io_addr[7:6];
+    let io_psg: u1 = io_wr == 1 && space == 1 && psg_clock == 1;
+    m4.hold = psg_clock == 0 || m5 == 1;
+    m4.mode = io_addr[0];
+    m4.rd = io_rd == 1 && space == 2;
+    m4.wr = io_wr == 1 && space == 2;
+    m4.din = io_din;
+    m4.th = 0;
+    io_hit = space == 1 || space == 2;
+    io_dout = space == 1 ? (io_addr[0] == 0 ? m4.vcount : m4.hcount) : m4.dout;
 
     psg.clock = psg_clock;
-    psg.wr = wr == 1 && a[3] == 1 && lds == 1;
-    psg.din = din[7:0];
+    psg.wr = (wr == 1 && a[3] == 1 && lds == 1) || io_psg == 1;
+    psg.din = io_psg == 1 ? io_din : din[7:0];
     strobe = psg.strobe;
     level = psg.level;
   }
@@ -221,13 +256,26 @@ component sega315_5313(PAL: u1 = 0) {
     address = address + zext(regs[15], 16);
   }
 
+  // The byte of VRAM at byte address `at` of the ports and transfers: the same byte in mode 5; in mode 4, the byte at
+  // the address whose bits 13..10, 9..2, 1 and 0 are bits 13..10, 8..1, 9 and 0 of `at`, and whose bits 15..14 are 0.
+  fn place(at: u16) -> u16 {
+    return regs[1][2] == 1 ? at : cat(2'b00, at[13:10], at[8:1], at[9], at[0]);
+  }
+
+  // The word at word address `w` of VRAM.
+  fn word(w: u15) -> u16 {
+    return cat(vram[cat(w, 1'b0)], vram[cat(w, 1'b1)]);
+  }
+
   // A word written to VRAM at byte address `at`, as the data port writes it.
   proc vram_word(at: u16, value: u16) {
     let w: u16 = at[0] == 1 ? cat(value[7:0], value[15:8]) : value;
-    vram[at[15:1]] = w;
+    let p: u16 = place(at);
+    vram[cat(p[15:1], 1'b0)] = w[15:8];
+    vram[cat(p[15:1], 1'b1)] = w[7:0];
     let base: u17 = h40 == 1 ? zext(cat(regs[5][6:1], 10'b0), 17) : zext(cat(regs[5][6:0], 9'b0), 17);
     let size: u17 = h40 == 1 ? 17'h400 : 17'h200;
-    let at17: u17 = zext(at, 17);
+    let at17: u17 = zext(p, 17);
     if at17 >= base && at17 < base + size {
       sat[((at17 - base)[9:0] >> 1)[8:0]] = w;
     }
@@ -235,13 +283,11 @@ component sega315_5313(PAL: u1 = 0) {
 
   // The byte at byte address `at` of VRAM written.
   proc vram_byte(at: u16, value: u8) {
-    let w: u16 = vram[at[15:1]];
-    vram[at[15:1]] = at[0] == 1 ? cat(w[15:8], value) : cat(value, w[7:0]);
+    vram[place(at)] = value;
   }
 
   fn vram_read_byte(at: u16) -> u8 {
-    let w: u16 = vram[at[15:1]];
-    return at[0] == 1 ? w[7:0] : w[15:8];
+    return vram[place(at)];
   }
 
   // A word written through the data port, or by a transfer from the 68000, to the target t.
@@ -320,10 +366,10 @@ component sega315_5313(PAL: u1 = 0) {
   // Pixels start..finish - 1 of a row of a tile of a plane or of the window, from the name table's entry at word
   // `entry`, row `vcol` of the plane, into the line from pixel `dpos`. `fg`: plane A or the window.
   proc tile(entry: u15, vcol: u10, start: u4, finish: u4, dpos: u9, fg: u1) {
-    let t: u16 = vram[entry];
+    let t: u16 = word(entry);
     let row: u3 = t[12] == 1 ? 7 - vcol[2:0] : vcol[2:0];
     let at: u15 = cat(t[10:0], row, 1'b0);
-    let pixels: u32 = cat(vram[at], vram[at + 1]);
+    let pixels: u32 = cat(word(at), word(at + 1));
     for k: u4 in 0..8 {
       if k >= start && k < finish {
         let s: u3 = t[11] == 1 ? 7 - k[2:0] : k[2:0];
@@ -407,11 +453,11 @@ component sega315_5313(PAL: u1 = 0) {
         let wide: u3 = zext(sz[11:10], 3) + 1;
         let next_entry: u7 = sz[6:0];
         let ve: u15 = base + zext(e, 15);
-        let xpos: u9 = vram[ve + 3][8:0];
+        let xpos: u9 = word(ve + 3)[8:0];
         let top: u10 = zext(ypos, 10) - 128;  // two's complement
         let row: u10 = zext(y, 10) - top;
         if row < zext(tall, 10) * 8 {
-          let attr: u16 = vram[ve + 2];
+          let attr: u16 = word(ve + 2);
           if xpos == 0 {
             mask = mask | 1;
           }
@@ -430,7 +476,7 @@ component sega315_5313(PAL: u1 = 0) {
                 let xcode: u3 = attr[11] == 1 ? wide - xt - 1 : xt;
                 let code11: u11 = attr[10:0] + zext(xcode, 11) * zext(tall, 11) + zext(ycode, 11);
                 let at: u15 = cat(code11, yaddr, 1'b0);
-                let bits: u32 = cat(vram[at], vram[at + 1]);
+                let bits: u32 = cat(word(at), word(at + 1));
                 for k: u4 in 0..8 {
                   if done == 0 {
                     let s: u3 = attr[11] == 1 ? 7 - k[2:0] : k[2:0];
@@ -514,8 +560,8 @@ component sega315_5313(PAL: u1 = 0) {
         2 => { hline = zext(y[7:3], 15) * 16; }
         _ => { hline = zext(y, 15) * 2; }
       }
-      let hs_a: u16 = vram[hbase + hline];
-      let hs_b: u16 = vram[hbase + hline + 1];
+      let hs_a: u16 = word(hbase + hline);
+      let hs_b: u16 = word(hbase + hline + 1);
       // Plane B.
       for c: u6 in 0..20 {
         if zext(c, 9) < cols {
@@ -707,7 +753,7 @@ component sega315_5313(PAL: u1 = 0) {
     }
 
     // The line's events.
-    if since == 8 && line < height {
+    if since == 8 && line < height && m5 == 1 {
       draw(line[7:0]);
     }
     if since != 255 {

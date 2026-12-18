@@ -63,6 +63,7 @@ component msx(EXPANDED: u4 = 8) {
     let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
     let port: u8 = a[7:0];
 
+    vdp.hold = 0;
     vdp.mode = a[0];
     vdp.rd = io && cpu.rd && port[7:1] == 0x4C;
     vdp.wr = io && cpu.wr && port[7:1] == 0x4C;
