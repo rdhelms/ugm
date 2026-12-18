@@ -1,0 +1,267 @@
+// The MOS Technology 6581 Sound Interface Device (SID): three voices, each an oscillator with four waveforms and an
+// envelope generator, a filter, and a volume control.
+//
+// One tick is one cycle of the chip's clock (phi2). An access ends in the tick where `access` is 1, at register `rs`
+// (0..31); a write takes effect at its end.
+//
+// - Oscillators: each cycle, a voice's 24-bit accumulator adds its 16-bit frequency, unless its TEST bit holds it at 0.
+//   Its waveforms are 12 bits: sawtooth, the accumulator's bits 23..12; triangle, bits 22..11, inverted while bit 23
+//   (exclusive-or the previous voice's bit 23 with RING MOD) is 1; pulse, all ones while bits 23..12 are at least the
+//   12-bit pulse width, or TEST is 1, else all zeros; noise, bits 22, 20, 16, 13, 11, 7, 4 and 2 of a 23-bit shift
+//   register as bits 11..4, which shifts in bit 22 exclusive-or bit 17 each time the accumulator's bit 19 rises, and is
+//   all ones but its 3 lowest bits while TEST is 1. Two or more waveforms selected give their bitwise AND; none gives
+//   the last waveform output. SYNC zeroes the accumulator in each cycle in which the previous voice's bit 23 rises. The
+//   previous voice of voice 1 is voice 3.
+// - Envelopes: an 8-bit level. A rise of GATE starts the attack, a fall the release. A 15-bit rate counter counts each
+//   cycle and, when it equals the period of the phase's rate (attack, decay or release, by the table below), restarts
+//   and makes a step: the attack adds 1 to the level until 255 and then decays; decay takes 1 off until the level is the
+//   sustain nybble times 17; release takes 1 off until 0. In decay and release a step is taken only at each
+//   n-th rate step, n being 1 at levels above 93, 2 down to 55, 4 down to 27, 8 down to 15, 16 down to 7, and 30 below.
+//   The rate counter is not reset when a register changes, so a period below its count makes it count to 32767 first.
+// - Voice 3's waveform's bits 11..4 read at register 27 and its level at 28. The other registers read the last byte
+//   written to the chip. The paddle inputs (25, 26) read 255.
+// - Output: each voice gives (waveform - 2048) * level. The voices routed to the filter are summed into it; the filter
+//   is a state-variable filter whose low-, band- and high-pass outputs are added as MODE selects, with a cutoff of
+//   30 + 5.8 * FC Hz and a damping of 1 / (0.707 + RES / 15). The voices not routed to it (voice 3 unless 3 OFF is 1)
+//   are added to the filter's output with a constant offset, and the sum is scaled by the volume nybble: so writes of
+//   the volume alone are heard, as on the 6581. The filter and the offset are an approximation which no claim rests
+//   on.
+//
+// Sources: the 6581 data sheet (Commodore 64 Programmer's Reference Guide, appendix O); for the oscillators' and the
+// envelopes' counters, the rate periods and the noise register's taps, Dag Lem's measurements as reSID's documentation
+// states them. Not described: the 6581's combined waveforms (approximated by AND), the noise register's writeback, the
+// fading of the waveform held without a waveform and of the byte read back, and the analogue behaviour of the
+// 6581's filter and output stage.
+
+component mos6581 {
+  in access: u1;
+  in rs: u5;
+  in rw: u1;
+  in din: u8;
+  in res: u1;
+  out dout: u8;
+  out audio: u16;  // the output, a signed 16-bit sample
+
+  const RATE: u15[16] = [9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251];
+  // The filter's damping 1 / (0.707 + RES / 15), times 1024, by RES.
+  const DAMP: u11[16] = [1448, 1323, 1218, 1128, 1051, 984, 924, 872, 825, 783, 745, 710, 678, 649, 623, 598];
+
+  mem freq: u16[3];
+  mem pw: u12[3];
+  mem control: u8[3];
+  mem ad: u8[3];
+  mem sr: u8[3];
+  mem acc: u24[3];
+  mem noise: u23[3] = NOISE_START;
+  mem wave: u12[3];      // the last waveform output
+  mem level: u8[3];
+  mem rate_count: u15[3];
+  mem exp_count: u5[3];
+  mem phase: u2[3];      // 0 attack, 1 decay and sustain, 2 release
+  mem held_zero: u1[3];  // the release reached 0
+  reg fc: u11;
+  reg res_filt: u8;
+  reg mode_vol: u8;
+  reg last_write: u8;
+  reg vlp: u32;          // the filter's states, signed
+  reg vbp: u32;
+  reg vhp: u32;
+  reg sample_out: u16;
+
+  const NOISE_START: u23[3] = [0x7FFFF8, 0x7FFFF8, 0x7FFFF8];
+
+  // The previous voice, whose accumulator synchronises voice v and modulates its ring.
+  fn source(v: u2) -> u2 {
+    return v == 0 ? 2'd2 : v - 1;
+  }
+
+  fn waveform(v: u2) -> u12 {
+    let c: u8 = control[v];
+    let a: u24 = acc[v];
+    var w: u12 = 0xFFF;
+    if c[7:4] == 0 {
+      return wave[v];
+    }
+    if c[4] == 1 {
+      let msb: u1 = a[23] ^ (c[2] & acc[source(v)][23]);
+      w = w & (msb == 1 ? ~a[22:11] : a[22:11]);
+    }
+    if c[5] == 1 {
+      w = w & a[23:12];
+    }
+    if c[6] == 1 {
+      w = w & ((a[23:12] >= pw[v] || c[3] == 1) ? 12'hFFF : 12'h000);
+    }
+    if c[7] == 1 {
+      let n: u23 = noise[v];
+      w = w & cat(n[22], n[20], n[16], n[13], n[11], n[7], n[4], n[2], 4'h0);
+    }
+    return w;
+  }
+
+  // a * b >> s, a signed (two's complement) and b unsigned, rounded towards 0.
+  fn mul_shift(a: u32, b: u16, s: u5) -> u32 {
+    let neg: u1 = a[31];
+    let mag: u32 = neg == 1 ? 0 - a : a;
+    let p: u48 = (zext(mag, 48) * zext(b, 48)) >> s;
+    return neg == 1 ? 0 - p[31:0] : p[31:0];
+  }
+
+  fn exp_period(l: u8) -> u5 {
+    if l == 0 { return 1; }
+    if l > 93 { return 1; }
+    if l > 54 { return 2; }
+    if l > 26 { return 4; }
+    if l > 14 { return 8; }
+    if l > 6 { return 16; }
+    return 30;
+  }
+
+  fn read(r: u5) -> u8 {
+    match r {
+      25 | 26 => { return 0xFF; }
+      27 => { return waveform(2)[11:4]; }
+      28 => { return level[2]; }
+      _ => { return last_write; }
+    }
+  }
+
+  comb {
+    dout = read(rs);
+    audio = sample_out;
+  }
+
+  tick {
+    if res == 1 {
+      for k: u2 in 0..3 {
+        control[k] = 0;
+        acc[k] = 0;
+        level[k] = 0;
+        phase[k] = 2;
+      }
+      mode_vol = 0;
+      return;
+    }
+    // The oscillators.
+    var rose: u3 = 0;
+    var rose19: u3 = 0;
+    for k: u2 in 0..3 {
+      let before: u24 = acc[k];
+      let after: u24 = control[k][3] == 1 ? 24'd0 : before + zext(freq[k], 24);
+      rose = rose | (zext(before[23] == 0 && after[23] == 1, 3) << k);
+      rose19 = rose19 | (zext(before[19] == 0 && after[19] == 1, 3) << k);
+      acc[k] = after;
+    }
+    for k: u2 in 0..3 {
+      if control[k][1] == 1 && (rose >> source(k))[0] == 1 {
+        acc[k] = 0;
+      }
+      if control[k][3] == 1 {
+        noise[k] = 0x7FFFF8;
+      } else if (rose19 >> k)[0] == 1 {
+        let n: u23 = noise[k];
+        noise[k] = cat(n[21:0], n[22] ^ n[17]);
+      }
+      wave[k] = waveform(k);
+    }
+    // The envelopes.
+    for k: u2 in 0..3 {
+      var rate: u4 = 0;
+      match phase[k] {
+        0 => { rate = ad[k][7:4]; }
+        1 => { rate = ad[k][3:0]; }
+        _ => { rate = sr[k][3:0]; }
+      }
+      let count: u15 = rate_count[k] + 1;
+      if count != RATE[rate] {
+        rate_count[k] = count;
+      } else {
+        rate_count[k] = 0;
+        if phase[k] == 0 {
+          exp_count[k] = 0;
+          level[k] = level[k] + 1;
+          if level[k] == 0xFF {
+            phase[k] = 1;
+          }
+        } else {
+          let e: u5 = exp_count[k] + 1;
+          if e >= exp_period(level[k]) {
+            exp_count[k] = 0;
+            if phase[k] == 1 {
+              if level[k] != zext(sr[k][7:4], 8) * 17 {
+                level[k] = level[k] - 1;
+              }
+            } else if held_zero[k] == 0 {
+              level[k] = level[k] - 1;
+              if level[k] == 0 {
+                held_zero[k] = 1;
+              }
+            }
+          } else {
+            exp_count[k] = e;
+          }
+        }
+      }
+    }
+    // The filter and the mix: each voice's output, in 20 bits signed, then the sums.
+    var vi: u32 = 0;
+    var vnf: u32 = 0;
+    for k: u2 in 0..3 {
+      let o: u32 = (sext(cat(1'b0, waveform(k)) - 0x800, 32)) * zext(level[k], 32);
+      if (res_filt >> k)[0] == 1 {
+        vi = vi + o;
+      } else if !(k == 2 && mode_vol[7] == 1) {
+        vnf = vnf + o;
+      }
+    }
+    // The cutoff as 2 pi f / the clock, times 65536: (30 + 5.8 FC) * 0.41794.
+    let w0: u16 = ((zext(fc, 32) * 2482 + 12841) >> 10)[15:0];
+    let nbp: u32 = vbp - mul_shift(vhp, w0, 16);
+    let nlp: u32 = vlp - mul_shift(vbp, w0, 16);
+    let nhp: u32 = mul_shift(nbp, zext(DAMP[res_filt[7:4]], 16), 10) - nlp - vi;
+    vbp = nbp;
+    vlp = nlp;
+    vhp = nhp;
+    var vf: u32 = 0;
+    if mode_vol[4] == 1 { vf = vf + nlp; }
+    if mode_vol[5] == 1 { vf = vf + nbp; }
+    if mode_vol[6] == 1 { vf = vf + nhp; }
+    let mixed: u32 = vnf + vf + 0x60000;
+    let scaled: u32 = mul_shift(mixed, zext(mode_vol[3:0], 16), 10);
+    sample_out = scaled[15:0];
+
+    // The access.
+    if access == 1 && rw == 0 {
+      last_write = din;
+      if rs < 21 {
+        let k: u2 = rs < 7 ? 2'd0 : (rs < 14 ? 2'd1 : 2'd2);
+        let r: u3 = (rs - zext(k, 5) * 7)[2:0];
+        match r {
+          0 => { freq[k][7:0] = din; }
+          1 => { freq[k][15:8] = din; }
+          2 => { pw[k][7:0] = din; }
+          3 => { pw[k][11:8] = din[3:0]; }
+          4 => {
+            if din[0] == 1 && control[k][0] == 0 {
+              phase[k] = 0;
+              held_zero[k] = 0;
+            }
+            if din[0] == 0 && control[k][0] == 1 {
+              phase[k] = 2;
+            }
+            control[k] = din;
+          }
+          5 => { ad[k] = din; }
+          _ => { sr[k] = din; }
+        }
+      }
+      match rs {
+        21 => { fc[2:0] = din[2:0]; }
+        22 => { fc[10:3] = din; }
+        23 => { res_filt = din; }
+        24 => { mode_vol = din; }
+        _ => { }
+      }
+    }
+  }
+}

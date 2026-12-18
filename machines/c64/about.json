@@ -1,0 +1,39 @@
+{
+  "machine": "c64",
+  "name": "Commodore 64",
+  "summary": "Commodore’s home computer of 1982, PAL: a 6510, the VIC-II, the SID and two CIAs, with 64 KB of RAM. The KERNAL, BASIC and character ROMs are files that the person supplies; programs run from .prg files through UGM’s own loader cartridge.",
+  "games": [
+    "Impossible Mission",
+    "Paradroid",
+    "The Last Ninja",
+    "Boulder Dash",
+    "Wizball",
+    "Uridium"
+  ],
+  "parts": {
+    "c64": {
+      "name": "Commodore 64",
+      "about": "The board: the PLA’s memory map, the RAM and colour RAM, the ROMs, the keyboard’s matrix, two joystick ports, the serial bus’s lines, the 50 Hz clock of the CIAs’ time of day, and the expansion port with the cartridge of the kind the setup names.",
+      "members": {
+        "cpu": "Processor (6510)",
+        "vic": "VIC-II",
+        "sid": "SID",
+        "cia1": "CIA 1",
+        "cia2": "CIA 2",
+        "cart": "Cartridge",
+        "ram": "RAM",
+        "color": "Colour RAM",
+        "kernal": "KERNAL ROM",
+        "basic": "BASIC ROM",
+        "chargen": "Character ROM"
+      }
+    },
+    "c64_cartridge": {
+      "name": "Cartridge",
+      "about": "The cartridge’s ROM as 8 KiB at $8000, 16 KiB at $8000 and $A000, an Ultimax cartridge at $8000 and $E000, or 8 KiB banks chosen by writes of $DE00.",
+      "members": {
+        "rom": "ROM"
+      }
+    }
+  }
+}

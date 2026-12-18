@@ -1,0 +1,69 @@
+// The MOS Technology 6510: the 6502 (machines/mos6502) with an I/O port of 8 bits at addresses 0 and 1, as the
+// Commodore 64 uses it.
+//
+// Address 0 is the port's data direction register (1: the bit is an output) and address 1 its data register. A read
+// of address 0 gives the direction register; a read of address 1 gives, for each bit, the data register's bit where
+// it is an output and the pin's level (port_in) where it is an input. A write of either sets that register. The
+// processor still puts these accesses on its bus, with R/W low for a write, but its data bus drivers stay off, so that
+// the memory under them sees R/W low without data from the processor: `internal` says when this happens, and the
+// board decides what it does. A reset clears both registers, so that every bit is an input.
+//
+// The 6510 has pins for bits 0 to 5; `port_in` gives the levels of all 8, so that the board says what bits 6 and 7
+// read.
+//
+// Sources: the "6510 microprocessor" data sheet (Commodore 64 Programmer's Reference Guide, appendix L); Christian
+// Bauer's "The MOS 6567/6569 video controller (VIC-II) and its application in the Commodore 64" (1996), sections 2.2
+// and 4.
+
+component mos6510 {
+  in clock_enable: u1; // as the 6502's: 1 when this tick is one bus cycle
+  in din: u8;          // the external data bus during reads
+  in irq: u1;          // the /IRQ pin is low
+  in nmi: u1;          // the /NMI pin is low
+  in res: u1;          // the /RES pin is low
+  in rdy: u1;          // the RDY pin is high
+  in port_in: u8;      // the level of each port pin (1 high) where the port does not drive it
+  out addr: u16;
+  out dout: u8;
+  out rw: u1;          // 1: read, 0: write
+  out internal: u1;    // 1: this cycle accesses address 0 or 1, the port's registers
+  out port_out: u8;    // the data register: the level of each pin that the port drives
+  out port_dir: u8;    // the data direction register: 1 where the port drives the pin
+
+  inst core: mos6502;
+
+  reg dir: u8;
+  reg data: u8;
+
+  comb {
+    addr = core.addr;
+    dout = core.dout;
+    rw = core.rw;
+    internal = core.addr[15:1] == 0;
+    port_out = data;
+    port_dir = dir;
+    let port: u8 = core.addr[0] == 0 ? dir : (data & dir) | (port_in & ~dir);
+    core.din = internal == 1 ? port : din;
+    core.clock_enable = clock_enable;
+    core.irq = irq;
+    core.nmi = nmi;
+    core.res = res;
+    core.rdy = rdy;
+  }
+
+  tick {
+    if res == 1 {
+      dir = 0;
+      data = 0;
+      return;
+    }
+    // The core performs a write in every cycle it runs whatever rdy is (machines/mos6502).
+    if clock_enable == 1 && core.rw == 0 && internal == 1 {
+      if core.addr[0] == 0 {
+        dir = core.dout;
+      } else {
+        data = core.dout;
+      }
+    }
+  }
+}

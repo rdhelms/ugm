@@ -15,7 +15,7 @@ import type { Pos } from '../src/syntax.ts';
 import { decode, encode, fix, placedBy, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
-import { chooseRoot, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { chooseRoot, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, zipFolder, type FolderFile, type Setup, type Setups } from './setup.ts';
 import { sha256 } from '../src/sha256.ts';
 import { parseRoot } from '../src/elaborate.ts';
 import { issueLink, MAX_LINK, TITLES } from './issues.ts';
@@ -66,6 +66,8 @@ type SetupGame = { folder: string; files: FolderFile[]; command: string; given?:
 
 // The setups of the description opened from the repository's library, when its directory has a setups.json.
 let setups: Setups | null = null;
+// The name of the setup the person last chose of those setups (keyOf.setupChosen), or null when they have chosen none.
+let setupChosen: string | null = null;
 
 let opened: Opened | null = null;
 let opening: { sources: Source[]; lensFiles: Source[]; label: string; content: Content; roots: string[] | null } | null = null;
@@ -587,7 +589,7 @@ function renderDerived(sources: { file: string }[]): void {
 
 // ----- setting a machine up to play (setup.ts) ---------------------------------------------------------------
 
-const setupOf = (root: string): Setup | null => (setups ? setupOfRoot(setups, root) : null);
+const setupOf = (root: string): Setup | null => (setups ? setupOfRoot(setups, root, setupChosen) : null);
 
 // The bytes of a served medium, from the module of the site that holds them (setup.ts, servedModule).
 async function servedBytes(all: Setups, id: string): Promise<Uint8Array> {
@@ -665,7 +667,7 @@ async function renderSetup(): Promise<void> {
       make('label', { className: 'button small' }, givenBytes ? 'Give another…' : 'Give it…', input)));
   }
   // The media that UGM serves and makes come with the page: nothing to supply.
-  for (const id of new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...Object.values(st.writeServed)]))) files.push(servedItem(all, id));
+  for (const id of new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...(st.boot === null ? [] : [st.boot]), ...Object.values(st.writeServed)]))) files.push(servedItem(all, id));
   const madeIds = [...new Set(Object.values(setup.storages).flatMap((st) => (st.made === null ? [] : [st.made])))];
   for (const id of madeIds) {
     const m = all.made[id];
@@ -683,10 +685,25 @@ async function renderSetup(): Promise<void> {
     await store.put(keyOf.setupGame(o.root, setup.name), { ...game, folder: folder || 'the folder', files });
     await renderSetup();
   };
+  // A .zip of the game's files serves as its folder: the files it holds, by their paths in it.
+  const zipInput = make('input', { type: 'file', hidden: true, accept: '.zip,application/zip', dataset: { setupZip: setup.name } });
+  zipInput.onchange = async () => {
+    const file = zipInput.files?.[0];
+    if (!file) return;
+    let opened: { folder: string; files: FolderFile[] };
+    try {
+      opened = zipFolder(file.name, (await unzip(new Uint8Array(await file.arrayBuffer()))).files);
+    } catch (e) {
+      return fail(`${file.name} can't be opened: ${(e as Error).message}.`);
+    }
+    await store.put(keyOf.setupGame(o.root, setup.name), { ...game, ...opened });
+    await renderSetup();
+  };
   const usesFolder = Object.values(setup.storages).some((st) => st.folder);
   const { kept: onDisk, left } = folderFiles(game.files);
   const folderRow = !usesFolder ? [] : [make('p', { className: 'setup-folder' },
     make('label', { className: 'button small' }, game.files.length > 0 ? 'Open another folder…' : 'Open your game\'s folder…', folderInput), ' ',
+    make('label', { className: 'button small' }, 'or a .zip of its files…', zipInput), ' ',
     make('span', { id: 'setup-folder' }, game.files.length === 0 ? 'No folder yet.' :
       `${game.folder}: ${onDisk.length} ${onDisk.length === 1 ? 'file' : 'files'}${left.length > 0 ? `; left out, as DOS cannot name them: ${left.join(', ')}` : ''}.`))];
   const command = make('input', { id: 'setup-command', value: game.command, placeholder: 'none', autocomplete: 'off', spellcheck: false });
@@ -702,6 +719,7 @@ async function renderSetup(): Promise<void> {
     const chosen = { ...game, command: command.value.trim() };
     await store.put(keyOf.setupGame(o.root, setup.name), chosen);
     await store.put(keyOf.setupChosen(all.machine), setup.name);
+    setupChosen = setup.name;
     let made: Record<string, Uint8Array>;
     try {
       made = await makeStorages(all, setup, (id) => kept.get(id) ?? null, (id) => servedBytes(all, id), chosen.files, chosen.command, Object.fromEntries(o.info.media.map((m) => [m.name, m.bytes])), givenBytes);
@@ -725,12 +743,13 @@ async function renderSetup(): Promise<void> {
     if (root !== o.root) open(o.sources, o.label, root, o.content, null, o.lensFiles);
     else restart();
   };
-  // The description's other setups, each for its own machine: choosing one opens its first root.
+  // The description's setups: choosing one opens its first root, set up by it (setupOf).
   const choice = make('select', { id: 'setup-choice' }, ...all.setups.map((x) => make('option', { value: x.name, textContent: x.name, selected: x === setup })));
   choice.onchange = () => {
     const next = all.setups.find((x) => x.name === choice.value);
     if (!next) return;
     void store.put(keyOf.setupChosen(all.machine), next.name);
+    setupChosen = next.name;
     open(o.sources, o.label, rootWith(next, next.roots[0]), o.content, null, o.lensFiles);
   };
   const choiceRow = all.setups.length < 2 ? [] : [make('p', { className: 'row' }, make('label', { className: 'field' }, 'Set up to play', choice))];
@@ -2081,10 +2100,12 @@ if (kept) openWork(kept);
 else if (template) await startFrom(template);
 else if (first) {
   setups = first.setups;
-  // The setup the person last chose, when there is one: its machine opens, not the description's first root.
+  // The setup the person last chose, when there is one: its machine opens, not the description's first root; with
+  // none chosen, the first setup's first root, so that a description with setups opens set up to play.
   const chosen = setups && (await store.get<string>(keyOf.setupChosen(setups.machine)));
+  setupChosen = chosen ?? null;
   const chosenSetup = setups?.setups.find((x) => x.name === chosen);
-  const root = chosenSetup ? rootWith(chosenSetup, chosenSetup.roots[0]) : null;
+  const root = chosenSetup ? rootWith(chosenSetup, chosenSetup.roots[0]) : setups ? setups.setups[0].roots[0] : null;
   open(first.sources, first.about.name, root, first.content, first.roots, first.lenses ? [first.lenses] : []);
 } else {
   await renderLibrary(machines);

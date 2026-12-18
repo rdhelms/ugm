@@ -51,6 +51,7 @@ import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
 import { dosPcRombiosPost, dosPcRombiosPost486, i8042Rombios } from './dos-pc-rombios.ts';
 import { dosPcFreedos, dosPcFreedos486 } from './dos-pc-freedos.ts';
+import { dosPcSetupMemory } from './dos-pc-setup.ts';
 import { dosPcCwsdpmi, dosPcCwsdpmi486 } from './dos-pc-cwsdpmi.ts';
 import { dosPcDjgpp, dosPcDjgpp486 } from './dos-pc-djgpp.ts';
 import { i486Host } from './i486-host.ts';
@@ -66,6 +67,8 @@ import { sega315_5313Mame } from './sega315-5313-mame.ts';
 import { sega315_5313Mode4Mame } from './sega315-5313-mode4-mame.ts';
 import { genesisWiring } from './genesis-wiring.ts';
 import { genesisTestCard } from './genesis-test-card.ts';
+import { c64TestCard } from './c64-test-card.ts';
+import { c64Lorenz, mos6510Lorenz, mos6526Lorenz } from './c64-lorenz.ts';
 import { cga86box } from './cga-86box.ts';
 import { ega86box } from './ega-86box.ts';
 import { vga86box } from './vga-86box.ts';
@@ -87,6 +90,7 @@ export const CHECKS: Check[] = [
   sega315_5313Mode4Mame,
   genesisWiring,
   genesisTestCard,
+  c64TestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz,
   cga86box,
   ega86box,
   vga86box,
@@ -136,6 +140,7 @@ export const CHECKS: Check[] = [
   dosPcFreedos486,
   dosPcCwsdpmi486,
   dosPcDjgpp486,
+  dosPcSetupMemory,
   i486Host,
   i486Link,
   ...DOS_PROGRAM_CHECKS,
