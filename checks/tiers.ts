@@ -276,7 +276,7 @@ export async function machineDescription(env: CheckEnv, dir: string): Promise<{ 
 export const MACHINES = [
   'adlib', 'agi', 'ata', 'atari2600', 'ay38910', 'c1541', 'c64', 'cga', 'cgb', 'chip8', 'colecovision', 'dmg', 'dos-pc', 'dpc', 'ega', 'game-gear', 'genesis',
   'i386', 'i387', 'i486', 'i8042', 'i8088', 'i8237', 'i8253', 'i8255', 'i8259', 'ibmpc', 'm68000', 'master-system', 'mc146818', 'mos6502', 'mos6510', 'mos6522', 'mos6526', 'mos6532', 'msx',
-  'nes', 'ns16450', 'postbot', 'sb16', 'sdsp', 'sega315-5124', 'sega315-5313', 'serialmouse', 'sg1000', 'sid', 'sm83', 'sn76489', 'snes', 'snes-ppu', 'soundblaster', 'spc700', 'tabletennis',
+  'namco-wsg', 'nes', 'ns16450', 'pacman-board', 'postbot', 'sb16', 'sdsp', 'sega315-5124', 'sega315-5313', 'serialmouse', 'sg1000', 'sid', 'sm83', 'sn76489', 'snes', 'snes-ppu', 'soundblaster', 'spc700', 'tabletennis',
   'tia', 'tms9918', 'upd765', 'uxn', 'vga', 'vic-ii', 'wdc65816', 'x86', 'ym2149', 'ym2151', 'ym2612', 'ym3812', 'z80', 'zmachine', 'zx48',
 ];
 export const MACHINE_TIERS: Check[] = MACHINES.map(tierAgreement);

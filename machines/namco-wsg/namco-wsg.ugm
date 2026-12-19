@@ -1,0 +1,72 @@
+// Namco's 3-voice waveform sound generator, as on the boards of Pac-Man and Pengo: three voices, each playing one of
+// eight 32-step waveforms from a PROM at its own frequency and volume, summed into one output.
+//
+// Derived from MAME's namco.cpp (BSD-3-Clause, revision mame0270), its namco_device with 3 voices and a waveform
+// PROM; see about.json derivedFrom. This component does what that device does, and so takes its samples at twice the
+// rate of the board's sound clock (MAME raises a clock below 192 kHz to 192 kHz by doubling it, and adds one bit to
+// the counters' fraction to match).
+//
+// - Registers: 32 of 4 bits; a write (`wr` = 1 in its tick) sets register `addr` to `din`. Registers 0x05, 0x0A and
+//   0x0F select the waveforms of voices 0, 1 and 2 (bits 2..0). Voice v's frequency is 20 bits: registers 0x11 + 5v
+//   to 0x14 + 5v are its bits 4..7, 8..11, 12..15 and 16..19, and register 0x10 is voice 0's bits 0..3 (the other
+//   voices' are 0). Registers 0x15, 0x1A and 0x1F are the voices' volumes. The other registers (on the board, the
+//   voices' counters) do nothing.
+// - Samples: the fourth tick from power-on and every 16th tick after it (`strobe`) is a sample (MAME states no point
+//   within the 16 ticks; a write in one of the 16 ticks before a sample's tick is heard in that sample). The output is
+//   the sum, over the voices whose volume v is not 0, of (w - 8) * v * 256 / 3, its quotient truncated toward 0, where
+//   w is bits 3..0 of PROM byte 32 * (the voice's waveform) + (bits 20..16 of its counter); then each of those
+//   voices' counters advances by its frequency. A voice whose volume is 0 adds nothing, and its counter holds.
+// - Enable: while `enable` is 0 the output is 0 and every counter holds.
+// - At power-on every register and counter is 0.
+component namco_wsg {
+  in addr: u5;
+  in din: u4;
+  in wr: u1;
+  in enable: u1;
+  out strobe: u1;
+  out level: u16;      // two's complement
+
+  mem prom: u8[256];   // the waveform PROM: 8 waveforms of 32 steps, each step in bits 3..0
+  mem regs: u4[32];
+  mem counter: u21[3];
+  reg phase: u4;       // ticks since the last sample
+
+  fn frequency(v: u2) -> u20 {
+    let b: u5 = 5'h11 + zext(v, 5) * 5;
+    let low: u4 = v == 0 ? regs[16] : 4'd0;
+    return cat(regs[b + 3], regs[b + 2], regs[b + 1], regs[b], low);
+  }
+
+  fn volume(v: u2) -> u4 {
+    return regs[5'h15 + zext(v, 5) * 5];
+  }
+
+  // Voice v's part of the sample.
+  fn part(v: u2) -> u16 {
+    let vol: u4 = volume(v);
+    let wave: u3 = regs[5'h05 + zext(v, 5) * 5][2:0];
+    let w: u4 = prom[cat(wave, counter[v][20:16])][3:0];
+    let size: u16 = w >= 8 ? zext(w - 8, 16) : zext(8 - w, 16);
+    let magnitude: u16 = size * zext(vol, 16) * 256 / 3;
+    return w >= 8 ? magnitude : 0 - magnitude;
+  }
+
+  comb {
+    strobe = phase == 3;
+    level = enable == 0 ? 16'd0 : part(0) + part(1) + part(2);
+  }
+
+  tick {
+    if phase == 3 && enable == 1 {
+      for v: u2 in 0..3 {
+        if volume(v) != 0 {
+          counter[v] = counter[v] + zext(frequency(v), 21);
+        }
+      }
+    }
+    phase = phase + 1;
+    if wr == 1 {
+      regs[addr] = din;
+    }
+  }
+}
