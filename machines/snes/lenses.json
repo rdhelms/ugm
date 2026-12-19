@@ -1,0 +1,710 @@
+{
+  "machine": "snes",
+  "root": "snes",
+  "lenses": [
+    {
+      "name": "cartridge header (LoROM, file without a copier's header)",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 261632,
+      "view": {
+        "record": [
+          {
+            "name": "title",
+            "at": 0,
+            "of": {
+              "text": 21
+            }
+          },
+          {
+            "name": "map mode",
+            "at": 168,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "cartridge type",
+            "at": 176,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "ROM size, log2 of KiB",
+            "at": 184,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "RAM size, log2 of KiB",
+            "at": 192,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "region",
+            "at": 200,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "developer",
+            "at": 208,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "version",
+            "at": 216,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "checksum complement",
+            "at": 224,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "checksum",
+            "at": 240,
+            "of": {
+              "uint": 16
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "cartridge header (HiROM, file without a copier's header)",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 523776,
+      "view": {
+        "record": [
+          {
+            "name": "title",
+            "at": 0,
+            "of": {
+              "text": 21
+            }
+          },
+          {
+            "name": "map mode",
+            "at": 168,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "cartridge type",
+            "at": 176,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "ROM size, log2 of KiB",
+            "at": 184,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "RAM size, log2 of KiB",
+            "at": 192,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "region",
+            "at": 200,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "developer",
+            "at": 208,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "version",
+            "at": 216,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "checksum complement",
+            "at": 224,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "checksum",
+            "at": 240,
+            "of": {
+              "uint": 16
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "colours",
+      "target": {
+        "memory": "board.ppu.cgram"
+      },
+      "at": 0,
+      "view": {
+        "array": 256,
+        "stride": 16,
+        "of": {
+          "rgb": 5,
+          "red": 0,
+          "green": 5,
+          "blue": 10
+        }
+      }
+    },
+    {
+      "name": "2-bit tiles",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": 0,
+      "indexes": "colours",
+      "view": {
+        "array": 4096,
+        "stride": 128,
+        "of": {
+          "array": 8,
+          "stride": 16,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "bits": [
+                0,
+                8
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "4-bit tiles",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": 0,
+      "indexes": "colours",
+      "view": {
+        "array": 2048,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 16,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "bits": [
+                0,
+                8,
+                128,
+                136
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "8-bit tiles",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": 0,
+      "indexes": "colours",
+      "view": {
+        "array": 1024,
+        "stride": 512,
+        "of": {
+          "array": 8,
+          "stride": 16,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "bits": [
+                0,
+                8,
+                128,
+                136,
+                256,
+                264,
+                384,
+                392
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "mode 7 tiles",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": 0,
+      "indexes": "colours",
+      "view": {
+        "array": 256,
+        "stride": 1024,
+        "of": {
+          "array": 8,
+          "stride": 128,
+          "of": {
+            "array": 8,
+            "stride": 16,
+            "start": 8,
+            "of": {
+              "uint": 8
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "mode 7 map",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": 0,
+      "indexes": "mode 7 tiles",
+      "view": {
+        "array": 128,
+        "stride": 2048,
+        "of": {
+          "array": 128,
+          "stride": 16,
+          "of": {
+            "uint": 8
+          }
+        }
+      }
+    },
+    {
+      "name": "BG1 map place",
+      "target": {
+        "memory": "board.ppu.bg_screen_addr"
+      },
+      "at": 0,
+      "view": {
+        "uint": 16
+      }
+    },
+    {
+      "name": "BG2 map place",
+      "target": {
+        "memory": "board.ppu.bg_screen_addr"
+      },
+      "at": 16,
+      "view": {
+        "uint": 16
+      }
+    },
+    {
+      "name": "BG3 map place",
+      "target": {
+        "memory": "board.ppu.bg_screen_addr"
+      },
+      "at": 32,
+      "view": {
+        "uint": 16
+      }
+    },
+    {
+      "name": "BG4 map place",
+      "target": {
+        "memory": "board.ppu.bg_screen_addr"
+      },
+      "at": 48,
+      "view": {
+        "uint": 16
+      }
+    },
+    {
+      "name": "BG1 map, first 32 x 32 entries",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG1 map place",
+            "path": [],
+            "times": 16
+          }
+        ]
+      },
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "record": [
+              {
+                "name": "tile",
+                "at": 0,
+                "of": {
+                  "uint": 10
+                }
+              },
+              {
+                "name": "palette",
+                "at": 10,
+                "of": {
+                  "uint": 3
+                }
+              },
+              {
+                "name": "priority",
+                "at": 13,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "flip horizontally",
+                "at": 14,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "flip vertically",
+                "at": 15,
+                "of": {
+                  "uint": 1
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "BG2 map, first 32 x 32 entries",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG2 map place",
+            "path": [],
+            "times": 16
+          }
+        ]
+      },
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "record": [
+              {
+                "name": "tile",
+                "at": 0,
+                "of": {
+                  "uint": 10
+                }
+              },
+              {
+                "name": "palette",
+                "at": 10,
+                "of": {
+                  "uint": 3
+                }
+              },
+              {
+                "name": "priority",
+                "at": 13,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "flip horizontally",
+                "at": 14,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "flip vertically",
+                "at": 15,
+                "of": {
+                  "uint": 1
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "BG3 map, first 32 x 32 entries",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG3 map place",
+            "path": [],
+            "times": 16
+          }
+        ]
+      },
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "record": [
+              {
+                "name": "tile",
+                "at": 0,
+                "of": {
+                  "uint": 10
+                }
+              },
+              {
+                "name": "palette",
+                "at": 10,
+                "of": {
+                  "uint": 3
+                }
+              },
+              {
+                "name": "priority",
+                "at": 13,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "flip horizontally",
+                "at": 14,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "flip vertically",
+                "at": 15,
+                "of": {
+                  "uint": 1
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "BG4 map, first 32 x 32 entries",
+      "target": {
+        "memory": "board.ppu.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG4 map place",
+            "path": [],
+            "times": 16
+          }
+        ]
+      },
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "record": [
+              {
+                "name": "tile",
+                "at": 0,
+                "of": {
+                  "uint": 10
+                }
+              },
+              {
+                "name": "palette",
+                "at": 10,
+                "of": {
+                  "uint": 3
+                }
+              },
+              {
+                "name": "priority",
+                "at": 13,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "flip horizontally",
+                "at": 14,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "flip vertically",
+                "at": 15,
+                "of": {
+                  "uint": 1
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "objects",
+      "target": {
+        "memory": "board.ppu.oam"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "main table",
+            "at": 0,
+            "of": {
+              "array": 128,
+              "stride": 32,
+              "of": {
+                "record": [
+                  {
+                    "name": "x, low 8 bits",
+                    "at": 0,
+                    "of": {
+                      "uint": 8
+                    }
+                  },
+                  {
+                    "name": "y",
+                    "at": 8,
+                    "of": {
+                      "uint": 8
+                    }
+                  },
+                  {
+                    "name": "tile",
+                    "at": 16,
+                    "of": {
+                      "uint": 8
+                    }
+                  },
+                  {
+                    "name": "second name table",
+                    "at": 24,
+                    "of": {
+                      "uint": 1
+                    }
+                  },
+                  {
+                    "name": "palette",
+                    "at": 25,
+                    "of": {
+                      "uint": 3
+                    }
+                  },
+                  {
+                    "name": "priority",
+                    "at": 28,
+                    "of": {
+                      "uint": 2
+                    }
+                  },
+                  {
+                    "name": "flip horizontally",
+                    "at": 30,
+                    "of": {
+                      "uint": 1
+                    }
+                  },
+                  {
+                    "name": "flip vertically",
+                    "at": 31,
+                    "of": {
+                      "uint": 1
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "name": "high table",
+            "at": 4096,
+            "of": {
+              "array": 128,
+              "stride": 2,
+              "of": {
+                "record": [
+                  {
+                    "name": "x, bit 8",
+                    "at": 0,
+                    "of": {
+                      "uint": 1
+                    }
+                  },
+                  {
+                    "name": "large",
+                    "at": 1,
+                    "of": {
+                      "uint": 1
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
