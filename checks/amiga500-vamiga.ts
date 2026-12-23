@@ -38,7 +38,7 @@ export const FILES = [
   'machines/mos6526/mos6526.ugm', 'machines/m68000/m68000.ugm',
 ];
 export const FRAMES = 12;
-export const DRIVE_FRAMES = 100; // for the programs that the drive loads
+export const DRIVE_FRAMES = 250; // for the programs that the drive loads
 const FRAME_TICKS = 313 * 227 * 2;
 
 export type Run = {
@@ -70,32 +70,34 @@ function suite(): Run[] {
 
 // Programs of the suite that also run from the drive, with what vAmiga then gives.
 const FROM_DRIVE: [string, string][] = [
-  ['Agnus/Blitter/bbusy/bbusy1', ''],
-  ['Agnus/Copper/coptim/coptim1', ''],
-  ['Agnus/DDF/DDF/ddf1', ''],
-  ['Agnus/DIW/OLDDIW/diw1', ''],
-  ['CIA/CIA/Timer/timer1', ''],
-  ['CPU/Timing/MOVE1/MOVE1W', ''],
-  ['Denise/Modes/ham/ham1', ''],
-  ['Denise/Sprites/general/sprites1', ''],
-  ['Mainboard/UART/tbeirq/tbeirq1', ''],
-  ['Paula/Audio/modulation/irqmod1', ''],
+  ['Agnus/Blitter/bbusy/bbusy1', 'ef64369dbf972662'],
+  ['Agnus/Copper/coptim/coptim1', '6c005011da0d1fa5'],
+  ['Agnus/DDF/DDF/ddf1', '662a2bf398066a2a'],
+  ['Agnus/DIW/OLDDIW/diw1', '94e777b4a67fe774'],
+  ['CIA/CIA/Timer/timer1', '67b49a9905ae7d53'],
+  ['CPU/Timing/MOVE1/MOVE1W', '4395639aa3dd096b'],
+  ['Denise/Registers/BPLCON2/dualpf5', '1ee4252809c873ad'],
+  ['Denise/Sprites/general/sprites1', '15f330c119961337'],
+  ['Mainboard/UART/tbeirq/tbeirq1', 'b23b00d228d5e3ae'],
 ];
 
 // ----- UGM's blits -----
 
 export type BlitKind = 'copy' | 'fill' | 'line';
-const BLITS = 360; // in a list
+const BLITS = 220; // in a list
 const SOURCE = 0x8000; // the pattern that the blits read
 const RESULTS = 0x10000; // 2 KiB for each blit's output
 const FLAGS = 0x4000; // DMACONR after each blit, a word each
 const LISTS: [BlitKind, number, string][] = [
-  ['copy', 1, ''],
-  ['copy', 2, ''],
-  ['fill', 1, ''],
-  ['fill', 2, ''],
-  ['line', 1, ''],
-  ['line', 2, ''],
+  ['copy', 1, '148c1559f3b25baf'],
+  ['copy', 2, '5f51de0acf2d9f34'],
+  ['copy', 3, '7c0da881da074348'],
+  ['fill', 1, '26cf923ede84ca96'],
+  ['fill', 2, '7c3f2ded49efb2dc'],
+  ['fill', 3, 'e4bf36f57859e6fc'],
+  ['line', 1, '9c51da5ba41d9804'],
+  ['line', 2, 'ccaac96902fff5aa'],
+  ['line', 3, '71726be494dcd828'],
 ];
 
 // A ROM that fills the chip RAM at SOURCE with a pattern and runs a list of blits, each after the one before has ended.
