@@ -48,6 +48,29 @@
       }
     },
     {
+      "id": "homebrew-matches-ares",
+      "subject": "gba",
+      "statement": "14 of the 15 games of checks/homebrew.ts for the Game Boy Advance (every game for this console, of at most 8 MiB, whose entry in the Homebrew Hub's database at the pinned revision states a licence that lets anyone copy and change it) show on UGM, on the WebAssembly tier (src/wasm.ts), for 600 frames with the same buttons pressed, exactly the pictures that ares shows of them after the first, compared by the SHA-256 of every picture. Both run Cult-of-GBA's BIOS.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Game Boy Advance, built headless with test/gba-ares-oracle.cpp, playing games from the Homebrew Hub's database",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/gba",
+        "revision": "ares 99a40a48677075c4b6b120ef69c656fe48fbed98; games gbadev-org/games fa2a53895c130c37d4a49533f8f28b559b0618a8",
+        "licence": "ares: ISC; each game: the licence that checks/homebrew.ts gives",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Game Boy Advance (ares/gba) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/gba"
+        }
+      },
+      "check": "gba-homebrew",
+      "expect": {
+        "unit": "game",
+        "total": 15,
+        "passing": 14
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "gba",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), gba runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that gba uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs gba).",

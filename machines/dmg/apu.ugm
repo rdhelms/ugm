@@ -26,6 +26,7 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
   in wdata: u32;   // ADVANCE = 0: a byte, in bits 7..0
   in write: u4;    // by byte of wdata: 1 writes it to addr + 0, 1, 2 or 3 (ADVANCE = 0: bit 0 only)
   in step: u1;     // 1: the tick is one dot; 0: it only writes
+  in hold: u1;     // 1: the channels and the sequencer stand still in this dot
   in counter: u16; // the timer's system counter
   out powered: u1;
   out rdata: u32;  // ADVANCE = 0: a byte, in bits 7..0
@@ -55,6 +56,10 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
   const WAVE_TRIGGER_DELAY: u14 = 6; // dots by which a trigger delays channel 3's first step
   const WAVE_WINDOW: u3 = 2; // see wave_access
   const WAVE_RETRIGGER: u14 = 2; // see retrigger_wave
+  // Dots by which a trigger delays a pulse channel's first step: when the channel was off, and when it was on (as
+  // SameBoy's Core/apu.c, Expat licence, gives them, and as the Gambatte tests sound/ch1_duty0_pos6_to_pos7 measure).
+  const PULSE_START_DELAY: u14 = 8;
+  const PULSE_RESTART_DELAY: u14 = 4;
 
   // FF10-FF2F as the boot program leaves them (Pan Docs, "Power Up Sequence"): it powers the APU, routes every
   // channel to the left output and channels 1 and 2 to the right (NR51 = F3), at volume 8 on both (NR50 = 77),
@@ -67,6 +72,10 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
     0x00, 0x00, 0x00, 0x00, P & 0x77, P & 0xF3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
   ];
   const BOOT_ON: u1[4] = [P[0], 0, 0, 0];
+  // The chime's place in its duty pattern at power-on, and the dots until its next step (from the Gambatte tests
+  // sound/ch1_init_pos, checks/game-boy-test-roms.ts).
+  const BOOT_DUTY_STEP: u3 = ADVANCE == 1 ? 0 : (COLOR == 1 ? 1 : 2);
+  const BOOT_TIMER: u14[4] = [ADVANCE == 1 ? 0 : (COLOR == 1 ? 156 : 24), 0, 0, 0];
 
   mem regs: u8[32] = BOOT_REGS; // FF10-FF2F as written
   mem wave: u8[16 << ADVANCE]; // FF30-FF3F; ADVANCE = 1: two banks
@@ -80,11 +89,14 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
   // Per channel (0 pulse 1, 1 pulse 2, 2 wave, 3 noise).
   mem on: u1[4] = BOOT_ON;
   mem length: u9[4];
-  mem timer: u14[4]; // dots until the channel's next step
+  mem timer: u14[4] = BOOT_TIMER; // dots until the channel's next step
   mem volume: u4[4];
   mem envelope_timer: u3[4];
-  reg duty_step1: u3;
+  reg duty_step1: u3 = BOOT_DUTY_STEP;
   reg duty_step2: u3;
+  // Whether each pulse channel's duty pattern is high at its step: taken when the channel steps, so a new pattern is
+  // heard from the next step; 0 from a trigger that turns the channel on until its first step.
+  mem pulse_high: u1[2];
   reg wave_position: u5;
   reg wave_sample: u4;
   reg wave_byte: u8; // the byte of wave RAM that channel 3 last read
@@ -168,8 +180,8 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
       return 0;
     }
     match ch {
-      0 => { return (DUTY[regs[0x01][7:6]] >> duty_step1)[0] == 1 ? volume[0] : 0; }
-      1 => { return (DUTY[regs[0x06][7:6]] >> duty_step2)[0] == 1 ? volume[1] : 0; }
+      0 => { return pulse_high[0] == 1 ? volume[0] : 0; }
+      1 => { return pulse_high[1] == 1 ? volume[1] : 0; }
       2 => {
         if ADVANCE == 1 && regs[0x0C][7] == 1 {
           return ((zext(wave_sample, 6) * 3) >> 2)[3:0];
@@ -245,6 +257,10 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
           // channel_3_delay measure on the CGB)
           wave_sample = 0;
           wave_byte = 0;
+          // nothing else returns the pulse channels to the first step of their duty pattern (Pan Docs, "Obscure
+          // Behavior")
+          duty_step1 = 0;
+          duty_step2 = 0;
           for ch: u3 in 0..4 {
             on[ch[1:0]] = 0;
             // the CGB also clears the length counters; the DMG keeps them
@@ -255,9 +271,10 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
         }
         if value[7] == 1 && power == 0 {
           // powering up resets the frame sequencer so that its next step is step 0; when bit 12 of the system
-          // counter is 1 then, the next fall of bit 12 is skipped
+          // counter is 1 at the end of the machine cycle that follows, the next fall of bit 12 is skipped (the Gambatte
+          // tests sound/ch2_late_reset_nr52)
           sequencer = 7;
-          skip_step = counter[12];
+          skip_step = (counter + 4)[12];
         }
         power = value[7];
       } else if power == 0 {
@@ -347,8 +364,13 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
   }
 
   proc trigger(ch: u2) {
+    let was_on: u1 = on[ch];
     on[ch] = dac_on(ch);
     timer[ch] = step_dots(ch);
+    if ADVANCE == 0 && ch[1] == 0 {
+      timer[ch] = timer[ch] + (was_on == 1 ? PULSE_RESTART_DELAY : PULSE_START_DELAY);
+      if was_on == 0 { pulse_high[ch[0]] = 0; }
+    }
     if ch == 2 {
       timer[2] = timer[2] + WAVE_TRIGGER_DELAY;
     }
@@ -455,11 +477,11 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
         if (write >> lane)[0] == 1 { write_register(addr + zext(lane, 16), (wdata >> cat(lane, 3'd0))[7:0]); }
       }
     }
-    if step == 1 { run_dot(); }
+    if step == 1 && hold == 0 { run_dot(); }
   }
 
   proc run_dot() {
-    let bit12: u1 = counter[12];
+    let bit12: u1 = (counter + 1)[12]; // as the counter leaves this dot
     if power == 1 && last_bit12 == 1 && bit12 == 0 && skip_step == 1 {
       skip_step = 0;
     } else if power == 1 && last_bit12 == 1 && bit12 == 0 {
@@ -482,8 +504,14 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
       if on[c] == 1 && timer[c] <= 1 {
         timer[c] = step_dots(c);
         match c {
-          0 => { duty_step1 = duty_step1 + 1; }
-          1 => { duty_step2 = duty_step2 + 1; }
+          0 => {
+            duty_step1 = duty_step1 + 1;
+            pulse_high[0] = (DUTY[regs[0x01][7:6]] >> duty_step1)[0];
+          }
+          1 => {
+            duty_step2 = duty_step2 + 1;
+            pulse_high[1] = (DUTY[regs[0x06][7:6]] >> duty_step2)[0];
+          }
           2 => {
             wave_age = 0;
             wave_position = wave_position + 1;
