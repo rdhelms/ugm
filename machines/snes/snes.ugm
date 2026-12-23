@@ -178,6 +178,7 @@ component snes_board {
   reg ask_dest: u1;
   reg rom_mask: u23;        // the ROM's length in bytes, rounded up to a power of two, less 1
   reg gsu_part: u25;        // the part of a cycle of the Super FX's clock that has passed, in 1/21477273
+  wire chip_on: u1;
   wire gsu_on: u1;
   wire gsu_clocks: u2;
   inst superfx: gsu(rom = rom, ram = cart_ram, rom_start = rom_start, rom_mask = rom_mask, ram_mask = ram_mask,
@@ -486,6 +487,7 @@ component snes_board {
 
   // Whether address a is in the port of the cartridge's processor.
   fn port_hit(a: u24) -> u1 {
+    if chip == NO_CHIP { return 0; }
     if chip == SA1 {
       if a[22] == 1 { return a[23] == 1 || a[23:20] == 4 ? 1'd1 : 1'd0; }
       return a[15:0] >= 0x6000 || a[15:9] == 0x11 || a[15:11] == 6 ? 1'd1 : 1'd0;
@@ -651,6 +653,7 @@ component snes_board {
     // The sound unit's clock.
     sclock = sacc + 281952 >= 2953125 ? 1'd1 : 1'd0;
     sample = sclock & sound.strobe;
+    chip_on = chip != NO_CHIP || reset_ticks < RESET ? 1'd1 : 1'd0;
     gsu_on = chip == GSU || reset_ticks < RESET ? 1'd1 : 1'd0;
     gsu_clocks = gsu_part <= 74546 ? 2'd1 : 2'd2;
     superfx.clocks = gsu_clocks;
@@ -1466,13 +1469,19 @@ component snes_board {
       mdr = answer;
       answered = 0;
     }
-    // The SA-1's request for an interrupt as it stood at the bus cycle's start shows here, one tick after it, because
-    // the SA-1's work up to that time was done in the tick between.
-    if irq_late == 1 {
-      irq_late = 0;
-      irq_snap = irq_snap | accelerator.irq;
+    if chip_on == 1 {
+      // The SA-1's request for an interrupt as it stood at the bus cycle's start shows here, one tick after it, because
+      // the SA-1's work up to that time was done in the tick between.
+      if irq_late == 1 {
+        irq_late = 0;
+        irq_snap = irq_snap | accelerator.irq;
+      }
+      if ref_shown != 0 { ref_shown = ref_shown - 1; }
+      // The Super FX's clock: 21 440 000 cycles in 21 477 273 of the master clock (its frequency in whole Hz, as ares
+      // counts it), of which a tick has 2.
+      if gsu_on == 1 { gsu_part = gsu_clocks == 2 ? gsu_part - 74546 : gsu_part + 21402727; }
+      if dsp_on == 1 || reset_ticks < RESET { dsp_part = dsp_step == 1 ? dsp_part + 15200000 - 21477273 : dsp_part + 15200000; }
     }
-    if ref_shown != 0 { ref_shown = ref_shown - 1; }
     pb_rd = 0;
     pb_wr = 0;
     pb_latch = 0;
@@ -1480,10 +1489,6 @@ component snes_board {
     // The sound unit's clock.
     sacc = sclock == 1 ? sacc + 281952 - 2953125 : sacc + 281952;
 
-    // The Super FX's clock: 21 440 000 cycles in 21 477 273 of the master clock (its frequency in whole Hz, as ares
-    // counts it), of which a tick has 2.
-    if dsp_on == 1 || reset_ticks < RESET { dsp_part = dsp_step == 1 ? dsp_part + 15200000 - 21477273 : dsp_part + 15200000; }
-    if gsu_on == 1 { gsu_part = gsu_clocks == 2 ? gsu_part - 74546 : gsu_part + 21402727; }
 
     // The 5A22's events of each 2 cycles, at the counters as they now stand.
     if ppu.h == 0 {

@@ -724,13 +724,13 @@ class Generator {
     b.i64(1);
     b.op(0x7c);
     b.gset(this.E);
-    let open: string | null = null;
-    let outer = this.hoisted;
-    const close = (): void => {
-      if (open === null) return;
-      b.end();
-      open = null;
-      this.hoisted = outer;
+    // The tests that the signal being computed is inside of, the outermost first.
+    const open: { test: string; outer: Map<I.Expr, number[]> }[] = [];
+    const close = (n: number): void => {
+      while (open.length > n) {
+        b.end();
+        this.hoisted = open.pop()!.outer;
+      }
     };
     const kept = this.changes.signals;
     const since = b.local(T_I64);
@@ -739,29 +739,27 @@ class Generator {
     b.i64(0);
     b.gset(this.changed);
     this.order ??= settleOrder(a, guard, kept);
-    for (const { signal, value, guard: g, mask } of this.order) {
-      const t = mask !== null ? `${mask}` : g.length ? g.map((l) => `${l.reg ? 'r' : 's'}${l.slot}=${l.value}`).join('&') : null;
-      if (t !== open) {
-        close();
-        if (t !== null) {
-          if (mask !== null) {
-            b.get(since);
-            b.i64(mask);
-            b.op(0x83, 0x50, 0x45); // and, eqz, eqz
-          } else {
-            this.guardTest(g);
-          }
-          b.if();
-          open = t;
-          outer = this.hoisted;
-          this.hoisted = new Map(outer);
+    for (const step of this.order) {
+      const { signal, value, guard: g, mask } = step;
+      const tests = testsOf(step);
+      close(shared(tests, open.map((o) => o.test)));
+      for (let i = open.length; i < tests.length; i++) {
+        if (mask !== null) {
+          b.get(since);
+          b.i64(mask);
+          b.op(0x83, 0x50, 0x45); // and, eqz, eqz
+        } else {
+          this.guardTest([g[i]]);
         }
+        b.if();
+        open.push({ test: tests[i], outer: this.hoisted });
+        this.hoisted = new Map(this.hoisted);
       }
       this.hoist(value);
       this.expr(value);
       this.storeSig(signal);
     }
-    close();
+    close(0);
     this.shared = null;
     this.hoisted = new Map();
   }
@@ -1743,8 +1741,20 @@ type Step = { signal: number; value: I.Expr; guard: Literal[]; mask: bigint | nu
 
 const LEAST_GROUP = 8; // the least expression nodes that a settle tests for a change to skip
 
-// The signals that a settle computes eagerly, each after those that it reads, with those of the same guard or mask next
-// to each other where that order allows.
+// The tests that a step's signal is computed inside of: each literal of its guard, or the test of its mask.
+const testsOf = (s: Step): string[] => (s.mask !== null ? [`m${s.mask}`] : s.guard.map(literalText));
+const literalText = (l: Literal): string => `${l.reg ? 'r' : 's'}${l.slot}=${l.value}`;
+
+// The number of first elements that two lists share.
+function shared(x: string[], y: string[]): number {
+  let n = 0;
+  while (n < x.length && n < y.length && x[n] === y[n]) n++;
+  return n;
+}
+
+// The signals that a settle computes eagerly, each after those that it reads, with those that share tests next to each
+// other where that order allows. The literals of each guard are in one order for all guards, those of the most guards
+// first, so that a test which many signals share is made once for all of them.
 function settleOrder(a: Analysis, guard: (Literal[] | null)[], masks: (bigint | null)[]): Step[] {
   const d = a.d;
   const list = d.comb.filter((c) => a.ownValue(c.signal) && !a.fixedSig[c.signal] && !a.lazy[c.signal]);
@@ -1780,7 +1790,13 @@ function settleOrder(a: Analysis, guard: (Literal[] | null)[], masks: (bigint | 
     }
     l.forEach((x) => out.add(x));
   };
-  const steps = list.map((c): Step => ({ signal: c.signal, value: c.value, guard: guard[c.signal] ?? [], mask: masks[c.signal] }));
+  const uses = new Map<string, number>();
+  for (const c of list) for (const l of guard[c.signal] ?? []) uses.set(literalText(l), (uses.get(literalText(l)) ?? 0) + 1);
+  const byUse = (x: Literal, y: Literal): number => {
+    const [s, t] = [literalText(x), literalText(y)];
+    return uses.get(t)! - uses.get(s)! || (s < t ? -1 : s > t ? 1 : 0);
+  };
+  const steps = list.map((c): Step => ({ signal: c.signal, value: c.value, guard: [...guard[c.signal] ?? []].sort(byUse), mask: masks[c.signal] }));
   const waits = list.map((c, i) => {
     const out = new Set<number>();
     reads(c.value, out, new Set());
@@ -1788,19 +1804,24 @@ function settleOrder(a: Analysis, guard: (Literal[] | null)[], masks: (bigint | 
     out.delete(c.signal);
     return new Set([...out].map((k) => at.get(k)!));
   });
-  const text = steps.map((s) => (s.mask !== null ? `m${s.mask}` : s.guard.map((l) => `${l.reg ? 'r' : 's'}${l.slot}=${l.value}`).join('&')));
+  const tests = steps.map(testsOf);
   const next = list.map((): number[] => []);
   waits.forEach((w, i) => w.forEach((j) => next[j].push(i)));
   const left = waits.map((w) => w.size);
   const ready = new Set(list.map((_, i) => i).filter((i) => left[i] === 0));
   const out: Step[] = [];
-  let open: string | null = null;
+  let open: string[] = [];
   while (ready.size) {
+    // The next: one that needs the fewest of the open tests closed, then the fewest more opened, then the first.
     let pick = -1;
-    for (const i of ready) if (text[i] === open && (pick < 0 || i < pick)) pick = i;
-    if (pick < 0) for (const i of ready) if (pick < 0 || i < pick) pick = i;
+    let best = 0;
+    for (const i of ready) {
+      const n = shared(tests[i], open);
+      const cost = (open.length - n) * 1024 + tests[i].length - n;
+      if (pick < 0 || cost < best || (cost === best && i < pick)) { pick = i; best = cost; }
+    }
     ready.delete(pick);
-    open = text[pick];
+    open = tests[pick];
     out.push(steps[pick]);
     for (const j of next[pick]) if (--left[j] === 0) ready.add(j);
   }
