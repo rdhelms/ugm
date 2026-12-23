@@ -1,0 +1,793 @@
+// Agnus, the Amiga's address generator: it owns the chip RAM's bus, counts the beam's position, runs the copper and
+// the blitter, and gives each slot of the bus to one of the machine's 25 DMA channels or leaves it to the processor.
+//
+// One tick is one slot of the bus, a colour clock: 1 / 227 (NTSC: 1 / 227.5) of a line. In each, the register address
+// bus (`rga`, bits 8..1 of a register's address in DFF000-DFF1FF) names the register that the slot's access reads or
+// writes, whoever makes it: Agnus gives the address for its own channels (`slot_rga`), and the board gives the
+// processor's when `owner` is NONE. `bus` is the word on the chip data bus. A write takes effect at the end of its slot.
+//
+// Sources: the Amiga Hardware Reference Manual (Commodore, 1985-1991).
+
+component agnus_8371(NTSC: u1 = 0) {
+  in rga: u8;           // the register that this slot's access names
+  in access: u1;        // 1: the slot accesses a register, whether it reads or writes it
+  in wr: u1;            // 1: `bus` goes into the register
+  in bus: u16;
+  in audio_wants: u4;   // Paula asks for a word of a channel's sample
+  in audio_restart: u4; // Paula starts a channel's sample again
+  in disk_wants: u1;    // Paula asks for a slot of the disk's
+  in disk_writes: u1;   // the disk's slot reads the memory (the disk is written)
+  in cpu_wants: u1;     // the processor waits for a slot
+  out owner: u4;
+  out slot_rga: u8;     // the register that Agnus's own access names
+  out address: u18;     // the word of the chip RAM that it reads or writes
+  out ram_wr: u1;       // 1: it writes the memory
+  out blit_out: u16;    // the word that the blitter writes
+  out dout: u16;        // what a read of `rga` gives, if the register is Agnus's (`mine`)
+  out mine: u1;
+  out hpos: u9;         // the slot of the line, from 0
+  out vpos: u9;         // the line of the field, from 0
+  out line: u1;         // 1 in the line's first slot
+  out field: u1;        // 1 in the field's first slot
+  out long_field: u1;
+  out laced: u1;
+  out audio_on: u4;     // the audio channels' DMA runs
+  out disk_on: u1;
+  out int_blit: u1;     // 1: the blitter has finished
+  out int_blank: u1;    // the field's last slot: the vertical blanking interrupt
+
+  // ----- the slots' owners -----
+  const NONE: u4 = 0;
+  const REFRESH: u4 = 1;
+  const DISK: u4 = 2;
+  const AUDIO: u4 = 3;
+  const PLANE: u4 = 4;
+  const SPRITE: u4 = 5;
+  const COPPER: u4 = 6;
+  const BLITTER: u4 = 7;
+  const BLOCKED: u4 = 8;    // a slot that is taken but not used: E0 by the copper, which fetches in E1 instead, and a
+                            // sprite's just after its DMA has been stopped
+
+  // ----- the beam -----
+  const LINES: u9 = NTSC == 1 ? 263 : 313;       // of a long field; a short one has one less
+  const BLANK_END: u9 = NTSC == 1 ? 20 : 25;     // the line in which the sprites' DMA starts
+  const LAST: u9 = 226;                          // the last slot of a line (NTSC: 227 in every other line)
+  reg h: u9;
+  reg v: u9;
+  reg lof: u1 = 1;
+  reg lol: u1;
+
+  // ----- control -----
+  reg dmacon: u11;       // bits 10..0 as written
+  reg dma: u11;          // as the channels see them
+  reg dma_next: u11;
+  reg con0: u16;         // BPLCON0, as the slots' allocation sees it
+  reg con0_next: u16;
+  reg con0_after: u16;
+  reg con0_last: u16;
+  reg planes_on: u4;     // whether the planes' DMA was on in the last slots, the latest in bit 0
+  reg sprites_on: u3;    // the same for the sprites'
+  reg ddfstrt: u8;
+  reg ddfstop: u8;
+  reg diwstrt: u8;       // the first line of the display window
+  reg diwstop: u8;       // the line after its last one, without bit 8, which is the complement of bit 7
+  reg window_before: u1; // it was so in the slot before
+  reg window: u1;        // the beam is in the lines of the display window
+
+  // The last four slots' writes, the latest in the lowest bits: what is compared with the beam's position (the fetches'
+  // and the display window's ends and the sprites' lines) changes two (sprites) or four slots after the write.
+  reg late_rga: u32 = 0xFFFF_FFFF;
+  reg late_bus: u64;
+
+  // ----- the bit planes -----
+  mem bplpt: u18[8];     // the last two are not used
+  reg bpl1mod: u16;
+  reg bpl2mod: u16;
+  reg fetching: u1;
+  reg cycle: u3;         // the slot of the fetch unit
+  reg may_start: u1;     // set at 18; the end of the line's fetches clears it
+  reg stopping: u1;      // DDFSTOP has passed: the next unit is the last
+  reg last_unit: u1;
+
+  // ----- the sprites -----
+  mem sprpt: u18[8];
+  mem spr_start: u9[8];
+  mem spr_stop: u9[8];
+  mem spr_on: u1[8];     // the sprite's lines are being fetched
+
+  // ----- audio and disk -----
+  mem audlc: u18[4];
+  mem audpt: u18[4];
+  reg dskpt: u18;
+
+  // ----- the copper -----
+  const C_JUMP: u4 = 0;     // the slot before the first fetch after a jump
+  const C_FIRST: u4 = 1;    // fetches an instruction's first word
+  const C_SECOND: u4 = 2;
+  const C_WAIT: u4 = 3;     // compares the beam's position until it is reached
+  const C_SKIP: u4 = 4;
+  const C_STOP: u4 = 5;     // stopped by a move to a register that it may not write
+  const C_FIELD: u4 = 6;    // the start of a field: a jump to COP1LC whose slot is taken from the bus
+  const C_ENTER: u4 = 7;    // the slot after a wait's or skip's second word, before the first comparison
+  const C_LEAVE: u4 = 8;    // the slot that the copper takes from the bus after its own move to COPJMP
+  reg cop1lc: u18;
+  reg cop2lc: u18;
+  reg coppc: u18;
+  reg cop_state: u4 = C_STOP;
+  reg cop_ir1: u16;
+  reg cop_ir2: u16;
+  reg cop_danger: u1;
+  reg cop_compare: u1;      // a skip compares the beam's position while the next instruction's first word is fetched
+  reg cop_skip: u1;         // the next move is skipped
+  reg cop_second: u1;       // the jump goes to COP2LC
+
+  // ----- the blitter -----
+  reg bltcon0: u16;
+  reg bltcon1: u16;
+  reg afwm: u16;
+  reg alwm: u16;
+  mem bltpt: u18[4];        // C, B, A, D, in the order of their registers
+  mem bltmod: u15[4];       // C, B, A, D, in words
+  reg adat: u16;
+  reg bdat: u16;
+  reg cdat: u16;
+  reg size_w: u6;
+  reg size_h: u10;
+  const B_IDLE: u2 = 0;
+  const B_START: u2 = 1;    // the slots between the start and the first word
+  const B_RUN: u2 = 2;
+  const B_END: u2 = 3;      // the last word is written
+  reg blit: u2;
+  reg blit_wait: u2;        // slots left of B_START or B_END
+  reg blit_step: u3;        // the slot of the word
+  reg col: u6;              // words left of the row
+  reg row: u10;             // rows left
+  reg first_col: u1;
+  reg a_before: u16;        // the words before, for the shifts
+  reg b_before: u16;
+  reg b_hold: u16;
+  reg d_hold: u16;          // the word to write
+  reg d_full: u1;
+  reg d_last: u1;           // it is the last of its row
+  reg fill_carry: u1;
+  reg blit_zero: u1;
+  reg blit_busy: u1;
+  reg blit_was_busy: u1;    // a slot ago, as the copper sees it
+  reg blit_done: u1;
+  reg line_dot: u1;         // a dot has been drawn on this row (one dot a row: SING)
+  reg line_first: u1;       // the first dot goes to the address in BLTDPT
+  reg yields: u2;           // slots that the processor has waited for the blitter
+
+  // The channel that the blitter's slot serves: 0..3 the pointers' numbers, or no access to the memory.
+  const P_C: u3 = 0;
+  const P_B: u3 = 1;
+  const P_A: u3 = 2;
+  const P_D: u3 = 3;
+  const P_NONE: u3 = 4;
+
+  // The slots of a word for each set of channels in use (A 8, B 4, C 2, D 1), and their number.
+  const STEPS: u3[64] = [
+    P_NONE, P_NONE, P_NONE, P_NONE,  P_NONE, P_D, P_NONE, P_NONE,
+    P_NONE, P_C, P_NONE, P_NONE,  P_NONE, P_C, P_D, P_NONE,
+    P_NONE, P_B, P_NONE, P_NONE,  P_NONE, P_B, P_D, P_NONE,
+    P_NONE, P_B, P_C, P_NONE,  P_NONE, P_B, P_C, P_D,
+    P_A, P_NONE, P_NONE, P_NONE,  P_A, P_D, P_NONE, P_NONE,
+    P_A, P_C, P_NONE, P_NONE,  P_A, P_C, P_D, P_NONE,
+    P_A, P_B, P_NONE, P_NONE,  P_A, P_B, P_D, P_NONE,
+    P_A, P_B, P_C, P_NONE,  P_A, P_B, P_C, P_D,
+  ];
+  // The slots of a line's dot, without and with channel B.
+  const LINE_STEPS: u3[16] = [
+    P_NONE, P_C, P_NONE, P_D, P_NONE, P_NONE, P_NONE, P_NONE,
+    P_NONE, P_B, P_C, P_NONE, P_B, P_D, P_NONE, P_NONE,
+  ];
+  const LENGTH: u3[16] = [2, 2, 2, 3, 3, 3, 3, 4, 2, 2, 2, 3, 3, 3, 3, 4];
+
+  // The bit plane that each slot of a fetch unit fetches (1..6, 0 none), in low and in high resolution.
+  const LOW_UNIT: u3[8] = [0, 4, 6, 2, 0, 3, 5, 1];
+  const HIGH_UNIT: u3[4] = [4, 2, 3, 1];
+
+  wire even: u1;
+  wire copper_slot: u1;     // the copper may use this slot: the even ones, but for the line's last E1 in place of E0
+  wire plane: u3;           // the plane that this slot fetches, or 0
+  wire sprite: u3;          // the sprite whose slot this is
+  wire sprite_slot: u1;
+  wire sprite_word: u1;     // its second slot
+  wire channel: u2;         // the audio channel whose slot this is
+  wire free: u1;            // no channel before the copper takes the slot
+  wire reached: u1;         // the beam is at or after the copper's position
+  wire step: u3;            // the blitter's channel in this slot
+  wire blit_slot: u1;       // the blitter may use this slot
+
+  // The number of planes whose DMA runs (BPU, of which 7 acts as 4; at most 4 in high resolution).
+  fn planes(c: u16) -> u3 {
+    let bpu: u3 = c[14:12];
+    if c[15] == 1 {
+      return bpu > 4 ? 3'd0 : bpu;
+    }
+    return bpu == 7 ? 3'd4 : bpu;
+  }
+
+  comb {
+    even = h[0] == 0;
+    copper_slot = (even == 1 && h != 0xE0) || h == 0xE1;
+    hpos = h;
+    vpos = v;
+    line = h == 0;
+    field = h == 0 && v == 0;
+    long_field = lof;
+    laced = con0[2];
+    audio_on = dma[9] == 1 ? dma[3:0] : 4'd0;
+    disk_on = dma[9] & dma[4];
+    int_blit = blit_done;
+    int_blank = h == LAST + zext(lol & NTSC, 9) && v == LINES - 1 - zext(!lof, 9);
+
+    let refresh: u1 = h == LAST || h == 1 || h == 3 || h == 5;
+    let disk: u1 = (h == 7 || h == 9 || h == 11) && disk_wants == 1 && dma[9] == 1 && dma[4] == 1;
+    channel = (h - 13)[2:1];
+    let audio: u1 = h >= 13 && h <= 19 && even == 0 && dma[9] == 1 && (audio_wants >> channel)[0] == 1;
+    let unit: u3 = fetching == 0 ? 3'd0 : con0[15] == 1 ? HIGH_UNIT[cycle[1:0]] : LOW_UNIT[cycle];
+    plane = unit != 0 && unit <= planes(con0) && planes_on[3] == 1 ? unit : 3'd0;
+    sprite = (h - 21)[4:2];
+    sprite_word = (h - 21)[1];
+    let sprite_taken: u1 = h >= 21 && h < 53 && even == 0 && sprites_on[2] == 1 && fetching == 0 && fetch_starts(h[7:0] + 1) == 0
+      && v >= BLANK_END && v != LINES - 1 - zext(!lof, 9)
+      && (spr_on[sprite] == 1 || sprite_control() == 1);
+    sprite_slot = sprite_taken == 1 && dma[9] == 1 && dma[5] == 1;
+    free = refresh == 0 && disk == 0 && audio == 0 && plane == 0 && sprite_taken == 0;
+
+    reached = beam_reached();
+    let copper: u1 = free == 1 && (copper_slot == 1 || h == 0xE0) && dma[9] == 1 && dma[7] == 1
+      && (cop_state == C_FIELD || cop_state == C_LEAVE || cop_state == C_FIRST || cop_state == C_SECOND
+        || (h == 0xE0 && (cop_state == C_WAIT ? reached == 1 : cop_state != C_STOP)));
+
+    step = blit_step_channel();
+    blit_slot = free == 1 && copper == 0 && dma[9] == 1 && dma[6] == 1 && blit != B_IDLE
+      && !(dma[10] == 0 && cpu_wants == 1 && yields == 3);
+    let blitter: u1 = blit_slot == 1 && step != P_NONE;
+
+    owner = refresh == 1 ? REFRESH : disk == 1 ? DISK : audio == 1 ? AUDIO : plane != 0 ? PLANE : sprite_slot == 1 ? SPRITE : sprite_taken == 1 ? BLOCKED
+      : copper == 1 ? (h == 0xE0 ? BLOCKED : COPPER) : blitter == 1 ? BLITTER : NONE;
+    blit_out = d_hold;
+    address = slot_address(owner);
+    slot_rga = slot_register(owner);
+    ram_wr = (owner == DISK && disk_writes == 0) || (owner == BLITTER && step == P_D);
+
+    mine = rga == 0x01 || rga == 0x02 || rga == 0x03;
+    dout = rga == 0x01 ? cat(1'b0, blit_busy & !blit_ends(), blit_zero, 2'b00, dmacon)
+      : rga == 0x02 ? cat(lof, NTSC == 1 ? 7'h10 : 7'h00, lol & NTSC, 6'd0, read_v()[8])
+      : cat(read_v()[7:0], read_h());
+  }
+
+  fn slot_address(by: u4) -> u18 {
+    match by {
+      DISK => { return dskpt; }
+      AUDIO => { return audpt[channel]; }
+      PLANE => { return bplpt[plane - 1]; }
+      SPRITE => { return sprpt[sprite]; }
+      COPPER => { return coppc; }
+      BLITTER => { return bltpt[step[1:0]]; }
+      _ => { return 0; }
+    }
+  }
+
+  fn slot_register(by: u4) -> u8 {
+    match by {
+      REFRESH => { return h != 1 ? 8'hFF : v < BLANK_END ? 8'h1D : 8'h1E; }
+      DISK => { return disk_writes == 1 ? 8'h13 : 8'h04; }
+      AUDIO => { return 0x55 + zext(channel, 8) * 8; }
+      PLANE => { return 0x87 + zext(plane, 8); }
+      SPRITE => { return cat(3'b101, sprite, !sprite_control(), sprite_word); }
+      COPPER => { return cop_state == C_SECOND && cop_ir1[0] == 0 && cop_skip == 0 && may_write(cop_ir1) == 1 ? cop_ir1[8:1] : 8'h46; }
+      BLITTER => { return step == P_D ? 8'h00 : cat(6'b001110, step[1:0]); }
+      _ => { return 0xFF; }
+    }
+  }
+
+  // Whether the sprite's slots of this line fetch its control words.
+  fn sprite_control() -> u1 {
+    return v == spr_stop[sprite] || v == BLANK_END;
+  }
+
+  // The position that a read of VHPOSR in this slot gives.
+  fn read_h() -> u8 {
+    return h + 5 > LAST ? (h + 5 - LAST - 1)[7:0] : (h + 5)[7:0];
+  }
+
+  // The line that a read of VPOSR or VHPOSR gives: the next one from the position 2 on.
+  fn read_v() -> u9 {
+    return h + 5 <= LAST + 2 ? v : v + 1 == LINES - zext(!lof, 9) ? 9'd0 : v + 1;
+  }
+
+  // Whether the copper may write the register that an instruction's first word names.
+  fn may_write(ir: u16) -> u1 {
+    return ir[8:7] != 0 || (cop_danger == 1 && ir[8:6] != 0);
+  }
+
+  // Whether the beam is at or after the position in the copper's instruction, as its masks have it.
+  fn beam_reached() -> u1 {
+    let vm: u8 = cat(1'b1, cop_ir2[14:8]);
+    let hm: u8 = cat(cop_ir2[7:1], 1'b0);
+    let want_v: u8 = cop_ir1[15:8] & vm;
+    let now_v: u8 = v[7:0] & vm;
+    let at: u9 = h >= 0xE0 ? 9'd0 : h + 2;
+    if cop_ir2[15] == 0 && (blit_busy == 1 || blit_was_busy == 1) {
+      return 0;
+    }
+    return now_v > want_v || (now_v == want_v && (at[7:0] & hm) >= (cop_ir1[7:0] & hm));
+  }
+
+  fn blit_step_channel() -> u3 {
+    if blit == B_END {
+      return d_full == 1 && blit_wait == 0 ? P_D : P_NONE;
+    }
+    if blit != B_RUN {
+      return P_NONE;
+    }
+    if bltcon1[0] == 1 {
+      let part: u3 = LINE_STEPS[cat(bltcon0[10], blit_step)];
+      return part == P_C && bltcon0[9] == 0 ? P_NONE : part == P_D && draws() == 0 ? P_NONE : part;
+    }
+    let s: u3 = STEPS[cat(bltcon0[11:8], blit_step[1:0])];
+    return s == P_D && d_full == 0 ? P_NONE : s;
+  }
+
+  // An area fill that writes, but does not read C, takes one more slot for each word.
+  fn fill_slot() -> u3 {
+    return bltcon1[4:3] != 0 && bltcon0[9:8] == 1 ? 3'd1 : 3'd0;
+  }
+
+  // Whether this is the slot that ends the last word or dot, in which the blitter already reads as not busy.
+  fn blit_ends() -> u1 {
+    return blit == B_RUN && blit_slot == 1 && row == 1 && (bltcon1[0] == 1 ? blit_step == (bltcon0[10] == 1 ? 3'd5 : 3'd3)
+      : col == 1 && blit_step + 1 == LENGTH[bltcon0[11:8]] + fill_slot());
+  }
+
+  // In line mode, whether the dot is drawn.
+  fn draws() -> u1 {
+    return bltcon0[9] == 1 && !(bltcon1[1] == 1 && line_dot == 1);
+  }
+
+  // ----- the blitter's data path -----
+
+  fn minterms(a: u16, b: u16, c: u16, m: u8) -> u16 {
+    return (m[7] == 1 ? a & b & c : 16'd0) | (m[6] == 1 ? a & b & ~c : 16'd0)
+      | (m[5] == 1 ? a & ~b & c : 16'd0) | (m[4] == 1 ? a & ~b & ~c : 16'd0)
+      | (m[3] == 1 ? ~a & b & c : 16'd0) | (m[2] == 1 ? ~a & b & ~c : 16'd0)
+      | (m[1] == 1 ? ~a & ~b & c : 16'd0) | (m[0] == 1 ? ~a & ~b & ~c : 16'd0);
+  }
+
+  // A word shifted by n, to the right into the words after it, or in descending mode to the left.
+  fn shifted(before: u16, now: u16, n: u4, down: u1) -> u16 {
+    if down == 1 {
+      return (cat(now, before) << zext(n, 5))[31:16];
+    }
+    return (cat(before, now) >> zext(n, 5))[15:0];
+  }
+
+  // The area fill of a word, from its bit 0 up: bit k of the word after k carries.
+  proc fill(word: u16) {
+    var c: u1 = fill_carry;
+    var w: u16 = word;
+    for k: u5 in 0..16 {
+      // The bit goes out below, and its filled value comes in at the top.
+      let bit: u1 = w[0];
+      w = cat(bltcon1[4] == 1 ? bit ^ c : bit | c, w[15:1]);
+      c = c ^ bit;
+    }
+    fill_carry = c;
+    d_hold = w;
+  }
+
+  proc blit_begin(w: u6, n: u10) {
+    size_w = w;
+    size_h = n;
+    col = w;
+    row = n;
+    first_col = 1;
+    blit = B_START;
+    blit_wait = 2;
+    blit_step = 0;
+    blit_zero = 1;
+    blit_busy = 1;
+    a_before = 0;
+    b_before = 0;
+    d_full = 0;
+    fill_carry = bltcon1[2];
+    line_dot = 0;
+    line_first = 1;
+  }
+
+  // The end of a word: its result goes to the word to write, and the next word begins.
+  proc blit_word() {
+    let down: u1 = bltcon1[1];
+    let masked: u16 = adat & (first_col == 1 ? afwm : 16'hFFFF) & (col == 1 ? alwm : 16'hFFFF);
+    let a: u16 = shifted(a_before, masked, bltcon0[15:12], down);
+    let result: u16 = minterms(a, b_hold, cdat, bltcon0[7:0]);
+    a_before = masked;
+    if bltcon1[4:3] != 0 {
+      fill(result);
+    } else {
+      d_hold = result;
+    }
+    if d_hold != 0 {
+      blit_zero = 0;
+    }
+    d_full = bltcon0[8];
+    d_last = col == 1;
+    first_col = 0;
+    blit_step = 0;
+    if col == 1 {
+      for k: u2 in 0..3 {
+        if (bltcon0 >> (zext(k, 5) + 9))[0] == 1 {
+          bltpt[k] = down == 1 ? bltpt[k] - sext(bltmod[k], 18) : bltpt[k] + sext(bltmod[k], 18);
+        }
+      }
+      col = size_w;
+      first_col = 1;
+      fill_carry = bltcon1[2];
+      row = row - 1;
+      if row == 0 {
+        blit = B_END;
+        blit_busy = 0;
+        blit_wait = 1;
+      }
+    } else {
+      col = col - 1;
+    }
+  }
+
+  // A dot of a line. BLTAPT's low word holds the error, whose sign chooses the step along the shorter axis.
+  proc line_dot_end() {
+    let y_long: u1 = bltcon1[4] == 0;
+    var dx: u2 = 0;  // 1: right, 2: left
+    var dy: u2 = 0;  // 1: down, 2: up
+    if y_long == 0 {
+      if bltcon1[6] == 0 { dy = bltcon1[3] == 1 ? 2'd2 : 2'd1; }
+      dx = bltcon1[2] == 1 ? 2'd2 : 2'd1;
+    } else {
+      if bltcon1[6] == 0 { dx = bltcon1[3] == 1 ? 2'd2 : 2'd1; }
+      dy = bltcon1[2] == 1 ? 2'd2 : 2'd1;
+    }
+    line_dot = dy == 0;
+    // Without channel C the shift moves, but the address stays.
+    var at: u18 = bltpt[0];
+    if dy != 0 { at = dy == 1 ? at + sext(bltmod[0], 18) : at - sext(bltmod[0], 18); }
+    if dx == 1 {
+      if bltcon0[15:12] == 15 { at = at + 1; }
+      bltcon0[15:12] = bltcon0[15:12] + 1;
+    } else if dx == 2 {
+      if bltcon0[15:12] == 0 { at = at - 1; }
+      bltcon0[15:12] = bltcon0[15:12] - 1;
+    }
+    if bltcon0[9] == 1 { bltpt[0] = at; }
+    bltpt[3] = bltpt[0];
+    if bltcon0[11] == 1 {
+      bltpt[2] = bltpt[2] + sext(bltcon1[6] == 1 ? bltmod[1] : bltmod[2], 18);
+    }
+    bltcon1[6] = bltpt[2][14];
+    bltcon1[15:12] = bltcon1[15:12] - 1;
+    row = row - 1;
+    blit_step = 0;
+    if row == 0 {
+      blit = B_END;
+      blit_busy = 0;
+      blit_wait = 0;
+    }
+  }
+
+  proc blit_tick() {
+    if blit == B_START {
+      if blit_wait == 0 {
+        blit = B_RUN;
+      } else {
+        blit_wait = blit_wait - 1;
+      }
+      return;
+    }
+    if blit == B_END {
+      if blit_wait != 0 {
+        blit_wait = blit_wait - 1;
+        return;
+      }
+      if step == P_D { blit_wrote(); }
+      blit = B_IDLE;
+      return;
+    }
+    let down: u1 = bltcon1[1];
+    if bltcon1[0] == 1 {
+      if step == P_B {
+        bdat = bus;
+        // The same word twice: the address moves on once for each dot.
+        if blit_step == 4 { bltpt[1] = bltpt[1] + sext(bltmod[1], 18); }
+      }
+      if step == P_C { cdat = bus; }
+      if blit_step == (bltcon0[10] == 1 ? 3'd4 : 3'd2) {
+        let a: u16 = (adat & afwm) >> bltcon0[15:12];
+        let b: u16 = (cat(bdat, bdat) >> zext(bltcon1[15:12], 5))[0] == 1 ? 16'hFFFF : 16'h0000;
+        d_hold = minterms(a, b, cdat, bltcon0[7:0]);
+        if d_hold != 0 { blit_zero = 0; }
+      }
+      if blit_step == (bltcon0[10] == 1 ? 3'd5 : 3'd3) {
+        line_dot_end();
+      } else {
+        blit_step = blit_step + 1;
+      }
+      return;
+    }
+    match step {
+      P_A => { adat = bus; }
+      P_B => { set_b(bus); }
+      P_C => { cdat = bus; }
+      P_D => { blit_wrote(); }
+      _ => { }
+    }
+    if step != P_NONE && step != P_D {
+      bltpt[step[1:0]] = down == 1 ? bltpt[step[1:0]] - 1 : bltpt[step[1:0]] + 1;
+    }
+    if blit_step + 1 == LENGTH[bltcon0[11:8]] + fill_slot() {
+      blit_word();
+    } else {
+      blit_step = blit_step + 1;
+    }
+  }
+
+  proc blit_wrote() {
+    let down: u1 = bltcon1[1];
+    let by: u18 = 1 + (d_last == 1 ? sext(bltmod[3], 18) : 18'd0);
+    bltpt[3] = down == 1 ? bltpt[3] - by : bltpt[3] + by;
+    d_full = 0;
+  }
+
+  proc set_b(word: u16) {
+    bdat = word;
+    b_hold = shifted(b_before, word, bltcon1[15:12], bltcon1[1]);
+    b_before = word;
+  }
+
+  // ----- the slots -----
+
+  proc copper_tick() {
+    if dma[9] == 0 || dma[7] == 0 {
+      if cop_state == C_FIELD && dma_next[9] == 1 && dma_next[7] == 1 {
+        coppc = cop1lc;
+        cop_state = C_FIRST;
+      }
+      return;
+    }
+    if free == 0 || (cop_state == C_LEAVE ? even : copper_slot) == 0 {
+      return;
+    }
+    match cop_state {
+      C_LEAVE => { cop_state = C_JUMP; }
+      C_JUMP | C_FIELD => {
+        coppc = cop_second == 1 ? cop2lc : cop1lc;
+        cop_state = C_FIRST;
+      }
+      C_FIRST => {
+        if cop_compare == 1 { cop_skip = reached; }
+        cop_compare = 0;
+        cop_ir1 = bus;
+        coppc = coppc + 1;
+        cop_state = C_SECOND;
+      }
+      C_SECOND => {
+        cop_ir2 = bus;
+        coppc = coppc + 1;
+        if cop_ir1[0] == 1 {
+          cop_state = C_ENTER;
+          cop_skip = 0;
+        } else {
+          cop_state = may_write(cop_ir1) == 1 ? C_FIRST : C_STOP;
+          cop_skip = 0;
+        }
+      }
+      C_ENTER => { cop_state = cop_ir2[0] == 1 ? C_SKIP : C_WAIT; }
+      C_WAIT => {
+        if reached == 1 { cop_state = C_FIRST; }
+      }
+      C_SKIP => {
+        cop_compare = 1;
+        cop_state = C_FIRST;
+      }
+      _ => { }
+    }
+  }
+
+  proc copper_jump(second: u1) {
+    cop_second = second;
+    cop_state = owner == COPPER ? C_LEAVE : C_JUMP;
+    cop_skip = 0;
+    cop_compare = 0;
+  }
+
+  proc plane_tick() {
+    if plane != 0 {
+      let p: u3 = plane - 1;
+      var next: u18 = bplpt[p] + 1;
+      if last_unit == 1 && (con0[15] == 0 || cycle >= 4) {
+        next = next + sext((p[0] == 0 ? bpl1mod : bpl2mod)[15:1], 18);
+      }
+      bplpt[p] = next;
+    }
+  }
+
+  // A write of the slot before to a plane's or a sprite's pointer, which is lost if this slot uses the same pointer.
+  proc pointer_write() {
+    let r: u8 = late_rga[7:0];
+    let d: u16 = late_bus[15:0];
+    let k: u3 = r[3:1];
+    if r[7:4] == 0b0111 && plane != k + 1 {
+      if r[0] == 0 { bplpt[k][17:15] = d[2:0]; } else { bplpt[k][14:0] = d[15:1]; }
+    }
+    if r[7:4] == 0b1001 && (owner != SPRITE || sprite != k) {
+      if r[0] == 0 { sprpt[k][17:15] = d[2:0]; } else { sprpt[k][14:0] = d[15:1]; }
+    }
+  }
+
+  proc sprite_tick() {
+    if owner == SPRITE {
+      sprpt[sprite] = sprpt[sprite] + 1;
+    }
+  }
+
+  // Compares line v with a sprite's first line and the line after its last one, as Agnus does all the time: it only
+  // changes something when the line or the sprite's position does.
+  proc sprite_line(k: u3) {
+    if v == spr_start[k] { spr_on[k] = 1; }
+    if v == spr_stop[k] || v == BLANK_END { spr_on[k] = 0; }
+  }
+
+  // The display window's lines. It is closed in the last line of a field.
+  proc window_line(now: u9) {
+    if now == zext(diwstrt, 9) { window = 1; }
+    if now == cat(!diwstop[7], diwstop) || now == LINES - 1 - zext(!lof, 9) { window = 0; }
+  }
+
+  // Whether the bit planes' fetches start at slot q.
+  fn fetch_starts(q: u8) -> u1 {
+    return q == (ddfstrt & 0xFC) && (may_start == 1 || q == 0x18) && q < 0xD8 && window == 1 && planes_on[3] == 1
+      && late_rga[31:24] != 0x49;
+  }
+
+  // The bit planes' fetch units, at slot `at`.
+  proc fetch_start(at: u9) {
+    let q: u8 = at[7:0];
+    if q == 0x18 { may_start = 1; }
+    if fetching == 1 && (planes_on[3] == 0 || (window == 0 && window_before == 0)) {
+      fetching = 0;
+      last_unit = 0;
+    } else if fetching == 1 {
+      cycle = cycle + 1;
+      if q == (ddfstop & 0xFC) || q == 0xD8 { stopping = 1; }
+      if cycle == 0 {
+        if last_unit == 1 {
+          fetching = 0;
+          last_unit = 0;
+          may_start = 0;
+        } else if stopping == 1 {
+          last_unit = 1;
+          stopping = 0;
+        }
+      }
+    } else if fetch_starts(q) == 1 {
+      fetching = 1;
+      cycle = 0;
+      stopping = 0;
+    }
+  }
+
+  proc late_write() {
+    if late_rga[7:0] == 0x84 { bpl1mod = late_bus[15:0]; }
+    if late_rga[7:0] == 0x85 { bpl2mod = late_bus[15:0]; }
+    if late_rga[31:24] == 0x49 { ddfstrt = late_bus[55:48]; }
+    if late_rga[31:24] == 0x4A { ddfstop = late_bus[55:48]; }
+    if late_rga[31:24] == 0x47 { diwstrt = late_bus[63:56]; }
+    if late_rga[31:24] == 0x48 { diwstop = late_bus[63:56]; }
+    sprite_write(late_rga[15:8], late_bus[31:16]);
+  }
+
+  // A write of a sprite's position or control register.
+  proc sprite_write(r: u8, d: u16) {
+    if r[7:5] == 0b101 && r[1] == 0 {
+      if r[0] == 0 {
+        spr_start[r[4:2]][7:0] = d[15:8];
+      } else {
+        spr_stop[r[4:2]] = cat(d[1], d[15:8]);
+        spr_start[r[4:2]][8] = d[2];
+      }
+      sprite_line(r[4:2]);
+    }
+  }
+
+  proc write() {
+    match rga {
+      0x10 => { dskpt[17:15] = bus[2:0]; }
+      0x11 => { dskpt[14:0] = bus[15:1]; }
+      0x15 => { lof = bus[15]; lol = bus[7]; v[8] = bus[0]; }
+      0x16 => { v[7:0] = bus[15:8]; h = zext(bus[7:0], 9); }
+      0x17 => { cop_danger = bus[1]; }
+      0x20 => { bltcon0 = bus; }
+      0x21 => { bltcon1 = bus; }
+      0x22 => { afwm = bus; }
+      0x23 => { alwm = bus; }
+      0x24 | 0x26 | 0x28 | 0x2A => { bltpt[rga[2:1] - 2][17:15] = bus[2:0]; }
+      0x25 | 0x27 | 0x29 | 0x2B => { bltpt[rga[2:1] - 2][14:0] = bus[15:1]; }
+      0x2C => { blit_begin(bus[5:0], bus[15:6]); }
+      0x30 | 0x31 | 0x32 | 0x33 => { bltmod[rga[1:0]] = bus[15:1]; }
+      0x38 => { cdat = bus; }
+      0x39 => { set_b(bus); }
+      0x3A => { adat = bus; }
+      0x40 => { cop1lc[17:15] = bus[2:0]; }
+      0x41 => { cop1lc[14:0] = bus[15:1]; }
+      0x42 => { cop2lc[17:15] = bus[2:0]; }
+      0x43 => { cop2lc[14:0] = bus[15:1]; }
+      0x4B => { dmacon = bus[15] == 1 ? dmacon | bus[10:0] : dmacon & ~bus[10:0]; }
+      0x50 | 0x58 | 0x60 | 0x68 => { audlc[(rga[5:3] - 2)[1:0]][17:15] = bus[2:0]; }
+      0x51 | 0x59 | 0x61 | 0x69 => { audlc[(rga[5:3] - 2)[1:0]][14:0] = bus[15:1]; }
+      0x80 => { con0_last = bus; }
+      _ => { }
+    }
+  }
+
+  tick {
+    blit_done = blit == B_END && blit_was_busy == 1 && blit_busy == 0;
+    // The slot's own effects.
+    plane_tick();
+    sprite_tick();
+    pointer_write();
+    if owner == DISK { dskpt = dskpt + 1; }
+    if owner == AUDIO { audpt[channel] = audpt[channel] + 1; }
+    for a: u3 in 0..4 {
+      if (audio_restart >> a)[0] == 1 { audpt[a[1:0]] = audlc[a[1:0]]; }
+    }
+    yields = cpu_wants == 0 || owner == NONE ? 2'd0 : yields == 3 ? 2'd3 : yields + 1;
+    blit_was_busy = blit_busy;
+    if (blit == B_START && blit_wait == 2) || (blit == B_END && blit_wait == 1) {
+      blit_wait = blit_wait - 1;  // whoever has this slot
+    } else if blit != B_IDLE && blit_slot == 1 {
+      blit_tick();
+    }
+    copper_tick();
+    if access == 1 && rga == 0x44 { copper_jump(0); }
+    if access == 1 && rga == 0x45 { copper_jump(1); }
+
+    // The beam.
+    dma = dma_next;
+    con0 = con0_next;
+    con0_next = con0_after;
+    con0_after = con0_last;
+    let at_end: u1 = h == LAST + zext(lol & NTSC, 9);
+    if at_end == 1 {
+      h = 0;
+      lol = !lol & NTSC;
+      if v + 1 == LINES - zext(!lof, 9) {
+        v = 0;
+        if con0[2] == 1 { lof = !lof; }
+        copper_jump(0);
+        cop_state = C_FIELD;
+      } else {
+        v = v + 1;
+      }
+      for s: u4 in 0..8 { sprite_line(s[2:0]); }
+    } else {
+      h = h + 1;
+    }
+    planes_on = cat(planes_on[2:0], dmacon[9] & dmacon[8]);
+    sprites_on = cat(sprites_on[1:0], dmacon[9] & dmacon[5]);
+    late_write();
+    let writes: u1 = access == 1 && wr == 1 && owner != BLITTER;
+    // A sprite's own fetch of its control words takes effect at once and replaces a write of the same register that has
+    // not, but is lost in the slot after another write of its SPRxCTL has taken effect.
+    let fetched: u1 = owner == SPRITE;
+    if fetched == 1 && late_rga[23:16] != cat(3'b101, sprite, 2'b01) { sprite_write(rga, bus); }
+    late_rga = cat(late_rga[23:8], fetched == 1 && late_rga[7:0] == rga ? 8'hFF : late_rga[7:0],
+      writes == 1 && fetched == 0 ? rga : 8'hFF);
+    late_bus = cat(late_bus[47:0], bus);
+    if writes == 1 { write(); }
+    dma_next = dmacon;
+    window_before = window;
+    window_line(v);
+    fetch_start(h);
+  }
+}

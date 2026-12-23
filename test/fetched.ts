@@ -39,7 +39,16 @@ export const OPEN_ROMS: Fetched[] = [
 // their sources state a licence.
 export const VIAVARIOUS: Fetched = { name: "VICE's viavarious disk", url: VIAVARIOUS_DISK.url, sha256: VIAVARIOUS_DISK.sha256, licence: 'none stated' };
 
-export const NEVER_HELD: Fetched[] = [...SIM2600_NETLISTS, TEST386_REFERENCE, ...OPEN_ROMS, VIAVARIOUS];
+// AROS' start-up ROM and extended ROM for the Amiga, which a setup of machines/amiga500 asks the person to supply and
+// test/amiga500.test.ts runs. Its authors publish it under the AROS Public License, whose conditions for passing on a
+// build include its source; this build is the one that vAmiga's repository holds.
+const AROS_AT = 'https://raw.githubusercontent.com/dirkwhoffmann/vAmiga/6691bdd8687f3762bad7cab25feca662964dfb01/Resources/Assets.xcassets/Binary';
+export const AROS: Fetched[] = [
+  { name: "AROS' start-up ROM", url: `${AROS_AT}/aros-20260820-rom.dataset/aros-20260820-rom.bin`, sha256: 'fe97599321ed9a665637a9f57ec7be7b21498bd17b4c7a32b8bf1a95ae9588a4', licence: 'AROS Public License' },
+  { name: "AROS' extended ROM", url: `${AROS_AT}/aros-20260820-ext.dataset/aros-20260820-ext.bin`, sha256: '5f078fa9be00f395d4ab2fdfb35d3fce0fd7a0312767d611664635fd10c14901', licence: 'AROS Public License' },
+];
+
+export const NEVER_HELD: Fetched[] = [...SIM2600_NETLISTS, TEST386_REFERENCE, ...OPEN_ROMS, VIAVARIOUS, ...AROS];
 
 // The file's bytes, fetched (or read from .cache) and held to its pin.
 export async function fetched(f: Fetched): Promise<Uint8Array> {

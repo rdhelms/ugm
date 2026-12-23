@@ -1,0 +1,468 @@
+// Paula, the Amiga's ports, audio, UART and floppy disk controller chip, and its interrupt controller.
+//
+// One tick is one colour clock. The registers come from the bus that Agnus and the processor drive (machines/agnus).
+// - Interrupts: INTREQ's bits from the processor, the copper, the chips and the two /INT pins, masked by INTENA; `ipl`
+//   is the highest level that they ask of the processor.
+// - Audio: four channels, each the state machine of the Hardware Reference Manual's "audio state diagram", which
+//   counts its period, plays a word's two bytes and asks Agnus for the next word. A channel can modulate the next
+//   one's volume or period (ADKCON). `left` is channels 0 and 3 and `right` 1 and 2: the sum of the samples times
+//   their volumes, offset so that silence is 32768.
+// - Disk: the bits that the drive gives (`disk_bit`, in the ticks in which `disk_clock` is 1) go through a shift
+//   register, which the word in DSKSYNC sets in step; its words go to the memory, or the memory's to the drive.
+// - Serial port, and the counters of the two ports' analogue controllers.
+//
+// Sources: the Amiga Hardware Reference Manual (Commodore, 1985-1991).
+
+component paula_8364 {
+  in rga: u8;
+  in access: u1;
+  in wr: u1;
+  in bus: u16;
+  in audio_on: u4;       // DMACON's audio channels, with its master enable
+  in disk_on: u1;        // DMACON's disk channel, with its master enable
+  in audio_slot: u4;     // this slot gives a channel's word
+  in disk_slot: u1;      // this slot is the disk's
+  in line: u1;
+  in int_blit: u1;
+  in int_blank: u1;
+  in int2: u1;           // the /INT2 pin is low
+  in int6: u1;
+  in rxd: u1;
+  in disk_clock: u1;     // a bit passes the drive's head in this tick
+  in disk_bit: u1;
+  in pot_low: u4;        // the pins POTY1, POTX1, POTY0, POTX0 that a button holds low
+  in pot_high: u4;       // the same pins: 1 where a controller's resistor pulls it up
+  out dout: u16;
+  out mine: u1;
+  out ipl: u3;
+  out audio_wants: u4;
+  out audio_restart: u4;
+  out disk_wants: u1;
+  out disk_writes: u1;
+  out write_bit: u1;     // the bit that the drive writes in a tick in which `disk_clock` is 1, while `writing`
+  out writing: u1;
+  out txd: u1;
+  out left: u16;
+  out right: u16;
+
+  // ----- interrupts -----
+  reg intena: u15;
+  reg intreq: u15;
+  reg int2_late: u2;  // the /INT pins in the two slots before
+  reg int6_late: u2;
+  reg level0: u3;        // the level that the requests give, on its way to the pins
+  reg level1: u3;
+  reg level2: u3;
+
+  // ----- audio -----
+  reg adkcon: u15;
+  mem aud_len: u16[4];
+  mem aud_per: u16[4];
+  mem aud_vol: u7[4];
+  mem aud_dat: u16[4];
+  const A_IDLE: u3 = 0;
+  const A_START: u3 = 1;  // waits for the first word, which is not played
+  const A_FIRST: u3 = 2;  // waits for the first word that is played
+  const A_HIGH: u3 = 3;   // plays a word's high byte
+  const A_LOW: u3 = 4;
+  mem aud_state: u3[4];
+  mem aud_count: u16[4];  // the period's counter
+  mem aud_left: u16[4];   // words left
+  mem aud_word: u16[4];   // the word that plays
+  mem aud_out: u8[4];     // the sample, a signed byte
+  reg aud_wants: u4;
+  reg aud_restart: u4;
+  reg aud_int: u4;        // the channel's interrupt waits for the end of the word (DMA on)
+
+  // ----- disk -----
+  reg dsklen: u16;
+  reg dsk_armed: u1;      // DSKLEN has been written once with its DMA bit
+  reg dsk_run: u1;
+  reg dsk_synced: u1;
+  reg dsksync: u16 = 0x4489;
+  reg dsk_shift: u16;
+  reg dsk_bits: u4;
+  mem dsk_fifo: u16[4];
+  reg dsk_have: u3;       // words in the FIFO
+  reg dskbyt: u8;
+  reg dskbyt_ready: u1;
+  reg dsk_out: u16;       // the word being written to the disk
+  reg dsk_match: u1;
+
+  // ----- serial -----
+  reg serper: u16;
+  reg ser_data: u16;      // SERDAT
+  reg ser_full: u1;
+  reg ser_shift: u16;
+  reg ser_sending: u1;
+  reg ser_count: u15;
+  reg rx_count: u15;
+  reg tbe_late: u2;    // the buffer became empty in the two slots before
+  reg rx_busy: u1;
+  reg rx_bits: u4;
+  reg rx_shift: u10;
+  reg rx_data: u10;
+  reg rx_overrun: u1;
+  reg rxd_last: u1 = 1;
+
+  // ----- pots -----
+  reg potgo: u16;
+  mem pot: u8[4];
+  reg pot_run: u4 = 0xF;   // 1: the counter still runs, because its pin has not been high
+  reg pot_empty: u4;       // the lines for which the pins' capacitors are still being emptied
+  reg pot_level: u4;       // 1: the pin's capacitor is charged
+
+  fn bit(v: u4, k: u2) -> u1 { return (v >> k)[0]; }
+
+  fn with_bit(v: u4, k: u2, b: u1) -> u4 { return (v & ~(4'd1 << k)) | (zext(b, 4) << k); }
+
+  fn volume(k: u2) -> u7 { return aud_vol[k] > 64 ? 7'd64 : aud_vol[k]; }
+
+  // A channel's sample times its volume, -8192..8128, as a signed value of 16 bits.
+  fn level(k: u2) -> u16 {
+    return sext(aud_out[k], 16) * zext(volume(k), 16);
+  }
+
+  fn req_level(r: u15) -> u3 {
+    return r[14:13] != 0 ? 3'd6 : r[12:11] != 0 ? 3'd5 : r[10:7] != 0 ? 3'd4 : r[6:4] != 0 ? 3'd3 : r[3] == 1 ? 3'd2
+      : r[2:0] != 0 ? 3'd1 : 3'd0;
+  }
+
+  comb {
+    ipl = level2;
+    audio_wants = aud_wants;
+    audio_restart = aud_restart;
+    disk_writes = dsklen[14];
+    disk_wants = dsk_run == 1 && dsklen[13:0] != 0 && (dsklen[14] == 1 ? dsk_have < 3 : dsk_have != 0);
+    write_bit = dsk_out[15];
+    writing = dsk_run == 1 && dsklen[14] == 1;
+    txd = ser_sending == 1 ? ser_shift[0] : !adkcon[11];
+    left = 32768 + level(0) + level(3);
+    right = 32768 + level(1) + level(2);
+    mine = rga == 0x04 || (rga >= 0x08 && rga <= 0x0F);
+    dout = read(rga);
+  }
+
+  fn read(r: u8) -> u16 {
+    match r {
+      0x04 => { return dsk_fifo[0]; }
+      0x08 => { return zext(adkcon, 16); }
+      0x09 => { return cat(pot[1], pot[0]); }
+      0x0A => { return cat(pot[3], pot[2]); }
+      0x0B => { return pot_pins(); }
+      0x0C => { return cat(rx_overrun, intreq[11], !ser_full, !(ser_sending | ser_full), rxd, 1'b0, rx_data); }
+      0x0D => { return cat(dskbyt_ready, disk_on & dsk_run, dsklen[14], dsk_match, 4'd0, dskbyt); }
+      0x0E => { return zext(intena, 16); }
+      0x0F => { return zext(intreq, 16); }
+      _ => { return 0; }
+    }
+  }
+
+  // POTGOR: the pins' levels.
+  fn pot_pins() -> u16 {
+    var r: u16 = 0;
+    for k: u3 in 0..4 {
+      r = r | (zext(bit(pot_level, k[1:0]), 16) << (8 + zext(k, 5) * 2));
+    }
+    return r;
+  }
+
+  // The pins' levels: a button's low level, the level that POTGO drives, a pull-up's high level, or, where nothing
+  // drives the pin, what its capacitor holds.
+  proc pot_drive() {
+    for n: u3 in 0..4 {
+      let k: u2 = n[1:0];
+      let drive: u2 = (potgo >> (8 + zext(n, 5) * 2))[1:0];
+      if bit(pot_low, k) == 1 {
+        pot_level = with_bit(pot_level, k, 0);
+      } else if drive[1] == 1 {
+        pot_level = with_bit(pot_level, k, drive[0]);
+      } else if pot_empty != 0 {
+        pot_level = with_bit(pot_level, k, 0);
+      } else if bit(pot_high, k) == 1 {
+        pot_level = with_bit(pot_level, k, 1);
+      }
+    }
+  }
+
+  // ----- audio -----
+
+  // The channels' state machine is the Amiga Hardware Reference Manual's (appendix C).
+
+  proc audio_request(k: u2) { aud_wants = with_bit(aud_wants, k, 1); }
+
+  proc audio_interrupt(k: u2) { intreq = intreq | (15'd128 << k); }
+
+  // A word has come: the last one of the sample starts the sample again and asks for the interrupt.
+  proc audio_word(k: u2) {
+    if aud_left[k] == 1 {
+      aud_left[k] = aud_len[k];
+      aud_restart = with_bit(aud_restart, k, 1);
+      aud_int = with_bit(aud_int, k, 1);
+    } else {
+      aud_left[k] = aud_left[k] - 1;
+    }
+  }
+
+  // Starts the word in AUDxDAT, or gives it to the next channel as its volume.
+  proc audio_play(k: u2) {
+    aud_word[k] = aud_dat[k];
+    aud_out[k] = aud_dat[k][15:8];
+    aud_state[k] = A_HIGH;
+    aud_count[k] = aud_per[k];
+    if sets_volume(k) == 1 { aud_vol[k + 1] = aud_dat[k][6:0]; }
+  }
+
+  fn sets_volume(k: u2) -> u1 { return k != 3 && bit(adkcon[3:0], k) == 1; }
+
+  fn sets_period(k: u2) -> u1 { return k != 3 && bit(adkcon[7:4], k) == 1; }
+
+  // Half of a word has been played: asks for the next word and, after the sample's last one or without DMA, for the
+  // interrupt.
+  proc audio_next(k: u2, on: u1) {
+    if on == 0 || bit(aud_int, k) == 1 { audio_interrupt(k); }
+    if on == 1 {
+      audio_request(k);
+      aud_int = with_bit(aud_int, k, 0);
+    }
+  }
+
+  // One tick of channel k. `came`: this tick writes the channel's data register.
+  proc audio_tick(k: u2, came: u1, pending: u1) {
+    let on: u1 = bit(audio_on, k);
+    let state: u3 = aud_state[k];
+    match state {
+      A_IDLE => {
+        if on == 1 {
+          aud_left[k] = aud_len[k];
+          aud_restart = with_bit(aud_restart, k, 1);
+          audio_request(k);
+          if bit(aud_int, k) == 1 { audio_interrupt(k); }
+          aud_int = with_bit(aud_int, k, 0);
+          aud_state[k] = A_START;
+        } else if came == 1 && pending == 0 {
+          audio_play(k);
+          audio_interrupt(k);
+        }
+      }
+      A_START | A_FIRST => {
+        if on == 0 {
+          aud_state[k] = A_IDLE;
+        } else if came == 1 && state == A_START {
+          audio_interrupt(k);
+          audio_request(k);
+          aud_state[k] = A_FIRST;
+        } else if came == 1 {
+          audio_play(k);
+          if sets_volume(k) == 1 || sets_period(k) == 0 { audio_request(k); }
+          audio_word(k);
+          aud_int = with_bit(aud_int, k, 0);
+        }
+      }
+      _ => {
+        if on == 1 && came == 1 { audio_word(k); }
+        if aud_count[k] != 1 {
+          aud_count[k] = aud_count[k] - 1;
+        } else if state == A_HIGH {
+          aud_out[k] = aud_word[k][7:0];
+          aud_count[k] = aud_per[k];
+          aud_state[k] = A_LOW;
+          if sets_period(k) == 1 {
+            aud_per[k + 1] = aud_dat[k];
+            audio_next(k, on);
+          }
+        } else if on == 1 || pending == 0 {
+          audio_play(k);
+          if sets_volume(k) == 1 || sets_period(k) == 0 { audio_next(k, on); }
+        } else {
+          aud_state[k] = A_IDLE;
+        }
+      }
+    }
+  }
+
+  // ----- disk -----
+
+  proc fifo_put(word: u16) {
+    if dsk_have < 4 {
+      dsk_fifo[dsk_have[1:0]] = word;
+      dsk_have = dsk_have + 1;
+    }
+  }
+
+  proc fifo_take() {
+    dsk_fifo[0] = dsk_fifo[1];
+    dsk_fifo[1] = dsk_fifo[2];
+    dsk_fifo[2] = dsk_fifo[3];
+    if dsk_have != 0 { dsk_have = dsk_have - 1; }
+  }
+
+  proc disk_tick() {
+    if disk_clock == 1 {
+      dsk_shift = cat(dsk_shift[14:0], disk_bit);
+      dsk_bits = dsk_bits + 1;
+      if dsk_bits[2:0] == 0 {
+        dskbyt = dsk_shift[7:0];
+        dskbyt_ready = 1;
+      }
+      let match_now: u1 = dsk_shift == dsksync;
+      if match_now == 1 && dsk_match == 0 { intreq[12] = 1; }
+      dsk_match = match_now;
+      if dsk_run == 1 && dsklen[14] == 0 {
+        if dsk_bits == 0 && dsk_synced == 1 { fifo_put(dsk_shift); }
+      }
+      if match_now == 1 && adkcon[10] == 1 {
+        dsk_bits = 0;
+        dsk_synced = 1;
+      }
+      if dsk_run == 1 && dsklen[14] == 1 {
+        dsk_out = dsk_out << 1;
+        if dsk_bits == 0 {
+          if dsk_have != 0 {
+            dsk_out = dsk_fifo[0];
+            fifo_take();
+          } else if dsklen[13:0] == 0 {
+            dsk_run = 0;
+            intreq[1] = 1;
+          }
+        }
+      }
+    }
+    if disk_slot == 1 {
+      if dsklen[14] == 1 {
+        fifo_put(bus);
+      } else {
+        fifo_take();
+      }
+      dsklen[13:0] = dsklen[13:0] - 1;
+      if dsklen[13:0] == 0 && dsklen[14] == 0 {
+        dsk_run = 0;
+        intreq[1] = 1;
+      }
+    }
+  }
+
+  // ----- serial -----
+
+  proc serial_tick() {
+    var taken: u1 = 0;
+    if ser_sending == 1 {
+      if ser_count == 0 {
+        ser_count = serper[14:0];
+        ser_shift = ser_shift >> 1;
+        if ser_shift == 0 { ser_sending = 0; }
+      } else {
+        ser_count = ser_count - 1;
+      }
+    }
+    if ser_sending == 0 && ser_full == 1 {
+      ser_shift = ser_data << 1;
+      ser_sending = 1;
+      ser_full = 0;
+      ser_count = serper[14:0];
+      taken = 1;
+    }
+    if tbe_late[1] == 1 { intreq[0] = 1; }
+    tbe_late = cat(tbe_late[0], taken);
+    if rx_busy == 0 {
+      if rxd == 0 && rxd_last == 1 {
+        rx_busy = 1;
+        rx_bits = 0;
+        rx_count = serper[14:0] >> 1;
+      }
+    } else if rx_count == 0 {
+      rx_count = serper[14:0];
+      rx_shift = cat(rxd, rx_shift[9:1]);
+      rx_bits = rx_bits + 1;
+      if rx_bits == (serper[15] == 1 ? 4'd11 : 4'd10) {
+        rx_busy = 0;
+        rx_data = serper[15] == 1 ? rx_shift : cat(rx_shift[9], rx_shift[9:1]);
+        if intreq[11] == 1 { rx_overrun = 1; }
+        intreq[11] = 1;
+      }
+    } else {
+      rx_count = rx_count - 1;
+    }
+    rxd_last = rxd;
+  }
+
+  proc write() {
+    match rga {
+      0x12 => {
+        if bus[15] == 1 && dsklen[15] == 1 {
+          dsk_run = 1;
+          dsk_have = 0;
+          dsk_synced = !adkcon[10];
+          dsk_bits = 0;
+        }
+        if bus[15] == 0 { dsk_run = 0; }
+        dsklen = bus;
+      }
+      0x13 => { }
+      0x18 => { ser_data = bus; ser_full = 1; }
+      0x19 => { serper = bus; }
+      0x1A => {
+        potgo = bus;
+        if bus[0] == 1 {
+          pot_run = 0xF;
+          pot_empty = 8;
+          for k: u3 in 0..4 { pot[k[1:0]] = 0; }
+        }
+      }
+      0x3F => { dsksync = bus; }
+      0x4D => { intena = bus[15] == 1 ? intena | bus[14:0] : intena & ~bus[14:0]; }
+      0x4E => {
+        intreq = bus[15] == 1 ? intreq | bus[14:0] : intreq & ~bus[14:0];
+        if bus[15] == 0 && bus[11] == 1 { rx_overrun = 0; }
+      }
+      0x4F => { adkcon = bus[15] == 1 ? adkcon | bus[14:0] : adkcon & ~bus[14:0]; }
+      0b01??_?010 => { if rga[5:3] >= 2 && rga[5:3] < 6 { aud_len[(rga[5:3] - 2)[1:0]] = bus; } }
+      0b01??_?011 => { if rga[5:3] >= 2 && rga[5:3] < 6 { aud_per[(rga[5:3] - 2)[1:0]] = bus; } }
+      0b01??_?100 => { if rga[5:3] >= 2 && rga[5:3] < 6 { aud_vol[(rga[5:3] - 2)[1:0]] = bus[6:0]; } }
+      0b01??_?101 => {
+        if rga[5:3] >= 2 && rga[5:3] < 6 {
+          aud_dat[(rga[5:3] - 2)[1:0]] = bus;
+        }
+      }
+      _ => { }
+    }
+  }
+
+  tick {
+    level2 = level1;
+    level1 = level0;
+    aud_restart = 0;
+    if access == 1 && wr == 0 && rga == 0x0D { dskbyt_ready = 0; }
+    let asked: u4 = intreq[10:7];
+    if access == 1 && wr == 1 { write(); }
+    for n: u3 in 0..4 {
+      let k: u2 = n[1:0];
+      if bit(audio_slot, k) == 1 { aud_wants = with_bit(aud_wants, k, 0); }
+      if aud_state[k] != A_IDLE || bit(audio_on, k) == 1 || rga[7:6] == 1 {
+        audio_tick(k, access == 1 && wr == 1 && rga == 0x55 + zext(k, 8) * 8, bit(asked, k));
+      }
+    }
+    disk_tick();
+    serial_tick();
+    if line == 1 {
+      for n: u3 in 0..4 {
+        let k: u2 = n[1:0];
+        if pot_empty == 1 {
+          pot[k] = 0;
+        } else if pot_empty != 0 || bit(pot_run, k) == 1 {
+          pot[k] = pot[k] + 1;
+        }
+      }
+      if pot_empty != 0 { pot_empty = pot_empty - 1; }
+    }
+    pot_drive();
+    if pot_empty == 0 { pot_run = pot_run & ~pot_level; }
+    if int_blit == 1 { intreq[6] = 1; }
+    if int_blank == 1 { intreq[5] = 1; }
+    if int2_late[1] == 1 { intreq[3] = 1; }
+    if int6_late[1] == 1 { intreq[13] = 1; }
+    int2_late = cat(int2_late[0], int2);
+    int6_late = cat(int6_late[0], int6);
+    level0 = intena[14] == 1 ? req_level(intreq & intena & 0x3FFF) : 3'd0;
+  }
+}

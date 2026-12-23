@@ -1,0 +1,53 @@
+{
+  "machine": "amiga500",
+  "name": "Amiga 500",
+  "summary": "Commodore’s home computer of 1987: a 68000, the custom chips Agnus, Denise and Paula, which copy and draw, show and play without the processor, two 8520 CIAs, 512 KiB of chip RAM and the trapdoor’s 512 KiB. It starts disks (.adf) with a Kickstart ROM that the person supplies, or, when the disk loads its own program, with UGM’s own start-up ROM.",
+  "games": [
+    "Shadow of the Beast",
+    "Lemmings",
+    "Turrican II: The Final Fight",
+    "Another World",
+    "Speedball 2: Brutal Deluxe",
+    "Sensible Soccer"
+  ],
+  "parts": {
+    "amiga500": {
+      "name": "Amiga 500",
+      "about": "The computer with its keyboard, a mouse in port 1, a joystick in port 2 and a disk in its drive.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "amiga_board": {
+      "name": "Board",
+      "about": "The processor, the custom chips on the bus that they share with the chip RAM, the two CIAs, the memory map, the disk drive and the picture.",
+      "members": {
+        "cpu": "Processor (68000)",
+        "agnus": "Agnus",
+        "denise": "Denise",
+        "paula": "Paula",
+        "cia_a": "CIA A",
+        "cia_b": "CIA B",
+        "df0": "Disk drive",
+        "keyboard": "Keyboard",
+        "chip": "Chip RAM",
+        "slow": "Slow RAM",
+        "rom": "Start-up ROM",
+        "ext_rom": "Extended ROM",
+        "screen": "Picture"
+      }
+    },
+    "amiga_drive": {
+      "name": "Disk drive",
+      "about": "The 3.5-inch drive: its motor, heads and signals, and the stream of bits of the track under the heads, made from the disk’s sectors in AmigaDOS’s format.",
+      "members": {
+        "adf": "Disk"
+      }
+    },
+    "amiga_keyboard": {
+      "name": "Keyboard",
+      "about": "The keyboard’s own processor: it sends the code of each key that is pressed or released to CIA A and waits for the computer’s answer.",
+      "members": {}
+    }
+  }
+}
