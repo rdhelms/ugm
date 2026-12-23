@@ -672,8 +672,10 @@ function notFound(input: SiteInput, policy: string): string {
 
 // ----- the feed --------------------------------------------------------------------------------------------------
 
-// The Atom feed: an entry for each article, and one for each change of a claim's result that the history holds
-// (a point at a shallow checkout's boundary is no change, so it has no entry).
+// The Atom feed: the newest FEED_ENTRIES of the entries for each article and for each change of a claim's result that
+// the history holds (a point at a shallow checkout's boundary is no change, so it has no entry), so that
+// the file does not grow without end.
+export const FEED_ENTRIES = 100;
 export function feed(input: SiteInput): string {
   const host = new URL(ORIGIN).host;
   type Entry = { id: string; updated: string; title: string; link: string; summary: string };
@@ -702,12 +704,13 @@ export function feed(input: SiteInput): string {
     }
   }
   entries.sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
+  entries.splice(FEED_ENTRIES);
   // With no entry and no history there is no date that the repository records; the feed then gives the epoch.
   const updated = entries[0]?.updated ?? (input.history ? utc(input.history.head.date) : '1970-01-01T00:00:00Z');
   return `<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
 <title>Universal Game Machine</title>
-<subtitle>Articles, and every change of a claim’s result.</subtitle>
+<subtitle>The newest articles and changes of claims’ results.</subtitle>
 <id>${ORIGIN}/</id>
 <link rel="self" type="application/atom+xml" href="${ORIGIN}/feed.xml"/>
 <link rel="alternate" type="text/html" href="${ORIGIN}/"/>
