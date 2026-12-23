@@ -1,0 +1,886 @@
+// The Game Boy Advance's picture unit: four backgrounds and 128 objects in modes 0 to 5, two windows and the object
+// window, mosaic, and the colour effects, with the display's status, line count, interrupts and DMA starts. One tick is
+// one cycle of the console's clock (16 777 216 Hz). A line is 1232 cycles: 240 pixels of 4 cycles, then the horizontal
+// blank. A frame is 228 lines, of which 0 to 159 are the picture.
+//
+// Derived from ares's PPU and display (ISC): in which cycle of a line each background, the objects, the windows and the
+// colour effects read the memories and write a pixel. `h` counts the cycles of the line, `v` the lines.
+//
+// The memories are the console's (gba.ugm), which the processor shares: it waits while the picture unit reads the same
+// one (busy_* are 1 in the cycle after a read).
+//
+// Where this description departs from ares: a background that rotates or scales with a vertical mosaic moves its
+// reference point on by one line's step each line (ares: by one line's step each mosaic row).
+// Not described: the green swap (register 002) and the stop mode's white picture.
+
+component gba_ppu {
+  // The registers' bus: a write of the 32 bits at `address` (a word's number), of the bytes that `lanes` chooses.
+  in address: u8;
+  in wdata: u32;
+  in lanes: u4;
+  in write: u1;
+  in bus: u32;       // the value that a read gives where no register is
+  out rdata: u32;
+  in read: u1;
+
+  out line: u8;      // the line, 0 to 227
+  out line_starts: u1;
+  out bitmap: u1;    // modes 3 to 5
+  // 1: the picture unit reads the memory, for which the processor waits.
+  out uses_background: u1; // the video memory's part for the backgrounds
+  out uses_objects: u1;    // its part for the objects
+  out uses_palette: u1;
+  out uses_oam: u1;
+  out frame: u1;     // 1 once a frame, when the picture is complete
+
+  mem vram: u16[49152];
+  mem palette: u16[512];
+  mem oam: u16[512];
+  reg irq_flags: u16;      // the console's interrupt requests
+  reg start_vblank: u1;    // the vertical blank has started: DMA waits for it
+  reg start_hblank: u1;    // the horizontal blank of a line of the picture has started
+  reg start_capture: u1;   // a line of a video capture has started
+  reg end_capture: u1;     // line 162 has started, after which a video capture ends
+
+  reg busy_background: u1; // the memories read in the cycle before
+  reg busy_objects: u1;
+  reg busy_palette: u1;
+  reg busy_oam: u1;
+
+  mem screen: u24[38400];  // 240 x 160, red in the high byte
+
+  reg h: u11;
+  reg v: u8;
+
+  // DISPCNT, DISPSTAT.
+  reg mode: u3;
+  reg cgb_mode: u1;
+  reg page: u1;
+  reg oam_free: u1;        // 1: objects are not drawn in the horizontal blank
+  reg one_dimension: u1;   // the objects' tiles follow each other
+  reg blank: u4 = 15;      // forced blank: bit 3 as written, bit 0 what this line uses, 3 lines later
+  reg window_on: u3;       // window 0, window 1, the object window
+  mem on: u4[5];           // the enables of BG0 to BG3 and the objects, as `blank`
+  reg vblank: u1;
+  reg hblank: u1;
+  reg match_line: u1;
+  reg irq_vblank: u1;
+  reg irq_hblank: u1;
+  reg irq_match: u1;
+  reg compare: u8;
+
+  // The backgrounds.
+  mem priority: u2[4];
+  mem tiles: u2[4];
+  mem unused: u2[4];
+  mem mosaic: u1[4];
+  mem colours256: u1[4];
+  mem map: u5[4];
+  mem wraps: u1[4];
+  mem size: u2[4];
+  mem scroll_x: u9[4];
+  mem scroll_y: u9[4];
+  mem pa: u16[2];          // of BG2 and BG3
+  mem pb: u16[2];
+  mem pc: u16[2];
+  mem pd: u16[2];
+  mem ref_x: u28[2];
+  mem ref_y: u28[2];
+  mem at_x: u28[2];        // the reference point of the line
+  mem at_y: u28[2];
+  reg mosaic_w: u4;
+  reg mosaic_h: u4;
+  reg object_mosaic_w: u4;
+  reg object_mosaic_h: u4;
+
+  // The windows.
+  mem win_x1: u8[2];
+  mem win_x2: u8[2];
+  mem win_y1: u8[2];
+  mem win_y2: u8[2];
+  mem win_layers: u6[4];   // window 0, window 1, outside, the object window: BG0 to BG3, objects, colour effects
+  mem in_x: u1[2];
+  mem in_y: u1[2];
+  mem inside: u2[16];      // for each of the last 16 pixels: in window 0, in window 1
+
+  // The colour effects.
+  reg effect: u2;
+  reg first: u6;           // the layers of the first target: BG0 to BG3, objects, backdrop
+  reg second: u6;
+  reg eva: u5;
+  reg evb: u5;
+  reg evy: u5;
+
+  // The fetch of a background's line.
+  mem line_y: u8[4];       // the line that it draws, which a mosaic holds
+  mem from_x: u28[2];
+  mem from_y: u28[2];
+  mem fx: u28[2];
+  mem fy: u28[2];
+  mem character: u10[4];
+  mem flip_x: u1[4];
+  mem flip_y: u1[4];
+  mem bank: u4[4];
+  mem data: u16[4];
+  mem active: u1[4];
+  mem px: u3[4];
+  reg affine_tile: u8;
+  reg affine_x: u3;
+  reg affine_y: u3;
+  reg affine_inside: u1;
+
+  // The pixels on their way to the screen. A background's: bit 18 there is one, 17 its colour is direct, 16..15 its
+  // priority, 14..0 its colour. An object's: bit 13 there is one, 12 it is in the object window, 11 mosaic, 10
+  // semi-transparent, 9..8 its priority, 7..0 its colour.
+  const THERE: u19 = 0x40000;
+  mem pixels: u19[64];     // the last 16 of each background
+  mem held: u19[4];        // the pixel that a mosaic holds
+  mem held_for: u4[4];
+  reg object_held: u14;
+  reg object_held_for: u4;
+  reg above: u19;          // the first two layers of the pixel being drawn
+  reg below: u19;
+  reg colour: u15;
+  reg blending: u1;
+
+  // The objects. A line is drawn during the line before it.
+  mem objects: u14[512];   // two lines of 256
+  reg o_line: u8;
+  reg o_mosaic_line: u8;
+  reg o_mosaic_count: u4;
+  reg o_phase: u1;
+  reg o_reading: u1;
+  reg o_index: u7;
+  reg o_step: u3;
+  reg o_ready: u1;
+  reg o_drawing: u1;
+  // The object that is read, then the one that is drawn.
+  reg r_affine: u1;
+  reg r_double: u1;
+  reg r_mode: u2;
+  reg r_mosaic: u1;
+  reg r_colours256: u1;
+  reg r_x: u9;
+  reg r_group: u5;
+  reg r_flip_x: u1;
+  reg r_flip_y: u1;
+  reg r_width: u7;
+  reg r_height: u7;
+  reg r_px: u9;
+  reg r_py: u8;
+  reg d_affine: u1;
+  reg d_double: u1;
+  reg d_mode: u2;
+  reg d_mosaic: u1;
+  reg d_colours256: u1;
+  reg d_x: u9;
+  reg d_group: u5;
+  reg d_flip_x: u1;
+  reg d_flip_y: u1;
+  reg d_width: u7;
+  reg d_height: u7;
+  reg d_px: u9;
+  reg d_py: u8;
+  reg d_tile: u10;
+  reg d_priority: u2;
+  reg d_bank: u4;
+  reg d_pa: u16;
+  reg d_pb: u16;
+  reg d_pc: u16;
+  reg d_pd: u16;
+
+  comb {
+    rdata = read == 1 ? read_register(address) : 0;
+    line = v;
+    line_starts = h == 0;
+    bitmap = mode >= 3;
+    uses_background = busy_background;
+    uses_objects = busy_objects;
+    uses_palette = busy_palette;
+    uses_oam = busy_oam;
+    frame = h == 1 && v == 160;
+  }
+
+  // ----- registers -----
+
+  fn enables() -> u5 {
+    return cat(on[4][3], on[3][3], on[2][3], on[1][3], on[0][3]);
+  }
+
+  fn background_control(k: u2) -> u16 {
+    return cat(size[k], wraps[k], map[k], colours256[k], mosaic[k], unused[k], tiles[k], priority[k]);
+  }
+
+  fn read_register(a: u8) -> u32 {
+    match a {
+      0 => {
+        return cat(16'd0, window_on, enables(), blank[3], one_dimension, oam_free, page, cgb_mode, mode);
+      }
+      1 => { return cat(8'd0, v, compare, 2'd0, irq_match, irq_hblank, irq_vblank, match_line, hblank, vblank); }
+      2 => { return cat(background_control(1), background_control(0)); }
+      3 => { return cat(background_control(3), background_control(2)); }
+      18 => { return cat(2'd0, win_layers[3], 2'd0, win_layers[2], 2'd0, win_layers[1], 2'd0, win_layers[0]); }
+      20 => { return cat(3'd0, evb, 3'd0, eva, 2'd0, second, effect, first); }
+      _ => { return bus; }
+    }
+  }
+
+  fn merge(old: u32) -> u32 {
+    return cat(lanes[3] == 1 ? wdata[31:24] : old[31:24], lanes[2] == 1 ? wdata[23:16] : old[23:16],
+      lanes[1] == 1 ? wdata[15:8] : old[15:8], lanes[0] == 1 ? wdata[7:0] : old[7:0]);
+  }
+
+  // Bit 3 of an enable is its value as written, bit 0 the one in use: turned on, it is in use 3 lines later.
+  proc enable(k: u3, x: u1) {
+    on[k] = x == 1 ? on[k] | 8 : 0;
+  }
+
+  proc write_control(k: u2, x: u8, high: u1) {
+    if high == 0 {
+      priority[k] = x[1:0];
+      tiles[k] = x[3:2];
+      unused[k] = x[5:4];
+      mosaic[k] = x[6];
+      colours256[k] = x[7];
+    } else {
+      map[k] = x[4:0];
+      wraps[k] = x[5] & k[1];
+      size[k] = x[7:6];
+    }
+  }
+
+  proc write_register() {
+    let b0: u8 = wdata[7:0];
+    let b1: u8 = wdata[15:8];
+    let b2: u8 = wdata[23:16];
+    let b3: u8 = wdata[31:24];
+    match address {
+      0 => {
+        if lanes[0] == 1 {
+          mode = b0[2:0];
+          cgb_mode = b0[3];
+          page = b0[4];
+          oam_free = b0[5];
+          one_dimension = b0[6];
+          blank = b0[7] == 1 ? 4'd15 : blank & 7;
+        }
+        if lanes[1] == 1 {
+          for k: u3 in 0..5 { enable(k, (b1 >> k)[0]); }
+          window_on = b1[7:5];
+        }
+      }
+      1 => {
+        if lanes[0] == 1 {
+          irq_vblank = b0[3];
+          irq_hblank = b0[4];
+          irq_match = b0[5];
+        }
+        if lanes[1] == 1 { compare = b1; }
+      }
+      2 | 3 => {
+        let k: u2 = cat(address[0], 1'd0);
+        if lanes[0] == 1 { write_control(k, b0, 0); }
+        if lanes[1] == 1 { write_control(k, b1, 1); }
+        if lanes[2] == 1 { write_control(k | 1, b2, 0); }
+        if lanes[3] == 1 { write_control(k | 1, b3, 1); }
+      }
+      4 | 5 | 6 | 7 => {
+        let k: u2 = address[1:0];
+        let x: u32 = merge(cat(7'd0, scroll_y[k], 7'd0, scroll_x[k]));
+        scroll_x[k] = x[8:0];
+        scroll_y[k] = x[24:16];
+      }
+      8 | 12 => {
+        let x: u32 = merge(cat(pb[address[2]], pa[address[2]]));
+        pa[address[2]] = x[15:0];
+        pb[address[2]] = x[31:16];
+      }
+      9 | 13 => {
+        let x: u32 = merge(cat(pd[address[2]], pc[address[2]]));
+        pc[address[2]] = x[15:0];
+        pd[address[2]] = x[31:16];
+      }
+      10 | 14 => {
+        let x: u32 = merge(zext(ref_x[address[2]], 32));
+        ref_x[address[2]] = x[27:0];
+        at_x[address[2]] = x[27:0];
+      }
+      11 | 15 => {
+        let x: u32 = merge(zext(ref_y[address[2]], 32));
+        ref_y[address[2]] = x[27:0];
+        at_y[address[2]] = x[27:0];
+      }
+      16 => {
+        if lanes[0] == 1 { win_x2[0] = b0; }
+        if lanes[1] == 1 { win_x1[0] = b1; }
+        if lanes[2] == 1 { win_x2[1] = b2; }
+        if lanes[3] == 1 { win_x1[1] = b3; }
+      }
+      17 => {
+        if lanes[0] == 1 { win_y2[0] = b0; }
+        if lanes[1] == 1 { win_y1[0] = b1; }
+        if lanes[2] == 1 { win_y2[1] = b2; }
+        if lanes[3] == 1 { win_y1[1] = b3; }
+      }
+      18 => {
+        if lanes[0] == 1 { win_layers[0] = b0[5:0]; }
+        if lanes[1] == 1 { win_layers[1] = b1[5:0]; }
+        if lanes[2] == 1 { win_layers[2] = b2[5:0]; }
+        if lanes[3] == 1 { win_layers[3] = b3[5:0]; }
+      }
+      19 => {
+        if lanes[0] == 1 {
+          mosaic_w = b0[3:0];
+          mosaic_h = b0[7:4];
+        }
+        if lanes[1] == 1 {
+          object_mosaic_w = b1[3:0];
+          object_mosaic_h = b1[7:4];
+        }
+      }
+      20 => {
+        if lanes[0] == 1 {
+          first = b0[5:0];
+          effect = b0[7:6];
+        }
+        if lanes[1] == 1 { second = b1[5:0]; }
+        if lanes[2] == 1 { eva = b2[4:0]; }
+        if lanes[3] == 1 { evb = b3[4:0]; }
+      }
+      21 => { if lanes[0] == 1 { evy = b0[4:0]; } }
+      _ => { }
+    }
+  }
+
+  // ----- the start of a line -----
+
+  proc start_line() {
+    if v == 0 {
+      for k: u2 in 0..2 {
+        at_x[k[0]] = ref_x[k[0]];
+        at_y[k[0]] = ref_y[k[0]];
+      }
+    }
+    blank = cat(blank[3], blank[3:1]);
+    for k: u3 in 0..5 { on[k] = cat(on[k][3], on[k][3:1]); }
+    let holds: u1 = v % (zext(mosaic_h, 8) + 1) != 0;
+    for k: u3 in 0..4 {
+      held_for[k[1:0]] = 0;
+      active[k[1:0]] = 0;
+      if mosaic[k[1:0]] == 0 || holds == 0 {
+        line_y[k[1:0]] = v;
+        if k[1] == 1 {
+          from_x[k[0]] = at_x[k[0]];
+          from_y[k[0]] = at_y[k[0]];
+        }
+      }
+    }
+    for k: u2 in 0..2 {
+      at_x[k[0]] = at_x[k[0]] + sext(pb[k[0]], 28);
+      at_y[k[0]] = at_y[k[0]] + sext(pd[k[0]], 28);
+      if v == win_y1[k[0]] { in_y[k[0]] = 1; }
+      if v == win_y2[k[0]] { in_y[k[0]] = 0; }
+    }
+  }
+
+  // ----- the backgrounds -----
+
+  // A halfword of video memory at a byte's address, as a background reads it: it does not reach the objects' tiles.
+  fn background_read(a: u17) -> u16 {
+    return a[16] == 1 && (mode < 3 || a[15:14] != 0) ? 0 : vram[a[16:1]];
+  }
+
+  // The map's entry for the tile at which the background is, when a tile starts at pixel x of the line.
+  proc fetch_map(b: u2, x: u9) {
+    let at: u9 = x + scroll_x[b];
+    if at[2:0] == 0 {
+      let y: u9 = zext(line_y[b], 9) + scroll_y[b];
+      let s: u2 = size[b];
+      let block: u5 = map[b] + (s[0] == 1 && at[8] == 1 ? 1 : 0) + (s[1] == 1 && y[8] == 1 ? (s[0] == 1 ? 2 : 1) : 0);
+      let entry: u16 = background_read(cat(1'd0, block, y[7:3], at[7:3], 1'd0));
+      character[b] = entry[9:0];
+      flip_x[b] = entry[10];
+      flip_y[b] = entry[11];
+      bank[b] = entry[15:12];
+      active[b] = 1;
+      px[b] = 0;
+      busy_background = 1;
+    }
+  }
+
+  // The tile's next pixel, at pixel x of the line.
+  proc draw_tile(b: u2, x: u9) {
+    if active[b] == 1 {
+      let p: u3 = flip_x[b] == 1 ? ~px[b] : px[b];
+      let wide: u1 = colours256[b];
+      if (wide == 1 ? cat(1'd0, px[b][0]) : px[b][1:0]) == 0 {
+        let y: u3 = (line_y[b][2:0] + scroll_y[b][2:0]) ^ (flip_y[b] == 1 ? 3'd7 : 3'd0);
+        let base: u17 = zext(tiles[b], 17) << 14;
+        data[b] = background_read(wide == 1 ? base + cat(1'd0, character[b], y, p) : base + cat(2'd0, character[b], y, p[2:1]));
+        busy_background = 1;
+      }
+      let c: u8 = wide == 1 ? (p[0] == 1 ? data[b][15:8] : data[b][7:0]) : zext((data[b] >> cat(p[1:0], 2'd0))[3:0], 8);
+      if c != 0 && x < 240 {
+        pixels[cat(b, x[3:0])] = cat(2'b10, priority[b], 7'd0, wide == 1 ? c : cat(bank[b], c[3:0]));
+      }
+      px[b] = px[b] + 1;
+      if px[b] == 0 { active[b] = 0; }
+    }
+  }
+
+  // A background that rotates and scales: the map's entry of a pixel, and in the next cycle the pixel.
+  proc fetch_affine_map(k: u1, x: u9) {
+    let b: u2 = cat(1'd1, k);
+    if x == 0 {
+      fx[k] = from_x[k];
+      fy[k] = from_y[k];
+    }
+    let side: u28 = 28'd128 << size[b];
+    let x0: u28 = zext(fx[k][27:8], 28);
+    let y0: u28 = zext(fy[k][27:8], 28);
+    affine_inside = wraps[b] == 1 || (x0 < side && y0 < side);
+    let x1: u10 = x0[9:0] & (side[9:0] - 1);
+    let y1: u10 = y0[9:0] & (side[9:0] - 1);
+    let a: u17 = cat(1'd0, map[b], 11'd0) + (zext(y1[9:3], 17) << (4 + zext(size[b], 3))) + zext(x1[9:3], 17);
+    let entry: u16 = background_read(a);
+    affine_tile = a[0] == 1 ? entry[15:8] : entry[7:0];
+    affine_x = x1[2:0];
+    affine_y = y1[2:0];
+    busy_background = 1;
+  }
+
+  proc draw_affine(k: u1, x: u9) {
+    let b: u2 = cat(1'd1, k);
+    let entry: u16 = background_read((zext(tiles[b], 17) << 14) + cat(3'd0, affine_tile, affine_y, affine_x));
+    let c: u8 = affine_x[0] == 1 ? entry[15:8] : entry[7:0];
+    busy_background = 1;
+    if affine_inside == 1 && c != 0 && x < 240 {
+      pixels[cat(b, x[3:0])] = cat(2'b10, priority[b], 7'd0, c);
+    }
+    fx[k] = fx[k] + sext(pa[k], 28);
+    fy[k] = fy[k] + sext(pc[k], 28);
+  }
+
+  // Modes 3 to 5: BG2 is a picture of 240 x 160 direct colours, of 240 x 160 palette entries in two pages, or of
+  // 160 x 128 direct colours in two pages.
+  proc draw_bitmap(x: u9) {
+    if x == 0 {
+      fx[0] = from_x[0];
+      fy[0] = from_y[0];
+    }
+    let x0: u20 = fx[0][27:8];
+    let y0: u20 = fy[0][27:8];
+    let shown_there: u1 = mode == 5 ? x0 < 160 && y0 < 128 : x0 < 240 && y0 < 160;
+    busy_background = 1;
+    if shown_there == 1 && x < 240 {
+      let at: u17 = zext(y0[7:0], 17) * (mode == 5 ? 160 : 240) + zext(x0[7:0], 17);
+      let base: u17 = mode != 3 && page == 1 ? 17'h0A000 : 0;
+      if mode == 4 {
+        let entry: u16 = background_read(base + at);
+        let c: u8 = at[0] == 1 ? entry[15:8] : entry[7:0];
+        if c != 0 { pixels[cat(2'd2, x[3:0])] = cat(2'b10, priority[2], 7'd0, c); }
+      } else {
+        let entry: u16 = background_read(base + (at << 1));
+        pixels[cat(2'd2, x[3:0])] = cat(2'b11, priority[2], entry[14:0]);
+      }
+    }
+    fx[0] = fx[0] + sext(pa[0], 28);
+    fy[0] = fy[0] + sext(pc[0], 28);
+  }
+
+  // ----- the layers of a pixel -----
+
+  proc check_windows(x: u8) {
+    for k: u2 in 0..2 {
+      if x == win_x1[k[0]] { in_x[k[0]] = 1; }
+      if x == win_x2[k[0]] { in_x[k[0]] = 0; }
+    }
+    inside[x[3:0]] = cat(in_x[1] & in_y[1], in_x[0] & in_y[0]);
+  }
+
+  // A pixel's colour: of a pixel of a background (bit 17: direct), or of the palette.
+  proc look_up(p: u19) {
+    if p[17] == 1 {
+      colour = p[14:0];
+    } else {
+      colour = palette[p[8:0]][14:0];
+      busy_palette = 1;
+    }
+  }
+
+  fn blend(a: u15, ka: u5, b: u15, kb: u5) -> u15 {
+    return cat(mix(a[14:10], ka, b[14:10], kb), mix(a[9:5], ka, b[9:5], kb), mix(a[4:0], ka, b[4:0], kb));
+  }
+  fn mix(a: u5, ka: u5, b: u5, kb: u5) -> u5 {
+    let s: u11 = (zext(a, 11) * zext(ka, 11) + zext(b, 11) * zext(kb, 11)) >> 4;
+    return s > 31 ? 31 : s[4:0];
+  }
+  fn at_most_16(x: u5) -> u5 { return x > 16 ? 16 : x; }
+
+  proc choose_layers(x: u8) {
+    // The pixel of each background, which a mosaic holds, and of the objects.
+    for b: u3 in 0..4 {
+      let k: u2 = b[1:0];
+      let at: u6 = cat(k, x[3:0]);
+      if held_for[k] == 0 {
+        held_for[k] = mosaic_w;
+        held[k] = pixels[at];
+      } else {
+        held_for[k] = held_for[k] - 1;
+        if mosaic[k] == 0 { held[k] = pixels[at]; }
+      }
+      pixels[at] = 0;
+    }
+    let o_at: u9 = cat(v[0], x);
+    var o: u14 = 0;
+    if blank[0] == 0 && on[4][0] == 1 {
+      o = objects[o_at];
+      if object_held_for == object_mosaic_w {
+        object_held_for = 0;
+        object_held = o;
+      } else {
+        object_held_for = object_held_for + 1;
+      }
+      if object_held[11] == 0 || o[11] == 0 || o[9:8] < object_held[9:8] { object_held = o; }
+    } else {
+      object_held = 0;
+    }
+    objects[o_at] = 0;
+    if blank[0] == 1 {
+      colour = 0x7FFF;
+      blending = 0;
+    } else {
+      // The layers that the pixel's window shows.
+      var shown: u6 = 63;
+      if window_on != 0 {
+        let w: u2 = inside[x[3:0]];
+        shown = window_on[0] == 1 && w[0] == 1 ? win_layers[0]
+          : window_on[1] == 1 && w[1] == 1 ? win_layers[1]
+          : window_on[2] == 1 && o[12] == 1 ? win_layers[3] : win_layers[2];
+      }
+      // The two first of them: by priority, then the objects, then BG0 to BG3, then the backdrop. The low bits of
+      // `one` and `two` are the layer's number: 0 the objects, 1 to 4 BG0 to BG3, 5 the backdrop.
+      var one: u5 = 29;
+      var two: u5 = 29;
+      if object_held[13] == 1 && shown[4] == 1 { one = cat(object_held[9:8], 3'd0); }
+      for b: u3 in 0..4 {
+        if held[b[1:0]][18] == 1 && (shown >> b)[0] == 1 {
+          let key: u5 = cat(held[b[1:0]][16:15], b + 1);
+          if key < one {
+            two = one;
+            one = key;
+          } else if key < two {
+            two = key;
+          }
+        }
+      }
+      above = layer(one[2:0]);
+      below = layer(two[2:0]);
+      look_up(above);
+      blending = 0;
+      let first_hit: u1 = (first >> target(one[2:0]))[0];
+      let second_hit: u1 = (second >> target(two[2:0]))[0];
+      if one[2:0] == 0 && object_held[10] == 1 && second_hit == 1 {
+        blending = 1;
+      } else if shown[5] == 1 && first_hit == 1 {
+        match effect {
+          1 => { blending = second_hit; }
+          2 => { colour = blend(colour, 16 - at_most_16(evy), 0x7FFF, at_most_16(evy)); }
+          3 => { colour = blend(colour, 16 - at_most_16(evy), 0, 0); }
+          _ => { }
+        }
+      }
+    }
+  }
+
+  // A layer's bit in the registers of the colour effects.
+  fn target(l: u3) -> u3 {
+    return l == 0 ? 4 : l == 5 ? 5 : l - 1;
+  }
+
+  fn layer(l: u3) -> u19 {
+    match l {
+      0 => { return cat(11'd1, object_held[7:0]); }
+      5 => { return 0; }
+      _ => { return held[l[1:0] - 1]; }
+    }
+  }
+
+  proc put_pixel(x: u8) {
+    var c: u15 = colour;
+    if blending == 1 {
+      look_up(below);
+      c = blend(c, at_most_16(eva), colour, at_most_16(evb));
+    }
+    screen[zext(v, 16) * 240 + zext(x, 16)] = cat(eight(c[4:0]), eight(c[9:5]), eight(c[14:10]));
+  }
+  fn eight(x: u5) -> u8 { return cat(x, x[4:2]); }
+
+  // ----- the objects -----
+
+  // An object's width and height, by its shape and size.
+  const SIDES: u7[32] = [
+    8, 16, 32, 64, 16, 32, 32, 64, 8, 8, 16, 32, 8, 8, 8, 8,
+    8, 16, 32, 64, 8, 8, 16, 32, 16, 32, 32, 64, 8, 8, 8, 8,
+  ];
+
+  proc start_objects(y: u8) {
+    if y < 160 {
+      object_held_for = object_mosaic_w;
+      if y == 0 || o_mosaic_count == object_mosaic_h {
+        o_mosaic_count = 0;
+        o_mosaic_line = y;
+      } else {
+        o_mosaic_count = o_mosaic_count + 1;
+      }
+      if blank[1] == 0 && on[4][1] == 1 {
+        o_line = y;
+        o_index = 0;
+        o_reading = 1;
+        o_phase = 1;
+        o_ready = 0;
+        o_drawing = 0;
+        o_step = 0;
+      }
+    }
+  }
+
+  proc next_object() {
+    o_index = o_index + 1;
+    if o_index == 0 { o_reading = 0; }
+    o_step = 0;
+  }
+
+  // One read of an object's attributes.
+  proc read_object() {
+    if o_reading == 1 {
+      busy_oam = 1;
+      let group: u9 = cat(d_group, 4'd3);
+      match o_step {
+        0 => {
+          let a0: u16 = oam[cat(o_index, 2'd0)];
+          let a1: u16 = oam[cat(o_index, 2'd1)];
+          let y: u8 = a0[7:0];
+          let affine: u1 = a0[8];
+          let double: u1 = a0[9];
+          let x: u9 = a1[8:0];
+          let width: u7 = SIDES[cat(1'd0, a0[15:14], a1[15:14])];
+          let height: u7 = SIDES[cat(1'd1, a0[15:14], a1[15:14])];
+          let left: u9 = x >= 240 ? 0 - x : 0;
+          let from: u9 = affine == 1 ? left : cat(left[8:1], 1'd0);
+          let down: u8 = o_line - y;
+          if (affine == 0 && double == 1) || zext(down, 9) >= (zext(height, 9) << double) || from >= (zext(width, 9) << double) {
+            next_object();
+          } else {
+            r_affine = affine;
+            r_double = double;
+            r_mode = a0[11:10];
+            r_mosaic = a0[12];
+            r_colours256 = a0[13];
+            r_x = x;
+            r_group = a1[13:9];
+            r_flip_x = a1[12];
+            r_flip_y = a1[13];
+            r_width = width;
+            r_height = height;
+            r_px = from;
+            r_py = a0[12] == 0 ? down : y >= 160 || o_mosaic_line >= y ? o_mosaic_line - y : 0;
+            o_step = 1;
+          }
+        }
+        1 => {
+          let a2: u16 = oam[cat(o_index, 2'd2)];
+          d_affine = r_affine;
+          d_double = r_double;
+          d_mode = r_mode;
+          d_mosaic = r_mosaic;
+          d_colours256 = r_colours256;
+          d_x = r_x;
+          d_group = r_group;
+          d_flip_x = r_flip_x;
+          d_flip_y = r_flip_y;
+          d_width = r_width;
+          d_height = r_height;
+          d_px = r_px;
+          d_py = r_py;
+          d_tile = a2[9:0];
+          d_priority = a2[11:10];
+          d_bank = a2[15:12];
+          if r_affine == 1 {
+            o_step = 2;
+          } else {
+            next_object();
+            o_ready = 1;
+          }
+        }
+        2 => {
+          d_pa = oam[group];
+          o_step = 3;
+        }
+        3 => {
+          d_pb = oam[group + 4];
+          o_step = 4;
+        }
+        4 => {
+          d_pc = oam[group + 8];
+          o_step = 5;
+        }
+        _ => {
+          d_pd = oam[group + 12];
+          next_object();
+          o_ready = 1;
+        }
+      }
+    }
+  }
+
+  // One pixel of the object.
+  proc draw_object() {
+    var sx: u20 = 0;
+    var sy: u20 = 0;
+    if d_affine == 0 {
+      sx = zext(d_px[6:0] ^ (d_flip_x == 1 ? d_width - 1 : 0), 20);
+      sy = zext(d_py[6:0] ^ (d_flip_y == 1 ? d_height - 1 : 0), 20);
+    } else {
+      let half_w: u28 = zext(d_width, 28) >> 1;
+      let half_h: u28 = zext(d_height, 28) >> 1;
+      let across: u28 = zext(d_px, 28) - (half_w << d_double);
+      let down: u28 = zext(d_py, 28) - (half_h << d_double);
+      let x: u28 = across * sext(d_pa, 28) + down * sext(d_pb, 28);
+      let y: u28 = across * sext(d_pc, 28) + down * sext(d_pd, 28);
+      sx = x[27:8] + half_w[19:0];
+      sy = y[27:8] + half_h[19:0];
+    }
+    let column: u5 = d_colours256 == 1 ? cat(1'd0, sx[5:3], 1'd0) : zext(sx[5:3], 5);
+    var tile: u10 = 0;
+    if one_dimension == 1 {
+      tile = d_tile + ((zext(sy[5:3], 10) * zext(d_width[6:3], 10)) << d_colours256) + zext(column, 10);
+    } else {
+      tile = cat(d_tile[9:5] + zext(sy[5:3], 5), d_tile[4:0] + column);
+    }
+    let within: u6 = d_colours256 == 1 ? cat(sy[2:0], sx[2:0]) : cat(1'd0, sy[2:0], sx[2:1]);
+    let at: u15 = cat(tile, 5'd0) + zext(within, 15);
+    var c: u8 = 0;
+    if mode < 3 || at[14] == 1 {
+      busy_objects = 1;
+      let two: u16 = vram[cat(2'b10, at[14:1])];
+      c = at[0] == 1 ? two[15:8] : two[7:0];
+    }
+    if d_colours256 == 0 { c = zext(sx[0] == 1 ? c[7:4] : c[3:0], 8); }
+    let to: u9 = d_x + d_px;
+    if to < 240 && sx < zext(d_width, 20) && sy < zext(d_height, 20) {
+      let k: u9 = cat(o_line[0], to[7:0]);
+      let old: u14 = objects[k];
+      if d_mode[1] == 1 {
+        if c != 0 { objects[k][12] = 1; }
+      } else if old[13] == 0 || d_priority < old[9:8] {
+        objects[k][11] = d_mosaic;
+        objects[k][9:8] = d_priority;
+        if c != 0 {
+          objects[k][13] = 1;
+          objects[k][10] = d_mode[0];
+          objects[k][7:0] = d_colours256 == 1 ? c : cat(d_bank, c[3:0]);
+        }
+      }
+    }
+    d_px = d_px + 1;
+    if d_px == (zext(d_width, 9) << d_double) { o_drawing = 0; }
+  }
+
+  proc step_objects() {
+    if o_phase == 1 {
+      if o_ready == 1 {
+        o_ready = 0;
+        o_drawing = 1;
+        if d_affine == 0 {
+          draw_object();
+          draw_object();
+        }
+        read_object();
+      } else if o_drawing == 1 {
+        draw_object();
+        if d_affine == 0 { draw_object(); }
+        if o_drawing == 0 { read_object(); }
+      } else {
+        read_object();
+      }
+    }
+    o_phase = !o_phase;
+  }
+
+  // ----- the display -----
+
+  proc display() {
+    match h {
+      0 => {
+        hblank = 0;
+        vblank = v >= 160 && v <= 226;
+      }
+      1 => {
+        match_line = v == compare;
+        if v == 160 && irq_vblank == 1 { irq_flags[0] = 1; }
+      }
+      2 => {
+        if irq_match == 1 && match_line == 1 { irq_flags[2] = 1; }
+        if v == 160 { start_vblank = 1; }
+      }
+      5 => {
+        if v == 162 { end_capture = 1; }
+        if v >= 2 && v < 162 { start_capture = 1; }
+      }
+      1007 => { hblank = 1; }
+      1008 => { if irq_hblank == 1 { irq_flags[1] = 1; } }
+      1009 => { if v < 160 { start_hblank = 1; } }
+      _ => { }
+    }
+  }
+
+  tick {
+    if write == 1 { write_register(); }
+    busy_background = 0;
+    busy_objects = 0;
+    busy_palette = 0;
+    busy_oam = 0;
+    display();
+    if h == 0 { start_line(); }
+    let g: u9 = h[10:2];
+    if v < 160 && h >= 4 && h < 1039 {
+      let b: u2 = h[1:0];
+      if blank[0] == 0 {
+        if mode <= 1 && (mode == 0 || b < 2) {
+          if on[zext(b, 3)][0] == 1 {
+            if h >= 8 { draw_tile(b, g - 9); }
+            if h < 1007 { fetch_map(b, g - 8); }
+          }
+        }
+        if h >= 32 && h < 1007 {
+          if mode == 2 && b < 2 && on[3][0] == 1 {
+            if b == 0 { fetch_affine_map(1, g - 8); } else { draw_affine(1, g - 8); }
+          }
+          if (mode == 1 || mode == 2) && b >= 2 && on[2][0] == 1 {
+            if b == 2 { fetch_affine_map(0, g - 8); } else { draw_affine(0, g - 8); }
+          }
+          if mode >= 3 && mode <= 5 && b == 3 && on[2][0] == 1 { draw_bitmap(g - 8); }
+        }
+      }
+      if b == 0 && h < 1028 { check_windows((g - 1)[7:0]); }
+      if h >= 47 && h < 1007 {
+        if b == 3 { choose_layers((g - 11)[7:0]); }
+        if b == 1 { put_pixel((g - 12)[7:0]); }
+      }
+    }
+    if h == 41 { start_objects(v == 227 ? 0 : v + 1); }
+    if h == 1005 && oam_free == 1 {
+      o_reading = 0;
+      o_ready = 0;
+      o_drawing = 0;
+    }
+    if (o_reading | o_ready | o_drawing) == 1 { step_objects(); }
+    if h == 1231 {
+      h = 0;
+      v = v == 227 ? 0 : v + 1;
+    } else {
+      h = h + 1;
+    }
+  }
+}

@@ -1,0 +1,188 @@
+{
+  "machine": "gba",
+  "upstream": {
+    "cult_bios": {
+      "url": "https://raw.githubusercontent.com/Cult-of-GBA/BIOS/61158c3ca38e5742425c65ae3d7080c02f59df57/bios.bin",
+      "bytes": 16384,
+      "sha256": "5b5178cb8bc10c2a95546c9a72cd59575120d2a3034e900fc772c38c48fc2dd9"
+    },
+    "cult_license": {
+      "url": "https://raw.githubusercontent.com/Cult-of-GBA/BIOS/61158c3ca38e5742425c65ae3d7080c02f59df57/LICENSE",
+      "bytes": 1068,
+      "sha256": "761675b95595be4c2e452876a9c414479da22089f7ccf5a6613ca40a1c80675d"
+    }
+  },
+  "served": {
+    "cult_bios": {
+      "name": "Cult-of-GBA BIOS",
+      "about": "A free BIOS for the Game Boy Advance, written from scratch by DenSinH and fleroviux, in place of Nintendo's; its publisher says that it does not have every sound function yet",
+      "file": {
+        "path": "bios.bin",
+        "from": "cult_bios",
+        "steps": [],
+        "bytes": 16384,
+        "sha256": "5b5178cb8bc10c2a95546c9a72cd59575120d2a3034e900fc772c38c48fc2dd9"
+      },
+      "parts": [
+        {
+          "name": "Cult-of-GBA BIOS",
+          "licence": "MIT",
+          "notice": "Cult-of-GBA BIOS, copyright 2020 - 2021 DenSinH and fleroviux, free software under the MIT License (its LICENSE), with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "cult_license",
+              "steps": [],
+              "bytes": 1068,
+              "sha256": "761675b95595be4c2e452876a9c414479da22089f7ccf5a6613ca40a1c80675d"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "made": {
+    "bios": {
+      "name": "UGM's BIOS",
+      "about": "UGM's own small BIOS, which starts the cartridge at once and has only the software interrupt that halts, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/gba-ares.ts",
+      "export": "bios"
+    },
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge that draws eight colour bars with eight turning objects over them and plays a tune on a square channel, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/gba-ares.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Game Boy Advance with a cartridge whose ROM file (.gba) you give. UGM takes the cartridge's backup memory from the name of the backup library in the ROM. An EEPROM is taken to hold 8 KiB; if the game cannot save, use \"A cartridge, its backup memory chosen\" with 512 bytes. The console starts with a free BIOS in place of Nintendo's. Cartridges with a clock, a sensor or a motor run without it.",
+      "roots": [
+        "gba"
+      ],
+      "root_by": [
+        {
+          "holds": {
+            "hex": "464c415348314d5f56",
+            "at_least": 1
+          },
+          "root": "gba(BACKUP = 3)"
+        },
+        {
+          "holds": {
+            "hex": "464c4153483531325f56",
+            "at_least": 1
+          },
+          "root": "gba(BACKUP = 2)"
+        },
+        {
+          "holds": {
+            "hex": "464c4153485f56",
+            "at_least": 1
+          },
+          "root": "gba(BACKUP = 2)"
+        },
+        {
+          "holds": {
+            "hex": "454550524f4d5f56",
+            "at_least": 1
+          },
+          "root": "gba(BACKUP = 5)"
+        },
+        {
+          "holds": {
+            "hex": "5352414d5f",
+            "at_least": 1
+          },
+          "root": "gba(BACKUP = 1)"
+        },
+        {
+          "root": "gba(BACKUP = 1)"
+        }
+      ],
+      "storages": {
+        "bios": {
+          "served": "cult_bios"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.gba)"
+        }
+      }
+    },
+    {
+      "name": "A cartridge, its backup memory chosen",
+      "about": "The same, with the backup memory that you choose.",
+      "roots": [
+        "gba"
+      ],
+      "parameters": {
+        "BACKUP": {
+          "label": "Backup memory",
+          "choices": [
+            [
+              "Static RAM, 32 KiB",
+              1
+            ],
+            [
+              "Flash memory, 64 KiB",
+              2
+            ],
+            [
+              "Flash memory, 128 KiB",
+              3
+            ],
+            [
+              "EEPROM, 8 KiB",
+              5
+            ],
+            [
+              "EEPROM, 512 bytes",
+              4
+            ],
+            [
+              "None",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "served": "cult_bios"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.gba)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge: eight colour bars in mode 3, eight objects that turn over them, and a tune. Its picture and memories after 40 frames are those of ares's Game Boy Advance.",
+      "roots": [
+        "gba"
+      ],
+      "parameters": {
+        "BACKUP": {
+          "label": "Backup memory",
+          "choices": [
+            [
+              "None",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "made": "bios"
+        },
+        "cartridge": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

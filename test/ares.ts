@@ -1,0 +1,77 @@
+// The emulator ares (https://github.com/ares-emulator/ares, ISC), built headless for the tests that compare UGM's
+// checks with it. Its sources at a check's revision are fetched at test time by git (which holds every file to the
+// revision's hashes), never stored in this repository, and compiled with a driver of this project's
+// (test/<name>-ares-oracle.cpp) by the host's C and C++ compilers.
+
+import assert from 'node:assert/strict';
+import { execFile as execFileCallback, execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { sha256 } from '../src/index.ts';
+import { root } from './load.ts';
+
+const execFile = promisify(execFileCallback);
+
+export type AresConsole = {
+  name: string;
+  revision: string;
+  folders: string[]; // the folders of ares's repository it needs (git's cone mode also takes the files at each folder's parents)
+  units: string[]; // ares's C++ translation units for it; libco/libco.c is its one C unit
+  resource: string; // the header that ares's build generates from its pictures
+};
+
+const has = (tool: string) => spawnSync(tool, ['--version']).status === 0;
+
+// Where a console's sources and build are, in .cache.
+export const aresFolder = (c: AresConsole): string => join(root, '.cache', 'ares', c.revision, c.name);
+
+// ares's sources at the revision, fetched into .cache once.
+function sources(c: AresConsole): string {
+  const src = join(aresFolder(c), 'src');
+  const at = () => spawnSync('git', ['rev-parse', 'HEAD'], { cwd: src, encoding: 'utf8' }).stdout.trim();
+  if (!existsSync(join(src, '.git')) || at() !== c.revision) {
+    rmSync(src, { recursive: true, force: true });
+    mkdirSync(src, { recursive: true });
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: src, stdio: 'pipe' });
+    git('init', '-q');
+    git('remote', 'add', 'origin', 'https://github.com/ares-emulator/ares.git');
+    git('sparse-checkout', 'set', '--cone', 'ares/ares', 'libco', 'nall/nall', 'thirdparty/sljit', ...c.folders);
+    git('fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', c.revision);
+    git('checkout', '-q', 'FETCH_HEAD');
+  }
+  assert.equal(at(), c.revision, "ares's sources are at the revision this check was written for");
+  assert.equal(spawnSync('git', ['status', '--porcelain'], { cwd: src, encoding: 'utf8' }).stdout, '', "ares's sources are unchanged");
+  return src;
+}
+
+// ares's whole console with its driver, built into .cache once per revision and driver; null when the host lacks git
+// or a compiler.
+export async function aresOracle(c: AresConsole): Promise<string | null> {
+  if (!has('git') || !has('c++') || !has('cc')) return null;
+  const dir = aresFolder(c);
+  const driver = join(root, 'test', `${c.name}-ares-oracle.cpp`);
+  const exe = join(dir, `oracle-${sha256(readFileSync(driver)).slice(0, 16)}`);
+  if (existsSync(exe)) return exe;
+  const src = sources(c);
+  const gen = join(dir, 'gen');
+  mkdirSync(join(gen, 'ares', 'resource'), { recursive: true });
+  writeFileSync(join(gen, 'ares', 'resource', 'resource.hpp'), c.resource);
+  const obj = join(dir, 'obj');
+  mkdirSync(obj, { recursive: true });
+  const units = [...c.units, 'nall/nall/nall.cpp'];
+  const flags = ['-std=c++20', '-O1', '-w', `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, `-I${join(src, 'thirdparty')}`, '-DPROFILE_PERFORMANCE'];
+  const jobs: [string, string[]][] = [
+    ...units.map((u, k): [string, string[]] => ['c++', [...flags, '-c', join(src, u), '-o', join(obj, `${k}.o`)]]),
+    ['c++', [...flags, '-c', driver, '-o', join(obj, 'oracle.o')]],
+    ['cc', ['-O1', '-w', '-c', join(src, 'libco', 'libco.c'), '-o', join(obj, 'libco.o')]],
+  ];
+  const queue = [...jobs];
+  await Promise.all(Array.from({ length: Math.min(availableParallelism(), jobs.length) }, async () => {
+    for (let job = queue.shift(); job; job = queue.shift()) await execFile(job[0], job[1], { maxBuffer: 1 << 26 });
+  }));
+  const objects = [...units.map((_, k) => `${k}.o`), 'oracle.o', 'libco.o'].map((o) => join(obj, o));
+  execFileSync('c++', ['-o', exe, ...objects, '-lpthread', '-ldl']);
+  return exe;
+}

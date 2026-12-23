@@ -1,0 +1,670 @@
+{
+  "machine": "gba",
+  "root": "gba",
+  "lenses": [
+    {
+      "name": "cartridge header",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 1280,
+      "view": {
+        "record": [
+          {
+            "name": "title",
+            "at": 0,
+            "of": {
+              "text": 12
+            }
+          },
+          {
+            "name": "game code",
+            "at": 96,
+            "of": {
+              "text": 4
+            }
+          },
+          {
+            "name": "maker code",
+            "at": 128,
+            "of": {
+              "text": 2
+            }
+          },
+          {
+            "name": "version",
+            "at": 224,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "header checksum",
+            "at": 232,
+            "of": {
+              "uint": 8
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "background colours",
+      "target": {
+        "memory": "board.palette"
+      },
+      "at": 0,
+      "view": {
+        "array": 256,
+        "stride": 16,
+        "of": {
+          "rgb": 5,
+          "red": 0,
+          "green": 5,
+          "blue": 10
+        }
+      }
+    },
+    {
+      "name": "object colours",
+      "target": {
+        "memory": "board.palette"
+      },
+      "at": 4096,
+      "view": {
+        "array": 256,
+        "stride": 16,
+        "of": {
+          "rgb": 5,
+          "red": 0,
+          "green": 5,
+          "blue": 10
+        }
+      }
+    },
+    {
+      "name": "BG0 tiles place",
+      "target": {
+        "memory": "board.ppu.tiles"
+      },
+      "at": 0,
+      "view": {
+        "uint": 2
+      }
+    },
+    {
+      "name": "BG0 map place",
+      "target": {
+        "memory": "board.ppu.map"
+      },
+      "at": 0,
+      "view": {
+        "uint": 5
+      }
+    },
+    {
+      "name": "BG1 tiles place",
+      "target": {
+        "memory": "board.ppu.tiles"
+      },
+      "at": 8,
+      "view": {
+        "uint": 2
+      }
+    },
+    {
+      "name": "BG1 map place",
+      "target": {
+        "memory": "board.ppu.map"
+      },
+      "at": 8,
+      "view": {
+        "uint": 5
+      }
+    },
+    {
+      "name": "BG2 tiles place",
+      "target": {
+        "memory": "board.ppu.tiles"
+      },
+      "at": 16,
+      "view": {
+        "uint": 2
+      }
+    },
+    {
+      "name": "BG2 map place",
+      "target": {
+        "memory": "board.ppu.map"
+      },
+      "at": 16,
+      "view": {
+        "uint": 5
+      }
+    },
+    {
+      "name": "BG3 tiles place",
+      "target": {
+        "memory": "board.ppu.tiles"
+      },
+      "at": 24,
+      "view": {
+        "uint": 2
+      }
+    },
+    {
+      "name": "BG3 map place",
+      "target": {
+        "memory": "board.ppu.map"
+      },
+      "at": 24,
+      "view": {
+        "uint": 5
+      }
+    },
+    {
+      "name": "BG0 tiles, 16 colours",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG0 tiles place",
+            "path": [],
+            "times": 131072
+          }
+        ]
+      },
+      "view": {
+        "array": 1024,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 32,
+          "of": {
+            "array": 8,
+            "stride": 4,
+            "of": {
+              "uint": 4
+            }
+          }
+        }
+      },
+      "indexes": "background colours"
+    },
+    {
+      "name": "BG0 map, first 32 x 32 entries",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG0 map place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "uint": 10
+          }
+        }
+      },
+      "indexes": "BG0 tiles, 16 colours"
+    },
+    {
+      "name": "BG1 tiles, 16 colours",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG1 tiles place",
+            "path": [],
+            "times": 131072
+          }
+        ]
+      },
+      "view": {
+        "array": 1024,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 32,
+          "of": {
+            "array": 8,
+            "stride": 4,
+            "of": {
+              "uint": 4
+            }
+          }
+        }
+      },
+      "indexes": "background colours"
+    },
+    {
+      "name": "BG1 map, first 32 x 32 entries",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG1 map place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "uint": 10
+          }
+        }
+      },
+      "indexes": "BG1 tiles, 16 colours"
+    },
+    {
+      "name": "BG2 tiles, 16 colours",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG2 tiles place",
+            "path": [],
+            "times": 131072
+          }
+        ]
+      },
+      "view": {
+        "array": 1024,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 32,
+          "of": {
+            "array": 8,
+            "stride": 4,
+            "of": {
+              "uint": 4
+            }
+          }
+        }
+      },
+      "indexes": "background colours"
+    },
+    {
+      "name": "BG2 map, first 32 x 32 entries",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG2 map place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "uint": 10
+          }
+        }
+      },
+      "indexes": "BG2 tiles, 16 colours"
+    },
+    {
+      "name": "BG3 tiles, 16 colours",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG3 tiles place",
+            "path": [],
+            "times": 131072
+          }
+        ]
+      },
+      "view": {
+        "array": 1024,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 32,
+          "of": {
+            "array": 8,
+            "stride": 4,
+            "of": {
+              "uint": 4
+            }
+          }
+        }
+      },
+      "indexes": "background colours"
+    },
+    {
+      "name": "BG3 map, first 32 x 32 entries",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "BG3 map place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "uint": 10
+          }
+        }
+      },
+      "indexes": "BG3 tiles, 16 colours"
+    },
+    {
+      "name": "background tiles, 256 colours",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": 0,
+      "view": {
+        "array": 1024,
+        "stride": 512,
+        "of": {
+          "array": 8,
+          "stride": 64,
+          "of": {
+            "array": 8,
+            "stride": 8,
+            "of": {
+              "uint": 8
+            }
+          }
+        }
+      },
+      "indexes": "background colours"
+    },
+    {
+      "name": "object tiles, 16 colours",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": 524288,
+      "view": {
+        "array": 1024,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 32,
+          "of": {
+            "array": 8,
+            "stride": 4,
+            "of": {
+              "uint": 4
+            }
+          }
+        }
+      },
+      "indexes": "object colours"
+    },
+    {
+      "name": "object tiles, 256 colours",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": 524288,
+      "view": {
+        "array": 512,
+        "stride": 512,
+        "of": {
+          "array": 8,
+          "stride": 64,
+          "of": {
+            "array": 8,
+            "stride": 8,
+            "of": {
+              "uint": 8
+            }
+          }
+        }
+      },
+      "indexes": "object colours"
+    },
+    {
+      "name": "mode 3 picture",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": 0,
+      "view": {
+        "array": 160,
+        "stride": 3840,
+        "of": {
+          "array": 240,
+          "stride": 16,
+          "of": {
+            "rgb": 5,
+            "red": 0,
+            "green": 5,
+            "blue": 10
+          }
+        }
+      }
+    },
+    {
+      "name": "mode 4 picture, first page",
+      "target": {
+        "memory": "board.vram"
+      },
+      "at": 0,
+      "view": {
+        "array": 160,
+        "stride": 1920,
+        "of": {
+          "array": 240,
+          "stride": 8,
+          "of": {
+            "uint": 8
+          }
+        }
+      },
+      "indexes": "background colours"
+    },
+    {
+      "name": "objects",
+      "target": {
+        "memory": "board.oam"
+      },
+      "at": 0,
+      "view": {
+        "array": 128,
+        "stride": 64,
+        "of": {
+          "record": [
+            {
+              "name": "y",
+              "at": 0,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "turned by a matrix",
+              "at": 8,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "double size, or hidden",
+              "at": 9,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "mode",
+              "at": 10,
+              "of": {
+                "enum": {
+                  "uint": 2
+                },
+                "names": {
+                  "0": "drawn",
+                  "1": "blended",
+                  "2": "window"
+                }
+              }
+            },
+            {
+              "name": "mosaic",
+              "at": 12,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "256 colours",
+              "at": 13,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "shape",
+              "at": 14,
+              "of": {
+                "enum": {
+                  "uint": 2
+                },
+                "names": {
+                  "0": "square",
+                  "1": "wide",
+                  "2": "tall"
+                }
+              }
+            },
+            {
+              "name": "x",
+              "at": 16,
+              "of": {
+                "uint": 9
+              }
+            },
+            {
+              "name": "matrix, or flips in its bits 3 and 4",
+              "at": 25,
+              "of": {
+                "uint": 5
+              }
+            },
+            {
+              "name": "size",
+              "at": 30,
+              "of": {
+                "uint": 2
+              }
+            },
+            {
+              "name": "tile",
+              "at": 32,
+              "of": {
+                "uint": 10
+              }
+            },
+            {
+              "name": "priority",
+              "at": 42,
+              "of": {
+                "uint": 2
+              }
+            },
+            {
+              "name": "palette",
+              "at": 44,
+              "of": {
+                "uint": 4
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "object matrices",
+      "target": {
+        "memory": "board.oam"
+      },
+      "at": 48,
+      "view": {
+        "array": 32,
+        "stride": 256,
+        "of": {
+          "record": [
+            {
+              "name": "a",
+              "at": 0,
+              "of": {
+                "uint": 16
+              }
+            },
+            {
+              "name": "b",
+              "at": 64,
+              "of": {
+                "uint": 16
+              }
+            },
+            {
+              "name": "c",
+              "at": 128,
+              "of": {
+                "uint": 16
+              }
+            },
+            {
+              "name": "d",
+              "at": 192,
+              "of": {
+                "uint": 16
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
