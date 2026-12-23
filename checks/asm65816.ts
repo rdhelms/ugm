@@ -191,7 +191,7 @@ export function assemble65816(source: string): Assembled65816 {
         else if (suffix === 'W') pick = abs;
         else if (suffix === 'L') pick = long;
         else if (v !== null && v < 0x100 && can(dp)) pick = dp;
-        else if ((v === null || v < 0x10000) && can(abs)) pick = abs;
+        else if ((v === null || v < 0x10000 || ((base === 'JMP' || base === 'JSR') && ((v ^ pc) & 0xff0000) === 0)) && can(abs)) pick = abs;
         else if (can(long)) pick = long;
         else pick = can(abs) ? abs : dp;
         if (!can(pick)) fail(`"${base}" has no such mode`);
