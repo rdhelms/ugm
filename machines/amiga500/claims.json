@@ -1,0 +1,75 @@
+{
+  "machine": "amiga500",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-vamiga",
+      "subject": "amiga500",
+      "statement": "In each of 1,554 runs of checks/amiga500-vamiga.ts, the Amiga 500 gives what the emulator vAmiga gives at revision 6691bdd: 1,535 programs of vAmigaTS, each a test of one detail of the blitter, the copper, the bit planes, the sprites, the display window, the collisions, the processor's timing and interrupts, the CIAs, the sound's interrupts, the serial port, the controller ports or the disk controller, show the same picture (716 x 285 pixels, 4 bits of each of red, green and blue) 12 frames after power-on; 9 of those programs show the same picture when the disk drive loads them; UGM's test disk, which Play serves, shows the same picture after 60 frames; and 9 lists of 220 pseudo-random blits (copies, fills and lines) leave the same words in the chip RAM. Each program starts from UGM's own start-up ROM (checks/amiga-boot.ts), on an Amiga 500 with the original chips for PAL, 512 KiB of chip RAM and 512 KiB of slow RAM, on the WebAssembly tier (src/wasm.ts), and vAmiga runs the same ROM and disk. The pictures are compared by the first 64 bits of the SHA-256 of their pixels. Not compared: the sound itself, NTSC, the keyboard, and an interlaced picture's other field.",
+      "evidence": "corpus",
+      "source": {
+        "name": "vAmigaTS, Dirk W. Hoffmann's test programs for the Amiga, UGM's own programs, and what vAmiga gives for them, built with test/amiga500-vamiga-oracle.cpp",
+        "url": "https://github.com/dirkwhoffmann/vAmigaTS/tree/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8",
+        "revision": "vAmigaTS 119af0adc097a93ce5b6d3bfd30f72efd44f0fa8, vAmiga 6691bdd8687f3762bad7cab25feca662964dfb01",
+        "licence": "vAmigaTS: GPL-3.0; vAmiga's core: MPL-2.0; both are fetched when a check or a test runs and never stored here. UGM's programs and the SHA-256 of vAmiga's results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "vAmiga at revision 6691bdd",
+          "url": "https://github.com/dirkwhoffmann/vAmiga/tree/6691bdd8687f3762bad7cab25feca662964dfb01/Core"
+        }
+      },
+      "check": "amiga500-vamiga",
+      "expect": {
+        "unit": "program",
+        "total": 1554,
+        "passing": 1554
+      }
+    },
+    {
+      "id": "differs-from-vamiga",
+      "subject": "amiga500",
+      "statement": "124 more programs of vAmigaTS, the others of its programs for a PAL Amiga with a 68000 and the original chips that fit UGM's start-up ROM, do not show vAmiga's picture. 42 (CPU/Exceptions/StackFrame) show the words that an address error leaves on the stack, where machines/m68000 follows the SingleStepTests corpus. In the others some pixels differ: in 19 programs of the sprites' clipping at the display window's edges, in 14 of the CIAs' clocks, in 10 of the controller ports' potentiometers, and in smaller groups. Not every difference is the Amiga 500's of UGM: some programs show what the chips or the memory hold at power-on, some are for later chips, and in some a photograph that vAmigaTS holds of a real Amiga 500 sides with UGM (checks/amiga500-vamiga.ts names them). Each program starts from UGM's own start-up ROM (checks/amiga-boot.ts), on an Amiga 500 with the original chips for PAL, 512 KiB of chip RAM and 512 KiB of slow RAM, on the WebAssembly tier (src/wasm.ts), and vAmiga runs the same ROM and disk.",
+      "evidence": "corpus",
+      "source": {
+        "name": "vAmigaTS, Dirk W. Hoffmann's test programs for the Amiga, UGM's own programs, and what vAmiga gives for them, built with test/amiga500-vamiga-oracle.cpp",
+        "url": "https://github.com/dirkwhoffmann/vAmigaTS/tree/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8",
+        "revision": "vAmigaTS 119af0adc097a93ce5b6d3bfd30f72efd44f0fa8, vAmiga 6691bdd8687f3762bad7cab25feca662964dfb01",
+        "licence": "vAmigaTS: GPL-3.0; vAmiga's core: MPL-2.0; both are fetched when a check or a test runs and never stored here. UGM's programs and the SHA-256 of vAmiga's results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "vAmiga at revision 6691bdd",
+          "url": "https://github.com/dirkwhoffmann/vAmiga/tree/6691bdd8687f3762bad7cab25feca662964dfb01/Core"
+        }
+      },
+      "check": "amiga500-vamiga-differs",
+      "expect": {
+        "unit": "program",
+        "total": 124,
+        "passing": 0
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "amiga500",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), amiga500 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that amiga500 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs amiga500).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "amiga500-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

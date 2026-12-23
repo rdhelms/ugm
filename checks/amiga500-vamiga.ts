@@ -9,7 +9,7 @@
 //   program for a PAL Amiga with a 68000 and the original chips that fits the start-up ROM below
 //   (checks/amiga500-vamigats.ts lists them). Those left out are the programs for the 68010 and later processors and
 //   their coprocessors, NTSC, and the registers and modes that only later chips have.
-// - UGM's own: lists of blits whose registers are pseudo-random (blitRom).
+// - UGM's own: its test disk (checks/amiga-test-disk.ts), and lists of blits whose registers are pseudo-random (blitRom).
 //
 // Neither machine runs Commodore's Kickstart: both start from UGM's own ROM (checks/amiga-boot.ts), which holds the
 // program's disk; the units named "from the drive" read it from the disk drive in its place. A unit passes when the
@@ -28,6 +28,7 @@ import { Session } from '../src/host.ts';
 import { sha256 } from '../src/sha256.ts';
 import { wasm } from '../src/wasm.ts';
 import { amigaBootRom } from './amiga-boot.ts';
+import { testDisk } from './amiga-test-disk.ts';
 import { PROGRAMS } from './amiga500-vamigats.ts';
 import { Asm68k, abs, d, disp, imm, post } from './asm68k.ts';
 
@@ -43,7 +44,7 @@ const FRAME_TICKS = 313 * 227 * 2;
 
 export type Run = {
   id: string;
-  adf?: string; // the URL of the program's disk
+  adf?: string; // the URL of the program's disk; absent for UGM's programs
   drive: boolean; // whether the disk is in the drive, not in the ROM
   blits?: { kind: BlitKind; seed: number };
   frames: number;
@@ -161,13 +162,14 @@ export const BLIT_MEMORY = { from: FLAGS, to: RESULTS + BLITS * 0x800 };
 export const RUNS: Run[] = [
   ...suite(),
   ...FROM_DRIVE.map(([path, hash]): Run => ({ id: `${path} from the drive`, adf: url(`${path}/${path.slice(path.lastIndexOf('/') + 1)}.adf`), drive: true, frames: DRIVE_FRAMES, hash, agrees: true })),
+  { id: "UGM's test disk", drive: false, frames: 60, hash: 'b76c22b942cb7291', agrees: true },
   ...LISTS.map(([kind, seed, hash]): Run => ({ id: `UGM's ${BLITS} blits: ${kind} ${seed}`, drive: false, blits: { kind, seed }, frames: 20, hash, agrees: true })),
 ];
 
 // The ROM of a run, and the disk in the drive if it has one.
 export async function media(env: CheckEnv, run: Run): Promise<{ rom: Uint8Array; disk: Uint8Array | null }> {
   if (run.blits) return { rom: blitRom(run.blits.kind, run.blits.seed), disk: null };
-  const adf = await env.fetch(run.adf!);
+  const adf = run.adf ? await env.fetch(run.adf) : testDisk();
   return run.drive ? { rom: amigaBootRom(), disk: adf } : { rom: amigaBootRom(adf), disk: null };
 }
 

@@ -1,0 +1,22 @@
+{
+  "machine": "agnus",
+  "name": "Commodore Agnus",
+  "summary": "The Amiga’s address generator (8370 and 8371): it shares the chip bus out among the picture, the sprites, the sound, the disk, the copper and the blitter, slot by slot along each line, and holds the copper and the blitter themselves.",
+  "partOf": [
+    "Amiga 1000",
+    "Amiga 500",
+    "Amiga 2000"
+  ],
+  "parts": {
+    "agnus_8371": {
+      "name": "Agnus",
+      "about": "The beam’s position, the channels that read and write the chip RAM, the copper, which writes the chips’ registers when the beam reaches a place, and the blitter, which copies, fills and draws lines.",
+      "members": {
+        "bplpt": "Bit plane pointers",
+        "sprpt": "Sprite pointers",
+        "audpt": "Sound pointers",
+        "bltpt": "Blitter pointers"
+      }
+    }
+  }
+}

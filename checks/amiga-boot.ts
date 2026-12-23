@@ -3,9 +3,9 @@
 // in user mode with the exec library's base in A6 and a disk request in A1. It offers only what a boot block needs to
 // load a program that then takes the machine over: DoIO's reads and motor command for the disk, OpenLibrary, which
 // always gives one graphics library, its OpenFont, which always gives UGM's own font, Supervisor, and AllocMem, which
-// gives memory that is never freed. Every other function of the two libraries returns at once. Interfaces: the Amiga ROM Kernel Reference Manual (exec.library,
-// trackdisk.device, graphics.library), and the Amiga Hardware Reference Manual for the disk controller and the format
-// of a track (appendix C). No part of it derives from Commodore's ROM.
+// gives memory that is never freed. Every other function of the two libraries returns at once. Interfaces: the Amiga ROM
+// Kernel Reference Manual (exec.library, trackdisk.device, graphics.library), and the Amiga Hardware Reference Manual
+// for the disk controller and the format of a track (appendix C). No part of it derives from Commodore's ROM.
 
 import { Asm68k, abs, d, disp, imm, ind, post, pre, type Ea } from './asm68k.ts';
 
