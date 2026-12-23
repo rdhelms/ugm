@@ -18,18 +18,18 @@ test('what processes read is found from their system calls, in the order they ma
   const read = (at: number, path: string, dir = '/r'): string => `${at}.5 openat(AT_FDCWD<${dir}>, "${path}", O_RDONLY|O_CLOEXEC) = 17</r/x>`;
   const missing = (at: number, path: string): string => `${at}.0 openat(AT_FDCWD</r>, "${path}", O_RDONLY) = -1 ENOENT (No such file or directory)`;
   const write = (at: number, path: string): string => `${at}.0 openat(AT_FDCWD</r>, "${path}", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 18</r/${path}>`;
-  assert.deepEqual([...inputsOf([missing(1, 'a'), missing(2, '/elsewhere')], all)!], [['/r/a', 'absent']]);
+  assert.deepEqual([...inputsOf([missing(1, 'a'), missing(2, '/elsewhere')], all)], [['/r/a', 'absent']]);
   // Written first, by any of the processes, and read afterwards; and what is under a directory they made.
-  assert.deepEqual([...inputsOf([[read(5, 'made')].join('\n'), write(3, 'made')], all)!], []);
-  assert.deepEqual([...inputsOf([`1.0 mkdir("/r/d", 0777) = 0\n${missing(2, 'd/e')}`], all)!], []);
-  assert.deepEqual([...inputsOf([`${write(1, 'p')}\n2.0 rename("/r/p", "/r/q") = 0\n${read(3, 'q')}`], all)!], []);
+  assert.deepEqual([...inputsOf([[read(5, 'made')].join('\n'), write(3, 'made')], all)], []);
+  assert.deepEqual([...inputsOf([`1.0 mkdir("/r/d", 0777) = 0\n${missing(2, 'd/e')}`], all)], []);
+  assert.deepEqual([...inputsOf([`${write(1, 'p')}\n2.0 rename("/r/p", "/r/q") = 0\n${read(3, 'q')}`], all)], []);
   // Not there, and then made: it was not there.
-  assert.deepEqual([...inputsOf([[missing(1, 'late'), write(2, 'late'), read(3, 'late')].join('\n')], all)!], [['/r/late', 'absent']]);
+  assert.deepEqual([...inputsOf([[missing(1, 'late'), write(2, 'late'), read(3, 'late')].join('\n')], all)], [['/r/late', 'absent']]);
   // What cannot be told: a relative path whose directory no call gives, a line that is no call, a call cut short.
-  assert.equal(inputsOf(['1.0 access("f", R_OK) = -1 ENOENT (No such file or directory)'], all), null);
-  assert.deepEqual([...inputsOf([`${missing(1, 'a')}\n2.0 access("f", R_OK) = -1 ENOENT (No such file or directory)`], all)!], [['/r/a', 'absent'], ['/r/f', 'absent']]);
-  assert.equal(inputsOf(['what is this'], all), null);
-  assert.equal(inputsOf(['1.0 openat(AT_FDCWD</r>, "a'], all), null);
+  assert.match(String(inputsOf(['1.0 access("f", R_OK) = -1 ENOENT (No such file or directory)'], all)), /no known directory/);
+  assert.deepEqual([...inputsOf([`${missing(1, 'a')}\n2.0 access("f", R_OK) = -1 ENOENT (No such file or directory)`], all)], [['/r/a', 'absent'], ['/r/f', 'absent']]);
+  assert.match(String(inputsOf(['what is this'], all)), /no system call/);
+  assert.match(String(inputsOf(['1.0 openat(AT_FDCWD</r>, "a'], all)), /no result/);
 });
 
 test('the files that a process, the programs it starts and its workers read are its inputs, and a change of any of them is seen', (t) => {
@@ -51,7 +51,7 @@ test('the files that a process, the programs it starts and its workers read are 
       execFileSync('cat', ['by-program']);
       await new Promise((done) => new Worker("require('node:fs').readFileSync('by-worker')", { eval: true }).on('exit', done));
     `);
-    const trace = (...args: string[]): Map<string, Seen> | null | undefined => {
+    const trace = (...args: string[]): Map<string, Seen> | string | undefined => {
       const out = mkdtempSync(join(dir, 'trace-'));
       const r = spawnSync('strace', [...straceArguments(join(out, 't')), process.execPath, at('main.mjs'), ...args], { encoding: 'utf8' });
       if (r.error || /ptrace|PTRACE/.test(r.stderr)) return undefined;
@@ -60,11 +60,11 @@ test('the files that a process, the programs it starts and its workers read are 
     };
     const seen = trace();
     if (seen === undefined) return t.skip('this host has no strace, or lets it trace nothing');
-    assert.ok(seen);
+    assert.ok(typeof seen !== 'string', String(seen));
     const found = Object.fromEntries([...seen].map(([p, s]) => [p.slice(join(dir, 'in').length + 1), s]));
     delete found['package.json']; // where Node looks for the kind of a module
     assert.deepEqual(found, { 'main.mjs': 'file', 'imported.mjs': 'file', read: 'file', 'by-program': 'file', 'by-worker': 'file', sized: 'file', listed: 'list', 'not-there': 'absent', 'é "quoted"': 'file' });
-    assert.equal(trace('rewrite'), null, 'a file read and then written over');
+    assert.match(String(trace('rewrite')), /was read and then written$/);
 
     // Its pass is used while every input is as it was, and only under its own setting.
     const kept = join(dir, 'kept');

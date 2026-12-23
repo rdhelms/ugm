@@ -28,45 +28,49 @@ const unescape = (s: string): string =>
 
 const CREATING = new Set(['mkdir', 'mkdirat', 'creat', 'mknod', 'mknodat', 'symlink', 'symlinkat', 'link', 'linkat', 'rename', 'renameat', 'renameat2', 'truncate']);
 const REMOVING = new Set(['unlink', 'unlinkat', 'rmdir']);
-const CHANGING_NO_CONTENT = new Set(['chmod', 'fchmodat', 'fchmodat2', 'chown', 'lchown', 'fchownat', 'utime', 'utimes', 'utimensat', 'futimesat', 'statfs', 'inotify_add_watch']);
+// What reads no file and changes none's content: a browser's sandbox mounts file systems of its own, for one.
+const NO_CONTENT = new Set(['mount', 'umount', 'umount2', 'pivot_root', 'chroot', 'chmod', 'fchmodat', 'fchmodat2', 'chown', 'lchown', 'fchownat', 'utime', 'utimes', 'utimensat', 'futimesat', 'statfs', 'inotify_add_watch']);
 
 // The inputs of the processes whose strace outputs (one text for each process or thread) are given: each path that
-// `within` holds and that they saw before any of them wrote it, with what they saw there. Null when the inputs cannot be
-// known: a call that cannot be read, a relative path with no known directory, or a file read and then written over.
-export function inputsOf(traces: readonly string[], within: (path: string) => boolean): Map<string, Seen> | null {
+// `within` holds and that they saw before any of them wrote it, with what they saw there. When the inputs cannot be
+// known, the reason: a call that cannot be read, a relative path with no known directory, or a file read and then
+// written over.
+export function inputsOf(traces: readonly string[], within: (path: string) => boolean): Map<string, Seen> | string {
   const calls: { at: number; call: string; paths: string[]; rest: string; error: string | null }[] = [];
   for (const trace of traces) {
     let cwd: string | null = null;
     for (const line of trace.split('\n')) {
       const m = /^([\d.]+) (\w+)\((.*)$/.exec(line);
+      // The last line of a process that was killed in a call.
+      if (line.endsWith(' <detached ...>')) continue;
       if (!m) {
         if (line === '' || /^[\d.]+ (?:\+\+\+|---)/.test(line)) continue;
-        return null;
+        return `no system call: ${line}`;
       }
       const [, at, call, tail] = m;
-      const result = /\)\s+= (-?\d+|0x[0-9a-f]+|\?)(?:<.*>)?(?: (E[A-Z0-9]+) \(.*\))?(?: \(.*\))?$/.exec(tail);
+      const result = /\)\s+= (-?\d+|0x[0-9a-f]+|\?)(?:<.*>(?:\(deleted\))?)?(?: (E[A-Z0-9]+) \(.*\))?(?: \(.*\))?$/.exec(tail);
       // A call cut off by the end of its process did nothing that the process saw.
       if (!result) {
         if (/<unfinished \.\.\.>$|= \?$/.test(tail)) continue;
-        return null;
+        return `no result: ${line}`;
       }
       if (result[1] === '?') continue;
       const args = tail.slice(0, result.index);
       const paths: string[] = [];
       if (call === 'getdents64') {
         const fd = /^\d+<((?:[^>\\]|\\.)*)>/.exec(args);
-        if (!fd) return null;
+        if (!fd) return `no path: ${line}`;
         paths.push(unescape(fd[1]));
       } else {
         for (const p of (call === 'execve' || call === 'execveat' ? args.replace(/", \[.*$/, '"') : args).matchAll(/(?:(?:(AT_FDCWD)|\d+)<((?:[^>\\]|\\.)*)>, )?"((?:[^"\\]|\\.)*)"(\.\.\.)?/g)) {
           const directory = p[2] === undefined ? null : unescape(p[2]);
           if (p[1] !== undefined) cwd = directory;
           const path = unescape(p[3]);
-          if (p[4] !== undefined) return null; // cut short
+          if (p[4] !== undefined) return `a path cut short: ${line}`;
           if (path === '') continue; // the descriptor itself, which was opened by its path
           if (path.startsWith('/')) paths.push(resolve(path));
           else if (directory ?? cwd) paths.push(resolve((directory ?? cwd)!, path));
-          else return null;
+          else return `a relative path of no known directory: ${line}`;
           if (call === 'symlink' && paths.length === 1) paths.pop(); // what the link names is only text
           if (call === 'readlink' || call === 'readlinkat' || call === 'symlinkat') break; // what follows is what the link names
         }
@@ -90,17 +94,17 @@ export function inputsOf(traces: readonly string[], within: (path: string) => bo
       if (writes) {
         if (error !== null) continue; // nothing was written, and what a later call sees is an input of its own
         const before = seen.get(path);
-        if (before !== undefined && before !== 'absent') return null;
+        if (before !== undefined && before !== 'absent') return `${path} was read and then written`;
         written.add(path);
         continue;
       }
-      if (CHANGING_NO_CONTENT.has(call)) continue;
+      if (NO_CONTENT.has(call)) continue;
       if (error !== null && error !== 'ENOENT' && error !== 'ENOTDIR') {
         if (error === 'EINVAL' && call.startsWith('readlink')) continue; // not a link, which the calls that open it see too
-        return null;
+        return `${call} of ${path} failed with ${error}`;
       }
       const what: Seen = error !== null ? 'absent' : call === 'getdents64' ? 'list' : kindOf(path);
-      if (error === null && what === 'absent') return null; // another process has removed it since
+      if (error === null && what === 'absent') return `another process removed ${path}`;
       const before = seen.get(path);
       if (before === undefined || strength[what] > strength[before]) seen.set(path, what);
     }

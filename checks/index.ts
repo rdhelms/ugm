@@ -1,7 +1,7 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
 import type { Check } from '../src/evidence.ts';
-import { MACHINE_TIERS } from './tiers.ts';
+import { MACHINE_TIERS } from './machine-tiers.ts';
 import { arm7tdmiSingleStep } from './arm7tdmi-singlesteptests.ts';
 import { wdc65816SingleStep } from './wdc65816-singlesteptests.ts';
 import { spc700SingleStep } from './spc700-singlesteptests.ts';

@@ -3,43 +3,19 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { elaborate, interpreter, parse, restore, Session, snapshot, stateHash, type Design, type Executor, type Expr, type InputEvent, type Stmt, type Tier } from '../src/index.ts';
-import { compiled, precompiled, programModule, programSource, type Factory } from '../src/compile.ts';
+import { elaborate, interpreter, parse, restore, Session, snapshot, stateHash, type Design, type Executor, type InputEvent, type Tier } from '../src/index.ts';
+import { compiled, programSource } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { wasm, wasmSupport } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
-import { design, inline, machineDesign, machineSources, root, sources } from './load.ts';
+import { inline, machineDesign, machineSources, root, sources } from './load.ts';
+import { keptTest } from './kept-test.ts';
+import { FRAME, mos6502, randomState, SCRIPT, SCRIPT_TICKS, scripted, SCRIPTED_HASH, square } from './scripted.ts';
 import { Random, randomDescription, randomExpression, type Generated } from './random.ts';
 import { features, generatedPrograms, elaborated as generatedDesign } from '../checks/tiers.ts';
 import { roots } from '../web/roots.ts';
-
-const FRAME = 3072; // ticks per frame of the square machine
-const square = () => design('square', 'machines/square');
-
-// The scripted run of determinism.test.ts, as a log.
-const SCRIPT: InputEvent[] = [
-  { tick: 0, kind: 'load', name: 'cartridge', bytes: readFileSync(join(root, 'machines/square/cartridge.bin')) },
-  { tick: 0, kind: 'load', name: 'counter', bytes: new Uint8Array([0xfe, 0x00]) },
-  { tick: 0, kind: 'input', name: 'buttons', value: 0b10010n },
-  { tick: FRAME * 3 + 17, kind: 'input', name: 'buttons', value: 0b01001n },
-  { tick: FRAME * 5 + 17, kind: 'input', name: 'buttons', value: 0n },
-];
-const SCRIPT_TICKS = FRAME * 5 + 517;
-
-function scripted(tier: Tier): Session {
-  const s = new Session(square(), tier);
-  for (const e of SCRIPT) {
-    s.run(e.tick - s.tick);
-    if (e.kind === 'input') s.setInput(e.name, e.value);
-    else s.load(e.name, e.bytes);
-  }
-  s.run(SCRIPT_TICKS - s.tick);
-  return s;
-}
 
 function elaborated(g: Generated): Design {
   return elaborate([{ file: 'random.ugm', text: g.text }], g.root);
@@ -60,7 +36,7 @@ function agree(tier: Tier, d: Design, log: readonly InputEvent[], ticks: number,
 
 for (const [name, tier] of FAST) {
   test(`the square machine on the ${name} tier gives the cross-host golden state hash`, () => {
-    assert.equal(scripted(tier).hash(), 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30');
+    assert.equal(scripted(tier).hash(), SCRIPTED_HASH);
   });
 
   test(`the square machine on the ${name} tier agrees with the reference interpreter in lockstep`, () => {
@@ -415,20 +391,6 @@ test('the random descriptions use the compiled tier\'s fns that keep their last 
   assert.ok(guarded >= 10, `${guarded} descriptions have a guarded signal`);
 });
 
-const mos6502 = () => design('mos6502_bench', 'machines/mos6502');
-
-// An encoded state of a Design in which every register, and every element of each memory up to the 65536th, holds
-// a random value.
-function randomState(d: Design, seed: number): Uint8Array {
-  const r = new Random(seed);
-  const m = interpreter(d);
-  d.regs.forEach((x, i) => m.setRegValue(i, r.value(x.width)));
-  d.mems.forEach((x, i) => {
-    for (let j = 0; j < Math.min(x.size, 65536); j++) m.setMemValue(i, j, r.bits(x.width));
-  });
-  return snapshot(m);
-}
-
 for (const [name, tier] of FAST) {
   test(`the 6502 on the ${name} tier agrees with the reference interpreter on a running program`, () => {
     // An original program: fill page 2 with a running sum (ADC), forever.
@@ -474,7 +436,8 @@ for (const dir of readdirSync(join(root, 'machines')).sort()) {
   for (const name of names) {
     for (let first = 1; first <= SEEDS; first += SEEDS_PER_TEST) {
       const last = first + SEEDS_PER_TEST - 1;
-      test(`machines/${dir} ${name}, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs ${first} to ${last}`, () => {
+      const title = `machines/${dir} ${name}, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs ${first} to ${last}`;
+      test(title, keptTest(import.meta.url, title, () => machineSources(dir), () => {
         const d = rootOf(machineSources(dir), name);
         if (!d) return;
         const elements = d.mems.reduce((n, x) => n + Math.min(x.size, 65536), 0);
@@ -495,34 +458,10 @@ for (const dir of readdirSync(join(root, 'machines')).sort()) {
           const x = lockstep(d, wasm, log, 100, { every: 25, start, tiers: [compiled, wasm] });
           if (x) assert.fail(`machines/${dir} ${name} seed ${seed}, WebAssembly tier (a: compiled, b: wasm): ${describe(x)}`);
         }
-      });
+      }));
     }
   }
 }
-
-test('a program built ahead of time as a module runs its Design without evaluating code, and no other Design', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ugm-'));
-  try {
-    const designs = [square(), mos6502()];
-    const modules: { key: string; create: Factory }[] = [];
-    for (const [i, d] of designs.entries()) {
-      const m = programModule(d);
-      const file = join(dir, `program${i}.js`);
-      writeFileSync(file, m.text);
-      const loaded = (await import(pathToFileURL(file).href)) as { key: string; create: Factory };
-      assert.equal(loaded.key, m.key);
-      modules.push(loaded);
-    }
-    const tier = precompiled(modules);
-    assert.equal(scripted(tier).hash(), 'c72d826783117cefa39ccc0b03cfe6698741a37b843face437a85b207d08de30');
-    const r = lockstep(mos6502(), tier, [], 300, { every: 50, start: randomState(mos6502(), 7) });
-    if (r) assert.fail(describe(r));
-    const other = elaborated(randomDescription(1));
-    assert.throws(() => tier(other), /no program built ahead of time/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 // Every word of the generated source, apart from numeric literals.
 const VOCABULARY = new RegExp(`^(?:${[
@@ -548,7 +487,8 @@ test('generated source is made only of a fixed vocabulary, so no text of a descr
 // those signals depend on in the ticks it visits. Every root that has a picture or a sound gives, so run, exactly the
 // frames and samples that it gives when every signal is settled, from power-on and from random states.
 for (const dir of readdirSync(join(root, 'machines')).sort()) {
-  test(`every root of machines/${dir} gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals`, () => {
+  const title = `every root of machines/${dir} gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals`;
+  test(title, keptTest(import.meta.url, title, () => machineSources(dir), () => {
     const srcs = machineSources(dir);
     for (const name of roots(srcs, sources(`machines/${dir}`))) {
       const d = rootOf(srcs, name);
@@ -568,5 +508,5 @@ for (const dir of readdirSync(join(root, 'machines')).sort()) {
         assert.ok(outputs(wasm) === outputs(settlingAll), `machines/${dir} ${name}, from ${seed ? `random state ${seed}` : 'power-on'}`);
       }
     }
-  });
+  }));
 }

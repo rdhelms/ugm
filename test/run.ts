@@ -136,12 +136,12 @@ async function main(): Promise<void> {
         failures.push(`test/${u.file} (${signal ?? `exit code ${code}`})${[...new Set(named)].map((l) => `\n#   ${l}`).join('')}`);
       } else if (tracing) {
         const seen = inputsOf(readdirSync(id).map((f) => readFileSync(join(id, f), 'utf8')), isInput);
-        if (seen) {
+        if (typeof seen !== 'string') {
           keepPass(u.dir, { setting: u.setting, inputs: [...seen].map(([path, s]): Pass['inputs'][number] => {
             const p = relative(root, path);
             return [p, s, s === 'absent' ? 'absent' : state(p, s)];
           }) });
-        } else console.log(`# file test/${u.file} (lane ${u.lane}) passed, and what it read cannot be told, so its pass is not kept`);
+        } else console.log(`# file test/${u.file} (lane ${u.lane}) passed, and its pass is not kept, since what it read cannot be told: ${seen}`);
       }
       rmSync(id, { recursive: true, force: true });
       done();

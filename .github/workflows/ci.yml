@@ -96,15 +96,27 @@ jobs:
           node-version: 22.x
           cache: npm
       - run: npm ci
-      # The store of fetched files, which every job shares (the corpus job says how it grows).
-      - &corpus-restore
+      # The media that the site serves, by the pins in the machines' setups.json, for the build.
+      - &served
+        uses: actions/cache@v4
+        with:
+          path: .cache/served
+          key: served-${{ hashFiles('machines/*/setups.json') }}
+          restore-keys: served-
+      # The store of fetched files (the corpus job says how it grows): main's newest, and what the branch adds to it.
+      - &corpus-restore-main
         uses: actions/cache/restore@v4
         with:
-          path: |
-            .cache/fetch
-            .cache/served
-          key: corpus-${{ github.run_id }}
-          restore-keys: corpus-
+          path: .cache/fetch
+          key: corpus-main-${{ github.run_id }}
+          restore-keys: corpus-main-
+      - &corpus-restore
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/fetch
+          key: corpus-branch-${{ github.ref }}-${{ github.run_id }}
+          restore-keys: corpus-branch-${{ github.ref }}-
       # The store of kept runs (the corpus job says how it grows): main's newest, then over it the branch's own newest,
       # then, on main, those of the merged branch. The files of a store are named by their content, so stores add up.
       - &kept-restore-main
@@ -145,7 +157,7 @@ jobs:
             find "${@:2}" -type f ! -name '*.partial' -newer "$RUNNER_TEMP/corpus-before" 2>/dev/null | sort > "$RUNNER_TEMP/$1" || true
             if [ -s "$RUNNER_TEMP/$1" ]; then tar cf "$RUNNER_TEMP/$1.tar" -T "$RUNNER_TEMP/$1"; fi
           }
-          pack corpus-new .cache/fetch .cache/served
+          pack corpus-new .cache/fetch
           pack kept-new .cache/kept
       - &corpus-upload
         if: ${{ !cancelled() }}
@@ -192,6 +204,8 @@ jobs:
             if [ "$attempt" -lt 4 ]; then echo "::warning::Browser install attempt $attempt failed; retrying."; sleep $((attempt * 30)); fi
           done
           exit 1
+      - *served
+      - *corpus-restore-main
       - *corpus-restore
       - *kept-restore-main
       - *kept-restore
@@ -247,6 +261,8 @@ jobs:
       - *setup-node
       - run: npm ci
       - *browser
+      - *served
+      - *corpus-restore-main
       - *corpus-restore
       - *kept-restore-main
       - *kept-restore
@@ -292,6 +308,8 @@ jobs:
       - *setup-node
       - run: npm ci
       - *browser
+      - *served
+      - *corpus-restore-main
       - *corpus-restore
       - *kept-restore-main
       - *kept-restore
@@ -307,13 +325,17 @@ jobs:
   # The two stores. The store of fetched files: every file that a check, a test or the build fetches names a fixed
   # revision or is pinned by SHA-256 (src/evidence.ts, web/setup.ts), so a copy of it is valid for ever. The store of
   # kept runs: each kept run of a check (test/kept.ts) and each kept pass of a test file (test/run.ts) is named by the
-  # SHA-256 of everything its result depends on, and is used only while that is the checkout's. Every job starts from the
-  # newest of each store and uploads the files it wrote; this job adds them all to the stores and saves each that grew as
-  # a newer one, keeping the newest 4 runs of each check and of each test file's lane, and no pass older than 14 days.
-  # The store of kept runs is also uploaded with the run, for main's run to start from once the branch is merged. So a
-  # file that any job has fetched once is never fetched again by any job, whichever part a test moves to; an outage of
-  # the host that a file came from cannot fail a check that the store holds the file for; and what any job has run is
-  # not run again while everything that it depends on is unchanged.
+  # SHA-256 of everything its result depends on, and is used only while that is the checkout's. Main has both stores,
+  # and each branch has both of its own, which hold what the branch adds to main's. Every job starts from the newest of
+  # main's and of its branch's and uploads the files it wrote; this job adds them all to the branch's stores and saves
+  # each that grew as a newer one. So a file that any job of a branch has fetched is not fetched again by another,
+  # whichever part a test moves to; an outage of the host that a file came from cannot fail a check that the store holds
+  # the file for; and what any job has run is not run again while everything that it depends on is unchanged.
+  #
+  # Main's store of fetched files is gigabytes, and GitHub drops the caches used longest ago once a repository's exceed
+  # 10 GB together, so no branch saves a copy of it: a few would drop main's, and every job would fetch every file again.
+  # The store of kept runs is small. It keeps the newest 4 runs of each check and of each lane of a test file, and no
+  # pass older than 14 days, and it is also uploaded with the run, for main's run to start from once the branch is merged.
   corpus:
     needs: [checked, quick, gate, test, measured]
     if: ${{ !cancelled() && needs.checked.result == 'success' && needs.checked.outputs.run == '' }}
@@ -351,23 +373,26 @@ jobs:
           path: ${{ runner.temp }}/kept.tar.gz
           overwrite: true
           retention-days: 14
-      - if: steps.new.outputs.fetched != '0'
+      # On main, all of the store and what the run added; on a branch, only what the branch has added to main's.
+      - if: steps.new.outputs.fetched != '0' && github.ref == 'refs/heads/main'
         uses: actions/cache/restore@v4
         with:
-          path: |
-            .cache/fetch
-            .cache/served
-          key: corpus-${{ github.run_id }}
-          restore-keys: corpus-
+          path: .cache/fetch
+          key: corpus-main-${{ github.run_id }}
+          restore-keys: corpus-main-
+      - if: steps.new.outputs.fetched != '0' && github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/fetch
+          key: corpus-branch-${{ github.ref }}-${{ github.run_id }}
+          restore-keys: corpus-branch-${{ github.ref }}-
       - if: steps.new.outputs.fetched != '0'
         run: find "$RUNNER_TEMP/fetched" -name corpus-new.tar -exec tar xf {} \;
       - if: steps.new.outputs.fetched != '0'
         uses: actions/cache/save@v4
         with:
-          path: |
-            .cache/fetch
-            .cache/served
-          key: corpus-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .cache/fetch
+          key: corpus-${{ github.ref == 'refs/heads/main' && 'main' || format('branch-{0}', github.ref) }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # The site, built once every check of the run has ended, from the stores as the corpus job saved them, so that each
   # claim names the runs that proved it on this commit's code and files, this run's among them.
@@ -380,7 +405,7 @@ jobs:
       - *checkout
       - *setup-node
       - run: npm ci
-      - *corpus-restore
+      - *served
       - *kept-restore-main
       - *kept-restore
       - run: npm run build

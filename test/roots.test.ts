@@ -14,6 +14,7 @@ import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { wasm, wasmSupport } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
+import { keptTest } from './kept-test.ts';
 import { machineSources, root, sources } from './load.ts';
 import { roots } from '../web/roots.ts';
 import { parseSetups, rootWith } from '../web/setup.ts';
@@ -32,7 +33,8 @@ const dirs = readdirSync(join(root, 'machines')).filter((d) => statSync(join(roo
 for (const dir of dirs) {
   const own = sources(`machines/${dir}`);
   if (own.length === 0) continue;
-  test(`every root of machines/${dir} runs ${TICKS} ticks from power-on on every fast tier as on the reference interpreter`, (t) => {
+  const title = `every root of machines/${dir} runs ${TICKS} ticks from power-on on every fast tier as on the reference interpreter`;
+  test(title, keptTest(import.meta.url, title, () => [machineSources(dir), setupRoots(dir)], (t) => {
     const srcs = machineSources(dir);
     const names = roots(srcs, own);
     assert.ok(names.length > 0, `machines/${dir} has no root`);
@@ -49,5 +51,5 @@ for (const dir of dirs) {
       }
       t.diagnostic(`${name}: reference, compiled, closure${unsupported === null ? ', wasm' : ` (not wasm: ${unsupported})`}`);
     }
-  });
+  }));
 }

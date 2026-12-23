@@ -1513,7 +1513,12 @@ describe('making a new game in the browser', () => {
     await page.fill('#code', text.replace('glyph_row(id, addr[2:0], number(7)[3:0])', 'glyph_row(id, addr[2:0], 9)'));
     await page.waitForSelector('#check:has-text("Applied to the running game")');
     await ready(page);
-    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    // The tick shown is the earlier description's until the new one first reports its own, so what is waited for is the
+    // new description's first text, on a canvas of its own that starts black.
+    await page.waitForFunction(() => {
+      const c = document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement | null;
+      return c !== null && c.getContext('2d')!.getImageData(0, 0, 160, 8).data.some((v, i) => i % 4 !== 3 && v !== 0);
+    });
     const after = await textColours(page);
     assert.equal(after['ffffff'], undefined, JSON.stringify(after));
     assert.equal(after['e04848'], playing['ffffff'], JSON.stringify(after));
