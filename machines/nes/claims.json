@@ -25,6 +25,74 @@
       }
     },
     {
+      "id": "boards-match-ares",
+      "subject": "nes",
+      "statement": "For each of the 100 cartridge boards and variants of checks/nes-ares.ts, a test program of UGM's own that writes pseudo-random numbers to the board's registers, reads back every bank, RAM and nametable that they show, and draws a picture with the board's interrupts moving the scroll leaves on UGM, on the WebAssembly tier (src/wasm.ts), exactly the last picture, the memory from $0300 to $07FF, the nametable RAM and the cartridge's RAM that it leaves on ares. And in 9 runs that sound the chips of the VRC6, Namco 163 and Sunsoft 5B boards, the first 100 levels of the cartridge's sound and how long each lasts are those of ares. The runs keep away from what machines/nes/boards.ugm and checks/nes-ares.ts state that UGM describes otherwise than ares.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Famicom, built headless with test/nes-ares-oracle.cpp, running UGM's own test programs",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/fc",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Famicom (ares/fc) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/fc"
+        }
+      },
+      "check": "nes-ares",
+      "expect": {
+        "unit": "run",
+        "total": 109,
+        "passing": 109
+      }
+    },
+    {
+      "id": "mmc3-test-passes",
+      "subject": "nes",
+      "statement": "The first five programs of mmc3_test_2 (1-clocking, 2-details, 3-A12_clocking, 4-scanline_timing and 5-MMC3), which test the MMC3's interrupt counter and, to the accuracy of one dot, when its interrupt comes, pass on UGM, on the WebAssembly tier (src/wasm.ts). The sixth, 6-MMC3_alt, tests the other behaviour that some MMC3s have, which no chip that passes 5-MMC3 has, and is not run.",
+      "evidence": "corpus",
+      "source": {
+        "name": "mmc3_test_2 (Shay Green), from the nes-test-roms collection",
+        "url": "https://github.com/christopherpow/nes-test-roms/tree/95d8f621ae55cee0d09b91519a8989ae0e64753b/mmc3_test_2",
+        "revision": "95d8f621ae55cee0d09b91519a8989ae0e64753b",
+        "licence": "none stated (neither its readme.txt nor the collection states one)",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/christopherpow/nes-test-roms/blob/95d8f621ae55cee0d09b91519a8989ae0e64753b/mmc3_test_2/readme.txt"
+        }
+      },
+      "check": "nes-mmc3-test",
+      "expect": {
+        "unit": "program",
+        "total": 5,
+        "passing": 5
+      }
+    },
+    {
+      "id": "homebrew-matches-ares",
+      "subject": "nes",
+      "statement": "4 of the 7 games of checks/homebrew.ts for the NES (every game of the Homebrew Hub's NES database at the pinned revision whose entry states a licence) show on UGM, on the WebAssembly tier (src/wasm.ts), for 600 frames with the same buttons pressed, exactly the pictures that ares shows of them, compared by the SHA-256 of every picture. The other three differ in some pictures, two of them in at most 3 of the 600.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Famicom, built headless with test/nes-ares-oracle.cpp, playing games from the Homebrew Hub's NES database",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/fc",
+        "revision": "ares 99a40a48677075c4b6b120ef69c656fe48fbed98; games nesdev-org/homebrew-db 7410c2d3e7cebbea4b4c68fd151c76c4aa46791c",
+        "licence": "ares: ISC; each game: the licence that checks/homebrew.ts gives",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Famicom (ares/fc) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/fc"
+        }
+      },
+      "check": "nes-homebrew",
+      "expect": {
+        "unit": "game",
+        "total": 7,
+        "passing": 4
+      }
+    },
+    {
       "id": "mos6502-runs-nestest",
       "subject": "mos6502",
       "statement": "Its processor runs nestest V1.00 in full: the description takes the component mos6502 from a source whose SHA-256 is that of the source of machines/mos6502 (checks/shared-component.ts), on which the claim decimal-disabled-passes-nestest of machines/mos6502 states that, with decimal_enable = 0, every test of both of nestest's groups, the official opcodes and the invalid opcodes, passes. The NES's 2A03 takes this source's mos6502 with decimal_enable = 0, as the run does. nestest.txt states that its tests pass on the original: \"Nintendulator passes, as does a real NES (naturally).\"",

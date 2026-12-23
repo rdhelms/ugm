@@ -115,6 +115,7 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'BSD-2-Clause': { name: 'the BSD 2-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Redistributions in binary form must reproduce the above copyright notice'], source: false },
   'MIT': { name: 'the MIT License', phrases: ['Permission is hereby granted, free of charge', 'The above copyright notice and this permission notice shall be included'], source: false },
   'ISC': { name: 'the ISC License', phrases: ['Permission to use, copy, modify, and/or distribute this software for any', 'copyright notice and this permission notice appear in all copies'], source: false },
+  'FSFAP': { name: 'the FSF All Permissive License', phrases: ['Copying and distribution of this file, with or without modification, are permitted in any medium without royalty provided the copyright notice and this notice are preserved'], source: false },
   'Zlib': { name: 'the zlib License', phrases: ['Permission is granted to anyone to use this software for any purpose', 'Altered source versions must be plainly marked as such'], source: false },
 };
 

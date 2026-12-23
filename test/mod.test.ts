@@ -144,7 +144,7 @@ test('mod files are validated', () => {
 // A mod of an NES game through the NES's lenses (machines/nes/lenses.json): the cartridge file's header places its
 // CHR-ROM, a tile is repainted through the lens of it, and the console draws the repainted tile.
 test('a mod made through a console lens: an NES game\'s CHR-ROM tile, repainted, applied and drawn, then reverted', () => {
-  const NES = elaborate(sources('machines/mos6502', 'machines/nes'), 'nes');
+  const NES = elaborate(sources('machines/mos6502', 'machines/ay38910', 'machines/nes'), 'nes');
   const nesLenses = parseLenses(JSON.parse(readFileSync(join(root, 'machines/nes/lenses.json'), 'utf8')), NES);
   const boot = (): Session => {
     const s = new Session(NES);

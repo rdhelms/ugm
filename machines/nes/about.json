@@ -1,7 +1,7 @@
 {
   "machine": "nes",
   "name": "Nintendo Entertainment System (NES)",
-  "summary": "Nintendo’s home console, released in North America in 1985. UGM describes the North American (NTSC) model chip by chip: its processor, its picture and sound chips, and the cartridge boards that most of its games use.",
+  "summary": "Nintendo’s home console, released in North America in 1985. UGM describes the North American (NTSC) model chip by chip: its processor, its picture and sound chips, and the boards that nearly all of its cartridges are built on, with the sound chips that some Famicom cartridges add.",
   "games": [
     "Super Mario Bros.",
     "The Legend of Zelda",
@@ -72,50 +72,41 @@
         "chr_ram": "Picture RAM",
         "wram": "Work RAM",
         "battery_ram": "Battery RAM",
-        "nrom": "NROM board",
-        "sxrom": "SxROM board (MMC1)",
-        "uxrom": "UxROM board",
-        "cnrom": "CNROM board",
-        "txrom": "TxROM board (MMC3)",
-        "axrom": "AxROM board",
-        "gxrom": "GxROM board",
-        "exrom": "ExROM board (MMC5)"
+        "boards": "Board",
+        "watcher": "Line counter",
+        "exrom": "MMC5"
       }
     },
-    "board_nrom": {
-      "name": "NROM board",
-      "about": "The simplest board: the game’s ROM, with nothing switched."
-    },
-    "board_sxrom": {
-      "name": "SxROM board (MMC1)",
-      "about": "Switches banks of ROM through a chip written one bit at a time."
-    },
-    "board_uxrom": {
-      "name": "UxROM board",
-      "about": "Switches the lower half of the program ROM."
-    },
-    "board_cnrom": {
-      "name": "CNROM board",
-      "about": "Switches the picture ROM."
-    },
-    "board_txrom": {
-      "name": "TxROM board (MMC3)",
-      "about": "Switches small banks of ROM, and counts lines on the screen to interrupt the processor.",
+    "nes_boards": {
+      "name": "Board",
+      "about": "The circuit board of the game’s cartridge: the chip on it switches banks of ROM and RAM into view, and on many boards counts lines or time to interrupt the processor.",
       "members": {
-        "r": "Bank registers"
+        "voices": "Sound chip",
+        "rom_24c02": "Save chip",
+        "rom_x24c01": "Second save chip",
+        "bank": "Bank registers"
       }
     },
-    "board_axrom": {
-      "name": "AxROM board",
-      "about": "Switches all of the program ROM at once, and picks one screen of background."
+    "ppu_watcher": {
+      "name": "Line counter",
+      "about": "Watches the addresses that the picture processor reads: some boards count its lines from them, or switch banks when it reads certain tiles.",
+      "members": {}
     },
-    "board_gxrom": {
-      "name": "GxROM board",
-      "about": "Switches the program and picture ROM together."
+    "nes_board_sound": {
+      "name": "Sound chip",
+      "about": "The voices that some Famicom cartridges add: Konami’s VRC6, the Namco 163 and the Sunsoft 5B. A Famicom plays them; an NES has no way to hear them.",
+      "members": {
+        "ym": "Sunsoft 5B voices"
+      }
     },
-    "board_exrom": {
-      "name": "ExROM board (MMC5)",
-      "about": "Switches small banks of ROM and RAM, keeps its own extra memory for a third background or colours for each tile, splits the screen, counts lines to interrupt the processor, multiplies, and plays two pulse voices and a sample voice.",
+    "serial_eeprom": {
+      "name": "Save chip",
+      "about": "A small memory that keeps a saved game without a battery, read and written one bit at a time.",
+      "members": {}
+    },
+    "mmc5": {
+      "name": "MMC5",
+      "about": "Nintendo’s largest board chip. It switches small banks of ROM and RAM, keeps its own extra memory for a third background or colours for each tile, splits the screen, counts lines to interrupt the processor, multiplies, and plays two pulse voices and a sample voice.",
       "members": {
         "chr": "Picture bank registers",
         "exram": "Extra memory (ExRAM)",
@@ -151,6 +142,14 @@
       "licence": "MIT",
       "notice": "Copyright (c) 2025 Chris Siebert",
       "licenceText": "licences/accuracycoin-MIT.txt"
+    },
+    {
+      "name": "ares's cartridge boards of the Famicom",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/fc/cartridge",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
     }
   ]
 }

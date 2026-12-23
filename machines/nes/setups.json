@@ -20,6 +20,26 @@
       "url": "https://raw.githubusercontent.com/SuperDisk/hUGEDriver/d6863d29472e1e2fa75e75c3c826cda7e70b0c8e/README.md",
       "bytes": 3316,
       "sha256": "b4d9721257e3185308b37647633f898bd702976d0c646a175f27de0e2ffdba05"
+    },
+    "rhde_nes": {
+      "url": "https://raw.githubusercontent.com/nesdev-org/homebrew-db/7410c2d3e7cebbea4b4c68fd151c76c4aa46791c/entries/rhde/rhde.nes",
+      "bytes": 32784,
+      "sha256": "b2c4748a5b3651e393572046daf126213653b58b55472cdfdf4b863834dd0241"
+    },
+    "rhde_readme_md": {
+      "url": "https://raw.githubusercontent.com/pinobatch/rhde-nes/f3330e30b9e468a9d44ef2c3c18e5647ae57c765/README.md",
+      "bytes": 1099,
+      "sha256": "499cd638316854f05b464435e0484791bc34a0e6ba956ff2a44924ca4979c1f7"
+    },
+    "rhde_pentlysound_s": {
+      "url": "https://raw.githubusercontent.com/pinobatch/rhde-nes/f3330e30b9e468a9d44ef2c3c18e5647ae57c765/src/pentlysound.s",
+      "bytes": 4598,
+      "sha256": "50675dc6093ef9f97811063f59037991a8da185a5c4bb81360367525b5cca1fc"
+    },
+    "rhde_license_txt": {
+      "url": "https://raw.githubusercontent.com/pinobatch/rhde-nes/f3330e30b9e468a9d44ef2c3c18e5647ae57c765/LICENSE.txt",
+      "bytes": 252,
+      "sha256": "7fd77947cd7518267be36a432b3d091e4dc017a727354d7f61878b89d300aa2b"
     }
   },
   "served": {
@@ -92,6 +112,48 @@
           "source": []
         }
       ]
+    },
+    "rhde_nes": {
+      "name": "RHDE: Furniture Fight",
+      "about": "RHDE: Furniture Fight, a game for two players written for the NES by Damian Yerrick, as the Homebrew Hub's NES database holds it, with its sound driver, Pently",
+      "file": {
+        "path": "rhde.nes",
+        "from": "rhde_nes",
+        "steps": [],
+        "bytes": 32784,
+        "sha256": "b2c4748a5b3651e393572046daf126213653b58b55472cdfdf4b863834dd0241"
+      },
+      "parts": [
+        {
+          "name": "RHDE: Furniture Fight",
+          "licence": "FSFAP",
+          "notice": "Copyright 2011-2016 Damian Yerrick. Copying and distribution of this file, with or without modification, are permitted in any medium without royalty provided the copyright notice and this notice are preserved in all source code copies. This file is offered as-is, without any warranty. (Its README.md, under \"Legal\".) Its sound driver, Pently: copyright 2009-2014 Damian Yerrick, zlib licence (as its source file pentlysound.s states).",
+          "licence_files": [
+            {
+              "path": "LICENSE.txt",
+              "from": "rhde_license_txt",
+              "steps": [],
+              "bytes": 252,
+              "sha256": "7fd77947cd7518267be36a432b3d091e4dc017a727354d7f61878b89d300aa2b"
+            },
+            {
+              "path": "README.md",
+              "from": "rhde_readme_md",
+              "steps": [],
+              "bytes": 1099,
+              "sha256": "499cd638316854f05b464435e0484791bc34a0e6ba956ff2a44924ca4979c1f7"
+            },
+            {
+              "path": "pentlysound.s",
+              "from": "rhde_pentlysound_s",
+              "steps": [],
+              "bytes": 4598,
+              "sha256": "50675dc6093ef9f97811063f59037991a8da185a5c4bb81360367525b5cca1fc"
+            }
+          ],
+          "source": []
+        }
+      ]
     }
   },
   "setups": [
@@ -158,6 +220,18 @@
       "storages": {
         "cartridge": {
           "served": "fsub_solo_nes"
+        }
+      }
+    },
+    {
+      "name": "RHDE: Furniture Fight",
+      "about": "The NES with RHDE: Furniture Fight, which UGM serves under its licence: a game for two players, a controller each, who furnish and wall in their houses and then break up each other's.",
+      "roots": [
+        "nes"
+      ],
+      "storages": {
+        "cartridge": {
+          "served": "rhde_nes"
         }
       }
     }

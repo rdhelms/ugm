@@ -1,0 +1,1927 @@
+// The boards of NES cartridges other than the MMC5's (mmc5.ugm): what a processor write to a board's registers does to
+// the windows of the cartridge (cartridge.ugm), the boards' interrupt counters, and the registers that they answer
+// reads with. nes_boards acts at the end of the processor's cycles, ppu_watcher on the PPU's addresses.
+//
+// A board is a mapper number and a submapper, as the NES 2.0 header names it. chip_of gives each mapper number the
+// chip whose registers it has. The boards made of plain logic chips hold only the value last written (and some its
+// address): they share one chip, LATCH, and differ in where they are written (latch_takes) and what the bits mean
+// (map_latch).
+//
+// Sources: the NESdev wiki pages of the boards and chips named here, and ares's cartridge boards (ares/fc/cartridge of
+// https://github.com/ares-emulator/ares, ISC; about.json derivedFrom), whose behaviour this description follows where
+// it says nothing else. It keeps to NESdev, against ares, in these: the MMC1 empties its serial port on a write
+// with bit 7 even right after another write; the left half's tile latch of the MMC2 changes only at $0FD8 and $0FE8; the
+// SS88006's counter of fewer than 16 bits wraps within those bits, and the least of the widths asked for counts; a write
+// to the FME-7's interrupt control always ends its interrupt, its PRG RAM is written only while $6000 shows it, and only
+// $6000 can show it; half of the MMC6's RAM is written only if it may be read too; the
+// CHR banks of the VRC4 have nine bits; the CHR RAM of mappers 28 and 30 is banked for writes as for reads; the GTROM's
+// register is also at $7000; the X1-005 of mapper 207 takes the nametables of
+// $2000 to $27FF from its first CHR register and those of $2800 to $2FFF from its second.
+// Power-on values that are not documented are 0 here, except where a comment says otherwise.
+// Evidence: test/nes-cartridge.test.ts and checks/nes-ares.ts.
+// Not described: the MMC1's PRG RAM disable by CHR bit 4 on SNROM, the MMC3A/NEC "old" interrupt, the MMC3 reload
+// glitch, the PRG RAM controls of the VRC4 and SS88006, writes to flash memory (mappers 30 and
+// 111), Datach's bar code reader, the Karaoke Studio's microphone and its second cartridge, the ROM that the Sunsoft-4
+// board takes in a slot of its own, and the speech chips of Jaleco's and Bandai's boards.
+
+component nes_boards {
+  // What a window shows (cartridge.ugm's cpu_window and ppu_window): the PRG or CHR ROM, the cartridge's RAM, and for
+  // the PPU the console's nametable RAM, for the processor the cartridge's RAM without its writes; and nothing in either.
+  const ROM: u2 = 0;
+  const RAM: u2 = 1;
+  const CIRAM: u2 = 2;
+  const RAM_READ_ONLY: u2 = 2;
+  const NOTHING: u2 = 3;
+
+  const LATCH: u5 = 0;
+  const MMC1: u5 = 1;
+  const MMC2: u5 = 2;
+  const MMC3: u5 = 3;
+  const MMC4: u5 = 4;
+  const MMC5: u5 = 5;
+  const NAMCO_118: u5 = 6;
+  const NAMCO_163: u5 = 7;
+  const NAMCO_340: u5 = 8;
+  const VRC1: u5 = 9;
+  const VRC4: u5 = 10; // and the VRC2
+  const VRC3: u5 = 11;
+  const VRC6: u5 = 12;
+  const VRC7: u5 = 13;
+  const FCG: u5 = 14; // Bandai's FCG and LZ93D50
+  const SS88006: u5 = 15;
+  const G101: u5 = 16;
+  const H3001: u5 = 17;
+  const TC0190: u5 = 18;
+  const TC0690: u5 = 19;
+  const X1_005: u5 = 20;
+  const X1_017: u5 = 21;
+  const SUNSOFT_3: u5 = 22;
+  const SUNSOFT_4: u5 = 23;
+  const FME7: u5 = 24;
+  const RAMBO1: u5 = 25;
+  const ACTION53: u5 = 26;
+  const TXC: u5 = 27;
+  const JV001: u5 = 28;
+  const SACHEN: u5 = 29;
+
+  in start: u1;      // 1: the cartridge has just been given; set the windows as at power-on
+  in mapper: u12;
+  in submapper: u4;
+  in wiring: u2;     // the header's nametable bits: bit 0 1: vertical mirroring; bit 1 1: four-screen, or board-specific
+  in battery: u1;
+  in prg_banks: u10; // as cartridge.ugm's
+  in chr_banks: u12;
+  in chr_rom: u1;
+  in ram_absent: u1; // 1: the header says that there is no PRG RAM
+  in addr: u16;      // the processor's address, and the value that a write to a register latches
+  in din: u8;
+  in write: u1;      // 1: a processor write, or read, ends in this tick
+  in read: u1;
+  out drive: u8;     // the bits of the data bus that the board's registers drive in a read at addr
+  out value: u8;
+  out sound: u18;    // what the board's sound adds to the sound line, in two's complement
+
+  // The cartridge's (cartridge.ugm).
+  mem cpu_window: u13[16];
+  mem ppu_window: u14[16];
+  reg ram_reads: u32;
+  reg ram_writes: u32;
+  reg irq_line: u1;
+  reg irq_enable: u1;
+  reg irq_latch: u16;
+  reg irq_count: u16;
+  reg irq_delay: u3;
+  reg irq_after: u3;
+  reg watch: u3;
+  mem bank: u8[16];
+  reg every_cycle: u1;
+  mem eeprom: u8[65536];
+
+  reg chip: u5;
+  // Registers that chips have beside the bank registers, each named for what most chips use it for.
+  reg selected: u8;   // the register that the next write to a data port goes to
+  reg mode: u8;
+  reg nametables: u2; // as set_nametables takes them
+  reg latched_addr: u16;
+  // The MMC1's serial port.
+  reg shift: u5;
+  reg shifted: u3;
+  reg wrote: u1;      // the previous processor cycle wrote to $8000..$FFFF
+  // The interrupt counters that count processor cycles.
+  reg irq_mode: u3;
+  reg irq_again: u1;  // the VRC's: the enable that an acknowledgement restores
+  reg prescaler: u9;
+
+  // Where a serial EEPROM is wired: its clock and data lines in this write.
+  wire eeprom_step: u1;
+  wire eeprom_scl: u1;
+  wire eeprom_sda: u1;
+  wire external_step: u1;
+  wire external_scl: u1;
+  wire sound_step: u1;
+  inst rom_24c02: serial_eeprom(X24C01 = 0, bytes[i] = eeprom[i]) clock eeprom_step;
+  inst rom_x24c01: serial_eeprom(X24C01 = 1, bytes[i] = eeprom[zext(i, 9) + 256]) clock external_step;
+  inst voices: nes_board_sound clock sound_step;
+
+  // The chip of a mapper number. A number that is not here has NROM's windows and no registers.
+  fn chip_of() -> u5 {
+    match mapper {
+      1 | 155 => { return MMC1; }
+      9 => { return MMC2; }
+      4 | 37 | 47 | 118 | 119 => { return MMC3; }
+      10 => { return MMC4; }
+      5 => { return MMC5; }
+      76 | 88 | 95 | 154 | 206 => { return NAMCO_118; }
+      19 => { return NAMCO_163; }
+      210 => { return NAMCO_340; }
+      75 => { return VRC1; }
+      21 | 22 | 23 | 25 => { return VRC4; }
+      73 => { return VRC3; }
+      24 | 26 => { return VRC6; }
+      85 => { return VRC7; }
+      16 | 153 | 157 | 159 => { return FCG; }
+      18 => { return SS88006; }
+      32 => { return G101; }
+      65 => { return H3001; }
+      33 => { return TC0190; }
+      48 => { return TC0690; }
+      80 | 207 => { return X1_005; }
+      82 => { return X1_017; }
+      67 => { return SUNSOFT_3; }
+      68 => { return SUNSOFT_4; }
+      69 => { return FME7; }
+      64 | 158 => { return RAMBO1; }
+      28 => { return ACTION53; }
+      132 | 173 => { return TXC; }
+      172 => { return JV001; }
+      150 | 243 => { return SACHEN; }
+      _ => { return LATCH; }
+    }
+  }
+
+  // ----- setting windows -----
+
+  // The window at $w000 shows 4 KiB bank b of the PRG ROM.
+  proc prg4(w: u4, b: u10) {
+    cpu_window[w] = cat(ROM, 2'b00, (b % prg_banks)[8:0]);
+  }
+
+  // The windows at $w000 and up show a bank of 8, 16 or 32 KiB. A bank whose bits are all 1 is the ROM's last.
+  proc prg8(w: u4, b: u8) {
+    prg4(w, zext(cat(b, 1'b0), 10));
+    prg4(w + 1, zext(cat(b, 1'b1), 10));
+  }
+  proc prg16(w: u4, b: u8) {
+    prg8(w, cat(b[6:0], 1'b0));
+    prg8(w + 2, cat(b[6:0], 1'b1));
+  }
+  proc prg32(b: u8) {
+    prg16(8, cat(b[6:0], 1'b0));
+    prg16(12, cat(b[6:0], 1'b1));
+  }
+
+  // $6000 to $7FFF shows 8 KiB page b of the PRG RAM (4 and up: the second chip), or nothing.
+  proc ram8(b: u3) {
+    cpu_window[6] = cat(RAM, 7'd0, b, 1'b0);
+    cpu_window[7] = cat(RAM, 7'd0, b, 1'b1);
+  }
+  proc no_ram() {
+    cpu_window[6] = cat(NOTHING, 11'd0);
+    cpu_window[7] = cat(NOTHING, 11'd0);
+  }
+
+  // The window at $0400 * w shows 1 KiB bank b of the CHR ROM, or of the CHR RAM on a board without CHR ROM.
+  proc chr1(w: u4, b: u12) {
+    ppu_window[w] = cat(chr_rom == 1 ? ROM : RAM, b % chr_banks);
+  }
+  proc chr2(w: u4, b: u11) {
+    chr1(w, cat(b, 1'b0));
+    chr1(w + 1, cat(b, 1'b1));
+  }
+  proc chr4(w: u4, b: u10) {
+    chr2(w, cat(b, 1'b0));
+    chr2(w + 2, cat(b, 1'b1));
+  }
+  proc chr8(b: u9) {
+    chr4(0, cat(b, 1'b0));
+    chr4(4, cat(b, 1'b1));
+  }
+
+  // The nametable at $2000 + $0400 * n, and its copy at $3000 + $0400 * n, shows bank b of `what`.
+  proc nametable(n: u2, what: u2, b: u12) {
+    ppu_window[cat(2'b10, n)] = cat(what, b);
+    ppu_window[cat(2'b11, n)] = cat(what, b);
+  }
+  proc pages(a: u1, b: u1, c: u1, d: u1) {
+    nametable(0, CIRAM, zext(a, 12));
+    nametable(1, CIRAM, zext(b, 12));
+    nametable(2, CIRAM, zext(c, 12));
+    nametable(3, CIRAM, zext(d, 12));
+  }
+  // 0 and 1: page 0 or 1 of CIRAM everywhere; 2: vertical mirroring; 3: horizontal mirroring.
+  proc set_nametables(m: u2) {
+    match m {
+      0 => { pages(0, 0, 0, 0); }
+      1 => { pages(1, 1, 1, 1); }
+      2 => { pages(0, 1, 0, 1); }
+      _ => { pages(0, 0, 1, 1); }
+    }
+  }
+  // The nametables as the header says that the board is wired.
+  proc wired_nametables() {
+    if wiring[1] == 1 {
+      pages(0, 1, 0, 1);
+      nametable(2, RAM, 32);
+      nametable(3, RAM, 33);
+    } else {
+      set_nametables(wiring[0] == 1 ? 2 : 3);
+    }
+  }
+  // Two bits that choose, from 0 up, vertical, horizontal, page 0, page 1 (or the last of them first).
+  fn vertical_first(m: u2) -> u2 {
+    return m ^ 2;
+  }
+  fn horizontal_first(m: u2) -> u2 {
+    return m[1] == 1 ? cat(1'b0, m[0]) : cat(1'b1, !m[0]);
+  }
+
+  // ----- boards of plain logic chips -----
+
+  // A write at addr reaches the board's latch.
+  fn latch_takes() -> u1 {
+    match mapper {
+      0 | 218 => { return 0; }
+      30 => { return addr[15:14] == 3 || (addr[15] == 1 && battery == 0); }
+      31 => { return addr[15:12] == 5; }
+      34 => { return nina_001() == 1 ? addr >= 0x7FFD && addr <= 0x7FFF : addr[15]; }
+      79 => { return addr[15:13] == 2 && addr[8] == 1; }
+      86 => { return addr[15:12] == 6; }
+      87 | 140 | 184 => { return addr[15:13] == 3; }
+      111 => { return addr[15:12] == 5 || addr[15:12] == 7; }
+      225 | 255 => { return addr[15] == 1 || addr[15:11] == 0x0B; }
+      _ => { return addr[15]; }
+    }
+  }
+
+  // Mapper 34 is two boards: BNROM, and AVE's NINA-001 with CHR ROM.
+  fn nina_001() -> u1 {
+    return submapper == 1 || (submapper == 0 && chr_rom == 1);
+  }
+
+  // CNROM with copy protection diodes (mapper 185): whether the value written lets the CHR ROM answer. A submapper
+  // of 4 to 7 gives the two bits that do; without one, the values are those that no known game writes to disable it.
+  fn chr_unlocked(v: u8) -> u1 {
+    return submapper >= 4 ? v[1:0] == submapper[1:0] : v[3:0] != 0 && v != 0x13;
+  }
+
+  proc write_latch() {
+    match mapper {
+      31 => { bank[cat(1'b0, addr[2:0])] = din; }
+      34 => { bank[cat(2'b00, nina_001() == 1 ? addr[1:0] : 2'd1)] = din; }
+      71 => { bank[addr[14] == 1 ? 4'd0 : (addr[13] == 0 ? 4'd1 : 4'd2)] = din; }
+      // Jaleco's JF-17 and JF-19 take a bank when its enabling bit rises.
+      72 | 92 => {
+        if din[7] == 1 && selected[7] == 0 {
+          bank[0] = din;
+        }
+        if din[6] == 1 && selected[6] == 0 {
+          bank[1] = din;
+        }
+        selected = din;
+      }
+      232 => { bank[zext(!addr[14], 4)] = din; }
+      // Four registers of four bits at $5800 that only hold what is written.
+      225 | 255 => {
+        if addr[15] == 0 {
+          bank[cat(2'b01, addr[1:0])] = din;
+          return;
+        }
+      }
+      _ => { bank[0] = din; }
+    }
+    latched_addr = addr;
+  }
+
+  proc map_latch() {
+    let v: u8 = bank[0];
+    let a: u16 = latched_addr;
+    prg32(0);
+    chr8(0);
+    wired_nametables();
+    match mapper {
+      // UxROM; UN1ROM; UNROM wired for a fixed first bank.
+      2 => { prg16(8, v); prg16(12, 0xFF); }
+      94 => { prg16(8, v >> 2); prg16(12, 0xFF); }
+      180 => { prg16(8, 0); prg16(12, v); }
+      // CNROM, and its copy-protected kind.
+      3 => { chr8(zext(v, 9)); }
+      185 => {
+        if chr_unlocked(v) == 0 {
+          for w: u4 in 0..8 {
+            ppu_window[w] = cat(NOTHING, 12'd0);
+          }
+        }
+      }
+      // AxROM.
+      7 => { prg32(zext(v[3:0], 8)); set_nametables(zext(v[4], 2)); }
+      // Color Dreams.
+      11 => { prg32(zext(v[1:0], 8)); chr8(zext(v[7:4], 9)); }
+      // CPROM: 16 KiB of CHR RAM.
+      13 => { chr4(4, zext(v[1:0], 10)); }
+      // UNROM 512, whose nametable wiring has a one-screen kind (bits 1..0 = 2) and a four-screen kind whose
+      // nametables are the end of the CHR RAM.
+      30 => {
+        prg16(8, zext(v[4:0], 8));
+        prg16(12, 0xFF);
+        chr8(zext(v[6:5], 9));
+        if wiring == 2 {
+          set_nametables(zext(v[7], 2));
+        }
+        if wiring == 3 {
+          for w: u4 in 8..15 {
+            chr1(w, zext(w, 12) + 16);
+          }
+          chr1(15, 31);
+        }
+      }
+      // INL's NSF board: eight windows of 4 KiB; the last starts at the ROM's last bank.
+      31 => {
+        for w: u4 in 0..8 {
+          prg4(w + 8, zext(bank[w], 10));
+        }
+      }
+      34 => {
+        prg32(bank[1]);
+        if nina_001() == 1 {
+          prg32(zext(bank[1][0], 8));
+          chr4(0, zext(bank[2][3:0], 10));
+          chr4(4, zext(bank[3][3:0], 10));
+        }
+      }
+      // GxROM.
+      66 => { prg32(zext(v[5:4], 8)); chr8(zext(v[1:0], 9)); }
+      // Bandai's 74161 boards.
+      70 => { prg16(8, zext(v[7:4], 8)); prg16(12, 0xFF); chr8(zext(v[3:0], 9)); }
+      152 => { prg16(8, zext(v[6:4], 8)); prg16(12, 0xFF); chr8(zext(v[3:0], 9)); set_nametables(zext(v[7], 2)); }
+      // Camerica's BF9093, with a one-screen kind (BF9097), and BF9096, whose outer bank has its bits swapped on one
+      // kind of board (submapper 1).
+      71 => {
+        prg16(8, zext(v[3:0], 8));
+        prg16(12, 0xFF);
+        if submapper == 1 {
+          set_nametables(zext(bank[1][4], 2));
+        }
+      }
+      232 => {
+        let outer: u2 = submapper == 1 ? cat(bank[1][3], bank[1][4]) : bank[1][4:3];
+        prg16(8, zext(cat(outer, v[1:0]), 8));
+        prg16(12, zext(cat(outer, 2'b11), 8));
+      }
+      // Jaleco's JF-17 and JF-19.
+      72 => { prg16(8, zext(v[3:0], 8)); prg16(12, 0xFF); chr8(zext(bank[1][3:0], 9)); }
+      92 => { prg16(8, 0); prg16(12, zext(v[3:0], 8)); chr8(zext(bank[1][3:0], 9)); }
+      // Irem's LROG017: three windows of CHR RAM, and four nametables of which the first two are CHR RAM too.
+      77 => {
+        prg32(zext(v[3:0], 8));
+        chr2(0, zext(v[7:4], 11));
+        for w: u4 in 2..8 {
+          ppu_window[w] = cat(RAM, zext(w, 12));
+        }
+        nametable(0, RAM, 0);
+        nametable(1, RAM, 1);
+        nametable(2, CIRAM, 0);
+        nametable(3, CIRAM, 1);
+      }
+      // Irem's IF-12 (submapper 3; an iNES header says it with its four-screen bit) and Jaleco's JF-16.
+      78 => {
+        prg16(8, zext(v[2:0], 8));
+        prg16(12, 0xFF);
+        chr8(zext(v[7:4], 9));
+        set_nametables(submapper == 3 || (submapper == 0 && wiring[1] == 1) ? cat(1'b1, !v[3]) : zext(v[3], 2));
+      }
+      // AVE's NINA-03 and NINA-06; Jaleco's JF-13, JF-05 to JF-10, JF-11 and JF-14.
+      79 => { prg32(zext(v[3], 8)); chr8(zext(v[2:0], 9)); }
+      86 => { prg32(zext(v[5:4], 8)); chr8(zext(cat(v[6], v[1:0]), 9)); }
+      87 => { chr8(zext(cat(v[0], v[1]), 9)); }
+      140 => { prg32(zext(v[5:4], 8)); chr8(zext(v[3:0], 9)); }
+      // Sunsoft-2, on its boards with CHR ROM and with CHR RAM; Sunsoft-1.
+      89 => { prg16(8, zext(v[6:4], 8)); prg16(12, 0xFF); chr8(zext(cat(v[7], v[2:0]), 9)); set_nametables(zext(v[3], 2)); }
+      93 => { prg16(8, zext(v[6:4], 8)); prg16(12, 0xFF); }
+      184 => { chr4(0, zext(v[2:0], 10)); chr4(4, zext(cat(1'b1, v[5:4]), 10)); }
+      // Bandai's Oeka Kids board: ppu_watcher sets the low two bits of the first CHR bank.
+      96 => { prg32(zext(v[1:0], 8)); chr4(0, zext(cat(v[2], irq_latch[1:0]), 10)); chr4(4, zext(cat(v[2], 2'b11), 10)); }
+      // Irem's TAM-S1: the fixed bank comes first.
+      97 => {
+        prg16(8, 0xFF);
+        prg16(12, zext(v[5:0], 8));
+        set_nametables(v[7:6] == 0 ? 0 : (v[7:6] == 3 ? 1 : (v[7:6] == 1 ? 3 : 2)));
+      }
+      // GTROM: 16 KiB of CHR RAM, and 16 KiB for two sets of eight nametables, those at $3000 apart.
+      111 => {
+        prg32(zext(v[3:0], 8));
+        for w: u4 in 0..8 {
+          ppu_window[w] = cat(RAM, zext(cat(v[4], w[2:0]), 12));
+          ppu_window[w + 8] = cat(RAM, zext(cat(1'b1, v[5], w[2:0]), 12));
+        }
+      }
+      // Sachen's SA-0037.
+      148 => { prg32(zext(v[3], 8)); chr8(zext(v[2:0], 9)); }
+      // Karaoke Studio: bit 4 0 is the ROM of the second cartridge, which is not here.
+      188 => {
+        prg16(12, 0xFF);
+        prg16(8, zext(v[3:0], 8));
+        if v[4] == 0 {
+          for w: u4 in 8..12 {
+            cpu_window[w] = cat(NOTHING, 11'd0);
+          }
+        }
+        set_nametables(v[5] == 0 ? 2 : 3);
+      }
+      // Magic Floor: the pattern tables are CIRAM too, whose A10 is the PPU's A10, A11, A12 or A13.
+      218 => {
+        for w: u5 in 0..16 {
+          let pin: u2 = wiring[1] == 1 ? cat(1'b1, wiring[0]) : cat(1'b0, !wiring[0]);
+          ppu_window[w[3:0]] = cat(CIRAM, 11'd0, (w[3:0] >> pin)[0]);
+        }
+      }
+      // Multicarts that latch the address.
+      225 | 255 => {
+        let b: u7 = cat(a[14], a[11:6]);
+        prg32(zext(b >> 1, 8));
+        if a[12] == 1 {
+          prg16(8, zext(b, 8));
+          prg16(12, zext(b, 8));
+        }
+        chr8(zext(cat(a[14], a[5:0]), 9));
+        set_nametables(a[13] == 0 ? 2 : 3);
+      }
+      228 => {
+        // Action 52: three ROM chips of 512 KiB, the third at chip select 3; 2 selects none.
+        let c: u2 = a[12:11] == 3 ? 2'd2 : a[12:11];
+        prg32(zext(cat(c, a[10:7]), 8));
+        if a[5] == 1 {
+          prg16(8, zext(cat(c, a[10:6]), 8));
+          prg16(12, zext(cat(c, a[10:6]), 8));
+        }
+        if a[12:11] == 2 {
+          for w: u5 in 8..16 {
+            cpu_window[w[3:0]] = cat(NOTHING, 11'd0);
+          }
+        }
+        chr8(zext(cat(a[3:0], v[1:0]), 9));
+        set_nametables(a[13] == 0 ? 2 : 3);
+      }
+      229 => {
+        prg32(zext(a[4:1], 8));
+        if a[4:1] != 0 {
+          prg16(8, zext(a[4:0], 8));
+          prg16(12, zext(a[4:0], 8));
+        }
+        chr8(zext(a[4:0], 9));
+        set_nametables(a[5] == 0 ? 2 : 3);
+      }
+      _ => {}
+    }
+  }
+
+  // ----- interrupt counters of processor cycles -----
+
+  // Konami's VRC4, VRC6 and VRC7: a counter of 8 bits, up, clocked every cycle (irq_mode bit 2 1) or every line: 341
+  // dots, three a cycle.
+  proc vrc_control(v: u8) {
+    irq_again = v[0];
+    irq_enable = v[1];
+    irq_mode = zext(v[2], 3);
+    if v[1] == 1 {
+      irq_count = irq_latch;
+      prescaler = 341;
+    }
+    irq_line = 0;
+  }
+  proc vrc_acknowledge() {
+    irq_enable = irq_again;
+    irq_line = 0;
+  }
+  proc vrc_count() {
+    var clocked: u1 = irq_mode[0];
+    if clocked == 0 {
+      if prescaler <= 3 {
+        prescaler = prescaler + 338;
+        clocked = 1;
+      } else {
+        prescaler = prescaler - 3;
+      }
+    }
+    if clocked == 1 {
+      if irq_count[7:0] == 0xFF {
+        irq_count = irq_latch;
+        irq_line = 1;
+      } else {
+        irq_count = irq_count + 1;
+      }
+    }
+  }
+
+  // The SS88006's counter: 16, 12, 8 or 4 bits of irq_count, down; past 0, an interrupt.
+  proc ss88006_count() {
+    let bits: u16 = irq_mode[2] == 1 ? 16'h000F : (irq_mode[1] == 1 ? 16'h00FF : (irq_mode[0] == 1 ? 16'h0FFF : 16'hFFFF));
+    if (irq_count & bits) == 0 {
+      irq_line = 1;
+    }
+    irq_count = (irq_count & ~bits) | ((irq_count - 1) & bits);
+  }
+
+  proc count_cycle() {
+    if irq_delay != 0 {
+      irq_delay = irq_delay - 1;
+      if irq_delay == 0 {
+        irq_line = 1;
+      }
+    }
+    if chip == RAMBO1 {
+      prescaler = zext((prescaler + 1)[1:0], 9);
+      if prescaler == 0 && irq_mode[0] == 1 {
+        irq_count = irq_count == 0 ? irq_latch : irq_count - 1;
+        if irq_count == 0 && irq_enable == 1 {
+          irq_delay = 1;
+        }
+      }
+      return;
+    }
+    if irq_enable == 0 {
+      return;
+    }
+    match chip {
+      VRC4 | VRC6 | VRC7 => { vrc_count(); }
+      // The VRC3: 16 bits, or the low 8 of them, up.
+      VRC3 => {
+        let bits: u16 = irq_mode[0] == 1 ? 16'h00FF : 16'hFFFF;
+        if (irq_count & bits) == bits {
+          irq_count = (irq_count & ~bits) | (irq_latch & bits);
+          irq_line = 1;
+          irq_enable = irq_again;
+        } else {
+          irq_count = irq_count + 1;
+        }
+      }
+      // Bandai's and the Sunsoft-3: 16 bits, down; past 0 it stops.
+      FCG | SUNSOFT_3 => {
+        if irq_count == 0 {
+          irq_line = 1;
+          irq_enable = 0;
+        }
+        irq_count = irq_count - 1;
+      }
+      // The FME-7's goes on, and has an enable of its own for the interrupt.
+      FME7 => {
+        if irq_count == 0 && irq_again == 1 {
+          irq_line = 1;
+        }
+        irq_count = irq_count - 1;
+      }
+      H3001 => {
+        if irq_count == 1 {
+          irq_line = 1;
+        }
+        if irq_count != 0 {
+          irq_count = irq_count - 1;
+        }
+      }
+      SS88006 => { ss88006_count(); }
+      // Namco's: 15 bits, up, until they are all 1.
+      NAMCO_163 => {
+        if irq_count == 0x7FFE {
+          irq_line = 1;
+        }
+        if irq_count != 0x7FFF {
+          irq_count = irq_count + 1;
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // ----- the chips -----
+
+  proc write_mmc1() {
+    if din[7] == 1 {
+      shift = 0;
+      shifted = 0;
+      mode = mode | 0x0C;
+    } else if wrote == 0 {
+      let v: u5 = cat(din[0], shift[4:1]);
+      if shifted == 4 {
+        if addr[14:13] == 0 {
+          mode = zext(v, 8);
+        } else {
+          bank[zext(addr[14:13], 4)] = zext(v, 8);
+        }
+        shift = 0;
+        shifted = 0;
+      } else {
+        shift = v;
+        shifted = shifted + 1;
+      }
+    }
+  }
+
+  // The MMC1: writes to $8000..$FFFF go to a 5-bit serial port, bit 0 first; the fifth write copies the five bits to
+  // the register that its address bits 14..13 select: control ($8000; here mode), CHR bank 0 ($A000), CHR bank 1
+  // ($C000) or PRG bank ($E000). A write with bit 7 set empties the serial port and sets PRG mode 3. A write in the
+  // processor cycle right after another write to $8000..$FFFF (the second write of a read-modify-write instruction) does
+  // not reach the serial port, but its bit 7 still empties it.
+  //   control: bits 1..0 nametables (as set_nametables), bits 3..2 PRG mode (0 and 1: 32 KiB at $8000, bank bit 0
+  //            ignored; 2: first bank at $8000, switched bank at $C000; 3: switched bank at $8000, last bank at
+  //            $C000), bit 4 CHR mode (0: 8 KiB at $0000, CHR bank 0 bit 0 ignored; 1: 4 KiB banks at $0000 and $1000).
+  //            It powers on in PRG mode 3.
+  //   PRG bank: bits 3..0 the 16 KiB bank; bit 4 1: PRG RAM disabled, but not on the MMC1A (mapper 155).
+  // CHR bank bit 4 is the MMC1's CHR A16 output; SUROM and SXROM wire it to PRG A18, which selects the 256 KiB half of a
+  // 512 KiB PRG ROM (a smaller ROM has no A18). Boards with more than 8 KiB of PRG RAM wire the CHR bank's bits to
+  // it: SXROM bits 3..2 to a chip of 32 KiB; SOROM bit 3, or SZROM, which has a CHR ROM, bit 4, to the choice of its two
+  // chips, here the one with the battery at 0 (NES 2.0 headers only say which boards these are).
+  // The CHR bank is that of the half of the pattern tables that the PPU's A12 selects; this description takes the
+  // first half's for what is not a CHR bank.
+  proc map_mmc1() {
+    let low: u8 = bank[1];
+    let half: u1 = low[4];
+    match mode[3:2] {
+      2 => { prg16(8, zext(cat(half, 4'h0), 8)); prg16(12, zext(cat(half, bank[3][3:0]), 8)); }
+      3 => { prg16(8, zext(cat(half, bank[3][3:0]), 8)); prg16(12, zext(cat(half, 4'hF), 8)); }
+      _ => { prg32(zext(cat(half, bank[3][3:1]), 8)); }
+    }
+    if mode[4] == 0 {
+      chr8(zext(low[4:1], 9));
+    } else {
+      chr4(0, zext(low[4:0], 10));
+      chr4(4, zext(bank[2][4:0], 10));
+    }
+    set_nametables(mode[1:0]);
+    ram8(chr_rom == 1 ? cat(low[4] & (chr_banks <= 64), 2'b00) : cat(low[3], low[3:2]));
+    if bank[3][4] == 1 && mapper == 1 {
+      no_ram();
+    }
+  }
+
+  // The MMC3's registers, which others have too: $8000 even: bits 2..0 the bank register that $8001 writes, bit 6 PRG
+  // mode, bit 7 the pattern tables' halves swapped.
+  //   CHR (1 KiB units): R0 and R1 are 2 KiB banks (bit 0 ignored) at $0000 and $0800, R2..R5 1 KiB banks at $1000,
+  //               $1400, $1800 and $1C00; swapped, at $1000 and $1800, and from $0000 on.
+  //   PRG (8 KiB units): $8000 R6 (mode 0) or the second-last bank (mode 1), $A000 R7, $C000 the other of R6 and the
+  //               second-last bank, $E000 the last bank; R6 and R7 ignore bits 7..6.
+  //   $A000 even: bit 0 1: horizontal mirroring, 0: vertical. $A001 odd: bit 7 1: PRG RAM enabled, bit 6 1: PRG RAM
+  //               writes denied (it starts enabled and writable).
+  //   $C000 even: IRQ latch; $C001 odd: clears the counter, which is reloaded at the next clock.
+  //   $E000 even: IRQ disable and acknowledge; $E001 odd: IRQ enable.
+  // ppu_watcher has the counter.
+  proc write_mmc3() {
+    match cat(addr[14:13], addr[0]) {
+      0 => {
+        selected = din;
+        // The MMC6's RAM enable: 0 takes its reads and writes away.
+        if mmc6() == 1 && din[5] == 0 {
+          mode = 0;
+        }
+      }
+      1 => { bank[zext(selected[2:0], 4)] = din; }
+      2 => { nametables = cat(1'b1, din[0]); }
+      3 => {
+        if mmc6() == 0 || selected[5] == 1 {
+          mode = din;
+        }
+      }
+      4 => { irq_latch = zext(din, 16); }
+      5 => {
+        irq_count = 0;
+      }
+      6 => {
+        irq_enable = 0;
+        irq_line = 0;
+      }
+      _ => { irq_enable = 1; }
+    }
+  }
+  fn mmc6() -> u1 {
+    return mapper == 4 && submapper == 1;
+  }
+
+  // The CHR bank that shows at $0400 * k, k 0 to 7, of the registers of an MMC3 or RAMBO-1.
+  fn mmc3_chr(k: u3) -> u8 {
+    let a: u3 = k ^ cat(selected[7], 2'b00);
+    if a[2] == 1 {
+      return bank[zext(a[1:0], 4) + 2];
+    }
+    let r: u8 = bank[zext(a[1], 4)];
+    if chip == RAMBO1 && selected[5] == 1 {
+      return a[0] == 0 ? r : bank[cat(3'b100, a[1])];
+    }
+    return cat(r[7:1], a[0]);
+  }
+
+  proc map_mmc3() {
+    let outer: u8 = bank[8];
+    var masks: u8 = 0x3F; // the bits of a PRG bank that the MMC3's registers give
+    var above: u8 = 0;
+    var chr_mask: u12 = 0xFF;
+    var chr_above: u12 = 0;
+    // Two boards with three games, or two, choose among parts of the ROMs with a latch at $6000.
+    if mapper == 47 {
+      masks = 0x0F;
+      above = cat(3'd0, outer[0], 4'd0);
+      chr_mask = 0x7F;
+      chr_above = zext(cat(outer[0], 7'd0), 12);
+    }
+    if mapper == 37 {
+      masks = outer[2] == 1 ? 0x0F : 0x07;
+      above = cat(3'd0, outer[2], outer[1:0] == 3, 3'd0);
+      chr_mask = 0x7F;
+      chr_above = zext(cat(outer[2], 7'd0), 12);
+    }
+    let switched: u8 = (bank[6] & masks) | above;
+    let second_last: u8 = (0xFE & masks) | above;
+    prg8(8, selected[6] == 0 ? switched : second_last);
+    prg8(10, (bank[7] & masks) | above);
+    prg8(12, selected[6] == 0 ? second_last : switched);
+    prg8(14, masks | above);
+    for k: u4 in 0..8 {
+      let b: u8 = mmc3_chr(k[2:0]);
+      chr1(k, (zext(b, 12) & chr_mask) | chr_above);
+      // TQROM has a CHR RAM beside its CHR ROM.
+      if mapper == 119 && b[6] == 1 {
+        ppu_window[k] = cat(RAM, 9'd0, b[2:0]);
+      }
+      // TKSROM and TLSROM wire the CHR banks' bit 7 to CIRAM.
+      if mapper == 118 && k < 4 {
+        nametable(k[1:0], CIRAM, zext(b[7], 12));
+      }
+    }
+    if mapper != 118 {
+      if wiring[1] == 1 {
+        wired_nametables(); // TVROM and TR1ROM
+      } else {
+        set_nametables(nametables);
+      }
+    }
+    if mapper == 37 || mapper == 47 {
+      no_ram();
+    } else if mmc6() == 1 {
+      // 1 KiB at $7000, and again to $7FFF: bits 5 and 4 let the first half of it be read and written, 7 and 6 the second.
+      cpu_window[6] = cat(NOTHING, 11'd0);
+      let first: u32 = 0x33330000;
+      let second: u32 = 0xCCCC0000;
+      ram_reads = (mode[5] == 1 ? first : 0) | (mode[7] == 1 ? second : 0);
+      ram_writes = (mode[5:4] == 3 ? first : 0) | (mode[7:6] == 3 ? second : 0);
+    } else {
+      ram_reads = mode[7] == 1 ? 0xFFFFFFFF : 0;
+      ram_writes = mode[7:6] == 2 ? 0xFFFFFFFF : 0;
+    }
+  }
+
+  // The MMC2 and MMC4: $A000 the PRG bank (8 KiB at $8000 with the last three fixed; the MMC4, 16 KiB with the last
+  // fixed), $B000 and $C000 the 4 KiB CHR banks of the first pattern table while its latch is $FD or $FE, $D000 and $E000
+  // those of the second, $F000 bit 0 1: horizontal mirroring. ppu_watcher has the latches, in irq_latch bits 1..0.
+  proc map_mmc2() {
+    if chip == MMC2 {
+      prg32(0xFF);
+      prg8(8, zext(bank[2][3:0], 8));
+    } else {
+      prg16(8, zext(bank[2][3:0], 8));
+      prg16(12, 0xFF);
+    }
+    chr4(0, zext(bank[zext(irq_latch[0], 4) + 3][4:0], 10));
+    chr4(4, zext(bank[zext(irq_latch[1], 4) + 5][4:0], 10));
+    set_nametables(cat(1'b1, bank[7][0]));
+  }
+
+  // Namco's 108 family (the 118 among them), which the MMC3 follows: the bank registers alone. On some boards the
+  // PPU's A12 is the CHR ROM's A16 (mappers 88 and 154), the CHR banks are all 2 KiB (76), the nametables are chosen by
+  // bit 5 of the first two banks (95) or by bit 6 of any write (154).
+  proc map_namco_118() {
+    prg8(8, zext(bank[6][3:0], 8));
+    prg8(10, zext(bank[7][3:0], 8));
+    prg16(12, 0xFF);
+    let high: u12 = mapper == 88 || mapper == 154 ? 0x40 : 0;
+    for k: u4 in 0..4 {
+      if mapper == 76 {
+        chr2(k << 1, zext(bank[k + 2][5:0], 11));
+      } else {
+        chr1(k, zext(cat(bank[k >> 1][5:1], k[0]), 12));
+        chr1(k + 4, zext(bank[k + 2][5:0], 12) | high);
+      }
+    }
+    if mapper == 95 {
+      pages(bank[0][5], bank[0][5], bank[1][5], bank[1][5]);
+    } else if mapper == 154 {
+      set_nametables(zext(mode[6], 2));
+    } else {
+      wired_nametables();
+    }
+  }
+
+  // Namco's 163: $8000 to $DFFF, each $0800, the 1 KiB CHR banks of the eight pattern windows and the four nametables, of
+  // which banks $E0 up are CIRAM (in the pattern windows while $E800 bits 6 and 7 let the first and second half);
+  // $E000, $E800 and $F000 bits 5..0 the 8 KiB PRG banks; $E000 bit 6 1: no sound; $F800 the sound RAM's address
+  // (voices), and which 2 KiB of the PRG RAM are written (bits 7..4 = 4 and bit k 0); $4800 the sound RAM; $5000 and
+  // $5800 the interrupt counter and, bit 7, its enable.
+  proc write_namco_163() {
+    match addr[15:11] {
+      0x0A => {
+        irq_count[7:0] = din;
+        irq_line = 0;
+      }
+      0x0B => {
+        irq_count[14:8] = din[6:0];
+        irq_enable = din[7];
+        irq_line = 0;
+      }
+      0x1C => { mode[7:4] = din[7:4]; bank[12] = din; }
+      0x1D => { mode[3:0] = din[7:4]; bank[13] = din; }
+      0x1E => { bank[14] = din; }
+      0x1F => { bank[15] = din; }
+      _ => {
+        if addr[15] == 1 {
+          bank[addr[14:11]] = din;
+        }
+      }
+    }
+  }
+  proc map_namco_163() {
+    prg8(8, zext(bank[12][5:0], 8));
+    prg8(10, zext(bank[13][5:0], 8));
+    prg8(12, zext(bank[14][5:0], 8));
+    prg8(14, 0xFF);
+    for k: u5 in 0..12 {
+      let b: u8 = bank[k[3:0]];
+      if b >= 0xE0 && (k[3] == 1 || (k[2] == 0 ? mode[2] : mode[3]) == 0) {
+        ppu_window[k[3:0]] = cat(CIRAM, zext(b[0], 12));
+      } else {
+        chr1(k[3:0], zext(b, 12));
+      }
+    }
+    for n: u4 in 12..15 {
+      ppu_window[n] = ppu_window[n - 4];
+    }
+    ppu_window[15] = ppu_window[11];
+    var allowed: u32 = 0;
+    for k: u3 in 0..4 {
+      if bank[15][7:4] == 4 && ((bank[15] >> k) & 1) == 0 {
+        allowed = allowed | (32'h000000FF << cat(k, 3'd0));
+      }
+    }
+    ram_writes = allowed;
+  }
+
+  // Namco's 175 (submapper 1; mirroring wired) and 340: the 163's banks without its other parts; $C000 bit 0 1: PRG RAM.
+  proc map_namco_340() {
+    prg8(8, zext(bank[12][5:0], 8));
+    prg8(10, zext(bank[13][5:0], 8));
+    prg8(12, zext(bank[14][5:0], 8));
+    prg8(14, 0xFF);
+    for k: u4 in 0..8 {
+      chr1(k, zext(bank[k], 12));
+    }
+    if submapper == 1 {
+      wired_nametables();
+    } else {
+      set_nametables(bank[12][7:6] == 0 ? 0 : (bank[12][7:6] == 2 ? 1 : (bank[12][7:6] == 1 ? 2 : 3)));
+    }
+    if bank[8][0] == 1 {
+      ram8(0);
+    } else {
+      no_ram();
+    }
+  }
+
+  // Writes four bits of a bank register that takes two writes: the low four, or the high.
+  proc write_nibble(k: u4, high: u1) {
+    if high == 1 {
+      bank[k][7:4] = din[3:0];
+    } else {
+      bank[k][3:0] = din[3:0];
+    }
+  }
+
+  // Konami's VRC2, VRC4 and VRC6 tell four registers in each $1000 by two address lines, which the boards wire
+  // differently. A header that does not say which gives both of the lines that a mapper number stands for.
+  fn vrc_register() -> u2 {
+    let a: u8 = addr[7:0];
+    match mapper {
+      21 => {
+        let one: u2 = submapper == 2 ? 2'd0 : a[2:1];
+        return one | (submapper == 1 ? 2'd0 : a[7:6]);
+      }
+      22 | 26 => { return cat(a[0], a[1]); }
+      23 => { return (submapper == 2 ? 2'd0 : a[1:0]) | (submapper == 1 || submapper == 3 ? 2'd0 : a[3:2]); }
+      25 => { return (submapper == 2 ? 2'd0 : cat(a[0], a[1])) | (submapper == 1 || submapper == 3 ? 2'd0 : cat(a[2], a[3])); }
+      _ => { return a[1:0]; }
+    }
+  }
+  fn vrc2() -> u1 {
+    return mapper == 22 || submapper == 3;
+  }
+
+  // The VRC2 and VRC4: $8000 and $A000 the 8 KiB PRG banks, $9000 the nametables, the VRC4's $9002 bit 1 1: the banks at
+  // $8000 and $C000 swapped, $B000 to $E003 the low and high four bits of the eight 1 KiB CHR banks (the VRC4's high
+  // five), the VRC4's $F000 to $F003 its interrupt counter's.
+  proc write_vrc4() {
+    let r: u2 = vrc_register();
+    match addr[15:12] {
+      8 => { bank[8] = din; }
+      9 => {
+        if vrc2() == 1 {
+          nametables = cat(1'b1, din[0]);
+        } else if r[1] == 0 {
+          nametables = vertical_first(din[1:0]);
+        } else {
+          mode = din;
+        }
+      }
+      10 => { bank[9] = din; }
+      11 | 12 | 13 | 14 => {
+        let k: u3 = cat((addr[13:12] + 1), r[1]);
+        write_nibble(zext(k, 4), r[0]);
+        if r[0] == 1 && vrc2() == 0 {
+          latched_addr[7:0] = (latched_addr[7:0] & ~(8'd1 << k)) | (zext(din[4], 8) << k);
+        }
+      }
+      15 => {
+        if vrc2() == 0 {
+          match r {
+            0 => { irq_latch[3:0] = din[3:0]; }
+            1 => { irq_latch[7:4] = din[3:0]; }
+            2 => { vrc_control(din); }
+            _ => { vrc_acknowledge(); }
+          }
+        }
+      }
+      _ => {
+        if addr[15:12] == 6 && vrc2() == 1 {
+          selected = din;
+        }
+      }
+    }
+  }
+  proc map_vrc4() {
+    prg32(0xFF);
+    prg8(mode[1] == 1 ? 12 : 8, zext(bank[8][4:0], 8));
+    if mode[1] == 1 {
+      prg8(8, 0xFE);
+    }
+    prg8(10, zext(bank[9][4:0], 8));
+    for k: u4 in 0..8 {
+      let b: u12 = cat(3'd0, (latched_addr >> k)[0], bank[k]);
+      chr1(k, mapper == 22 ? b >> 1 : b);
+    }
+    set_nametables(nametables);
+    if ram_absent == 1 {
+      no_ram();
+    }
+  }
+
+  // The VRC1: three 8 KiB PRG banks, two 4 KiB CHR banks whose bit 4 is with the nametables' bit in $9000.
+  proc write_vrc1() {
+    match addr[15:12] {
+      8 => { bank[0] = din; }
+      9 => { mode = din; }
+      10 => { bank[1] = din; }
+      12 => { bank[2] = din; }
+      14 => { bank[3] = din; }
+      15 => { bank[4] = din; }
+      _ => {}
+    }
+  }
+  proc map_vrc1() {
+    prg32(0xFF);
+    prg8(8, zext(bank[0][3:0], 8));
+    prg8(10, zext(bank[1][3:0], 8));
+    prg8(12, zext(bank[2][3:0], 8));
+    chr4(0, zext(cat(mode[1], bank[3][3:0]), 10));
+    chr4(4, zext(cat(mode[2], bank[4][3:0]), 10));
+    if wiring[1] == 1 {
+      wired_nametables();
+    } else {
+      set_nametables(cat(1'b1, mode[0]));
+    }
+  }
+
+  // The VRC3: the interrupt counter's latch in four parts, its control and acknowledgement, and a 16 KiB PRG bank.
+  proc write_vrc3() {
+    match addr[15:12] {
+      8 => { irq_latch[3:0] = din[3:0]; }
+      9 => { irq_latch[7:4] = din[3:0]; }
+      10 => { irq_latch[11:8] = din[3:0]; }
+      11 => { irq_latch[15:12] = din[3:0]; }
+      12 => { vrc_control(din); }
+      13 => { vrc_acknowledge(); }
+      15 => { bank[0] = din; }
+      _ => {}
+    }
+  }
+
+  // The VRC6: $8000 the 16 KiB PRG bank, $C000 the 8 KiB one, $D000 to $E003 the CHR banks, $B003 the nametables, $F000
+  // to $F002 the interrupt counter's, $9000 to $B002 its voices.
+  proc write_vrc6() {
+    let r: u2 = vrc_register();
+    match addr[15:12] {
+      8 => { bank[8] = din; }
+      11 => {
+        if r == 3 {
+          nametables = vertical_first(din[3:2]);
+        }
+      }
+      12 => { bank[9] = din; }
+      13 => { bank[cat(2'b00, r)] = din; }
+      14 => { bank[cat(2'b01, r)] = din; }
+      15 => {
+        match r {
+          0 => { irq_latch = zext(din, 16); }
+          1 => { vrc_control(din); }
+          2 => { vrc_acknowledge(); }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // The VRC7: three PRG banks, the CHR banks, $E000 bit 7 1: PRG RAM, bits 1..0 the nametables; the interrupt counter.
+  // The second register of each $1000 is told by A4 or A3. Its voices are not described: it is silent.
+  proc write_vrc7() {
+    let r: u1 = (addr[4] & (submapper != 1)) | (addr[3] & (submapper != 2));
+    if addr[5] == 1 {
+      return;
+    }
+    match addr[15:12] {
+      8 => { bank[cat(3'b100, r)] = din; }
+      9 => {
+        if r == 0 {
+          bank[10] = din;
+        }
+      }
+      10 | 11 | 12 | 13 => { bank[cat(1'b0, (addr[13:12] + 2), r)] = din; }
+      14 => {
+        if r == 0 {
+          mode = din;
+        } else {
+          irq_latch = zext(din, 16);
+        }
+      }
+      15 => {
+        if r == 0 {
+          vrc_control(din);
+        } else {
+          vrc_acknowledge();
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // Three switched 8 KiB PRG banks from bank register k on, and the last.
+  proc map_three_prg(k: u4) {
+    prg8(8, bank[k]);
+    prg8(10, bank[k + 1]);
+    prg8(12, bank[k + 2]);
+    prg8(14, 0xFF);
+  }
+  proc map_eight_chr() {
+    for k: u4 in 0..8 {
+      chr1(k, zext(bank[k], 12));
+    }
+  }
+
+  // Bandai's FCG (registers at $6000, whose counter takes its value from $B and $C at once) and LZ93D50 (at $8000, whose
+  // counter takes it when $A is written; $D the EEPROM's lines, or the PRG RAM's enable on mapper 153). A header of
+  // mapper 16 that does not say which gives a board with both.
+  fn fcg_takes() -> u1 {
+    return addr[15] == 1 ? mapper != 16 || submapper != 4 : addr[15:13] == 3 && mapper == 16 && submapper != 5;
+  }
+  proc write_fcg() {
+    let r: u4 = addr[3:0];
+    match r {
+      8 => { bank[8] = din; }
+      9 => { nametables = vertical_first(din[1:0]); }
+      10 => {
+        irq_enable = din[0];
+        irq_line = 0;
+        if addr[15] == 1 {
+          irq_count = irq_latch;
+        }
+      }
+      11 => {
+        irq_latch[7:0] = din;
+        if addr[15] == 0 {
+          irq_count[7:0] = din;
+        }
+      }
+      12 => {
+        irq_latch[15:8] = din;
+        if addr[15] == 0 {
+          irq_count[15:8] = din;
+        }
+      }
+      13 => { mode = din; }
+      _ => {
+        if r < 8 {
+          bank[r] = din;
+        }
+      }
+    }
+  }
+  proc map_fcg() {
+    // Mapper 153 has no CHR ROM: the CHR banks' bit 0 is the PRG ROM's A18.
+    let outer: u8 = mapper == 153 ? cat(3'd0, bank[0][0] | bank[1][0] | bank[2][0] | bank[3][0], 4'd0) : 0;
+    prg16(8, zext(bank[8][3:0], 8) | outer);
+    prg16(12, 0x0F | outer);
+    if chr_rom == 1 {
+      map_eight_chr();
+    } else {
+      chr8(0);
+    }
+    set_nametables(nametables);
+    if mapper == 153 && mode[5] == 1 {
+      ram8(0);
+    } else {
+      no_ram();
+    }
+  }
+
+  // Jaleco's SS88006: every bank in two writes of four bits, PRG from $8000, CHR from $A000; $E000 to $E003 the
+  // interrupt counter's 16 bits, $F000 loads it, $F001 its enable and width, $F002 the nametables.
+  proc write_ss88006() {
+    let r: u2 = addr[1:0];
+    match addr[15:12] {
+      8 => { write_nibble(cat(3'b100, r[1]), r[0]); }
+      9 => {
+        if r[1] == 0 {
+          write_nibble(10, r[0]);
+        }
+      }
+      10 | 11 | 12 | 13 => { write_nibble(cat(1'b0, (addr[13:12] + 2), r[1]), r[0]); }
+      14 => {
+        match r {
+          0 => { irq_latch[3:0] = din[3:0]; }
+          1 => { irq_latch[7:4] = din[3:0]; }
+          2 => { irq_latch[11:8] = din[3:0]; }
+          _ => { irq_latch[15:12] = din[3:0]; }
+        }
+      }
+      15 => {
+        match r {
+          0 => {
+            irq_count = irq_latch;
+            irq_line = 0;
+          }
+          1 => {
+            irq_enable = din[0];
+            irq_mode = din[3:1];
+            irq_line = 0;
+          }
+          2 => { nametables = horizontal_first(din[1:0]); }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // Irem's G101 and H3001: $8000 and $A000 the PRG banks, $B000 to $B007 the CHR banks; the G101's $9000 bit 1, and the
+  // H3001's bit 7, 1: the banks at $8000 and $C000 swapped; the nametables in the G101's $9000 bit 0 (page 0 alone on
+  // submapper 1) and the H3001's $9001; the H3001's counter in $9003 to $9006.
+  proc write_irem() {
+    match addr[15:12] {
+      8 => { bank[8] = din; }
+      9 => {
+        if chip == G101 {
+          mode = din;
+        } else {
+          match addr[2:0] {
+            0 => { mode = cat(6'd0, din[7], 1'b0); }
+            1 => { nametables = din[7:6] == 0 ? 2 : (din[7:6] == 2 ? 3 : 0); }
+            3 => {
+              irq_enable = din[7];
+              irq_line = 0;
+            }
+            4 => {
+              irq_count = irq_latch;
+              irq_line = 0;
+            }
+            5 => { irq_latch[15:8] = din; }
+            6 => { irq_latch[7:0] = din; }
+            _ => {}
+          }
+        }
+      }
+      10 => { bank[9] = din; }
+      11 => { bank[cat(1'b0, addr[2:0])] = din; }
+      _ => {}
+    }
+  }
+  proc map_irem() {
+    let swapped: u1 = mode[1] == 1 && !(chip == G101 && submapper == 1);
+    prg32(0xFF);
+    if swapped == 1 {
+      prg8(8, 0xFE);
+    }
+    prg8(swapped == 1 ? 12 : 8, bank[8]);
+    prg8(10, bank[9]);
+    map_eight_chr();
+    set_nametables(chip == H3001 ? nametables : (submapper == 1 ? 0 : cat(1'b1, mode[0])));
+  }
+
+  // Taito's TC0190, and TC0690, which moves the nametables' bit to $E000 and adds the MMC3's counter, whose latch it takes
+  // inverted and whose interrupt it gives a few cycles later.
+  proc write_tc0190() {
+    match cat(chip == TC0690 ? addr[14] : 1'b0, addr[13], addr[1:0]) {
+      0 => {
+        bank[6] = din;
+        if chip == TC0190 {
+          nametables = cat(1'b1, din[6]);
+        }
+      }
+      1 => { bank[7] = din; }
+      2 | 3 => { bank[cat(3'd0, addr[0])] = din; }
+      4 | 5 | 6 | 7 => { bank[zext(addr[1:0], 4) + 2] = din; }
+      8 => { irq_latch = zext(~din, 16); }
+      9 => { irq_count = 0; }
+      10 => { irq_enable = 1; }
+      11 => {
+        irq_enable = 0;
+        irq_line = 0;
+      }
+      12 => { nametables = cat(1'b1, din[6]); }
+      _ => {}
+    }
+  }
+
+  // Two CHR banks of 2 KiB from register 0 on and four of 1 KiB from register 2 on, the two halves swapped if `swap`.
+  proc map_six_chr(swap: u1) {
+    let first: u4 = cat(1'b0, swap, 2'b00);
+    chr2(first, zext(bank[0], 11));
+    chr2(first + 2, zext(bank[1], 11));
+    for k: u4 in 0..4 {
+      chr1((k + 4) ^ first, zext(bank[k + 2], 12));
+    }
+  }
+
+  // Taito's X1-005: $7EF0 to $7EFF its registers, 128 bytes of RAM at $7F00 while $7EF8 is $A3.
+  proc write_x1_005() {
+    if addr[15:4] == 0x7EF {
+      match addr[3:0] {
+        0 | 1 => {
+          bank[cat(3'd0, addr[0])] = zext(cat(din[7] & (mapper == 80), din[6:1]), 8);
+          bank[cat(3'b101, addr[0])] = din;
+        }
+        2 | 3 | 4 | 5 => { bank[addr[3:0]] = din; }
+        6 | 7 => { nametables = cat(1'b1, !din[0]); }
+        8 | 9 => { mode = din; }
+        10 | 11 => { bank[6] = din; }
+        12 | 13 => { bank[7] = din; }
+        _ => { bank[8] = din; }
+      }
+    }
+  }
+  proc map_x1_005() {
+    map_three_prg(6);
+    map_six_chr(0);
+    if mapper == 207 {
+      pages(bank[10][7], bank[10][7], bank[11][7], bank[11][7]);
+    } else {
+      set_nametables(nametables);
+    }
+    cpu_window[6] = cat(NOTHING, 11'd0);
+    ram_reads = mode == 0xA3 ? 0x80000000 : 0;
+    ram_writes = ram_reads;
+  }
+
+  // Taito's X1-017: $7EF0 to $7EFC its registers, 5 KiB of RAM at $6000 in parts of 2, 2 and 1 KiB, each with its key.
+  proc write_x1_017() {
+    if addr[15:4] == 0x7EF {
+      match addr[3:0] {
+        0 | 1 => { bank[cat(3'd0, addr[0])] = din >> 1; }
+        2 | 3 | 4 | 5 => { bank[addr[3:0]] = din; }
+        6 => { mode = din; }
+        7 => { ram_reads[7:0] = din == 0xCA ? 0xFF : 0; }
+        8 => { ram_reads[15:8] = din == 0x69 ? 0xFF : 0; }
+        9 => { ram_reads[19:16] = din == 0x84 ? 0xF : 0; }
+        10 | 11 | 12 => { bank[addr[3:0] - 4] = din >> 2; }
+        _ => {}
+      }
+      ram_writes = ram_reads;
+    }
+  }
+
+  // Sunsoft-3: $8800 to $B800 the 2 KiB CHR banks, $C800 the interrupt counter, high byte then low, $D800 bit 4 its
+  // enable, $E800 the nametables, $F800 the 16 KiB PRG bank; a write to $8000 ends the interrupt.
+  proc write_sunsoft_3() {
+    if addr[15] == 1 && addr[11] == 0 {
+      irq_line = 0;
+      return;
+    }
+    match addr[15:12] {
+      8 | 9 | 10 | 11 => { bank[cat(2'd0, addr[13:12])] = din; }
+      12 => {
+        if irq_mode[0] == 0 {
+          irq_count[15:8] = din;
+        } else {
+          irq_count[7:0] = din;
+        }
+        irq_mode = irq_mode ^ 1;
+      }
+      13 => {
+        irq_enable = din[4];
+        irq_mode = 0;
+      }
+      14 => { nametables = vertical_first(din[1:0]); }
+      15 => { bank[4] = din; }
+      _ => {}
+    }
+  }
+
+  // Sunsoft-4: $8000 to $B000 the 2 KiB CHR banks, $C000 and $D000 the two 1 KiB banks of the CHR ROM's last 128 KiB
+  // that take CIRAM's place while $E000 bit 4 is 1, $E000 bits 1..0 the nametables, $F000 the 16 KiB PRG bank and,
+  // bit 4, the PRG RAM's enable.
+  proc map_sunsoft_4() {
+    prg16(8, zext(bank[7][2:0], 8));
+    prg16(12, 0xFF);
+    let m: u2 = vertical_first(bank[6][1:0]);
+    set_nametables(m);
+    if bank[6][4] == 1 {
+      for n: u3 in 0..4 {
+        let page: u1 = m[1] == 0 ? m[0] : (m[0] == 0 ? n[0] : n[1]);
+        chr1(zext(n, 4) + 8, zext(bank[cat(3'b010, page)] | 0x80, 12));
+        ppu_window[zext(n, 4) + 12] = ppu_window[zext(n, 4) + 8];
+      }
+    }
+    if bank[7][4] == 1 {
+      ram8(0);
+    } else {
+      no_ram();
+    }
+  }
+
+  // Sunsoft's FME-7 (and 5A, and 5B with its voices): $8000 the register that $A000 writes: 0 to 7 the CHR banks, 8 the
+  // bank at $6000 (bit 6 1: PRG RAM, if bit 7 is 1, else nothing), 9 to 11 the PRG banks, 12 the nametables, 13 the
+  // interrupt's enable (bit 7) and its counter's (bit 0), 14 and 15 the counter.
+  proc write_fme7() {
+    if addr[15:13] == 4 {
+      selected = din;
+    }
+    if addr[15:13] == 5 {
+      match selected[3:0] {
+        12 => { nametables = vertical_first(din[1:0]); }
+        13 => {
+          irq_enable = din[0];
+          irq_again = din[7];
+          irq_line = 0;
+        }
+        14 => { irq_count[7:0] = din; }
+        15 => { irq_count[15:8] = din; }
+        _ => { bank[selected[3:0]] = din; }
+      }
+    }
+  }
+  proc map_fme7() {
+    prg8(8, zext(bank[9][5:0], 8));
+    prg8(10, zext(bank[10][5:0], 8));
+    prg8(12, zext(bank[11][5:0], 8));
+    prg8(14, 0xFF);
+    map_eight_chr();
+    set_nametables(nametables);
+    match bank[8][7:6] {
+      3 => { ram8(0); }
+      1 => { no_ram(); }
+      _ => { prg8(6, zext(bank[8][5:0], 8)); }
+    }
+  }
+
+  // Tengen's RAMBO-1: the MMC3's registers with a third PRG bank (15), two more CHR banks (8 and 9) that split the
+  // 2 KiB ones while bit 5 of $8000 is 1, and $C001 bit 0 1: the counter counts every four processor cycles. On
+  // mapper 158 the CHR banks' bit 7 is CIRAM's page.
+  proc write_rambo1() {
+    match cat(addr[14:13], addr[0]) {
+      0 => { selected = din; }
+      1 => { bank[selected[3:0]] = din; }
+      2 => { nametables = cat(1'b1, din[0]); }
+      4 => { irq_latch = zext(din, 16); }
+      5 => {
+        irq_count = 0;
+        prescaler = 0;
+        irq_mode = zext(din[0], 3);
+        watch = din[0] == 1 ? 0 : 1;
+      }
+      6 => {
+        irq_enable = 0;
+        irq_line = 0;
+      }
+      7 => { irq_enable = 1; }
+      _ => {}
+    }
+  }
+  proc map_rambo1() {
+    prg8(8, bank[selected[6] == 0 ? 4'd6 : 4'd15]);
+    prg8(10, bank[7]);
+    prg8(12, bank[selected[6] == 0 ? 4'd15 : 4'd6]);
+    prg8(14, 0xFF);
+    for k: u4 in 0..8 {
+      let b: u8 = mmc3_chr(k[2:0]);
+      chr1(k, zext(b, 12));
+      if mapper == 158 && k < 4 {
+        nametable(k[1:0], CIRAM, zext(b[7], 12));
+      }
+    }
+    if mapper == 64 {
+      set_nametables(nametables);
+    }
+  }
+
+  // Action 53: $5000 the register that $8000 writes: 0 the CHR bank, 1 the inner PRG bank, $80 the mode, $81 the outer PRG
+  // bank (32 KiB; it starts at the last). Mode bits 1..0 the nametables, bits 3..2 the PRG mode (0 and 1: 32 KiB; 2: the
+  // outer bank's first half fixed at $8000; 3: its second half fixed at $C000), bits 5..4 how many bits of the bank
+  // the inner bank gives. Bit 4 of registers 0 and 1 is the page while the nametables are one page.
+  proc write_action53() {
+    if addr[15:12] == 5 {
+      selected = din;
+    }
+    if addr[15] == 1 {
+      match cat(selected[7], selected[0]) {
+        0 => { bank[0] = din; }
+        1 => { bank[1] = din; }
+        2 => { mode = din; }
+        _ => { bank[2] = din; }
+      }
+      if selected[7] == 0 && mode[1] == 0 {
+        mode[0] = din[4];
+      }
+    }
+  }
+  proc map_action53() {
+    let low: u8 = (8'd1 << mode[5:4]) - 1;
+    let outer: u8 = bank[2];
+    let inner: u8 = zext(bank[1][3:0], 8);
+    if mode[3] == 0 {
+      prg32((outer & ~low) | (inner & low));
+    } else {
+      let two: u8 = cat(low[6:0], 1'b1);
+      let switched: u8 = (cat(outer[6:0], 1'b0) & ~two) | (inner & two);
+      prg16(8, mode[2] == 0 ? cat(outer[6:0], 1'b0) : switched);
+      prg16(12, mode[2] == 1 ? cat(outer[6:0], 1'b1) : switched);
+    }
+    chr8(zext(bank[0][1:0], 9));
+    set_nametables(mode[1:0]);
+  }
+
+  // The TXC 05-00002-010 and the JV001 in Taiwanese copy protection: $4100 loads the register from the input or
+  // increments it, $4101 the inversion, $4102 the input, $4103 whether $4100 increments, and a write to the ROM gives the
+  // register to the outputs. bank: 0 the register, 1 the input, 2 the outputs; mode bit 0 the inversion, bit 1
+  // increment, bits 3..2 the TXC's pins.
+  fn protection_at() -> u1 {
+    return addr[15:13] == 2 && addr[8] == 1;
+  }
+  fn reversed(v: u8) -> u8 { // bits 5..0 in the other order
+    return cat(2'b00, v[0], v[1], v[2], v[3], v[4], v[5]);
+  }
+  proc write_protection() {
+    let v: u8 = chip == JV001 ? reversed(din) : cat(3'd0, din[3], 1'b0, din[2:0]);
+    if addr[15] == 1 {
+      bank[2] = cat(2'b00, bank[0][5:4] ^ cat(mode[0] & (chip == JV001), mode[0]), bank[0][3:0]);
+    } else if protection_at() == 1 {
+      match addr[1:0] {
+        0 => { bank[0][3:0] = mode[1] == 1 ? bank[0][3:0] + 1 : bank[1][3:0] ^ (mode[0] == 1 ? 4'hF : 4'h0); }
+        1 => {
+          mode[0] = v[0];
+          mode[2] = !v[0]; // the pin that is 5 V while not inverted, and ground while inverted
+        }
+        2 => {
+          bank[0][5:4] = v[5:4];
+          bank[1][3:0] = chip == JV001 ? v[3:0] : cat(bank[1][3] ^ mode[0], v[2:0]);
+        }
+        _ => { mode[1] = v[0]; }
+      }
+    }
+  }
+  proc map_protection() {
+    let q: u8 = bank[2];
+    prg32(mapper == 132 ? zext(q[2], 8) : 0);
+    chr8(mapper == 173 ? zext(cat(q[1], mode[2], q[0]), 9) : zext(q[1:0], 9));
+    if chip == JV001 {
+      set_nametables(mode[0] == 1 ? 2 : 3);
+    } else {
+      wired_nametables();
+    }
+  }
+
+  // Sachen's 74LS374N boards: $4100 the register that $4101 writes and reads.
+  proc write_sachen() {
+    if addr[15:14] == 1 && addr[8] == 1 {
+      if addr[0] == 0 {
+        selected = din;
+      } else {
+        bank[cat(1'b0, selected[2:0])] = zext(din[2:0], 8);
+      }
+    }
+  }
+  proc map_sachen() {
+    prg32(zext(bank[5][1:0], 8));
+    chr8(zext(cat(bank[2][0] & (mapper == 243), bank[4][0], bank[6][1:0]), 9));
+    match bank[7][2:1] {
+      0 => { pages(0, 0, 0, 1); }
+      1 => { set_nametables(3); }
+      2 => { set_nametables(2); }
+      _ => { set_nametables(0); }
+    }
+  }
+
+  // ----- all of them -----
+
+  proc power_on() {
+    chip = chip_of();
+    ram8(0);
+    ram_reads = 0xFFFFFFFF;
+    ram_writes = 0xFFFFFFFF;
+    match chip_of() {
+      MMC1 => { mode = 0x0C; }
+      MMC3 => {
+        mode = mmc6() == 1 ? 0 : 0x80;
+        watch = mapper == 4 && submapper == 3 ? 2 : 1;
+        nametables = 2;
+      }
+      MMC2 | MMC4 => { watch = chip_of() == MMC2 ? 3 : 4; }
+      TC0690 => { watch = 1; irq_after = 6; nametables = 2; }
+      TC0190 => { nametables = 2; }
+      RAMBO1 => { watch = 1; irq_after = 3; nametables = 2; }
+      VRC4 | VRC6 | FCG | SUNSOFT_3 | FME7 | H3001 => { nametables = 2; }
+      SS88006 => { nametables = 3; }
+      X1_005 => { nametables = 3; }
+      X1_017 => { ram_reads = 0; ram_writes = 0; }
+      ACTION53 => { bank[2] = 0xFF; }
+      _ => {}
+    }
+    match mapper {
+      31 => { bank[7] = 0xFF; }
+      34 => { bank[3] = 1; }
+      96 => { watch = 5; }
+      86 | 87 | 111 | 132 | 140 | 150 | 172 | 173 | 184 | 188 | 243 => { no_ram(); }
+      225 | 228 | 229 | 255 => { latched_addr = 0x8000; }
+      _ => {}
+    }
+    match chip_of() {
+      NAMCO_163 | VRC3 | VRC4 | VRC6 | VRC7 | FCG | SUNSOFT_3 | FME7 | H3001 | SS88006 | RAMBO1 | TC0690 | MMC1 => { every_cycle = 1; }
+      _ => { every_cycle = 0; }
+    }
+  }
+
+  proc write_register() {
+    match chip {
+      LATCH => {
+        if latch_takes() == 1 {
+          write_latch();
+        }
+      }
+      MMC1 => {
+        if addr[15] == 1 {
+          write_mmc1();
+        }
+      }
+      MMC3 => {
+        if addr[15] == 1 {
+          write_mmc3();
+        } else if addr[15:13] == 3 && mode[7:6] == 2 {
+          bank[8] = din;
+        }
+      }
+      MMC2 | MMC4 => {
+        if addr[15:12] >= 10 {
+          bank[addr[15:12] - 8] = din;
+        }
+      }
+      NAMCO_118 => {
+        if addr[15] == 1 {
+          mode = din;
+        }
+        if addr[15:13] == 4 {
+          if addr[0] == 0 {
+            selected = din;
+          } else {
+            bank[zext(selected[2:0], 4)] = din;
+          }
+        }
+      }
+      NAMCO_163 => { write_namco_163(); }
+      NAMCO_340 => {
+        if addr[15] == 1 {
+          bank[addr[14:11]] = din;
+        }
+      }
+      VRC1 => { write_vrc1(); }
+      VRC4 => { write_vrc4(); }
+      VRC3 => { write_vrc3(); }
+      VRC6 => { write_vrc6(); }
+      VRC7 => { write_vrc7(); }
+      FCG => {
+        if fcg_takes() == 1 {
+          write_fcg();
+        }
+      }
+      SS88006 => { write_ss88006(); }
+      G101 | H3001 => { write_irem(); }
+      TC0190 | TC0690 => {
+        if addr[15] == 1 {
+          write_tc0190();
+        }
+      }
+      X1_005 => { write_x1_005(); }
+      X1_017 => { write_x1_017(); }
+      SUNSOFT_3 => { write_sunsoft_3(); }
+      SUNSOFT_4 => {
+        if addr[15] == 1 {
+          bank[zext(addr[14:12], 4)] = din;
+        }
+      }
+      FME7 => { write_fme7(); }
+      RAMBO1 => {
+        if addr[15] == 1 {
+          write_rambo1();
+        }
+      }
+      ACTION53 => { write_action53(); }
+      TXC | JV001 => { write_protection(); }
+      SACHEN => { write_sachen(); }
+      _ => {}
+    }
+  }
+
+  proc map() {
+    match chip {
+      LATCH => { map_latch(); }
+      MMC1 => { map_mmc1(); }
+      MMC3 => { map_mmc3(); }
+      MMC2 | MMC4 => { map_mmc2(); }
+      NAMCO_118 => { map_namco_118(); }
+      NAMCO_163 => { map_namco_163(); }
+      NAMCO_340 => { map_namco_340(); }
+      VRC1 => { map_vrc1(); }
+      VRC4 => { map_vrc4(); }
+      VRC3 => {
+        prg16(8, zext(bank[0][3:0], 8));
+        prg16(12, 0xFF);
+        chr8(0);
+        wired_nametables();
+      }
+      VRC6 => {
+        prg16(8, bank[8]);
+        prg8(12, bank[9]);
+        prg8(14, 0xFF);
+        map_eight_chr();
+        set_nametables(nametables);
+      }
+      VRC7 => {
+        map_three_prg(8);
+        map_eight_chr();
+        set_nametables(vertical_first(mode[1:0]));
+        if mode[7] == 1 {
+          ram8(0);
+        } else {
+          no_ram();
+        }
+      }
+      FCG => { map_fcg(); }
+      SS88006 => {
+        map_three_prg(8);
+        map_eight_chr();
+        set_nametables(nametables);
+      }
+      G101 | H3001 => { map_irem(); }
+      TC0190 | TC0690 => {
+        prg32(0xFF);
+        prg8(8, zext(bank[6][5:0], 8));
+        prg8(10, zext(bank[7][5:0], 8));
+        map_six_chr(0);
+        set_nametables(nametables);
+      }
+      X1_005 => { map_x1_005(); }
+      X1_017 => {
+        map_three_prg(6);
+        map_six_chr(mode[1]);
+        set_nametables(cat(1'b1, !mode[0]));
+      }
+      SUNSOFT_3 => {
+        prg16(8, zext(bank[4][4:0], 8));
+        prg16(12, 0xFF);
+        for k: u4 in 0..4 {
+          chr2(k << 1, zext(bank[k][5:0], 11));
+        }
+        set_nametables(nametables);
+      }
+      SUNSOFT_4 => {
+        for k: u4 in 0..4 {
+          chr2(k << 1, zext(bank[k], 11));
+        }
+        map_sunsoft_4();
+      }
+      FME7 => { map_fme7(); }
+      RAMBO1 => { map_rambo1(); }
+      ACTION53 => { map_action53(); }
+      TXC | JV001 => { map_protection(); }
+      SACHEN => { map_sachen(); }
+      _ => {}
+    }
+  }
+
+  // ----- registers that a read reaches -----
+
+  fn has_eeprom() -> u1 {
+    return chip == FCG && mapper != 153;
+  }
+  fn eeprom_out() -> u1 {
+    let own: u1 = mapper == 159 ? rom_x24c01.data : rom_24c02.data;
+    return mapper == 157 && external() == 1 ? own & rom_x24c01.data : own;
+  }
+  // Datach's own cartridges may have an X24C01 of their own.
+  fn external() -> u1 {
+    return battery;
+  }
+
+  // The bits driven (15..8) and their values (7..0) of a read at addr below $8000.
+  fn answer() -> u16 {
+    if addr[15] == 1 || addr < 0x4100 {
+      return 0;
+    }
+    match chip {
+      NAMCO_163 => {
+        match addr[15:11] {
+          0x09 => { return cat(8'hFF, voices.value); }
+          0x0A => { return cat(8'hFF, irq_count[7:0]); }
+          0x0B => { return cat(8'hFF, irq_enable, irq_count[14:8]); }
+          _ => { return 0; }
+        }
+      }
+      FCG => {
+        if has_eeprom() == 0 || addr[15:13] != 3 {
+          return 0;
+        }
+        // Datach's bar code reader, idle, drives bit 3.
+        return cat(mapper == 157 ? 8'h18 : 8'h10, 3'd0, eeprom_out(), 4'd0);
+      }
+      MMC3 => {
+        // The MMC6 drives 0 where only the other half of its RAM may be read.
+        return mmc6() == 1 && addr[15:12] == 7 && (mode[5] | mode[7]) == 1 ? 16'hFF00 : 0;
+      }
+      VRC4 => { return ram_absent == 1 && vrc2() == 1 && addr[15:12] == 6 ? cat(8'h01, 7'd0, selected[0]) : 0; }
+      TXC => { return protection_at() == 1 ? cat(8'h0F, 4'd0, bank[0][4], bank[0][2:0]) : 0; }
+      JV001 => { return protection_at() == 1 ? cat(8'h3F, reversed(cat(2'd0, bank[0][5:4] ^ cat(mode[0], mode[0]), bank[0][3:0]))) : 0; }
+      SACHEN => { return addr[14] == 1 && addr[8] == 1 && addr[0] == 1 ? cat(8'h07, bank[cat(1'b0, selected[2:0])]) : 0; }
+      LATCH => {
+        if (mapper == 225 || mapper == 255) && addr[15:11] == 0x0B {
+          return cat(8'h0F, bank[cat(2'b01, addr[1:0])]);
+        }
+        // Karaoke Studio's two buttons, not pressed.
+        return mapper == 188 && addr[15:13] == 3 ? 16'h0303 : 0;
+      }
+      _ => { return 0; }
+    }
+  }
+
+  comb {
+    drive = answer()[15:8];
+    value = answer()[7:0];
+
+    let lines: u1 = write == 1 && fcg_takes() == 1 && has_eeprom() == 1;
+    eeprom_step = lines == 1 && mapper != 159 && addr[3:0] == 13;
+    eeprom_scl = din[5];
+    eeprom_sda = din[6];
+    rom_24c02.scl = eeprom_scl;
+    rom_24c02.sda = eeprom_sda;
+    // Datach's second EEPROM has its clock in bit 3 of the first four CHR registers, and shares the data line.
+    external_step = lines == 1 && ((mapper == 159 && addr[3:0] == 13) || (mapper == 157 && external() == 1 && (addr[3:0] == 13 || addr[3:0] < 4)));
+    external_scl = mapper == 159 ? din[5] : (addr[3:0] == 13 ? rom_x24c01.scl_now : din[3]);
+    rom_x24c01.scl = external_scl;
+    rom_x24c01.sda = addr[3:0] == 13 ? din[6] : rom_x24c01.sda_now;
+
+    sound_step = start == 0 && (chip == NAMCO_163 || chip == VRC6 || chip == FME7);
+    voices.chip = chip;
+    voices.addr = addr;
+    voices.vrc = vrc_register();
+    voices.din = din;
+    voices.write = write;
+    voices.read = read;
+    voices.silent = bank[12][6];
+    sound = chip == NAMCO_163 || chip == VRC6 || chip == FME7 ? voices.level : 0;
+  }
+
+  tick {
+    if start == 1 {
+      power_on();
+      map();
+      return;
+    }
+    if write == 1 {
+      write_register();
+      map();
+    }
+    if chip == MMC1 {
+      wrote = write & addr[15];
+    }
+    count_cycle();
+  }
+}
+
+// What boards watch the PPU's addresses for, in the ticks of the PPU's bus: `watch` is 1 for the MMC3's interrupt counter,
+// 2 for the MC-ACC's, 3 and 4 for the MMC2's and MMC4's tile latches, and 5 for the Oeka Kids board's.
+//   The counters: a rise of the PPU's A12 clocks the MMC3's if A12 was low for three falling edges of M2 before it, and
+//         the MC-ACC's every eighth time (irq_count bits 10..8 count them). On a clock the counter (irq_count bits 7..0)
+//         takes the latch if it is 0, and goes down otherwise; then, if it is 0 and the interrupt is enabled, the
+//         interrupt comes, or on some chips is asked for irq_after processor cycles later.
+//   The tile latches: a read of the PPU at $0FD8 or $0FE8 (the MMC4: to $0FDF and $0FEF) makes the first pattern table show
+//         the bank of bank register 3 or 4 after it, and one at $1FD8 to $1FDF or $1FE8 to $1FEF the second table 5 or 6.
+//   The Oeka Kids board: when the PPU's address turns to the nametables, its bits 9..8 are the low bits of the first 4 KiB
+//         CHR bank.
+component ppu_watcher {
+  in addr: u14;
+  in read: u1;
+  in cpu_end: u1;
+  in chr_banks: u12;
+  in chr_rom: u1;
+  out due: u1; // the counter asks for the interrupt in this tick, which irq_line keeps from the next
+
+  // The cartridge's (cartridge.ugm).
+  mem ppu_window: u14[16];
+  reg irq_line: u1;
+  reg irq_enable: u1;
+  reg irq_latch: u16;
+  reg irq_count: u16;
+  reg irq_delay: u3;
+  reg irq_after: u3;
+  reg watch: u3;
+  mem bank: u8[16];
+
+  reg low: u2;       // falling edges of M2 since A12 was last high, up to 3
+  reg before: u14;   // the address in the tick before
+
+  fn counted() -> u8 {
+    return irq_count[7:0] == 0 ? irq_latch[7:0] : irq_count[7:0] - 1;
+  }
+
+  proc clock_counter() {
+    let v: u8 = counted();
+    irq_count[7:0] = v;
+    if v == 0 && irq_enable == 1 {
+      if irq_after == 0 {
+        irq_line = 1;
+      } else {
+        irq_delay = irq_after;
+      }
+    }
+  }
+
+  // The four windows from w on show 4 KiB bank b of the CHR.
+  proc show(w: u4, b: u10) {
+    for k: u4 in 0..4 {
+      ppu_window[w + k] = cat(chr_rom == 1 ? nes_boards.ROM : nes_boards.RAM, cat(b, k[1:0]) % chr_banks);
+    }
+  }
+
+  comb {
+    due = watch == 1 && addr[12] == 1 && low == 3 && irq_enable == 1 && irq_after == 0 && counted() == 0;
+  }
+
+  tick {
+    match watch {
+      1 => {
+        if addr[12] == 1 {
+          if low == 3 {
+            clock_counter();
+          }
+          low = 0;
+        } else if cpu_end == 1 && low != 3 {
+          low = low + 1;
+        }
+      }
+      2 => {
+        if addr[12] == 1 && before[12] == 0 {
+          if irq_count[10:8] == 0 {
+            clock_counter();
+          }
+          irq_count[10:8] = irq_count[10:8] + 1;
+        }
+      }
+      3 | 4 => {
+        if read == 1 && addr[13] == 0 && (addr[11:3] == 0x1FB || addr[11:3] == 0x1FD) && (watch == 4 || addr[12] == 1 || addr[2:0] == 0) {
+          let second: u1 = addr[11:3] == 0x1FD;
+          if addr[12] == 0 {
+            irq_latch[0] = second;
+          } else {
+            irq_latch[1] = second;
+          }
+          show(cat(1'b0, addr[12], 2'b00), zext(bank[cat(1'b0, addr[12], !addr[12], 1'b1) + zext(second, 4)][4:0], 10));
+        }
+      }
+      _ => {
+        if addr[13:12] == 2 && before[13:12] != 2 {
+          irq_latch[1:0] = addr[9:8];
+          show(0, zext(cat(bank[0][2], addr[9:8]), 10));
+        }
+      }
+    }
+    before = addr;
+  }
+}
