@@ -57,7 +57,9 @@ export type Stmt =
   | { k: 'set'; place: Place; lo: number; w: Width; value: Expr }
   | { k: 'if'; cond: Expr; then: Stmt[]; else: Stmt[] }
   | { k: 'match'; subject: Expr; arms: { patterns: Pattern[]; body: Stmt[] }[] } // the first matching arm runs
-  | { k: 'for'; local: number; from: bigint; to: bigint; body: Stmt[] } // local = from, from+1, .. to-1
+  // local = from, from+1, .. to-1. `until`, which only optimize.ts gives, is a condition tested at the start of each
+  // step: when it is 1, the loop ends there, and the steps that it leaves out would have done nothing.
+  | { k: 'for'; local: number; from: bigint; to: bigint; body: Stmt[]; until?: Expr }
   | { k: 'proc'; proc: number; args: Expr[] }
   | { k: 'return'; value: Expr | null };
 

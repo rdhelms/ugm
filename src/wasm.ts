@@ -20,6 +20,7 @@
 import type * as I from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
+import { optimize } from './optimize.ts';
 import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
 
 // ----- the binary format -----------------------------------------------------------------------------------------
@@ -324,6 +325,7 @@ export type Layout = {
   sigs: (string[] | bigint)[]; // each signal's globals (those of the signal it equals), or its constant value
   mems: { at: number; bytes: number }[]; // each memory's address and the bytes of each element
   stale: string; // the global that is 1 when the host has written a memory since the last settle
+  changed: string; // the global whose bits the host sets when it writes a register, a memory or an input (Changes)
   hostWatch: number[];
 };
 
@@ -340,6 +342,9 @@ class Generator {
   private readonly epoch: number[] = [];
   private readonly E: number;
   private readonly stale: number;
+  private readonly changed: number;
+  private readonly changes: Changes;
+  private order: Step[] | null = null;
   private readonly memAt: number[] = [];
   private readonly tabAt: number[] = [];
   private readonly qAt: number[] = [];
@@ -391,6 +396,8 @@ class Generator {
     d.signals.forEach((_, k) => { if (a.lazy[k]) this.epoch[k] = m.global(T_I64, null); });
     this.E = m.global(T_I64, null);
     this.stale = m.global(T_I32, 'stale');
+    this.changed = m.global(T_I64, 'changed');
+    this.changes = new Changes(a);
     // The linear memory: memories, tables, dispatch tables and the tables of tabled fns, each aligned to 8 bytes.
     for (const x of d.mems) this.memAt.push(this.alloc(bytesOf(x.width) * x.size));
     for (const t of d.tables) {
@@ -522,6 +529,7 @@ class Generator {
         sigs: this.sigPlace.map((p) => (p.k === 'c' ? p.v : p.g.map(exportName))),
         mems: d.mems.map((x, i) => ({ at: this.memAt[i], bytes: bytesOf(x.width) })),
         stale: 'stale',
+        changed: 'changed',
         hostWatch: this.a.hostWatch,
       },
     };
@@ -703,7 +711,6 @@ class Generator {
     };
     for (const c of d.comb) count(c.value);
     const guard = guards(a);
-    const own = (k: number): boolean => a.ownValue(k) && !a.fixedSig[k] && !a.lazy[k];
     this.localWidths = [];
     this.localIdx = [];
     this.shared = new Set([...counts].filter(([e, n]) => n > 1 && !isLeaf(e)).map(([e]) => e));
@@ -725,23 +732,34 @@ class Generator {
       open = null;
       this.hoisted = outer;
     };
-    for (const c of d.comb) {
-      if (!own(c.signal)) continue;
-      const g = guard[c.signal] ?? [];
-      const t = g.length ? g.map((l) => `${l.reg ? 'r' : 's'}${l.slot}=${l.value}`).join('&') : null;
+    const kept = this.changes.signals;
+    const since = b.local(T_I64);
+    b.gget(this.changed);
+    b.set(since);
+    b.i64(0);
+    b.gset(this.changed);
+    this.order ??= settleOrder(a, guard, kept);
+    for (const { signal, value, guard: g, mask } of this.order) {
+      const t = mask !== null ? `${mask}` : g.length ? g.map((l) => `${l.reg ? 'r' : 's'}${l.slot}=${l.value}`).join('&') : null;
       if (t !== open) {
         close();
         if (t !== null) {
-          this.guardTest(g);
+          if (mask !== null) {
+            b.get(since);
+            b.i64(mask);
+            b.op(0x83, 0x50, 0x45); // and, eqz, eqz
+          } else {
+            this.guardTest(g);
+          }
           b.if();
           open = t;
           outer = this.hoisted;
           this.hoisted = new Map(outer);
         }
       }
-      this.hoist(c.value);
-      this.expr(c.value);
-      this.storeSig(c.signal);
+      this.hoist(value);
+      this.expr(value);
+      this.storeSig(signal);
     }
     close();
     this.shared = null;
@@ -964,7 +982,25 @@ class Generator {
   // ----- statements ----------------------------------------------------------------------------------------------
 
   private block(body: I.Stmt[], ret: number | null): void {
-    for (const s of body) this.stmt(s, ret);
+    let marked = false; // whether the writes from here to the next statement that may return are noted
+    body.forEach((s, i) => {
+      if (s.k === 'set' && !marked) {
+        let mask = 0n;
+        for (let j = i; j < body.length && !mayReturn(body[j]); j++) {
+          const st = body[j];
+          if (st.k === 'set') mask |= this.changes.of(st.place);
+        }
+        if (mask) {
+          this.b.gget(this.changed);
+          this.b.i64(mask);
+          this.b.op(0x84);
+          this.b.gset(this.changed);
+        }
+        marked = true;
+      }
+      if (mayReturn(s)) marked = false;
+      this.stmt(s, ret);
+    });
   }
 
   private stmt(s: I.Stmt, ret: number | null): void {
@@ -993,6 +1029,7 @@ class Generator {
         c(s.to);
         b.op(k === 'i32' ? 0x4f : 0x5a); // ge_u
         b.brIf(out);
+        if (s.until) { this.test(s.until); b.brIf(out); }
         b.get(counter);
         b.set(this.localIdx[s.local][0]);
         this.block(s.body, ret);
@@ -1604,7 +1641,7 @@ function exprsOf(b: I.Stmt[], f: (e: I.Expr) => void): void {
     if (st.k === 'set') { f(st.value); if (st.place.k === 'mem') f(st.place.index); }
     else if (st.k === 'if') { f(st.cond); exprsOf(st.then, f); exprsOf(st.else, f); }
     else if (st.k === 'match') { f(st.subject); st.arms.forEach((a) => exprsOf(a.body, f)); }
-    else if (st.k === 'for') exprsOf(st.body, f);
+    else if (st.k === 'for') { if (st.until) f(st.until); exprsOf(st.body, f); }
     else if (st.k === 'proc') st.args.forEach(f);
     else if (st.k === 'return' && st.value) f(st.value);
   }
@@ -1640,6 +1677,184 @@ function callees(b: I.Stmt[]): Set<number> {
   return out;
 }
 
+// Whether a statement holds a return, at any depth.
+function mayReturn(s: I.Stmt): boolean {
+  let found = false;
+  walk([s], (x) => { found ||= x.k === 'return'; });
+  return found;
+}
+
+// The comb signals that a settle may leave as they are because nothing that their values depend on has been written
+// since they were computed: each eagerly computed signal, unguarded (so computed from right values whenever it is
+// computed), whose value depends, through the signals and fns that it reads, on no register or memory that every tick
+// writes. `mask` gives each such signal the set of the classes of registers and memories that it depends on, one bit
+// for each class, and the module keeps the classes written since the last settle in the global `changed`; the host sets
+// every bit of it when it writes a register, a memory or an input. The registers and memories on which the same
+// signals depend are one class.
+const CLASSES = 64;
+class Changes {
+  readonly signals: (bigint | null)[];
+  private readonly classes = new Map<string, bigint>();
+
+  constructor(a: Analysis) {
+    const d = a.d;
+    const always = new Set<string>();
+    const note = (b: I.Stmt[], sure: boolean, seen: Set<number>): void => {
+      for (const s of b) {
+        switch (s.k) {
+          case 'set': if (sure && s.place.k !== 'local') always.add(sourceOf(s.place)); break;
+          case 'proc':
+            if (sure && !seen.has(s.proc)) note(d.procs[s.proc].body, true, new Set([...seen, s.proc]));
+            break;
+        }
+        if (mayReturn(s)) sure = false;
+      }
+    };
+    for (const t of d.ticks) note(t.body, true, new Set());
+    const guard = guards(a);
+    const value = new Map(d.comb.map((c) => [c.signal, c.value]));
+    const fnSources = new Map<number, Set<string>>();
+    const sources = new Map<number, Set<string>>();
+    const from = (e: I.Expr, out: Set<string>, seen: Set<I.Expr>): void => {
+      if (seen.has(e)) return;
+      seen.add(e);
+      if (e.k === 'reg') out.add(`r${e.slot}`);
+      else if (e.k === 'mem' && !a.readOnly[e.slot]) out.add(`m${e.slot}`);
+      else if (e.k === 'sig') ofSignal(a.target[e.slot]).forEach((x) => out.add(x));
+      else if (e.k === 'call') {
+        let f = fnSources.get(e.fn);
+        if (!f) {
+          f = new Set();
+          fnSources.set(e.fn, f);
+          const inner = new Set<I.Expr>();
+          exprsOf(d.fns[e.fn].body, (x) => from(x, f!, inner));
+        }
+        f.forEach((x) => out.add(x));
+      }
+      forChildren(e, (x) => from(x, out, seen));
+    };
+    const ofSignal = (k: number): Set<string> => {
+      let s = sources.get(k);
+      if (!s) {
+        s = new Set();
+        sources.set(k, s);
+        const v = value.get(k);
+        if (v) from(v, s, new Set());
+        else s.add('host'); // an input, which only the host writes
+      }
+      return s;
+    };
+    const readers = new Map<string, number[]>();
+    const kept = d.signals.map((_, k) => {
+      if (!value.has(k) || !a.ownValue(k) || a.fixedSig[k] || a.lazy[k] || (guard[k]?.length ?? 0) > 0) return false;
+      const s = ofSignal(k);
+      if ([...s].some((x) => always.has(x))) return false;
+      s.forEach((x) => { const l = readers.get(x); if (l) l.push(k); else readers.set(x, [k]); });
+      return true;
+    });
+    const bits = new Map<string, bigint>();
+    for (const [x, ks] of readers) {
+      const text = ks.join(',');
+      let bit = bits.get(text);
+      if (bit === undefined) bits.set(text, bit = 1n << BigInt(Math.min(bits.size, CLASSES - 1)));
+      this.classes.set(x, bit);
+    }
+    this.signals = kept.map((yes, k) => (yes ? [...ofSignal(k)].reduce((m, x) => m | this.classes.get(x)!, 0n) : null));
+  }
+
+  // The class of the register or memory that a statement writes, as a mask (0: no signal that is kept reads it).
+  of(p: I.Place): bigint {
+    return p.k === 'local' ? 0n : this.classes.get(sourceOf(p)) ?? 0n;
+  }
+}
+
+const sourceOf = (p: I.Place): string => `${p.k === 'reg' ? 'r' : 'm'}${p.slot}`;
+
+// What a settle computes, in order: each signal with its guard, or the mask of the changes that it is computed after
+// (Changes; null: in every settle).
+type Step = { signal: number; value: I.Expr; guard: Literal[]; mask: bigint | null };
+
+const LEAST_GROUP = 8; // the least expression nodes that a settle tests for a change to skip
+
+// The signals that a settle computes eagerly, each after those that it reads, with those of the same guard or mask next
+// to each other where that order allows.
+function settleOrder(a: Analysis, guard: (Literal[] | null)[], masks: (bigint | null)[]): Step[] {
+  const d = a.d;
+  const list = d.comb.filter((c) => a.ownValue(c.signal) && !a.fixedSig[c.signal] && !a.lazy[c.signal]);
+  const at = new Map(list.map((c, i) => [c.signal, i]));
+  const value = new Map(d.comb.map((c) => [c.signal, c.value]));
+  // The eagerly computed signals that an expression reads, at any depth of lazy signals and fns.
+  const fnSeen = new Map<number, Set<number>>();
+  const lazySeen = new Map<number, Set<number>>();
+  const reads = (e: I.Expr, out: Set<number>, seen: Set<I.Expr>): void => {
+    if (seen.has(e)) return;
+    seen.add(e);
+    if (e.k === 'sig') signal(a.target[e.slot], out);
+    if (e.k === 'call') {
+      let f = fnSeen.get(e.fn);
+      if (!f) {
+        f = new Set();
+        fnSeen.set(e.fn, f);
+        const inner = new Set<I.Expr>();
+        exprsOf(d.fns[e.fn].body, (x) => reads(x, f!, inner));
+      }
+      f.forEach((x) => out.add(x));
+    }
+    forChildren(e, (x) => reads(x, out, seen));
+  };
+  const signal = (k: number, out: Set<number>): void => {
+    if (at.has(k)) { out.add(k); return; }
+    if (!a.lazy[k]) return;
+    let l = lazySeen.get(k);
+    if (!l) {
+      l = new Set();
+      lazySeen.set(k, l);
+      reads(value.get(k)!, l, new Set());
+    }
+    l.forEach((x) => out.add(x));
+  };
+  const steps = list.map((c): Step => ({ signal: c.signal, value: c.value, guard: guard[c.signal] ?? [], mask: masks[c.signal] }));
+  const waits = list.map((c, i) => {
+    const out = new Set<number>();
+    reads(c.value, out, new Set());
+    for (const l of steps[i].guard) if (!l.reg) signal(a.target[l.slot], out);
+    out.delete(c.signal);
+    return new Set([...out].map((k) => at.get(k)!));
+  });
+  const text = steps.map((s) => (s.mask !== null ? `m${s.mask}` : s.guard.map((l) => `${l.reg ? 'r' : 's'}${l.slot}=${l.value}`).join('&')));
+  const next = list.map((): number[] => []);
+  waits.forEach((w, i) => w.forEach((j) => next[j].push(i)));
+  const left = waits.map((w) => w.size);
+  const ready = new Set(list.map((_, i) => i).filter((i) => left[i] === 0));
+  const out: Step[] = [];
+  let open: string | null = null;
+  while (ready.size) {
+    let pick = -1;
+    for (const i of ready) if (text[i] === open && (pick < 0 || i < pick)) pick = i;
+    if (pick < 0) for (const i of ready) if (pick < 0 || i < pick) pick = i;
+    ready.delete(pick);
+    open = text[pick];
+    out.push(steps[pick]);
+    for (const j of next[pick]) if (--left[j] === 0) ready.add(j);
+  }
+  if (out.length !== list.length) throw new Error('comb signals that read each other');
+  // A group too small to be worth its test is computed in every settle.
+  for (let i = 0; i < out.length;) {
+    let j = i;
+    let n = 0;
+    for (; j < out.length && out[j].mask === out[i].mask; j++) n += nodes(out[j].value);
+    if (out[i].mask !== null && n < LEAST_GROUP) for (let k = i; k < j; k++) out[k] = { ...out[k], mask: null };
+    i = j;
+  }
+  return out;
+}
+
+function nodes(e: I.Expr): number {
+  let n = 1;
+  forChildren(e, (x) => { n += nodes(x); });
+  return n;
+}
+
 const programs = new WeakMap<I.Design, WasmProgram | Unsupported>();
 
 // The module of a Design, made once per Design; throws Unsupported when the Design has none.
@@ -1647,7 +1862,7 @@ export function wasmProgram(d: I.Design): WasmProgram {
   let p = programs.get(d);
   if (!p) {
     try {
-      p = new Generator(d).program();
+      p = new Generator(optimize(d)).program();
     } catch (e) {
       if (!(e instanceof Unsupported)) throw e;
       p = e;
@@ -1693,6 +1908,7 @@ export class WasmMachine implements Executor {
   private readonly sigs: (WebAssembly.Global[] | bigint)[];
   private readonly views: (Uint8Array | Uint16Array | Uint32Array | BigUint64Array)[];
   private readonly stale: WebAssembly.Global;
+  private readonly changed: WebAssembly.Global;
   private readonly hostWatch: Set<number>;
   private readonly hostReads: Set<number>;
   private visit: (n: number) => boolean = () => false;
@@ -1705,6 +1921,7 @@ export class WasmMachine implements Executor {
     this.regs = layout.regs.map((x) => x.map(g));
     this.sigs = layout.sigs.map((x) => (typeof x === 'bigint' ? x : x.map(g)));
     this.stale = g(layout.stale);
+    this.changed = g(layout.changed);
     this.hostWatch = new Set(layout.hostWatch);
     this.hostReads = new Set(hostReads(design));
     const buffer = this.ex.memory.buffer;
@@ -1716,6 +1933,7 @@ export class WasmMachine implements Executor {
     design.regs.forEach((r, i) => this.setRegValue(i, r.init));
     design.mems.forEach((m, i) => { if (m.init !== null) design.tables[m.init].values.forEach((v, k) => this.setMemValue(i, k, v)); });
     this.stale.value = 1;
+    this.changed.value = -1n;
   }
 
   settle(): void { this.ex.settle(); }
@@ -1761,7 +1979,10 @@ export class WasmMachine implements Executor {
   }
 
   regValue(slot: number): bigint { return WasmMachine.read(this.regs[slot]); }
-  setRegValue(slot: number, value: bigint): void { WasmMachine.write(this.regs[slot], value); }
+  setRegValue(slot: number, value: bigint): void {
+    WasmMachine.write(this.regs[slot], value);
+    this.changed.value = -1n;
+  }
 
   memValue(slot: number, index: number): bigint { return BigInt(this.views[slot][index]); }
 
@@ -1770,6 +1991,7 @@ export class WasmMachine implements Executor {
     if (v instanceof BigUint64Array) v[index] = value;
     else v[index] = Number(value);
     this.stale.value = 1;
+    this.changed.value = -1n;
   }
 
   copyMemory(slot: number, into: Uint32Array, at = 0): void {
@@ -1783,6 +2005,7 @@ export class WasmMachine implements Executor {
     if (c instanceof BigUint64Array) throw new Error(`memory ${this.design.mems[slot].path} is wider than 32 bits`);
     c.set(from.length > c.length - at ? from.subarray(0, Math.max(0, c.length - at)) : from, at);
     this.stale.value = 1;
+    this.changed.value = -1n;
   }
 
   signalValue(slot: number): bigint {
@@ -1799,6 +2022,7 @@ export class WasmMachine implements Executor {
   setSignalValue(slot: number, value: bigint): void {
     const s = this.sigs[slot];
     if (typeof s !== 'bigint') WasmMachine.write(s, value);
+    this.changed.value = -1n;
   }
 
   regSlot(path: string): number { return slotOf(this.design.regs, path, 'register'); }
