@@ -2,6 +2,7 @@
 
 import type { Check } from '../src/evidence.ts';
 import { MACHINE_TIERS } from './tiers.ts';
+import { arm7tdmiSingleStep } from './arm7tdmi-singlesteptests.ts';
 import { wdc65816SingleStep } from './wdc65816-singlesteptests.ts';
 import { spc700SingleStep } from './spc700-singlesteptests.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
@@ -112,6 +113,7 @@ export const CHECKS: Check[] = [
   z80SingleStep, z80Interrupts,
   sharedComponentCheck('z80-z80-of-zx48', 'z80', 'zx48', 'z80'),
   m68000SingleStep,
+  arm7tdmiSingleStep,
   wdc65816SingleStep,
   spc700SingleStep,
   sm83SingleStep,

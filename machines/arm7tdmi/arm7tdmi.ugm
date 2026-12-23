@@ -1,0 +1,862 @@
+// The ARM7TDMI processor (ARM architecture version 4T), one tick per bus cycle.
+//
+// Each tick is one bus cycle. During the tick the processor drives the cycle's kind (`mreq`, `seq`, `opc`, `rw`,
+// `size`, `lock`), its address `addr`, and `dout` when it writes; it reads `din` when it reads. At the end of the tick
+// it uses what it read and sets its bus registers for the next cycle. (The chip puts out an address half a clock
+// before the cycle it belongs to; here every output of a cycle is seen with that cycle.) A cycle with mreq = 0 is an
+// internal cycle: the processor uses no memory.
+//
+// The data bus. `din` and `dout` are the 32 lines of the data bus, little-endian: a byte is on the eight lines that
+// addr[1:0] chooses, a halfword on the sixteen that addr[1] chooses. A word read from an address that is no multiple
+// of 4 is rotated, as the chip rotates it. A byte or halfword written is on every byte or halfword of the bus.
+//
+// The pipeline. At an instruction boundary (t == 0) `execute` holds the instruction about to run, `decode` the one
+// after it, and the cycle fetches the one after that, whose address is R15. Every instruction runs its first cycle
+// during that fetch. An instruction that changes R15 is followed by two fetches that refill the pipeline.
+//
+// Thumb. A Thumb instruction is run as the ARM instruction that it stands for (fn expand), as the data sheet tells each
+// one's ARM equivalent; the two halves of BL have none and are kinds of their own.
+//
+// Sources: the ARM7TDMI data sheet (ARM DDI 0029E): the instruction set, the bus cycles of each instruction, and the
+// exceptions. Derived from ares's ARM7TDMI (ISC): when an interrupt is recognised, and the transfer of an empty
+// register list. Derived from zaydlang's multiplication-algorithm (Zlib), here altered: the carry flag that a
+// multiplication leaves. The registers that an instruction leaves when it names R15 against the data sheet are those
+// of the SingleStepTests ARM7TDMI corpus.
+// Evidence: the claims in claims.json.
+//
+// Not described: the ABORT input, nRESET after power-on, and the coprocessor bus: no coprocessor answers, so every
+// coprocessor instruction takes the undefined instruction trap.
+
+component arm7tdmi {
+  // Kinds of instruction.
+  const DPS: u5 = 0;   // data processing, operand 2 a register shifted by an immediate
+  const DPR: u5 = 1;   // data processing, operand 2 a register shifted by a register
+  const DPI: u5 = 2;   // data processing, operand 2 an immediate
+  const MRS: u5 = 3;
+  const MSR: u5 = 4;   // MSR from a register
+  const MSI: u5 = 5;   // MSR from an immediate
+  const BX: u5 = 6;
+  const MUL: u5 = 7;   // MUL and MLA
+  const MLL: u5 = 8;   // UMULL, UMLAL, SMULL and SMLAL
+  const SWP: u5 = 9;
+  const HDT: u5 = 10;  // halfword and signed transfers
+  const SDT: u5 = 11;  // word and unsigned byte transfers
+  const BDT: u5 = 12;  // LDM and STM
+  const BRA: u5 = 13;  // B and BL
+  const SWI: u5 = 14;
+  const UND: u5 = 15;
+  const BLH: u5 = 16;  // Thumb BL's first half
+  const BLL: u5 = 17;  // Thumb BL's second half
+
+  // Steps of an instruction: what the current cycle does. 0 is the instruction's first cycle, the fetch.
+  const FIRST: u4 = 0;
+  const REFILL1: u4 = 1; // the first fetch from a new R15
+  const REFILL2: u4 = 2; // the second
+  const SHIFT: u4 = 3;   // the internal cycle in which a register gives the shift
+  const LOAD: u4 = 4;    // the data read of a single load
+  const LOADED: u4 = 5;  // the internal cycle in which a load's last value reaches its register
+  const STORE: u4 = 6;   // the last data write of an instruction
+  const MANY: u4 = 7;    // a data transfer of LDM or STM
+  const SWAPR: u4 = 8;   // SWP's read
+  const SWAPW: u4 = 9;   // SWP's write
+  const TIMES: u4 = 10;  // the internal cycles of a multiplication
+  const TRAP: u4 = 11;   // the internal cycle of an undefined instruction
+
+  // Sizes of a transfer.
+  const BYTE: u2 = 0;
+  const HALF: u2 = 1;
+  const WORD: u2 = 2;
+
+  // Processor modes.
+  const USR: u5 = 0x10;
+  const FIQ: u5 = 0x11;
+  const IRQ: u5 = 0x12;
+  const SVC: u5 = 0x13;
+  const ABT: u5 = 0x17;
+  const UDF: u5 = 0x1B;
+  const SYS: u5 = 0x1F;
+
+  in din: u32;
+  out addr: u32;
+  out dout: u32;
+  out rw: u1;    // 1: write, 0: read (the chip's nRW)
+  out size: u2;  // BYTE, HALF or WORD (the chip's MAS)
+  out mreq: u1;  // 1: the cycle uses memory (the chip's nMREQ is low)
+  out seq: u1;   // 1: a memory cycle at the address after that of the memory cycle before it (S), 0: not (N)
+  out opc: u1;   // 1: the cycle fetches an instruction (the chip's nOPC is low)
+  out lock: u1;  // 1: the cycle is locked to the one before it (SWP's write)
+  out tbit: u1;  // 1: the processor is in Thumb state
+
+  // 1: this tick is one bus cycle, or the last tick of one that memory made longer (the chip's nWAIT). 0: the
+  // processor holds every register.
+  in clock_enable: u1;
+  in irq: u1; // an interrupt is requested (the chip's nIRQ is low)
+  in fiq: u1; // a fast interrupt is requested (the chip's nFIQ is low)
+
+  // R0 to R14 of every mode: 0 to 14 those of user mode, then R8 to R14 of FIQ, then R13 and R14 of SVC, ABT, IRQ and
+  // undefined mode.
+  mem r: u32[32];
+  mem spsr: u32[8]; // by BANK: FIQ, SVC, ABT, IRQ and undefined mode
+  reg pc: u32;      // R15
+  reg n: u1;
+  reg z: u1;
+  reg c: u1;
+  reg v: u1;
+  reg i: u1 = 1;    // 1: interrupts are disabled
+  reg f: u1 = 1;    // 1: fast interrupts are disabled
+  reg thumb: u1;    // 1: Thumb state
+  reg mode: u5 = 0x13;
+
+  // The pipeline and the current instruction.
+  reg execute: u32;
+  reg decode: u32;
+  reg ir: u32;       // the current instruction, as an ARM instruction
+  reg t: u4 = 1;     // the step
+  reg irq_ok: u1;    // interrupts were enabled at the boundary before the current one
+  reg fiq_ok: u1;
+  reg take_irq: u1;  // the instruction at this boundary gives way to an interrupt
+  reg take_fiq: u1;
+
+  // Bus registers.
+  reg ab: u32;
+  reg db: u32;
+  reg writes: u1;
+  reg width: u2 = 2;
+  reg memory: u1 = 1;
+  reg sequential: u1;
+  reg code: u1 = 1;
+  reg locked: u1;
+
+  // Working registers of an instruction with more than one cycle.
+  reg value: u32;    // a loaded value on its way to its register, or a shift's amount
+  reg list: u16;     // LDM and STM: the registers still to transfer after the current one
+  reg current: u4;   // the register being transferred
+  reg user: u1;      // LDM and STM: the registers are those of user mode
+  reg restore: u1;   // LDM: SPSR goes to CPSR with R15
+  reg count: u3;     // the internal cycles left
+  reg moved_on: u1;  // the instruction wrote R15 as a base or a product: its last cycle continues from there
+
+  comb {
+    addr = ab;
+    dout = db;
+    rw = writes;
+    size = width;
+    mreq = memory;
+    seq = sequential;
+    opc = code;
+    lock = locked;
+    tbit = thumb;
+  }
+
+  // ----- registers -----
+
+  // The register file's index of register k (0 to 14) in a mode; a mode the architecture does not define has the user
+  // mode's registers.
+  fn index(m: u5, k: u4) -> u5 {
+    if m == FIQ && k >= 8 { return zext(k, 5) + 7; }
+    if k >= 13 {
+      match m {
+        SVC => { return zext(k, 5) + 9; }
+        ABT => { return zext(k, 5) + 11; }
+        IRQ => { return zext(k, 5) + 13; }
+        UDF => { return zext(k, 5) + 15; }
+        _ => { }
+      }
+    }
+    return zext(k, 5);
+  }
+
+  // The SPSR's index in a mode; 7: the mode has none.
+  fn bank(m: u5) -> u3 {
+    match m {
+      FIQ => { return 0; }
+      SVC => { return 1; }
+      ABT => { return 2; }
+      IRQ => { return 3; }
+      UDF => { return 4; }
+      _ => { return 7; }
+    }
+  }
+
+  fn get(k: u4) -> u32 {
+    return k == 15 ? pc : r[index(mode, k)];
+  }
+
+  // A register as an instruction's second cycle reads it, given in the first: R15 has then moved on by a word.
+  fn late(k: u4) -> u32 {
+    return k == 15 ? pc + (thumb == 1 ? 2 : 4) : r[index(mode, k)];
+  }
+
+  proc put(k: u4, x: u32) {
+    if k == 15 {
+      jump(x);
+    } else {
+      r[index(mode, k)] = x;
+    }
+  }
+
+  fn cpsr() -> u32 {
+    return cat(n, z, c, v, 20'd0, i, f, thumb, mode);
+  }
+
+  proc set_flags(x: u4) {
+    n = x[3];
+    z = x[2];
+    c = x[1];
+    v = x[0];
+  }
+
+  // CPSR's control bits. Bit 4 of the mode is always 1.
+  proc set_control(x: u8) {
+    i = x[7];
+    f = x[6];
+    thumb = x[5];
+    mode = x[4:0] | 0x10;
+  }
+
+  proc restore_cpsr() {
+    let b: u3 = bank(mode);
+    if b != 7 {
+      let s: u32 = spsr[b];
+      set_flags(s[31:28]);
+      set_control(s[7:0]);
+    }
+  }
+
+  // ----- bus cycles -----
+
+  proc internal(step: u4) {
+    memory = 0;
+    sequential = 0;
+    code = 0;
+    writes = 0;
+    locked = 0;
+    t = step;
+  }
+
+  proc data(a: u32, s: u2, w: u1, x: u32, step: u4) {
+    ab = a;
+    width = s;
+    writes = w;
+    db = s == WORD ? x : s == HALF ? cat(x[15:0], x[15:0]) : cat(x[7:0], x[7:0], x[7:0], x[7:0]);
+    memory = 1;
+    sequential = 0;
+    code = 0;
+    locked = 0;
+    t = step;
+  }
+
+  // An instruction read at R15, whose bits below the instruction's size are not on the address bus.
+  proc fetch(s: u1) {
+    ab = thumb == 1 ? cat(pc[31:1], 1'd0) : cat(pc[31:2], 2'd0);
+    width = thumb == 1 ? HALF : WORD;
+    writes = 0;
+    memory = 1;
+    sequential = s;
+    code = 1;
+    locked = 0;
+  }
+
+  // The next instruction's first cycle. An interrupt takes the place of the instruction when it is requested now and
+  // was enabled at the boundary before.
+  proc boundary(s: u1) {
+    fetch(s);
+    t = FIRST;
+    take_irq = irq_ok & irq;
+    take_fiq = fiq_ok & fiq;
+    irq_ok = !i;
+    fiq_ok = !f;
+  }
+
+  // R15 = x, and the first of the two fetches from there.
+  proc jump(x: u32) {
+    pc = thumb == 1 ? cat(x[31:1], 1'd0) : x;
+    fetch(0);
+    t = REFILL1;
+  }
+
+  // Writes a register that the instruction may name R15 only against the data sheet: a moved base or a product. The
+  // instruction then ends (finish) with a jump to what R15 holds. `first`: the first cycle writes it, so that R15 still
+  // moves on by a word.
+  proc put_result(k: u4, m: u5, x: u32, first: u1) {
+    if k == 15 {
+      pc = first == 1 ? x : x - 4;
+      moved_on = 1;
+    } else {
+      r[index(m, k)] = x;
+    }
+  }
+
+  proc advance() {
+    pc = pc + (thumb == 1 ? 2 : 4);
+  }
+
+  // The instruction on the data bus.
+  fn fetched() -> u32 {
+    return thumb == 0 ? din : ab[1] == 1 ? zext(din[31:16], 32) : zext(din[15:0], 32);
+  }
+
+  // The value on the data bus of a read of the cycle's address and size, before its sign: rotated so that the byte
+  // addressed is in the low bits.
+  fn read_value() -> u32 {
+    let word: u32 = ror(din, ab[1:0]);
+    match width {
+      WORD => { return word; }
+      HALF => {
+        let h: u16 = ab[1] == 1 ? din[31:16] : din[15:0];
+        return ab[0] == 1 ? cat(h[7:0], 16'd0, h[15:8]) : zext(h, 32);
+      }
+      _ => { return zext(word[7:0], 32); }
+    }
+  }
+
+  // Rotates right by k bytes.
+  fn ror(x: u32, k: u2) -> u32 {
+    match k {
+      0 => { return x; }
+      1 => { return cat(x[7:0], x[31:8]); }
+      2 => { return cat(x[15:0], x[31:16]); }
+      _ => { return cat(x[23:0], x[31:24]); }
+    }
+  }
+
+  // ----- decoding -----
+
+  // The kind of an ARM instruction, from its bits 27 to 20 and 7 to 4.
+  fn kind(op: u12) -> u5 {
+    match op {
+      0b0000_00??_1001 => { return MUL; }
+      0b0000_1???_1001 => { return MLL; }
+      0b0001_0?00_1001 => { return SWP; }
+      0b000?_????_1011 | 0b000?_????_11?1 => { return HDT; }
+      0b0001_0?00_???0 | 0b0001_0?00_0??1 => { return MRS; }
+      0b0001_0010_0001 => { return BX; }
+      0b0001_0?10_???0 | 0b0001_0?10_0??1 => { return MSR; }
+      0b0011_0?10_???? => { return MSI; }
+      0b000?_????_???0 => { return DPS; }
+      0b000?_????_0??1 => { return DPR; }
+      0b001?_????_???? => { return DPI; }
+      0b010?_????_???? | 0b011?_????_???0 => { return SDT; }
+      0b100?_????_???? => { return BDT; }
+      0b101?_????_???? => { return BRA; }
+      0b1111_????_???? => { return SWI; }
+      _ => { return UND; }
+    }
+  }
+
+  // The kind of a Thumb instruction that is no ARM instruction's equivalent; UND: none of them.
+  fn half_branch(op: u16) -> u5 {
+    return op[15:11] == 0b11110 ? BLH : op[15:11] == 0b11111 ? BLL : UND;
+  }
+
+  // The ARM instruction that a Thumb instruction stands for. In Thumb state R15 as the base of a load, or of an
+  // addition of an immediate, is read with its bit 1 as 0, and a branch counts halfwords.
+  fn expand(op: u16) -> u32 {
+    let rd: u4 = zext(op[2:0], 4);
+    let rs: u4 = zext(op[5:3], 4);
+    let ro: u4 = zext(op[8:6], 4);
+    let rb: u4 = zext(op[10:8], 4);
+    match op[15:10] {
+      0b000110 => { return cat(12'hE09 - (zext(op[9], 12) << 2), rs, rd, 8'd0, ro); }                 // ADDS, SUBS rd, rs, ro
+      0b000111 => { return cat(12'hE29 - (zext(op[9], 12) << 2), rs, rd, 8'd0, ro); }                 // .. rd, rs, #
+      0b000??? => { return cat(16'hE1B0, rd, op[10:6], op[12:11], 1'd0, rs); }                        // LSLS, LSRS, ASRS
+      0b0010?? | 0b0011?? => {
+        match op[12:11] {
+          0 => { return cat(16'hE3B0, rb, 4'd0, op[7:0]); }                                           // MOVS
+          1 => { return cat(12'hE35, rb, 8'd0, op[7:0]); }                                            // CMP
+          2 => { return cat(12'hE29, rb, rb, 4'd0, op[7:0]); }                                        // ADDS
+          _ => { return cat(12'hE25, rb, rb, 4'd0, op[7:0]); }                                        // SUBS
+        }
+      }
+      0b010000 => {
+        match op[9:6] {
+          2 => { return cat(16'hE1B0, rd, rs, 4'h1, rd); }                                            // LSLS rd, rd, rs
+          3 => { return cat(16'hE1B0, rd, rs, 4'h3, rd); }                                            // LSRS
+          4 => { return cat(16'hE1B0, rd, rs, 4'h5, rd); }                                            // ASRS
+          7 => { return cat(16'hE1B0, rd, rs, 4'h7, rd); }                                            // RORS
+          9 => { return cat(12'hE27, rs, rd, 12'd0); }                                                // NEG: RSBS rd, rs, #0
+          13 => { return cat(12'hE01, rd, 4'd0, rd, 4'h9, rs); }                                      // MULS rd, rs, rd
+          _ => { return cat(7'b1110000, op[9:6], 1'd1, rd, rd, 8'd0, rs); }                           // the same operation
+        }
+      }
+      0b010001 => {
+        let hd: u4 = cat(op[7], op[2:0]);
+        match op[9:8] {
+          0 => { return cat(12'hE08, hd, hd, 8'd0, op[6:3]); }                                        // ADD
+          1 => { return cat(12'hE15, hd, 12'd0, op[6:3]); }                                           // CMP
+          2 => { return cat(16'hE1A0, hd, 8'd0, op[6:3]); }                                           // MOV
+          _ => { return cat(28'hE12FFF1, op[6:3]); }                                                  // BX
+        }
+      }
+      0b01001? => { return cat(16'hE59F, rb, 2'd0, op[7:0], 2'd0); }                                  // LDR rb, [PC, #]
+      0b0101?? => {
+        match op[11:9] {
+          0 => { return cat(12'hE78, rs, rd, 8'd0, ro); }                                             // STR
+          1 => { return cat(12'hE18, rs, rd, 8'h0B, ro); }                                            // STRH
+          2 => { return cat(12'hE7C, rs, rd, 8'd0, ro); }                                             // STRB
+          3 => { return cat(12'hE19, rs, rd, 8'h0D, ro); }                                            // LDRSB
+          4 => { return cat(12'hE79, rs, rd, 8'd0, ro); }                                             // LDR
+          5 => { return cat(12'hE19, rs, rd, 8'h0B, ro); }                                            // LDRH
+          6 => { return cat(12'hE7D, rs, rd, 8'd0, ro); }                                             // LDRB
+          _ => { return cat(12'hE19, rs, rd, 8'h0F, ro); }                                            // LDRSH
+        }
+      }
+      0b011??? => {                                                                                   // STR, LDR, STRB, LDRB
+        return cat(9'b111001011, op[12], 1'd0, op[11], rs, rd,
+          op[12] == 1 ? zext(op[10:6], 12) : cat(5'd0, op[10:6], 2'd0));
+      }
+      0b1000?? => { return cat(11'b11100001110, op[11], rs, rd, 2'd0, op[10:9], 4'hB, op[8:6], 1'd0); } // STRH, LDRH
+      0b1001?? => { return cat(11'b11100101100, op[11], 4'd13, rb, 2'd0, op[7:0], 2'd0); }            // STR, LDR [SP, #]
+      0b1010?? => { return cat(12'hE28, op[11] == 1 ? 4'd13 : 4'd15, rb, 4'd15, op[7:0]); }           // ADD rb, SP or PC, #
+      0b1011?? => {
+        match op[11:8] {
+          0 => { return cat(op[7] == 1 ? 24'hE24DDF : 24'hE28DDF, 1'd0, op[6:0]); }                   // ADD SP, # and SUB SP, #
+          4 | 5 => { return cat(16'hE92D, 1'd0, op[8], 6'd0, op[7:0]); }                              // PUSH
+          12 | 13 => { return cat(16'hE8BD, op[8], 7'd0, op[7:0]); }                                  // POP
+          _ => { return 0xE6000010; }                                                                 // undefined
+        }
+      }
+      0b1100?? => { return cat(11'b11101000101, op[11], rb, 8'd0, op[7:0]); }                         // STMIA, LDMIA
+      0b1101?? => {
+        match op[11:8] {
+          15 => { return 0xEF000000; }                                                                // SWI
+          _ => { return cat(op[11:8], 4'hA, sext(op[7:0], 24)); }                                     // B with a condition
+        }
+      }
+      0b11100? | 0b11101? => { return op[11] == 0 ? cat(8'hEA, sext(op[10:0], 24)) : 0xE6000010; }    // B
+      _ => { return cat(21'd0, op[10:0]); }                                                           // BL's halves
+    }
+  }
+
+  fn passes(cond: u4) -> u1 {
+    match cond {
+      0 => { return z; }
+      1 => { return !z; }
+      2 => { return c; }
+      3 => { return !c; }
+      4 => { return n; }
+      5 => { return !n; }
+      6 => { return v; }
+      7 => { return !v; }
+      8 => { return c & !z; }
+      9 => { return !c | z; }
+      10 => { return n == v; }
+      11 => { return n != v; }
+      12 => { return !z & (n == v); }
+      13 => { return z | (n != v); }
+      14 => { return 1; }
+      _ => { return 0; }
+    }
+  }
+
+  // ----- the shifter and the arithmetic unit -----
+
+  // Bit 32: the carry out, bits 31 to 0: x shifted. A shift by 0 leaves x and the carry flag.
+  fn shift(x: u32, type: u2, by: u8) -> u33 {
+    if by == 0 { return cat(c, x); }
+    match type {
+      0 => {
+        if by > 32 { return 0; }
+        return zext(x, 33) << by;
+      }
+      1 => {
+        if by > 32 { return 0; }
+        let s: u33 = cat(x, 1'd0) >> by;
+        return cat(s[0], s[32:1]);
+      }
+      2 => {
+        if by >= 32 { return sext(x[31], 33); }
+        let s: u33 = sar(cat(x, 1'd0), by);
+        return cat(s[0], s[32:1]);
+      }
+      _ => {
+        let k: u5 = by[4:0];
+        let d: u64 = cat(x, x) >> k;
+        return cat(d[31], d[31:0]);
+      }
+    }
+  }
+
+  // A shift by an immediate: LSR and ASR by 0 are by 32, and ROR by 0 is RRX, a rotation by one bit through the carry.
+  fn shift_immediate(x: u32, type: u2, by: u5) -> u33 {
+    if by == 0 && type != 0 {
+      if type == 3 { return cat(x[0], c, x[31:1]); }
+      return shift(x, type, 32);
+    }
+    return shift(x, type, zext(by, 8));
+  }
+
+  // An immediate operand: eight bits rotated right by twice a four-bit number.
+  fn immediate(op: u12) -> u33 {
+    return shift(zext(op[7:0], 32), 3, cat(3'd0, op[11:8], 1'd0));
+  }
+
+  // The operation of a data processing instruction on Rn and operand 2 with its shifter's carry.
+  proc operate(a: u32, o: u33) {
+    let op: u4 = ir[24:21];
+    let b: u32 = o[31:0];
+    var x: u32 = a;
+    var y: u32 = b;
+    var k: u1 = 0;
+    var arithmetic: u1 = 1;
+    var result: u32 = 0;
+    match op {
+      2 | 10 => { y = ~b; k = 1; }          // SUB, CMP
+      3 => { x = b; y = ~a; k = 1; }        // RSB
+      4 | 11 => { }                         // ADD, CMN
+      5 => { k = c; }                       // ADC
+      6 => { y = ~b; k = c; }               // SBC
+      7 => { x = b; y = ~a; k = c; }        // RSC
+      _ => { arithmetic = 0; }
+    }
+    let sum: u33 = zext(x, 33) + zext(y, 33) + zext(k, 33);
+    match op {
+      0 | 8 => { result = a & b; }          // AND, TST
+      1 | 9 => { result = a ^ b; }          // EOR, TEQ
+      12 => { result = a | b; }             // ORR
+      13 => { result = b; }                 // MOV
+      14 => { result = a & ~b; }            // BIC
+      15 => { result = ~b; }                // MVN
+      _ => { result = sum[31:0]; }
+    }
+    let writes_rd: u1 = op[3:2] != 2;
+    if ir[20] == 1 {
+      if ir[15:12] == 15 && bank(mode) != 7 {
+        restore_cpsr();
+      } else {
+        n = result[31];
+        z = result == 0;
+        if arithmetic == 1 {
+          c = sum[32];
+          v = (x[31] == y[31]) & (x[31] != result[31]);
+        } else {
+          c = o[32];
+        }
+      }
+    }
+    if writes_rd == 1 { put(ir[15:12], result); }
+  }
+
+  // ----- exceptions -----
+
+  // Takes an exception whose handler is at `vector`; `back` is the value of R14 there.
+  proc exception(m: u5, vector: u32, back: u32) {
+    spsr[bank(m)] = cpsr();
+    r[index(m, 14)] = back;
+    mode = m;
+    thumb = 0;
+    i = 1;
+    if m == FIQ { f = 1; }
+    jump(vector);
+  }
+
+  // ----- the first cycle of each kind -----
+
+  // The internal cycles that a multiplication takes for its multiplier: one for each byte until the rest are all 0,
+  // or, unless the multiplication is an unsigned long one, all 1.
+  fn times(x: u32, fill: u1) -> u3 {
+    if x[31:8] == 0 || (fill == 1 && x[31:8] == 0xFFFFFF) { return 1; }
+    if x[31:16] == 0 || (fill == 1 && x[31:16] == 0xFFFF) { return 2; }
+    if x[31:24] == 0 || (fill == 1 && x[31:24] == 0xFF) { return 3; }
+    return 4;
+  }
+
+  // The carry flag that a multiplication of m by s leaves. The multiplier takes eight bits of s a cycle, from the
+  // lowest, as four additions of m times -2, -1, 0, 1 or 2 (Booth's recoding) that keep their carries apart from their
+  // sum. At the end the barrel shifter turns the carries into place for the addition of the two, and the last bit that
+  // it turns out is the flag. The additions here are 33 bits wide, as on the chip; `add` is what is added to the product.
+  fn carried(m: u32, s: u32, add: u64, signed: u1, long: u1) -> u1 {
+    let cycles: u3 = times(s, signed);
+    let by: u34 = signed == 1 ? sext(m, 34) : zext(m, 34);
+    var digits: u35 = cat(signed == 1 ? sext(s, 34) : zext(s, 34), 1'd0) >> 1;
+    var high: u30 = add[63:34];
+    var sums: u33 = add[33:1];
+    var carries: u33 = s[0] == 1 ? (~by)[33:1] : 0;
+    var last: u1 = 0;
+    for k: u5 in 0..16 {
+      if k[4:2] < cycles {
+        let x: u34 = recoded(by, digits[2:0]);
+        last = digits[2] & !(digits[1] & digits[0]);
+        let sum: u33 = sums ^ carries ^ x[32:0];
+        let carry: u33 = (sums & carries) | (sums & x[32:0]) | (carries & x[32:0]);
+        let top: u2 = zext(high[0], 2) + zext(!carries[32], 2) + zext(!x[33], 2);
+        sums = cat(top, sum[32:2]);
+        carries = cat(!high[1], carry[32:1]);
+        high = high >> 2;
+        digits = digits >> 2;
+      }
+    }
+    match cycles {
+      1 => { return carries[22]; }
+      2 => { return carries[14]; }
+      3 => { return carries[6]; }
+      _ => { return long == 1 ? carries[30] : last; }
+    }
+  }
+
+  // x times the digit that three bits of a multiplier stand for; a negative one is the complement, 1 less than it.
+  fn recoded(x: u34, bits: u3) -> u34 {
+    match bits {
+      1 | 2 => { return x; }
+      3 => { return x << 1; }
+      4 => { return ~(x << 1); }
+      5 | 6 => { return ~x; }
+      _ => { return 0; }
+    }
+  }
+
+  proc multiply() {
+    let m: u32 = late(ir[3:0]);
+    let s: u32 = late(ir[11:8]);
+    let add: u32 = ir[21] == 1 ? late(ir[15:12]) : 0;
+    let x: u32 = m * s + add;
+    put_result(ir[19:16], mode, x, 0);
+    if ir[20] == 1 {
+      n = x[31];
+      z = x == 0;
+      c = carried(m, s, zext(add, 64), 1, 0);
+    }
+    count = times(s, 1) - 1 + zext(ir[21], 3);
+    internal(TIMES);
+  }
+
+  proc multiply_long() {
+    let m: u32 = late(ir[3:0]);
+    let s: u32 = late(ir[11:8]);
+    let signed: u1 = ir[22];
+    let add: u64 = ir[21] == 1 ? cat(late(ir[19:16]), late(ir[15:12])) : 0;
+    let x: u64 = (signed == 1 ? sext(m, 64) * sext(s, 64) : zext(m, 64) * zext(s, 64)) + add;
+    put_result(ir[15:12], mode, x[31:0], 0);
+    put_result(ir[19:16], mode, x[63:32], 0);
+    if ir[20] == 1 {
+      n = x[63];
+      z = x == 0;
+      c = carried(m, s, add, signed, 1);
+    }
+    count = times(s, signed) + zext(ir[21], 3);
+    internal(TIMES);
+  }
+
+  // The address and the writeback of a single transfer, whose offset is `by`; then its data cycle.
+  proc transfer(by: u32, s: u2) {
+    let k: u4 = ir[19:16];
+    let base: u32 = k == 15 && thumb == 1 ? cat(pc[31:2], 2'd0) : get(k);
+    let moved: u32 = ir[23] == 1 ? base + by : base - by;
+    let rd: u4 = ir[15:12];
+    data(ir[24] == 1 ? moved : base, s, !ir[20], late(rd), ir[20] == 1 ? LOAD : STORE);
+    if ir[24] == 0 || ir[21] == 1 { put_result(k, mode, moved, 1); }
+  }
+
+  fn ones(x: u8) -> u4 {
+    var s: u4 = 0;
+    var rest: u8 = x;
+    for k: u4 in 0..8 {
+      s = s + zext(rest[0], 4);
+      rest = rest >> 1;
+    }
+    return s;
+  }
+
+  // The lowest register of a list that is not empty.
+  fn lowest(x: u16) -> u4 {
+    match x {
+      0b???????????????1 => { return 0; }
+      0b??????????????10 => { return 1; }
+      0b?????????????100 => { return 2; }
+      0b????????????1000 => { return 3; }
+      0b???????????10000 => { return 4; }
+      0b??????????100000 => { return 5; }
+      0b?????????1000000 => { return 6; }
+      0b????????10000000 => { return 7; }
+      0b???????100000000 => { return 8; }
+      0b??????1000000000 => { return 9; }
+      0b?????10000000000 => { return 10; }
+      0b????100000000000 => { return 11; }
+      0b???1000000000000 => { return 12; }
+      0b??10000000000000 => { return 13; }
+      0b?100000000000000 => { return 14; }
+      _ => { return 15; }
+    }
+  }
+
+  // The register that LDM and STM transfer: a user mode register when `user` is 1.
+  fn listed(k: u4) -> u5 {
+    return index(user == 1 ? USR : mode, k);
+  }
+
+  // LDM and STM. An empty list transfers R15 alone and moves the base by 16 words.
+  proc transfer_many() {
+    let load: u1 = ir[20];
+    let k: u4 = ir[19:16];
+    let base: u32 = get(k);
+    let all: u16 = ir[15:0] == 0 ? 0x8000 : ir[15:0];
+    let words: u5 = ir[15:0] == 0 ? 16 : zext(ones(ir[15:8]), 5) + zext(ones(ir[7:0]), 5);
+    let span: u32 = zext(words, 32) << 2;
+    let moved: u32 = ir[23] == 1 ? base + span : base - span;
+    let low: u32 = ir[23] == 1 ? base : moved;
+    let first: u4 = lowest(all);
+    user = ir[22] & !(load & ir[15]);
+    restore = ir[22] & load & ir[15];
+    let x: u32 = first == 15 ? pc + (thumb == 1 ? 2 : 4) : r[listed(first)];
+    data(ir[24] == ir[23] ? low + 4 : low, WORD, !load, x, MANY);
+    let base_listed: u16 = ir[15:0] >> k;
+    if ir[21] == 1 && (load & base_listed[0]) == 0 { put_result(k, user == 1 ? USR : mode, moved, 0); }
+    current = first;
+    list = all & (all - 1);
+  }
+
+  proc start() {
+    match thumb == 1 && half_branch(execute[15:0]) != UND ? half_branch(execute[15:0]) : kind(cat(ir[27:20], ir[7:4])) {
+      DPS => { operate(get(ir[19:16]), shift_immediate(get(ir[3:0]), ir[6:5], ir[11:7])); }
+      DPI => {
+        let k: u4 = ir[19:16];
+        operate(k == 15 && thumb == 1 ? cat(pc[31:2], 2'd0) : get(k), immediate(ir[11:0]));
+      }
+      DPR => { value = get(ir[11:8]); internal(SHIFT); }
+      MRS => {
+        let x: u32 = ir[22] == 1 && bank(mode) != 7 ? spsr[bank(mode)] : cpsr();
+        if ir[15:12] == 15 { pc = x; } else { r[index(mode, ir[15:12])] = x; }
+      }
+      MSR => { to_status(get(ir[3:0])); }
+      MSI => { let o: u33 = immediate(ir[11:0]); to_status(o[31:0]); }
+      BX => {
+        let x: u32 = get(ir[3:0]);
+        thumb = x[0];
+        jump(x);
+      }
+      MUL => { multiply(); }
+      MLL => { multiply_long(); }
+      SWP => { data(late(ir[19:16]), ir[22] == 1 ? BYTE : WORD, 0, 0, SWAPR); }
+      HDT => {
+        transfer(ir[22] == 1 ? zext(cat(ir[11:8], ir[3:0]), 32) : get(ir[3:0]), ir[5] == 1 ? HALF : BYTE);
+      }
+      SDT => {
+        let o: u33 = shift_immediate(get(ir[3:0]), ir[6:5], ir[11:7]);
+        transfer(ir[25] == 1 ? o[31:0] : zext(ir[11:0], 32), ir[22] == 1 ? BYTE : WORD);
+      }
+      BDT => { transfer_many(); }
+      BRA => {
+        if ir[24] == 1 { r[index(mode, 14)] = pc - 4; }
+        jump(pc + (thumb == 1 ? sext(cat(ir[23:0], 1'd0), 32) : sext(cat(ir[23:0], 2'd0), 32)));
+      }
+      SWI => { exception(SVC, 0x08, pc - (thumb == 1 ? 2 : 4)); }
+      BLH => { r[index(mode, 14)] = pc + sext(cat(ir[10:0], 12'd0), 32); }
+      BLL => {
+        let x: u32 = r[index(mode, 14)] + zext(cat(ir[10:0], 1'd0), 32);
+        r[index(mode, 14)] = (pc - 2) | 1;
+        jump(x);
+      }
+      _ => { internal(TRAP); }
+    }
+  }
+
+  proc to_status(x: u32) {
+    if ir[22] == 1 {
+      let b: u3 = bank(mode);
+      if b != 7 {
+        let old: u32 = spsr[b];
+        spsr[b] = cat(ir[19] == 1 ? x[31:28] : old[31:28], 20'd0, ir[16] == 1 ? x[7:0] | 0x10 : old[7:0]);
+      }
+    } else {
+      if ir[19] == 1 { set_flags(x[31:28]); }
+      if ir[16] == 1 && mode != USR { set_control(x[7:0]); }
+    }
+  }
+
+  // The end of an instruction whose last cycle was not a fetch: the next one's first cycle, or the first fetch from a
+  // new R15.
+  proc finish() {
+    if t != REFILL1 {
+      if moved_on == 1 { jump(pc); } else { boundary(0); }
+    }
+    moved_on = 0;
+  }
+
+  tick {
+    if clock_enable == 1 {
+      match t {
+        FIRST => {
+          let next: u32 = fetched();
+          ir = thumb == 1 ? expand(execute[15:0]) : execute;
+          if (take_irq | take_fiq) == 1 {
+            let back: u32 = pc - (thumb == 1 ? 0 : 4);
+            if take_fiq == 1 { exception(FIQ, 0x1C, back); } else { exception(IRQ, 0x18, back); }
+          } else if passes(ir[31:28]) == 1 || (thumb == 1 && execute[15:12] == 15) {
+            start();
+          }
+          if t != REFILL1 {
+            advance();
+            if t == FIRST { boundary(1); }
+          }
+          execute = decode;
+          decode = next;
+        }
+        REFILL1 => {
+          execute = fetched();
+          advance();
+          fetch(1);
+          t = REFILL2;
+        }
+        REFILL2 => {
+          decode = fetched();
+          advance();
+          irq_ok = !i;
+          fiq_ok = !f;
+          boundary(1);
+        }
+        SHIFT => {
+          operate(get(ir[19:16]), shift(get(ir[3:0]), ir[6:5], value[7:0]));
+          finish();
+        }
+        LOAD => {
+          let x: u32 = read_value();
+          value = x;
+          if ir[27:26] == 0 && ir[6] == 1 {
+            value = width == HALF && ab[0] == 0 ? sext(x[15:0], 32) : sext(x[7:0], 32);
+          }
+          current = ir[15:12];
+          internal(LOADED);
+        }
+        LOADED => {
+          if current == 15 {
+            if restore == 1 { restore_cpsr(); }
+            jump(value);
+          } else if ir[27:25] != 4 {
+            r[index(mode, current)] = value;
+          }
+          restore = 0;
+          finish();
+        }
+        MANY => {
+          if ir[20] == 1 {
+            if current == 15 { value = din; } else { r[listed(current)] = din; }
+          }
+          if list == 0 {
+            if ir[20] == 1 { internal(LOADED); } else { finish(); }
+          } else {
+            let k: u4 = lowest(list);
+            list = list & (list - 1);
+            current = k;
+            ab = ab + 4;
+            sequential = 1;
+            db = k == 15 ? pc : r[listed(k)];
+          }
+        }
+        SWAPR => {
+          value = read_value();
+          data(ab, width, 1, get(ir[3:0]), SWAPW);
+          locked = 1;
+        }
+        SWAPW => {
+          current = ir[15:12];
+          internal(LOADED);
+        }
+        TIMES => {
+          if count == 0 { finish(); } else { count = count - 1; }
+        }
+        TRAP => { exception(UDF, 0x04, pc - (thumb == 1 ? 4 : 8)); }
+        _ => { finish(); } // STORE
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+// An ARM7TDMI whose memory is given one bus cycle at a time: `data` is the data bus of a read, which the check sets
+// for each cycle, as the SingleStepTests ARM7TDMI corpus gives it. Its interrupt inputs are inactive.
+
+component arm7tdmi_bench {
+  in data: u32;
+  inst cpu: arm7tdmi;
+
+  comb {
+    cpu.din = data;
+    cpu.clock_enable = 1;
+    cpu.irq = 0;
+    cpu.fiq = 0;
+  }
+}
