@@ -41,7 +41,8 @@
 // - With EVENTS = 1 (the 8520): in place of the time of day, a binary counter of 24 bits (registers 8 to 10, the least
 //   significant byte first; 11 reads 0) that each `tod` pulse increments, with an alarm of 24 bits. A write of byte 9
 //   or 10 stops it until byte 8 is written; a read of byte 10 latches all three until byte 8 is read. A write of a
-//   timer's high latch byte in one-shot mode loads the counter and starts the timer.
+//   timer's high latch byte in one-shot mode loads the counter and starts the timer. /IRQ falls at the end of the cycle
+//   that sets its flag.
 //
 // Sources: the MOS 6526 data sheet (Commodore 64 Programmer's Reference Guide, appendix M); for the 8520, the Amiga Hardware Reference Manual,
 // appendix F; for the cycles in which the
@@ -185,7 +186,7 @@ component mos6526(EVENTS: u1 = 0) {
     dout = read(rs);
     pa_out = pra | ~ddra;
     pb_out = port_b();
-    irq = irq_pin;
+    irq = irq_pin | (irq_next & EVENTS);
     cnt_out = cnt_drive;
     sp_out = sending == 1 ? shift[7] : 1;
   }

@@ -13,15 +13,18 @@
 // - 000000-1FFFFF the chip RAM, repeated; reads give the ROM while the overlay is on (CIA A's port A bit 0).
 // - A00000-BFFFFF the CIAs: A, on the low byte, where address bit 12 is 0, and B, on the high byte, where bit 13 is 0;
 //   bits 11..8 select the register.
-// - C00000-C7FFFF the expansion's RAM. C80000-DFFFFF the custom registers, bits 8..1 selecting one.
-// - E00000-E7FFFF the second ROM (the person's, which few ROMs need), and F80000-FFFFFF the ROM, twice if it has 256 KiB.
+// - C00000-C7FFFF the expansion's RAM. C80000-DFFFFF the custom registers, bits 8..1 selecting one, but for
+//   DC0000-DDFFFF, the place of the expansion's clock.
+// - F80000-FFFFFF the ROM, twice if it has 256 KiB. E00000-E7FFFF the second ROM (the person's, which few ROMs need),
+//   and without one the ROM again.
 // - Other addresses read FFFF.
 //
 // Sources: the Amiga Hardware Reference Manual (Commodore, 1985-1991), with its appendices on the CIAs, the disk's
 // format and the keyboard; the Commodore Amiga A500/A2000 Technical Reference Manual (1987).
 //
 // Not described: the RESET instruction's and the keyboard's reset of the chips; the parallel port; a second drive;
-// disks whose tracks are not AmigaDOS's; the audio output's filters; the light pen; genlocks.
+// disks whose tracks are not AmigaDOS's; the audio output's filters; the light pen; genlocks; the expansion's
+// clock.
 component amiga500(NTSC: u1 = 0) {
   in keys: u104;       // 1: held. Bit k: the key whose raw code is k
   in mouse_x: u8;
@@ -40,7 +43,7 @@ component amiga500(NTSC: u1 = 0) {
   host audio sound(samples = CLOCK, seconds = 128, strobe = board.sample,
     channels = [board.sound_left, board.sound_right]);
   host media kickstart(memory = board.rom, length = board.rom_size);
-  host media extended_rom(memory = board.ext_rom, optional = 1);
+  host media extended_rom(memory = board.ext_rom, length = board.ext_size, optional = 1);
   host media disk(memory = board.df0.adf, length = board.df0.inserted, optional = 1);
   host keyboard typing(input = keys, chars = amiga_keyboard.CHARS);
   host keyboard shifted(input = keys, chars = amiga_keyboard.SHIFTED, held = [0x60]);
@@ -89,6 +92,7 @@ component amiga_board(NTSC: u1 = 0) {
   mem rom: u8[524288];
   mem ext_rom: u8[524288];
   reg rom_size: u20;
+  reg ext_size: u20;
 
   // ----- the clocks -----
   reg half: u1;       // the second tick of the colour clock
@@ -120,7 +124,7 @@ component amiga_board(NTSC: u1 = 0) {
   wire writes: u1;
   wire bus: u16;      // the word that goes into a register
   wire custom_out: u16;
-  reg last_word: u16; // the last word on the chip bus, which a read of a register that is only written gives
+  reg last_word: u16; // the last word on the chip bus
 
   // ----- the CIAs' pulses, held until their tick -----
   reg vsync: u1;
@@ -162,9 +166,9 @@ component amiga_board(NTSC: u1 = 0) {
     active = cpu.as == 1 && acknowledge == 0 && !(done == 1 && was_read == cpu.rw);
     let in_low: u1 = a[23:21] == 0;
     let in_slow: u1 = a[23:19] == 0b11000;
-    let in_custom: u1 = a[23:19] == 0b11001 || a[23:20] == 0xD;
-    let in_ext: u1 = a[23:19] == 0b11100;
-    let in_rom: u1 = a[23:19] == 0b11111;
+    let in_custom: u1 = a[23:19] == 0b11001 || (a[23:20] == 0xD && a[23:17] != 0b1101110);
+    let in_ext: u1 = a[23:19] == 0b11100 && ext_size != 0;
+    let in_rom: u1 = a[23:19] == 0b11111 || (a[23:19] == 0b11100 && ext_size == 0);
     let overlay: u1 = cia_a.pa_out[0];
     on_cia = a[23:21] == 0b101;
     on_chip = in_low == 1 && (overlay == 0 || cpu.rw == 0) || in_slow == 1 || in_custom == 1;
@@ -180,8 +184,11 @@ component amiga_board(NTSC: u1 = 0) {
     let cpu_custom: u1 = mine == 1 && in_custom == 1;
     rga = own == 1 ? agnus.slot_rga : cpu_custom == 1 ? cpu.addr[7:0] : 8'hFF;
     access = own == 1 || cpu_custom == 1;
-    writes = own == 1 ? agnus.ram_wr == 0 : cpu.rw == 0;
-    bus = own == 1 ? chip[agnus.address] : cpu.data;
+    // The chips are not told whether the processor reads or writes: a read of a register that no chip answers for writes
+    // the last word on the chip bus into it.
+    let unanswered: u1 = agnus.mine == 0 && denise.mine == 0 && paula.mine == 0;
+    writes = own == 1 ? agnus.ram_wr == 0 : cpu.rw == 0 || unanswered == 1;
+    bus = own == 1 ? chip[agnus.address] : cpu.rw == 0 ? cpu.data : last_word;
     custom_out = agnus.mine == 1 ? agnus.dout : denise.mine == 1 ? denise.dout : paula.mine == 1 ? paula.dout : last_word;
 
     to_chip = agnus.owner == agnus_8371.BLITTER ? agnus.blit_out : paula.dout;
@@ -253,11 +260,12 @@ component amiga_board(NTSC: u1 = 0) {
     cia_b.rs = a[11:8];
     cia_b.rw = cpu.rw;
     cia_b.din = cpu.data[15:8];
-    cia_b.pa_in = cia_b.pa_out;
+    cia_b.pa_in = cia_b.pa_out & cat(6'b111111, cia_b.cnt_out, cia_b.sp_out);
     cia_b.pb_in = cia_b.pb_out;
     cia_b.flag = !index;
-    cia_b.cnt = 1;
-    cia_b.sp = 1;
+    // Its serial port's pins are joined to two of its own port A's, which are the parallel port's BUSY and POUT.
+    cia_b.cnt = cia_b.pa_out[1];
+    cia_b.sp = cia_b.pa_out[0];
     cia_b.tod = hsync;
     cia_b.res = 0;
 

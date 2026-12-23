@@ -47,6 +47,8 @@ component paula_8364 {
   // ----- interrupts -----
   reg intena: u15;
   reg intreq: u15;
+  reg int2_late: u2;  // the /INT pins in the two slots before
+  reg int6_late: u2;
   reg level0: u3;        // the level that the requests give, on its way to the pins
   reg level1: u3;
   reg level2: u3;
@@ -442,8 +444,10 @@ component paula_8364 {
     }
     if int_blit == 1 { intreq[6] = 1; }
     if int_blank == 1 { intreq[5] = 1; }
-    if int2 == 1 { intreq[3] = 1; }
-    if int6 == 1 { intreq[13] = 1; }
+    if int2_late[1] == 1 { intreq[3] = 1; }
+    if int6_late[1] == 1 { intreq[13] = 1; }
+    int2_late = cat(int2_late[0], int2);
+    int6_late = cat(int6_late[0], int6);
     level0 = intena[14] == 1 ? req_level(intreq & intena & 0x3FFF) : 3'd0;
   }
 }

@@ -2,8 +2,8 @@
 // machine, reads the boot block of the disk in drive DF0 through the disk controller, and runs it as Kickstart does,
 // in user mode with the exec library's base in A6 and a disk request in A1. It offers only what a boot block needs to
 // load a program that then takes the machine over: DoIO's reads and motor command for the disk, OpenLibrary, which
-// always gives one graphics library, Supervisor, and AllocMem, which gives memory that is never freed. Every other
-// function of the two libraries returns at once. Interfaces: the Amiga ROM Kernel Reference Manual (exec.library,
+// always gives one graphics library, its OpenFont, which always gives UGM's own font, Supervisor, and AllocMem, which
+// gives memory that is never freed. Every other function of the two libraries returns at once. Interfaces: the Amiga ROM Kernel Reference Manual (exec.library,
 // trackdisk.device, graphics.library), and the Amiga Hardware Reference Manual for the disk controller and the format
 // of a track (appendix C). No part of it derives from Commodore's ROM.
 
@@ -26,6 +26,16 @@ const HEAP_START = 0xc10000;
 const RAW = 0x1000; // the track as the disk controller gives it
 const RAW_WORDS = 0x1b00; // a turn of the disk and more than one sector
 const BOOT = 0x6000;
+
+// UGM's own font: for each character from space to underscore, 3 columns of 5 rows, a bit each from the top left. The
+// lower case has the forms of the upper case. In the ROM it is a picture of 192 characters side by side.
+const GLYPHS =
+  '000024825a005f7d3cf252a52aab2400149144940aa805d0001401c0000212a4' +
+  '7b6f2c9773e772cf5bc979cf79ef72927bef7bcf0410041415110e3844547282' +
+  '7be72bed6bae39236b6e79a779a4396b5bed7497126a5bad49275fed6b6d2b6a' +
+  '6ba42b596bb5388e74925b6f5b525bfd5aad5a9272a73493488964962a000007';
+const FONT_ROWS = 0xfcf000;
+const FONT_WIDTH = 192;
 
 const at = (register: number): Ea => abs(0xdff000 + register);
 const CIAA_PRA = abs(0xbfe001);
@@ -60,6 +70,7 @@ export function amigaBootRom(disk?: Uint8Array): Uint8Array {
     a.lea(abs(base), 0).move('w', imm(255), d(0)).label(`clear${base}`).clr('l', post(0)).db('f', 0, `clear${base}`);
   }
   for (const [offset, name] of [[30, 'supervisor'], [198, 'alloc'], [408, 'open'], [456, 'doio'], [552, 'open']] as [number, string][]) a.move('l', imm(name), abs(EXEC - offset + 2));
+  a.move('l', imm('font'), abs(GFX - 72 + 2));
   a.move('l', imm(EXEC), abs(4)).move('l', imm(HEAP_START), abs(HEAP)).move('w', imm(0xffff), abs(TRACK_NOW)).clr('w', abs(CYLINDER));
   a.move('l', imm('copper_end'), abs(GFX + 0x26)).move('l', imm('copper_end'), abs(GFX + 0x32));
 
@@ -81,6 +92,8 @@ export function amigaBootRom(disk?: Uint8Array): Uint8Array {
     .move('l', post(7), d(0)).rte();
   a.label('nothing').moveq(0, 0).rts();
   a.label('open').move('l', imm(GFX), d(0)).rts();
+  a.label('font').move('l', imm('text_font'), d(0)).rts();
+  a.label('text_font').dcl(0, 0, 0, 0, 0).dcw(8, 0, 8, 6, 1, 0, 0x207f).dcl(FONT_ROWS).dcw(FONT_WIDTH).dcl(0, 0, 0);
   // Supervisor: runs the function at A5 in supervisor mode; the function ends with RTE. An instruction that only a
   // supervisor may execute raises the exception by which the mode changes.
   a.label('supervisor').move('l', imm('privileged'), abs(0x20)).label('change').dcw(0x007c, 0x2000).rts(); // ORI #2000,SR
@@ -132,6 +145,10 @@ export function amigaBootRom(disk?: Uint8Array): Uint8Array {
   const code = a.bytes();
   const rom = new Uint8Array(SIZE).fill(0xff);
   rom.set(code);
+  for (let row = 0; row < 8; row++) for (let i = 0; i < FONT_WIDTH; i++) {
+    const glyph = i < 96 ? parseInt(GLYPHS.substr((i < 64 ? i : i - 32) * 4, 4), 16) : 0;
+    rom[FONT_ROWS - ORIGIN + row * FONT_WIDTH + i] = row < 5 ? ((glyph >> (12 - row * 3)) & 7) << 4 : 0;
+  }
   if (disk) {
     if (disk.subarray(DISK_IN_ROM).some((b) => b !== 0)) throw new Error('the disk holds more than the ROM has room for');
     rom.set(disk.subarray(0, DISK_IN_ROM), ROM_DISK - ORIGIN);

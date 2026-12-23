@@ -136,6 +136,7 @@ component m68000 {
   const V_CHK: u8 = 6;
   const V_TRAPV: u8 = 7;
   const V_PRIVILEGE: u8 = 8;
+  const V_TRACE: u8 = 9;
   const V_LINE_A: u8 = 10;
   const V_LINE_F: u8 = 11;
   const V_TRAP: u8 = 32;
@@ -212,8 +213,11 @@ component m68000 {
   reg exc_pre: u8;
   reg faulted: u1; // 1 when the micro-step running has started an exception
   reg exc_level: u3; // the interrupt's level, or 0 for an exception that is not an interrupt
+  reg tracing: u1; // the instruction in progress began with the trace bit set
   reg stopped: u1; // 1 after STOP, until an interrupt starts
-  reg ipl_taken: u3; // `ipl` in the first clock of the last prefetch cycle
+  reg ipl_taken: u3; // the level taken last
+  reg ipl_cycle: u3; // `ipl` in the first clock of the cycle in progress
+  reg ipl_cycle_before: u3; // and of the one before it
   reg ipl_before: u3; // `ipl_taken` at the start of the instruction before
   reg granted: u1; // the bus is granted: `br` held the processor at the end of a cycle
 
@@ -223,7 +227,7 @@ component m68000 {
     fc = bus_fc;
     as = busy;
     bg = granted;
-    rw = !(cycle == WRITE || (cycle == RMW && clock >= 7));
+    rw = !(cycle == WRITE || (cycle == RMW && clock >= 8));
     uds = busy && (bus_byte == 0 || bus_addr[0] == 0);
     lds = busy && (bus_byte == 0 || bus_addr[0] == 1);
     data = bus_data;
@@ -238,16 +242,22 @@ component m68000 {
     if clock == cycle_len {
       if boundary == 1 {
         boundary = 0;
-        if stopped == 1 { ipl_taken = ipl; }
         let due: u1 = ipl_taken != 0 && (ipl_taken > sr[10:8] || (ipl_taken == 7 && ipl_before != 7));
-        ipl_before = ipl_taken;
-        if due == 1 {
+        if tracing == 1 {
+          trace();
+          advance();
+        } else if due == 1 {
+          ipl_before = ipl_taken;
           interrupt(ipl_taken);
           advance();
         } else if stopped == 1 {
-          idle(1);
+          ipl_before = ipl_taken;
+          ipl_taken = ipl_cycle;
+          idle(2);
           boundary = 1;
         } else {
+          ipl_before = ipl_taken;
+          tracing = sr[15];
           decode();
           advance();
         }
@@ -286,7 +296,27 @@ component m68000 {
       bus_fc = 0;
     }
     if next_fill == 1 {
-      ipl_taken = ipl;
+      match level_taken_early() {
+        0 => { ipl_taken = ipl; }
+        1 => { ipl_taken = ipl_cycle; }
+        _ => { ipl_taken = ipl_cycle_before; }
+      }
+    }
+    ipl_cycle_before = ipl_cycle;
+    ipl_cycle = ipl;
+  }
+
+  // How many cycles before a prefetch the instruction's microprogram takes the interrupt level.
+  fn level_taken_early() -> u2 {
+    match family {
+      F_X | F_BCD => { return zext(opcode[3], 2); }
+      F_CMPM => { return size == LONG ? 2'd2 : 2'd1; }
+      F_LINK => { return 2; }
+      F_UNLK => { return 1; }
+      F_MOVE => { return zext(dmode == 3 || (size == LONG && src_is_register_or_immediate() == 1 && (dmode == 2 || dmode == 5 || dmode == 6)), 2); }
+      F_MOVEP => { return zext(!opcode[7], 2); }
+      F_PEA => { return zext(smode == 6 || (smode == 7 && sreg == 3), 2); }
+      _ => { return 0; }
     }
   }
 
@@ -642,6 +672,16 @@ component m68000 {
     exc_level = 0;
   }
 
+  // Starts the trace exception, after an instruction that began with the trace bit set.
+  proc trace() {
+    family = F_EXCEPTION;
+    stage = 0;
+    exception(V_TRACE, stopped == 1 ? prefetch_at - 2 : prefetch_at - 4, 4);
+    faulted = 0;
+    stopped = 0;
+    tracing = 0;
+  }
+
   // Starts the exception of an interrupt of level n, at the start of an instruction.
   proc interrupt(n: u3) {
     family = F_EXCEPTION;
@@ -655,6 +695,7 @@ component m68000 {
   }
 
   proc address_error(at: u32, reading: u1, code: u3) {
+    tracing = 0;
     exception(V_ADDRESS_ERROR, prefetch_at - 4, 4);
     exc_group0 = 1;
     exc_access = at;
@@ -1055,6 +1096,7 @@ component m68000 {
           stage = 1;
         } else {
           stopped = 1;
+          ipl_taken = ipl_cycle;
           finish();
         }
       }
@@ -1798,35 +1840,31 @@ component m68000 {
       F_CHK => {
         match stage {
           0 => { ea_start(smode, sreg, WORD); stage = 1; }
-          1 => {
+          _ => {
             ea_step(1, 1);
             if edone == 1 {
-              src = ev;
-              np();
-              stage = 2;
-            }
-          }
-          _ => {
-            // Z from Dn; V and C cleared; N from Dn when the instruction traps, kept when it does not.
-            let v: u16 = d[dreg][15:0];
-            let bound: u16 = src[15:0];
-            sr[2:0] = cat(v == 0, 2'b00);
-            if sgt(v, bound) == 1 {
-              sr[3] = v[15];
-              exception(V_CHK, prefetch_at - 4, 4);
-            } else if v[15] == 1 {
-              sr[3] = 1;
-              exception(V_CHK, prefetch_at - 4, 6);
-            } else {
-              idle(6);
-              family = F_NOP;
-              stage = 1;
+              // Z from Dn; V and C cleared; N from Dn when the instruction traps, kept when it does not. An instruction
+              // that traps fetches no word for the next.
+              let v: u16 = d[dreg][15:0];
+              sr[2:0] = cat(v == 0, 2'b00);
+              if sgt(v, ev[15:0]) == 1 {
+                sr[3] = v[15];
+                exception(V_CHK, prefetch_at - 2, 8);
+              } else if v[15] == 1 {
+                sr[3] = 1;
+                exception(V_CHK, prefetch_at - 2, 10);
+              } else {
+                idle(6);
+                family = F_NOP;
+                stage = 0;
+              }
             }
           }
         }
       }
-      F_PRIVILEGE => { exception(V_PRIVILEGE, prefetch_at - 4, 4); }
-      _ => { exception(kind == 1 ? V_LINE_A : (kind == 2 ? V_LINE_F : V_ILLEGAL), prefetch_at - 4, 4); }
+      // An instruction that is not executed is not traced.
+      F_PRIVILEGE => { tracing = 0; exception(V_PRIVILEGE, prefetch_at - 4, 4); }
+      _ => { tracing = 0; exception(kind == 1 ? V_LINE_A : (kind == 2 ? V_LINE_F : V_ILLEGAL), prefetch_at - 4, 4); }
     }
   }
 
