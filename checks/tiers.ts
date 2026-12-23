@@ -10,25 +10,28 @@
 // computes a guarded signal only in the ticks in which its guard holds), and 400 descriptions whose state changes now
 // and then, tick for tick (so that the closure tier's settle computes only some signals in each tick), and 400 whose
 // components give some of their registers and memories to their instances, tick for tick (so that the tick bodies of
-// several instances read and write one register or memory, in their order). The WebAssembly
-// tier runs those that wasmSupport accepts; the others are no case of it, and cover nothing for it.
+// several instances read and write one register or memory, in their order), and 1500 that run the steps of a program
+// (loops with "same_path"), tick for tick. The WebAssembly tier runs those that wasmSupport accepts; the others are no
+// case of it, and cover nothing for it. It makes a path (src/paths.ts) at the second start of a place, so that paths
+// run in the few ticks of a generated description.
 //
 // The unit is the tier. A tier's cases are the generated descriptions it ran, each agreeing in lockstep, and the
 // machine's roots, each covered (and, on the WebAssembly tier, supported).
 
 import { elaborate, formatRoot, parseRoot, type Source } from '../src/elaborate.ts';
-import type { Design, Expr, Stmt } from '../src/ir.ts';
+import type { Design, Expr, Routine, Stmt } from '../src/ir.ts';
 import type { InputEvent } from '../src/host.ts';
 import type { Tier } from '../src/executor.ts';
 import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
-import { wasm, wasmSupport } from '../src/wasm.ts';
+import { wasmSupport, wasmWithPaths } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { randomDescription, randomExpression, type Generated } from '../test/random.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { roots } from '../web/roots.ts';
 
+const wasm = wasmWithPaths(2);
 export const FAST_TIERS: [string, Tier][] = [['compiled', compiled], ['closure', closures], ['wasm', wasm]];
 
 type Program = { what: string; g: Generated; every: number };
@@ -40,6 +43,7 @@ export function generatedPrograms(): Program[] {
   for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed} (every 5 ticks)`, g: randomDescription(seed), every: 5 });
   for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed} (state changes now and then)`, g: randomDescription(seed, true), every: 1 });
   for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed} (state given to instances)`, g: randomDescription(seed, false, true), every: 1 });
+  for (let seed = 1; seed <= 1500; seed++) out.push({ what: `description seed ${seed} (steps of a program)`, g: randomDescription(seed, false, false, true), every: 1 });
   return out;
 }
 
@@ -106,9 +110,17 @@ export function tierAgreement(dir: string): Check {
 // What a Design uses, as names such as "expr add >32" (an add of values wider than 32 bits) or "set mem part 32".
 // The width classes are those at which the compiled tier changes how it holds a value; "wasm ..." names give each
 // expression's width class of the WebAssembly tier, which holds a value in an i32, an i64 or a pair of i64s, whole or
-// masked to its width.
+// masked to its width. "path ..." names are those of what the loops with "same_path" run, in their own bodies and in the
+// fns and procedures that they call, which that tier also compiles in a second way (src/paths.ts).
 export function features(d: Design): Set<string> {
-  const out = new Set<string>();
+  const names = new Set<string>();
+  let path: Set<Routine> | null = null; // inside such a loop: the fns and procedures visited for one
+  const out = { add: (name: string): void => { names.add(path ? `path ${name}` : name); } };
+  const called = (r: Routine): void => {
+    if (!path || path.has(r)) return;
+    path.add(r);
+    stmts(r.body, r.locals);
+  };
   const size = (w: number): string => (w < 32 ? '<32' : w === 32 ? '32' : '>32');
   const wide = (w: number): string => (w < 32 ? '<32' : w === 32 ? '32' : w < 64 ? '33-63' : w === 64 ? '64' : w < 128 ? '65-127' : w === 128 ? '128' : '>128');
   const home = (w: number): string => (w <= 30 ? '<=30' : w <= 32 ? '31-32' : '>32');
@@ -134,7 +146,7 @@ export function features(d: Design): Set<string> {
       case 'not': case 'neg': expr(e.e); break;
       case 'mux': expr(e.c); expr(e.t); expr(e.f); break;
       case 'cat': e.parts.forEach(expr); break;
-      case 'call': e.args.forEach(expr); break;
+      case 'call': e.args.forEach(expr); called(d.fns[e.fn]); break;
       case 'mem': case 'table': {
         const n = e.k === 'mem' ? d.mems[e.slot].size : d.tables[e.table].values.length;
         out.add(`${e.k} index ${e.index.k === 'const' ? (e.index.v < BigInt(n) ? 'constant' : 'constant past the end') : size(e.index.w)}`);
@@ -170,8 +182,17 @@ export function features(d: Design): Set<string> {
           }
           break;
         }
-        case 'for': out.add(`for ${size(locals[s.local])}`); stmts(s.body, locals); break;
-        case 'proc': s.args.forEach(expr); break;
+        case 'for': {
+          out.add(`for ${size(locals[s.local])}`);
+          stmts(s.body, locals);
+          if (!s.samePath || path) break;
+          path = new Set();
+          s.samePath.forEach(expr);
+          stmts(s.body, locals);
+          path = null;
+          break;
+        }
+        case 'proc': s.args.forEach(expr); called(d.procs[s.proc]); break;
         case 'return': out.add(`return ${s.value ? 'value' : 'none'}`); if (s.value) expr(s.value); break;
       }
     }
@@ -190,7 +211,7 @@ export function features(d: Design): Set<string> {
   if (d.ticks.length > 1) out.add('instances');
   if (givesState(d)) out.add('state of more than one instance');
   if (d.mems.some((m) => m.init !== null)) out.add('mem initial contents');
-  return out;
+  return names;
 }
 
 // Whether a tick body (or a procedure or fn that it calls) reads or writes a register or memory of another instance
@@ -227,7 +248,7 @@ function givesState(d: Design): boolean {
           break;
         case 'if': expr(s.cond, of); stmts(s.then, of); stmts(s.else, of); break;
         case 'match': expr(s.subject, of); s.arms.forEach((a) => stmts(a.body, of)); break;
-        case 'for': stmts(s.body, of); break;
+        case 'for': s.samePath?.forEach((x) => expr(x, of)); stmts(s.body, of); break;
         case 'proc': s.args.forEach((x) => expr(x, of)); routine('proc', s.proc, of); break;
         case 'return': if (s.value) expr(s.value, of); break;
       }

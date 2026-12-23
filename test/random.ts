@@ -117,10 +117,15 @@ class Generator {
   // bodies of several instances read and write one register or memory.
   private readonly share: boolean;
 
-  constructor(seed: number, seldom = false, share = false) {
+  // steps: the tick block of the root runs a loop with "same_path", often as a processor does: one instruction of a
+  // small random program a step, which the program itself may write.
+  private readonly steps: boolean;
+
+  constructor(seed: number, seldom = false, share = false, steps = false) {
     this.r = new Random(seed);
     this.seldom = seldom;
     this.share = share;
+    this.steps = steps;
   }
 
   private name(prefix: string): string {
@@ -557,12 +562,52 @@ class Generator {
       let body = this.block(sc, r.range(1, 7), 3);
       const guards = tickScope();
       if (this.seldom) body = body.map((st) => (/^(let|var) /.test(st) ? st : `if (${this.expr(guards, 2, false, 2)}) == 2'd0 {\n${st}\n}`));
+      if (root && this.steps) body.splice(r.int(body.length + 1), 0, this.stepping(tickScope(), c, lines));
       if (screen) body.push(`${screen.name}[${this.index(sc, screen.size, 2)}] = ${this.expr(sc, 24, false, 2)};`);
       lines.push(`tick {\n${body.join('\n')}\n}`);
     }
     const header = c.params.map((p) => `${p.name}: u${p.w}${p.given ? ` = ${this.expr(this.constScope(), p.w, false, 2)}` : ''}`);
     this.out.push(`component ${name}${header.length ? `(${header.join(', ')})` : ''} {\n${lines.join('\n')}\n}`);
     return c;
+  }
+
+  // A loop with "same_path". Its keys are few enough bits that its steps often start at the same place.
+  private stepping(sc: Scope, c: Comp, lines: string[]): string {
+    const r = this.r;
+    const w = r.pick([5, 6, 7]);
+    const name = this.name('i');
+    const keys: string[] = [];
+    const body: string[] = [];
+    const seldom = (scope: Scope, count: number, depth: number, bits: number): string[] =>
+      this.block(scope, count, depth).map((st) => (/^(let|var) /.test(st) || r.chance(0.5) ? st : `if (${this.expr(sc, bits, false, 2)}) == ${bits}'d0 {\n${st}\n}`));
+    if (r.chance(0.7)) {
+      const pw = r.range(2, 5);
+      const program = this.name('m');
+      const pc = this.name('r');
+      const values = Array.from({ length: 2 ** pw }, () => `8'd${r.int(256)}`);
+      const t = this.name('t');
+      lines.push(`const ${t}: u8[${2 ** pw}] = [${values.join(', ')}];`, `mem ${program}: u8[${2 ** pw}] = ${t};`, `reg ${pc}: u${pw};`);
+      c.mems.push({ name: program, w: 8, size: 2 ** pw });
+      keys.push(pc);
+      const op = this.name('v');
+      const inner = this.child(sc);
+      inner.values.push({ code: name, w }, { code: op, w: 8 });
+      inner.mems = [...inner.mems, { name: program, w: 8, size: 2 ** pw }];
+      if (r.chance(0.3)) inner.wmems = [...inner.wmems, { name: program, w: 8, size: 2 ** pw }];
+      body.push(`let ${op} = ${program}[${pc}];`, `${pc} = ${pc} + 1;`);
+      const arms = Array.from({ length: 8 }, (_, i) => {
+        const to = r.chance(0.2) ? `\nif ${this.paren(this.expr(inner, 1, false, 2))} { ${pc} = ${r.int(2 ** pw)}; }` : '';
+        return `0b${i.toString(2).padStart(3, '0')}????? => {\n${seldom(this.child(inner), r.range(0, 2), 1, 1).join('\n')}${to}\n}`;
+      });
+      body.push(`match ${op} {\n${arms.join('\n')}\n}`);
+    } else {
+      const inner = this.child(sc);
+      inner.values.push({ code: name, w });
+      body.push(...seldom(inner, r.range(1, 5), 2, 2));
+    }
+    for (let i = r.range(keys.length ? 0 : 1, 2); i > 0; i--) keys.push(this.expr(this.child(sc), r.range(1, 3), true, 2));
+    if (r.chance(0.1)) keys.push(this.expr(sc, 64, true, 1));
+    return `for ${name}: u${w} in ${r.int(3)}..${r.range(8, 32)} same_path(${keys.join(', ')}) {\n${body.join('\n')}\n}`;
   }
 
   // The comb block: drives every output and wire of the component and every input of its instances, in an order in
@@ -695,8 +740,8 @@ function groups(digits: string, size: number): string {
   return out.join('_');
 }
 
-export function randomDescription(seed: number, seldom = false, share = false): Generated {
-  return new Generator(seed, seldom, share).description();
+export function randomDescription(seed: number, seldom = false, share = false, steps = false): Generated {
+  return new Generator(seed, seldom, share, steps).description();
 }
 
 // A small description whose tick stores one random expression, over registers with random initial values, in a

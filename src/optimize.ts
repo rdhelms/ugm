@@ -117,7 +117,7 @@ export function expressions(b: I.Stmt[], f: (e: I.Expr) => void): void {
       case 'set': f(st.value); if (st.place.k === 'mem') f(st.place.index); break;
       case 'if': f(st.cond); expressions(st.then, f); expressions(st.else, f); break;
       case 'match': f(st.subject); st.arms.forEach((a) => expressions(a.body, f)); break;
-      case 'for': if (st.until) f(st.until); expressions(st.body, f); break;
+      case 'for': st.samePath?.forEach(f); if (st.until) f(st.until); expressions(st.body, f); break;
       case 'proc': st.args.forEach(f); break;
       case 'return': if (st.value) f(st.value); break;
     }
@@ -623,7 +623,7 @@ class Optimizer {
     const steps = s.to - s.from;
     if (steps <= 0n) return false;
     const at: I.Expr = { k: 'local', w: this.routine.locals[s.local], slot: s.local };
-    if (steps <= BigInt(UNROLL_STEPS) && Number(steps) * bodySize(s.body) <= 4 * UNROLL_SIZE) {
+    if (!s.samePath && steps <= BigInt(UNROLL_STEPS) && Number(steps) * bodySize(s.body) <= 4 * UNROLL_SIZE) {
       const inside: Facts = new Map(facts);
       const steps: I.Stmt[] = [];
       let ends = false;
@@ -654,7 +654,8 @@ class Optimizer {
       body = this.block(s.body, inside).body;
     }
     if (body.length === 0) return false;
-    out.push(until ? { ...s, body, until } : { ...s, body });
+    const samePath = s.samePath && { samePath: s.samePath.map((e) => this.expr(e, start)) };
+    out.push({ ...s, ...samePath, body, ...(until && { until }) });
     return false;
   }
 

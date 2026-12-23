@@ -765,7 +765,7 @@ class Elaborator {
           break;
         case 'if': this.reads(s.cond, out); this.stmtReads(s.then, out); this.stmtReads(s.else, out); break;
         case 'match': this.reads(s.subject, out); for (const a of s.arms) this.stmtReads(a.body, out); break;
-        case 'for': this.stmtReads(s.body, out); break;
+        case 'for': s.samePath?.forEach((e) => this.reads(e, out)); this.stmtReads(s.body, out); break;
         case 'proc': for (const a of s.args) this.reads(a, out); break;
         case 'return': if (s.value) this.reads(s.value, out); break;
       }
@@ -1159,11 +1159,12 @@ class Elaborator {
         if (to < from) throw err('a loop range runs from a lower bound to a higher bound', s.pos);
         const width = this.width(s.width, ctx.scope);
         if (to - 1n > maskOf(width)) throw err(`the loop range does not fit in u${width}`, s.pos);
+        const samePath = s.samePath.map((e) => this.exprAt(e, null, ctx));
         ctx.scopes.push(new Map());
         const local = this.bindLocal(s.name, width, false, ctx, s.pos);
         const body = this.block(s.body, ctx);
         ctx.scopes.pop();
-        return { k: 'for', local: local.slot, from, to, body };
+        return { k: 'for', local: local.slot, from, to, body, ...(samePath.length && { samePath }) };
       }
       case 'call': {
         if (ctx.mode !== 'tick' && ctx.mode !== 'proc') throw err('procedures are called only from tick blocks and procedures', s.pos);
