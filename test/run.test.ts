@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { costsFrom } from './costs.ts';
 import { inputsOf, stateOf, straceArguments, type Seen } from './inputs.ts';
+import { root } from './load.ts';
 import { keepPass, whyRun } from './run.ts';
 import { laneOf, lanesOf, LANE_SECONDS, selectedPart, type FileCosts } from './part.ts';
 
@@ -121,4 +122,19 @@ test('the costs are read from the output of a full run, by file', () => {
   const output = `# file test/b.test.ts (lane 1/2, 9 s; x)\n${entry('long', 7400)}${entry('short', 1400)}# file test/a.test.ts (lane 1/1, 9 s; x)\n${entry('s', 90000, 'suite')}${entry('short', 200)}`;
   const second = `2026-01-01T00:00:00.0000000Z # file test/b.test.ts (lane 2/2, 9 s; x)\n${entry('other', 1400)}`;
   assert.deepEqual(costsFrom([output, second]), { 'b.test.ts': { tests: { long: 7 }, others: 3 } });
+});
+
+test('a test whose tracing fails runs again untraced, and its own result counts', (t) => {
+  if (process.platform !== 'linux') return t.skip('this host is not traced');
+  const bin = mkdtempSync(join(tmpdir(), 'ugm-strace-'));
+  try {
+    // A strace that traces nothing: it runs what only looks whether it is there, and fails at anything else.
+    writeFileSync(join(bin, 'strace'), '#!/bin/bash\n[ "${*: -2}" = "-e 0" ] && exit 0\necho "strace: ptrace(PTRACE_LISTEN,pid:1,sig:0): Input/output error" >&2\nexit 1\n', { mode: 0o755 });
+    const r = spawnSync(process.execPath, [join(root, 'test', 'run.ts'), 'text.test.ts'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, UGM_PART: '', UGM_RERUN: 'all' }, encoding: 'utf8' });
+    assert.match(r.stdout, /^# file test\/text\.test\.ts \(lane 1\/1\) runs again, untraced, since the tracing failed: strace: ptrace/m);
+    assert.match(r.stdout, /^# file test\/text\.test\.ts \(lane 1\/1, [^]*^ok 1 - /m);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
 });

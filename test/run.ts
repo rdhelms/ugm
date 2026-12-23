@@ -14,7 +14,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +30,9 @@ export type Pass = { setting: string; inputs: [path: string, seen: Seen, state: 
 // the stores of fetched files, each of which is pinned or at a fixed revision (corpus.ts); the kept runs, each of which
 // gives what a rerun would (kept.ts); and the tests' locks (part.ts).
 const SETTLED = ['node_modules', '.cache/fetch', '.cache/served', '.cache/kept', '.cache/test-locks'].map((p) => join(root, p));
+// The most that the traces of one run may take, in bytes: they are read into memory, and a test that builds a program as
+// large as MAME makes gigabytes.
+const TRACES = 256 * 2 ** 20;
 // Where load.ts finds the directories that each description takes its sources from (writeUses).
 const USES = '.cache/uses';
 const under = (dir: string, path: string): boolean => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
@@ -110,14 +113,20 @@ async function main(): Promise<void> {
   units.sort((a, b) => b.seconds - a.seconds);
   console.log(`# ${kept} of ${kept + units.length} runs of test files are kept passes, whose every input is unchanged; ${units.length} run now${traced || measured ? '' : ', and no pass is kept, since this host cannot trace them (strace)'}`);
 
+  // What a traced process and those it started read (inputs.ts), or the reason that it cannot be told.
+  const read = (dir: string): Map<string, Seen> | string => {
+    const traces = readdirSync(dir).map((f) => join(dir, f));
+    const size = traces.reduce((n, f) => n + statSync(f).size, 0);
+    return size > TRACES ? `its processes made ${Math.round(size / 2 ** 20)} MiB of system calls` : inputsOf(traces.map((f) => readFileSync(f, 'utf8')), isInput);
+  };
   const totals = new Map<string, number>();
   const failures: string[] = [];
   let n = 0;
-  const run = (u: Unit): Promise<void> => new Promise((done) => {
+  const run = (u: Unit, trace = traced): Promise<void> => new Promise((done) => {
     const id = join(work, String(n++));
     const node = [process.execPath, '--use-env-proxy', `--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, join(root, 'test', u.file)];
     // A process that is traced cannot trace another, so the file that checks the tracing runs untraced.
-    const tracing = traced && !readFileSync(join(root, 'test', u.file), 'utf8').includes('straceArguments(');
+    const tracing = trace && !readFileSync(join(root, 'test', u.file), 'utf8').includes('straceArguments(');
     const command = tracing ? ['strace', ...straceArguments(join(id, 't')), ...node] : node;
     mkdirSync(id);
     const start = Date.now();
@@ -129,13 +138,19 @@ async function main(): Promise<void> {
     child.on('error', (e) => out.push(Buffer.from(String(e))));
     child.on('close', (code, signal) => {
       const text = Buffer.concat(out).toString('utf8');
+      // strace that fails ends the test with it, so what failed is not the test, which runs again without it.
+      if (tracing && code !== 0 && /^strace: /m.test(text)) {
+        console.log(`# file test/${u.file} (lane ${u.lane}) runs again, untraced, since the tracing failed: ${/^strace: .*$/m.exec(text)![0]}`);
+        rmSync(id, { recursive: true, force: true });
+        return void run(u, false).then(done);
+      }
       for (const m of text.matchAll(/^(?:#|ℹ) (tests|pass|fail|cancelled|skipped|todo) (\d+)$/gm)) totals.set(m[1], (totals.get(m[1]) ?? 0) + Number(m[2]));
       if (code !== 0 || !/^(?:#|ℹ) tests 0$/m.test(text)) console.log(`# file test/${u.file} (lane ${u.lane}, ${((Date.now() - start) / 1000).toFixed(1)} s; ${u.why})\n${text}`);
       if (code !== 0) {
         const named = text.split('\n').filter((l) => /^\s*(?:not ok \d+ - |✖ )/.test(l) && !/# (?:SKIP|TODO)/.test(l)).map((l) => l.trim());
         failures.push(`test/${u.file} (${signal ?? `exit code ${code}`})${[...new Set(named)].map((l) => `\n#   ${l}`).join('')}`);
       } else if (tracing) {
-        const seen = inputsOf(readdirSync(id).map((f) => readFileSync(join(id, f), 'utf8')), isInput);
+        const seen = read(id);
         if (typeof seen !== 'string') {
           keepPass(u.dir, { setting: u.setting, inputs: [...seen].map(([path, s]): Pass['inputs'][number] => {
             const p = relative(root, path);
