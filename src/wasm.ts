@@ -541,7 +541,8 @@ class Generator {
   }
 
   // Whether a fn is compiled to a table of its results (as in compile.ts): its result depends only on its arguments,
-  // it reads no memory, its result is at most 32 bits, and its parameters have at most TABLED_BITS bits together.
+  // it reads no memory, its result is at most 32 bits, and its parameters have at most TABLED_BITS bits together, or
+  // the rewriting of the Design asks for its table (tabulate.ts).
   private isTabled(i: number): boolean {
     const seen = new Set<number>();
     const noMemory = (j: number): boolean => {
@@ -558,7 +559,7 @@ class Generator {
     };
     const r = this.d.fns[i];
     const bits = r.params.reduce((n, w) => n + w, 0);
-    return bits > 0 && bits <= TABLED_BITS && fnWidth(r) <= 32 && noMemory(i);
+    return bits > 0 && (bits <= TABLED_BITS || r.tabled === true) && fnWidth(r) <= 32 && noMemory(i);
   }
 
   // Whether a fn keeps its last arguments and result: it is pure, its parameters are at most 32 bits, and it computes

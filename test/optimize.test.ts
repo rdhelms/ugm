@@ -172,6 +172,43 @@ test('a routine called with constants gets a copy for them', () => {
   assert.ok(o.procs.slice(n, n + 2).every((r) => r.body.every((s) => s.k !== 'if')));
 });
 
+test('a fn of a few bits of registers is looked up in a table of them, and one of many bits or of a memory is not', () => {
+  const work = (x: string): string => `
+    var v: u8 = 1;
+    for k: u4 in 0..8 { if (${x} >> k)[0] == 1 { v = v * 3 + zext(k, 8); } else { v = v ^ 0x1D; } }
+    return v;`;
+  const d = maker('looked_up', `
+  reg wide: u32;
+  fn twice(x: u2) -> u8 { return cat(6'd0, x) + zext(n[3:2], 8) * 2; }
+  fn few(x: u2) -> u8 { ${work("cat(a[7:5], n[2:0], x)")} }
+  fn through(x: u2) -> u8 { ${work('(few(x) ^ twice(x))')} }
+  fn many() -> u8 { ${work('(wide[31:24] ^ wide[23:16] ^ wide[7:0])')} }
+  fn remembered(x: u2) -> u8 { ${work('(m[a[1:0]] ^ zext(x, 8))')} }`, `
+    b = b + few(pad[1:0]) + through(pad[3:2]);
+    n = n ^ many() ^ remembered(pad[1:0]);
+    a = a + 7;
+    wide = wide * 5 + zext(b, 32);`);
+  both(d);
+  const tabled = optimize(d).fns.filter((f) => f.tabled);
+  assert.deepEqual(tabled.map((f) => [f.name, f.params.reduce((x, y) => x + y, 0)]).sort(), [['few', 8], ['through', 9]]);
+});
+
+test('a chain of ifs on the same few bits is one match, each value taking the first condition that it meets', () => {
+  const chain = (on: string): string => `
+    if ${on} == 1 { b = b + 1; }
+    else if ${on} >= 2 && ${on} < 5 { b = b ^ n; }
+    else if ${on} == 3 || ${on} == 9 || left[0] == 1 { n = n + 3; }
+    else if ${on} < 12 { a = a + 5; }
+    else if (${on} & 5) == 4 { m[1] = a; }
+    else { n = n - 1; }`;
+  const few = maker('chain', '', `${chain('a[3:0]')} a = a + 1;`);
+  both(few);
+  assert.deepEqual([count(few, 'match'), count(few, 'if')], [1, 0]);
+  const wide = maker('no_chain', '  reg c: u16;', `${chain('c')} c = c + zext(pad, 16);`);
+  both(wide);
+  assert.deepEqual([count(wide, 'match'), count(wide, 'if')], [0, 5], 'c has more bits than a match is made on');
+});
+
 test('a signal that a settle leaves as it is has the value that its registers, memories and inputs give it', () => {
   const text = `
 component left_alone {

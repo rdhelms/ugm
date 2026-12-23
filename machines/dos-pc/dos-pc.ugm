@@ -13,6 +13,14 @@
 //   CYCLE16, CYCLE8  the channel's clocks in a 16-bit and in an 8-bit cycle. dos_pc_486: 3 and 6, the IBM PC AT's
 //            (its Technical Reference, 1984: the I/O channel's 16-bit cycles take one wait state and its 8-bit cycles
 //            four, after the 2 clocks of a cycle without one); dos_pc: 3 and 3, the board's own (no chipset's).
+//   CLOCKS   (generation 4 only) 0: one tick is one clock of the processor, as above. From 1: the processor runs whole
+//            instructions (machines/x86, "One tick is one instruction"), and one tick is 1/2,750,000 of a second, in
+//            which it runs as many of them as CLOCKS of its clocks hold: 12 is dos_pc_486's 33 MHz, 6 is 16.5 MHz.
+//            CLOCK, BCLK, CYCLE8 and CYCLE16 are then not used: the board's chips and the cards are clocked by the
+//            tick, and each of the I/O channel's cycles lasts 2 ticks (727 ns: an 8-bit cycle of dos_pc_486). The
+//            instructions, the memory, the ports and what the chips and cards do are those of the same PC with CLOCKS
+//            0; the instants at which they do it are not, to within what an instruction, a cache line and a wait on
+//            the bus take. The link dos_pc_instructions (machines/dos-pc/link.ugm) states what the two have in common.
 // The timer's 1.193 MHz (the board's 14.31818 MHz oscillator divided by 12), the clock chip's 32.768 kHz crystal and the
 // VGA's dot clocks are their own, whatever CLOCK is: each is taken from the ticks by a fraction of them.
 //
@@ -96,7 +104,7 @@
 // ticks (a parameter: dos_pc gives CLOCK / 44,100, about 44,100 samples a second; 432 ticks with dos_pc): the share of those ticks in which the cone was pushed out, from
 // 0 to SPAN * (8208 / SPAN), 8208 with dos_pc.
 
-component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 3, CYCLE16: u4 = 3, SPAN: u16 = 432) {
+component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 3, CYCLE16: u4 = 3, SPAN: u16 = 432, CLOCKS: u8 = 0) {
   in keys: u84;
   in card_hit: u1;
   in card_dout: u16;
@@ -115,7 +123,14 @@ component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 
   out isa_dma_iow: u1;
   out sample: u1;          // 1 in the tick that ends each span of 432 ticks: `level` holds that span's sample
   out level: u16;
-  inst cpu: x86(GEN = GEN, ADDR = 32, QUEUE_BITS = GEN >= 4 ? 5 : 4, FPU = 3, BUS = 2);
+  const RAM: u32 = 16777216;
+  const TICK: u1 = CLOCKS != 0;
+  mem ram: u8[RAM];
+  mem bios: u8[65536];
+  mem pages: u16[TICK * 1048575 + 1]; // with CLOCKS, what each of the processor's 4 KiB pages is (machines/x86)
+  reg mapped: u1;                     // `pages` is filled
+  inst cpu: x86(GEN = GEN, ADDR = 32, QUEUE_BITS = GEN >= 4 ? 5 : 4, FPU = 3, BUS = 2, TICK = TICK, CLOCKS = CLOCKS,
+    RAM_BITS = 24, ROM_BITS = 16, ram = ram, rom = bios, pages = pages);
   inst pic1: i8259;
   inst pic2: i8259;
   inst pit: i8253;
@@ -126,7 +141,6 @@ component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 
   inst rtc: mc146818;
   inst fdc: upd765(CLOCK = CLOCK, DOR_READS = 1);
 
-  const RAM: u32 = 16777216;
   // The timer's clock: the board's oscillator (14.31818 MHz) divided by 12, as 4,772,727 / 4 a second, taken as
   // TIMER_STEP of every TIMER_SPAN parts of a tick.
   const TIMER_STEP: u32 = 4772727;
@@ -142,8 +156,6 @@ component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 
   // The page register (its port's low 4 bits) of each channel.
   const PAGE_OF: u4[8] = [7, 3, 1, 2, 15, 11, 9, 10];
 
-  mem ram: u8[RAM];
-  mem bios: u8[65536];
   mem page: u8[16];
   reg timer: u32;          // the timer's clock: TIMER_STEP more of the TIMER_SPAN parts of a tick at each tick
   reg port_b: u4;
@@ -346,7 +358,7 @@ component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 
     // An interrupt acknowledge cycle is held for 2 clocks of T2, so that a slave 8259A, which takes its request as
     // the second acknowledge begins, drives its vector before the processor takes it. With GEN 4, a read of the board's
     // own memory is answered with BRDY# in place of RDY#, so that a transfer of more than one doubleword bursts.
-    let burst: u1 = GEN >= 4 && strobe == 1 && on_channel == 0 && cpu.io == 0 && cpu.rd == 1;
+    let burst: u1 = TICK == 0 && GEN >= 4 && strobe == 1 && on_channel == 0 && cpu.io == 0 && cpu.rd == 1;
     cpu.ready = burst == 1 ? 0 : (cpu.inta == 1 ? xt == 1 : (on_channel == 0 || (begun == 1 && xt == (two == 1 ? len * 2 : len) - 1)));
     cpu.brdy = burst;
     // KEN#: the board's RAM may be cached; nothing else may (the i486 Processor Hardware Reference Manual, 1990,
@@ -378,6 +390,15 @@ component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 
   }
 
   tick {
+    // The processor reads and writes RAM, and reads the BIOS, without the board; every other address it asks of it.
+    if TICK == 1 && mapped == 0 {
+      for p: u21 in 0..1048576 {
+        let at: u32 = cat(p[19:0], 12'h000);
+        pages[p[19:0]] = is_ram(at) == 1 ? cat(2'b01, 2'b00, p[11:0])
+          : ((at >= 0xF0000 && at < 0x100000) || at >= 0xFFFF0000 ? cat(2'b10, 10'h000, p[3:0]) : 16'h0000);
+      }
+      mapped = 1;
+    }
     let a: u32 = gated(cpu.addr);
     if cpu.wr == 1 && cpu.io == 0 {
       for k: u3 in 0..4 {
@@ -522,23 +543,26 @@ component at_rom_card {
 
 // The PC with a Video Graphics Array, whose option ROM (at C0000h) the person supplies, an analog colour display, two
 // floppy disk drives, an IDE hard disk, and a socket for one more option ROM (at_rom_card). CLOCK is the processor's
-// clock (ticks a second); BCLK, CYCLE8 and CYCLE16 are the I/O channel's (at_board). With CL_GD5422 = 1 the video
+// clock; BCLK, CYCLE8 and CYCLE16 are the I/O channel's (at_board), and CLOCKS says what a tick is (at the top). With CL_GD5422 = 1 the video
 // card is a Cirrus Logic CL-GD5422 with 1 MiB, the VGA with that chip's extensions (machines/vga).
-component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 3, CYCLE16: u4 = 3, CL_GD5422: u1 = 0) {
+component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 3, CYCLE16: u4 = 3, CL_GD5422: u1 = 0, CLOCKS: u8 = 0) {
   in keys: u84;
-  inst board: at_board(GEN = GEN, CLOCK = CLOCK, BCLK = BCLK, CYCLE8 = CYCLE8, CYCLE16 = CYCLE16, SPAN = SPAN);
-  inst card: vga(CLOCK = CLOCK, CL_GD5422 = CL_GD5422);
+  // The board's and the cards' ticks a second (CLOCKS, at the top).
+  const TICKS: u32 = CLOCKS == 0 ? CLOCK : 2750000;
+  inst board: at_board(GEN = GEN, CLOCK = TICKS, BCLK = CLOCKS == 0 ? BCLK : 1, CYCLE8 = CLOCKS == 0 ? CYCLE8 : 2,
+    CYCLE16 = CLOCKS == 0 ? CYCLE16 : 2, SPAN = SPAN, CLOCKS = CLOCKS);
+  inst card: vga(CLOCK = TICKS, CL_GD5422 = CL_GD5422);
   inst disk_card: at_ata_card;
   inst rom_card: at_rom_card;
 
   // The ticks of one of the speaker's samples, at about 44.1 kHz.
-  const SPAN: u16 = (CLOCK / 44100)[15:0];
+  const SPAN: u16 = (TICKS / 44100)[15:0];
 
-  host clock main(ticks = CLOCK);
+  host clock main(ticks = TICKS);
   // The picture's size and its pixels' shape change with the mode: the card gives them in each frame (machines/vga).
   host video screen(memory = card.screen, width = 640, height = 480, frame = card.frame, shown_width = card.columns,
     shown_height = card.rows, pixel_shape = [card.across, card.down]);
-  host audio speaker(samples = CLOCK, seconds = SPAN, strobe = board.sample, channels = [board.level]);
+  host audio speaker(samples = TICKS, seconds = SPAN, strobe = board.sample, channels = [board.level]);
   host media bios(memory = board.bios);
   host media cmos(memory = board.rtc.ram);
   host media video_bios(memory = card.rom);
@@ -589,23 +613,26 @@ component dos_pc_486_svga = dos_pc(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 =
 // port (`joystick`: bit 0 up, 1 down, 2 left, 3 right, 4 and 5 its buttons). The card's interrupt and DMA requests
 // are the card's (its mixer selects them: IRQ 5, DMA channels 1 and 5 at power-on), on the board's I/O channel; its
 // DMA transfers are the board's DMA controllers' (the second's channels 5-7 move words).
-component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 3, CYCLE16: u4 = 3, CL_GD5422: u1 = 0) {
+component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 3, CYCLE16: u4 = 3, CL_GD5422: u1 = 0, CLOCKS: u8 = 0) {
   in keys: u84;
   in joystick: u6;
-  inst board: at_board(GEN = GEN, CLOCK = CLOCK, BCLK = BCLK, CYCLE8 = CYCLE8, CYCLE16 = CYCLE16, SPAN = SPAN);
-  inst card: vga(CLOCK = CLOCK, CL_GD5422 = CL_GD5422);
+  // The board's and the cards' ticks a second (CLOCKS, at the top).
+  const TICKS: u32 = CLOCKS == 0 ? CLOCK : 2750000;
+  inst board: at_board(GEN = GEN, CLOCK = TICKS, BCLK = CLOCKS == 0 ? BCLK : 1, CYCLE8 = CLOCKS == 0 ? CYCLE8 : 2,
+    CYCLE16 = CLOCKS == 0 ? CYCLE16 : 2, SPAN = SPAN, CLOCKS = CLOCKS);
+  inst card: vga(CLOCK = TICKS, CL_GD5422 = CL_GD5422);
   inst disk_card: at_ata_card;
   inst rom_card: at_rom_card;
-  inst blaster: sound_blaster_16(CLOCK = CLOCK);
+  inst blaster: sound_blaster_16(CLOCK = TICKS);
 
   // The ticks of one of the speaker's samples, and of the DSP's, at about 44.1 kHz.
-  const SPAN: u16 = (CLOCK / 44100)[15:0];
+  const SPAN: u16 = (TICKS / 44100)[15:0];
 
-  host clock main(ticks = CLOCK);
+  host clock main(ticks = TICKS);
   host video screen(memory = card.screen, width = 640, height = 480, frame = card.frame, shown_width = card.columns,
     shown_height = card.rows, pixel_shape = [card.across, card.down]);
-  host audio speaker(samples = CLOCK, seconds = SPAN, strobe = board.sample, channels = [board.level]);
-  host audio voice(samples = CLOCK, seconds = SPAN, strobe = blaster.dsp_sample, channels = [blaster.left, blaster.right]);
+  host audio speaker(samples = TICKS, seconds = SPAN, strobe = board.sample, channels = [board.level]);
+  host audio voice(samples = TICKS, seconds = SPAN, strobe = blaster.dsp_sample, channels = [blaster.left, blaster.right]);
   host audio fm(samples = 4772727, seconds = 96, strobe = blaster.fm_sample, channels = [blaster.fm_level]);
   host media bios(memory = board.bios);
   host media cmos(memory = board.rtc.ram);

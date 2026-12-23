@@ -7,7 +7,7 @@
 // is needed, is an error, because the choice between them would be arbitrary.
 
 import { parse } from './syntax.ts';
-import type { Source } from './elaborate.ts';
+import { parseRoot, type Source } from './elaborate.ts';
 
 export type SourceDirectory = { name: string; sources: Source[] };
 
@@ -43,8 +43,8 @@ function sourceNames(s: Source): SourceNames {
     if (o.k === 'inst') used.add(o.component as string);
     if (o.k === 'component' && o.model) used.add((o.model as { component: string }).component);
     if (o.k === 'link') {
-      used.add(o.lower as string);
-      used.add(o.higher as string);
+      used.add(parseRoot(o.lower as string).name);
+      used.add(parseRoot(o.higher as string).name);
     }
     for (const key in o) if (key !== 'pos') visit(o[key]);
   };

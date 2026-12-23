@@ -90,6 +90,16 @@ test('elaboration rejects links whose meaning is not determined', () => {
   bad((t) => t.replace('half = n[7:1];', 'half = f(n);').replace('link counting', 'fn f(x: u8) -> u7 { return x[7:1]; }\n  link counting'), /do not call functions/);
 });
 
+test('a link\'s roots may give their components\' parameters values, so that both levels may be one component', () => {
+  const l = link(`
+    component steps(BY: u8 = 1) { reg n: u8; out always: u1; comb { always = 1; } tick { n = n + BY; } }
+    link same { lower steps(BY = 3); higher steps(BY = 0x3); at lower always; n = n; }
+    link other { lower steps; higher steps(BY = 2); at lower always; n = n; }`, 'same');
+  assert.deepEqual([l.lower.root, l.higher.root], ['steps(BY = 3)', 'steps(BY = 3)']);
+  assert.equal(new LinkChecker(l, new Machine(l.lower), new Machine(l.higher)).run(20, 1).ended, 'points');
+  assert.throws(() => link('component steps(BY: u8 = 1) { } link bad { lower steps(BY = 1 + 1); higher steps; at lower always; }', 'bad'), /a number/);
+});
+
 // The planted fault is found the same way whichever tier runs either level.
 const tiers: [string, Tier][] = [['the reference interpreter', interpreter], ['the compiled tier', compiled]];
 for (const [lowerName, lowerTier] of tiers) {

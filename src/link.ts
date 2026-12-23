@@ -31,6 +31,18 @@ function watching(design: Design, at: number): number[] {
   return host.includes(at) ? host : [at];
 }
 
+// Whether two arrays are of one kind and hold the same: compared 32 bits at a time, which makes comparing the whole of
+// large memories at every corresponding tick cheap. False says only that this does not show them equal.
+function sameHeld(a: Uint8Array | Uint16Array | Uint32Array | null | undefined, b: Uint8Array | Uint16Array | Uint32Array | null | undefined): boolean {
+  if (!a || !b || a.BYTES_PER_ELEMENT !== b.BYTES_PER_ELEMENT || a.length !== b.length || a.byteOffset % 4 !== 0 || b.byteOffset % 4 !== 0) return false;
+  const words = Math.floor(a.byteLength / 4);
+  const x = new Uint32Array(a.buffer, a.byteOffset, words);
+  const y = new Uint32Array(b.buffer, b.byteOffset, words);
+  for (let i = 0; i < words; i++) if (x[i] !== y[i]) return false;
+  for (let i = words * 4 / a.BYTES_PER_ELEMENT; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 export class LinkChecker {
   private readonly link: Link;
   private readonly lower: Executor;
@@ -272,6 +284,7 @@ export class LinkChecker {
     const out: LinkDifference[] = [];
     const h = this.link.higher.mems[higher];
     const l = this.link.lower.mems[lower];
+    if (offset === 0 && h.size === l.size && sameHeld(this.higher.heldMemory?.(higher), this.lower.heldMemory?.(lower))) return out;
     if (h.width <= 32 && l.width <= 32) {
       const hv = new Uint32Array(h.size);
       const lv = new Uint32Array(l.size);

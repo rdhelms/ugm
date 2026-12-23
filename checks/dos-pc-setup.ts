@@ -23,7 +23,7 @@ import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
 import { elaborate } from '../src/elaborate.ts';
 import { readFile } from '../web/fat.ts';
-import { makeStorages, optionRom, parseSetups, type FolderFile, type Setups } from '../web/setup.ts';
+import { makeStorages, optionRom, parseSetups, rootWith, type FolderFile, type Setups } from '../web/setup.ts';
 import { unzip } from './formats.ts';
 import { cacheStart, hardDiskFirst } from './dos-pc-media.ts';
 import { svgaBios, vgaBios } from './egabios.ts';
@@ -76,14 +76,14 @@ async function folder(env: CheckEnv, setups: Setups): Promise<FolderFile[]> {
   return [program('EMSSTAT.EXE'), program('XMSSTAT.EXE'), program('VCPI.EXE'), { path: 'RUN.BAT', bytes: new TextEncoder().encode(run) }];
 }
 
-// The PC of a setup of the PC's setups, with its storages made from `files` and `command`, run until the screen
+// The PC of a setup of the PC's setups, whose processor CLOCKS gives (machines/dos-pc), with its storages made from `files` and `command`, run until the screen
 // shows COMMAND.COM's prompt after `last` (looked at every quarter of a second) or for `seconds` of the machine's
 // time: the session, and every line the screen showed, in the order first seen.
-export async function runSetup(env: CheckEnv, setups: Setups, name: string, files: FolderFile[], command: string, last: string, seconds: number): Promise<{ s: Session; lines: string[] }> {
+export async function runSetup(env: CheckEnv, setups: Setups, name: string, files: FolderFile[], command: string, last: string, seconds: number, CLOCKS = 0): Promise<{ s: Session; lines: string[] }> {
   const setup = setups.setups.find((x) => x.name === name);
   if (!setup) throw new Error(`machines/dos-pc/setups.json has no setup "${name}"`);
   const { sources } = await machineDescription(env, 'dos-pc');
-  const s = new Session(elaborate(sources, setup.roots[0]), compiled);
+  const s = new Session(elaborate(sources, rootWith(setup, setup.roots[0], { CLOCKS })), compiled);
   const served = async (id: string) => take(env, setups, setups.served[id].file.from, setups.served[id].file.steps);
   const made = await makeStorages(setups, setup, () => null, served, files, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
   for (const [storage, bytes] of Object.entries(made)) s.load(storage, bytes);
@@ -98,12 +98,13 @@ export async function runSetup(env: CheckEnv, setups: Setups, name: string, file
   return { s, lines };
 }
 
-export const dosPcSetupMemory: Check = {
-  id: 'dos-pc-setup-memory',
+// The check with the setup's choice of processor CLOCKS.
+const setupMemoryCheck = (id: string, CLOCKS: number): Check => ({
+  id,
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
     const setups = await dosPcSetups(env);
-    const { s, lines } = await runSetup(env, setups, SETUP, await folder(env, setups), 'RUN', ECHOED, RUN_SECONDS);
+    const { s, lines } = await runSetup(env, setups, SETUP, await folder(env, setups), 'RUN', ECHOED, RUN_SECONDS, CLOCKS);
     const disk = s.read('drive_c');
     const report = (path: string): string => new TextDecoder('latin1').decode(readFile(disk, path) ?? new Uint8Array(0));
     const ems = report('EMS.TXT');
@@ -124,4 +125,6 @@ export const dosPcSetupMemory: Check = {
       ],
     };
   },
-};
+});
+export const dosPcSetupMemory = setupMemoryCheck('dos-pc-setup-memory', 0);
+export const dosPcSetupMemoryInstructions = setupMemoryCheck('dos-pc-setup-memory-instructions', 12);

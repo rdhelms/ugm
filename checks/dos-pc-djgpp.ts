@@ -19,6 +19,7 @@ import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.t
 import { sha256 } from '../src/sha256.ts';
 import { unzip } from './formats.ts';
 import { bootFromHardDisk, freedosBootDisk, hardDisk } from './dos-pc-freedos.ts';
+import { BY_INSTRUCTIONS, checkOn } from './dos-pc-rombios.ts';
 import { cwsdpmi } from './dos-pc-cwsdpmi.ts';
 
 export const DJDEV = 'https://www.delorie.com/pub/djgpp/current/v2/djdev205.zip';
@@ -28,9 +29,9 @@ export const SOURCE = 'https://www.delorie.com/pub/djgpp/current/v2/djlsr205.zip
 const LINE = 'UGM: a DJGPP program runs on the PC';
 const AFTER = 'UGM: the DJGPP program has ended';
 
-// The check on the PC `root` (dos_pc, or dos_pc_486 with the 80486DX, whose check's id ends in -486).
+// The check on the PC `root`, one of those of checkOn (checks/dos-pc-rombios.ts), which ends the check's id.
 export const dosPcDjgppCheck = (root: string): Check => ({
-  id: root === 'dos_pc' ? 'dos-pc-djgpp' : 'dos-pc-djgpp-486',
+  id: checkOn('dos-pc-djgpp', root),
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
     const zip = await env.fetch(DJDEV);
@@ -53,3 +54,4 @@ export const dosPcDjgppCheck = (root: string): Check => ({
 });
 export const dosPcDjgpp = dosPcDjgppCheck('dos_pc');
 export const dosPcDjgpp486 = dosPcDjgppCheck('dos_pc_486');
+export const dosPcDjgppInstructions = dosPcDjgppCheck(BY_INSTRUCTIONS);

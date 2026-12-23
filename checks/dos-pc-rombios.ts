@@ -35,7 +35,7 @@
 
 import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
-import { elaborate } from '../src/elaborate.ts';
+import { elaborate, parseRoot } from '../src/elaborate.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { Asm, byte, mem, word } from './asm86.ts';
@@ -48,12 +48,12 @@ export const ROMBIOS_SHA256 = '0e9e0621e168d620cd0816b238f8c6422d9c00085914399b3
 export const SOURCE = `https://github.com/bochs-emu/Bochs/blob/${REVISION}/bochs/bios/rombios.c`;
 const RUN_SECONDS = 5;
 
-// The roots whose processor is an 80486, on which the PC starts the processor's cache as a 486's power-on self-test
+// The roots, by their components' names, whose processor is an 80486, on which the PC starts the processor's cache as a 486's power-on self-test
 // does: UGM's own option ROM (cacheStartRom()) is in the board's ROM socket (machines/dos-pc, at_rom_card). rombios
 // does not start the cache itself.
 export const CACHE_STARTED = new Set(['dos_pc_486', 'dos_pc_486_svga', 'dos_pc_486_sb16', 'dos_pc_486_svga_sb16']);
 
-// The roots whose video card is the Cirrus Logic CL-GD5422 (machines/vga, CL_GD5422), whose ROM is UGM's VGA BIOS for
+// The roots, by their components' names, whose video card is the Cirrus Logic CL-GD5422 (machines/vga, CL_GD5422), whose ROM is UGM's VGA BIOS for
 // it, with the VESA BIOS Extension (checks/egabios.ts, svgaBios); every other root's is UGM's VGA BIOS (vgaBios).
 export const SVGA_ROOTS = new Set(['dos_pc_486_svga', 'dos_pc_486_svga_sb16']);
 
@@ -81,14 +81,26 @@ export function cacheStartRom(): Uint8Array {
   return rom;
 }
 
+// The PC with an 80486DX whose processor runs whole instructions, at dos_pc_486's 33 MHz (machines/dos-pc, CLOCKS).
+export const BY_INSTRUCTIONS = 'dos_pc_486(CLOCKS = 12)';
+
+// The id of the check `id` on the PC `root`: `id` itself on dos_pc, and with an ending of its own on each other PC that
+// the check runs on.
+const ENDINGS = new Map([['dos_pc', ''], ['dos_pc_486', '-486'], [BY_INSTRUCTIONS, '-486-instructions']]);
+export function checkOn(id: string, root: string): string {
+  const ending = ENDINGS.get(root);
+  if (ending === undefined) throw new Error(`no check runs on the PC ${root}`);
+  return id + ending;
+}
+
 // The PC `root` with rombios (`rom`), the setup memory, UGM's VGA BIOS and, on a root of CACHE_STARTED, UGM's cache
 // start-up ROM in the board's ROM socket.
 export function startPc(sources: { file: string; text: string }[], root: string, rom: Uint8Array, setup: Uint8Array): Session {
   const s = new Session(elaborate(sources, root), compiled);
   s.load('bios', rom);
   s.load('cmos', setup);
-  s.load('video_bios', SVGA_ROOTS.has(root) ? svgaBios() : vgaBios());
-  if (CACHE_STARTED.has(root)) s.load('option_rom', cacheStartRom());
+  s.load('video_bios', SVGA_ROOTS.has(parseRoot(root).name) ? svgaBios() : vgaBios());
+  if (CACHE_STARTED.has(parseRoot(root).name)) s.load('option_rom', cacheStartRom());
   return s;
 }
 
@@ -245,9 +257,9 @@ export function keyboardTests(p: Post): ItemResult {
     `the POST ${p.words(0x500) === 0x4755 ? 'reached' : 'did not reach'} the boot sector${p.panicked ? ', and panicked' : ''}: ${p.info}`);
 }
 
-// The check on the PC `root` (dos_pc, or dos_pc_486 with the 80486DX, whose check's id ends in -486).
+// The check on the PC `root`, one of those of checkOn (checks/dos-pc-rombios.ts), which ends the check's id.
 export const rombiosPostCheck = (root: string): Check => ({
-  id: root === 'dos_pc' ? 'dos-pc-rombios-post' : 'dos-pc-rombios-post-486',
+  id: checkOn('dos-pc-rombios-post', root),
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
     const p = await rombiosPost(env, root);
@@ -267,7 +279,7 @@ export const rombiosPostCheck = (root: string): Check => ({
         resetBy8042(p),
         item('reset by a triple fault', w(0x516) === 0x3F17, 'the boot sector did not run again after the triple fault'),
         item('reset by port 92h', w(0x518) === 0x0092, 'the boot sector did not run again after port 92h bit 0 was set'),
-        ...(CACHE_STARTED.has(root) ? [item('the cache started', w(0x500) === 0x4755 && (w(0x51A) & 0x6000) === 0,
+        ...(CACHE_STARTED.has(parseRoot(root).name) ? [item('the cache started', w(0x500) === 0x4755 && (w(0x51A) & 0x6000) === 0,
           `as the boot sector began, CR0's high word was ${hex(w(0x51A))}h (CD is its bit 14, NW its bit 13)`)] : []),
       ],
     };
@@ -275,6 +287,7 @@ export const rombiosPostCheck = (root: string): Check => ({
 });
 export const dosPcRombiosPost = rombiosPostCheck('dos_pc');
 export const dosPcRombiosPost486 = rombiosPostCheck('dos_pc_486');
+export const dosPcRombiosPostInstructions = rombiosPostCheck(BY_INSTRUCTIONS);
 
 // The 8042's part of the same run: the BIOS's tests of the controller and the keyboard (its POST reaches the boot
 // sector without a panic, as it does only when every one of them has passed: the controller's self-test, AAh, gives
