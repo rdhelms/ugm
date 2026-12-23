@@ -1,22 +1,23 @@
 // The SNES (machines/snes, root snes) against the whole SNES of ares (https://github.com/ares-emulator/ares, ISC),
 // its accurate PPU, at revision ARES_REVISION.
-// The corpus is UGM's own: cartridges that this file builds (asm65816.ts), under UGM's licence. Each run powers the
-// console on with a cartridge (in the LoROM or HiROM layout, without cartridge RAM) and the buttons of controller 1
-// held, runs a number of frames, and takes the picture of the last (its shown lines, two pixels a dot, red, green and
-// blue at machines/snes-ppu's levels), then WRAM and the sound unit's RAM. Each run has the SHA-256 of those bytes as
-// ares gives them, driven by test/snes-ares-oracle.cpp; test/snes-ares.test.ts compiles ares at that revision (fetched
-// at test time, never stored here) and requires that it gives exactly these hashes. ares starts its memories with
-// patterns; the oracle sets them to 0 after power-on, as machines/snes starts them, and every cartridge writes every
-// register it depends on. ares's reset writes the processor's state to the stack (01FD-01FF), where the 65C816's
-// reset reads (its data sheet), so every cartridge first writes 0 there. The check runs each run on the WebAssembly tier and requires the same bytes. The unit of
-// the result is one run.
+// The corpus is UGM's own: cartridges that this file builds (asm65816.ts), under UGM's licence, each with the internal
+// header from which the console finds its board. Each run powers the console on with a cartridge and the buttons of
+// controller 1 held, runs a number of frames, and takes the picture of the last (its shown lines, two pixels a dot,
+// red, green and blue at machines/snes-ppu's levels), then WRAM, the sound unit's RAM, and the cartridge's RAM if it
+// has any. Each run has the SHA-256 of those bytes as ares gives them, driven by test/snes-ares-oracle.cpp;
+// test/snes-ares.test.ts compiles ares at that revision (fetched at test time, never stored here) and requires that it
+// gives exactly these hashes. ares starts its memories with patterns; the oracle sets them to 0 after power-on, as
+// machines/snes starts them, and every cartridge writes every register it depends on. ares's reset writes the
+// processor's state to the stack (01FD-01FF), where the 65C816's reset reads (its data sheet), so every cartridge first
+// writes 0 there. The check runs each run on the WebAssembly tier and requires the same bytes. The unit of the result is
+// one run.
 
 import { elaborate } from '../src/elaborate.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { Session } from '../src/host.ts';
 import { wasm } from '../src/wasm.ts';
-import { assemble65816, hirom, lorom } from './asm65816.ts';
+import { assemble65816, cartridgeImage, romOffset, type Layout } from './asm65816.ts';
 import { BRR, DIRECTORY, program as spcProgram, registers as spcRegisters } from './snes-sound-snes-spc.ts';
 
 export const ARES_REVISION = '99a40a48677075c4b6b120ef69c656fe48fbed98';
@@ -82,7 +83,8 @@ const words = (w: number[]): number[] => w.flatMap((v) => [v & 0xff, (v >> 8) & 
 
 // A cartridge's description: registers (address, value) written in order during forced blank after every register is
 // set, uploads to VRAM (word address, words), CGRAM (colours from 0) and OAM (bytes from 0), HDMA channels, code of
-// its own (run after the uploads and the writes; it may end in a loop of its own), and its layout.
+// its own (run after the uploads and the writes; it may end in a loop of its own), its layout (LoROM by default), and
+// its RAM's length in bytes (2 KiB times a power of two; none by default).
 export type Cartridge = {
   regs: [number, number][];
   vram?: [number, number[]][];
@@ -91,7 +93,8 @@ export type Cartridge = {
   hdma?: { channel: number; control: number; target: number; table: number[]; indirect?: number[] }[];
   code?: string;
   data?: Block[];
-  layout?: 'lorom' | 'hirom';
+  layout?: Layout;
+  ram?: number;
 };
 
 // The registers that every cartridge writes first, in forced blank: INIDISP, then every other PPU register 0 (the
@@ -117,9 +120,24 @@ function dma(mode: number, port: number, at: number, length: number): string[] {
   ];
 }
 
-// The cartridge's image: its code at 00:8000 (or C0:8000 in HiROM, mirrored at 00:8000), its blocks after it.
+// The internal header that a cartridge's ROM has at 00:FFB0, before the processor's vectors: the title, the map mode,
+// the chips (0 ROM alone, 2 ROM, RAM and a battery), the sizes of the ROM and the RAM as powers of two of 1 KiB (0 for
+// no RAM), and the checksum with its complement.
+function header(c: Cartridge, image: Uint8Array): void {
+  const at = romOffset(c.layout ?? 'lorom', 0xffb0)!;
+  const log2 = (n: number) => Math.ceil(Math.log2(n / 1024));
+  image.fill(0, at, at + 0x30);
+  image.set(Array.from('UGM'.padEnd(21), (ch) => ch.charCodeAt(0)), at + 0x10);
+  image.set([{ lorom: 0x20, hirom: 0x21, exlorom: 0x20, exhirom: 0x25 }[c.layout ?? 'lorom'], c.ram ? 2 : 0, log2(image.length), c.ram ? log2(c.ram) : 0], at + 0x25);
+  image.set([0xff, 0xff], at + 0x2c);
+  const sum = image.reduce((n, b) => (n + b) & 0xffff, 0);
+  image.set([~sum & 0xff, (~sum >> 8) & 0xff, sum & 0xff, sum >> 8], at + 0x2c);
+}
+
+// The cartridge's image: its code at 00:8000, its blocks after it.
 export function build(c: Cartridge): Uint8Array {
-  const high = c.layout === 'hirom';
+  const layout = c.layout ?? 'lorom';
+  const high = layout.endsWith('hirom');
   const blocks: Block[] = [...(c.data ?? [])];
   // Places the data in banks from 01 (LoROM 32 KiB a bank at 8000; HiROM 64 KiB a bank from C1:0000).
   let bank = 1;
@@ -161,18 +179,10 @@ export function build(c: Cartridge): Uint8Array {
   code.push('  .org $00ffea', '  .word nmi', '  .org $00ffee', '  .word irq', '  .org $00fffc', '  .word reset');
   if (!/^nmi:/m.test(c.code ?? '')) code.push('  .org $00f000', 'nmi:', 'irq:', '  rti');
   const a = assemble65816(code.join('\n'));
-  // The code's bytes, in HiROM at C0:xxxx for 00:xxxx.
-  if (high) {
-    const moved = new Map<number, number>();
-    for (const [at, b] of a.bytes) moved.set(at < 0x10000 ? 0xc00000 | at : at, b);
-    a.bytes = moved;
-  }
   for (const b of blocks) b.bytes.forEach((v, i) => a.bytes.set(b.at + i, v));
-  // The image's size: whole banks, to the last bank written.
-  let banks = 1;
-  for (const at of a.bytes.keys()) banks = Math.max(banks, ((at >> 16) & (high ? 0x3f : 0x7f)) + 1);
-  const size = banks * (high ? 0x10000 : 0x8000);
-  return high ? hirom(a, size) : lorom(a, size);
+  const image = cartridgeImage(a, layout);
+  header(c, image);
+  return image;
 }
 
 // A tile map of n entries: tile numbers below `tilesCount`, palettes below `palettes`, flips and priority.
@@ -415,6 +425,19 @@ function loromReads(): Cartridge {
   const fill = (bank: number) => Array.from({ length: 0x8000 }, (_, i) => (i * 13 + bank * 71 + (i >> 9)) & 0xff);
   return { regs: [[0x2100, 0x80]], data: [{ at: 0x018000, bytes: fill(1) }, { at: 0x028000, bytes: fill(2) }], code: out.join('\n') };
 }
+
+// A cartridge with RAM: bytes written to its RAM at `writes`, then each of `reads` (its RAM, its ROM and the places
+// with neither) recorded from 7E:1000, then 64 bytes of the RAM at writes[0] moved to WRAM by DMA.
+function ramCartridge(layout: Layout, ram: number, data: Block[], writes: number[], reads: number[]): Cartridge {
+  const out: string[] = [];
+  writes.forEach((a, i) => out.push(`  lda #$${((i * 0x35 + 0x5a) & 0xff).toString(16)}`, `  sta.l $${a.toString(16)}`));
+  reads.forEach((a, i) => out.push(`  lda.l $${a.toString(16)}`, `  sta $${(0x1000 + i).toString(16)}`));
+  out.push('  ldx #$3000', '  stx $2181', '  stz $2183', ...dma(0, 0x80, writes[0], 64));
+  return { layout, ram, regs: [[0x2100, 0x80]], data, code: out.join('\n') };
+}
+
+// A bank's bytes, for telling the banks of a cartridge's ROM apart.
+const bankBytes = (at: number, length: number): Block => ({ at, bytes: Array.from({ length }, (_, i) => (i * 13 + (at >> 16) * 71 + (i >> 9)) & 0xff) });
 
 // Raster effects: an H IRQ on every line (HTIME 0x60) whose handler latches the counters, reads OPVCT three times
 // (low byte, high bit, low byte) and writes the last (the line) to the fixed colour, to BG1's horizontal scroll and,
@@ -725,6 +748,41 @@ export const RUNS: Run[] = [
     cartridge: loromReads,
   },
   {
+    name: 'LoROM with 8 KiB of RAM: the RAM and its mirrors in banks 70-7D and F0-FF, and the ROM beside them',
+    frames: 2, lines: 224, buttons: 0,
+    cartridge: () => ramCartridge('lorom', 0x2000, [bankBytes(0x018000, 0x8000)],
+      [0x700000, 0x700001, 0x701fff, 0x712345, 0x7d8765, 0xf0a003, 0xfffffe, 0x018004],
+      [0x700000, 0x702001, 0x70ffff, 0x714345, 0x7d6765, 0xf02003, 0xfe1ffe, 0x018004, 0x6f8123, 0xef8123, 0x400123, 0x006000, 0x207000]),
+  },
+  {
+    name: 'LoROM of more than 2 MiB with 128 KiB of RAM: the RAM at 0000-7FFF and the ROM at 8000-FFFF of banks 70-7D and F0-FF',
+    frames: 2, lines: 224, buttons: 0,
+    cartridge: () => ramCartridge('lorom', 0x20000, [bankBytes(0x3f8000, 0x8000), bankBytes(0x428000, 0x8000)],
+      [0x700000, 0x707fff, 0x710000, 0x737ffe, 0x740001, 0x7d1234, 0xf22222, 0xff3333, 0x708010],
+      [0x700000, 0x747fff, 0x750000, 0xf77ffe, 0x700001, 0x791234, 0x722222, 0x7b3333, 0x708010, 0x7f3333, 0x3f8123, 0xbf8123, 0xc2ffff, 0x7d8123, 0xff8123, 0x6f0000]),
+  },
+  {
+    name: 'HiROM with 32 KiB of RAM: the RAM at 6000-7FFF of banks 20-3F and A0-BF',
+    frames: 2, lines: 224, buttons: 0,
+    cartridge: () => ramCartridge('hirom', 0x8000, [bankBytes(0xc10000, 0x10000)],
+      [0x206000, 0x217fff, 0x226123, 0x237000, 0xa56001, 0xbf7ffe, 0x006000, 0x216000],
+      [0x206000, 0x257fff, 0xb66123, 0x3f7000, 0x216001, 0x237ffe, 0x006000, 0x1f7000, 0x806001, 0xa06000, 0x218123, 0xc16000]),
+  },
+  {
+    name: 'ExHiROM of more than 4 MiB with 8 KiB of RAM: the ROM\'s first 4 MiB in banks 80-FF and the rest in banks 00-7D',
+    frames: 2, lines: 224, buttons: 0,
+    cartridge: () => ramCartridge('exhirom', 0x2000, [bankBytes(0xc10000, 0x10000), bankBytes(0xff0000, 0x10000), bankBytes(0x410000, 0x10000), bankBytes(0x420000, 0x10000)],
+      [0x206000, 0x217fff, 0xbf6123, 0x006001],
+      [0x3f6000, 0x207fff, 0xa06123, 0x006001, 0xc10123, 0xff4567, 0xbf8123, 0x410123, 0x018123, 0x42fffe, 0x7d0123, 0x3f9000, 0x818123, 0x530001]),
+  },
+  {
+    name: 'ExLoROM of more than 4 MiB with 8 KiB of RAM: the ROM\'s first 4 MiB in banks 80-FF and the rest in banks 00-7D',
+    frames: 2, lines: 224, buttons: 0,
+    cartridge: () => ramCartridge('exlorom', 0x2000, [bankBytes(0x818000, 0x8000), bankBytes(0xff8000, 0x8000), bankBytes(0x018000, 0x8000), bankBytes(0x028000, 0x8000)],
+      [0x700000, 0x711fff, 0xf06123, 0x708010],
+      [0x702000, 0x7d7fff, 0xff2123, 0x708010, 0x818123, 0xff8123, 0x018123, 0x02fffe, 0x7d8123, 0x538001, 0x410123, 0xc10123]),
+  },
+  {
     name: 'raster effects: an H IRQ on every line writing the fixed colour, BG1\'s scroll and the brightness mid-line',
     frames: 4, lines: 224, buttons: 0,
     cartridge: raster,
@@ -758,30 +816,37 @@ export const ARES_SAW: string[] = [
   'cb4057b97ab2c08a6d11d207d755d67a9926cff9b2d2e207e6bec99854e9d5c8',
   '5ad9c22eca8f64c6acdcab4b7c8b6e089bf69f243146c7a77d98ce01561cb42d',
   '2faa5b1fbe2a7ac85395ad247c60ec67be235bf2e786322330fb15ddefc37384',
+  'fba355d6d4ec1e8b076dc57fb08ff10470f4f2c5d290562c276279ee8e195372',
+  'b83e51232a71082178fc694180e38d9d92588ac7a444c1969aa4be3bb8d6afca',
+  '63f955d43268902e0392b3b258d411cba2467b32ec4735d12cb0659dc7fb1117',
+  'd16816c1975c3c7388ca9e0a48cadd2cb4daea9e175e62115b394d791e0233b7',
+  '843290f75b21154d98441fd04dcbfb8e3a48550d17b03ebc2b3a650abe975893',
   '82f9b753a0d8e20f5e83635a191db49a63c33b2f6833fe7256e73de4ab49c9c2',
   'edf4944ead4f0917f97b5c1e797ce487d0f8170a40680380c983fe7a6ebadd78',
 ];
 
-// The run's bytes on UGM, with the cartridge's file (by default the run's): the picture's lines, WRAM and the sound
-// unit's RAM.
+// The run's bytes on UGM, with the cartridge's file (by default the run's): the picture's lines, WRAM, the sound
+// unit's RAM and the cartridge's RAM.
 export function ugmBytes(s: Session, run: Run, file = build(run.cartridge())): Uint8Array {
+  const ram = run.cartridge().ram ?? 0;
   s.load('cartridge', file);
   if (run.buttons) s.setInput('pad1', BigInt(run.buttons));
   let frame = null;
   for (let k = 0; k < run.frames; k++) frame = s.run(400000, { untilFrame: true }).frames[0] ?? null;
-  const m = s.machine;
-  const wram = m.memSlot('board.wram');
-  const aram = m.memSlot('board.sound.aram');
-  const out = new Uint8Array(run.lines * 512 * 3 + 131072 + 65536);
+  const picture = new Uint8Array(run.lines * 512 * 3);
   if (frame && frame.width === 512 && frame.height === run.lines) {
-    for (let i = 0; i < run.lines * 512; i++) out.set(frame.rgba.subarray(i * 4, i * 4 + 3), i * 3);
+    for (let i = 0; i < run.lines * 512; i++) picture.set(frame.rgba.subarray(i * 4, i * 4 + 3), i * 3);
   }
-  const cells = new Uint32Array(131072);
-  m.copyMemory(wram, cells);
-  out.set(cells, run.lines * 512 * 3);
-  const sound = new Uint32Array(65536);
-  m.copyMemory(aram, sound);
-  out.set(sound, run.lines * 512 * 3 + 131072);
+  const memory = (path: string, length: number): Uint8Array => {
+    const slot = s.machine.memSlot(path);
+    const cells = new Uint32Array(s.design.mems[slot].size);
+    s.machine.copyMemory(slot, cells);
+    return Uint8Array.from(cells.subarray(0, length));
+  };
+  const parts = [picture, memory('board.wram', 0x20000), memory('board.sound.aram', 0x10000), memory('board.cart_ram', ram)];
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
   return out;
 }
 
@@ -790,11 +855,11 @@ export const snesAresWasm: Check = {
   machine: 'snes',
   async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
     const sources = await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) })));
-    const designs = { lorom: elaborate(sources, 'snes'), hirom: elaborate(sources, 'snes(HIROM = 1)') };
+    const design = elaborate(sources, 'snes');
     const items: ItemResult[] = [];
     RUNS.forEach((run, k) => {
       if (units && !units.includes(run.name)) return;
-      const got = sha256(ugmBytes(new Session(designs[run.cartridge().layout ?? 'lorom'], wasm), run));
+      const got = sha256(ugmBytes(new Session(design, wasm), run));
       const ok = got === ARES_SAW[k];
       items.push({ id: run.name, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [`SHA-256 ${got}; ares's ${ARES_SAW[k]}`] });
     });

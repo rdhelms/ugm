@@ -20,6 +20,9 @@ export type AresConsole = {
   folders: string[]; // the folders of ares's repository it needs (git's cone mode also takes the files at each folder's parents)
   units: string[]; // ares's C++ translation units for it; libco/libco.c is its one C unit
   resource: string; // the header that ares's build generates from its pictures
+  // Whether ares lets a cartridge's own processor run behind the console's between their exchanges (its
+  // PROFILE_PERFORMANCE) or keeps the two together at every step.
+  apart: boolean;
 };
 
 const has = (tool: string) => spawnSync(tool, ['--version']).status === 0;
@@ -61,7 +64,7 @@ export async function aresOracle(c: AresConsole): Promise<string | null> {
   const obj = join(dir, 'obj');
   mkdirSync(obj, { recursive: true });
   const units = [...c.units, 'nall/nall/nall.cpp'];
-  const flags = ['-std=c++20', '-O1', '-w', `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, `-I${join(src, 'thirdparty')}`, '-DPROFILE_PERFORMANCE'];
+  const flags = ['-std=c++20', '-O1', '-w', `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, `-I${join(src, 'thirdparty')}`, ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
   const jobs: [string, string[]][] = [
     ...units.map((u, k): [string, string[]] => ['c++', [...flags, '-c', join(src, u), '-o', join(obj, `${k}.o`)]]),
     ['c++', [...flags, '-c', driver, '-o', join(obj, 'oracle.o')]],
