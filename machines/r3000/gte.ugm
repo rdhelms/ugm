@@ -1,0 +1,428 @@
+// The Geometry Transformation Engine (GTE), the PlayStation's coprocessor 2: fixed-point matrix products, perspective
+// division, colour lighting and depth cueing, in 22 commands. Its 32 data registers and 32 control registers are
+// memories that the processor's description (r3000.ugm) shares: MFC2, CFC2, MTC2, CTC2, LWC2 and SWC2 are there.
+//
+// A command is given by a tick with `go` 1 and its instruction word in `op`; its whole result is in the registers at the
+// end of that tick. The time that the command takes, in processor clocks, is fn gte_clocks: the processor waits that
+// long before its next command or its next read of a GTE register. A write of a register during a command therefore
+// never changes that command's result; in the chip some registers are still read a few clocks into a command.
+//
+// Registers as they are held here: a 16-bit register is held extended to 32 bits as a read gives it, with its sign for
+// the signed ones. fn gte_data and fn gte_control give the word to hold for a word written.
+//   data     0-5 V0 to V2 (XY, Z); 6 RGBC; 7 OTZ; 8 IR0; 9-11 IR1 to IR3; 12-14 SXY0 to SXY2; 16-19 SZ0 to SZ3;
+//            20-22 RGB0 to RGB2; 23 a register without a use; 24 MAC0; 25-27 MAC1 to MAC3; 30 LZCS; 31 LZCR
+//            (15 SXYP and 28, 29 IRGB, ORGB are not held: the processor's description forms them)
+//   control  0-4 the rotation matrix; 5-7 TR; 8-12 the light matrix; 13-15 BK; 16-20 the light colour matrix;
+//            21-23 FC; 24 OFX; 25 OFY; 26 H; 27 DQA; 28 DQB; 29 ZSF3; 30 ZSF4; 31 FLAG
+//
+// Derived from ares's PlayStation core (ISC): each command's arithmetic, its flags and its clocks.
+// Evidence: the claims in claims.json.
+
+fn gte_sx16(v: u32) -> u32 { return sext(v[15:0], 32); }
+
+// The word that data register i holds after v is written to it.
+fn gte_data(i: u5, v: u32) -> u32 {
+  match i {
+    1 | 3 | 5 | 8 | 9 | 10 | 11 => { return gte_sx16(v); }
+    7 | 16 | 17 | 18 | 19 => { return zext(v[15:0], 32); }
+    _ => { return v; }
+  }
+}
+
+// The word that control register i holds after v is written to it.
+fn gte_control(i: u5, v: u32) -> u32 {
+  match i {
+    4 | 12 | 20 | 26 | 27 | 29 | 30 => { return gte_sx16(v); }
+    31 => { return gte_flag(v & 0x7FFFF000); }
+    _ => { return v; }
+  }
+}
+
+// FLAG with its bit 31 set when one of the errors that it gathers is.
+fn gte_flag(v: u32) -> u32 { return (v & 0x7F87E000) != 0 ? v | 0x80000000 : v; }
+
+// The clocks of a command, by bits 5..0 of its instruction.
+const GTE_CLOCKS: u6[64] = [
+  16, 15, 13, 12,  5, 18,  8,  7,  6,  5, 19, 18,  6,  5, 19, 18,
+   8,  8,  8, 19, 13,  8, 44, 31, 17, 13,  8, 17, 11,  5, 14,  8,
+  30, 17, 15, 14, 12,  8,  6,  5,  5,  8, 17, 13,  8,  5,  6, 18,
+  23, 22, 20, 19, 17, 16, 14, 13, 11,  7,  6,  5, 18,  5,  5, 39,
+];
+fn gte_clocks(command: u6) -> u6 { return GTE_CLOCKS[command]; }
+
+// The first estimates of the reciprocal: max(0, (0x40000 / (n + 0x100) + 1) / 2 - 0x101) for n of 0 to 255, and 0.
+const GTE_RECIPROCAL: u8[257] = [
+  255, 253, 251, 249, 247, 245, 243, 241, 239, 238, 236, 234, 232, 230, 228, 227, 225, 223, 221, 220,
+  218, 216, 214, 213, 211, 209, 208, 206, 205, 203, 201, 200, 198, 197, 195, 193, 192, 190, 189, 187,
+  186, 184, 183, 181, 180, 178, 177, 176, 174, 173, 171, 170, 169, 167, 166, 164, 163, 162, 160, 159,
+  158, 156, 155, 154, 153, 151, 150, 149, 148, 146, 145, 144, 143, 141, 140, 139, 138, 137, 135, 134,
+  133, 132, 131, 130, 129, 127, 126, 125, 124, 123, 122, 121, 120, 119, 117, 116, 115, 114, 113, 112,
+  111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101, 100, 99, 98, 97, 96, 95, 94, 93, 93,
+  92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 83, 82, 81, 80, 79, 78, 77, 77, 76, 75,
+  74, 73, 72, 72, 71, 70, 69, 68, 67, 67, 66, 65, 64, 63, 63, 62, 61, 60, 60, 59,
+  58, 57, 57, 56, 55, 54, 54, 53, 52, 51, 51, 50, 49, 49, 48, 47, 46, 46, 45, 44,
+  44, 43, 42, 42, 41, 40, 40, 39, 38, 38, 37, 36, 36, 35, 34, 34, 33, 32, 32, 31,
+  30, 30, 29, 29, 28, 27, 27, 26, 25, 25, 24, 24, 23, 22, 22, 21, 21, 20, 20, 19,
+  18, 18, 17, 17, 16, 15, 15, 14, 14, 13, 13, 12, 12, 11, 10, 10, 9, 9, 8, 8,
+  7, 7, 6, 6, 5, 5, 4, 4, 3, 3, 2, 2, 1, 1, 0, 0, 0,
+];
+
+component psx_gte {
+  mem D: u32[32];
+  mem C: u32[32];
+  reg go: u1;
+  reg op: u32;
+
+  reg flag: u32;  // FLAG as the command makes it
+  reg sum: u64;   // a sum of products, held to 44 bits
+  reg x: u64;     // the three sums of a matrix product
+  reg y: u64;
+  reg z: u64;
+
+  // IRk, a component of a vector or of a colour, as a 64-bit signed number.
+  fn low(v: u32) -> u64 { return sext(v[15:0], 64); }
+  fn high(v: u32) -> u64 { return sext(v[31:16], 64); }
+  fn wide(v: u32) -> u64 { return sext(v, 64); }
+  // A colour component c of 8 bits at 4 bits' scale.
+  fn tint(c: u8) -> u64 { return zext(cat(c, 4'd0), 64); }
+
+  // MACk's flag, k of 1 to 3, for a sum v that 44 bits do not hold.
+  proc check(k: u2, v: u64) {
+    if v[63:43] != 0 && v[63:43] != 0x1FFFFF {
+      flag = flag | ((v[63] ? 32'h10000000 : 32'h80000000) >> k);
+    }
+  }
+  proc check0(v: u64) {
+    if v[63:31] != 0 && v[63:31] != 0x1FFFFFFFF { flag = flag | (v[63] ? 32'h8000 : 32'h10000); }
+  }
+  proc add(k: u2, v: u64) {
+    check(k, v);
+    sum = sext(v[43:0], 64);
+  }
+
+  // IRk = v held to its range, with its flag. low0: its range starts at 0, not at -8000h.
+  proc set_ir(k: u2, v: u32, low0: u1) {
+    var r = v;
+    let least = low0 ? 32'd0 : 32'hFFFF8000;
+    if slt(v, least) || slt(32'h7FFF, v) {
+      r = v[31] ? least : 32'h7FFF;
+      flag = flag | (32'h2000000 >> k);
+    }
+    D[zext(k, 5) + 8] = r;
+  }
+  // MACk = v scaled by the command's shift; IRk from it.
+  proc set_mac(k: u2, v: u64) {
+    check(k, v);
+    D[zext(k, 5) + 24] = op[19] ? v[43:12] : v[31:0];
+  }
+  proc set(k: u2, v: u64, low0: u1) {
+    set_mac(k, v);
+    set_ir(k, op[19] ? v[43:12] : v[31:0], low0);
+  }
+  proc set_xyz(low0: u1) {
+    set(1, x, low0);
+    set(2, y, low0);
+    set(3, z, low0);
+  }
+
+  // One row of a matrix product: t * 1000h + a * vx + b * vy + c * vz, each sum held to 44 bits.
+  proc row(k: u2, t: u64, a: u64, b: u64, c: u64, vx: u64, vy: u64, vz: u64) {
+    add(k, (t << 12) + a * vx);
+    add(k, sum + b * vy);
+    add(k, sum + c * vz);
+  }
+  // x, y, z = the translation at control register t (31: none) + the matrix at control register m times (vx, vy, vz).
+  proc product(m: u5, t: u5, vx: u64, vy: u64, vz: u64) {
+    let none = t == 31;
+    let m0 = C[m];
+    let m1 = C[m + 1];
+    let m2 = C[m + 2];
+    let m3 = C[m + 3];
+    let m4 = C[m + 4];
+    row(1, none ? 64'd0 : wide(C[t]), low(m0), high(m0), low(m1), vx, vy, vz);
+    x = sum;
+    row(2, none ? 64'd0 : wide(C[t + 1]), high(m1), low(m2), high(m2), vx, vy, vz);
+    y = sum;
+    row(3, none ? 64'd0 : wide(C[t + 2]), low(m3), high(m3), low(m4), vx, vy, vz);
+    z = sum;
+  }
+
+  // The quotient n / d * 10000h, by the chip's table and two steps of Newton's method.
+  proc divide(n: u16, d: u16) {
+    if zext(n, 17) >= cat(d, 1'd0) {
+      flag = flag | 0x20000;
+      sum = 0x1FFFF;
+    } else {
+      var s: u5 = 0;
+      var e = d;
+      if e[15:8] == 0 { s = s + 8; e = e << 8; }
+      if e[15:12] == 0 { s = s + 4; e = e << 4; }
+      if e[15:14] == 0 { s = s + 2; e = e << 2; }
+      if e[15] == 0 { s = s + 1; e = e << 1; }
+      let r = zext(GTE_RECIPROCAL[(zext(e[14:0], 16) + 0x40)[15:7]], 32) + 0x101;
+      let step = 0x20000 - ((zext(e, 32) * r - 0x80 + 0xFF) >> 8);
+      let reciprocal = (r * step + 0x80) >> 8;
+      let q = ((zext(n, 64) << s) * zext(reciprocal, 64) + 0x8000) >> 16;
+      sum = q > 0x1FFFF ? 64'h1FFFF : q;
+    }
+  }
+
+  fn clamp11(v: u32) -> u16 {
+    return slt(v, 32'hFFFFFC00) ? 16'hFC00 : slt(32'h3FF, v) ? 16'h3FF : v[15:0];
+  }
+
+  // The rotation, translation and perspective of one vertex. last: depth cueing's IR0 too.
+  proc perspective(vxy: u32, vz: u32, last: u1) {
+    product(0, 5, low(vxy), high(vxy), low(vz));
+    set(1, x, op[10]);
+    set(2, y, op[10]);
+    // IR3's flag is of the depth at a shift of 12 whatever the command's shift is, and never of its range from 0.
+    let depth = z[43:12];
+    set_mac(3, z);
+    if slt(depth, 32'hFFFF8000) || slt(32'h7FFF, depth) { flag = flag | 0x400000; }
+    let m = D[27];
+    let least = op[10] ? 32'd0 : 32'hFFFF8000;
+    D[11] = slt(m, least) ? least : slt(32'h7FFF, m) ? 32'h7FFF : m;
+    D[16] = D[17];
+    D[17] = D[18];
+    D[18] = D[19];
+    if depth[31:16] != 0 {
+      flag = flag | 0x40000;
+      D[19] = depth[31] ? 32'd0 : 32'hFFFF;
+    } else { D[19] = depth; }
+    divide(C[26][15:0], D[19][15:0]);
+    let q = sum;
+    let px = q * wide(D[9]) + wide(C[24]);
+    let py = q * wide(D[10]) + wide(C[25]);
+    check0(px);
+    check0(py);
+    let sx = clamp11(px[47:16]);
+    let sy = clamp11(py[47:16]);
+    if sext(sx, 32) != px[47:16] { flag = flag | 0x4000; }
+    if sext(sy, 32) != py[47:16] { flag = flag | 0x2000; }
+    D[12] = D[13];
+    D[13] = D[14];
+    D[14] = cat(sy, sx);
+    if last {
+      let fade = q * wide(C[27]) + wide(C[28]);
+      check0(fade);
+      D[24] = fade[31:0];
+      let c = fade[43:12];
+      if c[31] || c > 0x1000 {
+        flag = flag | 0x1000;
+        D[8] = c[31] ? 32'd0 : 32'h1000;
+      } else { D[8] = c; }
+    }
+  }
+
+  fn clamp8(v: u32) -> u8 { return v[31] ? 8'd0 : v[31:8] != 0 ? 8'hFF : v[7:0]; }
+  // RGB2 = MAC1 to MAC3 / 16, each held to 8 bits, after RGB1 and RGB0 move on.
+  proc push_colour() {
+    let r = sar(D[25], 4);
+    let g = sar(D[26], 4);
+    let b = sar(D[27], 4);
+    if r[31:8] != 0 { flag = flag | 0x200000; }
+    if g[31:8] != 0 { flag = flag | 0x100000; }
+    if b[31:8] != 0 { flag = flag | 0x80000; }
+    D[20] = D[21];
+    D[21] = D[22];
+    D[22] = cat(D[6][31:24], clamp8(b), clamp8(g), clamp8(r));
+  }
+
+  // MAC and IR = (rx, ry, rz) + IR0 * ((FC * 1000h - (rx, ry, rz)) scaled and held in IR): the depth cue.
+  proc cue(rx: u64, ry: u64, rz: u64) {
+    set(1, (wide(C[21]) << 12) - rx, 0);
+    set(2, (wide(C[22]) << 12) - ry, 0);
+    set(3, (wide(C[23]) << 12) - rz, 0);
+    let k = wide(D[8]);
+    set(1, rx + k * wide(D[9]), op[10]);
+    set(2, ry + k * wide(D[10]), op[10]);
+    set(3, rz + k * wide(D[11]), op[10]);
+  }
+
+  // The background colour + the light colour matrix times IR.
+  proc light_colour() {
+    product(16, 13, wide(D[9]), wide(D[10]), wide(D[11]));
+    set_xyz(op[10]);
+  }
+  // mode 1: times the vertex's colour; mode 2: that and the depth cue.
+  proc shade(mode: u2) {
+    let c = D[6];
+    let rx = tint(c[7:0]) * wide(D[9]);
+    let ry = tint(c[15:8]) * wide(D[10]);
+    let rz = tint(c[23:16]) * wide(D[11]);
+    if mode == 1 {
+      set(1, rx, op[10]);
+      set(2, ry, op[10]);
+      set(3, rz, op[10]);
+    }
+    if mode == 2 { cue(rx, ry, rz); }
+    push_colour();
+  }
+  proc normal(vxy: u32, vz: u32, mode: u2) {
+    product(8, 31, low(vxy), high(vxy), low(vz));
+    set_xyz(op[10]);
+    light_colour();
+    shade(mode);
+  }
+  proc normals(three: u1, mode: u2) {
+    normal(D[0], D[1], mode);
+    if three {
+      normal(D[2], D[3], mode);
+      normal(D[4], D[5], mode);
+    }
+  }
+  proc cue_colour(c: u32) {
+    cue(tint(c[7:0]) << 12, tint(c[15:8]) << 12, tint(c[23:16]) << 12);
+    push_colour();
+  }
+
+  proc average(sum4: u64, scale: u32) {
+    let v = wide(scale) * sum4;
+    check0(v);
+    D[24] = v[31:0];
+    let q = v[63:12];
+    if q[51:16] != 0 {
+      flag = flag | 0x40000;
+      D[7] = q[51] ? 32'd0 : 32'hFFFF;
+    } else { D[7] = q[31:0]; }
+  }
+
+  proc multiply_add() { // MVMVA
+    let v = op[16:15];
+    let vxy = v == 3 ? cat(D[10][15:0], D[9][15:0]) : D[cat(2'd0, v, 1'd0)];
+    let vz = v == 3 ? D[11] : D[cat(2'd0, v, 1'd1)];
+    let vx = low(vxy);
+    let vy = high(vxy);
+    let vw = low(vz);
+    let t = op[14:13];
+    let m = op[18:17];
+    // The rows of the matrix; the value 3 names no matrix, and gives one made of other registers.
+    let base = cat(m, 3'd0);
+    let m0 = C[base];
+    let m1 = C[base + 1];
+    let m2 = C[base + 2];
+    let m3 = C[base + 3];
+    let m4 = C[base + 4];
+    let odd = m == 3;
+    let red = tint(D[6][7:0]);
+    let c13 = low(C[1]);
+    let c22 = low(C[2]);
+    let a1 = odd ? 0 - red : low(m0);
+    let a2 = odd ? red : high(m0);
+    let a3 = odd ? wide(D[8]) : low(m1);
+    let b1 = odd ? c13 : high(m1);
+    let b2 = odd ? c13 : low(m2);
+    let b3 = odd ? c13 : high(m2);
+    let c1 = odd ? c22 : low(m3);
+    let c2 = odd ? c22 : high(m3);
+    let c3 = odd ? c22 : low(m4);
+    if t == 2 {
+      // The far colour as the translation: the chip loses it and the first column, but for their flags.
+      add(1, (wide(C[21]) << 12) + a1 * vx);
+      set_ir(1, op[19] ? sum[43:12] : sum[31:0], 0);
+      add(2, (wide(C[22]) << 12) + b1 * vx);
+      set_ir(2, op[19] ? sum[43:12] : sum[31:0], 0);
+      add(3, (wide(C[23]) << 12) + c1 * vx);
+      set_ir(3, op[19] ? sum[43:12] : sum[31:0], 0);
+      add(1, a2 * vy);
+      add(1, sum + a3 * vw);
+      x = sum;
+      add(2, b2 * vy);
+      add(2, sum + b3 * vw);
+      y = sum;
+      add(3, c2 * vy);
+      add(3, sum + c3 * vw);
+      z = sum;
+    } else {
+      row(1, t == 0 ? wide(C[5]) : t == 1 ? wide(C[13]) : 0, a1, a2, a3, vx, vy, vw);
+      x = sum;
+      row(2, t == 0 ? wide(C[6]) : t == 1 ? wide(C[14]) : 0, b1, b2, b3, vx, vy, vw);
+      y = sum;
+      row(3, t == 0 ? wide(C[7]) : t == 1 ? wide(C[15]) : 0, c1, c2, c3, vx, vy, vw);
+      z = sum;
+    }
+    set_xyz(op[10]);
+  }
+
+  tick {
+    if go {
+      go = 0;
+      flag = 0;
+      let ir1 = wide(D[9]);
+      let ir2 = wide(D[10]);
+      let ir3 = wide(D[11]);
+      match op[5:0] {
+        0x00 | 0x01 => { perspective(D[0], D[1], 1); }
+        0x30 => { // RTPT
+          perspective(D[0], D[1], 0);
+          perspective(D[2], D[3], 0);
+          perspective(D[4], D[5], 1);
+        }
+        0x06 => { // NCLIP
+          let x0 = low(D[12]);
+          let y0 = high(D[12]);
+          let x1 = low(D[13]);
+          let y1 = high(D[13]);
+          let x2 = low(D[14]);
+          let y2 = high(D[14]);
+          let v = x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1);
+          check0(v);
+          D[24] = v[31:0];
+        }
+        0x0C => { // OP: the cross product of the rotation matrix's diagonal and IR
+          let d1 = low(C[0]);
+          let d2 = low(C[2]);
+          let d3 = low(C[4]);
+          set(1, d2 * ir3 - d3 * ir2, op[10]);
+          set(2, d3 * ir1 - d1 * ir3, op[10]);
+          set(3, d1 * ir2 - d2 * ir1, op[10]);
+        }
+        0x10 => { cue_colour(D[6]); } // DPCS
+        0x2A => { // DPCT: each cues RGB0, and moves the next colour there
+          cue_colour(D[20]);
+          cue_colour(D[20]);
+          cue_colour(D[20]);
+        }
+        0x11 => { // INTPL
+          cue(ir1 << 12, ir2 << 12, ir3 << 12);
+          push_colour();
+        }
+        0x12 => { multiply_add(); }
+        0x13 => { normals(0, 2); } // NCDS
+        0x16 => { normals(1, 2); } // NCDT
+        0x1B => { normals(0, 1); } // NCCS
+        0x3F => { normals(1, 1); } // NCCT
+        0x1E => { normals(0, 0); } // NCS
+        0x20 => { normals(1, 0); } // NCT
+        0x14 => { light_colour(); shade(2); } // CDP
+        0x1C => { light_colour(); shade(1); } // CC
+        0x1A | 0x29 => { shade(2); } // DCPL
+        0x28 => { // SQR
+          set(1, ir1 * ir1, op[10]);
+          set(2, ir2 * ir2, op[10]);
+          set(3, ir3 * ir3, op[10]);
+        }
+        0x2D => { average(wide(D[17]) + wide(D[18]) + wide(D[19]), C[29]); } // AVSZ3
+        0x2E => { average(wide(D[16]) + wide(D[17]) + wide(D[18]) + wide(D[19]), C[30]); } // AVSZ4
+        0x3D => { // GPF
+          let k = wide(D[8]);
+          set(1, k * ir1, op[10]);
+          set(2, k * ir2, op[10]);
+          set(3, k * ir3, op[10]);
+          push_colour();
+        }
+        0x3E => { // GPL
+          let k = wide(D[8]);
+          let s: u4 = op[19] ? 12 : 0;
+          set(1, (wide(D[25]) << s) + k * ir1, op[10]);
+          set(2, (wide(D[26]) << s) + k * ir2, op[10]);
+          set(3, (wide(D[27]) << s) + k * ir3, op[10]);
+          push_colour();
+        }
+        _ => {}
+      }
+      C[31] = gte_flag(flag);
+    }
+  }
+}

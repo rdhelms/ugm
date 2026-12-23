@@ -1,0 +1,150 @@
+// The PlayStation's three timers (root counters), 1F801100h to 1F801128h: counters of 16 bits that count the
+// processor's clocks, the picture's points (timer 0), its lines (timer 1), or every eighth clock (timer 2), that may be
+// stopped or cleared by the picture's blanking, and that ask for an interrupt at a target or at FFFFh.
+//
+// One tick is CLOCKS of the processor's clocks. A read is corrected by the clocks that the counter has already counted
+// beyond the instruction that reads it (`late`); a write takes effect at that instruction's clock.
+//
+// Derived from ares's PlayStation core (ISC).
+// Evidence: the claims in claims.json.
+
+component psx_timer(ID: u2 = 0, CLOCKS: u8 = 1) {
+  in read: u1;       // a read of register `index` (0 the counter, 1 the mode, 2 the target)
+  in write: u1;
+  in index: u2;
+  in wdata: u16;
+  in late: u8;
+  in blank: u1;      // the picture's horizontal (timer 0) or vertical (timer 1) blanking
+  in events: u8;     // the points (timer 0) or the lines (timer 1) that ended in this tick
+
+  out rdata: u32;
+  out fire: u1;      // asks for an interrupt
+  out quiet: u1;     // its interrupt request ends
+
+  reg counter: u16;
+  reg goal: u16;
+  reg mode: u10;     // as written: bit 0 synchronized, 2..1 how, 3 cleared at the target, 4 and 5 interrupts at the
+                     // target and at FFFFh, 6 repeated, 7 toggled, 8 the other clock, 9 an eighth of the clock
+  reg line: u1 = 1;
+  reg met_goal: u1;
+  reg met_end: u1;
+  reg paused: u1;
+  reg free: u1;      // synchronization 3 has seen its blanking
+  reg fired: u1;     // an interrupt that is not repeated has been asked for
+  reg clearing: u1;  // the counter goes to 0 at the next clock
+  reg wait: u2;
+  reg eighth: u3;
+  reg was_blank: u1;
+  reg firing: u1;
+  reg quieting: u1;
+
+  fn system_clock() -> u1 { return ID == 2 ? 1'd1 : !mode[8]; }
+
+  comb {
+    fire = firing;
+    quiet = quieting;
+    let behind = mode[0] && paused || !system_clock() || (ID == 2 && mode[9]) || slt(counter - sext(late, 16), 0) && !counter[15] ? 16'd0 : sext(late, 16);
+    rdata = index == 0 ? zext(counter - behind, 32)
+      : index == 1 ? cat(19'd0, met_end, met_goal, line, mode) : index == 2 ? zext(goal, 32) : 0;
+  }
+
+  proc ask() {
+    if !fired {
+      if !mode[7] { firing = 1; quieting = 1; }
+      else {
+        line = !line;
+        if line { quieting = 1; } else { firing = 1; }
+      }
+      if !mode[6] { fired = 1; }
+    }
+  }
+  proc count(n: u16) {
+    if n != 0 && !(mode[0] && paused) {
+      let to_goal = goal - counter;
+      let to_end = 0xFFFF - counter;
+      if !clearing && wait == 0 && (n < to_goal || to_goal == 0) && (n < to_end || to_end == 0) { counter = counter + n; }
+      else {
+        for i: u8 in 0 .. 64 {
+          if zext(i, 16) < n {
+            if clearing {
+              counter = 0;
+              clearing = 0;
+              wait = 1;
+            } else if wait != 0 { wait = wait - 1; }
+            else {
+              counter = counter + 1;
+              if counter == goal {
+                met_goal = 1;
+                if mode[4] { ask(); }
+              }
+              if counter == 0xFFFF {
+                met_end = 1;
+                if mode[5] { ask(); }
+              }
+              if counter == goal && mode[3] {
+                if ID == 2 && mode[9] { counter = 0; } else { clearing = 1; }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  tick {
+    firing = 0;
+    quieting = 0;
+    if ID != 2 && blank != was_blank && mode[0] && !free {
+      match mode[2:1] {
+        0 => { paused = blank; }
+        1 => { if blank { counter = 0; } }
+        2 => {
+          if blank { counter = 0; }
+          paused = !blank;
+        }
+        _ => {
+          if blank {
+            paused = 0;
+            free = 1;
+          }
+        }
+      }
+    }
+    was_blank = blank;
+    if read && index == 1 {
+      met_goal = 0;
+      met_end = 0;
+    }
+    var n = zext(CLOCKS, 16);
+    if write {
+      if index == 0 {
+        counter = wdata;
+        clearing = 0;
+        wait = 1;
+        n = slt(n + sext(late, 16), 0) ? 16'd0 : n + sext(late, 16);
+      }
+      if index == 1 {
+        mode = wdata[9:0];
+        line = 1;
+        quieting = 1;
+        free = 0;
+        fired = 0;
+        paused = wdata[0] && (ID == 2 ? wdata[2:1] == 0 || wdata[2:1] == 3
+          : wdata[2:1] == 0 ? blank : wdata[2:1] == 2 ? !blank : wdata[2:1] == 3);
+        counter = 0;
+        clearing = 0;
+        wait = 1;
+        n = slt(n + sext(late, 16), 0) ? 16'd0 : n + sext(late, 16);
+      }
+      if index == 2 { goal = wdata; }
+    }
+    if ID == 2 {
+      if mode[9] {
+        let sum = zext(eighth, 16) + n;
+        eighth = sum[2:0];
+        count(sum >> 3);
+      } else { count(n); }
+    } else if system_clock() { count(n); }
+    else { count(zext(events, 16)); }
+  }
+}

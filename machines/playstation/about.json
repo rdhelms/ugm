@@ -1,0 +1,64 @@
+{
+  "machine": "playstation",
+  "name": "PlayStation",
+  "summary": "Sony's console of 1994, UGM's first machine with a unit for 3D. UGM describes the NTSC console: the processor with its geometry unit, 2 MiB of RAM, the picture unit, the sound unit, the DMA channels, the picture decoder, the timers, two digital pads, and a disc drive that reads one data track of at most 4 MiB. Whole game discs, sound from the disc, memory cards, pads with sticks and the PAL console are not described yet.",
+  "parts": {
+    "playstation": {
+      "name": "PlayStation",
+      "about": "The console with two digital pads, its start-up ROM and a disc.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "playstation_board": {
+      "name": "Board",
+      "about": "The processor and its RAM, the picture and sound units, and what is on the processor's chip beside it: DMA, the picture decoder, timers, serial ports, the interrupt controller and the bus controller.",
+      "members": {
+        "cpu": "R3000A",
+        "gte": "Geometry unit",
+        "gpu": "GPU",
+        "spu": "SPU",
+        "dma": "DMA controller",
+        "mdec": "Picture decoder (MDEC)",
+        "drive": "Disc drive",
+        "timer_0": "Timer 0",
+        "timer_1": "Timer 1",
+        "timer_2": "Timer 2",
+        "serial": "Serial ports",
+        "ram": "RAM",
+        "rom": "Start-up ROM",
+        "disc": "Disc"
+      }
+    },
+    "psx_dma": {
+      "name": "DMA controller",
+      "about": "Seven channels that move words between the RAM and the devices while the processor waits."
+    },
+    "psx_mdec": {
+      "name": "Picture decoder (MDEC)",
+      "about": "Turns compressed blocks of 8 x 8 points into colours, for films."
+    },
+    "psx_cdrom": {
+      "name": "Disc drive",
+      "about": "Finds and reads the sectors of the disc, and answers the processor's commands."
+    },
+    "psx_timer": {
+      "name": "Timer",
+      "about": "Counts clocks, points, lines or every eighth clock, up to a goal."
+    },
+    "psx_serial": {
+      "name": "Serial ports",
+      "about": "Exchange bytes with the pads."
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's PlayStation (its DMA controller, picture decoder, disc drive, timers, serial ports, bus and interrupt controllers)",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ps1",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}
