@@ -138,10 +138,17 @@ export class Search {
         if (look === null) s.forms = s.forms.filter((f) => f.kind === 'number' && f.parts <= 2);
         s.places = s.forms.map((f) => places(s.size - f.parts + 1));
       }
-      s.forms.forEach((form, k) => {
-        if (look !== null && 'is' in look) return keepValue(s.places[k], cells, form, s.width, look.is);
-        if (look !== null) keepCompared(s.places[k], was, cells, form, s.width, look.now);
-      });
+      if (look !== null && 'is' in look) {
+        const known = new Map<number, Uint32Array>();
+        const holding = (v: number): Uint32Array => {
+          if (!known.has(v)) known.set(v, cellsWhere(s.size, (i) => cells[i] === v));
+          return known.get(v)!;
+        };
+        s.forms.forEach((form, k) => keepValue(s.places[k], holding, form, s.width, look.is));
+      } else if (look !== null && s.forms.length > 0) {
+        const differ = cellsWhere(s.size, (i) => cells[i] !== was[i]);
+        s.forms.forEach((form, k) => keepCompared(s.places[k], differ, was, cells, form, s.width, look.now));
+      }
       // A form that no place holds the value in is done with.
       const left = s.places.map((p) => p.some((w) => w !== 0));
       s.forms = s.forms.filter((_, k) => left[k]);
@@ -155,11 +162,11 @@ export class Search {
     for (const s of this.spaces) {
       if (s.places.length === 0) continue;
       const lowest = new Uint32Array(Math.ceil(s.size / 32));
-      s.places.forEach((p, k) => each(p, (i) => {
-        const at = lowestOf(s.forms[k], i);
-        lowest[at >>> 5] |= 1 << (at & 31);
-      }));
-      for (let w of lowest) for (; w !== 0; w &= w - 1) n++;
+      s.places.forEach((p, form) => {
+        const k = lowestOf(s.forms[form], 0);
+        for (let w = 0; w < lowest.length; w++) lowest[w] |= before(p, w, k);
+      });
+      for (const w of lowest) n += ones(w);
     }
     return n;
   }
@@ -201,36 +208,57 @@ function places(n: number): Uint32Array {
 }
 
 // Calls `f` with each place in `p`, in order, until it returns false.
-function each(p: Uint32Array, f: (i: number) => boolean | void): void {
+function each(p: Uint32Array, f: (i: number) => boolean): void {
   for (let w = 0; w < p.length; w++) {
-    for (let left = p[w]; left !== 0; left &= left - 1) if (f(w * 32 + 31 - Math.clz32(left & -left)) === false) return;
+    for (let left = p[w]; left !== 0; left &= left - 1) if (!f(w * 32 + 31 - Math.clz32(left & -left))) return;
   }
 }
 
-function keepValue(p: Uint32Array, cells: Uint32Array, form: Form, width: number, value: number): void {
+// Which of `n` cells `so` holds of, as a bit each. A search asks this of whole cells first, because a machine may have
+// tens of millions of them, of which nearly all hold 0 and stay as they are.
+function cellsWhere(n: number, so: (i: number) => boolean): Uint32Array {
+  const out = new Uint32Array(Math.ceil(n / 32));
+  for (let i = 0; i < n; i++) if (so(i)) out[i >>> 5] |= 1 << (i & 31);
+  return out;
+}
+
+// For the places of word w of a place set: the bits of the cells `k` after each of them.
+const after = (cells: Uint32Array, w: number, k: number): number => (k === 0 ? cells[w] : (cells[w] >>> k) | ((w + 1 < cells.length ? cells[w + 1] : 0) << (32 - k)));
+
+// For the cells of word w: the bits of the places `k` before each of them.
+const before = (p: Uint32Array, w: number, k: number): number => (k === 0 ? p[w] ?? 0 : ((p[w] ?? 0) << k) | (w > 0 ? p[w - 1] >>> (32 - k) : 0));
+
+// How many bits of a word are 1.
+function ones(w: number): number {
+  w -= (w >>> 1) & 0x55555555;
+  w = (w & 0x33333333) + ((w >>> 2) & 0x33333333);
+  return Math.imul((w + (w >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+}
+
+// `holding` gives the cells that hold a value.
+function keepValue(p: Uint32Array, holding: (v: number) => Uint32Array, form: Form, width: number, value: number): void {
   const elements = elementsOf(form, width, value);
   if (!elements) return void p.fill(0);
   if (!form.low) elements.reverse();
-  const [e0] = elements;
-  for (let w = 0; w < p.length; w++) {
-    for (let left = p[w]; left !== 0; left &= left - 1) {
-      const bit = left & -left;
-      const i = w * 32 + 31 - Math.clz32(bit);
-      let so = cells[i] === e0;
-      for (let k = 1; so && k < elements.length; k++) so = cells[i + k] === elements[k];
-      if (!so) p[w] &= ~bit;
-    }
-  }
+  elements.forEach((e, k) => {
+    const cells = holding(e);
+    for (let w = 0; w < p.length; w++) if (p[w] !== 0) p[w] &= after(cells, w, k);
+  });
 }
 
-function keepCompared(p: Uint32Array, was: Uint32Array, cells: Uint32Array, form: Form, width: number, now: 'more' | 'less' | 'changed' | 'same'): void {
+// `differ`: the cells whose value is not what it was. Every place left held a number at the look before.
+function keepCompared(p: Uint32Array, differ: Uint32Array, was: Uint32Array, cells: Uint32Array, form: Form, width: number, now: 'more' | 'less' | 'changed' | 'same'): void {
   for (let w = 0; w < p.length; w++) {
+    if (p[w] === 0) continue;
+    let changed = 0;
+    for (let k = 0; k < form.parts; k++) changed |= after(differ, w, k);
+    p[w] &= now === 'same' ? ~changed : changed;
+    if (now === 'same') continue;
     for (let left = p[w]; left !== 0; left &= left - 1) {
       const bit = left & -left;
       const i = w * 32 + 31 - Math.clz32(bit);
-      const a = heldIn(was, i, form, width);
       const b = heldIn(cells, i, form, width);
-      if (a < 0 || b < 0 || !(now === 'more' ? b > a : now === 'less' ? b < a : now === 'same' ? b === a : b !== a)) p[w] &= ~bit;
+      if (b < 0 || (now !== 'changed' && (now === 'more') !== b > heldIn(was, i, form, width))) p[w] &= ~bit;
     }
   }
 }

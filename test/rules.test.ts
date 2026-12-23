@@ -4,6 +4,8 @@
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { applyMod, carryState, checkMod, compose, DescriptionError, elaborate, encodeState, fingerprint, formatRoot, MOD_FORMAT, parseMod, parseRoot, placeValue, RULES_FILE, Session, setPlace, stateHash, withRules, type Design, type Mod, type Source } from '../src/index.ts';
+import type { Found } from '../src/index.ts';
+import { bitsOf, emptyRules, nameFrom, namedIn, numberOf, withHeld, withoutPlace, withPlace } from '../web/rules.ts';
 import { interpreter } from '../src/interpret.ts';
 import { closures } from '../src/closure.ts';
 import { compiled } from '../src/compile.ts';
@@ -221,4 +223,34 @@ test('on a published NES game, rules change play as they say, and the game goes 
   assert.equal(ram(plain, 0x17), 2);
   assert.equal(ram(changed, 0x17), 0);
   assert.equal(changed.machine.reg('no_points_for_player_1.taken'), 2n);
+});
+
+test('the page\'s tools name, hold and let go of a number by changing only their own lines of the rules', () => {
+  const empty = emptyRules('counter', 'f');
+  const score: Found = { path: 'ram', index: 4, width: 8, form: { kind: 'digits', parts: 3, low: false }, value: 407 };
+  const lives: Found = { path: 'lives', index: null, width: 4, form: { kind: 'number', parts: 1, low: true }, value: 3 };
+  const named = withPlace(withPlace(empty, 'score', score), 'lives', lives);
+  assert.match(named, /\n  place score = cat\(machine\.ram\[0x4\], machine\.ram\[0x5\], machine\.ram\[0x6\]\); \/\/ a decimal digit in each element\n  place lives = machine\.lives;\n\n  tick \{\n/);
+  assert.deepEqual(namedIn(named), [{ name: 'score', parts: 3, kind: 'digits', held: false }, { name: 'lives', parts: 1, kind: 'number', held: false }]);
+  const [n] = namedIn(named);
+  assert.equal(bitsOf(n, 24, 407), 0x040007n);
+  assert.equal(numberOf(n, 24, 0x040007n), 407);
+  const held = withHeld(withHeld(named, 'score', 0x040007n, 'digits'), 'lives', 9n);
+  assert.deepEqual(namedIn(held).map((x) => x.held), [true, true]);
+  assert.match(held, /\n    score = 0x40007; \/\/ held\n/);
+  // A line that the person wrote is not the tools' to change, also when it sets the same number.
+  const written = held.replace('  tick {\n', '  tick {\n    if lives < 3 { lives = 3; }\n');
+  assert.equal(withHeld(withHeld(written, 'lives', 5n), 'lives', null), withHeld(written, 'lives', null));
+  assert.match(withoutPlace(written, 'score'), /if lives < 3 \{ lives = 3; \}/);
+  assert.equal(withoutPlace(withoutPlace(held, 'lives'), 'score'), empty);
+  assert.equal(nameFrom(' Player 1’s Lives! '), 'player_1_s_lives');
+  assert.equal(nameFrom('2nd score'), 'n_2nd_score');
+  assert.equal(nameFrom('!'), '');
+  // What the tools write is rules that the machine takes.
+  const counter: Source = { file: 'counter.ugm', text: 'component counter { mem ram: u8[8]; reg lives: u4 = 3; wire f: u1; comb { f = 1; } tick { ram[0] = ram[0] + 1; } }' };
+  const w = withRules([counter], 'counter', held);
+  const s = new Session(elaborate(w.sources, w.root));
+  s.run(2);
+  assert.equal(s.machine.regValue(s.machine.regSlot('lives')), 9n);
+  assert.deepEqual([4, 5, 6].map((i) => s.machine.memValue(s.machine.memSlot('ram'), i)), [4n, 0n, 7n]);
 });

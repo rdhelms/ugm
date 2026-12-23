@@ -1,6 +1,6 @@
 // The messages between the page (app.ts) and the worker that runs the Session (runner.ts).
 
-import type { HostInfo, Lenses, Mod, Recording, Source } from '../src/index.ts';
+import type { Found, HostInfo, Lenses, Look, Mod, Recording, Source } from '../src/index.ts';
 import type { Labels } from './diagram.ts';
 import type { Pos } from '../src/syntax.ts';
 import type { PixelShape } from '../src/ir.ts';
@@ -43,7 +43,9 @@ export type ToRunner =
   // root is the opened root gives the description's lenses.
   // labels: what the about.json files say about the sources' components, for the machine's diagram (diagram.ts).
   // carry: start from the state of the open description where the two have the same state (runner.ts `open`).
-  | { t: 'open'; sources: Source[]; root: string | null; roots: string[] | null; tier: TierChoice; lenses: string[]; labels: Labels; carry: boolean }
+  // rules: the text of rules (src/syntax.ts) that the root is given, if any. When the root cannot be given them, it runs
+  // without them, and the 'contents' that answers 'start' says why.
+  | { t: 'open'; sources: Source[]; root: string | null; roots: string[] | null; tier: TierChoice; lenses: string[]; labels: Labels; carry: boolean; rules: string | null }
   // Sent once the storages are loaded and before the first tick: the worker reads the content of every lens target
   // (the base), applies the mod to it, if one is given, and answers with 'contents'.
   | { t: 'start'; mod: Mod | null }
@@ -54,6 +56,20 @@ export type ToRunner =
   // Writes content into the running machine (storage through the host boundary, memories and registers as a state
   // edit, from which a new Session starts), and answers with 'live'.
   | { t: 'write'; contents: Record<string, Uint8Array> }
+  // Gives the running machine these rules in place of those it has (null: none), from the state it is in, and answers with
+  // 'ruled'.
+  | { t: 'rules'; text: string | null }
+  // Completes a mod made here with the SHA-256 of each content that the person loaded and the machine never writes (the
+  // game that the mod's rules are for), checks that the mod can be shared (src/mod.ts, checkMod), and answers with
+  // 'sealed'.
+  | { t: 'seal'; id: number; mod: Mod }
+  // Looks for a value in the running machine's state (src/search.ts): with `first`, a new search. Answers with 'found'.
+  | { t: 'look'; first: boolean; look: Look | null }
+  // Asks for the values that the places found and the places that the rules name hold now, and answers with 'numbers'.
+  | { t: 'numbers' }
+  // Sets what the machine keeps at a found place, or at a place that the rules name, as a state edit (see 'write').
+  | { t: 'set-found'; found: Found; value: number }
+  | { t: 'set-place'; name: string; value: bigint }
   | { t: 'run' }
   | { t: 'pause' }
   | { t: 'step'; ticks: number; untilFrame: boolean }
@@ -106,10 +122,16 @@ export type StateView = {
   window: { path: string; width: number; from: number; values: bigint[] } | null;
 };
 
+// A place that the machine's rules name, and the bits that it holds.
+export type PlaceValue = { name: string; width: number; value: bigint };
+// The most places that a search lists.
+export const FOUND_LISTED = 24;
+
 export type FromRunner =
   // drawing: the machine's diagram, as markup (drawing.ts). carried: with `carry`, how many registers and memories
-  // kept their values; otherwise null.
-  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string; tier: string; lenses: Lenses | null; lensError: string | null; drawing: string; carried: number | null }
+  // kept their values; otherwise null. turn: the signal that is 1 in the ticks in which the first video's picture is
+  // whole, by its path, for rules to run after each picture (syntax.ts, rules); null for a machine without a video.
+  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string; tier: string; lenses: Lenses | null; lensError: string | null; turn: string | null; drawing: string; carried: number | null }
   // The paths of the registers and memories whose values changed; memories of more than ACTIVITY_LIMIT elements, or
   // of elements wider than 32 bits, are not compared.
   | { t: 'activity'; changed: string[] }
@@ -119,6 +141,12 @@ export type FromRunner =
   | { t: 'contents'; base: Record<string, Uint8Array>; current: Record<string, Uint8Array>; mod: Mod | null; modError: string | null }
   // roots: the components that can be the root; root: the one elaborated, if any.
   | { t: 'live'; contents: Record<string, Uint8Array> }
+  // error: why the machine does not have the rules asked for (it goes on with those it had); at: where in their text.
+  | { t: 'ruled'; error: string | null; at: Pos | null; text: string | null; design: string; tier: string }
+  | { t: 'sealed'; id: number; mod: Mod; problems: string[] }
+  // count: the places left; list: the first of them (at most FOUND_LISTED).
+  | { t: 'found'; count: number; list: Found[] }
+  | { t: 'numbers'; list: Found[]; places: PlaceValue[] }
   | { t: 'checked'; id: number; roots: string[]; root: string | null; error: string | null; at: Pos | null; ms: number }
   | { t: 'frame'; name: string; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
   | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1

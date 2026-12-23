@@ -3,14 +3,15 @@
 // machine makes to a storage (a `host save` memory, or a `host media` memory such as a disk it writes), for the page
 // to keep. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
-import { applyMod, carryState, descriptionOf, eventsOf, recordingOf, type Description, type InputEvent, type Recording, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Design, type Lenses, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
+import { applyMod, carryState, checkMod, fingerprint, parseTargetKey, placeValue, RULES_FILE, Search, setFound, setPlace, targetBytes, withRules, descriptionOf, eventsOf, recordingOf, type Description, type InputEvent, type Recording, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Contents, type Design, type Lenses, type Look, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
 import { roots } from './roots.ts';
 import { parseRoot } from '../src/elaborate.ts';
 import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
-import { ACTIVITY_LIMIT, tierName } from './protocol.ts';
+import { ACTIVITY_LIMIT, FOUND_LISTED, tierName } from './protocol.ts';
+import { Analysis } from '../src/analysis.ts';
 import { viewsOf, type Labels } from './diagram.ts';
 import { figureOf } from './drawing.ts';
 import { Together, type Plan } from '../src/together.ts';
@@ -31,6 +32,13 @@ let design: Design | null = null;
 let lenses: Lenses | null = null;
 let tier: Tier | null = null; // null: the reference interpreter
 let designId = '';
+// The description open without its rules, the text of its rules, and how it is to be run.
+let given: { sources: Source[]; root: string; choice: TierChoice } | null = null;
+let rules: string | null = null;
+let rulesError: string | null = null; // why the description open has none of the rules it was opened with
+// The content of the lens targets as the machine had it before a mod changed it (start).
+let baseContents: Contents = new Map();
+let search: Search | null = null;
 let description: Description | null = null; // the description open, as a recording names it (host.ts)
 let session: Session | null = null;
 let run = ''; // identifies the current Session among the Sessions of every visit
@@ -194,7 +202,7 @@ function lensesFor(d: Design, texts: string[]): { lenses: Lenses | null; error: 
 
 // With `carry`, the new Session starts from the state of the open one wherever the two descriptions have the same
 // registers and memories (state.ts `carryState`), so that an edit to a running description applies where it is.
-async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice, lensTexts: string[], labels: Labels, carry: boolean): Promise<void> {
+async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice, lensTexts: string[], labels: Labels, carry: boolean, ruled: string | null): Promise<void> {
   pause();
   const before = carry && session ? { design: session.design, state: session.snapshot().state, tick: tick() } : null;
   let chosen = root;
@@ -204,16 +212,29 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
     if (candidates.length > 1) return send({ t: 'choose', roots: candidates });
     chosen = candidates[0];
   }
-  const d = elaborate(sources, chosen);
+  const plain = elaborate(sources, chosen);
+  let whole: Ruled = { sources, root: chosen, design: plain };
+  rulesError = null;
+  if (ruled !== null) {
+    try {
+      whole = withTheRules(sources, chosen, ruled);
+    } catch (e) {
+      rulesError = (e as Error).message;
+    }
+  }
+  const d = whole.design;
   const t = await tierFor(d, choice);
+  given = { sources, root: chosen, choice };
+  rules = whole.design === plain ? null : ruled;
+  search = null;
+  baseContents = new Map();
   together = null;
   mediaLoaded = new Map();
   const l = lensesFor(d, lensTexts);
   design = d;
   lenses = l.lenses;
   tier = t.tier;
-  designId = designKey(sources, chosen);
-  description = descriptionOf(sources, chosen);
+  identify(whole);
   startSession(null);
   let carried = 0;
   if (before) {
@@ -225,11 +246,48 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
   const s = session!;
   keepMedia = true;
   kept = contentsOf(s);
-  const drawn = viewsOf(d, labels);
+  const drawn = viewsOf(plain, labels);
   const top = drawn.views.find((v) => v.part === drawn.top);
   const drawing = top ? figureOf(top.graph, 'play', `How ${drawn.top.title} is built`, null) : '';
-  send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name, lenses: l.lenses, lensError: l.error, drawing, carried: before ? carried : null });
+  send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name, lenses: l.lenses, lensError: l.error, turn: plain.host.video.length > 0 ? plain.signals[plain.host.video[0].frame].path : null, drawing, carried: before ? carried : null });
   status();
+}
+
+// A description with rules: its sources and its root (src/mod.ts, withRules), and their Design.
+type Ruled = { sources: Source[]; root: string; design: Design };
+function withTheRules(sources: Source[], root: string, text: string): Ruled {
+  const w = withRules(sources, root, text);
+  return { ...w, design: elaborate(w.sources, w.root) };
+}
+
+function identify(d: { sources: Source[]; root: string }): void {
+  designId = designKey(d.sources, d.root);
+  description = descriptionOf(d.sources, d.root);
+}
+
+// Gives the machine other rules, where it is: the machine with the new rules starts a new Session from the state of the
+// one before, its inputs as they are. The state that the old rules kept is the new ones' where they declare the same.
+async function changeRules(text: string | null): Promise<void> {
+  const g = given!;
+  const whole: Ruled = text === null ? { ...g, design: elaborate(g.sources, g.root) } : withTheRules(g.sources, g.root, text);
+  const t = await tierFor(whole.design, g.choice);
+  const wasRunning = running;
+  pause();
+  const before = { design: session!.design, state: session!.snapshot().state, tick: tick() };
+  design = whole.design;
+  tier = t.tier;
+  rules = text;
+  identify(whole);
+  const next = tier ? new Session(design, tier) : new Session(design);
+  carryState(before.design, before.state, next.machine);
+  for (const i of before.design.host.inputs) next.machine.setInput(before.design.signals[i].path, session!.machine.signalValue(i));
+  const snap = next.snapshot();
+  startSession({ design: designId, run, generation, tick: before.tick, logLength: 0, state: snap.state, hash: '' });
+  // As with a mod, what the machine writes to a medium from here on is not the game's alone.
+  if (text !== null) keepMedia = false;
+  if (wasRunning) resume();
+  else status();
+  send({ t: 'ruled', error: null, at: null, text, design: designId, tier: t.name });
 }
 
 function startSession(from: SaveState | null): void {
@@ -682,16 +740,22 @@ function view(memory: string | null, from: number, count: number): StateView {
 }
 
 // Before the first tick: the content of every lens target, and the mod applied to it.
-function start(mod: Mod | null): void {
+async function start(asked: Mod | null): Promise<void> {
   const s = session!;
   const keys = [...new Set((lenses?.lenses ?? []).map((l) => targetKey(l.target)))];
   const base = readContents(s, keys);
+  baseContents = base;
   let current = base;
-  let modError: string | null = null;
-  if (mod && lenses) {
+  let mod = rulesError === null ? asked : null;
+  let modError = rulesError;
+  if (mod) {
+    const { base: named } = mod;
     try {
-      current = applyMod(mod, base, lenses).contents;
-      const written = [...current].filter(([k]) => k in mod.base);
+      // The contents that the mod names for its rules alone are compared, and not shown.
+      const more = readContents(s, Object.keys(named).filter((k) => !base.has(k)));
+      const all = applyMod(mod, new Map([...base, ...more]), lenses ?? { machine: mod.machine, root: '', content: {}, lenses: [] }).contents;
+      current = new Map(keys.map((k) => [k, all.get(k)!]));
+      const written = [...current].filter(([k]) => k in named);
       writeContents(s, new Map(written));
       // As with any state edit (see `write`), a mod that writes more than storages starts a new Session from the state
       // it made, so that the Session's log, and a recording of it, start from that state.
@@ -699,11 +763,13 @@ function start(mod: Mod | null): void {
     } catch (e) {
       modError = (e as Error).message;
       current = base;
+      mod = null;
+      if (rules !== null) await changeRules(null);
     }
   }
   keepMedia = mod === null;
   kept = contentsOf(session!);
-  send({ t: 'contents', base: Object.fromEntries(base), current: Object.fromEntries(current), mod: modError === null ? mod : null, modError });
+  send({ t: 'contents', base: Object.fromEntries(base), current: Object.fromEntries(current), mod, modError });
 }
 
 function live(): void {
@@ -711,15 +777,68 @@ function live(): void {
   send({ t: 'live', contents: Object.fromEntries(readContents(session!, keys)) });
 }
 
-// A state edit is not an input, so the Session's log could not reproduce it: the edited state starts a new Session.
-function write(contents: Record<string, Uint8Array>): void {
+// Edits the running machine between two ticks. A state edit is not an input, so the Session's log could not reproduce it:
+// when `edit` says that it made one, the edited state starts a new Session.
+function edit(make: (s: Session) => boolean): void {
   const wasRunning = running;
   pause();
-  writeContents(session!, new Map(Object.entries(contents)));
-  if (Object.keys(contents).some((k) => !k.startsWith('storage:'))) startSession(snapshot());
+  if (make(session!)) startSession(snapshot());
   if (wasRunning) resume();
   else status();
+}
+
+function write(contents: Record<string, Uint8Array>): void {
+  edit((s) => {
+    writeContents(s, new Map(Object.entries(contents)));
+    return Object.keys(contents).some((k) => !k.startsWith('storage:'));
+  });
   live();
+}
+
+// The mod with the fingerprint of each medium that the person loaded and the machine itself never writes, such as a
+// cartridge, when it has rules; and why it may not be shared, if so.
+function seal(id: number, mod: Mod): void {
+  const g = given!;
+  const contents: Contents = new Map(baseContents);
+  const base = { ...mod.base };
+  if (mod.rules !== undefined) {
+    const plain = elaborate(g.sources, g.root);
+    const { readOnly } = new Analysis(plain);
+    for (const m of plain.host.media) {
+      const key = `storage:${m.name}`;
+      const bytes = mediaLoaded.get(m.name);
+      if (!readOnly[m.mem] || !bytes || key in base) continue;
+      if (!contents.has(key)) {
+        const padded = new Uint8Array(targetBytes(plain, parseTargetKey(key)));
+        padded.set(bytes);
+        contents.set(key, padded);
+      }
+      base[key] = fingerprint(contents.get(key)!);
+    }
+  }
+  const sealed: Mod = { ...mod, base };
+  send({ t: 'sealed', id, mod: sealed, problems: checkMod(sealed, contents, lenses ?? { machine: mod.machine, root: '', content: {}, lenses: [] }) });
+}
+
+// ----- finding and setting values --------------------------------------------------------------------------------
+
+function look(first: boolean, l: Look | null): void {
+  if (first || !search) {
+    // The rules' own state is no state of the machine.
+    const own = parseRoot(design!.root).rules;
+    search = new Search(design!, (path) => !own.some((o) => path.startsWith(`${o}.`)));
+  }
+  search.look(session!.machine, l);
+  send({ t: 'found', count: search.count, list: search.list(session!.machine, FOUND_LISTED) });
+}
+
+function numbers(): void {
+  const m = session!.machine;
+  send({
+    t: 'numbers',
+    list: search ? search.list(m, FOUND_LISTED) : [],
+    places: (design!.places ?? []).map((p) => ({ name: p.name, width: p.width, value: placeValue(m, p) })),
+  });
 }
 
 // Sends the other browsers the messages of the lockstep; when the browsers' states have diverged, the game stops.
@@ -785,7 +904,7 @@ scope.onmessage = (e) => {
 
 async function handle(m: ToRunner): Promise<void> {
   try {
-    if (m.t === 'open') return await open(m.sources, m.root, m.roots, m.tier, m.lenses, m.labels, m.carry);
+    if (m.t === 'open') return await open(m.sources, m.root, m.roots, m.tier, m.lenses, m.labels, m.carry, m.rules);
     if (m.t === 'check') return check(m.id, m.sources, m.root);
     if (!session) throw new Error('no description is open');
     if (m.t === 'rewind') return hold(m.hold);
@@ -801,13 +920,44 @@ async function handle(m: ToRunner): Promise<void> {
     }
     // While holding back, the views of the state that each status asks for show the machine where it is; anything else
     // ends the hold, and goes first to the place shown.
-    const looks = m.t === 'view' || m.t === 'activity' || m.t === 'read';
+    const looks = m.t === 'view' || m.t === 'activity' || m.t === 'read' || m.t === 'numbers';
     if (holding && !looks) hold(false);
     if (!holding) settleBack();
     switch (m.t) {
       case 'start':
         notTogether();
-        return start(m.mod);
+        return await start(m.mod);
+      case 'rules':
+        try {
+          notTogether();
+          return await changeRules(m.text);
+        } catch (err) {
+          const at = err instanceof DescriptionError && err.pos?.file === RULES_FILE ? err.pos : null;
+          return send({ t: 'ruled', error: (err as Error).message, at, text: rules, design: designId, tier: '' });
+        }
+      case 'seal':
+        return seal(m.id, m.mod);
+      case 'look':
+        return look(m.first, m.look);
+      case 'numbers':
+        return numbers();
+      case 'set-found':
+        notTogether();
+        edit((s) => {
+          setFound(s.machine, m.found, m.value);
+          return true;
+        });
+        return numbers();
+      case 'set-place': {
+        notTogether();
+        const place = design!.places?.find((p) => p.name === m.name);
+        if (!place) throw new Error(`the rules name no place "${m.name}"`);
+        edit((s) => {
+          setPlace(s.machine, place, m.value);
+          return true;
+        });
+        return numbers();
+      }
       case 'read':
         return live();
       case 'write':

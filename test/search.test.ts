@@ -24,6 +24,13 @@ const MACHINE: Source = { file: 'cells.ugm', text: `component cells {
 const design = elaborate([MACHINE], 'cells');
 const machine = (): Machine => new Machine(design);
 const put = (m: Machine, mem: string, at: number, ...values: number[]): void => values.forEach((v, i) => m.setMemValue(m.memSlot(mem), at + i, BigInt(v)));
+// Whole numbers below n, the same ones in every run (mulberry32).
+const randomFrom = (seed: number) => (n: number): number => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) % n;
+};
 const left = (s: Search, m: Machine): string[] => s.list(m, 100).map((f) => `${expressionOf(f)} ${f.form.kind}`);
 
 test('a value is found in every form in which bytes, words and registers keep it', () => {
@@ -47,6 +54,47 @@ test('a value is found in every form in which bytes, words and registers keep it
     'machine.wide[0x2] number',
   ]);
   assert.equal(s.count, 7);
+});
+
+// What a Search does with whole words of cells at a time, done here place by place.
+test('the places left are those at which every look was so, whatever the cells hold', () => {
+  const random = randomFrom(7);
+  const m = machine();
+  const forms = [1, 2, 3, 4, 5, 6, 7, 8].flatMap((parts) => [true, false].flatMap((low) => (['number', 'decimal', 'digits'] as const).map((kind): Form => ({ kind, parts, low }))))
+    .filter((f) => (f.kind === 'digits' ? f.parts > 1 : f.parts <= 4) && (f.parts > 1 || f.low));
+  const ram = (): number[] => Array.from({ length: 64 }, (_, i) => Number(m.memValue(m.memSlot('ram'), i)));
+  const read = (cells: number[], f: Form, at: number): number | null => {
+    const e = cells.slice(at, at + f.parts);
+    if (!f.low) e.reverse();
+    return valueOf(f, 8, e.reduceRight((v, x) => (v << 8n) | BigInt(x), 0n));
+  };
+  for (let round = 0; round < 60; round++) {
+    const few = 2 + random(12); // few values, so that many places hold the same
+    for (let i = 0; i < 64; i++) put(m, 'ram', i, random(few));
+    const s = new Search(design, (path) => path === 'ram');
+    const is = random(3) === 0 ? random(few) * 256 + random(few) : random(few);
+    s.look(m, { is });
+    let was = ram();
+    let expected = forms.flatMap((f) => Array.from({ length: 65 - f.parts }, (_, at) => ({ f, at }))).filter(({ f, at }) => read(was, f, at) === is);
+    for (let looks = 0; ; looks++) {
+      const cells = new Set(expected.map(({ f, at }) => (f.low ? at : at + f.parts - 1)));
+      assert.equal(s.count, cells.size, `round ${round}, look ${looks}`);
+      const listed = s.list(m, 1000);
+      assert.deepEqual(new Set(listed.map((x) => (x.form.low ? x.index! : x.index! + x.form.parts - 1))), cells);
+      for (const x of listed) assert.ok(expected.some(({ f, at }) => at === x.index && f.kind === x.form.kind && f.parts === x.form.parts && f.low === x.form.low), `${expressionOf(x)} is listed`);
+      if (looks === 3) break;
+      for (let n = random(12); n > 0; n--) put(m, 'ram', random(64), random(few));
+      const now = (['more', 'less', 'changed', 'same'] as const)[random(4)];
+      s.look(m, { now });
+      const next = ram();
+      expected = expected.filter(({ f, at }) => {
+        const a = read(was, f, at)!;
+        const b = read(next, f, at);
+        return b !== null && (now === 'more' ? b > a : now === 'less' ? b < a : now === 'same' ? b === a : b !== a);
+      });
+      was = next;
+    }
+  }
 });
 
 test('a value of one element is one place, found in the fewest elements, and followed when it outgrows them', () => {

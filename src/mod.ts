@@ -231,34 +231,41 @@ export function checkMod(mod: Mod, base: Contents, lenses: Lenses): string[] {
       }
     }
   }
-  const windows = new Set<string>();
-  for (const key of Object.keys(mod.base)) {
-    const c = base.get(key)!;
-    for (let i = 0; i + BASE_RUN <= c.length; i++) windows.add(hex(c.subarray(i, i + BASE_RUN)));
-  }
+  // Each run of BASE_RUN bytes that the mod would give someone, and what holds the run in the mod.
+  const runs = new Map<string, string>();
+  const note = (run: Uint8Array, where: string): void => {
+    const k = hex(run);
+    if (!runs.has(k)) runs.set(k, where);
+  };
   for (const key of Object.keys(mod.base)) {
     const after = applied.get(key)!;
     for (const r of changedRuns(base.get(key)!, after)) {
-      for (let i = r.offset; i + BASE_RUN <= r.offset + r.length; i++) {
-        if (windows.has(hex(after.subarray(i, i + BASE_RUN)))) {
-          problems.push(`the change to ${key} at offset ${i} repeats ${BASE_RUN} bytes of base content`);
-          break;
-        }
-      }
+      for (let i = r.offset; i + BASE_RUN <= r.offset + r.length; i++) note(after.subarray(i, i + BASE_RUN), `the change to ${key} repeats ${BASE_RUN} bytes of base content`);
     }
   }
-  if (mod.rules !== undefined) {
-    for (const { what, bytes } of listed(mod.rules)) {
-      for (let i = 0; i + BASE_RUN <= bytes.length; i++) {
-        const run = bytes.subarray(i, i + BASE_RUN);
-        if (run.some((x) => x !== run[0]) && windows.has(hex(run))) {
-          problems.push(`the rules repeat ${BASE_RUN} bytes of base content in ${what}`);
-          break;
-        }
-      }
+  for (const { what, bytes } of mod.rules === undefined ? [] : listed(mod.rules)) {
+    for (let i = 0; i + BASE_RUN <= bytes.length; i++) {
+      const run = bytes.subarray(i, i + BASE_RUN);
+      if (run.some((x) => x !== run[0])) note(run, `the rules repeat ${BASE_RUN} bytes of base content in ${what}`);
     }
   }
-  return problems;
+  return [...problems, ...repeated(runs, Object.keys(mod.base).map((k) => base.get(k)!))];
+}
+
+// What `runs` says of those of its runs (as hex) that are anywhere in `contents`, each thing it says once.
+function repeated(runs: Map<string, string>, contents: Uint8Array[]): string[] {
+  if (runs.size === 0) return [];
+  const starts = new Uint8Array(65536); // by a run's first two bytes, so that few places need more than a look
+  for (const k of runs.keys()) starts[parseInt(k.slice(0, 4), 16)] = 1;
+  const found = new Set<string>();
+  for (const c of contents) {
+    for (let i = 0; i + BASE_RUN <= c.length; i++) {
+      if (starts[(c[i] << 8) | c[i + 1]] === 0) continue;
+      const k = hex(c.subarray(i, i + BASE_RUN));
+      if (runs.has(k)) found.add(k);
+    }
+  }
+  return [...new Set([...runs].filter(([k]) => found.has(k)).map(([, where]) => where))];
 }
 
 // The content that rules could hold: the values of each of their tables, and each number of more than 32 bits, as bytes
