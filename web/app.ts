@@ -62,8 +62,8 @@ const keyOf = {
   // The setup the person last chose of a description's setups, by the description's directory.
   setupChosen: (machine: string) => `setup-chosen/${machine}`,
 };
-// given: the file the person gave for the setup's storage with `given`, kept under keyOf.setupFile(sha256).
-type SetupGame = { folder: string; files: FolderFile[]; command: string; given?: { file: string; sha256: string } };
+// gives: the file the person gave for each of the setup's storages with `given`, kept under keyOf.setupFile(sha256).
+type SetupGame = { folder: string; files: FolderFile[]; command: string; gives?: Record<string, { file: string; sha256: string }> };
 
 // The setups of the description opened from the repository's library, when its directory has a setups.json.
 let setups: Setups | null = null;
@@ -685,24 +685,27 @@ async function renderSetup(): Promise<void> {
       kept.has(id) ? make('span', { className: 'setup-kept' }, 'Kept in this browser.') : make('span', {}, make('a', { href: f.from, target: '_blank', rel: 'noopener noreferrer' }, 'Get it from its publisher'), ', then ',
         make('label', { className: 'button small' }, 'Load it…', input)));
   });
-  // The file the person gives, if the setup takes one: any file, kept in this browser by its SHA-256.
-  const givenAt = Object.entries(setup.storages).find(([, st]) => st.given !== null);
-  const givenBytes = game.given ? await store.get<Uint8Array>(keyOf.setupFile(game.given.sha256)) : null;
-  if (givenAt) {
-    const input = make('input', { type: 'file', hidden: true, dataset: { setupGiven: givenAt[0] } });
+  // The files the person gives, if the setup takes any: any file, kept in this browser by its SHA-256.
+  const gives = Object.entries(setup.storages).filter(([, st]) => st.given !== null);
+  const givenBytes: Record<string, Uint8Array> = {};
+  for (const [name, st] of gives) {
+    const given = game.gives?.[name];
+    const bytes = given ? await store.get<Uint8Array>(keyOf.setupFile(given.sha256)) : null;
+    if (bytes) givenBytes[name] = bytes;
+    const input = make('input', { type: 'file', hidden: true, dataset: { setupGiven: name } });
     input.onchange = async () => {
       const f = input.files?.[0];
       if (!f) return;
       const bytes = new Uint8Array(await f.arrayBuffer());
       const sha = sha256(bytes);
       await store.put(keyOf.setupFile(sha), bytes);
-      await store.put(keyOf.setupGame(o.root, setup.name), { ...game, given: { file: f.name, sha256: sha } });
+      await store.put(keyOf.setupGame(o.root, setup.name), { ...game, gives: { ...game.gives, [name]: { file: f.name, sha256: sha } } });
       await renderSetup();
     };
-    files.push(make('li', { dataset: { kept: String(givenBytes !== null), given: givenAt[0] } },
-      make('strong', {}, givenAt[1].given!), ' — any file you choose; UGM never has it. ',
-      givenBytes && game.given ? make('span', { className: 'setup-kept' }, `Kept in this browser: ${game.given.file}, ${givenBytes.length} bytes, SHA-256 ${game.given.sha256.slice(0, 12)}…. `) : '',
-      make('label', { className: 'button small' }, givenBytes ? 'Give another…' : 'Give it…', input)));
+    files.push(make('li', { dataset: { kept: String(bytes !== null), given: name } },
+      make('strong', {}, st.given!), ' — any file you choose; UGM never has it. ',
+      bytes && given ? make('span', { className: 'setup-kept' }, `Kept in this browser: ${given.file}, ${bytes.length} bytes, SHA-256 ${given.sha256.slice(0, 12)}…. `) : '',
+      make('label', { className: 'button small' }, bytes ? 'Give another…' : 'Give it…', input)));
   }
   // The media that UGM serves and makes come with the page: nothing to supply.
   for (const id of new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...(st.boot === null ? [] : [st.boot]), ...Object.values(st.writeServed)]))) files.push(servedItem(all, id));
@@ -752,7 +755,7 @@ async function renderSetup(): Promise<void> {
     const sel = make('select', { dataset: { setupParameter: k } }, ...p.choices.map(([words, v]) => make('option', { value: String(v), textContent: words, selected: (current[k] ?? p.choices[0][1]) === v })));
     return { k, sel, row: make('p', { className: 'row' }, make('label', { className: 'field' }, p.label, sel)) };
   });
-  const start = make('button', { id: 'setup-start', className: 'button small primary', textContent: 'Start', disabled: used.some((id) => !kept.has(id)) || (usesFolder && game.files.length === 0) || (givenAt !== undefined && givenBytes === null) });
+  const start = make('button', { id: 'setup-start', className: 'button small primary', textContent: 'Start', disabled: used.some((id) => !kept.has(id)) || (usesFolder && game.files.length === 0) || gives.some(([name]) => !(name in givenBytes)) });
   start.onclick = async () => {
     const chosen = { ...game, command: command.value.trim() };
     await store.put(keyOf.setupGame(o.root, setup.name), chosen);
@@ -765,14 +768,15 @@ async function renderSetup(): Promise<void> {
       return fail(`It can't be set up: ${(e as Error).message}.`);
     }
     // The root: the one that the setup's rules choose for the given file, or the one open; with the parameters chosen.
-    const chosenRoot = setup.rootBy.length > 0 && givenBytes ? chooseRoot(setup, givenBytes) : o.root;
+    const [ruled] = setup.rootBy.length > 0 ? gives.map(([name]) => ({ file: chosen.gives![name].file, bytes: givenBytes[name] })) : [];
+    const chosenRoot = ruled ? chooseRoot(setup, ruled.bytes) : o.root;
     const values = Object.fromEntries(parameters.map((x) => [x.k, Number(x.sel.value)]));
     const root = chosenRoot === null ? null : rootWith(setup, chosenRoot, values);
-    if (root === null) return fail(`It can't be set up: no kind of ${setup.name.replace(/^An? /, '')} this setup knows has a file like ${chosen.given?.file ?? 'this one'} (${givenBytes!.length} bytes).`);
+    if (root === null) return fail(`It can't be set up: no kind of ${setup.name.replace(/^An? /, '')} this setup knows has a file like ${ruled.file} (${ruled.bytes.length} bytes).`);
     if (root !== o.root) await store.put(keyOf.setupGame(root, setup.name), chosen);
     for (const [name, bytes] of Object.entries(made)) {
       const st = setup.storages[name];
-      const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : st.given !== null ? chosen.given!.file : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
+      const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : st.given !== null ? chosen.gives![name].file : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
       const written = [...Object.keys(st.write), ...Object.keys(st.writeServed)];
       await store.put(keyOf.media(root, name), { file: written.length > 0 ? `${label} with ${written.join(', ')}` : label, bytes });
     }

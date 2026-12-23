@@ -1,0 +1,249 @@
+// NEC's uPD7725 signal processor, which Nintendo's DSP-1 to DSP-4 on Super Nintendo cartridges are, each with a program
+// of its own inside: 2048 instructions of 24 bits, a table of 1024 words of 16 bits, 256 words of RAM, two accumulators
+// with their flags, and a multiplier.
+//
+// Derived from ares's uPD7725 (ares/component/processor/upd96050 and ares/sfc/coprocessor/necdsp, ISC, revision
+// 99a40a48677075c4b6b120ef69c656fe48fbed98); see about.json derivedFrom. Evidence: the runs of checks/snes-ares.ts with
+// a cartridge that has the chip, compared with ares's.
+//
+// Clock. The chip does one instruction in a tick with `step` 1, after the console's access.
+//
+// Instructions, by bits 23..22:
+// - 0 OP: bits 7..4 put a source on the bus; bits 19..16 do an operation on accumulator A or B (bit 15) with the
+//   operand that bits 21..20 choose (the RAM's word, the bus, M or N); bits 3..0 store the bus; bits 14..13 count DP's
+//   low half, bits 12..9 change its high half, bit 8 counts RP down. The source, the operand and the RAM's address are
+//   those before the instruction.
+// - 1 RT: the same, then the return from a subroutine.
+// - 2 JP: a jump or call to bits 12..2 on the condition in bits 21..13.
+// - 3 LD: bits 21..6 to the register that bits 3..0 choose.
+// M and N are the product of K and L: its sign and 15 high bits, and its 15 low bits with a 0 below them.
+//
+// The console's port. The console asks for an access by setting `ask` (1 read, 2 write) with `ask_status` (1 the high
+// half of SR, 0 DR) and `ask_data`; the chip makes the access before the tick's instruction, puts a read's byte in
+// `answer`, and sets `ask` to 0. DR takes two accesses, low byte first, or one with SR's DRC = 1; the last of them sets
+// RQM to 0, and the chip's own use of DR sets it to 1. Writes of SR do nothing.
+//
+// Not described, as in ares: the serial port (its two acknowledge flags read as 0), interrupts and DMA.
+
+component upd7725 {
+  // State that the console gives: the program and the table inside the chip, and the port.
+  mem program: u24[2048];
+  mem table: u16[1024];
+  reg ask: u2;
+  reg ask_status: u1;
+  reg ask_data: u8;
+  reg answer: u8;
+
+  in step: u1;
+
+  mem ram: u16[256];
+  mem stack: u11[16];
+  reg pc: u11;
+  reg sp: u4;
+  reg rp: u10;              // the table's pointer
+  reg dp: u8;               // the RAM's pointer
+  reg k: u16;
+  reg l: u16;
+  mem acc: u16[2];          // A and B
+  mem ov0: u1[2];           // their flags: an overflow of the last operation, and of an odd number of operations
+  mem ov1: u1[2];
+  mem zero: u1[2];
+  mem carry: u1[2];
+  mem s0: u1[2];            // the sign, and the sign that the first overflow should have left
+  mem s1: u1[2];
+  reg tr: u16;
+  reg trb: u16;
+  reg dr: u16;
+  reg so: u16;
+
+  // SR.
+  reg rqm: u1;              // the console may use DR
+  reg usf: u2;
+  reg drs: u1;              // DR is half read or written
+  reg dma: u1;
+  reg drc: u1;              // DR is 8 bits
+  reg soc: u1;
+  reg sic: u1;
+  reg ei: u1;
+  reg ports: u2;            // P1 and P0
+
+  fn status() -> u16 { return cat(rqm, usf, drs & ~drc, dma, drc, soc, sic, ei, 5'd0, ports); }
+  fn product() -> u32 { return sext(k, 32) * sext(l, 32); }
+
+  // What an instruction's source puts on the bus.
+  fn source(from: u4) -> u16 {
+    match from {
+      0 => { return trb; }
+      1 => { return acc[0]; }
+      2 => { return acc[1]; }
+      3 => { return tr; }
+      4 => { return zext(dp, 16); }
+      5 => { return zext(rp, 16); }
+      6 => { return table[rp]; }
+      7 => { return s1[0] == 1 ? 16'h7FFF : 16'h8000; }
+      8 | 9 => { return dr; }
+      10 => { return status(); }
+      11 | 12 => { return 0; }
+      13 => { return k; }
+      14 => { return l; }
+      _ => { return ram[dp]; }
+    }
+  }
+
+  // Stores `v` in the register that `to` chooses.
+  proc store(to: u4, v: u16) {
+    match to {
+      1 => { acc[0] = v; }
+      2 => { acc[1] = v; }
+      3 => { tr = v; }
+      4 => { dp = v[7:0]; }
+      5 => { rp = v[9:0]; }
+      6 => { dr = v; rqm = 1; }
+      7 => {
+        drs = drs & ~drc;
+        usf = v[14:13];
+        dma = v[11];
+        drc = v[10];
+        soc = v[9];
+        sic = v[8];
+        ei = v[7];
+        ports = v[1:0];
+      }
+      8 | 9 => { so = v; }
+      10 => { k = v; }
+      11 => { k = v; l = table[rp]; }
+      12 => { l = v; k = ram[dp | 0x40]; }
+      13 => { l = v; }
+      14 => { trb = v; }
+      15 => { ram[dp] = v; }
+      _ => {}
+    }
+  }
+
+  // Operation `op` on accumulator `n` with operand `p`.
+  proc operate(op: u4, n: u1, p: u16) {
+    let q: u16 = acc[n];
+    let c: u1 = carry[~n];
+    let one: u16 = op[3] == 1 ? 16'd1 : p;    // DEC's and INC's operand
+    var r: u16 = 0;
+    match op {
+      1 => { r = q | p; }
+      2 => { r = q & p; }
+      3 => { r = q ^ p; }
+      4 | 8 => { r = q - one; }
+      5 | 9 => { r = q + one; }
+      6 => { r = q - p - zext(c, 16); }
+      7 => { r = q + p + zext(c, 16); }
+      10 => { r = ~q; }
+      11 => { r = cat(q[15], q[15:1]); }
+      12 => { r = cat(q[14:0], c); }
+      13 => { r = cat(q[13:0], 2'b11); }
+      14 => { r = cat(q[11:0], 4'hF); }
+      _ => { r = cat(q[7:0], q[15:8]); }
+    }
+    let sign: u1 = r[15];
+    let first: u1 = ov1[n] == 0 ? sign : s1[n];
+    if op >= 4 && op <= 9 {
+      let over: u16 = (q ^ r) & (one ^ (op[0] == 1 ? r : q));
+      ov0[n] = over[15];
+      ov1[n] = (over[15] & ov1[n]) == 1 ? (sign == first ? 1'd1 : 1'd0) : over[15] | ov1[n];
+      carry[n] = q[15] ^ one[15] ^ sign ^ over[15];
+    } else {
+      ov0[n] = 0;
+      ov1[n] = 0;
+      carry[n] = op == 11 ? q[0] : (op == 12 ? q[15] : 1'd0);
+    }
+    zero[n] = r == 0 ? 1'd1 : 1'd0;
+    s0[n] = sign;
+    s1[n] = first;
+    acc[n] = r;
+  }
+
+  proc transfer(w: u24) {
+    let bus: u16 = source(w[7:4]);
+    let m: u32 = product();
+    var p: u16 = 0;
+    match w[21:20] {
+      0 => { p = ram[dp]; }
+      1 => { p = bus; }
+      2 => { p = m[30:15]; }
+      _ => { p = cat(m[14:0], 1'd0); }
+    }
+    if w[7:4] == 8 { rqm = 1; }
+    if w[19:16] != 0 { operate(w[19:16], w[15], p); }
+    store(w[3:0], bus);
+    if w[3:0] != 4 {
+      var low: u4 = dp[3:0];
+      match w[14:13] {
+        1 => { low = low + 1; }
+        2 => { low = low - 1; }
+        3 => { low = 0; }
+        _ => {}
+      }
+      dp = cat(dp[7:4] ^ w[12:9], low);
+    }
+    if w[3:0] != 5 && w[8] == 1 { rp = rp - 1; }
+  }
+
+  // Whether a jump's condition holds. The conditions on a flag have the flag in bits 5..2, and in bit 1 the value that
+  // it must have.
+  fn holds(c: u9) -> u1 {
+    let n: u1 = c[2];
+    match c {
+      0x080 | 0x084 | 0x082 | 0x086 => { return carry[n] == c[1] ? 1'd1 : 1'd0; }
+      0x088 | 0x08C | 0x08A | 0x08E => { return zero[n] == c[1] ? 1'd1 : 1'd0; }
+      0x090 | 0x094 | 0x092 | 0x096 => { return ov0[n] == c[1] ? 1'd1 : 1'd0; }
+      0x098 | 0x09C | 0x09A | 0x09E => { return ov1[n] == c[1] ? 1'd1 : 1'd0; }
+      0x0A0 | 0x0A4 | 0x0A2 | 0x0A6 => { return s0[n] == c[1] ? 1'd1 : 1'd0; }
+      0x0A8 | 0x0AC | 0x0AA | 0x0AE => { return s1[n] == c[1] ? 1'd1 : 1'd0; }
+      0x0B0 => { return dp[3:0] == 0 ? 1'd1 : 1'd0; }
+      0x0B1 => { return dp[3:0] != 0 ? 1'd1 : 1'd0; }
+      0x0B2 => { return dp[3:0] == 15 ? 1'd1 : 1'd0; }
+      0x0B3 => { return dp[3:0] != 15 ? 1'd1 : 1'd0; }
+      0x0B4 | 0x0B8 => { return 1; }           // no serial acknowledge
+      0x0BC | 0x0BE => { return rqm == c[1] ? 1'd1 : 1'd0; }
+      0x100 | 0x101 | 0x140 | 0x141 => { return 1; }
+      _ => { return 0; }
+    }
+  }
+
+  tick {
+    if ask != 0 {
+      if ask == 1 {
+        answer = ask_status == 1 ? status()[15:8] : (drc == 0 && drs == 1 ? dr[15:8] : dr[7:0]);
+      } else if ask_status == 0 {
+        if drc == 0 && drs == 1 { dr = cat(ask_data, dr[7:0]); } else { dr = cat(dr[15:8], ask_data); }
+      }
+      if ask_status == 0 {
+        if drc == 1 || drs == 1 { rqm = 0; }
+        if drc == 0 { drs = ~drs; }
+      }
+      ask = 0;
+    }
+    if step == 1 {
+      let w: u24 = program[pc];
+      pc = pc + 1;
+      match w[23:22] {
+        2 => {
+          if w[21:13] == 0 {
+            pc = so[10:0];
+          } else if holds(w[21:13]) == 1 {
+            if w[21:14] == 0xA0 {
+              stack[sp] = pc;
+              sp = sp + 1;
+            }
+            pc = w[12:2];
+          }
+        }
+        3 => { store(w[3:0], w[21:6]); }
+        _ => {
+          transfer(w);
+          if w[22] == 1 {
+            sp = sp - 1;
+            pc = stack[sp];
+          }
+        }
+      }
+    }
+  }
+}

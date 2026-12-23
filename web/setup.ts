@@ -45,8 +45,8 @@
 //             media storage it fills, by name, exactly one of
 //               file    a file's id: its content; with `entry`, the content of that entry of the file, a zip archive
 //               given   what the person gives, in plain words (such as "the cartridge's ROM file"): any file they
-//                       choose, its content; the page keeps it in the browser by its SHA-256. A setup has at most one
-//                       storage with `given`. With `into` ({"made": a made medium's id, "at": an offset, "length_at":
+//                       choose, its content; the page keeps it in the browser by its SHA-256. A setup with `root_by`
+//                       has one storage with `given`; any other, as many as it needs. With `into` ({"made": a made medium's id, "at": an offset, "length_at":
 //                       an offset, "length_bytes": a count}), the content is the made medium's first `at` bytes
 //                       (zeros where it has fewer) followed by the given file, with the file's length in bytes written
 //                       over them at `length_at`, as a number of `length_bytes` bytes, least significant byte first
@@ -321,7 +321,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     if (!folders && Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{folder}')))) fail(`setup ${i}: a text it writes holds {folder}, and no storage takes a folder`);
     for (const [name, st] of Object.entries(storages)) if (st.with !== null && storages[st.with].with !== null) fail(`setup ${i}: storage ${name} is made with ${st.with}, which is itself made with another`);
     const givens = Object.values(storages).filter((st) => st.given !== null).length;
-    if (givens > 1) fail(`setup ${i}: more than one storage is given`);
+    if (x.root_by !== undefined && givens > 1) fail(`setup ${i}: root_by, and more than one storage is given`);
     const count = (v: unknown, what: string): number => (Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : fail(`${what} is not a whole number`));
     const rootBy = (x.root_by === undefined ? [] : Array.isArray(x.root_by) ? x.root_by : fail(`setup ${i}: root_by is not a list`)).map((r: unknown, k: number): RootRule => {
       const at = `setup ${i}: root_by ${k}`;
@@ -453,10 +453,10 @@ export function zipFolder(name: string, entries: { name: string; bytes: Uint8Arr
 
 // The content of each storage of a setup. supplied(id): the bytes of a file of setups.json, as the person supplied
 // it, or null when they have not; served(id): the bytes of a served medium, as UGM serves it; sizes: each storage's
-// size in bytes (HostInfo.media); given: the file the person gave for the storage with `given`, or null. The storages that the setup does not make this time (a folder's storage that the
+// size in bytes (HostInfo.media); given: the files the person gave for the storages with `given`, by storage. The storages that the setup does not make this time (a folder's storage that the
 // folder does not go to, and the storages made with it) are absent. Throws, naming what is missing or does not fit,
 // when the content cannot be made.
-export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given: Uint8Array | null = null): Promise<Record<string, Uint8Array>> {
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given: Record<string, Uint8Array> = {}): Promise<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
   const enc = new TextEncoder();
   for (const name of Object.keys(setup.storages)) if (sizes[name] === undefined) throw new Error(`the machine has no storage "${name}"`);
@@ -500,8 +500,9 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
         bytes = e.bytes;
       }
     } else if (src.given !== null) {
-      if (!given) throw new Error(`${src.given} is not given`);
-      bytes = src.into === null ? given : placeGiven(Uint8Array.from(atob(setups.made[src.into.made].base64), (ch) => ch.charCodeAt(0)), given, src.into);
+      const file = given[name];
+      if (!file) throw new Error(`${src.given} is not given`);
+      bytes = src.into === null ? file : placeGiven(Uint8Array.from(atob(setups.made[src.into.made].base64), (ch) => ch.charCodeAt(0)), file, src.into);
     } else if (src.served !== null) {
       bytes = await servedMedium(src.served);
     } else if (src.made !== null) {

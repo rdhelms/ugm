@@ -672,8 +672,12 @@ function notFound(input: SiteInput, policy: string): string {
 
 // ----- the feed --------------------------------------------------------------------------------------------------
 
-// The Atom feed: an entry for each article, and one for each change of a claim's result that the history holds
-// (a point at a shallow checkout's boundary is no change, so it has no entry).
+// The most entries that the feed holds, so that its size does not grow with the history: the articles page and the
+// claims pages hold the rest.
+export const FEED_ENTRIES = 100;
+
+// The Atom feed: the latest of an entry for each article and one for each change of a claim's result that the history
+// holds (a point at a shallow checkout's boundary is no change, so it has no entry).
 export function feed(input: SiteInput): string {
   const host = new URL(ORIGIN).host;
   type Entry = { id: string; updated: string; title: string; link: string; summary: string };
@@ -707,13 +711,13 @@ export function feed(input: SiteInput): string {
   return `<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
 <title>Universal Game Machine</title>
-<subtitle>Articles, and every change of a claim’s result.</subtitle>
+<subtitle>The latest articles and changes of a claim’s result.</subtitle>
 <id>${ORIGIN}/</id>
 <link rel="self" type="application/atom+xml" href="${ORIGIN}/feed.xml"/>
 <link rel="alternate" type="text/html" href="${ORIGIN}/"/>
 <updated>${updated}</updated>
 <author><name>UGM</name><uri>${REPOSITORY}</uri></author>
-${entries.map((e) => `<entry>
+${entries.slice(0, FEED_ENTRIES).map((e) => `<entry>
 <id>${e.id}</id>
 <title>${e.title}</title>
 <link rel="alternate" type="text/html" href="${e.link}"/>

@@ -327,7 +327,7 @@ test('the 2600\'s setup takes a cartridge the person gives, and chooses its bank
   ];
   for (const [want, cart] of carts) assert.equal(chooseRoot(setup, cart), want, `a cartridge of ${cart.length} bytes`);
   assert.equal(chooseRoot(setup, new Uint8Array(3000)), null, 'no scheme has 3000 bytes');
-  const made = await makeStorages(setups, setup, () => null, async () => new Uint8Array(0), null, '', { cartridge: 32768 }, carts[2][1]);
+  const made = await makeStorages(setups, setup, () => null, async () => new Uint8Array(0), null, '', { cartridge: 32768 }, { cartridge: carts[2][1] });
   assert.deepEqual(made.cartridge, carts[2][1]);
 });
 
