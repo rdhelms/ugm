@@ -41,6 +41,10 @@
 //     RAM, the RAM in banks 70-7D: at every address when the ROM has at most 2 MiB, else at 0000-7FFF.
 //   - HiROM, 64 KiB of ROM a bank: the ROM at 8000-FFFF of banks 00-3F and at every address of banks 40-7D; the RAM at
 //     6000-7FFF of banks 20-3F, 8 KiB a bank.
+//   - Super FX (machines/gsu, on the cartridge): the ROM as LoROM in banks 00-3F and as HiROM in banks 40-5F; the RAM
+//     in banks 70-71, and its first 8 KiB at 6000-7FFF of banks 00-3F; the chip's port at 3000-34FF of banks 00-3F.
+//     While the chip runs and holds the ROM, the ROM reads as interrupt vectors into the work RAM; while it holds the
+//     RAM, the RAM reads as the last value on the data bus.
 //   - ExLoROM and ExHiROM, for more than 4 MiB: as LoROM and HiROM, but banks 80-FF have the ROM's first 4 MiB and
 //     banks 00-7D the rest.
 // - Anything else reads as the last value on the data bus (the 5A22's MDR) and is not written. Reads of 4000-43FF do
@@ -56,7 +60,7 @@
 // cycle's place); WRAM, VRAM and the registers start at 0 (ares: random values); a header whose RAM size is FF, as an
 // unwritten one's, means a cartridge without RAM (ares: 128 KiB).
 //
-// Not described: coprocessors (SA-1, Super FX, DSP-n and others); PAL; the expansion port; other
+// Not described: other coprocessors (SA-1, DSP-n and others); PAL; the expansion port; other
 // controllers; the controllers' second data lines (multitap).
 component snes {
   // The controllers' buttons, 1 held: bits 0..11 up, down, left, right, B, A, Y, X, L, R, Select, Start.
@@ -153,6 +157,21 @@ component snes_board {
   reg has_ram: u1;
   mem map_kind: u2[2048];   // for each 8 KiB of the 24-bit address: what the cartridge has there
   mem map_page: u10[2048];  // and which 8 KiB of it
+
+  // The cartridge's processor, if it has one: its port (machines/gsu, "The console's port") and its clock.
+  reg chip: u2;
+  reg ask: u2;
+  reg ask_addr: u24;
+  reg ask_data: u8;
+  reg answer: u8;
+  reg answered: u1;         // a read of the port was asked in the tick before, for dest `ask_dest`
+  reg ask_dest: u1;
+  reg rom_mask: u23;        // the ROM's length in bytes, rounded up to a power of two, less 1
+  reg gsu_part: u25;        // the part of a cycle of the Super FX's clock that has passed, in 1/21477273
+  wire gsu_on: u1;
+  wire gsu_clocks: u2;
+  inst superfx: gsu(rom = rom, ram = cart_ram, rom_start = rom_start, rom_mask = rom_mask, ram_mask = ram_mask,
+    ask = ask, ask_addr = ask_addr, ask_data = ask_data, answer = answer) clock gsu_on;
 
   wire cpu_step: u1;
   wire sclock: u1;
@@ -298,6 +317,11 @@ component snes_board {
   const EXLOROM: u3 = 3;
   const HIROM: u3 = 4;
   const EXHIROM: u3 = 5;
+  const SUPER_FX: u3 = 6;
+
+  // The cartridge's processor.
+  const NO_CHIP: u2 = 0;
+  const GSU: u2 = 1;
 
   // The ROM's byte at an offset, and its 16-bit words.
   fn rom_byte(offset: u23) -> u8 { return rom[zext(offset, 24) + zext(rom_start, 24)]; }
@@ -384,6 +408,14 @@ component snes_board {
         }
         if six == 1 && low >= 0x20 && has_ram == 1 { return cat(RAM, 3'd0, bank); }
       }
+      SUPER_FX => {
+        if low < 0x40 {
+          if upper == 1 { return cat(ROM, mirror(lo_page, rom_pages)); }
+          if six == 1 { return cat(RAM, 11'd0); }
+        }
+        if low >= 0x40 && low < 0x60 { return cat(ROM, mirror(p, rom_pages)); }
+        if low[6:1] == 0x38 { return cat(RAM, p); }
+      }
       _ => {}
     }
     return 0;
@@ -393,6 +425,17 @@ component snes_board {
   // The place in the cartridge's file of the ROM's byte at address a, and the place in its RAM of the RAM's.
   fn rom_place(a: u24) -> u24 { return zext(cat(map_page[a[23:13]], a[12:0]), 24) + zext(rom_start, 24); }
   fn ram_place(a: u24) -> u18 { return cat(map_page[a[23:13]][4:0], a[12:0]) & ram_mask; }
+
+  // What the console reads of the ROM while the Super FX holds it: interrupt vectors that lead to the work RAM.
+  fn gsu_vector(a: u4) -> u8 {
+    if a[0] == 1 { return 1; }
+    match a { 4 => { return 0x04; } 10 => { return 0x08; } 14 => { return 0x0C; } _ => { return 0; } }
+  }
+
+  // Whether address a is in the port of the cartridge's processor.
+  fn port_hit(a: u24) -> u1 {
+    return chip == GSU && a[22] == 0 && a[15:0] >= 0x3000 && a[15:0] < 0x3500 ? 1'd1 : 1'd0;
+  }
 
   // The cycles of a bus cycle at address a.
   fn wait(a: u24) -> u5 {
@@ -459,8 +502,8 @@ component snes_board {
     if bank[7:1] == 0x3F { return wram[a[16:0]]; }
     if bank[6] == 1 || low >= 0x6000 {
       match kind_at(a) {
-        ROM => { return rom[rom_place(a)]; }
-        RAM => { return cart_ram[ram_place(a)]; }
+        ROM => { return superfx.has_rom == 1 ? gsu_vector(a[3:0]) : rom[rom_place(a)]; }
+        RAM => { return superfx.has_ram == 1 ? mdr : cart_ram[ram_place(a)]; }
         _ => { return mdr; }
       }
     }
@@ -540,6 +583,9 @@ component snes_board {
     // The sound unit's clock.
     sclock = sacc + 281952 >= 2953125 ? 1'd1 : 1'd0;
     sample = sclock & sound.strobe;
+    gsu_on = chip == GSU || reset_ticks < RESET ? 1'd1 : 1'd0;
+    gsu_clocks = gsu_part <= 74546 ? 2'd1 : 2'd2;
+    superfx.clocks = gsu_clocks;
     sound.port = 0;
     sound.port_wr = 0;
     sound.port_din = 0;
@@ -547,7 +593,7 @@ component snes_board {
     // While reset holds, it is clocked each tick (it holds; its reset sequence starts at its first cycle after).
     cpu_step = reset_ticks < RESET || (final == 1 && left == 1 && in_ref == 0) ? 1'd1 : 1'd0;
     cpu.clock_enable = 1;
-    cpu.din = pb_rd == 1 && pb_dest == 0 ? ppu.dout : rdata;
+    cpu.din = pb_rd == 1 && pb_dest == 0 ? ppu.dout : (answered == 1 && ask_dest == 0 ? answer : rdata);
     cpu.res = reset_ticks < RESET ? 1'd1 : 1'd0;
     cpu.nmi = nmi_transition == 1 || (ppu.h[1] == 1 && nmi_hold == 1 && nmi_en == 1) ? 1'd1 : 1'd0;
     cpu.irq = irq_snap;
@@ -576,15 +622,26 @@ component snes_board {
     if ex_lo > 32 && ex_lo + 4 > best { best = ex_lo + 4; at = 0x407FB0; found = EXLOROM; }
     let ex_hi: u8 = header_score(0x40FFB0);
     if ex_hi > 32 && ex_hi + 4 > best { best = ex_hi + 4; at = 0x40FFB0; found = EXHIROM; }
-    // FF is a header left unwritten.
+    // The cartridge's processor: the type's low half is 3 or more, and its high half says which.
+    let type: u8 = rom_byte(at + 0x26);
+    if type[3:0] >= 3 && type[7:4] == 1 { chip = GSU; found = SUPER_FX; }
+    // The RAM is 1 KiB << log2, or absent at 0. FF is a header left unwritten. The Super FX's RAM is in the extended
+    // header that a maker's code of 33 announces, or it is 32 KiB.
     let size: u8 = rom_byte(at + 0x28);
-    if size != 0 && size != 0xFF {
-      let log2: u3 = (size - 1)[2:0];      // the RAM is 2 KiB << log2
+    var log2: u4 = 0;
+    if size != 0 && size != 0xFF { log2 = zext((size - 1)[2:0], 4) + 1; }
+    if log2 == 0 && rom_byte(at + 0x2A) == 0x33 { log2 = zext(rom_byte(at + 0x0D)[2:0], 4); }
+    if log2 == 0 && chip == GSU { log2 = 5; }
+    if log2 != 0 {
       has_ram = 1;
-      ram_mask = ((19'd2048 << log2) - 1)[17:0];
+      ram_mask = ((19'd1024 << log2) - 1)[17:0];
       if found == LOROM { found = rom_pages > 256 ? LOROM_BIG_RAM : LOROM_RAM; }
     }
     board = found;
+    // The ROM's length rounded up to a power of two, less 1.
+    var pages: u10 = (rom_pages - 1)[9:0];
+    for k: u4 in 0..10 { pages = pages | (pages >> 1); }
+    rom_mask = cat(pages, 13'h1FFF);
   }
 
   // Power-on, while reset holds the processor: the file's parts, the board, then the map, 32 pages a tick.
@@ -734,6 +791,13 @@ component snes_board {
       pb_v = ppu.v;
       return;
     }
+    if port_hit(a) == 1 {
+      ask = 1;
+      ask_addr = a;
+      ask_dest = dest;
+      answered = 1;
+      return;
+    }
     let d: u8 = read_bus(a);
     if dest == 0 {
       rdata = d;
@@ -753,6 +817,12 @@ component snes_board {
       pb_wr = 1;
       pb_addr = a[5:0];
       pb_din = d;
+      return;
+    }
+    if port_hit(a) == 1 {
+      ask = 2;
+      ask_addr = a;
+      ask_data = d;
       return;
     }
     if bank[7:1] == 0x3F { wram[a[16:0]] = d; return; }
@@ -949,11 +1019,17 @@ component snes_board {
           }
           if irq_snap == 1 { irq_transition = irq_after; }
         }
-        irq_snap = irq_transition;
+        irq_snap = irq_transition | superfx.irq;
         irq_after = 0;
         if cpu.vda == 0 && cpu.vpa == 0 {
-          c_kind = 0;
-          clock_count = 6;
+          // With an interrupt about to be taken, the last cycle of an instruction of two cycles reads the bus.
+          if cpu.implied_idle == 1 && (nmi_transition == 1 || (irq_snap == 1 && cpu.i_flag == 0)) {
+            c_kind = 1;
+            clock_count = wait(a);
+          } else {
+            c_kind = 0;
+            clock_count = 6;
+          }
         } else {
           c_kind = cpu.rw == 1 ? 2'd1 : 2'd2;
           clock_count = wait(a);
@@ -1270,12 +1346,21 @@ component snes_board {
       if pb_dest == 0 { rdata = ppu.dout; } else { x_data = ppu.dout; }
       mdr = ppu.dout;
     }
+    if answered == 1 {
+      if ask_dest == 0 { rdata = answer; } else { x_data = answer; }
+      mdr = answer;
+      answered = 0;
+    }
     pb_rd = 0;
     pb_wr = 0;
     pb_latch = 0;
 
     // The sound unit's clock.
     sacc = sclock == 1 ? sacc + 281952 - 2953125 : sacc + 281952;
+
+    // The Super FX's clock: 21 440 000 cycles in 21 477 273 of the master clock (its frequency in whole Hz, as ares
+    // counts it), of which a tick has 2.
+    if gsu_on == 1 { gsu_part = gsu_clocks == 2 ? gsu_part - 74546 : gsu_part + 21402727; }
 
     // The 5A22's events of each 2 cycles, at the counters as they now stand.
     if ppu.h == 0 {

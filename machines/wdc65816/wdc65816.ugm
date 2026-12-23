@@ -23,10 +23,12 @@
 //
 // Interrupts (not judged by the corpus, which runs one instruction at a time): `nmi` is the /NMI pin low; a change
 // from 0 to 1 requests a non-maskable interrupt. `irq` is the /IRQ pin low; an interrupt is requested while it is 1
-// and I == 0. The processor polls the requests in the last cycle of each instruction; when one is pending, the next
-// opcode fetch is discarded (PC is not advanced) and the interrupt's sequence runs in place of the instruction. `res`
-// is the /RES pin low: while it is 1 the processor holds; when it returns to 0 the reset sequence runs. WAI stops the
-// processor until `irq` or `nmi` is 1 or a reset; with I == 1, an irq ends WAI without its interrupt sequence.
+// and I == 0. The processor polls the requests in the last cycle of each instruction, with I as it stood before that
+// cycle (so that an interrupt that CLI, REP or PLP lets in comes after the next instruction); when one is pending, the
+// next opcode fetch is discarded (PC is not advanced) and the interrupt's sequence runs in place of the instruction.
+// `res` is the /RES pin low: while it is 1 the processor holds; when it returns to 0 the reset sequence runs. WAI stops the
+// processor in its second cycle, which repeats until `irq` or `nmi` is 1 in it, or until a reset; one more cycle ends
+// it. With I == 1, an irq ends WAI without its interrupt sequence.
 
 component wdc65816 {
   // Addressing sequences.
@@ -233,6 +235,10 @@ component wdc65816 {
   out mx_m: u1;      // the MX pin while PHI2 is high: the M flag (1: 8-bit accumulator and memory)
   out mx_x: u1;      // the MX pin while PHI2 is low: the X flag (1: 8-bit index registers)
 
+  // Not pins: for the 5A22, whose own bus depends on them.
+  out i_flag: u1;       // I
+  out implied_idle: u1; // the cycle is the internal one of an implied or accumulator instruction of two cycles
+
   // 1: this tick is one bus cycle of the processor. 0: the processor holds every register, so that a machine whose
   // tick is shorter than a bus cycle runs the processor at a fraction of its tick rate.
   in clock_enable: u1;
@@ -275,6 +281,8 @@ component wdc65816 {
   // Interrupts.
   reg nmi_seen: u1;    // nmi as sampled in the previous cycle
   reg nmi_pending: u1; // nmi changed from 0 to 1, and no interrupt sequence has yet taken it
+  reg masked: u1;      // I as it stood before the current cycle
+  reg in_implied: u1;  // the current cycle is the internal one of an implied instruction of two cycles
   reg take: u1;        // the next opcode fetch begins an interrupt sequence instead of an instruction
   reg forced: u1;      // the BRK sequence being run was forced by an interrupt or a reset, not read as an opcode
   reg resetting: u1;   // the BRK sequence being run is a reset: its stack cycles read instead of writing
@@ -291,6 +299,8 @@ component wdc65816 {
     emulation = e;
     mx_m = p[5];
     mx_x = p[4];
+    i_flag = p[2];
+    implied_idle = in_implied;
   }
 
   // ----- widths and flags -----
@@ -438,7 +448,7 @@ component wdc65816 {
       s[15:8] = 0x01;
     }
     // The requests polled in an instruction's last cycle decide whether an interrupt sequence follows.
-    take = nmi_pending | (irq & !p[2]);
+    take = nmi_pending | (irq & !masked);
   }
 
   // ----- operations -----
@@ -976,10 +986,11 @@ component wdc65816 {
               read_data(stack());
             } else {
               set_p(bank);
+              masked = p[2]; // P came off the stack before this cycle
               fetch();
             }
           }
-          _ => { pbr = din; set_p(bank); fetch(); }
+          _ => { pbr = din; set_p(bank); masked = p[2]; fetch(); }
         }
       }
       BRK => {
@@ -1087,13 +1098,11 @@ component wdc65816 {
           _ => { a = cat(a[7:0], a[15:8]); nz(a, 0); fetch(); }
         }
       }
-      WAI | STP => {
+      WAI => { fetch(); }
+      STP => {
         match t {
           1 => { internal(prog(pc)); }
-          _ => {
-            if MODE[ir] == WAI { waiting = 1; } else { halted = 1; }
-            fetch();
-          }
+          _ => { halted = 1; fetch(); }
         }
       }
       _ => { pc = pc + 1; fetch(); } // WDM: its operand byte is read as an internal cycle
@@ -1125,13 +1134,17 @@ component wdc65816 {
     ir = op_byte;
     t = 0;
     match MODE[ir] {
-      IMP | XBA | WAI | STP | PSH | PUL | RTS | RTL | RTI | WDM => { internal(prog(pc)); }
+      WAI => { waiting = 1; internal(prog(pc)); }
+      IMP => { in_implied = 1; internal(prog(pc)); }
+      XBA | STP | PSH | PUL | RTS | RTL | RTI | WDM => { internal(prog(pc)); }
       _ => { read_program(); }
     }
   }
 
   // One bus cycle.
   proc cycle() {
+    masked = p[2];
+    in_implied = 0;
     if res == 1 {
       // Held in reset; when res returns to 0 the next cycle begins the reset sequence.
       e = 1;
@@ -1165,7 +1178,8 @@ component wdc65816 {
         return;
       }
       waiting = 0;
-      take = nmi_pending | !p[2];
+      internal(prog(pc));
+      return;
     }
     if t == 0 && phase == 0 {
       if take == 1 {
