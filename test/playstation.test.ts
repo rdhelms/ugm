@@ -1,5 +1,5 @@
 // Checks of the PlayStation (machines/playstation) through its setups (machines/playstation/setups.json): UGM's test
-// card (checks/playstation-test-card.ts), and the disc that Play makes for a given program. They check this
+// card (checks/playstation-test-card.ts), and a given program, which Play puts on a disc. They check this
 // description's own behaviour; no claim rests on them.
 
 import { test } from './part.ts';
@@ -8,10 +8,11 @@ import { join } from 'node:path';
 import { Session, sha256 } from '../src/index.ts';
 import { wasm } from '../src/wasm.ts';
 import { machineDesign, root as repo } from './load.ts';
-import { setupsOf } from '../web/build.ts';
+import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { makeStorages } from '../web/setup.ts';
 import { testCard } from '../checks/playstation-test-card.ts';
 import { discOf, psxExe } from '../checks/playstation-ps1-tests.ts';
+import { assembleR3000 } from './asmr3000.ts';
 
 const FRAME = 70765; // ticks
 
@@ -37,12 +38,23 @@ test('the PlayStation\'s test card draws cubes that turn, plays a tune, and turn
   assert.notEqual(held.pictures.at(-1), alone.pictures.at(-1));
 });
 
-test('the disc of the PlayStation\'s setup "A program" is the one that UGM\'s checks run programs from', async () => {
+test('the PlayStation\'s setup "A program" starts the given program with the OpenBIOS that UGM serves, from the disc that UGM\'s checks make', async () => {
   const setups = setupsOf(join(repo, 'machines/playstation'))!;
   const setup = setups.setups.find((s) => s.name === 'A program')!;
-  const exe = psxExe(new Uint8Array(4096).map((_, i) => i), 0x80010000);
+  const { bytes } = assembleR3000(`
+        li t0, 0x80020000
+        li t1, 0x55474d
+        sw t1, 0(t0)
+stay:   j stay
+        nop`, 0x80010000);
+  const exe = psxExe(bytes, 0x80010000);
+  await servedBytes(setups);
   const s = new Session(machineDesign('playstation', 'playstation'), wasm);
   const media = Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes]));
-  const made = await makeStorages(setups, { ...setup, storages: { disc: setup.storages.disc } }, () => null, async () => new Uint8Array(0), null, '', media, { disc: exe });
+  const made = await makeStorages(setups, setup, () => null, async (id) => servedMedium(setups, id), null, '', media, { disc: exe });
   assert.deepEqual(made.disc, discOf(exe));
+  for (const [name, content] of Object.entries(made)) s.load(name, content);
+  const written = () => Number(s.machine.memValue(s.machine.memSlot('board.ram'), 0x20000 / 4));
+  for (let i = 0; i < 40 && written() !== 0x55474d; i++) s.run(15 * FRAME);
+  assert.equal(written(), 0x55474d);
 });

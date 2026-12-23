@@ -34,10 +34,13 @@ export const TESTS = {
   url: 'https://github.com/JaCzekanski/ps1-tests/releases/download/build-158/tests.zip',
   sha256: '5de0e82854c1a511697a7ade381c2d778ec4b2fff4a7d7ac79e8098c35eb859b',
 };
+// OpenBIOS as machines/playstation/setups.json serves it: a file of its publisher's build, or, when the publisher
+// gives that build no longer, UGM's site's copy of the file.
 export const OPENBIOS = {
   url: 'https://distrib.app/storage/assets/907/2ef/d9d/af7bf65927b449b00addf4142dd311c1721a59a6ac1dafd59b96db8/pcsx-redux-nightly-35449.20261223.19-x64.zip',
-  sha256: 'cdd47f8e4b13744fec49fc0021e1dede8c0d4b79bcdbcdc5e4694471846d087a',
-  entry: 'openbios.bin',
+  entry: 'openbios-fastboot.bin',
+  copy: 'https://ugm.daventry.io/play/served/playstation/openbios/openbios.bin',
+  sha256: '3b3eac40b1a127d68b158b6ec711c0ebbdf49cb29f11a6fd98ea0c0a1452e3c7',
 };
 export const FILES = [
   'machines/r3000/r3000.ugm', 'machines/r3000/gte.ugm', 'machines/psx-gpu/psx-gpu.ugm', 'machines/psx-spu/psx-spu.ugm',
@@ -278,14 +281,20 @@ export async function comparePicture(session: Session, png: Uint8Array, part?: P
   return differ === 0 ? null : `${differ} pixels differ; ${first}`;
 }
 
+async function openBios(env: CheckEnv): Promise<Uint8Array> {
+  const rom = await env.fetch(OPENBIOS.url).then((zip) => unzip(zip)).then((files) => files.get(OPENBIOS.entry), () => env.fetch(OPENBIOS.copy));
+  if (!rom || sha256(rom) !== OPENBIOS.sha256) throw new Error(`OpenBIOS is not the file pinned (SHA-256 ${OPENBIOS.sha256})`);
+  return rom;
+}
+
 export const playstationPs1Tests: Check = {
   id: 'playstation-ps1-tests',
   machine: 'playstation',
   async run(env, units) {
-    const [tests, publisher, ...sources] = await Promise.all([
-      pinned(env, TESTS).then(unzip), pinned(env, OPENBIOS).then(unzip), ...FILES.map(async (file) => ({ file, text: await env.text(file) })),
+    const [tests, rom, ...sources] = await Promise.all([
+      pinned(env, TESTS).then(unzip), openBios(env), ...FILES.map(async (file) => ({ file, text: await env.text(file) })),
     ]);
-    const launcher = new Launcher(sources, publisher.get(OPENBIOS.entry)!);
+    const launcher = new Launcher(sources, rom);
     const items: ItemResult[] = [];
     for (const p of PROGRAMS) {
       if (units && !units.includes(p.id)) continue;
