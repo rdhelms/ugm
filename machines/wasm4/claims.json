@@ -1,0 +1,73 @@
+{
+  "machine": "wasm4",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-web-runtime",
+      "subject": "wasm4",
+      "statement": "On the WebAssembly tier (src/wasm.ts), WASM-4 runs each of 161 programs as WASM-4's own web runtime runs it: the 151 games of WASM-4's own gallery at this revision, and 10 of UGM's that each call one of the ten drawing functions 800 times with pseudo-random arguments. After every frame compared, the first 6,560 bytes of memory (the colours, the inputs, the flags and the screen) are the same, and so are the four arguments of every tone that the program played in the frame; after the last, all 65,536 bytes of memory and the disk are the same. Two gamepads and the mouse are used, by a fixed pseudo-random sequence. 120 frames are compared, or fewer where the program stops (11 programs, as they do on the web runtime) or where UGM's console needs more than 160 frames' time for them (27 games): WASM-4 does not say how fast a program runs, and UGM's console runs at most 63 million instructions a second. The first 128 bits of the SHA-256 of all this are compared. Not compared: play over a network, and what a program writes with the tracing functions.",
+      "evidence": "trace",
+      "source": {
+        "name": "What WASM-4's own web runtime gives for the games of WASM-4's gallery (site/static/carts) and UGM's drawings, recorded by test/wasm4-runtime.test.ts, which runs the web runtime's code for drawing on Node's WebAssembly",
+        "url": "https://github.com/aduros/wasm4/tree/a79314df03c7c859239f81a3958152c09c3aeaf9/runtimes/web",
+        "revision": "a79314df03c7c859239f81a3958152c09c3aeaf9",
+        "licence": "WASM-4's runtime: ISC; the games: CC-BY-NC-SA-4.0; both are fetched when a check or a test runs and never stored here. UGM's programs and the SHA-256 of the results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/aduros/wasm4/tree/a79314df03c7c859239f81a3958152c09c3aeaf9/runtimes/web"
+        }
+      },
+      "check": "wasm4-runtime",
+      "expect": {
+        "unit": "program",
+        "total": 161,
+        "passing": 161
+      }
+    },
+    {
+      "id": "sounds-as-native-runtime",
+      "subject": "wasm4_apu",
+      "statement": "On the WebAssembly tier (src/wasm.ts), wasm4_apu gives, for each of 40 pseudo-random programs of about 40 tones and 60,000 samples, the same samples as the sound of WASM-4's own native runtime, to the last bit: on all four channels, with every duty, side, envelope, slide and note mode, also with frequencies above the samples' own and with tones that begin while another plays. The first 128 bits of the SHA-256 of the samples are compared. The web runtime computes its sound with other rounding, and is not compared.",
+      "evidence": "trace",
+      "source": {
+        "name": "The samples that the sound of WASM-4's own native runtime (apu.c) gives for UGM's programs of tones, recorded by test/wasm4-runtime.test.ts with test/wasm4-oracle.c on an x86-64 processor",
+        "url": "https://github.com/aduros/wasm4/tree/a79314df03c7c859239f81a3958152c09c3aeaf9/runtimes/native",
+        "revision": "a79314df03c7c859239f81a3958152c09c3aeaf9",
+        "licence": "WASM-4's runtime: ISC; fetched when a test runs and never stored here. UGM's programs and the SHA-256 of the samples: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/aduros/wasm4/tree/a79314df03c7c859239f81a3958152c09c3aeaf9/runtimes/native"
+        }
+      },
+      "check": "wasm4-sound",
+      "expect": {
+        "unit": "program",
+        "total": 40,
+        "passing": 40
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "wasm4",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), wasm4 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that wasm4 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs wasm4).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "wasm4-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

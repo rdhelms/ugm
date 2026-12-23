@@ -1,0 +1,27 @@
+{
+  "machine": "webassembly",
+  "name": "WebAssembly",
+  "summary": "The virtual machine that web browsers run programs on beside JavaScript, a standard of the World Wide Web Consortium since 2019. Compilers of many languages make programs for it, and some game consoles that exist only as software, such as WASM-4, run games that are WebAssembly programs. UGM describes release 2.0 of the standard without its vector instructions, and it does not check a program before running it, as the standard asks.",
+  "parts": {
+    "webassembly": {
+      "name": "WebAssembly",
+      "about": "Reads a module, the file that holds a program; prepares its memory, tables and globals; and runs its functions, for the machine around it to call and to be called by.",
+      "members": {
+        "module": "Module as loaded",
+        "code": "Decoded instructions",
+        "stack": "Values",
+        "frames": "Callers",
+        "memory": "Memory",
+        "globals": "Globals",
+        "table": "Tables"
+      }
+    },
+    "webassembly_bench": {
+      "name": "WebAssembly test bench",
+      "about": "The virtual machine with room for the standard's own tests, which check how it runs each instruction.",
+      "members": {
+        "vm": "WebAssembly"
+      }
+    }
+  }
+}

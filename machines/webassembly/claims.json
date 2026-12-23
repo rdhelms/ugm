@@ -1,0 +1,52 @@
+{
+  "machine": "webassembly",
+  "original": false,
+  "claims": [
+    {
+      "id": "passes-the-standards-tests",
+      "subject": "webassembly",
+      "statement": "On the WebAssembly tier (src/wasm.ts), webassembly passes every case of the 83 scripts of the WebAssembly specification's core test suite at release 2.0 that have a case: a module is instantiated or traps as the script says, and each call and each global gives the bits that the script gives, a NaN where it asks for one, or a trap for the script's reason. The machine is given 64 MiB for memory. Not cases: modules that the script says are refused before they run, since the description does not check modules; and modules that import from another module of the script, with what depends on them, since one machine holds one module. The scripts of the vector instructions are not run.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The core test suite of the WebAssembly specification, release 2.0 (test/core)",
+        "url": "https://github.com/WebAssembly/spec/tree/fffc6e12fa454e475455a7b58d3b5dc343980c10/test/core",
+        "revision": "fffc6e12fa454e475455a7b58d3b5dc343980c10",
+        "licence": "Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the semantics of WebAssembly, as the WebAssembly design documents describe them and the specification's interpreter specifies them",
+          "url": "https://github.com/WebAssembly/spec/blob/fffc6e12fa454e475455a7b58d3b5dc343980c10/test/core/README.md"
+        }
+      },
+      "check": "webassembly-testsuite",
+      "expect": {
+        "unit": "script",
+        "total": 83,
+        "passing": 83
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "webassembly",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), webassembly runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that webassembly uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs webassembly).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "webassembly-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
