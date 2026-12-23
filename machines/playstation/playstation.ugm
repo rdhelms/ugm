@@ -1,0 +1,333 @@
+// The PlayStation (SCPH-1001 family, NTSC): the CW33300 processor with its geometry unit (machines/r3000), 2 MiB of RAM,
+// 512 KiB of start-up ROM, the picture unit with 1 MiB of its own memory (machines/psx-gpu), the sound unit with 512 KiB
+// (machines/psx-spu), and on the processor's own chip the DMA controller (dma.ugm), the picture decoder (mdec.ugm),
+// three timers (timers.ugm), two serial ports with the pads (serial.ugm), the interrupt controller and the bus
+// controller; and the disc drive (cdrom.ugm).
+//
+// One tick is CLOCKS of the processor's clocks (33,868,800 Hz). In a tick the processor runs its instructions, and then
+// every device its CLOCKS clocks. An access of a device is answered in the tick after the instruction that makes it.
+//
+// Memory, by the physical address:
+//   00000000h  RAM, 2 MiB, four times
+//   1F000000h  the expansion port, with nothing in it: reads give FFh
+//   1F800000h  the scratchpad (in the processor)
+//   1F801000h  the bus controller: 9 registers of delays, and the RAM's size at 1F801060h
+//   1F801040h  the serial ports    1F801070h  the interrupt controller    1F801080h  the DMA controller
+//   1F801100h  the timers          1F801800h  the disc drive              1F801810h  the picture unit
+//   1F801820h  the picture decoder 1F801C00h  the sound unit
+//   1F802000h  the second expansion region, with nothing in it: `post` and `console` show the bytes written to two of
+//              its addresses
+//   1FC00000h  the start-up ROM
+//
+// Derived from ares's PlayStation core (ISC): the bus controller and the interrupt controller. The clocks of a read are
+// those of the log of ps1-tests's access-time program.
+// Evidence: the claims in claims.json.
+
+component playstation(DISC_BYTES: u32 = 4194304) {
+  in keys_1: u16;
+  in keys_2: u16;
+
+  inst board: playstation_board(CLOCKS = 8, DISC_BYTES = DISC_BYTES);
+
+  host clock main(ticks = 4233600);
+  host video screen(memory = board.gpu.screen, width = 640, height = 512, frame = board.gpu.frame,
+    shown_width = board.gpu.columns, shown_height = board.gpu.rows, pixel_shape = [board.gpu.across, board.gpu.down]);
+  host audio speaker(samples = 44100, seconds = 1, strobe = board.spu.strobe, channels = [board.spu.left, board.spu.right]);
+  host media bios(memory = board.rom);
+  host media disc(memory = board.disc, length = board.drive.disc_length);
+  host pad player_1(input = keys_1, up = 4, down = 6, left = 7, right = 5, buttons = [14, 13, 15, 12, 10, 11, 8, 9, 0, 3],
+    labels = ["Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "Select", "Start"]);
+  host pad player_2(input = keys_2, up = 4, down = 6, left = 7, right = 5, buttons = [14, 13, 15, 12, 10, 11, 8, 9, 0, 3],
+    labels = ["Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "Select", "Start"]);
+
+  comb {
+    board.keys = cat(keys_2, keys_1);
+  }
+}
+
+component playstation_board(CLOCKS: u8 = 8, DISC_BYTES: u32 = 4194304) {
+  in keys: u32; // both pads' buttons, 1: held
+
+  out post: u1;       // a byte is written to 1F802041h in this tick
+  out console: u1;    // a byte is written to 1F802023h
+  out written: u8;    // that byte
+
+  mem ram: u32[524288];
+  mem rom: u32[131072];
+  mem disc: u8[DISC_BYTES];
+
+  // The queues between the DMA controller and the devices.
+  mem gpu_in: u32[64];
+  reg gpu_in_first: u6;
+  reg gpu_in_count: u7;
+  mem gpu_out: u32[16];
+  reg gpu_out_first: u4;
+  reg gpu_out_count: u5;
+  mem sound: u16[32];
+  reg sound_first: u5;
+  reg sound_count: u6;
+  mem coded: u16[64];
+  reg coded_first: u6;
+  reg coded_count: u7;
+  mem decoded: u32[128];
+  reg decoded_first: u7;
+  reg decoded_count: u8;
+  reg decoded_word: u8;
+
+  mem gte_d: u32[32];
+  mem gte_c: u32[32];
+  reg gte_go: u1;
+  reg gte_op: u32;
+
+  inst cpu: r3000(CLOCKS = CLOCKS, ram = ram, rom = rom, gte_d = gte_d, gte_c = gte_c, gte_go = gte_go, gte_op = gte_op);
+  inst gte: psx_gte(D = gte_d, C = gte_c, go = gte_go, op = gte_op);
+  inst dma: psx_dma(CLOCKS = CLOCKS, ram = ram, fifo = gpu_in, fifo_first = gpu_in_first, fifo_count = gpu_in_count,
+    sent = gpu_out, sent_first = gpu_out_first, sent_count = gpu_out_count, sound = sound, sound_first = sound_first,
+    sound_count = sound_count, coded = coded, coded_first = coded_first, coded_count = coded_count, decoded = decoded,
+    decoded_first = decoded_first, decoded_count = decoded_count, decoded_word = decoded_word);
+  inst drive: psx_cdrom(CLOCKS = CLOCKS, DISC_BYTES = DISC_BYTES, disc = disc);
+  inst gpu: psx_gpu(CLOCKS = CLOCKS, fifo = gpu_in, fifo_first = gpu_in_first, fifo_count = gpu_in_count, sent = gpu_out,
+    sent_first = gpu_out_first, sent_count = gpu_out_count);
+  inst mdec: psx_mdec(CLOCKS = CLOCKS, coded = coded, coded_first = coded_first, coded_count = coded_count,
+    decoded = decoded, decoded_first = decoded_first, decoded_count = decoded_count, decoded_word = decoded_word);
+  inst spu: psx_spu(CLOCKS = CLOCKS, sound = sound, sound_first = sound_first, sound_count = sound_count);
+  inst timer_0: psx_timer(ID = 0, CLOCKS = CLOCKS);
+  inst timer_1: psx_timer(ID = 1, CLOCKS = CLOCKS);
+  inst timer_2: psx_timer(ID = 2, CLOCKS = CLOCKS);
+  inst serial: psx_serial(CLOCKS = CLOCKS);
+
+  // The bus controller's registers, 1F801000h to 1F801020h, and what follows from them: for each of the six ports from
+  // 1F801008h on, the clocks of an access's first part and of each part after it, for a read, a write, a DMA read and
+  // a DMA write.
+  mem delays: u32[16];
+  reg ram_size: u32 = 0xB88;
+  mem port_first: u8[24];
+  mem port_next: u8[24];
+  reg clock: u32;      // the processor's clocks gone by
+  reg ports_free: u32; // the clock from which a port with a recovery time takes an access without waiting
+  reg retimed: u1; // the clocks above are those of the registers
+
+  reg status: u11; // I_STAT
+  reg masks: u11;  // I_MASK
+  reg lines: u11;  // the devices' request lines a tick ago
+  reg started: u1;
+
+  const EXPANSION: u3 = 0;
+  const ROM: u3 = 2;
+  const SOUND: u3 = 3;
+  const DISC: u3 = 4;
+  const SECOND: u3 = 5;
+  const THIRD: u3 = 1;
+
+  wire a: u32;
+  wire asked: u1;
+  wire chip: u1;      // an address of the devices' 4 KiB
+  wire to_delays: u1;
+  wire to_serial: u1;
+  wire to_interrupts: u1;
+  wire to_dma: u1;
+  wire to_timers: u1;
+  wire to_drive: u1;
+  wire to_gpu: u1;
+  wire to_mdec: u1;
+  wire to_spu: u1;
+  wire requests: u11;
+
+  comb {
+    a = cpu.addr;
+    asked = cpu.request;
+    chip = asked && a[28:12] == 0x1F801;
+    to_delays = chip && (a[11:6] == 0 || a[11:2] == 0x18);
+    to_serial = chip && a[11:5] == 2;
+    to_interrupts = chip && a[11:3] == 0x0E;
+    to_dma = chip && a[11:7] == 1;
+    to_timers = chip && a[11:6] == 4;
+    to_drive = chip && a[11:2] == 0x200;
+    to_gpu = chip && a[11:3] == 0x102;
+    to_mdec = chip && a[11:3] == 0x104;
+    to_spu = chip && a[11:10] == 3;
+
+    post = asked && cpu.rw && a[28:0] == 0x1F802041;
+    console = asked && cpu.rw && a[28:0] == 0x1F802023;
+    written = (cpu.dout >> cat(a[1:0], 3'd0))[7:0];
+
+    cpu.din = !asked || cpu.rw ? 32'd0 : answer();
+    cpu.io_time = asked ? time_of(cpu.rw) : 8'd0;
+    cpu.rom_first = port_first[cat(ROM, 2'd0)];
+    cpu.rom_next = port_next[cat(ROM, 2'd0)];
+    cpu.irq = (status & masks) != 0;
+    cpu.refuse = to_interrupts || to_mdec;
+    cpu.hold = dma.busy;
+
+    dma.write = to_dma && cpu.rw;
+    dma.address = a[6:0];
+    dma.lanes = cpu.lanes;
+    dma.wdata = cpu.dout;
+    dma.gpu_ready = gpu.accepts;
+    dma.gpu_sends = gpu.status[27];
+    dma.gpu_direction = gpu.status[30:29];
+    dma.spu_ready = spu.ready;
+    dma.mdec_ready = mdec.takes;
+    dma.mdec_gives = mdec.gives;
+    dma.mdec_depth = mdec.depth;
+    dma.disc_ready = drive.ready;
+    dma.disc_data = drive.word;
+    dma.disc_pace = zext(port_next[cat(DISC, 2'd2)], 16) << (delays[6][12] ? 2'd1 : 2'd2);
+    dma.spu_pace = zext(port_next[cat(SOUND, 2'd2)], 16) << 1;
+
+    drive.read = to_drive && !cpu.rw;
+    drive.write = to_drive && cpu.rw;
+    drive.address = a[1:0];
+    drive.size = cpu.size;
+    drive.wdata = cpu.dout;
+    drive.take = dma.disc_take;
+
+    gpu.control_write = to_gpu && cpu.rw && a[2];
+    gpu.control_data = cpu.dout;
+    gpu.reset = !started;
+
+    mdec.read = to_mdec && !cpu.rw;
+    mdec.write = to_mdec && cpu.rw;
+    mdec.address = a[2];
+    mdec.wdata = cpu.dout;
+
+    spu.read = to_spu && !cpu.rw;
+    spu.write = to_spu && cpu.rw;
+    spu.address = a[9:0];
+    spu.lanes = cpu.lanes;
+    spu.wdata = cpu.dout;
+
+    timer_0.read = to_timers && !cpu.rw && a[5:4] == 0;
+    timer_0.write = to_timers && cpu.rw && a[5:4] == 0;
+    timer_0.index = a[3:2];
+    timer_0.wdata = cpu.dout[15:0];
+    timer_0.late = cpu.late;
+    timer_0.blank = gpu.hblank;
+    timer_0.events = gpu.dots;
+    timer_1.read = to_timers && !cpu.rw && a[5:4] == 1;
+    timer_1.write = to_timers && cpu.rw && a[5:4] == 1;
+    timer_1.index = a[3:2];
+    timer_1.wdata = cpu.dout[15:0];
+    timer_1.late = cpu.late;
+    timer_1.blank = gpu.vblank;
+    timer_1.events = zext(gpu.line_end, 8);
+    timer_2.read = to_timers && !cpu.rw && a[5:4] == 2;
+    timer_2.write = to_timers && cpu.rw && a[5:4] == 2;
+    timer_2.index = a[3:2];
+    timer_2.wdata = cpu.dout[15:0];
+    timer_2.late = cpu.late;
+    timer_2.blank = 0;
+    timer_2.events = 0;
+
+    serial.read = to_serial && !cpu.rw;
+    serial.write = to_serial && cpu.rw;
+    serial.address = a[4:0];
+    serial.size = cpu.size;
+    serial.wdata = cpu.dout;
+    serial.pads = ~keys | 32'h00060006;
+
+    requests = cat(1'd0, spu.irq, serial.irq_sio, serial.irq, timer_2.fire, timer_1.fire, timer_0.fire, dma.irq, drive.irq,
+      gpu.interrupt, gpu.vblank);
+  }
+
+  // What a read gives.
+  fn answer() -> u32 {
+    if to_delays {
+      if a[6] { return ram_size; }
+      return delays[a[5:2]];
+    }
+    if to_serial { return serial.rdata; }
+    if to_interrupts { return a[2] ? zext(masks, 32) : zext(status, 32); }
+    if to_dma { return dma.rdata; }
+    if to_timers { return a[5:4] == 0 ? timer_0.rdata : a[5:4] == 1 ? timer_1.rdata : timer_2.rdata; }
+    if to_drive { return drive.rdata; }
+    if to_gpu { return a[2] ? gpu.status : gpu_out_count != 0 ? gpu_out[gpu_out_first] : gpu.answer; }
+    if to_mdec { return mdec.rdata; }
+    if to_spu { return spu.rdata; }
+    return 0xFFFFFFFF;
+  }
+
+  // The bus controller's port that an access is of; the devices on the processor's own chip are on none.
+  fn port_of() -> u3 {
+    return to_drive ? DISC : to_spu ? SOUND : a[28:13] == 0xFC01 ? SECOND : a[28:21] == 0xFD ? THIRD : EXPANSION;
+  }
+  fn on_port() -> u1 { return !(a[28:12] == 0x1F801) || to_drive || to_spu; }
+
+  // The clocks of an access of a device.
+  fn time_of(is_write: u1) -> u8 {
+    let port = port_of();
+    if !on_port() { return is_write && !to_interrupts && !to_timers ? 8'd2 : 8'd4; }
+    let k = cat(port, 1'd0, is_write);
+    let l = cpu.lanes;
+    let parts: u3 = delays[zext(port, 4) + 2][12] ? zext(l[1:0] != 0, 3) + zext(l[3:2] != 0, 3)
+      : zext(l[0], 3) + zext(l[1], 3) + zext(l[2], 3) + zext(l[3], 3);
+    let asked_at = clock - sext(cpu.late, 32);
+    let wait = !is_write && slt(asked_at, ports_free) ? (ports_free - asked_at)[7:0] : 8'd0;
+    return wait + port_first[k] + port_next[k] * zext(parts - 1, 8);
+  }
+
+  proc time_ports() {
+    let common = delays[8];
+    let recovery = zext(common[3:0], 8);
+    for i: u5 in 0 .. 24 {
+      let port = delays[zext(i[4:2], 4) + 2];
+      let is_write = i[0];
+      let is_dma = i[1];
+      var both: u8 = zext(is_dma && port[29] ? port[27:24] : is_write ? port[3:0] : port[7:4], 8) + 2;
+      if port[8] { both = both + recovery - 1; }
+      if is_write && port[9] { both = both + zext(common[7:4], 8); }
+      if !is_write && port[10] { both = both + zext(common[11:8], 8); }
+      let least: u8 = !port[11] ? 0 : common[15:12] < 3 ? 8'd3 : zext(common[15:12], 8);
+      var after = both;
+      if !is_write && !is_dma {
+        // Measured on a console (JaCzekanski's ps1-tests, cpu/access-time): the part of an access after its first takes
+        // the whole recovery time, and the first waits for it only when the last access has just ended.
+        both = zext(port[7:4], 8) + 4 + (port[10] && common[11:8] > 1 ? zext(common[11:8], 8) : 8'd1);
+        if port[8] && recovery != 0 { after = after + 1; }
+      }
+      port_first[i] = slt(both, least + 6) ? least + 6 : both;
+      port_next[i] = slt(after, least + 2) ? least + 2 : after;
+    }
+  }
+
+  tick {
+    if !started {
+      started = 1;
+      delays[0] = 0x1F000000;
+      delays[1] = 0x1F802000;
+    }
+    if asked && delays[zext(port_of(), 4) + 2][8] && on_port() {
+      ports_free = clock - sext(cpu.late, 32) + zext(cpu.io_time, 32) + zext(delays[8][3:0], 32) - 3;
+    }
+    clock = clock + zext(CLOCKS, 32);
+    if !retimed {
+      time_ports();
+      retimed = 1;
+    }
+    if to_delays && cpu.rw {
+      if a[6] { ram_size = cpu.dout; }
+      else {
+        let i = a[5:2];
+        delays[i] = i < 2 ? (cpu.dout & 32'h00FFFFFF) | 32'h1F000000
+          : i == 8 ? cpu.dout & 32'h0003FFFF : cpu.dout & (i == 2 ? 32'hAF1FFFFF : 32'h2F1FFFFF);
+        retimed = 0;
+      }
+    }
+    if to_gpu && !a[2] {
+      if cpu.rw {
+        if gpu_in_count < 64 {
+          gpu_in[gpu_in_first + gpu_in_count[5:0]] = cpu.dout;
+          gpu_in_count = gpu_in_count + 1;
+        }
+      } else if gpu_out_count != 0 {
+        gpu_out_first = gpu_out_first + 1;
+        gpu_out_count = gpu_out_count - 1;
+      }
+    }
+    if to_interrupts && cpu.rw {
+      if a[2] { masks = cpu.dout[10:0]; } else { status = status & cpu.dout[10:0]; }
+    }
+    status = status | (requests & ~lines);
+    lines = requests;
+  }
+}

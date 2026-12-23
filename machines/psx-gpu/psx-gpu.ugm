@@ -1,0 +1,1114 @@
+// The PlayStation's picture unit (GPU, Sony CXD8561): 1 MiB of video memory (VRAM), 1,024 by 512 points of 16 bits, a
+// drawing engine for triangles, quadrilaterals, rectangles, lines, fills and copies, and the display of a part of
+// VRAM as a television picture.
+//
+// Time. One tick is CLOCKS of the processor's clocks (33,868,800 Hz), and 715909 / 451584 of this chip's clocks fall
+// in each of those (53,693,175 Hz). The drawing engine has that many clocks a tick to spend: `work` holds them, in
+// 256ths, and every row, point and load costs its own. What a command costs is a fit to measurements of a console
+// that ares's authors made; the order in which its points are written is that of the rows and columns.
+//
+// Words. Command and VRAM words come through `fifo`, which the board writes (GP0 and DMA channel 2); words read from
+// VRAM go out through `sent`, from which the board takes them. Both are memories that the board may share, with
+// their counts. GP1 is written by a tick with `control_write`.
+//
+// Points. A point is 5 bits each of blue, green and red, red lowest, with bit 15 the mask. Coordinates are 11-bit
+// signed numbers; the drawing offset is added, and nothing is drawn outside the drawing area.
+//
+// Triangles are drawn as ares draws them, whose rules (edges with 20 fraction bits, colours and texture coordinates
+// with 12 from the leftmost corner) give every point of the pictures that come with JaCzekanski's ps1-tests.
+//
+// The picture. `screen` holds the part of the television line from clock 608 to 3168 (2,560 clocks: 256, 320, 366,
+// 512 or 640 points), and 240 lines from line 16 (256 from line 35 in PAL mode), twice as many when the two fields show different lines.
+// Each line is put there when its display ends, so what changes within a line shows from the next one on.
+//
+// Derived from ares's PlayStation core (ISC).
+// Evidence: the claims in claims.json.
+//
+// Not described: the difference between commands that wait in the FIFO and those that pass it, and the clocks of the
+// display's own reads of VRAM.
+
+component psx_gpu(CLOCKS: u8 = 1) {
+  const STEPS: u8 = CLOCKS + 16; // the most steps of the drawing engine in a tick
+
+  // What the drawing engine does.
+  const COMMAND: u3 = 0;  // it takes words and gathers a command
+  const RECEIVE: u3 = 1;  // words go to VRAM
+  const SEND: u3 = 2;     // VRAM goes out as words
+  const TRIANGLE: u3 = 3;
+  const RECTANGLE: u3 = 4;
+  const LINE: u3 = 5;
+  const FILL: u3 = 6;
+  const COPY: u3 = 7;
+
+  // Costs in 256ths of a clock.
+  const TEXTURED: u32 = 444;  // a point of a triangle, textured or shaded
+  const MIXED: u32 = 330;     // plain, mixed with what is there
+  const PLAIN: u32 = 221;
+  const SPRITE: u32 = 217;    // a point of a rectangle
+  const SPRITE_MIXED: u32 = 322;
+  const ROW: u32 = 812;
+  const MISS: u32 = 3328;     // a texture cache line read
+  const CLOCK: u32 = 406;     // one processor clock
+
+  in control_write: u1;
+  in control_data: u32;
+  in reset: u1;
+
+  out status: u32;       // GPUSTAT
+  out answer: u32;       // what a read of GPUREAD gives outside a transfer
+  out interrupt: u1;     // GP0(1Fh)'s interrupt request
+  out accepts: u1;       // DMA channel 2 may move a block, in either direction
+  out vblank: u1;        // the line is outside the display's lines
+  out hblank: u1;        // the clock is outside the display's part of the line
+  out line_end: u1;      // the display's part of a line ended in the last tick
+  out dots: u8;          // the points' clocks that fell in the last tick
+  out frame: u1;         // the tick after the display's last line
+  out columns: u32;
+  out rows: u32;
+  out across: u32;       // a point's shape: across to down
+  out down: u32;
+
+  mem vram: u16[524288];
+  mem screen: u24[327680];
+  mem fifo: u32[64];
+  reg fifo_first: u6;
+  reg fifo_count: u7;
+  mem sent: u32[16];
+  reg sent_first: u4;
+  reg sent_count: u5;
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The settings of GP0(E1h) to GP0(E6h) and of the primitives
+
+  reg page_x: u4;
+  reg page_y: u1;
+  reg mixing: u2;
+  reg depth: u2;
+  reg dithered: u1;
+  reg to_display: u1;
+  reg page_high: u1;
+  reg flip_x: u1;
+  reg flip_y: u1;
+  reg window_mask_x: u5;
+  reg window_mask_y: u5;
+  reg window_x: u5;
+  reg window_y: u5;
+  reg left: u10;
+  reg top: u10;
+  reg right: u10;
+  reg bottom: u10;
+  reg offset_x: u11;
+  reg offset_y: u11;
+  reg mask_set: u1;
+  reg mask_check: u1;
+  reg clut_x: u6;
+  reg clut_y: u9;
+
+  // GP1
+  reg request: u1;        // the interrupt
+  reg blanked: u1 = 1;
+  reg direction: u2;
+  reg start_x: u10;
+  reg start_y: u9;
+  reg x1: u12 = 512;
+  reg x2: u12 = 3072;
+  reg y1: u10 = 16;
+  reg y2: u10 = 256;
+  reg width_code: u3;
+  reg tall: u1;           // 480 lines
+  reg pal: u1;
+  reg deep: u1;           // 24 bits a point
+  reg interlaced: u1;
+  reg reversed: u1;
+  reg allow_high: u1;
+  reg info: u32;          // what GPUREAD gives outside a transfer
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The drawing engine's state
+
+  reg state: u3;
+  mem words: u32[16];     // the command's words
+  reg count: u4;
+  reg command: u8;
+  reg chained: u1;        // a poly-line has drawn a line
+  reg fresh: u1;          // a triangle's corners are given, and it is not yet set up
+  reg second: u1;         // the triangle is a quadrilateral's second
+  reg work: u32;          // clocks to spend, in 256ths, signed
+  reg waiting: u1;        // nothing to do in this tick
+
+  // A transfer, a copy, a fill or a rectangle: where it is.
+  reg at_x: u32;
+  reg at_y: u32;
+  reg from_x: u32;
+  reg from_y: u32;
+  reg wide: u32;
+  reg high: u32;
+  reg col: u32;
+  reg row: u32;
+  mem buffer: u16[128];   // a copy's points on their way
+
+  // The corners of a triangle or the ends of a line.
+  mem px: u32[4];
+  mem py: u32[4];
+  mem pr: u32[4];
+  mem pg: u32[4];
+  mem pb: u32[4];
+  mem pu: u32[4];
+  mem pv: u32[4];
+
+  // A triangle: its rows in two parts, between a long edge and one of two short edges.
+  reg part: u1;
+  reg part_a: u2;         // the corners of the second part's short edge
+  reg part_b: u2;
+  reg short_left: u1;
+  reg line_y: u32;        // the row, before the offset
+  reg line_end_y: u32;
+  reg upward: u1;
+  reg in_row: u1;
+  reg long_x: u64;        // each edge: its x at a row y0, and its change a row, with 20 fraction bits
+  reg long_step: u64;
+  reg long_y: u32;
+  reg short_x: u64;
+  reg short_step: u64;
+  reg short_y: u32;
+  reg base: u2;           // the corner from which colours and texture coordinates are counted
+  reg x: u32;
+  reg y: u32;
+  reg x_end: u32;
+  // Colour and texture coordinates with 12 fraction bits: their values, and their changes a point and a row.
+  reg r: u32;
+  reg g: u32;
+  reg b: u32;
+  reg u: u32;
+  reg v: u32;
+  reg r_x: u32;
+  reg g_x: u32;
+  reg b_x: u32;
+  reg u_x: u32;
+  reg v_x: u32;
+  reg r_y: u32;
+  reg g_y: u32;
+  reg b_y: u32;
+  reg u_y: u32;
+  reg v_y: u32;
+
+  // A line: its position with 32 fraction bits.
+  reg line_x: u64;
+  reg line_yy: u64;
+  reg line_dx: u64;
+  reg line_dy: u64;
+  reg line_left: u32;
+
+  // The texture cache: 256 lines of 4 words of VRAM. A line's tag is the cache's turn, the row and the column.
+  mem texture_tag: u32[256];
+  mem texture_data: u64[256];
+  reg turn: u13 = 1;
+  mem clut: u16[256];
+  reg clut_tag4: u16 = 0xFFFF;
+  reg clut_tag8: u16 = 0xFFFF;
+  reg odd: u3;            // the texture column bits that a rectangle with an odd left column reads wrongly
+  reg texel: u16;
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The display's state
+
+  reg fraction: u20;      // the part of a clock left over, in 451584ths
+  reg clock: u13;         // the clock within the line
+  reg half: u1;           // the half clock left over from the last line
+  reg line: u10;
+  reg field: u1;
+  reg shown_field: u1;
+  reg dot_fraction: u4;
+  reg dots_now: u8;
+  reg line_ended: u1;
+  reg framed: u1;
+  reg ended: u1;          // this line's display part has ended
+
+  fn divider(code: u3) -> u4 {
+    return code[2] ? 4'd7 : code[1:0] == 0 ? 4'd10 : code[1:0] == 1 ? 4'd8 : code[1:0] == 2 ? 4'd5 : 4'd4;
+  }
+  fn outside_lines() -> u1 { return line < y1 || line >= y2; }
+  // The low bit of the VRAM row being displayed.
+  fn shown_row() -> u1 {
+    return start_y[0] ^ (outside_lines() ? 1'd0 : tall && interlaced ? shown_field : line[0] ^ y1[0]);
+  }
+  fn gathering() -> u1 { return count != 0 && command >= 0x20 && command < 0x60; }
+  fn can_receive() -> u1 { return state == SEND || (fifo_count == 0 && !gathering()); }
+  fn may_move() -> u1 {
+    return direction == 1 ? fifo_count <= 8 : direction == 2 ? can_receive() : direction == 3 ? state == SEND : 1'd0;
+  }
+
+  comb {
+    accepts = may_move();
+    status = cat(shown_row(), direction, can_receive(), state == SEND,
+      state == COMMAND && count == 0 && !chained && !slt(work, 0) && fifo_count < 16, accepts, request, blanked,
+      interlaced, deep, pal, tall, width_code[1:0], width_code[2], page_high, reversed, !field, mask_check, mask_set,
+      to_display, dithered, depth, mixing, page_y, page_x);
+    answer = info;
+    interrupt = request;
+    vblank = outside_lines();
+    hblank = zext(clock, 32) >= zext(x2, 32) || zext(clock, 32) < zext(x1, 32);
+    line_end = line_ended;
+    dots = dots_now;
+    frame = framed;
+    let d = zext(divider(width_code), 32);
+    columns = d == 10 ? 256 : d == 8 ? 320 : d == 7 ? 366 : d == 5 ? 512 : 640;
+    rows = (pal ? 32'd256 : 32'd240) << (tall && interlaced);
+    across = rows * 4;
+    down = columns * 3;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Points
+
+  proc spend(cost: u32) { work = work - cost; }
+
+  proc forget_textures() {
+    if turn == 0x1FFF {
+      for i: u9 in 0 .. 256 { texture_tag[i[7:0]] = 0; }
+      turn = 1;
+    } else { turn = turn + 1; }
+  }
+
+  // Reads the texture's point (s, t) into `texel`.
+  proc sample(s: u8, t: u8) {
+    let ty = (t & ~cat(window_mask_y, 3'd0)) | cat(window_y & window_mask_y, 3'd0);
+    var tx = s;
+    let wrong = odd != 0 && (tx[2:0] & odd) == 0;
+    if wrong { tx = tx - 1; }
+    tx = (tx & ~cat(window_mask_x, 3'd0)) | cat(window_x & window_mask_x, 3'd0);
+    if wrong && depth == 0 && !tx[3] { tx = tx + 1; }
+    let column = depth == 0 ? cat(4'd0, tx[7:1]) + cat(page_x, 7'd0)
+      : depth == 1 ? cat(3'd0, tx) + cat(page_x, 7'd0) : cat(2'd0, tx, 1'd0) + cat(page_x, 7'd0);
+    let ry = cat(page_high, page_y, 8'd0) + zext(ty, 10);
+    let index = depth == 0 ? cat(ry[5:0], column[4:3]) : cat(ry[4:0], column[5:3]);
+    let tag = cat(turn, 1'd0, ry, column[10:3]);
+    if texture_tag[index] != tag {
+      spend(MISS);
+      texture_tag[index] = tag;
+      let from = cat(ry[8:0], column[10:3], 2'd0);
+      texture_data[index] = ry[9] ? 64'h7FFF7FFF7FFF7FFF : cat(vram[from + 3], vram[from + 2], vram[from + 1], vram[from]);
+    }
+    let four = texture_data[index];
+    let word = (four >> cat(column[2:1], 4'd0))[15:0];
+    if depth[1] { texel = word; }
+    else {
+      let byte = column[0] ? word[15:8] : word[7:0];
+      texel = clut[depth[0] ? byte : tx[0] ? cat(4'd0, byte[7:4]) : cat(4'd0, byte[3:0])];
+    }
+  }
+
+  proc load_clut() {
+    let tag = cat(1'd0, clut_y, clut_x);
+    let row_at = cat(clut_y, clut_x, 4'd0);
+    if depth == 0 && clut_tag4 != tag || depth == 1 && clut_tag8 == tag && clut_tag4 != tag {
+      clut_tag4 = tag;
+      spend(CLOCK * 16);
+      for i: u5 in 0 .. 16 { clut[zext(i, 8)] = vram[cat(clut_y, row_at[9:0] + zext(i, 10))]; }
+    } else if depth == 1 && clut_tag8 != tag {
+      clut_tag4 = tag;
+      clut_tag8 = tag;
+      spend(CLOCK * 256);
+      for i: u9 in 0 .. 256 { clut[i[7:0]] = vram[cat(clut_y, row_at[9:0] + zext(i, 10))]; }
+    }
+  }
+
+  // What a point `above` becomes over `below`, by the mixing mode; bit 15 of the result has no meaning.
+  fn mix(above: u16, below: u16) -> u16 {
+    let a = zext(above[14:0], 32);
+    let c = zext(below[14:0], 32);
+    if mixing == 0 { return ((a + c - ((a ^ c) & 0x421)) >> 1)[15:0]; }
+    if mixing == 2 {
+      let d = (c | 0x8000) - a + 0x108420;
+      let borrow = (d - (((c | 0x8000) ^ a) & 0x108420)) & 0x108420;
+      return ((d - borrow) & (borrow - (borrow >> 5)))[15:0];
+    }
+    let f = mixing == 1 ? a : (a >> 2) & 0x1CE7;
+    let s = f + c;
+    let carry = (s - ((f ^ c) & 0x8421)) & 0x8420;
+    return ((s - carry) | (carry - (carry >> 5)))[15:0];
+  }
+
+  // A colour component c of a texture's point, 5 bits, times a brightness of which 80h is 1.
+  fn lit(c: u5, bright: u8) -> u8 {
+    let p = zext(c, 13) * zext(bright, 13);
+    return p[12:12] ? 8'hFF : p[11:4];
+  }
+  const DITHER: u8[16] = [0xFC, 0, 0xFD, 1, 2, 0xFE, 3, 0xFF, 0xFD, 1, 0xFC, 0, 3, 0xFF, 2, 0xFE];
+  fn nudged(c: u8, d: u8) -> u8 {
+    let s = zext(c, 9) + sext(d, 9);
+    return d[7] ? (s[8] ? 8'd0 : s[7:0]) : (s[8] ? 8'hFF : s[7:0]);
+  }
+
+  // Writes one point of a primitive. cr, cg, cb: its colour; s, t: its texture coordinates; smooth: it may be dithered.
+  proc plot(at_px: u32, at_py: u32, cr: u8, cg: u8, cb: u8, s: u8, t: u8, textured: u1, smooth: u1) {
+    var mask = mask_set;
+    var mixes = command[1];
+    var hidden: u1 = 0;
+    var red = cr;
+    var green = cg;
+    var blue = cb;
+    if textured {
+      sample(s, t);
+      hidden = texel == 0;
+      mask = mask | texel[15];
+      mixes = mixes && texel[15];
+      if command[0] {
+        red = cat(texel[4:0], 3'd0);
+        green = cat(texel[9:5], 3'd0);
+        blue = cat(texel[14:10], 3'd0);
+      } else {
+        red = lit(texel[4:0], cr);
+        green = lit(texel[9:5], cg);
+        blue = lit(texel[14:10], cb);
+      }
+    }
+    if !hidden {
+      let address = cat(at_py[8:0], at_px[9:0]);
+      if smooth && dithered {
+        let d = DITHER[cat(at_py[1:0], at_px[1:0])];
+        red = nudged(red, d);
+        green = nudged(green, d);
+        blue = nudged(blue, d);
+      }
+      var out_point = cat(1'd0, blue[7:3], green[7:3], red[7:3]);
+      if mixes || mask_check {
+        let below = vram[address];
+        if mixes { out_point = mix(out_point, below); }
+        if !(mask_check && below[15]) { vram[address] = cat(mask, out_point[14:0]); }
+      } else { vram[address] = cat(mask, out_point[14:0]); }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Triangles
+
+  fn divided(n: u64, d: u64) -> u64 {
+    let q = (n[63] ? 0 - n : n) / (d[63] ? 0 - d : d);
+    return n[63] != d[63] ? 0 - q : q;
+  }
+  // (b - a) x (c - a)
+  fn cross(a: u2, c1: u2, c2: u2) -> u32 {
+    return (px[c1] - px[a]) * (py[c2] - py[a]) - (px[c2] - px[a]) * (py[c1] - py[a]);
+  }
+  fn edge_step(a: u2, c: u2) -> u64 {
+    let dy = py[c] - py[a];
+    let rows_between = dy[31] ? 0 - dy : dy;
+    let q = divided(sext(px[c] - px[a], 64) << 20, zext(rows_between, 64));
+    let s = q[63] ? q - 1 : q;
+    return dy[31] ? 0 - s : s;
+  }
+  // The change a point (or a row) of a value that is d0, d1, d2 at the corners, by the corners' weights w0, w1, w2.
+  fn slope(w0: u32, w1: u32, w2: u32, d0: u32, d1: u32, d2: u32, area: u32) -> u32 {
+    return divided(sext(w0 * d0 + w1 * d1 + w2 * d2, 64) << 12, sext(area, 64))[31:0];
+  }
+
+  // Starts part `which` of the triangle: the rows from corner a to corner c.
+  proc start_part(a: u2, c: u2) {
+    line_y = py[a];
+    line_end_y = py[c];
+    upward = slt(py[c], py[a]);
+    if py[a] != py[c] {
+      short_x = cat(sext(px[a], 44), 20'hFFFFF);
+      short_step = edge_step(a, c);
+      short_y = py[a];
+    }
+  }
+  proc long_edge(a: u2, c: u2) {
+    long_x = cat(sext(px[a], 44), 20'hFFFFF);
+    long_step = edge_step(a, c);
+    long_y = py[a];
+  }
+
+  // Goes on with the quadrilateral's second triangle, or with the next command.
+  proc finish_triangle() {
+    if command[3] && !second {
+      second = 1;
+      for i: u2 in 0 .. 3 {
+        px[i] = px[i + 1];
+        py[i] = py[i + 1];
+        pr[i] = pr[i + 1];
+        pg[i] = pg[i + 1];
+        pb[i] = pb[i + 1];
+        pu[i] = pu[i + 1];
+        pv[i] = pv[i + 1];
+      }
+      spend(command[4] ? (command[2] ? CLOCK * 200 : CLOCK * 135) : command[2] ? CLOCK * 85 : 32'd0);
+      fresh = 1;
+    } else {
+      second = 0;
+      state = COMMAND;
+    }
+  }
+
+  // Sets up the triangle whose corners are in px to pv, or leaves the engine without one.
+  proc start_triangle() {
+    fresh = 0;
+    var i0: u2 = 0;
+    var i1: u2 = 1;
+    var i2: u2 = 2;
+    var h: u2 = 0;
+    // t0, t1, t2: the corners by height
+    if slt(py[i1], py[i0]) { h = i0; i0 = i1; i1 = h; }
+    if slt(py[i2], py[i1]) { h = i1; i1 = i2; i2 = h; }
+    if slt(py[i1], py[i0]) { h = i0; i0 = i1; i1 = h; }
+    let area = cross(0, 1, 2);
+    let least = slt(px[0], px[1]) ? (slt(px[0], px[2]) ? px[0] : px[2]) : (slt(px[1], px[2]) ? px[1] : px[2]);
+    let most = slt(px[1], px[0]) ? (slt(px[2], px[0]) ? px[0] : px[2]) : (slt(px[2], px[1]) ? px[1] : px[2]);
+    if area == 0 || most - least >= 1024 || py[i2] - py[i0] >= 512 { finish_triangle(); }
+    else {
+      // The leftmost corner; of corners as far left, which one depends on their heights and the triangle's turn.
+      var k0 = area[31] ? i2 : i0;
+      var k1 = i1;
+      var k2 = area[31] ? i0 : i2;
+      if slt(px[k1], px[k0]) { h = k0; k0 = k1; k1 = h; }
+      if slt(px[k2], px[k1]) { h = k1; k1 = k2; k2 = h; }
+      if slt(px[k1], px[k0]) { h = k0; k0 = k1; k1 = h; }
+      base = k0;
+      let size = area[31] ? 0 - area : area;
+      let c1: u2 = area[31] ? 2 : 1;
+      let c2: u2 = area[31] ? 1 : 2;
+      let wx0 = py[c1] - py[c2];
+      let wx1 = py[c2] - py[0];
+      let wx2 = py[0] - py[c1];
+      let wy0 = px[c2] - px[c1];
+      let wy1 = px[0] - px[c2];
+      let wy2 = px[c1] - px[0];
+      r = cat(pr[k0][19:0], 12'h800);
+      g = cat(pg[k0][19:0], 12'h800);
+      b = cat(pb[k0][19:0], 12'h800);
+      if command[4] {
+        r_x = slope(wx0, wx1, wx2, pr[0], pr[c1], pr[c2], size);
+        r_y = slope(wy0, wy1, wy2, pr[0], pr[c1], pr[c2], size);
+        g_x = slope(wx0, wx1, wx2, pg[0], pg[c1], pg[c2], size);
+        g_y = slope(wy0, wy1, wy2, pg[0], pg[c1], pg[c2], size);
+        b_x = slope(wx0, wx1, wx2, pb[0], pb[c1], pb[c2], size);
+        b_y = slope(wy0, wy1, wy2, pb[0], pb[c1], pb[c2], size);
+      } else {
+        r_x = 0; r_y = 0; g_x = 0; g_y = 0; b_x = 0; b_y = 0;
+      }
+      if command[2] {
+        u_x = slope(wx0, wx1, wx2, pu[0], pu[c1], pu[c2], size);
+        u_y = slope(wy0, wy1, wy2, pu[0], pu[c1], pu[c2], size);
+        v_x = slope(wx0, wx1, wx2, pv[0], pv[c1], pv[c2], size);
+        v_y = slope(wy0, wy1, wy2, pv[0], pv[c1], pv[c2], size);
+        load_clut();
+      }
+      short_left = cross(i0, i1, i2)[31];
+      if py[k0] == py[i0] {
+        long_edge(i0, i2);
+        start_part(i0, i1);
+        part_a = i1;
+        part_b = i2;
+      } else if py[k0] == py[i2] {
+        long_edge(i2, i0);
+        start_part(i2, i1);
+        part_a = i1;
+        part_b = i0;
+      } else {
+        long_edge(i0, i2);
+        start_part(i1, i2);
+        part_a = i1;
+        part_b = i0;
+      }
+      part = 0;
+      in_row = 0;
+    }
+  }
+
+  // One row of the triangle: where it starts and ends, and the values at its start.
+  proc start_row() {
+    let yy = upward ? line_y - 1 : line_y;
+    line_y = upward ? line_y - 1 : line_y + 1;
+    let xl = long_x + long_step * sext(yy - long_y, 64);
+    let xs = short_x + short_step * sext(yy - short_y, 64);
+    let xa = short_left ? xs : xl;
+    let xb = short_left ? xl : xs;
+    let from = xa[51:20];
+    let to = xb[51:20];
+    let row_y = sext((py[base] + sext(offset_y, 32))[10:0], 32) + (yy - py[base]);
+    if slt(from, to) && !slt(row_y, zext(top, 32)) && !slt(zext(bottom, 32), row_y)
+      && !(tall && interlaced && !to_display && row_y[0] == shown_row()) {
+      spend(command[1] ? ROW + ROW / 2 : ROW);
+      let first = sext((from + sext(offset_x, 32))[10:0], 32);
+      let last = first + (to - from);
+      let begin = slt(first, zext(left, 32)) ? zext(left, 32) : first;
+      let stop = slt(zext(right, 32) + 1, last) ? zext(right, 32) + 1 : last;
+      if slt(begin, stop) {
+        let dx = begin - sext((px[base] + sext(offset_x, 32))[10:0], 32);
+        let dy = yy - py[base];
+        x = begin;
+        x_end = stop;
+        y = row_y;
+        if command[4] {
+          r = cat(pr[base][19:0], 12'h800) + r_x * dx + r_y * dy;
+          g = cat(pg[base][19:0], 12'h800) + g_x * dx + g_y * dy;
+          b = cat(pb[base][19:0], 12'h800) + b_x * dx + b_y * dy;
+        }
+        if command[2] {
+          u = cat(pu[base][19:0], 12'h800) + u_x * dx + u_y * dy;
+          v = cat(pv[base][19:0], 12'h800) + v_x * dx + v_y * dy;
+        }
+        in_row = 1;
+      }
+    }
+  }
+  fn held(c: u32) -> u8 { return c[31] ? 8'd0 : c[31:20] != 0 ? 8'hFF : c[19:12]; }
+
+  proc triangle_step() {
+    if fresh { start_triangle(); }
+    else if in_row {
+      let textured = command[2];
+      let shaded = command[4];
+      if shaded { plot(x, y, held(r), held(g), held(b), u[19:12], v[19:12], textured, !(textured && command[0])); }
+      else { plot(x, y, r[19:12], g[19:12], b[19:12], u[19:12], v[19:12], textured, textured && !command[0]); }
+      spend(textured || shaded ? TEXTURED : command[1] ? MIXED : PLAIN);
+      x = x + 1;
+      if shaded {
+        r = r + r_x;
+        g = g + g_x;
+        b = b + b_x;
+      }
+      if textured {
+        u = u + u_x;
+        v = v + v_x;
+      }
+      if x == x_end { in_row = 0; }
+    } else if line_y != line_end_y { start_row(); }
+    else if !part {
+      part = 1;
+      start_part(part_a, part_b);
+    } else { finish_triangle(); }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Rectangles, lines, fills and copies
+
+  proc start_rectangle(point: u32, coordinates: u32, w: u32, h: u32) {
+    let sx = sext((point[10:0] + offset_x), 32);
+    let sy = sext((point[26:16] + offset_y), 32);
+    let begin_x = slt(sx, zext(left, 32)) ? zext(left, 32) : sx;
+    let begin_y = slt(sy, zext(top, 32)) ? zext(top, 32) : sy;
+    let end_x = slt(zext(right, 32) + 1, sx + w) ? zext(right, 32) + 1 : sx + w;
+    let end_y = slt(zext(bottom, 32) + 1, sy + h) ? zext(bottom, 32) + 1 : sy + h;
+    spend(CLOCK * 50);
+    if slt(begin_x, end_x) && slt(begin_y, end_y) {
+      state = RECTANGLE;
+      odd = 0;
+      if command[2] {
+        load_clut();
+        if !flip_x && coordinates[0] { odd = depth[1] ? 3'd3 : 3'd7; }
+      }
+      let s = flip_x ? coordinates[7:0] | 1 : coordinates[7:0];
+      from_x = zext(flip_x ? s - (begin_x - sx)[7:0] : s + (begin_x - sx)[7:0], 32);
+      from_y = zext(flip_y ? coordinates[15:8] - (begin_y - sy)[7:0] : coordinates[15:8] + (begin_y - sy)[7:0], 32);
+      at_x = begin_x;
+      x = begin_x;
+      y = begin_y;
+      x_end = end_x;
+      high = end_y;
+      u = from_x;
+      in_row = 0;
+    }
+  }
+  proc rectangle_step() {
+    if !in_row {
+      if y == high {
+        state = COMMAND;
+        odd = 0;
+      } else if tall && interlaced && !to_display && y[0] == shown_row() {
+        y = y + 1;
+        from_y = flip_y ? from_y - 1 : from_y + 1;
+      } else {
+        spend(!command[2] && command[1] ? ROW * 4 : ROW);
+        x = at_x;
+        u = from_x;
+        in_row = 1;
+      }
+    } else {
+      let c = words[0];
+      plot(x, y, c[7:0], c[15:8], c[23:16], u[7:0], from_y[7:0], command[2], 0);
+      spend(!command[2] && command[1] ? SPRITE_MIXED : SPRITE);
+      u = flip_x ? u - 1 : u + 1;
+      x = x + 1;
+      if x == x_end {
+        in_row = 0;
+        y = y + 1;
+        from_y = flip_y ? from_y - 1 : from_y + 1;
+      }
+    }
+  }
+
+  // A line from corner 0 to corner 1.
+  proc start_line() {
+    let swap = slt(px[1], px[0]) || (px[0] == px[1] && py[0] != py[1]);
+    let a: u2 = swap ? 1 : 0;
+    let c: u2 = swap ? 0 : 1;
+    let dx = px[c] - px[a];
+    let dy = py[c] - py[a];
+    let ax = dx[31] ? 0 - dx : dx;
+    let ay = dy[31] ? 0 - dy : dy;
+    if ax < 1024 && ay < 512 {
+      let steps = ax > ay ? ax : ay;
+      let n = zext(steps, 64);
+      let one = steps == 0;
+      line_dx = one ? 64'd0 : away(cat(dx, 32'd0), n);
+      line_dy = one ? 64'd0 : away(cat(dy, 32'd0), n);
+      line_x = cat(px[a] + sext(offset_x, 32), 32'h80000000) - (one ? 64'd0 : 64'd1024);
+      line_yy = cat(py[a] + sext(offset_y, 32), 32'h80000000) - (dy[31] ? 64'd1024 : 64'd0);
+      r = cat(pr[a][19:0], 12'h800);
+      g = cat(pg[a][19:0], 12'h800);
+      b = cat(pb[a][19:0], 12'h800);
+      if command[4] && !one {
+        r_x = divided(sext(pr[c] - pr[a], 64) << 12, n)[31:0];
+        g_x = divided(sext(pg[c] - pg[a], 64) << 12, n)[31:0];
+        b_x = divided(sext(pb[c] - pb[a], 64) << 12, n)[31:0];
+      } else { r_x = 0; g_x = 0; b_x = 0; }
+      line_left = steps + 1;
+      state = LINE;
+    }
+    spend(command[4] ? CLOCK * 125 : CLOCK * 60);
+  }
+  // n / d, rounded away from 0.
+  fn away(n: u64, d: u64) -> u64 {
+    let m = n[63] ? 0 - n : n;
+    let q = (m + d - 1) / d;
+    return n[63] ? 0 - q : q;
+  }
+  proc line_step() {
+    let sx = sext(line_x[42:32], 32);
+    let sy = sext(line_yy[42:32], 32);
+    if !slt(sx, zext(left, 32)) && !slt(zext(right, 32), sx) && !slt(sy, zext(top, 32)) && !slt(zext(bottom, 32), sy)
+      && !(tall && interlaced && !to_display && sy[0] == shown_row()) {
+      plot(sx, sy, held(r), held(g), held(b), 0, 0, 0, 1);
+    }
+    line_x = line_x + line_dx;
+    line_yy = line_yy + line_dy;
+    r = r + r_x;
+    g = g + g_x;
+    b = b + b_x;
+    spend(256);
+    line_left = line_left - 1;
+    if line_left == 0 { state = COMMAND; }
+  }
+
+  proc fill_step() {
+    let c = words[0];
+    let point = cat(1'd0, c[23:19], c[15:11], c[7:3]);
+    if !(tall && interlaced && !to_display && (at_y[0] ^ row[0]) == shown_row()) {
+      for i: u5 in 0 .. 16 { vram[cat((at_y + row)[8:0], (at_x + col)[9:4], i[3:0])] = point; }
+    }
+    spend(16 * 31);
+    col = col + 16;
+    if col >= wide {
+      col = 0;
+      row = row + 1;
+      spend(CLOCK * 3);
+      if row >= high { state = COMMAND; }
+    }
+  }
+  // Up to 128 points of a row are read before they are written.
+  proc copy_step() {
+    let n = wide - col < 128 ? wide - col : 32'd128;
+    for i: u8 in 0 .. 128 {
+      if zext(i, 32) < n { buffer[i[6:0]] = vram[cat((from_y + row)[8:0], (from_x + col)[9:0] + zext(i, 10))]; }
+    }
+    for i: u8 in 0 .. 128 {
+      if zext(i, 32) < n {
+        let to = cat((at_y + row)[8:0], (at_x + col)[9:0] + zext(i, 10));
+        if !(mask_check && vram[to][15]) { vram[to] = buffer[i[6:0]] | cat(mask_set, 15'd0); }
+      }
+    }
+    spend(n * 523);
+    col = col + 128;
+    if col >= wide {
+      col = 0;
+      row = row + 1;
+      spend(CLOCK * 21);
+      if row == high { state = COMMAND; }
+    }
+  }
+
+  proc next_point() {
+    col = col + 1;
+    if col == wide {
+      col = 0;
+      row = row + 1;
+      if row == high {
+        row = 0;
+        state = COMMAND;
+      }
+    }
+  }
+  proc receive_point(point: u16) {
+    if state == RECEIVE {
+      let to = cat((at_y + row)[8:0], (at_x + col)[9:0]);
+      if !(mask_check && vram[to][15]) { vram[to] = point | cat(mask_set, 15'd0); }
+      next_point();
+      if state == COMMAND { forget_textures(); }
+    }
+  }
+  // One word of VRAM goes out. The transfer ends when its last word has been taken.
+  proc send_step() {
+    if sent_count < 16 && row != high {
+      let first = vram[cat((at_y + row)[8:0], (at_x + col)[9:0])];
+      col = col + 1;
+      if col == wide { col = 0; row = row + 1; }
+      let next = vram[cat((at_y + row)[8:0], (at_x + col)[9:0])];
+      sent[sent_first + sent_count[3:0]] = cat(row == high ? 16'd0 : next, first);
+      if row != high {
+        col = col + 1;
+        if col == wide { col = 0; row = row + 1; }
+      }
+      sent_count = sent_count + 1;
+    } else {
+      if row == high && sent_count == 0 { state = COMMAND; } else { waiting = 1; }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Commands
+
+  // The number of words of a command, 0 for a poly-line.
+  fn words_of(c: u8) -> u4 {
+    match c[7:5] {
+      0 => { return c == 2 ? 3 : 1; }
+      1 => { // a colour a corner or one, a point, and texture coordinates
+        let corners: u4 = c[3] ? 4 : 3;
+        return c[4] ? (c[2] ? corners * 3 : corners * 2) : c[2] ? corners * 2 + 1 : corners + 1;
+      }
+      2 => { return c[4] ? 4 : 3; }
+      3 => { return (c[4:3] == 0 ? 4'd3 : 4'd2) + zext(c[2], 4); }
+      4 => { return 4; }
+      5 | 6 => { return 3; }
+      _ => { return 1; }
+    }
+  }
+  proc set_page(d: u16) {
+    if page_x != d[3:0] || page_y != d[4] || page_high != (d[11] & allow_high) || (depth == 0) != (d[8:7] == 0) { forget_textures(); }
+    page_x = d[3:0];
+    page_y = d[4];
+    mixing = d[6:5];
+    depth = d[8:7];
+    page_high = d[11] & allow_high;
+  }
+  proc corner(k: u2, colour: u32, point: u32, coordinates: u32) {
+    px[k] = sext(point[10:0], 32);
+    py[k] = sext(point[26:16], 32);
+    pr[k] = zext(colour[7:0], 32);
+    pg[k] = zext(colour[15:8], 32);
+    pb[k] = zext(colour[23:16], 32);
+    pu[k] = zext(coordinates[7:0], 32);
+    pv[k] = zext(coordinates[15:8], 32);
+  }
+
+  proc polygon() {
+    let stride: u4 = command[4] ? (command[2] ? 3 : 2) : command[2] ? 2 : 1;
+    for i: u3 in 0 .. 4 {
+      let at = command[4] ? zext(i, 4) * stride : zext(i, 4) * stride + 1; // this corner's colour, or its point
+      let point = command[4] ? at + 1 : at;
+      corner(i[1:0], words[command[4] ? at : 4'd0], words[point], command[2] ? words[point + 1] : 32'd0);
+    }
+    if command[2] {
+      let first: u4 = 2;
+      clut_x = words[first][21:16];
+      clut_y = words[first][30:22];
+      set_page(words[command[4] ? 4'd5 : 4'd4][31:16]);
+    }
+    spend(command[4] ? (command[2] ? CLOCK * 295 : CLOCK * 200) : command[2] ? CLOCK * 130 : CLOCK * 50);
+    second = 0;
+    fresh = 1;
+    state = TRIANGLE;
+  }
+
+  // Runs the command whose words are gathered.
+  proc run_command() {
+    let c = words[0];
+    count = 0;
+    match command[7:5] {
+      0 => {
+        if command == 0x01 {
+          forget_textures();
+          clut_tag4 = 0xFFFF;
+          clut_tag8 = 0xFFFF;
+        }
+        if command == 0x02 {
+          at_x = zext(cat(words[1][9:4], 4'd0), 32);
+          at_y = zext(words[1][24:16], 32);
+          wide = zext((zext(words[2][9:0], 11) + 15)[10:4], 32) << 4;
+          high = zext(words[2][24:16], 32);
+          col = 0;
+          row = 0;
+          spend(CLOCK * 10);
+          if wide != 0 && high != 0 { state = FILL; }
+        }
+        if command == 0x1F { request = 1; }
+      }
+      1 => { polygon(); }
+      2 => {
+        corner(0, c, words[1], 0);
+        corner(1, command[4] ? words[2] : c, words[command[4] ? 4'd3 : 4'd2], 0);
+        start_line();
+        if command[3] { // a poly-line goes on from here
+          chained = 1;
+          count = 2;
+          if command[4] {
+            words[0] = words[2];
+            words[1] = words[3];
+          } else { words[1] = words[2]; }
+        }
+      }
+      3 => {
+        if command[2] {
+          clut_x = words[2][21:16];
+          clut_y = words[2][30:22];
+        }
+        let size = words[command[2] ? 4'd3 : 4'd2];
+        let w = command[4:3] == 0 ? zext(size[9:0], 32) : command[4:3] == 1 ? 32'd1 : command[4:3] == 2 ? 32'd8 : 32'd16;
+        let h = command[4:3] == 0 ? zext(size[24:16], 32) : command[4:3] == 1 ? 32'd1 : command[4:3] == 2 ? 32'd8 : 32'd16;
+        start_rectangle(words[1], words[2], w, h);
+      }
+      4 | 5 | 6 => {
+        let size = command[7:5] == 4 ? words[3] : words[2];
+        let target = command[7:5] == 4 ? words[2] : words[1];
+        from_x = zext(words[1][9:0], 32);
+        from_y = zext(words[1][24:16], 32);
+        at_x = zext(target[9:0], 32);
+        at_y = zext(target[24:16], 32);
+        wide = size[9:0] == 0 ? 32'd1024 : zext(size[9:0], 32);
+        high = size[24:16] == 0 ? 32'd512 : zext(size[24:16], 32);
+        col = 0;
+        row = 0;
+        forget_textures();
+        if command[7:5] == 4 {
+          state = COPY;
+          spend(CLOCK * 50);
+        } else {
+          state = command[7:5] == 5 ? RECEIVE : SEND;
+          sent_count = 0;
+        }
+      }
+      _ => {
+        match command {
+          0xE1 => {
+            set_page(c[15:0]);
+            dithered = c[9];
+            to_display = c[10];
+            flip_x = c[12];
+            flip_y = c[13];
+          }
+          0xE2 => {
+            window_mask_x = c[4:0];
+            window_mask_y = c[9:5];
+            window_x = c[14:10];
+            window_y = c[19:15];
+          }
+          0xE3 => {
+            left = c[9:0];
+            top = c[19:10];
+          }
+          0xE4 => {
+            right = c[9:0];
+            bottom = c[19:10];
+          }
+          0xE5 => {
+            offset_x = c[10:0];
+            offset_y = c[21:11];
+          }
+          0xE6 => {
+            mask_set = c[0];
+            mask_check = c[1];
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+
+  proc take_word() {
+    let w = fifo[fifo_first];
+    fifo_first = fifo_first + 1;
+    fifo_count = fifo_count - 1;
+    if state == RECEIVE {
+      spend(436);
+      receive_point(w[15:0]);
+      receive_point(w[31:16]);
+    } else if chained && count == 2 && (w & 0xF000F000) == 0x50005000 {
+      chained = 0;
+      count = 0;
+    } else {
+      if count == 0 { command = w[31:24]; }
+      words[count] = w;
+      count = count + 1;
+      if count == words_of(command) { run_command(); }
+    }
+  }
+
+  proc step() {
+    match state {
+      COMMAND | RECEIVE => { if fifo_count == 0 { waiting = 1; } else { take_word(); } }
+      SEND => { send_step(); }
+      TRIANGLE => { triangle_step(); }
+      RECTANGLE => { rectangle_step(); }
+      LINE => { line_step(); }
+      FILL => { fill_step(); }
+      COPY => { copy_step(); }
+    }
+  }
+
+  proc clear_commands() {
+    fifo_count = 0;
+    sent_count = 0;
+    count = 0;
+    chained = 0;
+    second = 0;
+    odd = 0;
+    state = COMMAND;
+    work = 0;
+  }
+
+  proc control(d: u32) {
+    let c: u6 = d[29:24];
+    match c {
+      0x00 => {
+        page_x = 0; page_y = 0; mixing = 0; depth = 0; dithered = 0; to_display = 0; page_high = 0; flip_x = 0; flip_y = 0;
+        window_mask_x = 0; window_mask_y = 0; window_x = 0; window_y = 0;
+        left = 0; top = 0; right = 0; bottom = 0; offset_x = 0; offset_y = 0; mask_set = 0; mask_check = 0;
+        clear_commands();
+        forget_textures();
+        clut_tag4 = 0xFFFF;
+        clut_tag8 = 0xFFFF;
+        request = 0; blanked = 1; direction = 0; start_x = 0; start_y = 0;
+        x1 = 512; x2 = 3072; y1 = 16; y2 = 256;
+        width_code = 0; tall = 0; pal = 0; deep = 0; interlaced = 0; reversed = 0;
+        field = 0;
+        shown_field = 0;
+      }
+      0x01 => { clear_commands(); }
+      0x02 => { request = 0; }
+      0x03 => { blanked = d[0]; }
+      0x04 => { direction = d[1:0]; }
+      0x05 => {
+        start_x = cat(d[9:1], 1'd0);
+        start_y = d[18:10];
+      }
+      0x06 => {
+        x1 = d[11:0];
+        x2 = d[23:12];
+      }
+      0x07 => {
+        y1 = d[9:0];
+        y2 = d[19:10];
+      }
+      0x08 => {
+        width_code = cat(d[6], d[1:0]);
+        tall = d[2];
+        pal = d[3];
+        deep = d[4];
+        interlaced = d[5];
+        reversed = d[7];
+      }
+      0x09 => { allow_high = d[0]; }
+      0x10 | 0x11 | 0x12 | 0x13 | 0x14 | 0x15 | 0x16 | 0x17 | 0x18 | 0x19 | 0x1A | 0x1B | 0x1C | 0x1D | 0x1E | 0x1F => {
+        match d[3:0] {
+          2 => { info = cat(info[31:20], window_y, window_x, window_mask_y, window_mask_x); }
+          3 => { info = cat(info[31:20], top, left); }
+          4 => { info = cat(info[31:20], bottom, right); }
+          5 => { info = cat(info[31:22], offset_y, offset_x); }
+          7 => { info = 2; }
+          8 => { info = 0; }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The display
+
+  fn eight(c: u5) -> u8 { return cat(c, c[4:2]); }
+
+  // Puts the display's line on the screen.
+  proc show_line() {
+    let first: u10 = pal ? 35 : 16;
+    let place = line - first;
+    if line >= first && place < (pal ? 10'd256 : 10'd240) {
+      let two = tall && interlaced;
+      let to = two ? cat(place[8:0], shown_field) : place;
+      let d = zext(divider(width_code), 32);
+      let shown = !blanked && !outside_lines();
+      let from_row = start_y + (two ? cat((line - y1)[7:0], shown_field) : (line - y1)[8:0]);
+      // The display's points: how many, and where its first is on the screen, a signed number.
+      let points = x2 > x1 ? ((zext(x2 - x1, 32) / d) + 2) & 0xFFC : 32'd0;
+      let begin = (zext(x1, 32) + 7 * d) / d - 7 - 608 / d;
+      for i: u10 in 0 .. 640 {
+        let column = zext(i, 32) - begin;
+        if zext(i, 32) < columns {
+          var colour: u24 = 0;
+          if shown && column < points {
+            if deep {
+              let bytes = column * 3 + cat(21'd0, start_x, 1'd0);
+              let low = vram[cat(from_row, bytes[10:1])];
+              let next = vram[cat(from_row, bytes[10:1] + 1)];
+              colour = bytes[0] ? cat(low[15:8], next[7:0], next[15:8]) : cat(low[7:0], low[15:8], next[7:0]);
+            } else {
+              let point = vram[cat(from_row, start_x + column[9:0])];
+              colour = cat(eight(point[4:0]), eight(point[9:5]), eight(point[14:10]));
+            }
+          }
+          screen[zext(to, 19) * columns[18:0] + zext(i, 19)] = colour;
+        }
+      }
+    }
+  }
+
+  proc display(clocks: u5) {
+    line_ended = 0;
+    framed = 0;
+    let d = divider(width_code);
+    let sum = zext(dot_fraction, 8) + zext(clocks, 8);
+    dots_now = sum / zext(d, 8);
+    dot_fraction = (sum % zext(d, 8))[3:0];
+    clock = clock + zext(clocks, 13);
+    let whole: u13 = pal ? 3406 : 3412;
+    let end_at: u13 = whole + zext(half & !pal, 13);
+    if !ended && (clock >= zext(x2, 13) || clock >= end_at) {
+      ended = 1;
+      line_ended = 1;
+      show_line();
+    }
+    if clock >= end_at {
+      clock = clock - end_at;
+      half = !half;
+      ended = 0;
+      line = line + 1;
+      if line >= (pal ? (interlaced ? 10'd313 : 10'd314) : 10'd263) {
+        line = 0;
+        if interlaced { field = !field; }
+      }
+      if line == y2 {
+        shown_field = interlaced && !field;
+        framed = 1;
+      }
+    }
+  }
+
+  tick {
+    if sent_count == 0 && state != SEND { sent_first = 0; }
+    if control_write { control(control_data); }
+    if reset { control(0); }
+    let sum = zext(fraction, 32) + 32'd715909 * zext(CLOCKS, 32);
+    let clocks = sum / 451584;
+    fraction = (sum % 451584)[19:0];
+    display(clocks[4:0]);
+    work = work + (clocks << 8);
+    if !slt(work, 1) {
+      waiting = 0;
+      for i: u8 in 0 .. STEPS {
+        if !waiting && !slt(work, 1) { step(); }
+      }
+      if waiting && !slt(work, 1) { work = 0; }
+    }
+  }
+}

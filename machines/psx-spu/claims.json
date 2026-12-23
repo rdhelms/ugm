@@ -1,0 +1,52 @@
+{
+  "machine": "psx-spu",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ares",
+      "subject": "psx_spu",
+      "statement": "In each of the 13 runs of checks/psx-spu-ares.ts (65,000 samples in all: every shift and filter of the ADPCM blocks at several pitches, envelopes of every kind, volumes that sweep, voices that bend the next one's pitch, noise, the echo, loops, ends and the interrupt, and random writes to the registers), every voice's envelope, the voices that have reached their end and the interrupt's flag after each sample, and at the end the sound of both sides and the 512 KiB of memory, equal those of ares's PlayStation SPU at revision 99a40a4, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The echo's volumes are signed here and not in ares, so the runs give them no negative value. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's PlayStation SPU (ares/ps1/spu), driven by test/psx-spu-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ps1/spu",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's PlayStation SPU (ares/ps1/spu) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ps1/spu"
+        }
+      },
+      "check": "psx-spu-ares",
+      "expect": {
+        "unit": "run",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "psx_spu",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), psx_spu runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that psx_spu uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs psx_spu).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "psx-spu-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

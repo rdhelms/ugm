@@ -1,0 +1,51 @@
+{
+  "machine": "playstation",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ps1-tests",
+      "subject": "playstation",
+      "statement": "24 of the 27 programs of ps1-tests (release build-158) that checks/playstation-ps1-tests.ts runs give what their publisher expects of them, on the WebAssembly tier (src/wasm.ts), with OpenBIOS as the start-up ROM. The 10 pictures of the video memory equal every point: clipping, the cache of colour tables, quadrilaterals, rectangles, flipped, overflowing and interpolated textures, see-through drawing (in the 320 x 240 points it draws), a shaded triangle, and copies that overlap. Each test that these 5 programs judge themselves passes: the geometry unit (1,150 tests), the coprocessors, code in the devices' registers, the ordering table's DMA channel, and transfers of the sound unit's memory. The logs of the DMA control register, the drawing mode and the mask bit are equal, and so are the bytes that the picture decoder gives in 3 programs. The clocks of a read of 17 places in the memory are within 1 of the log's, the clocks of 130 DMA transfers with every kind of chopping within 11 % (whether the picture unit is still busy after a transfer, which the log also says, is not compared: 13 of the 130 differ), and the times of 14 kinds of drawing and transfer within 5 %. Three programs do not match: gpu/lines in 64 points of a line whose colour the program never sets; cpu/io-access-bitwidth in what is left on the bus where a register has no bits; and dma/chain-looping, in which a loop of the processor runs 7 clocks a turn and the log's 8. Of the picture decoder only what it gives is compared, not when.",
+      "evidence": "corpus",
+      "source": {
+        "name": "JaCzekanski's ps1-tests, release build-158",
+        "url": "https://github.com/JaCzekanski/ps1-tests/releases/tag/build-158",
+        "revision": "build-158 (tests.zip)",
+        "licence": "MIT; OpenBIOS: MIT",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/JaCzekanski/ps1-tests/blob/f727802fead11f1daa7549285548392ef87749cb/README.md"
+        }
+      },
+      "check": "playstation-ps1-tests",
+      "expect": {
+        "unit": "program",
+        "total": 27,
+        "passing": 24
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "playstation",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), playstation runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that playstation uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs playstation).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "playstation-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

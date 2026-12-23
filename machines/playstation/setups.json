@@ -1,0 +1,62 @@
+{
+  "machine": "playstation",
+  "files": {
+    "openbios": {
+      "name": "pcsx-redux-nightly-35449.20261223.19-x64.zip",
+      "about": "Build 35449 of the emulator PCSX-Redux, which holds OpenBIOS (openbios.bin): a free start-up ROM for the PlayStation made by the PCSX-Redux authors, under the MIT licence. UGM uses openbios.bin alone",
+      "from": "https://distrib.app/pub/org/pcsx-redux/project/dev-win-x64",
+      "bytes": 51614306,
+      "sha256": "cdd47f8e4b13744fec49fc0021e1dede8c0d4b79bcdbcdc5e4694471846d087a"
+    }
+  },
+  "made": {
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own start-up ROM that turns two textured cubes before eight colour bars and plays a tune, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/playstation-test-card.ts",
+      "export": "testCard"
+    },
+    "program_disc": {
+      "name": "UGM's program disc",
+      "about": "The directory of UGM's own disc with one program on it, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/playstation-disc.ts",
+      "export": "programDisc"
+    }
+  },
+  "setups": [
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program in the place of the console's start-up ROM: two textured cubes, one of them see-through, turn before a shaded sky, and a tune plays. The first pad's directions turn the cubes.",
+      "roots": [
+        "playstation"
+      ],
+      "storages": {
+        "bios": {
+          "made": "test_card"
+        }
+      }
+    },
+    {
+      "name": "A program",
+      "about": "OpenBIOS, a free start-up ROM that you download from its publisher, starts the program (.exe or .ps-exe, a PS-X EXE file of at most 4 MiB) that you give, from a disc that UGM makes for it. Whole game discs do not fit yet.",
+      "roots": [
+        "playstation"
+      ],
+      "storages": {
+        "bios": {
+          "file": "openbios",
+          "entry": "openbios.bin"
+        },
+        "disc": {
+          "given": "the program's PS-X EXE file (.exe or .ps-exe)",
+          "into": {
+            "made": "program_disc",
+            "at": 49152,
+            "length_at": 45134,
+            "length_bytes": 4
+          }
+        }
+      }
+    }
+  ]
+}
