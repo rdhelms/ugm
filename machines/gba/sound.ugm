@@ -50,6 +50,7 @@ component gba_sound {
     psg.wdata = wdata;
     psg.write = write == 0 || (address[8:0] != 32 && address >= 40) ? 0 : address == 32 ? cat(2'd0, lanes[1:0]) : lanes;
     psg.step = clocks[1:0] == 3;
+    psg.hold = 0;
     psg.counter = clocks[17:2];
     psg_clock = psg.step == 1 || write == 1;
     left = left_held;

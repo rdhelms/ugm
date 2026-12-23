@@ -16,8 +16,8 @@
 // Interrupts: `irq` holds the interrupt requests that are enabled (IE & IF), bit 0 VBlank to bit 4 joypad. The
 // processor checks for them at the end of each opcode fetch (GBCTR: "IR, intr = fetch_cycle(addr=PC)"): with IME = 1
 // and a request present then, the fetched opcode is discarded, PC is not advanced, and that fetch becomes the first
-// of the dispatch's five machine cycles. In the cycle that chooses the interrupt to serve, `ack` has that
-// interrupt's bit set, so that its request is cleared.
+// of the dispatch's five machine cycles. `ack` has the bit of the interrupt being served set in the cycle after them,
+// the fetch of the handler's first opcode, so that the machine clears its request.
 //
 // HALT: while halted and no request is present, each machine cycle is an internal cycle (addr and data keep HALT's
 // address and opcode). A halted cycle in which a request is present is the fetch of the opcode after HALT, and it
@@ -33,12 +33,14 @@
 // machines/dmg (halt_ime0_nointr_timing, halt_ime1_timing2-GS, di_timing-GS, timer/rapid_toggle).
 //
 // STOP: `stop` is 1 in the machine cycle after STOP's fetch. With no request present (irq = 0) the processor stops:
-// each machine cycle is an internal cycle (`stopped` = 1) until one ends with a request present or with `wake` = 1;
-// the cycle after that fetches the opcode two bytes after STOP's, so the byte after STOP is never executed (as AGE's
-// spsw-stop-prefetch measures). With a request present, STOP does not stop the processor: the next cycle fetches the
-// byte after STOP, and an EI just before STOP sets IME only when that byte's instruction ends (as AGE's
-// spsw-interrupts measures with EI, STOP, NOP). The corpus gives STOP's cycles with no request present. An undefined
-// opcode locks the processor up: it does nothing more.
+// each machine cycle is an internal cycle (`stopped` = 1) until one ends with `wake` = 1; the cycle after that fetches
+// the opcode two bytes after STOP's, so the byte after STOP is never executed (as AGE's spsw-stop-prefetch measures).
+// With a request present, STOP does not stop the processor: the next cycle fetches the byte after STOP, and an EI just
+// before STOP sets IME only when that byte's instruction ends (as AGE's spsw-interrupts measures with EI, STOP, NOP).
+// When STOP's fetch ends with `wake` = 1, `stop` stays 0, and with no request present the processor halts, as by HALT,
+// and continues two bytes after STOP's opcode (Pan Docs, "Using the STOP Instruction", its chart). The corpus gives
+// STOP's cycles with no request present and `wake` = 0. An undefined opcode locks the processor up: it does nothing
+// more.
 //
 // Evidence: checks/sm83-singlestep.ts runs the SingleStepTests sm83 corpus against this description (claims.json).
 
@@ -47,15 +49,17 @@
 component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u16 = 0, INIT_SP: u16 = 0, INIT_PC: u16 = 0) {
   in din: u8;
   in ce: u1;
-  in irq: u5;
+  in ie: u5; // the interrupts that are enabled (IE), bit 0 VBlank to bit 4 joypad
+  in requested: u5; // the interrupts that are requested (IF)
   in halt_irq: u5; // the requests as a halted processor sees them at the end of its second and later cycles (see HALT)
-  in wake: u1; // 1: a processor stopped by STOP resumes, as it does when the machine ends a speed switch (see STOP)
+  in wake: u1; // 1: a processor stopped by STOP resumes (see STOP)
   out addr: u16;
   out data: u8;
   out rd: u1;
   out wr: u1;
   out ack: u5;
   out stopped: u1; // 1 while STOP has stopped the processor
+  out halted: u1; // 1 while HALT has halted the processor and no request wakes it
   out stop: u1; // 1 in the machine cycle after STOP's, whether or not STOP stopped the processor (see STOP)
   // The increment and decrement unit: 1 in a machine cycle in which it increments or decrements BC, DE, HL or SP,
   // with that register's value (before the change) in idu_addr; on the chip that value is driven as an address, and
@@ -72,7 +76,7 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   // What the processor is doing between instructions.
   const RUN: u2 = 0; // executing instructions
   const HALTED: u2 = 1; // after HALT, until an interrupt is requested
-  const STOPPED: u2 = 2; // after STOP, until an interrupt is requested or `wake`; or locked up
+  const STOPPED: u2 = 2; // after STOP, until `wake`; or locked up
   const DISPATCH: u2 = 3; // serving an interrupt
 
   // ----- the programmer's registers -----
@@ -109,11 +113,15 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
   // 1 in a halted cycle in which a request is present: that cycle fetches the opcode at PC.
   fn waking() -> u1 { return state == HALTED && (halt_first == 1 ? irq : halt_irq) != 0; }
 
+  wire irq: u5;
+
   comb {
+    irq = ie & requested;
     addr = waking() == 1 ? pc : ab;
     rd = cycle == FETCH || cycle == READ || waking() == 1;
     wr = cycle == WRITE;
     data = cycle == WRITE ? dout : dbus;
+    halted = state == HALTED && waking() == 0;
     ack = ack_bits;
     idu = idu_on;
     idu_addr = idu_at;
@@ -138,8 +146,8 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
         step = step + 1;
         dispatch();
       } else if state == STOPPED {
-        // stopped: idle until an interrupt is requested or the machine wakes the processor
-        if locked == 0 && (irq != 0 || wake == 1) {
+        // stopped: idle until the machine wakes the processor
+        if locked == 0 && wake == 1 {
           state = RUN;
           pc = pc + 1;
           fetch();
@@ -198,26 +206,34 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
     ab = pc;
   }
 
-  // Serving an interrupt: the discarded opcode fetch, an internal cycle, PC pushed high byte first, then PC set to
-  // the vector in an internal cycle. The interrupt is chosen after the high byte is pushed, so a push that clears IE
-  // leaves no interrupt to serve and PC becomes 0.
+  // Serving an interrupt: the discarded opcode fetch, two internal cycles (in which the chip decrements PC, then SP), and
+  // PC pushed high byte first; the next cycle fetches from the vector (GBCTR, "Interrupt handling"; Gambatte's
+  // oamdma_src0000_busyint0002 places the pushes). The interrupt is chosen from those enabled once the high byte is
+  // pushed and those requested once the low byte is (as SameBoy's Core/sm83_cpu.c, Expat licence, and Gambatte's
+  // *_late_retrigger tests give it), so a push that clears IE leaves no interrupt to serve and PC becomes 0.
   proc dispatch() {
     match step {
-      1 => { use_idu(sp); idle(); }
-      2 => { sp = sp - 1; use_idu(sp); write(sp, pc[15:8]); }
-      3 => {
+      1 => { use_idu(pc); idle(); }
+      2 => { use_idu(sp); idle(); }
+      3 => { sp = sp - 1; use_idu(sp); write(sp, pc[15:8]); }
+      4 => {
         sp = sp - 1;
         write(sp, pc[7:0]);
         ime = 0;
-        tmp = 0;
-        if irq[0] == 1 { ack_bits = 1; tmp = 0x40; }
-        else if irq[1] == 1 { ack_bits = 2; tmp = 0x48; }
-        else if irq[2] == 1 { ack_bits = 4; tmp = 0x50; }
-        else if irq[3] == 1 { ack_bits = 8; tmp = 0x58; }
-        else if irq[4] == 1 { ack_bits = 16; tmp = 0x60; }
+        tmp = zext(ie, 16);
       }
-      4 => { pc = tmp; idle(); }
-      _ => { state = RUN; cycle = FETCH; ab = pc; }
+      _ => {
+        let serve: u5 = tmp[4:0] & requested;
+        pc = 0;
+        if serve[0] == 1 { ack_bits = 1; pc = 0x40; }
+        else if serve[1] == 1 { ack_bits = 2; pc = 0x48; }
+        else if serve[2] == 1 { ack_bits = 4; pc = 0x50; }
+        else if serve[3] == 1 { ack_bits = 8; pc = 0x58; }
+        else if serve[4] == 1 { ack_bits = 16; pc = 0x60; }
+        state = RUN;
+        cycle = FETCH;
+        ab = pc;
+      }
     }
   }
 
@@ -387,8 +403,13 @@ component sm83(INIT_AF: u16 = 0, INIT_BC: u16 = 0, INIT_DE: u16 = 0, INIT_HL: u1
         }
       }
       0x10 => { // STOP
-        stop_cycle = 1;
-        if irq == 0 {
+        stop_cycle = ~wake;
+        if irq == 0 && wake == 1 {
+          pc = pc + 1;
+          state = HALTED;
+          halt_first = 1;
+          idle();
+        } else if irq == 0 {
           state = STOPPED;
           idle();
         } else {

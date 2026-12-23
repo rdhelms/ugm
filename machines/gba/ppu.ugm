@@ -124,6 +124,7 @@ component gba_ppu {
   mem data: u16[4];
   mem active: u1[4];
   mem px: u3[4];
+  mem row: u3[4];           // the row of its tile, as the last look at the map had it: a write to the scroll takes effect there
   reg affine_tile: u8;
   reg affine_x: u3;
   reg affine_y: u3;
@@ -393,8 +394,9 @@ component gba_ppu {
   // The map's entry for the tile at which the background is, when a tile starts at pixel x of the line.
   proc fetch_map(b: u2, x: u9) {
     let at: u9 = x + scroll_x[b];
+    let y: u9 = zext(line_y[b], 9) + scroll_y[b];
+    row[b] = y[2:0];
     if at[2:0] == 0 {
-      let y: u9 = zext(line_y[b], 9) + scroll_y[b];
       let s: u2 = size[b];
       let block: u5 = map[b] + (s[0] == 1 && at[8] == 1 ? 1 : 0) + (s[1] == 1 && y[8] == 1 ? (s[0] == 1 ? 2 : 1) : 0);
       let entry: u16 = background_read(cat(1'd0, block, y[7:3], at[7:3], 1'd0));
@@ -414,7 +416,7 @@ component gba_ppu {
       let p: u3 = flip_x[b] == 1 ? ~px[b] : px[b];
       let wide: u1 = colours256[b];
       if (wide == 1 ? cat(1'd0, px[b][0]) : px[b][1:0]) == 0 {
-        let y: u3 = (line_y[b][2:0] + scroll_y[b][2:0]) ^ (flip_y[b] == 1 ? 3'd7 : 3'd0);
+        let y: u3 = row[b] ^ (flip_y[b] == 1 ? 3'd7 : 3'd0);
         let base: u17 = zext(tiles[b], 17) << 14;
         data[b] = background_read(wide == 1 ? base + cat(1'd0, character[b], y, p) : base + cat(2'd0, character[b], y, p[2:1]));
         busy_background = 1;
