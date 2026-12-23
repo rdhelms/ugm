@@ -1,0 +1,1438 @@
+// WebAssembly: the virtual machine of the World Wide Web Consortium's standard (WebAssembly Core Specification,
+// release 2.0) for programs in WebAssembly's binary format, with every instruction except the vector ones.
+//
+// The machine is given a module, the file that holds a program. It decodes the module, then instantiates it, and is
+// then `ready`: its functions can be called. Around it, the component that holds it (its embedder, in the standard's
+// words) gives the program what it imports and calls what it exports.
+//
+// Decoding. The module's instructions are turned into words of `code`, one word for one instruction, in which each
+// branch holds the word it goes to and what it leaves on the stack. The instructions block, loop, else and end become
+// no words, or a jump, and instructions that can never run (those between an unconditional branch and the end of its
+// block) become none. A module that is not valid is not detected: what it does is not described.
+//
+// Time. The standard gives instructions no duration. A tick runs up to STEPS steps: one word, or one item of the
+// module being decoded, or a part of the work of an instruction that moves many bytes or elements.
+//
+// Values. The value stack `stack` holds 64 bits for each value: a number of 32 bits is in the lower half, with zeros
+// above it. A function's parameters and other locals are on the stack below its operands. A reference is 0 for null,
+// 1 more than the function's index for a function, and 1 more than the embedder's own number for an external
+// reference.
+//
+// Floating point. Results that are not a number are the canonical one (float.ugm), as in the deterministic profile of
+// the standard's later release.
+//
+// The embedder.
+//   `length`    the module's size in bytes, 0 while there is none.
+//   `imports`   1 when the imports have been read, until the embedder answers `linked`. The embedder finds them in
+//               import_* and writes the values of imported globals to the first of `globals`, and the elements of
+//               an imported table to `table`. An imported memory is `memory`, with what the embedder has put in it. An
+//               imported table or memory has the least size that the module asks for, and may grow to the most, unless
+//               the embedder writes others (table_size, table_max, pages, page_max).
+//   `ready`     1 when no function runs. To call function `entry`, the embedder writes its arguments to the first of
+//               `stack` and holds `call` at 1 for one tick; when the machine is ready again, the results are there.
+//   `hosted`    1 when the program has called the imported function `host_fn`, until the embedder answers `done` for
+//               one tick. Its arguments are at stack[host_at] and up, and its results go to the same place.
+//   `stopped`   1 when the program has trapped, and `trap` why. A module that was once ready can still be called.
+//
+// Limits. The standard lets a machine limit sizes: they are this component's parameters. A module that exceeds
+// one of them stops with the trap LIMIT, and a table or a memory does not grow beyond its own.
+//
+// Not described: the vector instructions, memories of the program's own that another program shares, and the
+// validation of modules.
+
+component webassembly(
+  STEPS: u32 = 1,          // steps in a tick
+  MODULE: u32 = 65536,     // bytes of the module
+  CODE: u32 = 16,          // 2^CODE words of code
+  STACK: u32 = 14,         // 2^STACK values
+  CALLS: u32 = 1024,       // calls within calls
+  PAGES: u32 = 1,          // the most pages of 65536 bytes that memory grows to
+  TYPES: u32 = 1024,
+  FUNCS: u32 = 8192,
+  GLOBALS: u32 = 1024,
+  TABLES: u32 = 4,
+  ELEMS: u32 = 4096,       // the most elements of each table
+  SEGMENTS: u32 = 1024,    // element segments, and data segments
+  ITEMS: u32 = 8192,       // the elements in all element segments
+  IMPORTS: u32 = 64,
+  EXPORTS: u32 = 1024,
+  BLOCKS: u32 = 1024       // blocks within blocks
+) {
+  in length: u32;
+  in linked: u1;
+  in call: u1;
+  in entry: u32;
+  in done: u1;
+  out imports: u1;
+  out ready: u1;
+  out hosted: u1;
+  out host_fn: u32;
+  out host_at: u32;
+  out stopped: u1;
+  out trap: u8;
+
+  // Why a program has trapped.
+  const UNREACHABLE: u8 = 1;
+  const DIVIDE_BY_ZERO: u8 = 2;
+  const INTEGER_OVERFLOW: u8 = 3;
+  const NOT_AN_INTEGER: u8 = 4;
+  const MEMORY_BOUNDS: u8 = 5;
+  const TABLE_BOUNDS: u8 = 6;
+  const UNDEFINED_ELEMENT: u8 = 7;
+  const UNINITIALIZED_ELEMENT: u8 = 8;
+  const TYPE_MISMATCH: u8 = 9;
+  const STACK_EXHAUSTED: u8 = 10;
+  const LIMIT: u8 = 11;         // a limit of this machine, not of the program
+  const MALFORMED: u8 = 12;     // bytes that are no module of the instructions described
+
+  const TOP: u32 = 1 << STACK;
+  const PAGE: u32 = 65536;
+
+  // ----- the module, decoded ----------------------------------------------------------------------------------------
+
+  mem module: u8[MODULE];
+
+  reg types: u32;
+  mem type_at: u32[TYPES];        // where its parameters are in the module
+  mem type_params: u16[TYPES];
+  mem type_results: u16[TYPES];
+  mem type_same: u32[TYPES];      // the first type equal to it
+
+  reg funcs: u32;
+  reg func_imports: u32;          // the first so many functions are imported
+  mem func_type: u32[FUNCS];
+  mem func_code: u32[FUNCS];      // the first word of its code
+  mem func_room: u16[FUNCS];      // the most values it has on the stack, its locals with them
+
+  reg import_n: u32;
+  mem import_at: u32[IMPORTS];    // where its two names are in the module: each its length, then its bytes
+  mem import_kind: u8[IMPORTS];   // 0 a function, 1 a table, 2 a memory, 3 a global
+  mem import_index: u32[IMPORTS];
+  reg export_n: u32;
+  mem export_at: u32[EXPORTS];    // where its name is
+  mem export_kind: u8[EXPORTS];
+  mem export_index: u32[EXPORTS];
+
+  reg global_n: u32;
+  mem globals: u64[GLOBALS];
+  reg table_n: u32;
+  mem table: u32[TABLES * ELEMS]; // element i of table t at t * ELEMS + i
+  mem table_size: u32[TABLES];
+  mem table_max: u32[TABLES];
+  mem memory: u32[PAGES * 16384]; // four bytes in each, the first in bits 7..0
+  reg pages: u32;
+  reg page_max: u32;
+
+  reg item_n: u32;
+  mem items: u32[ITEMS];          // the references of the element segments
+  reg elem_n: u32;
+  mem elem_at: u32[SEGMENTS];     // a segment's first item
+  mem elem_len: u32[SEGMENTS];    // 0 once it is dropped
+  mem elem_mode: u2[SEGMENTS];    // PASSIVE, ACTIVE or DECLARED
+  mem elem_table: u32[SEGMENTS];  // where an active one goes
+  mem elem_to: u32[SEGMENTS];
+  reg data_n: u32;
+  mem data_at: u32[SEGMENTS];     // where its bytes are in the module
+  mem data_len: u32[SEGMENTS];
+  mem data_mode: u2[SEGMENTS];
+  mem data_to: u32[SEGMENTS];
+  const PASSIVE: u2 = 0;
+  const ACTIVE: u2 = 1;
+  const DECLARED: u2 = 2;
+
+  reg has_start: u1;
+  reg start: u32;
+  reg started: u1;                // the module is instantiated
+
+  // ----- the program's code -----------------------------------------------------------------------------------------
+
+  // A word's bits: 7..0 its operation, 39..8 its operand (a constant, an index, an offset, or the word that it goes
+  // to), 47..40 how many values a branch keeps, and 63..48 above how many of the function's values it leaves them.
+  // The operations are WebAssembly's opcodes, but for these:
+  mem code: u64[1 << CODE];
+  reg code_n: u32;
+  const ZEROS: u8 = 0x01;         // pushes operand zeros: the locals that are no parameters
+  const SKIP: u8 = 0x04;          // branches when the value it takes is 0: `if`
+  const LITERAL: u8 = 0x06;       // pushes the next word
+  // Those after the prefix 0xFC.
+  const SATURATE: u8 = 0xE0;      // and the 7 after it
+  const MEMORY_INIT: u8 = 0xE8;
+  const DATA_DROP: u8 = 0xE9;
+  const MEMORY_COPY: u8 = 0xEA;
+  const MEMORY_FILL: u8 = 0xEB;
+  const TABLE_INIT: u8 = 0xEC;
+  const ELEM_DROP: u8 = 0xED;
+  const TABLE_COPY: u8 = 0xEE;
+  const TABLE_GROW: u8 = 0xEF;
+  const TABLE_SIZE: u8 = 0xF0;
+  const TABLE_FILL: u8 = 0xF1;
+
+  // ----- the program's state ----------------------------------------------------------------------------------------
+
+  mem stack: u64[1 << STACK];
+  mem frames: u64[CALLS];         // the callers': where each goes on (31..0), and where its values begin (63..32)
+  reg depth: u32;
+  reg pc: u32;
+  reg sp: u32;                    // the number of values on the stack
+  reg fp: u32;                    // where the running function's values begin
+  reg trapped: u8;
+  reg host_call: u32;             // the imported function that was called last
+
+  // What the machine is doing.
+  reg doing: u4;
+  const HEADER: u4 = 0;
+  const SECTIONS: u4 = 1;
+  const COMPARE: u4 = 2;          // a type with those before it
+  const LINK: u4 = 3;             // waits for `linked`
+  const BODY: u4 = 4;             // an instruction of a function is decoded
+  const PATCH: u4 = 5;            // branches to a place now known
+  const ELEMENTS: u4 = 6;         // the elements of a segment are read
+  const START: u4 = 7;            // the active segments go to their places, and the start function runs
+  const READY: u4 = 8;
+  const RUN: u4 = 9;
+  const WAIT: u4 = 10;            // for the embedder's function
+  const MOVE: u4 = 11;            // many bytes, elements or values are moved
+  const STOPPED: u4 = 12;
+
+  comb {
+    imports = doing == LINK;
+    ready = doing == READY;
+    hosted = doing == WAIT;
+    host_fn = host_call;
+    host_at = fp;
+    stopped = doing == STOPPED;
+    trap = trapped;
+  }
+
+  proc fail(why: u8) {
+    trapped = why;
+    doing = STOPPED;
+  }
+
+  // ----- reading the module -----------------------------------------------------------------------------------------
+
+  reg at: u32;                    // the next byte
+  reg num: u64;                   // the number that uleb or sleb has read
+  reg section: u8;
+  reg section_end: u32;
+  reg left: u32;                  // the section's items still to be read
+  reg item: u32;                  // the items of it read
+
+  proc uleb() {
+    var v: u64 = 0;
+    var more: u1 = 1;
+    for i: u7 in 0..5 {
+      if more == 1 {
+        let b: u8 = module[at];
+        v = v | (zext(b[6:0], 64) << (i * 7));
+        more = b[7];
+        at = at + 1;
+      }
+    }
+    num = zext(v[31:0], 64);
+  }
+  proc sleb() {
+    var v: u64 = 0;
+    var more: u1 = 1;
+    for i: u7 in 0..10 {
+      if more == 1 {
+        let b: u8 = module[at];
+        v = v | (zext(b[6:0], 64) << (i * 7));
+        more = b[7];
+        if more == 0 && b[6] == 1 && i < 9 { v = v | (0xFFFFFFFFFFFFFFFF << ((i + 1) * 7)); }
+        at = at + 1;
+      }
+    }
+    num = v;
+  }
+  fn byte4(p: u32) -> u32 { return cat(module[p + 3], module[p + 2], module[p + 1], module[p]); }
+
+  // The size of a table or a memory: its first in num, its limit in most.
+  reg most: u32;
+  proc limits(none: u32) {
+    let kind: u8 = module[at];
+    at = at + 1;
+    uleb();
+    let least: u64 = num;
+    most = none;
+    if kind[0] == 1 {
+      uleb();
+      if num[31:0] < none { most = num[31:0]; }
+    }
+    num = least;
+  }
+
+  // The value of a constant expression, in num.
+  proc constant() {
+    let op: u8 = module[at];
+    at = at + 1;
+    if op == 0x41 {
+      sleb();
+      num = zext(num[31:0], 64);
+    } else if op == 0x42 {
+      sleb();
+    } else if op == 0x43 {
+      num = zext(byte4(at), 64);
+      at = at + 4;
+    } else if op == 0x44 {
+      num = cat(byte4(at + 4), byte4(at));
+      at = at + 8;
+    } else if op == 0x23 {
+      uleb();
+      num = globals[num[31:0]];
+    } else if op == 0xD0 {
+      at = at + 1;
+      num = 0;
+    } else if op == 0xD2 {
+      uleb();
+      num = num + 1;
+    } else {
+      fail(MALFORMED);
+    }
+    if module[at] != 0x0B { fail(MALFORMED); }
+    at = at + 1;
+  }
+
+  proc name() {
+    uleb();
+    at = at + num[31:0];
+  }
+
+  proc add_table() {
+    at = at + 1; // its type of reference
+    limits(ELEMS);
+    if table_n >= TABLES || num > zext(ELEMS, 64) { fail(LIMIT); }
+    table_size[table_n] = num[31:0];
+    table_max[table_n] = most;
+    table_n = table_n + 1;
+  }
+  proc add_memory() {
+    limits(PAGES);
+    if num > zext(PAGES, 64) { fail(LIMIT); }
+    pages = num[31:0];
+    page_max = most;
+  }
+
+  // The next section, or, after the last, the module's start.
+  proc next_section() {
+    if at >= length {
+      item = 0;
+      doing = START;
+    } else {
+      section = module[at];
+      at = at + 1;
+      uleb();
+      section_end = at + num[31:0];
+      item = 0;
+      left = 0;
+      if section == 0 {
+        at = section_end;
+      } else if section == 8 {
+        uleb();
+        has_start = 1;
+        start = num[31:0];
+      } else {
+        uleb();
+        if section != 12 { left = num[31:0]; }
+      }
+    }
+  }
+
+  proc next_item() {
+    left = left - 1;
+    item = item + 1;
+    match section {
+      1 => {
+        at = at + 1;
+        if types >= TYPES { fail(LIMIT); }
+        uleb();
+        type_at[types] = at;
+        type_params[types] = num[15:0];
+        at = at + num[31:0];
+        uleb();
+        type_results[types] = num[15:0];
+        at = at + num[31:0];
+        candidate = 0;
+        compared = 0;
+        doing = COMPARE;
+      }
+      2 => {
+        if import_n >= IMPORTS { fail(LIMIT); }
+        import_at[import_n] = at;
+        name();
+        name();
+        let kind: u8 = module[at];
+        at = at + 1;
+        import_kind[import_n] = kind;
+        if kind == 0 {
+          import_index[import_n] = funcs;
+          uleb();
+          func_type[funcs] = num[31:0];
+          funcs = funcs + 1;
+          func_imports = funcs;
+        } else if kind == 1 {
+          import_index[import_n] = table_n;
+          add_table();
+        } else if kind == 2 {
+          import_index[import_n] = 0;
+          add_memory();
+        } else {
+          import_index[import_n] = global_n;
+          at = at + 2;
+          global_n = global_n + 1;
+        }
+        import_n = import_n + 1;
+        if left == 0 && trapped == 0 { doing = LINK; }
+      }
+      3 => {
+        if funcs >= FUNCS { fail(LIMIT); }
+        uleb();
+        func_type[funcs] = num[31:0];
+        funcs = funcs + 1;
+      }
+      4 => { add_table(); }
+      5 => { add_memory(); }
+      6 => {
+        if global_n >= GLOBALS { fail(LIMIT); }
+        at = at + 2;
+        constant();
+        globals[global_n] = num;
+        global_n = global_n + 1;
+      }
+      7 => {
+        if export_n >= EXPORTS { fail(LIMIT); }
+        export_at[export_n] = at;
+        name();
+        export_kind[export_n] = module[at];
+        at = at + 1;
+        uleb();
+        export_index[export_n] = num[31:0];
+        export_n = export_n + 1;
+      }
+      9 => { element_segment(); }
+      10 => { function(); }
+      11 => { data_segment(); }
+      _ => { fail(MALFORMED); }
+    }
+  }
+
+  // Type `types`, just read, is compared with each before it, a byte in each step.
+  reg candidate: u32;
+  reg compared: u32;
+  proc compare() {
+    let n: u32 = zext(type_params[types], 32) + zext(type_results[types], 32);
+    if candidate == types || (type_params[candidate] == type_params[types] && type_results[candidate] == type_results[types] && compared == n) {
+      type_same[types] = candidate;
+      types = types + 1;
+      doing = SECTIONS;
+    } else {
+      // The results come after the parameters and their own number, which takes the same bytes in both.
+      let k: u32 = compared < zext(type_params[types], 32) ? compared : compared + (type_results[types] < 128 ? 1 : 2);
+      if type_params[candidate] == type_params[types] && type_results[candidate] == type_results[types] && module[type_at[candidate] + k] == module[type_at[types] + k] {
+        compared = compared + 1;
+      } else {
+        candidate = candidate + 1;
+        compared = 0;
+      }
+    }
+  }
+
+  // An element segment: its flags say its kind, whether its table is given, and whether its elements are expressions.
+  reg elem_exprs: u1;
+  reg elem_left: u32;
+  proc element_segment() {
+    if elem_n >= SEGMENTS { fail(LIMIT); }
+    uleb();
+    let flags: u3 = num[2:0];
+    elem_mode[elem_n] = flags[0] == 0 ? ACTIVE : (flags[1] == 0 ? PASSIVE : DECLARED);
+    elem_table[elem_n] = 0;
+    if flags[0] == 0 {
+      if flags[1] == 1 {
+        uleb();
+        elem_table[elem_n] = num[31:0];
+      }
+      constant();
+      elem_to[elem_n] = num[31:0];
+    }
+    if flags[1:0] != 0 { at = at + 1; } // its kind, or its type of reference
+    elem_exprs = flags[2];
+    uleb();
+    elem_at[elem_n] = item_n;
+    elem_len[elem_n] = num[31:0];
+    elem_left = num[31:0];
+    elem_n = elem_n + 1;
+    if trapped == 0 { doing = ELEMENTS; }
+  }
+  proc element() {
+    if elem_left == 0 {
+      doing = SECTIONS;
+    } else if item_n >= ITEMS {
+      fail(LIMIT);
+    } else {
+      if elem_exprs == 1 {
+        constant();
+        items[item_n] = num[31:0];
+      } else {
+        uleb();
+        items[item_n] = num[31:0] + 1;
+      }
+      item_n = item_n + 1;
+      elem_left = elem_left - 1;
+    }
+  }
+
+  proc data_segment() {
+    if data_n >= SEGMENTS { fail(LIMIT); }
+    uleb();
+    let flags: u2 = num[1:0];
+    data_mode[data_n] = flags == 1 ? PASSIVE : ACTIVE;
+    if flags == 2 { uleb(); }
+    if flags != 1 {
+      constant();
+      data_to[data_n] = num[31:0];
+    }
+    uleb();
+    data_at[data_n] = at;
+    data_len[data_n] = num[31:0];
+    at = at + num[31:0];
+    data_n = data_n + 1;
+  }
+
+  // ----- decoding a function ----------------------------------------------------------------------------------------
+
+  // The blocks around the instruction being decoded, the function's body the outermost. The branches to a block's end
+  // that wait for its place are a list: each word's operand is the word before it in the list (NONE: none).
+  mem block_kind: u2[BLOCKS];
+  mem block_height: u16[BLOCKS];  // the values of the function below the block's own
+  mem block_params: u8[BLOCKS];
+  mem block_results: u8[BLOCKS];
+  mem block_start: u32[BLOCKS];   // a loop's first word
+  mem block_ends: u32[BLOCKS];
+  mem block_else: u32[BLOCKS];    // the `if` whose place to go to is not known yet
+  reg blocks: u32;
+  reg func: u32;                  // the function
+  reg height: u32;                // its values on the stack after the last instruction
+  reg highest: u32;
+  reg locals_left: u32;           // groups of locals still to be read, and those of the group being read
+  reg group: u32;
+  reg dead: u1;                   // the instruction can not run
+  reg dead_blocks: u32;           // blocks begun since that was so
+  reg patching: u32;
+  reg entries: u32;               // the entries of a br_table still to be read
+  const NONE: u32 = 0xFFFFFFFF;
+  const BLOCK: u2 = 0;
+  const LOOP: u2 = 1;
+  const IF: u2 = 2;
+
+  proc function() {
+    uleb(); // its size
+    func = func_imports + item - 1;
+    let t: u32 = func_type[func];
+    func_code[func] = code_n;
+    height = zext(type_params[t], 32);
+    highest = height;
+    uleb();
+    locals_left = num[31:0];
+    group = 0;
+    blocks = 0;
+    dead = 0;
+    entries = 0;
+    if trapped == 0 { doing = BODY; }
+  }
+
+  proc emit(op: u8, x: u32) {
+    if code_n >= (1 << CODE) {
+      fail(LIMIT);
+    } else {
+      code[code_n[CODE - 1:0]] = cat(24'd0, x, op);
+      code_n = code_n + 1;
+    }
+  }
+  // `pops` values are taken and `pushes` put.
+  proc effect(pops: u32, pushes: u32) {
+    height = height - pops + pushes;
+    if height > highest { highest = height; }
+  }
+  proc unreachable_now() {
+    dead = 1;
+    dead_blocks = 0;
+  }
+
+  // A branch to the block `label` blocks out.
+  proc emit_branch(op: u8, label: u32) {
+    let b: u32 = blocks - 1 - label;
+    let kept: u8 = block_kind[b] == LOOP ? block_params[b] : block_results[b];
+    if code_n >= (1 << CODE) {
+      fail(LIMIT);
+    } else {
+      code[code_n[CODE - 1:0]] = cat(block_height[b], kept, block_kind[b] == LOOP ? block_start[b] : block_ends[b], op);
+      if block_kind[b] != LOOP { block_ends[b] = code_n; }
+      code_n = code_n + 1;
+    }
+  }
+
+  proc open(kind: u2, params: u32, results: u32) {
+    if blocks >= BLOCKS || params > 255 || results > 255 || height > 65535 {
+      fail(LIMIT);
+    } else {
+      block_kind[blocks] = kind;
+      block_height[blocks] = (height - params)[15:0];
+      block_params[blocks] = params[7:0];
+      block_results[blocks] = results[7:0];
+      block_start[blocks] = code_n;
+      block_ends[blocks] = NONE;
+      block_else[blocks] = NONE;
+      blocks = blocks + 1;
+    }
+  }
+  proc open_typed(kind: u2) {
+    let b: u8 = module[at];
+    if b == 0x40 {
+      at = at + 1;
+      open(kind, 0, 0);
+    } else if b[7:6] == 1 {
+      at = at + 1;
+      open(kind, 0, 1);
+    } else {
+      sleb();
+      let t: u32 = num[31:0];
+      open(kind, zext(type_params[t], 32), zext(type_results[t], 32));
+    }
+  }
+
+  // Passes over the operands of an instruction that can not run.
+  proc pass_over(op: u8) {
+    match op {
+      0x0C | 0x0D | 0x10 | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0xD2 => { uleb(); }
+      0x11 => { uleb(); uleb(); }
+      0x0E => { uleb(); entries = num[31:0] + 1; }
+      0x1C => { uleb(); at = at + num[31:0]; }
+      0x3F | 0x40 | 0xD0 => { at = at + 1; }
+      0x41 | 0x42 => { sleb(); }
+      0x43 => { at = at + 4; }
+      0x44 => { at = at + 8; }
+      0xFC => {
+        uleb();
+        let sub: u32 = num[31:0];
+        if sub >= 8 { uleb(); }
+        if sub == 8 || sub == 10 || sub == 12 || sub == 14 { uleb(); }
+      }
+      _ => { if op >= 0x28 && op <= 0x3E { uleb(); uleb(); } }
+    }
+  }
+
+  proc dead_instruction() {
+    if entries != 0 {
+      uleb();
+      entries = entries - 1;
+    } else {
+      let op: u8 = module[at];
+      at = at + 1;
+      if op == 0x02 || op == 0x03 || op == 0x04 {
+        sleb();
+        dead_blocks = dead_blocks + 1;
+      } else if op == 0x0B && dead_blocks != 0 {
+        dead_blocks = dead_blocks - 1;
+      } else if op == 0x05 && dead_blocks == 0 {
+        otherwise();
+      } else if op == 0x0B {
+        close();
+      } else if op != 0x05 {
+        pass_over(op);
+      }
+    }
+  }
+
+  proc otherwise() {
+    let b: u32 = blocks - 1;
+    if dead == 0 { emit_branch(0x0C, 0); }
+    code[block_else[b][CODE - 1:0]][39:8] = code_n;
+    block_else[b] = NONE;
+    height = zext(block_height[b], 32) + zext(block_params[b], 32);
+    dead = 0;
+  }
+  // The end of a block: its branches are given this place, then decoding goes on.
+  proc close() {
+    let b: u32 = blocks - 1;
+    if block_else[b] != NONE { code[block_else[b][CODE - 1:0]][39:8] = code_n; }
+    height = zext(block_height[b], 32) + zext(block_results[b], 32);
+    if height > highest { highest = height; }
+    patching = block_ends[b];
+    dead = 0;
+    doing = PATCH;
+  }
+  proc patch() {
+    if patching != NONE {
+      let w: u32 = code[patching[CODE - 1:0]][39:8];
+      code[patching[CODE - 1:0]][39:8] = code_n;
+      patching = w;
+    } else {
+      blocks = blocks - 1;
+      if blocks == 0 {
+        emit(0x0F, zext(type_results[func_type[func]], 32));
+        if highest > 65535 { fail(LIMIT); }
+        func_room[func] = highest[15:0];
+        if trapped == 0 { doing = SECTIONS; }
+      } else {
+        doing = BODY;
+      }
+    }
+  }
+
+  proc locals() {
+    if group != 0 {
+      let n: u32 = group > 8 ? 8 : group;
+      emit(ZEROS, n);
+      effect(0, n);
+      group = group - n;
+      if highest > 65535 { fail(LIMIT); }
+    } else if locals_left != 0 {
+      uleb();
+      group = num[31:0];
+      at = at + 1;
+      locals_left = locals_left - 1;
+    } else {
+      open(BLOCK, 0, zext(type_results[func_type[func]], 32));
+      // The body's own values begin after the locals.
+    }
+  }
+
+  // The values that an instruction without operands of its own takes and puts, for 0x45 to 0xC4.
+  fn takes(op: u8) -> u32 {
+    let one: u1 = op == 0x45 || op == 0x50 || (op >= 0x67 && op <= 0x69) || (op >= 0x79 && op <= 0x7B) ||
+      (op >= 0x8B && op <= 0x91) || (op >= 0x99 && op <= 0x9F) || op >= 0xA7;
+    return one == 1 ? 1 : 2;
+  }
+
+  proc instruction() {
+    if entries != 0 {
+      uleb();
+      emit_branch(0x0C, num[31:0]);
+      entries = entries - 1;
+      if entries == 0 { unreachable_now(); }
+    } else {
+      let op: u8 = module[at];
+      at = at + 1;
+      match op {
+        0x00 => { emit(op, 0); unreachable_now(); }
+        0x01 => { }
+        0x02 => { open_typed(BLOCK); }
+        0x03 => { open_typed(LOOP); }
+        0x04 => {
+          effect(1, 0);
+          open_typed(IF);
+          let b: u32 = blocks - 1;
+          block_else[b] = code_n;
+          emit(SKIP, 0);
+        }
+        0x05 => { otherwise(); }
+        0x0B => { close(); }
+        0x0C => {
+          uleb();
+          emit_branch(op, num[31:0]);
+          unreachable_now();
+        }
+        0x0D => {
+          uleb();
+          effect(1, 0);
+          emit_branch(op, num[31:0]);
+        }
+        0x0E => {
+          uleb();
+          effect(1, 0);
+          emit(op, num[31:0]);
+          entries = num[31:0] + 1;
+        }
+        0x0F => {
+          emit(op, zext(type_results[func_type[func]], 32));
+          unreachable_now();
+        }
+        0x10 => {
+          uleb();
+          let t: u32 = func_type[num[31:0]];
+          emit(op, num[31:0]);
+          effect(zext(type_params[t], 32), zext(type_results[t], 32));
+        }
+        0x11 => {
+          uleb();
+          let t: u32 = num[31:0];
+          uleb();
+          emit(op, cat(num[7:0], type_same[t][23:0]));
+          effect(zext(type_params[t], 32) + 1, zext(type_results[t], 32));
+        }
+        0x1A => { emit(op, 0); effect(1, 0); }
+        0x1B => { emit(op, 0); effect(3, 1); }
+        0x1C => {
+          uleb();
+          at = at + num[31:0];
+          emit(0x1B, 0);
+          effect(3, 1);
+        }
+        0x20 | 0x23 | 0xD2 => {
+          uleb();
+          if op == 0xD2 { emit(0x41, num[31:0] + 1); } else { emit(op, num[31:0]); }
+          effect(0, 1);
+        }
+        0x21 | 0x24 => { uleb(); emit(op, num[31:0]); effect(1, 0); }
+        0x22 => { uleb(); emit(op, num[31:0]); }
+        0x25 => { uleb(); emit(op, num[31:0]); effect(1, 1); }
+        0x26 => { uleb(); emit(op, num[31:0]); effect(2, 0); }
+        0x3F => { at = at + 1; emit(op, 0); effect(0, 1); }
+        0x40 => { at = at + 1; emit(op, 0); effect(1, 1); }
+        0x41 => { sleb(); emit(op, num[31:0]); effect(0, 1); }
+        0x42 => {
+          sleb();
+          if num == sext(num[31:0], 64) { emit(op, num[31:0]); } else { literal(num); }
+          effect(0, 1);
+        }
+        0x43 => { emit(0x41, byte4(at)); at = at + 4; effect(0, 1); }
+        0x44 => { literal(cat(byte4(at + 4), byte4(at))); at = at + 8; effect(0, 1); }
+        0xD0 => { at = at + 1; emit(0x41, 0); effect(0, 1); }
+        0xD1 => { emit(0x45, 0); effect(1, 1); } // a reference is null when it is 0
+        0xFC => {
+          uleb();
+          let sub: u32 = num[31:0];
+          if sub < 8 {
+            emit(SATURATE + sub[7:0], 0);
+            effect(1, 1);
+          } else {
+            // Two operands, of which some are always 0; each is at most 8 bits here where both matter.
+            uleb();
+            let x: u32 = num[31:0];
+            if sub == 8 || sub == 10 || sub == 12 || sub == 14 { uleb(); }
+            let y: u32 = num[31:0];
+            emit((sub - 8)[7:0] + MEMORY_INIT, sub == 12 || sub == 14 ? cat(y[7:0], x[23:0]) : x);
+            if sub == 9 || sub == 13 {
+              effect(0, 0);
+            } else if sub == 15 {
+              effect(2, 1);
+            } else if sub == 16 {
+              effect(0, 1);
+            } else {
+              effect(3, 0);
+            }
+            if sub > 17 { fail(MALFORMED); }
+          }
+        }
+        _ => {
+          if op >= 0x28 && op <= 0x3E {
+            uleb(); // its alignment, a hint
+            uleb();
+            emit(op, num[31:0]);
+            if op <= 0x35 { effect(1, 1); } else { effect(2, 0); }
+          } else if op >= 0x45 && op <= 0xC4 {
+            emit(op, 0);
+            effect(takes(op), 1);
+          } else {
+            fail(MALFORMED);
+          }
+        }
+      }
+    }
+  }
+  proc literal(v: u64) {
+    emit(LITERAL, 0);
+    if code_n >= (1 << CODE) {
+      fail(LIMIT);
+    } else {
+      code[code_n[CODE - 1:0]] = v;
+      code_n = code_n + 1;
+    }
+  }
+
+  // ----- the start --------------------------------------------------------------------------------------------------
+
+  // The active element segments, then the active data segments, each as table.init or memory.init and then a drop.
+  proc begin() {
+    if item < elem_n {
+      let k: u32 = item;
+      if elem_mode[k] == ACTIVE {
+        table_init(elem_table[k], k, elem_to[k], 0, elem_len[k], 1);
+      } else {
+        if elem_mode[k] == DECLARED { elem_len[k] = 0; }
+      }
+      item = item + 1;
+    } else if item < elem_n + data_n {
+      let k: u32 = item - elem_n;
+      if data_mode[k] == ACTIVE { memory_init(k, data_to[k], 0, data_len[k], 1); }
+      item = item + 1;
+    } else if has_start == 1 {
+      has_start = 0;
+      invoke(start);
+    } else {
+      doing = READY;
+    }
+  }
+
+  // The embedder's call of a function, whose arguments are the first values of the stack.
+  proc invoke(f: u32) {
+    sp = zext(type_params[func_type[f]], 32);
+    fp = 0;
+    depth = 0;
+    enter(f, 0);
+  }
+
+  // ----- moving many ------------------------------------------------------------------------------------------------
+
+  reg moving: u3;
+  const FILL_MEMORY: u3 = 0;
+  const COPY_MEMORY: u3 = 1;
+  const INIT_MEMORY: u3 = 2;
+  const FILL_TABLE: u3 = 3;
+  const COPY_TABLE: u3 = 4;
+  const INIT_TABLE: u3 = 5;
+  const KEEP: u3 = 6;             // the values that a branch or a return keeps
+  reg move_to: u32;
+  reg move_from: u32;             // or the value that fills
+  reg move_n: u32;
+  reg move_back: u1;              // from the last to the first
+  reg move_next: u4;              // what the machine does after it
+
+  proc move(kind: u3, to: u32, from: u32, n: u32, back: u1, next: u4) {
+    moving = kind;
+    move_to = to;
+    move_from = from;
+    move_n = n;
+    move_back = back;
+    move_next = next;
+    doing = n == 0 ? next : MOVE;
+  }
+
+  proc move_step() {
+    if moving == FILL_MEMORY && move_to[1:0] == 0 && move_n >= 16 {
+      let v: u32 = cat(move_from[7:0], move_from[7:0], move_from[7:0], move_from[7:0]);
+      for i: u32 in 0..4 { memory[(move_to >> 2) + i] = v; }
+      move_to = move_to + 16;
+      move_n = move_n - 16;
+    } else if moving == COPY_MEMORY && move_to[1:0] == 0 && move_from[1:0] == 0 && move_n >= 4 && (move_back == 0 || move_n[1:0] == 0) {
+      let i: u32 = move_back == 1 ? move_n - 4 : 0;
+      memory[(move_to + i) >> 2] = memory[(move_from + i) >> 2];
+      if move_back == 0 { move_to = move_to + 4; move_from = move_from + 4; }
+      move_n = move_n - 4;
+    } else {
+      let i: u32 = move_back == 1 ? move_n - 1 : 0;
+      let to: u32 = move_to + i;
+      let from: u32 = move_from + i;
+      match moving {
+        FILL_MEMORY => { put_byte(to, move_from[7:0]); }
+        COPY_MEMORY => { put_byte(to, get_byte(from)); }
+        INIT_MEMORY => { put_byte(to, module[from]); }
+        FILL_TABLE => { table[to] = move_from; }
+        COPY_TABLE => { table[to] = table[from]; }
+        INIT_TABLE => { table[to] = items[from]; }
+        _ => { stack[to[STACK - 1:0]] = stack[from[STACK - 1:0]]; }
+      }
+      if move_back == 0 {
+        move_to = move_to + 1;
+        if moving != FILL_MEMORY && moving != FILL_TABLE { move_from = move_from + 1; }
+      }
+      move_n = move_n - 1;
+    }
+    if move_n == 0 { doing = move_next; }
+  }
+
+  // Whether n from `from` on go beyond `size`.
+  fn beyond(from: u32, n: u32, size: u33) -> u1 { return zext(from, 33) + zext(n, 33) > size; }
+  fn bytes() -> u33 { return cat(pages[16:0], 16'd0); }
+
+  proc memory_init(k: u32, to: u32, from: u32, n: u32, starting: u1) {
+    if beyond(from, n, zext(data_len[k], 33)) == 1 || beyond(to, n, bytes()) == 1 {
+      fail(MEMORY_BOUNDS);
+    } else {
+      move(INIT_MEMORY, to, data_at[k] + from, n, 0, starting == 1 ? START : RUN);
+      if starting == 1 { data_len[k] = 0; }
+    }
+  }
+  proc table_init(t: u32, k: u32, to: u32, from: u32, n: u32, starting: u1) {
+    if beyond(from, n, zext(elem_len[k], 33)) == 1 || beyond(to, n, zext(table_size[t], 33)) == 1 {
+      fail(TABLE_BOUNDS);
+    } else {
+      move(INIT_TABLE, t * ELEMS + to, elem_at[k] + from, n, 0, starting == 1 ? START : RUN);
+      if starting == 1 { elem_len[k] = 0; }
+    }
+  }
+
+  // ----- memory -----------------------------------------------------------------------------------------------------
+
+  fn get_byte(a: u32) -> u8 { return (memory[a >> 2] >> cat(a[1:0], 3'd0))[7:0]; }
+  proc put_byte(a: u32, v: u8) {
+    let s: u5 = cat(a[1:0], 3'd0);
+    memory[a >> 2] = (memory[a >> 2] & ~(0xFF << s)) | (zext(v, 32) << s);
+  }
+  // Four bytes from any address: from one word, or from two.
+  fn get4(a: u32) -> u32 {
+    let w: u32 = memory[a >> 2];
+    if a[1:0] == 0 { return w; }
+    let s: u5 = cat(a[1:0], 3'd0);
+    return (w >> s) | (memory[(a >> 2) + 1] << (32 - zext(s, 6)));
+  }
+  proc put4(a: u32, v: u32) {
+    if a[1:0] == 0 {
+      memory[a >> 2] = v;
+    } else {
+      let s: u5 = cat(a[1:0], 3'd0);
+      let t: u6 = 32 - zext(s, 6);
+      memory[a >> 2] = (memory[a >> 2] & ~(0xFFFFFFFF << s)) | (v << s);
+      memory[(a >> 2) + 1] = (memory[(a >> 2) + 1] & ~(0xFFFFFFFF >> t)) | (v >> t);
+    }
+  }
+
+  // The bytes that a load or a store reaches: 1, 2, 4 or 8.
+  fn width_of(op: u8) -> u4 {
+    match op {
+      0x28 | 0x2A | 0x34 | 0x35 | 0x36 | 0x38 | 0x3E => { return 4; }
+      0x29 | 0x2B | 0x37 | 0x39 => { return 8; }
+      0x2C | 0x2D | 0x30 | 0x31 | 0x3A | 0x3C => { return 1; }
+      _ => { return 2; }
+    }
+  }
+  proc load(op: u8, offset: u32) {
+    let p: u(STACK) = (sp - 1)[STACK - 1:0];
+    let a: u33 = zext(stack[p][31:0], 33) + zext(offset, 33);
+    let n: u4 = width_of(op);
+    if a + zext(n, 33) > bytes() {
+      fail(MEMORY_BOUNDS);
+    } else {
+      let v: u32 = get4(a[31:0]);
+      match op {
+        0x28 | 0x2A | 0x35 => { stack[p] = zext(v, 64); }
+        0x29 | 0x2B => { stack[p] = cat(get4(a[31:0] + 4), v); }
+        0x2C => { stack[p] = zext(sext(v[7:0], 32), 64); }
+        0x2D | 0x31 => { stack[p] = zext(v[7:0], 64); }
+        0x2E => { stack[p] = zext(sext(v[15:0], 32), 64); }
+        0x2F | 0x33 => { stack[p] = zext(v[15:0], 64); }
+        0x30 => { stack[p] = sext(v[7:0], 64); }
+        0x32 => { stack[p] = sext(v[15:0], 64); }
+        _ => { stack[p] = sext(v, 64); }
+      }
+    }
+  }
+  proc store(op: u8, offset: u32) {
+    let v: u64 = stack[(sp - 1)[STACK - 1:0]];
+    let a: u33 = zext(stack[(sp - 2)[STACK - 1:0]][31:0], 33) + zext(offset, 33);
+    let n: u4 = width_of(op);
+    if a + zext(n, 33) > bytes() {
+      fail(MEMORY_BOUNDS);
+    } else {
+      if n == 8 {
+        put4(a[31:0], v[31:0]);
+        put4(a[31:0] + 4, v[63:32]);
+      } else if n == 4 {
+        put4(a[31:0], v[31:0]);
+      } else {
+        put_byte(a[31:0], v[7:0]);
+        if n == 2 { put_byte(a[31:0] + 1, v[15:8]); }
+      }
+      sp = sp - 2;
+    }
+  }
+
+  // ----- running ----------------------------------------------------------------------------------------------------
+
+  // Enters function f, whose arguments are on the stack, to come back to `back`. An imported function runs in the
+  // embedder, and its results take the place of its arguments.
+  proc enter(f: u32, back: u32) {
+    let t: u32 = func_type[f];
+    let base: u32 = sp - zext(type_params[t], 32);
+    let foreign: u1 = f < func_imports;
+    if depth >= CALLS || base + zext(foreign == 1 ? type_results[t] : func_room[f], 32) > TOP {
+      fail(STACK_EXHAUSTED);
+    } else {
+      frames[depth] = cat(fp, back);
+      depth = depth + 1;
+      fp = base;
+      if foreign == 1 {
+        host_call = f;
+        doing = WAIT;
+      } else {
+        pc = func_code[f];
+        doing = RUN;
+      }
+    }
+  }
+
+  // Leaves the n uppermost values at `to`, and nothing above them.
+  proc keep(to: u32, n: u32, next: u4) {
+    if n == 1 {
+      stack[to[STACK - 1:0]] = stack[(sp - 1)[STACK - 1:0]];
+    } else if n != 0 && to != sp - n {
+      move(KEEP, to, sp - n, n, 0, next);
+    }
+    sp = to + n;
+  }
+  proc branch(w: u64) {
+    pc = w[39:8];
+    keep(fp + zext(w[63:48], 32), zext(w[47:40], 32), RUN);
+  }
+  proc leave(n: u32) {
+    let f: u64 = frames[depth - 1];
+    let last: u1 = depth == 1;
+    if last == 1 { doing = READY; }
+    keep(fp, n, last == 1 ? READY : RUN);
+    depth = depth - 1;
+    pc = f[31:0];
+    fp = f[63:32];
+  }
+
+  proc unary(v: u64) { stack[(sp - 1)[STACK - 1:0]] = v; }
+  proc binary(v: u64) {
+    stack[(sp - 2)[STACK - 1:0]] = v;
+    sp = sp - 1;
+  }
+  proc push(v: u64) {
+    stack[sp[STACK - 1:0]] = v;
+    sp = sp + 1;
+  }
+
+  // A number turned into an integer of 32 or 64 bits, or a trap.
+  proc truncate(a: u64, wide: u1, signed: u1) {
+    if f64_nan(a) == 1 {
+      fail(NOT_AN_INTEGER);
+    } else if f64_fits(a, wide, signed) == 0 {
+      fail(INTEGER_OVERFLOW);
+    } else {
+      let v: u64 = f64_int(a);
+      let r: u64 = a[63] == 1 ? 0 - v : v;
+      unary(wide == 1 ? r : zext(r[31:0], 64));
+    }
+  }
+  // The same, or the nearest integer that there is.
+  fn saturated(a: u64, wide: u1, signed: u1) -> u64 {
+    if f64_nan(a) == 1 { return 0; }
+    var r: u64 = f64_int(a);
+    if f64_fits(a, wide, signed) == 0 {
+      if signed == 1 {
+        r = wide == 1 ? 0x8000000000000000 : 0x80000000;
+        if a[63] == 0 { r = r - 1; }
+      } else {
+        r = a[63] == 1 ? 0 : 0xFFFFFFFFFFFFFFFF;
+      }
+    } else if a[63] == 1 {
+      r = 0 - r;
+    }
+    return wide == 1 ? r : zext(r[31:0], 64);
+  }
+
+  proc run() {
+    let w: u64 = code[pc[CODE - 1:0]];
+    let op: u8 = w[7:0];
+    let x: u32 = w[39:8];
+    pc = pc + 1;
+    let a: u64 = stack[(sp - 1)[STACK - 1:0]];  // the uppermost value, and the one below it
+    let b: u64 = stack[(sp - 2)[STACK - 1:0]];
+    let a4: u32 = a[31:0];
+    let b4: u32 = b[31:0];
+    match op {
+      0x00 => { fail(UNREACHABLE); }
+      ZEROS => {
+        for i: u32 in 0..8 { if i < x { stack[(sp + i)[STACK - 1:0]] = 0; } }
+        sp = sp + x;
+      }
+      SKIP => {
+        sp = sp - 1;
+        if a4 == 0 { pc = x; }
+      }
+      LITERAL => {
+        push(code[pc[CODE - 1:0]]);
+        pc = pc + 1;
+      }
+      0x0C => { branch(w); }
+      0x0D => {
+        sp = sp - 1;
+        if a4 != 0 { branch(w); }
+      }
+      0x0E => {
+        sp = sp - 1;
+        pc = pc + (a4 < x ? a4 : x);
+      }
+      0x0F => { leave(x); }
+      0x10 => { enter(x, pc); }
+      0x11 => {
+        let t: u32 = zext(x[31:24], 32);
+        let f: u32 = table[t * ELEMS + a4];
+        sp = sp - 1;
+        if a4 >= table_size[t] {
+          fail(UNDEFINED_ELEMENT);
+        } else if f == 0 {
+          fail(UNINITIALIZED_ELEMENT);
+        } else if type_same[func_type[f - 1]] != zext(x[23:0], 32) {
+          fail(TYPE_MISMATCH);
+        } else {
+          enter(f - 1, pc);
+        }
+      }
+      0x1A => { sp = sp - 1; }
+      0x1B => {
+        if a4 == 0 { stack[(sp - 3)[STACK - 1:0]] = b; }
+        sp = sp - 2;
+      }
+      0x20 => { push(stack[(fp + x)[STACK - 1:0]]); }
+      0x21 => { stack[(fp + x)[STACK - 1:0]] = a; sp = sp - 1; }
+      0x22 => { stack[(fp + x)[STACK - 1:0]] = a; }
+      0x23 => { push(globals[x]); }
+      0x24 => { globals[x] = a; sp = sp - 1; }
+      0x25 => {
+        if a4 >= table_size[x] { fail(TABLE_BOUNDS); } else { unary(zext(table[x * ELEMS + a4], 64)); }
+      }
+      0x26 => {
+        if b4 >= table_size[x] { fail(TABLE_BOUNDS); } else { table[x * ELEMS + b4] = a4; }
+        sp = sp - 2;
+      }
+      0x28 | 0x29 | 0x2A | 0x2B | 0x2C | 0x2D | 0x2E | 0x2F | 0x30 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 => { load(op, x); }
+      0x36 | 0x37 | 0x38 | 0x39 | 0x3A | 0x3B | 0x3C | 0x3D | 0x3E => { store(op, x); }
+      0x3F => { push(zext(pages, 64)); }
+      0x40 => {
+        if zext(pages, 33) + zext(a4, 33) > zext(page_max, 33) {
+          unary(0xFFFFFFFF);
+        } else {
+          unary(zext(pages, 64));
+          pages = pages + a4;
+        }
+      }
+      0x41 => { push(zext(x, 64)); }
+      0x42 => { push(sext(x, 64)); }
+
+      0x45 => { unary(zext(a4 == 0, 64)); }
+      0x46 => { binary(zext(b4 == a4, 64)); }
+      0x47 => { binary(zext(b4 != a4, 64)); }
+      0x48 => { binary(zext(slt(b4, a4), 64)); }
+      0x49 => { binary(zext(b4 < a4, 64)); }
+      0x4A => { binary(zext(sgt(b4, a4), 64)); }
+      0x4B => { binary(zext(b4 > a4, 64)); }
+      0x4C => { binary(zext(sle(b4, a4), 64)); }
+      0x4D => { binary(zext(b4 <= a4, 64)); }
+      0x4E => { binary(zext(sge(b4, a4), 64)); }
+      0x4F => { binary(zext(b4 >= a4, 64)); }
+      0x50 => { unary(zext(a == 0, 64)); }
+      0x51 => { binary(zext(b == a, 64)); }
+      0x52 => { binary(zext(b != a, 64)); }
+      0x53 => { binary(zext(slt(b, a), 64)); }
+      0x54 => { binary(zext(b < a, 64)); }
+      0x55 => { binary(zext(sgt(b, a), 64)); }
+      0x56 => { binary(zext(b > a, 64)); }
+      0x57 => { binary(zext(sle(b, a), 64)); }
+      0x58 => { binary(zext(b <= a, 64)); }
+      0x59 => { binary(zext(sge(b, a), 64)); }
+      0x5A => { binary(zext(b >= a, 64)); }
+      0x5B => { binary(zext(f32_eq(b4, a4), 64)); }
+      0x5C => { binary(zext(!f32_eq(b4, a4), 64)); }
+      0x5D => { binary(zext(f32_lt(b4, a4), 64)); }
+      0x5E => { binary(zext(f32_lt(a4, b4), 64)); }
+      0x5F => { binary(zext(f32_lt(b4, a4) | f32_eq(b4, a4), 64)); }
+      0x60 => { binary(zext(f32_lt(a4, b4) | f32_eq(b4, a4), 64)); }
+      0x61 => { binary(zext(f64_eq(b, a), 64)); }
+      0x62 => { binary(zext(!f64_eq(b, a), 64)); }
+      0x63 => { binary(zext(f64_lt(b, a), 64)); }
+      0x64 => { binary(zext(f64_lt(a, b), 64)); }
+      0x65 => { binary(zext(f64_lt(b, a) | f64_eq(b, a), 64)); }
+      0x66 => { binary(zext(f64_lt(a, b) | f64_eq(b, a), 64)); }
+
+      0x67 => { unary(zext(clz32(a4), 64)); }
+      0x68 => { unary(a4 == 0 ? 32 : 31 - zext(clz32(a4 & (0 - a4)), 64)); }
+      0x69 => { unary(zext(popcnt32(a4), 64)); }
+      0x6A => { binary(zext(b4 + a4, 64)); }
+      0x6B => { binary(zext(b4 - a4, 64)); }
+      0x6C => { binary(zext(b4 * a4, 64)); }
+      0x6D => {
+        if a4 == 0 {
+          fail(DIVIDE_BY_ZERO);
+        } else if b4 == 0x80000000 && a4 == 0xFFFFFFFF {
+          fail(INTEGER_OVERFLOW);
+        } else {
+          let q: u32 = (b4[31] == 1 ? 0 - b4 : b4) / (a4[31] == 1 ? 0 - a4 : a4);
+          binary(zext(a4[31] != b4[31] ? 0 - q : q, 64));
+        }
+      }
+      0x6E => { if a4 == 0 { fail(DIVIDE_BY_ZERO); } else { binary(zext(b4 / a4, 64)); } }
+      0x6F => {
+        if a4 == 0 {
+          fail(DIVIDE_BY_ZERO);
+        } else {
+          let r: u32 = (b4[31] == 1 ? 0 - b4 : b4) % (a4[31] == 1 ? 0 - a4 : a4);
+          binary(zext(b4[31] == 1 ? 0 - r : r, 64));
+        }
+      }
+      0x70 => { if a4 == 0 { fail(DIVIDE_BY_ZERO); } else { binary(zext(b4 % a4, 64)); } }
+      0x71 => { binary(b & a); }
+      0x72 => { binary(b | a); }
+      0x73 => { binary(b ^ a); }
+      0x74 => { binary(zext(b4 << a4[4:0], 64)); }
+      0x75 => { binary(zext(sar(b4, a4[4:0]), 64)); }
+      0x76 => { binary(zext(b4 >> a4[4:0], 64)); }
+      0x77 => { binary(zext((b4 << a4[4:0]) | (b4 >> (32 - zext(a4[4:0], 6))), 64)); }
+      0x78 => { binary(zext((b4 >> a4[4:0]) | (b4 << (32 - zext(a4[4:0], 6))), 64)); }
+      0x79 => { unary(zext(clz64(a), 64)); }
+      0x7A => { unary(a == 0 ? 64 : 63 - zext(clz64(a & (0 - a)), 64)); }
+      0x7B => { unary(zext(popcnt32(a[31:0]), 64) + zext(popcnt32(a[63:32]), 64)); }
+      0x7C => { binary(b + a); }
+      0x7D => { binary(b - a); }
+      0x7E => { binary(b * a); }
+      0x7F => {
+        if a == 0 {
+          fail(DIVIDE_BY_ZERO);
+        } else if b == 0x8000000000000000 && a == 0xFFFFFFFFFFFFFFFF {
+          fail(INTEGER_OVERFLOW);
+        } else {
+          let q: u64 = (b[63] == 1 ? 0 - b : b) / (a[63] == 1 ? 0 - a : a);
+          binary(a[63] != b[63] ? 0 - q : q);
+        }
+      }
+      0x80 => { if a == 0 { fail(DIVIDE_BY_ZERO); } else { binary(b / a); } }
+      0x81 => {
+        if a == 0 {
+          fail(DIVIDE_BY_ZERO);
+        } else {
+          let r: u64 = (b[63] == 1 ? 0 - b : b) % (a[63] == 1 ? 0 - a : a);
+          binary(b[63] == 1 ? 0 - r : r);
+        }
+      }
+      0x82 => { if a == 0 { fail(DIVIDE_BY_ZERO); } else { binary(b % a); } }
+      0x83 => { binary(b & a); }
+      0x84 => { binary(b | a); }
+      0x85 => { binary(b ^ a); }
+      0x86 => { binary(b << a[5:0]); }
+      0x87 => { binary(sar(b, a[5:0])); }
+      0x88 => { binary(b >> a[5:0]); }
+      0x89 => { binary((b << a[5:0]) | (b >> (64 - zext(a[5:0], 7)))); }
+      0x8A => { binary((b >> a[5:0]) | (b << (64 - zext(a[5:0], 7)))); }
+
+      0x8B => { unary(a & 0x7FFFFFFF); }
+      0x8C => { unary(a ^ 0x80000000); }
+      0x8D => { unary(zext(f32_whole(a4, 0), 64)); }
+      0x8E => { unary(zext(f32_whole(a4, 1), 64)); }
+      0x8F => { unary(zext(f32_whole(a4, 2), 64)); }
+      0x90 => { unary(zext(f32_whole(a4, 3), 64)); }
+      0x91 => { unary(zext(f32_sqrt(a4), 64)); }
+      0x92 => { binary(zext(f32_add(b4, a4), 64)); }
+      0x93 => { binary(zext(f32_add(b4, f32_neg(a4)), 64)); }
+      0x94 => { binary(zext(f32_mul(b4, a4), 64)); }
+      0x95 => { binary(zext(f32_div(b4, a4), 64)); }
+      0x96 => { binary(zext(f32_min(b4, a4), 64)); }
+      0x97 => { binary(zext(f32_max(b4, a4), 64)); }
+      0x98 => { binary(zext(cat(a4[31], b4[30:0]), 64)); }
+      0x99 => { unary(cat(1'd0, a[62:0])); }
+      0x9A => { unary(f64_neg(a)); }
+      0x9B => { unary(f64_whole(a, 0)); }
+      0x9C => { unary(f64_whole(a, 1)); }
+      0x9D => { unary(f64_whole(a, 2)); }
+      0x9E => { unary(f64_whole(a, 3)); }
+      0x9F => { unary(f64_sqrt(a)); }
+      0xA0 => { binary(f64_add(b, a)); }
+      0xA1 => { binary(f64_add(b, f64_neg(a))); }
+      0xA2 => { binary(f64_mul(b, a)); }
+      0xA3 => { binary(f64_div(b, a)); }
+      0xA4 => { binary(f64_min(b, a)); }
+      0xA5 => { binary(f64_max(b, a)); }
+      0xA6 => { binary(cat(a[63], b[62:0])); }
+
+      0xA7 => { unary(zext(a4, 64)); }
+      0xA8 | 0xA9 => { truncate(f64_from_f32(a4), 0, op == 0xA8); }
+      0xAA | 0xAB => { truncate(a, 0, op == 0xAA); }
+      0xAC => { unary(sext(a4, 64)); }
+      0xAD => { }
+      0xAE | 0xAF => { truncate(f64_from_f32(a4), 1, op == 0xAE); }
+      0xB0 | 0xB1 => { truncate(a, 1, op == 0xB0); }
+      0xB2 => { unary(zext(f32_from_int(a4[31], a4[31] == 1 ? zext(0 - a4, 64) : a), 64)); }
+      0xB3 | 0xB5 => { unary(zext(f32_from_int(0, a), 64)); }
+      0xB4 => { unary(zext(f32_from_int(a[63], a[63] == 1 ? 0 - a : a), 64)); }
+      0xB6 => { unary(zext(f32_from_f64(a), 64)); }
+      0xB7 => { unary(f64_from_int(a4[31], a4[31] == 1 ? zext(0 - a4, 64) : a)); }
+      0xB8 | 0xBA => { unary(f64_from_int(0, a)); }
+      0xB9 => { unary(f64_from_int(a[63], a[63] == 1 ? 0 - a : a)); }
+      0xBB => { unary(f64_from_f32(a4)); }
+      0xBC | 0xBD | 0xBE | 0xBF => { }
+      0xC0 => { unary(zext(sext(a[7:0], 32), 64)); }
+      0xC1 => { unary(zext(sext(a[15:0], 32), 64)); }
+      0xC2 => { unary(sext(a[7:0], 64)); }
+      0xC3 => { unary(sext(a[15:0], 64)); }
+      0xC4 => { unary(sext(a4, 64)); }
+
+      0xE0 | 0xE1 => { unary(saturated(f64_from_f32(a4), 0, !op[0])); }
+      0xE2 | 0xE3 => { unary(saturated(a, 0, !op[0])); }
+      0xE4 | 0xE5 => { unary(saturated(f64_from_f32(a4), 1, !op[0])); }
+      0xE6 | 0xE7 => { unary(saturated(a, 1, !op[0])); }
+      DATA_DROP => { data_len[x] = 0; }
+      ELEM_DROP => { elem_len[x] = 0; }
+      TABLE_SIZE => { push(zext(table_size[x], 64)); }
+      TABLE_GROW => {
+        let size: u32 = table_size[x];
+        sp = sp - 1;
+        if zext(size, 33) + zext(a4, 33) > zext(table_max[x], 33) {
+          stack[(sp - 1)[STACK - 1:0]] = 0xFFFFFFFF;
+        } else {
+          stack[(sp - 1)[STACK - 1:0]] = zext(size, 64);
+          table_size[x] = size + a4;
+          move(FILL_TABLE, x * ELEMS + size, b4, a4, 0, RUN);
+        }
+      }
+      // Three operands: where to, from where (or with what), and how many.
+      _ => {
+        let to: u32 = stack[(sp - 3)[STACK - 1:0]][31:0];
+        sp = sp - 3;
+        if op == MEMORY_INIT {
+          memory_init(x, to, b4, a4, 0);
+        } else if op == MEMORY_COPY {
+          if beyond(to, a4, bytes()) == 1 || beyond(b4, a4, bytes()) == 1 { fail(MEMORY_BOUNDS); } else { move(COPY_MEMORY, to, b4, a4, to > b4, RUN); }
+        } else if op == MEMORY_FILL {
+          if beyond(to, a4, bytes()) == 1 { fail(MEMORY_BOUNDS); } else { move(FILL_MEMORY, to, b4, a4, 0, RUN); }
+        } else if op == TABLE_INIT {
+          table_init(zext(x[31:24], 32), zext(x[23:0], 32), to, b4, a4, 0);
+        } else if op == TABLE_COPY {
+          let from: u32 = zext(x[31:24], 32);
+          let dest: u32 = zext(x[23:0], 32);
+          if beyond(to, a4, zext(table_size[dest], 33)) == 1 || beyond(b4, a4, zext(table_size[from], 33)) == 1 {
+            fail(TABLE_BOUNDS);
+          } else {
+            move(COPY_TABLE, dest * ELEMS + to, from * ELEMS + b4, a4, to > b4, RUN);
+          }
+        } else if op == TABLE_FILL {
+          if beyond(to, a4, zext(table_size[x], 33)) == 1 { fail(TABLE_BOUNDS); } else { move(FILL_TABLE, x * ELEMS + to, b4, a4, 0, RUN); }
+        } else {
+          fail(MALFORMED);
+        }
+      }
+    }
+  }
+
+  proc other() {
+    match doing {
+      HEADER => {
+        if length != 0 {
+          at = 8;
+          if byte4(0) == 0x6D736100 && byte4(4) == 1 { doing = SECTIONS; } else { fail(MALFORMED); }
+        }
+      }
+      SECTIONS => { if left == 0 { next_section(); } else { next_item(); } }
+      COMPARE => { compare(); }
+      BODY => {
+        if blocks == 0 { locals(); } else if dead == 1 { dead_instruction(); } else { instruction(); }
+      }
+      PATCH => { patch(); }
+      ELEMENTS => { element(); }
+      START => { begin(); }
+      MOVE => { move_step(); }
+      _ => { }
+    }
+  }
+
+  tick {
+    if call == 1 && (doing == READY || (doing == STOPPED && started == 1)) {
+      trapped = 0;
+      invoke(entry);
+    }
+    if linked == 1 && doing == LINK { doing = SECTIONS; }
+    if done == 1 && doing == WAIT {
+      let n: u32 = zext(type_results[func_type[host_call]], 32);
+      sp = fp + n;
+      doing = RUN;
+      leave(n);
+    }
+    if doing == READY {
+      started = 1;
+    } else if doing != WAIT && doing != LINK && doing != STOPPED {
+      for i: u32 in 0..STEPS {
+        if doing == RUN { run(); } else { other(); }
+      }
+    }
+  }
+}

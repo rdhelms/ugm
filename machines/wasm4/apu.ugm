@@ -1,0 +1,295 @@
+// The sound of WASM-4: two pulse channels, a triangle channel and a noise channel, each playing the last tone it was
+// given through an envelope of attack, decay, sustain and release.
+//
+// Derived from WASM-4's own native runtime (runtimes/native/src/apu.c; ISC, revision in about.json): the same binary32
+// arithmetic in the same order, so that every sample is the same number. Evidence: the claims in claims.json.
+//
+// A tone's times are in samples, 44100 a second, and in the console's frames, 60 a second. `sample` asks for the next
+// sample, which is in `left` and `right` from the next tick on; `tone` gives a tone, and `frame` ends a frame. In one
+// tick the tone comes first, then the frame, then the sample.
+
+component wasm4_apu {
+  in tone: u1;
+  in frequency: u32;
+  in duration: u32;
+  in volume: u32;
+  in flags: u32;
+  in frame: u1;
+  in sample: u1;
+  out left: u16;        // signed
+  out right: u16;
+
+  const MAX: u16 = 0x1333;
+  const MAX_TRIANGLE: u16 = 0x2000;
+  const RELEASE_TRIANGLE: u48 = 44; // the least release of the triangle channel, which would click without it
+
+  const ONE: u32 = 0x3F800000;
+  const MINUS_ONE: u32 = 0xBF800000;
+  const RATE: u32 = 0x472C4400;     // 44100
+  const NOISE: u32 = 0x49742400;    // 1000000
+
+  // The channels: 0 and 1 pulse, 2 triangle, 3 noise.
+  mem freq1: u32[4];     // binary32: the first frequency, and the last (0: the first stays)
+  mem freq2: u32[4];
+  mem started: u48[4];   // samples: when the tone began, and when each part of its envelope ends
+  mem attacked: u48[4];
+  mem decayed: u48[4];
+  mem sustained: u48[4];
+  mem released: u48[4];
+  mem end_frame: u48[4];
+  mem sustain_level: u16[4];
+  mem peak_level: u16[4];
+  mem phase: u32[4];     // binary32
+  mem pan: u2[4];        // 1: only left, 2: only right
+  mem duty: u32[4];      // binary32: the part of a pulse's period that is high
+  reg seed: u16 = 1;     // the noise's shift register
+  reg noise: u2;         // its last number: 0 before the first, else 1 (up) or 3 (down)
+
+  reg time: u48;         // samples
+  reg frames: u48;
+  reg out_l: u16;
+  reg out_r: u16;
+
+  comb {
+    left = out_l;
+    right = out_r;
+  }
+
+  // The shift register after 2^k steps, for each k: what each of its bits becomes.
+  const JUMP: u16[208] = [
+    0x0201, 0x0402, 0x0804, 0x1008, 0x2011, 0x4022, 0x8044, 0x0281, 0x0502, 0x0A04, 0x1408, 0x2811, 0x5022, 0xA045, 0x4082, 0x8104,
+    0x0805, 0x100A, 0x2015, 0x402A, 0x8255, 0x04A2, 0x0944, 0x0A84, 0x1508, 0x2A11, 0x5422, 0xAA44, 0x5480, 0xAB00, 0x4601, 0x8C02,
+    0x8254, 0x04A0, 0x0145, 0x1283, 0x0512, 0x4A0E, 0x961D, 0xAAC4, 0x5580, 0xA105, 0x520B, 0x8E06, 0x4C27, 0xB25F, 0x3037, 0x626E,
+    0x5121, 0xB2C1, 0x408C, 0xC112, 0x0639, 0x0852, 0x49C7, 0xC2AE, 0xD15F, 0x06A0, 0x4962, 0x1A83, 0x2185, 0x3B2E, 0x36D5, 0xE818,
+    0x9F7C, 0x2E5B, 0x75E5, 0xBB6A, 0xD19A, 0xE7BC, 0xD50C, 0x21CE, 0x0397, 0x853E, 0x0E5D, 0x1CE8, 0x3972, 0xECDA, 0xC994, 0x384B,
+    0xB880, 0x758A, 0xE811, 0xD023, 0xAE5F, 0x4C96, 0x0BE8, 0xFB5B, 0xB23F, 0xE373, 0xC2EE, 0x83D3, 0x07A6, 0xBFD9, 0x6B11, 0x1601,
+    0xD6F6, 0xFD4D, 0x57C5, 0xFB2A, 0x5B19, 0xE2B3, 0xBE99, 0xAF6E, 0x5AFC, 0xB7AE, 0x6FFE, 0xD4AB, 0xB9F4, 0x8840, 0x1088, 0x9EBB,
+    0xED42, 0x9AAE, 0xBB14, 0x62AA, 0xE640, 0x8CA2, 0x7A5F, 0x4D74, 0xCECB, 0x31DC, 0x3730, 0xC575, 0xDEC0, 0xF489, 0xEDB0, 0xEDE1,
+    0x28A7, 0x454E, 0xA09E, 0x1137, 0x886B, 0x44DC, 0x011D, 0x7A97, 0xE1A5, 0xEC57, 0x888C, 0xBF41, 0x2A23, 0xDFB4, 0xEFC0, 0x9E9D,
+    0x93C9, 0x7313, 0x4732, 0xCA46, 0x18C3, 0x2504, 0xF0C0, 0x76CA, 0xF93E, 0xDD25, 0xEAE2, 0x788F, 0xA597, 0x77FF, 0xEF5C, 0x04D6,
+    0x5ADF, 0xE136, 0x6F71, 0x8AC1, 0xBBC8, 0x2311, 0xBFE8, 0x35AC, 0x7BF3, 0xD4B1, 0xE9C2, 0x5EDF, 0xA914, 0x25AE, 0x4F74, 0x400A,
+    0x03DB, 0x47BD, 0x0F6B, 0x1AFF, 0x3DA8, 0x6BFB, 0xF77B, 0xED86, 0x9B27, 0xB802, 0x648E, 0xEA19, 0x9431, 0xA5A4, 0x1F6B, 0x2483,
+    0x5AE9, 0xF55A, 0x6FAB, 0xDB76, 0xB8A7, 0x61C4, 0xB267, 0x2EAC, 0x5978, 0xB8B2, 0x61EE, 0xE8DB, 0x81B4, 0xF798, 0xFB9A, 0x68CA,
+  ];
+  // 2^(i / 12) and 2^(j / 3072), binary64, and the natural logarithm of 2 divided by 3072.
+  const SEMITONE: u64[12] = [
+    0x3FF0000000000000, 0x3FF0F38F92D97963, 0x3FF1F59AC3C7D6C0, 0x3FF306FE0A31B715,
+    0x3FF428A2F98D728B, 0x3FF55B8108F0EC5E, 0x3FF6A09E667F3BCD, 0x3FF7F910D768CFB0,
+    0x3FF965FEA53D6E3D, 0x3FFAE89F995AD3AD, 0x3FFC823E074EC129, 0x3FFE3437E7101344,
+  ];
+  const BEND: u64[256] = [
+    0x3FF0000000000000, 0x3FF000EC9EF55D71, 0x3FF001D94B961254, 0x3FF002C605E2E8CF, 0x3FF003B2CDDCAB15,
+    0x3FF0049FA3842366, 0x3FF0058C86DA1C0A, 0x3FF0067977DF5F58, 0x3FF007667694B7B1, 0x3FF0085382FAEF83,
+    0x3FF009409D12D146, 0x3FF00A2DC4DD277F, 0x3FF00B1AFA5ABCBF, 0x3FF00C083D8C5BA0, 0x3FF00CF58E72CECC,
+    0x3FF00DE2ED0EE0F5, 0x3FF00ED059615CDA, 0x3FF00FBDD36B0D47, 0x3FF010AB5B2CBD11, 0x3FF01198F0A7371C,
+    0x3FF0128693DB4655, 0x3FF0137444C9B5B5, 0x3FF0146203735042, 0x3FF0154FCFD8E10E, 0x3FF0163DA9FB3335,
+    0x3FF0172B91DB11E0, 0x3FF0181987794844, 0x3FF019078AD6A19F, 0x3FF019F59BF3E93F, 0x3FF01AE3BAD1EA7A,
+    0x3FF01BD1E77170B4, 0x3FF01CC021D3475D, 0x3FF01DAE69F839EE, 0x3FF01E9CBFE113EF, 0x3FF01F8B238EA0F2,
+    0x3FF020799501AC94, 0x3FF02168143B0281, 0x3FF02256A13B6E6D, 0x3FF023453C03BC1A, 0x3FF02433E494B755,
+    0x3FF025229AEF2BF7, 0x3FF026115F13E5E4, 0x3FF027003103B10E, 0x3FF027EF10BF5970, 0x3FF028DDFE47AB13,
+    0x3FF029CCF99D720A, 0x3FF02ABC02C17A75, 0x3FF02BAB19B49080, 0x3FF02C9A3E778061, 0x3FF02D89710B165C,
+    0x3FF02E78B1701EBF, 0x3FF02F67FFA765E6, 0x3FF030575BB1B836, 0x3FF03146C58FE222, 0x3FF032363D42B027,
+    0x3FF03325C2CAEED1, 0x3FF0341556296AB4, 0x3FF03504F75EF071, 0x3FF035F4A66C4CB7, 0x3FF036E463524C3F,
+    0x3FF037D42E11BBCC, 0x3FF038C406AB6831, 0x3FF039B3ED201E49, 0x3FF03AA3E170AAFE, 0x3FF03B93E39DDB43,
+    0x3FF03C83F3A87C18, 0x3FF03D7411915A8A, 0x3FF03E643D5943B1, 0x3FF03F54770104B0, 0x3FF04044BE896AB6,
+    0x3FF0413513F34300, 0x3FF04225773F5AD4, 0x3FF04315E86E7F85, 0x3FF0440667817E72, 0x3FF044F6F4792507,
+    0x3FF045E78F5640B9, 0x3FF046D838199F0C, 0x3FF047C8EEC40D8D, 0x3FF048B9B35659D8, 0x3FF049AA85D15192,
+    0x3FF04A9B6635C26D, 0x3FF04B8C54847A28, 0x3FF04C7D50BE468C, 0x3FF04D6E5AE3F56E, 0x3FF04E5F72F654B1,
+    0x3FF04F5098F63242, 0x3FF05041CCE45C1A, 0x3FF051330EC1A03F, 0x3FF052245E8ECCC2, 0x3FF05315BC4CAFC0,
+    0x3FF0540727FC1762, 0x3FF054F8A19DD1DC, 0x3FF055EA2932AD70, 0x3FF056DBBEBB786B, 0x3FF057CD62390125,
+    0x3FF058BF13AC1602, 0x3FF059B0D3158574, 0x3FF05AA2A0761DF7, 0x3FF05B947BCEAE12, 0x3FF05C866520045B,
+    0x3FF05D785C6AEF71, 0x3FF05E6A61B03E01, 0x3FF05F5C74F0BEC2, 0x3FF0604E962D407A, 0x3FF06140C56691F7,
+    0x3FF06233029D8216, 0x3FF063254DD2DFBF, 0x3FF06417A70779E5, 0x3FF0650A0E3C1F89, 0x3FF065FC83719FB5,
+    0x3FF066EF06A8C982, 0x3FF067E197E26C14, 0x3FF068D4371F569A, 0x3FF069C6E460584F, 0x3FF06AB99FA6407C,
+    0x3FF06BAC68F1DE73, 0x3FF06C9F40440195, 0x3FF06D92259D794D, 0x3FF06E8518FF1512, 0x3FF06F781A69A468,
+    0x3FF0706B29DDF6DE, 0x3FF0715E475CDC10, 0x3FF0725172E723A5, 0x3FF07344AC7D9D51, 0x3FF07437F42118D3,
+    0x3FF0752B49D265F6, 0x3FF0761EAD925493, 0x3FF077121F61B48C, 0x3FF078059F4155D1, 0x3FF078F92D32085D,
+    0x3FF079ECC9349C39, 0x3FF07AE07349E176, 0x3FF07BD42B72A836, 0x3FF07CC7F1AFC0A3, 0x3FF07DBBC601FAF6,
+    0x3FF07EAFA86A2771, 0x3FF07FA398E91665, 0x3FF08097977F982C, 0x3FF0818BA42E7D30, 0x3FF0827FBEF695E2,
+    0x3FF08373E7D8B2C5, 0x3FF084681ED5A462, 0x3FF0855C63EE3B52, 0x3FF08650B723483A, 0x3FF0874518759BC8,
+    0x3FF0883987E606B9, 0x3FF0892E057559D6, 0x3FF08A22912465F2, 0x3FF08B172AF3FBED, 0x3FF08C0BD2E4ECB4,
+    0x3FF08D0088F8093F, 0x3FF08DF54D2E2293, 0x3FF08EEA1F8809C0, 0x3FF08FDF00068FE2, 0x3FF090D3EEAA8623,
+    0x3FF091C8EB74BDB8, 0x3FF092BDF66607E0, 0x3FF093B30F7F35E9, 0x3FF094A836C1192C, 0x3FF0959D6C2C830D,
+    0x3FF09692AFC24500, 0x3FF097880183307F, 0x3FF0987D61701716, 0x3FF09972CF89CA59, 0x3FF09A684BD11BEA,
+    0x3FF09B5DD646DD77, 0x3FF09C536EEBE0B9, 0x3FF09D4915C0F777, 0x3FF09E3ECAC6F383, 0x3FF09F348DFEA6BB,
+    0x3FF0A02A5F68E309, 0x3FF0A1203F067A63, 0x3FF0A2162CD83ECD, 0x3FF0A30C28DF0255, 0x3FF0A402331B9715,
+    0x3FF0A4F84B8ECF35, 0x3FF0A5EE72397CE9, 0x3FF0A6E4A71C726E, 0x3FF0A7DAEA388211, 0x3FF0A8D13B8E7E28,
+    0x3FF0A9C79B1F3919, 0x3FF0AABE08EB8553, 0x3FF0ABB484F43551, 0x3FF0ACAB0F3A1B9C, 0x3FF0ADA1A7BE0AC8,
+    0x3FF0AE984E80D576, 0x3FF0AF8F03834E52, 0x3FF0B085C6C64816, 0x3FF0B17C984A9586, 0x3FF0B27378110974,
+    0x3FF0B36A661A76BC, 0x3FF0B4616267B049, 0x3FF0B5586CF9890F, 0x3FF0B64F85D0D412, 0x3FF0B746ACEE645F,
+    0x3FF0B83DE2530D11, 0x3FF0B93525FFA14E, 0x3FF0BA2C77F4F448, 0x3FF0BB23D833D93F, 0x3FF0BC1B46BD237D,
+    0x3FF0BD12C391A65B, 0x3FF0BE0A4EB2353B, 0x3FF0BF01E81FA38E, 0x3FF0BFF98FDAC4CE, 0x3FF0C0F145E46C85,
+    0x3FF0C1E90A3D6E47, 0x3FF0C2E0DCE69DB4, 0x3FF0C3D8BDE0CE7A, 0x3FF0C4D0AD2CD450, 0x3FF0C5C8AACB82FD,
+    0x3FF0C6C0B6BDAE53, 0x3FF0C7B8D1042A2E, 0x3FF0C8B0F99FCA79, 0x3FF0C9A93091632A, 0x3FF0CAA175D9C843,
+    0x3FF0CB99C979CDD4, 0x3FF0CC922B7247F7, 0x3FF0CD8A9BC40AD4, 0x3FF0CE831A6FEA9E, 0x3FF0CF7BA776BB94,
+    0x3FF0D07442D95203, 0x3FF0D16CEC988244, 0x3FF0D265A4B520BA, 0x3FF0D35E6B3001D6, 0x3FF0D4574009FA16,
+    0x3FF0D5502343DE02, 0x3FF0D64914DE8232, 0x3FF0D74214DABB45, 0x3FF0D83B23395DEC, 0x3FF0D9343FFB3EDF,
+    0x3FF0DA2D6B2132E6, 0x3FF0DB26A4AC0ED5, 0x3FF0DC1FEC9CA789, 0x3FF0DD1942F3D1F0, 0x3FF0DE12A7B26300,
+    0x3FF0DF0C1AD92FBF, 0x3FF0E0059C690D3D, 0x3FF0E0FF2C62D096, 0x3FF0E1F8CAC74EF5, 0x3FF0E2F277975D8D,
+    0x3FF0E3EC32D3D1A2, 0x3FF0E4E5FC7D8081, 0x3FF0E5DFD4953F85, 0x3FF0E6D9BB1BE415, 0x3FF0E7D3B01243A3,
+    0x3FF0E8CDB37933B0, 0x3FF0E9C7C55189C6, 0x3FF0EAC1E59C1B7F, 0x3FF0EBBC1459BE7E, 0x3FF0ECB6518B4874,
+    0x3FF0EDB09D318F1F, 0x3FF0EEAAF74D6848, 0x3FF0EFA55FDFA9C5, 0x3FF0F09FD6E92977, 0x3FF0F19A5C6ABD4F,
+    0x3FF0F294F0653B45,
+  ];
+  const LOG: u64 = 0x3F2D9303FEA2F7EA;
+
+  fn from_int(v: u16) -> u32 { return f32_from_int(v[15], zext(v[15] == 1 ? 0 - v : v, 64)); }
+  fn from_time(v: u48) -> u32 { return f32_from_int(0, zext(v, 64)); }
+  // The integer that a binary32 or binary64 number gives, in 16 bits. Beyond 32 bits, which C leaves open and which only
+  // frequencies above the samples' own reach, it is 0, as on the x86 family.
+  fn to_int(a: u32) -> u16 { return to_int64(f64_from_f32(a)); }
+  fn to_int64(a: u64) -> u16 {
+    if a[62:52] >= 1023 + 31 { return 0; }
+    let v: u16 = f64_int(a)[15:0];
+    return a[63] == 1 ? 0 - v : v;
+  }
+  fn sub(a: u32, b: u32) -> u32 { return f32_add(a, f32_neg(b)); }
+
+  // From v1 at t1 to v2 at t2, now.
+  fn part(t1: u48, t2: u48) -> u32 { return f32_div(from_time(time - t1), from_time(t2 - t1)); }
+  fn ramp(v1: u16, v2: u16, t1: u48, t2: u48) -> u16 {
+    if time >= t2 { return v2; }
+    return to_int(f32_add(from_int(v1), f32_mul(part(t1, t2), from_int(v2 - v1))));
+  }
+  fn frequency_of(c: u2) -> u32 {
+    if freq2[c] == 0 { return freq1[c]; }
+    if time >= released[c] { return freq2[c]; }
+    return f32_add(freq1[c], f32_mul(part(started[c], released[c]), sub(freq2[c], freq1[c])));
+  }
+  fn level_of(c: u2) -> u16 {
+    if time >= sustained[c] && released[c] - sustained[c] > RELEASE_TRIANGLE { return ramp(sustain_level[c], 0, sustained[c], released[c]); }
+    if time >= decayed[c] { return sustain_level[c]; }
+    if time >= attacked[c] { return ramp(peak_level[c], sustain_level[c], attacked[c], decayed[c]); }
+    return ramp(0, peak_level[c], started[c], attacked[c]);
+  }
+
+  // The edges of a pulse, rounded so that they hold fewer frequencies above the samples' own.
+  fn edge(p: u32, step: u32) -> u32 {
+    let late: u32 = sub(ONE, step);
+    if f32_lt(p, step) == 1 {
+      let t: u32 = f32_div(p, step);
+      return sub(f32_add(t, t), f32_mul(t, t));
+    }
+    if f32_lt(late, p) == 1 {
+      let t: u32 = f32_div(sub(p, late), step);
+      return sub(ONE, sub(f32_add(t, t), f32_mul(t, t)));
+    }
+    return ONE;
+  }
+
+  // The frequency of note n (69 is 440 Hz) and b / 256 of the way to the next: 2^x * 440, x rounded to binary32
+  // before the power, and the power rounded to binary32 before the product. C leaves open how exact powf is: here the
+  // power is rounded correctly, and glibc's is, too, but for 46 of the 65,536 pairs of n and b.
+  fn note(n: u8, b: u8) -> u32 {
+    let up: u32 = f32_from_int(0, zext(n, 64));
+    let x: u32 = f32_div(f32_add(sub(up, 0x428A0000), f32_div(f32_from_int(0, zext(b, 64)), 0x43800000)), 0x41400000);
+    let k: u32 = cat(16'd0, n, b) + 3072 * 6 - 69 * 256; // x * 3072, and 6 more octaves
+    // What the rounding of x left out.
+    let off: u64 = f64_add(f64_mul(f64_from_f32(x), 0x40A8000000000000), f64_neg(f64_add(f64_from_int(0, zext(k, 64)), 0xC0D2000000000000)));
+    let m: u64 = f64_mul(SEMITONE[((k / 256) % 12)[3:0]], BEND[k[7:0]]);
+    let r: u64 = f64_add(m, f64_mul(m, f64_mul(off, LOG)));
+    let power: u32 = f32_from_f64(r - (64'd6 << 52) + (zext(k / 3072, 64) << 52));
+    return f32_mul(power, 0x43DC0000);
+  }
+
+  proc begin() {
+    let c: u2 = flags[1:0];
+    let steady: u48 = zext(duration[7:0], 48);
+    let release: u48 = zext(duration[15:8], 48);
+    let decay: u48 = zext(duration[23:16], 48);
+    let attack: u48 = zext(duration[31:24], 48);
+    let low: u32 = volume[7:0] > 100 ? 100 : zext(volume[7:0], 32);
+    let high: u32 = volume[15:8] > 100 ? 100 : zext(volume[15:8], 32);
+    let most: u32 = zext(c == 2 ? MAX_TRIANGLE : MAX, 32);
+    if time > released[c] && frames != end_frame[c] { phase[c] = c == 2 ? 0x3E800000 : 0; }
+    if flags[6] == 1 {
+      freq1[c] = note(frequency[7:0], frequency[15:8]);
+      freq2[c] = frequency[31:16] == 0 ? 0 : note(frequency[23:16], frequency[31:24]);
+    } else {
+      freq1[c] = f32_from_int(0, zext(frequency[15:0], 64));
+      freq2[c] = f32_from_int(0, zext(frequency[31:16], 64));
+    }
+    let t1: u48 = time + attack * 735;
+    let t2: u48 = t1 + decay * 735;
+    let t3: u48 = t2 + steady * 735;
+    started[c] = time;
+    attacked[c] = t1;
+    decayed[c] = t2;
+    sustained[c] = t3;
+    released[c] = c == 2 && release == 0 ? t3 + RELEASE_TRIANGLE : t3 + release * 735;
+    end_frame[c] = frames + attack + decay + steady + release;
+    sustain_level[c] = (most * low / 100)[15:0];
+    peak_level[c] = high == 0 ? most[15:0] : (most * high / 100)[15:0];
+    pan[c] = flags[5:4];
+    duty[c] = flags[3:2] == 0 ? 0x3E000000 : (flags[3:2] == 2 ? 0x3F000000 : 0x3E800000);
+  }
+
+  // The noise's phase, and its shift register a step on for each 1 that the phase passes above 0: up to 8191 steps, for
+  // frequencies below 90,000.
+  proc shake(f: u32) {
+    let p: u32 = f32_add(phase[3], f32_div(f32_mul(f, f), NOISE));
+    if p[31] == 1 || p == 0 {
+      phase[3] = p;
+    } else {
+      let up: u32 = f32_whole(p, 0);
+      let n: u13 = f64_int(f64_from_f32(up))[12:0];
+      phase[3] = f32_add(sub(p, sub(up, ONE)), MINUS_ONE);
+      var s: u16 = seed;
+      for k: u5 in 0..13 {
+        if (n >> k)[0] == 1 {
+          var t: u16 = 0;
+          for b: u5 in 0..16 { if (s >> b)[0] == 1 { t = t ^ JUMP[zext(k, 8) * 16 + zext(b, 8)]; } }
+          s = t;
+        }
+      }
+      seed = s;
+      noise = s[0] == 1 ? 1 : 3;
+    }
+  }
+
+  proc mix() {
+    var l: u16 = 0;
+    var r: u16 = 0;
+    for k: u3 in 0..4 {
+      let c: u2 = k[1:0];
+      if time < released[c] || frames == end_frame[c] {
+        let f: u32 = frequency_of(c);
+        let v: u16 = level_of(c);
+        var s: u16 = 0;
+        if c == 3 {
+          shake(f);
+          s = noise == 0 ? 0 : (noise == 1 ? v : 0 - v);
+        } else {
+          let step: u32 = f32_div(f, RATE);
+          var p: u32 = f32_add(phase[c], step);
+          if f32_lt(p, ONE) == 0 { p = f32_add(p, MINUS_ONE); }
+          phase[c] = p;
+          if c == 2 {
+            // volume * (2 * |2 * phase - 1| - 1), in binary64 from the absolute value on.
+            let a: u64 = f64_from_f32(sub(f32_add(p, p), ONE) & 0x7FFFFFFF);
+            let w: u64 = f64_mul(f64_from_int(0, zext(v, 64)), f64_add(f64_add(a, a), 0xBFF0000000000000));
+            s = to_int64(w);
+          } else {
+            let d: u32 = duty[c];
+            let high: u1 = f32_lt(p, d);
+            let span: u32 = high == 1 ? d : sub(ONE, d);
+            s = to_int(f32_mul(from_int(high == 1 ? v : 0 - v), edge(f32_div(high == 1 ? p : sub(p, d), span), f32_div(step, span))));
+          }
+        }
+        if pan[c] != 1 { r = r + s; }
+        if pan[c] != 2 { l = l + s; }
+      }
+    }
+    out_l = l;
+    out_r = r;
+  }
+
+  tick {
+    if tone == 1 { begin(); }
+    if frame == 1 { frames = frames + 1; }
+    if sample == 1 {
+      mix();
+      time = time + 1;
+    }
+  }
+}
