@@ -1,0 +1,129 @@
+{
+  "machine": "atari5200",
+  "upstream": {
+    "altirra_5200_os": {
+      "url": "https://raw.githubusercontent.com/atari800/atari800/ATARI800_5_2_0/src/roms/altirra_5200_os.c",
+      "bytes": 11318,
+      "sha256": "862bc80a63246c1467a43b892abaeef756081d78bf9ad1feeec6e37b525b0daf"
+    },
+    "scorch": {
+      "url": "https://raw.githubusercontent.com/pkali/scorch_src/f1e2c4644a7b6559da14d0e7415eb90e3af7425d/scorch.bin",
+      "bytes": 32768,
+      "sha256": "5a4efb3972bffc84a7db75b1b4444dcdb0971836c4c4bd0635fe73eb8ec26725"
+    },
+    "scorch_license": {
+      "url": "https://raw.githubusercontent.com/pkali/scorch_src/f1e2c4644a7b6559da14d0e7415eb90e3af7425d/LICENSE",
+      "bytes": 1210,
+      "sha256": "f0510d3b9d1223c45e8fdd2b49270ec8734fff491c7f7d1b948ee70162e1ceff"
+    }
+  },
+  "served": {
+    "altirra_5200_os": {
+      "name": "Altirra's 5200 ROM",
+      "about": "The Altirra emulator's free start-up ROM for the 5200 by Avery Lee, written anew in place of Atari's",
+      "file": {
+        "path": "altirra_5200_os.rom",
+        "from": "altirra_5200_os",
+        "steps": [
+          {
+            "c_array": "ROM_altirra_5200_os"
+          }
+        ],
+        "bytes": 2048,
+        "sha256": "c329b5a04abce2c7aa55869286f2fcf1af98436c523dc4e8d10de5e65b630094"
+      },
+      "parts": [
+        {
+          "name": "Altirra's 5200 ROM",
+          "licence": "FSFAP",
+          "notice": "Altirra's 5200 ROM, copyright (c) 2008-2018 Avery Lee, who permits copying and distribution of it in any medium as long as this notice is kept, with no warranty (the notice at the head of altirra_5200_os.c, the atari800 emulator's copy, from which UGM takes it).",
+          "licence_files": [
+            {
+              "path": "altirra_5200_os.c",
+              "from": "altirra_5200_os",
+              "steps": [],
+              "bytes": 11318,
+              "sha256": "862bc80a63246c1467a43b892abaeef756081d78bf9ad1feeec6e37b525b0daf"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "scorch": {
+      "name": "Scorch",
+      "about": "Scorch, an artillery game for one to six players, for the Atari 5200 (the cartridge that its authors publish)",
+      "file": {
+        "path": "scorch.bin",
+        "from": "scorch",
+        "steps": [],
+        "bytes": 32768,
+        "sha256": "5a4efb3972bffc84a7db75b1b4444dcdb0971836c4c4bd0635fe73eb8ec26725"
+      },
+      "parts": [
+        {
+          "name": "Scorch",
+          "licence": "Unlicense",
+          "notice": "Scorch by Tomasz Pecko, Paweł Kalinowski and others, which they give to the public domain (its LICENSE, the Unlicense), with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "scorch_license",
+              "steps": [],
+              "bytes": 1210,
+              "sha256": "f0510d3b9d1223c45e8fdd2b49270ec8734fff491c7f7d1b948ee70162e1ceff"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Atari 5200 starts with Altirra's free 5200 ROM, which UGM serves under its licence, and the cartridge file (.a52, .bin or .car) that you give. The arrow keys push the stick to its ends, and the pointer on the picture puts it anywhere between.",
+      "roots": [
+        "atari5200"
+      ],
+      "storages": {
+        "os": {
+          "served": "altirra_5200_os"
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.a52, .bin or .car)"
+        }
+      }
+    },
+    {
+      "name": "Scorch",
+      "about": "Scorch, an artillery game for one to six players, human or not, which its authors give to the public domain and UGM serves: aim with the stick, and fire with the lower button.",
+      "roots": [
+        "atari5200"
+      ],
+      "storages": {
+        "os": {
+          "served": "altirra_5200_os"
+        },
+        "cartridge": {
+          "served": "scorch"
+        }
+      }
+    },
+    {
+      "name": "A cartridge with Atari's own ROM",
+      "about": "The Atari 5200 with the start-up ROM of 2 KB that you give, a copy of your own console's, and the cartridge file (.a52, .bin or .car) that you give.",
+      "roots": [
+        "atari5200"
+      ],
+      "storages": {
+        "os": {
+          "given": "the start-up ROM (2 KB)"
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.a52, .bin or .car)"
+        }
+      }
+    }
+  ]
+}

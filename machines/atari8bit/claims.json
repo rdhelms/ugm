@@ -1,0 +1,74 @@
+{
+  "machine": "atari8bit",
+  "original": false,
+  "claims": [
+    {
+      "id": "acid800",
+      "subject": "atari8bit",
+      "statement": "Of Acid800 1.2, each test run on the WebAssembly tier from power-on, from UGM's program disk (checks/atari8bit-program-disk.ts), with AltirraOS 3.11 as the start-up ROM: the 57 tests for a 6502 on the 130XE of machines/atari8bit (root atari8bit(MODEL = 2)), the 56 of them that are not for XL computers on the 800 (root atari8bit(MODEL = 0)), and the test of the XL computers' memory map (mmu_xlbanking) on the NTSC and the PAL 800XL (roots atari8bit and atari8bit(PAL = 1)) each write \"Pass\" on the screen. The suite's readme says that its tests all pass on real hardware. Not judged: the disk drive's and the cartridges' behaviour beyond what loading the tests uses. The other tiers give what the WebAssembly tier gives by the tier agreement claims of machines/atari8bit.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Avery Lee's Acid800 1.2, its tests' standalone programs",
+        "url": "https://www.virtualdub.org/downloads/Acid800-1.2.7z",
+        "revision": "the archive with SHA-256 4074e6a40db1833e97603e334ca130f5923bff34a0d4f8a83e2ecf9617de1b20, whose files the check fetches from the repository dbhq-uk/acid800 at commit 05971b0f002361d5704667d0d27b94129b4d986d",
+        "licence": "MIT",
+        "origin": {
+          "kind": "checked-on-original",
+          "url": "https://github.com/dbhq-uk/acid800/blob/05971b0f002361d5704667d0d27b94129b4d986d/README.html"
+        }
+      },
+      "check": "atari8bit-acid800",
+      "expect": {
+        "unit": "test",
+        "total": 115,
+        "passing": 115
+      }
+    },
+    {
+      "id": "test-card",
+      "subject": "atari8bit",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/atari8bit-test-card.ts, the made medium of the setup \"UGM's test card\"), run from power-on on the NTSC 800XL as its start-up ROM, with no other ROM: its 10th frame is, pixel for pixel over 376 x 240, the picture that its tables give by the rules of the Altirra Hardware Reference Manual (sixteen luminances and sixteen hues in GTIA's modes over ANTIC's mode F, and four players of three widths over mode E's four colours), with the colours of machines/gtia's NTSC table; over the 60 frames after it, the sound is a tone of 443.89 Hz within 1 Hz (POKEY's channel 1, AUDF1 = 71 on the 64 kHz clock). Not judged: the tone's level and waveform, and the colours of the table itself.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's Atari test card and the picture and tone that its tables give",
+        "url": "checks/atari8bit-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Avery Lee's \"Altirra Hardware Reference Manual\" (edition of 2026-01-02, chapters 4 to 6)",
+          "url": "https://www.virtualdub.org/altirra.html"
+        }
+      },
+      "check": "atari8bit-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "atari8bit",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), atari8bit runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that atari8bit uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs atari8bit). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "atari8bit-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

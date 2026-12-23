@@ -732,10 +732,14 @@ component mos6502(decimal_enable: u1 = 1) {
       return;
     }
     cycle();
-    if nmi == 1 && nmi_seen == 0 {
-      nmi_pending = 1;
+    // While the vector is read, the /NMI pin's changes are not seen: a request that ends before then is lost, and one
+    // that lasts is seen after.
+    if MODE[ir] != BRK || t < 5 || halted == 1 {
+      if nmi == 1 && nmi_seen == 0 {
+        nmi_pending = 1;
+      }
+      nmi_seen = nmi;
     }
-    nmi_seen = nmi;
     irq_seen = irq;
     if so == 1 && so_seen == 0 {
       v = 1;

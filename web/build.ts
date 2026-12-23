@@ -19,7 +19,7 @@ import { judge, parseClaims, parseRuns, recordedResult, runBasis, type Claim } f
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { labelsFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
-import { optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Step, type Upstream } from './setup.ts';
+import { cArray, optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Step, type Upstream } from './setup.ts';
 import { readFile } from './fat.ts';
 import { isoFile } from './iso9660.ts';
 import { sha256 } from '../src/sha256.ts';
@@ -343,6 +343,7 @@ function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
     if (offset + length > bytes.length) throw new Error(`the file has ${bytes.length} bytes, fewer than ${offset} + ${length}`);
     return bytes.slice(offset, offset + length);
   }
+  if ('c_array' in st) return cArray(bytes, st.c_array);
   return optionRom(bytes, st.option_rom);
 }
 

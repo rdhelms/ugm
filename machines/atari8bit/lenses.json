@@ -1,0 +1,421 @@
+{
+  "machine": "atari8bit",
+  "root": "atari8bit",
+  "lenses": [
+    {
+      "name": "start-up ROM's character set",
+      "target": {
+        "memory": "os"
+      },
+      "at": 65536,
+      "view": {
+        "array": 128,
+        "stride": 64,
+        "of": {
+          "array": 8,
+          "stride": 8,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "uint": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "character set page",
+      "target": {
+        "register": "antic.chbase"
+      },
+      "at": 0,
+      "view": {
+        "uint": 8
+      }
+    },
+    {
+      "name": "player page",
+      "target": {
+        "register": "antic.pmbase"
+      },
+      "at": 0,
+      "view": {
+        "uint": 8
+      }
+    },
+    {
+      "name": "colour registers",
+      "target": {
+        "memory": "gtia.color"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "player 0",
+            "at": 0,
+            "of": {
+              "record": [
+                {
+                  "name": "hue",
+                  "at": 4,
+                  "of": {
+                    "uint": 4
+                  }
+                },
+                {
+                  "name": "luminance",
+                  "at": 0,
+                  "of": {
+                    "uint": 4
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "player 1",
+            "at": 8,
+            "of": {
+              "record": [
+                {
+                  "name": "hue",
+                  "at": 4,
+                  "of": {
+                    "uint": 4
+                  }
+                },
+                {
+                  "name": "luminance",
+                  "at": 0,
+                  "of": {
+                    "uint": 4
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "player 2",
+            "at": 16,
+            "of": {
+              "record": [
+                {
+                  "name": "hue",
+                  "at": 4,
+                  "of": {
+                    "uint": 4
+                  }
+                },
+                {
+                  "name": "luminance",
+                  "at": 0,
+                  "of": {
+                    "uint": 4
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "player 3",
+            "at": 24,
+            "of": {
+              "record": [
+                {
+                  "name": "hue",
+                  "at": 4,
+                  "of": {
+                    "uint": 4
+                  }
+                },
+                {
+                  "name": "luminance",
+                  "at": 0,
+                  "of": {
+                    "uint": 4
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "playfield 0",
+            "at": 32,
+            "of": {
+              "record": [
+                {
+                  "name": "hue",
+                  "at": 4,
+                  "of": {
+                    "uint": 4
+                  }
+                },
+                {
+                  "name": "luminance",
+                  "at": 0,
+                  "of": {
+                    "uint": 4
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "playfield 1",
+            "at": 40,
+            "of": {
+              "record": [
+                {
+                  "name": "hue",
+                  "at": 4,
+                  "of": {
+                    "uint": 4
+                  }
+                },
+                {
+                  "name": "luminance",
+                  "at": 0,
+                  "of": {
+                    "uint": 4
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "playfield 2",
+            "at": 48,
+            "of": {
+              "record": [
+                {
+                  "name": "hue",
+                  "at": 4,
+                  "of": {
+                    "uint": 4
+                  }
+                },
+                {
+                  "name": "luminance",
+                  "at": 0,
+                  "of": {
+                    "uint": 4
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "playfield 3",
+            "at": 56,
+            "of": {
+              "record": [
+                {
+                  "name": "hue",
+                  "at": 4,
+                  "of": {
+                    "uint": 4
+                  }
+                },
+                {
+                  "name": "luminance",
+                  "at": 0,
+                  "of": {
+                    "uint": 4
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "background",
+            "at": 64,
+            "of": {
+              "record": [
+                {
+                  "name": "hue",
+                  "at": 4,
+                  "of": {
+                    "uint": 4
+                  }
+                },
+                {
+                  "name": "luminance",
+                  "at": 0,
+                  "of": {
+                    "uint": 4
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "player positions",
+      "target": {
+        "memory": "gtia.hpos"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "player 0",
+            "at": 0,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "player 1",
+            "at": 8,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "player 2",
+            "at": 16,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "player 3",
+            "at": 24,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "missile 0",
+            "at": 32,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "missile 1",
+            "at": 40,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "missile 2",
+            "at": 48,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "missile 3",
+            "at": 56,
+            "of": {
+              "uint": 8
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "character set in RAM",
+      "target": {
+        "memory": "ram"
+      },
+      "at": {
+        "sum": [
+          0,
+          {
+            "lens": "character set page",
+            "path": [],
+            "times": 2048
+          }
+        ]
+      },
+      "view": {
+        "array": 128,
+        "stride": 64,
+        "of": {
+          "array": 8,
+          "stride": 8,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "uint": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "players in RAM, a byte for each line",
+      "target": {
+        "memory": "ram"
+      },
+      "at": {
+        "sum": [
+          8192,
+          {
+            "lens": "player page",
+            "path": [],
+            "times": 2048
+          }
+        ]
+      },
+      "view": {
+        "array": 4,
+        "stride": 2048,
+        "of": {
+          "array": 256,
+          "stride": 8,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "uint": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "players in RAM, a byte for two lines",
+      "target": {
+        "memory": "ram"
+      },
+      "at": {
+        "sum": [
+          4096,
+          {
+            "lens": "player page",
+            "path": [],
+            "times": 2048
+          }
+        ]
+      },
+      "view": {
+        "array": 4,
+        "stride": 1024,
+        "of": {
+          "array": 128,
+          "stride": 8,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "uint": 1
+            }
+          }
+        }
+      }
+    }
+  ]
+}

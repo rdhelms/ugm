@@ -1,0 +1,161 @@
+// The MOS Technology 6520 Peripheral Interface Adapter (Motorola's 6820 and 6821 are alike): two 8-bit ports, each with a
+// data direction register, a control register, an interrupt input and a line that is an interrupt input or an output.
+//
+// One tick is one cycle of the clock (phi2).
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// sections 2.5 and 14.5, checked by the test programs of checks/atari8bit-acid800.ts.
+component mos6520 {
+  in res: u1;
+  in access: u1;     // 1: the processor accesses a register in this cycle
+  in rw: u1;         // 1: it reads
+  in rs: u2;
+  in din: u8;        // the byte that the processor writes
+  in pa_in: u8;      // the levels of port A's lines, as others drive them (1: not pulled low)
+  in pb_in: u8;      // the levels that port B's lines have where the chip does not drive them
+  in ca1: u1;
+  in ca2_in: u1;     // the level of CA2, as others drive it (1: not pulled low)
+  in cb1: u1;
+  in cb2_in: u1;
+  out dout: u8;      // the register read
+  out pa_out: u8;    // the levels of port A's lines
+  out pb_out: u8;
+  out ca2: u1;       // the levels of CA2 and CB2
+  out cb2: u1;
+  out irqa: u1;      // 1: the /IRQA pin is low
+  out irqb: u1;
+
+  reg ora: u8;
+  reg ddra: u8;
+  reg cra: u6;
+  reg orb: u8;
+  reg ddrb: u8;
+  reg crb: u6;
+  reg a1: u1;        // the interrupt flags
+  reg a2: u1;
+  reg b1: u1;
+  reg b2: u1;
+  reg ca1_seen: u1 = 1;
+  reg cb1_seen: u1 = 1;
+  reg cb2_seen: u1 = 1;
+  reg ca2_low: u1;       // CA2 has been low: its next rise is an edge, when the chip looks for one
+  reg cb2_low: u1;       // the chip has set CB2 low (mode 6)
+  reg cb2_rise: u1;      // and then high (mode 7)
+  reg ca2_level: u1 = 1; // the level that the chip gives CA2 in the handshake and pulse modes
+  reg cb2_level: u1 = 1;
+
+  // The level that the chip gives a control line: bits 5..3 of the control register, and the level of the handshake.
+  fn given(mode: u3, level: u1) -> u1 {
+    return mode[2] == 0 ? 1'd1 : mode[1] == 1 ? mode[0] : level;
+  }
+
+  fn edge(mode: u1, before: u1, now: u1) -> u1 {
+    return before != now && now == mode;
+  }
+
+  fn read(r: u2) -> u8 {
+    match r {
+      0 => { return cra[2] == 1 ? pa_out : ddra; }
+      1 => { return cat(a1, a2, cra); }
+      2 => { return crb[2] == 1 ? pb_out : ddrb; }
+      _ => { return cat(b1, b2, crb); }
+    }
+  }
+
+  comb {
+    // Port A has pull-ups, so that a line is low when either side pulls it low; port B drives its lines both ways.
+    pa_out = pa_in & (ora | ~ddra);
+    pb_out = (orb & ddrb) | (pb_in & ~ddrb);
+    ca2 = given(cra[5:3], ca2_level) & (cra[5] | ca2_in);
+    cb2 = given(crb[5:3], cb2_level) & (crb[5] | cb2_in);
+    irqa = (a1 & cra[0]) | (a2 & cra[3] & !cra[5]);
+    irqb = (b1 & crb[0]) | (b2 & crb[3] & !crb[5]);
+    dout = read(rs);
+  }
+
+  tick {
+    if edge(cra[1], ca1_seen, ca1) == 1 {
+      a1 = 1;
+      if cra[5:3] == 4 {
+        ca2_level = 1;
+      }
+    }
+    match cra[5:3] {
+      6 => { ca2_low = 1; }
+      5 => { ca2_low = 0; ca2_level = 1; }
+      4 | 7 => { }
+      _ => {
+        if cra[4] == ca2 && ca2_low == ca2 {
+          a2 = 1;
+        }
+        ca2_low = !ca2;
+      }
+    }
+    if edge(crb[1], cb1_seen, cb1) == 1 {
+      b1 = 1;
+      if crb[5:3] == 4 {
+        cb2_level = 1;
+      }
+    }
+    match crb[5:3] {
+      6 => { cb2_low = 1; cb2_rise = 0; }
+      7 => { cb2_rise = cb2_rise | cb2_low; cb2_low = 0; }
+      5 => { cb2_low = 0; cb2_rise = 0; cb2_level = 1; }
+      4 => { }
+      _ => {
+        if cb2_rise == 1 || edge(crb[4], cb2_seen, cb2) == 1 {
+          b2 = 1;
+        }
+        cb2_low = 0;
+        cb2_rise = 0;
+      }
+    }
+    ca1_seen = ca1;
+    cb1_seen = cb1;
+    cb2_seen = cb2;
+    if access == 1 {
+      if rw == 1 {
+        if rs == 0 && cra[2] == 1 {
+          a1 = 0;
+          a2 = 0;
+          ca2_level = 0;
+        }
+        if rs == 2 && crb[2] == 1 {
+          b1 = 0;
+          b2 = 0;
+        }
+      } else {
+        match rs {
+          0 => {
+            if cra[2] == 1 { ora = din; } else { ddra = din; }
+          }
+          1 => {
+            cra = din[5:0];
+            if din[5] == 1 { a2 = 0; }
+            if din[5:4] == 3 { ca2_level = din[3]; }
+          }
+          2 => {
+            if crb[2] == 1 { orb = din; cb2_level = 0; } else { ddrb = din; }
+          }
+          _ => {
+            crb = din[5:0];
+            if din[5] == 1 { b2 = 0; }
+            if din[5:4] == 3 { cb2_level = din[3]; }
+          }
+        }
+      }
+    }
+    if res == 1 {
+      ora = 0;
+      ddra = 0;
+      cra = 0;
+      orb = 0;
+      ddrb = 0;
+      crb = 0;
+      a1 = 0;
+      a2 = 0;
+      b1 = 0;
+      b2 = 0;
+    }
+  }
+}

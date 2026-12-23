@@ -1,0 +1,449 @@
+// Atari's GTIA, the graphics chip of the Atari 8-bit computers and the Atari 5200: it draws the players and missiles over
+// ANTIC's playfield, finds their collisions and gives the picture's colours. PAL = 0 is the NTSC chip and
+// PAL = 1 the PAL chip: they differ in the colours and in the register that tells a program which it is.
+//
+// One tick is one machine cycle, two colour clocks, which ANTIC's codes of the cycle give. `picture` holds 376 x 240 half
+// colour clocks: the 188 colour clocks from 34 on of the 240 lines in which ANTIC displays.
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// chapter 6 (the registers, the objects' shift registers, the priority equations and the modes of PRIOR's bits 7 and 6),
+// checked by the test programs of checks/atari8bit-acid800.ts, whose results decide the colour clock in which each write
+// takes effect.
+//
+// The colours: the chip gives a luminance of 16 steps and a hue, whose phase the monitor turns into a colour. Here a step
+// is 17 of 255 in red, green and blue, and a hue is a vector of length 0.21 (white is 1) in the (U, V) plane. NTSC's hue 1
+// is at 180 degrees and each next one 360/14 degrees less, so that hue 15 is hue 1's colour, as Atari's
+// service manual of the 400 and 800 has the trimmer set; PAL's are at the angles of the manual's table 14. That trimmer and the monitor change them.
+//
+// Not described: the colours that half colour clocks take on an NTSC television (artifacts), and PAL's blending of each
+// line's colour with the line above.
+component atari_gtia(PAL: u1 = 0) {
+  in access: u1;     // 1: the processor accesses a register in this cycle
+  in rw: u1;         // 1: it reads
+  in rs: u5;
+  in din: u8;        // the byte that the processor writes
+  in bus: u8;        // the byte on the data bus in this cycle, whoever drives it
+  in halt: u1;       // 1: this cycle is a DMA cycle
+  in an0: u3;        // ANTIC's codes for this cycle's two colour clocks
+  in an1: u3;
+  in trig: u4;       // the levels of the four trigger pins (0: the button is held)
+  in switches: u4;   // the levels of the four switch pins, as others drive them (0: the key is held)
+  out dout: u8;      // the register read
+  out sink: u4;      // 1: the chip pulls that switch pin low
+  out frame: u1;     // 1 in the cycle after the last line of the picture
+
+  const FIRST: u9 = PAL == 1 ? 42 : 16;     // the picture's first line, counted from the end of vertical sync
+  const TALL: u9 = PAL == 1 ? 312 : 262;
+  const WIDTH: u17 = 376;
+
+  mem picture: u24[90240]; // 376 x 240
+
+  reg x: u8;           // the colour clock, 0..227, before this cycle's two
+  reg before0: u3;     // ANTIC's codes of the previous cycle
+  reg before1: u3;
+  reg hires: u1;
+  reg line: u9;        // the line, counted from the end of vertical sync
+  reg odd: u1;         // it is an odd line of ANTIC's
+  reg shown: u1;       // the picture's last line has ended
+  reg seek: u1;        // the horizontal blank waits for the first DMA cycle
+  reg fetch: u3;       // the cycles since then
+
+  // A write, one and two cycles after it.
+  reg write1: u1;
+  reg write2: u1;
+  reg rs1: u5;
+  reg rs2: u5;
+  reg din1: u8;
+  reg din2: u8;
+
+  mem hpos: u8[8];     // players 0-3, then missiles 0-3
+  mem size: u2[8];
+  mem graf: u8[8];     // a missile's two bits are bits 7 and 6
+  mem shifter: u8[8];
+  mem step: u2[8];
+  mem color: u8[9];    // COLPM0-3, COLPF0-3, COLBK: bits 7..1
+  reg prior: u8;
+  reg prior1: u8;      // PRIOR one cycle ago
+  reg vdelay: u8;
+  reg gractl: u3;
+  reg consol: u4;
+  reg latched: u4;     // the trigger pins that have been low since latching began
+  reg moving: u8;      // 1: the object's shift register is not empty
+
+  // The collisions, 4 bits for each missile or player.
+  reg missile_field: u16;
+  reg player_field: u16;
+  reg missile_player: u16;
+  reg player_player: u16;
+
+  wire at0: u8;        // this cycle's two colour clocks
+  wire at1: u8;
+  wire start0: u1;     // the horizontal blank starts with an0, or with an1
+  wire start1: u1;
+
+  fn blanking(code: u3) -> u1 {
+    return code[2] == 0 && code[1:0] != 0;
+  }
+
+  fn after(c: u8) -> u8 {
+    return c == 227 ? 8'd0 : c + 1;
+  }
+
+  // The colour of a colour clock, as the chip's priority equations give it. `objects`: the players (bits 3..0) and the
+  // missiles (bits 7..4) on it. `code`: ANTIC's code. `pair` and `end`: in the modes of PRIOR's bits 7 and 6, the four
+  // bits of its pixel, which is two colour clocks wide, and the code of the second of these.
+  fn colour(objects: u8, code: u3, pair: u4, end: u3, mode: u2, priority: u6) -> u8 {
+    let multi: u1 = priority[5];
+    let pri0: u1 = priority[0];
+    let pri1: u1 = priority[1];
+    let pri2: u1 = priority[2];
+    let pri3: u1 = priority[3];
+    var player: u4 = objects[3:0];
+    var field: u4 = 0;
+    var fifth: u1 = 0; // the missiles are a fifth player, of COLPF3
+    if priority[4] == 1 {
+      fifth = objects[7:4] != 0;
+    } else {
+      player = player | objects[7:4];
+    }
+    if mode == 0 {
+      if code[2] == 1 {
+        field = hires == 1 ? 4'd4 : 4'd1 << code[1:0];
+      }
+    } else if mode == 2 {
+      if pair[3:2] == 0 {
+        player = player | (4'd1 << pair[1:0]);
+      } else if pair[2] == 1 && end[2] == 1 {
+        field = 4'd1 << pair[1:0];
+      }
+    }
+    if player == 0 && field == 0 && fifth == 0 {
+      return special(color[8], pair, mode);
+    }
+    field[3] = field[3] | fifth;
+    let p01: u1 = player[0] | player[1];
+    let p23: u1 = player[2] | player[3];
+    let f01: u1 = field[0] | field[1];
+    let f23: u1 = field[2] | field[3];
+    let s0: u1 = player[0] & !(f01 & (pri2 | pri3)) & !(pri2 & f23);
+    let s1: u1 = player[1] & !(f01 & (pri2 | pri3)) & !(pri2 & f23) & (!player[0] | multi);
+    let s2: u1 = player[2] & !p01 & !(f23 & (pri1 | pri2)) & !(f01 & !pri0);
+    let s3: u1 = player[3] & !p01 & !(f23 & (pri1 | pri2)) & !(f01 & !pri0) & (!player[2] | multi);
+    let g3: u1 = field[3] & !(p23 & (pri0 | pri3)) & !(p01 & !pri2);
+    let g0: u1 = field[0] & !(p23 & pri0) & !(p01 & (pri0 | pri1)) & !g3;
+    let g1: u1 = field[1] & !(p23 & pri0) & !(p01 & (pri0 | pri1)) & !g3;
+    let g2: u1 = field[2] & !(p23 & (pri0 | pri3)) & !(p01 & !pri2) & !g3;
+    var c: u8 = 0;
+    if s0 == 1 { c = c | color[0]; }
+    if s1 == 1 { c = c | color[1]; }
+    if s2 == 1 { c = c | color[2]; }
+    if s3 == 1 { c = c | color[3]; }
+    if g0 == 1 { c = c | color[4]; }
+    if g1 == 1 { c = c | color[5]; }
+    if g2 == 1 { c = c | color[6]; }
+    if g3 == 1 { c = c | color[7]; }
+    return player == 0 ? special(c, pair, mode) : c;
+  }
+
+  // The pixel's bits as a luminance (mode 1) or a hue (mode 3) on a colour that no player changes.
+  fn special(c: u8, pair: u4, mode: u2) -> u8 {
+    match mode {
+      1 => { return c | zext(pair, 8); }
+      3 => { return pair == 0 ? c & 8'hF0 : c | cat(pair, 4'd0); }
+      _ => { return c; }
+    }
+  }
+
+  // Object i's bits once the write of the previous cycle is done.
+  fn new_image(i: u3) -> u8 {
+    if write1 == 1 && i < 4 && rs1 == zext(i, 5) + 13 {
+      return din1;
+    }
+    if write1 == 1 && i >= 4 && rs1 == 17 {
+      return cat((din1 >> cat(i[1:0], 1'd0))[1:0], 6'd0);
+    }
+    return graf[i];
+  }
+
+  // The next colour clock of object i's shift register.
+  proc shift(i: u3, start: u1, image: u8) {
+    if start == 1 {
+      step[i] = 0;
+      shifter[i] = cat(shifter[i][6:0], 1'd0) | image;
+    } else {
+      let s: u2 = (step[i] + 1) & size[i];
+      step[i] = s;
+      if s == 0 {
+        shifter[i] = cat(shifter[i][6:0], 1'd0);
+      }
+    }
+  }
+
+  // One colour clock at `at` of the picture.
+  proc pixel(drawn: u1, at: u17, objects: u8, code: u3, pair: u4, end: u3, mode: u2, priority: u6) {
+    if objects != 0 {
+      var field: u4 = 0;
+      if mode == 0 {
+        if code[2] == 1 {
+          field = hires == 0 ? 4'd1 << code[1:0] : code[1:0] != 0 ? 4'd4 : 4'd0;
+        }
+      } else if mode == 2 && pair[2] == 1 && end[2] == 1 {
+        field = 4'd1 << pair[1:0];
+      }
+      for i: u3 in 0..4 {
+        if (objects >> i)[0] == 1 {
+          player_field = player_field | (zext(field, 16) << cat(i[1:0], 2'd0));
+          player_player = player_player | (zext(objects[3:0] & ~(4'd1 << i), 16) << cat(i[1:0], 2'd0));
+        }
+        if (objects >> (i + 4))[0] == 1 {
+          missile_field = missile_field | (zext(field, 16) << cat(i[1:0], 2'd0));
+          missile_player = missile_player | (zext(objects[3:0], 16) << cat(i[1:0], 2'd0));
+        }
+      }
+    }
+    if drawn == 1 {
+      let c: u8 = colour(objects, code, pair, end, mode, priority);
+      let bright: u8 = hires == 1 && code[2] == 1 ? cat(c[7:4], color[5][3:0]) : c;
+      picture[at] = rgb(code[1] == 1 ? bright : c);
+      picture[at + 1] = rgb(code[0] == 1 ? bright : c);
+    }
+  }
+
+  fn rgb(c: u8) -> u24 {
+    return PAL == 1 ? GTIA_PAL[c] : GTIA_NTSC[c];
+  }
+
+  fn read(r: u5) -> u8 {
+    let place: u4 = cat(r[1:0], 2'd0);
+    match r {
+      0 | 1 | 2 | 3 => { return zext((missile_field >> place)[3:0], 8); }
+      4 | 5 | 6 | 7 => { return zext((player_field >> place)[3:0], 8); }
+      8 | 9 | 10 | 11 => { return zext((missile_player >> place)[3:0], 8); }
+      12 | 13 | 14 | 15 => { return zext((player_player >> place)[3:0], 8); }
+      16 | 17 | 18 | 19 => { return zext(((trig & latched) >> r[1:0])[0], 8); }
+      20 => { return PAL == 1 ? 8'h01 : 8'h0F; }
+      31 => { return zext(switches & ~consol, 8); }
+      _ => { return 0x0F; }
+    }
+  }
+
+  comb {
+    dout = read(rs);
+    sink = consol;
+    start0 = an0[2:1] == 1 && blanking(before1) == 0;
+    start1 = an1[2:1] == 1 && blanking(an0) == 0;
+    at0 = start0 == 1 ? 8'd222 : after(x);
+    at1 = start1 == 1 ? 8'd222 : after(at0);
+    frame = shown;
+  }
+
+  tick {
+    // The objects.
+    var objects0: u8 = 0;
+    var objects1: u8 = 0;
+    for i: u4 in 0..8 {
+      let k: u3 = i[2:0];
+      let place0: u8 = hpos[k];
+      let place1: u8 = write2 == 1 && rs2 == zext(k, 5) ? din2 : place0;
+      if (moving >> i)[0] == 1 || place0 == at0 || place1 == at1 {
+        shift(k, place0 == at0, graf[k]);
+        if shifter[k][7] == 1 {
+          objects0 = objects0 | (8'd1 << k);
+        }
+        shift(k, place1 == at1, new_image(k));
+        if shifter[k][7] == 1 {
+          objects1 = objects1 | (8'd1 << k);
+        }
+        moving = (moving & ~(8'd1 << k)) | (shifter[k] != 0 ? 8'd1 << k : 8'd0);
+      }
+    }
+
+    // The two colour clocks. In the modes of PRIOR's bits 7 and 6 a pixel is one of ANTIC's cycles wide, and in one of
+    // them it is one colour clock to the right.
+    let row: u9 = line - FIRST;
+    let drawn: u1 = line >= FIRST && row < 240;
+    let across: u17 = zext(row, 17) * WIDTH + zext(at0 - 34, 17) * 2;
+    let mode: u2 = prior1[7:6];
+    if mode != 0 {
+      hires = 0;
+    }
+    if prior[7:6] == 0 && an0[2:1] == 1 {
+      hires = an0[0];
+    }
+    if at0 >= 34 && at0 < 222 {
+      if blanking(an0) == 0 {
+        pixel(drawn, across, objects0, an0, mode == 2 ? cat(before0[1:0], before1[1:0]) : cat(an0[1:0], an1[1:0]), mode == 2 ? before1 : an1, mode, prior[5:0]);
+      } else if drawn == 1 {
+        picture[across] = 0;
+        picture[across + 1] = 0;
+      }
+    }
+    if access == 1 && rw == 0 && rs >= 18 && rs <= 26 {
+      color[rs - 18] = cat(din[7:1], 1'd0);
+    }
+    if prior[7:6] == 0 && an1[2:1] == 1 {
+      hires = an1[0];
+    }
+    if at1 >= 34 && at1 < 222 {
+      if blanking(an1) == 0 {
+        pixel(drawn, across + 2, objects1, an1, cat(an0[1:0], an1[1:0]), an1, mode, prior[5:0]);
+      } else if drawn == 1 {
+        picture[across + 2] = 0;
+        picture[across + 3] = 0;
+      }
+    }
+
+    // The objects' bytes, as the DMA cycles bring them: the missiles' in the horizontal blank's first DMA cycle, the
+    // players' two to five cycles after it.
+    if seek == 1 && halt == 1 {
+      seek = 0;
+      fetch = 1;
+      if gractl[0] == 1 {
+        for i: u3 in 0..4 {
+          if odd == 1 || (vdelay >> i)[0] == 0 {
+            graf[i + 4] = cat((bus >> cat(i[1:0], 1'd0))[1:0], 6'd0);
+          }
+        }
+      }
+    } else if fetch != 0 {
+      if fetch >= 2 && gractl[1] == 1 {
+        let i: u3 = fetch - 2;
+        if odd == 1 || (vdelay >> (zext(i, 4) + 4))[0] == 0 {
+          graf[i] = bus;
+        }
+      }
+      fetch = fetch == 5 ? 3'd0 : fetch + 1;
+    }
+    if at0 == 34 || at1 == 34 {
+      seek = 0;
+    }
+
+    // The line and the colour clock.
+    shown = 0;
+    if at0 == 222 || at1 == 222 {
+      seek = 1;
+      fetch = 0;
+      odd = !odd;
+      line = line == TALL - 1 ? 9'd0 : line + 1;
+      shown = line == FIRST + 240;
+    }
+    if an1 == 1 {
+      line = 0;
+      odd = 0;
+    }
+    x = at1;
+    before0 = an0;
+    before1 = an1;
+
+    latched = gractl[2] == 1 ? latched & trig : 4'd15;
+    prior1 = prior;
+
+    // The processor's writes. The first colour clock that sees a write in cycle h of the line: 2 * h + 1 for a colour,
+    // 2 * h + 2 for PRIOR's bits 5..0, 2 * h + 3 for an object's bits, 2 * h + 4 for a size and for PRIOR's bits 7 and
+    // 6, 2 * h + 5 for a position.
+    if write2 == 1 && rs2 < 8 {
+      hpos[rs2[2:0]] = din2;
+    }
+    if write1 == 1 {
+      if rs1 >= 8 && rs1 < 12 {
+        size[zext(rs1[1:0], 3)] = din1[1:0];
+      } else if rs1 == 12 {
+        for i: u3 in 0..4 {
+          size[i + 4] = (din1 >> cat(i[1:0], 1'd0))[1:0];
+        }
+      } else if rs1 >= 13 && rs1 <= 17 {
+        for i: u4 in 0..8 {
+          graf[i[2:0]] = new_image(i[2:0]);
+        }
+      }
+    }
+    write2 = write1;
+    rs2 = rs1;
+    din2 = din1;
+    write1 = access == 1 && rw == 0;
+    rs1 = rs;
+    din1 = din;
+    if access == 1 && rw == 0 {
+      match rs {
+        27 => { prior = din; }
+        28 => { vdelay = din; }
+        29 => { gractl = din[2:0]; }
+        30 => { missile_field = 0; player_field = 0; missile_player = 0; player_player = 0; }
+        31 => { consol = din[3:0]; }
+        _ => { }
+      }
+    }
+  }
+}
+
+// The NTSC chip's colours: bits 7..4 the hue, bits 3..0 the luminance.
+const GTIA_NTSC: u24[256] = [
+  0x000000, 0x111111, 0x222222, 0x333333, 0x444444, 0x555555, 0x666666, 0x777777,
+  0x888888, 0x999999, 0xAAAAAA, 0xBBBBBB, 0xCCCCCC, 0xDDDDDD, 0xEEEEEE, 0xFFFFFF,
+  0x001500, 0x112600, 0x223700, 0x334800, 0x445900, 0x556A00, 0x667B00, 0x778C0A,
+  0x889D1B, 0x99AE2C, 0xAABF3D, 0xBBD04E, 0xCCE15F, 0xDDF270, 0xEEFF81, 0xFFFF92,
+  0x1A0600, 0x2B1700, 0x3C2800, 0x4D3900, 0x5E4A00, 0x6F5B00, 0x806C04, 0x917D15,
+  0xA28E26, 0xB39F37, 0xC4B048, 0xD5C159, 0xE6D26A, 0xF7E37B, 0xFFF48C, 0xFFFF9D,
+  0x300000, 0x410600, 0x521700, 0x632800, 0x743900, 0x854A11, 0x965B22, 0xA76C33,
+  0xB87D44, 0xC98E55, 0xDA9F66, 0xEBB077, 0xFCC188, 0xFFD299, 0xFFE3AA, 0xFFF4BB,
+  0x3C0000, 0x4D0000, 0x5E080A, 0x6F191B, 0x802A2C, 0x913B3D, 0xA24C4E, 0xB35D5F,
+  0xC46E70, 0xD57F81, 0xE69092, 0xF7A1A3, 0xFFB2B4, 0xFFC3C5, 0xFFD4D6, 0xFFE5E7,
+  0x3C0018, 0x4D0029, 0x5E003A, 0x6F104B, 0x80215C, 0x91326D, 0xA2437E, 0xB3548F,
+  0xC465A0, 0xD576B1, 0xE687C2, 0xF798D3, 0xFFA9E4, 0xFFBAF5, 0xFFCBFF, 0xFFDCFF,
+  0x300044, 0x410055, 0x520066, 0x630D77, 0x741E88, 0x852F99, 0x9640AA, 0xA751BB,
+  0xB862CC, 0xC973DD, 0xDA84EE, 0xEB95FF, 0xFCA6FF, 0xFFB7FF, 0xFFC8FF, 0xFFD9FF,
+  0x1A0062, 0x2B0073, 0x3C0184, 0x4D1295, 0x5E23A6, 0x6F34B7, 0x8045C8, 0x9156D9,
+  0xA267EA, 0xB378FB, 0xC489FF, 0xD59AFF, 0xE6ABFF, 0xF7BCFF, 0xFFCDFF, 0xFFDEFF,
+  0x00006D, 0x11007E, 0x220D8F, 0x331EA0, 0x442FB1, 0x5540C2, 0x6651D3, 0x7762E4,
+  0x8873F5, 0x9984FF, 0xAA95FF, 0xBBA6FF, 0xCCB7FF, 0xDDC8FF, 0xEED9FF, 0xFFEAFF,
+  0x000062, 0x000B73, 0x081C84, 0x192D95, 0x2A3EA6, 0x3B4FB7, 0x4C60C8, 0x5D71D9,
+  0x6E82EA, 0x7F93FB, 0x90A4FF, 0xA1B5FF, 0xB2C6FF, 0xC3D7FF, 0xD4E8FF, 0xE5F9FF,
+  0x000B44, 0x001C55, 0x002D66, 0x033E77, 0x144F88, 0x256099, 0x3671AA, 0x4782BB,
+  0x5893CC, 0x69A4DD, 0x7AB5EE, 0x8BC6FF, 0x9CD7FF, 0xADE8FF, 0xBEF9FF, 0xCFFFFF,
+  0x001A18, 0x002B29, 0x003C3A, 0x004D4B, 0x085E5C, 0x196F6D, 0x2A807E, 0x3B918F,
+  0x4CA2A0, 0x5DB3B1, 0x6EC4C2, 0x7FD5D3, 0x90E6E4, 0xA1F7F5, 0xB2FFFF, 0xC3FFFF,
+  0x002300, 0x003400, 0x00450A, 0x00561B, 0x08672C, 0x19783D, 0x2A894E, 0x3B9A5F,
+  0x4CAB70, 0x5DBC81, 0x6ECD92, 0x7FDEA3, 0x90EFB4, 0xA1FFC5, 0xB2FFD6, 0xC3FFE7,
+  0x002600, 0x003700, 0x004800, 0x035900, 0x146A00, 0x257B11, 0x368C22, 0x479D33,
+  0x58AE44, 0x69BF55, 0x7AD066, 0x8BE177, 0x9CF288, 0xADFF99, 0xBEFFAA, 0xCFFFBB,
+  0x002100, 0x003200, 0x084300, 0x195400, 0x2A6500, 0x3B7600, 0x4C8704, 0x5D9815,
+  0x6EA926, 0x7FBA37, 0x90CB48, 0xA1DC59, 0xB2ED6A, 0xC3FE7B, 0xD4FF8C, 0xE5FF9D,
+  0x001500, 0x112600, 0x223700, 0x334800, 0x445900, 0x556A00, 0x667B00, 0x778C0A,
+  0x889D1B, 0x99AE2C, 0xAABF3D, 0xBBD04E, 0xCCE15F, 0xDDF270, 0xEEFF81, 0xFFFF92,
+];
+
+// And of the PAL chip.
+const GTIA_PAL: u24[256] = [
+  0x000000, 0x111111, 0x222222, 0x333333, 0x444444, 0x555555, 0x666666, 0x777777,
+  0x888888, 0x999999, 0xAAAAAA, 0xBBBBBB, 0xCCCCCC, 0xDDDDDD, 0xEEEEEE, 0xFFFFFF,
+  0x2B0000, 0x3C0A00, 0x4D1B00, 0x5E2C00, 0x6F3D00, 0x804E08, 0x915F19, 0xA2702A,
+  0xB3813B, 0xC4924C, 0xD5A35D, 0xE6B46E, 0xF7C57F, 0xFFD690, 0xFFE7A1, 0xFFF8B2,
+  0x380000, 0x490000, 0x5A0D00, 0x6B1E09, 0x7C2F1A, 0x8D402B, 0x9E513C, 0xAF624D,
+  0xC0735E, 0xD1846F, 0xE29580, 0xF3A691, 0xFFB7A2, 0xFFC8B3, 0xFFD9C4, 0xFFEAD5,
+  0x3D0000, 0x4E0011, 0x5F0322, 0x701433, 0x812544, 0x923655, 0xA34766, 0xB45877,
+  0xC56988, 0xD67A99, 0xE78BAA, 0xF89CBB, 0xFFADCC, 0xFFBEDD, 0xFFCFEE, 0xFFE0FF,
+  0x38002A, 0x49003B, 0x5A004C, 0x6B0E5D, 0x7C1F6E, 0x8D307F, 0x9E4190, 0xAF52A1,
+  0xC063B2, 0xD174C3, 0xE285D4, 0xF396E5, 0xFFA7F6, 0xFFB8FF, 0xFFC9FF, 0xFFDAFF,
+  0x2B004D, 0x3C005E, 0x4D006F, 0x5E0E80, 0x6F1F91, 0x8030A2, 0x9141B3, 0xA252C4,
+  0xB363D5, 0xC474E6, 0xD585F7, 0xE696FF, 0xF7A7FF, 0xFFB8FF, 0xFFC9FF, 0xFFDAFF,
+  0x170065, 0x280076, 0x390387, 0x4A1498, 0x5B25A9, 0x6C36BA, 0x7D47CB, 0x8E58DC,
+  0x9F69ED, 0xB07AFE, 0xC18BFF, 0xD29CFF, 0xE3ADFF, 0xF4BEFF, 0xFFCFFF, 0xFFE0FF,
+  0x000065, 0x000976, 0x0B1A87, 0x1C2B98, 0x2D3CA9, 0x3E4DBA, 0x4F5ECB, 0x606FDC,
+  0x7180ED, 0x8291FE, 0x93A2FF, 0xA4B3FF, 0xB5C4FF, 0xC6D5FF, 0xD7E6FF, 0xE8F7FF,
+  0x00074D, 0x00185E, 0x00296F, 0x083A80, 0x194B91, 0x2A5CA2, 0x3B6DB3, 0x4C7EC4,
+  0x5D8FD5, 0x6EA0E6, 0x7FB1F7, 0x90C2FF, 0xA1D3FF, 0xB2E4FF, 0xC3F5FF, 0xD4FFFF,
+  0x00152A, 0x00263B, 0x00374C, 0x00485D, 0x0C596E, 0x1D6A7F, 0x2E7B90, 0x3F8CA1,
+  0x509DB2, 0x61AEC3, 0x72BFD4, 0x83D0E5, 0x94E1F6, 0xA5F2FF, 0xB6FFFF, 0xC7FFFF,
+  0x001F00, 0x003011, 0x004122, 0x005233, 0x076344, 0x187455, 0x298566, 0x3A9677,
+  0x4BA788, 0x5CB899, 0x6DC9AA, 0x7EDABB, 0x8FEBCC, 0xA0FCDD, 0xB1FFEE, 0xC2FFFF,
+  0x002500, 0x003600, 0x004700, 0x085800, 0x196900, 0x2A7A08, 0x3B8B19, 0x4C9C2A,
+  0x5DAD3B, 0x6EBE4C, 0x7FCF5D, 0x90E06E, 0xA1F17F, 0xB2FF90, 0xC3FFA1, 0xD4FFB2,
+  0x001F00, 0x003000, 0x0B4100, 0x1C5200, 0x2D6300, 0x3E7400, 0x4F8501, 0x609612,
+  0x71A723, 0x82B834, 0x93C945, 0xA4DA56, 0xB5EB67, 0xC6FC78, 0xD7FF89, 0xE8FF9A,
+  0x001500, 0x112600, 0x223700, 0x334800, 0x445900, 0x556A00, 0x667B00, 0x778C0A,
+  0x889D1B, 0x99AE2C, 0xAABF3D, 0xBBD04E, 0xCCE15F, 0xDDF270, 0xEEFF81, 0xFFFF92,
+  0x170800, 0x281900, 0x392A00, 0x4A3B00, 0x5B4C00, 0x6C5D00, 0x7D6E01, 0x8E7F12,
+  0x9F9023, 0xB0A134, 0xC1B245, 0xD2C356, 0xE3D467, 0xF4E578, 0xFFF689, 0xFFFF9A,
+  0x2B0000, 0x3C0A00, 0x4D1B00, 0x5E2C00, 0x6F3D00, 0x804E08, 0x915F19, 0xA2702A,
+  0xB3813B, 0xC4924C, 0xD5A35D, 0xE6B46E, 0xF7C57F, 0xFFD690, 0xFFE7A1, 0xFFF8B2,
+];

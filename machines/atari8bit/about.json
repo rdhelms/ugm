@@ -1,0 +1,46 @@
+{
+  "machine": "atari8bit",
+  "name": "Atari 8-bit computers",
+  "summary": "Atari’s home computers of 1979 to 1992, NTSC or PAL: the 400 and 800, the 800XL and the 130XE, with a disk drive. They start with the free AltirraOS and Altirra BASIC, or with the ROMs you give, and run program files (.xex), disk images (.atr) and cartridges (.car or .rom).",
+  "games": [
+    "Star Raiders",
+    "M.U.L.E.",
+    "Archon: The Light and the Dark",
+    "Boulder Dash",
+    "Miner 2049er",
+    "Rescue on Fractalus!"
+  ],
+  "parts": {
+    "atari8bit": {
+      "name": "Atari 8-bit computer",
+      "about": "The computer: its memory map, keyboard, joystick ports with joysticks or paddles, cartridge port and serial bus with a disk drive.",
+      "members": {
+        "cpu": "Processor (6502)",
+        "antic": "ANTIC",
+        "gtia": "GTIA",
+        "pokey": "POKEY",
+        "pia": "PIA (6520)",
+        "cart": "Cartridge",
+        "drive": "Disk drive",
+        "mixer": "Sound output",
+        "ram": "RAM",
+        "os": "Start-up ROM",
+        "basic": "BASIC ROM"
+      }
+    },
+    "atari_cartridge": {
+      "name": "Cartridge",
+      "about": "The boards of the cartridges for the computers and for the 5200, from a plain ROM to banks of up to 1 MiB, chosen by the file’s header or its size.",
+      "members": {
+        "file": "Cartridge file"
+      }
+    },
+    "siodisk": {
+      "name": "Disk drive",
+      "about": "A disk drive on the serial bus that reads and writes the disk image, with sectors of 128 or 256 bytes and up to 720 KiB.",
+      "members": {
+        "image": "Disk image"
+      }
+    }
+  }
+}

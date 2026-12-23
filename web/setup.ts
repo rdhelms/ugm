@@ -29,7 +29,8 @@
 //             medium's own directory), `from` (an upstream id), `steps` (each making one file of the one before
 //             it: {"zip": an entry's name}, {"iso": a path on an ISO 9660 image} or {"fat": a path on a FAT disk image,
 //             with "/" between names}, the file it holds; {"range": [offset, length]}, the `length` bytes of the file
-//             from byte `offset`; {"option_rom":
+//             from byte `offset`; {"c_array": a name}, the bytes of the array of that name in a C source file
+//             (cArray); {"option_rom":
 //             N}, the file completed as a PC option ROM of N bytes (optionRom), a change to the work that the part's
 //             notice states; none for the upstream file itself), `bytes` and `sha256` (the file, exactly)
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
@@ -51,7 +52,7 @@
 //                       (zeros where it has fewer) followed by the given file, with the file's length in bytes written
 //                       over them at `length_at`, as a number of `length_bytes` bytes, least significant byte first
 //               made    a made medium's id: its bytes
-//               served  a served medium's id: its bytes
+//               served  a served medium's id: its bytes; with `into`, placed as a given file is
 //               folder  the name by which the machine's software calls the storage, such as "B:": a blank disk of the
 //                       storage's size (fat.ts blankDisk), holding the files of a folder the person opens: every file
 //                       whose path is made of DOS names, in the order of their paths, and none of the others, which
@@ -82,7 +83,7 @@ import { formatRoot, parseRoot } from '../src/elaborate.ts';
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
 export type Upstream = { url: string; bytes: number; sha256: string };
-export type Step = { zip: string } | { iso: string } | { fat: string } | { range: [number, number] } | { option_rom: number };
+export type Step = { zip: string } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { option_rom: number };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
@@ -115,9 +116,23 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'BSD-2-Clause': { name: 'the BSD 2-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Redistributions in binary form must reproduce the above copyright notice'], source: false },
   'MIT': { name: 'the MIT License', phrases: ['Permission is hereby granted, free of charge', 'The above copyright notice and this permission notice shall be included'], source: false },
   'ISC': { name: 'the ISC License', phrases: ['Permission to use, copy, modify, and/or distribute this software for any', 'copyright notice and this permission notice appear in all copies'], source: false },
-  'FSFAP': { name: 'the FSF All Permissive License', phrases: ['Copying and distribution of this file, with or without modification, are permitted in any medium without royalty provided the copyright notice and this notice are preserved'], source: false },
+  'FSFAP': { name: 'the FSF All Permissive License', phrases: ['Copying and distribution of this file, with or without modification,', 'are permitted in any medium without royalty provided the copyright', 'notice and this notice are preserved', 'without any warranty'], source: false },
+  'Unlicense': { name: 'the Unlicense, which gives the work to the public domain', phrases: ['This is free and unencumbered software released into the public domain', 'compile, sell, or distribute this software, either in source code form or as a compiled binary'], source: false },
   'Zlib': { name: 'the zlib License', phrases: ['Permission is granted to anyone to use this software for any purpose', 'Altered source versions must be plainly marked as such'], source: false },
 };
+
+// The bytes of the array `name` in a C source file, whose elements are written as whole numbers, each a decimal number or
+// a hexadecimal one after 0x. Throws when the file defines no such array or an element is not such a number up to 255.
+export function cArray(source: Uint8Array, name: string): Uint8Array {
+  const text = new TextDecoder('latin1').decode(source).replace(/\/\*[^]*?\*\/|\/\/.*/g, ' ');
+  const body = [...text.matchAll(/\b(\w+)\s*\[[^\]]*\]\s*=\s*\{([^}]*)\}/g)].find((m) => m[1] === name)?.[2];
+  if (body === undefined) throw new Error(`the file defines no array ${name}`);
+  return Uint8Array.from(body.split(',').map((e) => e.trim()).filter((e, i, all) => e !== '' || i < all.length - 1), (e) => {
+    const n = /^(0x[0-9a-f]+|0|[1-9][0-9]*)$/i.test(e) ? Number(e) : NaN;
+    if (!(n <= 255)) throw new Error(`${name} has an element "${e}", which is not a byte`);
+    return n;
+  });
+}
 
 // A file completed as a PC option ROM of `size` bytes, as a PC's BIOS checks one before it runs it (GLaBIOS 0.4.2:
 // BIOS_ROM_SCAN and ROM_CHECKSUM in GLABIOS.ASM): the file, which starts with 55h AAh and its size in 512-byte
@@ -217,8 +232,8 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
       const steps = (Array.isArray(y.steps ?? []) ? (y.steps ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
-        const z = obj(st, `${what}: step ${i}`, ['zip', 'iso', 'fat', 'range', 'option_rom']);
-        if ([z.zip, z.iso, z.fat, z.range, z.option_rom].filter((x) => x !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of zip, iso, fat, range and option_rom`);
+        const z = obj(st, `${what}: step ${i}`, ['zip', 'iso', 'fat', 'range', 'c_array', 'option_rom']);
+        if ([z.zip, z.iso, z.fat, z.range, z.c_array, z.option_rom].filter((x) => x !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of zip, iso, fat, range, c_array and option_rom`);
         if (z.range !== undefined) {
           const r = z.range;
           if (!Array.isArray(r) || r.length !== 2 || !Number.isSafeInteger(r[0]) || r[0] < 0 || !Number.isSafeInteger(r[1]) || r[1] <= 0) fail(`${what}: step ${i}: range is not [offset, length], whole numbers, the length positive`);
@@ -229,6 +244,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
           if (!f.split('/').every(isDosName)) fail(`${what}: step ${i}: fat is not a path of DOS names`);
           return { fat: f };
         }
+        if (z.c_array !== undefined) return { c_array: text(z.c_array, `${what}: step ${i}: c_array`) };
         if (z.option_rom !== undefined) {
           const n = z.option_rom;
           if (!Number.isSafeInteger(n) || (n as number) < 512 || (n as number) > 65536 || (n as number) % 512 !== 0) fail(`${what}: step ${i}: option_rom is not a whole number of 512-byte blocks, up to 64 KiB`);
@@ -283,7 +299,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (y.given !== undefined) text(y.given, `${at}: given`);
       let into: Into | null = null;
       if (y.into !== undefined) {
-        if (y.given === undefined) fail(`${at}: into without given`);
+        if (y.given === undefined && y.served === undefined) fail(`${at}: into without given or served`);
         const z = obj(y.into, `${at}: into`, ['made', 'at', 'length_at', 'length_bytes']);
         if (!(text(z.made, `${at}: into: made`) in made)) fail(`${at}: into: no made medium "${z.made}"`);
         const whole = (n: unknown, what: string): number => (Number.isSafeInteger(n) && (n as number) >= 0 ? (n as number) : fail(`${at}: into: ${what} is not a whole number`));
@@ -485,6 +501,7 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     if (bytes.length !== f.bytes || sha256(bytes) !== f.sha256) throw new Error(`the bytes served as ${setups.served[id].name} are not the file pinned (${f.bytes} bytes, SHA-256 ${f.sha256})`);
     return bytes;
   };
+  const placed = (file: Uint8Array, into: Into | null) => (into === null ? file : placeGiven(Uint8Array.from(atob(setups.made[into.made].base64), (ch) => ch.charCodeAt(0)), file, into));
   for (const [name, src] of Object.entries(setup.storages)) {
     if (!made(name) || (src.with !== null && !made(src.with))) continue;
     const size = sizes[name];
@@ -503,9 +520,9 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     } else if (src.given !== null) {
       const file = given[name];
       if (!file) throw new Error(`${src.given} is not given`);
-      bytes = src.into === null ? file : placeGiven(Uint8Array.from(atob(setups.made[src.into.made].base64), (ch) => ch.charCodeAt(0)), file, src.into);
+      bytes = placed(file, src.into);
     } else if (src.served !== null) {
-      bytes = await servedMedium(src.served);
+      bytes = placed(await servedMedium(src.served), src.into);
     } else if (src.made !== null) {
       bytes = Uint8Array.from(atob(setups.made[src.made].base64), (ch) => ch.charCodeAt(0));
     } else {
@@ -520,7 +537,7 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
   return out;
 }
 
-// A made medium's bytes with a given file placed in them, as `into` says (setups.json, `given`).
+// A made medium's bytes with a given or served file placed in them, as `into` says (setups.json, `given`).
 export function placeGiven(medium: Uint8Array, given: Uint8Array, into: Into): Uint8Array {
   if (given.length >= 2 ** (8 * into.lengthBytes)) throw new Error(`the file has ${given.length} bytes, more than ${into.lengthBytes} bytes can count`);
   const out = new Uint8Array(into.at + given.length);

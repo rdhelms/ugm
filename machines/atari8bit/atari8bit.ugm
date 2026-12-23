@@ -1,0 +1,252 @@
+// The Atari 8-bit computers: the 400 and 800 with 48 KiB of memory (MODEL = 0), the 800XL (MODEL = 1) and the 130XE
+// (MODEL = 2), for NTSC televisions, or for PAL ones (PAL = 1): the board, with the keyboard, the joysticks or a pair of
+// paddles, a cartridge and a disk drive.
+//
+// One tick is one machine cycle: ANTIC has the bus in the cycles in which it reads the memory or refreshes it, and the
+// processor in all others.
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// chapters 2 (the memory maps, port B's banks and what an address that selects nothing reads) and 7 (the controllers),
+// checked by the test programs of checks/atari8bit-acid800.ts.
+//
+// The person supplies the ROMs, or takes the free ones that the setups name: `os` is 10 KiB for MODEL 0, which start at
+// $D800, and 16 KiB for the others; `basic` is the BASIC of the XL computers, which starts unless Option is held. On the
+// 400 and 800 BASIC is a cartridge.
+//
+// Not described: the cassette recorder, printers, the parallel bus, the 800's right
+// cartridge slot, light pens (a joystick's trigger is on their line, as on the port's pin), and the 1200XL's leds and keys.
+component atari8bit(MODEL: u2 = 1, PAL: u1 = 0) {
+  in keys: u64;        // 1: held. Bit k: the key that POKEY numbers k; 0x09 and 0x29 are the two Shift keys,
+                       // 0x19 Control and 0x24 Break, whose numbers no key has
+  in joy1: u5;         // 1: held. Bit 0 up, 1 down, 2 left, 3 right, 4 trigger
+  in joy2: u5;
+  in joy3: u5;         // the 400 and 800 have four ports
+  in joy4: u5;
+  in console: u4;      // 1: held. Bit 0 Start, 1 Select, 2 Option, 3 Reset
+  in paddle_x: u9;     // the two paddles in port 1, as a pointer on the picture; both 0: no paddles
+  in paddle_y: u8;
+  in paddle_buttons: u2;
+
+  inst cpu: mos6502;
+  inst antic: atari_antic(PAL = PAL);
+  inst gtia: atari_gtia(PAL = PAL);
+  inst pokey: atari_pokey;
+  inst pia: mos6520;
+  inst cart: atari_cartridge;
+  inst drive: siodisk;
+  inst mixer: atari_sound;
+
+  mem ram: u8[131072];
+  mem os: u8[16384];   // the 400 and 800: 10 KiB at $D800; the others: 16 KiB at $C000
+  mem basic: u8[8192];
+  reg basic_size: u14; // 0: the computer has no BASIC, as the 1200XL
+
+  reg power: u4;       // counts to 8 at power-on, and holds /RESET low until then
+  reg floating: u8;    // the byte that was last on the data bus
+
+  wire res: u1;
+  wire at: u16;        // the address on the bus
+  wire area: u4;       // what it selects (AREA_...)
+  wire ram_at: u17;
+  wire bus: u8;        // the byte on the data bus
+
+  const AREA_NONE: u4 = 0;
+  const AREA_RAM: u4 = 1;
+  const AREA_OS: u4 = 2;
+  const AREA_BASIC: u4 = 3;
+  const AREA_CART: u4 = 4;
+  const AREA_GTIA: u4 = 6;
+  const AREA_POKEY: u4 = 7;
+  const AREA_PIA: u4 = 8;
+  const AREA_ANTIC: u4 = 9;
+
+  // The machine cycle: an eighth of the crystal's 14.31818 MHz (315 / 22), or 2/5 of PAL's colour carrier.
+  const CYCLES: u32 = PAL == 1 ? 3546895 : 19687500;
+  const SECONDS: u8 = PAL == 1 ? 2 : 11;
+  // The shape of a pixel: 14.75 MHz against 14.18757 MHz in PAL, 12.27272 MHz against 14.31818 MHz in NTSC.
+  const ACROSS: u8 = PAL == 1 ? 26 : 6;
+  const DOWN: u8 = PAL == 1 ? 25 : 7;
+
+  host clock main(ticks = CYCLES, seconds = SECONDS);
+  host video screen(memory = gtia.picture, width = 376, height = 240, frame = gtia.frame, pixel_shape = [ACROSS, DOWN]);
+  host audio sound(samples = CYCLES, seconds = SECONDS * 37, strobe = mixer.sample, channels = [mixer.sound]);
+  host media os(memory = os);
+  host media basic(memory = basic, length = basic_size, optional = 1);
+  host media cartridge(memory = cart.file, length = cart.size, optional = 1);
+  host media disk(memory = drive.image, length = drive.size, optional = 1);
+  host pad port1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Trigger"]);
+  host pad port2(input = joy2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Trigger"]);
+  host pad port3(input = joy3, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Trigger"]);
+  host pad port4(input = joy4, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Trigger"]);
+  host pointer paddles(video = screen, x = paddle_x, y = paddle_y, buttons = paddle_buttons);
+  host keyboard typing(input = keys, chars = ATARI_CHARS);
+  host keyboard shifted(input = keys, chars = ATARI_SHIFTED, held = [0x09]);
+  host places keyboard(input = keys, usages = ATARI_PLACES);
+  host pad console(input = console, buttons = [0, 1, 2, 3], labels = ["Start", "Select", "Option", "Reset"]);
+
+  fn area_of(a: u16, antic_reads: u1, pb: u8) -> u4 {
+    match a[15:12] {
+      5 => { return MODEL != 0 && a[11] == 0 && pb[7] == 0 && pb[0] == 1 ? AREA_OS : AREA_RAM; }
+      8 | 9 => { return cart.has_low == 1 ? AREA_CART : AREA_RAM; }
+      10 | 11 => { return cart.has_high == 1 ? AREA_CART : MODEL != 0 && pb[1] == 0 && basic_size != 0 ? AREA_BASIC : AREA_RAM; }
+      12 => { return MODEL == 0 ? AREA_NONE : pb[0] == 1 ? AREA_OS : AREA_RAM; }
+      13 => {
+        match a[11:8] {
+          0 => { return AREA_GTIA; }
+          2 => { return AREA_POKEY; }
+          3 => { return AREA_PIA; }
+          4 => { return AREA_ANTIC; }
+          1 | 5 | 6 | 7 => { return AREA_NONE; }
+          _ => { return MODEL == 0 || pb[0] == 1 ? AREA_OS : AREA_RAM; }
+        }
+      }
+      14 | 15 => { return MODEL == 0 || pb[0] == 1 ? AREA_OS : AREA_RAM; }
+      _ => { return AREA_RAM; }
+    }
+  }
+
+  // The data bus when nothing drives it: pulled up in the XL computers, else the last byte that was on it.
+  fn undriven() -> u8 {
+    return MODEL == 1 ? 8'hFF : floating;
+  }
+
+  fn read(where: u4) -> u8 {
+    match where {
+      AREA_RAM => { return ram[ram_at]; }
+      AREA_OS => { return os[MODEL == 0 ? at[13:0] - 14'h1800 : at[13:0]]; }
+      AREA_BASIC => { return basic[at[12:0]]; }
+      AREA_CART => { return cart.dout; }
+      AREA_GTIA => { return gtia.dout; }
+      AREA_POKEY => { return pokey.dout; }
+      AREA_PIA => { return pia.dout; }
+      AREA_ANTIC => { return antic.dout; }
+      _ => { return undriven(); }
+    }
+  }
+
+  comb {
+    res = power != 8 || (MODEL != 0 && console[3] == 1);
+    let halted: u1 = antic.halt;
+    let pb: u8 = pia.pb_out;
+    at = halted == 1 ? antic.addr : cpu.addr;
+    area = area_of(at, halted, pb);
+    // The 130XE's other 64 KiB, 16 KiB at a time at $4000: for the processor when port B's bit 4 is 0, for ANTIC when
+    // bit 5 is 0.
+    let other: u1 = MODEL == 2 && at[15:14] == 1 && (halted == 1 ? pb[5] : pb[4]) == 0;
+    ram_at = other == 1 ? cat(1'd1, pb[3:2], at[13:0]) : cat(1'd0, at);
+
+    bus = antic.halt == 0 && cpu.rw == 0 ? cpu.dout : antic.refresh == 1 ? undriven() : read(area);
+
+    cpu.clock_enable = !halted;
+    cpu.din = bus;
+    cpu.irq = pokey.irq | pia.irqa | pia.irqb;
+    cpu.nmi = antic.nmi;
+    cpu.res = res;
+    cpu.rdy = antic.rdy;
+    cpu.so = 0;
+
+    let cpu_has: u1 = !halted;
+    antic.res = res;
+    antic.access = cpu_has == 1 && cpu.addr[15:8] == 8'hD4;
+    antic.rw = cpu.rw;
+    antic.rs = cpu.addr[3:0];
+    antic.din = cpu.dout;
+    antic.bus = bus;
+    antic.rnmi = MODEL == 0 ? console[3] : 1'd0;
+    antic.lp = joy1[4] | joy2[4] | joy3[4] | joy4[4];
+
+    gtia.access = cpu_has == 1 && cpu.addr[15:8] == 8'hD0;
+    gtia.rw = cpu.rw;
+    gtia.rs = cpu.addr[4:0];
+    gtia.din = cpu.dout;
+    gtia.bus = bus;
+    gtia.halt = halted;
+    gtia.an0 = antic.an0;
+    gtia.an1 = antic.an1;
+    gtia.trig = MODEL == 0 ? cat(!joy4[4], !joy3[4], !joy2[4], !joy1[4]) : cat(cart.has_high, 1'd1, !joy2[4], !joy1[4]);
+    gtia.switches = cat(1'd1, ~console[2:0]);
+
+    pokey.access = cpu_has == 1 && cpu.addr[15:8] == 8'hD2;
+    pokey.rw = cpu.rw;
+    pokey.rs = cpu.addr[3:0];
+    pokey.din = cpu.dout;
+    pokey.key = ((keys & 64'hF7FDFDEFFDFFFDFF) >> pokey.scan)[0];
+    pokey.key2 = pokey.scan[5:4] == 0 ? keys[0x19] : pokey.scan[5:4] == 1 ? keys[0x09] | keys[0x29] : pokey.scan[5:4] == 3 ? keys[0x24] : 1'd0;
+    // A paddle's count falls as its knob turns right.
+    let paddles: u1 = paddle_x != 0 || paddle_y != 0;
+    let turn_x: u8 = 228 - ((zext(paddle_x, 17) * 155) >> 8)[7:0];
+    let turn_y: u8 = 228 - ((zext(paddle_y, 17) * 243) >> 8)[7:0];
+    pokey.pots = paddles == 1 ? cat(48'hFFFF_FFFF_FFFF, turn_y, turn_x) : 64'hFFFF_FFFF_FFFF_FFFF;
+    pokey.sin = drive.to;
+    pokey.clock_in = 1;
+
+    pia.res = res;
+    pia.access = cpu_has == 1 && cpu.addr[15:8] == 8'hD3;
+    pia.rw = cpu.rw;
+    pia.rs = cat(cpu.addr[0], cpu.addr[1]);
+    pia.din = cpu.dout;
+    pia.pa_in = ~cat(joy2[3:0], joy1[3:0] | cat(paddle_buttons[1], paddle_buttons[0], 2'd0));
+    pia.pb_in = MODEL == 0 ? ~cat(joy4[3:0], joy3[3:0]) : 8'hFF;
+    pia.ca1 = 1;
+    pia.ca2_in = 1;
+    pia.cb1 = 1;
+    pia.cb2_in = 1;
+
+    drive.command = pia.cb2;
+    drive.from = pokey.sout;
+
+    cart.power_on = power != 8;
+    cart.access = !antic.refresh;
+    cart.addr = at;
+    cart.din = cpu.dout;
+    cart.rw = halted | cpu.rw;
+
+    mixer.volumes = pokey.audio;
+    mixer.speaker = !gtia.sink[3];
+  }
+
+  tick {
+    if power != 8 {
+      power = power + 1;
+    }
+    floating = bus;
+    if antic.halt == 0 && cpu.rw == 0 && area == AREA_RAM {
+      ram[ram_at] = cpu.dout;
+    }
+  }
+}
+
+// The characters that the keys type, by POKEY's numbers for them; 0 where a key types none.
+const ATARI_CHARS: u8[64] = [
+  "lj;", 0, 0, "k+*",
+  "o", 0, "pu", 13, "i-=",
+  "v", 0, "c", 0, 0, "bxz",
+  "4", 0, "36", 27, "521",
+  ", .n", 0, "m/", 0,
+  "r", 0, "ey", 9, "twq",
+  "9", 0, "07", 8, "8<>",
+  "fhd", 0, 0, "gsa",
+];
+// And with Shift held.
+const ATARI_SHIFTED: u8[64] = [
+  "LJ:", 0, 0, "K", 0x5C, "^",
+  "O", 0, "PU", 0, "I_|",
+  "V", 0, "C", 0, 0, "BXZ",
+  "$", 0, "#&", 0, "%", 0x22, "!",
+  "[", 0, "]N", 0, "M?", 0,
+  "R", 0, "EY", 0, "TWQ",
+  "(", 0, ")'", 0, "@", 0, 0,
+  "FHD", 0, 0, "GSA",
+];
+// The keys' places on a keyboard, as USB HID usages: Break is Pause, the Atari key the grave accent's, Help F1, and
+// Control the left one. The keys < and > are the two to the right of 0, + and * the two to the right of ;.
+const ATARI_PLACES: u8[64] = [
+  0x0F, 0x0D, 0x33, 0, 0, 0x0E, 0x34, 0x31,
+  0x12, 0xE1, 0x13, 0x18, 0x28, 0x0C, 0x2F, 0x30,
+  0x19, 0x3A, 0x06, 0, 0, 0x05, 0x1B, 0x1D,
+  0x21, 0xE0, 0x20, 0x23, 0x29, 0x22, 0x1F, 0x1E,
+  0x36, 0x2C, 0x37, 0x11, 0x48, 0x10, 0x38, 0x35,
+  0x15, 0xE5, 0x08, 0x1C, 0x2B, 0x17, 0x1A, 0x14,
+  0x26, 0, 0x27, 0x24, 0x2A, 0x25, 0x2D, 0x2E,
+  0x09, 0x0B, 0x07, 0, 0x39, 0x0A, 0x16, 0x04,
+];
