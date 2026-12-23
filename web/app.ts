@@ -4,6 +4,8 @@
 // works the same way for every description.
 
 import * as store from './store.ts';
+import { el, make } from './dom.ts';
+import { Numbers } from './numbers.ts';
 import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Related } from './lensview.ts';
@@ -13,7 +15,7 @@ import type { Claim } from '../src/evidence.ts';
 import { claimsUrl, labelsFor, type About, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encode, fix, placedBy, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
-import { checkMod, fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
+import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
 import { chooseRoot, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, zipFolder, type FolderFile, type Setup, type Setups } from './setup.ts';
 import { sha256 } from '../src/sha256.ts';
@@ -26,22 +28,13 @@ import { mismatch, newCode, Room, TURNS_PER_SECOND, type Manifest, type PeerMess
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
 type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; lenses: Source | null; original: boolean; claims: Claim[]; about: About; shelf: Shelf; setups: Setups | null };
-// lensFiles: the lenses.json files that came with the sources.
-type Opened = { sources: Source[]; lensFiles: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content; lenses: Lenses | null };
+// lensFiles: the lenses.json files that came with the sources. lenses: those of the root's machine, or none.
+type Opened = { sources: Source[]; lensFiles: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content; lenses: Lenses };
 // A description the person is making or changing, kept in this browser: its files (.ugm sources and lenses.json
 // files), the root to open, and the original content it came with.
 type Work = { id: string; name: string; files: Source[]; root: string | null; content: Content; updated: number };
 type KeptMod = { name: string; saved: number; mod: Mod };
 type Kept = { saved: number; state: SaveState };
-
-const el = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
-const make = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] => {
-  const { dataset, ...rest } = props as { dataset?: Record<string, string> };
-  const e = Object.assign(document.createElement(tag), rest);
-  Object.assign(e.dataset, dataset);
-  e.append(...children);
-  return e;
-};
 
 const worker = new Worker(new URL('./runner.js', import.meta.url), { type: 'module' });
 const post = (m: ToRunner, transfer: Transferable[] = []): void => worker.postMessage(m, transfer);
@@ -96,7 +89,7 @@ function open(sources: Source[], label: string, root: string | null = null, cont
   showRoots(roots ?? [], chosen);
   showTested(sources);
   post({ t: 'open', sources, root: chosen, roots, tier: el<HTMLSelectElement>('tier').value as TierChoice, lenses: lensFiles.map((f) => f.text),
-    labels: labelsFor(sources, machines.map((m) => m.about)), carry });
+    labels: labelsFor(sources, machines.map((m) => m.about)), carry, rules: (chosen !== null && appliedTo(chosen)?.rules) || null });
 }
 
 // Opens the opened description again from its first tick, with the mod that `applied` names.
@@ -126,7 +119,8 @@ function showTested(sources: Source[]): void {
   if (m.claims.length > 0) line.append(' ', make('a', { href: claimsUrl(m.name) }, 'Test results'));
 }
 
-async function onOpened(info: HostInfo, root: string, design: string, tier: string, lenses: Lenses | null, lensError: string | null, carried: number | null): Promise<void> {
+async function onOpened(info: HostInfo, root: string, design: string, tier: string, found: Lenses | null, lensError: string | null, turn: string | null, carried: number | null): Promise<void> {
+  const lenses = found ?? { machine: parseRoot(root).name, root: parseRoot(root).name, content: {}, lenses: [] };
   const o: Opened = { sources: opening!.sources, lensFiles: opening!.lensFiles, root, info, design, label: opening!.label, content: opening!.content, lenses };
   opened = o;
   showError(null);
@@ -135,13 +129,11 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
     saveWork();
   }
   if (work) showCheck({ error: lensError, at: null, ok: carried === null ? `Running from the start · root ${root} · ${tier}` : `Applied to the running game · root ${root} · ${tier}` });
-  el('lens-panel').hidden = lenses === null && lensError === null;
+  el('lens-panel').hidden = lenses.lenses.length === 0 && lensError === null;
   el('lens-error').hidden = lensError === null;
   el('lens-error').textContent = lensError ?? '';
-  if (lenses === null) {
-    lensState = null;
-    el('lens-editor').replaceChildren();
-  }
+  // Rules run after each picture. In a game that the person is making, its own source is where its rules are.
+  numbers.open(parseRoot(root).name, turn, work === null && turn !== null);
   el('name').textContent = o.label;
   renderDerived(o.sources);
   el('run-with').textContent = `root ${root} · ${tier}`;
@@ -167,7 +159,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
     if (bytes) post({ t: 'load', name: s.name, bytes });
   }
   // The worker reads the base content of the lenses' targets, applies the mod, and answers with 'contents'.
-  post({ t: 'start', mod: applied && lenses && applied.mod.machine === lenses.machine ? applied.mod : null });
+  post({ t: 'start', mod: appliedTo(root) });
   await renderSetup();
   await renderContent();
   await renderStates();
@@ -416,7 +408,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
   const m = e.data;
   switch (m.t) {
     case 'opened':
-      void onOpened(m.info, m.root, m.design, m.tier, m.lenses, m.lensError, m.carried);
+      void onOpened(m.info, m.root, m.design, m.tier, m.lenses, m.lensError, m.turn, m.carried);
       el('drawing').innerHTML = m.drawing; // markup made by drawing.ts, in which every text is escaped
       el('drawing-panel').hidden = m.drawing === '';
       return;
@@ -426,6 +418,15 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       return onLive(m.contents);
     case 'contents':
       return onContents(m.base, m.current, m.mod, m.modError);
+    case 'ruled':
+      return onRuled(m.error, m.at, m.text, m.design, m.tier);
+    case 'sealed':
+      sealing.get(m.id)?.(m);
+      return void sealing.delete(m.id);
+    case 'found':
+      return numbers.found(m.count, m.list);
+    case 'numbers':
+      return numbers.now(m.list, m.places);
     case 'checked':
       if (m.id !== checkId) return;
       // With "Apply as I type", sources that elaborate run at once, from where the running game is.
@@ -1904,7 +1905,12 @@ el('make-copy').onclick = async () => {
 
 // The content of every lens target before any change (base), and as the person has changed it (edited).
 let lensState: { lenses: Lenses; base: Contents; edited: Contents } | null = null;
-let applied: { name: string; mod: Mod } | null = null; // the mod that the machine starts with
+// The mod that the machine starts with, and the root's component that it is for.
+let applied: { name: string; mod: Mod; component: string } | null = null;
+const appliedTo = (root: string): Mod | null => (applied?.component === parseRoot(root).name ? applied.mod : null);
+const startWith = (name: string, mod: Mod): void => {
+  applied = { name, mod, component: parseRoot(opened!.root).name };
+};
 const pages = new Map<string, number>(); // what each lens editor shows (lensview.ts)
 
 const lensOf = (name: string): Lens | undefined => lensState?.lenses.lenses.find((l) => l.name === name);
@@ -1918,12 +1924,14 @@ function ownTarget(key: string): { file: string; base64: string } | null {
   return c.storages[key.slice('storage:'.length)] ?? null;
 }
 const isOwnLens = (l: Lens): boolean => ownTarget(targetKey(l.target)) !== null;
+// Whether everything that the lenses show is the person's own, so that no change is a mod.
+const ownOnly = (): boolean => (opened?.lenses.lenses.length ?? 0) > 0 && opened!.lenses.lenses.every(isOwnLens);
 
 function onContents(base: Record<string, Uint8Array>, current: Record<string, Uint8Array>, mod: Mod | null, modError: string | null): void {
   const lenses = opened?.lenses;
   if (!lenses) return;
   const same = lensState?.lenses.machine === lenses.machine;
-  const own = lenses.lenses.every(isOwnLens);
+  const own = ownOnly();
   el('lens-title').textContent = own ? 'Draw and tune' : 'Change this game';
   el('lens-note-mod').hidden = own;
   el('lens-note-own').hidden = !own;
@@ -1936,6 +1944,7 @@ function onContents(base: Record<string, Uint8Array>, current: Record<string, Ui
     forgetLensHistory();
   }
   if (mod === null) applied = null;
+  numbers.running(mod?.rules ?? null, modError === null);
   const problems = el('mod-problems');
   problems.hidden = modError === null;
   problems.textContent = modError === null ? '' : `The mod was not applied: ${modError}`;
@@ -1971,7 +1980,7 @@ function renderLens(): void {
   const st = lensState;
   const spec = lensOf(el<HTMLSelectElement>('lens').value);
   const live = showingLive();
-  el('mod-tools').hidden = live || st?.lenses.lenses.every(isOwnLens) === true;
+  el('mod-tools').hidden = ownOnly();
   el('live-note').hidden = !live;
   el('lens-read').hidden = !live;
   if (!st || !spec || (live && !liveState)) return void el('lens-editor').replaceChildren();
@@ -2113,15 +2122,18 @@ function changes(): Mod | null {
     if (found.length > 0) for (const k of [key, ...placedBy(spec, st.lenses)]) base[k] = fingerprint(st.base.get(k)!);
     edits.push(...found);
   }
-  return { format: MOD_FORMAT, machine: st.lenses.machine, base, edits };
+  return { format: MOD_FORMAT, machine: st.lenses.machine, base, edits, ...(numbers.rules === null ? {} : { rules: numbers.rules }) };
 }
+// How many changes a mod makes: its edits, and its rules as one.
+const sizeOf = (mod: Mod | null): number => (mod?.edits.length ?? 0) + (mod?.rules === undefined ? 0 : 1);
 
 function renderEditCount(): void {
-  const n = changes()?.edits.length ?? 0;
+  const n = sizeOf(changes());
   el('edit-count').textContent = n === 0 ? 'No changes' : `${n} ${n === 1 ? 'change' : 'changes'}`;
   el('edit-count').dataset.count = String(n);
   el<HTMLButtonElement>('mod-save').disabled = n === 0;
   el<HTMLButtonElement>('edits-discard').disabled = n === 0;
+  if (n > 0) el<HTMLDetailsElement>('mod-tools').open = true;
 }
 
 function renderRunning(): void {
@@ -2144,7 +2156,8 @@ async function renderMods(): Promise<void> {
     if (!kept) continue;
     const apply = make('button', { textContent: 'Apply', className: 'button small' });
     apply.onclick = () => {
-      applied = { name: kept.name, mod: kept.mod };
+      numbers.show(kept.mod.rules ?? null);
+      startWith(kept.name, kept.mod);
       restart();
     };
     const save = make('button', { textContent: 'Export', className: 'button small' });
@@ -2152,9 +2165,10 @@ async function renderMods(): Promise<void> {
     const remove = make('button', { textContent: 'Delete', className: 'button small quiet' });
     remove.onclick = () => void store.remove(k).then(renderMods);
     const n = kept.mod.edits.length;
+    const holds = [...(n > 0 || kept.mod.rules === undefined ? [`${n} ${n === 1 ? 'edit' : 'edits'}`] : []), ...(kept.mod.rules === undefined ? [] : ['rules'])].join(' and ');
     items.push(make('li', { dataset: { mod: kept.name } },
       make('span', { className: 'state-tick' }, kept.name),
-      make('span', { className: 'state-meta' }, `${n} ${n === 1 ? 'edit' : 'edits'} · ${new Date(kept.saved).toLocaleString()}`),
+      make('span', { className: 'state-meta' }, `${holds} · ${new Date(kept.saved).toLocaleString()}`),
       make('span', { className: 'state-actions' }, apply, ' ', save, ' ', remove)));
   }
   el('mods').replaceChildren(...items);
@@ -2175,25 +2189,30 @@ el('lens-read').onclick = () => {
   liveState = null;
   post({ t: 'read' });
 };
-el('edits-run').onclick = () => {
+el('edits-run').onclick = async () => {
+  if (!(await numbers.settled())) return;
   const mod = changes();
-  applied = mod && mod.edits.length > 0 ? { name: 'your changes', mod } : null;
+  if (mod && sizeOf(mod) > 0) startWith('your changes', mod);
+  else applied = null;
   restart();
 };
-el('edits-discard').onclick = () => {
+el('edits-discard').onclick = async () => {
   const st = lensState;
   if (!st) return;
   st.edited = new Map([...st.base].map(([k, v]) => [k, v.slice()]));
   forgetLensHistory();
+  await numbers.change(null);
   renderLens();
   renderEditCount();
 };
 el('mod-save').onclick = async () => {
-  const st = lensState;
-  const mod = changes();
-  if (!st || !mod || mod.edits.length === 0) return;
-  const problems = checkMod(mod, st.base, st.lenses);
   const p = el('mod-problems');
+  p.hidden = true;
+  if (!(await numbers.settled())) return;
+  const st = lensState;
+  const made = changes();
+  if (!st || !made || sizeOf(made) === 0) return;
+  const { mod, problems } = await seal(made);
   p.hidden = problems.length === 0;
   p.textContent = problems.length === 0 ? '' : `This mod cannot be kept, because it would hold content that is not yours: ${problems.join('; ')}.`;
   if (problems.length > 0) return;
@@ -2201,6 +2220,40 @@ el('mod-save').onclick = async () => {
   await keepMod(input.value.trim() || `${st.lenses.machine} mod`, mod);
   input.value = '';
 };
+
+// A mod made here, as the worker completes and checks it (runner.ts, seal).
+type Sealed = { mod: Mod; problems: string[] };
+const sealing = new Map<number, (s: Sealed) => void>();
+let sealed = 0;
+const seal = (mod: Mod): Promise<Sealed> => new Promise((done) => {
+  sealing.set(++sealed, done);
+  post({ t: 'seal', id: sealed, mod });
+});
+
+// Rules that the person changes run in the machine at once, where it is; from then on it also starts with them.
+const numbers = new Numbers(post, () => {
+  const { rules: _, ...rest }: Mod = appliedTo(opened!.root) ?? { format: MOD_FORMAT, machine: opened!.lenses.machine, base: {}, edits: [] };
+  const mod: Mod = numbers.rules === null ? rest : { ...rest, rules: numbers.rules };
+  if (sizeOf(mod) > 0) startWith('your changes', mod);
+  else applied = null;
+  renderEditCount();
+  renderRunning();
+});
+
+function onRuled(error: string | null, at: Pos | null, text: string | null, design: string, tier: string): void {
+  if (error === null && opened) {
+    // Save states and the state's names belong to the exact description.
+    opened.design = design;
+    el('run-with').textContent = `root ${opened.root} · ${tier}`;
+    el('run-with').dataset.tier = tier;
+    el<HTMLSelectElement>('mem').replaceChildren();
+    previous = new Map();
+    void renderStates();
+    requestView();
+  }
+  numbers.ruled(error, at, text);
+}
+
 el<HTMLInputElement>('mod-file').onchange = async () => {
   const input = el<HTMLInputElement>('mod-file');
   const f = input.files?.[0];

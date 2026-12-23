@@ -115,7 +115,32 @@
       <p id="live-note" class="note" hidden>Each change is written into the running machine at once. It changes this run only, and is not kept in a mod.</p>
       <p id="lens-error" class="problems" hidden></p>
       <div id="lens-editor"></div>
-      <div id="mod-tools">
+    </details>
+
+    <!-- Finding where a running machine keeps a number (src/search.ts), naming the place, setting or holding what it keeps,
+         and rules that run beside the machine's own (src/syntax.ts, rules; web/rules.ts). -->
+    <details id="numbers-panel" class="panel">
+      <summary>Find and change a number</summary>
+      <p class="note">Find where a running game keeps a number, such as its lives, its score or the time left. Type the number that the game shows and choose Look. Play until it changes, then look again. A few looks usually leave one place.</p>
+      <p class="row"><label class="field">The number is now <input id="find-value" class="text number" type="text" inputmode="numeric" autocomplete="off"></label> <button id="find-look" class="button small primary">Look</button> <button id="find-unknown" class="button small">It is not shown as a number</button></p>
+      <p id="find-more" class="row" hidden><span class="muted">Since the last look it</span> <button class="button small" data-now="more">went up</button> <button class="button small" data-now="less">went down</button> <button class="button small" data-now="changed">changed</button> <button class="button small" data-now="same">stayed the same</button> <button id="find-over" class="button small quiet">Start over</button></p>
+      <p id="find-count" class="note" aria-live="polite"></p>
+      <ol id="found" class="states"></ol>
+      <div id="rules-tools">
+        <ol id="named" class="states" aria-label="Named numbers"></ol>
+        <p id="rules-check" class="check" aria-live="polite"></p>
+        <details id="rules-text">
+          <summary>Write rules</summary>
+          <p class="note">The numbers you name and hold are kept as rules in UGM’s own language, which run beside the game’s own after each picture. Write any others here: they can read and set everything the machine keeps. Save them as a mod to keep them or to share them.</p>
+          <textarea id="rules" class="mono" rows="14" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Rules"></textarea>
+          <p class="row"><button id="rules-apply" class="button small" title="Ctrl+Enter">Apply to the running game</button></p>
+        </details>
+      </div>
+    </details>
+
+    <!-- The person's changes, made through lenses or as rules, as mods (src/mod.ts). -->
+    <details id="mod-tools" class="panel">
+      <summary>Mods</summary>
       <p class="row">
         <span id="edit-count" class="muted"></span>
         <button id="edits-run" class="button small primary">Run with changes</button>
@@ -129,7 +154,6 @@
       <p id="mod-problems" class="problems" hidden></p>
       <p id="mod-running" class="note"></p>
       <ol id="mods" class="states"></ol>
-      </div>
     </details>
 
     <!-- Playing together (web/together.ts, src/together.ts): browsers that run one game in lockstep, each player's

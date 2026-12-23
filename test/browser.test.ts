@@ -1347,6 +1347,131 @@ describe('making in the browser', () => {
   });
 });
 
+describe('finding a number and changing a game\'s rules in the browser', () => {
+  beforeEach(start);
+  const look = async (page: Page, button: string): Promise<number> => {
+    await page.$eval('#find-count', (e) => delete e.dataset.count);
+    await page.click(button);
+    await page.waitForSelector('#find-count[data-count]');
+    return Number(await page.getAttribute('#find-count', 'data-count'));
+  };
+
+  test('a number found by looks is named, held and saved as a mod of rules, which starts again with the game it was made for alone', async () => {
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await openApp(context);
+    const x = async () => (await pausedState(page)).values.get('x');
+    await openState(page);
+    await page.click('#numbers-panel > summary');
+    // The sprite starts at column 28. It is moved, and looked for where it is then.
+    assert.equal(await x(), 28n);
+    await page.fill('#find-value', '28');
+    assert.ok(await look(page, '#find-look') >= 1);
+    const move = async () => {
+      await page.click('#run');
+      await page.click('#status');
+      await page.keyboard.down('ArrowRight');
+      await page.waitForTimeout(150);
+      await page.keyboard.up('ArrowRight');
+      return x();
+    };
+    await move();
+    await look(page, '#find-more [data-now="changed"]');
+    let left = 2;
+    for (let moves = 0; left > 1 && moves < 8; moves++) {
+      await page.fill('#find-value', String(await move()));
+      left = await look(page, '#find-look');
+    }
+    assert.equal(left, 1);
+    const found = page.locator('#found li[data-place="x"]');
+    await found.locator('input.number').fill('12');
+    await found.locator('button:text("Set")').click();
+    await page.waitForFunction(() => document.querySelector('#found li[data-place="x"] .state-tick')!.textContent === '12');
+    assert.equal((await stateAt(page, await tickOf(page))).values.get('x'), 12n);
+    // Named, the machine goes on where it is, with the rules.
+    const before = await tickOf(page);
+    await found.locator('input.name').fill('Column');
+    await found.locator('button:text("Name it")').click();
+    const named = page.locator('#named li[data-named="column"]');
+    await named.waitFor();
+    await page.waitForFunction(() => document.querySelector('#named li .state-tick')!.textContent === '12');
+    assert.equal(await tickOf(page), before);
+    assert.match(await page.inputValue('#rules'), /\n  place column = machine\.x;\n/);
+    // Held, no button moves it for longer than a picture.
+    await named.locator('button:text("Hold")').click();
+    await page.waitForSelector('#named li[data-held="true"]');
+    assert.equal(await move(), 12n);
+    // Kept as a mod, the rules come with the fingerprint of the cartridge.
+    await page.waitForSelector('#edit-count[data-count="1"]');
+    await page.fill('#mod-name', 'still');
+    await page.click('#mod-save');
+    const kept = page.locator('#mods li[data-mod="still"]');
+    await kept.waitFor();
+    const [saved] = await Promise.all([page.waitForEvent('download'), kept.locator('button:text("Export")').click()]);
+    const mod = parseMod(JSON.parse(readFileSync((await saved.path())!, 'utf8')));
+    assert.deepEqual(mod.edits, []);
+    assert.deepEqual(mod.base, { 'storage:cartridge': fingerprint(readFileSync(join(root, 'machines/square/cartridge.bin'))) });
+    assert.match(mod.rules!, /^    column = 12; \/\/ held$/m);
+    // Without it, the sprite moves again; with it, the game starts with the rules.
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#mod-running .link');
+    await ready(page);
+    await page.waitForSelector('#named li', { state: 'detached' });
+    assert.notEqual(await move(), 28n);
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await kept.locator('button:text("Apply")').click();
+    await ready(page);
+    await page.waitForSelector('#named li[data-held="true"]');
+    assert.equal(await move(), 12n);
+    // The mod is refused for another game, which runs without it.
+    await page.setInputFiles('input[data-media="cartridge"]', { name: 'other.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(32, 5) });
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await kept.locator('button:text("Apply")').click();
+    await ready(page);
+    await page.waitForSelector('#mod-problems:has-text("not the content this mod was made for")');
+    await page.waitForSelector('#named li', { state: 'detached' });
+    assert.notEqual(await move(), 28n);
+    await context.close();
+  });
+
+  test('any description with a video takes rules, written while it runs, and says where they are wrong', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    const text = `component meter {
+      mem fb: u24[16];
+      reg beam: u4;
+      reg lives: u8 = 3;
+      wire f: u1;
+      host clock main(ticks = 960);
+      host video screen(memory = fb, width = 4, height = 4, frame = f);
+      comb { f = beam == 0; }
+      tick { fb[beam] = cat(lives, 16'h0); beam = beam + 1; }
+    }`;
+    await page.setInputFiles('#file', { name: 'meter.ugm', mimeType: 'text/plain', buffer: Buffer.from(text) });
+    await page.waitForSelector('#name:text("meter.ugm")');
+    await ready(page);
+    assert.equal(await page.textContent('#error'), '');
+    assert.ok(await page.isHidden('#lens-panel')); // it has no lenses
+    await page.click('#numbers-panel > summary');
+    await page.click('#rules-text > summary');
+    const rules = (body: string) => `rules more_lives {\n  machine meter;\n  at machine.f;\n  place lives = machine.lives;\n  tick {\n${body}\n  }\n}\n`;
+    await page.fill('#rules', rules('    lifes = 9;'));
+    await page.press('#rules', 'Control+Enter');
+    await page.waitForSelector('#rules-check[data-state="error"]');
+    assert.match((await page.textContent('#rules-check'))!, /^line 6: .*"lifes"/);
+    await page.fill('#rules', rules('    if lives < 200 { lives = lives + 1; }'));
+    await page.press('#rules', 'Control+Enter');
+    await page.waitForSelector('#rules-check[data-state="ok"]');
+    await page.waitForFunction(() => document.querySelector('#named li .state-tick')!.textContent === '200');
+    // Reset starts again with them.
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#reset');
+    await ready(page);
+    await page.waitForFunction(() => Number(document.querySelector('#named li .state-tick')!.textContent) > 3);
+    assert.match(await page.inputValue('#rules'), /rules more_lives/);
+    await context.close();
+  });
+});
+
 describe('changing a console game in the browser', () => {
   beforeEach(start);
 

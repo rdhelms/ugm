@@ -50,6 +50,13 @@ export type Place =
   | { k: 'mem'; slot: number; index: Expr }
   | { k: 'local'; slot: number };
 
+// Bits lo .. lo+w-1 of a place.
+export type PlacePart = { place: Place; lo: number; w: Width };
+
+// A place that rules name (syntax.ts, place), for the tools that show and set what a machine keeps there: `parts` are the
+// places that hold it, the most significant bits first, whose indices read only state and signals of the Design.
+export type NamedPlace = { rules: string; name: string; width: Width; parts: PlacePart[] };
+
 // A pattern matches a value v when (v & care) == value.
 export type Pattern = { care: bigint; value: bigint };
 
@@ -153,6 +160,7 @@ export type Design = {
   comb: CombAssign[]; // in evaluation order
   ticks: TickBody[];
   host: HostInterface;
+  places?: NamedPlace[]; // of a root with rules: the places that its rules name. They change nothing that the Design does
 };
 
 // A link: a mapping from the state of a lower Design to the state of a higher one, and how their ticks correspond.

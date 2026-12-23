@@ -2,7 +2,7 @@
 //
 // Grammar (EBNF; `{ x }` is zero or more x, `[ x ]` is optional x):
 //
-//   file       = { component | fn | const | link }
+//   file       = { component | fn | const | link | rules }
 //   component  = "component" IDENT [ "(" cparam { "," cparam } ")" ] "{" { member } "}"
 //              | "component" IDENT "=" IDENT [ "(" IDENT "=" expr { "," IDENT "=" expr } ")" ] ";"
 //                                           (a model: the second component with the parameters given set; an
@@ -52,8 +52,21 @@
 //              constant, from which a higher memory of b - a elements is mapped; m[i] = expr maps each element i of
 //              higher memory m from expr, in which i is the element's index; a map with "when" expr, a u1 expression
 //              over the lower Design's state and signals, is compared only at the corresponding ticks at which it is 1)
-//   root       = IDENT [ "(" IDENT "=" NUMBER { "," IDENT "=" NUMBER } ")" ]
-//                                          (a component, with values for some of its parameters)
+//   rules      = "rules" IDENT "{" "machine" IDENT ";" "at" point ";" { place | member } "}"
+//              (rules that a machine is given beside its own: state, and a tick block that reads and writes the state of
+//              the machine as well. The machine is a root component, or a component that the root is a model of. A root
+//              with rules (root, "with") has all that the root has, and an instance of these members, named by the
+//              rules. In the rules, the state and the signals of the machine are "machine." and their path. The tick
+//              bodies of the rules run only in the ticks of `point`, after every tick body of the machine, and so read
+//              its state as the machine's own tick leaves it, and its signals as they are settled in that tick. The
+//              members are those of a component but for ports and host declarations)
+//   place      = "place" IDENT "=" expr ";" (a name, in the rules, for a place that the machine keeps a value in: a
+//                                           register, an element of a memory, bits of either, or cat() of such places.
+//                                           The name reads as the expression; an assignment to it writes the place,
+//                                           and for a cat() writes each of its places its own bits, the first first)
+//   root       = IDENT [ "(" IDENT "=" NUMBER { "," IDENT "=" NUMBER } ")" ] [ "with" IDENT { "," IDENT } ]
+//                                          (a component, with values for some of its parameters, and the rules that it
+//                                          is given, whose tick bodies run in this order)
 //   point      = path [ "when" expr ]       (the ticks in which u1 signal path is 1 and, when given, the u1 expr over
 //                                           that Design's state and signals is 1)
 //   path       = IDENT { "." IDENT }
@@ -196,7 +209,11 @@ export type LinkMapDecl =
   | { pos: Pos; path: string; index: string | null; value: Expr; from: null; when: Expr | null }
   | { pos: Pos; path: string; index: null; value: null; from: { pos: Pos; path: string; first: Expr; end: Expr }; when: Expr | null };
 
-export type Decl = ComponentDecl | FnDecl | ConstDecl | LinkDecl;
+// `place`: an expression that names where a value is kept (grammar, place).
+export type PlaceDecl = { k: 'place'; pos: Pos; name: string; value: Expr };
+export type RulesDecl = { k: 'rules'; pos: Pos; name: string; machine: { name: string; pos: Pos }; at: LinkPoint; places: PlaceDecl[]; members: Member[] };
+
+export type Decl = ComponentDecl | FnDecl | ConstDecl | LinkDecl | RulesDecl;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Lexer
@@ -388,7 +405,8 @@ class Parser {
       else if (this.is('fn')) decls.push(this.fn());
       else if (this.is('const')) decls.push(this.constDecl());
       else if (this.is('link')) decls.push(this.link());
-      else throw new DescriptionError(`expected "component", "fn" or "const", found "${this.peek().s}"`, this.peek().pos);
+      else if (this.is('rules')) decls.push(this.rules());
+      else throw new DescriptionError(`expected "component", "fn", "const", "link" or "rules", found "${this.peek().s}"`, this.peek().pos);
     }
     return decls;
   }
@@ -439,14 +457,47 @@ class Parser {
     return { k: 'link', pos, name, lower, higher, atLower, atHigher, maps };
   }
 
-  private root(): string {
+  private rules(): RulesDecl {
+    const pos = this.expect('rules').pos;
     const name = this.ident().s;
-    if (this.peek().s !== '(') return name;
-    const args = this.instArgs().map((a) => {
-      if (a.index !== null || a.value.k !== 'num' || a.value.num.care !== null) throw new DescriptionError('a root gives each parameter that it sets a number', a.pos);
-      return `${a.name} = ${a.value.num.value}`;
-    });
-    return `${name}(${args.join(', ')})`;
+    this.expect('{');
+    this.expect('machine');
+    const of = this.ident();
+    this.expect(';');
+    this.expect('at');
+    const at = this.point();
+    this.expect(';');
+    const places: PlaceDecl[] = [];
+    const members: Member[] = [];
+    while (!this.accept('}')) {
+      if (!this.is('place')) {
+        members.push(this.member());
+        continue;
+      }
+      this.expect('place');
+      const n = this.ident();
+      this.expect('=');
+      places.push({ k: 'place', pos: n.pos, name: n.s, value: this.expr() });
+      this.expect(';');
+    }
+    return { k: 'rules', pos, name, machine: { name: of.s, pos: of.pos }, at, places, members };
+  }
+
+  private root(): string {
+    let root = this.ident().s;
+    if (this.is('(')) {
+      const args = this.instArgs().map((a) => {
+        if (a.index !== null || a.value.k !== 'num' || a.value.num.care !== null) throw new DescriptionError('a root gives each parameter that it sets a number', a.pos);
+        return `${a.name} = ${a.value.num.value}`;
+      });
+      root += `(${args.join(', ')})`;
+    }
+    if (this.accept('with')) {
+      const names: string[] = [];
+      do names.push(this.ident().s); while (this.accept(','));
+      root += ` with ${names.join(', ')}`;
+    }
+    return root;
   }
 
   private point(): LinkPoint {

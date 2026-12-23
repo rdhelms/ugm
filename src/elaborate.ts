@@ -33,6 +33,7 @@ type Inst = {
   fnIds: Map<string, number>;
   procIds: Map<string, number>;
   clock: { name: string; pos: Pos } | null; // the signal of its container that clocks it (syntax.ts, "inst ... clock")
+  ruled?: Ruled; // of the instance that rules are
 };
 
 type Local = { slot: number; width: number; mutable: boolean };
@@ -49,6 +50,9 @@ type Ctx = {
   scope: Scope; // the constants visible here
   linked?: LinkedState; // in a link: the state and signals, by path, of the Design that an expression reads
 };
+
+// What the members of rules see besides their own: the machine's state and signals, by path, and the places they name.
+type Ruled = { machine: LinkedState; places: Map<string, S.PlaceDecl>; open: Set<string> }; // open: the places being resolved
 
 type LinkedState = {
   regs: Map<string, { slot: number; width: number }>;
@@ -74,6 +78,11 @@ type ConstValue = { width: number; value: bigint } | { table: number; width: num
 const err = (msg: string, pos: Pos | null): DescriptionError => new DescriptionError(msg, pos);
 const maskOf = (w: number): bigint => (1n << BigInt(w)) - 1n;
 const bitLength = (v: bigint): number => (v === 0n ? 1 : v.toString(2).length);
+const stateOf = (d: Pick<I.Design, 'regs' | 'mems' | 'signals'>): LinkedState => ({
+  regs: new Map(d.regs.map((r, slot) => [r.path, { slot, width: r.width }])),
+  mems: new Map(d.mems.map((m, slot) => [m.path, { slot, width: m.width, size: m.size }])),
+  signals: new Map(d.signals.map((x, slot) => [x.path, { slot, width: x.width }])),
+});
 const join = (path: string, name: string): string => (path === '' ? name : `${path}.${name}`);
 
 class Elaborator {
@@ -83,6 +92,7 @@ class Elaborator {
   private componentConsts = new Map<string, Map<string, S.ConstDecl>>();
   private defaultScopes = new Map<string, Scope>();
   private links = new Map<string, S.LinkDecl>();
+  private rules = new Map<string, S.RulesDecl>();
   private constValues = new Map<string, ConstValue>();
   private constInProgress = new Set<string>();
   private globalFnIds = new Map<string, number>();
@@ -107,10 +117,11 @@ class Elaborator {
         if (this.components.has(d.name) || this.globalFns.has(d.name) || this.constDecls.has(d.name) || BUILTINS.has(d.name)) {
           throw err(`"${d.name}" is declared more than once`, d.pos);
         }
-        if (this.links.has(d.name)) throw err(`"${d.name}" is declared more than once`, d.pos);
+        if (this.links.has(d.name) || this.rules.has(d.name)) throw err(`"${d.name}" is declared more than once`, d.pos);
         if (d.k === 'component') this.components.set(d.name, d);
         else if (d.k === 'fn') this.globalFns.set(d.name, d);
         else if (d.k === 'link') this.links.set(d.name, d);
+        else if (d.k === 'rules') this.rules.set(d.name, d);
         else this.constDecls.set(d.name, d);
       }
     }
@@ -122,7 +133,7 @@ class Elaborator {
   }
 
   design(rootName: string): I.Design {
-    const { name, params } = parseRoot(rootName);
+    const { name, params, rules } = parseRoot(rootName);
     const rootDecl = this.components.get(name);
     if (!rootDecl) throw err(`no component named "${name}"`, null);
     for (const c of this.constDecls.keys()) this.constant(c, GLOBAL, null);
@@ -130,12 +141,16 @@ class Elaborator {
     const made = this.instanceOf(rootDecl, args, GLOBAL, rootDecl.pos);
     const root = this.allocate(made.comp, '', [name], made.scope, name, new Map());
     this.bodies(root, null);
+    // The machine that each of the rules sees is the root's own, without the other rules.
+    const machine = stateOf({ regs: this.regs, mems: this.mems, signals: this.signals });
+    const ruled = rules.map((r) => this.addRules(r, [name, made.comp.name], root, machine));
     this.hostDecls(root);
     for (const [, m] of root.members) {
       if (m.k === 'sig' && m.dir === 'in') this.host.inputs.push(m.slot);
       if (m.k === 'sig' && m.dir === 'out') this.host.outputs.push(m.slot);
     }
     this.checkDrivers(root);
+    for (const r of ruled) this.checkDrivers(r.inst);
     return {
       root: rootName,
       instances: this.instances,
@@ -148,7 +163,78 @@ class Elaborator {
       comb: this.orderComb(),
       ticks: this.ticks,
       host: this.host,
+      ...(rules.length > 0 ? { places: ruled.flatMap((r) => r.places) } : {}),
     };
+  }
+
+  // Gives the root `rules` (syntax.ts, rules): an instance of their members, whose tick bodies run last. `names`: the
+  // root's component, and the component that it is a model of.
+  private addRules(rules: string, names: string[], root: Inst, machine: LinkedState): { inst: Inst; places: I.NamedPlace[] } {
+    const d = this.rules.get(rules);
+    if (!d) throw err(`no rules named "${rules}"`, null);
+    if (!names.includes(d.machine.name)) throw err(`the rules "${rules}" are for the machine "${d.machine.name}", not for "${names[0]}"`, d.machine.pos);
+    if (root.members.has(rules) || this.instances.some((i) => i.path === rules)) throw err(`"${rules}" is already the name of a part of the machine`, d.pos);
+    const outer = d.members.find((m) => m.k === 'port' || m.k === 'host');
+    if (outer) throw err('rules have no ports and no host declarations; they read and write the machine by "machine." and a path', outer.pos);
+    const comp: S.ComponentDecl = { k: 'component', pos: d.pos, name: rules, params: [], members: d.members, model: null };
+    this.componentConsts.set(rules, new Map(d.members.flatMap((m) => (m.k === 'const' ? [[m.name, m] as const] : []))));
+    const scope: Scope = { key: rules, comp: rules, params: new Map() };
+    const inst = this.allocate(comp, rules, [...names, rules], scope, rules, new Map());
+    inst.ruled = { machine, places: new Map(), open: new Set() };
+    const slot = d.at.path.startsWith('machine.') ? machine.signals.get(d.at.path.slice('machine.'.length)) : undefined;
+    if (!slot || slot.width !== 1) throw err(`"${d.at.path}" is not "machine." and the path of a u1 signal of the machine`, d.at.pos);
+    for (const p of d.places) {
+      if (p.name === 'machine' || inst.members.has(p.name) || inst.ruled.places.has(p.name) || this.findConst(p.name, scope) || this.isGlobal(p.name)) throw err(`"${p.name}" is already declared`, p.pos);
+      inst.ruled.places.set(p.name, p);
+    }
+    for (const m of d.members) if ('name' in m && m.name === 'machine') throw err('"machine" names the machine in its rules; choose another name', m.pos);
+    const ctx = (): Ctx => ({ inst, mode: 'tick', scopes: [new Map()], locals: [], ret: null, scope });
+    const places = d.places.map((p) => {
+      this.exprAt(p.value, null, { ...ctx(), mode: 'link' });
+      const parts = this.partsOf({ k: 'name', pos: p.pos, name: p.name }, ctx());
+      return { rules, name: p.name, width: parts.reduce((n, x) => n + x.w, 0), parts };
+    });
+    let at: I.Expr = { k: 'sig', w: 1, slot: slot.slot };
+    if (d.at.when) at = { k: 'bin', w: 1, op: 'and', l: at, r: this.exprAt(d.at.when, 1, ctx()) };
+    this.bodies(inst, at);
+    return { inst, places };
+  }
+
+  // The places that an assignment to `t` writes, the most significant bits first: those of a cat(), those of a place
+  // that rules name, or the one that `t` is.
+  private partsOf(t: S.Expr, ctx: Ctx): I.PlacePart[] {
+    const named = this.placeNamed(t, ctx);
+    if (named) return this.inPlace(named, t.pos, ctx, (e, c) => this.partsOf(e, c));
+    if (ctx.inst?.ruled && t.k === 'call' && t.name === 'cat') return t.args.flatMap((a) => this.partsOf(a, ctx));
+    return [this.place(t, ctx)];
+  }
+
+  // What `f` makes of the expression of the place `p`, where the expression is written: it sees none
+  // of the locals of the place's use.
+  private inPlace<T>(p: S.PlaceDecl, pos: Pos, ctx: Ctx, f: (e: S.Expr, ctx: Ctx) => T): T {
+    const ruled = ctx.inst!.ruled!;
+    if (ruled.open.has(p.name)) throw err(`the place "${p.name}" is named in terms of itself`, pos);
+    ruled.open.add(p.name);
+    try {
+      return f(p.value, { ...ctx, scopes: [new Map()] });
+    } finally {
+      ruled.open.delete(p.name);
+    }
+  }
+
+  // The place of the rules that `e` names, if it names one.
+  private placeNamed(e: S.Expr, ctx: Ctx): S.PlaceDecl | null {
+    return e.k === 'name' && !this.lookupLocal(e.name, ctx) ? ctx.inst?.ruled?.places.get(e.name) ?? null : null;
+  }
+
+  // The register, memory or signal of the machine that "machine." and a path names in rules.
+  private machineRef(e: S.Expr, ctx: Ctx): Ref | null {
+    const ruled = ctx.inst?.ruled;
+    if (!ruled || e.k !== 'member' || !(e.obj === 'machine' || e.obj.startsWith('machine.'))) return null;
+    const path = `${e.obj}.${e.name}`.slice('machine.'.length);
+    const r = this.linkedRef(path, { ...ctx, linked: ruled.machine });
+    if (!r) throw err(`the machine has no register, memory or signal "${path}"`, e.pos);
+    return { ...r, own: true } as Ref;
   }
 
   link(name: string, designOf: (root: string) => I.Design): I.Link {
@@ -156,11 +242,6 @@ class Elaborator {
     if (!d) throw err(`no link named "${name}"`, null);
     const lower = designOf(d.lower);
     const higher = designOf(d.higher);
-    const stateOf = (design: I.Design): LinkedState => ({
-      regs: new Map(design.regs.map((r, slot) => [r.path, { slot, width: r.width }])),
-      mems: new Map(design.mems.map((m, slot) => [m.path, { slot, width: m.width, size: m.size }])),
-      signals: new Map(design.signals.map((x, slot) => [x.path, { slot, width: x.width }])),
-    });
     const ctxOf = (design: I.Design): Ctx => ({ inst: null, mode: 'link', scopes: [], locals: [], ret: null, scope: GLOBAL, linked: stateOf(design) });
     const ctx = ctxOf(lower);
     const point = (design: I.Design, at: S.LinkPoint): { slot: number; when: I.Expr | null } => {
@@ -1023,7 +1104,7 @@ class Elaborator {
   // ----- statements --------------------------------------------------------------------------------------------
 
   private checkFreeName(name: string, ctx: Ctx, pos: Pos): void {
-    if (ctx.scopes.some((s) => s.has(name)) || ctx.inst?.members.has(name) || this.findConst(name, ctx.scope) || this.isGlobal(name)) {
+    if (ctx.scopes.some((s) => s.has(name)) || ctx.inst?.members.has(name) || (ctx.inst?.ruled && (name === 'machine' || ctx.inst.ruled.places.has(name))) || this.findConst(name, ctx.scope) || this.isGlobal(name)) {
       throw err(`"${name}" is already declared; choose another name`, pos);
     }
   }
@@ -1038,12 +1119,12 @@ class Elaborator {
 
   private block(body: S.Stmt[], ctx: Ctx, newScope = true): I.Stmt[] {
     if (newScope) ctx.scopes.push(new Map());
-    const out = body.map((s) => this.stmt(s, ctx));
+    const out = body.flatMap((s) => this.stmt(s, ctx));
     if (newScope) ctx.scopes.pop();
     return out;
   }
 
-  private stmt(s: S.Stmt, ctx: Ctx): I.Stmt {
+  private stmt(s: S.Stmt, ctx: Ctx): I.Stmt | I.Stmt[] {
     switch (s.k) {
       case 'let': {
         const value = this.exprAt(s.init, s.width === null ? null : this.width(s.width, ctx.scope), ctx);
@@ -1051,8 +1132,18 @@ class Elaborator {
         return { k: 'set', place: { k: 'local', slot: local.slot }, lo: 0, w: value.w, value };
       }
       case 'assign': {
-        const t = this.place(s.target, ctx);
-        return { k: 'set', place: t.place, lo: t.lo, w: t.w, value: this.exprAt(s.value, t.w, ctx) };
+        const parts = this.partsOf(s.target, ctx);
+        const w = parts.reduce((n, t) => n + t.w, 0);
+        const value = this.exprAt(s.value, w, ctx);
+        if (parts.length === 1) return { k: 'set', ...parts[0], value };
+        // The value is worked out once, before the first of the places is written.
+        ctx.locals.push(w);
+        const whole: I.Expr = { k: 'local', w, slot: ctx.locals.length - 1 };
+        let lo = w;
+        return [
+          { k: 'set', place: { k: 'local', slot: whole.slot }, lo: 0, w, value },
+          ...parts.map((t): I.Stmt => ({ k: 'set', ...t, value: { k: 'slice', w: t.w, e: whole, lo: (lo -= t.w) } })),
+        ];
       }
       case 'if':
         return { k: 'if', cond: this.exprAt(s.cond, 1, ctx), then: this.block(s.then, ctx), else: s.else ? this.block(s.else, ctx) : [] };
@@ -1113,21 +1204,33 @@ class Elaborator {
     return { care: maskOf(w), value: n.value };
   }
 
-  private place(t: S.Expr, ctx: Ctx): { place: I.Place; lo: number; w: number } {
+  private place(t: S.Expr, ctx: Ctx): I.PlacePart {
     const writeState = (pos: Pos): void => {
       if (ctx.mode !== 'tick' && ctx.mode !== 'proc') throw err('state is written only in tick blocks and procedures', pos);
     };
-    const whole = (e: S.Expr): { place: I.Place; w: number } => {
+    const whole = (e: S.Expr): I.PlacePart => {
+      const named = this.placeNamed(e, ctx);
+      if (named) {
+        const parts = this.inPlace(named, e.pos, ctx, (x, c) => this.partsOf(x, c));
+        if (parts.length !== 1) throw err(`"${named.name}" is more than one place; assign the whole of it`, e.pos);
+        return parts[0];
+      }
+      const m = this.machineRef(e, ctx);
+      if (m) {
+        if (m.k !== 'reg') throw err(m.k === 'mem' ? 'this is a memory; index it' : 'a signal cannot be assigned; assign the state it is made from', e.pos);
+        writeState(e.pos);
+        return { place: { k: 'reg', slot: m.slot }, lo: 0, w: m.width };
+      }
       if (e.k === 'name') {
         const b = this.lookupLocal(e.name, ctx);
         if (b) {
           if (b.k !== 'local' || !b.local.mutable) throw err(`"${e.name}" is not a "var"; it cannot be assigned`, e.pos);
-          return { place: { k: 'local', slot: b.local.slot }, w: b.local.width };
+          return { place: { k: 'local', slot: b.local.slot }, lo: 0, w: b.local.width };
         }
         const m = ctx.inst?.members.get(e.name);
         if (m && m.k === 'reg') {
           writeState(e.pos);
-          return { place: m.cell ? { k: 'mem', slot: m.cell.mem, index: m.cell.index } : { k: 'reg', slot: m.slot }, w: m.width };
+          return { place: m.cell ? { k: 'mem', slot: m.cell.mem, index: m.cell.index } : { k: 'reg', slot: m.slot }, lo: 0, w: m.width };
         }
         if (m && m.k === 'sig') throw err('signals are assigned only in comb blocks', e.pos);
         throw err(`"${e.name}" cannot be assigned`, e.pos);
@@ -1137,7 +1240,14 @@ class Elaborator {
         if (m && m.k === 'mem' && !this.lookupLocal(e.base.name, ctx)) {
           writeState(e.pos);
           const index = this.indexExpr(e.index, ctx);
-          return { place: { k: 'mem', slot: m.slot, index: m.map ? m.map(index) : index }, w: m.width };
+          return { place: { k: 'mem', slot: m.slot, index: m.map ? m.map(index) : index }, lo: 0, w: m.width };
+        }
+      }
+      if (e.k === 'index') {
+        const r = this.machineRef(e.base, ctx);
+        if (r && r.k === 'mem') {
+          writeState(e.pos);
+          return { place: { k: 'mem', slot: r.slot, index: this.indexExpr(e.index, ctx) }, lo: 0, w: r.width };
         }
       }
       throw err('cannot assign to this', e.pos);
@@ -1146,14 +1256,13 @@ class Elaborator {
       const base = whole(t.base);
       const [hi, lo] = t.k === 'slice' ? [this.intConst(t.hi, ctx.scope), this.intConst(t.lo, ctx.scope)] : [this.intConst(t.index, ctx.scope), this.intConst(t.index, ctx.scope)];
       if (hi < lo || hi >= base.w) throw err(`bits [${hi}:${lo}] are not within u${base.w}`, t.pos);
-      return { place: base.place, lo, w: hi - lo + 1 };
+      return { place: base.place, lo: base.lo + lo, w: hi - lo + 1 };
     }
-    const p = whole(t);
-    return { place: p.place, lo: 0, w: p.w };
+    return whole(t);
   }
 
   private isMemIndex(e: S.Expr & { k: 'index' }, ctx: Ctx): boolean {
-    if (e.base.k === 'name' && this.lookupLocal(e.base.name, ctx)) return false;
+    if ((e.base.k === 'name' && this.lookupLocal(e.base.name, ctx)) || this.placeNamed(e.base, ctx)) return false;
     if (e.base.k !== 'name' && e.base.k !== 'member') return false;
     const r = this.ref(e.base, ctx);
     return r.k === 'mem' || r.k === 'table';
@@ -1173,6 +1282,8 @@ class Elaborator {
       if (this.findConst(e.name, ctx.scope)) return this.constRef(e.name, ctx.scope, e.pos);
       throw err(`unknown name "${e.name}"`, e.pos);
     }
+    const machine = this.machineRef(e, ctx);
+    if (machine) return machine;
     const inst = ctx.inst?.members.get(e.obj);
     if (inst && inst.k === 'inst') return { ...this.childPort(e, ctx), own: true };
     const lower = this.linkedRef(`${e.obj}.${e.name}`, ctx);
@@ -1228,6 +1339,8 @@ class Elaborator {
         if (e.k === 'name') {
           const b = this.lookupLocal(e.name, ctx);
           if (b) return b.k === 'local' ? b.local.width : b.expr.w;
+          const named = this.placeNamed(e, ctx);
+          if (named) return this.inPlace(named, e.pos, ctx, (x, c) => this.widthOf(x, c));
         }
         const r = this.ref(e, ctx);
         if (r.k === 'mem' || r.k === 'table') throw err(`this is a ${r.k === 'mem' ? 'memory' : 'table'}; index it`, e.pos);
@@ -1317,6 +1430,8 @@ class Elaborator {
         if (e.k === 'name') {
           const b = this.lookupLocal(e.name, ctx);
           if (b) return b.k === 'local' ? { k: 'local', w, slot: b.local.slot } : b.expr;
+          const named = this.placeNamed(e, ctx);
+          if (named) return this.inPlace(named, e.pos, ctx, (x, c) => this.build(x, w, c));
         }
         const r = this.ref(e, ctx);
         switch (r.k) {
@@ -1421,7 +1536,7 @@ class Elaborator {
         arity(2);
         return { k: 'bin', w, op: 'sar', l: this.exprAt(args[0], w, ctx), r: this.indexExpr(args[1], ctx) };
       default: {
-        if (ctx.mode === 'const' || ctx.mode === 'link') throw err('constants and links do not call functions', e.pos);
+        if (ctx.mode === 'const' || ctx.mode === 'link') throw err('constants, links and places do not call functions', e.pos);
         const id = this.fnId(e.name, ctx, e.pos);
         const r = this.fns[id];
         if (args.length !== r.params.length) throw err(`"${e.name}" takes ${r.params.length} arguments`, e.pos);
@@ -1432,10 +1547,11 @@ class Elaborator {
 }
 
 // A root as a design names it: a component's name, or its name with values for some of its parameters, each a decimal
-// or hexadecimal (0x) integer: "name(P = 1, Q = 0x10)". Parameters it leaves out take their defaults.
-export function parseRoot(root: string): { name: string; params: [string, bigint][] } {
-  const m = /^\s*([A-Za-z_]\w*)\s*(?:\((.*)\))?\s*$/s.exec(root);
-  if (!m) throw err(`"${root}" is not a root: a component's name, or its name and parameters as "name(P = 1)"`, null);
+// or hexadecimal (0x) integer: "name(P = 1, Q = 0x10)". Parameters it leaves out take their defaults. After either, the
+// rules that the component is given (syntax.ts, rules), in order: "name with a, b".
+export function parseRoot(root: string): { name: string; params: [string, bigint][]; rules: string[] } {
+  const m = /^\s*([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?(?:\s*with\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*))?\s*$/.exec(root);
+  if (!m) throw err(`"${root}" is not a root: a component's name, or its name and parameters as "name(P = 1)", then any rules it is given as "with a, b"`, null);
   const params: [string, bigint][] = [];
   if (m[2] !== undefined && m[2].trim() !== '') {
     for (const part of m[2].split(',')) {
@@ -1444,12 +1560,12 @@ export function parseRoot(root: string): { name: string; params: [string, bigint
       params.push([a[1], BigInt(a[2])]);
     }
   }
-  return { name: m[1], params };
+  return { name: m[1], params, rules: m[3] === undefined ? [] : m[3].split(',').map((x) => x.trim()) };
 }
 
-// A root's name as parseRoot reads it: "name", or "name(P = 1, Q = 16)" with the values in the order given.
-export function formatRoot(name: string, params: readonly (readonly [string, bigint])[]): string {
-  return params.length === 0 ? name : `${name}(${params.map(([k, v]) => `${k} = ${v}`).join(', ')})`;
+// A root's name as parseRoot reads it, with the parameters' values and the rules in the order given.
+export function formatRoot(name: string, params: readonly (readonly [string, bigint])[], rules: readonly string[] = []): string {
+  return `${name}${params.length === 0 ? '' : `(${params.map(([k, v]) => `${k} = ${v}`).join(', ')})`}${rules.length === 0 ? '' : ` with ${rules.join(', ')}`}`;
 }
 
 export function elaborate(sources: Source[], root: string): I.Design {
