@@ -34,8 +34,8 @@ export const FILES = [...NES_FILES, 'machines/tabletennis/link.ugm', 'machines/t
 
 export const REVISION = '7dbc27460e01f5d7fa85228ed4c637bfc9fb7b9b'; // tag v1.0
 const SOURCE = `https://raw.githubusercontent.com/mike42/8bit-table-tennis/${REVISION}/table_tennis.s`;
-const ROM = 'https://github.com/mike42/8bit-table-tennis/releases/download/v1.0/table_tennis_v1.0.nes';
-const ROM_SHA256 = '05122457672f95fcf2ee518c3f37e506617725c2d031100b1b1c8b7785068ea3';
+export const ROM = 'https://github.com/mike42/8bit-table-tennis/releases/download/v1.0/table_tennis_v1.0.nes';
+export const ROM_SHA256 = '05122457672f95fcf2ee518c3f37e506617725c2d031100b1b1c8b7785068ea3';
 const CART = 'storage:cartridge';
 // The plays of each check, each long enough for a game to its end, the title screen again, and a new game: on the
 // original ROM, 11 points to 2 by frame 5009; with QUICK_MATCH, games won 5 to 1 by each player by frame 2614.

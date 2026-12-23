@@ -5,6 +5,9 @@
 // and a list of edits, applied in order:
 //   { "lens": NAME, "path": [...], "value": V }       the part at path of what lens NAME shows becomes V
 //   { "target": KEY, "offset": N, "bytes": "HEX" }    the bytes at byte offset N of the target become these
+// A mod may also hold rules: source text in the description language that declares `rules` for the machine
+// (syntax.ts), which run beside the machine's own from its first tick. They name the state of the running machine that
+// they read and write by its place, so a mod with rules names in `base` the content of the game that keeps it there.
 // A mod holds only what its maker wrote: new values, never the base content. diffMod makes raw edits only of
 // changed bytes, and checkMod rejects a mod whose raw edits repeat the base or whose effect contains a run of base
 // content. Applying a mod needs the person's own base content, and fails unless every fingerprint matches; it is
@@ -12,6 +15,8 @@
 // Mods made against the same base compose by concatenating their edits.
 
 import type { Design } from './ir.ts';
+import { formatRoot, parseRoot, type Source } from './elaborate.ts';
+import { parse } from './syntax.ts';
 import type { Executor } from './executor.ts';
 import type { Session } from './host.ts';
 import { decode, encode, fix, placedBy, targetBytes, targetKey, targetMemory, withValueAt, type Lenses, type Path, type Target, type Value } from './lens.ts';
@@ -20,7 +25,7 @@ import { sha256 } from './sha256.ts';
 export const MOD_FORMAT = 'ugm mod 0';
 
 export type Edit = { lens: string; path: Path; value: Value } | { target: string; offset: number; bytes: string };
-export type Mod = { format: typeof MOD_FORMAT; machine: string; base: Record<string, string>; edits: Edit[] };
+export type Mod = { format: typeof MOD_FORMAT; machine: string; base: Record<string, string>; edits: Edit[]; rules?: string };
 
 // Contents by target key.
 export type Contents = Map<string, Uint8Array>;
@@ -51,7 +56,7 @@ export function parseMod(data: unknown): Mod {
   const fail = (why: string): never => { throw new Error(`invalid mod: ${why}`); };
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return fail('not an object');
   const d = data as Record<string, unknown>;
-  for (const k of Object.keys(d)) if (!['format', 'machine', 'base', 'edits'].includes(k)) fail(`unknown field "${k}"`);
+  for (const k of Object.keys(d)) if (!['format', 'machine', 'base', 'edits', 'rules'].includes(k)) fail(`unknown field "${k}"`);
   if (d.format !== MOD_FORMAT) fail(`format is not "${MOD_FORMAT}"`);
   if (typeof d.machine !== 'string' || d.machine === '') fail('machine is not a name');
   if (typeof d.base !== 'object' || d.base === null || Array.isArray(d.base)) return fail('base is not an object');
@@ -78,7 +83,25 @@ export function parseMod(data: unknown): Mod {
     unhex(o.bytes as string, `edits[${i}].bytes`);
     return { target: o.target as string, offset: o.offset as number, bytes: o.bytes as string };
   });
-  return { format: MOD_FORMAT, machine: d.machine as string, base, edits };
+  const mod: Mod = { format: MOD_FORMAT, machine: d.machine as string, base, edits };
+  if (d.rules !== undefined) {
+    if (typeof d.rules !== 'string') return fail('rules is not a text');
+    if (rulesIn(d.rules).length === 0) fail('rules declares no rules');
+    mod.rules = d.rules;
+  }
+  return mod;
+}
+
+// The file that a mod's rules are, among a machine's sources.
+export const RULES_FILE = 'rules.ugm';
+
+// The names of the rules that a text declares, in its order.
+export const rulesIn = (text: string): string[] => parse(text, RULES_FILE).flatMap((d) => (d.k === 'rules' ? [d.name] : []));
+
+// The description whose root is `root` of `sources` with every one of the rules that `text` declares, in its order.
+export function withRules(sources: readonly Source[], root: string, text: string): { sources: Source[]; root: string } {
+  const { name, params, rules } = parseRoot(root);
+  return { sources: [...sources, { file: RULES_FILE, text }], root: formatRoot(name, params, [...rules, ...rulesIn(text)]) };
 }
 
 function lensOf(lenses: Lenses, name: string): Lenses['lenses'][number] {
@@ -135,7 +158,7 @@ export function applyUndo(undo: Undo, contents: Contents): Contents {
   return out;
 }
 
-// One mod with the edits of a, then those of b. Both must be for the same machine and the same base contents.
+// One mod with the edits and the rules of a, then those of b. Both must be for the same machine and the same base contents.
 export function compose(a: Mod, b: Mod): Mod {
   if (a.machine !== b.machine) throw new Error('the mods are for different machines');
   const base = { ...a.base };
@@ -143,7 +166,8 @@ export function compose(a: Mod, b: Mod): Mod {
     if (k in base && base[k] !== fp) throw new Error(`the mods were made for different contents of ${k}`);
     base[k] = fp;
   }
-  return { format: MOD_FORMAT, machine: a.machine, base, edits: [...a.edits, ...b.edits] };
+  const rules = [a.rules, b.rules].filter((x) => x !== undefined);
+  return { format: MOD_FORMAT, machine: a.machine, base, edits: [...a.edits, ...b.edits], ...(rules.length > 0 ? { rules: rules.join('\n') } : {}) };
 }
 
 function changedRuns(a: Uint8Array, b: Uint8Array): { offset: number; length: number }[] {
@@ -187,7 +211,7 @@ export function diffMod(machine: string, base: Contents, edited: Contents): Mod 
 
 // What is wrong with a mod as something to share: each problem, or none. A raw edit must not write a byte that the
 // base already holds at that place, and no BASE_RUN changed bytes in a row of the mod's effect may appear anywhere
-// in a base content it names.
+// in a base content it names; nor may the numbers that the rules list, as bytes, unless all BASE_RUN are the same.
 export function checkMod(mod: Mod, base: Contents, lenses: Lenses): string[] {
   const problems: string[] = [];
   let applied: Contents;
@@ -223,7 +247,43 @@ export function checkMod(mod: Mod, base: Contents, lenses: Lenses): string[] {
       }
     }
   }
+  if (mod.rules !== undefined) {
+    for (const { what, bytes } of listed(mod.rules)) {
+      for (let i = 0; i + BASE_RUN <= bytes.length; i++) {
+        const run = bytes.subarray(i, i + BASE_RUN);
+        if (run.some((x) => x !== run[0]) && windows.has(hex(run))) {
+          problems.push(`the rules repeat ${BASE_RUN} bytes of base content in ${what}`);
+          break;
+        }
+      }
+    }
+  }
   return problems;
+}
+
+// The content that rules could hold: the values of each of their tables, and each number of more than 32 bits, as bytes
+// in either order.
+function listed(rules: string): { what: string; bytes: Uint8Array }[] {
+  const out: { what: string; bytes: Uint8Array }[] = [];
+  const add = (what: string, values: bigint[], per: number): void => {
+    const low = Uint8Array.from(values.flatMap((v) => Array.from({ length: per }, (_, j) => Number((v >> BigInt(8 * j)) & 0xffn))));
+    const high = Uint8Array.from(values.flatMap((v) => Array.from({ length: per }, (_, j) => Number((v >> BigInt(8 * (per - 1 - j))) & 0xffn))));
+    out.push({ what, bytes: low }, { what, bytes: high });
+  };
+  const bytesIn = (v: bigint): number => Math.max(1, Math.ceil(v.toString(2).length / 8));
+  const walk = (x: unknown): void => {
+    if (Array.isArray(x)) return x.forEach(walk);
+    if (typeof x !== 'object' || x === null) return;
+    const n = x as { k?: string; name?: string; init?: unknown; num?: { value: bigint } };
+    if (n.k === 'num' && n.num!.value > 0xffffffffn) add(`the number ${n.num!.value}`, [n.num!.value], bytesIn(n.num!.value));
+    if (n.k === 'const' && Array.isArray(n.init)) {
+      const values = (n.init as { k: string; num?: { value: bigint } }[]).map((i) => (i.k === 'num' ? i.num!.value : 0n));
+      add(`the table "${n.name}"`, values, Math.max(1, ...values.map(bytesIn)));
+    }
+    Object.values(x).forEach(walk);
+  };
+  walk(parse(rules, RULES_FILE));
+  return out;
 }
 
 // ----- contents of a running machine -----------------------------------------------------------------------------
@@ -239,6 +299,12 @@ export function readTarget(x: Executor, design: Design, t: Target): Uint8Array {
   }
   const slot = targetMemory(design, t);
   const per = Math.ceil(design.mems[slot].width / 8);
+  if (design.mems[slot].width <= 32) {
+    const cells = new Uint32Array(design.mems[slot].size);
+    x.copyMemory(slot, cells);
+    for (let i = 0; i < cells.length; i++) for (let j = 0; j < per; j++) out[i * per + j] = (cells[i] >>> (8 * j)) & 0xff;
+    return out;
+  }
   for (let i = 0; i < design.mems[slot].size; i++) {
     let v = x.memValue(slot, i);
     for (let j = 0; j < per; j++, v >>= 8n) out[i * per + j] = Number(v & 0xffn);
