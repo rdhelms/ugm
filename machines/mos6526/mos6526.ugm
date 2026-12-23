@@ -39,10 +39,12 @@
 //   sent. With CRA bit 6 = 0 (input), each rising edge of CNT shifts SP in, and the 8th fills the data register and
 //   sets flag 3.
 // - With EVENTS = 1 (the 8520): in place of the time of day, a binary counter of 24 bits (registers 8 to 10, the least
-//   significant byte first; 11 reads 0) that each `tod` pulse increments, with an alarm of 24 bits. A write of byte 9
-//   or 10 stops it until byte 8 is written; a read of byte 10 latches all three until byte 8 is read. A write of a
-//   timer's high latch byte in one-shot mode loads the counter and starts the timer. /IRQ falls at the end of the cycle
-//   that sets its flag.
+//   significant byte first; 11 reads 0) that each `tod` pulse increments, with an alarm of 24 bits. The counter's low
+//   12 bits change in the cycle of the pulse and a carry reaches the high 12 bits in the next cycle, so the alarm also
+//   meets the value between the two; flag 2 is set 4 cycles after the counter equals the alarm. A write of byte 10
+//   stops the counter until byte 8 is written; a read of byte 10 latches all three bytes until byte 8 is read, except
+//   while CRB bit 7 is 1. A write of a timer's high latch byte in one-shot mode loads the counter and starts the timer.
+//   /IRQ falls at the end of the cycle that sets its flag.
 //
 // Sources: the MOS 6526 data sheet (Commodore 64 Programmer's Reference Guide, appendix M); for the 8520, the Amiga Hardware Reference Manual,
 // appendix F; for the cycles in which the
@@ -105,7 +107,9 @@ component mos6526(EVENTS: u1 = 0) {
   reg latched: u1;   // a read of the hours latched `shown`
   reg stopped: u1 = 1; // a write of the hours stopped the clock (it is stopped at power-on until the tenths are written)
   reg pulses: u3;
-  reg alarmed: u1;   // the clock equals the alarm
+  reg equal_late: u4;  // EVENTS: the alarm found in the last four cycles, the latest in bit 0
+  reg carry: u1;       // EVENTS: the counter's low half came to 0 in the last cycle
+  reg alarmed: u1 = EVENTS; // the clock equals the alarm
   // The serial port.
   reg sdr: u8;
   reg shift: u8;
@@ -204,7 +208,10 @@ component mos6526(EVENTS: u1 = 0) {
 
   proc tod_tick() {
     if EVENTS == 1 {
-      let next: u24 = cat(clock[2], clock[1], clock[0]) + 1;
+      let now: u24 = cat(clock[2], clock[1], clock[0]);
+      var next: u24 = cat(now[23:12], now[11:0] + 1);
+      if carry == 1 { next = now + 4096; }
+      carry = carry == 0 && next[11:0] == 0;
       clock[0] = next[7:0];
       clock[1] = next[15:8];
       clock[2] = next[23:16];
@@ -354,7 +361,7 @@ component mos6526(EVENTS: u1 = 0) {
           half = 0;
           shift = shift << 1;
           bits = bits - 1;
-          if bits == 1 {
+          if bits == 0 {
             // The 8th bit has been sent: the next byte, when one waits, follows at once.
             flags[3] = 1;
             if pending == 1 {
@@ -374,9 +381,9 @@ component mos6526(EVENTS: u1 = 0) {
     } else if cnt_rise == 1 {
       shift = cat(shift[6:0], sp);
       bits = bits + 1;
-      if bits == 7 {
+      if bits == 8 {
         bits = 0;
-        sdr = cat(shift[6:0], sp);
+        sdr = shift;
         flags[3] = 1;
       }
     }
@@ -389,11 +396,17 @@ component mos6526(EVENTS: u1 = 0) {
     flag_last = flag;
 
     // Time of day.
-    if tod == 1 && stopped == 0 {
+    let counts: u1 = stopped == 0 && (tod == 1 || carry == 1);
+    if counts == 1 {
       tod_tick();
     }
     let equal: u1 = clock[0] == alarm[0] && clock[1] == alarm[1] && clock[2] == alarm[2] && clock[3] == alarm[3];
-    if equal == 1 && alarmed == 0 {
+    if EVENTS == 1 {
+      if equal_late[3] == 1 {
+        flags[2] = 1;
+      }
+      equal_late = cat(equal_late[2:0], equal == 1 && (counts == 1 || alarmed == 0));
+    } else if equal == 1 && alarmed == 0 {
       flags[2] = 1;
     }
     alarmed = equal;
@@ -404,7 +417,7 @@ component mos6526(EVENTS: u1 = 0) {
       match rs {
         8 => { latched = 0; }
         10 | 11 => {
-          if rs[0] == !EVENTS {
+          if rs[0] == !EVENTS && !(EVENTS == 1 && crb[7] == 1) {
             shown[0] = clock[0];
             shown[1] = clock[1];
             shown[2] = clock[2];
@@ -459,7 +472,7 @@ component mos6526(EVENTS: u1 = 0) {
             alarm[rs[1:0]] = v;
           } else {
             clock[rs[1:0]] = v;
-            if rs == 11 && EVENTS == 0 || (rs == 9 || rs == 10) && EVENTS == 1 {
+            if rs == 11 && EVENTS == 0 || rs == 10 && EVENTS == 1 {
               stopped = 1;
             }
             if rs == 8 {

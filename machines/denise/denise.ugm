@@ -55,19 +55,32 @@ component denise_8362 {
   reg late_bus: u16;
   reg out_pixels: u48;
 
+  reg count0_added: u16; // what JOYTEST has added to the counters of port 1 and of port 2
+  reg count1_added: u16;
+
   const FIRST_X: u9 = 2; // the pixel two slots after the strobe's
   reg blank: u1;         // the last strobe was one of the vertical blanking interval, which opens the window
   reg strobe: u1;        // the slot before had the strobe
 
   comb {
     mine = rga == 0x05 || rga == 0x06 || rga == 0x07;
-    dout = rga == 0x05 ? count0 : rga == 0x06 ? count1 : cat(1'b1, clxdat);
+    dout = rga == 0x05 ? counters(count0, count0_added) : rga == 0x06 ? counters(count1, count1_added) : cat(1'b1, clxdat);
     picture = out_pixels;
   }
 
   fn bit(v: u8, k: u3) -> u1 { return (v >> k)[0]; }
 
   fn with_bit(v: u8, k: u3, b: u1) -> u8 { return (v & ~(8'd1 << k)) | (zext(b, 8) << k); }
+
+  // A port's two counters: JOYTEST sets the upper 6 bits of each.
+  fn counters(count: u16, added: u16) -> u16 {
+    return cat(count[15:10] + added[15:10], count[9:8], count[7:2] + added[7:2], count[1:0]);
+  }
+
+  // What to add to a port's counters so that they give what JOYTEST has written.
+  fn counters_added(count: u16) -> u16 {
+    return cat(bus[15:10] - count[15:10], 2'b00, bus[7:2] - count[7:2], 2'b00);
+  }
 
   // The planes shown (BPU; 7 shows 6).
   fn planes() -> u3 {
@@ -77,7 +90,7 @@ component denise_8362 {
 
   fn dual() -> u1 { return con0[10]; }
 
-  fn is_ham() -> u1 { return con0[11] == 1 && con0[10] == 0 && con0[15] == 0 && planes() >= 5; }
+  fn is_ham() -> u1 { return con0[11] == 1 && con0[15] == 0 && planes() >= 5; }
 
   // The next pixel's bits of the planes, plane 1 lowest.
   fn plane_bits() -> u6 {
@@ -110,36 +123,34 @@ component denise_8362 {
     return r;
   }
 
-  // The colour's number for a pixel with planes `bits` and sprites `pairs`; 0..31, or 32 + n for half the
-  // brightness of colour n.
-  fn color_number(bits: u6, pairs: u16) -> u6 {
-    var front: u6 = 0;
-    var pf: u6 = 0;
-    // The first pair with a dot is in front of the others.
-    let k: u3 = pairs[3:0] != 0 ? 3'd0 : pairs[7:4] != 0 ? 3'd1 : pairs[11:8] != 0 ? 3'd2 : pairs[15:12] != 0 ? 3'd3 : 3'd4;
-    var hidden: u1 = k == 4;
-    if dual() == 1 {
-      let one: u3 = cat(bits[4], bits[2], bits[0]);
-      let two: u3 = cat(bits[5], bits[3], bits[1]);
-      let two_first: u1 = con2[6];
-      // Only the playfield in front of the other counts for the sprites.
-      if two != 0 && (two_first == 1 || one == 0) {
-        pf = con2[5:3] > 4 ? 6'd0 : cat(3'b001, two);
-        if k >= con2[5:3] { hidden = 1; }
-      } else {
-        pf = con2[2:0] > 4 ? 6'd0 : zext(one, 6);
-        if one != 0 && k >= con2[2:0] { hidden = 1; }
-      }
-    } else {
-      pf = con2[5:3] > 4 && bits[4] == 1 ? 6'd16 : bits;
-      if bits != 0 && k >= con2[5:3] { hidden = 1; }
+  // Whether the second playfield of two shows at a pixel with planes `bits`.
+  fn second_shows(bits: u6) -> u1 {
+    return dual() == 1 && (bits & 0b101010) != 0 && (con2[6] == 1 || (bits & 0b010101) == 0);
+  }
+
+  // The number of the playfields' colour for a pixel with planes `bits`: 0..31, or 32 + n for half the brightness of
+  // colour n.
+  fn playfield_number(bits: u6) -> u6 {
+    if dual() == 0 {
+      return con2[5:3] > 4 && bits[4] == 1 ? 6'd16 : bits;
     }
-    if hidden == 1 {
-      return pf;
+    if second_shows(bits) == 1 {
+      return con2[5:3] > 4 ? 6'd0 : cat(3'b001, bits[5], bits[3], bits[1]);
+    }
+    return con2[2:0] > 4 ? 6'd0 : cat(3'b000, bits[4], bits[2], bits[0]);
+  }
+
+  // The sprites' colour over planes `bits`: bit 4 is 1, or the number is 0 where the playfields show.
+  fn sprite_number(bits: u6, pairs: u16) -> u5 {
+    // The first pair with a dot is in front of the others. Only the playfield that shows counts for the sprites.
+    let k: u3 = pairs[3:0] != 0 ? 3'd0 : pairs[7:4] != 0 ? 3'd1 : pairs[11:8] != 0 ? 3'd2 : pairs[15:12] != 0 ? 3'd3 : 3'd4;
+    let first: u1 = dual() == 1 && second_shows(bits) == 0;
+    if k == 4 || (bits != 0 && k >= (first == 1 ? con2[2:0] : con2[5:3])) {
+      return 0;
     }
     let c: u4 = (pairs >> (zext(k, 5) * 4))[3:0];
     let odd: u3 = cat(k[1:0], 1'b1);
-    return bit(spr_attached, odd) == 1 ? cat(2'b01, c) : cat(2'b01, k[1:0], c[1:0]);
+    return bit(spr_attached, odd) == 1 ? cat(1'b1, c) : cat(1'b1, k[1:0], c[1:0]);
   }
 
   fn half(c: u12) -> u12 { return cat(1'b0, c[11:9], 1'b0, c[7:5], 1'b0, c[3:1]); }
@@ -176,19 +187,22 @@ component denise_8362 {
       }
       var c: u12 = colors[0];
       if open == 1 {
-        let n: u6 = color_number(bits, pairs);
-        c = rgb(n);
+        let n: u6 = playfield_number(bits);
         if is_ham() == 1 {
           if i == 0 {
             match bits[5:4] {
-              0 => { ham = colors[bits[3:0]]; }
-              1 => { ham[3:0] = bits[3:0]; }
-              2 => { ham[11:8] = bits[3:0]; }
-              _ => { ham[7:4] = bits[3:0]; }
+              0 => { ham = colors[n[3:0]]; }
+              1 => { ham[3:0] = n[3:0]; }
+              2 => { ham[11:8] = n[3:0]; }
+              _ => { ham[7:4] = n[3:0]; }
             }
           }
-          if n == bits { c = ham; }
+          c = ham;
+        } else {
+          c = rgb(n);
         }
+        let sprite: u5 = sprite_number(bits, pairs);
+        if sprite != 0 { c = colors[sprite]; }
       } else {
         ham = colors[0];
       }
@@ -303,5 +317,9 @@ component denise_8362 {
     late_bus = bus;
     if access == 1 && wr == 1 { write(); }
     if access == 1 && wr == 0 && rga == 0x07 { clxdat = 0; }
+    if access == 1 && wr == 1 && rga == 0x1B {
+      count0_added = counters_added(count0);
+      count1_added = counters_added(count1);
+    }
   }
 }

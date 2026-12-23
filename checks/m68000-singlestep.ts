@@ -5,7 +5,8 @@
 // gives the registers, the prefetch queue and memory before one instruction, the bus transactions and idle
 // clocks of the instruction, its length in clocks, and the state after it. Every one of them is compared: each
 // transaction's kind, length, function code, address, size and value, the idle clocks between them, the length,
-// every register, the status register, the prefetch queue, and every memory byte the case lists. The unit of the
+// every register, the status register, the prefetch queue, and every memory byte the case lists. Two cases of ASL.b and
+// the order of CHK's bus cycles are corrected (CORRECTIONS and chkIdleFirst below, with the reasons). The unit of the
 // result is the operation (one corpus file): it passes when all of its cases pass.
 
 import { elaborate } from '../src/elaborate.ts';
@@ -204,14 +205,34 @@ export const CORRECTIONS: Correction[] = [
   },
 ];
 
-// The cases of one operation with CORRECTIONS applied. Throws when a correction names no case, so that a correction
-// cannot silently stop applying.
+// The bus cycles of a CHK after the read of its operand, as an Amiga 500 runs them. The corpus gives first a read of the
+// word that follows the instruction's last word, then 6 idle clocks, or, when the instruction traps, 4 or 6 and the
+// exception's three writes. Photographs of a real Amiga 500 that runs vAmigaTS (https://github.com/dirkwhoffmann/vAmigaTS)
+// show the idle clocks first, then the read, or, when the instruction traps, no read, and its 4 clocks idle too:
+// CPU/IPL/CHK/CHK1 (CHK1_A500_ECS.JPG) by when an interrupt still comes before the next instruction, and
+// CPU/Timing/CHK/CHK3 (CHK3_A500_ECS.JPG) by when the exception's handler starts while the picture takes bus cycles.
+// The length and the final state are the same in both orders. An address error of the operand's read writes seven words
+// and is as published.
+export function chkIdleFirst(list: Transaction[]): Transaction[] {
+  const k = merged(list);
+  const writes = k.filter((t) => t[0] === 'w').length;
+  if (writes === 7) return k;
+  const at = (writes === 0 ? k.length : k.findIndex((t) => t[0] === 'w')) - 2;
+  const read = k[at];
+  const idle = k[at + 1];
+  if (!read || read[0] !== 'r' || idle[0] !== 'n') throw new Error('a CHK of the corpus is not as the correction expects');
+  return merged([...k.slice(0, at), ...(writes === 0 ? [idle, read] : [['n', idle[1] + read[1]] as Transaction]), ...k.slice(at + 2)]);
+}
+
+// The cases of one operation with the corrections above applied. Throws when a correction names no case, so that a
+// correction cannot silently stop applying.
 export function corrected(op: string, cases: CorpusCase[]): CorpusCase[] {
   for (const fix of CORRECTIONS.filter((f) => f.operation === op)) {
     const c = cases.find((k) => k.name === fix.name);
     if (!c) throw new Error(`correction for ${fix.name}: no such case in ${op}`);
     Object.assign(c.final, fix.final);
   }
+  if (op === 'CHK') for (const c of cases) c.transactions = chkIdleFirst(c.transactions);
   return cases;
 }
 

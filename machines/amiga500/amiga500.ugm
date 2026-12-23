@@ -129,6 +129,10 @@ component amiga_board(NTSC: u1 = 0) {
   // ----- the CIAs' pulses, held until their tick -----
   reg vsync: u1;
   reg hsync: u1;
+  const HSYNC: u9 = 81;      // the slot of a line in which CIA B counts it
+  const VSYNC_LINE: u9 = 5;  // the line and the slot in which CIA A counts the field
+  const VSYNC: u9 = 186;
+  const POT_LINE: u9 = 9;    // the slot of a line in which Paula's paddle counters count it
   reg index: u1;
 
   // ----- the picture -----
@@ -217,7 +221,7 @@ component amiga_board(NTSC: u1 = 0) {
     paula.disk_on = agnus.disk_on;
     paula.audio_slot = agnus.owner == agnus_8371.AUDIO ? 4'd1 << zext(rga[4:3] - 2, 3) : 4'd0;
     paula.disk_slot = agnus.owner == agnus_8371.DISK;
-    paula.line = agnus.line;
+    paula.line = agnus.hpos == POT_LINE;
     paula.int_blit = agnus.int_blit;
     paula.int_blank = agnus.int_blank;
     paula.int2 = cia_a.irq;
@@ -226,6 +230,7 @@ component amiga_board(NTSC: u1 = 0) {
     paula.disk_clock = df0.bit_clock;
     paula.disk_bit = df0.bit_out;
     paula.pot_low = cat(stick2[5], 1'b0, mouse_buttons[1] | stick1[5], mouse_buttons[2]);
+    paula.pot_high = 0;
 
     // ----- the processor's inputs -----
     let at_rom: u19 = rom_size <= 262144 ? cat(1'b0, a[17:0]) : a[18:0];
@@ -332,8 +337,8 @@ component amiga_board(NTSC: u1 = 0) {
       if agnus.ram_wr == 1 {
         chip[agnus.address] = to_chip;
       }
-      if agnus.line == 1 { hsync = 1; }
-      if agnus.field == 1 { vsync = 1; }
+      if agnus.hpos == HSYNC { hsync = 1; }
+      if agnus.vpos == VSYNC_LINE && agnus.hpos == VSYNC { vsync = 1; }
       if df0.index == 1 { index = 1; }
 
       let h: u9 = agnus.hpos;
@@ -391,7 +396,7 @@ component amiga_drive {
   out protect_n: u1;
   out change_n: u1;
   out index: u1;      // the disk's index passes in this tick
-  out bit_clock: u1;
+  out bit_clock: u1;  // a bit's time ends in this tick; without a turning disk Paula reads bits that are 0
   out bit_out: u1;
 
   mem adf: u8[901120];
@@ -430,10 +435,10 @@ component amiga_drive {
     let here: u1 = select_n == 0;
     ready_n = !(here == 1 && motor == 1 && disk == 1 && speed == SPIN_UP);
     track0_n = !(here == 1 && cylinder == 0);
-    protect_n = 1;
+    protect_n = !(here == 1 && disk == 0);
     change_n = !(here == 1 && changed == 1);
-    bit_clock = here == 1 && motor == 1 && disk == 1 && bit_wait == 6;
-    bit_out = word[15];
+    bit_clock = bit_wait == 6;
+    bit_out = here == 1 && motor == 1 && disk == 1 && word[15] == 1;
     index = here == 1 && motor == 1 && disk == 1 && bit_wait == 6 && bit == 15 && next_place == 0;
   }
 
@@ -530,10 +535,7 @@ component amiga_drive {
         if summed[0] == 0 { sum = sum ^ halves; } else { sum_low = sum_low ^ halves; }
         summed = summed + 1;
       }
-      if bit_wait != 6 {
-        bit_wait = bit_wait + 1;
-      } else {
-        bit_wait = 0;
+      if bit_wait == 6 {
         if writing == 1 && select_n == 0 { write_bit(); }
         bit = bit + 1;
         if bit != 0 {
@@ -561,6 +563,7 @@ component amiga_drive {
         }
       }
     }
+    bit_wait = bit_wait == 6 ? 3'd0 : bit_wait + 1;
   }
 }
 

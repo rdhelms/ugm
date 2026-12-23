@@ -34,7 +34,7 @@ component agnus_8371(NTSC: u1 = 0) {
   out audio_on: u4;     // the audio channels' DMA runs
   out disk_on: u1;
   out int_blit: u1;     // 1: the blitter has finished
-  out int_blank: u1;    // 1: the vertical blanking interval starts
+  out int_blank: u1;    // the field's last slot: the vertical blanking interrupt
 
   // ----- the slots' owners -----
   const NONE: u4 = 0;
@@ -119,7 +119,6 @@ component agnus_8371(NTSC: u1 = 0) {
   reg cop_danger: u1;
   reg cop_compare: u1;      // a skip compares the beam's position while the next instruction's first word is fetched
   reg cop_skip: u1;         // the next move is skipped
-  reg quirk_odd: u1; // QUIRK
   reg cop_second: u1;       // the jump goes to COP2LC
 
   // ----- the blitter -----
@@ -211,7 +210,7 @@ component agnus_8371(NTSC: u1 = 0) {
 
   comb {
     even = h[0] == 0;
-    copper_slot = (even == !quirk_odd && h != 0xE0) || h == 0xE1;
+    copper_slot = (even == 1 && h != 0xE0) || h == 0xE1;
     hpos = h;
     vpos = v;
     line = h == 0;
@@ -221,12 +220,12 @@ component agnus_8371(NTSC: u1 = 0) {
     audio_on = dma[9] == 1 ? dma[3:0] : 4'd0;
     disk_on = dma[9] & dma[4];
     int_blit = blit_done;
-    int_blank = h == 1 && v == 0;
+    int_blank = h == LAST + zext(lol & NTSC, 9) && v == LINES - 1 - zext(!lof, 9);
 
     let refresh: u1 = h == LAST || h == 1 || h == 3 || h == 5;
     let disk: u1 = (h == 7 || h == 9 || h == 11) && disk_wants == 1 && dma[9] == 1 && dma[4] == 1;
     channel = (h - 13)[2:1];
-    let audio: u1 = h >= 13 && h <= 19 && even == 0 && dma[9] == 1 && ((zext(dma, 16) & zext(audio_wants, 16)) >> channel)[0] == 1;
+    let audio: u1 = h >= 13 && h <= 19 && even == 0 && dma[9] == 1 && (audio_wants >> channel)[0] == 1;
     let unit: u3 = fetching == 0 ? 3'd0 : con0[15] == 1 ? HIGH_UNIT[cycle[1:0]] : LOW_UNIT[cycle];
     plane = unit != 0 && unit <= planes(con0) && planes_on[3] == 1 ? unit : 3'd0;
     sprite = (h - 21)[4:2];
@@ -549,16 +548,14 @@ component agnus_8371(NTSC: u1 = 0) {
   // ----- the slots -----
 
   proc copper_tick() {
-    if h == 0xE1 { quirk_odd = 0; }
     if dma[9] == 0 || dma[7] == 0 {
-      if dma_next[9] == 1 && dma_next[7] == 1 { quirk_odd = even; }
       if cop_state == C_FIELD && dma_next[9] == 1 && dma_next[7] == 1 {
         coppc = cop1lc;
         cop_state = C_FIRST;
       }
       return;
     }
-    if free == 0 || copper_slot == 0 {
+    if free == 0 || (cop_state == C_LEAVE ? even : copper_slot) == 0 {
       return;
     }
     match cop_state {
@@ -681,6 +678,8 @@ component agnus_8371(NTSC: u1 = 0) {
   }
 
   proc late_write() {
+    if late_rga[7:0] == 0x84 { bpl1mod = late_bus[15:0]; }
+    if late_rga[7:0] == 0x85 { bpl2mod = late_bus[15:0]; }
     if late_rga[31:24] == 0x49 { ddfstrt = late_bus[55:48]; }
     if late_rga[31:24] == 0x4A { ddfstop = late_bus[55:48]; }
     if late_rga[31:24] == 0x47 { diwstrt = late_bus[63:56]; }
@@ -727,8 +726,6 @@ component agnus_8371(NTSC: u1 = 0) {
       0x50 | 0x58 | 0x60 | 0x68 => { audlc[(rga[5:3] - 2)[1:0]][17:15] = bus[2:0]; }
       0x51 | 0x59 | 0x61 | 0x69 => { audlc[(rga[5:3] - 2)[1:0]][14:0] = bus[15:1]; }
       0x80 => { con0_last = bus; }
-      0x84 => { bpl1mod = bus; }
-      0x85 => { bpl2mod = bus; }
       _ => { }
     }
   }
