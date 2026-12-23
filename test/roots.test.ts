@@ -2,11 +2,12 @@
 // power-on state on every fast tier exactly as on the reference interpreter: the compiled tier in lockstep with the
 // reference interpreter, and the closure and WebAssembly tiers in lockstep with the compiled tier (equality, so each
 // then agrees with the reference interpreter too). It is the quick check of each description and each tier: a
-// description that no longer elaborates, or a tier that compiles or runs one wrongly, fails here in seconds.
+// description that no longer elaborates, or a tier that compiles or runs one wrongly, fails here in seconds. The roots
+// run with each value that a setup (setups.json) lets a person choose for a parameter, too.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { elaborate } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
@@ -15,8 +16,17 @@ import { wasm, wasmSupport } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import { machineSources, root, sources } from './load.ts';
 import { roots } from '../web/roots.ts';
+import { parseSetups, rootWith } from '../web/setup.ts';
 
 const TICKS = 2000;
+
+// The roots of a machine's setups with each value offered for a parameter, the others at their first choice.
+function setupRoots(dir: string): string[] {
+  const file = join(root, 'machines', dir, 'setups.json');
+  if (!existsSync(file)) return [];
+  const { setups } = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, () => new Uint8Array(1));
+  return setups.flatMap((s) => s.roots.flatMap((r) => Object.entries(s.parameters).flatMap(([name, p]) => p.choices.map(([, value]) => rootWith(s, r, { [name]: value })))));
+}
 
 const dirs = readdirSync(join(root, 'machines')).filter((d) => statSync(join(root, 'machines', d)).isDirectory()).sort();
 for (const dir of dirs) {
@@ -26,7 +36,7 @@ for (const dir of dirs) {
     const srcs = machineSources(dir);
     const names = roots(srcs, own);
     assert.ok(names.length > 0, `machines/${dir} has no root`);
-    for (const name of names) {
+    for (const name of new Set([...names, ...setupRoots(dir)])) {
       const d = elaborate(srcs, name);
       const v = lockstep(d, compiled, [], TICKS, { every: TICKS });
       if (v) assert.fail(`${name}, compiled tier: ${describe(v)}`);
