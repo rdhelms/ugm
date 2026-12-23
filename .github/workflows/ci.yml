@@ -171,7 +171,8 @@ jobs:
           overwrite: true
           retention-days: 1
 
-  # The gate's other tests, on each push and each pull request from a fork: part i of n of them in each job (UGM_PART=gate:i/n).
+  # The gate's other tests, on each push and each pull request from a fork: part i of n of them in each job
+  # (UGM_PART=gate:i/n).
   gate:
     needs: checked
     if: needs.checked.outputs.run == '' && (github.event_name == 'push' || github.event_name == 'pull_request')
@@ -454,16 +455,17 @@ jobs:
           wranglerVersion: 4.20.0
           command: pages deploy dist --project-name=ugm --branch=${{ github.ref_name }} --commit-hash=${{ github.sha }}
 
-  # The rooms service (rooms/), which the page reaches only to play together: on every push and each pull request from a fork it is bundled
-  # as Cloudflare deploys it (a dry run, which needs no secret); on a push to main that passed the quick job, it is
-  # deployed to https://ugm-rooms.daventry.io with the CLOUDFLARE_WORKERS_TOKEN secret, a token that may create and
-  # deploy Workers and set their custom domains on daventry.io. Without that secret it is not deployed.
+  # The rooms service (rooms/), which the page reaches only to play together: on every push and each pull request from a
+  # fork it is bundled as Cloudflare deploys it (a dry run, which needs no secret); on a push to main that passed the
+  # quick job, it is deployed to https://ugm-rooms.daventry.io with the CLOUDFLARE_WORKERS_TOKEN secret, a token that may
+  # create and deploy Workers and set their custom domains on daventry.io. Without that secret it is not deployed. Only
+  # main's runs, which deploy it, replace each other.
   rooms:
     needs: [checked, quick]
     if: ${{ !cancelled() && (needs.quick.result == 'success' || (needs.quick.result == 'skipped' && needs.checked.outputs.run != '')) }}
     runs-on: ubuntu-latest
     concurrency:
-      group: rooms-${{ github.ref }}
+      group: rooms-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
       cancel-in-progress: true
     env:
       HAS_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_TOKEN != '' }}
