@@ -17,13 +17,14 @@ import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { Session } from '../src/host.ts';
 import { wasm } from '../src/wasm.ts';
+import { assembleGsu } from './asmgsu.ts';
 import { assemble65816, cartridgeImage, romOffset, type Layout } from './asm65816.ts';
 import { BRR, DIRECTORY, program as spcProgram, registers as spcRegisters } from './snes-sound-snes-spc.ts';
 
 export const ARES_REVISION = '99a40a48677075c4b6b120ef69c656fe48fbed98';
 export const FILES = [
   'machines/snes/snes.ugm', 'machines/snes/sound.ugm', 'machines/snes-ppu/snes-ppu.ugm', 'machines/wdc65816/wdc65816.ugm',
-  'machines/spc700/spc700.ugm', 'machines/sdsp/sdsp.ugm',
+  'machines/spc700/spc700.ugm', 'machines/sdsp/sdsp.ugm', 'machines/gsu/gsu.ugm',
 ];
 
 // A pseudo-random sequence (a 32-bit xorshift), so that the cartridges' tables need no listing here.
@@ -84,7 +85,7 @@ const words = (w: number[]): number[] => w.flatMap((v) => [v & 0xff, (v >> 8) & 
 // A cartridge's description: registers (address, value) written in order during forced blank after every register is
 // set, uploads to VRAM (word address, words), CGRAM (colours from 0) and OAM (bytes from 0), HDMA channels, code of
 // its own (run after the uploads and the writes; it may end in a loop of its own), its layout (LoROM by default), and
-// its RAM's length in bytes (2 KiB times a power of two; none by default).
+// its RAM's length in bytes (2 KiB times a power of two; none by default) and its processor.
 export type Cartridge = {
   regs: [number, number][];
   vram?: [number, number[]][];
@@ -95,7 +96,11 @@ export type Cartridge = {
   data?: Block[];
   layout?: Layout;
   ram?: number;
+  chip?: Chip;
 };
+
+// The cartridge's processor: the header's type byte, and whether the header leaves out the RAM's size.
+type Chip = { type: number; unsized?: boolean };
 
 // The registers that every cartridge writes first, in forced blank: INIDISP, then every other PPU register 0 (the
 // scroll and mode 7 registers twice), VMAIN 0x80, and the 5A22's NMITIMEN to MEMSEL 0, WRIO 0xFF.
@@ -128,7 +133,7 @@ function header(c: Cartridge, image: Uint8Array): void {
   const log2 = (n: number) => Math.ceil(Math.log2(n / 1024));
   image.fill(0, at, at + 0x30);
   image.set(Array.from('UGM'.padEnd(21), (ch) => ch.charCodeAt(0)), at + 0x10);
-  image.set([{ lorom: 0x20, hirom: 0x21, exlorom: 0x20, exhirom: 0x25 }[c.layout ?? 'lorom'], c.ram ? 2 : 0, log2(image.length), c.ram ? log2(c.ram) : 0], at + 0x25);
+  image.set([{ lorom: 0x20, hirom: 0x21, exlorom: 0x20, exhirom: 0x25 }[c.layout ?? 'lorom'], c.chip?.type ?? (c.ram ? 2 : 0), log2(image.length), c.ram && !c.chip?.unsized ? log2(c.ram) : 0], at + 0x25);
   image.set([0xff, 0xff], at + 0x2c);
   const sum = image.reduce((n, b) => (n + b) & 0xffff, 0);
   image.set([~sum & 0xff, (~sum >> 8) & 0xff, sum & 0xff, sum >> 8], at + 0x2c);
@@ -438,6 +443,315 @@ function ramCartridge(layout: Layout, ram: number, data: Block[], writes: number
 
 // A bank's bytes, for telling the banks of a cartridge's ROM apart.
 const bankBytes = (at: number, length: number): Block => ({ at, bytes: Array.from({ length }, (_, i) => (i * 13 + (at >> 16) * 71 + (i >> 9)) & 0xff) });
+
+// A block of code that runs in the work RAM at 00:`at`, from the cartridge's bank `bank`, and the code that sends it
+// there and jumps to it.
+function inWram(at: number, bank: number, source: string): { data: Block; code: string } {
+  const a = assemble65816(`  .org $${at.toString(16).padStart(6, '0')}\n  .a8\n  .i16\n${source}`);
+  const bytes = new Array(Math.max(...a.bytes.keys()) + 1 - at).fill(0);
+  for (const [k, b] of a.bytes) bytes[k - at] = b;
+  const from = (bank << 16) | 0x8000;
+  return {
+    data: { at: from, bytes },
+    code: [`  ldx #$${at.toString(16)}`, '  stx $2181', '  stz $2183', ...dma(0, 0x80, from, bytes.length), `  jmp $${at.toString(16)}`].join('\n'),
+  };
+}
+
+// The Super FX's instructions: programs of a few bytes (bank 01), each run from registers of its own (banks 02 and on:
+// 64 bytes for each program, R0 to R15, then PBR, SCBR, SCMR, CFGR and CLSR). Every opcode runs after each of no
+// prefix, ALT1, ALT2 and ALT3, with FROM and TO naming other registers; MOVE and MOVES run with WITH. After each program
+// the main processor records R0 to R15, SFR, ROMBR, RAMBR, CBR and how often it saw the chip running, from 7F:0000.
+function gsuInstructions(): Cartridge {
+  const next = sequence(501);
+  const programs: number[] = [];
+  const registers: number[] = [];
+  let count = 0;
+  const add = (bytes: number[], fixed: Record<number, (at: number) => number> = {}) => {
+    if (bytes.length > 16) throw new Error('a program of more than 16 bytes');
+    const at = 0x8000 + 16 * count++;
+    programs.push(...bytes, ...new Array(16 - bytes.length).fill(0x01));
+    const r = Array.from({ length: 16 }, () => next() & 0xffff);
+    for (const [k, v] of Object.entries(fixed)) r[Number(k)] = v(at);
+    r[15] = at;
+    registers.push(...words(r), 1, next() & 0x3f, 0x18 | (next() & 0x27), next() & 0xa0, next() & 1, ...new Array(27).fill(0));
+  };
+  const more = [0xd3, 0xd4, 0xd5, 0x00, 0x01]; // INC R3, INC R4, INC R5, STOP, NOP
+  for (const alt of [[], [0x3d], [0x3e], [0x3f]]) {
+    for (let op = 1; op < 256; op++) {
+      const n = op & 15;
+      const from = 0xb0 | (next() & 15);
+      const to = 0x10 | (next() % 15);
+      const start = [from, to, ...alt, op];
+      const high = op >> 4;
+      if (op >= 0x98 && op < 0x9e) {
+        // JMP and LJMP, to the second of the INCs.
+        const target = (at: number) => at + alt.length + 4;
+        const far = alt[0] === 0x3d || alt[0] === 0x3f;
+        add([0xb0, 0x10, ...alt, op, ...more], far ? { 0: target, [n]: () => 1 } : { [n]: target });
+      } else if (op === 0x3c) {
+        add([...start, ...more], { 12: (at) => (at & 16 ? 1 : 0x8001), 13: (at) => at + start.length + 1 });
+      } else if (op >= 0x05 && op < 0x10) add([...start, 0x02, ...more]);
+      else if ((high === 0xa || high === 0xf) && n === 15 && alt[0] !== 0x3e) {
+        if (high === 0xf && alt.length === 0) add([...start, (0x8000 + 16 * count + 5) & 0xff, (0x8000 + 16 * count) >> 8, ...more]);
+      } else if (high === 0xa) add([...start, next() & 0xff, 0x00, 0x01]);
+      else if (high === 0xf) add([...start, next() & 0xff, next() & 0xff, 0x00, 0x01]);
+      else add([...start, 0x00, 0x01]);
+    }
+  }
+  for (let n = 0; n < 15; n++) {
+    add([0x20 | n, 0x10 | ((n * 7 + 3) % 15), 0x00, 0x01]);
+    add([0x20 | n, 0xb0 | ((n * 11 + 5) & 15), 0x00, 0x01]);
+  }
+  add([0x23, 0x1f, ...more], { 3: (at) => at + 3 });
+  const code = inWram(0x400, 0x0f, `
+    ldx #$8000
+    stx $10
+    lda #$02
+    sta $12
+    ldx #$0000
+    stx $16
+    ldx #$${count.toString(16)}
+    stx $18
+  next:
+    ldy #$0020
+    lda [$10],y
+    sta $3034
+    iny
+    lda [$10],y
+    sta $3038
+    iny
+    lda [$10],y
+    sta $303a
+    iny
+    lda [$10],y
+    sta $3037
+    iny
+    lda [$10],y
+    sta $3039
+    ldy #$0000
+  put:
+    lda [$10],y
+    tyx
+    sta $3000,x
+    iny
+    cpy #$0020
+    bne put
+    ldx #$0000
+  wait:
+    inx
+    lda $3030
+    and #$20
+    bne wait
+    stx $14
+    ldx $16
+    ldy #$0000
+  get:
+    lda $3000,y
+    sta $7f0000,x
+    inx
+    iny
+    cpy #$0020
+    bne get
+    ${[0x3030, 0x3031, 0x3036, 0x303c, 0x303e, 0x303f, 0x14, 0x15].map((r) => `lda $${r.toString(16)}\n    sta $7f0000,x\n    inx`).join('\n    ')}
+    stx $16
+    rep #$20
+    .a16
+    lda $10
+    clc
+    adc #$0040
+    bne same
+    lda #$8000
+    inc $12
+  same:
+    sta $10
+    dec $18
+    sep #$20
+    .a8
+    beq done
+    jmp next
+  done:
+    bra done`);
+  const data: Block[] = [code.data, { at: 0x018000, bytes: programs }];
+  for (let k = 0; k * 0x8000 < registers.length; k++) data.push({ at: ((2 + k) << 16) | 0x8000, bytes: registers.slice(k * 0x8000, (k + 1) * 0x8000) });
+  return { ram: 0x10000, chip: { type: 0x15 }, regs: [[0x2100, 0x80]], data, code: code.code };
+}
+
+// Pictures that the Super FX draws: 256 x `height` pixels of 16 colours plotted into tiles in its RAM (a product of the
+// coordinates, dithered in the lower half; then a column plotted over it alone, which reads the tiles back, from bytes
+// of the ROM by GETC with COLOR's high-nibble mode), then its sum of the diagonal's pixels by RPIX, stored with SM. It
+// draws one from the cache at 21 MHz, stops with an interrupt, and the processor, which waited for it in WAI, moves the
+// tiles to VRAM by DMA; then it draws one again at 10.7 MHz, while the processor takes the ROM and the RAM from it now
+// and then and records what it reads of them itself (the vectors, the bus's last value) from 7E:3000.
+function gsuPicture(height: 128 | 160 | 192): Cartridge {
+  const scmr = { 128: 0x01, 160: 0x05, 192: 0x21 }[height];
+  const program = assembleGsu(`
+    ibt r0, #1
+    cmode
+    ibt r2, #0
+    iwt r5, #${height}
+    iwt r6, #${height / 2}
+    ibt r7, #0
+    cache
+  row:
+    from r2
+    cmp r6
+    bne same
+    nop
+    ibt r0, #3
+    cmode
+  same:
+    ibt r1, #0
+    iwt r12, #256
+    iwt r13, #pixel
+  pixel:
+    from r1
+    umult r2
+    hib
+    to r3
+    from r1
+    lsr
+    add r3
+    color
+    loop
+    plot
+    inc r2
+    from r2
+    cmp r5
+    bne row
+    nop
+    ibt r0, #5
+    cmode
+    ibt r0, #2
+    romb
+    iwt r14, #$8123
+    ibt r2, #0
+    move r12, r5
+    move r13, r15
+    getc
+    inc r14
+    ibt r1, #100
+    plot
+    loop
+    inc r2
+    ibt r1, #0
+    ibt r2, #0
+    ibt r4, #0
+    iwt r12, #128
+    move r13, r15
+    rpix
+    with r4
+    add r0
+    inc r1
+    loop
+    inc r2
+    iwt r8, #$7f00
+    from r4
+    stw (r8)
+    getb
+    inc r8
+    inc r8
+    stb (r8)
+    sm ($7f04), r4
+    stop
+    nop`, 0x8000);
+  const code = inWram(0x400, 0x04, `
+    lda #$5c
+    sta $010c
+    ldx #irq
+    stx $010d
+    stz $010f
+    lda #$20
+    sta $3037
+    lda #$05
+    sta $3034
+    lda #$01
+    sta $3039
+    stz $3038
+    lda #$${(0x18 | scmr).toString(16)}
+    sta $303a
+    ldx #$8000
+    stx $301e
+    wai
+    cli
+    nop
+    sei
+    jsr upload
+    lda #$0f
+    sta $2100
+    lda #$80
+    sta $3037
+    stz $3039
+    ldx #$8000
+    stx $301e
+    ldx #$0000
+  again:
+    lda $00ffee
+    sta $7e3000,x
+    inx
+    lda $00fffa
+    sta $7e3000,x
+    inx
+    lda $700000
+    sta $7e3000,x
+    inx
+    lda #$${(0x08 | scmr).toString(16)}
+    sta $303a
+    lda $00ffee
+    sta $7e3000,x
+    inx
+    lda #$${(0x10 | scmr).toString(16)}
+    sta $303a
+    lda $708000,x
+    sta $7e3000,x
+    inx
+    lda #$${(0x18 | scmr).toString(16)}
+    sta $303a
+    ldy #$0060
+  pause:
+    dey
+    bne pause
+    lda $3030
+    and #$20
+    bne again
+    stx $20
+  forever:
+    bra forever
+  irq:
+    lda $3031
+    sta $7e2fff
+    lda $3030
+    sta $7e2ffe
+    rti
+  upload:
+    lda #$80
+    sta $2115
+    ldx #$2000
+    stx $2116
+    lda #$01
+    sta $4300
+    lda #$18
+    sta $4301
+    ldx #$0000
+    stx $4302
+    lda #$70
+    sta $4304
+    ldx #$${(height * 128).toString(16)}
+    stx $4305
+    lda #$01
+    sta $420b
+    rts`);
+  // BG1's map: the tiles by columns, with the last tile's row again below the picture.
+  const map = Array.from({ length: 1024 }, (_, i) => (i & 31) * (height / 8) + Math.min(i >> 5, height / 8 - 1));
+  return {
+    ram: 0x8000,
+    chip: { type: 0x13, unsized: true },
+    vram: [[0x0000, map]],
+    cgram: colours(256, 511),
+    regs: [[0x2105, 0x01], [0x2107, 0x00], [0x210b, 0x02], [0x212c, 0x01], [0x2100, 0x80]],
+    data: [code.data, { at: 0x058000, bytes: program }, bankBytes(0x028000, 0x8000)],
+    code: `${code.code}\nnmi:\n  rti\nirq:\n  jml $00010c`,
+  };
+}
 
 // Raster effects: an H IRQ on every line (HTIME 0x60) whose handler latches the counters, reads OPVCT three times
 // (low byte, high bit, low byte) and writes the last (the line) to the fixed colour, to BG1's horizontal scroll and,
@@ -783,6 +1097,16 @@ export const RUNS: Run[] = [
       [0x702000, 0x7d7fff, 0xff2123, 0x708010, 0x818123, 0xff8123, 0x018123, 0x02fffe, 0x7d8123, 0x538001, 0x410123, 0xc10123]),
   },
   {
+    name: 'the Super FX: every instruction after each prefix, from registers of its own, at both clock and both multiplier speeds',
+    frames: 100, lines: 224, buttons: 0,
+    cartridge: gsuInstructions,
+  },
+  ...([128, 160, 192] as const).map((height): Run => ({
+    name: `the Super FX drawing 256 x ${height} pixels: its cache, PLOT with its options, RPIX, GETB and GETC, its interrupt, and its buses taken by the main processor`,
+    frames: 30, lines: 224, buttons: 0,
+    cartridge: () => gsuPicture(height),
+  })),
+  {
     name: 'raster effects: an H IRQ on every line writing the fixed colour, BG1\'s scroll and the brightness mid-line',
     frames: 4, lines: 224, buttons: 0,
     cartridge: raster,
@@ -821,6 +1145,10 @@ export const ARES_SAW: string[] = [
   '63f955d43268902e0392b3b258d411cba2467b32ec4735d12cb0659dc7fb1117',
   'd16816c1975c3c7388ca9e0a48cadd2cb4daea9e175e62115b394d791e0233b7',
   '843290f75b21154d98441fd04dcbfb8e3a48550d17b03ebc2b3a650abe975893',
+  '6c321d7fed2d592cf08523d5d4ac82218f927b414859faff3c9a1efa3019cc51',
+  '3eefb2b6f6445ee6a2ba949444ba094e4c659e0cd9d2044166bdd54b51427045',
+  '82f61205250185d37f75825ec689b87128e5631ada3844d413c3485b12385e38',
+  '31b5a812026c9d94325da62857c1d1a6b30e52c186c127181873aa5c9f80af13',
   '82f9b753a0d8e20f5e83635a191db49a63c33b2f6833fe7256e73de4ab49c9c2',
   'edf4944ead4f0917f97b5c1e797ce487d0f8170a40680380c983fe7a6ebadd78',
 ];

@@ -1,0 +1,705 @@
+// The Super FX (GSU, the graphics support unit that Argonaut designed for Nintendo), on a Super Nintendo's cartridge: a
+// processor of 16 registers with a cache of 512 bytes for its program, a multiplier, and plotting of single pixels
+// into the PPU's tiles in the cartridge's RAM.
+//
+// Derived from ares's GSU (ares/component/processor/gsu and ares/sfc/coprocessor/superfx, ISC, revision
+// 99a40a48677075c4b6b120ef69c656fe48fbed98); see about.json derivedFrom. Evidence: the runs of checks/snes-ares.ts with
+// a Super FX cartridge, compared with ares's.
+//
+// Clock. In each tick `clocks` (0, 1 or 2) cycles of the chip's clock pass, 21.44 MHz. The chip's work takes time in
+// waits of whole cycles: a byte of the program from the cache 1 cycle with CLSR bit 0 (21 MHz) and 2 without, a byte of
+// the ROM or RAM 5 and 6. What follows a wait is done at the end of its last cycle. While it is stopped (GO = 0) the
+// chip looks at GO every 6 cycles.
+//
+// Buses. The chip reads the ROM only while SCMR gives it the ROM (RON), and reads and writes the RAM only while SCMR
+// gives it the RAM (RAN); it waits otherwise, looking every 6 cycles. Its addresses: 00-3F the ROM as LoROM, 40-5F the
+// ROM as HiROM, 70-71 the RAM; elsewhere it reads 0. R14's byte of the ROM is fetched ahead into a buffer, and a byte
+// written to the RAM waits in another; an instruction that needs a buffer waits for it.
+//
+// The console's port. The console asks for an access by setting `ask` (1 read, 2 write) with `ask_addr` and
+// `ask_data`; the chip makes the access before the tick's cycles, puts a read's byte in `answer`, and sets `ask` to 0.
+// Registers by address bits 9..0: 000-01F R0-R15 (a write of 01F starts the chip), 030-031 SFR (a read of 031 ends its
+// interrupt request), 033 BRAMR, 034 PBR, 036 ROMBR, 037 CFGR, 038 SCBR, 039 CLSR, 03A SCMR, 03B VCR, 03C RAMBR,
+// 03E-03F CBR, 100-2FF the cache.
+
+component gsu {
+  // State that the console gives: the ROM (whose first byte is at rom_start), the RAM, their lengths less 1 (a ROM's
+  // rounded up to a power of two), and the port.
+  mem rom: u8[8389120];
+  mem ram: u8[262144];
+  reg rom_start: u10;
+  reg rom_mask: u23;
+  reg ram_mask: u18;
+  reg ask: u2;
+  reg ask_addr: u24;
+  reg ask_data: u8;
+  reg answer: u8;
+
+  in clocks: u2;
+  out irq: u1;              // the interrupt request to the console
+  out has_rom: u1;          // the chip runs and holds the ROM
+  out has_ram: u1;          // the chip runs and holds the RAM
+
+  // What follows the current wait.
+  const START: u5 = 0;       // the next instruction
+  const RUN: u5 = 1;         // the instruction, its successor fetched
+  const LINE: u5 = 2;        // a byte of the cache's line read
+  const CACHED: u5 = 3;      // a byte of the cache read
+  const BUS: u5 = 4;         // the bus free for the program's byte
+  const FETCHED: u5 = 5;     // that byte read
+  const BRANCH: u5 = 6;
+  const BYTE: u5 = 7;        // an instruction's one byte of operand read
+  const WORD_LOW: u5 = 8;
+  const WORD: u5 = 9;
+  const LOAD: u5 = 10;
+  const STORE: u5 = 11;
+  const STORE_HIGH: u5 = 12;
+  const BUFFER: u5 = 13;     // the ROM's or the RAM's buffer free
+  const DONE: u5 = 14;
+  const FLUSH_READ: u5 = 15;
+  const FLUSH_WRITE: u5 = 16;
+  const PLOT_NEXT: u5 = 17;
+  const PLOT_PIXEL: u5 = 18;
+  const PLOT_FULL: u5 = 19;
+  const PLOT_END: u5 = 20;
+  const RPIX_FLUSH: u5 = 21;
+  const RPIX: u5 = 22;
+  const RPIX_READ: u5 = 23;
+
+  // The registers.
+  mem r: u16[16];
+  reg r14_set: u1;          // R14 written: the ROM's buffer is to be filled
+  reg r15_set: u1;          // R15 written: the program goes on from it
+  reg z: u1;                // SFR
+  reg cy: u1;
+  reg s: u1;
+  reg ov: u1;
+  reg go: u1;
+  reg rom_busy: u1;
+  reg alt1: u1;
+  reg alt2: u1;
+  reg sfr_il: u1;
+  reg sfr_ih: u1;
+  reg with: u1;
+  reg sfr_irq: u1;
+  reg asks_irq: u1;
+  reg pbr: u7;
+  reg rombr: u7;
+  reg rambr: u1;
+  reg cbr: u16;
+  reg scbr: u8;
+  reg height: u2;           // SCMR
+  reg ron: u1;
+  reg ran: u1;
+  reg depth: u2;
+  reg colr: u8;
+  reg por: u5;              // 4 object mode, 3 freeze the high nibble, 2 the high nibble, 1 dither, 0 plot colour 0
+  reg bramr: u1;
+  reg irq_masked: u1;       // CFGR bit 7
+  reg fast_multiply: u1;    // CFGR bit 5
+  reg fast: u1;             // CLSR
+  reg sreg: u4;             // the source and destination registers that prefixes choose
+  reg dreg: u4;
+
+  // The sequence.
+  reg stage: u5;
+  reg left: u4 = 6;         // cycles left of the wait
+  reg pipeline: u8 = 1;     // the program's next byte
+  reg opcode: u8;
+  reg operand: u16;
+  reg then: u5;             // what follows the program's byte
+  reg fetch_addr: u16;
+  reg line_addr: u24;
+  reg line_n: u4;
+  mem cache: u8[512];
+  mem cache_valid: u1[32];
+
+  // The buffers.
+  reg rom_left: u4;         // cycles until the ROM's buffer is filled, or 0
+  reg rom_data: u8;
+  reg ram_left: u4;         // cycles until the RAM's buffer is written, or 0
+  reg ram_addr: u17;        // where it goes
+  reg ram_data: u8;
+  reg due: u1;              // the buffer just counted has had its last cycle
+  reg held: u2;             // which buffer waits for its bus: 0 none, 1 the ROM's, 2 the RAM's
+  reg also: u1;             // and the other buffer, within that wait
+  reg after: u4;            // the cycles of the wait that follows
+  reg last_ram: u16;        // the address of the last word of RAM, for SBK
+  reg store_word: u16;
+  reg store_byte: u1;
+
+  // The pixel caches: two rows of 8 pixels, `cur` the one being plotted.
+  reg cur: u1;
+  mem px: u8[16];
+  mem px_offset: u16[2];
+  mem px_set: u8[2];        // which pixels are plotted
+  reg fresh: u1;            // no pixel plotted since power-on
+  reg flush_of: u1;
+  reg flush_then: u5;
+  reg plane: u3;
+  reg plane_addr: u24;
+  reg plane_data: u8;
+
+  comb {
+    irq = asks_irq;
+    has_rom = go & ron;
+    has_ram = go & ran;
+  }
+
+  fn rate() -> u4 { return fast == 1 ? 4'd5 : 4'd6; }
+
+  // Whether the chip must wait for the bus at address a.
+  fn closed(a: u24) -> u1 {
+    if a[23:22] == 0 || a[23:21] == 2 { return ~ron; }
+    if a[23:17] == 0x38 { return ~ran; }
+    return 0;
+  }
+  fn read(a: u24) -> u8 {
+    if a[23:22] == 0 { return rom[zext(cat(1'd0, a[21:16], a[14:0]) & rom_mask[21:0], 24) + zext(rom_start, 24)]; }
+    if a[23:21] == 2 { return rom[zext(zext(a[20:0], 23) & rom_mask, 24) + zext(rom_start, 24)]; }
+    if a[23:17] == 0x38 { return ram[zext(a[16:0], 18) & ram_mask]; }
+    return 0;
+  }
+  fn ram_at(a: u16) -> u24 { return cat(7'h38, rambr, a); }
+
+  fn source() -> u16 { return r[sreg]; }
+  // The second operand of an instruction: register n, or n itself after ALT2.
+  fn value(n: u4) -> u16 { return alt2 == 1 ? zext(n, 16) : r[n]; }
+
+  // The planes of a pixel: 2, 4 or 8, and the byte of the tile's row that holds plane n.
+  fn planes() -> u4 {
+    match depth { 0 => { return 2; } 3 => { return 8; } _ => { return 4; } }
+  }
+  fn plane_byte(n: u3) -> u24 { return zext(cat(n[2:1], 3'd0, n[0]), 24); }
+
+  // The address of the tile's row that holds pixel (x, y).
+  fn row_addr(x: u8, y: u8) -> u24 {
+    let column: u10 = zext(x[7:3], 10);
+    let row: u10 = zext(y[7:3], 10);
+    var tile: u10 = 0;
+    match por[4] == 1 ? 2'd3 : height {
+      0 => { tile = (column << 4) + row; }
+      1 => { tile = (column << 4) + (column << 2) + row; }
+      2 => { tile = (column << 4) + (column << 3) + row; }
+      _ => { tile = cat(y[7], x[7], y[6:3], x[6:3]); }
+    }
+    let size: u24 = depth == 0 ? zext(tile, 24) << 4 : (depth == 3 ? zext(tile, 24) << 6 : zext(tile, 24) << 5);
+    return 0x700000 + size + (zext(scbr, 24) << 10) + zext(cat(y[2:0], 1'd0), 24);
+  }
+
+  proc set(n: u4, v: u16) {
+    r[n] = v;
+    if n == 14 { r14_set = 1; }
+    if n == 15 { r15_set = 1; }
+  }
+  proc flags(v: u16) {
+    s = v[15];
+    z = v == 0 ? 1'd1 : 1'd0;
+  }
+  // The end of an instruction that is no prefix.
+  proc reset_prefix() {
+    with = 0;
+    alt1 = 0;
+    alt2 = 0;
+    sreg = 0;
+    dreg = 0;
+  }
+  proc result(v: u16) {
+    set(dreg, v);
+    flags(v);
+    reset_prefix();
+  }
+
+  // Starts a wait of n cycles before `next`. A buffer whose cycles end in it does its access at the wait's start,
+  // and if the chip does not have the bus, the wait begins only once it has: until then the chip looks at the bus
+  // every 6 cycles (`held`), in which the other buffer counts its cycles and may in turn wait for its bus (`also`).
+  proc wait(n: u4, next: u5) {
+    stage = next;
+    left = n;
+    if n == 0 { return; }
+    count_rom(n);
+    if due == 1 {
+      if closed(rom_from()) == 1 { held = 1; after = n; look(); return; }
+      fill();
+    }
+    wait_ram(n);
+  }
+  proc wait_ram(n: u4) {
+    left = n;
+    count_ram(n);
+    if due == 1 {
+      if ran == 0 { held = 2; after = n; look(); return; }
+      write_buffer();
+    }
+  }
+  proc look() {
+    left = 6;
+    if held == 1 {
+      count_ram(6);
+      if due == 1 { if ran == 0 { also = 1; } else { write_buffer(); } }
+    } else {
+      count_rom(6);
+      if due == 1 { if closed(rom_from()) == 1 { also = 1; } else { fill(); } }
+    }
+  }
+  // The end of 6 cycles in which the chip had no bus.
+  proc looked() {
+    let for_rom: u1 = (held == 1 ? 1'd1 : 1'd0) ^ also;
+    if (for_rom == 1 ? closed(rom_from()) : ~ran) == 1 {
+      if also == 1 { left = 6; } else { look(); }
+      return;
+    }
+    if for_rom == 1 { fill(); } else { write_buffer(); }
+    if also == 1 { also = 0; left = 6; return; }
+    held = 0;
+    if for_rom == 1 { wait_ram(after); } else { left = after; }
+  }
+  // Counts n cycles of the ROM's buffer, and of the RAM's; `due` is whether they were its last.
+  proc count_rom(n: u4) {
+    due = rom_left != 0 && rom_left <= n ? 1'd1 : 1'd0;
+    rom_left = rom_left <= n ? 4'd0 : rom_left - n;
+  }
+  proc count_ram(n: u4) {
+    due = ram_left != 0 && ram_left <= n ? 1'd1 : 1'd0;
+    ram_left = ram_left <= n ? 4'd0 : ram_left - n;
+  }
+  fn rom_from() -> u24 { return cat(1'd0, rombr, r[14]); }
+  proc fill() { rom_busy = 0; rom_data = read(rom_from()); }
+  proc write_buffer() { ram[zext(ram_addr, 18) & ram_mask] = ram_data; }
+
+  proc fill_rom_buffer() {
+    rom_busy = 1;
+    rom_left = rate();
+  }
+  proc write_ram(a: u16, d: u8) {
+    ram_left = rate();
+    ram_addr = cat(rambr, a);
+    ram_data = d;
+  }
+
+  // Reads the program's byte at `at` of the program bank into the pipeline, then goes to `next`.
+  proc fetch(at: u16, next: u5) {
+    then = next;
+    fetch_addr = at;
+    let offset: u16 = at - cbr;
+    if offset < 512 {
+      if cache_valid[offset[8:4]] == 1 { wait(fast == 1 ? 4'd1 : 4'd2, CACHED); return; }
+      line_n = 0;
+      line_addr = cat(1'd0, pbr, (cbr + (offset & 0xFFF0)) & 0xFFF0);
+      wait(rate(), LINE);
+      return;
+    }
+    wait(pbr <= 0x5F ? rom_left : ram_left, BUS);
+  }
+  proc fetched(d: u8) {
+    pipeline = d;
+    r15_set = 0;
+    stage = then;
+  }
+  // Takes the pipeline's byte as an operand's next byte.
+  proc take(next: u5) {
+    operand = cat(pipeline, operand[15:8]);
+    r[15] = r[15] + 1;
+    fetch(r[15], next);
+  }
+
+  proc finish() {
+    if r14_set == 1 { r14_set = 0; fill_rom_buffer(); }
+    if r15_set == 1 { r15_set = 0; } else { r[15] = r[15] + 1; }
+    stage = START;
+  }
+
+  proc flush_cache() {
+    for k: u6 in 0..32 { cache_valid[k[4:0]] = 0; }
+  }
+
+  // Writes pixel cache `which` to the RAM, then goes to `next`.
+  proc flush(which: u1, next: u5) {
+    if px_set[which] == 0 { stage = next; return; }
+    flush_of = which;
+    flush_then = next;
+    plane = 0;
+    let o: u16 = px_offset[which];
+    plane_addr = row_addr(cat(o[4:0], 3'd0), o[12:5]);
+    flush_plane();
+  }
+  proc flush_plane() {
+    var d: u8 = 0;
+    for k: u4 in 0..8 {
+      d = d | (((px[cat(flush_of, k[2:0])] >> plane) & 1) << k);
+    }
+    plane_data = d;
+    wait(rate(), px_set[flush_of] == 0xFF ? FLUSH_WRITE : FLUSH_READ);
+  }
+
+  // The colour that COLOR and GETC give the colour register.
+  fn colour(d: u8) -> u8 {
+    if por[2] == 1 { return cat(colr[7:4], d[7:4]); }
+    if por[3] == 1 { return cat(colr[7:4], d[3:0]); }
+    return d;
+  }
+  fn plots() -> u1 {
+    if por[0] == 1 { return 1; }
+    if depth == 3 && por[3] == 0 { return colr == 0 ? 1'd0 : 1'd1; }
+    return colr[3:0] == 0 ? 1'd0 : 1'd1;
+  }
+  fn plot_offset() -> u16 { return zext(cat(r[2][7:0], r[1][7:3]), 16); }
+
+  fn taken(c: u4) -> u1 {
+    match c {
+      0x5 => { return 1; }
+      0x6 => { return ~(s ^ ov); }
+      0x7 => { return s ^ ov; }
+      0x8 => { return ~z; }
+      0x9 => { return z; }
+      0xA => { return ~s; }
+      0xB => { return s; }
+      0xC => { return ~cy; }
+      0xD => { return cy; }
+      0xE => { return ~ov; }
+      _ => { return ov; }
+    }
+  }
+
+  // Runs the instruction in `opcode`, up to its first wait.
+  proc run() {
+    let n: u4 = opcode[3:0];
+    let a: u16 = source();
+    match opcode {
+      0x00 => { // STOP
+        if irq_masked == 0 { sfr_irq = 1; asks_irq = 1; }
+        go = 0;
+        pipeline = 1;
+        reset_prefix();
+        finish();
+      }
+      0x01 => { reset_prefix(); finish(); } // NOP
+      0x02 => { // CACHE
+        let base: u16 = r[15] & 0xFFF0;
+        if cbr != base { cbr = base; flush_cache(); }
+        reset_prefix();
+        finish();
+      }
+      0x03 => { cy = a[0]; result(a >> 1); finish(); } // LSR
+      0x04 => { let c: u1 = cy; cy = a[15]; result(cat(a[14:0], c)); finish(); } // ROL
+      0x05 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x0E | 0x0F => { take(BRANCH); }
+      0x1? => { // TO, MOVE
+        if with == 0 { dreg = n; } else { set(n, a); reset_prefix(); }
+        finish();
+      }
+      0x2? => { sreg = n; dreg = n; with = 1; finish(); } // WITH
+      0x3C => { // LOOP
+        let c: u16 = r[12] - 1;
+        r[12] = c;
+        flags(c);
+        if c != 0 { set(15, r[13]); }
+        reset_prefix();
+        finish();
+      }
+      0x3D => { with = 0; alt1 = 1; finish(); }
+      0x3E => { with = 0; alt2 = 1; finish(); }
+      0x3F => { with = 0; alt1 = 1; alt2 = 1; finish(); }
+      0x3? => { store(r[n], a, alt1); } // STW, STB
+      0x4C => { // PLOT, RPIX
+        if alt1 == 1 { flush(~cur, RPIX_FLUSH); return; }
+        if plots() == 0 { stage = PLOT_END; return; }
+        if fresh == 0 || plot_offset() != px_offset[cur] { flush(~cur, PLOT_NEXT); return; }
+        stage = PLOT_PIXEL;
+      }
+      0x4D => { result(cat(a[7:0], a[15:8])); finish(); } // SWAP
+      0x4E => { // COLOR, CMODE
+        if alt1 == 0 { colr = colour(a[7:0]); } else { por = a[4:0]; }
+        reset_prefix();
+        finish();
+      }
+      0x4F => { result(~a); finish(); } // NOT
+      0x4? => { last_ram = r[n]; wait(ram_left, LOAD); } // LDW, LDB
+      0x5? => { // ADD, ADC
+        let v: u16 = value(n);
+        let t: u17 = zext(a, 17) + zext(v, 17) + zext(alt1 & cy, 17);
+        ov = ~(a[15] ^ v[15]) & (v[15] ^ t[15]);
+        cy = t[16];
+        result(t[15:0]);
+        finish();
+      }
+      0x6? => { // SUB, SBC, CMP
+        let compare: u1 = alt1 & alt2;
+        let v: u16 = compare == 1 ? r[n] : value(n);
+        let t: u17 = zext(a, 17) - zext(v, 17) - zext(alt1 & ~alt2 & ~cy, 17);
+        ov = (a[15] ^ v[15]) & (a[15] ^ t[15]);
+        cy = ~t[16];
+        if compare == 0 { set(dreg, t[15:0]); }
+        flags(t[15:0]);
+        reset_prefix();
+        finish();
+      }
+      0x70 => { // MERGE
+        let v: u16 = cat(r[7][15:8], r[8][15:8]);
+        set(dreg, v);
+        ov = (v & 0xC0C0) != 0 ? 1'd1 : 1'd0;
+        s = (v & 0x8080) != 0 ? 1'd1 : 1'd0;
+        cy = (v & 0xE0E0) != 0 ? 1'd1 : 1'd0;
+        z = (v & 0xF0F0) != 0 ? 1'd1 : 1'd0;
+        reset_prefix();
+        finish();
+      }
+      0x7? => { result(a & (alt1 == 1 ? ~value(n) : value(n))); finish(); } // AND, BIC
+      0x8? => { // MULT, UMULT
+        let v: u16 = value(n);
+        result(alt1 == 1 ? zext(a[7:0], 16) * zext(v[7:0], 16) : sext(a[7:0], 16) * sext(v[7:0], 16));
+        wait(fast_multiply == 1 ? 4'd0 : (fast == 1 ? 4'd1 : 4'd2), DONE);
+      }
+      0x90 => { store(last_ram, a, 0); } // SBK
+      0x91 | 0x92 | 0x93 | 0x94 => { set(11, r[15] + zext(n, 16)); reset_prefix(); finish(); } // LINK
+      0x95 => { result(sext(a[7:0], 16)); finish(); } // SEX
+      0x96 => { // ASR, DIV2
+        cy = a[0];
+        result(alt1 == 1 && a == 0xFFFF ? 16'd0 : cat(a[15], a[15:1]));
+        finish();
+      }
+      0x97 => { let c: u1 = cy; cy = a[0]; result(cat(c, a[15:1])); finish(); } // ROR
+      0x98 | 0x99 | 0x9A | 0x9B | 0x9C | 0x9D => { // JMP, LJMP
+        if alt1 == 0 {
+          set(15, r[n]);
+        } else {
+          pbr = r[n][6:0];
+          set(15, a);
+          cbr = a & 0xFFF0;
+          flush_cache();
+        }
+        reset_prefix();
+        finish();
+      }
+      0x9E => { set(dreg, a & 0xFF); s = a[7]; z = a[7:0] == 0 ? 1'd1 : 1'd0; reset_prefix(); finish(); } // LOB
+      0x9F => { // FMULT, LMULT
+        let p: u32 = sext(a, 32) * sext(r[6], 32);
+        if alt1 == 1 { r[4] = p[15:0]; }
+        cy = p[15];
+        result(p[31:16]);
+        let c: u4 = fast_multiply == 1 ? 4'd3 : 4'd7;
+        wait(fast == 1 ? c : c << 1, DONE);
+      }
+      0xA? => { take(BYTE); } // IBT, LMS, SMS
+      0xB? => { // FROM, MOVES
+        if with == 0 { sreg = n; } else { let v: u16 = r[n]; ov = v[7]; result(v); }
+        finish();
+      }
+      0xC0 => { set(dreg, a >> 8); s = a[15]; z = a[15:8] == 0 ? 1'd1 : 1'd0; reset_prefix(); finish(); } // HIB
+      0xC? => { result(alt1 == 1 ? a ^ value(n) : a | value(n)); finish(); } // OR, XOR
+      0xDF => { // GETC, RAMB, ROMB
+        wait(alt2 == 1 && alt1 == 0 ? ram_left : rom_left, BUFFER);
+      }
+      0xD? => { let v: u16 = r[n] + 1; set(n, v); flags(v); reset_prefix(); finish(); } // INC
+      0xEF => { wait(rom_left, BUFFER); } // GETB, GETBH, GETBL, GETBS
+      0xE? => { let v: u16 = r[n] - 1; set(n, v); flags(v); reset_prefix(); finish(); } // DEC
+      _ => { take(WORD_LOW); } // IWT, LM, SM
+    }
+  }
+
+  // Stores a word (or its low byte alone) in the RAM.
+  proc store(at: u16, v: u16, byte: u1) {
+    last_ram = at;
+    store_word = v;
+    store_byte = byte;
+    wait(ram_left, STORE);
+  }
+
+  // An instruction whose operand has been read: IBT, LMS, SMS (from a byte), IWT, LM, SM (from a word).
+  proc immediate(v: u16, at: u16) {
+    let n: u4 = opcode[3:0];
+    if alt1 == 1 { last_ram = at; wait(ram_left, LOAD); return; }
+    if alt2 == 1 { store(at, r[n], 0); return; }
+    set(n, v);
+    reset_prefix();
+    finish();
+  }
+
+  // Goes on from the end of a wait to the start of the next.
+  proc go_on() {
+    match stage {
+      START => {
+        if go == 0 { wait(6, START); return; }
+        opcode = pipeline;
+        fetch(r[15], RUN);
+      }
+      RUN => { run(); }
+      LINE => {
+        if closed(line_addr) == 1 { wait(6, LINE); return; }
+        let offset: u9 = (fetch_addr - cbr)[8:0];
+        cache[cat(offset[8:4], line_n)] = read(line_addr);
+        line_addr = line_addr + 1;
+        line_n = line_n + 1;
+        if line_n != 0 { wait(rate(), LINE); return; }
+        cache_valid[offset[8:4]] = 1;
+        fetched(cache[offset]);
+      }
+      CACHED => { fetched(cache[(fetch_addr - cbr)[8:0]]); }
+      BUS => { wait(rate(), FETCHED); }
+      FETCHED => {
+        let a: u24 = cat(1'd0, pbr, fetch_addr);
+        if closed(a) == 1 { wait(6, FETCHED); return; }
+        fetched(read(a));
+      }
+      BRANCH => {
+        if taken(opcode[3:0]) == 1 { set(15, r[15] + sext(operand[15:8], 16)); }
+        finish();
+      }
+      BYTE => { immediate(sext(operand[15:8], 16), zext(operand[15:8], 16) << 1); }
+      WORD_LOW => { take(WORD); }
+      WORD => { immediate(operand, operand); }
+      LOAD => {
+        let lo: u24 = ram_at(last_ram);
+        if ran == 0 { wait(6, LOAD); return; }
+        let both: u16 = cat(read(lo ^ 1), read(lo));
+        if opcode[7] == 1 { set(opcode[3:0], both); } else { set(dreg, alt1 == 1 ? both & 0xFF : both); }
+        reset_prefix();
+        finish();
+      }
+      STORE => {
+        write_ram(last_ram, store_word[7:0]);
+        if store_byte == 1 { reset_prefix(); finish(); return; }
+        wait(ram_left, STORE_HIGH);
+      }
+      STORE_HIGH => {
+        write_ram(last_ram ^ 1, store_word[15:8]);
+        reset_prefix();
+        finish();
+      }
+      BUFFER => {
+        let a: u16 = source();
+        if opcode == 0xEF {
+          if alt2 == 0 { set(dreg, alt1 == 1 ? cat(rom_data, a[7:0]) : zext(rom_data, 16)); }
+          else { set(dreg, alt1 == 1 ? sext(rom_data, 16) : cat(a[15:8], rom_data)); }
+        } else {
+          if alt2 == 0 { colr = colour(rom_data); }
+          else {
+            if alt1 == 0 { rambr = a[0]; } else { rombr = a[6:0]; }
+          }
+        }
+        reset_prefix();
+        finish();
+      }
+      DONE => { finish(); }
+      FLUSH_READ => {
+        let a: u24 = plane_addr + plane_byte(plane);
+        if closed(a) == 1 { wait(6, FLUSH_READ); return; }
+        let plotted: u8 = px_set[flush_of];
+        plane_data = (plane_data & plotted) | (read(a) & ~plotted);
+        wait(rate(), FLUSH_WRITE);
+      }
+      FLUSH_WRITE => {
+        let a: u24 = plane_addr + plane_byte(plane);
+        if closed(a) == 1 { wait(6, FLUSH_WRITE); return; }
+        if a[23:17] == 0x38 { ram[zext(a[16:0], 18) & ram_mask] = plane_data; }
+        if zext(plane, 4) + 1 == planes() { px_set[flush_of] = 0; stage = flush_then; return; }
+        plane = plane + 1;
+        flush_plane();
+      }
+      PLOT_NEXT => {
+        cur = ~cur;
+        px_set[cur] = 0;
+        px_offset[cur] = plot_offset();
+        fresh = 1;
+        stage = PLOT_PIXEL;
+      }
+      PLOT_PIXEL => {
+        var c: u8 = colr;
+        if por[1] == 1 && depth != 3 {
+          c = zext((r[1][0] ^ r[2][0]) == 1 ? colr[7:4] : colr[3:0], 8);
+        }
+        let x: u3 = ~r[1][2:0];
+        px[cat(cur, x)] = c;
+        px_set[cur] = px_set[cur] | (8'd1 << x);
+        if px_set[cur] == 0xFF { flush(~cur, PLOT_FULL); } else { stage = PLOT_END; }
+      }
+      PLOT_FULL => {
+        cur = ~cur;
+        px_set[cur] = 0;
+        px_offset[cur] = px_offset[~cur];
+        stage = PLOT_END;
+      }
+      PLOT_END => {
+        r[1] = r[1] + 1;
+        reset_prefix();
+        finish();
+      }
+      RPIX_FLUSH => { flush(cur, RPIX); }
+      RPIX => {
+        plane = 0;
+        operand = 0;
+        plane_addr = row_addr(r[1][7:0], r[2][7:0]);
+        wait(rate(), RPIX_READ);
+      }
+      _ => { // RPIX_READ
+        let a: u24 = plane_addr + plane_byte(plane);
+        if closed(a) == 1 { wait(6, RPIX_READ); return; }
+        operand = operand | (zext((read(a) >> ~r[1][2:0]) & 1, 16) << plane);
+        if zext(plane, 4) + 1 != planes() { plane = plane + 1; wait(rate(), RPIX_READ); return; }
+        result(operand);
+        finish();
+      }
+    }
+  }
+
+  // The port's accesses.
+  fn port_read(a: u10) -> u8 {
+    if a >= 0x100 && a < 0x300 { return cache[(a - 0x100 + cbr[9:0])[8:0]]; }
+    if a < 0x20 { return a[0] == 1 ? r[a[4:1]][15:8] : r[a[4:1]][7:0]; }
+    match a {
+      0x30 => { return cat(1'd0, rom_busy, go, ov, s, cy, z, 1'd0); }
+      0x31 => { return cat(sfr_irq, 2'd0, with, sfr_ih, sfr_il, alt2, alt1); }
+      0x34 => { return zext(pbr, 8); }
+      0x36 => { return zext(rombr, 8); }
+      0x3B => { return 4; }
+      0x3C => { return zext(rambr, 8); }
+      0x3E => { return cbr[7:0]; }
+      0x3F => { return cbr[15:8]; }
+      _ => { return 0; }
+    }
+  }
+  proc port_write(a: u10, d: u8) {
+    if a >= 0x100 && a < 0x300 {
+      let at: u9 = (a - 0x100 + cbr[9:0])[8:0];
+      cache[at] = d;
+      if at[3:0] == 15 { cache_valid[at[8:4]] = 1; }
+      return;
+    }
+    if a < 0x20 {
+      let n: u4 = a[4:1];
+      set(n, a[0] == 1 ? cat(d, r[n][7:0]) : cat(r[n][15:8], d));
+      if n == 14 { fill_rom_buffer(); }
+      if a == 0x1F { go = 1; }
+      return;
+    }
+    match a {
+      0x30 => {
+        if go == 1 && d[5] == 0 { cbr = 0; flush_cache(); }
+        z = d[1]; cy = d[2]; s = d[3]; ov = d[4]; go = d[5]; rom_busy = d[6];
+      }
+      0x31 => { alt1 = d[0]; alt2 = d[1]; sfr_il = d[2]; sfr_ih = d[3]; with = d[4]; sfr_irq = d[7]; }
+      0x33 => { bramr = d[0]; }
+      0x34 => { pbr = d[6:0]; flush_cache(); }
+      0x37 => { irq_masked = d[7]; fast_multiply = d[5]; }
+      0x38 => { scbr = d; }
+      0x39 => { fast = d[0]; }
+      0x3A => { height = cat(d[5], d[2]); ron = d[4]; ran = d[3]; depth = d[1:0]; }
+      _ => {}
+    }
+  }
+
+  tick {
+    if ask == 1 {
+      answer = port_read(ask_addr[9:0]);
+      if ask_addr[9:0] == 0x31 { sfr_irq = 0; asks_irq = 0; }
+    }
+    if ask == 2 { port_write(ask_addr[9:0], ask_data); }
+    ask = 0;
+    for c: u2 in 0..2 {
+      if c < clocks {
+        if left != 0 { left = left - 1; }
+        if left == 0 && held != 0 { looked(); }
+        for k: u4 in 0..12 { if left == 0 { go_on(); } }
+      }
+    }
+  }
+}
