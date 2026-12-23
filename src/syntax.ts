@@ -66,7 +66,13 @@
 //              | lvalue "=" expr ";"
 //              | "if" expr block [ "else" ( block | ifstmt ) ]
 //              | "match" expr "{" { pattern { "|" pattern } "=>" block } "}"
-//              | "for" IDENT ":" type "in" expr ".." expr block      (from inclusive, to exclusive, both constant)
+//              | "for" IDENT ":" type "in" expr ".." expr [ "same_path" "(" expr { "," expr } ")" ] block
+//                                          (from inclusive, to exclusive, both constant. "same_path" changes nothing
+//                                          that the loop does. It says that two steps of the loop at whose starts
+//                                          these expressions have the same values mostly take the same branches, so
+//                                          that a tier may prepare code for the steps that follow such a start: in a
+//                                          processor's description, the address of the instruction and what else
+//                                          decides how it is decoded. The expressions do not read the loop's own local)
 //              | IDENT "(" [ expr { "," expr } ] ")" ";"             (procedure call)
 //              | "return" [ expr ] ";"
 //   pattern    = NUMBER | IDENT [ "." IDENT ] | "_"   (IDENT names a constant, C.IDENT a constant of component C; a binary or hexadecimal NUMBER may
@@ -121,7 +127,7 @@ export type Stmt =
   | { k: 'assign'; pos: Pos; target: Expr; value: Expr }
   | { k: 'if'; pos: Pos; cond: Expr; then: Stmt[]; else: Stmt[] | null }
   | { k: 'match'; pos: Pos; subject: Expr; arms: { pos: Pos; patterns: Pattern[]; body: Stmt[] }[] }
-  | { k: 'for'; pos: Pos; name: string; width: Width; from: Expr; to: Expr; body: Stmt[] }
+  | { k: 'for'; pos: Pos; name: string; width: Width; from: Expr; to: Expr; samePath: Expr[]; body: Stmt[] }
   | { k: 'call'; pos: Pos; name: string; args: Expr[] }
   | { k: 'return'; pos: Pos; value: Expr | null };
 
@@ -728,7 +734,13 @@ class Parser {
       const from = this.expr();
       this.expect('..');
       const to = this.expr();
-      return { k: 'for', pos, name, width, from, to, body: this.block() };
+      const samePath: Expr[] = [];
+      if (this.accept('same_path')) {
+        this.expect('(');
+        do samePath.push(this.expr()); while (this.accept(','));
+        this.expect(')');
+      }
+      return { k: 'for', pos, name, width, from, to, samePath, body: this.block() };
     }
     if (this.accept('return')) {
       const value = this.is(';') ? null : this.expr();

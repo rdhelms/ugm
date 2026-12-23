@@ -59,8 +59,10 @@ export type Stmt =
   | { k: 'match'; subject: Expr; arms: { patterns: Pattern[]; body: Stmt[] }[] } // the first matching arm runs
   // local = from, from+1, .. to-1. `until`, when given, ends the loop at the start of the first step at which it is
   // not 0. Elaboration never gives it: only optimize.ts does, in the Designs that a tier (wasm.ts) makes for itself, so
-  // no other executor meets it.
-  | { k: 'for'; local: number; from: bigint; to: bigint; body: Stmt[]; until?: Expr }
+  // no other executor meets it. `samePath`, when given, changes nothing that the loop does: it says that two steps at
+  // whose starts these expressions have the same values mostly take the same branches (syntax.ts, "same_path"), which
+  // paths.ts uses.
+  | { k: 'for'; local: number; from: bigint; to: bigint; body: Stmt[]; until?: Expr; samePath?: Expr[] }
   | { k: 'proc'; proc: number; args: Expr[] }
   | { k: 'return'; value: Expr | null };
 

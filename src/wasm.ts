@@ -20,244 +20,10 @@
 import type * as I from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
+import { Bytes, MOST_PATHS, PLACES, PLACE_BYTES, Recorder, pathModule, type Path, type PathHost, type PathLoop } from './paths.ts';
 import { bodySize, expressions, optimize, statements } from './optimize.ts';
+import { Body, LOAD, Module, STORE, T_I32, T_I64, Unsupported, alignOf, bytesOf, kindOf, maskOf, s32, s64, typesOf, type Kind } from './wasmcode.ts';
 import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
-
-// ----- the binary format -----------------------------------------------------------------------------------------
-
-const T_I32 = 0x7f;
-const T_I64 = 0x7e;
-
-function uleb(out: number[], v: number): void {
-  do {
-    let b = v & 0x7f;
-    v = Math.floor(v / 128);
-    if (v) b |= 0x80;
-    out.push(b);
-  } while (v);
-}
-
-function sleb(out: number[], v: bigint): void {
-  for (;;) {
-    const b = Number(v & 0x7fn);
-    v >>= 7n;
-    if ((v === 0n && (b & 0x40) === 0) || (v === -1n && (b & 0x40) !== 0)) {
-      out.push(b);
-      return;
-    }
-    out.push(b | 0x80);
-  }
-}
-
-// Appends the bytes of `from` to `out` (one at a time: a spread of a long array overflows a browser worker's stack).
-function append(out: number[], from: ArrayLike<number>): void {
-  for (let i = 0; i < from.length; i++) out.push(from[i]);
-}
-
-function name(out: number[], s: string): void {
-  const b = new TextEncoder().encode(s);
-  uleb(out, b.length);
-  append(out, b);
-}
-
-function section(out: number[], id: number, body: number[]): void {
-  out.push(id);
-  uleb(out, body.length);
-  append(out, body);
-}
-
-type Kind = 'i32' | 'i64' | 'pair';
-
-// Why a Design has no module.
-export class Unsupported extends Error {}
-
-function kindOf(w: number): Kind {
-  if (w <= 32) return 'i32';
-  if (w <= 64) return 'i64';
-  if (w <= 128) return 'pair';
-  throw new Unsupported(`a value of ${w} bits (the WebAssembly tier holds at most 128)`);
-}
-
-const typesOf = (k: Kind): number[] => (k === 'i32' ? [T_I32] : k === 'i64' ? [T_I64] : [T_I64, T_I64]);
-const maskOf = (w: number): bigint => (1n << BigInt(w)) - 1n;
-const s32 = (v: bigint): bigint => BigInt.asIntN(32, v);
-const s64 = (v: bigint): bigint => BigInt.asIntN(64, v);
-
-// The body of one function, with its locals and the labels of the blocks it is inside.
-class Body {
-  readonly code: number[] = [];
-  readonly locals: number[] = []; // the types of the locals after the parameters
-  private readonly params: number;
-  private readonly labels: (object | null)[] = [];
-
-  constructor(params: number) {
-    this.params = params;
-  }
-
-  local(t: number): number {
-    this.locals.push(t);
-    return this.params + this.locals.length - 1;
-  }
-
-  // Locals for a value of a kind: one, or two for a pair (low, high).
-  locs(k: Kind): number[] {
-    return typesOf(k).map((t) => this.local(t));
-  }
-
-  op(...b: number[]): void { this.code.push(...b); }
-  i32(v: bigint | number): void { this.code.push(0x41); sleb(this.code, s32(BigInt(v))); }
-  i64(v: bigint | number): void { this.code.push(0x42); sleb(this.code, s64(BigInt(v))); }
-  get(i: number): void { this.code.push(0x20); uleb(this.code, i); }
-  set(i: number): void { this.code.push(0x21); uleb(this.code, i); }
-  tee(i: number): void { this.code.push(0x22); uleb(this.code, i); }
-  gget(i: number): void { this.code.push(0x23); uleb(this.code, i); }
-  gset(i: number): void { this.code.push(0x24); uleb(this.code, i); }
-  call(f: number): void { this.code.push(0x10); uleb(this.code, f); }
-  mem(op: number, align: number, offset: number): void { this.code.push(op); uleb(this.code, align); uleb(this.code, offset); }
-
-  // Blocks: bt is a block type's bytes. Each returns the label that branches to it.
-  private open(op: number, bt: number[]): object {
-    const label = {};
-    this.code.push(op, ...bt);
-    this.labels.push(label);
-    return label;
-  }
-  block(bt: number[] = [0x40]): object { return this.open(0x02, bt); }
-  loop(bt: number[] = [0x40]): object { return this.open(0x03, bt); }
-  if(bt: number[] = [0x40]): object { return this.open(0x04, bt); }
-  else(): void { this.code.push(0x05); }
-  end(): void { this.code.push(0x0b); this.labels.pop(); }
-  private depth(label: object): number {
-    const i = this.labels.lastIndexOf(label);
-    if (i < 0) throw new Error('branch to a block it is not inside');
-    return this.labels.length - 1 - i;
-  }
-  br(label: object): void { this.code.push(0x0c); uleb(this.code, this.depth(label)); }
-  brIf(label: object): void { this.code.push(0x0d); uleb(this.code, this.depth(label)); }
-  brTable(targets: object[], otherwise: object): void {
-    this.code.push(0x0e);
-    uleb(this.code, targets.length);
-    for (const t of targets) uleb(this.code, this.depth(t));
-    uleb(this.code, this.depth(otherwise));
-  }
-}
-
-class Module {
-  private readonly types: string[] = [];
-  private readonly typeBytes: number[][] = [];
-  private readonly imports: { mod: string; field: string; type: number }[] = [];
-  private readonly funcs: { type: number; body: Body | null; exported: string | null; name: string }[] = [];
-  readonly globals: { type: number; exported: string | null }[] = [];
-  pages = 1;
-  readonly data: { offset: number; bytes: Uint8Array }[] = [];
-  private defining = false;
-
-  type(params: number[], results: number[]): number {
-    const key = `${params.join(',')}:${results.join(',')}`;
-    let i = this.types.indexOf(key);
-    if (i < 0) {
-      i = this.types.length;
-      this.types.push(key);
-      const b = [0x60];
-      uleb(b, params.length);
-      b.push(...params);
-      uleb(b, results.length);
-      b.push(...results);
-      this.typeBytes.push(b);
-    }
-    return i;
-  }
-
-  // The block type of a value of a kind.
-  blockType(k: Kind): number[] {
-    if (k === 'i32') return [T_I32];
-    if (k === 'i64') return [T_I64];
-    const b: number[] = [];
-    sleb(b, BigInt(this.type([], [T_I64, T_I64])));
-    return b;
-  }
-
-  import(mod: string, field: string, params: number[], results: number[]): number {
-    if (this.defining) throw new Error('imports come before functions');
-    this.imports.push({ mod, field, type: this.type(params, results) });
-    return this.imports.length - 1;
-  }
-
-  // Declares a function, to be given its body later; returns its index.
-  // Its name (in the module's name section, for profilers) is made of a letter and a number, or a word of this file.
-  declare(name: string, params: number[], results: number[], exported: string | null = null): number {
-    this.defining = true;
-    this.funcs.push({ type: this.type(params, results), body: null, exported, name });
-    return this.imports.length + this.funcs.length - 1;
-  }
-
-  define(index: number, body: Body): void {
-    this.funcs[index - this.imports.length].body = body;
-  }
-
-  global(type: number, exported: string | null): number {
-    this.globals.push({ type, exported });
-    return this.globals.length - 1;
-  }
-
-  bytes(): Uint8Array {
-    const out = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-    const vec = (items: number[][]): number[] => {
-      const b: number[] = [];
-      uleb(b, items.length);
-      for (const x of items) append(b, x);
-      return b;
-    };
-    section(out, 1, vec(this.typeBytes));
-    section(out, 2, vec(this.imports.map((x) => { const b: number[] = []; name(b, x.mod); name(b, x.field); b.push(0x00); uleb(b, x.type); return b; })));
-    section(out, 3, vec(this.funcs.map((f) => { const b: number[] = []; uleb(b, f.type); return b; })));
-    const memory = [0x01];
-    uleb(memory, this.pages);
-    uleb(memory, this.pages);
-    section(out, 5, vec([memory]));
-    section(out, 6, vec(this.globals.map((g) => (g.type === T_I32 ? [T_I32, 0x01, 0x41, 0x00, 0x0b] : [T_I64, 0x01, 0x42, 0x00, 0x0b]))));
-    const exports: number[][] = [];
-    const exp = (n: string, kind: number, i: number): void => { const b: number[] = []; name(b, n); b.push(kind); uleb(b, i); exports.push(b); };
-    exp('memory', 0x02, 0);
-    this.funcs.forEach((f, i) => { if (f.exported) exp(f.exported, 0x00, this.imports.length + i); });
-    this.globals.forEach((g, i) => { if (g.exported) exp(g.exported, 0x03, i); });
-    section(out, 7, vec(exports));
-    section(out, 10, vec(this.funcs.map((f) => {
-      const body = f.body!;
-      const b: number[] = [];
-      const runs: [number, number][] = [];
-      for (const t of body.locals) {
-        if (runs.length && runs[runs.length - 1][1] === t) runs[runs.length - 1][0]++;
-        else runs.push([1, t]);
-      }
-      uleb(b, runs.length);
-      for (const [n, t] of runs) { uleb(b, n); b.push(t); }
-      append(b, body.code);
-      b.push(0x0b);
-      const sized: number[] = [];
-      uleb(sized, b.length);
-      append(sized, b);
-      return sized;
-    })));
-    section(out, 11, vec(this.data.map((s) => {
-      const b = [0x00, 0x41];
-      sleb(b, BigInt(s.offset));
-      b.push(0x0b);
-      uleb(b, s.bytes.length);
-      append(b, s.bytes);
-      return b;
-    })));
-    // The name section: the names of the functions.
-    const names: number[] = [];
-    name(names, 'name');
-    const fnNames = vec(this.funcs.map((f, i) => { const b: number[] = []; uleb(b, this.imports.length + i); name(b, f.name); return b; }));
-    names.push(0x01);
-    uleb(names, fnNames.length);
-    append(names, fnNames);
-    section(out, 0, names);
-    return Uint8Array.from(out);
-  }
-}
 
 // ----- the operations on pairs that the host computes ----------------------------------------------------------
 
@@ -314,19 +80,15 @@ const INLINE_SIZE = 40; // the largest routine (in statements and expression nod
 // of the module grows past what an engine compiles in bounded memory (a browser's worker has less than Node).
 const ONCE_SIZE = 3000;
 
-const bytesOf = (w: number): number => (w <= 8 ? 1 : w <= 16 ? 2 : w <= 32 ? 4 : 8);
-const alignOf = (b: number): number => (b === 1 ? 0 : b === 2 ? 1 : b === 4 ? 2 : 3);
-const LOAD: Record<string, number> = { '1i32': 0x2d, '2i32': 0x2f, '4i32': 0x28, '1i64': 0x31, '2i64': 0x33, '4i64': 0x35, '8i64': 0x29 };
-const STORE: Record<string, number> = { '1i32': 0x3a, '2i32': 0x3b, '4i32': 0x36, '1i64': 0x3c, '2i64': 0x3d, '4i64': 0x3e, '8i64': 0x37 };
-
 // Where the module keeps the state, for the executor.
 export type Layout = {
-  regs: string[][]; // each register's globals, by export name (low first)
+  regs: number[]; // each register's address: 4 bytes up to 32 bits, 8 up to 64, else 16 (low half first)
   sigs: (string[] | bigint)[]; // each signal's globals (those of the signal it equals), or its constant value
   mems: { at: number; bytes: number }[]; // each memory's address and the bytes of each element
   stale: string; // the global that is 1 when the host has written a memory since the last settle
   changed: string; // the global whose bits the host sets when it writes a register, a memory or an input (Changes)
   hostWatch: number[];
+  paths: PathHost | null; // what its paths need (paths.ts); null: no loop of it has any
 };
 
 export type WasmProgram = { bytes: Uint8Array; layout: Layout };
@@ -337,7 +99,7 @@ class Generator {
   private readonly d: I.Design;
   private readonly a: Analysis;
   private readonly m = new Module();
-  private readonly regG: number[][];
+  private readonly regAt: number[] = []; // the address of each register, of 4 bytes, 8 or 16 by its kind
   private readonly sigPlace: Place[];
   private readonly epoch: number[] = [];
   private readonly E: number;
@@ -365,11 +127,17 @@ class Generator {
   private b: Body = new Body(0);
   private localIdx: number[][] = []; // each IR local's wasm locals (low first)
   private localWidths: number[] = [];
+  private current: I.Routine | null = null; // the routine whose statements are being written
   private raw = false; // while generating the code of a fixed value or a pure fn
   private shared: Set<I.Expr> | null = null;
   private hoisted = new Map<I.Expr, number[]>();
   private retTo: object | null = null; // the block that a return leaves, in a routine written in place of its call
   private readonly inlined = new Set<I.Routine>(); // the routines being written in place, which do not write themselves
+  private readonly loops: PathLoop[] = []; // the loops that have paths
+  private nextPath = 0; // the address of the table that gives, for each path, the next path of its place (0: none)
+  private often = 0; // the global that holds how often steps start at a place before a path is made for it
+  private readonly pathType: number;
+  private readonly fRecord: number;
   private readonly inlineFn: boolean[];
   private readonly inlineProc: boolean[];
 
@@ -383,8 +151,9 @@ class Generator {
     this.fWide = m.import('env', 'wide', [T_I32, T_I64, T_I64, T_I64, T_I64, T_I32], [T_I64, T_I64]);
     this.fWideTest = m.import('env', 'wide_test', [T_I32, T_I64, T_I64, T_I64, T_I64, T_I32], [T_I32]);
     this.fVisit = m.import('env', 'visit', [T_I32], [T_I32]);
+    this.fRecord = m.import('env', 'record', [T_I32, T_I32, T_I32], []);
+    this.pathType = m.type([T_I32], [T_I32]);
     const globals = (w: number, prefix: string): number[] => typesOf(kindOf(w)).map((t, j) => m.global(t, `${prefix}${j ? 'h' : ''}`));
-    this.regG = d.regs.map((r, i) => globals(r.width, `r${i}`));
     const own: (number[] | null)[] = d.signals.map((s, k) => (a.ownValue(k) || !d.comb.some((c) => c.signal === k) ? globals(s.width, `s${k}`) : null));
     this.sigPlace = d.signals.map((_, k) => {
       const t = a.target[k];
@@ -398,7 +167,10 @@ class Generator {
     this.stale = m.global(T_I32, 'stale');
     this.changed = m.global(T_I64, 'changed');
     this.changes = new Changes(a);
-    // The linear memory: memories, tables, dispatch tables and the tables of tabled fns, each aligned to 8 bytes.
+    // The linear memory: registers, memories, tables, dispatch tables and the tables of tabled fns, each aligned to 8 bytes.
+    d.regs.forEach((x, i) => { if (x.width <= 32) { this.regAt[i] = this.top; this.top += 4; } });
+    this.alloc(0);
+    d.regs.forEach((x, i) => { if (x.width > 32) this.regAt[i] = this.alloc(x.width <= 64 ? 8 : 16); });
     for (const x of d.mems) this.memAt.push(this.alloc(bytesOf(x.width) * x.size));
     for (const t of d.tables) {
       const b = bytesOf(t.width);
@@ -521,16 +293,29 @@ class Generator {
     this.refresh(fRefresh);
     this.init(fInit);
     m.pages = Math.max(1, Math.ceil(this.top / 65536));
-    const exportName = (g: number): string => this.m.globals[g].exported!;
+    const exportName = (g: number): string => this.m.exportedAs(g);
     return {
       bytes: m.bytes(),
       layout: {
-        regs: this.regG.map((g) => g.map(exportName)),
+        regs: this.regAt,
         sigs: this.sigPlace.map((p) => (p.k === 'c' ? p.v : p.g.map(exportName))),
         mems: d.mems.map((x, i) => ({ at: this.memAt[i], bytes: bytesOf(x.width) })),
         stale: 'stale',
         changed: 'changed',
         hostWatch: this.a.hostWatch,
+        paths: this.loops.length === 0 ? null : {
+          design: d,
+          memAt: this.memAt,
+          tabAt: this.tabAt,
+          fnAt: d.fns.map((_, i) => (this.tabled[i] ? this.qAt[i] : null)),
+          regAt: this.regAt,
+          sigs: this.sigPlace.map((p) => (p.k === 'c' ? p.v : p.g.map(exportName))),
+          regClass: d.regs.map((_, i) => this.changes.of({ k: 'reg', slot: i })),
+          memClass: d.mems.map((_, i) => this.changes.of({ k: 'mem', slot: i, index: { k: 'const', w: 1, v: 0n } })),
+          loops: this.loops,
+          next: this.nextPath,
+          bytes: new Bytes(),
+        },
       },
     };
   }
@@ -590,6 +375,7 @@ class Generator {
       at += n;
     });
     for (let i = r.params.length; i < r.locals.length; i++) this.localIdx[i] = this.b.locs(kindOf(r.locals[i]));
+    this.current = r;
     this.block(r.body, ret);
     if (ret !== null) this.zero(kindOf(ret));
     this.m.define(f, this.b);
@@ -861,6 +647,14 @@ class Generator {
     this.m.define(f, this.b);
   }
 
+  private loadReg(slot: number): void {
+    const b = this.b;
+    const k = kindOf(this.d.regs[slot].width);
+    b.i32(0);
+    b.mem(k === 'i32' ? 0x28 : 0x29, k === 'i32' ? 2 : 3, this.regAt[slot]);
+    if (k === 'pair') { b.i32(0); b.mem(0x29, 3, this.regAt[slot] + 8); }
+  }
+
   private storeSig(k: number): void {
     const g = (this.sigPlace[k] as { g: number[] }).g;
     [...g].reverse().forEach((x) => this.b.gset(x));
@@ -871,7 +665,7 @@ class Generator {
     g.forEach((l, i) => {
       const w = l.reg ? this.d.regs[l.slot].width : this.d.signals[l.slot].width;
       const k = kindOf(w);
-      if (l.reg) this.regG[l.slot].forEach((x) => this.b.gget(x));
+      if (l.reg) this.loadReg(l.slot);
       else this.sigValue(l.slot, true);
       this.constant(l.value, k);
       this.eq(k);
@@ -958,7 +752,7 @@ class Generator {
       [...ls].reverse().forEach((x) => b.set(x));
       return ls;
     });
-    const saved = { localIdx: this.localIdx, localWidths: this.localWidths, retTo: this.retTo, raw: this.raw };
+    const saved = { localIdx: this.localIdx, localWidths: this.localWidths, retTo: this.retTo, raw: this.raw, current: this.current };
     this.localIdx = params;
     for (let i = r.params.length; i < r.locals.length; i++) this.localIdx[i] = b.locs(kindOf(r.locals[i]));
     readBeforeWritten(r.body, r.locals, r.params.length).forEach((early, i) => {
@@ -967,6 +761,7 @@ class Generator {
       [...this.localIdx[i]].reverse().forEach((x) => b.set(x));
     });
     this.localWidths = r.locals;
+    this.current = r;
     this.raw = raw;
     this.inlined.add(r);
     const k = ret === null ? null : kindOf(ret);
@@ -1022,6 +817,8 @@ class Generator {
         const c = (v: bigint): void => (k === 'i32' ? b.i32(v) : b.i64(v));
         c(s.from);
         b.set(counter);
+        const comes = b.local(T_I32); // for a loop that has paths: whether the step comes first, or after a path
+        if (s.samePath) { b.i32(1); b.set(comes); }
         const out = b.block();
         const loop = b.loop();
         b.get(counter);
@@ -1031,7 +828,16 @@ class Generator {
         if (s.until) { this.test(s.until); b.brIf(out); }
         b.get(counter);
         b.set(this.localIdx[s.local][0]);
-        this.block(s.body, ret);
+        let body = s.body;
+        if (k === 'i32' && s.samePath && this.hasPaths(s, s.samePath)) {
+          // What returns before the step does anything comes before its paths.
+          const first = body.findIndex((x) => !(x.k === 'if' && x.else.length === 0 && x.then.length === 1 && x.then[0].k === 'return'));
+          const ends = body.slice(0, first < 0 ? body.length : first);
+          this.block(ends, ret);
+          body = body.slice(ends.length);
+          this.paths(s, s.samePath, [...(s.until ? [s.until] : []), ...ends.map((x) => (x as I.Stmt & { k: 'if' }).cond)], counter, comes, loop);
+        }
+        this.block(body, ret);
         b.get(counter);
         c(1n);
         b.op(k === 'i32' ? 0x6a : 0x7c);
@@ -1053,6 +859,100 @@ class Generator {
         if (this.retTo) b.br(this.retTo); else b.op(0x0f);
         return;
     }
+  }
+
+  // Whether a loop with "same_path" can have paths: what its steps start from is in registers, memories and signals
+  // alone, and what they leave is too. The local variables of a step are then nobody else's.
+  private hasPaths(s: I.Stmt & { k: 'for' }, keys: I.Expr[]): boolean {
+    const first = keys.every((e) => e.w <= 64) && this.current !== null;
+    if (!first) return false;
+    const reads = (each: (f: (e: I.Expr) => void) => void): Map<number, number> => {
+      const n = new Map<number, number>();
+      each(function visit(e): void {
+        if (e.k === 'local') n.set(e.slot, (n.get(e.slot) ?? 0) + 1);
+        forChildren(e, visit);
+      });
+      return n;
+    };
+    if (reads((f) => keys.forEach(f)).size) return false;
+    const inside = reads((f) => { if (s.until) f(s.until); expressions(s.body, f); });
+    const all = reads((f) => expressions(this.current!.body, f));
+    return [...all].every(([l, n]) => (inside.get(l) ?? 0) === 0 || inside.get(l) === n);
+  }
+
+  // At the start of a step of a loop that has paths: runs the paths of the place at which the step starts, each until
+  // one does a step, and then goes on with the loop from the step after it. When none does, the step runs as always.
+  // A step that comes first in the loop, or after a path, is then counted: when enough of them have started here, the
+  // host is asked to record a path. (The steps after it are in that path, and need none of their own.)
+  //
+  // The places are in a table of PLACES entries of PLACE_BYTES bytes: the 64 bits of the first of the loop's keys, the
+  // steps counted, and the first path (its number in the module's table of functions; 0: none). A place is at one of
+  // the two entries that its key gives.
+  private paths(s: I.Stmt & { k: 'for' }, keys: I.Expr[], ends: I.Expr[], counter: number, comes: number, next: object): void {
+    const b = this.b;
+    if (!this.often) {
+      this.often = this.m.global(T_I32, 'often');
+      this.nextPath = this.alloc(4 * MOST_PATHS);
+      this.m.table = 'paths';
+    }
+    let inKey = 0;
+    let bits = 0;
+    while (inKey < keys.length && bits + keys[inKey].w <= 64) bits += keys[inKey++].w;
+    let l = this.loops.findIndex((x) => x.loop === s);
+    if (l < 0) l = this.loops.push({ loop: s, locals: this.localWidths, keys, ends, inKey, places: this.alloc(PLACE_BYTES * PLACES) }) - 1;
+    const at = this.loops[l].places;
+    const key = b.local(T_I64);
+    const entry = b.local(T_I32);
+    const path = b.local(T_I32);
+    const to = b.local(T_I32);
+    keys.slice(0, inKey).forEach((e, i) => {
+      if (i) { b.get(key); b.i64(e.w); b.op(0x86); }
+      this.exprAs(e, 'i64');
+      if (i) b.op(0x84);
+      b.set(key);
+    });
+    b.get(key); b.i64(0x9e3779b97f4a7c15n); b.op(0x7e); b.i64(64 - Math.log2(PLACES)); b.op(0x88, 0xa7);
+    b.i32(Math.log2(PLACE_BYTES)); b.op(0x74); b.set(entry);
+    const out = b.block();
+    const found = b.block();
+    const is = (): void => { b.get(entry); b.mem(0x29, 3, at); b.get(key); b.op(0x51); b.brIf(found); };
+    is();
+    b.get(entry); b.i32(PLACE_BYTES); b.op(0x73); b.set(entry);
+    is();
+    b.get(comes); b.op(0x45); b.brIf(out);
+    // A new place takes the entry of the two that has no path, or this one.
+    b.get(entry); b.mem(0x28, 2, at + 12);
+    b.if();
+    b.get(entry); b.i32(PLACE_BYTES); b.op(0x73); b.set(entry);
+    b.end();
+    b.get(entry); b.get(key); b.mem(0x37, 3, at);
+    b.get(entry); b.i64(0); b.mem(0x37, 3, at + 8);
+    b.end();
+    b.get(entry); b.mem(0x28, 2, at + 12); b.set(path);
+    const none = b.block();
+    const each = b.loop();
+    b.get(path); b.op(0x45); b.brIf(none);
+    b.get(counter); b.get(path); b.callIndirect(this.pathType); b.tee(to);
+    b.get(counter); b.op(0x47);
+    b.if();
+    b.get(to); b.set(counter);
+    b.i32(1); b.set(comes);
+    b.br(next);
+    b.end();
+    b.get(path); b.i32(2); b.op(0x74); b.mem(0x28, 2, this.nextPath); b.set(path);
+    b.br(each);
+    b.end();
+    b.end();
+    b.get(comes); b.op(0x45); b.brIf(out);
+    b.get(entry);
+    b.get(entry); b.mem(0x28, 2, at + 8); b.i32(1); b.op(0x6a); b.tee(to);
+    b.mem(0x36, 2, at + 8);
+    b.get(to); b.gget(this.often); b.op(0x46);
+    b.if();
+    b.i32(l); b.get(entry); b.get(counter); b.call(this.fRecord);
+    b.end();
+    b.end();
+    b.i32(0); b.set(comes);
   }
 
   // The value to store at a place whose width is pw: v, or, for a part of it, the old value with the bits of the
@@ -1084,9 +984,18 @@ class Generator {
     }
     if (p.k === 'reg') {
       const pw = this.d.regs[p.slot].width;
-      const gs = this.regG[p.slot];
-      this.merged(s, pw, () => gs.forEach((x) => b.gget(x)));
-      [...gs].reverse().forEach((x) => b.gset(x));
+      const k = kindOf(pw);
+      const at = this.regAt[p.slot];
+      b.i32(0);
+      this.merged(s, pw, () => this.loadReg(p.slot));
+      if (k === 'pair') {
+        const hi = b.local(T_I64);
+        b.set(hi);
+        b.mem(0x37, 3, at);
+        b.i32(0); b.get(hi); b.mem(0x37, 3, at + 8);
+        return;
+      }
+      if (k === 'i32') b.mem(0x36, 2, at); else b.mem(0x37, 3, at);
       return;
     }
     // A write past the end of a memory changes nothing.
@@ -1397,7 +1306,7 @@ class Generator {
     const k = kindOf(w);
     switch (e.k) {
       case 'const': this.constant(e.v, k); return;
-      case 'reg': this.regG[e.slot].forEach((x) => b.gget(x)); return;
+      case 'reg': this.loadReg(e.slot); return;
       case 'sig': this.sigValue(e.slot); return;
       case 'local': this.localIdx[e.slot].forEach((x) => b.get(x)); return;
       case 'mem': this.read(this.memAt[e.slot], this.d.mems[e.slot].size, bytesOf(this.d.mems[e.slot].width), kindOf(this.d.mems[e.slot].width), k, e.index); return;
@@ -1889,11 +1798,77 @@ function slotOf(list: { path: string }[], path: string, what: string): number {
   return i;
 }
 
+const OFTEN = 3000; // how many steps start at a place before a path is made for it: about as many as repay making it
+const NEVER = -0x40000000; // a count of steps from which no path is made for a place
+const LATER = -20000; // a count of steps for a place whose next step gave no path
+const EACH = 6; // the most paths of one place
+const TOGETHER = 24; // how many paths are waited for before their module is made while the machine runs
+
+// The paths of one machine: recorded when its module asks (Generator.paths), compiled some at a time, and put into the
+// module's table of functions, where it finds them.
+class Paths {
+  private readonly host: PathHost;
+  private readonly from: ConstructorParameters<typeof Recorder>[1];
+  private readonly ex: Exports;
+  private readonly table: WebAssembly.Table;
+  private readonly words: Uint32Array;
+  private readonly counts: Int32Array;
+  private readonly keys: BigUint64Array;
+  private waiting: { loop: number; entry: number; key: bigint; path: Path }[] = [];
+  private made = 1; // the number of the next path
+
+  constructor(host: PathHost, m: Executor, ex: Exports) {
+    this.host = host;
+    this.ex = ex;
+    this.table = ex.paths as WebAssembly.Table;
+    this.words = new Uint32Array(ex.memory.buffer);
+    this.counts = new Int32Array(ex.memory.buffer);
+    this.keys = new BigUint64Array(ex.memory.buffer);
+    this.from = { reg: (i) => m.regValue(i), mem: (i, k) => m.memValue(i, k), sig: (i) => m.signalValue(i) };
+  }
+
+  get count(): number { return this.made - 1; }
+
+  // Records the path that starts at step `step` of a loop, at the place of the entry.
+  record(loop: number, entry: number, step: number): void {
+    const l = this.host.loops[loop];
+    const at = l.places + entry;
+    if (this.made + this.waiting.length >= MOST_PATHS) { this.counts[at / 4 + 2] = NEVER; return; }
+    const path = new Recorder(this.host, this.from).record(l, step);
+    this.counts[at / 4 + 2] = path ? NEVER : LATER;
+    if (!path) return;
+    this.waiting.push({ loop, entry, key: this.keys[at / 8], path });
+    if (this.waiting.length >= TOGETHER) this.make();
+  }
+
+  // Compiles the paths recorded and puts each last among those of its place.
+  make(): void {
+    if (this.waiting.length === 0) return;
+    const list = this.waiting;
+    this.waiting = [];
+    const bytes = pathModule(this.host, list.map((x) => ({ loop: this.host.loops[x.loop], path: x.path })));
+    const made = new WebAssembly.Instance(new WebAssembly.Module(bytes as BufferSource), { main: this.ex as WebAssembly.ModuleImports }).exports;
+    this.table.grow(this.made + list.length - this.table.length);
+    list.forEach((x, i) => {
+      const at = this.host.loops[x.loop].places + x.entry;
+      if (this.keys[at / 8] !== x.key) return; // another place has taken the entry
+      const n = this.made + i;
+      this.table.set(n, made[`p${i}`] as () => void);
+      let link = at / 4 + 3;
+      let before = 0;
+      for (; this.words[link] !== 0; before++) link = this.host.next / 4 + this.words[link];
+      this.words[link] = n;
+      this.counts[at / 4 + 2] = before + 1 < EACH ? 0 : NEVER;
+    });
+    this.made += list.length;
+  }
+}
+
 // An executor that runs the module of a Design.
 export class WasmMachine implements Executor {
   readonly design: I.Design;
   private readonly ex: Exports;
-  private readonly regs: WebAssembly.Global[][];
+  private readonly regs: (Uint32Array | BigUint64Array)[];
   private readonly sigs: (WebAssembly.Global[] | bigint)[];
   private readonly views: (Uint8Array | Uint16Array | Uint32Array | BigUint64Array)[];
   private readonly stale: WebAssembly.Global;
@@ -1901,19 +1876,25 @@ export class WasmMachine implements Executor {
   private readonly hostWatch: Set<number>;
   private readonly hostReads: Set<number>;
   private visit: (n: number) => boolean = () => false;
+  private readonly paths: Paths | null = null;
 
-  constructor(design: I.Design, module: WebAssembly.Module, layout: Layout) {
+  constructor(design: I.Design, module: WebAssembly.Module, layout: Layout, often = OFTEN) {
     this.design = design;
-    const instance = new WebAssembly.Instance(module, { env: { wide, wide_test: wideTest, visit: (n: number) => (this.visit(n) ? 1 : 0) } });
+    const instance = new WebAssembly.Instance(module, { env: {
+      wide,
+      wide_test: wideTest,
+      visit: (n: number) => (this.visit(n) ? 1 : 0),
+      record: (loop: number, entry: number, step: number) => this.paths!.record(loop, entry, step),
+    } });
     this.ex = instance.exports as Exports;
     const g = (n: string): WebAssembly.Global => this.ex[n] as WebAssembly.Global;
-    this.regs = layout.regs.map((x) => x.map(g));
     this.sigs = layout.sigs.map((x) => (typeof x === 'bigint' ? x : x.map(g)));
     this.stale = g(layout.stale);
     this.changed = g(layout.changed);
     this.hostWatch = new Set(layout.hostWatch);
     this.hostReads = new Set(hostReads(design));
     const buffer = this.ex.memory.buffer;
+    this.regs = design.regs.map((x, i) => (x.width <= 32 ? new Uint32Array(buffer, layout.regs[i], 1) : new BigUint64Array(buffer, layout.regs[i], x.width <= 64 ? 1 : 2)));
     this.views = design.mems.map((m, i) => {
       const { at, bytes } = layout.mems[i];
       return bytes === 1 ? new Uint8Array(buffer, at, m.size) : bytes === 2 ? new Uint16Array(buffer, at, m.size) : bytes === 4 ? new Uint32Array(buffer, at, m.size) : new BigUint64Array(buffer, at, m.size);
@@ -1923,7 +1904,14 @@ export class WasmMachine implements Executor {
     design.mems.forEach((m, i) => { if (m.init !== null) design.tables[m.init].values.forEach((v, k) => this.setMemValue(i, k, v)); });
     this.stale.value = 1;
     this.changed.value = -1n;
+    if (layout.paths) {
+      g('often').value = often;
+      this.paths = new Paths(layout.paths, this, this.ex);
+    }
   }
+
+  // How many paths (paths.ts) have been made so far.
+  get pathsMade(): number { return this.paths?.count ?? 0; }
 
   settle(): void { this.ex.settle(); }
   clock(): void { this.ex.clock(); }
@@ -1941,6 +1929,7 @@ export class WasmMachine implements Executor {
         return reads && reads.every((s) => this.hostReads.has(s)) ? this.ex.runHost(ticks) : this.ex.run(ticks);
       } finally {
         this.visit = () => false;
+        this.paths?.make();
       }
     }
     let n = 0;
@@ -1967,9 +1956,14 @@ export class WasmMachine implements Executor {
     else g[0].value = Number(s32(v));
   }
 
-  regValue(slot: number): bigint { return WasmMachine.read(this.regs[slot]); }
+  regValue(slot: number): bigint {
+    const r = this.regs[slot];
+    return r.length === 2 ? pairValue(r[0] as bigint, r[1] as bigint) : BigInt(r[0]);
+  }
   setRegValue(slot: number, value: bigint): void {
-    WasmMachine.write(this.regs[slot], value);
+    const r = this.regs[slot];
+    if (r instanceof Uint32Array) r[0] = Number(value);
+    else { r[0] = value; if (r.length === 2) r[1] = value >> 64n; }
     this.changed.value = -1n;
   }
 
@@ -2039,15 +2033,21 @@ const modules = new WeakMap<I.Design, WebAssembly.Module>();
 
 // The tier of WebAssembly modules, which it makes and compiles when it first runs a Design. A Design that has no
 // module (wasmSupport) throws Unsupported.
-export const wasm: Tier = (design) => {
+export const wasm: Tier = (design) => machineOf(design);
+
+// The same tier, making a path (paths.ts) for each place at which `often` steps have started: for checks, which run a
+// machine for far fewer ticks than a person does.
+export const wasmWithPaths = (often: number) => (design: I.Design): WasmMachine => machineOf(design, often);
+
+function machineOf(design: I.Design, often?: number): WasmMachine {
   const p = wasmProgram(design);
   let module = modules.get(design);
   if (!module) {
     module = new WebAssembly.Module(p.bytes as BufferSource);
     modules.set(design, module);
   }
-  return new WasmMachine(design, module, p.layout);
-};
+  return new WasmMachine(design, module, p.layout, often);
+}
 
 // Compiles a Design's module without blocking (as a page must for a large module), so that `wasm` then runs it.
 export async function prepareWasm(design: I.Design): Promise<void> {
