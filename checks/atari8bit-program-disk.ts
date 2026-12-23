@@ -8,7 +8,7 @@
 // after the last it goes to the address at RUNAD ($02E0), or, when no part has set it, to the first part's first byte.
 //
 // The loader turns BASIC and the screen's DMA off and reads the disk with the serial port itself, at the faster rate that
-// machines/siodisk describes: two times 7 cycles a bit, AUDF3 = AUDF4 = 0. A command that gets no answer is sent again:
+// machines/atari8bit/siodisk.ugm describes: two times 7 cycles a bit, AUDF3 = AUDF4 = 0. A command that gets no answer is sent again:
 // the drive then listens at the other rate. Its variables are in its own memory, $0700 to $097F, so that a program can
 // have the whole of page 0 from $80 on.
 
@@ -18,7 +18,7 @@ const BOOT_SECTORS = 5;
 const HEADER = 16;
 export const LENGTH_AT = HEADER + 9;
 export const PROGRAM_AT = HEADER + BOOT_SECTORS * 128;
-export const DISK_BYTES = 737296; // the size of machines/siodisk's image
+export const DISK_BYTES = 737296; // the size of machines/atari8bit/siodisk.ugm's image
 
 export function programDisk(): Uint8Array {
   const a = assemble(`

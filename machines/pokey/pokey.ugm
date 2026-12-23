@@ -1,3 +1,15 @@
+// Atari's POKEY, the sound, keyboard, serial port and paddle chip of the Atari 8-bit computers, the Atari 5200 and
+// many arcade boards.
+//
+// One tick is one machine cycle (1.79 MHz).
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// chapter 5 (the clocks, the noise generators, the timers, the serial port, the keyboard's scan and the pots), checked by
+// the test programs of checks/atari8bit-acid800.ts, whose results decide the cycle of each interrupt and of each
+// generator's bits.
+//
+// The board gives the pots as numbers: the cycles of the 15 kHz clock in which each input's capacitor charges. `audio` is
+// the sum of the volumes of the channels whose output is 1; what a machine hears of it is atari_sound's.
 component atari_pokey {
   in access: u1;      // 1: the processor accesses a register in this cycle
   in rw: u1;          // 1: it reads
@@ -390,7 +402,8 @@ component atari_pokey {
   }
 }
 
-// The loudness of the sum of POKEY's four volumes.
+// The loudness of the sum of POKEY's four volumes. The manual (chapter 5) says that the output is nearly linear up to a
+// sum of 15, that 30 is about 50% louder and 60 about twice as loud as 15; this curve, UGM's own, passes through those.
 const POKEY_LEVEL: u10[64] = [
   0, 31, 60, 88, 115, 141, 165, 189, 211, 232, 253, 272, 291, 308, 325, 341,
   357, 371, 386, 399, 412, 424, 436, 447, 457, 468, 477, 487, 495, 504, 512, 520,

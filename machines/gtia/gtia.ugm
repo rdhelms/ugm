@@ -1,3 +1,22 @@
+// Atari's GTIA, the graphics chip of the Atari 8-bit computers and the Atari 5200: it draws the players and missiles over
+// ANTIC's playfield, finds their collisions and gives the picture's colours. PAL = 0 is the NTSC chip and
+// PAL = 1 the PAL chip: they differ in the colours and in the register that tells a program which it is.
+//
+// One tick is one machine cycle, two colour clocks, which ANTIC's codes of the cycle give. `picture` holds 376 x 240 half
+// colour clocks: the 188 colour clocks from 34 on of the 240 lines in which ANTIC displays.
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// chapter 6 (the registers, the objects' shift registers, the priority equations and the modes of PRIOR's bits 7 and 6),
+// checked by the test programs of checks/atari8bit-acid800.ts, whose results decide the colour clock in which each write
+// takes effect.
+//
+// The colours: the chip gives a luminance of 16 steps and a hue, whose phase the monitor turns into a colour. Here a step
+// is 17 of 255 in red, green and blue, and a hue is a vector of length 0.21 (white is 1) in the (U, V) plane. NTSC's hue 1
+// is at 180 degrees and each next one 360/14 degrees less, so that hue 15 is hue 1's colour, as Atari's
+// service manual of the 400 and 800 has the trimmer set; PAL's are at the angles of the manual's table 14. That trimmer and the monitor change them.
+//
+// Not described: the colours that half colour clocks take on an NTSC television (artifacts), and PAL's blending of each
+// line's colour with the line above.
 component atari_gtia(PAL: u1 = 0) {
   in access: u1;     // 1: the processor accesses a register in this cycle
   in rw: u1;         // 1: it reads
@@ -357,7 +376,7 @@ component atari_gtia(PAL: u1 = 0) {
   }
 }
 
-// The colours: bits 7..4 the hue, bits 3..0 the luminance.
+// The NTSC chip's colours: bits 7..4 the hue, bits 3..0 the luminance.
 const GTIA_NTSC: u24[256] = [
   0x000000, 0x111111, 0x222222, 0x333333, 0x444444, 0x555555, 0x666666, 0x777777,
   0x888888, 0x999999, 0xAAAAAA, 0xBBBBBB, 0xCCCCCC, 0xDDDDDD, 0xEEEEEE, 0xFFFFFF,
@@ -393,7 +412,7 @@ const GTIA_NTSC: u24[256] = [
   0x889D1B, 0x99AE2C, 0xAABF3D, 0xBBD04E, 0xCCE15F, 0xDDF270, 0xEEFF81, 0xFFFF92,
 ];
 
-//
+// And of the PAL chip.
 const GTIA_PAL: u24[256] = [
   0x000000, 0x111111, 0x222222, 0x333333, 0x444444, 0x555555, 0x666666, 0x777777,
   0x888888, 0x999999, 0xAAAAAA, 0xBBBBBB, 0xCCCCCC, 0xDDDDDD, 0xEEEEEE, 0xFFFFFF,

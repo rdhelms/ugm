@@ -1,3 +1,14 @@
+// A disk drive of the Atari 8-bit computers, device $31 on the serial bus, with the disk whose image (.atr) the person
+// supplies. It is no particular drive: it answers the commands of the serial bus's protocol as Atari's 810 does, those of
+// disks of more than 720 sectors and of 256-byte sectors as Atari's 1050 and the XF551 do, and the command "?" of the
+// drives that also listen at a faster rate, to which it answers with that rate's divisor, 0: 14 cycles a bit.
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// chapters 9 (the serial bus: the frames, their checksums and the answers' order) and 10 (the commands).
+//
+// An image starts with 16 bytes, which give the size of a sector; the first three sectors have 128 bytes on every disk.
+// The disk is written in the image. The drive has none of a real one's delays for its motor, its head and the disk's turn,
+// so copy protection that measures them does not find them.
 component siodisk {
   in command: u1;     // the level of the bus's command line
   in from: u1;        // the level of the computer's data output
@@ -60,9 +71,9 @@ component siodisk {
     return s[7:0] + zext(s[8], 8);
   }
 
-  // Whether a sector's bytes lie in the image.
-  fn has(offset: u20, n: u9) -> u1 {
-    return sector != 0 && offset + zext(n, 20) <= size;
+  // Whether the image holds a sector, or at least its start: the bytes of an image's last sector after its end read as 0.
+  fn has(offset: u20) -> u1 {
+    return sector != 0 && offset < size;
   }
 
   // Byte i of the answer to a command.
@@ -127,7 +138,7 @@ component siodisk {
       0x3F => { length = 1; }
       0x4E => { length = 12; }
       0x52 | 0x50 | 0x57 => {
-        if has(offset, n) == 0 { phase = REFUSE; }
+        if has(offset) == 0 { phase = REFUSE; }
       }
       0x21 | 0x22 => { length = wide == 1 ? 9'd256 : 9'd128; spot = 16; }
       _ => { phase = REFUSE; }

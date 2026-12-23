@@ -1,0 +1,51 @@
+{
+  "machine": "atari5200",
+  "original": false,
+  "claims": [
+    {
+      "id": "acid5200",
+      "subject": "atari5200",
+      "statement": "The 47 tests of Acid5200 (of Acid800 1.2), those that its author's cartridge of the whole suite holds, each run from its own cartridge on the Atari 5200 of machines/atari5200 on the WebAssembly tier, from power-on, with Altirra's 5200 ROM as the start-up ROM, write \"Pass\" on the screen. The suite's readme says that its tests all pass on real hardware. The other tiers give what the WebAssembly tier gives by the tier agreement claims of machines/atari5200.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Avery Lee's Acid5200, of Acid800 1.2, its tests' standalone programs",
+        "url": "https://www.virtualdub.org/downloads/Acid800-1.2.7z",
+        "revision": "the archive with SHA-256 4074e6a40db1833e97603e334ca130f5923bff34a0d4f8a83e2ecf9617de1b20, whose files the check fetches from the repository dbhq-uk/acid800 at commit 05971b0f002361d5704667d0d27b94129b4d986d",
+        "licence": "MIT",
+        "origin": {
+          "kind": "checked-on-original",
+          "url": "https://github.com/dbhq-uk/acid800/blob/05971b0f002361d5704667d0d27b94129b4d986d/README.html"
+        }
+      },
+      "check": "atari5200-acid5200",
+      "expect": {
+        "unit": "test",
+        "total": 47,
+        "passing": 47
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "atari5200",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), atari5200 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that atari5200 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs atari5200). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "atari5200-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

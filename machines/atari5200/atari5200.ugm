@@ -1,3 +1,17 @@
+// The Atari 5200 SuperSystem: the Atari 8-bit computers' processor, ANTIC, GTIA and POKEY with 16 KiB of memory, for
+// cartridges, with analogue controllers that have a keypad. This is the first console, with four controller ports.
+//
+// One tick is one machine cycle: ANTIC has the bus in the cycles in which it reads the memory or refreshes it, and the
+// processor in all others.
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// chapter 13 (the memory map, the controllers and the switch lines), checked by the test programs of
+// checks/atari8bit-acid800.ts.
+//
+// A pad's directions push the analogue stick to its ends; a pointer on the picture puts port 1's where it points.
+//
+// Not described: the light pen, the trackball and the expansion port. A read of an address that selects nothing gives the
+// last byte on the data bus.
 component atari5200 {
   in stick1: u6;       // 1: held. Bit 0 up, 1 down, 2 left, 3 right, 4 the lower button, 5 the upper button
   in stick2: u6;

@@ -1,3 +1,20 @@
+// The Atari 8-bit computers: the 400 and 800 with 48 KiB of memory (MODEL = 0), the 800XL (MODEL = 1) and the 130XE
+// (MODEL = 2), for NTSC televisions, or for PAL ones (PAL = 1): the board, with the keyboard, the joysticks or a pair of
+// paddles, a cartridge and a disk drive.
+//
+// One tick is one machine cycle: ANTIC has the bus in the cycles in which it reads the memory or refreshes it, and the
+// processor in all others.
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// chapters 2 (the memory maps, port B's banks and what an address that selects nothing reads) and 7 (the controllers),
+// checked by the test programs of checks/atari8bit-acid800.ts.
+//
+// The person supplies the ROMs, or takes the free ones that the setups name: `os` is 10 KiB for MODEL 0, which start at
+// $D800, and 16 KiB for the others; `basic` is the BASIC of the XL computers, which starts unless Option is held. On the
+// 400 and 800 BASIC is a cartridge.
+//
+// Not described: the cassette recorder, printers, the parallel bus, the 800's right
+// cartridge slot, light pens (a joystick's trigger is on their line, as on the port's pin), and the 1200XL's leds and keys.
 component atari8bit(MODEL: u2 = 1, PAL: u1 = 0) {
   in keys: u64;        // 1: held. Bit k: the key that POKEY numbers k; 0x09 and 0x29 are the two Shift keys,
                        // 0x19 Control and 0x24 Break, whose numbers no key has

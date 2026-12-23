@@ -1,3 +1,19 @@
+// Atari's ANTIC, the display processor of the Atari 8-bit computers and the Atari 5200: it
+// runs the display list, reads the playfield's and the players' and missiles' bytes from the memory, and refreshes it.
+// PAL = 0 is the NTSC chip and PAL = 1 the PAL chip: they differ in the lines of a frame.
+//
+// One tick is one machine cycle, two colour clocks. A line has 114 cycles, numbered from 0 (`h`), and a frame 262 lines or
+// 312 (`v`); the display list runs in lines 8 to 247.
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// chapter 4 (the registers, the modes, scrolling, the DMA's cycles and the interrupts), checked by the test programs of
+// checks/atari8bit-acid800.ts, whose results decide the cycle in which each write and each interrupt takes effect.
+//
+// The chip gives GTIA a code of three bits for each colour clock: 0 the background, 1 vertical sync, 2 and 3 blank (3: in a
+// mode of half colour clocks), 4 to 7 the playfields 0 to 3, or in such a mode the clock's two pixels.
+//
+// Not described: the abnormal DMA that a write to DMACTL, HSCROL or CHACTL in the middle of a line's fetches can cause
+// beyond what the tests see.
 component atari_antic(PAL: u1 = 0) {
   in res: u1;
   in access: u1;     // 1: the processor accesses a register in this cycle

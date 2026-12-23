@@ -1,3 +1,10 @@
+// The MOS Technology 6520 Peripheral Interface Adapter (Motorola's 6820 and 6821 are alike): two 8-bit ports, each with a
+// data direction register, a control register, an interrupt input and a line that is an interrupt input or an output.
+//
+// One tick is one cycle of the clock (phi2).
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// sections 2.5 and 14.5, checked by the test programs of checks/atari8bit-acid800.ts.
 component mos6520 {
   in res: u1;
   in access: u1;     // 1: the processor accesses a register in this cycle
