@@ -1,0 +1,29 @@
+{
+  "machine": "huc6270",
+  "name": "Hudson HuC6270 video display controller",
+  "summary": "The chip of 1987 that draws the PC Engine's picture from 64 KiB of video memory: a background of 8 x 8 tiles, 64 sprites of up to 32 x 64 dots, and block transfers. UGM describes it dot by dot, with each tile read at its first dot and a line's sprites at the start of its display period.",
+  "partOf": [
+    "PC Engine (TurboGrafx-16)",
+    "SuperGrafx"
+  ],
+  "parts": {
+    "huc6270": {
+      "name": "HuC6270",
+      "about": "Reads the map, the tiles and the sprites from video memory, gives the number of each dot's colour, makes transfers and asks for interrupts.",
+      "members": {
+        "vram": "Video memory",
+        "satb": "Sprite table"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's HuC6270",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/pce/vdp",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}

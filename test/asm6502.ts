@@ -1,16 +1,18 @@
-// A small two-pass 6502 assembler for the test programs that this project writes (documented opcodes only).
+// A small two-pass 6502 assembler for the test programs that this project writes (documented opcodes only), and one for
+// the HuC6280, with the instructions that it adds.
 //
 // Syntax, one statement per line, ";" starts a comment:
 //   label:                      defines label as the current address (may precede a statement on the same line)
 //   NAME = expr                 defines a constant
 //   .org expr                   continues at an address
 //   .byte expr, ...   .word expr, ...   .fill count, expr
-//   mnemonic [operand]          operand: #e, e, e,X, e,Y, (e,X), (e),Y, (e), A
+//   mnemonic [operand]          operand: #e, e, e,X, e,Y, (e,X), (e),Y, (e), A; and for the HuC6280's
+//                               block moves source,destination,length
 // Expressions: numbers ($hex, %binary, decimal), names, <e (low byte), >e (high byte), + - * & | between terms,
 // and parentheses only around a whole operand, as in the addressing modes above. Zero-page addressing is chosen
 // when the operand's value is known in the first pass and below $100.
 
-type Mode = 'imp' | 'acc' | 'imm' | 'zp' | 'zpx' | 'zpy' | 'abs' | 'abx' | 'aby' | 'ind' | 'izx' | 'izy' | 'rel';
+type Mode = 'imp' | 'acc' | 'imm' | 'zp' | 'zpx' | 'zpy' | 'abs' | 'abx' | 'aby' | 'ind' | 'izx' | 'izy' | 'rel' | 'zpi' | 'blk';
 
 const OPCODES: Record<string, Partial<Record<Mode, number>>> = {};
 function op(name: string, modes: Partial<Record<Mode, number>>): void {
@@ -48,12 +50,27 @@ for (const [name, code] of [
   op(name, { imp: code });
 }
 
-const SIZE: Record<Mode, number> = { imp: 1, acc: 1, imm: 2, zp: 2, zpx: 2, zpy: 2, izx: 2, izy: 2, rel: 2, abs: 3, abx: 3, aby: 3, ind: 3 };
+// The HuC6280's own instructions and modes (TST, RMB, SMB, BBR and BBS left out).
+const HUC6280: typeof OPCODES = { ...OPCODES };
+for (const [name, modes] of Object.entries({
+  ORA: { zpi: 0x12 }, AND: { zpi: 0x32 }, EOR: { zpi: 0x52 }, ADC: { zpi: 0x72 }, STA: { zpi: 0x92 }, LDA: { zpi: 0xb2 }, CMP: { zpi: 0xd2 }, SBC: { zpi: 0xf2 },
+  INC: { acc: 0x1a }, DEC: { acc: 0x3a }, BIT: { imm: 0x89, zpx: 0x34, abx: 0x3c }, STZ: { zp: 0x64, zpx: 0x74, abs: 0x9c, abx: 0x9e },
+  TRB: { zp: 0x14, abs: 0x1c }, TSB: { zp: 0x04, abs: 0x0c }, BRA: { rel: 0x80 }, BSR: { rel: 0x44 },
+  ST0: { imm: 0x03 }, ST1: { imm: 0x13 }, ST2: { imm: 0x23 }, TAM: { imm: 0x53 }, TMA: { imm: 0x43 },
+  PHY: { imp: 0x5a }, PLY: { imp: 0x7a }, PHX: { imp: 0xda }, PLX: { imp: 0xfa }, SXY: { imp: 0x02 }, SAX: { imp: 0x22 }, SAY: { imp: 0x42 },
+  CLA: { imp: 0x62 }, CLX: { imp: 0x82 }, CLY: { imp: 0xc2 }, CSL: { imp: 0x54 }, CSH: { imp: 0xd4 }, SET: { imp: 0xf4 },
+  TII: { blk: 0x73 }, TDD: { blk: 0xc3 }, TIN: { blk: 0xd3 }, TIA: { blk: 0xe3 }, TAI: { blk: 0xf3 },
+} satisfies typeof OPCODES)) HUC6280[name] = { ...OPCODES[name], ...modes };
+
+const SIZE: Record<Mode, number> = { imp: 1, acc: 1, imm: 2, zp: 2, zpx: 2, zpy: 2, izx: 2, izy: 2, rel: 2, abs: 3, abx: 3, aby: 3, ind: 3, zpi: 2, blk: 7 };
 
 export type Assembled = { bytes: Map<number, number>; labels: Map<string, number> };
 
 // Assembles `source`; returns every byte written, by address, and every label.
-export function assemble(source: string): Assembled {
+export const assemble = (source: string): Assembled => assembleWith(OPCODES, source);
+export const assemble6280 = (source: string): Assembled => assembleWith(HUC6280, source);
+
+function assembleWith(opcodes: typeof OPCODES, source: string): Assembled {
   const labels = new Map<string, number>();
   let result: Assembled | null = null;
   const chosen = new Map<number, Mode>(); // the addressing mode chosen for each line in pass 1
@@ -123,7 +140,14 @@ export function assemble(source: string): Assembled {
         case '.fill': { const [n, v] = args(); for (let i = 0; i < known(n); i++) emit(known(v)); return; }
       }
       const name = word.toUpperCase();
-      const modes = OPCODES[name] ?? fail(`unknown instruction "${word}"`);
+      const modes = opcodes[name] ?? fail(`unknown instruction "${word}"`);
+      if (modes.blk !== undefined) {
+        const parts = args();
+        if (parts.length !== 3) fail('a block move has a source, a destination and a length');
+        emit(modes.blk);
+        for (const a of parts) { const v = known(a); emit(v); emit(v >> 8); }
+        return;
+      }
       let mode: Mode;
       let expr = '';
       let m: RegExpExecArray | null;
@@ -132,7 +156,7 @@ export function assemble(source: string): Assembled {
       else if (operand[0] === '#') { mode = 'imm'; expr = operand.slice(1); }
       else if ((m = /^\((.+),\s*[xX]\)$/.exec(operand))) { mode = 'izx'; expr = m[1]; }
       else if ((m = /^\((.+)\),\s*[yY]$/.exec(operand))) { mode = 'izy'; expr = m[1]; }
-      else if ((m = /^\((.+)\)$/.exec(operand))) { mode = 'ind'; expr = m[1]; }
+      else if ((m = /^\((.+)\)$/.exec(operand))) { mode = modes.zpi !== undefined ? 'zpi' : 'ind'; expr = m[1]; }
       else if (modes.rel !== undefined) { mode = 'rel'; expr = operand; }
       else {
         let index = '';

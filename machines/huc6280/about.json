@@ -1,0 +1,56 @@
+{
+  "machine": "huc6280",
+  "name": "Hudson HuC6280 processor",
+  "summary": "The chip of 1987 at the centre of the PC Engine: a 65C02 processor with block moves, exchanges and eight mapping registers that give it 2 MiB of addresses, and a sound generator of six channels. UGM describes the processor cycle by cycle, and the sound generator sample by sample.",
+  "partOf": [
+    "PC Engine (TurboGrafx-16)",
+    "SuperGrafx"
+  ],
+  "parts": {
+    "huc6280": {
+      "name": "HuC6280 processor",
+      "about": "Runs the program one bus cycle at a time, at its low or its high speed."
+    },
+    "huc6280_psg": {
+      "name": "HuC6280 sound generator",
+      "about": "Six channels that each play a wave of 32 samples or the values that the program writes; two of them can give noise, and one can bend the pitch of another.",
+      "members": {
+        "wave": "Waves"
+      }
+    },
+    "huc6280_bench": {
+      "name": "HuC6280 test bench",
+      "about": "The processor with 2 MiB of RAM, for running its tests.",
+      "members": {
+        "cpu": "Processor",
+        "ram": "RAM"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's HuC6280 processor",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/huc6280",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    },
+    {
+      "name": "MAME's c6280.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/c6280.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Charles MacDonald",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's c6280.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/c6280.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Charles MacDonald",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,288 @@
+{
+  "machine": "pc-engine",
+  "root": "pc_engine",
+  "lenses": [
+    {
+      "name": "background colours",
+      "target": {
+        "memory": "board.vce.colors"
+      },
+      "at": 0,
+      "view": {
+        "array": 256,
+        "stride": 16,
+        "of": {
+          "rgb": 3,
+          "red": 3,
+          "green": 6,
+          "blue": 0
+        }
+      }
+    },
+    {
+      "name": "sprite colours",
+      "target": {
+        "memory": "board.vce.colors"
+      },
+      "at": 4096,
+      "view": {
+        "array": 256,
+        "stride": 16,
+        "of": {
+          "rgb": 3,
+          "red": 3,
+          "green": 6,
+          "blue": 0
+        }
+      }
+    },
+    {
+      "name": "tiles",
+      "target": {
+        "memory": "board.vdc.vram"
+      },
+      "at": 0,
+      "indexes": "background colours",
+      "view": {
+        "array": 2048,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 16,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "bits": [
+                0,
+                8,
+                128,
+                136
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "sprite patterns",
+      "target": {
+        "memory": "board.vdc.vram"
+      },
+      "at": 0,
+      "indexes": "sprite colours",
+      "view": {
+        "array": 512,
+        "stride": 1024,
+        "of": {
+          "array": 16,
+          "stride": 16,
+          "of": {
+            "array": 16,
+            "stride": -1,
+            "start": 15,
+            "of": {
+              "bits": [
+                0,
+                256,
+                512,
+                768
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "map width",
+      "target": {
+        "register": "board.vdc.map_width"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "bit 0",
+            "at": 0,
+            "of": {
+              "uint": 1
+            }
+          },
+          {
+            "name": "bit 1",
+            "at": 1,
+            "of": {
+              "uint": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "map height",
+      "target": {
+        "register": "board.vdc.map_height"
+      },
+      "at": 0,
+      "view": {
+        "uint": 1
+      }
+    },
+    {
+      "name": "map",
+      "target": {
+        "memory": "board.vdc.vram"
+      },
+      "at": 0,
+      "indexes": "tiles",
+      "view": {
+        "array": {
+          "sum": [
+            32,
+            {
+              "lens": "map height",
+              "path": [],
+              "times": 32
+            }
+          ]
+        },
+        "stride": {
+          "sum": [
+            512,
+            {
+              "lens": "map width",
+              "path": [
+                "bit 0"
+              ],
+              "times": 512
+            },
+            {
+              "lens": "map width",
+              "path": [
+                "bit 1"
+              ],
+              "times": 1536
+            }
+          ]
+        },
+        "of": {
+          "array": {
+            "sum": [
+              32,
+              {
+                "lens": "map width",
+                "path": [
+                  "bit 0"
+                ],
+                "times": 32
+              },
+              {
+                "lens": "map width",
+                "path": [
+                  "bit 1"
+                ],
+                "times": 96
+              }
+            ]
+          },
+          "stride": 16,
+          "of": {
+            "uint": 11
+          }
+        }
+      }
+    },
+    {
+      "name": "sprites",
+      "target": {
+        "memory": "board.vdc.satb"
+      },
+      "at": 0,
+      "view": {
+        "array": 64,
+        "stride": 64,
+        "of": {
+          "record": [
+            {
+              "name": "y, from 64 above the picture",
+              "at": 0,
+              "of": {
+                "uint": 10
+              }
+            },
+            {
+              "name": "x, from 32 left of the picture",
+              "at": 16,
+              "of": {
+                "uint": 10
+              }
+            },
+            {
+              "name": "pattern",
+              "at": 33,
+              "of": {
+                "uint": 10
+              }
+            },
+            {
+              "name": "palette",
+              "at": 48,
+              "of": {
+                "uint": 4
+              }
+            },
+            {
+              "name": "over the background",
+              "at": 55,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "width in patterns",
+              "at": 56,
+              "of": {
+                "enum": {
+                  "uint": 1
+                },
+                "names": {
+                  "0": "one",
+                  "1": "two"
+                }
+              }
+            },
+            {
+              "name": "flip horizontally",
+              "at": 59,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "height in patterns",
+              "at": 60,
+              "of": {
+                "enum": {
+                  "uint": 2
+                },
+                "names": {
+                  "0": "one",
+                  "1": "two",
+                  "3": "four"
+                }
+              }
+            },
+            {
+              "name": "flip vertically",
+              "at": 63,
+              "of": {
+                "uint": 1
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

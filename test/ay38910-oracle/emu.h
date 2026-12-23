@@ -1,9 +1,9 @@
-// The few parts of MAME's emulation framework that MAME's ay8910.cpp (BSD-3-Clause) uses, so that
-// test/ay38910-oracle.cpp can compile that file, fetched at test time and never stored in this repository, on its
-// own. This file is UGM's own work (MIT OR Apache-2.0); it stands in for MAME's emu.h and implements only what
-// ay8910.cpp calls: a device with a clock and a type; sound streams whose samples the driver takes; callbacks, of
-// which a port's read gives its default (0xFF, the pins pulled high) and a write does nothing; and no-op save states
-// and logging.
+// The few parts of MAME's emulation framework that MAME's ay8910.cpp and c6280.cpp (BSD-3-Clause) use, so that
+// test/ay38910-oracle.cpp and test/huc6280-psg-oracle.cpp can compile those files, fetched at test time and never
+// stored in this repository, on their own. This file is UGM's own work (MIT OR Apache-2.0); it stands in for MAME's
+// emu.h and implements only what they call: a device with a clock and a type; sound streams whose samples the driver
+// takes; callbacks, of which a port's read gives its default (0xFF, the pins pulled high) and a write does nothing;
+// and no-op save states and logging.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -46,6 +46,8 @@ struct running_machine {
 
 class device_t {
 public:
+  using feature_type = int;
+  struct feature { static constexpr feature_type SOUND = 1; };
   device_t(const machine_config &, device_type type, const char *, device_t *, u32 clock) : m_type(type), m_clock(clock) {}
   virtual ~device_t() {}
   running_machine &machine() const { static running_machine m; return m; }
@@ -86,11 +88,12 @@ using devcb_write8 = callback<void(offs_t, u8)>;
 struct stream_buffer {
   using sample_t = float;
 };
-// The samples of one call of sound_stream_update, as ay8910.cpp writes them.
+// The samples of one call of sound_stream_update, as a device writes them.
 struct write_stream_view {
   std::vector<stream_buffer::sample_t> samples_out;
   int samples() const { return int(samples_out.size()); }
   void put(int index, stream_buffer::sample_t value) { samples_out[index] = value; }
+  void add_int(int index, s32 value, s32 max) { samples_out[index] += float(value) / max; }
   void fill(stream_buffer::sample_t value) { for (auto &s : samples_out) s = value; }
 };
 struct read_stream_view {};

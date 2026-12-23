@@ -39,6 +39,9 @@ import { ym2612YmfmWasm } from './ym2612-ymfm.ts';
 import { sdspSnesSpcWasm } from './sdsp-snes-spc.ts';
 import { snesSoundSnesSpcWasm } from './snes-sound-snes-spc.ts';
 import { snesAresWasm } from './snes-ares.ts';
+import { huc6280SingleStep } from './huc6280-singlesteptests.ts';
+import { huc6280PsgMame } from './huc6280-psg-mame.ts';
+import { pcEngineAres } from './pc-engine-ares.ts';
 import { gbaAresWasm } from './gba-ares.ts';
 import { gbaJsmolka } from './gba-jsmolka.ts';
 import { i8253Arduino } from './i8253-arduino.ts';
@@ -148,6 +151,9 @@ export const CHECKS: Check[] = [
   sdspSnesSpcWasm,
   snesSoundSnesSpcWasm,
   snesAresWasm,
+  huc6280SingleStep,
+  huc6280PsgMame,
+  pcEngineAres,
   gbaAresWasm,
   gbaJsmolka,
   i8253Arduino,

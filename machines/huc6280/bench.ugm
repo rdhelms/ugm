@@ -1,0 +1,18 @@
+// The HuC6280's processor with 2 MiB of RAM at every address: the machine that the SingleStepTests huc6280 corpus
+// assumes. No interrupt is asked for.
+
+component huc6280_bench {
+  inst cpu: huc6280;
+  mem ram: u8[2097152];
+
+  comb {
+    cpu.din = ram[cpu.addr];
+    cpu.st_lines = 0;
+  }
+
+  tick {
+    if cpu.wr == 1 {
+      ram[cpu.addr] = cpu.dout;
+    }
+  }
+}

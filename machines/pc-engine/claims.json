@@ -1,0 +1,52 @@
+{
+  "machine": "pc-engine",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ares",
+      "subject": "pc_engine",
+      "statement": "In each of the 32 runs of checks/pc-engine-ares.ts, the picture of the run's last frame (1104 x 240 pixels, one each master clock cycle) and at its end the RAM, the video memory, the sprite table, the colours, the sound generator's registers and the HuCard's RAM equal those of ares's PC Engine with its accurate picture chips at revision 99a40a4, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The runs are UGM-built HuCards: backgrounds of every size of map at each dot clock, sprites of every size with their limit on a line, the memory widths of two planes, grays, frames of 262 and 263 lines, scrolls and colours changed by line interrupts, video memory and sprite table transfers, the lengths of accesses to each part of the console, the timer and its interrupts, the pad, the banks of ROMs of 256 KiB to 2.5 MiB and Populous' RAM, video memory used all through the frame, periods of the display from 8 random sequences, and UGM's test card, which Play serves. The cards do not rely on what machines/huc6270 and machines/huc6280 say that they do otherwise than ares, nor on bit 7 of the port, which here says that there is no CD-ROM unit. The sound is not compared here.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's PC Engine (ares/pce: its processor, accurate picture chips, sound generator and HuCard boards), built headless with test/pc-engine-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/pce",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's PC Engine (ares/pce) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/pce"
+        }
+      },
+      "check": "pc-engine-ares",
+      "expect": {
+        "unit": "run",
+        "total": 32,
+        "passing": 32
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "pc_engine",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), pc_engine runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that pc_engine uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs pc_engine).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "pc-engine-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

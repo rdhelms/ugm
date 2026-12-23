@@ -20,8 +20,8 @@ export type AresConsole = {
   folders: string[]; // the folders of ares's repository it needs (git's cone mode also takes the files at each folder's parents)
   units: string[]; // ares's C++ translation units for it; libco/libco.c is its one C unit
   resource: string; // the header that ares's build generates from its pictures
-  // Whether ares lets a cartridge's own processor run behind the console's between their exchanges (its
-  // PROFILE_PERFORMANCE) or keeps the two together at every step.
+  // Whether to build ares by its PROFILE_PERFORMANCE, which lets a cartridge's own processor run behind the console's
+  // between their exchanges in place of keeping the two together at every step.
   apart: boolean;
 };
 

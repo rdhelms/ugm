@@ -1,0 +1,113 @@
+// Hudson Soft's HuC6260 video color encoder (VCE): 512 colours of 9 bits, and the timing of the picture, which it
+// gives the video display controller (machines/huc6270).
+//
+// Derived from ares's HuC6260 (ISC; see about.json derivedFrom).
+//
+// A tick is one cycle of the master clock, 21 477 272 Hz. A line has 1365 of them, and a frame 262 lines, or 263 when
+// CR asks for it. Dots start each 4, 3 or 2 cycles from the line's start on, the last at cycle 1360 or before. The
+// encoder shows each dot in the colour that its memory then holds for the dot's number (`pixel`).
+//
+// The processor's side: 0 CR (bits 1-0 the dot's length: 0 4 cycles, 1 3, 2 and 3 2; bit 2 the 263rd line; bit 7 grays
+// in place of colours), 2 and 3 the number of a colour, 4 and 5 the colour's low 8 bits and its bit 8, after which the
+// number goes up by 1. A colour is green (bits 8-6), red (5-3) and blue (2-0).
+//
+// `screen` is the picture: cycles 56 to 1159 of lines 20 to 259, one pixel each cycle, which holds the display and the
+// border around it of the usual periods. The seven steps of each colour are shown evenly spaced, and grays by the
+// brightness that the NTSC standard gives the colour; the voltages of the chip's own outputs are not described.
+
+component huc6260 {
+  in rd: u1;
+  in wr: u1;
+  in address: u3;
+  in din: u8;
+  out dout: u8;
+
+  out dot: u1;     // a dot starts in this tick
+  out line: u1;    // it is its line's first
+  out frame: u1;   // and its frame's
+  out clocks: u3;  // the cycles until the next dot, or the line's end after its last one; 0 when neither starts
+  out shown: u1;   // 1 in the tick after the picture's last pixel
+
+  reg pixel: u9;   // the number of the colour of the dot that starts, which the display controller gives
+
+  const LINE: u11 = 1365;
+  const LAST_DOT: u11 = 1360;
+  const LEFT: u11 = 56;
+  const WIDTH: u11 = 1104;
+  const TOP: u9 = 20;
+  const HEIGHT: u9 = 240;
+
+  mem colors: u9[512];
+  mem screen: u24[264960];
+  reg drawn: u1;
+
+  reg mode: u8;
+  reg number: u9;
+  reg h: u11;         // the cycle of the line
+  reg v: u9 = 262;    // the line; the first one starts in the first tick
+  reg next: u11;      // the cycle at which the next dot starts, or after the last dot its end
+  reg color: u24;     // the dot's
+  reg place: u19;     // of the picture's next pixel
+
+  wire now: u8;       // the mode, as this tick's access leaves it
+  comb {
+    shown = drawn;
+    now = wr == 1 && address == 0 ? din : mode;
+    let starts: u1 = h == next;
+    dot = starts == 1 && h <= LAST_DOT;
+    line = h == 0;
+    frame = h == 0 && v >= (now[2] == 1 ? 9'd262 : 9'd261);
+    clocks = starts == 0 ? 0 : h > LAST_DOT ? (LINE - h)[2:0] : now[1:0] == 0 ? 4 : now[1:0] == 1 ? 3 : 2;
+    dout = address == 4 ? colors[number][7:0] : address == 5 ? cat(7'h7F, colors[number][8]) : 0xFF;
+  }
+
+  fn spread(c: u3) -> u8 { return cat(c, c, c[2:1]); }
+
+  fn rgb(c: u9, gray: u1) -> u24 {
+    let g: u8 = spread(c[8:6]);
+    let r: u8 = spread(c[5:3]);
+    let b: u8 = spread(c[2:0]);
+    if gray == 1 {
+      let l: u8 = (zext(r, 16) * 77 + zext(g, 16) * 150 + zext(b, 16) * 29)[15:8];
+      return cat(l, l, l);
+    }
+    return cat(r, g, b);
+  }
+
+  tick {
+    if wr == 1 {
+      match address {
+        0 => { mode = din; }
+        2 => { number[7:0] = din; }
+        3 => { number[8] = din[0]; }
+        4 => { colors[number][7:0] = din; }
+        5 => { colors[number][8] = din[0]; number = number + 1; }
+        _ => { }
+      }
+    } else if rd == 1 && address == 5 {
+      number = number + 1;
+    }
+    drawn = 0;
+    if clocks != 0 {
+      if line == 1 {
+        v = frame == 1 ? 0 : v + 1;
+        if frame == 1 { place = 0; }
+      }
+      if dot == 1 {
+        color = rgb(colors[pixel], mode[7]);
+        next = h + zext(clocks, 11);
+      }
+    }
+    if h >= LEFT && h < LEFT + WIDTH && v >= TOP && v < TOP + HEIGHT {
+      screen[place] = color;
+      place = place + 1;
+      drawn = place == 264960;
+    }
+    if h == LINE - 1 {
+      h = 0;
+      next = 0;
+    } else {
+      h = h + 1;
+    }
+  }
+}

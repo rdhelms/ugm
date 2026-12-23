@@ -1,0 +1,159 @@
+// The sound generator (PSG) of Hudson Soft's HuC6280: six channels that each play a wave of 32 samples of 5 bits, or
+// the values that the processor writes; channels 4 and 5 can give noise instead, and channel 1 can bend the pitch of
+// channel 0.
+//
+// Derived from MAME's c6280.cpp (BSD-3-Clause; see about.json derivedFrom), whose samples checks/huc6280-psg-mame.ts
+// compares with this description's.
+//
+// Clock. The generator makes a sample each cycle of its clock (3 579 545 Hz in the PC Engine). Here that takes 6 ticks
+// of its state, one for each channel; `strobe` is 1 in the ticks in which `left` and `right` hold a new whole sample.
+// A write (`wr`) takes effect in its tick, before the tick's channel.
+//
+// Registers: 0 the channel that 2 to 7 are of; 1 the balance of the whole (left in bits 7-4, right in 3-0); 2 and 3
+// the period of a wave's sample, 12 bits (0 is 4096); 4 on (bit 7), direct (bit 6) and the volume (4-0); 5 the
+// channel's balance; 6 the wave's next sample, or in direct mode the output; 7 noise (bit 7) and its period (4-0,
+// inverted); 8 the period of the modulation, and 9 its control: bits 1-0 on, and the depth, bit 7 held at its start.
+// The two balances and bits 4-1 of the volume each take a channel down by 3 dB a step, and bit 0 of the volume by 1.5
+// dB; 15 steps of 3 dB down or more, it is silent.
+
+component huc6280_psg {
+  in wr: u1;
+  in address: u4;
+  in din: u8;
+  out strobe: u1;
+  out left: u16;   // two's complement
+  out right: u16;
+
+  // 65535 / 6 / 32, then 1.5 dB less each step.
+  const LEVEL: u9[32] = [
+    341, 287, 241, 203, 171, 143, 121, 101, 85, 72, 60, 51, 42, 36, 30, 25,
+    21, 18, 15, 12, 10, 9, 7, 6, 5, 4, 3, 3, 2, 2, 0, 0,
+  ];
+
+  reg selected: u3;
+  reg balance: u8;
+  mem period: u12[8];
+  mem control: u8[8];
+  mem channel_balance: u8[8];
+  mem noise_control: u8[8];
+  mem direct: u5[8];
+  mem wave: u5[256];
+  mem position: u5[8];
+  mem wait: u21[8];         // clock cycles until the next sample of the wave
+  mem noise_wait: u11[8];
+  mem noise: u18[8] = NOISE;
+  const NOISE: u18[8] = [0, 0, 0, 0, 1, 1, 0, 0];
+  reg bend_period: u8;
+  reg bend: u8;
+
+  reg channel: u3;
+  reg sum_left: u16;
+  reg sum_right: u16;
+  reg made_left: u16;
+  reg made_right: u16;
+
+  comb {
+    strobe = channel == 0;
+    left = made_left;
+    right = made_right;
+  }
+
+  // The volume's part of the attenuation, in steps of 3 dB, up to 15.
+  fn steps(whole: u4, volume: u4, own: u4) -> u4 {
+    let s: u6 = zext(~whole, 6) + zext(~volume, 6) + zext(~own, 6);
+    return s > 15 ? 15 : s[3:0];
+  }
+
+  fn cycles(p: u12) -> u13 { return p == 0 ? 0x1000 : zext(p, 13); }
+
+  proc write_register() {
+    let c: u3 = selected;
+    match address {
+      0 => { selected = din[2:0]; }
+      1 => { balance = din; }
+      2 => { period[c][7:0] = din; }
+      3 => { period[c][11:8] = din[3:0]; }
+      4 => {
+        if control[c][6] == 1 && din[6] == 0 { position[c] = 0; }
+        if control[c][7] == 0 && din[7] == 1 { wait[c] = zext(period[c], 21); }
+        control[c] = din;
+      }
+      5 => { channel_balance[c] = din; }
+      6 => {
+        if control[c][6] == 1 {
+          direct[c] = din[4:0];
+        } else {
+          wave[cat(c, position[c])] = din[4:0];
+          if control[c][7] == 0 { position[c] = position[c] + 1; }
+        }
+      }
+      7 => { noise_control[c] = din; }
+      8 => { bend_period = din; }
+      9 => { bend = din; }
+      _ => { }
+    }
+  }
+
+  // One clock cycle of wave c, whose samples last n cycles.
+  proc play(c: u3, n: u21) {
+    if wait[c] <= 1 {
+      wait[c] = n;
+      position[c] = position[c] + 1;
+    } else {
+      wait[c] = wait[c] - 1;
+    }
+  }
+
+  tick {
+    if wr == 1 { write_register(); }
+    let c: u3 = channel;
+    if c == 0 {
+      sum_left = 0;
+      sum_right = 0;
+    }
+    let mode: u8 = control[c];
+    if mode[7] == 1 {
+      var value: u5 = 16;
+      if c >= 4 && noise_control[c][7] == 1 {
+        let n: u18 = noise[c];
+        value = n[0] == 1 ? 31 : 0;
+        if noise_wait[c] <= 1 {
+          noise_wait[c] = cat(~noise_control[c][4:0], 6'd0);
+          noise[c] = cat(n[0] ^ n[1] ^ n[11] ^ n[12] ^ n[17], n[17:1]);
+        } else {
+          noise_wait[c] = noise_wait[c] - 1;
+        }
+      } else if mode[6] == 1 {
+        value = direct[c];
+      } else if bend[1:0] == 0 || c > 1 {
+        value = wave[cat(c, position[c])];
+        play(c, zext(cycles(period[c]), 21));
+      } else if c == 0 {
+        // Channel 1's wave, silent, bends channel 0's period: its sample less 16, times 1, 4 or 16.
+        value = wave[cat(3'd0, position[0])];
+        var n: u14 = zext(cycles(period[0]), 14);
+        let slow: u21 = zext(cycles(period[1]), 21) * zext(bend_period, 21);
+        if bend[7] == 1 {
+          wait[1] = slow;
+          position[1] = 0;
+        } else {
+          let by: u14 = zext(wave[cat(3'd1, position[1])], 14) - 16;
+          n = n + (bend[1:0] == 1 ? by : bend[1:0] == 2 ? by << 2 : by << 4);
+          play(1, slow);
+        }
+        play(0, n[13] == 1 ? 21'd0 : zext(n, 21));
+      }
+      let half: u1 = ~mode[0];
+      let signed: u16 = zext(value, 16) - 16;
+      sum_left = sum_left + signed * zext(LEVEL[cat(steps(balance[7:4], mode[4:1], channel_balance[c][7:4]), half)], 16);
+      sum_right = sum_right + signed * zext(LEVEL[cat(steps(balance[3:0], mode[4:1], channel_balance[c][3:0]), half)], 16);
+    }
+    if c == 5 {
+      made_left = sum_left;
+      made_right = sum_right;
+      channel = 0;
+    } else {
+      channel = c + 1;
+    }
+  }
+}

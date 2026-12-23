@@ -1,0 +1,320 @@
+// NEC and Hudson Soft's PC Engine (the TurboGrafx-16 in North America): the HuC6280 (its processor and sound generator
+// in machines/huc6280, its timer, interrupt control and port here) with 8 KiB of RAM, the HuC6270 video display
+// controller (machines/huc6270), the HuC6260 video color encoder (machines/huc6260), a pad, and the HuCard that the
+// person supplies.
+//
+// Derived from ares's PC Engine (ISC; see about.json derivedFrom); how a HuCard's file is read, from MAME's
+// pce_slot.cpp (BSD-3-Clause).
+//
+// One tick is one cycle of the master clock, 6 x 315 / 88 MHz. The processor's cycles are 3 ticks long at its high
+// speed and 12 at its low speed. An access takes effect in the tick in which its cycle ends, before the picture chips'
+// part of that tick. An access to a picture chip can take further cycles: one for each access to the encoder, and to
+// the display controller in the display period, and those for which a transfer keeps the display controller's memory.
+//
+// The processor's 21-bit addresses, by their bank of 8 KiB:
+// - 00-7F the HuCard. F8-FB the RAM, 4 times. Others but FF: nothing (reads give FF).
+// - FF: 0000-03FF the display controller, 0400-07FF the encoder, 0800-0BFF the sound generator, 0C00-0FFF the timer (0
+//   its period less 1, 1 its start and stop), 1000-13FF the port, 1400-17FF the interrupt control (2 the lines kept
+//   out, 3 the lines, and on a write the end of the timer's request). Reads of 0800-17FF give the last byte written to
+//   that range in the bits that have no other source, and give 0 to a block move.
+//
+// The timer counts its period down each 1024 of the processor's high speed cycles.
+//
+// The port: bits 3-0 give the pad's directions while bit 0 written last is 1, its buttons while it is 0, and 0 while
+// bit 1 is 1. Bits 5-4 read 1; bit 6 is 0, as on a TurboGrafx-16, which its games look for and the PC Engine's do not;
+// bit 7 is 1, without the CD-ROM unit.
+//
+// The HuCard's file: the ROM, after a copier's header of 512 bytes or none; a file whose bytes have their bits in the
+// opposite order, as some of the TurboGrafx-16's have, is known by its start address, and read so. Smaller ROMs repeat
+// through the card's 1 MiB. ROMs of 384 KiB have their last 128 KiB from bank 40 on. ROMs of 2.5 MiB have one of four
+// parts of 512 KiB at banks 40-7F, chosen by the address of a write to 1FF0-1FFF. Populous, known by its name in the
+// ROM, has 32 KiB of RAM at banks 40-43.
+//
+// Not described: the CD-ROM unit and its cards, the SuperGrafx, the multitap, and other HuCards with RAM.
+
+component pc_engine {
+  in pad: u8; // 1 held: I, II, Select, Run, up, right, down, left
+
+  inst board: pc_engine_board;
+
+  host clock main(ticks = 236250000, seconds = 11);
+  host video screen(memory = board.vce.screen, width = 1104, height = 240, frame = board.vce.shown, pixel_shape = [2, 7]);
+  host audio speaker(samples = 236250000, seconds = 4224, strobe = board.sampled, channels = [board.left, board.right]);
+  host media hucard(memory = board.rom, length = board.rom_length);
+  host save card_ram(memory = board.card_ram);
+  host pad player(input = pad, up = 4, down = 6, left = 7, right = 5, buttons = [1, 0, 2, 3],
+    labels = ["II", "I", "Select", "Run"]);
+
+  comb {
+    board.pad = pad;
+  }
+}
+
+component pc_engine_board {
+  in pad: u8;
+  out sampled: u1;          // `left` and `right` hold a new sample: the mean of 64 of the sound generator's
+  out left: u16;            // two's complement
+  out right: u16;
+
+  mem rom: u8[2622464];     // the HuCard's file: up to 2.5 MiB, after a copier's header of 512 bytes or none
+  reg rom_length: u32;
+  mem card_ram: u8[32768];
+  mem ram: u8[8192];
+
+  // The HuCard, as found while reset holds the console.
+  reg started: u8;          // ticks since power-on, up to START
+  const START: u8 = 131;
+  reg header: u1;
+  reg reversed: u1;
+  reg pages: u9;            // the ROM's length in banks, rounded up
+  reg has_ram: u1;
+  mem page: u9[128];        // the ROM's bank at each bank of the card
+  reg part: u2;             // of a ROM of 2.5 MiB, at banks 40-7F
+
+  // What the chips share.
+  mem lines: u1[3];         // the interrupt lines as the access of the tick leaves them: IRQ2, IRQ1, the timer's
+  reg masked: u3;
+  reg pixel: u9;            // the number of the colour of the dot that starts
+
+  wire cpu_step: u1;
+  wire vdc_step: u1;
+  wire running: u1;
+  inst vdc: huc6270(irq_seen = lines[1], pixel = pixel) clock vdc_step;
+  inst vce: huc6260(pixel = pixel) clock running;
+  inst psg: huc6280_psg clock running;
+  inst cpu: huc6280(lines = lines, masked = masked) clock cpu_step;
+
+  reg age: u4 = 15;         // ticks since the processor's last cycle ended
+  reg paid: u1;             // the access has taken its further cycle
+  reg lines_before: u3;     // the interrupt lines at the end of the access' first cycle
+
+  reg timer_left: u12;      // master clock cycles until the timer counts
+  reg timer_on: u1;
+  reg timer_period: u7;
+  reg timer: u7;
+
+  reg latch: u8;            // the byte last written to 0800-17FF
+  reg pad_buttons: u1 = 1;  // the port gives the pad's buttons
+  reg pad_off: u1;
+
+  reg heard: u6;
+  reg sum_left: u22;
+  reg sum_right: u22;
+  reg mean_left: u16;
+  reg mean_right: u16;
+  reg meant: u1;
+
+  wire bank: u8;
+  wire at: u13;
+  wire ends: u1;            // a cycle of the processor ends in this tick
+  wire uses: u1;            // the cycle has an access
+  wire held: u1;            // and the access takes a further cycle
+  wire in_vdc: u1;
+  wire in_vce: u1;
+  wire takes: u1;           // the access takes effect
+
+  comb {
+    sampled = meant;
+    left = mean_left;
+    right = mean_right;
+    running = started == START && cpu.starting == 0;
+    bank = cpu.addr[20:13];
+    at = cpu.addr[12:0];
+    ends = started == START && (cpu.starting == 1 || age == (cpu.fast == 1 ? 2 : 11));
+    uses = cpu.rd | cpu.wr | cpu.st;
+    in_vdc = uses == 1 && bank == 0xFF && at[12:10] == 0;
+    in_vce = uses == 1 && bank == 0xFF && at[12:10] == 1;
+    held = (paid == 0 && ((in_vdc == 1 && vdc.slow == 1) || in_vce == 1)) || (in_vdc == 1 && vdc.waits == 1);
+    cpu_step = ends == 1 && held == 0;
+    takes = cpu_step;
+
+    vdc.address = at[1:0];
+    vdc.din = cpu.dout;
+    vdc.writing = cpu.rd == 0;
+    vdc.rd = takes == 1 && in_vdc == 1 && cpu.rd == 1;
+    vdc.wr = takes == 1 && in_vdc == 1 && cpu.rd == 0;
+    vdc.dot = running == 1 && vce.dot == 1;
+    vdc.line = vce.line;
+    vdc.frame = vce.frame;
+    vdc.clocks = vce.clocks;
+    vdc_step = running == 1 && (cpu_step == 1 || vce.clocks != 0);
+
+    vce.address = at[2:0];
+    vce.din = cpu.dout;
+    vce.rd = takes == 1 && in_vce == 1 && cpu.rd == 1;
+    vce.wr = takes == 1 && in_vce == 1 && cpu.wr == 1;
+
+    psg.address = at[3:0];
+    psg.din = cpu.dout;
+    psg.wr = takes == 1 && cpu.wr == 1 && bank == 0xFF && at[12:10] == 2;
+
+    cpu.din = cpu.rd == 1 ? read() : 0;
+    cpu.st_lines = paid == 1 ? lines_before : cat(lines[2], vdc.irq, 1'b0);
+  }
+
+  fn card(where: u22) -> u8 {
+    let v: u8 = rom[where + (header == 1 ? 22'd512 : 22'd0)];
+    return reversed == 1 ? cat(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]) : v;
+  }
+
+  fn read_card() -> u8 {
+    if has_ram == 1 && bank[6] == 1 { return bank[5:2] == 0 ? card_ram[cat(bank[1:0], at)] : 0xFF; }
+    if pages == 0 { return 0xFF; }
+    if pages == 320 && bank[6] == 1 { return card(cat(zext(part, 3) + 1, bank[5:0], at)); }
+    return card(cat(page[bank[6:0]], at));
+  }
+
+  fn read() -> u8 {
+    if bank[7] == 0 { return read_card(); }
+    if bank[7:2] == 0x3E { return ram[at]; }
+    if bank != 0xFF { return 0xFF; }
+    match at[12:10] {
+      0 => { return vdc.dout; }
+      1 => { return vce.dout; }
+      6 | 7 => { return 0xFF; }
+      _ => {
+        if cpu.block == 1 { return 0; }
+        if at[12:10] == 3 { return cat(latch[7], timer); }
+        if at[12:10] == 4 { return cat(4'hB, port()); }
+        if at[12:10] == 5 && at[1:0] == 2 { return cat(latch[7:3], masked); }
+        if at[12:10] == 5 && at[1:0] == 3 { return cat(latch[7:3], lines[2], vdc.irq, 1'b0); }
+        return latch;
+      }
+    }
+  }
+
+  fn port() -> u4 {
+    return pad_off == 1 ? 0 : pad_buttons == 1 ? ~pad[3:0] : ~pad[7:4];
+  }
+
+  proc write() {
+    if bank[7] == 0 {
+      if has_ram == 1 && bank[6:2] == 0x10 { card_ram[cat(bank[1:0], at)] = cpu.dout; }
+      if bank == 0 && at[12:4] == 0x1FF && at[3:0] != 15 { part = at[1:0]; }
+    } else if bank[7:2] == 0x3E {
+      ram[at] = cpu.dout;
+    } else if bank == 0xFF && at[12:10] >= 2 && at[12:10] <= 5 {
+      latch = cpu.dout;
+      match at[12:10] {
+        3 => {
+          if at[0] == 0 {
+            timer_period = cpu.dout[6:0];
+          } else {
+            if timer_on == 0 && cpu.dout[0] == 1 {
+              timer = timer_period;
+              timer_left = 3072;
+            }
+            timer_on = cpu.dout[0];
+          }
+        }
+        4 => {
+          pad_buttons = !cpu.dout[0];
+          pad_off = cpu.dout[1];
+        }
+        5 => {
+          if at[1:0] == 2 { masked = cpu.dout[2:0]; }
+          if at[1:0] == 3 { lines[2] = 0; }
+        }
+        _ => { }
+      }
+    }
+  }
+
+  // The timer's part of a cycle of the processor, in the tick before the cycle ends.
+  proc count_time() {
+    let cycle: u12 = cpu.fast == 1 ? 3 : 12;
+    if timer_left < cycle {
+      timer_left = timer_left + 3072 - cycle;
+      if timer == 0 {
+        timer = timer_period;
+        lines[2] = timer_on;
+      } else {
+        timer = timer - 1;
+      }
+    } else {
+      timer_left = timer_left - cycle;
+    }
+  }
+
+  // ----- the HuCard -----
+
+  // The bank of a ROM of `size` banks that answers at bank `asked`, as ares mirrors a memory whose size is not a power
+  // of two: the size's largest power of two first, then the rest repeated above it.
+  fn mirror(asked: u9, size: u9) -> u9 {
+    var a: u9 = asked;
+    var s: u9 = size;
+    var base: u9 = 0;
+    var bit: u9 = 0x100;
+    for k: u4 in 0..9 {
+      if a >= s && (a & bit) != 0 {
+        a = a - bit;
+        if s > bit {
+          s = s - bit;
+          base = base + bit;
+        }
+      }
+      bit = bit >> 1;
+    }
+    return base + a;
+  }
+
+  // The highest bank of the smallest power of two that holds `size` banks.
+  fn highest(size: u9) -> u9 {
+    var n: u9 = size - 1;
+    n = n | (n >> 1);
+    n = n | (n >> 2);
+    n = n | (n >> 4);
+    return n | (n >> 8);
+  }
+
+  proc find_card() {
+    if started == 0 {
+      header = rom_length[12:0] == 512;
+      pages = ((rom_length - (rom_length[12:0] == 512 ? 32'd512 : 32'd0) + 8191) >> 13)[8:0];
+    } else if started == 1 {
+      reversed = card(22'h1FFF) < 0xE0;
+    } else if started == 2 {
+      has_ram = card(22'h1F26) == 0x50 && card(22'h1F27) == 0x4F && card(22'h1F28) == 0x50 && card(22'h1F29) == 0x55
+        && card(22'h1F2A) == 0x4C && card(22'h1F2B) == 0x4F && card(22'h1F2C) == 0x55 && card(22'h1F2D) == 0x53;
+    } else {
+      let n: u7 = (started - 3)[6:0];
+      let asked: u9 = pages == 48 && n[6] == 1 ? zext(n[5:0], 9) + 32 : zext(n, 9);
+      page[n] = mirror(asked & highest(pages), pages);
+    }
+  }
+
+  tick {
+    if started < START {
+      find_card();
+      started = started + 1;
+    }
+    meant = 0;
+    if running == 1 && psg.strobe == 1 {
+      sum_left = sum_left + sext(psg.left, 22);
+      sum_right = sum_right + sext(psg.right, 22);
+      heard = heard + 1;
+      if heard == 0 {
+        mean_left = sum_left[21:6];
+        mean_right = sum_right[21:6];
+        sum_left = 0;
+        sum_right = 0;
+        meant = 1;
+      }
+    }
+    if running == 1 {
+      if age == (cpu.fast == 1 ? 1 : 10) { count_time(); }
+      if ends == 0 {
+        age = age + 1;
+      } else {
+        age = 0;
+        if held == 1 {
+          if paid == 0 { lines_before = cat(lines[2], vdc.irq, 1'b0); }
+          paid = 1;
+        } else {
+          paid = 0;
+          if cpu.wr == 1 { write(); }
+        }
+      }
+    }
+  }
+}
