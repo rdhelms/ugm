@@ -131,7 +131,7 @@ export class Analysis {
           case 'set': scanExpr(st.value); if (st.place.k === 'mem') scanExpr(st.place.index); break;
           case 'if': scanExpr(st.cond); scanBody(st.then); scanBody(st.else); break;
           case 'match': scanExpr(st.subject); st.arms.forEach((a) => scanBody(a.body)); break;
-          case 'for': if (st.until) scanExpr(st.until); scanBody(st.body); break;
+          case 'for': st.samePath?.forEach(scanExpr); if (st.until) scanExpr(st.until); scanBody(st.body); break;
           case 'proc':
             st.args.forEach(scanExpr);
             if (!procsSeen.has(st.proc)) {
@@ -516,6 +516,7 @@ export function guards(a: Analysis): (Literal[] | null)[] {
         case 'for':
           // The body runs again after itself: what it writes may have been written before any of its conditions.
           writesOf(st.body, w.written);
+          st.samePath?.forEach((e) => expr(e, c, w));
           if (st.until) expr(st.until, c, w);
           stmts(st.body, c, w);
           break;

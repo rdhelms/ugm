@@ -89,7 +89,7 @@ function mappedBody(b: I.Stmt[], f: (e: I.Expr) => I.Expr, local: (l: number) =>
       case 'set': return { ...s, value: f(s.value), place: s.place.k === 'mem' ? { ...s.place, index: f(s.place.index) } : s.place.k === 'local' ? { ...s.place, slot: local(s.place.slot) } : s.place };
       case 'if': return chain({ ...s, cond: f(s.cond), then: go(s.then), else: go(s.else) });
       case 'match': return { ...s, subject: f(s.subject), arms: s.arms.map((a) => ({ ...a, body: go(a.body) })) };
-      case 'for': return { ...s, local: local(s.local), body: go(s.body), ...(s.until && { until: f(s.until) }) };
+      case 'for': return { ...s, local: local(s.local), body: go(s.body), ...(s.until && { until: f(s.until) }), ...(s.samePath && { samePath: s.samePath.map(f) }) };
       case 'proc': return { ...s, args: s.args.map(f) };
       case 'return': return s.value ? { ...s, value: f(s.value) } : s;
     }

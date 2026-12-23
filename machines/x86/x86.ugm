@@ -528,8 +528,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   mem ram: u8[1 << RAM_BITS];
   mem rom: u8[1 << ROM_BITS];
   mem pages: u16[TICK * ((1 << (ADDR - 12)) - 1) + 1];
-  reg q_old: u1;           // memory may hold other bytes than the queue
-  mem q_line: u28[2];      // the lines (of 16 bytes, by physical address) of memory that the queue was last filled from
+  reg q_old: u1;           // the queue is emptied as the instruction ends
   reg credit: u25;         // with CLOCKS, the clocks (two's complement) that the processor may yet run in this tick
 
   comb {
@@ -7343,10 +7342,10 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   // processor runs, as many as it can, up to STEPS of them: until the instruction ends (`done` is 1 in the next tick),
   // the processor halts, or a step needs an access that the container answers (below). Nothing of the bus interface
   // unit's timing, the cache or the write buffers is described: an access to memory that the container gives is made
-  // in the step that asks for it, and the queue is filled as an instruction is decoded (see refill) and emptied as an
-  // instruction ends when one of the lines of memory that it was filled from may have been written since (by the
-  // processor, or by another master, `eads`), so that the bytes of an instruction are what memory holds as it begins. A
-  // walk of the page tables reads and writes its entries at once.
+  // in the step that asks for it. The queue is filled as an instruction is decoded (see refill) and emptied as it ends,
+  // so that the bytes of an instruction are what memory holds as it begins; bytes that the container answered a code
+  // fetch with (below) stay in it, unless another master wrote to memory (`eads`). A walk of the page tables reads and
+  // writes its entries at once.
   //
   // With CLOCKS n a tick does not end with an instruction: it goes on to the next ones while the clocks that the
   // instructions take (their clocks on the clock-level processor, with every access answered at once: see clocks and
@@ -7368,35 +7367,33 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     return pages[pa[ADDR - 1:12]][15:14];
   }
 
-  // The byte at physical address pa of a page of kind 1 or 2.
-  fn direct8(pa: u32) -> u8 {
-    let e: u16 = pages[pa[ADDR - 1:12]];
-    let at: u26 = cat(e[13:0], pa[11:0]);
-    return e[15:14] == 1 ? ram[at[RAM_BITS - 1:0]] : rom[at[ROM_BITS - 1:0]];
+  // The byte that is k bytes after `at` (page and offset) in the memory of a page of kind 1 or 2.
+  fn direct8(kind: u2, at: u26, k: u26) -> u8 {
+    return kind == 1 ? ram[at[RAM_BITS - 1:0] + k[RAM_BITS - 1:0]] : rom[at[ROM_BITS - 1:0] + k[ROM_BITS - 1:0]];
   }
 
   // The n bytes (1 to 4, within a doubleword) from physical address pa, low byte first.
   fn direct_read(pa: u32, n: u3) -> u32 {
+    let e: u16 = pages[pa[ADDR - 1:12]];
+    let at: u26 = cat(e[13:0], pa[11:0]);
     var v: u32 = 0;
     for k: u3 in 0..4 {
       if k < n {
-        v = v | (zext(direct8(pa + zext(k, 32)), 32) << (zext(k, 6) * 8));
+        v = v | (zext(direct8(e[15:14], at, zext(k, 26)), 32) << (zext(k, 6) * 8));
       }
     }
     return v;
   }
 
   proc direct_write(pa: u32, n: u3, v: u32) {
-    for k: u3 in 0..4 {
-      let a: u32 = pa + zext(k, 32);
-      let e: u16 = pages[a[ADDR - 1:12]];
-      if k < n && e[15:14] == 1 {
-        let at: u26 = cat(e[13:0], a[11:0]);
-        ram[at[RAM_BITS - 1:0]] = (v >> (zext(k, 6) * 8))[7:0];
+    let e: u16 = pages[pa[ADDR - 1:12]];
+    let at: u26 = cat(e[13:0], pa[11:0]);
+    if e[15:14] == 1 {
+      for k: u3 in 0..4 {
+        if k < n {
+          ram[at[RAM_BITS - 1:0] + zext(k, 26)[RAM_BITS - 1:0]] = (v >> (zext(k, 6) * 8))[7:0];
+        }
       }
-    }
-    if pa[31:4] == q_line[0] || pa[31:4] == q_line[1] {
-      q_old = 1;
     }
   }
 
@@ -7424,7 +7421,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   }
 
   // The queue filled, while it holds fewer than 6 bytes (the most that one step of decoding takes), from CS:pf to the
-  // end of pf's line of 16 bytes; from a page of kind 0, by a code fetch through the pins of pf's doubleword's bytes.
+  // end of pf's page, at most 8 bytes at a time; from a page of kind 0, by a code fetch through the pins of pf's
+  // doubleword's bytes.
   proc refill() {
     for j: u2 in 0..2 {
       if pf_fault == 0 && bt == 0 && qn < 6 {
@@ -7441,14 +7439,13 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
             bk = CODE;
             bt = 2;
           } else {
-            q_line[1] = q_line[0];
-            q_line[0] = pa[31:4];
-            let n: u5 = 16 - zext(pa[3:0], 5);
+            q_old = 1;
+            let left: u13 = 4096 - zext(pa[11:0], 13);
+            let n: u4 = left < 8 ? left[3:0] : 8;
             let at: u26 = cat(e[13:0], pa[11:0]);
-            for k: u5 in 0..16 {
+            for k: u4 in 0..8 {
               if k < n {
-                let b: u26 = at + zext(k, 26);
-                q[qh + qn[QUEUE_BITS - 1:0]] = e[15:14] == 1 ? ram[b[RAM_BITS - 1:0]] : rom[b[ROM_BITS - 1:0]];
+                q[qh + qn[QUEUE_BITS - 1:0]] = direct8(e[15:14], at, zext(k, 26));
                 qn = qn + 1;
               }
             }
@@ -7531,7 +7528,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     eu_moved(moved);
   }
 
-  // As an instruction ends, the queue emptied when memory may hold other bytes than it.
+  // As an instruction ends, the queue emptied, unless every byte in it came through the pins.
   proc renew() {
     if q_old == 1 {
       q_old = 0;
@@ -7547,7 +7544,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       renew();
     }
     fin = 0;
-    if bt != 0 {
+    if bt == 2 {
       pins_end();
       if bt != 0 {
         return;
@@ -7571,22 +7568,14 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       es = OPCODE;
       renew();
     }
-    for k: u7 in 0..STEPS {
-      if bt != 0 || es == HALTED {
+    // The places of the program: where its next byte is, and how far its instruction has come.
+    for k: u7 in 0..STEPS same_path(ip, es, st, qn, qh, sbase[CS], slim[CS], sacc[CS], cr0, cpl, v86(), a20m, tlb_pte[linear(zext(CS, 3), ip)[16:12]]) {
+      if bt == 2 || es == HALTED || (CLOCKS == 0 ? fin == 1 : credit[24] == 1 || credit == 0) {
         return;
       }
-      if CLOCKS == 0 {
-        if fin == 1 {
-          return;
-        }
-      } else {
-        if credit[24] == 1 || credit == 0 {
-          return;
-        }
-        if fin == 1 {
-          fin = 0;
-          renew();
-        }
+      if CLOCKS != 0 && fin == 1 {
+        fin = 0;
+        renew();
       }
       if es == WAITBUS {
         answer();

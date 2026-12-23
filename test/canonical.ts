@@ -138,7 +138,11 @@ function foldBody(body: I.Stmt[], tables: I.Table[]): I.Stmt[] {
         } else out.push({ k: 'match', subject, arms });
         break;
       }
-      case 'for': out.push({ ...s, body: foldBody(s.body, tables) }); break;
+      case 'for': {
+        const { samePath: _, ...loop } = s; // changes nothing that the loop does
+        out.push({ ...loop, body: foldBody(s.body, tables) });
+        break;
+      }
       case 'proc': out.push({ ...s, args: s.args.map((a) => fold(a, tables)) }); break;
       case 'return': out.push({ ...s, value: s.value && fold(s.value, tables) }); break;
     }
