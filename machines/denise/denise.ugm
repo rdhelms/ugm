@@ -1,0 +1,325 @@
+// Denise, the Amiga's display chip: it turns the words of the bit planes and the sprites into colours.
+//
+// One tick is one colour clock, in which the picture advances by two pixels of low resolution, or four of high
+// resolution: `picture` gives the colours of the four (12 bits each: red, green, blue, 4 bits of each; the first
+// pixel in the highest bits), and holds them until the next tick. The registers come from the bus that Agnus and the
+// processor drive (machines/agnus): `rga` names the register and `bus` is the word. Denise counts the pixels of the
+// line itself, from the strobe that Agnus gives in one of the line's refresh slots.
+//
+// Sources: the Amiga Hardware Reference Manual (Commodore, 1985-1991).
+
+component denise_8362 {
+  in rga: u8;
+  in access: u1;
+  in wr: u1;
+  in bus: u16;
+  in count0: u16;     // the counters of the mouse or joystick in port 1, as JOY0DAT gives them
+  in count1: u16;
+  out dout: u16;      // what a read of `rga` gives, if the register is Denise's (`mine`)
+  out mine: u1;
+  out picture: u48;
+
+  mem colors: u12[32];
+  reg con0: u16;
+  reg con0_late: u16; // a slot later, as the planes' shift registers see it
+  reg con1: u8;       // the delays of the odd and even planes
+  reg con2: u7;
+  reg hstart: u9;     // the display window's first pixel, and the first after it
+  reg hstop: u9;
+  reg hstart_next: u9;
+  reg hstop_next: u9;
+  reg clxcon: u16;
+  reg clxdat: u15;
+
+  reg x: u9;          // the pixel of the line, in low resolution
+  reg inside: u1;     // the pixel is in the display window's columns
+  reg shown: u1;      // the line has had bit plane data, without which the window stays closed
+
+  mem held: u16[6];   // the planes' words as the bus gave them
+  mem ready: u16[6];  // the same, from the moment that plane 1's word arrives, which completes them
+  mem shift: u16[6];  // the planes' shift registers
+  reg complete: u1;   // plane 1's word has just arrived
+  reg load_odd: u1;   // the words wait for the pixel at which their planes load them (planes 1, 3, 5; 2, 4, 6)
+  reg load_even: u1;
+  reg ham: u12;       // the colour of the pixel before, in hold-and-modify mode
+
+  mem spr_x: u9[8];
+  mem spr_a: u16[8];  // the sprites' data as the bus gave them
+  mem spr_b: u16[8];
+  mem spr_sa: u16[8]; // their shift registers
+  mem spr_sb: u16[8];
+  reg spr_attached: u8;
+  reg spr_armed: u8;
+  reg spr_active: u8; // the shift registers that still hold a dot
+  reg late_rga: u8 = 0xFF; // the write of the slot before
+  reg late_bus: u16;
+  reg out_pixels: u48;
+
+  reg count0_added: u16; // what JOYTEST has added to the counters of port 1 and of port 2
+  reg count1_added: u16;
+
+  const FIRST_X: u9 = 2; // the pixel two slots after the strobe's
+  reg blank: u1;         // the last strobe was one of the vertical blanking interval, which opens the window
+  reg strobe: u1;        // the slot before had the strobe
+
+  comb {
+    mine = rga == 0x05 || rga == 0x06 || rga == 0x07;
+    dout = rga == 0x05 ? counters(count0, count0_added) : rga == 0x06 ? counters(count1, count1_added) : cat(1'b1, clxdat);
+    picture = out_pixels;
+  }
+
+  fn bit(v: u8, k: u3) -> u1 { return (v >> k)[0]; }
+
+  fn with_bit(v: u8, k: u3, b: u1) -> u8 { return (v & ~(8'd1 << k)) | (zext(b, 8) << k); }
+
+  // A port's two counters: JOYTEST sets the upper 6 bits of each.
+  fn counters(count: u16, added: u16) -> u16 {
+    return cat(count[15:10] + added[15:10], count[9:8], count[7:2] + added[7:2], count[1:0]);
+  }
+
+  // What to add to a port's counters so that they give what JOYTEST has written.
+  fn counters_added(count: u16) -> u16 {
+    return cat(bus[15:10] - count[15:10], 2'b00, bus[7:2] - count[7:2], 2'b00);
+  }
+
+  // The planes shown (BPU; 7 shows 6).
+  fn planes() -> u3 {
+    let bpu: u3 = con0_late[14:12];
+    return con0_late[15] == 1 && bpu > 4 ? 3'd0 : bpu == 7 ? 3'd6 : bpu;
+  }
+
+  fn dual() -> u1 { return con0[10]; }
+
+  fn is_ham() -> u1 { return con0[11] == 1 && con0[15] == 0 && planes() >= 5; }
+
+  // The next pixel's bits of the planes, plane 1 lowest.
+  fn plane_bits() -> u6 {
+    return cat(shift[5][15], shift[4][15], shift[3][15], shift[2][15], shift[1][15], shift[0][15]);
+  }
+
+  proc shift_planes() {
+    for p: u3 in 0..6 { shift[p] = shift[p] << 1; }
+  }
+
+  // The sprites' pixel: for each pair, the colour's 4 low bits (0: transparent). Bits 15..12 are the pair 7 and 6's.
+  fn sprite_pairs() -> u16 {
+    var r: u16 = 0;
+    for p: u3 in 0..4 {
+      let e: u3 = p << 1;
+      let o: u3 = e | 1;
+      let low: u2 = cat(spr_sb[e][15], spr_sa[e][15]);
+      let high: u2 = cat(spr_sb[o][15], spr_sa[o][15]);
+      var c: u4 = 0;
+      if bit(spr_attached, o) == 1 {
+        c = cat(high, low);
+      } else if low != 0 {
+        c = cat(p[0], 1'b0, low);
+      } else if high != 0 {
+        c = cat(p[0], 1'b0, high);
+      }
+      // The colours of a pair alone are those of its place among the 16: (pair, colour).
+      r = r | (zext(c, 16) << (zext(p, 5) * 4));
+    }
+    return r;
+  }
+
+  // Whether the second playfield of two shows at a pixel with planes `bits`.
+  fn second_shows(bits: u6) -> u1 {
+    return dual() == 1 && (bits & 0b101010) != 0 && (con2[6] == 1 || (bits & 0b010101) == 0);
+  }
+
+  // The number of the playfields' colour for a pixel with planes `bits`: 0..31, or 32 + n for half the brightness of
+  // colour n.
+  fn playfield_number(bits: u6) -> u6 {
+    if dual() == 0 {
+      return con2[5:3] > 4 && bits[4] == 1 ? 6'd16 : bits;
+    }
+    if second_shows(bits) == 1 {
+      return con2[5:3] > 4 ? 6'd0 : cat(3'b001, bits[5], bits[3], bits[1]);
+    }
+    return con2[2:0] > 4 ? 6'd0 : cat(3'b000, bits[4], bits[2], bits[0]);
+  }
+
+  // The sprites' colour over planes `bits`: bit 4 is 1, or the number is 0 where the playfields show.
+  fn sprite_number(bits: u6, pairs: u16) -> u5 {
+    // The first pair with a dot is in front of the others. Only the playfield that shows counts for the sprites.
+    let k: u3 = pairs[3:0] != 0 ? 3'd0 : pairs[7:4] != 0 ? 3'd1 : pairs[11:8] != 0 ? 3'd2 : pairs[15:12] != 0 ? 3'd3 : 3'd4;
+    let first: u1 = dual() == 1 && second_shows(bits) == 0;
+    if k == 4 || (bits != 0 && k >= (first == 1 ? con2[2:0] : con2[5:3])) {
+      return 0;
+    }
+    let c: u4 = (pairs >> (zext(k, 5) * 4))[3:0];
+    let odd: u3 = cat(k[1:0], 1'b1);
+    return bit(spr_attached, odd) == 1 ? cat(1'b1, c) : cat(1'b1, k[1:0], c[1:0]);
+  }
+
+  fn half(c: u12) -> u12 { return cat(1'b0, c[11:9], 1'b0, c[7:5], 1'b0, c[3:1]); }
+
+  // The colour of a pixel, given its number.
+  fn rgb(n: u6) -> u12 { return n[5] == 1 ? half(colors[n[4:0]]) : colors[n[4:0]]; }
+
+  proc collide(bits: u6, pairs: u16) {
+    var s: u4 = 0;
+    for p: u3 in 0..4 {
+      let e: u3 = p << 1;
+      let o: u3 = e | 1;
+      s = cat((spr_sa[e][15] | spr_sb[e][15]) == 1
+        || ((clxcon >> (zext(p, 5) + 12))[0] == 1 && (spr_sa[o][15] | spr_sb[o][15]) == 1), s[3:1]);
+    }
+    let differ: u6 = (bits ^ clxcon[5:0]) & clxcon[11:6];
+    let odd: u1 = (differ & 0b010101) == 0;
+    let even: u1 = (differ & 0b101010) == 0;
+    clxdat = clxdat | cat(s[2] & s[3], s[1] & s[3], s[1] & s[2], s[0] & s[3], s[0] & s[2], s[0] & s[1],
+      even == 1 ? s : 4'd0, odd == 1 ? s : 4'd0, odd & even);
+  }
+
+  // One pixel of low resolution, at x: two pixels of the picture.
+  proc pixel() {
+    let high: u1 = con0_late[15];
+    if x == hstart { inside = 1; }
+    if x == hstop { inside = 0; }
+    let pairs: u16 = spr_active == 0 ? 16'd0 : sprite_pairs();
+    let open: u1 = inside == 1 && shown == 1;
+    for i: u2 in 0..2 {
+      let bits: u6 = plane_bits();
+      if high == 1 || i == 0 {
+        if open == 1 { collide(bits, pairs); }
+      }
+      var c: u12 = colors[0];
+      if open == 1 {
+        let n: u6 = playfield_number(bits);
+        if is_ham() == 1 {
+          if i == 0 {
+            match bits[5:4] {
+              0 => { ham = colors[n[3:0]]; }
+              1 => { ham[3:0] = n[3:0]; }
+              2 => { ham[11:8] = n[3:0]; }
+              _ => { ham[7:4] = n[3:0]; }
+            }
+          }
+          c = ham;
+        } else {
+          c = rgb(n);
+        }
+        let sprite: u5 = sprite_number(bits, pairs);
+        if sprite != 0 { c = colors[sprite]; }
+      } else {
+        ham = colors[0];
+      }
+      out_pixels = cat(out_pixels[35:0], c);
+      if high == 1 || i == 1 { shift_planes(); }
+    }
+    if spr_active != 0 {
+      for s: u4 in 0..8 {
+        let k: u3 = s[2:0];
+        if bit(spr_active, k) == 1 {
+          spr_sa[k] = spr_sa[k] << 1;
+          spr_sb[k] = spr_sb[k] << 1;
+          if (spr_sa[k] | spr_sb[k]) == 0 { spr_active = with_bit(spr_active, k, 0); }
+        }
+      }
+    }
+    // The planes' words load at the pixel that their delay gives and a sprite's at the pixel of its position, and show
+    // from the next one on.
+    let at: u4 = high == 1 ? cat(1'b0, x[2:0]) : x[3:0];
+    if load_odd == 1 && at == (high == 1 ? cat(1'b0, con1[2:0]) : con1[3:0]) {
+      shift[0] = planes() > 0 ? ready[0] : 16'd0;
+      shift[2] = planes() > 2 ? ready[2] : 16'd0;
+      shift[4] = planes() > 4 ? ready[4] : 16'd0;
+      load_odd = 0;
+    }
+    if load_even == 1 && at == (high == 1 ? cat(1'b0, con1[6:4]) : con1[7:4]) {
+      shift[1] = planes() > 1 ? ready[1] : 16'd0;
+      shift[3] = planes() > 3 ? ready[3] : 16'd0;
+      shift[5] = planes() > 5 ? ready[5] : 16'd0;
+      load_even = 0;
+    }
+    if spr_armed != 0 {
+      for s: u4 in 0..8 {
+        let k: u3 = s[2:0];
+        if bit(spr_armed, k) == 1 && spr_x[k] == x {
+          spr_sa[k] = spr_a[k];
+          spr_sb[k] = spr_b[k];
+          spr_active = with_bit(spr_active, k, 1);
+        }
+      }
+    }
+    x = x + 1;
+  }
+
+  // The sprites' data registers take a write half a slot late, and those of their position a whole slot.
+  proc sprite_data() {
+    if late_rga[7:5] == 0b101 && late_rga[1] == 1 {
+      let k: u3 = late_rga[4:2];
+      if late_rga[0] == 0 {
+        spr_a[k] = late_bus;
+        spr_armed = with_bit(spr_armed, k, 1);
+      } else {
+        spr_b[k] = late_bus;
+      }
+    }
+  }
+
+  proc sprite_position() {
+    if late_rga[7:5] == 0b101 && late_rga[1] == 0 {
+      let k: u3 = late_rga[4:2];
+      if late_rga[0] == 0 {
+        spr_x[k][8:1] = late_bus[7:0];
+      } else {
+        spr_x[k][0] = late_bus[0];
+        spr_attached = with_bit(spr_attached, k, late_bus[7]);
+        spr_armed = with_bit(spr_armed, k, 0);
+      }
+    }
+  }
+
+  proc write() {
+    match rga {
+      0x47 => { hstart_next = zext(bus[7:0], 9); }
+      0x48 => { hstop_next = cat(1'b1, bus[7:0]); }
+      0x4C => { clxcon = bus; }
+      0x80 => { con0 = bus; }
+      0x81 => { con1 = bus[7:0]; }
+      0x82 => { con2 = bus[6:0]; }
+      0x88 => {
+        held[0] = bus;
+        complete = 1;
+        shown = 1;
+      }
+      0x89 | 0x8A | 0x8B | 0x8C | 0x8D => { held[rga[2:0]] = bus; }
+      0b110?_???? => { colors[rga[4:0]] = bus[11:0]; }
+      _ => { }
+    }
+  }
+
+  tick {
+    if strobe == 1 {
+      x = FIRST_X;
+      shown = 0;
+      if blank == 1 { inside = 1; }
+    }
+    if access == 1 { blank = rga == 0x1D; }
+    strobe = access == 1 && (rga == 0x1C || rga == 0x1D || rga == 0x1E);
+    pixel();
+    sprite_data();
+    pixel();
+    sprite_position();
+    if complete == 1 {
+      for p: u3 in 0..6 { ready[p] = held[p]; }
+      load_odd = 1;
+      load_even = 1;
+      complete = 0;
+    }
+    con0_late = con0;
+    hstart = hstart_next;
+    hstop = hstop_next;
+    late_rga = access == 1 && wr == 1 ? rga : 8'hFF;
+    late_bus = bus;
+    if access == 1 && wr == 1 { write(); }
+    if access == 1 && wr == 0 && rga == 0x07 { clxdat = 0; }
+    if access == 1 && wr == 1 && rga == 0x1B {
+      count0_added = counters_added(count0);
+      count1_added = counters_added(count1);
+    }
+  }
+}

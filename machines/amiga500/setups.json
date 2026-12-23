@@ -1,0 +1,143 @@
+{
+  "machine": "amiga500",
+  "files": {
+    "aros_rom": {
+      "name": "aros-20260820-rom.bin",
+      "about": "The start-up ROM of AROS, a free operating system that runs Amiga programs, made by the AROS Development Team under the AROS Public License, in the build of 20 August 2026 that vAmiga’s repository holds",
+      "from": "https://github.com/dirkwhoffmann/vAmiga/tree/6691bdd8687f3762bad7cab25feca662964dfb01/Resources/Assets.xcassets/Binary/aros-20260820-rom.dataset",
+      "bytes": 524288,
+      "sha256": "fe97599321ed9a665637a9f57ec7be7b21498bd17b4c7a32b8bf1a95ae9588a4"
+    },
+    "aros_ext": {
+      "name": "aros-20260820-ext.bin",
+      "about": "The extended ROM of AROS, a free operating system that runs Amiga programs, made by the AROS Development Team under the AROS Public License, in the build of 20 August 2026 that vAmiga’s repository holds",
+      "from": "https://github.com/dirkwhoffmann/vAmiga/tree/6691bdd8687f3762bad7cab25feca662964dfb01/Resources/Assets.xcassets/Binary/aros-20260820-ext.dataset",
+      "bytes": 524288,
+      "sha256": "5f078fa9be00f395d4ab2fdfb35d3fce0fd7a0312767d611664635fd10c14901"
+    }
+  },
+  "made": {
+    "boot_rom": {
+      "name": "UGM's start-up ROM",
+      "about": "UGM's own start-up ROM for the Amiga 500, which loads a disk's boot block and runs it, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/amiga-boot.ts",
+      "export": "amigaBootRom"
+    },
+    "test_disk": {
+      "name": "UGM's test disk",
+      "about": "UGM's own disk with a turning cube, seven sprites, colour bars and a tune, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/amiga-test-disk.ts",
+      "export": "testDisk"
+    }
+  },
+  "setups": [
+    {
+      "name": "A disk that loads itself",
+      "about": "UGM's own start-up ROM runs the boot block of the disk image (.adf) that you give. Many games load the rest of their disk by themselves from there, and need no Kickstart. A disk that starts the Workbench or AmigaDOS needs a Kickstart, and stays dark here. The mouse is in port 1; port 2's joystick is a gamepad or the keys. There is one drive.",
+      "roots": [
+        "amiga500"
+      ],
+      "parameters": {
+        "NTSC": {
+          "label": "Television",
+          "choices": [
+            [
+              "PAL (Europe), 50 pictures a second",
+              0
+            ],
+            [
+              "NTSC (North America), 60 pictures a second",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "kickstart": {
+          "made": "boot_rom"
+        },
+        "disk": {
+          "given": "the disk image (.adf)"
+        }
+      }
+    },
+    {
+      "name": "A disk and your Kickstart",
+      "about": "The Kickstart ROM that you give (256 or 512 KiB), Commodore's start-up ROM, starts the computer with the disk image (.adf) that you give. Games for the Amiga 500 expect Kickstart 1.2 or 1.3. There is one drive.",
+      "roots": [
+        "amiga500"
+      ],
+      "parameters": {
+        "NTSC": {
+          "label": "Television",
+          "choices": [
+            [
+              "PAL (Europe), 50 pictures a second",
+              0
+            ],
+            [
+              "NTSC (North America), 60 pictures a second",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "kickstart": {
+          "given": "your Kickstart ROM file"
+        },
+        "disk": {
+          "given": "the disk image (.adf)"
+        }
+      }
+    },
+    {
+      "name": "A disk with AROS",
+      "about": "AROS, a free system in place of Commodore's Kickstart, whose two ROM files you download from the repository that holds them, starts the disk image (.adf) that you give. It needs about 7 seconds before it reads the disk, and leaves less memory to games than Kickstart does.",
+      "roots": [
+        "amiga500"
+      ],
+      "parameters": {
+        "NTSC": {
+          "label": "Television",
+          "choices": [
+            [
+              "PAL (Europe), 50 pictures a second",
+              0
+            ],
+            [
+              "NTSC (North America), 60 pictures a second",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "kickstart": {
+          "file": "aros_rom"
+        },
+        "extended_rom": {
+          "file": "aros_ext"
+        },
+        "disk": {
+          "given": "the disk image (.adf)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test disk",
+      "about": "UGM's own start-up ROM loads UGM's own test disk: the blitter draws a turning cube, the copper shades the background, seven sprites move over colour bars, a tune plays on four channels, and the mouse moves an arrow.",
+      "roots": [
+        "amiga500"
+      ],
+      "storages": {
+        "kickstart": {
+          "made": "boot_rom"
+        },
+        "disk": {
+          "made": "test_disk"
+        }
+      }
+    }
+  ]
+}

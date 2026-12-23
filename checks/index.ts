@@ -1,5 +1,6 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
+import { amiga500VAmiga, amiga500VAmigaDiffers } from './amiga500-vamiga.ts';
 import type { Check } from '../src/evidence.ts';
 import { MACHINE_TIERS } from './machine-tiers.ts';
 import { arm7tdmiSingleStep } from './arm7tdmi-singlesteptests.ts';
@@ -164,6 +165,7 @@ export const CHECKS: Check[] = [
   r3000SingleStep,
   psxSpuAresWasm,
   playstationPs1Tests,
+  amiga500VAmiga, amiga500VAmigaDiffers,
   i8253Arduino,
   ibmpcGlabiosPost,
   dosPcRombiosPost,
