@@ -1,0 +1,37 @@
+{
+  "machine": "pc-engine",
+  "made": {
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own HuCard that draws eight colour bars and eight ramps with eight balls that go round over them and a square that the pad moves, and plays a tune on two channels, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/pc-engine-ares.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A HuCard",
+      "about": "The PC Engine or TurboGrafx-16 with a HuCard whose ROM file (.pce) you give. A copier's header of 512 bytes before the ROM is skipped, and a file whose bytes have their bits in the opposite order is read so. Games of the CD-ROM unit and the SuperGrafx, and HuCards with RAM other than Populous, are not described yet.",
+      "roots": [
+        "pc_engine"
+      ],
+      "storages": {
+        "hucard": {
+          "given": "the HuCard's ROM file (.pce)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own HuCard: eight colour bars and eight ramps, eight balls that go round over them, a square that the pad moves, and a tune on two channels. Its picture and memories after 40 frames are those of ares's PC Engine.",
+      "roots": [
+        "pc_engine"
+      ],
+      "storages": {
+        "hucard": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

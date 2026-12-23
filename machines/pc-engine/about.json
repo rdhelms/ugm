@@ -1,0 +1,45 @@
+{
+  "machine": "pc-engine",
+  "name": "PC Engine (TurboGrafx-16)",
+  "summary": "NEC and Hudson Soft's console of 1987, sold in North America as the TurboGrafx-16. UGM describes the console with one pad and a HuCard: the HuC6280 with its timer, interrupts, port and sound generator, 8 KiB of RAM, the HuC6270 and HuC6260 picture chips, and HuCards of up to 1 MiB, of 2.5 MiB in switched parts, and Populous' with its RAM. The CD-ROM unit, the SuperGrafx and the multitap are not described yet.",
+  "parts": {
+    "pc_engine": {
+      "name": "PC Engine",
+      "about": "The console with a pad, and the HuCard.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "pc_engine_board": {
+      "name": "Board",
+      "about": "The processor and its RAM, the picture chips, the sound generator, the timer, the port and the HuCard, each at its place in the processor's addresses.",
+      "members": {
+        "cpu": "HuC6280",
+        "psg": "Sound generator",
+        "vdc": "HuC6270",
+        "vce": "HuC6260",
+        "ram": "RAM",
+        "rom": "HuCard",
+        "card_ram": "HuCard RAM"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's PC Engine (its processor's bus, timer, interrupts and port, and its HuCards)",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/pce",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    },
+    {
+      "name": "MAME's pce_slot.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/pce/pce_slot.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

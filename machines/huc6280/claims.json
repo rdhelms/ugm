@@ -1,0 +1,75 @@
+{
+  "machine": "huc6280",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-opcode-matches-singlesteptests",
+      "subject": "huc6280",
+      "statement": "On the compiled tier (src/compile.ts), every one of the 256 opcodes matches every case of SingleStepTests huc6280 (v1), 640,000 cases in all: whether each cycle reads, writes or does neither, the address and data of each read and write, and the final registers, mapping registers and RAM. Of a block move longer than 500 cycles, the corpus gives the first 500 cycles, and those are compared. A TMA that names no mapping register gives A the byte that TAM or TMA last moved, which the corpus does not give before the instruction, so such a case starts with the byte that it ends with. Not judged: interrupts, reset, and the two speeds. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests huc6280",
+        "url": "https://github.com/SingleStepTests/huc6280",
+        "revision": "4ce378e04e243437e6f74dfe76c3cb7c70e45bf1",
+        "licence": "MIT",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Mesen",
+          "url": "https://github.com/SingleStepTests/huc6280/blob/4ce378e04e243437e6f74dfe76c3cb7c70e45bf1/README.md"
+        }
+      },
+      "check": "huc6280-singlesteptests",
+      "expect": {
+        "unit": "opcode",
+        "total": 256,
+        "passing": 256
+      }
+    },
+    {
+      "id": "sound-matches-mame-c6280",
+      "subject": "huc6280_psg",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in all 12 runs of checks/huc6280-psg-mame.ts (six waves at different periods, volumes and balances; every volume, and both balances at every step; periods 0 and 1 and a period changed within a sample; direct output; noise at every period; channel 0 bent by channel 1 at each depth; waves written while the channel is on and off; and 6,000 writes from sequences to every register), every sample of the left and the right output equals the one that MAME's c6280_device gives, compared by the SHA-256 of all of them. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's HuC6280 sound generator (src/devices/sound/c6280.cpp), driven by test/huc6280-psg-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/c6280.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's c6280.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/c6280.cpp"
+        }
+      },
+      "check": "huc6280-psg-mame",
+      "expect": {
+        "unit": "run",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "huc6280_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), huc6280_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that huc6280_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs huc6280_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "huc6280-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

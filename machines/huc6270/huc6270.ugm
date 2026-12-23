@@ -1,0 +1,499 @@
+// Hudson Soft's HuC6270 video display controller (VDC): 64 KiB of video memory on 16 data lines, one background of 8 x
+// 8 tiles, 64 sprites of up to 32 x 64 dots with up to 16 slots of 16 dots on a line, and two block transfers. It
+// gives, dot by dot, the number of a colour; the video colour encoder (machines/huc6260) turns that into a colour and
+// gives this chip its dot clock and its line and frame starts.
+//
+// Derived from ares's HuC6270 (ISC; see about.json derivedFrom).
+//
+// A tick is one in which the processor's access takes effect (`rd` or `wr`), or a dot starts (`dot`), or transfers go
+// on after a line's last dot (`clocks` without `dot`), or several of these. The access takes effect first. Machines
+// clock this chip in those ticks, and in every tick in which the processor takes `irq_seen`.
+//
+// The processor's side. Address 0 is the register number (write) and the status (read), whose reading ends every
+// interrupt request; 2 and 3 are the low and high byte of the register chosen. `slow` is 1 while an access takes the
+// processor one cycle more: in the display period, with the background or the sprites on. `waits` is 1 while the access
+// that is presented needs the video memory and a transfer is using it.
+//
+// Registers, low byte then high: 0 MAWR write address, 1 MARR read address, 2 VWR and VRR data, 5 CR control (bits 0-3
+// the interrupts of collision, overflow, line and vertical blanking; 6 sprites on, 7 background on; high bits 3-4 the
+// address step 1, 32, 64, 128), 6 RCR the line of the line interrupt, 7 BXR and 8 BYR the scroll, 9 MWR (bits 0-1 and
+// 2-3 the background's and sprites' memory widths, 4-6 the map's size, 7 the half used in width 3), A HSR and B HDR
+// the horizontal and C VPR, D VDR, E VCR the vertical periods, F DCR the transfers' control, 10 SOUR, 11 DESR and 12
+// LENR the video memory transfer, 13 DVSSR the sprite table's source.
+//
+// Time. A line is made of periods in units of 8 dots: before the display (HDS + 1, of at least 3), the display (HDW +
+// 1), after it (HDE + 1) and the sync (HSW + 1). A frame is made of lines: the sync (VSW + 1), before the display (VDS
+// + 2), the display (VDW + 1), after it (VCR). The chip takes the periods at each line's and each frame's start. The
+// line counter is 64 at the first displayed line, and is compared with RCR 4 dots before the display period's end.
+// After the last displayed line come the vertical blanking interrupt and the transfer of 256 words to the sprite
+// table, one word each master clock cycle, as the video memory transfer's are.
+//
+// Where this description departs from ares: a tile's map entry and pattern are read at its first dot, and the
+// patterns of a line's sprites at the start of its display period, in place of at each dot, so a write to video
+// memory within the line shows from the next tile, or the next line's sprites, on.
+// Not described: the external sync and output modes of CR.
+
+component huc6270 {
+  in rd: u1;
+  in wr: u1;
+  in writing: u1;   // the access presented is a write, whether or not it takes effect in this tick
+  in address: u2;
+  in din: u8;
+  out dout: u8;
+  out slow: u1;
+  out waits: u1;
+  out irq: u1;      // the interrupt line, as the tick starts
+
+  in dot: u1;       // a dot starts
+  in line: u1;      // it is its line's first
+  in frame: u1;     // and its frame's
+  in clocks: u3;    // the master clock cycles until the next such tick: words that a transfer may move
+
+  reg irq_seen: u1; // the interrupt line as the access of this tick leaves it
+  reg pixel: u9;    // the colour's number for the dot that starts: bit 8 is 1 for a sprite or outside the display
+
+  const HDS: u2 = 0;
+  const HDW: u2 = 1;
+  const HDE: u2 = 2;
+  const HSW: u2 = 3;
+  const VSW: u2 = 0;
+  const VDS: u2 = 1;
+  const VDW: u2 = 2;
+  const VCR: u2 = 3;
+
+  // Interrupt requests, by the status' bits.
+  const COLLISION: u3 = 0;
+  const OVERFLOW: u3 = 1;
+  const LINE: u3 = 2;
+  const SPRITES_MOVED: u3 = 3;
+  const MOVED: u3 = 4;
+  const VBLANK: u3 = 5;
+
+  mem vram: u16[32768];
+  mem satb: u16[256];
+  reg chosen: u5;
+  reg enabled: u6;      // which requests are made, by the same bits
+  reg requests: u6;
+
+  reg write_at: u16;
+  reg read_at: u16;
+  reg write_data: u16;
+  reg read_data: u16;
+  reg increment: u2;
+
+  reg sprites_on: u1;
+  reg background_on: u1;
+  reg line_wanted: u10;
+  reg scroll_x: u10;
+  reg scroll_y: u9;
+  reg background_mode: u2;
+  reg sprite_mode: u2;
+  reg map_width: u2;     // 32, 64 or 128 tiles
+  reg map_height: u1;    // 32 or 64 tiles
+  reg half: u1;
+
+  reg hsw: u5 = 2;
+  reg hds: u7 = 2;
+  reg hdw: u7 = 31;
+  reg hde: u7 = 4;
+  reg vsw: u5 = 2;
+  reg vds: u8 = 15;
+  reg vdw: u9 = 239;
+  reg vcr: u8 = 4;
+
+  // Transfers.
+  reg source_down: u1;
+  reg target_down: u1;
+  reg repeat: u1;
+  reg source: u16;
+  reg target: u16;
+  reg length: u16;
+  reg table_source: u16;
+  reg moving: u1;
+  reg table_moving: u1;
+  reg table_asked: u1;
+  reg table_at: u8;
+
+  // The beam.
+  reg hstate: u2;
+  reg vstate: u2;
+  reg x: u11;
+  reg y: u10;
+  reg line_count: u10 = 64;
+  reg blank: u1 = 1;    // the frame started with the background and the sprites off
+  reg hsw_dots: u11;
+  reg hds_dots: u11;
+  reg hdw_dots: u11;
+  reg hde_dots: u11;
+  reg vsw_lines: u10;
+  reg vds_lines: u10;
+  reg vdw_lines: u10;
+  reg vcr_lines: u10;
+  reg shown_background_mode: u2;
+  reg shown_sprite_mode: u2;
+  reg shown_half: u1;
+
+  // The background's current tile.
+  reg row: u9;
+  reg row_now: u9;
+  reg column: u10;
+  reg tile_kept: u1;
+  reg tile_low: u16;
+  reg tile_high: u16;
+  reg tile_palette: u4;
+
+  // The line's sprites, drawn: bits 3-0 the colour, 7-4 the palette, 8 before the background, 9 of sprite 0, 10 of
+  // sprite 0 with another sprite's dot under it.
+  mem drawn: u11[1056];
+  mem slot_x: u10[16];
+  mem slot_pattern: u16[16];
+  mem slot_look: u8[16];  // bits 3-0 the palette, 4 before the background, 5 mirrored, 6 of sprite 0, 7 the half used in width 1
+  reg slots: u5;
+
+  comb {
+    slow = blank == 0 && vstate == VDW;
+    waits = (moving == 1 || table_moving == 1)
+      && ((chosen == 2 && address == 3) || (chosen == 1 && writing == 1 && address[1] == 1));
+    irq = requests != 0;
+    dout = address == 0 ? cat(2'd0, requests)
+      : address[1] == 1 && chosen == 2 ? (address[0] == 1 ? read_data[15:8] : read_data[7:0]) : 0;
+  }
+
+  fn load(at: u16) -> u16 { return at[15] == 1 ? 0 : vram[at[14:0]]; }
+  proc store(at: u16, v: u16) {
+    if at[15] == 0 { vram[at[14:0]] = v; }
+  }
+  fn stepped(at: u16) -> u16 {
+    return at + (increment == 0 ? 16'd1 : 16'd16 << increment);
+  }
+
+  proc request(k: u3) {
+    requests = requests | (enabled & (6'd1 << k));
+  }
+
+  // ----- the processor's accesses -----
+
+  proc read_access() {
+    if address == 0 { requests = 0; }
+    if address == 3 && chosen == 2 {
+      read_at = stepped(read_at);
+      read_data = load(read_at);
+    }
+  }
+
+  proc write_access(h: u1, d: u8) {
+    match chosen {
+      0 => { if h == 1 { write_at[15:8] = d; } else { write_at[7:0] = d; } }
+      1 => {
+        if h == 1 { read_at[15:8] = d; } else { read_at[7:0] = d; }
+        read_data = load(read_at);
+      }
+      2 => {
+        if h == 1 {
+          store(write_at, cat(d, write_data[7:0]));
+          write_at = stepped(write_at);
+        } else {
+          write_data[7:0] = d;
+        }
+      }
+      5 => {
+        if h == 1 {
+          increment = d[4:3];
+        } else {
+          enabled[2:0] = d[2:0];
+          enabled[5] = d[3];
+          sprites_on = d[6];
+          background_on = d[7];
+        }
+      }
+      6 => { if h == 1 { line_wanted[9:8] = d[1:0]; } else { line_wanted[7:0] = d; } }
+      7 => { if h == 1 { scroll_x[9:8] = d[1:0]; } else { scroll_x[7:0] = d; } }
+      8 => {
+        if h == 1 { scroll_y[8] = d[0]; } else { scroll_y[7:0] = d; }
+        row = scroll_y;
+      }
+      9 => {
+        if h == 0 {
+          background_mode = d[1:0];
+          sprite_mode = d[3:2];
+          map_width = d[5] == 1 ? 2 : d[5:4];
+          map_height = d[6];
+          half = d[7];
+        }
+      }
+      0x0A => { if h == 1 { hds = d[6:0]; } else { hsw = d[4:0]; } }
+      0x0B => { if h == 1 { hde = d[6:0]; } else { hdw = d[6:0]; } }
+      0x0C => { if h == 1 { vds = d; } else { vsw = d[4:0]; } }
+      0x0D => { if h == 1 { vdw[8] = d[0]; } else { vdw[7:0] = d; } }
+      0x0E => { if h == 0 { vcr = d; } }
+      0x0F => {
+        if h == 0 {
+          enabled[4:3] = cat(d[1], d[0]);
+          source_down = d[2];
+          target_down = d[3];
+          repeat = d[4];
+        }
+      }
+      0x10 => { if h == 1 { source[15:8] = d; } else { source[7:0] = d; } }
+      0x11 => { if h == 1 { target[15:8] = d; } else { target[7:0] = d; } }
+      0x12 => {
+        if h == 1 {
+          length[15:8] = d;
+          if slow == 0 { moving = 1; }
+        } else {
+          length[7:0] = d;
+        }
+      }
+      0x13 => {
+        if h == 1 { table_source[15:8] = d; } else { table_source[7:0] = d; }
+        table_asked = 1;
+      }
+      _ => { }
+    }
+  }
+
+  // ----- the transfers -----
+
+  proc transfer() {
+    for k: u3 in 0..4 {
+      if k < clocks {
+        if moving == 1 {
+          if blank == 0 && vstate == VDW {
+            // The display period ends it.
+            moving = 0;
+            request(MOVED);
+          } else {
+            store(target, load(source));
+            source = source_down == 1 ? source - 1 : source + 1;
+            target = target_down == 1 ? target - 1 : target + 1;
+            if length == 0 {
+              moving = 0;
+              request(MOVED);
+            }
+            length = length - 1;
+          }
+        } else if table_moving == 1 {
+          satb[table_at] = load(table_source + zext(table_at, 16));
+          table_at = table_at + 1;
+          if table_at == 0 {
+            table_moving = 0;
+            request(SPRITES_MOVED);
+          }
+        }
+      }
+    }
+  }
+
+  // ----- the beam -----
+
+  proc next_line() {
+    y = y + 1;
+    match vstate {
+      VSW => { if y >= vsw_lines { vstate = VDS; y = 0; } }
+      VDS => {
+        if y == vds_lines - 1 { line_count = 64; }
+        if y >= vds_lines { vstate = VDW; y = 0; }
+      }
+      VDW => {
+        if y >= vdw_lines {
+          vstate = VCR;
+          y = 0;
+          shown_background_mode = background_mode;
+          shown_sprite_mode = sprite_mode;
+          request(VBLANK);
+          if table_asked == 1 || repeat == 1 {
+            table_asked = 0;
+            table_moving = 1;
+            table_at = 0;
+          }
+        }
+      }
+      _ => { if y >= vcr_lines { vstate = VSW; y = 0; } }
+    }
+  }
+
+  proc start_line() {
+    hstate = HDS;
+    x = 0;
+    hds_dots = cat(zext(hds < 2 ? 7'd2 : hds, 8) + 1, 3'd0);
+    hdw_dots = cat(zext(hdw, 8) + 1, 3'd0);
+    hde_dots = cat(zext(hde, 8) + 1, 3'd0);
+    hsw_dots = cat(zext(hsw, 8) + 1, 3'd0);
+    shown_half = half;
+  }
+
+  proc start_frame() {
+    vstate = VSW;
+    y = 0;
+    vsw_lines = zext(vsw, 10) + 1;
+    vds_lines = zext(vds, 10) + 2;
+    vdw_lines = zext(vdw, 10) + 1;
+    vcr_lines = zext(vcr, 10);
+    // The display ends by line 261, so that every frame has its vertical blanking interrupt.
+    if vsw_lines + vds_lines + vdw_lines > 261 { vdw_lines = 261 - vsw_lines - vds_lines; }
+    blank = background_on == 0 && sprites_on == 0;
+  }
+
+  proc start_display() {
+    if y == 0 { row = scroll_y; } else { row = row + 1; }
+    row_now = row;
+    column = scroll_x;
+    tile_kept = 0;
+    find_sprites();
+    draw_sprites();
+  }
+
+  // ----- the background -----
+
+  proc fetch_tile() {
+    let across: u16 = map_width == 0 ? zext(column[7:3], 16) : map_width == 1 ? zext(column[8:3], 16) : zext(column[9:3], 16);
+    let down: u16 = map_height == 1 ? zext(row_now[8:3], 16) : zext(row_now[7:3], 16);
+    let entry: u16 = load((down << (map_width == 0 ? 3'd5 : map_width == 1 ? 3'd6 : 3'd7)) + across);
+    let at: u16 = cat(entry[11:0], 1'b0, row_now[2:0]);
+    tile_palette = entry[15:12];
+    if shown_background_mode == 3 {
+      tile_low = load(shown_half == 1 ? at | 8 : at);
+      tile_high = 0;
+    } else {
+      tile_low = load(at);
+      tile_high = load(at | 8);
+    }
+    tile_kept = 1;
+  }
+
+  // ----- the sprites -----
+
+  // The first 16 slots of the sprites on line y, in the table's order.
+  proc find_sprites() {
+    for s: u5 in 0..16 {
+      if s < slots {
+        for k: u5 in 0..16 { drawn[zext(slot_x[s[3:0]], 11) + zext(k, 11)] = 0; }
+      }
+    }
+    slots = 0;
+    if sprites_on == 1 {
+      let at: u11 = zext(y, 11) + 64;
+      for n: u7 in 0..64 {
+        if slots < 16 {
+          let top: u10 = satb[cat(n[5:0], 2'd0)][9:0];
+          let look: u16 = satb[cat(n[5:0], 2'd3)];
+          let last: u6 = look[13:12] == 0 ? 15 : look[13:12] == 1 ? 31 : 63;
+          if at >= zext(top, 11) && at <= zext(top, 11) + zext(last, 11) {
+            let left: u10 = satb[cat(n[5:0], 2'd1)][9:0];
+            let name: u16 = satb[cat(n[5:0], 2'd2)];
+            let v: u6 = (at - zext(top, 11))[5:0] ^ (look[15] == 1 ? last : 0);
+            var pattern: u10 = name[10:1];
+            if look[8] == 1 { pattern[0] = look[11]; }
+            if last == 31 { pattern[1] = v[4]; }
+            if last == 63 { pattern[2:1] = v[5:4]; }
+            let first: u16 = cat(pattern, 2'd0, v[3:0]);
+            let kind: u8 = cat(name[0], n == 0, look[11], look[7], look[3:0]);
+            slot(left, first, kind);
+            if look[8] == 1 && slots < 16 { slot(left + 16, first ^ 0x40, kind); }
+          }
+        }
+      }
+    }
+  }
+
+  proc slot(left: u10, pattern: u16, kind: u8) {
+    slot_x[slots[3:0]] = left;
+    slot_pattern[slots[3:0]] = pattern;
+    slot_look[slots[3:0]] = kind;
+    slots = slots + 1;
+    if slots == 16 { request(OVERFLOW); }
+  }
+
+  proc draw_sprites() {
+    for s: u5 in 0..16 {
+      if s < slots {
+        let at: u16 = slot_pattern[s[3:0]];
+        let look: u8 = slot_look[s[3:0]];
+        let base: u16 = shown_sprite_mode == 1 && look[7] == 1 ? at | 32 : at;
+        let p0: u16 = load(base);
+        let p1: u16 = load(base | 16);
+        let p2: u16 = shown_sprite_mode == 1 ? 0 : load(at | 32);
+        let p3: u16 = shown_sprite_mode == 1 ? 0 : load(at | 48);
+        if (p0 | p1 | p2 | p3) != 0 {
+          for k: u5 in 0..16 {
+            let bit: u4 = look[5] == 1 ? k[3:0] : ~k[3:0];
+            let color: u4 = cat((p3 >> bit)[0], (p2 >> bit)[0], (p1 >> bit)[0], (p0 >> bit)[0]);
+            if color != 0 {
+              let place: u11 = zext(slot_x[s[3:0]], 11) + zext(k, 11);
+              let under: u11 = drawn[place];
+              if under[3:0] == 0 {
+                drawn[place] = cat(1'b0, look[6], look[4], look[3:0], color);
+              } else if under[9] == 1 {
+                drawn[place] = under | 0x400;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ----- a dot -----
+
+  proc show() {
+    var back: u8 = 0;
+    var front: u11 = 0;
+    if background_on == 1 {
+      if tile_kept == 0 || column[2:0] == 0 { fetch_tile(); }
+      let bit: u4 = zext(~column[2:0], 4);
+      let high: u16 = tile_high >> bit;
+      let low: u16 = tile_low >> bit;
+      let color: u4 = cat(high[8], high[0], low[8], low[0]);
+      if color != 0 { back = cat(tile_palette, color); }
+      column = column + 1;
+    }
+    if sprites_on == 1 && slots != 0 {
+      front = drawn[x + 32];
+      if front[10] == 1 { request(COLLISION); }
+    }
+    pixel = front[3:0] != 0 && (front[8] == 1 || back == 0) ? cat(1'b1, front[7:0]) : cat(1'b0, back);
+  }
+
+  proc start_dot() {
+    if vstate == VDW && hstate == HDW && blank == 0 {
+      show();
+    } else {
+      pixel = blank == 1 ? 9'd0 : 9'h100;
+    }
+    x = x + 1;
+    match hstate {
+      HDS => {
+        if x >= hds_dots {
+          hstate = HDW;
+          x = 0;
+          start_display();
+        }
+      }
+      HDW => {
+        if x == hdw_dots - 4 {
+          if line_count == line_wanted { request(LINE); }
+          line_count = line_count + 1;
+        }
+        if x >= hdw_dots { hstate = HDE; x = 0; }
+      }
+      HDE => { if x >= hde_dots { hstate = HSW; x = 0; } }
+      _ => { if x >= hsw_dots { hstate = HDS; x = 0; } }
+    }
+  }
+
+  tick {
+    if rd == 1 { read_access(); }
+    if wr == 1 {
+      if address == 0 { chosen = din[4:0]; }
+      if address[1] == 1 { write_access(address[0], din); }
+    }
+    irq_seen = requests != 0;
+    if line == 1 {
+      next_line();
+      start_line();
+      if frame == 1 { start_frame(); }
+    }
+    if dot == 1 { start_dot(); }
+    if moving == 1 || table_moving == 1 { transfer(); }
+  }
+}

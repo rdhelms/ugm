@@ -3,6 +3,7 @@
 
 import { nrom, picture } from './nes-programs.ts';
 import { testCard } from '../checks/genesis-test-card.ts';
+import { testCard as pcEngineTestCard } from '../checks/pc-engine-ares.ts';
 
 // The Game Boy and Game Boy Color program: a 32 KiB ROM-only cartridge that sets the background's scroll from the line
 // being drawn, in a loop: at 0x100, jp 0x150; at 0x150, loop: ldh a, (LY); ldh (SCX), a; inc a; ldh (SCY), a;
@@ -95,6 +96,7 @@ export const CONSOLES: Console[] = [
   { root: 'game_gear', dir: 'game-gear', frame: 59736, program: masterSystemProgram },
   { root: 'atari2600', dir: 'atari2600', frame: 262 * 456, program: atari2600Program },
   { root: 'genesis', dir: 'genesis', frame: 127840, program: testCard },
+  { root: 'pc_engine', dir: 'pc-engine', frame: 262 * 1365, program: pcEngineTestCard },
 ];
 
 // The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it, measured in
