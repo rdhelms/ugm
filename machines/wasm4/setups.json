@@ -1,0 +1,145 @@
+{
+  "machine": "wasm4",
+  "upstream": {
+    "kittygame_wasm": {
+      "url": "https://raw.githubusercontent.com/CanyonTurtle/kittygame/8036b1b58d57579377cf43dbb9ba6cac88b1645d/kittygame.wasm",
+      "bytes": 62982,
+      "sha256": "51bcd53cbeea7571476cf70f50ac4ae82b0d7c0e1562a90f8049153f0d1ef026"
+    },
+    "kittygame_license": {
+      "url": "https://raw.githubusercontent.com/CanyonTurtle/kittygame/8036b1b58d57579377cf43dbb9ba6cac88b1645d/LICENSE.md",
+      "bytes": 724,
+      "sha256": "6145f5541a19bfdc302670f3a0784996e9ab12cfcc7b57e2b3b822b8e7586bca"
+    },
+    "linked_list_allocator_license": {
+      "url": "https://raw.githubusercontent.com/rust-osdev/linked-list-allocator/v0.10.5/LICENSE-MIT",
+      "bytes": 1061,
+      "sha256": "9b34cf73fe71998b241ae7084adce6a84f3a65e01e1b9c52696b5e34b763b108"
+    },
+    "num_license": {
+      "url": "https://raw.githubusercontent.com/rust-num/num/num-0.4.1/LICENSE-MIT",
+      "bytes": 1071,
+      "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+    },
+    "zxz_wasm": {
+      "url": "https://raw.githubusercontent.com/drcz/ZxZ/432114b42249a33a13fdc340205e49ff068cda40/build/cart.wasm",
+      "bytes": 18701,
+      "sha256": "bd2f6b0c9fe784185d2bbe45e43152ccbf32c74dfd86b350f9bd34d8c6383200"
+    },
+    "zxz_license": {
+      "url": "https://raw.githubusercontent.com/drcz/ZxZ/432114b42249a33a13fdc340205e49ff068cda40/LICENSE",
+      "bytes": 1354,
+      "sha256": "07d4e6d094fcb31695fe8975fd3c5e1724c01d9bb0cabb40de9a55a26b0a7154"
+    }
+  },
+  "served": {
+    "kittygame_wasm": {
+      "name": "Kitty Game",
+      "about": "Kitty Game, a platform game written for WASM-4 by CanyonTurtle (the build that its maker publishes as kittygame.wasm)",
+      "file": {
+        "path": "kittygame.wasm",
+        "from": "kittygame_wasm",
+        "steps": [],
+        "bytes": 62982,
+        "sha256": "51bcd53cbeea7571476cf70f50ac4ae82b0d7c0e1562a90f8049153f0d1ef026"
+      },
+      "parts": [
+        {
+          "name": "Kitty Game",
+          "licence": "ISC",
+          "notice": "Kitty Game, copyright (c) CanyonTurtle, free software under the ISC License (its LICENSE.md), with no warranty. It holds parts of the Rust libraries linked_list_allocator, copyright (c) 2016 Philipp Oppermann, and num and Rust's own, copyright (c) 2014 The Rust Project Developers, under the MIT License (linked_list_allocator-LICENSE-MIT and num-LICENSE-MIT).",
+          "licence_files": [
+            {
+              "path": "LICENSE.md",
+              "from": "kittygame_license",
+              "steps": [],
+              "bytes": 724,
+              "sha256": "6145f5541a19bfdc302670f3a0784996e9ab12cfcc7b57e2b3b822b8e7586bca"
+            },
+            {
+              "path": "linked_list_allocator-LICENSE-MIT",
+              "from": "linked_list_allocator_license",
+              "steps": [],
+              "bytes": 1061,
+              "sha256": "9b34cf73fe71998b241ae7084adce6a84f3a65e01e1b9c52696b5e34b763b108"
+            },
+            {
+              "path": "num-LICENSE-MIT",
+              "from": "num_license",
+              "steps": [],
+              "bytes": 1071,
+              "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "zxz_wasm": {
+      "name": "ZxZ",
+      "about": "ZxZ, a puzzle game against the clock written for WASM-4 by Ścisław Dercz (the build that its maker publishes as cart.wasm)",
+      "file": {
+        "path": "zxz.wasm",
+        "from": "zxz_wasm",
+        "steps": [],
+        "bytes": 18701,
+        "sha256": "bd2f6b0c9fe784185d2bbe45e43152ccbf32c74dfd86b350f9bd34d8c6383200"
+      },
+      "parts": [
+        {
+          "name": "ZxZ",
+          "licence": "BSD-2-Clause",
+          "notice": "ZxZ, copyright (c) 2022 Ścisław Dercz (Michał Jędrzej Stańczyk), free software under the BSD 2-Clause License (its LICENSE), with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "zxz_license",
+              "steps": [],
+              "bytes": 1354,
+              "sha256": "07d4e6d094fcb31695fe8975fd3c5e1724c01d9bb0cabb40de9a55a26b0a7154"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "WASM-4 with a cartridge whose file (.wasm) you give. wasm4.org/play lists over a hundred games, each with a page that its author wrote. A game that asks for more than 63 million instructions a second runs slower than in a web browser.",
+      "roots": [
+        "wasm4"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's file (.wasm)"
+        }
+      }
+    },
+    {
+      "name": "Kitty Game",
+      "about": "WASM-4 with the cartridge of this platform game, which UGM serves under its licence: move with the arrow keys, jump with X, and find the kittens in each level before the time is over.",
+      "roots": [
+        "wasm4"
+      ],
+      "storages": {
+        "cartridge": {
+          "served": "kittygame_wasm"
+        }
+      }
+    },
+    {
+      "name": "ZxZ",
+      "about": "WASM-4 with the cartridge of this puzzle game, which UGM serves under its licence.",
+      "roots": [
+        "wasm4"
+      ],
+      "storages": {
+        "cartridge": {
+          "served": "zxz_wasm"
+        }
+      }
+    }
+  ]
+}

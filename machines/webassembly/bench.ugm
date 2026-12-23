@@ -1,0 +1,19 @@
+// WebAssembly with an embedder that imports nothing and calls what it is told to: for checks, which write the module,
+// the function to call and its arguments.
+
+component webassembly_bench {
+  in length: u32;
+  in linked: u1;
+  in call: u1;
+  in entry: u32;
+  in done: u1;
+  inst vm: webassembly(CODE = 17, PAGES = 1024, ELEMS = 1024, STEPS = 16);
+
+  comb {
+    vm.length = length;
+    vm.linked = linked;
+    vm.call = call;
+    vm.entry = entry;
+    vm.done = done;
+  }
+}

@@ -1,0 +1,670 @@
+// WASM-4, the fantasy console by Bruno Garcia: a screen of 160 x 160 pixels in four colours, four gamepads, a mouse,
+// four channels of sound and a disk of 1024 bytes, around a WebAssembly program of at most 64 KiB, the cartridge, with
+// 64 KiB of memory (machines/webassembly).
+//
+// Derived from WASM-4's own native runtime (runtimes/native/src/runtime.c and framebuffer.c; ISC, revision in
+// about.json). Evidence: the claims in claims.json.
+//
+// Memory. 0x04 the four colours, 0x14 the drawing colours, 0x16 the four gamepads, 0x1A the mouse's place and buttons,
+// 0x1F the system's flags, 0xA0 the screen, two bits for each pixel. Everything from 0x19A0 on is the program's.
+//
+// Time. A frame is FRAME ticks, 60 frames a second. In each the machine clears the screen, unless the program asks for
+// it to stay, writes the gamepads and the mouse to memory, and calls the program's `update`; when that returns, the
+// screen is shown. WASM-4 does not say how fast a program runs: here a tick runs up to 64
+// of its instructions, so 63 million a second, or a part of what a drawing function draws. An update that takes longer
+// than a frame delays the next. A frame has 735 samples of sound, spread evenly over it.
+//
+// Where the two runtimes that WASM-4's author gives differ in what they accept, this is as the web runtime: a sprite
+// that reaches outside memory reads as 0 there, and UTF-16 text begins at an even address. A program that traps, or that
+// gives a function an address or a length outside memory, stops, and the last picture stays.
+//
+// Not described: play over a network (0x20), and what the tracing functions write, which goes nowhere.
+
+component wasm4(FRAME: u32 = 16384) {
+  in pad1: u8;
+  in pad2: u8;
+  in pad3: u8;
+  in pad4: u8;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_buttons: u3;
+
+  mem program: u8[65536];     // the cartridge
+  reg size: u32;              // of the cartridge, in bytes
+  mem memory: u32[16384];     // the program's memory, four bytes in each element, the first in bits 7..0
+  mem saved: u8[1026];        // the size of what is saved, its lower byte first, then the bytes
+  mem picture: u24[25600];
+
+  // What the console reads of the virtual machine.
+  mem stack: u64[16384];
+  mem import_at: u32[64];
+  mem import_kind: u8[64];
+  mem import_index: u32[64];
+  mem export_at: u32[1024];
+  mem export_kind: u8[1024];
+  mem export_index: u32[1024];
+  reg import_n: u32;
+  reg export_n: u32;
+  reg pages: u32;
+  reg page_max: u32;
+
+  inst vm: webassembly(STEPS = 64, module = program, memory = memory, stack = stack, import_at = import_at, import_kind = import_kind,
+    import_index = import_index, export_at = export_at, export_kind = export_kind, export_index = export_index, import_n = import_n, export_n = export_n,
+    pages = pages, page_max = page_max);
+  inst apu: wasm4_apu;
+
+  host clock main(ticks = FRAME * 60);
+  host video screen(memory = picture, width = 160, height = 160, frame = visible);
+  host audio speakers(samples = 44100, strobe = due, channels = [apu.left, apu.right]);
+  host media cartridge(memory = program, length = size);
+  host save disk(memory = saved);
+  host pad player_1(input = pad1, left = 4, right = 5, up = 6, down = 7, buttons = [1, 0], labels = ["Z", "X"]);
+  host pad player_2(input = pad2, left = 4, right = 5, up = 6, down = 7, buttons = [1, 0], labels = ["Z", "X"]);
+  host pad player_3(input = pad3, left = 4, right = 5, up = 6, down = 7, buttons = [1, 0], labels = ["Z", "X"]);
+  host pad player_4(input = pad4, left = 4, right = 5, up = 6, down = 7, buttons = [1, 0], labels = ["Z", "X"]);
+  host pointer mouse(video = screen, x = mouse_x, y = mouse_y, buttons = mouse_buttons);
+
+  // The functions that a program imports from "env", 12 characters each with zeros after the name.
+  const IMPORTED: u8[12 * 17] = [
+    "blit", 0; 8, "blitSub", 0; 5, "line", 0; 8, "hline", 0; 7, "vline", 0; 7, "oval", 0; 8, "rect", 0; 8,
+    "text", 0; 8, "textUtf8", 0; 4, "textUtf16", 0; 3, "tone", 0; 8, "diskr", 0; 7, "diskw", 0; 7, "trace", 0; 7,
+    "traceUtf8", 0; 3, "traceUtf16", 0; 2, "tracef", 0; 6,
+  ];
+  const BLIT: u5 = 1;
+  const BLIT_SUB: u5 = 2;
+  const LINE: u5 = 3;
+  const HLINE: u5 = 4;
+  const VLINE: u5 = 5;
+  const OVAL: u5 = 6;
+  const RECT: u5 = 7;
+  const TEXT: u5 = 8;
+  const TEXT_UTF8: u5 = 9;
+  const TEXT_UTF16: u5 = 10;
+  const TONE: u5 = 11;
+  const DISK_READ: u5 = 12;
+  const DISK_WRITE: u5 = 13;
+  // And those that it exports.
+  const EXPORTED: u8[12 * 4] = [
+    "start", 0; 7, "update", 0; 6, "_start", 0; 6, "_initialize", 0; 1,
+  ];
+  mem service: u5[64];        // which of them each imported function is, from 1; 0: none of them
+  mem entries: u32[4];        // 1 more than the exported functions' indices; 0: the program has none
+
+  // What the console is doing.
+  reg doing: u4;
+  const EMPTY: u4 = 0;        // waits for a cartridge
+  const LINK: u4 = 1;         // finds the imported functions, one a tick
+  const FIND: u4 = 2;         // finds the exported functions, one a tick
+  const REST: u4 = 3;         // waits for the next frame
+  const CLEAR: u4 = 4;        // clears the screen, 256 pixels a tick
+  const CALL: u4 = 5;         // calls the next of the program's functions that are to run
+  const RUN: u4 = 6;          // the program runs
+  const DRAW: u4 = 7;         // a function that the program called draws
+  const ANSWER: u4 = 8;       // the program is told that its call is done
+  const SHOW: u4 = 9;         // the picture is made, 32 pixels a tick
+  const BROKEN: u4 = 10;
+  reg at: u32;                // how far it is
+  reg todo: u4;               // the functions of `entries` that are to run
+  reg first: u1;              // the program's `start` has not run
+  reg slot: u32;              // the tick within the frame
+  reg frame_due: u1;
+  reg shown: u1;
+  reg acc: u32;
+
+  reg linked: u1;
+  reg calling: u1;
+  reg function: u32;
+  reg tone_due: u1;
+  reg frame_done: u1;
+
+  // The mouse is off the screen until it first moves.
+  reg mouse_seen: u1;
+
+  wire due: u1;
+  wire visible: u1;
+  comb {
+    due = acc >= FRAME - 735;
+    visible = shown;
+    vm.length = doing == EMPTY ? 0 : size;
+    vm.linked = linked;
+    vm.call = calling;
+    vm.entry = function;
+    vm.done = doing == ANSWER;
+    apu.tone = tone_due;
+    apu.frequency = p0;
+    apu.duration = p1;
+    apu.volume = p2;
+    apu.flags = p3;
+    apu.frame = frame_done;
+    apu.sample = due;
+  }
+
+  // ----- the program's memory ---------------------------------------------------------------------------------------
+
+  fn byte(a: u32) -> u8 { return a >= 65536 ? 0 : (memory[a >> 2] >> cat(a[1:0], 3'd0))[7:0]; }
+  proc put(a: u32, v: u8) {
+    let s: u5 = cat(a[1:0], 3'd0);
+    if a < 65536 { memory[a >> 2] = (memory[a >> 2] & ~(0xFF << s)) | (zext(v, 32) << s); }
+  }
+  // The drawing colours are the lower 16 bits of the word at 0x14: colour k's nibble, 0 for none, else 1 more than it.
+  fn ink(k: u2) -> u4 { return (memory[5] >> cat(k, 2'd0))[3:0]; }
+  fn outside(from: u32, n: u32) -> u1 { return zext(from, 33) + zext(n, 33) > 65536; }
+
+  // ----- finding functions by name ----------------------------------------------------------------------------------
+
+  // Whether the name at p in the cartridge, its length and then its characters, is name k of a table: imported or
+  // exported. The names are shorter than 128 characters, so a length is one byte.
+  fn named(p: u32, k: u32, imported: u1) -> u1 {
+    var same: u1 = 1;
+    for i: u32 in 0..12 {
+      let c: u8 = imported == 1 ? IMPORTED[k * 12 + i] : EXPORTED[k * 12 + i];
+      let d: u8 = i < zext(program[p], 32) ? program[p + 1 + i] : 0;
+      if c != d { same = 0; }
+    }
+    return same == 1 && program[p] < 12;
+  }
+  proc resolve() {
+    if at < import_n {
+      if import_kind[at] == 0 {
+        let p: u32 = import_at[at] + 1 + zext(program[import_at[at]], 32); // after the module's name, "env"
+        service[import_index[at]] = 0;
+        for k: u32 in 0..17 { if named(p, k, 1) == 1 { service[import_index[at]] = k[4:0] + 1; } }
+      }
+      at = at + 1;
+    } else {
+      // The memory that the program gets has one page, whatever smaller size it asks for.
+      pages = 1;
+      page_max = 1;
+      linked = 1;
+      doing = RUN;
+    }
+  }
+  proc find() {
+    if at < export_n {
+      if export_kind[at] == 0 {
+        for k: u32 in 0..4 { if named(export_at[at], k, 0) == 1 { entries[k] = export_index[at] + 1; } }
+      }
+      at = at + 1;
+    } else {
+      todo = 4'b1100;
+      doing = CALL;
+    }
+  }
+
+  // ----- drawing ----------------------------------------------------------------------------------------------------
+
+  // The arguments of the function that the program has called, and what it goes over.
+  reg what: u5;
+  reg p0: u32;
+  reg p1: u32;
+  reg p2: u32;
+  reg p3: u32;
+  reg p4: u32;
+  reg p5: u32;
+  reg p6: u32;
+  reg p7: u32;
+  reg p8: u32;
+  reg step: u3;               // the part of the drawing that comes next
+
+  // Colour c at (x, y), if it is on the screen.
+  proc plot(c: u2, x: u32, y: u32) {
+    if x < 160 && y < 160 {
+      let i: u32 = y * 160 + x;
+      let s: u5 = cat(i[3:0], 1'd0);
+      memory[40 + (i >> 4)] = (memory[40 + (i >> 4)] & ~(3 << s)) | (zext(c, 32) << s);
+    }
+  }
+
+  // Spans: pixels of one row, from x = span_x to before span_end, on `span_n` rows from span_y on. A tick draws those of
+  // one word.
+  reg span_x: u32;
+  reg span_from: u32;
+  reg span_end: u32;
+  reg span_y: u32;
+  reg span_n: u32;
+  reg span_c: u2;
+  proc span(c: u2, x: u32, end: u32, y: u32, n: u32) {
+    let a: u32 = x[31] == 1 ? 0 : x;
+    let b: u32 = sgt(end, 160) == 1 ? 160 : end;
+    let top: u32 = y[31] == 1 ? 0 : y;
+    let bottom: u32 = sgt(y + n, 160) == 1 ? 160 : y + n;
+    span_c = c;
+    span_x = a;
+    span_from = a;
+    span_end = b;
+    span_y = top;
+    span_n = slt(a, b) == 1 && slt(top, bottom) == 1 ? bottom - top : 0;
+  }
+  proc span_step() {
+    let i: u32 = span_y * 160 + span_x;
+    let room: u32 = 16 - zext(i[3:0], 32);
+    let left: u32 = span_end - span_x;
+    let n: u32 = left < room ? left : room;
+    let mask: u32 = (0xFFFFFFFF >> (32 - (n << 1))) << cat(i[3:0], 1'd0);
+    memory[40 + (i >> 4)] = (memory[40 + (i >> 4)] & ~mask) | (cat(span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c) & mask);
+    if left <= room {
+      span_x = span_from;
+      span_y = span_y + 1;
+      span_n = span_n - 1;
+    } else {
+      span_x = span_x + room;
+    }
+  }
+
+  // A sprite: p0 its address, (p1, p2) where it goes, p3 x p4 its size, (p5, p6) where it is in its picture, p7 the
+  // picture's width and p8 the flags, as blitSub has them; or a character of the font.
+  reg from_font: u1;
+  reg blit_x: u32;            // the next pixel, within the part that is on the screen
+  reg blit_y: u32;
+  reg blit_left: u32;
+  reg blit_right: u32;
+  reg blit_bottom: u32;
+  reg blitting: u1;
+  fn clip_low(d: u32) -> u32 { return d[31] == 1 ? 0 - d : 0; }
+  fn clip_high(n: u32, d: u32) -> u32 { return slt(n, 160 - d) == 1 ? n : 160 - d; }
+  proc blit(font: u1, x: u32, y: u32, w: u32, h: u32, turned: u1) {
+    let u: u32 = turned == 1 ? y : x;
+    let v: u32 = turned == 1 ? x : y;
+    from_font = font;
+    blit_x = clip_low(u);
+    blit_left = clip_low(u);
+    blit_right = clip_high(w, u);
+    blit_y = clip_low(v);
+    blit_bottom = clip_high(h, v);
+    blitting = slt(clip_low(u), clip_high(w, u)) == 1 && slt(clip_low(v), clip_high(h, v)) == 1;
+  }
+  proc blit_step() {
+    let turned: u1 = from_font == 0 && p8[3] == 1;
+    let two: u1 = from_font == 0 && p8[0] == 1;
+    let flip_x: u1 = (from_font == 0 && p8[1] == 1) ^ turned;
+    let flip_y: u1 = from_font == 0 && p8[2] == 1;
+    for k: u32 in 0..8 {
+      let x: u32 = blit_x + k;
+      if slt(x, blit_right) == 1 {
+        let sx: u32 = p5 + (flip_x == 1 ? p3 - x - 1 : x);
+        let sy: u32 = p6 + (flip_y == 1 ? p4 - blit_y - 1 : blit_y);
+        let i: u32 = sy * p7 + sx;
+        var c: u2 = 0;
+        if from_font == 1 {
+          c = zext((WASM4_FONT[glyph + blit_y] >> (7 - x[2:0]))[0], 2);
+        } else if two == 1 {
+          c = (byte(p0 + sar(i, 2)) >> (6 - cat(i[1:0], 1'd0)))[1:0];
+        } else {
+          c = zext((byte(p0 + sar(i, 3)) >> (7 - i[2:0]))[0], 2);
+        }
+        let d: u4 = ink(c);
+        if d != 0 {
+          let e: u4 = d - 1;
+          plot(e[1:0], turned == 1 ? p1 + blit_y : p1 + x, turned == 1 ? p2 + x : p2 + blit_y);
+        }
+      }
+    }
+    if slt(blit_x + 8, blit_right) == 1 {
+      blit_x = blit_x + 8;
+    } else {
+      blit_x = blit_left;
+      blit_y = blit_y + 1;
+      if slt(blit_y, blit_bottom) == 0 { blitting = 0; }
+    }
+  }
+
+  // Text: the next character is at p0; p1 and p2 are where it goes, p3 where a line begins, and p4 the bytes left.
+  reg glyph: u32;             // the character's place in the font
+  proc text_step() {
+    let wide: u1 = what == TEXT_UTF16;
+    let c: u16 = cat(wide == 1 ? byte(p0 + 1) : 0, byte(p0));
+    let over: u1 = what == TEXT ? p0 >= 65536 : sle(p4, 0);
+    if over == 1 || c == 0 {
+      doing = ANSWER;
+    } else {
+      p0 = p0 + (wide == 1 ? 2 : 1);
+      p4 = p4 - (wide == 1 ? 2 : 1);
+      if c == 10 {
+        p2 = p2 + 8;
+        next_x = p3;
+      } else {
+        if c >= 32 && c <= 255 {
+          glyph = (zext(c, 32) - 32) << 3;
+          blit(1, next_x, p2, 8, 8, 0);
+        }
+        p1 = next_x;
+        next_x = next_x + 8;
+      }
+    }
+  }
+  reg next_x: u32;
+
+  // A line, a pixel in each step: from (p0, p1) down to (p2, p3), p4 the distance across and p5 down, p6 the error
+  // and p7 the step across, 1 or -1.
+  proc line_step() {
+    plot(ink(0)[1:0] - 1, p0, p1);
+    if p0 == p2 && p1 == p3 {
+      doing = ANSWER;
+    } else {
+      let across: u1 = sgt(p6, 0 - p4);
+      let down: u1 = slt(p6, p5);
+      if across == 1 { p0 = p0 + p7; }
+      if down == 1 { p1 = p1 + 1; }
+      p6 = p6 - (across == 1 ? p5 : 0) + (down == 1 ? p4 : 0);
+    }
+  }
+
+  // A rectangle: its inside, then its left, right, upper and lower edges.
+  proc rect_step() {
+    let right: u32 = p0 + p2;
+    let bottom: u32 = p1 + p3;
+    let edge: u4 = ink(1);
+    let line: u2 = edge[1:0] - 1;
+    let now: u3 = step;
+    step = step + 1;
+    match now {
+      0 => { if ink(0) != 0 { span(ink(0)[1:0] - 1, p0, right, p1, p3); } }
+      1 => { if edge != 0 && p0 < 160 { span(line, p0, p0 + 1, p1, p3); } }
+      2 => { if edge != 0 && sgt(right, 0) == 1 && sle(right, 160) == 1 { span(line, right - 1, right, p1, p3); } }
+      3 => { if edge != 0 && p1 < 160 { span(line, p0, right, p1, 1); } }
+      4 => { if edge != 0 && sgt(bottom, 0) == 1 && sle(bottom, 160) == 1 { span(line, p0, right, bottom - 1, 1); } }
+      _ => { doing = ANSWER; }
+    }
+  }
+
+  // An oval, scanned from its middle to its top and bottom.
+  reg north: u32;
+  reg south: u32;
+  reg west: u32;
+  reg east: u32;
+  reg dx: u32;
+  reg dy: u32;
+  reg error: u32;
+  proc oval_begin() {
+    let a: u32 = p2 - 1;
+    let b: u32 = p3 - 1;
+    let odd: u32 = b[0] == 0 ? 0 : (b[31] == 1 ? 0xFFFFFFFF : 1);
+    let half: u32 = sar(p3 + zext(p3[31], 32), 1);
+    let x: u32 = 4 * (1 - a) * (b * b);
+    let y: u32 = 4 * (odd + 1) * (a * a);
+    north = p1 + half;
+    south = p1 + half - odd;
+    west = p0;
+    east = p0 + p2 - 1;
+    dx = x;
+    dy = y;
+    error = x + y + odd * (a * a);
+  }
+  proc oval_step() {
+    let line: u2 = ink(1)[1:0] - 1;
+    let inside: u2 = ink(0)[1:0] - 1;
+    match step {
+      0 => {
+        plot(line, east, north);
+        plot(line, west, north);
+        plot(line, west, south);
+        plot(line, east, south);
+        if ink(0) != 0 && sgt(east - west - 1, 0) == 1 { span(inside, west + 1, east, north, 1); }
+        step = 1;
+      }
+      1 => {
+        if ink(0) != 0 && sgt(east - west - 1, 0) == 1 { span(inside, west + 1, east, south, 1); }
+        step = 2;
+      }
+      2 => {
+        let twice: u32 = error << 1;
+        let up: u1 = sle(twice, dy);
+        let y: u32 = up == 1 ? dy + ((p2 - 1) * (p2 - 1) << 3) : dy;
+        let after: u32 = up == 1 ? error + y : error;
+        if up == 1 {
+          north = north + 1;
+          south = south - 1;
+          dy = y;
+        }
+        error = after;
+        if sge(twice, dx) == 1 || sgt(twice, y) == 1 {
+          let x: u32 = dx + ((p3 - 1) * (p3 - 1) << 3);
+          west = west + 1;
+          east = east - 1;
+          dx = x;
+          error = after + x;
+        }
+        step = sle(west, east) == 1 ? 0 : 3;
+      }
+      _ => {
+        // The top and the bottom of a thin one.
+        if slt(north - south, p3) == 1 {
+          plot(line, west - 1, north);
+          plot(line, east + 1, north);
+          plot(line, west - 1, south);
+          plot(line, east + 1, south);
+          north = north + 1;
+          south = south - 1;
+        } else {
+          doing = ANSWER;
+        }
+      }
+    }
+  }
+
+  // The disk, a byte a step: p0 the address and p1 the size.
+  proc disk_step() {
+    if at == p1 {
+      stack[vm.host_at] = zext(p1, 64);
+      doing = ANSWER;
+    } else {
+      if what == DISK_READ { put(p0 + at, saved[at + 2]); } else { saved[at + 2] = byte(p0 + at); }
+      at = at + 1;
+    }
+  }
+
+  // The program has called an imported function.
+  fn argument(k: u32) -> u32 { return stack[vm.host_at + k][31:0]; }
+  proc serve() {
+    let s: u5 = service[vm.host_fn];
+    let a0: u32 = argument(0);
+    let a1: u32 = argument(1);
+    let a2: u32 = argument(2);
+    let a3: u32 = argument(3);
+    what = s;
+    p0 = a0;
+    p1 = a1;
+    p2 = a2;
+    p3 = a3;
+    p4 = argument(4);
+    p5 = argument(5);
+    p6 = argument(6);
+    p7 = argument(7);
+    p8 = argument(8);
+    step = 0;
+    span_n = 0;
+    blitting = 0;
+    doing = DRAW;
+    match s {
+      0 => { doing = BROKEN; }
+      BLIT => {
+        p5 = 0;
+        p6 = 0;
+        p7 = a3;
+        p8 = argument(5);
+        blit(0, a1, a2, a3, argument(4), argument(5)[3]);
+        if a0 > 65536 { doing = BROKEN; }
+      }
+      BLIT_SUB => {
+        blit(0, a1, a2, a3, argument(4), argument(8)[3]);
+        if a0 > 65536 { doing = BROKEN; }
+      }
+      LINE => {
+        // It is drawn downward.
+        let swap: u1 = sgt(a1, a3);
+        let across: u32 = slt(a0, a2) == 1 ? a2 - a0 : a0 - a2;
+        let down: u32 = swap == 1 ? a1 - a3 : a3 - a1;
+        if swap == 1 {
+          p0 = a2;
+          p1 = a3;
+          p2 = a0;
+          p3 = a1;
+        }
+        p4 = across;
+        p5 = down;
+        p7 = (slt(a0, a2) ^ swap) == 1 ? 1 : 0xFFFFFFFF;
+        let twice: u32 = sgt(across, down) == 1 ? across : 0 - down;
+        p6 = sar(twice + zext(twice[31], 32), 1);
+        if ink(0) == 0 { doing = ANSWER; }
+      }
+      HLINE => { if ink(0) != 0 { span(ink(0)[1:0] - 1, a0, a0 + a2, a1, 1); } }
+      VLINE => { if ink(0) != 0 && a0 < 160 { span(ink(0)[1:0] - 1, a0, a0 + 1, a1, a2); } }
+      OVAL => { if ink(1) == 15 { doing = ANSWER; } }
+      TEXT | TEXT_UTF8 | TEXT_UTF16 => {
+        // text(address, x, y), and the others (address, bytes, x, y).
+        p1 = s == TEXT ? a1 : a2;
+        p2 = s == TEXT ? a2 : a3;
+        p3 = s == TEXT ? a1 : a2;
+        p4 = s == TEXT_UTF16 ? a1 & 0xFFFFFFFE : a1;
+        next_x = s == TEXT ? a1 : a2;
+        if a0 > 65536 || (s != TEXT && outside(a0, p4) == 1) || (s == TEXT_UTF16 && a0[0] == 1) { doing = BROKEN; }
+      }
+      TONE => { tone_due = 1; doing = ANSWER; }
+      DISK_READ | DISK_WRITE => {
+        let most: u32 = s == DISK_WRITE ? 1024 : zext(cat(saved[1], saved[0]), 32);
+        let n: u32 = a1 < most ? a1 : most;
+        at = 0;
+        p1 = n;
+        if a1[31] == 1 || outside(a0, n) == 1 {
+          doing = BROKEN;
+        } else if s == DISK_WRITE {
+          saved[0] = n[7:0];
+          saved[1] = n[15:8];
+        }
+      }
+      RECT => { }
+      _ => { doing = ANSWER; } // tracing
+    }
+  }
+
+  proc draw() {
+    if span_n != 0 {
+      span_step();
+    } else if blitting == 1 {
+      blit_step();
+    } else {
+      match what {
+        LINE => { for k: u32 in 0..4 { if doing == DRAW { line_step(); } } }
+        OVAL => {
+          if step == 0 && started == 0 {
+            started = 1;
+            oval_begin();
+          }
+          oval_step();
+        }
+        RECT => { rect_step(); }
+        TEXT | TEXT_UTF8 | TEXT_UTF16 => { text_step(); }
+        DISK_READ | DISK_WRITE => { for k: u32 in 0..16 { if doing == DRAW { disk_step(); } } }
+        _ => { doing = ANSWER; }
+      }
+    }
+  }
+  reg started: u1;            // the oval
+
+  // ----- frames -----------------------------------------------------------------------------------------------------
+
+  proc insert() {
+    for k: u32 in 0..4 { entries[k] = 0; }
+    memory[1] = 0xE0F8CF;
+    memory[2] = 0x86C06C;
+    memory[3] = 0x306850;
+    memory[4] = 0x071821;
+    memory[5] = 0x1203;
+    memory[6] = 0x7FFF0000;
+    memory[7] = 0x7FFF;
+    first = 1;
+    doing = RUN;
+  }
+  proc begin_frame() {
+    frame_due = 0;
+    let moved: u1 = mouse_seen == 1 || mouse_x != 0 || mouse_y != 0 || mouse_buttons != 0;
+    mouse_seen = moved;
+    let flags: u8 = memory[7][31:24];
+    memory[5] = cat(pad2, pad1, memory[5][15:0]);
+    memory[6] = cat(moved == 1 ? mouse_x : 0x7FFF, pad4, pad3);
+    memory[7] = cat(flags, 5'd0, mouse_buttons, moved == 1 ? mouse_y : 0x7FFF);
+    at = 0;
+    todo = first == 1 ? 4'b0011 : 4'b0010;
+    doing = first == 0 && flags[0] == 0 ? CLEAR : CALL;
+    first = 0;
+  }
+  proc call_next() {
+    // `start` before `update`, and `_start` before `_initialize`.
+    let k: u2 = todo[0] == 1 ? 0 : (todo[1] == 1 ? 1 : (todo[2] == 1 ? 2 : 3));
+    if todo == 0 {
+      if ran_update == 1 {
+        at = 0;
+        frame_done = 1;
+        doing = SHOW;
+      } else {
+        doing = REST;
+      }
+      ran_update = 0;
+    } else {
+      if k == 1 { ran_update = 1; }
+      todo = todo & ~(4'b0001 << k);
+      if entries[k] != 0 {
+        function = entries[k] - 1;
+        calling = 1;
+        doing = RUN;
+      }
+    }
+  }
+  reg ran_update: u1;
+  reg found: u1;              // the exported functions have been looked for
+
+  tick {
+    shown = 0;
+    tone_due = 0;
+    frame_done = 0;
+    if slot == 0 { frame_due = 1; }
+    match doing {
+      EMPTY => { if size != 0 { insert(); } }
+      LINK => { resolve(); }
+      FIND => { find(); }
+      REST => { if frame_due == 1 { begin_frame(); } }
+      CLEAR => {
+        for k: u32 in 0..16 { memory[40 + at + k] = 0; }
+        at = at + 16;
+        if at == 1600 { doing = CALL; }
+      }
+      CALL => { call_next(); }
+      RUN => {
+        // The virtual machine's answer to a call given in this tick comes in the next.
+        if calling == 1 {
+          calling = 0;
+        } else if vm.stopped == 1 {
+          doing = BROKEN;
+        } else if vm.imports == 1 && linked == 0 {
+          at = 0;
+          doing = LINK;
+        } else if vm.hosted == 1 {
+          serve();
+        } else if vm.ready == 1 && found == 0 {
+          found = 1;
+          at = 0;
+          doing = FIND;
+        } else if vm.ready == 1 {
+          doing = CALL;
+        }
+      }
+      DRAW => { draw(); }
+      ANSWER => { started = 0; doing = RUN; }
+      SHOW => {
+        for k: u32 in 0..32 {
+          let i: u32 = at + k;
+          let c: u2 = (memory[40 + (i >> 4)] >> cat(i[3:0], 1'd0))[1:0];
+          picture[i] = memory[1 + zext(c, 32)][23:0];
+        }
+        at = at + 32;
+        if at == 25600 {
+          shown = 1;
+          doing = REST;
+        }
+      }
+      _ => { }
+    }
+    acc = due == 1 ? acc + 735 - FRAME : acc + 735;
+    slot = slot == FRAME - 1 ? 0 : slot + 1;
+  }
+}

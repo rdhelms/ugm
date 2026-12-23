@@ -29,6 +29,9 @@ import { msxWiring } from './msx-wiring.ts';
 import { sg1000Wiring } from './sg1000-wiring.ts';
 import { colecovisionWiring } from './colecovision-wiring.ts';
 import { gameGearWiring, masterSystemWiring } from './sega-8bit-board-wiring.ts';
+import { wasm4Runtime } from './wasm4-runtime.ts';
+import { wasm4Sound } from './wasm4-sound.ts';
+import { webassemblyTestsuite } from './webassembly-testsuite.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { i8088SingleStep } from './i8088-singlestep.ts';
 import { x87Host } from './x87-host.ts';
@@ -143,6 +146,7 @@ export const CHECKS: Check[] = [
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
+  webassemblyTestsuite, wasm4Runtime, wasm4Sound,
   i8088SingleStep, sharedComponentCheck('x86-x86-of-i8088', 'x86', 'i8088', 'x86'),
   i386SingleStep,
   i386SingleStepBus,

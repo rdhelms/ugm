@@ -1,0 +1,42 @@
+{
+  "machine": "wasm4",
+  "name": "WASM-4",
+  "summary": "A small game console that exists only as software, made by Bruno Garcia in 2021: 160 x 160 pixels in four colours, four gamepads, a mouse, four channels of sound, 64 KiB of memory and a disk of 1 KiB. Its cartridges are WebAssembly programs of at most 64 KiB, which can be written in any language that compiles to WebAssembly, and people have published well over a hundred games for it.",
+  "games": [
+    "Kitty Game by CanyonTurtle",
+    "ZxZ by Ścisław Dercz"
+  ],
+  "parts": {
+    "wasm4": {
+      "name": "WASM-4",
+      "about": "The console: it calls the cartridge's program 60 times a second, draws what the program asks for, and shows the screen.",
+      "members": {
+        "vm": "WebAssembly",
+        "apu": "Sound",
+        "program": "Cartridge",
+        "memory": "Memory",
+        "saved": "Disk",
+        "picture": "Picture shown"
+      }
+    },
+    "wasm4_apu": {
+      "name": "Sound",
+      "about": "Two pulse channels, a triangle channel and a noise channel, each playing the last tone it was given.",
+      "members": {
+        "freq1": "First frequencies",
+        "freq2": "Last frequencies",
+        "phase": "Phases"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "WASM-4's native runtime (runtimes/native/src: runtime.c, framebuffer.c and apu.c)",
+      "url": "https://github.com/aduros/wasm4/tree/a79314df03c7c859239f81a3958152c09c3aeaf9/runtimes/native/src",
+      "revision": "a79314df03c7c859239f81a3958152c09c3aeaf9",
+      "licence": "ISC",
+      "notice": "Copyright (c) Bruno Garcia",
+      "licenceText": "licences/wasm4-ISC.txt"
+    }
+  ]
+}
