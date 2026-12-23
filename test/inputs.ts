@@ -41,8 +41,8 @@ export function inputsOf(traces: readonly string[], within: (path: string) => bo
     let cwd: string | null = null;
     for (const line of trace.split('\n')) {
       const m = /^([\d.]+) (\w+)\((.*)$/.exec(line);
-      // The last line of a process that was killed in a call.
-      if (line.endsWith(' <detached ...>')) continue;
+      // The last line of a process that was killed in a call, whose name strace gives as ??? when it could not read it.
+      if (line.endsWith(' <detached ...>') || /^[\d.]+ \?\?\?\(.*\)\s+= \?$/.test(line)) continue;
       if (!m) {
         if (line === '' || /^[\d.]+ (?:\+\+\+|---)/.test(line)) continue;
         return `no system call: ${line}`;

@@ -25,6 +25,8 @@ test('what processes read is found from their system calls, in the order they ma
   assert.deepEqual([...inputsOf([`${write(1, 'p')}\n2.0 rename("/r/p", "/r/q") = 0\n${read(3, 'q')}`], all)], []);
   // Not there, and then made: it was not there.
   assert.deepEqual([...inputsOf([[missing(1, 'late'), write(2, 'late'), read(3, 'late')].join('\n')], all)], [['/r/late', 'absent']]);
+  // The last call of a process that was killed in it.
+  for (const cut of ['2.0 openat(AT_FDCWD</r>, "b" <detached ...>', '2.0 ???()                 = ?']) assert.deepEqual([...inputsOf([`${missing(1, 'a')}\n${cut}`], all)], [['/r/a', 'absent']]);
   // What cannot be told: a relative path whose directory no call gives, a line that is no call, a call cut short.
   assert.match(String(inputsOf(['1.0 access("f", R_OK) = -1 ENOENT (No such file or directory)'], all)), /no known directory/);
   assert.deepEqual([...inputsOf([`${missing(1, 'a')}\n2.0 access("f", R_OK) = -1 ENOENT (No such file or directory)`], all)], [['/r/a', 'absent'], ['/r/f', 'absent']]);
