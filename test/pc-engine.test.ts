@@ -1,5 +1,5 @@
 // Checks of what machines/pc-engine does and ares's PC Engine does not: the forms in which it takes a HuCard's file. And
-// that its sound comes out: the notes of UGM's test card, by the time between the speakers' rises.
+// that its sound comes out: the bass note of UGM's test card, the strongest frequency below the melody's.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -31,18 +31,15 @@ test('a HuCard\'s file with a copier\'s header, or with the bits of each byte in
 test('the test card\'s bass note comes out of the PC Engine\'s speakers at its pitch', () => {
   const s = new Session(design, wasm);
   s.load('hucard', testCard());
-  s.run(13 * FRAME); // to the end of the first note of the tune, when it is quietest
-  const out = s.run(4 * FRAME).audio[0];
+  s.run(3 * FRAME);
+  const out = s.run(60 * FRAME).audio[0]; // within the 64 frames of the first bass note, about a second
   for (const side of out.channels) {
-    const high = Math.max(...side);
-    const low = Math.min(...side);
-    assert.ok(high > low, 'there is sound');
-    let up = false;
-    const rises: number[] = [];
-    side.forEach((v, k) => {
-      if (!up && v > low + (high - low) * 0.7) { up = true; rises.push(k); } else if (up && v < low + (high - low) * 0.3) up = false;
-    });
-    const hz = (rises.length - 1) / ((rises.at(-1)! - rises[0]) * 384 / CLOCK);
-    assert.ok(Math.abs(hz - 131) < 2, `${hz} Hz, for a note of 131 Hz`);
+    // How much of the frequency `hz` the sound holds.
+    const strength = (hz: number): number => {
+      const step = (2 * Math.PI * hz * 384) / CLOCK;
+      return Math.hypot(side.reduce((m, v, k) => m + v * Math.cos(step * k), 0), side.reduce((m, v, k) => m + v * Math.sin(step * k), 0));
+    };
+    const heard = Array.from({ length: 101 }, (_, k) => [strength(100 + k), 100 + k]).sort(([a], [b]) => b - a)[0][1];
+    assert.equal(heard, 131);
   }
 });
