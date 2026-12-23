@@ -1,0 +1,98 @@
+{
+  "machine": "playstation",
+  "upstream": {
+    "pcsx_redux": {
+      "url": "https://distrib.app/storage/assets/907/2ef/d9d/af7bf65927b449b00addf4142dd311c1721a59a6ac1dafd59b96db8/pcsx-redux-nightly-35449.20261223.19-x64.zip",
+      "bytes": 51614306,
+      "sha256": "cdd47f8e4b13744fec49fc0021e1dede8c0d4b79bcdbcdc5e4694471846d087a"
+    },
+    "openbios_license": {
+      "url": "https://raw.githubusercontent.com/pcsx-redux/nugget/206c8bcc30dfe00cd00352f84ac966050bd13236/LICENSE",
+      "bytes": 1075,
+      "sha256": "7e423e1aa58dc2b425021b233976036cb27d923034e3e54130111cd24f04a156"
+    }
+  },
+  "served": {
+    "openbios": {
+      "name": "OpenBIOS",
+      "about": "A free start-up ROM for the PlayStation, made by the PCSX-Redux authors, in place of Sony's: their build that starts the disc at once, without a menu (openbios-fastboot.bin). Its authors wrote it from their study of a disassembly of Sony's start-up ROM",
+      "file": {
+        "path": "openbios.bin",
+        "from": "pcsx_redux",
+        "steps": [
+          {
+            "zip": "openbios-fastboot.bin"
+          }
+        ],
+        "bytes": 524288,
+        "sha256": "3b3eac40b1a127d68b158b6ec711c0ebbdf49cb29f11a6fd98ea0c0a1452e3c7"
+      },
+      "parts": [
+        {
+          "name": "OpenBIOS",
+          "licence": "MIT",
+          "notice": "OpenBIOS, copyright 2019 - 2026 PCSX-Redux authors, free software under the MIT License (its LICENSE), with no warranty. Its source is https://github.com/pcsx-redux/nugget at 206c8bcc30dfe00cd00352f84ac966050bd13236, in openbios. It holds two works that their authors put in the public domain: D. Richard Hipp's xprintf.c, and the 14-dot Shinonome font (k14goth by Yasuyuki Furukawa, from a font donated by H. Kagotani with JIS X 0208-1990 designs by TAKADA Toshihiro; maintained by /efont/, (c) /efont/ Efont Open Laboratory 2001; converted to binary by Wei Mingzhi).",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "openbios_license",
+              "steps": [],
+              "bytes": 1075,
+              "sha256": "7e423e1aa58dc2b425021b233976036cb27d923034e3e54130111cd24f04a156"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "made": {
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own start-up ROM that turns two textured cubes before eight colour bars and plays a tune, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/playstation-test-card.ts",
+      "export": "testCard"
+    },
+    "program_disc": {
+      "name": "UGM's program disc",
+      "about": "The directory of UGM's own disc with one program on it, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/playstation-disc.ts",
+      "export": "programDisc"
+    }
+  },
+  "setups": [
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program in the place of the console's start-up ROM: two textured cubes, one of them see-through, turn before a shaded sky, and a tune plays. The first pad's directions turn the cubes.",
+      "roots": [
+        "playstation"
+      ],
+      "storages": {
+        "bios": {
+          "made": "test_card"
+        }
+      }
+    },
+    {
+      "name": "A program",
+      "about": "OpenBIOS, a free start-up ROM in place of Sony's, starts the program (.exe or .ps-exe, a PS-X EXE file of at most 4 MiB) that you give, from a disc that UGM makes for it. Whole game discs do not fit yet.",
+      "roots": [
+        "playstation"
+      ],
+      "storages": {
+        "bios": {
+          "served": "openbios"
+        },
+        "disc": {
+          "given": "the program's PS-X EXE file (.exe or .ps-exe)",
+          "into": {
+            "made": "program_disc",
+            "at": 49152,
+            "length_at": 45134,
+            "length_bytes": 4
+          }
+        }
+      }
+    }
+  ]
+}

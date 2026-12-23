@@ -1,0 +1,40 @@
+{
+  "machine": "r3000",
+  "name": "MIPS R3000A processor",
+  "summary": "A 32-bit MIPS processor of 1988. UGM describes it as LSI Logic built it into the PlayStation's CPU chip (the CW33300 core): with an instruction cache, a scratchpad of 1 KiB, a queue of 4 writes, no memory management unit, and the Geometry Transformation Engine, which computes the console's 3D, as its coprocessor 2.",
+  "partOf": [
+    "PlayStation (inside its CPU chip)"
+  ],
+  "parts": {
+    "r3000": {
+      "name": "R3000A processor",
+      "about": "Runs MIPS I machine code, whole instructions, each taking its own clocks, with its instruction cache, scratchpad, write queue and exceptions.",
+      "members": {
+        "r": "Registers",
+        "scratchpad": "Scratchpad",
+        "icode": "Instruction cache"
+      }
+    },
+    "psx_gte": {
+      "name": "Geometry Transformation Engine",
+      "about": "Turns and projects points, tells which way a triangle faces, and computes light and fog, in 22 commands on fixed-point numbers."
+    },
+    "r3000_bench": {
+      "name": "R3000A test bench",
+      "about": "The processor with every read given to it from outside, for running its tests.",
+      "members": {
+        "cpu": "Processor"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's PlayStation processor and its geometry unit",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ps1/cpu",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}

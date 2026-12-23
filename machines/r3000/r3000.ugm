@@ -1,0 +1,802 @@
+// The processor of the PlayStation: LSI Logic's CW33300, a MIPS R3000A core without its memory management unit, with an
+// instruction cache of 4 KiB, a scratchpad of 1 KiB in the place of a data cache, a queue of 4 writes, and coprocessors
+// 0 (exceptions) and 2 (the Geometry Transformation Engine, whose commands are described in gte.ugm).
+//
+// Time. One tick is CLOCKS of the processor's clocks. In a tick the processor runs whole instructions, each taking its
+// own clocks, until it has used the tick's: what the last one takes beyond them is taken from the next tick. `now`
+// counts the clocks used and `until` those given, so an instruction's place in time is known to the clock.
+//
+// Memory. RAM, the start-up ROM and the scratchpad are read and written here, in the instruction that asks. Every other
+// address is a device's: the processor puts out a request (`req`, `rw`, `addr`, `size`, `dout`) for one tick, the
+// device answers `din` in that tick, and the instruction ends in the next. `late` is the number of clocks by which the
+// state that answers is ahead of the request (below 0, in two's complement, when it is behind). The clocks that a request leaves unused are used after it. With DIRECT 0
+// nothing is read or written here: every access, of instructions too, is a request.
+//   KUSEG 00000000h, KSEG0 80000000h (both by way of the instruction cache) and KSEG1 A0000000h show the same memory:
+//   00000000h-007FFFFFh RAM (2 MiB, four times); 1F800000h-1F8003FFh the scratchpad (not in KSEG1);
+//   1FC00000h-1FFFFFFFh the ROM (512 KiB, repeated); else from 1F000000h a request. FFFE0130h is the cache's control
+//   register. A request elsewhere is a bus error.
+// A word is on `din` and `dout` as it is in memory: the byte at address a on bits 8 * (a % 4) and up. `dout` carries
+// the whole register, moved to its place, also when `size` is a byte or a halfword.
+//
+// Clocks. An instruction takes 1; what follows is added.
+//   an instruction not in the cache    3 and 1 for each word read, from the one missed to the end of its line of 4
+//   a load of RAM                      4, and until 4 clocks later the bus is not free for a write, and an instruction
+//                                      that uses the loaded register waits; the next load waits 2 of those at most
+//   a store                            nothing while the queue has room; in the queue each takes 4 of the bus's clocks,
+//                                      or 2 after a word in the same 1 KiB
+//   a load that follows stores         waits for the write in progress, or for all when the last is in its 64 bytes
+//   MULT, MULTU                        7, 10 or 14 by the size of rs, DIV, DIVU 37, until HI and LO are ready
+//   the ROM and the devices            what rom_first, rom_next and io_time say, 2 of them after the load as above
+//
+// Derived from ares's PlayStation core (ISC): these clocks, the exceptions, the two delay slots, and the instruction
+// executed when an interrupt meets a GTE command.
+// Evidence: the claims in claims.json.
+//
+// Not described: coprocessor 0's breakpoints (their registers hold what is written), user mode's limits on addresses,
+// the instructions that the pipeline has already read when a program changes them, and the refresh of RAM.
+
+component r3000(CLOCKS: u8 = 1, DIRECT: u1 = 1, RAM_WORDS: u32 = 524288, ROM_WORDS: u32 = 131072) {
+  const STEPS: u8 = CLOCKS * 2; // the most instructions run in a tick
+
+  // Exceptions.
+  const INTERRUPT: u5 = 0;
+  const ADDRESS_LOAD: u5 = 4;
+  const ADDRESS_STORE: u5 = 5;
+  const BUS_CODE: u5 = 6;
+  const BUS_DATA: u5 = 7;
+  const SYSCALL: u5 = 8;
+  const BREAK: u5 = 9;
+  const RESERVED: u5 = 10;
+  const COPROCESSOR: u5 = 11;
+  const OVERFLOW: u5 = 12;
+
+  const BYTE: u2 = 0;
+  const HALF: u2 = 1;
+  const WORD: u2 = 2;
+
+  in din: u32;
+  in io_time: u8;   // the clocks of the request being answered
+  in rom_first: u8; // the clocks of a read of the ROM's first byte, and of each byte after it
+  in rom_next: u8;
+  in irq: u1;       // the interrupt controller's line (hardware interrupt 2)
+  in refuse: u1;    // 1: what is asked for holds no instructions, so reading one from there is a bus error
+  in hold: u1;      // 1: a DMA transfer has the bus in this tick, and the processor waits
+
+  out request: u1;
+  out rw: u1;       // 1: a write
+  out addr: u32;    // the physical address
+  out size: u2;
+  out lanes: u4;    // the bytes that a write puts in the word at `addr` (bit 0: bits 7..0 of dout), or that
+                    // the instruction uses of the word read
+  out dout: u32;
+  out late: u8;
+
+  mem ram: u32[RAM_WORDS];
+  mem rom: u32[ROM_WORDS];
+  mem scratchpad: u32[256];
+
+  mem r: u32[32];
+  reg hi: u32;
+  reg lo: u32;
+  reg pc: u32 = 0xBFC00000;  // the address of the next instruction
+  reg npc: u32 = 0xBFC00004; // the address of the one after it
+  reg slot: u1;  // the next instruction is in a branch's delay slot
+  reg taken: u1; // and the branch is taken
+  reg ld: u5;    // the register that the last instruction loads (0: none): the next instruction still sees its old value
+  reg ldv: u32;  // the value loaded
+
+  // Coprocessor 0.
+  mem breakpoint: u32[16]; // registers 3, 5, 7, 9 and 11
+  reg status: u32;
+  reg cause: u32;          // without the interrupt line's bit
+  reg epc: u32;
+  reg target: u32;
+  reg bad: u32;
+  reg seen: u1;            // the interrupt was already pending one instruction ago
+
+  // The instruction being run.
+  reg at: u32;
+  reg last: u32; // the address of the one before it
+  reg ir: u32;
+  reg in_slot: u1;
+  reg in_taken: u1;
+  reg fault: u1; // it took an exception
+
+  // The instruction cache: by line, its address bits 31..12 and which of its 4 words it holds; and its words.
+  mem itag: u24[256];
+  mem icode: u32[1024];
+  reg control: u32; // FFFE0130h
+
+  // Coprocessor 2's registers and the command given to it.
+  mem gte_d: u32[32];
+  mem gte_c: u32[32];
+  reg gte_go: u1;
+  reg gte_op: u32;
+
+  // The request.
+  reg req: u1;
+  reg req_rw: u1;
+  reg req_code: u1;  // it reads an instruction
+  reg req_addr: u32;
+  reg req_size: u2;
+  reg req_lanes: u4;
+  reg req_data: u32;
+  reg req_late: u8;
+  reg req_op: u6;    // the instruction's operation, bits 31..26
+  reg req_rt: u5;
+  reg got: u1;       // an instruction has been read and not yet run
+  reg code: u32;     // that instruction
+  reg bus: u32;      // the word read
+  reg run: u1;       // the processor can go on in this tick
+
+  // Time, in clocks, as numbers that wrap around.
+  reg now: u32;
+  reg until: u32;
+  reg unit_at: u32;  // when HI and LO are ready
+  reg gte_at: u32;   // when the GTE's command ends
+  reg bus_at: u32;   // when the last load leaves the bus
+  reg queue: u32;    // the queued writes' clocks, a byte each, the first in bits 7..0
+  reg queue_at: u32; // the time up to which the queue has been emptied
+  reg queue_line: u32; // the last queued write's address
+  reg use: u5;       // the register that a load is bringing
+  reg use_at: u32;   // when it is there
+
+  comb {
+    request = req;
+    rw = req_rw;
+    addr = req_addr;
+    size = req_size;
+    lanes = req_lanes;
+    dout = req_data;
+    late = req_late;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Time
+
+  // Empties the queue by the clocks since queue_at.
+  proc drain() {
+    if queue != 0 && slt(queue_at, now) {
+      var e = now - queue_at;
+      for i: u3 in 0 .. 4 {
+        let first = zext(queue[7:0], 32);
+        if e >= first {
+          e = e - first;
+          queue = queue >> 8;
+        } else {
+          queue = queue - e;
+          e = 0;
+        }
+      }
+    }
+    if slt(queue_at, now) { queue_at = now; }
+  }
+  // Waits until the bus is free for a read.
+  proc free_bus(address: u32) {
+    if queue != 0 {
+      drain();
+      if queue_line[28:6] == address[28:6] || address[31:29] == 5 {
+        now = now + zext(queue[7:0], 32) + zext(queue[15:8], 32) + zext(queue[23:16], 32) + zext(queue[31:24], 32);
+        queue = 0;
+      } else {
+        now = now + zext(queue[7:0], 32);
+        queue = queue >> 8;
+      }
+    }
+    if slt(now, bus_at) { now = bus_at - now > 2 ? now + 2 : bus_at; }
+  }
+  // A load that has the bus for t clocks, and brings register x.
+  proc loads(address: u32, t: u8, x: u5) {
+    free_bus(address);
+    if t >= 2 {
+      now = now + zext(t, 32) - 2;
+      bus_at = now + 4;
+      use = x;
+      use_at = bus_at;
+    } else {
+      now = now + zext(t, 32);
+      bus_at = now;
+    }
+    queue_at = bus_at;
+  }
+  // A store that needs the bus for t clocks.
+  proc stores(address: u32, t: u8) {
+    if address[31:29] == 5 {
+      free_bus(address);
+      now = now + zext(t, 32);
+      bus_at = now;
+      queue_at = now;
+    } else {
+      drain();
+      if queue[31:24] != 0 {
+        now = now + zext(queue[7:0], 32);
+        queue = queue >> 8;
+        queue_at = now;
+      }
+      if queue[7:0] == 0 { queue = zext(t, 32); }
+      else if queue[15:8] == 0 { queue = queue | (zext(t, 32) << 8); }
+      else if queue[23:16] == 0 { queue = queue | (zext(t, 32) << 16); }
+      else { queue = queue | (zext(t, 32) << 24); }
+      queue_line = address;
+    }
+  }
+  fn rom_time(s: u2) -> u8 { return s == WORD ? rom_first + rom_next * 3 : s == HALF ? rom_first + rom_next : rom_first; }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Exceptions
+
+  proc trap(number: u5) {
+    fault = 1;
+    status = cat(status[31:6], status[3:0], 2'd0);
+    let cop = number == BUS_CODE || number == BUS_DATA ? 2'd0 : ir[27:26];
+    cause = cat(in_slot, in_taken, cop, 12'd0, cause[15:8], 1'd0, number, 2'd0);
+    epc = in_slot ? last : at;
+    if in_slot { target = pc; }
+    pc = status[22] ? 32'hBFC00180 : 32'h80000080;
+    npc = status[22] ? 32'hBFC00184 : 32'h80000084;
+    slot = 0;
+    taken = 0;
+  }
+  proc trap_address(number: u5, address: u32) {
+    trap(number);
+    bad = address;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Memory
+
+  // Puts out a request; the processor goes on in the next tick.
+  proc ask(is_write: u1, is_code: u1, address: u32, s: u2, data: u32, bytes: u32) {
+    req = 1;
+    req_rw = is_write;
+    req_code = is_code;
+    req_addr = DIRECT ? cat(3'd0, address[28:0]) : address;
+    req_size = s;
+    req_data = data;
+    req_lanes = cat(bytes[24], bytes[16], bytes[8], bytes[0]);
+    req_late = (until - now)[7:0];
+    run = 0;
+  }
+
+  // With the cache isolated, loads and stores reach the instruction cache or the scratchpad.
+  proc isolated_read(address: u32) {
+    let line = itag[address[11:4]];
+    if control[11] && control[2] { bus = cat(27'd0, line[20:4] == address[28:12], line[3:0]); }
+    else if control[11] { bus = icode[address[11:2]]; }
+    else if control[3] { bus = scratchpad[address[9:2]]; }
+    else { bus = 0; }
+  }
+  proc isolated_write(address: u32, data: u32, bytes: u32) {
+    if control[11] {
+      if control[2] { itag[address[11:4]] = cat(address[31:12], data[3:0]); }
+      else if control[1:0] != 0 { itag[address[11:4]] = cat(address[31:12], 4'd0); }
+      else { icode[address[11:2]] = data; }
+    } else if control[3] {
+      scratchpad[address[9:2]] = (scratchpad[address[9:2]] & ~bytes) | (data & bytes);
+    }
+  }
+
+  // Reads the word that holds the address into `bus`, or asks for it, or takes an exception; bytes: 1 for the bits that
+  // the instruction uses; x: the register loaded.
+  proc read(address: u32, s: u2, bytes: u32, x: u5) {
+    let seg = address[31:29];
+    let low = address[28:0];
+    if DIRECT == 0 { ask(0, 0, address, s, 0, bytes); }
+    else if status[16] && seg != 5 { isolated_read(address); }
+    else if address == 0xFFFE0130 { bus = control; }
+    else if seg != 0 && seg != 4 && seg != 5 { trap(BUS_DATA); }
+    else if low[28:23] == 0 {
+      loads(address, 6, x);
+      bus = ram[address[20:2]];
+    } else if low[28:10] == 0x7E000 && seg != 5 { bus = scratchpad[address[9:2]]; }
+    else if low[28:22] == 0x7F {
+      loads(address, rom_time(s), x);
+      bus = rom[address[18:2]];
+    } else if low[28:24] == 0x1F {
+      free_bus(address);
+      ask(0, 0, address, s, 0, bytes);
+    } else { trap(BUS_DATA); }
+  }
+
+  // Writes the bytes of `data` whose bits are 1 in `bytes` to the word that holds the address.
+  proc write(address: u32, s: u2, data: u32, bytes: u32) {
+    let seg = address[31:29];
+    let low = address[28:0];
+    if DIRECT == 0 { ask(1, 0, address, s, data, bytes); }
+    else if status[16] && seg != 5 { isolated_write(address, data, bytes); }
+    else if address == 0xFFFE0130 { control = data; }
+    else if seg != 0 && seg != 4 && seg != 5 { trap(BUS_DATA); }
+    else if low[28:23] == 0 {
+      let fast = bytes == 0xFFFFFFFF && queue != 0 && queue_line[28:10] == address[28:10];
+      stores(address, fast ? 8'd2 : 8'd4);
+      ram[address[20:2]] = bytes == 0xFFFFFFFF ? data : (ram[address[20:2]] & ~bytes) | (data & bytes);
+    } else if low[28:10] == 0x7E000 && seg != 5 {
+      scratchpad[address[9:2]] = (scratchpad[address[9:2]] & ~bytes) | (data & bytes);
+    } else if low[28:22] == 0x7F { stores(address, rom_time(s)); }
+    else if low[28:24] == 0x1F { ask(1, 0, address, s, data, bytes); }
+    else { trap(BUS_DATA); }
+  }
+
+  // Reads the instruction at pc into `code`, or asks for it, or takes an exception (the instruction then is `at`).
+  proc miss() {
+    let seg = pc[31:29];
+    let low = pc[28:0];
+    let words = 32'd4 - zext(pc[3:2], 32);
+    let in_ram = low[28:23] == 0;
+    let in_rom = low[28:22] == 0x7F;
+    if DIRECT == 0 { ask(0, 1, pc, WORD, 0, 32'hFFFFFFFF); }
+    else if (seg == 0 || seg == 4) && control[11] && (in_ram || in_rom) {
+      free_bus(pc);
+      now = now + (in_ram ? 3 + words : zext(rom_time(WORD), 32) * words);
+      bus_at = now;
+      queue_at = now;
+      let line = pc[11:4];
+      let old = itag[line];
+      let marks = 4'hF << pc[3:2];
+      itag[line] = cat(pc[31:12], old[23:4] == pc[31:12] ? old[3:0] | marks : marks);
+      for i: u3 in 0 .. 4 {
+        if i[1:0] >= pc[3:2] {
+          icode[cat(line, i[1:0])] = in_ram ? ram[cat(pc[20:4], i[1:0])] : rom[cat(pc[18:4], i[1:0])];
+        }
+      }
+      code = icode[pc[11:2]];
+      got = 1;
+    } else if (seg == 0 || seg == 4 || seg == 5) && (in_ram || in_rom) {
+      free_bus(pc);
+      now = now + (in_ram ? 32'd4 : zext(rom_time(WORD), 32));
+      bus_at = now;
+      queue_at = now;
+      code = in_ram ? ram[pc[20:2]] : rom[pc[18:2]];
+      got = 1;
+    } else if (seg == 0 || seg == 4 || seg == 5) && low[28:24] == 0x1F && low[28:10] != 0x7E000 {
+      free_bus(pc);
+      ask(0, 1, pc, WORD, 0, 32'hFFFFFFFF);
+    } else {
+      advance();
+      trap(BUS_CODE);
+    }
+  }
+  proc fetch() {
+    let line = itag[pc[11:4]];
+    if pc[1:0] != 0 {
+      let address = pc;
+      advance();
+      trap_address(ADDRESS_LOAD, address);
+    } else if DIRECT && line[23:4] == pc[31:12] && (line[3:0] >> pc[3:2])[0] && control[11] {
+      code = icode[pc[11:2]];
+      now = now + 1;
+      got = 1;
+    } else { miss(); }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Instructions
+
+  proc advance() {
+    last = at;
+    at = pc;
+    pc = npc;
+    npc = npc + 4;
+    in_slot = slot;
+    in_taken = taken;
+    slot = 0;
+    taken = 0;
+  }
+  proc branch(take: u1, address: u32) {
+    slot = 1;
+    taken = take;
+    if take { npc = address; }
+  }
+
+  // What a load of operation op at an address brings, from the word read and the register's value before.
+  fn shaped(op: u6, low: u2, word: u32, old: u32) -> u32 {
+    let down = word >> cat(low, 3'd0);
+    match op[2:0] {
+      0 => { return sext(down[7:0], 32); }
+      1 => { return sext(down[15:0], 32); }
+      4 => { return zext(down[7:0], 32); }
+      5 => { return zext(down[15:0], 32); }
+      2 => { // LWL
+        match low {
+          0 => { return cat(word[7:0], old[23:0]); }
+          1 => { return cat(word[15:0], old[15:0]); }
+          2 => { return cat(word[23:0], old[7:0]); }
+          _ => { return word; }
+        }
+      }
+      6 => { // LWR
+        match low {
+          0 => { return word; }
+          1 => { return cat(old[31:24], word[31:8]); }
+          2 => { return cat(old[31:16], word[31:16]); }
+          _ => { return cat(old[31:8], word[31:24]); }
+        }
+      }
+      _ => { return word; }
+    }
+  }
+
+  fn leading(v: u32) -> u6 {
+    var x = v[31] ? ~v : v;
+    var k: u6 = 0;
+    if x == 0 { return 32; }
+    if x[31:16] == 0 { k = k + 16; x = x << 16; }
+    if x[31:24] == 0 { k = k + 8; x = x << 8; }
+    if x[31:28] == 0 { k = k + 4; x = x << 4; }
+    if x[31:30] == 0 { k = k + 2; x = x << 2; }
+    return x[31] ? k : k + 1;
+  }
+  fn five(v: u32) -> u5 { return v[31] ? 5'd0 : v[31:12] != 0 ? 5'd31 : v[11:7]; }
+  fn gte_read(i: u5) -> u32 {
+    match i {
+      15 => { return gte_d[14]; }
+      28 | 29 => { return cat(17'd0, five(gte_d[11]), five(gte_d[10]), five(gte_d[9])); }
+      _ => { return gte_d[i]; }
+    }
+  }
+  proc gte_write(i: u5, v: u32) {
+    match i {
+      15 => {
+        gte_d[12] = gte_d[13];
+        gte_d[13] = gte_d[14];
+        gte_d[14] = v;
+      }
+      28 => {
+        gte_d[9] = cat(20'd0, v[4:0], 7'd0);
+        gte_d[10] = cat(20'd0, v[9:5], 7'd0);
+        gte_d[11] = cat(20'd0, v[14:10], 7'd0);
+      }
+      29 | 31 => {}
+      30 => {
+        gte_d[30] = v;
+        gte_d[31] = zext(leading(v), 32);
+      }
+      _ => { gte_d[i] = gte_data(i, v); }
+    }
+  }
+  proc gte_wait(more: u32) {
+    if slt(now, gte_at) { now = gte_at + 1 + more; }
+  }
+
+  fn interrupts(line: u1) -> u8 { return cat(cause[15:11], line, cause[9:8]) & status[15:8]; }
+
+  proc cop0(b: u32, line: u1) {
+    let rd = ir[15:11];
+    let missing = rd <= 2 || rd == 4 || rd == 10;
+    match ir[25:21] {
+      0 => { // MFC0
+        if missing { trap(RESERVED); }
+        else {
+          ld = ir[20:16];
+          match rd[3:0] {
+            6 => { ldv = target; }
+            8 => { ldv = bad; }
+            12 => { ldv = status; }
+            13 => { ldv = cat(cause[31:11], line, cause[9:0]); }
+            14 => { ldv = epc; }
+            15 => { ldv = 2; }
+            _ => { ldv = breakpoint[rd[3:0]]; }
+          }
+        }
+      }
+      4 => { // MTC0
+        if missing { trap(RESERVED); }
+        else {
+          match rd[3:0] {
+            6 | 8 | 15 => {}
+            12 => { status = b & 0xF04FFF3F; }
+            13 => {
+              cause = cat(cause[31:10], b[9:8], cause[7:0]);
+              seen = 1;
+            }
+            14 => { epc = b; }
+            7 => { breakpoint[7] = b & 0xFF80F03F; }
+            _ => { breakpoint[rd[3:0]] = b; }
+          }
+        }
+      }
+      8 => {
+        if !status[28] { trap(COPROCESSOR); } else { branch(!ir[16], pc + sext(cat(ir[15:0], 2'd0), 32)); }
+      }
+      16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 => {
+        if ir[5:0] == 0x10 { // RFE
+          status = cat(status[31:4], status[5:2]);
+          seen = 1;
+        }
+      }
+      _ => { trap(RESERVED); }
+    }
+  }
+  proc cop2(b: u32) {
+    let rd = ir[15:11];
+    if ir[25] {
+      gte_wait(0);
+      gte_op = ir;
+      gte_go = 1;
+      gte_at = now + zext(gte_clocks(ir[5:0]), 32);
+    } else if !status[30] && (ir[25:21] == 0 || ir[25:21] == 2 || ir[25:21] == 4 || ir[25:21] == 6 || ir[25:21] == 8) { trap(COPROCESSOR); }
+    else {
+      match ir[25:21] {
+        0 => {
+          gte_wait(rd == 28 || rd == 29 ? 1 : 0);
+          ld = ir[20:16];
+          ldv = gte_read(rd);
+        }
+        2 => {
+          gte_wait(0);
+          ld = ir[20:16];
+          ldv = gte_c[rd];
+        }
+        4 => { gte_write(rd, b); }
+        6 => { gte_c[rd] = gte_control(rd, b); }
+        8 => { branch(!ir[16], pc + sext(cat(ir[15:0], 2'd0), 32)); }
+        _ => { trap(RESERVED); }
+      }
+    }
+  }
+
+  proc special(a: u32, b: u32) {
+    let rd = ir[15:11];
+    match ir[5:0] {
+      0x00 => { r[rd] = b << ir[10:6]; }
+      0x02 => { r[rd] = b >> ir[10:6]; }
+      0x03 => { r[rd] = sar(b, ir[10:6]); }
+      0x04 => { r[rd] = b << a[4:0]; }
+      0x06 => { r[rd] = b >> a[4:0]; }
+      0x07 => { r[rd] = sar(b, a[4:0]); }
+      0x08 => { branch(1, a); }
+      0x09 => {
+        r[rd] = pc + 4;
+        branch(1, a);
+      }
+      0x0C => { trap(SYSCALL); }
+      0x0D => { trap(BREAK); }
+      0x10 => {
+        if slt(now, unit_at) { now = unit_at; }
+        r[rd] = hi;
+      }
+      0x11 => { hi = a; unit_at = now; }
+      0x12 => {
+        if slt(now, unit_at) { now = unit_at; }
+        r[rd] = lo;
+      }
+      0x13 => { lo = a; unit_at = now; }
+      0x18 | 0x19 => {
+        let sign = !ir[0];
+        let p = (sign ? sext(a, 64) : zext(a, 64)) * (sign ? sext(b, 64) : zext(b, 64));
+        hi = p[63:32];
+        lo = p[31:0];
+        let m = sign && a[31] ? ~a : a;
+        unit_at = now + (m[31:11] == 0 ? 32'd7 : m[31:20] == 0 ? 32'd10 : 32'd14);
+      }
+      0x1A => {
+        unit_at = now + 37;
+        if b == 0 {
+          lo = a[31] ? 32'd1 : 32'hFFFFFFFF;
+          hi = a;
+        } else {
+          let n = a[31] ? 0 - a : a;
+          let d = b[31] ? 0 - b : b;
+          let q = n / d;
+          let m = n % d;
+          lo = a[31] != b[31] ? 0 - q : q;
+          hi = a[31] ? 0 - m : m;
+        }
+      }
+      0x1B => {
+        unit_at = now + 37;
+        lo = a / b; // all ones for b = 0
+        hi = a % b; // a for b = 0
+      }
+      0x20 => {
+        let s = a + b;
+        if a[31] == b[31] && s[31] != a[31] { trap(OVERFLOW); } else { r[rd] = s; }
+      }
+      0x21 => { r[rd] = a + b; }
+      0x22 => {
+        let s = a - b;
+        if a[31] != b[31] && s[31] != a[31] { trap(OVERFLOW); } else { r[rd] = s; }
+      }
+      0x23 => { r[rd] = a - b; }
+      0x24 => { r[rd] = a & b; }
+      0x25 => { r[rd] = a | b; }
+      0x26 => { r[rd] = a ^ b; }
+      0x27 => { r[rd] = ~(a | b); }
+      0x2A => { r[rd] = zext(slt(a, b), 32); }
+      0x2B => { r[rd] = zext(a < b, 32); }
+      _ => { trap(RESERVED); }
+    }
+  }
+
+  // Waits for the register that a load is bringing, if the instruction reads it.
+  proc await_load() {
+    if !slt(now, use_at) { use = 0; }
+    else {
+      let op = ir[31:26];
+      let reads_rt = op == 4 || op == 5 || op[5:3] == 5 || (op == 0 && (ir[5:3] != 1 && ir[5:3] != 2))
+        || ((op == 0x10 || op == 0x12) && (ir[25:21] == 4 || ir[25:21] == 6));
+      let reads_rs = (op == 0 && (ir[5:2] != 0)) || op == 1 || (op >= 4 && op != 0x0F && op != 0x10 && op != 0x12);
+      if (reads_rs && ir[25:21] == use) || (reads_rt && ir[20:16] == use) {
+        now = use_at;
+        use = 0;
+      }
+    }
+  }
+
+  // One instruction. line: the interrupt line.
+  proc step(line: u1) {
+    fault = 0;
+    if !got { fetch(); }
+    if got && !fault {
+      if gte_go && (code[31:26] == 0x12 || code[31:26] == 0x32 || code[31:26] == 0x3A) {
+        run = 0; // the GTE has not yet run the command given to it: the instruction waits for the next tick
+      } else {
+        got = 0;
+        let pending = status[0] && interrupts(line) != 0;
+        advance();
+        if pending && seen {
+          if code[31:25] == 0x25 {
+            ir = code;
+            cop2(0);
+          }
+          r[ld] = ldv;
+          ld = 0;
+          trap(INTERRUPT);
+        } else {
+          seen = pending;
+          execute(line);
+        }
+      }
+    }
+    r[0] = 0;
+  }
+
+  proc execute(line: u1) {
+    ir = code;
+    if use != 0 { await_load(); }
+    let op = code[31:26];
+    let rt = code[20:16];
+    let a = r[code[25:21]];
+    let b = r[rt];
+    let imm = sext(code[15:0], 32);
+    // The last instruction's load reaches its register after this one has read it, and before this one writes it.
+    let before = ld;
+    r[ld] = ldv;
+    ld = 0;
+    match op {
+      0x00 => { special(a, b); }
+      0x01 => { // BLTZ, BGEZ, BLTZAL, BGEZAL
+        if code[20:17] == 8 { r[31] = pc + 4; }
+        branch(a[31] != code[16], pc + (imm << 2));
+      }
+      0x02 => { branch(1, cat(pc[31:28], code[25:0], 2'd0)); }
+      0x03 => {
+        r[31] = pc + 4;
+        branch(1, cat(pc[31:28], code[25:0], 2'd0));
+      }
+      0x04 => { branch(a == b, pc + (imm << 2)); }
+      0x05 => { branch(a != b, pc + (imm << 2)); }
+      0x06 => { branch(a[31] || a == 0, pc + (imm << 2)); }
+      0x07 => { branch(!a[31] && a != 0, pc + (imm << 2)); }
+      0x08 => {
+        let s = a + imm;
+        if a[31] == imm[31] && s[31] != a[31] { trap(OVERFLOW); } else { r[rt] = s; }
+      }
+      0x09 => { r[rt] = a + imm; }
+      0x0A => { r[rt] = zext(slt(a, imm), 32); }
+      0x0B => { r[rt] = zext(a < imm, 32); }
+      0x0C => { r[rt] = a & zext(code[15:0], 32); }
+      0x0D => { r[rt] = a | zext(code[15:0], 32); }
+      0x0E => { r[rt] = a ^ zext(code[15:0], 32); }
+      0x0F => { r[rt] = cat(code[15:0], 16'd0); }
+      0x10 => { cop0(b, line); }
+      0x12 => { cop2(b); }
+      0x11 | 0x13 => {
+        if !(op[1] ? status[31] : status[29]) { trap(COPROCESSOR); }
+        else if code[25:21] == 8 { branch(!code[16], pc + (imm << 2)); }
+      }
+      0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x30 | 0x31 | 0x32 | 0x33 => {
+        let ea = a + imm;
+        let plain = op[4] || op[1:0] == 3; // LW and LWCz
+        let s = op[2:0] == 0 || op[2:0] == 4 ? BYTE : op[1:0] == 1 && !op[4] ? HALF : WORD;
+        if (s == HALF && ea[0]) || (plain && ea[1:0] != 0) {
+          trap_address(ADDRESS_LOAD, ea);
+        }
+        if op[4] && !fault && !(status[31:28] >> op[1:0])[0] { trap(COPROCESSOR); }
+        if !fault {
+          let old = r[rt];
+          req_op = op;
+          req_rt = rt;
+          let at_byte = cat(ea[1:0], 3'd0);
+          let bytes: u32 = plain ? 32'hFFFFFFFF : s == BYTE ? 32'hFF << at_byte : s == HALF ? 32'hFFFF << at_byte
+            : op[2] ? 32'hFFFFFFFF << at_byte : 32'hFFFFFFFF >> (5'd24 - at_byte); // LWR, LWL
+          read(ea, op[4] ? WORD : s, bytes, op[4] ? 5'd0 : rt);
+          if !fault {
+            if op[4] {
+              if op == 0x32 && run { gte_write(rt, bus); }
+            } else {
+              ld = rt;
+              ldv = run ? shaped(op, ea[1:0], bus, old) : old;
+            }
+          }
+        }
+      }
+      0x28 => {
+        let ea = a + imm;
+        let shift = cat(ea[1:0], 3'd0);
+        write(ea, BYTE, b << shift, 32'hFF << shift);
+      }
+      0x29 => {
+        let ea = a + imm;
+        let shift = cat(ea[1:0], 3'd0);
+        if ea[0] { trap_address(ADDRESS_STORE, ea); }
+        else { write(ea, HALF, b << shift, 32'hFFFF << shift); }
+      }
+      0x2B => {
+        let ea = a + imm;
+        if ea[1:0] != 0 { trap_address(ADDRESS_STORE, ea); }
+        else { write(ea, WORD, b, 32'hFFFFFFFF); }
+      }
+      0x2A => { // SWL
+        let ea = a + imm;
+        let shift = cat(~ea[1:0], 3'd0);
+        write(cat(ea[31:2], 2'd0), WORD, b >> shift, 32'hFFFFFFFF >> shift);
+      }
+      0x2E => { // SWR
+        let ea = a + imm;
+        let shift = cat(ea[1:0], 3'd0);
+        write(cat(ea[31:2], 2'd0), WORD, b << shift, 32'hFFFFFFFF << shift);
+      }
+      0x38 | 0x39 | 0x3A | 0x3B => {
+        let ea = a + imm;
+        if ea[1:0] != 0 { trap_address(ADDRESS_STORE, ea); }
+        else if !(status[31:28] >> op[1:0])[0] { trap(COPROCESSOR); }
+        else if op == 0x3A {
+          gte_wait(0);
+          write(ea, WORD, gte_read(rt), 32'hFFFFFFFF);
+        } else { write(ea, WORD, DIRECT ? ram[(at + 4)[20:2]] : 32'd0, 32'hFFFFFFFF); } // the word after the instruction
+      }
+      _ => { trap(RESERVED); }
+    }
+    if ld == before { r[ld] = b; } // a load of a register that the last instruction loads: that value never arrives
+  }
+
+  // The request is answered.
+  proc answer() {
+    req = 0;
+    if req_code && refuse {
+      advance();
+      trap(BUS_CODE);
+    } else if req_code {
+      code = din;
+      got = 1;
+      now = now + zext(io_time, 32);
+      bus_at = now;
+      queue_at = now;
+    } else if req_rw { stores(req_addr, io_time); }
+    else {
+      loads(req_addr, io_time, req_op[4] ? 5'd0 : req_rt);
+      if req_op == 0x32 { gte_write(req_rt, din); }
+      else if !req_op[4] { ldv = shaped(req_op, req_addr[1:0], din, ldv); }
+    }
+  }
+
+  tick {
+    let written = req && req_rw; // the devices' interrupts do not yet show what the write did
+    until = until + zext(CLOCKS, 32);
+    if req { answer(); }
+    run = 1;
+    if hold {
+      if slt(now, until) { now = until; }
+    } else {
+      for i: u8 in 0 .. STEPS {
+        if run && slt(now, until) { step(irq && !written); }
+      }
+    }
+    // The times gone by are kept near `now`, so that they stay behind it as it wraps around.
+    if slt(unit_at, now) { unit_at = now; }
+    if slt(gte_at, now) { gte_at = now; }
+    if slt(bus_at, now) { bus_at = now; }
+    drain();
+  }
+}
