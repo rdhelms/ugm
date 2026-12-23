@@ -21,11 +21,13 @@ component denise_8362 {
 
   mem colors: u12[32];
   reg con0: u16;
-  reg con0_next: u16;
+  reg con0_late: u16; // a slot later, as the planes' shift registers see it
   reg con1: u8;       // the delays of the odd and even planes
   reg con2: u7;
   reg hstart: u9;     // the display window's first pixel, and the first after it
   reg hstop: u9;
+  reg hstart_next: u9;
+  reg hstop_next: u9;
   reg clxcon: u16;
   reg clxdat: u15;
 
@@ -34,7 +36,9 @@ component denise_8362 {
   reg shown: u1;      // the line has had bit plane data, without which the window stays closed
 
   mem held: u16[6];   // the planes' words as the bus gave them
+  mem ready: u16[6];  // the same, from the moment that plane 1's word arrives, which completes them
   mem shift: u16[6];  // the planes' shift registers
+  reg complete: u1;   // plane 1's word has just arrived
   reg load_odd: u1;   // the words wait for the pixel at which their planes load them (planes 1, 3, 5; 2, 4, 6)
   reg load_even: u1;
   reg ham: u12;       // the colour of the pixel before, in hold-and-modify mode
@@ -47,9 +51,13 @@ component denise_8362 {
   reg spr_attached: u8;
   reg spr_armed: u8;
   reg spr_active: u8; // the shift registers that still hold a dot
+  reg late_rga: u8 = 0xFF; // the write of the slot before
+  reg late_bus: u16;
   reg out_pixels: u48;
 
-  const FIRST_X: u9 = 0; // the pixel after the strobe's slot
+  const FIRST_X: u9 = 2; // the pixel two slots after the strobe's
+  reg blank: u1;         // the last strobe was one of the vertical blanking interval, which opens the window
+  reg strobe: u1;        // the slot before had the strobe
 
   comb {
     mine = rga == 0x05 || rga == 0x06 || rga == 0x07;
@@ -63,8 +71,8 @@ component denise_8362 {
 
   // The planes shown (BPU; 7 shows 6).
   fn planes() -> u3 {
-    let bpu: u3 = con0[14:12];
-    return con0[15] == 1 && bpu > 4 ? 3'd0 : bpu == 7 ? 3'd6 : bpu;
+    let bpu: u3 = con0_late[14:12];
+    return con0_late[15] == 1 && bpu > 4 ? 3'd0 : bpu == 7 ? 3'd6 : bpu;
   }
 
   fn dual() -> u1 { return con0[10]; }
@@ -73,8 +81,7 @@ component denise_8362 {
 
   // The next pixel's bits of the planes, plane 1 lowest.
   fn plane_bits() -> u6 {
-    return cat(shift[5][15], shift[4][15], shift[3][15], shift[2][15], shift[1][15], shift[0][15])
-      & ((7'd1 << planes()) - 1)[5:0];
+    return cat(shift[5][15], shift[4][15], shift[3][15], shift[2][15], shift[1][15], shift[0][15]);
   }
 
   proc shift_planes() {
@@ -115,11 +122,16 @@ component denise_8362 {
       let one: u3 = cat(bits[4], bits[2], bits[0]);
       let two: u3 = cat(bits[5], bits[3], bits[1]);
       let two_first: u1 = con2[6];
-      pf = two != 0 && (two_first == 1 || one == 0) ? cat(3'b001, two) : zext(one, 6);
-      if one != 0 && k >= con2[2:0] { hidden = 1; }
-      if two != 0 && k >= con2[5:3] { hidden = 1; }
+      // Only the playfield in front of the other counts for the sprites.
+      if two != 0 && (two_first == 1 || one == 0) {
+        pf = con2[5:3] > 4 ? 6'd0 : cat(3'b001, two);
+        if k >= con2[5:3] { hidden = 1; }
+      } else {
+        pf = con2[2:0] > 4 ? 6'd0 : zext(one, 6);
+        if one != 0 && k >= con2[2:0] { hidden = 1; }
+      }
     } else {
-      pf = bits;
+      pf = con2[5:3] > 4 && bits[4] == 1 ? 6'd16 : bits;
       if bits != 0 && k >= con2[5:3] { hidden = 1; }
     }
     if hidden == 1 {
@@ -152,7 +164,7 @@ component denise_8362 {
 
   // One pixel of low resolution, at x: two pixels of the picture.
   proc pixel() {
-    let high: u1 = con0[15];
+    let high: u1 = con0_late[15];
     if x == hstart { inside = 1; }
     if x == hstop { inside = 0; }
     let pairs: u16 = spr_active == 0 ? 16'd0 : sprite_pairs();
@@ -197,15 +209,15 @@ component denise_8362 {
     // from the next one on.
     let at: u4 = high == 1 ? cat(1'b0, x[2:0]) : x[3:0];
     if load_odd == 1 && at == (high == 1 ? cat(1'b0, con1[2:0]) : con1[3:0]) {
-      shift[0] = held[0];
-      shift[2] = held[2];
-      shift[4] = held[4];
+      shift[0] = planes() > 0 ? ready[0] : 16'd0;
+      shift[2] = planes() > 2 ? ready[2] : 16'd0;
+      shift[4] = planes() > 4 ? ready[4] : 16'd0;
       load_odd = 0;
     }
     if load_even == 1 && at == (high == 1 ? cat(1'b0, con1[6:4]) : con1[7:4]) {
-      shift[1] = held[1];
-      shift[3] = held[3];
-      shift[5] = held[5];
+      shift[1] = planes() > 1 ? ready[1] : 16'd0;
+      shift[3] = planes() > 3 ? ready[3] : 16'd0;
+      shift[5] = planes() > 5 ? ready[5] : 16'd0;
       load_even = 0;
     }
     if spr_armed != 0 {
@@ -221,42 +233,74 @@ component denise_8362 {
     x = x + 1;
   }
 
+  // The sprites' data registers take a write half a slot late, and those of their position a whole slot.
+  proc sprite_data() {
+    if late_rga[7:5] == 0b101 && late_rga[1] == 1 {
+      let k: u3 = late_rga[4:2];
+      if late_rga[0] == 0 {
+        spr_a[k] = late_bus;
+        spr_armed = with_bit(spr_armed, k, 1);
+      } else {
+        spr_b[k] = late_bus;
+      }
+    }
+  }
+
+  proc sprite_position() {
+    if late_rga[7:5] == 0b101 && late_rga[1] == 0 {
+      let k: u3 = late_rga[4:2];
+      if late_rga[0] == 0 {
+        spr_x[k][8:1] = late_bus[7:0];
+      } else {
+        spr_x[k][0] = late_bus[0];
+        spr_attached = with_bit(spr_attached, k, late_bus[7]);
+        spr_armed = with_bit(spr_armed, k, 0);
+      }
+    }
+  }
+
   proc write() {
     match rga {
-      0x47 => { hstart = zext(bus[7:0], 9); }
-      0x48 => { hstop = cat(1'b1, bus[7:0]); }
+      0x47 => { hstart_next = zext(bus[7:0], 9); }
+      0x48 => { hstop_next = cat(1'b1, bus[7:0]); }
       0x4C => { clxcon = bus; }
-      0x80 => { con0_next = bus; }
+      0x80 => { con0 = bus; }
       0x81 => { con1 = bus[7:0]; }
       0x82 => { con2 = bus[6:0]; }
       0x88 => {
         held[0] = bus;
-        load_odd = 1;
-        load_even = 1;
+        complete = 1;
         shown = 1;
       }
       0x89 | 0x8A | 0x8B | 0x8C | 0x8D => { held[rga[2:0]] = bus; }
-      0b101?_??00 => { spr_x[rga[4:2]][8:1] = bus[7:0]; }
-      0b101?_??01 => {
-        spr_x[rga[4:2]][0] = bus[0];
-        spr_attached = with_bit(spr_attached, rga[4:2], bus[7]);
-        spr_armed = with_bit(spr_armed, rga[4:2], 0);
-      }
-      0b101?_??10 => { spr_a[rga[4:2]] = bus; spr_armed = with_bit(spr_armed, rga[4:2], 1); }
-      0b101?_??11 => { spr_b[rga[4:2]] = bus; }
       0b110?_???? => { colors[rga[4:0]] = bus[11:0]; }
       _ => { }
     }
   }
 
   tick {
-    if access == 1 && (rga == 0x1C || rga == 0x1D || rga == 0x1E) {
+    if strobe == 1 {
       x = FIRST_X;
       shown = 0;
+      if blank == 1 { inside = 1; }
     }
+    if access == 1 { blank = rga == 0x1D; }
+    strobe = access == 1 && (rga == 0x1C || rga == 0x1D || rga == 0x1E);
     pixel();
+    sprite_data();
     pixel();
-    con0 = con0_next;
+    sprite_position();
+    if complete == 1 {
+      for p: u3 in 0..6 { ready[p] = held[p]; }
+      load_odd = 1;
+      load_even = 1;
+      complete = 0;
+    }
+    con0_late = con0;
+    hstart = hstart_next;
+    hstop = hstop_next;
+    late_rga = access == 1 && wr == 1 ? rga : 8'hFF;
+    late_bus = bus;
     if access == 1 && wr == 1 { write(); }
     if access == 1 && wr == 0 && rga == 0x07 { clxdat = 0; }
   }
