@@ -8,7 +8,8 @@ component sm83_bench {
   comb {
     cpu.din = ram[cpu.addr];
     cpu.ce = 1;
-    cpu.irq = 0;
+    cpu.ie = 0;
+    cpu.requested = 0;
     cpu.halt_irq = 0;
     cpu.wake = 0;
   }

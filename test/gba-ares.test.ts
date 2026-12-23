@@ -8,20 +8,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from '../src/index.ts';
-import { ARES_REVISION, ARES_SAW, RUNS, bios } from '../checks/gba-ares.ts';
-import { aresFolder, aresOracle, type AresConsole } from './ares.ts';
-
-const GBA: AresConsole = {
-  name: 'gba',
-  revision: ARES_REVISION,
-  folders: ['ares/gba', 'ares/component/processor/arm7tdmi', 'ares/component/rtc'],
-  units: [
-    ...['memory', 'system', 'cartridge', 'player', 'cpu', 'display', 'ppu', 'apu'].map((d) => `ares/gba/${d}/${d}.cpp`),
-    'ares/component/processor/arm7tdmi/arm7tdmi.cpp', 'ares/component/rtc/s3511a/s3511a.cpp',
-  ],
-  apart: true,
-  resource: 'namespace Resource {}\n',
-};
+import { ARES_SAW, RUNS, bios } from '../checks/gba-ares.ts';
+import { aresFolder, aresOracle } from './ares.ts';
+import { GBA } from './homebrew-oracles.ts';
 
 partsOnlyTest('ares\'s whole Game Boy Advance gives, for each run of checks/gba-ares.ts, the bytes whose SHA-256 the check records', async (t) => {
   const exe = await aresOracle(GBA);

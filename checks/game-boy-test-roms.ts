@@ -47,6 +47,11 @@
 //     is chosen from its menu by the buttons the collection gives, pressed in turn (RTC3_SETTLE frames after the
 //     machine starts, each held for RTC3_HOLD frames and then released for as long), and passes when the frame after
 //     the subtest's time matches its screenshot for the model in every pixel.
+// - From the same collection, the Gambatte test suite (https://github.com/pokemon-speedrunning/gambatte-core, GPL-2.0),
+//   on the WebAssembly tier (src/wasm.ts): every test whose file name, or whose screenshot's file name, gives the result
+//   for the model's circuit board (dmg08, the DMG-CPU-08; cgb04c, the CGB-CPU-04 with a CPU CGB C). As the
+//   collection's game-boy-test-roms-howto.md states, each test is judged after 15 frames: by the hexadecimal digits
+//   that it shows at the top left of the screen, by whether it is silent, or by its screenshot (gambatteTests).
 //
 // Each machine starts in the state its boot program leaves (Nintendo's boot program is not run), as
 // machines/dmg/dmg.ugm describes.
@@ -55,6 +60,7 @@ import { elaborate } from '../src/elaborate.ts';
 import { Session } from '../src/host.ts';
 import { sha256 } from '../src/sha256.ts';
 import { compiled } from '../src/compile.ts';
+import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { decodePng, unzip, type Image } from './formats.ts';
 
@@ -88,9 +94,9 @@ function passesOn(model: Model, path: string): boolean {
 }
 export const forDmg = (path: string): boolean => passesOn(DMG, path);
 
-async function session(env: CheckEnv, model: Model): Promise<() => Session> {
+async function session(env: CheckEnv, model: Model, tier = compiled): Promise<() => Session> {
   const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), model.root);
-  return () => new Session(design, compiled);
+  return () => new Session(design, tier);
 }
 
 function mooneyeTest(fresh: () => Session, id: string, rom: Uint8Array): ItemResult {
@@ -442,6 +448,96 @@ export const dmgGbmicrotest: Check = {
     return { check: this.id, unit: 'test', items: await gbmicrotest(env) };
   },
 };
+
+// The hexadecimal digits as the Gambatte tests draw them, one tile each: a row of the tile is a byte, its leftmost pixel
+// the highest bit, 1 where the pixel's colour is not that of the tile's first pixel, which belongs to no digit.
+const DIGIT_TILES = [
+  '007f41414141417f', '0008080808080808', '007f01017f40407f', '007f01013f01017f',
+  '004141417f010101', '007f40407e01017e', '007f40407f41417f', '007f010204081010',
+  '003e41413e41413e', '007f41417f01017f', '000822417f414141', '007e41417e41417e',
+  '003e41404040413e', '007e41414141417e', '007f40407f40407f', '007f40407f404040',
+];
+const GAMBATTE_FRAMES = 15;
+const BOARD: Record<'dmg' | 'cgb', string> = { dmg: 'dmg08', cgb: 'cgb04c' };
+
+// A Gambatte test for a model, with what it gives on the model: the digits it shows, whether it is heard, or a frame.
+export type GambatteTest = { rom: string } & ({ digits: string } | { heard: boolean } | { screenshot: string });
+
+// The Gambatte tests that state a result for the model. A ROM's name states one as _<boards>_out<result>, where
+// <boards> is one board or both joined by _ and <result> is hexadecimal digits, audio0 (silent) or audio1 (heard); a
+// screenshot's name is its ROM's with _<boards> added.
+export function gambatteTests(files: Map<string, Uint8Array>, model: 'dmg' | 'cgb'): GambatteTest[] {
+  const stated = new RegExp(`_${BOARD[model]}(?:_cgb04c)?_out(audio[01]|[0-9A-F]+)(?:_|$)`);
+  const out: GambatteTest[] = [];
+  for (const rom of romsOf(files, 'gambatte/')) {
+    const base = rom.replace(/\.gbc?$/, '');
+    const result = stated.exec(base)?.[1];
+    if (result?.startsWith('audio')) out.push({ rom, heard: result === 'audio1' });
+    else if (result) out.push({ rom, digits: result });
+    const screenshot = [`${base}_${BOARD[model]}.png`, `${base}_dmg08_cgb04c.png`].find((f) => files.has(f));
+    if (screenshot) out.push({ rom, screenshot });
+  }
+  return out;
+}
+
+// The colours of a screenshot of the CGB, from a frame's (each component c of RGB555 as (c << 3) | (c >> 2)), by the
+// formulae that the collection's howto states for them.
+function gambatteColours(rgba: Uint8Array): Uint8Array {
+  const out = new Uint8Array(rgba.length);
+  for (let p = 0; p < rgba.length; p += 4) {
+    const [r, g, b] = [rgba[p] >> 3, rgba[p + 1] >> 3, rgba[p + 2] >> 3];
+    out.set([(r * 13 + g * 2 + b) >> 1, (g * 3 + b) << 1, (r * 3 + g * 2 + b * 11) >> 1, 255], p);
+  }
+  return out;
+}
+
+export async function gambatte(env: CheckEnv, model: 'dmg' | 'cgb', only?: RegExp): Promise<ItemResult[]> {
+  const fresh = await session(env, model === 'dmg' ? DMG : CGB, wasm);
+  const files = await gbtr(env);
+  const out: ItemResult[] = [];
+  for (const t of gambatteTests(files, model)) {
+    if (only && !only.test(t.rom)) continue;
+    const s = fresh();
+    s.load('cartridge', files.get(t.rom)!);
+    let frame: { rgba: Uint8Array } | null = null;
+    let heard = false;
+    for (let k = 0; k < GAMBATTE_FRAMES; k++) {
+      const run = s.run(FRAME);
+      frame = run.frames.at(-1) ?? frame;
+      // Whether the speaker moves during the last frame.
+      heard = run.audio[0].channels.some((c) => c.some((v) => v !== c[0]));
+    }
+    const failures: string[] = [];
+    if ('heard' in t) {
+      if (heard !== t.heard) failures.push(heard ? 'it is heard' : 'it is silent');
+    } else if ('screenshot' in t) {
+      const shown = frame && model === 'cgb' ? { rgba: gambatteColours(frame.rgba) } : frame;
+      const diffs = pixelDiffs(shown, await decodePng(files.get(t.screenshot)!));
+      if (diffs.length > 0) failures.push(`${diffs.length} pixels differ from ${t.screenshot}; ${diffs[0]}`);
+    } else {
+      const shown = [...t.digits].map((_, d) => {
+        const at = (x: number, y: number): number => (frame ? new DataView(frame.rgba.buffer, frame.rgba.byteOffset).getUint32((y * 160 + x) * 4) : 0);
+        const rows = Array.from({ length: 8 }, (_, y) => Array.from({ length: 8 }, (_, x) => (at(d * 8 + x, y) === at(d * 8, 0) ? 0 : 1)).reduce((a: number, b) => a * 2 + b, 0));
+        const digit = DIGIT_TILES.indexOf(rows.map((r) => r.toString(16).padStart(2, '0')).join(''));
+        return digit < 0 ? '?' : digit.toString(16).toUpperCase();
+      }).join('');
+      if (shown !== t.digits) failures.push(`it shows ${shown}, expected ${t.digits}`);
+    }
+    out.push({ id: 'screenshot' in t ? t.screenshot : t.rom, passed: failures.length === 0 ? 1 : 0, total: 1, failures });
+  }
+  return out;
+}
+
+const gambatteCheck = (model: 'dmg' | 'cgb'): Check => ({
+  id: `${model}-gambatte`,
+  machine: model,
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: `${model}-gambatte`, unit: 'test', items: await gambatte(env, model) };
+  },
+});
+
+export const dmgGambatte = gambatteCheck('dmg');
+export const cgbGambatte = gambatteCheck('cgb');
 
 export const dmgMooneye: Check = {
   id: 'dmg-mooneye-test-suite',

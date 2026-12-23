@@ -1,6 +1,6 @@
 // The whole Game Boy Advance of ares (https://github.com/ares-emulator/ares, ISC), built headless, for the runs of
-// checks/gba-ares.ts. test/ares.ts fetches ares's sources at the check's revision (never stored here) and compiles them
-// with this file; test/gba-ares.test.ts runs it.
+// checks/gba-ares.ts and checks/homebrew.ts. test/ares.ts fetches ares's sources at the check's revision (never stored here) and compiles them
+// with this file; test/gba-ares.test.ts and test/homebrew.test.ts run it.
 //
 // Arguments: the BIOS (UGM's), the cartridge's program, the number of frames, the cartridge's backup memory (none, ram,
 // flash64, flash128, eeprom512 or eeprom8k), and in a run of sound how many samples later UGM's sound is.
@@ -8,6 +8,9 @@
 // The console has ares's accurate PPU, and a backup memory filled with 0xFF. It runs `frames` frames (to the start of
 // line 160), then writes: the two work RAMs, video memory, the palette, the objects, the backup memory, the picture (15
 // bits a pixel, as ares's screen thread is given it), and in a run of sound the 3,300 samples that the check compares.
+//
+// With `buttons=` and the name of a file in place of the fifth argument, it instead writes the picture of every frame.
+// The file has the buttons held in each frame from its line 80 on (two bytes, as KEYINPUT's bits, 1 where held).
 
 #include <gba/gba.hpp>
 #include <ares/resource/resource.hpp>
@@ -36,6 +39,8 @@ struct Host : ares::Platform {
   Node::System root;
   std::vector<u32> picture;
   std::atomic<u32> pictures = 0;
+  std::vector<u8> all; // every picture, 15 bits a pixel
+  u32 buttons = 0, before = 0; // the buttons held in this frame from line 80 on, and before that
   std::vector<s16> heard; // left and right, 262144 of each a second
 
   auto pak(Node::Object node) -> std::shared_ptr<vfs::directory> override {
@@ -46,7 +51,14 @@ struct Host : ares::Platform {
   auto video(Node::Video::Screen screen, const u32*, u32, u32, u32) -> void override {
     auto pixels = screen->pixels(1);
     picture.assign(pixels.begin(), pixels.end());
+    for(u32 v : pixels) { all.push_back(v); all.push_back(v >> 8); }
     pictures++;
+  }
+  auto input(Node::Input::Input node) -> void override {
+    static const string names[] = {"A", "B", "Select", "Start", "Right", "Left", "Up", "Down", "R", "L"};
+    auto button = node->cast<Node::Input::Button>();
+    if(!button) return;
+    for(u32 k = 0; k < 10; k++) if(button->name() == names[k]) button->setValue((GBA::display.io.vcounter >= 80 ? buttons : before) >> k & 1);
   }
   auto audio(Node::Audio::Stream stream) -> void override {
     f64 sample[2];
@@ -94,6 +106,21 @@ int main(int argc, char** argv) {
   GBA::apu.stream->resetFilters();
   GBA::apu.stream->setResamplerFrequency(GBA::apu.stream->frequency());
   host.root->power(false);
+  if(argc > 5 && string{argv[5]}.beginsWith("buttons=")) {
+    auto held = contents(argv[5] + 8);
+    // The picture of a run is the one before it (see below), and that of the first run is blank.
+    for(u32 frame = 0; frame <= frames; frame++) {
+      host.before = host.buttons;
+      host.buttons = frame ? held[2 * frame - 2] | held[2 * frame - 1] << 8 : 0;
+      host.root->run();
+      while(host.pictures < frame) usleep(50);
+      host.heard.clear();
+    }
+    while(host.pictures < frames + 1) usleep(50);
+    fwrite(host.all.data() + 2 * 240 * 160, 1, 2 * 240 * 160 * frames, stdout);
+    fflush(stdout);
+    _exit(0);
+  }
   for(u32 frame = 0; frame < frames; frame++) host.root->run();
 
   std::vector<u8> out;

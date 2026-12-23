@@ -201,6 +201,51 @@
       }
     },
     {
+      "id": "gambatte-dmg-tests",
+      "subject": "dmg",
+      "statement": "On the WebAssembly tier (src/wasm.ts), 1772 of the 1870 results that the Gambatte test suite states for the DMG-CPU-08 board (dmg08) are the results that UGM's DMG gives after 15 frames: the hexadecimal digits that a test shows, whether it is heard, or its screenshot in every pixel. The DMG starts in the state its boot program leaves, without running a boot program, except that VRAM holds no ® tile: only the logo tiles unpacked from the cartridge's header.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Gambatte test suite, from the c-sp/game-boy-test-roms collection (release archive)",
+        "url": "https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip",
+        "revision": "v7.0 / 791133bec9a99e3b593aba3649ab11050dd863c4",
+        "licence": "GPL-2.0-only",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/c-sp/game-boy-test-roms/blob/791133bec9a99e3b593aba3649ab11050dd863c4/src/howto/gambatte.md"
+        }
+      },
+      "check": "dmg-gambatte",
+      "expect": {
+        "unit": "test",
+        "total": 1870,
+        "passing": 1772
+      }
+    },
+    {
+      "id": "homebrew-matches-sameboy",
+      "subject": "dmg",
+      "statement": "24 of the 27 games of checks/homebrew.ts for the DMG (every game for this console, of at most 8 MiB, whose entry in the Homebrew Hub's database at the pinned revision states a licence that lets anyone copy and change it) show on UGM, on the WebAssembly tier (src/wasm.ts), for 600 frames with the same buttons pressed, exactly the pictures that SameBoy shows of them, compared by the SHA-256 of every picture.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SameBoy, built headless with test/homebrew-sameboy-oracle.c, playing games from the Homebrew Hub's database",
+        "url": "https://github.com/LIJI32/SameBoy/tree/5b883465370bc7ad5a3576d26e7cee2ec553d3a0",
+        "revision": "SameBoy 5b883465370bc7ad5a3576d26e7cee2ec553d3a0; games gbdev/database d345ef2a03a97ede6977c7130e7055e065afa87d",
+        "licence": "SameBoy: Expat; each game: the licence that checks/homebrew.ts gives",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "SameBoy at revision 5b88346",
+          "url": "https://github.com/LIJI32/SameBoy/tree/5b883465370bc7ad5a3576d26e7cee2ec553d3a0"
+        }
+      },
+      "check": "dmg-homebrew",
+      "expect": {
+        "unit": "game",
+        "total": 27,
+        "passing": 24
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "dmg",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), dmg runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that dmg uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs dmg). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",

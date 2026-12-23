@@ -11,7 +11,8 @@ import { accuracyCoin } from './accuracycoin.ts';
 import { mos6502Link } from './mos6502-link.ts';
 import { mos6502Nestest } from './mos6502-nestest.ts';
 import { sm83SingleStep } from './sm83-singlestep.ts';
-import { cgbAcid2, cgbAcidHell, cgbAge, cgbBlargg, cgbHacktix, cgbMealybug, cgbMooneye, cgbRtc3test, cgbSameSuite, dmgAcid2, dmgAge, dmgBlargg, dmgGbmicrotest, dmgHacktix, dmgMealybug, dmgMooneye, dmgRtc3test, dmgSameSuite } from './game-boy-test-roms.ts';
+import { cgbAcid2, cgbAcidHell, cgbAge, cgbBlargg, cgbGambatte, cgbHacktix, cgbMealybug, cgbMooneye, cgbRtc3test, cgbSameSuite, dmgAcid2, dmgAge, dmgBlargg, dmgGambatte, dmgGbmicrotest, dmgHacktix, dmgMealybug, dmgMooneye, dmgRtc3test, dmgSameSuite } from './game-boy-test-roms.ts';
+import { cgbHomebrew, dmgHomebrew, gbaHomebrew } from './homebrew.ts';
 import { z80SingleStep } from './z80-singlestep.ts';
 import { z80Interrupts } from './z80-interrupts.ts';
 import { chip8Corax89 } from './chip8-corax89.ts';
@@ -123,8 +124,8 @@ export const CHECKS: Check[] = [
   spc700SingleStep,
   sm83SingleStep,
   sharedComponentCheck('sm83-sm83-of-dmg', 'sm83', 'dmg', 'sm83'),
-  dmgMooneye, dmgAcid2, dmgBlargg, dmgAge, dmgMealybug, dmgSameSuite, dmgGbmicrotest, dmgHacktix, dmgRtc3test,
-  cgbMooneye, cgbAcid2, cgbAcidHell, cgbBlargg, cgbAge, cgbMealybug, cgbSameSuite, cgbHacktix, cgbRtc3test,
+  dmgMooneye, dmgAcid2, dmgBlargg, dmgAge, dmgMealybug, dmgSameSuite, dmgGbmicrotest, dmgHacktix, dmgRtc3test, dmgGambatte, dmgHomebrew,
+  cgbMooneye, cgbAcid2, cgbAcidHell, cgbBlargg, cgbAge, cgbMealybug, cgbSameSuite, cgbHacktix, cgbRtc3test, cgbGambatte, cgbHomebrew,
   chip8Corax89, chip8Link, chip8Timendus,
   tabletennisDerivation, tabletennisLink, tabletennisMod,
   postbotDerivation, postbotLink, postbotMod,
@@ -154,7 +155,7 @@ export const CHECKS: Check[] = [
   huc6280SingleStep,
   huc6280PsgMame,
   pcEngineAres,
-  gbaAresWasm,
+  gbaAresWasm, gbaHomebrew,
   gbaJsmolka,
   i8253Arduino,
   ibmpcGlabiosPost,
