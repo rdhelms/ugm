@@ -1,0 +1,52 @@
+{
+  "machine": "arm7tdmi",
+  "original": false,
+  "claims": [
+    {
+      "id": "instruction-forms-match-singlesteptests",
+      "subject": "arm7tdmi",
+      "statement": "On the compiled tier (src/compile.ts), 41 of the 45 forms of ARM and Thumb instruction match every one of their 20,000 cases of SingleStepTests ARM7TDMI (v1): the kind, size, address, sequence and lock of every memory cycle, the data of every write, and the final registers of every mode, status registers and pipeline. Four forms do not. The two forms of MSR (arm_msr_reg, arm_msr_imm) fail 6,860 and 1,729 cases, because the corpus keeps bits 27 to 8 that MSR writes to a status register; the ARM7TDMI data sheet reserves those bits, and here a status register does not hold them. thumb_ldm_stm and thumb_push_pop fail 18 and 10 cases, a load of an empty register list whose value for R15 is odd: the corpus leaves R15 odd, and here R15 is even in Thumb state. Not judged: interrupts, internal cycles, and the number of cycles between two memory cycles, which the corpus says it does not give rightly. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests ARM7TDMI",
+        "url": "https://github.com/SingleStepTests/ARM7TDMI",
+        "revision": "e3097d88d428752736b949d94c094d5da50f0db6",
+        "licence": "MIT",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "NanoBoyAdvance",
+          "url": "https://github.com/SingleStepTests/ARM7TDMI/blob/e3097d88d428752736b949d94c094d5da50f0db6/README.md"
+        }
+      },
+      "check": "arm7tdmi-singlesteptests",
+      "expect": {
+        "unit": "form of instruction",
+        "total": 45,
+        "passing": 41
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "arm7tdmi_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), arm7tdmi_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that arm7tdmi_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs arm7tdmi_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "arm7tdmi-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
