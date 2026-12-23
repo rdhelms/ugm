@@ -19,8 +19,9 @@ class HttpError extends Error {
 // A network error (the request or its body cut off before the server answered in full) and a status that says the
 // server cannot answer now (429, or 500 and above) are retried, waiting 1, 2, 4, 8, 16 and 32 seconds; any other HTTP
 // error status fails at once, as does any check that compares a fetched file's SHA-256.
+const cacheFile = (url: string): string => join(root, '.cache', 'fetch', url.replace(/^https:\/\//, ''));
 async function cachedFetch(url: string): Promise<Uint8Array> {
-  const file = join(root, '.cache', 'fetch', url.replace(/^https:\/\//, ''));
+  const file = cacheFile(url);
   if (existsSync(file)) return readFileSync(file);
   const waits = [1, 2, 4, 8, 16, 32];
   for (let attempt = 0; ; attempt++) {
@@ -77,9 +78,13 @@ export function ownCopies(dirs: readonly string[]): (file: OwnFile) => Promise<U
 
 export const ownCopyDirs = (process.env.UGM_OWN_COPIES ?? '').split(delimiter).filter((d) => d !== '');
 
-export const nodeEnv: CheckEnv = {
+// A host's CheckEnv that also says which fetched files it holds already: the content of one, or null.
+export type HoldingEnv = CheckEnv & { held?(url: string): Uint8Array | null };
+
+export const nodeEnv: HoldingEnv = {
   text: async (path) => readFileSync(join(root, path), 'utf8'),
   list: async (path) => readdirSync(join(root, path)).sort(),
   fetch: cachedFetch,
+  held: (url) => (existsSync(cacheFile(url)) ? readFileSync(cacheFile(url)) : null),
   own: ownCopies(ownCopyDirs),
 };

@@ -21,16 +21,24 @@
 // this). A test inside a suite has a part of its own, by its own name, so that the long tests of one suite can run in
 // different parts; every suite is declared in every part, so a suite sets up only before each of its tests that runs
 // (beforeEach), never once for itself (before), which would run in a part that has none of its tests.
+//
+// Within a part, test/run.ts runs a file whose tests take long in several processes at once, each of them one lane of
+// the file: UGM_LANE set to "l/m" selects, of the file's tests that the part holds, those of lane l of m.
 
 import { mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { basename } from 'node:path';
 import * as node from 'node:test';
 
 // How long the longest tests took, in seconds, as measured by test/costs.ts from the output of a full run. It decides
-// which part a test runs in, and whether it runs in the gate, never whether it runs in the full run: a test it does
-// not name, or names wrongly, still runs in one part of the full run.
+// which part and which lane a test runs in, and whether it runs in the gate, never whether it runs in the full run: a
+// test it does not name, or names wrongly, still runs in one part of the full run.
 export type Costs = Record<string, number>;
-const COSTS = JSON.parse(readFileSync(new URL('costs.json', import.meta.url), 'utf8')) as Costs;
+// costs.json: for each test file, the tests that took at least MIN_SECONDS, and how long its other tests took together.
+export type FileCosts = Record<string, { tests: Costs; others: number }>;
+const FILES = JSON.parse(readFileSync(new URL('costs.json', import.meta.url), 'utf8')) as FileCosts;
+export const costsOf = (files: FileCosts): Costs => Object.assign({}, ...Object.values(files).map((f) => f.tests)) as Costs;
+const COSTS = costsOf(FILES);
 
 // The least cost, in seconds, that test/costs.ts records for a test.
 export const MIN_SECONDS = 5;
@@ -108,7 +116,46 @@ export function inPart(name: string, kind: Kind, selected: ReturnType<typeof sel
   return inGate(name, kind, costs) && !inQuick(name, kind, costs) && partOf(name, selected.of, costs === COSTS ? GATE_COSTS : gateCosts(costs)) === selected.part;
 }
 
+// The costs of the tests of a file that costs.json names and that the part `selected` holds.
+const costsInPart = (file: string, selected: ReturnType<typeof selectedPart>, files: FileCosts): Costs => {
+  const costs = files === FILES ? COSTS : costsOf(files);
+  return Object.fromEntries(Object.entries(files[file]?.tests ?? {}).filter(([name]) => inPart(name, 'parts', selected, costs)));
+};
+
+// A process of tests is meant to take no longer than this many seconds, unless one test alone does.
+export const LANE_SECONDS = 60;
+
+// How many lanes, `most` at most, the tests of a file that the part `selected` holds are divided into, and how long they
+// take together by the measured costs. The tests that costs.json does not name are divided evenly over the parts.
+export function lanesOf(file: string, selected: ReturnType<typeof selectedPart>, most: number, files: FileCosts = FILES): { lanes: number; seconds: number } {
+  if (selected === 'measured') return { lanes: 1, seconds: 0 };
+  const parts = selected === null || selected === 'quick' ? 1 : selected.of;
+  const seconds = Object.values(costsInPart(file, selected, files)).reduce((a, b) => a + b, 0) + (files[file]?.others ?? 0) / parts;
+  return { lanes: Math.max(1, Math.min(most, Math.ceil(seconds / LANE_SECONDS))), seconds };
+}
+
+// The lane of a file's test, from 1 to `lanes`: the tests are placed in the lanes as they are in the parts (partOf).
+export const laneOf = (name: string, lanes: number, file: string, selected: ReturnType<typeof selectedPart>, files: FileCosts = FILES): number =>
+  partOf(name, lanes, laneCosts(file, selected, files));
+const laneCostsOf = new Map<string, Costs>();
+function laneCosts(file: string, selected: ReturnType<typeof selectedPart>, files: FileCosts): Costs {
+  if (files !== FILES) return costsInPart(file, selected, files);
+  const key = `${file} ${JSON.stringify(selected)}`;
+  if (!laneCostsOf.has(key)) laneCostsOf.set(key, costsInPart(file, selected, files));
+  return laneCostsOf.get(key)!;
+}
+
 const selected = selectedPart(process.env.UGM_PART);
+const FILE = basename(process.argv[1] ?? '');
+
+// Whether this process runs a test, of the part's: one of the lane that UGM_LANE selects, and every one without it.
+function inLane(name: string): boolean {
+  const spec = process.env.UGM_LANE;
+  if (spec === undefined || spec === '') return true;
+  const m = /^(\d+)\/(\d+)$/.exec(spec);
+  if (!m || Number(m[1]) < 1 || Number(m[1]) > Number(m[2])) throw new Error(`UGM_LANE is "${spec}", not "l/m" with 1 <= l <= m`);
+  return laneOf(name, Number(m[2]), FILE, selected) === Number(m[1]);
+}
 
 // A test that measures speed runs while no other test runs, in this process or in any other process of this
 // checkout: each test holds a shared hold for as long as it runs, and a measuring test (measuredTest) takes the one
@@ -208,7 +255,7 @@ function holding(kind: () => Promise<() => void>, rest: unknown[]): unknown[] {
 }
 
 const declare = (kind: Kind, hold: () => Promise<() => void>) => ((name: string, ...rest: unknown[]) => {
-  if (inPart(name, kind, selected)) return (node.test as unknown as (...a: unknown[]) => unknown)(name, ...holding(hold, rest));
+  if (inPart(name, kind, selected) && inLane(name)) return (node.test as unknown as (...a: unknown[]) => unknown)(name, ...holding(hold, rest));
 }) as typeof node.test;
 
 // A test of a numbered part, which is in the quick check unless test/costs.json names it (above), and in the gate
