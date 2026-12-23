@@ -51,7 +51,6 @@ import { Asm, byte, mem, word } from './asm86.ts';
 import { cmos, ROMBIOS, ROMBIOS_SHA256, startPc, ticksPerSecond } from './dos-pc-rombios.ts';
 import { machineDescription } from './tiers.ts';
 
-export const ROOT = 'dos_pc_486_svga';
 const RUN_SECONDS = 10;
 const DONE = 0x4B4F;
 
@@ -130,14 +129,15 @@ const dacColour = (i: number): number => {
   return (e(i & 0x3F) << 16) | (e(i >> 2) << 8) | e((i & 3) * 21);
 };
 
-export const vbeCheck: Check = {
-  id: 'dos-pc-vbe',
+// The check on the PC `root`, dos_pc_486_svga or that PC with CLOCKS (machines/dos-pc).
+const vbeCheckOn = (id: string, root: string): Check => ({
+  id,
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
     const rom = await env.fetch(ROMBIOS);
     if (sha256(rom) !== ROMBIOS_SHA256) throw new Error('rombios: the file fetched is not the one this check was written for');
     const { sources } = await machineDescription(env, 'dos-pc');
-    const s = startPc(sources, ROOT, rom, cmos());
+    const s = startPc(sources, root, rom, cmos());
     s.load('drive_a', vbeDisk());
     const m = s.machine;
     const ram = m.memSlot('board.ram');
@@ -215,4 +215,6 @@ export const vbeCheck: Check = {
       ],
     };
   },
-};
+});
+export const vbeCheck = vbeCheckOn('dos-pc-vbe', 'dos_pc_486_svga');
+export const vbeInstructions = vbeCheckOn('dos-pc-vbe-instructions', 'dos_pc_486_svga(CLOCKS = 12)');

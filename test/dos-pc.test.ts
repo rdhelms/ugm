@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from '../src/sha256.ts';
 import { blankHardDisk, BOOT_ACTIVE, readFile, volumeStart } from '../web/fat.ts';
-import { makeStorages, parseSetups, zipFolder } from '../web/setup.ts';
+import { makeStorages, parseSetups, rootWith, zipFolder } from '../web/setup.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { cacheStartRom, ROMBIOS_SHA256 } from '../checks/dos-pc-rombios.ts';
 import { hardDiskFirst } from '../checks/dos-pc-media.ts';
@@ -488,7 +488,7 @@ test('the PC\'s setups make, from a folder, a drive C that FreeDOS starts from, 
   const game = new Uint8Array(3000).fill(0x90);
   const folder = [{ path: 'GAME.EXE', bytes: game }, { path: 'DATA/LEVEL1.DAT', bytes: Uint8Array.of(1, 2, 3) }, { path: 'Read me first.txt', bytes: Uint8Array.of(0) }];
   for (const setup of setups.setups) {
-    const s = new Session(machineDesign(setup.roots[0], 'dos-pc'), compiled);
+    const s = new Session(machineDesign(rootWith(setup, setup.roots[0]), 'dos-pc'), compiled);
     const sizes = Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes]));
     const made = await makeStorages(setups, setup, () => null, served, folder, 'GAME', sizes);
     assert.deepEqual(Object.keys(made).sort(), ['bios', 'cmos', 'drive_c', 'option_rom', 'video_bios']);

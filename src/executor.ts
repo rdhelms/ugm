@@ -36,6 +36,9 @@ export interface Executor {
   // Sets from.length elements (as many of them as the memory has) of a memory whose elements are at most 32 bits
   // wide, from element `at` on, from `from`; each value must fit in the memory's width.
   writeMemory(slot: number, from: Uint32Array, at?: number): void;
+  // The elements of a memory where the executor holds them, to be read and not written, and only until it runs again;
+  // null when it does not hold them as such an array. An executor that has none leaves it out.
+  heldMemory?(slot: number): Uint8Array | Uint16Array | Uint32Array | null;
   signalValue(slot: number): bigint;
   // The value of a signal of at most 32 bits, as a number.
   signalNumber(slot: number): number;

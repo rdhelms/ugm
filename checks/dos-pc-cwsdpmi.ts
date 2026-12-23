@@ -27,6 +27,7 @@ import { sha256 } from '../src/sha256.ts';
 import { Asm, mem } from './asm86.ts';
 import { unzip } from './formats.ts';
 import { bootFromHardDisk, freedosBootDisk, hardDisk } from './dos-pc-freedos.ts';
+import { BY_INSTRUCTIONS, checkOn } from './dos-pc-rombios.ts';
 
 export const CWSDPMI_ZIP = 'https://www.delorie.com/pub/djgpp/current/v2misc/csdpmi7b.zip';
 export const CWSDPMI_ZIP_SHA256 = 'deacda0488e1cdd7c4a9f32fab45662b34c0ed6b2d7d4d13bc07041b62004a8c';
@@ -85,9 +86,9 @@ export function client(): Uint8Array {
   return t.build();
 }
 
-// The check on the PC `root` (dos_pc, or dos_pc_486 with the 80486DX, whose check's id ends in -486).
+// The check on the PC `root`, one of those of checkOn (checks/dos-pc-rombios.ts), which ends the check's id.
 export const dosPcCwsdpmiCheck = (root: string): Check => ({
-  id: root === 'dos_pc' ? 'dos-pc-cwsdpmi' : 'dos-pc-cwsdpmi-486',
+  id: checkOn('dos-pc-cwsdpmi', root),
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
     const exe = await cwsdpmi(env);
@@ -114,3 +115,4 @@ export const dosPcCwsdpmiCheck = (root: string): Check => ({
 });
 export const dosPcCwsdpmi = dosPcCwsdpmiCheck('dos_pc');
 export const dosPcCwsdpmi486 = dosPcCwsdpmiCheck('dos_pc_486');
+export const dosPcCwsdpmiInstructions = dosPcCwsdpmiCheck(BY_INSTRUCTIONS);

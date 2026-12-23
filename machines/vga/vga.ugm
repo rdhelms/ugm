@@ -292,16 +292,32 @@ component vga(CLOCK: u32 = 4772727, CL_GD5422: u1 = 0) {
     return seq[4][3];
   }
 
+  // The byte that a read at offset w of the window loads into latch i. Odd/even reads take the plane that the address's
+  // bit 0 selects into the latch that they give.
+  fn loaded(i: u2, w: u(AW)) -> u8 {
+    let c4: u1 = chain4() | (CL_GD5422 == 1 && packed() == 1);
+    if c4 == 0 && seq[4][2] == 0 && i == gc[4][1:0] {
+      return plane(cat(gc[4][1], w[0]), CL_GD5422 == 1 ? at_planes(zext(w, 20))[AW - 1:0] : zext(cat(w[15:1], 1'b0), AW));
+    }
+    return plane(i, CL_GD5422 == 1 ? at_planes(zext(w, 20))[AW - 1:0]
+      : (c4 == 1 ? zext(cat(w[15:2], w[15:14]), AW) : (seq[4][2] == 0 ? zext(cat(w[15:1], 1'b0), AW) : w)));
+  }
+
+  // Latch i as a read at offset w of the window gives it: from the read's first tick, what the read loads.
+  fn read_latch(i: u2, w: u(AW)) -> u8 {
+    return memr == 1 && memr_last == 0 ? loaded(i, w) : latch[i];
+  }
+
   fn read_value(off: u(AW)) -> u8 {
     if gc[5][3] == 0 {
-      return chain4() == 1 || (CL_GD5422 == 1 && packed() == 1) ? latch[off[1:0]] : latch[gc[4][1:0]];
+      return read_latch(chain4() == 1 || (CL_GD5422 == 1 && packed() == 1) ? off[1:0] : gc[4][1:0], off);
     }
     // Colour compare: a pixel's bit is 1 where every plane counted (colour don't care) matches.
     var v: u8 = 0xFF;
     for p: u3 in 0..4 {
       if (gc[7] >> p)[0] == 1 {
         let want: u8 = (gc[2] >> p)[0] == 1 ? 8'hFF : 8'h00;
-        v = v & ~(latch[p[1:0]] ^ want);
+        v = v & ~(read_latch(p[1:0], off) ^ want);
       }
     }
     return v;
@@ -734,15 +750,8 @@ component vga(CLOCK: u32 = 4772727, CL_GD5422: u1 = 0) {
       write_mem(w[AW - 1:0], data);
     }
     if memr == 1 && memr_last == 0 && w[AW] == 1 {
-      let c4: u1 = chain4() | (CL_GD5422 == 1 && packed() == 1);
-      let off: u(AW) = CL_GD5422 == 1 ? at_planes(zext(w[AW - 1:0], 20))[AW - 1:0]
-        : (c4 == 1 ? zext(cat(w[15:2], w[15:14]), AW) : (seq[4][2] == 0 ? zext(cat(w[15:1], 1'b0), AW) : w[AW - 1:0]));
       for i: u3 in 0..4 {
-        latch[i[1:0]] = plane(i[1:0], off);
-      }
-      // Odd/even reads take the plane that the address's bit 0 selects.
-      if c4 == 0 && seq[4][2] == 0 {
-        latch[gc[4][1:0]] = plane(cat(gc[4][1], w[0]), off);
+        latch[i[1:0]] = loaded(i[1:0], w[AW - 1:0]);
       }
     }
     iow_last = iow;

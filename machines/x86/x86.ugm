@@ -16,6 +16,7 @@
 //               whose queue of 6 bytes QUEUE_BITS cannot give) is not described.
 //   TICK        what one tick is: 0, one clock (everything below but "One tick is one instruction"); 1, one
 //               instruction, generation 4 only ("One tick is one instruction", at the end).
+//   CLOCKS      with TICK 1: 0, a tick runs one instruction; n from 1, a tick runs the instructions that n clocks hold.
 //   RAM_BITS, ROM_BITS  with TICK 1, the memories that the container gives: `ram` of 2^RAM_BITS bytes and `rom` of
 //               2^ROM_BITS bytes.
 //
@@ -136,7 +137,7 @@
 // are held and change nothing), the test registers TR3 to TR5 (and so the cache's test interface), CPUID (which the
 // first 80486s lack), and the penalty of its Appendix E for a base register written by the instruction before.
 
-component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: u2 = 0, TICK: u1 = 0, RAM_BITS: u5 = 1, ROM_BITS: u5 = 1) {
+component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: u2 = 0, TICK: u1 = 0, CLOCKS: u8 = 0, RAM_BITS: u5 = 1, ROM_BITS: u5 = 1) {
   in din: u(8 << BUS); // what memory, a port or the interrupting device drives on the data bus, taken as a cycle ends
   in ready: u1;        // READY: a cycle's last T-state ends only in a clock in which this is 1
   in bs16: u1;         // BS16: the device answering the cycle takes 2 bytes of the bus at a time (sampled with READY)
@@ -524,9 +525,12 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   reg fpend: u7;           // a store's C1 (bit 6) and exceptions, raised after its last word
 
   // TICK 1 ("One tick is one instruction"): the memories that the container gives, and the map of its physical pages.
-  mem ram: u8[TICK * ((1 << RAM_BITS) - 1) + 1];
-  mem rom: u8[TICK * ((1 << ROM_BITS) - 1) + 1];
+  mem ram: u8[1 << RAM_BITS];
+  mem rom: u8[1 << ROM_BITS];
   mem pages: u16[TICK * ((1 << (ADDR - 12)) - 1) + 1];
+  reg q_old: u1;           // memory may hold other bytes than the queue
+  mem q_line: u28[2];      // the lines (of 16 bytes, by physical address) of memory that the queue was last filled from
+  reg credit: u25;         // with CLOCKS, the clocks (two's complement) that the processor may yet run in this tick
 
   comb {
     addr = baddr;
@@ -1867,7 +1871,18 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     return seg_ov[SEGB] == 1 ? zext(seg_ov[SEGB - 1:0], 3) : zext(DS, 3);
   }
 
-  // The end of an instruction. The next one's operand and address sizes start as CS's default.
+  // The next byte decoded is an instruction's first; its operand and address sizes start as CS's default.
+  proc afresh() {
+    seg_ov = 0;
+    rep = 0;
+    ext = 0;
+    o32 = code32();
+    a32 = code32();
+    lock = 0;
+    len = 0;
+  }
+
+  // The end of an instruction.
   proc finish() {
     if GEN >= 3 {
       eu_wait = ebud > eclk + 1 ? ebud - eclk - 1 : 0;
@@ -1880,13 +1895,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     trap = es == EXEC && tf_start == 1;
     inhibit = es == EXEC && ext == 0 && (op == 0xFB || op == 0x17 || (op == 0x8E && sreg_field() == SS));
     es = OPCODE;
-    seg_ov = 0;
-    rep = 0;
-    ext = 0;
-    o32 = code32();
-    a32 = code32();
-    lock = 0;
-    len = 0;
+    afresh();
     fin = 1;
     delivering = 0;
     io_ok = 0;
@@ -6539,6 +6548,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     if GEN >= 3 {
       ebud = ebud + n;
     }
+    if CLOCKS != 0 {
+      credit = credit - zext(n, 25);
+    }
   }
 
   proc exec() {
@@ -7069,6 +7081,10 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         es = HALTED;
         eclk = 0;
         ebud = 0;
+        // The next byte decoded begins an instruction, before which a pending interrupt is taken (HLT is the one that
+        // INTR waits for after STI).
+        inhibit = 0;
+        afresh();
       }
     } else if op == 0xF5 {
       set_flags(flags ^ 0x0001);
@@ -7327,17 +7343,25 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   // processor runs, as many as it can, up to STEPS of them: until the instruction ends (`done` is 1 in the next tick),
   // the processor halts, or a step needs an access that the container answers (below). Nothing of the bus interface
   // unit's timing, the cache or the write buffers is described: an access to memory that the container gives is made
-  // in the step that asks for it, and the queue is emptied as each instruction begins and filled as it is decoded
-  // (see refill), so that the bytes of an instruction are what memory holds as it begins. A walk of the page tables reads and writes its entries at once.
+  // in the step that asks for it, and the queue is filled as an instruction is decoded (see refill) and emptied as an
+  // instruction ends when one of the lines of memory that it was filled from may have been written since (by the
+  // processor, or by another master, `eads`), so that the bytes of an instruction are what memory holds as it begins. A
+  // walk of the page tables reads and writes its entries at once.
+  //
+  // With CLOCKS n a tick does not end with an instruction: it goes on to the next ones while the clocks that the
+  // instructions take (their clocks on the clock-level processor, with every access answered at once: see clocks and
+  // cost) come to less than n a tick. An instruction that takes more than is left runs, and the ticks after it make up
+  // for it. A tick in which the processor waits for the container's answer to an access counts for no clocks.
   //
   // Memory: physical page p (4 KiB) is what entry p of `pages` says: bits 15-14 its kind, 0 the container's (an
   // access to it is made through the pins, below), 1 RAM: page bits 13-0 of `ram` (written as well as read), 2 ROM:
   // page bits 13-0 of `rom` (a write to it changes nothing); the container fills `pages`.
   //
   // An access that the container answers (a port, an interrupt acknowledge, memory of kind 0, a code fetch from it)
-  // is one cycle on the pins, of the bytes of one piece (see bus), shown from the tick after the step asked for it
-  // (`rd` or `wr`, `io`, `inta`, `code_fetch`, `addr`, `be`, `data` as for TICK 0) and ended in the first tick in
-  // which `ready` is 1, which takes `din`; the instruction then goes on in that tick.
+  // is a cycle on the pins, of the bytes of one piece (see bus), or, when the container says that it takes fewer bytes
+  // at a time (`bs16`, `bs8`), one for each group of lanes that the piece has bytes in, shown from the tick after the
+  // step asked for it (`rd` or `wr`, `io`, `inta`, `code_fetch`, `addr`, `be`, `data` as for TICK 0) and ended in the
+  // first tick in which `ready` is 1, which takes `din`; the instruction then goes on in that tick.
   const STEPS: u7 = 64;
 
   fn page_kind(pa: u32) -> u2 {
@@ -7370,6 +7394,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         let at: u26 = cat(e[13:0], a[11:0]);
         ram[at[RAM_BITS - 1:0]] = (v >> (zext(k, 6) * 8))[7:0];
       }
+    }
+    if pa[31:4] == q_line[0] || pa[31:4] == q_line[1] {
+      q_old = 1;
     }
   }
 
@@ -7410,10 +7437,12 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
           let pa: u32 = masked(paging() == 1 ? tlb_phys(la) : la);
           let e: u16 = pages[pa[ADDR - 1:12]];
           if e[15:14] == 0 {
-            set_cycle(pa & 0xFFFFFFFC, 0, 4);
+            set_cycle(pa, lane_of(pa), 4 - zext(pa[1:0], 3));
             bk = CODE;
             bt = 2;
           } else {
+            q_line[1] = q_line[0];
+            q_line[0] = pa[31:4];
             let n: u5 = 16 - zext(pa[3:0], 5);
             let at: u26 = cat(e[13:0], pa[11:0]);
             for k: u5 in 0..16 {
@@ -7481,28 +7510,56 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       return;
     }
     bt = 0;
-    let bytes: u32 = zext(din >> (zext(blane, 6) * 8), 32) & bytes_mask(bn);
+    // The bytes that the cycle moves: those of the device's group of lanes that holds the first enabled lane.
+    let group: u3 = bs8 == 1 ? 1 : (bs16 == 1 ? 2 : 4);
+    let room: u3 = group - (blane & (group - 1));
+    let moved: u3 = bn < room ? bn : room;
+    let bytes: u32 = zext(din >> (zext(blane, 6) * 8), 32) & bytes_mask(moved);
     if bk == CODE {
       for k: u3 in 0..4 {
-        if k >= zext(pf[1:0], 3) {
-          q[qh + qn[QUEUE_BITS - 1:0]] = (zext(din, 32) >> (zext(k, 6) * 8))[7:0];
+        if k < moved {
+          q[qh + qn[QUEUE_BITS - 1:0]] = (bytes >> (zext(k, 6) * 8))[7:0];
           qn = qn + 1;
-          pf = pf + 1;
         }
       }
+      pf = pf + zext(moved, W);
       return;
     }
     if bk == MEMR || bk == IOR || bk == INTA {
       rbuf = rbuf | (bytes << (zext(rq_i, 6) * 8))[W - 1:0];
     }
-    eu_moved(bn);
+    eu_moved(moved);
+  }
+
+  // As an instruction ends, the queue emptied when memory may hold other bytes than it.
+  proc renew() {
+    if q_old == 1 {
+      q_old = 0;
+      flush();
+    }
   }
 
   proc instruction() {
+    if eads == 1 {
+      q_old = 1;
+    }
+    if fin == 1 {
+      renew();
+    }
     fin = 0;
     if bt != 0 {
       pins_end();
       if bt != 0 {
+        return;
+      }
+      // The next interrupt acknowledge cycle begins a tick later, so that the interrupt controller sees each begin.
+      if bk == INTA {
+        return;
+      }
+    }
+    if CLOCKS != 0 {
+      credit = (credit[24] == 1 ? credit : 0) + zext(CLOCKS, 25);
+      if credit[24] == 1 || credit == 0 {
         return;
       }
     }
@@ -7512,13 +7569,24 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     nmi_last = nmi;
     if es == HALTED && shutdown == 0 && (nmi_pending == 1 || (intr == 1 && flags[9] == 1)) {
       es = OPCODE;
-    }
-    if es == OPCODE && len == 0 && seg_ov == 0 && rep == 0 && ext == 0 && rq == 0 {
-      flush();
+      renew();
     }
     for k: u7 in 0..STEPS {
-      if fin == 1 || bt != 0 || es == HALTED {
+      if bt != 0 || es == HALTED {
         return;
+      }
+      if CLOCKS == 0 {
+        if fin == 1 {
+          return;
+        }
+      } else {
+        if credit[24] == 1 || credit == 0 {
+          return;
+        }
+        if fin == 1 {
+          fin = 0;
+          renew();
+        }
       }
       if es == WAITBUS {
         answer();
@@ -7527,6 +7595,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
           let c: u24 = clocks();
           bud0 = c;
           ebud = c;
+          if CLOCKS != 0 {
+            credit = credit - zext(c, 25);
+          }
         }
         exec();
         if es != OPCODE && es != HALTED {

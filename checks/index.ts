@@ -62,15 +62,16 @@ import { pacmanMame } from './pacman-mame.ts';
 import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
-import { dosPcRombiosPost, dosPcRombiosPost486, i8042Rombios } from './dos-pc-rombios.ts';
-import { dosPcFreedos, dosPcFreedos486 } from './dos-pc-freedos.ts';
-import { dosPcSetupMemory } from './dos-pc-setup.ts';
-import { dosPcCwsdpmi, dosPcCwsdpmi486 } from './dos-pc-cwsdpmi.ts';
-import { dosPcDjgpp, dosPcDjgpp486 } from './dos-pc-djgpp.ts';
+import { dosPcRombiosPost, dosPcRombiosPost486, dosPcRombiosPostInstructions, i8042Rombios } from './dos-pc-rombios.ts';
+import { dosPcFreedos, dosPcFreedos486, dosPcFreedosInstructions } from './dos-pc-freedos.ts';
+import { dosPcLink } from './dos-pc-link.ts';
+import { dosPcSetupMemory, dosPcSetupMemoryInstructions } from './dos-pc-setup.ts';
+import { dosPcCwsdpmi, dosPcCwsdpmi486, dosPcCwsdpmiInstructions } from './dos-pc-cwsdpmi.ts';
+import { dosPcDjgpp, dosPcDjgpp486, dosPcDjgppInstructions } from './dos-pc-djgpp.ts';
 import { i486Host } from './i486-host.ts';
 import { i486Link } from './i486-link.ts';
 import { DOS_PROGRAM_CHECKS } from './dos-pc-programs.ts';
-import { vbeCheck } from './dos-pc-vbe.ts';
+import { vbeCheck, vbeInstructions } from './dos-pc-vbe.ts';
 import { upd765Mame } from './upd765-mame.ts';
 import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
@@ -167,11 +168,18 @@ export const CHECKS: Check[] = [
   dosPcFreedos486,
   dosPcCwsdpmi486,
   dosPcDjgpp486,
+  dosPcRombiosPostInstructions,
+  dosPcFreedosInstructions,
+  dosPcCwsdpmiInstructions,
+  dosPcDjgppInstructions,
   dosPcSetupMemory,
+  dosPcSetupMemoryInstructions,
+  dosPcLink,
   i486Host,
   i486Link,
   ...DOS_PROGRAM_CHECKS,
   vbeCheck,
+  vbeInstructions,
   i8042Rombios,
   ns16450Uart16750,
   i8255Htl8255,

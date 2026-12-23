@@ -21,7 +21,7 @@ import { arrived, departed, newId, received, refusal, type Peer } from '../rooms
 import { ROOMS } from '../web/together.ts';
 import { replayRecording } from '../web/replay.ts';
 import { compiled } from '../src/compile.ts';
-import { makeStorages, zipFolder, type FolderFile } from '../web/setup.ts';
+import { makeStorages, rootWith, zipFolder, type FolderFile } from '../web/setup.ts';
 import { unzip as unzipEntries, zip } from '../web/zip.ts';
 import { defaultBindings } from '../web/controls.ts';
 import { allFiles, readFile } from '../web/fat.ts';
@@ -1931,7 +1931,7 @@ async function setUp(context: BrowserContext, folder: string, files: FolderFile[
 async function nodeSession(files: FolderFile[], command: string, name = 'A DOS game'): Promise<Session> {
   const setups = ibmpcSetups();
   const setup = setups.setups.find((x) => x.name === name)!;
-  const s = new Session(machineDesign(setup.roots[0], 'ibmpc'), compiled);
+  const s = new Session(machineDesign(rootWith(setup, setup.roots[0]), 'ibmpc'), compiled);
   const made = await makeStorages(setups, setup, () => null, async (id) => servedMedium(setups, id), files, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
   for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
   return s;
@@ -2033,7 +2033,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     const ticks = 2_000_000;
     await step(page, ticks);
     const { hash } = await stateAt(page, ticks);
-    const s = new Session(machineDesign(setup.roots[0], 'dos-pc'), compiled);
+    const s = new Session(machineDesign(rootWith(setup, setup.roots[0]), 'dos-pc'), compiled);
     const { folder, files: unzipped } = zipFolder('tone.zip', (await unzipEntries(archive)).files);
     assert.equal(folder, 'TONE');
     const made = await makeStorages(setups, setup, () => null, async (id) => servedMedium(setups, id), unzipped, 'TONE', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));

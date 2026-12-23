@@ -927,6 +927,161 @@
         "total": 7,
         "passing": 7
       }
+    },
+    {
+      "id": "rombios-post-boots-486-instructions",
+      "subject": "dos_pc_486(CLOCKS = 12)",
+      "statement": "On the compiled tier, the PC with an 80486DX whose processor runs whole instructions (dos_pc_486 with CLOCKS 12: machines/dos-pc), runs the power-on self-test of the Bochs project's legacy ROM BIOS (BIOS-bochs-legacy of Bochs 2.8, pinned by SHA-256) to its end, within 5 seconds of the machine's time, with each of the 13 outcomes that the claim rombios-post-boots-486 states: the BIOS's tests and its identification of the hard disk, the boot sector's calls of INT 15h, the A20 gate through both its ports, the processor reset in three ways, and the cache started. These outcomes are those of the claim rombios-post-boots-486, made on the same PC with its processor running whole instructions in place of clocks; the link dos_pc_instructions states what the two PCs have in common.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The Bochs project's legacy ROM BIOS (rombios, BIOS-bochs-legacy) at Bochs's release 2.8, its power-on self-test",
+        "url": "https://github.com/bochs-emu/Bochs/blob/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/rombios.c",
+        "revision": "9177c93e4e69a5c9408a1393766f882ed1313ab3",
+        "licence": "LGPL-2.0-or-later",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/bochs-emu/Bochs/blob/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/rombios.c"
+        }
+      },
+      "check": "dos-pc-rombios-post-486-instructions",
+      "expect": {
+        "unit": "outcome",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "freedos-boots-from-hard-disk-486-instructions",
+      "subject": "dos_pc_486(CLOCKS = 12)",
+      "statement": "On the compiled tier, the PC with an 80486DX whose processor runs whole instructions (dos_pc_486 with CLOCKS 12: machines/dos-pc), boots FreeDOS 1.4 from the IDE card's hard disk, which checks/dos-pc-freedos.ts makes: within 20 seconds of the machine's time the screen shows the BIOS booting from the hard disk, FreeDOS's kernel's banner, the kernel's line for drive C, the line that AUTOEXEC.BAT echoes, and COMMAND.COM's prompt. These outcomes are those of the claim freedos-boots-from-hard-disk-486, made on the same PC with its processor running whole instructions in place of clocks; the link dos_pc_instructions states what the two PCs have in common.",
+      "evidence": "corpus",
+      "source": {
+        "name": "FreeDOS 1.4 (its kernel and FreeCOM, from the floppy edition's boot disk), started by the Bochs project's legacy ROM BIOS at Bochs's release 2.8",
+        "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-FloppyEdition.zip",
+        "revision": "FreeDOS 1.4 Floppy Edition (FD14-FloppyEdition.zip, SHA-256 45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a)",
+        "licence": "GPL-2.0",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://www.freedos.org"
+        }
+      },
+      "check": "dos-pc-freedos-486-instructions",
+      "expect": {
+        "unit": "outcome",
+        "total": 5,
+        "passing": 5
+      }
+    },
+    {
+      "id": "cwsdpmi-serves-a-dpmi-client-486-instructions",
+      "subject": "dos_pc_486(CLOCKS = 12)",
+      "statement": "On the compiled tier, on the PC with an 80486DX whose processor runs whole instructions (dos_pc_486 with CLOCKS 12: machines/dos-pc), on FreeDOS 1.4 booted from the hard disk, CWSDPMI r7 stays resident, and a DPMI client of checks/dos-pc-cwsdpmi.ts's own switches to protected mode through it as a 32-bit client, is given DPMI version 0.90, allocates 1 MiB of memory and reads back two words written through a selector for it, and ends back in DOS, within 20 seconds of the machine's time. These outcomes are those of the claim cwsdpmi-serves-a-dpmi-client-486, made on the same PC with its processor running whole instructions in place of clocks; the link dos_pc_instructions states what the two PCs have in common.",
+      "evidence": "corpus",
+      "source": {
+        "name": "CWSDPMI r7 (csdpmi7b.zip), Charles W. Sandmann's DPMI host, on FreeDOS 1.4",
+        "url": "https://www.delorie.com/pub/djgpp/current/v2misc/csdpmi7b.zip",
+        "revision": "csdpmi7b.zip, SHA-256 deacda0488e1cdd7c4a9f32fab45662b34c0ed6b2d7d4d13bc07041b62004a8c; its source: csdpmi7s.zip",
+        "licence": "GPL-2.0 (the binary redistributable unmodified)",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://www.delorie.com/pub/djgpp/current/v2misc/csdpmi7s.zip"
+        }
+      },
+      "check": "dos-pc-cwsdpmi-486-instructions",
+      "expect": {
+        "unit": "outcome",
+        "total": 5,
+        "passing": 5
+      }
+    },
+    {
+      "id": "djgpp-program-runs-486-instructions",
+      "subject": "dos_pc_486(CLOCKS = 12)",
+      "statement": "On the compiled tier, on the PC with an 80486DX whose processor runs whole instructions (dos_pc_486 with CLOCKS 12: machines/dos-pc), on FreeDOS 1.4 booted from the hard disk, a program built with DJGPP (djecho.exe of DJGPP 2.05's development kit, pinned by SHA-256) starts CWSDPMI r7 from its stub, writes the words it is given through DJGPP's C library, and ends back in DOS, whose COMMAND.COM goes on to its next line and its prompt, within 20 seconds of the machine's time. These outcomes are those of the claim djgpp-program-runs-486, made on the same PC with its processor running whole instructions in place of clocks; the link dos_pc_instructions states what the two PCs have in common.",
+      "evidence": "corpus",
+      "source": {
+        "name": "DJGPP 2.05's djecho.exe (djdev205.zip), with CWSDPMI r7, on FreeDOS 1.4",
+        "url": "https://www.delorie.com/pub/djgpp/current/v2/djdev205.zip",
+        "revision": "djdev205.zip, SHA-256 4557dfb6c161d326680ae5fa71f0098ac49425a1b11b90a020b83162eb705dda; bin/djecho.exe, SHA-256 21de074f9e0f47d0277a6f3b16735996e8e032cf8d939349091386313a4a9bcb; its source: djlsr205.zip",
+        "licence": "GPL-2.0 with the exceptions of DJGPP's copying.dj (its runtime under the LGPL)",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://www.delorie.com/pub/djgpp/current/v2/djlsr205.zip"
+        }
+      },
+      "check": "dos-pc-djgpp-486-instructions",
+      "expect": {
+        "unit": "outcome",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "vbe-1-2-on-the-cl-gd5422-instructions",
+      "subject": "dos_pc_486_svga(CLOCKS = 12)",
+      "statement": "On the compiled tier, the PC with an 80486DX and the Cirrus Logic CL-GD5422 whose processor runs whole instructions (dos_pc_486_svga with CLOCKS 12: machines/dos-pc) boots the disk of checks/dos-pc-vbe.ts, whose program calls the VESA BIOS Extension, with each of the 11 outcomes that the claim vbe-1-2-on-the-cl-gd5422 states, every one of the picture's 307,200 pixels among them. These outcomes are those of the claim vbe-1-2-on-the-cl-gd5422, made on the same PC with its processor running whole instructions in place of clocks; the link dos_pc_instructions states what the two PCs have in common.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The VESA Super VGA Standard VS911022 (the VESA BIOS Extension 1.2), as checks/dos-pc-vbe.ts states its rules",
+        "url": "checks/dos-pc-vbe.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the VESA Super VGA Standard VS911022 (VBE 1.2), as Appendix E1 of Cirrus Logic's CL-GD542X Technical Reference Manual (May 1995) reproduces it (the Internet Archive's scan, CL_GD542X_Technical_Reference_Manual_199505.pdf, SHA-256 5519ed82781e201c020b42595841b66f1ddeb83218da42f43b6527a315792e54)",
+          "url": "https://archive.org/details/bitsavers_cirrusLogichnicalReferenceManual199505_2518370"
+        }
+      },
+      "check": "dos-pc-vbe-instructions",
+      "expect": {
+        "unit": "outcome",
+        "total": 11,
+        "passing": 11
+      }
+    },
+    {
+      "id": "setup-a-dos-game-memory-instructions",
+      "subject": "dos_pc_486_sb16(CLOCKS = 12)",
+      "statement": "On the compiled tier, the PC with an 80486DX and a Sound Blaster 16 whose processor runs whole instructions (dos_pc_486_sb16 with CLOCKS 12: machines/dos-pc), set up as the Play page sets up \"A DOS game\" with its first choice of processor, boots FreeDOS 1.4 from drive C and loads JemmEx 5.85, and the reporting programs of the Jemm package give, within 20 seconds of the machine's time, the 7 outcomes that the claim setup-a-dos-game-memory states: XMS 3.0 with the high memory area allocated, EMS 4.0 with a page frame, VCPI 1.0 with a switch to protected mode through its host and back, and the command's end. These outcomes are those of the claim setup-a-dos-game-memory, made on the same PC with its processor running whole instructions in place of clocks; the link dos_pc_instructions states what the two PCs have in common.",
+      "evidence": "corpus",
+      "source": {
+        "name": "FreeDOS 1.4 (its kernel, its FAT16 boot sector, FreeCOM, and JemmEx 5.85 with the Jemm package's reporting programs, from the Lite USB image), started by the Bochs project's legacy ROM BIOS at Bochs's release 2.8",
+        "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-LiteUSB.zip",
+        "revision": "FreeDOS 1.4 Lite USB (FD14-LiteUSB.zip, SHA-256 857dcd2ebf9d3d094320154db5fb5b830acba6fb98f981a95a0ca7ab3350338b)",
+        "licence": "GPL-2.0 (FreeDOS's kernel and FreeCOM); Artistic-1.0 and public domain (Jemm)",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://www.freedos.org"
+        }
+      },
+      "check": "dos-pc-setup-memory-instructions",
+      "expect": {
+        "unit": "outcome",
+        "total": 7,
+        "passing": 7
+      }
+    },
+    {
+      "id": "instructions-abstract-clocks",
+      "subject": "dos_pc_486_sb16(CLOCKS = 12)",
+      "statement": "The PC with an 80486DX and a Sound Blaster 16 whose processor runs whole instructions (dos_pc_486_sb16 with CLOCKS 12: machines/dos-pc) is an abstraction of the clock-level PC (dos_pc_486_sb16) by the link dos_pc_instructions: on 16 generated programs in real mode, each of 250 steps that checks/dos-pc-link.ts lists, ended each by a write to port 80h, these agree at every such write: the processor's general, segment and control registers, EIP and flags; the RAM (where the clock-level processor's write buffers are empty); the VGA's memory and the registers that programs write of the VGA, the interrupt and DMA controllers, the timer, port B, port 92h, the keyboard controller, the IDE drive (with its disk's contents) and the Sound Blaster 16. The steps write and read back those registers, move bytes, words and doublewords to and from video memory in the VGA's modes of addressing, at the borders of the board's memory, and through a closed A20 gate, take the timer's, the drive's and the sound card's interrupts out of HLT, move the drive's sectors, and play and record samples by DMA. Both on the compiled tier. Not judged: the instants at which things happen, and what a program reads of them (a counter's count, the beam's place), which differ; the picture and the sounds; the floppy disk controller and the keyboard; and protected mode, which the claims rombios-post-boots-486-instructions to setup-a-dos-game-memory-instructions run programs in.",
+      "evidence": "link",
+      "source": {
+        "name": "the clock-level description dos_pc_486_sb16, through the link dos_pc_instructions",
+        "url": "machines/dos-pc/link.ugm",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "description-beneath",
+          "url": "machines/dos-pc/link.ugm"
+        }
+      },
+      "check": "dos-pc-link-instructions",
+      "expect": {
+        "unit": "program",
+        "total": 16,
+        "passing": 16
+      }
     }
   ]
 }

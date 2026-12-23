@@ -853,6 +853,11 @@ export class CompiledMachine implements Executor {
     into.set(c.subarray(at, Math.min(c.length, at + into.length)));
   }
 
+  heldMemory(slot: number): Uint8Array | Uint16Array | Uint32Array | null {
+    const c = this.M[slot];
+    return Array.isArray(c) ? null : c;
+  }
+
   writeMemory(slot: number, from: Uint32Array, at = 0): void {
     const c = this.M[slot];
     if (Array.isArray(c)) throw new Error(`memory ${this.design.mems[slot].path} is wider than 32 bits`);
