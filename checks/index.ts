@@ -39,6 +39,8 @@ import { ym2612YmfmWasm } from './ym2612-ymfm.ts';
 import { sdspSnesSpcWasm } from './sdsp-snes-spc.ts';
 import { snesSoundSnesSpcWasm } from './snes-sound-snes-spc.ts';
 import { snesAresWasm } from './snes-ares.ts';
+import { gbaAresWasm } from './gba-ares.ts';
+import { gbaJsmolka } from './gba-jsmolka.ts';
 import { i8253Arduino } from './i8253-arduino.ts';
 import { ibmpcGlabiosPost } from './ibmpc-glabios.ts';
 import { ns16450Uart16750 } from './ns16450-uart16750.ts';
@@ -146,6 +148,8 @@ export const CHECKS: Check[] = [
   sdspSnesSpcWasm,
   snesSoundSnesSpcWasm,
   snesAresWasm,
+  gbaAresWasm,
+  gbaJsmolka,
   i8253Arduino,
   ibmpcGlabiosPost,
   dosPcRombiosPost,

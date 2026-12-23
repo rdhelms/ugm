@@ -1,0 +1,160 @@
+// The Game Boy Advance's sound unit: the Game Boy's four channels (machines/dmg/apu.ugm, ADVANCE = 1), the two FIFOs of
+// 8-bit samples that timers 0 and 1 clock and DMA channels 1 and 2 fill, and the mixer. One tick is one cycle of the
+// console's clock, of which the four channels run one dot in 4.
+//
+// Derived from ares's APU (ISC): the FIFOs and the mixer. `left` and `right` are signed samples, 65536 a second, of
+// which SOUNDBIAS bits 15..14 choose 32768 (0) or all (1); with 2 and 3 the console gives 131072 and 262144 of fewer
+// bits, of which these are one in 2 and one in 4.
+
+component gba_sound {
+  // The registers' bus (as gba_control's).
+  in address: u9;
+  in wdata: u32;
+  in lanes: u4;
+  in write: u1;
+  in bus: u32;
+  in read: u1;
+  out rdata: u32;
+
+  out strobe: u1;
+  out left: u16;
+  out right: u16;
+
+  reg sound_clocks: u2;   // timer 0 and timer 1 have overflowed
+  reg start_sound: u2;    // FIFO A and FIFO B ask their DMA channels for samples
+
+  wire psg_clock: u1;
+  inst psg: dmg_apu(COLOR = 1, ADVANCE = 1) clock psg_clock;
+
+  reg clocks: u18;
+  reg left_held: u16;
+  reg right_held: u16;
+
+  reg volume: u2;         // of the four channels: 0 a quarter, 1 a half, 2 all
+  mem loud: u1[2];        // of each FIFO: 0 a half, 1 all
+  mem to_right: u1[2];
+  mem to_left: u1[2];
+  mem timer: u1[2];
+  reg level: u10 = 0x200; // SOUNDBIAS
+  reg amplitude: u2;
+
+  mem fifo: u32[16];      // 8 words of each
+  mem first: u3[2];
+  mem last: u3[2];
+  mem playing: u32[2];    // the word whose bytes are played
+  mem played: u3[2];      // how many of them have been
+  mem sample: u8[2];
+
+  comb {
+    psg.addr = cat(7'd0, address[6:0], 2'd0);
+    psg.wdata = wdata;
+    psg.write = write == 0 || (address[8:0] != 32 && address >= 40) ? 0 : address == 32 ? cat(2'd0, lanes[1:0]) : lanes;
+    psg.step = clocks[1:0] == 3;
+    psg.counter = clocks[17:2];
+    psg_clock = psg.step == 1 || write == 1;
+    left = left_held;
+    right = right_held;
+    strobe = clocks[7:0] == 0;
+    rdata = read == 1 ? read_register() : 0;
+  }
+
+  fn read_register() -> u32 {
+    match address {
+      32 => {
+        return cat(1'd0, timer[1], to_left[1], to_right[1], 1'd0, timer[0], to_left[0], to_right[0], 4'd0, loud[1],
+          loud[0], volume, psg.rdata[15:0]);
+      }
+      34 => { return cat(16'd0, amplitude, 4'd0, level); }
+      35 | 40 | 41 => { return bus; }
+      _ => { return psg.rdata; }
+    }
+  }
+
+  proc clear_fifo(k: u1) {
+    for j: u4 in 0..8 { fifo[cat(k, j[2:0])] = 0; }
+    first[k] = 0;
+    last[k] = 0;
+    playing[k] = 0;
+    played[k] = 0;
+    sample[k] = 0;
+  }
+
+  proc write_fifo(k: u1) {
+    let at: u4 = cat(k, last[k]);
+    let old: u32 = fifo[at];
+    fifo[at] = cat(lanes[3] == 1 ? wdata[31:24] : old[31:24], lanes[2] == 1 ? wdata[23:16] : old[23:16],
+      lanes[1] == 1 ? wdata[15:8] : old[15:8], lanes[0] == 1 ? wdata[7:0] : old[7:0]);
+    if lanes[3] == 1 { last[k] = last[k] + 1; }
+  }
+
+  proc write_register() {
+    match address {
+      32 => {
+        if lanes[2] == 1 {
+          volume = wdata[17:16];
+          loud[0] = wdata[18];
+          loud[1] = wdata[19];
+        }
+        if lanes[3] == 1 {
+          to_right[0] = wdata[24];
+          to_left[0] = wdata[25];
+          timer[0] = wdata[26];
+          if wdata[27] == 1 { clear_fifo(0); }
+          to_right[1] = wdata[28];
+          to_left[1] = wdata[29];
+          timer[1] = wdata[30];
+          if wdata[31] == 1 { clear_fifo(1); }
+        }
+      }
+      34 => {
+        if lanes[0] == 1 { level[7:0] = wdata[7:0]; }
+        if lanes[1] == 1 {
+          level[9:8] = wdata[9:8];
+          amplitude = wdata[15:14];
+        }
+      }
+      40 | 41 => { if psg.powered == 1 { write_fifo(address[0]); } }
+      _ => { }
+    }
+  }
+
+  // A timer's overflow: FIFO k plays its next byte, and asks for more when it holds fewer than 4 words.
+  proc clock_fifo(k: u1) {
+    if played[k] < 4 {
+      sample[k] = (playing[k] >> cat(played[k][1:0], 3'd0))[7:0];
+      played[k] = played[k] + 1;
+    }
+    if last[k] != first[k] && played[k] >= 4 {
+      played[k] = 0;
+      playing[k] = fifo[cat(k, first[k])];
+      first[k] = first[k] + 1;
+    }
+    if last[k] - first[k] < 4 { start_sound = start_sound | (k == 1 ? 2 : 1); }
+  }
+
+  fn fifo_part(k: u1, on: u1) -> u16 {
+    return on == 0 ? 0 : loud[k] == 1 ? sext(sample[k], 16) << 1 : sext(sample[k], 16);
+  }
+
+  fn mix(channels: u16, a: u1, b: u1) -> u16 {
+    let sum: u16 = ((channels << 1) >> (3 - volume)) + zext(level, 16) - 512 + fifo_part(0, a) + fifo_part(1, b);
+    let held: u16 = sum[15] == 1 ? (sum < 0xFC00 ? 0xFC00 : sum) : (sum > 0x03FF ? 0x03FF : sum);
+    let bits: u16 = amplitude == 0 ? 0xFFFF : amplitude == 1 ? 0xFFFE : amplitude == 2 ? 0xFFFC : 0xFFF8;
+    return (held & bits) << 5;
+  }
+
+  tick {
+    if write == 1 { write_register(); }
+    if sound_clocks != 0 {
+      for k: u2 in 0..2 {
+        if (sound_clocks >> timer[k[0]])[0] == 1 { clock_fifo(k[0]); }
+      }
+      sound_clocks = 0;
+    }
+    clocks = clocks + 1;
+    if clocks[7:0] == 0 && (amplitude != 0 || clocks[8] == 0) {
+      left_held = mix(psg.left, to_left[0], to_left[1]);
+      right_held = mix(psg.right, to_right[0], to_right[1]);
+    }
+  }
+}

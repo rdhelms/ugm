@@ -1,0 +1,728 @@
+// The Game Boy Advance's bus control: which access uses the bus and for how many cycles, the cartridge's prefetch, the
+// four DMA channels, the four timers, the interrupt registers, the keypad's interrupt, and the serial port's registers.
+// One tick is one cycle of the console's clock.
+//
+// Derived from ares's CPU (ISC): its order of a cycle's events, the times of each access, the prefetch and the DMA.
+//
+// The bus. An access takes `left` more cycles; in its last one (`ended`, which the console says) the console makes it
+// (gba.ugm): it gives the data of a read and writes that of a write. The control then runs, after the processor has
+// run its cycle, and starts the next access: a DMA channel's when one is ready, otherwise the processor's next cycle,
+// which the processor's bus registers give. So this component holds the registers in which the processor, whose tick
+// comes first, has set its next cycle.
+//
+// The prefetch. While the processor leaves the cartridge's bus free, the control reads the halfwords after the last
+// instruction read from the ROM, up to 8 (from pf_addr to pf_load). A ROM does not change, so the halfwords themselves
+// are read when the processor takes them.
+//
+// Where this description departs from ares: a DMA channel asks for its interrupt at its last transfer (ares: at each);
+// the processor's internal cycles go on during a DMA, one each cycle.
+// The serial port's registers read as mGBA's test suite expects them (its SIO register tests).
+// Not described: another console on the link cable, and the multi-player, asynchronous and JOY bus modes' transfers (no
+// transfer ends); the memory control register's bits other than the wait of the work RAM; the stop mode stops
+// only the processor.
+
+component gba_control {
+  // What uses the bus.
+  const CPU: u4 = 0;         // an access of the processor
+  const INTERNAL: u4 = 1;    // an internal cycle of the processor
+  const PREFETCHED: u4 = 2;  // an instruction that the prefetch has read or is reading
+  const DMA_READ: u4 = 3;
+  const DMA_WRITE: u4 = 4;
+  const DMA_START: u4 = 5;   // the cycle before a DMA
+  const DMA_END: u4 = 6;     // the cycle after it
+  const HALTED: u4 = 7;
+
+  const WORD: u2 = 2;
+
+  // The registers' bus: a word's number (bit 8: the registers from 800), a write of the bytes that `lanes` chooses.
+  in address: u9;
+  in wdata: u32;
+  in lanes: u4;
+  in write: u1;
+  in bus: u32;        // the value that a read gives where no register is
+  in read: u1;
+  out rdata: u32;
+
+  in keys: u10;       // 1 held: A, B, Select, Start, right, left, up, down, R, L
+  in line_starts: u1;
+  in din: u32;        // the data of the read that ends in this cycle
+  in ended: u1;       // the access ends in this cycle
+  in held: u1;        // the picture unit uses the memory: the access waits
+
+  out cpu_step: u1;   // the processor's cycle ends in this cycle
+  out irq: u1;        // the processor's interrupt input
+  out ready: u1;      // the access has no cycle left but this one
+
+  // The access: `memory` 1 when it is one (0: another use of the bus), its address, its size, and what it writes.
+  out memory: u1;
+  out address_bus: u32;
+  out data_bus: u32;
+  out writes_memory: u1;
+  out width: u2;
+  out from_bios: u1;    // the last instruction was read from the BIOS
+  out rom_low: u24;     // the ROM's halfwords that it reads
+  out rom_high: u24;
+
+  // The processor's next bus cycle, as the processor has set it (machines/arm7tdmi).
+  reg cpu_address: u32;
+  reg cpu_data: u32;
+  reg cpu_writes: u1;
+  reg cpu_size: u2;
+  reg cpu_memory: u1;
+  reg cpu_sequential: u1;
+  reg cpu_code: u1;
+  reg cpu_locked: u1;
+
+  // The access on the bus.
+  reg user: u4 = HALTED;
+  reg left: u6 = 1;
+  reg at: u32;
+  reg data: u32;
+  reg writes: u1;
+  reg size: u2;
+  reg in_bios: u1;    // the last instruction read was in the BIOS
+
+  // The cartridge's ROM.
+  reg rom_first: u24;  // the halfwords of the access
+  reg rom_second: u24;
+  reg rom_page: u16;   // the address that the ROM counts up within a burst
+  reg rom_burst: u1;
+  reg dma_burst: u1;
+  reg pf_addr: u32;
+  reg pf_load: u32;
+  reg pf_wait: u5 = 1;
+  reg pf_stopped: u1 = 1;
+  reg pf_ahead: u1;
+  reg pf_runs: u1;     // the access leaves the cartridge's bus to the prefetch
+  reg internal_goes_on: u1; // the processor runs an internal cycle during a DMA
+
+  // WAITCNT, HALTCNT, POSTFLG and the memory control register.
+  reg wait_first: u8;  // for each of the ROM's three areas and the SRAM (bits 7..6)
+  reg wait_next: u3;
+  reg phi: u2;
+  reg prefetches: u1;
+  reg halted: u1;
+  reg stopped: u1;
+  reg booted: u1;
+  reg memory_low: u8 = 0x20;
+  reg memory_high: u8 = 0x0D;
+
+  // Interrupts: the registers as written, and as the cycle after sees them.
+  reg irq_flags: u16;
+  reg enabled: u16;
+  reg master: u1;
+  reg flags_seen: u16;
+  reg enabled_seen: u16;
+  reg master_seen: u1;
+  reg irq_pending: u1;
+  reg irq_input: u1;
+
+  // DMA.
+  reg start_vblank: u1;    // from the picture unit
+  reg start_hblank: u1;
+  reg start_capture: u1;
+  reg end_capture: u1;
+  reg start_sound: u2;     // from the sound unit: its FIFO A, its FIFO B
+  reg capturing: u1;
+  mem src: u32[4];
+  mem dst: u32[4];
+  mem count: u16[4];
+  mem dst_mode: u2[4];
+  mem src_mode: u2[4];
+  mem repeats: u1[4];
+  mem words: u1[4];
+  mem drq: u1[4];
+  mem timing: u2[4];
+  mem dma_irq: u1[4];
+  mem enable: u1[4];
+  mem now_src: u32[4];
+  mem now_dst: u32[4];
+  mem now_count: u16[4];
+  mem dma_data: u32[4];
+  mem asked: u1[4];
+  mem dma_wait: u2[4];
+  reg any_asked: u1;
+  reg dma_on: u1;
+  reg dma_channel: u2;
+  reg dma_writes: u1;
+
+  // Timers.
+  reg time: u10;
+  reg sound_clocks: u2;    // to the sound unit: timer 0 and timer 1 have overflowed
+  mem period: u16[4];
+  mem reload: u16[4];
+  mem prescale: u2[4];
+  mem cascade: u1[4];
+  mem timer_irq: u1[4];
+  mem timer_on: u1[4];
+  mem starting: u1[4];
+  mem new_reload: u16[4];
+  mem new_control: u8[4];
+  mem new_parts: u3[4];    // written: the reload's low byte, its high byte, the control
+  reg timers_run: u1;      // a timer is on or starting
+  reg timers_written: u1;
+
+  // The keypad's interrupt.
+  reg key_mask: u10;
+  reg key_enable: u1;
+  reg key_all: u1;
+  reg keys_before: u10;
+  reg key_irq: u1;
+  reg keys_met: u1;
+
+  // The serial port, with nothing at the other end: a transfer that its own clock shifts ends, and receives ones.
+  reg serial_data: u32;    // SIODATA32
+  reg serial_control: u16; // SIOCNT
+  reg serial_send: u16;    // SIODATA8
+  reg serial_lines: u9;    // RCNT bits 8..0
+  reg serial_mode: u2;     // RCNT bits 15..14
+  reg serial_joy: u1;      // JOYCNT bit 6
+  reg serial_status: u8;   // JOYSTAT
+  reg serial_left: u12;    // the cycles left of a transfer
+
+  comb {
+    rdata = read == 1 ? read_register(address) : 0;
+    ready = left == 1 && (user != PREFETCHED || pf_load - pf_addr >= (size == WORD ? 4 : 2));
+    cpu_step = (ended == 1 && user <= PREFETCHED) || internal_goes_on == 1;
+    irq = irq_input;
+    memory = user <= DMA_WRITE && user != INTERNAL;
+    address_bus = at;
+    data_bus = data;
+    writes_memory = writes;
+    width = size;
+    from_bios = in_bios;
+    rom_low = user == PREFETCHED ? at[24:1] : rom_first;
+    rom_high = user == PREFETCHED ? at[24:1] + 1 : rom_second;
+  }
+
+  // ----- registers -----
+
+  fn read_register(a: u9) -> u32 {
+    if a >= 44 && a < 56 {
+      match a {
+        46 => { return cat(dma_control(0), 16'd0); }
+        49 => { return cat(dma_control(1), 16'd0); }
+        52 => { return cat(dma_control(2), 16'd0); }
+        55 => { return cat(dma_control(3), 16'd0); }
+        _ => { return bus; }
+      }
+    }
+    if a >= 64 && a < 68 {
+      let k: u2 = a[1:0];
+      return cat(8'd0, timer_on[k], timer_irq[k], 3'd0, cascade[k], prescale[k], period[k]);
+    }
+    if a == 76 { return cat(key_all, key_enable, 4'd0, key_mask, 6'd0, ~keys); }
+    match a {
+      0x48 => { return serial_wide() == 1 ? serial_data : 0; }
+      0x49 => { return 0; }
+      0x4A => {
+        let asynchronous: u1 = serial_mode[1] == 0 && serial_control[13:12] == 3;
+        return cat(asynchronous == 1 ? 0 : serial_send, serial_control | (asynchronous == 1 ? 0x20 : 0));
+      }
+      0x4D => {
+        return cat(16'd0, serial_mode, 5'd0,
+          serial_lines & (serial_mode == 3 ? 0x1FC : serial_shifts() == 1 ? 0x1F5 : 0x1FF));
+      }
+      0x50 => { return cat(25'd0, serial_joy, 6'd0); }
+      0x54 | 0x55 => { return 0; }
+      0x56 => { return zext(serial_status, 32); }
+      0x80 => { return cat(flags_seen, enabled_seen); }
+      0x81 => {
+        return cat(17'd0, prefetches, 1'd0, phi, wait_next[2], wait_first[5:4], wait_next[1], wait_first[3:2],
+          wait_next[0], wait_first[1:0], wait_first[7:6]);
+      }
+      0x82 => { return zext(master_seen, 32); }
+      0xC0 => { return zext(booted, 32); }
+      0x100 => { return cat(memory_high, 16'd0, memory_low & 0x2F); }
+      _ => { return bus; }
+    }
+  }
+
+  // The serial port is in its normal mode, of 8 or of 32 bits.
+  fn serial_shifts() -> u1 { return serial_mode[1] == 0 && serial_control[13] == 0; }
+  fn serial_wide() -> u1 { return serial_shifts() == 1 && serial_control[12] == 1; }
+
+  fn dma_control(k: u2) -> u16 {
+    return cat(enable[k], dma_irq[k], timing[k], drq[k], words[k], repeats[k], src_mode[k], dst_mode[k], 5'd0);
+  }
+
+  fn merge(old: u32) -> u32 {
+    return cat(lanes[3] == 1 ? wdata[31:24] : old[31:24], lanes[2] == 1 ? wdata[23:16] : old[23:16],
+      lanes[1] == 1 ? wdata[15:8] : old[15:8], lanes[0] == 1 ? wdata[7:0] : old[7:0]);
+  }
+
+  // DMA channel k's registers: part 0 its source, 1 its destination, 2 its count and its control.
+  proc write_dma(k: u2, part: u2) {
+    match part {
+      0 => { src[k] = merge(src[k]) & (k == 0 ? 0x07FFFFFF : 0x0FFFFFFF); }
+      1 => { dst[k] = merge(dst[k]) & (k == 3 ? 0x0FFFFFFF : 0x07FFFFFF); }
+      _ => {
+        let x: u32 = merge(cat(dma_control(k), count[k]));
+        count[k] = k == 3 ? x[15:0] : cat(2'd0, x[13:0]);
+        dst_mode[k] = x[22:21];
+        src_mode[k] = x[24:23];
+        repeats[k] = x[25];
+        words[k] = x[26];
+        drq[k] = k == 3 ? x[27] : 0;
+        timing[k] = x[29:28];
+        dma_irq[k] = x[30];
+        if enable[k] == 0 && x[31] == 1 {
+          if x[29:28] == 0 { ask(k, 2); }
+          now_src[k] = src[k];
+          now_dst[k] = dst[k];
+          now_count[k] = count[k];
+        } else if x[31] == 0 {
+          asked[k] = 0;
+        }
+        enable[k] = x[31];
+      }
+    }
+  }
+
+  proc write_register() {
+    if address >= 44 && address < 56 {
+      match address {
+        44 | 45 | 46 => { write_dma(0, (address - 44)[1:0]); }
+        47 | 48 | 49 => { write_dma(1, (address - 47)[1:0]); }
+        50 | 51 | 52 => { write_dma(2, (address - 50)[1:0]); }
+        _ => { write_dma(3, (address - 53)[1:0]); }
+      }
+    } else if address >= 64 && address < 68 {
+      let k: u2 = address[1:0];
+      let x: u32 = merge(cat(8'd0, new_control[k], new_reload[k]));
+      new_reload[k] = x[15:0];
+      new_control[k] = x[23:16];
+      new_parts[k] = new_parts[k] | lanes[2:0];
+      timers_written = 1;
+      timers_run = 1;
+    } else if address == 76 {
+      let x: u32 = merge(cat(key_all, key_enable, 4'd0, key_mask, 16'd0));
+      key_mask = x[25:16];
+      key_enable = x[30];
+      key_all = x[31];
+    } else {
+      match address {
+        0x48 => { if serial_wide() == 1 { serial_data = merge(serial_data); } }
+        0x4A => {
+          let x: u32 = merge(cat(serial_send, serial_control));
+          serial_send = x[31:16];
+          let was: u1 = serial_control[7];
+          serial_control = x[15:0] & 0x7F8F;
+          if x[7] == 0 {
+            serial_left = 0;
+          } else if was == 0 && serial_shifts() == 1 && x[0] == 1 {
+            let bits: u12 = x[12] == 1 ? 32 : 8;
+            serial_left = x[1] == 1 ? bits << 3 : bits << 6;
+          }
+        }
+        0x4D => {
+          let x: u32 = merge(cat(16'd0, serial_mode, 5'd0, serial_lines));
+          serial_mode = x[15:14];
+          serial_lines = x[8:0];
+        }
+        0x50 => { if lanes[0] == 1 { serial_joy = wdata[6]; } }
+        0x56 => { if lanes[0] == 1 { serial_status = wdata[7:0] & 0x3A; } }
+        0x80 => {
+          let x: u32 = merge(cat(16'd0, enabled));
+          enabled = x[15:0];
+          irq_flags = irq_flags & ~cat(lanes[3] == 1 ? wdata[31:24] : 0, lanes[2] == 1 ? wdata[23:16] : 0);
+        }
+        0x81 => {
+          let x: u32 = merge(read_register(0x81));
+          wait_first = cat(x[1:0], x[9:8], x[6:5], x[3:2]);
+          wait_next = cat(x[10], x[7], x[4]);
+          phi = x[12:11];
+          prefetches = x[14];
+        }
+        0x82 => { if lanes[0] == 1 { master = wdata[0]; } }
+        0xC0 => {
+          if lanes[0] == 1 && wdata[0] == 1 { booted = 1; }
+          if lanes[1] == 1 && in_bios == 1 {
+            halted = !wdata[15];
+            stopped = wdata[15];
+          }
+        }
+        0x100 => {
+          if lanes[0] == 1 { memory_low = wdata[7:0]; }
+          if lanes[3] == 1 { memory_high = wdata[31:24]; }
+        }
+        _ => { }
+      }
+    }
+  }
+
+  // ----- the times of the accesses -----
+
+  // The cycles of the first halfword of a burst from the cartridge (area 0 to 2 the ROM's, 3 the SRAM), and of another.
+  fn first_wait(area: u2) -> u5 {
+    match (wait_first >> cat(area, 1'd0))[1:0] {
+      0 => { return 5; }
+      1 => { return 4; }
+      2 => { return 3; }
+      _ => { return 9; }
+    }
+  }
+  fn next_wait(area: u2) -> u5 {
+    if (wait_next >> area)[0] == 1 { return 2; }
+    match area {
+      0 => { return 3; }
+      1 => { return 5; }
+      _ => { return 9; }
+    }
+  }
+
+  // Ends the prefetch, whose read under way takes its last cycle when it has one left.
+  proc end_prefetch() {
+    if pf_wait == 1 { left = left + 1; }
+    pf_stopped = 1;
+    pf_ahead = 0;
+    pf_wait = 0;
+    pf_addr = 0;
+    pf_load = 0;
+  }
+
+  // An access to the ROM's halfwords at `at`; `burst`: it goes on from the one before.
+  proc start_rom(burst: u1) {
+    let area: u2 = at[26:25];
+    let half: u16 = size == WORD ? cat(at[16:2], 1'd0) : at[16:1];
+    if burst == 0 { rom_page = half; }
+    rom_first = cat(at[24:17], rom_page);
+    rom_second = cat(at[24:17], rom_page + 1);
+    rom_page = rom_page + (size == WORD ? 2 : 1);
+    left = left + zext(burst == 1 ? next_wait(area) : first_wait(area), 6);
+    if size == WORD { left = left + zext(next_wait(area), 6); }
+    rom_burst = (half | (size == WORD ? 1 : 0)) != 0xFFFF; // a burst ends with its 128 KiB
+  }
+
+  // The access of `user` at `at`: how long it takes, and what it does to the cartridge's bus.
+  proc start_access() {
+    left = 1;
+    pf_runs = 1;
+    match at[31:24] {
+      2 => {
+        let half: u6 = 16 - zext(memory_high[3:0], 6);
+        left = size == WORD ? half + half : half;
+      }
+      5 | 6 => { if size == WORD { left = 2; } }
+      0x08 | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D => {
+        left = 0;
+        let burst: u1 = rom_burst & (user == CPU ? cpu_sequential : dma_burst);
+        if user == CPU && cpu_code == 1 {
+          if at[16:1] != 0 && prefetches == 1 && at == pf_addr && (pf_load != pf_addr || pf_ahead == 1) {
+            user = PREFETCHED;
+            left = 1;
+          } else {
+            pf_runs = 0;
+            if pf_wait == 1 { left = 1; }
+            pf_stopped = 0;
+            pf_ahead = 0;
+            pf_addr = (size == WORD ? cat(at[31:2], 2'd0) : at) + (size == WORD ? 4 : 2);
+            pf_load = pf_addr;
+            pf_wait = next_wait(pf_load[26:25]);
+            start_rom(burst);
+          }
+        } else {
+          if user != CPU { dma_burst = 1; }
+          pf_runs = 0;
+          end_prefetch();
+          start_rom(burst);
+        }
+      }
+      0x0E | 0x0F => {
+        pf_runs = 0;
+        left = 0;
+        end_prefetch();
+        left = left + zext(first_wait(3), 6);
+      }
+      _ => { }
+    }
+  }
+
+  // ----- the bus' next user -----
+
+  proc ask(k: u2, cycles: u2) {
+    asked[k] = 1;
+    any_asked = 1;
+    dma_wait[k] = cycles;
+  }
+
+  fn ready_channel() -> u3 { // 4: none
+    if asked[0] == 1 && dma_wait[0] == 0 { return 0; }
+    if asked[1] == 1 && dma_wait[1] == 0 { return 1; }
+    if asked[2] == 1 && dma_wait[2] == 0 { return 2; }
+    if asked[3] == 1 && dma_wait[3] == 0 { return 3; }
+    return 4;
+  }
+
+  proc start_dma_read(k: u2) {
+    user = DMA_READ;
+    writes = 0;
+    size = words[k] == 1 ? WORD : 1;
+    if dma_channel != k {
+      dma_burst = 0;
+      dma_channel = k;
+    }
+    at = words[k] == 1 ? cat(now_src[k][31:2], 2'd0) : cat(now_src[k][31:1], 1'd0);
+    start_access();
+  }
+
+  proc end_dma_read() {
+    let k: u2 = dma_channel;
+    if at[31:25] != 0 { // a DMA does not reach the BIOS
+      dma_data[k] = words[k] == 1 ? din : at[1] == 1 ? cat(din[31:16], din[31:16]) : cat(din[15:0], din[15:0]);
+    }
+    now_src[k] = move(now_src[k], src_mode[k], words[k]) & 0x0FFFFFFF;
+    dma_writes = 1;
+  }
+
+  fn move(x: u32, how: u2, wide: u1) -> u32 {
+    let by: u32 = wide == 1 ? 4 : 2;
+    return how == 1 ? x - by : how == 2 ? x : x + by;
+  }
+
+  proc start_dma_write() {
+    let k: u2 = dma_channel;
+    user = DMA_WRITE;
+    writes = 1;
+    size = words[k] == 1 ? WORD : 1;
+    at = words[k] == 1 ? cat(now_dst[k][31:2], 2'd0) : cat(now_dst[k][31:1], 1'd0);
+    data = dma_data[k];
+    start_access();
+  }
+
+  proc end_dma_write() {
+    let k: u2 = dma_channel;
+    now_dst[k] = move(now_dst[k], dst_mode[k], words[k]) & 0x0FFFFFFF;
+    now_count[k] = now_count[k] - 1;
+    if k != 3 { now_count[k] = now_count[k] & 0x3FFF; }
+    if now_count[k] == 0 {
+      asked[k] = 0;
+      any_asked = asked[0] | asked[1] | asked[2] | asked[3];
+      if dst_mode[k] == 3 { now_dst[k] = dst[k]; }
+      if repeats[k] == 0 || timing[k] == 0 {
+        enable[k] = 0;
+      } else {
+        now_count[k] = count[k];
+      }
+      if dma_irq[k] == 1 { irq_flags = irq_flags | (16'h0100 << k); }
+      if drq[k] == 1 { irq_flags[13] = 1; }
+    }
+    dma_writes = 0;
+  }
+
+  proc start_cpu() {
+    irq_input = irq_pending;
+    if cpu_memory == 0 {
+      user = INTERNAL;
+      left = 1;
+      pf_runs = 1;
+    } else {
+      user = CPU;
+      at = cpu_address;
+      data = cpu_data;
+      writes = cpu_writes;
+      size = cpu_size;
+      if cpu_code == 1 { in_bios = cpu_address[31:14] == 0; }
+      start_access();
+    }
+  }
+
+  proc next_access() {
+    // The end of the access.
+    match user {
+      CPU => { if at[31:27] != 1 || at[26:25] == 3 { rom_burst = 0; } }
+      PREFETCHED => { pf_addr = pf_addr + (size == WORD ? 4 : 2); }
+      DMA_READ => { end_dma_read(); }
+      DMA_WRITE => { end_dma_write(); }
+      _ => { }
+    }
+    // The next one.
+    let k: u3 = any_asked == 1 ? ready_channel() : 4;
+    if dma_on == 1 {
+      if dma_writes == 1 {
+        start_dma_write();
+      } else if k != 4 {
+        start_dma_read(k[1:0]);
+      } else {
+        dma_on = 0;
+        dma_burst = 0;
+        dma_channel = 0;
+        user = DMA_END;
+        left = 1;
+        pf_runs = 1;
+      }
+    } else if k != 4 && user != DMA_END && cpu_locked == 0 {
+      dma_on = 1;
+      if cpu_memory == 0 && halted == 0 && stopped == 0 { internal_goes_on = 1; }
+      cpu_sequential = 0;
+      user = DMA_START;
+      left = 1;
+      pf_runs = 1;
+    } else if halted == 1 || stopped == 1 {
+      user = HALTED;
+      left = 1;
+      pf_runs = 0;
+      if (halted == 1 && (enabled_seen & flags_seen) != 0) || (stopped == 1 && keys_met == 1) {
+        left = 2;
+        halted = 0;
+        stopped = 0;
+      }
+    } else {
+      start_cpu();
+    }
+  }
+
+  // ----- one cycle of the clock -----
+
+  proc overflow(k: u2) {
+    period[k] = reload[k];
+    if timer_irq[k] == 1 { irq_flags = irq_flags | (16'h0008 << k); }
+    if k[1] == 0 { sound_clocks = sound_clocks | (k == 0 ? 1 : 2); }
+  }
+
+  proc run_timers() {
+    var carry: u1 = 0;
+    for j: u3 in 0..4 {
+      let k: u2 = j[1:0];
+      let before: u1 = carry;
+      carry = 0;
+      if timer_on[k] == 1 {
+        let runs: u1 = cascade[k] == 1 ? before
+          : prescale[k] == 0 ? 1 : prescale[k] == 1 ? time[5:0] == 0 : prescale[k] == 2 ? time[7:0] == 0 : time == 0;
+        if runs == 1 {
+          if period[k] == 0xFFFF {
+            overflow(k);
+            carry = 1;
+          } else {
+            period[k] = period[k] + 1;
+          }
+        }
+      }
+      if starting[k] == 1 {
+        period[k] = reload[k];
+        starting[k] = 0;
+      }
+    }
+  }
+
+  proc write_timers() {
+    timers_written = 0;
+    timers_run = 0;
+    for j: u3 in 0..4 {
+      let k: u2 = j[1:0];
+      if new_parts[k][0] == 1 { reload[k][7:0] = new_reload[k][7:0]; }
+      if new_parts[k][1] == 1 { reload[k][15:8] = new_reload[k][15:8]; }
+      if new_parts[k][2] == 1 {
+        let x: u8 = new_control[k];
+        if timer_on[k] == 0 && x[7] == 1 { starting[k] = 1; }
+        prescale[k] = x[1:0];
+        cascade[k] = k == 0 ? 0 : x[2];
+        timer_irq[k] = x[6];
+        timer_on[k] = x[7];
+      }
+      new_parts[k] = 0;
+      timers_run = timers_run | timer_on[k] | starting[k];
+    }
+  }
+
+  // The prefetch's cycle.
+  proc step_prefetch() {
+    if pf_load - pf_addr == 16 {
+      pf_stopped = 1;
+      pf_ahead = 0;
+    } else {
+      pf_ahead = 1;
+      pf_wait = pf_wait - 1;
+      if pf_wait == 0 {
+        if pf_load[16:1] != 0 {
+          rom_page = pf_load[16:1] + 1;
+          rom_burst = pf_load[16:1] != 0xFFFF;
+          pf_load = pf_load + 2;
+        }
+        pf_wait = next_wait(pf_load[26:25]);
+      }
+    }
+  }
+
+  proc step_serial() {
+    serial_left = serial_left - 1;
+    if serial_left == 0 {
+      serial_control[7] = 0;
+      if serial_wide() == 1 { serial_data = 0xFFFFFFFF; } else { serial_send[7:0] = 0xFF; }
+      if serial_control[14] == 1 { irq_flags[7] = 1; }
+    }
+  }
+
+  // The keypad's interrupt, which the console tests once a line: with KEYCNT bit 15 all of the chosen keys, without
+  // it one of them. A key that changes ends a request.
+  proc test_keys() {
+    let chosen: u10 = keys & key_mask;
+    let met: u1 = key_all == 1 ? chosen == key_mask : chosen != 0;
+    let before: u1 = key_irq & (keys == keys_before);
+    key_irq = met & key_enable;
+    if key_irq == 1 && before == 0 { irq_flags[12] = 1; }
+    keys_before = keys;
+    keys_met = met;
+  }
+
+  proc start_dmas() {
+    for j: u3 in 0..4 {
+      let k: u2 = j[1:0];
+      if enable[k] == 1 {
+        if (timing[k] == 1 && start_vblank == 1) || (timing[k] == 2 && start_hblank == 1) { ask(k, 0); }
+      }
+    }
+    for j: u2 in 0..2 {
+      let k: u2 = j + 1;
+      if (start_sound >> j)[0] == 1 && enable[k] == 1 && timing[k] == 3 {
+        ask(k, 2);
+        dst_mode[k] = 2;
+        words[k] = 1;
+        now_count[k] = 4;
+      }
+    }
+    if end_capture == 1 {
+      if capturing == 1 { enable[3] = 0; }
+      capturing = !capturing && timing[3] == 3 && enable[3] == 1;
+    }
+    if start_capture == 1 && capturing == 1 && enable[3] == 1 && timing[3] == 3 { ask(3, 0); }
+    start_vblank = 0;
+    start_hblank = 0;
+    start_capture = 0;
+    end_capture = 0;
+    start_sound = 0;
+  }
+
+  tick {
+    if (start_vblank | start_hblank | start_capture | end_capture) == 1 || start_sound != 0 { start_dmas(); }
+    if write == 1 { write_register(); }
+    if internal_goes_on == 1 && cpu_memory == 1 { internal_goes_on = 0; }
+    if ended == 1 {
+      next_access();
+    } else if left != 1 {
+      if held == 0 { left = left - 1; }
+    } else if user == PREFETCHED && pf_stopped == 1 {
+      pf_stopped = 0;
+      pf_wait = first_wait(pf_load[26:25]);
+    }
+
+    // The cycle.
+    if user < DMA_READ || user == HALTED {
+      irq_pending = master_seen == 1 && (enabled_seen & flags_seen) != 0;
+      enabled_seen = enabled;
+      flags_seen = irq_flags;
+      master_seen = master;
+    }
+    if any_asked == 1 {
+      for k: u3 in 0..4 {
+        if dma_wait[k[1:0]] != 0 { dma_wait[k[1:0]] = dma_wait[k[1:0]] - 1; }
+      }
+    }
+    if timers_run == 1 { run_timers(); }
+    if timers_written == 1 { write_timers(); }
+    time = time + 1;
+    if pf_runs == 1 && prefetches == 1 && pf_stopped == 0 { step_prefetch(); }
+    if serial_left != 0 { step_serial(); }
+    if line_starts == 1 { test_keys(); }
+  }
+}

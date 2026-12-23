@@ -397,7 +397,7 @@ export function setupOfRoot(setups: Setups, root: string, chosen: string | null 
 export function chooseRoot(setup: Setup, file: Uint8Array): string | null {
   const times = (pattern: number[]): number => {
     let n = 0;
-    for (let i = 0; i + pattern.length <= file.length; i++) if (pattern.every((b, k) => file[i + k] === b)) n++;
+    for (let i = file.indexOf(pattern[0]); i >= 0; i = file.indexOf(pattern[0], i + 1)) if (pattern.every((b, k) => file[i + k] === b)) n++;
     return n;
   };
   for (const r of setup.rootBy) {

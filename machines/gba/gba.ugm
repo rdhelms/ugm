@@ -1,0 +1,270 @@
+// The Game Boy Advance (AGB-001): the ARM7TDMI processor (machines/arm7tdmi), 256 KiB and 32 KiB of work RAM, the
+// picture unit (ppu.ugm), the sound unit (sound.ugm), the bus control with DMA, timers and interrupts (control.ugm),
+// and the cartridge that the person supplies: its ROM, and the backup memory that BACKUP chooses (cartridge.ugm).
+//
+// Derived from ares's Game Boy Advance (ISC): what each access reads and writes, and what stays on the data bus.
+//
+// One tick is one cycle of the clock, 16 777 216 Hz. In a tick, in this order: the console makes the access that ends
+// in this cycle; the processor, when its bus cycle ends, takes the data and sets its next one; the bus control starts
+// the next access and runs its own cycle; the picture unit and the sound unit run theirs.
+//
+// Memory, by the address' bits 31..24:
+// - 00: the BIOS, 16 KiB, which only instructions in the BIOS can read; others read the last word read from it.
+// - 02: 256 KiB of work RAM on 16 data lines; 03: 32 KiB on 32; each repeats through its 16 MiB.
+// - 04: the registers, 0 to 3FF, and the memory control register at each multiple of 10000 + 800.
+// - 05: the palette, 1 KiB; 06: the video memory, 96 KiB, whose last 32 KiB repeat once in each 128 KiB; 07: the
+//   objects' attributes, 1 KiB. A byte written to 05, or to a background's part of 06, is written to both bytes of its
+//   halfword; to another part of 06, or to 07, it is not written.
+// - 08 to 0D: the cartridge's ROM, up to 32 MiB, three times. After its end each halfword reads as its own address.
+// - 0E, 0F: the cartridge's backup memory.
+// - Elsewhere a read gives what the data bus held.
+//
+// Where this description departs from ares: both halves of a word written to video memory or the palette are written
+// in the word's last cycle.
+// Not described: a cartridge's clock, sensors and motor; the link cable; the memory control register's exchange of the
+// BIOS and the work RAM.
+
+component gba(BACKUP: u3 = 1) {
+  in keys: u10; // 1 held: A, B, Select, Start, right, left, up, down, R, L
+
+  inst board: gba_board(BACKUP = BACKUP);
+
+  host clock main(ticks = 16777216);
+  host video screen(memory = board.ppu.screen, width = 240, height = 160, frame = board.ppu.frame);
+  host audio speaker(samples = 65536, strobe = board.sound.strobe, channels = [board.sound.left, board.sound.right]);
+  host media bios(memory = board.bios);
+  host media cartridge(memory = board.rom, length = board.rom_length);
+  host save backup(memory = board.backup.data);
+  host pad player(input = keys, right = 4, left = 5, up = 6, down = 7, buttons = [1, 0, 9, 8, 2, 3],
+    labels = ["B", "A", "L", "R", "Select", "Start"]);
+
+  comb {
+    board.keys = keys;
+  }
+}
+
+component gba_board(BACKUP: u3 = 1) {
+  in keys: u10;
+
+  mem bios: u32[4096];
+  mem ewram: u32[65536];
+  mem iwram: u32[8192];
+  mem palette: u16[512];
+  mem vram: u16[49152];
+  mem oam: u16[512];
+  mem rom: u8[33554432];
+  reg rom_length: u32;
+
+  // What the parts share: the processor's bus registers, the interrupt requests, and the starts of DMA.
+  reg cpu_address: u32;
+  reg cpu_data: u32;
+  reg cpu_writes: u1;
+  reg cpu_size: u2 = 2;
+  reg cpu_memory: u1 = 1;
+  reg cpu_sequential: u1;
+  reg cpu_code: u1 = 1;
+  reg cpu_locked: u1;
+  reg irq_flags: u16;
+  reg start_vblank: u1;
+  reg start_hblank: u1;
+  reg start_capture: u1;
+  reg end_capture: u1;
+  reg start_sound: u2;
+  reg sound_clocks: u2;
+
+  wire cpu_step: u1;
+  inst cpu: arm7tdmi(ab = cpu_address, db = cpu_data, writes = cpu_writes, width = cpu_size, memory = cpu_memory,
+    sequential = cpu_sequential, code = cpu_code, locked = cpu_locked) clock cpu_step;
+  inst control: gba_control(cpu_address = cpu_address, cpu_data = cpu_data, cpu_writes = cpu_writes,
+    cpu_size = cpu_size, cpu_memory = cpu_memory, cpu_sequential = cpu_sequential, cpu_code = cpu_code,
+    cpu_locked = cpu_locked, irq_flags = irq_flags, start_vblank = start_vblank, start_hblank = start_hblank,
+    start_capture = start_capture, end_capture = end_capture, start_sound = start_sound,
+    sound_clocks = sound_clocks);
+  inst ppu: gba_ppu(palette = palette, vram = vram, oam = oam, irq_flags = irq_flags, start_vblank = start_vblank, start_hblank = start_hblank,
+    start_capture = start_capture, end_capture = end_capture);
+  inst sound: gba_sound(start_sound = start_sound, sound_clocks = sound_clocks);
+  wire backup_used: u1;
+  inst backup: gba_backup(BACKUP = BACKUP) clock backup_used;
+
+  const BYTE: u2 = 0;
+  const HALF: u2 = 1;
+  const WORD: u2 = 2;
+
+  reg bus: u32;       // the value that the last access left on the data bus
+  reg iwram_bus: u32; // the last on the 32 KiB RAM's own data lines
+  reg bios_bus: u32;  // the last read from the BIOS
+
+  wire at: u32;
+  wire region: u8;
+  wire held: u1;
+  wire ended: u1;     // an access of the processor or of DMA, or another use of the bus, ends in this cycle
+  wire reads: u1;     // it is a read
+  wire stores: u1;    // it is a write
+  wire lanes: u4;     // the bytes of the word at `at` that it moves
+  wire din: u32;      // what it reads
+  wire io: u1;        // it is of a register
+  wire io_address: u9;
+  wire serial: u1;    // it is of an EEPROM
+
+  comb {
+    at = control.address_bus;
+    region = at[31:24];
+    held = region == 6 ? (high_video() == 1 ? ppu.uses_objects : ppu.uses_background)
+      : region == 5 ? ppu.uses_palette : region == 7 ? ppu.uses_oam : 0;
+    ended = control.ready == 1 && (held == 0 || control.memory == 0);
+    reads = ended == 1 && control.memory == 1 && control.writes_memory == 0;
+    stores = ended == 1 && control.memory == 1 && control.writes_memory == 1;
+    lanes = control.width == WORD ? 15 : control.width == HALF ? (at[1] == 1 ? 12 : 3) : 1 << at[1:0];
+    io = region == 4 && (at[23:10] == 0 || at[15:2] == 0x200);
+    io_address = at[11] == 1 ? 0x100 : zext(at[9:2], 9);
+    serial = BACKUP >= 4 && at[31:24] == 0x0D && (rom_length <= 16777216 || at[23:8] == 0xFFFF);
+    din = reads == 1 ? read_memory() : 0;
+
+    cpu.din = din;
+    cpu.irq = control.irq;
+    cpu.fiq = 0;
+    cpu.clock_enable = 1;
+    cpu_step = control.cpu_step;
+
+    control.din = din;
+    control.ended = ended;
+    control.held = held;
+    control.keys = keys;
+    control.line_starts = ppu.line_starts;
+    control.address = io_address;
+    control.wdata = control.data_bus;
+    control.lanes = lanes;
+    control.bus = bus;
+    control.read = reads == 1 && io == 1 && io_address >= 42;
+    control.write = stores == 1 && io == 1 && io_address >= 42;
+
+    ppu.address = io_address[7:0];
+    ppu.wdata = control.data_bus;
+    ppu.lanes = lanes;
+    ppu.bus = bus;
+    ppu.read = reads == 1 && io == 1 && io_address < 24;
+    ppu.write = stores == 1 && io == 1 && io_address < 24;
+
+    sound.address = io_address;
+    sound.wdata = control.data_bus;
+    sound.lanes = lanes;
+    sound.bus = bus;
+    sound.read = reads == 1 && io == 1 && io_address >= 24 && io_address < 42;
+    sound.write = stores == 1 && io == 1 && io_address >= 24 && io_address < 42;
+
+    backup.address = at[15:0];
+    backup.wdata = (control.data_bus >> cat(at[1:0], 3'd0))[7:0];
+    backup.read = reads == 1 && (region[7:1] == 7 || serial == 1);
+    backup.write = stores == 1 && (region[7:1] == 7 || serial == 1);
+    backup.serial = serial;
+    backup_used = backup.read == 1 || backup.write == 1 || backup.busy == 1;
+  }
+
+  // The part of the video memory that holds the objects' tiles.
+  fn high_video() -> u1 { return at[16] == 1 && (ppu.bitmap == 0 || at[15:14] != 0); }
+  fn no_video() -> u1 { return ppu.bitmap == 1 && at[16:14] == 6; }
+  fn video_at() -> u16 { return cat(at[16], at[16] == 1 ? 0 : at[15], at[14:1]); }
+
+  fn doubled(x: u16) -> u32 { return cat(x, x); }
+
+  fn read_memory() -> u32 {
+    match region {
+      0 | 1 => { return at[24:14] != 0 ? bus : control.from_bios == 1 ? bios[at[13:2]] : bios_bus; }
+      2 => {
+        let x: u32 = ewram[at[17:2]];
+        return control.width == WORD ? x : doubled(at[1] == 1 ? x[31:16] : x[15:0]);
+      }
+      3 => { return joined(iwram_bus, iwram[at[14:2]]); }
+      4 => { return io == 1 ? narrowed(control.rdata | ppu.rdata | sound.rdata) : bus; }
+      5 => {
+        return control.width == WORD ? cat(palette[cat(at[9:2], 1'd1)], palette[cat(at[9:2], 1'd0)])
+          : doubled(palette[at[9:1]]);
+      }
+      6 => {
+        if no_video() == 1 { return 0; }
+        let v: u16 = video_at();
+        return control.width == WORD ? cat(vram[v | 1], vram[v & 0xFFFE]) : doubled(vram[v]);
+      }
+      7 => { return cat(oam[cat(at[9:2], 1'd1)], oam[cat(at[9:2], 1'd0)]); }
+      0x08 | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D => {
+        if serial == 1 { return doubled(zext(backup.bit, 16)); }
+        if control.width == WORD {
+          return cat(read_rom(control.rom_high), read_rom(control.rom_low));
+        }
+        return doubled(read_rom(control.rom_low));
+      }
+      0x0E | 0x0F => { return doubled(cat(backup.rdata, backup.rdata)); }
+      _ => { return bus; }
+    }
+  }
+
+  fn read_rom(k: u24) -> u16 {
+    let b: u25 = cat(k, 1'd0);
+    return zext(b, 32) < rom_length ? cat(rom[b | 1], rom[b]) : k[15:0];
+  }
+
+  // `x` with the bytes of `y` that the access moves.
+  fn joined(x: u32, y: u32) -> u32 {
+    return cat(lanes[3] == 1 ? y[31:24] : x[31:24], lanes[2] == 1 ? y[23:16] : x[23:16],
+      lanes[1] == 1 ? y[15:8] : x[15:8], lanes[0] == 1 ? y[7:0] : x[7:0]);
+  }
+
+  // A register's bytes that the access moves, on every byte or halfword of the bus.
+  fn narrowed(x: u32) -> u32 {
+    let half: u16 = at[1] == 1 ? x[31:16] : x[15:0];
+    let byte: u8 = at[0] == 1 ? half[15:8] : half[7:0];
+    return control.width == WORD ? x : control.width == HALF ? doubled(half) : doubled(cat(byte, byte));
+  }
+
+  proc write_memory(x: u32) {
+    match region {
+      2 => { ewram[at[17:2]] = joined(ewram[at[17:2]], x); }
+      3 => {
+        iwram_bus = joined(iwram_bus, x);
+        iwram[at[14:2]] = joined(iwram[at[14:2]], x);
+      }
+      5 => {
+        if control.width == WORD {
+          palette[cat(at[9:2], 1'd0)] = x[15:0];
+          palette[cat(at[9:2], 1'd1)] = x[31:16];
+        } else {
+          palette[at[9:1]] = halfword(x);
+        }
+      }
+      6 => {
+        if no_video() == 0 && (control.width != BYTE || high_video() == 0) {
+          let v: u16 = video_at();
+          if control.width == WORD {
+            vram[v & 0xFFFE] = x[15:0];
+            vram[v | 1] = x[31:16];
+          } else {
+            vram[v] = halfword(x);
+          }
+        }
+      }
+      7 => {
+        if lanes[1:0] == 3 { oam[cat(at[9:2], 1'd0)] = x[15:0]; }
+        if lanes[3:2] == 3 { oam[cat(at[9:2], 1'd1)] = x[31:16]; }
+      }
+      _ => { }
+    }
+  }
+
+  // The halfword of a halfword's write, or a byte's on both of its bytes.
+  fn halfword(x: u32) -> u16 {
+    let half: u16 = at[1] == 1 ? x[31:16] : x[15:0];
+    let byte: u8 = at[0] == 1 ? half[15:8] : half[7:0];
+    return control.width == HALF ? half : cat(byte, byte);
+  }
+
+  tick {
+    if reads == 1 {
+      bus = din;
+      if region == 3 { iwram_bus = din; }
+      if region[7:1] == 0 && at[24:14] == 0 { bios_bus = din; }
+    } else if stores == 1 {
+      bus = control.data_bus;
+      write_memory(control.data_bus);
+    }
+  }
+}
