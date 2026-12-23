@@ -1,0 +1,74 @@
+{
+  "machine": "gba",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ares",
+      "subject": "gba",
+      "statement": "In each of the 59 runs of checks/gba-ares.ts, every byte of the console's memories at the run's end (both work RAMs, video memory, the palette, the objects and the cartridge's backup memory) and the picture of its last frame equal those of ares's Game Boy Advance with its accurate picture unit at revision 99a40a4, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts); in the 8 runs of sound also 3,300 samples of each speaker, one each 512 cycles. Both run UGM's own small BIOS and UGM-built cartridges: 24 pictures of modes 0 to 5 with random tiles, maps, objects, windows, mosaic and colour effects; 4 with registers written by DMA in each horizontal blank; 16 random programs of ARM and Thumb instructions that log how long their accesses take, with wait states, prefetch, DMA and timers' interrupts; the display's interrupts and halts; the sound FIFOs, the Game Boy's four channels, and their mixer; and the static RAM, both flash memories and both EEPROMs. The corpus keeps away from where UGM knowingly departs from ares (machines/gba says where), and takes the samples of the two square channels, the wave channel and 7-bit noise a stated number of samples apart from ares's, whose channels start at another step.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Game Boy Advance (ares/gba, and its ARM7TDMI), built headless with test/gba-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/gba",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Game Boy Advance (ares/gba) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/gba"
+        }
+      },
+      "check": "gba-ares",
+      "expect": {
+        "unit": "run",
+        "total": 59,
+        "passing": 59
+      }
+    },
+    {
+      "id": "jsmolka-gba-tests",
+      "subject": "gba",
+      "statement": "8 of jsmolka's test programs for the Game Boy Advance (ARM and Thumb instructions, the memories' mirrors and byte writes, the NES-emulator tests, and cartridges with no backup memory, a static RAM and flash memories of 64 KiB and 128 KiB) come to their end and report that every test passed, on the WebAssembly tier (src/wasm.ts), with UGM's own small BIOS. The publisher's other programs are not run: those in unsafe/, which the publisher says the console itself does not pass; those in ppu/, which judge nothing; and bios/bios, which judges words of the console's own BIOS.",
+      "evidence": "corpus",
+      "source": {
+        "name": "jsmolka's gba-tests",
+        "url": "https://github.com/jsmolka/gba-tests",
+        "revision": "a7113b67e63f83a9b321696ddd7042ccfad6c881",
+        "licence": "MIT",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/jsmolka/gba-tests/blob/a7113b67e63f83a9b321696ddd7042ccfad6c881/README.md"
+        }
+      },
+      "check": "gba-jsmolka",
+      "expect": {
+        "unit": "program",
+        "total": 8,
+        "passing": 8
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "gba",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), gba runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that gba uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs gba).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "gba-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

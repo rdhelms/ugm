@@ -1,0 +1,68 @@
+{
+  "machine": "gba",
+  "name": "Game Boy Advance",
+  "summary": "Nintendo's 32-bit handheld console of 2001 (AGB-001). UGM describes its ARM7TDMI processor, work RAM, picture unit, sound unit with the Game Boy's four channels and two FIFOs of samples, DMA, timers and interrupts, and cartridges with each kind of backup memory. Cartridges' clocks, sensors and motors, the link cable, and Game Boy cartridges are not described here.",
+  "parts": {
+    "gba": {
+      "name": "Game Boy Advance",
+      "about": "The console with its screen, speaker and buttons, and a cartridge whose backup memory BACKUP chooses.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "gba_board": {
+      "name": "Board",
+      "about": "The processor, the memories, the picture and sound units, the bus control, and the cartridge.",
+      "members": {
+        "cpu": "Processor",
+        "control": "Bus control",
+        "ppu": "Picture unit",
+        "sound": "Sound unit",
+        "backup": "Backup memory",
+        "bios": "BIOS",
+        "ewram": "Work RAM, 256 KiB",
+        "iwram": "Work RAM, 32 KiB",
+        "palette": "Colours",
+        "vram": "Video memory",
+        "oam": "Object table",
+        "rom": "Game ROM"
+      }
+    },
+    "gba_control": {
+      "name": "Bus control",
+      "about": "Decides which access uses the bus and for how long, copies memory by DMA, counts time, and interrupts the processor."
+    },
+    "gba_ppu": {
+      "name": "Picture unit",
+      "about": "Draws four backgrounds and 128 objects, with windows, mosaic and blending, one pixel at a time.",
+      "members": {
+        "screen": "Screen"
+      }
+    },
+    "gba_sound": {
+      "name": "Sound unit",
+      "about": "Mixes the Game Boy's four sound channels with two streams of samples.",
+      "members": {
+        "psg": "The Game Boy's four channels",
+        "fifo": "Samples waiting"
+      }
+    },
+    "gba_backup": {
+      "name": "Backup memory",
+      "about": "Keeps the player's progress in the cartridge: a static RAM, a flash memory or an EEPROM.",
+      "members": {
+        "data": "Saved bytes"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's Game Boy Advance",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/gba",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}

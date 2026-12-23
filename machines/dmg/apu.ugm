@@ -14,13 +14,21 @@
 //
 // COLOR = 1 gives the Game Boy Color's APU, which also answers PCM12 (FF76: the 4-bit outputs of channels 2 and 1,
 // in bits 7..4 and 3..0) and PCM34 (FF77: channels 4 and 3).
+//
+// ADVANCE = 1 (with COLOR = 1) gives the four channels as the Game Boy Advance has them (GBATEK, "GBA Sound Channel 1"
+// to "4", and ares's APU for the wave RAM's banks): the registers are on a 32-bit bus at 60 to 9F (ADVANCE_MAP); the
+// bits that are not readable read as 0; wave RAM has two banks of 16 bytes, of which channel 3 plays one (or both in
+// turn, with NR30 bit 5) and the processor reaches the other; NR32 bit 7 plays channel 3 at 3/4; `left` and `right` are
+// the sums of the channels' 4-bit outputs, which the console's mixer scales; everything is off at power-on.
 
-component dmg_apu(COLOR: u1 = 0) {
-  in addr: u16;
-  in wdata: u8;
-  in write: u1;
+component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
+  in addr: u16;    // ADVANCE = 1: a multiple of 4
+  in wdata: u32;   // ADVANCE = 0: a byte, in bits 7..0
+  in write: u4;    // by byte of wdata: 1 writes it to addr + 0, 1, 2 or 3 (ADVANCE = 0: bit 0 only)
+  in step: u1;     // 1: the tick is one dot; 0: it only writes
   in counter: u16; // the timer's system counter
-  out rdata: u8;
+  out powered: u1;
+  out rdata: u32;  // ADVANCE = 0: a byte, in bits 7..0
   out left: u16;
   out right: u16;
   out strobe: u1;
@@ -30,6 +38,13 @@ component dmg_apu(COLOR: u1 = 0) {
     0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF,
     0xFF, 0x00, 0x00, 0xBF, 0x00, 0x00, 0x70, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
   ];
+  // The Game Boy Advance's registers at 60 to 8F, as numbers of the Game Boy's from FF10 (1F: none).
+  const ADVANCE_MAP: u5[48] = [
+    0x00, 0x1F, 0x01, 0x02, 0x03, 0x04, 0x1F, 0x1F, 0x06, 0x07, 0x1F, 0x1F, 0x08, 0x09, 0x1F, 0x1F,
+    0x0A, 0x1F, 0x0B, 0x0C, 0x0D, 0x0E, 0x1F, 0x1F, 0x10, 0x11, 0x1F, 0x1F, 0x12, 0x13, 0x1F, 0x1F,
+    0x14, 0x15, 0x1F, 0x1F, 0x16, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F,
+  ];
+  const LANES: u3 = ADVANCE == 1 ? 4 : 1;
   // The duty patterns of the pulse channels, one bit per step, step 0 in bit 0.
   const DUTY: u8[4] = [0x80, 0x81, 0xE1, 0x7E];
   const NOISE_DIVISOR: u8[8] = [8, 16, 32, 48, 64, 80, 96, 112];
@@ -46,15 +61,17 @@ component dmg_apu(COLOR: u1 = 0) {
   // and plays its chime on channel 1 (NR11 = 80, NR12 = F3, last period 7C1), which is still on when it jumps to
   // the cartridge. Channel 1's volume starts at 0: its envelope decreases it from 15 every 3/64 s, and the
   // description does not count how far the boot program's own timing has taken it.
+  const P: u8 = ADVANCE == 1 ? 0 : 0xFF;
   const BOOT_REGS: u8[32] = [
-    0x00, 0x80, 0xF3, 0xC1, 0x87, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x77, 0xF3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, P & 0x80, P & 0xF3, P & 0xC1, P & 0x87, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, P & 0x77, P & 0xF3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
   ];
-  const BOOT_ON: u1[4] = [1, 0, 0, 0];
+  const BOOT_ON: u1[4] = [P[0], 0, 0, 0];
 
   mem regs: u8[32] = BOOT_REGS; // FF10-FF2F as written
-  mem wave: u8[16]; // FF30-FF3F
-  reg power: u1 = 1;
+  mem wave: u8[16 << ADVANCE]; // FF30-FF3F; ADVANCE = 1: two banks
+  reg wave_bank: u1; // ADVANCE = 1: the bank that channel 3 plays
+  reg power: u1 = P[0];
   reg last_bit12: u1;
   reg sequencer: u3;
   reg skip_step: u1; // 1: the next fall of bit 12 does not step the frame sequencer
@@ -79,26 +96,55 @@ component dmg_apu(COLOR: u1 = 0) {
   reg sweep_negated: u1; // 1 when a sweep calculation has subtracted since channel 1 was last triggered
 
   comb {
-    rdata = read_value();
+    rdata = ADVANCE == 1
+      ? cat(read_value(addr + 3), read_value(addr + 2), read_value(addr + 1), read_value(addr))
+      : zext(read_value(addr), 32);
+    powered = power;
     strobe = sample_phase == 0;
     left = mix(regs[0x15][7:4], regs[0x14][6:4]); // NR51 bits 7..4, NR50 bits 6..4
     right = mix(regs[0x15][3:0], regs[0x14][2:0]);
   }
 
-  fn read_value() -> u8 {
-    if COLOR == 1 && addr[7:0] == 0x76 {
+  // The register at `at`, as a number from FF10.
+  fn number(at: u16) -> u5 {
+    return ADVANCE == 1 ? ADVANCE_MAP[(at - 0x60)[5:0]] : at[4:0] - 0x10;
+  }
+
+  fn in_wave_ram(at: u16) -> u1 {
+    return ADVANCE == 1 ? at[7:4] == 9 : at[7:4] >= 3;
+  }
+
+  // ADVANCE = 1: the place in wave RAM of the processor's byte `at`, in the bank that NR30 bit 6 does not choose.
+  fn free_byte(at: u4) -> u5 {
+    return cat(!(regs[0x0A][6] == 1 && power == 1), at);
+  }
+
+  // The place in wave RAM of the byte that holds channel 3's sample `position`.
+  fn played_byte(position: u5) -> u5 {
+    return cat(ADVANCE == 1 ? wave_bank : 0, position[4:1]);
+  }
+
+  fn read_value(at: u16) -> u8 {
+    if ADVANCE == 1 {
+      if in_wave_ram(at) == 1 { return wave[free_byte(at[3:0])]; }
+      let j: u5 = number(at);
+      if j == 0x16 { return cat(power, 3'd0, on[3], on[2], on[1], on[0]); }
+      if j == 0x0A || j == 0x0C { return regs[j] & 0xE0; }
+      return regs[j] & ~READ_MASK[j] & (j == 0x14 ? 0x77 : 0xFF);
+    }
+    if COLOR == 1 && at[7:0] == 0x76 {
       return cat(digital(1), digital(0));
     }
-    if COLOR == 1 && addr[7:0] == 0x77 {
+    if COLOR == 1 && at[7:0] == 0x77 {
       return cat(digital(3), digital(2));
     }
-    if addr[7:4] >= 3 {
+    if in_wave_ram(at) == 1 {
       if on[2] == 1 {
         return wave_access() == 1 ? wave[wave_position[4:1]] : 0xFF;
       }
-      return wave[addr[3:0]];
+      return wave[at[3:0]];
     }
-    let k: u5 = addr[4:0] - 0x10;
+    let k: u5 = number(at);
     if k == 0x16 {
       return cat(power, 3'b111, on[3], on[2], on[1], on[0]);
     }
@@ -125,6 +171,9 @@ component dmg_apu(COLOR: u1 = 0) {
       0 => { return (DUTY[regs[0x01][7:6]] >> duty_step1)[0] == 1 ? volume[0] : 0; }
       1 => { return (DUTY[regs[0x06][7:6]] >> duty_step2)[0] == 1 ? volume[1] : 0; }
       2 => {
+        if ADVANCE == 1 && regs[0x0C][7] == 1 {
+          return ((zext(wave_sample, 6) * 3) >> 2)[3:0];
+        }
         match regs[0x0C][6:5] {
           0 => { return 0; }
           1 => { return wave_sample; }
@@ -136,8 +185,9 @@ component dmg_apu(COLOR: u1 = 0) {
     }
   }
 
-  // A channel after its DAC: value * 2 - 15, or 0 when the DAC is off.
+  // A channel after its DAC: value * 2 - 15, or 0 when the DAC is off. ADVANCE = 1: its 4-bit output.
   fn analog(ch: u2) -> u16 {
+    if ADVANCE == 1 { return zext(digital(ch), 16); }
     return dac_on(ch) == 1 ? zext(digital(ch), 16) * 2 - 15 : 0;
   }
 
@@ -175,17 +225,19 @@ component dmg_apu(COLOR: u1 = 0) {
     return COLOR == 1 || wave_age < WAVE_WINDOW;
   }
 
-  proc write_register() {
-    if addr[7:4] >= 3 {
-      if on[2] == 0 {
-        wave[addr[3:0]] = wdata;
+  proc write_register(at: u16, value: u8) {
+    if in_wave_ram(at) == 1 {
+      if ADVANCE == 1 {
+        wave[free_byte(at[3:0])] = value;
+      } else if on[2] == 0 {
+        wave[at[3:0]] = value;
       } else if wave_access() == 1 {
-        wave[wave_position[4:1]] = wdata;
+        wave[wave_position[4:1]] = value;
       }
     } else {
-      let k: u5 = addr[4:0] - 0x10;
+      let k: u5 = number(at);
       if k == 0x16 {
-        if wdata[7] == 0 && power == 1 {
+        if value[7] == 0 && power == 1 {
           for r: u5 in 0..22 {
             regs[r] = 0;
           }
@@ -201,47 +253,47 @@ component dmg_apu(COLOR: u1 = 0) {
             }
           }
         }
-        if wdata[7] == 1 && power == 0 {
+        if value[7] == 1 && power == 0 {
           // powering up resets the frame sequencer so that its next step is step 0; when bit 12 of the system
           // counter is 1 then, the next fall of bit 12 is skipped
           sequencer = 7;
           skip_step = counter[12];
         }
-        power = wdata[7];
+        power = value[7];
       } else if power == 0 {
         // while the APU is off, the DMG still loads the length counters (and nothing else) from NRx1
         if COLOR == 0 {
           match k {
-            0x01 => { length[0] = 64 - zext(wdata[5:0], 9); }
-            0x06 => { length[1] = 64 - zext(wdata[5:0], 9); }
-            0x0B => { length[2] = 256 - zext(wdata, 9); }
-            0x10 => { length[3] = 64 - zext(wdata[5:0], 9); }
+            0x01 => { length[0] = 64 - zext(value[5:0], 9); }
+            0x06 => { length[1] = 64 - zext(value[5:0], 9); }
+            0x0B => { length[2] = 256 - zext(value, 9); }
+            0x10 => { length[3] = 64 - zext(value[5:0], 9); }
             _ => { }
           }
         }
       } else {
         let old: u8 = regs[k];
-        regs[k] = wdata;
+        regs[k] = value;
         match k {
-          0x01 => { length[0] = 64 - zext(wdata[5:0], 9); }
-          0x06 => { length[1] = 64 - zext(wdata[5:0], 9); }
-          0x0B => { length[2] = 256 - zext(wdata, 9); }
-          0x10 => { length[3] = 64 - zext(wdata[5:0], 9); }
+          0x01 => { length[0] = 64 - zext(value[5:0], 9); }
+          0x06 => { length[1] = 64 - zext(value[5:0], 9); }
+          0x0B => { length[2] = 256 - zext(value, 9); }
+          0x10 => { length[3] = 64 - zext(value[5:0], 9); }
           0x00 => {
             // ending subtraction after a sweep calculation has subtracted turns channel 1 off
-            if old[3] == 1 && wdata[3] == 0 && sweep_negated == 1 {
+            if old[3] == 1 && value[3] == 0 && sweep_negated == 1 {
               on[0] = 0;
             }
           }
-          0x04 => { control(0, old, wdata); }
-          0x09 => { control(1, old, wdata); }
+          0x04 => { control(0, old, value); }
+          0x09 => { control(1, old, value); }
           0x0E => {
-            if wdata[7] == 1 {
+            if value[7] == 1 {
               retrigger_wave();
             }
-            control(2, old, wdata);
+            control(2, old, value);
           }
-          0x13 => { control(3, old, wdata); }
+          0x13 => { control(3, old, value); }
           _ => { }
         }
         // a DAC turned off turns its channel off
@@ -307,6 +359,7 @@ component dmg_apu(COLOR: u1 = 0) {
     // Core/apu.c, Expat licence, gives it, and as SameSuite's channel_3_restart_during_delay measures on the CGB)
     if ch == 2 {
       wave_position = 0;
+      wave_bank = regs[0x0A][5] == 1 ? 0 : regs[0x0A][6];
       wave_sample = wave_byte[7:4];
     }
     if ch == 3 {
@@ -391,13 +444,21 @@ component dmg_apu(COLOR: u1 = 0) {
   }
 
   tick {
-    sample_phase = sample_phase + 1;
-    if wave_age != 7 {
-      wave_age = wave_age + 1;
+    if step == 1 {
+      sample_phase = sample_phase + 1;
+      if wave_age != 7 {
+        wave_age = wave_age + 1;
+      }
     }
-    if write == 1 {
-      write_register();
+    if write != 0 {
+      for lane: u3 in 0..LANES {
+        if (write >> lane)[0] == 1 { write_register(addr + zext(lane, 16), (wdata >> cat(lane, 3'd0))[7:0]); }
+      }
     }
+    if step == 1 { run_dot(); }
+  }
+
+  proc run_dot() {
     let bit12: u1 = counter[12];
     if power == 1 && last_bit12 == 1 && bit12 == 0 && skip_step == 1 {
       skip_step = 0;
@@ -426,7 +487,8 @@ component dmg_apu(COLOR: u1 = 0) {
           2 => {
             wave_age = 0;
             wave_position = wave_position + 1;
-            let b: u8 = wave[wave_position[4:1]];
+            if ADVANCE == 1 && wave_position == 0 && regs[0x0A][5] == 1 { wave_bank = !wave_bank; }
+            let b: u8 = wave[played_byte(wave_position)];
             wave_byte = b;
             wave_sample = wave_position[0] == 0 ? b[7:4] : b[3:0];
           }
