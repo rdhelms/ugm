@@ -1,0 +1,526 @@
+// The programs of vAmigaTS that checks/amiga500-vamiga.ts runs, and what vAmiga gives for each. A line that starts with a
+// letter names a directory of vAmigaTS, and the entries after it, up to the next such line, are of programs in it:
+// <directory of the program>[/<name of its disk without .adf>, if it is another]:<the first 16 digits of the SHA-256 of
+// vAmiga's picture>, after a ! if the Amiga 500 of machines/amiga500 gives another picture. The programs are not here:
+// they are vAmigaTS' (GPL-3.0), and are fetched when the check runs.
+export const PROGRAMS = `
+Agnus/Blitter/bbusy bbusy0:3c639ace4fd4cfb0 bbusy1:ef64369dbf972662 bbusy11l:13691d07c0324799
+ bbusy13f:247d72a2ecc7cfa9 bbusy13l:8a1460be4388ae2b bbusy15:df97ee5010531870 bbusy1f:cc672a35740aec47
+ bbusy2:1b5c7deb9d070d03 bbusy3:a9093a7d5df041bd bbusy4:73444af6f4294854 bbusy5:a9093a7d5df041bd
+ bbusy5f:e0ddfa008a965172 bbusy6:71969b53a913a764 bbusy7:12f2b89d0b549114 bbusy7l:2fc66c126c11253a
+ bbusy9f:95ff4791785d8be1 bbusy9l:d22cda28c2a9202a copbbusy0:1a8a7fab9ec4a3be copbbusy1:1a8a7fab9ec4a3be
+ copbbusy11l:f1c15b60855b6741 copbbusy13f:af41100ea93634d3 copbbusy13l:386bcf2d3ecb07ac copbbusy15:af41100ea93634d3
+ copbbusy1f:403f141724e00d88 copbbusy2:1a8a7fab9ec4a3be copbbusy3:403f141724e00d88 copbbusy4:403f141724e00d88
+ copbbusy5:403f141724e00d88 copbbusy5f:af41100ea93634d3 copbbusy6:403f141724e00d88 copbbusy7:af41100ea93634d3
+ copbbusy7l:386bcf2d3ecb07ac copbbusy9f:403f141724e00d88 copbbusy9l:f1c15b60855b6741
+Agnus/Blitter/bltint bltint1:37fd6f1db170f7e0 bltint2:ada3daff069f3f09 bltint3:e8a35d7bd10a6699
+ bltint4:7caeaea0c50a95d0 bltint5:56b3e1861ef54b65 bltint6:d5a82359987e0a1a bltint7:b4cee913893d6d65
+Agnus/Blitter/bususage bususage0:8695a22a8053eacd bususage0l:03909b417fdb409f bususage1:bb7e8437b8bcd1e2
+ bususage10:0e939d59375374c6 bususage10l:8c5bfe83f3fae77c bususage11:113e48de80f2c983 bususage11l:8c5bfe83f3fae77c
+ bususage12:ea30b40b354bba28 bususage12l:3e8621d546f5b107 bususage13:113e48de80f2c983 bususage13f:579ea9e10bdb6bad
+ bususage13l:3e8621d546f5b107 bususage14:5cd15bc362951799 bususage14l:f831a7b91ff7e0af bususage15:fc8901e2dc286d65
+ bususage15l:f831a7b91ff7e0af bususage1f:a76916ced0da8fcd bususage1l:03909b417fdb409f bususage2:51d72f79544bb709
+ bususage2l:8c5bfe83f3fae77c bususage3:655cbfde2a08d264 bususage3l:8c5bfe83f3fae77c bususage4:3a146e3d9c6be416
+ bususage4l:3e8621d546f5b107 bususage5:655cbfde2a08d264 bususage5f:b0a712fbb2b905eb bususage5l:3e8621d546f5b107
+ bususage6:1aad0f488d277f38 bususage6l:f831a7b91ff7e0af bususage7:a6eb46aa16f3f2c9 bususage7l:f831a7b91ff7e0af
+ bususage8:d030be5b39a28f04 bususage8l:03909b417fdb409f bususage9:fc7a4cc78ae1c2b0 bususage9f:d302e79b6a9209f9
+ bususage9l:03909b417fdb409f
+Agnus/Blitter/cputim cputim1:dc626957601d5b06 cputim10:4c9b936c1fd26c64 cputim2:a9e55a2a233262db
+ cputim3:7f9bc7d58596bc90 cputim4:0dd26c869775b91b cputim5:a77494ce681cf37a cputim6:a77494ce681cf37a
+ cputim7:bb69c6e9683ddf5b cputim8:867bbc1c8b5b39e3 cputim9:fd8f421d35e098bc invisible0:204dc3e065bf9961
+ invisible1:5278038692ef9591 invisible10:3cdbfbfec9c94ace invisible11:74e4a1a38b5be06b invisible11l:0871dea6fd0c952a
+ invisible12:6cff8558a6e1b8ca invisible13:74e4a1a38b5be06b invisible13f:2f19b303e9ee675b
+ invisible14:ee69d3844d879c47 invisible15:8f3ee33567aae1ea invisible15l:0871dea6fd0c952a
+ invisible1f:06088a683012174b invisible2:b6a3dafb6e0b016d invisible3:2ef5575bbc761357 invisible4:7c8a1d3bf319429b
+ invisible5:2ef5575bbc761357 invisible5f:634f7260f1ac164d invisible6:aa88ed10e11fb0e4 invisible7:7ac74d3c3699ef4c
+ invisible8:29c30b571b9cfe68 invisible9:6fad5b0b40055dae invisible9f:665d66a342836021
+Agnus/Blitter/dmacon dmacon1:f97b60935760030b dmacon2:812d62eccfaf272d dmacon3:2cd566748e732e98
+ dmacon4:055499537284c382 dmacon5:d49d49830a243b0b dmacon6:1d4311158cad1e78 dmacon7:93bfec5ac115df49
+ dmacon8:0d603c4687bb3030 dmacon9:e77528c1bd001794 dmaoff1:a9d98cd4ffea7411
+Agnus/Blitter/fill fill0:d4923b3e97691493 fill1:d4923b3e97691493 fill2:0b42a02c1c658284 fill3:59948ee9bfa086bd
+ fill4:bbd27ce3b85fa869 fill5:43d2f8732db94865 fill6:bbd27ce3b85fa869 fill7:43d2f8732db94865
+Agnus/Blitter/irqtim irqtim0:cf4cac37f1da1b0e irqtim1:50d07bd9fcf2c312 irqtim10:b5da3f0b541187e2
+ irqtim11:4d66041f2f6873a7 irqtim11l:a48931edd874d9f3 irqtim11l1:a48931edd874d9f3 irqtim11l3:a48931edd874d9f3
+ irqtim11l4:a48931edd874d9f3 irqtim12:d3fb793c28a1207c irqtim13:d22cfa5065097fcb irqtim13f:a388f1cb31edf364
+ irqtim14:d51fc4396607da03 irqtim15:3cfb90eabeec7321 irqtim15l:fb4c9a715502b809 irqtim15l1:fb4c9a715502b809
+ irqtim15l3:fb4c9a715502b809 irqtim15l4:fb4c9a715502b809 irqtim1f:8381d6974c0ad3c2 irqtim1l:57cf07cc56f6d6fe
+ irqtim2:b54c9655718f5b5e irqtim3:53c58c1d8fbaece8 irqtim4:298246ca854cc715 irqtim5:5e1fb3e337decea8
+ irqtim5f:57b9f869393734cf irqtim6:14ccf5da10f62dc1 irqtim7:9b6b14262c4ac816 irqtim8:53392360b4c3ba15
+ irqtim9:703861ce89b393ec irqtim9f:cf88448abf1833ad
+Agnus/Blitter/line bsh1:2eda29cb1c74bde2 bsh2:7e2d064235355306 bsh3:6a08d5a9441c9265 bsh4:d3a74072ddc80e80
+ channels1:ebd54d4c46ef3595 channels2:7aaf53c9ca62af06 channels3:a26f41b91f342fff channels4:fcf0c04781e23038
+ combined1:d401d3643b57b20e combined2:38d6c69229f64536 line1:a59df4f35a1a11a5 line10:85b0a987653777d2
+ line11:1102defde02a7e7b line12:a59df4f35a1a11a5 line13:a59df4f35a1a11a5 line2:f799daed50c17924
+ line3:abf2a7c06b3ef349 line4:74b241533228275f line5:3302df08b7c8db2e line6:68d22932d595616f line7:8b7ffcb725d7622a
+ line8:8b7ffcb725d7622a line9:f959c488c641a0f2 mask1:f121694670a54d64 mask2:905fa8c54aa5b149 mask3:af14fb699336b4dd
+ start1:a4e366bfe1017ea6 start2:c6583d156d6f3f4a zero1:a152012325e7a869
+Agnus/Blitter/misc barrel1:16d6ca729d72f132
+Agnus/Blitter/race race0:51c322d0b8a6aaaf race1:d22d0ff39cd54d5d race10:4e7daf24044ce576 race11:4daea533d7c6f613
+ race12:7f253f3ccf03d8c5 race13:4daea533d7c6f613 race14:6ddac4cd01788ed2 race15:975a725af4ccc82a
+ race2:d22d0ff39cd54d5d race3:f8ed6afc549e924c race4:4b81037cf3cc231f race5:f8ed6afc549e924c race6:f8ed6afc549e924c
+ race7:335a267fde54c1a0 race8:15cdd11ee66581e2 race9:50ba531277e2ba8f toggle1:38144aefc813c4fb
+Agnus/Blitter/sblit sblit0:ccfac0a1ddf41815 sblit1:97e1352bbed34d77 sblit10:ccfac0a1ddf41815
+ sblit11:fdc6764a136d472c sblit12:4fe7fa79428808d2 sblit13:ecad53c44f09a255 sblit14:4fe7fa79428808d2
+ sblit15:a16a6b66a26c7f26 sblit2:ccfac0a1ddf41815 sblit3:4fe7fa79428808d2 sblit4:4fe7fa79428808d2
+ sblit5:0a4e4583ff57b0b6 sblit6:4fe7fa79428808d2 sblit7:2137ea0769a70561 sblit8:ccfac0a1ddf41815
+ sblit9:97e1352bbed34d77
+Agnus/Blitter/timing timing0:9e61832b78388fd3 timing1:efdf8b7ef6df84d4 timing10:9839532fb5efa7e1
+ timing11:3b9002df579b9621 timing11l:22766f9c2a1bd042 timing11l1:22766f9c2a1bd042 timing11l3:22766f9c2a1bd042
+ timing11l4:22766f9c2a1bd042 timing12:53b779fdd99916b3 timing13:298bc1fd8f937ac8 timing13f:aa0055bc400c3fe8
+ timing14:ab819b272a90d314 timing15:96328e42ee1510dd timing15l:dfc0807925ad8024 timing15l1:dfc0807925ad8024
+ timing15l3:dfc0807925ad8024 timing15l4:dfc0807925ad8024 timing1f:6f792e0b70a1b996 timing1l:40c4b3a640d9dd54
+ timing2:bd8c40348c88dec8 timing3:96587278fe0abf12 timing4:88c726c0ba99c081 timing5:e742b70211d6223e
+ timing5f:707cb4fb67c1c9c2 timing6:bc08c8e277e3fb6f timing7:d80a9118e2dc0dce timing8:ed065ddd68a80732
+ timing9:99732198ed98e44b timing9f:08b4ee92be47cba5
+Agnus/Blitter/undocumented undocumented1:4c0f7702f7416cf4
+Agnus/Blitter/wrap wrap15:42285c9db972b5b3
+Agnus/Copper/CopDma cycleE0:d6cae2cd8dadd727 dasdma1:e65eff8fd3ad6c84 dasdma2:89e1f647cbee2557
+ !dmatoggle1:1d176cc6799e164e
+Agnus/Copper/Irq irq1:b517ec6711ed68ac irq2:9147ff8693e2cd59 irq3:962c6244f1025388 irq4:4f2cd67b7584c644
+Agnus/Copper/Skip copskip1:8b7fbf29d8b2d1d6 copskip2:1c479d02e16e10bb copskip3:4ac9409f3ebf2e45
+ copskip4:e7ecedec1be8100b copstrt1:3b6ccb3ac174ca13 copstrt2:3b6ccb3ac174ca13 skipbfd1:c8ca6f7892fbcc9c
+ skipbfd2:e1f0e528ff96a632 skipbfd3:af8628ee62b0497b
+Agnus/Copper/Wait copwait1:0e542c3c53d45701 copwait2:c37e1c5362b3ac52 copwait3:7f8598560f913703
+ copwait4:294c2e4e3d53b4ca copwait5:a71521f35bc2d919 copwait6:31b57d3eb2091357 copwait7:bf172cdb34602e7c
+ copwait8:93b902f147cdd251 copwait9:2a91df4c3a360f86 waitblt1:1429129d09dcdc09 waitblt2:a744a219a6361ab5
+ waitblt3:7a39dac70ccb0f74 waitblt4:ee0a7f78c51841bb waitblt5:d71e8fe1d5cbedd7
+Agnus/Copper/copbpl copbpl1:996252304a99cfb1 !copbpl1h:500b11472ff17d35 copbpl2:530f54b965ef3a7a
+ !copbpl2h:9929a95703aac943 copbpl3:ba0019d615109d46
+Agnus/Copper/coprace coprace1:ff651a4bd8859a8e coprace2:9f46959205f7d7a1 coprace3:1300effdaf47042c
+Agnus/Copper/coptim copblt1:5310df4439a4d424 copcpu1:06e6783fdf570463 coptim1:6c005011da0d1fa5
+ coptim2:8078f674ae7a8ba6 coptim3:359f36a8383981b6 coptim4:08cfbb1cc3f6e09c coptim5:2ffffcf0c075dc6c
+ oldcoptim1:9eb729c723865f67 oldcoptim2:265af56cdf625c2c oldcoptim3:1d9778df1a185011 oldcoptim4:74df9fa0ecb60c55
+ oldcoptim5:1d9778df1a185011
+Agnus/Copper/copvbl copvbl1:27d24b50e47837eb copvbl1b:27d24b50e47837eb copvbl1c:27d24b50e47837eb
+ copvbl2:8a1478ef9b2ddfdb copvbl2b:8a1478ef9b2ddfdb copvbl2c:8a1478ef9b2ddfdb copvbl3:16b577822bd53e16
+ copvbl3b:16b577822bd53e16 copvbl3c:16b577822bd53e16 copvbl4:50bde7f41a50e044 copvbl4b:50bde7f41a50e044
+ copvbl4c:50bde7f41a50e044
+Agnus/Copper/cross cross1:476e90be76f0f148 cross2:76e3e20543b990a7 cross3:ad7a9c175fdda378 cross4:7b4e5a197a6c1a0e
+ cross5:4d22718d29a05192 cross6:503913ac5fa2d753 steal1:ea3505bbd31c0263 steal2:84958ffa111d32bf
+ steal3:76e35314f962819c steal4:d5a3fd097d43ad83 steal5:d5a3fd097d43ad83 steal6:d5a3fd097d43ad83
+ steal7:994bf6f0a98c645b
+Agnus/Copper/halt halt1:03d7f9326b51af50 halt2:9f597e5028c2313b halt3:ddcaf063694cf0ce halt4:3e8825a0067c6bfc
+ halt5:f5dd26ede4f2eede
+Agnus/Copper/lc lc1:3f3c1a35ed2242ba lc1b:966fe9a95a9bbb69 !lc2:d5d3edd234747223 lc2b:26ff5cf7553d3dab
+ !lc3:a9d2abc1958aeb13 lc4:09f735a570000f4a
+Agnus/Copper/mask skipmask1:73134ef11aaef84f skipmask2:a01cbe4176f86d84 skipmask3:a01cbe4176f86d84
+ skipmask4:0705ed77a8381fc5 skipmask5:0705ed77a8381fc5 skipmask6:e94cbbd6aaf84601 skipmask7:e94cbbd6aaf84601
+ skipmask8:f4f987c3cbd42fe3 waitmask1:eff7476fe9587635 waitmask2:9655fd82e9c9f44a waitmask3:9655fd82e9c9f44a
+ waitmask4:eef86f436aac4699 waitmask5:eef86f436aac4699 waitmask6:540a891a044dacf3 waitmask7:540a891a044dacf3
+ waitmask8:8e130d790bd29d4d
+Agnus/Copper/oldJump jump1:5612b17f18949908 !jump1b:3569b280102acaed jump1c:7af977ac21c22c92 jump2:77482a95de11b59d
+ jump3:f0f4787b9dd43431 jump3a:15846bdc2b92f37b jump4:f985b4eab67d6aa1 jump5:fedd757d28414d3e
+ jumpbpu1:ea4a222e8c1e960e jumpbpu2:e68ccd3a46f8b70b jumpbpu3:0710f68e8eb2f46d jumpbpu4:d90fc11a80979074
+Agnus/Copper/vblrace vblrace0:1300effdaf47042c vblrace1:3251bca684b3f2b5 vblrace2:2c3486a72746a8a2
+ vblrace3:695c5a34d11bb567 vblrace4:2667dfb7ec89eaeb vblrace5:e1e97b7cfb5b8df2 vblrace6:a5f5823e47dcf7bc
+ vblrace7:dce614546ea9dc00 vblrace8:12e42bcf06b318ef vblrace9:825da588aec29f95
+Agnus/DDF/DDF arosddf1:183cdb02f684b4e4 arosddf2:183cdb02f684b4e4 arosddf3:183cdb02f684b4e4
+ arosddf4:9c297bbb378a380a ddf1:4c0f7702f7416cf4 ddf10:4c0f7702f7416cf4 ddf2:4c0f7702f7416cf4 ddf3:4c0f7702f7416cf4
+ ddf4:4c0f7702f7416cf4 ddf5:4c0f7702f7416cf4 ddf6:4c0f7702f7416cf4 ddf7:4c0f7702f7416cf4 ddf8:4c0f7702f7416cf4
+ ddf9:4c0f7702f7416cf4 dmaslots:65835140f1a73c97 doublematch1:1f5d37acbd0bdeba farright1:4c0f7702f7416cf4
+ farright3:41ac2391114ecc65 hwstop1:4c0f7702f7416cf4 hwstop2:4c0f7702f7416cf4 hwstop3:4c0f7702f7416cf4
+ hwstop4:4c0f7702f7416cf4 hwstop5:4c0f7702f7416cf4 hwstop6:4c0f7702f7416cf4 hwstop7:4c0f7702f7416cf4
+ hwstop8:4c0f7702f7416cf4 lupo1:4c0f7702f7416cf4 oldhwstop1:6f8d25a8155f9c2d oldhwstop2:2cf95ec0b525ea30
+ oldhwstop3:83d6edc4001d42c4 oldhwstop4:38004ad4757b6f91 reenable1:4c0f7702f7416cf4 shift1:4c0f7702f7416cf4
+ shift2:4c0f7702f7416cf4 shift3:4c0f7702f7416cf4 shift4:4c0f7702f7416cf4 shift5:4c0f7702f7416cf4
+ single1:4c0f7702f7416cf4 single2:4c0f7702f7416cf4 single3:4c0f7702f7416cf4 single4:4c0f7702f7416cf4
+ single5:4c0f7702f7416cf4
+Agnus/DDF/DDFTIM ddftimcop1:c9985fdc667068ca ddftimcop2:c9985fdc667068ca ddftimcop3:fc67af97b6f4c8cb
+ ddftimcop4:fc67af97b6f4c8cb ddftimcop5:4ebebba60d53699c ddftimcop6:4ebebba60d53699c ddftimcop7:d75901910c475027
+ ddftimcop8:d75901910c475027 ddftimcop9:3b695af339577a9f ddftimcpu1:8212bc2a115abd8a ddftimcpu10:35657472905e5256
+ ddftimcpu11:97c3aa555b8b6f12 ddftimcpu12:97c3aa555b8b6f12 ddftimcpu13:72d9e93cf646e56a ddftimcpu14:41f8807cd8d4375f
+ ddftimcpu15:907a2838149ff7f8 ddftimcpu2:8212bc2a115abd8a ddftimcpu3:cfe656e8a2afa523 ddftimcpu4:cfe656e8a2afa523
+ ddftimcpu5:bb92b72dc125b212 ddftimcpu6:bb92b72dc125b212 ddftimcpu7:a16fb1a362059acb ddftimcpu8:a16fb1a362059acb
+ ddftimcpu9:3cf58f142cbc793c
+Agnus/DIW/DIWV diwv1:eed235939985a3f3 diwv10:e79a4fa7efe928b7 diwv11:e79a4fa7efe928b7 diwv12:c3a6d3f26520aeb4
+ diwv13:c3a6d3f26520aeb4 diwv14:c3a6d3f26520aeb4 diwv15:c3a6d3f26520aeb4 diwv16:9627ecd616246014
+ diwv17:6120da85713c9092 diwv2:1d8411916289df49 diwv3:d1867b5bf703cd79 diwv4:07d9a2c686b409c9 diwv5:2cf399bbf0752817
+ diwv6:d1821f4550e09864 diwv7:d90ba0ece36ed0a3 diwv8:f9331a4c781c9898 diwv9:c3a6d3f26520aeb4 onoff1:513b0eb3c9dea786
+Agnus/DIW/OLDDIW diw1:94e777b4a67fe774 diw10:3d1f32256cc54393 diw11:c0cafd5cde2cb2a9 diw2:7310288a01dda6ab
+ diw3:bd7bd592e9eae7cf diw4:95e99e591feacd93 diw5:08b503000b8698ce diw6:6a1fd1522980925f diw7:b77ed89682931e65
+ diw8:80c61bb6f15797ba diw9:e7a23fe7813ef835 diwvert1:4c0f7702f7416cf4
+Agnus/Registers/BPLMOD bplmod1:2b37f5e16cf96f3f bplmod2:56c782a15aa3610b bplmod3:dfb3e28f21a880fc
+ bplmod4:955e83992bfa6a53 bplmod5:ffea0c7c5a426fd8 bplmod6:ac6f95248b56884e
+Agnus/Registers/BPLPTR bplptr1:a1ec89ee53ec2494 bplptr2:993fbc930cb4fc29 bplptr3:6d5f50e1c34dee6b
+ bplptr4:4c0f7702f7416cf4 bplptr5:4c0f7702f7416cf4 bplptr6:4c0f7702f7416cf4 drop11:4c0f7702f7416cf4
+ drop21:4c0f7702f7416cf4 drop22:4c0f7702f7416cf4 drop31:4c0f7702f7416cf4 drop32:4c0f7702f7416cf4
+ drop33:4c0f7702f7416cf4 drop41:4c0f7702f7416cf4 drop42:4c0f7702f7416cf4 drop43:4c0f7702f7416cf4
+ drop44:4c0f7702f7416cf4 drop51:4c0f7702f7416cf4 drop52:4c0f7702f7416cf4 drop53:4c0f7702f7416cf4
+ drop54:4c0f7702f7416cf4 drop55:4c0f7702f7416cf4 drop61:4c0f7702f7416cf4 drop62:4c0f7702f7416cf4
+ drop63:4c0f7702f7416cf4 drop64:4c0f7702f7416cf4 drop65:4c0f7702f7416cf4 drop66:4c0f7702f7416cf4
+ dropcpu41:4c0f7702f7416cf4 dropcpu42:4c0f7702f7416cf4 dropcpu43:4c0f7702f7416cf4 dropcpu44:4c0f7702f7416cf4
+ dropcpu61:4c0f7702f7416cf4 dropcpu62:4c0f7702f7416cf4 dropcpu63:4c0f7702f7416cf4 dropcpu64:4c0f7702f7416cf4
+ dropcpu65:4c0f7702f7416cf4 dropcpu66:4c0f7702f7416cf4
+Agnus/Registers/DMACON bltspr1:6af40e86de9fbf57 bltspr2:7f51e99362ff9e26 bploncop1:438d36ba38bf0efc
+ bploncop2:438d36ba38bf0efc bploncop3:f7ffb970460dd8d4 bploncop4:f7ffb970460dd8d4 bploncpu1:dab814704e361c59
+ bploncpu2:dab814704e361c59 bploncpu3:4550f69f5c61220d bploncpu4:4550f69f5c61220d bpoffbug1:ceaa871ce8940215
+ bpumod1:7c86bb98549babba bpumod2:6b0fdda388989cba bpumod3:38a86ef3e7105696 bpumod4:0c4ca14ba1da03ae
+ reenable2:528c9cef787b7acf reenable3:f362c866f0717873 !resmod1:9f196e7773ceeb13 resmod2:ed5723a5c4734d14
+ resmod3:2c7a7e1f87918225 !resmod4:9f196e7773ceeb13 sprdiscop1:9a13dc12401633ec sprdiscop2:3629ae0349f030cd
+ sprdiscop3:fc49788ac4121111 sprdiscpu1:bbebeb227e760b92 sprdiscpu2:ff0a117f7772051b sprdiscpu3:c2077811fe266cb2
+ sprenacop1:c13a25c77c3bf7bc sprenacop2:e9e636069c871c31 sprenacop3:74137c293ac2f498 sprenacpu1:f1ed1ad25e8b1364
+ sprenacpu2:52bb335089db564b sprenacpu3:bd9e22bf4ee3a754
+Agnus/Registers/VPOS cycle01v:767a674a74e06327 cycle01vh:2cae54cb69d6f7eb cycleD9v:ac94d0f3ea94efc2
+ cycleD9vh:95ce890cb6e4e3bf ersy1:f62e65bafb8afe23 !ersy2:cd877c4f0eb6a8d3 lof1:1ab4f5aa7266a990
+ lof2:cab4245253efdf04 probe1:551d99292840f98f probe10:00ebf0fc859e9d9e probe11:c59dfaa4ecc26971
+ probe12:e538218c9e825458 probe13:a2ef0a59314261bb probe2:31927d434fa9c7c5 probe3:05fdc82f4d124016
+ probe4:c9be32f4299fa902 probe5:2167896757724ea4 probe6:7ca312c0a16120a5 probe7:003cd2b703e7fb4e
+ probe8:ee4f4ed1e231be99 probe9:9bb2d6e0c11bd15d vhpos1:54c5284c21183b31 vhpos2:677d6f01aaf31416
+ vhpos3:0ef3cb2ba27d30e6 vhpos4:0ab2d4d05420b62c vhpos5:0ab2d4d05420b62c vprobe1:9100d58662e89bfd
+ vprobe2:dcfae0438e919635 vprobe3:03febfec59ad4ba0 vprobe4:d7df619ad3b59b1a
+Agnus/Registers/oldDMACON bplen0:d2c4aaf8d4da3b31 bplen0b:d2c4aaf8d4da3b31 bplen1:099219cb7a77dc4f
+ bplen2:ce4c1562df41eed0 bplen3:94d90f3e71218bf3 bplen4:f4f3d33818a05e16 bplen5:c4f851d7fb07073c
+ bplon1:a9f846757699daa2 bplon1h:44503faa204af2cf bplon2:5bf03c452348d67b bplon2h:10654b635526f468
+ bplon3:e9e693a2204ff331 bplon3h:f4e4ea6f0102888c bplon4:68d2a45ab4660321 bplon4h:580489d0bc262007
+ oldbplen1:099219cb7a77dc4f oldbplen2:ce4c1562df41eed0 oldbplen3:94d90f3e71218bf3 oldbplen4:f4f3d33818a05e16
+ oldbplen5:c4f851d7fb07073c
+CIA/CIA/Timer cont1:3433d389f5570170 cont2:9ab1211d044074b2 cont3:74b78dc1f12d87d4 cont4:0465e356291ba99e
+ timer1:406c1ab68fbc774c timer2:2e509ecce709306f timer3:217c44f78c61a3f4 timer3b:217c44f78c61a3f4
+ timer3c:217c44f78c61a3f4 timer4:217c44f78c61a3f4 timer4b:217c44f78c61a3f4 timer4c:217c44f78c61a3f4
+ timer5:4c656bc072e01bfe timer5b:fd2d3a882f5be360 timer5c:e31928fa62568b86
+CIA/CIA/autostart autostart1:f025b454962e1a7d autostart2:0f2add7f38287909 autostart3:f67ee4e3b690d546
+ autostart4:664cab6a42c35aa7
+CIA/CIA/ciaa ciaa1:2d5b5123ef1ca30b ciaa2:2d5b5123ef1ca30b ciaa3:0dcd7df08ae5ce8f
+CIA/CIA/ciab ciab1:692781c56ee20010 ciab2:692781c56ee20010
+CIA/CIA/ciareg aprab0:ebed65c6cb7ebe65 aprab1:6b4ef2fc4d30a1bd aprab2:6b4ef2fc4d30a1bd aprab3:aed741d4109147ce
+ !aprab4:7427525781b42cfc bprab0:d38eb736c807006e bprab1:1f2a8415991589e3 bprab2:1f2a8415991589e3
+ bprab3:aed741d4109147ce bprab4:1f2a8415991589e3
+CIA/CIA/cnt cnt1:a44d468a335d0c3b cnt1b:618b6ca025a0cc50 cnt2:59edac7cb1bcd7c4 cnt3:1a5263743dff5c61
+ cnt3b:8f39d1f32825a129 cnt3c:c70e4586c821419a cnt3d:4d3eb8034d0e6b4d cnt3e:ddc766ea1d41ab28 cnt4:ed3bcf251b3039c9
+ cnt5:1a5263743dff5c61 cnt6:4e683e17f8cad834
+CIA/CIA/old_ciab ciab1:851417296d0d38ae
+CIA/CIA/oldcnt cnt1:a221a33d9a40a3e5 cnt2:f4d129f72615e9a4 cnt3:a221a33d9a40a3e5 cnt4:a4136ee2fa2ccc54
+ cnt5:256321fb3046ff2f cnt6:697f0a6f7bb1f264 cnt7:9a139423b853bfe8
+CIA/CIA/ser ser1:677ce1683ae8282c ser2:677ce1683ae8282c ser3:54f0f51e1cb7ecc0 ser4:677ce1683ae8282c
+ ser5:54f0f51e1cb7ecc0 !ser6:5aa9e8138a208f55 ser7:b6a519d0070cfc3f
+CIA/TOD/tod latch1:387c1c0092dcb5d0 latch2:31e36e6e592acff1 latch3:aed741d4109147ce latch4:31e36e6e592acff1
+ latch5:31e36e6e592acff1 latch6:aed741d4109147ce latch7:31e36e6e592acff1 latch8:31e36e6e592acff1
+ latch9:31e36e6e592acff1 !tod1:008233b33c3dd29d !tod2:53a71ef5b0702489 !tod3:673a3bc7b3acbab0 tod4:e0700e4204cb6951
+ !todbug1:3e423c7d080289cd !todbug2:55f2155affed0a15 todbug3:6226082178ca79e0 todbug4:e26125700d326586
+ !toddelay1:34944ba50e5c2036 toddelay2:875230c98b7107de toddelay3:b88f255a6b4e88d5 !todint1:d9e41984a32fc1e2
+ !todint2:3008a35a8ba208ff !todint3:d0b360a451227da6 !todint4:e5d620d129978282 todpulse1a:9f1422aaef1cc43c
+ todpulse1b:0e9ed5db8a8303f0 !todpulse2b:6e8d4dd88e9e8182
+CIA/TOD/todtim todcntA1:41ea53b42593229b !todcntB1:e6bb0221215ebfda !todirqA1:2cd9146ea3b665fa
+ !todirqB1:16576ffb470c745b
+CIA/TOD/todvice 0alarm:02ea442e092e970d 1alarm:02ea442e092e970d
+CPU/CpuCol cpucol:d5e7adf20f8a8031 cpucol2:5def32228c122291 cpucol3:d521474f6e4e141e
+CPU/Exceptions/Interrupt interrupt1:7e930261ae459017 interrupt2:99aac08e50969fea interrupt3:93c77553d30f1e45
+ interrupt4:a37dd5f318b1b6d8
+CPU/Exceptions/StackFrame !addrerr1:941edf79ab44dadd !addrerr10:633819638e39c247 !addrerr11:2b56dd45c2901ccd
+ !addrerr12:49be9e30d73174d9 !addrerr13:dcb09364b5f09831 !addrerr14:097d0a974d6613bc !addrerr15:3b1d54c2789f7585
+ !addrerr16:dd5a5650158c1ce9 !addrerr17:a55e2e1627ece711 !addrerr18:c3e8a0bbb47b7178 !addrerr19:0abb737d071c6966
+ !addrerr2:973175dfbb551e02 !addrerr20:803e3be67481d3ba !addrerr21:b6fc57c404b4306a !addrerr22:202849264294fb6d
+ !addrerr23:c75d5d73ab52bad9 !addrerr24:7ecfb3d113604a48 !addrerr25:b26d9fcb54f1e791 !addrerr26:d2940a16affed129
+ !addrerr27:fbddd3ffc097898d !addrerr28:a993e2a2263524e7 !addrerr29:74ceefaf9c87dec1 !addrerr3:0d59bfa800286748
+ !addrerr30:8b34f16887a0f9b3 !addrerr31:ee62b363b82c8c36 !addrerr32:93f4ddc5885aba04 !addrerr33:61783c93deef594c
+ !addrerr34:2f2c3ec7b27f2d8a !addrerr35:5f600c3856f64763 !addrerr36:a48ad3f4b4b47354 !addrerr37:d93e7b809a125383
+ addrerr38:b0e2fb78c8cc4666 !addrerr39:4f786e5179133c23 !addrerr4:30793e90ed79cda1 !addrerr40:d50c14108028c9d1
+ !addrerr41:208290941ab179cf !addrerr42:869606d277b1b009 addrerr43:0ba0590a561c7daa !addrerr5:99daabd86cabe4b3
+ !addrerr6:20d478d5400e0a15 !addrerr7:4b9fb8313f919d68 !addrerr8:356dd6f434eb2046 !addrerr9:44e2f295cccd345f
+ stackframe1:ad9de0c7bfddb5fc stackframe2:1a0fc119aad5296f stackframe3:5c5235e5e8e7451a stackframe4:cda4ace46818ec38
+ stackframe5:9d130838cdb446a8 stackframe6:0b91be4675af4265 stackframe7:d2cb065f220b2f8d
+CPU/IPL/ABCD ABCD:27a6ce4ad8269170
+CPU/IPL/ADD ADD1b:4c68bdb88b010ee8 ADD1l:031a7fbbdd7e73f4 ADD1w:ad1c6e4d1fdc0f35 ADD2b:dabf99f7afc2918f
+ ADD2l:3682c6a9db50a472 ADD2w:2b06b78153a49be6 ADDA1l:249d911e03e85d73 ADDA1w:bbb7a6f39ae66e25
+ ADDA2l:f3642eb5ac2b8bcb ADDA2w:d984ddf3e253887e ADDQb:58efdad88cce0298 ADDQl:55b4c76a571a26b4
+ ADDQw:58efdad88cce0298 ADDX1b:ed5b538de2094fa1 ADDX1l:51f1434085ef9e0e ADDX1w:ed5b538de2094fa1
+ ADDX2b:db73873bcc1c7bde ADDX2l:8bb6ee60d1482acf ADDX2w:db73873bcc1c7bde ADDX3b:fc265ae9a3e00782
+ ADDX3l:496fcfb25787925c ADDX3w:fc265ae9a3e00782
+CPU/IPL/AND AND1w:536933f70d764b90 AND2l:17e64f9df0bbb5a9 AND2w:41ed833fdad5f140 AND3l:6054cb6e5dd2e35e
+ AND3w:353cc7b22f79ce57 ANDCCR:231f2e98c42f3f8e
+CPU/IPL/ASL AND1b:536933f70d764b90 AND1l:98d1bdeaeba71c7b ASL1b:6e6463b8bc7de9a3 ASL1l:59b969663616096d
+ ASL1w:6e6463b8bc7de9a3 ASL2w:2d4c7cce05cbc191 ASL3w:e1f1bab31dc05848 ASL4w:afaa294469119820
+CPU/IPL/BCHG BCHG1:564aaec06f12cb41 BCHG2:e9d6ffc63cb0c4b7 BCHG3:b5f41ec47250d5d0 BCHG4:5b5f3b250730783a
+ BCHG5:260912e8ccbe2e5a BCHG6:8c6695c8cea8ee90 BCHG7:134a8fd9fa892d0a BCHG8:134a8fd9fa892d0a
+CPU/IPL/BKPT BKPT1:0a8bbcb60045becb
+CPU/IPL/BSET BSET1:564aaec06f12cb41 BSET2:e9d6ffc63cb0c4b7 BSET3:b5f41ec47250d5d0
+CPU/IPL/BSR BSR1:86d4388c50dcfc69 BSR2:86d4388c50dcfc69
+CPU/IPL/BTST BTST1:ec35c36234877813
+CPU/IPL/Bcc BEQ1:35e4971e836eb15b BEQ2:693931464955710c BNE1:4beda24cd1ea755c BRA1:09c4f576e2521260
+CPU/IPL/CHK CHK1:1ed660e2d8a51a83 CHK1b:1068d04e414f1cad
+CPU/IPL/CLR CLR1b:f78c4973aa22e59a CLR1l:0202cbf4f850c234 CLR1w:f78c4973aa22e59a CLR2b:3a4d98d408a44c24
+ CLR2l:1d785c2c4f84fb03 CLR2w:3a4d98d408a44c24
+CPU/IPL/CMP CMP1b:460b0350a52ab6d0 CMP1l:063ff36de9d15964 CMP1w:460b0350a52ab6d0 CMP2b:f9b9497810efe5ed
+ CMP2l:7a70da33fe213c24 CMP2w:f9b9497810efe5ed CMPA1l:9e7fb3169019634b CMPA1w:2d6bf83e30f4dbfc
+ CMPA2l:0c53b7c118cbe84d CMPA2w:f29b191123e48ae2 CMPI1b:96710c786b878684 CMPI1l:20d94ca448524061
+ CMPI1w:96710c786b878684 CMPI2b:4df1329b22883728 CMPI2l:159d9699f1229b52 CMPI2w:4df1329b22883728
+ CMPMl:bdde5cf6a9099c61 CMPMw:1cb3ec7263db1f5c
+CPU/IPL/DBcc DBEQ1:f65dfac5817e9a54 DBEQ2:2eaa1865d2270737 DBRA1:e51420acbf3d0ea0
+CPU/IPL/DIV DIVS1:0a904b32be819794 DIVS2:323af68e4e53646c DIVU1:0a904b32be819794 DIVU2:b02163cbbf719af6
+CPU/IPL/EXG EXG1:94404ef7d2dba10a
+CPU/IPL/EXT EXT1l:414796eede29b521 EXT1w:414796eede29b521
+CPU/IPL/ILLEGAL ILLEGAL1:dd68b7f130b9cfb7
+CPU/IPL/JMP JMP1:52cfec7fca63b237
+CPU/IPL/JSR JSR1:4deaecdfa1ade61a
+CPU/IPL/LEA LEA1:6c378f14d043283d
+CPU/IPL/LINK LINK1:ae04e1a63fd3b328
+CPU/IPL/LSL LSL1b:dcd2fb04362e4cd1 LSL1l:d793d676e3e2a112 LSL1w:dcd2fb04362e4cd1 LSL2w:2d4c7cce05cbc191
+ LSL3w:63265df0da350f2a LSL4w:ae90b9e8fbebd47b
+CPU/IPL/MOVE1 MOVE1b:cc0b524c1b9360b7 MOVE1l:27b57a79415f6e24 MOVE1w:cc0b524c1b9360b7
+CPU/IPL/MOVE2 MOVE2_12b:f7e680a8194ec3eb MOVE2_12l:2219d3b1b07930b8 MOVE2_12w:f7e680a8194ec3eb
+ MOVE2_1b:a7da2a9da4eca873 MOVE2_1l:d647cf0e9bc08c6a MOVE2_1w:acb8c73205c6d624 MOVE2_3b:7472ee809341bb64
+ MOVE2_3l:8a185284d2d22ab5 MOVE2_3w:7472ee809341bb64 MOVE2_4b:7472ee809341bb64 MOVE2_4l:8a185284d2d22ab5
+ MOVE2_4w:7472ee809341bb64 MOVE2_5b:e57c96bda9a891db MOVE2_5l:c95dce6204924352 MOVE2_5w:e57c96bda9a891db
+ MOVE2_6b:83290bb8d8197aa3 MOVE2_6l:f1b976e678339200 MOVE2_6w:83290bb8d8197aa3 MOVE2_7b:d6ec0dcb2b877438
+ MOVE2_7l:81a66c90cdec0ec2 MOVE2_7w:d6ec0dcb2b877438 MOVE2_9b:8fc319bf6e93a309 MOVE2_9l:d1d4315f809ff2b8
+ MOVE2_9w:8fc319bf6e93a309 MOVE2b:678a9ef1012a0207 MOVE2l:5e3935cddda8b204 MOVE2w:678a9ef1012a0207
+CPU/IPL/MOVE3 MOVE3b:b9c283fb563a7035 MOVE3l:33a60bb32a715739 MOVE3w:b9c283fb563a7035
+CPU/IPL/MOVE4 MOVE4b:b9c283fb563a7035 MOVE4l:a9ae07e06bf5153f MOVE4w:b9c283fb563a7035
+CPU/IPL/MOVE5 MOVE5b:611bb824f2f8636c MOVE5l:408b53db079b380f MOVE5w:611bb824f2f8636c
+CPU/IPL/MOVE6 MOVE6b:5e272045f08ab9ee MOVE6l:4abaaa6c1bce3417 MOVE6w:5e272045f08ab9ee
+CPU/IPL/MOVE7 MOVE7b:611bb824f2f8636c MOVE7l:a22751f922b7e10a MOVE7w:611bb824f2f8636c
+CPU/IPL/MOVE8 MOVE8b:845f27de65eabad8 MOVE8l:24521f31372be51b MOVE8w:845f27de65eabad8
+CPU/IPL/MOVEA MOVEA1l:6bcc2c9bd55f4a12 MOVEA1w:b073a1cfb8c6957a MOVEA2l:561274de8508fef3 MOVEA2w:b2a7e9b430c8b490
+CPU/IPL/MOVEM MOVEM1:d6e54bb93b51a0da MOVEM2:db08367fcd6ba473
+CPU/IPL/MOVEP MOVEP1l:f1b976e678339200 MOVEP1w:83290bb8d8197aa3 MOVEP2l:4fe425a3ac27edb1 MOVEP2w:93154d5541c17427
+CPU/IPL/MOVEQ MOVEQ:fc01f1ff8c0d7ca3
+CPU/IPL/MUL MULU1:4754ec938f872386 MULU2:1b38ad39c4f260ae MULU3:61088b22e802b38b
+CPU/IPL/NBCD NBCD1:b7b10b9ab458dfba NBCD2:a66e63390472bf5b
+CPU/IPL/NEG NEG1b:e56120632ef24b69 NEG1l:d60416323a058255 NEG1w:e56120632ef24b69 NEG2b:a66e63390472bf5b
+ NEG2l:60895aae946d577e NEG2w:a66e63390472bf5b
+CPU/IPL/NOP NOP:85009aa6e9b74ac7
+CPU/IPL/NOT NOT1b:e56120632ef24b69 NOT1l:d60416323a058255 NOT1w:e56120632ef24b69 NOT2b:a66e63390472bf5b
+ NOT2l:60895aae946d577e NOT2w:a66e63390472bf5b
+CPU/IPL/PEA PEA1:70a461d831e13237 PEA2:3146f4710b3b4ff1 PEA3:63534839f63f197d PEA4:952036d94f8880cb
+ PEA5:f9f96cd91ec6e0da PEA6:0f9ebeeeb80a4abb
+CPU/IPL/RTE RTE1:376913c744be4968
+CPU/IPL/RTS RTR1:74fd218ab8d03c13 RTS1:d3bd4cfc32fa88e7 RTS2:ab2b3f3fca8f76ff
+CPU/IPL/SUB SUB1w:ad1c6e4d1fdc0f35
+CPU/IPL/SWAP SWAP1:e4d1f17cb7466a21
+CPU/IPL/Scc SEQ1:ac880072da2c8461 SEQ2:33bf854fa0053ead SNE1:d70a5b1fafe90d42 SNE2:33bf854fa0053ead
+CPU/IPL/TAS TAS1:f9ec10b447bbaab4 TAS2:6ea4c552b268cc66
+CPU/IPL/TRAP TRAP1:ac3ef14a83eb455f TRAP2:ccccc7ec93f821b3 TRAPV1:85009aa6e9b74ac7 TRAPV2:a5a03a3f0a5651a2
+ TRAPV3:1b5b339ecefe1865 TRAPV4:b5d7ff8555df1ea0
+CPU/IPL/TST TST1b:460b0350a52ab6d0 TST1l:802a50bcf2cae967 TST1w:460b0350a52ab6d0 TST2b:80e5cde1d50a75f7
+ TST2l:f6370f82e2d705bb TST2w:80e5cde1d50a75f7
+CPU/IPL/UNLK UNLK1:35f44d8b3ff6eb28
+CPU/Misc/Movem movem1:6b14c790916b7a2a movem2:4c0f7702f7416cf4
+CPU/Misc/Order moveorder1:4c0f7702f7416cf4
+CPU/Misc/Prefetch prefetch1:c31a3e62c5119cd6 prefetch2:c31a3e62c5119cd6 prefetch3:214d247f5ff229dd
+ prefetch4:c31a3e62c5119cd6 prefetch5:c31a3e62c5119cd6 prefetch6:a951701e1c142199
+CPU/Misc/Timing timing1:8ea8c441e8ed7b70 timing2:825730c6c7333aa7 timing3:332246c907d6e1fb timing4:e8cc9a8edcab0682
+ timing5:482b758fea07cd22 timing6:d0f9bf107a740750 timing7:8675988c5acfc3f4
+CPU/Misc/Trace trace4:1b65149cde7f2aab trace4b:55107d2c92984d27 trace5:90cac5938c4bb720 trace5b:7b888da0c8f1dbc8
+ trace6:addfed656d94ac98 trace6b:6a746c66997c2287
+CPU/Prefetch DIVS:542427c9407aba33 DIVU:a2c72aeafb14153c MULS:fd8ae587295ad3f4 MULU:fd8ae587295ad3f4
+CPU/Timing/ABCD ABCD:9119de0b9b700bde ABCD2:b37a6d223af29513 ABCD3:013d023e345ab13d
+CPU/Timing/ADD ADD1b:dc303dc76f510412 ADD1l:2a274278a85306ac ADD1w:3e63818972369bd3 ADD2b:1819061095c1cb18
+ ADD2l:1a7608e0bd13ab4d ADD2w:a71d58adefa67302 ADDA1l:a93087163e2181bd ADDA1w:91896acc7629492d
+ ADDA2l:b839c05e895cd0cc ADDA2w:36ba6bc410ba5118 ADDQ1b:8a463c5efd8f15c7 ADDQ1l:2ccf659291910dc3
+ ADDQ1w:537744b82bf3becf ADDQ2b:95596b2d31e0d354 ADDQ2l:ab643c9ba3285e04 ADDQ2w:95596b2d31e0d354
+ ADDQ3l:ab643c9ba3285e04 ADDQ3w:ab643c9ba3285e04 !ADDXb:e2dd39ffad70a232 ADDXl:d8686eec81e9c35a
+ ADDXw:578e1b39b24cc719
+CPU/Timing/AND AND1b:a73d444a7741f9fd AND1l:e5f752d47c4b8879 AND1w:3747470d78e3b796 AND2l:db5a5b26cd940af4
+ AND2w:72b0c0d894428086 AND3l:3af2e9706338b44b AND3w:c2a6ba4ba6260fec ANDCCR:97d3c913e853040a
+CPU/Timing/ASL ASL1b:05fdc4776ad2dde9 ASL1l:23eaa2ef32df9766 ASL1w:04a787f49894a917 ASL2w:ab026bc52270ec65
+CPU/Timing/BCHG BCHG1:fa395986a8c5b350 BCHG2:fdee795bd17dd34d
+CPU/Timing/BKPT BKPT1:7477ca8561a3b735
+CPU/Timing/BSET BSET1:9da59fe487227445 BSET2:9f65a4fcad72ba0d
+CPU/Timing/BSR BSR1:7857d39dce8aa3b5 BSR2:d706d37d232f70d9
+CPU/Timing/BTST BTST1:a73d444a7741f9fd BTST2:3546e89db31b297d BTST3:a53252ff94c74648
+CPU/Timing/Bcc BEQ1:c8ea3be30b0e4f3b BEQ1b:898184b5ad541cfb BRA1:0ebfbdf0f7615093 BRA1b:81ad0485bbc7fcfc
+ BRA1c:b3c7a0ca152b7ac9
+CPU/Timing/CHK CHK1:25a64b2c068394dc CHK2:c9e0ef148c26f22a CHK3:7e31143a2f592ecf CHK4:cce533e8376895eb
+ CHK5:873ad37ae4962956 CHK6:8cbd592982a93b8d
+CPU/Timing/CLR CLR1b:ab38dfa891a75cbf CLR1l:ee9e117c699b897f CLR1ll:d9f379c34b89d3dd CLR1w:e63b2f3223522d0a
+ CLR2b:387e0d71eec0c02a CLR2l:bcf30aaf19f1b77e CLR2ll:0ebb5c4c96a5b30c CLR2w:387e0d71eec0c02a CLR3b:f538239c1fcf83b7
+ CLR3l:5ef60b37e915d8f5 CLR3w:c4da4bec1813004e CLR4b:958e627c9c21815d CLR4l:02360c54ef7e9465 CLR4w:df85bac309bb647d
+CPU/Timing/CMP CMP1b:89c4cd0b33515ce1 CMP1l:18d94bfbf27c7f82 CMP1w:1e69cdf0a233f41e CMP2b:c786ee3f1cb0cf23
+ CMP2l:3d9acc28b273a720 CMP2w:c786ee3f1cb0cf23 CMP3b:813e223b975d4964 CMP3l:df34f8737d41813a CMP3w:063e6dae66c4aae2
+ CMP4b:2cbd009623ebcf0a CMP4l:863d283a8bba897f CMP4w:113c5c2240e3efb5 CMP5b:4eb065a0bf8e1435 CMP5l:3cf944805cd1beb4
+ CMP5w:4eb065a0bf8e1435 CMPA1l:18d94bfbf27c7f82 CMPA1w:381eadaa64111cea CMPA2l:90bf3aa8f248b7e2
+ CMPA2w:8b46713c795a7ddf CMPI1b:078a391c7b8ab51a CMPI1l:4dfb53a4c74ad3f0 CMPI1w:078a391c7b8ab51a
+ CMPI2b:3fb2d58f61e00d05 CMPI2l:c5355ebc6b4eb32a CMPI2w:3fb2d58f61e00d05 !CMPMb:405ffedcde5b44d6
+ CMPMl:36ab05c6acf5b5b7 CMPMw:96b87c4c3ee760e9
+CPU/Timing/DBcc DBEQ1:0306573fe938770f DBEQ2:bbd2d7d17c3682be DBEQ3:fc2d5985af605c73 DBRA1:7900af03228f29e8
+ DBRA1b:514926ee48fc4282 DBRA1c:f22f78cae9f5f790
+CPU/Timing/DIV DIVS1:691469a51b01d761 DIVU1:c04cfc194312cb83
+CPU/Timing/EXG EXG1:b12da4240ad033ca
+CPU/Timing/EXT EXT1l:a44c4889f15f2cae EXT1w:a44c4889f15f2cae
+CPU/Timing/JMP JMP1:ecf4384692a57e83 JMP2:5f204f8f437e0534 JMP3:151b78a792eb1c30
+CPU/Timing/JSR JSR1:ccb03b420da6f4a2 JSR2:d706d37d232f70d9
+CPU/Timing/LEA LEA1:3ef2a8fa79860e9d
+CPU/Timing/LINK LINK1:42e9a80a2278bacb LINK2:42e9a80a2278bacb
+CPU/Timing/MOVE1 MOVE11B:75f9046285fb1ef2 MOVE11L:59a76a4b7f575c74 MOVE11W:75f9046285fb1ef2 MOVE1B:7b6bf26872df87b8
+ MOVE1L:c0b4fde340c47704 MOVE1W:4395639aa3dd096b
+CPU/Timing/MOVE2 MOVE22B:dced50da9fe815c6 MOVE22L:c246b4ffb1380c82 MOVE22W:28f67291543ae790 MOVE2B:7f06b49dd5fbaf1d
+ MOVE2L:4d30a0728351b08f MOVE2W:ee173def58a0de96
+CPU/Timing/MOVE3 MOVE33B:6c232c23743cb436 MOVE33L:280de1e0d3b6f4ca MOVE33W:43a14be77447e536 MOVE3B:e99b49ea6078b7dc
+ MOVE3L:0fef1b7622218a7f MOVE3W:f474f38673324c83
+CPU/Timing/MOVE4 MOVE44B:abd60de75f2a9995 MOVE44L:99da404a0f595e2b MOVE44W:abd60de75f2a9995 MOVE4B:74c43db8de1769da
+ MOVE4L:ce18197492e1cf08 MOVE4W:b698a79fb5754f7c
+CPU/Timing/MOVE5 MOVE55B:1b00697822a71c92 MOVE55L:0efaa2b6f1b4dfea MOVE55W:618fa2f1e73e0e4b MOVE5B:26b5acb0196b2d9e
+ MOVE5L:419b44b4bba16204 MOVE5W:2e2faaf29bc2337d
+CPU/Timing/MOVE6 MOVE66B:1bd72f3671a22038 MOVE66L:14fc7e6443c871cb MOVE66W:1bd72f3671a22038 MOVE6B:91a908127e57ae8d
+ MOVE6L:0101fba3dc801b4f MOVE6W:19a8da5f81362e17
+CPU/Timing/MOVE7 MOVE7B:778f9a26d5f9e06c MOVE7L:e20a04cc935b48cd MOVE7W:778f9a26d5f9e06c
+CPU/Timing/MOVE8 MOVE88B:4e1d7adff664c424 MOVE88L:5d9a1e75ecb1615a MOVE88W:92f2610145dde584 MOVE8B:b0efed3c7ac86d62
+ MOVE8L:54a1ddfb898e6088 MOVE8W:9da4ee7098a5a0d4
+CPU/Timing/MOVEA MOVEA1L:058938b3e16830ae MOVEA1W:f5a9b7367fdc8cfa MOVEA2L:60b6592cd3d567ae MOVEA2W:7fc6acb1f84aa126
+CPU/Timing/MOVEM MOVEM1:0ce41715bddf0d5a
+CPU/Timing/MOVEP MOVEP1:1a622a6b0caa423a MOVEP2:96e389401d3f203f
+CPU/Timing/MOVEQ MOVEQ:fc8f08efa1afe368
+CPU/Timing/MUL MULS1:499ed8c281ab2974 MULS2:c5a19c52e54af55a MULS3:b8ddf4d4ffa7d2cc MULU1:29b54a5e948a2e7c
+ MULU2:5f1ea9e79a604fdc MULU3:380d42ba62b427d2
+CPU/Timing/NBCD NBCD1:ab807f195b0e5962 NBCD2:8f853310a8c68e83
+CPU/Timing/NEG NEG1b:22d396c93f841259 NEG1l:08abc432756415a9 NEG1w:98529a29d6839a1e NEG2b:696a526b91d4f69f
+ NEG2l:29111c463d675a41 NEG2w:2ddaba80e54e60a4 NEGX1b:22d396c93f841259 NEGX1l:136eaaf2f3cf4a22
+ NEGX1w:2251923a6e55ad22 NEGX2b:696a526b91d4f69f NEGX2l:29111c463d675a41 NEGX2w:2ddaba80e54e60a4
+CPU/Timing/NOP NOP:8adacdac7e6f6b15
+CPU/Timing/NOT NOT1b:b2a9395a6e3ca646 NOT1l:909b827f14b1907c NOT1w:2469a0ee3c93988f NOT2b:fa21391b2dbd8ee2
+ NOT2l:d66b10c9e9c00d74 NOT2w:9667170d38c5a7b1
+CPU/Timing/PEA PEA1:b058c83365f9b768
+CPU/Timing/RTE RTE1:527348e7eac62df8 RTE2:88e222c219ca4d87
+CPU/Timing/RTR RTR1:e07faf95a00167d1 RTR2:f88f4396e8cfdbf4
+CPU/Timing/RTS RTS1:f1364ecc35ce41e0 RTS2:ef7044508806ca06
+CPU/Timing/STOP stop1:fc6d008830323c06 stop2:99217308dcd9c1f2 stop3:a99f01f273ce8e45 stop4:c90bcd83cd2f8bdf
+ stop5:c89468ca4fa3195b
+CPU/Timing/SWAP SWAP1:d9eefd7010cba705
+CPU/Timing/Scc SEQ1:0c1945fc2faf462d SEQ2:288079f9967d1fc0 SEQ3:54db6023adae34ae SEQ4:54db6023adae34ae
+ SEQ5:b2798e68bec964b7 SEQ6:b2798e68bec964b7 SNE1:66d9568e6590dfc3 SNE2:4af55f5f1c5c72b2
+CPU/Timing/TAS TAS1:32c686d16c2e2bf8 TAS2:7c14ae5aa84f362e
+CPU/Timing/TRAP TRAP1:a40dbf4e5d7dc657 TRAP4:a1c96f4e3faf3977 TRAPV1:781a078031eec284 TRAPV2:c6d2846e09e32231
+ TRAPV3:e8a183f108a5b58b TRAPV4:926b04333cda523a TRAPV5:e7a698e715b714c7
+CPU/Timing/TST TST1b:f5a9b7367fdc8cfa TST1l:058938b3e16830ae TST1w:f5a9b7367fdc8cfa TST2b:25caf2bd2ba1713d
+ TST2l:c4b6445cafa80fbb TST2w:25caf2bd2ba1713d
+CPU/Timing/UNLK UNLK1:3ab32a1a65cee428
+Denise/DIW/DIWH diwsub:8c5bb7e12f3d4833 diwsub2:55fbf36617594d8f diwswitch1:53b58a6733afd0b7
+ diwtim0:59127d0cee08c74d diwtim1:6789bd59ae3c1b09 diwtim1b:a7f6f5b7d80d2a64 diwtim2:6789bd59ae3c1b09
+ diwtim2b:a7f6f5b7d80d2a64 diwtim3:2f4cba9014872f13 diwtim3b:7991da77e5a15517 diwtim4:2f4cba9014872f13
+ diwtim4b:7991da77e5a15517 minmax:2a38a0575505077f minmax2:06f505d03db8b2ae minmax3:f16a71f5f2061ede
+Denise/Misc/Id agacheck:47c723b8d1ea9793 !deniseid:1f2a8415991589e3
+Denise/Modes/ham ham8:6f1b1b42624fd63b ham8_a:a24dfdcaa2ec58d1 ham8_b:f34d5e6f555b2c58 ham8hires:f8b49dde3369d729
+ ham8hires_a:f8b49dde3369d729 ham8hires_b:f8b49dde3369d729
+Denise/Modes/superhires ddf1sh:499b99e0b9a7063e ddf2sh:499b99e0b9a7063e
+Denise/Registers/BPL0DAT bpl0dat1:c61fadb4568bdafa bpl0dat2:b5f1f27b4f49f9a6 bpl0dat3:9a7ba2e414543d3f
+ bpl0dat4:f1d9c5a8bc081378
+Denise/Registers/BPLCON0 block0:4c0f7702f7416cf4 block0m:4c0f7702f7416cf4 block1:4c0f7702f7416cf4
+ block1m:4c0f7702f7416cf4 block2:4c0f7702f7416cf4 block2m:4c0f7702f7416cf4 block3:4c0f7702f7416cf4
+ block3m:4c0f7702f7416cf4 !hilo:33fa3f0969be4fae invplanes1:4c0f7702f7416cf4 invprio0:4c0f7702f7416cf4
+ invprio1:4c0f7702f7416cf4 invprio2:4c0f7702f7416cf4 invprio3:4c0f7702f7416cf4 modes0:4c0f7702f7416cf4
+ modes0b:4c0f7702f7416cf4 modes0c:4c0f7702f7416cf4 modes1:4c0f7702f7416cf4 modes1b:4c0f7702f7416cf4
+ modes1c:4c0f7702f7416cf4 modes2:4c0f7702f7416cf4 modes2b:4c0f7702f7416cf4 modes2c:4c0f7702f7416cf4
+ modes3:4c0f7702f7416cf4 modes3b:4c0f7702f7416cf4 modes3c:4c0f7702f7416cf4 modes4:4c0f7702f7416cf4
+Denise/Registers/BPLCON1 overscan1:4c0f7702f7416cf4 overscan1b:4c0f7702f7416cf4 overscan2:4c0f7702f7416cf4
+ overscan2b:4c0f7702f7416cf4 overscan3:4c0f7702f7416cf4 overscan3b:4c0f7702f7416cf4 overscan4:4c0f7702f7416cf4
+ overscan4b:4c0f7702f7416cf4 overscan5:4c0f7702f7416cf4 overscan5b:4c0f7702f7416cf4 overscan6:4c0f7702f7416cf4
+ overscan6b:4c0f7702f7416cf4 simple0:a61b03237850fe7d simple10:6bcfb8e04932692e simple12:ce841b5dfa78a3cb
+ simple14:ce841b5dfa78a3cb simple2:a61b03237850fe7d simple4:6309e248af59c8c5 simple6:6309e248af59c8c5
+ simple8:6bcfb8e04932692e timing1:4c0f7702f7416cf4 timing2:4c0f7702f7416cf4 timing3:4c0f7702f7416cf4
+ timing4:4c0f7702f7416cf4 timing5:4c0f7702f7416cf4
+Denise/Registers/BPLCON2 dualpf1:0752ce646d2ca17d dualpf10:c1da8224f3548d7c dualpf11:2eab59a7c1e85be9
+ dualpf12:2966e46327d2c283 dualpf2:b483682a4d85c781 dualpf3:bb8490a7b2478572 dualpf4:2b5c05c3547409d6
+ dualpf5:1ee4252809c873ad dualpf6:89252857db0ed7aa dualpf7:9184c07d475b2ce2 dualpf8:6b8f01674caaa1f6
+ dualpf9:1af696e9780d6061 killehb:c0a88f969acea58f killehb2:4c0f7702f7416cf4
+Denise/Registers/COLOR colorlag:bb4ea4be71f3456f rdram:717ed8d1898b48bf rdram2:c68f54d7c8f695d7
+ rulevern:29ad6fab153b8d2f rulevern2:ace00f090e3241fc
+Denise/Sprites/align !spralign:cee621b0a91f8ca4
+Denise/Sprites/attached attached1:633f51f65d3d683c attached2:efc8832aba50f3e4 attached3:8c2653bb31093e45
+ attached4:8c2653bb31093e45 attached5:7d3a695220b4f7f2 attached6:c3bbfedc5077e834
+Denise/Sprites/blocked blocked1:19a3091042b78c20 blocked2:19a3091042b78c20 blocked3:da55e959673ed482
+ blocked4:377f70c73ddc2f45
+Denise/Sprites/clip clip1:4c0f7702f7416cf4 clip1h:4c0f7702f7416cf4 clip2:4c0f7702f7416cf4 clip2h:4c0f7702f7416cf4
+ clip3:4c0f7702f7416cf4 clip3h:4c0f7702f7416cf4 !diwclip1:f45ab64b747ff080 !diwclip1a:f45ab64b747ff080
+ !diwclip2:f45ab64b747ff080 !diwclip3:64136cecbfa734e0 !diwclip4:64136cecbfa734e0 !diwclip5:6101391b61dbcf02
+ !diwclip6:6101391b61dbcf02 !diwclip7:ab84ce7c594d6911 !diwclip8:ab84ce7c594d6911 !newclip1:e3c5a4576de004fb
+ !newclip2:e3c5a4576de004fb !newclip3:ece1543ba926cb00 !newclip4:ece1543ba926cb00 !newclip5:4d249a05187a1bb9
+ !newclip6:269209f1149b3f74 !newclip7:a56a66cc661bb4a4 !newclip8:32f5187a8d59017a !spredge:394d3a923ba56a08
+ !sprgate:e915cb18d4da8a69
+Denise/Sprites/collision sprcoll1:4c0f7702f7416cf4 sprcoll1d:4c0f7702f7416cf4 sprcoll2:4c0f7702f7416cf4
+ sprcoll2d:4c0f7702f7416cf4 sprcoll3:4c0f7702f7416cf4 sprcoll3d:4c0f7702f7416cf4 sprcoll4:4c0f7702f7416cf4
+ sprcoll4d:4c0f7702f7416cf4 sprcoll5:4c0f7702f7416cf4 sprcoll5d:4c0f7702f7416cf4 sprcoll6:4c0f7702f7416cf4
+ sprcoll6d:4c0f7702f7416cf4 sprcoll7:4d082b6bce972bde sprcoll7d:b64e2c29342f4e36 !sprcoll8:7658f46a5abd9d3f
+ !sprcoll8d:8711b8d84ce557c0 sprcollbrd1:4c0f7702f7416cf4 sprcollbrd2:4c0f7702f7416cf4
+Denise/Sprites/general invcoord:72e4a616c1fb9dc9 reenable1:2f001799157b571e !sprbpu1:2d6a1a7a7dfa6537
+ !sprbpu2:602afea888d6ec63 sprdat1:f2b72fe87b1e0640 sprdat2:f2ef65f2d68cf411 sprites1:15f330c119961337
+ sprites2:f4c2ce309f26da9f sprites3:5a9c18b8dbc2a8aa sprites4:10b7c4a8dee9bee7 !sprites5:f469306e940cf52e
+ !sprites6:f469306e940cf52e !sprites7:f469306e940cf52e termination1:0ae0209e5d82ca8f
+Denise/Sprites/manual manual1:210085cdd3ce5b43 manual2:5a673d50f5657a31 manual3:fccbc39ed8c182ec
+ manual4:789b767592e00327 manual5:faa1ddfa2d6df92e manual6:f5ac49c68bb8b9d7 vblen1:5975f096daca557f
+Denise/Sprites/multiplex multiplex1:af5ea8137781ec76
+Denise/Sprites/sprdrop sprdrop1:b4e1d0de9a2c1dd9 sprdrop2:7064b407f33bcdb5 sprdrop3:7064b407f33bcdb5
+ sprdrop4:c880a37bced4452b sprdropcpu1:79f4543249105865 sprdropcpu2:fb76915481a33d4a sprdropcpu3:fbbe7793eba19b5b
+ sprdropcpu4:0600bbebbd7c22c8 sprdropcpu5:d366219b8c00f399 sprdropcpu6:90a4074eb45cca99
+Denise/Sprites/spritedma interfere1:0ceda48708ee75c3 interfere1b:acdc4918bd4982f4 interfere2:c8bc38cc23d79da9
+ interfere2b:b36557370cf3a417 interfere3:5c3a0772b0fb40f3 interfere3b:7b91277e14359b3f interfere4:768b464f0c9d4fc2
+ interfere4b:8f9e3284c5805b52 interfere5:9433afb4fcfa5fa5 interfere5b:8b3c6fb13d2bef51 interfere6:768b464f0c9d4fc2
+ interfere6b:8f9e3284c5805b52 sprdma1:bbdd421b11ec2c04 sprdma10:ef46613b42bb1074 sprdma11:40098a5c7fdd8f32
+ sprdma12:2d34eb512675a891 sprdma13:ea7a7a04c368ea88 sprdma14:39e619d428e3590f sprdma15:e7a36f3c5c7d22f3
+ sprdma16:e334d532476f508a sprdma17:ab531a085e136297 sprdma18:c63033d4957e66d8 sprdma19:3cc56f51c888fd79
+ sprdma2:ca52b0ea26da20f5 sprdma20:70019287e7575362 sprdma21:c6874d68e1320356 sprdma3:18d7391c7598289a
+ sprdma4:216d611fb8940376 sprdma5:62903d1825490856 sprdma6:7e3ffe20a0065002 sprdma7:74d651b512402a2c
+ sprdma8:aca06b5250cc8c30 sprdma9:d55e0d0e3e07a782
+Denise/Sprites/timing oldsprtimdat:a788d736daaf1953 oldsprtimpos:67f2cf538371babb sprdmadat1:2546ab544475c46e
+ sprdmadat2:24ceef0c0e3d8129 sprtimctl1:8023b743bc67b9ca sprtimdat1:535ae1f06697b1c5 sprtimdat2:98ca7cc8104e33dd
+ sprtimpos1:a6588f2a2ea9cc71
+Mainboard/Ports/JOYxDAT joy0dat:aed741d4109147ce joy1dat:aed741d4109147ce joytest1:0ab7c38fc473b312
+Mainboard/Ports/Keyboard noack1:3117af1d45b78b1a
+Mainboard/Ports/POT !cmp0hi:e4abe62631eb2760 !cmp0lo:b908174edf475f2f !cmp1hi:e4abe62631eb2760
+ !cmp1lo:b908174edf475f2f pot0dat1:63ff440ab0b977ce pot0dat2:aed741d4109147ce pot0dat3:ea9bcf5ae31c2606
+ pot0dat4:ebc3971c5a8eca0d pot0dat5:aed741d4109147ce pot0dat6:96bdce58f257d465 !pot1dat1:bf38b80ebd1dcc8a
+ potgo0:aed741d4109147ce potgo1:aed741d4109147ce potgo2:aed741d4109147ce potgo3:aed741d4109147ce
+ potgo4:a8fccd379c9bc2eb potgo5:aed741d4109147ce potgo6:aed741d4109147ce potgo7:aed741d4109147ce
+ potgo8:a8fccd379c9bc2eb !potout1:a3189d65282bff65 potout2:0acade95db5edbe6 !potout3:463dc817dd8bd05f
+ potout4:4e8e5f5218ad0ae3 !potout5:6f3c262c3c8ecdeb !potout6:d346b12370f916d3
+ !potout7/potout7_A500_ECS:f473142215ef7130 potout8:aed741d4109147ce start1:49d0da96b695d708 start2:49d0da96b695d708
+ stop1:07fbbaec836f047b stop2:599132127fe4e0e5
+Mainboard/UART/tbeirq tbeirq1:b23b00d228d5e3ae tbeirq2:a84c26737ccc4586 tbeirq3:f5f763d877659fc0
+ tbeirq4:25f1e500e7d600fd tbeirq5:b3c115d4e0515300 tbeirq6:1d23681063bc7c27
+Mainboard/UART/tsre tsre0:f0b8a11a1699da00 tsre1:f2436b33cd94d881 tsre2:8772a10355abe449 tsre3:3e9179b5f72792f9
+ tsre4:39e3cab33c7ab6cf tsre5:f02110b038f69249 tsre6:725f32536d109579 tsre7:ab27809ac91919bb tsre8:a7aa93bc774de367
+ tsre9:19d751ec1b3736ec
+Mainboard/UART/txirq txirq0:e24eeb01449e9801 txirq1:e24eeb01449e9801 txirq2:e24eeb01449e9801 txirq3:e24eeb01449e9801
+ txirq4:e24eeb01449e9801 txirq5:e24eeb01449e9801
+Memory/Ram/byteacc byteacc1:464d2294ce7ff5bd
+Memory/Ram/memtim memtim1:fcc42b470d1ae5a4 memtim2:f9fb683b97fe4790
+Memory/Ram/uninit !uninit1:4395704d95b05cc6 !uninit2:5a67980fc95689f6
+Memory/Rom/mirror custC:05ece972082a5a68 custD:648c7d05f68a39fc custE:f60e252b8858469c customC1:f0ffe274d7580246
+ customC2:304cddaa59bfd9d6 customD1:304cddaa59bfd9d6 customD2:f50814826ff153bc customE1:f0ffe274d7580246
+ customE2:f0ffe274d7580246 kickmirror/kickmirror1:3e042ba08c82c598
+Misc/Init/Registers !showcia1:de569c0620cfd268 !showcia2:638750334cf0556b showocs:e785ddb224f664c7
+Paula/Audio/modulation dmamod1:4c0f7702f7416cf4 dmamod2:4c0f7702f7416cf4 dmamod3:4c0f7702f7416cf4
+ dmamod4:4c0f7702f7416cf4 irqmod1:9614fb45f2186e5b irqmod2:3f91f0a382eb354f irqmod3:7a179362f416bfb4
+ irqmod4:7a179362f416bfb4
+Paula/Audio/simple !dmaaud1:5a0b6b6330312211 !dmaaud2:5a0b6b6330312211 dmaonoff1:db97bc1503c5574f
+ dmaonoff2:a17d60830e1c987b irqaud1:1515c79e0d74c1c2 !pertimer1:aa0144d5e40b3ba1
+Paula/Audio/timing audtim1:fe3d159b325f2396 audtim2:b57fd6cb4f5a1f91 audtim3:b1a1b4cf0612ecf5
+ audtim4:f9e6be7ff8d27681 audtim5:fe3d159b325f2396 audtim6:80cafba9efebc9e6 audtim7:80cafba9efebc9e6
+ dmalen0:ed57a1d3fa410422 dmatim1:aad2a4eb7caecaf9 !dmatim2:cb47ebe5c335f3df dmatim3:e4ec2006442759d4
+ dmatim4:c2046742bd9746a6 dmatim5:b2e9476fb3a2fc36 !dmatim6:d8ab3c80b5d7ddcb dmatim7:076b3becf6fdf2e3
+ dmatim8:87f6a242d88c4016
+Paula/Drive/drivereg drivereg1:c47891c9a9534be2 drivereg2:c47891c9a9534be2
+Paula/Drive/index !index1:1e489f4422a1ef0d index2:4c0f7702f7416cf4
+Paula/Drive/read read1:7cf4373f86e63d97 read2:7cf4373f86e63d97 !read3:16ba0371e8600cf0 !read4:16ba0371e8600cf0
+ read5:7cf4373f86e63d97 !read6:38327fc6815990c4 read7:7cf4373f86e63d97 !read8:38327fc6815990c4
+Paula/Drive/step step1:cbf16cc0b2b37157 step2:41de3a7baf34d541 !step3:6ea94c2519dce208 !step4:6ea94c2519dce208
+ step5:cbf16cc0b2b37157
+Paula/Drive/sync sync1:4c0f7702f7416cf4 !sync2:3b43bae4d6e0be82
+Paula/Interrupts/basicint basicint1:84a4da612dfce0d0 basicint2:3333c137beb64a4c basicint3:93234d3d208c9bcc
+ basicint4:6cda117eee0a2d69 basicint5:9dfbce1da9a91445 basicint6:6448d4bfaa0719bd basicint7:d045f00773055dd7
+Paula/Interrupts/ciaack ciaack/ciaack1:c937ebe930d972ab
+Paula/Interrupts/int int1:13bd5d645279eacf int1b:aa482d4a68bc7c10 int2:2a7591fd9ab5913b int3:e7885fd957420e0f
+ int4:f7feec864e77deb6
+Paula/Interrupts/intreg flicker:262f0e6ecc09b1a4 flicker2:e785ddb224f664c7 intreg1:d8e71fac3a2879ff
+ intreg1b:964733bd95373bf0 intreg1c:c295878ac53a6830 intreg1d:bb5bfa863f0fe787 intreg2:b04aab9eae0b5434
+Paula/Interrupts/intreq intreqcia0:bcc15e9e3f87ff33 intreqcia1:217c44f78c61a3f4 intreqcia2:217c44f78c61a3f4
+ intreqcia3:217c44f78c61a3f4 intreqcia4:217c44f78c61a3f4 intreqcia5:217c44f78c61a3f4 intreqvertb1:4bda4131920ad5a7
+Paula/Interrupts/inttim double0:84699258d86dc56b double1:a9e6bd168a46fc3f double10:6d8219566909f0d8
+ double11:3ffcc44c12fc9fcf double12:5e3fa5499e0f5b8c double13:6218ad3551231a63 double14:63442245f932f015
+ double15:b7f430b3fc620552 double16:364b954081010cca double17:62cb593390056e39 double18:7dfb5cd7ed3912ae
+ double19:45d481d29d67068f double2:ffb5de5ee053d316 double20:38bedf911b630941 double3:7b6aa320ebe74783
+ double4:4d9d678936724346 double5:1454ea9c605a6914 double6:767d7bf683d78787 double7:2c291947b52a310b
+ double8:b665ad47ebf2bd24 double9:9d42f912d21d0724 enatim1:e6073c1b81bf3edc enatim2:8effee3bc6584cb3
+ enatim3:e6073c1b81bf3edc enatim4:8effee3bc6584cb3 inttim1:12199fcd51a6e99b inttim2:d40c4cce40441437
+ inttim3:338a216ab645e1a9 inttim4:aac1447243a6a4bf inttim5:aac1447243a6a4bf inttim6:12199fcd51a6e99b
+ timcpu1:f7dcb2f51ea81ad9 timcpu2:630d1703d58a951a
+Paula/Interrupts/irqbpl irqbpl1:f57d7ba54d514d3e irqbpl1b:3ccb4c1acca5fe25 irqbpl2:c9708b5c5a4a092f
+ irqbpl2b:23dcf2b7b2d23150 irqbpl3:d5d5ba8edc843639 irqbpl3b:d697f969670068fd irqbpl4:5a132e68fa9aeb9b
+ irqbpl4b:f90ca987416702b3 irqbpl5:a184f72356a4bc46 irqbpl5b:a72e1bca3e6c878e irqbpl6:4b5ad9501fe730cd
+ irqbpl6b:3ed7169b313a91b5
+Paula/Interrupts/stack stack1:dd4e4e35d0854d52 stack2:e7debd6dab78c4c1 stack3:57ed12addfe1fd41
+ stack4:42de2798951c431d stack5:6a817204f1bf3e01 stack6:271463f6dcf60bf4
+Paula/Interrupts/vblank vblank1:62bcab4459aeff86 vblank2:2b1334ded3627ae5 vblank3:811b14ade86339f7
+ vblank4:1b1a9e603b5764f0 vblank5:e06d4c3af876776a vblank6:997382da253b4d6a vblank7:3320343fe269a7ef
+ vblank8:c27d2dcc5a18d756
+Paula/Registers/ADKCON adkcon1:73298ff21ccb6739 adkcon2:aed741d4109147ce
+`;
