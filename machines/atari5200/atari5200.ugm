@@ -1,0 +1,142 @@
+component atari5200 {
+  in stick1: u6;       // 1: held. Bit 0 up, 1 down, 2 left, 3 right, 4 the lower button, 5 the upper button
+  in stick2: u6;
+  in stick3: u6;       // the first consoles have four ports
+  in stick4: u6;
+  in pad1: u15;        // 1: held. Bit 0 Start, 1 Pause, 2 Reset, 3 *, 4 to 13 the keys 0 to 9, 14 #
+  in pad2: u15;
+  in point_x: u9;      // port 1's stick, as a pointer on the picture; both 0: no pointer
+  in point_y: u8;
+  in point_buttons: u2;
+
+  inst cpu: mos6502;
+  inst antic: atari_antic;
+  inst gtia: atari_gtia;
+  inst pokey: atari_pokey;
+  inst cart: atari_cartridge(SYSTEM = 1);
+  inst mixer: atari_sound;
+
+  mem ram: u8[16384];
+  mem os: u8[2048];
+
+  reg power: u4;       // counts to 8 at power-on, and holds /RESET low until then
+  reg floating: u8;    // the byte that was last on the data bus
+
+  wire res: u1;
+  wire at: u16;        // the address on the bus
+  wire bus: u8;        // the byte on the data bus
+
+  host clock main(ticks = 19687500, seconds = 11);
+  host video screen(memory = gtia.picture, width = 376, height = 240, frame = gtia.frame, pixel_shape = [6, 7]);
+  host audio sound(samples = 19687500, seconds = 11 * 37, strobe = mixer.sample, channels = [mixer.sound]);
+  host media os(memory = os);
+  host media cartridge(memory = cart.file, length = cart.size);
+  host pad port1(input = stick1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Lower button", "Upper button"]);
+  host pad port2(input = stick2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Lower button", "Upper button"]);
+  host pad port3(input = stick3, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Lower button", "Upper button"]);
+  host pad port4(input = stick4, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Lower button", "Upper button"]);
+  host pointer analog(video = screen, x = point_x, y = point_y, buttons = point_buttons);
+  host pad keypad1(input = pad1, buttons = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], labels = ["Start", "Pause", "Reset", "*", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "#"]);
+  host pad keypad2(input = pad2, buttons = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], labels = ["Start", "Pause", "Reset", "*", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "#"]);
+
+  // The counts that POKEY reads for a stick pushed to one end, let go, and pushed to the other.
+  const LEAST: u8 = 8;
+  const MIDDLE: u8 = 114;
+  const MOST: u8 = 220;
+
+  fn along(less: u1, more: u1) -> u8 {
+    return less == 1 ? LEAST : more == 1 ? MOST : MIDDLE;
+  }
+
+  fn stick(s: u4) -> u16 {
+    return cat(along(s[0], s[1]), along(s[2], s[3]));
+  }
+
+  // The keypad's keys by the four middle bits of POKEY's number for them, bits 1 to 4.
+  fn pressed(pad: u15) -> u16 {
+    return cat(pad[5], pad[6], pad[7], pad[0], pad[8], pad[9], pad[10], pad[1], pad[11], pad[12], pad[13], pad[2], pad[3], pad[4], pad[14], 1'd0);
+  }
+
+  fn read(a: u16) -> u8 {
+    match a[15:12] {
+      0 | 1 | 2 | 3 => { return ram[a[13:0]]; }
+      4 | 5 | 6 | 7 => { return cart.has_first == 1 ? cart.dout : floating; }
+      8 | 9 | 10 | 11 => { return cart.has_high == 1 ? cart.dout : floating; }
+      12 => { return gtia.dout; }
+      13 => { return a[11:8] == 4 ? antic.dout : floating; }
+      14 => { return a[11] == 1 ? pokey.dout : floating; }
+      _ => { return a[11] == 1 ? os[a[10:0]] : floating; }
+    }
+  }
+
+  comb {
+    res = power != 8;
+    let halted: u1 = antic.halt;
+    let cpu_has: u1 = !halted;
+    at = halted == 1 ? antic.addr : cpu.addr;
+    bus = halted == 0 && cpu.rw == 0 ? cpu.dout : antic.refresh == 1 ? floating : read(at);
+
+    cpu.clock_enable = cpu_has;
+    cpu.din = bus;
+    cpu.irq = pokey.irq;
+    cpu.nmi = antic.nmi;
+    cpu.res = res;
+    cpu.rdy = antic.rdy;
+    cpu.so = 0;
+
+    antic.res = res;
+    antic.access = cpu_has == 1 && cpu.addr[15:8] == 0xD4;
+    antic.rw = cpu.rw;
+    antic.rs = cpu.addr[3:0];
+    antic.din = cpu.dout;
+    antic.bus = bus;
+    antic.rnmi = 0;
+    antic.lp = 0;
+
+    gtia.access = cpu_has == 1 && cpu.addr[15:12] == 0xC;
+    gtia.rw = cpu.rw;
+    gtia.rs = cpu.addr[4:0];
+    gtia.din = cpu.dout;
+    gtia.bus = bus;
+    gtia.halt = halted;
+    gtia.an0 = antic.an0;
+    gtia.an1 = antic.an1;
+    gtia.trig = cat(!stick4[4], !stick3[4], !stick2[4], !(stick1[4] | point_buttons[0]));
+    gtia.switches = 15;
+
+    // GTIA's switch lines 0 and 1 choose the controller whose keypad and upper button POKEY sees; line 2 powers the
+    // sticks. The chip pulls a line low for a 1 in CONSOL, and the board inverts it.
+    let who: u2 = gtia.sink[1:0];
+    let pressed_keys: u16 = who == 0 ? pressed(pad1) : who == 1 ? pressed(pad2) : 16'd0;
+    pokey.access = cpu_has == 1 && cpu.addr[15:11] == 0x1D;
+    pokey.rw = cpu.rw;
+    pokey.rs = cpu.addr[3:0];
+    pokey.din = cpu.dout;
+    pokey.key = (pressed_keys >> pokey.scan[4:1])[0];
+    pokey.key2 = who == 0 ? stick1[5] | point_buttons[1] : who == 1 ? stick2[5] : who == 2 ? stick3[5] : stick4[5];
+    let points: u1 = (point_x != 0 || point_y != 0) && stick1[3:0] == 0;
+    let first: u16 = points == 1 ? cat(((zext(point_y, 17) * 243) >> 8)[7:0], ((zext(point_x, 17) * 155) >> 8)[7:0]) : stick(stick1[3:0]);
+    pokey.pots = gtia.sink[2] == 1 ? cat(stick(stick4[3:0]), stick(stick3[3:0]), stick(stick2[3:0]), first) : 64'hFFFF_FFFF_FFFF_FFFF;
+    pokey.sin = 1;
+    pokey.clock_in = 1;
+
+    cart.power_on = res;
+    cart.access = !antic.refresh;
+    cart.addr = at;
+    cart.din = cpu.dout;
+    cart.rw = halted | cpu.rw;
+
+    mixer.volumes = pokey.audio;
+    mixer.speaker = 0;
+  }
+
+  tick {
+    if power != 8 {
+      power = power + 1;
+    }
+    floating = bus;
+    if antic.halt == 0 && cpu.rw == 0 && cpu.addr[15:14] == 0 {
+      ram[cpu.addr[13:0]] = cpu.dout;
+    }
+  }
+}

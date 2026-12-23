@@ -1,0 +1,384 @@
+component atari_antic(PAL: u1 = 0) {
+  in res: u1;
+  in access: u1;     // 1: the processor accesses a register in this cycle
+  in rw: u1;         // 1: it reads
+  in rs: u4;
+  in din: u8;        // the byte that the processor writes
+  in bus: u8;        // the byte on the data bus in this cycle, whoever drives it
+  in rnmi: u1;       // 1: the /RNMI pin is low (the 400 and 800's System Reset key)
+  in lp: u1;         // 1: the /LP pin is low (a light pen, or a joystick's button)
+  out dout: u8;      // the register read
+  out halt: u1;      // 1: this cycle is a DMA cycle: the processor does not have the bus
+  out refresh: u1;   // 1: and it refreshes the memory, so that no byte is read
+  out addr: u16;     // the address of any other DMA cycle
+  out rdy: u1;       // 0: the /RDY pin is low
+  out nmi: u1;       // 1: the /NMI pin is low
+  out an0: u3;       // the codes for GTIA of colour clocks 2 * h and 2 * h + 1
+  out an1: u3;
+
+  const LINES: u9 = PAL == 1 ? 312 : 262;
+  const SYNC: u9 = PAL == 1 ? 275 : 251; // the first of the three lines of vertical sync
+
+  reg h: u7;           // the cycle of the line, 0..113
+  reg v: u9;           // the line of the frame
+  reg dmactl: u8;
+  reg dma: u8;         // DMACTL, HSCROL and CHBASE as they were at the start of the previous cycle
+  reg hscrol: u4;
+  reg hs_then: u4;
+  reg chbase: u8;
+  reg charset: u8;
+  reg chactl: u3;
+  reg vscrol: u4;
+  reg pmbase: u8;
+  reg nmien: u2;       // bit 1: display list interrupts, bit 0: vertical blank interrupts
+  reg nmien_then: u2;
+  reg enabled: u2;     // the interrupts that were on in cycle 7 or 8
+  reg nmist: u3;       // bits 7..5 of NMIST
+  reg event: u3;       // the interrupts whose moment this line is, as in nmist
+  reg wsync: u1;
+  reg wait: u1;
+  reg penh: u8;
+  reg penv: u8;
+  reg lp_then: u1;
+
+  // The display list.
+  reg dlist: u16;
+  reg ir: u8;
+  reg low: u8;         // the first byte of an address being fetched
+  reg waiting: u1;     // a jump that waits for the vertical blank has been executed
+  reg first: u1;       // this line is the first of its mode line
+  reg row: u4;
+  reg region_end: u1;  // this mode line ends a vertically scrolled region
+  reg ended: u1;       // this line is the last of its mode line
+
+  // The playfield.
+  reg scan: u16;       // the memory scan counter
+  mem buffer: u8[48];
+  reg place: u6;       // the next byte of the buffer
+  reg clock: u8;       // the DMA clock: bit k is 1 when a fetch began k cycles ago
+  reg name1: u8;
+  reg name2: u8;
+  reg name3: u8;
+  reg bits: u8;        // a byte of a bitmap, on its way to the shift register
+  reg bits_in: u1;
+  reg data: u8;        // the byte for the shift register
+  reg data_in: u1;
+  reg data_name: u2;   // bits 7 and 6 of its character's name
+  reg data_invert: u1;
+  reg shifter: u8;
+  reg ring: u4;        // the shift clock
+  reg name_bits: u2;
+  reg invert: u1;
+  reg late0: u6;       // the codes of two colour clocks, on their way out
+  reg late1: u6;
+  reg last: u3;        // the code of the colour clock before those of late1
+  reg window: u1;      // the playfield is on in this cycle
+  reg refresh_due: u1;
+
+  wire shown: u1;      // the line is one of the 240 that display
+  wire mode: u4;
+  wire hires: u1;
+  wire text: u1;
+  wire scroll: u4;     // the horizontal scroll of this line
+  wire width: u2;      // the width that is fetched: 0 none, 1 narrow, 2 normal, 3 wide
+  wire last_row: u1;
+  wire get_name: u1;   // the playfield's requests in this cycle
+  wire get_bits: u1;
+  wire get_data: u1;
+  wire dma_missiles: u1; // the DMA cycles
+  wire dma_player: u1;
+  wire dma_list: u1;
+  wire dma_address: u1;
+  wire dma_scan: u1;
+  wire dma_data: u1;
+  wire refresh_now: u1;
+  wire ring_first: u1; // bit 0 of the DMA clock in this cycle
+
+  fn scrolls(code: u8) -> u1 {
+    return code[3:1] != 0 && code[5] == 1;
+  }
+
+  // The number of a mode line's last row.
+  fn height(code: u8) -> u4 {
+    match code[3:0] {
+      0 => { return zext(code[6:4], 4); }
+      2 | 4 | 6 | 8 => { return 7; }
+      3 => { return 9; }
+      5 | 7 => { return 15; }
+      9 | 10 => { return 3; }
+      11 | 13 => { return 1; }
+      _ => { return 0; }
+    }
+  }
+
+  // The address of the row of a character's shape.
+  fn shape_address(name: u8) -> u16 {
+    let line: u3 = (mode == 5 || mode == 7 ? row[3:1] : row[2:0]) ^ (chactl[2] == 1 ? 3'd7 : 3'd0);
+    return mode >= 6 ? cat(charset[7:1], name[5:0], line) : cat(charset[7:2], name[6:0], line);
+  }
+
+  // The address of the missiles' byte for this line, or of a player's.
+  fn object_address() -> u16 {
+    let area: u3 = dma_missiles == 1 ? 3'd3 : cat(1'd1, h[1:0] - 2);
+    return dma[4] == 1 ? cat(pmbase[7:3], area, v[7:0]) : cat(pmbase[7:2], area, v[7:1]);
+  }
+
+  fn read(r: u4) -> u8 {
+    match r {
+      11 => {
+        // The line's bits 8..1, from cycle 111 those of the next. The last line's next is one past it for a cycle.
+        let line: u9 = h < 111 ? v : v == LINES - 1 && h != 111 ? 9'd0 : v + 1;
+        return line[8:1];
+      }
+      12 => { return penh; }
+      13 => { return penv; }
+      15 => { return cat(nmist, 5'h1F); }
+      _ => { return 0xFF; }
+    }
+  }
+
+  fn code_of(s: u8) -> u3 {
+    let pair: u2 = s[7:6];
+    match mode {
+      2 | 3 | 15 => { return cat(1'd1, pair ^ (invert == 1 ? 2'd3 : 2'd0)); }
+      4 | 5 => { return pair == 0 ? 3'd0 : pair == 3 && name_bits[1] == 1 ? 3'd7 : zext(pair, 3) + 3; }
+      6 | 7 => { return s[7] == 1 ? cat(1'd1, name_bits) : 3'd0; }
+      8 | 10 | 13 | 14 => { return pair == 0 ? 3'd0 : zext(pair, 3) + 3; }
+      9 | 11 | 12 => { return s[7] == 1 ? 3'd4 : 3'd0; }
+      _ => { return 0; }
+    }
+  }
+
+  comb {
+    shown = v >= 8 && v < 248;
+    mode = ir[3:0];
+    hires = mode == 2 || mode == 3 || mode == 15;
+    text = mode >= 2 && mode < 8;
+    let scrolled: u1 = mode >= 2 && ir[4] == 1;
+    scroll = scrolled == 1 ? hs_then : 4'd0;
+    width = dma[1:0] == 0 ? 2'd0 : scrolled == 1 && dma[1:0] != 3 ? dma[1:0] + 1 : dma[1:0];
+    last_row = row == (region_end == 1 ? vscrol : height(ir));
+
+    // The playfield's DMA clock.
+    let begin: u7 = 34 - cat(2'd0, width, 3'd0) + zext(scroll[3:1], 7);
+    let stop: u7 = 82 + cat(2'd0, width, 3'd0) + zext(scroll[3:1], 7);
+    ring_first = (clock[0] == 1 || (shown == 1 && mode >= 2 && width != 0 && h == begin))
+      && !(width != 0 && h == stop) && h != 106 + zext(scroll[3:1], 7);
+    get_name = ring_first & text;
+    get_bits = clock[2] == 1 && mode >= 8;
+    get_data = clock[3] & text;
+
+    dma_missiles = shown == 1 && h == 0 && dma[3:2] != 0;
+    dma_player = shown == 1 && h >= 2 && h <= 5 && dma[3] == 1;
+    dma_list = shown == 1 && h == 1 && first == 1 && dma[5] == 1 && waiting == 0;
+    dma_address = shown == 1 && (h == 6 || h == 7) && dma[5] == 1 && waiting == 0
+      && (mode == 1 || (mode >= 2 && ir[6] == 1 && first == 1));
+    dma_scan = (get_name | get_bits) == 1 && first == 1 && dma[1:0] != 0 && h < 106;
+    dma_data = get_data == 1 && dma[1:0] != 0 && h < 106;
+    let other: u1 = dma_missiles | dma_player | dma_list | dma_address | dma_scan | dma_data;
+    refresh_now = (refresh_due == 1 || (h >= 25 && h <= 57 && h[1:0] == 1)) && other == 0;
+    halt = other | refresh_now;
+    refresh = refresh_now;
+
+    // The address: that of the cycle's one request, or of several the bits that are 1 in all.
+    addr = (dma_missiles == 1 || dma_player == 1 ? object_address() : 16'hFFFF)
+      & (dma_list == 1 || dma_address == 1 ? dlist : 16'hFFFF)
+      & (dma_scan == 1 ? scan : 16'hFFFF)
+      & (dma_data == 1 ? shape_address(name3) : 16'hFFFF);
+
+    rdy = !wait;
+    // An interrupt that the processor turns on in cycle 7 comes one cycle later, and one that it turns off then comes.
+    nmi = (h == 8 && (event[2:1] & nmien_then) != 0) || (h == 9 && (event[2:1] & enabled) != 0) || ((h == 8 || h == 9) && event[0] == 1);
+
+    // The codes for GTIA.
+    let blank: u3 = v >= SYNC && v < SYNC + 3 ? 3'd1 : shown == 0 || h < 17 || h >= 111 ? cat(2'd1, hires) : 3'd0;
+    let on: u1 = window == 1 && dma[1:0] != 0;
+    let delayed: u1 = scrolled == 1 && hscrol[0] == 1;
+    an0 = blank | (on == 1 ? (delayed == 1 ? last : late1[2:0]) : 3'd0);
+    an1 = blank | (on == 1 ? (delayed == 1 ? late1[2:0] : late1[5:3]) : 3'd0);
+
+    dout = read(rs);
+  }
+
+  tick {
+    // The shift register, two colour clocks, and the codes on their way out.
+    last = late1[5:3];
+    late1 = late0;
+    let taps: u4 = mode == 8 ? 4'b0001 : mode == 9 || mode == 10 ? 4'b0101 : 4'b1111;
+    let pairs: u1 = mode < 6 || mode == 8 || mode == 10 || mode >= 13;
+    if (ring & taps) != 0 {
+      shifter = pairs == 1 ? shifter << 2 : shifter << 1;
+    }
+    if data_in == 1 {
+      shifter = shifter | data;
+      ring = ring | 1;
+      name_bits = data_name;
+      invert = data_invert;
+    }
+    late0[2:0] = code_of(shifter);
+    ring = cat(ring[2:0], ring[3]);
+    if (ring & taps) != 0 {
+      shifter = pairs == 1 ? shifter << 2 : shifter << 1;
+    }
+    late0[5:3] = code_of(shifter);
+    ring = cat(ring[2:0], ring[3]);
+    if h < 8 {
+      shifter = 0;
+      ring = 0;
+    }
+
+    // The bytes for the shift register: a character's row as it is fetched, a bitmap's a cycle after.
+    data_in = bits_in | get_data;
+    if bits_in == 1 {
+      data = bits;
+      data_invert = 0;
+    }
+    if get_data == 1 {
+      // In modes 2 and 3 two rows of a character are blank: rows 8 and 9, or in mode 3 rows 0 and 1 of the
+      // characters $60 to $7F.
+      let lower: u1 = name3[6:5] == 3;
+      let empty: u1 = mode < 4 && ((lower == 0 && row[3:1] == 4) || (mode == 3 && lower == 1 && row[3:1] == 0) || (name3[7] == 1 && chactl[0] == 1));
+      data = empty == 1 ? 8'd0 : bus;
+      data_name = name3[7:6];
+      data_invert = name3[7] & chactl[1];
+    }
+
+    // The bytes of the playfield, from the memory in a mode line's first line and from the buffer in the others.
+    name3 = name2;
+    name2 = name1;
+    bits_in = get_bits;
+    if get_name == 1 || get_bits == 1 {
+      let kept: u8 = place < 48 ? buffer[place] : 8'hFF;
+      let byte: u8 = first == 1 ? bus : kept;
+      if first == 1 {
+        if place < 48 {
+          buffer[place] = bus;
+        }
+        scan = cat(scan[15:12], scan[11:0] + 1);
+      }
+      place = place == 62 ? 6'd0 : place + 1;
+      if get_name == 1 {
+        name1 = byte;
+      } else {
+        bits = byte;
+      }
+    }
+    if h == 7 {
+      place = 0;
+    }
+    let cycle: u8 = cat(clock[7:1], ring_first);
+    let fast: u1 = mode < 6 || mode >= 13;
+    let slow: u1 = mode == 8 || mode == 9;
+    clock = shown == 0 || mode < 2 ? 8'd0 : cat(cycle[6:0], fast == 1 ? cycle[1] : slow == 1 ? cycle[7] : cycle[3]);
+
+    // The playfield's window, for the next cycle.
+    if dma[1:0] != 0 {
+      if h == (dma[1:0] == 1 ? 7'd31 : dma[1:0] == 2 ? 7'd23 : 7'd21) {
+        window = 1;
+      }
+      if h == (dma[1:0] == 1 ? 7'd95 : 7'd103) && dma[1:0] != 3 {
+        window = 0;
+      }
+    }
+    if h == 110 {
+      window = 0;
+    }
+
+    // The interrupts. A write of NMIRES in the first two cycles of one does not clear its bit.
+    if access == 1 && rw == 0 && rs == 15 {
+      nmist = 0;
+    }
+    if h == 6 || h == 7 {
+      if v == 248 {
+        event = cat(2'b01, rnmi);
+        nmist = cat(2'b01, nmist[0] | rnmi);
+      } else if shown == 1 && last_row == 1 && ir[7] == 1 {
+        event = 3'b100;
+        nmist = cat(2'b10, nmist[0]);
+      }
+    }
+    if h == 9 {
+      event = 0;
+    }
+
+    // The display list.
+    if dma_address == 1 {
+      if h == 6 {
+        low = bus;
+      } else if mode == 1 {
+        waiting = ir[6];
+      } else {
+        scan = cat(bus, low);
+      }
+    }
+    if dma_list == 1 || dma_address == 1 {
+      dlist = dma_address == 1 && h == 7 && mode == 1 ? cat(bus, low) : cat(dlist[15:10], dlist[9:0] + 1);
+    }
+    if shown == 1 && first == 1 && h == 1 {
+      let code: u8 = dma_list == 1 ? bus : ir;
+      region_end = scrolls(ir) == 1 && scrolls(code) == 0;
+      row = scrolls(ir) == 0 && scrolls(code) == 1 ? vscrol : 4'd0;
+      ir = code;
+    }
+    if h == 109 {
+      ended = last_row;
+    }
+    if v == 248 {
+      waiting = 0;
+      ir[6] = 0;
+    }
+
+    // WSYNC: the processor runs one more cycle, and goes on in cycle 105.
+    wait = wsync == 1 && h != 104;
+    if h == 104 {
+      wsync = 0;
+    }
+
+    // The light pen.
+    if lp == 1 && lp_then == 0 {
+      penh = cat(h, 1'd0);
+      penv = v[8:1];
+    }
+    lp_then = lp;
+
+    dma = dmactl;
+    hs_then = hscrol;
+    charset = chbase;
+    if h == 8 {
+      enabled = nmien_then | nmien;
+    }
+    nmien_then = nmien;
+    refresh_due = refresh_now == 0 && (refresh_due == 1 || (h >= 25 && h <= 57 && h[1:0] == 1));
+
+    // The next cycle.
+    if h == 113 {
+      h = 0;
+      first = v == 7 || ended == 1;
+      row = row + 1;
+      v = v == LINES - 1 ? 9'd0 : v + 1;
+    } else {
+      h = h + 1;
+    }
+
+    if access == 1 && rw == 0 {
+      match rs {
+        0 => { dmactl = din; }
+        1 => { chactl = din[2:0]; }
+        2 => { dlist[7:0] = din; }
+        3 => { dlist[15:8] = din; }
+        4 => { hscrol = din[3:0]; }
+        5 => { vscrol = din[3:0]; }
+        7 => { pmbase = din; }
+        9 => { chbase = din; }
+        10 => { wsync = 1; }
+        14 => { nmien = din[7:6]; }
+        _ => { }
+      }
+    }
+    if res == 1 {
+      nmien = 0;
+      dmactl = 0;
+      clock = 0;
+    }
+  }
+}
