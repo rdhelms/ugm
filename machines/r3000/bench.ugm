@@ -1,0 +1,17 @@
+// An R3000 whose memory is the check's: every access, of instructions too, is a request that `data` answers in the tick
+// in which it is put out.
+
+component r3000_bench {
+  in data: u32;
+  inst cpu: r3000(DIRECT = 0, RAM_WORDS = 4, ROM_WORDS = 4);
+
+  comb {
+    cpu.din = data;
+    cpu.io_time = 0;
+    cpu.rom_first = 0;
+    cpu.rom_next = 0;
+    cpu.irq = 0;
+    cpu.hold = 0;
+    cpu.refuse = 0;
+  }
+}

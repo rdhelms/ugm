@@ -1,0 +1,52 @@
+{
+  "machine": "r3000",
+  "original": false,
+  "claims": [
+    {
+      "id": "instructions-match-singlesteptests",
+      "subject": "r3000",
+      "statement": "On the compiled tier (src/compile.ts), all 55 instructions of SingleStepTests r3000 (v1) match every one of their 1,000 cases: the address of the instruction read; the bytes of memory that a load or store reads or writes, and the bytes written; and at the end every register, HI, LO, EPC, coprocessor 0's target address and cause, the next instruction's address, whether it is in a branch's delay slot, and the load still under way. Not judged: clocks, which the corpus does not give, the number of accesses in which LWL, LWR, SWL and SWR reach their bytes, interrupts, the instruction cache, the scratchpad, the write queue and coprocessor 2 (the PlayStation's claims rest on programs that use them). The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests r3000",
+        "url": "https://github.com/SingleStepTests/r3000",
+        "revision": "51e227447d0b93882a8f13c87c6cee72819efdd3",
+        "licence": "MIT",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's CPU interpreter, in the fork SingleStepTests/ares_r3000_ssts",
+          "url": "https://github.com/SingleStepTests/r3000/blob/51e227447d0b93882a8f13c87c6cee72819efdd3/README.md"
+        }
+      },
+      "check": "r3000-singlesteptests",
+      "expect": {
+        "unit": "instruction",
+        "total": 55,
+        "passing": 55
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "r3000_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), r3000_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that r3000_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs r3000_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "r3000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

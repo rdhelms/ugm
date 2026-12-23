@@ -1,0 +1,231 @@
+// The PlayStation's two serial ports: the one of the pads (JOY, 1F801040h to 1F80104Eh) with a digital pad in each of
+// its two sockets, and the general one (SIO, 1F801050h to 1F80105Eh) with nothing connected.
+//
+// A byte written to JOY_TX goes out and another comes back, bit by bit, at the rate that JOY_BAUD and JOY_MODE give.
+// A pad that is addressed (01h, then 42h) answers its kind (41h, 5Ah) and its 16 buttons (0: held), and pulls the
+// acknowledge line low 338 clocks after each byte except the last, for 68 clocks.
+//
+// One tick is CLOCKS of the processor's clocks. Within a tick at most one byte ends.
+//
+// Derived from ares's PlayStation core (ISC).
+//
+// Not described: memory cards (their address, 81h, is not answered), pads with sticks, multitaps, parity.
+
+component psx_serial(CLOCKS: u8 = 1) {
+  in read: u1;
+  in write: u1;
+  in address: u5;    // 1F801040h + address
+  in size: u2;
+  in wdata: u32;     // as the processor puts it out: a halfword at address bit 1 = 1 is in bits 31..16
+  in pads: u32;      // the buttons of the pads of sockets 1 (bits 15..0) and 2, 0: held; bit 0 Select, 3 Start, 4 up,
+                     // 5 right, 6 down, 7 left, 8 L2, 9 R2, 10 L1, 11 R1, 12 triangle, 13 circle, 14 cross, 15 square
+  out rdata: u32;
+  out irq: u1;
+  out irq_sio: u1;
+
+  reg got: u64;          // the bytes received, the oldest lowest; the last one repeats above
+  reg got_count: u4;
+  reg started: u1 = 1;
+  reg finished: u1 = 1;
+  reg acknowledged: u1;
+  reg asked: u1;
+  reg mode: u9;
+  reg control: u14;
+  reg reload: u16;
+  reg to_send: u8;
+  reg pending: u1;
+  reg allowed: u1;       // sending was enabled when the byte was written
+  reg shift: u8;
+  reg baud: u21 = 1;     // the clocks to the next half bit
+  reg elapses: u6;       // the half bits to the byte's end
+  reg delay: u10;        // the clocks to the acknowledge line's pull
+  reg pull: u8;          // and to its release
+  mem place: u3[2];      // how far each pad's answer is: 0 it waits for its address
+
+  reg sio_mode: u8;
+  reg sio_control: u13;
+  reg sio_reload: u16;
+  reg sio_misc: u16;
+  reg sio_full: u1;
+  reg sio_asked: u1;
+
+  fn whole() -> u21 {
+    let factor: u7 = mode[1:0] == 2 ? 16 : mode[1:0] == 3 ? 64 : 1;
+    let bits = (zext(reload, 23) * zext(factor, 23)) >> 1;
+    return bits == 0 ? 21'd1 : bits[20:0];
+  }
+
+  comb {
+    irq = asked;
+    irq_sio = sio_asked;
+    rdata = answer();
+  }
+  fn answer() -> u32 {
+    match address[4:2] {
+      0 => { return got[31:0]; }
+      1 => { return cat(baud, 1'd0, asked, 1'd0, acknowledged, 3'd0, 1'd0, finished, got_count != 0, started); }
+      2 => { return cat(2'd0, control[13:8], 2'd0, control[5], 1'd0, control[3:0], 7'd0, mode); }
+      3 => { return cat(reload, 16'd0); }
+      4 => { return 0; }
+      5 => { return cat(6'd0, 16'd0, sio_asked, 6'd0, !sio_full, 1'd0, !sio_full); }
+      6 => { return cat(3'd0, sio_control, 8'd0, sio_mode); }
+      _ => { return cat(sio_reload, sio_misc); }
+    }
+  }
+
+  proc start() {
+    if elapses == 0 && pending && (control[0] || allowed) {
+      pending = 0;
+      finished = 0;
+      elapses = (zext(mode[3:2], 6) + 5 + zext(mode[4], 6)) << 1;
+      shift = 0xFF;
+      if control[1] {
+        let which = control[13];
+        let held = which ? pads[31:16] : pads[15:0];
+        match place[which] {
+          0 => { if to_send == 1 { place[which] = 1; } }
+          1 => {
+            if to_send == 0x42 {
+              shift = 0x41;
+              place[which] = 2;
+            } else { place[which] = 0; }
+          }
+          2 => {
+            shift = 0x5A;
+            place[which] = 3;
+          }
+          3 => {
+            shift = held[7:0];
+            place[which] = 4;
+          }
+          _ => {
+            shift = held[15:8];
+            place[which] = 0;
+          }
+        }
+        if place[which] != 0 { delay = 338; }
+      }
+    }
+  }
+  proc deselect() {
+    place[0] = 0;
+    place[1] = 0;
+  }
+
+  proc set_control(d: u16) {
+    if d[6] {
+      control = 0;
+      mode = 0;
+      reload = 0;
+      got_count = 0;
+      pending = 0;
+      allowed = 0;
+      started = 1;
+      finished = 1;
+      elapses = 0;
+      delay = 0;
+      pull = 0;
+      acknowledged = 0;
+    } else { control = d[13:0]; }
+    if d[4] || d[6] { asked = 0; }
+    if !control[1] { deselect(); }
+    start();
+  }
+  proc store(half: u3, d: u16) {
+    match half {
+      0 => {
+        to_send = d[7:0];
+        pending = 1;
+        allowed = control[0];
+        started = 0;
+        start();
+      }
+      4 => { mode = cat(d[8], 2'd0, d[5:0]); }
+      5 => { set_control(d); }
+      7 => {
+        reload = d;
+        baud = whole();
+      }
+      _ => {}
+    }
+  }
+
+  tick {
+    if read && address[4:2] == 0 && got_count != 0 {
+      let n: u4 = size == 2 ? 4 : 1;
+      got = got >> (size == 2 ? 6'd32 : 6'd8);
+      got_count = got_count > n ? got_count - n : 4'd0;
+    }
+    if write {
+      let d = address[1] ? wdata[31:16] : wdata[15:0];
+      if !address[4] { store(address[3:1], d); }
+      else {
+        match address[3:1] {
+          0 => { sio_full = 1; }
+          4 => { sio_mode = d[7:0]; }
+          5 => {
+            sio_control = d[12:0] & 0x1FAF;
+            if d[4] || d[6] { sio_asked = 0; }
+            if d[6] {
+              sio_control = 0;
+              sio_mode = 0;
+              sio_reload = 0;
+              sio_full = 0;
+            }
+            if sio_control[10] && !sio_full { sio_asked = 1; }
+          }
+          6 => { sio_misc = d; }
+          7 => { sio_reload = d; }
+          _ => {}
+        }
+      }
+    }
+
+    if pull != 0 {
+      if pull <= CLOCKS {
+        pull = 0;
+        acknowledged = 0;
+      } else { pull = pull - CLOCKS; }
+    }
+    let was_sending = elapses != 0;
+    var passed: u21 = 0;
+    if zext(CLOCKS, 21) < baud { baud = baud - zext(CLOCKS, 21); }
+    else {
+      let past = zext(CLOCKS, 21) - baud;
+      let one = whole();
+      if past < one {
+        passed = 1;
+        baud = one - past;
+      } else {
+        passed = 1 + past / one;
+        baud = one - past % one;
+      }
+    }
+    if was_sending {
+      if passed != 0 && !pending { started = 1; }
+      elapses = zext(elapses, 21) > passed ? elapses - passed[5:0] : 6'd0;
+      if elapses == 0 {
+        if control[1] || control[2] {
+          let index = got_count > 7 ? 4'd7 : got_count;
+          for i: u4 in 0 .. 8 {
+            if i >= index { got = (got & ~(64'hFF << cat(i[2:0], 3'd0))) | (zext(shift, 64) << cat(i[2:0], 3'd0)); }
+          }
+          got_count = index + 1;
+          control = control & ~14'd4;
+        }
+        finished = 1;
+        start();
+        if elapses != 0 { started = 1; }
+      }
+    } else if delay != 0 {
+      if delay <= zext(CLOCKS, 10) {
+        delay = 0;
+        acknowledged = 1;
+        pull = 68;
+      } else { delay = delay - zext(CLOCKS, 10); }
+    }
+    if control[10] && (started || finished) || control[11] && got_count >= (4'd1 << control[9:8]) || control[12] && acknowledged {
+      asked = 1;
+    }
+  }
+}

@@ -63,8 +63,12 @@ function sim2600(): Promise<string | null> {
       execFileSync('patch', ['-p1', '--quiet', '--forward'], { cwd: part, input: bytes });
     }
     writeFileSync(join(part, 'made'), '');
-    rmSync(dir, { recursive: true, force: true });
-    renameSync(part, dir);
+    // Another process of this file's tests may have made it meanwhile.
+    if (existsSync(join(dir, 'made'))) rmSync(part, { recursive: true, force: true });
+    else {
+      rmSync(dir, { recursive: true, force: true });
+      renameSync(part, dir);
+    }
     return dir;
   })();
   return made;

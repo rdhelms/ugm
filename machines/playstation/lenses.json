@@ -1,0 +1,157 @@
+{
+  "machine": "playstation",
+  "root": "playstation",
+  "lenses": [
+    {
+      "name": "video memory",
+      "target": {
+        "memory": "board.gpu.vram"
+      },
+      "at": 0,
+      "view": {
+        "array": 512,
+        "stride": 16384,
+        "of": {
+          "array": 1024,
+          "stride": 16,
+          "of": {
+            "rgb": 5,
+            "red": 0,
+            "green": 5,
+            "blue": 10
+          }
+        }
+      }
+    },
+    {
+      "name": "voices",
+      "target": {
+        "memory": "board.spu.regs"
+      },
+      "at": 0,
+      "view": {
+        "array": 24,
+        "stride": 128,
+        "of": {
+          "record": [
+            {
+              "name": "volume left",
+              "at": 0,
+              "of": {
+                "uint": 16
+              }
+            },
+            {
+              "name": "volume right",
+              "at": 16,
+              "of": {
+                "uint": 16
+              }
+            },
+            {
+              "name": "pitch (1000h: 44,100 Hz)",
+              "at": 32,
+              "of": {
+                "uint": 16
+              }
+            },
+            {
+              "name": "first block, in 8 bytes",
+              "at": 48,
+              "of": {
+                "uint": 16
+              }
+            },
+            {
+              "name": "sustain level",
+              "at": 64,
+              "of": {
+                "uint": 4
+              }
+            },
+            {
+              "name": "decay rate",
+              "at": 68,
+              "of": {
+                "uint": 4
+              }
+            },
+            {
+              "name": "attack rate",
+              "at": 72,
+              "of": {
+                "uint": 7
+              }
+            },
+            {
+              "name": "attack",
+              "at": 79,
+              "of": {
+                "enum": {
+                  "uint": 1
+                },
+                "names": {
+                  "0": "a line",
+                  "1": "a curve"
+                }
+              }
+            },
+            {
+              "name": "release rate",
+              "at": 80,
+              "of": {
+                "uint": 5
+              }
+            },
+            {
+              "name": "release",
+              "at": 85,
+              "of": {
+                "enum": {
+                  "uint": 1
+                },
+                "names": {
+                  "0": "a line",
+                  "1": "a curve"
+                }
+              }
+            },
+            {
+              "name": "sustain rate",
+              "at": 86,
+              "of": {
+                "uint": 7
+              }
+            },
+            {
+              "name": "sustain goes",
+              "at": 94,
+              "of": {
+                "enum": {
+                  "uint": 1
+                },
+                "names": {
+                  "0": "up",
+                  "1": "down"
+                }
+              }
+            },
+            {
+              "name": "sustain",
+              "at": 95,
+              "of": {
+                "enum": {
+                  "uint": 1
+                },
+                "names": {
+                  "0": "a line",
+                  "1": "a curve"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

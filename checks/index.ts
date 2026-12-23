@@ -1,7 +1,7 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
 import type { Check } from '../src/evidence.ts';
-import { MACHINE_TIERS } from './tiers.ts';
+import { MACHINE_TIERS } from './machine-tiers.ts';
 import { arm7tdmiSingleStep } from './arm7tdmi-singlesteptests.ts';
 import { wdc65816SingleStep } from './wdc65816-singlesteptests.ts';
 import { spc700SingleStep } from './spc700-singlesteptests.ts';
@@ -45,6 +45,9 @@ import { huc6280PsgMame } from './huc6280-psg-mame.ts';
 import { pcEngineAres } from './pc-engine-ares.ts';
 import { gbaAresWasm } from './gba-ares.ts';
 import { gbaJsmolka } from './gba-jsmolka.ts';
+import { r3000SingleStep } from './r3000-singlesteptests.ts';
+import { psxSpuAresWasm } from './psx-spu-ares.ts';
+import { playstationPs1Tests } from './playstation-ps1-tests.ts';
 import { i8253Arduino } from './i8253-arduino.ts';
 import { ibmpcGlabiosPost } from './ibmpc-glabios.ts';
 import { ns16450Uart16750 } from './ns16450-uart16750.ts';
@@ -158,6 +161,9 @@ export const CHECKS: Check[] = [
   pcEngineAres,
   gbaAresWasm, gbaHomebrew,
   gbaJsmolka,
+  r3000SingleStep,
+  psxSpuAresWasm,
+  playstationPs1Tests,
   i8253Arduino,
   ibmpcGlabiosPost,
   dosPcRombiosPost,

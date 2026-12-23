@@ -9,8 +9,8 @@
   "scripts": {
     "build": "node web/build.ts",
     "serve": "node web/build.ts && node web/serve.ts",
-    "test": "tsc -p . && node web/build.ts && node --use-env-proxy --test \"test/**/*.test.ts\"",
-    "check": "tsc -p . && node web/build.ts && UGM_PART=quick node --use-env-proxy --test \"test/**/*.test.ts\""
+    "test": "tsc -p . && node web/build.ts && node --use-env-proxy test/run.ts",
+    "check": "tsc -p . && node web/build.ts && UGM_PART=quick node --use-env-proxy test/run.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.7",

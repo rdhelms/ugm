@@ -20,26 +20,18 @@
 // kept. UGM_RERUN=all reruns every check from scratch, and UGM_RERUN=<id>,<id> those checks; their new runs are kept.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { sha256 } from '../src/sha256.ts';
 import { judge, judgeShare, shareOf, type Check, type CheckEnv, type CheckResult, type Claim } from '../src/evidence.ts';
+import { graphHash, hashText, KEPT, readOrNull, sha256, type Proved } from './code.ts';
+import type { HoldingEnv } from './corpus.ts';
 import { root } from './load.ts';
 
+export { forced, graphHash, importsOf, KEPT, provedHere, type Proved } from './code.ts';
+
 export type Input = { kind: 'text' | 'fetch' | 'list'; name: string; sha256: string };
-// The CI run in which a kept run really ran: the commit it checked out (GITHUB_SHA) and the run's id (GITHUB_RUN_ID)
-// in this repository's GitHub Actions; null for a run made outside CI, which names no commit, since its checkout may
-// hold changes that no commit holds.
-export type Proved = { commit: string; run: string } | null;
 export type KeptRun = { code: string; units: string[] | null; inputs: Input[]; result: CheckResult; proved: Proved };
 
-// The CI run that this process runs in (Proved), from the environment GitHub Actions gives it.
-export function provedHere(env: Record<string, string | undefined> = process.env): Proved {
-  return env.GITHUB_ACTIONS === 'true' && env.GITHUB_SHA && env.GITHUB_RUN_ID ? { commit: env.GITHUB_SHA, run: env.GITHUB_RUN_ID } : null;
-}
-
-const utf8 = new TextEncoder();
-const hashText = (s: string): string => sha256(utf8.encode(s));
 const hashList = (names: string[]): string => hashText(JSON.stringify(names));
 
 // The env that the check runs with, and the list of every input it reads, in the order it reads them.
@@ -68,53 +60,6 @@ export function reading(env: CheckEnv): { env: CheckEnv; inputs: Input[] } {
   };
 }
 
-// The relative modules that a module's source imports, statically or by import() of a literal; null when it imports
-// one by a name computed at run time, which cannot be followed.
-export function importsOf(source: string): string[] | null {
-  const out: string[] = [];
-  for (const m of source.matchAll(/\b(?:import|export)\b[^'";]*?\bfrom\s*['"]([^'"]+)['"]/g)) out.push(m[1]);
-  for (const m of source.matchAll(/\bimport\s*['"]([^'"]+)['"]/g)) out.push(m[1]);
-  // import(...) as an expression: not a method called or declared as import (x.import(...), import(a: T): U { ... }).
-  for (const m of source.matchAll(/(?<![.\w$])import\s*\(([^)]*)\)(?!\s*[{:])/g)) {
-    const literal = /^\s*(['"])([^'"]*)\1\s*$/.exec(m[1]);
-    if (!literal) return null;
-    out.push(literal[2]);
-  }
-  return out;
-}
-
-// The hash of a module and every module it imports, transitively: each module's path (relative to `base`) and
-// content, in path order. A bare specifier (a package) is hashed by the lockfile, a node: builtin by the Node
-// version, which is always part of the hash. `read` gives a file's content, or null when there is none. Null when
-// some import cannot be followed.
-export function graphHash(entry: string, base: string, read: (file: string) => string | null, nodeVersion: string): string | null {
-  const seen = new Map<string, string>();
-  const pending = [resolve(entry)];
-  let packages = false;
-  while (pending.length > 0) {
-    const file = pending.pop()!;
-    if (seen.has(file)) continue;
-    const text = read(file);
-    if (text === null) return null;
-    seen.set(file, text);
-    const imports = importsOf(text);
-    if (imports === null) return null;
-    for (const spec of imports) {
-      if (spec.startsWith('.') || spec.startsWith('/')) pending.push(resolve(dirname(file), spec));
-      else if (!spec.startsWith('node:')) packages = true;
-    }
-  }
-  if (packages) {
-    const lock = read(join(base, 'package-lock.json'));
-    if (lock === null) return null;
-    seen.set(join(base, 'package-lock.json'), lock);
-  }
-  const parts = [...seen].map(([f, t]) => [relative(base, f), t] as const).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return hashText(JSON.stringify([nodeVersion, parts]));
-}
-
-const readOrNull = (file: string): string | null => (existsSync(file) ? readFileSync(file, 'utf8') : null);
-
 // The module of checks/ that exports each check, alone or in an exported array of checks.
 let modules: Map<Check, string> | null = null;
 async function moduleOf(check: Check): Promise<string | null> {
@@ -135,14 +80,6 @@ export async function codeHash(check: Check): Promise<string | null> {
   return file === null ? null : graphHash(file, root, readOrNull, process.version);
 }
 
-// Whether UGM_RERUN asks for the check to be rerun from scratch.
-export function forced(id: string, spec = process.env.UGM_RERUN ?? ''): boolean {
-  const ids = spec.split(',').map((x) => x.trim()).filter((x) => x !== '');
-  return ids.includes('all') || ids.includes(id);
-}
-
-export const KEPT = join(root, '.cache', 'kept');
-
 // The kept runs of `name` in the store `dir`, in the order of their file names.
 function keptRuns(name: string, dir: string): KeptRun[] {
   const d = join(dir, name);
@@ -158,24 +95,38 @@ function keptRuns(name: string, dir: string): KeptRun[] {
   return out;
 }
 
-// Whether a kept run's code and units are these and every input it read still has the content it had.
-async function current(kept: KeptRun, code: string, units: readonly string[] | null, env: CheckEnv): Promise<boolean> {
-  if (kept.code !== code || JSON.stringify(kept.units) !== JSON.stringify(units ?? null) || !Array.isArray(kept.inputs)) return false;
-  for (const i of kept.inputs) {
-    let now: string;
+// The SHA-256 of each input as it is now, by its kind and name, for a caller that judges many kept runs while no input
+// changes, so that each input is read and hashed once; an input that cannot be read has null. A fetched file that the
+// host does not hold is not fetched only to be hashed: its URL names a fixed revision (CheckEnv), so it is what it was.
+export type Hashes = Map<string, string | null>;
+
+async function hashNow(i: Input, env: HoldingEnv, hashes: Hashes): Promise<string | null> {
+  const key = `${i.kind} ${i.name}`;
+  let now = hashes.get(key);
+  if (now === undefined) {
     try {
-      now = i.kind === 'text' ? hashText(await env.text(i.name)) : i.kind === 'list' ? hashList(await env.list(i.name)) : sha256(await env.fetch(i.name));
+      if (i.kind === 'fetch' && env.held) {
+        const held = env.held(i.name);
+        now = held ? sha256(held) : i.sha256;
+      } else now = i.kind === 'text' ? hashText(await env.text(i.name)) : i.kind === 'list' ? hashList(await env.list(i.name)) : sha256(await env.fetch(i.name));
     } catch {
-      return false;
+      now = null;
     }
-    if (now !== i.sha256) return false;
+    hashes.set(key, now);
   }
+  return now;
+}
+
+// Whether a kept run's code and units are these and every input it read still has the content it had.
+async function current(kept: KeptRun, code: string, units: readonly string[] | null, env: HoldingEnv, hashes: Hashes): Promise<boolean> {
+  if (kept.code !== code || JSON.stringify(kept.units) !== JSON.stringify(units ?? null) || !Array.isArray(kept.inputs)) return false;
+  for (const i of kept.inputs) if ((await hashNow(i, env, hashes)) !== i.sha256) return false;
   return true;
 }
 
 // A kept run of `name` whose code and units are these and every input it read still has the content it had.
-export async function keptRun(name: string, code: string, units: readonly string[] | null, env: CheckEnv, dir = KEPT): Promise<KeptRun | null> {
-  for (const kept of keptRuns(name, dir)) if (await current(kept, code, units, env)) return kept;
+export async function keptRun(name: string, code: string, units: readonly string[] | null, env: HoldingEnv, dir = KEPT, hashes: Hashes = new Map()): Promise<KeptRun | null> {
+  for (const kept of keptRuns(name, dir)) if (await current(kept, code, units, env, hashes)) return kept;
   return null;
 }
 
@@ -197,8 +148,8 @@ export const keptName = (id: string, division?: { slice: number; slices: number 
 // of a division of it (Check.divide), whose code, units and every input are as they are now and whose results give
 // the claim (judge, judgeShare); their CI runs, in the order of the shares. Null when no such kept runs exist, and for
 // a check that reads a person's own copy, which its recorded run judges instead (runs.json). `code` is the hash of the
-// check's code (codeHash) when it is given.
-export async function proofOf(machine: string, claim: Claim, check: Check, env: CheckEnv, dir = KEPT, code?: string | null): Promise<Proved[] | null> {
+// check's code (codeHash) when it is given, and `hashes` what the caller already knows of the inputs (Hashes).
+export async function proofOf(machine: string, claim: Claim, check: Check, env: HoldingEnv, dir = KEPT, code?: string | null, hashes: Hashes = new Map()): Promise<Proved[] | null> {
   if (check.own) return null;
   const held = (name: string): boolean => existsSync(join(dir, name));
   const slices = check.divide?.slices ?? 0;
@@ -207,14 +158,14 @@ export async function proofOf(machine: string, claim: Claim, check: Check, env: 
   if (code === undefined) code = await codeHash(check);
   if (code === null) return null;
   const claims = [{ machine, original: false, claims: [claim] }];
-  const whole = await keptRun(keptName(check.id), code, null, env, dir);
+  const whole = await keptRun(keptName(check.id), code, null, env, dir, hashes);
   if (whole && judge(claims, [check], new Map([[check.id, whole.result]])).every((v) => v.problem === null)) return [whole.proved];
   if (!check.divide || !shares.every(held)) return null;
   const units = await check.divide.units(env);
   const out: Proved[] = [];
   for (let slice = 1; slice <= slices; slice++) {
     const share = shareOf(units, slice, slices);
-    const kept = await keptRun(shares[slice - 1], code, share, env, dir);
+    const kept = await keptRun(shares[slice - 1], code, share, env, dir, hashes);
     if (!kept || judgeShare(claims, check, units, share, kept.result).some((v) => v.problem !== null)) return null;
     out.push(kept.proved);
   }

@@ -712,6 +712,17 @@ const screenPrint = (page: Page) => page.$eval('canvas[data-name="screen"]', (c)
   return h;
 });
 
+// Waits until the machine has drawn its first picture, one of more than one colour, and returns its fingerprint. A page
+// is ready before that (its machine has only been told to run), and a game may not yet take what is pressed until then.
+async function firstPicture(page: Page): Promise<number> {
+  await page.waitForFunction(() => {
+    const c = document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement;
+    const d = new Uint32Array(c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data.buffer);
+    return d.some((v) => v !== d[0]);
+  });
+  return screenPrint(page);
+}
+
 // Waits until the screen shows something other than `before`, and returns its fingerprint.
 async function screenChanges(page: Page, before: number): Promise<number> {
   for (let k = 0; k < 100; k++) {
@@ -938,7 +949,7 @@ describe('playing', () => {
       const r = (await page.locator(selector).boundingBox())!;
       return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
     };
-    const title = await screenPrint(page);
+    const title = await firstPicture(page);
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await centre('.pad-button:text-is("Start")')] });
     await page.waitForSelector('.pad-button.held:text-is("Start")');
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
@@ -1035,7 +1046,7 @@ describe('playing', () => {
     assert.equal(await page.isVisible('.dpad'), false);
     // Start is on Return, as its name asks, and Retry takes the first key in order.
     assert.deepEqual(await page.locator('#hint span').allTextContents(), ['←→↑↓ Move', 'Return Start', 'Z Retry']);
-    const title = await screenPrint(page);
+    const title = await firstPicture(page);
     await page.keyboard.press('Enter');
     const board = await screenChanges(page, title);
     await page.keyboard.down('ArrowRight');
@@ -1513,7 +1524,12 @@ describe('making a new game in the browser', () => {
     await page.fill('#code', text.replace('glyph_row(id, addr[2:0], number(7)[3:0])', 'glyph_row(id, addr[2:0], 9)'));
     await page.waitForSelector('#check:has-text("Applied to the running game")');
     await ready(page);
-    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    // The tick shown is the earlier description's until the new one first reports its own, so what is waited for is the
+    // new description's first text, on a canvas of its own that starts black.
+    await page.waitForFunction(() => {
+      const c = document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement | null;
+      return c !== null && c.getContext('2d')!.getImageData(0, 0, 160, 8).data.some((v, i) => i % 4 !== 3 && v !== 0);
+    });
     const after = await textColours(page);
     assert.equal(after['ffffff'], undefined, JSON.stringify(after));
     assert.equal(after['e04848'], playing['ffffff'], JSON.stringify(after));

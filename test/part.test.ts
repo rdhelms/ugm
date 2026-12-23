@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { gateCosts, GATE_SECONDS, holdsIn, inGate, inPart, inQuick, MIN_SECONDS, partOf, selectedPart, test, type Costs, type Kind } from './part.ts';
+import { costsOf, gateCosts, GATE_SECONDS, holdsIn, inGate, inPart, inQuick, MIN_SECONDS, partOf, selectedPart, test, type Costs, type FileCosts, type Kind } from './part.ts';
 import { root } from './load.ts';
 
 test('every test file declares its tests and suites through part.ts', () => {
@@ -57,7 +57,7 @@ function jobs(ci: string): Map<string, string> {
   return out;
 }
 
-test('CI checks each push and pull request by the quick job and each part of the gate once, and each night and when run by hand runs each part of the full run once with every check rerun, and the tests that measure speed once; npm test runs every test', () => {
+test('CI checks each push, and each pull request from a fork, by the quick job and each part of the gate once, and each night and when run by hand runs each part of the full run once, each night from scratch, and the tests that measure speed once; npm test runs every test', () => {
   const ci = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
   const all = jobs(ci);
   const matrix = (job: string): number[] => {
@@ -72,10 +72,11 @@ test('CI checks each push and pull request by the quick job and each part of the
   const env = [...ci.matchAll(/UGM_PART: (.*)$/gm)].map((m) => m[1].trim());
   assert.deepEqual(env.sort(), [`gate:\${{ matrix.part }}/${gate}`, `\${{ matrix.part }}/${full}`, 'measured'].sort(), 'ci.yml sets UGM_PART other than once for each part of the gate, of the full run, and once as measured');
   assert.match(all.get('gate')!, /UGM_PART: gate:/);
-  assert.match(all.get('test')!, /UGM_PART: \$\{\{ matrix\.part \}\}\/\d+\n\s+UGM_RERUN: all\n/, 'the full run does not rerun every check');
+  assert.match(all.get('test')!, /UGM_PART: \$\{\{ matrix\.part \}\}\/\d+\n\s+UGM_RERUN: \$\{\{ \(github\.event_name == 'schedule' \|\| inputs\.from_scratch\) && 'all' \|\| '' \}\}\n/, 'the full run of each night does not run every test from scratch');
+  assert.match(all.get('checked')!, /^ {4}if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name != github\.repository$/m, 'a pull request is not checked exactly when no push of its branch is');
   assert.match(all.get('measured')!, /UGM_PART: measured/);
   assert.match(all.get('quick')!, /run: npm run check\n/);
-  // The gate on each push and pull request; the full run each night and by hand, and on no push.
+  // The gate on each push, and on each pull request that the checked job lets through; the full run each night and by hand, and on no push.
   const onlyOn = (job: string, events: string[]) => {
     const cond = /^ {4}if: (.*)$/m.exec(all.get(job)!)?.[1] ?? '';
     const named = [...cond.matchAll(/github\.event_name == '(\w+)'/g)].map((m) => m[1]);
@@ -118,7 +119,7 @@ test('the gate is decided by measured cost alone, against one threshold in one p
     }
   }
   // costs.json names only tests measured at MIN_SECONDS or more.
-  const measured = JSON.parse(readFileSync(join(root, 'test', 'costs.json'), 'utf8')) as Costs;
+  const measured = costsOf(JSON.parse(readFileSync(join(root, 'test', 'costs.json'), 'utf8')) as FileCosts);
   for (const [name, c] of Object.entries(measured)) assert.ok(Number.isInteger(c) && c >= MIN_SECONDS, `costs.json gives "${name}" ${c} s`);
   // The threshold is one number, declared once, in part.ts; nothing else selects tests by name or by a number of its own.
   const files = ['src', 'test', 'checks', 'web'].flatMap((d) => readdirSync(join(root, d), { recursive: true }).map(String).filter((f) => f.endsWith('.ts')).map((f) => join(d, f)));
@@ -138,9 +139,8 @@ test('the quick check holds every test of a numbered part that costs.json does n
   assert.equal(inQuick('short', 'parts', costs), false);
   assert.equal(inQuick('short', 'measured', costs), false);
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
-  const files = (script: string): string => /node --use-env-proxy --test (.*)$/.exec(script)?.[1] ?? '';
-  assert.equal(files(pkg.scripts.check), files(pkg.scripts.test), 'npm run check runs other test files than npm test');
-  assert.match(pkg.scripts.check, /(^|&& )UGM_PART=quick node /);
+  assert.match(pkg.scripts.test, /&& node --use-env-proxy test\/run\.ts$/);
+  assert.match(pkg.scripts.check, /&& UGM_PART=quick node --use-env-proxy test\/run\.ts$/);
 });
 
 test('a test file that drives a browser declares none of its tests as one that may be in the quick check', () => {

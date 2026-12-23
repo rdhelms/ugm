@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import { judge, judgedByShares, judgeShare, parseClaims, passingItems, runBasis, shareOf, type Check, type CheckResult, type Claims, type Verdict } from '../src/evidence.ts';
 import { CHECKS } from '../checks/index.ts';
-import { MACHINES } from '../checks/tiers.ts';
+import { MACHINES } from '../checks/machine-tiers.ts';
 import { nodeEnv } from './corpus.ts';
 import { outcome, recording, type Outcome } from './owned.ts';
 import { codeHash, forced, keep, keptName, keptRun, provedHere, reading } from './kept.ts';

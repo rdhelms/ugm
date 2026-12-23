@@ -1,0 +1,30 @@
+{
+  "machine": "psx-spu",
+  "name": "PlayStation SPU",
+  "summary": "The PlayStation's sound chip of 1994: 24 voices that play compressed samples from 512 KiB of its own memory, each with a pitch, an envelope and stereo volumes, with a noise generator and an echo.",
+  "partOf": [
+    "PlayStation"
+  ],
+  "parts": {
+    "psx_spu": {
+      "name": "PlayStation SPU",
+      "about": "Decodes each voice's ADPCM samples, interpolates them at the voice's pitch, shapes them by its envelope, and mixes them with the echo into 44,100 stereo samples a second.",
+      "members": {
+        "memory": "Sound memory",
+        "regs": "Registers",
+        "level": "Envelopes",
+        "volume": "Volumes"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's PlayStation SPU",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ps1/spu",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}

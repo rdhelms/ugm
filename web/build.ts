@@ -4,7 +4,8 @@
 // (compile.ts), so that the page runs them compiled without ever evaluating generated code. Around it are the
 // pages, the feed and the headers file that web/site/pages.ts generates from the repository; and served/, the
 // third-party media that machines' setups name as served (setup.ts), with their licences' texts and sources, fetched
-// from their publishers and checked against the SHA-256 that setups.json pins for each.
+// from their publishers (or, for a file that its publisher no longer gives, from UGM's site as it is) and checked
+// against the SHA-256 that setups.json pins for each.
 // Usage: node web/build.ts
 
 import { execFileSync } from 'node:child_process';
@@ -27,10 +28,9 @@ import { parse } from '../src/syntax.ts';
 import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
-import { APP, directoryOf, sitePages, type Checked, type MachineClaims, type SiteInput } from './site/pages.ts';
-import { CHECKS } from '../checks/index.ts';
+import { APP, directoryOf, ORIGIN, sitePages, type Checked, type MachineClaims, type SiteInput } from './site/pages.ts';
 import { nodeEnv } from '../test/corpus.ts';
-import { KEPT, proofOf } from '../test/kept.ts';
+import { codeHash, KEPT, proofOf, type Hashes } from '../test/kept.ts';
 import { catalogProblems, parseCatalog, type Catalog } from './site/catalog.ts';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
@@ -229,7 +229,11 @@ export function siteInput(articlesDir?: string): SiteInput {
 // store `kept` that prove it (test/kept.ts, proofOf), or by its recorded run from a person's own copy, current and
 // giving the claim. A claim that neither checks is left out, and the site says that it is not checked.
 export async function checkedClaims(machines: readonly MachineClaims[], kept = KEPT): Promise<MachineClaims[]> {
+  // Imported here alone, so that what takes a machine or its media from this module does not depend on every check.
+  const { CHECKS } = await import('../checks/index.ts');
   const out: MachineClaims[] = [];
+  const hashes: Hashes = new Map(); // no input changes during a build
+  const codes = new Map<string, string | null>();
   for (const m of machines) {
     const checked = new Map<string, Checked>();
     for (const c of m.claims?.claims ?? []) {
@@ -241,7 +245,8 @@ export async function checkedClaims(machines: readonly MachineClaims[], kept = K
         if (run && run.basis === m.basis && judge(claims, [check], new Map([[check.id, recordedResult(run)]])).every((v) => v.problem === null)) checked.set(c.id, { by: 'recorded' });
         continue;
       }
-      const runs = await proofOf(m.name, c, check, nodeEnv, kept);
+      if (!codes.has(check.id)) codes.set(check.id, await codeHash(check));
+      const runs = await proofOf(m.name, c, check, nodeEnv, kept, codes.get(check.id), hashes);
       if (runs) checked.set(c.id, { by: 'kept', runs });
     }
     out.push({ ...m, checked });
@@ -341,12 +346,24 @@ function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
   return optionRom(bytes, st.option_rom);
 }
 
+// The bytes of a pinned file that UGM's site serves at `path`, or null when it does not serve that very file there.
+async function siteBytes(path: string, p: Pinned): Promise<Uint8Array | null> {
+  try {
+    const res = await fetch(`${ORIGIN}/${APP}${path}`);
+    const b = new Uint8Array(await res.arrayBuffer());
+    return res.ok && b.length === p.bytes && sha256(b) === p.sha256 ? b : null;
+  } catch {
+    return null;
+  }
+}
+
 // The bytes of every pinned file of the served media of `setups`, by SHA-256: from the cache, or taken out of their
-// upstream files. Throws when a file is not the one pinned, or when a medium's files do not meet its licences
+// upstream files, or, when a publisher gives an upstream file no longer, from UGM's site as it is. Throws when a file is not the one pinned, or when a medium's files do not meet its licences
 // (servedProblems).
 export async function servedBytes(setups: Setups): Promise<Map<string, Uint8Array>> {
   const out = new Map<string, Uint8Array>();
   const all = Object.values(setups.served).flatMap(pinnedFiles);
+  const pathOf = new Map(Object.values(setups.served).flatMap((s) => pinnedFiles(s).map((p) => [p, `${s.dir}/${p.path}`])));
   const missing: Pinned[] = [];
   for (const p of all) {
     if (out.has(p.sha256)) continue;
@@ -356,7 +373,19 @@ export async function servedBytes(setups: Setups): Promise<Map<string, Uint8Arra
   }
   // One upstream file at a time, each step's result kept while its upstream file's pinned files are taken.
   for (const from of new Set(missing.map((p) => p.from))) {
-    const steps = new Map<string, Uint8Array>([['', await upstreamBytes(setups.upstream[from])]]);
+    let upstream: Uint8Array;
+    try {
+      upstream = await upstreamBytes(setups.upstream[from]);
+    } catch (e) {
+      for (const p of missing.filter((x) => x.from === from && !out.has(x.sha256))) {
+        const b = await siteBytes(pathOf.get(p)!, p);
+        if (!b) throw e;
+        writeAtomically(servedCache(p.sha256), b);
+        out.set(p.sha256, b);
+      }
+      continue;
+    }
+    const steps = new Map<string, Uint8Array>([['', upstream]]);
     for (const p of missing.filter((x) => x.from === from && !out.has(x.sha256))) {
       let key = '';
       for (const st of p.steps) {

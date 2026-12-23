@@ -3,12 +3,13 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CHECKS } from '../checks/index.ts';
 import type { Check, CheckEnv, CheckResult, Claim } from '../src/evidence.ts';
 import { codeHash, forced, graphHash, importsOf, keep, keptName, keptRun, proofOf, provedHere, reading } from './kept.ts';
+import { keptTest } from './kept-test.ts';
 import { root } from './load.ts';
 import { sha256 } from '../src/sha256.ts';
 
@@ -74,6 +75,11 @@ test('a kept run is current only while its code, its units and every file it rea
     assert.equal(await keptRun(name, 'k', ['u1'], env), null, 'a file it fetched');
     fetched.delete('https://x/f');
     assert.equal(await keptRun(name, 'k', ['u1'], env), null, 'a file it can no longer fetch');
+    // A host that says what it holds has no file fetched for the comparison, and compares one that it holds.
+    const holding = (held: Uint8Array | null) => ({ ...env, held: () => held });
+    assert.notEqual(await keptRun(name, 'k', ['u1'], holding(null)), null, 'a fetched file that the host does not hold');
+    assert.notEqual(await keptRun(name, 'k', ['u1'], holding(new Uint8Array([1, 2]))), null, 'a fetched file that the host holds');
+    assert.equal(await keptRun(name, 'k', ['u1'], holding(new Uint8Array([1, 3]))), null, 'a fetched file that the host holds otherwise');
   } finally {
     rmSync(join(root, '.cache', 'kept', name), { recursive: true, force: true });
   }
@@ -150,4 +156,31 @@ test('every check\'s code can be hashed, and reads the world only through its Ch
     for (const spec of importsOf(text) ?? []) if (spec.startsWith('.')) pending.push(join(file, '..', spec).replace(/\\/g, '/'));
   }
   assert.ok(seen.size > CHECKS.length / 4, `${seen.size} modules`);
+});
+
+test('the code of every test file whose tests keep their own passes can be hashed, so that they do', () => {
+  const files = readdirSync(join(root, 'test')).filter((f) => f.endsWith('.test.ts') && importsOf(readFileSync(join(root, 'test', f), 'utf8'))?.includes('./kept-test.ts'));
+  assert.ok(files.length > 0);
+  for (const f of files) if (f !== 'kept.test.ts') assert.ok(graphHash(join(root, 'test', f), root, (x) => (existsSync(x) ? readFileSync(x, 'utf8') : null), process.version), `test/${f}`);
+});
+
+test('a test that keeps its own pass runs again when its inputs change, when it is another test, and until it passes', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-kept-test-'));
+  try {
+    let ran = 0;
+    const run = (name: string, inputs: unknown, fails = false) => keptTest(new URL('./code.ts', import.meta.url).href, name, () => inputs, () => {
+      ran++;
+      if (fails) throw new Error('it fails');
+    }, dir)(t);
+    const runs = async (name: string, inputs: unknown): Promise<number> => {
+      ran = 0;
+      await run(name, inputs);
+      return ran;
+    };
+    await assert.rejects(run('a', [1], true), /it fails/);
+    const all = forced('all') ? 1 : 0; // UGM_RERUN=all runs each every time
+    assert.deepEqual([await runs('a', [1]), await runs('a', [1]), await runs('a', [2]), await runs('b', [1]), await runs('a', [1])], [1, all, 1, 1, all]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
