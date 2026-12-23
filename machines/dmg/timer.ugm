@@ -16,7 +16,7 @@
 // In the CGB's double speed (double_speed = 1) the processor's clock, which clocks the counter, runs at 2 a dot: the
 // counter counts 2 a dot, and the 4 clocks of the TIMA reload are 2 dots.
 
-component dmg_timer(INIT_COUNTER: u16 = 0xABCC) { // INIT_COUNTER: the system counter at power-on
+component dmg_timer(INIT_COUNTER: u16 = 0xABCA) { // INIT_COUNTER: the system counter at power-on, in phase 1 of a machine cycle
   in addr: u16;
   in wdata: u8;
   in write: u1; // a processor write to addr takes effect in this tick

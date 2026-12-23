@@ -13,14 +13,16 @@
 //
 // OAM DMA: a write to FF46 starts it after the next machine cycle; it then copies one byte a machine cycle for
 // 160 machine cycles. While it runs, OAM is closed to the processor, and a processor read on the bus that the DMA reads
-// (the external bus, or VRAM) gives the byte that the DMA reads.
+// (VRAM's, or the one that the cartridge and WRAM share) gives the byte that the DMA reads.
 //
 // STOP clears the timer's system counter, on every model: its bits 15..9 from the tick that ends the machine cycle
 // after STOP's, and its bits 8..0 in the tick that ends the one after that (see the timer); while STOP keeps the
 // processor stopped without a speed switch, the counter stays 0. The two steps fit AGE's spsw-tima on the CGB, whose
 // comments state that the STOP from which the clear increments TIMA is one machine cycle later for the 4096 Hz timer
 // (bit 9) than the falling edge of that bit gives, and not later for the timers of bits 3, 5 and 7. (The processor's
-// side of STOP: machines/sm83.)
+// side of STOP: machines/sm83.) Without a speed switch, STOP lasts until one of P1's lines P10 to P13 is low: until a
+// button whose lines P1 selects is held (Pan Docs, "Using the STOP Instruction"); an interrupt request does not end it.
+// On the DMG the PPU and the APU stand still until then.
 //
 // Serial port (Pan Docs, "Serial Data Transfer (Link Cable)"): with the internal clock, a transfer shifts one bit each
 // time bit 8 of the timer's system counter falls (8192 times a second), so its bits align with the system counter, not
@@ -32,7 +34,8 @@
 // a cable (dmg_link, below) swap their bytes; SI is the other's SO before that tick's shift. With no cable (dmg), SI
 // is 1 and the external clock never falls, so a transfer with the external clock waits.
 //
-// Not described: STOP's effect on the LCD, and the infrared port.
+// Not described: what the LCD shows while STOP keeps the processor stopped, STOP without a speed switch while an
+// interrupt is requested, and the infrared port.
 //
 // COLOR = 1 gives the Game Boy Color (CGB) (Pan Docs: "CGB Registers", "Power Up Sequence", "CPU Speed Switch",
 // "VRAM DMA Transfers", "WRAM Banks"), whose PPU and APU are those components with COLOR = 1:
@@ -40,7 +43,9 @@
 //   header's byte 0x143, and leaves the processor's registers, KEY0, OPRI and the colour palettes as that choice
 //   needs. Here BOOT, a program of this description's own (not Nintendo's), does that from the cartridge's header,
 //   mapped at 0x0000-0x00FF until it writes FF50, and then continues at 0x0100; the other parts start in the state
-//   that Nintendo's leaves, except that the LCD starts off and BOOT turns it on. In DMG compatibility mode, BOOT
+//   that Nintendo's leaves, except that the LCD starts off and BOOT turns it on. In CGB mode, BOOT waits after that
+//   and after it clears DIV, for as long as leaves both the picture and DIV where a cartridge finds them (the Gambatte
+//   tests display_startstate and div/start_inc). In DMG compatibility mode, BOOT
 //   gives the colours that Nintendo's gives a cartridge that it does not recognise; the colours that Nintendo's
 //   chooses for some games by their titles, or by buttons held while it runs, are not described.
 // - KEY0 (FF4C), written only while the boot program is mapped: bit 2 = 1 is DMG compatibility mode. In that mode
@@ -52,11 +57,20 @@
 //   interrupt is requested (AGE's spsw-interrupts); with a request present at STOP it does not stop at all, and the
 //   speed still switches. In double speed a machine cycle is 2 dots (phases 3 and 0), so the processor, the timer's
 //   system counter, OAM DMA and the serial clock run twice as fast, and the PPU, the APU and the VRAM DMA do not.
+//   At a switch the PPU stands still for 3 dots into double speed and 1 dot out of it (as SameBoy's Core/sm83_cpu.c gives
+//   them).
 // - SVBK (FF70) bits 2..0: the WRAM bank at D000-DFFF, 1..7 (0 gives 1).
+// - OAM DMA: the cartridge and WRAM each have a bus of their own (Pan Docs, "OAM DMA bus conflicts"), so a program in
+//   ROM runs on while the DMA reads WRAM. While the DMA reads the cartridge's bus, WRAM takes bit 12 of its address from
+//   the DMA; a DMA from E000-FFFF copies 0xFF (both as SameBoy's Core/memory.c gives them).
 // - VRAM DMA (HDMA1-5, FF51-FF55): copies 16-byte blocks from 0000-7FFF, A000-BFFF or C000-DFFF to VRAM, one byte
-//   every 2 dots in either speed, while the processor waits at a machine-cycle boundary. A write to FF55 with bit
+//   every 2 dots in either speed, while the processor waits at a machine-cycle boundary, from 4 dots before the first
+//   byte on (1 dot in double speed; as the Gambatte tests dma/*_cycles measure). A write to FF55 with bit
 //   7 = 0 copies (bits 6..0 + 1) blocks at once (general purpose DMA); with bit 7 = 1, one block at the start of
-//   each mode 0 of lines 0..143 (HBlank DMA), which a write with bit 7 = 0 stops. FF55 reads bit 7 = 0 while an
+//   each mode 0 of lines 0..143 (HBlank DMA), which a write with bit 7 = 0 stops, and one at once when the write
+//   comes in mode 0 or while the LCD is off. While HALT has halted the processor no block is copied; when it wakes in
+//   mode 0, having halted in another mode, that mode 0's block is copied then (as SameBoy's Core/memory.c and
+//   Core/sm83_cpu.c, Expat licence, give both). FF55 reads bit 7 = 0 while an
 //   HBlank DMA is active, and bits 6..0 = the blocks left minus 1 (0x7F when none are).
 // - SC (FF02) bit 1 in CGB mode: the fast serial clock, from bit 3 of the system counter instead of bit 8.
 // - FF72, FF73 (read and written), FF74 (in CGB mode) and FF75 bits 6..4: registers with no known function.
@@ -123,7 +137,7 @@ component game_boy(COLOR: u1 = 0) {
   inst cpu: sm83(INIT_AF = COLOR == 1 ? 0 : 0x01B0, INIT_BC = COLOR == 1 ? 0 : 0x0013, INIT_DE = COLOR == 1 ? 0 : 0x00D8,
     INIT_HL = COLOR == 1 ? 0 : 0x014D, INIT_SP = COLOR == 1 ? 0 : 0xFFFE, INIT_PC = COLOR == 1 ? 0 : 0x0100);
   inst ppu: dmg_ppu(COLOR = COLOR);
-  inst timer: dmg_timer(INIT_COUNTER = COLOR == 1 ? 0x21F4 : 0xABCC);
+  inst timer: dmg_timer(INIT_COUNTER = COLOR == 1 ? 0x21F2 : 0xABCA);
   inst apu: dmg_apu(COLOR = COLOR);
   inst cart: dmg_cartridge;
 
@@ -145,7 +159,7 @@ component game_boy(COLOR: u1 = 0) {
     0xE0, 0x6C,             // 001A ldh ($6C),a: OPRI = 0
     0x11, 0x56, 0xFF,       // 001C ld de,$FF56
     0x21, 0x0D, 0x00,       // 001F ld hl,$000D
-    0x18, 0x29,             // 0022 jr $004D
+    0x18, 0x54,             // 0022 jr $0078
     0x3E, 0x80,             // 0024 ld a,$80
     0xE0, 0x68,             // 0026 ldh ($68),a: BCPS = 0, auto-increment
     0x21, 0x60, 0x00,       // 0028 ld hl,$0060
@@ -181,15 +195,33 @@ component game_boy(COLOR: u1 = 0) {
     0xFF, 0x7F, 0xEF, 0x1B, 0x80, 0x61, 0x00, 0x00,
     0xFF, 0x7F, 0x1F, 0x42, 0xF2, 0x1C, 0x00, 0x00,
     0xFF, 0x7F, 0x1F, 0x42, 0xF2, 0x1C, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0078
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0088
+    // 0078: the end of the CGB mode's part
+    0x3E, 0x30,             // 0078 ld a,$30
+    0xE0, 0x00,             // 007A ldh ($00),a: P1, neither group of buttons selected
+    0x3E, 0x91,             // 007C ld a,$91
+    0xE0, 0x40,             // 007E ldh ($40),a: LCDC, the LCD on
+    0x01, 0x16, 0x08,       // 0080 ld bc,$0816: wait
+    0x0B,                   // 0083 dec bc
+    0x78,                   // 0084 ld a,b
+    0xB1,                   // 0085 or c
+    0x20, 0xFB,             // 0086 jr nz,$0083
+    0x00,                   // 0088 nop
+    0x00,                   // 0089 nop
+    0xE0, 0x04,             // 008A ldh ($04),a: DIV = 0
+    0x01, 0x14, 0x01,       // 008C ld bc,$0114: wait
+    0x0B,                   // 008F dec bc
+    0x78,                   // 0090 ld a,b
+    0xB1,                   // 0091 or c
+    0x20, 0xFB,             // 0092 jr nz,$008F
+    0x00,                   // 0094 nop
+    0xC3, 0x55, 0x00,       // 0095 jp $0055
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0098
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 00A8
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 00B8
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 00C8
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 00D8
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 00E8
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,                                                             // 00F8
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 00F8
     0xE0, 0x50,             // 00FE ldh ($50),a: the boot program is unmapped; it continues at 0x0100
   ];
 
@@ -222,8 +254,10 @@ component game_boy(COLOR: u1 = 0) {
   reg key0: u8; // KEY0
   reg prepare: u1; // KEY1 bit 0
   reg double_speed: u1; // KEY1 bit 7
-  reg halt_irq: u5; // the enabled requests as they were in phase 2, which a halted processor sees in phase 0 (in double
-                    // speed it sees them as they are)
+  reg halt_irq: u5; // the enabled requests that a halted processor sees in phase 0: as they were in phase 2, or on the CGB
+                    // in phase 3 of the machine cycle before (SameBoy, Core/sm83_cpu.c)
+  reg halt_next: u5; // CGB: those of phase 3, for the next machine cycle
+  reg held_dots: u2; // the dots that the PPU still stands still after a speed switch
   reg switching: u18; // counts of the system counter until a speed switch ends
   reg wake: u1; // the processor resumes from a speed switch at its next machine cycle
   reg svbk: u3; // SVBK
@@ -236,6 +270,10 @@ component game_boy(COLOR: u1 = 0) {
   reg hdma_pending: u1; // a block is to be copied from the next machine-cycle boundary
   reg hdma_left: u5; // bytes of the block being copied still to copy; while not 0 the processor waits
   reg hdma_dot: u1; // the dot of the byte being copied
+  reg hdma_lead: u3; // dots still to wait before the first byte
+  reg idling: u1; // HALT or STOP had stopped the processor in the machine cycle before
+  reg was_halted: u1; // cpu.halted in the last tick
+  reg halted_outside: u1; // the processor halted outside mode 0
   reg reg72: u8;
   reg reg73: u8;
   reg reg74: u8;
@@ -244,39 +282,50 @@ component game_boy(COLOR: u1 = 0) {
   wire ce: u1;
   wire cpu_write: u1;
   wire dma_addr: u16;
-  wire dma_external: u1; // the DMA reads the external bus (cartridge, WRAM)
-  wire dma_vram: u1; // the DMA reads VRAM
+  wire dma_cart: u1; // the DMA reads the cartridge's bus
+  wire dma_wram: u1; // the DMA reads WRAM's bus, which on the DMG is the cartridge's bus as well
+  wire dma_vram: u1; // the DMA reads VRAM's bus
   wire dma_data: u8;
+  wire dma_waits: u1; // the DMA stands still in this machine cycle
   wire lines: u4;
   wire cgb_mode: u1; // the CGB in CGB mode
   wire copying: u1; // the VRAM DMA copies in this tick
   wire hdma_data: u8;
+  wire speed_stop: u1; // a speed switch is in progress, or the next STOP makes one
   wire stop_hold: u1; // the processor is stopped by STOP, and no speed switch is in progress: the counter is held
+  wire all_hold: u1; // STOP keeps the whole DMG stopped
 
   comb {
     link_out = serial_data[7];
     link_clock_falls = serial_start == 1 && serial_internal == 1 && serial_edge() == 1;
     cgb_mode = COLOR == 1 && key0[2] == 0;
     copying = hdma_left != 0;
+    speed_stop = COLOR == 1 && (switching != 0 || wake == 1 || (prepare == 1 && cgb_mode == 1));
     stop_hold = cpu.stopped == 1 && cpu.stop == 0 && stop_cycles == 3 && switching == 0 && wake == 0;
+    all_hold = COLOR == 0 && stop_hold == 1;
     ce = phase == 0 && copying == 0;
     cpu_write = cpu.wr == 1 && phase == 3 && copying == 0;
-    dma_addr = cat(dma_source >= 0xE0 ? dma_source - 0x20 : dma_source, dma_index);
-    dma_external = dma_active == 1 && (dma_source < 0x80 || dma_source >= 0xA0);
+    dma_addr = cat(dma_source >= 0xE0 && COLOR == 0 ? dma_source - 0x20 : dma_source, dma_index);
     dma_vram = dma_active == 1 && dma_source >= 0x80 && dma_source < 0xA0;
-    dma_data = dma_vram == 1 ? ppu.dma_vram_data : (dma_addr[15:13] == 6 || dma_addr[15:13] == 7 ? wram[wram_at(dma_addr)] : cart.rdata);
+    dma_wram = dma_active == 1 && dma_vram == 0 && (COLOR == 0 || dma_addr[15:13] == 6);
+    dma_cart = dma_active == 1 && dma_vram == 0 && (COLOR == 0 || dma_wram == 0);
+    dma_data = dma_vram == 1 ? ppu.dma_vram_data
+      : (dma_addr[15:13] == 6 ? wram[wram_at(dma_addr)] : (dma_addr[15:13] == 7 ? 0xFF : cart.rdata));
     hdma_data = hdma_source[15:13] == 6 ? wram[wram_at(hdma_source)] : cart.rdata;
     lines = ~(((joypad_select[0] == 0) ? buttons[3:0] : 4'h0) | ((joypad_select[1] == 0) ? buttons[7:4] : 4'h0));
 
-    cpu.ce = ce;
-    cpu.irq = ie[4:0] & iflag;
-    cpu.halt_irq = double_speed == 1 ? ie[4:0] & iflag : halt_irq;
-    cpu.din = read_value();
-    cpu.wake = wake;
+    dma_waits = idling == 1 && (cpu.halted == 1 || cpu.stopped == 1);
 
-    cart.addr = copying == 1 ? hdma_source : (dma_external == 1 ? dma_addr : cpu.addr);
+    cpu.ce = ce;
+    cpu.ie = ie[4:0];
+    cpu.requested = iflag;
+    cpu.halt_irq = halt_irq;
+    cpu.din = read_value();
+    cpu.wake = speed_stop == 1 ? (wake == 1 || (cpu.stopped == 1 && (ie[4:0] & iflag) != 0)) : lines != 0xF;
+
+    cart.addr = copying == 1 ? hdma_source : (dma_cart == 1 ? dma_addr : cpu.addr);
     cart.wdata = cpu.data;
-    cart.write = cpu_write == 1 && dma_external == 0 && (cpu.addr[15] == 0 || cpu.addr[15:13] == 5);
+    cart.write = cpu_write == 1 && dma_cart == 0 && (cpu.addr[15] == 0 || cpu.addr[15:13] == 5);
 
     ppu.addr = cpu.addr;
     ppu.wdata = cpu.data;
@@ -284,15 +333,16 @@ component game_boy(COLOR: u1 = 0) {
     // 0 only, in phase 3), and the PPU applies it after its latencies; a write to VRAM or OAM in phase 3
     ppu.write = cpu.wr == 1 && copying == 0 && ((phase == 3 && (cpu.addr[15:13] == 4 || cpu.addr[15:8] == 0xFE))
       || (phase == (double_speed == 1 ? 3 : 1) && ppu_register(cpu.addr) == 1));
+    ppu.hold = held_dots != 0 || all_hold == 1;
     ppu.double_speed = double_speed;
     ppu.dma_active = dma_active;
-    ppu.dma_write = dma_active == 1 && ce == 1;
+    ppu.dma_write = dma_active == 1 && ce == 1 && dma_waits == 0;
     ppu.dma_index = dma_index;
-    ppu.dma_data = dma_data;
+    ppu.dma_data = dma_stored();
     ppu.dma_vram = dma_addr[12:0];
     ppu.cgb_mode = cgb_mode;
     ppu.oam_bug = phase == 3 && copying == 0 ? oam_bug_kind() : 0;
-    ppu.hdma_write = copying == 1 && hdma_dot == 1;
+    ppu.hdma_write = copying == 1 && hdma_dot == 1 && hdma_lead == 0;
     ppu.hdma_addr = hdma_dest;
     ppu.hdma_data = hdma_data;
     ppu.logo_write = logo_left != 0;
@@ -310,6 +360,7 @@ component game_boy(COLOR: u1 = 0) {
     apu.wdata = zext(cpu.data, 32);
     apu.write = zext(cpu_write == 1 && cpu.addr >= 0xFF10 && cpu.addr <= 0xFF3F, 4);
     apu.step = 1;
+    apu.hold = all_hold;
     apu.counter = double_speed == 1 ? timer.counter_bits >> 1 : timer.counter_bits;
   }
 
@@ -323,6 +374,40 @@ component game_boy(COLOR: u1 = 0) {
   fn wram_at(a: u16) -> u15 {
     let bank: u3 = svbk == 0 ? 1 : svbk;
     return a[12] == 0 ? zext(a[11:0], 15) : cat(bank, a[11:0]);
+  }
+
+  // 1 when the bus of the processor's address a (below FE00) is the one that a running DMA reads.
+  fn dma_holds(a: u16) -> u1 {
+    let bus: u3 = a[15:13];
+    return bus == 4 ? dma_vram : (bus == 6 || bus == 7 ? dma_wram : dma_cart);
+  }
+
+  // The byte that OAM DMA stores: the one it reads, or, while the processor writes on the same bus, the processor's. WRAM
+  // still drives its bus: on the DMG the two bytes meet there and give their AND, and the CGB's DMA keeps WRAM's byte.
+  // An access to the CGB's VRAM leaves 0. (Gambatte's oamdma_*_busypush* and oamdma_*_busypop* tests.)
+  fn dma_stored() -> u8 {
+    if cpu.addr[15:9] == 7'h7F || dma_holds(cpu.addr) == 0 {
+      return dma_data;
+    }
+    if COLOR == 1 && dma_vram == 1 && (cpu.wr == 1 || cpu.rd == 1) {
+      return 0;
+    }
+    if cpu.wr == 0 {
+      return dma_data;
+    }
+    if dma_vram == 1 {
+      return cpu.data;
+    }
+    if dma_addr[15:13] == 6 {
+      return COLOR == 1 ? dma_data : dma_data & cpu.data;
+    }
+    return cpu.data;
+  }
+
+  // The address at which WRAM sees the processor's address a: while the CGB's DMA reads the cartridge's bus, bit 12 is
+  // the DMA's.
+  fn on_wram(a: u16) -> u16 {
+    return COLOR == 1 && dma_cart == 1 ? cat(3'b110, dma_addr[12], a[11:0]) : a;
   }
 
   // The serial clock: bit 8 of the system counter, or bit 3 with the CGB's fast clock.
@@ -374,21 +459,20 @@ component game_boy(COLOR: u1 = 0) {
       }
     }
     if a[15:8] == 0xFE {
-      return a[7:0] < 0xA0 ? ppu.rdata : 0xFF;
+      return ppu.rdata;
     }
     if boot_mapped == 1 && a[15:8] == 0 {
       return BOOT[a[7:0]];
     }
     // the bus that a running DMA reads gives the DMA's byte
-    let on_vram: u1 = a[15:13] == 4;
-    if (dma_external == 1 && on_vram == 0) || (dma_vram == 1 && on_vram == 1) {
+    if dma_holds(a) == 1 {
       return dma_data;
     }
-    if on_vram == 1 {
+    if a[15:13] == 4 {
       return ppu.rdata;
     }
     if a[15:13] == 6 || a[15:13] == 7 {
-      return wram[wram_at(a)];
+      return wram[wram_at(on_wram(a))];
     }
     return cart.rdata;
   }
@@ -399,24 +483,19 @@ component game_boy(COLOR: u1 = 0) {
       logo_left = logo_left - 1;
     }
     // in double speed a machine cycle is phases 3 and 0; the processor's machine cycle waits while the VRAM DMA copies
-    if phase == 2 {
-      halt_irq = ie[4:0] & iflag;
+    if phase == (COLOR == 1 ? 3 : 2) && copying == 0 {
+      halt_irq = COLOR == 1 ? halt_next : ie[4:0] & iflag;
+      halt_next = ie[4:0] & iflag;
     }
     if copying == 0 {
       phase = double_speed == 1 ? (phase == 3 ? 0 : 3) : phase + 1;
     }
 
-    // interrupt requests, then the processor's acknowledgement
+    // interrupt requests. The processor's acknowledgement clears one 2 processor clocks into the machine cycle after the
+    // dispatch (as SameBoy gives it, and as Gambatte's *_late_retrigger tests measure); a write to IF wins over a request
+    // in its tick (as Gambatte's *_ifw tests measure)
     let requests: u5 = cat(lines_fell(), serial_done(), timer.irq, ppu.stat_irq, ppu.vblank_irq);
-    var next_if: u5 = iflag;
-    if cpu_write == 1 && cpu.addr == 0xFF0F {
-      next_if = cpu.data[4:0];
-    }
-    next_if = next_if | requests;
-    if ce == 1 {
-      next_if = next_if & ~cpu.ack;
-    }
-    iflag = next_if;
+    iflag = cpu_write == 1 && cpu.addr == 0xFF0F ? cpu.data[4:0] : (phase == 3 ? iflag & ~cpu.ack : iflag) | requests;
     joypad_lines = lines;
 
     // the serial port
@@ -446,8 +525,12 @@ component game_boy(COLOR: u1 = 0) {
     }
     stop_seen = cpu.stop;
 
-    // OAM DMA
+    // OAM DMA, which stands still from the second machine cycle on in which HALT or STOP has stopped the processor (as
+    // Gambatte's oamdma tests measure)
     if ce == 1 {
+      idling = cpu.halted == 1 || cpu.stopped == 1;
+    }
+    if ce == 1 && dma_waits == 0 {
       if dma_active == 1 {
         if dma_index == 159 {
           dma_active = 0;
@@ -467,10 +550,8 @@ component game_boy(COLOR: u1 = 0) {
     if cpu_write == 1 {
       let a: u16 = cpu.addr;
       let v: u8 = cpu.data;
-      let on_vram: u1 = a[15:13] == 4;
-      let blocked: u1 = (dma_external == 1 && on_vram == 0 && a[15:8] != 0xFF) || (dma_vram == 1 && on_vram == 1);
-      if (a[15:13] == 6 || a[15:13] == 7) && a[15:8] != 0xFE && a[15:8] != 0xFF && blocked == 0 {
-        wram[wram_at(a)] = v;
+      if (a[15:13] == 6 || a[15:13] == 7) && a[15:8] != 0xFE && a[15:8] != 0xFF && dma_holds(a) == 0 {
+        wram[wram_at(on_wram(a))] = v;
       } else if a >= 0xFF80 && a != 0xFFFF {
         hram[a[6:0]] = v;
       } else {
@@ -528,6 +609,8 @@ component game_boy(COLOR: u1 = 0) {
                 if v[7] == 0 {
                   hdma_general = 1;
                   hdma_pending = 1;
+                } else if ppu.hblank == 1 {
+                  hdma_pending = 1;
                 }
               }
             }
@@ -556,13 +639,24 @@ component game_boy(COLOR: u1 = 0) {
       prepare = 0;
       switching = SWITCH_COUNTS;
       double_speed = ~double_speed;
+      held_dots = double_speed == 1 ? 3 : 1;
+    }
+    if held_dots != 0 && stop_cycles != 2 {
+      held_dots = held_dots - 1;
     }
 
     // the VRAM DMA
-    if hdma_hblank == 1 && ppu.hblank_start == 1 {
+    if hdma_hblank == 1 && (ppu.hblank_start == 1 && cpu.halted == 0
+      || ppu.hblank == 1 && cpu.halted == 0 && was_halted == 1 && halted_outside == 1) {
       hdma_pending = 1;
     }
-    if copying == 1 {
+    if cpu.halted == 1 && was_halted == 0 {
+      halted_outside = ~ppu.hblank;
+    }
+    was_halted = cpu.halted;
+    if copying == 1 && hdma_lead != 0 {
+      hdma_lead = hdma_lead - 1;
+    } else if copying == 1 {
       if hdma_dot == 1 {
         hdma_source = hdma_source + 1;
         hdma_dest = hdma_dest + 1;
@@ -576,7 +670,7 @@ component game_boy(COLOR: u1 = 0) {
           } else {
             hdma_length = hdma_length - 1;
             if hdma_general == 1 {
-              hdma_pending = 1;
+              hdma_left = 16; // the next block follows at once
             }
           }
         }
@@ -587,6 +681,7 @@ component game_boy(COLOR: u1 = 0) {
       hdma_pending = 0;
       hdma_left = 16;
       hdma_dot = 0;
+      hdma_lead = double_speed == 1 ? 1 : 4;
     }
   }
 
