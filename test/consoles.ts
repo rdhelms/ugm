@@ -96,7 +96,7 @@ export const CONSOLES: Console[] = [
   { root: 'game_gear', dir: 'game-gear', frame: 59736, program: masterSystemProgram },
   { root: 'atari2600', dir: 'atari2600', frame: 262 * 456, program: atari2600Program },
   { root: 'genesis', dir: 'genesis', frame: 127840, program: testCard },
-  { root: 'pc_engine', dir: 'pc-engine', frame: 262 * 1365, program: pcEngineTestCard },
+  { root: 'pc_engine', dir: 'pc-engine', frame: 262 * 1365, program: pcEngineTestCard, storage: 'hucard' },
 ];
 
 // The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it, measured in
