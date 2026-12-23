@@ -25,6 +25,7 @@ export const ARES_REVISION = '99a40a48677075c4b6b120ef69c656fe48fbed98';
 export const FILES = [
   'machines/snes/snes.ugm', 'machines/snes/sound.ugm', 'machines/snes-ppu/snes-ppu.ugm', 'machines/wdc65816/wdc65816.ugm',
   'machines/spc700/spc700.ugm', 'machines/sdsp/sdsp.ugm', 'machines/gsu/gsu.ugm',
+  'machines/sa1/sa1.ugm',
 ];
 
 // A pseudo-random sequence (a 32-bit xorshift), so that the cartridges' tables need no listing here.
@@ -99,8 +100,9 @@ export type Cartridge = {
   chip?: Chip;
 };
 
-// The cartridge's processor: the header's type byte, and whether the header leaves out the RAM's size.
-type Chip = { type: number; unsized?: boolean };
+// The cartridge's processor: the header's type byte, its map mode if it is not the layout's, and whether the header
+// leaves out the RAM's size.
+type Chip = { type: number; mode?: number; unsized?: boolean };
 
 // The registers that every cartridge writes first, in forced blank: INIDISP, then every other PPU register 0 (the
 // scroll and mode 7 registers twice), VMAIN 0x80, and the 5A22's NMITIMEN to MEMSEL 0, WRIO 0xFF.
@@ -133,7 +135,7 @@ function header(c: Cartridge, image: Uint8Array): void {
   const log2 = (n: number) => Math.ceil(Math.log2(n / 1024));
   image.fill(0, at, at + 0x30);
   image.set(Array.from('UGM'.padEnd(21), (ch) => ch.charCodeAt(0)), at + 0x10);
-  image.set([{ lorom: 0x20, hirom: 0x21, exlorom: 0x20, exhirom: 0x25 }[c.layout ?? 'lorom'], c.chip?.type ?? (c.ram ? 2 : 0), log2(image.length), c.ram && !c.chip?.unsized ? log2(c.ram) : 0], at + 0x25);
+  image.set([c.chip?.mode ?? { lorom: 0x20, hirom: 0x21, exlorom: 0x20, exhirom: 0x25 }[c.layout ?? 'lorom'], c.chip?.type ?? (c.ram ? 2 : 0), log2(image.length), c.ram && !c.chip?.unsized ? log2(c.ram) : 0], at + 0x25);
   image.set([0xff, 0xff], at + 0x2c);
   const sum = image.reduce((n, b) => (n + b) & 0xffff, 0);
   image.set([~sum & 0xff, (~sum >> 8) & 0xff, sum & 0xff, sum >> 8], at + 0x2c);
@@ -144,8 +146,9 @@ export function build(c: Cartridge): Uint8Array {
   const layout = c.layout ?? 'lorom';
   const high = layout.endsWith('hirom');
   const blocks: Block[] = [...(c.data ?? [])];
-  // Places the data in banks from 01 (LoROM 32 KiB a bank at 8000; HiROM 64 KiB a bank from C1:0000).
-  let bank = 1;
+  // Places the data in banks from 01 (LoROM 32 KiB a bank at 8000; HiROM 64 KiB a bank from C1:0000), after the
+  // SA-1's program where there is one.
+  let bank = c.chip?.mode === 0x23 ? 0x10 : 1;
   let offset = 0;
   const place = (bytes: number[]): number => {
     const size = high ? 0x10000 : 0x8000;
@@ -444,12 +447,18 @@ function ramCartridge(layout: Layout, ram: number, data: Block[], writes: number
 // A bank's bytes, for telling the banks of a cartridge's ROM apart.
 const bankBytes = (at: number, length: number): Block => ({ at, bytes: Array.from({ length }, (_, i) => (i * 13 + (at >> 16) * 71 + (i >> 9)) & 0xff) });
 
-// A block of code that runs in the work RAM at 00:`at`, from the cartridge's bank `bank`, and the code that sends it
-// there and jumps to it.
-function inWram(at: number, bank: number, source: string): { data: Block; code: string } {
+// The bytes of a program that runs at `at`, with 8-bit A and 16-bit X and Y.
+function program(at: number, source: string): Block {
   const a = assemble65816(`  .org $${at.toString(16).padStart(6, '0')}\n  .a8\n  .i16\n${source}`);
   const bytes = new Array(Math.max(...a.bytes.keys()) + 1 - at).fill(0);
   for (const [k, b] of a.bytes) bytes[k - at] = b;
+  return { at, bytes };
+}
+
+// A block of code that runs in the work RAM at 00:`at`, from the cartridge's bank `bank`, and the code that sends it
+// there and jumps to it.
+function inWram(at: number, bank: number, source: string): { data: Block; code: string } {
+  const { bytes } = program(at, source);
   const from = (bank << 16) | 0x8000;
   return {
     data: { at: from, bytes },
@@ -584,7 +593,7 @@ function gsuInstructions(): Cartridge {
 // and then and records what it reads of them itself (the vectors, the bus's last value) from 7E:3000.
 function gsuPicture(height: 128 | 160 | 192): Cartridge {
   const scmr = { 128: 0x01, 160: 0x05, 192: 0x21 }[height];
-  const program = assembleGsu(`
+  const drawing = assembleGsu(`
     ibt r0, #1
     cmode
     ibt r2, #0
@@ -748,9 +757,794 @@ function gsuPicture(height: 128 | 160 | 192): Cartridge {
     vram: [[0x0000, map]],
     cgram: colours(256, 511),
     regs: [[0x2105, 0x01], [0x2107, 0x00], [0x210b, 0x02], [0x212c, 0x01], [0x2100, 0x80]],
-    data: [code.data, { at: 0x058000, bytes: program }, bankBytes(0x028000, 0x8000)],
+    data: [code.data, { at: 0x058000, bytes: drawing }, bankBytes(0x028000, 0x8000)],
     code: `${code.code}\nnmi:\n  rti\nirq:\n  jml $00010c`,
   };
+}
+
+// ----- the SA-1 -----
+
+// The SA-1's cartridge: its processor starts at 01:8000 (`second`), and the main processor's program runs in the work
+// RAM (`main`), so that the two meet in the ROM only where a program means them to.
+function sa1Cartridge(second: string, main: string, more: Partial<Cartridge> = {}): Cartridge {
+  const code = inWram(0x400, 0x0f, `
+    lda #$ff
+    sta $2229
+    lda #$80
+    sta $2226
+    lda #$5c
+    sta $3000
+    ldx #$8000
+    stx $3001
+    lda #$01
+    sta $3003
+    ldx #$3000
+    stx $2203
+    stz $2200
+    ${main}`);
+  return {
+    ram: 0x20000, chip: { type: 0x35, mode: 0x23 }, regs: [[0x2100, 0x80]],
+    ...more,
+    data: [code.data, program(0x018000, `
+      sei
+      clc
+      xce
+      rep #$10
+      sep #$20
+      lda #$ff
+      sta $222a
+      lda #$80
+      sta $2227
+      ldx #$37ff
+      txs
+      pea $3000
+      pld
+      ldx #$0000
+      stx $10
+      lda #$41
+      sta $12
+      lda #$80
+      sta $2210
+      stz $2211
+      ldy #$0000
+      ${second}
+    stopped:
+      bra stopped
+    ; Records the timer at 41:Y.
+    mark:
+      pha
+      lda $2302
+      sta [$10],y
+      iny
+      lda $2303
+      sta [$10],y
+      iny
+      lda $2304
+      sta [$10],y
+      iny
+      lda $2305
+      sta [$10],y
+      iny
+      pla
+      rts
+      .org $01f000
+    markl:
+      jsr mark
+      rtl`), ...(more.data ?? [])],
+    code: `${code.code}\n${more.code ?? 'nmi:\n  rti\nirq:\n  jml $00010c'}`,
+  };
+}
+
+// Instructions of each kind that differs in its bus cycles, with a record of the timer after each group; it returns
+// by RTL. It is assembled for each memory that it runs in.
+const sa1Instructions = (at: number): Block => program(at, `
+    nop
+    nop
+    jsl $01f000
+    jmp one
+    nop
+  one:
+    jmp two
+  two:
+    nop
+    jsl $01f000
+    bra three
+  three:
+    bra four
+    nop
+  four:
+    brl five
+  five:
+    sec
+    bcc five
+    bcs six
+  six:
+    jsl $01f000
+    jsr sub
+    jsr sub+1
+    php
+    jsl $01f000
+    lda #^after
+    pha
+    pea after
+    php
+    rti
+  after:
+    plp
+    jsl $01f000
+    lda $008123
+    lda $0f8124
+    lda $c01235
+    sta $400100
+    lda $400100
+    sta $6101
+    lda $6101
+    sta $3080
+    lda $80
+    sta $0081
+    lda $4000
+    lda $2301
+    jsl $01f000
+    rep #$20
+    .a16
+    lda $80
+    inc $3080
+    asl $80
+    sta $410100-$10000
+    inc $6102
+    pha
+    pla
+    lda $6102
+    pei ($80)
+    plx
+    tax
+    lda $008000,x
+    sep #$20
+    .a8
+    jsl $01f000
+    phy
+    phb
+    rep #$20
+    .a16
+    lda #$0017
+    ldx #$8200
+    ldy #$3090
+    mvn $01,$00
+    lda #$0010
+    ldx #$30a0
+    ldy #$0200
+    mvn $00,$40
+    lda #$0010
+    ldx #$0210
+    ldy #$30bf
+    mvp $40,$00
+    sep #$20
+    .a8
+    plb
+    ply
+    jsl $01f000
+    rtl
+  sub:
+    nop
+    nop
+    rts`);
+
+// The code by which the SA-1 runs sa1Instructions in the ROM (bank 02), the I-RAM and the BW-RAM.
+const SA1_INSTRUCTIONS = `
+    jsl $028000
+    jsl $003100
+    jsl $420000`;
+const SA1_COPIES = (): Block[] => [sa1Instructions(0x028000), { ...sa1Instructions(0x003100), at: 0x038000 }, { ...sa1Instructions(0x420000), at: 0x048000 }];
+const SA1_COPY = `
+    phy
+    phb
+    rep #$20
+    .a16
+    lda #$01ff
+    ldx #$8000
+    ldy #$3100
+    mvn $03,$00
+    lda #$01ff
+    ldx #$8000
+    ldy #$0000
+    mvn $04,$42
+    sep #$20
+    .a8
+    plb
+    ply
+    jsr mark`;
+
+// The SA-1 alone: instructions in each memory with its timer read after each group; products, quotients and sums of
+// products of random operands; bit fields of every length; the BW-RAM as pixels; protected writes; and blocks of the ROM.
+function sa1Alone(): Cartridge {
+  const next = sequence(601);
+  const operands = Array.from({ length: 512 }, (_, k) => (k % 16 < 4 ? [0, 0x8000, 0x7fff, 0xffff, 1, 3][next() % 6] : next() & 0xffff));
+  const megabyte = (n: number): Block => ({ at: (n * 0x20 + 0x11) << 16 | 0x8000, bytes: Array.from({ length: 16 }, () => next() & 0xff) });
+  const loop = (name: string, control: number, results: number[]) => `
+    lda #$${control.toString(16)}
+    sta $2250
+    ldx #$0000
+  ${name}:
+    lda $058000,x
+    sta $2251
+    lda $058001,x
+    sta $2252
+    lda $058002,x
+    sta $2253
+    lda $058003,x
+    sta $2254
+    ${results.map((a) => `lda $${a.toString(16)}\n    sta [$10],y\n    iny`).join('\n    ')}
+    inx
+    inx
+    inx
+    inx
+    cpx #$0400
+    bne ${name}`;
+  return sa1Cartridge(`
+    ${SA1_COPY}
+    ${SA1_INSTRUCTIONS}
+    ${loop('products', 0, [0x2306, 0x2307, 0x2308, 0x2309, 0x230a, 0x230b])}
+    ${loop('quotients', 1, [0x2306, 0x2307, 0x2308, 0x2309])}
+    ${loop('sums', 2, [0x2306, 0x2307, 0x2308, 0x2309, 0x230a, 0x230b])}
+    jsr mark
+    ldx #$0000
+  fields:
+    txa
+    bit #$3f
+    bne same
+    phx
+    rep #$20
+    .a16
+    txa
+    lsr
+    lsr
+    lsr
+    lsr
+    tax
+    sep #$20
+    .a8
+    lda $018000+places,x
+    sta $2259
+    lda $018001+places,x
+    sta $225a
+    lda $018002+places,x
+    sta $225b
+    plx
+  same:
+    lda $058000,x
+    sta $2258
+    lda $230c
+    sta [$10],y
+    iny
+    lda $230d
+    sta [$10],y
+    iny
+    inx
+    cpx #$0180
+    bne fields
+    jsr mark
+    ldx #$0000
+  pixels:
+    txa
+    lsr
+    and #$80
+    sta $223f
+    lda $058000,x
+    sta $600400,x
+    lda $600400,x
+    sta [$10],y
+    iny
+    inx
+    cpx #$0200
+    bne pixels
+    lda #$83
+    sta $2225
+    ldx #$0000
+  window:
+    lda $058100,x
+    sta $6000,x
+    lda $6000,x
+    sta [$10],y
+    iny
+    inx
+    cpx #$0040
+    bne window
+    lda #$02
+    sta $2225
+    lda $6000
+    sta $6001
+    jsr mark
+    lda #$55
+    sta $222a
+    ldx #$0000
+  guard:
+    lda $058000,x
+    sta $3200,x
+    inx
+    cpx #$0300
+    bne guard
+    ldx #$0000
+  copy:
+    lda $3200,x
+    sta [$10],y
+    iny
+    inx
+    cpx #$0300
+    bne copy
+    lda #$ff
+    sta $222a
+    stz $2227
+    lda #$01
+    sta $f0
+  ready:
+    lda $f1
+    beq ready
+    ldx #$0000
+  shut:
+    txa
+    sta $400300,x
+    inx
+    cpx #$0200
+    bne shut
+    lda #$80
+    sta $2227
+    ldx #$0000
+  blocks:
+    ${[0x118000, 0x318000, 0x918000, 0xb18000, 0xc88000, 0xd88000, 0xe88000, 0xf88000].map((a) => `lda $${a.toString(16)},x\n    sta [$10],y\n    iny`).join('\n    ')}
+    inx
+    cpx #$0010
+    bne blocks
+    jsr mark
+    lda #$01
+    sta $f2
+    jmp stopped
+  places = *-$018000
+    .long $058011, $c2f123, $003085, $400100, $006123, $500000, $002300, $f88000, $ffffff`, `
+  shared:
+    lda $30f0
+    beq shared
+    lda #$02
+    sta $2228
+    stz $2226
+    lda #$03
+    sta $2220
+    lda #$82
+    sta $2221
+    lda #$01
+    sta $2222
+    lda #$80
+    sta $2223
+    lda #$01
+    sta $30f1
+  over:
+    lda $30f2
+    beq over
+    ldx #$0000
+  blocks:
+    ${[0x118000, 0x318000, 0x918000, 0xb18000, 0xc88000, 0xd88000, 0xe88000, 0xf88000].map((a, k) => `lda $${a.toString(16)},x\n    sta $7e${(0x3000 + 16 * k).toString(16)},x`).join('\n    ')}
+    inx
+    cpx #$0010
+    bne blocks
+  forever:
+    bra forever`, { data: [...SA1_COPIES(), { at: 0x058000, bytes: words(operands) }, megabyte(0), megabyte(1), megabyte(2), megabyte(3)] });
+}
+
+// The SA-1 beside the main processor. First it runs its instructions once for each way in which the main processor uses
+// the memories they share: the I-RAM, the BW-RAM, the ROM, a program in the ROM, and DMA from all three. Then the
+// interrupts: its timer's in each of its modes, its DMA's, and requests of each processor to the other, with SIV and
+// SNV in place of the console's vectors; it records its timer in each, and the main processor the beam. Last it is
+// held, and reset to another address.
+function sa1Beside(): Cartridge {
+  const timed = (control: number, hcnt: number, vcnt: number, body: string) => `
+    stz $220a
+    lda #$f0
+    sta $220b
+    lda #$${control.toString(16)}
+    sta $2210
+    ldx #$${hcnt.toString(16)}
+    stx $2212
+    ldx #$${vcnt.toString(16)}
+    stx $2214
+    stz $2211
+    lda #$40
+    sta $220a
+    cli
+    ldx #$0600
+    ${body}
+    sei`;
+  const label = (() => { let n = 0; return () => `t${n++}`; })();
+  const mixed = () => { const l = label(); return `${l}:\n    lda $3080\n    nop\n    lda $6200\n    clc\n    lda $008123\n    dex\n    bne ${l}`; };
+  const moves = (control: number, source: number, target: number, length: number) => `
+    lda #$${control.toString(16)}
+    sta $2230
+    ldx #$${(source & 0xffff).toString(16)}
+    stx $2232
+    lda #$${(source >> 16).toString(16)}
+    sta $2234
+    ldx #$${length.toString(16)}
+    stx $2238
+    ldx #$${(target & 0xffff).toString(16)}
+    stx $2235
+    lda #$${(target >> 16).toString(16)}
+    sta $2237
+    jsr mark`;
+  return sa1Cartridge(`
+    ${SA1_COPY}
+    ${[1, 2, 3, 4, 5].map((k) => `${SA1_INSTRUCTIONS}
+    ${moves(0x84, 0x008000, 0x401000, 0x101)}
+    ${moves(0x80, 0xc08123, 0x003400, 0x7f)}
+    ${moves(0x81, 0x401011, 0x003480, 0x7f)}
+    ${moves(0x86, 0x003401, 0x401200, 0xff)}
+    lda #$0${k}
+    sta $f0`).join('\n')}
+    lda #$5c
+    sta $3008
+    sta $300c
+    ldx #service
+    stx $3009
+    stx $300d
+    lda #$01
+    sta $300b
+    sta $300f
+    ${timed(0x01, 100, 0, mixed())}
+    ${timed(0x01, 0, 0, mixed())}
+    ${timed(0x02, 0, 40, mixed())}
+    ${timed(0x03, 200, 30, mixed())}
+    ${timed(0x83, 300, 5, mixed())}
+    ${timed(0x81, 500, 0, `waits:\n    wai\n    dex\n    cpx #$05e0\n    bne waits`)}
+    stz $220a
+    lda #$f0
+    sta $220b
+    lda #$20
+    sta $220a
+    cli
+    ${moves(0x84, 0x008000, 0x401000, 0x21)}
+    nop
+    ${moves(0x86, 0x003401, 0x401200, 0x20)}
+    lda #$b0
+    sta $220a
+    lda #$80
+    sta $2210
+    ldx $f4
+    stx $220c
+    stx $220e
+    lda #$06
+    sta $f0
+  beside:
+    inx
+    nop
+    lda $3080
+    sec
+    lda $6200
+    tax
+    lda $0081
+    lda $f1
+    beq beside
+  asleep:
+    wai
+    lda $f1
+    cmp #$02
+    bne asleep
+    sei
+    sty $14
+  spin:
+    inc $f2
+    bra spin
+  service:
+    pha
+    jsr mark
+    lda $2301
+    sta [$10],y
+    iny
+    lda #$f0
+    sta $220b
+    lda $f3
+    inc
+    sta $f3
+    and #$0f
+    ora #$d0
+    sta $2209
+    pla
+    rti
+    .org $01e000
+    clc
+    xce
+    rep #$10
+    sep #$20
+    lda #$ff
+    sta $222a
+    ldx #$37ff
+    txs
+    pea $3000
+    pld
+    ldy $14
+    jsr mark
+    lda $f2
+    lda #$07
+    sta $f0`, `
+    ldx #$300c
+    stx $2205
+    ldx #$3008
+    stx $2207
+    ldx #service
+    stx $30f4
+    stz $30
+    stz $31
+    ldx #$0000
+  first:
+    lda $3700,x
+    lda $30f0
+    beq first
+  second:
+    lda $6123
+    sta $6124
+    lda $401000
+    lda $30f0
+    cmp #$02
+    bne second
+  third:
+    ldx #$0040
+  rom:
+    lda $008123,x
+    lda $c08123
+    dex
+    bne rom
+    lda $30f0
+    cmp #$03
+    bne third
+    jsl $0e8000
+  fifth:
+    ${dma(0, 0x80, 0x003000, 0x80).join('\n')}
+    ${dma(0, 0x80, 0x400000, 0x80).join('\n')}
+    ${dma(0, 0x80, 0x058000, 0x80).join('\n')}
+    lda $30f0
+    cmp #$05
+    bne fifth
+  sixth:
+    ldx #$0100
+  still:
+    dex
+    bne still
+    lda $30f0
+    cmp #$06
+    bne sixth
+    lda #$a0
+    sta $2202
+    sta $2201
+    lda #$80
+    sta $4200
+    cli
+    stz $32
+    ldx #$0000
+  ask:
+    lda $32
+    and #$0f
+    ora #$80
+    sta $2200
+    ldx $32
+  pause:
+    nop
+    inx
+    clc
+    lda $3080
+    cpx #$0180
+    bne pause
+    lda $32
+    and #$0f
+    ora #$10
+    sta $2200
+    ldx #$0100
+  rest:
+    nop
+    tay
+    clc
+    lda $400200
+    dex
+    bne rest
+    lda $32
+    cmp #$20
+    bne on
+    lda #$01
+    sta $30f1
+  on:
+    inc $32
+    lda $32
+    cmp #$38
+    bne ask
+    lda #$02
+    sta $30f1
+    lda #$80
+    sta $2200
+    wai
+    sei
+    stz $4200
+    ldx #$0200
+  let:
+    dex
+    bne let
+    lda #$40
+    sta $2200
+    ldx #$0100
+  held:
+    dex
+    bne held
+    lda $30f2
+    sta $34
+    stz $2200
+    ldx #$0100
+  free:
+    dex
+    bne free
+    lda #$20
+    sta $2200
+    ldx #$e000
+    stx $3001
+    ldx #$0010
+  reset2:
+    dex
+    bne reset2
+    stz $2200
+  over:
+    lda $30f0
+    cmp #$07
+    bne over
+  forever:
+    bra forever
+  service:
+    pha
+    phx
+    ldx $30
+    lda $2137
+    lda $213f
+    ${[0x213c, 0x213c, 0x213d, 0x213d, 0x2300].map((r) => `lda $${r.toString(16)}\n    sta $7e3000,x\n    inx`).join('\n    ')}
+    stx $30
+    lda #$a0
+    sta $2202
+    plx
+    pla
+    rti`, {
+    data: [...SA1_COPIES(), bankBytes(0x058000, 0x8000), program(0x0e8000, `
+  fourth:
+    lda $30f0
+    nop
+    cmp #$04
+    bne fourth
+    rtl`)],
+  });
+}
+
+// The SA-1's conversion of bitmaps to tiles, at 8, 4 and 2 bits a pixel. It draws in the BW-RAM through its window of
+// pixels; the main processor reads the bitmap by DMA while the chip converts it, to the work RAM and to VRAM for the
+// picture (4 bits a pixel, and 2 on BG3); then the chip converts tiles from the pixels in BRF.
+function sa1Pictures(): Cartridge {
+  const picture = (depth: number, size: number, length: number) => `
+    lda #$${((size << 2) | depth).toString(16)}
+    sta $2231
+    ldx #$2000
+    stx $2232
+    lda #$40
+    sta $2234
+    ldx #$0400
+    stx $2235
+  ready${depth}:
+    lda $2300
+    and #$20
+    beq ready${depth}
+    ${dma(0, 0x80, 0x402000, length).join('\n')}
+    lda #$80
+    sta $2231
+    lda #$20
+    sta $2202`;
+  const tiles = (depth: number, port: number, length: number) => `
+    ldx #$${port.toString(16)}
+    stx $2116
+    lda #$${(0x14 | depth).toString(16)}
+    sta $2231
+    ldx #$2000
+    stx $2232
+    lda #$40
+    sta $2234
+    ldx #$0400
+    stx $2235
+    ${dma(1, 0x18, 0x402000, length).join('\n')}
+    lda #$80
+    sta $2231`;
+  return sa1Cartridge(`
+    lda #$b0
+    sta $2230
+    ldx #$0000
+  draw:
+    rep #$20
+    .a16
+    txa
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    sta $20
+    txa
+    eor $20
+    sep #$20
+    .a8
+    lsr
+    lsr
+    lsr
+    sta $604000,x
+    inx
+    bne draw
+    jsr mark
+    lda #$01
+    sta $f0
+  taken:
+    lda $f1
+    beq taken
+    ${[0, 1, 2].map((depth) => `
+    lda #$a0
+    sta $2230
+    lda #$0${depth}
+    sta $2231
+    ldx #$0400
+    stx $2235
+    ldx #$0000
+  row${depth}:
+    lda $058000,x
+    sta $2240
+    lda $058001,x
+    sta $2241
+    lda $058002,x
+    sta $2242
+    lda $058003,x
+    sta $2243
+    lda $058004,x
+    sta $2244
+    lda $058005,x
+    sta $2245
+    lda $058006,x
+    sta $2246
+    lda $058007,x
+    sta $2247
+    lda $058008,x
+    sta $2248
+    lda $058009,x
+    sta $224f
+    ${Array(8).fill('inx').join('\n    ')}
+    cpx #$0040
+    bne row${depth}
+    stz $2230
+    ldx #$0000
+  keep${depth}:
+    lda $3400,x
+    sta [$10],y
+    iny
+    inx
+    cpx #$0080
+    bne keep${depth}`).join('\n')}`, `
+  drawn:
+    lda $30f0
+    beq drawn
+    ldx #$3000
+    stx $2181
+    lda #$01
+    sta $2183
+    ${picture(0, 3, 0x1000)}
+    ${picture(1, 4, 0x1000)}
+    ${picture(2, 5, 0x1000)}
+    ${tiles(1, 0x2000, 0x6000)}
+    ${tiles(2, 0x6000, 0x3000)}
+    lda #$01
+    sta $30f1
+    lda #$0f
+    sta $2100
+  forever:
+    bra forever`, {
+    data: [bankBytes(0x058000, 0x8000)],
+    vram: [[0x0000, Array.from({ length: 1024 }, (_, i) => Math.min(i, 767))], [0x0400, Array.from({ length: 1024 }, (_, i) => Math.min(i, 767) | 0x0400)]],
+    cgram: colours(256, 611),
+    regs: [[0x2105, 0x01], [0x2107, 0x00], [0x2109, 0x04], [0x210b, 0x02], [0x210c, 0x06], [0x212c, 0x05], [0x2100, 0x80]],
+  });
 }
 
 // Raster effects: an H IRQ on every line (HTIME 0x60) whose handler latches the counters, reads OPVCT three times
@@ -1107,6 +1901,21 @@ export const RUNS: Run[] = [
     cartridge: () => gsuPicture(height),
   })),
   {
+    name: 'the SA-1 alone: its instructions in the ROM, the I-RAM and the BW-RAM, by its timer; its arithmetic, bit fields, pixels, protected writes and blocks of the ROM',
+    frames: 30, lines: 224, buttons: 0,
+    cartridge: sa1Alone,
+  },
+  {
+    name: 'the SA-1 beside the main processor: the memories they share and how they wait for each other, its timer, its DMA, and interrupts both ways',
+    frames: 40, lines: 224, buttons: 0,
+    cartridge: sa1Beside,
+  },
+  {
+    name: 'the SA-1 converting bitmaps to tiles, as the main processor reads them and from its registers, at 8, 4 and 2 bits a pixel',
+    frames: 40, lines: 224, buttons: 0,
+    cartridge: sa1Pictures,
+  },
+  {
     name: 'raster effects: an H IRQ on every line writing the fixed colour, BG1\'s scroll and the brightness mid-line',
     frames: 4, lines: 224, buttons: 0,
     cartridge: raster,
@@ -1149,6 +1958,9 @@ export const ARES_SAW: string[] = [
   '3eefb2b6f6445ee6a2ba949444ba094e4c659e0cd9d2044166bdd54b51427045',
   '82f61205250185d37f75825ec689b87128e5631ada3844d413c3485b12385e38',
   '31b5a812026c9d94325da62857c1d1a6b30e52c186c127181873aa5c9f80af13',
+  '1df1cfec9a0fd78593f7e181a6baf5398de5f29b39ca1e275262d17c8f8e6480',
+  '9486e28e7d091a1389d202551f6f2d57831c396a3d2f9c29a904f747cf3f3bcf',
+  '25fa40c659a8434cb87962d96dd3f518bbdd2588d3f26b0042dfcbba034e07c6',
   '82f9b753a0d8e20f5e83635a191db49a63c33b2f6833fe7256e73de4ab49c9c2',
   'edf4944ead4f0917f97b5c1e797ce487d0f8170a40680380c983fe7a6ebadd78',
 ];

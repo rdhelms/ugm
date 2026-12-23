@@ -1,7 +1,7 @@
 {
   "machine": "snes",
   "name": "Super Nintendo Entertainment System (SNES)",
-  "summary": "Nintendo's 16-bit home console of 1990. UGM describes the NTSC console: the 5A22 (a 65C816 with DMA and HDMA, a multiplier and divider, timers and interrupts), 128 KiB of work RAM, the PPU, the sound unit, two standard controllers, and a cartridge of ROM and RAM on a LoROM, HiROM, ExLoROM or ExHiROM board, which the console finds from the ROM's own header, or a cartridge with the Super FX. Other coprocessors (SA-1, DSP-n and others) are not described yet.",
+  "summary": "Nintendo's 16-bit home console of 1990. UGM describes the NTSC console: the 5A22 (a 65C816 with DMA and HDMA, a multiplier and divider, timers and interrupts), 128 KiB of work RAM, the PPU, the sound unit, two standard controllers, and a cartridge of ROM and RAM on a LoROM, HiROM, ExLoROM or ExHiROM board, which the console finds from the ROM's own header, or a cartridge with the Super FX or the SA-1. Other coprocessors (DSP-n, S-DD1 and others) are not described yet.",
   "parts": {
     "snes": {
       "name": "Super Nintendo",
@@ -16,6 +16,7 @@
       "members": {
         "cpu": "65C816",
         "superfx": "Super FX",
+        "accelerator": "SA-1",
         "ppu": "PPU",
         "sound": "Sound unit",
         "wram": "Work RAM",
@@ -52,7 +53,7 @@
       "licenceText": "licences/ares-ISC.txt"
     },
     {
-      "name": "ares's board database (LoROM, HiROM, ExLoROM, ExHiROM and GSU)",
+      "name": "ares's board database (LoROM, HiROM, ExLoROM, ExHiROM, GSU and SA-1)",
       "url": "https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/Database/Super%20Famicom%20Boards.bml",
       "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
       "licence": "ISC",

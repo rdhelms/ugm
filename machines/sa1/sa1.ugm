@@ -1,0 +1,725 @@
+// The SA-1 (the Super Accelerator), on a Super Nintendo's cartridge: a second 65C816 (machines/wdc65816) at 10.74 MHz
+// with 2 KiB of its own RAM (I-RAM), a multiplier and divider, a timer, a reader of bit fields, DMA that also converts
+// bitmaps to the PPU's tiles, and the cartridge's bus, over which it shares the ROM and the RAM (BW-RAM) with the
+// console's processor. Below, "the console" is the console's processor, and "the SA-1" the chip's own.
+//
+// Derived from ares's SA-1 (ares/sfc/coprocessor/sa1, ISC, revision 99a40a48677075c4b6b120ef69c656fe48fbed98); see
+// about.json derivedFrom. Evidence: the runs of checks/snes-ares.ts with an SA-1 cartridge, compared with ares's.
+//
+// Clock. One tick is 2 cycles of the console's master clock, one cycle of the SA-1. A tick covers the 2 cycles before
+// the console's accesses of the same tick: first the SA-1's work, with the console as it stood when the tick began,
+// then the console's access (below, "The console's port"). A bus cycle of the SA-1 takes 1 cycle, and 2 in the BW-RAM;
+// one more in the ROM while the console's address is in the ROM, up to 2 more in the BW-RAM while it is there, and up
+// to 2 more in the I-RAM while it is there and the console's DRAM is not being refreshed. A jump, call or return into
+// the ROM costs one more read of the ROM, as does a branch taken to an odd address there.
+//
+// Memory of the SA-1, by bank and address: 00-3F and 80-BF: 0000-07FF and 3000-37FF the I-RAM; 2200-23FF the
+// registers; 6000-7FFF a block of 8 KiB of the BW-RAM (BMAP), as bytes or as pixels; 8000-FFFF the ROM as LoROM.
+// 40-5F the BW-RAM; 60-6F the BW-RAM as pixels, one a byte, of 4 bits or 2 (BBF). C0-FF the ROM as HiROM. The ROM is
+// seen in four blocks of 1 MiB, which CXB, DXB, EXB and FXB choose.
+//
+// Memory of the console: 2200-23FF the registers; 3000-37FF the I-RAM; 6000-7FFF a block of the BW-RAM (BMAPS);
+// 8000-FFFF the ROM; 40-4F the BW-RAM; C0-FF the ROM. SNV and SIV can take the place of the ROM's NMI and IRQ vectors.
+//
+// The console's port. The console asks for an access by setting `ask` (1 read, 2 write) with `ask_addr` and `ask_data`
+// (the byte to write, or for a read the last value on the console's data bus); the chip makes it after the tick's own
+// work, puts a read's byte in `answer`, and sets `ask` to 0.
+//
+// Where this description departs from ares: an interrupt request ends WAI also while I is 1, as in every 65C816 (in
+// ares it does not); CCNT's reset resets the processor whole, also in WAI (in ares it sets PC and the data bank). The
+// console can start the conversion of a bitmap, but not the other DMA, which waits for the SA-1's own processor; MR's
+// highest byte is 0 after a division (in ares it repeats the remainder's bit 15).
+
+component sa1 {
+  // State that the console gives: the ROM (whose first byte is at rom_start, and whose page of 8 KiB at each of 1024
+  // places is in rom_page), the BW-RAM, its length less 1, and the port.
+  mem rom: u8[8389120];
+  mem rom_page: u10[2048];
+  mem ram: u8[262144];
+  reg rom_start: u10;
+  reg ram_mask: u18;
+  reg has_ram: u1;
+  reg ask: u2;
+  reg ask_addr: u24;
+  reg ask_data: u8;
+  reg answer: u8;
+
+  in console_addr: u24;     // the address of the console's last bus cycle
+  in console_refresh: u1;   // the console's DRAM is being refreshed
+  out irq: u1;              // the interrupt request to the console
+  out irq_soon: u1;         // and as it will be after the work of this tick, before the console's access
+
+  // The parts of the address space, by their time.
+  const ELSEWHERE: u2 = 0;
+  const ROM: u2 = 1;
+  const BWRAM: u2 = 2;
+  const IRAM: u2 = 3;
+
+  const BLOCKS: u3[4] = [0, 1, 2, 3];
+
+  // Interrupt sources, by priority.
+  const NONE: u3 = 0;
+  const BY_NMI: u3 = 1;
+  const BY_TIMER: u3 = 2;
+  const BY_DMA: u3 = 3;
+  const BY_CONSOLE: u3 = 4;
+
+  wire cpu_step: u1;
+  inst cpu: wdc65816 clock cpu_step;
+  mem iram: u8[2048];
+
+  // The registers.
+  reg irq_asked: u1;        // CCNT: the console's requests to the SA-1, its hold (RDYB) and its reset (RESB)
+  reg hold: u1;
+  reg reset: u1 = 1;
+  reg nmi_asked: u1;
+  reg message: u4;          // the console's message to the SA-1
+  reg con_irq_en: u1;       // SIE: the console's interrupts from the SA-1 and from the conversion DMA
+  reg con_dma_en: u1;
+  reg crv: u16;             // the SA-1's vectors: reset, NMI, IRQ
+  reg cnv: u16;
+  reg civ: u16;
+  reg siv_on: u1;           // SCNT: the console's vectors from SIV and SNV
+  reg snv_on: u1;
+  reg reply: u4;            // the SA-1's message to the console
+  reg irq_en: u1;           // CIE: the SA-1's interrupts from the console (IRQ, NMI), the timer and the DMA
+  reg timer_en: u1;
+  reg dma_en: u1;
+  reg nmi_en: u1;
+  reg irq_done: u1;         // CIC, and set when the NMI is taken: a request that has ended
+  reg timer_done: u1;
+  reg dma_done: u1;
+  reg nmi_done: u1;
+  reg snv: u16;
+  reg siv: u16;
+  reg linear: u1;           // TMC: the timer counts in one row of 2048 x 512 cycles, not as the picture does
+  reg v_en: u1;
+  reg h_en: u1;
+  reg hcnt: u16;
+  reg vcnt: u16;
+  mem block: u3[4] = BLOCKS; // CXB to FXB: the MiB of the ROM in each block, and whether 8000-FFFF shows it too
+  mem block_low: u1[4];
+  reg sbm: u5;              // BMAPS
+  reg pixels: u1;           // BMAP: 6000-7FFF shows pixels
+  reg cbm: u7;
+  reg con_write_en: u1;     // SBWE
+  reg write_en: u1;         // CBWE
+  reg protected: u4 = 15;   // BWPA
+  reg con_iram_en: u8;      // SIWP
+  reg iram_en: u8;          // CIWP
+  reg dma_on: u1;           // DCNT
+  reg convert: u1;
+  reg convert_auto: u1;     // the conversion as the console reads (type 1)
+  reg to_bwram: u1;
+  reg from: u2;             // 0 the ROM, 1 the BW-RAM, 2 the I-RAM
+  reg tiles_wide: u3;       // CDMA: log2 of the bitmap's width in tiles
+  reg depth: u2;            // 0: 8 bits a pixel, 1: 4, 2: 2
+  reg dsa: u24;
+  reg dda: u24;
+  reg dtc: u16;
+  reg two_bits: u1;         // BBF
+  mem brf: u8[16];
+  reg accumulate: u1;       // MCNT
+  reg divide: u1;
+  reg ma: u16;
+  reg mb: u16;
+  reg mr: u40;
+  reg overflow: u1;
+  reg field_auto: u1;       // VBD: the bit field moves on after each read of VDP
+  reg field: u5 = 16;       // its length
+  reg va: u24;
+  reg vbit: u3;
+  reg con_irq_flag: u1;     // SFR
+  reg con_dma_flag: u1;
+  reg con_irq: u1;          // the interrupt request to the console
+  reg irq_flag: u1;         // CFR
+  reg timer_flag: u1;
+  reg dma_flag: u1;
+  reg nmi_flag: u1;
+  reg hcr: u16;
+  reg vcr: u16;
+
+  // The timer, 2 ticks before its zero at power-on, when the chip's time starts.
+  reg h: u11 = 1360;
+  reg v: u9 = 261;
+
+  // The sequence.
+  reg n: u2;                // the cycles that the current bus cycle, jump's read or DMA byte has taken
+  reg fresh: u1 = 1;        // the processor's next bus cycle has not begun
+  reg paid: u1;             // the read that a jump costs has been made
+  reg asleep: u1 = 1;       // hold and reset, as the current cycle found them
+  reg in_reset: u1 = 1;
+  reg begun: u1;            // the processor has been reset
+  reg moving: u1;           // the processor waits in its write of DDA while the DMA runs
+  reg polled: u3;           // the interrupt that the current bus cycle found
+  reg polled_before: u3;    // and the one before it
+  reg taken: u3;            // the interrupt taken last
+  reg mdr: u8;
+  reg converting: u1;       // the console's reads of the BW-RAM give converted tiles
+  reg line: u4;             // the row of the conversion from BRF
+
+  wire h_next: u11;
+  wire v_next: u9;
+  wire timer_hit: u1;
+  wire rom_busy: u1;        // the console's address is in the ROM, the BW-RAM, or the I-RAM
+  wire bwram_busy: u1;
+  wire iram_busy: u1;
+  wire fetching: u1;
+  wire jumping: u1;         // this tick belongs to the read that a jump costs
+  wire sleeping: u1;        // the processor is held at its next instruction
+  wire reads: u1;           // the processor's bus cycle reads or writes
+  wire place: u2;
+  wire is_io: u1;
+  wire ends: u1;            // the bus cycle or the DMA's byte ends in this tick
+  wire dma_begins: u1;
+  wire value: u8;
+
+  fn place_of(a: u24) -> u2 {
+    if (a & 0x408000) == 0x008000 || a[23:22] == 3 { return ROM; }
+    if (a & 0x40E000) == 0x006000 || a[23:21] == 2 || a[23:20] == 6 { return BWRAM; }
+    if (a & 0x40F800) == 0x000000 || (a & 0x40F800) == 0x003000 { return IRAM; }
+    return ELSEWHERE;
+  }
+
+  // The byte of the ROM at address a.
+  fn rom_at(a: u24) -> u8 {
+    var at: u24 = a;
+    if (a & 0x408000) == 0x008000 { at = zext(cat(a[23], a[21:16], a[14:0]), 24); }
+    if at == 0x7FEA && snv_on == 1 { return snv[7:0]; }
+    if at == 0x7FEB && snv_on == 1 { return snv[15:8]; }
+    if at == 0x7FEE && siv_on == 1 { return siv[7:0]; }
+    if at == 0x7FEF && siv_on == 1 { return siv[15:8]; }
+    let k: u2 = at[21:20];
+    let low: u1 = at[23:22] == 0 ? 1'd1 : 1'd0;
+    let megabyte: u3 = low == 1 && block_low[k] == 0 ? zext(k, 3) : block[k];
+    return rom[zext(cat(rom_page[cat(1'd0, megabyte, at[19:13])], at[12:0]), 24) + zext(rom_start, 24)];
+  }
+
+  fn bw(at: u20) -> u8 { return has_ram == 1 ? ram[at[17:0] & ram_mask] : mdr; }
+  // The BW-RAM as pixels: pixel `at`, of 4 bits or 2.
+  fn pixel(at: u20) -> u8 {
+    if two_bits == 0 {
+      let b: u8 = bw(at >> 1);
+      return at[0] == 1 ? zext(b[7:4], 8) : zext(b[3:0], 8);
+    }
+    return (bw(at >> 2) >> cat(at[1:0], 1'd0)) & 3;
+  }
+  // The BW-RAM's byte or pixel that the SA-1's 6000-7FFF shows at a.
+  fn window(a: u24) -> u20 { return cat(pixels == 1 ? cbm : zext(cbm[4:0], 7), a[12:0]); }
+
+  // The byte that the SA-1 reads at a.
+  fn read(a: u24) -> u8 {
+    match place_of(a) {
+      ROM => { return rom_at(a); }
+      BWRAM => {
+        if a[22:21] == 3 { return pixel(a[19:0]); }
+        if a[22] == 1 { return bw(a[19:0]); }
+        return pixels == 1 ? pixel(window(a)) : bw(window(a));
+      }
+      IRAM => { return iram[a[10:0]]; }
+      _ => { return (a & 0x40FE00) == 0x002200 ? read_io(a[8:0]) : mdr; }
+    }
+  }
+
+  // The bit field at VDA: the byte that starts at its bit, and the next.
+  fn field_byte(a: u24) -> u8 {
+    match place_of(a) {
+      ROM => { return rom_at(a); }
+      BWRAM => {
+        if a[23:20] == 5 || a[23:20] == 6 { return 0xFF; }
+        return has_ram == 1 ? ram[a[17:0] & ram_mask] : 8'd0;
+      }
+      IRAM => { return iram[a[10:0]]; }
+      _ => { return 0xFF; }
+    }
+  }
+  fn field_word() -> u16 {
+    return (cat(field_byte(va + 2), field_byte(va + 1), field_byte(va)) >> vbit)[15:0];
+  }
+
+  fn read_io(r: u9) -> u8 {
+    match r {
+      0x101 => { return cat(irq_flag, timer_flag | timer_hit, dma_flag, nmi_flag, message); }
+      0x102 => { return h_next[9:2]; }
+      0x103 => { return hcr[15:8]; }
+      0x104 => { return vcr[7:0]; }
+      0x105 => { return vcr[15:8]; }
+      0x106 => { return mr[7:0]; }
+      0x107 => { return mr[15:8]; }
+      0x108 => { return mr[23:16]; }
+      0x109 => { return mr[31:24]; }
+      0x10A => { return mr[39:32]; }
+      0x10B => { return cat(overflow, 7'd0); }
+      0x10C => { return field_word()[7:0]; }
+      0x10D => { return field_word()[15:8]; }
+      _ => { return 0xFF; }
+    }
+  }
+
+  // Whether the DMA does something with its source and destination.
+  fn dma_path() -> u1 { return from == 0 || (from == 1 && to_bwram == 0) || (from == 2 && to_bwram == 1) ? 1'd1 : 1'd0; }
+
+  // Whether the bus cycle at a place, or the DMA's byte, ends in this tick.
+  fn cycle_ends(p: u2) -> u1 {
+    match p {
+      ROM => { return n == 1 || rom_busy == 0 ? 1'd1 : 1'd0; }
+      BWRAM => { return n == 3 || (n != 0 && bwram_busy == 0) ? 1'd1 : 1'd0; }
+      IRAM => { return n == 2 || iram_busy == 0 ? 1'd1 : 1'd0; }
+      _ => { return 1; }
+    }
+  }
+  fn byte_ends() -> u1 {
+    if from == 0 && to_bwram == 0 { return n == 2 || (iram_busy == 0 && (n == 1 || rom_busy == 0)) ? 1'd1 : 1'd0; }
+    if n == 0 { return 0; }
+    return n == 3 || (bwram_busy == 0 && (n == 2 || from == 0 || iram_busy == 0)) ? 1'd1 : 1'd0;
+  }
+
+  comb {
+    irq = con_irq;
+
+    // The timer, after this tick.
+    let row_ends: u1 = h >= (linear == 1 ? 11'd2046 : 11'd1362) ? 1'd1 : 1'd0;
+    h_next = row_ends == 1 ? 11'd0 : h + 2;
+    v_next = row_ends == 0 ? v : (linear == 0 && v >= 261 ? 9'd0 : v + 1);
+    let at_h: u1 = zext(h_next, 18) == cat(hcnt, 2'd0) ? 1'd1 : 1'd0;
+    let at_v: u1 = zext(v_next, 16) == vcnt ? 1'd1 : 1'd0;
+    timer_hit = h_en == 1 ? at_h & (at_v | ~v_en) : v_en & at_v & (h_next == 0 ? 1'd1 : 1'd0);
+
+    let theirs: u2 = place_of(console_addr);
+    rom_busy = theirs == ROM ? 1'd1 : 1'd0;
+    bwram_busy = theirs == BWRAM && console_addr[23:20] != 5 && console_addr[23:20] != 6 ? 1'd1 : 1'd0;
+    iram_busy = (console_addr & 0x40F800) == 0x003000 && console_refresh == 0 ? 1'd1 : 1'd0;
+
+    let a: u24 = cpu.addr;
+    fetching = cpu.vda & cpu.vpa;
+    jumping = moving == 0 && fresh == 1 && paid == 0 && fetching == 1 && begun == 1 && place_of(a) == ROM &&
+      (cpu.jumped == 1 || (cpu.jumped == 2 && a[0] == 1)) ? 1'd1 : 1'd0;
+    sleeping = moving == 0 && jumping == 0 && fresh == 1 && asleep == 1 &&
+      (fetching == 1 || cpu.waits == 1 || begun == 0) ? 1'd1 : 1'd0;
+    // With an interrupt about to be taken, the last cycle of an instruction of two cycles reads the bus.
+    reads = cpu.vda | cpu.vpa | (cpu.implied_idle == 1 && (polled == BY_NMI || (polled != NONE && cpu.i_flag == 0)) ? 1'd1 : 1'd0);
+    place = reads == 1 ? place_of(a) : ELSEWHERE;
+    is_io = reads == 1 && (a & 0x40FE00) == 0x002200 ? 1'd1 : 1'd0;
+
+    ends = moving == 1 ? byte_ends() : cycle_ends(place);
+    dma_begins = is_io == 1 && cpu.rw == 0 && a[8:0] == (to_bwram == 1 ? 9'h037 : 9'h036) && dma_on == 1 && convert == 0 &&
+      dtc != 0 && dma_path() == 1 ? 1'd1 : 1'd0;
+
+    let runs: u1 = moving == 0 && jumping == 0 && sleeping == 0 ? 1'd1 : 1'd0;
+    value = runs == 1 && ends == 1 && reads == 1 && cpu.rw == 1 ? read(a) : 8'd0;
+    let writes: u1 = runs == 1 && ends == 1 && is_io == 1 && cpu.rw == 0 ? 1'd1 : 1'd0;
+    irq_soon = con_irq == 1 || (writes == 1 && a[8:0] == 0x009 && cpu.dout[7] == 1 && con_irq_en == 1) ||
+      (writes == 1 && a[8:0] == 0x036 && dma_on == 1 && convert == 1 && convert_auto == 1 && con_dma_en == 1) ? 1'd1 : 1'd0;
+    cpu_step = (runs == 1 && ends == 1 && dma_begins == 0) || (moving == 1 && ends == 1 && dtc == 1) || (sleeping == 1 && in_reset == 1) ? 1'd1 : 1'd0;
+    cpu.clock_enable = 1;
+    cpu.din = value;
+    cpu.res = sleeping;
+    cpu.nmi = polled == BY_NMI ? 1'd1 : 1'd0;
+    cpu.irq = polled >= BY_TIMER ? 1'd1 : 1'd0;
+    cpu.given_vectors = 1;
+    cpu.given_vector = sleeping == 1 ? crv : (taken == BY_NMI ? cnv : civ);
+  }
+
+  // ----- the SA-1's writes -----
+
+  // Whether the BW-RAM's byte `at` is protected, for either processor.
+  fn closed(at: u20) -> u1 {
+    return write_en == 0 && con_write_en == 0 && zext(at[17:0], 24) < (24'h100 << protected) ? 1'd1 : 1'd0;
+  }
+  proc bw_put(at: u20, d: u8) { if has_ram == 1 { ram[at[17:0] & ram_mask] = d; } }
+  proc put_pixel(at: u20, d: u8) {
+    if two_bits == 0 {
+      let b: u8 = bw(at >> 1);
+      bw_put(at >> 1, at[0] == 1 ? cat(d[3:0], b[3:0]) : cat(b[7:4], d[3:0]));
+    } else {
+      let s: u3 = cat(at[1:0], 1'd0);
+      bw_put(at >> 2, (bw(at >> 2) & ~(8'd3 << s)) | (zext(d[1:0], 8) << s));
+    }
+  }
+
+  proc write(a: u24, d: u8) {
+    match place_of(a) {
+      BWRAM => {
+        let at: u20 = a[22] == 1 ? a[19:0] : window(a);
+        if (a[22:21] == 3) || (a[22] == 0 && pixels == 1) { put_pixel(at, d); }
+        else { if closed(at) == 0 { bw_put(at, d); } }
+      }
+      IRAM => { if (iram_en >> a[10:8])[0] == 1 { iram[a[10:0]] = d; } }
+      ELSEWHERE => { if (a & 0x40FE00) == 0x002200 { write_io(a[8:0], d); } }
+      _ => {}
+    }
+  }
+
+  proc write_io(r: u9, d: u8) {
+    match r {
+      0x009 => {
+        reply = d[3:0];
+        snv_on = d[4];
+        siv_on = d[6];
+        if d[7] == 1 {
+          con_irq_flag = 1;
+          if con_irq_en == 1 { con_irq = 1; }
+        }
+      }
+      0x00A => {
+        if nmi_en == 0 && d[4] == 1 && nmi_flag == 1 { nmi_done = 0; }
+        if dma_en == 0 && d[5] == 1 && dma_flag == 1 { dma_done = 0; }
+        if timer_en == 0 && d[6] == 1 && timer_flag == 1 { timer_done = 0; }
+        if irq_en == 0 && d[7] == 1 && irq_flag == 1 { irq_done = 0; }
+        nmi_en = d[4];
+        dma_en = d[5];
+        timer_en = d[6];
+        irq_en = d[7];
+      }
+      0x00B => {
+        nmi_done = d[4];
+        dma_done = d[5];
+        timer_done = d[6];
+        irq_done = d[7];
+        if d[4] == 1 { nmi_flag = 0; }
+        if d[5] == 1 { dma_flag = 0; }
+        if d[6] == 1 { timer_flag = 0; }
+        if d[7] == 1 { irq_flag = 0; }
+      }
+      0x00C => { snv[7:0] = d; }
+      0x00D => { snv[15:8] = d; }
+      0x00E => { siv[7:0] = d; }
+      0x00F => { siv[15:8] = d; }
+      0x010 => { h_en = d[0]; v_en = d[1]; linear = d[7]; }
+      0x011 => { h = 0; v = 0; }
+      0x012 => { hcnt[7:0] = d; }
+      0x013 => { hcnt[15:8] = d; }
+      0x014 => { vcnt[7:0] = d; }
+      0x015 => { vcnt[15:8] = d; }
+      0x025 => { cbm = d[6:0]; pixels = d[7]; }
+      0x027 => { write_en = d[7]; }
+      0x02A => { iram_en = d; }
+      0x030 => {
+        from = d[1:0];
+        to_bwram = d[2];
+        convert_auto = d[4];
+        convert = d[5];
+        dma_on = d[7];
+        if d[7] == 0 { line = 0; }
+      }
+      0x038 => { dtc[7:0] = d; }
+      0x039 => { dtc[15:8] = d; }
+      0x03F => { two_bits = d[7]; }
+      0x050 => {
+        divide = d[0];
+        accumulate = d[1];
+        if d[1] == 1 { mr = 0; }
+      }
+      0x051 => { ma[7:0] = d; }
+      0x052 => { ma[15:8] = d; }
+      0x053 => { mb[7:0] = d; }
+      0x054 => { mb[15:8] = d; arithmetic(); }
+      0x058 => {
+        field = d[3:0] == 0 ? 5'd16 : zext(d[3:0], 5);
+        field_auto = d[7];
+        if d[7] == 0 { next_field(); }
+      }
+      0x059 => { va[7:0] = d; }
+      0x05A => { va[15:8] = d; }
+      0x05B => { va[23:16] = d; vbit = 0; }
+      _ => {
+        if r[8:4] == 4 {
+          brf[r[3:0]] = d;
+          if r[2:0] == 7 && dma_on == 1 && convert == 1 && convert_auto == 0 { convert_row(); }
+        } else {
+          write_shared(r, d);
+        }
+      }
+    }
+  }
+
+  // The registers of the DMA that both processors write.
+  proc write_shared(r: u9, d: u8) {
+    match r {
+      0x031 => {
+        depth = d[1:0] == 3 ? 2'd2 : d[1:0];
+        tiles_wide = d[4:2] > 5 ? 3'd5 : d[4:2];
+        if d[7] == 1 { converting = 0; }
+      }
+      0x032 => { dsa[7:0] = d; }
+      0x033 => { dsa[15:8] = d; }
+      0x034 => { dsa[23:16] = d; }
+      0x035 => { dda[7:0] = d; }
+      0x036 => {
+        dda[15:8] = d;
+        if dma_on == 1 && convert == 1 && convert_auto == 1 {
+          converting = 1;
+          con_dma_flag = 1;
+          if con_dma_en == 1 { con_irq = 1; }
+        }
+      }
+      0x037 => { dda[23:16] = d; }
+      _ => {}
+    }
+  }
+
+  proc next_field() {
+    let bits: u6 = zext(vbit, 6) + zext(field, 6);
+    va = va + zext(bits[5:3], 24);
+    vbit = bits[2:0];
+  }
+
+  // The multiplication, the sum of products, or the division, which the write of MB's high byte starts.
+  proc arithmetic() {
+    let product: u32 = sext(ma, 32) * sext(mb, 32);
+    if accumulate == 1 {
+      let sum: u48 = zext(mr, 48) + sext(product, 48);
+      overflow = sum[47:40] != 0 ? 1'd1 : 1'd0;
+      mr = sum[39:0];
+    } else if divide == 0 {
+      mr = zext(product, 40);
+    } else {
+      // The remainder is never negative.
+      if mb == 0 {
+        mr = 0;
+      } else {
+        let size: u16 = ma[15] == 1 ? 0 - ma : ma;
+        var q: u16 = size / mb;
+        var rest: u16 = size % mb;
+        if ma[15] == 1 {
+          if rest != 0 { q = q + 1; rest = mb - rest; }
+          q = 0 - q;
+        }
+        mr = zext(cat(rest, q), 40);
+      }
+      ma = 0;
+    }
+    mb = 0;
+  }
+
+  // ----- the conversion of bitmaps to tiles -----
+
+  // The place of byte k of a tile's row (plane k) in the tile.
+  fn plane_place(k: u4) -> u11 { return zext(cat(k[2:1], 3'd0, k[0]), 11); }
+
+  // The next row of a tile from 8 pixels in half of BRF (type 2).
+  proc convert_row() {
+    let planes: u4 = 4'd8 >> depth;
+    var at: u11 = dda[10:0] & ~((11'd1 << (7 - zext(depth, 3))) - 1);
+    if line[3] == 1 { at = at + (zext(planes, 11) << 3); }
+    at = at + zext(cat(line[2:0], 1'd0), 11);
+    for k: u4 in 0..8 {
+      if k < planes {
+        var b: u8 = 0;
+        for x: u4 in 0..8 { b = (b << 1) | ((brf[cat(line[0], x[2:0])] >> k) & 1); }
+        iram[at + plane_place(k)] = b;
+      }
+    }
+    line = line + 1;
+  }
+
+  // The console's read of the BW-RAM at `a` while tiles are converted for it (type 1): at a tile's first byte, that
+  // tile goes from the bitmap to the I-RAM.
+  proc convert_tile(a: u24) {
+    let bits: u4 = 4'd8 >> depth;
+    let tile: u18 = ((a - dsa)[17:0] & ram_mask) >> (6 - zext(depth, 3));
+    let row_bytes: u24 = (24'd8 << tiles_wide) >> depth;
+    let column: u18 = tile & ((18'd1 << tiles_wide) - 1);
+    var at: u24 = dsa + ((zext(tile >> tiles_wide, 24) * row_bytes) << 3) + (zext(column, 24) << (3 - zext(depth, 2)));
+    for y: u4 in 0..8 {
+      var row: u64 = 0;
+      for k: u4 in 0..8 {
+        if k < bits { row = row | (zext(bw((at + zext(k, 24))[19:0]), 64) << cat(k[2:0], 3'd0)); }
+      }
+      at = at + row_bytes;
+      for k: u4 in 0..8 {
+        if k < bits {
+          var b: u8 = 0;
+          for x: u4 in 0..8 {
+            b = (b << 1) | zext((row >> (zext(x, 6) * zext(bits, 6) + zext(k, 6)))[0], 8);
+          }
+          iram[dda[10:0] + zext(cat(y[2:0], 1'd0), 11) + plane_place(k)] = b;
+        }
+      }
+    }
+  }
+
+  // ----- the console's accesses -----
+
+  fn console_window(a: u24) -> u20 { return a[22] == 1 ? a[19:0] : zext(cat(sbm, a[12:0]), 20); }
+
+  proc console_read(a: u24) {
+    answer = ask_data;
+    match place_of(a) {
+      ROM => { answer = rom_at(a); }
+      BWRAM => {
+        if has_ram == 1 {
+          if converting == 1 {
+            let at: u24 = a[22] == 1 ? a : zext(console_window(a), 24);
+            let mask: u11 = (11'd64 >> depth) - 1;
+            if (at[10:0] & mask) == 0 { convert_tile(at); }
+            answer = iram[dda[10:0] + (at[10:0] & mask)];
+          } else {
+            answer = bw(console_window(a));
+          }
+        }
+      }
+      IRAM => { answer = iram[a[10:0]]; }
+      _ => { if a[8:0] == 0x100 { answer = cat(con_irq_flag, siv_on, con_dma_flag, snv_on, reply); } }
+    }
+  }
+
+  proc console_write(a: u24, d: u8) {
+    match place_of(a) {
+      BWRAM => { if closed(console_window(a)) == 0 { bw_put(console_window(a), d); } }
+      IRAM => { if (con_iram_en >> a[10:8])[0] == 1 { iram[a[10:0]] = d; } }
+      ELSEWHERE => { console_write_io(a[8:0], d); }
+      _ => {}
+    }
+  }
+
+  proc console_write_io(r: u9, d: u8) {
+    match r {
+      0x000 => {
+        if reset == 1 && d[5] == 0 { iram_en = 0; }
+        message = d[3:0];
+        nmi_asked = d[4];
+        reset = d[5];
+        hold = d[6];
+        irq_asked = d[7];
+        if d[7] == 1 {
+          irq_flag = 1;
+          if irq_en == 1 { irq_done = 0; }
+        }
+        if d[4] == 1 {
+          nmi_flag = 1;
+          if nmi_en == 1 { nmi_done = 0; }
+        }
+      }
+      0x001 => {
+        if (con_dma_en == 0 && d[5] == 1 && con_dma_flag == 1) || (con_irq_en == 0 && d[7] == 1 && con_irq_flag == 1) { con_irq = 1; }
+        con_dma_en = d[5];
+        con_irq_en = d[7];
+      }
+      0x002 => {
+        if d[5] == 1 { con_dma_flag = 0; }
+        if d[7] == 1 { con_irq_flag = 0; }
+        if con_dma_flag == 0 && con_irq_flag == 0 { con_irq = 0; }
+      }
+      0x003 => { crv[7:0] = d; }
+      0x004 => { crv[15:8] = d; }
+      0x005 => { cnv[7:0] = d; }
+      0x006 => { cnv[15:8] = d; }
+      0x007 => { civ[7:0] = d; }
+      0x008 => { civ[15:8] = d; }
+      0x020 | 0x021 | 0x022 | 0x023 => {
+        block[r[1:0]] = d[2:0];
+        block_low[r[1:0]] = d[7];
+      }
+      0x024 => { sbm = d[4:0]; }
+      0x026 => { con_write_en = d[7]; }
+      0x028 => { protected = d[3:0]; }
+      0x029 => { con_iram_en = d; }
+      _ => { write_shared(r, d); }
+    }
+  }
+
+  // ----- the SA-1's time -----
+
+  // The interrupt that the processor would find now.
+  fn request() -> u3 {
+    if nmi_asked == 1 && nmi_done == 0 { return BY_NMI; }
+    if timer_en == 1 && timer_done == 0 { return BY_TIMER; }
+    if dma_en == 1 && dma_done == 0 { return BY_DMA; }
+    if irq_asked == 1 && irq_done == 0 { return BY_CONSOLE; }
+    return NONE;
+  }
+
+  // The DMA's byte.
+  proc move_byte() {
+    var b: u8 = 0;
+    match from {
+      0 => { b = rom_at(dsa); }
+      1 => { b = bw(dsa[19:0]); }
+      _ => { b = iram[dsa[10:0]]; }
+    }
+    if to_bwram == 1 { bw_put(dda[19:0], b); } else { iram[dda[10:0]] = b; }
+    dsa = dsa + 1;
+    dda = dda + 1;
+    dtc = dtc - 1;
+    if dtc == 0 { dma_ends(); }
+  }
+  proc dma_ends() {
+    dtc = 0xFFFF;
+    dma_flag = 1;
+    if dma_en == 1 { dma_done = 0; }
+    moving = 0;
+  }
+
+  proc run() {
+    if ends == 0 {
+      n = n + 1;
+      fresh = 0;
+      return;
+    }
+    n = 0;
+    if reads == 0 { return; }
+    let r: u9 = cpu.addr[8:0];
+    if cpu.rw == 1 {
+      mdr = value;
+      if is_io == 1 && r == 0x102 {
+        hcr = zext(h_next[10:2], 16);
+        vcr = zext(v_next, 16);
+      }
+      if is_io == 1 && r == 0x10D && field_auto == 1 { next_field(); }
+      return;
+    }
+    mdr = cpu.dout;
+    write(cpu.addr, cpu.dout);
+    if is_io == 1 && r == (to_bwram == 1 ? 9'h037 : 9'h036) && dma_on == 1 && convert == 0 {
+      if dma_begins == 1 {
+        moving = 1;
+      } else {
+        dsa = dsa + zext(dtc, 24);
+        dda = dda + zext(dtc, 24);
+        dma_ends();
+      }
+    }
+  }
+
+  tick {
+    h = h_next;
+    v = v_next;
+    if timer_hit == 1 {
+      timer_flag = 1;
+      if timer_en == 1 { timer_done = 0; }
+    }
+
+    if fresh == 1 && fetching == 1 && cpu.interrupted == 1 && sleeping == 0 && jumping == 0 {
+      taken = polled_before;
+      match polled_before {
+        BY_NMI => { nmi_flag = 1; nmi_done = 1; }
+        BY_TIMER => { timer_flag = 1; }
+        BY_DMA => { dma_flag = 1; }
+        _ => { irq_flag = 1; }
+      }
+    }
+
+    if moving == 1 {
+      if ends == 1 { n = 0; move_byte(); } else { n = n + 1; }
+    } else if jumping == 1 {
+      if n == 0 && rom_busy == 1 { n = 1; } else { n = 0; paid = 1; }
+    } else if sleeping == 1 {
+      if in_reset == 1 { begun = 1; }
+    } else {
+      run();
+    }
+    if cpu_step == 1 {
+      fresh = 1;
+      paid = 0;
+      polled_before = polled;
+      polled = request();
+    }
+    asleep = hold | reset;
+    in_reset = reset;
+
+    if ask == 1 { console_read(ask_addr); }
+    if ask == 2 { console_write(ask_addr, ask_data); }
+    ask = 0;
+  }
+}

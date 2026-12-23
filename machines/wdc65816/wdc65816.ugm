@@ -235,9 +235,15 @@ component wdc65816 {
   out mx_m: u1;      // the MX pin while PHI2 is high: the M flag (1: 8-bit accumulator and memory)
   out mx_x: u1;      // the MX pin while PHI2 is low: the X flag (1: 8-bit index registers)
 
-  // Not pins: for the 5A22, whose own bus depends on them.
+  // Not pins: for the chips that this processor is a part of (the 5A22, the SA-1), whose own buses depend on them.
   out i_flag: u1;       // I
   out implied_idle: u1; // the cycle is the internal one of an implied or accumulator instruction of two cycles
+  out nmi_held: u1;     // an NMI is requested, and no interrupt sequence has yet taken it
+  // While the cycle is an opcode fetch: whether an interrupt's sequence runs in its place, and how the instruction
+  // before ended: 0 going on at the next address, 1 by a jump, call or return, 2 by a branch taken.
+  out interrupted: u1;
+  out jumped: u2;
+  out waits: u1;        // WAI has stopped the processor
 
   // 1: this tick is one bus cycle of the processor. 0: the processor holds every register, so that a machine whose
   // tick is shorter than a bus cycle runs the processor at a fraction of its tick rate.
@@ -245,6 +251,11 @@ component wdc65816 {
   in irq: u1; // the /IRQ pin is low
   in nmi: u1; // the /NMI pin is low
   in res: u1; // the /RES pin is low
+  // The SA-1's way with vectors, 1: the chip around the processor gives the address of each interrupt's and reset's
+  // routine in `given_vector`, so that their sequences end without the two cycles that read it, a reset has no
+  // sequence, and an interrupt's own sequence ends without a poll; and `nmi` is a level, polled as `irq` is.
+  in given_vectors: u1;
+  in given_vector: u16;
 
   // Programmer-visible registers.
   reg a: u16;   // the accumulator C: A is its low byte, B its high byte
@@ -285,6 +296,7 @@ component wdc65816 {
   reg in_implied: u1;  // the current cycle is the internal one of an implied instruction of two cycles
   reg take: u1;        // the next opcode fetch begins an interrupt sequence instead of an instruction
   reg forced: u1;      // the BRK sequence being run was forced by an interrupt or a reset, not read as an opcode
+  reg stayed: u1;      // the last branch was not taken
   reg resetting: u1;   // the BRK sequence being run is a reset: its stack cycles read instead of writing
   reg vec: u16;        // the vector of the BRK sequence being run
 
@@ -301,7 +313,21 @@ component wdc65816 {
     mx_x = p[4];
     i_flag = p[2];
     implied_idle = in_implied;
+    nmi_held = nmi_pending;
+    interrupted = take;
+    jumped = jump_kind();
+    waits = waiting;
   }
+
+  fn jump_kind() -> u2 {
+    match MODE[ir] {
+      JMP | JML | JMPI | JMLI | JMPIX | JSR | JSL | JSRIX | RTS | RTL | RTI => { return 1; }
+      BRL => { return 2; }
+      REL => { return stayed == 1 ? 2'd0 : 2'd2; }
+      _ => { return 0; }
+    }
+  }
+  fn nmi_request() -> u1 { return given_vectors == 1 ? nmi : nmi_pending; }
 
   // ----- widths and flags -----
 
@@ -448,7 +474,7 @@ component wdc65816 {
       s[15:8] = 0x01;
     }
     // The requests polled in an instruction's last cycle decide whether an interrupt sequence follows.
-    take = nmi_pending | (irq & !masked);
+    take = nmi_request() | (irq & !masked);
   }
 
   // ----- operations -----
@@ -858,7 +884,8 @@ component wdc65816 {
           1 => {
             data = sext(din, 16);
             pc = pc + 1;
-            if taken(op) == 1 { internal(prog(pc - 1)); } else { fetch(); }
+            stayed = !taken(op);
+            if stayed == 0 { internal(prog(pc - 1)); } else { fetch(); }
           }
           2 => {
             let target: u16 = pc + data;
@@ -1016,8 +1043,16 @@ component wdc65816 {
           5 => {
             p[2] = 1;
             p[3] = 0;
-            read_data(cat(8'h00, vec));
-            vector = 1;
+            if forced == 1 && given_vectors == 1 {
+              pbr = 0;
+              pc = given_vector;
+              forced = 0;
+              fetch();
+              take = 0;
+            } else {
+              read_data(cat(8'h00, vec));
+              vector = 1;
+            }
           }
           6 => { data[7:0] = din; read_data(cat(8'h00, vec + 1)); vector = 1; }
           _ => { pbr = 0; pc = cat(din, data[7:0]); forced = 0; resetting = 0; fetch(); }
@@ -1168,13 +1203,20 @@ component wdc65816 {
       lock = 0;
       t = 0;
       phase = 0;
+      if given_vectors == 1 {
+        pc = given_vector;
+        ir = 0;
+        resetting = 0;
+        fetch();
+        take = 0;
+      }
       return;
     }
     if halted == 1 {
       return;
     }
     if waiting == 1 {
-      if irq == 0 && nmi_pending == 0 {
+      if irq == 0 && nmi_request() == 0 {
         return;
       }
       waiting = 0;

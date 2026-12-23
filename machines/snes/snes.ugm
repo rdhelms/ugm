@@ -45,6 +45,8 @@
 //     in banks 70-71, and its first 8 KiB at 6000-7FFF of banks 00-3F; the chip's port at 3000-34FF of banks 00-3F.
 //     While the chip runs and holds the ROM, the ROM reads as interrupt vectors into the work RAM; while it holds the
 //     RAM, the RAM reads as the last value on the data bus.
+//   - SA-1 (machines/sa1, on the cartridge): the chip has the cartridge's whole place, and 2200-23FF and 3000-37FF of
+//     banks 00-3F and 80-BF.
 //   - ExLoROM and ExHiROM, for more than 4 MiB: as LoROM and HiROM, but banks 80-FF have the ROM's first 4 MiB and
 //     banks 00-7D the rest.
 // - Anything else reads as the last value on the data bus (the 5A22's MDR) and is not written. Reads of 4000-43FF do
@@ -60,7 +62,7 @@
 // cycle's place); WRAM, VRAM and the registers start at 0 (ares: random values); a header whose RAM size is FF, as an
 // unwritten one's, means a cartridge without RAM (ares: 128 KiB).
 //
-// Not described: other coprocessors (SA-1, DSP-n and others); PAL; the expansion port; other
+// Not described: other coprocessors (DSP-n, S-DD1 and others); PAL; the expansion port; other
 // controllers; the controllers' second data lines (multitap).
 component snes {
   // The controllers' buttons, 1 held: bits 0..11 up, down, left, right, B, A, Y, X, L, R, Select, Start.
@@ -158,7 +160,7 @@ component snes_board {
   mem map_kind: u2[2048];   // for each 8 KiB of the 24-bit address: what the cartridge has there
   mem map_page: u10[2048];  // and which 8 KiB of it
 
-  // The cartridge's processor, if it has one: its port (machines/gsu, "The console's port") and its clock.
+  // The cartridge's processor, if it has one: its port (machines/gsu and machines/sa1, "The console's port") and its clock.
   reg chip: u2;
   reg ask: u2;
   reg ask_addr: u24;
@@ -172,6 +174,12 @@ component snes_board {
   wire gsu_clocks: u2;
   inst superfx: gsu(rom = rom, ram = cart_ram, rom_start = rom_start, rom_mask = rom_mask, ram_mask = ram_mask,
     ask = ask, ask_addr = ask_addr, ask_data = ask_data, answer = answer) clock gsu_on;
+  wire sa1_on: u1;
+  inst accelerator: sa1(rom = rom, rom_page = map_page, ram = cart_ram, rom_start = rom_start, ram_mask = ram_mask,
+    has_ram = has_ram, ask = ask, ask_addr = ask_addr, ask_data = ask_data, answer = answer) clock sa1_on;
+  reg bus_addr: u24;        // the address of the last bus cycle of the processor, DMA or HDMA
+  reg irq_late: u1;         // the SA-1's interrupt request is still to be polled (below, "tick")
+  reg ref_shown: u5;        // the ticks left of the refresh as the SA-1 sees it
 
   wire cpu_step: u1;
   wire sclock: u1;
@@ -318,10 +326,12 @@ component snes_board {
   const HIROM: u3 = 4;
   const EXHIROM: u3 = 5;
   const SUPER_FX: u3 = 6;
+  const SA1_BOARD: u3 = 7;
 
   // The cartridge's processor.
   const NO_CHIP: u2 = 0;
   const GSU: u2 = 1;
+  const SA1: u2 = 2;
 
   // The ROM's byte at an offset, and its 16-bit words.
   fn rom_byte(offset: u23) -> u8 { return rom[zext(offset, 24) + zext(rom_start, 24)]; }
@@ -416,6 +426,8 @@ component snes_board {
         if low >= 0x40 && low < 0x60 { return cat(ROM, mirror(p, rom_pages)); }
         if low[6:1] == 0x38 { return cat(RAM, p); }
       }
+      // The SA-1 has the cartridge's bus: here the page of the ROM at each of its 1024 places.
+      SA1_BOARD => { return cat(ROM, mirror(cat(1'd0, p[9:0]), rom_pages)); }
       _ => {}
     }
     return 0;
@@ -434,6 +446,10 @@ component snes_board {
 
   // Whether address a is in the port of the cartridge's processor.
   fn port_hit(a: u24) -> u1 {
+    if chip == SA1 {
+      if a[22] == 1 { return a[23] == 1 || a[23:20] == 4 ? 1'd1 : 1'd0; }
+      return a[15:0] >= 0x6000 || a[15:9] == 0x11 || a[15:11] == 6 ? 1'd1 : 1'd0;
+    }
     return chip == GSU && a[22] == 0 && a[15:0] >= 0x3000 && a[15:0] < 0x3500 ? 1'd1 : 1'd0;
   }
 
@@ -586,6 +602,9 @@ component snes_board {
     gsu_on = chip == GSU || reset_ticks < RESET ? 1'd1 : 1'd0;
     gsu_clocks = gsu_part <= 74546 ? 2'd1 : 2'd2;
     superfx.clocks = gsu_clocks;
+    sa1_on = chip == SA1 || reset_ticks < RESET ? 1'd1 : 1'd0;
+    accelerator.console_addr = bus_addr;
+    accelerator.console_refresh = ref_shown != 0 && ref_shown[1:0] != 1 ? 1'd1 : 1'd0;
     sound.port = 0;
     sound.port_wr = 0;
     sound.port_din = 0;
@@ -595,6 +614,8 @@ component snes_board {
     cpu.clock_enable = 1;
     cpu.din = pb_rd == 1 && pb_dest == 0 ? ppu.dout : (answered == 1 && ask_dest == 0 ? answer : rdata);
     cpu.res = reset_ticks < RESET ? 1'd1 : 1'd0;
+    cpu.given_vectors = 0;
+    cpu.given_vector = 0;
     cpu.nmi = nmi_transition == 1 || (ppu.h[1] == 1 && nmi_hold == 1 && nmi_en == 1) ? 1'd1 : 1'd0;
     cpu.irq = irq_snap;
     // The PPU's port: the access that the micro-program made in the tick before.
@@ -625,6 +646,7 @@ component snes_board {
     // The cartridge's processor: the type's low half is 3 or more, and its high half says which.
     let type: u8 = rom_byte(at + 0x26);
     if type[3:0] >= 3 && type[7:4] == 1 { chip = GSU; found = SUPER_FX; }
+    if (type[3:0] >= 3 && type[7:4] == 3) || (type[3:0] < 3 && (rom_byte(at + 0x25) & 0xEF) == 0x23) { chip = SA1; found = SA1_BOARD; }
     // The RAM is 1 KiB << log2, or absent at 0. FF is a header left unwritten. The Super FX's RAM is in the extended
     // header that a maker's code of 33 announces, or it is 32 KiB.
     let size: u8 = rom_byte(at + 0x28);
@@ -666,6 +688,8 @@ component snes_board {
   // The checks between steps, and the start of a step of n cycles.
   proc step(n: u32) {
     left = (n >> 1)[5:0];
+    // The SA-1 sees the refresh that this step's end starts from the step's beginning, before the step's own time.
+    if chip == SA1 && in_ref == 0 && ref_done == 0 && zext(ppu.h, 32) + n >= zext(ref_pos, 32) { ref_shown = 20; }
   }
 
   proc alu_edge() {
@@ -794,6 +818,7 @@ component snes_board {
     if port_hit(a) == 1 {
       ask = 1;
       ask_addr = a;
+      ask_data = mdr;
       ask_dest = dest;
       answered = 1;
       return;
@@ -958,6 +983,7 @@ component snes_board {
       _ => {}
     }
     x_addr = a;
+    bus_addr = a;
     x_b = b;
     x_valid = b != 0x80 || ((a & 0xFE0000) != 0x7E0000 && (a & 0x40E000) != 0) ? 1'd1 : 1'd0;
     x_dir = ch_dir[c];
@@ -972,9 +998,14 @@ component snes_board {
     rl_ch = c;
     rlret = ret;
     x_addr = cat(ch_bank[c], ch_haddr[c]);
+    bus_addr = x_addr;
     cdma = cdma + 4;
     step(4);
     ph = RL1;
+  }
+
+  proc reload_byte() {
+    if valid_a(x_addr) == 1 { load(x_addr, 1); } else { x_data = 0; mdr = 0; }
   }
 
   // The 5A22's checks between steps: the refresh, and the starts of HDMA.
@@ -1020,10 +1051,11 @@ component snes_board {
           if irq_snap == 1 { irq_transition = irq_after; }
         }
         irq_snap = irq_transition | superfx.irq;
+        irq_late = chip == SA1 ? 1'd1 : 1'd0;
         irq_after = 0;
         if cpu.vda == 0 && cpu.vpa == 0 {
           // With an interrupt about to be taken, the last cycle of an instruction of two cycles reads the bus.
-          if cpu.implied_idle == 1 && (nmi_transition == 1 || (irq_snap == 1 && cpu.i_flag == 0)) {
+          if cpu.implied_idle == 1 && (cpu.nmi_held == 1 || ((irq_snap == 1 || (sa1_on == 1 && accelerator.irq_soon == 1)) && cpu.i_flag == 0)) {
             c_kind = 1;
             clock_count = wait(a);
           } else {
@@ -1042,6 +1074,7 @@ component snes_board {
         ph = E0;
       }
       CYC_GO => {
+        if c_kind != 0 { bus_addr = c_addr; }
         if c_kind == 1 {
           step(zext(clock_count, 32) - 4);
           ph = CYC_READ;
@@ -1275,9 +1308,7 @@ component snes_board {
 
       // The reload of an HDMA channel's table entry.
       RL1 => {
-        x_data = valid_a(x_addr) == 1 ? read_bus(x_addr) : 8'd0;
-        if valid_a(x_addr) == 1 { read_effects(x_addr); }
-        mdr = x_data;
+        reload_byte();
         cdma = cdma + 4;
         step(4);
         ph = RL2;
@@ -1291,6 +1322,7 @@ component snes_board {
           ch_do[c] = x_data != 0 ? 1'd1 : 1'd0;
           if ch_indirect[c] == 1 {
             x_addr = cat(ch_bank[c], ch_haddr[c]);
+            bus_addr = x_addr;
             ch_haddr[c] = ch_haddr[c] + 1;
             cdma = cdma + 4;
             step(4);
@@ -1303,8 +1335,7 @@ component snes_board {
         }
       }
       RL3 => {
-        x_data = valid_a(x_addr) == 1 ? read_bus(x_addr) : 8'd0;
-        mdr = x_data;
+        reload_byte();
         cdma = cdma + 4;
         step(4);
         ph = RL4;
@@ -1316,6 +1347,7 @@ component snes_board {
           ph = rlret;
         } else {
           x_addr = cat(ch_bank[c], ch_haddr[c]);
+          bus_addr = x_addr;
           ch_haddr[c] = ch_haddr[c] + 1;
           cdma = cdma + 4;
           step(4);
@@ -1323,8 +1355,7 @@ component snes_board {
         }
       }
       RL5 => {
-        x_data = valid_a(x_addr) == 1 ? read_bus(x_addr) : 8'd0;
-        mdr = x_data;
+        reload_byte();
         cdma = cdma + 4;
         step(4);
         ph = RL6;
@@ -1351,6 +1382,13 @@ component snes_board {
       mdr = answer;
       answered = 0;
     }
+    // The SA-1's request for an interrupt as it stood at the bus cycle's start shows here, one tick after it, because
+    // the SA-1's work up to that time was done in the tick between.
+    if irq_late == 1 {
+      irq_late = 0;
+      irq_snap = irq_snap | accelerator.irq;
+    }
+    if ref_shown != 0 { ref_shown = ref_shown - 1; }
     pb_rd = 0;
     pb_wr = 0;
     pb_latch = 0;
