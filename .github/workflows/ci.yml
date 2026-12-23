@@ -186,13 +186,27 @@ jobs:
       - *checkout
       - *setup-node
       - run: npm ci
-      # Chromium and the system packages it needs. Those packages all come from Ubuntu's archive, so every apt source
-      # of the runner image that names a host outside ubuntu.com is set aside first, and an outage of such a host cannot
-      # fail the install. An outage of Ubuntu's archive or of Playwright's download host is retried with backoff, 4
-      # attempts in all; if the last attempt fails, the step fails.
+      # Chromium and the system packages it needs, from GitHub's cache where a job on the same runner image has installed
+      # them before: Ubuntu's archive can take a quarter of an hour to send them. Where the cache lacks them, or they do not
+      # install, they are fetched. The packages all come from Ubuntu's archive, so every apt source of the runner image that
+      # names a host outside ubuntu.com is set aside first, and an outage of such a host cannot fail the install. An outage
+      # of Ubuntu's archive or of Playwright's download host is retried with backoff, 4 attempts in all; if the last attempt
+      # fails, the step fails.
+      - &image
+        id: image
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - &browser-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/browser-packages
+          key: browser-${{ steps.image.outputs.version }}-${{ hashFiles('package-lock.json') }}
       - &browser
         run: |
-          mkdir -p "$RUNNER_TEMP/apt-aside"
+          packages=~/.cache/browser-packages
+          if ls "$packages"/*.deb > /dev/null 2>&1 && sudo dpkg -i "$packages"/*.deb && npx playwright-core install chromium; then exit 0; fi
+          mkdir -p "$packages" "$RUNNER_TEMP/apt-aside"
           for f in /etc/apt/sources.list.d/*; do
             [ -f "$f" ] || continue
             if grep -Eo '[a-z]+://[^/[:space:]]+' "$f" | grep -Ev '://([a-z0-9-]+\.)*ubuntu\.com$' > /dev/null; then
@@ -201,7 +215,10 @@ jobs:
             fi
           done
           for attempt in 1 2 3 4; do
-            if npx playwright-core install --with-deps chromium; then exit 0; fi
+            if npx playwright-core install --with-deps chromium; then
+              cp /var/cache/apt/archives/*.deb "$packages/" || echo "::warning::The browser's packages were not kept."
+              exit 0
+            fi
             if [ "$attempt" -lt 4 ]; then echo "::warning::Browser install attempt $attempt failed; retrying."; sleep $((attempt * 30)); fi
           done
           exit 1
@@ -261,6 +278,8 @@ jobs:
       - *checkout
       - *setup-node
       - run: npm ci
+      - *image
+      - *browser-cache
       - *browser
       - *served
       - *corpus-restore-main
@@ -308,6 +327,8 @@ jobs:
       - *checkout
       - *setup-node
       - run: npm ci
+      - *image
+      - *browser-cache
       - *browser
       - *served
       - *corpus-restore-main
