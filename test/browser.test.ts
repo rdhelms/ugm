@@ -11,6 +11,7 @@ import { chromium, devices, type Browser, type BrowserContext, type Page } from 
 import { serve } from '../web/serve.ts';
 import { machines, servedMedium } from '../web/build.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
+import { build, RUNS } from '../checks/snes-ares.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
 import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
@@ -644,6 +645,40 @@ describe('an Atari 2600 cartridge, set up in the page', () => {
     // The setup and the cartridge are kept: the page opened again needs nothing more.
     const again = await openApp(context, '?machine=atari2600');
     assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
+    await context.close();
+  });
+});
+
+// The Super Nintendo through its setup "A cartridge with a DSP" (machines/snes/setups.json), which takes two files: the
+// cartridge's ROM and the chip's program, here those of a run of checks/snes-ares.ts, both UGM's own.
+describe('a Super Nintendo cartridge and its chip\'s program, set up in the page', () => {
+  beforeEach(start);
+
+  test('the page takes a file for each of the setup\'s two storages, starts when it has both, and runs them as Node runs them', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=snes');
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.selectOption('#setup-choice', 'A cartridge with a DSP');
+    await ready(page);
+    const file = build(RUNS.find((r) => r.name.startsWith('the uPD7725 with HiROM and 8 KiB of RAM'))!.cartridge());
+    const files = { cartridge: file.slice(0, -8192), coprocessor: file.slice(-8192) };
+    for (const [name, bytes] of Object.entries(files)) {
+      assert.equal(await page.getAttribute('#setup-start', 'disabled'), '', 'Start waits for both files');
+      await page.setInputFiles(`input[data-setup-given="${name}"]`, { name: `${name}.sfc`, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
+      await page.waitForSelector(`#setup li[data-given="${name}"][data-kept="true"]`);
+    }
+    await pause(page);
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#setup-start');
+    await ready(page);
+    await pause(page);
+    await step(page, Math.max(0, 400000 - (await tickOf(page))));
+    const at = await tickOf(page);
+    const { hash } = await stateAt(page, at);
+    const s = new Session(machineDesign('snes', 'snes'), compiled);
+    for (const [name, bytes] of Object.entries(files)) s.load(name, bytes);
+    s.run(at);
+    assert.equal(hash, s.hash());
     await context.close();
   });
 });

@@ -41,7 +41,7 @@ async function runProgram(prg: Uint8Array, frames: number): Promise<Session> {
   const setup = setups.setups.find((s) => s.name === 'A program')!;
   const roms = new Map(await Promise.all(Object.entries(setups.files).map(async ([id, f]) => [id, await fetched(OPEN_ROMS.find((o) => o.sha256 === f.sha256)!)] as const)));
   const s = new Session(machineDesign('c64(CART = 4)', 'c64'), wasm);
-  const made = await makeStorages(setups, setup, (id) => roms.get(id) ?? null, async () => new Uint8Array(0), null, '', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])), prg);
+  const made = await makeStorages(setups, setup, (id) => roms.get(id) ?? null, async () => new Uint8Array(0), null, '', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])), { cartridge: prg });
   for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
   s.run(FRAME * frames);
   return s;

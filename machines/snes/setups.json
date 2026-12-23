@@ -11,13 +11,28 @@
   "setups": [
     {
       "name": "A cartridge",
-      "about": "The Super Nintendo with a cartridge whose ROM file (.sfc or .smc) you give; a copier's header of 512 bytes before the ROM is skipped. The cartridge's board and RAM are found from the ROM's own header, and what the game saves in that RAM is kept. Cartridges with the Super FX or the SA-1 run too; those with another coprocessor (DSP-n, S-DD1 and others) are not described yet.",
+      "about": "The Super Nintendo with a cartridge whose ROM file (.sfc or .smc) you give; a copier's header of 512 bytes before the ROM is skipped. The cartridge's board and RAM are found from the ROM's own header, and what the game saves in that RAM is kept. Cartridges with the Super FX or the SA-1 run too, and those with a DSP-1 to DSP-4 whose file ends with the chip's own program; for the others, choose the setup that takes that program. Other coprocessors (S-DD1, SPC7110 and others) are not described yet.",
       "roots": [
         "snes"
       ],
       "storages": {
         "cartridge": {
           "given": "the cartridge's ROM file (.sfc or .smc)"
+        }
+      }
+    },
+    {
+      "name": "A cartridge with a DSP",
+      "about": "The Super Nintendo with a cartridge that has a DSP-1, DSP-2, DSP-3 or DSP-4, a signal processor with a program of Nintendo's inside it. You give the ROM file (.sfc or .smc) and the chip's program, a file of 8192 bytes read from the chip; UGM holds none. What the game saves is kept.",
+      "roots": [
+        "snes"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (.sfc or .smc)"
+        },
+        "coprocessor": {
+          "given": "the DSP's program (a file of 8192 bytes)"
         }
       }
     },
