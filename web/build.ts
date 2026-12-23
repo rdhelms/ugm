@@ -28,9 +28,8 @@ import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
 import { APP, directoryOf, sitePages, type Checked, type MachineClaims, type SiteInput } from './site/pages.ts';
-import { CHECKS } from '../checks/index.ts';
 import { nodeEnv } from '../test/corpus.ts';
-import { KEPT, proofOf } from '../test/kept.ts';
+import { codeHash, KEPT, proofOf, type Hashes } from '../test/kept.ts';
 import { catalogProblems, parseCatalog, type Catalog } from './site/catalog.ts';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
@@ -229,7 +228,11 @@ export function siteInput(articlesDir?: string): SiteInput {
 // store `kept` that prove it (test/kept.ts, proofOf), or by its recorded run from a person's own copy, current and
 // giving the claim. A claim that neither checks is left out, and the site says that it is not checked.
 export async function checkedClaims(machines: readonly MachineClaims[], kept = KEPT): Promise<MachineClaims[]> {
+  // Imported here alone, so that what takes a machine or its media from this module does not depend on every check.
+  const { CHECKS } = await import('../checks/index.ts');
   const out: MachineClaims[] = [];
+  const hashes: Hashes = new Map(); // no input changes during a build
+  const codes = new Map<string, string | null>();
   for (const m of machines) {
     const checked = new Map<string, Checked>();
     for (const c of m.claims?.claims ?? []) {
@@ -241,7 +244,8 @@ export async function checkedClaims(machines: readonly MachineClaims[], kept = K
         if (run && run.basis === m.basis && judge(claims, [check], new Map([[check.id, recordedResult(run)]])).every((v) => v.problem === null)) checked.set(c.id, { by: 'recorded' });
         continue;
       }
-      const runs = await proofOf(m.name, c, check, nodeEnv, kept);
+      if (!codes.has(check.id)) codes.set(check.id, await codeHash(check));
+      const runs = await proofOf(m.name, c, check, nodeEnv, kept, codes.get(check.id), hashes);
       if (runs) checked.set(c.id, { by: 'kept', runs });
     }
     out.push({ ...m, checked });

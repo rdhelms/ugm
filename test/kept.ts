@@ -19,10 +19,10 @@
 // hashed (an import by a computed name) or that reads a person's own copy (judged by its runs.json instead) is never
 // kept. UGM_RERUN=all reruns every check from scratch, and UGM_RERUN=<id>,<id> those checks; their new runs are kept.
 
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { sha256 } from '../src/sha256.ts';
 import { judge, judgeShare, shareOf, type Check, type CheckEnv, type CheckResult, type Claim } from '../src/evidence.ts';
 import { root } from './load.ts';
 
@@ -38,8 +38,9 @@ export function provedHere(env: Record<string, string | undefined> = process.env
   return env.GITHUB_ACTIONS === 'true' && env.GITHUB_SHA && env.GITHUB_RUN_ID ? { commit: env.GITHUB_SHA, run: env.GITHUB_RUN_ID } : null;
 }
 
-const utf8 = new TextEncoder();
-const hashText = (s: string): string => sha256(utf8.encode(s));
+// Node's own SHA-256, many times faster than src/sha256.ts: the inputs of the kept runs are gigabytes.
+const sha256 = (data: string | Uint8Array): string => createHash('sha256').update(data).digest('hex');
+const hashText = (s: string): string => sha256(s);
 const hashList = (names: string[]): string => hashText(JSON.stringify(names));
 
 // The env that the check runs with, and the list of every input it reads, in the order it reads them.
@@ -158,24 +159,34 @@ function keptRuns(name: string, dir: string): KeptRun[] {
   return out;
 }
 
-// Whether a kept run's code and units are these and every input it read still has the content it had.
-async function current(kept: KeptRun, code: string, units: readonly string[] | null, env: CheckEnv): Promise<boolean> {
-  if (kept.code !== code || JSON.stringify(kept.units) !== JSON.stringify(units ?? null) || !Array.isArray(kept.inputs)) return false;
-  for (const i of kept.inputs) {
-    let now: string;
+// The SHA-256 of each input as it is now, by its kind and name, for a caller that judges many kept runs while no input
+// changes, so that each input is read and hashed once; an input that cannot be read has null.
+export type Hashes = Map<string, string | null>;
+
+async function hashNow(i: Input, env: CheckEnv, hashes: Hashes): Promise<string | null> {
+  const key = `${i.kind} ${i.name}`;
+  let now = hashes.get(key);
+  if (now === undefined) {
     try {
       now = i.kind === 'text' ? hashText(await env.text(i.name)) : i.kind === 'list' ? hashList(await env.list(i.name)) : sha256(await env.fetch(i.name));
     } catch {
-      return false;
+      now = null;
     }
-    if (now !== i.sha256) return false;
+    hashes.set(key, now);
   }
+  return now;
+}
+
+// Whether a kept run's code and units are these and every input it read still has the content it had.
+async function current(kept: KeptRun, code: string, units: readonly string[] | null, env: CheckEnv, hashes: Hashes): Promise<boolean> {
+  if (kept.code !== code || JSON.stringify(kept.units) !== JSON.stringify(units ?? null) || !Array.isArray(kept.inputs)) return false;
+  for (const i of kept.inputs) if ((await hashNow(i, env, hashes)) !== i.sha256) return false;
   return true;
 }
 
 // A kept run of `name` whose code and units are these and every input it read still has the content it had.
-export async function keptRun(name: string, code: string, units: readonly string[] | null, env: CheckEnv, dir = KEPT): Promise<KeptRun | null> {
-  for (const kept of keptRuns(name, dir)) if (await current(kept, code, units, env)) return kept;
+export async function keptRun(name: string, code: string, units: readonly string[] | null, env: CheckEnv, dir = KEPT, hashes: Hashes = new Map()): Promise<KeptRun | null> {
+  for (const kept of keptRuns(name, dir)) if (await current(kept, code, units, env, hashes)) return kept;
   return null;
 }
 
@@ -197,8 +208,8 @@ export const keptName = (id: string, division?: { slice: number; slices: number 
 // of a division of it (Check.divide), whose code, units and every input are as they are now and whose results give
 // the claim (judge, judgeShare); their CI runs, in the order of the shares. Null when no such kept runs exist, and for
 // a check that reads a person's own copy, which its recorded run judges instead (runs.json). `code` is the hash of the
-// check's code (codeHash) when it is given.
-export async function proofOf(machine: string, claim: Claim, check: Check, env: CheckEnv, dir = KEPT, code?: string | null): Promise<Proved[] | null> {
+// check's code (codeHash) when it is given, and `hashes` what the caller already knows of the inputs (Hashes).
+export async function proofOf(machine: string, claim: Claim, check: Check, env: CheckEnv, dir = KEPT, code?: string | null, hashes: Hashes = new Map()): Promise<Proved[] | null> {
   if (check.own) return null;
   const held = (name: string): boolean => existsSync(join(dir, name));
   const slices = check.divide?.slices ?? 0;
@@ -207,14 +218,14 @@ export async function proofOf(machine: string, claim: Claim, check: Check, env: 
   if (code === undefined) code = await codeHash(check);
   if (code === null) return null;
   const claims = [{ machine, original: false, claims: [claim] }];
-  const whole = await keptRun(keptName(check.id), code, null, env, dir);
+  const whole = await keptRun(keptName(check.id), code, null, env, dir, hashes);
   if (whole && judge(claims, [check], new Map([[check.id, whole.result]])).every((v) => v.problem === null)) return [whole.proved];
   if (!check.divide || !shares.every(held)) return null;
   const units = await check.divide.units(env);
   const out: Proved[] = [];
   for (let slice = 1; slice <= slices; slice++) {
     const share = shareOf(units, slice, slices);
-    const kept = await keptRun(shares[slice - 1], code, share, env, dir);
+    const kept = await keptRun(shares[slice - 1], code, share, env, dir, hashes);
     if (!kept || judgeShare(claims, check, units, share, kept.result).some((v) => v.problem !== null)) return null;
     out.push(kept.proved);
   }

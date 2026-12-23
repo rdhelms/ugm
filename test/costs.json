@@ -1,335 +1,645 @@
 {
- "AxROM (128 KiB PRG, CHR RAM): 32 KiB PRG bank select, one-screen nametables, CHR RAM": 6,
- "CNROM (32 KiB CHR): CHR bank select, mirroring from the header": 13,
- "CuteMouse finds no mouse on the PC that has no serial port": 64,
- "GLaBIOS finds the serial port at 3F8h, and CuteMouse 1.9, which UGM serves, finds the Microsoft serial mouse on it by the 'M' it sends when RTS rises, and installs at COM1 on IRQ 4": 87,
- "GNU bc's values, correctly rounded, give for each unit of checks/x87-trans.ts the lines whose SHA-256 the check records": 23,
- "GxROM (128 KiB PRG, 32 KiB CHR): PRG and CHR bank select, mirroring from the header": 12,
- "MAME's 2600 cartridges and DPC give, for each run of checks/vcs-cartridge-mame.ts, the bytes whose SHA-256 the checks record": 5,
- "MAME's 315-5313 gives, for each run of checks/sega315-5313-mame.ts, the bytes whose SHA-256 the check records": 7,
- "MAME's ATA hard disk gives, for each run of checks/ata-mame.ts, the lines whose SHA-256 the check records": 5,
- "MAME's IBM PC floppy disk controller gives, for each run of checks/upd765-mame.ts, the lines whose SHA-256 the check records": 77,
- "MAME's YM2149 gives, for each run of checks/ay38910-mame.ts, the bytes whose SHA-256 the check records for the YM2149": 5,
- "MMC1 (SKROM: 256 KiB PRG, 128 KiB CHR): PRG modes, CHR modes, nametables, PRG RAM enable, serial port": 13,
- "MMC3 (128 KiB PRG, 128 KiB CHR): PRG modes, CHR banks and A12 inversion, mirroring, PRG RAM protect": 5,
- "MMC3 IRQ: with the background at $0000 and sprites at $1000, the counter is clocked once per line": 21,
- "MMC5 (128 KiB PRG, 512 KiB CHR, two 8 KiB PRG RAM chips): PRG modes, PRG RAM banks and protection, CHR modes and register sets, nametables, ExRAM, multiplier": 8,
- "MMC5 line interrupt: with $5203 = N, line N's dot 4 sets pending each frame; $5204 gives pending and in a frame": 55,
- "MMC5 picture, 8x16 sprites: in a frame the background takes $5128..$512B and the sprites $5120..$5127": 56,
- "MMC5 picture, extended attributes: ExRAM byte n gives the tile at nametable offset n its palette and 4 KiB bank": 45,
- "MMC5 picture, vertical split from tile 8 on: tiles 8.. from ExRAM and $5202": 32,
- "MMC5 picture, vertical split left of tile 8: tiles 0..7 from ExRAM and $5202": 33,
- "MMC5 sound: the envelope decays one step every 7424 cycles; a timer period below 8 still sounds (the 2A03 silences it)": 18,
- "NES (reference interpreter): the audio output is constant until a program enables pulse 1, then a square wave": 6,
- "Sim2600's console gives, for the cartridge collisions of checks/atari2600-sim2600-reads.ts, the digests that the check records": 86,
- "Sim2600's console gives, for the cartridge inputs of checks/atari2600-sim2600-reads.ts, the digests that the check records": 154,
- "UGM's loader cartridge runs a BASIC program by typing RUN, with the end of the program where the KERNAL's LOAD leaves it": 7,
- "UGM's loader cartridge runs a program that loads elsewhere by typing SYS and its address": 8,
- "UGM's own diagram draws every tier and every host kind, and each machine has a page with its diagram": 10,
- "UxROM (128 KiB PRG): bank select, fixed last bank, mirroring from the header": 7,
- "WAIT.COM waits as long as it is told before RUN.BAT goes on: VGA.COM run after a wait of 10 seconds has not shown its result when it shows it without the wait, and shows it 11 seconds later": 89,
- "a DOS program draws in CGA's mode 4 on the EGA, set through UGM's EGA BIOS, through the system BIOS and directly in both banks of lines, through mode 4's palette": 83,
- "a DOS program draws in CGA's mode 4 on the VGA, set through UGM's VGA BIOS, through the system BIOS and directly in both banks of lines, through mode 4's palette": 48,
- "a DOS program draws in mode 10h on the EGA, set through UGM's EGA BIOS: the picture is 640 x 350 dots of 35:48, in 16 of the EGA's 64 colours": 33,
- "a DOS program draws in mode 10h on the VGA, set through UGM's VGA BIOS: the picture is 640 x 350 dots of 35:48, in 16 of the EGA's 64 colours": 83,
- "a DOS program draws in the VGA's mode 13h through the setup \"A DOS game in 256 colours\" and reads back what it drew; the picture is 320 x 200 pixels of 5:6, each its DAC entry's colour": 55,
- "a DOS program finds the AdLib card by its timers, as the AdLib programming guide says, and plays 440 Hz through the YM3812, a sound of the machine beside the speaker's": 101,
- "a DOS program finds the Sound Blaster as Creative's guide says (the DSP's reset gives AAh, its version is 2.01) and plays 500 Hz by DMA on channel 1, interrupting on IRQ 7 after each block of 4000 bytes; it finds the AdLib's timers there too": 168,
- "a DOS program in a folder runs on the IBM PC XT through the setup \"A DOS game\": it reads its data file from a directory, draws, and sounds 440 Hz": 47,
- "a DOS program on the hard disk writes a file to drive C, and the machine started again with that disk reads it back": 102,
- "a DOS program reads the mouse through CuteMouse's INT 33h as the host moves and clicks it: the reset finds the driver and two buttons, the position starts at the middle of the 640 x 200 screen, follows the motion (8 counts for 8 pixels across, 16 for 8 down, the driver's ratios), and the buttons are the host's": 59,
- "a DOS program writes a file to its disk, and the machine started again with that disk reads it back": 53,
- "a claim says whether it is checked at the commit the site is built from, by which CI runs of which commits, and is verified only when checked": 9,
- "a claim whose check has a recorded run from a person's own copy says whether that run is current": 8,
- "a folder too large for a floppy disk goes to the hard disk, and what a DOS program writes there is kept: the page opened again starts the machine with it": 154,
- "a mod made through a console lens: an NES game's CHR-ROM tile, repainted, applied and drawn, then reverted": 57,
- "a program in a folder runs as it runs in Node, with no file supplied but the folder: it draws in 320 x 200 graphics, and the speaker sounds through the page": 57,
- "a recording names its description, and web/replay.ts finds it in machines/ and replays it, on every tier, with the files it names": 7,
- "an NES game's CHR-ROM, placed by its header, is a sheet of tile pictures that a mod repaints": 8,
- "an unmasked 80387 exception raises IRQ 13, whose handler clears the error latch at port 0F0h, and the WAIT after it completes": 8,
- "ares's whole Game Boy Advance gives, for each run of checks/gba-ares.ts, the bytes whose SHA-256 the check records": 63,
- "ares's whole PC Engine gives, for each run of checks/pc-engine-ares.ts, the bytes whose SHA-256 the check records": 44,
- "ares's whole SNES gives, for each run of checks/snes-ares.ts, the bytes whose SHA-256 the check records": 106,
- "cgb: the person chooses F-Sub for two players, and the page opens two of the console joined by a link cable, with UGM's cartridge in each, and runs them as Node runs them": 20,
- "cgb: the person chooses F-Sub of the machine's setups, and the page runs the cartridge UGM serves as Node runs it": 17,
- "cgb: two browsers play F-Sub for two players together, each with one pad, and their machines go through the same states": 73,
- "dmg: the person chooses F-Sub for two players, and the page opens two of the console joined by a link cable, with UGM's cartridge in each, and runs them as Node runs them": 23,
- "dmg: the person chooses F-Sub of the machine's setups, and the page runs the cartridge UGM serves as Node runs it": 12,
- "dmg: two browsers play F-Sub for two players together, each with one pad, and their machines go through the same states": 70,
- "each directory's claims are on its claims page, with each claim's result and where its expected results come from, and its tile links there": 72,
- "each machine's page draws it, opens a part when the drawing's box is selected, and fits a phone": 24,
- "each tool of the player is where it is used: speed with the run controls, tier and Step with the state, and what the claims show under the name": 18,
- "every check's code can be hashed, and reads the world only through its CheckEnv": 11,
- "every claim of every machine is on its claims page, with its result, and the progress grid's panel of its tile leads there": 18,
- "every construct that every root of every machine uses, at every width class, is one that the generated descriptions use": 11,
- "every directory of machines/ has an about.json that names it": 6,
- "every lens of every machine keeps the lens laws on generated contents and values": 124,
- "every machine states its claims, about components it describes": 8,
- "every machine's diagram is a pure function of its Design, builds, and names every part of its top": 14,
- "every root of machines/c64 runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 8,
- "every root of machines/cgb gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 5,
- "every root of machines/dmg gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 5,
- "every root of machines/dos-pc gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 34,
- "every root of machines/dos-pc runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 54,
- "every root of machines/gba gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 5,
- "every root of machines/gba runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 20,
- "every root of machines/ibmpc gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 15,
- "every root of machines/ibmpc runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 11,
- "every root of machines/uxn runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 5,
- "every root of machines/zmachine gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 8,
- "every root of machines/zmachine runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 5,
- "frames are 89342 ticks, or 89341 when an odd frame renders": 43,
- "held, Back goes back a frame at a time; the run goes on from there, and its inputs replay to its state; run-ahead keeps the run as it is": 6,
- "hollow: a scripted game gives its golden state hash, with picture, sound and save memory": 9,
- "machines/agi agi, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
- "machines/agi agi_v2, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 6,
- "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 17,
- "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 19,
- "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 16,
- "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 17,
- "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 22,
- "machines/cgb cgb, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 9,
- "machines/cgb cgb_link, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 26,
- "machines/dmg dmg, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 10,
- "machines/dmg dmg_cartridge, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 11,
- "machines/dmg dmg_link, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 16,
- "machines/dmg game_boy, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 16,
- "machines/dos-pc at_ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 14,
- "machines/dos-pc at_ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 14,
- "machines/dos-pc at_ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 21,
- "machines/dos-pc at_ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 16,
- "machines/dos-pc at_ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 15,
- "machines/dos-pc at_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 31,
- "machines/dos-pc dos_pc, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 34,
- "machines/dos-pc dos_pc_486, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 28,
- "machines/dos-pc dos_pc_486_sb16, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 58,
- "machines/dos-pc dos_pc_486_svga, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 29,
- "machines/dos-pc dos_pc_486_svga_sb16, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 52,
- "machines/dos-pc dos_pc_sb16, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 36,
- "machines/gba gba, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 37,
- "machines/gba gba_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 27,
- "machines/genesis genesis, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 7,
- "machines/genesis genesis_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 9,
- "machines/gsu gsu, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 7,
- "machines/i386 i386_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 5,
- "machines/i386 i386_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 5,
- "machines/i386 i386_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 5,
- "machines/i387 i387_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 5,
- "machines/i486 i486_isa_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
- "machines/i8088 i8088_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 7,
- "machines/ibmpc ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 13,
- "machines/ibmpc ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 13,
- "machines/ibmpc ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 18,
- "machines/ibmpc ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 11,
- "machines/ibmpc ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 22,
- "machines/ibmpc ibm_pc_xt, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 18,
- "machines/ibmpc ibm_pc_xt_ega, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 19,
- "machines/ibmpc ibm_pc_xt_vga, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 18,
- "machines/ibmpc ibm_pc_xt_vga_adlib, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 26,
- "machines/ibmpc ibm_pc_xt_vga_sb, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 27,
- "machines/ibmpc xt_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 7,
- "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 21,
- "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 13,
- "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 13,
- "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 13,
- "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 13,
- "machines/pc-engine pc_engine, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 9,
- "machines/postbot postbot, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 10,
- "machines/postbot postbot, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 8,
- "machines/postbot postbot, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 7,
- "machines/postbot postbot, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 8,
- "machines/postbot postbot, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 7,
- "machines/sa1 sa1, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 11,
- "machines/snes snes, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 10,
- "machines/snes snes_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 11,
- "machines/uxn varvara, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 12,
- "machines/uxn varvara_computer, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 11,
- "machines/vga cl_gd5422, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
- "machines/wdc65816 wdc65816_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 14,
- "machines/wdc65816 wdc65816_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 15,
- "machines/wdc65816 wdc65816_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 14,
- "machines/wdc65816 wdc65816_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 12,
- "machines/wdc65816 wdc65816_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 14,
- "nes: the person chooses F-Sub (MMC5) of the machine's setups, and the page runs the cartridge UGM serves as Node runs it, on the Family Computer, which plays the MMC5's sound": 26,
- "on a phone: the phone's own keyboard types to a machine that declares a keyboard": 9,
- "picture program: background tiles, fine and coarse scrolling, palette, sprite 0 and its hit, sprite overflow, NMI each frame, controller 1": 56,
- "register program: $2007 read buffer and palette reads, increments, OAM byte 2, write toggle, mirroring": 17,
- "rewind and run-ahead on the compiled tier: on each console, seeking gives the state and frame the run had, and run-ahead leaves the run as it was": 16,
- "rewind and run-ahead on the wasm tier: on each console, seeking gives the state and frame the run had, and run-ahead leaves the run as it was": 14,
- "rewind on the closure tier: generated descriptions return to the state, tick and log of every tick sought, and run on as before": 6,
- "sparkfall: a scripted game gives its golden state hash, with picture, sound and save memory": 13,
- "sparkfall: snapshots restore exactly, on either tier": 5,
- "starts a game from a template, paints a tile, changes a rule while it runs, and exports it as one file that opens as a game": 10,
- "test/legal.test.ts": 8,
- "the DOS PC opens set up to play, takes a .zip of a game's files as its folder, and runs as it runs in Node": 37,
- "the IBM PC XT boots FreeDOS 1.4 from its 720 KB boot disk in drive A, to the floppy edition's first menu": 23,
- "the IBM PC XT runs GLaBIOS's power-on self-test to its end, which finds 640 KB, the CGA and the 8088, and no error": 18,
- "the IBM PC XT with a VGA and UGM's VGA BIOS runs GLaBIOS's self-test, which finds the VGA, in 80-column text that the VGA shows 640 x 200 in a 4:3 picture": 15,
- "the IBM PC XT with an EGA and UGM's EGA BIOS runs GLaBIOS's self-test, which finds the EGA": 28,
- "the IDE drive's interrupt request reaches the processor as IRQ 14, withdrawn by the status read and released by nIEN": 49,
- "the NES on the closure tier agrees with the reference interpreter on the picture program, with the controller in use": 62,
- "the NES on the closure tier agrees with the reference interpreter on the register program": 57,
- "the NES on the compiled tier agrees with the reference interpreter on the picture program, with the controller in use": 55,
- "the NES on the compiled tier agrees with the reference interpreter on the register program": 38,
- "the NES on the wasm tier agrees with the reference interpreter on the picture program, with the controller in use": 78,
- "the NES on the wasm tier agrees with the reference interpreter on the register program": 60,
- "the VGA BIOS records CGA's graphics modes 04h and 06h in the BIOS data area itself": 166,
- "the WebAssembly tier runs most random expressions and descriptions, and the PCs and consoles": 15,
- "the XTIDE Universal BIOS finds the ATA disk on the XT's ATA card, by its name, and no second drive": 22,
- "the build checks a claim only by a kept run of its check whose code and every file read are those of the checkout and whose result gives the claim": 8,
- "the built site holds exactly the files built from the repository, and the served media": 36,
- "the built site holds no part of a file that checks fetch and the project never holds (NEVER_HELD, test/fetched.ts)": 6,
- "the catalog and machines/ agree": 21,
- "the check accuracycoin, rerun now, gives the result their claims state": 102,
- "the check arm7tdmi-singlesteptests, rerun now, gives the result their claims state": 58,
- "the check atari2600-sim2600, rerun now, gives the result their claims state": 6,
- "the check c1541-load, rerun now, gives the result their claims state": 38,
- "the check cgb-age-test-roms, rerun now, gives the result their claims state": 71,
- "the check cgb-blargg, rerun now, gives the result their claims state": 159,
- "the check cgb-hacktix, rerun now, gives the result their claims state": 13,
- "the check cgb-mealybug-tearoom-tests, rerun now, gives the result their claims state": 16,
- "the check cgb-mooneye-test-suite, rerun now, gives the result their claims state": 112,
- "the check cgb-rtc3test, rerun now, gives the result their claims state": 68,
- "the check cgb-samesuite-apu, rerun now, gives the result their claims state": 12,
- "the check chip8-link-extension, rerun now, gives the result their claims state": 11,
- "the check dmg-age-test-roms, rerun now, gives the result their claims state": 18,
- "the check dmg-blargg, rerun now, gives the result their claims state": 170,
- "the check dmg-gbmicrotest, rerun now, gives the result their claims state": 28,
- "the check dmg-hacktix, rerun now, gives the result their claims state": 15,
- "the check dmg-mealybug-tearoom-tests, rerun now, gives the result their claims state": 20,
- "the check dmg-mooneye-test-suite, rerun now, gives the result their claims state": 173,
- "the check dmg-rtc3test, rerun now, gives the result their claims state": 57,
- "the check dmg-samesuite-apu, rerun now, gives the result their claims state": 14,
- "the check dos-pc-cwsdpmi, rerun now, gives the result their claims state": 59,
- "the check dos-pc-cwsdpmi-486, rerun now, gives the result their claims state": 74,
- "the check dos-pc-cwsdpmi-486-instructions, rerun now, gives the result their claims state": 32,
- "the check dos-pc-djgpp, rerun now, gives the result their claims state": 61,
- "the check dos-pc-djgpp-486, rerun now, gives the result their claims state": 114,
- "the check dos-pc-djgpp-486-instructions, rerun now, gives the result their claims state": 32,
- "the check dos-pc-freedos, rerun now, gives the result their claims state": 60,
- "the check dos-pc-freedos-486, rerun now, gives the result their claims state": 136,
- "the check dos-pc-freedos-486-instructions, rerun now, gives the result their claims state": 32,
- "the check dos-pc-link-instructions, rerun now, gives the result their claims state": 80,
- "the check dos-pc-rombios-post, rerun now, gives the result their claims state": 13,
- "the check dos-pc-rombios-post-486, rerun now, gives the result their claims state": 28,
- "the check dos-pc-setup-memory, rerun now, gives the result their claims state": 94,
- "the check dos-pc-setup-memory-instructions, rerun now, gives the result their claims state": 22,
- "the check dos-pc-vbe, rerun now, gives the result their claims state": 46,
- "the check gba-ares, rerun now, gives the result their claims state": 12,
- "the check gba-jsmolka, rerun now, gives the result their claims state": 9,
- "the check huc6280-singlesteptests, rerun now on share 4 of 4 of their units, gives the result its claims state": 5,
- "the check i386-test386, rerun now, gives the result their claims state": 130,
- "the check i486-link-instructions, rerun now, gives the result their claims state": 267,
- "the check i8042-rombios, rerun now, gives the result their claims state": 13,
- "the check i8088-singlesteptests, rerun now on share 1 of 10 of their units, gives the result its claims state": 20,
- "the check i8088-singlesteptests, rerun now on share 10 of 10 of their units, gives the result its claims state": 14,
- "the check i8088-singlesteptests, rerun now on share 2 of 10 of their units, gives the result its claims state": 18,
- "the check i8088-singlesteptests, rerun now on share 3 of 10 of their units, gives the result its claims state": 20,
- "the check i8088-singlesteptests, rerun now on share 4 of 10 of their units, gives the result its claims state": 19,
- "the check i8088-singlesteptests, rerun now on share 5 of 10 of their units, gives the result its claims state": 19,
- "the check i8088-singlesteptests, rerun now on share 6 of 10 of their units, gives the result its claims state": 19,
- "the check i8088-singlesteptests, rerun now on share 7 of 10 of their units, gives the result its claims state": 22,
- "the check i8088-singlesteptests, rerun now on share 8 of 10 of their units, gives the result its claims state": 18,
- "the check i8088-singlesteptests, rerun now on share 9 of 10 of their units, gives the result its claims state": 22,
- "the check ibmpc-glabios-post, rerun now, gives the result their claims state": 13,
- "the check m68000-singlesteptests, rerun now on share 1 of 6 of their units, gives the result its claims state": 6,
- "the check m68000-singlesteptests, rerun now on share 3 of 6 of their units, gives the result its claims state": 6,
- "the check m68000-singlesteptests, rerun now on share 4 of 6 of their units, gives the result its claims state": 6,
- "the check m68000-singlesteptests, rerun now on share 5 of 6 of their units, gives the result its claims state": 5,
- "the check master-system-zexall, rerun now on share 1 of 8 of their units, gives the result its claims state": 66,
- "the check master-system-zexall, rerun now on share 2 of 8 of their units, gives the result its claims state": 100,
- "the check master-system-zexall, rerun now on share 3 of 8 of their units, gives the result its claims state": 103,
- "the check master-system-zexall, rerun now on share 4 of 8 of their units, gives the result its claims state": 98,
- "the check master-system-zexall, rerun now on share 5 of 8 of their units, gives the result its claims state": 100,
- "the check master-system-zexall, rerun now on share 6 of 8 of their units, gives the result its claims state": 110,
- "the check master-system-zexall, rerun now on share 7 of 8 of their units, gives the result its claims state": 232,
- "the check master-system-zexall, rerun now on share 8 of 8 of their units, gives the result its claims state": 62,
- "the check mos6502-link-instructions, rerun now, gives the result their claims state": 6,
- "the check mos6510-lorenz, rerun now on share 1 of 12 of their units, gives the result its claims state": 519,
- "the check mos6510-lorenz, rerun now on share 10 of 12 of their units, gives the result its claims state": 199,
- "the check mos6510-lorenz, rerun now on share 11 of 12 of their units, gives the result its claims state": 367,
- "the check mos6510-lorenz, rerun now on share 12 of 12 of their units, gives the result its claims state": 349,
- "the check mos6510-lorenz, rerun now on share 2 of 12 of their units, gives the result its claims state": 565,
- "the check mos6510-lorenz, rerun now on share 3 of 12 of their units, gives the result its claims state": 489,
- "the check mos6510-lorenz, rerun now on share 4 of 12 of their units, gives the result its claims state": 450,
- "the check mos6510-lorenz, rerun now on share 5 of 12 of their units, gives the result its claims state": 398,
- "the check mos6510-lorenz, rerun now on share 6 of 12 of their units, gives the result its claims state": 280,
- "the check mos6510-lorenz, rerun now on share 7 of 12 of their units, gives the result its claims state": 292,
- "the check mos6510-lorenz, rerun now on share 8 of 12 of their units, gives the result its claims state": 273,
- "the check mos6510-lorenz, rerun now on share 9 of 12 of their units, gives the result its claims state": 417,
- "the check mos6522-viavarious, rerun now on share 1 of 4 of their units, gives the result its claims state": 27,
- "the check mos6522-viavarious, rerun now on share 2 of 4 of their units, gives the result its claims state": 32,
- "the check mos6522-viavarious, rerun now on share 3 of 4 of their units, gives the result its claims state": 22,
- "the check mos6522-viavarious, rerun now on share 4 of 4 of their units, gives the result its claims state": 32,
- "the check mos6526-lorenz, rerun now, gives the result their claims state": 169,
- "the check nes6502-singlesteptests, rerun now, gives the result their claims state": 10,
- "the check pc-engine-ares, rerun now, gives the result their claims state": 6,
- "the check postbot-link, rerun now, gives the result their claims state": 398,
- "the check postbot-mod, rerun now, gives the result their claims state": 94,
- "the check sega315-5313-mame, rerun now, gives the result their claims state": 7,
- "the check sm83-singlesteptests, rerun now, gives the result their claims state": 7,
- "the check snes-ares, rerun now, gives the result their claims state": 20,
- "the check soundblaster-ymfm, rerun now, gives the result their claims state": 7,
- "the check tabletennis-link, rerun now, gives the result their claims state": 134,
- "the check tabletennis-mod, rerun now, gives the result their claims state": 86,
- "the check tia-sim2600, rerun now, gives the result their claims state": 5,
- "the check upd765-mame, rerun now, gives the result their claims state": 16,
- "the check vga-86box, rerun now, gives the result their claims state": 5,
- "the check wdc65816-singlesteptests, rerun now on share 1 of 16 of their units, gives the result its claims state": 6,
- "the check wdc65816-singlesteptests, rerun now on share 10 of 16 of their units, gives the result its claims state": 7,
- "the check wdc65816-singlesteptests, rerun now on share 11 of 16 of their units, gives the result its claims state": 15,
- "the check wdc65816-singlesteptests, rerun now on share 12 of 16 of their units, gives the result its claims state": 5,
- "the check wdc65816-singlesteptests, rerun now on share 13 of 16 of their units, gives the result its claims state": 7,
- "the check wdc65816-singlesteptests, rerun now on share 14 of 16 of their units, gives the result its claims state": 7,
- "the check wdc65816-singlesteptests, rerun now on share 15 of 16 of their units, gives the result its claims state": 5,
- "the check wdc65816-singlesteptests, rerun now on share 16 of 16 of their units, gives the result its claims state": 6,
- "the check wdc65816-singlesteptests, rerun now on share 2 of 16 of their units, gives the result its claims state": 5,
- "the check wdc65816-singlesteptests, rerun now on share 3 of 16 of their units, gives the result its claims state": 7,
- "the check wdc65816-singlesteptests, rerun now on share 4 of 16 of their units, gives the result its claims state": 7,
- "the check wdc65816-singlesteptests, rerun now on share 5 of 16 of their units, gives the result its claims state": 6,
- "the check wdc65816-singlesteptests, rerun now on share 6 of 16 of their units, gives the result its claims state": 6,
- "the check wdc65816-singlesteptests, rerun now on share 7 of 16 of their units, gives the result its claims state": 6,
- "the check wdc65816-singlesteptests, rerun now on share 9 of 16 of their units, gives the result its claims state": 7,
- "the check x87-host, rerun now, gives the result their claims state": 9,
- "the check z80-singlesteptests, rerun now on share 1 of 8 of their units, gives the result its claims state": 5,
- "the check z80-singlesteptests, rerun now on share 2 of 8 of their units, gives the result its claims state": 6,
- "the check z80-singlesteptests, rerun now on share 3 of 8 of their units, gives the result its claims state": 5,
- "the check z80-singlesteptests, rerun now on share 4 of 8 of their units, gives the result its claims state": 6,
- "the check z80-singlesteptests, rerun now on share 5 of 8 of their units, gives the result its claims state": 5,
- "the check z80-singlesteptests, rerun now on share 6 of 8 of their units, gives the result its claims state": 6,
- "the check z80-singlesteptests, rerun now on share 7 of 8 of their units, gives the result its claims state": 7,
- "the check z80-singlesteptests, rerun now on share 8 of 8 of their units, gives the result its claims state": 6,
- "the check zx48-z80test-ccf, rerun now, gives the result their claims state": 61,
- "the check zx48-z80test-full, rerun now, gives the result their claims state": 105,
- "the check zx48-z80test-memptr, rerun now, gives the result their claims state": 62,
- "the checks adlib-tiers, agi-tiers, arm7tdmi-tiers, ata-tiers, atari2600-tiers, ay38910-tiers, c1541-tiers, c64-tiers, cga-tiers, cgb-tiers, chip8-tiers, colecovision-tiers, dmg-tiers, dos-pc-tiers, dpc-tiers, ega-tiers, game-gear-tiers, gba-tiers, genesis-tiers, gsu-tiers, huc6260-tiers, huc6270-tiers, huc6280-tiers, i386-tiers, i387-tiers, i486-tiers, i8042-tiers, i8088-tiers, i8237-tiers, i8253-tiers, i8255-tiers, i8259-tiers, ibmpc-tiers, m68000-tiers, master-system-tiers, mc146818-tiers, mos6502-tiers, mos6510-tiers, mos6522-tiers, mos6526-tiers, mos6532-tiers, msx-tiers, namco-wsg-tiers, nes-tiers, ns16450-tiers, pacman-board-tiers, pc-engine-tiers, postbot-tiers, sa1-tiers, sb16-tiers, sdsp-tiers, sega315-5124-tiers, sega315-5313-tiers, serialmouse-tiers, sg1000-tiers, sid-tiers, sm83-tiers, sn76489-tiers, snes-tiers, snes-ppu-tiers, soundblaster-tiers, spc700-tiers, tabletennis-tiers, tia-tiers, tms9918-tiers, upd765-tiers, upd7725-tiers, uxn-tiers, vga-tiers, vic-ii-tiers, wdc65816-tiers, x86-tiers, ym2149-tiers, ym2151-tiers, ym2612-tiers, ym3812-tiers, z80-tiers, zmachine-tiers, zx48-tiers, rerun now, give the results their claims state": 66,
- "the checks i386-singlesteptests, i386-singlesteptests-bus, i386-singlesteptests-clocks, i386-singlesteptests-cycle-clocks, rerun now, give the results their claims state": 493,
- "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 1 of 8 of their units, give the results their claims state": 16,
- "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 2 of 8 of their units, give the results their claims state": 15,
- "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 3 of 8 of their units, give the results their claims state": 13,
- "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 4 of 8 of their units, give the results their claims state": 11,
- "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 5 of 8 of their units, give the results their claims state": 13,
- "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 6 of 8 of their units, give the results their claims state": 13,
- "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 7 of 8 of their units, give the results their claims state": 14,
- "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 8 of 8 of their units, give the results their claims state": 10,
- "the contribute page runs no script, every link within it has its target, and it tells an owner of an original machine how to make what it does evidence": 5,
- "the feed has an entry for each article and each change of a claim's result, with absolute URLs": 21,
- "the home page says what UGM is in plain words first, then the README's own words, and the meaning of every kind of evidence": 24,
- "the library shows a card for every description in machines/, and a card opens its description": 5,
- "the measure of what a game makes of the mouse, on MOUSE.COM: it counts MOUSE.COM's calls of INT 33h (one reset, one to show the cursor, reads), sees CuteMouse's cursor move, and sees no effect of a click, which MOUSE.COM only reads": 87,
- "the page asks the worker for a state view only while the state panel is open, and while the machine runs or steps at most 4 times a second": 7,
- "the page takes a file for each of the setup's two storages, starts when it has both, and runs them as Node runs them": 11,
- "the same program finds no AdLib card on the PC that has none": 88,
- "the same program finds no Sound Blaster on the PC with only an AdLib card": 93,
- "the setup \"A DOS game in 256 colours\" lists CuteMouse with its licence and source; a finger sliding on the screen moves the serial mouse, and the page's mouse, locked to the screen by a first press, clicks it, and a program reads it through INT 33h as it does in Node": 104,
- "the setup \"A DOS game in 256 colours\" opens the IBM PC XT with a VGA, whose BIOS UGM makes; a program draws in mode 13h as it does in Node, and the page shows each mode's pixels in their shape in a 4:3 picture": 82,
- "the setup \"A DOS game in 256 colours, with a Sound Blaster\" runs SB.COM as it runs in Node, and the page plays the card's tone": 174,
- "the site builds with no articles and no history; each page declares the policy that _headers gives it": 15,
- "typing sets the bits of a declared keyboard: a Z-machine story assembled here prints back each line typed": 13,
- "vault: a mod through the sounds lens changes what the game plays, and not what it shows": 16,
- "vault: a scripted game gives its golden state hash, with picture, sound and save memory": 14,
- "vault: snapshots restore exactly, on either tier": 10,
- "with an 80486, a DMA write to memory that the cache holds invalidates the line: the program reads the DMA's word": 15,
- "ymfm's YM3812 gives, for each run of checks/ym3812-ymfm.ts in card time, the bytes whose SHA-256 the check records": 6,
- "ymfm's YM3812 gives, for each run of checks/ym3812-ymfm.ts, the bytes whose SHA-256 the check records": 5
+ "agi.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "asm86.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "ata-mame.test.ts": {
+  "tests": {
+   "MAME's ATA hard disk gives, for each run of checks/ata-mame.ts, the lines whose SHA-256 the check records": 5
+  },
+  "others": 0
+ },
+ "atari2600.test.ts": {
+  "tests": {},
+  "others": 7
+ },
+ "ay38910.test.ts": {
+  "tests": {
+   "MAME's YM2149 gives, for each run of checks/ay38910-mame.ts, the bytes whose SHA-256 the check records for the YM2149": 5
+  },
+  "others": 2
+ },
+ "browser.test.ts": {
+  "tests": {
+   "a folder too large for a floppy disk goes to the hard disk, and what a DOS program writes there is kept: the page opened again starts the machine with it": 154,
+   "a program in a folder runs as it runs in Node, with no file supplied but the folder: it draws in 320 x 200 graphics, and the speaker sounds through the page": 57,
+   "an NES game's CHR-ROM, placed by its header, is a sheet of tile pictures that a mod repaints": 8,
+   "cgb: the person chooses F-Sub for two players, and the page opens two of the console joined by a link cable, with UGM's cartridge in each, and runs them as Node runs them": 20,
+   "cgb: the person chooses F-Sub of the machine's setups, and the page runs the cartridge UGM serves as Node runs it": 17,
+   "cgb: two browsers play F-Sub for two players together, each with one pad, and their machines go through the same states": 73,
+   "dmg: the person chooses F-Sub for two players, and the page opens two of the console joined by a link cable, with UGM's cartridge in each, and runs them as Node runs them": 23,
+   "dmg: the person chooses F-Sub of the machine's setups, and the page runs the cartridge UGM serves as Node runs it": 12,
+   "dmg: two browsers play F-Sub for two players together, each with one pad, and their machines go through the same states": 70,
+   "each machine's page draws it, opens a part when the drawing's box is selected, and fits a phone": 24,
+   "each tool of the player is where it is used: speed with the run controls, tier and Step with the state, and what the claims show under the name": 18,
+   "every claim of every machine is on its claims page, with its result, and the progress grid's panel of its tile leads there": 18,
+   "held, Back goes back a frame at a time; the run goes on from there, and its inputs replay to its state; run-ahead keeps the run as it is": 6,
+   "nes: the person chooses F-Sub (MMC5) of the machine's setups, and the page runs the cartridge UGM serves as Node runs it, on the Family Computer, which plays the MMC5's sound": 26,
+   "on a phone: the phone's own keyboard types to a machine that declares a keyboard": 9,
+   "starts a game from a template, paints a tile, changes a rule while it runs, and exports it as one file that opens as a game": 10,
+   "the DOS PC opens set up to play, takes a .zip of a game's files as its folder, and runs as it runs in Node": 37,
+   "the library shows a card for every description in machines/, and a card opens its description": 5,
+   "the page asks the worker for a state view only while the state panel is open, and while the machine runs or steps at most 4 times a second": 7,
+   "the page takes a file for each of the setup's two storages, starts when it has both, and runs them as Node runs them": 11,
+   "the setup \"A DOS game in 256 colours\" lists CuteMouse with its licence and source; a finger sliding on the screen moves the serial mouse, and the page's mouse, locked to the screen by a first press, clicks it, and a program reads it through INT 33h as it does in Node": 104,
+   "the setup \"A DOS game in 256 colours\" opens the IBM PC XT with a VGA, whose BIOS UGM makes; a program draws in mode 13h as it does in Node, and the page shows each mode's pixels in their shape in a 4:3 picture": 82,
+   "the setup \"A DOS game in 256 colours, with a Sound Blaster\" runs SB.COM as it runs in Node, and the page plays the card's tone": 174,
+   "typing sets the bits of a declared keyboard: a Z-machine story assembled here prints back each line typed": 13
+  },
+  "others": 0
+ },
+ "c64.test.ts": {
+  "tests": {
+   "UGM's loader cartridge runs a BASIC program by typing RUN, with the end of the program where the KERNAL's LOAD leaves it": 7,
+   "UGM's loader cartridge runs a program that loads elsewhere by typing SYS and its address": 8
+  },
+  "others": 0
+ },
+ "cga-86box.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "cga.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "compiled.test.ts": {
+  "tests": {
+   "every construct that every root of every machine uses, at every width class, is one that the generated descriptions use": 11,
+   "every root of machines/cgb gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 5,
+   "every root of machines/dmg gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 5,
+   "every root of machines/dos-pc gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 34,
+   "every root of machines/gba gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 5,
+   "every root of machines/ibmpc gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 15,
+   "every root of machines/zmachine gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 8,
+   "machines/agi agi, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
+   "machines/agi agi_v2, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 6,
+   "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 17,
+   "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 19,
+   "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 16,
+   "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 17,
+   "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 22,
+   "machines/cgb cgb, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 9,
+   "machines/cgb cgb_link, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 26,
+   "machines/dmg dmg, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 10,
+   "machines/dmg dmg_cartridge, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 11,
+   "machines/dmg dmg_link, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 16,
+   "machines/dmg game_boy, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 16,
+   "machines/dos-pc at_ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 14,
+   "machines/dos-pc at_ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 14,
+   "machines/dos-pc at_ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 21,
+   "machines/dos-pc at_ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 16,
+   "machines/dos-pc at_ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 15,
+   "machines/dos-pc at_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 31,
+   "machines/dos-pc dos_pc, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 34,
+   "machines/dos-pc dos_pc_486, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 28,
+   "machines/dos-pc dos_pc_486_sb16, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 58,
+   "machines/dos-pc dos_pc_486_svga, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 29,
+   "machines/dos-pc dos_pc_486_svga_sb16, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 52,
+   "machines/dos-pc dos_pc_sb16, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 36,
+   "machines/gba gba, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 37,
+   "machines/gba gba_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 27,
+   "machines/genesis genesis, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 7,
+   "machines/genesis genesis_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 9,
+   "machines/gsu gsu, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 7,
+   "machines/i386 i386_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 5,
+   "machines/i386 i386_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 5,
+   "machines/i386 i386_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 5,
+   "machines/i387 i387_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 5,
+   "machines/i486 i486_isa_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
+   "machines/i8088 i8088_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 7,
+   "machines/ibmpc ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 13,
+   "machines/ibmpc ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 13,
+   "machines/ibmpc ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 18,
+   "machines/ibmpc ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 11,
+   "machines/ibmpc ata_card, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 22,
+   "machines/ibmpc ibm_pc_xt, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 18,
+   "machines/ibmpc ibm_pc_xt_ega, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 19,
+   "machines/ibmpc ibm_pc_xt_vga, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 18,
+   "machines/ibmpc ibm_pc_xt_vga_adlib, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 26,
+   "machines/ibmpc ibm_pc_xt_vga_sb, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 27,
+   "machines/ibmpc xt_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 7,
+   "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 21,
+   "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 13,
+   "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 13,
+   "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 13,
+   "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 13,
+   "machines/pc-engine pc_engine, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 9,
+   "machines/postbot postbot, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 10,
+   "machines/postbot postbot, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 8,
+   "machines/postbot postbot, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 7,
+   "machines/postbot postbot, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 8,
+   "machines/postbot postbot, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 7,
+   "machines/sa1 sa1, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 11,
+   "machines/snes snes, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 10,
+   "machines/snes snes_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 11,
+   "machines/uxn varvara, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 12,
+   "machines/uxn varvara_computer, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 11,
+   "machines/vga cl_gd5422, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
+   "machines/wdc65816 wdc65816_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 14,
+   "machines/wdc65816 wdc65816_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 15,
+   "machines/wdc65816 wdc65816_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 14,
+   "machines/wdc65816 wdc65816_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 12,
+   "machines/wdc65816 wdc65816_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 14,
+   "the WebAssembly tier runs most random expressions and descriptions, and the PCs and consoles": 15
+  },
+  "others": 202
+ },
+ "contribute.test.ts": {
+  "tests": {
+   "the catalog and machines/ agree": 21
+  },
+  "others": 0
+ },
+ "controls.test.ts": {
+  "tests": {},
+  "others": 3
+ },
+ "dos-pc.test.ts": {
+  "tests": {
+   "an unmasked 80387 exception raises IRQ 13, whose handler clears the error latch at port 0F0h, and the WAIT after it completes": 8,
+   "the IDE drive's interrupt request reaches the processor as IRQ 14, withdrawn by the status read and released by nIEN": 49,
+   "the VGA BIOS records CGA's graphics modes 04h and 06h in the BIOS data area itself": 166,
+   "with an 80486, a DMA write to memory that the cache holds invalidates the line: the program reads the DMA's word": 15
+  },
+  "others": 10
+ },
+ "ega-86box.test.ts": {
+  "tests": {},
+  "others": 2
+ },
+ "ega.test.ts": {
+  "tests": {},
+  "others": 3
+ },
+ "evidence.test.ts": {
+  "tests": {
+   "every machine states its claims, about components it describes": 8,
+   "the check accuracycoin, rerun now, gives the result their claims state": 102,
+   "the check arm7tdmi-singlesteptests, rerun now, gives the result their claims state": 58,
+   "the check atari2600-sim2600, rerun now, gives the result their claims state": 6,
+   "the check c1541-load, rerun now, gives the result their claims state": 38,
+   "the check cgb-age-test-roms, rerun now, gives the result their claims state": 71,
+   "the check cgb-blargg, rerun now, gives the result their claims state": 159,
+   "the check cgb-hacktix, rerun now, gives the result their claims state": 13,
+   "the check cgb-mealybug-tearoom-tests, rerun now, gives the result their claims state": 16,
+   "the check cgb-mooneye-test-suite, rerun now, gives the result their claims state": 112,
+   "the check cgb-rtc3test, rerun now, gives the result their claims state": 68,
+   "the check cgb-samesuite-apu, rerun now, gives the result their claims state": 12,
+   "the check chip8-link-extension, rerun now, gives the result their claims state": 11,
+   "the check dmg-age-test-roms, rerun now, gives the result their claims state": 18,
+   "the check dmg-blargg, rerun now, gives the result their claims state": 170,
+   "the check dmg-gbmicrotest, rerun now, gives the result their claims state": 28,
+   "the check dmg-hacktix, rerun now, gives the result their claims state": 15,
+   "the check dmg-mealybug-tearoom-tests, rerun now, gives the result their claims state": 20,
+   "the check dmg-mooneye-test-suite, rerun now, gives the result their claims state": 173,
+   "the check dmg-rtc3test, rerun now, gives the result their claims state": 57,
+   "the check dmg-samesuite-apu, rerun now, gives the result their claims state": 14,
+   "the check dos-pc-cwsdpmi, rerun now, gives the result their claims state": 59,
+   "the check dos-pc-cwsdpmi-486, rerun now, gives the result their claims state": 74,
+   "the check dos-pc-cwsdpmi-486-instructions, rerun now, gives the result their claims state": 32,
+   "the check dos-pc-djgpp, rerun now, gives the result their claims state": 61,
+   "the check dos-pc-djgpp-486, rerun now, gives the result their claims state": 114,
+   "the check dos-pc-djgpp-486-instructions, rerun now, gives the result their claims state": 32,
+   "the check dos-pc-freedos, rerun now, gives the result their claims state": 60,
+   "the check dos-pc-freedos-486, rerun now, gives the result their claims state": 136,
+   "the check dos-pc-freedos-486-instructions, rerun now, gives the result their claims state": 32,
+   "the check dos-pc-link-instructions, rerun now, gives the result their claims state": 80,
+   "the check dos-pc-rombios-post, rerun now, gives the result their claims state": 13,
+   "the check dos-pc-rombios-post-486, rerun now, gives the result their claims state": 28,
+   "the check dos-pc-setup-memory, rerun now, gives the result their claims state": 94,
+   "the check dos-pc-setup-memory-instructions, rerun now, gives the result their claims state": 22,
+   "the check dos-pc-vbe, rerun now, gives the result their claims state": 46,
+   "the check gba-ares, rerun now, gives the result their claims state": 12,
+   "the check gba-jsmolka, rerun now, gives the result their claims state": 9,
+   "the check huc6280-singlesteptests, rerun now on share 4 of 4 of their units, gives the result its claims state": 5,
+   "the check i386-test386, rerun now, gives the result their claims state": 130,
+   "the check i486-link-instructions, rerun now, gives the result their claims state": 267,
+   "the check i8042-rombios, rerun now, gives the result their claims state": 13,
+   "the check i8088-singlesteptests, rerun now on share 1 of 10 of their units, gives the result its claims state": 20,
+   "the check i8088-singlesteptests, rerun now on share 10 of 10 of their units, gives the result its claims state": 14,
+   "the check i8088-singlesteptests, rerun now on share 2 of 10 of their units, gives the result its claims state": 18,
+   "the check i8088-singlesteptests, rerun now on share 3 of 10 of their units, gives the result its claims state": 20,
+   "the check i8088-singlesteptests, rerun now on share 4 of 10 of their units, gives the result its claims state": 19,
+   "the check i8088-singlesteptests, rerun now on share 5 of 10 of their units, gives the result its claims state": 19,
+   "the check i8088-singlesteptests, rerun now on share 6 of 10 of their units, gives the result its claims state": 19,
+   "the check i8088-singlesteptests, rerun now on share 7 of 10 of their units, gives the result its claims state": 22,
+   "the check i8088-singlesteptests, rerun now on share 8 of 10 of their units, gives the result its claims state": 18,
+   "the check i8088-singlesteptests, rerun now on share 9 of 10 of their units, gives the result its claims state": 22,
+   "the check ibmpc-glabios-post, rerun now, gives the result their claims state": 13,
+   "the check m68000-singlesteptests, rerun now on share 1 of 6 of their units, gives the result its claims state": 6,
+   "the check m68000-singlesteptests, rerun now on share 3 of 6 of their units, gives the result its claims state": 6,
+   "the check m68000-singlesteptests, rerun now on share 4 of 6 of their units, gives the result its claims state": 6,
+   "the check m68000-singlesteptests, rerun now on share 5 of 6 of their units, gives the result its claims state": 5,
+   "the check master-system-zexall, rerun now on share 1 of 8 of their units, gives the result its claims state": 66,
+   "the check master-system-zexall, rerun now on share 2 of 8 of their units, gives the result its claims state": 100,
+   "the check master-system-zexall, rerun now on share 3 of 8 of their units, gives the result its claims state": 103,
+   "the check master-system-zexall, rerun now on share 4 of 8 of their units, gives the result its claims state": 98,
+   "the check master-system-zexall, rerun now on share 5 of 8 of their units, gives the result its claims state": 100,
+   "the check master-system-zexall, rerun now on share 6 of 8 of their units, gives the result its claims state": 110,
+   "the check master-system-zexall, rerun now on share 7 of 8 of their units, gives the result its claims state": 232,
+   "the check master-system-zexall, rerun now on share 8 of 8 of their units, gives the result its claims state": 62,
+   "the check mos6502-link-instructions, rerun now, gives the result their claims state": 6,
+   "the check mos6510-lorenz, rerun now on share 1 of 12 of their units, gives the result its claims state": 519,
+   "the check mos6510-lorenz, rerun now on share 10 of 12 of their units, gives the result its claims state": 199,
+   "the check mos6510-lorenz, rerun now on share 11 of 12 of their units, gives the result its claims state": 367,
+   "the check mos6510-lorenz, rerun now on share 12 of 12 of their units, gives the result its claims state": 349,
+   "the check mos6510-lorenz, rerun now on share 2 of 12 of their units, gives the result its claims state": 565,
+   "the check mos6510-lorenz, rerun now on share 3 of 12 of their units, gives the result its claims state": 489,
+   "the check mos6510-lorenz, rerun now on share 4 of 12 of their units, gives the result its claims state": 450,
+   "the check mos6510-lorenz, rerun now on share 5 of 12 of their units, gives the result its claims state": 398,
+   "the check mos6510-lorenz, rerun now on share 6 of 12 of their units, gives the result its claims state": 280,
+   "the check mos6510-lorenz, rerun now on share 7 of 12 of their units, gives the result its claims state": 292,
+   "the check mos6510-lorenz, rerun now on share 8 of 12 of their units, gives the result its claims state": 273,
+   "the check mos6510-lorenz, rerun now on share 9 of 12 of their units, gives the result its claims state": 417,
+   "the check mos6522-viavarious, rerun now on share 1 of 4 of their units, gives the result its claims state": 27,
+   "the check mos6522-viavarious, rerun now on share 2 of 4 of their units, gives the result its claims state": 32,
+   "the check mos6522-viavarious, rerun now on share 3 of 4 of their units, gives the result its claims state": 22,
+   "the check mos6522-viavarious, rerun now on share 4 of 4 of their units, gives the result its claims state": 32,
+   "the check mos6526-lorenz, rerun now, gives the result their claims state": 169,
+   "the check nes6502-singlesteptests, rerun now, gives the result their claims state": 10,
+   "the check pc-engine-ares, rerun now, gives the result their claims state": 6,
+   "the check postbot-link, rerun now, gives the result their claims state": 398,
+   "the check postbot-mod, rerun now, gives the result their claims state": 94,
+   "the check sega315-5313-mame, rerun now, gives the result their claims state": 7,
+   "the check sm83-singlesteptests, rerun now, gives the result their claims state": 7,
+   "the check snes-ares, rerun now, gives the result their claims state": 20,
+   "the check soundblaster-ymfm, rerun now, gives the result their claims state": 7,
+   "the check tabletennis-link, rerun now, gives the result their claims state": 134,
+   "the check tabletennis-mod, rerun now, gives the result their claims state": 86,
+   "the check tia-sim2600, rerun now, gives the result their claims state": 5,
+   "the check upd765-mame, rerun now, gives the result their claims state": 16,
+   "the check vga-86box, rerun now, gives the result their claims state": 5,
+   "the check wdc65816-singlesteptests, rerun now on share 1 of 16 of their units, gives the result its claims state": 6,
+   "the check wdc65816-singlesteptests, rerun now on share 10 of 16 of their units, gives the result its claims state": 7,
+   "the check wdc65816-singlesteptests, rerun now on share 11 of 16 of their units, gives the result its claims state": 15,
+   "the check wdc65816-singlesteptests, rerun now on share 12 of 16 of their units, gives the result its claims state": 5,
+   "the check wdc65816-singlesteptests, rerun now on share 13 of 16 of their units, gives the result its claims state": 7,
+   "the check wdc65816-singlesteptests, rerun now on share 14 of 16 of their units, gives the result its claims state": 7,
+   "the check wdc65816-singlesteptests, rerun now on share 15 of 16 of their units, gives the result its claims state": 5,
+   "the check wdc65816-singlesteptests, rerun now on share 16 of 16 of their units, gives the result its claims state": 6,
+   "the check wdc65816-singlesteptests, rerun now on share 2 of 16 of their units, gives the result its claims state": 5,
+   "the check wdc65816-singlesteptests, rerun now on share 3 of 16 of their units, gives the result its claims state": 7,
+   "the check wdc65816-singlesteptests, rerun now on share 4 of 16 of their units, gives the result its claims state": 7,
+   "the check wdc65816-singlesteptests, rerun now on share 5 of 16 of their units, gives the result its claims state": 6,
+   "the check wdc65816-singlesteptests, rerun now on share 6 of 16 of their units, gives the result its claims state": 6,
+   "the check wdc65816-singlesteptests, rerun now on share 7 of 16 of their units, gives the result its claims state": 6,
+   "the check wdc65816-singlesteptests, rerun now on share 9 of 16 of their units, gives the result its claims state": 7,
+   "the check x87-host, rerun now, gives the result their claims state": 9,
+   "the check z80-singlesteptests, rerun now on share 1 of 8 of their units, gives the result its claims state": 5,
+   "the check z80-singlesteptests, rerun now on share 2 of 8 of their units, gives the result its claims state": 6,
+   "the check z80-singlesteptests, rerun now on share 3 of 8 of their units, gives the result its claims state": 5,
+   "the check z80-singlesteptests, rerun now on share 4 of 8 of their units, gives the result its claims state": 6,
+   "the check z80-singlesteptests, rerun now on share 5 of 8 of their units, gives the result its claims state": 5,
+   "the check z80-singlesteptests, rerun now on share 6 of 8 of their units, gives the result its claims state": 6,
+   "the check z80-singlesteptests, rerun now on share 7 of 8 of their units, gives the result its claims state": 7,
+   "the check z80-singlesteptests, rerun now on share 8 of 8 of their units, gives the result its claims state": 6,
+   "the check zx48-z80test-ccf, rerun now, gives the result their claims state": 61,
+   "the check zx48-z80test-full, rerun now, gives the result their claims state": 105,
+   "the check zx48-z80test-memptr, rerun now, gives the result their claims state": 62,
+   "the checks adlib-tiers, agi-tiers, arm7tdmi-tiers, ata-tiers, atari2600-tiers, ay38910-tiers, c1541-tiers, c64-tiers, cga-tiers, cgb-tiers, chip8-tiers, colecovision-tiers, dmg-tiers, dos-pc-tiers, dpc-tiers, ega-tiers, game-gear-tiers, gba-tiers, genesis-tiers, gsu-tiers, huc6260-tiers, huc6270-tiers, huc6280-tiers, i386-tiers, i387-tiers, i486-tiers, i8042-tiers, i8088-tiers, i8237-tiers, i8253-tiers, i8255-tiers, i8259-tiers, ibmpc-tiers, m68000-tiers, master-system-tiers, mc146818-tiers, mos6502-tiers, mos6510-tiers, mos6522-tiers, mos6526-tiers, mos6532-tiers, msx-tiers, namco-wsg-tiers, nes-tiers, ns16450-tiers, pacman-board-tiers, pc-engine-tiers, postbot-tiers, sa1-tiers, sb16-tiers, sdsp-tiers, sega315-5124-tiers, sega315-5313-tiers, serialmouse-tiers, sg1000-tiers, sid-tiers, sm83-tiers, sn76489-tiers, snes-tiers, snes-ppu-tiers, soundblaster-tiers, spc700-tiers, tabletennis-tiers, tia-tiers, tms9918-tiers, upd765-tiers, upd7725-tiers, uxn-tiers, vga-tiers, vic-ii-tiers, wdc65816-tiers, x86-tiers, ym2149-tiers, ym2151-tiers, ym2612-tiers, ym3812-tiers, z80-tiers, zmachine-tiers, zx48-tiers, rerun now, give the results their claims state": 66,
+   "the checks i386-singlesteptests, i386-singlesteptests-bus, i386-singlesteptests-clocks, i386-singlesteptests-cycle-clocks, rerun now, give the results their claims state": 493,
+   "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 1 of 8 of their units, give the results their claims state": 16,
+   "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 2 of 8 of their units, give the results their claims state": 15,
+   "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 3 of 8 of their units, give the results their claims state": 13,
+   "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 4 of 8 of their units, give the results their claims state": 11,
+   "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 5 of 8 of their units, give the results their claims state": 13,
+   "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 6 of 8 of their units, give the results their claims state": 13,
+   "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 7 of 8 of their units, give the results their claims state": 14,
+   "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 8 of 8 of their units, give the results their claims state": 10
+  },
+  "others": 0
+ },
+ "game-boy-link.test.ts": {
+  "tests": {},
+  "others": 6
+ },
+ "gba-ares.test.ts": {
+  "tests": {
+   "ares's whole Game Boy Advance gives, for each run of checks/gba-ares.ts, the bytes whose SHA-256 the check records": 63
+  },
+  "others": 0
+ },
+ "host.test.ts": {
+  "tests": {
+   "a recording names its description, and web/replay.ts finds it in machines/ and replays it, on every tier, with the files it names": 7
+  },
+  "others": 4
+ },
+ "huc6280-psg.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "i486-clocks.test.ts": {
+  "tests": {},
+  "others": 3
+ },
+ "i486.test.ts": {
+  "tests": {},
+  "others": 2
+ },
+ "i8237-mame.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "i8253.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "ibmpc.test.ts": {
+  "tests": {
+   "CuteMouse finds no mouse on the PC that has no serial port": 64,
+   "GLaBIOS finds the serial port at 3F8h, and CuteMouse 1.9, which UGM serves, finds the Microsoft serial mouse on it by the 'M' it sends when RTS rises, and installs at COM1 on IRQ 4": 87,
+   "WAIT.COM waits as long as it is told before RUN.BAT goes on: VGA.COM run after a wait of 10 seconds has not shown its result when it shows it without the wait, and shows it 11 seconds later": 89,
+   "a DOS program draws in CGA's mode 4 on the EGA, set through UGM's EGA BIOS, through the system BIOS and directly in both banks of lines, through mode 4's palette": 83,
+   "a DOS program draws in CGA's mode 4 on the VGA, set through UGM's VGA BIOS, through the system BIOS and directly in both banks of lines, through mode 4's palette": 48,
+   "a DOS program draws in mode 10h on the EGA, set through UGM's EGA BIOS: the picture is 640 x 350 dots of 35:48, in 16 of the EGA's 64 colours": 33,
+   "a DOS program draws in mode 10h on the VGA, set through UGM's VGA BIOS: the picture is 640 x 350 dots of 35:48, in 16 of the EGA's 64 colours": 83,
+   "a DOS program draws in the VGA's mode 13h through the setup \"A DOS game in 256 colours\" and reads back what it drew; the picture is 320 x 200 pixels of 5:6, each its DAC entry's colour": 55,
+   "a DOS program finds the AdLib card by its timers, as the AdLib programming guide says, and plays 440 Hz through the YM3812, a sound of the machine beside the speaker's": 101,
+   "a DOS program finds the Sound Blaster as Creative's guide says (the DSP's reset gives AAh, its version is 2.01) and plays 500 Hz by DMA on channel 1, interrupting on IRQ 7 after each block of 4000 bytes; it finds the AdLib's timers there too": 168,
+   "a DOS program in a folder runs on the IBM PC XT through the setup \"A DOS game\": it reads its data file from a directory, draws, and sounds 440 Hz": 47,
+   "a DOS program on the hard disk writes a file to drive C, and the machine started again with that disk reads it back": 102,
+   "a DOS program reads the mouse through CuteMouse's INT 33h as the host moves and clicks it: the reset finds the driver and two buttons, the position starts at the middle of the 640 x 200 screen, follows the motion (8 counts for 8 pixels across, 16 for 8 down, the driver's ratios), and the buttons are the host's": 59,
+   "a DOS program writes a file to its disk, and the machine started again with that disk reads it back": 53,
+   "the IBM PC XT boots FreeDOS 1.4 from its 720 KB boot disk in drive A, to the floppy edition's first menu": 23,
+   "the IBM PC XT runs GLaBIOS's power-on self-test to its end, which finds 640 KB, the CGA and the 8088, and no error": 18,
+   "the IBM PC XT with a VGA and UGM's VGA BIOS runs GLaBIOS's self-test, which finds the VGA, in 80-column text that the VGA shows 640 x 200 in a 4:3 picture": 15,
+   "the IBM PC XT with an EGA and UGM's EGA BIOS runs GLaBIOS's self-test, which finds the EGA": 28,
+   "the XTIDE Universal BIOS finds the ATA disk on the XT's ATA card, by its name, and no second drive": 22,
+   "the measure of what a game makes of the mouse, on MOUSE.COM: it counts MOUSE.COM's calls of INT 33h (one reset, one to show the cursor, reads), sees CuteMouse's cursor move, and sees no effect of a click, which MOUSE.COM only reads": 87,
+   "the same program finds no AdLib card on the PC that has none": 88,
+   "the same program finds no Sound Blaster on the PC with only an AdLib card": 93
+  },
+  "others": 4
+ },
+ "kept.test.ts": {
+  "tests": {
+   "every check's code can be hashed, and reads the world only through its CheckEnv": 11
+  },
+  "others": 0
+ },
+ "legal.test.ts": {
+  "tests": {
+   "the built site holds exactly the files built from the repository, and the served media": 36,
+   "the built site holds no part of a file that checks fetch and the project never holds (NEVER_HELD, test/fetched.ts)": 6
+  },
+  "others": 5
+ },
+ "lens.test.ts": {
+  "tests": {
+   "every lens of every machine keeps the lens laws on generated contents and values": 124
+  },
+  "others": 4
+ },
+ "make.test.ts": {
+  "tests": {
+   "hollow: a scripted game gives its golden state hash, with picture, sound and save memory": 9,
+   "sparkfall: a scripted game gives its golden state hash, with picture, sound and save memory": 13,
+   "sparkfall: snapshots restore exactly, on either tier": 5,
+   "vault: a mod through the sounds lens changes what the game plays, and not what it shows": 16,
+   "vault: a scripted game gives its golden state hash, with picture, sound and save memory": 14,
+   "vault: snapshots restore exactly, on either tier": 10
+  },
+  "others": 46
+ },
+ "mc146818-mame.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "mod.test.ts": {
+  "tests": {
+   "a mod made through a console lens: an NES game's CHR-ROM tile, repainted, applied and drawn, then reverted": 57
+  },
+  "others": 0
+ },
+ "mos6532-mame.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "nes-apu.test.ts": {
+  "tests": {
+   "NES (reference interpreter): the audio output is constant until a program enables pulse 1, then a square wave": 6
+  },
+  "others": 13
+ },
+ "nes-cartridge.test.ts": {
+  "tests": {
+   "AxROM (128 KiB PRG, CHR RAM): 32 KiB PRG bank select, one-screen nametables, CHR RAM": 6,
+   "CNROM (32 KiB CHR): CHR bank select, mirroring from the header": 13,
+   "GxROM (128 KiB PRG, 32 KiB CHR): PRG and CHR bank select, mirroring from the header": 12,
+   "MMC1 (SKROM: 256 KiB PRG, 128 KiB CHR): PRG modes, CHR modes, nametables, PRG RAM enable, serial port": 13,
+   "MMC3 (128 KiB PRG, 128 KiB CHR): PRG modes, CHR banks and A12 inversion, mirroring, PRG RAM protect": 5,
+   "MMC3 IRQ: with the background at $0000 and sprites at $1000, the counter is clocked once per line": 21,
+   "MMC5 (128 KiB PRG, 512 KiB CHR, two 8 KiB PRG RAM chips): PRG modes, PRG RAM banks and protection, CHR modes and register sets, nametables, ExRAM, multiplier": 8,
+   "MMC5 line interrupt: with $5203 = N, line N's dot 4 sets pending each frame; $5204 gives pending and in a frame": 55,
+   "MMC5 picture, 8x16 sprites: in a frame the background takes $5128..$512B and the sprites $5120..$5127": 56,
+   "MMC5 picture, extended attributes: ExRAM byte n gives the tile at nametable offset n its palette and 4 KiB bank": 45,
+   "MMC5 picture, vertical split from tile 8 on: tiles 8.. from ExRAM and $5202": 32,
+   "MMC5 picture, vertical split left of tile 8: tiles 0..7 from ExRAM and $5202": 33,
+   "MMC5 sound: the envelope decays one step every 7424 cycles; a timer period below 8 still sounds (the 2A03 silences it)": 18,
+   "UxROM (128 KiB PRG): bank select, fixed last bank, mirroring from the header": 7
+  },
+  "others": 10
+ },
+ "nes-lockstep.test.ts": {
+  "tests": {
+   "the NES on the closure tier agrees with the reference interpreter on the picture program, with the controller in use": 62,
+   "the NES on the closure tier agrees with the reference interpreter on the register program": 57,
+   "the NES on the compiled tier agrees with the reference interpreter on the picture program, with the controller in use": 55,
+   "the NES on the compiled tier agrees with the reference interpreter on the register program": 38,
+   "the NES on the wasm tier agrees with the reference interpreter on the picture program, with the controller in use": 78,
+   "the NES on the wasm tier agrees with the reference interpreter on the register program": 60
+  },
+  "others": 0
+ },
+ "nes.test.ts": {
+  "tests": {
+   "frames are 89342 ticks, or 89341 when an odd frame renders": 43,
+   "picture program: background tiles, fine and coarse scrolling, palette, sprite 0 and its hit, sprite overflow, NMI each frame, controller 1": 56,
+   "register program: $2007 read buffer and palette reads, increments, OAM byte 2, write toggle, mirroring": 17
+  },
+  "others": 0
+ },
+ "optimize.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "owned.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "part.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "pc-engine-ares.test.ts": {
+  "tests": {
+   "ares's whole PC Engine gives, for each run of checks/pc-engine-ares.ts, the bytes whose SHA-256 the check records": 44
+  },
+  "others": 0
+ },
+ "pc-engine.test.ts": {
+  "tests": {},
+  "others": 2
+ },
+ "provenance.test.ts": {
+  "tests": {},
+  "others": 2
+ },
+ "rewind.test.ts": {
+  "tests": {
+   "rewind and run-ahead on the compiled tier: on each console, seeking gives the state and frame the run had, and run-ahead leaves the run as it was": 16,
+   "rewind and run-ahead on the wasm tier: on each console, seeking gives the state and frame the run had, and run-ahead leaves the run as it was": 14,
+   "rewind on the closure tier: generated descriptions return to the state, tick and log of every tick sought, and run on as before": 6
+  },
+  "others": 8
+ },
+ "roots.test.ts": {
+  "tests": {
+   "every root of machines/c64 runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 8,
+   "every root of machines/dos-pc runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 54,
+   "every root of machines/gba runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 20,
+   "every root of machines/ibmpc runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 11,
+   "every root of machines/uxn runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 5,
+   "every root of machines/zmachine runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 5
+  },
+  "others": 32
+ },
+ "sdsp.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "sega315-5124.test.ts": {
+  "tests": {},
+  "others": 3
+ },
+ "sega315-5313.test.ts": {
+  "tests": {
+   "MAME's 315-5313 gives, for each run of checks/sega315-5313-mame.ts, the bytes whose SHA-256 the check records": 7
+  },
+  "others": 0
+ },
+ "serial.test.ts": {
+  "tests": {},
+  "others": 2
+ },
+ "serialmouse-mame.test.ts": {
+  "tests": {},
+  "others": 3
+ },
+ "sim2600-console.test.ts": {
+  "tests": {
+   "Sim2600's console gives, for the cartridge collisions of checks/atari2600-sim2600-reads.ts, the digests that the check records": 86,
+   "Sim2600's console gives, for the cartridge inputs of checks/atari2600-sim2600-reads.ts, the digests that the check records": 154
+  },
+  "others": 0
+ },
+ "site.test.ts": {
+  "tests": {
+   "UGM's own diagram draws every tier and every host kind, and each machine has a page with its diagram": 10,
+   "a claim says whether it is checked at the commit the site is built from, by which CI runs of which commits, and is verified only when checked": 9,
+   "a claim whose check has a recorded run from a person's own copy says whether that run is current": 8,
+   "each directory's claims are on its claims page, with each claim's result and where its expected results come from, and its tile links there": 72,
+   "every directory of machines/ has an about.json that names it": 6,
+   "every machine's diagram is a pure function of its Design, builds, and names every part of its top": 14,
+   "the build checks a claim only by a kept run of its check whose code and every file read are those of the checkout and whose result gives the claim": 8,
+   "the contribute page runs no script, every link within it has its target, and it tells an owner of an original machine how to make what it does evidence": 5,
+   "the feed has an entry for each article and each change of a claim's result, with absolute URLs": 21,
+   "the home page says what UGM is in plain words first, then the README's own words, and the meaning of every kind of evidence": 24,
+   "the site builds with no articles and no history; each page declares the policy that _headers gives it": 15
+  },
+  "others": 20
+ },
+ "sn76489.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "snes-ares.test.ts": {
+  "tests": {
+   "ares's whole SNES gives, for each run of checks/snes-ares.ts, the bytes whose SHA-256 the check records": 106
+  },
+  "others": 0
+ },
+ "snes-sound.test.ts": {
+  "tests": {},
+  "others": 2
+ },
+ "snes.test.ts": {
+  "tests": {},
+  "others": 4
+ },
+ "soundcards.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "tms9918.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "upd765-mame.test.ts": {
+  "tests": {
+   "MAME's IBM PC floppy disk controller gives, for each run of checks/upd765-mame.ts, the lines whose SHA-256 the check records": 77
+  },
+  "others": 0
+ },
+ "vcs-cartridge.test.ts": {
+  "tests": {
+   "MAME's 2600 cartridges and DPC give, for each run of checks/vcs-cartridge-mame.ts, the bytes whose SHA-256 the checks record": 5
+  },
+  "others": 0
+ },
+ "vga-86box.test.ts": {
+  "tests": {},
+  "others": 3
+ },
+ "vga.test.ts": {
+  "tests": {},
+  "others": 3
+ },
+ "x86-bus.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "x86-generations.test.ts": {
+  "tests": {},
+  "others": 4
+ },
+ "x86-halt.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "x87-host.test.ts": {
+  "tests": {},
+  "others": 3
+ },
+ "x87-trans.test.ts": {
+  "tests": {
+   "GNU bc's values, correctly rounded, give for each unit of checks/x87-trans.ts the lines whose SHA-256 the check records": 23
+  },
+  "others": 0
+ },
+ "ym2151.test.ts": {
+  "tests": {},
+  "others": 1
+ },
+ "ym2612.test.ts": {
+  "tests": {},
+  "others": 3
+ },
+ "ym3812.test.ts": {
+  "tests": {
+   "ymfm's YM3812 gives, for each run of checks/ym3812-ymfm.ts in card time, the bytes whose SHA-256 the check records": 6,
+   "ymfm's YM3812 gives, for each run of checks/ym3812-ymfm.ts, the bytes whose SHA-256 the check records": 5
+  },
+  "others": 0
+ },
+ "zmachine.test.ts": {
+  "tests": {},
+  "others": 3
+ }
 }
