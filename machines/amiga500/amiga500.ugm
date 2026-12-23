@@ -1,0 +1,698 @@
+// The Commodore Amiga 500 (1987): a 68000 (machines/m68000), the custom chips Agnus, Denise and Paula
+// (machines/agnus, machines/denise, machines/paula), two 8520 CIAs (machines/mos6526, mos8520), 512 KiB of chip RAM,
+// the 512 KiB of the trapdoor's expansion, the keyboard and a 3.5-inch disk drive. The person supplies the start-up ROM
+// (Kickstart, or another that starts the machine) and the disk, an ADF: the 880 KiB of its sectors.
+//
+// Clock. One tick is one cycle of the 68000's clock (28 375 160 Hz / 4 on a PAL machine, 28 636 360 Hz / 4 on an NTSC
+// one). Two ticks are one colour clock, a slot of the chip bus; the custom chips tick at the end of each (`slot_end`),
+// and the CIAs every tenth tick (`e_end`, the E clock).
+//
+// The 68000's bus. The chip RAM, the expansion's RAM and the custom registers are on the chip bus: an access takes a
+// slot that Agnus leaves free, and the processor waits for it, its clock held. An access to a CIA ends with the
+// E clock's cycle, the first that ends at least 10 ticks after the access began. The ROM is read without waiting.
+// - 000000-1FFFFF the chip RAM, repeated; reads give the ROM while the overlay is on (CIA A's port A bit 0).
+// - A00000-BFFFFF the CIAs: A, on the low byte, where address bit 12 is 0, and B, on the high byte, where bit 13 is 0;
+//   bits 11..8 select the register.
+// - C00000-C7FFFF the expansion's RAM. C80000-DFFFFF the custom registers, bits 8..1 selecting one.
+// - E00000-E7FFFF the second ROM (the person's, which few ROMs need), and F80000-FFFFFF the ROM, twice if it has 256 KiB.
+// - Other addresses read FFFF.
+//
+// Sources: the Amiga Hardware Reference Manual (Commodore, 1985-1991), with its appendices on the CIAs, the disk's
+// format and the keyboard; the Commodore Amiga A500/A2000 Technical Reference Manual (1987).
+//
+// Not described: the RESET instruction's and the keyboard's reset of the chips; the parallel port; a second drive;
+// disks whose tracks are not AmigaDOS's; the audio output's filters; the light pen; genlocks.
+component amiga500(NTSC: u1 = 0) {
+  in keys: u104;       // 1: held. Bit k: the key whose raw code is k
+  in mouse_x: u8;
+  in mouse_y: u8;
+  in mouse_buttons: u3;
+  in stick1: u6;       // port 1, for a second joystick: up, down, left, right, fire, second button
+  in stick2: u6;       // port 2
+
+  const CLOCK: u23 = NTSC == 1 ? 7159090 : 7093790;
+
+  inst board: amiga_board(NTSC = NTSC);
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = board.screen, width = 716, height = 570, frame = board.frame, shown_width = board.columns,
+    shown_height = board.rows, pixel_shape = [board.across, board.down]);
+  host audio sound(samples = CLOCK, seconds = 128, strobe = board.sample,
+    channels = [board.sound_left, board.sound_right]);
+  host media kickstart(memory = board.rom, length = board.rom_size);
+  host media extended_rom(memory = board.ext_rom, optional = 1);
+  host media disk(memory = board.df0.adf, length = board.df0.inserted, optional = 1);
+  host keyboard typing(input = keys, chars = amiga_keyboard.CHARS);
+  host keyboard shifted(input = keys, chars = amiga_keyboard.SHIFTED, held = [0x60]);
+  host places keyboard(input = keys, usages = amiga_keyboard.PLACES);
+  host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
+  host pad port2(input = stick2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Fire", "Second fire"]);
+  host pad port1(input = stick1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Fire", "Second fire"]);
+
+  comb {
+    board.keys = keys;
+    board.mouse_x = mouse_x;
+    board.mouse_y = mouse_y;
+    board.mouse_buttons = mouse_buttons;
+    board.stick1 = stick1;
+    board.stick2 = stick2;
+  }
+}
+
+component amiga_board(NTSC: u1 = 0) {
+  in keys: u104;
+  in mouse_x: u8;
+  in mouse_y: u8;
+  in mouse_buttons: u3;
+  in stick1: u6;
+  in stick2: u6;
+  out frame: u1;
+  out columns: u10;
+  out rows: u10;
+  out across: u7;
+  out down: u7;
+  out sample: u1;
+  out sound_left: u16;
+  out sound_right: u16;
+
+  inst cpu: m68000 clock cpu_runs;
+  inst agnus: agnus_8371(NTSC = NTSC) clock slot_end;
+  inst denise: denise_8362 clock slot_end;
+  inst paula: paula_8364 clock slot_end;
+  inst cia_a: mos8520 clock e_end;
+  inst cia_b: mos8520 clock e_end;
+  inst df0: amiga_drive clock slot_end;
+  inst keyboard: amiga_keyboard;
+
+  mem chip: u16[262144];
+  mem slow: u16[262144];
+  mem rom: u8[524288];
+  mem ext_rom: u8[524288];
+  reg rom_size: u20;
+
+  // ----- the clocks -----
+  reg half: u1;       // the second tick of the colour clock
+  reg e: u4 = 6;           // the tick of the E clock's cycle, 0..9
+  wire slot_end: u1;
+  wire e_end: u1;
+  wire cpu_runs: u1;
+  // The processor leaves its reset this many ticks after the chips start: a real machine's differ from one start to the
+  // next.
+  reg resetting: u5 = 28;
+
+  // ----- the processor's access -----
+  reg done: u1;       // the access has had its slot
+  reg going: u1;      // the processor has the slot whose first tick was the last
+  reg begun: u3;      // ticks for which the address strobe has been asserted, up to 7
+  reg was_read: u1;   // the access began as a read (TAS's then writes)
+  wire active: u1;    // an access is in progress that has not had its slot
+  wire on_chip: u1;   // it is to the chip bus
+  wire on_cia: u1;
+  wire acknowledge: u1;
+  wire mine: u1;      // the processor has the slot
+  wire ends: u1;      // the access takes effect in this tick
+
+  // ----- the slot -----
+  wire own: u1;       // it is one of Agnus's channels'
+  wire to_chip: u16;  // the word that a channel writes
+  wire rga: u8;
+  wire access: u1;
+  wire writes: u1;
+  wire bus: u16;      // the word that goes into a register
+  wire custom_out: u16;
+  reg last_word: u16; // the last word on the chip bus, which a read of a register that is only written gives
+
+  // ----- the CIAs' pulses, held until their tick -----
+  reg vsync: u1;
+  reg hsync: u1;
+  reg index: u1;
+
+  // ----- the picture -----
+  const COLUMNS: u10 = 716;
+  const FIRST_SLOT: u9 = 0x33;                    // the slot of its first pixels; its last are the next line's first
+  const TOP: u9 = NTSC == 1 ? 20 : 26;            // its first line
+  const ROWS: u10 = NTSC == 1 ? 242 : 285;
+  mem screen: u24[408120];                        // 716 x 570; interlaced fields give alternate rows
+  reg place: u19;
+  reg slots_left: u8;                             // of the line
+  reg drawn: u1;
+  reg weave: u1;                                  // the picture has interlaced fields
+
+  // ----- the sound -----
+  reg sound_phase: u6;
+  reg sum_left: u22;
+  reg sum_right: u22;
+  reg out_left: u16 = 32768;
+  reg out_right: u16 = 32768;
+
+  // A port's joystick or mouse as JOYxDAT gives them.
+  fn stick(s: u6) -> u16 {
+    return cat(6'd0, s[2], s[2] ^ s[0], 6'd0, s[3], s[3] ^ s[1]);
+  }
+
+  fn spread(c: u12) -> u24 { return cat(c[11:8], c[11:8], c[7:4], c[7:4], c[3:0], c[3:0]); }
+
+  comb {
+    slot_end = half;
+    e_end = e == 9;
+
+    // ----- the processor's access -----
+    let a: u24 = cat(cpu.addr, 1'b0);
+    acknowledge = cpu.as == 1 && cpu.fc == 7;
+    active = cpu.as == 1 && acknowledge == 0 && !(done == 1 && was_read == cpu.rw);
+    let in_low: u1 = a[23:21] == 0;
+    let in_slow: u1 = a[23:19] == 0b11000;
+    let in_custom: u1 = a[23:19] == 0b11001 || a[23:20] == 0xD;
+    let in_ext: u1 = a[23:19] == 0b11100;
+    let in_rom: u1 = a[23:19] == 0b11111;
+    let overlay: u1 = cia_a.pa_out[0];
+    on_cia = a[23:21] == 0b101;
+    on_chip = in_low == 1 && (overlay == 0 || cpu.rw == 0) || in_slow == 1 || in_custom == 1;
+    agnus.cpu_wants = active == 1 && on_chip == 1;
+    mine = active == 1 && on_chip == 1 && agnus.owner == agnus_8371.NONE && (half == 0 || going == 1);
+    // The access ends in its second tick: on the chip bus the slot's, for a CIA the E clock's last.
+    ends = active == 1 && (on_chip == 1 ? mine == 1 && half == 1 : on_cia == 1 ? begun == 7 && e == 9 : begun != 0);
+    let waits: u1 = active == 1 && (on_chip == 1 ? mine == 0 : on_cia == 1 ? begun != 0 && !(begun == 7 && e == 9) : 1'b0);
+    cpu_runs = !waits && resetting == 0;
+
+    // ----- the slot -----
+    own = agnus.owner != agnus_8371.NONE;
+    let cpu_custom: u1 = mine == 1 && in_custom == 1;
+    rga = own == 1 ? agnus.slot_rga : cpu_custom == 1 ? cpu.addr[7:0] : 8'hFF;
+    access = own == 1 || cpu_custom == 1;
+    writes = own == 1 ? agnus.ram_wr == 0 : cpu.rw == 0;
+    bus = own == 1 ? chip[agnus.address] : cpu.data;
+    custom_out = agnus.mine == 1 ? agnus.dout : denise.mine == 1 ? denise.dout : paula.mine == 1 ? paula.dout : last_word;
+
+    to_chip = agnus.owner == agnus_8371.BLITTER ? agnus.blit_out : paula.dout;
+
+    agnus.rga = rga;
+    agnus.access = access;
+    agnus.wr = writes;
+    agnus.bus = bus;
+    agnus.audio_wants = paula.audio_wants;
+    agnus.audio_restart = paula.audio_restart;
+    agnus.disk_wants = paula.disk_wants;
+    agnus.disk_writes = paula.disk_writes;
+
+    denise.rga = rga;
+    denise.access = access;
+    denise.wr = writes;
+    denise.bus = bus;
+    denise.count0 = stick1[3:0] != 0 ? stick(stick1) : cat(mouse_y, mouse_x);
+    denise.count1 = stick(stick2);
+
+    paula.rga = rga;
+    paula.access = access;
+    paula.wr = writes;
+    paula.bus = bus;
+    paula.audio_on = agnus.audio_on;
+    paula.disk_on = agnus.disk_on;
+    paula.audio_slot = agnus.owner == agnus_8371.AUDIO ? 4'd1 << zext(rga[4:3] - 2, 3) : 4'd0;
+    paula.disk_slot = agnus.owner == agnus_8371.DISK;
+    paula.line = agnus.line;
+    paula.int_blit = agnus.int_blit;
+    paula.int_blank = agnus.int_blank;
+    paula.int2 = cia_a.irq;
+    paula.int6 = cia_b.irq;
+    paula.rxd = 1;
+    paula.disk_clock = df0.bit_clock;
+    paula.disk_bit = df0.bit_out;
+    paula.pot_low = cat(stick2[5], 1'b0, mouse_buttons[1] | stick1[5], mouse_buttons[2]);
+
+    // ----- the processor's inputs -----
+    let at_rom: u19 = rom_size <= 262144 ? cat(1'b0, a[17:0]) : a[18:0];
+    let cia_word: u16 = cat(a[13] == 0 ? cia_b.dout : 8'hFF, a[12] == 0 ? cia_a.dout : 8'hFF);
+    cpu.din = on_cia == 1 ? cia_word
+      : in_rom == 1 || (in_low == 1 && overlay == 1) ? cat(rom[at_rom], rom[at_rom | 1])
+      : in_low == 1 ? chip[a[18:1]]
+      : in_slow == 1 ? slow[a[18:1]]
+      : in_custom == 1 ? custom_out
+      : in_ext == 1 ? cat(ext_rom[a[18:0]], ext_rom[a[18:0] | 1]) : 0xFFFF;
+    cpu.ipl = paula.ipl;
+    cpu.vpa = 1;
+    cpu.br = 0;
+
+    // ----- the CIAs -----
+    let cia_byte: u8 = a[12] == 0 ? cpu.data[7:0] : cpu.data[15:8];
+    cia_a.access = ends == 1 && on_cia == 1 && a[12] == 0;
+    cia_a.rs = a[11:8];
+    cia_a.rw = cpu.rw;
+    cia_a.din = cpu.data[7:0];
+    cia_a.pa_in = cia_a.pa_out & cat(!stick2[4], !(mouse_buttons[0] | stick1[4]), df0.ready_n, df0.track0_n, df0.protect_n, df0.change_n, 2'b11);
+    cia_a.pb_in = cia_a.pb_out;
+    cia_a.flag = 1;
+    cia_a.cnt = keyboard.clk;
+    cia_a.sp = keyboard.dat;
+    cia_a.tod = vsync;
+    cia_a.res = 0;
+    keyboard.keys = keys;
+    keyboard.held_low = cia_a.sp_out == 0;
+
+    cia_b.access = ends == 1 && on_cia == 1 && a[13] == 0;
+    cia_b.rs = a[11:8];
+    cia_b.rw = cpu.rw;
+    cia_b.din = cpu.data[15:8];
+    cia_b.pa_in = cia_b.pa_out;
+    cia_b.pb_in = cia_b.pb_out;
+    cia_b.flag = !index;
+    cia_b.cnt = 1;
+    cia_b.sp = 1;
+    cia_b.tod = hsync;
+    cia_b.res = 0;
+
+    // ----- the drive -----
+    df0.motor_n = cia_b.pb_out[7];
+    df0.select_n = cia_b.pb_out[3];
+    df0.side = !cia_b.pb_out[2];
+    df0.outward = cia_b.pb_out[1];
+    df0.step_n = cia_b.pb_out[0];
+    df0.writing = paula.writing;
+    df0.bit_in = paula.write_bit;
+
+    // ----- the host's -----
+    frame = drawn;
+    columns = COLUMNS;
+    rows = weave == 1 ? ROWS * 2 : ROWS;
+    // A pixel of high resolution lasts 14.75 / 14.18758 (NTSC: 12.2727 / 14.31818) of a square one of an interlaced
+    // picture's.
+    across = NTSC == 1 ? 6 : 26;
+    down = NTSC == 1 ? (weave == 1 ? 7'd7 : 7'd14) : (weave == 1 ? 7'd25 : 7'd50);
+    sample = half == 1 && sound_phase == 63;
+    sound_left = out_left;
+    sound_right = out_right;
+  }
+
+  tick {
+    half = !half;
+    if resetting != 0 { resetting = resetting - 1; }
+    e = e == 9 ? 4'd0 : e + 1;
+
+    // ----- the processor's access -----
+    going = mine == 1 && half == 1;
+    begun = cpu.as == 0 ? 3'd0 : begun == 7 ? 3'd7 : begun + 1;
+    if cpu.as == 0 {
+      done = 0;
+    } else if ends == 1 {
+      done = 1;
+      was_read = cpu.rw;
+    }
+    if ends == 1 && cpu.rw == 0 {
+      let at: u18 = cpu.addr[17:0];
+      if cpu.addr[22:20] == 0 {
+        if cpu.uds == 1 { chip[at][15:8] = cpu.data[15:8]; }
+        if cpu.lds == 1 { chip[at][7:0] = cpu.data[7:0]; }
+      } else if cpu.addr[22:18] == 0b11000 {
+        if cpu.uds == 1 { slow[at][15:8] = cpu.data[15:8]; }
+        if cpu.lds == 1 { slow[at][7:0] = cpu.data[7:0]; }
+      }
+    }
+
+    // ----- the CIAs' pulses -----
+    if e_end == 1 {
+      vsync = 0;
+      hsync = 0;
+      index = 0;
+    }
+
+    // ----- the slot's end -----
+    drawn = 0;
+    if slot_end == 1 {
+      if own == 1 && agnus.owner != agnus_8371.REFRESH || mine == 1 {
+        last_word = agnus.ram_wr == 1 ? to_chip : own == 1 ? bus : cpu.rw == 1 ? cpu.din : cpu.data;
+      }
+      if agnus.ram_wr == 1 {
+        chip[agnus.address] = to_chip;
+      }
+      if agnus.line == 1 { hsync = 1; }
+      if agnus.field == 1 { vsync = 1; }
+      if df0.index == 1 { index = 1; }
+
+      let h: u9 = agnus.hpos;
+      let v: u9 = agnus.vpos;
+      if v == 0 && h == 0 {
+        weave = agnus.laced;
+        place = agnus.laced == 1 && agnus.long_field == 0 ? 19'd716 : 19'd0;
+      }
+      if h == FIRST_SLOT && v >= TOP && zext(v, 10) < zext(TOP, 10) + ROWS {
+        slots_left = 179;
+      }
+      if slots_left != 0 {
+        for k: u3 in 0..4 {
+          screen[place + zext(k, 19)] = spread((denise.picture >> (6'd36 - zext(k, 6) * 12))[11:0]);
+        }
+        place = place + 4;
+        slots_left = slots_left - 1;
+        if slots_left == 0 {
+          if weave == 1 { place = place + 716; }
+          drawn = zext(v, 10) == zext(TOP, 10) + ROWS;
+        }
+      }
+
+      sum_left = sum_left + zext(paula.left, 22);
+      sum_right = sum_right + zext(paula.right, 22);
+      sound_phase = sound_phase + 1;
+      if sound_phase == 0 {
+        out_left = sum_left[21:6];
+        out_right = sum_right[21:6];
+        sum_left = 0;
+        sum_right = 0;
+      }
+    }
+  }
+}
+
+// A 3.5-inch disk drive with a disk of AmigaDOS's format: 80 cylinders of two tracks, each of 11 sectors of 512
+// bytes. One tick is one colour clock. The disk turns once in 709 408 of them (about 300 turns a minute), in which
+// 101 344 bits of a track pass the head, one every 7.
+//
+// The host gives the sectors, which the drive turns into the bits of the track as they pass, and the bits that
+// Paula writes back into sectors. A track is 11 sectors of 544 words, each two sync words 4489 with two words 0
+// before them, the sector's numbers, 16 bytes of label (0), and two checksums and the data, every value as its odd
+// bits and then its even bits with a clock bit between each two; then a gap of zeros.
+component amiga_drive {
+  in motor_n: u1;
+  in select_n: u1;
+  in side: u1;        // 1: the upper head
+  in outward: u1;     // the direction of a step: 1 towards cylinder 0
+  in step_n: u1;
+  in writing: u1;
+  in bit_in: u1;
+  out ready_n: u1;
+  out track0_n: u1;
+  out protect_n: u1;
+  out change_n: u1;
+  out index: u1;      // the disk's index passes in this tick
+  out bit_clock: u1;
+  out bit_out: u1;
+
+  mem adf: u8[901120];
+  reg inserted: u20;  // the host sets this to the ADF's length when it inserts a disk; the drive then takes it
+  reg disk: u1;       // a disk is in the drive
+  reg changed: u1 = 1; // no step has been made since the disk came
+  reg motor: u1;
+  reg cylinder: u7;
+  reg last_select: u1 = 1;
+  reg last_step: u1 = 1;
+  reg speed: u21;     // ticks since the motor started, until it is at its speed
+
+  const WORDS: u13 = 6334;    // of a track
+  const SECTOR: u10 = 544;
+  const SPIN_UP: u21 = 1400000;
+
+  reg bit_wait: u3;
+  reg bit: u4;        // the bit of the word
+  reg word: u16;      // the word that passes
+  reg next_place: u13; // the word after it: its place in the track, its sector (11: the gap) and place in the sector
+  reg next_sector: u4;
+  reg next_word: u10;
+  reg sum: u16;       // of the sector's data, high word and low
+  reg sum_low: u16;
+  reg summed: u9;     // the words that are in it
+
+  // What is written: the words after a sync word.
+  reg w_shift: u16;
+  reg w_bits: u4;
+  reg w_word: u10;
+  reg w_run: u1;
+  reg w_odd: u16;
+  reg w_sector: u8;
+
+  comb {
+    let here: u1 = select_n == 0;
+    ready_n = !(here == 1 && motor == 1 && disk == 1 && speed == SPIN_UP);
+    track0_n = !(here == 1 && cylinder == 0);
+    protect_n = 1;
+    change_n = !(here == 1 && changed == 1);
+    bit_clock = here == 1 && motor == 1 && disk == 1 && bit_wait == 6;
+    bit_out = word[15];
+    index = here == 1 && motor == 1 && disk == 1 && bit_wait == 6 && bit == 15 && next_place == 0;
+  }
+
+  fn sector_at(s: u4) -> u20 {
+    return zext(cylinder, 20) * 11264 + zext(side, 20) * 5632 + zext(s, 20) * 512;
+  }
+
+  // Word n of a sector's data.
+  fn data(s: u4, n: u8) -> u16 {
+    let at: u20 = sector_at(s) + zext(n, 20) * 2;
+    return cat(adf[at], adf[at | 1]);
+  }
+
+  // The bits of word n of a sector, before the clock bits go between them (in bits 14, 12, .. 0), or a sync word.
+  fn content(s: u4, n: u10) -> u16 {
+    let info_high: u16 = cat(8'hFF, cylinder, side);
+    let info_low: u16 = cat(4'd0, s, 4'd0, 4'd11 - s);
+    let header_high: u16 = info_high ^ (info_high >> 1);
+    let header_low: u16 = info_low ^ (info_low >> 1);
+    if n >= 32 {
+      let d: u16 = data(s, (n - 32)[7:0]);
+      return n < 288 ? d >> 1 : d;
+    }
+    match n {
+      4 => { return info_high >> 1; }
+      5 => { return info_low >> 1; }
+      6 => { return info_high; }
+      7 => { return info_low; }
+      26 => { return header_high; }
+      27 => { return header_low; }
+      30 => { return sum; }
+      31 => { return sum_low; }
+      _ => { return 0; }
+    }
+  }
+
+  // The clock bits: 1 between two bits that are 0. `before` is the last bit of the word before.
+  fn clocked(bits: u16, before: u1) -> u16 {
+    let d: u16 = bits & 0x5555;
+    return d | (~((d << 1) | (d >> 1) | cat(before, 15'd0)) & 0xAAAA);
+  }
+
+  proc write_bit() {
+    w_shift = cat(w_shift[14:0], bit_in);
+    w_bits = w_bits + 1;
+    if w_shift == 0x4489 {
+      w_bits = 0;
+      w_word = 0;
+      w_run = 1;
+    } else if w_bits == 0 && w_run == 1 {
+      let d: u16 = w_shift & 0x5555;
+      if w_word == 1 { w_sector = (d << 1)[15:8]; }
+      if w_word == 3 { w_sector = w_sector | d[15:8]; }
+      if w_word >= 28 && w_sector < 11 {
+        let second: u1 = w_word >= 284;
+        let at: u20 = sector_at(w_sector[3:0]) + zext((w_word - 28)[7:0], 20) * 2;
+        let value: u16 = second == 1 ? cat(adf[at], adf[at | 1]) | d : d << 1;
+        adf[at] = value[15:8];
+        adf[at | 1] = value[7:0];
+      }
+      if w_word == 539 { w_run = 0; }
+      w_word = w_word + 1;
+    }
+  }
+
+  tick {
+    if inserted != 0 {
+      inserted = 0;
+      disk = 1;
+      changed = 1;
+    }
+    if select_n == 0 {
+      if last_select == 1 {
+        motor = !motor_n;
+        if motor_n == 1 { speed = 0; }
+      }
+      if step_n == 0 && last_step == 1 {
+        if outward == 0 {
+          if cylinder < 79 { cylinder = cylinder + 1; }
+        } else if cylinder != 0 {
+          cylinder = cylinder - 1;
+        }
+        if disk == 1 { changed = 0; }
+      }
+    }
+    last_select = select_n;
+    last_step = step_n;
+    if motor == 1 {
+      if speed != SPIN_UP { speed = speed + 1; }
+      // The checksum of the next sector's data is made while the words before it pass.
+      if summed != 256 {
+        let d: u16 = data(next_sector, summed[7:0]);
+        let halves: u16 = (d ^ (d >> 1)) & 0x5555;
+        if summed[0] == 0 { sum = sum ^ halves; } else { sum_low = sum_low ^ halves; }
+        summed = summed + 1;
+      }
+      if bit_wait != 6 {
+        bit_wait = bit_wait + 1;
+      } else {
+        bit_wait = 0;
+        if writing == 1 && select_n == 0 { write_bit(); }
+        bit = bit + 1;
+        if bit != 0 {
+          word = word << 1;
+        } else {
+          word = next_sector < 11 && (next_word == 2 || next_word == 3) ? 16'h4489
+            : clocked(next_sector < 11 ? content(next_sector, next_word) : 16'd0, word[15]);
+          if next_place == WORDS - 1 {
+            next_place = 0;
+            next_sector = 0;
+            next_word = 0;
+          } else {
+            next_place = next_place + 1;
+            next_word = next_word + 1;
+            if next_word == SECTOR && next_sector < 11 {
+              next_word = 0;
+              next_sector = next_sector + 1;
+            }
+          }
+          if next_word == 0 {
+            sum = 0;
+            sum_low = 0;
+            summed = next_sector < 11 ? 9'd0 : 9'd256;
+          }
+        }
+      }
+    }
+  }
+}
+
+// The keyboard: it sends the code of each key that goes down or up (bit 7 is 1) on its data line, the lowest 7 bits
+// first in the order 6..0 and then bit 7, each low for 1, and clocks each with its clock line. The computer answers by
+// holding the data line low; without an answer in 143 ms the keyboard sends 1 bits until it gets one, and then FD
+// after its start or F9 and the code again. One tick is one cycle of the processor's clock.
+component amiga_keyboard {
+  in keys: u104;
+  in held_low: u1;    // the computer holds the data line low
+  out clk: u1;
+  out dat: u1;
+
+  // The key at each raw code: its place on a keyboard as USB's usage tables number it (0: no key).
+  const PLACES: u8[104] = [
+    0x35, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x31, 0x00, 0x62,
+    0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x00, 0x59, 0x5A, 0x5B,
+    0x04, 0x16, 0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x32, 0x00, 0x5C, 0x5D, 0x5E,
+    0x64, 0x1D, 0x1B, 0x06, 0x19, 0x05, 0x11, 0x10, 0x36, 0x37, 0x38, 0x00, 0x63, 0x5F, 0x60, 0x61,
+    0x2C, 0x2A, 0x2B, 0x58, 0x28, 0x29, 0x4C, 0x00, 0x00, 0x00, 0x56, 0x00, 0x52, 0x51, 0x4F, 0x50,
+    0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x53, 0x47, 0x54, 0x55, 0x57, 0x49,
+    0xE1, 0xE5, 0x39, 0xE0, 0xE2, 0xE6, 0xE3, 0xE7,
+  ];
+  // The characters that the keys type, alone and with a shift key (0: none).
+  const CHARS: u8[104] = [
+    "`1234567890-=\", 0, 0,
+    "qwertyuiop[]", 0, 0, 0, 0,
+    "asdfghjkl;'", 0, 0, 0, 0, 0,
+    0, "zxcvbnm,./", 0, 0, 0, 0, 0,
+    " ", 8, 9, 0, 13, 27, 127, 0; 33,
+  ];
+  const SHIFTED: u8[104] = [
+    "~!@#$%^&*()_+|", 0, 0,
+    "QWERTYUIOP{}", 0, 0, 0, 0,
+    "ASDFGHJKL:", 34, 0, 0, 0, 0, 0,
+    0, "ZXCVBNM<>?", 0, 0, 0, 0, 0,
+    0; 40,
+  ];
+
+  const K_START: u3 = 0;  // sends 1 bits until the computer answers
+  const K_SCAN: u3 = 1;
+  const K_SEND: u3 = 2;
+  const K_ANSWER: u3 = 3; // waits for the answer to a code
+  const K_END: u3 = 4;    // waits for the end of the answer
+  const BIT: u21 = 142;            // a third of a bit's 60 microseconds
+  const TIMEOUT: u21 = 1014412;    // 143 ms
+
+  reg state: u3 = K_START;
+  reg wait: u21;
+  reg code: u8 = 0xFD;
+  reg shift: u8 = 0xFF;   // the bits left to send
+  reg left: u4 = 1;
+  reg third: u2;
+  reg down: u104;         // the keys as the computer knows them
+  reg caps: u1;           // the caps lock key's own state
+  reg scan: u7;
+  reg lost: u1;           // no answer came to `code`
+
+  comb {
+    clk = !(left != 0 && third == 1 && (state == K_SEND || state == K_START));
+    dat = !(left != 0 && shift[7] == 1 && (state == K_SEND || state == K_START));
+  }
+
+  proc send(c: u8) {
+    code = c;
+    shift = cat(c[6:0], c[7]);
+    left = 8;
+    third = 0;
+    wait = 0;
+    state = K_SEND;
+  }
+
+  // Sends the bits of `shift`: the data line's level, then the clock's fall and rise.
+  proc send_tick() {
+    if wait != BIT - 1 {
+      wait = wait + 1;
+      return;
+    }
+    wait = 0;
+    if third != 2 {
+      third = third + 1;
+      return;
+    }
+    third = 0;
+    shift = shift << 1;
+    left = left - 1;
+  }
+
+  tick {
+    match state {
+      K_SCAN => {
+        let held: u1 = (keys >> scan)[0];
+        let known: u1 = (down >> scan)[0];
+        if scan == 0x62 {
+          if held != known {
+            down = down ^ (104'd1 << scan);
+            if held == 1 {
+              caps = !caps;
+              send(cat(!caps, scan));
+            }
+          }
+        } else if held != known {
+          down = down ^ (104'd1 << scan);
+          send(cat(!held, scan));
+        }
+        scan = scan == 103 ? 7'd0 : scan + 1;
+      }
+      K_START | K_SEND => {
+        if left != 0 {
+          send_tick();
+        } else {
+          state = K_ANSWER;
+          wait = 0;
+        }
+      }
+      K_ANSWER => {
+        if held_low == 1 {
+          state = K_END;
+        } else if wait == TIMEOUT {
+          lost = 1;
+          shift = 0xFF;
+          left = 1;
+          wait = 0;
+          state = K_START;
+        } else {
+          wait = wait + 1;
+        }
+      }
+      _ => {
+        if held_low == 0 {
+          if code == 0xFD && lost == 0 {
+            send(0xFE);
+          } else if lost == 1 {
+            lost = 0;
+            send(code == 0xFD ? 8'hFD : 8'hF9);
+          } else {
+            state = K_SCAN;
+          }
+        }
+      }
+    }
+  }
+}
