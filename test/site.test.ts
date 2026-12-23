@@ -18,7 +18,7 @@ import { TIERS } from '../web/protocol.ts';
 import { parseAbout, shelfOf } from '../web/listing.ts';
 import { claimKey, readHistory, type History } from '../web/site/history.ts';
 import { blocks, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
-import { claimsPage, declaredPolicy, EVIDENCE_WORDS, feed, headersFile, homePage, machinePath, principles, progressPage, readReadme, scriptedPolicy, sitePages, staticPolicy, ugmGraph, type SiteInput } from '../web/site/pages.ts';
+import { claimsPage, declaredPolicy, EVIDENCE_WORDS, feed, FEED_ENTRIES, headersFile, homePage, machinePath, principles, progressPage, readReadme, scriptedPolicy, sitePages, staticPolicy, ugmGraph, type SiteInput } from '../web/site/pages.ts';
 import { EVIDENCE_KINDS, ORIGIN_KINDS } from '../src/evidence.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
 import type { Claims } from '../src/evidence.ts';
@@ -265,6 +265,11 @@ test('the feed has an entry for each article and each change of a claim\'s resul
   // A point at a shallow checkout's boundary is the result the claim already had, not a change.
   const shallow: History = { ...HISTORY, shallow: true, claims: new Map([[claimKey('cpu', 'opcodes'), [point('2'.repeat(40), '2026-11-28T09:30:00+00:00', 4, true)]]]) };
   assert.equal([...feed(fixtureInput(shallow)).matchAll(/<entry>/g)].length, 1);
+  // A longer history leaves the feed at its latest entries.
+  const points = Array.from({ length: FEED_ENTRIES + 20 }, (_, i) => point(String(i).padStart(40, '0'), new Date(Date.UTC(2026, 10, 28, 0, i)).toISOString(), i % 5));
+  const long = feed(fixtureInput({ ...HISTORY, claims: new Map([[claimKey('cpu', 'opcodes'), points]]) }));
+  const ids = [...long.matchAll(/<id>tag:[^<]*\/(\d{40})<\/id>/g)].map((m) => Number(m[1]));
+  assert.deepEqual(ids, Array.from({ length: FEED_ENTRIES }, (_, i) => FEED_ENTRIES + 19 - i));
   assert.match(feed(fixtureInput(null, [])), /<updated>1970-01-01T00:00:00Z<\/updated>\n<author>/);
 });
 
