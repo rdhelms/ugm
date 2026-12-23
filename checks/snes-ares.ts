@@ -18,6 +18,7 @@ import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.t
 import { Session } from '../src/host.ts';
 import { wasm } from '../src/wasm.ts';
 import { assembleGsu } from './asmgsu.ts';
+import { assembleUpd7725, back, JMPSO, jump, load, move, type Operation } from './asmupd7725.ts';
 import { assemble65816, cartridgeImage, romOffset, type Layout } from './asm65816.ts';
 import { BRR, DIRECTORY, program as spcProgram, registers as spcRegisters } from './snes-sound-snes-spc.ts';
 
@@ -25,7 +26,7 @@ export const ARES_REVISION = '99a40a48677075c4b6b120ef69c656fe48fbed98';
 export const FILES = [
   'machines/snes/snes.ugm', 'machines/snes/sound.ugm', 'machines/snes-ppu/snes-ppu.ugm', 'machines/wdc65816/wdc65816.ugm',
   'machines/spc700/spc700.ugm', 'machines/sdsp/sdsp.ugm', 'machines/gsu/gsu.ugm',
-  'machines/sa1/sa1.ugm',
+  'machines/sa1/sa1.ugm', 'machines/upd7725/upd7725.ugm',
 ];
 
 // A pseudo-random sequence (a 32-bit xorshift), so that the cartridges' tables need no listing here.
@@ -100,9 +101,9 @@ export type Cartridge = {
   chip?: Chip;
 };
 
-// The cartridge's processor: the header's type byte, its map mode if it is not the layout's, and whether the header
-// leaves out the RAM's size.
-type Chip = { type: number; mode?: number; unsized?: boolean };
+// The cartridge's processor: the header's type byte, its map mode if it is not the layout's, whether the header leaves
+// out the RAM's size, and the processor's own file, which then ends the cartridge's.
+type Chip = { type: number; mode?: number; unsized?: boolean; file?: Uint8Array };
 
 // The registers that every cartridge writes first, in forced blank: INIDISP, then every other PPU register 0 (the
 // scroll and mode 7 registers twice), VMAIN 0x80, and the 5A22's NMITIMEN to MEMSEL 0, WRIO 0xFF.
@@ -190,7 +191,7 @@ export function build(c: Cartridge): Uint8Array {
   for (const b of blocks) b.bytes.forEach((v, i) => a.bytes.set(b.at + i, v));
   const image = cartridgeImage(a, layout);
   header(c, image);
-  return image;
+  return c.chip?.file ? Uint8Array.from([...image, ...c.chip.file]) : image;
 }
 
 // A tile map of n entries: tile numbers below `tilesCount`, palettes below `palettes`, flips and priority.
@@ -1547,6 +1548,137 @@ function sa1Pictures(): Cartridge {
   });
 }
 
+// The uPD7725's program for the runs with it, which is UGM's own (Nintendo's DSP-1 to DSP-4 have others). With `pairs`,
+// it first runs pairs of instructions: for each, it takes ten words from the console (the address of the pair, A, B, K,
+// L, TR, TRB, DP, RP and the RAM's word at DP), runs an OP and an RT made from the sequence, and gives fifteen: A, B, K,
+// L, TR, TRB, DP, RP, SR, and the flags of A and B as each of the 24 conditions on them sees them; then, asked for the
+// address `rest`, its RAM. After that, and without `pairs` at once: the conditions on DP and those that never change,
+// calls nested as deep as the stack, SR as each of its bits is written, DR used by 8 bits and by 16; and for ever a
+// count that DR follows, so that what the console reads there tells how much time has passed for the chip.
+const DSP_PAIRS = 700;
+const DSP_RUNS = 1600;
+const DSP_FLAGS = [
+  ['jnca', 'jnza', 'jnova0', 'jnova1'], ['jnsa0', 'jnsa1', 'jncb', 'jnzb'], ['jnovb0', 'jnovb1', 'jnsb0', 'jnsb1'],
+  ['jca', 'jza', 'jova0', 'jova1'], ['jsa0', 'jsa1', 'jcb', 'jzb'], ['jovb0', 'jovb1', 'jsb0', 'jsb1'],
+];
+const DSP_SR = [0x0001, 0x0002, 0x0080, 0x0100, 0x0200, 0x0800, 0x2000, 0x4000, 0x937c, 0xffff, 0x0400, 0x6b83, 0x0000];
+function dspProgram(pairs: boolean): { bytes: Uint8Array; labels: Map<string, number> } {
+  const next = sequence(801);
+  let n = 0;
+  const label = (): string => `l${n++}`;
+  // The console has used DR.
+  const used = () => { const l = label(); return [l, jump('jrqm', l)]; };
+  const give = (from: string) => [move('dr', from), ...used()];
+  // 1 if the condition holds, else 0.
+  const tell = (condition: string) => {
+    const [yes, end] = [label(), label()];
+    return [jump(condition, yes), load('dr', 0), jump('jmp', end), yes, load('dr', 1), end, ...used()];
+  };
+  // The conditions on the flags, four at a time in DP's high half: a 1 where one does not hold.
+  const flagWord = (four: string[]) => [
+    load('dp', 0),
+    ...four.flatMap((c, k) => { const l = label(); return [jump(c, l), move('non', 'trb', { dph: 1 << k }), l]; }),
+    ...give('dp'),
+  ];
+  const operation = (): [string, string, Operation] => {
+    const r = next();
+    const q = next();
+    const src = ['trb', 'a', 'b', 'tr', 'dp', 'rp', 'ro', 'sgn', 'drnf', 'sr', 'sim', 'sil', 'k', 'l', 'mem', 'mem'][r & 15];
+    const dst = ['non', 'a', 'b', 'tr', 'dp', 'rp', 'sol', 'som', 'k', 'klr', 'klm', 'l', 'trb', 'mem', 'non', 'non'][(r >>> 4) & 15];
+    return [dst, src, { alu: (r >>> 8) & 15, acc: (r >>> 12) & 1, p: (r >>> 13) & 3, dpl: q & 3, dph: (q >>> 2) & 15, rpdcr: (q >>> 6) & 1 }];
+  };
+  const table = Array.from({ length: 1024 }, () => next() & 0xffff);
+  const first = [
+    'more', move('non', 'dr'),
+    ...['sol', 'a', 'b', 'k', 'l', 'tr', 'trb', 'dp', 'rp'].flatMap((to) => [...used(), move(to, 'dr')]), ...used(), move('mem', 'drnf'),
+    jump('call', 'go'),
+    ...['a', 'b', 'k', 'l', 'tr', 'trb', 'dp', 'rp', 'sr'].flatMap(give), ...DSP_FLAGS.flatMap(flagWord),
+    jump('jmp', 'more'),
+    'go', JMPSO,
+    'rest', load('a', 0), load('tr', 0x100),
+    'cell', move('dp', 'a'), ...give('mem'), move('non', 'trb', { alu: 9 }), move('b', 'a'),
+    move('non', 'tr', { alu: 3, acc: 1 }), jump('jnzb', 'cell'),
+  ];
+  const depth = pairs ? 15 : 16; // `rest` was reached by a call
+  return assembleUpd7725([
+    load('sr', 0),
+    ...(pairs ? first : []),
+    load('dp', 0), 'low', ...['jdpl0', 'jdpln0', 'jdplf', 'jdplnf'].flatMap(tell), move('non', 'trb', { dpl: 1 }), jump('jdpln0', 'low'),
+    ...['jnsiak', 'jsiak', 'jnsoak', 'jsoak', 'jnrqm', 'jrqm'].flatMap(tell),
+    load('a', 0), jump('call', 'deep0'), ...give('a'), jump('hcall', 'far'), jump('hjmp', 'on'),
+    ...Array.from({ length: depth }, (_, k) => [
+      `deep${k}`, move('non', 'trb', { alu: 9 }), ...(k + 1 < depth ? [jump('call', `deep${k + 1}`)] : []), back('non', 'trb', { alu: 9 }),
+    ]).flat(),
+    'far', load('dr', 0x1234), ...used(), back('tr', 'a'),
+    'on', ...give('tr'),
+    ...DSP_SR.flatMap((v) => [load('sr', v), ...give('sr')]),
+    // A byte that DR takes by 8 bits changes its low half only.
+    load('dr', 0xa55a), load('sr', 0x0400), ...used(), move('tr', 'drnf'), load('sr', 0), ...give('tr'),
+    load('sr', 0x0400), load('a', 0),
+    'count', move('dr', 'a', { alu: 9 }), jump('jmp', 'count'),
+    ...(pairs ? ['pairs', ...Array.from({ length: DSP_PAIRS }, () => [move(...operation()), back(...operation())]).flat()] : []),
+  ], table);
+}
+
+// The main processor's side: it waits for RQM before each word, and keeps the words that the chip gives for the pairs
+// from 7F:0000, and what follows them from 7E:2000: each word's halves, with the high half of SR before, between and
+// after them; then the bytes of the count, read after waits of 0 to 7 steps, with a write to SR, which does nothing,
+// among them. `dr` and `sr` are the addresses of the chip's registers.
+function dspCode(dr: number, sr: number, pairs: boolean): string {
+  const at = (n: number): string => `$${n.toString(16).padStart(6, '0')}`;
+  const poll = (l: string): string[] => [`${l}:`, `  lda.l ${at(sr)}`, `  bpl ${l}`];
+  const keep = (from: number): string[] => [`  lda.l ${at(from)}`, '  sta $2000,y', '  iny'];
+  const wide = (lines: string[]): string[] => ['  rep #$20', '  .a16', ...lines, '  sep #$20', '  .a8'];
+  // n words from the inputs to the chip, and n words from the chip to 7F.
+  const give = (l: string, n: number): string[] => [
+    `  lda #${n}`, '  sta $14', ...poll(l), ...wide(['  lda [$10],y', `  sta.l ${at(dr)}`, '  iny', '  iny']), '  dec $14', `  bne ${l}`,
+  ];
+  const take = (l: string, n: number): string[] => [
+    `  lda #${n & 0xff}`, '  sta $14', ...poll(l), ...wide([`  lda.l ${at(dr)}`, '  sta.l $7f0000,x', '  inx', '  inx']), '  dec $14', `  bne ${l}`,
+  ];
+  const words = 16 * 4 + 6 + 1 + 1 + 1 + DSP_SR.length;
+  return [
+    ...(pairs ? [
+      '  ldx #$8000', '  stx $10', '  lda #$01', '  sta $12', `  ldx #${DSP_RUNS}`, '  stx $16', '  ldx #$0000', '  ldy #$0000',
+      'pair:', ...give('inputs', 10), ...take('outputs', 15), ...wide(['  dec $16']), '  bne pair',
+      ...give('ends', 10), ...take('cells', 256),
+    ] : []),
+    '  lda #$7e', '  pha', '  plb', '  ldx #$0000', '  ldy #$0000',
+    'word:', ...poll('ready'), ...keep(sr), ...keep(dr), ...keep(sr), '  and #$10', '  beq whole', ...keep(dr), ...keep(sr),
+    'whole:', '  inx', `  cpx #${words}`, '  bne word',
+    ...poll('half'), '  lda #$c3', `  sta.l ${at(dr)}`, ...poll('merged'), ...keep(dr), ...keep(dr),
+    '  ldx #$0000',
+    'count:', '  txa', '  and #$07', '  beq now', 'later:', '  dec a', '  bne later',
+    'now:', ...keep(dr), ...keep(sr), '  lda #$ff', `  sta.l ${at(sr)}`, '  inx', '  cpx #512', '  bne count',
+    '  lda #$00', '  pha', '  plb',
+  ].join('\n');
+}
+
+// Pairs of the uPD7725's instructions, on a LoROM board.
+function dspInstructions(): Cartridge {
+  const { bytes, labels } = dspProgram(true);
+  const next = sequence(802);
+  const at = labels.get('pairs')!;
+  const inputs = Array.from({ length: DSP_RUNS }, (_, k) => [
+    at + 2 * (k < DSP_PAIRS ? k : next() % DSP_PAIRS),
+    ...Array.from({ length: 9 }, () => {
+      const r = next();
+      return [0, 1, 0x7fff, 0x8000, 0xffff][r >>> 28] ?? r & 0xffff;
+    }),
+  ]).flat();
+  return {
+    chip: { type: 0x03, file: bytes }, regs: [[0x2100, 0x80]],
+    data: [{ at: 0x018000, bytes: words([...inputs, labels.get('rest')!, ...new Array(9).fill(0)]) }],
+    code: dspCode(0x308000, 0x30c000, true),
+  };
+}
+
+// The uPD7725 on the other boards: what follows the pairs, after the board's map is read around the chip.
+function dspBoard(layout: Layout, ram: number, dr: number, sr: number, data: Block[], writes: number[], reads: number[]): Cartridge {
+  const c = ramCartridge(layout, ram, data, writes, reads);
+  return { ...c, chip: { type: ram === 0 ? 0x03 : 0x05, file: dspProgram(false).bytes }, code: `${c.code}\n${dspCode(dr, sr, false)}` };
+}
+
 // Raster effects: an H IRQ on every line (HTIME 0x60) whose handler latches the counters, reads OPVCT three times
 // (low byte, high bit, low byte) and writes the last (the line) to the fixed colour, to BG1's horizontal scroll and,
 // from line 100, to the brightness, mid-line. It writes nothing to WRAM but its stack: ares's processor may have run past the
@@ -1916,6 +2048,35 @@ export const RUNS: Run[] = [
     cartridge: sa1Pictures,
   },
   {
+    name: 'the uPD7725 alone: pairs of its instructions, its jumps, its calls and its status, with a program of UGM\'s own, on a LoROM board',
+    frames: 45, lines: 224, buttons: 0,
+    cartridge: dspInstructions,
+  },
+  {
+    name: 'the uPD7725 with LoROM of at most 1 MiB and 8 KiB of RAM: the chip in banks 20-3F and A0-BF',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => dspBoard('lorom', 0x2000, 0x208000, 0x20c000, [bankBytes(0x018000, 0x8000)], [0x700000, 0x711fff, 0x7d8765, 0x018004],
+      [0x700000, 0x7d9fff, 0xf0a765, 0x018004, 0x818123, 0x1f8123, 0xbfffff, 0x408123, 0x6f8123, 0x206000]),
+  },
+  {
+    name: 'the uPD7725 with LoROM of more than 1 MiB and 32 KiB of RAM: the chip in banks 60-6F and E0-EF',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => dspBoard('lorom', 0x8000, 0x600000, 0x604000, [bankBytes(0x218000, 0x8000), bankBytes(0x3f8000, 0x8000)], [0x700000, 0x717ffe, 0x708765],
+      [0x700000, 0xfd7ffe, 0x700765, 0x708765, 0x218123, 0xbf8123, 0xef7fff, 0x408123, 0x6f8123, 0x206000]),
+  },
+  {
+    name: 'the uPD7725 with HiROM without RAM: the chip at 6000-7FFF of banks 00-1F and 80-9F',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => dspBoard('hirom', 0, 0x006000, 0x007000, [bankBytes(0xc10000, 0x10000)], [0x206000],
+      [0x206000, 0x9f7fff, 0x418123, 0xc10123, 0x018123, 0x3f7000, 0x7d0123]),
+  },
+  {
+    name: 'the uPD7725 with HiROM and 8 KiB of RAM: the chip at 6000-7FFF of banks 00-1F, the RAM there in banks 20-3F',
+    frames: 3, lines: 224, buttons: 0,
+    cartridge: () => dspBoard('hirom', 0x2000, 0x806000, 0x807000, [bankBytes(0xc10000, 0x10000)], [0x206000, 0x3f7ffe],
+      [0x216000, 0xbf7ffe, 0x1f7fff, 0x418123, 0xc10123, 0x018123, 0x700000]),
+  },
+  {
     name: 'raster effects: an H IRQ on every line writing the fixed colour, BG1\'s scroll and the brightness mid-line',
     frames: 4, lines: 224, buttons: 0,
     cartridge: raster,
@@ -1961,6 +2122,11 @@ export const ARES_SAW: string[] = [
   '1df1cfec9a0fd78593f7e181a6baf5398de5f29b39ca1e275262d17c8f8e6480',
   '9486e28e7d091a1389d202551f6f2d57831c396a3d2f9c29a904f747cf3f3bcf',
   '25fa40c659a8434cb87962d96dd3f518bbdd2588d3f26b0042dfcbba034e07c6',
+  '1ea54ca13d3d66dc1ca5e78fd2ff228b2e17872bff8ee4f567c5e47f52cc96a6',
+  'f45b7a41fe7e2306f69c390fa7d69b356c7d562d881a4113c9e80752124f32cf',
+  'fe6453879a4e08474c3ae3144fc4cfe8a518a4ec8eb1e980d2691f9ed92e5ca1',
+  'e5028f91f4a7e6a76ca94962bfe09fa1d9d8550fc8b06c41eb757eb9d32c5fc6',
+  '27bdae60c829666d6aca0745f396712a36f47ae6fb3765787991a2aa59dee09b',
   '82f9b753a0d8e20f5e83635a191db49a63c33b2f6833fe7256e73de4ab49c9c2',
   'edf4944ead4f0917f97b5c1e797ce487d0f8170a40680380c983fe7a6ebadd78',
 ];

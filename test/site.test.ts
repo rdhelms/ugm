@@ -18,7 +18,7 @@ import { TIERS } from '../web/protocol.ts';
 import { parseAbout, shelfOf } from '../web/listing.ts';
 import { claimKey, readHistory, type History } from '../web/site/history.ts';
 import { blocks, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
-import { claimsPage, declaredPolicy, EVIDENCE_WORDS, FEED_ENTRIES, feed, headersFile, homePage, machinePath, principles, progressPage, readReadme, scriptedPolicy, sitePages, staticPolicy, ugmGraph, type SiteInput } from '../web/site/pages.ts';
+import { claimsPage, declaredPolicy, EVIDENCE_WORDS, feed, FEED_ENTRIES, headersFile, homePage, machinePath, principles, progressPage, readReadme, scriptedPolicy, sitePages, staticPolicy, ugmGraph, type SiteInput } from '../web/site/pages.ts';
 import { EVIDENCE_KINDS, ORIGIN_KINDS } from '../src/evidence.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
 import type { Claims } from '../src/evidence.ts';
@@ -250,7 +250,7 @@ test('a claim whose check has a recorded run from a person\'s own copy says whet
   assert.match(claims(withRun('c'.repeat(64))), /<strong>its recorded run was made on an earlier description<\/strong>, so it is due to be rerun/);
 });
 
-test('the feed has an entry for each article and each change of a claim\'s result, up to the newest FEED_ENTRIES, with absolute URLs', () => {
+test('the feed has an entry for each article and each change of a claim\'s result, with absolute URLs', () => {
   const xml = feed(fixtureInput(HISTORY));
   const entries = [...xml.matchAll(/<entry>[^]*?<\/entry>/g)].map((m) => m[0]);
   assert.equal(entries.length, 3);
@@ -265,10 +265,11 @@ test('the feed has an entry for each article and each change of a claim\'s resul
   // A point at a shallow checkout's boundary is the result the claim already had, not a change.
   const shallow: History = { ...HISTORY, shallow: true, claims: new Map([[claimKey('cpu', 'opcodes'), [point('2'.repeat(40), '2026-11-28T09:30:00+00:00', 4, true)]]]) };
   assert.equal([...feed(fixtureInput(shallow)).matchAll(/<entry>/g)].length, 1);
-  const long: History = { ...HISTORY, claims: new Map([[claimKey('cpu', 'opcodes'), Array.from({ length: FEED_ENTRIES + 20 }, (_, k) => point(k.toString(16).padStart(40, '0'), new Date(Date.UTC(2026, 10, 28, 0, k)).toISOString(), k % 4))]]) };
-  const newest = [...feed(fixtureInput(long)).matchAll(/<entry>\n<id>([^<]*)<\/id>/g)].map((m) => m[1]);
-  assert.equal(newest.length, FEED_ENTRIES);
-  assert.ok(newest[0].endsWith((FEED_ENTRIES + 19).toString(16).padStart(40, '0')) && newest.at(-1)!.endsWith((20).toString(16).padStart(40, '0')));
+  // A longer history leaves the feed at its latest entries.
+  const points = Array.from({ length: FEED_ENTRIES + 20 }, (_, i) => point(String(i).padStart(40, '0'), new Date(Date.UTC(2026, 10, 28, 0, i)).toISOString(), i % 5));
+  const long = feed(fixtureInput({ ...HISTORY, claims: new Map([[claimKey('cpu', 'opcodes'), points]]) }));
+  const ids = [...long.matchAll(/<id>tag:[^<]*\/(\d{40})<\/id>/g)].map((m) => Number(m[1]));
+  assert.deepEqual(ids, Array.from({ length: FEED_ENTRIES }, (_, i) => FEED_ENTRIES + 19 - i));
   assert.match(feed(fixtureInput(null, [])), /<updated>1970-01-01T00:00:00Z<\/updated>\n<author>/);
 });
 
