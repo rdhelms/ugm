@@ -13,10 +13,11 @@
 import type * as I from './ir.ts';
 import { forChildren, isLeaf, readBeforeWritten } from './analysis.ts';
 
-const UNROLL_STEPS = Number(process.env.UN ?? 16); // the most steps of a loop that is written out
-const UNROLL_SIZE = Number(process.env.US ?? 1200); // the largest that a loop written out may be, in statements and expression nodes
+const UNROLL_STEPS = 16; // the most steps of a loop that is written out
+const UNROLL_SIZE = 1200; // the largest that a loop written out may be, in statements and expression nodes
 const COPIES = 16; // the most copies of one routine
 const COPIES_SIZE = 12000; // the largest that one routine's copies may be together, in statements and expression nodes
+const SMALLER = 0.9; // the largest part of its routine's size that a copy may have
 const KEY_LENGTH = 160; // the longest text of an expression whose value is remembered
 
 const maskOf = (w: number): bigint => (1n << BigInt(w)) - 1n;
@@ -57,7 +58,7 @@ type Facts = Map<string, Fact>;
 
 // The largest value that an expression can have, as far as its form tells.
 const largestOf = new WeakMap<I.Expr, bigint>();
-export function largest(e: I.Expr, tables: readonly I.Table[]): bigint {
+function largest(e: I.Expr, tables: readonly I.Table[]): bigint {
   let v = largestOf.get(e);
   if (v === undefined) {
     v = computeLargest(e, tables);
@@ -502,7 +503,7 @@ class Optimizer {
     args.forEach((a, k) => { if (a.k === 'const') this.learn(facts, { k: 'local', w: r.params[k], slot: k }, a.v); });
     const body = this.body(r, facts);
     const size = bodySize(body);
-    if (size > Number(process.env.TH ?? 0.9) * bodySize(r.body)) return i;
+    if (size > SMALLER * bodySize(r.body)) return i;
     spent.n++;
     spent.size += size;
     const at = list.push({ ...r, body }) - 1;
@@ -632,7 +633,7 @@ class Optimizer {
         steps.push(...r.body);
         ends = r.ends;
       }
-      if (bodySize(steps) <= UNROLL_SIZE) {
+      if (bodySize(steps) <= UNROLL_SIZE && !localReads((f) => expressions(steps, f)).has(s.local)) {
         this.forget(inside, [`l${s.local}`]);
         Optimizer.replace(facts, inside);
         out.push(...steps);
@@ -668,13 +669,17 @@ class Optimizer {
       if (own.has(s.local)) return false;
       const facts: Facts = new Map(start);
       this.assume(facts, c, holds);
-      const dead = new Set<number>();
+      const left = this.block(body, facts).body;
       let nothing = true;
-      statements(withoutUnread(this.block(body, facts).body), (st) => {
-        if (st.k === 'set' && st.place.k === 'local') dead.add(st.place.slot);
-        else if (st.k === 'set' || st.k === 'proc' || st.k === 'return') nothing = false;
+      statements(withoutUnread(left), (st) => {
+        nothing &&= !(st.k === 'proc' || st.k === 'return' || (st.k === 'set' && st.place.k !== 'local'));
       });
       if (!nothing) return false;
+      const dead = new Set<number>(); // the locals that the step writes
+      statements(left, (st) => {
+        if (st.k === 'set' && st.place.k === 'local') dead.add(st.place.slot);
+        if (st.k === 'for') dead.add(st.local);
+      });
       if (dead.size) kept ??= this.keptBy(s);
       return ![...dead].some((l) => kept![l] || own.has(l));
     };

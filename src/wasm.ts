@@ -20,7 +20,7 @@
 import type * as I from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
-import { optimize } from './optimize.ts';
+import { bodySize, expressions, optimize, statements } from './optimize.ts';
 import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
 
 // ----- the binary format -----------------------------------------------------------------------------------------
@@ -424,8 +424,8 @@ class Generator {
       forChildren(e, countCalls);
     };
     const countBody = (body: I.Stmt[]): void => {
-      exprsOf(body, countCalls);
-      walk(body, (st) => { if (st.k === 'proc') procCalls[st.proc]++; });
+      expressions(body, countCalls);
+      statements(body, (st) => { if (st.k === 'proc') procCalls[st.proc]++; });
     };
     [...d.fns, ...d.procs, ...d.ticks].forEach((r) => countBody(r.body));
     d.comb.forEach((c) => countCalls(c.value));
@@ -438,11 +438,11 @@ class Generator {
       let n = grown.get(r);
       if (n !== undefined) return n;
       n = 0;
-      walk(r.body, (st) => {
+      statements(r.body, (st) => {
         n!++;
         if (st.k === 'proc' && procInPlace(st.proc)) n! += expanded(d.procs[st.proc]);
       });
-      exprsOf(r.body, function visit(e: I.Expr): void {
+      expressions(r.body, function visit(e: I.Expr): void {
         n!++;
         if (e.k === 'call' && fnInPlace(e.fn)) n! += expanded(d.fns[e.fn]);
         forChildren(e, visit);
@@ -450,7 +450,7 @@ class Generator {
       grown.set(r, n);
       return n;
     };
-    const inPlace = (calls: number, r: I.Routine): boolean => size(r.body) <= INLINE_SIZE || (calls === 1 && expanded(r) <= ONCE_SIZE);
+    const inPlace = (calls: number, r: I.Routine): boolean => bodySize(r.body) <= INLINE_SIZE || (calls === 1 && expanded(r) <= ONCE_SIZE);
     const fnInPlace = (i: number): boolean => (fnIn[i] ??= !this.tabled[i] && !this.remembers[i] && inPlace(fnCalls[i], d.fns[i]));
     const procInPlace = (i: number): boolean => (procIn[i] ??= inPlace(procCalls[i], d.procs[i]));
     this.inlineFn = d.fns.map((_, i) => fnInPlace(i));
@@ -553,7 +553,7 @@ class Generator {
         if (e.k === 'call' && !noMemory(e.fn)) ok = false;
         forChildren(e, visit);
       };
-      exprsOf(this.d.fns[j].body, visit);
+      expressions(this.d.fns[j].body, visit);
       return ok;
     };
     const r = this.d.fns[i];
@@ -567,7 +567,7 @@ class Generator {
     const r = this.d.fns[i];
     if (!this.a.pure[i] || !r.params.every((w) => w <= 32)) return false;
     let wide = r.locals.some((w) => w > 64);
-    exprsOf(r.body, function visit(e: I.Expr): void {
+    expressions(r.body, function visit(e: I.Expr): void {
       if (e.w > 64) wide = true;
       forChildren(e, visit);
     });
@@ -829,7 +829,7 @@ class Generator {
       if (e.k === 'sig') pending.push(a.target[e.slot]);
       if (e.k === 'call' && !fnsSeen.has(e.fn)) {
         fnsSeen.add(e.fn);
-        exprsOf(d.fns[e.fn].body, scan);
+        expressions(d.fns[e.fn].body, scan);
       }
       forChildren(e, scan);
     };
@@ -1635,42 +1635,9 @@ class Generator {
   }
 }
 
-// Calls f on each expression of a body, at its top.
-function exprsOf(b: I.Stmt[], f: (e: I.Expr) => void): void {
-  for (const st of b) {
-    if (st.k === 'set') { f(st.value); if (st.place.k === 'mem') f(st.place.index); }
-    else if (st.k === 'if') { f(st.cond); exprsOf(st.then, f); exprsOf(st.else, f); }
-    else if (st.k === 'match') { f(st.subject); st.arms.forEach((a) => exprsOf(a.body, f)); }
-    else if (st.k === 'for') { if (st.until) f(st.until); exprsOf(st.body, f); }
-    else if (st.k === 'proc') st.args.forEach(f);
-    else if (st.k === 'return' && st.value) f(st.value);
-  }
-}
-
-// Calls f on each statement of a body, at every depth.
-function walk(b: I.Stmt[], f: (s: I.Stmt) => void): void {
-  for (const st of b) {
-    f(st);
-    if (st.k === 'if') { walk(st.then, f); walk(st.else, f); }
-    else if (st.k === 'match') st.arms.forEach((a) => walk(a.body, f));
-    else if (st.k === 'for') walk(st.body, f);
-  }
-}
-
-// The statements and expression nodes of a body.
-function size(b: I.Stmt[]): number {
-  let n = 0;
-  walk(b, () => n++);
-  exprsOf(b, function visit(e: I.Expr): void {
-    n++;
-    forChildren(e, visit);
-  });
-  return n;
-}
-
 function callees(b: I.Stmt[]): Set<number> {
   const out = new Set<number>();
-  exprsOf(b, function visit(e: I.Expr): void {
+  expressions(b, function visit(e: I.Expr): void {
     if (e.k === 'call') out.add(e.fn);
     forChildren(e, visit);
   });
@@ -1680,7 +1647,7 @@ function callees(b: I.Stmt[]): Set<number> {
 // Whether a statement holds a return, at any depth.
 function mayReturn(s: I.Stmt): boolean {
   let found = false;
-  walk([s], (x) => { found ||= x.k === 'return'; });
+  statements([s], (x) => { found ||= x.k === 'return'; });
   return found;
 }
 
@@ -1727,7 +1694,7 @@ class Changes {
           f = new Set();
           fnSources.set(e.fn, f);
           const inner = new Set<I.Expr>();
-          exprsOf(d.fns[e.fn].body, (x) => from(x, f!, inner));
+          expressions(d.fns[e.fn].body, (x) => from(x, f!, inner));
         }
         f.forEach((x) => out.add(x));
       }
@@ -1796,7 +1763,7 @@ function settleOrder(a: Analysis, guard: (Literal[] | null)[], masks: (bigint | 
         f = new Set();
         fnSeen.set(e.fn, f);
         const inner = new Set<I.Expr>();
-        exprsOf(d.fns[e.fn].body, (x) => reads(x, f!, inner));
+        expressions(d.fns[e.fn].body, (x) => reads(x, f!, inner));
       }
       f.forEach((x) => out.add(x));
     }
