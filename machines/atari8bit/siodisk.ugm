@@ -1,0 +1,267 @@
+// A disk drive of the Atari 8-bit computers, device $31 on the serial bus, with the disk whose image (.atr) the person
+// supplies. It is no particular drive: it answers the commands of the serial bus's protocol as Atari's 810 does, those of
+// disks of more than 720 sectors and of 256-byte sectors as Atari's 1050 and the XF551 do, and the command "?" of the
+// drives that also listen at a faster rate, to which it answers with that rate's divisor, 0: 14 cycles a bit.
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// chapters 9 (the serial bus: the frames, their checksums and the answers' order) and 10 (the commands).
+//
+// An image starts with 16 bytes, which give the size of a sector; the first three sectors have 128 bytes on every disk.
+// The disk is written in the image. The drive has none of a real one's delays for its motor, its head and the disk's turn,
+// so copy protection that measures them does not find them.
+component siodisk {
+  in command: u1;     // the level of the bus's command line
+  in from: u1;        // the level of the computer's data output
+  out to: u1;         // the level of the computer's data input, as this device drives it (1 when idle)
+
+  const LARGEST: u20 = 737296; // 16 + 720 KiB
+
+  mem image: u8[737296];
+  reg size: u20;      // the image's bytes, 0 without a disk
+
+  reg fast: u1;       // the bits come at the faster rate
+  reg command_seen: u1 = 1;
+  reg from_seen: u1 = 1;
+
+  // The receiver.
+  reg in_wait: u8;    // cycles until the next bit is looked at
+  reg in_count: u4;   // 0: waits for a start bit; else the bits taken, and 1
+  reg in_byte: u8;
+
+  // The transmitter.
+  reg out_wait: u8;
+  reg out_count: u4;  // the bits left
+  reg out_bits: u10;
+  reg line: u1 = 1;
+
+  // The command.
+  mem frame: u8[5];
+  mem buffer: u8[256];
+  reg got: u9;        // the bytes received of the frame
+  reg sum: u8;        // their checksum
+  reg last: u8;       // the byte received last
+  reg phase: u4;
+  reg pause: u11;     // cycles until the phase goes on
+  reg at: u20;        // where the sector is in the image
+  reg index: u9;      // the byte of the frame being sent, stored or erased
+  reg length: u9;     // the bytes of the frame
+  reg spot: u20;      // the byte being erased
+
+  // The phases.
+  const IDLE: u4 = 0;
+  const ACKNOWLEDGE: u4 = 1;   // the command: "A", or "N"
+  const COMPLETE: u4 = 2;      // the command's end: "C"
+  const DATA: u4 = 3;          // the data frame to the computer
+  const CHECK: u4 = 4;         // its checksum
+  const RECEIVE: u4 = 5;       // the data frame from the computer
+  const RECEIVED: u4 = 6;      // "A"
+  const STORE: u4 = 7;
+  const REFUSE: u4 = 8;        // "N" for the data frame
+  const ERASE: u4 = 9;
+
+  const PAUSE: u11 = 1000;     // the time before each answer: 0.56 ms
+
+  wire bit: u8;       // the cycles of a bit
+  wire wide: u1;      // the disk's sectors from the fourth on have 256 bytes
+  wire sector: u16;
+
+  // The checksum: the sum of the bytes, each carry added back.
+  fn add(a: u8, b: u8) -> u8 {
+    let s: u9 = zext(a, 9) + zext(b, 9);
+    return s[7:0] + zext(s[8], 8);
+  }
+
+  // Whether the image holds a sector, or at least its start: the bytes of an image's last sector after its end read as 0.
+  fn has(offset: u20) -> u1 {
+    return sector != 0 && offset < size;
+  }
+
+  // Byte i of the answer to a command.
+  fn answer(i: u9) -> u8 {
+    match frame[1] {
+      0x53 => {
+        // Status: the drive's (bit 4 the motor, 5 sectors of 256 bytes, 7 more than 720 sectors), the disk
+        // controller's, the seconds that a format takes, and 0.
+        match i[1:0] {
+          0 => { return cat(wide == 0 && size > 92176, 1'd0, wide, 1'd1, 4'd0); }
+          1 => { return size == 0 ? 8'h7F : 8'hFF; }
+          2 => { return 8'hE0; }
+          _ => { return 0; }
+        }
+      }
+      0x3F => { return 0; } // the faster rate, as the value of AUDF3 that gives it
+      0x4E => {
+        // The disk's shape: a track that holds every sector.
+        let bytes: u20 = wide == 1 ? size + 368 : size - 16;
+        let sectors: u16 = wide == 1 ? zext(bytes[19:8], 16) : zext(bytes[19:7], 16);
+        match i[3:0] {
+          0 => { return 1; }
+          2 => { return sectors[15:8]; }
+          3 => { return sectors[7:0]; }
+          5 => { return wide == 1 || size > 92176 ? 8'd4 : 8'd0; }
+          6 => { return zext(wide, 8); }
+          7 => { return wide == 1 ? 8'd0 : 8'd128; }
+          8 => { return 0xFF; }
+          _ => { return 0; }
+        }
+      }
+      0x21 | 0x22 => { return i < 2 ? 8'hFF : 8'h00; }
+      _ => { return image[at + zext(i, 20)]; }
+    }
+  }
+
+  proc send(byte: u8) {
+    out_bits = cat(1'd1, byte, 1'd0);
+    out_count = 10;
+    out_wait = 0;
+  }
+
+  // The command frame has ended with the command line's rise.
+  proc begin() {
+    if got != 5 || sum != frame[4] {
+      fast = !fast; // it may have come at the other rate
+      return;
+    }
+    if frame[0] != 0x31 || size == 0 {
+      return;
+    }
+    let n: u9 = wide == 1 && sector > 3 ? 9'd256 : 9'd128;
+    let offset: u20 = wide == 1 && sector > 3 ? 20'd400 + (zext(sector - 4, 20) << 8) : 20'd16 + (zext(sector - 1, 20) << 7);
+    at = offset;
+    length = n;
+    index = 0;
+    sum = 0;
+    pause = PAUSE;
+    phase = ACKNOWLEDGE;
+    match frame[1] {
+      0x53 => { length = 4; }
+      0x3F => { length = 1; }
+      0x4E => { length = 12; }
+      0x52 | 0x50 | 0x57 => {
+        if has(offset) == 0 { phase = REFUSE; }
+      }
+      0x21 | 0x22 => { length = wide == 1 ? 9'd256 : 9'd128; spot = 16; }
+      _ => { phase = REFUSE; }
+    }
+  }
+
+  comb {
+    // The bus's rate, 19200 bits a second, is that of the computer's AUDF3 = 40: 2 x (40 + 7) cycles a bit. The
+    // faster rate is that of AUDF3 = 0.
+    bit = fast == 1 ? 8'd14 : 8'd94;
+    wide = image[5] == 1;
+    sector = cat(frame[3], frame[2]);
+    to = line;
+  }
+
+  tick {
+    // The receiver looks at each bit in its middle.
+    var received: u1 = 0;
+    if in_count == 0 {
+      if from == 0 && from_seen == 1 {
+        in_count = 1;
+        in_wait = bit + (bit >> 1);
+      }
+    } else if in_wait != 0 {
+      in_wait = in_wait - 1;
+    } else if in_count < 9 {
+      in_byte = cat(from, in_byte[7:1]);
+      in_count = in_count + 1;
+      in_wait = bit - 1;
+    } else {
+      in_count = 0;
+      received = 1;
+    }
+    from_seen = from;
+
+    // The transmitter.
+    if out_count != 0 {
+      if out_wait == 0 {
+        line = out_bits[0];
+        out_bits = cat(1'd1, out_bits[9:1]);
+        out_wait = bit - 1;
+        out_count = out_count - 1;
+      } else {
+        out_wait = out_wait - 1;
+      }
+    } else if out_wait != 0 {
+      out_wait = out_wait - 1;
+    }
+
+    if command == 0 && command_seen == 1 {
+      got = 0;
+      sum = 0;
+      in_count = 0;
+      phase = IDLE;
+    } else if command == 1 && command_seen == 0 {
+      begin();
+    } else if command == 0 {
+      if received == 1 {
+        if got < 4 {
+          sum = add(sum, in_byte);
+        }
+        if got < 5 {
+          frame[got[2:0]] = in_byte;
+        }
+        got = got == 6 ? got : got + 1;
+      }
+    } else if pause != 0 {
+      pause = pause - 1;
+    } else if out_count == 0 && out_wait == 0 {
+      match phase {
+        ACKNOWLEDGE => {
+          send(0x41);
+          let write: u1 = frame[1] == 0x50 || frame[1] == 0x57;
+          phase = write == 1 ? RECEIVE : frame[1][7:2] == 6'b001000 ? ERASE : COMPLETE;
+          got = 0;
+          pause = write == 1 ? 11'd0 : PAUSE;
+        }
+        COMPLETE => {
+          send(0x43);
+          phase = frame[1] == 0x50 || frame[1] == 0x57 ? IDLE : DATA;
+        }
+        DATA => {
+          let byte: u8 = answer(index);
+          send(byte);
+          sum = add(sum, byte);
+          index = index + 1;
+          if index == length {
+            phase = CHECK;
+          }
+        }
+        CHECK => { send(sum); phase = IDLE; }
+        RECEIVE => {
+          if received == 1 {
+            if got == length {
+              phase = in_byte == sum ? RECEIVED : REFUSE;
+              pause = PAUSE;
+            } else {
+              buffer[got[7:0]] = in_byte;
+              sum = add(sum, in_byte);
+              got = got + 1;
+            }
+          }
+        }
+        RECEIVED => { send(0x41); phase = STORE; }
+        STORE => {
+          image[at + zext(index, 20)] = buffer[index[7:0]];
+          index = index + 1;
+          if index == length {
+            phase = COMPLETE;
+            pause = PAUSE;
+          }
+        }
+        REFUSE => { send(0x4E); phase = IDLE; }
+        ERASE => {
+          image[spot] = 0;
+          spot = spot + 1;
+          if spot >= size {
+            phase = COMPLETE;
+          }
+        }
+        _ => { }
+      }
+    }
+    command_seen = command;
+  }
+}

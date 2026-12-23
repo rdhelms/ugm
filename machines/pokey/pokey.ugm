@@ -1,0 +1,441 @@
+// Atari's POKEY, the sound, keyboard, serial port and paddle chip of the Atari 8-bit computers, the Atari 5200 and
+// many arcade boards.
+//
+// One tick is one machine cycle (1.79 MHz).
+//
+// Source: Avery Lee's "Altirra Hardware Reference Manual" (edition of 2026-01-02, https://www.virtualdub.org/altirra.html),
+// chapter 5 (the clocks, the noise generators, the timers, the serial port, the keyboard's scan and the pots), checked by
+// the test programs of checks/atari8bit-acid800.ts, whose results decide the cycle of each interrupt and of each
+// generator's bits.
+//
+// The board gives the pots as numbers: the cycles of the 15 kHz clock in which each input's capacitor charges. `audio` is
+// the sum of the volumes of the channels whose output is 1; what a machine hears of it is atari_sound's.
+component atari_pokey {
+  in access: u1;      // 1: the processor accesses a register in this cycle
+  in rw: u1;          // 1: it reads
+  in rs: u4;
+  in din: u8;         // the byte that the processor writes
+  in key: u1;         // 1: the /KR1 pin is low: the key numbered `scan` is held
+  in key2: u1;        // 1: the /KR2 pin is low (the computers' Control, Shift and Break keys)
+  in pots: u64;       // for each of the eight pot inputs, a byte: the cycles of the 15 kHz clock in which its capacitor
+                      // charges, or a number above 228 when nothing is connected
+  in sin: u1;         // the level of the serial input
+  in clock_in: u1;    // the level of the bidirectional clock line, as others drive it
+  out dout: u8;       // the register read
+  out irq: u1;        // 1: the /IRQ pin is low
+  out scan: u6;       // the number of the key that is looked at
+  out sout: u1;       // the level of the serial output
+  out clock_out: u1;  // the level of the serial output clock
+  out dump: u1;       // 1: the pot inputs' capacitors are held empty
+  out audio: u6;      // the sum of the volumes of the channels whose output is on
+
+  mem audf: u8[4];
+  mem audc: u8[4];
+  reg audctl: u8;
+  reg skctl: u8;
+  reg irqen: u8;
+  reg irqst: u8;       // 1: the interrupt is requested (bit 3 is not kept here)
+  reg irq_out: u1;
+
+  // The clocks and the noise.
+  reg slow15: u7;      // counts the cycles of the 15 kHz clock's period, 0..113
+  reg slow64: u5;      // and those of the 64 kHz clock's, 0..27
+  reg poly4: u4;
+  reg poly5: u5;
+  reg poly17: u17;
+  reg noise4: u4;      // what channels 0 to 3 hear of each generator in this cycle
+  reg noise5: u4;
+  reg noise17: u4;
+
+  // The timers.
+  mem count: u8[4];
+  mem passed: u3[4];   // bit k: the counter passed zero k + 1 cycles ago
+  reg strobe: u3;      // STIMER was written, likewise
+  reg resync: u2;      // the two-tone output changed, likewise
+  reg level: u4;       // each channel's output
+  reg filter: u2;      // the high-pass flip-flops of channels 0 and 1
+
+  // The serial port.
+  reg clock_seen: u1;
+  reg in_clock: u1;
+  reg out_clock: u1;
+  reg out_edge: u2;    // bit k: the output clock rose k + 1 cycles ago
+  reg serin: u8;
+  reg in_shift: u8;
+  reg in_count: u4;    // 0: waits for a start bit; else the bits taken
+  reg serout: u8;
+  reg out_full: u1;    // serout holds a byte that is not yet sent
+  reg out_shift: u9;
+  reg out_count: u4;   // 0: idle; else the bits left, the one being sent included
+  reg out_bit: u1;
+  reg tone: u1;        // the two-tone output
+  reg frame_error: u1;
+  reg key_overrun: u1;
+  reg serial_overrun: u1;
+
+  // The keyboard.
+  reg place: u6;
+  reg compare: u6;
+  reg state: u2;       // 0 key up, 1 key down once, 3 key down, 2 key up once
+  reg kbcode: u8;
+  reg control: u1;
+  reg shift: u1;
+  reg brk: u1;
+
+  // The pots.
+  mem pot: u8[8];
+  reg pot_count: u8;
+  reg reading: u1;
+  reg charge: u8;      // how long the capacitors have been charging, in cycles of the 15 kHz clock
+
+  wire initial: u1;    // SKCTL's bits 1 and 0 hold the clocks and the noise
+  wire tick15: u1;
+  wire tick64: u1;
+  wire fire: u4;       // the timers that fire in this cycle
+  wire open: u8;       // the pot inputs that are below their threshold
+
+  // The 9/17-bit noise shifts from bit 16 down. When AUDCTL's bit 7 is 1, it ends at bit 8.
+  fn next17() -> u17 {
+    let new: u1 = audctl[7] == 1 ? !(poly17[8] ^ poly17[13]) : !(poly17[0] ^ poly17[5]);
+    return cat(initial == 1 ? 1'd0 : new, poly17[16:1]);
+  }
+
+  // The pot inputs whose capacitors have not charged to the threshold.
+  fn below() -> u8 {
+    var o: u8 = 0;
+    for i: u4 in 0..8 {
+      if charge < (pots >> cat(i, 3'd0))[7:0] {
+        o = o | (8'd1 << i);
+      }
+    }
+    return o;
+  }
+
+  fn loudness(on: u4) -> u6 {
+    var sum: u6 = 0;
+    for i: u3 in 0..4 {
+      if (on >> i)[0] == 1 {
+        sum = sum + zext(audc[i[1:0]][3:0], 6);
+      }
+    }
+    return sum;
+  }
+
+  fn read(r: u4) -> u8 {
+    let idle: u1 = out_count == 0;
+    match r {
+      0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => {
+        if reading == 1 && (open >> r[2:0])[0] == 1 {
+          // A count that is changing reads as the bits that are 1 before and after.
+          return skctl[2] == 1 || tick15 == 1 ? pot_count & (pot_count + 1) : pot_count;
+        }
+        return pot[r[2:0]];
+      }
+      8 => { return reading == 1 ? open : 8'h00; }
+      9 => { return kbcode; }
+      10 => { return ~poly17[16:9]; }
+      13 => { return serin; }
+      14 => { return ~(irqst | cat(4'd0, idle, 3'd0)); }
+      15 => { return cat(!frame_error, !key_overrun, !serial_overrun, sin, !shift, state[1] == 0, in_count == 0, 1'd1); }
+      _ => { return 0xFF; }
+    }
+  }
+
+  comb {
+    initial = skctl[1:0] == 0;
+    tick15 = initial == 0 && slow15 == 113;
+    tick64 = initial == 0 && slow64 == 27;
+    // STIMER and the two-tone output's resynchronisation reload the counters in place of what they would have done.
+    let f: u4 = cat(passed[3][2], passed[2][2], passed[1][2], passed[0][2]);
+    fire = strobe[2] == 1 ? 4'd0 : resync[1] == 1 ? f & 4'b1100 : f;
+
+    open = below();
+    dout = read(rs);
+    irq = irq_out;
+    scan = place;
+    sout = skctl[3] == 1 ? tone : out_bit & !skctl[7];
+    clock_out = out_clock;
+    dump = skctl[2] == 0 && reading == 0;
+
+    // Channels 0 and 1 are inverted by their high-pass flip-flops; a channel of fixed volume is always on.
+    audio = loudness((level ^ cat(2'd0, filter)) | cat(audc[3][4], audc[2][4], audc[1][4], audc[0][4]));
+  }
+
+  proc request(bit: u3) {
+    irqst = irqst | (irqen & (8'd1 << bit));
+  }
+
+  tick {
+    irq_out = (irqst != 0) || (irqen[3] == 1 && out_count == 0);
+    let mode: u3 = skctl[6:4];
+
+    // The channels: each time its timer fires, a channel's output changes or takes a bit of noise.
+    for i: u3 in 0..4 {
+      if (fire >> i)[0] == 1 {
+        let c: u8 = audc[i[1:0]];
+        if c[7] == 1 || (noise5 >> i)[0] == 1 {
+          let bit: u1 = c[5] == 1 ? !(level >> i)[0] : c[6] == 1 ? (noise4 >> i)[0] : (noise17 >> i)[0];
+          level = (level & ~(4'd1 << i)) | (bit == 1 ? 4'd1 << i : 4'd0);
+        }
+      }
+    }
+    filter[0] = audctl[2] == 0 ? 1'd1 : fire[2] == 1 ? level[0] : filter[0];
+    filter[1] = audctl[1] == 0 ? 1'd1 : fire[3] == 1 ? level[1] : filter[1];
+    if fire[0] == 1 { request(0); }
+    if fire[1] == 1 { request(1); }
+    if fire[3] == 1 { request(2); }
+
+    // The serial port's clocks: each firing of a timer is half a bit.
+    let falls: u1 = clock_seen == 1 && clock_in == 0;
+    let rises: u1 = clock_seen == 0 && clock_in == 1;
+    clock_seen = clock_in;
+    var take_bit: u1 = 0;
+    var send_bit: u1 = 0;
+    if mode == 0 {
+      in_clock = 0;
+      out_clock = 0;
+    }
+    if mode[1:0] == 0 {
+      take_bit = falls;
+    } else if fire[3] == 1 {
+      in_clock = !in_clock;
+      take_bit = in_clock == 0;
+    }
+    // The output shifts two cycles after its clock rises.
+    send_bit = out_edge[1];
+    out_edge = out_edge << 1;
+    if mode[2:1] == 0 {
+      send_bit = rises;
+    } else if (mode[2:1] == 3 ? fire[1] : fire[3]) == 1 {
+      out_clock = !out_clock;
+      out_edge[0] = out_clock;
+    }
+    // Asynchronous input: timers 3 and 4 wait for the start bit.
+    let hold: u1 = mode[0] == 1 && in_count == 0 && sin == 1;
+    if hold == 1 {
+      in_clock = 1;
+    }
+    if initial == 1 {
+      in_count = 0;
+      out_count = 0;
+      out_full = 0;
+    } else {
+      if take_bit == 1 {
+        if in_count == 0 {
+          if sin == 0 {
+            in_count = 1;
+          }
+        } else if in_count < 9 {
+          in_shift = cat(sin, in_shift[7:1]);
+          in_count = in_count + 1;
+        } else {
+          serin = in_shift;
+          in_count = 0;
+          if irqst[5] == 1 {
+            serial_overrun = 1;
+          }
+          if sin == 0 {
+            frame_error = 1;
+          }
+          request(5);
+        }
+      }
+      if send_bit == 1 {
+        if out_count > 1 {
+          out_bit = out_shift[0];
+          out_shift = cat(1'd1, out_shift[8:1]);
+          out_count = out_count - 1;
+        } else if out_full == 1 {
+          out_full = 0;
+          out_shift = cat(1'd1, serout);
+          out_bit = 0;
+          out_count = 10;
+          request(4);
+        } else {
+          out_count = 0;
+        }
+      }
+    }
+    // Two-tone output: timer 1's tone for a 1, timer 2's for a 0.
+    var change: u1 = 0;
+    if skctl[3] == 0 {
+      tone = 0;
+    } else if fire[1] == 1 || (fire[0] == 1 && out_bit == 1 && skctl[7] == 0) {
+      tone = !tone;
+      change = 1;
+    }
+
+    // The timers. A linked pair's low timer counts on past zero until the high timer reloads both.
+    let clock: u1 = audctl[0] == 1 ? tick15 : tick64;
+    for i: u3 in 0..4 {
+      let k: u2 = i[1:0];
+      let low: u1 = k[0] == 0;
+      let linked: u1 = k[1] == 0 ? audctl[4] : audctl[3];
+      let whole: u1 = strobe[2] | (k[1] == 0 ? resync[1] : hold);
+      if whole == 1 || (fire >> (low & linked == 1 ? i + 1 : i))[0] == 1 {
+        count[k] = audf[k];
+        passed[k] = whole == 1 ? 3'd0 : passed[k] << 1;
+      } else {
+        let fast: u1 = k == 0 ? audctl[6] : k == 2 ? audctl[5] : 1'd0;
+        let step: u1 = low == 0 && linked == 1 ? (fire >> (i - 1))[0] : fast | clock;
+        passed[k] = cat(passed[k][1:0], step == 1 && count[k] == 0);
+        if step == 1 {
+          count[k] = count[k] - 1;
+        }
+      }
+    }
+    if strobe[2] == 1 {
+      level = 4'd15;
+    }
+    strobe = strobe << 1;
+    resync = cat(resync[0], change);
+
+    // The keyboard: a key a cycle of the 15 kHz clock.
+    if skctl[1] == 0 {
+      place = 0;
+      state = 0;
+    } else if tick15 == 1 {
+      let same: u1 = place == compare || skctl[0] == 0;
+      match state {
+        0 => {
+          if key == 1 {
+            compare = place;
+            state = 1;
+          }
+        }
+        1 => {
+          if same == 1 && key == 1 {
+            if irqst[6] == 1 {
+              key_overrun = 1;
+            }
+            kbcode = cat(control, shift, place);
+            state = 3;
+            request(6);
+          } else if same == 1 || key == 1 {
+            state = 0;
+          }
+        }
+        3 => {
+          if same == 1 && key == 0 {
+            state = 2;
+          }
+        }
+        _ => {
+          if same == 1 {
+            state = key == 1 ? 2'd3 : 2'd0;
+          }
+        }
+      }
+      if place[3:0] == 0 {
+        match place[5:4] {
+          0 => { control = key2; }
+          1 => { shift = key2; }
+          3 => {
+            if key2 == 1 && brk == 0 {
+              request(7);
+            }
+            brk = key2;
+          }
+          _ => { }
+        }
+      }
+      place = place + 1;
+    }
+
+    // The pots.
+    if reading == 1 {
+      for i: u4 in 0..8 {
+        if (open >> i)[0] == 1 {
+          pot[i[2:0]] = pot_count;
+        }
+      }
+      if skctl[2] == 1 || tick15 == 1 {
+        pot_count = pot_count + 1;
+        if pot_count == (skctl[2] == 1 ? 8'd229 : 8'd228) {
+          reading = 0;
+          for i: u4 in 0..8 {
+            if (open >> i)[0] == 1 {
+              pot[i[2:0]] = pot_count;
+            }
+          }
+        }
+      }
+    }
+    if dump == 1 {
+      charge = 0;
+    } else if tick15 == 1 && charge != 255 {
+      charge = charge + 1;
+    }
+
+    // The clocks and the noise.
+    noise4 = cat(noise4[2:0], poly4[0]);
+    noise5 = cat(noise5[2:0], !poly5[0]);
+    noise17 = cat(noise17[2:0], poly17[8]);
+    if initial == 1 {
+      slow15 = 34;
+      slow64 = 7;
+      poly4 = 0;
+      poly5 = 0;
+      poly17 = next17();
+    } else {
+      slow15 = slow15 == 113 ? 7'd0 : slow15 + 1;
+      slow64 = slow64 == 27 ? 5'd0 : slow64 + 1;
+      poly4 = cat(!(poly4[0] ^ poly4[1]), poly4[3:1]);
+      poly5 = cat(!(poly5[0] ^ poly5[2]), poly5[4:1]);
+      poly17 = next17();
+    }
+
+    if access == 1 && rw == 0 {
+      match rs {
+        0 | 2 | 4 | 6 => { audf[rs[2:1]] = din; }
+        1 | 3 | 5 | 7 => { audc[rs[2:1]] = din; }
+        8 => { audctl = din; }
+        9 => { strobe = 1; }
+        10 => { frame_error = 0; key_overrun = 0; serial_overrun = 0; }
+        11 => { reading = 1; pot_count = 0; }
+        13 => { serout = din; out_full = 1; }
+        14 => { irqen = din; irqst = irqst & din; }
+        15 => { skctl = din; }
+        _ => { }
+      }
+    }
+  }
+}
+
+// The loudness of the sum of POKEY's four volumes. The manual (chapter 5) says that the output is nearly linear up to a
+// sum of 15, that 30 is about 50% louder and 60 about twice as loud as 15; this curve, UGM's own, passes through those.
+const POKEY_LEVEL: u10[64] = [
+  0, 31, 60, 88, 115, 141, 165, 189, 211, 232, 253, 272, 291, 308, 325, 341,
+  357, 371, 386, 399, 412, 424, 436, 447, 457, 468, 477, 487, 495, 504, 512, 520,
+  527, 534, 541, 547, 553, 559, 565, 570, 575, 580, 585, 589, 593, 597, 601, 605,
+  608, 612, 615, 618, 621, 624, 626, 629, 631, 634, 636, 638, 640, 640, 640, 640,
+];
+
+// The machines' sound: POKEY's output and GTIA's speaker, averaged over every 37 machine cycles (about 48 kHz).
+component atari_sound {
+  in volumes: u6;     // POKEY's audio
+  in speaker: u1;
+  out sample: u1;     // 1: sound has a new value
+  out sound: u16;
+
+  reg count: u6;
+  reg sum: u16;
+  reg value: u16;
+
+  comb {
+    sample = count == 0;
+    sound = value;
+  }
+
+  tick {
+    let level: u16 = zext(POKEY_LEVEL[volumes], 16) + (speaker == 1 ? 16'd100 : 16'd0);
+    if count == 36 {
+      count = 0;
+      value = sum + level;
+      sum = 0;
+    } else {
+      count = count + 1;
+      sum = sum + level;
+    }
+  }
+}

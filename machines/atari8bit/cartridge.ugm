@@ -1,0 +1,197 @@
+// A cartridge for the Atari 8-bit computers (SYSTEM = 0) or the Atari 5200 (SYSTEM = 1), configured by the file that the
+// person supplies.
+//
+// Sources: the Altirra Hardware Reference Manual, chapters 8 and 13; the Atari800 project's description of cartridge
+// types (DOC/cart.txt), whose numbers the .car files use.
+//
+// A .car file starts with 16 bytes: "CART", the cartridge's type (4 bytes, most significant first), a checksum and four
+// zeros. A file without them is the ROM alone, whose size gives the board: on the computers, up to 8 KiB and 16 KiB
+// lie at the top of the cartridge's 16 KiB, and more has XEGS banks; on the 5200, a 16 KiB ROM that starts below $8000
+// has two chips and any other has one. The types not described here are taken as that size without a type.
+component atari_cartridge(SYSTEM: u1 = 0) {
+  in power_on: u1;    // the port has no reset line: only turning the power on resets a cartridge
+  in access: u1;      // 1: addr is the address of a read or a write, by the processor or by ANTIC
+  in rw: u1;          // 1: a read
+  in addr: u16;
+  in din: u8;         // the byte that a write writes
+  out has_low: u1;    // 1: the cartridge answers at $8000 to $9FFF
+  out has_high: u1;   // and at $A000 to $BFFF
+  out has_first: u1;  // and, on the 5200, at $4000 to $7FFF
+  out dout: u8;
+
+  mem file: u8[1048592];
+  reg size: u21;      // the file's length
+
+  reg bank: u7;
+  reg bank2: u2;      // the bank at $9000 of the board that has two there
+  reg off: u1;        // the cartridge has been turned off
+
+  wire tagged: u1;    // the file starts with a .car header
+  wire bytes: u21;    // the ROM's length
+  wire board: u4;
+  wire start: u16;    // the address where a 5200 cartridge's program starts
+
+  const FIXED: u4 = 0;     // no banks: the ROM's end is at $BFFF
+  const LOW: u4 = 1;       // no banks: the ROM is at $8000
+  const XEGS: u4 = 2;      // 8 KiB banks at $8000, by the byte written to page $D5; the last at $A000
+  const MEGA: u4 = 3;      // 16 KiB banks at $8000, by the byte written, whose bit 7 turns the cartridge off
+  const BY_ADDRESS: u4 = 4; // 8 KiB banks at $A000, by the address on page $D5
+  const ONCE: u4 = 5;      // no banks; any access to page $D5 turns the cartridge off
+  const STEP: u4 = 6;      // 8 KiB banks at $A000; each access to page $D5 goes to the next one
+  const OSS: u4 = 7;       // 4 KiB banks at $A000, by the address on page $D5; one at $B000
+  const BOB: u4 = 8;       // 4 KiB banks at $8000 and $9000, by the addresses $8FF6 to $8FF9 and $9FF6 to $9FF9
+  const TWO_CHIPS: u4 = 9; // the 5200's: 8 KiB repeated from $4000 and 8 KiB repeated from $8000
+  const BIG: u4 = 10;      // the 5200's 32 KiB, or banks of it, by the addresses $BFD0 to $BFFF
+
+  // The type in the header.
+  fn kind() -> u8 {
+    return tagged == 1 ? file[7] : 8'd0;
+  }
+
+  fn board_of(k: u8) -> u4 {
+    if SYSTEM == 1 {
+      match k {
+        4 | 71 | 72 | 73 | 74 => { return BIG; }
+        6 => { return TWO_CHIPS; }
+        7 => { return BOB; }
+        16 | 19 | 20 => { return FIXED; }
+        _ => { return bytes > 16384 ? BIG : bytes == 16384 && start < 0x8000 ? TWO_CHIPS : FIXED; }
+      }
+    }
+    match k {
+      1 | 2 | 57 | 58 => { return FIXED; }
+      21 | 53 | 59 => { return LOW; }
+      5 | 12 | 13 | 14 | 23 | 24 | 25 | 33 | 34 | 35 | 36 | 37 | 38 | 67 => { return XEGS; }
+      26 | 27 | 28 | 29 | 30 | 31 | 32 => { return MEGA; }
+      8 | 9 | 10 | 11 | 17 | 22 | 41 | 42 | 43 | 50 | 51 | 75 => { return BY_ADDRESS; }
+      39 | 40 | 46 => { return ONCE; }
+      52 | 60 | 69 | 70 => { return STEP; }
+      3 | 15 | 44 | 45 => { return OSS; }
+      18 => { return BOB; }
+      _ => { return bytes > 16384 ? XEGS : FIXED; }
+    }
+  }
+
+  // The ROM's byte that the address selects, before the high address lines that a smaller ROM lacks are left out.
+  fn place() -> u20 {
+    let last: u7 = 127;
+    match board {
+      XEGS => { return cat(addr[13] == 1 ? last : bank, addr[12:0]); }
+      MEGA => { return cat(bank[5:0], addr[13:0]); }
+      BY_ADDRESS | STEP => { return cat(bank, addr[12:0]); }
+      OSS => {
+        let top: u2 = kind() == 3 || kind() == 45 ? 2'd3 : 2'd0;
+        return zext(cat(addr[12] == 1 ? top : bank[1:0], addr[11:0]), 20);
+      }
+      BOB => {
+        // The 5200's board has the banks at $4000 and $5000, and the other 8 KiB repeated from $8000.
+        if (SYSTEM == 1 ? addr[15] : addr[13]) == 1 {
+          return zext(cat(3'd4, addr[12:0]), 20);
+        }
+        return zext(cat(addr[12], addr[12] == 1 ? bank2 : bank[1:0], addr[11:0]), 20);
+      }
+      TWO_CHIPS => { return zext(cat(addr[15], addr[12:0]), 20); }
+      BIG => { return cat(bank[4:0], !addr[14], addr[13:0]); }
+      _ => { return zext(addr[13:0], 20); }
+    }
+  }
+
+  // The bank that an access to address a of page $D5 selects on the boards that take it from the address, and in bit 7
+  // whether it turns the cartridge off.
+  fn chosen(a: u8) -> u8 {
+    match kind() {
+      8 | 22 => { return cat(a[3], 4'd0, a[2:0]); }
+      9 | 10 | 11 | 43 => { return cat(a[3], 4'd0, ~a[2:0]); }
+      50 | 51 => { return cat(a[4], 3'd0, a[3:0]); }
+      41 => { return cat(a[4], 3'd0, a[3:0]); }
+      15 | 44 => { return cat(a[3] & !a[0], 5'd0, a[3] == 1 ? 2'd2 : a[0] == 1 ? 2'd3 : 2'd1); }
+      45 => { return cat(a[3], 5'd0, a[1:0] == 3 ? 2'd2 : a[2] == 1 ? 2'd1 : 2'd0); }
+      3 => { return cat(a[3], 5'd0, a[1:0] == 3 ? 2'd1 : a[2] == 1 ? 2'd2 : 2'd0); }
+      _ => { return a; }
+    }
+  }
+
+  // Whether address a of page $D5 is one that the board looks at.
+  fn looks(a: u8) -> u1 {
+    match kind() {
+      8 | 22 => { return a[7:4] == 0; }
+      9 => { return a[7:4] == 7; }
+      10 => { return a[7:4] == 13; }
+      11 => { return a[7:4] == 14; }
+      43 => { return a[7:4] == 14 || a[7:4] == 15; }
+      41 => { return a[7:5] == 0; }
+      _ => { return 1; }
+    }
+  }
+
+  comb {
+    tagged = size >= 16 && file[0] == 0x43 && file[1] == 0x41 && file[2] == 0x52 && file[3] == 0x54;
+    bytes = tagged == 1 ? size - 16 : size;
+    start = cat(file[(size - 1)[19:0]], file[(size - 2)[19:0]]);
+    board = board_of(kind());
+    let there: u1 = bytes != 0 && off == 0;
+    let whole: u1 = board == XEGS || board == MEGA || board == BOB || SYSTEM == 1;
+    has_low = there == 1 && (whole == 1 || board == LOW || (bytes > 8192 && (board == FIXED || board == ONCE)));
+    has_high = there == 1 && board != LOW;
+    has_first = SYSTEM == 1 && there == 1 && board >= BOB;
+    let size_mask: u20 = board == BOB ? 20'hFFFFF : (bytes - 1)[19:0];
+    let at: u21 = zext(place() & size_mask, 21) + (tagged == 1 ? 21'd16 : 21'd0);
+    dout = file[at];
+  }
+
+  tick {
+    if power_on == 1 {
+      off = 0;
+      bank = kind() == 42 || (SYSTEM == 1 && board == BIG) ? 7'd127 : kind() == 15 || kind() == 44 ? 7'd1 : 7'd0;
+      bank2 = 0;
+    } else if access == 1 {
+      if SYSTEM == 0 && addr[15:8] == 0xD5 {
+        let a: u8 = addr[7:0];
+        if board == XEGS || board == MEGA || kind() == 17 {
+          if kind() == 5 {
+            bank = zext(a[1:0], 7);
+          } else if rw == 0 {
+            bank = din[6:0];
+            off = din[7] == 1 && (board == MEGA || kind() == 17 || (kind() >= 33 && kind() <= 38));
+          }
+        } else if board == BY_ADDRESS || board == OSS {
+          if looks(a) == 1 {
+            let c: u8 = chosen(a);
+            off = c[7];
+            // The 128 KiB SpartaDOS X has its upper 64 KiB at $D5E0 and its lower at $D5F0.
+            bank = kind() == 43 && a[4] == 0 ? c[6:0] | 7'd8 : c[6:0];
+          }
+        } else if board == ONCE {
+          off = 1;
+        } else if board == STEP {
+          if off == 1 {
+            off = kind() != 52;
+            bank = 0;
+          } else if bank == 3 && (kind() == 52 || kind() == 60) {
+            off = 1;
+          } else {
+            bank = bank + 1;
+          }
+        }
+      }
+      if board == BOB {
+        let n: u4 = addr[3:0] - 6;
+        if addr[11:4] == 0xFF && n < 4 {
+          if addr[15:12] == (SYSTEM == 1 ? 4'd4 : 4'd8) {
+            bank = zext(n[1:0], 7);
+          }
+          if addr[15:12] == (SYSTEM == 1 ? 4'd5 : 4'd9) {
+            bank2 = n[1:0];
+          }
+        }
+      }
+      if SYSTEM == 1 && board == BIG && addr[15:6] == 10'h2FF {
+        match addr[5:4] {
+          0 => { bank[3:2] = addr[3:2]; }
+          1 => { bank[1:0] = addr[3:2]; }
+          _ => { bank = 127; }
+        }
+      }
+    }
+  }
+}

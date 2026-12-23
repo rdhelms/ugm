@@ -1,0 +1,643 @@
+{
+  "machine": "atari8bit",
+  "upstream": {
+    "altirraos_800": {
+      "url": "https://raw.githubusercontent.com/atari800/atari800/ATARI800_5_2_0/src/roms/altirraos_800.c",
+      "bytes": 54304,
+      "sha256": "b790b75ac2d4afe1bdefd64451b17979fe86d0c8ded8da50939485b11e82b2fa"
+    },
+    "altirraos_xl": {
+      "url": "https://raw.githubusercontent.com/atari800/atari800/ATARI800_5_2_0/src/roms/altirraos_xl.c",
+      "bytes": 86561,
+      "sha256": "fab01ace29f9e809dff537cceda69c235b10f4de22e3ba75a7f13b83ba4fa5ff"
+    },
+    "altirra_basic": {
+      "url": "https://raw.githubusercontent.com/atari800/atari800/ATARI800_5_2_0/src/roms/altirra_basic.c",
+      "bytes": 43514,
+      "sha256": "896dc8f216d78497c182b4cb082a40d766b734580bf90018938ea67483725511"
+    },
+    "scorch": {
+      "url": "https://raw.githubusercontent.com/pkali/scorch_src/f1e2c4644a7b6559da14d0e7415eb90e3af7425d/scorch.xex",
+      "bytes": 56604,
+      "sha256": "2b721d992d954a75c299e309a19c3d39aff3135be01c8d1a68c839b8e14c0fdc"
+    },
+    "scorch_license": {
+      "url": "https://raw.githubusercontent.com/pkali/scorch_src/f1e2c4644a7b6559da14d0e7415eb90e3af7425d/LICENSE",
+      "bytes": 1210,
+      "sha256": "f0510d3b9d1223c45e8fdd2b49270ec8734fff491c7f7d1b948ee70162e1ceff"
+    }
+  },
+  "served": {
+    "altirraos_800": {
+      "name": "AltirraOS for the 400 and 800",
+      "about": "AltirraOS 3.11 for the 400 and 800, a free start-up ROM by Avery Lee, written anew in place of Atari's",
+      "file": {
+        "path": "altirraos_800.rom",
+        "from": "altirraos_800",
+        "steps": [
+          {
+            "c_array": "ROM_altirraos_800"
+          }
+        ],
+        "bytes": 10240,
+        "sha256": "6cd3a497075ace6e94a12d1d5b50fb8376ef3506a1918792140d4013ac26d53a"
+      },
+      "parts": [
+        {
+          "name": "AltirraOS for the 400 and 800",
+          "licence": "FSFAP",
+          "notice": "AltirraOS 3.11, copyright (c) 2008-2018 Avery Lee, who permits copying and distribution of it in any medium as long as this notice is kept, with no warranty (the notice at the head of altirraos_800.c, the atari800 emulator's copy, from which UGM takes it).",
+          "licence_files": [
+            {
+              "path": "altirraos_800.c",
+              "from": "altirraos_800",
+              "steps": [],
+              "bytes": 54304,
+              "sha256": "b790b75ac2d4afe1bdefd64451b17979fe86d0c8ded8da50939485b11e82b2fa"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "altirraos_xl": {
+      "name": "AltirraOS for the XL and XE",
+      "about": "AltirraOS 3.11 for the XL and XE computers, a free start-up ROM by Avery Lee, written anew in place of Atari's",
+      "file": {
+        "path": "altirraos_xl.rom",
+        "from": "altirraos_xl",
+        "steps": [
+          {
+            "c_array": "ROM_altirraos_xl"
+          }
+        ],
+        "bytes": 16384,
+        "sha256": "5c31215c7320433687b7a895f12684edbe9db33a253afda4537cee5b98b17408"
+      },
+      "parts": [
+        {
+          "name": "AltirraOS for the XL and XE",
+          "licence": "FSFAP",
+          "notice": "AltirraOS 3.11, copyright (c) 2008-2018 Avery Lee, who permits copying and distribution of it in any medium as long as this notice is kept, with no warranty (the notice at the head of altirraos_xl.c, the atari800 emulator's copy, from which UGM takes it).",
+          "licence_files": [
+            {
+              "path": "altirraos_xl.c",
+              "from": "altirraos_xl",
+              "steps": [],
+              "bytes": 86561,
+              "sha256": "fab01ace29f9e809dff537cceda69c235b10f4de22e3ba75a7f13b83ba4fa5ff"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "altirra_basic": {
+      "name": "Altirra BASIC",
+      "about": "Altirra BASIC 1.58, a free BASIC by Avery Lee that runs Atari BASIC's programs",
+      "file": {
+        "path": "altirra_basic.rom",
+        "from": "altirra_basic",
+        "steps": [
+          {
+            "c_array": "ROM_altirra_basic"
+          }
+        ],
+        "bytes": 8192,
+        "sha256": "8e9ff12d7bd5e51697a7b061911e6ff4cf12dc064b57be98bfdfd5140eec0957"
+      },
+      "parts": [
+        {
+          "name": "Altirra BASIC",
+          "licence": "FSFAP",
+          "notice": "Altirra BASIC 1.58, copyright (c) 2008-2022 Avery Lee, who permits copying and distribution of it in any medium as long as this notice is kept, with no warranty (the notice at the head of altirra_basic.c, the atari800 emulator's copy, from which UGM takes it).",
+          "licence_files": [
+            {
+              "path": "altirra_basic.c",
+              "from": "altirra_basic",
+              "steps": [],
+              "bytes": 43514,
+              "sha256": "896dc8f216d78497c182b4cb082a40d766b734580bf90018938ea67483725511"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "scorch": {
+      "name": "Scorch",
+      "about": "Scorch, an artillery game for one to six players, for the Atari 8-bit computers (the program file that its authors publish)",
+      "file": {
+        "path": "scorch.xex",
+        "from": "scorch",
+        "steps": [],
+        "bytes": 56604,
+        "sha256": "2b721d992d954a75c299e309a19c3d39aff3135be01c8d1a68c839b8e14c0fdc"
+      },
+      "parts": [
+        {
+          "name": "Scorch",
+          "licence": "Unlicense",
+          "notice": "Scorch by Tomasz Pecko, Paweł Kalinowski and others, which they give to the public domain (its LICENSE, the Unlicense), with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "scorch_license",
+              "steps": [],
+              "bytes": 1210,
+              "sha256": "f0510d3b9d1223c45e8fdd2b49270ec8734fff491c7f7d1b948ee70162e1ceff"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "made": {
+    "program_disk": {
+      "name": "UGM's program disk",
+      "about": "UGM's own start of a disk that starts the computer and runs the program file placed after it, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/atari8bit-program-disk.ts",
+      "export": "programDisk"
+    },
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own start-up ROM that draws bars of luminances, hues and playfields with four players over them and plays a tone, with no ROMs of the computer's own, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/atari8bit-test-card.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A program",
+      "about": "An 800XL or 130XE starts with AltirraOS, which UGM serves under its licence, and UGM's own disk runs the program file (.xex) that you give, with BASIC off.",
+      "roots": [
+        "atari8bit"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "800XL (64 KB)",
+              1
+            ],
+            [
+              "130XE (128 KB)",
+              2
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (60 pictures a second)",
+              0
+            ],
+            [
+              "PAL (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "served": "altirraos_xl"
+        },
+        "disk": {
+          "given": "the program file (.xex)",
+          "into": {
+            "made": "program_disk",
+            "at": 656,
+            "length_at": 25,
+            "length_bytes": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "A disk",
+      "about": "An 800XL or 130XE starts with AltirraOS, which UGM serves under its licence, from the disk image (.atr) that you give, with no BASIC, as with Option held.",
+      "roots": [
+        "atari8bit"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "800XL (64 KB)",
+              1
+            ],
+            [
+              "130XE (128 KB)",
+              2
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (60 pictures a second)",
+              0
+            ],
+            [
+              "PAL (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "served": "altirraos_xl"
+        },
+        "disk": {
+          "given": "the disk image (.atr)"
+        }
+      }
+    },
+    {
+      "name": "A disk with BASIC",
+      "about": "An 800XL or 130XE starts with AltirraOS and Altirra BASIC, which UGM serves under their licence, from the disk image (.atr) that you give.",
+      "roots": [
+        "atari8bit"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "800XL (64 KB)",
+              1
+            ],
+            [
+              "130XE (128 KB)",
+              2
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (60 pictures a second)",
+              0
+            ],
+            [
+              "PAL (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "served": "altirraos_xl"
+        },
+        "basic": {
+          "served": "altirra_basic"
+        },
+        "disk": {
+          "given": "the disk image (.atr)"
+        }
+      }
+    },
+    {
+      "name": "A cartridge",
+      "about": "An 800XL or 130XE starts with AltirraOS, which UGM serves under its licence, with the cartridge file (.car, or its ROM alone) that you give.",
+      "roots": [
+        "atari8bit"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "800XL (64 KB)",
+              1
+            ],
+            [
+              "130XE (128 KB)",
+              2
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (60 pictures a second)",
+              0
+            ],
+            [
+              "PAL (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "served": "altirraos_xl"
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.car or .rom)"
+        }
+      }
+    },
+    {
+      "name": "A program on the 400 or 800",
+      "about": "A 400 or 800 with 48 KB starts with AltirraOS, which UGM serves under its licence, and UGM's own disk runs the program file (.xex) that you give: for programs that an 800XL does not run, and for games with four joysticks.",
+      "roots": [
+        "atari8bit"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "400 or 800 (48 KB)",
+              0
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (60 pictures a second)",
+              0
+            ],
+            [
+              "PAL (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "served": "altirraos_800"
+        },
+        "disk": {
+          "given": "the program file (.xex)",
+          "into": {
+            "made": "program_disk",
+            "at": 656,
+            "length_at": 25,
+            "length_bytes": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "A disk on the 400 or 800",
+      "about": "A 400 or 800 with 48 KB starts with AltirraOS, which UGM serves under its licence, from the disk image (.atr) that you give: for disks that an 800XL does not run.",
+      "roots": [
+        "atari8bit"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "400 or 800 (48 KB)",
+              0
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (60 pictures a second)",
+              0
+            ],
+            [
+              "PAL (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "served": "altirraos_800"
+        },
+        "disk": {
+          "given": "the disk image (.atr)"
+        }
+      }
+    },
+    {
+      "name": "A cartridge on the 400 or 800",
+      "about": "A 400 or 800 with 48 KB starts with AltirraOS, which UGM serves under its licence, with the cartridge file (.car, or its ROM alone) that you give.",
+      "roots": [
+        "atari8bit"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "400 or 800 (48 KB)",
+              0
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (60 pictures a second)",
+              0
+            ],
+            [
+              "PAL (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "served": "altirraos_800"
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.car or .rom)"
+        }
+      }
+    },
+    {
+      "name": "A disk with Atari's own ROM",
+      "about": "An 800XL or 130XE starts from the disk image (.atr) that you give with the start-up ROM of 16 KB that you give, a copy of your own computer's: for programs that call Atari's ROM at places of its own.",
+      "roots": [
+        "atari8bit"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "800XL (64 KB)",
+              1
+            ],
+            [
+              "130XE (128 KB)",
+              2
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (60 pictures a second)",
+              0
+            ],
+            [
+              "PAL (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "given": "the start-up ROM (16 KB)"
+        },
+        "disk": {
+          "given": "the disk image (.atr)"
+        }
+      }
+    },
+    {
+      "name": "Scorch",
+      "about": "Scorch, an artillery game for one to six players, human or not, which its authors give to the public domain and UGM serves: aim with the joystick or the arrow keys, and fire with the trigger or the space bar.",
+      "roots": [
+        "atari8bit"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "800XL (64 KB)",
+              1
+            ],
+            [
+              "130XE (128 KB)",
+              2
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (60 pictures a second)",
+              0
+            ],
+            [
+              "PAL (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "served": "altirraos_xl"
+        },
+        "disk": {
+          "served": "scorch",
+          "into": {
+            "made": "program_disk",
+            "at": 656,
+            "length_at": 25,
+            "length_bytes": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "BASIC",
+      "about": "An 800XL or 130XE starts at the Ready prompt of Altirra BASIC, with AltirraOS; UGM serves both under their licence.",
+      "roots": [
+        "atari8bit"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "800XL (64 KB)",
+              1
+            ],
+            [
+              "130XE (128 KB)",
+              2
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (60 pictures a second)",
+              0
+            ],
+            [
+              "PAL (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "served": "altirraos_xl"
+        },
+        "basic": {
+          "served": "altirra_basic"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own start-up ROM draws bars of 16 luminances, 16 hues and 4 playfields, with four players over them, and plays a tone, with no ROMs of the computer's own.",
+      "roots": [
+        "atari8bit"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "800XL (64 KB)",
+              1
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "NTSC (60 pictures a second)",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}
