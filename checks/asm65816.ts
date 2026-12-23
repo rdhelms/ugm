@@ -243,32 +243,34 @@ export function assemble65816(source: string): Assembled65816 {
   return result!;
 }
 
-// A cartridge image of `size` bytes (a power of two, at least 32 KiB) from an assembled program, in the LoROM
-// layout: the image's byte at offset o is at bank (o >> 15) | 0x80 (and the bank without bit 7), address
-// 0x8000 + (o & 0x7FFF). Unwritten bytes are 0xFF.
-export function lorom(a: Assembled65816, size: number): Uint8Array {
-  const out = new Uint8Array(size).fill(0xff);
-  for (const [at, b] of a.bytes) {
-    if ((at & 0xffff) < 0x8000) throw new Error(`byte at $${at.toString(16)} is outside the LoROM cartridge`);
-    const o = (((at >> 16) & 0x7f) << 15) | (at & 0x7fff);
-    if (o >= size) throw new Error(`byte at $${at.toString(16)} is beyond the image's ${size} bytes`);
-    out[o] = b;
-  }
-  return out;
+// The layouts of a cartridge's ROM: each gives the image's offset of the byte at a 24-bit address where the ROM
+// answers, or undefined where the layout has none.
+// - lorom: 32 KiB a bank, at 8000-FFFF.
+// - hirom: 64 KiB a bank, at 0000-FFFF of banks 40-7D and C0-FF, and its upper half at 8000-FFFF of 00-3F and 80-BF.
+// - exlorom, exhirom: the same with the first 4 MiB in banks 80-FF and the rest in banks 00-7D.
+export type Layout = 'lorom' | 'hirom' | 'exlorom' | 'exhirom';
+export function romOffset(layout: Layout, at: number): number | undefined {
+  const bank = at >> 16;
+  const low = at & 0xffff;
+  if (bank === 0x7e || bank === 0x7f) return undefined;
+  const rest = layout.startsWith('ex') && bank < 0x80 ? 0x400000 : 0;
+  if (layout.endsWith('lorom')) return low < 0x8000 ? undefined : rest + ((bank & 0x7f) << 15) + (low & 0x7fff);
+  return low < 0x8000 && (bank & 0x40) === 0 ? undefined : rest + ((bank & 0x3f) << 16) + low;
 }
 
-// The same in the HiROM layout: the image's byte at offset o is at bank 0xC0 | (o >> 16), address o & 0xFFFF (and
-// in banks 0x00-0x3F and 0x80-0xBF at 0x8000-0xFFFF of the upper half of each 64 KiB).
-export function hirom(a: Assembled65816, size: number): Uint8Array {
-  const out = new Uint8Array(size).fill(0xff);
+// A cartridge image in a layout from an assembled program: whole banks, to the last bank written. Unwritten bytes are
+// 0xFF.
+export function cartridgeImage(a: Assembled65816, layout: Layout): Uint8Array {
+  const placed: [number, number][] = [];
+  let last = 0;
   for (const [at, b] of a.bytes) {
-    const bank = (at >> 16) & 0xff;
-    let o: number;
-    if (bank >= 0xc0 || (bank >= 0x40 && bank < 0x7e)) o = ((bank & 0x3f) << 16) | (at & 0xffff);
-    else if ((at & 0xffff) >= 0x8000 && (bank & 0x7f) < 0x40) o = ((bank & 0x3f) << 16) | (at & 0xffff);
-    else throw new Error(`byte at $${at.toString(16)} is outside the HiROM cartridge`);
-    if (o >= size) throw new Error(`byte at $${at.toString(16)} is beyond the image's ${size} bytes`);
-    out[o] = b;
+    const o = romOffset(layout, at);
+    if (o === undefined) throw new Error(`byte at $${at.toString(16)} is outside the cartridge's ROM`);
+    placed.push([o, b]);
+    last = Math.max(last, o);
   }
+  const bank = layout.endsWith('lorom') ? 0x8000 : 0x10000;
+  const out = new Uint8Array(Math.ceil((last + 1) / bank) * bank).fill(0xff);
+  for (const [o, b] of placed) out[o] = b;
   return out;
 }

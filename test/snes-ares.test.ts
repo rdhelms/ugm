@@ -18,13 +18,14 @@ const PROCESSORS = ['arm7tdmi', 'gsu', 'hg51b', 'spc700', 'upd96050', 'wdc65816'
 const SNES: AresConsole = {
   name: 'snes',
   revision: ARES_REVISION,
-  folders: ['ares/sfc', ...PROCESSORS.map((p) => `ares/component/processor/${p}`)],
+  folders: ['ares/sfc', 'mia/medium', 'mia/Database', ...PROCESSORS.map((p) => `ares/component/processor/${p}`)],
   units: [
     ...['cartridge', 'controller', 'coprocessor', 'cpu', 'dsp', 'expansion', 'memory', 'ppu', 'slot', 'smp', 'system'].map((d) => `ares/sfc/${d}/${d}.cpp`),
     'ares/sfc/ppu-performance/ppu.cpp',
     ...PROCESSORS.map((p) => `ares/component/processor/${p}/${p}.cpp`),
     'thirdparty/sljitAllocator.cpp',
   ],
+  apart: false,
   // Only the light guns' crosshairs, which the oracle defines empty.
   resource: `namespace Resource::Sprite::SuperFamicom {
 extern const unsigned char CrosshairBlue[1];
@@ -45,12 +46,13 @@ partsOnlyTest('ares\'s whole SNES gives, for each run of checks/snes-ares.ts, th
   mkdirSync(dir, { recursive: true });
   const iplFile = join(dir, 'ipl.rom');
   writeFileSync(iplFile, Uint8Array.from(d.tables[ipl.init].values.map(Number)));
+  const boards = join(aresFolder(SNES), 'src', 'mia', 'Database', 'Super Famicom Boards.bml');
   assert.equal(RUNS.length, ARES_SAW.length);
   RUNS.forEach((run, k) => {
     const cartridge = run.cartridge();
     const file = join(dir, `run${k}.sfc`);
     writeFileSync(file, build(cartridge));
-    const bytes = new Uint8Array(execFileSync(exe, [iplFile, file, cartridge.layout ?? 'lorom', String(run.frames), String(run.lines), String(run.buttons)], { maxBuffer: 1 << 26 }));
+    const bytes = new Uint8Array(execFileSync(exe, [iplFile, boards, file, String(run.frames), String(run.lines), String(run.buttons)], { maxBuffer: 1 << 26 }));
     assert.equal(sha256(bytes), ARES_SAW[k], run.name);
   });
 });

@@ -1,14 +1,14 @@
 // The Super Nintendo Entertainment System (NTSC, SNS-001): the 5A22 (a 65C816, machines/wdc65816, with the 5A22's
 // DMA and HDMA, multiplier and divider, timers and interrupts, and controller ports), 128 KiB of work RAM, the PPU
 // (machines/snes-ppu), the sound unit (sound.ugm), two standard controllers, and the cartridge that the person
-// supplies: its ROM, as a LoROM board (HIROM = 0) or a HiROM board (HIROM = 1). The cartridge's file is its ROM,
-// after a copier's header of 512 bytes when the file's length is 512 more than a multiple of 1024 (a ROM's length is
-// a multiple of 1024).
+// supplies: its ROM and its RAM, on the board that the ROM's own header names. The cartridge's file is its ROM, after a
+// copier's header of 512 bytes when the file's length is 512 more than a multiple of 1024 (a ROM's length is a
+// multiple of 1024).
 //
 // Derived from ares's S-CPU (ares/sfc/cpu, ISC, revision 99a40a48677075c4b6b120ef69c656fe48fbed98), its bus and its
-// LoROM and HiROM boards' maps (ares/sfc/memory, mia/Database/Super Famicom Boards.bml); see about.json derivedFrom.
-// Evidence: checks/snes-ares.ts runs UGM-built programs on this console and compares its pictures and its sound RAM
-// with ares's.
+// boards' maps (ares/sfc/memory, mia/Database/Super Famicom Boards.bml), and the way it finds a cartridge's board
+// (mia/medium/super-famicom.cpp); see about.json derivedFrom. Evidence: checks/snes-ares.ts runs UGM-built programs on
+// this console and compares its pictures, its RAM, its sound RAM and the cartridge's RAM with ares's.
 //
 // Clock. One tick is 2 cycles of the master clock (21 477 272 Hz, 6 x 315 / 88 MHz). The sound unit's clock is 1/24
 // of 24 606 720 Hz (the sound unit's own oscillator, at ares's 32 040 samples a second): its ticks fall in the ticks
@@ -35,10 +35,14 @@
 //   bits 1..0); 2180 the work RAM at WMADD (which counts up); 2181-2183 WMADD; 4016-4017 the controller ports; 4200-421F
 //   the 5A22's registers; 4300-437F the DMA channels' registers.
 // - 7E-7F: the work RAM.
-// - The ROM, at an offset that the board's map gives, mirrored to the ROM's size as ares mirrors it: LoROM, banks
-//   00-7D at 8000-FFFF and 40-7D at 0000-7FFF, offset (bank x 32 KiB) + (address modulo 32 KiB); HiROM, banks 00-3F at
-//   8000-FFFF and 40-7D at 0000-FFFF, offset (bank x 64 KiB) + address. Banks FE-FF, unlike 7E-7F, are ROM at every
-//   address, by the same offsets (with the bank's own number).
+// - The cartridge, everywhere else at 6000-FFFF of banks 00-3F and at every address of banks 40-7D (and of FE-FF). Its
+//   board says where its ROM and RAM answer; a ROM or RAM smaller than its place repeats there, as ares mirrors it.
+//   - LoROM, 32 KiB of ROM a bank: the ROM at 8000-FFFF. Without RAM, the ROM also at 0000-7FFF of banks 40-7D. With
+//     RAM, the RAM in banks 70-7D: at every address when the ROM has at most 2 MiB, else at 0000-7FFF.
+//   - HiROM, 64 KiB of ROM a bank: the ROM at 8000-FFFF of banks 00-3F and at every address of banks 40-7D; the RAM at
+//     6000-7FFF of banks 20-3F, 8 KiB a bank.
+//   - ExLoROM and ExHiROM, for more than 4 MiB: as LoROM and HiROM, but banks 80-FF have the ROM's first 4 MiB and
+//     banks 00-7D the rest.
 // - Anything else reads as the last value on the data bus (the 5A22's MDR) and is not written. Reads of 4000-43FF do
 //   not change the MDR.
 //
@@ -49,22 +53,24 @@
 // Where this description departs from ares: the interrupt lock after DMA, HDMA and writes to NMITIMEN (ares delays an
 // interrupt by an instruction there); the reset's start (here the processor is held in reset to cycle 134, then its
 // reset sequence starts with an internal cycle of 6; ares holds it to cycle 132, then reads for 8 cycles in that
-// cycle's place); WRAM, VRAM and the registers start at 0 (ares: random values).
+// cycle's place); WRAM, VRAM and the registers start at 0 (ares: random values); a header whose RAM size is FF, as an
+// unwritten one's, means a cartridge without RAM (ares: 128 KiB).
 //
-// Not described: cartridge RAM and coprocessors (SA-1, Super FX, DSP-n and others); PAL; the expansion port; other
+// Not described: coprocessors (SA-1, Super FX, DSP-n and others); PAL; the expansion port; other
 // controllers; the controllers' second data lines (multitap).
-component snes(HIROM: u1 = 0) {
+component snes {
   // The controllers' buttons, 1 held: bits 0..11 up, down, left, right, B, A, Y, X, L, R, Select, Start.
   in pad1: u12;
   in pad2: u12;
 
-  inst board: snes_board(HIROM = HIROM);
+  inst board: snes_board;
 
   host clock main(ticks = 945000000, seconds = 88);
   host video screen(memory = board.ppu.screen, width = 512, height = 239, frame = board.ppu.frame,
     shown_width = board.ppu.shown_columns, shown_height = board.ppu.shown_rows, pixel_shape = [4, 7]);
   host audio dsp(samples = 32040, seconds = 1, strobe = board.sample, channels = [board.sound.left, board.sound.right]);
   host media cartridge(memory = board.rom, length = board.rom_length);
+  host save cartridge_ram(memory = board.cart_ram);
   host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [5, 4, 7, 6, 8, 9, 10, 11],
     labels = ["A", "B", "X", "Y", "L", "R", "Select", "Start"]);
   host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [5, 4, 7, 6, 8, 9, 10, 11],
@@ -76,7 +82,7 @@ component snes(HIROM: u1 = 0) {
   }
 }
 
-component snes_board(HIROM: u1 = 0) {
+component snes_board {
   in pad1: u12;
   in pad2: u12;
   out sample: u1;
@@ -135,8 +141,18 @@ component snes_board(HIROM: u1 = 0) {
   inst sound: snes_sound(from_main = apu_in, to_main = apu_out) clock sclock;
 
   mem wram: u8[131072];
-  mem rom: u8[4194816];      // the cartridge's file: up to 4 MiB of ROM, after a copier's header of 512 bytes or none
+  mem rom: u8[8389120];     // the cartridge's file: up to 8 MiB of ROM, after a copier's header of 512 bytes or none
   reg rom_length: u32;
+  mem cart_ram: u8[262144]; // the cartridge's RAM, which its battery keeps
+
+  // The cartridge's board, found from its ROM while reset holds the processor (below, "The cartridge").
+  reg rom_start: u10;       // the ROM's first byte in the file: 512 after a copier's header, 0 without one
+  reg rom_pages: u11;       // the ROM's length in pages of 8 KiB, rounded up
+  reg board: u3;
+  reg ram_mask: u18;        // the RAM's length in bytes less 1
+  reg has_ram: u1;
+  mem map_kind: u2[2048];   // for each 8 KiB of the 24-bit address: what the cartridge has there
+  mem map_page: u10[2048];  // and which 8 KiB of it
 
   wire cpu_step: u1;
   wire sclock: u1;
@@ -272,45 +288,111 @@ component snes_board(HIROM: u1 = 0) {
   reg pb_dot: u9;           // the PPU's counters at the access
   reg pb_v: u9;
 
-  // ROM offset as ares mirrors it to `size` bytes.
-  fn mirror(address: u32, size: u32) -> u32 {
-    if size == 0 { return 0; }
-    var a: u32 = address;
-    var s: u32 = size;
-    var base: u32 = 0;
-    var mask: u32 = 0x800000;
-    for k: u5 in 0..24 {
-      if a >= s {
-        for j: u5 in 0..24 {
-          if (a & mask) == 0 { mask = mask >> 1; }
+  // The cartridge.
+  const NOTHING: u2 = 0;
+  const ROM: u2 = 1;
+  const RAM: u2 = 2;
+  const LOROM: u3 = 0;        // LoROM without RAM
+  const LOROM_RAM: u3 = 1;    // LoROM of at most 2 MiB with RAM
+  const LOROM_BIG_RAM: u3 = 2; // LoROM of more than 2 MiB with RAM
+  const EXLOROM: u3 = 3;
+  const HIROM: u3 = 4;
+  const EXHIROM: u3 = 5;
+
+  // The ROM's byte at an offset, and its 16-bit words.
+  fn rom_byte(offset: u23) -> u8 { return rom[zext(offset, 24) + zext(rom_start, 24)]; }
+  fn rom_word(offset: u23) -> u16 { return cat(rom_byte(offset + 1), rom_byte(offset)); }
+
+  // How plausible the internal header at `at` is (the header's first byte, 16 before the title), plus 32, or 0 when
+  // there can be none: the first instruction at its reset vector, its checksum and its map mode.
+  fn header_score(at: u23) -> u8 {
+    if zext(at, 32) + 0x50 > rom_length - zext(rom_start, 32) { return 32; }
+    let mode: u8 = rom_byte(at + 0x25) & 0xEF;
+    let start: u16 = rom_word(at + 0x4C);
+    if start < 0x8000 { return 32; }
+    var score: u8 = 32;
+    match rom_byte(cat(at[22:15], start[14:0])) {
+      0x78 | 0x18 | 0x38 | 0x9C | 0x4C | 0x5C => { score = score + 8; }
+      0xC2 | 0xE2 | 0xAD | 0xAE | 0xAC | 0xAF | 0xA9 | 0xA2 | 0xA0 | 0x20 | 0x22 => { score = score + 4; }
+      0x40 | 0x60 | 0x6B | 0xCD | 0xEC | 0xCC => { score = score - 4; }
+      0x00 | 0x02 | 0xDB | 0x42 | 0xFF => { score = score - 8; }
+      _ => {}
+    }
+    if rom_word(at + 0x2C) + rom_word(at + 0x2E) == 0xFFFF { score = score + 4; }
+    if at == 0x7FB0 && mode == 0x20 { score = score + 2; }
+    if at == 0xFFB0 && mode == 0x21 { score = score + 2; }
+    return score < 32 ? 8'd32 : score;
+  }
+
+  // The page of a memory of `size` pages that answers at page `at`, as ares mirrors a memory whose size is not a
+  // power of two: the size's largest power of two first, then the rest repeated above it.
+  fn mirror(at: u11, size: u11) -> u11 {
+    var a: u11 = at;
+    var s: u11 = size;
+    var base: u11 = 0;
+    var bit: u11 = 0x400;
+    for k: u4 in 0..11 {
+      if a >= s && (a & bit) != 0 {
+        a = a - bit;
+        if s > bit {
+          s = s - bit;
+          base = base + bit;
         }
-        a = a - mask;
-        if s > mask {
-          s = s - mask;
-          base = base + mask;
-        }
-        mask = mask >> 1;
       }
+      bit = bit >> 1;
     }
     return base + a;
   }
 
-  fn is_rom(a: u24) -> u1 {
-    let bank: u8 = a[23:16];
+  // What the board has at page p of the address space (bits 10..3 the bank, 2..0 the address's bits 15..13): the kind
+  // in bits 12..11, the page in bits 10..0.
+  fn board_at(p: u11) -> u13 {
+    let bank: u8 = p[10:3];
     let low: u7 = bank[6:0];
-    if low >= 0x7E { return bank >= 0xFE ? 1'd1 : 1'd0; }
-    if HIROM == 1 {
-      return (low >= 0x40 || a[15] == 1) ? 1'd1 : 1'd0;
+    let upper: u1 = p[2];                       // 8000-FFFF
+    let lo_page: u11 = cat(1'd0, bank, p[1:0]);  // 32 KiB a bank
+    let six: u1 = p[2:0] == 3 ? 1'd1 : 1'd0;    // 6000-7FFF
+    if bank == 0x7E || bank == 0x7F { return 0; }
+    match board {
+      LOROM => {
+        if upper == 1 || low >= 0x40 { return cat(ROM, mirror(lo_page, rom_pages)); }
+      }
+      LOROM_RAM => {
+        if low >= 0x70 { return cat(RAM, lo_page); }
+        if upper == 1 { return cat(ROM, mirror(lo_page, rom_pages)); }
+      }
+      LOROM_BIG_RAM => {
+        if upper == 1 { return cat(ROM, mirror(lo_page, rom_pages)); }
+        if low >= 0x70 { return cat(RAM, lo_page); }
+      }
+      EXLOROM => {
+        let page: u11 = cat(2'd0, low, p[1:0]);
+        if upper == 1 {
+          if bank[7] == 1 { return cat(ROM, mirror(page, rom_pages)); }
+          return cat(ROM, rom_pages > 512 ? 512 + mirror(page, rom_pages - 512) : mirror(page, rom_pages));
+        }
+        if low >= 0x70 && has_ram == 1 { return cat(RAM, lo_page); }
+      }
+      HIROM => {
+        if upper == 1 || low >= 0x40 { return cat(ROM, mirror(p, rom_pages)); }
+        if six == 1 && low >= 0x20 && has_ram == 1 { return cat(RAM, 3'd0, bank); }
+      }
+      EXHIROM => {
+        if upper == 1 || low >= 0x40 {
+          if bank[7] == 1 { return cat(ROM, mirror(cat(2'd0, p[8:0]), rom_pages)); }
+          return cat(ROM, rom_pages > 512 ? 512 + mirror(cat(1'd0, p[9:0]), rom_pages - 512) : mirror(p, rom_pages));
+        }
+        if six == 1 && low >= 0x20 && has_ram == 1 { return cat(RAM, 3'd0, bank); }
+      }
+      _ => {}
     }
-    return (a[15] == 1 || low >= 0x40) ? 1'd1 : 1'd0;
+    return 0;
   }
 
-  // The offset in the cartridge's file of the ROM's byte at address a.
-  fn rom_offset(a: u24) -> u32 {
-    let header: u32 = rom_length[9:0] == 512 ? 32'd512 : 32'd0;
-    if HIROM == 1 { return header + mirror(zext(a, 32), rom_length - header); }
-    return header + mirror(cat(9'd0, a[23:16], a[14:0]), rom_length - header);
-  }
+  fn kind_at(a: u24) -> u2 { return map_kind[a[23:13]]; }
+  // The place in the cartridge's file of the ROM's byte at address a, and the place in its RAM of the RAM's.
+  fn rom_place(a: u24) -> u24 { return zext(cat(map_page[a[23:13]], a[12:0]), 24) + zext(rom_start, 24); }
+  fn ram_place(a: u24) -> u18 { return cat(map_page[a[23:13]][4:0], a[12:0]) & ram_mask; }
 
   // The cycles of a bus cycle at address a.
   fn wait(a: u24) -> u5 {
@@ -375,8 +457,13 @@ component snes_board(HIROM: u1 = 0) {
     let bank: u8 = a[23:16];
     let low: u16 = a[15:0];
     if bank[7:1] == 0x3F { return wram[a[16:0]]; }
-    if is_rom(a) == 1 { return rom_length == 0 ? mdr : rom[rom_offset(a)[22:0]]; }
-    if bank[6] == 1 { return mdr; }
+    if bank[6] == 1 || low >= 0x6000 {
+      match kind_at(a) {
+        ROM => { return rom[rom_place(a)]; }
+        RAM => { return cart_ram[ram_place(a)]; }
+        _ => { return mdr; }
+      }
+    }
     if low < 0x2000 { return wram[cat(4'd0, low[12:0])]; }
     if low >= 0x2100 && low < 0x2140 { return ppu.dout; }
     if low >= 0x2140 && low < 0x2180 { return apu_out[low[1:0]]; }
@@ -474,6 +561,49 @@ component snes_board(HIROM: u1 = 0) {
     ppu.latch = pb_latch;
     ppu.latch_h = pb_dot;
     ppu.latch_v = pb_v;
+  }
+
+  // Finds the cartridge's board from its internal header: the header is at the place of the LoROM's (ROM offset
+  // 7FB0), the HiROM's (FFB0), the ExLoROM's (407FB0) or the ExHiROM's (40FFB0), whichever is the most plausible,
+  // because each board puts the processor's vectors, which follow the header, at that place.
+  proc find_board() {
+    var best: u8 = header_score(0x7FB0);
+    var at: u23 = 0x7FB0;
+    var found: u3 = LOROM;
+    let hi: u8 = header_score(0xFFB0);
+    if hi > best { best = hi; at = 0xFFB0; found = HIROM; }
+    let ex_lo: u8 = header_score(0x407FB0);
+    if ex_lo > 32 && ex_lo + 4 > best { best = ex_lo + 4; at = 0x407FB0; found = EXLOROM; }
+    let ex_hi: u8 = header_score(0x40FFB0);
+    if ex_hi > 32 && ex_hi + 4 > best { best = ex_hi + 4; at = 0x40FFB0; found = EXHIROM; }
+    // FF is a header left unwritten.
+    let size: u8 = rom_byte(at + 0x28);
+    if size != 0 && size != 0xFF {
+      let log2: u3 = (size - 1)[2:0];      // the RAM is 2 KiB << log2
+      has_ram = 1;
+      ram_mask = ((19'd2048 << log2) - 1)[17:0];
+      if found == LOROM { found = rom_pages > 256 ? LOROM_BIG_RAM : LOROM_RAM; }
+    }
+    board = found;
+  }
+
+  // Power-on, while reset holds the processor: the file's parts, the board, then the map, 32 pages a tick.
+  proc power_on() {
+    if reset_ticks == 0 {
+      rom_start = rom_length[9:0] == 512 ? 10'd512 : 10'd0;
+      rom_pages = ((rom_length - (rom_length[9:0] == 512 ? 32'd512 : 32'd0) + 8191) >> 13)[10:0];
+      return;
+    }
+    if rom_pages == 0 { return; }
+    if reset_ticks == 1 { find_board(); return; }
+    if reset_ticks < 66 {
+      for k: u6 in 0..32 {
+        let p: u11 = cat((reset_ticks - 2)[5:0], k[4:0]);
+        let at: u13 = board_at(p);
+        map_kind[p] = at[12:11];
+        map_page[p] = at[9:0];
+      }
+    }
   }
 
   // The checks between steps, and the start of a step of n cycles.
@@ -626,8 +756,10 @@ component snes_board(HIROM: u1 = 0) {
       return;
     }
     if bank[7:1] == 0x3F { wram[a[16:0]] = d; return; }
-    if is_rom(a) == 1 { return; }
-    if bank[6] == 1 { return; }
+    if bank[6] == 1 || low >= 0x6000 {
+      if kind_at(a) == RAM { cart_ram[ram_place(a)] = d; }
+      return;
+    }
     if low < 0x2000 { wram[cat(4'd0, low[12:0])] = d; return; }
     if low >= 0x2140 && low < 0x2180 { apu_in[low[1:0]] = d; return; }
     if low == 0x2180 { wram[wram_addr] = d; wram_addr = wram_addr + 1; return; }
@@ -1193,6 +1325,9 @@ component snes_board(HIROM: u1 = 0) {
       if left == 0 { post = 1; }
     }
     ck = ck + 2;
-    if reset_ticks < RESET { reset_ticks = reset_ticks + 1; }
+    if reset_ticks < RESET {
+      power_on();
+      reset_ticks = reset_ticks + 1;
+    }
   }
 }
