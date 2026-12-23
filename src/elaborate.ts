@@ -126,7 +126,7 @@ class Elaborator {
     const rootDecl = this.components.get(name);
     if (!rootDecl) throw err(`no component named "${name}"`, null);
     for (const c of this.constDecls.keys()) this.constant(c, GLOBAL, null);
-    const args = params.map(([n, value]) => ({ pos: rootDecl.pos, name: n, value: { k: 'num' as const, pos: rootDecl.pos, num: { value, width: null, care: null, digitBits: 0 } } }));
+    const args = params.map(([n, value]) => ({ pos: rootDecl.pos, name: n, index: null, value: { k: 'num' as const, pos: rootDecl.pos, num: { value, width: null, care: null, digitBits: 0 } } }));
     const made = this.instanceOf(rootDecl, args, GLOBAL, rootDecl.pos);
     const root = this.allocate(made.comp, '', [name], made.scope, name, new Map());
     this.bodies(root, null);
@@ -349,8 +349,9 @@ class Elaborator {
 
   // ----- instances ---------------------------------------------------------------------------------------------
 
-  // The scope of an instance of `comp` whose parameters are set by `args`, evaluated in the parent's scope.
-  private scopeOf(comp: S.ComponentDecl, args: { pos: Pos; name: string; value: S.Expr }[], parent: Scope, pos: Pos): Scope {
+  // The scope of an instance of `comp` whose parameters are set by `args`, evaluated in the parent's scope, but for
+  // those of `model`, which a model's declaration sets, evaluated among the global constants.
+  private scopeOf(comp: S.ComponentDecl, args: S.Setting[], parent: Scope, pos: Pos, model: S.Setting[] = []): Scope {
     const params = new Map<string, { width: number; value: bigint }>();
     for (const a of args) {
       if (!comp.params.some((p) => p.name === a.name)) throw err(`component "${comp.name}" has no parameter "${a.name}"`, a.pos);
@@ -362,7 +363,7 @@ class Elaborator {
       const expr = given ? given.value : p.default;
       if (!expr) throw err(`parameter "${p.name}" of "${comp.name}" has no default, so it must be set`, pos);
       // A given value is evaluated where it is written; a default, among the global constants.
-      const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null, scope: given ? parent : GLOBAL };
+      const ctx: Ctx = { inst: null, mode: 'const', scopes: [], locals: [], ret: null, scope: given && !model.includes(given) ? parent : GLOBAL };
       params.set(p.name, { width: p.width, value: evaluateConstant(this.exprAt(expr, p.width, ctx), this.tables) });
     }
     const values = [...params].map(([n, v]) => `${n}=${v.value}`).join(',');
@@ -370,15 +371,17 @@ class Elaborator {
   }
 
   // The component of an instance of `comp` and the instance's scope: for a model, the component that it is a model of,
-  // with the parameters that the model sets (each evaluated among the global constants) and the others at their
-  // defaults.
-  private instanceOf(comp: S.ComponentDecl, args: { pos: Pos; name: string; value: S.Expr }[], parent: Scope, pos: Pos): { comp: S.ComponentDecl; scope: Scope } {
+  // with the parameters that the model sets (each evaluated among the global constants) and those of the others that
+  // `args` sets.
+  private instanceOf(comp: S.ComponentDecl, args: S.Setting[], parent: Scope, pos: Pos): { comp: S.ComponentDecl; scope: Scope } {
     if (comp.model === null) return { comp, scope: this.scopeOf(comp, args, parent, pos) };
-    if (args.length > 0) throw err(`"${comp.name}" is a model, whose parameters are set by its declaration`, args[0].pos);
+    const { model } = comp;
+    const again = args.find((a) => model.args.some((b) => b.name === a.name));
+    if (again) throw err(`"${comp.name}" is a model whose declaration sets "${again.name}"`, again.pos);
     const of = this.components.get(comp.model.component);
     if (!of) throw err(`no component named "${comp.model.component}"`, comp.model.pos);
     if (of.model !== null) throw err(`"${comp.model.component}" is itself a model; a model is of a component declared with its members`, comp.model.pos);
-    return { comp: of, scope: this.scopeOf(of, comp.model.args, GLOBAL, comp.model.pos) };
+    return { comp: of, scope: this.scopeOf(of, [...args, ...model.args], parent, comp.model.pos, model.args) };
   }
 
   // `name`: the name of the component instantiated, which for a model is the model's name.

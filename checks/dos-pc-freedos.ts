@@ -28,7 +28,7 @@ import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.t
 import { readFile, writeFiles } from '../web/fat.ts';
 import { Asm, mem } from './asm86.ts';
 import { unzip } from './formats.ts';
-import { cmos, ROMBIOS, ROMBIOS_SHA256, startPc, ticksPerSecond } from './dos-pc-rombios.ts';
+import { BY_INSTRUCTIONS, checkOn, cmos, ROMBIOS, ROMBIOS_SHA256, startPc, ticksPerSecond } from './dos-pc-rombios.ts';
 import { machineDescription } from './tiers.ts';
 
 export const FREEDOS = 'https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.4/FD14-FloppyEdition.zip';
@@ -157,9 +157,9 @@ export async function bootFromHardDisk(env: CheckEnv, disk: Uint8Array, done: (t
   return { s, text };
 }
 
-// The check on the PC `root` (dos_pc, or dos_pc_486 with the 80486DX, whose check's id ends in -486).
+// The check on the PC `root`, one of those of checkOn (checks/dos-pc-rombios.ts), which ends the check's id.
 export const freedosCheck = (root: string): Check => ({
-  id: root === 'dos_pc' ? 'dos-pc-freedos' : 'dos-pc-freedos-486',
+  id: checkOn('dos-pc-freedos', root),
   machine: 'dos-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
     const boot = await freedosBootDisk(env);
@@ -181,3 +181,4 @@ export const freedosCheck = (root: string): Check => ({
 });
 export const dosPcFreedos = freedosCheck('dos_pc');
 export const dosPcFreedos486 = freedosCheck('dos_pc_486');
+export const dosPcFreedosInstructions = freedosCheck(BY_INSTRUCTIONS);

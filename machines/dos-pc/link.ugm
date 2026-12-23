@@ -1,0 +1,106 @@
+// The PC whose 80486DX runs whole instructions (dos_pc_486_sb16 with CLOCKS 12: machines/dos-pc, CLOCKS) as an
+// abstraction of the clock-level one (dos_pc_486_sb16). Corresponding ticks are the first ticks of the I/O channel's
+// writes to port 80h (the page register that no DMA channel uses, which PCs' self-tests write their progress to): all
+// that the program did before the write is done, on both levels, and the processor waits. There these are equal: the
+// processor's registers; the RAM; the registers of the board, its chips and the cards that programs write; and the
+// video memory. What moves with time (the counters, the clock's time and date, the beam's place, the sounds, what the
+// next edge of a request line will be compared with) is not mapped, since the two levels do the same things at
+// different instants. Evidence: checks/dos-pc-link.ts runs both side by side.
+
+link dos_pc_instructions {
+  lower dos_pc_486_sb16;
+  higher dos_pc_486_sb16(CLOCKS = 12);
+  at lower board.isa_iow when board.isa_addr == 0x80 && card.iow_last == 0;
+  at higher board.isa_iow when board.isa_addr == 0x80 && card.iow_last == 0;
+  board.cpu.r = board.cpu.r;
+  board.cpu.sr = board.cpu.sr;
+  board.cpu.sbase = board.cpu.sbase;
+  board.cpu.slim = board.cpu.slim;
+  board.cpu.sacc = board.cpu.sacc;
+  board.cpu.cpl = board.cpu.cpl;
+  board.cpu.cr0 = board.cpu.cr0;
+  board.cpu.ip = board.cpu.ip;
+  board.cpu.flags = board.cpu.flags;
+  board.ram = board.ram when board.cpu.wb_c == 0;
+  board.page = board.page;
+  board.port_b = board.port_b;
+  board.p92 = board.p92;
+  board.pic1.isr = board.pic1.isr;
+  board.pic1.imr = board.pic1.imr;
+  board.pic1.icw1 = board.pic1.icw1;
+  board.pic1.icw2 = board.pic1.icw2;
+  board.pic1.icw3 = board.pic1.icw3;
+  board.pic1.aeoi = board.pic1.aeoi;
+  board.pic1.init = board.pic1.init;
+  board.pic1.lowest = board.pic1.lowest;
+  board.pic2.isr = board.pic2.isr;
+  board.pic2.imr = board.pic2.imr;
+  board.pic2.icw1 = board.pic2.icw1;
+  board.pic2.icw2 = board.pic2.icw2;
+  board.pic2.icw3 = board.pic2.icw3;
+  board.pic2.aeoi = board.pic2.aeoi;
+  board.pic2.init = board.pic2.init;
+  board.pic2.lowest = board.pic2.lowest;
+  board.pit.reload = board.pit.reload;
+  board.pit.mode = board.pit.mode;
+  board.pit.rw = board.pit.rw;
+  board.pit.bcd = board.pit.bcd;
+  board.pit.lo_next = board.pit.lo_next;
+  board.dma1.base_addr = board.dma1.base_addr;
+  board.dma1.cur_addr = board.dma1.cur_addr;
+  board.dma1.base_count = board.dma1.base_count;
+  board.dma1.cur_count = board.dma1.cur_count;
+  board.dma1.mode = board.dma1.mode;
+  board.dma1.command = board.dma1.command;
+  board.dma1.status = board.dma1.status;
+  board.dma1.mask = board.dma1.mask;
+  board.dma1.ff = board.dma1.ff;
+  board.dma2.base_addr = board.dma2.base_addr;
+  board.dma2.cur_addr = board.dma2.cur_addr;
+  board.dma2.base_count = board.dma2.base_count;
+  board.dma2.cur_count = board.dma2.cur_count;
+  board.dma2.mode = board.dma2.mode;
+  board.dma2.command = board.dma2.command;
+  board.dma2.status = board.dma2.status;
+  board.dma2.mask = board.dma2.mask;
+  board.dma2.ff = board.dma2.ff;
+  board.kbc.command = board.kbc.command;
+  board.kbc.outport = board.kbc.outport;
+  board.rtc.index = board.rtc.index;
+  card.vram = card.vram;
+  card.latch = card.latch;
+  card.seq = card.seq;
+  card.seq_index = card.seq_index;
+  card.gc = card.gc;
+  card.gc_index = card.gc_index;
+  card.attr = card.attr;
+  card.attr_index = card.attr_index;
+  card.attr_data = card.attr_data;
+  card.display_on = card.display_on;
+  card.crtc = card.crtc;
+  card.crtc_index = card.crtc_index;
+  card.misc = card.misc;
+  card.pel_mask = card.pel_mask;
+  card.dac = card.dac;
+  card.dac_write = card.dac_write;
+  card.dac_read = card.dac_read;
+  card.dac_step = card.dac_step;
+  card.dac_rstep = card.dac_rstep;
+  disk_card.disk.image = disk_card.disk.image;
+  disk_card.disk.count = disk_card.disk.count;
+  disk_card.disk.sector = disk_card.disk.sector;
+  disk_card.disk.cyl_lo = disk_card.disk.cyl_lo;
+  disk_card.disk.cyl_hi = disk_card.disk.cyl_hi;
+  disk_card.disk.dev_head = disk_card.disk.dev_head;
+  disk_card.disk.status = disk_card.disk.status;
+  disk_card.disk.error = disk_card.disk.error;
+  blaster.mixer.r = blaster.mixer.r;
+  blaster.mixer.index = blaster.mixer.index;
+  blaster.dsp.block = blaster.dsp.block;
+  blaster.dsp.speaker = blaster.dsp.speaker;
+  blaster.dsp.held = blaster.dsp.held;
+  blaster.dsp.playing = blaster.dsp.playing;
+  blaster.dsp.wide = blaster.dsp.wide;
+  blaster.dsp.stereo = blaster.dsp.stereo;
+  blaster.dsp.signed = blaster.dsp.signed;
+}

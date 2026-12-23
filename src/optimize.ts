@@ -12,6 +12,7 @@
 
 import type * as I from './ir.ts';
 import { forChildren, isLeaf, readBeforeWritten } from './analysis.ts';
+import { tabulate } from './tabulate.ts';
 
 const UNROLL_STEPS = 16; // the most steps of a loop that is written out
 const UNROLL_SIZE = 1200; // the largest that a loop written out may be, in statements and expression nodes
@@ -815,7 +816,8 @@ const rewritten = new WeakMap<I.Design, I.Design>();
 export function optimize(d: I.Design): I.Design {
   let o = rewritten.get(d);
   if (!o) {
-    o = new Optimizer(d).run();
+    o = tabulate(new Optimizer(d).run());
+    dropUnused(o);
     rewritten.set(d, o);
   }
   return o;

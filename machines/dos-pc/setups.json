@@ -413,10 +413,33 @@
   "setups": [
     {
       "name": "A DOS game",
-      "about": "The PC with an 80486DX at 33 MHz, a VGA, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. Then FreeDOS runs your command from drive C.",
+      "about": "The PC with an 80486DX, a VGA, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. Then FreeDOS runs your command from drive C.",
       "roots": [
         "dos_pc_486_sb16"
       ],
+      "parameters": {
+        "CLOCKS": {
+          "label": "Processor",
+          "choices": [
+            [
+              "80486DX at 33 MHz",
+              12
+            ],
+            [
+              "80486DX at 16.5 MHz, for a computer too slow to play at 33 MHz",
+              6
+            ],
+            [
+              "80486DX at 11 MHz, for a slower one, or a game that runs too fast",
+              4
+            ],
+            [
+              "80486DX at 33 MHz, clock by clock: the most accurate, and far slower than the game should run",
+              0
+            ]
+          ]
+        }
+      },
       "command": "The command that starts the game from drive C, such as the name of its .EXE file; with none, DOS waits at drive C's prompt",
       "storages": {
         "bios": {
@@ -448,10 +471,33 @@
     },
     {
       "name": "A DOS game with SVGA",
-      "about": "The PC with an 80486DX at 33 MHz, a Cirrus Logic CL-GD5422 SVGA card with 1 MiB, whose BIOS has the VESA BIOS Extension, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. Then FreeDOS runs your command from drive C.",
+      "about": "The PC with an 80486DX, a Cirrus Logic CL-GD5422 SVGA card with 1 MiB, whose BIOS has the VESA BIOS Extension, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. Then FreeDOS runs your command from drive C.",
       "roots": [
         "dos_pc_486_svga_sb16"
       ],
+      "parameters": {
+        "CLOCKS": {
+          "label": "Processor",
+          "choices": [
+            [
+              "80486DX at 33 MHz",
+              12
+            ],
+            [
+              "80486DX at 16.5 MHz, for a computer too slow to play at 33 MHz",
+              6
+            ],
+            [
+              "80486DX at 11 MHz, for a slower one, or a game that runs too fast",
+              4
+            ],
+            [
+              "80486DX at 33 MHz, clock by clock: the most accurate, and far slower than the game should run",
+              0
+            ]
+          ]
+        }
+      },
       "command": "The command that starts the game from drive C, such as the name of its .EXE file; with none, DOS waits at drive C's prompt",
       "storages": {
         "bios": {

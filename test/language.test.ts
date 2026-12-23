@@ -216,7 +216,17 @@ test('a model is a component with some of its parameters set, and its instances 
   const root = new Machine(inline('component c(S: u8 = 1) { reg n: u8; tick { n = n + S; } } component m = c(S = 5);', 'm'));
   root.step();
   assert.equal(root.reg('n'), 5n);
-  rejects('component c(S: u8 = 1) { } component m = c(S = 2); component t { inst x: m(S = 3); }', /is a model, whose parameters are set by its declaration/);
+  // The parameters that the model leaves are its instances' and its roots' to set, each value read where it is written.
+  const text = `
+    component counter(STEP: u8 = 1, START: u8 = 0) { reg n: u8 = START; tick { n = n + STEP; } }
+    const THREE: u8 = 3;
+    component by_three = counter(STEP = THREE);
+    component t(FROM: u8 = 7) { inst a: by_three(START = FROM); }`;
+  assert.deepEqual(['t', 'by_three(START = 9)'].map((r) => inline(text, r).regs.map((x) => x.init)), [[7n], [9n]]);
+  const from9 = new Machine(inline(text, 'by_three(START = 9)'));
+  from9.step();
+  assert.equal(from9.reg('n'), 12n);
+  rejects('component c(S: u8 = 1) { } component m = c(S = 2); component t { inst x: m(S = 3); }', /"m" is a model whose declaration sets "S"/);
   rejects('component c(S: u8 = 1) { } component m = c(T = 2); component t { inst x: m; }', /has no parameter "T"/);
   rejects('component m = nothing; component t { inst x: m; }', /no component named "nothing"/);
   rejects('component c(S: u8 = 1) { } component m = c; component n = m; component t { inst x: n; }', /is itself a model/);

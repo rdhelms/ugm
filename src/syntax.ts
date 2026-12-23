@@ -5,9 +5,10 @@
 //   file       = { component | fn | const | link }
 //   component  = "component" IDENT [ "(" cparam { "," cparam } ")" ] "{" { member } "}"
 //              | "component" IDENT "=" IDENT [ "(" IDENT "=" expr { "," IDENT "=" expr } ")" ] ";"
-//                                           (a model: the second component with the parameters given set, each
-//                                           other one at its default; an instance of the model is an instance of
-//                                           that component with those parameters, and the model has none of its own)
+//                                           (a model: the second component with the parameters given set; an
+//                                           instance of the model is an instance of that component with those
+//                                           parameters, and may set the others, each of which has its default
+//                                           where the instance does not)
 //   cparam     = IDENT ":" type [ "=" expr ]       (a constant of each instance, set by "inst"; expr is its default)
 //   member     = ("in" | "out") IDENT ":" type ";"
 //              | "reg" IDENT ":" type [ "=" expr ] ";"
@@ -43,7 +44,7 @@
 //   const      = "const" IDENT ":" type [ "[" expr "]" ] "=" ( expr | "[" item { "," item } [","] "]" | TEXT ) ";"
 //   item       = expr [ ";" expr ] | TEXT  (a TEXT among the values of a table stands for the code of each character;
 //                                         "v ; n" stands for n values v, n a constant expression, which may be 0)
-//   link       = "link" IDENT "{" "lower" IDENT ";" "higher" IDENT ";" "at" "lower" point ";" [ "at" "higher" point ";" ]
+//   link       = "link" IDENT "{" "lower" root ";" "higher" root ";" "at" "lower" point ";" [ "at" "higher" point ";" ]
 //                { path [ "[" IDENT "]" ] "=" ( expr | path "[" expr ".." expr "]" ) [ "when" expr ] ";" } "}"
 //              (a mapping from the state of the lower root component to the state of the higher one; see link.ts;
 //              a path that names an instance maps every register and memory below it, from the same paths below the
@@ -51,6 +52,8 @@
 //              constant, from which a higher memory of b - a elements is mapped; m[i] = expr maps each element i of
 //              higher memory m from expr, in which i is the element's index; a map with "when" expr, a u1 expression
 //              over the lower Design's state and signals, is compared only at the corresponding ticks at which it is 1)
+//   root       = IDENT [ "(" IDENT "=" NUMBER { "," IDENT "=" NUMBER } ")" ]
+//                                          (a component, with values for some of its parameters)
 //   point      = path [ "when" expr ]       (the ticks in which u1 signal path is 1 and, when given, the u1 expr over
 //                                           that Design's state and signals is 1)
 //   path       = IDENT { "." IDENT }
@@ -152,7 +155,7 @@ export type Setting = { pos: Pos; name: string; index: string | null; value: Exp
 export type ComponentParam = { pos: Pos; name: string; width: number; default: Expr | null };
 // model: for a component declared as a model of another (it then has no parameters and no members of its own), that
 // component and the parameters set; null for a component declared with its members.
-export type ModelOf = { pos: Pos; component: string; args: { pos: Pos; name: string; value: Expr }[] };
+export type ModelOf = { pos: Pos; component: string; args: Setting[] };
 export type ComponentDecl = { k: 'component'; pos: Pos; name: string; params: ComponentParam[]; members: Member[]; model: ModelOf | null };
 
 // A value of a table's list, or `count` copies of it ("v ; n").
@@ -171,8 +174,8 @@ export type LinkDecl = {
   k: 'link';
   pos: Pos;
   name: string;
-  lower: string;
-  higher: string;
+  lower: string; // a root, as elaborate.ts's parseRoot reads it
+  higher: string; // likewise
   atLower: LinkPoint;
   atHigher: LinkPoint | null;
   maps: LinkMapDecl[];
@@ -396,10 +399,10 @@ class Parser {
     const name = this.ident().s;
     this.expect('{');
     this.expect('lower');
-    const lower = this.ident().s;
+    const lower = this.root();
     this.expect(';');
     this.expect('higher');
-    const higher = this.ident().s;
+    const higher = this.root();
     this.expect(';');
     this.expect('at');
     this.expect('lower');
@@ -428,6 +431,16 @@ class Parser {
       this.expect(';');
     }
     return { k: 'link', pos, name, lower, higher, atLower, atHigher, maps };
+  }
+
+  private root(): string {
+    const name = this.ident().s;
+    if (this.peek().s !== '(') return name;
+    const args = this.instArgs().map((a) => {
+      if (a.index !== null || a.value.k !== 'num' || a.value.num.care !== null) throw new DescriptionError('a root gives each parameter that it sets a number', a.pos);
+      return `${a.name} = ${a.value.num.value}`;
+    });
+    return `${name}(${args.join(', ')})`;
   }
 
   private point(): LinkPoint {

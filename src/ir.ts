@@ -65,7 +65,9 @@ export type Stmt =
   | { k: 'return'; value: Expr | null };
 
 // A function or procedure body. Parameters occupy locals 0 .. params-1.
-export type Routine = { name: string; params: Width[]; locals: Width[]; body: Stmt[] };
+// `tabled`, which elaboration never gives (only tabulate.ts does), says that a table of a fn's results, for every value
+// of its parameters, is worth its size.
+export type Routine = { name: string; params: Width[]; locals: Width[]; body: Stmt[]; tabled?: true };
 
 export type CombAssign = { signal: number; value: Expr };
 export type TickBody = { instance: string; locals: Width[]; body: Stmt[] };
