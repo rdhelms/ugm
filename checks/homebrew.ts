@@ -1,19 +1,21 @@
-// Games that people have published for the Game Boy, the Game Boy Color and the Game Boy Advance, played on UGM and on
-// another emulator, picture for picture.
+// Games that people have published for the Game Boy, the Game Boy Color, the Game Boy Advance and the NES, played on UGM
+// and on another emulator, picture for picture.
 //
 // The games are those that the Homebrew Hub (https://hh.gbdev.io) lists as games, whose entry states a licence that lets
 // anyone copy and change them, and whose cartridge is at most 8 MiB: every such game, chosen by nothing else. They are
 // fetched at test time from the Homebrew Hub's databases at DATABASE's revisions, each held to its SHA-256, and never
 // stored here. A game whose header has the CGB flag (0x143, bit 7) runs on the CGB (machines/cgb), any other Game Boy
 // game on the DMG (machines/dmg), and a Game Boy Advance game on machines/gba with Cult-of-GBA's BIOS (MIT licence), and
-// with the backup memory that the name in its program states.
+// with the backup memory that the name in its program states. Of the NES's database, whose entries state licences of games
+// less often, they are every game whose entry states one; they run on the NES (machines/nes) with the board that their
+// header gives.
 //
 // Each run powers the console on and presses the buttons of BUTTONS for FRAMES frames. Its result is the SHA-256 of the
 // SHA-256 of every picture that the console shows in that time. `seen` is that result as another emulator gives it:
 // for the Game Boys SameBoy (https://github.com/LIJI32/SameBoy, Expat licence) at SAMEBOY_REVISION, driven by
-// test/homebrew-sameboy-oracle.c, and for the Game Boy Advance ares (ISC licence) at the revision of checks/gba-ares.ts,
-// driven by test/gba-ares-oracle.cpp. test/homebrew.test.ts builds both and requires that they give exactly these
-// results. The check runs each game on the WebAssembly tier; a game passes when every picture is the same. The unit of
+// test/homebrew-sameboy-oracle.c, and for the Game Boy Advance and the NES ares (ISC licence) at the revisions of
+// checks/gba-ares.ts and checks/nes-ares.ts, driven by test/gba-ares-oracle.cpp and test/nes-ares-oracle.cpp.
+// test/homebrew.test.ts builds them and requires that they give exactly these results. The check runs each game on the WebAssembly tier; a game passes when every picture is the same. The unit of
 // the result is one game.
 
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
@@ -22,15 +24,17 @@ import { sha256 } from '../src/sha256.ts';
 import { Session } from '../src/host.ts';
 import { wasm } from '../src/wasm.ts';
 import { FILES as GAME_BOY_FILES } from './game-boy-test-roms.ts';
+import { NES_FILES } from './accuracycoin.ts';
 import { FILES as GBA_FILES, root as gbaRoot, type Backup } from './gba-ares.ts';
 
 export const SAMEBOY_REVISION = '5b883465370bc7ad5a3576d26e7cee2ec553d3a0';
 export const FRAMES = 600;
-export type Console = 'dmg' | 'cgb' | 'gba';
+export type Console = 'dmg' | 'cgb' | 'gba' | 'nes';
 
 const GAME_BOY_DATABASE = 'https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/';
 const GBA_DATABASE = 'https://raw.githubusercontent.com/gbadev-org/games/fa2a53895c130c37d4a49533f8f28b559b0618a8/entries/';
-const DATABASE: Record<Console, string> = { dmg: GAME_BOY_DATABASE, cgb: GAME_BOY_DATABASE, gba: GBA_DATABASE };
+const NES_DATABASE = 'https://raw.githubusercontent.com/nesdev-org/homebrew-db/7410c2d3e7cebbea4b4c68fd151c76c4aa46791c/entries/';
+const DATABASE: Record<Console, string> = { dmg: GAME_BOY_DATABASE, cgb: GAME_BOY_DATABASE, gba: GBA_DATABASE, nes: NES_DATABASE };
 const BIOS = 'https://raw.githubusercontent.com/Cult-of-GBA/BIOS/61158c3ca38e5742425c65ae3d7080c02f59df57/bios.bin';
 const BIOS_SHA256 = '5b5178cb8bc10c2a95546c9a72cd59575120d2a3034e900fc772c38c48fc2dd9';
 
@@ -177,6 +181,22 @@ export const GAMES: Record<Console, Game[]> = {
     { file: 'xniq/xniq-alpha.gba', licence: 'MIT', sha256: '49da35070ebfc3760a07354a0f90a68c16bd0590046cc99d8a7dfcd947563cc1',
       seen: 'e2ab01691e529319789782b9867b1387cae9472fc67c08f3ec347876fefbc81b' },
   ],
+  nes: [
+    { file: 'annalog/annalog.nes', licence: 'GPL-3.0-or-later', sha256: '4f485e6583b3543ec6976c618c0bcfccd2a164ed7018cf92ff8c0f27b507061d',
+      seen: '987b71acc405a6cc48466f12341d9af4b4ea73d501c1444e8107cc84a1f42d17' },
+    { file: 'croom/croom.nes', licence: 'GPL-3.0-or-later', sha256: '9b0b1e9b14b07a2e69db287e04f711e16af42b6cc85523b66bdfa640df80507a',
+      seen: 'f2cae05f95fe7ffdd8456e374dc64a29ebb925f08c66b4f51448b29305e2689c' },
+    { file: 'cybercoaster/cybercoaster.nes', licence: 'CC-BY-4.0', sha256: '40a7631e1ae15b2120437f080b623ea23c11d475429d568f11d33b0f80e234b1',
+      seen: 'a6e03c53e8876f9eba83f40f4df3e75ff3546e258b62f1b2d4d53c50517d4266' },
+    { file: 'novathesquirrel/nova.nes', licence: 'GPL-3.0-or-later; its pictures and sounds CC-BY-NC-SA-4.0', sha256: 'e4780e90b9d1587489bfb797d2ca395be21371ea9262fa9f87f99324ec6960ab',
+      seen: '7a4bc40a20e50e36367c7db1b2e3abfaed90ecbf7c2bb51b9e2a2eb5f04fb192' },
+    { file: 'rhde/rhde.nes', licence: 'FSFAP', sha256: 'b2c4748a5b3651e393572046daf126213653b58b55472cdfdf4b863834dd0241',
+      seen: 'cba750948e3809d465c10732206209390f27762ae226088bfca94ffb7219ac36' },
+    { file: 'thwaite/thwaite128.nes', licence: 'GPL-3.0-or-later', sha256: '80e0918ea17577477c2f1b16beefadf457f207931ffbeae7612d8d230f999843',
+      seen: '2fd04860cab94830ac8fd52d69a038f246bf8d868cd965bb2d2e39f01e719232' },
+    { file: 'zap-ruder/ruder.nes', licence: 'Zlib', sha256: 'dc007ccbeeb8aebe19e8ec08091c0a1140a22254804d7443dc82f3b955934d8b',
+      seen: '87d791f51802a24fbd3b8d9549ccf4a615ed39b9c3673cb1bc75b00c36462ee4' },
+  ],
 };
 
 async function pinned(env: CheckEnv, url: string, hash: string): Promise<Uint8Array> {
@@ -210,8 +230,9 @@ for (let frame = 0, state = 12345, held = 0; frame < FRAMES; frame++) {
   BUTTONS.push(part < (held >= 1 << NAMES.indexOf('Right') ? 20 : 8) ? held : 0);
 }
 // The same as the bits of the Game Boys' `buttons` (right, left, up, down, A, B, Select, Start); the Game Boy Advance's
-// `keys` have NAMES' order.
+// `keys` have NAMES' order; the NES's `pad1` has A, B, Select, Start, up, down, left, right.
 export const GAME_BOY_BUTTONS = BUTTONS.map((held) => ((held >> 4) | (held << 4)) & 0xff);
+export const NES_BUTTONS = BUTTONS.map((held) => (held & 0x0f) | ((held >> 2) & 0x30) | ((held << 1) & 0x40) | ((held << 3) & 0x80));
 
 // The backup memory of a Game Boy Advance game: its program holds the name of the library that uses it.
 export function backupOf(rom: Uint8Array): Backup {
@@ -222,8 +243,9 @@ export function backupOf(rom: Uint8Array): Backup {
   return 'ram';
 }
 
-// The bytes of a picture: a Game Boy's red, green and blue; the Game Boy Advance's 15 bits a pixel, low byte first.
-export const PICTURE: Record<Console, number> = { dmg: 160 * 144 * 3, cgb: 160 * 144 * 3, gba: 240 * 160 * 2 };
+// The bytes of a picture: a Game Boy's red, green and blue; the Game Boy Advance's 15 bits a pixel, low byte first; the
+// NES's red, green and blue.
+export const PICTURE: Record<Console, number> = { dmg: 160 * 144 * 3, cgb: 160 * 144 * 3, gba: 240 * 160 * 2, nes: 256 * 240 * 3 };
 
 // The result of a run that shows these pictures, one after another. The first of the Game Boy Advance is left out: the
 // console starts in forced blank (GBATEK, "LCD I/O Display Control"), which is white, and ares starts its picture black.
@@ -256,6 +278,15 @@ export function pictures(on: Console, session: Session, rom: Uint8Array, gbaBios
       }
       kept.push(picture);
     }
+  } else if (on === 'nes') {
+    session.load('cartridge', rom);
+    // The picture ends with line 239, and the buttons change at the start of line 0.
+    for (let frame = 0; frame < FRAMES; frame++) {
+      if (frame) session.run((262 - 240) * 341);
+      session.setInput('pad1', BigInt(NES_BUTTONS[frame]));
+      const { rgba } = session.run(2 * 341 * 262, { untilFrame: true }).frames[0];
+      kept.push(rgba.filter((_, k) => k % 4 !== 3));
+    }
   } else {
     session.load('cartridge', rom);
     const lcdc = session.machine.regSlot('board.ppu.lcdc');
@@ -275,11 +306,13 @@ export function pictures(on: Console, session: Session, rom: Uint8Array, gbaBios
   return all;
 }
 
+const SOURCES: Record<Console, readonly string[]> = { dmg: GAME_BOY_FILES, cgb: GAME_BOY_FILES, gba: GBA_FILES, nes: NES_FILES };
+
 const homebrew = (on: Console): Check => ({
   id: `${on}-homebrew`,
   machine: on,
   async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
-    const sources = await Promise.all((on === 'gba' ? GBA_FILES : GAME_BOY_FILES).map(async (file) => ({ file, text: await env.text(file) })));
+    const sources = await Promise.all(SOURCES[on].map(async (file) => ({ file, text: await env.text(file) })));
     const gbaBios = on === 'gba' ? await bios(env) : undefined;
     const designs = new Map<string, ReturnType<typeof elaborate>>();
     const items: ItemResult[] = [];
@@ -299,3 +332,4 @@ const homebrew = (on: Console): Check => ({
 export const dmgHomebrew = homebrew('dmg');
 export const cgbHomebrew = homebrew('cgb');
 export const gbaHomebrew = homebrew('gba');
+export const nesHomebrew = homebrew('nes');

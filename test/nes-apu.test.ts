@@ -444,7 +444,7 @@ test('DMC: sample fetches by DMA from $C000 + 64 A, the load request\'s timing, 
 // ---------------------------------------------------------------------------------------------------------------
 // Through the whole NES.
 
-const NES = design('nes', 'machines/mos6502', 'machines/nes');
+const NES = design('nes', 'machines/mos6502', 'machines/ay38910', 'machines/nes');
 
 function boot(source: string, tier: Tier = compiled): Session {
   const s = new Session(NES, tier);

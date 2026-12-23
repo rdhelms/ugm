@@ -13,7 +13,7 @@ import type { Tier } from '../src/index.ts';
 import { design } from './load.ts';
 import { nrom, picture, REGISTERS } from './nes-programs.ts';
 
-const NES = design('nes', 'machines/mos6502', 'machines/nes');
+const NES = design('nes', 'machines/mos6502', 'machines/ay38910', 'machines/nes');
 const FRAME_TICKS = 341 * 262;
 
 function agree(tier: Tier, cartridge: Uint8Array, frames: number, pads: [number, bigint][]): void {

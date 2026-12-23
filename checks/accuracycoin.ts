@@ -20,13 +20,18 @@ import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.t
 export const REVISION = 'fa5e13463e497626cc3c460662f9d56a08d75603';
 const BASE = `https://raw.githubusercontent.com/100thCoin/AccuracyCoin/${REVISION}`;
 export const NES_FILES = [
+  'machines/ay38910/ay38910.ugm',
   'machines/mos6502/mos6502.ugm',
   'machines/nes/apu.ugm',
+  'machines/nes/board-sound.ugm',
+  'machines/nes/boards.ugm',
   'machines/nes/cartridge.ugm',
+  'machines/nes/mmc5.ugm',
   'machines/nes/nes.ugm',
   'machines/nes/palette.ugm',
   'machines/nes/rp2a03.ugm',
   'machines/nes/rp2c02.ugm',
+  'machines/nes/serial-eeprom.ugm',
 ];
 const FRAME_TICKS = 341 * 262;
 const START = 8; // the Start button's bit in pad1

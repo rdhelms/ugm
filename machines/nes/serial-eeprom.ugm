@@ -1,0 +1,129 @@
+// A serial EEPROM as Bandai's boards have: a 24C02 of 256 bytes, or an X24C01 of 128 bytes, on a clock line and a data line
+// that the board's register sets. A fall of the data line while the clock is high starts a transfer, a rise ends it; every
+// rise of the clock takes a bit, or gives one, the first the highest, and the ninth of each eight is the
+// acknowledgement (0). The 24C02 takes a device byte (bits 7..4 = 1010, bit 0 1: read), then an address, then bytes to
+// store; to read from an address, a start again, and a device byte with bit 0 1. The X24C01 takes a byte with the
+// address in bits 7..1 and in bit 0 1: read. An address goes up after each byte; the X24C01 stores what it was given when
+// the transfer ends, within the four bytes of a page.
+// Not described: the time that a store takes, and the 24C02's pages of 8 bytes.
+component serial_eeprom(X24C01: u1 = 0) {
+  in scl: u1;
+  in sda: u1;
+  out data: u1;    // the data line as the EEPROM lets it be read
+  out scl_now: u1; // the lines as last set
+  out sda_now: u1;
+
+  const STANDBY: u3 = 0;
+  const DEVICE: u3 = 1;
+  const ADDRESS: u3 = 2;
+  const READ: u3 = 3;
+  const WRITE: u3 = 4;
+
+  mem bytes: u8[256];
+  reg scl_high: u1 = 1;
+  reg sda_high: u1 = 1;
+  reg state: u3;
+  reg bits: u4;        // clocks in this byte, up to 9
+  reg shift: u8;
+  reg address: u8;     // the X24C01's with its bit 0
+  reg answer: u1;
+  mem page: u8[4];
+  reg given: u4;       // the bytes of the page that this transfer gave
+
+  fn place() -> u8 {
+    return X24C01 == 1 ? address >> 1 : address;
+  }
+
+  proc clock_bit() {
+    let v: u8 = cat(shift[6:0], sda);
+    if bits <= 8 {
+      if state == READ {
+        answer = shift[7];
+        shift = cat(shift[6:0], 1'b0);
+      } else if state != STANDBY {
+        shift = v;
+      }
+      return;
+    }
+    match state {
+      DEVICE => {
+        answer = 0;
+        if shift[7:4] != 0xA {
+          state = STANDBY;
+        } else if shift[0] == 1 {
+          state = READ;
+          shift = bytes[place()];
+        } else {
+          state = ADDRESS;
+        }
+      }
+      ADDRESS => {
+        answer = 0;
+        address = shift;
+        if X24C01 == 1 && shift[0] == 1 {
+          state = READ;
+          shift = bytes[address >> 1];
+        } else {
+          state = WRITE;
+        }
+      }
+      READ => {
+        if sda == 0 {
+          answer = 0;
+          address = address + (X24C01 == 1 ? 2 : 1);
+          shift = bytes[place()];
+        } else {
+          state = STANDBY;
+        }
+      }
+      WRITE => {
+        answer = 0;
+        if X24C01 == 1 {
+          page[address[2:1]] = shift;
+          given = given | (4'd1 << address[2:1]);
+          address[2:1] = address[2:1] + 1;
+        } else {
+          bytes[address] = shift;
+          address = address + 1;
+        }
+      }
+      _ => {}
+    }
+  }
+
+  comb {
+    data = state == STANDBY ? sda_high : answer;
+    scl_now = scl_high;
+    sda_now = sda_high;
+  }
+
+  tick {
+    if scl == 1 && scl_high == 1 {
+      if sda == 0 && sda_high == 1 {
+        given = 0;
+        bits = 0;
+        state = X24C01 == 1 ? ADDRESS : DEVICE;
+      }
+      if sda == 1 && sda_high == 0 {
+        if X24C01 == 1 {
+          for k: u2 in 0..4 {
+            if ((given >> k) & 1) == 1 {
+              bytes[cat(1'b0, address[7:3], k)] = page[k];
+            }
+          }
+          given = 0;
+        }
+        bits = 0;
+        state = STANDBY;
+      }
+    }
+    if scl == 0 && scl_high == 1 {
+      bits = bits > 8 ? 1 : bits + 1;
+    }
+    if scl == 1 && scl_high == 0 {
+      clock_bit();
+    }
+    scl_high = scl;
+    sda_high = sda;
+  }
+}

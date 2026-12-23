@@ -185,7 +185,9 @@ component rp2c02 {
 
   // The source of the rendering's address in this dot. Dots 1..256 and 321..336 fetch background tiles (nametable,
   // attribute, low and high pattern planes, two dots each); dots 257..320 fetch sprites (two nametable reads, then
-  // the two pattern planes); dots 337..340 and 0 read the nametable.
+  // the two pattern planes); dots 337..340 read the nametable, twice the byte that dot 1 reads again. Dot 0 reads nothing,
+  // and shows on PA13..8 the pattern address that dot 5 puts out, which those reads gave (the NESdev wiki page "PPU
+  // rendering"); in line 261 no read came before it.
   fn render_address() -> u14 {
     let c: u9 = dt - 1;
     if dt >= 257 && dt <= 320 {
@@ -197,6 +199,9 @@ component rp2c02 {
         1 => { return at_addr(); }
         _ => { return cat(1'b0, ctrl[4], nt, c[1], v[14:12]); }
       }
+    }
+    if dt == 0 && ln < 240 && skipped == 0 {
+      return cat(1'b0, ctrl[4], nt, 1'b0, v[14:12]);
     }
     return nt_addr();
   }

@@ -9,7 +9,7 @@ import { design } from './load.ts';
 import { ntscColor } from './nes-palette.ts';
 import { nrom, picture, REGISTERS } from './nes-programs.ts';
 
-const NES = design('nes', 'machines/mos6502', 'machines/nes');
+const NES = design('nes', 'machines/mos6502', 'machines/ay38910', 'machines/nes');
 const FRAME_TICKS = 341 * 262;
 
 function boot(file: Uint8Array): Session {

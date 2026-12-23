@@ -15,7 +15,7 @@ import { assemble, image, ines } from './asm6502.ts';
 import { design } from './load.ts';
 import { ntscColor } from './nes-palette.ts';
 
-const NES = design('nes', 'machines/mos6502', 'machines/nes');
+const NES = design('nes', 'machines/mos6502', 'machines/ay38910', 'machines/nes');
 const FRAME_TICKS = 341 * 262;
 
 // PRG ROM of `count` banks of `size` bytes: bank n is filled with n, then the program (assembled at
@@ -993,7 +993,7 @@ ${put('$5011', '$40')}
 
 // The Family Computer (nes with FAMICOM = 1): its sound passes through the cartridge, and its second controller has
 // no Select or Start (the NESdev wiki pages "Family Computer" and "Cartridge connector").
-const FAMICOM = design('nes(FAMICOM = 1)', 'machines/mos6502', 'machines/nes');
+const FAMICOM = design('nes(FAMICOM = 1)', 'machines/mos6502', 'machines/ay38910', 'machines/nes');
 
 test('Famicom: the speaker plays the sound line through the cartridge, with the MMC5\'s pulse; the NES\'s speaker has only the 2A03', () => {
   const file = ines(prgBanks(8192, 16, program(`

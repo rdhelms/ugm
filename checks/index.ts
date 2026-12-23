@@ -9,11 +9,13 @@ import { spc700SingleStep } from './spc700-singlesteptests.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
 import { mos6502IsaSingleStep, mos6502SingleStep, nes6502SingleStep } from './mos6502-singlesteptests.ts';
 import { accuracyCoin } from './accuracycoin.ts';
+import { mmc3Test } from './mmc3-test.ts';
+import { nesAres } from './nes-ares.ts';
 import { mos6502Link } from './mos6502-link.ts';
 import { mos6502Nestest } from './mos6502-nestest.ts';
 import { sm83SingleStep } from './sm83-singlestep.ts';
 import { cgbAcid2, cgbAcidHell, cgbAge, cgbBlargg, cgbGambatte, cgbHacktix, cgbMealybug, cgbMooneye, cgbRtc3test, cgbSameSuite, dmgAcid2, dmgAge, dmgBlargg, dmgGambatte, dmgGbmicrotest, dmgHacktix, dmgMealybug, dmgMooneye, dmgRtc3test, dmgSameSuite } from './game-boy-test-roms.ts';
-import { cgbHomebrew, dmgHomebrew, gbaHomebrew } from './homebrew.ts';
+import { cgbHomebrew, dmgHomebrew, gbaHomebrew, nesHomebrew } from './homebrew.ts';
 import { z80SingleStep } from './z80-singlestep.ts';
 import { z80Interrupts } from './z80-interrupts.ts';
 import { chip8Corax89 } from './chip8-corax89.ts';
@@ -126,7 +128,7 @@ export const CHECKS: Check[] = [
   sb16MpuRoland,
   agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2,
   mos6502SingleStep, mos6502IsaSingleStep, mos6502Link, nes6502SingleStep, mos6502Nestest,
-  accuracyCoin, sharedComponentCheck('nes-mos6502-of-mos6502', 'nes', 'mos6502', 'mos6502'),
+  accuracyCoin, nesAres, mmc3Test, nesHomebrew, sharedComponentCheck('nes-mos6502-of-mos6502', 'nes', 'mos6502', 'mos6502'),
   z80SingleStep, z80Interrupts,
   sharedComponentCheck('z80-z80-of-zx48', 'z80', 'zx48', 'z80'),
   m68000SingleStep,

@@ -76,10 +76,7 @@ component nes(FAMICOM: u1 = 0) {
     if a[15:13] == 1 {
       return ppu.cpu_dout;
     }
-    if cart.cpu_drive == 1 {
-      return cart.cpu_dout;
-    }
-    return bus;
+    return (bus & ~cart.cpu_drive) | (cart.cpu_dout & cart.cpu_drive);
   }
 
   comb {
