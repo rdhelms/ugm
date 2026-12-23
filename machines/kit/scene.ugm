@@ -1,0 +1,160 @@
+// A scene of this project's own design, for games made in UGM whose places are larger than the screen: a picture of
+// 320 x 180 pixels, drawn from pictures of 16 x 16 pixels in 31 colours. From the back to the front it shows
+//
+//   the sky        `sky_top` at the top line, blending to `sky_bottom` at the bottom line
+//   the backdrop   BACK_COLS x BACK_ROWS pictures, seen from (back_x, back_y) and repeating past their edges
+//   the map        COLS x ROWS pictures, seen from (scroll_x, scroll_y); past the edges of the map it shows picture 0
+//   the sprites    a later one before an earlier one
+//   the text       40 x 22 characters of 8 x 8 pixels (font.ugm) in colour `ink`, over a shadow in black; line `large`
+//                  shows its first 20 characters at twice the size, in place of the line below it too (40: no line)
+//
+// The game gives the scene the memories that hold these (syntax.ts, setting), so what the game writes or a maker
+// draws is what shows. All are bytes, but for the sprites:
+//
+//   palette   32 colours, 0xRRGGBB in 3 bytes each, low byte first; a pixel of colour 0 shows what is behind it
+//   tiles     TILES pictures of 16 rows of 16 pixels, a colour in each byte
+//   frames    for each picture, how many pictures from it on show in turn, each for 8 frames (0 is as 1)
+//   map       the number of a picture for each cell, row by row; so too `back`, for the backdrop
+//   text      the code of a character for each cell, row by row; a code that the font has no glyph for shows nothing
+//   sprites   [15:0] x and [31:16] y of the top-left corner on the screen (two's complement), [39:32] picture,
+//             [40] flip left-right, [41] all pixels white, [42] shown
+//
+// Timing: 800 ticks per frame. In each of the first 720 a quarter of a line is drawn. `frame` is 1 in the next: the
+// picture in `fb` is complete, and the game changes its state in that tick. At 60 frames per second that is 48000
+// ticks per second.
+
+component scene(COLS: u16 = 64, ROWS: u16 = 16, BACK_COLS: u16 = 32, BACK_ROWS: u16 = 12, TILES: u16 = 64, SPRITES: u16 = 32) {
+  in scroll_x: u16;
+  in scroll_y: u16;
+  in back_x: u16;
+  in back_y: u16;
+  in sky_top: u24;
+  in sky_bottom: u24;
+  in ink: u8;
+  in large: u8;
+  out frame: u1;
+
+  const WIDTH: u16 = 320;
+  const HEIGHT: u16 = 180;
+  const SPAN: u16 = 80;        // pixels drawn in a tick
+  const DRAWN: u16 = 720;      // the ticks of a frame that draw
+  const TICKS: u16 = 800;      // the ticks of a frame
+  const TEXT_COLS: u16 = 40;
+
+  mem palette: u8[96];
+  mem tiles: u8[TILES * 256];
+  mem frames: u8[TILES];
+  mem map: u8[COLS * ROWS];
+  mem back: u8[BACK_COLS * BACK_ROWS];
+  mem text: u8[880];
+  mem sprites: u43[SPRITES];
+
+  mem fb: u24[57600];
+  mem colours: u24[32];        // the palette as the frame began
+  mem turning: u8[TILES];      // for each picture, how many pictures after it shows in this frame
+  mem overlay: u8[320];        // the sprites' colours on the line being drawn, 0 where there is none
+  reg at: u16;                 // the tick within the frame
+  reg time: u8;                // frames, counted in eights
+  reg eighth: u3;
+
+  comb {
+    frame = at == DRAWN;
+  }
+
+  // The channel of the sky in bits [7:0] of `top` and `bottom`, y lines from the top of the picture.
+  fn blend(top: u8, bottom: u8, y: u16) -> u8 {
+    return ((zext(top, 24) * zext(HEIGHT - 1 - y, 24) + zext(bottom, 24) * zext(y, 24)) / 179)[7:0];
+  }
+
+  // Row `row` of the glyph of character `code`, its leftmost pixel in bit 7.
+  fn glyph(code: u8, row: u3) -> u8 {
+    return code < 0x20 || code > 0x7E ? 0 : FONT[cat(code[6:0] - 7'h20, row)];
+  }
+
+  tick {
+    if at == 0 {
+      for i: u16 in 0 .. 32 {
+        colours[i] = cat(palette[i * 3 + 2], palette[i * 3 + 1], palette[i * 3]);
+      }
+      for t: u16 in 0 .. TILES {
+        turning[t] = frames[t] == 0 ? 0 : time % frames[t];
+      }
+    }
+    if at < DRAWN {
+      let y: u16 = at >> 2;
+      if at[1:0] == 0 {
+        line_of_sprites(y);
+      }
+      let sky: u24 = cat(blend(sky_top[23:16], sky_bottom[23:16], y), blend(sky_top[15:8], sky_bottom[15:8], y), blend(sky_top[7:0], sky_bottom[7:0], y));
+      let left: u16 = zext(at[1:0], 16) * SPAN;
+      let my: u16 = y + scroll_y;
+      let map_row: u16 = (my >> 4) * COLS;
+      let by: u16 = (y + back_y) % (BACK_ROWS * 16);
+      let back_row: u16 = (by >> 4) * BACK_COLS;
+      // The size of the text on this line of the picture: 1 for twice the size.
+      let twice: u1 = (y >> 3) == zext(large, 16) || (y >> 3) == zext(large, 16) + 1;
+      let ty: u16 = twice == 1 ? (y - (zext(large, 16) << 3)) >> 1 : y;
+      let text_row: u16 = (twice == 1 ? zext(large, 16) : y >> 3) * TEXT_COLS;
+      for i: u16 in 0 .. SPAN {
+        let x: u16 = left + i;
+        let tx: u16 = x >> twice;
+        let letter: u8 = text[text_row + (tx >> 3)];
+        var pixel: u24 = sky;
+        var c: u8 = overlay[x];
+        if c == 0 {
+          let mx: u16 = x + scroll_x;
+          let t: u8 = mx < COLS * 16 && my < ROWS * 16 ? map[map_row + (mx >> 4)] : 0;
+          c = tiles[cat(t + turning[t], my[3:0], mx[3:0])];
+          if c == 0 {
+            let bx: u16 = (x + back_x) % (BACK_COLS * 16);
+            let b: u8 = back[back_row + (bx >> 4)];
+            c = tiles[cat(b + turning[b], by[3:0], bx[3:0])];
+          }
+        }
+        if c != 0 {
+          pixel = colours[c[4:0]];
+        }
+        if letter != 0 {
+          if (glyph(letter, ty[2:0]) << tx[2:0])[7] == 1 {
+            pixel = colours[ink[4:0]];
+          } else if tx[2:0] != 0 && ty[2:0] != 0 && (glyph(letter, ty[2:0] - 1) << (tx[2:0] - 1))[7] == 1 {
+            pixel = 0;
+          }
+        }
+        fb[y * WIDTH + x] = pixel;
+      }
+    }
+    if at == TICKS - 1 {
+      at = 0;
+      eighth = eighth + 1;
+      if eighth == 0 {
+        time = time == 251 ? 0 : time + 1;  // 252 is a whole number of turns of 1, 2, 3 or 4 pictures
+      }
+    } else {
+      at = at + 1;
+    }
+  }
+
+  // Puts the pixels that the sprites have on line y into `overlay`.
+  proc line_of_sprites(y: u16) {
+    for i: u16 in 0 .. WIDTH {
+      overlay[i] = 0;
+    }
+    for n: u16 in 0 .. SPRITES {
+      let s: u43 = sprites[n];
+      let row: u16 = y - s[31:16];
+      if s[42] == 1 && row < 16 {
+        let t: u8 = s[39:32] + turning[s[39:32]];
+        for i: u16 in 0 .. 16 {
+          let c: u8 = tiles[cat(t, row[3:0], s[40] == 1 ? ~i[3:0] : i[3:0])];
+          let x: u16 = s[15:0] + i;
+          if c != 0 && x < WIDTH {
+            overlay[x] = s[41] == 1 ? WHITE : c;
+          }
+        }
+      }
+    }
+  }
+
+  const WHITE: u8 = 1;  // the palette's first visible colour, which is the lightest one
+}

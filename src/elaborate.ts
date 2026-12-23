@@ -476,7 +476,7 @@ class Elaborator {
     for (const m of comp.members) {
       if (m.k === 'comb') { if (++combs > 1) throw err('a component has at most one comb block', m.pos); continue; }
       if (m.k === 'tick') { if (++ticks > 1) throw err('a component has at most one tick block', m.pos); continue; }
-      if (m.k === 'host') continue;
+      if (m.k === 'host' || m.k === 'join') continue;
       if (names.has(m.name) || this.isGlobal(m.name)) throw err(`"${m.name}" is already declared`, m.pos);
       names.add(m.name);
       const full = join(path, m.name);
@@ -610,8 +610,11 @@ class Elaborator {
       if (v !== BigInt(i)) same = false;
       values.push(v);
     }
+    // Elements in a row, at index + first, need no table of where each one is.
+    const first = values[0];
+    const row = !same && values.every((v, i) => v === first + BigInt(i));
     let table = -1;
-    if (!same) {
+    if (!same && !row) {
       this.tables.push({ name: `${inst.path === '' ? inst.comp.name : inst.path}: ${a.name}[${a.index}]`, width: bitLength(BigInt(m.size - 1)), values });
       table = this.tables.length - 1;
     }
@@ -619,6 +622,11 @@ class Elaborator {
     // there give 0 and writes there change nothing, as for a memory of the instance's own.
     const map: IndexMap = (index) => {
       let x: I.Expr = table < 0 ? index : { k: 'table', w: this.tables[table].width, table, index };
+      if (row) {
+        // Wide enough for the place of any index, past the end of the instance's memory too.
+        const w = bitLength(maskOf(index.w) + first);
+        x = { k: 'bin', w, op: 'add', l: index.w === w ? index : { k: 'zext', w, e: index }, r: { k: 'const', w, v: first } };
+      }
       if (index.w < 53 && 2 ** index.w <= size) return at(m, x);
       const w = Math.max(x.w, bitLength(BigInt(m.size)));
       if (x.w < w) x = { k: 'zext', w, e: x };
@@ -637,6 +645,7 @@ class Elaborator {
   private bodies(inst: Inst, enable: I.Expr | null): void {
     for (const m of inst.comp.members) {
       if (m.k === 'comb') this.comb(inst, m.body);
+      if (m.k === 'join') this.join(inst, m);
       if (m.k === 'tick') {
         const ctx: Ctx = { inst, mode: 'tick', scopes: [new Map()], locals: [], ret: null, scope: inst.scope };
         const body = this.block(m.body, ctx);
@@ -670,15 +679,40 @@ class Elaborator {
         ctx.scopes[0].set(s.name, { k: 'inline', expr });
       } else if (s.k === 'assign') {
         const sig = this.combTarget(s.target, inst);
-        const prev = this.driven.get(sig.slot);
-        if (prev) throw err(`${this.signals[sig.slot].path} is already driven at line ${prev.line}`, s.pos);
-        this.driven.set(sig.slot, s.pos);
-        this.combAssigns.push({ assign: { signal: sig.slot, value: this.exprAt(s.value, sig.width, ctx) }, pos: s.pos });
+        this.drive(sig.slot, this.exprAt(s.value, sig.width, ctx), s.pos);
       } else {
         throw err('a comb block contains only "let" bindings and signal assignments', s.pos);
       }
     }
     if (ctx.locals.length) throw new Error('internal: comb block allocated locals');
+  }
+
+  private drive(slot: number, value: I.Expr, pos: Pos): void {
+    const prev = this.driven.get(slot);
+    if (prev) throw err(`${this.signals[slot].path} is already driven at line ${prev.line}`, pos);
+    this.driven.set(slot, pos);
+    this.combAssigns.push({ assign: { signal: slot, value }, pos });
+  }
+
+  // Drives each input of either instance that has the name of an output of the other from that output (syntax.ts, "join").
+  private join(inst: Inst, m: S.Member & { k: 'join' }): void {
+    const [a, b] = [m.a, m.b].map((x) => {
+      const c = inst.members.get(x.name);
+      if (!c || c.k !== 'inst') throw err(`"${x.name}" is not an instance of this component`, x.pos);
+      return { name: x.name, inst: c.inst };
+    });
+    if (a.inst === b.inst) throw err('an instance is not joined to itself', m.b.pos);
+    let joined = 0;
+    for (const [to, from] of [[a, b], [b, a]]) {
+      for (const [name, p] of to.inst.members) {
+        const o = from.inst.members.get(name);
+        if (p.k !== 'sig' || p.dir !== 'in' || o?.k !== 'sig' || o.dir !== 'out') continue;
+        if (o.width !== p.width) throw err(`"${to.name}.${name}" is u${p.width} but "${from.name}.${name}" is u${o.width}`, m.pos);
+        this.drive(p.slot, { k: 'sig', w: o.width, slot: o.slot }, m.pos);
+        joined++;
+      }
+    }
+    if (joined === 0) throw err(`no input of "${a.name}" or "${b.name}" has the name of an output of the other`, m.pos);
   }
 
   private combTarget(t: S.Expr, inst: Inst): { slot: number; width: number } {

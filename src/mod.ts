@@ -19,7 +19,7 @@ import { formatRoot, parseRoot, type Source } from './elaborate.ts';
 import { parse } from './syntax.ts';
 import type { Executor } from './executor.ts';
 import type { Session } from './host.ts';
-import { decode, encode, fix, placedBy, targetBytes, targetKey, targetMemory, withValueAt, type Lenses, type Path, type Target, type Value } from './lens.ts';
+import { decode, encodePart, fix, placedBy, targetBytes, targetKey, targetMemory, type Lenses, type Path, type Target, type Value } from './lens.ts';
 import { sha256 } from './sha256.ts';
 
 export const MOD_FORMAT = 'ugm mod 0';
@@ -134,7 +134,7 @@ export function applyMod(mod: Mod, contents: Contents, lenses: Lenses): { conten
       const spec = lensOf(lenses, e.lens);
       for (const k of placedBy(spec, lenses)) if (!(k in mod.base)) throw new Error(`lens "${e.lens}" is placed by ${k}, which has no fingerprint in the mod`);
       const lens = fix(spec, lenses, (k) => out.get(k));
-      out.set(key, encode(lens, withValueAt(decode(lens, c), e.path, e.value), c));
+      out.set(key, encodePart(lens, e.path, e.value, c));
     } else {
       const b = unhex(e.bytes, 'bytes');
       if (e.offset + b.length > c.length) throw new Error(`an edit writes past the end of ${key}`);

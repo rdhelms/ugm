@@ -1,0 +1,121 @@
+// Music and sound effects for games made in UGM: plays them on the four voices of sound.ugm, to which `join` ties it.
+//
+// The game gives it the memories that hold them (syntax.ts, setting), so what a maker writes is what plays:
+//
+//   tunes    TUNES tunes of 4 voices of STEPS steps, a note in each byte: 0 where no new note starts, and the last one
+//            goes on fading; otherwise a note as NOTE_STEP numbers them. A tune starts again after its last step
+//   tempos   for each tune, the frames that a step lasts (0 is as 1)
+//   voices   for each of the 4 voices, 3 bytes: its waveform (sound.ugm), how loud a note starts (0 to 15), and the
+//            frames that it takes to fade by one of these
+//   effects  EFFECTS sound effects of 5 bytes: the waveform, the note it starts at, the note it slides to, how many
+//            frames it lasts, and how loud it starts (0 to 15); it fades to nothing at its end
+//
+// In each tick in which `frame` is 1: `tune` is the tune to play, counted from 1 (0: none), which starts from its first
+// step when it is another than before; `effect` is the effect that starts, counted from 1 (0: none). An effect
+// plays on the second voice in place of the tune's notes, and in place of an effect that was playing.
+
+component music(TUNES: u16 = 4, STEPS: u16 = 64, EFFECTS: u16 = 8) {
+  in frame: u1;
+  in tune: u8;
+  in effect: u8;
+  out wave0: u2;
+  out wave1: u2;
+  out wave2: u2;
+  out wave3: u2;
+  out step0: u16;
+  out step1: u16;
+  out step2: u16;
+  out step3: u16;
+  out volume0: u4;
+  out volume1: u4;
+  out volume2: u4;
+  out volume3: u4;
+
+  mem tunes: u8[TUNES * STEPS * 4];
+  mem tempos: u8[TUNES];
+  mem voices: u8[12];
+  mem effects: u8[EFFECTS * 5];
+
+  reg playing: u8;       // `tune` as it was in the last frame
+  reg step: u16;         // the step of the tune that starts next
+  reg wait: u8;          // frames until it starts
+  mem pitch: u16[4];     // the step (sound.ugm) of each voice's last note
+  mem loud: u4[4];       // how loud each voice is
+  mem fading: u8[4];     // frames since it last faded
+  reg sounding: u8;      // the effect that plays, counted from 1 (0: none)
+  reg since: u8;         // frames since it started
+
+  fn step_of(note: u8) -> u16 {
+    return NOTE_STEP[note < 96 ? note : 95];
+  }
+
+  // Byte i of the effect that plays.
+  fn of_effect(i: u16) -> u8 {
+    return effects[(zext(sounding, 16) - 1) * 5 + i];
+  }
+
+  // The part `since / length` of the way from a to b.
+  fn between(a: u16, b: u16) -> u16 {
+    let length: u32 = zext(of_effect(3), 32);
+    return ((zext(a, 32) * (length - zext(since, 32)) + zext(b, 32) * zext(since, 32)) / length)[15:0];
+  }
+
+  comb {
+    wave0 = voices[0][1:0];
+    wave1 = sounding == 0 ? voices[3][1:0] : of_effect(0)[1:0];
+    wave2 = voices[6][1:0];
+    wave3 = voices[9][1:0];
+    step0 = pitch[0];
+    step1 = sounding == 0 ? pitch[1] : between(step_of(of_effect(1)), step_of(of_effect(2)));
+    step2 = pitch[2];
+    step3 = pitch[3];
+    volume0 = loud[0];
+    volume1 = sounding == 0 ? loud[1] : between(zext(of_effect(4)[3:0], 16), 0)[3:0];
+    volume2 = loud[2];
+    volume3 = loud[3];
+  }
+
+  tick {
+    if frame == 1 {
+      if effect != 0 {
+        sounding = effect;
+        since = 0;
+      } else if sounding != 0 {
+        since = since + 1;
+      }
+      if sounding != 0 && since >= of_effect(3) {
+        sounding = 0;
+      }
+      for v: u16 in 0 .. 4 {
+        fading[v] = fading[v] + 1;
+        if fading[v] >= voices[v * 3 + 2] {
+          fading[v] = 0;
+          loud[v] = loud[v] == 0 ? 0 : loud[v] - 1;
+        }
+      }
+      if tune != playing {
+        playing = tune;
+        step = 0;
+        wait = 0;
+        for v: u16 in 0 .. 4 {
+          loud[v] = 0;
+        }
+      }
+      if tune != 0 {
+        if wait == 0 {
+          for v: u16 in 0 .. 4 {
+            let note: u8 = tunes[((zext(tune, 16) - 1) * 4 + v) * STEPS + step];
+            if note != 0 {
+              pitch[v] = step_of(note);
+              loud[v] = voices[v * 3 + 1][3:0];
+              fading[v] = 0;
+            }
+          }
+          step = step == STEPS - 1 ? 0 : step + 1;
+          wait = tempos[zext(tune, 16) - 1];
+        }
+        wait = wait == 0 ? 0 : wait - 1;
+      }
+    }
+  }
+}

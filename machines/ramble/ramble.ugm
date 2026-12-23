@@ -1,0 +1,914 @@
+// Ramble: a game to start from, made in UGM. Run, jump and climb through places larger than the screen, take the
+// treasures, open the doors with their keys, keep clear of the creatures or jump on them, and reach the gate.
+//
+// Everything a maker draws, writes, composes or tunes is the game's content (content.bin, a host media), not its
+// rules, and lenses.json shows it: the colours, the pictures, what each picture is, the levels, the backdrops, the
+// numbers, the words, the tunes and the sounds. The rules read the content in every frame, so a change shows at once.
+//
+// Buttons (bits of `buttons`): 0 left, 1 right, 2 up, 3 down, 4 jump, 5 start.
+//
+// The game is described at two levels, linked (link.ugm): ramble, the whole game, and ramble_turns, its rules at one
+// tick per frame.
+
+const RAMBLE_BYTES: u32 = 35214;
+
+component ramble {
+  in buttons: u8;
+
+  mem content: u8[RAMBLE_BYTES];
+  mem map: u8[1920];
+  mem back: u8[288];
+  mem text: u8[880];
+  mem sprites: u43[40];
+
+  inst video: scene(
+    COLS = 96, ROWS = 20, BACK_COLS = 24, BACK_ROWS = 12, TILES = 64, SPRITES = 40,
+    palette[i] = content[ramble_rules.PALETTE + zext(i, 32)],
+    tiles[i] = content[ramble_rules.TILES + zext(i, 32)],
+    frames[i] = content[ramble_rules.FRAMES + zext(i, 32)],
+    map = map, back = back, text = text, sprites = sprites
+  );
+  inst band: music(
+    TUNES = 6, STEPS = 64, EFFECTS = 8,
+    tunes[i] = content[ramble_rules.TUNES + zext(i, 32)],
+    tempos[i] = content[ramble_rules.TEMPOS + zext(i, 32)],
+    voices[i] = content[ramble_rules.VOICES + zext(i, 32)],
+    effects[i] = content[ramble_rules.EFFECTS + zext(i, 32)]
+  );
+  inst audio: sound(TICKS = 48000, RATE = 24000);
+  inst input: pad;
+  inst rules: ramble_rules(content = content, map = map, back = back, text = text, sprites = sprites);
+
+  join video, input;
+  join video, band;
+  join video, rules;
+  join input, rules;
+  join band, rules;
+  join audio, band;
+
+  host clock main(ticks = 48000);  // 800 ticks per frame, 60 frames per second
+  host video screen(memory = video.fb, width = 320, height = 180, frame = video.frame);
+  host audio speaker(samples = 24000, strobe = audio.strobe, channels = [audio.level]);
+  host media content(memory = content);
+  host save record(memory = rules.record);
+  host pad player(input = buttons, left = 0, right = 1, up = 2, down = 3, buttons = [4, 5], labels = ["Jump", "Start"]);
+
+  comb {
+    input.held = buttons;
+    rules.held = buttons;
+  }
+}
+
+// The rules at one tick per frame: every tick is the tick in which the whole game takes its turn.
+component ramble_turns {
+  in buttons: u8;
+
+  mem content: u8[RAMBLE_BYTES];
+  mem map: u8[1920];
+  mem back: u8[288];
+  mem text: u8[880];
+  mem sprites: u43[40];
+  reg last: u8;  // `buttons` in the previous frame
+
+  inst rules: ramble_rules(content = content, map = map, back = back, text = text, sprites = sprites);
+
+  host media content(memory = content);
+
+  comb {
+    rules.frame = 1;
+    rules.held = buttons;
+    rules.pressed = buttons & ~last;
+  }
+
+  tick {
+    last = buttons;
+  }
+}
+
+// What the game does. Places are in sixteenths of a pixel from the level's top-left corner, and speeds in sixteenths
+// of a pixel per frame, both in two's complement; px() gives a place in whole pixels.
+component ramble_rules {
+  in frame: u1;            // 1: a frame has finished; the game takes its turn in this tick
+  in held: u8;             // the buttons held
+  in pressed: u8;          // the buttons that went down since the previous frame
+  out scroll_x: u16;       // what the scene asks for (scene.ugm)
+  out scroll_y: u16;
+  out back_x: u16;
+  out back_y: u16;
+  out sky_top: u24;
+  out sky_bottom: u24;
+  out ink: u8;
+  out large: u8;
+  out tune: u8;            // what the band asks for (music.ugm)
+  out effect: u8;
+
+  // The content, by byte offset. "The scene" and "the band" say who else reads it, and how.
+  mem content: u8[RAMBLE_BYTES];
+  const PALETTE: u32 = 0;                       // the scene: 32 colours; colour 0 shows what is behind it
+  const TILES: u32 = PALETTE + 96;              // the scene: 64 pictures; picture 0 is the empty one
+  const FRAMES: u32 = TILES + 16384;            // the scene: how many pictures from each one on show in turn
+  const KINDS: u32 = FRAMES + 64;               // what each picture is in a level: one of the kinds below
+  const LEVELS: u32 = KINDS + 64;               // 8 levels of 20 rows of 96 pictures
+  const PLACES: u32 = LEVELS + 15360;           // for each level, 28 bytes: its backdrop, its tune, the colour of its
+                                                // sky at the top and at the bottom, and 20 characters of its name
+  const BACKDROPS: u32 = PLACES + 224;          // 4 backdrops of 12 rows of 24 pictures
+  const NUMBERS: u32 = BACKDROPS + 1152;        // the numbers below, a byte each
+  const LOOKS: u32 = NUMBERS + 24;              // the pictures below, a byte each
+  const WORDS: u32 = LOOKS + 12;                // 6 lines of text, 40 characters each
+  const TUNES: u32 = WORDS + 240;               // the band: 6 tunes
+  const TEMPOS: u32 = TUNES + 1536;             // the band: their tempos
+  const VOICES: u32 = TEMPOS + 6;               // the band: the 4 voices
+  const EFFECTS: u32 = VOICES + 12;             // the band: 8 sound effects
+
+  // Kinds of picture. A creature's place in a level is where it starts.
+  const SCENERY: u8 = 0;     // nothing happens there
+  const SOLID: u8 = 1;
+  const LEDGE: u8 = 2;       // solid only to who falls on it from above
+  const LADDER: u8 = 3;
+  const TREASURE: u8 = 4;
+  const HEART: u8 = 5;       // gives back a heart
+  const KEY: u8 = 6;
+  const DOOR: u8 = 7;        // solid until a key opens it
+  const SPRING: u8 = 8;      // throws up who lands on it
+  const HAZARD: u8 = 9;      // costs a heart
+  const CHECKPOINT: u8 = 10; // where the player starts again; the next picture shows it once it is reached
+  const GATE: u8 = 11;       // the way out of the level
+  const START: u8 = 12;
+  const WALKER: u8 = 13;     // walks to and fro where there is ground
+  const FLYER: u8 = 14;      // flies to and fro, rising and falling
+  const HOPPER: u8 = 15;     // hops towards the player
+
+  // Numbers.
+  const RUN: u32 = 0;            // the speed of running
+  const RUN_UP: u32 = 1;         // how much of it is gained or lost in a frame
+  const JUMP: u32 = 2;           // the speed a jump starts with
+  const GRAVITY: u32 = 3;        // the speed gained in each frame of falling
+  const FALL: u32 = 4;           // the highest speed of falling
+  const CLIMB: u32 = 5;          // the speed of climbing
+  const HEARTS: u32 = 6;         // the hearts that the player starts with, 1 to 8
+  const BOUNCE: u32 = 7;         // the speed that jumping on a creature gives
+  const THROW: u32 = 8;          // the speed that a spring gives
+  const WALKER_SPEED: u32 = 9;
+  const FLYER_SPEED: u32 = 10;
+  const FLYER_RISE: u32 = 11;    // how far a flyer rises and falls, in pixels
+  const HOPPER_JUMP: u32 = 12;   // the speed that a hopper's jump starts with
+  const HOPPER_WAIT: u32 = 13;   // the frames that a hopper waits between jumps
+  const MERCY: u32 = 14;         // the frames after losing a heart in which no other is lost
+  const INK: u32 = 15;           // the colour of text
+  const COUNT: u32 = 16;         // the levels that the game has, 1 to 8
+  const TITLE_TUNE: u32 = 17;    // the tune of the title, counted from 1 (0: none)
+  const END_TUNE: u32 = 18;      // the tune of the end, likewise
+
+  // The pictures that the rules show.
+  const STANDING: u32 = 0;
+  const RUNNING: u32 = 1;        // and the next one
+  const IN_AIR: u32 = 3;
+  const CLIMBING: u32 = 4;
+  const PUFF: u32 = 5;           // what is left of a creature
+  const A_HEART: u32 = 6;        // the hearts, the treasures and the keys that the player has
+  const A_TREASURE: u32 = 7;
+  const A_KEY: u32 = 8;
+
+  // Lines of WORDS.
+  const NAME: u8 = 0;
+  const PRESS: u8 = 1;
+  const HELP: u8 = 2;
+  const CLEARED: u8 = 3;
+  const WON: u8 = 4;
+  const TREASURES: u8 = 5;
+
+  // Sound effects, counted from 1.
+  const JUMP_SOUND: u8 = 1;
+  const TREASURE_SOUND: u8 = 2;
+  const PRIZE_SOUND: u8 = 3;     // a heart or a key
+  const DOOR_SOUND: u8 = 4;
+  const SPRING_SOUND: u8 = 5;
+  const STOMP_SOUND: u8 = 6;
+  const HURT_SOUND: u8 = 7;
+  const CHECK_SOUND: u8 = 8;     // a checkpoint or the gate
+
+  const COLS: u16 = 96;          // the size of a level, in pictures
+  const ROWS: u16 = 20;
+  const CELLS: u16 = 1920;
+  const CREATURES: u16 = 24;     // the most creatures that a level shows
+
+  // What shows on the scene.
+  mem map: u8[1920];
+  mem back: u8[288];
+  mem text: u8[880];
+  mem sprites: u43[40];          // 0 to 23 the creatures, 24 the player, 25 to 32 hearts, 33 the treasure, 34 to 37 keys
+
+  const BOOT: u3 = 0;
+  const TITLE: u3 = 1;
+  const PLAY: u3 = 2;
+  const DOWN: u3 = 3;            // the player has lost every heart, or fell out of the level
+  const CLEAR: u3 = 4;           // the player reached the gate
+  const END: u3 = 5;
+
+  mem record: u8[9];             // the furthest level reached, from 0; then for each level the most treasures taken
+  mem gone: u1[1920];            // the cells of the level whose treasure, heart, key or door is gone
+  reg state: u3;
+  reg wait: u8;                  // frames since `state` changed, up to 255
+  reg level: u8;
+  reg row: u8;                   // the row of the level that this frame shows again
+  reg playing: u8;               // the tune
+  reg effect_now: u8;
+
+  reg x: u16;                    // the top-left corner of the player's picture; its body is the pixels
+  reg y: u16;                    // LEFT to RIGHT across and TOP to 15 down in it
+  reg vx: u16;
+  reg vy: u16;
+  reg ground: u1;                // 1: stands on something
+  reg late: u4;                  // frames left in which the player may still jump after leaving the ground
+  reg early: u4;                 // frames left in which a jump asked for in the air still happens on landing
+  reg thrown: u1;                // 1: rises from a spring or a creature, however soon the jump button is let go
+  reg climbing: u1;
+  reg left: u1;                  // 1: faces left
+  reg stride: u8;                // how far the player has run or climbed, for its pictures
+  reg mercy: u8;
+  reg hearts: u8;
+  reg keys: u8;
+  reg taken: u8;                 // treasures
+  reg total: u8;
+  reg again: u16;                // the cell at which the player starts again
+  reg reached: u1;               // 1: it is a checkpoint
+  reg camera_x: u16;             // the level's pixel at the top-left corner of the screen
+  reg camera_y: u16;
+  const LEFT: u16 = 3;
+  const RIGHT: u16 = 12;
+  const TOP: u16 = 2;
+
+  mem c_kind: u8[24];            // the creatures: WALKER, FLYER, HOPPER, GONE (its puff shows) or 0 (none)
+  mem c_picture: u8[24];
+  mem c_x: u16[24];
+  mem c_y: u16[24];
+  mem c_vy: u16[24];
+  mem c_left: u1[24];            // 1: faces left
+  mem c_time: u8[24];
+  const GONE: u8 = 255;
+
+  // ----- reading the content -----------------------------------------------------------------------------------
+
+  fn number(i: u32) -> u16 {
+    return zext(content[NUMBERS + i], 16);
+  }
+  fn look(i: u32) -> u8 {
+    return content[LOOKS + i];
+  }
+  fn place(i: u32) -> u8 {
+    return content[PLACES + zext(level, 32) * 28 + i];
+  }
+  fn levels() -> u8 {
+    let n: u8 = content[NUMBERS + COUNT];
+    return n == 0 ? 1 : n > 8 ? 8 : n;
+  }
+  fn hearts_given() -> u8 {
+    let n: u8 = content[NUMBERS + HEARTS];
+    return n == 0 ? 1 : n > 8 ? 8 : n;
+  }
+
+  // The picture that the level has at a cell, and its kind.
+  fn picture(cell: u16) -> u8 {
+    return content[LEVELS + zext(level, 32) * 1920 + zext(cell, 32)];
+  }
+  fn kind_of(t: u8) -> u8 {
+    return t < 64 ? content[KINDS + zext(t, 32)] : SCENERY;
+  }
+
+  // ----- the level around a place --------------------------------------------------------------------------------
+
+  fn px(v: u16) -> u16 {
+    return sar(v, 4);
+  }
+  fn cell_at(px_x: u16, px_y: u16) -> u16 {
+    return (px_y >> 4) * COLS + (px_x >> 4);
+  }
+  // What is at pixel (px_x, px_y) of the level now. Left and right of the level is solid; above and below it is nothing.
+  fn kind_at(px_x: u16, px_y: u16) -> u8 {
+    if px_x >= COLS * 16 {
+      return SOLID;
+    }
+    if px_y >= ROWS * 16 {
+      return SCENERY;
+    }
+    let cell: u16 = cell_at(px_x, px_y);
+    return gone[cell] == 1 ? SCENERY : kind_of(picture(cell));
+  }
+  fn stops(px_x: u16, px_y: u16) -> u1 {
+    let k: u8 = kind_at(px_x, px_y);
+    return k == SOLID || k == DOOR;
+  }
+  // Whether who comes from above, with its feet over pixel row `from`, stands on pixel (px_x, px_y).
+  fn holds(px_x: u16, px_y: u16, from: u16) -> u1 {
+    let k: u8 = kind_at(px_x, px_y);
+    let above: u1 = sle(from, px_y & 0xFFF0);
+    return k == SOLID || k == DOOR || (above == 1 && (k == LEDGE || (k == LADDER && kind_at(px_x, px_y - 16) != LADDER)));
+  }
+
+  // ----- what the scene and the band ask for ---------------------------------------------------------------------
+
+  comb {
+    scroll_x = camera_x;
+    scroll_y = camera_y;
+    back_x = camera_x >> 1;
+    back_y = 4 + (camera_y >> 4);
+    sky_top = cat(place(4), place(3), place(2));
+    sky_bottom = cat(place(7), place(6), place(5));
+    ink = content[NUMBERS + INK];
+    large = state == TITLE ? 4 : state == END ? 6 : 40;
+    tune = playing;
+    effect = effect_now;
+  }
+
+  // ----- the game, once per frame -------------------------------------------------------------------------------
+
+  tick {
+    if frame == 1 {
+      effect_now = 0;
+      wait = wait == 255 ? 255 : wait + 1;
+      match state {
+        BOOT => { title(); }
+        TITLE => { choose(); }
+        PLAY => { play(); }
+        DOWN => { fall(); }
+        CLEAR => {
+          if wait > 60 && (pressed[4] == 1 || pressed[5] == 1 || wait > 200) {
+            if level + 1 < levels() {
+              begin(level + 1);
+            } else {
+              finish();
+            }
+          }
+        }
+        _ => {
+          if wait > 60 && (pressed[4] == 1 || pressed[5] == 1) {
+            title();
+          }
+        }
+      }
+      show_row(zext(row, 16));
+      row = row == 19 ? 0 : row + 1;
+      show_sprites();
+    }
+  }
+
+  proc title() {
+    state = TITLE;
+    wait = 0;
+    level = record[0] < levels() ? record[0] : 0;
+    playing = content[NUMBERS + TITLE_TUNE];
+    enter();
+    titles();
+  }
+
+  proc titles() {
+    clear_text();
+    centre(4, WORDS + zext(NAME, 32) * 40, 20, 20);
+    say(13, PRESS);
+    say(20, HELP);
+    name_place(7);
+    if record[0] != 0 {
+      text[7 * 40 + 6] = 0x3C;  // "<" and ">": the levels reached can be chosen
+      text[7 * 40 + 33] = 0x3E;
+    }
+  }
+
+  proc choose() {
+    let last: u8 = record[0] < levels() ? record[0] : levels() - 1;
+    if pressed[0] == 1 && level != 0 {
+      level = level - 1;
+      enter();
+    }
+    if pressed[1] == 1 && level < last {
+      level = level + 1;
+      enter();
+    }
+    titles();
+    if pressed[4] == 1 || pressed[5] == 1 {
+      begin(level);
+    }
+  }
+
+  // Starts level n.
+  proc begin(n: u8) {
+    level = n;
+    state = PLAY;
+    wait = 0;
+    playing = place(1);
+    hearts = hearts_given();
+    keys = 0;
+    enter();
+    clear_text();
+  }
+
+  // Sets up the level as it is before anyone has been there.
+  proc enter() {
+    taken = 0;
+    total = 0;
+    again = 0;
+    reached = 0;
+    for i: u16 in 0 .. CREATURES {
+      c_kind[i] = 0;
+    }
+    var n: u16 = 0;
+    for cell: u16 in 0 .. CELLS {
+      gone[cell] = 0;
+      let t: u8 = picture(cell);
+      let k: u8 = kind_of(t);
+      if k == TREASURE {
+        total = total + 1;
+      }
+      if k == START {
+        again = cell;
+      }
+      if k >= WALKER && n < CREATURES {
+        c_kind[n] = k;
+        c_picture[n] = t;
+        c_x[n] = (cell % COLS) << 8;
+        c_y[n] = (cell / COLS) << 8;
+        c_vy[n] = 0;
+        c_left[n] = 1;
+        c_time[n] = 0;
+        n = n + 1;
+      }
+    }
+    appear();
+    for r: u16 in 0 .. ROWS {
+      show_row(r);
+    }
+  }
+
+  // Puts the player where it starts again, and the camera with it.
+  proc appear() {
+    x = (again % COLS) << 8;
+    y = (again / COLS) << 8;
+    vx = 0;
+    vy = 0;
+    ground = 0;
+    climbing = 0;
+    thrown = 0;
+    left = 0;
+    late = 0;
+    early = 0;
+    mercy = 0;
+    camera_x = camera_to(px(x) + 8 - 160, COLS * 16 - 320);
+    camera_y = camera_to(px(y) + 8 - 100, ROWS * 16 - 180);
+  }
+
+  fn camera_to(want: u16, most: u16) -> u16 {
+    return slt(want, 0) ? 0 : sgt(want, most) ? most : want;
+  }
+
+  proc play() {
+    steer();
+    move();
+    touch();
+    creatures();
+    let to_x: u16 = camera_to(px(x) + 8 - 160 + (left == 1 ? -16'd32 : 16'd32), COLS * 16 - 320);
+    let to_y: u16 = camera_to(px(y) + 8 - 100, ROWS * 16 - 180);
+    camera_x = camera_x + sar(to_x - camera_x + 8, 4);
+    camera_y = camera_y + sar(to_y - camera_y + 4, 3);
+    if mercy != 0 {
+      mercy = mercy - 1;
+    }
+    if state == PLAY {
+      status();
+      if sge(y, ROWS * 256) || hearts == 0 {
+        state = DOWN;
+        wait = 0;
+        hearts = 0;
+        effect_now = HURT_SOUND;
+        vy = -16'd70;
+      }
+    }
+  }
+
+  // The first line of text: the treasures, and at the start the level's name.
+  proc status() {
+    digits(40 + 34, taken);
+    text[40 + 36] = 0x2F;  // "/"
+    digits(40 + 37, total);
+    if wait < 150 {
+      name_place(5);
+    } else if wait == 150 {
+      blank(5);
+    }
+  }
+
+  // Runs, jumps and climbs as the buttons say.
+  proc steer() {
+    let run: u16 = number(RUN);
+    let gain: u16 = number(RUN_UP);
+    let to: u16 = held[0] == 1 && held[1] == 0 ? -run : held[1] == 1 && held[0] == 0 ? run : 0;
+    if slt(vx, to) {
+      vx = slt(to - vx, gain) ? to : vx + gain;
+    } else if sgt(vx, to) {
+      vx = slt(vx - to, gain) ? to : vx - gain;
+    }
+    if to != 0 {
+      left = to[15];
+    }
+    late = ground == 1 ? 6 : late == 0 ? 0 : late - 1;
+    early = pressed[4] == 1 ? 6 : early == 0 ? 0 : early - 1;
+
+    // Taking hold of a ladder: up where one is behind the player, down where one is under its feet.
+    let middle: u16 = px(x) + 8;
+    let feet: u16 = px(y) + 16;
+    if (held[2] == 1 && kind_at(middle, feet - 4) == LADDER && vy[15] == 0) || (held[3] == 1 && kind_at(middle, feet) == LADDER) {
+      climbing = 1;
+    }
+    if climbing == 1 {
+      vx = 0;
+      vy = 0;
+      x = ((middle >> 4) << 4) << 4;
+      let climb: u16 = number(CLIMB);
+      if held[2] == 1 {
+        vy = -climb;
+      } else if held[3] == 1 {
+        vy = climb;
+      }
+      if vy != 0 {
+        stride = stride + climb[7:0];
+      }
+    }
+    if early != 0 && (late != 0 || climbing == 1) {
+      climbing = 0;
+      early = 0;
+      late = 0;
+      vy = -number(JUMP);
+      vx = to;
+      effect_now = JUMP_SOUND;
+    } else if climbing == 0 {
+      // A jump whose button is let go rises less.
+      if held[4] == 0 && slt(vy, -(number(JUMP) >> 1)) && thrown == 0 {
+        vy = -(number(JUMP) >> 1);
+      }
+      vy = sgt(vy + number(GRAVITY), number(FALL)) ? number(FALL) : vy + number(GRAVITY);
+    }
+    if sge(vy, 0) {
+      thrown = 0;
+    }
+  }
+
+  // Moves the player by its speed, and stops it at what is solid.
+  proc move() {
+    // Across.
+    let nx: u16 = x + vx;
+    let top: u16 = px(y) + TOP;
+    let bottom: u16 = px(y) + 15;
+    if vx != 0 {
+      let side: u16 = px(nx) + (vx[15] == 1 ? LEFT : RIGHT);
+      unlock(side, top);
+      unlock(side, bottom);
+      if stops(side, top) == 1 || stops(side, bottom) == 1 {
+        // Up against it: the edge of the body beside the edge of the cell that stops it.
+        x = (vx[15] == 1 ? (sar(side, 4) << 4) + 16 - LEFT : (sar(side, 4) << 4) - 1 - RIGHT) << 4;
+        vx = 0;
+      } else {
+        x = nx;
+        if ground == 1 {
+          stride = stride + (vx[15] == 1 ? -vx : vx)[7:0];
+        }
+      }
+    }
+    // Up and down.
+    let ny: u16 = y + vy;
+    let l: u16 = px(x) + LEFT;
+    let r: u16 = px(x) + RIGHT;
+    let feet: u16 = px(ny) + 16;
+    let from: u16 = px(y) + 16;
+    let head: u16 = px(ny) + TOP;
+    ground = 0;
+    if vy[15] == 1 {
+      if stops(l, head) == 1 || stops(r, head) == 1 {
+        y = ((sar(head, 4) << 4) + 16 - TOP) << 4;
+        vy = 0;
+      } else {
+        y = ny;
+        if climbing == 1 && kind_at(px(x) + 8, px(ny) + 15) != LADDER {
+          // Over the top of the ladder: stands on it.
+          climbing = 0;
+          vy = 0;
+          y = ((px(ny) + 16) & 0xFFF0) << 4;
+          ground = 1;
+        }
+      }
+    } else if climbing == 1 {
+      if stops(l, feet) == 1 || stops(r, feet) == 1 {
+        y = ((sar(feet, 4) << 4) - 16) << 4;
+        climbing = 0;
+        ground = 1;
+      } else {
+        y = ny;
+        if kind_at(px(x) + 8, feet - 1) != LADDER {
+          climbing = 0;
+        }
+      }
+    } else if holds(l, feet, from) == 1 || holds(r, feet, from) == 1 {
+      y = ((sar(feet, 4) << 4) - 16) << 4;
+      vy = 0;
+      ground = 1;
+    } else {
+      y = ny;
+    }
+  }
+
+  // Opens the door at a pixel, and all of the door above and below it, when the player has a key.
+  proc unlock(px_x: u16, px_y: u16) {
+    if keys != 0 && kind_at(px_x, px_y) == DOOR {
+      let column: u16 = px_x >> 4;
+      let here: u16 = px_y >> 4;
+      var open: u1 = 1;
+      for r: u16 in 0 .. ROWS {
+        if here + r < ROWS {
+          open = open & (kind_at(px_x, (here + r) << 4) == DOOR);
+          if open == 1 {
+            take((here + r) * COLS + column);
+          }
+        }
+      }
+      open = 1;
+      for r: u16 in 1 .. ROWS {
+        if here >= r {
+          open = open & (kind_at(px_x, (here - r) << 4) == DOOR);
+          if open == 1 {
+            take((here - r) * COLS + column);
+          }
+        }
+      }
+      keys = keys - 1;
+      effect_now = DOOR_SOUND;
+    }
+  }
+
+  // Empties a cell of the level.
+  proc take(cell: u16) {
+    gone[cell] = 1;
+    map[cell] = 0;
+  }
+
+  // What the player's middle and feet touch.
+  proc touch() {
+    let middle_x: u16 = px(x) + 8;
+    let middle_y: u16 = px(y) + 9;
+    let cell: u16 = cell_at(middle_x, middle_y);
+    let feet: u8 = kind_at(middle_x, px(y) + 14);
+    match kind_at(middle_x, middle_y) {
+      TREASURE => {
+        take(cell);
+        taken = taken + 1;
+        effect_now = TREASURE_SOUND;
+      }
+      HEART => {
+        take(cell);
+        hearts = hearts < hearts_given() ? hearts + 1 : hearts;
+        effect_now = PRIZE_SOUND;
+      }
+      KEY => {
+        take(cell);
+        keys = keys + 1;
+        effect_now = PRIZE_SOUND;
+      }
+      CHECKPOINT => {
+        if reached == 0 || again != cell {
+          reached = 1;
+          again = cell;
+          effect_now = CHECK_SOUND;
+          for r: u16 in 0 .. ROWS {
+            show_row(r);
+          }
+        }
+      }
+      GATE => {
+        state = CLEAR;
+        wait = 0;
+        effect_now = CHECK_SOUND;
+        if level + 1 < levels() && level + 1 > record[0] {
+          record[0] = level + 1;
+        }
+        if taken > record[1 + level] {
+          record[1 + level] = taken;
+        }
+        say(9, CLEARED);
+      }
+      _ => { }
+    }
+    if feet == HAZARD {
+      hurt();
+    } else if feet == SPRING && sge(vy, 0) && climbing == 0 {
+      vy = -number(THROW);
+      thrown = 1;
+      ground = 0;
+      effect_now = SPRING_SOUND;
+    }
+  }
+
+  proc hurt() {
+    if mercy == 0 && hearts != 0 {
+      hearts = hearts - 1;
+      mercy = number(MERCY)[7:0];
+      effect_now = HURT_SOUND;
+      vy = -(number(JUMP) >> 1);
+      vx = left == 1 ? number(RUN) : -number(RUN);
+      climbing = 0;
+    }
+  }
+
+  // The player falls out of the picture, and starts again.
+  proc fall() {
+    vy = vy + 5;
+    y = y + vy;
+    if wait > 70 {
+      state = PLAY;
+      wait = 149;
+      hearts = hearts_given();
+      appear();
+    }
+  }
+
+  proc creatures() {
+    for i: u16 in 0 .. CREATURES {
+      let cx: u16 = px(c_x[i]);
+      // A creature moves while it is within half a screen of what the screen shows.
+      if c_kind[i] != 0 && cx + 176 - camera_x < 656 {
+        c_time[i] = c_time[i] + 1;
+        match c_kind[i] {
+          WALKER => { walk(i, number(WALKER_SPEED), 1); }
+          FLYER => {
+            walk(i, number(FLYER_SPEED), 0);
+            // Up and down by a triangle wave of 128 frames, at the sixteenth of its height for each step of it.
+            let part: u16 = zext(c_time[i][6] == 1 ? ~c_time[i][5:0] : c_time[i][5:0], 16);
+            c_vy[i] = (part * number(FLYER_RISE)) >> 2;
+          }
+          HOPPER => { hop(i); }
+          _ => {
+            if c_time[i] > 20 {
+              c_kind[i] = 0;
+            }
+          }
+        }
+        if c_kind[i] != 0 && c_kind[i] != GONE {
+          meet(i);
+        }
+      }
+    }
+  }
+
+  // The place of creature i's top edge: a flyer is above where it started by its c_vy.
+  fn creature_y(i: u16) -> u16 {
+    return c_kind[i] == FLYER ? c_y[i] - c_vy[i] : c_y[i];
+  }
+
+  // Creature i goes on by `speed`, and turns at what stops it and, with `floor`, where the ground ends.
+  proc walk(i: u16, speed: u16, floor: u1) {
+    let to: u16 = c_left[i] == 1 ? c_x[i] - speed : c_x[i] + speed;
+    let ahead: u16 = px(to) + (c_left[i] == 1 ? 16'd1 : 16'd14);
+    let down: u16 = px(creature_y(i));
+    if stops(ahead, down + 8) == 1 || (floor == 1 && holds(ahead, down + 16, down + 16) == 0) {
+      c_left[i] = ~c_left[i];
+    } else {
+      c_x[i] = to;
+    }
+  }
+
+  // Creature i waits, then jumps towards the player.
+  proc hop(i: u16) {
+    let vy_now: u16 = c_vy[i] + number(GRAVITY);
+    let to: u16 = c_y[i] + vy_now;
+    let across: u16 = px(c_x[i]) + 8;
+    if vy_now[15] == 1 {
+      c_vy[i] = stops(across, px(to)) == 1 ? 0 : vy_now;
+      c_y[i] = stops(across, px(to)) == 1 ? c_y[i] : to;
+      walk(i, number(WALKER_SPEED) * 2, 0);
+    } else if holds(across, px(to) + 16, px(c_y[i]) + 16) == 1 {
+      c_y[i] = ((sar(px(to) + 16, 4) << 4) - 16) << 4;
+      c_vy[i] = 0;
+      if zext(c_time[i], 16) >= number(HOPPER_WAIT) {
+        c_time[i] = 0;
+        c_left[i] = slt(x, c_x[i]);
+        c_vy[i] = -number(HOPPER_JUMP);
+      }
+    } else {
+      c_vy[i] = sgt(vy_now, number(FALL)) ? number(FALL) : vy_now;
+      c_y[i] = to;
+      c_time[i] = 0;
+      if sge(to, ROWS * 256) {
+        c_kind[i] = 0;
+      }
+      walk(i, number(WALKER_SPEED) * 2, 0);
+    }
+  }
+
+  // Creature i and the player where they meet: who falls on it from above is thrown up and the creature is gone.
+  proc meet(i: u16) {
+    let dx: u16 = px(x) - px(c_x[i]);
+    let dy: u16 = px(y) - px(creature_y(i));
+    if dx + 11 < 23 && dy + 13 < 26 && state == PLAY {
+      if sgt(vy, 0) && slt(dy, -16'd3) && climbing == 0 {
+        c_y[i] = creature_y(i);
+        c_kind[i] = GONE;
+        c_time[i] = 0;
+        vy = held[4] == 1 ? -number(JUMP) : -number(BOUNCE);
+        thrown = 1;
+        effect_now = STOMP_SOUND;
+      } else {
+        hurt();
+      }
+    }
+  }
+
+  proc finish() {
+    state = END;
+    wait = 0;
+    playing = content[NUMBERS + END_TUNE];
+    clear_text();
+    centre(6, WORDS + zext(WON, 32) * 40, 20, 20);
+    say(11, TREASURES);
+    var sum: u16 = 0;
+    for i: u16 in 0 .. 8 {
+      sum = sum + zext(record[1 + i], 16);
+    }
+    text[13 * 40 + 18] = 0x30 + (sum / 100 % 10)[7:0];
+    digits(13 * 40 + 19, (sum % 100)[7:0]);
+  }
+
+  // ----- showing -----------------------------------------------------------------------------------------------
+
+  // Shows row r of the level as it is now, and with it a row of the backdrop.
+  proc show_row(r: u16) {
+    for c: u16 in 0 .. COLS {
+      let cell: u16 = r * COLS + c;
+      let t: u8 = picture(cell);
+      let k: u8 = kind_of(t);
+      map[cell] = gone[cell] == 1 || k >= START ? 0 : k == CHECKPOINT && reached == 1 && again == cell ? t + 1 : t;
+    }
+    if r < 12 {
+      for c: u16 in 0 .. 24 {
+        back[r * 24 + c] = content[BACKDROPS + zext(place(0)[1:0], 32) * 288 + zext(r * 24 + c, 32)];
+      }
+    }
+  }
+
+  fn sprite_at(px_x: u16, px_y: u16, t: u8, flip: u1) -> u43 {
+    return cat(2'b10, flip, t, px_y, px_x);
+  }
+
+  proc show_sprites() {
+    let on: u1 = state == PLAY || state == DOWN || state == CLEAR;
+    for i: u16 in 0 .. CREATURES {
+      let t: u8 = c_kind[i] == GONE ? look(PUFF) : c_picture[i];
+      sprites[i] = c_kind[i] == 0 || state == END ? 0 : sprite_at(px(c_x[i]) - camera_x, px(creature_y(i)) - camera_y, t, ~c_left[i]);
+    }
+    let pose: u8 = climbing == 1 ? look(CLIMBING) : ground == 0 || state == DOWN ? look(IN_AIR) : vx == 0 ? look(STANDING) : look(RUNNING) + zext(stride[7], 8);
+    let flip: u1 = climbing == 1 ? stride[7] : left;
+    sprites[24] = on == 0 || mercy[2] == 1 ? 0 : sprite_at(px(x) - camera_x, px(y) - camera_y, pose, flip);
+    for i: u16 in 0 .. 8 {
+      sprites[25 + i] = on == 1 && i < zext(hearts, 16) ? sprite_at(5 + i * 14, 4, look(A_HEART), 0) : 0;
+    }
+    sprites[33] = on == 1 ? sprite_at(254, 4, look(A_TREASURE), 0) : 0;
+    for i: u16 in 0 .. 4 {
+      sprites[34 + i] = on == 1 && i < zext(keys, 16) ? sprite_at(230 - i * 12, 4, look(A_KEY), 0) : 0;
+    }
+  }
+
+  proc clear_text() {
+    for i: u16 in 0 .. 880 {
+      text[i] = 0;
+    }
+  }
+
+  proc blank(r: u16) {
+    for i: u16 in 0 .. 40 {
+      text[r * 40 + i] = 0;
+    }
+  }
+
+  // Writes the characters of the content from `from` on, up to the last that is not a space of the first `size`,
+  // in the middle of the first `across` cells of row r.
+  proc centre(r: u16, from: u32, size: u16, across: u16) {
+    var length: u16 = 0;
+    for i: u16 in 0 .. 40 {
+      if i < size && content[from + zext(i, 32)] > 0x20 {
+        length = i + 1;
+      }
+    }
+    let at: u16 = (across - length) >> 1;
+    for i: u16 in 0 .. 40 {
+      text[r * 40 + i] = i >= at && i < at + length ? content[from + zext(i - at, 32)] : 0;
+    }
+  }
+
+  proc say(r: u16, line: u8) {
+    centre(r, WORDS + zext(line, 32) * 40, 40, 40);
+  }
+
+  proc name_place(r: u16) {
+    centre(r, PLACES + zext(level, 32) * 28 + 8, 20, 40);
+  }
+
+  // Writes `value` as two decimal digits at text cell `at`.
+  proc digits(at: u16, value: u8) {
+    text[at] = 0x30 + value / 10 % 10;
+    text[at + 1] = 0x30 + value % 10;
+  }
+}
