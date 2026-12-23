@@ -19,6 +19,7 @@ const GBA: AresConsole = {
     ...['memory', 'system', 'cartridge', 'player', 'cpu', 'display', 'ppu', 'apu'].map((d) => `ares/gba/${d}/${d}.cpp`),
     'ares/component/processor/arm7tdmi/arm7tdmi.cpp', 'ares/component/rtc/s3511a/s3511a.cpp',
   ],
+  apart: true,
   resource: 'namespace Resource {}\n',
 };
 

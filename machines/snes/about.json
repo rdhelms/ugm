@@ -1,24 +1,25 @@
 {
   "machine": "snes",
   "name": "Super Nintendo Entertainment System (SNES)",
-  "summary": "Nintendo's 16-bit home console of 1990. UGM describes the NTSC console: the 5A22 (a 65C816 with DMA and HDMA, a multiplier and divider, timers and interrupts), 128 KiB of work RAM, the PPU, the sound unit, two standard controllers, and a cartridge of ROM on a LoROM or HiROM board. Cartridge RAM and coprocessors (SA-1, Super FX, DSP-n and others) are not described yet.",
+  "summary": "Nintendo's 16-bit home console of 1990. UGM describes the NTSC console: the 5A22 (a 65C816 with DMA and HDMA, a multiplier and divider, timers and interrupts), 128 KiB of work RAM, the PPU, the sound unit, two standard controllers, and a cartridge of ROM and RAM on a LoROM, HiROM, ExLoROM or ExHiROM board, which the console finds from the ROM's own header. Coprocessors (SA-1, Super FX, DSP-n and others) are not described yet.",
   "parts": {
     "snes": {
       "name": "Super Nintendo",
-      "about": "The console with two standard controllers, and the cartridge's ROM on a LoROM board (HIROM = 0) or a HiROM board (HIROM = 1).",
+      "about": "The console with two standard controllers, and the cartridge.",
       "members": {
         "board": "Board"
       }
     },
     "snes_board": {
       "name": "Board",
-      "about": "The 5A22 with its DMA and HDMA channels, multiplier and divider, timers and interrupts, the work RAM, the PPU, the sound unit with its four ports, the controller ports, and the cartridge's ROM.",
+      "about": "The 5A22 with its DMA and HDMA channels, multiplier and divider, timers and interrupts, the work RAM, the PPU, the sound unit with its four ports, the controller ports, and the cartridge's ROM and RAM on their board.",
       "members": {
         "cpu": "65C816",
         "ppu": "PPU",
         "sound": "Sound unit",
         "wram": "Work RAM",
-        "rom": "Cartridge"
+        "rom": "Cartridge",
+        "cart_ram": "Cartridge RAM"
       }
     },
     "snes_sound": {
@@ -50,8 +51,16 @@
       "licenceText": "licences/ares-ISC.txt"
     },
     {
-      "name": "ares's board database (LoROM and HiROM)",
+      "name": "ares's board database (LoROM, HiROM, ExLoROM and ExHiROM)",
       "url": "https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/Database/Super%20Famicom%20Boards.bml",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    },
+    {
+      "name": "ares's analysis of a cartridge's header",
+      "url": "https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/super-famicom.cpp",
       "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
       "licence": "ISC",
       "notice": "Copyright (c) 2004-2025 ares team, Near et al",
