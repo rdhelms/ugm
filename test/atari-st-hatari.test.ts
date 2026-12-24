@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { HATARI_REVISION, RUNS, emutos, hashesOf, ofHatari, type Run } from '../checks/atari-st-hatari.ts';
+import { EMUTOS, EMUTOS_STE, HATARI_REVISION, RUNS, colourBits, emutos, hashesOf, ofHatari, type Run } from '../checks/atari-st-hatari.ts';
 import { nodeEnv } from './corpus.ts';
 import { root } from './load.ts';
 
@@ -37,29 +37,34 @@ function hatari(): string | null {
 }
 
 // 5 of Hatari's pictures from the one numbered `run.pictures`, each taken near its end by Hatari's debugger. Hatari runs at
-// the speed of the ST, because it leaves out pictures when it runs faster.
+// the machine's speed, because it leaves out pictures when it runs faster.
 async function shown(exe: string, run: Run, k: number): Promise<Uint8Array[]> {
   const dir = join(DIR, `run${k}`);
+  const ste = run.root.startsWith('atari_ste'), mono = run.root.endsWith('_mono');
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'tos.img'), await emutos(nodeEnv));
+  writeFileSync(join(dir, 'tos.img'), await emutos(nodeEnv, ste ? EMUTOS_STE : EMUTOS));
   writeFileSync(join(dir, 'disk.st'), run.disk());
   const five = [0, 1, 2, 3, 4].map((n) => join(dir, `picture${n}`));
   five.forEach((file, n) => writeFileSync(`${file}.txt`, `screenshot ${file}.png\n${n === 4 ? 'quit\n' : ''}`));
   writeFileSync(join(dir, 'when.txt'), five.map((file, n) =>
-    `b VBL = ${run.pictures + n} && HBL > ${run.mono ? 480 : 305} :once :quiet :file ${file}.txt\n`).join(''));
-  const args = ['--configfile', '/dev/null', '--confirm-quit', 'no', '--tos', 'tos.img', '--machine', 'st', '--memsize', '1', '--cpu-exact', 'on', '--compatible', 'on',
+    `b VBL = ${run.pictures + n} && HBL > ${mono ? 480 : 305} :once :quiet :file ${file}.txt\n`).join(''));
+  const args = ['--configfile', '/dev/null', '--confirm-quit', 'no', '--tos', 'tos.img', '--machine', ste ? 'ste' : 'st', '--memsize', '1', '--cpu-exact', 'on', '--compatible', 'on',
     '--video-timing', 'ws3', '--fast-forward', 'no', '--frameskips', '0', '--run-vbls', String(run.pictures + 8), '--sound', 'off', '--statusbar', 'no', '--drive-led', 'no',
-    '--borders', 'on', '--monitor', run.mono ? 'mono' : 'rgb', '--disk-a', 'disk.st', '--fastfdc', 'off', '--parse', join(dir, 'when.txt')];
-  const running = execFile(exe, args, { cwd: dir, env: { ...process.env, HOME: dir, SDL_VIDEODRIVER: 'dummy', SDL_AUDIODRIVER: 'dummy' }, timeout: 120000 });
+    '--borders', 'on', '--monitor', mono ? 'mono' : 'rgb', '--disk-a', 'disk.st', '--fastfdc', 'off', '--parse', join(dir, 'when.txt')];
+  const running = execFile(exe, args, { cwd: dir, env: { ...process.env, HOME: dir, SDL_VIDEODRIVER: 'dummy', SDL_AUDIODRIVER: 'dummy' }, timeout: 240000 });
   running.child.stdin!.end(); // its debugger waits for no command
   await running;
-  return Promise.all(five.map((file) => ofHatari(new Uint8Array(readFileSync(`${file}.png`)))));
+  return Promise.all(five.map((file) => ofHatari(new Uint8Array(readFileSync(`${file}.png`)), colourBits(run.root))));
 }
 
 partsOnlyTest('Hatari shows, for each run of checks/atari-st-hatari.ts, the pictures whose SHA-256 the check records', async (t) => {
   const exe = hatari();
   if (!exe) return t.skip('this host has no git, CMake, make or SDL2 headers');
-  const saw = await Promise.all(RUNS.map(async (run, k) => hashesOf(await shown(exe, run, k))));
+  // Four at a time, so that each has a processor of its own.
+  const saw: string[][] = [];
+  for (let k = 0; k < RUNS.length; k += 4) {
+    saw.push(...await Promise.all(RUNS.slice(k, k + 4).map(async (run, n) => hashesOf(await shown(exe, run, k + n)))));
+  }
   assert.deepEqual(saw, RUNS.map((r) => r.hashes));
 });

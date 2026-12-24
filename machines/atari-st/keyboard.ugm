@@ -12,6 +12,7 @@
 //   is on, and the ports' buttons are the mouse's then.
 // - The commands 80 01, 07 to 1C and the questions 87 to 9A are described. The program of the keyboard's processor is not:
 //   the bytes of a program that the computer gives it (20) are taken and not kept, and it never runs (22).
+// - A tick is a cycle of the keyboard's processor, of which a second has a million.
 component st_keyboard {
   in keys: u115;       // 1: held. Bit k: the key of scan code k
   in mouse_x: u8;      // counts of motion to the right and down, which wrap
@@ -44,18 +45,18 @@ component st_keyboard {
     0, 0, "!", 34, 0, "$%^&*()_+", 0, 0, "QWERTYUIOP{}", 0, 0, "ASDFGHJKL:@", 0, 0, "~ZXCVBNM<>?", 0; 42, 124, 0; 18,
   ];
 
-  const BIT: u10 = 1023;          // the ticks of a bit, less 1
-  const SELF_TEST: u20 = 500000;  // the ticks from the reset command to its answer
-  const SECOND: u23 = 8021247;
+  const BIT: u7 = 127;            // the ticks of a bit, less 1
+  const SELF_TEST: u16 = 62500;   // the ticks from the reset command to its answer
+  const SECOND: u20 = 1000000;
 
   // ----- the lines -----
   mem queue: u8[64];
   reg first: u6;
   reg waiting: u7;     // bytes in the queue
-  reg tx_time: u10;
+  reg tx_time: u7;
   reg tx_left: u4;
   reg tx_bits: u10 = 0x3FF;
-  reg rx_time: u10;
+  reg rx_time: u7;
   reg rx_left: u4;     // bits left of the byte, 9 for all of it and its stop bit
   reg rx_start: u1;
   reg rx_byte: u8;
@@ -64,7 +65,7 @@ component st_keyboard {
   mem command: u8[8];
   reg have: u3;
   reg skip: u8;        // the bytes of a program that are still to come
-  reg testing: u20;    // ticks until the answer to a reset
+  reg testing: u16;    // ticks until the answer to a reset
   reg paused: u1;
 
   // ----- the mouse -----
@@ -100,7 +101,7 @@ component st_keyboard {
   reg seen0: u5;
   reg seen1: u5;
   reg rate: u8;
-  reg hundredth: u17;
+  reg hundredth: u14;
   reg hundredths: u8;
   reg button_bits: u8;
   reg button_count: u3;
@@ -108,8 +109,8 @@ component st_keyboard {
   // ----- the keys and the clock -----
   reg down: u115;
   reg scan: u7;
-  reg pace: u6;
-  reg second: u23;
+  reg pace: u3;
+  reg second: u20;
   mem clock: u8[6];    // year, month, day, hour, minute, second, in decimal digits of four bits
 
   wire state0: u8;     // a joystick's byte
@@ -434,7 +435,7 @@ component st_keyboard {
     if rx_left == 0 && rx_start == 0 {
       if rxd == 0 {
         rx_start = 1;
-        rx_time = 512;
+        rx_time = 64;
       }
     } else if rx_time == BIT {
       rx_time = 0;
@@ -460,7 +461,7 @@ component st_keyboard {
       testing = testing - 1;
       if testing == 0 { say(0xF1); }
     }
-    if hundredth == 80211 {
+    if hundredth == 9999 {
       hundredth = 0;
       hundredths = hundredths + 1;
       if sticks == REPEATED && hundredths >= rate {
@@ -491,10 +492,12 @@ component st_keyboard {
         if waiting < 4 { look_at_sticks(); }
         scan = 0;
       } else {
-        let now: u1 = (keys >> scan)[0];
-        if now != (down >> scan)[0] && waiting < 8 {
-          down = down ^ (115'd1 << scan);
-          say(cat(!now, scan));
+        if keys != down {
+          let now: u1 = (keys >> scan)[0];
+          if now != (down >> scan)[0] && waiting < 8 {
+            down = down ^ (115'd1 << scan);
+            say(cat(!now, scan));
+          }
         }
         scan = scan + 1;
       }

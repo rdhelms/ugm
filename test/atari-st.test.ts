@@ -26,8 +26,8 @@ test('the setup "A disk" starts a disk that loads itself with EmuTOS, as UGM ser
   for (const [storage, bytes] of Object.entries(media)) s.load(storage, bytes);
   s.run(8 * SECOND);
   const seen: Uint8Array[] = [];
-  while (seen.length < 5) for (const f of s.run(200000, { untilFrame: true }).frames) seen.push(ofUgm(f));
-  assert.deepEqual(hashesOf(seen), RUNS.find((r) => r.disk === rasterDisk)!.hashes);
+  while (seen.length < 5) for (const f of s.run(200000, { untilFrame: true }).frames) seen.push(ofUgm(f, 3));
+  assert.deepEqual(hashesOf(seen), RUNS.find((r) => r.id === "UGM's raster disk")!.hashes);
 });
 
 test('a disk\'s length gives its sides and the sectors of its tracks when its first sector does not say them', () => {
@@ -42,7 +42,7 @@ test('a disk\'s length gives its sides and the sectors of its tracks when its fi
 });
 
 describe('the keyboard\'s processor', () => {
-  const BIT = 1024; // ticks
+  const BIT = 128; // ticks of the keyboard
 
   class Keyboard {
     readonly s = new Session(machineDesign('st_keyboard', 'atari-st'), wasm);
@@ -121,7 +121,7 @@ describe('the keyboard\'s processor', () => {
     const k = new Keyboard();
     assert.deepEqual([k.tell(0x80, 0x01), k.said(), k.said()], [[], [], [0xf1]]);
     assert.deepEqual(k.tell(0x1b, 0x85, 0x12, 0x31, 0x23, 0x59, 0x59), []);
-    k.s.run(SECOND);
+    k.s.run(1000000);
     const [header, ...time] = k.tell(0x1c);
     assert.equal(header, 0xfc);
     assert.deepEqual(time.slice(0, 5), [0x86, 0x01, 0x01, 0x00, 0x00]);

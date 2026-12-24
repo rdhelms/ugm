@@ -17,6 +17,7 @@ component ym2149 {
   out out_b: u16;
   out out_c: u16;
   out level: u16;
+  out joined: u16;
 
   inst psg: ay38910(YM = 1);
 
@@ -37,5 +38,6 @@ component ym2149 {
     out_b = psg.out_b;
     out_c = psg.out_c;
     level = psg.level;
+    joined = psg.joined;
   }
 }

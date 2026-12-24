@@ -70,9 +70,76 @@
       }
     },
     {
+      "id": "ste-same-bus-errors",
+      "subject": "atari_ste",
+      "statement": "On UGM's Atari STE, the lists that Hatari's programs buserr_b.prg and buserr_w.prg write, of the addresses from FF8000 to FFFFFF whose access as a byte and as a word ends with a bus error, are, byte for byte, the ones that Hatari's repository holds for an STE with TOS 1.62. The computer starts with the ROM EmuTOS 1.4 for the United Kingdom (etos256uk.img).",
+      "evidence": "corpus",
+      "source": {
+        "name": "Hatari's buserror tests, and the lists that an STE gave (ste_b.txt and ste_w.txt)",
+        "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d/tests/buserror",
+        "revision": "Hatari 893432a4cf67d23fece2651b47ef2def7514aa6d, EmuTOS 1.4",
+        "licence": "Hatari and its test programs: GPL-2.0-or-later; EmuTOS: GPL-2.0-or-later; the checks fetch both and the repository stores neither.",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d/tests/buserror/readme.txt"
+        }
+      },
+      "check": "atari-ste-bus-errors",
+      "expect": {
+        "unit": "list",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "ste-hatari-tests-pass",
+      "subject": "atari_ste",
+      "statement": "Two of Hatari's test programs give the result that Hatari's repository holds for them on UGM's Atari STE: blitemu (what the blitter leaves in the memory and in its registers, as a file) and flixfull (a picture that opens the borders, pixel for pixel in the part of it that UGM and Hatari share). The computer starts with the ROM EmuTOS 1.4 for the United Kingdom (etos256uk.img).",
+      "evidence": "corpus",
+      "source": {
+        "name": "Hatari's test programs and their expected results",
+        "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d/tests",
+        "revision": "Hatari 893432a4cf67d23fece2651b47ef2def7514aa6d, EmuTOS 1.4",
+        "licence": "Hatari and its test programs: GPL-2.0-or-later; EmuTOS: GPL-2.0-or-later; the checks fetch both and the repository stores neither.",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d/tests"
+        }
+      },
+      "check": "atari-ste-hatari-tests",
+      "expect": {
+        "unit": "program",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "ste-matches-hatari",
+      "subject": "atari_ste",
+      "statement": "Four pictures of UGM's Atari STE are those of the emulator Hatari, by the 4 bits of red, green and blue that the STE has, each compared in 5 consecutive pictures: EmuTOS's desktop on the colour monitor and on the monochrome monitor, UGM's own disk that times accesses and interrupts (checks/atari-st-raster.ts), and UGM's own disk for what the STE adds (checks/atari-ste-disk.ts), which scrolls each of 100 lines by itself, shows what is left by 60 blits with registers that a generator gave, and changes a colour while and after blits have the bus, so that a blit that is longer or shorter moves the colour. On the colour monitor, the 832 x 273 pixels that UGM and Hatari both show are compared. The claim is about pictures, not about the sampled sound. The computer starts with the ROM EmuTOS 1.4 for the United Kingdom (etos256uk.img).",
+      "evidence": "corpus",
+      "source": {
+        "name": "Hatari's pictures of EmuTOS and of UGM's own disks, made by test/atari-st-hatari.test.ts",
+        "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d",
+        "revision": "Hatari 893432a4cf67d23fece2651b47ef2def7514aa6d, EmuTOS 1.4",
+        "licence": "Hatari and its test programs: GPL-2.0-or-later; EmuTOS: GPL-2.0-or-later; the checks fetch both and the repository stores neither. UGM's disks and the SHA-256 of Hatari's pictures: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Hatari at revision 893432a",
+          "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d"
+        }
+      },
+      "check": "atari-ste-hatari",
+      "expect": {
+        "unit": "picture",
+        "total": 4,
+        "passing": 4
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "atari_st",
-      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), atari-st runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that atari-st uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs atari-st).",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), atari_st runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that atari_st uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs atari_st).",
       "evidence": "corpus",
       "source": {
         "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",

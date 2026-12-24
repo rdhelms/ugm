@@ -12,7 +12,7 @@
 
 import { Asm68k, abs, d, imm, ind, post, type Ea } from './asm68k.ts';
 
-const PROGRAM = 0x20000;
+export const PROGRAM = 0x20000;
 const SCREEN = 0x70000;
 const SECTORS = 8; // of the program, from the disk's second sector
 const COLOR0 = abs(0xffff8240);
@@ -20,13 +20,13 @@ const mfp = (register: number): Ea => abs(0xfffffa00 + register);
 
 // The addresses that the second part reads, or writes 0 to: the ROM, the RAM, the cartridge, the MMU, the Shifter, the DMA chip,
 // the YM2149, the MC68901 and the two MC6850s.
-const DEVICES: [address: number, write: boolean][] = [
-  [0xfc0000, false], [0x30000, false], [0x30000, true], [0xfa0000, false], [0xffff8001, false], [0xffff8207, false],
+const devices = (rom: number): [address: number, write: boolean][] => [
+  [rom, false], [0x30000, false], [0x30000, true], [0xfa0000, false], [0xffff8001, false], [0xffff8207, false],
   [0xffff8260, false], [0xffff8260, true], [0xffff8609, false], [0xffff8800, false], [0xffff8800, true], [0xfffffa01, false],
   [0xfffffa25, true], [0xfffffc00, false], [0xfffffc02, false], [0xfffffc04, false], [0xfffffc06, true],
 ];
 
-function program(): Uint8Array {
+function program(rom: number): Uint8Array {
   const a = new Asm68k(PROGRAM);
   a.moveToSr(imm(0x2700));
   for (const register of [0x07, 0x09, 0x13, 0x15, 0x19, 0x1b, 0x1d]) a.clr('b', mfp(register)); // no interrupts, no timers
@@ -66,7 +66,7 @@ function program(): Uint8Array {
   // Each of the devices is read, and those that a write does not disturb are written, at 5 places of the E clock's cycle,
   // with a colour after each, so that the time that each access takes moves the colours after it.
   a.moveq(0, 0);
-  for (const [address, write] of DEVICES) {
+  for (const [address, write] of devices(rom)) {
     for (let k = 0; k < 5; k++) {
       a.move('w', imm(k & 1 ? 0x057 : 0x750), ind(2));
       if (write) a.move('b', d(0), abs(address));
@@ -119,11 +119,14 @@ function bootSector(): Uint8Array {
   return out;
 }
 
-export function rasterDisk(): Uint8Array {
+// A disk that runs a program, assembled for the address PROGRAM, as the computer starts.
+export function diskThatRuns(code: Uint8Array): Uint8Array {
   const disk = new Uint8Array(737280);
-  const code = program();
   if (code.length > SECTORS * 512) throw new Error(`the program has ${code.length} bytes`);
   disk.set(bootSector());
   disk.set(code, 512);
   return disk;
 }
+
+// `ste`: the disk is one for the STE, whose ROM is at another address.
+export const rasterDisk = (ste = false): Uint8Array => diskThatRuns(program(ste ? 0xe00000 : 0xfc0000));

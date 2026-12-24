@@ -10,7 +10,7 @@
 //   empties the chip. Bit 3 chooses the hard disk's port, where nothing answers.
 // - Between the two are 32 bytes, in halves of 16. A full half (or, towards the disk, an empty one) asks for the bus,
 //   `wants`, and moves its 8 words in as many turns of the processor's.
-component st_dma(WORDS: u32 = 524288, FIRST: u2 = 1, SECOND: u2 = 1) {
+component st_dma(WORDS: u32 = 524288, FIRST: u2 = 1, SECOND: u2 = 1, STE: u1 = 0) {
   in reset: u1;
   in slot: u2;
   in config: u4;
@@ -63,7 +63,7 @@ component st_dma(WORDS: u32 = 524288, FIRST: u2 = 1, SECOND: u2 = 1) {
   tick {
     // ----- the RAM -----
     if moving == 1 && granted == 1 && slot == 3 {
-      let at: u22 = st_ram_place(config, FIRST, SECOND, address[21:1]);
+      let at: u22 = st_ram_place(STE, config, FIRST, SECOND, address[21:1]);
       let k: u5 = cat(mode[8] == 1 && empty != 2, word, 1'b0);
       if mode[8] == 1 {
         let d: u16 = at[21] == 1 ? ram[at[20:0]] : 16'hFFFF;
