@@ -1,0 +1,273 @@
+// Atari's blitter, which the Mega ST and the STE have: it copies a block of the memory, word by word, shifted by up to 15
+// pixels and combined with a pattern and with what was there, and holds the bus meanwhile.
+//
+// Sources: Atari's "ST Blitter User Manual" (1987), as "The Atari ST Internals" (Jim Boulton, 1995) tables its registers and
+// its times; derived from MAME's ataristb.cpp (BSD-3-Clause, revision mame0270), see about.json derivedFrom.
+//
+// - Registers, by the address's bits 5..1: 00 to 0F the pattern (halftone); 10 and 11 what is added to the source after
+//   a word and after a line's last word; 12 and 13 the source; 14, 15 and 16 the bits that a line's first word, its
+//   middle ones and its last one change; 17 and 18 as 10 and 11 for the destination; 19 and 1A the destination; 1B the
+//   words of a line, 0 for 65536; 1C the lines, 0 for 65536; 1D the source's operation (bits 9..8) and the
+//   destination's (bits 3..0); 1E the control (bit 15 busy, 14 whether the processor waits for the end, 13 whether the
+//   source's low bits choose the pattern's line, 11..8 that line) and the shift (bit 7 a word more at a line's start, 6
+//   no source at a line's end, 3..0 the pixels).
+// - A word takes as many accesses to the bus as it needs: the source's, when an operation uses it; the destination's, when
+//   an operation or the bits to change need it; and the write.
+// - A word of the source goes into the half of a 32-bit buffer from which the shift takes it later. Bit 6 leaves out the
+//   source of a line's last word, unless that word is the line's only one: before that word is written the buffer takes
+//   what the bus carried last, and after it the word that was written. The buffer keeps its value from one block to the
+//   next.
+// - Without control bit 14 the blitter leaves the bus to the processor after 63 accesses. It asks for it again after 64
+//   accesses of the processor's, or as soon as the processor sets the busy bit again.
+// - Bus: `wants` asks for it, `granted` is 1 while the blitter has it. `strobe` is 1 from the first tick of a turn of the
+//   RAM until the tick in which `ack` is 1, when the access takes effect.
+component st_blitter {
+  in reset: u1;
+  in slot: u2;
+  in access: u1;       // the processor's access of a register takes effect in this tick
+  in rs: u5;
+  in rw: u1;
+  in uds: u1;
+  in lds: u1;
+  in din: u16;
+  in others: u1;       // an access of the processor's takes effect in this tick
+  in granted: u1;
+  in ack: u1;
+  in read: u16;        // what a read gives
+  out dout: u16;
+  out busy: u1;
+  out wants: u1;
+  out strobe: u1;
+  out address: u24;
+  out writes: u1;
+  out data: u16;
+
+  const TURN: u7 = 63;       // accesses
+  // The ticks from the access that is the cause until `asks` is 1, until the blitter's first access may start, and from its
+  // last access until `asks` is 0. So the processor may make one access more, and four ticks pass unused on both sides.
+  const START: u4 = 4;
+  const FIRST: u4 = 9;
+  const END: u4 = 4;
+  const REST: u7 = 64;       // accesses of the processor's
+
+  mem pattern: u16[16];
+  reg from_x: u16;
+  reg from_y: u16;
+  reg from: u24;
+  reg first_bits: u16;
+  reg middle_bits: u16;
+  reg last_bits: u16;
+  reg to_x: u16;
+  reg to_y: u16;
+  reg to: u24;
+  reg words: u16;
+  reg words_left: u16;
+  reg lines: u17;      // that are left
+  reg source_op: u2;
+  reg op: u4;
+  reg running: u1;
+  reg hog: u1;
+  reg smudge: u1;
+  reg line: u4;
+  reg extra: u1;
+  reg none_last: u1;
+  reg shift: u4;
+
+  // What the next access is.
+  const EXTRA: u2 = 0;
+  const SOURCE: u2 = 1;
+  const TARGET: u2 = 2;
+  const WRITE: u2 = 3;
+  reg step: u2;
+  reg on: u1;
+  reg buffer: u32;
+  reg carried: u16;    // what the bus carried last
+  reg there: u16;      // the destination's word
+  reg turn: u7;        // the accesses of this turn
+  reg rest: u7;        // the accesses that are left to the processor
+  reg asks: u1;
+  reg leaves: u1;      // `asks` is about to become 0
+  reg passed: u4;      // the ticks since the cause of its next change, up to FIRST
+
+  // Whether an operation uses the source, and whether it uses the destination.
+  fn uses_source(h: u2, by_source: u1, o: u4) -> u1 {
+    return (h[1] == 1 || (h == 1 && by_source == 1)) && o != 0 && o != 5 && o != 10 && o != 15;
+  }
+  fn uses_target(o: u4, change: u16) -> u1 {
+    return change != 0xFFFF || (o != 0 && o != 3 && o != 12 && o != 15);
+  }
+  fn taken(old: u32, d: u16, back: u1) -> u32 {
+    return back == 1 ? cat(d, old[31:16]) : cat(old[15:0], d);
+  }
+
+  wire is_first: u1;
+  wire is_last: u1;
+  wire bits: u16;
+
+  comb {
+    is_first = words_left == words;
+    is_last = words_left == 1;
+    bits = is_first == 1 ? first_bits : is_last == 1 ? last_bits : middle_bits;
+    busy = running;
+    wants = asks;
+    strobe = on;
+    writes = step == WRITE;
+    address = step[1] == 1 ? to : from;
+
+    // The word to write.
+    let without: u1 = is_last == 1 && none_last == 1;
+    let held: u32 = without == 1 ? taken(buffer, carried, from_x[15]) : buffer;
+    let source: u16 = (held >> zext(shift, 5))[15:0];
+    let half: u16 = pattern[smudge == 1 ? source[3:0] : line];
+    let s: u16 = source_op == 0 ? 16'hFFFF : source_op == 1 ? half : source_op == 2 ? source : source & half;
+    let d: u16 = (op[3] == 1 ? ~s & ~there : 16'd0) | (op[2] == 1 ? ~s & there : 16'd0)
+      | (op[1] == 1 ? s & ~there : 16'd0) | (op[0] == 1 ? s & there : 16'd0);
+    data = (d & bits) | (there & ~bits);
+
+    dout = rs[4] == 0 ? pattern[rs[3:0]] : rs == 0x10 ? from_x : rs == 0x11 ? from_y : rs == 0x12 ? cat(8'd0, from[23:16])
+      : rs == 0x13 ? from[15:0] : rs == 0x14 ? first_bits : rs == 0x15 ? middle_bits : rs == 0x16 ? last_bits
+      : rs == 0x17 ? to_x : rs == 0x18 ? to_y : rs == 0x19 ? cat(8'd0, to[23:16]) : rs == 0x1A ? to[15:0]
+      : rs == 0x1B ? words_left : rs == 0x1C ? lines[15:0] : rs == 0x1D ? cat(6'd0, source_op, 4'd0, op)
+      : rs == 0x1E ? cat(running, hog, smudge, 1'b0, line, extra, none_last, 2'd0, shift) : 16'd0;
+  }
+
+  // The first access of the word that comes next.
+  proc begin_word() {
+    let uses: u1 = uses_source(source_op, smudge, op);
+    let first: u1 = words_left == words;
+    let last: u1 = words_left == 1;
+    let change: u16 = first == 1 ? first_bits : last == 1 ? last_bits : middle_bits;
+    if uses == 1 && first == 1 && extra == 1 {
+      step = EXTRA;
+    } else if uses == 1 && (first == 1 || last == 0 || none_last == 0) {
+      step = SOURCE;
+    } else {
+      step = uses_target(op, change) == 1 ? TARGET : WRITE;
+    }
+  }
+
+  proc leave() {
+    leaves = 1;
+    passed = 0;
+  }
+
+  tick {
+    if others == 1 && rest != 0 && asks == 0 {
+      rest = rest - 1;
+      if rest == 0 { passed = 0; }
+    }
+    if slot == 1 && granted == 1 && asks == 1 && leaves == 0 && passed == FIRST { on = 1; }
+    if passed != FIRST { passed = passed + 1; }
+    if leaves == 1 {
+      if passed == END {
+        asks = 0;
+        leaves = 0;
+      }
+    } else if running == 1 && rest == 0 && passed == START {
+      asks = 1;
+    }
+
+    if ack == 1 {
+      let step_was: u2 = step;
+      let data_was: u16 = data;
+      on = 0;
+      if step == EXTRA {
+        buffer = taken(buffer, read, from_x[15]);
+        from = from + sext(from_x, 24);
+        step = SOURCE;
+      } else if step == SOURCE {
+        buffer = taken(buffer, read, from_x[15]);
+        let ends: u1 = is_last == 1 || (none_last == 1 && words_left == 2);
+        from = from + sext(ends == 1 ? from_y : from_x, 24);
+        step = uses_target(op, bits) == 1 ? TARGET : WRITE;
+      } else if step == TARGET {
+        there = read;
+        step = WRITE;
+      } else {
+        if is_last == 1 && none_last == 1 {
+          buffer = taken(taken(buffer, carried, from_x[15]), data, from_x[15]);
+        }
+        to = to + sext(is_last == 1 ? to_y : to_x, 24);
+        if is_last == 1 {
+          words_left = words;
+          line = to_y[15] == 1 ? line - 1 : line + 1;
+          lines = lines - 1;
+          if lines == 0 {
+            running = 0;
+            hog = 0;
+            leave();
+          }
+        } else {
+          words_left = words_left - 1;
+        }
+        begin_word();
+      }
+      carried = step_was == WRITE ? data_was : read;
+      turn = turn + 1;
+      if turn == TURN {
+        turn = 0;
+        if hog == 0 && running == 1 {
+          rest = REST;
+          leave();
+        }
+      }
+    }
+
+    if access == 1 && rw == 0 {
+      if rs[4] == 0 {
+        pattern[rs[3:0]] = din;
+      } else {
+        match rs[3:0] {
+          0x0 => { from_x = din & 0xFFFE; }
+          0x1 => { from_y = din & 0xFFFE; }
+          0x2 => { from[23:16] = din[7:0]; }
+          0x3 => { from[15:0] = din & 0xFFFE; }
+          0x4 => { first_bits = din; }
+          0x5 => { middle_bits = din; }
+          0x6 => { last_bits = din; }
+          0x7 => { to_x = din & 0xFFFE; }
+          0x8 => { to_y = din & 0xFFFE; }
+          0x9 => { to[23:16] = din[7:0]; }
+          0xA => { to[15:0] = din & 0xFFFE; }
+          0xB => {
+            words = din;
+            words_left = din;
+          }
+          0xC => { lines = cat(din == 0, din); }
+          0xD => {
+            if uds == 1 { source_op = din[9:8]; }
+            if lds == 1 { op = din[3:0]; }
+          }
+          0xE => {
+            if uds == 1 {
+              hog = din[14];
+              smudge = din[13];
+              line = din[11:8];
+            }
+            if lds == 1 {
+              extra = din[7];
+              none_last = din[6];
+              shift = din[3:0];
+            }
+            if uds == 1 {
+              if din[15] == 1 && running == 0 { begin_word(); }
+              running = din[15] == 1 && lines != 0;
+              turn = 0;
+              rest = 0;
+              passed = 0;
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+
+    if reset == 1 {
+      running = 0;
+      on = 0;
+      rest = 0;
+      asks = 0;
+      leaves = 0;
+    }
+  }
+}
