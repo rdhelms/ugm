@@ -30,7 +30,7 @@
 //             it: {"zip": an entry's name}, {"iso": a path on an ISO 9660 image} or {"fat": a path on a FAT disk image,
 //             with "/" between names}, the file it holds; {"range": [offset, length]}, the `length` bytes of the file
 //             from byte `offset`; {"c_array": a name}, the bytes of the array of that name in a C source file
-//             (cArray); {"option_rom":
+//             (cArray); {"append": an upstream id}, the file followed by the whole of that upstream file; {"option_rom":
 //             N}, the file completed as a PC option ROM of N bytes (optionRom), a change to the work that the part's
 //             notice states; none for the upstream file itself), `bytes` and `sha256` (the file, exactly)
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
@@ -99,7 +99,7 @@ import { formatRoot, parseRoot } from '../src/elaborate.ts';
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
 export type Upstream = { url: string; bytes: number; sha256: string };
-export type Step = { zip: string } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { option_rom: number };
+export type Step = { zip: string } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string } | { option_rom: number };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
@@ -136,6 +136,8 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'ISC': { name: 'the ISC License', phrases: ['Permission to use, copy, modify, and/or distribute this software for any', 'copyright notice and this permission notice appear in all copies'], source: false },
   'FSFAP': { name: 'the FSF All Permissive License', phrases: ['Copying and distribution of this file, with or without modification,', 'are permitted in any medium without royalty provided the copyright', 'notice and this notice are preserved', 'without any warranty'], source: false },
   'Unlicense': { name: 'the Unlicense, which gives the work to the public domain', phrases: ['This is free and unencumbered software released into the public domain', 'compile, sell, or distribute this software, either in source code form or as a compiled binary'], source: false },
+  // What Amstrad allows of the ROMs of its computers and of Sinclair's, in the words of Cliff Lawson of Amstrad.
+  'Amstrad-ROMs': { name: 'Amstrad\'s permission for the ROMs of its computers', phrases: ['Amstrad are happy for emulator writers to include images of our copyrighted', 'as long as the (c)opyright messages are not altered'], source: false },
   'Zlib': { name: 'the zlib License', phrases: ['Permission is granted to anyone to use this software for any purpose', 'Altered source versions must be plainly marked as such'], source: false },
 };
 
@@ -250,8 +252,8 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
       const steps = (Array.isArray(y.steps ?? []) ? (y.steps ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
-        const z = obj(st, `${what}: step ${i}`, ['zip', 'iso', 'fat', 'range', 'c_array', 'option_rom']);
-        if ([z.zip, z.iso, z.fat, z.range, z.c_array, z.option_rom].filter((x) => x !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of zip, iso, fat, range, c_array and option_rom`);
+        const z = obj(st, `${what}: step ${i}`, ['zip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom']);
+        if ([z.zip, z.iso, z.fat, z.range, z.c_array, z.append, z.option_rom].filter((x) => x !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of zip, iso, fat, range, c_array, append and option_rom`);
         if (z.range !== undefined) {
           const r = z.range;
           if (!Array.isArray(r) || r.length !== 2 || !Number.isSafeInteger(r[0]) || r[0] < 0 || !Number.isSafeInteger(r[1]) || r[1] <= 0) fail(`${what}: step ${i}: range is not [offset, length], whole numbers, the length positive`);
@@ -263,6 +265,10 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
           return { fat: f };
         }
         if (z.c_array !== undefined) return { c_array: text(z.c_array, `${what}: step ${i}: c_array`) };
+        if (z.append !== undefined) {
+          if (!(text(z.append, `${what}: step ${i}: append`) in upstream)) fail(`${what}: step ${i}: no upstream "${z.append}"`);
+          return { append: z.append as string };
+        }
         if (z.option_rom !== undefined) {
           const n = z.option_rom;
           if (!Number.isSafeInteger(n) || (n as number) < 512 || (n as number) > 65536 || (n as number) % 512 !== 0) fail(`${what}: step ${i}: option_rom is not a whole number of 512-byte blocks, up to 64 KiB`);

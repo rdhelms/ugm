@@ -1,0 +1,137 @@
+// The Sinclair ZX Spectrum 128 and Spectrum +2 (root zx128), and Amstrad's Spectrum +2A (root zx128 with PLUS2A = 1): a
+// Z80 (machines/z80) at 3.5469 MHz, the ULA or the gate array that takes its place (machines/zx48, zx_ula), 128 KiB of
+// RAM in 8 banks, 32 or 64 KiB of ROM, an AY-3-8912 sound generator (machines/ay38910) at half the processor's clock, and
+// a cassette player; a Kempston joystick interface is attached.
+//
+// Sources: the comp.sys.sinclair FAQ's "128K ZX Spectrum Reference" (paging, ports, the frame); the Sinclair Wiki's
+// "Contended memory", "Contended I/O" and "Floating bus" (the T-states of each model). fusetest (claims.json) judges
+// both machines.
+//
+// One tick is one T-state: 3 546 900 a second. A frame is 311 lines of 228 T-states (70 908 T-states), and the display
+// starts in line 63. In the numbering of the Sinclair Wiki, whose T-state 0 is the first at which the processor can find
+// INT asserted, the T-state at `vc`, `hc` is 228 * `vc` + `hc` - 3: the first delay is that of T-state 14 361.
+//
+// - Memory: bank 5 at 0x4000-0x7FFF, bank 2 at 0x8000-0xBFFF, and the bank that port 0x7FFD chose at 0xC000-0xFFFF; a
+//   ROM of 16 KiB at 0x0000-0x3FFF ignores writes. RAM is 0 at power-on, and every register of the paging too.
+// - Port 0x7FFD (a write with A15 = 0 and A1 = 0; on the +2A A14 = 1 too): bits 2..0 the bank at 0xC000; bit 3 the
+//   displayed bank (0: 5, 1: 7); bit 4 the ROM, or on the +2A the low bit of its number; bit 5 stops every later write to
+//   the paging ports, until a reset. On the 128 a read of the port latches too the byte that the processor reads.
+// - Port 0x1FFD (the +2A; a write with A15..A12 = 0001 and A1 = 0): bit 0 = 0: bit 2 is the high bit of the ROM's
+//   number; bit 0 = 1: all four pages show RAM, by bits 2..1: banks 0 1 2 3, 4 5 6 7, 4 5 6 3 or 4 7 6 3 from address 0 up.
+//   Bits 3 and 4 (the disk motor and the printer's strobe) reach nothing.
+// - Contention: banks 1, 3, 5 and 7 on the 128, banks 4 to 7 on the +2A, as zx_ula describes, wherever they show.
+// - The sound generator: a write with A15, A14 = 11 and A1 = 0 (0xFFFD) latches its register, a read there reads it, and a
+//   write with A15, A14 = 10 and A1 = 0 (0xBFFD) writes it. On the +2A a read of 0xBFFD reads it too.
+// - An input from a port that nothing answers reads the floating bus on the 128 (zx_ula) and 0xFF on the +2A.
+// - Sound: the speaker (as zx_ula gives it) and the sound generator's three channels, added; one sample every 16 T-states.
+//
+// No evidence covers the loudness of the speaker beside the sound generator, or where the +2A's picture falls within the
+// frame's T-states. Not described: the keypad, the sound generator's ports (RS232 and MIDI), the printer port, the +3's
+// disk drive, and what zx48 leaves out.
+
+component zx128(PLUS2A: u1 = 0) {
+  in keys: u40;     // 1: held. Bit 5 * r + k is key k of half-row r (zx_ula, KEYMAP)
+  in joystick: u5;  // 1: held. Bit 0 right, 1 left, 2 down, 3 up, 4 fire (the Kempston interface)
+  in play: u1;      // a change from 0 to 1 starts the tape, or stops it (tape_deck)
+
+  inst cpu: z80;
+  inst ula: zx_ula(LINE = 228, LINES = 311, FIRST = 63, INT_FROM = 2, INT_TO = PLUS2A == 1 ? 34 : 38, GATE_ARRAY = PLUS2A);
+  inst psg: ay38910;
+  inst tape: tape_deck;
+  mem rom: u8[65536];  // ROM n at 16384 * n: two on the 128, four on the +2A
+  mem ram: u8[131072]; // bank n at 16384 * n
+
+  reg paging: u6;      // port 0x7FFD
+  reg special: u3;     // port 0x1FFD, bits 2..0
+  reg half: u1;        // the sound generator's clock: every other tick
+  reg sampling: u4;
+
+  wire bank: u3;       // the bank at addr, where RAM shows
+  wire is_ram: u1;
+  wire input: u1;      // 1: the processor reads a port
+  wire output: u1;     // 1: the processor writes a port
+  wire to_paging: u1;  // 1: addr is port 0x7FFD
+
+  host clock main(ticks = 3546900);
+  host video screen(memory = ula.screen, width = 320, height = 240, frame = ula.frame);
+  host audio speaker(samples = 3546900, seconds = 16, strobe = sampled, channels = [sound]);
+  host media firmware(memory = rom);
+  host media cassette(memory = tape.tap, length = tape.size, optional = 1, removable = 1);
+  host keyboard typing(input = keys, chars = zx_ula.KEYMAP);
+  host pad kempston(input = joystick, right = 0, left = 1, down = 2, up = 3, buttons = [4], labels = ["Fire"]);
+
+  wire sampled: u1;
+  wire sound: u16;
+
+  comb {
+    let a: u16 = cpu.addr;
+    let page: u2 = a[15:14];
+
+    // Which memory shows at addr.
+    let all_ram: u1 = PLUS2A == 1 && special[0] == 1;
+    let low: u3 = zext(page, 3);
+    bank = all_ram == 1 ? (special[2:1] == 0 ? low
+        : page == 1 ? (special[2:1] == 3 ? 3'd7 : 3'd5)
+        : page == 3 ? (special[2:1] == 1 ? 3'd7 : 3'd3)
+        : low + 4)
+      : page == 1 ? 3'd5 : page == 2 ? 3'd2 : paging[2:0];
+    is_ram = all_ram == 1 || page != 0;
+    let shown_rom: u2 = cat(PLUS2A & special[2], paging[4]);
+
+    ula.addr = a;
+    ula.data = cpu.data;
+    ula.iorq = cpu.iorq;
+    ula.wr = cpu.wr;
+    ula.m1 = cpu.m1;
+    ula.contended = is_ram == 1 && (PLUS2A == 1 ? bank[2] : bank[0]) == 1;
+    ula.fetched = ram[cat(1'b1, paging[3], 1'b1, ula.fetch)];
+    ula.cycle_kind = cpu.cycle_kind;
+    ula.cycle_tstate = cpu.cycle_tstate;
+    ula.cycle_ends = cpu.cycle_ends;
+    ula.keys = keys;
+    ula.ear_in = tape.ear;
+    tape.play = play;
+
+    input = cpu.iorq == 1 && cpu.m1 == 0 && cpu.rd == 1;
+    output = cpu.iorq == 1 && cpu.m1 == 0 && cpu.wr == 1;
+    to_paging = a[15] == 0 && a[1] == 0 && (PLUS2A == 0 || a[14] == 1);
+    let to_psg: u1 = a[15] == 1 && a[1] == 0;
+
+    psg.clock = half;
+    psg.latch = output == 1 && to_psg == 1 && a[14] == 1;
+    psg.wr = output == 1 && to_psg == 1 && a[14] == 0;
+    psg.din = cpu.data;
+    psg.pa_in = 0xFF;
+    psg.pb_in = 0xFF;
+
+    cpu.clock_enable = !ula.hold;
+    cpu.reset = 0;
+    cpu.int = ula.int;
+    cpu.nmi = 0;
+    let ula_port: u1 = cpu.m1 == 0 && a[0] == 0;
+    let kempston: u1 = cpu.m1 == 0 && a[7:5] == 0;
+    let psg_reads: u1 = cpu.m1 == 0 && to_psg == 1 && (a[14] == 1 || PLUS2A == 1);
+    let answer: u8 = (ula_port == 1 ? ula.port : 0xFF) & (kempston == 1 ? zext(joystick, 8) : 0xFF) & (psg_reads == 1 ? psg.dout : 0xFF);
+    let nothing: u8 = PLUS2A == 1 ? 0xFF : ula.floating;
+    let io: u8 = ula_port == 1 || kempston == 1 || psg_reads == 1 ? answer : nothing;
+    let memory: u8 = is_ram == 1 ? ram[cat(bank, a[13:0])] : rom[cat(shown_rom, a[13:0])];
+    cpu.din = cpu.iorq == 1 ? io : memory;
+
+    sampled = sampling == 0;
+    sound = psg.level + (sext(ula.level, 16) << 7);
+  }
+
+  tick {
+    half = !half;
+    sampling = sampling + 1;
+    if cpu.mreq == 1 && cpu.wr == 1 && is_ram == 1 {
+      ram[cat(bank, cpu.addr[13:0])] = cpu.data;
+    }
+    if to_paging == 1 && paging[5] == 0 && (output == 1 || (PLUS2A == 0 && input == 1 && ula.hold == 0)) {
+      paging = (output == 1 ? cpu.data : ula.floating)[5:0];
+    }
+    if PLUS2A == 1 && output == 1 && cpu.addr[15:12] == 1 && cpu.addr[1] == 0 && paging[5] == 0 {
+      special = cpu.data[2:0];
+    }
+  }
+}

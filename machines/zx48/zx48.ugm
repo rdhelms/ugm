@@ -35,7 +35,7 @@
 //   7. The Kempston interface answers a port with A7, A6 and A5 = 0 with the joystick (1: held). Where both
 //   answer, the byte is both ANDed.
 // - Sound: the speaker follows EAR, and the tape's signal is heard through it more quietly; 2 samples a line.
-// - Memory: the ROM (which the person supplies) at 0x0000-0x3FFF ignores writes; RAM is 0 at power-on.
+// - Memory: the ROM at 0x0000-0x3FFF ignores writes; RAM is 0 at power-on.
 //
 // Evidence: checks/zx48-fusetest.ts (claims.json). Not described: the snow that an I register of 0x40-0x7F
 // gives, the ULA's contention of the refresh address, the MIC output's effect on the speaker and on bit 6, issue 2
@@ -50,7 +50,8 @@ component zx48 {
   inst ula: zx_ula;
   inst tape: tape_deck;
   mem rom: u8[16384];
-  mem ram: u8[32768]; // 0x8000-0xFFFF
+  mem vram: u8[16384]; // 0x4000-0x7FFF
+  mem ram: u8[32768];  // 0x8000-0xFFFF
 
   host clock main(ticks = 3500000);
   host video screen(memory = ula.screen, width = 320, height = 240, frame = ula.frame);
@@ -63,9 +64,10 @@ component zx48 {
   comb {
     ula.addr = cpu.addr;
     ula.data = cpu.data;
-    ula.mreq = cpu.mreq;
     ula.iorq = cpu.iorq;
     ula.wr = cpu.wr;
+    ula.contended = cpu.addr[15:14] == 1;
+    ula.fetched = vram[ula.fetch];
     ula.m1 = cpu.m1;
     ula.cycle_kind = cpu.cycle_kind;
     ula.cycle_tstate = cpu.cycle_tstate;
@@ -82,25 +84,34 @@ component zx48 {
     let kempston: u1 = cpu.m1 == 0 && a[7:5] == 0;
     let answer: u8 = (ula_port == 1 ? ula.port : 0xFF) & (kempston == 1 ? zext(joystick, 8) : 0xFF);
     let io: u8 = ula_port == 1 || kempston == 1 ? answer : ula.floating;
-    let memory: u8 = a[15:14] == 0 ? rom[a[13:0]] : a[15] == 0 ? ula.dout : ram[a[14:0]];
+    let memory: u8 = a[15:14] == 0 ? rom[a[13:0]] : a[15] == 0 ? vram[a[13:0]] : ram[a[14:0]];
     cpu.din = cpu.iorq == 1 ? io : memory;
   }
 
   tick {
-    if cpu.mreq == 1 && cpu.wr == 1 && cpu.addr[15] == 1 {
-      ram[cpu.addr[14:0]] = cpu.data;
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      if cpu.addr[15] == 1 {
+        ram[cpu.addr[14:0]] = cpu.data;
+      } else if cpu.addr[14] == 1 {
+        vram[cpu.addr[13:0]] = cpu.data;
+      }
     }
   }
 }
 
-// The ULA: the frame's timing, the interrupt, contention, the display, the lower 16 KiB of RAM, and the ULA's port.
-component zx_ula {
+// The ULA: the frame's timing, the interrupt, contention, the display, and the ULA's port. The parameters give the
+// timing of the model: a frame of LINES lines of LINE T-states, whose picture starts in line FIRST, and the interrupt
+// asserted in line 0 from `hc` = INT_FROM to INT_TO - 1. GATE_ARRAY = 1 is the chip that takes the ULA's place in the
+// +2A and +3 (machines/zx128): only the first T-state of a memory cycle is delayed, by 1, 0, 7, 6, 5, 4, 3, 2 T-states
+// for `hc` mod 8 = 0..7 at `hc` = 0..128, and bit 6 of the ULA's port reads the tape's signal alone.
+component zx_ula(LINE: u8 = 224, LINES: u9 = 312, FIRST: u9 = 64, INT_FROM: u8 = 0, INT_TO: u8 = 32, GATE_ARRAY: u1 = 0) {
   in addr: u16;
   in data: u8;
-  in mreq: u1;
   in iorq: u1;
   in wr: u1;
   in m1: u1;
+  in contended: u1;    // 1: addr is in memory whose access the ULA delays
+  in fetched: u8;      // the byte of the displayed memory at fetch
   in cycle_kind: u3;   // the processor's machine cycle in progress (z80)
   in cycle_tstate: u3;
   in cycle_ends: u1;
@@ -108,7 +119,7 @@ component zx_ula {
   in ear_in: u1;       // the tape's signal
   out hold: u1;        // 1: the processor's clock is stopped in this tick
   out int: u1;
-  out dout: u8;        // the byte of the lower RAM at addr
+  out fetch: u14;      // the address in the displayed 16 KiB that the ULA reads
   out port: u8;        // the byte that the ULA's port reads
   out floating: u8;    // the byte that the ULA is reading from its RAM, or 0xFF
   out frame: u1;       // 1 in one tick of each frame, after the picture's last line
@@ -120,14 +131,13 @@ component zx_ula {
   // SHIFT type no character.
   const KEYMAP: u8[40] = [0, "zxcvasdfgqwert1234509876poiuy", 13, "lkjh ", 0, "mnb"];
 
-  mem vram: u8[16384];     // 0x4000-0x7FFF
   mem screen: u24[76800];  // 320 x 240 pixels, 0xRRGGBB
 
   wire f: u8;          // hc - 1
   wire reading: u1;    // 1: the ULA reads a byte of the display in this T-state
 
-  reg hc: u8;          // the T-state in the line, 0..223
-  reg vc: u9;          // the line, 0..311
+  reg hc: u8;          // the T-state in the line, 0..LINE - 1
+  reg vc: u9;          // the line, 0..LINES - 1
   reg border: u3;
   reg ear: u1;
   reg mic: u1;
@@ -146,8 +156,11 @@ component zx_ula {
 
   // The contention delay of the T-state at hc in line vc.
   fn delay(line: u9, t: u8) -> u3 {
-    if line < 64 || line >= 256 || t >= 128 {
+    if line < FIRST || line >= FIRST + 192 || t > 128 || (GATE_ARRAY == 0 && t == 128) {
       return 0;
+    }
+    if GATE_ARRAY == 1 {
+      return 1 - t[2:0];
     }
     return t[2:0] < 6 ? 6 - t[2:0] : 0;
   }
@@ -159,26 +172,24 @@ component zx_ula {
 
   comb {
     // Contention.
-    let contended: u1 = addr[15:14] == 1;
-    let memory: u1 = cycle_kind == z80.FETCH || cycle_kind == z80.READ || cycle_kind == z80.WRITE || cycle_kind == z80.IDLE;
-    let io: u1 = cycle_kind == z80.IN || cycle_kind == z80.OUT;
+    let memory: u1 = cycle_kind == z80.FETCH || cycle_kind == z80.READ || cycle_kind == z80.WRITE || (GATE_ARRAY == 0 && cycle_kind == z80.IDLE);
+    let io: u1 = GATE_ARRAY == 0 && (cycle_kind == z80.IN || cycle_kind == z80.OUT);
     let first: u1 = cycle_tstate == 1 && contended && (memory || io);
     let wait: u3 = held == 0 ? d_prev : t1_wait;
     let next: u3 = cycle_tstate + 1;
-    let later: u1 = cycle_ends == 0 && ((cycle_kind == z80.IDLE && contended)
+    let later: u1 = cycle_ends == 0 && ((GATE_ARRAY == 0 && cycle_kind == z80.IDLE && contended)
       || (io && ((next == 2 && (addr[0] == 0 || contended)) || (next >= 3 && addr[0] == 1 && contended))));
     hold = (first && held < zext(wait, 4)) || (later && delay(vc, hc) != 0);
-    int = vc == 0 && hc < 32;
+    int = vc == 0 && hc >= INT_FROM && hc < INT_TO;
 
     // The byte that the ULA reads for the display in this T-state.
     f = hc - 1;
-    reading = vc >= 64 && vc < 256 && hc >= 1 && hc < 129 && f[2:0] >= 2 && f[2:0] <= 5;
-    let y: u8 = (vc - 64)[7:0];
+    reading = vc >= FIRST && vc < FIRST + 192 && hc >= 1 && hc < 129 && f[2:0] >= 2 && f[2:0] <= 5;
+    let y: u8 = (vc - FIRST)[7:0];
     let column: u5 = cat(f[6:3], f[2:0] >= 4 ? 1'b1 : 1'b0);
-    let at: u14 = f[0] == 1 ? cat(4'b0110, y[7:3], column) : cat(1'b0, y[7:6], y[2:0], y[5:3], column);
-    floating = reading == 1 ? vram[at] : 0xFF;
+    fetch = f[0] == 1 ? cat(4'b0110, y[7:3], column) : cat(1'b0, y[7:6], y[2:0], y[5:3], column);
+    floating = reading == 1 ? fetched : 0xFF;
 
-    dout = vram[addr[13:0]];
     let rows: u8 = addr[15:8];
     let pressed: u5 = (rows[0] == 0 ? keys[4:0] : 5'b0) |
       (rows[1] == 0 ? keys[9:5] : 5'b0) |
@@ -188,18 +199,15 @@ component zx_ula {
       (rows[5] == 0 ? keys[29:25] : 5'b0) |
       (rows[6] == 0 ? keys[34:30] : 5'b0) |
       (rows[7] == 0 ? keys[39:35] : 5'b0);
-    port = cat(1'b1, ear ^ ear_in, 1'b1, ~pressed);
+    port = cat(1'b1, GATE_ARRAY == 1 ? ear_in : ear ^ ear_in, 1'b1, ~pressed);
 
-    frame = vc == 296 && hc == 0;
+    frame = vc == FIRST + 232 && hc == 0;
     sample = hc == 0 || hc == 112;
     level = (ear == 1 ? 8'd48 : 8'd208) + (ear_in == 1 ? 8'd8 : 8'd248);
   }
 
   tick {
-    // The processor's writes.
-    if mreq == 1 && wr == 1 && addr[15:14] == 1 {
-      vram[addr[13:0]] = data;
-    }
+    // The processor's writes to the port.
     if iorq == 1 && wr == 1 && m1 == 0 && addr[0] == 0 {
       border = data[2:0];
       mic = data[3];
@@ -222,19 +230,19 @@ component zx_ula {
         _ => { attr1 = floating; }
       }
     }
-    if vc >= 64 && vc < 256 && hc >= 8 && hc < 136 && hc[2:0] == 0 {
+    if vc >= FIRST && vc < FIRST + 192 && hc >= 8 && hc < 136 && hc[2:0] == 0 {
       shown_bitmap0 = bitmap0;
       shown_attr0 = attr0;
       shown_bitmap1 = bitmap1;
       shown_attr1 = attr1;
     }
-    let late: u1 = hc >= 216;
-    let hx: u8 = late == 1 ? hc - 216 : hc + 8;
+    let late: u1 = hc >= LINE - 8;
+    let hx: u8 = late == 1 ? hc - (LINE - 8) : hc + 8;
     let row: u9 = late == 1 ? vc + 1 : vc;
-    if hx < 160 && row >= 40 && row < 280 {
+    if hx < 160 && row >= FIRST - 24 && row < FIRST + 216 {
       var c0: u24 = rgb(border, 0);
       var c1: u24 = c0;
-      if row >= 64 && row < 256 && hx >= 16 && hx < 144 {
+      if row >= FIRST && row < FIRST + 192 && hx >= 16 && hx < 144 {
         let s: u8 = hc - 8;
         let b: u8 = s[2] == 1 ? shown_bitmap1 : shown_bitmap0;
         let atr: u8 = s[2] == 1 ? shown_attr1 : shown_attr0;
@@ -245,7 +253,7 @@ component zx_ula {
         c0 = pair[7] == 1 ? ink : paper;
         c1 = pair[6] == 1 ? ink : paper;
       }
-      let px: u17 = zext(row - 40, 17) * 320 + zext(hx, 17) * 2;
+      let px: u17 = zext(row - (FIRST - 24), 17) * 320 + zext(hx, 17) * 2;
       screen[px] = c0;
       screen[px + 1] = c1;
     }
@@ -254,9 +262,9 @@ component zx_ula {
     if frame == 1 {
       flash = flash + 1;
     }
-    if hc == 223 {
+    if hc == LINE - 1 {
       hc = 0;
-      vc = vc == 311 ? 0 : vc + 1;
+      vc = vc == LINES - 1 ? 0 : vc + 1;
     } else {
       hc = hc + 1;
     }

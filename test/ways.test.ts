@@ -76,7 +76,6 @@ describe('the machine for a file', () => {
       ['game.atr', filled(92176, { 0: [0x96, 0x02] }), 'atari8bit'],
       ['game.xex', filled(512, { 0: [0xff, 0xff] }), 'atari8bit'],
       ['GAME.PRG', filled(512), 'c64'],
-      ['game.tap', filled(512, { 0: [0x13, 0, 0] }), 'zx48'],
       ['game.ch8', filled(64), 'chip8'],
       ['game.wasm', filled(64, { 0: [0, 0x61, 0x73, 0x6d] }), 'wasm4'],
       ...[3, 4, 5, 8].map((v): [string, Uint8Array, string] => [`story.z${v}`, story(v), 'zmachine']),
@@ -108,6 +107,7 @@ describe('the machine for a file', () => {
 
   test('a file that several machines may take equally is theirs to choose from, and one that no rule knows is no machine\'s', () => {
     assert.deepEqual(machinesFor({ name: 'game.rom', bytes: filled(8192) }), ['atari2600', 'atari8bit', 'uxn']);
+    assert.deepEqual(machinesFor({ name: 'game.tap', bytes: filled(512, { 0: [0x13, 0, 0] }) }), ['zx128', 'zx48']);
     assert.deepEqual(machinesFor({ name: 'README.md', bytes: Uint8Array.from(ascii('# Read me')) }), []);
     assert.deepEqual(machinesFor({ name: 'notes.txt', bytes: new Uint8Array(10) }), []);
   });

@@ -1,0 +1,191 @@
+{
+  "machine": "zx128",
+  "upstream": {
+    "rom_128_0": {
+      "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/5829/trunk/fuse/roms/128-0.rom",
+      "bytes": 16384,
+      "sha256": "3ba308f23b9471d13d9ba30c23030059a9ce5d4b317b85b86274b132651d1425"
+    },
+    "rom_128_1": {
+      "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/5829/trunk/fuse/roms/128-1.rom",
+      "bytes": 16384,
+      "sha256": "8d93c3342321e9d1e51d60afcd7d15f6a7afd978c231b43435a7c0757c60b9a3"
+    },
+    "rom_plus3_0": {
+      "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/5829/trunk/fuse/roms/plus3-0.rom",
+      "bytes": 16384,
+      "sha256": "841d54545c743a7202fb9b068534ed906a08cc657a19955ae20a8de5af8ab185"
+    },
+    "rom_plus3_1": {
+      "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/5829/trunk/fuse/roms/plus3-1.rom",
+      "bytes": 16384,
+      "sha256": "6d6ccab28f255b01c8cd89ceab9e7b60247f4610471118092f290f6c7768b7e3"
+    },
+    "rom_plus3_2": {
+      "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/5829/trunk/fuse/roms/plus3-2.rom",
+      "bytes": 16384,
+      "sha256": "c5590212a269117657ce611acbac582e41e9db87dc78db480da2615e413b2da6"
+    },
+    "rom_plus3_3": {
+      "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/5829/trunk/fuse/roms/plus3-3.rom",
+      "bytes": 16384,
+      "sha256": "8ec5cb9fd7ec24a041800314bb5a2c99be02f7e50745194eb649ed6d9085bd1f"
+    },
+    "amstrad_permission": {
+      "url": "https://sources.debian.org/data/non-free/s/spectrum-roms/20081224-5/debian/copyright",
+      "bytes": 6109,
+      "sha256": "fe4a6a58bedb11fea7be4843f570a08a5b9ab54770e8b1c4f7348c5471b07e5f"
+    },
+    "fuse_roms_copyright": {
+      "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/5829/trunk/fuse/roms/README.copyright",
+      "bytes": 2476,
+      "sha256": "d48c7e68e0cd17f82603d264f609fe2fa9a79d9432e75fdd07fa42b5faea1e2c"
+    }
+  },
+  "served": {
+    "rom_of_128": {
+      "name": "The ZX Spectrum 128's ROMs",
+      "about": "The two ROMs of Sinclair's ZX Spectrum 128, as Amstrad lets emulators include them: the editor with its menu, and 48 BASIC",
+      "file": {
+        "path": "128.rom",
+        "from": "rom_128_0",
+        "steps": [
+          {
+            "append": "rom_128_1"
+          }
+        ],
+        "bytes": 32768,
+        "sha256": "c1ff621d7910105d4ee45c31e9fd8fd0d79a545c78b66c69a562ee1ffbae8d72"
+      },
+      "parts": [
+        {
+          "name": "The ZX Spectrum 128's ROMs",
+          "licence": "Amstrad-ROMs",
+          "notice": "Copyright 1982 and 1986 Sinclair Research Ltd, now Amstrad's. Amstrad have kindly given their permission for the redistribution of their copyrighted material but retain that copyright. The ROM is unmodified, free of charge and comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "amstrad-permission.txt",
+              "from": "amstrad_permission",
+              "steps": [],
+              "bytes": 6109,
+              "sha256": "fe4a6a58bedb11fea7be4843f570a08a5b9ab54770e8b1c4f7348c5471b07e5f"
+            },
+            {
+              "path": "README.copyright",
+              "from": "fuse_roms_copyright",
+              "steps": [],
+              "bytes": 2476,
+              "sha256": "d48c7e68e0cd17f82603d264f609fe2fa9a79d9432e75fdd07fa42b5faea1e2c"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "rom_of_plus2a": {
+      "name": "The ZX Spectrum +2A's ROMs",
+      "about": "The four ROMs of Amstrad's ZX Spectrum +2A and +3, as Amstrad lets emulators include them",
+      "file": {
+        "path": "plus3.rom",
+        "from": "rom_plus3_0",
+        "steps": [
+          {
+            "append": "rom_plus3_1"
+          },
+          {
+            "append": "rom_plus3_2"
+          },
+          {
+            "append": "rom_plus3_3"
+          }
+        ],
+        "bytes": 65536,
+        "sha256": "ee8218fa43ecb672ed45370114294228213a82318c6d1b007ec86bee3293d1f2"
+      },
+      "parts": [
+        {
+          "name": "The ZX Spectrum +2A's ROMs",
+          "licence": "Amstrad-ROMs",
+          "notice": "Copyright 1982, 1986 and 1987 Amstrad plc. Amstrad have kindly given their permission for the redistribution of their copyrighted material but retain that copyright. The ROM is unmodified, free of charge and comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "amstrad-permission.txt",
+              "from": "amstrad_permission",
+              "steps": [],
+              "bytes": 6109,
+              "sha256": "fe4a6a58bedb11fea7be4843f570a08a5b9ab54770e8b1c4f7348c5471b07e5f"
+            },
+            {
+              "path": "README.copyright",
+              "from": "fuse_roms_copyright",
+              "steps": [],
+              "bytes": 2476,
+              "sha256": "d48c7e68e0cd17f82603d264f609fe2fa9a79d9432e75fdd07fa42b5faea1e2c"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "setups": [
+    {
+      "name": "A cassette on the 128",
+      "about": "The ZX Spectrum 128 with a cassette whose tape file you give (.tap). To load the cassette, choose Tape Loader with Enter and play the tape. Sinclair's own ROMs, which Amstrad lets emulators include, start the computer.",
+      "roots": [
+        "zx128"
+      ],
+      "storages": {
+        "firmware": {
+          "served": "rom_of_128"
+        },
+        "cassette": {
+          "given": "the cassette's tape file (.tap)",
+          "known_by": [
+            {
+              "named": [
+                "*.tap"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "1300"
+                ]
+              }
+            }
+          ],
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "A cassette on the +2A",
+      "about": "The ZX Spectrum +2A with a cassette whose tape file you give (.tap). To load the cassette, choose Loader with Enter and play the tape. Amstrad's own ROMs, which it lets emulators include, start the computer.",
+      "roots": [
+        "zx128(PLUS2A = 1)"
+      ],
+      "storages": {
+        "firmware": {
+          "served": "rom_of_plus2a"
+        },
+        "cassette": {
+          "given": "the cassette's tape file (.tap)",
+          "known_by": [
+            {
+              "named": [
+                "*.tap"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "1300"
+                ]
+              }
+            }
+          ],
+          "optional": true
+        }
+      }
+    }
+  ]
+}

@@ -530,7 +530,9 @@ test('a setup\'s pinned file may be a file of a FAT disk or a range of a file, a
   assert.throws(() => parse((x) => { x.served.freedos_boot.file.steps[1] = { range: [32256] }; }), /range is not \[offset, length\]/);
   assert.throws(() => parse((x) => { x.served.freedos_boot.file.steps[1] = { range: [-1, 512] }; }), /range is not \[offset, length\]/);
   assert.throws(() => parse((x) => { x.served.jemmex.file.steps[1] = { fat: 'PACKAGES/BASE/A LONG NAME.ZIP' }; }), /fat is not a path of DOS names/);
-  assert.throws(() => parse((x) => { x.served.jemmex.file.steps[1] = { fat: 'A.ZIP', zip: 'B' }; }), /not exactly one of zip, iso, fat, range, c_array and option_rom/);
+  assert.throws(() => parse((x) => { x.served.jemmex.file.steps[1] = { fat: 'A.ZIP', zip: 'B' }; }), /not exactly one of zip, iso, fat, range, c_array, append and option_rom/);
+  assert.deepEqual(parse((x) => { x.served.jemmex.file.steps[1] = { append: x.served.jemmex.file.from }; }).served.jemmex.file.steps[1], { append: base.served.jemmex.file.from });
+  assert.throws(() => parse((x) => { x.served.jemmex.file.steps[1] = { append: 'nothing' }; }), /no upstream "nothing"/);
   assert.throws(() => parse((x) => { x.setups[0].storages.bios.boot = 'freedos_boot'; }), /storage bios: boot without folder/);
   assert.throws(() => parse((x) => { x.setups[0].storages.drive_c.boot = 'nothing'; }), /no served medium "nothing"/);
 });

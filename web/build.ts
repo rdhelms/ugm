@@ -333,8 +333,8 @@ function zipEntry(data: Uint8Array, name: string): Uint8Array {
   throw new Error(`the archive holds no ${name}`);
 }
 
-// The file that a step of a pinned file makes of the file before it (setup.ts, Step).
-function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
+// The file that a step of a pinned file makes of the file before it (setup.ts, Step); upstream(id): an upstream file.
+async function takeStep(bytes: Uint8Array, st: Step, upstream: (id: string) => Promise<Uint8Array>): Promise<Uint8Array> {
   if ('zip' in st) return zipEntry(bytes, st.zip);
   if ('iso' in st) return isoFile(bytes, st.iso);
   if ('fat' in st) {
@@ -348,6 +348,7 @@ function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
     return bytes.slice(offset, offset + length);
   }
   if ('c_array' in st) return cArray(bytes, st.c_array);
+  if ('append' in st) return Uint8Array.from([...bytes, ...(await upstream(st.append))]);
   return optionRom(bytes, st.option_rom);
 }
 
@@ -395,7 +396,7 @@ export async function servedBytes(setups: Setups): Promise<Map<string, Uint8Arra
       let key = '';
       for (const st of p.steps) {
         const next = `${key}\u0000${JSON.stringify(st)}`;
-        if (!steps.has(next)) steps.set(next, takeStep(steps.get(key)!, st));
+        if (!steps.has(next)) steps.set(next, await takeStep(steps.get(key)!, st, (id) => upstreamBytes(setups.upstream[id])));
         key = next;
       }
       const b = steps.get(key)!;

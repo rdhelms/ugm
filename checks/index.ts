@@ -23,7 +23,7 @@ import { chip8Link } from './chip8-link.ts';
 import { chip8Timendus } from './chip8-timendus.ts';
 import { tabletennisDerivation, tabletennisLink, tabletennisMod } from './tabletennis.ts';
 import { postbotDerivation, postbotLink, postbotMod } from './postbot.ts';
-import { zx48Fusetest } from './zx48-fusetest.ts';
+import { zxFusetests } from './zx48-fusetest.ts';
 import { zx48Z80testCcf, zx48Z80testFull, zx48Z80testMemptr } from './zx48-z80test.ts';
 import { masterSystemZexall } from './master-system-zexall.ts';
 import { sharedComponentCheck } from './shared-component.ts';
@@ -159,7 +159,7 @@ export const CHECKS: Check[] = [
   tabletennisDerivation, tabletennisLink, tabletennisMod,
   postbotDerivation, postbotLink, postbotMod,
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
-  zx48Fusetest, zx48Z80testFull, zx48Z80testCcf, zx48Z80testMemptr,
+  ...zxFusetests, zx48Z80testFull, zx48Z80testCcf, zx48Z80testMemptr,
   masterSystemZexall, masterSystemWiring,
   msxWiring, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
   sg1000Wiring, sharedComponentCheck('sg1000-z80-of-master-system', 'sg1000', 'master-system', 'z80'),
