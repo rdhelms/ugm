@@ -1,0 +1,52 @@
+{
+  "machine": "toaplan1",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-toaplan1",
+      "subject": "toaplan1",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 13 runs of checks/toaplan1-mame.ts, UGM's own programs, tiles and colours run from power-on as the files of the games' sets, give exactly what MAME's own Toaplan driver gives for them: every frame's picture as the monitor shows it, the 68000's RAM after the last frame and the RAM that it shares with the Z80 (without the Z80's stack), and, in the run for it, every sample of the YM3812. The runs cover the four layers of tiles, their priorities, scroll and offsets, both chips of the sprites with their sizes and flips, and the turned picture, on the boards of Truxton, Hellfire, Zero Wing, Out Zone, Out Zone on Zero Wing's board and Rally Bike; and, on the same boards, the inputs, read each frame as they change, the DIP switches at their factory settings, the chips' registers and tables as the 68000 reads them back, the resets of the Z80 and the YM3812, and the YM3812's timer and interrupt. The programs change the video state only in the vertical blank. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's Toaplan driver (src/mame/toaplan/toaplan1.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/toaplan/toaplan1.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's toaplan1.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/toaplan/toaplan1.cpp"
+        }
+      },
+      "check": "toaplan1-mame",
+      "expect": {
+        "unit": "run",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "toaplan1",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), toaplan1 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that toaplan1 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs toaplan1). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "toaplan1-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

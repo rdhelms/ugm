@@ -36,6 +36,7 @@ component sound_blaster {
     opl.wr = iow == 1 && fm;
     opl.din = data;
     opl.step = div == 95;
+    opl.reset = 0;
     dsp.a = p[3:0];
     dsp.rd = ior == 1 && dsp_port;
     dsp.wr = iow == 1 && dsp_port;

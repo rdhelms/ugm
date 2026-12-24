@@ -65,6 +65,9 @@
 //                       With `same_for_every_game` (true), the file belongs to the machine and not to a game, such as a
 //                       console's start-up program: the page puts the one that the person gave last with each game.
 //                       With `known_by`, below, the page finds this setup for a file that the person opens
+//               set     what the person gives, in plain words (such as "the game's ROMs (a .zip)"): of a game whose set is
+//                       in the machine's sets.json (sets.ts), what the set's ROMs put in this storage. The page finds the
+//                       set by the files that a person opens, and opens the set's root
 //               made    a made medium's id: its bytes
 //               served  a served medium's id: its bytes; with `into`, placed as a given file is
 //               folder  the name by which the machine's software calls the storage, such as "B:": a blank disk of the
@@ -101,6 +104,7 @@ import { firstData } from './cue.ts';
 import { allFiles, blankDisk, isDosName, withBootSector, writeFiles } from './fat.ts';
 import { isLarge, startOf, whole, type FileBytes } from './files.ts';
 import { isoPlace } from './iso9660.ts';
+import { type Sets } from './sets.ts';
 import { unzipFile } from './zip.ts';
 import { sha256 } from '../src/sha256.ts';
 import { formatRoot, parseRoot } from '../src/elaborate.ts';
@@ -115,13 +119,14 @@ export type Part = { name: string; licence: string; notice: string; licenceFiles
 // that holds its bytes, for the page (servedModule).
 export type Served = { name: string; about: string; file: Pinned; parts: Part[]; dir: string; module: string };
 export type Into = { made: string; at: number; lengthAt: number; lengthBytes: number };
-export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; into: Into | null; optional: boolean; sameForEveryGame: boolean; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeServed: Record<string, string> };
+// given: what the person gives; ofSet: as the ROMs of a set
+export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; ofSet: boolean; into: Into | null; optional: boolean; sameForEveryGame: boolean; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeServed: Record<string, string> };
 export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
 export type Parameter = { label: string; choices: [string, number][]; lighter: number[] };
 export type Blank = { about: string; bytes: number; at: { offset: number; hex: string }[] };
-export type Setups = { machine: string; yieldsTo: string[]; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; setups: Setup[] };
+export type Setups = { machine: string; yieldsTo: string[]; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; setups: Setup[]; sets: Sets | null };
 
 // The licences under which UGM serves third-party media, by their SPDX ids: each with its name in plain words, phrases
 // that its text holds (whitespace aside), and whether it asks that whoever passes the work on also give its complete
@@ -224,7 +229,8 @@ export function servedProblems(id: string, s: Served, read: (p: Pinned) => Uint8
 export type FolderFile = { path: string; bytes: Uint8Array }; // path: from the folder, with "/" between names
 
 // make(module, name): the bytes that the export `name` of `module` (a path from the repository's root) returns.
-export function parseSetups(data: unknown, file: string, make: (module: string, name: string) => Uint8Array): Setups {
+// sets: what the machine's sets.json holds, when it has one.
+export function parseSetups(data: unknown, file: string, make: (module: string, name: string) => Uint8Array, sets: Sets | null = null): Setups {
   const fail = (why: string): never => { throw new Error(`${file}: ${why}`); };
   const obj = (v: unknown, what: string, keys: string[]): Record<string, unknown> => {
     if (typeof v !== 'object' || v === null || Array.isArray(v)) return fail(`${what} is not an object`);
@@ -383,8 +389,10 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const storages: Record<string, StorageSource> = {};
     for (const [name, v] of Object.entries(obj(x.storages, `setup ${i}: storages`, Object.keys(x.storages ?? {})))) {
       const at = `setup ${i}: storage ${name}`;
-      const y = obj(v, at, ['file', 'made', 'served', 'given', 'into', 'optional', 'same_for_every_game', 'known_by', 'entry', 'folder', 'with', 'boot', 'write', 'write_served']);
-      if ([y.file, y.made, y.served, y.given, y.folder].filter((z) => z !== undefined).length !== 1) fail(`${at} has not exactly one of file, made, served, given and folder`);
+      const y = obj(v, at, ['file', 'made', 'served', 'given', 'set', 'into', 'optional', 'same_for_every_game', 'known_by', 'entry', 'folder', 'with', 'boot', 'write', 'write_served']);
+      if ([y.file, y.made, y.served, y.given, y.set, y.folder].filter((z) => z !== undefined).length !== 1) fail(`${at} has not exactly one of file, made, served, given, set and folder`);
+      if (y.set !== undefined) text(y.set, `${at}: set`);
+      if (y.set !== undefined && sets === null) fail(`${at}: set, and the machine has no sets.json`);
       if (y.given !== undefined) text(y.given, `${at}: given`);
       for (const k of ['optional', 'same_for_every_game']) if (y[k] !== undefined && (y[k] !== true || y.given === undefined)) fail(`${at}: ${k} is not true, or is without given`);
       if (y.known_by !== undefined && ((y.given === undefined && y.folder === undefined) || y.same_for_every_game === true)) fail(`${at}: known_by is without given or folder, or with same_for_every_game`);
@@ -421,7 +429,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         if (!(text(id, `${at}: write_served ${path}`) in served)) fail(`${at}: no served medium "${id}"`);
         writeServed[path] = id as string;
       }
-      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, given: (y.given as string) ?? null, into, optional: y.optional === true, sameForEveryGame: y.same_for_every_game === true, knownBy, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, boot: (y.boot as string) ?? null, write, writeServed };
+      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, given: ((y.given ?? y.set) as string) ?? null, ofSet: y.set !== undefined, into, optional: y.optional === true, sameForEveryGame: y.same_for_every_game === true, knownBy, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, boot: (y.boot as string) ?? null, write, writeServed };
     }
     const command = x.command === undefined ? null : text(x.command, `setup ${i}: command`);
     const uses = Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{command}')));
@@ -456,7 +464,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages, rootBy, parameters };
   });
   if (new Set(setups.map((x) => x.name)).size !== setups.length) fail('two setups have the same name');
-  return { machine, yieldsTo, files, upstream, served, made, blank, setups };
+  return { machine, yieldsTo, files, upstream, served, made, blank, setups, sets };
 }
 
 // The root as the setup opens it: `root` with a value for each of the setup's parameters, from `values` where it gives

@@ -27,6 +27,9 @@
 // The pins of the three PC XTs with a serial port were taken again when that port took its machine's ticks a second as a
 // parameter, for which its crystal's count of ticks is 32 bits wide in place of 23. Nothing else in their canonical forms
 // changed.
+//
+// The pins of the two PC XTs with an FM chip were taken again when the YM3812 was given its reset pin, which both cards
+// hold at 0. Without the pin and what it does at 1, each canonical form is the one pinned before.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -47,8 +50,8 @@ const PINS: [string, string, string][] = [
   ['ibmpc', 'ibm_pc_xt', '380d1ed3175adf375cbcfde8625cc0c76ea83ae755beef4f9bccbd593fdc0f8f'],
   ['ibmpc', 'ibm_pc_xt_ega', 'c540603e52fe6ee1a016ab8337a80816b084ae341197957f7fe0b48dbf97c86b'],
   ['ibmpc', 'ibm_pc_xt_vga', '187851d4a3492655cef478e66acf9b2f2f35bfac3f1fd934d7929c2b13d62a5f'],
-  ['ibmpc', 'ibm_pc_xt_vga_adlib', 'ae242e0faa2b5f9781aff61ce75e77b84892c2b6e6f4c97557ffd024c9b5b3fa'],
-  ['ibmpc', 'ibm_pc_xt_vga_sb', '9653412490bf4da73f6c0c133a4272877293b5508db9c1447afb0840dfc64118'],
+  ['ibmpc', 'ibm_pc_xt_vga_adlib', 'd03c5516cd150364e48f2aea3cad70641dc8c499f53be8f1111de9a67c8c8265'],
+  ['ibmpc', 'ibm_pc_xt_vga_sb', 'd7937a07a514ebfb77608ebff0e3bb4eacad60392b64adfed056c0362f545d55'],
   ['dos-pc', 'dos_pc', 'd62cb184d262c3e58f9e72523ec401946542cc15a1c6c81151f2a54cc93268c6'],
 ];
 
