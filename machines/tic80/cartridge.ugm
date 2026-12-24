@@ -1,0 +1,484 @@
+// A TIC-80 cartridge: what its file holds, put where the console finds it.
+//
+// Derived from TIC-80's own loaders (src/cart.c and src/studio/project.c; MIT, revision in about.json). The files are: the
+// chunks that TIC-80 saves (.tic); a picture (.png) that holds such chunks, compressed, in a chunk of its own named caRt; and
+// a program's text, after which come the pictures, the map and the sounds in lines of hexadecimal digits (.lua). The
+// compressed data are read as RFC 1950 and RFC 1951 describe them.
+//
+// Not described: pictures that hold a cartridge in the lowest bits of their pixels only, and the cover of old
+// cartridges, which TIC-80 makes the picture that the game begins with.
+
+// A cartridge has 8 banks of what can be copied to a program's memory. Each is kept as in that memory, one after the other
+// every TIC_RAM bytes, and its colours for the picture bank 1 where that memory has its font.
+const TIC_BANKS: u32 = 8;
+const TIC_CART_COLOURS_1: u32 = TIC_FONT;
+const TIC_CODE_BYTES: u32 = 524288;
+
+const TIC_SWEETIE_16: u8[48] = [
+  0x1A, 0x1C, 0x2C, 0x5D, 0x27, 0x5D, 0xB1, 0x3E, 0x53, 0xEF, 0x7D, 0x57, 0xFF, 0xCD, 0x75, 0xA7, 0xF0, 0x70, 0x38, 0xB7,
+  0x64, 0x25, 0x71, 0x79, 0x29, 0x36, 0x6F, 0x3B, 0x5D, 0xC9, 0x41, 0xA6, 0xF6, 0x73, 0xEF, 0xF7, 0xF4, 0xF4, 0xF4, 0x94,
+  0xB0, 0xC2, 0x56, 0x6C, 0x86, 0x33, 0x3C, 0x57,
+];
+
+component tic80_cartridge(FILE: u32 = 1310720, PROGRAM: u32 = 1048576, CODE_AT: u32 = 65536) {
+  in length: u32;             // of the file, 0 while there is none
+  out ready: u1;              // the cartridge is read
+
+  mem file: u8[FILE];
+  mem cart: u8[TIC_BANKS * TIC_RAM];
+  mem program: u8[PROGRAM];   // the game's program goes to its bytes from CODE_AT on
+  reg code_n: u32;            // how long that is
+  reg language: u8;           // the number of the language that it is written in, or 0
+  reg bad: u1;                // the file is no cartridge
+
+  reg doing: u4;
+  const WAIT: u4 = 0;         // for a file
+  const FIND: u4 = 1;         // looks for the chunk of a picture that has the cartridge
+  const COLOURS: u4 = 2;      // reads the chunks with colours
+  const CHUNKS: u4 = 3;       // reads the others
+  const COPY: u4 = 4;         // copies bytes, 32 a tick
+  const OLD_NOTES: u4 = 5;    // changes music of an old kind
+  const JOIN: u4 = 6;         // puts the parts of the program together
+  const TEXT: u4 = 7;         // copies the program of a text, 32 bytes a tick
+  const LINES: u4 = 8;        // reads the lines after it
+  const INFLATE: u4 = 9;      // expands compressed data
+  const MEASURE: u4 = 10;     // looks where the program ends
+  const DONE: u4 = 11;
+
+  // The chunks are in the file, or were compressed and are in `expanded`.
+  mem expanded: u8[FILE];
+  reg is_expanded: u1;
+  reg end: u32;
+  reg at: u32;
+  fn raw(a: u32) -> u8 { return is_expanded == 1 ? expanded[a] : file[a]; }
+  fn big_word(a: u32) -> u32 { return cat(file[a], file[a + 1], file[a + 2], file[a + 3]); }
+
+  // ----- compressed data --------------------------------------------------------------------------------------------
+
+  reg bit_at: u32;            // the next bit of the file, or of `expanded`
+  reg out_at: u32;            // where the next byte goes
+  reg out_code: u1;           // it goes to `program`, else to `expanded`
+  reg inflate_then: u4;       // what is done after it
+  reg inflating: u2;
+  const BLOCK: u2 = 0;        // the head of a block of data comes next
+  const CODES: u2 = 1;        // its symbols
+  const PLAIN: u2 = 2;        // bytes that are not compressed
+  reg plain_n: u32;
+  reg last: u1;
+  // Two codes: of the literals and lengths, and from 16 and from 320 on of the distances.
+  mem counts: u16[32];        // how many symbols have each length
+  mem symbols: u16[640];      // the symbols in the order of their codes
+  mem lengths: u4[320];
+  mem place: u16[16];
+  const LENGTH_ORDER: u8[19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+  fn window(b: u32) -> u32 {
+    let a: u32 = b >> 3;
+    return cat(raw(a + 3), raw(a + 2), raw(a + 1), raw(a)) >> b[2:0];
+  }
+  reg got: u32;
+  proc take(n: u32) {
+    got = window(bit_at) & ((32'd1 << n) - 1);
+    bit_at = bit_at + n;
+  }
+  proc make_code(which: u32, start: u32, n: u32) {
+    let c: u32 = which * 16;
+    for i: u32 in 0..16 { counts[c + i] = 0; }
+    for i: u32 in 0..288 { if i < n { counts[c + zext(lengths[start + i], 32)] = counts[c + zext(lengths[start + i], 32)] + 1; } }
+    counts[c] = 0;
+    place[1] = 0;
+    for i: u32 in 1..15 { place[i + 1] = place[i] + counts[c + i]; }
+    for i: u32 in 0..288 {
+      if i < n {
+        let l: u32 = zext(lengths[start + i], 32);
+        if l != 0 {
+          symbols[which * 320 + zext(place[l], 32)] = i[15:0];
+          place[l] = place[l] + 1;
+        }
+      }
+    }
+  }
+  proc symbol(which: u32) {
+    let bits: u32 = window(bit_at);
+    var code: u32 = 0;
+    var first: u32 = 0;
+    var index: u32 = 0;
+    for i: u32 in 1..16 {
+      code = code | zext((bits >> (i - 1))[0], 32);
+      let n: u32 = zext(counts[which * 16 + i], 32);
+      if code < first + n {
+        got = zext(symbols[which * 320 + index + code - first], 32);
+        bit_at = bit_at + i;
+        return;
+      }
+      index = index + n;
+      first = (first + n) << 1;
+      code = code << 1;
+    }
+    got = 256;                // no symbol has this code: the data are broken
+    last = 1;
+  }
+  fn out_byte(a: u32) -> u8 { return out_code == 1 ? program[CODE_AT + a] : expanded[a]; }
+  proc put(v: u8) {
+    if out_code == 1 {
+      if out_at < TIC_CODE_BYTES { program[CODE_AT + out_at] = v; }
+    } else {
+      expanded[out_at] = v;
+    }
+    out_at = out_at + 1;
+  }
+  proc block_head() {
+    take(1);
+    last = got[0];
+    take(2);
+    match got[1:0] {
+      0 => {
+        let a: u32 = (bit_at + 7) >> 3;
+        plain_n = zext(cat(raw(a + 1), raw(a)), 32);
+        bit_at = (a + 4) << 3;
+        inflating = PLAIN;
+      }
+      1 => {
+        for i: u32 in 0..288 { lengths[i] = i < 144 || i >= 280 ? 8 : (i < 256 ? 9 : 7); }
+        make_code(0, 0, 288);
+        for i: u32 in 0..30 { lengths[i] = 5; }
+        make_code(1, 0, 30);
+        inflating = CODES;
+      }
+      2 => {
+        take(14);
+        let literals: u32 = zext(got[4:0], 32) + 257;
+        let distances: u32 = zext(got[9:5], 32) + 1;
+        let n: u32 = zext(got[13:10], 32) + 4;
+        for i: u32 in 0..19 {
+          if i < n { take(3); }
+          lengths[zext(LENGTH_ORDER[i], 32)] = i < n ? got[3:0] : 0;
+        }
+        make_code(0, 0, 19);
+        var k: u32 = 0;
+        for i: u32 in 0..320 {
+          if k < literals + distances {
+            symbol(0);
+            let s: u32 = got;
+            var value: u4 = s[3:0];
+            var times: u32 = 1;
+            if s >= 16 {
+              value = s == 16 && k != 0 ? lengths[k - 1] : 0;
+              take(s == 16 ? 2 : (s == 17 ? 3 : 7));
+              times = got + (s == 18 ? 11 : 3);
+            }
+            for j: u32 in 0..138 { if j < times { lengths[k + j] = value; } }
+            k = k + times;
+          }
+        }
+        make_code(1, literals, distances);
+        make_code(0, 0, literals);
+        inflating = CODES;
+      }
+      _ => { last = 1; end_block(); }
+    }
+  }
+  proc end_block() {
+    inflating = BLOCK;
+    if last == 1 { doing = inflate_then; }
+  }
+  proc inflate_step() {
+    match inflating {
+      BLOCK => { block_head(); }
+      PLAIN => {
+        for i: u32 in 0..32 {
+          if plain_n != 0 {
+            put(raw(bit_at >> 3));
+            bit_at = bit_at + 8;
+            plain_n = plain_n - 1;
+          }
+        }
+        if plain_n == 0 { end_block(); }
+      }
+      _ => {
+        symbol(0);
+        let s: u32 = got;
+        if s < 256 {
+          put(s[7:0]);
+        } else if s == 256 || out_at >= FILE {
+          end_block();
+        } else {
+          // Four lengths, and two distances, for each number of further bits.
+          let e: u32 = s < 265 || s == 285 ? 0 : (s - 261) >> 2;
+          take(e);
+          let n: u32 = s == 285 ? 258 : (s < 265 ? s - 254 : 3 + ((4 + ((s - 261) & 3)) << e) + got);
+          symbol(1);
+          let d: u32 = got;
+          let f: u32 = d < 4 ? 0 : (d - 2) >> 1;
+          take(f);
+          let back: u32 = d < 4 ? d + 1 : 1 + ((2 + (d & 1)) << f) + got;
+          for i: u32 in 0..258 { if i < n { put(out_byte(out_at - back)); } }
+        }
+      }
+    }
+  }
+  proc inflate(source: u32, is_code: u1, then: u4) {
+    bit_at = (source + 2) << 3;
+    out_at = 0;
+    out_code = is_code;
+    inflate_then = then;
+    inflating = BLOCK;
+    last = 0;
+    doing = INFLATE;
+  }
+
+  // ----- chunks -----------------------------------------------------------------------------------------------------
+
+  reg from: u32;              // what is copied: from here
+  reg to: u32;                // to here in `cart`,
+  reg to_code: u1;            // or in the program
+  reg copy_n: u32;
+  reg copy_then: u4;
+  proc copy(source: u32, target: u32, is_code: u1, n: u32, then: u4) {
+    from = source;
+    to = target;
+    to_code = is_code;
+    copy_n = n;
+    copy_then = then;
+    doing = COPY;
+  }
+  mem part_at: u32[8];        // the program's parts
+  mem part_n: u32[8];         // 0: there is none
+  reg part: u4;
+  reg bank: u32;
+
+  // A chunk: 4..0 what it is, 7..5 its bank, 23..8 how many bytes follow, where 0 is 65536 for a program.
+  proc chunk() {
+    let kind: u5 = raw(at)[4:0];
+    let b: u32 = zext(raw(at)[7:5], 32) * TIC_RAM;
+    let size: u32 = zext(cat(raw(at + 2), raw(at + 1)), 32);
+    let full: u32 = size == 0 ? 65536 : size;
+    let data: u32 = at + 4;
+    let passes: u4 = doing;
+    at = data + (kind == 5 || kind == 19 ? full : size);
+    if passes == COLOURS {
+      if kind == 12 {
+        for i: u32 in 0..96 { if i < full { cart[b + (i < 48 ? TIC_PALETTE + i : TIC_CART_COLOURS_1 + i - 48)] = raw(data + i); } }
+      } else if kind == 17 {
+        for i: u32 in 0..48 {
+          cart[b + TIC_PALETTE + i] = TIC_SWEETIE_16[i];
+          let w: u32 = i & 15;
+          cart[b + TIC_WAVES + i] = i < 16 ? (i[2] == 1 ? 0xFF : 0) : (i < 32 && w >= 8 ? 0xEF - zext(w[2:0], 8) * 0x22 : 0x10 + zext(w[2:0], 8) * 0x22);
+        }
+      }
+    } else {
+      let most: u32 = CHUNK_BYTES[kind];
+      let place_of: u32 = CHUNK_PLACES[kind];
+      bank = b;
+      if most != 0 { copy(data, b + place_of, 0, full < most ? full : most, kind == 13 ? OLD_NOTES : CHUNKS); }
+      if kind == 5 {
+        part_at[raw(at - full - 4)[7:5]] = data;
+        part_n[raw(at - full - 4)[7:5]] = full;
+      }
+      if kind == 16 { inflate(data, 1, CHUNKS); }
+      if kind == 20 { language = raw(data); }
+      old_i = 0;
+    }
+  }
+  reg old_i: u32;
+  const CHUNK_BYTES: u32[32] = [0, 8192, 8192, 0, 32640, 0, 512, 0, 0, 4224, 256, 0, 0, 11520, 408, 11520, 0, 0, 16320, 0; 13];
+  const CHUNK_PLACES: u32[32] = [0, TIC_TILES, TIC_TILES + 8192, 0, TIC_MAP, 0, TIC_FLAGS, 0, 0, TIC_SAMPLES, TIC_WAVES, 0, 0,
+    TIC_PATTERNS, TIC_TRACKS, TIC_PATTERNS, 0, 0, TIC_SCREEN, 0; 13];
+
+  // ----- texts ------------------------------------------------------------------------------------------------------
+
+  // What the lines are: 12 letters of the section's name, how many bytes a line has, how many lines there are, and where they go.
+  const SECTIONS: u8[8 * 11] = [
+    "TILES", 0; 3, "SPRITES", 0, "MAP", 0; 5, "WAVES", 0; 3, "SFX", 0; 5, "PATTERNS", "TRACKS", 0; 2, "FLAGS", 0; 3, "SCREEN", 0; 2,
+    "PALETTE", 0, "LANG", 0; 4,
+  ];
+  const SECTION_BYTES: u32[11] = [32, 32, 240, 16, 66, 192, 51, 256, 120, 48, 1];
+  const SECTION_LINES: u32[11] = [256, 256, 136, 16, 64, 60, 8, 2, 136, 2, 1];
+  const SECTION_PLACES: u32[11] = [TIC_TILES, TIC_TILES + 8192, TIC_MAP, TIC_WAVES, TIC_SAMPLES, TIC_PATTERNS, TIC_TRACKS, TIC_FLAGS,
+    TIC_SCREEN, TIC_PALETTE, 0];
+  reg section: u4;            // 11: none
+  fn digit(c: u8) -> u4 { return c[6] == 1 ? c[3:0] + 9 : c[3:0]; }
+  fn is_digit(c: u8) -> u1 { return c >= 0x30 && c <= 0x39; }
+  proc text_line() {
+    let marked: u1 = file[at] == 0x2D && file[at + 1] == 0x2D && file[at + 2] == 0x20;
+    var used: u32 = 0;
+    if marked == 1 && file[at + 3] == 0x3C {          // a section begins, or ends
+      section = 11;
+      for k: u32 in 0..11 {
+        var n: u32 = 0;
+        for i: u32 in 0..8 { if SECTIONS[k * 8 + i] != 0 { n = i + 1; } }
+        var same: u1 = 1;
+        for i: u32 in 0..8 { if i < n && SECTIONS[k * 8 + i] != file[at + 4 + i] { same = 0; } }
+        let next: u8 = file[at + 4 + n];
+        if same == 1 && (next == 0x3E || (is_digit(next) == 1 && next < 0x38 && file[at + 5 + n] == 0x3E)) {
+          section = k[3:0];
+          bank = next == 0x3E ? 0 : zext(next[2:0], 32) * TIC_RAM;
+        }
+      }
+    } else if marked == 1 && section != 11 && is_digit(file[at + 3]) == 1 {
+      let k: u32 = zext(section, 32);
+      let line: u32 = zext(file[at + 3][3:0], 32) * 100 + zext(file[at + 4][3:0], 32) * 10 + zext(file[at + 5][3:0], 32);
+      let n: u32 = SECTION_BYTES[k];
+      if line < SECTION_LINES[k] {
+        used = 7 + n * 2;
+        for i: u32 in 0..256 {
+          if i < n {
+            let first: u4 = digit(file[at + 7 + i * 2]);
+            let second: u4 = digit(file[at + 8 + i * 2]);
+            let v: u8 = k >= 9 ? cat(first, second) : cat(second, first);
+            if k == 10 {
+              language = v;
+            } else {
+              cart[bank + (k == 9 && line == 1 ? TIC_CART_COLOURS_1 : SECTION_PLACES[k] + line * n) + i] = v;
+            }
+          }
+        }
+      }
+    }
+    // On to the next line.
+    at = at + used;
+    skipping = 1;
+  }
+  reg skipping: u1;
+
+  // ----- the ticks --------------------------------------------------------------------------------------------------
+
+  proc begin() {
+    end = length;
+    if file[0] == 0x89 && file[1] == 0x50 && file[2] == 0x4E && file[3] == 0x47 {
+      at = 8;
+      doing = FIND;
+    } else if file[3] == 0 {
+      at = 0;
+      doing = COLOURS;
+    } else {
+      at = 0;
+      out_at = 0;
+      section = 11;
+      doing = TEXT;
+    }
+  }
+  comb { ready = doing == DONE; }
+  tick {
+    match doing {
+      WAIT => { if length != 0 { begin(); } }
+      FIND => {
+        if at >= length {
+          bad = 1;
+          doing = DONE;
+        } else if big_word(at + 4) == 0x63615274 {    // caRt
+          inflate(at + 8, 0, COLOURS);
+        } else {
+          at = at + 12 + big_word(at);
+        }
+      }
+      INFLATE => {
+        inflate_step();
+        if doing == COLOURS {
+          is_expanded = 1;
+          end = out_at;
+          at = 0;
+        }
+      }
+      COLOURS => {
+        if at < end {
+          chunk();
+        } else {
+          var none: u1 = 1;
+          for i: u32 in 0..48 { if cart[TIC_PALETTE + i] != 0 { none = 0; } }
+          if none == 1 { for i: u32 in 0..48 { cart[TIC_PALETTE + i] = OLD_COLOURS[i]; } }
+          at = 0;
+          doing = CHUNKS;
+        }
+      }
+      CHUNKS => {
+        if at < end {
+          chunk();
+        } else {
+          part = 8;
+          to = 0;
+          doing = program[CODE_AT] == 0 ? JOIN : MEASURE;
+        }
+      }
+      COPY => {
+        for i: u32 in 0..32 {
+          if i < copy_n {
+            if to_code == 1 { program[CODE_AT + to + i] = raw(from + i); } else { cart[to + i] = raw(from + i); }
+          }
+        }
+        from = from + 32;
+        to = copy_n < 32 ? to + copy_n : to + 32;
+        copy_n = copy_n <= 32 ? 0 : copy_n - 32;
+        if copy_n == 0 { doing = copy_then; }
+      }
+      OLD_NOTES => {
+        // A note without a command had its volume where commands now have their first parameter.
+        for i: u32 in 0..8 {
+          let r: u32 = bank + TIC_PATTERNS + (old_i + i) * 3;
+          if cart[r][3:0] >= 4 && cart[r + 1][6:4] == 0 {
+            let v: u4 = 15 - cart[r][7:4];
+            cart[r] = cat(v, cart[r][3:0]);
+            cart[r + 1] = cat(cart[r + 1][7], 3'd1, v);
+          }
+        }
+        old_i = old_i + 8;
+        if old_i == 3840 { doing = CHUNKS; }
+      }
+      JOIN => {
+        if part == 0 {
+          doing = MEASURE;
+        } else {
+          part = part - 1;
+          let k: u3 = part[2:0];
+          if part_n[k] != 0 { copy(part_at[k], to, 1, part_n[k], JOIN); }
+        }
+      }
+      TEXT => {
+        for i: u32 in 0..32 {
+          if doing == TEXT {
+            let c: u8 = file[at];
+            // The lines after the program begin where one begins with "-- <".
+            let ends: u1 = c == 10 && file[at + 1] == 0x2D && file[at + 2] == 0x2D && file[at + 3] == 0x20 && file[at + 4] == 0x3C;
+            if ends == 1 || c == 0 || at >= end {
+              at = at + 1;
+              doing = LINES;
+            } else {
+              if c != 13 {
+                if out_at < TIC_CODE_BYTES { program[CODE_AT + out_at] = c; }
+                out_at = out_at + 1;
+              }
+              at = at + 1;
+            }
+          }
+        }
+      }
+      LINES => {
+        if skipping == 1 {
+          for i: u32 in 0..64 {
+            if skipping == 1 {
+              if at >= end || file[at] == 10 { skipping = 0; }
+              at = at + 1;
+            }
+          }
+        } else if at < end {
+          text_line();
+        } else {
+          doing = MEASURE;
+        }
+      }
+      MEASURE => {
+        for i: u32 in 0..64 {
+          if doing == MEASURE {
+            if code_n == TIC_CODE_BYTES || program[CODE_AT + code_n] == 0 { doing = DONE; } else { code_n = code_n + 1; }
+          }
+        }
+      }
+      _ => { }
+    }
+  }
+  const OLD_COLOURS: u8[48] = [
+    0x14, 0x0C, 0x1C, 0x44, 0x24, 0x34, 0x30, 0x34, 0x6D, 0x4E, 0x4A, 0x4E, 0x85, 0x4C, 0x30, 0x34, 0x65, 0x24, 0xD0, 0x46,
+    0x48, 0x75, 0x71, 0x61, 0x59, 0x7D, 0xCE, 0xD2, 0x7D, 0x2C, 0x85, 0x95, 0xA1, 0x6D, 0xAA, 0x2C, 0xD2, 0xAA, 0x99, 0x6D,
+    0xC2, 0xCA, 0xDA, 0xD4, 0x5E, 0xDE, 0xEE, 0xD6,
+  ];
+}

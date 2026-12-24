@@ -3,10 +3,11 @@
 // revision's hashes), never stored in this repository, and compiled with a driver of this project's
 // (test/<name>-ares-oracle.cpp) by the host's C and C++ compilers.
 
+import assert from 'node:assert/strict';
 import { execFile as execFileCallback, execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { sha256 } from '../src/index.ts';
 import { root } from './load.ts';
@@ -14,6 +15,10 @@ import { holdsIn } from './part.ts';
 import { sourcesAt } from './repository.ts';
 
 const execFile = promisify(execFileCallback);
+
+// In a file of ares's folder ares, each place that reads `from` reads `to` instead; there must be `count` of them (1
+// unless told).
+export type Change = { file: string; from: string; to: string; count?: number };
 
 export type AresConsole = {
   name: string;
@@ -23,6 +28,8 @@ export type AresConsole = {
   include?: string[]; // folders that its sources take headers from, beside those that every console's do
   own?: string; // a folder of this project whose headers take the place of ares's of the same names
   resource: string; // the header that ares's build generates from its pictures
+  // What is changed in a copy of its sources before they are compiled.
+  changes?: Change[];
   // Whether to build ares by its PROFILE_PERFORMANCE, which lets a cartridge's own processor run behind the console's
   // between their exchanges in place of keeping the two together at every step.
   apart: boolean;
@@ -58,7 +65,7 @@ export async function aresOracle(c: AresConsole): Promise<string | null> {
   const dir = aresFolder(c);
   const driver = join(root, 'test', `${c.name}-ares-oracle.cpp`);
   const written = [driver, ...(c.own ? readdirSync(c.own, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort() : [])];
-  const exe = join(dir, `oracle-${sha256(Buffer.concat(written.map((f) => readFileSync(f)))).slice(0, 16)}`);
+  const exe = join(dir, `oracle-${sha256(Buffer.concat([...written.map((f) => readFileSync(f)), Buffer.from(JSON.stringify(c.changes ?? []))])).slice(0, 16)}`);
   if (existsSync(exe)) return exe;
   // Several test files build the same console, and may run at the same time: one builds it, and the others wait for it.
   const built = await holdsIn(new URL(`../.cache/test-locks/ares-${c.name}/`, import.meta.url)).exclusive();
@@ -70,6 +77,20 @@ export async function aresOracle(c: AresConsole): Promise<string | null> {
   return exe;
 }
 
+// Copies the folders of the files that `changes` names, with the changes, and gives the copies' place.
+function changed(src: string, dir: string, changes: Change[]): string {
+  const to = join(dir, `changed-${sha256(Buffer.from(JSON.stringify(changes))).slice(0, 16)}`);
+  rmSync(to, { recursive: true, force: true });
+  for (const folder of new Set(changes.map((c) => dirname(c.file)))) cpSync(join(src, 'ares', folder), join(to, 'ares', folder), { recursive: true });
+  for (const { file, from, to: instead, count = 1 } of changes) {
+    const at = join(to, 'ares', file);
+    const parts = readFileSync(at, 'utf8').split(from);
+    assert.equal(parts.length - 1, count, `ares's ${file} has what a change replaces: ${from}`);
+    writeFileSync(at, parts.join(instead));
+  }
+  return to;
+}
+
 async function build(c: AresConsole, dir: string, [driver, ...own]: string[], exe: string): Promise<void> {
   const src = sources(c);
   const gen = join(dir, 'gen');
@@ -79,11 +100,12 @@ async function build(c: AresConsole, dir: string, [driver, ...own]: string[], ex
   mkdirSync(obj, { recursive: true });
   // sljit's settings are ares's, for its C unit and for the C++ units that give it their functions.
   const flags = ['-O1', '-w', '-DSLJIT_HAVE_CONFIG_PRE=1', '-DSLJIT_HAVE_CONFIG_POST=1', `-I${join(src, 'thirdparty')}`];
-  const cpp = ['-std=c++20', ...(c.own ? [`-I${c.own}`] : []), ...flags, `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, ...(c.include ?? []).map((d) => `-I${join(src, d)}`), ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
+  const copies = c.changes ? changed(src, dir, c.changes) : null;
+  const cpp = ['-std=c++20', ...(copies ? [`-I${join(copies, 'ares')}`] : []), ...(c.own ? [`-I${c.own}`] : []), ...flags, `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, ...(c.include ?? []).map((d) => `-I${join(src, d)}`), ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
   // Each unit's object is named by what it is compiled from and how, and so is kept while only the driver changes.
   const objects: string[] = [];
   const queue: string[][] = [];
-  for (const unit of [...[...c.units, 'nall/nall/nall.cpp', 'libco/libco.c'].map((u) => join(src, u)), driver]) {
+  for (const unit of [...[...c.units, 'nall/nall/nall.cpp', 'libco/libco.c'].map((u) => join(copies && existsSync(join(copies, u)) ? copies : src, u)), driver]) {
     const command = unit.endsWith('.c') ? ['cc', ...flags, '-c', unit] : ['c++', ...cpp, '-c', unit];
     const object = join(obj, `${sha256(new TextEncoder().encode([c.resource, ...(unit === driver ? [driver, ...own] : own).map((f) => readFileSync(f, 'utf8')), ...command].join('\n'))).slice(0, 16)}.o`);
     objects.push(object);

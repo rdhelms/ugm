@@ -22,7 +22,8 @@ import type { Executor, Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
 import { Bytes, MOST_PATHS, PLACES, PLACE_BYTES, Recorder, pathModule, type Path, type PathHost, type PathLoop } from './paths.ts';
 import { bodySize, expressions, optimize, statements } from './optimize.ts';
-import { Body, LOAD, Module, STORE, T_I32, T_I64, Unsupported, alignOf, bytesOf, kindOf, maskOf, s32, s64, typesOf, type Kind } from './wasmcode.ts';
+import { Body, LOAD, Module, STORE, T_F32, T_F64, T_I32, T_I64, Unsupported, alignOf, bytesOf, kindOf, maskOf, s32, s64, typesOf, type Kind } from './wasmcode.ts';
+import { INSTRUCTIONS, NAN, type Instruction } from './instructions.ts';
 import { PASSING } from './trace.ts';
 import type { Saw } from './closure.ts';
 import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
@@ -231,7 +232,7 @@ class Generator {
       });
       expressions(r.body, function visit(e: I.Expr): void {
         n!++;
-        if (e.k === 'call' && fnInPlace(e.fn)) n! += expanded(d.fns[e.fn]);
+        if (e.k === 'call' && fnInPlace(e.fn) && !d.fns[e.fn].sameAs) n! += expanded(d.fns[e.fn]);
         forChildren(e, visit);
       });
       grown.set(r, n);
@@ -1415,6 +1416,7 @@ class Generator {
         return;
       case 'call': {
         const r = this.d.fns[e.fn];
+        if (r.sameAs) { this.instruction(INSTRUCTIONS.get(r.sameAs)!, e.args); return; }
         if (this.inlineFn[e.fn] && !this.inlined.has(r)) { this.inline(r, e.args, fnWidth(r), this.raw || this.a.pure[e.fn]); return; }
         e.args.forEach((x, i) => this.exprAs(x, kindOf(r.params[i])));
         if (this.tabled[e.fn]) { this.lookup(e.fn, r); return; }
@@ -1423,6 +1425,23 @@ class Generator {
       }
       case 'bin': this.binary(e); return;
     }
+  }
+
+  // What an instruction on floating-point numbers gives for the bits of its operands, as bits.
+  private instruction({ params, result, code }: Instruction, args: I.Expr[]): void {
+    const b = this.b;
+    args.forEach((x, i) => {
+      this.exprAs(x, kindOf(params[i]));
+      b.op(params[i] === 32 ? 0xbe : 0xbf);
+    });
+    b.op(code);
+    if (result === 1) return;
+    const number = b.local(result === 32 ? T_F32 : T_F64);
+    b.tee(number);
+    b.op(result === 32 ? 0xbc : 0xbd);
+    if (result === 32) b.i32(NAN[32]); else b.i64(NAN[64]);
+    b.get(number); b.get(number);
+    b.op(result === 32 ? 0x5b : 0x61, 0x1b);
   }
 
   // A read of a memory or table; an index past the end reads 0.

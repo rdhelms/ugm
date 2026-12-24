@@ -5,16 +5,16 @@
     {
       "id": "matches-ares",
       "subject": "wonderswan",
-      "statement": "In each of the 63 runs of checks/wonderswan-ares.ts, the picture of the run's last frame and at its end the RAM, the cartridge's RAM or EEPROM, the console's EEPROM, the sound generator's two sums, the voices' two levels and the noise's bits equal those of ares's WonderSwan or WonderSwan Color with its accurate display and sound at revision 99a40a4, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The runs are UGM-built cartridges, started by UGM's own start-up ROM: pictures of screens, windows and sprites from pseudo-random sequences in each of the display's modes, and with registers changed by line interrupts; both timers and the four interrupts of the display; frames of 144, 159 and 200 lines; waves, sweep, noise, sound DMA and the Color's voices, whose sums a program logs all through the run; the banks of ROMs of 128 KiB to 2 MiB with 8 and 16 data lines, and of RAMs of 32 to 512 KiB; the EEPROMs of the console and of cartridges; the cartridge's clock; the Color's DMA; the ports; the keys, held level and upright; and UGM's test cards, which Play serves. Not compared: the colour mode's bits of port 60 on the WonderSwan, which ares lets it turn on, the cable's port, the interrupts of the keys, the levels that are heard after the master volume, and what the clock does at the end of a month other than July, where ares differs from the calendar.",
+      "statement": "In each of the 63 runs of checks/wonderswan-ares.ts, the picture of the run's last frame and at its end the RAM, the cartridge's RAM or EEPROM, the console's EEPROM, the sound generator's two sums, the voices' two levels and the noise's bits equal those of ares's WonderSwan or WonderSwan Color with its accurate display and sound at revision 99a40a4, changed where WSTimingTest and WSHWTest show the console to be otherwise (the list of changes in test/wonderswan-ares.test.ts: the processor's clocks, the sweep, a sound DMA of no bytes, ports 48 and B3, and what a port that is not there reads as), compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The runs are UGM-built cartridges, started by UGM's own start-up ROM: pictures of screens, windows and sprites from pseudo-random sequences in each of the display's modes, and with registers changed by line interrupts; both timers and the four interrupts of the display; frames of 144, 159 and 200 lines; waves, sweep, noise, sound DMA and the Color's voices, whose sums a program logs all through the run; the banks of ROMs of 128 KiB to 2 MiB with 8 and 16 data lines, and of RAMs of 32 to 512 KiB; the EEPROMs of the console and of cartridges; the cartridge's clock; the Color's DMA; the ports; the keys, held level and upright; and UGM's test cards, which Play serves. Not compared: on the WonderSwan, the ports that only the Color has, which ares gives it too, the cable's port, the interrupts of the keys, the levels that are heard after the master volume, and what the clock does at the end of a month other than July, where ares differs from the calendar.",
       "evidence": "corpus",
       "source": {
-        "name": "ares's WonderSwan (ares/ws: its processor, accurate display and sound, and cartridges), built headless with test/wonderswan-ares-oracle.cpp",
+        "name": "ares's WonderSwan (ares/ws: its processor, accurate display and sound, and cartridges), changed by the list in test/wonderswan-ares.test.ts, built headless with test/wonderswan-ares-oracle.cpp",
         "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ws",
         "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
         "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
         "origin": {
           "kind": "generated-by-implementation",
-          "from": "ares's WonderSwan (ares/ws) at revision 99a40a4",
+          "from": "ares's WonderSwan (ares/ws) at revision 99a40a4, changed by the list in test/wonderswan-ares.test.ts",
           "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ws"
         }
       },
@@ -23,6 +23,72 @@
         "unit": "run",
         "total": 63,
         "passing": 63
+      }
+    },
+    {
+      "id": "timing-test-matches-console",
+      "subject": "wonderswan",
+      "statement": "On the WonderSwan Color on the WebAssembly tier (src/wasm.ts), each of the 407 rows of WSTimingTest's 29 pages gives the number of the display's lines that the program holds as measured on its publisher's WonderSwan Color, or one that differs from it by 1, which its README says that the console's own results do. A row is a loop of 1000 turns with one instruction, or with one way of addressing, branching, repeating or interrupting; a clock in each turn makes about four lines, so that one clock more or less in an instruction is told apart. Not proved: how the clocks divide within an instruction, clocks of operands and alignments that the program does not try, and the clocks of the WonderSwan, on which its publisher does not say that it was measured.",
+      "evidence": "corpus",
+      "source": {
+        "name": "WSTimingTest (timingtest.asm, assembled by NASM; its measured results)",
+        "url": "https://github.com/FluBBaOfWard/WSTimingTest",
+        "revision": "025e606fc3b6615160ffdae485d992ffcad0c024",
+        "licence": "not stated by its publisher; fetched and assembled when the check runs, never stored or served",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/FluBBaOfWard/WSTimingTest/blob/025e606fc3b6615160ffdae485d992ffcad0c024/README.md"
+        }
+      },
+      "check": "wonderswan-timing-test",
+      "expect": {
+        "unit": "page",
+        "total": 29,
+        "passing": 29
+      }
+    },
+    {
+      "id": "cpu-test-passes",
+      "subject": "wonderswan",
+      "statement": "On the WebAssembly tier (src/wasm.ts), WSCpuTest finds no result or flag other than it expects in each of the seven entries of its menu that name a kind of instruction, on the WonderSwan Color (logic; arithmetic; rotations and shifts; the stack, jumps, traps, BOUND, decimal adjustments and undefined opcodes; multiplications; unsigned divisions; signed divisions), and in its multiplications on the WonderSwan. Three of the entries end with a test of all 16,777,216 pairs of a word and a byte (AAD, and the unsigned and signed divisions of a word by a byte): of each of those the check runs the first 20 seconds of the console's time. The expected results are its publisher's, who does not state that they were taken from a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "WSCpuTest (WSCpuTest.asm, assembled by NASM)",
+        "url": "https://github.com/FluBBaOfWard/WSCpuTest",
+        "revision": "33e0d3b50b244659c423d64858ea7cf15a089d93",
+        "licence": "not stated by its publisher; fetched and assembled when the check runs, never stored or served",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/FluBBaOfWard/WSCpuTest/blob/33e0d3b50b244659c423d64858ea7cf15a089d93/README.md"
+        }
+      },
+      "check": "wonderswan-cpu-test",
+      "expect": {
+        "unit": "part",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "hw-test-passes",
+      "subject": "wonderswan",
+      "statement": "On the WonderSwan and on the WonderSwan Color, on the WebAssembly tier (src/wasm.ts), WSHWTest finds nothing other than it expects in the five entries of its menu that judge themselves: when interrupts are asked for, kept and answered; the two timers; which bits of each port keep what is written; the noise's values; and the sound sweep. The expected results are its publisher's, who does not state that they were taken from a console. Not proved: its entries for the windows, the sound mixer, the display that is off and the power, which a person judges, and which this check does not run.",
+      "evidence": "corpus",
+      "source": {
+        "name": "WSHWTest (WSHWTest.asm, assembled by NASM)",
+        "url": "https://github.com/FluBBaOfWard/WSHWTest",
+        "revision": "34e33d5bfaaabb8b09fa5a557e409efe9fbfd979",
+        "licence": "not stated by its publisher; fetched and assembled when the check runs, never stored or served",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/FluBBaOfWard/WSHWTest/blob/34e33d5bfaaabb8b09fa5a557e409efe9fbfd979/README.md"
+        }
+      },
+      "check": "wonderswan-hw-test",
+      "expect": {
+        "unit": "part",
+        "total": 10,
+        "passing": 10
       }
     },
     {

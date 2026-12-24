@@ -42,7 +42,11 @@
 //                                           many bits as m's highest index needs, and constants, and lies within M)
 //              (State given is declared before the instance. It keeps its own power-on value; a power-on value that
 //              the instance's component declares for the memory or register given is not used.)
-//   fn         = "fn" IDENT "(" [ param { "," param } ] ")" "->" type block
+//   fn         = "fn" IDENT "(" [ param { "," param } ] ")" "->" type [ "same_as" IDENT "." IDENT ] block
+//                                          ("same_as" changes nothing that the fn is. It says that WebAssembly's
+//                                          instruction of that name (instructions.ts) gives, for all operands, the
+//                                          bits that the block does, where that says 0x7FC00000 or 0x7FF8000000000000
+//                                          for every result that is no number, so that a tier may use the instruction)
 //   proc       = "proc" IDENT "(" [ param { "," param } ] ")" block
 //   param      = IDENT ":" type
 //   const      = "const" IDENT ":" type [ "[" expr "]" ] "=" ( expr | "[" item { "," item } [","] "]" | TEXT ) ";"
@@ -153,7 +157,7 @@ export type Width = number | Expr;
 
 export type Param = { pos: Pos; name: string; width: Width };
 
-export type FnDecl = { k: 'fn'; pos: Pos; name: string; params: Param[]; ret: Width; body: Stmt[] };
+export type FnDecl = { k: 'fn'; pos: Pos; name: string; params: Param[]; ret: Width; sameAs: string | null; body: Stmt[] };
 export type ProcDecl = { k: 'proc'; pos: Pos; name: string; params: Param[]; body: Stmt[] };
 
 export type HostItem = Expr | { k: 'text'; pos: Pos; s: string };
@@ -693,7 +697,13 @@ class Parser {
     const params = this.params();
     this.expect('->');
     const ret = this.type();
-    return { k: 'fn', pos, name, params, ret, body: this.block() };
+    let sameAs: string | null = null;
+    if (this.accept('same_as')) {
+      sameAs = this.ident().s;
+      this.expect('.');
+      sameAs += `.${this.ident().s}`;
+    }
+    return { k: 'fn', pos, name, params, ret, sameAs, body: this.block() };
   }
 
   private proc(): ProcDecl {
