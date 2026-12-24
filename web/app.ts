@@ -8,6 +8,7 @@ import { el, make } from './dom.ts';
 import { Numbers } from './numbers.ts';
 import { joinDiscs, type Named } from './cue.ts';
 import { Words } from './words.ts';
+import { Paint } from './paint.ts';
 import { isLarge, readBytes, sameBytes, whole, type FileBytes } from './files.ts';
 import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } from './disks.ts';
 import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
@@ -166,6 +167,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   el('lens-error').textContent = lensError ?? '';
   // Rules run after each picture. In a game that the person is making, its own source is where its rules are.
   words.open();
+  paint.open();
   numbers.open(parseRoot(root).name, turn, work === null && turn !== null);
   el('name').textContent = game?.name ?? o.label;
   if (game && el<HTMLInputElement>('report-game').value === '') el<HTMLInputElement>('report-game').value = game.name;
@@ -475,6 +477,13 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'patched':
       numbers.causes.told(m);
       return words.patched();
+    case 'paint-work':
+    case 'canvas':
+    case 'painted':
+    case 'paint-kept':
+    case 'paint-failed':
+    case 'paint-over':
+      return paint.told(m);
     case 'worded':
       return words.found(m.count, m.list);
     case 'texts':
@@ -518,6 +527,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'status':
       advancing = m.advancing;
       el('status').dataset.advancing = String(m.advancing);
+      paint.running(m.advancing);
       together.status = m.room;
       renderTogether();
       renderRewind(m.tick, m.rewind);
@@ -2716,7 +2726,7 @@ const seal = (mod: Mod): Promise<Sealed> => new Promise((done) => {
   post({ t: 'seal', id: sealed, mod });
 });
 
-// Rules, single bytes and words that the person changes are changed in the machine at once, where it is; from then on it also
+// Rules, single bytes, words and pictures that the person changes are changed in the machine at once, where it is; from then on it also
 // starts with them.
 const numbers = new Numbers(post, () => {
   const { rules: _, ...rest }: Mod = appliedTo(opened!.root) ?? { format: MOD_FORMAT, machine: opened!.lenses.machine, base: {}, edits: [] };
@@ -2745,6 +2755,8 @@ const words = new Words(post, (found, name) => {
   numbers.causes.ask({ found }, name);
   el('causes').scrollIntoView({ block: 'nearest' });
 });
+
+const paint = new Paint(post, screens);
 
 function onRuled(error: string | null, at: Pos | null, text: string | null, design: string, tier: string): void {
   if (error === null && opened) {

@@ -306,7 +306,7 @@ function lowest(across: number, down: number): PixelShape {
 }
 
 // 0xRRGGBB pixels as RGBA bytes. (A function of its own, so that the engine keeps its loop optimized between frames.)
-function toRGBA(pixels: Uint32Array): Uint8Array {
+export function toRGBA(pixels: Uint32Array): Uint8Array {
   const rgba = new Uint8Array(pixels.length * 4);
   for (let i = 0; i < pixels.length; i++) {
     const v = pixels[i];

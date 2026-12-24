@@ -1933,11 +1933,12 @@ export class WasmMachine implements Executor {
   }
 
   run(ticks: number, watch: readonly number[], visit: (n: number) => boolean, reads?: readonly number[]): number {
-    if (watch.length === this.hostWatch.size && watch.every((s) => this.hostWatch.has(s))) {
-      this.visit = visit;
+    // (With nothing to watch, nothing is visited, and the module's own loop may stop at the host's signals all the same.)
+    if (watch.length === 0 || (watch.length === this.hostWatch.size && watch.every((s) => this.hostWatch.has(s)))) {
+      if (watch.length > 0) this.visit = visit;
       try {
         // A visitor that reads only the host's signals needs only what they depend on settled (settleHost).
-        return reads && reads.every((s) => this.hostReads.has(s)) ? this.ex.runHost(ticks) : this.ex.run(ticks);
+        return watch.length === 0 || reads && reads.every((s) => this.hostReads.has(s)) ? this.ex.runHost(ticks) : this.ex.run(ticks);
       } finally {
         this.visit = () => false;
         this.paths?.make();

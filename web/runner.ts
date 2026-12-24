@@ -25,6 +25,7 @@ import { INPUT } from '../src/trace.ts';
 import { movesOf, reasonsOf, type Edge, type Why } from '../src/reason.ts';
 import { interpreter } from '../src/interpret.ts';
 import { turnTicksOf } from './together.ts';
+import { Painter } from './painter.ts';
 
 const scope = self as unknown as {
   postMessage(message: FromRunner, options?: { transfer: Transferable[] }): void;
@@ -1205,6 +1206,34 @@ function texts(id: number, place: WordPlace, holding: string): void {
   send({ t: 'texts', id, count, list });
 }
 
+// ----- painting on the picture -------------------------------------------------------------------------------------
+
+const PICTURES_MS = 5000; // how long the machine may take to make the two pictures that painting needs
+
+const painter = new Painter({
+  send: (m) => send(m),
+  paused: () => (running || stepping || holding ? null : session),
+  // The picture last shown, and the one before it. A machine that has only just started shows its next ones first.
+  moment(name, width, height) {
+    if (rewindBudget === 0) throw new Error('Going back is turned off, and what a picture is made of is found by going back.');
+    halt();
+    const r = rewinder();
+    const s = session!;
+    const shown = (): number[] => frameTicks.filter((f) => f >= r.earliest && f < s.tick);
+    const end = performance.now() + PICTURES_MS;
+    if (shown().length < 2) takeWanted();
+    while (shown().length < 2 && performance.now() < end) advance(slice, true, false);
+    checkSave();
+    status();
+    const [before, tick] = shown().slice(-2);
+    const video = s.design.host.video.findIndex((v) => v.name === name);
+    if (tick === undefined || video < 0) throw new Error('The machine has not shown two pictures since it started here.');
+    return { session: s, rewind: r, tier: tier ?? interpreter, shown: { video, tick, before, width, height } };
+  },
+  targetIn: (path) => targetIn(path),
+  patch: (m) => patch(m),
+});
+
 // Goes back to a tick, and pauses there, with the picture that the machine then showed last.
 function go(to: number): void {
   pause();
@@ -1355,6 +1384,15 @@ async function handle(m: ToRunner): Promise<void> {
         return patch(m);
       case 'words':
         return words(m.words, m.known);
+      case 'paint':
+        notTogether();
+        return void painter.start(m);
+      case 'dab':
+        return painter.dab(m);
+      case 'undab':
+        return painter.undab(m.id);
+      case 'paint-keep':
+        return void painter.keep(m.id).catch((err: Error) => send({ t: 'paint-failed', id: m.id, why: err.message }));
       case 'texts':
         return texts(m.id, m.place, m.holding);
       case 'go':
