@@ -13,6 +13,8 @@
 // A choice (an if, a match, the condition of a mux) is taken as the values say, and is not part of the expression: the
 // expression says how a value was computed this time, and not when it is computed.
 //
+// A Trace that keeps lives (Life) also knows what each place held while the machine read it, and from when until when.
+//
 // Nothing here knows what the described machine is.
 
 import type * as I from './ir.ts';
@@ -27,8 +29,14 @@ const MOST_FROM = 8;
 // value and some of its leaves: an expression that long tells a person nothing, and would take ever more memory.
 const MOST_NODES = 200;
 
-// An element of a memory, or a register (index -1).
+// An element of a memory, a register (index -1), or what a host input holds (index INPUT, `slot` its signal).
 export type Cell = { slot: number; index: number };
+export const INPUT = -2;
+
+// What a place that the machine writes, or a host input, held while the machine read it: `node`, from tick `since` of the
+// Trace on (0: from its start or before) until tick `until` (Infinity: to its end), first read in tick `read` and last
+// read in tick `last`. A register or an input that is written the value that it holds goes on with one Life.
+export type Life = { cell: Cell; since: number; until: number; read: number; last: number; node: Node };
 
 // `n`: how many nodes the expression has, counted as a tree.
 export type Node = { w: number; v: Val; n: number } & Form;
@@ -198,12 +206,18 @@ export class Trace {
   // The state before the tick's own writes, for the signals, which are settled before them: null when it is unchanged.
   private readonly old = new Map<number, Node>();
   private settled = false; // whether signals are being computed
+  // With `keepsLives`: every Life so far, in the order in which they were first read, and the last of each place.
+  readonly lives: Life[] = [];
+  private readonly living = new Map<number, Life>();
+  private readonly written = new Map<number, number>(); // the tick from which on a place holds what was last written to it
+  private readonly keepsLives: boolean;
 
-  constructor(from: Executor, readOnly: readonly boolean[] = new Analysis(from.design).readOnly) {
+  constructor(from: Executor, readOnly: readonly boolean[] = new Analysis(from.design).readOnly, keepsLives = false) {
     const d = from.design;
     this.design = d;
     this.from = from;
     this.readOnly = readOnly;
+    this.keepsLives = keepsLives;
     this.regs = d.regs.map(() => undefined);
     this.mems = d.mems.map(() => new Map());
     this.sigs = d.signals.map(() => ({ at: -1, node: constant(1, 0) }));
@@ -214,6 +228,7 @@ export class Trace {
 
   setInput(signal: number, value: bigint): void {
     const w = this.design.signals[signal].width;
+    if (this.inputs.has(signal) && this.inputs.get(signal)!.v !== toVal(value, w)) this.wrote(this.key(signal, INPUT), this.ticks);
     this.inputs.set(signal, leaf(w, toVal(value, w), { op: 'input', signal }));
   }
 
@@ -234,7 +249,7 @@ export class Trace {
     const s = this.sigs[slot];
     if (s.at === this.ticks) return s.node;
     const e = this.comb[slot];
-    if (e === null) return this.inputs.get(slot) ?? constant(this.design.signals[slot].width, toVal(this.from.signalValue(slot), this.design.signals[slot].width));
+    if (e === null) return this.input(slot) ?? constant(this.design.signals[slot].width, toVal(this.from.signalValue(slot), this.design.signals[slot].width));
     const was = this.settled;
     this.settled = true;
     const node = this.expr(e, { locals: [], result: null });
@@ -244,8 +259,42 @@ export class Trace {
     return node;
   }
 
+  private input(slot: number): Node | undefined {
+    const x = this.inputs.get(slot);
+    if (x) this.saw(this.key(slot, INPUT), slot, INPUT, x);
+    return x;
+  }
+
   private key(slot: number, index: number): number {
-    return index < 0 ? slot : (slot + 1) * 2 ** 32 + index;
+    return index === INPUT ? -1 - slot : index < 0 ? slot : (slot + 1) * 2 ** 32 + index;
+  }
+
+  // A place holds something else from tick `from` on.
+  private wrote(key: number, from: number): void {
+    if (!this.keepsLives) return;
+    this.written.set(key, from);
+    const life = this.living.get(key);
+    if (life) life.until = Math.min(life.until, from);
+  }
+
+  // The machine read `node` at a place.
+  private saw(key: number, slot: number, index: number, node: Node): void {
+    if (!this.keepsLives) return;
+    const life = this.living.get(key);
+    // What a tick body reads after a write of the same tick is held from the next tick on; what a signal reads then is
+    // what the place held before.
+    if (this.old.has(key)) {
+      if (this.settled && life) life.last = this.ticks;
+      if (!this.settled || life) return;
+    }
+    const since = Math.min(this.written.get(key) ?? 0, this.ticks);
+    if (life && life.since === since) {
+      life.last = this.ticks;
+      return;
+    }
+    const next: Life = { cell: { slot, index }, since, until: Infinity, read: this.ticks, last: this.ticks, node };
+    this.living.set(key, next);
+    this.lives.push(next);
   }
 
   private before(key: number): Node | undefined {
@@ -280,8 +329,9 @@ export class Trace {
     if (big(at.v) >= BigInt(size)) return constant(width, wide(width) ? 0n : 0);
     const index = Number(at.v);
     const x = this.element(slot, index);
-    if (size <= PASSING && !this.readOnly[slot]) return x;
     const k = this.key(slot, index);
+    if (!this.readOnly[slot]) this.saw(k, slot, index, x);
+    if (size <= PASSING && !this.readOnly[slot]) return x;
     this.reads.delete(k);
     this.reads.set(k, { slot, index });
     if (this.readOnly[slot]) return x;
@@ -314,7 +364,9 @@ export class Trace {
     if (p.k === 'reg') {
       const x = this.expr(s.value, f);
       const was = (): Node => this.reg(p.slot);
-      this.regs[p.slot] = this.set(p.slot, this.merged(was, s.lo, x, this.design.regs[p.slot].width), was);
+      const held = was().v;
+      const now = this.regs[p.slot] = this.set(p.slot, this.merged(was, s.lo, x, this.design.regs[p.slot].width), was);
+      if (now.v !== held) this.wrote(p.slot, this.ticks + 1);
       return;
     }
     const at = this.expr(p.index, f);
@@ -323,6 +375,7 @@ export class Trace {
     if (big(at.v) >= BigInt(size)) return;
     const index = Number(at.v);
     const was = (): Node => this.element(p.slot, index);
+    this.wrote(this.key(p.slot, index), this.ticks + 1);
     this.mems[p.slot].set(index, this.set(this.key(p.slot, index), this.merged(was, s.lo, x, width), was));
   }
 
@@ -365,7 +418,11 @@ export class Trace {
   private expr(e: I.Expr, f: Frame): Node {
     switch (e.k) {
       case 'const': return constant(e.w, toVal(e.v, e.w));
-      case 'reg': return this.reg(e.slot);
+      case 'reg': {
+        const x = this.reg(e.slot);
+        this.saw(e.slot, e.slot, -1, x);
+        return x;
+      }
       case 'sig': return this.signal(e.slot);
       case 'local': return f.locals[e.slot];
       case 'mem': return this.read(e.slot, this.expr(e.index, f));

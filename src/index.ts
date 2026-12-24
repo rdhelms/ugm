@@ -14,3 +14,4 @@ export { parseLenses, decode, encode, encodePart, noteName, noteOf, REST, fix, p
 export { parseMod, rulesIn, withRules, RULES_FILE, applyMod, applyUndo, editTarget, compose, diffMod, lensEdits, checkMod, fingerprint, readTarget, readContents, writeContents, parseTargetKey, MOD_FORMAT, BASE_RUN, type Mod, type Edit, type Contents, type Undo } from './mod.ts';
 export { Search, placeValue, setFound, setPlace, expressionOf, encodeAs, valueOf, type Form, type Found, type Look } from './search.ts';
 export { lastChange, stopsOf, cellsOfFound, cellsOfPlace, cellName, textOf, type Cell, type Change, type Piece, type Stop, type Write } from './cause.ts';
+export { reasonsOf, movesOf, conditionOf, edgesOf, type Edge, type Reason, type Why } from './reason.ts';

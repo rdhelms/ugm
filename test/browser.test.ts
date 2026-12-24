@@ -1719,6 +1719,43 @@ describe('changing a console game in the browser', () => {
     await context.close();
   });
 
+  test('an NES game is asked why a number changed just then, and is changed so that it comes at another number', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=nes');
+    // The game adds 1 to its coins after every picture, and at 40 coins gives a life and begins again.
+    const rom = nrom(picture().replace('nmi:\n', 'nmi:\n  PHA\n  INC $40\n  LDA $40\n  CMP #40\n  BCC few\n  LDA #0\n  STA $40\n  INC $41\nfew:\n  PLA\n'));
+    await page.setInputFiles('input[data-setup-given]', { name: 'coins.nes', mimeType: 'application/octet-stream', buffer: Buffer.from(rom) });
+    await page.waitForSelector('#setup li[data-given="cartridge"][data-kept="true"]');
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#setup-start');
+    await ready(page);
+    await openState(page);
+    await page.click('#numbers-panel > summary');
+    await page.click('#rules-text > summary');
+    await page.fill('#rules', (await page.inputValue('#rules')).replace('\n  tick {', '\n  place coins = machine.ram[0x40];\n  place lives = machine.ram[0x41];\n\n  tick {'));
+    await page.click('#rules-apply');
+    const ask = async (): Promise<void> => {
+      const from = await tickOf(page);
+      await page.click('#run');
+      await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, from + 341 * 262 * 45);
+      await pause(page);
+      await page.locator('#named li[data-named="lives"] button:text("What changed it?")').click();
+      await page.click('#find-why');
+      await page.waitForSelector('#reasons li');
+    };
+    await ask();
+    const coins = page.locator('#reasons li[data-reason="coins"]');
+    assert.equal(await coins.locator('.cause-formula').textContent(), 'coins >= 40');
+    await coins.locator('input').first().fill('20');
+    await coins.locator('button:text("Find how")').first().click();
+    await coins.locator('#moves button').first().click();
+    const offset = rom.findIndex((b, i) => b === 0xc9 && rom[i + 1] === 40) + 1;
+    await page.waitForSelector(`#patches li[data-patch="${offset}"]`);
+    await ask();
+    assert.equal(await coins.locator('.cause-formula').textContent(), 'coins >= 20');
+    await context.close();
+  });
+
   test('an NES game\'s CHR-ROM, placed by its header, is a sheet of tile pictures that a mod repaints', async () => {
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await openApp(context, '?machine=nes');

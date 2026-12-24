@@ -457,6 +457,8 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       return numbers.now(m.list, m.places);
     case 'cause':
     case 'stops':
+    case 'why':
+    case 'moves':
     case 'patched':
       return numbers.causes.told(m);
     case 'checked':

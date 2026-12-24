@@ -1,14 +1,16 @@
 // "What changed it?" on the Play page: what last changed a number of the running game, as src/cause.ts finds it in the
 // worker, from which the person can go on to what changed the things that it was computed from; the changes of one byte
-// that would have stopped it; and the bytes that the person has changed, which are part of their mod.
+// that would have stopped it; which other numbers decided that it came just then, and the changes of one byte that move
+// such a condition; and the bytes that the person has changed, which are part of their mod.
 
 import { el, make } from './dom.ts';
 import { numberOf, type Named } from './rules.ts';
-import type { ByteAt, CauseView, FormulaPiece, FromRunner, StopView, ToRunner, ValueAt } from './protocol.ts';
+import type { ByteAt, CauseView, FormulaPiece, FromRunner, ReasonView, StopView, ToRunner, ValueAt } from './protocol.ts';
 import { expressionOf, valueOf, type Found } from '../src/search.ts';
+import { conditionOf, edgesOf, type Edge } from '../src/condition.ts';
 import type { Edit, Mod } from '../src/mod.ts';
 
-type Told = Extract<FromRunner, { t: 'cause' | 'stops' | 'patched' }>;
+type Told = Extract<FromRunner, { t: 'cause' | 'stops' | 'why' | 'moves' | 'patched' }>;
 // A byte of the game's content that the person changed, and what it is now.
 type Patch = { target: string; offset: number; value: number };
 // A question asked: of what, by the name that the person sees, and its answer when it has come.
@@ -37,6 +39,8 @@ export class Causes {
   private steps: Step[] = [];
   private id = 0; // of the last question
   private stops: StopView[] | 'looking' | null = null;
+  private why: ReasonView[] | 'looking' | null = null;
+  private moves: { of: number; stops: StopView[] | 'looking' } | null = null; // of which reason, and what was found
   private patches: Patch[] = [];
   private prints: Record<string, string> = {}; // the fingerprint of the unchanged content of each target
 
@@ -65,14 +69,14 @@ export class Causes {
   // What the machine went through before is no longer known to it.
   forget(): void {
     this.steps = [];
-    this.stops = null;
+    this.stops = this.why = this.moves = null;
     this.render();
   }
 
   // Asks what changed a value; `after`: the step whose formula names it, before whose tick the change is looked for.
   ask(of: ValueAt, name: string, named: Named | null = null, after: Step | null = null): void {
     this.steps = [...(after ? this.steps.slice(0, this.steps.indexOf(after) + 1) : []), { of, name, named, cause: null, why: null }];
-    this.stops = null;
+    this.stops = this.why = this.moves = null;
     this.host.post({ t: 'cause', id: ++this.id, of, until: after?.cause ? after.cause.tick : null });
     this.render();
   }
@@ -89,6 +93,8 @@ export class Causes {
     }
     if (m.id !== this.id) return;
     if (m.t === 'cause') Object.assign(this.steps.at(-1)!, { cause: m.cause, why: m.why });
+    else if (m.t === 'why') this.why = m.reasons;
+    else if (m.t === 'moves') this.moves = { of: m.of, stops: m.stops };
     else this.stops = m.stops;
     this.render();
   }
@@ -147,7 +153,7 @@ export class Causes {
       // The numbers of the formula that the game's content holds, which the person can change.
       const from = c.writes.flatMap((w) => w.formula.flatMap((p) => p.from)).filter((b, i, all) => all.findIndex((x) => byteName(x) === byteName(b)) === i);
       for (const b of from) li.append(this.number(b));
-      if (k === this.steps.length - 1 && c.writes.length > 0) li.append(this.stopping());
+      if (k === this.steps.length - 1 && c.writes.length > 0) li.append(this.reasons(s), this.stopping());
       return li;
     });
     el('causes').replaceChildren(...items);
@@ -173,23 +179,91 @@ export class Causes {
       const b = make('button', { className: 'button small', id: 'find-stops' }, 'Find a way to stop it');
       b.onclick = () => {
         this.stops = 'looking';
-        this.render();
-        // (The page shows that before the machine is held up.)
-        this.host.post({ t: 'stops', id: ++this.id });
+        this.look({ t: 'stops', id: this.id + 1 });
       };
       return make('p', {}, b);
     }
     const stops = this.stops.filter((x) => x.byte.content || this.host.canHold());
     if (stops.length === 0) return make('p', { className: 'note' }, 'No change of one byte was found that stops it and leaves the rest of the game as it is.');
-    return make('div', {}, make('p', { className: 'note' }, 'A copy of the machine played that moment again. With any one of these changes, the number stayed as it was.'),
-      make('ol', { id: 'stops', className: 'states' }, ...stops.map((x) => {
-        const use = make('button', { className: 'button small' }, 'Use it');
-        use.onclick = () => this.set(x.byte, x.now, BigInt(x.value));
-        const name = byteName(x.byte);
-        return make('li', {}, make('span', { className: 'state-tick' }, `${hex(x.was)} → ${hex(x.now)}`),
-          make('span', { className: 'state-meta', title: name }, `${name} · ${x.others === 0 ? 'nothing else' : `${x.others} other ${x.others === 1 ? 'place' : 'places'}`} changed soon after`),
-          make('span', { className: 'state-actions' }, use));
-      })));
+    return make('div', {}, make('p', { className: 'note' }, 'A copy of the machine played that moment again. With any one of these changes, the number stayed as it was.'), this.changes('stops', stops));
+  }
+
+  // Asks the worker for something that takes it a while. (The page shows that before the machine is held up.) What was
+  // still being looked for before is not answered any more.
+  private look(m: Extract<ToRunner, { t: 'stops' | 'why' | 'moves' }>): void {
+    this.id = m.id;
+    if (this.stops === 'looking' && m.t !== 'stops') this.stops = null;
+    if (this.why === 'looking' && m.t !== 'why') this.why = null;
+    if (this.moves?.stops === 'looking' && m.t !== 'moves') this.moves = null;
+    this.render();
+    this.host.post(m);
+  }
+
+  // Changes of one byte that were found, each with a button that makes it.
+  private changes(id: string, stops: StopView[]): HTMLElement {
+    return make('ol', { id, className: 'states stops' }, ...stops.map((x) => {
+      const use = make('button', { className: 'button small' }, 'Use it');
+      use.onclick = () => this.set(x.byte, x.now, BigInt(x.value));
+      const name = byteName(x.byte);
+      return make('li', {}, make('span', { className: 'state-tick' }, `${hex(x.was)} → ${hex(x.now)}`),
+        make('span', { className: 'state-meta', title: name }, `${name} · ${x.others === 0 ? 'nothing else' : `${x.others} other ${x.others === 1 ? 'place' : 'places'}`} changed soon after`),
+        make('span', { className: 'state-actions' }, use));
+    }));
+  }
+
+  // ----- why it came just then -----
+
+  private reasons(s: Step): HTMLElement {
+    if (this.why === 'looking') return make('p', { className: 'note', ariaLive: 'polite' }, 'Trying other values in the other numbers that the game keeps, on a copy of the machine. The game waits a few seconds.');
+    if (this.why === null) {
+      const b = make('button', { className: 'button small', id: 'find-why' }, 'Why just then?');
+      b.onclick = () => {
+        this.why = 'looking';
+        this.look({ t: 'why', id: this.id + 1 });
+      };
+      return make('p', {}, b);
+    }
+    if (this.why.length === 0) return make('p', { className: 'note' }, 'Of the numbers that changed lately, none was found that decided it.');
+    return make('div', {}, make('p', { className: 'note' }, 'A copy of the machine played that moment again with other values in its other numbers. The change came only because each of these was so.'),
+      make('ol', { id: 'reasons' }, ...this.why.map((r, k) => this.reason(r, k, s))));
+  }
+
+  private reason({ place, cell, reason }: ReasonView, k: number, s: Step): HTMLElement {
+    const name = this.placeName(place);
+    const { text, others } = conditionOf(reason, name);
+    const code = make('code', { className: 'cause-formula' }, text, ...(others === 0 ? [] : [` || … (${others} more)`]));
+    const li = make('li', { dataset: { reason: name } }, code,
+      make('p', { className: 'muted' }, `It was ${reason.held}, ${reason.turned ? `and a moment before it was ${reason.before}` : 'and had been so for a while'}.${reason.every ? '' : ' Not every value was tried.'} `));
+    if (cell) {
+      const ask = make('button', { className: 'button small' }, `What changed ${name}?`);
+      ask.onclick = () => this.ask({ found: cell }, name, null, s);
+      li.lastElementChild!.append(ask);
+    }
+    for (const { edge, at } of edgesOf(reason)) li.append(this.mover(k, edge, at, reason.width));
+    if (this.moves?.of === k) {
+      const found = this.moves.stops === 'looking' ? null : this.moves.stops.filter((x) => x.byte.content || this.host.canHold());
+      li.append(found === null ? make('p', { className: 'note', ariaLive: 'polite' }, 'Trying changes to the game, one byte at a time, on a copy of the machine. The game waits a few seconds.')
+        : found.length === 0 ? make('p', { className: 'note' }, 'No change of one byte was found that does that.')
+        : make('div', {}, make('p', { className: 'note' }, 'With any one of these changes, the copy of the machine did that.'), this.changes('moves', found)));
+    }
+    return li;
+  }
+
+  // A field for where an end of a condition is to be, and the button that looks for a change to the game that moves it there.
+  private mover(of: number, edge: Edge, at: bigint, width: number): HTMLElement {
+    const about = { first: `Make it come from another number on than ${at}`, last: `Make it come up to another number than ${at}`, only: `Make it come at another number than ${at}` }[edge];
+    const field = make('input', { className: 'text number', inputMode: 'numeric', placeholder: String(at), ariaLabel: about, autocomplete: 'off' });
+    const button = make('button', { className: 'button small' }, 'Find how');
+    button.onclick = () => {
+      const to = /^\s*(0x[0-9a-f]+|\d+)\s*$/i.test(field.value) ? BigInt(field.value.trim()) : null;
+      const ok = to !== null && to !== at && to < 1n << BigInt(width);
+      field.classList.toggle('invalid', !ok);
+      if (!ok) return;
+      this.moves = { of, stops: 'looking' };
+      this.look({ t: 'moves', id: this.id + 1, of, edge, to });
+    };
+    field.onkeydown = (e) => { if (e.key === 'Enter') button.click(); };
+    return make('p', { className: 'row' }, make('span', { className: 'muted' }, { first: 'Make it come from', last: 'Make it come up to', only: 'Make it come at' }[edge]), field, make('span', { className: 'muted' }, `instead of ${at}`), button);
   }
 
   private renderPatches(): void {

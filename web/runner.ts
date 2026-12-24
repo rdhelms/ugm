@@ -9,7 +9,7 @@ import { closures } from '../src/closure.ts';
 import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
 import { roots } from './roots.ts';
 import { parseRoot } from '../src/elaborate.ts';
-import type { ByteAt, FromRunner, SaveState, StateView, TierChoice, ToRunner, ValueAt } from './protocol.ts';
+import type { ByteAt, FromRunner, SaveState, StateView, StopView, TierChoice, ToRunner, ValueAt } from './protocol.ts';
 import { ACTIVITY_LIMIT, FOUND_LISTED, tierName } from './protocol.ts';
 import { Analysis } from '../src/analysis.ts';
 import { viewsOf, type Labels } from './diagram.ts';
@@ -17,7 +17,10 @@ import { figureOf } from './drawing.ts';
 import { Together, type Plan } from '../src/together.ts';
 import { stateDigest } from '../src/state.ts';
 import { Rewind, runAhead } from '../src/rewind.ts';
-import { cellsOfFound, cellsOfPlace, lastChange, stopsOf, textOf, type Cell, type Change, type Piece } from '../src/cause.ts';
+import { cellsOfFound, cellsOfPlace, lastChange, stopsOf, textOf, type Cell, type Change, type Piece, type Stop } from '../src/cause.ts';
+import { cellName } from '../src/past.ts';
+import { INPUT } from '../src/trace.ts';
+import { movesOf, reasonsOf, type Edge, type Why } from '../src/reason.ts';
 import { interpreter } from '../src/interpret.ts';
 import { turnTicksOf } from './together.ts';
 
@@ -848,8 +851,8 @@ function numbers(): void {
 
 // ----- what changed a value ----------------------------------------------------------------------------------------
 
-const STOPS_MS = 4000; // about how long the worker looks for changes that stop one
-let asked: { cells: Cell[]; change: Change; session: Session } | null = null; // the last cause told
+const STOPS_MS = 4000; // about how long the worker looks for changes that stop one, for what decided it, or for changes that move that
+let asked: { cells: Cell[]; change: Change; session: Session; why: Why | null } | null = null; // the last cause told
 
 function byteAt(c: Cell, byte: number): ByteAt {
   const d = design!;
@@ -878,7 +881,7 @@ function cause(id: number, of: ValueAt, until: number | null): void {
   const rate = s.info.clock && Number(s.info.clock.num) / Number(s.info.clock.den);
   const seconds = (ticks: number): string => (rate ? `the ${(ticks / rate).toFixed(1)} seconds` : `the ${ticks} ticks`);
   if (!change) return none(`Nothing changed it in ${seconds((until === null ? s.tick : until - tickBase) - r.earliest)} that the machine can go back through.`);
-  asked = { cells, change, session: s };
+  asked = { cells, change, session: s, why: null };
   const pieces = (p: Piece[]) => p.map((x) => ({
     text: x.text,
     cell: x.cell ? foundAt(x.cell) : null,
@@ -901,7 +904,21 @@ function cause(id: number, of: ValueAt, until: number | null): void {
 function stops(id: number): void {
   if (!asked || asked.session !== session) return send({ t: 'stops', id, stops: [] });
   const list = stopsOf(rewinder(), asked.cells, asked.change, tier ?? interpreter, 3, STOPS_MS);
-  send({ t: 'stops', id, stops: list.map((x) => ({ byte: byteAt(x.cell, x.byte), was: x.was, now: x.now, value: Number(x.value), others: x.others })) });
+  send({ t: 'stops', id, stops: list.map(stopView) });
+}
+
+const stopView = (x: Stop): StopView => ({ byte: byteAt(x.cell, x.byte), was: x.was, now: x.now, value: Number(x.value), others: x.others });
+
+function why(id: number): void {
+  if (!asked || asked.session !== session) return send({ t: 'why', id, reasons: [] });
+  asked.why = reasonsOf(rewinder(), asked.cells, asked.change, tier ?? interpreter, STOPS_MS);
+  send({ t: 'why', id, reasons: asked.why.reasons.map((r) => ({ place: cellName(design!, r.cell), cell: r.cell.index === INPUT ? null : foundAt(r.cell), reason: r })) });
+}
+
+function moves(id: number, of: number, edge: Edge, to: bigint): void {
+  const r = asked && asked.session === session ? asked.why?.reasons[of] : undefined;
+  const list = r ? movesOf(rewinder(), asked!.cells, asked!.change, asked!.why!, r, edge, to, tier ?? interpreter, 3, STOPS_MS) : [];
+  send({ t: 'moves', id, of, stops: list.map(stopView) });
 }
 
 // The fingerprint of a storage's content as the person loaded it.
@@ -1076,6 +1093,10 @@ async function handle(m: ToRunner): Promise<void> {
         }
       case 'stops':
         return stops(m.id);
+      case 'why':
+        return why(m.id);
+      case 'moves':
+        return moves(m.id, m.of, m.edge, m.to);
       case 'patch':
         notTogether();
         return patch(m.byte, m.value);
