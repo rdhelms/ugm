@@ -94,13 +94,15 @@ export class Past {
   }
 
   // The events of ticks before `to` are made, and those of `to` itself when it runs on from there.
-  runTo(to: number): void {
+  // `visit` is called in the ticks in which a signal of `watch` is 1, as an Executor's run calls it.
+  runTo(to: number, watch: readonly number[] = [], visit: () => boolean = () => false, reads?: readonly number[]): void {
     while (this.tick < to) {
       this.makeEvents();
       const next = this.events[this.event]?.tick ?? Infinity;
       const n = Math.min(to, next) - this.tick;
-      this.parts.run(this.machine, n, [], () => false);
-      this.tick += n;
+      const ran = this.parts.run(this.machine, n, watch, visit, reads);
+      this.tick += ran;
+      if (ran < n) return;
     }
   }
 
