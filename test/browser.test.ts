@@ -1756,8 +1756,9 @@ describe('making in the browser', () => {
     await page.selectOption('#work-file', '0');
     await page.fill('#file-new', 'extra.ugm');
     await page.click('#file-rename');
-    assert.match((await page.textContent('#check'))!, /already a file machines\/square\/extra\.ugm/);
+    assert.match((await page.textContent('#file-refused'))!, /already a file machines\/square\/extra\.ugm/);
     await page.fill('#file-new', 'main.ugm');
+    assert.equal(await page.isVisible('#file-refused'), false);
     await page.click('#file-rename');
     assert.deepEqual(await names(), ['machines/square/main.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
     await page.waitForSelector('#check[data-state="ok"]');
