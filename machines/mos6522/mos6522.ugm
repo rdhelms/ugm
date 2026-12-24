@@ -44,15 +44,30 @@
 //   is set; a write of IFR clears the flags where its bits are 1. A write of IER (14) with bit 7 = 1 sets the enable
 //   bits where its bits are 1, with bit 7 = 0 clears them; a read gives them with bit 7 = 1. /IRQ is low (`irq`)
 //   while IFR bit 7 is 1.
-// - Shift register (10): read and written as a register; a read or write clears flag 2. Not described: its shifting
-//   (ACR bits 4..2 other than 000), and with it the CB1 and CB2 levels that shifting drives.
+// - Shift register (10): eight bits that shift left, by the pulses of CB1. A read or write of it clears flag 2. ACR bits
+//   4..2 select its mode:
+//     000: each rise of CB1 shifts the level of CB2 in; flag 2 is never set.
+//     001, 010: shifts in under timer 2 (001) or phi2 (010); 101, 110: shifts out under timer 2 (101) or phi2 (110). The
+//     chip drives CB1, high at rest. A read or write of the register while no byte is shifting starts eight pulses, a
+//     fall and a rise each; a later one changes nothing of them. The last rise sets flag 2.
+//     100: shifts out under timer 2 without end and without flag 2.
+//     011, 111: shifts in (011) or out (111) by the pulses that the board gives on CB1. The eighth pulse after a read or
+//     write of the register, and each eighth after it, sets flag 2.
+//   A shift in takes the level of CB2 at the rise of CB1. A shift out puts bit 7 on CB2 at the fall, and in bit 0 of the
+//   register; CB2 keeps the level of the last bit shifted out, and the modes that shift out (bit 4 of ACR = 1) take CB2
+//   from its PCR field. Under phi2 an edge comes at the end of every cycle from the one after the access on, so that the
+//   first bit is on CB2 in the second cycle after the access, and an access in the cycle of the last rise still finds the
+//   byte shifting; under timer 2 an edge comes in the cycle after each load of the low byte from the latch. The chip's
+//   own pulses set no flag 4. (The data of VICE's via_sr tests show these cycles, and that no flag 4 is set.) A change of
+//   the mode ends the pulses.
 // - Register 15 is port A without the handshake: it reads and writes port A, and clears no flag.
 // - A reset clears every register but the timers and the shift register, and sets timer 1's PB7 level high.
 //
 // Sources: the MCS6522 data sheet (MOS Technology, 1977) and Rockwell's R6522 data sheet; for the cycles in which the
 // timers load, count, reload and set their flags, Andre Fachat's timing diagram in VICE's viacore.c (01 April 1998,
 // "One-shot Timing, partly from 6522-VIA.txt"); and, where the data sheets leave a behaviour open, the reference data
-// of VICE's viavarious tests, recorded from a 1541 (checks/mos6522-viavarious.ts).
+// of VICE's viavarious tests, recorded from a 1541 (checks/mos6522-viavarious.ts)
+// and of its via_sr tests (checks/mos6522-via-sr.ts).
 
 component mos6522 {
   in access: u1;   // 1: an access to the chip ends in this tick (CS1 high and /CS2 low)
@@ -72,6 +87,7 @@ component mos6522 {
   out pa_dir: u8;  // 1: the chip drives the pin
   out pb_dir: u8;
   out ca2_out: u1; // the level that the chip drives on CA2 (1 while it drives none)
+  out cb1_out: u1; // the shift register's pulses in the modes in which the chip makes them (1 in the others)
   out cb2_out: u1;
   out irq: u1;     // 1: /IRQ is low
 
@@ -88,6 +104,7 @@ component mos6522 {
   reg t2_latch: u8;
   reg t2_armed: u1;
   reg t2_reload: u1;  // the low byte reached FFh by a count (it reloads in the T2 modes of the shift register)
+  reg t2_loaded: u1;  // the low byte was loaded from the latch in the tick before
   reg sr: u8;
   reg acr: u8;
   reg pcr: u8;
@@ -102,6 +119,10 @@ component mos6522 {
   reg pb6_last: u1;
   reg ca2_level: u1 = 1; // CA2's level in the handshake and pulse modes
   reg cb2_level: u1 = 1;
+  reg cb1_level: u1 = 1; // the shift register's pulses, and the last bit that it shifted out
+  reg sr_out: u1 = 1;
+  reg edges: u5 = 16;    // the edges of CB1 left until the byte is complete
+  reg shifting: u1;      // the chip is giving a byte's pulses
 
   const F_CA2: u7 = 0x01;
   const F_CA1: u7 = 0x02;
@@ -157,7 +178,8 @@ component mos6522 {
     pb_out = acr[7] == 1 ? cat(t1_pb7, orb[6:0]) : orb;
     pb_dir = acr[7] == 1 ? ddrb | 0x80 : ddrb;
     ca2_out = c2_out(pcr[3:1], ca2_level);
-    cb2_out = c2_out(pcr[7:5], cb2_level);
+    cb1_out = cb1_level;
+    cb2_out = acr[4] == 1 ? sr_out : c2_out(pcr[7:5], cb2_level);
     irq = (ifr & ier) != 0;
     dout = read_value();
   }
@@ -177,6 +199,10 @@ component mos6522 {
       t1_pb7 = 1;
       ca2_level = 1;
       cb2_level = 1;
+      cb1_level = 1;
+      sr_out = 1;
+      edges = 16;
+      shifting = 0;
       ca1_last = ca1;
       ca2_last = ca2;
       cb1_last = cb1;
@@ -188,8 +214,11 @@ component mos6522 {
     let write: u1 = access == 1 && rw == 0;
 
     // The control lines' transitions.
+    let mode: u3 = acr[4:2];
+    let from_board: u1 = mode == 0b000 || mode[1:0] == 0b11;
+    let cb1_change: u1 = from_board == 1 && cb1 != cb1_last;
     let ca1_active: u1 = ca1 != ca1_last && ca1 == pcr[0];
-    let cb1_active: u1 = cb1 != cb1_last && cb1 == pcr[4];
+    let cb1_active: u1 = cb1_change == 1 && cb1 == pcr[4];
     if ca1_active == 1 {
       flags = flags | F_CA1;
       ira_latch = pa_in;
@@ -246,11 +275,14 @@ component mos6522 {
     let t2_load: u1 = write == 1 && rs == 9;
     let pb6_fall: u1 = pb6_last == 1 && pb_in[6] == 0;
     pb6_last = pb_in[6];
-    let t2_shifts: u1 = acr[4:2] == 0b001 || acr[4:2] == 0b100 || acr[4:2] == 0b101;
+    let t2_shifts: u1 = mode == 0b001 || mode == 0b100 || mode == 0b101;
+    let t2_edge: u1 = t2_loaded;
+    t2_loaded = 0;
     if t2_load == 0 && (acr[5] == 0 || pb6_fall == 1) {
       if t2_reload == 1 && t2_shifts == 1 {
         t2 = cat(t2[15:8], write == 1 && rs == 8 ? din : t2_latch);
         t2_reload = 0;
+        t2_loaded = 1;
       } else {
         t2_reload = t2[7:0] == 0;
         if t2 == 0 && t2_armed == 1 {
@@ -259,6 +291,29 @@ component mos6522 {
         }
         t2 = t2 - 1;
       }
+    }
+
+    // The shift register.
+    let was_shifting: u1 = shifting;
+    let edge: u1 = from_board == 1 ? cb1_change : (shifting == 1 || mode == 0b100) && (t2_shifts == 0 || t2_edge == 1);
+    if edge == 1 {
+      let rise: u1 = from_board == 1 ? cb1 : ~cb1_level;
+      if from_board == 0 {
+        cb1_level = rise;
+      }
+      if mode[2] == 1 && rise == 0 {
+        sr_out = sr[7];
+        sr = cat(sr[6:0], sr[7]);
+      } else if mode[2] == 0 && rise == 1 {
+        sr = cat(sr[6:0], cb2);
+      }
+      if edges == 1 {
+        shifting = 0;
+        if mode != 0b000 && mode != 0b100 {
+          flags = flags | F_SR;
+        }
+      }
+      edges = edges == 1 ? 5'd16 : edges - 1;
     }
 
     // The access.
@@ -330,10 +385,20 @@ component mos6522 {
           if write == 1 {
             sr = din;
           }
+          if from_board == 1 {
+            edges = cb1 == 1 ? 5'd16 : 5'd17;
+          } else if was_shifting == 0 {
+            shifting = 1;
+            edges = 16;
+          }
         }
         11 => {
           if write == 1 {
             acr = din;
+            if din[4:2] != mode {
+              shifting = 0;
+              cb1_level = 1;
+            }
           }
         }
         12 => {

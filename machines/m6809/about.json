@@ -1,0 +1,58 @@
+{
+  "machine": "m6809",
+  "name": "Motorola 6809",
+  "summary": "The 8-bit processor of 1978 with two stack pointers, two index registers and a 16-bit accumulator made of two of 8 bits. The Vectrex, the TRS-80 Color Computer, the Dragon 32 and many arcade machines have one.",
+  "partOf": [
+    "Vectrex",
+    "TRS-80 Color Computer",
+    "Dragon 32"
+  ],
+  "parts": {
+    "m6809": {
+      "name": "6809 processor",
+      "about": "Runs the program one bus cycle at a time, with the cycles in which it leaves the bus alone, and takes its interrupts at the end of an instruction."
+    },
+    "m6809_bench": {
+      "name": "6809 test bench",
+      "about": "The processor with 64 KiB of RAM and its interrupt lines, for running its tests.",
+      "members": {
+        "cpu": "Processor",
+        "ram": "RAM"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's 6809 (m6809.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/m6809/m6809.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 6809 (m6809inl.h)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/m6809/m6809inl.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 6809 (m6809.lst)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/m6809/m6809.lst",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 6809 (base6x09.lst)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/m6809/base6x09.lst",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

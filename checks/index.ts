@@ -107,7 +107,9 @@ import { atari8bitTestCard } from './atari8bit-test-card.ts';
 import { c64TestCard } from './c64-test-card.ts';
 import { c64Lorenz, mos6510Lorenz, mos6526Lorenz } from './c64-lorenz.ts';
 import { c1541Load } from './c1541-load.ts';
+import { mos6522ViaSr } from './mos6522-via-sr.ts';
 import { mos6522Viavarious } from './mos6522-viavarious.ts';
+import { m6809Mame } from './m6809-mame.ts';
 import { cga86box } from './cga-86box.ts';
 import { ega86box } from './ega-86box.ts';
 import { vga86box } from './vga-86box.ts';
@@ -133,7 +135,7 @@ export const CHECKS: Check[] = [
   genesisAres,
   genesisHomebrew,
   mos6502Acid800, anticAcid800, gtiaAcid800, pokeyAcid800, mos6520Acid800, atari8bitAcid800, atari8bitTestCard, atari5200Acid5200,
-  c64TestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz, c1541Load, mos6522Viavarious,
+  c64TestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz, c1541Load, mos6522Viavarious, mos6522ViaSr,
   cga86box,
   ega86box,
   vga86box,
@@ -189,6 +191,7 @@ export const CHECKS: Check[] = [
   huc6280PsgMame,
   pcEngineAres,
   v30mzAres, wonderswanAres,
+  m6809Mame,
   gbaAresWasm, gbaHomebrew,
   gbaJsmolka,
   r3000SingleStep,
