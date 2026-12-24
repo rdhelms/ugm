@@ -154,9 +154,11 @@ component r3000(CLOCKS: u8 = 1, DIRECT: u1 = 1, RAM_WORDS: u32 = 524288, ROM_WOR
   // ------------------------------------------------------------------------------------------------------------------
   // Time
 
+  // Whether time a comes before time b, also when the count has begun again from 0 between them.
+  fn precedes(a: u32, b: u32) -> u1 { return (a - b)[31]; }
   // Empties the queue by the clocks since queue_at.
   proc drain() {
-    if queue != 0 && slt(queue_at, now) {
+    if queue != 0 && precedes(queue_at, now) {
       var e = now - queue_at;
       for i: u3 in 0 .. 4 {
         let first = zext(queue[7:0], 32);
@@ -169,7 +171,7 @@ component r3000(CLOCKS: u8 = 1, DIRECT: u1 = 1, RAM_WORDS: u32 = 524288, ROM_WOR
         }
       }
     }
-    if slt(queue_at, now) { queue_at = now; }
+    if precedes(queue_at, now) { queue_at = now; }
   }
   // Waits until the bus is free for a read.
   proc free_bus(address: u32) {
@@ -183,7 +185,7 @@ component r3000(CLOCKS: u8 = 1, DIRECT: u1 = 1, RAM_WORDS: u32 = 524288, ROM_WOR
         queue = queue >> 8;
       }
     }
-    if slt(now, bus_at) { now = bus_at - now > 2 ? now + 2 : bus_at; }
+    if precedes(now, bus_at) { now = bus_at - now > 2 ? now + 2 : bus_at; }
   }
   // A load that has the bus for t clocks, and brings register x.
   proc loads(address: u32, t: u8, x: u5) {
@@ -455,7 +457,7 @@ component r3000(CLOCKS: u8 = 1, DIRECT: u1 = 1, RAM_WORDS: u32 = 524288, ROM_WOR
     }
   }
   proc gte_wait(more: u32) {
-    if slt(now, gte_at) { now = gte_at + 1 + more; }
+    if precedes(now, gte_at) { now = gte_at + 1 + more; }
   }
 
   fn interrupts(line: u1) -> u8 { return cat(cause[15:11], line, cause[9:8]) & status[15:8]; }
@@ -552,12 +554,12 @@ component r3000(CLOCKS: u8 = 1, DIRECT: u1 = 1, RAM_WORDS: u32 = 524288, ROM_WOR
       0x0C => { trap(SYSCALL); }
       0x0D => { trap(BREAK); }
       0x10 => {
-        if slt(now, unit_at) { now = unit_at; }
+        if precedes(now, unit_at) { now = unit_at; }
         r[rd] = hi;
       }
       0x11 => { hi = a; unit_at = now; }
       0x12 => {
-        if slt(now, unit_at) { now = unit_at; }
+        if precedes(now, unit_at) { now = unit_at; }
         r[rd] = lo;
       }
       0x13 => { lo = a; unit_at = now; }
@@ -610,7 +612,7 @@ component r3000(CLOCKS: u8 = 1, DIRECT: u1 = 1, RAM_WORDS: u32 = 524288, ROM_WOR
 
   // Waits for the register that a load is bringing, if the instruction reads it.
   proc await_load() {
-    if !slt(now, use_at) { use = 0; }
+    if !precedes(now, use_at) { use = 0; }
     else {
       let op = ir[31:26];
       let reads_rt = op == 4 || op == 5 || op[5:3] == 5 || (op == 0 && (ir[5:3] != 1 && ir[5:3] != 2))
@@ -787,16 +789,16 @@ component r3000(CLOCKS: u8 = 1, DIRECT: u1 = 1, RAM_WORDS: u32 = 524288, ROM_WOR
     if req { answer(); }
     run = 1;
     if hold {
-      if slt(now, until) { now = until; }
+      if precedes(now, until) { now = until; }
     } else {
       for i: u8 in 0 .. STEPS {
-        if run && slt(now, until) { step(irq && !written); }
+        if run && precedes(now, until) { step(irq && !written); }
       }
     }
     // The times gone by are kept near `now`, so that they stay behind it as it wraps around.
-    if slt(unit_at, now) { unit_at = now; }
-    if slt(gte_at, now) { gte_at = now; }
-    if slt(bus_at, now) { bus_at = now; }
+    if precedes(unit_at, now) { unit_at = now; }
+    if precedes(gte_at, now) { gte_at = now; }
+    if precedes(bus_at, now) { bus_at = now; }
     drain();
   }
 }

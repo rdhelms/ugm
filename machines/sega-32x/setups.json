@@ -1,0 +1,210 @@
+{
+  "machine": "sega-32x",
+  "made": {
+    "vectors": {
+      "name": "UGM's start-up ROM for the 68000",
+      "about": "UGM's own table of where the 68000 starts and goes for an interrupt while the 32X is on, written from what a cartridge needs of Sega's and holding nothing of it, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/sega-32x-start-rom.ts",
+      "export": "vectors"
+    },
+    "master_rom": {
+      "name": "UGM's start-up ROM for the first SH-2",
+      "about": "UGM's own program that copies the cartridge's program into the memory and starts it, written from what a cartridge needs of Sega's and holding nothing of it, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/sega-32x-start-rom.ts",
+      "export": "masterRom"
+    },
+    "slave_rom": {
+      "name": "UGM's start-up ROM for the second SH-2",
+      "about": "UGM's own program that waits for the first SH-2 and starts the second's part of the cartridge's program, written from what a cartridge needs of Sega's and holding nothing of it, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/sega-32x-start-rom.ts",
+      "export": "slaveRom"
+    },
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, whose two SH-2s draw a floor of tiles that turns and grows under the Genesis's ball and text, with two tones, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/sega-32x-test-card.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Genesis with the 32X and a 32X cartridge whose ROM file you give. The unit starts with three small start-up ROMs of UGM's own in place of Sega's. A game sold only in Europe or only in Japan gets the consoles sold there, any other the one sold in North America. What a game saves in the cartridge's memory is kept.",
+      "roots": [
+        "sega_32x"
+      ],
+      "root_by": [
+        {
+          "root": "sega_32x(PAL = 1)",
+          "at": {
+            "offset": 496,
+            "hex": [
+              "452020",
+              "450000",
+              "382020",
+              "380000"
+            ]
+          }
+        },
+        {
+          "root": "sega_32x(JAPAN = 1)",
+          "at": {
+            "offset": 496,
+            "hex": [
+              "4a2020",
+              "4a0000",
+              "312020",
+              "310000"
+            ]
+          }
+        }
+      ],
+      "parameters": {
+        "SIX": {
+          "label": "Pads",
+          "choices": [
+            [
+              "Six buttons",
+              1
+            ],
+            [
+              "Three buttons, as the first pads had; a few early games need them",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "vectors": {
+          "made": "vectors"
+        },
+        "master_rom": {
+          "made": "master_rom"
+        },
+        "slave_rom": {
+          "made": "slave_rom"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.32x or .bin)",
+          "known_by": [
+            {
+              "at": {
+                "offset": 256,
+                "hex": [
+                  "5345474120333258"
+                ]
+              }
+            },
+            {
+              "at": [
+                {
+                  "offset": 256,
+                  "hex": [
+                    "53454741"
+                  ]
+                },
+                {
+                  "offset": 960,
+                  "hex": [
+                    "4d415253"
+                  ]
+                }
+              ]
+            },
+            {
+              "named": [
+                "*.32x"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A cartridge, with your 32X's start-up ROMs",
+      "about": "The Genesis with the 32X, a 32X cartridge whose ROM file you give, and the three start-up ROMs of your own 32X.",
+      "roots": [
+        "sega_32x"
+      ],
+      "root_by": [
+        {
+          "root": "sega_32x(PAL = 1)",
+          "at": {
+            "offset": 496,
+            "hex": [
+              "452020",
+              "450000",
+              "382020",
+              "380000"
+            ]
+          }
+        },
+        {
+          "root": "sega_32x(JAPAN = 1)",
+          "at": {
+            "offset": 496,
+            "hex": [
+              "4a2020",
+              "4a0000",
+              "312020",
+              "310000"
+            ]
+          }
+        }
+      ],
+      "parameters": {
+        "SIX": {
+          "label": "Pads",
+          "choices": [
+            [
+              "Six buttons",
+              1
+            ],
+            [
+              "Three buttons, as the first pads had; a few early games need them",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "vectors": {
+          "given": "your 32X's start-up ROM for the 68000 (256 bytes)",
+          "same_for_every_game": true
+        },
+        "master_rom": {
+          "given": "your 32X's start-up ROM for the first SH-2 (2 KiB)",
+          "same_for_every_game": true
+        },
+        "slave_rom": {
+          "given": "your 32X's start-up ROM for the second SH-2 (1 KiB)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.32x or .bin)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, for which you need no file: the two SH-2s draw a floor of tiles that turns and grows, and play two tones. The pad's directions move the ball, A and B turn the floor, and C holds its size.",
+      "roots": [
+        "sega_32x"
+      ],
+      "storages": {
+        "vectors": {
+          "made": "vectors"
+        },
+        "master_rom": {
+          "made": "master_rom"
+        },
+        "slave_rom": {
+          "made": "slave_rom"
+        },
+        "cartridge": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

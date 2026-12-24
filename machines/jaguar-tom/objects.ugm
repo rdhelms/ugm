@@ -1,0 +1,263 @@
+// The object processor of the Atari Jaguar's Tom. For each line of the picture it goes through a list of objects in
+// memory, each of 1 to 3 phrases (8 bytes), and draws their pixels into one of the two line buffers while the other is
+// shown: a bitmap; a scaled bitmap; an object that asks the graphics processor for an interrupt and waits until it
+// writes OBF; a branch; and the stop. After a bitmap's line it writes the object back, one line further on.
+//
+// Time. One tick is 2 clocks. Pixels go into the line buffer 2 in a clock, or 1 in a clock when they are scaled, added to
+// what is there, or of 24 bits; a phrase that they come from is read meanwhile. A phrase takes 2 clocks in the row of the
+// RAM that was used last, or 5, and `rom_time` in the cartridge. `bus_at` is when the bus is free, as in risc.ugm.
+//
+// Sources: Atari's Software Reference Manual for Tom and Jerry (version 10, 1995), as github.com/asterick/jag-docs has
+// it, and MAME's Jaguar (jagobj.ipp, BSD-3-Clause, by Aaron Giles) for what it leaves open: that the first pixel to be
+// shown moves the place of the object's pixels, and the order of the halves of OB. Where MAME differs, the manual is
+// followed: the list goes on after the graphics processor's object, pixels of 4 bits have the highest 4 bits of the
+// index, the pitch counts for every depth, and scaled pixels can be added too.
+// Evidence: the claims in claims.json; the clocks have none but the manual.
+//
+// Not settled by these sources: the unit of XPOS for pixels of 24 bits, here such a pixel.
+// Not described: objects in the chips' own memories; the last column of pixels that the manual says goes wrong after an
+// object that is added.
+
+component jaguar_objects {
+  in start: u1;       // the line buffers change places and the list begins
+  in half: u1;        // the second half of a line of the screen
+  in line: u11;       // the half lines since the frame began
+  in interlaced: u1;
+  in list: u24;       // OLP
+  in clear: u1;       // the new buffer is filled with `back`
+  in back: u16;
+  in flag: u1;        // OBF
+  in resume: u1;      // OBF is written
+  in rom_time: u8;
+
+  out hold: u1;       // the bus is the object processor's
+  out side: u1;       // the buffer that is drawn; the other is shown
+  out to_gpu: u1;     // the interrupts, in the tick before
+  out to_cpu: u1;
+  out object: u64;    // OB: the last object of the graphics processor's, or stop
+
+  mem ram: u32[524288];
+  mem rom: u32[1572864];
+  mem clut: u16[256];
+  mem lines: u32[720]; // the two line buffers, each of 360 pairs of pixels
+  reg bus_at: u32;
+  reg ram_row: u13;
+
+  const IDLE: u3 = 0;
+  const HEAD: u3 = 1;  // an object is read
+  const DRAW: u3 = 2;
+  const STEP: u3 = 3;  // a scaled object goes on by a line of the screen
+  const BACK: u3 = 4;  // it is written back
+  const WAIT: u3 = 5;  // for the graphics processor
+
+  reg state: u3;
+  reg drawn: u1;       // the buffer
+  reg second: u1;
+  reg now_line: u11;
+  reg at: u24;
+  reg first: u64;      // the object's phrases
+  reg scale: u24;
+  reg ob: u64;
+  reg gpu_asked: u1;
+  reg cpu_asked: u1;
+
+  reg depth: u3;
+  reg index: u7;
+  reg reflect: u1;
+  reg added: u1;
+  reg open: u1;        // pixels of colour 0 are not drawn
+  reg release: u1;
+  reg scaled: u1;
+  reg x: u12;
+  reg pixel: u17;      // of the object's line
+  reg pixels: u17;     // that the line has
+  reg from: u24;       // the next phrase of pixels
+  reg apart: u3;
+  reg loaded: u1;
+  reg phrase: u64;
+  reg left: u9;        // the part of a screen's pixel that the source's pixel still covers, in 32nds
+  reg rest: u9;        // REMAINDER, less the line that is drawn
+  reg skipped: u10;    // the source's lines that the object goes on by
+  reg until: u32;
+
+  comb {
+    hold = state != IDLE && state != WAIT && !(state == DRAW && release);
+    side = drawn;
+    to_gpu = gpu_asked;
+    to_cpu = cpu_asked;
+    object = ob;
+  }
+
+  fn swap(v: u32) -> u32 { return cat(v[7:0], v[15:8], v[23:16], v[31:24]); }
+  // Whether time a comes before time b, also when the count has begun again from 0 between them.
+  fn precedes(a: u32, b: u32) -> u1 { return (a - b)[31]; }
+  fn in_ram(a: u24) -> u1 { return a[23:22] == 0; }
+  fn phrase_at(a: u24) -> u64 {
+    if in_ram(a) { return cat(ram[cat(a[20:3], 1'd0)], ram[cat(a[20:3], 1'd1)]); }
+    return a[23] && a[22:21] != 3 ? cat(swap(rom[cat(a[22:3], 1'd0)]), swap(rom[cat(a[22:3], 1'd1)])) : 64'd0;
+  }
+  proc reach(a: u24) {
+    let begin = precedes(bus_at, until - 2) ? until - 2 : bus_at;
+    bus_at = begin + (in_ram(a) ? (a[23:11] == ram_row ? 32'd2 : 32'd5) : zext(rom_time, 32));
+    if in_ram(a) { ram_row = a[23:11]; }
+  }
+
+  fn linked(p: u64) -> u24 { return cat(at[23:22], p[42:24], 3'd0); }
+
+  proc head() {
+    let p = phrase_at(at);
+    reach(at);
+    first = p;
+    let y = p[13:3];
+    match p[2:0] {
+      0 | 1 => {
+        let third = p[0] ? phrase_at(at + 16) : 64'd0;
+        if now_line >= y && (p[23:14] != 0 || third[23:16] != 0) {
+          let q = phrase_at(at + 8);
+          reach(at + 8);
+          if p[0] { reach(at + 16); }
+          scaled = p[0];
+          scale = third[23:0];
+          rest = zext(third[23:16], 9) - 32;
+          left = zext(third[7:0], 9);
+          skipped = 0;
+          depth = q[14:12];
+          apart = q[17:15];
+          index = q[44:38];
+          reflect = q[45];
+          added = q[46];
+          open = q[47];
+          release = q[48];
+          let k = 3'd6 - q[14:12];
+          pixels = zext(q[37:28], 17) << k;
+          let skip = zext(q[54:49], 12) >> q[14:12];
+          pixel = zext(skip, 17);
+          x = q[45] ? q[11:0] - skip : q[11:0] + skip;
+          from = cat(p[63:43], 3'd0);
+          loaded = 0;
+          state = q[37:28] == 0 || (p[0] && third[7:0] == 0) || q[14:12] > 5 ? (p[0] ? STEP : BACK) : DRAW;
+        } else { at = linked(p); }
+      }
+      2 => {
+        ob = p;
+        gpu_asked = 1;
+        state = WAIT;
+      }
+      3 => {
+        let goes = p[16:14] == 0 ? y == now_line || y == 0x7FF : p[16:14] == 1 ? y > now_line : p[16:14] == 2 ? y < now_line
+          : p[16:14] == 3 ? flag : p[16:14] == 4 && second;
+        at = goes ? linked(p) : at + 8;
+      }
+      _ => {
+        ob = p;
+        cpu_asked = p[2:0] == 4 && p[3];
+        state = IDLE;
+      }
+    }
+  }
+
+  // Two sums of a colour's 4 bits and signed 4 bits, and one of an intensity and signed 8 bits, each held in its range.
+  fn sum4(a: u4, b: u4) -> u4 {
+    let s: u5 = zext(a, 5) + zext(b, 5);
+    return s[4] == b[3] ? s[3:0] : b[3] ? 4'd0 : 4'd15;
+  }
+  fn mixed(d: u16, s: u16) -> u16 {
+    let y: u9 = zext(d[7:0], 9) + zext(s[7:0], 9);
+    return cat(sum4(d[15:12], s[15:12]), sum4(d[11:8], s[11:8]), y[8] == s[7] ? y[7:0] : s[7] ? 8'd0 : 8'hFF);
+  }
+
+  proc draw_one() {
+    if !loaded {
+      if precedes(bus_at, until) {
+        phrase = phrase_at(from);
+        reach(from);
+        from = from + zext(cat(apart, 3'd0), 24);
+        loaded = 1;
+      }
+    }
+    if loaded {
+      let within: u6 = ~(pixel[5:0] << depth) & ~((6'd1 << depth) - 6'd1);
+      let v = (phrase >> within)[31:0];
+      if !scaled || (left != 0 && !left[8]) {
+        let i: u8 = depth == 0 ? cat(index, v[0]) : depth == 1 ? cat(index[6:1], v[1:0]) : depth == 2 ? cat(index[6:3], v[3:0]) : v[7:0];
+        let c = depth >= 4 ? v[15:0] : clut[i];
+        let none = open && (depth == 0 ? !v[0] : depth == 1 ? v[1:0] == 0 : depth == 2 ? v[3:0] == 0 : depth == 3 ? v[7:0] == 0 : depth == 4 && v[15:0] == 0);
+        let whole = depth == 5;
+        if x < (whole ? 12'd360 : 12'd720) && !none {
+          let place = (whole ? x[9:0] : zext(x[9:1], 10)) + (drawn ? 10'd360 : 10'd0);
+          let old = lines[place];
+          let new = added ? mixed(x[0] ? old[15:0] : old[31:16], c) : c;
+          lines[place] = whole ? v : x[0] ? cat(old[31:16], new) : cat(new, old[15:0]);
+        }
+        x = reflect ? x - 1 : x + 1;
+        left = left - 32;
+      }
+      if !scaled || left == 0 || left[8] {
+        left = left + zext(scale[7:0], 9);
+        pixel = pixel + 1;
+        if (pixel[5:0] << depth) == 0 { loaded = 0; }
+      }
+      // The line ends with its pixels, or where the rest lies outside the buffer.
+      if pixel >= pixels || (reflect ? x[11] : !x[11] && x >= 720) { state = scaled ? STEP : BACK; }
+    }
+  }
+
+  tick {
+    until = until + 2;
+    gpu_asked = 0;
+    cpu_asked = 0;
+    if state == WAIT && resume {
+      at = at + 8;
+      state = HEAD;
+    }
+    if start {
+      drawn = !drawn;
+      second = half;
+      now_line = line;
+      at = cat(list[23:3], 3'd0);
+      state = HEAD;
+      if clear { for i: u9 in 0 .. 360 { lines[zext(i, 10) + (drawn ? 10'd360 : 10'd0)] = cat(back, back); } }
+    } else {
+      if state == HEAD { if precedes(bus_at, until) { head(); } }
+      else if state == DRAW {
+        let slow = scaled || added || depth == 5;
+        for i: u3 in 0 .. 4 { if state == DRAW && (i < 2 || !slow) { draw_one(); } }
+      } else if state == STEP {
+        // By as many of the source's lines as the screen's line takes, one in a clock.
+        for i: u2 in 0 .. 2 {
+          if (rest == 0 || rest[8]) && scale[15:8] != 0 {
+            rest = rest + zext(scale[15:8], 9);
+            skipped = skipped + 1;
+          }
+        }
+        if (rest != 0 && !rest[8]) || scale[15:8] == 0 { state = BACK; }
+        if skipped > first[23:14] {
+          skipped = first[23:14];
+          rest = 0;
+          state = BACK;
+        }
+      } else if state == BACK {
+        if precedes(bus_at, until) {
+          let q = phrase_at(at + 8);
+          let on = scaled ? skipped : 10'd1;
+          let height = first[23:14];
+          let less = interlaced && !scaled ? 10'd2 : on;
+          let data = first[63:43] + (zext(on, 21) * zext(q[27:18], 21));
+          let new = cat(data, first[42:24], height < less ? 10'd0 : height - less, first[13:0]);
+          if in_ram(at) {
+            ram[cat(at[20:3], 1'd0)] = new[63:32];
+            ram[cat(at[20:3], 1'd1)] = new[31:0];
+            if scaled {
+              let third = cat(at[20:3] + 18'd2, 1'd1);
+              ram[third] = cat(ram[third][31:24], rest[7:0], ram[third][15:0]);
+            }
+          }
+          reach(at);
+          if scaled { reach(at + 16); }
+          at = linked(first);
+          state = HEAD;
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "sh2",
+  "original": false,
+  "claims": [
+    {
+      "id": "instructions-and-programs-match-ares",
+      "subject": "sh2",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the SH-2 gives what ares's gives at revision 99a40a4, its address errors switched on, compared by SHA-256, for each of the 143 instructions and each of the 48 programs of checks/sh2-ares.ts. An instruction runs in 64 cases, alone or in a branch's delay slot, with registers and memory from a pseudo-random sequence: compared are every register afterwards and every write, in their order. A program runs in the RAM with the cache on: loads and stores of every form over lines that push each other out of the cache, arithmetic, loops, calls, the divider, the DMA controller and the cache's purges; compared are every register, the RAM, and the cache's tags, order and data afterwards. Not judged: clocks, since ares counts one for every instruction; the timers, the serial port, and what checks/sh2-ares.ts names as other in ares than here.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's SH-2 (ares/component/processor/sh2), driven by test/sh2-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/sh2",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's SH-2 (ares/component/processor/sh2) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/sh2"
+        }
+      },
+      "check": "sh2-ares",
+      "expect": {
+        "unit": "instruction or program",
+        "total": 191,
+        "passing": 191
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "sh2_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sh2_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sh2_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sh2_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sh2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

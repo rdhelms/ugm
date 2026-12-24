@@ -1,0 +1,59 @@
+{
+  "machine": "sega-32x",
+  "name": "Sega 32X",
+  "summary": "The unit of 1994 that stands in the cartridge slot of a Sega Genesis: two 32-bit processors, a picture of 32,768 colours laid over the Genesis's own, and two more channels of sound. The person supplies the cartridges.",
+  "games": [
+    "Knuckles’ Chaotix",
+    "Virtua Racing Deluxe",
+    "Star Wars Arcade",
+    "Kolibri",
+    "Doom",
+    "Space Harrier"
+  ],
+  "parts": {
+    "sega_32x": {
+      "name": "Sega 32X",
+      "about": "The Genesis with the unit in its slot, the cartridge in the unit's, and two pads.",
+      "members": {
+        "board": "Genesis",
+        "unit": "Unit",
+        "rom": "Cartridge",
+        "screen": "The Genesis's picture"
+      }
+    },
+    "sega_32x_unit": {
+      "name": "Unit",
+      "about": "The two SH-2s with the memory that they share, the picture with its two frame buffers, the sound, and the registers through which the Genesis and the SH-2s talk.",
+      "members": {
+        "master": "First SH-2",
+        "slave": "Second SH-2",
+        "sdram": "The SH-2s' memory",
+        "dram": "Frame buffers",
+        "colours": "Colours",
+        "comm": "Words that both sides share",
+        "vectors": "Start-up ROM of the 68000",
+        "master_rom": "Start-up ROM of the first SH-2",
+        "slave_rom": "Start-up ROM of the second SH-2",
+        "picture": "Picture"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's Mega 32X",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md/m32x",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    },
+    {
+      "name": "MAME's mega32x.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/shared/mega32x.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}
