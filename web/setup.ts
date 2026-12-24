@@ -30,9 +30,10 @@
 //             not a FAT disk has one part, with neither. A pinned file: `path` (where the site serves it, from the
 //             medium's own directory), `from` (an upstream id), `steps` (each making one file of the one before
 //             it: {"zip": an entry's name}, {"iso": a path on an ISO 9660 image} or {"fat": a path on a FAT disk image,
-//             with "/" between names}, the file it holds; {"range": [offset, length]}, the `length` bytes of the file
-//             from byte `offset`; {"c_array": a name}, the bytes of the array of that name in a C source file
-//             (cArray); {"append": an upstream id}, the file followed by the whole of that upstream file; {"option_rom":
+//             with "/" between names}, the file it holds; {"gzip": true}, the file that gzip compressed into it;
+//             {"range": [offset, length]}, the `length` bytes of the file from byte `offset`; {"c_array": a name}, the
+//             bytes of the array of that name in a C source file (cArray); {"append": an upstream id}, the file
+//             followed by the whole of that upstream file; {"option_rom":
 //             N}, the file completed as a PC option ROM of N bytes (optionRom), a change to the work that the part's
 //             notice states; none for the upstream file itself), `bytes` and `sha256` (the file, exactly)
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
@@ -103,7 +104,7 @@ import { formatRoot, parseRoot } from '../src/elaborate.ts';
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
 export type Upstream = { url: string; bytes: number; sha256: string };
-export type Step = { zip: string } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string } | { option_rom: number };
+export type Step = { zip: string } | { gzip: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string } | { option_rom: number };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
@@ -258,13 +259,14 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
       const steps = (Array.isArray(y.steps ?? []) ? (y.steps ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
-        const z = obj(st, `${what}: step ${i}`, ['zip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom']);
-        if ([z.zip, z.iso, z.fat, z.range, z.c_array, z.append, z.option_rom].filter((x) => x !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of zip, iso, fat, range, c_array, append and option_rom`);
+        const z = obj(st, `${what}: step ${i}`, ['zip', 'gzip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom']);
+        if ([z.zip, z.gzip, z.iso, z.fat, z.range, z.c_array, z.append, z.option_rom].filter((x) => x !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of zip, gzip, iso, fat, range, c_array, append and option_rom`);
         if (z.range !== undefined) {
           const r = z.range;
           if (!Array.isArray(r) || r.length !== 2 || !Number.isSafeInteger(r[0]) || r[0] < 0 || !Number.isSafeInteger(r[1]) || r[1] <= 0) fail(`${what}: step ${i}: range is not [offset, length], whole numbers, the length positive`);
           return { range: [(r as number[])[0], (r as number[])[1]] };
         }
+        if (z.gzip !== undefined) return z.gzip === true ? { gzip: true } : fail(`${what}: step ${i}: gzip is not true`);
         if (z.fat !== undefined) {
           const f = text(z.fat, `${what}: step ${i}: fat`);
           if (!f.split('/').every(isDosName)) fail(`${what}: step ${i}: fat is not a path of DOS names`);

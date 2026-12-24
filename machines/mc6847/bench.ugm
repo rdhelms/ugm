@@ -7,7 +7,6 @@ component mc6847_bench(ARTIFACTS: u2 = 0) {
   inst vdg: mc6847(ARTIFACTS = ARTIFACTS);
   mem memory: u8[8192];
   host clock main(ticks = 14318181, seconds = 8);
-  host video screen(memory = vdg.picture, width = 320, height = 243, frame = vdg.frame, pixel_shape = [10, 11]);
 
   comb {
     let byte: u8 = memory[vdg.addr];

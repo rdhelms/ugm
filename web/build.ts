@@ -10,7 +10,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { inflateRawSync } from 'node:zlib';
+import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,9 +94,10 @@ export function machines(): Machine[] {
       const rootNames = roots(sources, own);
       const host = elaborate(sources, rootNames[0]).host;
       const kept = content?.root === rootNames[0] ? content.storages : {};
+      const setups = setupsOf(join(dir, d));
       return {
         name: d, sources, roots: rootNames, content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [],
-        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept), setups: setupsOf(join(dir, d)), drives: drivesOf(own),
+        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept, setups !== null), setups, drives: drivesOf(own),
       };
     });
 }
@@ -336,6 +337,7 @@ function zipEntry(data: Uint8Array, name: string): Uint8Array {
 // The file that a step of a pinned file makes of the file before it (setup.ts, Step); upstream(id): an upstream file.
 async function takeStep(bytes: Uint8Array, st: Step, upstream: (id: string) => Promise<Uint8Array>): Promise<Uint8Array> {
   if ('zip' in st) return zipEntry(bytes, st.zip);
+  if ('gzip' in st) return new Uint8Array(gunzipSync(bytes));
   if ('iso' in st) return isoFile(bytes, st.iso);
   if ('fat' in st) {
     const f = readFile(bytes, st.fat);

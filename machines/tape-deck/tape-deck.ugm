@@ -468,3 +468,227 @@ component tape_deck(CLOCK: u32 = 3500000, PRESSED: u1 = 0, MODE_48: u1 = 0) {   
     next = blocks == 1 ? 20'd10 : 20'd0;
   }
 }
+
+// A cassette player that plays a UEF image, the form in which the programs of Acorn's computers are kept.
+//
+// Sources: the "UEF Format Specification", version 0.10 (Thomas Harte, 2006), which says how each kind of chunk sounds. Evidence:
+// claims.json.
+//
+// - The image begins with the text "UEF File!", a byte 0 and its version, 2 bytes; then come chunks: their kind, 16 bits, their
+//   length, 32 bits, low byte first, and that many bytes. An image that is compressed (gzip) is to be decompressed first.
+// - A wave is a half of low level and one of high. A bit 0 is one wave of 1200 Hz, a bit 1 two of 2400 Hz. A byte of chunk 0x0100 is
+//   a bit 0, the byte's bits from bit 0 on, and a bit 1. Chunk 0x0104 says itself how many bits (7 or 8), which parity and
+//   how many bits 1 at the end. 0x0102 gives bare bits; 0x0110 so many waves of 2400 Hz; 0x0111 waves, a byte 0xAA and waves; 0x0112
+//   and 0x0116 a time without waves, in 1/2400 s and in seconds. The other kinds are passed over without a sound, among
+//   them those that change the waves' frequency (0x0113), the bits' rate (0x0117) and the phase (0x0115), and single
+//   waves (0x0114).
+// - `play`, `motor` and PRESSED do as they do to a tape_deck. A step is 1/4800 s, half a wave of 2400 Hz.
+// - `byte` is the image's byte that a computer reads next without the sound, `more` whether there is one: `next` = 1 goes to
+//   the byte after it, `first` = 1 to the image's first. With `here` = 1 the tape goes to the chunk at that byte, so that what
+//   follows the chunks read so can be heard.
+component uef_deck(CLOCK: u32 = 2000000, PRESSED: u1 = 0) {
+  in play: u1;
+  in motor: u1;
+  in first: u1;
+  in next: u1;
+  in here: u1;
+  out signal: u1;
+  out running: u1;
+  out byte: u8;
+  out more: u1;
+
+  const TONE: u2 = 0;      // `left` steps of the wave of 2400 Hz
+  const QUIET: u2 = 1;     // `left` steps without a wave
+  const BITS: u2 = 2;      // `left` steps, 4 for each bit of `bits`
+
+  mem tape: u8[524288];
+  reg size: u20;           // the image's bytes, which the host sets (0: no cassette)
+
+  reg empty: u1 = 1;
+  reg playing: u1;
+  reg ended: u1;
+  reg play_seen: u1;
+  reg motor_seen: u1;
+  reg level: u1;
+  reg parts: u32;          // the time since the last step, in parts of CLOCK
+  reg phase: u2;
+  reg left: u32;
+  reg quarter: u2;         // the steps of the bit that have been
+  reg bits: u12;
+  reg kind: u16;           // the chunk that sounds, its next byte, and how many it has left
+  reg pos: u20;
+  reg bytes: u32;
+  reg chunk: u20 = 12;     // the chunk after it
+  reg format: u24;         // of chunk 0x0104: how many bits, the parity's letter, how many bits 1 at the end
+  reg last_bits: u4;       // of chunk 0x0102: the bits of its last byte that are none
+  reg read: u20;
+
+  comb {
+    signal = level;
+    running = playing == 1 && motor == 1 && size != 0;
+    byte = at(read);
+    more = read < size;
+  }
+
+  fn at(n: u20) -> u8 {
+    return n < size ? tape[n[18:0]] : 8'd0;
+  }
+  fn two(n: u20) -> u16 {
+    return cat(at(n + 1), at(n));
+  }
+  fn four(n: u20) -> u32 {
+    return cat(two(n + 2), two(n));
+  }
+
+  // The steps in the seconds that a floating-point number of 32 bits gives, at most 2 ** 27 of them.
+  fn steps(f: u32) -> u32 {
+    let e: u8 = f[30:23];
+    let m: u40 = zext(cat(1'b1, f[22:0]), 40) * 4800;   // times 2 ** 23
+    return f[31] == 1 || e < 114 ? 32'd0 : e > 140 ? 32'h07FFFFFF : e >= 127 ? ((m >> 23) << (e - 127))[31:0] : (m >> (23 + (127 - e)))[31:0];
+  }
+
+  proc sound(what: u2, n: u32) {
+    phase = what;
+    left = n;
+    quarter = 0;
+  }
+
+  // `n` bits, from bit 0 on.
+  proc send(what: u12, n: u4) {
+    bits = what;
+    sound(BITS, cat(26'd0, n, 2'd0));
+  }
+
+  // What sounds next.
+  proc go_on() {
+    if bytes != 0 && (kind == 0x0100 || kind == 0x0102 || kind == 0x0104) {
+      let b: u8 = at(pos);
+      pos = pos + 1;
+      bytes = bytes - 1;
+      if kind == 0x0100 {
+        send(cat(3'd1, b, 1'b0), 10);
+      } else if kind == 0x0102 {
+        send(zext(b, 12), bytes == 0 ? 4'd8 - last_bits : 4'd8);
+      } else {
+        let seven: u1 = format[3:0] == 7;
+        let data: u8 = seven == 1 ? b & 0x7F : b;
+        let odd: u1 = data[0] ^ data[1] ^ data[2] ^ data[3] ^ data[4] ^ data[5] ^ data[6] ^ data[7];
+        let checked: u1 = format[15:8] != 0x4E;
+        let parity: u1 = format[15:8] == 0x4F ? !odd : odd;
+        let n: u4 = seven == 1 ? 4'd8 : 4'd9;           // the bits before the parity
+        let more_bits: u4 = zext(checked, 4) + (format[23:16] == 2 ? 4'd2 : 4'd1);
+        let after: u12 = checked == 1 ? cat(11'h7FF, parity) : 12'hFFF;
+        send(zext(cat(data, 1'b0), 12) | (after << n), n + more_bits);
+      }
+      return;
+    }
+    if kind == 0x0111 && bytes != 0 {
+      if bytes == 2 {
+        bytes = 1;
+        send(12'h354, 10);
+      } else {
+        bytes = 0;
+        sound(TONE, zext(two(pos + 2), 32) << 1);
+      }
+      return;
+    }
+    let p: u20 = chunk;
+    if zext(p, 21) + 6 > zext(size, 21) {
+      // The last step sounds to its end.
+      if ended == 0 {
+        ended = 1;
+        sound(QUIET, 1);
+      } else {
+        playing = 0;
+      }
+      return;
+    }
+    let n: u32 = four(p + 2);
+    let room: u20 = size - p - 6;
+    kind = two(p);
+    pos = p + 6;
+    bytes = 0;
+    chunk = n > zext(room, 32) ? size : p + 6 + n[19:0];
+    match two(p) {
+      0x0100 => { bytes = n; }
+      0x0102 => {
+        last_bits = zext(at(p + 6)[2:0], 4);
+        pos = p + 7;
+        bytes = n == 0 ? 32'd0 : n - 1;
+      }
+      0x0104 => {
+        format = cat(at(p + 8), at(p + 7), at(p + 6));
+        pos = p + 9;
+        bytes = n < 3 ? 32'd0 : n - 3;
+      }
+      0x0110 => { sound(TONE, zext(two(p + 6), 32) << 1); }
+      0x0111 => {
+        bytes = 2;
+        sound(TONE, zext(two(p + 6), 32) << 1);
+      }
+      0x0112 => { sound(QUIET, zext(two(p + 6), 32) << 1); }
+      0x0116 => { sound(QUIET, steps(four(p + 6))); }
+      _ => { }
+    }
+  }
+
+  proc rewind() {
+    ended = 0;
+    level = 0;
+    parts = 0;
+    left = 0;
+    bytes = 0;
+    chunk = 12;
+  }
+
+  tick {
+    if first == 1 {
+      read = 0;
+    } else if next == 1 && read < size {
+      read = read + 1;
+    }
+    let pressed: u1 = play == 1 && play_seen == 0;
+    let starts: u1 = motor == 1 && motor_seen == 0;
+    play_seen = play;
+    motor_seen = motor;
+    if size == 0 || empty == 1 {
+      empty = size == 0;
+      playing = size != 0 && (PRESSED == 1 || pressed == 1);
+      read = 0;
+      rewind();
+      return;
+    }
+    if pressed == 1 {
+      if ended == 1 {
+        rewind();
+      }
+      playing = !playing;
+    } else if PRESSED == 1 && starts == 1 && ended == 0 {
+      playing = 1;
+    }
+    if here == 1 {
+      chunk = read;
+      left = 0;
+      bytes = 0;
+    }
+    if playing == 0 || motor == 0 {
+      return;
+    }
+    if left == 0 {
+      go_on();
+    }
+    if parts + 4800 < CLOCK {
+      parts = parts + 4800;
+      return;
+    }
+    parts = parts + 4800 - CLOCK;
+    if left != 0 {
+      level = phase == QUIET ? 1'b0 : phase == TONE || bits[0] == 1 ? quarter[0] : quarter[1];
+      quarter = quarter + 1;
+      if phase == BITS && quarter == 0 {
+        bits = bits >> 1;
+      }
+      left = left - 1;
+    }
+  }
+}

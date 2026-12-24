@@ -3,6 +3,8 @@
 import { amiga500VAmiga, amiga500VAmigaDiffers } from './amiga500-vamiga.ts';
 import type { Check } from '../src/evidence.ts';
 import { cocoWiring } from './coco-wiring.ts';
+import { electronWiring } from './electron-wiring.ts';
+import { tapeDeckUef } from './tape-deck-uef.ts';
 import { zx81Wiring } from './zx81-wiring.ts';
 import { mc6847Chips } from './mc6847-chips.ts';
 import { vic20Wiring } from './vic20-wiring.ts';
@@ -231,7 +233,7 @@ export const CHECKS: Check[] = [
   playstationPs1Tests, playstationDriveAres, playstationSocketsAres,
   amiga500VAmiga, amiga500VAmigaDiffers,
   i8253Arduino,
-  vic20Wiring, vic6560Chips, cocoWiring, mc6847Chips, zx81Wiring,
+  vic20Wiring, vic6560Chips, cocoWiring, mc6847Chips, zx81Wiring, electronWiring, tapeDeckUef,
   ibmpcGlabiosPost,
   dosPcRombiosPost,
   dosPcFreedos,

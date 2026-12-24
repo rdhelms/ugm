@@ -15,7 +15,7 @@ import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } fr
 import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Related } from './lensview.ts';
-import { download, unzipFile, zip } from './zip.ts';
+import { download, ungzipped, unzipFile, zip } from './zip.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
 import { claimsUrl, labelsFor, type About, type Shelf } from './listing.ts';
@@ -670,7 +670,7 @@ async function diskFiles(o: Opened, files: File[]): Promise<DiskFile[]> {
   const out: DiskFile[] = [];
   for (const read of await readFiles(files.map((f) => ({ name: f.name, blob: f })))) {
     const zipped = /\.zip$/i.test(read.name);
-    const entries = zipped ? ownEntries((await unpacked(read)).files) : [read];
+    const entries = await Promise.all((zipped ? ownEntries((await unpacked(read)).files) : [read]).map(alone));
     const known = entries.sort(byName).map((f) => ({ f, st: storages.filter((s) => checkedBy(s.knownBy, f) !== null).sort((a, b) => checkedBy(b.knownBy, f)! - checkedBy(a.knownBy, f)!)[0] }))
       .filter((x) => !zipped || x.st !== undefined || storages.length === 0);
     if (known.length === 0) throw new Error(`${read.name} holds no ${drives.length === 1 ? drives[0].name.replace(/_/g, ' ') : 'disk'} that this machine takes.`);
@@ -1930,7 +1930,7 @@ async function chosenOne(input: HTMLInputElement): Promise<OpenedFile | null> {
   try {
     const files = await readFiles(chosenFiles(input));
     if (files.length > 1) throw new Error('choose one file, or a disc\'s cue sheet with the files that it names');
-    return files[0] ?? null;
+    return files[0] ? await reads(files[0].name, (said) => ungzipped(files[0], said)) : null;
   } catch (e) {
     showError(notOpened(e as Error));
     return null;
@@ -1959,6 +1959,9 @@ window.addEventListener('popstate', () => {
   if (stepped) location.reload();
 });
 
+// A file as a game's one file: what gzip compressed is taken out. One in a folder stays as the folder's programs expect it.
+const alone = async (f: OpenedFile): Promise<OpenedFile> => (/[/\\]/.test(f.name) ? f : reads(f.name, (said) => ungzipped(f, said)));
+
 // Opens files that the person chose or dropped on the page. An archive (.zip) stands for the files it holds.
 async function openFiles(given: Named[]): Promise<void> {
   if (given.length === 0) return;
@@ -1973,12 +1976,15 @@ async function openFiles(given: Named[]): Promise<void> {
   }
   const files: OpenedFile[] = [];
   for (const f of list) {
-    if (!/\.zip$/i.test(f.name)) { files.push(f); continue; }
     try {
+      if (!/\.zip$/i.test(f.name)) {
+        files.push(await alone(f));
+        continue;
+      }
       const { files: entries, comment } = await unpacked(f);
       // A game made in UGM (exportGame), which becomes the person's own copy.
       if (entries.some((e) => e.name.endsWith('.ugm'))) return await keepAndOpen(importGame(f.name, await Promise.all(entries.map(async (e) => ({ name: e.name, bytes: await whole(e.bytes) }))), comment));
-      files.push(...ownEntries(entries));
+      files.push(...await Promise.all(ownEntries(entries).map(alone)));
     } catch (e) {
       return showError(`${f.name} is not a game this page can open: ${(e as Error).message}`);
     }

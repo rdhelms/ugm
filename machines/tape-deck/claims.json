@@ -26,6 +26,29 @@
       }
     },
     {
+      "id": "sounds-as-the-uef-specification-says",
+      "subject": "uef_deck",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the player for Acorn's computers gives the waves that the UEF specification gives the images of the first 14 cases of checks/tape-deck-uef.ts, each half wave beginning within 4 ticks of its time: bytes in each of the three forms, with and without a parity, tones, silences, and the chunks without a sound; the player's key and the computer's motor; and clocks of 2 and 3.5 MHz. In the 15th its port gives the image's bytes.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The waves that the UEF specification gives each kind of chunk, written out in the check",
+        "url": "checks/tape-deck-uef.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the UEF Format Specification, version 0.10 (Thomas Harte, 2006)",
+          "url": "https://electrem.emuunlim.com/UEFSpecs.html"
+        }
+      },
+      "check": "tape-deck-uef",
+      "expect": {
+        "unit": "case",
+        "total": 15,
+        "passing": 15
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "tape_deck",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), tape-deck runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that tape-deck uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs tape-deck).",
