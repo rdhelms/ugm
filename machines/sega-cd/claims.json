@@ -1,0 +1,52 @@
+{
+  "machine": "sega-cd",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ares",
+      "subject": "sega_cd",
+      "statement": "In each of the 14 runs of checks/sega-cd-ares.ts, on the WebAssembly tier (src/wasm.ts), the Sega CD gives what ares's Mega CD gives at revision 99a40a4, compared by SHA-256. A run has two programs of UGM's in the place of Sega's start-up ROM, one for each 68000, and a disc of UGM's with data and sound. Compared are the second 68000's RAM with what it logs, the memory that is handed over, the memory for saves, the LC8951's and the RF5C164's RAM, the subcode, the Genesis's RAM and video memory, and in three runs the first samples of the RF5C164's sound or of the disc's (3,000, 29,000 and 20,000). 13 runs try the unit's registers; the memory that is handed over, in one piece and in halves, with each way to write a dot over another; the second 68000's RAM from the Genesis, and what is guarded of it; pictures turned from stamps of both sizes on maps of both sizes, repeated or not; the interrupts of the Genesis and the timer; the RF5C164's eight voices; the drive's commands and answers with its seeks; the disc's data, kept and sent to each memory; the disc's sound as its volume changes, with the subcode; and the video chip's transfers from the memory that is handed over. One is of the program and the disc that Play serves, after 110 frames. Not compared: the cases in which unit.ugm and drive.ugm say that they differ from ares, and the picture.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Mega Drive with its Mega CD (ares/md), built headless with test/genesis-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Mega Drive with its Mega CD (ares/md) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md"
+        }
+      },
+      "check": "sega-cd-ares",
+      "expect": {
+        "unit": "run",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "sega_cd",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sega_cd runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sega_cd uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sega_cd).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sega-cd-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

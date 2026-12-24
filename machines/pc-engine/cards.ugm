@@ -1,0 +1,133 @@
+// The RAM of NEC's Arcade Card Pro, the last of the PC Engine's cards for the CD-ROM unit: the 192 KiB that the Super
+// System Card has, and 2 MiB more, which the program reaches a byte at a time through four windows. The card's ROM is a
+// system card, which the machine gives as it gives a HuCard's.
+//
+// Derived from ares's arcade-card-pro.cpp (ISC) and MAME's pce_acard.cpp (BSD-3-Clause); see about.json derivedFrom. They
+// differ in what a negative count of register E5 does, and this description does what MAME's does: it turns to the right.
+//
+// Banks 68-7F: the 192 KiB. Bank 40 + n: window n, at each of its addresses.
+//
+// Registers. FF:18C4-18C7 tell the 192 KiB: 00, AA, 55 and 03, or on the card sold in America 00, 55, AA and 03. FF:1A00-1A7F, window n's from n * 16 on, for n of 0 to 3:
+//  0, 1 the byte in the window. 2-4 its base, the low byte first; 5, 6 its offset; 7, 8 its step.
+//  9 bit 0: each access adds the step, to the base when bit 4 is 1 and otherwise to the offset; bit 1 the byte's address is
+//    the base and the offset together, and otherwise the base; bit 3 the offset is a negative number (less 65536); bits 6-5:
+//    a write to 5 (1), 6 (2) or A (3) adds the offset to the base.
+// FF:1AE0-1AE3 a number of 32 bits, the low byte first; a write to E4 shifts it by the number written, of 4 bits in two's
+// complement, to the left, and to the right when negative; one to E5 turns it so. FD-FF: 00, 10 and 51, which name the card.
+
+component pce_arcade_card {
+  in bank: u8;
+  in at: u13;
+  in rd: u1;             // an access at one of the card's places
+  in wr: u1;
+  in din: u8;
+  in american: u1;
+  out dout: u8;
+  out there: u1;         // `bank` and `at` are such a place
+
+  mem ram: u8[196608];
+  mem more: u8[2097152];
+
+  mem base: u24[4];
+  mem offset: u16[4];
+  mem step: u16[4];
+  mem how: u7[4];
+  reg number: u32;
+  reg shift: u4;
+  reg turn: u4;
+
+  fn windowed() -> u1 { return bank[7:2] == 0x10 || bank == 0xFF && at[12:7] == 0x34 && at[3:1] == 0; }
+  fn window() -> u2 { return bank[7] ? at[5:4] : bank[1:0]; }
+  // The offset as it is added to a base.
+  fn added(n: u2) -> u24 { return cat(how[n][3] ? 8'hFF : 8'd0, offset[n]); }
+  fn place(n: u2) -> u21 { return (base[n] + (how[n][1] ? added(n) : 24'd0))[20:0]; }
+
+  comb {
+    there = bank[7:2] == 0x10 || bank[7:3] == 0x0D || bank[7:4] == 7
+      || bank == 0xFF && (at[12:2] == 0x631 || at[12:7] == 0x34 && at[3:0] < 0xB || at[12:5] == 0xD7);
+    dout = windowed() ? more[place(window())] : !bank[7] ? ram[cat(bank[4:0] - 8, at)] : register_value();
+  }
+  fn register_value() -> u8 {
+    if at[9] == 0 { return at[1:0] == 0 ? 0 : at[1:0] == 3 ? 3 : at[1] == american ? 0xAA : 0x55; }
+    let n = at[5:4];
+    if at[7] {
+      match at[4:0] {
+        0 => { return number[7:0]; }
+        1 => { return number[15:8]; }
+        2 => { return number[23:16]; }
+        3 => { return number[31:24]; }
+        4 => { return zext(shift, 8); }
+        5 => { return zext(turn, 8); }
+        0x1D => { return 0x00; }
+        0x1E => { return 0x10; }
+        0x1F => { return 0x51; }
+        _ => { return 0xFF; }
+      }
+    }
+    match at[3:0] {
+      2 => { return base[n][7:0]; }
+      3 => { return base[n][15:8]; }
+      4 => { return base[n][23:16]; }
+      5 => { return offset[n][7:0]; }
+      6 => { return offset[n][15:8]; }
+      7 => { return step[n][7:0]; }
+      8 => { return step[n][15:8]; }
+      9 => { return zext(how[n], 8); }
+      _ => { return 0xFF; }
+    }
+  }
+
+  proc write_window(n: u2) {
+    match at[3:0] {
+      2 => { base[n][7:0] = din; }
+      3 => { base[n][15:8] = din; }
+      4 => { base[n][23:16] = din; }
+      5 => {
+        offset[n][7:0] = din;
+        if how[n][6:5] == 1 { base[n] = base[n] + added(n); }
+      }
+      6 => {
+        offset[n][15:8] = din;
+        if how[n][6:5] == 2 { base[n] = base[n] + added(n); }
+      }
+      7 => { step[n][7:0] = din; }
+      8 => { step[n][15:8] = din; }
+      9 => { how[n] = din[6:0]; }
+      10 => { if how[n][6:5] == 3 { base[n] = base[n] + added(n); } }
+      _ => { }
+    }
+  }
+
+  tick {
+    if windowed() {
+      let n = window();
+      if wr { more[place(n)] = din; }
+      if how[n][0] {
+        if how[n][4] { base[n] = base[n] + zext(step[n], 24); }
+        else { offset[n] = offset[n] + step[n]; }
+      }
+    } else if wr {
+      if !bank[7] { ram[cat(bank[4:0] - 8, at)] = din; }
+      else if at[9] == 0 { }
+      else if !at[7] { write_window(at[5:4]); }
+      else {
+        let by: u6 = zext(din[3] ? 0 - din[3:0] : din[3:0], 6);
+        match at[4:0] {
+          0 => { number[7:0] = din; }
+          1 => { number[15:8] = din; }
+          2 => { number[23:16] = din; }
+          3 => { number[31:24] = din; }
+          4 => {
+            shift = din[3:0];
+            number = din[3] ? number >> by : number << by;
+          }
+          5 => {
+            turn = din[3:0];
+            if by != 0 { number = din[3] ? number >> by | number << (32 - by) : number << by | number >> (32 - by); }
+          }
+          _ => { }
+        }
+      }
+    }
+  }
+}

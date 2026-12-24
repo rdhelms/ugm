@@ -79,12 +79,12 @@ export const header = (labels: { player: string; demoEnd: string; coin: string }
   for (const label of ['start', labels.player, labels.demoEnd, labels.coin]) a.jmp(abs(label));
 };
 
-// A program from its code: the vectors, whose interrupts of levels 1 to 3 go to the labels `level1` to `level3`, what
-// `more` puts before 0x200, and the code from there on, which has the label `start`.
-export function program(code: (a: Asm68k) => void, more: (a: Asm68k) => void = () => {}): Uint8Array {
+// A program from its code: the vectors, those of `vectors` with an address or a label each, what `more` puts before 0x200, and the
+// code from there on, which has the label `start`. A cartridge's interrupts of levels 1 to 3 go to the labels `level1` to `level3`.
+export function program(code: (a: Asm68k) => void, more: (a: Asm68k) => void = () => {}, vectors: Record<number, string | number> = { 25: 'level1', 26: 'level2', 27: 'level3' }): Uint8Array {
   const a = new Asm68k(0);
   a.dcl(0x0010f300, 'start');
-  for (let v = 2; v < 64; v++) a.dcl(v >= 25 && v <= 27 ? `level${v - 24}` : 'halt');
+  for (let v = 2; v < 64; v++) a.dcl(vectors[v] ?? 'halt');
   more(a);
   a.org(0x200);
   a.label('halt').b('ra', 'halt');
