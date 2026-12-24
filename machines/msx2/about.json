@@ -1,0 +1,52 @@
+{
+  "machine": "msx2",
+  "name": "MSX2",
+  "summary": "The second MSX standard, of 1985, with pictures of 256 colours, a chip that draws by itself, and more memory. UGM’s has 512 KB of RAM and starts with the free C-BIOS firmware; games on cartridges are supplied by the person, and most of the first MSX’s run on it too.",
+  "games": [
+    "Metal Gear",
+    "Metal Gear 2: Solid Snake",
+    "Vampire Killer",
+    "Space Manbow",
+    "Usas",
+    "Psycho World",
+    "Aleste"
+  ],
+  "parts": {
+    "msx2": {
+      "name": "MSX2 computer",
+      "about": "The processor, the V9938 video chip with its own memory, the sound chip, the PPI that reads the keyboard and selects slots, the clock, the slots with the firmware, a cartridge and the RAM, and two joystick ports.",
+      "members": {
+        "cpu": "Processor",
+        "vdp": "Video chip (V9938)",
+        "psg": "Sound chip (AY-3-8910)",
+        "ppi": "PPI (8255)",
+        "slots": "Slots",
+        "firmware": "Firmware (main ROM)",
+        "logo": "Firmware (logo ROM)",
+        "cart": "Cartridge",
+        "ram": "RAM",
+        "extension": "Firmware (sub ROM)",
+        "clock_chip": "Clock (RP5C01)",
+        "part": "Parts of the RAM shown"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's msx.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/msx/msx.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's ram_mm.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/msx/slot/ram_mm.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

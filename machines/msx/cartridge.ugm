@@ -1,0 +1,111 @@
+// A cartridge of an MSX: a ROM alone, or one with a mapper, the circuit of its maker's that shows parts of a larger ROM.
+//
+// Derived from MAME's cartridges nomapper.cpp, konami.cpp and ascii.cpp (BSD-3-Clause, revision mame0270); see about.json
+// derivedFrom. MAPPER says which it is:
+//
+// - 0  a ROM of at most 64 KiB, at 0x4000 (up to 32 KiB), or at 0x0000 or 0x8000 where its size and its header say so
+//      ("AB", the addresses of its INIT and STATEMENT routines; `placed`)
+// - 1  Konami's: four banks of 8 KiB at 0x4000, 0x6000, 0x8000 and 0xA000, each chosen by a write to its first 2 KiB
+//      or to the 2 KiB from 0x1000 on in it
+// - 2  Konami's with the SCC (machines/k051649): the same banks, chosen at 0x5000, 0x7000, 0x9000 and 0xB000 (2 KiB each); while
+//      the third bank's number ends in 0x3F, the SCC is at 0x9800-0x9FFF, its 256 bytes 8 times
+// - 3  ASCII's of 8 KiB: the same banks, chosen at 0x6000, 0x6800, 0x7000 and 0x7800 (2 KiB each)
+// - 4  ASCII's of 16 KiB: banks at 0x4000 and 0x8000, chosen at 0x6000 and 0x7000 (2 KiB each)
+// - 5  as 3, with 8 KiB of RAM that a battery keeps, in the third or fourth bank while the bit above the ROM's bank numbers is 1
+//      in the bank's number
+// - 6  as 4, with 2 KiB of such RAM, 8 times in the second bank
+//
+// `rd` and `wr` are 1 in the tick of an access to the cartridge's slot. The banks' numbers count modulo the ROM's size, as a
+// power of 2, of at most 4 MiB. Not described: the other makers' mappers, and the RAM and flash cartridges.
+component msx_cartridge(MAPPER: u3 = 0) {
+  in addr: u16;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;
+  out level: u11;            // of the SCC, two's complement
+
+  const BYTES: u23 = MAPPER == 0 ? 65536 : 4194304;
+  mem rom: u8[BYTES];
+  reg length: u24;           // the ROM's bytes, which the host sets as it loads it
+  mem sram: u8[8192];
+
+  mem bank: u9[4] = FIRST;
+  const FIRST: u9[4] = [0, MAPPER == 3 || MAPPER == 5 ? 0 : 1, MAPPER == 1 || MAPPER == 2 ? 2 : 0, MAPPER == 1 || MAPPER == 2 ? 3 : MAPPER == 4 || MAPPER == 6 ? 1 : 0];
+  reg kept: u2;              // the third and the fourth bank show the RAM
+  reg first: u2 = 1;         // where a ROM without a mapper begins, in 16 KiB
+  reg placed: u1;
+
+  inst scc: k051649;
+
+  // The last address of a memory of the ROM's size, as a power of 2.
+  wire last: u22;
+  wire n: u2;                // the bank of 8 KiB that `addr` is in
+  wire banks: u1;            // `addr` is in a bank
+  wire on_scc: u1;
+  wire on_ram: u1;           // `addr` is in a bank that shows the RAM
+
+  comb {
+    let l1: u24 = length - 1;
+    let l2: u24 = l1 | (l1 >> 1);
+    let l3: u24 = l2 | (l2 >> 2);
+    let l4: u24 = l3 | (l3 >> 4);
+    let l5: u24 = l4 | (l4 >> 8);
+    last = (l5 | (l5 >> 16))[21:0];
+
+    n = cat(MAPPER == 2 ? ~addr[14] : addr[15], addr[13]);
+    banks = MAPPER == 1 || MAPPER == 2 || addr[15] != addr[14];
+    on_scc = MAPPER == 2 && bank[2][5:0] == 0x3F && addr[15:11] == 5'b10011;
+    on_ram = banks == 1 && n[1] == 1 && (kept >> n[0])[0] == 1;
+    scc.addr = addr[7:0];
+    scc.rd = rd && on_scc;
+    scc.wr = wr && on_scc;
+    scc.din = din;
+    level = scc.level;
+
+    let plain: u17 = zext(addr, 17) - cat(1'b0, first, 14'd0);
+    let at: u22 = cat(bank[n], addr[12:0]) & last;
+    let from_rom: u8 = length == 0 ? 8'hFF : MAPPER == 0 ? (zext(plain, 24) < length ? rom[plain[15:0]] : 8'hFF) : banks == 1 ? rom[at] : 8'hFF;
+    dout = on_scc == 1 && scc.readable == 1 ? scc.dout : on_ram == 1 ? sram[MAPPER == 6 ? zext(addr[10:0], 13) : addr[12:0]] : from_rom;
+  }
+
+  tick {
+    if MAPPER == 0 && placed == 0 {
+      placed = 1;
+      let init: u16 = cat(rom[3], rom[2]);
+      let later: u16 = cat(rom[0x4003], rom[0x4002]);
+      let second: u1 = rom[0x4000] == 0x41 && rom[0x4001] == 0x42;
+      if length <= 0x4000 {
+        first = (init == 0 && rom[5][7:6] != 1) || init[15:14] == 2 ? 2'd2 : 2'd1;
+      } else if length <= 0x8000 {
+        first = rom[0] != 0x41 && rom[1] != 0x42 && second == 1 && ((later == 0 && rom[0x4005][7:6] == 1) || later[15:14] != 2) ? 2'd0 : 2'd1;
+      } else {
+        first = length <= 0xC000 && rom[0] == 0x41 && rom[1] == 0x42 && rom[0x4000] != 0x41 && rom[0x4001] != 0x42 ? 2'd1 : 2'd0;
+      }
+    }
+    if MAPPER != 0 && wr == 1 {
+      let above: u1 = (zext(din, 23) & ((zext(last, 23) + 1) >> (MAPPER == 6 ? 4'd14 : 4'd13))) != 0;
+      if (MAPPER == 1 && addr[15] != addr[14] && addr[11] == 0) || (MAPPER == 2 && addr[15] != addr[14] && addr[12:11] == 2) {
+        bank[n] = zext(din, 9);
+      } else if (MAPPER == 3 || MAPPER == 5) && addr[15:13] == 3 {
+        if MAPPER == 5 && addr[12] == 1 {
+          if addr[11] == 1 { kept = cat(above, kept[0]); } else { kept = cat(kept[1], above); }
+        }
+        if MAPPER == 3 || above == 0 {
+          bank[addr[12:11]] = zext(din, 9);
+        }
+      } else if (MAPPER == 4 || MAPPER == 6) && addr[15:13] == 3 && addr[11] == 0 {
+        if MAPPER == 6 && addr[12] == 1 {
+          kept = cat(above, above);
+        }
+        if MAPPER == 4 || addr[12] == 0 || above == 0 {
+          bank[cat(addr[12], 1'b0)] = cat(din, 1'b0);
+          bank[cat(addr[12], 1'b1)] = cat(din, 1'b1);
+        }
+      }
+      if on_ram == 1 {
+        sram[MAPPER == 6 ? zext(addr[10:0], 13) : addr[12:0]] = din;
+      }
+    }
+  }
+}

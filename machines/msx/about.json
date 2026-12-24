@@ -1,7 +1,7 @@
 {
   "machine": "msx",
   "name": "MSX",
-  "summary": "The home computer standard of 1983 that many makers built, popular in Japan, Europe and South America. UGM describes an MSX1 with 64 KB of RAM; it starts with the free C-BIOS firmware, and games on cartridges are supplied by the person.",
+  "summary": "The home computer standard of 1983 that many makers built, popular in Japan, Europe and South America. UGM describes an MSX1 with 64 KB of RAM; it starts with the free C-BIOS firmware, and games on cartridges, small or large, are supplied by the person.",
   "games": [
     "Knightmare",
     "The Maze of Galious",
@@ -22,7 +22,7 @@
         "slots": "Slots",
         "firmware": "Firmware (main ROM)",
         "logo": "Firmware (logo ROM)",
-        "cartridge": "Cartridge",
+        "cart": "Cartridge",
         "ram": "RAM"
       }
     },
@@ -32,12 +32,46 @@
       "members": {
         "secondary": "Secondary slot registers"
       }
+    },
+    "msx_cartridge": {
+      "name": "Cartridge",
+      "about": "The game’s ROM, and in a large cartridge the mapper that chooses which parts of it the computer sees: Konami’s, some with its SCC sound chip, or ASCII’s.",
+      "members": {
+        "rom": "ROM",
+        "bank": "Banks shown",
+        "sram": "RAM for saves",
+        "scc": "SCC sound chip"
+      }
     }
   },
   "derivedFrom": [
     {
       "name": "MAME's msx.cpp",
       "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/msx/msx.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's nomapper.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/msx/cart/nomapper.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's konami.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/msx/cart/konami.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's ascii.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/msx/cart/ascii.cpp",
       "revision": "mame0270",
       "licence": "BSD-3-Clause",
       "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol",

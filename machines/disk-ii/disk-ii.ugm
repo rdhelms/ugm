@@ -1,0 +1,381 @@
+// Apple's Disk II: the controller card (disk_ii), at the level of the bits that pass the head, and a drive (gcr_drive) that turns
+// the disk of an image: a plain one of sectors (.dsk, .do, .po), or a WOZ image, which has the bits of each track.
+//
+// Sources: "Beneath Apple DOS" (Worth and Lechner, 1981: the switches, the recording, the sectors' order), "Understanding the
+// Apple II" (Sather, 1983: the controller's sequencer) and the WOZ Disk Image Reference 2.1 (Applesauce). What they leave open is
+// derived from MAME's wozfdc.cpp and ap2_dsk.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence:
+// claims.json.
+//
+// One tick is one cycle of the processor's clock. Between the card and the drive is a bit at a time: every fourth tick, `cell` is 1
+// and `bit` is what has passed the head; while `write` = 1 the card gives `wcell` and `wbit` instead, and the disk keeps to them.
+
+// The card. SECOND is the ticks in a second.
+//
+// - Switches: an access to address `a` sets one: 0 to 7 the four magnets of the arm (a[2:1]) off or on (a[0]); 8 the motor off,
+//   after a second, 9 on; A drive 1, B drive 2; C and D `q6` 0 and 1; E and F `q7` 0 and 1. A read of an even address gives the data
+//   register, and one of an odd address nothing (`drives` = 0).
+// - Data register: q7 = 0, q6 = 0: it takes the bits, and starts anew once a byte whose bit 7 is 1 has been there for two bits, so
+//   that the 0s between bytes fall away. q7 = 0, q6 = 1: it reads 0xFF if the disk is protected, else 0x00. q7 = 1: a write with
+//   q6 = 1 loads it, and its bits go to the disk, one every 4 ticks from there on.
+//
+// Not described: the sequencer's states within a bit.
+component disk_ii(SECOND: u24 = 1020484) {
+  in access: u1;      // 1 in the tick of an access to the card's 16 addresses
+  in a: u4;
+  in rw: u1;          // 1: a read
+  in din: u8;
+  in protected: u1;   // of the drive selected
+  in cell: u1;
+  in bit: u1;
+  out dout: u8;
+  out drives: u1;     // the card gives dout
+  out motor: u1;      // the drive selected runs
+  out drive: u1;      // the number of the drive selected
+  out magnets: u4;
+  out write: u1;
+  out wcell: u1;
+  out wbit: u1;
+
+  reg on: u1;
+  reg stopping: u24;  // the ticks until the motor stops
+  reg phases: u4;
+  reg chosen: u1;
+  reg q6: u1;
+  reg q7: u1;
+  reg data: u8;
+  reg one: u1;        // the data register is full, and the first 1 of the next byte has come
+  reg count: u2;      // the ticks of the bit that is being written
+
+  wire q6_now: u1;    // the switches with this tick's access
+  wire q7_now: u1;
+
+  comb {
+    q6_now = access == 1 && a[3:1] == 6 ? a[0] : q6;
+    q7_now = access == 1 && a[3:1] == 7 ? a[0] : q7;
+    dout = q7_now == 0 && q6_now == 1 ? (protected == 1 ? 8'hFF : 8'h00) : data;
+    drives = !a[0];
+    motor = on == 1 || stopping != 0;
+    drive = chosen;
+    magnets = phases;
+    write = q7 & motor;
+    wcell = write == 1 && count == 3;
+    wbit = data[7];
+  }
+
+  tick {
+    if stopping != 0 {
+      stopping = stopping - 1;
+    }
+    if motor == 1 {
+      if q7 == 1 {
+        count = count + 1;
+        if wcell == 1 {
+          data = data << 1;
+        }
+      } else if q6 == 0 && cell == 1 {
+        if data[7] == 0 {
+          data = cat(data[6:0], bit);
+        } else if one == 1 {
+          data = cat(7'd1, bit);
+          one = 0;
+        } else {
+          one = bit;
+        }
+      }
+    }
+    if access == 1 {
+      if a[3] == 0 {
+        let k: u4 = 4'd1 << a[2:1];
+        phases = a[0] == 1 ? phases | k : phases & ~k;
+      } else if a[2:1] == 0 {
+        if a[0] == 0 && on == 1 {
+          stopping = SECOND;
+        }
+        on = a[0];
+      } else if a[2:1] == 1 {
+        chosen = a[0];
+      }
+      q6 = q6_now;
+      q7 = q7_now;
+      if q7_now == 1 && q6_now == 1 && rw == 0 {
+        data = din;
+        count = 0;
+      } else if q7_now == 0 && q6_now == 1 {
+        data = 0;
+        one = 0;
+      }
+    }
+  }
+}
+
+// A drive with a disk in it, or none, whose image `disk` holds. FORMAT: 0 a plain image whose sectors are in DOS's order
+// (.dsk, .do), 1 one in ProDOS's (.po), both of 16 sectors of 256 bytes for each of up to 40 tracks; 2 a WOZ image, of version 1 or 2.
+//
+// - Arm: the magnets pull it to them, 4 steps of a quarter track to each turn of the four: a magnet is 2 quarters from the next,
+//   and two neighbours pull it between them. A magnet on the far side (4 quarters) moves nothing.
+// - Plain images: a track is 16 sectors and 50 bytes of gap, 51090 bits. A sector is 21 bytes of gap; D5 AA 96, the volume (254), the
+//   track, the sector's number and the three together (exclusive or), each in 2 bytes, DE AA EB; 5 bytes of gap; D5 AA AD, the
+//   data in 342 bytes and their check, DE AA EB. The bytes of a gap have 10 bits. A track that lies between two is empty.
+// - Data: bytes of 6 bits, each the exclusive or with the one before it, in the 64 codes of TO_NIBBLE: first 86 with the lower 2 bits
+//   of three bytes each, then the upper 6 of each byte.
+// - A write to a plain image takes from the bits written what the image has a place for: the data of the sector whose number
+//   was read or written last.
+// - WOZ images: a place where four 0s follow each other gives bits at random, as the drive's amplifier does.
+component gcr_drive(FORMAT: u2 = 0) {
+  in motor: u1;
+  in magnets: u4;
+  in write: u1;
+  in wcell: u1;
+  in wbit: u1;
+  out protected: u1;
+  out cell: u1;
+  out bit: u1;
+
+  const BYTES: u32 = FORMAT == 2 ? 524288 : 163840;
+  const WOZ: u1 = FORMAT == 2;
+  mem disk: u8[BYTES];
+  reg size: u20;           // the bytes of the image, which the host sets (0: no disk)
+
+  reg quarter: u8;         // the arm's place, in quarters of a track
+  reg timer: u2;
+
+  // Plain images.
+  const TO_NIBBLE: u8[64] = [
+    0x96, 0x97, 0x9A, 0x9B, 0x9D, 0x9E, 0x9F, 0xA6, 0xA7, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xB2, 0xB3,
+    0xB4, 0xB5, 0xB6, 0xB7, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xCB, 0xCD, 0xCE, 0xCF, 0xD3,
+    0xD6, 0xD7, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xE5, 0xE6, 0xE7, 0xE9, 0xEA, 0xEB, 0xEC,
+    0xED, 0xEE, 0xEF, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
+  ];
+  const FROM_NIBBLE: u6[128] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x02, 0x03, 0x00, 0x04, 0x05, 0x06,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x08, 0x00, 0x00, 0x00, 0x09, 0x0A, 0x0B, 0x0C, 0x0D,
+    0x00, 0x00, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x00, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1B, 0x00, 0x1C, 0x1D, 0x1E,
+    0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x20, 0x21, 0x00, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x29, 0x2A, 0x2B, 0x00, 0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32,
+    0x00, 0x00, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x00, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
+  ];
+  // The place in a track's 4 KiB of the sector of each number.
+  const DOS_ORDER: u4[16] = [0, 7, 14, 6, 13, 5, 12, 4, 11, 3, 10, 2, 9, 1, 8, 15];
+  const PRODOS_ORDER: u4[16] = [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15];
+
+  reg sector: u5;          // that passes; 16 the gap after the last
+  reg unit: u9;            // its byte
+  reg place: u4;           // that byte's bit
+  reg six: u6;             // the 6 bits before those of this byte
+  reg met: u4;             // the number of the sector met last
+  reg taken: u8;           // the byte that is being written
+  reg last: u8;            // the two before it
+  reg last_2: u8;
+  reg into: u2;            // what is being written: 1 a sector's number, 2 its data
+  reg count: u9;
+  reg sum: u6;
+  mem pairs: u6[86];
+
+  wire track: u6;
+  wire between: u1;
+  wire now: u8;            // the byte that passes
+  wire bits: u4;           // its bits
+  wire six_now: u6;
+  wire empty: u1;
+
+  // WOZ images.
+  reg found: u1;           // `from` and `length` are those of `of`
+  reg of: u8;
+  reg from: u20;           // the track's first byte
+  reg length: u17;         // its bits; 0: none
+  reg at: u17;             // the bit that passes
+  reg recent: u4;          // the last bits
+  reg noise: u16 = 1;
+  wire woz_byte: u8;
+
+  fn order(n: u4) -> u4 {
+    return FORMAT == 1 ? PRODOS_ORDER[n] : DOS_ORDER[n];
+  }
+
+  fn plain(n: u4, byte: u8) -> u8 {
+    return disk[zext(cat(track, order(n), byte), 20)];
+  }
+
+  // 4 bits of a byte in each of two bytes with 1s between: the odd ones, then the even ones.
+  fn four(value: u8, second: u1) -> u8 {
+    return (second == 1 ? value : value >> 1) | 8'hAA;
+  }
+
+  comb {
+    empty = size == 0;
+    protected = WOZ == 1 && disk[22] == 1;
+    cell = motor == 1 && write == 0 && timer == 3;
+
+    // Plain images.
+    track = quarter[7:2] + zext(quarter[1:0] == 3, 6);
+    between = quarter[1:0] == 2;
+    let u: u9 = unit;
+    let gap: u1 = sector == 16 ? u != 49 : u < 20 || (u >= 35 && u < 40);
+    bits = gap == 1 ? 4'd10 : 4'd8;
+    // The 6 bits of byte k of the data: of 86 bytes the lower bits of n, n + 86 and n + 172, then the upper ones of the 256.
+    let k: u9 = u - 43;
+    let n: u4 = sector[3:0];
+    let b0: u8 = plain(n, k < 86 ? k[7:0] : (k - 86)[7:0]);
+    let b1: u8 = plain(n, k[7:0] + 86);
+    let b2: u8 = k < 84 ? plain(n, k[7:0] + 172) : 8'd0;
+    six_now = k >= 342 ? 6'd0 : k < 86 ? cat(b2[0], b2[1], b1[0], b1[1], b0[0], b0[1]) : b0[7:2];
+    let id: u8 = u < 26 ? 8'd254 : u < 28 ? zext(track, 8) : u < 30 ? zext(n, 8) : 8'd254 ^ zext(track, 8) ^ zext(n, 8);
+    now = gap == 1 || u == 20 || sector == 16 ? 8'hFF
+      : u == 21 || u == 40 ? 8'hD5
+      : u == 22 || u == 41 || u == 33 || u == 387 ? 8'hAA
+      : u == 23 ? 8'h96
+      : u < 32 ? four(id, !u[0] ^ 1)
+      : u == 32 || u == 386 ? 8'hDE
+      : u == 34 || u == 388 ? 8'hEB
+      : u == 42 ? 8'hAD
+      : TO_NIBBLE[six_now ^ six];
+
+    // WOZ images.
+    woz_byte = disk[(from + zext(at[16:3], 20))[18:0]];
+    let woz_bit: u1 = length != 0 && ((woz_byte << at[2:0])[7]) == 1;
+    let window: u4 = cat(recent[2:0], woz_bit);
+    bit = empty == 1 ? noise[0] & noise[3] : WOZ == 1 ? (window == 0 ? noise[0] & noise[3] : window[1])
+      : between == 0 && place < 8 && ((now << place[2:0])[7]) == 1;
+  }
+
+  // The arm moves to the magnets that are on.
+  proc pull() {
+    var to: u3 = 0;
+    var pulls: u1 = 1;
+    match magnets {
+      1 => { to = 0; }
+      3 => { to = 1; }
+      2 => { to = 2; }
+      6 => { to = 3; }
+      4 => { to = 4; }
+      12 => { to = 5; }
+      8 => { to = 6; }
+      9 => { to = 7; }
+      11 => { to = 0; }
+      7 => { to = 2; }
+      14 => { to = 4; }
+      13 => { to = 6; }
+      _ => { pulls = 0; }
+    }
+    let far: u3 = to - quarter[2:0];
+    if pulls == 1 && far != 4 && far != 0 {
+      if far < 4 {
+        quarter = quarter + zext(far, 8) > 159 ? 159 : quarter + zext(far, 8);
+      } else {
+        let back: u8 = 8 - zext(far, 8);
+        quarter = quarter < back ? 0 : quarter - back;
+      }
+    }
+  }
+
+  // A byte has been written to a plain image.
+  proc written(value: u8) {
+    if last_2 == 0xD5 && last == 0xAA && value == 0x96 {
+      into = 1;
+      count = 0;
+    } else if last_2 == 0xD5 && last == 0xAA && value == 0xAD {
+      into = 2;
+      count = 0;
+      sum = 0;
+    } else if into == 1 {
+      if count == 5 {
+        met = ((last << 1) & value)[3:0] | (value[3:0] & 1);
+        into = 0;
+      }
+      count = count + 1;
+    } else if into == 2 {
+      let v: u6 = FROM_NIBBLE[value[6:0]] ^ sum;
+      sum = v;
+      if count < 86 {
+        pairs[count[6:0]] = v;
+      } else {
+        let k: u9 = count - 86;
+        let third: u2 = k < 86 ? 0 : k < 172 ? 1 : 2;
+        let two: u6 = pairs[(k - (third == 0 ? 9'd0 : third == 1 ? 9'd86 : 9'd172))[6:0]] >> cat(third, 1'b0);
+        if between == 0 {
+          disk[zext(cat(track, order(met), k[7:0]), 20)] = cat(v, two[0], two[1]);
+        }
+        if k == 255 {
+          into = 0;
+        }
+      }
+      count = count + 1;
+    }
+    last_2 = last;
+    last = value;
+  }
+
+  // The next bit of a plain image comes to the head.
+  proc pass() {
+    if place + 1 < bits {
+      place = place + 1;
+      return;
+    }
+    place = 0;
+    if unit == 31 && sector != 16 {
+      met = sector[3:0];
+    }
+    six = unit >= 43 && unit < 385 ? six_now : 6'd0;
+    if sector == 16 ? unit == 49 : unit == 388 {
+      unit = 0;
+      sector = sector == 16 ? 0 : sector + 1;
+    } else {
+      unit = unit + 1;
+    }
+  }
+
+  tick {
+    if motor == 1 {
+      pull();
+      timer = write == 1 ? 0 : timer + 1;
+      noise = cat(noise[14:0], noise[15] ^ noise[13] ^ noise[12] ^ noise[10]);
+      if empty == 0 && WOZ == 0 {
+        if wcell == 1 {
+          let t: u8 = cat(taken[6:0], wbit);
+          taken = t[7] == 1 ? 0 : t;
+          if t[7] == 1 {
+            written(t);
+          }
+        } else if write == 0 {
+          taken = 0;
+          last = 0;
+          into = 0;
+        }
+        if cell == 1 || wcell == 1 {
+          pass();
+        }
+      }
+      if empty == 0 && WOZ == 1 {
+        if of != quarter || found == 0 {
+          // The track's place in the image: of version 1, 6656 bytes for each, with their number of bits at 6648; of version 2, 8 bytes
+          // from 256 on, with the first block of 512 bytes and the number of bits.
+          of = quarter;
+          found = 1;
+          let map: u8 = quarter < 160 ? disk[88 + zext(quarter, 19)] : 8'hFF;
+          let old: u1 = disk[3] == 0x31;
+          let base: u19 = old == 1 ? 256 + zext(map, 19) * 6656 : 256 + zext(map, 19) * 8;
+          let bits_at: u19 = base + (old == 1 ? 19'd6648 : 19'd4);
+          let count_now: u17 = cat(old == 1 ? 1'b0 : disk[bits_at + 2][0], disk[bits_at + 1], disk[bits_at]);
+          from = old == 1 ? zext(base, 20) : cat(disk[base + 1][2:0], disk[base], 9'd0);
+          length = map == 0xFF ? 0 : count_now;
+          if map != 0xFF && at >= count_now {
+            at = 0;
+          }
+        } else if cell == 1 || wcell == 1 {
+          recent = cat(recent[2:0], bit_there());
+          if wcell == 1 && length != 0 && protected == 0 {
+            let k: u8 = 8'h80 >> at[2:0];
+            disk[(from + zext(at[16:3], 20))[18:0]] = wbit == 1 ? woz_byte | k : woz_byte & ~k;
+          }
+          at = at + 1 >= length ? 0 : at + 1;
+        }
+      }
+    }
+  }
+
+  fn bit_there() -> u1 {
+    return length != 0 && ((woz_byte << at[2:0])[7]) == 1;
+  }
+}

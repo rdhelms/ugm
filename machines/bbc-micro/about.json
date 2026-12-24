@@ -1,0 +1,74 @@
+{
+  "machine": "bbc-micro",
+  "name": "BBC Micro",
+  "summary": "The computer that Acorn built for the BBC's computer literacy project of 1981, with a picture of up to 640 dots a line, a teletext mode and four voices. UGM describes the Model B with its disk interface and one drive. The computer's own ROMs start it; they belong to Acorn, and you give a copy of your own computer's. The cassette, the serial port, a second processor and a second drive are not described yet.",
+  "parts": {
+    "bbc_micro": {
+      "name": "BBC Micro Model B",
+      "about": "The processor, the video ULA, the 6845, the teletext chip, two 6522s, the sound generator, the converter for the joysticks, the disk controller, the ROMs and the RAM on one board, with the disk drive, the keyboard and two joysticks attached.",
+      "members": {
+        "cpu": "Processor (6502)",
+        "crtc": "6845",
+        "saa": "Teletext chip (SAA5050)",
+        "system": "System 6522",
+        "user": "User 6522",
+        "adc": "Converter for the joysticks (uPD7002)",
+        "psg": "Sound generator (SN76489)",
+        "fdc": "Disk controller (8271)",
+        "drive": "Disk drive",
+        "beam": "Television",
+        "ram": "RAM",
+        "os": "Operating system",
+        "basic": "BASIC",
+        "disk_rom": "Disk system",
+        "other_rom": "Another ROM",
+        "colours": "Palette"
+      }
+    },
+    "bbc_beam": {
+      "name": "Television",
+      "about": "Draws the picture where the sync pulses lead its beam, and weaves the two fields of a teletext picture.",
+      "members": {
+        "picture": "The picture"
+      }
+    },
+    "upd7002": {
+      "name": "uPD7002",
+      "about": "Measures how far each joystick is, in 4 or 10 thousandths of a second."
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's bbc.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/acorn/bbc.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Gordon Jefferyes, Nigel Barnes",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's bbc_m.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/acorn/bbc_m.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Gordon Jefferyes, Nigel Barnes",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's bbc_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/acorn/bbc_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Gordon Jefferyes, Nigel Barnes",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's upd7002.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/upd7002.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Gordon Jefferyes",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

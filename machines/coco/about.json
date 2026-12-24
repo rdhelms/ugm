@@ -1,0 +1,62 @@
+{
+  "machine": "coco",
+  "name": "TRS-80 Color Computer and Dragon 32",
+  "summary": "The computer that Tandy sold from 1980 on, with a 6809 processor, and the Dragon 32 of 1982, built in Wales to the same plan. UGM describes both, with two joysticks and cartridges. Cartridges and machine-language programs start with a start-up ROM of UGM's own; for BASIC, you give a copy of your own computer's ROMs. The cassette, the disk drive and the printer are not described yet.",
+  "parts": {
+    "coco": {
+      "name": "Color Computer or Dragon 32",
+      "about": "The processor, the picture chip, the memory controller, two 6821s, the memory and the ROMs on one board, with the keyboard, two joysticks and the cartridge port.",
+      "members": {
+        "cpu": "Processor (6809)",
+        "sam": "Memory controller (6883)",
+        "vdg": "Picture chip (6847)",
+        "pia0": "First 6821",
+        "pia1": "Second 6821",
+        "ram": "RAM",
+        "rom": "ROM",
+        "color_basic": "Color BASIC",
+        "cartridge": "Cartridge",
+        "program": "UGM's program port"
+      }
+    },
+    "mc6883": {
+      "name": "Memory controller",
+      "about": "The Motorola MC6883, the SAM: chooses what the processor's addresses reach and gives the picture chip its bytes.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's coco.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/trs/coco.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's coco12.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/trs/coco12.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's dragon.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/trs/dragon.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 6883sam.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/6883sam.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

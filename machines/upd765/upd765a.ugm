@@ -1,0 +1,912 @@
+// The NEC uPD765A floppy disk controller by itself, at the level of the bytes that turn past the head (upd765a), and a
+// drive that turns the disk of a DSK image (disk_drive).
+//
+// Sources: the NEC uPD765A data sheet; the "Disk image file format" and "Extended DSK" pages of the CPC wiki (the DSK
+// image, by Marco Vieth, Ulrich Doewich and Kevin Thacker). What the data sheet leaves open is derived from MAME's
+// upd765.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence: claims.json.
+//
+// Between the two is the disk's recording, a byte at a time: the drive gives in the tick of `cell` the next byte under the
+// head and, when an address mark ends with it, which one (`mark`: 1 the ID's, 2 the data's, 3 that of deleted data) and
+// whether the CRC of what follows is wrong (`bad`); the controller gives the same to write. So a
+// controller of another make can use the drive. In MFM a byte takes 32 us, and a turn is 200 ms, 6250 bytes.
+
+// The controller. Every input and output that belongs to one of 4 drives has a bit for each. A tick is a clock of the
+// processor; UNIT is the ticks in 8000 cycles of the controller's own clock, its unit of time (1 ms at 8 MHz).
+//
+// - Registers: a read with `a` = 0 is the main status register: bit 7 a byte can be moved, bit 6 to the processor, bit
+//   5 without DMA in the execution, bit 4 a command is in progress, bits 3..0 the drives that seek, until SENSE INTERRUPT
+//   STATUS tells their end. With `a` = 1 it is the data register. The controller acts as `wr` rises and as `rd` falls.
+// - Transfers: for each byte bit 7 comes up, or with DMA (SPECIFY's last bit 0) `drq`, answered by `dack` with `rd` or
+//   `wr`. A byte not moved before the next one passes is lost, and the command ends with the sector (overrun). `tc` ends
+//   the transfer at the end of the sector; without it a command ends after the sector EOT, abnormally (end of cylinder).
+// - Commands: READ DATA (06), READ DELETED DATA (0C), WRITE DATA (05), WRITE DELETED DATA (09), READ TRACK (02), READ ID
+//   (0A), FORMAT TRACK (0D), SCAN EQUAL (11), SCAN LOW OR EQUAL (19), SCAN HIGH OR EQUAL (1D), RECALIBRATE (07), SENSE
+//   INTERRUPT STATUS (08), SPECIFY (03), SENSE DRIVE STATUS (04) and SEEK (0F). Any other is invalid (ST0 = 80h).
+// - A sector is looked for until the second index after the command began.
+// - `irq` is 1 while a result, a byte without DMA, the end of a seek or a change of a drive's `ready` waits.
+//
+// Not described: FM recording (a command for it finds nothing); the time that the head stays loaded after a command.
+component upd765a(UNIT: u32 = 8000) {
+  in reset: u1;
+  in a: u1;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in dack: u1;
+  in tc: u1;
+  in ready: u4;
+  in track0: u4;
+  in protected: u4;
+  in one_side: u4;
+  in index: u1;       // 1 in the tick in which the selected drive's turn begins
+  in cell: u1;
+  in byte: u8;
+  in mark: u2;
+  in bad: u1;
+  out dout: u8;
+  out drq: u1;
+  out irq: u1;
+  out unit: u2;       // the selected drive
+  out side: u1;
+  out step: u4;       // 1 in the tick in which the head of a drive moves by a cylinder
+  out inward: u1;     //   and whether to a higher one
+  out write: u1;      // 1: the head writes, in the tick of `cell`, wbyte and wmark
+  out wbyte: u8;
+  out wmark: u2;
+
+  // What the controller does.
+  const IDLE: u4 = 0;      // waits for a command's first byte
+  const COMMAND: u4 = 1;   // takes the others
+  const RESULT: u4 = 2;    // gives a result
+  const LOAD: u4 = 3;      // waits for the head
+  const TURN: u4 = 4;      // waits for the index
+  const FIND: u4 = 5;      // waits for an ID's mark
+  const ID: u4 = 6;        // reads the ID
+  const GAP: u4 = 7;       // waits for the data's mark
+  const DATA: u4 = 8;      // moves the sector's bytes, then its CRC
+  const FORMAT: u4 = 9;
+
+  const NOTHING: u2 = 0;
+  const DELETED: u2 = 3;
+
+  mem cmd: u8[9];
+  mem res: u8[7];
+  mem id: u8[4];
+  mem pcn: u8[4];          // the cylinder at which each drive's head is, by the controller's count
+  mem target: u8[4];
+  mem since_step: u20[4];  // ticks until the drive's next step
+  mem ends: u8[4];         // the ST0 of what each drive has to tell
+  mem steps: u7[4];        // the steps that RECALIBRATE has left
+
+  reg phase: u4;
+  reg count: u4;           // the bytes of the command taken, or of the result given
+  reg need: u4;            // the bytes there are
+  reg specified: u16;      // SPECIFY's
+  reg told: u4;            // the drives that have something to tell
+  reg seeking: u4;
+  reg homing: u4;          // those that RECALIBRATE moves
+  reg busy: u4;
+  reg was_ready: u4;
+  reg interrupt: u1;
+  reg wait: u20;
+  reg turns: u2;           // the indexes since the search began
+  reg at: u15;             // the bytes since the last mark, or since the index
+  reg wrong: u1;           // the CRC of the field read is wrong
+  reg skips: u1;           // the sector is passed over
+  reg length: u15;         // the sector's bytes
+  reg sectors: u8;         // those read, or still to be formatted
+  reg asking: u1;          // a byte waits to be moved
+  reg latch: u8;
+  reg last: u1;            // the terminal count has come
+  reg st0: u8;
+  reg st1: u8;
+  reg st2: u8;
+  reg rd_last: u1;
+  reg wr_last: u1;
+  reg stepping: u4;
+  reg up_last: u1;
+
+  wire code: u5;
+  wire writes: u1;         // the command writes a sector
+  wire scans: u1;
+  wire to_processor: u1;
+  wire by_dma: u1;
+
+  // Drive d's bit, alone and in x.
+  fn one(d: u2) -> u4 {
+    return 4'd1 << d;
+  }
+  fn of(x: u4, d: u2) -> u1 {
+    return (x >> d)[0];
+  }
+
+  fn bytes_of(n: u8) -> u15 {
+    return n > 7 ? 15'd16384 : 15'd128 << n[2:0];
+  }
+
+  comb {
+    code = cmd[0][4:0];
+    writes = code == 0x05 || code == 0x09;
+    scans = code == 0x11 || code == 0x19 || code == 0x1D;
+    to_processor = writes == 0 && scans == 0 && code != 0x0D;
+    by_dma = specified[0] == 0;
+    unit = cmd[1][1:0];
+    side = cmd[1][2];
+    step = stepping;
+    inward = up_last;
+    let running: u1 = phase >= LOAD;
+    let rqm: u1 = running == 1 ? asking == 1 && by_dma == 0 : 1'b1;
+    let dio: u1 = running == 1 ? rqm & to_processor : phase == RESULT;
+    let status: u8 = cat(rqm, dio, running == 1 && by_dma == 0, phase != IDLE, busy);
+    dout = dack == 1 ? latch : a == 0 ? status : phase == RESULT ? res[count[2:0]] : running == 1 ? latch : 8'hFF;
+    drq = asking & by_dma;
+    irq = interrupt | (asking & !by_dma);
+
+    // The head writes from the 23rd byte after a sector's ID and its CRC, or a track from the index.
+    let mark_now: u1 = phase == GAP ? at == 37 : at == 15 || at == 59;
+    let sector_now: u1 = phase == FORMAT && sectors != 0 && turns == 1;
+    write = (phase == GAP && writes == 1 && at >= 22) || (phase == DATA && writes == 1) || phase == FORMAT;
+    wmark = mark_now == 1 && (phase == GAP || sector_now == 1) ? (phase == GAP ? (code == 0x09 ? DELETED : 2'd2) : at == 15 ? 2'd1 : 2'd2)
+      : NOTHING;
+    wbyte = phase == GAP ? (at < 34 ? 8'h00 : at < 37 ? 8'hA1 : code == 0x09 ? 8'hF8 : 8'hFB)
+      : phase == DATA ? (at < length && asking == 0 && last == 0 ? latch : 8'h00)
+      : sector_now == 0 ? 8'h4E
+      : at < 12 ? 8'h00 : at < 15 ? 8'hA1 : at == 15 ? 8'hFE : at < 20 ? latch : at < 44 ? 8'h4E
+      : at < 56 ? 8'h00 : at < 59 ? 8'hA1 : at == 59 ? 8'hFB : at < 60 + length ? cmd[5] : 8'h4E;
+  }
+
+  // The bytes of the command that begins with x.
+  fn bytes_in(x: u8) -> u4 {
+    match x {
+      0x03 | 0x0F => { return 3; }
+      0x04 | 0x07 => { return 2; }
+      _ => {}
+    }
+    match x[4:0] {
+      0x02 | 0x05 | 0x06 | 0x09 | 0x0C | 0x11 | 0x19 | 0x1D => { return 9; }
+      0x0A => { return 2; }
+      0x0D => { return 6; }
+      _ => { return 1; }
+    }
+  }
+
+  proc give(n: u4) {
+    phase = RESULT;
+    count = 0;
+    need = n;
+    asking = 0;
+  }
+
+  // The end of a command that uses the disk.
+  proc finish() {
+    res[0] = st0;
+    res[1] = st1;
+    res[2] = st2;
+    for i: u3 in 0..4 {
+      res[i + 3] = code == 0x0A ? id[i[1:0]] : code == 0x0D ? (i == 3 ? cmd[2] : 8'h00) : cmd[i + 2];
+    }
+    give(7);
+    interrupt = 1;
+  }
+
+  proc fail() {
+    st0 = st0 | 0x40;
+    finish();
+  }
+
+  // Runs the command whose bytes are all in cmd.
+  proc run() {
+    let u: u2 = cmd[1][1:0];
+    let c: u8 = cmd[0];
+    if c == 0x03 {
+      specified = cat(cmd[1], cmd[2]);
+      phase = IDLE;
+    } else if c == 0x04 {
+      res[0] = cat(1'b0, of(protected, u), of(ready, u), of(track0, u), !of(one_side, u), cmd[1][2:0]);
+      give(1);
+    } else if c == 0x07 || c == 0x0F {
+      seeking = seeking | one(u);
+      homing = c == 0x07 ? homing | one(u) : homing & ~one(u);
+      busy = busy | one(u);
+      steps[u] = 77;
+      target[u] = cmd[2];
+      since_step[u] = 0;
+      ends[u] = cat(4'b0010, !of(ready, u), 1'b0, u);
+      phase = IDLE;
+    } else if c == 0x08 {
+      if told == 0 {
+        res[0] = 0x80;
+        give(1);
+      } else {
+        let d: u2 = told[0] == 1 ? 2'd0 : told[1] == 1 ? 2'd1 : told[2] == 1 ? 2'd2 : 2'd3;
+        res[0] = ends[d];
+        res[1] = pcn[d];
+        told = told & ~one(d);
+        if of(seeking, d) == 0 {
+          busy = busy & ~one(d);
+        }
+        give(2);
+      }
+    } else if bytes_in(c) == 1 {
+      res[0] = 0x80;
+      give(1);
+    } else {
+      st0 = zext(cmd[1][2:0], 8);
+      st1 = 0;
+      st2 = 0;
+      turns = 0;
+      last = 0;
+      skips = 0;
+      sectors = code == 0x0D ? cmd[3] : 8'd0;
+      if code == 0x0A {
+        id[0] = 0;
+        id[1] = 0;
+        id[2] = 0;
+        id[3] = 0;
+      }
+      if of(ready, u) == 0 {
+        st0[3] = 1;
+        fail();
+      } else if (writes == 1 || code == 0x0D) && of(protected, u) == 1 {
+        st1 = 0x02;
+        fail();
+      } else {
+        phase = LOAD;
+        wait = (zext(specified[7:1], 32) * 2 * UNIT)[19:0];
+      }
+    }
+  }
+
+  // The search for a sector begins.
+  proc find() {
+    phase = FIND;
+    turns = 0;
+  }
+
+  // The sector is done: the next one, or the end.
+  proc next() {
+    let eot: u1 = code == 0x02 ? sectors + 1 == cmd[6] : cmd[4] == cmd[6];
+    var over: u1 = last;
+    if code == 0x02 {
+      sectors = sectors + 1;
+      if eot == 1 && last == 0 {
+        st0[6] = 1;
+        st1[7] = 1;
+      }
+      over = over | eot;
+    } else if eot == 1 {
+      // Bit 7 of the command goes on to the other side.
+      if cmd[0][7] == 1 {
+        cmd[3] = cmd[3] ^ 1;
+        cmd[1][2] = !cmd[1][2];
+        cmd[4] = 1;
+      }
+      if cmd[0][7] == 0 || cmd[3][0] == 0 {
+        if last == 0 {
+          st0[6] = 1;
+          st1[7] = 1;
+        } else {
+          cmd[2] = cmd[2] + 1;
+          cmd[4] = 1;
+        }
+        over = 1;
+      }
+    } else {
+      cmd[4] = cmd[4] + (scans == 1 && cmd[8] == 2 ? 8'd2 : 8'd1);
+    }
+    if over == 1 {
+      finish();
+    } else if code == 0x02 {
+      phase = FIND;
+    } else {
+      find();
+    }
+  }
+
+  // The four bytes of an ID and its CRC have been read.
+  proc got_id() {
+    if code == 0x0A {
+      if wrong == 1 {
+        st1 = 0x25;
+        fail();
+      } else {
+        finish();
+      }
+      return;
+    }
+    let same: u1 = id[0] == cmd[2] && id[1] == cmd[3] && id[2] == cmd[4] && id[3] == cmd[5];
+    if code == 0x02 {
+      st1[5] = st1[5] | wrong;
+      st1[2] = !same;
+    } else {
+      if same == 0 {
+        st1[2] = 1;
+        if id[0] != cmd[2] {
+          st2[4] = 1;
+          if id[0] == 0xFF {
+            st2[1] = 1;
+          }
+        }
+        phase = FIND;
+        return;
+      }
+      st1[2] = 0;
+      st2[4] = 0;
+      if wrong == 1 {
+        st1[5] = 1;
+        fail();
+        return;
+      }
+    }
+    length = bytes_of(cmd[5]);
+    phase = GAP;
+    at = 0;
+    if writes == 1 {
+      asking = 1;
+    }
+  }
+
+  // A byte of a sector that is read or compared.
+  proc read_byte() {
+    if scans == 1 {
+      if asking == 1 && last == 0 {
+        st1[4] = 1;
+      }
+      if at == 0 {
+        st2[3] = 1;
+        st2[2] = 0;
+      }
+      if latch != byte && latch != 0xFF && byte != 0xFF {
+        st2[3] = 0;
+        if code == 0x11 || (code == 0x19 ? byte > latch : byte < latch) {
+          st2[2] = 1;
+        }
+      }
+      asking = at + 1 < length && last == 0;
+    } else if skips == 0 && last == 0 && st1[4] == 0 && (cmd[5] != 0 || at < zext(cmd[8], 15)) {
+      if asking == 1 {
+        st1[4] = 1;
+        asking = 0;
+      } else {
+        latch = byte;
+        asking = 1;
+      }
+    }
+  }
+
+  // The bytes of a sector and its CRC have passed.
+  proc sector_done() {
+    if st1[4] == 1 || (asking == 1 && last == 0) {
+      st1[4] = 1;
+      fail();
+      return;
+    }
+    if to_processor == 1 && wrong == 1 && skips == 0 {
+      st1[5] = 1;
+      st2[5] = 1;
+      if code != 0x02 {
+        fail();
+        return;
+      }
+    }
+    if scans == 1 && st2[2] == 0 && skips == 0 {
+      finish();
+      return;
+    }
+    if st2[6] == 1 && cmd[0][5] == 0 && code != 0x02 {
+      finish();
+      return;
+    }
+    next();
+  }
+
+  proc on_cell() {
+    match phase {
+      FIND => {
+        if mark == 1 {
+          phase = ID;
+          at = 0;
+          wrong = bad;
+        }
+      }
+      ID => {
+        if at < 4 {
+          id[at[1:0]] = byte;
+        }
+        at = at + 1;
+        if at == 6 {
+          got_id();
+        }
+      }
+      GAP => {
+        if writes == 1 {
+          at = at + 1;
+          if at == 38 {
+            phase = DATA;
+            at = 0;
+          }
+        } else if mark >= 2 {
+          let other: u1 = (mark == DELETED) != (code == 0x0C);
+          phase = DATA;
+          at = 0;
+          wrong = bad;
+          skips = other & cmd[0][5];
+          if other == 1 {
+            st2[6] = 1;
+          }
+          if scans == 1 && skips == 0 {
+            asking = 1;
+          }
+        } else if mark == 1 || at == 62 {
+          st1[0] = 1;
+          st2[0] = 1;
+          fail();
+        } else {
+          at = at + 1;
+        }
+      }
+      DATA => {
+        if at < length {
+          if writes == 1 {
+            if asking == 1 && last == 0 {
+              st1[4] = 1;
+            }
+            asking = at + 1 < length && last == 0 && st1[4] == 0;
+          } else {
+            read_byte();
+          }
+        }
+        at = at + 1;
+        if at == length + 2 {
+          sector_done();
+        }
+      }
+      FORMAT => {
+        at = at + 1;
+        if turns == 0 {
+          // The gap, the sync and the index mark that begin a track.
+          if at == 146 {
+            turns = 1;
+            at = 0;
+            asking = 1;
+          }
+        } else if sectors != 0 {
+          if at >= 17 && at <= 20 {
+            if asking == 1 {
+              st1[4] = 1;
+            }
+            asking = at != 20;
+          }
+          if at == 62 + length + zext(cmd[4], 15) {
+            at = 0;
+            sectors = sectors - 1;
+            asking = sectors != 0;
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // The byte of the data register moves.
+  proc moved(x: u8, out_: u1) {
+    asking = 0;
+    if out_ == 0 {
+      latch = x;
+    }
+    if tc == 1 {
+      last = 1;
+    }
+  }
+
+  tick {
+    let u: u2 = cmd[1][1:0];
+
+    if cell == 1 {
+      on_cell();
+    }
+    if index == 1 {
+      if phase == TURN {
+        phase = code == 0x0D ? FORMAT : FIND;
+        turns = 0;
+        at = 0;
+      } else if phase == FORMAT {
+        if st1[4] == 1 {
+          fail();
+        } else {
+          finish();
+        }
+      } else if phase == FIND || phase == ID {
+        turns = turns + 1;
+        if turns == 2 {
+          st1[0] = st1[2] == 0 || code == 0x0A;
+          st1[2] = st1[2] | (code == 0x0A);
+          fail();
+        }
+      }
+    }
+    if phase == LOAD {
+      if wait == 0 {
+        if code == 0x02 || code == 0x0D {
+          phase = TURN;
+          length = bytes_of(cmd[2]);
+        } else {
+          find();
+        }
+      } else {
+        wait = wait - 1;
+      }
+    }
+
+    // The heads' movements.
+    stepping = 0;
+    if seeking != 0 {
+      for i: u3 in 0..4 {
+        let d: u2 = i[1:0];
+        if of(seeking, d) == 1 {
+          if since_step[d] != 0 {
+            since_step[d] = since_step[d] - 1;
+          } else if of(homing, d) == 1 ? of(track0, d) == 1 : pcn[d] == target[d] {
+            seeking = seeking & ~one(d);
+            told = told | one(d);
+            interrupt = 1;
+            if of(homing, d) == 1 {
+              pcn[d] = 0;
+            }
+          } else if of(homing, d) == 1 && steps[d] == 0 {
+            seeking = seeking & ~one(d);
+            told = told | one(d);
+            interrupt = 1;
+            ends[d] = ends[d] | 0x50;
+          } else {
+            let up: u1 = of(homing, d) == 0 && pcn[d] < target[d];
+            stepping = stepping | one(d);
+            up_last = up;
+            pcn[d] = up == 1 ? pcn[d] + 1 : pcn[d] - 1;
+            steps[d] = steps[d] - 1;
+            since_step[d] = ((32'd16 - zext(specified[15:12], 32)) * UNIT)[19:0];
+          }
+        }
+      }
+    }
+    if phase == IDLE && ready != was_ready {
+      for i: u3 in 0..4 {
+        let d: u2 = i[1:0];
+        if of(ready, d) != of(was_ready, d) && of(told, d) == 0 {
+          ends[d] = cat(6'b110000, d);
+          told = told | one(d);
+          interrupt = 1;
+        }
+      }
+      was_ready = ready;
+    }
+
+    // The processor and the DMA controller.
+    if dack == 1 {
+      if (rd == 0 && rd_last == 1) || (wr == 1 && wr_last == 0) {
+        moved(din, rd_last);
+      }
+    } else if a == 1 {
+      if wr == 1 && wr_last == 0 {
+        if phase >= LOAD {
+          if asking == 1 {
+            moved(din, 0);
+          }
+        } else if phase != RESULT {
+          interrupt = 0;
+          if phase == IDLE {
+            count = 0;
+            need = bytes_in(din);
+            phase = COMMAND;
+          }
+          cmd[count] = din;
+          count = count + 1;
+          if count == need {
+            run();
+          }
+        }
+      }
+      if rd == 0 && rd_last == 1 {
+        if phase >= LOAD {
+          if asking == 1 {
+            moved(0, 1);
+          }
+        } else if phase == RESULT {
+          interrupt = 0;
+          count = count + 1;
+          if count == need {
+            phase = IDLE;
+          }
+        }
+      }
+    }
+    rd_last = rd;
+    wr_last = wr;
+
+    if reset == 1 {
+      phase = IDLE;
+      asking = 0;
+      interrupt = 0;
+      told = 0;
+      seeking = 0;
+      busy = 0;
+      was_ready = 0;
+    }
+  }
+}
+
+// A floppy disk drive of 300 turns a minute with the disk of a DSK image, standard or extended, in it, or none; CLOCK is the
+// ticks in a second.
+//
+// - The image: 256 bytes that begin with "MV - CPC" or "EXTENDED" and hold the number of cylinders (0x30) and of sides
+//   (0x31) and the length of every track (0x32, 16 bits), or, extended, of each (from 0x34 on, a byte each, in 256
+//   bytes; 0: not formatted). Then the tracks, those of a cylinder's sides together: 256 bytes that hold the sectors'
+//   length code (0x14) and number (0x15), the gap after each (0x16), and from 0x18 on 8 bytes for each sector: its ID,
+//   the controller's ST1 and ST2 after it was read, and, extended, the length of its data in the image (16 bits). Then
+//   the data of each. Data that is a multiple of the length that the ID names is as many copies of the sector, each of
+//   which passes in its turn: bytes that read differently each time.
+// - A turn is 146 bytes before the first sector (the gap, the sync, the index mark and its gap), the sectors with their
+//   sync, marks, IDs, CRCs and gaps, and a gap that makes them 6250.
+// - Writing puts the bytes of a sector's data in the place of those that pass. An ID's mark that is written begins a
+//   sector: the first after the index the track's first. So a track can be formatted, as far as it fits in the length that
+//   it has in the image.
+// - The disk of an image of one side shows it whichever side is chosen, as in a drive of one head.
+//
+// Not described: the time that the motor takes to reach its speed.
+component disk_drive(CLOCK: u32 = 4000000, CYLINDERS: u8 = 84) {
+  in motor: u1;
+  in side: u1;
+  in step: u1;
+  in inward: u1;
+  in write: u1;
+  in wbyte: u8;
+  in wmark: u2;
+  out ready: u1;
+  out track0: u1;
+  out index: u1;
+  out cell: u1;
+  out byte: u8;
+  out mark: u2;
+  out bad: u1;
+
+  mem disk: u8[1048576];
+  reg size: u21;            // the bytes of the image, which the host sets (0: no disk)
+
+  reg cylinder: u8;
+  reg clock: u32;
+  reg turned: u15;          // the bytes since the index
+  reg turn: u4;             // the turns, to choose a copy
+
+  // The track under the head: which one is known, and what the image says of it.
+  reg known: u9 = 0x1FF;
+  reg looked: u9;           // the tracks before it that have been counted
+  reg track: u20;           // where it begins in the image; 0: there is none
+  reg sum: u20 = 256;
+  reg sectors: u6;
+  reg gap: u8;
+
+  // The sector that passes.
+  reg sector: u6;
+  reg at: u15;              // its bytes that have passed, or those before the first sector
+  reg started: u1;          // the first sector has begun
+  reg joining: u1;          // the head has come to the track within a turn, and the sectors that have passed are counted
+  reg data: u20;            // where its data begins in the image
+  reg copy: u20;            // where the copy that passes begins
+  reg stored: u16;          // the bytes of its data in the image
+  reg passes: u16;          // those that pass in a turn
+  mem id: u8[4];
+  reg st1: u8;
+  reg st2: u8;
+
+  // A track that is being formatted.
+  reg formats: u1;          // an ID's mark has been written since the index
+  reg wrote: u15;           // the bytes written since the last mark
+  reg wrote_id: u1;         // the last mark was an ID's
+  reg made: u6;             // the sectors written
+  reg room: u20;            // the bytes of the track in the image
+
+  wire sought: u9;          // the track to be under the head
+  wire over: u1;            // the sectors have passed
+  wire cells: u16;          // the bytes of the sector, its marks and its gap
+  wire in_data: u1;
+
+  comb {
+    sought = disk[0x31] == 2 ? cat(cylinder, side) : zext(cylinder, 9);
+    over = sector >= sectors;
+    cells = passes + 62 + zext(gap, 16);
+    ready = motor == 1 && size != 0;
+    track0 = cylinder == 0;
+    cell = ready == 1 && clock >= CLOCK - 31250;
+    index = cell == 1 && turned >= 6249 && (over == 1 || formats == 1);
+    in_data = at >= 60 && zext(at, 16) < 60 + passes;
+    let here: u1 = cell == 1 && started == 1 && over == 0 && known == sought && formats == 0;
+    // A sector whose data's mark was not found has none.
+    mark = here == 0 ? 2'd0 : at == 15 ? 2'd1 : at == 59 && st2[0] == 0 ? (st2[6] == 1 ? 2'd3 : 2'd2) : 2'd0;
+    bad = at == 15 ? st1[5] & !st2[5] : st2[5];
+    byte = here == 0 ? 8'h4E : in_data == 1 ? disk[copy + zext(at - 60, 20)] : at == 15 ? 8'hFE : at == 59 ? (st2[6] == 1 ? 8'hF8 : 8'hFB)
+      : at >= 16 && at < 20 ? id[at[1:0]] : at < 12 || (at >= 44 && at < 56) ? 8'h00 : 8'h4E;
+  }
+
+  // Sector `sector` of the track, whose data begins at `data`, is the next to pass.
+  proc open() {
+    if sector < sectors {
+      let about: u20 = track + 0x18 + zext(sector, 20) * 8;
+      for i: u3 in 0..4 {
+        id[i[1:0]] = disk[about + zext(i, 20)];
+      }
+      st1 = disk[about + 4];
+      st2 = disk[about + 5];
+      let n: u8 = id[3];
+      let whole: u16 = n > 7 ? 16'd16384 : 16'd128 << n[2:0];
+      let shape: u8 = disk[track + 0x14];
+      stored = disk[0] == 0x45 ? cat(disk[about + 7], disk[about + 6]) : shape >= 6 ? 16'd6144 : 16'd128 << shape[2:0];
+      passes = stored;
+      copy = data;
+      if stored > whole && (stored & (whole - 1)) == 0 {
+        passes = whole;
+        copy = data + zext(whole, 20) * zext(zext(turn, 16) % (stored >> (zext(n[2:0], 4) + 7)), 20);
+      }
+    }
+  }
+
+  proc first_sector() {
+    sector = 0;
+    data = track + (sectors > 29 ? 20'd512 : 20'd256);
+    open();
+  }
+
+  proc next_sector() {
+    sector = sector + 1;
+    data = data + zext(stored, 20);
+    open();
+  }
+
+  // The byte that the head writes in place of the one that passes.
+  proc put() {
+    if track == 0 {
+      return;
+    }
+    if wmark == 1 {
+      if formats == 0 {
+        formats = 1;
+        made = 0;
+        data = track + 256;
+      } else {
+        made = made + 1;
+        data = data + zext(stored, 20);
+        disk[track + 0x16] = (wrote - stored[14:0] - 17)[7:0];
+      }
+      wrote = 0;
+      wrote_id = 1;
+      return;
+    }
+    if formats == 0 {
+      if wmark >= 2 && started == 1 && over == 0 {
+        st1 = 0;
+        st2 = wmark == 3 ? 0x40 : 0;
+        disk[track + 0x1C + zext(sector, 20) * 8] = 0;
+        disk[track + 0x1D + zext(sector, 20) * 8] = st2;
+      } else if in_data == 1 && started == 1 && over == 0 {
+        disk[copy + zext(at - 60, 20)] = wbyte;
+      }
+      return;
+    }
+    // Formatting: the ID, then the data.
+    if made >= 29 {
+      return;
+    }
+    let about: u20 = track + 0x18 + zext(made, 20) * 8;
+    if wmark >= 2 {
+      wrote = 0;
+      wrote_id = 0;
+      return;
+    }
+    if wrote_id == 1 {
+      if wrote < 4 {
+        id[wrote[1:0]] = wbyte;
+      }
+      if wrote == 4 {
+        stored = id[3] > 6 ? 16'd8192 : 16'd128 << id[3][2:0];
+        if data - track + zext(stored, 20) <= room {
+          for i: u3 in 0..4 {
+            disk[about + zext(i, 20)] = id[i[1:0]];
+          }
+          disk[about + 4] = 0;
+          disk[about + 5] = 0;
+          disk[about + 6] = stored[7:0];
+          disk[about + 7] = stored[15:8];
+          disk[track + 0x14] = id[3];
+          disk[track + 0x15] = zext(made, 8) + 1;
+        }
+      }
+    } else if zext(wrote, 16) < stored && data - track + zext(stored, 20) <= room {
+      disk[data + zext(wrote, 20)] = wbyte;
+    }
+    wrote = wrote + 1;
+  }
+
+  tick {
+    if step == 1 {
+      if inward == 1 {
+        if cylinder != CYLINDERS - 1 {
+          cylinder = cylinder + 1;
+        }
+      } else if cylinder != 0 {
+        cylinder = cylinder - 1;
+      }
+    }
+    if size == 0 {
+      known = 0x1FF;
+      looked = 0;
+      sum = 256;
+      return;
+    }
+    if known != sought {
+      // Where the track is, by adding the lengths of those before it, one a tick.
+      let long: u20 = disk[0] == 0x45 ? cat(4'd0, disk[0x34 + zext(looked, 20)], 8'd0) : cat(4'd0, disk[0x33], disk[0x32]);
+      if looked == sought {
+        track = cylinder < disk[0x30] && long != 0 && zext(sum, 21) < size ? sum : 20'd0;
+        sectors = track == 0 ? 6'd0 : disk[track + 0x15][5:0];
+        gap = track == 0 ? 8'd0 : disk[track + 0x16];
+        room = long;
+        known = sought;
+        looked = 0;
+        sum = 256;
+        first_sector();
+        started = turned >= 146;
+        joining = started;
+        formats = 0;
+        at = started == 1 ? turned - 146 : turned;
+      } else {
+        looked = looked + 1;
+        sum = sum + long;
+      }
+      return;
+    }
+    if joining == 1 {
+      if over == 1 || zext(at, 16) < cells {
+        joining = 0;
+      } else {
+        at = at - cells[14:0];
+        next_sector();
+      }
+      return;
+    }
+    if motor == 0 {
+      return;
+    }
+    if cell == 0 {
+      clock = clock + 31250;
+      return;
+    }
+    clock = clock + 31250 - CLOCK;
+
+    if write == 1 {
+      put();
+    }
+    if index == 1 {
+      if formats == 1 {
+        sectors = disk[track + 0x15][5:0];
+        gap = disk[track + 0x16];
+        formats = 0;
+      }
+      turned = 0;
+      turn = turn + 1;
+      at = 0;
+      started = 0;
+      first_sector();
+    } else {
+      turned = turned + 1;
+      at = at + 1;
+      if started == 0 {
+        if at == 146 {
+          started = 1;
+          at = 0;
+        }
+      } else if formats == 0 && over == 0 && zext(at, 16) == cells {
+        at = 0;
+        next_sector();
+      }
+    }
+  }
+}

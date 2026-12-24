@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { basename } from 'node:path';
 import { machines } from '../web/build.ts';
 import { asOneGame, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type Machine, type OpenedFile } from '../web/ways.ts';
-import { chooseRoot, zipFolder, type Setups } from '../web/setup.ts';
+import { chooseRoot, rootWith, setupOfRoot, zipFolder, type Setups } from '../web/setup.ts';
 import { unzip, zip } from '../web/zip.ts';
 import { sha256 } from '../src/index.ts';
 import { cartridge, GAMES, type Console } from '../checks/homebrew.ts';
@@ -39,6 +39,12 @@ const filled = (bytes: number, at: Record<number, number[]> = {}): Uint8Array =>
   return out;
 };
 const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
+
+test('each setup of each machine is the one that its roots open once a person has chosen it', () => {
+  for (const { setups } of all()) {
+    if (setups) for (const setup of setups.setups) for (const root of setup.roots) assert.equal(setupOfRoot(setups, rootWith(setup, root), setup.name), setup, `${setups.machine}: ${setup.name}`);
+  }
+});
 
 describe('the machine for a file', () => {
   for (const on of Object.keys(GAMES) as Console[]) {
@@ -82,14 +88,34 @@ describe('the machine for a file', () => {
       ['game.sg', filled(8192), 'sg1000'],
       ['game.col', filled(8192), 'colecovision'],
       ['game.rom', filled(8192, { 0: [0xaa, 0x55] }), 'colecovision'],
-      ['game.rom', filled(8192, { 0: ascii('AB') }), 'msx'],
+      ['game.mx1', filled(8192, { 0: ascii('AB') }), 'msx'],
+      ['game.mx2', filled(8192, { 0: ascii('AB') }), 'msx2'],
+      ['game.rom', filled(8192, { 0: ascii('AB'), 64: [0xcd, 0x5f, 0x01] }), 'msx2'],
       ['game.a52', filled(16384), 'atari5200'],
+      ['game.cdt', filled(512, { 0: [...ascii('ZXTape!'), 0x1a, 1, 20] }), 'amstrad-cpc'],
+      ['game.dsk', filled(143360), 'apple2'],
+      ['game.dsk', filled(194816, { 0: ascii('EXTENDED'), 282: [0xc1] }), 'amstrad-cpc'],
+      ['game.dsk', filled(194816, { 0: ascii('MV - CPCEMU'), 282: [1] }), 'zx128'],
+      ['game.woz', filled(230000, { 0: ascii('WOZ2') }), 'apple2'],
+      ['game.ssd', filled(102400), 'bbc-micro'],
+      ['game.dsd', filled(204800), 'bbc-micro'],
       ['game.car', filled(16400, { 0: [...ascii('CART'), 0, 0, 0, 16] }), 'atari5200'],
       ['game.car', filled(8208, { 0: [...ascii('CART'), 0, 0, 0, 1] }), 'atari8bit'],
       ['game.atr', filled(92176, { 0: [0x96, 0x02] }), 'atari8bit'],
       ['game.xex', filled(512, { 0: [0xff, 0xff] }), 'atari8bit'],
       ['GAME.PRG', filled(512), 'c64'],
-      ['game.tap', filled(512, { 0: [0x13, 0, 0] }), 'zx48'],
+      ['game.prg', filled(512, { 0: [0x01, 0x10, 0x0b, 0x10] }), 'vic20'],
+      ['game.prg', filled(512, { 0: [0x00, 0x12, 0x00, 0x0b, 0x12] }), 'vic20'],
+      ['game.prg', filled(8194, { 0: [0x00, 0xa0], 6: [0x41, 0x30, 0xc3, 0xc2, 0xcd] }), 'vic20'],
+      ['game.bin', filled(8192, { 4: [0x41, 0x30, 0xc3, 0xc2, 0xcd] }), 'vic20'],
+      ['game.p', filled(900), 'zx81'],
+      ['game.uef', filled(900, { 0: ascii('UEF File!') }), 'electron'],
+      ['game.rom', filled(16384, { 0: [0x4c, 0x20, 0x80, 0x4c, 0x90, 0x80, 0xc2] }), 'electron'],
+      ['game.bin', filled(8192, { 0: [0, 2, 0, 0x0e, 0] }), 'coco'],
+      ['game.bin', filled(8192, { 0: [0x55, 2, 0x20, 0, 0, 0x80, 0x20, 0, 0xaa] }), 'coco'],
+      ['game.cas', filled(512, { 0: [0x55, 0x55] }), 'coco'],
+      ['game.ccc', filled(8192), 'coco'],
+      ['game.rom', filled(8192, { 0: ascii('DK') }), 'coco'],
       ['game.ch8', filled(64), 'chip8'],
       ['game.wasm', filled(64, { 0: [0, 0x61, 0x73, 0x6d] }), 'wasm4'],
       ...[3, 4, 5, 8].map((v): [string, Uint8Array, string] => [`story.z${v}`, story(v), 'zmachine']),
@@ -139,6 +165,9 @@ describe('the machine for a file', () => {
 
   test('a file that several machines may take equally is theirs to choose from, and one that no rule knows is no machine\'s', () => {
     assert.deepEqual(machinesFor({ name: 'game.rom', bytes: filled(8192) }), ['atari2600', 'atari8bit', 'uxn']);
+    assert.deepEqual(machinesFor({ name: 'game.rom', bytes: filled(8192, { 0: ascii('AB') }) }), ['msx', 'msx2']);
+    assert.deepEqual(machinesFor({ name: 'game.tap', bytes: filled(512, { 0: [0x13, 0, 0] }) }), ['zx128', 'zx48']);
+    assert.deepEqual(machinesFor({ name: 'game.tzx', bytes: filled(512, { 0: [...ascii('ZXTape!'), 0x1a, 1, 20] }) }), ['zx128', 'zx48']);
     assert.deepEqual(machinesFor({ name: 'README.md', bytes: Uint8Array.from(ascii('# Read me')) }), []);
     assert.deepEqual(machinesFor({ name: 'notes.txt', bytes: new Uint8Array(10) }), []);
   });

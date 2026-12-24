@@ -1,0 +1,52 @@
+{
+  "machine": "zx81",
+  "original": false,
+  "claims": [
+    {
+      "id": "wired-as-described",
+      "subject": "zx81",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 24 cases of checks/zx81-wiring.ts give what the check's own text says: the memory map, the opcodes that become characters, the horizontal and vertical sync, the NMI and HALT at the lines' starts, the interrupt by the refresh address, characters drawn from the shapes and pictures drawn from the RAM, the keys, the joystick, the sound box's registers and UGM's program port; and UGM's own ROM: the picture's 24 lines at 50 and 60 Hz, the lines that start a program, PRINT, CLS, SCROLL, the keys, FAST, SLOW, PAUSE and BREAK, and programs with picture routines of their own.",
+      "evidence": "corpus",
+      "source": {
+        "name": "What machines/zx81/zx81.ugm and the disassembly of the ZX81's ROM say, stated in the check",
+        "url": "checks/zx81-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "for the ROM's routines, The Complete Timex TS1000 & Sinclair ZX81 ROM Disassembly (Ian Logan and Frank O'Hara, 1982); for the wiring, CLK's ZX8081.cpp at revision d80960d8623e8779d2d7eb0854098d4ddedd2656",
+          "url": "https://github.com/TomHarte/CLK/blob/d80960d8623e8779d2d7eb0854098d4ddedd2656/Machines/Sinclair/ZX8081/ZX8081.cpp"
+        }
+      },
+      "check": "zx81-wiring",
+      "expect": {
+        "unit": "case",
+        "total": 24,
+        "passing": 24
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "zx81",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), zx81 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that zx81 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs zx81).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "zx81-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
