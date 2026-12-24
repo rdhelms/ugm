@@ -1,0 +1,1161 @@
+// TIC-80's memory, and what draws in it.
+//
+// Derived from TIC-80's own core (src/core/draw.c, src/core/draw_dep.c and src/tilesheet.c; MIT, revision in
+// about.json): each function gives the same pixels as there.
+
+// The memory that a program sees has 96 KiB. Its first 16 KiB are those of the picture bank that the program has
+// chosen: bank 0 is kept at 0, and bank 1 after the rest.
+const TIC_RAM: u32 = 98304;
+const TIC_VRAM: u32 = 16384;
+const TIC_MEMORY: u32 = TIC_RAM + TIC_VRAM;
+const TIC_SCREEN: u32 = 0;             // 240 x 136 pixels, 4 bits for each, the left one lower
+const TIC_SCREEN_BYTES: u32 = 16320;
+const TIC_PALETTE: u32 = 0x3FC0;       // 16 colours, 3 bytes for each: red, green and blue
+const TIC_INKS: u32 = 0x3FF0;          // for each colour that a program draws with, 4 bits: the one that is drawn
+const TIC_BORDER: u32 = 0x3FF8;        // of bank 0 the border's colour, of bank 1 the one that shows bank 0
+const TIC_OFFSET_X: u32 = 0x3FF9;
+const TIC_OFFSET_Y: u32 = 0x3FFA;
+const TIC_CURSOR: u32 = 0x3FFB;
+const TIC_SHEET: u32 = 0x3FFC;         // which pictures sprites are taken from, and how many colours they have
+const TIC_TILES: u32 = 0x4000;         // 256 tiles and then 256 sprites, 32 bytes for each
+const TIC_MAP: u32 = 0x8000;           // 240 x 136 tiles
+const TIC_GAMEPADS: u32 = 0xFF80;
+const TIC_MOUSE: u32 = 0xFF84;
+const TIC_KEYS: u32 = 0xFF88;
+const TIC_SFX_POSITION: u32 = 0xFF8C;
+const TIC_REGISTERS: u32 = 0xFF9C;     // of 4 channels, 18 bytes for each: 11..0 frequency, 15..12 volume, the wave
+const TIC_WAVES: u32 = 0xFFE4;         // 16 waves of 32 values, 4 bits for each
+const TIC_SAMPLES: u32 = 0x100E4;      // 64 sounds, 66 bytes for each
+const TIC_PATTERNS: u32 = 0x11164;     // 60 patterns of 64 rows of 3 bytes
+const TIC_TRACKS: u32 = 0x13E64;       // 8 tracks, 51 bytes for each
+const TIC_MUSIC: u32 = 0x13FFC;
+const TIC_STEREO: u32 = 0x14000;
+const TIC_SAVED: u32 = 0x14004;        // 256 numbers of 32 bits, which are kept
+const TIC_FLAGS: u32 = 0x14404;
+const TIC_FONT: u32 = 0x14604;         // two fonts of 127 characters, 8 bytes for each, after each its width and height
+const TIC_KEY_MAP: u32 = 0x14E04;      // the keys that press the gamepads' buttons
+const TIC_PCM: u32 = 0x14E24;
+
+const TIC_WIDTH: u32 = 240;
+const TIC_HEIGHT: u32 = 136;
+
+// (s32) of a number of C's type double: without its fraction, and the least one if that is out of its range.
+fn s32_from_f64(a: u64) -> u32 {
+  let size: u32 = f64_int(a)[31:0];
+  return f64_fits(a, 0, 1) == 1 ? (a[63] == 1 ? 0 - size : size) : 0x80000000;
+}
+fn s32_from_f32(a: u32) -> u32 { return s32_from_f64(f64_from_f32(a)); }
+fn f32_from_s32(v: u32) -> u32 { return f32_from_int(v[31], zext(v[31] == 1 ? 0 - v : v, 64)); }
+fn f32_sub(a: u32, b: u32) -> u32 { return f32_add(a, f32_neg(b)); }
+fn f32_abs(a: u32) -> u32 { return cat(1'd0, a[30:0]); }
+fn f32_le(a: u32, b: u32) -> u1 { return f32_lt(a, b) == 1 || f32_eq(a, b) == 1; }
+fn s32_most(a: u32, b: u32) -> u32 { return sgt(a, b) == 1 ? a : b; }
+fn s32_least(a: u32, b: u32) -> u32 { return slt(a, b) == 1 ? a : b; }
+// The remainder that is not negative, of a number in two's complement.
+fn s32_modulo(a: u32, m: u32) -> u32 {
+  if a[31] == 0 { return a % m; }
+  let r: u32 = (0 - a) % m;
+  return r == 0 ? 0 : m - r;
+}
+
+component tic80_draw(HEAP: u32 = 1048576) {
+  mem ram: u8[TIC_MEMORY];
+  reg bank: u1;               // the picture bank that the program has chosen
+  mem val: u64[HEAP];         // the program's values (machines/lua), where a text that is drawn is
+
+  // The part of the picture that is drawn in, from (clip_l, clip_t) up to, not including, (clip_r, clip_b).
+  reg clip_l: u32;
+  reg clip_t: u32;
+  reg clip_r: u32;
+  reg clip_b: u32;
+
+  // What is drawn: whoever holds this component writes the arguments, and then the function to `drawing`, which
+  // is NOTHING again when it is done. Arguments are whole numbers, or numbers of C's type float where it says so.
+  reg drawing: u5;
+  const NOTHING: u5 = 0;
+  const CLEAR: u5 = 1;        // 0 colour
+  const RECT: u5 = 2;         // 0 x, 1 y, 2 width, 3 height, 4 colour
+  const FRAME: u5 = 3;        // the same
+  const ROUND: u5 = 4;        // the same, 5 radius, 6 (float) exponent
+  const ROUND_FRAME: u5 = 5;
+  const ELLIPSE: u5 = 6;      // 0 x, 1 y, 2 and 3 radius across and down, 4 colour
+  const ELLIPSE_FRAME: u5 = 7;
+  const LINE: u5 = 8;         // (float) 0 x, 1 y, 2 x, 3 y; 4 colour
+  const PAINT: u5 = 9;        // 0 x, 1 y, 2 colour, 3 the colour of the edge, or 255
+  const TRIANGLE: u5 = 10;    // (float) 0-5 x and y of three points; 6 colour
+  const TRIANGLE_FRAME: u5 = 11;
+  const TEXTURE: u5 = 12;     // (float) 0-5 x and y of three points, 6-11 the same in the texture; 12 where the texture is:
+                              // 0 tiles, 1 map, 2 the other picture bank; (float) 13-15 depths; 16 whether they are given
+  const OLD_TEXTURE: u5 = 13; // 0-11 the same, 12 whether the texture is the map
+  const SPRITE: u5 = 14;      // 0 index, 1 x, 2 y, 3 scale, 4 flip, 5 rotation, 6 width, 7 height
+  const MAP: u5 = 15;         // 0 x, 1 y, 2 width, 3 height, 4 and 5 where they go, 6 scale
+  const TILE: u5 = 16;        // as SPRITE, of a map
+  const TEXT: u5 = 17;        // 0 x, 1 y, 2 and 3 width and height of a character, 4 scale, 5 whether all are as wide,
+                              // 6 whether in the second font, 7 the colour, or 256: with the colours of the sprites
+  mem arg: u32[20];
+  reg clear_inks: u16;        // the colours of a sprite that are not drawn
+  reg text: u32;              // the string
+  reg text_width: u32;        // how wide the text was
+  reg fresh: u1;              // the function has not begun; written 1 with `drawing`
+
+  fn at_bank(a: u32) -> u32 { return bank == 1 ? a + TIC_RAM : a; }
+  proc put(i: u32, c: u4) {
+    let a: u32 = at_bank(i >> 1);
+    ram[a] = i[0] == 1 ? cat(c, ram[a][3:0]) : cat(ram[a][7:4], c);
+  }
+  fn get(i: u32) -> u4 {
+    let b: u8 = ram[at_bank(i >> 1)];
+    return i[0] == 1 ? b[7:4] : b[3:0];
+  }
+  fn ink(c: u4) -> u4 {
+    let b: u8 = ram[at_bank(TIC_INKS + zext(c >> 1, 32))];
+    return c[0] == 1 ? b[7:4] : b[3:0];
+  }
+  fn inside(x: u32, y: u32) -> u1 {
+    return sge(x, clip_l) == 1 && sge(y, clip_t) == 1 && slt(x, clip_r) == 1 && slt(y, clip_b) == 1;
+  }
+  proc plot(x: u32, y: u32, c: u4) { if inside(x, y) == 1 { put(y * 240 + x, c); } }
+
+  // ----- rectangles -------------------------------------------------------------------------------------------------
+
+  // What is left of the last rectangle: rows of pixels, the first of which begins at fill_x. A step draws up to 32.
+  reg fill_rows: u32;
+  reg fill_y: u32;
+  reg fill_x: u32;
+  reg fill_l: u32;
+  reg fill_r: u32;
+  reg fill_c: u4;
+  proc fill(x: u32, y: u32, w: u32, h: u32, c: u4) {
+    let l: u32 = s32_most(x, clip_l);
+    let r: u32 = s32_least(x + w, clip_r);
+    let t: u32 = s32_most(y, clip_t);
+    let b: u32 = s32_least(y + h, clip_b);
+    fill_c = c;
+    fill_l = l;
+    fill_x = l;
+    fill_r = r;
+    fill_y = t;
+    fill_rows = slt(l, r) == 1 && slt(t, b) == 1 && slt(0, h) == 1 ? b - t : 0;
+  }
+  proc fill_step() {
+    let row: u32 = fill_y * 240;
+    let end: u32 = row + fill_r;
+    var i: u32 = row + fill_x;
+    for k: u32 in 0..16 {
+      if i < end {
+        if i[0] == 0 && i + 1 < end {
+          ram[at_bank(i >> 1)] = cat(fill_c, fill_c);
+          i = i + 2;
+        } else {
+          put(i, fill_c);
+          i = i + 1;
+        }
+      }
+    }
+    if i >= end {
+      fill_x = fill_l;
+      fill_y = fill_y + 1;
+      fill_rows = fill_rows - 1;
+    } else {
+      fill_x = i - row;
+    }
+  }
+
+  reg step: u4;               // the part of the function that comes next
+  reg at: u32;                // and where in it
+  proc rect_frame() {
+    let now: u4 = step;
+    let c: u4 = ink(arg[4][3:0]);
+    step = now + 1;
+    match now {
+      0 => { fill(arg[0], arg[1], arg[2], 1, c); }
+      1 => { fill(arg[0], arg[1] + arg[3] - 1, arg[2], 1, c); }
+      2 => { fill(arg[0], arg[1], 1, arg[3], c); }
+      3 => { fill(arg[0] + arg[2] - 1, arg[1], 1, arg[3], c); }
+      _ => { drawing = NOTHING; }
+    }
+  }
+
+  // The depth of each pixel that a texture was drawn on, since the picture was cleared: 1 / z (binary64).
+  mem depth: u64[32640];
+  reg deep: u1;               // some are not 0
+  proc clear_step() {
+    let c: u4 = ink(arg[0][3:0]);
+    if clip_l == 0 && clip_t == 0 && clip_r == 240 && clip_b == 136 {
+      for k: u32 in 0..32 { ram[at_bank(at + k)] = cat(c, c); }
+      if deep == 1 { for k: u32 in 0..64 { depth[(at << 1) + k] = 0; } }
+      at = at + 32;
+      if at == TIC_SCREEN_BYTES {
+        deep = 0;
+        drawing = NOTHING;
+      }
+    } else {
+      // Pixels at + clip_l of row `step_y`.
+      let y: u32 = clip_t + step_y;
+      if slt(y, clip_b) == 0 || slt(clip_l, clip_r) == 0 {
+        drawing = NOTHING;
+      } else {
+        for k: u32 in 0..16 {
+          let x: u32 = clip_l + at + k;
+          if x < clip_r {
+            put(y * 240 + x, c);
+            depth[y * 240 + x] = 0;
+          }
+        }
+        if clip_l + at + 16 < clip_r {
+          at = at + 16;
+        } else {
+          at = 0;
+          step_y = step_y + 1;
+        }
+      }
+    }
+  }
+  reg step_y: u32;
+
+  // ----- sprites, tiles and characters ------------------------------------------------------------------------------
+
+  // Which pictures are used, a number of 4 bits: 0 and 1 the fonts, with 1 bit for each pixel; 2 and 3 the tiles and the
+  // sprites with 4 bits; 4-7 with 2 bits, in two pages, first of the tiles and then of the sprites; 8-15 with 1 bit, in
+  // four pages. A page has 16 x 16 tiles. Where pixels have fewer bits, a tile's 32 bytes are 2 or 4 tiles side by side.
+  reg sheet: u4;
+  fn pages_log(s: u4) -> u32 { return s[3] == 1 ? 2 : (s[2] == 1 ? 1 : 0); }
+  fn first_page(s: u4) -> u32 { return s[3] == 1 ? zext(s[1:0], 32) : (s[2] == 1 ? zext(s[0], 32) : 0); }
+  fn first_bank(s: u4) -> u32 { return zext(s[3] == 1 ? s[2] : (s[2] == 1 ? s[1] : (s[1] == 1 ? s[0] : 0)), 32); }
+  fn sheet_start(s: u4) -> u32 { return s < 2 ? TIC_FONT : TIC_TILES; }
+  fn tile_bytes_log(s: u4) -> u32 { return s < 2 ? 3 : 5; }
+  // Pixel n of the picture at a.
+  fn picture_pixel(s: u4, a: u32, n: u32) -> u4 {
+    if s[3:1] == 1 {
+      let b: u8 = ram[a + (n >> 1)];
+      return n[0] == 1 ? b[7:4] : b[3:0];
+    }
+    if s[3:2] == 1 { return zext((ram[a + (n >> 2)] >> cat(n[1:0], 1'd0))[1:0], 4); }
+    return zext((ram[a + (n >> 3)] >> n[2:0])[0], 4);
+  }
+  // Where tile `index` of the sheet begins: its address, 31..6, and its first pixel there, 5..0. `local`: it is one of the 256 tiles
+  // of the sheet's own page; else the pages, and after them the banks, follow one another.
+  fn tile_place(s: u4, index: u32, local: u1) -> u32 {
+    let l: u32 = pages_log(s);
+    let pages: u32 = 1 << l;
+    let within: u32 = local == 1 ? index & 255 : index & ((256 << l) - 1);
+    let across: u32 = local == 1 ? within & 15 : within & ((16 << l) - 1);
+    let page: u32 = local == 1 ? first_page(s) : ((across >> 4) + first_page(s)) & (pages - 1);
+    let b: u32 = local == 1 ? first_bank(s) : ((index >> (8 + l)) + first_bank(s)) & 1;
+    let down: u32 = (local == 1 ? within >> 4 : within >> (4 + l)) & 15;
+    let n: u32 = (b * 256) + (down * 16) + ((page * 16) >> l) + ((across & 15) >> l);
+    return ((sheet_start(s) + (n << tile_bytes_log(s))) << 6) | (((across & 15) & (pages - 1)) << 3);
+  }
+  // Pixel (x, y) of the whole sheet.
+  fn sheet_pixel(s: u4, x: u32, y: u32) -> u4 {
+    let l: u32 = pages_log(s);
+    let b: u32 = ((y >> 7) + first_bank(s)) & 1;
+    let page: u32 = ((x >> 7) + first_page(s)) & ((1 << l) - 1);
+    let n: u32 = (b << 8) + ((y & 127) >> 3 << 4) + ((page << 4) >> l) + ((x & 127) >> (3 + l));
+    return picture_pixel(s, sheet_start(s) + (n << tile_bytes_log(s)), (x & ((8 << l) - 1)) + ((y & 7) << (3 + l)));
+  }
+
+  // The tile that is drawn. A step draws a row of its pixels, or if it is enlarged, one of its pixels.
+  reg tile_on: u1;
+  reg tile_from: u32;         // tile_place
+  reg tile_x: u32;
+  reg tile_y: u32;
+  reg tile_scale: u32;
+  reg tile_turn: u3;          // 0 the other way across, 1 down, 2 across and down exchanged
+  reg tile_i: u7;
+  fn tile_pixel(from: u32, x: u32, y: u32) -> u4 {
+    return picture_pixel(sheet, from >> 6, zext(from[5:0], 32) + x + (y << (3 + pages_log(sheet))));
+  }
+  fn turned(flip: u2, rotate: u2) -> u3 {
+    return cat(rotate[0], flip ^ (rotate == 1 ? 2'd1 : (rotate == 2 ? 2'd3 : (rotate == 3 ? 2'd2 : 2'd0))));
+  }
+  proc draw_tile(from: u32, x: u32, y: u32, scale: u32, turn: u3) {
+    let size: u32 = scale << 3;
+    tile_from = from;
+    tile_x = x;
+    tile_y = y;
+    tile_scale = scale;
+    tile_turn = turn;
+    tile_i = 0;
+    tile_on = sgt(scale, 0) == 1 && sge(x + size - 1, clip_l) == 1 && sge(y + size - 1, clip_t) == 1 && slt(x, clip_r) == 1 && slt(y, clip_b) == 1;
+  }
+  fn turned_pixel(px: u32, py: u32) -> u4 {
+    let ix: u32 = tile_turn[0] == 1 ? 7 - px : px;
+    let iy: u32 = tile_turn[1] == 1 ? 7 - py : py;
+    return tile_pixel(tile_from, tile_turn[2] == 1 ? iy : ix, tile_turn[2] == 1 ? ix : iy);
+  }
+  proc tile_step() {
+    if tile_scale == 1 {
+      let y: u32 = tile_y + zext(tile_i, 32);
+      if sge(y, clip_t) == 1 && slt(y, clip_b) == 1 {
+        for px: u32 in 0..8 {
+          let x: u32 = tile_x + px;
+          if sge(x, clip_l) == 1 && slt(x, clip_r) == 1 {
+            let c: u4 = turned_pixel(px, zext(tile_i, 32));
+            if (clear_inks >> c)[0] == 0 { put(y * 240 + x, ink(c)); }
+          }
+        }
+      }
+      tile_i = tile_i + 1;
+      if tile_i == 8 { tile_on = 0; }
+    } else {
+      let c: u4 = turned_pixel(zext(tile_i[2:0], 32), zext(tile_i[5:3], 32));
+      if (clear_inks >> c)[0] == 0 {
+        fill(tile_x + zext(tile_i[2:0], 32) * tile_scale, tile_y + zext(tile_i[5:3], 32) * tile_scale, tile_scale, tile_scale, ink(c));
+      }
+      tile_i = tile_i + 1;
+      if tile_i == 64 { tile_on = 0; }
+    }
+  }
+
+  reg cell_i: u32;            // the next tile of a sprite or of the map: across,
+  reg cell_j: u32;            // and down
+  proc sprite_step() {
+    let w: u32 = arg[6];
+    let h: u32 = arg[7];
+    let flip: u2 = arg[4][1:0];
+    let rotate: u2 = arg[5][1:0];
+    let size: u32 = arg[3] << 3;
+    // Nothing is drawn of tiles that would be outside the clipping area if they were not turned.
+    let outside: u1 = slt(arg[1] + w * size - 1, clip_l) == 1 || slt(arg[2] + h * size - 1, clip_t) == 1 || sge(arg[1], clip_r) == 1 || sge(arg[2], clip_b) == 1;
+    if arg[0][31] == 1 {
+      drawing = NOTHING;
+    } else if w == 1 && h == 1 {
+      draw_tile(tile_place(sheet, arg[0], 0), arg[1], arg[2], arg[3], turned(flip, rotate));
+      step = 1;
+    } else if sle(w, 0) == 1 || sle(h, 0) == 1 || cell_i == w || outside == 1 {
+      drawing = NOTHING;
+    } else {
+      // Turned by a quarter, the tiles are exchanged across and down.
+      let both: u1 = flip[0] == flip[1];
+      let back_x: u1 = flip[0] ^ (rotate == 2 || (rotate == 1 && both == 0) || (rotate == 3 && both == 1));
+      let back_y: u1 = flip[1] ^ (rotate == 2 || (rotate == 1 && both == 1) || (rotate == 3 && both == 0));
+      let mx: u32 = back_x == 1 ? w - 1 - cell_i : cell_i;
+      let my: u32 = back_y == 1 ? h - 1 - cell_j : cell_j;
+      let across: u32 = rotate[0] == 1 ? cell_j : cell_i;
+      let down: u32 = rotate[0] == 1 ? cell_i : cell_j;
+      draw_tile(tile_place(sheet, arg[0] + mx + (my << (4 + pages_log(sheet))), 0), arg[1] + across * size, arg[2] + down * size, arg[3], turned(flip, rotate));
+      cell_j = cell_j + 1;
+      if cell_j == h {
+        cell_j = 0;
+        cell_i = cell_i + 1;
+      }
+    }
+  }
+  proc map_step() {
+    let size: u32 = arg[6] << 3;
+    if sle(arg[6], 0) == 1 || sle(arg[2], 0) == 1 || sle(arg[3], 0) == 1 { drawing = NOTHING; }
+    for k: u8 in 0..16 {
+      if tile_on == 0 && drawing != NOTHING {
+        let x: u32 = arg[4] + cell_i * size;
+        let y: u32 = arg[5] + cell_j * size;
+        if cell_j == arg[3] || sge(y, clip_b) == 1 {
+          drawing = NOTHING;
+        } else if cell_i == arg[2] || sge(x, clip_r) == 1 || slt(y + size - 1, clip_t) == 1 {
+          cell_i = 0;
+          cell_j = cell_j + 1;
+        } else {
+          let c: u8 = ram[TIC_MAP + s32_modulo(arg[1] + cell_j, 136) * 240 + s32_modulo(arg[0] + cell_i, 240)];
+          draw_tile(tile_place(sheet, zext(c, 32), 1), x, y, arg[6], 0);
+          cell_i = cell_i + 1;
+        }
+      }
+    }
+  }
+
+  // A text: character `at` comes next, at pen_x. A step draws a character, or if it is enlarged, one of its pixels.
+  reg pen_x: u32;
+  reg pen_most: u32;
+  reg pen_y: u32;
+  reg char_from: u32;         // tile_place
+  reg char_left: u32;         // its first column that is drawn,
+  reg char_columns: u32;      // and how many are
+  reg char_i: u7;             // the pixels of an enlarged one that are done; 64: all
+  reg paper: u16;             // the values of a character's pixels that are not drawn
+  fn text_ink(c: u4) -> u4 { return arg[7][8] == 1 ? ink(c) : arg[7][3:0]; }
+  proc text_begin() {
+    let s: u4 = ram[at_bank(TIC_SHEET)][3:0];
+    let own: u1 = arg[7][8] == 0;
+    // A character of a sprite sheet is taken from the other half of the sheet than a sprite.
+    sheet = own == 1 ? 1 : s ^ (s[3] == 1 ? 4'd4 : (s[2] == 1 ? 4'd2 : 4'd1));
+    paper = own == 1 ? (arg[7][7:0] == 255 ? 16'd3 : 16'd1) : clear_inks;
+    pen_x = arg[0];
+    pen_most = arg[0];
+    pen_y = arg[1];
+    char_i = 64;
+  }
+  proc text_step() {
+    let n: u32 = val[text + 1][31:0];
+    let c: u8 = at < n ? (val[text + 3 + (at >> 3)] >> cat(at[2:0], 3'd0))[7:0] : 0;
+    let scale: u32 = arg[4];
+    if char_i != 64 {
+      let px: u32 = zext(char_i[2:0], 32);
+      let v: u4 = tile_pixel(char_from, char_left + px, zext(char_i[5:3], 32));
+      if px < char_columns && (paper >> v)[0] == 0 { fill(pen_last + px * scale, pen_y + zext(char_i[5:3], 32) * scale, scale, scale, text_ink(v)); }
+      char_i = char_i + 1;
+    } else if c == 0 {
+      text_width = s32_most(pen_x, pen_most) - arg[0];
+      drawing = NOTHING;
+    } else if c == 10 {
+      pen_most = s32_most(pen_x, pen_most);
+      pen_x = arg[0];
+      pen_y = pen_y + arg[3] * scale;
+      at = at + 1;
+    } else {
+      let from: u32 = tile_place(sheet, zext(cat(c[7] ^ arg[6][0], c[6:0]), 32), 1);
+      var columns: u8 = 0;    // that have a pixel
+      for y: u32 in 0..8 {
+        for x: u32 in 0..8 { if (paper >> tile_pixel(from, x, y))[0] == 0 { columns = columns | (8'd1 << x[2:0]); } }
+      }
+      var first: u32 = 0;
+      var end: u32 = 8;
+      if arg[5] == 0 {
+        if columns == 0 {
+          first = 8;
+        } else {
+          for k: u32 in 0..8 { if (columns >> first[2:0])[0] == 0 { first = first + 1; } }
+          for k: u32 in 0..8 { if (columns >> k)[0] == 1 { end = k + 1; } }
+        }
+      }
+      let size: u32 = end - first;
+      if scale == 1 {
+        for y: u32 in 0..8 {
+          for x: u32 in 0..8 {
+            if x < size {
+              let v: u4 = tile_pixel(from, first + x, y);
+              if (paper >> v)[0] == 0 { plot(pen_x + x, pen_y + y, text_ink(v)); }
+            }
+          }
+        }
+      } else if sgt(scale, 0) == 1 {
+        char_from = from;
+        char_left = first;
+        char_columns = size;
+        char_i = 0;
+        pen_last = pen_x;
+      }
+      pen_x = pen_x + (arg[5] == 0 && size != 0 ? size + 1 : arg[2]) * scale;
+      at = at + 1;
+    }
+  }
+  reg pen_last: u32;
+
+  // ----- ellipses and round rectangles ------------------------------------------------------------------------------
+
+  // Their edges: points, which are drawn, or of which each row's outermost are kept to draw what is between them.
+  mem side_l: u16[136];
+  mem side_r: u16[136];
+  reg edge_drawn: u1;
+  reg edge_kept: u1;
+  reg edge_c: u4;
+  proc edge(x: u32, y: u32) {
+    if edge_drawn == 1 { plot(x, y, edge_c); }
+    if edge_kept == 1 && y < 136 {
+      if slt(x, sext(side_l[y], 32)) == 1 { side_l[y] = x[15:0]; }
+      if sgt(x, sext(side_r[y], 32)) == 1 { side_r[y] = x[15:0]; }
+    }
+  }
+  proc no_sides() {
+    for k: u8 in 0..34 {
+      side_l[at + zext(k, 32)] = 240;
+      side_r[at + zext(k, 32)] = 0xFFFF;
+    }
+    at = at + 34;
+  }
+  // What is between the sides, on the rows from `at` up to, not including, side_end.
+  reg side_end: u32;
+  proc between(from: u32, end: u32) {
+    at = s32_most(clip_t, from);
+    side_end = s32_least(clip_b, end);
+  }
+  proc side_row() {
+    fill(sext(side_l[at], 32), at, sext(side_r[at], 32) + 1 - sext(side_l[at], 32), 1, edge_c);
+    at = at + 1;
+  }
+
+  reg x0: u32;
+  reg y0: u32;
+  reg x1: u32;
+  reg y1: u32;
+  reg grow_x: u64;            // what the error grows by, two's complement
+  reg grow_y: u64;
+  reg more_x: u64;            // and that by
+  reg more_y: u64;
+  reg error: u64;
+  reg tall: u32;
+  proc ellipse_begin() {
+    let a: u64 = zext(arg[2] << 1, 64);
+    let b: u64 = zext(arg[3] << 1, 64);
+    let dx: u64 = 4 * (1 - a) * b * b;
+    let dy: u64 = 4 * a * a;
+    x0 = arg[0] - arg[2];
+    x1 = arg[0] + arg[2];
+    y0 = arg[1];
+    y1 = arg[1];
+    tall = arg[3] << 1;
+    grow_x = dx;
+    grow_y = dy;
+    more_x = 8 * b * b;
+    more_y = 8 * a * a;
+    error = dx + dy;
+  }
+  proc ellipse_edge() {
+    if sle(x0, x1) == 1 {
+      edge(x1, y0);
+      edge(x0, y0);
+      edge(x0, y1);
+      edge(x1, y1);
+      let twice: u64 = error << 1;
+      var e: u64 = error;
+      var y: u64 = grow_y;
+      if sle(twice, y) == 1 {
+        y0 = y0 + 1;
+        y1 = y1 - 1;
+        y = y + more_y;
+        e = e + y;
+        grow_y = y;
+      }
+      if sge(twice, grow_x) == 1 || sgt(e << 1, y) == 1 {
+        x0 = x0 + 1;
+        x1 = x1 - 1;
+        grow_x = grow_x + more_x;
+        e = e + grow_x;
+      }
+      error = e;
+    } else if slt(y0 - y1, tall) == 1 {
+      // The top and the bottom of a thin one.
+      edge(x0 - 1, y0);
+      edge(x1 + 1, y0);
+      edge(x0 - 1, y1);
+      edge(x1 + 1, y1);
+      y0 = y0 + 1;
+      y1 = y1 - 1;
+    } else {
+      step = 2;
+    }
+  }
+  proc ellipse_step() {
+    let filled: u1 = drawing == ELLIPSE;
+    match step {
+      0 => {
+        // An ellipse with a negative radius is none.
+        if arg[2][31] == 1 || arg[3][31] == 1 {
+          drawing = NOTHING;
+        } else if filled == 1 && at < 136 {
+          no_sides();
+        } else {
+          edge_drawn = !filled;
+          edge_kept = filled;
+          edge_c = ink(arg[4][3:0]);
+          ellipse_begin();
+          step = 1;
+        }
+      }
+      1 => { for k: u8 in 0..2 { if step == 1 { ellipse_edge(); } } }
+      2 => {
+        between(arg[1] - arg[3], arg[1] + arg[3] + 2);
+        step = 3;
+      }
+      _ => { if filled == 1 && slt(at, side_end) == 1 { side_row(); } else { drawing = NOTHING; } }
+    }
+  }
+
+  reg radius: u32;
+  reg exponent: u64;          // binary64
+  reg radius_power: u32;      // binary32, as the other powers here
+  reg corner_x: u32;
+  reg corner_y: u32;
+  fn power(v: u32) -> u32 { return f32_from_f64(f64_pow(f64_from_f32(v), exponent)); }
+  proc round_begin() {
+    let w: u32 = arg[2][31] == 1 ? 0 - arg[2] : arg[2];
+    let h: u32 = arg[3][31] == 1 ? 0 - arg[3] : arg[3];
+    let most: u32 = s32_least(w, h) >> 1;
+    let r: u32 = sle(arg[5], 0) == 1 || sgt(arg[5], most) == 1 ? most : arg[5];
+    let e: u64 = f64_from_f32(arg[6]);
+    radius = r;
+    exponent = e[63] == 1 || e == 0 ? 0x4000000000000000
+      : (f64_lt(e, 0x3FD3333333333333) == 1 ? f64_from_f32(0x3E99999A) : (f64_lt(0x4020000000000000, e) == 1 ? 0x4020000000000000 : e));
+    x0 = arg[0];
+    x1 = arg[0] + arg[2];
+    y0 = arg[1];
+    y1 = arg[1] + arg[3];
+    at = arg[1] + r;
+    corner_x = 0;
+    corner_y = r;
+  }
+  proc round_corner() {
+    let x: u32 = corner_x;
+    let y: u32 = corner_y;
+    let l: u32 = x0 + radius;
+    let r: u32 = x1 - radius;
+    let t: u32 = y0 + radius;
+    let b: u32 = y1 - radius;
+    edge(l - x, t - y);
+    edge(l - x, b + y);
+    edge(r + x, t - y);
+    edge(r + x, b + y);
+    if x != y {
+      edge(l - y, t - x);
+      edge(l - y, b + x);
+      edge(r + y, t - x);
+      edge(r + y, b + x);
+    }
+    let fx: u32 = f32_from_s32(x);
+    let fy: u32 = f32_from_s32(y);
+    let px0: u32 = power(fx);
+    let px1: u32 = power(f32_add(fx, 0x3F800000));
+    let py0: u32 = power(fy);
+    let py1: u32 = power(f32_sub(fy, 0x3F800000));
+    let across: u32 = f32_abs(f32_sub(f32_add(px1, py0), radius_power));
+    let aslant: u32 = f32_abs(f32_sub(f32_add(px1, py1), radius_power));
+    let down: u32 = f32_abs(f32_sub(f32_add(px0, py1), radius_power));
+    let far: u1 = slt(x, y - 1);
+    if f32_le(across, aslant) == 1 && f32_le(across, down) == 1 && far == 1 {
+      corner_x = x + 1;
+    } else if f32_le(down, aslant) == 1 && far == 1 {
+      corner_y = y - 1;
+    } else {
+      corner_x = x + 1;
+      corner_y = y - 1;
+    }
+  }
+  proc round_step() {
+    let filled: u1 = drawing == ROUND;
+    match step {
+      0 => {
+        if arg[5] == 0 {
+          if filled == 1 {
+            fill(arg[0], arg[1], arg[2], arg[3], ink(arg[4][3:0]));
+            drawing = NOTHING;
+          } else {
+            drawing = FRAME;
+          }
+        } else if at < 136 {
+          no_sides();
+        } else {
+          edge_drawn = !filled;
+          edge_kept = 1;
+          edge_c = ink(arg[4][3:0]);
+          round_begin();
+          step = arg[2][31] == 1 || arg[3][31] == 1 ? 3 : 1;
+        }
+      }
+      1 => {
+        // The straight sides of a tall one.
+        for k: u8 in 0..8 {
+          if step == 1 {
+            if slt(at, y1 - radius) == 1 {
+              edge(x0, at);
+              edge(x1, at);
+              at = at + 1;
+            } else {
+              radius_power = power(f32_from_s32(radius));
+              step = 2;
+            }
+          }
+        }
+      }
+      2 => { if sle(corner_x, corner_y) == 1 { round_corner(); } else { step = 3; } }
+      3 => {
+        between(arg[1], filled == 1 ? arg[1] + arg[3] + 2 : arg[1] + 1);
+        step = 4;
+      }
+      4 => {
+        if slt(at, side_end) == 1 {
+          side_row();
+        } else if filled == 1 {
+          drawing = NOTHING;
+        } else {
+          between(arg[1] + arg[3], arg[1] + arg[3] + 1);
+          step = 5;
+        }
+      }
+      _ => { if slt(at, side_end) == 1 { side_row(); } else { drawing = NOTHING; } }
+    }
+  }
+
+  // ----- lines ------------------------------------------------------------------------------------------------------
+
+  // A line: numbers of C's type float. It goes along the axis on which it is longer: from `along` up to, not including,
+  // along_end, a pixel in each step; `beside` is where it is on the other axis, and its last pixel is at (along_end, beside_end).
+  reg line_down: u1;          // that axis is y
+  reg along: u32;
+  reg along_end: u32;
+  reg beside: u32;
+  reg beside_end: u32;
+  reg slope: u32;
+  reg line_on: u1;
+  reg line_c: u4;
+  proc line(ax: u32, ay: u32, bx: u32, by: u32, c: u4) {
+    let down: u1 = f32_lt(f32_abs(f32_sub(ax, bx)), f32_abs(f32_sub(ay, by)));
+    let a: u32 = down == 1 ? ay : ax;
+    let b: u32 = down == 1 ? by : bx;
+    let s: u32 = down == 1 ? ax : ay;
+    let t: u32 = down == 1 ? bx : by;
+    let back: u1 = f32_lt(b, a);
+    var from: u32 = back == 1 ? b : a;
+    var to: u32 = back == 1 ? a : b;
+    var side: u32 = back == 1 ? t : s;
+    var side_to: u32 = back == 1 ? s : t;
+    let tilt: u32 = f32_div(f32_sub(side_to, side), f32_sub(to, from));
+    if f32_lt(from, 0) == 1 {
+      side = f32_sub(side, f32_mul(from, tilt));
+      from = 0;
+    }
+    if f32_lt(0x43700000, to) == 1 {        // 240
+      side_to = f32_add(side_to, f32_mul(f32_sub(0x43700000, from), tilt));
+      to = 0x43700000;
+    }
+    line_down = down;
+    along = from;
+    along_end = to;
+    beside = side;
+    beside_end = side_to;
+    slope = tilt;
+    line_c = c;
+    line_on = 1;
+  }
+  proc line_step() {
+    let more: u1 = f32_lt(along, along_end);
+    let a: u32 = s32_from_f32(more == 1 ? along : along_end);
+    let s: u32 = s32_from_f32(more == 1 ? beside : beside_end);
+    plot(line_down == 1 ? s : a, line_down == 1 ? a : s, line_c);
+    if more == 1 {
+      along = f32_add(along, 0x3F800000);
+      beside = f32_add(beside, slope);
+    } else {
+      line_on = 0;
+    }
+  }
+  proc triangle_frame() {
+    let now: u4 = step;
+    let c: u4 = ink(arg[6][3:0]);
+    step = now + 1;
+    match now {
+      0 => { line(arg[0], arg[1], arg[2], arg[3], c); }
+      1 => { line(arg[2], arg[3], arg[4], arg[5], c); }
+      2 => { line(arg[4], arg[5], arg[0], arg[1], c); }
+      _ => { drawing = NOTHING; }
+    }
+  }
+
+  // ----- filling what is around a point -----------------------------------------------------------------------------
+
+  // Paul Heckbert's seed fill, with a queue of segments: 8..0 and 17..9 the first and last pixel of one that was filled, 27..18 its row,
+  // and 28 the direction in which the row beside it is to be looked at, 1 up.
+  mem queue: u29[400];
+  reg queue_in: u32;
+  reg queue_out: u32;
+  reg seed: u4;               // the colour that was there
+  reg paint_c: u4;
+  reg paint_edge: u8;         // the colour of the edge, 255: whatever is not `seed`
+  reg row_y: u32;
+  reg row_x: u32;
+  reg row_from: u32;          // the segment beside this row, from
+  reg row_to: u32;            // and to
+  reg row_up: u1;
+  reg row_l: u32;             // where the pixels that are filled now began
+  proc enqueue(y: u32, l: u32, r: u32, up: u1) {
+    let next: u32 = queue_in == 399 ? 0 : queue_in + 1;
+    let beside_y: u32 = up == 1 ? y - 1 : y + 1;
+    if next != queue_out && sge(beside_y, clip_t) == 1 && slt(beside_y, clip_b) == 1 {
+      queue[queue_in] = cat(up, y[9:0], r[8:0], l[8:0]);
+      queue_in = next;
+    }
+  }
+  fn paintable(x: u32, y: u32) -> u1 {
+    let c: u4 = x < 240 && y < 136 ? get(y * 240 + x) : 0;
+    return paint_edge == 255 ? c == seed : c != paint_c && zext(c, 8) != paint_edge;
+  }
+  proc paint_begin() {
+    let c: u4 = ink(arg[2][3:0]);
+    let e: u8 = arg[3][7:0] == 255 ? 255 : zext(ink(arg[3][3:0]), 8);
+    let was: u4 = get(arg[1] * 240 + arg[0]);
+    if inside(arg[0], arg[1]) == 0 || was == c || zext(was, 8) == e {
+      drawing = NOTHING;
+    } else {
+      seed = was;
+      paint_c = c;
+      paint_edge = e;
+      queue_in = 0;
+      queue_out = 0;
+      enqueue(arg[1], arg[0], arg[0], 0);
+      enqueue(arg[1] + 1, arg[0], arg[0], 1);
+      step = 1;
+    }
+  }
+  proc paint_step() {
+    match step {
+      0 => { paint_begin(); }
+      1 => {
+        if queue_in == queue_out {
+          drawing = NOTHING;
+        } else {
+          let q: u29 = queue[queue_out];
+          let y: u32 = zext(q[27:18], 32);
+          row_y = q[28] == 1 ? y - 1 : y + 1;
+          row_up = q[28];
+          row_from = zext(q[8:0], 32);
+          row_to = zext(q[17:9], 32);
+          row_x = zext(q[8:0], 32);
+          queue_out = queue_out == 399 ? 0 : queue_out + 1;
+          step = 2;
+        }
+      }
+      2 => {
+        // To the left of the segment's first pixel.
+        if sge(row_x, clip_l) == 1 && paintable(row_x, row_y) == 1 {
+          put(row_y * 240 + row_x, paint_c);
+          row_x = row_x - 1;
+        } else if sge(row_x, row_from) == 1 {
+          row_x = row_x + 1;
+          step = 4;
+        } else {
+          row_l = row_x + 1;
+          if slt(row_x + 1, row_from) == 1 { enqueue(row_y, row_x + 1, row_from - 1, !row_up); }
+          row_x = row_from + 1;
+          step = 3;
+        }
+      }
+      3 => {
+        // To the right.
+        if slt(row_x, clip_r) == 1 && paintable(row_x, row_y) == 1 {
+          put(row_y * 240 + row_x, paint_c);
+          row_x = row_x + 1;
+        } else {
+          enqueue(row_y, row_l, row_x - 1, row_up);
+          if sgt(row_x, row_to + 1) == 1 { enqueue(row_y, row_to + 1, row_x - 1, !row_up); }
+          row_x = row_x + 1;
+          step = 4;
+        }
+      }
+      _ => {
+        // The next pixel beside the segment that can be filled.
+        if sle(row_x, row_to) == 1 && paintable(row_x, row_y) == 0 {
+          row_x = row_x + 1;
+        } else {
+          row_l = row_x;
+          step = sle(row_x, row_to) == 1 ? 3 : 1;
+        }
+      }
+    }
+  }
+
+  // ----- triangles --------------------------------------------------------------------------------------------------
+
+  // A triangle: numbers of C's type double. Each pixel has three weights, one for each corner, that say how near it is
+  // to that corner; the pixels whose weights are all positive are in the triangle.
+  mem weight: u64[3];         // of the pixel at (tri_x, tri_y)
+  mem weight_row: u64[3];     // of the first pixel of that row
+  mem weight_x: u64[3];       // what they grow by to the right,
+  mem weight_y: u64[3];       // and down
+  mem corner_u: u64[3];       // the corners' places in the texture, divided by their depths if these are used,
+  mem corner_v: u64[3];
+  mem corner_z: u64[3];       // and 1 divided by the depths
+  reg by_depth: u1;
+  reg tri_x: u32;
+  reg tri_y: u32;
+  reg tri_l: u32;
+  reg tri_r: u32;
+  reg tri_b: u32;
+  reg tri_c: u4;
+  fn f64_least(a: u64, b: u64) -> u64 { return f64_lt(a, b) == 1 ? a : b; }
+  fn f64_most(a: u64, b: u64) -> u64 { return f64_lt(b, a) == 1 ? a : b; }
+  fn cross(ax: u64, ay: u64, bx: u64, by: u64, cx: u64, cy: u64) -> u64 {
+    return f64_sub(f64_mul(f64_sub(bx, ax), f64_sub(cy, ay)), f64_mul(f64_sub(by, ay), f64_sub(cx, ax)));
+  }
+  proc weigh(i: u2, ax: u64, ay: u64, bx: u64, by: u64, x: u64, y: u64, area: u64) {
+    weight_x[i] = f64_div(f64_sub(ay, by), area);
+    weight_y[i] = f64_div(f64_sub(bx, ax), area);
+    let w: u64 = f64_div(cross(ax, ay, bx, by, x, y), area);
+    weight_row[i] = w;
+    weight[i] = w;
+  }
+  proc triangle_begin() {
+    let ax: u64 = f64_from_f32(arg[0]);
+    let ay: u64 = f64_from_f32(arg[1]);
+    let bx: u64 = f64_from_f32(arg[2]);
+    let by: u64 = f64_from_f32(arg[3]);
+    let cx: u64 = f64_from_f32(arg[4]);
+    let cy: u64 = f64_from_f32(arg[5]);
+    let l: u32 = s32_most(s32_from_f64(f64_whole(f64_least(f64_least(ax, bx), cx), 1)), clip_l);
+    let t: u32 = s32_most(s32_from_f64(f64_whole(f64_least(f64_least(ay, by), cy), 1)), clip_t);
+    let r: u32 = s32_least(s32_from_f64(f64_whole(f64_most(f64_most(ax, bx), cx), 0)), clip_r);
+    let b: u32 = s32_least(s32_from_f64(f64_whole(f64_most(f64_most(ay, by), cy), 0)), clip_b);
+    let signed_area: u64 = cross(ax, ay, bx, by, cx, cy);
+    tri_l = l;
+    tri_x = l;
+    tri_y = t;
+    tri_r = r;
+    tri_b = b;
+    if sge(l, r) == 1 || sge(t, b) == 1 || s32_from_f64(f64_whole(signed_area, 1)) == 0 {
+      drawing = NOTHING;
+    } else {
+      // The corners go round one way: if they do not, the second and the third are exchanged.
+      let back: u1 = f64_lt(signed_area, 0);
+      let area: u64 = back == 1 ? f64_neg(signed_area) : signed_area;
+      let px: u64 = back == 1 ? cx : bx;
+      let py: u64 = back == 1 ? cy : by;
+      let qx: u64 = back == 1 ? bx : cx;
+      let qy: u64 = back == 1 ? by : cy;
+      let x: u64 = f64_add(f64_from_i32(l), 0x3FDFFFFF80000000);     // nearly a half
+      let y: u64 = f64_add(f64_from_i32(t), 0x3FDFFFFF80000000);
+      weigh(0, px, py, qx, qy, x, y, area);
+      weigh(1, qx, qy, ax, ay, x, y, area);
+      weigh(2, ax, ay, px, py, x, y, area);
+      let second: u4 = back == 1 ? 10 : 8;
+      let third: u4 = back == 1 ? 8 : 10;
+      let use_depth: u1 = arg[16][0] == 1 && f32_lt(arg[13], 0x34000000) == 0 && f32_lt(arg[14], 0x34000000) == 0 && f32_lt(arg[15], 0x34000000) == 0;
+      by_depth = use_depth;
+      if drawing == TEXTURE {
+        texture_corner(0, 6, arg[13], use_depth);
+        texture_corner(1, second, back == 1 ? arg[15] : arg[14], use_depth);
+        texture_corner(2, third, back == 1 ? arg[14] : arg[15], use_depth);
+        if use_depth == 1 { deep = 1; }
+        if arg[12] > 2 { drawing = NOTHING; }
+      } else {
+        tri_c = ink(arg[6][3:0]);
+      }
+      step = 1;
+    }
+  }
+  proc texture_corner(i: u2, k: u4, depth_of: u32, use_depth: u1) {
+    let u: u64 = f64_from_f32(arg[k]);
+    let v: u64 = f64_from_f32(arg[k + 1]);
+    let z: u64 = f64_from_f32(depth_of);
+    corner_u[i] = use_depth == 1 ? f64_div(u, z) : u;
+    corner_v[i] = use_depth == 1 ? f64_div(v, z) : v;
+    corner_z[i] = use_depth == 1 ? f64_div(0x3FF0000000000000, z) : z;
+  }
+  fn weighted(a: u64, b: u64, c: u64) -> u64 {
+    return f64_add(f64_add(f64_add(0, f64_mul(weight[0], a)), f64_mul(weight[1], b)), f64_mul(weight[2], c));
+  }
+  // The colour of the texture at (x, y), and in bit 4 whether it is drawn.
+  fn texel(x: u32, y: u32) -> u5 {
+    var c: u4 = 0;
+    if arg[12] == 0 {
+      c = sheet_pixel(sheet, x & ((128 << pages_log(sheet)) - 1), y & 255);
+    } else if arg[12] == 1 {
+      let u: u32 = s32_modulo(x, 1920);
+      let v: u32 = s32_modulo(y, 1088);
+      let from: u32 = tile_place(sheet, zext(ram[TIC_MAP + (v >> 3) * 240 + (u >> 3)], 32), 1);
+      c = tile_pixel(from, u & 7, v & 7);
+    } else {
+      let i: u32 = s32_modulo(y, 136) * 240 + s32_modulo(x, 240);
+      let b: u8 = ram[(bank == 1 ? 0 : TIC_RAM) + (i >> 1)];
+      c = i[0] == 1 ? b[7:4] : b[3:0];
+    }
+    return cat(!(clear_inks >> c)[0], ink(c));
+  }
+  proc triangle_pixel() {
+    let least: u64 = 0xBCB0000000000000;    // -2^-52
+    if f64_lt(least, weight[0]) == 1 && f64_lt(least, weight[1]) == 1 && f64_lt(least, weight[2]) == 1 {
+      let i: u32 = tri_y * 240 + tri_x;
+      if drawing == TRIANGLE {
+        put(i, tri_c);
+      } else {
+        let z: u64 = by_depth == 1 ? weighted(corner_z[0], corner_z[1], corner_z[2]) : 0;
+        if by_depth == 0 || f64_lt(depth[i], z) == 1 {
+          let u: u64 = weighted(corner_u[0], corner_u[1], corner_u[2]);
+          let v: u64 = weighted(corner_v[0], corner_v[1], corner_v[2]);
+          let c: u5 = texel(s32_from_f64(f64_whole(by_depth == 1 ? f64_div(u, z) : u, 1)), s32_from_f64(f64_whole(by_depth == 1 ? f64_div(v, z) : v, 1)));
+          if c[4] == 1 {
+            put(i, c[3:0]);
+            if by_depth == 1 { depth[i] = z; }
+          }
+        }
+      }
+    }
+    if tri_x + 1 == tri_r {
+      tri_x = tri_l;
+      tri_y = tri_y + 1;
+      for k: u2 in 0..3 {
+        let w: u64 = f64_add(weight_row[k], weight_y[k]);
+        weight_row[k] = w;
+        weight[k] = w;
+      }
+      if tri_y == tri_b { drawing = NOTHING; }
+    } else {
+      tri_x = tri_x + 1;
+      for k: u2 in 0..3 { weight[k] = f64_add(weight[k], weight_x[k]); }
+    }
+  }
+
+  // TIC-80's older function for a triangle with a texture: numbers of C's type float, and rows whose left end says where in the
+  // texture they begin, in 65536ths of a pixel.
+  mem side_u: u32[136];
+  mem side_v: u32[136];
+  reg slope_u: u32;           // what the place in the texture grows by to the right
+  reg slope_v: u32;
+  reg walk_y: u32;            // along an edge, binary32
+  reg walk_x: u32;
+  reg walk_u: u32;
+  reg walk_v: u32;
+  reg walk_end: u32;          // binary32
+  reg walk_dx: u32;
+  reg walk_du: u32;
+  reg walk_dv: u32;
+  reg row_u: u32;
+  reg row_v: u32;
+  reg row_end: u32;
+  fn f32_plane(a: u32, b: u32, c: u32) -> u32 {  // (a - c) * (y1 - y2) - (b - c) * (y0 - y2)
+    return f32_sub(f32_mul(f32_sub(a, c), f32_sub(arg[3], arg[5])), f32_mul(f32_sub(b, c), f32_sub(arg[1], arg[5])));
+  }
+  fn fixed(v: u32) -> u32 { return s32_from_f32(f32_mul(v, 0x47800000)); }
+  proc walk(i: u4, k: u4) {
+    let back: u1 = f32_lt(arg[(k << 1) + 1], arg[(i << 1) + 1]);
+    let a: u4 = back == 1 ? k : i;
+    let b: u4 = back == 1 ? i : k;
+    let top_y: u32 = arg[(a << 1) + 1];
+    let end_y: u32 = arg[(b << 1) + 1];
+    let dy: u32 = f32_sub(end_y, top_y);
+    let one: u1 = s32_from_f32(dy) == 0;
+    let dx: u32 = f32_sub(arg[b << 1], arg[a << 1]);
+    let du: u32 = f32_sub(arg[(b << 1) + 6], arg[(a << 1) + 6]);
+    let dv: u32 = f32_sub(arg[(b << 1) + 7], arg[(a << 1) + 7]);
+    let sx: u32 = one == 1 ? dx : f32_div(dx, dy);
+    let su: u32 = one == 1 ? du : f32_div(du, dy);
+    let sv: u32 = one == 1 ? dv : f32_div(dv, dy);
+    let above: u1 = f32_lt(top_y, 0);
+    let up: u32 = f32_sub(0, top_y);
+    let last: u32 = s32_from_f32(end_y);
+    walk_dx = sx;
+    walk_du = su;
+    walk_dv = sv;
+    walk_y = above == 1 ? 0 : top_y;
+    walk_x = above == 1 ? f32_add(arg[a << 1], f32_mul(sx, up)) : arg[a << 1];
+    walk_u = above == 1 ? f32_add(arg[(a << 1) + 6], f32_mul(su, up)) : arg[(a << 1) + 6];
+    walk_v = above == 1 ? f32_add(arg[(a << 1) + 7], f32_mul(sv, up)) : arg[(a << 1) + 7];
+    walk_end = f32_from_s32(sgt(last, 136) == 1 ? 136 : last);
+  }
+  proc walk_step() {
+    if f32_lt(walk_y, walk_end) == 1 {
+      let x: u32 = s32_from_f32(walk_x);
+      let y: u32 = s32_from_f32(walk_y);
+      if y < 136 {
+        if slt(x, sext(side_l[y], 32)) == 1 {
+          side_l[y] = x[15:0];
+          side_u[y] = fixed(walk_u);
+          side_v[y] = fixed(walk_v);
+        }
+        if sgt(x, sext(side_r[y], 32)) == 1 { side_r[y] = x[15:0]; }
+      }
+      walk_y = f32_add(walk_y, 0x3F800000);
+      walk_x = f32_add(walk_x, walk_dx);
+      walk_u = f32_add(walk_u, walk_du);
+      walk_v = f32_add(walk_v, walk_dv);
+    } else {
+      step = step + 1;
+    }
+  }
+  proc old_texture_step() {
+    match step {
+      0 => {
+        if at < 136 {
+          no_sides();
+        } else {
+          let area: u32 = f32_plane(arg[0], arg[2], arg[4]);
+          let one_by: u32 = f32_div(0x3F800000, area);
+          slope_u = fixed(f32_mul(f32_plane(arg[6], arg[8], arg[10]), one_by));
+          slope_v = fixed(f32_mul(f32_plane(arg[7], arg[9], arg[11]), one_by));
+          step = 1;
+          if f32_eq(area, 0) == 1 { drawing = NOTHING; }
+        }
+      }
+      1 => { walk(0, 1); step = 2; }
+      3 => { walk(1, 2); step = 4; }
+      5 => { walk(2, 0); step = 6; }
+      2 | 4 | 6 => { walk_step(); }
+      7 => {
+        row_y = s32_most(clip_t, 0);
+        step = 8;
+      }
+      8 => {
+        // The row after the last that may be drawn in is looked at too, but no pixel of it is drawn.
+        if sge(row_y, clip_b) == 1 {
+          drawing = NOTHING;
+        } else {
+          let l: u32 = sext(side_l[row_y], 32);
+          let r: u32 = sext(side_r[row_y], 32);
+          let cut: u32 = slt(l, clip_l) == 1 ? clip_l - l : 0;
+          row_x = l + cut;
+          row_u = side_u[row_y] + slope_u * cut;
+          row_v = side_v[row_y] + slope_v * cut;
+          row_end = s32_least(r, clip_r);
+          if sgt(r, l) == 1 { step = 9; } else { row_y = row_y + 1; }
+        }
+      }
+      _ => {
+        for k: u8 in 0..4 {
+          if slt(row_x, row_end) == 1 {
+            let c: u5 = texel(sar(row_u, 16), sar(row_v, 16));
+            if c[4] == 1 { put(row_y * 240 + row_x, c[3:0]); }
+            row_x = row_x + 1;
+            row_u = row_u + slope_u;
+            row_v = row_v + slope_v;
+          }
+        }
+        if slt(row_x, row_end) == 0 {
+          row_y = row_y + 1;
+          step = 8;
+        }
+      }
+    }
+  }
+
+  // ----- the functions ----------------------------------------------------------------------------------------------
+
+  proc begin() {
+    fresh = 0;
+    step = 0;
+    at = 0;
+    step_y = 0;
+    cell_i = 0;
+    cell_j = 0;
+    sheet = ram[at_bank(TIC_SHEET)][3:0];
+    if drawing == TEXT { text_begin(); }
+    if drawing == RECT {
+      fill(arg[0], arg[1], arg[2], arg[3], ink(arg[4][3:0]));
+      step = 1;
+    }
+    if drawing == TILE {
+      draw_tile(tile_place(sheet, arg[0], 1), arg[1], arg[2], arg[3], turned(arg[4][1:0], arg[5][1:0]));
+      step = 1;
+    }
+    if drawing == LINE {
+      line(arg[0], arg[1], arg[2], arg[3], ink(arg[4][3:0]));
+      step = 1;
+    }
+  }
+  proc go_on() {
+    match drawing {
+      CLEAR => { clear_step(); }
+      FRAME => { rect_frame(); }
+      ROUND | ROUND_FRAME => { round_step(); }
+      ELLIPSE | ELLIPSE_FRAME => { ellipse_step(); }
+      PAINT => { for k: u8 in 0..4 { if drawing != NOTHING { paint_step(); } } }
+      TRIANGLE_FRAME => { triangle_frame(); }
+      TRIANGLE | TEXTURE => { if step == 0 { triangle_begin(); } else { for k: u8 in 0..2 { if drawing != NOTHING { triangle_pixel(); } } } }
+      OLD_TEXTURE => { old_texture_step(); }
+      SPRITE => { if step == 1 { drawing = NOTHING; } else { sprite_step(); } }
+      MAP => { map_step(); }
+      TEXT => { text_step(); }
+      _ => { drawing = NOTHING; }
+    }
+  }
+
+  tick {
+    for k: u8 in 0..4 {
+      if fresh == 1 { begin(); }
+      if fill_rows != 0 {
+        fill_step();
+      } else if tile_on == 1 {
+        tile_step();
+      } else if line_on == 1 {
+        line_step();
+      } else if drawing != NOTHING {
+        go_on();
+      }
+    }
+  }
+}

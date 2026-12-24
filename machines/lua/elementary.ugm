@@ -1,0 +1,544 @@
+// The elementary functions of C's <math.h> on IEEE 754 binary64 numbers, held as their bits: powers, exponentials,
+// logarithms and trigonometry. Beside the arithmetic of machines/webassembly/float.ugm.
+//
+// Derived from the C library musl 1.1.21 (MIT; revision in machines/lua/about.json), whose functions are FreeBSD's, which are Sun
+// Microsystems' FDLIBM: "Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunSoft, a
+// Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is freely granted,
+// provided that this notice is preserved." (for __tan "Copyright 2004 Sun Microsystems, Inc.", with the same terms).
+// Results are musl's, bit for bit, but for sin, cos and tan of angles beyond 2^20 * pi / 2, which are reduced here in
+// another way, to the same precision: there the last bit is another in about one result of two thousand.
+
+fn f64_sub(a: u64, b: u64) -> u64 { return f64_add(a, f64_neg(b)); }
+fn f64_mla(a: u64, b: u64, c: u64) -> u64 { return f64_add(a, f64_mul(b, c)); }  // a + b * c, rounded twice
+fn f64_abs(a: u64) -> u64 { return cat(1'b0, a[62:0]); }
+fn f64_high(a: u64) -> u64 { return cat(a[63:32], 32'd0); }                 // without its lower 32 bits
+fn f64_from_i32(v: u32) -> u64 { return f64_from_int(v[31], zext(v[31] == 1 ? 0 - v : v, 64)); }
+
+// a * 2^n, n in two's complement.
+fn f64_scale(a: u64, n: u32) -> u64 {
+  if a[62:0] == 0 || a[62:52] == 0x7FF { return a; }
+  if sgt(n, 3000) { return cat(a[63], INF64[62:0]); }
+  if slt(n, 0 - 3000) { return cat(a[63], 63'd0); }
+  return f64_pack(a[63], f64_exp(a) + n[15:0], f64_sig(a) << 10);
+}
+
+fn f64_fmod(x: u64, y: u64) -> u64 {
+  if f64_nan(x) || f64_nan(y) || x[62:52] == 0x7FF || y[62:0] == 0 { return NAN64; }
+  if y[62:52] == 0x7FF || x[62:0] < y[62:0] { return x; }
+  // Whole numbers m * 2^e with the same e: the remainder of x's by y's, 10 bits at a time.
+  let ey: u32 = zext(y[62:52] == 0 ? 1 : y[62:52], 32);
+  let my: u64 = zext(cat(y[62:52] != 0, y[51:0]), 64);
+  var ex: u32 = zext(x[62:52] == 0 ? 1 : x[62:52], 32);
+  var r: u64 = zext(cat(x[62:52] != 0, x[51:0]), 64) % my;
+  for i: u8 in 0..206 {
+    let more: u32 = ex - ey;
+    if more == 0 || r == 0 {
+      return r == 0 ? cat(x[63], 63'd0) : f64_scale(f64_from_int(x[63], r), ey - 1075);
+    }
+    let k: u32 = more > 10 ? 10 : more;
+    r = (r << k) % my;
+    ex = ex - k;
+  }
+  return NAN64;
+}
+
+const HALF: u64 = 0x3FE0000000000000;
+const HALF_PI: u64 = 0x3FF921FB54442D18;
+const LN2_HIGH: u64 = 0x3FE62E42FEE00000;
+const LN2_LOW: u64 = 0x3DEA39EF35793C76;
+
+fn half_of(x: u64) -> u64 { return cat(x[63], HALF[62:0]); }
+fn f64_exp_of(x: u64) -> u64 {     // e^x
+  if f64_nan(x) { return NAN64; }
+  if f64_lt(0x40862E42FEFA39EF, x) { return INF64; }
+  if f64_lt(x, 0xC0874910D52D3051) { return 0; }
+  let hx: u32 = zext(x[62:32], 32);
+  var k: u32 = 0;
+  var hi: u64 = x;
+  var lo: u64 = 0;
+  var r: u64 = x;
+  if hx > 0x3fd62e42 {
+    if hx >= 0x3ff0a2b2 {
+      let turns: u32 = f64_int(f64_add(f64_mul(0x3FF71547652B82FE, x), half_of(x)))[31:0];
+      k = x[63] == 1 ? 0 - turns : turns;
+    } else {
+      k = x[63] == 1 ? 0xFFFFFFFF : 1;
+    }
+    let n: u64 = f64_from_i32(k);
+    hi = f64_sub(x, f64_mul(n, LN2_HIGH));
+    lo = f64_mul(n, LN2_LOW);
+    r = f64_sub(hi, lo);
+  } else if hx <= 0x3e300000 {
+    return f64_add(0x3FF0000000000000, x);
+  }
+  let z: u64 = f64_mul(r, r);
+  let c: u64 = f64_sub(r, f64_mul(z, f64_mla(0x3FC555555555553E, z, f64_mla(0xBF66C16C16BEBD93, z,
+    f64_mla(0x3F11566AAF25DE2C, z, f64_mla(0xBEBBBD41C5D26BF1, z, 0x3E66376972BEA4D0))))));
+  return f64_scale(f64_add(0x3FF0000000000000, f64_add(f64_sub(f64_div(f64_mul(r, c), f64_sub(0x4000000000000000, c)),
+    lo), hi)), k);
+}
+
+// The logarithm of a positive finite number x = 2^k * (1 + f) with 1 + f from sqrt(2) / 2 to sqrt(2): k and f, and what
+// log(1 + f) is beyond f - f * f / 2, which is s * (f * f / 2 + R).
+fn log_k(x: u64) -> u32 {
+  let n: u64 = x[62:52] == 0 ? f64_mul(x, 0x4350000000000000) : x;
+  return ((n[63:32] + 0x00095F62) >> 20) - (x[62:52] == 0 ? 1023 + 54 : 1023);
+}
+fn log_f(x: u64) -> u64 {
+  let n: u64 = x[62:52] == 0 ? f64_mul(x, 0x4350000000000000) : x;
+  let h: u32 = ((n[63:32] + 0x00095F62) & 0x000FFFFF) + 0x3FE6A09E;
+  return f64_sub(cat(h, n[31:0]), 0x3FF0000000000000);
+}
+fn log_rest(f: u64) -> u64 {
+  let s: u64 = f64_div(f, f64_add(0x4000000000000000, f));
+  let z: u64 = f64_mul(s, s);
+  let w: u64 = f64_mul(z, z);
+  let t1: u64 = f64_mul(w, f64_mla(0x3FD999999997FA04, w, f64_mla(0x3FCC71C51D8E78AF, w, 0x3FC39A09D078C69F)));
+  let t2: u64 = f64_mul(z, f64_mla(0x3FE5555555555593, w, f64_mla(0x3FD2492494229359, w, f64_mla(0x3FC7466496CB03DE,
+    w, 0x3FC2F112DF3E5244))));
+  return f64_mul(s, f64_add(f64_mul(f64_mul(0x3FE0000000000000, f), f), f64_add(t2, t1)));
+}
+fn log_special(x: u64) -> u1 { return x[63] == 1 || x[62:0] == 0 || x[62:52] == 0x7FF || x == 0x3FF0000000000000; }
+fn log_of_special(x: u64) -> u64 {
+  if x[62:0] == 0 { return cat(1'b1, INF64[62:0]); }
+  if x[63] == 1 || f64_nan(x) { return NAN64; }
+  return x[62:52] == 0x7FF ? x : 0;
+}
+fn f64_log(x: u64) -> u64 {
+  if log_special(x) { return log_of_special(x); }
+  let f: u64 = log_f(x);
+  let k: u64 = f64_from_i32(log_k(x));
+  return f64_mla(f64_add(f64_sub(f64_mla(log_rest(f), k, LN2_LOW), f64_mul(f64_mul(0x3FE0000000000000, f), f)), f), k,
+    LN2_HIGH);
+}
+fn f64_log2(x: u64) -> u64 {
+  if log_special(x) { return log_of_special(x); }
+  let f: u64 = log_f(x);
+  let half: u64 = f64_mul(f64_mul(0x3FE0000000000000, f), f);
+  let hi: u64 = f64_high(f64_sub(f, half));
+  let lo: u64 = f64_add(f64_sub(f64_sub(f, hi), half), log_rest(f));
+  let vh: u64 = f64_mul(hi, 0x3FF7154765200000);
+  let vl: u64 = f64_mla(f64_mul(f64_add(lo, hi), 0x3DE705FC2EEFA200), lo, 0x3FF7154765200000);
+  let y: u64 = f64_from_i32(log_k(x));
+  let w: u64 = f64_add(y, vh);
+  return f64_add(f64_add(vl, f64_add(f64_sub(y, w), vh)), w);
+}
+fn f64_log10(x: u64) -> u64 {
+  if log_special(x) { return log_of_special(x); }
+  let f: u64 = log_f(x);
+  let half: u64 = f64_mul(f64_mul(0x3FE0000000000000, f), f);
+  let hi: u64 = f64_high(f64_sub(f, half));
+  let lo: u64 = f64_add(f64_sub(f64_sub(f, hi), half), log_rest(f));
+  let vh: u64 = f64_mul(hi, 0x3FDBCB7B15200000);
+  let k: u64 = f64_from_i32(log_k(x));
+  let y: u64 = f64_mul(k, 0x3FD34413509F6000);
+  let vl: u64 = f64_mla(f64_mla(f64_mul(k, 0x3D59FEF311F12B36), f64_add(lo, hi), 0x3DBB9438CA9AADD5), lo,
+    0x3FDBCB7B15200000);
+  let w: u64 = f64_add(y, vh);
+  return f64_add(f64_add(vl, f64_add(f64_sub(y, w), vh)), w);
+}
+
+fn f64_pow(x: u64, y: u64) -> u64 {
+  let hx: u32 = x[63:32];
+  let ix: u32 = zext(x[62:32], 32);
+  let iy: u32 = zext(y[62:32], 32);
+  if y[62:0] == 0 || x == 0x3FF0000000000000 { return 0x3FF0000000000000; }
+  if f64_nan(x) || f64_nan(y) { return NAN64; }
+  // For x < 0, whether y is whole: 0 no, 1 odd, 2 even.
+  var whole: u2 = 0;
+  if x[63] == 1 {
+    if iy >= 0x43400000 {
+      whole = 2;
+    } else if iy >= 0x3FF00000 {
+      let below: u6 = (52 - (y[62:52] - 1023))[5:0];
+      let sig: u64 = zext(cat(1'b1, y[51:0]), 64);
+      if ((sig >> below) << below) == sig { whole = (sig >> below)[0] == 1 ? 1 : 2; }
+    }
+  }
+  if y[31:0] == 0 {
+    if iy == 0x7FF00000 {
+      if x[62:0] == 0x3FF0000000000000 { return 0x3FF0000000000000; }
+      if ix >= 0x3FF00000 { return y[63] == 0 ? y : 0; }
+      return y[63] == 0 ? 0 : INF64;
+    }
+    if iy == 0x3FF00000 { return y[63] == 0 ? x : f64_div(0x3FF0000000000000, x); }
+    if y[63:32] == 0x40000000 { return f64_mul(x, x); }
+    if y[63:32] == 0x3FE00000 && x[63] == 0 { return f64_sqrt(x); }
+  }
+  let ax: u64 = f64_abs(x);
+  if x[31:0] == 0 && (ix == 0x7FF00000 || ix == 0 || ix == 0x3FF00000) {
+    let z: u64 = y[63] == 1 ? f64_div(0x3FF0000000000000, ax) : ax;
+    if x[63] == 1 {
+      if ix == 0x3FF00000 && whole == 0 { return NAN64; }
+      if whole == 1 { return f64_neg(z); }
+    }
+    return z;
+  }
+  if x[63] == 1 && whole == 0 { return NAN64; }
+  let s: u1 = x[63] == 1 && whole == 1;
+  let big: u64 = cat(s, INF64[62:0]);
+  let small: u64 = cat(s, 63'd0);
+  var t1: u64 = 0;
+  var t2: u64 = 0;
+  if iy > 0x41E00000 {
+    if iy > 0x43F00000 {
+      if ix <= 0x3FEFFFFF { return y[63] == 1 ? INF64 : 0; }
+      return y[63] == 0 ? INF64 : 0;
+    }
+    if ix < 0x3FEFFFFF { return y[63] == 1 ? big : small; }
+    if ix > 0x3FF00000 { return y[63] == 0 ? big : small; }
+    let t: u64 = f64_sub(ax, 0x3FF0000000000000);
+    let w: u64 = f64_mul(f64_mul(t, t), f64_sub(0x3FE0000000000000, f64_mul(t, f64_sub(0x3FD5555555555555, f64_mul(t,
+      0x3FD0000000000000)))));
+    let u: u64 = f64_mul(0x3FF7154760000000, t);
+    let v: u64 = f64_sub(f64_mul(t, 0x3E54AE0BF85DDF44), f64_mul(w, 0x3FF71547652B82FE));
+    t1 = f64_high(f64_add(u, v));
+    t2 = f64_sub(v, f64_sub(t1, u));
+  } else {
+    let a: u64 = ix < 0x00100000 ? f64_mul(ax, 0x4340000000000000) : ax;
+    var n: u32 = zext(a[62:52], 32) - (ix < 0x00100000 ? 1023 + 53 : 1023);
+    let j: u32 = zext(a[51:32], 32);
+    var h: u32 = j | 0x3FF00000;
+    let k: u1 = j > 0x3988E && j < 0xBB67A;
+    if j >= 0xBB67A {
+      n = n + 1;
+      h = h - 0x00100000;
+    }
+    let m: u64 = cat(h, a[31:0]);
+    let bp: u64 = k == 1 ? 0x3FF8000000000000 : 0x3FF0000000000000;
+    let u: u64 = f64_sub(m, bp);
+    let v: u64 = f64_div(0x3FF0000000000000, f64_add(m, bp));
+    let ss: u64 = f64_mul(u, v);
+    let sh: u64 = f64_high(ss);
+    let th: u64 = cat(((h >> 1) | 0x20000000) + 0x00080000 + (zext(k, 32) << 18), 32'd0);
+    let tl: u64 = f64_sub(m, f64_sub(th, bp));
+    let sl: u64 = f64_mul(v, f64_sub(f64_sub(u, f64_mul(sh, th)), f64_mul(sh, tl)));
+    let q: u64 = f64_mul(ss, ss);
+    let r: u64 = f64_mla(f64_mul(f64_mul(q, q), f64_mla(0x3FE3333333333303, q, f64_mla(0x3FDB6DB6DB6FABFF, q,
+      f64_mla(0x3FD55555518F264D, q, f64_mla(0x3FD17460A91D4101, q, f64_mla(0x3FCD864A93C9DB65, q,
+      0x3FCA7E284A454EEF)))))), sl, f64_add(sh, ss));
+    let s2: u64 = f64_mul(sh, sh);
+    let hh: u64 = f64_high(f64_add(f64_add(0x4008000000000000, s2), r));
+    let hl: u64 = f64_sub(r, f64_sub(f64_sub(hh, 0x4008000000000000), s2));
+    let uu: u64 = f64_mul(sh, hh);
+    let vv: u64 = f64_mla(f64_mul(sl, hh), hl, ss);
+    let ph: u64 = f64_high(f64_add(uu, vv));
+    let pl: u64 = f64_sub(vv, f64_sub(ph, uu));
+    let dl: u64 = k == 1 ? 0x3E4CFDEB43CFD006 : 0;
+    let zh: u64 = f64_mul(0x3FEEC709E0000000, ph);
+    let zl: u64 = f64_add(f64_mla(f64_mul(0xBE3E2FE0145B01F5, ph), pl, 0x3FEEC709DC3A03FD), dl);
+    let dh: u64 = k == 1 ? 0x3FE2B80340000000 : 0;
+    let t: u64 = f64_from_i32(n);
+    t1 = f64_high(f64_add(f64_add(f64_add(zh, zl), dh), t));
+    t2 = f64_sub(zl, f64_sub(f64_sub(f64_sub(t1, t), dh), zh));
+  }
+  let y1: u64 = f64_high(y);
+  let pl: u64 = f64_mla(f64_mul(f64_sub(y, y1), t1), y, t2);
+  var ph: u64 = f64_mul(y1, t1);
+  let z: u64 = f64_add(pl, ph);
+  let j: u32 = z[63:32];
+  if z[63] == 0 && j >= 0x40900000 {
+    if z != 0x4090000000000000 || f64_lt(f64_sub(z, ph), f64_add(pl, 0x3C971547652B82FE)) { return big; }
+  } else if zext(z[62:32], 32) >= 0x4090CC00 {
+    if z != 0xC090CC0000000000 || f64_lt(pl, f64_sub(z, ph)) || f64_eq(pl, f64_sub(z, ph)) { return small; }
+  }
+  let i: u32 = zext(z[62:32], 32);
+  var n: u32 = 0;
+  if i > 0x3FE00000 {
+    let m: u32 = j + (0x00100000 >> ((i >> 20) - 0x3FF + 1));
+    let k: u32 = zext(m[30:20], 32) - 0x3FF;
+    n = zext(cat(1'b1, m[19:0]), 32) >> (20 - k);
+    if j[31] == 1 { n = 0 - n; }
+    ph = f64_sub(ph, cat(m & ~(0x000FFFFF >> k), 32'd0));
+  }
+  let t: u64 = f64_high(f64_add(pl, ph));
+  let u: u64 = f64_mul(t, 0x3FE62E4300000000);
+  let v: u64 = f64_mla(f64_mul(f64_sub(pl, f64_sub(t, ph)), 0x3FE62E42FEFA39EF), t, 0xBE205C610CA86C39);
+  let e: u64 = f64_add(u, v);
+  let w: u64 = f64_sub(v, f64_sub(e, u));
+  let q: u64 = f64_mul(e, e);
+  let g: u64 = f64_sub(e, f64_mul(q, f64_mla(0x3FC555555555553E, q, f64_mla(0xBF66C16C16BEBD93, q,
+    f64_mla(0x3F11566AAF25DE2C, q, f64_mla(0xBEBBBD41C5D26BF1, q, 0x3E66376972BEA4D0))))));
+  let r: u64 = f64_sub(f64_div(f64_mul(e, g), f64_sub(g, 0x4000000000000000)), f64_mla(w, e, w));
+  let power: u64 = f64_scale(f64_sub(0x3FF0000000000000, f64_sub(r, e)), n);
+  return cat(s, power[62:0]);
+}
+
+// ----- trigonometry ---------------------------------------------------------------------------------------------------
+
+// The bits of 2 / pi after the binary point.
+const TWO_OVER_PI: u24[66] = [
+  0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7,
+  0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129, 0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C,
+  0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11,
+  0x8B5A0A, 0x6D1F6D, 0x367ECF, 0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7,
+  0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3, 0x91615E,
+  0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA, 0x73A8C9, 0x60E27B, 0xC08C6B,
+];
+
+// The angle x, from pi/4 up, is n quarters of a turn, n = angle_quarter(x) modulo 4, and a rest from about -pi/4 to pi/4,
+// which is the sum of two numbers: angle_rest gives the first in its bits 127..64 and the second in its bits 63..0.
+fn angle_is_medium(x: u64) -> u1 { return zext(x[62:32], 32) < 0x413921FB; }
+fn angle_quarters(x: u64) -> u64 {
+  return f64_sub(f64_add(f64_mul(x, 0x3FE45F306DC9C883), 0x4338000000000000), 0x4338000000000000);
+}
+fn angle_rest_medium(x: u64) -> u128 {
+  let n: u64 = angle_quarters(x);
+  let ex: u32 = zext(x[62:52], 32);
+  var r: u64 = f64_sub(x, f64_mul(n, 0x3FF921FB54400000));
+  var w: u64 = f64_mul(n, 0x3DD0B4611A626331);       // the first round, good to 85 bits
+  var y: u64 = f64_sub(r, w);
+  if sgt(ex - zext(y[62:52], 32), 16) {                   // the second, good to 118 bits
+    let t: u64 = r;
+    w = f64_mul(n, 0x3DD0B4611A600000);
+    r = f64_sub(t, w);
+    w = f64_sub(f64_mul(n, 0x3BA3198A2E037073), f64_sub(f64_sub(t, r), w));
+    y = f64_sub(r, w);
+    if sgt(ex - zext(y[62:52], 32), 49) {                 // the third, good to 151 bits
+      let s: u64 = r;
+      w = f64_mul(n, 0x3BA3198A2E000000);
+      r = f64_sub(s, w);
+      w = f64_sub(f64_mul(n, 0x397B839A252049C1), f64_sub(f64_sub(s, r), w));
+      y = f64_sub(r, w);
+    }
+  }
+  return cat(y, f64_sub(f64_sub(r, y), w));
+}
+
+// For the larger angles, |x| * 2 / pi modulo 4 as a fraction of 2^126: 24 bits of 2 / pi at a time are multiplied by the
+// significand, from the place on where the product no longer has whole multiples of 4 only.
+fn angle_large(x: u64) -> u128 {
+  let e: u32 = zext(x[62:52], 32) - 1075;                       // x = sig * 2^e, e from -32 to 971
+  let sig: u128 = zext(cat(1'b1, x[51:0]), 128);
+  let from: u32 = sge(e, 24) ? (e - 2) / 24 : 0;                // the first word that counts
+  var sum: u128 = 0;
+  for i: u32 in 0..9 {
+    // Word from + i is worth 2^-(24 * (from + i + 1)); the product's place in the result is 126 bits up.
+    let up: u32 = e + 126 - 24 * (from + i + 1);
+    let part: u128 = sig * zext(TWO_OVER_PI[from + i], 128);
+    if up[31] == 0 {
+      sum = sum + (up > 127 ? 0 : part << up);
+    } else if 0 - up < 128 {
+      sum = sum + (part >> (0 - up));
+    }
+  }
+  return sum;
+}
+fn angle_fraction(p: u128) -> u128 {     // its distance to the nearest whole number, 126 bits
+  return p[125] == 1 ? 0 - zext(p[125:0], 128) & 0x3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF : zext(p[125:0], 128);
+}
+fn f64_from_fraction(p: u128) -> u64 {   // p / 2^126, its first 53 bits or more, rounded
+  if p[127:64] == 0 { return f64_scale(f64_from_int(0, p[63:0]), 0 - 126); }
+  let n: u7 = clz64(p[127:64]);
+  let top: u128 = p << n;
+  return f64_scale(f64_from_int(0, top[127:64] | zext(top[63:0] != 0, 64)), 0 - 62 - zext(n, 32));
+}
+
+fn angle_quarter(x: u64) -> u2 {
+  if angle_is_medium(x) == 1 {
+    let n: u64 = angle_quarters(x);
+    return n[63] == 1 ? 0 - f64_int(n)[1:0] : f64_int(n)[1:0];
+  }
+  let p: u128 = angle_large(x);
+  let q: u2 = p[127:126] + zext(p[125], 2);
+  return x[63] == 1 ? 0 - q : q;
+}
+fn angle_rest(x: u64) -> u128 {
+  if angle_is_medium(x) == 1 { return angle_rest_medium(x); }
+  let p: u128 = angle_large(x);
+  let f: u128 = angle_fraction(p);
+  let y: u64 = f64_mul(f64_from_fraction(f), 0x3FF921FB54442D18);
+  // The product of the fraction and pi / 2, each as two numbers, less the first.
+  let n: u7 = f[127:64] == 0 ? 64 : clz64(f[127:64]);
+  let top: u128 = f & (0xFFFFFF80000000000000000000000000 >> n);
+  let a: u64 = f64_from_fraction(top);
+  let b: u64 = f64_from_fraction(f - top);
+  let rest: u64 = f64_add(f64_mla(f64_mla(f64_sub(f64_mul(a, 0x3FF921FB40000000), y), a, 0x3E74442D00000000), b,
+    0x3FF921FB40000000), f64_mla(f64_mul(a, 0x3CF8469880000000), b, 0x3E74442D00000000));
+  let first: u64 = f64_add(y, rest);
+  let second: u64 = f64_add(f64_sub(y, first), rest);
+  let s: u1 = p[125] ^ x[63];
+  return cat(s ^ first[63], first[62:0], s ^ second[63], second[62:0]);
+}
+
+fn sin_near(x: u64, y: u64, iy: u1) -> u64 {
+  let z: u64 = f64_mul(x, x);
+  let w: u64 = f64_mul(z, z);
+  let r: u64 = f64_mla(f64_mla(0x3F8111111110F8A6, z, f64_mla(0xBF2A01A019C161D5, z, 0x3EC71DE357B1FE7D)), f64_mul(z,
+    w), f64_mla(0xBE5AE5E68A2B9CEB, z, 0x3DE5D93A5ACFD57C));
+  let v: u64 = f64_mul(z, x);
+  if iy == 0 { return f64_mla(x, v, f64_mla(0xBFC5555555555549, z, r)); }
+  return f64_sub(x, f64_sub(f64_sub(f64_mul(z, f64_sub(f64_mul(0x3FE0000000000000, y), f64_mul(v, r))), y), f64_mul(v,
+    0xBFC5555555555549)));
+}
+fn cos_near(x: u64, y: u64) -> u64 {
+  let z: u64 = f64_mul(x, x);
+  let w: u64 = f64_mul(z, z);
+  let r: u64 = f64_mla(f64_mul(z, f64_mla(0x3FA555555555554C, z, f64_mla(0xBF56C16C16C15177, z, 0x3EFA01A019CB1590))),
+    f64_mul(w, w), f64_mla(0xBE927E4F809C52AD, z, f64_mla(0x3E21EE9EBDB4B1C4, z, 0xBDA8FAE9BE8838D4)));
+  let half: u64 = f64_mul(0x3FE0000000000000, z);
+  let v: u64 = f64_sub(0x3FF0000000000000, half);
+  return f64_add(v, f64_add(f64_sub(f64_sub(0x3FF0000000000000, v), half), f64_sub(f64_mul(z, r), f64_mul(x, y))));
+}
+fn tan_near(px: u64, py: u64, odd: u1) -> u64 {
+  let big: u1 = zext(px[62:32], 32) >= 0x3FE59428;
+  let sign: u1 = px[63];
+  let ax: u64 = sign == 1 ? f64_neg(px) : px;
+  let ay: u64 = sign == 1 ? f64_neg(py) : py;
+  let x: u64 = big == 1 ? f64_add(f64_sub(0x3FE921FB54442D18, ax), f64_sub(0x3C81A62633145C07, ay)) : px;
+  let y: u64 = big == 1 ? 0 : py;
+  let z: u64 = f64_mul(x, x);
+  let w: u64 = f64_mul(z, z);
+  let r: u64 = f64_mla(0x3FC111111110FE7A, w, f64_mla(0x3F9664F48406D637, w, f64_mla(0x3F6D6D22C9560328, w,
+    f64_mla(0x3F4344D8F2F26501, w, f64_mla(0x3F147E88A03792A6, w, 0xBEF375CBDB605373)))));
+  let v: u64 = f64_mul(z, f64_mla(0x3FABA1BA1BB341FE, w, f64_mla(0x3F8226E3E96E8493, w, f64_mla(0x3F57DBC8FEE08315, w,
+    f64_mla(0x3F3026F71A8D1068, w, f64_mla(0x3F12B80F32F0A7E9, w, 0x3EFB2A7074BF7AD4))))));
+  let s: u64 = f64_mul(z, x);
+  let t: u64 = f64_mla(f64_mla(y, z, f64_add(f64_mul(s, f64_add(r, v)), y)), s, 0x3FD5555555555563);
+  let a: u64 = f64_add(x, t);
+  if big == 1 {
+    let one: u64 = odd == 1 ? 0xBFF0000000000000 : 0x3FF0000000000000;
+    let b: u64 = f64_sub(one, f64_mul(0x4000000000000000, f64_add(x, f64_sub(t, f64_div(f64_mul(a, a), f64_add(a,
+      one))))));
+    return sign == 1 ? f64_neg(b) : b;
+  }
+  if odd == 0 { return a; }
+  let w0: u64 = f64_high(a);
+  let rest: u64 = f64_sub(t, f64_sub(w0, x));
+  let c: u64 = f64_div(0xBFF0000000000000, a);
+  let c0: u64 = f64_high(c);
+  return f64_mla(c0, c, f64_mla(f64_mla(0x3FF0000000000000, c0, w0), c0, rest));
+}
+fn f64_sin(x: u64) -> u64 {
+  let ix: u32 = zext(x[62:32], 32);
+  if ix < 0x3E500000 { return x; }
+  if ix <= 0x3FE921FB { return sin_near(x, 0, 0); }
+  if ix >= 0x7FF00000 { return NAN64; }
+  let q: u2 = angle_quarter(x);
+  let y: u128 = angle_rest(x);
+  let r: u64 = q[0] == 0 ? sin_near(y[127:64], y[63:0], 1) : cos_near(y[127:64], y[63:0]);
+  return q[1] == 1 ? f64_neg(r) : r;
+}
+fn f64_cos(x: u64) -> u64 {
+  let ix: u32 = zext(x[62:32], 32);
+  if ix < 0x3E46A09E { return 0x3FF0000000000000; }
+  if ix <= 0x3FE921FB { return cos_near(x, 0); }
+  if ix >= 0x7FF00000 { return NAN64; }
+  let q: u2 = angle_quarter(x);
+  let y: u128 = angle_rest(x);
+  let r: u64 = q[0] == 0 ? cos_near(y[127:64], y[63:0]) : sin_near(y[127:64], y[63:0], 1);
+  return q == 1 || q == 2 ? f64_neg(r) : r;
+}
+fn f64_tan(x: u64) -> u64 {
+  let ix: u32 = zext(x[62:32], 32);
+  if ix < 0x3E400000 { return x; }
+  if ix <= 0x3FE921FB { return tan_near(x, 0, 0); }
+  if ix >= 0x7FF00000 { return NAN64; }
+  let y: u128 = angle_rest(x);
+  return tan_near(y[127:64], y[63:0], angle_quarter(x)[0]);
+}
+
+fn f64_atan(v: u64) -> u64 {
+  let ix: u32 = zext(v[62:32], 32);
+  if f64_nan(v) { return NAN64; }
+  if ix >= 0x44100000 { return cat(v[63], HALF_PI[62:0]); }
+  if ix < 0x3E400000 { return v; }
+  let a: u64 = f64_abs(v);
+  var x: u64 = v;
+  var hi: u64 = 0;
+  var lo: u64 = 0;
+  if ix >= 0x3FDC0000 {
+    if ix < 0x3FE60000 {
+      x = f64_div(f64_sub(f64_mul(0x4000000000000000, a), 0x3FF0000000000000), f64_add(0x4000000000000000, a));
+      hi = 0x3FDDAC670561BB4F;
+      lo = 0x3C7A2B7F222F65E2;
+    } else if ix < 0x3FF30000 {
+      x = f64_div(f64_sub(a, 0x3FF0000000000000), f64_add(a, 0x3FF0000000000000));
+      hi = 0x3FE921FB54442D18;
+      lo = 0x3C81A62633145C07;
+    } else if ix < 0x40038000 {
+      x = f64_div(f64_sub(a, 0x3FF8000000000000), f64_mla(0x3FF0000000000000, 0x3FF8000000000000, a));
+      hi = 0x3FEF730BD281F69B;
+      lo = 0x3C7007887AF0CBBD;
+    } else {
+      x = f64_div(0xBFF0000000000000, a);
+      hi = 0x3FF921FB54442D18;
+      lo = 0x3C91A62633145C07;
+    }
+  }
+  let z: u64 = f64_mul(x, x);
+  let w: u64 = f64_mul(z, z);
+  let s1: u64 = f64_mul(z, f64_mla(0x3FD555555555550D, w, f64_mla(0x3FC24924920083FF, w, f64_mla(0x3FB745CDC54C206E,
+    w, f64_mla(0x3FB10D66A0D03D51, w, f64_mla(0x3FA97B4B24760DEB, w, 0x3F90AD3AE322DA11))))));
+  let s2: u64 = f64_mul(w, f64_mla(0xBFC999999998EBC4, w, f64_mla(0xBFBC71C6FE231671, w, f64_mla(0xBFB3B0F2AF749A6D,
+    w, f64_mla(0xBFADDE2D52DEFD9A, w, 0xBFA2B4442C6A6C2F)))));
+  if ix < 0x3FDC0000 { return f64_sub(x, f64_mul(x, f64_add(s1, s2))); }
+  let r: u64 = f64_sub(hi, f64_sub(f64_sub(f64_mul(x, f64_add(s1, s2)), lo), x));
+  return v[63] == 1 ? f64_neg(r) : r;
+}
+fn f64_atan2(y: u64, x: u64) -> u64 {
+  let PI: u64 = 0x400921FB54442D18;
+  if f64_nan(x) || f64_nan(y) { return NAN64; }
+  if x == 0x3FF0000000000000 { return f64_atan(y); }
+  let ix: u32 = zext(x[62:32], 32);
+  let iy: u32 = zext(y[62:32], 32);
+  let quarter: u64 = cat(y[63], HALF_PI[62:0]);
+  if y[62:0] == 0 { return x[63] == 0 ? y : cat(y[63], PI[62:0]); }
+  if x[62:0] == 0 { return quarter; }
+  if ix == 0x7FF00000 {
+    if iy == 0x7FF00000 { return cat(y[63], x[63] == 1 ? 63'h4002D97C7F3321D2 : 63'h3FE921FB54442D18); }
+    return cat(y[63], x[63] == 1 ? PI[62:0] : 63'd0);
+  }
+  if ix + 0x04000000 < iy || iy == 0x7FF00000 { return quarter; }
+  let z: u64 = x[63] == 1 && iy + 0x04000000 < ix ? 0 : f64_atan(f64_abs(f64_div(y, x)));
+  if x[63] == 0 { return y[63] == 1 ? f64_neg(z) : z; }
+  let r: u64 = f64_sub(z, 0x3CA1A62633145C07);
+  return y[63] == 0 ? f64_sub(PI, r) : f64_sub(r, PI);
+}
+
+fn asin_r(z: u64) -> u64 {
+  return f64_div(f64_mul(z, f64_mla(0x3FC5555555555555, z, f64_mla(0xBFD4D61203EB6F7D, z, f64_mla(0x3FC9C1550E884455,
+    z, f64_mla(0xBFA48228B5688F3B, z, f64_mla(0x3F49EFE07501B288, z, 0x3F023DE10DFDF709)))))),
+    f64_mla(0x3FF0000000000000, z, f64_mla(0xC0033A271C8A2D4B, z, f64_mla(0x40002AE59C598AC8, z,
+    f64_mla(0xBFE6066C1B8D0159, z, 0x3FB3B8C5B12E9282)))));
+}
+fn f64_asin(x: u64) -> u64 {
+  let ix: u32 = zext(x[62:32], 32);
+  if ix >= 0x3FF00000 {
+    return x[62:0] == 0x3FF0000000000000 ? cat(x[63], HALF_PI[62:0]) : NAN64;
+  }
+  if ix < 0x3FE00000 { return ix < 0x3E500000 && ix >= 0x00100000 ? x : f64_mla(x, x, asin_r(f64_mul(x, x))); }
+  let z: u64 = f64_mul(f64_sub(0x3FF0000000000000, f64_abs(x)), 0x3FE0000000000000);
+  let s: u64 = f64_sqrt(z);
+  let r: u64 = asin_r(z);
+  let f: u64 = f64_high(s);
+  let c: u64 = f64_div(f64_sub(z, f64_mul(f, f)), f64_add(s, f));
+  let y: u64 = ix >= 0x3FEF3333 ? f64_sub(0x3FF921FB54442D18, f64_sub(f64_mul(0x4000000000000000, f64_mla(s, s, r)),
+    0x3C91A62633145C07))
+    : f64_sub(0x3FE921FB54442D18, f64_sub(f64_sub(f64_mul(f64_mul(0x4000000000000000, s), r),
+      f64_sub(0x3C91A62633145C07, f64_mul(0x4000000000000000, c))), f64_sub(0x3FE921FB54442D18,
+      f64_mul(0x4000000000000000, f))));
+  return x[63] == 1 ? f64_neg(y) : y;
+}
+fn f64_acos(x: u64) -> u64 {
+  let ix: u32 = zext(x[62:32], 32);
+  if ix >= 0x3FF00000 {
+    if x[62:0] == 0x3FF0000000000000 { return x[63] == 1 ? 0x400921FB54442D18 : 0; }
+    return NAN64;
+  }
+  if ix < 0x3FE00000 {
+    if ix <= 0x3C600000 { return 0x3FF921FB54442D18; }
+    return f64_sub(0x3FF921FB54442D18, f64_sub(x, f64_sub(0x3C91A62633145C07, f64_mul(x, asin_r(f64_mul(x, x))))));
+  }
+  if x[63] == 1 {
+    let z: u64 = f64_mul(f64_add(0x3FF0000000000000, x), 0x3FE0000000000000);
+    let s: u64 = f64_sqrt(z);
+    return f64_mul(0x4000000000000000, f64_sub(0x3FF921FB54442D18, f64_add(s, f64_sub(f64_mul(asin_r(z), s),
+      0x3C91A62633145C07))));
+  }
+  let z: u64 = f64_mul(f64_sub(0x3FF0000000000000, x), 0x3FE0000000000000);
+  let s: u64 = f64_sqrt(z);
+  let f: u64 = f64_high(s);
+  let c: u64 = f64_div(f64_sub(z, f64_mul(f, f)), f64_add(s, f));
+  return f64_mul(0x4000000000000000, f64_add(f, f64_add(f64_mul(asin_r(z), s), c)));
+}

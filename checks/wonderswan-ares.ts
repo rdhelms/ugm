@@ -4,9 +4,10 @@
 // console on with one of them, runs a number of frames, and takes the last picture, the RAM (which has the programs'
 // logs), the cartridge's RAM or EEPROM, the console's EEPROM, the sound generator's sums, the voices' levels and the
 // noise's bits. Each run has the SHA-256 of those bytes as ares gives them, driven by test/wonderswan-ares-oracle.cpp;
-// test/wonderswan-ares.test.ts compiles ares at that revision (fetched at test time, never stored here) and requires
-// that it gives exactly these hashes. The check runs each run on the WebAssembly tier and requires the same bytes. The
-// unit of the result is one run.
+// test/wonderswan-ares.test.ts compiles ares at that revision (fetched at test time, never stored here), changed where
+// WSTimingTest and WSHWTest show the console to be otherwise (its list of changes), and requires that it gives exactly
+// these hashes. The check runs each run on the WebAssembly tier and requires the same bytes. The unit of the result is
+// one run.
 
 import { elaborate } from '../src/elaborate.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
@@ -233,7 +234,7 @@ function sounds(seed: number, color: boolean, dma: boolean, voices: boolean): Ca
       [WAIT, 1 + next(90)], [IN_WORD, 0x96], [IN_WORD, 0x98], [IN_WORD, 0x9a], [IN_WORD, 0x92],
       ...(k % 8 === 0 && color ? [[IN_WORD, 0x4a], [IN_WORD, 0x4e], [IN, 0x52]] as Step[] : []),
     ]),
-    ...many(16, (k) => [[IN, 0x80 + k]]), [IN, 0x90], [IN, 0x91], [IN, 0x94], [IN, 0x9e],
+    ...many(16, (k) => [[IN, 0x80 + k]]), [IN, 0x90], [IN, 0x91], [IN, 0x94], ...(color ? [[IN, 0x9e]] as Step[] : []),
   ];
   return script(steps, { color, mode: color ? 0x80 : 0, data: [[0x3000, range(64).map(() => next(256))]] });
 }
@@ -304,18 +305,20 @@ function transfers(seed: number): Card {
   ], { color: true, mode: 0x80, fill: (k) => (k * 7 ^ (k >> 8)) & 0xff, data: [[0x8000, range(0x4000).map(() => next(256))]] });
 }
 
-// Every port but those that later chips have, the serial port, the sound generator's test port and those that act:
-// read, written with a pseudo-random byte, and read again.
+// Every port but those that later chips have, the serial port, the sound generator's test port, those that act, and on
+// the WonderSwan those that only the Color has, which ares gives it too: read, written with a pseudo-random byte, and
+// read again.
 function ports(seed: number, color: boolean, mode: number): Card {
   const next = sequence(seed);
   const apart = [0x02, 0x03, 0x14, 0x16, 0x17, 0x48, 0x52, 0x60, 0x62, 0x6a, 0x6b, 0x95, 0xa0, 0xa2, 0xa3, 0xb1, 0xb3, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xc0];
-  const read = range(256).filter((p) => p !== 0x02 && p !== 0x95 && (p < 0xd6 || p > 0xd9));
+  const read = range(256).filter((p) => p !== 0x02 && p !== 0x95 && (p < 0xd6 || p > 0xd9) && (color || !(p === 0x1b || (p >= 0x4a && p < 0x6c) || p === 0x60 || p === 0x9e || p === 0xa3)));
   const list = read.filter((p) => !apart.includes(p));
+  const both = list.filter((p) => list.includes(p + 1));
   return script([
     ...read.map((p): Step => [IN, p]),
     ...list.flatMap((p): Step[] => [[OUT, p, next(256)], [IN, p]]),
-    ...list.filter((p) => p % 2 === 0 && !apart.includes(p + 1)).map((p): Step => [IN_WORD, p]),
-    ...range(16).map((k): Step => [IN_WORD, 0x100 + next(0xff00) | (k & 1)]),
+    ...list.filter((p) => p % 2 === 0 && list.includes(p + 1)).map((p): Step => [IN_WORD, p]),
+    ...range(16).map((): Step => [IN_WORD, (1 + next(255)) << 8 | both[next(both.length)]]),
   ], { color, mode });
 }
 
@@ -487,10 +490,10 @@ export type Run = { name: string; card: Card; frames: number; keys?: number; lin
 
 export const RUNS: Run[] = [
   ...[0, 0x80, 0xc0, 0xe0].flatMap((mode) => range(4).map((k): Run => ({
-    name: `mode ${mode.toString(16)}: screens, windows and sprites from sequence ${k + 1}`, card: scene(mode * 16 + k + 1, mode), frames: 4,
+    name: `mode ${mode.toString(16)}: screens, windows and sprites from sequence ${k + 1}`, card: scene(mode * 16 + k + 1, mode), frames: 9,
   }))),
   ...[0, 0x80, 0xc0, 0xe0].flatMap((mode) => range(2).map((k): Run => ({
-    name: `mode ${mode.toString(16)}: registers changed while a picture is drawn, from sequence ${k + 1}`, card: changing(mode + k + 1, mode), frames: 5,
+    name: `mode ${mode.toString(16)}: registers changed while a picture is drawn, from sequence ${k + 1}`, card: changing(mode + k + 1, mode), frames: 11,
   }))),
   { name: 'timers that repeat', card: interrupts({}, 0xf0, [[0x03, 100], [0xa4, 7], [0xa5, 0], [0xa6, 2], [0xa7, 0], [0xa2, 15]], false, 0x1000), frames: 8 },
   { name: 'timers that stop', card: interrupts({}, 0xf0, [[0x03, 0], [0xa4, 44], [0xa5, 1], [0xa6, 3], [0xa7, 0], [0xa2, 5]], true, 0x1000), frames: 8 },
@@ -533,41 +536,41 @@ export const ARES_SAW: readonly string[] = [
   'df92d35a95eb2650d4cf9919bc439b35f0452ad4e3a7958a3e4db154204993e8',
   '8a610cc77179548919a24d0dd37ae4a364a3e99f0869b742bd7e4c6f9fb7961a',
   'a928a2566f35e2225562163e268783afea219546f724986db570a5d1fbce7e3d',
-  'd576b9b71829a43874343d8362c3627824a571d85c5f9613ac181da3178d295f',
-  '46c3fa9f64de08c1195756af0af4872a6cee87e055fbed6e13bc8fd9421a6b65',
-  '1b24f1e84eb9fc45491a4157618fee9c661923e8fdeb1dae920403f2a2ac6bde',
-  'f3526f3f268d01c4610a037f62cde0c2a580199cc640b2818fdcb4f054c03b1f',
-  '723467a5252f2eab696735ef91ee94d745a6e2d10e70726e5575d8ad570f618a',
-  '67c29aef8a0b738ef6a160513e8b951b4f5f1fdbac547b16b0388aa7bb29359a',
-  '15313fd2b4278184ed41022a4d865ac626dc98ee612cd5f3e19470bcfc7596b5',
-  'e00f319c79a1ecd7b8b28aac96f6424a8af0cb545e91eb1c51d98f810e5856bf',
-  '612cac7aae417bcd5f4cac8d4d5c243e397445d6d91ee0309b5b8a4f2a0f6c21',
-  '231b21d00a25e02810a9026fd8b85dcaeb7655ae3c216b0dadcdae7c78d67050',
-  'a4c6742e2372d338205791d3389d2d3fbc6f6bebbf98df0659a800e8366e3ba3',
-  'ca846ea41c762013a715e5e9d2a1c5df581e2efd82d1e086e68afe11f7d26db1',
-  '7ee7889df859e789f34fe80b725a354085af4594880293a60629445197689ad3',
-  'ed3a5823a795d46a6dd32a6156ae2eeb76fefa42d91594c48a22fcee065f739e',
-  'ef82cc5a8e5fc950cf45b95b556a80458d6b39c5ec38a670e244ff4eeee477eb',
-  'a3c75aa13dd2a39349e6942e56c9bd000e1dcbbb5420e506baa62ca01c014b37',
-  '22cc95a1bf678930dcee720293b3eb51aea3da6377ceab0d896553328dd8fa85',
+  '0a83844ef01c354187f35c5b81dcd9ae820f9d35fc99af0c30744a981e4c0886',
+  'b4c5caafaf6f874ffc83c5f653f657511eb8a002501f4c9b9f64f5b1e7c827ba',
+  'c886eda05e88842eac3feaa7d810665803b971a4c1523d5e18dfafb7c3c7f057',
+  '66dfc3f3868604510cde7b46edafd5b7e49210b01bb9d475822b601c7513a18c',
+  '85b30df1b1cb1306c5ef890971919925e66911df063d8c7a45f259e04307e808',
+  '78afe83b3d6713623afad6159b04f6d52e74dd452647b2e6036d4d97e2d26245',
+  '6824d771bff5d05b550ae95faa9379d3cdbb2c0bc27a594e293081fdbbef7e94',
+  '3b99e59091d922be3a2b22fc388593c6821a08424f2acacd728efa3fe2afd7cd',
+  '86405cab398edb16052968a615a0c6b427b6cf6c4e854b813d1dc5a9ac70165a',
+  '2460f2cf66139f5f660f45ea96aa623f4231ae5ce44b1652dbacf2bb975f0981',
+  '73083c47c0d2e172cf7ca9431a17a006f4b10d7da4c85a4d89579bb0148d9176',
+  '6593ef675cba82fe292d42b9806075305aead898c5ed0f97aea057252b79e61f',
+  'c383f28acbeee9ed3732b1c690209ed187b9115d65d9a1922feeff70f49e5964',
+  'e56ca62e262ef13a812b38b35ec335d1c8782a5d1dbbbb9f3b9554b9ea25551c',
+  '50627b6985a56b09ef656e68444dbc17f433ca1c0f1d5ad7b9dc26ddc2965591',
+  '7806f1048e9704b399bda111ffa69f9bc1b16771fcaace8e66c28b862517a6a4',
+  '9e14bfdd2ff2c068251b20b4fc7507cdf0a09ba63a9814b524e4378dfa9580b7',
   '89195b1f3c835ef7154cc1b8ee688169917ac8330656db427fe29915db387204',
   '8df6d3195320cb5e744ba3fc657b6499bbc00b6037c151976b3170918dc89a97',
   'dc2f344a88d94cf038cb6ca9b7c87c983453f25621443cbc16f68f6714f82db8',
-  '43e9304c7cfbb981ae45ead684cddfe2b4ad16bb51724870088dcdde4ad18fdd',
-  '9af0d505390e0119c822ee0ad129c58968327dd08a5b3dd6fe901b2e59072ed5',
-  '07edf1aca233c6574c0d92a9e58b56b8d8d29726f636af5b94b343b11cb391c0',
-  '58e21fdc515de4fceee7d3c7e33e43ea77179325450dcf0d36f193fbfe9f836b',
-  'e83af21cb8acbe25d962380d2ff2078fc7f6a653bf50526e0939a76585522876',
-  '4bbfb71996d281d778c406c83964f574161f35bbd1e081724b71dc4c19db8774',
-  'b72a070b61652fff49bca28863ff553e7dda40f6585f11d779e667bb26df4fab',
-  'df72f7e45e8124488982596296a85eecbec8b59e846a36fb58d698819b6cb0e7',
-  '16ab5a6b834e06dfa525b0913fc1833254cd031f15692eafad23e28c3dec16ac',
-  '686aa04d84dfd92d7cf202eb2f8d6a8c6361ae740c9a9ad3fc28fd1001ac5d1b',
-  '4f41aae2ff8625e95a250a218f39fb3d8aa4ac35590e7fccb6eefdef6db86b61',
-  '739c4a526a6afbbfd9a6e8799ff2521006c6855cf9083ce426dfdd3ec1553b07',
-  'f39e3f1a22e82630211f0c573cc799b18613e484b0a679cbfaae1433073777bd',
-  '8eb13584b07056f110db82b188c087c9be25c0e69ddab1073d036a5ba284788a',
-  '9098633039fea97f16fc80a2d7d98ff123c988580b8c41709cfda68f379771c9',
+  '8e86cff20cd83ed5e9ebbdfbdaac3037ed6f6f01486b8300c2095e6f179d38c1',
+  'aa51c4d10ba59fa44750b49d6ec47a7eddcf04e8bc59e7ede126155036aa279f',
+  '792daeb716b8228bbbbe624f5e0d4f3bb74d46a6aee118dc748d3a6314d335ab',
+  'c27c647ec6d3f05ad60b352752377070a32a4a52a4ae72b20ca9be7a8cf71926',
+  '47649e5d56718c250c40b20a219ec654eb28d540693505fcabc3342311d31d8a',
+  'c0b4b519e681f8fa758184ae3c28edf0fa510623b8837c8cecaa18f9d0af3260',
+  '9d088ae299ac9e0a395cb74e471afcc186149a961ac37410cf24189f816f1e48',
+  '9da92e43ceebebfc97fe16cad869b8d9c37242455c6e45574c9d257b5bf84bf5',
+  '396b43a5ba8d925673dd3f3d845a1d6d662df5597e8ccead41f35d7adaac3b6c',
+  'f7067f42199cdc6c2e61c7430facb35d016dc53ad3462359cadd836c83ae1b3b',
+  '1386892c70e6f57129ad352d7e2b6d05ccc8f4e9c9c8aa50765e5903959a1e3f',
+  '68486de9b1f7e889e1ff29a440ae54ad8b0bfe8483f0742c8f14f791616fd351',
+  'd95edac31a2ba7f30a39d89245a1618f27cca46ff08a1ca8d419845221da41a1',
+  'a8fe6f6583d6e1e128d6322130ab7c941e01d3d416963bced71a0ea8d63681bd',
+  'c2102bd0e516ca3015dd82dcd3ee4c9b24729b45630ad2d4242e6e8c967c3a73',
   '4659e8ac1bf4775e760dc4c80abee6a07353b9194fdf28cf7df19160f732ed2c',
   'c9c7aa7e769e2a53ff5966e3beba8a134451cd5c4f5fd43486e48f3f94a55632',
   '8d9387ffb52e760e29e17c7c165052781003b7048e6acc4f50e67e00519b6328',
@@ -576,14 +579,14 @@ export const ARES_SAW: readonly string[] = [
   '01ed87cf96f7f36beae75e849f0547d260e217328a194d396b18408aa692b1d5',
   'd9639031bcd409e3e17d1a490289351872ea3e85201b1c40a09b0e64e5138bc1',
   'd9328e7fccc48dafe9f172ea23ca65e9245977ad46f12af7ab87ade70d4d3e66',
-  '78cbed1af2e82a47b2a1df5fc0af926d813bf70ab61a27138f2b444520d44208',
-  'e21270af8c464be58b5cde9ad5de98805cb9330468a120d472de7bb5c3dee8b0',
-  'ae792969a5c3c8078a78fe4f3c2223a19539ce032f1540297405b4552b83eca2',
-  '41619eb1a7c76ff77f752410e183f6dc6f29fb30c863bdc2e312291d170b59ce',
-  '2ba8b0ddc0d1dfad559fc8db02bb18b50f1c78eaec866b0a0898835ae0a830f8',
-  '039c79655a4114f33620a3d6a1e0dfa0c2ce267199f135f62dbef0a7880be150',
-  '03b8e850a2f87c0345d85b47674b61faac18d979c7794d098fe4f8c85db81669',
-  '90ed87801fadfc4f3d33960e27ecfa19ff110f85a0e0b92d8776cbdffa4f866e',
+  'bce823474948b1aacffc0eac77d574a36f475184437c323da4ecc33860b0af12',
+  'f45694d3b1cdb62aecd01af5794dfb78709c07ad2004a9318f57efed1a726ba4',
+  'd44f847927ec67aad98bb36730d5c679dc7c80252cd1b0fe17ebe463462367ba',
+  '4b046f0916060156cf0384ce5704f67546bef776f47822694aac20abccf084f7',
+  'ea913185c81799efb7507dbbeff6b331dcf7f15335707c42dbc6a8fe97eba847',
+  '7305d313b8460ca837d9180f75738a7b8c16eb6ad48fbc9c5579d1a21e51b4cb',
+  'ede0d9f6f251be3bbe1be65c2258fa6bebecfb1da4c20f317516558b1392cbae',
+  '292bd9fb1ce598c8a768c23bc721f5a258aa26c1423e6d1a7bcf629138eb9cee',
   'c6119f094e12f75ab5fdc6d825fbb0e494956820f263e62ac13cc70c0706bcb6',
   'c6119f094e12f75ab5fdc6d825fbb0e494956820f263e62ac13cc70c0706bcb6',
   'c6119f094e12f75ab5fdc6d825fbb0e494956820f263e62ac13cc70c0706bcb6',

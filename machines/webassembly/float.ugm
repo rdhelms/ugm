@@ -93,7 +93,7 @@ fn f64_sig(a: u64) -> u64 {
   return zext(a[51:0], 64) << (clz64(zext(a[51:0], 64)) - 11);
 }
 
-fn f32_add(p: u32, q: u32) -> u32 {
+fn f32_add(p: u32, q: u32) -> u32 same_as f32.add {
   if f32_nan(p) == 1 || f32_nan(q) == 1 { return NAN32; }
   let swap: u1 = q[30:0] > p[30:0];
   let a: u32 = swap == 1 ? q : p;
@@ -107,7 +107,7 @@ fn f32_add(p: u32, q: u32) -> u32 {
   if sum == 0 { return cat(a[31] & b[31], 31'd0); }
   return f32_norm(a[31], ea + 1, sum);
 }
-fn f64_add(p: u64, q: u64) -> u64 {
+fn f64_add(p: u64, q: u64) -> u64 same_as f64.add {
   if f64_nan(p) == 1 || f64_nan(q) == 1 { return NAN64; }
   let swap: u1 = q[62:0] > p[62:0];
   let a: u64 = swap == 1 ? q : p;
@@ -124,7 +124,7 @@ fn f64_add(p: u64, q: u64) -> u64 {
 fn f32_neg(a: u32) -> u32 { return cat(!a[31], a[30:0]); }
 fn f64_neg(a: u64) -> u64 { return cat(!a[63], a[62:0]); }
 
-fn f32_mul(a: u32, b: u32) -> u32 {
+fn f32_mul(a: u32, b: u32) -> u32 same_as f32.mul {
   if f32_nan(a) == 1 || f32_nan(b) == 1 { return NAN32; }
   let s: u1 = a[31] ^ b[31];
   if a[30:23] == 255 || b[30:23] == 255 { return a[30:0] == 0 || b[30:0] == 0 ? NAN32 : cat(s, INF32[30:0]); }
@@ -132,7 +132,7 @@ fn f32_mul(a: u32, b: u32) -> u32 {
   let p: u64 = zext(f32_sig(a), 64) * zext(f32_sig(b), 64);
   return f32_norm(s, f32_exp(a) + f32_exp(b) - 127, p[47:16] | zext(p[15:0] != 0, 32));
 }
-fn f64_mul(a: u64, b: u64) -> u64 {
+fn f64_mul(a: u64, b: u64) -> u64 same_as f64.mul {
   if f64_nan(a) == 1 || f64_nan(b) == 1 { return NAN64; }
   let s: u1 = a[63] ^ b[63];
   if a[62:52] == 2047 || b[62:52] == 2047 { return a[62:0] == 0 || b[62:0] == 0 ? NAN64 : cat(s, INF64[62:0]); }
@@ -150,7 +150,7 @@ fn f64_mul(a: u64, b: u64) -> u64 {
   return f64_norm(s, f64_exp(a) + f64_exp(b) - 1023, high | zext(low, 64));
 }
 
-fn f32_div(a: u32, b: u32) -> u32 {
+fn f32_div(a: u32, b: u32) -> u32 same_as f32.div {
   if f32_nan(a) == 1 || f32_nan(b) == 1 { return NAN32; }
   let s: u1 = a[31] ^ b[31];
   if a[30:23] == 255 { return b[30:23] == 255 ? NAN32 : cat(s, INF32[30:0]); }
@@ -162,7 +162,7 @@ fn f32_div(a: u32, b: u32) -> u32 {
   let q: u64 = x / y;
   return f32_norm(s, f32_exp(a) - f32_exp(b) + 127, q[31:0] | zext(q * y != x, 32));
 }
-fn f64_div(a: u64, b: u64) -> u64 {
+fn f64_div(a: u64, b: u64) -> u64 same_as f64.div {
   if f64_nan(a) == 1 || f64_nan(b) == 1 { return NAN64; }
   let s: u1 = a[63] ^ b[63];
   if a[62:52] == 2047 { return b[62:52] == 2047 ? NAN64 : cat(s, INF64[62:0]); }
@@ -183,7 +183,7 @@ fn f64_div(a: u64, b: u64) -> u64 {
 }
 
 // Square roots, a bit at a time: the root of a number's first pairs of bits, and what is left of them.
-fn f32_sqrt(a: u32) -> u32 {
+fn f32_sqrt(a: u32) -> u32 same_as f32.sqrt {
   if a[30:0] == 0 { return a; }
   if f32_nan(a) == 1 || a[31] == 1 { return NAN32; }
   if a[30:23] == 255 { return a; }
@@ -200,7 +200,7 @@ fn f32_sqrt(a: u32) -> u32 {
   }
   return f32_pack(0, sar(e, 1) + 127, (q << 5) | zext(r != 0, 32));
 }
-fn f64_sqrt(a: u64) -> u64 {
+fn f64_sqrt(a: u64) -> u64 same_as f64.sqrt {
   if a[62:0] == 0 { return a; }
   if f64_nan(a) == 1 || a[63] == 1 { return NAN64; }
   if a[62:52] == 2047 { return a; }
@@ -218,38 +218,38 @@ fn f64_sqrt(a: u64) -> u64 {
   return f64_pack(0, sar(e, 1) + 1023, (q << 8) | zext(r != 0, 64));
 }
 
-fn f32_lt(a: u32, b: u32) -> u1 {
+fn f32_lt(a: u32, b: u32) -> u1 same_as f32.lt {
   if f32_nan(a) == 1 || f32_nan(b) == 1 { return 0; }
   if a[30:0] == 0 && b[30:0] == 0 { return 0; }
   if a[31] != b[31] { return a[31]; }
   return a[31] == 1 ? b < a : a < b;
 }
-fn f32_eq(a: u32, b: u32) -> u1 {
+fn f32_eq(a: u32, b: u32) -> u1 same_as f32.eq {
   return f32_nan(a) == 0 && f32_nan(b) == 0 && (a == b || (a[30:0] == 0 && b[30:0] == 0));
 }
-fn f64_lt(a: u64, b: u64) -> u1 {
+fn f64_lt(a: u64, b: u64) -> u1 same_as f64.lt {
   if f64_nan(a) == 1 || f64_nan(b) == 1 { return 0; }
   if a[62:0] == 0 && b[62:0] == 0 { return 0; }
   if a[63] != b[63] { return a[63]; }
   return a[63] == 1 ? b < a : a < b;
 }
-fn f64_eq(a: u64, b: u64) -> u1 {
+fn f64_eq(a: u64, b: u64) -> u1 same_as f64.eq {
   return f64_nan(a) == 0 && f64_nan(b) == 0 && (a == b || (a[62:0] == 0 && b[62:0] == 0));
 }
 // -0 is less than +0 here.
-fn f32_min(a: u32, b: u32) -> u32 {
+fn f32_min(a: u32, b: u32) -> u32 same_as f32.min {
   if f32_nan(a) == 1 || f32_nan(b) == 1 { return NAN32; }
   return f32_eq(a, b) == 1 ? a | b : (f32_lt(a, b) == 1 ? a : b);
 }
-fn f32_max(a: u32, b: u32) -> u32 {
+fn f32_max(a: u32, b: u32) -> u32 same_as f32.max {
   if f32_nan(a) == 1 || f32_nan(b) == 1 { return NAN32; }
   return f32_eq(a, b) == 1 ? a & b : (f32_lt(a, b) == 1 ? b : a);
 }
-fn f64_min(a: u64, b: u64) -> u64 {
+fn f64_min(a: u64, b: u64) -> u64 same_as f64.min {
   if f64_nan(a) == 1 || f64_nan(b) == 1 { return NAN64; }
   return f64_eq(a, b) == 1 ? a | b : (f64_lt(a, b) == 1 ? a : b);
 }
-fn f64_max(a: u64, b: u64) -> u64 {
+fn f64_max(a: u64, b: u64) -> u64 same_as f64.max {
   if f64_nan(a) == 1 || f64_nan(b) == 1 { return NAN64; }
   return f64_eq(a, b) == 1 ? a & b : (f64_lt(a, b) == 1 ? b : a);
 }
@@ -283,13 +283,13 @@ fn f64_whole(a: u64, mode: u2) -> u64 {
   return a - rest + (up == 1 ? one : 0);
 }
 
-fn f64_from_f32(a: u32) -> u64 {
+fn f64_from_f32(a: u32) -> u64 same_as f64.promote_f32 {
   if f32_nan(a) == 1 { return NAN64; }
   if a[30:23] == 255 { return cat(a[31], INF64[62:0]); }
   if a[30:0] == 0 { return cat(a[31], 63'd0); }
   return cat(a[31], (f32_exp(a) + 896)[10:0], f32_sig(a)[22:0], 29'd0);
 }
-fn f32_from_f64(a: u64) -> u32 {
+fn f32_from_f64(a: u64) -> u32 same_as f32.demote_f64 {
   if f64_nan(a) == 1 { return NAN32; }
   if a[62:52] == 2047 { return cat(a[63], INF32[30:0]); }
   if a[62:0] == 0 { return cat(a[63], 31'd0); }

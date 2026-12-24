@@ -4,6 +4,8 @@
 
 export const T_I32 = 0x7f;
 export const T_I64 = 0x7e;
+export const T_F32 = 0x7d;
+export const T_F64 = 0x7c;
 
 function uleb(out: number[], v: number): void {
   do {

@@ -14,7 +14,7 @@ import { inline, machineDesign, machineSources, root, sources } from './load.ts'
 import { keptTest } from './kept-test.ts';
 import { FRAME, mos6502, randomState, SCRIPT, SCRIPT_TICKS, scripted, SCRIPTED_HASH, square } from './scripted.ts';
 import { Random, randomDescription, randomExpression, type Generated } from './random.ts';
-import { features, generatedPrograms, elaborated as generatedDesign } from '../checks/tiers.ts';
+import { FAST_TIERS, features, generatedPrograms, elaborated as generatedDesign, sameAsInstruction } from '../checks/tiers.ts';
 import { roots } from '../web/roots.ts';
 
 function elaborated(g: Generated): Design {
@@ -510,3 +510,17 @@ for (const dir of readdirSync(join(root, 'machines')).sort()) {
     }
   }));
 }
+
+test('a fn that says which instruction computes it is compared with it, and one that names a wrong one is found out', () => {
+  const written = (fn: string) => [{ file: 'same.ugm', text: `component same { reg r: u32; tick { r = f(r, 1); } }\n${fn}` }];
+  const f = (sources: { file: string; text: string }[]) => elaborate(sources, 'same').fns.find((x) => x.name === 'f')!;
+  const larger = (as: string) => written(`fn f(a: u32, b: u32) -> u32 same_as ${as} {
+    if a[30:0] > 0x7F800000 || b[30:0] > 0x7F800000 { return 0x7FC00000; }
+    if a[31] != b[31] { return a[31] == 1 ? b : a; }
+    return (a > b) == (a[31] == 0) ? a : b;
+  }`);
+  for (const [name, tier] of FAST_TIERS) assert.equal(sameAsInstruction(tier, larger('f32.max'), f(larger('f32.max'))), null, name);
+  assert.match(sameAsInstruction(FAST_TIERS.at(-1)![1], larger('f32.min'), f(larger('f32.min')))!, /^f\(0x0, 0x80000000\) is 0x80000000, not 0x0$/);
+  assert.throws(() => elaborate(larger('f32.most'), 'same'), /no instruction named "f32.most"/);
+  assert.throws(() => elaborate(larger('f64.max'), 'same'), /"f64.max" takes values of 64 and 64 bits and gives one of 64/);
+});

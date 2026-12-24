@@ -257,6 +257,21 @@ jobs:
           "$RUNNER_TEMP/nasm/usr/bin/nasm" -i"$RUNNER_TEMP/test386/src/" -f bin "$RUNNER_TEMP/test386/src/test386.asm" -w-all -o "$RUNNER_TEMP/test386-rom/test386.bin"
           echo "$(pin ROM_SHA256)  $RUNNER_TEMP/test386-rom/test386.bin" | sha256sum -c -
           echo "UGM_OWN_COPIES=$UGM_OWN_COPIES:$RUNNER_TEMP/test386-rom" >> "$GITHUB_ENV"
+      # The WonderSwan's three test programs (checks/wonderswan-programs.ts, PROGRAMS): each assembled from its publisher's
+      # sources at the revision the check pins, by the NASM that the step above unpacked, in a directory of its own, and
+      # read as a person's own files are (UGM_OWN_COPIES). A program that is not the one the check names fails the step;
+      # never committed.
+      - &wonderswan-programs
+        run: |
+          mkdir -p "$RUNNER_TEMP/wonderswan-programs"
+          node --input-type=module -e "import { PROGRAMS } from './checks/wonderswan-programs.ts'; for (const p of Object.values(PROGRAMS)) console.log(p.repository, p.revision, p.source, p.sha256);" > "$RUNNER_TEMP/wonderswan-programs.txt"
+          while read -r repository revision source sha256; do
+            mkdir -p "$RUNNER_TEMP/$repository"
+            curl -fsSL "https://codeload.github.com/FluBBaOfWard/$repository/tar.gz/$revision" | tar xz -C "$RUNNER_TEMP/$repository" --strip-components=1
+            (cd "$RUNNER_TEMP/$repository" && "$RUNNER_TEMP/nasm/usr/bin/nasm" -f bin -w-all -o "$RUNNER_TEMP/wonderswan-programs/$repository" "$source")
+            echo "$sha256  $RUNNER_TEMP/wonderswan-programs/$repository" | sha256sum -c -
+          done < "$RUNNER_TEMP/wonderswan-programs.txt"
+          echo "UGM_OWN_COPIES=$UGM_OWN_COPIES:$RUNNER_TEMP/wonderswan-programs" >> "$GITHUB_ENV"
       # `npm test`, running only the tests of this part of the gate.
       - run: npm test
         env:
@@ -291,6 +306,7 @@ jobs:
       - *strace
       - *tia-fpga
       - *test386
+      - *wonderswan-programs
       # The headers that MAME's own interface needs (SDL2, SDL2_ttf, fontconfig) and GCC 14, whose headers still give
       # what the MAME revision of test/mame.ts takes from them (the runner's own GCC is later), from Ubuntu's archive,
       # so that test/mame.ts can build MAME's own drivers for the tests that compare a board with them
