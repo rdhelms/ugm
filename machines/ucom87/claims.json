@@ -1,0 +1,52 @@
+{
+  "machine": "ucom87",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-the-data-sheets",
+      "subject": "ucom87",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 308 units of checks/ucom87-data-sheet.ts (the instructions of the uPD7801 and those of the uPD78C06, the interrupts, the timers, the serial ports, the ways to stand by and the reset), in 120 cases, that unit's instruction and another one after it, with registers, flags, requests, memory and pins from a pseudo-random sequence, give the registers, the flags, the ports, the requests, the clocks, the bytes on the bus in turn, and the chip's memory that the check's own account of NEC's data sheets gives. The codes that the data sheets do not list are from MAME in both. Not compared: codes that NEC does not define, DAA after anything but a sum of two decimal numbers, and in which clocks of an instruction its data moves. The clocks of a skipped instruction are assumed. No original processor has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's cases for the uCOM-87",
+        "url": "checks/ucom87-data-sheet.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "NEC's data sheets of the uPD7801 (1981), the uPD78C05 (1981) and the uPD78C06 (1984)",
+          "url": "https://frank.yueksel.org/other/sos/"
+        }
+      },
+      "check": "ucom87-data-sheet",
+      "expect": {
+        "unit": "instruction or mechanism",
+        "total": 308,
+        "passing": 308
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "ucom87",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ucom87 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ucom87 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ucom87).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "ucom87-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "game-pocket",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "game_pocket",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/game-pocket-test-card.ts, the made media of the setup \"UGM's test card\"), a program in the place of the processor's ROM and a cartridge, shows and sounds what its tables give, in 14 parts: every dot of the picture, which is there only if the cartridge's own trials hold (that the memory is there twice, that its ROM comes again after 8 KiB, and that the timer's interrupt ends HALT); silence; each direction and button held alone, with its lamp, and its tone within 6 Hz; the picture and silence after that; and an empty display without a cartridge. Assumed, because no source that UGM has says it: the display's colours, that it is gone over 60 times a second, and what the processor reads where nothing answers. No original handheld, no ROM of Epoch's and no published game has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Game Pocket Computer",
+        "url": "checks/game-pocket-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's description of the Game Pocket Computer (gamepock.cpp)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/epoch/gamepock.cpp"
+        }
+      },
+      "check": "game-pocket-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "game_pocket",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), game_pocket runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that game_pocket uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs game_pocket).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "game-pocket-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

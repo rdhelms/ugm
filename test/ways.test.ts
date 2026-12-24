@@ -33,6 +33,7 @@ import { supervisionCartridge } from '../checks/supervision-test-card.ts';
 import { vc4000Cartridge } from '../checks/vc4000-test-card.ts';
 import { studio2Cartridge } from '../checks/studio2-test-card.ts';
 import { adventureVisionCartridge } from '../checks/adventure-vision-test-card.ts';
+import { gamePocketCartridge } from '../checks/game-pocket-test-card.ts';
 import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
 import { virtualBoyCard } from '../checks/virtual-boy-test-card.ts';
 import { atari2600Program } from './consoles.ts';
@@ -192,6 +193,7 @@ describe('the machine for a file', () => {
     assert.deepEqual(machinesFor({ name: 'game.rom', bytes: filled(8192, { 0: ascii('AB') }) }), ['msx', 'msx2']);
     assert.deepEqual(machinesFor({ name: 'game.tap', bytes: filled(512, { 0: [0x13, 0, 0] }) }), ['zx128', 'zx48']);
     assert.deepEqual(machinesFor({ name: 'game.tzx', bytes: filled(512, { 0: [...ascii('ZXTape!'), 0x1a, 1, 20] }) }), ['zx128', 'zx48']);
+    assert.deepEqual(machinesFor({ name: 'card.bin', bytes: gamePocketCartridge() }), ['atari2600', 'atari5200', 'game-pocket']);
     assert.deepEqual(machinesFor({ name: 'README.md', bytes: Uint8Array.from(ascii('# Read me')) }), []);
     assert.deepEqual(machinesFor({ name: 'notes.txt', bytes: new Uint8Array(10) }), []);
   });
