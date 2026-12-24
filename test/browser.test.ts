@@ -1034,6 +1034,8 @@ describe('a game on several disks', () => {
     await page.click('#snapshot');
     await page.waitForSelector('#states li');
     await page.click('#run');
+    // About 10 seconds of the machine's time with the first disk's colour, so that a Back that is let go late still shows it.
+    await page.waitForFunction((to) => Number(document.getElementById('status')!.dataset.tick) >= to, await tickOf(page) + 18_000_000);
     await page.selectOption('#speed', '1');
     await press(page, 2, 'Put in');
     await found(page, 2, 1);
