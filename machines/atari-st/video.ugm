@@ -1,0 +1,302 @@
+// The picture circuits of the Atari ST: the GLUE's counters, which place the picture on the screen, the MMU's counter,
+// which reads it from the RAM, and the Shifter, which turns its words into pixels.
+//
+// Derived from MAME's stvideo.cpp (BSD-3-Clause, revision mame0270), which gives the counters' values and the Shifter's
+// loading; see about.json derivedFrom.
+//
+// One tick is one cycle of the 8 MHz clock. `slot` counts the four ticks of the MMU's turn: the processor's access to
+// the RAM ends in the tick in which it is 3, and the Shifter's word is read in the tick in which it is SHIFTER_SLOT.
+//
+// - The GLUE counts at 2 MHz, in half cycles of two ticks each. A line counter (`hsc`) and a counter of the display
+//   (`hdec`), which starts as the line's synchronisation ends, make the synchronisation and the display enable signal
+//   (`de`); `vsc` and `vdec` do the same with lines. Each comparison is with equality, for the mode that the registers
+//   give in that half cycle, so a program that changes the mode within a line can open the borders.
+// - While `de` is 1, the MMU reads a word every four ticks from `live`, which takes the screen's address during the vertical
+//   synchronisation. Four words make 16 pixels of four bits, 32 of two or 64 of one.
+// - Registers, by the address's bits 7..1: 01 and 03 the screen's address, bits 21..16 and 15..8; 05, 07 and 09 (reads)
+//   the address that is read next; 0A the synchronisation mode (bit 1: 50 Hz); 40 to 5F sixteen colours of three bits
+//   each for red, green and blue; 60 the resolution (0: 320 pixels of 16 colours, 1: 640 of 4, 2: 640 x 400 of 1 at
+//   71 Hz).
+// - `screen` is the picture with its borders, as wide as the display is not blanked: 840 pixels of the resolution of 640
+//   (a pixel of 320 is two) and 283 lines (242 at 60 Hz), or the 640 x 400 pixels alone at 71 Hz.
+
+const ST_COLUMNS: u10 = 840;
+
+// The word of the RAM that a word of the address space is, with the memory configuration `config` (bits 3..2 the first
+// bank, 1..0 the second; 0: 128 KiB, 1: 512 KiB, 2: 2 MiB) and with banks fitted of the sizes `first` and `second` (the
+// same code, 3: none). Bit 21 is 1 where there is one. The MMU gives the RAM a row and a column of 8, 9 or 10 bits each,
+// so a bank of another size than the configuration's answers at other addresses.
+fn st_ram_place(config: u4, first: u2, second: u2, at: u21) -> u22 {
+  let end: u22 = 22'd1 << (5'd16 + zext(config[3:2], 5) * 2);
+  let in_second: u1 = zext(at, 22) >= end;
+  let code: u2 = in_second == 1 ? config[1:0] : config[3:2];
+  let fitted: u2 = in_second == 1 ? second : first;
+  let offset: u22 = in_second == 1 ? zext(at, 22) - end : zext(at, 22);
+  if code == 3 || fitted == 3 || (in_second == 1 && offset >= 22'd1 << (5'd16 + zext(code, 5) * 2)) { return 0; }
+  let mask: u10 = fitted == 0 ? 10'h0FF : fitted == 1 ? 10'h1FF : 10'h3FF;
+  let row: u10 = offset[9:0] & (code == 0 ? 10'h0FF : code == 1 ? 10'h1FF : 10'h3FF) & mask;
+  let column: u10 = (offset >> (4'd8 + zext(code, 4)))[9:0] & mask;
+  let place: u21 = (zext(column, 21) << (4'd8 + zext(fitted, 4))) | zext(row, 21);
+  return cat(1'b1, in_second == 1 ? place + (21'd1 << (5'd16 + zext(first, 5) * 2)) : place);
+}
+
+component st_video(WORDS: u32 = 524288, FIRST: u2 = 1, SECOND: u2 = 1, PHASE: u2 = 1) {
+  in reset: u1;
+  in slot: u2;
+  in config: u4;
+  in write: u1;       // a write of a register takes effect in this tick
+  in rs: u7;          // the address's bits 7..1
+  in uds: u1;
+  in lds: u1;
+  in din: u16;
+  out dout: u16;
+  out de: u1;
+  out hsync: u1;
+  out vsync: u1;
+  out frame: u1;      // a picture is whole in this tick
+  out columns: u10;
+  out rows: u9;
+  out mono_picture: u1; // it is one of 71 Hz
+  out low: u1;        // the resolution is 320 pixels
+
+  mem ram: u16[WORDS];
+  mem screen: u24[256000];
+
+  const SHIFTER_SLOT: u2 = 1;
+
+  // ----- registers -----
+  reg base: u22;
+  reg live: u22;
+  reg sync: u2 = 3;
+  reg resolution: u2;
+  mem palette: u9[16];
+
+  // ----- the GLUE -----
+  const M50: u2 = 0;
+  const M60: u2 = 1;
+  const M71: u2 = 2;
+  reg quarter: u2;        // the ticks of its cycle
+  reg hsc: u8;
+  reg hdec: u7;
+  reg vsc: u10 = 511;
+  reg vdec: u9;
+  reg h_sync: u1;
+  reg v_sync: u1 = 1;
+  reg hde: u1;
+  reg vde: u1;
+  reg enable: u1;
+  reg enable_next: u1;
+
+  // ----- the Shifter -----
+  reg fetching: u1;
+  mem ir: u16[4];
+  mem rr: u16[4];
+  reg pixels: u4 = 4;     // counts the pixels of a group
+  reg counting: u1;
+  reg loads: u4;          // of the group: bit 0 is 1 once there are four
+  reg load_1: u1;
+  reg load_2: u1;
+  reg reload: u1;
+  reg late: u24;          // the colours' numbers of the last three ticks, two of 4 bits in each: a pixel is shown that much later
+
+  // ----- the picture -----
+  reg across: u10;        // ticks since the line's synchronisation ended
+  reg down: u9;           // the line of the picture, and whether it is one
+  reg shown: u1;
+  reg place: u18;
+  reg kind: u2;           // the mode in which the picture began
+  reg whole: u1;
+  const LEFT: u10 = 39;     // the first tick that the blanking leaves
+  const LEFT_71: u12 = 142; // the picture's first pixel at 71 Hz, four of which last a tick
+
+  wire mode: u2;
+
+  fn first_line(m: u2) -> u9 { return m == M50 ? 9'd24 : m == M60 ? 9'd15 : 9'd36; }
+  fn lines(m: u2) -> u9 { return m == M50 ? 9'd283 : m == M60 ? 9'd242 : 9'd400; }
+
+  fn spread(c: u9) -> u24 {
+    return cat(c[8:6], c[8:6], c[8:7], c[5:3], c[5:3], c[5:4], c[2:0], c[2:0], c[2:1]);
+  }
+
+  comb {
+    mode = resolution[1] == 1 ? M71 : sync[1] == 1 ? M50 : M60;
+    de = enable;
+    hsync = h_sync;
+    vsync = v_sync;
+    frame = whole;
+    columns = kind == M71 ? 10'd640 : ST_COLUMNS;
+    rows = lines(kind);
+    mono_picture = kind == M71;
+    low = resolution == 0;
+    let pal: u9 = palette[rs[3:0]];
+    dout = rs == 0x00 ? cat(10'h3FC, base[21:16]) : rs == 0x01 ? cat(8'hFF, base[15:8])
+      : rs == 0x02 ? cat(10'h3FC, live[21:16]) : rs == 0x03 ? cat(8'hFF, live[15:8]) : rs == 0x04 ? cat(8'hFF, live[7:0])
+      : rs == 0x05 ? cat(6'h3F, sync, 8'hFF) : rs[6:4] == 2 ? cat(5'd31, pal[8:6], 1'b1, pal[5:3], 1'b1, pal[2:0])
+      : rs == 0x30 ? cat(6'h3F, resolution, 8'hFF) : 16'hFFFF;
+  }
+
+  proc end_sync() {
+    if h_sync == 0 { return; }
+    h_sync = 0;
+    hdec = 0;
+    across = 0;
+    if shown == 1 {
+      down = down + 1;
+      if down == lines(kind) {
+        shown = 0;
+        whole = 1;
+      }
+    }
+    if v_sync == 1 { return; }
+    vdec = vdec + 1;
+    if vdec == (mode == M50 ? 63 : mode == M60 ? 34 : 36) {
+      vde = 1;
+    } else if vdec == (mode == M50 ? 263 : mode == M60 ? 234 : 436) {
+      vde = 0;
+      enable_next = 0;
+    }
+    if vdec == first_line(mode) && shown == 0 {
+      kind = mode;
+      shown = 1;
+      down = 0;
+      place = 0;
+    }
+  }
+
+  proc drop_hde() {
+    if hde == 1 {
+      hde = 0;
+      enable_next = 0;
+    }
+  }
+
+  // The GLUE's half cycle in which the line counter counts.
+  proc glue_whole() {
+    enable = enable_next;
+    hsc = hsc + 1;
+    if hsc[7] == 1 {
+      if mode == M71 { end_sync(); }
+      vsc = vsc + 1;
+      if vsc == 512 {
+        v_sync = 0;
+        live = base;
+        vdec = 0;
+        vsc = mode == M50 ? 10'd199 : mode == M60 ? 10'd249 : 10'd11;
+      } else if vsc == (mode == M71 ? 511 : 509) {
+        v_sync = 1;
+        vde = 0;
+        enable_next = 0;
+        live = base;
+      }
+      hsc = mode == M50 ? 8'd0 : mode == M60 ? 8'd1 : 8'd72;
+    }
+    if hsc == (mode == M71 ? 122 : 102) {
+      h_sync = 1;
+      drop_hde();
+    } else if hsc == 112 && mode != M71 {
+      end_sync();
+    }
+  }
+
+  // The half cycle in which the display's counter counts.
+  proc glue_half() {
+    hdec = h_sync == 1 ? 7'd0 : hdec + 1;
+    if hdec == (mode == M50 ? 17 : mode == M60 ? 16 : 4) && vde == 1 && hde == 0 {
+      hde = 1;
+      enable_next = 1;
+      if mode == M50 {
+        counting = 0;
+        loads = 0;
+      }
+    } else if hdec == (mode == M50 ? 97 : mode == M60 ? 96 : 44) {
+      drop_hde();
+    }
+  }
+
+  tick {
+    // ----- registers -----
+    if write == 1 {
+      if rs == 0x00 && lds == 1 { base[21:16] = din[5:0]; }
+      if rs == 0x01 && lds == 1 { base[15:8] = din[7:0]; }
+      if rs == 0x05 && uds == 1 { sync = din[9:8]; }
+      if rs == 0x30 && uds == 1 { resolution = din[9:8]; }
+      if rs[6:4] == 2 { palette[rs[3:0]] = cat(din[10:8], din[6:4], din[2:0]); }
+    }
+
+    // ----- the Shifter -----
+    var first: u4 = 0;
+    var loading: u1 = slot == SHIFTER_SLOT && fetching == 1;
+    let colour_shown: u1 = shown == 1 && kind != M71 && across >= LEFT && across < LEFT + 420;
+    for k: u3 in 0..4 {
+      let pixel: u12 = cat(across, k[1:0]);
+      let mono_shown: u1 = shown == 1 && kind == M71 && pixel >= LEFT_71 && pixel < LEFT_71 + 640;
+      if k == 0 || resolution[1] == 1 || (resolution == 1 && k == 1) {
+        if resolution == 0 {
+          rr[0] = rr[0] << 1;
+          rr[1] = rr[1] << 1;
+          rr[2] = rr[2] << 1;
+          rr[3] = rr[3] << 1;
+        } else if resolution == 1 {
+          rr[0] = cat(rr[0][14:0], rr[2][15]);
+          rr[1] = cat(rr[1][14:0], rr[3][15]);
+          rr[2] = rr[2] << 1;
+          rr[3] = rr[3] << 1;
+        } else {
+          rr[0] = cat(rr[0][14:0], rr[1][15]);
+          rr[1] = cat(rr[1][14:0], rr[2][15]);
+          rr[2] = cat(rr[2][14:0], rr[3][15]);
+          rr[3] = cat(rr[3][14:0], !palette[0][0]);
+        }
+        pixels = counting == 1 ? pixels + 1 : 4'd4;
+        if load_1 == 1 && load_2 == 0 { counting = 1; }
+        load_2 = load_1;
+        if enable == 0 { load_1 = 0; }
+        if loading == 1 {
+          loading = 0;
+          let at: u22 = st_ram_place(config, FIRST, SECOND, live[21:1]);
+          ir[0] = ir[1];
+          ir[1] = ir[2];
+          ir[2] = ir[3];
+          ir[3] = at[21] == 1 ? ram[at[20:0]] : 16'hFFFF;
+          live = live + 2;
+          loads = cat(1'b1, loads[3:1]);
+          if enable == 1 { load_1 = 1; }
+        }
+        if reload == 1 {
+          rr[0] = ir[0];
+          rr[1] = ir[1];
+          rr[2] = ir[2];
+          rr[3] = ir[3];
+          loads = 0;
+          counting = load_2;
+        }
+        reload = loads[0] == 1 && pixels == 0;
+      }
+      if mono_shown == 1 {
+        screen[place] = rr[0][15] != palette[0][0] ? 24'hFFFFFF : 24'd0;
+        place = place + 1;
+      } else if colour_shown == 1 && k < 2 {
+        screen[place] = spread(palette[k == 0 ? late[23:20] : late[19:16]]);
+        place = place + 1;
+      }
+      if k < 2 {
+        let colour: u4 = resolution == 0 ? cat(rr[3][15], rr[2][15], rr[1][15], rr[0][15]) : cat(2'd0, rr[1][15], rr[0][15]);
+        if k == 0 { first = colour; } else { late = cat(late[15:0], first, colour); }
+      }
+    }
+    if slot == 3 { fetching = enable; }
+
+    // ----- the GLUE -----
+    whole = 0;
+    if across != 1023 { across = across + 1; }
+    quarter = quarter + 1;
+    if quarter == PHASE { glue_whole(); }
+    if quarter == PHASE + 2 { glue_half(); }
+
+    if reset == 1 {
+      base = 0;
+      sync = 3;
+      resolution = 0;
+    }
+  }
+}

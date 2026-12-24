@@ -1,0 +1,412 @@
+// The Atari ST (1985): a 68000 (machines/m68000), the custom chips GLUE, MMU and Shifter (video.ugm) and DMA (dma.ugm), a
+// WD1772 disk controller (machines/wd1772) with two 3.5-inch drives (machines/wd1772), an MC68901 (machines/mc68901), two
+// MC6850s (machines/mc6850), a YM2149 (machines/ym2149) and the keyboard with its own processor (keyboard.ugm). The person
+// supplies the start-up ROM, 192 KiB at FC0000 or 256 KiB at E00000 (Atari's TOS, or the free EmuTOS), and the disks, as .ST files:
+// the bytes of their sectors.
+//
+// Clock. One tick is one cycle of the 68000's clock, a quarter of the 32 084 988 Hz of the machines for 50 Hz countries. The
+// MMU gives the RAM to the processor and to the picture in turn, two ticks each, so an access to the RAM or to the Shifter
+// ends every fourth tick (`slot` 3), and the processor waits for that one.
+//
+// The 68000's bus:
+// - 000000-3FFFFF the RAM; the first 8 bytes are the ROM's. The first 2 KiB are for supervisor mode alone.
+// - E00000-EFFFFF or FC0000-FEFFFF the ROM. FA0000-FBFFFF the cartridge.
+// - FF8000-FFFFFF the devices, for supervisor mode alone: FF8001 the memory's configuration, FF82xx the picture, FF86xx
+//   the disk's DMA, FF88xx the YM2149, FFFAxx the MC68901, FFFC00-FFFC03 the keyboard's MC6850 and FFFC04-FFFC07 the
+//   MIDI port's, whose accesses end with the E clock's cycle.
+// - Every other address, a write to the ROM, and an access of user mode to what is supervisor mode's end with a bus error.
+//
+// Interrupts: level 2 as the picture's line ends, level 4 as the picture ends, both kept until they are acknowledged, and
+// level 6 the MC68901's, which gives its own vector.
+//
+// Derived from MAME's atarist.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// Not described: the hard disk's port, the printer, the MIDI port's and the serial port's lines (nothing is plugged into
+// them), the blitter that later machines have, and disks whose tracks are not IBM's format with sectors of 512 bytes.
+
+// With Atari's monochrome monitor, for the picture of 640 x 400 pixels at 71 Hz.
+component atari_st_mono = atari_st(MONO = 1);
+
+// RAM of each bank: 0: 128 KiB, 1: 512 KiB, 2: 2 MiB, 3: none. WORDS is the number of words of both.
+component atari_st(MONO: u1 = 0, FIRST: u2 = 1, SECOND: u2 = 1, WORDS: u32 = 524288) {
+  in keys: u115;       // 1: held. Bit k: the key of scan code k
+  in mouse_x: u8;
+  in mouse_y: u8;
+  in mouse_buttons: u3;
+  in stick1: u5;       // port 1, the first player's joystick: up, down, left, right, button
+  in stick0: u5;       // port 0, which the mouse is plugged into
+
+  const CLOCK: u23 = 8021247;
+
+  inst board: st_board(MONO = MONO, FIRST = FIRST, SECOND = SECOND, WORDS = WORDS);
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = board.video.screen, width = 640, height = 400, frame = board.video.frame,
+    shown_width = board.video.columns, shown_height = board.video.rows, pixel_shape = [board.across, board.down]);
+  host audio sound(samples = CLOCK, seconds = 32, strobe = board.sample, channels = [board.sound]);
+  host media tos(memory = board.rom, length = board.rom_size);
+  host media disk(memory = board.disk_a, length = board.length_a, optional = 1, removable = 1);
+  host media disk_b(memory = board.disk_b, length = board.length_b, optional = 1, removable = 1);
+  host media cartridge(memory = board.cartridge, length = board.cartridge_size, optional = 1);
+  host keyboard typing(input = keys, chars = st_keyboard.CHARS);
+  host keyboard shifted(input = keys, chars = st_keyboard.SHIFTED, held = [0x2A]);
+  host places keyboard(input = keys, usages = st_keyboard.PLACES);
+  host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
+  host pad port1(input = stick1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad port0(input = stick0, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+
+  comb {
+    board.keys = keys;
+    board.mouse_x = mouse_x;
+    board.mouse_y = mouse_y;
+    board.mouse_buttons = mouse_buttons[1:0];
+    board.stick0 = stick0;
+    board.stick1 = stick1;
+  }
+}
+
+component st_board(MONO: u1 = 0, FIRST: u2 = 1, SECOND: u2 = 1, WORDS: u32 = 524288) {
+  in keys: u115;
+  in mouse_x: u8;
+  in mouse_y: u8;
+  in mouse_buttons: u2;
+  in stick0: u5;
+  in stick1: u5;
+  out across: u7;
+  out down: u7;
+  out sample: u1;
+  out sound: u16;
+
+  mem ram: u16[WORDS];
+  mem rom: u8[262144];
+  reg rom_size: u19;
+  mem cartridge: u8[131072];
+  reg cartridge_size: u18;
+  const DISK_BYTES: u32 = 1048576;
+  mem disk_a: u8[DISK_BYTES];
+  mem disk_b: u8[DISK_BYTES];
+  reg length_a: u32;       // the disks' lengths in bytes
+  reg length_b: u32;
+
+  inst cpu: m68000 clock cpu_runs;
+  inst video: st_video(WORDS = WORDS, FIRST = FIRST, SECOND = SECOND, ram = ram);
+  inst dma: st_dma(WORDS = WORDS, FIRST = FIRST, SECOND = SECOND, ram = ram);
+  inst fdc: wd1772;
+  inst drive_a: mfm_drive(BYTES = DISK_BYTES, disk = disk_a, inserted = length_a);
+  inst drive_b: mfm_drive(BYTES = DISK_BYTES, disk = disk_b, inserted = length_b);
+  inst mfp: mc68901;
+  inst acia_keys: mc6850 clock acia_runs;
+  inst acia_midi: mc6850 clock acia_runs;
+  inst psg: ym2149 clock psg_runs;
+  inst keyboard: st_keyboard;
+
+  // ----- the clocks -----
+  reg ticks: u4;
+  reg e: u4;               // the tick of the E clock's cycle, 0..9
+  reg timer_phase: u23;    // the 68901's crystal of 2 457 600 Hz, as a sum that wraps at the ticks of a second
+  const CRYSTAL: u23 = 2457600;
+  const TICKS: u23 = 8021247;
+  wire slot: u2;
+  wire crystal: u1;
+  wire cpu_runs: u1;
+  wire acia_runs: u1;
+  wire psg_runs: u1;
+
+  // ----- the processor's access -----
+  reg config: u4;          // the memory's
+  reg begun: u7;           // ticks for which the address strobe has been asserted, up to 127
+  reg done: u1;            // the access has taken effect
+  reg was_read: u1;        // it began as a read (TAS's then writes)
+  wire a: u24;
+  wire active: u1;         // an access is in progress that has not taken effect
+  wire acknowledge: u1;
+  wire on_ram: u1;
+  wire on_rom: u1;
+  wire on_io: u1;
+  wire refused: u1;        // the access ends with a bus error
+  wire on_video: u1;
+  wire on_dma: u1;
+  wire on_psg: u1;
+  wire on_mfp: u1;
+  wire on_acia: u1;
+  wire ends: u1;           // the access takes effect in this tick
+
+  // The ticks of an access, less 2, to a device that is slower than the RAM, and to none.
+  const MFP_TIME: u7 = 5;
+  const VECTOR_TIME: u7 = 9;
+  const PSG_TIME: u7 = 2;
+  const NO_ANSWER: u7 = 65;
+
+  // ----- interrupts -----
+  reg line_ended: u1;
+  reg picture_ended: u1;
+  reg last_hsync: u1;
+  reg last_vsync: u1;
+  reg line_ends: u3;       // the ends of a line in the last ticks, the latest in bit 0, and of a picture
+  reg picture_ends: u3;
+  reg pixels_shown: u16;   // whether the picture's pixels were shown in the last ticks
+  reg last_tdo: u1;
+
+  // ----- the disks' shapes -----
+  reg known_a: u32;
+  reg known_b: u32;
+  reg sectors_a: u5;
+  reg sectors_b: u5;
+  reg sides_a: u2;
+  reg sides_b: u2;
+
+  // The number of sides (bits 6..5) and of sectors of a track (bits 4..0) of a disk of `total` sectors, whose first sector
+  // says `spt` and `heads`: what it says when that makes a whole number of 78 to 86 cylinders, and otherwise the first that
+  // does of 9, 10 and 11 sectors, on one side when the disk has less than 1000.
+  fn fits(total: u12, spt: u8, heads: u8) -> u1 {
+    if spt == 0 || spt > 21 || heads == 0 || heads > 2 { return 0; }
+    let row: u12 = heads == 2 ? zext(spt, 12) * 2 : zext(spt, 12);
+    return total % row == 0 && total / row >= 78 && total / row <= 86;
+  }
+  fn shape(bytes: u32, spt: u8, heads: u8) -> u7 {
+    let total: u12 = bytes[20:9];
+    if fits(total, spt, heads) == 1 { return cat(heads[1:0], spt[4:0]); }
+    let sides: u2 = total < 1000 ? 2'd1 : 2'd2;
+    for s: u8 in 9..12 {
+      if fits(total, s, zext(sides, 8)) == 1 { return cat(sides, s[4:0]); }
+    }
+    return cat(sides, 5'd9);
+  }
+
+  comb {
+    slot = ticks[1:0];
+    crystal = zext(timer_phase, 24) + zext(CRYSTAL, 24) >= zext(TICKS, 24);
+
+    // ----- the processor's access -----
+    a = cat(cpu.addr, 1'b0);
+    let high: u8 = a[23:16];
+    let supervisor: u1 = cpu.fc[2];
+    acknowledge = cpu.as == 1 && cpu.fc == 7;
+    active = cpu.as == 1 && !(done == 1 && was_read == cpu.rw);
+    let at_first: u1 = a[23:3] == 0;
+    let big_rom: u1 = rom_size > 196608;
+    let in_ram: u1 = a[23:22] == 0;
+    let in_rom: u1 = big_rom == 1 ? high[7:4] == 0xE : high >= 0xFC && high != 0xFF;
+    let in_cartridge: u1 = high[7:1] == 0x7D;
+    let in_devices: u1 = high == 0xFF && supervisor == 1 && acknowledge == 0;
+    let page: u8 = a[15:8];
+    on_ram = acknowledge == 0 && in_ram == 1 && at_first == 0;
+    on_rom = acknowledge == 0 && (in_rom == 1 || at_first == 1);
+    // A device on the low byte alone does not answer an access of the high byte alone.
+    let on_low: u1 = in_devices == 1 && cpu.lds == 1;
+    let in_mmu: u1 = on_low == 1 && a[15:1] == 0x4000;
+    on_video = (on_low == 1 && page == 0x82 && a[7:4] == 0) || (in_devices == 1 && page == 0x82 && (a[7:6] == 1 || a[7:1] == 5));
+    on_dma = on_low == 1 && page == 0x86 && a[7:4] == 0 && (a[3] == 1 || (a[2] == 1 && cpu.uds == 1));
+    on_psg = in_devices == 1 && page == 0x88;
+    on_mfp = on_low == 1 && page == 0xFA && a[7:6] == 0;
+    on_acia = in_devices == 1 && a[15:9] == 0x7E;
+    on_io = in_mmu == 1 || on_video == 1 || on_dma == 1 || on_psg == 1 || on_mfp == 1 || on_acia == 1;
+    refused = acknowledge == 0 && !(on_io == 1 || in_cartridge == 1 && cpu.rw == 1 || on_rom == 1 && cpu.rw == 1 && (supervisor == 1 || at_first == 0)
+      || on_ram == 1 && (supervisor == 1 || a[21:11] != 0));
+    let on_shifter: u1 = on_video == 1 && a[7:6] == 1;
+    let by_e: u1 = on_acia == 1 || (acknowledge == 1 && cpu.addr[2:0] != 6);
+    let ready: u1 = refused == 1 ? begun >= NO_ANSWER
+      : on_ram == 1 || on_shifter == 1 ? begun != 0 && slot == 3
+      : by_e == 1 ? begun >= 7 && e == 9
+      : acknowledge == 1 ? begun >= VECTOR_TIME
+      : on_mfp == 1 ? begun >= MFP_TIME
+      : on_psg == 1 ? begun >= PSG_TIME
+      : begun != 0;
+    ends = active == 1 && ready == 1;
+    cpu_runs = !(active == 1 && begun != 0 && ready == 0);
+
+    // ----- the processor's inputs -----
+    let place: u22 = st_ram_place(config, FIRST, SECOND, a[21:1]);
+    let rom_at: u18 = at_first == 1 ? cat(15'd0, a[2:0]) : a[17:0];
+    let acia: u8 = a[2] == 1 ? acia_midi.dout : acia_keys.dout;
+    cpu.din = acknowledge == 1 ? cat(8'hFF, mfp.irq == 1 ? mfp.vector : 8'd24)
+      : on_ram == 1 ? (place[21] == 1 ? ram[place[20:0]] : 16'hFFFF)
+      : on_rom == 1 ? cat(rom[rom_at], rom[rom_at | 1])
+      : in_cartridge == 1 ? (cartridge_size == 0 ? 16'hFFFF : cat(cartridge[a[16:0]], cartridge[a[16:0] | 1]))
+      : in_mmu == 1 ? cat(12'hFF0, config)
+      : on_video == 1 ? video.dout
+      : on_dma == 1 ? dma.dout
+      : on_psg == 1 ? cat(a[1] == 0 ? psg.dout : 8'hFF, 8'hFF)
+      : on_mfp == 1 ? cat(8'hFF, mfp.dout)
+      : on_acia == 1 ? cat(a[8:3] == 0 ? acia : 8'hFF, 8'hFF) : 16'hFFFF;
+    cpu.ipl = mfp.irq == 1 ? 3'd6 : picture_ended == 1 ? 3'd4 : line_ended == 1 ? 3'd2 : 3'd0;
+    cpu.vpa = cpu.addr[2:0] != 6;
+    cpu.br = dma.wants;
+    cpu.berr = ends == 1 && refused == 1;
+
+    // ----- the picture -----
+    video.reset = cpu.reset;
+    video.slot = slot;
+    video.config = config;
+    video.write = ends == 1 && on_video == 1 && cpu.rw == 0;
+    video.rs = a[7:1];
+    video.uds = cpu.uds;
+    video.lds = cpu.lds;
+    video.din = cpu.data;
+    // A pixel of the resolution of 640 lasts 0.46 of a square one of a picture of 50 Hz, and 0.383 of 60 Hz.
+    across = video.mono_picture == 1 ? 1 : 23;
+    down = video.mono_picture == 1 ? 7'd1 : video.rows == 283 ? 7'd50 : 7'd60;
+
+    // ----- the disk -----
+    dma.reset = cpu.reset;
+    dma.slot = slot;
+    dma.config = config;
+    dma.access = ends == 1 && on_dma == 1;
+    dma.rs = a[3:1];
+    dma.rw = cpu.rw;
+    dma.din = cpu.data;
+    dma.granted = cpu.bg;
+    dma.fdc_asks = fdc.drq;
+    dma.fdc_dout = fdc.dout;
+    fdc.reset = cpu.reset;
+    fdc.access = dma.fdc_access;
+    fdc.rs = dma.fdc_rs;
+    fdc.rw = dma.fdc_rw;
+    fdc.din = dma.fdc_din;
+    fdc.cell = drive_a.cell | drive_b.cell;
+    fdc.read_cell = drive_a.read_cell | drive_b.read_cell;
+    fdc.track0 = drive_a.track0 | drive_b.track0;
+    fdc.index = drive_a.index | drive_b.index;
+    fdc.protect = drive_a.protect | drive_b.protect;
+    let port: u8 = psg.pa_oe == 1 ? psg.pa : 8'hFF;
+    drive_a.select = !port[1];
+    drive_b.select = !port[2];
+    drive_a.turns = fdc.motor;
+    drive_b.turns = fdc.motor;
+    drive_a.side = !port[0];
+    drive_b.side = !port[0];
+    drive_a.inward = fdc.inward;
+    drive_b.inward = fdc.inward;
+    drive_a.step = fdc.step;
+    drive_b.step = fdc.step;
+    drive_a.writing = fdc.writing;
+    drive_b.writing = fdc.writing;
+    drive_a.write_cell = fdc.write_cell;
+    drive_b.write_cell = fdc.write_cell;
+    drive_a.locked = 0;
+    drive_b.locked = 0;
+    drive_a.sectors = sectors_a;
+    drive_b.sectors = sectors_b;
+    drive_a.sides = sides_a;
+    drive_b.sides = sides_b;
+    drive_a.size = 2;
+    drive_b.size = 2;
+    drive_a.track_bytes = 6250;
+    drive_b.track_bytes = 6250;
+
+    // ----- the 68901 -----
+    mfp.reset = cpu.reset;
+    mfp.access = ends == 1 && on_mfp == 1;
+    mfp.rs = a[5:1];
+    mfp.rw = cpu.rw;
+    mfp.din = cpu.data[7:0];
+    mfp.iack = ends == 1 && acknowledge == 1 && cpu.addr[2:0] == 6;
+    mfp.gpip_in = cat(MONO == 0, 1'b0, !fdc.intrq, !(acia_keys.irq == 1 || acia_midi.irq == 1), 4'b0001);
+    mfp.timer_clock = crystal;
+    mfp.tai = 0;
+    mfp.tbi = pixels_shown[15];
+    mfp.rx_clock = mfp.tdo == 1 && last_tdo == 0;
+    mfp.tx_clock = mfp.tdo == 0 && last_tdo == 1;
+    mfp.rxd = 1;
+
+    // ----- the keyboard and the MIDI port -----
+    let acia_clock: u1 = ticks == 0;
+    let acia_access: u1 = ends == 1 && on_acia == 1 && a[8:3] == 0 && cpu.uds == 1;
+    acia_runs = acia_clock == 1 || acia_access == 1;
+    acia_keys.access = acia_access == 1 && a[2] == 0;
+    acia_midi.access = acia_access == 1 && a[2] == 1;
+    acia_keys.rs = a[1];
+    acia_midi.rs = a[1];
+    acia_keys.rw = cpu.rw;
+    acia_midi.rw = cpu.rw;
+    acia_keys.din = cpu.data[15:8];
+    acia_midi.din = cpu.data[15:8];
+    acia_keys.tx_clock = acia_clock;
+    acia_midi.tx_clock = acia_clock;
+    acia_keys.rx_clock = acia_clock;
+    acia_midi.rx_clock = acia_clock;
+    acia_keys.rxd = keyboard.txd;
+    acia_midi.rxd = 1;
+    acia_keys.cts = 0;
+    acia_midi.cts = 0;
+    acia_keys.dcd = 0;
+    acia_midi.dcd = 0;
+    keyboard.keys = keys;
+    keyboard.mouse_x = mouse_x;
+    keyboard.mouse_y = mouse_y;
+    keyboard.coarse = MONO == 0 && video.low == 1;
+    keyboard.buttons = mouse_buttons;
+    keyboard.stick0 = stick0;
+    keyboard.stick1 = stick1;
+    keyboard.rxd = acia_keys.txd;
+
+    // ----- the sound -----
+    let psg_access: u1 = ends == 1 && on_psg == 1 && cpu.rw == 0 && cpu.uds == 1;
+    psg.clock = slot == 0;
+    psg_runs = slot == 0 || psg_access == 1;
+    psg.latch = psg_access == 1 && a[1] == 0;
+    psg.wr = psg_access == 1 && a[1] == 1;
+    psg.din = cpu.data[15:8];
+    psg.pa_in = 0xFF;
+    psg.pb_in = 0xFF;
+    sample = slot == 0 && psg.strobe == 1;
+    sound = psg.level;
+  }
+
+  tick {
+    ticks = ticks + 1;
+    e = e == 9 ? 4'd0 : e + 1;
+    timer_phase = crystal == 1 ? timer_phase - (TICKS - CRYSTAL) : timer_phase + CRYSTAL;
+    last_tdo = mfp.tdo;
+
+    // ----- the processor's access -----
+    if cpu.as == 0 {
+      begun = 0;
+      done = 0;
+    } else {
+      if begun != 127 { begun = begun + 1; }
+      if ends == 1 {
+        done = 1;
+        was_read = cpu.rw;
+      }
+    }
+    if ends == 1 && cpu.rw == 0 && refused == 0 && acknowledge == 0 {
+      if on_ram == 1 {
+        let at: u22 = st_ram_place(config, FIRST, SECOND, a[21:1]);
+        if at[21] == 1 {
+          if cpu.uds == 1 { ram[at[20:0]][15:8] = cpu.data[15:8]; }
+          if cpu.lds == 1 { ram[at[20:0]][7:0] = cpu.data[7:0]; }
+        }
+      } else if on_io == 1 && a[15:1] == 0x4000 {
+        config = cpu.data[3:0];
+      }
+    }
+
+    // ----- interrupts -----
+    if ends == 1 && acknowledge == 1 {
+      if cpu.addr[2:0] == 2 { line_ended = 0; }
+      if cpu.addr[2:0] == 4 { picture_ended = 0; }
+    }
+    line_ends = cat(line_ends[1:0], last_hsync == 1 && video.hsync == 0);
+    picture_ends = cat(picture_ends[1:0], last_vsync == 1 && video.vsync == 0);
+    if line_ends[2] == 1 { line_ended = 1; }
+    if picture_ends[2] == 1 { picture_ended = 1; }
+    pixels_shown = cat(pixels_shown[14:0], video.de);
+    last_hsync = video.hsync;
+    last_vsync = video.vsync;
+
+    // ----- the disks' shapes -----
+    if known_a != length_a {
+      known_a = length_a;
+      let s: u7 = shape(length_a, disk_a[0x18], disk_a[0x1A]);
+      sides_a = s[6:5];
+      sectors_a = s[4:0];
+    }
+    if known_b != length_b {
+      known_b = length_b;
+      let s: u7 = shape(length_b, disk_b[0x18], disk_b[0x1A]);
+      sides_b = s[6:5];
+      sectors_b = s[4:0];
+    }
+  }
+}

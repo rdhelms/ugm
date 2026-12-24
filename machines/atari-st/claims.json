@@ -1,0 +1,96 @@
+{
+  "machine": "atari-st",
+  "original": false,
+  "claims": [
+    {
+      "id": "same-bus-errors",
+      "subject": "atari-st",
+      "statement": "Hatari's programs buserr_b.tos and buserr_w.tos read every address from FF8000 to FFFFFF as a byte and as a word, and write the list of the addresses whose access ends with a bus error. On UGM's Atari ST both lists are, byte for byte, the ones that Hatari's repository holds for an Atari 1040 STF with Ricoh's chipset. The computer starts with the ROM EmuTOS 1.4 for the United Kingdom (etos192uk.img).",
+      "evidence": "corpus",
+      "source": {
+        "name": "Hatari's buserror tests, and the lists that a 1040 STF gave (st_b.txt and st_w.txt)",
+        "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d/tests/buserror",
+        "revision": "Hatari 893432a4cf67d23fece2651b47ef2def7514aa6d, EmuTOS 1.4",
+        "licence": "Hatari and its test programs: GPL-2.0-or-later; EmuTOS: GPL-2.0-or-later; the checks fetch both and the repository stores neither.",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d/tests/buserror/readme.txt"
+        }
+      },
+      "check": "atari-st-bus-errors",
+      "expect": {
+        "unit": "list",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "hatari-tests-pass",
+      "subject": "atari-st",
+      "statement": "Four of Hatari's test programs give the result that Hatari's repository holds for them on UGM's Atari ST: cyccheck (the cycles of 16 groups of instructions, as a file), flixfull (a picture that opens the borders, pixel for pixel in the part of it that UGM and Hatari share), mfp_ser (the text that the MC68901 sends) and midi_ser (the text that the MIDI port's MC6850 sends). The computer starts with the ROM EmuTOS 1.4 for the United Kingdom (etos192uk.img).",
+      "evidence": "corpus",
+      "source": {
+        "name": "Hatari's test programs and their expected results",
+        "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d/tests",
+        "revision": "Hatari 893432a4cf67d23fece2651b47ef2def7514aa6d, EmuTOS 1.4",
+        "licence": "Hatari and its test programs: GPL-2.0-or-later; EmuTOS: GPL-2.0-or-later; the checks fetch both and the repository stores neither.",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d/tests"
+        }
+      },
+      "check": "atari-st-hatari-tests",
+      "expect": {
+        "unit": "program",
+        "total": 4,
+        "passing": 4
+      }
+    },
+    {
+      "id": "matches-hatari",
+      "subject": "atari-st",
+      "statement": "Three pictures of UGM's Atari ST are those of the emulator Hatari, by the 3 bits of red, green and blue that the ST has: EmuTOS's desktop on the colour monitor and on the monochrome monitor, and UGM's own disk (checks/atari-st-raster.ts), compared in 5 consecutive pictures, which writes a colour after each of many accesses to the RAM, the devices and the ROM and after interrupts, so that a wait that is longer or shorter by 4 cycles moves the colour. On the colour monitor, the 832 x 273 pixels that UGM and Hatari both show are compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Hatari's pictures of EmuTOS and of UGM's own disk, made by test/atari-st-hatari.test.ts",
+        "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d",
+        "revision": "Hatari 893432a4cf67d23fece2651b47ef2def7514aa6d, EmuTOS 1.4",
+        "licence": "Hatari and its test programs: GPL-2.0-or-later; EmuTOS: GPL-2.0-or-later; the checks fetch both and the repository stores neither. UGM's disk and the SHA-256 of Hatari's pictures: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Hatari at revision 893432a",
+          "url": "https://github.com/hatari/hatari/tree/893432a4cf67d23fece2651b47ef2def7514aa6d"
+        }
+      },
+      "check": "atari-st-hatari",
+      "expect": {
+        "unit": "picture",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "atari-st",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), atari-st runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that atari-st uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs atari-st).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "atari-st-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

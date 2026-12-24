@@ -1,0 +1,159 @@
+// The Atari ST's DMA chip, which moves the disk's bytes between the disk controller and the RAM without the processor.
+//
+// Derived from MAME's stmmu.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Registers, by the address's bits 3..1: 2 (FF8604) the disk controller's register that mode bits 2..1 choose, or, with
+//   mode bit 4, the number of blocks of 512 bytes to move; 3 (FF8606) the mode (a write) and the status (a read: bit 0 no
+//   error, 1 blocks are left, 2 the disk controller asks for a byte); 4, 5 and 6 (FF8609, B and D) the address in the RAM,
+//   bits 21..16, 15..8 and 7..1.
+// - Mode bit 7 lets the disk controller's requests move bytes; bit 8 is their direction, 1 towards the disk. A change of it
+//   empties the chip. Bit 3 chooses the hard disk's port, where nothing answers.
+// - Between the two are 32 bytes, in halves of 16. A full half (or, towards the disk, an empty one) asks for the bus,
+//   `wants`, and moves its 8 words in as many turns of the processor's.
+component st_dma(WORDS: u32 = 524288, FIRST: u2 = 1, SECOND: u2 = 1) {
+  in reset: u1;
+  in slot: u2;
+  in config: u4;
+  in access: u1;       // an access of a register takes effect in this tick
+  in rs: u3;
+  in rw: u1;
+  in din: u16;
+  in granted: u1;      // the processor has left the bus
+  in fdc_asks: u1;     // the disk controller's DRQ
+  in fdc_dout: u8;
+  out dout: u16;
+  out wants: u1;
+  out fdc_access: u1;
+  out fdc_rs: u2;
+  out fdc_rw: u1;
+  out fdc_din: u8;
+
+  mem ram: u16[WORDS];
+  reg mode: u9;
+  reg address: u22;
+  reg blocks: u8;
+  reg part: u5;        // of the block, in halves of the buffer
+  reg fine: u1 = 1;    // no error
+  mem buffer: u8[32];
+  reg filled: u6;      // bytes from the disk that wait, or bytes that the disk controller has taken
+  reg moving: u1;
+  reg word: u3;
+  reg empty: u2;       // towards the disk: halves to read from the RAM
+
+  wire served: u1;     // a byte moves to or from the disk controller
+
+  comb {
+    let to_fdc: u1 = access == 1 && rs == 2 && mode[4:3] == 0;
+    served = fdc_asks == 1 && mode[7] == 1 && to_fdc == 0 && (mode[8] == 1 ? empty == 0 : 1'b1);
+    fdc_access = to_fdc == 1 || served == 1;
+    fdc_rs = to_fdc == 1 ? mode[2:1] : 2'd3;
+    fdc_rw = to_fdc == 1 ? rw : !mode[8];
+    fdc_din = to_fdc == 1 ? din[7:0] : buffer[filled[4:0]];
+    wants = moving;
+    dout = rs == 2 ? (mode[4:3] == 0 ? cat(8'hFF, fdc_dout) : 16'hFFFF)
+      : rs == 3 ? cat(13'h1FFF, fdc_asks, blocks != 0, fine)
+      : rs == 4 ? cat(10'h3FC, address[21:16]) : rs == 5 ? cat(8'hFF, address[15:8]) : rs == 6 ? cat(8'hFF, address[7:0]) : 16'hFFFF;
+  }
+
+  proc half_done() {
+    part = part + 1;
+    if part == 0 { blocks = blocks - 1; }
+  }
+
+  tick {
+    // ----- the RAM -----
+    if moving == 1 && granted == 1 && slot == 3 {
+      let at: u22 = st_ram_place(config, FIRST, SECOND, address[21:1]);
+      let k: u5 = cat(mode[8] == 1 && empty != 2, word, 1'b0);
+      if mode[8] == 1 {
+        let d: u16 = at[21] == 1 ? ram[at[20:0]] : 16'hFFFF;
+        buffer[k] = d[15:8];
+        buffer[k | 1] = d[7:0];
+      } else if at[21] == 1 {
+        ram[at[20:0]] = cat(buffer[k], buffer[k | 1]);
+      }
+      address = address + 2;
+      word = word + 1;
+      if word == 0 {
+        moving = 0;
+        half_done();
+        if mode[8] == 1 {
+          empty = empty - 1;
+          if empty != 0 && blocks != 0 { moving = 1; } else { empty = 0; }
+        } else {
+          for i: u5 in 0..16 { buffer[i] = buffer[i + 16]; }
+          filled = filled - 16;
+        }
+      }
+    }
+
+    // ----- the disk controller -----
+    if served == 1 {
+      if mode[8] == 0 {
+        if blocks == 0 || filled == 32 {
+          fine = 0;
+        } else {
+          buffer[filled[4:0]] = fdc_dout;
+          filled = filled + 1;
+          if filled == 16 { moving = 1; }
+        }
+      } else {
+        filled = filled + 1;
+        if filled == 16 {
+          for i: u5 in 0..16 { buffer[i] = buffer[i + 16]; }
+          filled = 0;
+          if blocks != 0 {
+            empty = 1;
+            moving = 1;
+          }
+        }
+      }
+    }
+
+    // ----- the processor -----
+    if access == 1 && rw == 0 {
+      match rs {
+        2 => {
+          if mode[4] == 1 {
+            blocks = din[7:0];
+            part = 0;
+            if din[7:0] != 0 && mode[8] == 1 {
+              filled = 0;
+              empty = 2;
+              moving = 1;
+              word = 0;
+            }
+          }
+        }
+        3 => {
+          if mode[8] != din[8] {
+            filled = 0;
+            blocks = 0;
+            part = 0;
+            fine = 1;
+            moving = 0;
+            word = 0;
+            empty = 0;
+          }
+          mode = din[8:0];
+        }
+        4 => { address[21:16] = din[5:0]; }
+        5 => { address[15:8] = din[7:0]; }
+        6 => { address[7:0] = din[7:0] & 0xFE; }
+        _ => {}
+      }
+    }
+
+    if reset == 1 {
+      mode = 0;
+      address = 0;
+      blocks = 0;
+      part = 0;
+      fine = 1;
+      filled = 0;
+      moving = 0;
+      word = 0;
+      empty = 0;
+    }
+  }
+}

@@ -1,0 +1,658 @@
+// The Western Digital WD1772 floppy disk controller, and the WD1770, which steps more slowly.
+//
+// Sources: Western Digital's WD1770/WD1772 data sheet; where it leaves a detail open, derived from MAME's wd_fdc.cpp
+// (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - One tick is one cycle of the chip's 8 MHz clock.
+// - Bus: `access` is 1 in the one tick in which an access takes effect; `rs` 0 is the status (a read) and the command (a
+//   write), 1 the track, 2 the sector and 3 the data register. `dout` is what a read gives. `intrq` and `drq` are the
+//   pins that ask for the processor and for a byte.
+// - Drive: `motor` turns the disk; `step` is 1 for one tick for each step, towards the centre while `inward` is 1;
+//   `track0`, `index` and `protect` are the drive's lines, 1 while asserted.
+// - The disk: `cell` is 1 in the tick in which a cell of 2 microseconds has passed under the head, and `read_cell` says
+//   whether the flux changed in it. While `writing` is 1 the cell takes `write_cell`. The drive's cells take the place
+//   of the chip's data separator.
+// - Only MFM (the double density pin DDEN low) is described: FM is not.
+
+// The WD1770: steps of 6, 12, 20 and 30 milliseconds, and the head settles for 30.
+component wd1770 = wd1772(SLOW = 1);
+
+component wd1772(SLOW: u1 = 0) {
+  in reset: u1;
+  in access: u1;
+  in rs: u2;
+  in rw: u1;
+  in din: u8;
+  in cell: u1;
+  in read_cell: u1;
+  in track0: u1;
+  in index: u1;
+  in protect: u1;
+  out dout: u8;
+  out intrq: u1;
+  out drq: u1;
+  out motor: u1;
+  out step: u1;
+  out inward: u1;
+  out writing: u1;
+  out write_cell: u1;
+
+  // ----- registers -----
+  reg track: u8;
+  reg sector: u8 = 1;
+  reg data: u8;
+  reg command: u8;
+  reg asked: u8;           // the command that is written, until it starts
+  reg asks: u8;            // clocks until it starts; 0: none waits
+  reg track_asked: u8;
+  reg track_wait: u7;
+  reg sector_asked: u8;
+  reg sector_wait: u7;
+
+  // ----- status -----
+  reg busy: u1;
+  reg motor_on: u1;
+  reg spun_up: u1;
+  reg missing: u1;         // record not found
+  reg crc_error: u1;
+  reg lost: u1;
+  reg deleted: u1;         // the sector's data mark was the deleted one
+  reg protected: u1;
+  reg first_type: u1 = 1;  // the status is that of a command of type I
+  reg request: u1;         // DRQ
+  reg interrupts: u1;      // INTRQ
+  reg condition: u4;       // of the last forced interrupt
+
+  // ----- the command -----
+  const IDLE: u4 = 0;
+  const SPIN_UP: u4 = 1;        // counts 6 index pulses
+  const SPUN_UP: u4 = 2;
+  const SETTLING: u4 = 3;
+  const SETTLED: u4 = 4;
+  const STEP: u4 = 5;
+  const STEPPING: u4 = 6;       // waits for the step's time
+  const STABILISING: u4 = 7;    // before a verify
+  const VERIFY: u4 = 8;
+  const SCAN_ID: u4 = 9;
+  const TRANSFER: u4 = 10;
+  const REFUSED: u4 = 11;       // the disk is protected
+  const LOADING: u4 = 12;       // waits for the first byte of a track to write
+  const WAIT_INDEX: u4 = 13;
+  reg stage: u4;
+  reg wait: u18;
+  reg count: u8;                // steps, or index pulses
+  reg last_index: u1;
+  reg last_inward: u1;
+  reg stepping: u1;
+  reg idle_turns: u4;           // index pulses since the last command ended
+  reg stop_waits: u1;           // a forced interrupt waits for the end of the sector that is written
+
+  // ----- the bits -----
+  const L_IDLE: u4 = 0;
+  const L_FIND_ID: u4 = 1;      // looks for a sync mark
+  const L_ID_MARKS: u4 = 2;     // the marks after it, and the byte FE
+  const L_ID: u4 = 3;           // track, side, sector, size and CRC
+  const L_FIND_DATA: u4 = 4;
+  const L_DATA_MARKS: u4 = 5;
+  const L_DATA: u4 = 6;
+  const L_TRACK: u4 = 7;        // reads a whole track
+  const L_BEFORE: u4 = 8;       // the gap before a sector's data is written
+  const L_SECTOR: u4 = 9;       // writes a sector's data
+  const L_FORMAT: u4 = 10;      // writes a whole track
+  reg live: u4;
+  reg shift: u16;
+  reg cells: u10;               // since the last mark or the last start, modulo 1024
+  reg bytes: u11;
+  reg crc: u16;
+  mem ids: u8[4];
+  reg second_crc: u1;           // the CRC's second byte is written next
+  reg after_crc: u1;            // the last byte written was a CRC's second
+  reg last_bit: u1;             // the last data bit written
+
+  const MARK: u16 = 0x4489;     // A1 with a clock bit left out
+  const A1: u16 = 0x443B;       // the CRC after one
+  const A1_A1_A1: u16 = 0xCDB4; // and after three
+
+  fn step_time(c: u2) -> u18 {
+    if SLOW == 1 { return c == 0 ? 18'd48000 : c == 1 ? 18'd96000 : c == 2 ? 18'd160000 : 18'd240000; }
+    return c == 0 ? 18'd48000 : c == 1 ? 18'd96000 : c == 2 ? 18'd16000 : 18'd24000;
+  }
+  const SETTLE: u18 = SLOW == 1 ? 240000 : 120000;
+
+  // The data bits of 16 cells.
+  fn decoded(s: u16) -> u8 { return cat(s[14], s[12], s[10], s[8], s[6], s[4], s[2], s[0]); }
+  // The 16 cells of a byte after data bit `before`.
+  fn encoded(d: u8, before: u1) -> u16 {
+    let b: u16 = cat(1'b0, d[7], 1'b0, d[6], 1'b0, d[5], 1'b0, d[4], 1'b0, d[3], 1'b0, d[2], 1'b0, d[1], 1'b0, d[0]);
+    return b | (~((b << 1) | (b >> 1) | cat(before, 15'd0)) & 0xAAAA);
+  }
+  fn next_crc(c: u16, d: u1) -> u16 { return (c << 1) ^ (c[15] != d ? 16'h1021 : 16'd0); }
+
+  comb {
+    motor = motor_on;
+    step = stepping;
+    inward = last_inward;
+    intrq = interrupts;
+    drq = request;
+    writing = live == L_SECTOR || live == L_FORMAT;
+    write_cell = shift[15];
+    let status: u8 = first_type == 1
+      ? cat(motor_on, protect, spun_up, missing, crc_error, track0, index, busy)
+      : cat(motor_on, protected, deleted, missing, crc_error, lost, request, busy);
+    dout = rs == 0 ? status : rs == 1 ? track : rs == 2 ? sector : data;
+  }
+
+  proc ask() {
+    if request == 1 { lost = 1; } else if lost == 0 { request = 1; }
+  }
+
+  proc finish() {
+    stage = IDLE;
+    live = L_IDLE;
+    idle_turns = 0;
+    if busy == 1 {
+      if asks == 0 { busy = 0; }
+      interrupts = 1;
+    }
+  }
+
+  proc listen(how: u4) {
+    live = how;
+    shift = 0;
+    crc = 0xFFFF;
+    cells = 0;
+    bytes = 0;
+  }
+
+  // Ends the head's motion: verifies the track, or is done.
+  proc arrived() {
+    if command[2] == 1 {
+      stage = STABILISING;
+      wait = 120000;
+    } else {
+      finish();
+    }
+  }
+
+  proc begin() {
+    command = asked;
+    if asked[7:4] == 13 {
+      if live == L_SECTOR { stop_waits = 1; } else { interrupt(); }
+      return;
+    }
+    crc_error = 0;
+    missing = 0;
+    first_type = !asked[7];
+    if asked[7] == 0 {
+      spun_up = 0;
+      if asked[6:5] == 0 { last_inward = asked[4] == 1 && data > track; }
+      if asked[6:5] == 2 { last_inward = 1; }
+      if asked[6:5] == 3 { last_inward = 0; }
+    } else {
+      lost = 0;
+      deleted = 0;
+      protected = 0;
+    }
+    stage = SPUN_UP;
+    if motor_on == 0 && asked[3] == 0 {
+      stage = SPIN_UP;
+      count = 0;
+    } else {
+      spun_up = 1;
+    }
+    motor_on = 1;
+  }
+
+  // The forced interrupt command.
+  proc interrupt() {
+    stop_waits = 0;
+    if busy == 1 {
+      stage = IDLE;
+      live = L_IDLE;
+      busy = 0;
+    } else {
+      first_type = 1;
+      request = 0;
+    }
+    idle_turns = 0;
+    condition = command[3:0];
+    if command[3] == 1 { interrupts = 1; }
+    motor_on = 1;
+    spun_up = 1;
+  }
+
+  // The stages that no cell and no index pulse ends.
+  proc go() {
+    match stage {
+      SPUN_UP => {
+        if command[7] == 1 {
+          stage = SETTLED;
+          if command[2] == 1 {
+            stage = SETTLING;
+            wait = SETTLE;
+          }
+        } else if command[6:4] == 0 && track0 == 1 {
+          stage = STEPPING;
+          wait = step_time(command[1:0]);
+        } else if command[6:4] == 1 && track == data {
+          arrived();
+        } else {
+          count = 0;
+          stage = STEP;
+        }
+      }
+      STEP => {
+        stepping = 1;
+        if command[6:5] != 0 && command[4] == 1 { track = last_inward == 1 ? track + 1 : track - 1; }
+        count = count + 1;
+        stage = STEPPING;
+        wait = step_time(command[1:0]);
+      }
+      STEPPING => {
+        if wait != 0 { return; }
+        var done: u1 = 1;
+        if command[6:4] == 0 { done = track0; }
+        if command[6:4] == 1 {
+          track = last_inward == 1 ? track + 1 : track - 1;
+          done = track == data;
+        }
+        if done == 1 || count == 255 {
+          if command[6:4] == 0 { track = 0; }
+          arrived();
+        } else {
+          stage = STEP;
+        }
+      }
+      STABILISING => {
+        if wait == 0 {
+          stage = VERIFY;
+          count = 0;
+          listen(L_FIND_ID);
+        }
+      }
+      SETTLING => { if wait == 0 { stage = SETTLED; } }
+      SETTLED => {
+        count = 0;
+        if command[5] == 1 && command[6] == 0 || command[7:4] == 15 {
+          if protect == 1 {
+            stage = REFUSED;
+            wait = 580;
+            return;
+          }
+        }
+        match command[7:4] {
+          14 => { stage = WAIT_INDEX; }
+          15 => {
+            ask();
+            stage = LOADING;
+            wait = 768;
+          }
+          _ => {
+            stage = SCAN_ID;
+            listen(L_FIND_ID);
+          }
+        }
+      }
+      REFUSED => {
+        if wait == 0 {
+          protected = 1;
+          finish();
+        }
+      }
+      LOADING => {
+        if wait == 0 {
+          if request == 1 {
+            lost = 1;
+            request = 0;
+            finish();
+          } else {
+            stage = WAIT_INDEX;
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  proc index_pulse() {
+    match stage {
+      IDLE => {
+        if idle_turns != 15 { idle_turns = idle_turns + 1; }
+        if idle_turns == 9 { motor_on = 0; }
+        if condition[2] == 1 { interrupts = 1; }
+      }
+      SPIN_UP => {
+        count = count + 1;
+        if count == 6 {
+          spun_up = 1;
+          stage = SPUN_UP;
+        }
+      }
+      SCAN_ID | VERIFY => {
+        count = count + 1;
+        if count == 5 {
+          missing = 1;
+          finish();
+        }
+      }
+      WAIT_INDEX => {
+        stage = TRANSFER;
+        listen(command[4] == 1 ? L_FORMAT : L_TRACK);
+        second_crc = 0;
+        after_crc = 0;
+        last_bit = 0;
+        if command[4] == 1 { format_byte(); }
+      }
+      TRANSFER => {
+        if command[7:5] == 7 {
+          request = 0;
+          finish();
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // An ID has been read whole.
+  proc identified() {
+    live = L_IDLE;
+    if command[7:4] == 12 {
+      if crc != 0 { crc_error = 1; }
+      finish();
+      return;
+    }
+    var fits: u1 = ids[0] == track;
+    if stage == SCAN_ID && ids[2] != sector { fits = 0; }
+    if fits == 0 || crc != 0 {
+      if fits == 1 { crc_error = 1; }
+      listen(L_FIND_ID);
+      return;
+    }
+    if stage == VERIFY {
+      finish();
+      return;
+    }
+    stage = TRANSFER;
+    listen(command[5] == 1 ? L_BEFORE : L_FIND_DATA);
+  }
+
+  // A sector has been read or written whole.
+  proc transferred() {
+    if command[4] == 1 && missing == 0 {
+      sector = sector + 1;
+      stage = command[5] == 1 ? SPUN_UP : SETTLED;
+      live = L_IDLE;
+    } else {
+      finish();
+    }
+  }
+
+  proc load(d: u8) {
+    shift = encoded(d, last_bit);
+    last_bit = d[0];
+  }
+
+  // The byte that the processor gave for the disk: 0 when it came too late.
+  proc take() {
+    if request == 1 {
+      lost = 1;
+      data = 0;
+    }
+  }
+
+  // The next byte of a track that is written.
+  proc format_byte() {
+    if second_crc == 1 {
+      second_crc = 0;
+      after_crc = 1;
+      load(crc[15:8]);
+      return;
+    }
+    take();
+    let was_crc: u1 = after_crc;
+    after_crc = 0;
+    if data == 0xF5 {
+      shift = MARK;
+      last_bit = 1;
+      crc = 0x968B;             // so that it is that after three marks once this one is written
+    } else if data == 0xF6 {
+      shift = 0x5224;
+      last_bit = 0;
+    } else if data == 0xF7 && was_crc == 0 {
+      second_crc = 1;
+      load(crc[15:8]);
+    } else {
+      load(data);
+    }
+    ask();
+  }
+
+  // The next byte of a sector that is written.
+  proc sector_byte() {
+    let size: u11 = 11'd128 << ids[3][1:0];
+    bytes = bytes + 1;
+    if bytes < 12 {
+      load(0);
+    } else if bytes < 15 {
+      shift = MARK;
+      last_bit = 1;
+    } else if bytes == 15 {
+      crc = A1_A1_A1;
+      load(command[0] == 1 ? 8'hF8 : 8'hFB);
+    } else if bytes < size + 16 {
+      take();
+      load(data);
+      if bytes != size + 15 { ask(); }
+    } else if bytes < size + 18 {
+      load(crc[15:8]);
+    } else if bytes == size + 18 {
+      load(0xFF);
+    } else {
+      if stop_waits == 1 { interrupt(); } else { transferred(); }
+    }
+  }
+
+  proc cell_written() {
+    if cells[0] == 1 { crc = next_crc(crc, shift[15]); }
+    shift = shift << 1;
+    cells = cells + 1;
+    if cells[3:0] == 0 {
+      if live == L_SECTOR { sector_byte(); } else { format_byte(); }
+    }
+  }
+
+  proc cell_read() {
+    if cells[0] == 1 { crc = next_crc(crc, read_cell); }
+    shift = cat(shift[14:0], read_cell);
+    cells = cells + 1;
+    let whole: u1 = cells[3:0] == 0;
+    let byte: u8 = decoded(shift);
+    match live {
+      L_FIND_ID => {
+        if shift == MARK {
+          crc = A1;
+          cells = 0;
+          live = L_ID_MARKS;
+        }
+      }
+      L_ID_MARKS => {
+        if whole == 1 {
+          if cells[5:4] < 3 {
+            if shift != MARK { live = L_FIND_ID; }
+          } else if byte[7:1] == 0x7F {
+            cells = 0;
+            bytes = 0;
+            live = L_ID;
+          } else {
+            live = L_FIND_ID;
+          }
+        }
+      }
+      L_ID => {
+        if whole == 1 {
+          if bytes < 4 { ids[bytes[1:0]] = byte; }
+          if command[7:4] == 12 {
+            data = byte;
+            if bytes == 0 { sector = byte; }
+            ask();
+          }
+          if bytes == 5 { identified(); }
+          bytes = bytes + 1;
+        }
+      }
+      L_FIND_DATA => {
+        if cells > 688 {
+          missing = 1;
+          finish();
+        } else if cells >= 448 && shift == MARK {
+          crc = A1;
+          cells = 0;
+          live = L_DATA_MARKS;
+        }
+      }
+      L_DATA_MARKS => {
+        if whole == 1 {
+          if cells[5:4] < 3 {
+            if shift != MARK {
+              missing = 1;
+              finish();
+            }
+          } else if byte[7:2] == 0x3E {
+            deleted = !byte[1];
+            cells = 0;
+            bytes = 0;
+            live = L_DATA;
+          } else {
+            missing = 1;
+            finish();
+          }
+        }
+      }
+      L_DATA => {
+        if whole == 1 {
+          let size: u11 = 11'd128 << ids[3][1:0];
+          if bytes < size {
+            data = byte;
+            ask();
+          }
+          bytes = bytes + 1;
+          if bytes == size + 2 {
+            if crc != 0 { crc_error = 1; }
+            transferred();
+          }
+        }
+      }
+      L_TRACK => {
+        if cells == 16 || shift == MARK || shift == 0x5224 {
+          if cells > 8 {
+            data = byte;
+            ask();
+          }
+          cells = 0;
+        }
+      }
+      L_BEFORE => {
+        if whole == 1 {
+          bytes = bytes + 1;
+          if bytes == 2 { ask(); }
+          if bytes == 10 && request == 1 {
+            lost = 1;
+            finish();
+          }
+          if bytes == 22 {
+            live = L_SECTOR;
+            bytes = 0;
+            cells = 0;
+            last_bit = shift[0];
+            load(0);
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  tick {
+    stepping = 0;
+    if wait != 0 { wait = wait - 1; }
+
+    if track_wait != 0 {
+      track_wait = track_wait - 1;
+      if track_wait == 0 { track = track_asked; }
+    }
+    if sector_wait != 0 {
+      sector_wait = sector_wait - 1;
+      if sector_wait == 0 { sector = sector_asked; }
+    }
+
+    if cell == 1 && live != L_IDLE {
+      if live == L_SECTOR || live == L_FORMAT { cell_written(); } else { cell_read(); }
+    }
+    if index == 1 && last_index == 0 { index_pulse(); }
+    last_index = index;
+    if asks != 0 {
+      asks = asks - 1;
+      if asks == 0 { begin(); }
+    }
+    go();
+
+    if access == 1 {
+      if rw == 1 {
+        if rs == 0 && condition[3] == 0 { interrupts = 0; }
+        if rs == 3 { request = 0; }
+      } else {
+        match rs {
+          0 => {
+            interrupts = 0;
+            if asks == 0 || din[7:4] == 13 {
+              asked = din;
+              asks = din[7:4] == 13 ? 8'd64 : 8'd192;
+              if din[7:4] != 13 {
+                condition = 0;
+                request = 0;
+                busy = 1;
+              }
+            }
+          }
+          1 => {
+            track_asked = din;
+            track_wait = 64;
+          }
+          2 => {
+            sector_asked = din;
+            if sector_wait == 0 { sector_wait = 64; }
+          }
+          _ => {
+            data = din;
+            request = 0;
+          }
+        }
+      }
+    }
+
+    if reset == 1 {
+      command = 0;
+      asks = 0;
+      track_wait = 0;
+      sector_wait = 0;
+      track = 0;
+      sector = 1;
+      data = 0;
+      stage = IDLE;
+      live = L_IDLE;
+      busy = 0;
+      motor_on = 0;
+      spun_up = 0;
+      missing = 0;
+      crc_error = 0;
+      lost = 0;
+      deleted = 0;
+      protected = 0;
+      first_type = 1;
+      request = 0;
+      interrupts = 0;
+      condition = 0;
+      stop_waits = 0;
+    }
+  }
+}

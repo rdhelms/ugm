@@ -1,0 +1,503 @@
+// The Atari ST's keyboard with its own processor, which also reads the mouse and the joysticks, described by what it says
+// and does on its serial line: 7812.5 bits a second each way.
+//
+// Sources: Atari's "Intelligent Keyboard (ikbd) Protocol" (1985); where it leaves a detail open, derived from Clock
+// Signal's IntelligentKeyboard.cpp (MIT); see about.json derivedFrom.
+//
+// - A key that is pressed sends its scan code, and one that is released the code with bit 7 at 1.
+// - The mouse sends F8 to FB, bits 1 and 0 the left and right button, and how far it moved to the right and down; or moves
+//   a position that the computer asks for; or presses the arrow keys.
+// - The joysticks send FE (port 0) or FF (port 1) and their state at each change (bit 7 the button, 3 right, 2 left,
+//   1 down, 0 up); or wait to be asked; or are sent again and again; or press keys. Port 0 is the mouse's while the mouse
+//   is on, and the ports' buttons are the mouse's then.
+// - The commands 80 01, 07 to 1C and the questions 87 to 9A are described. The program of the keyboard's processor is not:
+//   the bytes of a program that the computer gives it (20) are taken and not kept, and it never runs (22).
+component st_keyboard {
+  in keys: u115;       // 1: held. Bit k: the key of scan code k
+  in mouse_x: u8;      // counts of motion to the right and down, which wrap
+  in mouse_y: u8;
+  in coarse: u1;       // two counts to the right make one of the mouse's
+  in buttons: u2;      // bit 0 the left, 1 the right
+  in stick0: u5;       // up, down, left, right, button
+  in stick1: u5;
+  in rxd: u1;          // the line from the computer, 1 while idle
+  out txd: u1;
+
+  // The key at each scan code: its place on a keyboard as USB's usage tables number it (0: no key). Help is at F11's
+  // place, Undo at End's, and the keypad's brackets at Page Up's and Page Down's.
+  const PLACES: u8[115] = [
+    0x00, 0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x2A, 0x2B,
+    0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x28, 0xE0, 0x04, 0x16,
+    0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x35, 0xE1, 0x31, 0x1D, 0x1B, 0x06, 0x19,
+    0x05, 0x11, 0x10, 0x36, 0x37, 0x38, 0xE5, 0x00, 0xE2, 0x2C, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E,
+    0x3F, 0x40, 0x41, 0x42, 0x43, 0x00, 0x00, 0x4A, 0x52, 0x00, 0x56, 0x50, 0x00, 0x4F, 0x57, 0x00,
+    0x51, 0x00, 0x49, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x64, 0x4D, 0x44, 0x4B, 0x4E, 0x54, 0x55, 0x5F, 0x60, 0x61, 0x5C, 0x5D, 0x5E, 0x59, 0x5A, 0x5B,
+    0x62, 0x63, 0x58,
+  ];
+  // The characters that the keys of the United Kingdom's keyboard type, alone and with a shift key (0: none).
+  const CHARS: u8[115] = [
+    0, 27, "1234567890-=", 8, 9, "qwertyuiop[]", 13, 0, "asdfghjkl;'`", 0, "#zxcvbnm,./", 0, 0, 0, " ",
+    0; 25, 127, 0; 12, 92, 0; 18,
+  ];
+  const SHIFTED: u8[115] = [
+    0, 0, "!", 34, 0, "$%^&*()_+", 0, 0, "QWERTYUIOP{}", 0, 0, "ASDFGHJKL:@", 0, 0, "~ZXCVBNM<>?", 0; 42, 124, 0; 18,
+  ];
+
+  const BIT: u10 = 1023;          // the ticks of a bit, less 1
+  const SELF_TEST: u20 = 500000;  // the ticks from the reset command to its answer
+  const SECOND: u23 = 8021247;
+
+  // ----- the lines -----
+  mem queue: u8[64];
+  reg first: u6;
+  reg waiting: u7;     // bytes in the queue
+  reg tx_time: u10;
+  reg tx_left: u4;
+  reg tx_bits: u10 = 0x3FF;
+  reg rx_time: u10;
+  reg rx_left: u4;     // bits left of the byte, 9 for all of it and its stop bit
+  reg rx_start: u1;
+  reg rx_byte: u8;
+
+  // ----- the command -----
+  mem command: u8[8];
+  reg have: u3;
+  reg skip: u8;        // the bytes of a program that are still to come
+  reg testing: u20;    // ticks until the answer to a reset
+  reg paused: u1;
+
+  // ----- the mouse -----
+  const OFF: u2 = 0;
+  const RELATIVE: u2 = 1;
+  const ABSOLUTE: u2 = 2;
+  const AS_KEYS: u2 = 3;
+  reg mouse: u2 = RELATIVE;
+  reg seen_x: u8;
+  reg seen_y: u8;
+  reg seen_buttons: u2;
+  reg pressed: u4;     // since the last question: right pressed, right released, left pressed, left released
+  reg action: u3;
+  reg from_bottom: u1;
+  reg step_x: u8 = 1;  // the threshold, or the motion that makes an arrow key's press
+  reg step_y: u8 = 1;
+  reg scale_x: u8 = 1;
+  reg scale_y: u8 = 1;
+  reg part_x: u8;      // motion that has not made a step of the position
+  reg part_y: u8;
+  reg most_x: u16;
+  reg most_y: u16;
+  reg pos_x: u16;
+  reg pos_y: u16;
+
+  // ----- the joysticks -----
+  const EVENT: u3 = 1;
+  const ASKED: u3 = 2;
+  const REPEATED: u3 = 3;
+  const BUTTON: u3 = 4;
+  const STICK_KEYS: u3 = 5;
+  reg sticks: u3 = EVENT;
+  reg seen0: u5;
+  reg seen1: u5;
+  reg rate: u8;
+  reg hundredth: u17;
+  reg hundredths: u8;
+  reg button_bits: u8;
+  reg button_count: u3;
+
+  // ----- the keys and the clock -----
+  reg down: u115;
+  reg scan: u7;
+  reg pace: u6;
+  reg second: u23;
+  mem clock: u8[6];    // year, month, day, hour, minute, second, in decimal digits of four bits
+
+  wire state0: u8;     // a joystick's byte
+  wire state1: u8;
+  wire held: u2;       // the mouse's buttons: right, left
+
+  comb {
+    txd = tx_left == 0 ? 1'b1 : tx_bits[0];
+    state0 = cat(stick0[4], 3'd0, stick0[3:0]);
+    state1 = cat(stick1[4], 3'd0, stick1[3:0]);
+    held = cat(buttons[0] | stick0[4], buttons[1] | stick1[4]);
+  }
+
+  proc say(b: u8) {
+    if waiting[6] == 0 {
+      queue[first + waiting[5:0]] = b;
+      waiting = waiting + 1;
+    }
+  }
+
+  // A key that is pressed and released at once.
+  proc strike(code: u8) {
+    say(code);
+    say(code | 0x80);
+  }
+
+  proc reset_all() {
+    mouse = RELATIVE;
+    sticks = EVENT;
+    action = 0;
+    from_bottom = 0;
+    step_x = 1;
+    step_y = 1;
+    scale_x = 1;
+    scale_y = 1;
+    paused = 0;
+    waiting = 0;
+    seen_x = mouse_x;
+    seen_y = mouse_y;
+    testing = SELF_TEST;
+  }
+
+  proc say_position() {
+    say(0xF7);
+    say(cat(4'd0, pressed));
+    say(pos_x[15:8]);
+    say(pos_x[7:0]);
+    say(pos_y[15:8]);
+    say(pos_y[7:0]);
+    pressed = 0;
+  }
+
+  // The answer to a question: F6, the command that would set what is so, its values, and zeros up to eight bytes.
+  proc answer(b0: u8, b1: u8, b2: u8, b3: u8, b4: u8) {
+    say(0xF6);
+    say(b0);
+    say(b1);
+    say(b2);
+    say(b3);
+    say(b4);
+    say(0);
+    say(0);
+  }
+
+  proc mouse_on(how: u2) {
+    mouse = how;
+    seen_x = mouse_x;
+    seen_y = mouse_y;
+  }
+
+  proc joysticks_on(how: u3) {
+    sticks = how;
+    mouse = OFF;
+    seen0 = 0;
+    seen1 = 0;
+    hundredth = 0;
+    hundredths = 0;
+    button_count = 0;
+  }
+
+  // The bytes of a command, the first with them.
+  fn length(c: u8) -> u3 {
+    match c {
+      0x07 | 0x17 | 0x80 => { return 2; }
+      0x0A | 0x0B | 0x0C | 0x21 | 0x22 => { return 3; }
+      0x20 => { return 4; }
+      0x09 => { return 5; }
+      0x0E => { return 6; }
+      0x19 | 0x1B => { return 7; }
+      _ => { return 1; }
+    }
+  }
+
+  proc run_command() {
+    paused = 0;
+    match command[0] {
+      0x80 => { if command[1] == 1 { reset_all(); } }
+      0x07 => { action = command[1][2:0]; }
+      0x08 => { mouse_on(RELATIVE); }
+      0x09 => {
+        mouse_on(ABSOLUTE);
+        most_x = cat(command[1], command[2]);
+        most_y = cat(command[3], command[4]);
+        pos_x = 0;
+        pos_y = 0;
+      }
+      0x0A => {
+        mouse_on(AS_KEYS);
+        step_x = command[1];
+        step_y = command[2];
+      }
+      0x0B => {
+        step_x = command[1];
+        step_y = command[2];
+      }
+      0x0C => {
+        scale_x = command[1];
+        scale_y = command[2];
+      }
+      0x0D => { if mouse == ABSOLUTE { say_position(); } }
+      0x0E => {
+        pos_x = cat(command[2], command[3]);
+        pos_y = cat(command[4], command[5]);
+      }
+      0x0F => { from_bottom = 1; }
+      0x10 => { from_bottom = 0; }
+      0x12 => { mouse = OFF; }
+      0x13 => { paused = 1; }
+      0x14 => { joysticks_on(EVENT); }
+      0x15 => { joysticks_on(ASKED); }
+      0x16 => {
+        say(0xFD);
+        say(state0);
+        say(state1);
+      }
+      0x17 => {
+        joysticks_on(REPEATED);
+        rate = command[1];
+      }
+      0x18 => { joysticks_on(BUTTON); }
+      0x19 => { joysticks_on(STICK_KEYS); }
+      0x1A => { sticks = 0; }
+      0x1B => { for k: u4 in 0..6 { clock[k] = command[k + 1]; } }
+      0x1C => {
+        say(0xFC);
+        for k: u4 in 0..6 { say(clock[k]); }
+      }
+      0x20 => { skip = command[3]; }
+      0x21 => { answer(0x20, 0, 0, 0, 0); }
+      0x87 => { answer(0x07, zext(action, 8), 0, 0, 0); }
+      0x88 | 0x89 | 0x8A => {
+        if mouse == ABSOLUTE {
+          answer(0x09, most_x[15:8], most_x[7:0], most_y[15:8], most_y[7:0]);
+        } else if mouse == AS_KEYS {
+          answer(0x0A, step_x, step_y, 0, 0);
+        } else {
+          answer(0x08, 0, 0, 0, 0);
+        }
+      }
+      0x8B => { answer(0x0B, step_x, step_y, 0, 0); }
+      0x8C => { answer(0x0C, scale_x, scale_y, 0, 0); }
+      0x8F | 0x90 => { answer(from_bottom == 1 ? 8'h0F : 8'h10, 0, 0, 0, 0); }
+      0x92 => { answer(mouse == OFF ? 8'h12 : 8'h00, 0, 0, 0, 0); }
+      0x94 | 0x95 | 0x99 => { answer(sticks == EVENT ? 8'h14 : sticks == ASKED ? 8'h15 : 8'h19, 0, 0, 0, 0); }
+      0x9A => { answer(sticks == 0 ? 8'h1A : 8'h00, 0, 0, 0, 0); }
+      _ => {}
+    }
+  }
+
+  proc take(b: u8) {
+    if skip != 0 {
+      skip = skip - 1;
+      return;
+    }
+    command[have] = b;
+    have = have + 1;
+    if have == length(command[0]) {
+      have = 0;
+      if testing == 0 { run_command(); }
+    }
+  }
+
+  proc look_at_mouse() {
+    let change: u2 = held & ~seen_buttons;
+    let released: u2 = seen_buttons & ~held;
+    let dx: u8 = mouse_x - seen_x;
+    let dy: u8 = mouse_y - seen_y;
+    // How far to the right in the mouse's own counts, rounded towards 0.
+    let x: u8 = coarse == 1 ? cat(dx[7], dx[7:1]) + zext(dx[7] & dx[0], 8) : dx;
+    let y: u8 = from_bottom == 1 ? -dy : dy;
+    let far_x: u8 = x[7] == 1 ? -x : x;
+    let far_y: u8 = y[7] == 1 ? -y : y;
+    let taken_x: u8 = coarse == 1 ? x << 1 : x;
+    pressed = pressed | cat(released[1], change[1], released[0], change[0]);
+    seen_buttons = held;
+    if action[2] == 1 && (change != 0 || released != 0) {
+      if change[1] == 1 { say(0x74); }
+      if released[1] == 1 { say(0xF4); }
+      if change[0] == 1 { say(0x75); }
+      if released[0] == 1 { say(0xF5); }
+    }
+    match mouse {
+      RELATIVE => {
+        let far: u1 = (far_x != 0 && far_x >= step_x) || (far_y != 0 && far_y >= step_y);
+        if far == 1 || (action[2] == 0 && (change != 0 || released != 0)) {
+          say(cat(6'h3E, held));
+          say(x);
+          say(y);
+          seen_x = seen_x + taken_x;
+          seen_y = mouse_y;
+        }
+      }
+      ABSOLUTE => {
+        // One step of the position at a time.
+        if x != 0 {
+          seen_x = seen_x + (coarse == 1 ? (x[7] == 1 ? 8'hFE : 8'h02) : x[7] == 1 ? 8'hFF : 8'h01);
+          part_x = part_x + 1;
+          if part_x >= scale_x {
+            part_x = 0;
+            if x[7] == 1 { if pos_x != 0 { pos_x = pos_x - 1; } } else if pos_x < most_x { pos_x = pos_x + 1; }
+          }
+        }
+        if dy != 0 {
+          seen_y = seen_y + (dy[7] == 1 ? 8'hFF : 8'h01);
+          part_y = part_y + 1;
+          if part_y >= scale_y {
+            part_y = 0;
+            if y[7] == 1 { if pos_y != 0 { pos_y = pos_y - 1; } } else if pos_y < most_y { pos_y = pos_y + 1; }
+          }
+        }
+        if (action[0] == 1 && change != 0) || (action[1] == 1 && released != 0) { say_position(); }
+      }
+      AS_KEYS => {
+        if far_x != 0 && far_x >= step_x {
+          strike(x[7] == 1 ? 8'h4B : 8'h4D);
+          seen_x = seen_x + taken_x;
+        }
+        if far_y != 0 && far_y >= step_y {
+          strike(dy[7] == 1 ? 8'h48 : 8'h50);
+          seen_y = mouse_y;
+        }
+      }
+      _ => {
+        seen_x = mouse_x;
+        seen_y = mouse_y;
+      }
+    }
+  }
+
+  proc stick_keys(now: u5, before: u5, button: u8) {
+    let fresh: u5 = now & ~before;
+    if fresh[0] == 1 { strike(0x48); }
+    if fresh[1] == 1 { strike(0x50); }
+    if fresh[2] == 1 { strike(0x4B); }
+    if fresh[3] == 1 { strike(0x4D); }
+    if fresh[4] == 1 { strike(button); }
+  }
+
+  proc look_at_sticks() {
+    // While the mouse is on, port 0 is its, and both buttons are.
+    let port0: u5 = mouse != OFF ? 5'd0 : stick0;
+    let port1: u5 = mouse != OFF ? stick1 & 0x0F : stick1;
+    if port0 != seen0 {
+      if sticks == EVENT {
+        say(0xFE);
+        say(cat(port0[4], 3'd0, port0[3:0]));
+      }
+      if sticks == STICK_KEYS { stick_keys(port0, seen0, 0x74); }
+      seen0 = port0;
+    }
+    if port1 != seen1 {
+      if sticks == EVENT {
+        say(0xFF);
+        say(cat(port1[4], 3'd0, port1[3:0]));
+      }
+      if sticks == STICK_KEYS { stick_keys(port1, seen1, 0x75); }
+      seen1 = port1;
+    }
+  }
+
+  // One more in the last digits of four bits, back to `start` after `end`; the value wraps when it gives `start`.
+  fn counted(v: u8, end: u8, start: u8) -> u8 {
+    return v == end ? start : v[3:0] == 9 ? cat(v[7:4] + 1, 4'd0) : v + 1;
+  }
+
+  proc next_second() {
+    clock[5] = counted(clock[5], 0x59, 0);
+    if clock[5] != 0 { return; }
+    clock[4] = counted(clock[4], 0x59, 0);
+    if clock[4] != 0 { return; }
+    clock[3] = counted(clock[3], 0x23, 0);
+    if clock[3] != 0 { return; }
+    let month: u8 = clock[1];
+    let years: u8 = cat(1'b0, clock[0][7:4], 3'd0) + cat(3'd0, clock[0][7:4], 1'b0) + zext(clock[0][3:0], 8);
+    let days: u8 = month == 2 ? (years[1:0] == 0 ? 8'h29 : 8'h28) : month == 4 || month == 6 || month == 9 || month == 0x11 ? 8'h30 : 8'h31;
+    clock[2] = counted(clock[2], days, 1);
+    if clock[2] != 1 { return; }
+    clock[1] = counted(clock[1], 0x12, 1);
+    if clock[1] != 1 { return; }
+    clock[0] = counted(clock[0], 0x99, 0);
+  }
+
+  tick {
+    // ----- the line to the computer -----
+    if tx_left != 0 {
+      if tx_time == BIT {
+        tx_time = 0;
+        tx_bits = cat(1'b1, tx_bits[9:1]);
+        tx_left = tx_left - 1;
+      } else {
+        tx_time = tx_time + 1;
+      }
+    } else if waiting != 0 && paused == 0 && testing == 0 {
+      tx_bits = cat(1'b1, queue[first], 1'b0);
+      tx_left = 10;
+      tx_time = 0;
+      first = first + 1;
+      waiting = waiting - 1;
+    }
+
+    // ----- the line from it -----
+    if rx_left == 0 && rx_start == 0 {
+      if rxd == 0 {
+        rx_start = 1;
+        rx_time = 512;
+      }
+    } else if rx_time == BIT {
+      rx_time = 0;
+      if rx_start == 1 {
+        rx_start = 0;
+        rx_left = rxd == 0 ? 4'd9 : 4'd0;
+      } else {
+        rx_left = rx_left - 1;
+        if rx_left == 0 { take(rx_byte); } else { rx_byte = cat(rxd, rx_byte[7:1]); }
+      }
+    } else {
+      rx_time = rx_time + 1;
+    }
+
+    // ----- the clocks -----
+    if second == SECOND - 1 {
+      second = 0;
+      next_second();
+    } else {
+      second = second + 1;
+    }
+    if testing != 0 {
+      testing = testing - 1;
+      if testing == 0 { say(0xF1); }
+    }
+    if hundredth == 80211 {
+      hundredth = 0;
+      hundredths = hundredths + 1;
+      if sticks == REPEATED && hundredths >= rate {
+        hundredths = 0;
+        if waiting < 8 {
+          say(cat(6'd0, stick0[4], stick1[4]));
+          say(cat(stick0[3:0], stick1[3:0]));
+        }
+      }
+    } else {
+      hundredth = hundredth + 1;
+    }
+
+    // ----- the keys, the mouse and the joysticks, one after another -----
+    pace = pace + 1;
+    if pace == 0 && testing == 0 {
+      // The button of port 1, eight times for each byte that the line can carry.
+      if sticks == BUTTON {
+        button_count = button_count + 1;
+        if button_count == 0 {
+          button_bits = cat(button_bits[6:0], stick1[4]);
+          if waiting == 0 { say(button_bits); }
+        }
+      } else if scan == 115 {
+        if waiting < 4 && paused == 0 { look_at_mouse(); }
+        scan = scan + 1;
+      } else if scan >= 116 {
+        if waiting < 4 { look_at_sticks(); }
+        scan = 0;
+      } else {
+        let now: u1 = (keys >> scan)[0];
+        if now != (down >> scan)[0] && waiting < 8 {
+          down = down ^ (115'd1 << scan);
+          say(cat(!now, scan));
+        }
+        scan = scan + 1;
+      }
+    }
+  }
+}

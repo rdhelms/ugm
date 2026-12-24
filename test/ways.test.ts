@@ -17,6 +17,7 @@ import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
 import { testCard as pcEngineCard } from '../checks/pc-engine-ares.ts';
 import { testCard as wonderswanCard, testCardColor as wonderswanColorCard } from '../checks/wonderswan-ares.ts';
 import { build, RUNS, testCard as snesCard } from '../checks/snes-ares.ts';
+import { rasterDisk as atariStDisk } from '../checks/atari-st-raster.ts';
 import { testDisk as amigaDisk } from '../checks/amiga-test-disk.ts';
 import { testDisk as c64Disk } from '../checks/c1541-load.ts';
 import { testCardFile as neoGeoCard } from '../checks/neo-geo-test-card.ts';
@@ -64,6 +65,7 @@ describe('the machine for a file', () => {
       ['card.neo', neoGeoCard(), 'neo-geo'],
       ['card.sfc', snesCard(), 'snes'],
       ['disk.adf', amigaDisk(), 'amiga500'],
+      ['disk.st', atariStDisk(), 'atari-st'],
       ['disk.d64', c64Disk(), 'c64'],
       ['game.a26', atari2600Program(), 'atari2600'],
       ['program.exe', psxExe(new Uint8Array(64), 0x80010000), 'playstation'],
