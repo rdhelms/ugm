@@ -63,11 +63,13 @@ component pc_engine_cd {
   in pad: u8; // 1 held: I, II, Select, Run, up, right, down, left
 
   inst board: pc_engine_board;
+  wire at_cd: u1;           // the access is to the unit, or to the card's RAM
+  wire at_card: u1;
   wire cd_step: u1;
   wire card_step: u1;
-  inst cd: pce_cdrom clock cd_step;
+  inst cd: pce_cdrom(CYCLES = 16093, TICKS = 37500) clock cd_step;
   inst card: pce_arcade_card clock card_step;
-  reg phase: u16;           // 37500ths of a cycle of the unit's clock
+  reg passed: u10;          // ticks since the unit's last
 
   host clock main(ticks = 236250000, seconds = 11);
   host video screen(memory = board.vce.screen, width = 1104, height = 240, frame = board.vce.shown, pixel_shape = [2, 7]);
@@ -83,26 +85,28 @@ component pc_engine_cd {
   comb {
     board.pad = pad;
     board.joined = 1;
-    board.answers = cd.there || card.there;
-    board.answer = card.there ? card.dout : cd.dout;
+    board.answers = at_cd || at_card;
+    board.answer = at_card ? card.dout : cd.dout;
     board.irq = cd.irq;
-    cd.cycle = phase >= 21407; // 37500 - 16093
+    cd.ticks = passed + 1;
     cd.bank = board.bank;
     cd.at = board.at;
     cd.din = board.dout;
-    cd.rd = board.rd && cd.there;
-    cd.wr = board.wr && cd.there;
-    cd_step = cd.cycle || cd.more || cd.rd || cd.wr;
+    at_cd = board.takes ? cd.there : 1'd0;
+    cd.rd = at_cd && board.rd;
+    cd.wr = at_cd && board.wr;
+    cd_step = cd.ticks >= cd.due || at_cd;
     card.bank = board.bank;
     card.at = board.at;
     card.din = board.dout;
     card.american = board.american;
-    card.rd = board.rd && card.there;
-    card.wr = board.wr && card.there;
+    at_card = board.takes ? card.there : 1'd0;
+    card.rd = at_card && board.rd;
+    card.wr = at_card && board.wr;
     card_step = card.rd || card.wr;
   }
 
-  tick { phase = cd.cycle ? phase - 21407 : phase + 16093; }
+  tick { passed = cd_step ? 0 : cd.ticks; }
 }
 
 component pc_engine_board {
@@ -111,7 +115,8 @@ component pc_engine_board {
   // The console's side for a unit joined to it.
   out bank: u8;             // the access's address
   out at: u13;
-  out rd: u1;               // it takes effect in this tick
+  out takes: u1;            // it takes effect in this tick
+  out rd: u1;
   out wr: u1;
   out dout: u8;
   out american: u1;         // the HuCard is the third system card, as sold in America
@@ -178,7 +183,6 @@ component pc_engine_board {
   wire held: u1;            // and the access takes a further cycle
   wire in_vdc: u1;
   wire in_vce: u1;
-  wire takes: u1;           // the access takes effect
 
   comb {
     sampled = meant;

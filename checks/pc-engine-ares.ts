@@ -41,7 +41,7 @@ function sequence(seed: number): (n: number) => number {
 
 // A card: the display controller's registers (number, value) and the encoder's mode, video memory (word address,
 // words), colours (from a number on), the sprite table (words), and code, which runs after all of them are written,
-// with interrupts off; its labels `irq1` and `timer`, if it has them, are the interrupts' handlers. `size` is the
+// with interrupts off; its labels `irq1`, `irq2` and `timer`, if it has them, are the interrupts' handlers. `size` is the
 // ROM's length in KiB.
 export type Card = {
   regs?: [number, number][];
@@ -54,11 +54,11 @@ export type Card = {
   fill?: (at: number) => number; // the ROM's bytes that hold nothing else
 };
 
-const hex = (v: number): string => `$${v.toString(16)}`;
+export const hex = (v: number): string => `$${v.toString(16)}`;
 // The display controller's ports are at 0100-0103 here, a repeat of 0000-0003, which the assembler would take for the
 // zero page.
-const vdc = (r: number, v: number): string => `st0 #${r}\n st1 #${v & 0xff}\n st2 #${v >> 8}\n`;
-const SPRITES_AT = 0x7f00; // where the sprite table's source is in video memory
+export const vdc = (r: number, v: number): string => `st0 #${r}\n st1 #${v & 0xff}\n st2 #${v >> 8}\n`;
+export const SPRITES_AT = 0x7f00; // where the sprite table's source is in video memory
 
 export function build(card: Card): Uint8Array {
   const image = new Uint8Array((card.size ?? 256) * 1024);
@@ -106,7 +106,7 @@ reset: sei
   for (const [r, v] of [[0x0f, 0x10], [0x13, SPRITES_AT], ...(card.regs ?? [])]) code += vdc(r, v);
   code += `${card.code ?? ''}\nforever: bra forever\n`;
   for (const name of ['irq1', 'timer']) if (!new RegExp(`^${name}:`, 'm').test(code)) code += `${name}: rti\n`;
-  code += ' .org $fff6\n .word reset, irq1, timer, reset, reset\n';
+  code += ` .org $fff6\n .word ${/^irq2:/m.test(code) ? 'irq2' : 'reset'}, irq1, timer, reset, reset\n`;
   const a = assemble6280(code);
   for (const [at, b] of a.bytes) image[at - 0xe000] = b;
   if (Math.max(...[...a.bytes.keys()].filter((at) => at < 0xfff6)) >= 0xfff6) throw new Error('the code is too long');
@@ -129,7 +129,7 @@ function dots(size: 8 | 16, k: number, next: (n: number) => number): number[] {
     return x === 0 || y === 0 || x === size - 1 ? b : x === y ? a : 0;
   });
 }
-const plane = (d: number[], size: number, y: number, p: number): number =>
+export const plane = (d: number[], size: number, y: number, p: number): number =>
   Array.from({ length: size }, (_, x) => ((d[y * size + x] >> p) & 1) << (size - 1 - x)).reduce((m, v) => m | v, 0);
 export function tiles(count: number, seed: number): number[] {
   const next = sequence(seed);
@@ -461,13 +461,13 @@ const shape = (inside: (x: number, y: number) => number): number[] => {
   const d = Array.from({ length: 256 }, (_, i) => inside(i & 15, i >> 4));
   return [0, 1, 2, 3].flatMap((p) => Array.from({ length: 16 }, (_, y) => plane(d, 16, y, p)));
 };
-const BALL = shape((x, y) => { const r = Math.hypot(x - 7.5, y - 7.5); return r > 8 ? 0 : 1 + Math.min(6, Math.floor(Math.hypot(x - 5, y - 5) / 1.8)); });
+export const BALL = shape((x, y) => { const r = Math.hypot(x - 7.5, y - 7.5); return r > 8 ? 0 : 1 + Math.min(6, Math.floor(Math.hypot(x - 5, y - 5) / 1.8)); });
 const SQUARE = shape((x, y) => (Math.min(x, y, 15 - x, 15 - y) < 3 ? 1 : 0));
 const BARS = [0o777, 0o770, 0o707, 0o700, 0o077, 0o070, 0o007, 0o222]; // green, red and blue
 const shade = (c: number, k: number): number => [6, 3, 0].reduce((v, at) => v | (Math.round((((c >> at) & 7) * k) / 7) << at), 0);
 const NOTES = [262, 330, 392, 523, 392, 330, 294, 349, 440, 587, 440, 349, 247, 294, 392, 494];
 const BASS = [131, 147, 98, 131];
-const bytes = (name: string, v: number[]): string => `${name}: .byte ${v.map((x) => x & 0xff).join(',')}\n`;
+export const bytes = (name: string, v: number[]): string => `${name}: .byte ${v.map((x) => x & 0xff).join(',')}\n`;
 const channelPeriods = (name: string, hz: number[]): string => {
   const p = hz.map((f) => Math.round(3579545 / 32 / f));
   return bytes(`${name}_low`, p) + bytes(`${name}_high`, p.map((v) => v >> 8));

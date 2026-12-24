@@ -179,13 +179,16 @@ export const oracleInput = (steps: Step[]): string => steps.map((s) => s.join(' 
 const ALONE = `component alone {
   in bank: u8; in at: u13; in rd: u1; in wr: u1; in din: u8;
   out dout: u8;
-  inst cd: pce_cdrom;
+  wire step: u1;
+  reg passed: u10;
+  inst cd: pce_cdrom clock step;
   inst card: pce_arcade_card;
   comb {
-    cd.cycle = 1; cd.bank = bank; cd.at = at; cd.din = din; cd.rd = rd && cd.there; cd.wr = wr && cd.there;
+    cd.ticks = passed + 1; step = cd.ticks >= cd.due || cd.rd || cd.wr; cd.bank = bank; cd.at = at; cd.din = din; cd.rd = rd && cd.there; cd.wr = wr && cd.there;
     card.bank = bank; card.at = at; card.din = din; card.american = 0; card.rd = rd && card.there; card.wr = wr && card.there;
     dout = card.there ? card.dout : cd.there ? cd.dout : 8'hFF;
   }
+  tick { passed = step ? 0 : cd.ticks; }
   host media disc(memory = cd.bytes, length = cd.disc.length, at = cd.from, fetch = cd.fetch, optional = 1, removable = 1);
   host clock main(ticks = 9216900);
   host audio sound(samples = 44100, strobe = cd.strobe, channels = [cd.left, cd.right]);
@@ -249,7 +252,7 @@ export class UnitAlone {
     } else {
       const which = k === 's' ? 0 : 1;
       const got: number[] = [];
-      while (this.s.machine.reg(which ? 'cd.voice_clock' : 'cd.sample_clock') !== 100n) this.s.run(1);
+      while (this.s.machine.reg('passed') + this.s.machine.reg(which ? 'cd.voice_clock' : 'cd.sample_clock') !== 100n) this.s.run(1);
       while (got.length < n[0] * (2 - which)) {
         const { channels } = this.s.run(which ? 288 : 209).audio[which];
         for (let i = 0; i < channels[0].length; i++) if (got.length > 0 || channels.some((c) => c[i] !== 0) || which) for (const c of channels) got.push(c[i]);
