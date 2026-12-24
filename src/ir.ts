@@ -120,9 +120,11 @@ export type Places = { name: string; input: number; usages: number[] };
 // A pad: the controls that a person holds to set bits of the `in` port `input`. `directions` gives the bit of each
 // direction of a direction pad (null for a direction it does not have), or is null when the pad has no direction
 // pad; each button gives its bit and the label that names it to the person. Bit k is 1 while the person holds the
-// control of bit k.
+// control of bit k. Each of `sticks` is a stick that leans any way and springs back to its centre: the `in` ports x and y
+// hold how far the person pushes it to the right and down, as signed numbers of the ports' widths, from the least (all
+// the way to the left, or up) to the greatest, and 0 at its centre.
 export type Directions = { up: number | null; down: number | null; left: number | null; right: number | null };
-export type Pad = { name: string; input: number; directions: Directions | null; buttons: { bit: number; label: string }[] };
+export type Pad = { name: string; input: number; directions: Directions | null; buttons: { bit: number; label: string }[]; sticks: { x: number; y: number }[] };
 // A pointer, such as a mouse or a touch, over the video `video` (an index into `video`). A pointer gives where it is,
 // where it has moved, or both. Where it is: the host holds the `in` ports x and y at the column and row of the pixel
 // under it, as that video shows its pixels, keeping their last values while the pointer is off the video. Where it
@@ -148,7 +150,7 @@ export type HostInterface = {
   save: Storage[]; // memories that the host keeps from one session to the next
   keyboard: Keyboard[]; // inputs whose bits are keys that type characters
   places: Places[]; // inputs whose bits are keys at places on a keyboard
-  pads: Pad[]; // inputs whose bits are directions and buttons that a person holds
+  pads: Pad[]; // inputs whose bits are directions and buttons that a person holds, and those that sticks set
   pointers: Pointer[]; // inputs that a pointer over a video sets
   time: Time[]; // inputs that hold the time of day
 };

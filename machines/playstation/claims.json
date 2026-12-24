@@ -48,6 +48,29 @@
       }
     },
     {
+      "id": "sockets-match-ares",
+      "subject": "psx_serial",
+      "statement": "In each of the 10 runs of checks/playstation-sockets-ares.ts, the pads and memory cards at the serial port alone give what those of ares's PlayStation give at revision 99a40a4: every byte that comes back, and the clocks from then to the acknowledgement (in the run with long spans of time, whether there is one), compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The runs hold each button of the digital and the analog pad, and its sticks at the ends of their ways; open the pad's settings, and set and ask for each of them; leave the pad alone until it starts anew; and read and write frames of both cards, new and written, with right and wrong sums. ares describes the time after which the pad starts anew, and at this revision never lets it pass; the driver, test/psx-sockets-ares-oracle.cpp, lets it. Where the sticks are between their ends is not compared: ares fits it to a host's gamepad. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's PlayStation controller ports (ares/ps1/peripheral), driven by test/psx-sockets-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ps1/peripheral",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's PlayStation controller ports (ares/ps1/peripheral) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ps1/peripheral"
+        }
+      },
+      "check": "playstation-sockets-ares",
+      "expect": {
+        "unit": "run",
+        "total": 10,
+        "passing": 10
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "playstation",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), playstation runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that playstation uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs playstation).",

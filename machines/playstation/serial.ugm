@@ -1,15 +1,14 @@
-// The PlayStation's two serial ports: the one of the pads (JOY, 1F801040h to 1F80104Eh) with a digital pad in each of
-// its two sockets, and the general one (SIO, 1F801050h to 1F80105Eh) with nothing connected.
+// The PlayStation's two serial ports: the one of the pads (JOY, 1F801040h to 1F80104Eh) with a pad and a memory card
+// in each of its two sockets (pads.ugm), and the general one (SIO, 1F801050h to 1F80105Eh) with nothing connected.
 //
 // A byte written to JOY_TX goes out and another comes back, bit by bit, at the rate that JOY_BAUD and JOY_MODE give.
-// A pad that is addressed (01h, then 42h) answers its kind (41h, 5Ah) and its 16 buttons (0: held), and pulls the
-// acknowledge line low 338 clocks after each byte except the last, for 68 clocks.
+// One that expects another byte pulls the acknowledge line low for 68 clocks, a time of its own after the last.
 //
 // One tick is CLOCKS of the processor's clocks. Within a tick at most one byte ends.
 //
 // Derived from ares's PlayStation core (ISC).
 //
-// Not described: memory cards (their address, 81h, is not answered), pads with sticks, multitaps, parity.
+// Not described: multitaps, parity.
 
 component psx_serial(CLOCKS: u8 = 1) {
   in read: u1;
@@ -17,8 +16,10 @@ component psx_serial(CLOCKS: u8 = 1) {
   in address: u5;    // 1F801040h + address
   in size: u2;
   in wdata: u32;     // as the processor puts it out: a halfword at address bit 1 = 1 is in bits 31..16
-  in pads: u32;      // the buttons of the pads of sockets 1 (bits 15..0) and 2, 0: held; bit 0 Select, 3 Start, 4 up,
-                     // 5 right, 6 down, 7 left, 8 L2, 9 R2, 10 L1, 11 R1, 12 triangle, 13 circle, 14 cross, 15 square
+  in keys_1: u17;    // the buttons and sticks of the pads in sockets 1 and 2 (pads.ugm)
+  in keys_2: u17;
+  in sticks_1: u32;  // the left one's x (bits 7..0) and y, and the right one's
+  in sticks_2: u32;
   out rdata: u32;
   out irq: u1;
   out irq_sio: u1;
@@ -35,12 +36,21 @@ component psx_serial(CLOCKS: u8 = 1) {
   reg to_send: u8;
   reg pending: u1;
   reg allowed: u1;       // sending was enabled when the byte was written
-  reg shift: u8;
   reg baud: u21 = 1;     // the clocks to the next half bit
   reg elapses: u6;       // the half bits to the byte's end
-  reg delay: u10;        // the clocks to the acknowledge line's pull
+  reg delay: u15;        // the clocks to the acknowledge line's pull
   reg pull: u8;          // and to its release
-  mem place: u3[2];      // how far each pad's answer is: 0 it waits for its address
+  reg stirred: u1;       // in the last tick a byte went out, or the program may have selected another socket
+  wire stirs: u1;
+  reg go: u1;            // a byte went out in the last tick, to the socket that is selected
+  reg out_byte: u8;
+  reg time: u40;         // the clocks since the start
+  reg heard: u1;         // the byte that goes out went to a socket
+
+  inst pad_1: psx_pad clock stirs;
+  inst pad_2: psx_pad clock stirs;
+  inst card_1: psx_memory_card clock stirs;
+  inst card_2: psx_memory_card clock stirs;
 
   reg sio_mode: u8;
   reg sio_control: u13;
@@ -59,6 +69,36 @@ component psx_serial(CLOCKS: u8 = 1) {
     irq = asked;
     irq_sio = sio_asked;
     rdata = answer();
+    stirs = stirred;
+    pad_1.selected = control[1] && !control[13];
+    pad_2.selected = control[1] && control[13];
+    card_1.selected = pad_1.selected;
+    card_2.selected = pad_2.selected;
+    pad_1.go = go && !control[13];
+    pad_2.go = go && control[13];
+    card_1.go = pad_1.go;
+    card_2.go = pad_2.go;
+    pad_1.byte = out_byte;
+    pad_2.byte = out_byte;
+    card_1.byte = out_byte;
+    card_2.byte = out_byte;
+    pad_1.elsewhere = card_1.meant;
+    pad_2.elsewhere = card_2.meant;
+    card_1.elsewhere = pad_1.meant;
+    card_2.elsewhere = pad_2.meant;
+    pad_1.held = keys_1;
+    pad_1.sticks = sticks_1;
+    pad_1.time = time;
+    pad_2.held = keys_2;
+    pad_2.sticks = sticks_2;
+    pad_2.time = time;
+  }
+  // What the selected socket gives back, and the clocks to its acknowledgement, 0 for none.
+  fn given() -> u8 {
+    return control[13] ? pad_2.answer & card_2.answer : pad_1.answer & card_1.answer;
+  }
+  fn wait() -> u15 {
+    return control[13] ? zext(pad_2.wait, 15) | card_2.wait : zext(pad_1.wait, 15) | card_1.wait;
   }
   fn answer() -> u32 {
     match address[4:2] {
@@ -78,38 +118,11 @@ component psx_serial(CLOCKS: u8 = 1) {
       pending = 0;
       finished = 0;
       elapses = (zext(mode[3:2], 6) + 5 + zext(mode[4], 6)) << 1;
-      shift = 0xFF;
-      if control[1] {
-        let which = control[13];
-        let held = which ? pads[31:16] : pads[15:0];
-        match place[which] {
-          0 => { if to_send == 1 { place[which] = 1; } }
-          1 => {
-            if to_send == 0x42 {
-              shift = 0x41;
-              place[which] = 2;
-            } else { place[which] = 0; }
-          }
-          2 => {
-            shift = 0x5A;
-            place[which] = 3;
-          }
-          3 => {
-            shift = held[7:0];
-            place[which] = 4;
-          }
-          _ => {
-            shift = held[15:8];
-            place[which] = 0;
-          }
-        }
-        if place[which] != 0 { delay = 338; }
-      }
+      out_byte = to_send;
+      heard = control[1];
+      go = control[1];
+      stirred = 1;
     }
-  }
-  proc deselect() {
-    place[0] = 0;
-    place[1] = 0;
   }
 
   proc set_control(d: u16) {
@@ -127,8 +140,8 @@ component psx_serial(CLOCKS: u8 = 1) {
       pull = 0;
       acknowledged = 0;
     } else { control = d[13:0]; }
+    stirred = 1;
     if d[4] || d[6] { asked = 0; }
-    if !control[1] { deselect(); }
     start();
   }
   proc store(half: u3, d: u16) {
@@ -151,6 +164,11 @@ component psx_serial(CLOCKS: u8 = 1) {
   }
 
   tick {
+    time = time + zext(CLOCKS, 40);
+    if stirred {
+      stirred = 0;
+      go = 0;
+    }
     if read && address[4:2] == 0 && got_count != 0 {
       let n: u4 = size == 2 ? 4 : 1;
       got = got >> (size == 2 ? 6'd32 : 6'd8);
@@ -205,6 +223,8 @@ component psx_serial(CLOCKS: u8 = 1) {
       if passed != 0 && !pending { started = 1; }
       elapses = zext(elapses, 21) > passed ? elapses - passed[5:0] : 6'd0;
       if elapses == 0 {
+        let shift = heard ? given() : 8'hFF;
+        if heard && wait() != 0 { delay = wait(); }
         if control[1] || control[2] {
           let index = got_count > 7 ? 4'd7 : got_count;
           for i: u4 in 0 .. 8 {
@@ -218,11 +238,11 @@ component psx_serial(CLOCKS: u8 = 1) {
         if elapses != 0 { started = 1; }
       }
     } else if delay != 0 {
-      if delay <= zext(CLOCKS, 10) {
+      if delay <= zext(CLOCKS, 15) {
         delay = 0;
         acknowledged = 1;
         pull = 68;
-      } else { delay = delay - zext(CLOCKS, 10); }
+      } else { delay = delay - zext(CLOCKS, 15); }
     }
     if control[10] && (started || finished) || control[11] && got_count >= (4'd1 << control[9:8]) || control[12] && acknowledged {
       asked = 1;

@@ -31,7 +31,9 @@ export type Binding = { port: string; bit: number; key: string | null; places?: 
 export type Keyboard = { input: string; chars: number[]; held: number[] };
 export type Places = { input: string; usages: number[] }; // usages[k]: bit k's USB HID usage ID (ir.ts, Places)
 export type Directions = { up: number | null; down: number | null; left: number | null; right: number | null };
-export type Pad = { input: string; directions: Directions | null; buttons: { bit: number; label: string }[] };
+export type Pad = { input: string; directions: Directions | null; buttons: { bit: number; label: string }[]; sticks: { x: string; y: string }[] };
+// The ports that a stick of the person's pad sets (ir.ts, Pad). The first stick is a gamepad's left one, the second its right.
+export type Stick = { x: { name: string; width: number }; y: { name: string; width: number } };
 export const DIRECTIONS = ['up', 'down', 'left', 'right'] as const;
 const ARROWS = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
 const PAD_DIRECTIONS = { up: 12, down: 13, left: 14, right: 15 }; // the standard gamepad layout's direction buttons
@@ -87,6 +89,7 @@ const NAMED_BUTTONS: Record<string, { key: string; pad: number }> = {
 // Buttons of the browser's standard gamepad layout: the four directions, then the face, shoulder, and menu buttons.
 const DEFAULT_PAD = [14, 15, 12, 13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 const AXIS_THRESHOLD = 0.5;
+const AT_REST = 0.1; // a gamepad's stick this near to its centre is at rest: few come back to it exactly
 const TAP_HOLD = 60; // milliseconds
 const TAP_GAP = 40;
 
@@ -226,6 +229,19 @@ function padHeld(pads: (Gamepad | null)[], c: PadControl): boolean {
   return false;
 }
 
+// Where stick k of the gamepads is, across and down, each from -1 to 1: the stick that is pushed the furthest.
+function stickAt(pads: (Gamepad | null)[], k: number): [number, number] {
+  let [x, y, far] = [0, 0, AT_REST];
+  for (const g of pads) {
+    const [gx, gy] = [g?.axes[2 * k] ?? 0, g?.axes[2 * k + 1] ?? 0];
+    if (Math.hypot(gx, gy) > far) [x, y, far] = [gx, gy, Math.hypot(gx, gy)];
+  }
+  const part = far === AT_REST ? 0 : (Math.min(far, 1) - AT_REST) / (1 - AT_REST) / Math.min(far, 1);
+  return [x * part, y * part];
+}
+// A place from -1 to 1 as a signed number of `width` bits.
+export const stickNumber = (v: number, width: number): bigint => BigInt.asUintN(width, BigInt(Math.round(Math.max(-1, Math.min(1, v)) * (2 ** (width - 1) - (v < 0 ? 0 : 1)))));
+
 // The first control held on any gamepad, for binding.
 function anyPadControl(pads: (Gamepad | null)[]): PadControl | null {
   for (const g of pads) {
@@ -245,6 +261,7 @@ export class Controls {
   bindings: Binding[];
   private readonly ports: { name: string; width: number }[];
   private readonly keyboards: Keyboard[];
+  private readonly sticks: Stick[];
   private readonly keys = new Set<string>(); // the keys (KeyboardEvent.code) held that set bits by place or binding
   private readonly typed = new Map<string, Typed>(); // what each held key (by code) types on the machine
   private readonly touched = new Set<string>(); // "port/bit" of each control held on the screen
@@ -255,13 +272,14 @@ export class Controls {
   private capture: { binding: Binding; kind: 'key' | 'pad'; done: () => void } | null = null;
   private padIdle = true; // no gamepad control was held at the last poll
 
-  constructor(ports: { name: string; width: number }[], bindings: Binding[], onInput: (port: string, value: bigint) => void, keyboards: Keyboard[] = []) {
+  constructor(ports: { name: string; width: number }[], bindings: Binding[], onInput: (port: string, value: bigint) => void, keyboards: Keyboard[] = [], sticks: Stick[] = []) {
     this.ports = ports;
+    this.sticks = sticks;
     this.bindings = bindings;
     this.onInput = onInput;
     // Each input's level with no bit held comes first, so that a character is typed with no level bit if it can be.
     this.keyboards = [...keyboards].sort((a, b) => Number(a.held.length > 0) - Number(b.held.length > 0));
-    for (const p of ports) this.values.set(p.name, 0n);
+    for (const p of [...ports, ...sticks.flatMap((s) => [s.x, s.y])]) this.values.set(p.name, 0n);
   }
 
   // Binds the next key (or gamepad control) the person presses to `binding`; Escape cancels.
@@ -387,6 +405,12 @@ export class Controls {
     this.update(pads);
   }
 
+  private give(port: string, v: bigint): void {
+    if (v === this.values.get(port)) return;
+    this.values.set(port, v);
+    this.onInput(port, v);
+  }
+
   value(port: string): bigint {
     return this.values.get(port) ?? 0n;
   }
@@ -410,10 +434,12 @@ export class Controls {
           if (t.held !== null) v |= 1n << BigInt(t.held);
         }
       }
-      if (v !== this.values.get(p.name)) {
-        this.values.set(p.name, v);
-        this.onInput(p.name, v);
-      }
+      this.give(p.name, v);
     }
+    this.sticks.forEach((s, k) => {
+      const [x, y] = stickAt(pads, k);
+      this.give(s.x.name, stickNumber(x, s.x.width));
+      this.give(s.y.name, stickNumber(y, s.y.width));
+    });
   }
 }

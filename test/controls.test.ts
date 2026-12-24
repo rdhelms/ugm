@@ -153,7 +153,7 @@ test('a pad\'s buttons named Start, Select, Jump or Fire take the keys and gamep
   const ports = [{ name: 'buttons', width: 8 }];
   const directions = { up: 4, down: 5, left: 6, right: 7 };
   const keysOf = (pad: { bit: number; label: string }[], keyboards = []) => {
-    const bindings = defaultBindings(ports, keyboards, [{ input: 'buttons', directions, buttons: pad }]);
+    const bindings = defaultBindings(ports, keyboards, [{ input: 'buttons', directions, buttons: pad, sticks: [] }]);
     return Object.fromEntries(pad.map((b) => [b.label, [bindings[b.bit].key, bindings[b.bit].pad?.index ?? null]]));
   };
   // The Game Boy's order: B, A, Select, Start. B and A take Z and X; Select and Start their own keys, wherever declared.
@@ -171,7 +171,7 @@ test('a pad\'s buttons named Start, Select, Jump or Fire take the keys and gamep
 
 test('bindings kept from before give way to the defaults now, except the keys and controls a person chose', () => {
   const ports = [{ name: 'buttons', width: 8 }];
-  const pads = [{ input: 'buttons', directions: { up: 2, down: 3, left: 0, right: 1 }, buttons: [{ bit: 4, label: 'Start' }, { bit: 5, label: 'Retry' }] }];
+  const pads = [{ input: 'buttons', directions: { up: 2, down: 3, left: 0, right: 1 }, buttons: [{ bit: 4, label: 'Start' }, { bit: 5, label: 'Retry' }], sticks: [] }];
   const now = defaultBindings(ports, [], pads);
   const earlier = defaultBindings(ports, [], pads, [], false);
   assert.equal(earlier[4].key, 'KeyZ'); // before named buttons, Start took the first key in order
@@ -194,4 +194,24 @@ test('bindings kept from before give way to the defaults now, except the keys an
   c.keyDown('KeyQ');
   assert.equal(c.bindings[5].keyChosen, true);
   assert.equal(keptBindings(c.bindings, now, earlier)[5].key, 'KeyQ');
+});
+
+test('a gamepad\'s sticks set the ports of a pad\'s sticks: 0 at rest, and the ends of a signed number of the port\'s width', () => {
+  const stick = (n: string) => ({ x: { name: `${n}x`, width: 8 }, y: { name: `${n}y`, width: 4 } });
+  const values = new Map<string, bigint>();
+  const c = new Controls([], [], (port, v) => { values.set(port, v); }, [], [stick('l'), stick('r')]);
+  let axes: number[] = [];
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { getGamepads: () => [null, { axes, buttons: [] }, { axes: [0.05, 0], buttons: [] }] } });
+  try {
+    const at = (...a: number[]) => { axes = a; c.poll(); return ['lx', 'ly', 'rx', 'ry'].map((n) => Number(c.value(n))); };
+    assert.deepEqual(at(0.05, -0.05, 0, 0), [0, 0, 0, 0]);
+    assert.deepEqual(at(1, 0, 0, -1), [127, 0, 0, 8]);
+    assert.deepEqual(at(-1, 0, 0, 1), [128, 0, 0, 7]);
+    const [x] = at(0.55, 0, 0, 0);
+    assert.equal(x, 64);
+    assert.deepEqual(at(0, 0, 0, 0), [0, 0, 0, 0]);
+  } finally {
+    if (before) Object.defineProperty(globalThis, 'navigator', before);
+  }
 });

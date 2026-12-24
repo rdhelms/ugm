@@ -1,0 +1,356 @@
+// What people plug into the PlayStation's two sockets, each of which takes a pad and a memory card: the pad with two sticks
+// (DualShock, SCPH-1200) and a memory card of 128 KiB. serial.ugm carries the bytes.
+//
+// While a socket is selected, each byte that the program sends goes to the pad and to the card, and each answers with a
+// byte of its own at the same time. They tick only in the tick after a byte or a selection. The first byte says who is meant, 01h the pad and 81h the card, and the other then
+// hears nothing until the program selects the socket anew or its partner is done. One that expects more bytes says so
+// by an acknowledgement, whose delay it gives here in the processor's clocks (0: none).
+//
+// Derived from ares's PlayStation core (ISC). Evidence: the claims in claims.json.
+//
+// Not described: the pad's two motors (what the program sets for them is kept and given back, but nothing shakes), and the
+// card's command 'S', which asks for its size.
+
+// The pad. It answers as the digital pad (41h) until its Analog button is pressed or the program changes it, and then also
+// says where its sticks are (73h). The program's command 43h opens its settings, in which it answers F3h and takes the
+// commands 40h to 4Fh; a program that has opened them once and then leaves the pad alone for 2.5 seconds finds it as it
+// was at the start.
+component psx_pad {
+  in selected: u1;
+  in go: u1;             // a byte comes in this tick
+  in elsewhere: u1;      // it is for the card
+  in byte: u8;
+  in time: u40;          // the processor's clocks since the start
+  in held: u17;          // the buttons, 1: held: 0 Select, 1 left stick, 2 right stick, 3 Start, 4 up, 5 right, 6 down,
+                         // 7 left, 8 L2, 9 R2, 10 L1, 11 R1, 12 triangle, 13 circle, 14 cross, 15 square, 16 Analog
+  in sticks: u32;        // the left stick's x (bits 7..0) and y, and the right one's: signed, to the right and down, 0 at
+                         // the centre
+
+  out meant: u1;         // a byte that comes now is for the pad
+  out answer: u8;
+  out wait: u10;         // the clocks to its acknowledgement
+
+  const START: u8 = 0x5A;
+  const PATIENCE: u40 = 84672000; // 2.5 seconds
+
+  reg place: u2;         // what the next byte is: 0 an address, 1 a command, 2 one of the command's
+  reg command: u8;
+  reg step: u3;          // of the command's bytes
+  reg left: u3;          // how many are still to come
+  reg rest: u56;         // what is still to be answered, the next lowest
+  reg said: u8 = 0xFF;
+  reg analog: u1;
+  reg settings: u1;
+  reg locked: u1;        // the Analog button does nothing
+  reg pressed: u1;
+  reg status: u8 = START;
+  reg opened: u1;        // the settings were opened, which changes how the motors are set
+  reg watched: u1;
+  reg since: u40;        // when the program opened the settings, or then selected the socket last
+  reg was_selected: u1;
+  mem motors: u8[6] = NO_MOTORS;
+  reg motors_before: u48;
+  const NO_MOTORS: u8[6] = [0xFF; 6];
+
+  comb {
+    meant = !elsewhere && (place != 0 || byte == 1);
+    answer = said;
+    wait = place != 0 ? 10'd338 : 10'd0;
+  }
+
+  proc start_anew() {
+    analog = 0;
+    opened = 0;
+    settings = 0;
+    locked = 0;
+    pressed = 0;
+    watched = 0;
+    status = START;
+    for i: u3 in 0 .. 6 { motors[i] = 0xFF; }
+  }
+  // The buttons, 0: held, and with `all` the sticks and their buttons.
+  fn state(all: u1) -> u48 {
+    let released = ~held[15:0] | (all ? 16'd0 : 16'd6);
+    return cat(sticks[15:0] ^ 16'h8080, sticks[31:16] ^ 16'h8080, released);
+  }
+  proc take_command() {
+    let motors_now = cat(motors[5], motors[4], motors[3], motors[2], motors[1], motors[0]);
+    said = settings ? 8'hF3 : analog ? 8'h73 : 8'h41;
+    command = byte;
+    place = 2;
+    step = 0;
+    left = 7;
+    var data: u48 = 0;
+    match byte {
+      0x42 => {
+        data = state(analog || settings);
+        if !analog && !settings { left = 3; }
+      }
+      0x43 => {
+        if !settings {
+          data = state(analog);
+          if !analog { left = 3; }
+        }
+      }
+      0x45 => { data = cat(8'd0, 8'd1, 8'd2, 7'd0, analog, 8'd2, 8'd1); }
+      0x47 => { data = 48'h00_01_00_02_00_00; }
+      0x48 => { data = 48'h00_01_00_00_00_00; }
+      0x4D => {
+        data = motors_now;
+        motors_before = motors_now;
+      }
+      _ => {}
+    }
+    rest = cat(data, status);
+    if byte != 0x42 && byte != 0x43 && (!settings || byte[7:4] != 4) { place = 0; }
+  }
+  proc take_byte() {
+    var next = rest;
+    if step == 1 {
+      match command {
+        0x43 => {
+          if byte <= 1 {
+            settings = byte[0];
+            opened = 1;
+            if byte[0] {
+              status = START;
+              watched = 1;
+              since = time;
+            }
+          }
+        }
+        0x44 => {
+          if byte <= 1 { analog = byte[0]; }
+          else { next = next | 56'hFF0000; }
+        }
+        0x46 => {
+          if byte == 0 { next = next | 56'h0A00_0201_0000; }
+          if byte == 1 { next = next | 56'h1401_0101_0000; }
+        }
+        0x4C => {
+          if byte == 0 { next = next | 56'h04_00_00_00; }
+          if byte == 1 { next = next | 56'h07_00_00_00; }
+        }
+        _ => {}
+      }
+    }
+    if command == 0x44 && step == 2 { locked = byte[1:0] == 3; }
+    if command == 0x4D && step != 0 {
+      motors[step - 1] = byte;
+      // A program that sends only FFh asks, and changes nothing.
+      if step == 6 && byte == 0xFF && motors[0] == 0xFF && motors[1] == 0xFF && motors[2] == 0xFF && motors[3] == 0xFF && motors[4] == 0xFF {
+        for i: u3 in 0 .. 6 { motors[i] = (motors_before >> cat(i, 3'd0))[7:0]; }
+      }
+    }
+    said = next[7:0];
+    rest = next >> 8;
+    step = step + 1;
+    left = left - 1;
+    if left == 0 { place = 0; }
+  }
+
+  tick {
+    if watched && time - since >= PATIENCE {
+      let still = pressed;
+      start_anew();
+      pressed = still;
+      opened = 1;
+      place = 0;
+    }
+    if selected != was_selected {
+      was_selected = selected;
+      place = 0;
+      if selected { since = time; }
+    }
+    if go && elsewhere { said = 0xFF; }
+    else if go {
+      match place {
+        0 => {
+          said = 0xFF;
+          if byte == 1 {
+            if held[16] && !pressed && !locked {
+              if opened { status = 0; }
+              analog = !analog;
+              settings = 0;
+              for i: u3 in 0 .. 6 { motors[i] = 0xFF; }
+            }
+            pressed = held[16];
+            place = 1;
+          }
+        }
+        1 => { take_command(); }
+        _ => { take_byte(); }
+      }
+    }
+  }
+}
+
+// A memory card: 1,024 frames of 128 bytes, which the program reads ('R') and writes ('W') one at a time. It comes
+// formatted, as from the shop: a frame that says so, a directory of 15 empty blocks, and a list of no broken frames.
+component psx_memory_card {
+  in selected: u1;
+  in go: u1;             // a byte comes in this tick
+  in elsewhere: u1;      // it is for the pad
+  in byte: u8;
+
+  out meant: u1;         // a byte that comes now is for the card, whatever it is
+  out answer: u8;
+  out wait: u15;         // the clocks to its acknowledgement
+
+  mem card: u8[131072] = FORMATTED;
+
+  reg place: u8;         // what the next byte is: 0 an address, 1 a command, 2 to 139 one of the command's
+  reg done: u1;          // the last byte ended a command; the card still hears the next one alone
+  reg writes: u1;
+  reg frame: u16;
+  reg sum: u8;
+  reg response: u8;
+  reg said: u8 = 0xFF;
+  reg failed: u1;
+  reg fresh: u1 = 1;     // nothing has been written since the card was put in
+
+  comb {
+    meant = place != 0 || done;
+    answer = said;
+    // The frame's bytes come after a pause, for the card to read it.
+    wait = place == 0 ? 15'd0 : place == 7 && !writes ? 15'd31406 : 15'd406;
+  }
+
+  proc end() {
+    place = 0;
+    done = 1;
+  }
+  proc read_next(now: u8) {
+    match now {
+      6 => { said = 0x5C; }
+      7 => { said = 0x5D; }
+      8 => {
+        said = frame[15:8];
+        sum = frame[15:8];
+      }
+      9 => {
+        said = frame[7:0];
+        sum = sum ^ frame[7:0];
+        if frame == 0xFFFF { end(); }
+      }
+      138 => { said = sum; }
+      139 => {
+        said = 0x47; // 'G', good
+        end();
+      }
+      _ => {
+        let b = card[cat(frame[9:0], (now - 10)[6:0])];
+        said = b;
+        sum = sum ^ b;
+      }
+    }
+  }
+  proc write_next(now: u8) {
+    match now {
+      134 => {
+        said = 0;
+        if sum != byte {
+          failed = 1;
+          response = 0x4E; // 'N', the sum is wrong
+        }
+      }
+      135 => { said = 0x5C; }
+      136 => { said = 0x5D; }
+      137 => {
+        said = response;
+        fresh = 0;
+        end();
+      }
+      _ => {
+        if frame < 1024 { card[cat(frame[9:0], (now - 6)[6:0])] = byte; }
+        said = 0;
+        sum = sum ^ byte;
+      }
+    }
+  }
+
+  tick {
+    if !selected {
+      place = 0;
+      done = 0;
+    } else if go && elsewhere { said = 0xFF; }
+    else if go {
+      said = 0xFF;
+      done = 0;
+      let now = place;
+      if now != 0 { place = now + 1; }
+      match now {
+        0 => { if byte == 0x81 { place = 1; } }
+        1 => {
+          said = cat(4'd1, fresh, failed, 2'd0);
+          failed = 0;
+          writes = byte == 0x57;
+          if byte != 0x52 && byte != 0x57 { end(); }
+        }
+        2 => { said = 0x5A; }
+        3 => { said = 0x5D; }
+        4 => {
+          said = 0;
+          frame = cat(byte, 8'd0);
+          sum = byte;
+        }
+        5 => {
+          said = 0;
+          let f = cat(frame[15:8], byte);
+          frame = f >= 1024 && !writes ? 16'hFFFF : f;
+          sum = sum ^ byte;
+          response = 0x47;
+          if f >= 1024 && writes {
+            failed = 1;
+            response = 0xFF;
+          }
+        }
+        _ => {
+          if writes { write_next(now); } else { read_next(now); }
+        }
+      }
+    }
+  }
+
+  const FORMATTED: u8[131072] = [
+    "MC", 0; 125, 0x0E,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xA0, 0; 7, 0xFF; 2, 0; 117, 0xA0,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 4, 0; 4, 0xFF; 2, 0; 118,
+    0xFF; 3456,
+    "MC", 0; 125, 0x0E,
+    0xFF; 122880,
+  ];
+}

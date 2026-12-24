@@ -325,7 +325,7 @@ function startSession(from: SaveState | null, media: ReadonlyMap<string, Content
   session = next;
   changed = new Set();
   queued = [];
-  latestOnly = new Set<string>([...session.info.pointers.flatMap((p) => [p.x, p.y, p.motionX, p.motionY]), ...session.info.time.map((t) => t.input)].filter((n): n is string => n !== null));
+  latestOnly = new Set<string>([...session.info.pads.flatMap((p) => p.sticks.flatMap((s) => [s.x, s.y])), ...session.info.pointers.flatMap((p) => [p.x, p.y, p.motionX, p.motionY]), ...session.info.time.map((t) => t.input)].filter((n): n is string => n !== null));
   lastSecond = -1;
   replaying = null;
   startFrom = from;

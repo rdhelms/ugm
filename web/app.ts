@@ -221,11 +221,13 @@ async function bindControls(info: HostInfo, root: string): Promise<void> {
   useControls(info, bindings, info.pads[0] ?? null);
 }
 
+// pad: the pad that this person holds, whose controls the page shows.
 function useControls(info: HostInfo, bindings: Binding[], pad: Pad | null): void {
+  const width = (name: string) => info.inputs.find((i) => i.name === name)!.width;
   controls = new Controls(bitInputs(info), bindings, (name, value) => {
     post({ t: 'input', name, value });
     renderHeld();
-  }, info.keyboard);
+  }, info.keyboard, (pad?.sticks ?? []).map((s) => ({ x: { name: s.x, width: width(s.x) }, y: { name: s.y, width: width(s.y) } })));
   renderBindings();
   buildPad(pad, info.keyboard.length > 0);
 }
@@ -253,9 +255,9 @@ function buildScreens(info: HostInfo): void {
   fitScreens();
 }
 
-// The inputs whose bits keys, gamepads and touch controls set: every input but those that a pointer or a clock sets.
+// The inputs whose bits keys, gamepads and touch controls set: every input but those that a stick, a pointer or a clock sets.
 function bitInputs(info: HostInfo): HostInfo['inputs'] {
-  const set = new Set([...info.pointers.flatMap((p) => [p.x, p.y, p.motionX, p.motionY, p.buttons, p.wheelX, p.wheelY]), ...info.time.map((t) => t.input)]);
+  const set = new Set([...info.pads.flatMap((p) => p.sticks.flatMap((s) => [s.x, s.y])), ...info.pointers.flatMap((p) => [p.x, p.y, p.motionX, p.motionY, p.buttons, p.wheelX, p.wheelY]), ...info.time.map((t) => t.input)]);
   return info.inputs.filter((i) => !set.has(i.name));
 }
 

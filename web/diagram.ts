@@ -20,7 +20,7 @@ export const HOST_KINDS = {
   clock: { name: 'Time', about: 'how many ticks the machine runs each second' },
   video: { name: 'Pixels', about: 'pictures that the host shows' },
   audio: { name: 'Sound', about: 'samples that the host plays' },
-  pads: { name: 'Buttons', about: 'directions and buttons that a person holds' },
+  pads: { name: 'Buttons', about: 'directions, buttons and sticks that a person holds' },
   keyboard: { name: 'Keys', about: 'keys that type characters' },
   places: { name: 'Key places', about: 'keys at places on a keyboard' },
   pointers: { name: 'Pointer', about: 'a mouse, pen or finger over a picture' },
@@ -191,7 +191,7 @@ export function viewOf(design: Design, root: Part, focus: Part, reads: Reads, ou
     return id;
   };
   if (top) {
-    for (const p of host.pads) hostInputs.set(p.input, hostNode('pads', design.signals[p.input].path, 'in'));
+    for (const p of host.pads) for (const port of [p.input, ...p.sticks.flatMap((s) => [s.x, s.y])]) hostInputs.set(port, hostNode('pads', design.signals[p.input].path, 'in'));
     for (const p of host.places) hostInputs.set(p.input, hostNode('places', design.signals[p.input].path, 'in'));
     for (const k of host.keyboard) hostInputs.set(k.input, hostNode('keyboard', design.signals[k.input].path, 'in'));
     for (const p of host.pointers) {
