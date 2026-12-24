@@ -116,6 +116,7 @@ import { genesisWiring } from './genesis-wiring.ts';
 import { genesisTestCard } from './genesis-test-card.ts';
 import { genesisAres } from './genesis-ares.ts';
 import { segaCdAres } from './sega-cd-ares.ts';
+import { jaguarBoard } from './jaguar-board.ts';
 import { jaguarRiscMame } from './jaguar-risc-mame.ts';
 import { jaguarTomMame } from './jaguar-tom-mame.ts';
 import { jaguarTestCard } from './jaguar-test-card.ts';
@@ -155,7 +156,7 @@ export const CHECKS: Check[] = [
   genesisWiring,
   genesisTestCard,
   genesisAres, segaCdAres,
-  jaguarRiscMame, jaguarTomMame, jaguarTestCard,
+  jaguarRiscMame, jaguarTomMame, jaguarBoard, jaguarTestCard,
   sh2Ares, sega32xAres, sega32xTestCard,
   genesisHomebrew,
   mos6502Acid800, anticAcid800, gtiaAcid800, pokeyAcid800, mos6520Acid800, atari8bitAcid800, atari8bitTestCard, atari5200Acid5200,

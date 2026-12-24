@@ -6,7 +6,7 @@
 // side, a sample at each interrupt of the serial port. A and B turn the disc, and C holds its size.
 //
 // The check runs the card on the WebAssembly tier and judges:
-// - the picture after 90 frames, dot for dot, as this file computes it from the numbers with which the graphics processor
+// - on the console of each standard, the picture after 90 frames, dot for dot, as this file computes it from the numbers with which the graphics processor
 //   says it drew the disc; the colours are those of the tables in machines/jaguar-tom/tom.ugm;
 // - the tones, over the 60 frames after: 440 Hz on the left and 660 Hz on the right, within 1 Hz.
 
@@ -87,7 +87,7 @@ const APART = 0x20000;
 // ----- the list of objects -----
 
 const phrase = (...fields: [value: number, at: number][]): number[] => { const v = fields.reduce((p, [value, at]) => p | (BigInt(value) << BigInt(at)), 0n); return [Number(v >> 32n), Number(v & 0xffffffffn)]; };
-const HALF = (y: number): number => 24 + 2 * (TOP + y); // the half line of a line of the ground
+const HALF = (y: number): number => 24 + 2 * (TOP - 1 + y); // the half line in which a line of the ground is drawn: the one before it is shown
 const bitmap = (at: number, next: number, x: number, y: number, height: number, depth: number, phrases: number, index: number, open: number): number[] => [
   ...phrase([HALF(y), 3], [height, 14], [next >> 3, 24], [at >> 3, 43]),
   ...phrase([LEFT + x, 0], [depth, 12], [1, 15], [phrases, 18], [phrases, 28], [index, 38], [open, 47]),
@@ -284,12 +284,16 @@ export function colours(tom: string): (cry: number) => number {
   };
 }
 
-const COLUMNS = 352;
-const LINES_SHOWN = 238;
-// The picture as CRY colours, of a disc drawn with du, dv, u and v; 0 is black.
-function dots([du, dv, u, v]: number[]): Uint16Array {
-  return Uint16Array.from({ length: COLUMNS * LINES_SHOWN }, (_, k) => {
-    const [x, y] = [(k % COLUMNS) - LEFT, Math.floor(k / COLUMNS) - TOP];
+// The consoles of each standard: the columns of 2 clocks and the lines that the start-up program's times show, the first line of
+// the ground, and the ticks in a frame.
+const CONSOLES = [
+  { name: 'NTSC', root: 'jaguar', columns: 704, lines: 238, top: TOP, frame: 262 * 845 },
+  { name: 'PAL', root: 'jaguar(PAL = 1)', columns: 739, lines: 283, top: TOP - 5, frame: 312 * 851 },
+];
+// The picture as CRY colours, of a disc drawn with du, dv, u and v; 0 is black. A pixel is 4 clocks wide.
+function dots([du, dv, u, v]: number[], columns: number, lines: number, top: number): Uint16Array {
+  return Uint16Array.from({ length: columns * lines }, (_, k) => {
+    const [x, y] = [((k % columns) >> 1) - LEFT, Math.floor(k / columns) - top];
     if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) return 0;
     for (const line of [0, 1]) if (y >= ROWS[line] && y < ROWS[line] + 8 && textDot(line, x, y - ROWS[line])) return TABLE[17];
     const [bx, by] = [x - START[0], y - START[1]];
@@ -304,38 +308,33 @@ function dots([du, dv, u, v]: number[]): Uint16Array {
   });
 }
 
-const FRAME = 442780 / 2; // ticks in a frame: 262 lines of 1690 clocks
-
 export const jaguarTestCard: Check = {
   id: 'jaguar-test-card',
   machine: 'jaguar',
   async run(env: CheckEnv): Promise<CheckResult> {
     const sources = await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) })));
-    const s = new Session(elaborate(sources, 'jaguar'), wasm);
-    s.load('cartridge', testCard());
-    s.load('start_rom', startRom());
-    s.load('tables', waves());
-    s.run(Math.round(FRAME * 89.5));
-    const long = (at: number): number => Number(s.machine.memValue(s.machine.memSlot('ram'), at >> 2)) | 0;
-    const drawn = long(SHOWN);
-    const numbers = range(4).map((k) => long(NUMBERS + 16 * (drawn & 1) + 4 * k));
-    const shown = s.run(FRAME, { untilFrame: true }).frames[0];
-    const [expected, colour] = [dots(numbers), colours(sources.find((x) => x.file.endsWith('tom.ugm'))!.text)];
-    let wrong = 0;
-    if (!drawn || shown?.width !== 2 * COLUMNS || shown.height !== LINES_SHOWN) wrong = 2 * expected.length;
-    else {
-      for (let k = 0; k < 2 * expected.length; k++) {
-        const at = 4 * k;
-        if (((shown.rgba[at] << 16) | (shown.rgba[at + 1] << 8) | shown.rgba[at + 2]) !== colour(expected[Math.floor(k / (2 * COLUMNS)) * COLUMNS + ((k % (2 * COLUMNS)) >> 1)])) wrong++;
-      }
+    const colour = colours(sources.find((x) => x.file.endsWith('tom.ugm'))!.text);
+    const items: ItemResult[] = [];
+    for (const { name, root, columns, lines, top, frame } of CONSOLES) {
+      const s = new Session(elaborate(sources, root), wasm);
+      s.load('cartridge', testCard());
+      s.load('start_rom', startRom());
+      s.load('tables', waves());
+      s.run(Math.round(frame * 89.5));
+      const long = (at: number): number => Number(s.machine.memValue(s.machine.memSlot('ram'), at >> 2)) | 0;
+      const drawn = long(SHOWN);
+      const expected = dots(range(4).map((k) => long(NUMBERS + 16 * (drawn & 1) + 4 * k)), columns, lines, top);
+      const shown = s.run(frame, { untilFrame: true }).frames[0];
+      let wrong = drawn && shown?.width === columns && shown.height === lines ? 0 : expected.length;
+      if (!wrong) expected.forEach((cry, k) => { if (((shown.rgba[4 * k] << 16) | (shown.rgba[4 * k + 1] << 8) | shown.rgba[4 * k + 2]) !== colour(cry)) wrong++; });
+      items.push({ id: `${name}: the picture, the shaded ground, the disc, the ball and the text`, passed: wrong ? 0 : 1, total: 1, failures: wrong ? [`${wrong} dots differ`] : [] });
+      const audio = s.run(frame * 60).audio.find((x) => x.name === 'sound')!;
+      NOTES.forEach((hz, k) => {
+        const got = frequency(audio.channels[k], (name === 'PAL' ? 13296950 : 13295453) / 128);
+        const ok = Math.abs(got.hz - hz) < 1 && got.span > 8000;
+        items.push({ id: `${name}: the tone on the ${['left', 'right'][k]}, ${hz} Hz`, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [`${got.hz.toFixed(2)} Hz, ${got.span} high`] });
+      });
     }
-    const items: ItemResult[] = [{ id: 'the picture: the shaded ground, the disc, the ball and the text', passed: wrong ? 0 : 1, total: 1, failures: wrong ? [`${wrong} dots differ`] : [] }];
-    const audio = s.run(FRAME * 60).audio.find((x) => x.name === 'sound')!;
-    NOTES.forEach((hz, k) => {
-      const got = frequency(audio.channels[k], 13295453 / 128);
-      const ok = Math.abs(got.hz - hz) < 1 && got.span > 8000;
-      items.push({ id: `the tone on the ${['left', 'right'][k]}: ${hz} Hz`, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [`${got.hz.toFixed(2)} Hz, ${got.span} high`] });
-    });
     return { check: this.id, unit: 'part', items };
   },
 };
