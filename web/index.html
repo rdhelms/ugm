@@ -149,7 +149,7 @@
          and rules that run beside the machine's own (src/syntax.ts, rules; web/rules.ts). -->
     <details id="numbers-panel" class="panel">
       <summary>Find and change a number</summary>
-      <p class="note">Find where a running game keeps a number, such as its lives, its score or the time left. Type the number that the game shows and choose Look. Play until it changes, then look again. A few looks usually leave one place. Then ask what changed it: you see what the game computed it from and why it changed just then, and can find a change to the game that stops it or makes it come at another moment.</p>
+      <p class="note">Find where a running game keeps a number, such as its lives, its score or the time left. Type the number that the game shows and choose Look. Play until it changes, then look again. A few looks usually leave one place. Then ask what changed it: you see what the game computed it from and why it changed just then, and can find a change to the game that stops it or makes it come at another moment. Or ask for its rule: you see what the game makes of it from one picture to the next, and when, and can change any part of that.</p>
       <p class="row"><label class="field">The number is now <input id="find-value" class="text number" type="text" inputmode="numeric" autocomplete="off"></label> <button id="find-look" class="button small primary">Look</button> <button id="find-unknown" class="button small">It is not shown as a number</button></p>
       <p id="find-more" class="row" hidden><span class="muted">Since the last look it</span> <button class="button small" data-now="more">went up</button> <button class="button small" data-now="less">went down</button> <button class="button small" data-now="changed">changed</button> <button class="button small" data-now="same">stayed the same</button> <button id="find-over" class="button small quiet">Start over</button></p>
       <p id="find-count" class="note" aria-live="polite"></p>
@@ -166,6 +166,8 @@
       </div>
       <!-- What last changed a number (causes.ts). -->
       <ol id="causes" aria-live="polite" aria-label="What changed it"></ol>
+      <!-- The rule by which the game computes a number (rule.ts). -->
+      <div id="rule" aria-label="Its rule"></div>
     </details>
 
     <!-- Finding words that a running game shows (src/words.ts), and reading and changing the texts written in their letters. -->

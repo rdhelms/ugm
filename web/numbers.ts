@@ -4,9 +4,10 @@
 // text, and the machine then runs with it.
 
 import { el, make } from './dom.ts';
-import { bitsOf, emptyRules, nameFrom, namedIn, numberOf, withHeld, withoutPlace, withPlace } from './rules.ts';
+import { bitsOf, emptyRules, nameFrom, namedIn, numberOf, withCase, withHeld, withoutPlace, withPlace, type Reading } from './rules.ts';
 import { Causes } from './causes.ts';
-import { FOUND_LISTED, type PlaceValue, type ToRunner } from './protocol.ts';
+import { RuleView } from './rule.ts';
+import { FOUND_LISTED, type PlaceValue, type ToRunner, type ValueAt } from './protocol.ts';
 import { expressionOf, type Found, type Look } from '../src/search.ts';
 import type { Pos } from '../src/syntax.ts';
 
@@ -24,6 +25,7 @@ const shown = (v: number | null): string => (v === null ? '–' : String(v));
 export class Numbers {
   rules: string | null = null; // the text of the rules that the machine runs with, if any
   readonly causes: Causes; // what changed a number
+  readonly rule: RuleView; // how the game computes one
   private readonly post: (m: ToRunner) => void;
   private readonly changed: () => void; // called when the person's rules, not a mod's, start to run
   private empty = ''; // the text shown for no rules
@@ -49,6 +51,7 @@ export class Numbers {
       own,
       changed,
     });
+    this.rule = new RuleView({ post, canChange: () => this.canRule, change: (of, conds, value, reads) => this.changeCase(of, conds, value, reads) });
     const value = el<HTMLInputElement>('find-value');
     el('find-look').onclick = () => {
       const is = whole(value);
@@ -172,7 +175,7 @@ export class Numbers {
     el('found').replaceChildren(...this.list.map((f, k) => {
       const set = this.setter((value) => this.post({ t: 'set-found', found: f, value }));
       const li = make('li', { dataset: { place: placeText(f) } }, make('span', { className: 'state-tick' }, shown(f.value < 0 ? null : f.value)), make('span', { className: 'state-meta', title: placeText(f) }, placeText(f)));
-      const actions = make('span', { className: 'state-actions row' }, ...set, this.asker(() => this.causes.ask({ found: f }, placeText(f))));
+      const actions = make('span', { className: 'state-actions row' }, ...set, this.asker(() => this.causes.ask({ found: f }, placeText(f))), this.ruler({ found: f }, placeText(f)));
       if (this.canRule) {
         const name = make('input', { className: 'text name', placeholder: 'a name', ariaLabel: 'Name of this number' });
         const go = make('button', { className: 'button small' }, 'Name it');
@@ -199,11 +202,9 @@ export class Numbers {
   // Names a place that the game keeps a part of itself in, and holds it at a value.
   private holdPlace(f: Found, value: bigint): void {
     const taken = namedIn(this.text.value);
-    const at = expressionOf(f);
-    let name = taken.find((n) => n.at === at)?.name ?? '';
-    for (let k = 1; name === ''; k++) if (!taken.some((n) => n.name === `code_${k}`)) name = `code_${k}`;
+    const name = this.nameOf(f, 'code');
     try {
-      const text = taken.some((n) => n.at === at) ? this.text.value : withPlace(this.text.value, name, f);
+      const text = taken.some((n) => n.name === name) ? this.text.value : withPlace(this.text.value, name, f);
       void this.change(withHeld(text, name, value));
     } catch (e) {
       this.showDraft((e as Error).message);
@@ -215,6 +216,36 @@ export class Numbers {
     const b = make('button', { className: 'button small', title: 'What the game last computed it from' }, 'What changed it?');
     b.onclick = ask;
     return b;
+  }
+
+  // The button that asks for the rule of a number.
+  private ruler(of: ValueAt, name: string): HTMLElement {
+    const b = make('button', { className: 'button small', title: 'What the game makes of it from one picture to the next' }, 'Its rule');
+    b.onclick = () => this.rule.ask(of, name);
+    return b;
+  }
+
+  // Has a number become something else in one case of its rule. A place without a name is given one.
+  private changeCase(of: ValueAt, conds: string[], value: string | null, reads: readonly Reading[]): Promise<boolean> {
+    try {
+      let text = this.text.value;
+      const named = 'name' in of ? of.name : this.nameOf(of.found, 'number');
+      if (!namedIn(text).some((n) => n.name === named) && 'found' in of) text = withPlace(text, named, of.found);
+      // What the person writes may read any number that has a name.
+      const others = this.places.filter((p) => !reads.some((r) => r.text === p.name)).map((p) => ({ text: p.name, width: p.width, control: false }));
+      return this.change(withCase(text, named, conds, value, [...reads, ...others]));
+    } catch (e) {
+      this.showDraft((e as Error).message);
+      return Promise.resolve(false);
+    }
+  }
+
+  // The name of a place, or else a new one that begins so.
+  private nameOf(f: Found, first: string): string {
+    const taken = namedIn(this.text.value);
+    const has = taken.find((n) => n.at === expressionOf(f));
+    if (has) return has.name;
+    for (let k = 1; ; k++) if (!taken.some((n) => n.name === `${first}_${k}`)) return `${first}_${k}`;
   }
 
   // A field for a number and the button that sets it.
@@ -270,7 +301,7 @@ export class Numbers {
       const remove = make('button', { className: 'button small quiet' }, 'Remove');
       remove.onclick = () => edit((t) => withoutPlace(t, n.name));
       return make('li', { dataset: { named: n.name, held: String(n.held) } }, make('span', { className: 'state-tick' }, '–'), make('span', { className: 'state-meta', title: n.name }, n.held ? `${n.name} · held` : n.name),
-        make('span', { className: 'state-actions row' }, ...set, hold, this.asker(() => this.causes.ask({ name: n.name }, n.name, n)), remove));
+        make('span', { className: 'state-actions row' }, ...set, hold, this.asker(() => this.causes.ask({ name: n.name }, n.name, n)), this.ruler({ name: n.name }, n.name), remove));
     }));
     this.showValues();
   }

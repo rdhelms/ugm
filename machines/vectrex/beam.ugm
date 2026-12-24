@@ -1,0 +1,129 @@
+// The Vectrex's beam: the converter and the integrators that steer it, and the picture that it leaves on the screen.
+//
+// Derived from MAME's Vectrex (BSD-3-Clause; see about.json derivedFrom), whose constants these are: a level of the
+// digital-to-analog converter moves the beam 550/65536 of a picture's unit in a cycle of 1.5 MHz, the picture is 300
+// units wide and 400 high with the beam's rest at its middle, and every analog level and switch but the blanking comes
+// DELAY cycles late (8.5 us in MAME, less the cycle by which MAME turns the blanking later than machines/mos6522).
+//
+// `level`, the converter's output, goes to the horizontal integrator; while `hold` is 0 it goes also, by `select`, to
+// one of four levels that keep their last value: 0 the vertical integrator's, 1 the offset of both integrators, 2 the
+// beam's brightness and 3 the speaker's. While `ramp` is 1 the integrators run; while `zero` is 1 they are discharged,
+// here at once.
+//
+// The screen: the beam lays two dots a cycle, half its way of that cycle apart, each spread over the four pixels around
+// it, while `light` is 1 and its brightness is above 0. A dot glows for 32768 cycles, a little longer than the 30000
+// that most games take for a picture, and then goes dark; a pixel's level follows from the sum of what glows there, so
+// that a slow beam draws brighter lines than a fast one: up to 128 it is the sum, and above it a quarter of the rest is
+// added. (A real screen's glow fades sooner, and the eye keeps it. How a real screen's brightness follows from the
+// beam's is not measured here.)
+component vectrex_beam {
+  in level: u8;    // two's complement, as every level here
+  in hold: u1;
+  in select: u2;
+  in ramp: u1;
+  in zero: u1;
+  in light: u1;
+  out speaker: u8;
+
+  const WIDTH: u12 = 600;   // two pixels for each of the picture's units
+  const HEIGHT: u12 = 800;
+  const STEP: u32 = 1100;   // the way of a cycle for each level, in 1/65536 of a pixel
+  const DELAY: u4 = 11;
+
+  mem picture: u24[480000];
+  mem glow: u32[480000];    // the light on each pixel, 256 for one level of its picture
+  mem trail: u32[32768];    // for each of the last cycles, where the beam was at its start (across, and up in bits
+                            // 31..16, each in 1/16 of a pixel from the middle)
+  mem lit: u7[32768];       // and its brightness, 0 while it was dark
+  reg at: u15;
+
+  mem line: u13[16];        // the levels and switches of the last cycles, on their way
+  reg line_at: u4;
+
+  reg height: u8;
+  reg offset: u8;
+  reg brightness: u8;
+  reg sound: u8;
+  reg across: u32;          // the beam, in 1/65536 of a pixel from the middle, to the right
+  reg up: u32;
+
+  // The integrators end 2048 pixels from the middle.
+  fn within(v: u32) -> u32 {
+    if v[31:27] == 0 || v[31:27] == 0b11111 {
+      return v;
+    }
+    return v[31] == 1 ? 0xF8000000 : 0x07FFFFFF;
+  }
+
+  // Adds `by` (two's complement) to the pixel at x, y, if the screen has it.
+  proc shine(x: u12, y: u12, by: u32) {
+    if x < WIDTH && y < HEIGHT && by != 0 {
+      let p: u19 = zext(y, 19) * 600 + zext(x, 19);
+      let sum: u32 = glow[p] + by;
+      glow[p] = sum;
+      let v: u8 = sum[31:15] == 0 ? sum[15:8] : (sum < 163840 ? 128 + sum[17:10] - 32 : 8'd255);
+      picture[p] = cat(v, v, v);
+    }
+  }
+
+  // Adds a dot of `bright` at the point `up_across`, or takes it away again.
+  proc dot(right: u16, high: u16, bright: u7, away: u1) {
+    let x: u16 = right + 4800;
+    let y: u16 = 16'd6400 - high;
+    let fx: u32 = zext(x[3:0], 32);
+    let fy: u32 = zext(y[3:0], 32);
+    let shone: u32 = zext(bright, 32) << 1;
+    let sign: u32 = away == 1 ? 0xFFFFFFFF : 0;
+    shine(x[15:4], y[15:4], (((16 - fx) * (16 - fy) * shone) ^ sign) - sign);
+    shine(x[15:4] + 1, y[15:4], ((fx * (16 - fy) * shone) ^ sign) - sign);
+    shine(x[15:4], y[15:4] + 1, (((16 - fx) * fy * shone) ^ sign) - sign);
+    shine(x[15:4] + 1, y[15:4] + 1, ((fx * fy * shone) ^ sign) - sign);
+  }
+
+  // The two dots of a cycle, from where the beam was at its start and at its end.
+  proc dots(from: u32, to: u32, bright: u7, away: u1) {
+    if bright != 0 {
+      dot(from[15:0], from[31:16], bright, away);
+      let right: u17 = sext(from[15:0], 17) + sext(to[15:0], 17);
+      let high: u17 = sext(from[31:16], 17) + sext(to[31:16], 17);
+      dot(right[16:1], high[16:1], bright, away);
+    }
+  }
+
+  comb {
+    speaker = sound;
+  }
+
+  tick {
+    // What was sent DELAY cycles ago.
+    let late: u13 = line[line_at - DELAY];
+    line[line_at] = cat(level, hold, select, ramp, zero);
+    line_at = line_at + 1;
+    let wide: u8 = late[12:5];
+    if late[4] == 0 {
+      match late[3:2] {
+        0 => { height = wide; }
+        1 => { offset = wide; }
+        2 => { brightness = wide; }
+        3 => { sound = wide; }
+      }
+    }
+
+    let from: u32 = cat(up[27:12], across[27:12]);
+    if late[0] == 1 {
+      across = 0;
+      up = 0;
+    } else if late[1] == 1 {
+      across = within(across + STEP * (sext(wide, 32) + sext(offset, 32)));
+      up = within(up + STEP * (sext(height, 32) + sext(offset, 32)));
+    }
+    let to: u32 = cat(up[27:12], across[27:12]);
+    let bright: u7 = light == 1 && brightness[7] == 0 ? brightness[6:0] : 7'd0;
+
+    dots(trail[at], trail[at + 1], lit[at], 1);
+    trail[at] = from;
+    lit[at] = bright;
+    dots(from, to, bright, 0);
+    at = at + 1;
+  }
+}

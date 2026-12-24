@@ -2030,6 +2030,59 @@ describe('changing a console game in the browser', () => {
     await context.close();
   });
 
+  test('an NES game is asked for the rule of a number, and one case of it is changed, kept as a part of its rules, and put back', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=nes');
+    // The game adds 3 to a number after every picture, and from 100 on begins again at 0.
+    const rom = nrom(picture().replace('nmi:\n', 'nmi:\n  PHA\n  CLC\n  LDA $40\n  ADC #3\n  STA $40\n  CMP #100\n  BCC less\n  LDA #0\n  STA $40\nless:\n  PLA\n'));
+    await page.setInputFiles('input[data-setup-given]', { name: 'counts.nes', mimeType: 'application/octet-stream', buffer: Buffer.from(rom) });
+    await page.waitForSelector('#setup li[data-given="cartridge"][data-kept="true"]');
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#setup-start');
+    await ready(page);
+    await openState(page);
+    await page.click('#numbers-panel > summary');
+    await page.click('#rules-text > summary');
+    await page.fill('#rules', (await page.inputValue('#rules')).replace('\n  tick {', '\n  place total = machine.ram[0x40];\n\n  tick {'));
+    await page.click('#rules-apply');
+    const named = page.locator('#named li[data-named="total"]');
+    await named.waitFor();
+    const plain = await page.inputValue('#rules');
+    const play = async (pictures: number): Promise<void> => {
+      const from = await tickOf(page);
+      await page.click('#run');
+      await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, from + 341 * 262 * pictures);
+      await pause(page);
+    };
+    // Too little play is no play to learn from.
+    await play(3);
+    await named.locator('button:text("Its rule")').click();
+    await page.waitForFunction(() => /^The game has not run long enough/.test(document.getElementById('rule')!.textContent!));
+    await play(90);
+    await named.locator('button:text("Its rule")').click();
+    const cases = page.locator('#rule .rule-is input');
+    await cases.first().waitFor({ timeout: 90000 });
+    assert.equal(await page.textContent('#rule .rule-if > p code'), 'total >= 97');
+    assert.deepEqual(await cases.evaluateAll((all) => all.map((x) => (x as HTMLInputElement).value)), ['0', 'total + 3']);
+    // It is to go up by 5.
+    await cases.last().fill('total + 5');
+    await page.locator('#rule .rule-is button:text("Change")').last().click();
+    await page.locator('#rule .rule-is button:text("Put back")').last().waitFor();
+    assert.match(await page.inputValue('#rules'), /\(!\(total_before >= 97\)\) \{ total = total_before \+ 5; \}/);
+    const seen = async (): Promise<number> => {
+      await page.waitForTimeout(600); // (for the page to read the number again)
+      return Number(await named.locator('.state-tick').textContent());
+    };
+    await play(45);
+    // (The game itself has added its 3 since the last picture, and the rule adds 5 in the place of it at the next.)
+    assert.equal((await seen()) % 5, 3);
+    await page.locator('#rule .rule-is button:text("Put back")').last().click();
+    await page.waitForFunction((text) => (document.getElementById('rules') as HTMLTextAreaElement).value === text, plain);
+    await play(45);
+    assert.equal((await seen()) % 3, 0);
+    await context.close();
+  });
+
   test('the words of an NES game are found in codes of its own where the words shown come from, and changed in it, and kept as a mod', async () => {
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await openApp(context, '?machine=nes');
