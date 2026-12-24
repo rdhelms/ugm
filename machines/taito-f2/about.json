@@ -1,0 +1,179 @@
+{
+  "machine": "taito-f2",
+  "name": "Taito F2 System",
+  "summary": "The arcade board of Liquid Kids, Growl, The Ninja Kids, PuLiRuLa, Dino Rex and others: a 68000, three layers of tiles, a thousand sprites that grow and shrink, on some boards a layer that turns, and a Z80 that plays a YM2610 with sampled sound. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "Final Blow",
+    "Don Doko Don",
+    "Liquid Kids",
+    "Super Space Invaders ’91",
+    "Gun & Frontier",
+    "Growl",
+    "The Ninja Kids",
+    "Solitary Fighter",
+    "PuLiRuLa",
+    "Dino Rex"
+  ],
+  "parts": {
+    "taito_f2": {
+      "name": "Taito F2 board",
+      "about": "The 68000 with its RAM, the chips that draw the tiles, the sprites and the turned layer and put them in order, and the Z80 that plays the sound chip.",
+      "members": {
+        "cpu": "Processor (68000)",
+        "zcpu": "Sound processor (Z80)",
+        "ym": "Sound chip (YM2610)",
+        "sound_link": "Link between the processors",
+        "ports": "Input and output chip (TE7750)",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, more players",
+        "maincpu": "Program ROM",
+        "extra": "More program data",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "sprites_hi": "Sprite ROM, more colours",
+        "turned": "Turned layer's tile ROM",
+        "audiocpu": "Sound program ROM",
+        "adpcma": "Sampled sound ROM",
+        "adpcmb": "Sampled sound ROM, second part",
+        "pages": "Where the processor finds what",
+        "inputs": "Where it finds the controls",
+        "board": "How the game's board differs",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "sprite_ram": "Sprites",
+        "sprite_more": "Sprites' numbers, high part",
+        "scn": "Tile memory",
+        "scn_regs": "Layers' scroll",
+        "palette": "Palette memory",
+        "order_regs": "Order of the layers",
+        "turned_ram": "Turned layer's tile memory",
+        "turned_regs": "How the layer is turned",
+        "banks": "Sprite ROM banks",
+        "sound_ram": "Sound memory",
+        "screen": "Picture"
+      }
+    },
+    "taito_link": {
+      "name": "Link between the processors",
+      "about": "Taito's TC0140SYT, through which the 68000 and the Z80 pass each other four nibbles at a time.",
+      "members": {
+        "to_z80": "For the Z80",
+        "to_68000": "For the 68000"
+      }
+    },
+    "te7750": {
+      "name": "TE7750",
+      "about": "A chip of nine ports of eight bits, each an input or an output, through which some boards read four players' controls.",
+      "members": {
+        "latch": "What was written to the ports",
+        "outputs": "Which bits are outputs"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's taito_f2.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taito_f2.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Graves, Bryan McPhail, Brad Oliver, Andrew Prime, Brian Troha, Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's taito_f2.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taito_f2.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Graves, Bryan McPhail, Brad Oliver, Andrew Prime, Brian Troha, Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's taito_f2_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taito_f2_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Graves, Bryan McPhail, Brad Oliver, Andrew Prime, Brian Troha, Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's taitoipt.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taitoipt.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Graves, Bryan McPhail, Brad Oliver, Andrew Prime, Brian Troha, Nicola Salmoria,Stephane Humbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tc0100scn.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/tc0100scn.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tc0280grd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/tc0280grd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tc0360pri.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/tc0360pri.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tc0110pcr.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/tc0110pcr.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's taitoio.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taitoio.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's taitosnd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/shared/taitosnd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Philip Bennett",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's te7750.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/te7750.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:AJR",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tilemap.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/tilemap.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's drawgfxt.ipp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/drawgfxt.ipp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

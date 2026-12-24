@@ -117,6 +117,11 @@ import { studio2TestCard } from './studio2-test-card.ts';
 import { adventureVisionTestCard } from './adventure-vision-test-card.ts';
 import { megaDuckTestCard } from './mega-duck-test-card.ts';
 import { myVisionTestCard } from './my-vision-test-card.ts';
+import { cps1Mame } from './cps1-mame.ts';
+import { galaxianMame } from './galaxian-mame.ts';
+import { galaxianSoundMame } from './galaxian-sound-mame.ts';
+import { taitoF2Mame } from './taito-f2-mame.ts';
+import { toaplan1Mame } from './toaplan1-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
 import { dosPcRombiosPost, dosPcRombiosPost486, dosPcRombiosPostInstructions, i8042Rombios } from './dos-pc-rombios.ts';
@@ -226,6 +231,11 @@ export const CHECKS: Check[] = [
   masterSystemZexall, masterSystemWiring,
   msxWiring, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
   sg1000Wiring, sharedComponentCheck('sg1000-z80-of-master-system', 'sg1000', 'master-system', 'z80'),
+  cps1Mame,
+  galaxianMame,
+  galaxianSoundMame,
+  taitoF2Mame,
+  toaplan1Mame,
   pacmanMame, sharedComponentCheck('pacman-board-z80-of-master-system', 'pacman-board', 'master-system', 'z80'),
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),

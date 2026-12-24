@@ -3,7 +3,8 @@
 // reference interpreter, and the closure and WebAssembly tiers in lockstep with the compiled tier (equality, so each
 // then agrees with the reference interpreter too). It is the quick check of each description and each tier: a
 // description that no longer elaborates, or a tier that compiles or runs one wrongly, fails here in seconds. The roots
-// run with each value that a setup (setups.json) lets a person choose for a parameter, too.
+// run with each value that a setup (setups.json) lets a person choose for a parameter, and as each game set (sets.json)
+// needs them, too.
 //
 // No function of a root's WebAssembly module is larger than LARGEST: a browser optimises each function whole, in memory
 // that grows faster than its size. A PlayStation whose loop was one function of 457,610 bytes took more than 5 GB in
@@ -21,6 +22,7 @@ import { describe, lockstep } from '../src/lockstep.ts';
 import { keptTest } from './kept-test.ts';
 import { machineSources, root, sources } from './load.ts';
 import { roots } from '../web/roots.ts';
+import { parseSets } from '../web/sets.ts';
 import { parseSetups, rootWith } from '../web/setup.ts';
 
 const TICKS = 2000;
@@ -51,12 +53,15 @@ function largestFunction(module: Uint8Array): number {
   }
 }
 
-// The roots of a machine's setups with each value offered for a parameter, the others at their first choice.
+// The roots of a machine's game sets, and those of its setups with each value offered for a parameter, the others at
+// their first choice.
 function setupRoots(dir: string): string[] {
-  const file = join(root, 'machines', dir, 'setups.json');
-  if (!existsSync(file)) return [];
-  const { setups } = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, () => new Uint8Array(1));
-  return setups.flatMap((s) => s.roots.flatMap((r) => Object.entries(s.parameters).flatMap(([name, p]) => p.choices.map(([, value]) => rootWith(s, r, { [name]: value })))));
+  const [file, setsFile] = ['setups.json', 'sets.json'].map((f) => join(root, 'machines', dir, f));
+  const sets = existsSync(setsFile) ? parseSets(JSON.parse(readFileSync(setsFile, 'utf8')), setsFile) : null;
+  const ofSets = sets?.sets.map((s) => s.root) ?? [];
+  if (!existsSync(file)) return ofSets;
+  const { setups } = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, () => new Uint8Array(1), sets);
+  return ofSets.concat(setups.flatMap((s) => s.roots.flatMap((r) => Object.entries(s.parameters).flatMap(([name, p]) => p.choices.map(([, value]) => rootWith(s, r, { [name]: value }))))));
 }
 
 const dirs = readdirSync(join(root, 'machines')).filter((d) => statSync(join(root, 'machines', d)).isDirectory()).sort();

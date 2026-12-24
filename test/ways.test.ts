@@ -239,7 +239,7 @@ describe('the machine for a file', () => {
   test('every machine that takes a file of a game says how its files are known', () => {
     for (const m of all()) for (const s of m.setups?.setups ?? []) {
       if (gameStorages(s).length === 0 && !Object.values(s.storages).some((x) => x.folder)) continue;
-      assert.ok(m.setups!.setups.some((x) => Object.values(x.storages).some((y) => y.knownBy.length > 0)), m.name);
+      assert.ok(m.setups!.setups.some((x) => Object.values(x.storages).some((y) => y.ofSet || y.knownBy.length > 0)), m.name);
     }
   });
 

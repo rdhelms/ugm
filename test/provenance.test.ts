@@ -1,7 +1,8 @@
 // What the repository may hold (README, "Legal by construction"), checked over every tracked file.
 //
 // A file under machines/<machine>/ that is not a description (*.ugm), claims.json, runs.json, lenses.json,
-// about.json, or setups.json is content. Content may be committed only when the machine was made in UGM (its
+// about.json, setups.json, or sets.json (a list of ROMs by name, size and hash, which holds no byte of one: web/sets.ts)
+// is content. Content may be committed only when the machine was made in UGM (its
 // claims.json says "original": true), so that the content is original work under the project's licence, and only as
 // the base content of one of its storages (its lenses.json names the file in "content"). Every other tracked file is text: code, configuration,
 // licences, the north star.
@@ -35,7 +36,7 @@ import { sha256 } from '../src/sha256.ts';
 import { ownCopyDirs } from './corpus.ts';
 import { NEVER_HELD, neverHeldIndex, partIndex, WINDOW } from './fetched.ts';
 
-const DESCRIPTION_FILES = (f: string) => f.endsWith('.ugm') || f === 'claims.json' || f === 'runs.json' || f === 'lenses.json' || f === 'about.json' || f === 'setups.json';
+const DESCRIPTION_FILES = (f: string) => f.endsWith('.ugm') || f === 'claims.json' || f === 'runs.json' || f === 'lenses.json' || f === 'about.json' || f === 'setups.json' || f === 'sets.json';
 
 function tracked(): string[] {
   return execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter((f) => f !== '');

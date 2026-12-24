@@ -1,0 +1,131 @@
+// The OKI MSM6295: four voices of 4-bit ADPCM speech and effects, each playing a phrase of a ROM at one of 9 volumes;
+// the sample player of very many arcade boards from 1987 on.
+//
+// Derived from MAME's okim6295.cpp and okiadpcm.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: a tick is a cycle of the chip's clock while `clock` is 1. The chip makes a sample of every voice each 132
+//   cycles while pin 7 (`ss`) is high, and each 165 while it is low; `strobe` is 1 in the tick that makes one.
+// - Commands: on a tick with `wr`, `din` is one. A byte with bit 7 set names a phrase in bits 6..0; the next byte then
+//   starts it on each voice of bits 7..4 (bit 4 voice 0) that is silent, at the volume of bits 3..0. A byte with bit 7
+//   clear, when none is awaited, silences each voice of bits 6..3 (bit 3 voice 0). `dout` is the status: bits 3..0 a 1
+//   for each voice that plays, bits 7..4 1.
+// - The ROM: phrase n's first and last bytes are at 8n, each address 3 bytes, the high one first, of which the low 18
+//   bits count; a phrase whose first is not below its last is not played. Each byte holds two samples, the high half's
+//   first. The chip reaches 256 KiB: `bank` is which 256 KiB of the memory `rom` that is; beyond its end `rom` reads 0.
+// - A sample's half byte changes the voice's 12-bit signal by its step's size, which it then moves along STEP by SHIFT.
+//   `level` is the sum of the four voices, each its signal times its volume in 32nds without the fraction, as a two's complement
+//   number of which 2048 is a full voice, held within -2048 to 2048.
+//
+// Not described: how long the chip takes to read a phrase's addresses after a command.
+component okim6295(SIZE: u32 = 262144) {
+  in clock: u1;
+  in ss: u1;
+  in wr: u1;
+  in din: u8;
+  in bank: u8;
+  out dout: u8;
+  out strobe: u1;
+  out level: u13;
+
+  const STEP: u11[49] = [16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190,
+    209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552];
+  const VOLUME: u6[16] = [32, 22, 16, 11, 8, 6, 4, 3, 2, 0 ; 7];
+
+  mem rom: u8[SIZE];
+  reg cycle: u8;           // of the sample
+  reg phrase: u8;          // bit 7: a phrase is named, bits 6..0 which
+  mem playing: u1[4];
+  mem place: u19[4];       // the next sample's half byte
+  mem left: u19[4];        // samples still to come
+  mem volume: u6[4];
+  mem signal: u12[4];      // two's complement
+  mem step: u6[4];
+  reg sum: u15;            // two's complement
+
+  fn read(at: u18) -> u8 {
+    let a: u32 = zext(cat(bank, at), 32);
+    return a < SIZE ? rom[a] : 8'd0;
+  }
+
+  // The address of 3 bytes at `at`.
+  fn address(at: u18) -> u18 {
+    return cat(read(at)[1:0], read(at + 1), read(at + 2));
+  }
+
+  // The signal `from` after a half byte n, at step size s.
+  fn moved(from: u12, s: u11, n: u4) -> u12 {
+    let size: u14 = (n[2] == 1 ? zext(s, 14) : 14'd0) + (n[1] == 1 ? zext(s >> 1, 14) : 14'd0) + (n[0] == 1 ? zext(s >> 2, 14) : 14'd0) + zext(s >> 3, 14);
+    let to: u14 = n[3] == 1 ? sext(from, 14) - size : sext(from, 14) + size;
+    return to[13] == 0 && to[12:11] != 0 ? 12'h7FF : to[13] == 1 && to[12:11] != 3 ? 12'h800 : to[11:0];
+  }
+
+  // A signal at a volume, without the fraction.
+  fn scaled(s: u12, v: u6) -> u15 {
+    let size: u15 = zext(((s[11] == 1 ? 18'd4096 - zext(s, 18) : zext(s, 18)) * zext(v, 18))[17:5], 15);
+    return s[11] == 1 ? -size : size;
+  }
+
+  fn next_step(s: u6, n: u3) -> u6 {
+    let up: u6 = s + 2 * (zext(n[1:0], 6) + 1);
+    return n[2] == 0 ? (s == 0 ? 6'd0 : s - 1) : up > 48 ? 6'd48 : up;
+  }
+
+  comb {
+    dout = cat(4'hF, playing[3], playing[2], playing[1], playing[0]);
+    strobe = clock == 1 && cycle >= (ss == 1 ? 8'd131 : 8'd164);
+    level = sum[14] == 0 && sum > 2048 ? 13'd2048 : sum[14] == 1 && sum < 0x7800 ? 13'h1800 : sum[12:0];
+  }
+
+  tick {
+    if clock == 1 {
+      cycle = strobe == 1 ? 8'd0 : cycle + 1;
+    }
+    if strobe == 1 {
+      var all: u15 = 0;
+      for v: u3 in 0..4 {
+        let k: u2 = v[1:0];
+        if playing[k] == 1 {
+          let b: u8 = read(place[k][18:1]);
+          let n: u4 = place[k][0] == 0 ? b[7:4] : b[3:0];
+          let s: u12 = moved(signal[k], STEP[step[k]], n);
+          signal[k] = s;
+          step[k] = next_step(step[k], n[2:0]);
+          all = all + scaled(s, volume[k]);
+          place[k] = place[k] + 1;
+          left[k] = left[k] - 1;
+          if left[k] == 0 {
+            playing[k] = 0;
+          }
+        }
+      }
+      sum = all;
+    }
+    if wr == 1 {
+      if phrase[7] == 1 {
+        let at: u18 = zext(cat(phrase[6:0], 3'd0), 18);
+        let first: u18 = address(at);
+        let last: u18 = address(at + 3);
+        for v: u3 in 0..4 {
+          let k: u2 = v[1:0];
+          if (din[7:4] >> k)[0] == 1 && playing[k] == 0 && first < last {
+            playing[k] = 1;
+            place[k] = cat(first, 1'b0);
+            left[k] = cat(last - first + 1, 1'b0);
+            volume[k] = VOLUME[din[3:0]];
+            signal[k] = 0;
+            step[k] = 0;
+          }
+        }
+        phrase = 0;
+      } else if din[7] == 1 {
+        phrase = din;
+      } else {
+        for v: u3 in 0..4 {
+          if (din[6:3] >> v[1:0])[0] == 1 {
+            playing[v[1:0]] = 0;
+          }
+        }
+      }
+    }
+  }
+}
