@@ -5,7 +5,7 @@
     {
       "id": "wiring-and-interrupts",
       "subject": "genesis",
-      "statement": "On the WebAssembly tier (src/wasm.ts), the wiring program of checks/genesis-wiring.ts (a 68000 program that UGM assembles, with a Z80 program that it loads), run from power-on as the cartridge with two 3-button pads held in fixed patterns, reads and writes the machine as its memory map, ports and interrupts state, in 16 parts: the cartridge at 000000-3FFFFF by bytes and words; the RAM at E00000-FFFFFF, mirrored every 64 KiB and written by byte lanes; the version register at A10001 (0xA0); ports A, B and C at A10003-A10007 with TH as an output and as an input, and port A's control, transmit, receive and serial control registers; the Z80's reset at power-on and its bus taken and given back through A11100 and A11200; the Z80's RAM and the YM2612 from the 68000 while it holds the Z80's bus, timer B's flag included; the Z80 running its own program: the bank window at 8000 on the cartridge, its RAM's mirror, the YM2612's flags reset and timer A's flag, and the VDP's interrupt through INT; the VDP's data and control ports; a transfer from the cartridge to VRAM and one from the RAM to CRAM; and the V interrupt (level 6) and H interrupt (level 4) through their autovectors in the lines that the V counter reads. Not judged: bus timing (wait states, refresh, the Z80's waits on the 68000's bus), the TMSS, and the sound that the YM2612 and the sound generator make.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the wiring program of checks/genesis-wiring.ts (a 68000 program that UGM assembles, with a Z80 program that it loads), run from power-on as the cartridge in the console sold in North America, with two 3-button pads held in fixed patterns, reads and writes the machine as its memory map, ports and interrupts state, in 16 parts: the cartridge at 000000-3FFFFF by bytes and words; the RAM at E00000-FFFFFF, mirrored every 64 KiB and written by byte lanes; the version register at A10001 (0xA0); ports A, B and C at A10003-A10007 with TH as an output and as an input, and port A's control, transmit, receive and serial control registers; the Z80's reset at power-on and its bus taken and given back through A11100 and A11200; the Z80's RAM and the YM2612 from the 68000 while it holds the Z80's bus, timer B's flag included; the Z80 running its own program: the bank window at 8000 on the cartridge, its RAM's mirror, the YM2612's flags reset and timer A's flag, and the VDP's interrupt through INT; the VDP's data and control ports; a transfer from the cartridge to VRAM and one from the RAM to CRAM; and the V interrupt (level 6) and H interrupt (level 4) through their autovectors in the lines that the V counter reads. Not judged: the TMSS and the sound that the YM2612 and the sound generator make.",
       "evidence": "corpus",
       "source": {
         "name": "The Genesis's memory map, ports and interrupts, as MAME's megadriv.cpp and mdioport.cpp give them and machines/genesis/genesis.ugm states them",
@@ -23,6 +23,52 @@
         "unit": "part",
         "total": 16,
         "passing": 16
+      }
+    },
+    {
+      "id": "matches-ares",
+      "subject": "genesis",
+      "statement": "On the WebAssembly tier (src/wasm.ts), each of the 53 runs of checks/genesis-ares.ts gives, on this Genesis with the pads and the region of the run, exactly the bytes that ares's whole Mega Drive gives: the last picture, the 68000's and the Z80's RAM (with what the programs log), the video memory, the colours, the vertical scrolls and what the cartridge keeps. The runs are cartridges of UGM's own. 31 show the video chip's mode 5 with pseudo-random tables: H32 and H40, planes of many sizes, each horizontal and vertical scroll mode, the window, shadow and highlight, crowded sprites, both interlace modes, 224 and 240 lines, 50 pictures a second, and registers, colours, scrolls and tables changed by line interrupts while a line is drawn. 4 log the HV counter around writes, reads, transfers from the ROM and the RAM, fills and copies, from many places of a line, with the picture on and off, in H32, H40 and at 50 Hz; so the FIFO, the read buffer, the transfers and the refreshes of the RAM and the cartridge hold the 68000 for the clocks for which ares's do. 15 work the cartridges' boards: banks, battery RAM on either or both byte lanes, a lock-on's, Triple Play's, serial EEPROMs of five sizes on four makers' wirings, a J-Cart with empty sockets, and Realtec's banks. 3 read pads of 3 and 6 buttons and the version register of the consoles of three regions. Not judged: sound; what checks/genesis-ares.ts names as other in ares than here.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Mega Drive (ares/md), driven by test/genesis-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Mega Drive at revision 99a40a48677075c4b6b120ef69c656fe48fbed98",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md"
+        }
+      },
+      "check": "genesis-ares",
+      "expect": {
+        "unit": "run",
+        "total": 53,
+        "passing": 53
+      }
+    },
+    {
+      "id": "homebrew-against-ares",
+      "subject": "genesis",
+      "statement": "The four games of checks/genesis-homebrew.ts (2048, Deflection, FireBrawl and Willow's Dream, all those that a search of GitHub found with a cartridge's file and a licence that lets anyone copy and change them) run for 600 frames on UGM, on the WebAssembly tier (src/wasm.ts), and on ares's whole Mega Drive, with the same buttons pressed. In 18 of the 40 seconds, every one of the second's 60 pictures is the same on both, pixel for pixel, compared by SHA-256: in 8 of 10 for Deflection and for FireBrawl, in 2 of 10 for 2048 and in none for Willow's Dream. In the others at least one picture differs.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Mega Drive, driven by test/genesis-ares-oracle.cpp, playing games from their authors' repositories",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md",
+        "revision": "ares 99a40a48677075c4b6b120ef69c656fe48fbed98; the games at the revisions that checks/genesis-homebrew.ts gives",
+        "licence": "ares: ISC; each game: the licence that checks/genesis-homebrew.ts gives",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Mega Drive at revision 99a40a48677075c4b6b120ef69c656fe48fbed98",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md"
+        }
+      },
+      "check": "genesis-homebrew",
+      "expect": {
+        "unit": "second",
+        "total": 40,
+        "passing": 18
       }
     },
     {

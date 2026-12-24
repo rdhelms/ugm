@@ -1,101 +1,81 @@
 // The Sega 315-5313 video display processor of the Mega Drive (Genesis), in its mode 5 and its mode 4, with the sound
 // generator built into it (sega_psg, machines/sn76489). PAL = 1 gives a PAL set's timing.
 //
-// Derived from MAME's 315_5313.cpp (BSD-3-Clause, revision mame0270), and its palette's levels from MAME's
-// 315_5124.cpp; see about.json derivedFrom. This description follows MAME's choices in what it draws and in what its
-// ports read and write, except where the list at the end says otherwise. Evidence: checks/sega315-5313-mame.ts
-// compares it with MAME's sega315_5313_device.
+// Mode 5 is derived from ares's Mega Drive (ISC), which works slot by slot, and the colours' levels and the colours of 1
+// bit from MAME's 315_5313.cpp and 315_5124.cpp (BSD-3-Clause); see about.json derivedFrom. Evidence:
+// checks/genesis-ares.ts compares it with ares within the whole console, and checks/sega315-5313-mame.ts compares it
+// alone with MAME's, which draws by whole lines and whose accesses take no time.
 //
-// Clock. One tick is one cycle of the 68000's clock, 7 cycles of the master clock. A line is 3420 cycles of the master
-// clock; `mc` counts them from the line's start, at which the H counter reads 0. `line` counts the lines of a frame,
-// 262 (313 with PAL = 1), from the first line of the picture; the picture is 224 lines, or 240 with register 1 bit 3.
+// Clock. One tick is one cycle of the 68000's clock, 7 cycles of the master clock. The chip works in slots of 16 (H40)
+// or 20 (H32) cycles of the master clock, in each of which VRAM is reached once and 2 pixels are shown; with register 12
+// bit 7, 17 slots of the horizontal sync are a little longer (SYNC). A line is 210 slots (H40) or 171 (H32), in the
+// order of BLOCK and REST: for each block of 16 pixels, the two planes' name table entries and tiles, one sprite's
+// place and one slot for others' accesses; after the picture, the next line's sprites and horizontal scrolls. While the
+// picture is off or in the vertical blanking, all slots but the refresh's are free for others' accesses.
 //
-// 68000 accesses. `a` is A4..A1 of an access to the VDP's 32 bytes; `rd` or `wr` is 1 in the one tick of the access
-// in which the 68000 takes or gives the data, with `uds` and `lds` its byte lanes. A4..A2 = 000 is the data port, 001
-// the control port, 01x the HV counter, 1xx the sound generator (written through D7..D0). `dout` is the word that a
-// read gives, from the state before the tick of the read.
-// - Control port writes: a word with bits 15..14 = 10, when no first word of a command is pending, writes bits 7..0
-//   to register bits 12..8 (24 registers; the others are not kept) and clears the code and the address. Another word
-//   is the first of a command: code bits 1..0 from its bits 15..14, address bits 13..0 from its bits 13..0; the
-//   next control write is the second: code bits 5..2 from its bits 7..4, address bits 15..14 from its bits 1..0
-//   (MAME: the first word takes code bits 5..2 and address bits 15..14 from the second word written before it). A
-//   data port access or a status read clears the pending first word. A command whose code has bit 5, with register 1
-//   bit 4 (DMA enable), starts a DMA (below).
-// - Data port: code bits 3..0 choose the target: 1 VRAM write, 3 CRAM write, 5 VSRAM write, 0 VRAM read, 4 VSRAM
-//   read, 8 CRAM read. A word written to VRAM at an odd address is written with its bytes swapped, to the word at
-//   the address less 1; CRAM keeps bits 11..9, 7..5 and 3..1 of a word, VSRAM bits 10..0; each access adds register
-//   15 to the address. A write of one byte lane writes that byte to both halves.
-// - VRAM holds 32768 words; a word's high byte is the byte at its even address. A write to VRAM within the sprite
-//   table (at register 5's address, 512 bytes, or 1024 in H40) is kept in the VDP's copy of the table too, which is
-//   not refreshed when register 5 changes (MAME: the sprites' Y, size and link come from that copy).
-// - Status (control port read): 0x3400 with bit 9 (the FIFO empty), 7 the V interrupt pending, 6 a sprite overflow,
-//   5 a sprite collision, 3 the vertical blanking (or register 1 bit 6 = 0), 2 the horizontal blanking (MAME: in its
-//   480 units of a line, beyond 400 and up to 460), 1 a DMA in progress, 0 PAL. A status read clears bits 6 and 5.
-// - HV counter: the V counter in bits 15..8 and the H counter in bits 7..0. The H counter counts the pixel pairs of
-//   the line from 0: in H32, 342 pixels of 10 cycles of the master clock, 0x00-0x93 then 0xE9-0xFF; in H40, 420
-//   pixels spread evenly over the line, 0x00-0xB6 then 0xE4-0xFF. The V counter is `line`, in NTSC 0x00-0xEA then
-//   0xE5-0xFF (240 lines: 0x00-0xFF then 0x00-0x05), and in PAL 0x00-0x102 then 0xCA-0xFF (240 lines: 0x00-0x10A
-//   then 0xD2-0xFF), each counted modulo 256.
+// 68000 accesses. `a` is A4..A1 of an access to the VDP's 32 bytes, held with `rd` or `wr` for as long as `stall` is 1;
+// it takes effect in the tick in which `stall` is 0. `uds` and `lds` are its byte lanes. A4..A2 = 000 is the data port,
+// 001 the control port, 01x the HV counter, 1xx the sound generator (written through D7..D0). `dout` is the word that
+// a read gives.
+// - Control port writes: a word with bits 15..14 = 10, when no first word of a command is pending, writes bits 7..0 to
+//   register bits 12..8. Another word is the first of a command: code bits 1..0 from its bits 15..14, address bits
+//   13..0; the next control write is the second: code bits 3..2 from its bits 5..4, address bits 16..14 from its bits
+//   2..0, and with bit 7 and register 1 bit 4 a DMA. A data port access or a status read clears the pending first word.
+// - Data port: code 1 writes VRAM, 3 CRAM, 5 VSRAM; 0 reads VRAM, 4 VSRAM, 8 CRAM and 12 a byte of VRAM. A write goes
+//   into a FIFO of four words, which holds the 68000 while it is full, and from there, once it is 2 slots old, to its
+//   place in free slots: a word of VRAM in two, one for each byte (its low byte at the address with bit 0 inverted). A
+//   command to read, and each read, fetch the next word when the FIFO is empty; a read holds the 68000 until it is
+//   there. The bits of a word that CRAM and VSRAM do not hold are those of the FIFO's next place. Each access adds
+//   register 15 to the address.
+// - VRAM's bytes written within the sprite table are kept in the VDP's copy of it too, which is not refreshed when
+//   register 5 changes: the sprites' Y, size and link come from that copy.
+// - Status (control port read): bits 15..10 of `open` (what the bus holds), 9 the FIFO is empty, 8 it is full, 7 the V
+//   interrupt is pending, 6 too many sprites on a line (which ares never sets), 5 a sprite collision, 4 the odd field in
+//   interlace, 3 the vertical blanking or the picture off, 2 the horizontal blanking, 1 a DMA waits or is in progress, 0
+//   PAL. A read clears bits 6 and 5.
+// - HV counter: the V counter in bits 15..8 and the H counter, of slots, in bits 7..0; register 0 bit 1 holds it. The H
+//   counter goes from 0xB6 to 0xE4 (H40) or 0x93 to 0xE9 (H32); the V counter steps after the picture's last block, and
+//   goes from 0x0EA to 0x1E5, in PAL from 0x102 to 0x1CA, and with 240 lines from 0x10A to 0x1D2 (in NTSC through all
+//   512 values, a frame that no set shows).
 //
-// Interrupts (MAME's timing, from each line's start). At line 224 (240) the V interrupt becomes pending and the
-// vertical blanking starts; 46 ticks (6 us) later it is raised. In lines 0..224 a counter is decremented: when it
-// was 0, it is loaded from register 10 and the H interrupt becomes pending, and is raised 8 ticks (1 us) later; in
-// the other lines it is loaded from register 10. `ipl` is 6 while the V interrupt is pending, raised and enabled
-// (register 1 bit 5), else 4 while the H interrupt is pending, raised and enabled (register 0 bit 4), else 0; an
-// acknowledge of level 6 or 4 (`iack`) clears that interrupt's pending flag. `z80_int` is 1 for line 224 (240). The
-// vertical blanking ends at line 0.
+// Interrupts. When the H counter returns to 0 in line 224 (240) the V interrupt becomes pending. When the V counter
+// steps within the picture, a counter is decremented; at 0 it is loaded from register 10 and the H interrupt becomes
+// pending; in the vertical blanking it is loaded in each line. `ipl` is 6 for the V interrupt when register 1 bit 5
+// enables it, else 4 for the H interrupt with register 0 bit 4, 2 or 3 slots after what changes them; an acknowledge
+// (`iack`) clears the pending flag of the interrupt that it takes. `z80_int` is 1 for line 224 (240).
 //
-// DMA (code bit 5, register 1 bit 4; register 23 bits 7..6 the kind):
-// - 0x or 01: from the 68000's bus to VRAM, CRAM or VSRAM (code bits 3..0 = 1, 3 or 5), registers 19..20 words
-//   (0: 65536), from the byte address that registers 21..23 give (bits 23..1); the source steps within its 128 KiB.
-//   `br` asks for the 68000's bus; while `bg` is 1, each transfer reads the word at `dma_addr` (`dma_din`) and writes
-//   it as the data port would.
-// - 10, fill (code bits 3..0 = 1, 3 or 5): the next data port write writes its low byte at the address (MAME's
-//   order), then the fill writes its high byte at the address with bit 0 inverted, adding register 15 each time,
-//   registers 19..20 + 1 times (MAME). Only VRAM is filled (MAME).
-// - 11, copy (code bit 4, or code bits 3..0 = 1): registers 19..20 bytes of VRAM (0: none, MAME) from the byte
-//   address of registers 21..22, each to the address, adding register 15 each time.
-//   Each transfer takes a slot: per line, as Charles MacDonald's table in MAME gives them, 16 (H32) or 18 (H40)
-//   transfers from the 68000 while the picture is drawn and 167 or 205 in the blanking (or with the picture off); 15
-//   or 17 and 166 or 204 fill writes; 8 or 9 and 83 or 102 copied bytes; spread evenly over the line. After a
-//   transfer from the 68000 or a fill, registers 19 and 20 are 0; after a transfer from the 68000, registers 21..22
-//   give the next source word (MAME).
+// DMA (register 23 bits 7..6 the kind), of registers 19..20 words or bytes (0: 65536):
+// - 0x or 01: from the 68000's bus to the FIFO, from the byte address that registers 21..23 give (bits 23..1); the
+//   source steps within its 128 KiB. While `dma` is 1 the chip has the bus, and `dma_din` is the word at `dma_addr`. It
+//   reads one word a slot but for the refresh's slot and that after it, and writes begin some slots later.
+// - 10, fill: the next word written to the data port is written, then its high byte at the address with bit 0 inverted
+//   as many times as the length says (CRAM and VSRAM take the word in the FIFO's next place). It waits for the FIFO.
+// - 11, copy: bytes from the byte address of registers 21..22 to the address, each in two slots.
 //
-// Picture (MAME's line renderer), drawn into `screen` (320 pixels a line) 8 ticks after the start of each line of the
-// picture: `columns` (256 in H32, 320 in H40, register 12 bit 0) by `rows` pixels, of `across` x `down`.
+// Picture, drawn into `screen` block by block: `columns` (256 in H32, 320 in H40, register 12 bit 0) by `rows` pixels, of
+// `across` x `down`; a line of the other width than the first is shown as wide as it.
 // - Planes: A at register 2 bits 5..3 * 0x2000, B at register 4 bits 2..0 * 0x2000, of 32, 64 or 128 by 32, 64 or 128
-//   tiles (register 16, as MAME's table maps the invalid sizes), each entry a word: tile (bits 10..0), flips (11, 12),
-//   palette (14..13), priority (15). A tile is 32 bytes, 4 bits a pixel, the leftmost in the high bits. Horizontal
-//   scroll from the table at register 13 bits 5..0 * 0x400, a word for A then B: one for the screen, each line's
-//   of 8 (the first 8 lines'), each 8 lines', or each line's (register 11 bits 1..0); vertical scroll from VSRAM's
-//   words 0 (A) and 1 (B), or each 16-pixel column's (register 11 bit 2). Each plane is drawn in columns of 16
-//   pixels from the screen's left: three tiles each, the first and last partly, as the scroll gives them; a column's
-//   vertical scroll is that of the column before it while the horizontal scroll's low 4 bits are not 0 (MAME).
+//   tiles (register 16), each entry a word: tile (bits 10..0), flips (11, 12), palette (14..13), priority (15). A tile is
+//   32 bytes, 4 bits a pixel, the leftmost in the high bits. Horizontal scroll from the table at register 13 bits 5..0 *
+//   0x400, a word for A then B: one for the screen, each line's of 8 (the first 8 lines'), each 8 lines', or each line's
+//   (register 11 bits 1..0); vertical scroll from VSRAM's words 0 (A) and 1 (B), or each 16-pixel column's (register 11
+//   bit 2), where the part of a column left of the screen takes words 38 and 39 together (H40) or 0 (H32).
 // - Window, in place of plane A: from register 3 bits 5..1 * 0x800 (bits 5..2 in H40), 32 or 64 tiles wide; left
-//   (register 17 bit 7 = 0) or right of column (17 bits 4..0) * 16 pixels, and every line above (18 bit 7 = 0) or
-//   from line (18 bits 4..0) * 8. Where the window is on the left, the first column of plane A after it takes the
-//   tiles of MAME's "window bug".
-// - Sprites: up to 64 (H32) or 80 (H40) entries, and one more, from entry 0 by the links, at register 5 bits 6..0 *
-//   0x200 (bits 6..1 in H40): Y (bits 8..0, + 128), size (2 bits of width, 2 of height, in tiles), link (6..0); tile
-//   (10..0), flips, palette and priority; X (8..0, + 128). A sprite's tiles are in columns. On a line, the first
-//   sprite drawn keeps a pixel, a later one there sets the collision flag; drawing stops after 256 (320) sprite
-//   pixels on the line, or at a sprite of X = 0 on the line once a sprite of X 1..63 has been on it (MAME's rule).
-// - Priority: the backdrop (register 7 bits 5..0), then low-priority B, A, sprites, then high-priority B, A,
-//   sprites, colour 0 of a layer showing what is behind it. With register 12 bit 3, shadow and highlight (MAME's
-//   rules): a pixel not of a high-priority layer is shadowed, sprites' colours 0x3E and 0x3F highlight and shadow
-//   what is behind them, and 0x0E, 0x1E and 0x2E are drawn at their normal intensity.
-// - Colours: CRAM's 3 bits each of blue (bits 11..9), green (7..5) and red (3..1), at MAME's levels (index 2c for the
-//   normal intensity of c, c shadowed, 7 + c highlighted); with register 0 bit 2 = 0 only each colour's low bit.
-//   Register 1 bit 6 = 0 or register 0 bit 0 = 1 shows the backdrop alone.
-//
-// Where this description departs from MAME's 315_5313.cpp: the H counter's and V counter's sequences (MAME derives
-// them from a line of 480 units); the status's sprite overflow (MAME: always 0; here 1 when drawing stopped at the
-// pixel limit), DMA bit (MAME: always 0) and the clearing of bits 6 and 5 and of the pending first word by a status
-// read (MAME clears the collision at the frame's start only); a DMA's timing (MAME's is instant), its lengths of 0
-// (MAME: 0x7FFF words from the 68000) and its source's wrap within 128 KiB (MAME: from 0xFFFFFF to 0xE00000 or
-// 0xFE0000); a fill ends the fill (MAME fills again at each data port write until the next control write); reads of
-// the data port in a write mode give 0 and do not add to the address (MAME: a random word); CRAM and VSRAM keep only
-// their bits.
+//   (register 17 bit 7 = 0) or right of column (17 bits 4..0) * 16 pixels, and every line above (18 bit 7 = 0) or from
+//   line (18 bits 4..0) * 8. Where it ends on the left of a scrolled plane A, that plane's first pixels are the wrong ones.
+// - Sprites: the entries of the table at register 5 bits 6..0 * 0x200 (bits 6..1 in H40), from entry 0 by the links: Y
+//   (bits 8..0, + 128), size (2 bits of width, 2 of height, in tiles), link (6..0); tile (10..0), flips, palette and
+//   priority; X (8..0, + 128). A line shows the first 16 (H32) or 20 (H40) on it, and as many of their 8-pixel columns as
+//   the line's slots fetch. The first drawn keeps a pixel; a later one there sets the collision flag. A sprite at X = 0
+//   after one at another X hides those after it.
+// - Priority: the backdrop (register 7 bits 5..0), then low-priority B, A, sprites, then high-priority B, A, sprites,
+//   colour 0 of a layer showing what is behind it. With register 12 bit 3, shadow and highlight: pixels where neither
+//   plane has priority are shadowed; sprites' colours 0x3E and 0x3F highlight and shadow what is behind them, and colour
+//   14 of the other palettes is drawn at its normal intensity.
+// - Interlace (register 12 bits 2..1): 01 shows each line in both fields, 11 a picture of twice the lines, with tiles of
+//   8 x 16 pixels. `screen` holds both fields.
+// - Colours: CRAM's 3 bits each of blue (bits 11..9), green (7..5) and red (3..1), and with register 0 bit 2 = 0 only
+//   each one's low bit. A colour written while a line is drawn shows as a dot where the line is.
 //
 // Mode 4 (register 1 bit 2 = 0, as at power-on; with it 1, mode 5) is the 315-5124's: the instance m4, machines/tms9918
 // with REVISION = 3 (MAME's sega315_5313_mode4_device, which checks/sega315-5313-mode4-mame.ts compares with it), which
@@ -108,9 +88,8 @@
 // reach VRAM by that order of their address's bits too while the VDP is in mode 4 (Charles MacDonald, "VDP odds and
 // ends", SpritesMind forum, 2013; no check judges this).
 //
-// Not described: mode 4's colours as this VDP's CRAM holds them, and the 68000's interrupts in mode 4; interlace
-// (register 12 bits 2..1); the HV counter's latch (register 0 bit 1); the FIFO and the timing of accesses to VRAM;
-// register 1 bit 0 and register 0 bit 3; the 128 KiB VRAM mode; the border.
+// Not described: mode 4's colours as this VDP's CRAM holds them, and the 68000's interrupts in mode 4; the level 2
+// interrupt of a light gun; register 0 bits 0 and 5; the 128 KiB VRAM mode; the test registers; the border.
 component sega315_5313(PAL: u1 = 0) {
   in a: u4;
   in rd: u1;
@@ -118,8 +97,8 @@ component sega315_5313(PAL: u1 = 0) {
   in uds: u1;
   in lds: u1;
   in din: u16;
-  in open: u16;
-  in iack: u3;
+  in open: u16;       // what the 68000's bus holds
+  in iack: u3;        // the level that the 68000 acknowledges, in the tick of that access; else 0
   in dma_din: u16;
   in psg_clock: u1;   // 1 in a tick in which the sound generator's clock (the master clock / 15) has a cycle
   in io_addr: u8;     // a Z80's port accesses (as the 315-5124's ports), in ticks in which psg_clock is 1
@@ -127,12 +106,12 @@ component sega315_5313(PAL: u1 = 0) {
   in io_wr: u1;
   in io_din: u8;
   out dout: u16;
-  out stall: u1;
+  out stall: u1;      // the access is held
   out io_dout: u8;
   out io_hit: u1;
   out ipl: u3;
   out z80_int: u1;
-  out dma: u1;
+  out dma: u1;        // the VDP has the 68000's bus
   out dma_addr: u24;
   out frame: u1;      // 1 in one tick of each frame, after the picture's last line is drawn
   out columns: u9;

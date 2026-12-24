@@ -1,51 +1,52 @@
-// The Sega Genesis (Mega Drive), model 1, NTSC, without the TMSS: a 68000 (machines/m68000) with 64 KiB of RAM and the
-// cartridge, a Z80 (machines/z80) with 8 KiB of RAM and the YM2612 (machines/ym2612), the 315-5313 VDP with its sound
-// generator (machines/sega315-5313), and the I/O chip with two 3-button pads. The person supplies the cartridge, a
-// file whose bytes are those of the ROM from address 0; no BIOS is used.
+// The Sega Genesis (Mega Drive), model 1, without the TMSS: a 68000 (machines/m68000) with 64 KiB of RAM and the
+// cartridge (cartridge.ugm), a Z80 (machines/z80) with 8 KiB of RAM and the YM2612 (machines/ym2612), the 315-5313 VDP
+// with its sound generator (machines/sega315-5313), and the I/O chip with two pads. PAL = 1 gives the console sold in
+// Europe, JAPAN = 1 that sold in Japan, and else that sold in North America; SIX = 0 gives pads of 3 buttons, else of
+// 6. The person supplies the cartridge; no BIOS is used.
 //
 // Sources: the memory maps, the I/O chip and the pads are derived from MAME's megadriv.cpp and mdioport.cpp
-// (BSD-3-Clause, revision mame0270; see about.json derivedFrom). Evidence: checks/genesis-wiring.ts runs a UGM-built
-// program on this board.
+// (BSD-3-Clause), and the times for which accesses are held, and what a bus with nothing on it gives, from ares's Mega
+// Drive (ISC); see about.json derivedFrom. Evidence: checks/genesis-ares.ts compares the console with ares's, picture
+// for picture and memory for memory; checks/genesis-wiring.ts runs a UGM-built program on this board.
 //
-// Clock. One tick is one cycle of the 68000's clock (the master clock, 53 693 175 Hz, / 7). The Z80's clock and the
-// sound generator's are the master clock / 15: their cycles fall in 7 of every 15 ticks (`zclock`). The YM2612's
-// clock is the 68000's; it makes one sample every 144 ticks (`fm_step`).
+// Clock. One tick is one cycle of the 68000's clock (the master clock, 53 693 175 Hz, or 53 203 424 Hz in Europe, / 7).
+// The Z80's clock and the sound generator's are the master clock / 15: their cycles fall in 7 of every 15 ticks
+// (`zclock`). The YM2612's clock is the 68000's; it makes one sample every 144 ticks (`fm_step`).
 //
-// The 68000's bus. The 68000, the VDP's transfers and the Z80 share it: while the VDP asks for it (`br`) or the Z80
-// reaches through it, the 68000 is asked for it and, once it grants it, the VDP takes it first. An access by the
-// 68000 takes effect in the second tick in which its AS is asserted, the tick in which a read takes its data; an
-// access by the Z80 in the tick in which it is granted the bus; the VDP's transfers read without other effect. The
-// write of TAS's read-modify-write cycle reaches nothing (MAME: Sega's board blocks it). Byte addresses:
-// - 000000-3FFFFF the cartridge (4 MiB); writes reach nothing.
-// - A00000-A0FFFF the Z80's side, while the 68000 holds the Z80's bus and the Z80 is not reset (MAME): A00000-A03FFF
-//   its RAM (8 KiB, mirrored; a word read gives the byte at the even address, then the odd; a word write writes its
-//   high byte at the even address, MAME), A04000-A04003 the YM2612. Otherwise reads give 0 and writes reach nothing.
-//   A06000-A06001: a write shifts bit 0 of the data into the Z80's bank register, as the Z80's own writes do.
-// - A10000-A1001F the I/O chip, a byte in both halves of each word: 0 the version (0xA0: overseas, NTSC, no Mega-CD,
-//   version 0, which MAME's megadriv.cpp states for the models without the TMSS); then ports A, B and C's data (1-3),
-//   control (4-6), and serial registers (7-15: transmit, receive, serial control for each port). A data read gives bit
-//   7 and the bits that the control makes outputs from the data written, and the other bits from the port; a pad's TH
-//   is the data's bit 6 while the control makes it an output, else 1. A 3-button pad gives, active low, with TH = 1 C,
-//   B, right, left, down, up in bits 5..0, and with TH = 0 Start, A, 0, 0, down, up. Port C has nothing attached (bits
-//   5..0 read 1). The serial registers keep what is written but transmit and receive nothing (receive reads 0).
-// - A11100 (a word, or its high byte): bit 8 written 1 asks for the Z80's bus, 0 gives it back; read, bit 8 is 1
-//   while the Z80 has its bus (it stops at the end of its machine cycle) or is reset, and the other bits are those of
-//   the last word the 68000 read (MAME gives random bits there, and notes the next instruction's word as the source).
-//   A11200: bit 8 written 0 resets the Z80, 1 lets it run.
+// The 68000's bus. The VDP's transfers, the Z80 and the 68000 share it, in that order. An access by the 68000 takes
+// effect in the second tick in which its AS is asserted, or later:
+// - The cartridge's refresh holds it for 2 ticks once in every 128, and the RAM's for 3 ticks once in every 132 or more.
+// - The Z80's side holds it for 1 tick, and an interrupt acknowledge cycle for 10.
+// - The VDP holds it while its FIFO is full or its read buffer is empty.
+// - A transfer of the VDP's holds it until its end; the refreshes do not hold a transfer.
+// - An access of the Z80's to this bus holds it for 68 cycles of the master clock, and the Z80 for 3 of its own.
+// The write of TAS's read-modify-write cycle reaches nothing (MAME: Sega's board blocks it). Byte addresses:
+// - 000000-7FFFFF and 800000-9FFFFF the cartridge, and A13000-A130FF its registers.
+// - A00000-A0FFFF the Z80's side, while the 68000 holds the Z80's bus and the Z80 is not reset: A00000-A03FFF its RAM
+//   (8 KiB, mirrored), A04000-A04003 the YM2612; a word read gives the byte at the even address twice, and a word
+//   write writes its high byte there. A06000-A06001: a write shifts bit 0 of the data into the Z80's bank register, as
+//   the Z80's own writes do.
+// - A10000-A1001F the I/O chip, a byte in both halves of each word: 0 the version (bit 7 sold outside Japan, 6 PAL, 5 no
+//   Mega-CD, 3..0 version 0, which the models without the TMSS have); then ports A, B and C's data (1-3), control
+//   (4-6), and serial registers (7-15: transmit, receive, serial control for each port). A data read gives bit 7 and
+//   the bits that the control makes outputs from the data written, and the other bits from the port. Port C has nothing
+//   attached (bits 5..0 read 1). The serial registers keep what is written but transmit and receive nothing.
+// - A11100 (a word, or its high byte): bit 8 written 1 asks for the Z80's bus, 0 gives it back; read, bit 8 is 1 while
+//   the Z80 has its bus (it stops at the end of its machine cycle) or is reset. A11200: bit 8 written 0 resets the Z80,
+//   1 lets it run.
 // - C00000-C0001F and D00000-D0001F the VDP (MAME's map).
 // - E00000-FFFFFF the RAM (64 KiB, mirrored).
-// - Other addresses read 0 and are not written.
+// - Bits that nothing drives are those of the last word that the 68000 read; other addresses give that word too.
 // Interrupt acknowledge cycles take the autovector (VPA) and tell the VDP the level.
 //
-// The Z80's memory: 0000-3FFF its RAM (8 KiB, mirrored); 4000-4003 the YM2612; 6000-6001 a write shifts bit 0 of
-// the byte into the bank register's bit 23, the other bits moving down (MAME); 7F00-7F1F the VDP, through the 68000's
-// bus at C00000-C0001F (the sound generator at 7F11, as at C00011); 8000-FFFF the 68000's bus at the bank register's
-// bits 23..15 and the address's bits 14..0; other addresses read 0xFF. Its inputs and outputs read 0xFF. Its INT is
-// the VDP's `z80_int`. At power-on the Z80 is reset, and has its bus.
+// The Z80's memory: 0000-3FFF its RAM (8 KiB, mirrored); 4000-5FFF the YM2612; 6000-60FF a write shifts bit 0 of the byte
+// into the bank register's bit 23, the other bits moving down; 7F00-7FFF the VDP, through the 68000's bus at C00000 (the
+// sound generator at 7F11, as at C00011); 8000-FFFF the 68000's bus at the bank register's bits 23..15 and the
+// address's bits 14..0, whose RAM it does not read; other addresses read 0xFF. Its inputs and outputs read 0xFF. Its
+// INT is the VDP's `z80_int`. At power-on the Z80 is reset, and has its bus.
 //
-// Not described: the TMSS and the model 2's differences; PAL; the Z80's reset of the YM2612; cartridge RAM and
-// mappers; 6-button pads and other peripherals; the bus's wait states and the 68000's refresh delays; the RESET
-// button.
+// Not described: the TMSS and the model 2's differences; the Z80's reset of the YM2612; peripherals other than the
+// pads; the Mega-CD and the 32X; the Master System's games through Sega's adapter; the RESET button.
 component genesis(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
   in pad1: u12;       // 1: held. Bits 0..11: up, down, left, right, B, C, A, Start, Z, Y, X, Mode
   in pad2: u12;
@@ -108,8 +109,8 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
   reg stolen: u8;             // cycles of the master clock for which the Z80's accesses hold the 68000
   reg fifo_held: u1;          // the 68000 waits for the VDP
   reg open_bus: u16;          // the last word the 68000 read
-  reg ram_refresh: u8 = 1;        // the 68000's clocks since the RAM's refresh was due, modulo 132
-  reg rom_refresh: u7 = 1;        // ... and since the cartridge's, modulo 128
+  reg ram_refresh: u8 = 1;    // the 68000's clocks since the RAM's refresh was due, modulo 132
+  reg rom_refresh: u7 = 1;    // ... and since the cartridge's, modulo 128
   reg rom_refreshed: u1;      // the cartridge's refresh has held the 68000 in this period
   reg master: u4;             // the master clock's cycles modulo 15
   reg zclock: u1;             // 1 in a tick in which the Z80's clock has a cycle
@@ -436,6 +437,10 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
   }
 }
 
+// A pad's pins, active low, for the buttons held (as `pad1` has them) and its TH: with TH = 1 C, B, right, left, down and
+// up, with TH = 0 Start, A, 0, 0, down and up. With SIX = 1 the third rise of TH and the low before it are other: with
+// the second TH = 0 after a pause, down and up read 0 too, then with TH = 1 bits 3..0 are Mode, X, Y and Z, and then with
+// TH = 0 bits 3..0 are 1. The pad forgets the rises once TH has not risen for 1.6 ms.
 component genesis_pad(SIX: u1 = 1) {
   in held: u12;
   in th: u1;

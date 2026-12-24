@@ -1,5 +1,5 @@
 // The whole Mega Drive of ares (https://github.com/ares-emulator/ares, ISC), built headless, for the runs of
-// checks/genesis-ares.ts and the games of checks/homebrew.ts. The tests fetch ares's sources at the check's revision
+// checks/genesis-ares.ts and the games of checks/genesis-homebrew.ts. The tests fetch ares's sources at the check's revision
 // (never stored here), compile them with this file, and run it.
 //
 // Arguments: the cartridge's ROM, the number of frames, then any number of name=value: `region` for ares's name of the
@@ -7,7 +7,8 @@
 // given), `pad1` and `pad2` for the buttons held there (bits as BUTTONS lists them), `ram` or `eeprom` for the length of
 // the cartridge's memory that keeps its content, and `attribute.x` for what ares's front end says of that memory (mode,
 // address, enable, rsda, wsda, wscl), or `cartridge.x` of the cartridge (board, jcart). `pad=file` asks for the SHA-256
-// of every picture in place of all else, with the first port's buttons in each frame from the file, a byte for each.
+// of every picture in place of all else, with the first port's buttons in each frame from the file, a byte for each; a
+// picture of one colour alone counts as the three bytes of that colour.
 //
 // The console is ares's Mega Drive without its TMSS, and with every memory 0 at power-on, as machines/genesis starts it.
 // A picture is ares's own, before its front end stretches it: two bytes for its columns and two for its rows (low byte
@@ -116,7 +117,6 @@ int main(int argc, char** argv) {
   u32 size = 0;
   std::vector<std::pair<std::string, std::string>> attributes;
   std::vector<u8> scripted;
-  bool hashes = false;
   for(int k = 3; k < argc; k++) {
     std::string text = argv[k];
     auto equals = text.find('=');
@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
     else if(name == "pads") device = value;
     else if(name == "pad1") host.pads[0] = atoi(value.c_str());
     else if(name == "pad2") host.pads[1] = atoi(value.c_str());
-    else if(name == "pad" || name == "picpad") scripted = bytesOf(value.c_str()), hashes = name == "pad";
+    else if(name == "pad") scripted = bytesOf(value.c_str());
     else if(name == "ram" || name == "eeprom") memory = "save." + name, size = atoi(value.c_str());
     else if(name.rfind("attribute.", 0) == 0) attributes.push_back({name.substr(10), value});
     else if(name.rfind("cartridge.", 0) == 0) host.gamePak->setAttribute(string{name.substr(10).c_str()}, string{value.c_str()});
@@ -153,11 +153,14 @@ int main(int argc, char** argv) {
     if(scripted.size()) host.pads[0] = scripted[frame];
     host.root->run();
     while(host.pictures <= frame) usleep(10);
-    if(hashes) {
-      for(u8 byte : nall::Hash::SHA256(std::span<const u8>(host.shown.data(), host.shown.size())).output()) out.push_back(byte);
+    if(scripted.size()) {
+      auto picture = std::span<const u8>(host.shown);
+      auto pixels = picture.subspan(4);
+      if(std::equal(pixels.begin() + 3, pixels.end(), pixels.begin())) picture = pixels.first(3);
+      for(u8 byte : nall::Hash::SHA256(picture).output()) out.push_back(byte);
     }
   }
-  if(!hashes) {
+  if(scripted.empty()) {
     out = host.shown;
     auto half = [&](u32 v) { out.push_back(v >> 8); out.push_back(v); };
     for(u32 a = 0; a < 32768; a++) half(MD::cpu.ram[a]);

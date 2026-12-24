@@ -11,8 +11,15 @@
   "setups": [
     {
       "name": "A cartridge",
-      "about": "The Genesis with a cartridge whose ROM file you give, its bytes in the order of the ROM's addresses (.md, .gen or .bin).",
+      "about": "The Genesis with a cartridge whose ROM file you give, its bytes in the order of the ROM's addresses (.md, .gen or .bin). The cartridge's board and memory are found from the ROM's own header, and what the game saves in that memory is kept. A game sold only in Europe or only in Japan gets the console sold there (the Mega Drive; in Europe with 50 pictures a second), any other the one sold in North America. On Codemasters's cartridges with two more pad sockets, players 3 and 4 use those. Virtua Racing, whose cartridge has a processor of its own, does not run yet.",
       "roots": ["genesis"],
+      "root_by": [
+        {"root": "genesis(PAL = 1)", "at": {"offset": 496, "hex": ["452020", "450000", "382020", "380000"]}},
+        {"root": "genesis(JAPAN = 1)", "at": {"offset": 496, "hex": ["4a2020", "4a0000", "312020", "310000"]}}
+      ],
+      "parameters": {
+        "SIX": {"label": "Pads", "choices": [["Six buttons", 1], ["Three buttons, as the first pads had; a few early games need them", 0]]}
+      },
       "storages": {
         "cartridge": {"given": "the cartridge's ROM file (.md, .gen or .bin)", "known_by": [{"named": ["*.md", "*.gen", "*.bin"], "at": {"offset": 256, "hex": ["53454741"]}}, {"named": ["*.md", "*.gen", "*.bin"], "at": {"offset": 257, "hex": ["53454741"]}}, {"named": ["*.gen"]}]}
       }
