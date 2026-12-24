@@ -134,6 +134,7 @@ import { gamePocketTestCard } from './game-pocket-test-card.ts';
 import { channelFTestCard } from './channel-f-test-card.ts';
 import { gameComTestCard } from './game-com-test-card.ts';
 import { lc8670Mame } from './lc8670-mame.ts';
+import { superVision8000TestCard } from './super-vision-8000-test-card.ts';
 import { vmuTestCard } from './vmu-test-card.ts';
 import { pocketstationTestCard } from './pocketstation-test-card.ts';
 import { scvTestCard } from './super-cassette-vision-test-card.ts';
@@ -217,7 +218,7 @@ export const CHECKS: Check[] = [
   astrocadeTestCard,
   intellivisionTestCard,
   megaDuckTestCard,
-  supervisionTestCard, vc4000TestCard, studio2TestCard, adventureVisionTestCard, gamePocketTestCard, channelFTestCard, gameComTestCard, pocketstationTestCard, vmuTestCard, lc8670Mame, scvTestCard,
+  supervisionTestCard, vc4000TestCard, studio2TestCard, adventureVisionTestCard, gamePocketTestCard, channelFTestCard, gameComTestCard, pocketstationTestCard, vmuTestCard, lc8670Mame, superVision8000TestCard, scvTestCard,
   pokemonMiniTestCard,
   myVisionTestCard,
   pv1000TestCard,

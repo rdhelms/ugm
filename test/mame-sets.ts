@@ -263,6 +263,7 @@ export const LISTS: Record<string, { list: string; storage: string; root: (featu
     root: (f, bytes) => (bytes !== 2048 ? null
       : `microvision(CLOCK = ${Number(f.get('clock') ?? 500_000) / 1000}, PLA = ${f.get('pla') ?? 0}, KNOB = ${f.get('paddle') ?? 0}, BUTTONS = ${~Number(f.get('butmask') ?? 0) & 0xfff})`),
   },
+  'super-vision-8000': { list: 'sv8000', storage: 'cartridge', root: () => 'super_vision_8000' },
 };
 
 export async function listSets(machine: string): Promise<Sets> {
@@ -273,7 +274,7 @@ export async function listSets(machine: string): Promise<Sets> {
   const roms: Sets['roms'] = [];
   const sets = [...text.matchAll(/<software name="(\w+)"(?: cloneof="(\w+)")?[^>]*>([^]*?)<\/software>/g)].flatMap(([, name, parent, body]): GameSet[] => {
     const field = (tag: string): string => plain(new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(body)![1]);
-    const files = [...body.matchAll(/<rom name="([^"]*)" size="(\w+)" crc="\w+" sha1="(\w+)"\/>/g)];
+    const files = [...body.matchAll(/<rom name="([^"]*)" size="(\w+)" crc="\w+" sha1="(\w+)" ?\/>/g)];
     if (files.length !== 1) throw new Error(`${list}: ${name} has ${files.length} ROMs`);
     const [, rom, size, sha1] = files[0];
     const machineRoot = root(new Map([...body.matchAll(/<feature name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]])), Number(size));

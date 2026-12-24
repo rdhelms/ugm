@@ -1,0 +1,97 @@
+// Bandai's Super Vision 8000 (TV Jack 8000) of 1979: a Z80 (machines/z80), AMI's S68047P picture chip (machines/mc6847), an
+// AY-3-8910 sound generator (machines/ay38910), an 8255 (machines/i8255), 1 KiB of RAM and 3 KiB for the picture.
+//
+// Derived from MAME's sv8000.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// One tick is a cycle of the processor, 3 579 545 / 2 a second; the picture chip's clock has two in it.
+//
+// - Memory: 0x0000-0x0FFF the cartridge, 0x8000-0x83FF the RAM, 0xC000-0xCBFF the picture's. Any other read gives 0xFF.
+// - Ports: 0x80-0x83 the 8255, whose port A reads the two sticks and port B the keys that port C's bits 0 to 2 choose by a 0;
+//   0xC0 a write to the sound generator's register that a write of 0xC1 has chosen.
+// - The sound generator's port A chooses the picture: bit 1 css, bit 3 ag, bits 6..4 gm. A sign's bit 7 exchanges its colours,
+//   and the byte 0 is a space.
+// - Interrupts: one as the lines below the picture begin, which waits until the processor takes it.
+//
+// Assumed, since MAME calls them guesses: the clocks, the wires of the sound generator's port A, the byte 0, and the colours.
+component super_vision_8000 {
+  in left_hand: u16;   // 1 held: up, down, left, right, then the keys 1 to 9, *, 0, #
+  in right_hand: u16;
+
+  inst cpu: z80;
+  inst vdg: mc6847(S68047 = 1);
+  inst psg: ay38910;
+  inst ppi: i8255;
+  mem cartridge: u8[4096];
+  mem ram: u8[1024];
+  mem vram: u8[3072];
+
+  reg asked: u1;      // the interrupt waits
+  reg fs_before: u1;
+
+  host clock main(ticks = 3579545, seconds = 2);
+  host video screen(memory = vdg.picture, width = 320, height = 243, frame = vdg.frame, pixel_shape = [10, 11]);
+  host audio sound(samples = 3579545, seconds = 16, strobe = psg.strobe, channels = [psg.level]);
+  host media cartridge(memory = cartridge);
+  host pad left(input = left_hand, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"]);
+  host pad right(input = right_hand, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"]);
+
+  // A column of a hand's keys, from the upper one, which is bit 3, to the lower one.
+  fn column(hand: u16, n: u4) -> u4 {
+    return cat((hand >> (4 + n))[0], (hand >> (7 + n))[0], (hand >> (10 + n))[0], (hand >> (13 + n))[0]);
+  }
+  fn keys(n: u4) -> u8 { return cat(column(left_hand, n), column(right_hand, n)); }
+
+  comb {
+    let a: u16 = cpu.addr;
+    let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
+
+    ppi.a = a[1:0];
+    ppi.rd = io && cpu.rd && a[7:2] == 0x20;
+    ppi.wr = io && cpu.wr && a[7:2] == 0x20;
+    ppi.din = cpu.data;
+    ppi.pa_in = ~cat(left_hand[3:0], right_hand[3:0]);
+    let away: u3 = ppi.pc[2:0] | ~ppi.pc_oe[2:0];
+    ppi.pb_in = ~((away[0] == 0 ? keys(0) : 8'd0) | (away[1] == 0 ? keys(1) : 8'd0) | (away[2] == 0 ? keys(2) : 8'd0));
+    ppi.pc_in = 0xFF;
+
+    psg.clock = 1;
+    psg.latch = io && cpu.wr && a[7:0] == 0xC1;
+    psg.wr = io && cpu.wr && a[7:0] == 0xC0;
+    psg.din = cpu.data;
+    psg.pa_in = 0xFF;
+    psg.pb_in = 0xFF;
+
+    let shape: u8 = psg.pa_oe == 1 ? psg.pa : 8'd0;
+    let byte: u8 = vdg.addr[11:10] == 3 ? 0xFF : vram[vdg.addr[11:0]];
+    vdg.enable = 1;
+    vdg.ag = shape[3];
+    vdg.css = shape[1];
+    vdg.gm = shape[6:4];
+    vdg.as_ = 0;
+    vdg.intext = 0;
+    vdg.data = shape[3] == 0 && byte == 0 ? 0x20 : byte;
+    vdg.inv = byte[7];
+
+    cpu.int = asked;
+    cpu.nmi = 0;
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    cpu.din = cpu.iorq == 1 ? (ppi.rd == 1 ? ppi.dout : 0xFF)
+      : a[15:12] == 0 ? cartridge[a[11:0]]
+      : a[15:10] == 0x20 ? ram[a[9:0]]
+      : a[15:12] == 12 && a[11:10] != 3 ? vram[a[11:0]] : 0xFF;
+  }
+
+  tick {
+    if fs_before == 1 && vdg.fs == 0 { asked = 1; }
+    else if cpu.iorq == 1 && cpu.m1 == 1 { asked = 0; }
+    fs_before = vdg.fs;
+    let a: u16 = cpu.addr;
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      if a[15:10] == 0x20 { ram[a[9:0]] = cpu.data; }
+      else if a[15:12] == 12 && a[11:10] != 3 { vram[a[11:0]] = cpu.data; }
+    }
+  }
+}
