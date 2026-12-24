@@ -10,6 +10,7 @@ import { assemble900 } from '../checks/asm900.ts';
 import { vectrexTestCard } from '../checks/vectrex-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
 import { intellivisionExec } from '../checks/intellivision-test-card.ts';
+import { megaDuckCartridge } from '../checks/mega-duck-test-card.ts';
 import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
 import { odyssey2Bios } from '../checks/odyssey2-test-card.ts';
 import { virtualBoyCard } from '../checks/virtual-boy-test-card.ts';
@@ -202,6 +203,7 @@ export const CONSOLES: Console[] = [
   { root: 'nes', dir: 'nes', frame: 341 * 262, program: () => nrom(picture(11, 5)) },
   { root: 'dmg', dir: 'dmg', frame: 70224, program: () => gameBoyProgram(false) },
   { root: 'cgb', dir: 'cgb', frame: 70224, program: () => gameBoyProgram(true) },
+  { root: 'mega_duck', dir: 'mega-duck', frame: 70224, program: megaDuckCartridge },
   { root: 'master_system', dir: 'master-system', frame: 59736, program: masterSystemProgram },
   { root: 'colecovision', dir: 'colecovision', frame: 59736, program: colecoVisionProgram, storage: 'bios' },
   { root: 'msx', dir: 'msx', frame: 59736, program: msxProgram, storage: 'firmware' },

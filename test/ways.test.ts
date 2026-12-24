@@ -25,6 +25,7 @@ import { testDisk as c64Disk } from '../checks/c1541-load.ts';
 import { testCardFile as neoGeoCard } from '../checks/neo-geo-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
 import { intellivisionCartridge } from '../checks/intellivision-test-card.ts';
+import { megaDuckCartridge } from '../checks/mega-duck-test-card.ts';
 import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
 import { virtualBoyCard } from '../checks/virtual-boy-test-card.ts';
 import { atari2600Program } from './consoles.ts';
@@ -79,6 +80,7 @@ describe('the machine for a file', () => {
       ['disk.d64', c64Disk(), 'c64'],
       ['card.a78', atari7800TestCard(), 'atari7800'],
       ['card.rom', intellivisionCartridge(), 'intellivision'],
+      ['card.duck', megaDuckCartridge(), 'mega-duck'],
       ['card.bin', myVisionCartridge(), 'my-vision'],
       ['game.int', filled(8192), 'intellivision'],
       ['game.bin', filled(4096, { 2048: [0x84, 0x10, 0, 0, 0, 0, 0, 0, 0x04, 0x20] }), 'odyssey2'],

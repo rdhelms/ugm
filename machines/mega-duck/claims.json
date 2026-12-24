@@ -1,0 +1,52 @@
+{
+  "machine": "mega-duck",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "mega-duck",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/mega-duck-test-card.ts, the made medium of the setup \"UGM's test card\"), a cartridge run from power-on, shows and sounds what its tables give, in 18 parts: every dot of the picture (the title, the four shades, its own report that 25 writes to the registers of the picture and the sound at the Mega Duck's addresses read back what they should, objects of 8 by 16 dots in both palettes, the window, and the background moved from an interrupt at a line); each of the eight buttons, held alone, lights its own lamp and no other, and A, B, Select and Start each sound their own channel, which repeats after the number of samples and spans the range that its registers give; and the cartridge alone with three files gives at each address tried the byte of the bank that the writes chose. Not judged: the colours themselves, the size of the work RAM, and the state at power-on, none of which has been compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Mega Duck",
+        "url": "checks/mega-duck-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's gb.cpp and bus/gameboy/rom.cpp (BSD-3-Clause, revision mame0270) for the places of the registers and their bits and for the cartridge's banks, and the Pan Docs for what the registers do",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nintendo/gb.cpp"
+        }
+      },
+      "check": "mega-duck-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 18,
+        "passing": 18
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "mega-duck",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mega-duck runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mega-duck uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mega-duck).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "mega-duck-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
