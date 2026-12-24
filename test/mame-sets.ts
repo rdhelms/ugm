@@ -95,6 +95,9 @@ ${LOADS.map(([n, f]) => `#define ${n}(name, offset, length, hash) @@LOAD(name, o
 #define PORT_RESET @@TURNS(motion, 1)
 #define PORT_POSITIONS(n) @@TURNS(positions, n)
 #define PORT_TOGGLE @@TOGGLE()
+#define PORT_CUSTOM_MEMBER(...) @@MADE(__VA_ARGS__)
+#define PORT_READ_LINE_MEMBER(...) @@MADE(__VA_ARGS__)
+#define PORT_READ_LINE_DEVICE_MEMBER(...) @@MADE(__VA_ARGS__)
 #define PORT_DIPNAME(mask, value, name) @@BIT(mask, value, SETTING)
 #define PORT_CONFNAME(mask, value, name) @@BIT(mask, value, SETTING)
 #define PORT_DIPUNUSED(mask, value) @@BIT(mask, value, SETTING)
@@ -182,7 +185,7 @@ const TURNS = /^IPT_(DIAL|PADDLE|PEDAL|POSITIONAL|TRACKBALL|AD_STICK|LIGHTGUN|MO
 
 // What the bits of such a control, or of a lever that stays where it is put, hold: a count, whose lowest bit is `first`, and `mask` moved down to it, and MAME's words for how it turns.
 export type Turns = { mask: number; first: number; rest: number; [word: string]: number };
-export type Bit = { type: string; player: number | null; idle: number; turns?: Turns }; // idle: what the board reads while nothing is pressed
+export type Bit = { type: string; player: number | null; idle: number; turns?: Turns; made?: { by: string; first: number } }; // idle: what the board reads while nothing is pressed; made: by which function of the driver, and where the first of these bits is
 
 // The bits of each input port of an input description, by the port's tag, least significant first.
 export function portsOf(driver: Driver, name: string): Map<string, (Bit | undefined)[]> {
@@ -209,6 +212,7 @@ export function portsOf(driver: Driver, name: string): Map<string, (Bit | undefi
       } else if (s.name === 'TURNS') { for (const b of last.slice(0, 1)) if (b.turns) b.turns[s.args[0]] = value(s.args[1]);
       } else if (s.name === 'TOGGLE') {
         if (last.length === 1 && /^IPT_BUTTON/.test(last[0].type)) last[0].turns = { mask: 1, first: Math.log2(mask), rest: last[0].idle, lever: 1 };
+      } else if (s.name === 'MADE') { for (const b of last) b.made = { by: s.args.at(-1)!, first: Math.log2(mask & -mask) };
       } else if (s.name === 'PLAYER') for (const b of last) b.player = value(s.args[0]);
       else if (s.name === 'CONDITION') before.forEach((b, i) => { if (b && Math.floor(mask / 2 ** i) % 2 === 1) port[i] = b; }); // the first that a condition chooses among
     }
@@ -304,11 +308,17 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
     if (lacks) continue; // a ROM that nobody has read out, or read out wrongly
     const ports = portsOf(driver, game.input);
     for (const tag of board.sticks ?? []) ports.delete(tag);
+    for (const port of ports.values()) port.forEach((b, i) => {
+      const how = b?.made && board.made?.[b.made.by];
+      if (typeof how === 'object') port[i] = ports.get(how.port)?.[how.first === undefined ? i : i - b!.made!.first + how.first];
+    });
     if (board.axes) for (const tag of ports.keys()) if (!board.ports.some((p) => p.tag === tag || p.or?.includes(tag))) ports.delete(tag); // Discs of Tron's one that MAME adds
     const turning = [...ports.values()].flat().filter((b): b is Bit => b?.turns !== undefined);
     if (turning.length > 0 && !board.axes) continue;
     const axes = [...new Set(turning.map((b) => b.turns!))];
     const controlFor = (b: Bit): number => {
+      const how = b.made && board.made?.[b.made.by];
+      if (typeof how === 'number') return how;
       const own = board.controls?.[b.type];
       return own === undefined ? controlOf(b.type, b.player) ?? CONTROL.none : own < 16 ? 16 * ((b.player ?? 1) - 1) + own : own;
     };

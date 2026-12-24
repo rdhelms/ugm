@@ -102,6 +102,7 @@ import { ladyBugMame } from './lady-bug-mame.ts';
 import { mcr3Mame } from './mcr3-mame.ts';
 import { mcrMame } from './mcr-mame.ts';
 import { setaMame } from './seta-mame.ts';
+import { snkZ80Mame } from './snk-z80-mame.ts';
 import { snk68Mame } from './snk68-mame.ts';
 import { tecmoBoardMame } from './tecmo-board-mame.ts';
 import { toaplan1Mame } from './toaplan1-mame.ts';
@@ -205,6 +206,7 @@ export const CHECKS: Check[] = [
   mcr3Mame,
   mcrMame,
   setaMame,
+  snkZ80Mame,
   snk68Mame,
   tecmoBoardMame,
   toaplan1Mame,

@@ -25,6 +25,8 @@ export type Board = {
   axes?: string; // the storage that takes the cabinet's dials, trackballs and other controls that are no switches (machines/cabinet)
   sticks?: string[]; // ports of a stick that the root takes from the pad itself
   controls?: Record<string, number>; // MAME's types of input that are another control here (web/sets.ts) than elsewhere: below 16, the player's own
+  // Bits that MAME's driver makes in a function of its own, by that function's name: a byte of the wiring (web/sets.ts), or the bits of another port, whose bit 0 is the first of them or, without `first`, that have the same places.
+  made?: Record<string, number | { port: string; first?: number }>;
   takes: (g: Game) => string | null; // the root for a set; null: not a set that this board runs
 };
 
@@ -338,4 +340,35 @@ const snk68: Board = {
   },
 };
 
-export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, mcr3, seta, snk68, tecmo, toaplan1, taitoF2, williams];
+// The roots' BOARD and SOUND for each of the driver's machine configurations.
+const SNK_Z80: Record<string, [board: number, sound: number]> = {
+  marvins: [0, 0], vangrd2: [1, 0], jcross: [2, 1], sgladiat: [3, 1], hal21: [4, 2], aso: [5, 3], tnk3: [6, 4], athena: [7, 5], fitegolf: [7, 6], countryc: [7, 6], ikari: [8, 5], victroad: [8, 7],
+  bermudat: [9, 7], chopper1: [9, 8], psychos: [10, 7], gwar: [11, 7], gwara: [12, 7], choppera: [13, 8], tdfever: [14, 7], tdfever2: [14, 9],
+};
+const BONUS = { port: 'BONUS' };
+
+// Left out: Mad Crusher, whose board differs, and the second set of version 2 of Fighting Golf, whose sprites MAME moves by a pixel without knowing why.
+const snkZ80: Board = {
+  machine: 'snk-z80',
+  sources: ['src/mame/snk/snk.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, sub: { name: 'sub' }, audiocpu: { name: 'soundcpu' }, ym2: { name: 'samples' }, tx_tiles: { name: 'characters' }, fg_tiles: { name: 'front_tiles' }, bg_tiles: { name: 'tiles' },
+    sp16_tiles: { name: 'small_sprites' }, sp32_tiles: { name: 'large_sprites' }, proms: { name: 'proms' },
+  },
+  ports: [
+    ...['IN0', 'IN1', 'IN2', 'IN3', 'IN4', 'IN5'].map((tag) => ({ tag, bits: 8 })), { tag: 'IN6', or: ['TRACKBALLX1'], bits: 8 }, { tag: 'IN7', or: ['TRACKBALLY1'], bits: 8 }, { tag: 'IN8', or: ['TRACKBALLX2'], bits: 8 },
+    { tag: 'IN9', or: ['TRACKBALLY2'], bits: 8 }, { tag: 'DSW1', bits: 8 }, { tag: 'DSW2', bits: 8 },
+  ],
+  axes: 'turns',
+  made: {
+    sound_busy_r: 0x50, pending_r: 0x50, 'snk_bonus_r<0xc0>': BONUS, 'snk_bonus_r<0x01>': BONUS, 'snk_bonus_r<0x04>': BONUS, 'snk_bonus_r<0x30>': BONUS, 'gwar_rotary<0>': { port: 'P1ROT', first: 0 }, 'gwar_rotary<1>': { port: 'P2ROT', first: 0 },
+    countryc_trackball_x: 0x40, countryc_trackball_y: 0x40,
+  },
+  takes: (g) => {
+    const of = SNK_Z80[g.machine];
+    return of && `snk_z80(BOARD = ${of[0]}, SOUND = ${of[1]}${g.monitor === 'ROT90' ? ', TURN = 1' : g.monitor === 'ROT270' ? ', TURN = 3' : ''})` || null;
+  },
+};
+
+export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, mcr3, seta, snk68, snkZ80, tecmo, toaplan1, taitoF2, williams];

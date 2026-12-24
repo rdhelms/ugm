@@ -103,7 +103,7 @@ export const BOARD_SOURCES = [
   'capcom/lwings', 'capcom/sidearms', 'capcom/sonson', 'capcom/srumbler', 'capcom/vulgus', 'dataeast/dec0', 'galaxian/galaxian', 'irem/m52',
   'irem/m57', 'irem/m58', 'irem/m62', 'irem/m72', 'irem/travrusa', 'konami/gyruss', 'konami/pooyan', 'konami/timeplt', 'konami/tmnt',
   'konami/trackfld', 'konami/yiear', 'midw8080/8080bw', 'midway/mcr', 'midway/mcr3', 'midway/williams', 'namco/galaga', 'namco/mappy',
-  'nintendo/dkong', 'nmk/nmk16', 'pacman/pacman', 'seta/downtown', 'seta/seta', 'snk/snk68', 'taito/asuka', 'taito/taito_f2', 'taito/taito_x',
+  'nintendo/dkong', 'nmk/nmk16', 'pacman/pacman', 'seta/downtown', 'seta/seta', 'snk/snk', 'snk/snk68', 'taito/asuka', 'taito/taito_f2', 'taito/taito_x',
   'technos/ddragon', 'tecmo/bombjack', 'tecmo/solomon', 'tecmo/tecmo', 'toaplan/toaplan1', 'universal/ladybug', 'universal/mrdo',
 ].map((x) => `src/mame/${x}.cpp`);
 
