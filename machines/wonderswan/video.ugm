@@ -1,6 +1,7 @@
 // The display controller of the WonderSwan's chips, with their two timers.
 //
-// Derived from ares's WonderSwan (ISC; see about.json derivedFrom).
+// Derived from ares's WonderSwan (ISC; see about.json derivedFrom), but for what a timer that is off does with a count
+// of 1, and port A3, which are as WSHWTest expects them (checks/wonderswan-programs.ts).
 //
 // A line is 256 clocks. Lines 0 to 143 give the picture, one dot in each of their first 224 clocks, from the registers
 // as they stood at the line's start. Line 144 begins the vertical blank, and copies the sprites' table, two clocks for
@@ -23,6 +24,7 @@ component ws_video(COLOR: u1 = 0) {
   out low: u8;        // what the two read as
   out high: u8;
   out shown: u1;      // the picture is whole
+  out blanks: u1;     // the vertical blank begins
   out columns: u8;    // its size
   out rows: u8;
 
@@ -56,6 +58,7 @@ component ws_video(COLOR: u1 = 0) {
 
   // Timers: port A2 (1 the line timer runs, 2 it repeats, 4 and 8 the frame timer's), their periods and counts.
   reg timers: u4;
+  reg after_timers: u4;    // port A3, which does nothing
   reg line_period: u16;
   reg line_count: u16;
   reg frame_period: u16;
@@ -72,6 +75,7 @@ component ws_video(COLOR: u1 = 0) {
   comb {
     deep = mode[2:1] == 3;
     shown = whole;
+    blanks = line == 144 && x == 0;
     low = read(port);
     high = read(port + 1);
     columns = turned == 1 ? 144 : 224;
@@ -87,7 +91,7 @@ component ws_video(COLOR: u1 = 0) {
           return mode[2] == 1 ? set[p[4:0]] : set[p[4:0]] & kept;
         }
         2 => { return line; }
-        0x14 => { return COLOR == 1 ? set[0x14] & 0xF3 : set[0x14]; }
+        0x14 => { return set[0x14] & (COLOR == 1 ? 0xF3 : 0xF1); }
         0x15 => { return set[0x15] & 0x3F; }
         _ => { return set[p[4:0]]; }
       }
@@ -96,6 +100,7 @@ component ws_video(COLOR: u1 = 0) {
     if p[7:5] == 1 { return cat(1'b0, palette[cat(p[4:0], 1'b1)], 1'b0, palette[cat(p[4:0], 1'b0)]); }
     match p {
       0xA2 => { return zext(timers, 8); }
+      0xA3 => { return zext(after_timers, 8); }
       0xA4 => { return line_period[7:0]; }
       0xA5 => { return line_period[15:8]; }
       0xA6 => { return frame_period[7:0]; }
@@ -106,6 +111,11 @@ component ws_video(COLOR: u1 = 0) {
       0xAB => { return frame_count[15:8]; }
       _ => { return 0; }
     }
+  }
+
+  // The count that follows `count` in a timer that is on.
+  fn counted(count: u16, repeats: u1, period: u16) -> u16 {
+    return count > 1 ? count - 1 : count == 1 && repeats == 1 ? period : 0;
   }
 
   proc write(p: u8, v: u8) {
@@ -124,6 +134,7 @@ component ws_video(COLOR: u1 = 0) {
     } else {
       match p {
         0xA2 => { timers = v[3:0]; }
+        0xA3 => { after_timers = v[3:0]; }
         0xA4 => {
           line_period[7:0] = v;
           line_count[7:0] = v;
@@ -253,13 +264,9 @@ component ws_video(COLOR: u1 = 0) {
   proc start_line() {
     if line == 0 { turned = vertical; }
     if line == set[3] { raise(LINE_COMPARE); }
-    if timers[0] == 1 && line_count != 0 {
-      line_count = line_count - 1;
-      if line_count == 0 {
-        raise(HBLANK_TIMER);
-        if timers[1] == 1 { line_count = line_period; }
-      }
-    }
+    // A timer that is off counts too, and does not keep its new count: with a count of 1 it asks each time.
+    if line_count == 1 { raise(HBLANK_TIMER); }
+    if timers[0] == 1 { line_count = counted(line_count, timers[1], line_period); }
     if line < 144 {
       for k: u5 in 0..24 { now[k] = set[k]; }
       founds = 0;
@@ -277,13 +284,8 @@ component ws_video(COLOR: u1 = 0) {
       }
     } else if line == 144 {
       raise(VBLANK);
-      if timers[2] == 1 && frame_count != 0 {
-        frame_count = frame_count - 1;
-        if frame_count == 0 {
-          raise(VBLANK_TIMER);
-          if timers[3] == 1 { frame_count = frame_period; }
-        }
-      }
+      if frame_count == 1 { raise(VBLANK_TIMER); }
+      if timers[2] == 1 { frame_count = counted(frame_count, timers[3], frame_period); }
       table_first = set[5][6:0];
       tabled[field] = set[6] > 128 ? 128 : set[6];
     }
