@@ -60,7 +60,8 @@ export class RuleView {
       make('p', {}, make('strong', {}, name), ' becomes this from one picture to the next. What it reads is what the game kept before.'),
       this.part(m.rule, [], m.reads),
       make('p', { className: 'muted' }, `${every ? `It is right for all of the last ${m.turns} pictures` : `It is right for ${m.right} of the last ${m.turns} pictures`}${
-        m.sure ? `, and for the last ${m.trials} trials with other numbers on a copy of the machine.` : '. It is not all of the rule: play more of the game, so that more of it shows, and ask again.'}`),
+        m.sure ? `, and for the last ${m.trials} trials with other numbers on a copy of the machine` : ', and it did not come through its trials with other numbers on a copy of the machine in time'}. ${
+        every ? 'Where the game does something that it did not do in these pictures, the rule can be wrong' : 'It is not the whole rule'}: play more of the game, and ask again.`),
     ];
     const asks = m.reads.filter((r) => r.of && r.text !== name);
     if (asks.length > 0) {

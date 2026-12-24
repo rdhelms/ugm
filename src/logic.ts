@@ -143,8 +143,8 @@ class Learner {
     const w = widthOf(this.turns.design, c);
     const x = leaf(w, toVal(0n, w), c.index === INPUT ? { op: 'input', signal: c.slot } : { op: 'cell', cell: c });
     const values = this.turns.values(c, MOST_CASES + 1);
-    if (c.index === INPUT) for (let k = 0; k < w; k++) this.condition(slice(x, k, 1));
-    else if (values.length <= MOST_CASES) for (const v of values) this.condition(bin('eq', x, constant(w, v)));
+    if (c.index === INPUT || values.length > MOST_CASES) for (let k = 0; k < w; k++) this.condition(slice(x, k, 1));
+    else for (const v of values) this.condition(bin('eq', x, constant(w, v)));
   }
 
   // Follows a sample, and takes what it shows. False when it could not be followed.
@@ -277,7 +277,11 @@ class Learner {
       const f = formulas.find(({ node }) => this.value(node, a) === a.end && this.value(node, b) !== b.end);
       if (!f) continue;
       const c = this.difference(a, b, f.node);
-      if (c) { this.renew([c]); return true; }
+      if (c) {
+        this.renew([c]);
+        if (this.busy.has(cellKey(c))) this.hide(c);
+        return true;
+      }
       const one = next([a, b]);
       if (one) { this.follow(one); return true; }
     }
@@ -289,28 +293,40 @@ class Learner {
   // A place that matters: with what sample b has in it, sample a comes out otherwise than formula f says.
   private difference(a: Sample, b: Sample, f: Node): Cell | null {
     const held = (s: Sample, c: Cell): Val => s.given.find(([x]) => same(x, c))?.[1] ?? this.turns.at(s.turn, c);
-    // Those of a large memory first, then those of a small one, then registers.
-    const kind = (c: Cell): number => (c.index < 0 ? 2 : this.turns.design.mems[c.slot].size <= PASSING ? 1 : 0);
-    const differ = this.turns.varied.filter((c) => c.index !== INPUT && !this.busy.has(cellKey(c)) && !this.knows(c) && held(a, c) !== held(b, c)).sort((x, y) => kind(x) - kind(y));
+    // Those of a large memory first, then those of a small one, then registers; and last what a processor works with.
+    const kind = (c: Cell): number => (this.busy.has(cellKey(c)) ? 3 : c.index < 0 ? 2 : this.turns.design.mems[c.slot].size <= PASSING ? 1 : 0);
+    let differ = this.turns.varied.filter((c) => c.index !== INPUT && !this.knows(c) && held(a, c) !== held(b, c)).sort((x, y) => kind(x) - kind(y));
     const said = this.value(f, a);
     // Whether it comes out as f says: null when the machine goes astray.
     const goes = (cells: readonly Cell[]): boolean | null => {
       const o = this.outcome(a.turn, [...a.given, ...cells.map((c): [Cell, Val] => [c, held(b, c)])]);
       return o === null ? null : o === said;
     };
-    for (;;) {
-      const cells = differ.filter((c) => !this.busy.has(cellKey(c)));
-      const o = cells.length === 0 ? true : goes(cells);
-      if (o === true) return null;
-      // The place with which, after those before it, it comes out as with all of them.
+    // The place with which, after those before it, it comes out as with all of `cells`, which is not as f says.
+    const place = (cells: readonly Cell[], o: boolean | null): Cell => {
       let lo = 0;
       let hi = cells.length;
       while (hi - lo > 1) {
         const mid = (lo + hi) >> 1;
         if (goes(cells.slice(0, mid)) !== o) lo = mid; else hi = mid;
       }
-      if (o === false) return cells[hi - 1];
-      this.busy.add(cellKey(cells[hi - 1]));
+      return cells[hi - 1];
+    };
+    for (;;) {
+      const cells = differ.filter((c) => !this.busy.has(cellKey(c)));
+      const o = cells.length === 0 ? true : goes(cells);
+      if (o === true) break;
+      const c = place(cells, o);
+      if (o === false) return c;
+      this.busy.add(cellKey(c));
+    }
+    // Nothing that a game keeps, so the program was somewhere else when the turn began, and a place of few values says where.
+    for (;;) {
+      const o = differ.length === 0 ? true : goes(differ);
+      if (o === true) return null;
+      const c = place(differ, o);
+      if (this.turns.values(c, MOST_CASES + 1).length <= MOST_CASES) return c;
+      differ = differ.filter((x) => x !== c);
     }
   }
 
