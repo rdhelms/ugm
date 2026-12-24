@@ -1,0 +1,213 @@
+// The Macintosh Plus's keyboard (M0110A), by what it says and does on its two lines, and the mouse.
+//
+// Sources: Apple's "Inside Macintosh", Volume III, "The Macintosh Hardware", with the changes for the Macintosh Plus, which
+// gives the commands, the answers and the times; the codes of the keys are derived from the drawings in MAME's
+// keyboard.cpp and pluskbd.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - The computer pulls the data line low to begin. The keyboard then gives 8 pulses on the clock line and takes the
+//   command's bits, the highest first. When the computer lets the data line go high, the keyboard gives 8 pulses more, with
+//   its answer. How long after the data line has gone low the first pulse comes is not in the document: here it is a tenth of
+//   a millisecond, in which the computer can write the command.
+// - 10: the next change of a key, or 7B when there is none within a quarter of a second. 14: the same without the wait. 16:
+//   the keyboard's model, 0B; the keyboard forgets what it had to say. 36: 7D, the self-test's result. Any other: 77.
+// - A key's code is sent as it goes down, and with bit 7 at 1 as it goes up. The code 79 goes before that of a key of the
+//   number pad and of an arrow. The keys + * / = of the number pad have the arrows' codes, with 71, the code of Shift, sent
+//   before them as they go down and F1 as they go up, unless Shift is held.
+// - Caps Lock stays down when it is pressed, and comes up when it is pressed again.
+// - A tick is 10 cycles of the processor's clock.
+component mac_keyboard {
+  in keys: u97;        // 1: held. Bits 00 to 3F: the key of the code 2k + 1; 40 to 5C: of the number pad's, 2(k - 40) + 1;
+                       // 5D to 60: the second keys of Shift, Option and Command
+  in given: u1;        // the level that the computer gives the data line, 1 while it does not drive it
+  out clock: u1;       // the lines, 1 while idle
+  out data: u1;
+
+  // The key at each place: its place on a keyboard as USB's usage tables number it (0: no key). Command is at the Windows
+  // key's place and at Ctrl's, Option at Alt's, Clear at Num Lock's.
+  const PLACES: u8[97] = [
+    0x04, 0x16, 0x07, 0x09, 0x0B, 0x0A, 0x1D, 0x1B, 0x06, 0x19, 0x00, 0x05, 0x14, 0x1A, 0x08, 0x15,
+    0x1C, 0x17, 0x1E, 0x1F, 0x20, 0x21, 0x23, 0x22, 0x2E, 0x26, 0x24, 0x2D, 0x25, 0x27, 0x30, 0x12,
+    0x18, 0x2F, 0x0C, 0x13, 0x28, 0x0F, 0x0D, 0x34, 0x0E, 0x33, 0x31, 0x36, 0x38, 0x11, 0x10, 0x37,
+    0x2B, 0x2C, 0x35, 0x2A, 0x00, 0x00, 0x00, 0xE3, 0xE1, 0x39, 0xE2, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x63, 0x4F, 0x55, 0x00, 0x57, 0x50, 0x53, 0x51, 0x00, 0x00, 0x54, 0x58, 0x52, 0x56, 0x00,
+    0x00, 0x67, 0x62, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x00, 0x60, 0x61, 0xE5, 0xE6, 0xE7,
+    0xE0,
+  ];
+  // The characters that the keys type, alone and with Shift (0: none).
+  const CHARS: u8[97] = [
+    "asdfhgzxcv", 0, "bqweryt123465=97-80]ou[ip", 13, "lj'k;", 92, ",/nm.", 9, " `", 8, 0; 45,
+  ];
+  const SHIFTED: u8[97] = [
+    "ASDFHGZXCV", 0, "BQWERYT!@#$^%+(&_*)}OU{IP", 0, "LJ", 34, "K:|<?NM>", 0, 0, "~", 0; 46,
+  ];
+
+  const SHIFT: u7 = 0x38;
+  const CAPS: u7 = 0x39;
+
+  const QUARTER: u19 = 195840;  // of a second
+  const HALF: u19 = 391680;
+  const SEES: u19 = 78;         // the time from the computer's low data line to the first pulse: 100 microseconds
+
+  const IDLE: u3 = 0;
+  const TAKING: u3 = 1;         // a command
+  const TAKEN: u3 = 2;          // it waits for the data line to be high
+  const WAITING: u3 = 3;        // for a key
+  const GIVING: u3 = 4;         // an answer
+
+  reg state: u3;
+  reg time: u19;
+  reg left: u4;
+  reg byte: u8;
+
+  mem queue: u8[32];
+  reg first: u5;
+  reg waiting: u6;
+  reg down: u97;                // the keys as the computer was told them
+  reg scan: u7;
+  reg caps: u1;                 // Caps Lock is down
+  reg caps_held: u1;
+
+  wire held: u97;
+
+  comb {
+    clock = !((state == TAKING && time < 141) || (state == GIVING && time >= 31 && time < 157));
+    data = state == GIVING ? byte[7] : 1'b1;
+    held = cat(5'd0, keys[91:58], caps, keys[56:0]) | (zext(keys[93], 97) << 0x38) | (zext(keys[94], 97) << 0x3A)
+      | (zext(keys[95] | keys[96], 97) << 0x37);
+  }
+
+  proc say(b: u8) {
+    queue[first + waiting[4:0]] = b;
+    waiting = waiting + 1;
+  }
+
+  // The code of the key at a place of the number pad, 40 to 5C.
+  fn pad_code(k: u7) -> u7 {
+    return k == 0x45 ? 7'h0D : k == 0x43 ? 7'h05 : k == 0x4B ? 7'h1B : k == 0x51 ? 7'h11 : cat(k[5:0], 1'b1);
+  }
+
+  proc answer(b: u8) {
+    byte = b;
+    left = 8;
+    time = 0;
+    state = GIVING;
+  }
+
+  // The next byte that the keys gave.
+  proc answer_key() {
+    if waiting == 0 {
+      answer(0x7B);
+    } else {
+      answer(queue[first]);
+      first = first + 1;
+      waiting = waiting - 1;
+    }
+  }
+
+  proc look_at_key() {
+    let now: u1 = (held >> scan)[0];
+    if now != (down >> scan)[0] && waiting < 28 {
+      down = down ^ (97'd1 << scan);
+      if scan < 0x40 {
+        say(cat(!now, scan[5:0], 1'b1));
+      } else {
+        let shifted: u1 = scan == 0x45 || scan == 0x43 || scan == 0x4B || scan == 0x51;
+        if shifted == 1 && down[SHIFT] == 0 { say(cat(!now, 7'h71)); }
+        say(0x79);
+        say(cat(!now, pad_code(scan)));
+      }
+    }
+    scan = scan == 0x5C ? 7'd0 : scan + 1;
+  }
+
+  tick {
+    if keys[CAPS] != caps_held {
+      caps_held = keys[CAPS];
+      if keys[CAPS] == 1 { caps = !caps; }
+    }
+    look_at_key();
+    time = time + 1;
+    match state {
+      IDLE => {
+        left = 8;
+        if given == 1 {
+          time = 0;
+        } else if time == SEES {
+          time = 0;
+          state = TAKING;
+        }
+      }
+      TAKING => {
+        if time == 204 { byte = cat(byte[6:0], given); }
+        if time == 313 {
+          time = 0;
+          left = left - 1;
+          if left == 0 { state = TAKEN; }
+        }
+      }
+      TAKEN => {
+        if given == 1 {
+          match byte {
+            0x10 => {
+              state = WAITING;
+              time = 0;
+            }
+            0x14 => { answer_key(); }
+            0x16 => {
+              waiting = 0;
+              answer(0x0B);
+            }
+            0x36 => { answer(0x7D); }
+            _ => { answer(0x77); }
+          }
+        } else if time == HALF {
+          state = IDLE;
+        }
+      }
+      WAITING => { if waiting != 0 || time == QUARTER { answer_key(); } }
+      _ => {
+        if time == 258 {
+          time = 0;
+          byte = cat(byte[6:0], 1'b1);
+          left = left - 1;
+          if left == 0 { state = IDLE; }
+        }
+      }
+    }
+  }
+}
+
+// The mouse: for each count of motion one edge of an axis's first line (X1, Y1). The second line (X2, Y2) then has the first
+// one's new level when the mouse went to the right or up, and the other level when it went to the left or down. A tick is
+// the time between two counts of a fast motion, 10 lines of the picture.
+component mac_mouse {
+  in x: u8;            // counts of motion to the right and down, which wrap
+  in y: u8;
+  out first: u2;       // bit 0 of the X axis, bit 1 of the Y axis
+  out second: u2;
+
+  reg seen_x: u8;
+  reg seen_y: u8;
+  reg one: u2 = 3;
+  reg two: u2;
+
+  comb {
+    first = one;
+    second = two;
+  }
+
+  tick {
+    let across: u8 = x - seen_x;
+    let down: u8 = y - seen_y;
+    if across != 0 {
+      seen_x = across[7] == 1 ? seen_x - 1 : seen_x + 1;
+      one = one ^ 1;
+      two = cat(two[1], one[0] ^ across[7]);
+    }
+    if down != 0 {
+      seen_y = down[7] == 1 ? seen_y - 1 : seen_y + 1;
+      one = one ^ 2;
+      two = cat(one[1] ^ !down[7], two[0]);
+    }
+  }
+}

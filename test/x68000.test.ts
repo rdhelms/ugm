@@ -58,6 +58,10 @@ partsOnlyTest('the setup "Human68k" starts Human68k, whose command that is typed
   for (let i = 0; i < 16 && written() < 0; i++) s.run(CLOCK / 2);
   assert.ok(written() > 0);
   assert.equal(written() % 1024, 0, 'at the start of a sector');
+  // The start-up ROM kept the settings that the machine had at power-on, whose size of the RAM is 2 MiB.
+  const kept = new Uint32Array(16384);
+  s.machine.copyMemory(s.machine.memSlot('sram'), kept);
+  assert.deepEqual([...kept.subarray(8, 12)], [0x00, 0x20, 0x00, 0x00]);
 });
 
 // ----- the disks ---------------------------------------------------------------------------------------------------------
@@ -122,6 +126,24 @@ describe('a disk drive', () => {
       assert.notDeepEqual(changed, image);
       assert.deepEqual(written.disk(), changed);
     });
+  }
+});
+
+test('bit 1 of the system\'s port E8E007 divides the dot clock by 8 and 4 in place of 6 and 3, and not the 2 of 768 dots', () => {
+  // 70 characters of 8 dots in each of 568 rasters.
+  const ticks = (port: number, resolution: number): number => {
+    const s = board();
+    s.load('ipl', startUpRom());
+    s.load('characters', program([['b', 0xe8e007, port], ['w', 0xe80000, 69, 6, 18, 50, 567, 5, 40, 552, 27], ['w', 0xe80028, resolution], ['r', 0xe8e006, 1]]));
+    s.run(2_000_000); // the program has ended
+    const read = new Uint32Array(1);
+    s.machine.copyMemory(s.machine.memSlot('ram'), read, LOG / 2);
+    assert.equal(read[0]! & 0xf, 8 | port, 'the bit is read, and that a keyboard is there');
+    const { frames } = s.run(2_000_000);
+    return (frames.at(-1)!.tick - frames[0]!.tick) / (frames.length - 1);
+  };
+  for (const [resolution, divisor, other] of [[0x10, 6, 8], [0x11, 3, 4], [0x16, 2, 2]]) {
+    for (const [port, by] of [[0, divisor], [2, other]]) assert.ok(Math.abs(ticks(port!, resolution!) - 70 * 8 * 568 * by! / 6.955199) < 2, `${resolution} ${port}`);
   }
 });
 

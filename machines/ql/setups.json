@@ -1,0 +1,204 @@
+{
+  "machine": "ql",
+  "upstream": {
+    "minerva": {
+      "url": "https://www.kilgus.net/soft/minerva_1.98a1.zip",
+      "bytes": 78227,
+      "sha256": "3c7796d5723b5770f167b9f78197d83b8a0c8b4d4e83a06933a29ceb605accb6"
+    },
+    "minerva_source": {
+      "url": "https://codeload.github.com/MarcelKilgus/Minerva/zip/29e5365f6c0333d47410160a75f66fda3532ff1c",
+      "bytes": 687257,
+      "sha256": "8ed1a7d9acb011f11a87fee7854ae75f3d0762f1f7304586d083479fea23ce5f"
+    }
+  },
+  "served": {
+    "minerva": {
+      "name": "Minerva 1.98a1",
+      "about": "Minerva 1.98a1 for the United Kingdom, a free start-up ROM with the QL’s operating system and BASIC, in place of Sinclair’s",
+      "file": {
+        "path": "minerva.bin",
+        "from": "minerva",
+        "steps": [
+          {
+            "zip": "Minerva_1.98a1.bin"
+          }
+        ],
+        "bytes": 49152,
+        "sha256": "bc954b7b5fb12b1ed98cc54d8cf13f425d97b79997e9bc967a8715f1ccbf5555"
+      },
+      "parts": [
+        {
+          "name": "Minerva 1.98a1",
+          "licence": "GPL-2.0-only",
+          "notice": "Minerva, by Laurence Reeves, who released its source, with a correction by Marcel Kilgus. It is free software under the GNU General Public License, version 2, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE.txt",
+              "from": "minerva_source",
+              "steps": [
+                {
+                  "zip": "Minerva-29e5365f6c0333d47410160a75f66fda3532ff1c/LICENSE"
+                }
+              ],
+              "bytes": 18092,
+              "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+            }
+          ],
+          "source": [
+            {
+              "path": "minerva-source.zip",
+              "from": "minerva_source",
+              "bytes": 687257,
+              "sha256": "8ed1a7d9acb011f11a87fee7854ae75f3d0762f1f7304586d083479fea23ce5f"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "setups": [
+    {
+      "name": "A microdrive cartridge",
+      "about": "Minerva, a free start-up ROM that UGM serves under its licence, starts the microdrive cartridge that you give. Press F1 or F2 at the first picture: the QL then runs the program named boot of the cartridge in microdrive 1. Loading takes as long as it did on a QL, often a minute or more. Some games need Sinclair’s own ROM, or a cartridge such as Toolkit II. The keyboard is the QL’s; two gamepads are the joysticks. You change the cartridges while the game runs.",
+      "roots": [
+        "ql"
+      ],
+      "storages": {
+        "firmware": {
+          "served": "minerva"
+        },
+        "microdrive1": {
+          "given": "the microdrive cartridge’s file (.mdv, 174930 bytes)",
+          "known_by": [
+            {
+              "named": [
+                "*.mdv"
+              ],
+              "at": {
+                "offset": 10,
+                "hex": [
+                  "ffff"
+                ]
+              }
+            }
+          ]
+        },
+        "microdrive2": {
+          "given": "a second microdrive cartridge (.mdv), if you have one",
+          "optional": true
+        },
+        "cartridge_rom": {
+          "given": "a ROM cartridge’s file (.rom or .bin, up to 16 KiB), such as Toolkit II’s, if you have one",
+          "same_for_every_game": true,
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "A microdrive cartridge with 640 KiB of RAM",
+      "about": "The same, on a QL with 512 KiB more RAM, for the larger programs. Press F1 or F2 at the first picture: the QL then runs the program named boot of the cartridge in microdrive 1. Loading takes as long as it did on a QL, often a minute or more. The keyboard is the QL’s; two gamepads are the joysticks. You change the cartridges while the game runs.",
+      "roots": [
+        "ql_640k"
+      ],
+      "storages": {
+        "firmware": {
+          "served": "minerva"
+        },
+        "microdrive1": {
+          "given": "the microdrive cartridge’s file (.mdv, 174930 bytes)",
+          "known_by": [
+            {
+              "named": [
+                "*.mdv"
+              ],
+              "at": {
+                "offset": 10,
+                "hex": [
+                  "ffff"
+                ]
+              }
+            }
+          ]
+        },
+        "microdrive2": {
+          "given": "a second microdrive cartridge (.mdv), if you have one",
+          "optional": true
+        },
+        "cartridge_rom": {
+          "given": "a ROM cartridge’s file (.rom or .bin, up to 16 KiB), such as Toolkit II’s, if you have one",
+          "same_for_every_game": true,
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "A microdrive cartridge and your start-up ROM",
+      "about": "The start-up ROM that you give, such as Sinclair’s (48 KiB), starts the microdrive cartridge that you give, for the games that do not run with Minerva. Press F1 or F2 at the first picture: the QL then runs the program named boot of the cartridge in microdrive 1. Loading takes as long as it did on a QL, often a minute or more. The keyboard is the QL’s; two gamepads are the joysticks. You change the cartridges while the game runs.",
+      "roots": [
+        "ql"
+      ],
+      "storages": {
+        "firmware": {
+          "given": "your start-up ROM file (the QL’s, 48 KiB)",
+          "same_for_every_game": true
+        },
+        "microdrive1": {
+          "given": "the microdrive cartridge’s file (.mdv, 174930 bytes)",
+          "known_by": [
+            {
+              "named": [
+                "*.mdv"
+              ],
+              "at": {
+                "offset": 10,
+                "hex": [
+                  "ffff"
+                ]
+              }
+            }
+          ]
+        },
+        "microdrive2": {
+          "given": "a second microdrive cartridge (.mdv), if you have one",
+          "optional": true
+        },
+        "cartridge_rom": {
+          "given": "a ROM cartridge’s file (.rom or .bin, up to 16 KiB), such as Toolkit II’s, if you have one",
+          "same_for_every_game": true,
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "The QL’s BASIC",
+      "about": "Minerva starts, and you write programs in SuperBASIC: press F1 or F2 at the first picture. To keep them, give a cartridge, and make a new one ready with FORMAT mdv1_name; SAVE mdv1_name then keeps a program. The keyboard is the QL’s; two gamepads are the joysticks. You change the cartridges while the game runs.",
+      "roots": [
+        "ql"
+      ],
+      "storages": {
+        "firmware": {
+          "served": "minerva"
+        },
+        "microdrive1": {
+          "given": "a microdrive cartridge’s file (.mdv, 174930 bytes), if you have one",
+          "optional": true
+        },
+        "microdrive2": {
+          "given": "a second microdrive cartridge (.mdv), if you have one",
+          "optional": true
+        },
+        "cartridge_rom": {
+          "given": "a ROM cartridge’s file (.rom or .bin, up to 16 KiB), such as Toolkit II’s, if you have one",
+          "same_for_every_game": true,
+          "optional": true
+        }
+      }
+    }
+  ],
+  "blank": {
+    "about": "A new microdrive cartridge, with nothing on it: FORMAT mdv1_name makes it ready for files",
+    "bytes": 174930,
+    "at": []
+  }
+}

@@ -15,6 +15,7 @@
 // - a mix of graphics with the text screen or the sprites, for which MAME takes a quarter of a colour in place of a half;
 //   and the mix of two graphics screens, which MAME rounds otherwise;
 // - special dots in a graphics screen that is not the first one on;
+// - bit 1 of the system's port E8E007, which divides the dot clock otherwise, and which MAME leaves out;
 // - the DMA controller's status at the end of a transfer, its errors, and its base address after a chain;
 // - the bits of the serial chip's register 1 that tell the last character's length, and its register 0 after the only
 //   character received has been read, where MAME still says that there is one;
