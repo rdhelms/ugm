@@ -6,6 +6,8 @@
 // Argument: a file that holds, for each case, the bytes that checks/i8244-mame.ts gives (caseBytes). It writes for each
 // case what that check's run gives for it.
 
+#include <algorithm>
+
 #include "emu.h"
 #include "screen.h"
 #define protected public // the driver moves the chip's beam and reads its sound
