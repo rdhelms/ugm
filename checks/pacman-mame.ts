@@ -25,11 +25,14 @@ import { sha256 } from '../src/sha256.ts';
 import type { Tier } from '../src/executor.ts';
 import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
+import { holding, parseSets } from '../web/sets.ts';
 import { assembleZ80 } from './z80asm.ts';
 
 export const MAME_REVISION = 'mame0270';
 export const MAME_SET = 'pacman';
-export const FILES = ['machines/pacman-board/pacman.ugm', 'machines/namco-wsg/namco-wsg.ugm', 'machines/z80/z80.ugm'];
+export const FILES = ['machines/pacman-board/pacman.ugm', 'machines/namco-wsg/namco-wsg.ugm', 'machines/cabinet/cabinet.ugm', 'machines/z80/z80.ugm'];
+// The board's sets, of which MAME_SET says how the inputs are wired.
+export const SETS = 'machines/pacman-board/sets.json';
 
 // A frame is 264 lines of 192 ticks, from the start of line 224 (the start of the vertical blank, where the board
 // starts at power-on) to the next; its picture is whole at its end. Frame k runs from tick k * FRAME_TICKS, its inputs
@@ -46,7 +49,7 @@ export const SET_FILES: [string, 'maincpu' | 'gfx1' | 'proms' | 'namco', number,
 ];
 
 export type Media = { maincpu: Uint8Array; gfx1: Uint8Array; proms: Uint8Array; namco: Uint8Array };
-// inputs[k]: [in0, in1] before frame k, 1 for each switch closed (machines/pacman-board's bits).
+// inputs[k]: the switches of [IN0, IN1] that are closed before frame k, 1 for each.
 export type Run = { name: string; media: Media; frames: number; inputs: [number, number][] };
 
 // xorshift32, so that every host makes the same bytes.
@@ -368,11 +371,11 @@ const concat = (parts: Uint8Array[]): Uint8Array => {
 };
 
 // What the board gives for a run: its pictures, memory and sound, as the hashes above take them.
-export function played(s: Session, run: Run): { pictures: Uint8Array; memory: Uint8Array; sound: Int16Array } {
-  for (const [name, bytes] of Object.entries(run.media)) s.load(name, bytes);
+export function played(s: Session, run: Run, wiring: number[]): { pictures: Uint8Array; memory: Uint8Array; sound: Int16Array } {
+  for (const [name, bytes] of Object.entries({ ...run.media, wiring: Uint8Array.from(wiring) })) s.load(name, bytes);
   const pictures: Uint8Array[] = [];
   const sound: number[] = [];
-  const inputs = (k: number) => { s.setInput('in0', BigInt(run.inputs[k][0])); s.setInput('in1', BigInt(run.inputs[k][1])); };
+  const inputs = (k: number) => { const p = holding(wiring, run.inputs[k][0] | (run.inputs[k][1] << 8)); s.setInput('p1', BigInt(p[0])); s.setInput('p2', BigInt(p[1])); };
   inputs(0);
   s.run(1); // the frame that ends at power-on, at the start of line 224: none drawn
   for (let k = 1; k <= run.frames; k++) {
@@ -393,8 +396,9 @@ export function hashes(r: { pictures: Uint8Array; memory: Uint8Array; sound: Int
 
 async function runAll(env: CheckEnv, tier: Tier): Promise<ItemResult[]> {
   const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'pacman');
+  const { wiring } = parseSets(JSON.parse(await env.text(SETS)), SETS).sets.find((x) => x.name === MAME_SET)!;
   return RUNS.map((run, k) => {
-    const got = hashes(played(new Session(design, tier), run));
+    const got = hashes(played(new Session(design, tier), run, wiring));
     const want = MAME_SEEN[k];
     const failures = (['pictures', 'memory', 'sound'] as const).filter((p) => got[p] !== want?.[p]).map((p) => `the ${p} differ from MAME's`);
     return { id: run.name, passed: failures.length === 0 ? 1 : 0, total: 1, failures };

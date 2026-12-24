@@ -88,6 +88,11 @@ import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachin
 import { sn76489Mame } from './sn76489-mame.ts';
 import { msm6258Mame } from './msm6258-mame.ts';
 import { pacmanMame } from './pacman-mame.ts';
+import { cps1Mame } from './cps1-mame.ts';
+import { galaxianMame } from './galaxian-mame.ts';
+import { galaxianSoundMame } from './galaxian-sound-mame.ts';
+import { taitoF2Mame } from './taito-f2-mame.ts';
+import { toaplan1Mame } from './toaplan1-mame.ts';
 import { x68000Mame } from './x68000-mame.ts';
 import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
@@ -178,6 +183,11 @@ export const CHECKS: Check[] = [
   masterSystemZexall, masterSystemWiring,
   msxWiring, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
   sg1000Wiring, sharedComponentCheck('sg1000-z80-of-master-system', 'sg1000', 'master-system', 'z80'),
+  cps1Mame,
+  galaxianMame,
+  galaxianSoundMame,
+  taitoF2Mame,
+  toaplan1Mame,
   pacmanMame, sharedComponentCheck('pacman-board-z80-of-master-system', 'pacman-board', 'master-system', 'z80'),
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),

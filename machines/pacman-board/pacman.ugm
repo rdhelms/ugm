@@ -12,7 +12,7 @@
 // - Time: one tick is one cycle of the Z80's clock, 18.432 MHz / 6; a pixel is 18.432 MHz / 3, two pixels a tick. A
 //   line is 384 pixels (192 ticks), of which pixels 0..287 are shown; a frame is 264 lines, of which lines 0..223
 //   are shown. Line 224 starts the vertical blank.
-// - Memory, decoded by A14, A12..A0 (A15 and A13 are not decoded): 0000-3FFF the ROM `maincpu`; 4000-43FF the tile
+// - Memory, decoded by A14, A12..A0 (A15 and A13 are not decoded): 0000-3FFF the first 16 KiB of the ROM `maincpu`; 4000-43FF the tile
 //   RAM; 4400-47FF the colour RAM; 4800-4BFF nothing (a read gives 0xBF); 4C00-4FFF RAM, whose last 16 bytes
 //   (4FF0-4FFF) are the sprites' numbers and colours; 5000-5FFF, decoded by A7..A0: a read gives IN0 (A7..A6 = 0),
 //   IN1 (1), DSW1 (2) or DSW2 (3); a write with A7..A6 = 0 sets output A2..A0 of the 74LS259 latch to D0 (0 the
@@ -22,10 +22,11 @@
 // - Ports: a write to port 0 (A7..A0) sets the interrupt vector, which the Z80 reads when it acknowledges INT.
 // - Interrupts: at the start of the vertical blank, while the interrupt enable is 1, INT is raised; it stays raised
 //   until the program writes 0 to the interrupt enable.
-// - Inputs: `in0` and `in1` are the board's two input bytes, 1 for each switch closed (the board reads 0 there):
-//   in0 bits 0..3 player 1's up, left, right, down, bit 4 the rack test switch, 5 coin 1, 6 coin 2, 7 service; in1
-//   bits 0..3 player 2's up, left, right, down, bit 4 the service mode switch, 5 start 1, 6 start 2, 7 the cocktail
-//   cabinet switch (closed for a cocktail cabinet). DSW1 and DSW2 are the DIP switches as the board reads them.
+//   Some games' boards have a second ROM: with A15 = 1, 8000-BFFF is bytes 8000-BFFF of `maincpu` (A15 = 1, A14 = 0).
+// - Inputs: IN0 to DSW2 are the 32 input bits, IN0's first, as the cabinet wires them (machines/cabinet), from the storage
+//   `wiring`. In a Pac-Man, IN0 is 0 in bits 0..3 while player 1 holds up, left, right, down, in bit 4 while the rack test
+//   switch is closed, 5 coin 1, 6 coin 2, 7 service; IN1 in bits 0..3 player 2's up, left, right, down, bit 4 the
+//   service mode switch, 5 start 1, 6 start 2, 7 the switch of a cocktail cabinet; DSW1 and DSW2 are DIP switches.
 // - Tiles: tile RAM byte i holds a tile's number, colour RAM byte i its colour (bits 4..0). Column c (0..35) of row r
 //   (0..27) of the layer shows byte 32 * (r + 2) + (c - 2) for c = 2..33, byte (r + 2) + 32 * (c - 34) for c = 34,
 //   35, and byte 960 + 32 * c + (r + 2) for c = 0, 1. With the flip set, pixel (x, y) shows the layer's pixel
@@ -47,20 +48,22 @@
 //   (where MAME starts it), whose interrupt the board does not raise then: the interrupt enable is 0.
 //
 // Not described: the watchdog, which resets the board after 16 frames without a write to 50C0.
-component pacman(DSW1: u8 = 0xC9, DSW2: u8 = 0x00) {
-  in in0: u8;
-  in in1: u8;
+component pacman(A15: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
 
   // The levels of 3 and 2 bits through the resistors: MAME's compute_resistor_weights, rounded.
   const LEVEL3: u8[8] = [0, 33, 71, 104, 151, 184, 222, 255];
   const LEVEL2: u8[4] = [0, 81, 174, 255];
 
-  mem maincpu: u8[16384];
+  mem maincpu: u8[49152];
   mem gfx1: u8[8192];
   mem proms: u8[288];
   mem namco: u8[512];       // the waveform PROM (1M), then the PROM that times the sound generator (3M), which MAME does not use
   inst cpu: z80;
+  mem wiring: u8[32];
   inst wsg: namco_wsg(prom[i] = namco[i]);
+  inst panel: cabinet(wiring = wiring);
   mem tiles: u8[1024];
   mem colours: u8[1024];
   mem ram: u8[1024];
@@ -80,7 +83,9 @@ component pacman(DSW1: u8 = 0xC9, DSW2: u8 = 0x00) {
   host media gfx1(memory = gfx1);
   host media proms(memory = proms);
   host media namco(memory = namco);
-  host pad player1(input = in0, up = 0, down = 3, left = 1, right = 2, buttons = [5], labels = ["Coin"]);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
 
   wire frame: u1;
 
@@ -156,9 +161,13 @@ component pacman(DSW1: u8 = 0xC9, DSW2: u8 = 0x00) {
     cpu.nmi = 0;
     cpu.clock_enable = 1;
     cpu.reset = 0;
-    let io: u8 = o[7:6] == 0 ? ~in0 : o[7:6] == 1 ? ~in1 : o[7:6] == 2 ? DSW1 : DSW2;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    let io: u8 = (panel.switches >> zext(cat(o[7:6], 3'b0), 5))[7:0];
     let page: u8 = o < 0x0400 ? tiles[o[9:0]] : o < 0x0800 ? colours[o[9:0]] : o < 0x0C00 ? 8'hBF : o < 0x1000 ? ram[o[9:0]] : io;
-    let memory: u8 = a[14] == 0 ? maincpu[a[13:0]] : page;
+    let memory: u8 = a[14] == 0 ? maincpu[cat(a[15] & A15, 1'b0, a[13:0])] : page;
     cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? vector : 8'h00) : memory;
     wsg.addr = o[4:0];
     wsg.din = cpu.data[3:0];
