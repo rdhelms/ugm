@@ -32,6 +32,7 @@ component amstrad_cpc(MODEL: u2 = 2) {
   in keys: u80;       // 1: held. Bit 8 * row + bit (CPC_KEYMAP)
   in joy1: u6;        // 1: held. Bits 0..5 up, down, left, right, fire 2, fire 1
   in joy2: u6;
+  in play: u1;        // a change from 0 to 1 presses the cassette player's key, or lets it go (tape_deck)
 
   // The page of RAM at each quarter of the address space, in each arrangement.
   const RAM_PAGES: u3[32] = [0, 1, 2, 3,  0, 1, 2, 7,  4, 5, 6, 7,  0, 3, 2, 7,  0, 4, 2, 3,  0, 5, 2, 3,  0, 6, 2, 3,  0, 7, 2, 3];
@@ -43,6 +44,7 @@ component amstrad_cpc(MODEL: u2 = 2) {
   inst psg: ay38910;
   inst fdc: upd765a(UNIT = 8000);
   inst drive: disk_drive;
+  inst tape: tape_deck(CLOCK = 4000000, PRESSED = 1);
   mem firmware: u8[32768];  // the lower ROM, then BASIC
   mem disk_rom: u8[16384];  // AMSDOS
   mem ram: u8[131072];      // page n at 16384 * n
@@ -63,6 +65,7 @@ component amstrad_cpc(MODEL: u2 = 2) {
   host media firmware(memory = firmware);
   host media disk_rom(memory = disk_rom, optional = 1);
   host media disk(memory = drive.disk, length = drive.size, optional = 1, removable = 1);
+  host media cassette(memory = tape.tape, length = tape.size, optional = 1, removable = 1);
   host keyboard typing(input = keys, chars = CPC_KEYMAP);
   host keyboard shifted(input = keys, chars = CPC_SHIFTED, held = [21]);
   host places keyboard(input = keys, usages = CPC_PLACES);
@@ -114,7 +117,9 @@ component amstrad_cpc(MODEL: u2 = 2) {
     ppi.rd = input == 1 && a[11] == 0;
     ppi.wr = output == 1 && a[11] == 0;
     ppi.din = cpu.cycle_data;
-    ppi.pb_in = cat(7'b0111111, crtc.vsync);
+    ppi.pb_in = cat(tape.signal, 6'b111111, crtc.vsync);
+    tape.play = play;
+    tape.motor = ppi.pc[4];
     ppi.pc_in = 0xFF;
     let control: u2 = ppi.pc[7:6];
     let bus: u8 = ppi.pa_oe == 1 ? ppi.pa : 8'hFF;

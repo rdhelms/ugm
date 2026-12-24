@@ -26,7 +26,7 @@ import { assembleZ80 } from './z80asm.ts';
 export const CHIPS_REVISION = '7ef8776f637a6424ac615da64de6b968b06de791';
 export const FILES = [
   'machines/amstrad-cpc/amstrad-cpc.ugm', 'machines/ay38910/ay38910.ugm', 'machines/i8255/i8255.ugm', 'machines/mc6845/mc6845.ugm',
-  'machines/upd765/upd765a.ugm', 'machines/z80/z80.ugm',
+  'machines/upd765/upd765a.ugm', 'machines/tape-deck/tape-deck.ugm', 'machines/z80/z80.ugm',
 ];
 
 // The T-states between two samples: three quarters of a picture and a few lines.

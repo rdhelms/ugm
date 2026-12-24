@@ -103,6 +103,7 @@ import { saa5050Mame } from './saa5050-mame.ts';
 import { i8271Disk } from './i8271-disk.ts';
 import { bbcMicroTestCard } from './bbc-micro-test-card.ts';
 import { bbcMicroWiring } from './bbc-micro-wiring.ts';
+import { tapeDeckPulses } from './tape-deck-pulses.ts';
 import { diskIiDisk } from './disk-ii-disk.ts';
 import { apple2A2audit } from './apple2-a2audit.ts';
 import { apple2Wiring } from './apple2-wiring.ts';
@@ -146,7 +147,7 @@ export const CHECKS: Check[] = [
   saa5050Mame,
   i8271Disk,
   bbcMicroTestCard, bbcMicroWiring,
-  diskIiDisk, apple2A2audit, apple2Wiring,
+  tapeDeckPulses, diskIiDisk, apple2A2audit, apple2Wiring,
   rp5c01Calendar,
   sega315_5124Mame,
   sega315_5313Mame,

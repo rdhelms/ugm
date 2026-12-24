@@ -94,17 +94,18 @@ describe('a disk changed in a drive', () => {
     assert.equal(covered(change), 333);
   });
 
-  test('a cassette put in the Spectrum\'s player starts at its beginning, and the player stands still without one', () => {
-    const s = new Session(machineDesign('tape_deck', 'zx48'), wasm);
+  test('a cassette put in the player starts at its beginning, and the player stands still without one', () => {
+    const s = new Session(machineDesign('tape_deck', 'tape-deck'), wasm);
+    s.setInput('motor', 1n);
     // The pulses until the tape's first bit, by how many T-states each lasts: a header's pilot tone has 8063, and that of
     // another block 3223.
     const pilot = (): number => {
       let n = 0;
-      let level = out(s, 'ear');
+      let level = out(s, 'signal');
       for (let since = 0; since < 3000;) {
         s.run(100);
         since += 100;
-        if (out(s, 'ear') === level) continue;
+        if (out(s, 'signal') === level) continue;
         if (since > 1900) n++;
         else if (n > 0) return n;
         level = 1 - level;
@@ -119,18 +120,18 @@ describe('a disk changed in a drive', () => {
       s.run(1);
     };
     const tape = (first: number): Uint8Array => Uint8Array.of(4, 0, first, 1, 2, first ^ 3);
-    put(s, 'tap', 'size', tape(0));
+    put(s, 'tape', 'size', tape(0));
     play();
     assert.ok(Math.abs(pilot() - 8063) <= 2);
     s.machine.setReg('size', 0n);
     s.run(10);
-    const still = s.machine.regValue(s.design.regs.findIndex((r) => r.path === 'pos'));
+    const still = s.machine.regValue(s.design.regs.findIndex((r) => r.path === 'next'));
     play();
     s.run(100000);
-    assert.deepEqual([out(s, 'ear'), still, s.machine.regValue(s.design.regs.findIndex((r) => r.path === 'pos'))], [0, 0n, 0n]);
-    put(s, 'tap', 'size', tape(255));
+    assert.deepEqual([out(s, 'signal'), still, s.machine.regValue(s.design.regs.findIndex((r) => r.path === 'next'))], [0, 0n, 0n]);
+    put(s, 'tape', 'size', tape(255));
     s.run(100000);
-    assert.equal(out(s, 'ear'), 0, 'it plays when it is told to');
+    assert.equal(out(s, 'signal'), 0, 'it plays when it is told to');
     play();
     assert.ok(Math.abs(pilot() - 3223) <= 2);
   });
@@ -162,7 +163,7 @@ describe('a disk changed in a drive', () => {
 describe('a blank disk', () => {
   test('each machine\'s fits its drives, and is empty as its system formats it', () => {
     const all = machines().filter((m) => m.setups?.blank);
-    assert.deepEqual(all.map((m) => m.name), ['amiga500', 'atari8bit', 'ibmpc']);
+    assert.deepEqual(all.map((m) => m.name), ['amiga500', 'apple2', 'atari8bit', 'ibmpc']);
     for (const m of all) assert.ok(m.drives.length > 0, m.name);
     const blank = Object.fromEntries(all.map((m) => [m.name, blankBytes(m.setups!.blank!)]));
     assert.deepEqual(blank.ibmpc, blankDisk(737280));
@@ -171,6 +172,12 @@ describe('a blank disk', () => {
     const vtoc = blank.atari8bit.subarray(16 + 359 * 128, 16 + 360 * 128);
     assert.equal(vtoc[3] | (vtoc[4] << 8), 707);
     assert.equal([...vtoc.subarray(10, 100)].reduce((n, b) => n + b.toString(2).replaceAll('0', '').length, 0), 707);
+    // Apple's DOS 3.3: the table of contents, in track 17, points at a catalog of 15 sectors, and marks all but tracks 0 and 17 free.
+    const sector = (s: number): Uint8Array => blank.apple2.subarray((17 * 16 + s) * 256, (17 * 16 + s + 1) * 256);
+    const catalog: number[] = [];
+    for (let [track, s] = sector(0).subarray(1, 3); track === 17; [track, s] = sector(s).subarray(1, 3)) catalog.push(s);
+    assert.deepEqual(catalog, Array.from({ length: 15 }, (_, k) => 15 - k));
+    assert.equal([...sector(0).subarray(0x38, 0x38 + 35 * 4)].reduce((n, b) => n + b.toString(2).replaceAll('0', '').length, 0), 33 * 16);
     // AmigaDOS: the 32-bit words of the root block and of the map of free blocks each add up to 0, and all blocks but the
     // two of them and the two that start the disk are free.
     const view = new DataView(blank.amiga500.buffer);

@@ -56,6 +56,46 @@
       }
     },
     {
+      "name": "A cassette",
+      "about": "The CPC 464 with the cassette whose tape file (.cdt) you give, started by its own ROM, of which you give a copy of your own computer's: it belongs to Amstrad and Locomotive Software. Type RUN\" with Enter, and press a key when the computer says so: it runs the cassette player itself.",
+      "roots": [
+        "amstrad_cpc"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "CPC 464 (64 KB)",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "firmware": {
+          "given": "the computer's ROM of 32 KB, with the firmware and BASIC",
+          "same_for_every_game": true
+        },
+        "cassette": {
+          "given": "the cassette's tape file (.cdt)",
+          "known_by": [
+            {
+              "named": [
+                "*.cdt"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "5a5854617065211a"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "BASIC",
       "about": "The computer at BASIC's Ready prompt, started by its own ROM, of which you give a copy of your own computer's: it belongs to Amstrad and Locomotive Software.",
       "roots": [

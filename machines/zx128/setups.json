@@ -131,7 +131,7 @@
   "setups": [
     {
       "name": "A cassette on the 128",
-      "about": "The ZX Spectrum 128 with a cassette whose tape file you give (.tap). To load the cassette, choose Tape Loader with Enter and play the tape. Sinclair's own ROMs, which Amstrad lets emulators include, start the computer.",
+      "about": "The ZX Spectrum 128 with a cassette whose tape file you give (.tap or .tzx). To load the cassette, choose Tape Loader with Enter and play the tape. Sinclair's own ROMs, which Amstrad lets emulators include, start the computer.",
       "roots": [
         "zx128"
       ],
@@ -140,7 +140,7 @@
           "served": "rom_of_128"
         },
         "cassette": {
-          "given": "the cassette's tape file (.tap)",
+          "given": "the cassette's tape file (.tap or .tzx)",
           "known_by": [
             {
               "named": [
@@ -152,6 +152,17 @@
                   "1300"
                 ]
               }
+            },
+            {
+              "named": [
+                "*.tzx"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "5a5854617065211a"
+                ]
+              }
             }
           ],
           "optional": true
@@ -160,7 +171,7 @@
     },
     {
       "name": "A cassette on the +2A",
-      "about": "The ZX Spectrum +2A with a cassette whose tape file you give (.tap). To load the cassette, choose Loader with Enter and play the tape. Amstrad's own ROMs, which it lets emulators include, start the computer.",
+      "about": "The ZX Spectrum +2A with a cassette whose tape file you give (.tap or .tzx). To load the cassette, choose Loader with Enter and play the tape. Amstrad's own ROMs, which it lets emulators include, start the computer.",
       "roots": [
         "zx128(PLUS2A = 1)"
       ],
@@ -169,7 +180,7 @@
           "served": "rom_of_plus2a"
         },
         "cassette": {
-          "given": "the cassette's tape file (.tap)",
+          "given": "the cassette's tape file (.tap or .tzx)",
           "known_by": [
             {
               "named": [
@@ -179,6 +190,17 @@
                 "offset": 0,
                 "hex": [
                   "1300"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.tzx"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "5a5854617065211a"
                 ]
               }
             }

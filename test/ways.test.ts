@@ -75,6 +75,7 @@ describe('the machine for a file', () => {
       ['game.mx2', filled(8192, { 0: ascii('AB') }), 'msx2'],
       ['game.rom', filled(8192, { 0: ascii('AB'), 64: [0xcd, 0x5f, 0x01] }), 'msx2'],
       ['game.a52', filled(16384), 'atari5200'],
+      ['game.cdt', filled(512, { 0: [...ascii('ZXTape!'), 0x1a, 1, 20] }), 'amstrad-cpc'],
       ['game.dsk', filled(143360), 'apple2'],
       ['game.woz', filled(230000, { 0: ascii('WOZ2') }), 'apple2'],
       ['game.ssd', filled(102400), 'bbc-micro'],
@@ -117,6 +118,7 @@ describe('the machine for a file', () => {
     assert.deepEqual(machinesFor({ name: 'game.rom', bytes: filled(8192) }), ['atari2600', 'atari8bit', 'uxn']);
     assert.deepEqual(machinesFor({ name: 'game.rom', bytes: filled(8192, { 0: ascii('AB') }) }), ['msx', 'msx2']);
     assert.deepEqual(machinesFor({ name: 'game.tap', bytes: filled(512, { 0: [0x13, 0, 0] }) }), ['zx128', 'zx48']);
+    assert.deepEqual(machinesFor({ name: 'game.tzx', bytes: filled(512, { 0: [...ascii('ZXTape!'), 0x1a, 1, 20] }) }), ['zx128', 'zx48']);
     assert.deepEqual(machinesFor({ name: 'README.md', bytes: Uint8Array.from(ascii('# Read me')) }), []);
     assert.deepEqual(machinesFor({ name: 'notes.txt', bytes: new Uint8Array(10) }), []);
   });

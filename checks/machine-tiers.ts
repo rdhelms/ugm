@@ -8,7 +8,7 @@ import { tierAgreement } from './tiers.ts';
 export const MACHINES = [
   'adlib', 'agi', 'agnus', 'amiga500', 'amstrad-cpc', 'antic', 'apple2', 'arm7tdmi', 'ata', 'atari2600', 'atari5200', 'atari8bit', 'ay38910', 'bbc-micro', 'c1541', 'c64', 'cga', 'cgb', 'chip8', 'colecovision', 'denise', 'disk-ii', 'dmg', 'dos-pc', 'dpc', 'ega', 'game-gear', 'gba', 'genesis', 'gsu', 'gtia', 'huc6260', 'huc6270',
   'huc6280', 'i386', 'i387', 'i486', 'i8042', 'i8088', 'i8237', 'i8253', 'i8255', 'i8259', 'i8271', 'ibmpc', 'k051649', 'lspc2', 'm68000', 'm6809', 'master-system', 'mc146818', 'mc6845', 'mos6502', 'mos6510', 'mos6520', 'mos6522', 'mos6526', 'mos6532', 'msx', 'msx2', 'namco-wsg', 'neo-geo', 'nes', 'ns16450', 'pacman-board',
-  'paula', 'pc-engine', 'playstation', 'pokey', 'postbot', 'psx-gpu', 'psx-spu', 'r3000', 'rp5c01', 'sa1', 'saa5050', 'sb16', 'sdsp', 'sega315-5124', 'sega315-5313', 'serialmouse', 'sg1000', 'sid', 'sm83', 'sn76489', 'snes', 'snes-ppu', 'soundblaster', 'spc700', 'tabletennis', 'tia', 'tms9918', 'upd765', 'upd7725', 'uxn',
+  'paula', 'pc-engine', 'playstation', 'pokey', 'postbot', 'psx-gpu', 'psx-spu', 'r3000', 'rp5c01', 'sa1', 'saa5050', 'sb16', 'sdsp', 'sega315-5124', 'sega315-5313', 'serialmouse', 'sg1000', 'sid', 'sm83', 'sn76489', 'snes', 'snes-ppu', 'soundblaster', 'spc700', 'tabletennis', 'tape-deck', 'tia', 'tms9918', 'upd765', 'upd7725', 'uxn',
   'v30mz', 'v9938', 'vectrex', 'vga', 'vic-ii', 'wasm4', 'wdc65816', 'webassembly', 'wonderswan', 'x86', 'ym2149', 'ym2151', 'ym2610', 'ym2612', 'ym3812', 'z80', 'zmachine', 'zx128', 'zx48',
 ];
 export const MACHINE_TIERS: Check[] = MACHINES.map(tierAgreement);

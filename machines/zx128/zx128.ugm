@@ -37,7 +37,7 @@ component zx128(PLUS2A: u1 = 0) {
   inst cpu: z80;
   inst ula: zx_ula(LINE = 228, LINES = 311, FIRST = 63, INT_FROM = 2, INT_TO = PLUS2A == 1 ? 34 : 38, GATE_ARRAY = PLUS2A);
   inst psg: ay38910;
-  inst tape: tape_deck;
+  inst tape: tape_deck(CLOCK = 3546900);
   mem rom: u8[65536];  // ROM n at 16384 * n: two on the 128, four on the +2A
   mem ram: u8[131072]; // bank n at 16384 * n
 
@@ -56,7 +56,7 @@ component zx128(PLUS2A: u1 = 0) {
   host video screen(memory = ula.screen, width = 320, height = 240, frame = ula.frame);
   host audio speaker(samples = 3546900, seconds = 16, strobe = sampled, channels = [sound]);
   host media firmware(memory = rom);
-  host media cassette(memory = tape.tap, length = tape.size, optional = 1, removable = 1);
+  host media cassette(memory = tape.tape, length = tape.size, optional = 1, removable = 1);
   host keyboard typing(input = keys, chars = zx_ula.KEYMAP);
   host pad kempston(input = joystick, right = 0, left = 1, down = 2, up = 3, buttons = [4], labels = ["Fire"]);
 
@@ -89,8 +89,9 @@ component zx128(PLUS2A: u1 = 0) {
     ula.cycle_tstate = cpu.cycle_tstate;
     ula.cycle_ends = cpu.cycle_ends;
     ula.keys = keys;
-    ula.ear_in = tape.ear;
+    ula.ear_in = tape.signal;
     tape.play = play;
+    tape.motor = 1;
 
     input = cpu.iorq == 1 && cpu.m1 == 0 && cpu.rd == 1;
     output = cpu.iorq == 1 && cpu.m1 == 0 && cpu.wr == 1;

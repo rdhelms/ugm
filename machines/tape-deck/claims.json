@@ -1,0 +1,52 @@
+{
+  "machine": "tape-deck",
+  "original": false,
+  "claims": [
+    {
+      "id": "sounds-as-the-tzx-specification-says",
+      "subject": "tape_deck",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the player gives the pulses that the TZX specification gives the images of all 22 cases of checks/tape-deck-pulses.ts, each beginning at its T-state, to one tick at 3.5 MHz and two at the other clocks: TAP images, standard and turbo speed data, tones, pulses, pure data, recorded bits, pauses, stops, jumps, loops, calls, the level's block and the kinds without a sound; the player's key and the computer's motor; and clocks of 4, 3.5469 and 2 MHz.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The pulses that the TZX specification gives each kind of block, written out in the check",
+        "url": "checks/tape-deck-pulses.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the TZX specification, revision 1.20 (2006)",
+          "url": "https://worldofspectrum.net/TZXformat.html"
+        }
+      },
+      "check": "tape-deck-pulses",
+      "expect": {
+        "unit": "case",
+        "total": 22,
+        "passing": 22
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "tape_deck",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), tape-deck runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that tape-deck uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs tape-deck).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "tape-deck-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

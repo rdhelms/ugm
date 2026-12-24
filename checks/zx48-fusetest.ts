@@ -24,9 +24,9 @@ const FUSETEST = `https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/${FUSETES
 const SOURCES = ['fusetest.asm', 'tests.asm', 'sync.asm', 'delay.asm', 'atiming.asm', 'print.asm', 'framelength.asm', 'guessmachine.asm', 'first.asm'];
 export type Model = { id: string; machine: string; root: string; files: string[]; frame: number; length: string; type: string };
 export const MODELS: Model[] = [
-  { id: 'zx48-fusetest', machine: 'zx48', root: 'zx48', files: ['zx48/zx48', 'z80/z80'], frame: 69888, length: '9100', type: '48K' },
-  { id: 'zx128-fusetest', machine: 'zx128', root: 'zx128', files: ['zx128/zx128', 'zx48/zx48', 'z80/z80', 'ay38910/ay38910'], frame: 70908, length: '94fc', type: '128K' },
-  { id: 'zx128-fusetest-plus2a', machine: 'zx128', root: 'zx128(PLUS2A = 1)', files: ['zx128/zx128', 'zx48/zx48', 'z80/z80', 'ay38910/ay38910'], frame: 70908, length: '94fc', type: '+3' },
+  { id: 'zx48-fusetest', machine: 'zx48', root: 'zx48', files: ['zx48/zx48', 'tape-deck/tape-deck', 'z80/z80'], frame: 69888, length: '9100', type: '48K' },
+  { id: 'zx128-fusetest', machine: 'zx128', root: 'zx128', files: ['zx128/zx128', 'zx48/zx48', 'tape-deck/tape-deck', 'z80/z80', 'ay38910/ay38910'], frame: 70908, length: '94fc', type: '128K' },
+  { id: 'zx128-fusetest-plus2a', machine: 'zx128', root: 'zx128(PLUS2A = 1)', files: ['zx128/zx128', 'zx48/zx48', 'tape-deck/tape-deck', 'z80/z80', 'ay38910/ay38910'], frame: 70908, length: '94fc', type: '+3' },
 ];
 const MAX_FRAMES = 2000;
 const PROGRAM = 0x1000; // where HARNESS keeps fusetest in its ROM

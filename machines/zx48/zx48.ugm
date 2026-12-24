@@ -48,7 +48,7 @@ component zx48 {
 
   inst cpu: z80;
   inst ula: zx_ula;
-  inst tape: tape_deck;
+  inst tape: tape_deck(MODE_48 = 1);
   mem rom: u8[16384];
   mem vram: u8[16384]; // 0x4000-0x7FFF
   mem ram: u8[32768];  // 0x8000-0xFFFF
@@ -57,7 +57,7 @@ component zx48 {
   host video screen(memory = ula.screen, width = 320, height = 240, frame = ula.frame);
   host audio speaker(samples = 31250, strobe = ula.sample, channels = [ula.level]);
   host media firmware(memory = rom);
-  host media cassette(memory = tape.tap, length = tape.size, optional = 1, removable = 1);
+  host media cassette(memory = tape.tape, length = tape.size, optional = 1, removable = 1);
   host keyboard typing(input = keys, chars = zx_ula.KEYMAP);
   host pad kempston(input = joystick, right = 0, left = 1, down = 2, up = 3, buttons = [4], labels = ["Fire"]);
 
@@ -73,8 +73,9 @@ component zx48 {
     ula.cycle_tstate = cpu.cycle_tstate;
     ula.cycle_ends = cpu.cycle_ends;
     ula.keys = keys;
-    ula.ear_in = tape.ear;
+    ula.ear_in = tape.signal;
     tape.play = play;
+    tape.motor = 1;
     cpu.clock_enable = !ula.hold;
     cpu.reset = 0;
     cpu.int = ula.int;
@@ -268,123 +269,5 @@ component zx_ula(LINE: u8 = 224, LINES: u9 = 312, FIRST: u9 = 64, INT_FROM: u8 =
     } else {
       hc = hc + 1;
     }
-  }
-}
-
-// A cassette player with a tape in the TAP format: a sequence of blocks, each a 16-bit length (low byte first) and
-// that many bytes, played as the ROM's routines write them (the TZX format's specification, "Standard speed data
-// block"): a pilot tone of 8063 pulses before a block whose first byte is below 128 and 3223 pulses before any
-// other, each pulse 2168 T-states; sync pulses of 667 and 735 T-states; each bit, from bit 7 of each byte, as two
-// pulses of 855 T-states (0) or 1710 T-states (1); then 1 second of silence. A block of length 0, or the end of the
-// memory, ends the tape. A rise of `play` starts the tape where it stopped, or stops it; the signal starts low. With no
-// cassette in it the player stands still, and a cassette put in starts at its beginning.
-component tape_deck {
-  in play: u1;
-  out ear: u1;
-
-  const PILOT: u2 = 0;
-  const SYNC: u2 = 1;
-  const DATA: u2 = 2;
-  const PAUSE: u2 = 3;
-
-  mem tap: u8[262144];
-  reg size: u19;      // the tape's bytes, which the host sets (0: no cassette)
-
-  reg playing: u1;
-  reg play_seen: u1;
-  reg level: u1;
-  reg pos: u18;       // the next byte of the tape
-  reg left: u16;      // the bytes of the block not yet played
-  reg phase: u2 = PAUSE;
-  reg pulses: u13;    // the pulses of this phase not yet played
-  reg timer: u22;     // the T-states of this pulse not yet played
-  reg byte: u8;
-  reg bit: u3;
-  reg ended: u1;
-
-  comb {
-    ear = level;
-  }
-
-  // Starts the block at pos, or ends the tape.
-  proc block() {
-    let length: u16 = cat(tap[pos + 1], tap[pos]);
-    if length == 0 || pos >= 262142 {
-      ended = 1;
-      playing = 0;
-      return;
-    }
-    left = length;
-    pos = pos + 2;
-    phase = PILOT;
-    pulses = tap[pos][7] == 0 ? 8063 : 3223;
-    timer = 2168;
-  }
-
-  // The pulses of the next bit.
-  proc next_bit() {
-    if bit == 0 {
-      byte = tap[pos];
-    }
-    pulses = 2;
-    timer = byte[7] == 1 ? 1710 : 855;
-  }
-
-  tick {
-    if size == 0 {
-      playing = 0;
-      play_seen = play;
-      level = 0;
-      pos = 0;
-      phase = PAUSE;
-      timer = 0;
-      bit = 0;
-      ended = 0;
-      return;
-    }
-    if play == 1 && play_seen == 0 && ended == 0 {
-      playing = !playing;
-    }
-    play_seen = play;
-    if playing == 0 {
-      return;
-    }
-    if timer > 1 {
-      timer = timer - 1;
-      return;
-    }
-    // A pulse has ended.
-    if phase == PAUSE {
-      level = 0;
-      block();
-      return;
-    }
-    level = !level;
-    pulses = pulses - 1;
-    if pulses != 0 {
-      timer = phase == DATA ? (byte[7] == 1 ? 1710 : 855) : (phase == SYNC ? 735 : 2168);
-      return;
-    }
-    if phase == PILOT {
-      phase = SYNC;
-      pulses = 2;
-      timer = 667;
-      return;
-    }
-    if phase == DATA {
-      byte = byte << 1;
-      bit = bit + 1;
-      if bit == 0 {
-        pos = pos + 1;
-        left = left - 1;
-        if left == 0 {
-          phase = PAUSE;
-          timer = 3500000;
-          return;
-        }
-      }
-    }
-    phase = DATA;
-    next_bit();
   }
 }
