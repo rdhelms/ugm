@@ -59,6 +59,7 @@ import { gbaAresWasm } from './gba-ares.ts';
 import { gbaJsmolka } from './gba-jsmolka.ts';
 import { r3000SingleStep } from './r3000-singlesteptests.ts';
 import { psxSpuAresWasm } from './psx-spu-ares.ts';
+import { playstationDriveAres } from './playstation-drive-ares.ts';
 import { playstationPs1Tests } from './playstation-ps1-tests.ts';
 import { i8253Arduino } from './i8253-arduino.ts';
 import { ibmpcGlabiosPost } from './ibmpc-glabios.ts';
@@ -188,7 +189,7 @@ export const CHECKS: Check[] = [
   gbaJsmolka,
   r3000SingleStep,
   psxSpuAresWasm,
-  playstationPs1Tests,
+  playstationPs1Tests, playstationDriveAres,
   amiga500VAmiga, amiga500VAmigaDiffers,
   i8253Arduino,
   ibmpcGlabiosPost,

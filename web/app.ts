@@ -6,6 +6,7 @@
 import * as store from './store.ts';
 import { el, make } from './dom.ts';
 import { Numbers } from './numbers.ts';
+import { joinDiscs, type Named } from './cue.ts';
 import { isLarge, readBytes, sameBytes, whole, type FileBytes } from './files.ts';
 import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } from './disks.ts';
 import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
@@ -595,10 +596,9 @@ async function diskFiles(o: Opened, files: File[]): Promise<DiskFile[]> {
   const drives = o.info.media.filter((m) => m.removable);
   const storages = (setups?.setups ?? []).flatMap((s) => Object.entries(s.storages).filter(([name, st]) => st.given !== null && drives.some((d) => d.name === name)).map(([, st]) => st));
   const out: DiskFile[] = [];
-  for (const file of files) {
-    const read = await readFile(file);
+  for (const read of await readFiles(files.map((f) => ({ name: f.name, blob: f })))) {
     const zipped = /\.zip$/i.test(read.name);
-    const entries = zipped ? ownEntries((await reads(read.name, (said) => unzipFile(read.bytes, said))).files) : [read];
+    const entries = zipped ? ownEntries((await unpacked(read)).files) : [read];
     const known = entries.sort(byName).map((f) => ({ f, st: storages.filter((s) => checkedBy(s.knownBy, f) !== null).sort((a, b) => checkedBy(b.knownBy, f)! - checkedBy(a.knownBy, f)!)[0] }))
       .filter((x) => !zipped || x.st !== undefined || storages.length === 0);
     if (known.length === 0) throw new Error(`${read.name} holds no ${drives.length === 1 ? drives[0].name.replace(/_/g, ' ') : 'disk'} that this machine takes.`);
@@ -665,12 +665,12 @@ async function renderContent(): Promise<void> {
   const missing: string[] = []; // media storages that hold nothing
   for (const m of o.info.media) {
     const kept = await store.get<{ file: string; bytes: FileBytes }>(keyOf.media(o, m.name));
-    const input = make('input', { type: 'file' });
+    const input = make('input', { type: 'file', multiple: true });
     input.dataset.media = m.name;
     input.onchange = async () => {
-      const f = input.files?.[0];
+      const f = await chosenOne(input);
       if (!f) return;
-      const { bytes } = await readFile(f);
+      const { bytes } = f;
       await store.put(keyOf.media(o, m.name), { file: f.name, bytes });
       post({ t: 'load', name: m.name, bytes, disk: m.removable ? m.name : null });
       await renderContent();
@@ -703,10 +703,10 @@ async function renderContent(): Promise<void> {
     const lacks = await lacking(all, setup, chosen);
     const [storage] = gameStorages(setup);
     if (lacks.length === 1 && storage !== undefined && lacks[0] === setup.storages[storage].given) {
-      const input = make('input', { type: 'file', hidden: true });
+      const input = make('input', { type: 'file', hidden: true, multiple: true });
       input.onchange = async () => {
-        const f = input.files?.[0];
-        if (f) await openWay({ machine: all.machine, setup, gives: { [storage]: await readFile(f) }, disks: [], folder: false, checked: 0 }, [], rootValues(o.root));
+        const f = await chosenOne(input);
+        if (f) await openWay({ machine: all.machine, setup, gives: { [storage]: f }, disks: [], folder: false, checked: 0 }, [], rootValues(o.root));
       };
       needs.replaceChildren(make('span', {}, `This needs ${lacks[0]} to run. UGM doesn't include one, so load a file you own. It stays in your browser.`),
         make('label', { className: 'button small primary' }, 'Load a file…', input));
@@ -722,11 +722,11 @@ async function renderContent(): Promise<void> {
   needs.replaceChildren(...(missing.length === 0 ? [] : [
     make('span', {}, `This needs ${series(missing.map((name) => `a ${name} file`))} to run. ${missing.length === 1 ? "UGM doesn't include one, so load a file you own. It stays" : "UGM doesn't include them, so load files you own. They stay"} in your browser.`),
     ...missing.map((name) => {
-      const input = make('input', { type: 'file', hidden: true });
+      const input = make('input', { type: 'file', hidden: true, multiple: true });
       input.onchange = async () => {
-        const f = input.files?.[0];
+        const f = await chosenOne(input);
         if (!f) return;
-        await store.put(keyOf.media(o, name), { file: f.name, bytes: (await readFile(f)).bytes });
+        await store.put(keyOf.media(o, name), { file: f.name, bytes: f.bytes });
         restart();
       };
       return make('label', { className: 'button small primary' }, missing.length === 1 ? 'Load a file…' : `Load a ${name} file…`, input);
@@ -816,11 +816,11 @@ async function renderSetup(): Promise<void> {
     const given = game.gives?.[name] ?? await sameFile(all, st.sameForEveryGame, name);
     const bytes = given ? await store.get<FileBytes>(keyOf.setupFile(given.sha256)) : null;
     if (bytes) givenBytes[name] = bytes;
-    const input = make('input', { type: 'file', hidden: true, dataset: { setupGiven: name } });
+    const input = make('input', { type: 'file', hidden: true, multiple: true, dataset: { setupGiven: name } });
     input.onchange = async () => {
-      const f = input.files?.[0];
+      const f = await chosenOne(input);
       if (!f) return;
-      const gave = await keepGiven(all, setup, name, await readFile(f));
+      const gave = await keepGiven(all, setup, name, f);
       await store.put(keyOf.setupGame(o, setup.name), { ...game, gives: { ...game.gives, [name]: gave }, disks: setup.storages[name].sameForEveryGame ? game.disks : [] });
       await renderSetup();
     };
@@ -1762,6 +1762,30 @@ async function reads<T>(name: string, read: (said: (part: number) => void) => Pr
   }
 }
 const readFile = async (f: File): Promise<OpenedFile> => ({ name: f.webkitRelativePath || f.name, bytes: await reads(f.name, (said) => readBytes(f, said)) });
+// The files that a person gives together, of which a cue sheet and the files that it names are one, the disc (cue.ts).
+async function readFiles(files: Named[]): Promise<OpenedFile[]> {
+  const out: OpenedFile[] = [];
+  for (const { name, blob } of await joinDiscs(files)) out.push({ name, bytes: await reads(name.split(/[/\\]/).at(-1)!, (said) => readBytes(blob, said)) });
+  return out;
+}
+const chosenFiles = (input: HTMLInputElement): Named[] => [...(input.files ?? [])].map((f) => ({ name: f.webkitRelativePath || f.name, blob: f }));
+// The one file that a person chooses for a place that holds one, which for a disc may be a cue sheet and its files.
+async function chosenOne(input: HTMLInputElement): Promise<OpenedFile | null> {
+  try {
+    const files = await readFiles(chosenFiles(input));
+    if (files.length > 1) throw new Error('choose one file, or a disc\'s cue sheet with the files that it names');
+    return files[0] ?? null;
+  } catch (e) {
+    showError(notOpened(e as Error));
+    return null;
+  }
+}
+// What an archive (.zip) holds.
+async function unpacked(f: OpenedFile): Promise<{ files: OpenedFile[]; comment: string }> {
+  const { files, comment } = await reads(f.name, (said) => unzipFile(f.bytes, said));
+  if (!files.some((x) => /\.cue$/i.test(x.name))) return { files, comment };
+  return { files: await readFiles(files.map(({ name, bytes }) => ({ name, blob: isLarge(bytes) ? bytes.blob : new Blob([bytes as BlobPart]) }))), comment };
+}
 const folderOf = async (name: string, files: OpenedFile[]): Promise<{ folder: string; files: FolderFile[] }> => zipFolder(name, await Promise.all(files.map(async (f) => ({ name: f.name, bytes: await whole(f.bytes) }))));
 const listingOf = (machine: string): Listing => machines.find((m) => m.name === machine)!;
 
@@ -1780,9 +1804,10 @@ window.addEventListener('popstate', () => {
 });
 
 // Opens files that the person chose or dropped on the page. An archive (.zip) stands for the files it holds.
-async function openFiles(list: OpenedFile[]): Promise<void> {
-  if (list.length === 0) return;
+async function openFiles(given: Named[]): Promise<void> {
+  if (given.length === 0) return;
   showError(null);
+  const list = await readFiles(given);
   if (list.some((f) => f.name.endsWith('.ugm'))) {
     const read = await Promise.all(list.filter((f) => /\.(ugm|json)$/.test(f.name)).map(async (f) => ({ file: f.name, text: new TextDecoder().decode(await whole(f.bytes)) })));
     history.replaceState(null, '', location.pathname);
@@ -1794,7 +1819,7 @@ async function openFiles(list: OpenedFile[]): Promise<void> {
   for (const f of list) {
     if (!/\.zip$/i.test(f.name)) { files.push(f); continue; }
     try {
-      const { files: entries, comment } = await reads(f.name, (said) => unzipFile(f.bytes, said));
+      const { files: entries, comment } = await unpacked(f);
       // A game made in UGM (exportGame), which becomes the person's own copy.
       if (entries.some((e) => e.name.endsWith('.ugm'))) return await keepAndOpen(importGame(f.name, await Promise.all(entries.map(async (e) => ({ name: e.name, bytes: await whole(e.bytes) }))), comment));
       files.push(...ownEntries(entries));
@@ -1862,11 +1887,8 @@ async function openWay(way: Way, files: OpenedFile[], values: Record<string, num
 }
 
 const openChosen = async (input: HTMLInputElement): Promise<void> => {
-  const files = [...(input.files ?? [])];
   try {
-    const read: OpenedFile[] = [];
-    for (const f of files) read.push(await readFile(f));
-    await openFiles(read);
+    await openFiles(chosenFiles(input));
   } catch (e) {
     showError(notOpened(e as Error));
   }
@@ -1878,13 +1900,13 @@ el('game-folder').setAttribute('webkitdirectory', '');
 
 // Files, or a folder, dropped anywhere on the page.
 const dragsFiles = (e: DragEvent): boolean => e.dataTransfer?.types.includes('Files') ?? false;
-async function filesUnder(entry: FileSystemEntry): Promise<OpenedFile[]> {
+async function filesUnder(entry: FileSystemEntry): Promise<Named[]> {
   if (entry.isFile) {
-    const f = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
-    return [{ ...await readFile(f), name: entry.fullPath.replace(/^\//, '') }];
+    const blob = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
+    return [{ name: entry.fullPath.replace(/^\//, ''), blob }];
   }
   const reader = (entry as FileSystemDirectoryEntry).createReader();
-  const out: OpenedFile[] = [];
+  const out: Named[] = [];
   for (;;) { // a reader gives a directory's entries some at a time, and none once it has given all
     const some = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
     if (some.length === 0) return out;
@@ -1905,7 +1927,7 @@ window.addEventListener('drop', (e) => {
   document.body.classList.remove('dropping');
   // An item is a folder or a file; one that the browser gives no entry of its file system for is a file.
   const items = [...e.dataTransfer!.items].filter((i) => i.kind === 'file').map((i) => ({ entry: i.webkitGetAsEntry(), file: i.getAsFile() }));
-  void Promise.all(items.map(async (x) => (x.entry ? filesUnder(x.entry) : x.file ? [await readFile(x.file)] : []))).then((f) => openFiles(f.flat())).catch((err: Error) => showError(notOpened(err)));
+  void Promise.all(items.map(async (x) => (x.entry ? filesUnder(x.entry) : x.file ? [{ name: x.file.name, blob: x.file }] : []))).then((f) => openFiles(f.flat())).catch((err: Error) => showError(notOpened(err)));
 });
 
 // ----- leaving a game, to go on with it later -----------------------------------------------------------------------

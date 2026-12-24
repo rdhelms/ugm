@@ -25,6 +25,29 @@
       }
     },
     {
+      "id": "drive-matches-ares",
+      "subject": "psx_cdrom",
+      "statement": "In each of the 19 runs of checks/playstation-drive-ares.ts, the disc drive alone gives what ares's PlayStation gives at revision 99a40a4, with a disc of UGM's own that has a track of data and three of sound: the number and the bytes of each answer, the data of the sectors read, and every sample of the sound that the drive gives the sound unit (209,000 samples for each side), compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The runs play tracks by their numbers and from places, at several volumes, to the end of a track and of the disc, with reports; read XA-ADPCM sound of 4 and 8 bits, for one and two sides, at the full rate and for one side at half of it; read data, with and without the filter; and seek, with and without success. The times of the answers are not compared. UGM's drive differs from ares's on purpose in three things that the runs leave out, which machines/playstation/cdrom.ugm says: sound for two sides at half the rate, the time that is reported in the gap before a track, and what is left of the last sector after a seek. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's PlayStation disc drive (ares/ps1/disc), driven by test/psx-disc-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ps1/disc",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's PlayStation disc drive (ares/ps1/disc) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ps1/disc"
+        }
+      },
+      "check": "playstation-drive-ares",
+      "expect": {
+        "unit": "run",
+        "total": 19,
+        "passing": 19
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "playstation",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), playstation runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that playstation uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs playstation).",

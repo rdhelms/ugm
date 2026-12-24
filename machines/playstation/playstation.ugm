@@ -196,6 +196,8 @@ component playstation_board(CLOCKS: u8 = 8) {
     spu.address = a[9:0];
     spu.lanes = cpu.lanes;
     spu.wdata = cpu.dout;
+    spu.disc_left = drive.left;
+    spu.disc_right = drive.right;
 
     timer_0.read = to_timers && !cpu.rw && a[5:4] == 0;
     timer_0.write = to_timers && cpu.rw && a[5:4] == 0;

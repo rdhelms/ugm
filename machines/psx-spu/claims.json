@@ -5,7 +5,7 @@
     {
       "id": "matches-ares",
       "subject": "psx_spu",
-      "statement": "In each of the 13 runs of checks/psx-spu-ares.ts (65,000 samples in all: every shift and filter of the ADPCM blocks at several pitches, envelopes of every kind, volumes that sweep, voices that bend the next one's pitch, noise, the echo, loops, ends and the interrupt, and random writes to the registers), every voice's envelope, the voices that have reached their end and the interrupt's flag after each sample, and at the end the sound of both sides and the 512 KiB of memory, equal those of ares's PlayStation SPU at revision 99a40a4, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The echo's volumes are signed here and not in ares, so the runs give them no negative value. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "statement": "In each of the 14 runs of checks/psx-spu-ares.ts (67,865 samples in all: every shift and filter of the ADPCM blocks at several pitches, envelopes of every kind, volumes that sweep, voices that bend the next one's pitch, noise, the echo, loops, ends and the interrupt, random writes to the registers, and the disc's sound), every voice's envelope, the voices that have reached their end and the interrupt's flag after each sample, and at the end the sound of both sides and the 512 KiB of memory, equal those of ares's PlayStation SPU at revision 99a40a4, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The echo's volumes are signed here and not in ares, so the runs give them no negative value. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "ares's PlayStation SPU (ares/ps1/spu), driven by test/psx-spu-ares-oracle.cpp",
@@ -21,8 +21,8 @@
       "check": "psx-spu-ares",
       "expect": {
         "unit": "run",
-        "total": 13,
-        "passing": 13
+        "total": 14,
+        "passing": 14
       }
     },
     {
