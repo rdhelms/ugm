@@ -57,7 +57,6 @@ function union(a: readonly Cell[], b: readonly Cell[]): readonly Cell[] {
   return out;
 }
 
-
 // The nodes that a node is computed from.
 export const partsOf = (x: Node): Node[] => ('b' in x ? [x.a, x.b] : 'a' in x ? [x.a] : []);
 
@@ -199,7 +198,6 @@ export class Trace {
   // The state before the tick's own writes, for the signals, which are settled before them: null when it is unchanged.
   private readonly old = new Map<number, Node>();
   private settled = false; // whether signals are being computed
-  private written = new Set<number>(); // the cells written in the tick
 
   constructor(from: Executor, readOnly: readonly boolean[] = new Analysis(from.design).readOnly) {
     const d = from.design;
@@ -219,13 +217,11 @@ export class Trace {
     this.inputs.set(signal, leaf(w, toVal(value, w), { op: 'input', signal }));
   }
 
-  // Runs one tick, and returns whether it wrote one of `cells`.
-  step(cells: readonly Cell[] = []): boolean {
+  // Runs one tick.
+  step(): void {
     this.old.clear();
-    this.written.clear();
     for (const t of this.design.ticks) this.block(t.body, { locals: t.locals.map((w) => constant(w, wide(w) ? 0n : 0)), result: null });
     this.ticks++;
-    return cells.some((c) => this.written.has(this.key(c.slot, c.index)));
   }
 
   // What the machine keeps at a cell now, as an expression.
@@ -297,7 +293,6 @@ export class Trace {
 
   private set(key: number, now: Node, was: () => Node): Node {
     if (!this.old.has(key)) this.old.set(key, was());
-    this.written.add(key);
     return now;
   }
 

@@ -245,7 +245,7 @@ function trace(rewind: Rewind, cells: readonly Cell[], tick: number, now: bigint
       past.tick++;
     }
     const nodes = cells.map((c) => t.at(c));
-    const writes = cells.flatMap((cell, i): Write[] => (now[i] === first[i] ? [] : [{ cell, was: first[i], now: now[i], formula: formulaOf(d, nodes[i]) }]));
+    const writes = cells.flatMap((cell, i): Write[] => (now[i] === first[i] ? [] : [{ cell, was: first[i], now: now[i], formula: formulaOf(past.machine, nodes[i]) }]));
     const registers = new Set(nodes.flatMap((x) => leavesOf(x)).filter((x) => x.op === 'cell' && x.cell.index < 0)).size;
     const open = registers + PASSING * cells.filter((_, i) => now[i] !== was[i] && now[i] === first[i]).length;
     if (best === null || open < best.open) best = { change: { tick, was, now, writes, start: tick + 1 - n, reads: [...t.reads.values()].reverse() }, open };
@@ -283,23 +283,39 @@ function sumOf(x: Node, times: bigint, w: number, s: Sum): Sum {
 
 const SIGNS: Partial<Record<Node['op'], string>> = { mul: '*', divu: '/', remu: '%', and: '&', or: '|', xor: '^', shl: '<<', shr: '>>', sar: '>>', eq: '==', ne: '!=', ltu: '<', leu: '<=', lts: '<', les: '<=' };
 
+// Of the elements that a number of `w` bits was computed from, those that hold it, whichever of `as` it is told as, or that
+// hold its bytes one by one; all of them when none do. (The rest are, for the most part, what made the machine compute it,
+// such as the instructions of a program around the number.)
+function origins(m: Executor, from: readonly Cell[], w: number, ...as: bigint[]): { from?: Cell[] } {
+  if (from.length === 0) return {};
+  const holding = (v: bigint): Cell[] => from.filter((c) => read(m, c) === v);
+  for (const v of as) {
+    const whole = holding(v);
+    if (whole.length > 0) return { from: whole };
+  }
+  const bytes: Cell[][] = [];
+  if (w > 8) for (let v = as[0]; v > 0n; v >>= 8n) bytes.push(holding(v & 0xffn));
+  return { from: bytes.length > 1 && bytes.every((b) => b.length > 0) ? from.filter((c) => bytes.some((b) => b.includes(c))) : [...from] };
+}
+
 // The text of an expression, in the form of the description language's.
-export function formulaOf(d: Design, x: Node, within = false): Piece[] {
+export function formulaOf(m: Executor, x: Node, within = false): Piece[] {
+  const d = m.design;
   const paren = (p: Piece[]): Piece[] => (within ? [{ text: '(' }, ...p, { text: ')' }] : p);
   switch (x.op) {
-    case 'const': return [{ text: decimal(big(x.v)), ...(x.from.length > 0 ? { from: [...x.from] } : {}) }];
+    case 'const': return [{ text: decimal(big(x.v)), ...origins(m, x.from, x.w, big(x.v)) }];
     case 'cell': return [{ text: cellName(d, x.cell), cell: x.cell }];
     case 'input': return [{ text: `machine.${d.signals[x.signal].path}` }];
-    case 'zext': return formulaOf(d, x.a, within);
+    case 'zext': return formulaOf(m, x.a, within);
     case 'lost': {
-      const parts = x.leaves.flatMap((y, i) => [...(i > 0 ? [{ text: ', ' }] : []), ...formulaOf(d, y)]);
+      const parts = x.leaves.flatMap((y, i) => [...(i > 0 ? [{ text: ', ' }] : []), ...formulaOf(m, y)]);
       return [{ text: 'a long calculation with ' }, ...parts];
     }
-    case 'pick': return [{ text: 'a choice by ' }, ...formulaOf(d, x.a, true)];
-    case 'sext': return [{ text: 'sext(' }, ...formulaOf(d, x.a), { text: `, ${x.w})` }];
-    case 'slice': return [...formulaOf(d, x.a, true), { text: x.w === 1 ? `[${x.lo}]` : `[${x.lo + x.w - 1}:${x.lo}]` }];
-    case 'not': return [{ text: '~' }, ...formulaOf(d, x.a, true)];
-    case 'cat': return [{ text: 'cat(' }, ...formulaOf(d, x.a), { text: ', ' }, ...formulaOf(d, x.b), { text: ')' }];
+    case 'pick': return [{ text: 'a choice by ' }, ...formulaOf(m, x.a, true)];
+    case 'sext': return [{ text: 'sext(' }, ...formulaOf(m, x.a), { text: `, ${x.w})` }];
+    case 'slice': return [...formulaOf(m, x.a, true), { text: x.w === 1 ? `[${x.lo}]` : `[${x.lo + x.w - 1}:${x.lo}]` }];
+    case 'not': return [{ text: '~' }, ...formulaOf(m, x.a, true)];
+    case 'cat': return [{ text: 'cat(' }, ...formulaOf(m, x.a), { text: ', ' }, ...formulaOf(m, x.b), { text: ')' }];
     case 'add': case 'sub': case 'mul': case 'shl': {
       const mask = (1n << BigInt(x.w)) - 1n;
       const s = sumOf(x, 1n, x.w, { terms: new Map(), add: 0n, from: [] });
@@ -311,15 +327,15 @@ export function formulaOf(d: Design, x: Node, within = false): Piece[] {
       const out: Piece[] = [];
       for (const { node, times } of terms) {
         const by = times < 0n ? -times : times;
-        out.push({ text: out.length === 0 ? (times < 0n ? '-' : '') : times < 0n ? ' - ' : ' + ' }, ...formulaOf(d, node, terms.length > 1 || add !== 0n || by !== 1n || times < 0n), ...(by === 1n ? [] : [{ text: ` * ${decimal(by)}` }]));
+        out.push({ text: out.length === 0 ? (times < 0n ? '-' : '') : times < 0n ? ' - ' : ' + ' }, ...formulaOf(m, node, terms.length > 1 || add !== 0n || by !== 1n || times < 0n), ...(by === 1n ? [] : [{ text: ` * ${decimal(by)}` }]));
       }
-      const from = s.from.length > 0 ? { from: s.from } : {};
+      const from = origins(m, s.from, x.w, add & mask, add < 0n ? -add : add);
       if (out.length === 0) return [{ text: decimal(add & mask), ...from }];
       if (add !== 0n || s.from.length > 0) out.push({ text: add < 0n ? ' - ' : ' + ' }, { text: decimal(add < 0n ? -add : add), ...from });
       return paren(joined(out));
     }
   }
-  return paren([...formulaOf(d, x.a, true), { text: ` ${SIGNS[x.op]} ` }, ...formulaOf(d, x.b, true)]);
+  return paren([...formulaOf(m, x.a, true), { text: ` ${SIGNS[x.op]} ` }, ...formulaOf(m, x.b, true)]);
 }
 
 // The pieces without those that are empty.
@@ -336,8 +352,9 @@ const MOST_COMPARED = 4; // how many changes of each byte are run on to compare 
 // The changes of one byte with which the machine does not make `change`: of each byte the one that makes the least other
 // difference, and of these the first `most`. It tries for at most about `ms` milliseconds.
 export function stopsOf(rewind: Rewind, cells: readonly Cell[], change: Change, tier: Tier, most = 3, ms = Infinity): Stop[] {
-  const end = performance.now() + ms;
-  const enough = end - ms / 3; // when it stops trying changes, and compares those that it found
+  const began = performance.now();
+  const end = began + ms;
+  const enough = began + (2 * ms) / 3; // when it stops trying changes, and compares those that it found
   const d = rewind.session.design;
   const { readOnly } = new Analysis(d);
   const past = new Past(rewind, captureBefore(rewind, change.start), tier);

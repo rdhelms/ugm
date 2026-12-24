@@ -181,7 +181,7 @@ export class Causes {
     }
     const stops = this.stops.filter((x) => x.byte.content || this.host.canHold());
     if (stops.length === 0) return make('p', { className: 'note' }, 'No change of one byte was found that stops it and leaves the rest of the game as it is.');
-    return make('div', {}, make('p', { className: 'note' }, 'With any one of these changes, the game did not make this change when it lived through the moment again.'),
+    return make('div', {}, make('p', { className: 'note' }, 'A copy of the machine played that moment again. With any one of these changes, the number stayed as it was.'),
       make('ol', { id: 'stops', className: 'states' }, ...stops.map((x) => {
         const use = make('button', { className: 'button small' }, 'Use it');
         use.onclick = () => this.set(x.byte, x.now, BigInt(x.value));

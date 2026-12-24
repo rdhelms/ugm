@@ -607,6 +607,7 @@ input.text {
 #edit-count { font-size: 13px; margin-right: auto; font-variant-numeric: tabular-nums; }
 #mods:empty { display: none; }
 #rules-tools > .states, #numbers-panel #stops, #patches { margin: 0; }
+#stops .state-meta { white-space: normal; }
 #causes { list-style: none; padding: 0; }
 #causes:empty { display: none; }
 #causes > li { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-small); font-size: 13px; }
@@ -623,12 +624,9 @@ input.text.name { flex: 0 1 8em; width: 8em; }
 input.text.invalid { border-color: var(--danger); }
 #rules { display: block; width: 100%; box-sizing: border-box; font: 12.5px/1.6 var(--mono); color: var(--fg); background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: var(--radius-small); padding: 12px; tab-size: 2; resize: vertical; }
 :is(#found, #named) .state-tick { min-width: 3em; }
-:is(#found, #named) .state-actions { justify-content: flex-end; }
-@media (max-width: 720px) {
-  :is(#found, #named) li { grid-template-columns: auto 1fr; }
-  :is(#found, #named) .state-meta { grid-column: 2; grid-row: 1; }
-  :is(#found, #named) .state-actions { grid-column: 1 / -1; justify-content: flex-start; }
-}
+:is(#found, #named) li { grid-template-columns: auto 1fr; }
+:is(#found, #named) .state-meta { grid-column: 2; grid-row: 1; }
+:is(#found, #named) .state-actions { grid-column: 1 / -1; }
 .panel > #mods { margin-left: 20px; margin-right: 20px; }
 
 @media (prefers-reduced-motion: reduce) {
