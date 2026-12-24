@@ -1,0 +1,74 @@
+// The sound of the Bally Astrocade's I/O Chip: a master oscillator that three tones count, a vibrato and a noise. Arcade boards
+// of Bally Midway use the same chip.
+//
+// Derived from MAME's sound/astrocde.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// Clock: a tick is a clock of the processor.
+//
+// - Registers: 0 the master oscillator; 1, 2 and 3 the tones A, B and C; 4 the vibrato, bits 7..6 how slow and 5..0 how
+//   deep; 5 bits 3..0 the height of C, bit 4 the master oscillator varied by the noise and not by the vibrato, bit 5 the noise
+//   heard; 6 the heights of B (bits 7..4) and A (3..0); 7 the noise, bits 7..4 its height where heard, and all bits how it
+//   varies the master oscillator.
+// - The master oscillator counts up, one a tick; from 255 it starts again at 255 less register 0, plus, where the vibrato is
+//   low, register 4 bits 5..0, or, with register 5 bit 4, plus the noise's bits 7 to 14, bit 14 lowest, ANDed with register 7.
+//   Each time it does, every tone counts up by one, and from 255 its output changes and it starts again at 255 less its register.
+// - The noise is 15 bits, moved up by one each 64 ticks, with the opposite of bit 14 XOR bit 13 coming in; its output is bit 14.
+//   The vibrato is a bit of a count of the same 64 ticks: bit 9, 10, 11 or 12, by register 4 bits 7..6.
+component bally_sound {
+  in write: u1;
+  in register: u3;
+  in value: u8;
+  out strobe: u1;
+  out level: u16;     // the heights of what is high, 0 to 60, times 16, added over 32 ticks
+
+  mem held: u8[8];
+  reg master: u8;
+  mem count: u8[3];
+  reg high: u3;
+  reg vibrato: u13;
+  reg noise: u15;
+  reg part: u6;       // ticks, of 64
+  reg sum: u12;
+
+  wire now: u6;
+
+  comb {
+    let mix: u8 = held[5];
+    let heights: u8 = held[6];
+    let loud: u8 = held[7];
+    now = (high[0] == 1 ? zext(heights[3:0], 6) : 6'd0) + (high[1] == 1 ? zext(heights[7:4], 6) : 6'd0)
+      + (high[2] == 1 ? zext(mix[3:0], 6) : 6'd0) + (mix[5] == 1 && noise[14] == 1 ? zext(loud[7:4], 6) : 6'd0);
+    strobe = part[4:0] == 31;
+    level = cat(sum + zext(now, 12), 4'd0);
+  }
+
+  tick {
+    sum = strobe == 1 ? 12'd0 : sum + zext(now, 12);
+    part = part + 1;
+    if part == 0 {
+      noise = cat(noise[13:0], ~(noise[14] ^ noise[13]));
+      vibrato = vibrato + 1;
+    }
+    master = master + 1;
+    if master == 0 {
+      let speed: u8 = held[4];
+      let mix: u8 = held[5];
+      master = ~held[0];
+      if mix[4] == 1 {
+        master = master + (cat(noise[7], noise[8], noise[9], noise[10], noise[11], noise[12], noise[13], noise[14]) & held[7]);
+      } else if (vibrato >> (9 + zext(speed[7:6], 4)))[0] == 0 {
+        master = master + zext(speed[5:0], 8);
+      }
+      for t: u2 in 0..3 {
+        count[t] = count[t] + 1;
+        if count[t] == 0 {
+          high = high ^ (3'd1 << t);
+          count[t] = ~held[t + 1];
+        }
+      }
+    }
+    if write == 1 {
+      held[register] = value;
+    }
+  }
+}

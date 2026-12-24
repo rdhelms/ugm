@@ -146,6 +146,7 @@ import { vgaClGd5422 } from './vga-cl-gd5422.ts';
 import { sb16GamePort, sb16Guide, sb16MpuRoland } from './sb16.ts';
 import { agiDemos, agiScenes, agiScreens } from './agi-cycles.ts';
 import { agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2 } from './agi-sierra.ts';
+import { astrocadeTestCard } from './astrocade-test-card.ts';
 export const CHECKS: Check[] = [
   sn76489Mame,
   ay38910Mame,
@@ -160,6 +161,7 @@ export const CHECKS: Check[] = [
   v810Mame, v810Results,
   sticMame,
   creativisionTestCard,
+  astrocadeTestCard,
   intellivisionTestCard,
   megaDuckTestCard,
   myVisionTestCard,
