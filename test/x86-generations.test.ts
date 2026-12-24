@@ -30,7 +30,9 @@
 //
 // The pins of the two PC XTs with an FM chip were taken again when the YM3812 was given its reset pin, which both cards
 // hold at 0. Without the pin and what it does at 1, each canonical form is the one pinned before. They were taken again when it
-// was given the parameter WAVEFORMS, which is only in the names of its tables: without it there, each is the one pinned before.
+// was given the parameter WAVEFORMS, which is only in the names of its tables: without it there, each is the one pinned before. And again when it was given the
+// parameter HELD, which is 0 here, and the output `whole`, which neither card uses, and the converter became a function of its
+// own: with these three undone, each is the one pinned before.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -51,8 +53,8 @@ const PINS: [string, string, string][] = [
   ['ibmpc', 'ibm_pc_xt', '380d1ed3175adf375cbcfde8625cc0c76ea83ae755beef4f9bccbd593fdc0f8f'],
   ['ibmpc', 'ibm_pc_xt_ega', 'c540603e52fe6ee1a016ab8337a80816b084ae341197957f7fe0b48dbf97c86b'],
   ['ibmpc', 'ibm_pc_xt_vga', '187851d4a3492655cef478e66acf9b2f2f35bfac3f1fd934d7929c2b13d62a5f'],
-  ['ibmpc', 'ibm_pc_xt_vga_adlib', '3456b78fa1bb298abece1c0e458e82d519c2574dd0fcd6205d59ee3f96405031'],
-  ['ibmpc', 'ibm_pc_xt_vga_sb', '02eee113a52831ccf0b961698799893718ee2e36d46f6ed2cb629b1f6655aaf3'],
+  ['ibmpc', 'ibm_pc_xt_vga_adlib', '74d70539580899bd3a985eda565de97f30a687d4a6150dc48f7cefd376900276'],
+  ['ibmpc', 'ibm_pc_xt_vga_sb', '4077e68e669f6c80e630fe142e5f89f6a1ab84848da9a215eca565c30eb39dee'],
   ['dos-pc', 'dos_pc', 'd62cb184d262c3e58f9e72523ec401946542cc15a1c6c81151f2a54cc93268c6'],
 ];
 
