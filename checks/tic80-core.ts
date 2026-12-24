@@ -33,7 +33,7 @@ const old = (): files.Cartridge => {
   const { palette, waves, ...rest } = short().banks[0];
   return { code: short().code, banks: [rest, ...short().banks.slice(1)] };
 };
-const FORMS: Record<string, [file: () => Uint8Array, instead?: () => Uint8Array]> = {
+const FORMS: Record<string, [file: () => Uint8Array | Promise<Uint8Array>, instead?: () => Uint8Array]> = {
   'chunks': [() => files.chunks(short())],
   'chunks, a long program': [() => files.chunks(long())],
   'chunks, the first colours': [() => files.defaults(old())],
@@ -42,8 +42,8 @@ const FORMS: Record<string, [file: () => Uint8Array, instead?: () => Uint8Array]
   'chunks, a compressed program': [() => files.zipped(short()), () => files.chunks(short())],
   'a text': [() => files.text(short())],
   'a text, a long program, two characters at the end of a line': [() => files.text(long(), '\r\n')],
-  'a picture': [() => files.picture(short(), 9), () => files.chunks(short())],
-  'a picture, a long program, not compressed': [() => files.picture(long(), 0), () => files.chunks(long())],
+  'a picture': [() => files.picture(short(), true), () => files.chunks(short())],
+  'a picture, a long program, not compressed': [() => files.picture(long(), false), () => files.chunks(long())],
 };
 export const PROGRAMS = [...EXAMPLES, ...CARDS.map(([name]) => name), ...Object.keys(FORMS)];
 // A program's file, as UGM reads it or as the core does.

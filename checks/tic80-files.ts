@@ -1,7 +1,5 @@
 // A TIC-80 cartridge in each of the forms of file that machines/tic80 reads, for its checks.
 
-import { deflateSync } from 'node:zlib';
-
 // The parts of a bank: the number of its chunk in a .tic file, its name in a program's text, how many lines it has there, and of how many
 // bytes, and whether the digits of a byte are exchanged there.
 const PARTS = {
@@ -45,8 +43,24 @@ export const chunks = ({ code, banks }: Cartridge, as: Partial<Record<Part, numb
   if (program) for (let k = 0; k <= last; k++) out.push(chunk(5, last - k, bytes.subarray(k * 65536, (k + 1) * 65536)));
   return Buffer.concat(out);
 };
+// Bytes as RFC 1950 holds them: compressed, or as they are, in blocks of at most 65,535.
+const compressed = async (b: Uint8Array): Promise<Uint8Array> =>
+  new Uint8Array(await new Response(new Blob([new Uint8Array(b)]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+const stored = (b: Uint8Array): Uint8Array => {
+  const out: Uint8Array[] = [Uint8Array.of(0x78, 0x01)];
+  for (let k = 0; k < b.length; k += 65535) {
+    const n = Math.min(65535, b.length - k);
+    out.push(Uint8Array.of(k + n === b.length ? 1 : 0, n & 255, n >> 8, ~n & 255, (~n >> 8) & 255), b.subarray(k, k + n));
+  }
+  let [low, high] = [1, 0];
+  for (const x of b) {
+    low = (low + x) % 65521;
+    high = (high + low) % 65521;
+  }
+  return Buffer.concat([...out, Uint8Array.of(high >> 8, high & 255, low >> 8, low & 255)]);
+};
 // Older files have the program compressed.
-export const zipped = (c: Cartridge): Buffer => Buffer.concat([chunks(c, {}, false), chunk(16, 0, deflateSync(Buffer.from(c.code, 'latin1')))]);
+export const zipped = async (c: Cartridge): Promise<Buffer> => Buffer.concat([chunks(c, {}, false), chunk(16, 0, await compressed(Buffer.from(c.code, 'latin1')))]);
 // Chunks that give the bank's first colours and waves without having them.
 export const defaults = (c: Cartridge): Buffer => Buffer.concat([chunk(17, 0, Buffer.alloc(0)), chunks(c)]);
 
@@ -62,8 +76,8 @@ const pngChunk = (name: string, data: Uint8Array): Buffer => {
   ends.writeUInt32BE(crc(body), 4);
   return Buffer.concat([ends.subarray(0, 4), body, ends.subarray(4)]);
 };
-// A picture of 256 by 256 grey dots with the cartridge in a chunk of its own.
-export const picture = (c: Cartridge, level: number): Buffer => {
+// A picture of 256 by 256 grey dots with the cartridge in a chunk of its own, compressed or not.
+export const picture = async (c: Cartridge, small: boolean): Promise<Buffer> => {
   const head = Buffer.alloc(13);
   head.writeUInt32BE(256, 0);
   head.writeUInt32BE(256, 4);
@@ -71,8 +85,8 @@ export const picture = (c: Cartridge, level: number): Buffer => {
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]),
     pngChunk('IHDR', head),
-    pngChunk('IDAT', deflateSync(Buffer.alloc(257 * 256))),
-    pngChunk('caRt', deflateSync(chunks(c), { level })),
+    pngChunk('IDAT', await compressed(Buffer.alloc(257 * 256))),
+    pngChunk('caRt', small ? await compressed(chunks(c)) : stored(chunks(c))),
     pngChunk('IEND', Buffer.alloc(0)),
   ]);
 };
