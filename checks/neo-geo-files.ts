@@ -4,3 +4,6 @@ export const FILES = [
   'machines/ym2612/ym2612.ugm', 'machines/ym3812/ym3812.ugm', 'machines/ay38910/ay38910.ugm',
   'machines/z80/z80.ugm', 'machines/m68000/m68000.ugm',
 ];
+
+// Those of the Neo Geo CD.
+export const CD_FILES = [...FILES, 'machines/neo-geo/cd.ugm', 'machines/lc8951/lc8951.ugm', 'machines/compact-disc/compact-disc.ugm'];

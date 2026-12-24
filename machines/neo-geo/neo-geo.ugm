@@ -75,7 +75,23 @@ component neogeo_aes(MIB: u32 = 16) {
   comb {
     board.pad1 = pad1;
     board.pad2 = pad2;
-    board.cabinet = 0;
+    board.cabinet = 0;    board.unit_dout = 0;
+    board.unit_ipl = 0;
+    board.unit_vector = 0;
+    board.master = 0;
+    board.master_at = 0;
+    board.master_strobe = 0;
+    board.master_writes = 0;
+    board.master_data = 0;
+    board.area = 0;
+    board.sprite_bank = 0;
+    board.sample_bank = 0;
+    board.ram_vectors = 0;
+    board.z80_waits = 0;
+    board.z80_reset = 0;
+    board.no_sprites = 0;
+    board.no_fixed = 0;
+    board.dark = 0;
   }
 }
 
@@ -102,24 +118,73 @@ component neogeo_mvs(MIB: u32 = 16) {
   comb {
     board.pad1 = cat(1'b0, pad1[8:0]);
     board.pad2 = cat(1'b0, pad2[8:0]);
-    board.cabinet = cat(pad1[11:10], pad2[9], pad1[9]);
+    board.cabinet = cat(pad1[11:10], pad2[9], pad1[9]);    board.unit_dout = 0;
+    board.unit_ipl = 0;
+    board.unit_vector = 0;
+    board.master = 0;
+    board.master_at = 0;
+    board.master_strobe = 0;
+    board.master_writes = 0;
+    board.master_data = 0;
+    board.area = 0;
+    board.sprite_bank = 0;
+    board.sample_bank = 0;
+    board.ram_vectors = 0;
+    board.z80_waits = 0;
+    board.z80_reset = 0;
+    board.no_sprites = 0;
+    board.no_fixed = 0;
+    board.dark = 0;
   }
 }
 
-component neogeo_board(MVS: u1 = 0, MIB: u32 = 16) {
+// CD = 1 is the board of the Neo Geo CD, whose unit (cd.ugm) drives the inputs from unit_dout on, which are 0 on the others.
+component neogeo_board(MVS: u1 = 0, MIB: u32 = 16, CD: u1 = 0) {
   in pad1: u10;
   in pad2: u10;
   in cabinet: u4;        // 1: held. Bits 0..3: coin 1, coin 2, service, test
+  in unit_dout: u16;     // what the unit's registers read as
+  in unit_ipl: u1;       // the unit interrupts
+  in unit_vector: u8;
+  in master: u1;         // the unit wants the 68000's bus, or has it: then these are its access
+  in master_at: u24;
+  in master_strobe: u1;
+  in master_writes: u1;
+  in master_data: u16;
+  in area: u3;           // the RAM at E00000
+  in sprite_bank: u2;
+  in sample_bank: u1;
+  in ram_vectors: u1;
+  in z80_waits: u1;
+  in z80_reset: u1;
+  in no_sprites: u1;
+  in no_fixed: u1;
+  in dark: u1;
   out ssg: u16;
+  out left: u16;         // the YM2610's other parts
+  out right: u16;
+  out ba: u24;           // the access of this tick, which takes effect while `strobe` is 1
+  out strobe: u1;
+  out writes: u1;
+  out upper: u1;
+  out lower: u1;
+  out going: u16;        // the word that it writes
+  out word: u16;         // or reads
+  out told: u1;          // the 68000 takes the unit's vector
+  out released: u1;      // the 68000 has let go of its bus
 
+  // The Neo Geo CD's RAM in place of the cartridge: where in `rom` its parts begin.
+  const CD_SAMPLES: u28 = 0x400000;
+  const CD_FIXED: u28 = 0x500000;
+  const CD_SOUND: u28 = 0x520000;
   const BANKS: u8[4] = [30, 14, 6, 2];
 
   mem rom: u8[MIB * 1048576];
-  mem bios: u8[131072];
+  mem bios: u8[131072 + 393216 * CD];
   mem sound_bios: u8[131072];
-  mem ram: u16[32768];
+  mem ram: u16[32768 + 1015808 * CD];
   mem sound_ram: u8[2048];
-  mem card: u8[2048];
+  mem card: u8[2048 + 6144 * CD];
   mem backup: u16[32768];
   mem banks: u8[4] = BANKS;   // the Z80's, at F000, E000, C000 and 8000
 
@@ -156,10 +221,6 @@ component neogeo_board(MVS: u1 = 0, MIB: u32 = 16) {
   reg nmi_on: u1;
   reg answer: u8;
 
-  wire ba: u24;
-  wire strobe: u1;
-  wire word: u16;
-  wire writes: u1;
   wire z_io: u1;              // the Z80 reads or writes a port, in the tick in which this takes effect
   wire ym_a: u24;
   wire ym_b: u24;
@@ -195,19 +256,46 @@ component neogeo_board(MVS: u1 = 0, MIB: u32 = 16) {
     return little(rom[4096 + at], rom[4097 + at]);
   }
 
+  // The byte of `rom` that bits 7..0 of a word at E00000-EFFFFF reach. The Z80's place reaches the sampled sound while the Z80 has its RAM (MAME).
+  fn upload_at() -> u28 {
+    return area == 5 ? CD_FIXED + zext(ba[17:1], 28)
+      : area == 4 && z80_waits ? CD_SOUND + zext(ba[16:1], 28)
+      : CD_SAMPLES + zext(cat(sample_bank, ba[19:1]), 28);
+  }
+  fn upload_there() -> u1 { return area == 1 || area == 5 || area == 4 && (!z80_waits || ba[19:17] == 0); }
+  // Where a word of the sprites' tiles has its bits 7..0; bits 15..8 are 2 bytes on.
+  fn tiles_at() -> u28 { return zext(cat(sprite_bank, ba[19:2], 1'b0, ba[1]), 28); }
+  fn upload_word() -> u16 {
+    if area == 0 { return cat(rom[tiles_at() + 2], rom[tiles_at()]); }
+    if !upload_there() { return 0xFFFF; }
+    let v = rom[upload_at()];
+    return cat(v, v);
+  }
+
   comb {
     // The 68000's bus.
     let iack: u1 = cpu.as == 1 && cpu.fc == 7;
-    ba = cat(cpu.addr, 1'b0);
-    strobe = cpu.as == 1 && as_ticks == 1 && iack == 0;
-    writes = strobe == 1 && cpu.rw == 0;
-    let vectors: u1 = latch[1] == 0 && ba[21:7] == 0 && (ba[23:22] == 0 || ba[23:22] == 3);
+    let copies: u1 = CD == 1 && cpu.bg == 1;
+    released = copies;
+    ba = copies ? master_at : cat(cpu.addr, 1'b0);
+    strobe = copies ? master_strobe : cpu.as == 1 && as_ticks == 1 && iack == 0;
+    writes = strobe == 1 && (copies ? master_writes : !cpu.rw);
+    upper = copies || cpu.uds == 1;
+    lower = copies || cpu.lds == 1;
+    going = copies ? master_data : cpu.data;
+    let vectors: u1 = CD == 1 ? !ram_vectors && ba[23:7] == 0 : latch[1] == 0 && ba[21:7] == 0 && (ba[23:22] == 0 || ba[23:22] == 3);
     let p1: u8 = ~pad1[7:0];
     let p2: u8 = ~pad2[7:0];
     let region: u4 = ba[23:20];
     let part: u3 = ba[19:17];
     let is_bios: u1 = vectors == 1 ? ba[23] == 0 : region == 0xC;
-    word = is_bios == 1 ? little(bios[cat(ba[16:1], 1'b0)], bios[cat(ba[16:1], 1'b1)])
+    word = CD == 1 && iack == 1 ? zext(cpu.addr[2:0] == 2 ? unit_vector : cpu.addr[2:0] == 1 ? 8'd26 : 8'd25, 16)
+      : CD == 1 && is_bios == 1 ? little(bios[cat(ba[18:1], 1'b0)], bios[cat(ba[18:1], 1'b1)])
+      : CD == 1 && region < 2 ? ram[ba[20:1]]
+      : CD == 1 && region == 0xE ? upload_word()
+      : CD == 1 && ba[23:9] == 0x7F80 ? unit_dout
+      : CD == 1 && (region == 2 || region > 0xC) ? open_bus
+      : is_bios == 1 ? little(bios[cat(ba[16:1], 1'b0)], bios[cat(ba[16:1], 1'b1)])
       : region == 0 || region == 2 || region == 0xC ? program(ba & 0x3FFFFF)
       : region == 1 ? ram[ba[15:1]]
       : region == 3 ? (part == 0 ? cat(p1, MVS == 0 || ba[7] == 0 ? 8'hFF : cat(!cabinet[3], 7'd0))
@@ -216,32 +304,37 @@ component neogeo_board(MVS: u1 = 0, MIB: u32 = 16) {
         : part == 4 ? cat(MVS, MVS == 1 ? 3'b111 : 3'b000, ~pad2[9], ~pad2[8], ~pad1[9], ~pad1[8], 8'hFF)
         : part == 6 ? video.dout : open_bus)
       : region < 8 ? video.palette_dout
-      : region < 0xC && MVS == 0 ? (cpu.uds == 1 && latch[4] == 1 ? cat(8'hFF, card[ba[11:1]]) : 16'hFFFF)
+      : region < 0xC && MVS == 0 ? (CD == 1 ? (ba[21:14] == 0 ? cat(8'hFF, card[ba[13:1]]) : 16'hFFFF)
+        : cpu.uds == 1 && latch[4] == 1 ? cat(8'hFF, card[ba[11:1]]) : 16'hFFFF)
       : region == 0xD && MVS == 1 ? backup[ba[15:1]]
       : open_bus;
     cpu.din = word;
-    cpu.vpa = iack;
-    cpu.br = 0;
+    cpu.vpa = iack == 1 && CD == 0;
+    told = CD == 1 && iack == 1 && as_ticks == 1 && cpu.addr[2:0] == 2;
+    cpu.br = CD == 1 && master == 1;
     cpu.berr = 0;
     cpu.in_reset = 0;
-    cpu.ipl = zext(video.ipl, 3);
+    cpu.ipl = CD == 0 ? zext(video.ipl, 3) : video.timer_due == 1 ? 3'd3 : unit_ipl == 1 ? 3'd2 : video.end_due == 1 ? 3'd1 : 3'd0;
 
     // The video chips.
     video.a = ba[3:1];
-    video.wr = writes == 1 && region == 3 && part == 6 && cpu.uds == 1;
-    video.din = cpu.data;
+    video.wr = writes == 1 && region == 3 && part == 6 && upper == 1;
+    video.din = going;
     video.palette_a = ba[12:1];
     video.palette_wr = writes == 1 && region >= 4 && region < 8;
     video.bank = latch[7];
     video.shadow = latch[0];
+    video.no_sprites = no_sprites;
+    video.no_fixed = no_fixed;
+    video.dark = dark;
     video.sprites_at = sprites_at;
     video.sprites_mask = sprites_mask;
     video.fixed_from_rom = MVS == 0 || latch[5] == 1;
     video.fixed_at = fixed_at;
     video.fixed_mask = fixed_mask;
 
-    calendar.wr = MVS == 1 && writes == 1 && region == 3 && part == 4 && ba[6:4] == 5 && cpu.lds == 1;
-    calendar.din = cpu.data[2:0];
+    calendar.wr = MVS == 1 && writes == 1 && region == 3 && part == 4 && ba[6:4] == 5 && lower == 1;
+    calendar.din = going[2:0];
 
     // The Z80's side.
     let za: u16 = zcpu.addr;
@@ -250,12 +343,13 @@ component neogeo_board(MVS: u1 = 0, MIB: u32 = 16) {
       : za[13] == 0 ? cat(banks[2][6:0], za[12:0])
       : za[12] == 0 ? cat(banks[1], za[11:0]) : cat(1'b0, banks[0], za[10:0]);
     let port: u4 = za[3:0];
-    zcpu.clock_enable = third == 2;
-    z_io = third == 2 && zcpu.iorq == 1 && (zcpu.rd == 1 || zcpu.wr == 1);
-    zcpu.reset = 0;
+    zcpu.clock_enable = third == 2 && !z80_waits;
+    z_io = zcpu.clock_enable == 1 && zcpu.iorq == 1 && (zcpu.rd == 1 || zcpu.wr == 1);
+    zcpu.reset = z80_reset;
     zcpu.int = ym.irq;
     zcpu.nmi = waiting == 1 && nmi_on == 1;
     zcpu.din = zcpu.iorq == 1 ? (zcpu.rd == 0 ? 8'hFF : port == 0 ? command : port[3:2] == 1 ? ym.dout : 8'h00)
+      : CD == 1 ? rom[CD_SOUND + zext(za, 28)]
       : za[15:11] == 0x1F ? sound_ram[za[10:0]]
       : MVS == 1 && za[15] == 0 && latch[5] == 0 && sound_bios_length != 0 ? sound_bios[zext(za, 17)]
       : rom[sound_at + (zext(z_bank, 28) & sound_mask)];
@@ -268,11 +362,24 @@ component neogeo_board(MVS: u1 = 0, MIB: u32 = 16) {
     ym_b = ym.vb;
     ym.va_din = zext(ym_a, 28) < a_size ? rom[a_at + zext(ym_a, 28)] : 8'h00;
     ym.vb_din = zext(ym_b, 28) < b_size ? rom[b_at + zext(ym_b, 28)] : 8'h00;
-    ssg = (sext(ym.ssg, 32) * 0x4925)[31:16];   // 2/7 of it, in 65536ths
+    ssg = z80_reset ? 16'd0 : (sext(ym.ssg, 32) * 0x4925)[31:16];   // 2/7 of it, in 65536ths
+    left = z80_reset ? 16'd0 : ym.left;
+    right = z80_reset ? 16'd0 : ym.right;
   }
 
   tick {
-    if read_file == 0 {
+    if CD == 1 {
+      if read_file == 0 {
+        read_file = 1;
+        fixed_at = CD_FIXED;
+        fixed_mask = 0x1FFFF;
+        a_at = CD_SAMPLES;
+        a_size = 0x100000;
+        b_at = CD_SAMPLES;
+        b_size = 0x100000;
+        sprites_mask = 0x3FFFFF;
+      }
+    } else if read_file == 0 {
       read_file = 1;
       let fixed: u28 = 4096 + size_at(0);
       let sound: u28 = fixed + size_at(1);
@@ -294,43 +401,54 @@ component neogeo_board(MVS: u1 = 0, MIB: u32 = 16) {
 
     // Writes on the 68000's bus.
     if writes == 1 {
-      let d: u16 = cpu.data;
+      let d: u16 = going;
       let region: u4 = ba[23:20];
       let part: u3 = ba[19:17];
-      if region == 1 {
+      if CD == 1 && region < 2 {
+        let old: u16 = ram[ba[20:1]];
+        ram[ba[20:1]] = cat(upper == 1 ? d[15:8] : old[15:8], lower == 1 ? d[7:0] : old[7:0]);
+      } else if CD == 1 && region == 0xE {
+        if area == 0 {
+          if lower == 1 { rom[tiles_at()] = d[7:0]; }
+          if upper == 1 { rom[tiles_at() + 2] = d[15:8]; }
+        } else if upload_there() && lower == 1 { rom[upload_at()] = d[7:0]; }
+      } else if CD == 1 && region >= 8 && region < 0xC {
+        if lower == 1 && ba[21:14] == 0 { card[ba[13:1]] = d[7:0]; }
+      } else if region == 1 {
         let old: u16 = ram[ba[15:1]];
-        ram[ba[15:1]] = cat(cpu.uds == 1 ? d[15:8] : old[15:8], cpu.lds == 1 ? d[7:0] : old[7:0]);
-      } else if region == 2 {
-        if ba[19:4] == 0xFFFF && cpu.lds == 1 {
+        ram[ba[15:1]] = cat(upper == 1 ? d[15:8] : old[15:8], lower == 1 ? d[7:0] : old[7:0]);
+      } else if CD == 0 && region == 2 {
+        if ba[19:4] == 0xFFFF && lower == 1 {
           bank = ((zext(d[2:0], 28) + 1) << 20) >= program_size ? 3'd0 : d[2:0];
         }
       } else if region == 3 {
-        if part == 1 && cpu.uds == 1 {
+        if part == 1 && upper == 1 {
           command = d[15:8];
           waiting = 1;
         }
-        if part == 5 && cpu.lds == 1 {
+        if part == 5 && lower == 1 {
           let one: u8 = 8'd1 << ba[3:1];
           latch = ba[4] == 1 ? latch | one : latch & ~one;
         }
       } else if MVS == 0 && region >= 8 && region < 0xC {
-        if cpu.uds == 1 && latch[3:2] == 0b10 {
+        if upper == 1 && latch[3:2] == 0b10 {
           card[ba[11:1]] = d[7:0];
         }
       } else if MVS == 1 && region == 0xD && latch[6] == 1 {
         let old: u16 = backup[ba[15:1]];
-        backup[ba[15:1]] = cat(cpu.uds == 1 ? d[15:8] : old[15:8], cpu.lds == 1 ? d[7:0] : old[7:0]);
+        backup[ba[15:1]] = cat(upper == 1 ? d[15:8] : old[15:8], lower == 1 ? d[7:0] : old[7:0]);
       }
     }
-    if strobe == 1 && cpu.rw == 1 {
+    if strobe == 1 && writes == 0 {
       open_bus = word;
     }
     as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
 
     // The Z80's side.
     let za: u16 = zcpu.addr;
-    if third == 2 && zcpu.mreq == 1 && zcpu.wr == 1 && za[15:11] == 0x1F {
-      sound_ram[za[10:0]] = zcpu.data;
+    if zcpu.clock_enable == 1 && zcpu.mreq == 1 && zcpu.wr == 1 {
+      if CD == 1 { rom[CD_SOUND + zext(za, 28)] = zcpu.data; }
+      else if za[15:11] == 0x1F { sound_ram[za[10:0]] = zcpu.data; }
     }
     if z_io == 1 {
       if za[3:0] == 0 {
