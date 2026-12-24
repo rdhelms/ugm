@@ -45,8 +45,8 @@
 // initial SSP and PC from addresses 0 to 7, and the two prefetches) with SR at 0x2700: supervisor mode, no trace,
 // mask 7.
 //
-// Bus arbitration. While `br` is 1 at the end of a bus cycle or idle period, the processor starts no other: `bg` is 1
-// and every bus output but the address is released (as, uds, lds are 0) until `br` is 0.
+// Bus arbitration. While `br` is 1 the processor starts no bus cycle, and `bg` is 1 from the end of the one in progress:
+// every bus output but the address is released (as, uds, lds are 0) until `br` is 0. An instruction's idle clocks go on.
 //
 // Bus errors. When `berr` is 1 in the last clock of a bus cycle, no device answered the cycle: what it read is not used,
 // the instruction ends there, and the processor runs the bus error's exception (vector 2), whose frame and 50 clocks are
@@ -236,7 +236,7 @@ component m68000 {
   reg ipl_cycle: u3; // `ipl` in the first clock of the cycle in progress
   reg ipl_cycle_before: u3; // and of the one before it
   reg ipl_before: u3; // `ipl_taken` at the start of the instruction before
-  reg granted: u1; // the bus is granted: `br` held the processor at the end of a cycle
+  reg granted: u1; // `br` was 1 and no bus cycle was in progress in the clock before
 
   comb {
     let busy: u1 = cycle != IDLE && clock >= 2 && granted == 0;
@@ -252,11 +252,7 @@ component m68000 {
   }
 
   tick {
-    if br == 1 && clock == cycle_len {
-      granted = 1;
-      return;
-    }
-    granted = 0;
+    granted = br == 1 && (cycle == IDLE || clock == cycle_len);
     if clock == cycle_len {
       if boundary == 1 {
         boundary = 0;
@@ -280,6 +276,7 @@ component m68000 {
           advance();
         }
       }
+      if br == 1 && next_cycle != IDLE { return; }
       begin();
     } else {
       clock = clock + 1;

@@ -188,3 +188,98 @@ test('the 80386EX\'s 16-bit bus: a doubleword in two cycles, a misaligned word i
   const w = run(...I386EX, [0xB8, 0x22, 0x11, 0xA3, 0x01, 0x20, ...HLT], { waits: 1n }).cycles;
   assert.deepEqual(w.map(({ addr, be, clocks }) => [addr, be, clocks]), [[0x2000, 0b10, 2], [0x2002, 0b01, 2]]);
 });
+
+// Another master that takes the bus every few ticks, for 2 to 6 ticks at a time, so that it asks at every point of the
+// processor's cycles. While it has the bus, what is on the data lines is its own, and the processor's writes go nowhere.
+const sharedBus = (model: string, lanes: number): string => `
+component shared_bus {
+  inst cpu: ${model};
+  mem ram: u8[65536];
+  reg asks: u1;
+  reg count: u4;    // the ticks for which it has asked for the bus, or has left it alone, or has had it
+  reg has: u1;      // it has the bus in this tick
+  reg turns: u16;   // how often it has had the bus
+  reg broken: u16;  // the ticks in which the processor used the bus that it had given away
+  comb {
+    cpu.intr = 0;
+    cpu.nmi = 0;
+    cpu.hold = asks;
+    cpu.reset = 0;
+    cpu.busy = 0;
+    cpu.error = 0;
+    cpu.ready = 1;
+    cpu.bs16 = 0;
+    cpu.bs8 = 0;
+    cpu.brdy = 0;
+    cpu.ken = 0;
+    cpu.cache_flush = 0;
+    cpu.eads = 0;
+    cpu.eaddr = 0;
+    cpu.a20m = 0;
+    let a: u16 = cpu.addr[15:0];
+    cpu.din = has == 1 ? ${8 * lanes}'h${'5A'.repeat(lanes)} : ${lanes === 1 ? 'ram[a]' : 'cat(ram[a + 3], ram[a + 2], ram[a + 1], ram[a])'};
+  }
+  tick {
+    let a: u16 = cpu.addr[15:0];
+    if has == 1 && (cpu.hlda == 0 || cpu.rd == 1 || cpu.wr == 1) {
+      broken = broken + 1;
+    }
+    if cpu.wr == 1 && has == 0 {
+      for k: u3 in 0..${lanes} {
+        if (cpu.be >> k)[0] == 1 {
+          ram[a + zext(k, 16)] = (cpu.data >> (zext(k, 6) * 8))[7:0];
+        }
+      }
+    }
+    count = count + 1;
+    if asks == 0 {
+      if count >= 3 + zext(turns[2:0], 4) {
+        asks = 1;
+        count = 0;
+      }
+    } else if cpu.hlda == 1 {
+      if has == 0 {
+        has = 1;
+        turns = turns + 1;
+        count = 0;
+      } else if count >= 1 + zext(turns[4:3], 4) {
+        has = 0;
+        asks = 0;
+        count = 0;
+      }
+    }
+  }
+}`;
+
+const WHOLE = 'x86(GEN = 4, ADDR = 32, QUEUE_BITS = 5, FPU = 3, BUS = 2, TICK = 1';
+for (const [name, dir, model, lanes] of [
+  ['8088', ...I8088],
+  ['80386', ...I386],
+  ['80486', ...I486],
+  ['80486 by whole instructions', 'i486', `${WHOLE})`, 4],
+  ['80486 by whole instructions, 12 clocks a tick', 'i486', `${WHOLE}, CLOCKS = 12)`, 4],
+] as [string, string, string, number][]) {
+  test(`the ${name} that has given the bus to another master (HLDA) begins no cycle until HOLD falls`, () => {
+    const s = new Session(elaborate([...machineSources(dir), { file: 'bench.ugm', text: sharedBus(model, lanes) }], 'shared_bus'));
+    const m = s.machine;
+    const ram = new Uint32Array(65536);
+    ram.set([0xEA, 0x00, 0x10, 0x00, 0x00], 0xFFF0);
+    // The 256 words from 2000h, each 3 more than the one before, added up in DX and copied to 3000h.
+    ram.set([
+      0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0, 0x31, 0xD2, // XOR AX, AX; MOV DS, AX; MOV ES, AX; XOR DX, DX
+      0xBE, 0x00, 0x20, 0xBF, 0x00, 0x30, 0xB9, 0x00, 0x01, 0xFC, // MOV SI, 2000h; MOV DI, 3000h; MOV CX, 256; CLD
+      0xAD, 0x01, 0xC2, 0xAB, 0xE2, 0xFA, // LODSW; ADD DX, AX; STOSW; LOOP
+      ...HLT,
+    ], 0x1000);
+    const words = [...Array(256).keys()].map((i) => 3 * i + 7);
+    words.forEach((x, i) => ram.set([x & 0xFF, x >> 8], 0x2000 + 2 * i));
+    m.writeMemory(m.memSlot('ram'), ram);
+    s.run(100000);
+    const reg = (n: string): number => Number(m.regValue(m.regSlot(n)));
+    m.copyMemory(m.memSlot('ram'), ram);
+    assert.equal(reg('broken'), 0, 'ticks in which it used the bus');
+    assert.ok(reg('turns') > 200, `the other master had the bus ${reg('turns')} times`);
+    assert.equal(Number(m.memValue(m.memSlot('cpu.r'), 2)) & 0xFFFF, words.reduce((x, y) => x + y) & 0xFFFF, 'the sum of what it read');
+    assert.deepEqual([...ram.subarray(0x3000, 0x3200)], [...ram.subarray(0x2000, 0x2200)], 'what it wrote');
+  });
+}

@@ -1,0 +1,44 @@
+{
+  "machine": "mc68901",
+  "name": "Motorola MC68901",
+  "summary": "The multi-function peripheral (MFP): eight pins that ask for interrupts, an interrupt controller of 16 channels, four timers and a serial port. The Atari ST and the Sharp X68000 have one.",
+  "partOf": [
+    "Atari ST",
+    "Sharp X68000"
+  ],
+  "parts": {
+    "mc68901": {
+      "name": "MFP",
+      "about": "The pins, the interrupt controller, the serial port and the registers.",
+      "members": {
+        "timer_a": "Timer A",
+        "timer_b": "Timer B",
+        "timer_c": "Timer C",
+        "timer_d": "Timer D"
+      }
+    },
+    "mfp_timer": {
+      "name": "Timer",
+      "about": "A counter of eight bits that a crystal’s clock or a pin counts down, and that asks for an interrupt at its end.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "Clock Signal's MFP68901",
+      "url": "https://github.com/TomHarte/CLK/blob/d80960d8623e8779d2d7eb0854098d4ddedd2656/Components/68901/MFP68901.cpp",
+      "revision": "d80960d8623e8779d2d7eb0854098d4ddedd2656",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2015 Thomas Harte",
+      "licenceText": "licences/clk-MIT.txt"
+    },
+    {
+      "name": "MAME's mc68901.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/mc68901.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder, AJR",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -35,6 +35,9 @@
 // - Output: `out_a`, `out_b` and `out_c` are the channels' volumes: a channel at a fixed level has that level's
 //   volume while it sounds and 0 while it does not; a channel on the envelope has the envelope level's volume while
 //   it sounds and the envelope's level 0's while it does not. `level` is their sum.
+// - `joined` is the volume of the three outputs when a board connects them to one load of 1000 ohms, on a scale from 0
+//   to 32766: each channel then loads the others, and two channels are less than twice as loud as one. It is that of
+//   ay8910.cpp's build_3D_table, within 10 of 32766, and is meant for a board that connects the outputs so.
 //
 // YM = 1 gives Yamaha's YM2149 as ay8910.cpp gives it (ym2149_device, its pin 26 high): its registers read back all
 // 8 bits as written; its envelope has 32 steps (counting down from 31) and takes a step every `period` steps of the
@@ -62,6 +65,7 @@ component ay38910(YM: u1 = 0) {
   out out_b: u16;
   out out_c: u16;
   out level: u16;     // two's complement
+  out joined: u16;    // two's complement
 
   // From ay8910_param's resistances r(l): f(l) = (1/r(l) + u) / (1/8000000 + 1/1000 + 1/r(l) + u), where u is 1/800000
   // for levels 1..15 and 0 for level 0; VOLUME[l] = round(10922 * (f(l) - f(0)) / (f(15) - f(0))).
@@ -76,6 +80,14 @@ component ay38910(YM: u1 = 0) {
     0xFFEA, 0, 30, 73, 98, 127, 153, 183, 225, 273, 318, 370, 447, 537, 623, 721,
     870, 1044, 1216, 1412, 1699, 2037, 2367, 2741, 3319, 3991, 4670, 5427, 6634, 7979, 9419, 10922,
   ];
+  // For `joined`. With G the conductance that a level adds to that of level 0, divided by level 15's, a volume v is
+  // FULL * G / (ALONE + G), and three outputs with the sum S of their Gs give WHOLE * S / (TOGETHER + S). ALONE and
+  // TOGETHER are the conductances of the load, of the pull-ups and pull-downs and of level 0, for one output and for
+  // three, divided by level 15's; ALONE, TOGETHER and G are in units of 1/8192.
+  const ALONE: u32 = YM == 1 ? 32'd7942 : 32'd23854;
+  const FULL: u32 = YM == 1 ? 32'd21511 : 32'd42726;
+  const TOGETHER: u32 = YM == 1 ? 32'd19699 : 32'd26674;
+  const WHOLE: u32 = YM == 1 ? 32'd59030 : 32'd68329;
   // The envelope's last step: 15, or the YM2149's 31.
   const ENV_TOP: u5 = YM == 1 ? 5'd31 : 5'd15;
 
@@ -130,6 +142,11 @@ component ay38910(YM: u1 = 0) {
     return YM == 1 ? VOLUME_YM[lv] : VOLUME[lv];
   }
 
+  // G + 8 of a volume. The one volume below 0 is that of the YM2149's envelope at level 0, whose G is -8.
+  fn conductance(v: u16) -> u32 {
+    return v[15] == 1 ? 32'd0 : zext(v, 32) * ALONE / (FULL - zext(v, 32)) + 8;
+  }
+
   comb {
     strobe = clock == 1 && prescale == 7;
     pa = port_a;
@@ -146,6 +163,10 @@ component ay38910(YM: u1 = 0) {
     out_b = vb;
     out_c = vc;
     level = va + vb + vc;
+    let sum: u32 = conductance(va) + conductance(vb) + conductance(vc);
+    let below: u1 = sum < 24;
+    let part: u32 = WHOLE * (below == 1 ? 32'd24 - sum : sum - 24) / (TOGETHER + sum - 24);
+    joined = below == 1 ? 16'd0 - part[15:0] : part[15:0];
   }
 
   tick {
