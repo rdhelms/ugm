@@ -1,0 +1,33 @@
+{
+  "machine": "ym2610",
+  "name": "Yamaha YM2610 (OPNB)",
+  "summary": "The sound chip of the Neo Geo: four voices of FM synthesis, three square waves with noise, six channels of sampled sound at one fixed rate and one at any rate, and two timers.",
+  "partOf": [
+    "Neo Geo (AES and MVS)"
+  ],
+  "parts": {
+    "ym2610": {
+      "name": "YM2610",
+      "about": "Four FM channels (the YM2612's circuit), the square waves and noise of the YM2149, and seven channels that play sampled sound from their own memory, each sample 4 bits that say how far the sound moves.",
+      "members": {
+        "a_regs": "Registers of the six sampled channels",
+        "a_at": "Where each sampled channel reads",
+        "a_value": "What each sampled channel gives",
+        "a_on": "Sampled channels that play",
+        "b_regs": "Registers of the channel of any rate",
+        "b_at": "Where the channel of any rate reads",
+        "flags": "Flags of the ends"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ymfm (src/ymfm_opn.cpp, src/ymfm_fm.ipp, src/ymfm_adpcm.cpp)",
+      "url": "https://github.com/aaronsgiles/ymfm/tree/81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "licence": "BSD-3-Clause",
+      "notice": "Copyright (c) 2021, Aaron Giles\nAll rights reserved.",
+      "licenceText": "licences/ymfm-BSD-3-Clause.txt"
+    }
+  ]
+}

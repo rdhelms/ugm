@@ -36,17 +36,29 @@
 //
 // At power-on every register is 0 except B4-B6 of each part, which are C0 (both outputs on), as ymfm resets them.
 //
+// OPNB = 1 gives the FM part of Yamaha's YM2610 (machines/ym2610), as ymfm gives it: the same operators, envelopes, LFO
+// and timers. It has no DAC to take a channel's place (2A-2C hold nothing), channels 0 and 3 give nothing, and part I's
+// registers below 1D and part II's below 30 belong to the chip's other parts, so that writes of them do nothing here.
+// Each operator's output is shifted right 1, not 5, before the sum, no sum is clipped, and `left` and `right` hold the
+// sum of the channels as two's complement. `env_step` is 1 when the next sample steps the envelopes.
+//
 // Not described: the chip's busy time, the status's busy bit, and the test registers (21, 2C bits other than 3).
 
-component ym2612 {
+component ym2612(OPNB: u1 = 0) {
+  // The bits of the output, and of one channel's, and how far each operator's output is shifted right in it.
+  const SUM: u8 = OPNB == 1 ? 18 : 12;
+  const ONE: u8 = OPNB == 1 ? 16 : 10;
+  const SHIFT: u4 = OPNB == 1 ? 1 : 5;
+
   in a: u2;
   in wr: u1;
   in din: u8;
   in step: u1;
   out dout: u8;
   out irq: u1;
-  out left: u12;
-  out right: u12;
+  out left: u(SUM);
+  out right: u(SUM);
+  out env_step: u1;
 
   // Each operator's register offset (operator s = 12 * part + 3 * k + c, at offset 0x100 * part + 4 * k + c), and
   // each channel's.
@@ -134,15 +146,16 @@ component ym2612 {
   reg ta_left: u11;          // samples to timer A's overflow
   reg tb_on: u1;
   reg tb_left: u13;
-  reg channel_out: u10;      // the output of the channel last computed, two's complement
-  reg sum_left: u12;
-  reg sum_right: u12;
+  reg channel_out: u(ONE);   // the output of the channel last computed, two's complement
+  reg sum_left: u(SUM);
+  reg sum_right: u(SUM);
 
   comb {
     irq = flags != 0;
     dout = a == 0 ? cat(6'b000000, flags) : 8'h00;
     left = sum_left;
     right = sum_right;
+    env_step = env_count[1:0] == 2;
   }
 
   fn oreg(base: u9, s: u5) -> u8 {
@@ -347,6 +360,9 @@ component ym2612 {
 
   // A value as 9 bits, beyond which it is held (-257 to 256, as ymfm clips it).
   fn clip(v: u16) -> u16 {
+    if OPNB == 1 {
+      return v;
+    }
     if slt(v, 16'hFEFF) {
       return 16'hFEFF;
     }
@@ -357,8 +373,11 @@ component ym2612 {
   }
 
   // The DAC's value for a channel's 9-bit output: one step larger away from 0.
-  fn dac(v: u10) -> u12 {
-    return v[9] == 1 ? sext(v, 12) - 3 : sext(v, 12) + 4;
+  fn dac(v: u(ONE)) -> u(SUM) {
+    if OPNB == 1 {
+      return sext(v, SUM);
+    }
+    return v[ONE - 1] == 1 ? sext(v, SUM) - 3 : sext(v, SUM) + 4;
   }
 
   proc write_register(r: u9, x: u8) {
@@ -419,6 +438,12 @@ component ym2612 {
       return;
     }
     if address[8] != a[1] {
+      return;
+    }
+    if OPNB == 1 {
+      if address >= 0x1D && address[8:4] != 0x10 && address[8:4] != 0x11 && address[8:4] != 0x12 {
+        write_register(address, x);
+      }
       return;
     }
     if address == 0x2A {
@@ -523,17 +548,17 @@ component ym2612 {
     } else if i4 == 7 {
       m4 = v2 + v3;
     }
-    var total: u16 = sar(sext(volume(s4, phase[s4][19:10] + half(m4), am), 16), 5);
+    var total: u16 = sar(sext(volume(s4, phase[s4][19:10] + half(m4), am), 16), SHIFT);
     if alg[7] == 1 {
-      total = clip(total + sar(v1, 5));
+      total = clip(total + sar(v1, SHIFT));
     }
     if alg[8] == 1 {
-      total = clip(total + sar(v2, 5));
+      total = clip(total + sar(v2, SHIFT));
     }
     if alg[9] == 1 {
-      total = clip(total + sar(v3, 5));
+      total = clip(total + sar(v3, SHIFT));
     }
-    channel_out = total[9:0];
+    channel_out = total[ONE - 1:0];
   }
 
   proc sample() {
@@ -574,26 +599,29 @@ component ym2612 {
       fb_last[c] = fb_in[c];
     }
     for k: u5 in 0..24 {
-      ssg(k);
-      if env_count[1:0] == 0 {
-        envelope(k, env_count[31:2]);
+      // The YM2610's channels 0 and 3, whose operators are the multiples of 3, are never heard.
+      if OPNB == 0 || k % 3 != 0 {
+        ssg(k);
+        if env_count[1:0] == 0 {
+          envelope(k, env_count[31:2]);
+        }
+        phase[k] = phase[k] + phase_step(k, lfo_pm);
       }
-      phase[k] = phase[k] + phase_step(k, lfo_pm);
     }
-    // Each channel in turn on the DAC: a silent channel gives 0, and with the DAC on, channel 5's place is the DAC's
+    // Each channel in turn on the YM2612's DAC: a silent channel gives 0, and with the DAC on, channel 5's place is the DAC's
     // value where channel 5's left or right output is on, and 0 where it is off.
-    var l: u12 = 0;
-    var r: u12 = 0;
+    var l: u(SUM) = 0;
+    var r: u(SUM) = 0;
     for c: u3 in 0..6 {
-      var vl: u10 = 0;
-      var vr: u10 = 0;
+      var vl: u(ONE) = 0;
+      var vr: u(ONE) = 0;
       if c == 5 && dac_on == 1 {
-        vl = creg(0xB4, 5)[7] == 1 ? sext(dac_data, 10) : 10'd0;
-        vr = creg(0xB4, 5)[6] == 1 ? sext(dac_data, 10) : 10'd0;
-      } else if active[c] == 1 {
+        vl = creg(0xB4, 5)[7] == 1 ? sext(dac_data, ONE) : 0;
+        vr = creg(0xB4, 5)[6] == 1 ? sext(dac_data, ONE) : 0;
+      } else if active[c] == 1 && (OPNB == 0 || (c != 0 && c != 3)) {
         channel(c);
-        vl = creg(0xB4, c)[7] == 1 ? channel_out : 10'd0;
-        vr = creg(0xB4, c)[6] == 1 ? channel_out : 10'd0;
+        vl = creg(0xB4, c)[7] == 1 ? channel_out : 0;
+        vr = creg(0xB4, c)[6] == 1 ? channel_out : 0;
       }
       l = l + dac(vl);
       r = r + dac(vr);

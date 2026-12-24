@@ -6,50 +6,21 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { Session, sha256 } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
-import { heard, RUNS, YMFM_HEARD, YMFM_REVISION, type Command } from '../checks/ym2151-ymfm.ts';
-import { nodeEnv } from './corpus.ts';
-import { machineDesign, root } from './load.ts';
-
-const YMFM_FILES: [string, string][] = [
-  ['LICENSE', '2d2e9213c170a9866c616fa85b6da993a6724e10befc61f468ed9bfb84c4691c'],
-  ['src/ymfm.h', 'f5ab6fed63c8669abab8403e0e93132e1dad0ae4d8e4954e7836ab9e5b228405'],
-  ['src/ymfm_fm.h', '1b27bfb7fa4963d7c54cb06fd9bf659450362d8ed496c6af7d487b068cac45c9'],
-  ['src/ymfm_fm.ipp', '4fb7fe59d4494a19e9f9c7888eb644a63d86e109fdefb27a8117bf6a5f6ab4b9'],
-  ['src/ymfm_opm.h', 'cab750257fe757cdab52fcf01917777c2b926ffa4c0aa2c8c9c714784e9aee7b'],
-  ['src/ymfm_opm.cpp', '2235d57101d26cdd70d4021fd1f3b8116faeba6fd5efb2ca83ba3be1298b22dc'],
-];
-
-// ymfm's YM2151, built into .cache once per revision; null when the host has no C++ compiler.
-async function oracle(): Promise<string | null> {
-  if (spawnSync('c++', ['--version']).status !== 0) return null;
-  const dir = join(root, '.cache', 'ymfm-opm', YMFM_REVISION);
-  const exe = join(dir, 'ym2151-oracle');
-  if (existsSync(exe)) return exe;
-  mkdirSync(join(dir, 'src'), { recursive: true });
-  for (const [path, hash] of YMFM_FILES) {
-    const bytes = await nodeEnv.fetch(`https://raw.githubusercontent.com/aaronsgiles/ymfm/${YMFM_REVISION}/${path}`);
-    assert.equal(sha256(bytes), hash, `ymfm's ${path} at the revision this check was written for`);
-    writeFileSync(join(dir, path), bytes);
-  }
-  execFileSync('c++', ['-O2', '-std=c++14', `-I${join(dir, 'src')}`, '-o', exe, join(root, 'test', 'ym2151-oracle.cpp'), join(dir, 'src', 'ymfm_opm.cpp')]);
-  return exe;
-}
+import { heard, RUNS, YMFM_HEARD, type Command } from '../checks/ym2151-ymfm.ts';
+import { machineDesign } from './load.ts';
+import { ymfmGives, ymfmOracle } from './ymfm.ts';
 
 // What ymfm's YM2151 gives for a run, in the bytes that test/ym2151-oracle.cpp writes.
 function ymfm(exe: string, commands: Command[]): Uint8Array {
-  const text = commands.map((c) => (typeof c === 'number' ? `s ${c}` : `w ${c[0].toString(16)} ${c[1].toString(16)}`)).join('\n');
-  return new Uint8Array(execFileSync(exe, { input: `${text}\n`, maxBuffer: 1 << 28 }));
+  return ymfmGives(exe, commands.map((c) => (typeof c === 'number' ? `s ${c}` : `w ${c[0].toString(16)} ${c[1].toString(16)}`)));
 }
 
 const design = machineDesign('ym2151', 'ym2151');
 
 test('ymfm\'s YM2151 gives, for each run of checks/ym2151-ymfm.ts, the bytes whose SHA-256 the check records', async (t) => {
-  const exe = await oracle();
+  const exe = await ymfmOracle('ym2151-oracle', ['opm']);
   if (!exe) return t.skip('this host has no C++ compiler');
   const got = RUNS.map(([, commands]) => sha256(ymfm(exe, commands)));
   assert.deepEqual(got, YMFM_HEARD);

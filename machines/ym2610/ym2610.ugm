@@ -1,0 +1,335 @@
+// The Yamaha YM2610 (OPNB): four channels of four-operator FM synthesis, a square-wave and noise generator of three
+// channels (SSG), six channels of sampled sound at a fixed rate (ADPCM-A) and one at any rate (ADPCM-B), and two
+// timers; the sound chip of the Neo Geo.
+//
+// Its FM part is machines/ym2612 with OPNB = 1, and its SSG is the YM2149's (machines/ay38910 with YM = 1), whose
+// levels are MAME's of that chip. The rest is derived from ymfm's src/ymfm_opn.cpp and src/ymfm_adpcm.cpp
+// (BSD-3-Clause, revision 81aec25; see about.json derivedFrom), against which checks/ym2610-ymfm.ts checks it.
+//
+// Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. An FM and ADPCM sample takes 144 cycles,
+// and `strobe` is 1 in the tick that starts one; the SSG takes a step every 32 cycles, and `ssg_strobe` is 1 in the tick
+// of each. The clock input has a cycle in at least 16 of the ticks between two samples: the chip reads its sampled
+// sound's bytes one a tick after a sample starts.
+//
+// Bus: on the rise of `wr`, `din` is written to the address register of part I (a = 0) or of part II (a = 2), or to the
+// register that the address names (a = 1 for part I, a = 3 for part II; a write to the other part's data port is
+// ignored). `dout` gives, with a = 0, the status (bit 7 busy, for 192 cycles after a data write; bit 1 timer B's flag,
+// bit 0 timer A's); with a = 1, the SSG register that the address names (00-0D), FF for 0E and 0F, 1 for FF, and 0 for
+// the others; with a = 2, the flags of the sampled sound's ends (bit 7 ADPCM-B, bits 5..0 the ADPCM-A channels); with
+// a = 3, 0. `irq` is 1 while either timer's flag is.
+//
+// Sampled sound: `va` is the address of an ADPCM-A byte and `va_din` the byte there; `vb` and `vb_din` are ADPCM-B's.
+//
+// Registers of part I:
+//   00-0D the SSG's
+//   10 bit 7 ADPCM-B plays from its start, bit 4 it repeats, bit 0 resets it      11 bits 7, 6 it is heard left, right
+//   12, 13 its start, 14, 15 its end (in 256-byte blocks, low byte first; the end's block is played)
+//   19, 1A its rate: it takes a sample in rate / 65536 of the chip's samples      1B its volume
+//   1C bits 7, 5..0: 1 clears the flag of an end and holds it at 0 while the bit stays 1
+//   1D-FF the FM part's (machines/ym2612)
+// and of part II:
+//   00 bits 5..0 choose ADPCM-A channels; bit 7 = 0 starts them, 1 stops them      01 bits 5..0 their volume together
+//   08-0D bits 7, 6 a channel is heard left, right; bits 4..0 its volume
+//   10-15, 18-1D a channel's start, low and high byte; 20-25, 28-2D its end (in 256-byte blocks; the end's is played)
+//   30-FF the FM part's
+//
+// ADPCM-A: every third sample, each channel that plays takes 4 bits: the high half of a byte, then the low. They move a
+// 12-bit value (that wraps) by a step of STEPS, whose index they move by STEP_MOVE. A channel ends where the low 20 bits
+// of its address reach those of the block after its end. ADPCM-B: its 4 bits move a 16-bit value (that is held at its
+// limits) by its step, which they multiply by SCALE / 64; the output goes in a straight line from one value to the next.
+//
+// Not described: the chip's test registers (part I's 21, part II's 02); reads of the sampled sound's memory through 18.
+component ym2610 {
+  in clock: u1;
+  in a: u2;
+  in wr: u1;
+  in din: u8;
+  in va_din: u8;
+  in vb_din: u8;
+  out dout: u8;
+  out irq: u1;
+  out va: u24;
+  out vb: u24;
+  out strobe: u1;
+  out left: u16;       // two's complement
+  out right: u16;
+  out ssg_strobe: u1;
+  out ssg: u16;        // the sum of the SSG's three channels, two's complement
+
+  const STEPS: u11[49] = [
+    16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157,
+    173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166,
+    1282, 1411, 1552,
+  ];
+  const STEP_MOVE: u7[8] = [0x7F, 0x7F, 0x7F, 0x7F, 2, 5, 7, 9];   // two's complement
+  const SCALE: u8[8] = [57, 57, 57, 57, 77, 102, 128, 153];
+  // Each ADPCM-A channel is at first heard on both sides at its full volume.
+  const HEARD: u8[48] = [0; 8, 0xDF; 6, 0; 34];
+  const STEP_MIN: u15 = 127;
+  const STEP_MAX: u15 = 24576;
+
+  inst fm: ym2612(OPNB = 1);
+  inst psg: ay38910(YM = 1);
+
+  reg address: u9;
+  reg wr_last: u1;
+  reg busy: u8;              // cycles that the busy flag stays
+  reg cycles: u8;            // cycles since the last sample started, 0..143
+  reg ssg_cycles: u2;        // cycles, of which the SSG's clock has one in every 4
+  reg flags: u8;             // the flags of the ends, with bit 6 ADPCM-B's as it last was
+  reg masked: u8 = 0x40;     // the flags that are held at 0
+  reg todo: u3;              // 1 to 6: ADPCM-A channel todo - 1 is due; 7: ADPCM-B is
+  reg steps_a: u1;           // this sample moves the ADPCM-A channels
+
+  mem a_regs: u8[48] = HEARD;
+  mem a_at: u24[6];
+  mem a_byte: u8[6];
+  mem a_low: u1[6];          // the byte's low half is next
+  mem a_value: u12[6];       // two's complement
+  mem a_step: u6[6];
+  reg a_on: u6;
+  reg a_left: u18;           // the sums of the channels, two's complement
+  reg a_right: u18;
+  reg part_left: u18;        // the sums so far in this sample
+  reg part_right: u18;
+
+  mem b_regs: u8[12];
+  reg b_at: u24;
+  reg b_byte: u8;
+  reg b_low: u1;
+  reg b_on: u1;
+  reg b_ended: u1;
+  reg b_place: u16;          // how far the output is from b_last to b_value
+  reg b_value: u16;          // two's complement
+  reg b_last: u16;
+  reg b_step: u15 = STEP_MIN;
+  reg b_left: u16;
+  reg b_right: u16;
+
+  fn clamp(v: u20) -> u16 {
+    return sgt(v, 20'h07FFF) ? 16'h7FFF : slt(v, 20'hF8000) ? 16'h8000 : v[15:0];
+  }
+
+  comb {
+    let written: u1 = wr == 1 && wr_last == 0;
+    let ssg_address: u1 = written == 1 && a[0] == 0;
+    fm.a = a;
+    fm.wr = wr;
+    fm.din = din;
+    fm.step = clock == 1 && cycles == 0;
+    strobe = fm.step;
+    ssg_strobe = psg.strobe;
+    psg.clock = clock == 1 && ssg_cycles == 0;
+    psg.latch = ssg_address;
+    psg.din = ssg_address == 1 && a[1] == 1 ? 8'hFF : din;   // an address of part II is none of the SSG's
+    psg.wr = written == 1 && a == 1 && address < 0x0E;
+    psg.pa_in = 0xFF;
+    psg.pb_in = 0xFF;
+    irq = fm.irq;
+    dout = a == 0 ? cat(busy != 0, 5'b00000, fm.dout[1:0])
+      : a == 1 ? (address < 0x0E ? psg.dout : address < 0x10 ? 8'hFF : address == 0xFF ? 8'h01 : 8'h00)
+      : a == 2 ? flags & ~masked : 8'h00;
+    va = a_at[todo == 0 || todo == 7 ? 3'd0 : todo - 1];
+    vb = b_at;
+    left = clamp(sext(fm.left, 20) + sext(a_left, 20) + sext(b_left, 20));
+    right = clamp(sext(fm.right, 20) + sext(a_right, 20) + sext(b_right, 20));
+    ssg = psg.level;
+  }
+
+  // Whether address `at` is that of the block after an ADPCM-A channel's end, in the low 20 bits.
+  fn a_ends(c: u3, at: u24) -> u1 {
+    let end: u16 = cat(a_regs[0x28 + zext(c, 6)], a_regs[0x20 + zext(c, 6)]) + 1;
+    return at[19:0] == cat(end[11:0], 8'h00);
+  }
+
+  // One step of ADPCM-A channel c, whose byte at a_at[c] is `va_din`.
+  proc a_move(c: u3) {
+    if (a_on >> c)[0] == 0 {
+      a_value[c] = 0;
+      return;
+    }
+    var half: u4 = a_byte[c][3:0];
+    if a_low[c] == 0 {
+      if a_ends(c, a_at[c]) == 1 {
+        a_on = a_on & ~(6'd1 << c);
+        a_value[c] = 0;
+        flags = flags | (8'd1 << c);
+        return;
+      }
+      a_byte[c] = va_din;
+      a_at[c] = a_at[c] + 1;
+      half = va_din[7:4];
+    }
+    a_low[c] = !a_low[c];
+    let by: u15 = zext(cat(half[2:0], 1'b1), 15) * zext(STEPS[a_step[c]], 15);
+    let delta: u12 = by[14:3];
+    a_value[c] = half[3] == 1 ? a_value[c] - delta : a_value[c] + delta;
+    let next: u7 = zext(a_step[c], 7) + STEP_MOVE[half[2:0]];
+    a_step[c] = next[6] == 1 ? 6'd0 : next > 48 ? 6'd48 : next[5:0];
+  }
+
+  // What ADPCM-A channel c gives: its value times (15 - the volume's low 3 bits) / 2^(5 + the volume's high bits), its
+  // low two bits 0; nothing at the lowest volume.
+  fn a_out(c: u3) -> u16 {
+    let quiet: u7 = zext(a_regs[8 + zext(c, 6)][4:0] ^ 0x1F, 7) + zext(a_regs[1][5:0] ^ 0x3F, 7);
+    if quiet >= 63 {
+      return 0;
+    }
+    let v: u20 = sext(cat(a_value[c], 4'b0000), 20) * zext(4'd15 - zext(quiet[2:0], 4), 20);
+    return sar(v, 4'd5 + zext(quiet[5:3], 4))[15:0] & 0xFFFC;
+  }
+
+  proc b_start() {
+    b_ended = 0;
+    b_on = 1;
+    b_at = cat(b_regs[3], b_regs[2], 8'h00);
+    b_low = 0;
+    b_byte = 0;
+    b_place = 0;
+    b_value = 0;
+    b_last = 0;
+    b_step = STEP_MIN;
+  }
+
+  proc b_move() {
+    if b_regs[0][7] == 0 || b_on == 0 {
+      b_on = 0;
+      return;
+    }
+    let place: u17 = zext(b_place, 17) + zext(cat(b_regs[10], b_regs[9]), 17);
+    b_place = place[15:0];
+    if place[16] == 0 {
+      return;
+    }
+    var half: u4 = b_byte[3:0];
+    if b_low == 0 {
+      b_byte = vb_din;
+      half = vb_din[7:4];
+    }
+    b_low = !b_low;
+    if b_low == 0 {
+      if b_at == cat(b_regs[5], b_regs[4], 8'hFF) {
+        if b_regs[0][4] == 0 {
+          b_value = 0;
+          b_last = 0;
+          b_on = 0;
+          b_ended = 1;
+          return;
+        }
+        b_start();
+      } else {
+        b_at = b_at == 0xFFFFFF ? 24'd0 : b_at + 1;
+      }
+    }
+    b_last = b_value;
+    let by: u19 = zext(cat(half[2:0], 1'b1), 19) * zext(b_step, 19);
+    let delta: u20 = zext(by[18:3], 20);
+    b_value = clamp(half[3] == 1 ? sext(b_value, 20) - delta : sext(b_value, 20) + delta);
+    let step: u23 = (zext(b_step, 23) * zext(SCALE[half[2:0]], 23)) >> 6;
+    b_step = step < 127 ? STEP_MIN : step > 24576 ? STEP_MAX : step[14:0];
+  }
+
+  // What ADPCM-B gives: the value between its last two at b_place, times its volume / 512.
+  fn b_out() -> u16 {
+    let between: u34 = sext(b_last, 34) * (34'h10000 - zext(b_place, 34)) + sext(b_value, 34) * zext(b_place, 34);
+    let v: u25 = sext(between[31:16], 25) * zext(b_regs[11], 25);
+    return v[24:9];
+  }
+
+  proc write() {
+    if a[0] == 0 {
+      address = cat(a[1], din);
+      return;
+    }
+    if address[8] != a[1] {
+      return;
+    }
+    busy = 192;
+    if address >= 0x10 && address < 0x1C {
+      b_regs[address[3:0]] = din;
+      if address == 0x10 {
+        if din[7] == 1 {
+          b_start();
+        } else {
+          b_ended = 0;
+        }
+        if din[0] == 1 {
+          b_on = 0;
+          b_ended = 0;
+          b_low = 0;
+          b_byte = 0;
+          b_place = 0;
+          b_at = 0;
+          b_value = 0;
+          b_last = 0;
+          b_step = STEP_MIN;
+        }
+      }
+    } else if address == 0x1C {
+      masked = din | 0x40;
+      flags = flags & ~(din & 0xBF);
+    } else if address >= 0x100 && address < 0x130 {
+      a_regs[address[5:0]] = din;
+      if address == 0x100 {
+        for c: u3 in 0..6 {
+          if (din >> c)[0] == 1 {
+            a_on = din[7] == 1 ? a_on & ~(6'd1 << c) : a_on | (6'd1 << c);
+            if din[7] == 0 {
+              a_at[c] = cat(a_regs[0x18 + zext(c, 6)], a_regs[0x10 + zext(c, 6)], 8'h00);
+              a_low[c] = 0;
+              a_byte[c] = 0;
+              a_value[c] = 0;
+              a_step[c] = 0;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  tick {
+    if clock == 1 {
+      if busy != 0 {
+        busy = busy - 1;
+      }
+      ssg_cycles = ssg_cycles + 1;
+      cycles = cycles == 143 ? 8'd0 : cycles + 1;
+    }
+    if wr == 1 && wr_last == 0 {
+      write();
+    }
+    wr_last = wr;
+    if strobe == 1 {
+      todo = 1;
+      steps_a = fm.env_step;
+      part_left = 0;
+      part_right = 0;
+    } else if todo == 7 {
+      todo = 0;
+      b_move();
+      // The flag of ADPCM-B's end follows its end, and bit 6 holds what it was.
+      if b_ended != flags[6] {
+        flags = cat(b_ended, b_ended, flags[5:0]);
+      }
+      b_left = b_regs[1][7] == 1 ? b_out() : 16'd0;
+      b_right = b_regs[1][6] == 1 ? b_out() : 16'd0;
+    } else if todo != 0 {
+      let c: u3 = todo - 1;
+      if steps_a == 1 {
+        a_move(c);
+      }
+      let v: u16 = a_out(c);
+      if a_regs[8 + zext(c, 6)][7] == 1 {
+        part_left = part_left + sext(v, 18);
+      }
+      if a_regs[8 + zext(c, 6)][6] == 1 {
+        part_right = part_right + sext(v, 18);
+      }
+      if c == 5 {
+        a_left = part_left;
+        a_right = part_right;
+      }
+      todo = todo + 1;
+    }
+  }
+}

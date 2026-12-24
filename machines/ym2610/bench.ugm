@@ -1,0 +1,49 @@
+// A YM2610 with its sampled sound's memory in place, for checks/ym2610-ymfm.ts: the byte at each address is a function of
+// the address. The chip's clock runs while `run` is 1. At the end of each sample, `heard` gives its output on both
+// sides and its two status bytes.
+component ym2610_bench {
+  in run: u1;
+  in a: u2;
+  in wr: u1;
+  in din: u8;
+
+  inst chip: ym2610;
+  reg cycle: u8;
+  reg status_kept: u8;
+  wire status: u8;
+  wire last: u1;
+  wire left: u16;
+  wire right: u16;
+  wire ends: u8;
+
+  host clock main(ticks = 8000000);
+  host audio heard(samples = 8000000, seconds = 144, strobe = last, channels = [left, right, status, ends]);
+
+  fn byte_at(at: u24) -> u8 {
+    let x: u24 = at * 167 + (at >> 8) * 59;
+    return x[7:0] ^ (at >> 5)[7:0];
+  }
+
+  comb {
+    chip.clock = run;
+    chip.a = run == 0 ? a : cycle == 143 ? 2'd2 : 2'd0;
+    chip.wr = wr;
+    chip.din = din;
+    chip.va_din = byte_at(chip.va);
+    chip.vb_din = byte_at(chip.vb);
+    last = run == 1 && cycle == 143;
+    left = chip.left;
+    right = chip.right;
+    ends = chip.dout;
+    status = status_kept;
+  }
+
+  tick {
+    if run == 1 {
+      if cycle == 142 {
+        status_kept = chip.dout;
+      }
+      cycle = cycle == 143 ? 8'd0 : cycle + 1;
+    }
+  }
+}

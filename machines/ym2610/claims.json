@@ -1,0 +1,75 @@
+{
+  "machine": "ym2610",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ymfm-ym2610",
+      "subject": "ym2610_bench",
+      "statement": "In each of the 16 runs of checks/ym2610-ymfm.ts (8 written to exercise the four FM channels with each algorithm and with their sum held at its limits, the LFO, the third channel's own frequencies and CSM, the timers, the six ADPCM-A channels' starts, stops, ends, volumes and sides, ADPCM-B's rates, volumes, sides, ends, repeats and resets, and all of it together; and 8 of random writes to every register of both parts), the output of the FM and ADPCM parts on each side in every sample, every status byte and every byte of the ends' flags equal those of ymfm's YM2610 at revision 81aec25, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The bytes of the sampled sounds are a function of their address (machines/ym2610/bench.ugm). The SSG's output is not compared. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "ymfm's YM2610 (src/ymfm_opn.cpp, src/ymfm_fm.ipp and src/ymfm_adpcm.cpp), driven by test/ym2610-oracle.cpp",
+        "url": "https://github.com/aaronsgiles/ymfm/blob/81aec25ccbb98f4873a255f7551ac4dadac59b4a/src/ymfm_opn.cpp",
+        "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of ymfm's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ymfm's ymfm_opn.cpp, ymfm_fm.ipp and ymfm_adpcm.cpp at revision 81aec25",
+          "url": "https://github.com/aaronsgiles/ymfm/blob/81aec25ccbb98f4873a255f7551ac4dadac59b4a/src/ymfm_opn.cpp"
+        }
+      },
+      "check": "ym2610-ymfm",
+      "expect": {
+        "unit": "run",
+        "total": 16,
+        "passing": 16
+      }
+    },
+    {
+      "id": "ssg-is-the-ym2149",
+      "subject": "ay38910",
+      "statement": "Its SSG gives what MAME's YM2149 gives: the description takes the component ay38910 from a source whose SHA-256 is that of the source from which machines/ym2149 takes it (checks/shared-component.ts), with YM = 1 as machines/ym2149 has it, and on that source the YM2149's claim matches-mame-ym2149 states that all 14 runs of checks/ay38910-mame.ts give the volumes and the bytes read that MAME's ym2149_device gives.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's YM2149 (ym2149_device in src/devices/sound/ay8910.cpp), driven by test/ay38910-oracle.cpp built with UGM_YM2149",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/ay8910.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's ay8910.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/ay8910.cpp"
+        }
+      },
+      "check": "ym2610-ay38910-of-ym2149",
+      "expect": {
+        "unit": "component",
+        "total": 1,
+        "passing": 1
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "ym2610_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ym2610_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ym2610_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ym2610_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "ym2610-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

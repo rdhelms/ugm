@@ -8,49 +8,15 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { Session, sha256 } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
-import { heard, inCardTime, RUNS, YMFM_CARD_HEARD, YMFM_HEARD, YMFM_REVISION, type Command } from '../checks/ym3812-ymfm.ts';
-import { nodeEnv } from './corpus.ts';
-import { machineDesign, root } from './load.ts';
-
-const YMFM_FILES: [string, string][] = [
-  ['LICENSE', '2d2e9213c170a9866c616fa85b6da993a6724e10befc61f468ed9bfb84c4691c'],
-  ['src/ymfm.h', 'f5ab6fed63c8669abab8403e0e93132e1dad0ae4d8e4954e7836ab9e5b228405'],
-  ['src/ymfm_fm.h', '1b27bfb7fa4963d7c54cb06fd9bf659450362d8ed496c6af7d487b068cac45c9'],
-  ['src/ymfm_fm.ipp', '4fb7fe59d4494a19e9f9c7888eb644a63d86e109fdefb27a8117bf6a5f6ab4b9'],
-  ['src/ymfm_opl.h', 'b01d13720c61cf040d10a2e68ee3e002e4467b9c795978514d58be6245dcbda5'],
-  ['src/ymfm_opl.cpp', 'e745673678d0de9733488427397e794d42348bb000dd45f6665d6f063963d517'],
-  ['src/ymfm_adpcm.h', '5933691971493b853a9be443f6e6fd74f63869aa21225f66dd89fc20de20914d'],
-  ['src/ymfm_adpcm.cpp', '74e5ded129ea7e532112e5b637d0a7bd4e127fd83331f1fac32011723051d4e0'],
-  ['src/ymfm_pcm.h', 'd738b45f9406da413d29334ec062f217c42811af68ffa599ae4a2dc839cc2200'],
-  ['src/ymfm_pcm.cpp', '3099d770b876dcdcb8a4c15df48fcc3475f22eca5a144b66581bfa7ebbf499ab'],
-];
-
-// ymfm's YM3812, built into .cache once per revision; null when the host has no C++ compiler.
-async function oracle(): Promise<string | null> {
-  if (spawnSync('c++', ['--version']).status !== 0) return null;
-  const dir = join(root, '.cache', 'ymfm', YMFM_REVISION);
-  const exe = join(dir, 'ym3812-oracle');
-  if (existsSync(exe)) return exe;
-  mkdirSync(join(dir, 'src'), { recursive: true });
-  for (const [path, hash] of YMFM_FILES) {
-    const bytes = await nodeEnv.fetch(`https://raw.githubusercontent.com/aaronsgiles/ymfm/${YMFM_REVISION}/${path}`);
-    assert.equal(sha256(bytes), hash, `ymfm's ${path} at the revision this check was written for`);
-    writeFileSync(join(dir, path), bytes);
-  }
-  execFileSync('c++', ['-O2', '-std=c++14', `-I${join(dir, 'src')}`, '-o', exe, join(root, 'test', 'ym3812-oracle.cpp'),
-    ...['ymfm_opl.cpp', 'ymfm_adpcm.cpp', 'ymfm_pcm.cpp'].map((f) => join(dir, 'src', f))]);
-  return exe;
-}
+import { heard, inCardTime, RUNS, YMFM_CARD_HEARD, YMFM_HEARD, type Command } from '../checks/ym3812-ymfm.ts';
+import { machineDesign } from './load.ts';
+import { ymfmGives, ymfmOracle } from './ymfm.ts';
 
 // What ymfm's YM3812 gives for a run, in the bytes that test/ym3812-oracle.cpp writes.
 function ymfm(exe: string, commands: Command[]): Uint8Array {
-  const text = commands.map((c) => (typeof c === 'number' ? `s ${c}` : `w ${c[0].toString(16)} ${c[1].toString(16)}`)).join('\n');
-  return new Uint8Array(execFileSync(exe, { input: `${text}\n`, maxBuffer: 1 << 28 }));
+  return ymfmGives(exe, commands.map((c) => (typeof c === 'number' ? `s ${c}` : `w ${c[0].toString(16)} ${c[1].toString(16)}`)));
 }
 
 const design = machineDesign('ym3812', 'ym3812');
@@ -73,14 +39,14 @@ test('the ROM tables of Yamaha\'s FM operators (FM_LOGSIN, FM_EXP), which the YM
 });
 
 test('ymfm\'s YM3812 gives, for each run of checks/ym3812-ymfm.ts, the bytes whose SHA-256 the check records', async (t) => {
-  const exe = await oracle();
+  const exe = await ymfmOracle('ym3812-oracle', ['opl', 'adpcm', 'pcm']);
   if (!exe) return t.skip('this host has no C++ compiler');
   assert.equal(RUNS.length, YMFM_HEARD.length);
   RUNS.forEach(([name, commands], k) => assert.equal(sha256(ymfm(exe, commands)), YMFM_HEARD[k], name));
 });
 
 test('ymfm\'s YM3812 gives, for each run of checks/ym3812-ymfm.ts in card time, the bytes whose SHA-256 the check records', async (t) => {
-  const exe = await oracle();
+  const exe = await ymfmOracle('ym3812-oracle', ['opl', 'adpcm', 'pcm']);
   if (!exe) return t.skip('this host has no C++ compiler');
   assert.equal(RUNS.length, YMFM_CARD_HEARD.length);
   RUNS.forEach(([name, commands], k) => assert.equal(sha256(ymfm(exe, inCardTime(commands))), YMFM_CARD_HEARD[k], name));

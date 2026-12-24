@@ -43,6 +43,7 @@ import { i386Test386 } from './i386-test386.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmWasm } from './ym3812-ymfm.ts';
 import { ym2151YmfmWasm } from './ym2151-ymfm.ts';
 import { ym2612YmfmWasm } from './ym2612-ymfm.ts';
+import { ym2610Ymfm } from './ym2610-ymfm.ts';
 import { sdspSnesSpcWasm } from './sdsp-snes-spc.ts';
 import { snesSoundSnesSpcWasm } from './snes-sound-snes-spc.ts';
 import { snesAresWasm } from './snes-ares.ts';
@@ -165,6 +166,7 @@ export const CHECKS: Check[] = [
   ym3812YmfmWasm, adlibYmfm, soundBlasterYmfm,
   ym2151YmfmWasm,
   ym2612YmfmWasm,
+  ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),
   sdspSnesSpcWasm,
   snesSoundSnesSpcWasm,
   snesAresWasm,
