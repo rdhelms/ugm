@@ -20,7 +20,8 @@
 # site says which CI runs proved it on the code and files of the site's commit, or that none has (web/build.ts,
 # checkedClaims). The site deploys once the quick job has passed and the site is built; a job that fails still fails the
 # run, on main as on any branch. A commit is checked once: when main receives a commit that a run on another branch has
-# already checked, main deploys the site that run built.
+# already checked, main deploys the site that run built, and a push to another branch leaves its commit to a full run of
+# the same commit that was started by hand, whose tests hold all of the gate's. So one fault fails one run.
 name: checks
 
 # Every night the full run of main from scratch, whatever runs are kept, whose site deploys while its commit is still
@@ -50,7 +51,10 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # On a push to main: the id of a successful run of this workflow for the same commit, if one exists; and the ids of the
+  # On a push to a branch other than main: the id of a full run of the same commit, started by hand, that has passed or has
+  # not ended yet, if one exists, which makes every check of the push's own run needless.
+  # On a push to main: the id of a run of this workflow for the same commit that passed and built the site, if one exists
+  # (the run of a push that left its commit to a full run built none); and the ids of the
   # runs of the pull request that the commit merged, whose kept runs main's jobs start from too (kept-restore), so that
   # main runs only what the merge itself changed. Only runs of this repository's own branches are taken, never a
   # fork's. Skipped, and every other job with it, for a pull request that the runs of its branch check.
@@ -58,16 +62,28 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     outputs:
-      run: ${{ steps.find.outputs.run }}
+      run: ${{ steps.find.outputs.run || steps.full.outputs.run }}
       merged: ${{ steps.find.outputs.merged }}
     steps:
+      - id: full
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow checks --commit "$GITHUB_SHA" --event workflow_dispatch \
+            --json databaseId,status,conclusion --jq '[.[] | select(.status != "completed" or .conclusion == "success")][0].databaseId // empty' || true)
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ -n "$run" ]; then echo "::notice::The full run $run checks this commit."; fi
       - id: find
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow checks --commit "$GITHUB_SHA" --status success \
-            --json databaseId --jq '.[0].databaseId // empty')
+          run=
+          for passed in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow checks --commit "$GITHUB_SHA" --status success --json databaseId --jq '.[].databaseId'); do
+            site=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$passed/artifacts?name=site" --jq '[.artifacts[] | select(.expired | not)] | length')
+            if [ "$site" != 0 ]; then run=$passed; break; fi
+          done
           echo "run=$run" >> "$GITHUB_OUTPUT"
           if [ -n "$run" ]; then echo "::notice::Commit already checked by run $run; deploying its site."; fi
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
@@ -281,8 +297,8 @@ jobs:
 
   # The full run's tests, each night and when run by hand: part i of n of every test in each job (UGM_PART=i/n).
   test:
-    needs: checked
-    if: needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [checked, mame]
+    if: ${{ !cancelled() && needs.checked.result == 'success' && needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -313,7 +329,7 @@ jobs:
       # (test/pacman-mame.test.ts), with CC and CXX naming GCC 14; retried with backoff, 4 attempts in all, as the
       # browser's packages are. A MAME it builds is kept in the cache, by the revision and the build that test/mame.ts
       # names, and never committed.
-      - run: |
+      - run: &mame-tools |
           echo "CC=gcc-14" >> "$GITHUB_ENV"
           echo "CXX=g++-14" >> "$GITHUB_ENV"
           for attempt in 1 2 3 4; do
@@ -321,7 +337,9 @@ jobs:
             if [ "$attempt" -lt 4 ]; then echo "::warning::MAME's headers install attempt $attempt failed; retrying."; sleep $((attempt * 30)); fi
           done
           exit 1
-      - uses: actions/cache@v4
+      - &mame-board
+        id: mame-board
+        uses: actions/cache@v4
         with:
           path: .cache/mame-board/*/bin
           key: mame-board-${{ hashFiles('test/mame.ts') }}
@@ -332,6 +350,23 @@ jobs:
           UGM_RERUN: ${{ (github.event_name == 'schedule' || inputs.from_scratch) && 'all' || '' }}
       - *corpus-new
       - *corpus-upload
+
+  # The MAME that the full run's tests compare boards with (test/mame.ts), built before them where the cache lacks it:
+  # once, alone on its runner and untraced, since the build takes longer than a test job may. When it cannot be built,
+  # the tests run all the same, and those that need it say why it could not.
+  mame:
+    needs: checked
+    if: needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - *checkout
+      - *setup-node
+      - *mame-board
+      - if: steps.mame-board.outputs.cache-hit != 'true'
+        run: *mame-tools
+      - if: steps.mame-board.outputs.cache-hit != 'true'
+        run: node test/mame.ts build
 
   # The full run's tests that measure speed.
   measured:
@@ -393,7 +428,7 @@ jobs:
       - *kept-restore
       - *kept-merged
       - run: |
-          mkdir -p .cache/kept
+          mkdir -p .cache/kept "$RUNNER_TEMP/fetched" # which no job made when none got as far as its tests
           find "$RUNNER_TEMP/fetched" -name kept-new.tar -exec tar xf {} \;
           find .cache/kept -type f -path '*/tests-*' -mtime +14 -delete
           find .cache/kept -mindepth 1 -maxdepth 1 -type d | while read -r d; do
@@ -456,7 +491,7 @@ jobs:
   # A branch other than main: deploy to its preview address once the quick job passes and the site is built.
   preview:
     needs: [checked, quick, site]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref != 'refs/heads/main' && needs.quick.result == 'success' && needs.site.result == 'success' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main' && needs.quick.result == 'success' && needs.site.result == 'success' }}
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-${{ github.ref }}
@@ -465,16 +500,16 @@ jobs:
       HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
     steps: &deploy
       # Without the repository's Cloudflare secrets (on a fork, for example) the site is built and checked, not deployed.
-      # Runs on main do not wait for each other, so a run deploys main only while its commit is still main's newest: a
-      # run of an older commit that finishes later never replaces the site of a newer one.
+      # Runs of a branch do not all wait for each other, so a run deploys its branch only while its commit is still the
+      # branch's newest: a run of an older commit that finishes later never replaces the site of a newer one.
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           deploy=$HAS_TOKEN
           if [ "$deploy" != true ]; then echo "::notice::No CLOUDFLARE_API_TOKEN secret, so the site is not deployed."; fi
-          if [ "$deploy" = true ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            newest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-            if [ "$newest" != "$GITHUB_SHA" ]; then deploy=false; echo "::notice::main is now $newest, whose run deploys it."; fi
+          if [ "$deploy" = true ]; then
+            newest=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$GITHUB_REF_NAME" --jq '[.[] | select(.ref == env.GITHUB_REF)][0].object.sha // "deleted"')
+            if [ "$newest" != "$GITHUB_SHA" ]; then deploy=false; echo "::notice::$GITHUB_REF_NAME is now $newest, so this run does not deploy it."; fi
           fi
           echo "DEPLOY=$deploy" >> "$GITHUB_ENV"
       - if: env.DEPLOY == 'true'
