@@ -1,0 +1,29 @@
+{
+  "machine": "chip8",
+  "setups": [
+    {
+      "name": "A program",
+      "about": "A CHIP-8 program, which you give (.ch8), on the COSMAC VIP's CHIP-8.",
+      "roots": ["chip8_vip"],
+      "storages": {
+        "program": {"given": "the program's file (.ch8)", "known_by": [{"named": ["*.ch8", "*.c8"]}]}
+      }
+    },
+    {
+      "name": "A SUPER-CHIP program",
+      "about": "A SUPER-CHIP 1.1 program, which you give (.sc8 or .ch8), as the HP 48 calculators ran it: with a larger picture, and with what some of CHIP-8's instructions do changed.",
+      "roots": ["chip8_schip"],
+      "storages": {
+        "program": {"given": "the program's file (.sc8 or .ch8)", "known_by": [{"named": ["*.sc8"]}]}
+      }
+    },
+    {
+      "name": "A SUPER-CHIP program that expects CHIP-8's own instructions unchanged",
+      "about": "A program, which you give (.ch8), on the COSMAC VIP's CHIP-8 with SUPER-CHIP's instructions added.",
+      "roots": ["chip8_vip_extended"],
+      "storages": {
+        "program": {"given": "the program's file (.ch8)"}
+      }
+    }
+  ]
+}

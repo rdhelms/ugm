@@ -643,7 +643,7 @@ describe('an Atari 2600 cartridge, set up in the page', () => {
     s.run(at);
     assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s PAL console with an F8 cartridge is in');
     // The setup and the cartridge are kept: the page opened again needs nothing more.
-    const again = await openApp(context, '?machine=atari2600');
+    const again = await openApp(context, new URL(page.url()).search);
     assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
     await context.close();
   });
@@ -732,6 +732,167 @@ async function screenChanges(page: Page, before: number): Promise<number> {
   }
   assert.fail('the screen did not change');
 }
+
+// Opening any file from the library (web/ways.ts, and `openFiles` in web/app.ts): the person chooses no machine. Each game
+// that they open is then on a shelf of its own, with its own saves, and goes on where it was left.
+describe('a game of the person\'s own, opened from the library', () => {
+  beforeEach(start);
+
+  // A cartridge with a battery that counts, in the first byte that the battery keeps, how many times it has started,
+  // and adds `by` for each; it then shows the picture of test/nes-programs.ts, scrolled by `by`.
+  const counting = (by: number): Uint8Array => {
+    const file = nrom(picture(by).replace('  CLD\n', `  CLD\n  CLC\n  LDA $6000\n  ADC #${by}\n  STA $6000\n`));
+    file[6] |= 2; // the header's battery bit
+    return file;
+  };
+  const upload = (name: string, bytes: Uint8Array) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
+  const library = async (context: BrowserContext): Promise<{ page: Page; errors: string[] }> => {
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${server.url}play/`);
+    await page.waitForSelector('#library:not([hidden]) .card');
+    return { page, errors };
+  };
+  // What a press or a file opens is ready once the page has marked it so anew.
+  const opens = async (page: Page, act: () => Promise<unknown>): Promise<void> => {
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await act();
+    await ready(page);
+  };
+  const battery = (page: Page) => page.getAttribute('#content td[data-save="battery"]', 'data-hex').then((h) => (h ? parseInt(h.slice(0, 2), 16) : 0));
+  const keptBattery = async (page: Page, want: number): Promise<void> => {
+    await page.waitForFunction((want) => parseInt((document.querySelector('#content td[data-save="battery"]') as HTMLElement).dataset.hex!.slice(0, 2), 16) === want, want);
+  };
+  const toLibrary = async (page: Page): Promise<void> => {
+    await page.click('a.back');
+    await page.waitForSelector('#library:not([hidden]) li[data-game]');
+  };
+
+  test('a cartridge in a .zip opens on its machine, runs as Node runs it, and has its place on the shelf, where it goes on from the tick it was left at until the person removes it', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    const cart = nrom(picture());
+    await opens(page, () => page.setInputFiles('#file', upload('Four Colours (World).zip', zip([{ name: 'Four Colours (World).nes', bytes: cart }, { name: 'read me.txt', bytes: new Uint8Array(4) }]))));
+    assert.equal(await page.textContent('#name'), 'Four Colours (World)');
+    assert.match((await page.textContent('#tested'))!, /^On the Nintendo Entertainment System/);
+    assert.match(new URL(page.url()).search, /^\?game=[0-9a-f]{32}$/);
+    await firstPicture(page);
+    await pause(page);
+    const at = await tickOf(page);
+    const { hash } = await stateAt(page, at);
+    const s = new Session(machineDesign('nes', 'nes'), compiled);
+    s.load('cartridge', cart);
+    s.run(at);
+    assert.equal(hash, s.hash());
+    await toLibrary(page);
+    assert.deepEqual(await page.$$eval('.shelf', (ss) => ss.slice(0, 2).map((x) => x.querySelector('h2')!.textContent)), ['Your games', 'Ready to play']);
+    assert.deepEqual(await page.$$eval('li[data-game]', (li) => li.map((x) => [x.querySelector('h3')!.textContent, x.querySelector('.card-roots')!.textContent])), [['Four Colours (World)', 'Nintendo Entertainment System (NES)']]);
+    // The card shows the picture that the game was left at.
+    await page.waitForFunction(() => (document.querySelector('.card-picture') as HTMLCanvasElement).width > 0);
+    await page.click('li[data-game] .card');
+    await ready(page);
+    const goesOn = await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick));
+    assert.ok(await goesOn.jsonValue() >= at, 'the first tick shown is not before the one it was left at');
+    await toLibrary(page);
+    await page.click('li[data-game] .card-remove');
+    await page.click('li[data-game] .card-remove:text("Remove it and its saves")');
+    await page.waitForSelector('li[data-game]', { state: 'detached' });
+    const left = await page.evaluate(() => new Promise<string[]>((resolve, reject) => {
+      const r = indexedDB.open('ugm', 1);
+      r.onerror = () => reject(r.error);
+      r.onsuccess = () => {
+        const keys = r.result.transaction('kv').objectStore('kv').getAllKeys();
+        keys.onsuccess = () => resolve(keys.result.map(String));
+      };
+    }));
+    assert.deepEqual(left.filter((k) => /^(game|games|setup-file)\//.test(k)), [], 'nothing of the game is kept');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('two games on one machine each keep their own save, and Reset starts a game with its save', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    await opens(page, () => page.setInputFiles('#file', upload('one.nes', counting(1))));
+    await keptBattery(page, 1);
+    await opens(page, () => page.click('#reset'));
+    await keptBattery(page, 2);
+    await toLibrary(page);
+    await opens(page, () => page.setInputFiles('#file', upload('sixteen.nes', counting(16))));
+    await keptBattery(page, 16);
+    await toLibrary(page);
+    assert.deepEqual(await page.$$eval('li[data-game] h3', (h) => h.map((x) => x.textContent)), ['sixteen', 'one'], 'the game played last comes first');
+    await page.click('li[data-game]:nth-child(2) .card');
+    await ready(page);
+    assert.equal(await page.textContent('#name'), 'one');
+    assert.equal(await battery(page), 2, 'the other game has not changed it');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('a file that several machines\' files are like is asked about, and starts on the machine that the person chooses; a file that no machine\'s rules know is offered to every machine that takes a file', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    await page.setInputFiles('#file', upload('game.rom', atari2600Program()));
+    await page.waitForSelector('#ways[open]');
+    assert.equal(await page.textContent('#ways-title'), 'What should play game.rom?');
+    await opens(page, () => page.click('#ways [data-way="atari2600"]'));
+    assert.equal(await page.textContent('#name'), 'game');
+    await firstPicture(page);
+    await toLibrary(page);
+    await page.setInputFiles('#file', upload('notes.xyz', new Uint8Array(100)));
+    await page.waitForSelector('#ways[open]');
+    assert.equal(await page.textContent('#ways-title'), 'Which machine is notes.xyz for?');
+    assert.ok(await page.locator('#ways [data-way]').count() > 10);
+    await page.click('#ways-close');
+    assert.equal(await page.isVisible('#ways'), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('a DOS game\'s .zip with one program starts it; with two, the person presses the one to start', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    const program = Uint8Array.of(0xeb, 0xfe); // JMP to itself
+    // Two of UGM's machines run DOS; the person chooses the DOS PC each time.
+    const onDosPc = async (name: string, bytes: Uint8Array) => {
+      await page.setInputFiles('#file', upload(name, bytes));
+      await page.waitForSelector('#ways[open]');
+      await opens(page, () => page.click('#ways [data-way="dos-pc"]'));
+    };
+    await onDosPc('ALONE.ZIP', zip([{ name: 'ALONE/ALONE.COM', bytes: program }]));
+    assert.equal(await page.textContent('#name'), 'ALONE');
+    assert.equal(await page.inputValue('#setup-command'), 'ALONE.COM');
+    await toLibrary(page);
+    await onDosPc('PAIR.ZIP', zip([{ name: 'PAIR/PLAY.COM', bytes: program }, { name: 'PAIR/SETUP.COM', bytes: program }]));
+    await page.waitForSelector('.setup-programs button');
+    assert.deepEqual(await page.$$eval('.setup-programs button', (b) => b.map((x) => x.textContent)), ['PLAY.COM', 'SETUP.COM']);
+    await page.click('.setup-programs button:text("PLAY.COM")');
+    assert.equal(await page.inputValue('#setup-command'), 'PLAY.COM');
+    await opens(page, () => page.click('#setup-start'));
+    assert.equal(await page.textContent('#name'), 'PAIR');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('a file dropped on the page opens as one chosen does', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    const data = await page.evaluateHandle((bytes) => {
+      const d = new DataTransfer();
+      d.items.add(new File([Uint8Array.from(bytes)], 'dropped.nes'));
+      return d;
+    }, [...nrom(picture())]);
+    await page.dispatchEvent('body', 'dragover', { dataTransfer: data });
+    assert.equal(await page.evaluate(() => document.body.classList.contains('dropping')), true);
+    await opens(page, () => page.dispatchEvent('body', 'drop', { dataTransfer: data }));
+    assert.equal(await page.textContent('#name'), 'dropped');
+    await firstPicture(page);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+});
 
 // A game that UGM serves, through the setups of machines/dmg/setups.json, machines/cgb/setups.json and
 // machines/nes/setups.json: the person chooses F-Sub, a game whose licence lets UGM pass it on, in place of the first
@@ -1092,10 +1253,11 @@ describe('a Varvara program', () => {
     const page = await openApp(context, '?machine=uxn');
     // Only the ROM is asked for: the console's input is optional.
     await page.waitForSelector('#needs:not([hidden])');
-    assert.match((await page.textContent('#needs span'))!, /needs a rom file/);
+    assert.match((await page.textContent('#needs span'))!, /needs the program's ROM file/);
     const file = join(scratch, 'paint.rom');
     writeFileSync(file, paintProgram());
     assert.equal(await page.isVisible('canvas[data-name="screen"]'), false);
+    await page.evaluate(() => delete document.body.dataset.ready);
     await page.setInputFiles('#needs input[type="file"]', file);
     await ready(page);
     await page.waitForSelector('canvas[data-name="screen"]', { state: 'visible' }); // shown once nothing is needed
@@ -1117,6 +1279,7 @@ describe('a Varvara program', () => {
     const file = join(scratch, 'paint.rom');
     writeFileSync(file, paintProgram());
     assert.equal(await page.isVisible('canvas[data-name="screen"]'), false);
+    await page.evaluate(() => delete document.body.dataset.ready);
     await page.setInputFiles('#needs input[type="file"]', file);
     await ready(page);
     await page.waitForSelector('canvas[data-name="screen"]', { state: 'visible' }); // shown once nothing is needed
@@ -2142,7 +2305,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
       return data.some((x) => Math.abs(x) > 0.2);
     }), undefined, { timeout: 30_000 });
     // The setup and the person's files are kept: the page opened again needs nothing more.
-    const again = await openApp(context, '?machine=ibmpc');
+    const again = await openApp(context, new URL(page.url()).search);
     assert.equal(await again.isVisible('#needs'), false);
     assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
     await context.close();
@@ -2246,8 +2409,8 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     });
   }
 
-  // Waits until the SHA-256 of what the page keeps for the medium `name` of the root `root` is `want` (null: until the
-  // page keeps nothing for it).
+  // Waits until the SHA-256 of what the page keeps for the medium `name` of the root `root` of its open game is `want`
+  // (null: until the page keeps nothing for it).
   async function keptMedium(page: Page, root: string, name: string, want: string | null): Promise<void> {
     const deadline = Date.now() + 30_000;
     for (;;) {
@@ -2265,7 +2428,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
         db.close();
         if (!value) return null;
         return [...new Uint8Array(await crypto.subtle.digest('SHA-256', value.bytes as Uint8Array<ArrayBuffer>))].map((b) => b.toString(16).padStart(2, '0')).join('');
-      }, `media/${root}/${name}`);
+      }, `game/${new URL(page.url()).searchParams.get('game')}/media/${root}/${name}`);
       if (got === want) return;
       assert.ok(Date.now() < deadline, `the page keeps ${name} as ${got}, not ${want}`);
       await new Promise((r) => setTimeout(r, 200));
@@ -2292,7 +2455,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     const secondFrame = second.run(ticks).frames.at(-1)!;
     const n = second.machine;
     assert.equal(Number(n.memValue(n.memSlot('card.video.vram'), 0)), KEEP_WRITTEN, 'the second run reads KEPT.DAT back');
-    const again = await openApp(context, '?machine=ibmpc');
+    const again = await openApp(context, new URL(page.url()).search);
     await again.waitForFunction((want) => {
       const c = document.querySelector<HTMLCanvasElement>('#screens canvas');
       return c !== null && [...c.getContext('2d')!.getImageData(0, 0, 1, 1).data].join(',') === want;
@@ -2616,7 +2779,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     await page.close();
     // The page opened again, its setup chosen and its machine started again from power on with the disks it kept:
     // the same keys at the same ticks, the same state as Node's second machine.
-    const again = await openApp(context, '?machine=ibmpc');
+    const again = await openApp(context, new URL(page.url()).search);
     await pause(again);
     await again.evaluate(() => delete document.body.dataset.ready);
     if ((await again.inputValue('#setup-choice')) !== setup) await again.selectOption('#setup-choice', setup);
@@ -2663,10 +2826,11 @@ describe('a DOS game in 256 colours, set up in the page', () => {
     assert.ok(Math.abs(then.ratio - 4 / 3) < 0.02, `${then.ratio}`);
     assert.equal(await canvasPixel(page, 0, 0, 0x00FF00), 0x00FF00, 'the program read back every value it wrote: colour 2');
     assert.equal(await canvasPixel(page, 200, 100, vgaColour(vgaPixel(200, 100))), vgaColour(vgaPixel(200, 100)));
-    // The page opened again opens the setup the person last chose, not the description's first.
+    // The machine opened again opens the setup the person last chose, not the description's first; the game opened again
+    // needs nothing more.
     const again = await openApp(context, '?machine=ibmpc');
     assert.equal(await again.inputValue('#setup-choice'), 'A DOS game in 256 colours');
-    assert.equal(await again.isVisible('#needs'), false);
+    assert.equal(await (await openApp(context, new URL(page.url()).search)).isVisible('#needs'), false);
     await context.close();
   });
 });

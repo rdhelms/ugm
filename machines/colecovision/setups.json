@@ -1,0 +1,14 @@
+{
+  "machine": "colecovision",
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The ColecoVision with a cartridge whose ROM file you give (.col, .rom or .bin). The console's own start-up program, which runs first and starts the cartridge, is Coleco's: you give that too, once for all your cartridges.",
+      "roots": ["colecovision"],
+      "storages": {
+        "bios": {"given": "the console's start-up program (its BIOS, a file of 8192 bytes)", "same_for_every_game": true},
+        "cartridge": {"given": "the cartridge's ROM file (.col, .rom or .bin)", "known_by": [{"named": ["*.col"]}, {"named": ["*.rom", "*.bin"], "at": {"offset": 0, "hex": ["aa55", "55aa"]}}]}
+      }
+    }
+  ]
+}

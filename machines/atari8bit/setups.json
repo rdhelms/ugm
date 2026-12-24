@@ -208,6 +208,7 @@
         },
         "disk": {
           "given": "the program file (.xex)",
+          "known_by": [{"named": ["*.xex"]}],
           "into": {
             "made": "program_disk",
             "at": 656,
@@ -256,7 +257,8 @@
           "served": "altirraos_xl"
         },
         "disk": {
-          "given": "the disk image (.atr)"
+          "given": "the disk image (.atr)",
+          "known_by": [{"at": {"offset": 0, "hex": ["9602"]}}]
         }
       }
     },
@@ -302,7 +304,8 @@
           "served": "altirra_basic"
         },
         "disk": {
-          "given": "the disk image (.atr)"
+          "given": "the disk image (.atr)",
+          "known_by": [{"at": {"offset": 0, "hex": ["9602"]}}]
         }
       }
     },
@@ -345,7 +348,8 @@
           "served": "altirraos_xl"
         },
         "cartridge": {
-          "given": "the cartridge's file (.car or .rom)"
+          "given": "the cartridge's file (.car or .rom)",
+          "known_by": [{"at": {"offset": 0, "hex": ["43415254"]}}, {"named": ["*.rom"], "bytes": [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]}]
         }
       }
     },
@@ -385,6 +389,7 @@
         },
         "disk": {
           "given": "the program file (.xex)",
+          "known_by": [{"named": ["*.xex"]}],
           "into": {
             "made": "program_disk",
             "at": 656,
@@ -429,7 +434,8 @@
           "served": "altirraos_800"
         },
         "disk": {
-          "given": "the disk image (.atr)"
+          "given": "the disk image (.atr)",
+          "known_by": [{"at": {"offset": 0, "hex": ["9602"]}}]
         }
       }
     },
@@ -468,7 +474,8 @@
           "served": "altirraos_800"
         },
         "cartridge": {
-          "given": "the cartridge's file (.car or .rom)"
+          "given": "the cartridge's file (.car or .rom)",
+          "known_by": [{"at": {"offset": 0, "hex": ["43415254"]}}, {"named": ["*.rom"], "bytes": [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]}]
         }
       }
     },
@@ -508,10 +515,12 @@
       },
       "storages": {
         "os": {
-          "given": "the start-up ROM (16 KB)"
+          "given": "the start-up ROM (16 KB)",
+          "same_for_every_game": true
         },
         "disk": {
-          "given": "the disk image (.atr)"
+          "given": "the disk image (.atr)",
+          "known_by": [{"at": {"offset": 0, "hex": ["9602"]}}]
         }
       }
     },

@@ -27,6 +27,7 @@ async function request<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => ID
 }
 
 export const get = <T>(key: string): Promise<T | undefined> => request('readonly', (s) => s.get(key));
+export const has = (key: string): Promise<boolean> => request<number>('readonly', (s) => s.count(key)).then((n) => n > 0);
 export const put = (key: string, value: unknown): Promise<void> => request('readwrite', (s) => s.put(value, key));
 export const remove = (key: string): Promise<void> => request('readwrite', (s) => s.delete(key));
 
