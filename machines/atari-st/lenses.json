@@ -1,0 +1,90 @@
+{
+  "machine": "atari-st",
+  "root": "atari_st",
+  "lenses": [
+    {
+      "name": "colours",
+      "target": {
+        "memory": "board.video.palette"
+      },
+      "at": 0,
+      "view": {
+        "array": 16,
+        "stride": 16,
+        "of": {
+          "rgb": 3,
+          "red": 9,
+          "green": 5,
+          "blue": 1
+        }
+      }
+    },
+    {
+      "name": "disk shape",
+      "target": {
+        "storage": "disk"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "bytes in a sector",
+            "at": 88,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "sectors in a cluster",
+            "at": 104,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "copies of the FAT",
+            "at": 128,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "entries of the root directory",
+            "at": 136,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "sectors of the disk",
+            "at": 152,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "sectors of a FAT",
+            "at": 176,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "sectors of a track",
+            "at": 192,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "sides",
+            "at": 208,
+            "of": {
+              "uint": 16
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,216 @@
+// The STE's digitized sound: samples of eight bits that the machine's own chips read from the RAM as each line of the
+// picture ends, and the LMC1992, which mixes them with the YM2149's sound and sets the volume.
+//
+// Sources: Atari's developer information about the STE, as "Atari STE Hardware documentation" (ST-Computer's DOIT_ST, 3.9)
+// gives it; where it leaves a detail open, derived from MAME's atarist.cpp and lmc1992.cpp (BSD-3-Clause, revision
+// mame0270); see about.json derivedFrom.
+//
+// - Registers, by the address's bits 5..1: 00 the control (bit 0 plays, bit 1 plays again from the start when the end is
+//   reached); 01, 02 and 03 where the samples start, bits 21..16, 15..8 and 7..1; 04, 05 and 06 (reads) the address that is
+//   read next; 07, 08 and 09 where they end; 10 the rate (bits 1..0: the clock divided by 1280, 640, 320 or 160)
+//   and bit 7 one channel instead of two; 11 and 12 the data and the mask of the serial line to the LMC1992.
+// - The start and the end that the processor writes are taken when nothing plays and at each end.
+// - `active` is 1 while samples are read. Up to four words of them wait in the chip.
+// - A write of the data register sends its 16 bits, the highest first, those whose mask bit is 1. Both registers
+//   move left by one bit for each: the data takes zeros, and the mask its own bits. Eleven bits that begin with 10 are a
+//   command: 3 bits of what it sets and 6 of its value. 0: what is mixed (0 the YM2149 at a quarter, 1 whole, 2 not at
+//   all); 3 the volume (40 the loudest), 4 and 5 the right and the left side's (20 the loudest), in steps of 2 dB.
+// - How loud the samples are beside the YM2149 is measured from the sound that the emulator Hatari records: a square wave
+//   of samples from -100 to 100 is 1.06 times one of the YM2149's at its loudest. Both are scaled so that the loudest sum
+//   fits 16 bits.
+//
+// Not described: the LMC1992's bass and treble (commands 1 and 2), which are taken and change nothing, and the filters
+// before it.
+component st_samples(WORDS: u32 = 524288, FIRST: u2 = 1, SECOND: u2 = 1, STE: u1 = 1) {
+  in reset: u1;
+  in slot: u2;
+  in config: u4;
+  in between: u1;      // the picture reads nothing here: the samples may
+  in access: u1;       // the processor's access of a register takes effect in this tick
+  in rs: u5;
+  in rw: u1;
+  in uds: u1;
+  in lds: u1;
+  in din: u16;
+  in level: u16;       // the YM2149's `joined`
+  out dout: u16;
+  out active: u1;
+  out left: u16;       // two's complement
+  out right: u16;
+
+  mem ram: u16[WORDS];
+
+  reg plays: u1;
+  reg again: u1;
+  reg start: u22;
+  reg end: u22;
+  reg start_taken: u22;
+  reg end_taken: u22;
+  reg at: u22;
+  reg reads: u1;
+  reg one: u1;
+  reg rate: u2;
+  mem waiting: u16[4];
+  reg first: u2;
+  reg count: u3;
+  reg second: u1;      // the word's first sample of one channel has been played
+  reg divider: u9;     // counts the turns of the RAM
+  reg now_left: u8;
+  reg now_right: u8;
+
+  reg data: u16;
+  reg mask: u16;
+  reg sending: u6;     // turns of the RAM that are left
+  reg command: u11;
+  reg mixes: u2 = 1;
+  reg volume: u6 = 40;
+  reg volume_left: u5 = 20;
+  reg volume_right: u5 = 20;
+  reg out_left: u16;
+  reg out_right: u16;
+
+  // GAIN[n] = 65536 / 10^(n / 10), n steps of 2 dB, and 65535 for none.
+  const GAIN: u16[61] = [
+    65535, 52057, 41350, 32846, 26090, 20724, 16462, 13076, 10387, 8250, 6554, 5206,
+    4135, 3285, 2609, 2072, 1646, 1308, 1039, 825, 655, 521, 414, 328,
+    261, 207, 165, 131, 104, 83, 66, 52, 41, 33, 26, 21,
+    16, 13, 10, 8, 7, 5, 4, 3, 3, 2, 2, 1,
+    1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    0,
+  ];
+
+  // The steps by which a side is softer than the loudest.
+  fn steps(whole: u6, side: u5) -> u6 {
+    return (whole >= 40 ? 6'd0 : 6'd40 - whole) + (side >= 20 ? 6'd0 : 6'd20 - zext(side, 6));
+  }
+  fn at_gain(v: u18, n: u6) -> u16 {
+    return ((sext(v, 36) * zext(GAIN[n], 36)) >> 6'd16)[15:0];
+  }
+
+  comb {
+    active = reads;
+    left = out_left;
+    right = out_right;
+    dout = rs == 0x00 ? cat(14'd0, again, plays)
+      : rs == 0x01 ? cat(10'd0, start[21:16]) : rs == 0x02 ? cat(8'd0, start[15:8]) : rs == 0x03 ? cat(8'd0, start[7:0])
+      : rs == 0x04 ? cat(10'd0, at[21:16]) : rs == 0x05 ? cat(8'd0, at[15:8]) : rs == 0x06 ? cat(8'd0, at[7:0])
+      : rs == 0x07 ? cat(10'd0, end[21:16]) : rs == 0x08 ? cat(8'd0, end[15:8]) : rs == 0x09 ? cat(8'd0, end[7:0])
+      : rs == 0x10 ? cat(8'd0, one, 5'd0, rate) : rs == 0x11 ? data : rs == 0x12 ? mask : 16'd0;
+  }
+
+  proc begin() {
+    start_taken = start;
+    end_taken = end;
+    at = start;
+    reads = 1;
+  }
+
+  proc command_given() {
+    if command[10:9] == 2 {
+      match command[8:6] {
+        0 => { mixes = command[1:0]; }
+        3 => { volume = command[5:0]; }
+        4 => { volume_right = command[4:0]; }
+        5 => { volume_left = command[4:0]; }
+        _ => {}
+      }
+    }
+  }
+
+  tick {
+    // ----- the samples come -----
+    if reads == 0 && plays == 1 && again == 1 { begin(); }
+    if reads == 1 && between == 1 && slot == 1 && count < 4 {
+      let place: u22 = st_ram_place(STE, config, FIRST, SECOND, at[21:1]);
+      waiting[first + count[1:0]] = place[21] == 1 ? ram[place[20:0]] : 16'hFFFF;
+      count = count + 1;
+      at = at + 2;
+      if at == end_taken {
+        reads = 0;
+        if again == 0 { plays = 0; }
+      }
+    }
+
+    // ----- and are played -----
+    if slot == 1 { divider = divider == 319 ? 9'd0 : divider + 1; }
+    if slot == 1 && divider[2:0] == 0
+      && divider[8:3] % (rate == 3 ? 6'd5 : rate == 2 ? 6'd10 : rate == 1 ? 6'd20 : 6'd40) == 0 {
+      if count == 0 {
+        now_left = 0;
+        now_right = 0;
+      } else {
+        let word: u16 = waiting[first];
+        now_left = one == 1 && second == 1 ? word[7:0] : word[15:8];
+        now_right = one == 1 && second == 0 ? word[15:8] : word[7:0];
+        if one == 1 && second == 0 {
+          second = 1;
+        } else {
+          second = 0;
+          first = first + 1;
+          count = count - 1;
+        }
+      }
+    }
+    if slot == 1 && divider[2:0] == 0 {
+      let whole: u18 = (sext(level, 22) * 11)[21:4];
+      let chip: u18 = mixes == 0 ? sext(whole[17:2], 18) : mixes == 1 ? whole : 18'd0;
+      out_left = at_gain(chip + sext(now_left, 18) * 66, steps(volume, volume_left));
+      out_right = at_gain(chip + sext(now_right, 18) * 66, steps(volume, volume_right));
+    }
+
+    // ----- the serial line -----
+    if sending != 0 && slot == 1 {
+      sending = sending - 1;
+      if sending[0] == 0 {
+        if mask[15] == 1 { command = cat(command[9:0], data[15]); }
+        data = data << 1;
+        mask = cat(mask[14:0], mask[15]);
+        if sending == 0 { command_given(); }
+      }
+    }
+
+    // ----- the processor -----
+    if access == 1 && rw == 0 {
+      if lds == 1 {
+        match rs {
+          0x00 => {
+            again = din[1];
+            if din[0] == 0 {
+              reads = 0;
+              count = 0;
+              second = 0;
+            } else if plays == 0 {
+              begin();
+            }
+            plays = din[0];
+          }
+          0x01 => { start[21:16] = din[5:0]; }
+          0x02 => { start[15:8] = din[7:0]; }
+          0x03 => { start[7:0] = din[7:0] & 0xFE; }
+          0x07 => { end[21:16] = din[5:0]; }
+          0x08 => { end[15:8] = din[7:0]; }
+          0x09 => { end[7:0] = din[7:0] & 0xFE; }
+          0x10 => {
+            one = din[7];
+            rate = din[1:0];
+          }
+          _ => {}
+        }
+      }
+      if sending == 0 {
+        if rs == 0x11 {
+          data = din;
+          sending = 32;
+        }
+        if rs == 0x12 { mask = din; }
+      }
+    }
+
+    if reset == 1 {
+      plays = 0;
+      reads = 0;
+      count = 0;
+      sending = 0;
+    }
+  }
+}

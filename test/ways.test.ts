@@ -19,6 +19,7 @@ import { lynxCard } from '../checks/lynx-test-card.ts';
 import { neoGeoPocketCard, neoGeoPocketColorCard } from '../checks/neo-geo-pocket-test-card.ts';
 import { testCard as wonderswanCard, testCardColor as wonderswanColorCard } from '../checks/wonderswan-ares.ts';
 import { build, RUNS, testCard as snesCard } from '../checks/snes-ares.ts';
+import { rasterDisk as atariStDisk } from '../checks/atari-st-raster.ts';
 import { testDisk as amigaDisk } from '../checks/amiga-test-disk.ts';
 import { testDisk as c64Disk } from '../checks/c1541-load.ts';
 import { testCardFile as neoGeoCard } from '../checks/neo-geo-test-card.ts';
@@ -73,6 +74,7 @@ describe('the machine for a file', () => {
       ['card.neo', neoGeoCard(), 'neo-geo'],
       ['card.sfc', snesCard(), 'snes'],
       ['disk.adf', amigaDisk(), 'amiga500'],
+      ['disk.st', atariStDisk(), 'atari-st'],
       ['disk.d64', c64Disk(), 'c64'],
       ['card.a78', atari7800TestCard(), 'atari7800'],
       ['card.rom', intellivisionCartridge(), 'intellivision'],

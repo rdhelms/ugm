@@ -1,0 +1,278 @@
+{
+  "machine": "atari-st",
+  "upstream": {
+    "emutos_1_4_192k": {
+      "url": "https://sourceforge.net/projects/emutos/files/emutos/1.4/emutos-192k-1.4.zip/download",
+      "bytes": 2260230,
+      "sha256": "59abac06a2d29b0864c5a7cfb2af65f022c337aed34188e174a9a08cc737e4bc"
+    },
+    "emutos_1_4_256k": {
+      "url": "https://sourceforge.net/projects/emutos/files/emutos/1.4/emutos-256k-1.4.zip/download",
+      "bytes": 2933355,
+      "sha256": "aadd90cf0c99925d3f2943149dd51ee4deb6015aefe22ade4a5e6c04fb6f2e9d"
+    },
+    "emutos_1_4_source": {
+      "url": "https://sourceforge.net/projects/emutos/files/emutos/1.4/emutos-src-1.4.tar.gz/download",
+      "bytes": 1299705,
+      "sha256": "98977ab2593d9ab81d6fcf9629f6781369912e3fe05c224a35147d5665749702"
+    }
+  },
+  "served": {
+    "emutos": {
+      "name": "EmuTOS 1.4",
+      "about": "EmuTOS 1.4 for the United Kingdom (etos192uk.img), a free start-up ROM with the ST’s operating system and desktop, in place of Atari’s TOS",
+      "file": {
+        "path": "etos192uk.img",
+        "from": "emutos_1_4_192k",
+        "steps": [
+          {
+            "zip": "emutos-192k-1.4/etos192uk.img"
+          }
+        ],
+        "bytes": 196608,
+        "sha256": "2d6f3f6f304c9ba340aff8d47ba72b274ae29b8fbe6214138846dada97edf0f3"
+      },
+      "parts": [
+        {
+          "name": "EmuTOS 1.4",
+          "licence": "GPL-2.0-or-later",
+          "notice": "EmuTOS, copyright (C) 2001-2025 The EmuTOS development team, with parts by Digital Research, Inc., Caldera, Inc. and Lineo, Inc. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "license.txt",
+              "from": "emutos_1_4_192k",
+              "steps": [
+                {
+                  "zip": "emutos-192k-1.4/doc/license.txt"
+                }
+              ],
+              "bytes": 18326,
+              "sha256": "9f2e250993c6206fac643824e05e5a0d7d3e0895d9e09a5ce4b12bc2610afc11"
+            }
+          ],
+          "source": [
+            {
+              "path": "emutos-src-1.4.tar.gz",
+              "from": "emutos_1_4_source",
+              "bytes": 1299705,
+              "sha256": "98977ab2593d9ab81d6fcf9629f6781369912e3fe05c224a35147d5665749702"
+            }
+          ]
+        }
+      ]
+    },
+    "emutos_ste": {
+      "name": "EmuTOS 1.4",
+      "about": "EmuTOS 1.4 for the United Kingdom (etos256uk.img), a free start-up ROM with the STE’s operating system and desktop, in place of Atari’s TOS",
+      "file": {
+        "path": "etos256uk.img",
+        "from": "emutos_1_4_256k",
+        "steps": [
+          {
+            "zip": "emutos-256k-1.4/etos256uk.img"
+          }
+        ],
+        "bytes": 262144,
+        "sha256": "3bfdc561eb193a8f65aa772169aa2aca241015a2bad9388a2fea3326b1b0aeb0"
+      },
+      "parts": [
+        {
+          "name": "EmuTOS 1.4",
+          "licence": "GPL-2.0-or-later",
+          "notice": "EmuTOS, copyright (C) 2001-2025 The EmuTOS development team, with parts by Digital Research, Inc., Caldera, Inc. and Lineo, Inc. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "license.txt",
+              "from": "emutos_1_4_256k",
+              "steps": [
+                {
+                  "zip": "emutos-256k-1.4/doc/license.txt"
+                }
+              ],
+              "bytes": 18326,
+              "sha256": "9f2e250993c6206fac643824e05e5a0d7d3e0895d9e09a5ce4b12bc2610afc11"
+            }
+          ],
+          "source": [
+            {
+              "path": "emutos-src-1.4.tar.gz",
+              "from": "emutos_1_4_source",
+              "bytes": 1299705,
+              "sha256": "98977ab2593d9ab81d6fcf9629f6781369912e3fe05c224a35147d5665749702"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "blank": {
+    "about": "An empty disk as the Atari ST formats it (720 KiB), for a game that asks for a disk to save on",
+    "bytes": 737280,
+    "at": [
+      {
+        "offset": 0,
+        "hex": "e9"
+      },
+      {
+        "offset": 12,
+        "hex": "02020100027000a005f90300090002"
+      },
+      {
+        "offset": 512,
+        "hex": "f9ffff"
+      },
+      {
+        "offset": 2048,
+        "hex": "f9ffff"
+      }
+    ]
+  },
+  "setups": [
+    {
+      "name": "A disk",
+      "about": "EmuTOS, a free start-up ROM that UGM serves under its licence, starts the disk image (.st) that you give, on a colour monitor: a game that loads itself starts by itself, and from any other disk you start a program on EmuTOS’s desktop, with a double click on drive A and one on the program. A few games need Atari’s own TOS. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "roots": [
+        "atari_st"
+      ],
+      "storages": {
+        "tos": {
+          "served": "emutos"
+        },
+        "disk": {
+          "given": "the disk image (.st)",
+          "known_by": [
+            {
+              "named": [
+                "*.st"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A disk with the monochrome monitor",
+      "about": "EmuTOS starts the disk image (.st) that you give, on Atari’s monochrome monitor of 640 x 400 pixels, for the programs that need it. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "roots": [
+        "atari_st_mono"
+      ],
+      "storages": {
+        "tos": {
+          "served": "emutos"
+        },
+        "disk": {
+          "given": "the disk image (.st)",
+          "known_by": [
+            {
+              "named": [
+                "*.st"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A disk and your TOS",
+      "about": "The TOS ROM that you give, Atari’s own start-up ROM (192 KiB, as TOS 1.00 to 1.04), starts the disk image (.st) that you give, on a colour monitor. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "roots": [
+        "atari_st"
+      ],
+      "storages": {
+        "tos": {
+          "given": "your TOS ROM file",
+          "same_for_every_game": true
+        },
+        "disk": {
+          "given": "the disk image (.st)",
+          "known_by": [
+            {
+              "named": [
+                "*.st"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "The desktop",
+      "about": "EmuTOS’s desktop on a colour monitor, with no disk in the drives.",
+      "roots": [
+        "atari_st"
+      ],
+      "storages": {
+        "tos": {
+          "served": "emutos"
+        }
+      }
+    },
+    {
+      "name": "A disk in the STE",
+      "about": "EmuTOS starts the disk image (.st) that you give, on an Atari 1040 STE with a colour monitor, for the games that use what the STE adds: more colours, scrolling, the blitter and sampled sound. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "roots": [
+        "atari_ste"
+      ],
+      "storages": {
+        "tos": {
+          "served": "emutos_ste"
+        },
+        "disk": {
+          "given": "the disk image (.st)",
+          "known_by": [
+            {
+              "named": [
+                "*.st"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A disk in the STE with the monochrome monitor",
+      "about": "EmuTOS starts the disk image (.st) that you give, on an Atari 1040 STE with Atari’s monochrome monitor of 640 x 400 pixels. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "roots": [
+        "atari_ste_mono"
+      ],
+      "storages": {
+        "tos": {
+          "served": "emutos_ste"
+        },
+        "disk": {
+          "given": "the disk image (.st)",
+          "known_by": [
+            {
+              "named": [
+                "*.st"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A disk in the STE and your TOS",
+      "about": "The TOS ROM that you give, Atari’s own start-up ROM for the STE (256 KiB, as TOS 1.06 and 1.62), starts the disk image (.st) that you give, on an Atari 1040 STE with a colour monitor. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "roots": [
+        "atari_ste"
+      ],
+      "storages": {
+        "tos": {
+          "given": "your TOS ROM file for the STE",
+          "same_for_every_game": true
+        },
+        "disk": {
+          "given": "the disk image (.st)",
+          "known_by": [
+            {
+              "named": [
+                "*.st"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

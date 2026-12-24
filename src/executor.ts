@@ -39,6 +39,12 @@ export interface Executor {
   // The elements of a memory where the executor holds them, to be read and not written, and only until it runs again;
   // null when it does not hold them as such an array. An executor that has none leaves it out.
   heldMemory?(slot: number): Uint8Array | Uint16Array | Uint32Array | null;
+  // Which parts of a large memory may have changed, so that a host need not compare all of it: `mark` begins a new count
+  // and returns its number; `writtenSince` gives the blocks of WRITTEN_BLOCK elements (block b holds the elements from
+  // b * WRITTEN_BLOCK on) in which the machine or the host has written since `mark` returned `since`, in order, or null
+  // for a memory whose writes the executor does not follow. An executor that follows none leaves both out.
+  mark?(): number;
+  writtenSince?(slot: number, since: number): number[] | null;
   signalValue(slot: number): bigint;
   // The value of a signal of at most 32 bits, as a number.
   signalNumber(slot: number): number;
@@ -53,6 +59,9 @@ export interface Executor {
   signal(path: string): bigint;
   setInput(path: string, value: bigint): void;
 }
+
+// The elements of a block of a memory (writtenSince).
+export const WRITTEN_BLOCK = 4096;
 
 // A way of running Designs: it makes an executor for a Design, in the Design's initial state.
 export type Tier = (design: Design) => Executor;

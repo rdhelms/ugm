@@ -2,6 +2,7 @@
 // that there is none, and that it goes on with another. The machines they are in are tested with their own programs
 // (test/atari8bit.test.ts, test/c64.test.ts, test/ibmpc.test.ts). No claim rests on these checks.
 
+import { diskWith as atariStDiskWith } from '../checks/atari-st-disk.ts';
 import { describe, test } from './part.ts';
 import assert from 'node:assert/strict';
 import { CHANGE_SECONDS, Session } from '../src/index.ts';
@@ -162,11 +163,13 @@ describe('a disk changed in a drive', () => {
 describe('a blank disk', () => {
   test('each machine\'s fits its drives, and is empty as its system formats it', () => {
     const all = machines().filter((m) => m.setups?.blank);
-    assert.deepEqual(all.map((m) => m.name), ['amiga500', 'atari8bit', 'ibmpc']);
+    assert.deepEqual(all.map((m) => m.name), ['amiga500', 'atari-st', 'atari8bit', 'ibmpc']);
     for (const m of all) assert.ok(m.drives.length > 0, m.name);
     const blank = Object.fromEntries(all.map((m) => [m.name, blankBytes(m.setups!.blank!)]));
     assert.deepEqual(blank.ibmpc, blankDisk(737280));
     assert.deepEqual(allFiles(blank.ibmpc), []);
+    assert.deepEqual(blank['atari-st'], atariStDiskWith({}));
+    assert.deepEqual(allFiles(blank['atari-st']), []);
     // Atari DOS 2: the table of contents counts 707 free sectors, and marks as many.
     const vtoc = blank.atari8bit.subarray(16 + 359 * 128, 16 + 360 * 128);
     assert.equal(vtoc[3] | (vtoc[4] << 8), 707);
