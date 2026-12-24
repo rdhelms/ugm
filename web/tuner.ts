@@ -33,6 +33,7 @@ export class Tuner {
   private readonly held: Held; // the machine whose notes are changed
   private at: ReturnType<TunerHost['moment']> | null = null;
   private notes: Notes | null = null;
+  private playing: Generator<number, Heard[]> | null = null; // the last sound asked of the machine: only one plays at a time
   private asked = 0; // how many times other notes were asked for
   private kept: Bit[] = []; // the bits that are changed in the open machine already
 
@@ -82,6 +83,8 @@ export class Tuner {
   // The sound that comes of some work; null when something else came between.
   private async heard(id: number, steps: Generator<number, Heard[]>, part: 'sound' | 'change', goesOn?: () => boolean): Promise<Heard[] | null> {
     let sounds: Heard[] = [];
+    this.playing?.return([]);
+    this.playing = steps;
     const all = (function* (): Generator<number> { sounds = yield* steps; })();
     return (await this.held.work(id, all, (done) => this.host.send({ t: 'listen-work', id, part, done }), goesOn)) ? sounds : null;
   }
@@ -100,6 +103,7 @@ export class Tuner {
     if (id !== this.held.id || !this.notes) return;
     if (!this.held.still) return this.held.end(id);
     const asked = ++this.asked;
+    this.playing?.return([]);
     const { design } = this.at!.session;
     const second = ticksIn(design, 1);
     const { notes } = this;
@@ -114,6 +118,7 @@ export class Tuner {
     if (id !== this.held.id || !this.notes) return;
     if (!this.held.still) return this.held.end(id);
     this.asked++;
+    this.playing?.return([]);
     const { rewind, tier, session: { design: d } } = this.at!;
     const changes = this.wanted(wanted);
     const beat = ticksIn(d, 60);

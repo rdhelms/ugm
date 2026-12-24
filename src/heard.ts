@@ -163,7 +163,7 @@ export class Repeats {
     this.rate = s.rate * FINER;
     this.most = Math.min((s.length * FINER) >> 1, Math.floor(this.rate / LOWEST));
     const re = wide(s.power);
-    this.values = Float64Array.from({ length: this.most + 2 }, (_, i) => (re[0] > 0 ? re[i] / re[0] / even[i] : 0));
+    this.values = Float64Array.from({ length: this.most + 2 }, (_, i) => (re[0] > 0 ? Math.min(1, re[i] / re[0] / even[i]) : 0));
     let first = 1;
     while (first < this.most && this.values[first] > 0) first++;
     this.first = first;

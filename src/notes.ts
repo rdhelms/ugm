@@ -9,13 +9,15 @@
 // as much as the bit below it does.
 
 import type { Design } from './ir.ts';
+import { closuresSeen } from './closure.ts';
 import type { Tier } from './executor.ts';
 import type { Rewind } from './rewind.ts';
 import { writtenMemories } from './rewind.ts';
 import { changeOf, Ear, loudness, Repeats, spectrumOf, type Heard, type Spectrum } from './heard.ts';
 import { captureBefore, Past, put, read, ticksIn, type Mark } from './past.ts';
 import { cellOf, deciding, SLOTS, type Trial } from './pixels.ts';
-import { wasmSeen, type WasmMachine } from './wasm.ts';
+import { PASSING } from './trace.ts';
+import { WasmMachine, wasmSeen, wasmSupport } from './wasm.ts';
 
 // A field of an element of a memory: `bits` bits of it from bit `low` on.
 export type Field = { key: number; low: number; bits: number };
@@ -34,10 +36,12 @@ const LONG = 9; // for how many beats a note is listened to
 const SETTLED = 0.2; // the part of that after which it has begun
 const PITCHED = 0.4; // how much of a sound repeats when it has a pitch
 const QUIET = 1e-4; // a change of this part of all that is heard is not listened to
+const WEAK = 0.02; // where what comes is less than this part of what goes, or the other way, something is only louder or softer
 const LIKE = 0.8; // how nearly as well as it can a sound repeats after one wave of its pitch
 const APART_BY = 0.15; // and how much worse after one wave of another
 const AGREE = 3; // how many bits must say one note together
 const LOWER = 3.1; // a sound repeats after some waves as well as after one: its pitch is sought no lower than so many times
+const WAVES = 6; // how many times as high as told a sound is looked for
 const LEAST_STEP = 0.03; // semitones: a smaller step is not told from none
 const FINE = 0.7; // semitones: a greater step is one of a whole number of them, or says no pitch
 const SMALLEST = 1.3; // semitones: the lowest bit of what says a pitch changes it by less
@@ -60,8 +64,8 @@ function saidBy(come: readonly (Repeats | null)[], gone: Repeats, held: number):
   const up = (bit: number): number => ((held >> bit) & 1 ? -1 : 1);
   // The number of a note: each bit raises the pitch by twice as many semitones as the bit below it. A bit may do something
   // else besides, such as end the tune; most must agree.
-  let best: (Said & { agree: number }) | null = null;
   const peaks = gone.peaks(LIKE * gone.clear);
+  const found: (Said & { agree: number })[] = [];
   for (const hz of peaks) for (const step of hz * LOWER < peaks[0] ? [] : [1, -1]) for (let low = 0; low <= last - AGREE + 1; low++) {
     let agree = 0;
     for (let bit = low; bit <= last; bit++) {
@@ -70,23 +74,36 @@ function saidBy(come: readonly (Repeats | null)[], gone: Repeats, held: number):
       const to = x.at(hz * 2 ** ((step * up(bit) * 2 ** (bit - low)) / 12)) / x.clear;
       if (to >= LIKE && x.at(hz) / x.clear <= to - APART_BY) agree++;
     }
-    if (agree >= AGREE && agree > (best?.agree ?? 0)) best = { low, step, hz, agree };
+    if (agree >= AGREE) found.push({ low, step, hz, agree });
   }
-  if (best) return { ...best, hz: best.hz * wavesIn(best, come, up) };
+  if (found.length > 0) {
+    // A sound that repeats after one wave does so after two: of what says nearly as much, it is the highest frequency.
+    const most = Math.max(...found.map((x) => x.agree));
+    const best = found.find((x) => x.agree >= most - 1)!;
+    // Where what goes sounds higher than that and what comes does not, it is another note, which goes on where nothing is
+    // said: this is the number of no note.
+    const waves = wavesIn(best, come, up);
+    for (let n = waves + 1; n <= WAVES; n++) if (gone.at(n * best.hz) >= LIKE * gone.clear) return null;
+    return { ...best, hz: best.hz * waves };
+  }
   // The time or the frequency of one wave: a little for each bit.
   if (last < 1) return null;
-  const [a, b] = come.slice(-2).map((x, i) => (x && x.clear >= PITCHED && x.pitch > 0 && gone.pitch > 0 ? 12 * Math.log2(x.pitch / gone.pitch) * up(last - 1 + i) : NaN));
-  return Math.abs(a) >= LEAST_STEP && Math.abs(a) < FINE && Math.abs(b / a - 2) <= TWICE ? { low: last - 1, step: b / 2, hz: gone.pitch } : null;
+  const [a, b] = come.slice(-2).map((x, i) => (x && x.clear >= PITCHED && gone.pitch > 0 ? stepTo(x, gone.pitch) * up(last - 1 + i) : NaN));
+  if (!(Math.abs(a) >= LEAST_STEP && Math.abs(a) < FINE && Math.abs(b / a - 2) <= TWICE)) return null;
+  // The bits below are of that number too, unless they do more than it says of them.
+  let low = last - 1;
+  while (low > 0 && Math.abs(come[low - 1] ? stepTo(come[low - 1]!, gone.pitch) : 0) < Math.abs(b) / 2) low--;
+  return { low, step: b / 2 ** (last - low), hz: gone.pitch };
 }
 
-// How many times as high as the frequency at which the bits agree what they bring sounds, by most of them.
+// The semitones from a frequency to the nearest one at which a sound repeats nearly as well as it can.
+const stepTo = (x: Repeats, hz: number): number => x.peaks(LIKE * x.clear).map((to) => 12 * Math.log2(to / hz)).reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a), Infinity);
+
+// How many times as high as the frequency at which the bits agree what they bring sounds, by half of them at least.
 function wavesIn({ low, step, hz }: Said, come: readonly (Repeats | null)[], up: (bit: number) => number): number {
-  const many: number[] = [];
-  for (let bit = low; bit < come.length; bit++) {
-    const ratio = (come[bit]?.pitch ?? 0) / (hz * 2 ** ((step * up(bit) * 2 ** (bit - low)) / 12));
-    if (ratio > 0.9 && Math.abs(ratio / Math.round(ratio) - 1) < 0.03) many.push(Math.round(ratio));
-  }
-  return many.sort((a, b) => a - b)[(many.length - 1) >> 1] ?? 1;
+  const bits = come.flatMap((x, bit) => (x && bit >= low && x.clear >= PITCHED ? [{ x, hz: hz * 2 ** ((step * up(bit) * 2 ** (bit - low)) / 12) }] : []));
+  for (let n = WAVES; n > 1; n--) if (2 * bits.filter(({ x, hz: to }) => x.at(n * to) >= LIKE * x.clear).length >= bits.length) return n;
+  return 1;
 }
 
 // How far a note's steps are from semitones.
@@ -199,7 +216,9 @@ export class Notes {
     const seen = new Map<number, { last: number; times: number[] }>();
     let now = 0;
     const first = from - lead * beat;
-    const past = new Past(rewind, captureBefore(rewind, first), wasmSeen((slot, index) => {
+    const seeing = wasmSupport(this.design) === null ? wasmSeen : closuresSeen;
+    const past = new Past(rewind, captureBefore(rewind, first), seeing((slot, index) => {
+      if (this.design.mems[slot].size <= PASSING || index >= this.design.mems[slot].size) return;
       const key = slot * SLOTS + index;
       const known = seen.get(key);
       if (!known) seen.set(key, { last: now, times: [now] });
@@ -211,7 +230,7 @@ export class Notes {
     past.runTo(first);
     seen.clear();
     for (; now < lead + count; now++) {
-      (past.machine as WasmMachine).again();
+      if (past.machine instanceof WasmMachine) past.machine.again();
       past.runTo(first + (now + 1) * beat);
       if (now % 6 === 0) yield (0.1 * now) / (lead + count);
     }
@@ -291,7 +310,8 @@ export class Notes {
       come.push(after.map((x, k) => {
         const change = changeOf(before[k], spectrumOf(x, SETTLED));
         change.gone.power.forEach((v, i) => { if (v > gone[k].power[i]) gone[k].power[i] = v; });
-        return loudness(change.come) > QUIET * all[k] ? new Repeats(change.come) : null;
+        const [comes, goes] = [loudness(change.come), loudness(change.gone)];
+        return comes > QUIET * all[k] && Math.min(comes, goes) > WEAK * Math.max(comes, goes) ? new Repeats(change.come) : null;
       }));
       let may = false; // this bit may be one of a number that says a pitch, or of something that is beside it
       let brings = false;
@@ -374,19 +394,22 @@ export class Notes {
     past.moveTo(captureBefore(this.rewind, start));
     past.runTo(start);
     const held = changes.filter((c) => !own(c.note)).map(({ note }) => cellOf(note.field.key)).map((cell) => ({ cell, was: read(past.machine, cell) }));
-    while (past.tick < to) {
-      while (open.length > 0 && open[0].at <= past.tick) {
-        const { note: { field }, value } = open.shift()!;
-        const cell = cellOf(field.key);
-        put(past.machine, cell, withField(read(past.machine, cell), field, value));
+    try {
+      while (past.tick < to) {
+        while (open.length > 0 && open[0].at <= past.tick) {
+          const { note: { field }, value } = open.shift()!;
+          const cell = cellOf(field.key);
+          put(past.machine, cell, withField(read(past.machine, cell), field, value));
+        }
+        const next = Math.min(past.tick + beat, past.tick < from ? from : to, open[0]?.at ?? Infinity);
+        if (past.tick < from) past.runTo(next);
+        else ear.listen(past, next);
+        yield (past.tick - start) / (to - start);
       }
-      const next = Math.min(past.tick + beat, past.tick < from ? from : to, open[0]?.at ?? Infinity);
-      if (past.tick < from) past.runTo(next);
-      else ear.listen(past, next);
-      yield (past.tick - start) / (to - start);
+    } finally {
+      // Content that was changed is as it was again, also where this ends early.
+      for (const { cell, was } of held) put(past.machine, cell, was);
     }
-    // Content that was changed is as it was again.
-    for (const { cell, was } of held) put(past.machine, cell, was);
     return ear.heard();
   }
 

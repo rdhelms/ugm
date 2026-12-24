@@ -6,6 +6,7 @@
 import { el } from './dom.ts';
 import { LOWEST_NOTE, NOTES_SHOWN, type FromRunner, type NoteView, type NoteWanted, type ToRunner } from './protocol.ts';
 import type { Heard } from '../src/heard.ts';
+import { noteName } from '../src/lens.ts';
 
 type Told = Extract<FromRunner, { t: 'listen-work' | 'heard' | 'notes' | 'tuned' | 'tune-kept' | 'listen-failed' | 'listen-over' }>;
 
@@ -14,13 +15,9 @@ const ROW = 4; // CSS pixels for a semitone
 const BEFORE = 0.3; // seconds heard before a changed note
 const AFTER = 1.2; // and from its start on
 const NEAR = 10; // CSS pixels from a note at which a press still takes it
-const NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 const VOICES = 5; // how many voices have a colour of their own
 
-export const noteName = (pitch: number): string => {
-  const p = Math.round(pitch);
-  return `${NAMES[((p % 12) + 12) % 12]}${Math.floor(p / 12) - 1}`;
-};
+const named = (pitch: number): string => noteName(Math.max(0, Math.round(pitch)));
 
 export class Tune {
   private readonly post: (m: ToRunner) => void;
@@ -275,7 +272,7 @@ export class Tune {
     disabled('tune-keep', this.changing || !this.unkept);
     const others = n ? this.notes.filter((x) => x.field === n.field).length - 1 : 0;
     el('tune-note').textContent = !n ? (this.notes.length > 0 ? 'Choose a note.' : '')
-      : `${noteName(n.pitch)}${w ? `, now ${noteName(this.pitchOf(n))}` : ''}, ${n.at.toFixed(1)} s${others > 0 ? `. ${others === 1 ? 'Another note here is' : `${others} other notes here are`} said by the same place in the game, and ${others === 1 ? 'changes' : 'change'} with it.` : !n.whole ? '. The game keeps this pitch in a table: every note that uses it changes.' : ''}`;
+      : `${named(n.pitch)}${w ? `, now ${named(this.pitchOf(n))}` : ''}, ${n.at.toFixed(1)} s${others > 0 ? `. ${others === 1 ? 'Another note here is' : `${others} other notes here are`} said by the same place in the game, and ${others === 1 ? 'changes' : 'change'} with it.` : !n.whole ? '. The game keeps this pitch in a table: every note that uses it changes.' : ''}`;
     el('tune-found').textContent = !this.heard ? '' : `${this.notes.length === 0 ? 'No notes' : `${this.notes.length} ${this.notes.length === 1 ? 'note' : 'notes'}`} found${this.found < 1 ? `${this.notes.length === 0 ? ' yet' : ' so far'}, looking for ${this.notes.length === 0 ? 'them' : 'more'}${this.near === null ? '' : ` around ${this.near.toFixed(1)} s first`}… ${Math.round(100 * this.found)}%` : ''}`;
     this.draw();
   }
