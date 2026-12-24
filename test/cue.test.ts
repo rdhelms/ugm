@@ -2,7 +2,7 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { discTable, joinDiscs, readSheet, TABLE_BYTES } from '../web/cue.ts';
+import { discTable, firstData, joinDiscs, readSheet, TABLE_BYTES } from '../web/cue.ts';
 
 const sectors = (count: number, bytes: number, fill: number): Uint8Array => new Uint8Array(count * bytes).fill(fill);
 const file = (name: string, ...parts: (Uint8Array | string)[]) => ({ name, blob: new Blob(parts as BlobPart[]) });
@@ -56,6 +56,16 @@ test('a cue sheet of one file with several tracks, the first of 2,048 bytes a se
   assert.equal(end, 105);
   assert.deepEqual(tracks.map((t) => [t.gap, t.start, t.at, t.sectorBytes]), [[0, 0, TABLE_BYTES, 2048], [75, 85, TABLE_BYTES + 75 * 2048, 2352]]);
   assert.deepEqual(pieces, [{ file: 'a.bin', at: 0, count: 75 * 2048 }, { file: 'a.bin', at: 75 * 2048, count: 30 * 2352 }]);
+});
+
+test('the image holds the first track of data before the others, and its sectors are found there', () => {
+  const text = 'FILE "a.bin" BINARY\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\n TRACK 02 MODE1/2352\n  INDEX 00 00:00:10\n  INDEX 01 00:00:12\nFILE "b.bin" BINARY\n TRACK 03 MODE1/2048\n  INDEX 01 00:00:00\n';
+  const { tracks, end, pieces } = readSheet(text, (n) => ({ length: n === 'a.bin' ? 20 * 2352 : 5 * 2048, head: new Uint8Array(0) }));
+  assert.deepEqual(tracks.map((t) => [t.gap, t.start, t.at]), [[0, 0, TABLE_BYTES + 10 * 2352], [10, 12, TABLE_BYTES], [20, 20, TABLE_BYTES + 20 * 2352]]);
+  assert.deepEqual(pieces, [{ file: 'a.bin', at: 10 * 2352, count: 10 * 2352 }, { file: 'a.bin', at: 0, count: 10 * 2352 }, { file: 'b.bin', at: 0, count: 5 * 2048 }]);
+  assert.equal(firstData(discTable({ tracks, end }))(3), TABLE_BYTES + 5 * 2352 + 16);
+  assert.equal(firstData(discTable({ tracks: tracks.slice(0, 1), end: 10 }))(0), -Infinity);
+  assert.equal(firstData(new Uint8Array(4096))(3), 3 * 2048);
 });
 
 test('a disc of one file with one track of data stays that file, and each sheet takes the files of its own folder', async () => {

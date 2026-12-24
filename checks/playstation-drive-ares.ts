@@ -14,7 +14,7 @@ import type { Content } from '../src/content.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { Session } from '../src/host.ts';
 import { wasm } from '../src/wasm.ts';
-import { discTable, readSheet } from '../web/cue.ts';
+import { discImage, type Disc } from './compact-discs.ts';
 import { wholeDisc } from './playstation-disc.ts';
 
 export const ARES_REVISION = '99a40a48677075c4b6b120ef69c656fe48fbed98';
@@ -64,7 +64,7 @@ function xaSector(out: Uint8Array, channel: number, coding: number, last: boolea
 
 // The cue sheet and its two files. The second track begins 150 sectors before its sound, the third with a gap that no file
 // holds, and the fourth at once.
-export function discFiles(): { sheet: string; files: Map<string, Uint8Array> } {
+export function discFiles(): Disc {
   const plain = wholeDisc(new Uint8Array(0), DATA_SECTORS, (n) => {
     const int = random(n + 1);
     return Uint8Array.from({ length: 2048 }, () => int(256));
@@ -102,16 +102,6 @@ FILE "disc 2.bin" BINARY
     INDEX 01 ${time(TRACK_SECTORS[0] + TRACK_SECTORS[1])}
 `;
   return { sheet, files: new Map([['disc 1.bin', data], ['disc 2.bin', sound]]) };
-}
-
-// The disc's image, as Play gives it to the machine.
-export function discImage({ sheet, files }: ReturnType<typeof discFiles>): Uint8Array {
-  const read = readSheet(sheet, (name) => { const f = files.get(name); return f ? { length: f.length, head: f } : null; });
-  const parts = [discTable(read), ...read.pieces.map((p) => ('zeros' in p ? new Uint8Array(p.zeros) : files.get(p.file)!.subarray(p.at, p.at + p.count)))];
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
 }
 
 // ----- the runs -----

@@ -1,7 +1,7 @@
 {
   "machine": "pc-engine",
   "name": "PC Engine (TurboGrafx-16)",
-  "summary": "NEC and Hudson Soft's console of 1987, sold in North America as the TurboGrafx-16. UGM describes the console with one pad and a HuCard: the HuC6280 with its timer, interrupts, port and sound generator, 8 KiB of RAM, the HuC6270 and HuC6260 picture chips, and HuCards of up to 1 MiB, of 2.5 MiB in switched parts, and Populous' with its RAM. The CD-ROM unit, the SuperGrafx and the multitap are not described yet.",
+  "summary": "NEC and Hudson Soft's console of 1987, sold in North America as the TurboGrafx-16, and its CD-ROM unit of 1988 (CD-ROM², TurboGrafx-CD). UGM describes the console with one pad and a HuCard: the HuC6280 with its timer, interrupts, port and sound generator, 8 KiB of RAM, the HuC6270 and HuC6260 picture chips, and HuCards of up to 1 MiB, of 2.5 MiB in switched parts, and Populous' with its RAM; and the CD-ROM unit, with its drive, its sampled sound and an Arcade Card Pro, which starts discs with the system card that the person supplies. The SuperGrafx and the multitap are not described yet.",
   "parts": {
     "pc_engine": {
       "name": "PC Engine",
@@ -22,11 +22,39 @@
         "rom": "HuCard",
         "card_ram": "HuCard RAM"
       }
+    },
+    "pc_engine_cd": {
+      "name": "PC Engine with the CD-ROM unit",
+      "about": "The console with a pad, the CD-ROM unit and its disc, the RAM of an Arcade Card Pro, and a system card's ROM in the HuCard's place.",
+      "members": {
+        "board": "Board",
+        "cd": "CD-ROM unit",
+        "card": "Arcade Card's RAM"
+      }
+    },
+    "pce_cdrom": {
+      "name": "CD-ROM unit",
+      "about": "The drive, which takes its commands over a SCSI bus, 64 KiB of RAM, 2 KiB that a battery keeps, and the MSM5205 with 64 KiB of memory for sampled sound.",
+      "members": {
+        "disc": "Disc",
+        "ram": "RAM",
+        "kept": "Battery RAM",
+        "voices": "Sampled sound's memory",
+        "bytes": "Sector read last"
+      }
+    },
+    "pce_arcade_card": {
+      "name": "Arcade Card's RAM",
+      "about": "The 192 KiB of a Super System Card, and 2 MiB behind four windows, each of which moves by a step as it is used.",
+      "members": {
+        "ram": "192 KiB",
+        "more": "2 MiB"
+      }
     }
   },
   "derivedFrom": [
     {
-      "name": "ares's PC Engine (its processor's bus, timer, interrupts and port, and its HuCards)",
+      "name": "ares's PC Engine (its processor's bus, timer, interrupts and port, its HuCards, and its CD-ROM unit)",
       "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/pce",
       "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
       "licence": "ISC",
@@ -39,6 +67,22 @@
       "revision": "mame0270",
       "licence": "BSD-3-Clause",
       "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's pce_cd.cpp (the CD-ROM unit's interrupt, and the MSM5205 at a sound's start)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nec/pce_cd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol, Angelo Salese",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's pce_acard.cpp (the Arcade Card)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/pce/pce_acard.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli, Angelo Salese",
       "licenceText": "licences/mame-BSD-3-Clause.txt"
     }
   ]

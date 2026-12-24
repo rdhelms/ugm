@@ -249,6 +249,7 @@ component amiga_board(NTSC: u1 = 0, FAST: u4 = 0) {
     cpu.vpa = 1;
     cpu.br = 0;
     cpu.berr = 0;
+    cpu.in_reset = 0;
 
     // ----- the expansion port -----
     fast.reset = cpu.reset;

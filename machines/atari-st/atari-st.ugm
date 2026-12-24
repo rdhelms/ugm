@@ -341,6 +341,7 @@ component st_board(MONO: u1 = 0, KIB: u13 = 1024, STE: u1 = 0) {
     cpu.vpa = cpu.addr[2:0] != 6;
     cpu.br = dma.wants == 1 || (STE == 1 && blitter.wants == 1);
     cpu.berr = ends == 1 && refused == 1 && cpu.as == 1;
+    cpu.in_reset = 0;
 
     // ----- the picture -----
     video.reset = cpu.reset;

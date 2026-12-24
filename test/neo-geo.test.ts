@@ -82,7 +82,7 @@ test('the memory card takes what is written only while it is unlocked, and keeps
 test('every setup that takes a cartridge opens the root with the least memory that holds its file, up to 128 MiB', () => {
   const file = join(root, 'machines', 'neo-geo', 'setups.json');
   const { setups } = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, () => new Uint8Array(1));
-  const taking = setups.filter((s) => s.storages.cartridge.given !== null);
+  const taking = setups.filter((s) => 'cartridge' in s.storages && s.storages.cartridge.given !== null);
   assert.deepEqual(taking.map((s) => s.roots), [['neogeo_aes'], ['neogeo_aes'], ['neogeo_mvs']]);
   const MIB = 2 ** 20;
   const sizes: [number, number | null][] = [[1, 16], [16 * MIB, 16], [16 * MIB + 1, 32], [33 * MIB, 64], [65 * MIB, 96], [97 * MIB, 128], [128 * MIB, 128], [128 * MIB + 1, null]];

@@ -3,13 +3,16 @@
 // here), compiles them with this file, and runs it.
 //
 // Arguments: the HuCard's ROM, ares's name for its board, the number of frames, and the pad's buttons (bits as
-// machines/pc-engine has them).
+// machines/pc-engine has them); and for the console with the CD-ROM unit, for checks/pc-engine-cd-ares.ts, the disc's cue
+// sheet and the frame from which on the buttons are held.
 //
 // The console is ares's TurboGrafx 16 with its accurate picture chips, its sprite table set to 0 after power-on (ares
 // fills it with random values), as machines/pc-engine starts it. It runs `frames` frames (to the end of the last
 // line), then writes: the picture as ares's screen thread is given it, cycles 56 to 1159 of lines 20 to 259, each
 // pixel's red, green and blue as machines/huc6260 shows them; the RAM, the video memory, the sprite table, the
-// colours, the sound generator's registers, and the card's RAM.
+// colours, the sound generator's registers, and the card's RAM; with the CD-ROM unit, not the last but the first 32 KiB of the unit's
+// RAM, the battery's RAM and the first 8 KiB of the sampled sound's memory, and 0s in place of the stack, which
+// tells only where in a wait the last interrupt came.
 
 #include <ares/ares.hpp>
 #define private public // the driver reads the sound generator's registers
@@ -20,6 +23,7 @@
 #include <ares/debug/debug.cpp>
 #include <nall/gdb/server.cpp>
 #include <ares/node/node.cpp>
+#include <nall/vfs/cdrom.hpp>
 using namespace ares;
 namespace PCE = ares::PCEngine;
 
@@ -39,7 +43,7 @@ const u32 SerializerSignature = 0x31545342;
 static const char* BUTTONS[8] = {"I", "II", "Select", "Run", "Up", "Right", "Down", "Left"};
 
 struct Host : ares::Platform {
-  std::shared_ptr<vfs::directory> systemPak, gamePak;
+  std::shared_ptr<vfs::directory> systemPak, gamePak, discPak;
   Node::System root;
   u32 pad = 0;
   std::vector<u32> picture;
@@ -47,6 +51,7 @@ struct Host : ares::Platform {
 
   auto pak(Node::Object node) -> std::shared_ptr<vfs::directory> override {
     if(node == root) return systemPak;
+    if(node->name() == "PC Engine CD Disc") return discPak;
     return gamePak;
   }
   auto video(Node::Video::Screen screen, const u32*, u32, u32, u32) -> void override {
@@ -62,7 +67,8 @@ struct Host : ares::Platform {
 };
 
 int main(int argc, char** argv) {
-  if(argc != 5) { fprintf(stderr, "usage: rom board frames buttons\n"); return 2; }
+  if(argc != 5 && argc != 7) { fprintf(stderr, "usage: rom board frames buttons [sheet from]\n"); return 2; }
+  bool cd = argc == 7;
   Host host;
   ares::platform = &host;
   std::vector<u8> rom;
@@ -71,7 +77,7 @@ int main(int argc, char** argv) {
   for(int c = fgetc(file); c != EOF; c = fgetc(file)) rom.push_back(c);
   fclose(file);
   u32 frames = atoi(argv[3]);
-  host.pad = atoi(argv[4]);
+  u32 pad = atoi(argv[4]), from = cd ? atoi(argv[6]) : 0;
   host.systemPak = std::make_shared<vfs::directory>();
   host.gamePak = std::make_shared<vfs::directory>();
   host.gamePak->setAttribute("title", string{"UGM"});
@@ -81,13 +87,27 @@ int main(int argc, char** argv) {
   std::vector<u8> blank(32768);
   host.gamePak->append("save.ram", std::span<const u8>(blank.data(), blank.size()));
 
+  std::vector<u8> memory(2 * 1024 * 1024);
+  if(cd) {
+    host.gamePak->append("work.ram", std::span<const u8>(memory.data(), 192 * 1024));
+    host.gamePak->append("dynamic.ram", std::span<const u8>(memory.data(), memory.size()));
+    host.discPak = std::make_shared<vfs::directory>();
+    auto image = vfs::cdrom::open(argv[5]);
+    if(!image) { fprintf(stderr, "ares did not read the disc\n"); return 1; }
+    host.discPak->append("cd.rom", image);
+  }
+
   PCE::option("Pixel Accuracy", "true");
-  if(!PCE::load(host.root, "[NEC] TurboGrafx 16 (NTSC-U)")) { fprintf(stderr, "ares did not load its console\n"); return 1; }
+  if(!PCE::load(host.root, cd ? "[NEC] PC Engine (NTSC-J)" : "[NEC] TurboGrafx 16 (NTSC-U)")) { fprintf(stderr, "ares did not load its console\n"); return 1; }
   if(auto port = host.root->find<Node::Port>("Cartridge Slot")) { port->allocate(); port->connect(); }
   if(auto port = host.root->find<Node::Port>("Controller Port")) { port->allocate("Gamepad"); port->connect(); }
+  if(cd) { PCE::pcd.tray->allocate(); PCE::pcd.tray->connect(); }
   host.root->power(false);
   for(auto& word : PCE::vdpImpl.vdc0.satb.memory) word = 0;
-  for(u32 frame = 0; frame < frames; frame++) host.root->run();
+  for(u32 frame = 0; frame < frames; frame++) {
+    host.pad = frame >= from ? pad : 0;
+    host.root->run();
+  }
   while(host.pictures < frames) usleep(1000);
 
   std::vector<u8> out;
@@ -101,7 +121,7 @@ int main(int argc, char** argv) {
       for(u32 v : {r, g, b}) out.push_back(v);
     }
   }
-  for(u32 a = 0; a < 8192; a++) out.push_back(PCE::cpu.ram.read(a));
+  for(u32 a = 0; a < 8192; a++) out.push_back(cd && a >> 8 == 1 ? 0 : (u32)PCE::cpu.ram.read(a));
   for(auto word : PCE::vdpImpl.vdc0.vram.memory) half(word);
   for(auto word : PCE::vdpImpl.vdc0.satb.memory) half(word);
   for(auto color : PCE::vdpImpl.vce.cram.memory) half(color);
@@ -109,9 +129,15 @@ int main(int argc, char** argv) {
   for(auto& c : PCE::psg.channel) out.push_back(c.io.enable << 7 | c.io.direct << 6 | c.io.volume);
   for(auto& c : PCE::psg.channel) out.push_back(c.io.volumeLeft << 4 | c.io.volumeRight);
   for(auto& c : PCE::psg.channel) for(auto sample : c.io.waveBuffer) out.push_back(sample);
-  host.root->save();
-  auto ram = host.gamePak->read("save.ram");
-  for(u32 a = 0; a < 32768; a++) out.push_back(ram->read());
+  if(cd) {
+    for(u32 a = 0; a < 32768; a++) out.push_back(PCE::pcd.wram.read(a));
+    for(u32 a = 0; a < 2048; a++) out.push_back(PCE::pcd.bram.read(a));
+    for(u32 a = 0; a < 8192; a++) out.push_back(PCE::pcd.adpcm.memory.read(a));
+  } else {
+    host.root->save();
+    auto ram = host.gamePak->read("save.ram");
+    for(u32 a = 0; a < 32768; a++) out.push_back(ram->read());
+  }
   fwrite(out.data(), 1, out.size(), stdout);
   fflush(stdout);
   _exit(0); // ares's threads have no other end here

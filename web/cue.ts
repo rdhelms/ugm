@@ -1,7 +1,8 @@
 // The image of a compact disc whose tracks are files of their own, as a cue sheet (.cue) lists them: one content, which a
 // machine with a disc drive reads in parts (src/content.ts) as it reads any other image.
 //
-// The image begins with a table of 2,352 bytes, and the sectors of the tracks follow, one after another. Numbers are of 32
+// The image begins with a table of 2,352 bytes, and the sectors of the tracks follow: those of the first track of data, so
+// that the start of the image tells what disc it is, and then those of the others, in their order. Numbers are of 32
 // bits, least significant byte first; sectors are counted from the disc's sector 0, the first after the gap of 150 sectors
 // before the first track, which no image holds.
 //   0   the 8 characters "UGM disc"
@@ -34,6 +35,20 @@ export function discTable({ tracks, end }: Pick<Sheet, 'tracks' | 'end'>): Uint8
     out[k + 13] = t.sound ? 1 : 0;
   }
   return out;
+}
+
+// Where in the image of a disc, whose first bytes these are, the 2,048 bytes of data of a sector begin, counted from the
+// first of the first track of data. An image without a table is one track of data, in whole sectors when it begins with the
+// 12 bytes with which each of those does. (A disc without data has none: the place is before the image.)
+export function firstData(head: Uint8Array): (sector: number) => number {
+  const v = new DataView(head.buffer, head.byteOffset, head.length);
+  const table = head.length >= TABLE_BYTES && [...MARK].every((c, i) => head[i] === c.charCodeAt(0));
+  const k = !table ? 0 : 16 * (Array.from({ length: 99 }, (_, i) => i + 1).find((n) => n >= head[8] && n <= head[9] && head[16 * n + 13] === 0) ?? 0);
+  if (table && k === 0) return () => -Infinity;
+  const whole = table ? head[k + 12] === 1 : [0, ...Array<number>(10).fill(255), 0].every((b, i) => head[i] === b);
+  const size = whole ? 2352 : 2048;
+  const first = table ? v.getUint32(k + 8, true) + (v.getUint32(k + 4, true) - v.getUint32(k, true)) * size : 0;
+  return (sector) => first + sector * size + (!whole ? 0 : head[first + sector * size + 15] === 2 ? 24 : 16);
 }
 
 const KINDS: Record<string, { sound: boolean; sectorBytes: 2048 | 2352 }> = {
@@ -93,9 +108,8 @@ export function readSheet(text: string, file: (name: string) => { length: number
   }
 
   const tracks: Track[] = [];
-  const pieces: Piece[] = [];
+  const runs: Piece[][] = []; // of each track
   let sector = 0;
-  let at = TABLE_BYTES;
   for (const f of files) {
     if (f.tracks.length === 0) continue;
     const found = file(f.name);
@@ -113,18 +127,24 @@ export function readSheet(text: string, file: (name: string) => { length: number
       const left = samples.at + samples.count - from;
       const sectors = next ? (next.index0 ?? next.index1 ?? first) - first : Math.floor(left / kind.sectorBytes);
       if (sectors < 0 || sectors * kind.sectorBytes > left || t.index1 - first > sectors) throw new Error(`"${f.name}" is shorter than the cue sheet says`);
-      tracks.push({ number: t.number, ...kind, gap: sector, start: sector + t.before + t.index1 - first, at });
-      const runs: Piece[] = [{ zeros: t.before * kind.sectorBytes }, { file: f.name, at: from, count: sectors * kind.sectorBytes }, { zeros: t.after * kind.sectorBytes }];
-      for (const piece of runs) {
-        const count = 'zeros' in piece ? piece.zeros : piece.count;
-        if (count > 0) pieces.push(piece);
-        at += count;
-      }
+      tracks.push({ number: t.number, ...kind, gap: sector, start: sector + t.before + t.index1 - first, at: 0 });
+      runs.push([{ zeros: t.before * kind.sectorBytes }, { file: f.name, at: from, count: sectors * kind.sectorBytes }, { zeros: t.after * kind.sectorBytes }]);
       sector += t.before + sectors + t.after;
       from += sectors * kind.sectorBytes;
     });
   }
   if (tracks.length === 0) throw new Error('the cue sheet lists no track');
+  const data = tracks.findIndex((t) => !t.sound);
+  const pieces: Piece[] = [];
+  let at = TABLE_BYTES;
+  for (const k of [...(data < 0 ? [] : [data]), ...tracks.keys()].filter((x, i, all) => all.indexOf(x) === i)) {
+    tracks[k].at = at;
+    for (const piece of runs[k]) {
+      const count = 'zeros' in piece ? piece.zeros : piece.count;
+      if (count > 0) pieces.push(piece);
+      at += count;
+    }
+  }
   return { tracks, end: sector, pieces };
 }
 

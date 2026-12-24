@@ -30,12 +30,14 @@ const FONT: Record<string, string> = { // 7 rows of 5 pixels, a row a character:
 const glyph = (rows: string): number[][] => list(8, (y) => list(8, (x) => (y < 7 && x < 5 && ((rows.charCodeAt(y) >> (4 - x)) & 1) ? 1 : 2)));
 const LETTERS = Object.keys(FONT);
 // Tile 0x20 covers the picture's edge columns, and tile 0xFF is empty, as the call FIX_CLEAR has them.
-const FIXED = (): Uint8Array => {
+export const FIXED = (): Uint8Array => {
   const tiles = new Uint8Array(0x20000);
   tiles.set(fixedTile(list(8, () => list(8, () => 2))), 0x20 * 32);
   LETTERS.forEach((c, k) => tiles.set(fixedTile(glyph(FONT[c])), (0x100 + k) * 32));
   return tiles;
 };
+// The tiles of a line of text.
+export const written = (line: string): number[] => [...line].map((c) => 0x100 + LETTERS.indexOf(c));
 const TEXT = ['UGM TEST CARD', 'JOYSTICK MOVES  A SHRINKS  B GROWS'];
 
 // Sprite tiles: 1 to 15 of one colour, and 16 to 31 the ball, by its columns from the left.
@@ -51,7 +53,7 @@ const SPRITES = (): Uint8Array => {
 };
 
 // A colour's word from its red, green and blue, 0 to 31 each.
-const colour = (r: number, g: number, b: number): number => ((r & 1) << 14) | ((g & 1) << 13) | ((b & 1) << 12) | ((r >> 1) << 8) | ((g >> 1) << 4) | (b >> 1);
+export const colour = (r: number, g: number, b: number): number => ((r & 1) << 14) | ((g & 1) << 13) | ((b & 1) << 12) | ((r >> 1) << 8) | ((g >> 1) << 4) | (b >> 1);
 const HUES = 20;
 const wheel = (at: number): number => Math.max(0, Math.min(1, Math.abs((((at % 1) + 1) % 1) * 6 - 3) - 1));
 // Palettes 16 to 35 have a hue each, from dark to light; 36 and 37 are the balls'.
@@ -92,7 +94,7 @@ function code(a: Asm68k): void {
     write(0x8200 + at, 1, [((496 - 144) << 7) | 4, 0x40, 0x40, 0x40]);
     write(0x8400 + at, 1, [[8, 68, 120, 164, 200, 228, 248][ball - 1] << 7]);
   }
-  TEXT.forEach((line, k) => write(0x7000 + 32 * (20 - (line.length >> 1)) + 4 + 21 * k, 32, [...line].map((c) => 0x100 + LETTERS.indexOf(c))));
+  TEXT.forEach((line, k) => write(0x7000 + 32 * (20 - (line.length >> 1)) + 4 + 21 * k, 32, written(line)));
   put(X, 128);
   put(Y, 48);
   put(SIZE, 255);
@@ -147,7 +149,7 @@ const TONES = [
 
 // The sample codes (4 bits each, high ones of a byte first) that follow `wave` best, by the decoders of the two parts: each
 // code moves the value by an odd number of eighths of the step, and changes the step.
-function coded(part: 'a' | 'b', count: number, wave: (n: number) => number): Uint8Array {
+export function coded(part: 'a' | 'b', count: number, wave: (n: number) => number): Uint8Array {
   const STEPS = list(49, (k) => Math.floor(16 * 1.1 ** k));
   let [value, k, step] = [0, 0, part === 'a' ? 16 : 127];
   const codes = list(count, (n) => {
