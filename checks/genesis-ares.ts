@@ -38,10 +38,10 @@ export type Run = {
   aresRom?: (rom: Uint8Array) => Uint8Array; // and the ROM as its front end lays it out
 };
 
-type Next = (n: number) => number; // a number from 0 to n - 1
+export type Next = (n: number) => number; // a number from 0 to n - 1
 
 // A pseudo-random sequence (a 32-bit xorshift).
-function sequence(seed: number): Next {
+export function sequence(seed: number): Next {
   let s = seed >>> 0 || 1;
   return (n) => {
     s ^= s << 13; s >>>= 0;
@@ -51,7 +51,7 @@ function sequence(seed: number): Next {
   };
 }
 
-const range = (count: number): number[] => Array.from({ length: count }, (_, k) => k);
+export const range = (count: number): number[] => Array.from({ length: count }, (_, k) => k);
 
 // ----- the programs -----
 
@@ -61,8 +61,8 @@ const TABLES = 0x10000; // the ROM's address of a program's tables: VRAM's conte
 const LOG = 0xff0000;
 
 // The VDP's command for an access at an address: 1 VRAM written, 3 CRAM, 5 VSRAM, 0, 8 and 4 read; 0x20 with a transfer.
-const command = (code: number, at: number): number => (((((code & 3) << 14) | (at & 0x3fff)) << 16) | ((code >> 2) << 4) | (at >> 14)) >>> 0;
-const register = (r: number, v: number): number => 0x8000 | (r << 8) | v;
+export const command = (code: number, at: number): number => (((((code & 3) << 14) | (at & 0x3fff)) << 16) | ((code >> 2) << 4) | (at >> 14)) >>> 0;
+export const register = (r: number, v: number): number => 0x8000 | (r << 8) | v;
 
 type Header = { serial?: string; region?: string; ram?: [number, number]; devices?: string };
 
@@ -92,10 +92,10 @@ function program(header: Header, main: (a: Asm68k) => void, hint?: (a: Asm68k) =
   return a.bytes();
 }
 
-const control = (a: Asm68k, ...words: number[]): void => { for (const w of words) a.move('w', imm(w), ind(2)); };
+export const control = (a: Asm68k, ...words: number[]): void => { for (const w of words) a.move('w', imm(w), ind(2)); };
 
 // A transfer of `words` words from byte address `from`, by the command `to`.
-function transfer(a: Asm68k, from: number, words: number, to: number): void {
+export function transfer(a: Asm68k, from: number, words: number, to: number): void {
   control(a, register(19, words & 0xff), register(20, (words >> 8) & 0xff), register(21, (from >> 1) & 0xff), register(22, (from >> 9) & 0xff), register(23, (from >> 17) & 0x7f));
   a.move('l', imm((to | 0x80) >>> 0), ind(2));
 }

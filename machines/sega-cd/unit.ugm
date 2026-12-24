@@ -1,0 +1,508 @@
+// The Sega CD (Mega-CD), the unit that a Sega Genesis stands on: a second 68000 with 512 KiB of RAM of its own, 256 KiB of
+// RAM that the two processors hand to each other, the RF5C164 (machines/rf5c164), a chip that turns and scales pictures,
+// 8 KiB of RAM that a battery keeps, and a drive (drive.ugm). Its start-up ROM is Sega's: the person supplies it.
+//
+// One tick is one cycle of the second 68000's clock, 12.5 MHz. An access of that processor takes effect in the first tick
+// in which its AS is asserted, and the word that it reads is there from the next tick on.
+//
+// The Genesis reaches the unit by `at`, a byte address of its 68000's bus, of which `there` is 1:
+//  000000-01FFFF the start-up ROM, but at 70-73 the vector that A12006 has the low half of. 020000-03FFFF 128 KiB of the
+//  second processor's RAM, in the bank of A12002, while the Genesis has that processor's bus. 200000-23FFFF the RAM that is
+//  handed over, below. Bits 18 to 20 do not count.
+//  A12000 bit 8 written 1 interrupts the second processor (level 2), read: that interrupt waits. Bit 1 asks for the second
+//    processor's bus, read: the Genesis has it. Bit 0 at 0 holds it in reset, and with it gives the Genesis the bus.
+//  A12002 bits 15-8 how much of the second processor's RAM it cannot write, in 512 bytes from address 0; 7-6 the bank;
+//    bits 2-0 the memory that is handed over, below.
+//  A12004 as the second processor's FF8004. A12006 the low half of the vector at 72. A12008 the disc's data.
+//  A1200C the stopwatch. A1200E 16 bits of flags, 8 written by either side: the high ones by the Genesis.
+//  A12010-1F 8 words that the Genesis writes and both read, A12020-2F 8 that the second processor writes.
+//
+// The second processor's addresses:
+//  000000-07FFFF its RAM. 080000-0BFFFF and 0C0000-0DFFFF the RAM that is handed over. FE0000-FEFFFF the battery's RAM, a
+//  byte at each odd address. FF0000-FF7FFF the RF5C164, a byte at each odd address. FF8000-FFFFFF the registers:
+//  8000 bits 9-8 the lamps, bit 0 written 0 resets the drive, read 1. 8002 bits 15-8 and 2-0 as at A12002, 4-3 how a dot
+//    is written over another: 0 always, 1 where there was 0, 2 unless it is 0 itself.
+//  8004-800A the disc's data: drive.ugm. 800C the stopwatch, which counts each 384 cycles; a write sets it to 0.
+//  800E, 8010-1F, 8020-2F: as from the Genesis. 8030 the timer, which interrupts (level 3) each 384 * (n + 1) cycles; 0 stops it.
+//  8032 the interrupts it lets through: bit 1 the turned picture is done, 2 the Genesis's, 3 the timer's, 4 the drive's,
+//    5 the disc's data, 6 the subcode's. 8034 how loud the disc's sound is. 8036-804A the drive.
+//  804C the two colours, 804E 16 bits, and 8050-57 those bits as 16 dots of these colours.
+//  8058-8066 the picture turner, below. 8068 where in 8100-817F the subcode of the last sector begins.
+//
+// The memory that is handed over. In one piece (bit 2 is 0) one side has all of it: the Genesis gives it away by writing 1
+// to bit 1, the second processor by writing 1 to bit 0, and each bit reads 1 while the side that gives it back has it. The
+// second processor waits when it reaches for it in vain. In two halves (bit 2 is 1) each side has 128 KiB, and bit 0 says
+// which half; the Genesis asks for the other by writing 0 to bit 1, which reads 1 until it has it. The Genesis then has its half
+// at 200000, and at 220000 once more with its cells laid out as the lines of a picture; the second processor has its own
+// at 0C0000, and at 080000 a dot in each byte.
+//
+// The picture turner makes a picture in the memory that is handed over, in one piece, from stamps of 16 x 16 or 32 x 32
+// dots of 4 bits that a map lays out, 5 cycles for each dot. It takes for each line four words from the vectors' address: where it
+// starts, across and down in 8ths of a dot, and the step from dot to dot in 2048ths.
+//
+// Derived from ares's Mega CD (ISC); the two bytes of a word from the disc go to the RF5C164 in the order that MAME's
+// megacd.cpp (BSD-3-Clause) has, the first at the lower address, and not in ares's. The Genesis's reads of the disc's data
+// at A12008, and the wait for a read of the memory that is handed over, are in neither ares nor any check. See about.json
+// derivedFrom. Not described: the RAM cartridge, the drive's emphasis filter, and the time that a reset of the drive takes.
+component sega_cd_unit {
+  // The Genesis's side.
+  in at: u24;
+  in rd: u1;                // its 68000 or Z80 reads the word at `at` in this tick
+  in wr: u1;
+  in upper: u1;
+  in lower: u1;
+  in din: u16;
+  in open: u16;             // what its bus holds
+  in transfers: u1;         // the VDP reads in this tick, not a processor
+  out there: u1;
+  out dout: u16;
+  out pcm_strobe: u1;       // a sample of the RF5C164
+
+  mem rom: u8[131072];
+  reg rom_length: u32;
+  mem ram: u8[524288];
+  mem shared: u8[262144];
+  mem kept: u8[8192] = FORMATTED;
+  mem subcode: u16[64];     // drive.ugm
+
+  // What the start-up ROM's own formatting writes to a battery's RAM that holds nothing: its last 64 bytes.
+  const FORMATTED: u8[8192] = [0xFF ; 8128, "___________", 0, 0, 0, 0, 0x40, 0, 0x7D, 0, 0x7D, 0, 0x7D, 0, 0x7D, 0, 0, 0, 0, 0, 0, 0, 0,
+    "SEGA_CD_ROM", 0, 1, 0, 0, 0, "RAM_CARTRIDGE___"];
+
+  wire cpu_runs: u1;
+  wire pcm_step: u1;
+  wire drive_step: u1;
+  inst cpu: m68000 clock cpu_runs;
+  inst pcm: rf5c164 clock pcm_step;
+  inst drive: sega_cd_drive(subcode = subcode) clock drive_step;
+
+  reg answered: u1;         // the access in progress has taken effect
+  reg writing: u1;          // ... as a write
+  reg word: u16;            // what it read
+  reg runs: u1;             // the second processor is not held in reset
+  reg wants: u1;            // the Genesis asks for its bus
+  reg vector: u32 = 0xFFFFFFFF;
+  reg bank: u2;
+  reg guarded: u8;
+
+  reg halves: u1;
+  reg half: u1;             // the half that the Genesis has
+  reg given: u1;            // in one piece: the second processor has it
+  reg asked: u1;            // the Genesis has asked for the other half
+  reg over: u2;
+
+  reg lamps: u2;
+  reg flags_genesis: u8;
+  reg flags_second: u8;
+  mem from_genesis: u16[8];
+  mem from_second: u16[8];
+  mem allowed: u1[8];          // the interrupts, by their level
+  mem due: u1[8];
+  reg level: u3;
+  reg divider: u9;          // cycles modulo 384
+  reg beat: u1;             // the last of them
+  reg sound_clock: u17 = 441; // in 125000ths of the time of a sample of the disc's sound
+  reg sampling: u1;         // it is over
+  reg third: u1;            // while the drive sends data: the third cycle of six
+  reg sixth: u1;
+  reg new_sample: u1;
+  reg stopwatch: u12;
+  reg timer: u8;
+  reg timer_from: u8;
+  reg colours: u8;
+  reg dots: u16;
+
+  // The picture turner.
+  reg turns: u1;
+  reg turn_clock: u3;
+  reg stamp_repeats: u1;
+  reg stamp_large: u1;
+  reg map_large: u1;
+  reg map_at: u18;
+  reg map_from: u17;        // words
+  reg cells: u5;
+  reg image_at: u18;
+  reg image_offset: u6;
+  reg across: u9;
+  reg down: u8;
+  reg vector_at: u18;
+  reg vectors: u17;         // words
+  reg line_at: u19;         // dots
+  reg dot_at: u19;
+  reg dots_left: u9;        // of the line, 0 before its first
+  reg x: u24;
+  reg y: u24;
+  reg x_step: u16;
+  reg y_step: u16;
+
+  // What the Genesis's transfers from the memory that is handed over see: each word one access late.
+  reg passed_at: u18;
+  reg passed: u16;
+  reg passed_before: u16;
+
+  wire starts: u1;          // an access of the second processor's takes effect in this tick
+  wire at_pcm: u1;
+  wire far_shared: u18;     // where in `shared` the Genesis's `at` is
+
+  // Where in `shared` byte `a` of the half `which` is: their words alternate.
+  fn in_half(a: u17, which: u1) -> u18 { return cat(a[16:1], which, a[0]); }
+  // The Genesis's window with cells laid out as lines: the byte of its half that `a` shows.
+  fn in_cells(a: u17) -> u17 {
+    if a[16] == 0 { return cat(1'b0, a[9:2], a[15:10], a[1:0]); }
+    if a[15] == 0 { return cat(2'b10, a[8:2], a[14:9], a[1:0]); }
+    if a[14] == 0 { return cat(3'b110, a[7:2], a[13:8], a[1:0]); }
+    return cat(3'b111, a[13], a[6:2], a[12:7], a[1:0]);
+  }
+
+  fn far_register(r: u5) -> u16 {
+    if r[4:3] == 1 { return from_genesis[r[2:0]]; }
+    if r[4:3] == 2 { return from_second[r[2:0]]; }
+    match r {
+      0 => { return cat(allowed[2], 6'd0, due[2], 6'd0, wants, runs); }
+      1 => { return cat(guarded, bank, 3'd0, halves, handing()); }
+      2 => { return drive.state; }
+      3 => { return vector[15:0]; }
+      4 => { return drive.far_data; }
+      6 => { return zext(stopwatch, 16); }
+      7 => { return cat(flags_genesis, flags_second); }
+      _ => { return open; }
+    }
+  }
+  fn handing() -> u2 { return halves ? cat(asked, half) : cat(given, !given); }
+
+  comb {
+    let far = at[23:8] == 0xA120;
+    let shares = at[21] == 1 && at[23:22] == 0;
+    there = at[23:22] == 0 || far;
+    far_shared = !halves ? at[17:0] : in_half(at[17] ? in_cells(at[16:0]) : at[16:0], half);
+    dout = far ? far_register(at[5:1])
+      : shares ? (transfers ? (at[17:0] == passed_at ? passed_before : passed) : !halves && given ? open : shared_word(cat(far_shared[17:1], 1'b0)))
+      : at[17] == 0 ? (at[16:2] == 15'h1C ? (at[1] ? vector[15:0] : vector[31:16]) : cat(rom[cat(at[16:1], 1'b0)], rom[cat(at[16:1], 1'b1)]))
+      : wants ? ram_word(cat(bank, at[16:1], 1'b0)) : open;
+
+    let here: u24 = cat(cpu.addr, 1'b0);
+    let fresh = cpu.as && (!answered || writing == cpu.rw);
+    at_pcm = fresh && here[23:15] == 9'b111111110;
+    // The access waits for the memory that is handed over, or for a byte of the disc's on its way to the RF5C164.
+    let waits = fresh && cpu.fc != 7 && (here[23:18] == 2 && !halves && !given || at_pcm && drive.pcm_wr);
+    starts = fresh && !waits;
+    cpu_runs = !waits;
+    cpu.in_reset = !runs;
+    cpu.br = wants;
+    cpu.berr = 0;
+    cpu.vpa = cpu.fc == 7;
+    cpu.ipl = level;
+    cpu.din = word;
+
+    pcm_strobe = new_sample;
+    pcm.sample = beat;
+    pcm.at = drive.pcm_wr ? cat(1'b1, drive.pcm_at) : at_pcm ? here[13:1] : 13'd0;
+    pcm.wr = drive.pcm_wr || at_pcm && starts && cpu.rw == 0 && cpu.lds;
+    pcm.din = drive.pcm_wr ? drive.pcm_din : cpu.data[7:0];
+    pcm_step = pcm.sample || pcm.wr;
+
+    drive.beat = beat;
+    drive.sampling = sampling;
+    drive.third = third;
+    drive.sixth = sixth;
+    drive.far_reads = rd && far && at[5:1] == 4;
+    drive.open = halves || given;
+    let register_here = starts && here[23:15] == 9'b111111111 && cpu.fc != 7;
+    drive.at = register_here ? here[8:1] : 8'd0;
+    drive.rd = register_here && cpu.rw;
+    drive.wr = register_here && !cpu.rw;
+    drive.upper = cpu.uds;
+    drive.lower = cpu.lds;
+    drive.din = cpu.data;
+    drive_step = beat || sampling || sixth || register_here || drive.far_reads || drive.busy;
+  }
+
+  fn shared_word(a: u18) -> u16 { return cat(shared[a], shared[a | 1]); }
+  fn ram_word(a: u19) -> u16 { return cat(ram[a], ram[a | 1]); }
+  fn four_dots(n: u4) -> u16 {
+    return cat(n[3] ? colours[7:4] : colours[3:0], n[2] ? colours[7:4] : colours[3:0], n[1] ? colours[7:4] : colours[3:0], n[0] ? colours[7:4] : colours[3:0]);
+  }
+
+  // ----- the second processor's accesses -----
+
+  fn register(r: u8) -> u16 {
+    if r[7] { return subcode[r[5:0]]; }
+    if r[6:3] == 1 { return from_genesis[r[2:0]]; }
+    if r[6:3] == 2 { return from_second[r[2:0]]; }
+    match r {
+      0x00 => { return cat(6'd0, lamps, 8'd1); }
+      0x01 => { return cat(guarded, 3'd0, over, halves, handing()); }
+      0x02 | 0x03 | 0x04 | 0x05 | 0x1B | 0x1C | 0x1D | 0x1E | 0x1F | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x34 => { return drive.dout; }
+      0x06 => { return zext(stopwatch, 16); }
+      0x07 => { return cat(flags_genesis, flags_second); }
+      0x18 => { return zext(timer_from, 16); }
+      0x19 => { return cat(9'd0, allowed[6], allowed[5], allowed[4], allowed[3], allowed[2], allowed[1], 1'b0); }
+      0x1A => { return 0; }
+      0x26 => { return zext(colours, 16); }
+      0x27 => { return dots; }
+      0x28 => { return four_dots(dots[15:12]); }
+      0x29 => { return four_dots(dots[11:8]); }
+      0x2A => { return four_dots(dots[7:4]); }
+      0x2B => { return four_dots(dots[3:0]); }
+      0x2C => { return cat(turns, 12'd0, map_large, stamp_large, stamp_repeats); }
+      0x2D => { return cat(map_at[17:9], 7'd0); }
+      0x2E => { return zext(cells, 16); }
+      0x2F => { return cat(image_at[17:5], 3'd0); }
+      0x30 => { return zext(image_offset, 16); }
+      0x31 => { return zext(across, 16); }
+      0x32 => { return zext(down, 16); }
+      0x33 => { return cat(vector_at[17:3], 1'b0); }
+      _ => { return word; }
+    }
+  }
+
+  proc read_here(a: u24) {
+    if a[23:19] == 0 { word = ram_word(a[18:0]); }
+    else if a[23:18] == 2 {
+      if !halves { word = shared_word(a[17:0]); }
+      else {
+        let b = shared[in_half(a[17:1], !half)];
+        let c = shared[in_half(a[17:1], !half)];
+        word = cat(4'd0, b[7:4], 4'd0, c[3:0]);
+      }
+    } else if a[23:17] == 6 { if halves { word = shared_word(in_half(a[16:0], !half)); } }
+    else if a[23:16] == 0xFE { if cpu.lds { word = zext(kept[a[13:1]], 16); } }
+    else if a[23:15] == 9'b111111110 { if cpu.lds { word = zext(pcm.dout, 16); } }
+    else if a[23:15] == 9'b111111111 { word = register(a[8:1]); }
+  }
+
+  // A dot written over the one that is there.
+  fn laid(new: u4, old: u4) -> u4 {
+    match over {
+      0 => { return new; }
+      1 => { return old != 0 ? old : new; }
+      2 => { return new != 0 ? new : old; }
+      _ => { return old; }
+    }
+  }
+
+  proc write_here(a: u24, d: u16) {
+    if a[23:19] == 0 {
+      if a[18:9] >= zext(guarded, 10) {
+        if cpu.uds { ram[a[18:0]] = d[15:8]; }
+        if cpu.lds { ram[a[18:0] | 1] = d[7:0]; }
+      }
+    } else if a[23:18] == 2 && halves {
+      let place = in_half(a[17:1], !half);
+      let old = shared[place];
+      shared[place] = cat(cpu.uds ? laid(d[11:8], old[7:4]) : old[7:4], cpu.lds ? laid(d[3:0], old[3:0]) : old[3:0]);
+    } else if a[23:18] == 2 || a[23:17] == 6 && halves {
+      let place = halves ? in_half(a[16:0], !half) : a[17:0];
+      if cpu.uds { shared[place] = d[15:8]; }
+      if cpu.lds { shared[place | 1] = d[7:0]; }
+    } else if a[23:16] == 0xFE { if cpu.lds { kept[a[13:1]] = d[7:0]; } }
+    else if a[23:15] == 9'b111111111 { write_register(a[8:1], d); }
+  }
+
+  proc write_register(r: u8, d: u16) {
+    if r[7:3] == 2 {
+      from_second[r[2:0]] = cat(cpu.uds ? d[15:8] : from_second[r[2:0]][15:8], cpu.lds ? d[7:0] : from_second[r[2:0]][7:0]);
+      return;
+    }
+    match r {
+      0x00 => { if cpu.uds { lamps = d[9:8]; } }
+      0x01 => {
+        if half != d[0] { asked = 0; }
+        half = d[0];
+        halves = d[2];
+        over = d[4:3];
+        if d[0] { given = 0; }
+      }
+      0x06 => { stopwatch = 0; }
+      0x07 => { flags_second = d[7:0]; }
+      0x18 => { timer = d[7:0]; timer_from = d[7:0]; }
+      0x19 => { if cpu.lds { allowed[1] = d[1]; allowed[2] = d[2]; allowed[3] = d[3]; allowed[4] = d[4]; allowed[5] = d[5]; allowed[6] = d[6]; } }
+      0x26 => { colours = d[7:0]; }
+      0x27 => { dots = cat(cpu.uds ? d[15:8] : dots[15:8], cpu.lds ? d[7:0] : dots[7:0]); }
+      0x2C => { if cpu.lds { stamp_repeats = d[0]; stamp_large = d[1]; map_large = d[2]; } }
+      0x2D => { map_at = cat(d[15:5], 7'd0); }
+      0x2E => { cells = d[4:0]; }
+      0x2F => { image_at = cat(d[15:3], 5'd0); }
+      0x30 => { image_offset = d[5:0]; }
+      0x31 => { across = d[8:0]; }
+      0x32 => { down = d[7:0]; }
+      0x33 => { vector_at = cat(d[15:1], 3'd0); start_turning(); }
+      _ => {}
+    }
+  }
+
+  // ----- the interrupts -----
+
+  proc find_level() {
+    level = due[6] ? 6 : due[5] ? 5 : due[4] ? 4 : due[3] ? 3 : due[2] ? 2 : due[1] ? 1 : 0;
+  }
+  proc interrupt(n: u3) {
+    if allowed[n] && !due[n] { due[n] = 1; find_level(); }
+  }
+  proc interrupted(n: u3) {
+    due[n] = 0;
+    find_level();
+  }
+
+  // ----- the Genesis's writes -----
+
+  proc write_far() {
+    if at[23:22] == 0 {
+      if at[21] {
+        if halves || !given {
+          if upper { shared[cat(far_shared[17:1], 1'b0)] = din[15:8]; }
+          if lower { shared[cat(far_shared[17:1], 1'b1)] = din[7:0]; }
+        }
+      } else if at[17] && wants {
+        if upper { ram[cat(bank, at[16:1], 1'b0)] = din[15:8]; }
+        if lower { ram[cat(bank, at[16:1], 1'b1)] = din[7:0]; }
+      }
+      return;
+    }
+    let r: u5 = at[5:1];
+    if r[4:3] == 1 {
+      from_genesis[r[2:0]] = cat(upper ? din[15:8] : from_genesis[r[2:0]][15:8], lower ? din[7:0] : from_genesis[r[2:0]][7:0]);
+    }
+    match r {
+      0 => {
+        if lower {
+          runs = din[0];
+          wants = !din[0] || din[1];
+        }
+        if upper && din[8] { interrupt(2); }
+      }
+      1 => {
+        if lower {
+          if din[1] { given = 1; } else { asked = 1; }
+          bank = din[7:6];
+        }
+        if upper { guarded = din[15:8]; }
+      }
+      3 => { vector = cat(vector[31:16], upper ? din[15:8] : vector[15:8], lower ? din[7:0] : vector[7:0]); }
+      7 => { flags_genesis = din[15:8]; }
+      _ => {}
+    }
+  }
+
+  // ----- the picture turner -----
+
+  proc start_turning() {
+    if halves { return; }
+    turns = 1;
+    turn_clock = 0;
+    dots_left = 0;
+    line_at = cat(image_at, 1'b0) + zext(image_offset, 19);
+    vectors = vector_at[17:1];
+    map_from = map_at[17:1] & (map_large ? (stamp_large ? 17'h1C000 : 17'h10000) : stamp_large ? 17'h1FFC0 : 17'h1FF00);
+  }
+
+  fn dot(a: u19) -> u4 { return a[0] ? shared[a[18:1]][3:0] : shared[a[18:1]][7:4]; }
+
+  // The dot of the stamps at (`px`, `py`).
+  fn stamp_dot(px: u13, py: u13) -> u4 {
+    let stamp_x: u9 = stamp_large ? zext(px[12:5], 9) : px[12:4];
+    let stamp_y: u9 = stamp_large ? zext(py[12:5], 9) : py[12:4];
+    let entry = shared_word(cat(map_from + (zext(stamp_y, 17) << (map_large ? (stamp_large ? 4'd7 : 4'd8) : stamp_large ? 4'd3 : 4'd4)) + zext(stamp_x, 17), 1'b0));
+    let index: u11 = stamp_large ? cat(entry[10:2], 2'd0) : entry[10:0];
+    if index == 0 { return 0; }
+    var u: u5 = px[4:0];
+    var v: u5 = py[4:0];
+    if entry[15] { u = ~u; }
+    if entry[14] { u = ~u; v = ~v; }
+    if entry[13] { let t: u5 = u; u = ~v; v = t; }
+    return stamp_large ? dot(cat(index, 8'd0) + zext(cat(u[4:3], v, u[2:0]), 19)) : dot(cat(index, 8'd0) | zext(cat(u[3], v[3:0], u[2:0]), 19));
+  }
+
+  proc turn() {
+    if dots_left == 0 {
+      dots_left = across == 0 ? 1 : across;
+      dot_at = line_at;
+      x = zext(shared_word(cat(vectors, 1'b0)), 24) << 8;
+      y = zext(shared_word(cat(vectors + 1, 1'b0)), 24) << 8;
+      x_step = shared_word(cat(vectors + 2, 1'b0));
+      y_step = shared_word(cat(vectors + 3, 1'b0));
+      vectors = vectors + 4;
+    }
+    let inside: u24 = map_large ? 24'h7FFFFF : 24'h07FFFF;
+    if stamp_repeats { x = x & inside; y = y & inside; }
+    let new: u4 = ((x | y) & ~inside) == 0 ? stamp_dot(x[23:11], y[23:11]) : 4'd0;
+    let put = laid(new, dot(dot_at));
+    let place = dot_at[18:1];
+    shared[place] = dot_at[0] ? cat(shared[place][7:4], put) : cat(put, shared[place][3:0]);
+    dot_at = dot_at + 1;
+    if dot_at[2:0] == 0 { dot_at = dot_at + (zext(cells, 19) << 6) + 56; }
+    x = x + sext(x_step, 24);
+    y = y + sext(y_step, 24);
+    dots_left = dots_left - 1;
+    if dots_left == 0 {
+      line_at = line_at + 8;
+      down = down - 1;
+      if down == 0 { turns = 0; interrupt(1); }
+    }
+  }
+
+  tick {
+    if starts {
+      answered = 1;
+      writing = !cpu.rw;
+      let here: u24 = cat(cpu.addr, 1'b0);
+      if cpu.fc == 7 { interrupted(cpu.addr[2:0]); }
+      else if cpu.rw { read_here(here); }
+      else { write_here(here, cpu.data); }
+    } else if answered && !cpu.as { answered = 0; }
+
+    if transfers && at[23:21] == 1 && at[17:0] != passed_at {
+      passed_before = passed;
+      passed = shared_word(cat(far_shared[17:1], 1'b0));
+      passed_at = at[17:0];
+    }
+    if wr && there { write_far(); }
+
+    if turns {
+      turn_clock = turn_clock == 4 ? 0 : turn_clock + 1;
+      if turn_clock == 0 { turn(); }
+    }
+
+    // The disc's data on their way to a memory.
+    if drive.ram_wr { ram_from_disc(); }
+    if drive.shared_wr {
+      let place = halves ? in_half(drive.to[16:0], !half) : drive.to[17:0];
+      shared[place] = drive.data[15:8];
+      shared[place | 1] = drive.data[7:0];
+    }
+    if drive.interrupts != 0 {
+      if drive.interrupts[0] { interrupt(4); }
+      if drive.interrupts[1] { interrupt(5); }
+      if drive.interrupts[2] { interrupt(6); }
+    }
+    if drive.calms && due[5] { interrupted(5); }
+
+    divider = divider == 383 ? 0 : divider + 1;
+    if drive.sends || drive_step {
+      third = divider % 6 == 2;
+      sixth = divider % 6 == 5;
+    } else if sixth || third { sixth = 0; third = 0; }
+    sound_clock = sound_clock + 441;
+    if sound_clock >= 125000 {
+      sound_clock = sound_clock - 125000;
+      sampling = 1;
+    } else if sampling { sampling = 0; }
+    if new_sample != beat { new_sample = beat; }
+    if divider == 383 { beat = 1; }
+    else if beat {
+      beat = 0;
+      stopwatch = stopwatch + 1;
+      if timer_from != 0 {
+        if timer == 0 { timer = timer_from; interrupt(3); }
+        else { timer = timer - 1; }
+      }
+    }
+  }
+
+  proc ram_from_disc() {
+    if drive.to[18:9] >= zext(guarded, 10) {
+      ram[drive.to] = drive.data[15:8];
+      ram[drive.to | 1] = drive.data[7:0];
+    }
+  }
+}

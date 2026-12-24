@@ -118,7 +118,11 @@ export class Asm68k {
   lsl(size: Size, count: number, n: number): this { return this.emit(() => [0xe108 | ((count & 7) << 9) | (SIZE[size] << 6) | n]); }
   lsr(size: Size, count: number, n: number): this { return this.emit(() => [0xe008 | ((count & 7) << 9) | (SIZE[size] << 6) | n]); }
   swap(n: number): this { return this.emit(() => [0x4840 | n]); }
-  // MOVE <ea>,SR.
+  // MULU and DIVU <ea>,Dn.
+  mulu(src: Ea, n: number): this { return this.emit(() => [0xc0c0 | (n << 9) | this.ea(src), ...src.ext(this, 'w')]); }
+  divu(src: Ea, n: number): this { return this.emit(() => [0x80c0 | (n << 9) | this.ea(src), ...src.ext(this, 'w')]); }
+  // MOVE SR,<ea> and MOVE <ea>,SR.
+  moveFromSr(dst: Ea): this { return this.emit(() => [0x40c0 | this.ea(dst), ...dst.ext(this, 'w')]); }
   moveToSr(src: Ea): this { return this.emit(() => [0x46c0 | this.ea(src), ...src.ext(this, 'w')]); }
   stop(sr: number): this { return this.emit(() => [0x4e72, sr & 0xffff]); }
   nop(): this { return this.emit(() => [0x4e71]); }

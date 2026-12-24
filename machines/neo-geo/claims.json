@@ -95,6 +95,52 @@
       }
     },
     {
+      "id": "cd-unit-matches-mame",
+      "subject": "neogeo_cd_unit",
+      "statement": "In each of the 17 runs of checks/neo-geo-cd-mame.ts, on the WebAssembly tier (src/wasm.ts), the disc unit of the Neo Geo CD gives what MAME's gives at revision mame0270, compared by SHA-256: each word that the run reads from its registers, each interrupt with its vector, what programs have set for the board, and the memory that the copying circuit has written. The runs are UGM's own accesses, 13 written and 4 at random: the registers at power-on; each of the copying circuit's programs that MAME knows; the LC8951's sectors, their headers and their data; the interrupts, held back, taken and acknowledged; and the drive's commands and answers while it plays, pauses, goes to a place and stops. Not compared: the cases in which cd.ugm and the check say that UGM differs from MAME, the time that a copy takes, and the disc's sound.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's neogeocd.cpp and megacdcd.cpp, built headless with test/neo-geo-cd-mame-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/neogeo/neogeocd.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's neogeocd.cpp and megacdcd.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/neogeo/neogeocd.cpp"
+        }
+      },
+      "check": "neo-geo-cd-mame",
+      "expect": {
+        "unit": "run",
+        "total": 17,
+        "passing": 17
+      }
+    },
+    {
+      "id": "cd-start-up-rom",
+      "subject": "neogeo_cd",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's own start-up ROM for the Neo Geo CD (checks/neo-geo-cd-start-rom.ts, which Play puts in place of SNK's) does for a disc of UGM's, in the 20 subjects of checks/neo-geo-cd-start-rom-calls.ts, what the NeoGeo Development Wiki says that SNK's does: it loads the files that IPL.TXT names, of each of the wiki's kinds with a described content (PRG, FIX, SPR, Z80, PCM, PAT and OBJ), at the place and in the bank that their lines give; and its calls load more files, copy to each RAM, take parts of the picture away, and play, repeat, pause and go on with the disc's tracks, of which the sound that comes out is compared with the disc's, sector by sector. What the wiki does not describe is not claimed.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's disc of checks/neo-geo-cd-start-rom-calls.ts",
+        "url": "checks/neo-geo-cd-start-rom-calls.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the NeoGeo Development Wiki (in the public domain)",
+          "url": "https://wiki.neogeodev.org"
+        }
+      },
+      "check": "neo-geo-cd-start-rom-calls",
+      "expect": {
+        "unit": "subject",
+        "total": 20,
+        "passing": 20
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "neogeo_aes",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), neogeo_aes runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that neogeo_aes uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs neogeo_aes).",

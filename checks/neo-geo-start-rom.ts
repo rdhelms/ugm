@@ -37,7 +37,15 @@ const CARD_MEMORY = 0x800000;
 const [d0, d1, d2, d3, d4, d5, d6, d7] = [0, 1, 2, 3, 4, 5, 6, 7].map(d);
 const to = (n: number): Ea => an(n);
 
-export function neoGeoStartRom(): Uint8Array {
+// What the start-up ROM of a console with a unit for discs has besides (checks/neo-geo-cd-start-rom.ts): its calls, each a label by its
+// address, the last of which is at `last`; its interrupts, by their vectors; and its code: what it does before it looks for a
+// program at 0x100, what comes where the home console finds none, and the rest.
+export type DiscUnit = {
+  calls: Record<number, string>; last: number; vectors: Record<number, string>; size: number;
+  load: (a: Asm68k) => void; none: (a: Asm68k) => void; options: (a: Asm68k) => void; code: (a: Asm68k) => void;
+};
+
+export function neoGeoStartRom(unit?: DiscUnit): Uint8Array {
   const a = new Asm68k(0xc00000);
   const put = (size: Size, at: number, v: number): void => { a.move(size, imm(v), abs(at)); };
   const kick = (): void => { a.move('b', d0, abs(WATCHDOG)); };
@@ -49,14 +57,15 @@ export function neoGeoStartRom(): Uint8Array {
   };
 
   a.dcl(0x0010f300, 'boot');
-  for (let v = 2; v < 32; v++) a.dcl(v === 25 ? 'int1' : v === 26 ? 'int2' : v === 27 ? 'int3' : 'stuck');
+  for (let v = 2; v < 32; v++) a.dcl(unit ? unit.vectors[v] ?? 'stuck' : v === 25 ? 'int1' : v === 26 ? 'int2' : v === 27 ? 'int3' : 'stuck');
   a.org(0xc00400);
   a.dcw(0x0001); // a home console, for the USA
   const table: Record<number, string> = {
     [CALL.SYSTEM_INT1]: 'int1', [CALL.SYSTEM_INT2]: 'int2', [CALL.SYSTEM_RETURN]: 'return', [CALL.SYSTEM_IO]: 'io', [CALL.CARD]: 'card',
     [CALL.CARD_ERROR]: 'card_error', [CALL.FIX_CLEAR]: 'fix_clear', [CALL.LSP_1ST]: 'lsp_1st', [CALL.MESS_OUT]: 'mess_out', [CALL.CONTROLLER_SETUP]: 'controllers',
+    ...unit?.calls,
   };
-  while (a.here < 0xc004e0) a.jmp(abs(a.here < CALL.SYSTEM_INT1 ? 'boot' : table[a.here] ?? 'nothing'));
+  while (a.here <= (unit?.last ?? 0xc004da)) a.jmp(abs(a.here < CALL.SYSTEM_INT1 ? 'boot' : table[a.here] ?? 'nothing'));
   a.label('nothing').rts();
   a.label('int3').move('w', imm(1), abs(LSPC + 12)).rte();
   a.label('stuck');
@@ -82,13 +91,19 @@ export function neoGeoStartRom(): Uint8Array {
   a.b('sr', 'fix_clear').b('sr', 'lsp_1st').b('sr', 'controllers');
   put('l', BIOS.MESS_POINT, BIOS.MESS_BUFFER);
   put('b', BIOS.COUNTRY_CODE, 1);
+  unit?.load(a);
   // Without a cartridge the screen is blue.
   a.cmpi('l', 0x4e454f2d, abs(0x100)).b('eq', 'cartridge');
-  put('w', PALETTES + 0x1ffe, 0x0007);
-  a.b('ra', 'stuck');
+  if (unit) unit.none(a);
+  else {
+    put('w', PALETTES + 0x1ffe, 0x0007);
+    a.b('ra', 'stuck');
+  }
   a.label('cartridge');
   // The options: the 6 bytes of the special ones as they are, and the high half of each of the 10 others.
-  a.move('l', abs(0x11a), d1).b('eq', 'no_options').btst(0, d1).b('ne', 'no_options').move('l', d1, to(0)).lea(disp(16, 0), 0).lea(abs(BIOS.GAME_DIP), 1);
+  if (unit) unit.options(a);
+  else a.move('l', abs(0x11a), d1);
+  a.b('eq', 'no_options').btst(0, d1).b('ne', 'no_options').move('l', d1, to(0)).lea(disp(16, 0), 0).lea(abs(BIOS.GAME_DIP), 1);
   a.moveq(5, 1).label('special').move('b', post(0), post(1)).db('f', 1, 'special');
   a.moveq(9, 1).label('simple').move('b', post(0), d0).lsr('b', 4, 0).move('b', d0, post(1)).db('f', 1, 'simple');
   a.label('no_options');
@@ -210,8 +225,8 @@ export function neoGeoStartRom(): Uint8Array {
   a.label('repeat_next').tst('w', d3).b('eq', 'mess_next').move('w', d0, disp(2, 4)).subq('w', 1, d3).cmpi('w', 13, d6).b('ne', 'repeat_next').addq('b', 1, d0).b('ra', 'repeat_next');
 
   card(a);
-  const bytes = a.bytes();
-  return sized(bytes, 131072);
+  unit?.code(a);
+  return sized(a.bytes(), unit?.size ?? 131072);
 }
 
 // CARD and CARD_ERROR, for the card of 2 KiB: 32 blocks of 64 bytes, of which the first is the header, the next two the

@@ -12,6 +12,8 @@ import { sha256 } from '../src/index.ts';
 import { cartridge, GAMES, type Console } from '../checks/homebrew.ts';
 import { ZEXALL_SHA256 } from '../checks/master-system-zexall.ts';
 import { NESTEST, NESTEST_SHA256 } from '../checks/mos6502-nestest.ts';
+import { dataAndMusic, discImage, filesystem } from '../checks/compact-discs.ts';
+import { discTable } from '../web/cue.ts';
 import { psxExe } from '../checks/playstation-ps1-tests.ts';
 import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
 import { testCard as pcEngineCard } from '../checks/pc-engine-ares.ts';
@@ -113,14 +115,32 @@ describe('the machine for a file', () => {
     ];
     for (const [name, bytes, machine] of cases) assert.deepEqual(machinesFor({ name, bytes }), [machine], `${name} of ${machine}`);
     // A PlayStation's disc, whole or as a cue sheet's image, says where it was sold, unless it has no licence mark.
+    // (Images hold the 12 bytes that whole sectors begin with, and the number of the mode.)
     const discAt = (first: number, sector: number, data: number, end: string): Uint8Array => filled(first + 17 * sector, {
-      0: first > 0 ? ascii('UGM disc') : [], [first + 4 * sector + data + 32]: end ? ascii(`Sony Computer Entertainment ${end}`) : [], [first + 16 * sector + data + 8]: ascii('PLAYSTATION') });
+      0: first > 0 ? [...discTable({ tracks: [{ number: 1, sound: false, sectorBytes: sector as 2048 | 2352, gap: 0, start: 0, at: first }], end: 17 })] : [],
+      ...Object.fromEntries(sector === 2352 ? [0, 4, 16].map((n) => [first + n * sector, [0, ...Array<number>(10).fill(255), 0, 0, 2, n, 2]]) : []), [first + 4 * sector + data + 32]: end ? ascii(`Sony Computer Entertainment ${end}`) : [], [first + 16 * sector + data + 8]: ascii('PLAYSTATION') });
     for (const [first, sector, data] of [[0, 2048, 0], [0, 2352, 24], [2352, 2048, 0], [2352, 2352, 24]]) {
       for (const [end, root] of [['Euro pe', 'playstation(PAL = 1)'], ['Amer  ica ', 'playstation'], ['', 'playstation']] as const) {
         const [way, ...others] = found({ name: 'game.bin', bytes: discAt(first, sector, data, end) });
         assert.deepEqual([way.machine, way.setup.name, others.length], ['playstation', 'A game disc', 0]);
         assert.equal(chooseRoot(way.setup, 'game.bin', discAt(first, sector, data, end)), root);
       }
+    }
+    // A PC Engine's disc begins with a track of sound, and its image with the track of data.
+    const sound = { sheet: 'FILE "1" BINARY\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\nFILE "2" BINARY\n TRACK 02 MODE1/2352\n  INDEX 00 00:00:00\n  INDEX 01 00:02:00\n',
+      files: new Map([['1', filled(700 * 2352)], ['2', filled(160 * 2352, { [150 * 2352]: [0, ...Array<number>(10).fill(255), 0, 0, 13, 25, 1], [150 * 2352 + 16 + 0x264]: ascii('NEC Home Electoronics') })]]) };
+    assert.deepEqual(machinesFor({ name: 'game.cue', bytes: discImage(sound) }), ['pc-engine']);
+    // A Sega CD's disc names the regions where it was sold, and runs on the console of one of them.
+    for (const [regions, root] of [['E', 'sega_cd(PAL = 1)'], ['J', 'sega_cd(JAPAN = 1)'], ['JUE', null]] as const) {
+      const bytes = discImage(dataAndMusic(filled(17 * 2048, { 0: ascii('SEGADISCSYSTEM  '), 0x100: ascii('SEGA GENESIS    '), 0x1f0: ascii(regions.padEnd(16)) }), new Uint8Array(4 * 2352)));
+      const [way, ...others] = found({ name: 'game.cue', bytes });
+      assert.deepEqual([way.machine, way.setup.name, others.length], ['sega-cd', 'A disc', 0]);
+      assert.equal(chooseRoot(way.setup, 'game.cue', bytes), root);
+    }
+    // A Neo Geo CD's disc holds IPL.TXT; another's file system does not make it one.
+    for (const [name, machines] of [['IPL.TXT', ['neo-geo']], ['README.TXT', []]] as const) {
+      const image = discImage(dataAndMusic(filesystem('GAME', new Map([['A.PRG', filled(3000)], [name, filled(100)]])), new Uint8Array(4 * 2352)));
+      assert.deepEqual(machinesFor({ name: 'game.cue', bytes: image }), machines);
     }
     for (const v of [3, 4, 5, 8]) {
       const [way] = found({ name: 'ZORK.DAT', bytes: story(v) });

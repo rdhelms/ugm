@@ -1,7 +1,7 @@
 {
   "machine": "neo-geo",
-  "name": "Neo Geo (AES and MVS)",
-  "summary": "SNK's home console and arcade board of 1990, which play the same cartridges. UGM describes the console with two joysticks and its memory card, and the board with one slot, its coin and service switches, its calendar and its backup RAM, with cartridges of up to 128 MiB whose program is up to 9 MiB. The cartridges with circuits of their own, among them those whose data is encrypted, are not described, and neither are boards with several slots and the Neo Geo CD.",
+  "name": "Neo Geo (AES, MVS and CD)",
+  "summary": "SNK's home console and arcade board of 1990, which play the same cartridges, and its console of 1995 for compact discs, the Neo Geo CDZ. UGM describes the home console with two joysticks and its memory card, the board with one slot, its coin and service switches, its calendar and its backup RAM, both with cartridges of up to 128 MiB whose program is up to 9 MiB, and the Neo Geo CDZ with its drive, its memory for saves and the circuit that fills its RAM. The cartridges with circuits of their own, among them those whose data is encrypted, are not described, and neither are boards with several slots.",
   "parts": {
     "neogeo_aes": {
       "name": "Neo Geo AES",
@@ -15,6 +15,14 @@
       "about": "The arcade board with one slot, two joysticks, its switches and a cartridge.",
       "members": {
         "board": "Board"
+      }
+    },
+    "neogeo_cd": {
+      "name": "Neo Geo CD",
+      "about": "The console for compact discs with two joysticks and its memory for saves.",
+      "members": {
+        "board": "Board",
+        "unit": "Disc unit"
       }
     },
     "neogeo_board": {
@@ -36,6 +44,17 @@
         "banks": "The Z80's banks"
       }
     },
+    "neogeo_cd_unit": {
+      "name": "Disc unit",
+      "about": "The drive with its commands, answers and sound, the circuit that copies the disc's data to every RAM of the console, and the interrupts of both.",
+      "members": {
+        "disc": "Disc",
+        "chip": "Data chip",
+        "bytes": "Sector",
+        "command": "Command to the drive",
+        "answer": "The drive's answer"
+      }
+    },
     "upd4990a": {
       "name": "uPD4990A",
       "about": "The arcade board's calendar: the date and the time, which the 68000 sets and reads a bit at a time, and a pulse."
@@ -48,6 +67,22 @@
       "revision": "mame0270",
       "licence": "BSD-3-Clause",
       "notice": "license:BSD-3-Clause\ncopyright-holders:Bryan McPhail,Ernesto Corvi,Andrew Prime,Zsolt Vasvari",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's neogeocd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/neogeo/neogeocd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Bryan McPhail,Ernesto Corvi,Andrew Prime,Zsolt Vasvari",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's megacdcd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/shared/megacdcd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Haywood",
       "licenceText": "licences/mame-BSD-3-Clause.txt"
     },
     {

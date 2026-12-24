@@ -46,7 +46,7 @@
 // INT is the VDP's `z80_int`. At power-on the Z80 is reset, and has its bus.
 //
 // Not described: the TMSS and the model 2's differences; the Z80's reset of the YM2612; peripherals other than the
-// pads; the Mega-CD and the 32X; the Master System's games through Sega's adapter; the RESET button.
+// pads; the 32X; the Master System's games through Sega's adapter; the RESET button.
 component genesis(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
   in pad1: u12;       // 1: held. Bits 0..11: up, down, left, right, B, C, A, Start, Z, Y, X, Mode
   in pad2: u12;
@@ -77,15 +77,33 @@ component genesis(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
     board.pad2 = pad2;
     board.pad3 = pad3;
     board.pad4 = pad4;
+    board.unit_there = 0;
+    board.unit_dout = 0;
   }
 }
 
-component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
+// The console, without what is around it. UNIT = 1 tells it that a unit is joined to it (machines/sega-cd): the unit answers
+// the accesses for which it gives `unit_there`, ahead of the console's own devices and the cartridge.
+component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1, UNIT: u1 = 0) {
   in pad1: u12;
   in pad2: u12;
   in pad3: u12;
   in pad4: u12;
   out fm_step: u1;
+
+  // The 68000's bus, for a unit.
+  out bus_at: u24;          // the byte address
+  out bus_rd: u1;           // a read by a processor takes effect in this tick
+  out bus_wr: u1;
+  out bus_upper: u1;
+  out bus_lower: u1;
+  out bus_dout: u16;
+  out bus_open: u16;        // what the bus holds
+  out bus_transfers: u1;    // the VDP reads
+  out psg_strobe: u1;       // the VDP's
+  out frame: u1;
+  in unit_there: u1;
+  in unit_dout: u16;
 
   const IO_DATA: u8[3] = [0x7F, 0x7F, 0x7F];
 
@@ -158,7 +176,7 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
   // The I/O chip's register `r` as read.
   fn io_read(r: u4) -> u8 {
     match r {
-      0 => { return cat(!JAPAN, PAL, 6'h20); }
+      0 => { return cat(!JAPAN, PAL, !UNIT, 5'd0); }
       1 => { return port(io_data[0], io_ctrl[0], pad_a.pins); }
       2 => { return port(io_data[1], io_ctrl[1], pad_b.pins); }
       3 => { return port(io_data[2], io_ctrl[2], 6'h3F); }
@@ -214,6 +232,17 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
     upper = vdp.dma == 1 || high == 1;
     cpu_runs = stolen < 7 && (phase == 0 || (by_cpu == 1 && vdp.stall == 0));
 
+    psg_strobe = vdp.strobe;
+    frame = vdp.frame;
+    bus_at = ba;
+    bus_rd = taken == 1 && reading == 1 && vdp.dma == 0;
+    bus_wr = taken == 1 && reading == 0;
+    bus_upper = upper;
+    bus_lower = low;
+    bus_dout = written;
+    bus_open = open_bus;
+    bus_transfers = vdp.dma;
+
     // The regions of the 68000's bus.
     let in_z80: u1 = ba[23:16] == 0xA0;
     let in_zram: u1 = in_z80 && ba[14] == 0;
@@ -259,6 +288,7 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
 
     // The word that a read gives.
     word = strobe == 0 && vdp.dma == 0 ? 16'd0
+      : unit_there == 1 ? unit_dout
       : ba[23] == 0 || ba[23:21] == 4 ? cart.dout
       : in_ram == 1 ? cat(ram[cat(ba[15:1], 1'b0)], ram[cat(ba[15:1], 1'b1)])
       : in_vdp == 1 ? vdp.dout
@@ -271,6 +301,7 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
     cpu.vpa = acknowledges;
     cpu.ipl = vdp.ipl;
     cpu.br = 0;
+    cpu.in_reset = 0;
     cpu.berr = 0;
 
     // The Z80's side. It runs in its clock's cycles, but stops at the end of a machine cycle while the 68000 asks for

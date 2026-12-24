@@ -59,6 +59,9 @@ component lspc2(SIZE: u32 = 0x1000000) {
   in palette_wr: u1;
   in bank: u1;
   in shadow: u1;
+  in no_sprites: u1;     // the picture is without its sprites
+  in no_fixed: u1;       // or without the fixed layer
+  in dark: u1;           // or black
   in sprites_at: u28;
   in sprites_mask: u28;
   in fixed_from_rom: u1;
@@ -67,6 +70,8 @@ component lspc2(SIZE: u32 = 0x1000000) {
   out dout: u16;
   out palette_dout: u16;
   out ipl: u2;
+  out timer_due: u1;     // the timer's interrupt waits, whatever its level
+  out end_due: u1;       // so does that of the picture's end
   out frame: u1;         // 1 in the tick that draws the picture's last line
   out line_start: u1;    // 1 in the first tick of each line
 
@@ -158,6 +163,8 @@ component lspc2(SIZE: u32 = 0x1000000) {
       : a[1:0] == 2 ? step : buffer;
     palette_dout = palettes[cat(bank, palette_a)];
     ipl = pending[2] == 1 ? 2'd3 : pending[1] == 1 ? 2'd2 : pending[0] == 1 ? 2'd1 : 2'd0;
+    timer_due = pending[1];
+    end_due = pending[0];
     line_start = along == 0;
     frame = along == 0 && line == BOTTOM;
   }
@@ -265,13 +272,13 @@ component lspc2(SIZE: u32 = 0x1000000) {
     for x: u9 in 0..320 {
       colours[x] = 0xFFF;
     }
-    draw_sprites(y);
-    draw_fixed(y);
+    if !no_sprites { draw_sprites(y); }
+    if !no_fixed { draw_fixed(y); }
     let row: u17 = zext(y - TOP, 17) * 320;
     for x: u9 in 0..320 {
       let c: u16 = palettes[cat(bank, colours[x])];
       let how: u2 = cat(shadow, c[15]);
-      picture[row + zext(x, 17)] = cat(LEVEL[cat(how, c[11:8], c[14])], LEVEL[cat(how, c[7:4], c[13])], LEVEL[cat(how, c[3:0], c[12])]);
+      picture[row + zext(x, 17)] = dark ? 24'd0 : cat(LEVEL[cat(how, c[11:8], c[14])], LEVEL[cat(how, c[7:4], c[13])], LEVEL[cat(how, c[3:0], c[12])]);
     }
   }
 

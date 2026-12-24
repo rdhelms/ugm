@@ -1,0 +1,745 @@
+// The PC Engine's CD-ROM unit (CD-ROM²), as the console's program sees it: the registers at FF:1800, 64 KiB of RAM, 2 KiB
+// of RAM that a battery keeps, a drive that is asked over a SCSI bus, 64 KiB of memory for sampled sound with an OKI
+// MSM5205 that plays it, and a fader. The disc is machines/compact-disc's.
+//
+// Derived from ares's PC Engine CD (ISC) and, for the interrupt, which ares does not give the processor, from MAME's
+// pce_cd.cpp (BSD-3-Clause); see about.json derivedFrom.
+//
+// Clock. The unit's is 9 216 900 Hz, of which one tick of the machine is CYCLES / TICKS cycles. The unit need not tick in each tick of the machine:
+// `ticks` is how many there have been since its last, and it ticks at the latest when they have come to `due`, when it does
+// something by itself, and when the processor has an access (`rd` or `wr`), which comes after the cycles that have passed. A sector passes under the head in 122 892 cycles, and is 588 samples of 209 cycles.
+//
+// Memory, by the bank of 8 KiB: 80-87 the RAM; F7 the battery's RAM in its first 2 KiB, while it is unlocked.
+//
+// Registers, FF:1800-18C3, each repeated every 16 bytes; bits that have no other source read as they were written last:
+//  0 read: the bus: bit 7 busy, 6 request, 5 message, 4 control (0 data), 3 to the processor; this ends both interrupts of
+//    the drive. A write selects the drive.
+//  1 the byte on the bus.
+//  2 which interrupts reach the processor: bit 6 data are ready, 5 the drive has done, 3 the sampled sound has ended, 2 it is
+//    past its half; bit 7 the processor's acknowledgement.
+//  3 read: the same interrupts, whether they reach the processor or not; bit 1 the side whose sample 5 and 6 give, which each
+//    read changes. A read locks the battery's RAM.
+//  4 bit 1 resets the drive.
+//  5, 6 the sample of the disc's sound now, low and high.
+//  7 bit 7 unlocks the battery's RAM.
+//  8 read: the byte on the bus, which is acknowledged. 8, 9 written: an address or a length, low and high.
+//  A the sampled sound's memory, at its place for reads and for writes, each of which then moves on by one. A read gives what
+//    the read before it asked for.
+//  B bits 1 and 0: the drive's data go into that memory.
+//  C bit 7 a read is under way, 3 the sound plays, 2 a write is under way, 0 the sound has ended.
+//  D bit 7 resets the sampled sound; 6 it stops when it has ended; 5 it plays; 4 the length is what 8 and 9 hold; 3 the place
+//    for reads is, less 1 unless bit 2 is set; 1 the place for writes is, less 1 unless bit 0 is set.
+//  E bits 3-0: 16 less this number is the time of a sample of 4 bits, in 1/32000 s.
+//  F bits 3 and 1: 10 the disc's sound fades out, 11 the sampled sound does, 0x both are loud again; bit 2: in 2.5 seconds, not 6.
+//
+// The drive takes commands of 6 or 10 bytes: 00 is it ready, 08 read sectors of data, D8 and D9 the places where sound begins
+// and ends, DA pause, DD what the disc's own codes say of the last sector read, DE where the tracks are. The time of a seek
+// is ares's fit to a Turbo Duo's.
+//
+// It differs from ares in this: the drive goes on by itself when a sector of data has come, and not only when the
+// processor next looks at a register; and the MSM5205 begins each sound from silence, as in MAME.
+//
+// Not described: the drive's sense data; the disc's sound for loudness meters; the PC Engine Duo's own registers.
+
+component pce_cdrom(CYCLES: u24 = 1, TICKS: u24 = 1) {
+  in ticks: u10;
+  in bank: u8;
+  in at: u13;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;         // for a read of a bank or of a register of the unit's
+  out there: u1;        // `bank` and `at` are such
+  out irq: u1;
+  out due: u10;
+
+  out fetch: u1;        // the host's part of the disc
+  out from: u32;
+
+  out strobe: u1;       // `left` and `right` hold a new sample of the disc's sound
+  out left: u16;        // two's complement
+  out right: u16;
+  out voice_strobe: u1; // and `voice` one of the sampled sound
+  out voice: u16;
+
+  mem ram: u8[65536];
+  mem kept: u8[2048] = FORMATTED;
+  mem voices: u8[65536];
+  mem bytes: u8[2352];
+
+  // What the console's own start-up writes to a battery's RAM that holds nothing.
+  const FORMATTED: u8[2048] = ["HUBM", 0x00, 0x88, 0x10, 0x80, 0 ; 2040];
+
+  inst disc: compact_disc(bytes = bytes);
+
+  mem written: u8[16];
+  reg unlocked: u1;
+  reg side: u1;
+
+  // The bus.
+  reg busy: u1;
+  reg request: u1;
+  reg message: u1;
+  reg control: u1;
+  reg input: u1;
+  reg acknowledge: u1;
+  reg resets: u1;
+  reg selected: u1;
+  reg data: u8;
+  reg acknowledging: u5;    // the cycles until the unit's own acknowledgement ends
+  reg message_sent: u1;
+  reg status_sent: u1;
+  reg message_after: u1;
+  reg completes: u1;        // the bytes that are sent now are the command's last
+  mem command: u8[10];
+  reg command_count: u4;
+  mem reply: u8[10];
+  reg from_disc: u1;        // the bytes that are sent are the sector's, not those of `reply`
+  reg sent: u12;
+  reg to_send: u12;
+
+  // The interrupts, before 2 lets them through.
+  reg ready: u1;
+  reg done: u1;
+  reg half: u1;
+  reg ended: u1;
+
+  // The drive.
+  const IDLE: u3 = 0;
+  const SEEKING: u3 = 1;
+  const READING: u3 = 2;
+  const PLAYING: u3 = 3;
+  const PAUSED: u3 = 4;
+  const STOPPED: u3 = 5;
+  reg mode: u3;
+  reg then: u3;             // what follows the seek
+  reg wait: u8;             // the sectors' times until it ends
+  reg lba: u32;             // where the head is
+  reg start: u32;           // the sectors of the command
+  reg stop: u32;
+  reg at_end: u2;           // 1 play again from the start, 2 give an interrupt, 3 stop
+
+  reg sample_clock: u8;     // cycles since the last sample
+  reg sample: u10;          // samples since the last sector
+  reg sector_due: u1;
+  reg sample_due: u1;
+  reg offset: u10;          // the sector's next sample
+  reg sample_left: u16;
+  reg sample_right: u16;
+  reg sample_loud: u15 = 30000; // how loud it is, in 30000ths
+  reg new_sample: u1;
+
+  // The sampled sound.
+  reg voice_clock: u9;
+  reg latch: u16;
+  reg play_write: u1;       // D's bits 1 and 3 as they were written last
+  reg play_read: u1;
+  reg set_length: u1;
+  reg playing: u1;
+  reg once: u1;
+  reg read_place: u16;
+  reg read_byte: u8;
+  reg read_wait: u5;
+  reg write_place: u16;
+  reg write_byte: u8;
+  reg write_wait: u5;
+  reg length: u16;
+  reg divider: u5 = 1;
+  reg period: u5;
+  reg second_half: u1;      // of the byte that is being played
+  reg nibbles: u8;
+  reg level: u12;           // the MSM5205's output, in two's complement, and its step
+  reg step: u6;
+  reg new_voice: u1;
+  reg alarm: u10;           // `due`
+  reg phase: u16;           // what has passed of a cycle, in TICKS of it
+
+  // The fader: how loud its sound is, in 30000ths.
+  reg fades: u2;            // 1 the disc's sound, 2 the sampled
+  reg fast: u1;
+  reg loud: u15 = 30000;
+  reg fade_clock: u14;
+
+  fn in_data() -> u1 { return mode == READING || mode == SEEKING && then == READING; }
+  fn in_sound() -> u1 { return mode == PLAYING || mode == SEEKING && then != READING; }
+  // Whether the head takes the sector that passes.
+  fn takes() -> u1 {
+    if !sector_due { return 0; }
+    return disc.inserted && !(rd || wr) && (mode != SEEKING || wait <= 1) && (in_data() ? sent >= to_send : in_sound());
+  }
+  fn faded(v: u16, by: u15) -> u16 {
+    if by == 30000 { return v; }
+    let size: u32 = zext(v[15] ? 0 - v : v, 32) * zext(by, 32) / 30000;
+    return v[15] ? 0 - size[15:0] : size[15:0];
+  }
+
+  // The drive has a byte of data for the processor on the bus.
+  fn gives() -> u1 { return request && !acknowledge && !control && input; }
+  // The drive does something on the bus in the next cycle.
+  fn moves() -> u1 {
+    return acknowledging == 0 && !request && !acknowledge && (!busy ? selected : message ? input && message_sent
+      : !input ? command_count != 0 : control ? status_sent : sent < to_send || completes || ready);
+  }
+  fn lesser(a: u9, b: u9) -> u9 { return a < b ? a : b; }
+  fn left_of(cycles_left: u5) -> u9 { return cycles_left == 0 ? 9'd288 : zext(cycles_left, 9); }
+  // The cycles until the unit does something by itself.
+  fn next_due() -> u9 {
+    if moves() || gives() && written[11][1:0] != 0 { return 1; }
+    let sounds_next = lesser(288 - voice_clock, 209 - zext(sample_clock, 9));
+    let fades_next = 9217 - fade_clock;
+    return lesser(lesser(sounds_next, fades_next < 288 ? fades_next[8:0] : 9'd288), lesser(left_of(acknowledging), lesser(left_of(read_wait), left_of(write_wait))));
+  }
+
+  comb {
+    let register = bank == 0xFF && at[12:8] == 0x18 && at[7:0] < 0xC4;
+    there = register || bank[7:3] == 0x10 || bank == 0xF7 && unlocked && at[12:11] == 0;
+    dout = bank[7:3] == 0x10 ? ram[cat(bank[2:0], at)] : bank == 0xF7 ? kept[at[10:0]] : register_value(at[3:0]);
+    irq = (ready && written[2][6]) || (done && written[2][5]) || (ended && written[2][3]) || (half && written[2][2]);
+    due = alarm;
+    disc.sector = mode == SEEKING ? start : lba;
+    disc.fetch = takes();
+    disc.asked = disc_from_bcd(command[2]);
+    fetch = disc.fetch;
+    from = disc.from;
+    strobe = new_sample;
+    left = faded(sample_left, sample_loud);
+    right = faded(sample_right, sample_loud);
+    voice_strobe = new_voice;
+    voice = playing ? faded(cat(level, 4'd0), fades == 2 ? loud : 30000) : 16'd0;
+  }
+
+  fn register_value(a: u4) -> u8 {
+    let w = written[a];
+    match a {
+      0 => { return cat(busy, request, message, control, input, w[2:0]); }
+      1 | 8 => { return data; }
+      2 => { return cat(acknowledge, w[6:5], 1'd0, w[3:0]); }
+      3 => { return cat(1'd0, ready, done, 1'd0, ended, half, side, w[0]); }
+      5 => { return (side ? sample_right : sample_left)[7:0]; }
+      6 => { return (side ? sample_right : sample_left)[15:8]; }
+      7 => { return cat(unlocked, w[6:0]); }
+      10 => { return read_byte; }
+      12 => { return cat(read_wait != 0, w[6:4], playing, write_wait != 0, w[1], ended); }
+      13 => { return cat(1'd0, once, playing, set_length, play_read, w[2], play_write, w[0]); }
+      _ => { return w; }
+    }
+  }
+
+  // ----- the bus -----
+
+  proc status(refused: u1) {
+    request = 1;
+    message = 0;
+    control = 1;
+    input = 1;
+    data = zext(refused, 8);
+    message_after = 1;
+    message_sent = 0;
+    status_sent = 0;
+  }
+  proc send(count: u12) {
+    from_disc = 0;
+    sent = 0;
+    to_send = count;
+    control = 0;
+    input = 1;
+    completes = 1;
+  }
+
+  const SEEK: u19[188] = [    12, 47, 105, 188, 295, 425, 581, 760, 965, 1193, 1446, 1724, 2027, 2354, 2706, 3083,
+    3484, 3911, 4362, 4838, 5340, 5866, 6417, 6993, 7594, 8220, 8871, 9548, 10249, 10975, 11727, 12504,
+    13306, 14133, 14985, 15863, 16766, 17694, 18647, 19625, 20629, 21658, 22713, 23792, 24897, 26028, 27183, 28365,
+    29571, 30803, 32060, 33343, 34651, 35984, 37343, 38727, 40137, 41573, 43033, 44520, 46031, 47568, 49131, 50719,
+    52333, 53972, 55637, 57327, 59043, 60785, 62552, 64344, 66163, 68006, 69876, 71771, 73691, 75637, 77609, 79607,
+    81630, 83679, 85753, 87853, 89979, 92130, 94307, 96510, 98738, 100992, 103272, 105577, 107909, 110265, 112648, 115056,
+    117491, 119950, 122436, 124947, 127484, 130047, 132636, 135250, 137890, 140556, 143248, 145965, 148708, 151477, 154272, 157093,
+    159939, 162812, 165710, 168634, 171583, 174559, 177560, 180588, 183641, 186720, 189825, 192955, 196112, 199294, 202502, 205737,
+    208997, 212283, 215594, 218932, 222296, 225685, 229101, 232542, 236009, 239502, 243021, 246566, 250137, 253734, 257357, 261006,
+    264680, 268381, 272107, 275860, 279638, 283443, 287273, 291130, 295012, 298920, 302854, 306815, 310801, 314813, 318851, 322916,
+    327006, 331122, 335264, 339432, 343627, 347847, 352093, 356365, 360664, 364988, 369338, 373715, 378117, 382546, 387000, 391481,
+    395987, 400520, 405079, 409664, 414274, 418911, 423574, 428263, 432978, 437719, 442487, 447280,
+  ];
+  proc seek(where: u32, after: u3) {
+    let far = slt(where, lba) ? lba - where : where - lba;
+    var t: u8 = 17;
+    for i: u8 in 0 .. 188 { if far >= zext(SEEK[i], 32) { t = 18 + i; } }
+    wait = t;
+    mode = SEEKING;
+    then = after;
+  }
+
+  // The place that a command gives: a sector, a time or a track.
+  fn place_known() -> u1 { return command[9][7:6] != 3 && (command[9][7:6] != 2 || disc.asked_there); }
+  fn place() -> u32 {
+    if command[9][7:6] == 0 { return zext(cat(command[3], command[4], command[5]), 32); }
+    if command[9][7:6] == 1 {
+      return (zext(disc_from_bcd(command[2]), 32) * 60 + zext(disc_from_bcd(command[3]), 32)) * 75 + zext(disc_from_bcd(command[4]), 32) - 150;
+    }
+    return disc.asked_start;
+  }
+
+  proc carry_out() {
+    let c = command[0];
+    if c == 0x00 { status(0); }
+    else if !disc.inserted || c != 0x08 && c[7:3] != 5'b11011 { status(1); }
+    else {
+      match c {
+        0x08 => {
+          if command[4] == 0 { status(0); }
+          else {
+            start = zext(cat(command[1], command[2], command[3]), 32);
+            stop = zext(cat(command[1], command[2], command[3]), 32) + zext(command[4], 32);
+            seek(zext(cat(command[1], command[2], command[3]), 32), READING);
+            ready = 1;
+          }
+        }
+        0xD8 => {
+          if !place_known() { status(1); }
+          else {
+            start = place();
+            stop = disc.end;
+            seek(place(), command[1][0] ? PLAYING : PAUSED);
+            done = 1;
+            status(0);
+          }
+        }
+        0xD9 => {
+          if !place_known() { status(1); }
+          else {
+            stop = place();
+            if command[1][1:0] == 0 { mode = STOPPED; }
+            else {
+              seek(start, PLAYING);
+              at_end = command[1][1:0];
+            }
+            done = 1;
+            status(0);
+          }
+        }
+        0xDA => {
+          if !in_sound() && mode != PAUSED && mode != STOPPED { status(1); }
+          else {
+            mode = PAUSED;
+            status(0);
+          }
+        }
+        0xDD => {
+          let time = disc_time(disc.held + 150);
+          let none = disc.held_track == 0;
+          reply[0] = mode == PLAYING ? 0 : mode == PAUSED ? 2 : mode == STOPPED ? 3 : 1;
+          reply[1] = none ? 8'h00 : disc.held_sound ? 8'h01 : 8'h41;
+          reply[2] = disc_bcd(zext(disc.held_track, 32));
+          reply[3] = zext(!none && !disc.held_gap, 8);
+          reply[4] = none ? 8'd0 : disc.held_there[23:16];
+          reply[5] = none ? 8'd0 : disc.held_there[15:8];
+          reply[6] = none ? 8'd0 : disc.held_there[7:0];
+          reply[7] = none ? 8'd0 : time[23:16];
+          reply[8] = none ? 8'd0 : time[15:8];
+          reply[9] = none ? 8'd0 : time[7:0];
+          send(10);
+        }
+        0xDE => {
+          let of_track = command[1][1:0] >= 2 && disc.asked_there;
+          let n = of_track ? disc.asked_start : disc.end;
+          let time = disc_time(n + 150);
+          if command[1][1:0] == 0 {
+            reply[0] = disc_bcd(zext(disc.first, 32));
+            reply[1] = disc_bcd(zext(disc.last, 32));
+            reply[2] = 0;
+          } else {
+            reply[0] = command[1][0] && command[1][1] ? n[23:16] : time[23:16];
+            reply[1] = command[1][0] && command[1][1] ? n[15:8] : time[15:8];
+            reply[2] = command[1][0] && command[1][1] ? n[7:0] : time[7:0];
+          }
+          reply[3] = command[1][1] == 0 ? 0 : !of_track ? 1 : disc.asked_sound ? 0 : 4;
+          send(4);
+        }
+        _ => { status(1); }
+      }
+    }
+  }
+
+  // What the drive does on the bus as its lines now are.
+  proc follow() {
+    if resets {
+      mode = IDLE;
+      ready = 0;
+      done = 0;
+      busy = 0;
+      request = 0;
+      message = 0;
+      control = 0;
+      input = 0;
+      selected = 0;
+    } else {
+      if !busy && selected {
+        selected = 0;
+        request = 0;
+        message = 0;
+        control = 0;
+        input = 0;
+        done = 0;
+      }
+      if busy {
+        if message {
+          if request && acknowledge {
+            request = 0;
+            message_sent = input;
+          }
+          if input && !request && !acknowledge && message_sent {
+            busy = 0;
+            message_sent = 0;
+          }
+        } else if input {
+          if control {
+            if request && acknowledge {
+              request = 0;
+              status_sent = 1;
+            }
+            if !request && !acknowledge && status_sent {
+              status_sent = 0;
+              if message_after {
+                message_after = 0;
+                request = 1;
+                message = 1;
+                data = 0;
+              }
+            }
+          } else {
+            if request && acknowledge { request = 0; }
+            if !request && !acknowledge {
+              if sent < to_send {
+                data = from_disc ? (disc.held_track == 0 ? 8'd0 : bytes[sent + zext(disc.held_data, 12)]) : reply[sent[3:0]];
+                sent = sent + 1;
+                request = 1;
+              } else {
+                ready = 0;
+                if completes {
+                  completes = 0;
+                  done = 1;
+                  status(0);
+                }
+              }
+            }
+          }
+        } else {
+          if request && acknowledge {
+            request = 0;
+            command[command_count] = data;
+            command_count = command_count + 1;
+          }
+          if !request && !acknowledge && command_count != 0 {
+            let c = command[0];
+            let whole: u4 = c == 0x00 || c == 0x08 ? 6 : c == 0xD8 || c == 0xD9 || c == 0xDA || c == 0xDD || c == 0xDE ? 10 : 1;
+            if command_count >= whole {
+              command_count = 0;
+              carry_out();
+            } else { request = 1; }
+          }
+        }
+      }
+    }
+  }
+
+  proc take_byte(held_for: u5) {
+    if gives() {
+      acknowledge = 1;
+      follow();
+      acknowledging = held_for;
+    }
+  }
+
+  // ----- the drive -----
+
+  proc pass_sector() {
+    if mode == SEEKING && wait > 1 {
+      if !in_data() || sent >= to_send { wait = wait - 1; }
+    } else if takes() {
+      let data_sector = in_data();
+      let here = mode == SEEKING ? start : lba;
+      var now = mode == SEEKING ? then : mode;
+      if slt(here + 1, disc.end) && !slt(here + 1, 0 - 150) {
+        lba = here + 1;
+        if here + 1 == stop { now = IDLE; }
+      } else {
+        lba = here;
+        now = IDLE;
+      }
+      if data_sector {
+        from_disc = 1;
+        sent = 0;
+        to_send = 2048;
+        control = 0;
+        input = 1;
+        completes = now == IDLE;
+        mode = now;
+      } else {
+        offset = 0;
+        if now == IDLE {
+          if at_end <= 1 { seek(start, PLAYING); }
+          else {
+            mode = STOPPED;
+            if at_end == 2 { done = 1; }
+          }
+        } else { mode = now; }
+      }
+    }
+  }
+
+  // ----- the sampled sound -----
+
+  // The MSM5205's steps: 16 x 1.1^n.
+  const STEP: u11[49] = [
+    16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253,
+    279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552,
+  ];
+  proc decode(nibble: u4) {
+    let size: u14 = zext(STEP[step], 14);
+    let change = (nibble[2] ? size : 0) + (nibble[1] ? size >> 1 : 0) + (nibble[0] ? size >> 2 : 0) + (size >> 3);
+    let next = sext(level, 14) + (nibble[3] ? 0 - change : change);
+    level = slt(next, 0 - 2048) ? 12'h800 : slt(2047, next) ? 12'h7FF : next[11:0];
+    let further: u6 = step + (nibble[2] ? cat(3'd0, nibble[1:0], 1'd0) + 2 : 6'd63);
+    step = further == 63 ? 0 : further > 48 ? 48 : further;
+  }
+  proc end_voice() {
+    half = 0;
+    ended = 1;
+    if once { playing = 0; }
+  }
+  // Every 1/32000 s.
+  proc pass_voice() {
+    new_voice = 1;
+    period = period + 1;
+    if period >= divider {
+      period = 0;
+      if playing {
+        var rest = length;
+        var now = nibbles;
+        if !second_half {
+          now = voices[read_place];
+          read_place = read_place + 1;
+          if !set_length && rest != 0 { rest = rest - 1; }
+        }
+        length = rest;
+        second_half = !second_half;
+        decode(now[7:4]);
+        nibbles = now << 4;
+        half = rest < 0x8000;
+        if !set_length && rest == 0 { end_voice(); }
+      }
+    }
+  }
+  // What the memory's reads and writes and the drive's data for it come to in a cycle.
+  proc move_voices(cycles: u9) {
+    if write_wait != 0 {
+      write_wait = write_wait - cycles[4:0];
+      if write_wait == 0 {
+        half = length < 0x8000;
+        if !set_length && length != 0xFFFF { length = length + 1; }
+        voices[write_place] = write_byte;
+        write_place = write_place + 1;
+      }
+    }
+    if written[11][1:0] != 0 && write_wait == 0 && gives() {
+      write_wait = 20;
+      write_byte = data;
+      take_byte(20);
+    }
+    if read_wait != 0 {
+      read_wait = read_wait - cycles[4:0];
+      if read_wait == 0 {
+        read_byte = voices[read_place];
+        read_place = read_place + 1;
+        half = length < 0x8000;
+        if !set_length {
+          if length != 0 { length = length - 1; }
+          else { end_voice(); }
+        }
+      }
+    }
+  }
+  proc steer_voices() {
+    if !play_write && din[1] { write_place = latch - zext(!din[0], 16); }
+    play_write = din[1];
+    if !play_read && din[3] { read_place = latch - zext(!din[2], 16); }
+    play_read = din[3];
+    set_length = din[4];
+    if din[4] {
+      ended = 0;
+      length = latch;
+    }
+    if !din[5] { playing = 0; }
+    else if !playing {
+      half = 0;
+      playing = 1;
+      second_half = 0;
+      nibbles = 0;
+      level = 0;
+      step = 0;
+    }
+    once = din[6];
+    if ended && din[6] { playing = 0; }
+    if din[7] {
+      half = 0;
+      ended = 0;
+      play_write = 0;
+      play_read = 0;
+      set_length = 0;
+      playing = 0;
+      once = 0;
+      read_place = 0;
+      read_byte = 0;
+      read_wait = 0;
+      write_place = 0;
+      write_byte = 0;
+      write_wait = 0;
+      second_half = 0;
+      nibbles = 0;
+      latch = 0;
+      length = 0;
+    }
+  }
+
+  // ----- the processor's accesses -----
+
+  proc read_register(a: u4) {
+    match a {
+      0 => {
+        ready = 0;
+        done = 0;
+      }
+      3 => {
+        unlocked = 0;
+        side = !side;
+      }
+      8 => { take_byte(19); }
+      10 => { read_wait = 19; }
+      _ => { }
+    }
+  }
+  proc write_register(a: u4) {
+    let was = written[a];
+    if a != 13 { written[a] = din; }
+    else { written[a] = din[7] ? 8'd0 : din; }
+    match a {
+      0 => {
+        // The drive is selected, which frees the bus first when nothing has it.
+        if !resets && !selected {
+          selected = 1;
+          busy = 1;
+          request = 1;
+          message = 0;
+          control = 1;
+          input = 0;
+        }
+      }
+      1 => { data = din; }
+      2 => {
+        acknowledge = din[7];
+        follow();
+      }
+      4 => {
+        resets = din[1];
+        follow();
+      }
+      7 => { if din[7] { unlocked = 1; } }
+      8 => {
+        latch[7:0] = din;
+        if set_length { length = cat(latch[15:8], din); }
+      }
+      9 => {
+        latch[15:8] = din;
+        if set_length { length = cat(din, latch[7:0]); }
+      }
+      10 => {
+        write_wait = 19;
+        write_byte = din;
+      }
+      13 => { steer_voices(); }
+      14 => {
+        divider = 16 - zext(din[3:0], 5);
+        period = 0;
+      }
+      15 => {
+        if was != din {
+          fades = !din[3] ? 0 : din[1] ? 2 : 1;
+          fast = din[2];
+          if !din[3] { loud = 30000; }
+        }
+      }
+      _ => { }
+    }
+  }
+
+  // What `cycles` cycles do, which are at most `due`.
+  proc pass_time(cycles: u9) {
+    sample_clock = sample_clock + cycles[7:0];
+    if sample_clock == 209 {
+      sample_clock = 0;
+      sample_due = 1;
+      sample = sample + 1;
+      if sample == 588 {
+        sample = 0;
+        sector_due = 1;
+      }
+    }
+    voice_clock = voice_clock + cycles;
+    if voice_clock == 288 {
+      voice_clock = 0;
+      pass_voice();
+    }
+    fade_clock = fade_clock + zext(cycles, 14);
+    if fade_clock == 9217 {
+      fade_clock = 0;
+      if fades != 0 {
+        let less: u15 = fast ? 12 : 5;
+        loud = loud > less ? loud - less : 0;
+      }
+    }
+    if acknowledging != 0 {
+      acknowledging = acknowledging - cycles[4:0];
+      if acknowledging == 0 {
+        acknowledge = 0;
+        follow();
+        if control { written[11][1:0] = 0; }
+      }
+    } else if moves() { follow(); }
+    if read_wait != 0 || write_wait != 0 || written[11][1:0] != 0 { move_voices(cycles); }
+  }
+
+  tick {
+    new_sample = 0;
+    new_voice = 0;
+    let sector_passes = sector_due;
+    let sample_passes = sample_due;
+    let sample_volume = loud;
+    let all = zext(phase, 24) + zext(ticks, 24) * CYCLES;
+    phase = (all % TICKS)[15:0];
+    if all >= TICKS { pass_time((all / TICKS)[8:0]); }
+    if rd || wr {
+      if bank == 0xFF {
+        if at[12:8] == 0x18 && at[7:0] < 0xC4 {
+          if rd { read_register(at[3:0]); }
+          else { write_register(at[3:0]); }
+        }
+      } else if wr {
+        if bank[7:3] == 0x10 { ram[cat(bank[2:0], at)] = din; }
+        if bank == 0xF7 && unlocked && at[12:11] == 0 { kept[at[10:0]] = din; }
+      }
+    } else if sector_passes {
+      pass_sector();
+      sector_due = 0;
+    } else if sample_passes {
+      sample_due = 0;
+      let sounds = mode == PLAYING && disc.held_sound;
+      let i = cat(offset, 2'd0);
+      sample_loud = fades == 1 ? sample_volume : 30000;
+      sample_left = sounds ? cat(bytes[i + 1], bytes[i]) : 16'd0;
+      sample_right = sounds ? cat(bytes[i + 3], bytes[i + 2]) : 16'd0;
+      if sounds { offset = offset == 587 ? 0 : offset + 1; }
+      new_sample = 1;
+    }
+    alarm = sector_due || sample_due || new_sample || new_voice ? 10'd0
+      : ((zext(next_due(), 24) * TICKS - zext(phase, 24) + CYCLES - 1) / CYCLES)[9:0];
+  }
+}
