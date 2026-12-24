@@ -244,6 +244,7 @@ component amiga_board(NTSC: u1 = 0) {
     cpu.ipl = paula.ipl;
     cpu.vpa = 1;
     cpu.br = 0;
+    cpu.berr = 0;
 
     // ----- the CIAs -----
     let cia_byte: u8 = a[12] == 0 ? cpu.data[7:0] : cpu.data[15:8];
