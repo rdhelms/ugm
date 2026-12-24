@@ -1,0 +1,52 @@
+{
+  "machine": "epoch-tv1",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-the-measurements",
+      "subject": "epoch_tv1",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 27 units of checks/epoch-tv1.ts, the chip does what the check's own account of the measurements, of MAME and of Toshiya Takeda's notes gives: for 17 kinds of background and sprites, in 12 pseudo-random pictures each, every dot's colour, with the sprites that are left out when a row has too many; over four pictures in a row, the sprites that are not copied again; and what the processor reads and writes, with its waits, when the sprites are out of reach, from when on registers count, and when the signal between the pictures changes. Which half of a cell's byte is the upper half of the cell is MAME's and Takeda's; the measurements give it the other way round. No original chip has been compared by UGM.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's cases for the EPOCH TV-1",
+        "url": "checks/epoch-tv1.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the measurements of a console in doc/epochtv1.txt of the MiSTer project's Super Cassette Vision",
+          "url": "https://github.com/MiSTer-devel/SuperCassetteVision_MiSTer/blob/main/doc/epochtv1.txt"
+        }
+      },
+      "check": "epoch-tv1",
+      "expect": {
+        "unit": "mechanism",
+        "total": 27,
+        "passing": 27
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "epoch_tv1",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), epoch_tv1 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that epoch_tv1 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs epoch_tv1).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "epoch-tv1-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

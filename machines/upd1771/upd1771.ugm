@@ -1,0 +1,208 @@
+// NEC's uPD1771C-017, the sound chip of the Epoch Super Cassette Vision (1984): a microcomputer whose program, in its own
+// ROM, makes one sound at a time out of the packets of bytes that it is given.
+//
+// One tick of `clock_enable` is 4 periods of the crystal of 6 MHz. `write` is 1 in the tick in which `din` arrives. After
+// each byte that is not the packet's last, `ack` falls, and it rises 128 ticks later, or with samples that much after
+// the byte's first bit. A change of `hold` ends a packet that is not complete.
+//
+//   00                                            silence
+//   01 xx period volume p0 p1 p2 v0 v1 v2         noise and three pulses
+//   02 shape:3 first:5  period  xxx volume:5      a tone: of a wave of 32 steps, from the first to the last, over and over
+//   1F xx xx xx xx, bytes, FE 00                  samples of one bit, the highest bit first
+//
+// This describes what the program does, not the chip that runs it. The program and its tables are NEC's and are not here:
+// the eight waves and the noise are UGM's own, so that a tone has the pitch, the length and the loudness of the original
+// but not its colour.
+//
+// Sources: MAME's upd1771.cpp (BSD-3-Clause; see about.json derivedFrom), which describes recordings of the chip, for the
+// packets and the times; Toshiya Takeda's notes (http://takeda-toshiya.my.coocan.jp/scv/scv.pdf) for the samples. Assumed:
+// that 6000 samples are played in a second (MAME says about 6 kHz), that the chip takes a byte while it plays the one
+// before, and that the noise and the pulses add up.
+
+component upd1771 {
+  in clock_enable: u1;
+  in write: u1;
+  in din: u8;
+  in hold: u1;
+  out ack: u1;
+  out level: u16;      // signed
+
+  const SILENCE: u2 = 0;
+  const NOISE: u2 = 1;
+  const TONE: u2 = 2;
+  const SAMPLES: u2 = 3;
+
+  mem packet: u8[10];
+  reg count: u4;       // bytes of the packet that have come
+  reg kind: u8;        // its first
+  reg held: u1;
+  reg wait: u8;        // ticks until `ack` rises
+  reg answer: u1;
+  reg newest: u8;
+
+  reg playing: u2;
+  reg shape: u3;
+  reg first: u5;
+  reg period: u8;
+  reg volume: u5;
+  reg place: u5;
+  reg beat: u8;
+
+  reg noise_period: u8;
+  reg noise_beat: u15;
+  reg noise: u17;
+  mem pulse_period: u8[3];
+  mem pulse_volume: u5[3];
+  mem pulse_beat: u15[3];
+  reg pulses: u3;
+
+  reg bits: u8;
+  reg bits_left: u4;
+  reg bit_beat: u8;
+  reg waiting: u1;      // `newest` is played after `bits`
+
+  wire amount: u8;     // -127 to 127, signed
+
+  // The waves: pulses of an eighth, a quarter, three eighths and a half, a round wave with its octave, a saw, a round
+  // wave, and a triangle.
+  fn round(p: u5) -> u8 {
+    let k: u8 = zext(p[3:0], 8);
+    let v: u8 = 2 * k * (16 - k) - (p[3:0] == 8 ? 1 : 0);
+    return p[4] == 1 ? 0 - v : v;
+  }
+  fn half(v: u8) -> u8 { return cat(v[7], v[7:1]); }
+  fn wave(s: u3, p: u5) -> u8 {
+    match s {
+      0 => { return p < 4 ? 127 : 0x81; }
+      1 => { return p < 8 ? 127 : 0x81; }
+      2 => { return p < 12 ? 127 : 0x81; }
+      3 => { return p < 16 ? 127 : 0x81; }
+      4 => { return half(round(p)) + half(round(cat(p[3:0], 1'd0))); }
+      5 => { return 124 - 8 * zext(p, 8); }
+      6 => { return round(p); }
+      _ => { return p < 16 ? 16 * zext(p, 8) - 120 : 120 - 16 * zext(p - 16, 8); }
+    }
+  }
+  fn times(a: u8, v: u5) -> u16 { return sext(a, 16) * zext(v, 16); }
+
+  comb {
+    ack = answer;
+    amount = playing == TONE ? wave(shape, place) : noise[7:0] == 0x80 ? 0 : noise[7:0];
+    level = playing == TONE ? 4 * times(amount, volume)
+      : playing == NOISE ? 2 * (times(amount, volume) + times(pulses[0] == 1 ? 127 : 0, pulse_volume[0]) + times(pulses[1] == 1 ? 127 : 0, pulse_volume[1]) + times(pulses[2] == 1 ? 127 : 0, pulse_volume[2]))
+      : playing == SAMPLES && bits_left != 0 ? (bits[7] == 1 ? 8000 : 0 - 16'd8000) : 0;
+  }
+
+  tick {
+    if clock_enable == 1 {
+      if playing == TONE {
+        if beat + 1 >= period {
+          beat = 0;
+          place = place == 31 ? first : place + 1;
+        } else {
+          beat = beat + 1;
+        }
+      }
+      if playing == NOISE {
+        if noise_beat >= cat(noise_period, 7'd127) {
+          noise_beat = 0;
+          noise = cat(noise[15:0], noise[16] ^ noise[13]);
+        } else {
+          noise_beat = noise_beat + 1;
+        }
+        for i: u2 in 0..3 {
+          if pulse_beat[i] >= cat(pulse_period[i], 7'd127) {
+            pulse_beat[i] = 0;
+            pulses = pulses ^ (3'd1 << i);
+          } else {
+            pulse_beat[i] = pulse_beat[i] + 1;
+          }
+        }
+      }
+      if playing == SAMPLES {
+        if bit_beat == 249 {
+          bit_beat = 0;
+          bits = cat(bits[6:0], 1'd0);
+          bits_left = bits_left == 0 ? 0 : bits_left - 1;
+          if bits_left == 0 && waiting == 1 {
+            bits = newest;
+            bits_left = 8;
+            waiting = 0;
+            wait = 128;
+          }
+        } else {
+          bit_beat = bit_beat + 1;
+        }
+      }
+      if wait != 0 {
+        wait = wait - 1;
+        if wait == 0 { answer = 1; }
+      }
+
+      if hold != held {
+        held = hold;
+        count = 0;
+      }
+      if write == 1 {
+        answer = 0;
+        wait = 0;
+        if count == 0 { kind = din; }
+        if count < 10 { packet[count] = din; count = count + 1; }
+        match kind {
+          1 => {
+            if count == 10 {
+              playing = NOISE;
+              if noise == 0 { noise = 1; }
+              noise_period = packet[2];
+              volume = packet[3][4:0];
+              for i: u2 in 0..3 {
+                pulse_period[i] = packet[zext(i, 4) + 4];
+                pulse_volume[i] = packet[zext(i, 4) + 7][4:0];
+              }
+              count = 0;
+            } else {
+              wait = 128;
+            }
+          }
+          2 => {
+            if count == 4 {
+              playing = TONE;
+              shape = packet[1][7:5];
+              first = packet[1][4:0];
+              period = packet[2] < 0x20 ? 0x20 : packet[2];
+              volume = packet[3][4:0];
+              count = 0;
+            } else {
+              wait = 128;
+            }
+          }
+          0x1F => {
+            if count >= 6 && newest == 0xFE && din == 0 {
+              playing = SILENCE;
+              waiting = 0;
+              count = 0;
+            } else if count >= 6 {
+              if playing == SAMPLES && bits_left != 0 {
+                waiting = 1;
+              } else {
+                playing = SAMPLES;
+                bits = din;
+                bits_left = 8;
+                bit_beat = 0;
+                waiting = 0;
+                wait = 128;
+              }
+            } else {
+              wait = 128;
+            }
+          }
+          _ => {
+            playing = SILENCE;
+            count = 0;
+          }
+        }
+        newest = din;
+      }
+    }
+  }
+}
