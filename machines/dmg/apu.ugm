@@ -20,8 +20,10 @@
 // bits that are not readable read as 0; wave RAM has two banks of 16 bytes, of which channel 3 plays one (or both in
 // turn, with NR30 bit 5) and the processor reaches the other; NR32 bit 7 plays channel 3 at 3/4; `left` and `right` are
 // the sums of the channels' 4-bit outputs, which the console's mixer scales; everything is off at power-on.
+//
+// COLD = 1 also has everything off at power-on, and not as a boot program leaves it.
 
-component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
+component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0, COLD: u1 = 0) {
   in addr: u16;    // ADVANCE = 1: a multiple of 4
   in wdata: u32;   // ADVANCE = 0: a byte, in bits 7..0
   in write: u4;    // by byte of wdata: 1 writes it to addr + 0, 1, 2 or 3 (ADVANCE = 0: bit 0 only)
@@ -66,7 +68,8 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
   // and plays its chime on channel 1 (NR11 = 80, NR12 = F3, last period 7C1), which is still on when it jumps to
   // the cartridge. Channel 1's volume starts at 0: its envelope decreases it from 15 every 3/64 s, and the
   // description does not count how far the boot program's own timing has taken it.
-  const P: u8 = ADVANCE == 1 ? 0 : 0xFF;
+  const OFF: u1 = ADVANCE == 1 || COLD == 1;
+  const P: u8 = OFF == 1 ? 0 : 0xFF;
   const BOOT_REGS: u8[32] = [
     0x00, P & 0x80, P & 0xF3, P & 0xC1, P & 0x87, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, P & 0x77, P & 0xF3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -74,8 +77,8 @@ component dmg_apu(COLOR: u1 = 0, ADVANCE: u1 = 0) {
   const BOOT_ON: u1[4] = [P[0], 0, 0, 0];
   // The chime's place in its duty pattern at power-on, and the dots until its next step (from the Gambatte tests
   // sound/ch1_init_pos, checks/game-boy-test-roms.ts).
-  const BOOT_DUTY_STEP: u3 = ADVANCE == 1 ? 0 : (COLOR == 1 ? 1 : 2);
-  const BOOT_TIMER: u14[4] = [ADVANCE == 1 ? 0 : (COLOR == 1 ? 156 : 24), 0, 0, 0];
+  const BOOT_DUTY_STEP: u3 = OFF == 1 ? 0 : (COLOR == 1 ? 1 : 2);
+  const BOOT_TIMER: u14[4] = [OFF == 1 ? 0 : (COLOR == 1 ? 156 : 24), 0, 0, 0];
 
   mem regs: u8[32] = BOOT_REGS; // FF10-FF2F as written
   mem wave: u8[16 << ADVANCE]; // FF30-FF3F; ADVANCE = 1: two banks

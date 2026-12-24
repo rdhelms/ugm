@@ -1,0 +1,52 @@
+{
+  "machine": "astrocade",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "astrocade",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/astrocade-test-card.ts, the made media of the setup \"UGM's test card\"), a cartridge run by a start-up program of UGM's own, shows and sounds what its tables give, in 53 parts: every dot of the picture (the title, written through the function generator; seven colours at once in a band whose start and end a line's interrupt gives; how often an interrupt that passes unseen is taken, in both of its modes; five ways of the function generator; and the lamps); each input of each of the four controllers and each of the 24 keys, held alone, lights its own lamp and no other, and four of the controllers' inputs also show the fine picture, move the line between the two sets of colours, or change the dot outside the memory; each tone alone repeats after the samples and has the height that its registers give; each bit of the noise follows from two before it; the vibrato gives the tone its two lengths and changes between them at its rate; both knobs, turned fully, give 0 and 255; and cartridges of 256 and 512 KiB find each bank that they choose. Not judged: the four lines in which the band's colours change, while they show more than one colour; the master oscillator varied by the noise; and the colours, the sound's heights in volts and the clocks that the processor waits, none of which has been compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Bally Astrocade",
+        "url": "checks/astrocade-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's astrohome.cpp, astrocde_v.cpp and sound/astrocde.cpp (BSD-3-Clause, revision mame0270)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/astrocde_v.cpp"
+        }
+      },
+      "check": "astrocade-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 53,
+        "passing": 53
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "astrocade",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), astrocade runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that astrocade uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs astrocade).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "astrocade-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

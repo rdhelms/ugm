@@ -1,0 +1,152 @@
+// The Entex Adventure Vision (1982): an 8048 (machines/i8048), 1 KiB of memory, a COP411 for the sound (machines/cop410),
+// and one column of 40 red LEDs, which a turning mirror spreads into a picture.
+//
+// One tick is a machine cycle of the 8048, 15 / 11 microseconds. The mirror has two faces and turns 7.5 times a second.
+// T1 falls as a face begins to show the column, and the picture is what the LEDs do from then on: here 640 samples, one
+// every 15 microseconds, of which the games use 4 for each of their 150 columns.
+//
+// Addresses of the program: 0000-0FFF the cartridge, whose first 1,024 bytes give way to the 8048's own ROM while P12 is 0.
+// P10 and P11 choose one of four blocks of 256 bytes of memory, which MOVX reaches.
+//
+// P25 to P27 say what else a MOVX that reads does: 1 to 5 put the byte, inverted, in the register of 8 LEDs, 1 the lowest;
+// 6 lets the COP411 run if bit 0 is 1, or holds it in its reset. As P24 rises, the registers go to the LEDs together. The
+// LEDs go dark 39 microseconds after P25 to P27 have become 0.
+//
+// The COP411 reads P24 to P27 as L0 to L3. G0 is its voice, and D0 halves the loudness.
+//
+// Sources: MAME's advision.cpp (BSD-3-Clause; see about.json derivedFrom) and the AdventureVision wiki of MEGA, the Museum
+// of Electronic Games and Art (https://www.m-e-g-a.org/adventurevision-wiki/). Where they differ, on the mirror's speed,
+// this is the wiki's. The COP411's clock is a resistor and a capacitor, for which its data sheet gives 19 microseconds an
+// instruction, within 13%. Assumed: the LEDs' colour and distance. Not described: the two faces' different angles, and
+// the port for expansions, which nothing used.
+component adventure_vision {
+  in pad: u8;         // 1: held; the buttons 1 to 4, then up, down, left and right
+
+  inst cpu: i8048(RAM = 64);
+  inst voice: cop410;
+
+  mem firmware: u8[1024];
+  mem sounds: u8[512];
+  mem cartridge: u8[4096];
+  mem ram: u8[1024];
+  mem picture: u24[25600];    // 640 by 40
+
+  reg turn: u16;        // ticks since T1 fell
+  reg part: u4;         // of a sample
+  reg column: u10;
+  reg done: u1;
+  reg waiting: u40;     // the registers of the LEDs, bit 0 the lowest LED
+  reg leds: u40;
+  reg lit: u1;
+  reg fading: u5;       // ticks until the LEDs go dark, or 0
+  reg last_p2: u8 = 0xFF;
+  reg runs: u1;         // the COP411
+  reg beat: u8;
+  reg sampling: u4;
+
+  wire frame: u1;
+  wire sound: u16;
+  wire strobe: u1;
+  wire step: u1;
+
+  host clock main(ticks = 2200000, seconds = 3);
+  host video screen(memory = picture, width = 640, height = 40, frame = frame, pixel_shape = [15, 64]);
+  host audio speaker(samples = 137500, seconds = 3, strobe = strobe, channels = [sound]);
+  host media firmware(memory = firmware);
+  host media sounds(memory = sounds);
+  host media cartridge(memory = cartridge);
+  host pad left(input = pad, up = 4, down = 5, left = 6, right = 7, buttons = [0, 1, 2, 3], labels = ["1", "2", "3", "4"]);
+
+  // Three of the buttons are two directions at once.
+  fn lines() -> u8 {
+    let down: u1 = pad[5] | pad[0] | pad[1] | pad[3];
+    let up: u1 = pad[4] | pad[0];
+    let right: u1 = pad[7] | pad[1];
+    let left: u1 = pad[6] | pad[3];
+    return ~cat(left, right, up, down, pad[2], 3'd0);
+  }
+
+  comb {
+    frame = done;
+    step = beat < 15;
+    strobe = sampling == 0;
+    sound = voice.g[0] == 0 ? 0 : (voice.d[0] == 1 ? 6000 : 12000);
+
+    cpu.clock_enable = 1;
+    cpu.res = 0;
+    cpu.int = 0;
+    cpu.t0 = 1;
+    cpu.t1 = turn >= 73;
+    cpu.program = cpu.pc_out < 1024 && cpu.p1[2] == 0 ? firmware[cpu.pc_out[9:0]] : cartridge[cpu.pc_out];
+    cpu.bus_in = ram[cat(cpu.p1[1:0], cpu.address)];
+    cpu.p1_in = lines();
+    cpu.p2_in = 0xFF;
+
+    voice.clock_enable = step;
+    voice.reset = ~runs;
+    voice.rom = sounds[voice.pc_out];
+    voice.l_in = zext(cpu.p2[7:4], 8);
+    voice.g_in = 15;
+    voice.si = 1;
+  }
+
+  tick {
+    // The LEDs.
+    let p2: u8 = cpu.p2;
+    if fading != 0 {
+      fading = fading - 1;
+      if fading == 0 { lit = 0; }
+    }
+    if p2 != last_p2 {
+      if p2[7:5] == 0 && fading == 0 && lit == 1 { fading = 29; }
+      if p2[4] == 1 && last_p2[4] == 0 {
+        leds = waiting;
+        lit = 1;
+        fading = 0;
+      }
+    }
+    last_p2 = p2;
+
+    if cpu.movx == 1 {
+      let v: u8 = ram[cat(cpu.p1[1:0], cpu.address)];
+      if cpu.write == 1 { ram[cat(cpu.p1[1:0], cpu.address)] = cpu.data; }
+      if cpu.read == 1 {
+        match p2[7:5] {
+          1 => { waiting = cat(waiting[39:8], ~v); }
+          2 => { waiting = cat(waiting[39:16], ~v, waiting[7:0]); }
+          3 => { waiting = cat(waiting[39:24], ~v, waiting[15:0]); }
+          4 => { waiting = cat(waiting[39:32], ~v, waiting[23:0]); }
+          5 => { waiting = cat(~v, waiting[31:0]); }
+          6 => { runs = v[0]; }
+          _ => { }
+        }
+      }
+    }
+
+    // The mirror.
+    done = 0;
+    if column < 640 {
+      if part == 10 {
+        for y: u6 in 0..40 {
+          picture[zext(y, 15) * 640 + zext(column, 15)] = (leds >> (39 - y))[0] == 1 && lit == 1 ? 0xFF1015 : 0x000000;
+        }
+        part = 0;
+        column = column + 1;
+        done = column == 640;
+      } else {
+        part = part + 1;
+      }
+    }
+    if turn == 48888 {
+      turn = 0;
+      column = 0;
+      part = 0;
+    } else {
+      turn = turn + 1;
+    }
+
+    // 19 microseconds are 209 fifteenths of a tick.
+    beat = beat < 15 ? beat + 194 : beat - 15;
+    sampling = sampling + 1;
+  }
+}

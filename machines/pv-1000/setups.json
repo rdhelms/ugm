@@ -1,0 +1,54 @@
+{
+  "machine": "pv-1000",
+  "made": {
+    "cartridge": {
+      "name": "UGM's test card for the Casio PV-1000",
+      "about": "UGM's own cartridge, which shows the eight colours and a lamp for each direction and button of both joysticks, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/pv-1000-test-card.ts",
+      "export": "pv1000Cartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The PV-1000 with a cartridge whose ROM file you give (.bin or .rom, 8, 16 or 32 KB). It needs no other file. Such a file does not always say that it is the PV-1000's: when UGM does not find that, open it from this page.",
+      "roots": [
+        "pv_1000"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (.bin or .rom)",
+          "known_by": [
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "bytes": [
+                8192,
+                16384,
+                32768
+              ],
+              "holds": {
+                "hex": "dbfd",
+                "at_least": 2
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, which needs no other file: the console's eight colours and lamps for both joysticks. The triggers sound the three channels, Select 1 changes the patterns, Start 1 the border, and Start 2 turns the picture off.",
+      "roots": [
+        "pv_1000"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

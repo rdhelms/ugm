@@ -38,6 +38,7 @@ import { msxCartridge } from './msx-cartridge.ts';
 import { msx2Wiring, msxWiring } from './msx-wiring.ts';
 import { sg1000Wiring } from './sg1000-wiring.ts';
 import { colecovisionWiring } from './colecovision-wiring.ts';
+import { creativisionTestCard } from './creativision-test-card.ts';
 import { gameGearWiring, masterSystemWiring } from './sega-8bit-board-wiring.ts';
 import { wasm4Runtime } from './wasm4-runtime.ts';
 import { wasm4Sound } from './wasm4-sound.ts';
@@ -73,6 +74,15 @@ import { huc6280PsgMame } from './huc6280-psg-mame.ts';
 import { pcEngineAres } from './pc-engine-ares.ts';
 import { pcEngineCdAres } from './pc-engine-cd-ares.ts';
 import { v30mzAres } from './v30mz-ares.ts';
+import { neoGeoPocketAres } from './neo-geo-pocket-ares.ts';
+import { tlcs900hAres } from './tlcs900h-ares.ts';
+import { s1c88Manual } from './s1c88-manual.ts';
+import { s2650Manual } from './s2650-manual.ts';
+import { cdp1802Manual } from './cdp1802-manual.ts';
+import { cop410DataSheet } from './cop410-data-sheet.ts';
+import { wdc65c02SingleStep } from './wdc65c02-singlesteptests.ts';
+import { mikeyHandy, suzyHandy } from './lynx-handy.ts';
+import { lynxHandy } from './lynx-console-handy.ts';
 import { wonderswanAres } from './wonderswan-ares.ts';
 import { wonderswanCpuTest, wonderswanHwTest, wonderswanTimingTest } from './wonderswan-programs.ts';
 import { gbaAresWasm } from './gba-ares.ts';
@@ -96,6 +106,26 @@ import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachin
 
 import { sn76489Mame } from './sn76489-mame.ts';
 import { pacmanMame } from './pacman-mame.ts';
+import { ay38910Mame, ay38914Mame, ym2149Mame } from './ay38910-mame.ts';
+import { cp1610Mame } from './cp1610-mame.ts';
+import { i8048Mame } from './i8048-mame.ts';
+import { i8244Mame } from './i8244-mame.ts';
+import { v810Mame } from './v810-mame.ts';
+import { v810Results } from './v810-results.ts';
+import { virtualBoyPicture } from './virtual-boy-picture.ts';
+import { virtualBoySound } from './virtual-boy-sound.ts';
+import { virtualBoyTestCard } from './virtual-boy-test-card.ts';
+import { odyssey2TestCard } from './odyssey2-test-card.ts';
+import { pv1000TestCard } from './pv-1000-test-card.ts';
+import { sticMame } from './stic-mame.ts';
+import { intellivisionTestCard } from './intellivision-test-card.ts';
+import { pokemonMiniTestCard } from './pokemon-mini-test-card.ts';
+import { supervisionTestCard } from './supervision-test-card.ts';
+import { vc4000TestCard } from './vc4000-test-card.ts';
+import { studio2TestCard } from './studio2-test-card.ts';
+import { adventureVisionTestCard } from './adventure-vision-test-card.ts';
+import { megaDuckTestCard } from './mega-duck-test-card.ts';
+import { myVisionTestCard } from './my-vision-test-card.ts';
 import { cps1Mame } from './cps1-mame.ts';
 import { galaxianMame } from './galaxian-mame.ts';
 import { galaxianSoundMame } from './galaxian-sound-mame.ts';
@@ -111,7 +141,6 @@ import { setaMame } from './seta-mame.ts';
 import { snk68Mame } from './snk68-mame.ts';
 import { tecmoBoardMame } from './tecmo-board-mame.ts';
 import { toaplan1Mame } from './toaplan1-mame.ts';
-import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
 import { dosPcRombiosPost, dosPcRombiosPost486, dosPcRombiosPostInstructions, i8042Rombios } from './dos-pc-rombios.ts';
@@ -157,6 +186,8 @@ import { mos6522ViaSr } from './mos6522-via-sr.ts';
 import { mos6522Viavarious } from './mos6522-viavarious.ts';
 import { m6800Mame } from './m6800-mame.ts';
 import { m6809Mame } from './m6809-mame.ts';
+import { mariaMame } from './maria-mame.ts';
+import { atari7800TestCardCheck } from './atari7800-test-card.ts';
 import { vectrexTestCardCheck } from './vectrex-test-card.ts';
 import { cga86box } from './cga-86box.ts';
 import { ega86box } from './ega-86box.ts';
@@ -165,9 +196,28 @@ import { vgaClGd5422 } from './vga-cl-gd5422.ts';
 import { sb16GamePort, sb16Guide, sb16MpuRoland } from './sb16.ts';
 import { agiDemos, agiScenes, agiScreens } from './agi-cycles.ts';
 import { agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2 } from './agi-sierra.ts';
+import { astrocadeTestCard } from './astrocade-test-card.ts';
 export const CHECKS: Check[] = [
   sn76489Mame,
   ay38910Mame,
+  ay38914Mame,
+  cp1610Mame,
+  i8048Mame,
+  i8244Mame,
+  odyssey2TestCard,
+  virtualBoyPicture,
+  virtualBoySound,
+  virtualBoyTestCard,
+  v810Mame, v810Results,
+  sticMame,
+  creativisionTestCard,
+  astrocadeTestCard,
+  intellivisionTestCard,
+  megaDuckTestCard,
+  supervisionTestCard, vc4000TestCard, studio2TestCard, adventureVisionTestCard,
+  pokemonMiniTestCard,
+  myVisionTestCard,
+  pv1000TestCard,
   ym2149Mame,
   i8237Mame,
   mc146818Mame,
@@ -263,8 +313,13 @@ export const CHECKS: Check[] = [
   huc6280SingleStep,
   huc6280PsgMame,
   pcEngineAres, pcEngineCdAres,
-  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest,
+  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, cdp1802Manual, cop410DataSheet, neoGeoPocketAres,
+  wdc65c02SingleStep,
+  suzyHandy,
+  mikeyHandy,
+  lynxHandy,
   m6800Mame, m6809Mame, vectrexTestCardCheck,
+  mariaMame, atari7800TestCardCheck,
   gbaAresWasm, gbaHomebrew,
   gbaJsmolka,
   r3000SingleStep,

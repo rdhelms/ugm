@@ -1,0 +1,52 @@
+{
+  "machine": "suzy",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-handy",
+      "subject": "suzy",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 56 runs of checks/lynx-handy.ts, all 64 KiB of RAM after each list of sprites, and the registers after each multiplication and division, equal those of Handy's Suzy at revision bc55d46, compared by SHA-256. 48 runs draw a list of 24 sprites whose kinds, positions, sizes, slants, pens and data come from a pseudo-random sequence, with their collisions; 8 make 400 multiplications and divisions each. Not compared: what checks/lynx-handy.ts lists as left out.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Handy's Suzy (lynx/susie.cpp), driven by test/lynx-handy-oracle.cpp",
+        "url": "https://github.com/libretro/libretro-handy/blob/bc55d462f0b2d6b073ea93dc552ebd73cec60fd1/lynx/susie.cpp",
+        "revision": "bc55d462f0b2d6b073ea93dc552ebd73cec60fd1",
+        "licence": "Zlib; the corpus and the SHA-256 of Handy's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Handy's Suzy (lynx/susie.cpp) at revision bc55d46",
+          "url": "https://github.com/libretro/libretro-handy/blob/bc55d462f0b2d6b073ea93dc552ebd73cec60fd1/lynx/susie.cpp"
+        }
+      },
+      "check": "suzy-handy",
+      "expect": {
+        "unit": "run",
+        "total": 56,
+        "passing": 56
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "suzy",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), suzy runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that suzy uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs suzy).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "suzy-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "creativision",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "creativision",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/creativision-test-card.ts, the made media of the setup \"UGM's test card\"), a program in the place of the console's start-up program with a cartridge of 8 KiB, run from power-on, shows and sounds what its tables give, in 83 parts: every dot of the picture (the title, the video chip's 16 colours, its own report that every byte of the RAM but the first four kept both of two values, the lamps, and the count of the Reset key's presses); each of the eight directions and two buttons of both sticks and each of the 48 keys, held alone, pulls down the lines that MAME gives for it and no other, and the left controller's button 1 sounds a tone within 1 Hz, written while the sound generator says that it is ready; the Reset key gives one NMI a press; as many frames a second as 313 and 262 lines give; and a cartridge of each of seven sizes gives at each address tried the byte that MAME's gives. Not judged: the colours themselves, the console's own start-up program, and several keys held at once, none of which has been compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the CreatiVision",
+        "url": "checks/creativision-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's crvision.cpp and bus/crvision/rom.cpp (BSD-3-Clause, revision mame0270)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/vtech/crvision.cpp"
+        }
+      },
+      "check": "creativision-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 83,
+        "passing": 83
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "creativision",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), creativision runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that creativision uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs creativision).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "creativision-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

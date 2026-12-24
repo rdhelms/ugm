@@ -1,0 +1,410 @@
+// Atari's MARIA (CO21697 for NTSC, CO21698 for PAL), the picture chip of the Atari 7800. It has no memory for a
+// picture: in each line it reads the display list of the next line from the console's memory, with the processor
+// stopped, and puts the objects of that list into one of two line buffers while it shows the other.
+//
+// One tick is one cycle of MARIA's own clock (7 159 090 Hz on an NTSC console), which is also a dot of the modes with
+// 320 dots a line. A line has 454: the horizontal blank, 0 to 133, and the 320 dots. The processor's clock is MARIA's
+// too: 4 ticks a cycle, or 6 while the processor is at an address of the slower chips (`slow`). When MARIA wants the bus
+// (`halt`), the processor's cycle in progress ends, and no other begins until MARIA is done.
+//
+// What a line reads. The display list list (DLL), at DPP, has an entry of 3 bytes for each zone of lines: byte 0 bit 7
+// an interrupt once the entry is read, bits 6 and 5 the holes (below), bits 3 to 0 the zone's lines less one; bytes 1
+// and 2 the display list's address, high byte first. The display list is a row of headers, one for each object:
+// - 4 bytes: the graphics address's low byte; the palette (bits 7 to 5) and the width, 32 less bits 4 to 0; the
+//   address's high byte; the place across, in cells of 160 to the line.
+// - 5 bytes, where bits 4 to 0 of byte 1 are 0: the low byte; the mode (bit 7 the write mode, which stays set for the
+//   4-byte headers after it, bit 5 indirect); the high byte; the palette and the width; the place across.
+// - The end: byte 1 with bits 6 and 4 to 0 all 0.
+// The number of lines left in the zone is added to the high byte of the graphics address, so that a zone's rows lie 256
+// bytes apart, the last row first. An indirect object names characters, whose addresses are the character's number with
+// CHARBASE above it, and which are one byte wide, or two (CTRL bit 4). With the holes of 4 KiB (DLL bit 6), graphics
+// addresses with A15 and A12 both 1 give nothing, and with those of 2 KiB (bit 5), those with A15 and A11 both 1.
+//
+// The cost, in ticks: 16 for a line, 8 or 10 for a header, 3 for a byte of graphics or a character's number, 6 at a
+// zone's last line, and 17 more where the next zone asks for an interrupt. When the reads reach 426, the line is over:
+// the rest of its list is not read, and the processor waits for the next line.
+//
+// The line buffer has 160 cells of 5 bits: a palette and a colour, 0 the background. In write mode 0 a byte of graphics
+// fills four cells, in write mode 1 two; a cell of colour 0 leaves what was there, but not with the Kangaroo mode (CTRL
+// bit 2). The read mode (CTRL bits 1 and 0) makes each cell one dot of 160 or two of 320.
+//
+// The registers, the timing and the order of the reads are derived from MAME's MARIA (src/mame/atari/maria.cpp,
+// BSD-3-Clause). Two things are this description's own: a line whose reads end after it holds the processor until they
+// end, not only until the next line starts; and a character's number costs its 3 ticks even where its graphics are in a
+// hole. CTRL bit 3, the border's colour, is not described: the picture has no border.
+
+component atari_maria(LINES: u9 = 263) {
+  in write: u1;      // the processor's cycle that ends in this tick writes to a register of MARIA's
+  in rs: u5;         // the register: the address's bits 4 to 0
+  in din: u8;
+  in bus: u8;        // the byte at `addr`, while `halt` is 1 and `own` is 0
+  in slow: u1;       // the processor is at an address of the TIA or the 6532
+  out dout: u8;      // the register read
+  out addr: u16;
+  out halt: u1;      // 1: MARIA takes the bus once the processor's cycle has ended
+  out own: u1;       // 1: this cycle is the processor's, 0: it is stopped
+  out phi2: u1;      // the processor's clock, which goes on for the other chips while the processor is stopped
+  out cycle_end: u1; // 1: the last tick of a cycle of that clock
+  out rdy: u1;       // 0: the processor waits, since a write to WSYNC, for the next line
+  out nmi: u1;       // 1: the interrupt line is low
+  out colour: u8;    // the dot's colour, hue in bits 7 to 4 and brightness in 3 to 0, while `across` is below 320
+  out across: u9;    // the dot
+  out down: u9;      // the line, from the vertical synchronisation
+
+  const IDLE: u3 = 0;
+  const START: u3 = 1;     // before the first read, and the first entry of the DLL
+  const HEADER: u3 = 2;
+  const CHARACTER: u3 = 3; // the number of an indirect object's character
+  const GRAPHICS: u3 = 4;
+  const ZONE: u3 = 5;      // the next entry of the DLL
+  const LAST: u3 = 6;      // the ticks that an interrupt costs
+  const OVER: u3 = 7;      // nothing more to read, and the processor waits for the next line
+
+  const FIRST_LINE: u9 = 16; // the first line after the vertical blank
+  const DMA_AT: u9 = 28;
+  const DOTS_AT: u9 = 134;
+  const LIMIT: u9 = 426;
+
+  reg h: u9;
+  reg line: u9;
+  reg phase: u3;
+  reg vblank: u1 = 1;
+  reg wsync: u1;
+  reg cycle_own: u1 = 1;
+
+  // The registers.
+  mem palette: u8[32];     // the colours 1 to 3 of palette p at 4p + 1 to 4p + 3, and the background at 0
+  reg dma: u1;
+  reg dpp: u16;
+  reg charbase: u8;
+  reg kill: u1;            // no colour burst: the picture is grey
+  reg wide: u1;            // characters are two bytes wide
+  reg kangaroo: u1;
+  reg read_mode: u2;
+
+  // The reads.
+  reg state: u3;
+  reg step: u5;            // the ticks of the state so far
+  reg spent: u9;           // the ticks of the line's reads, as the cost above counts them
+  reg dll: u16;
+  reg dl: u16;
+  reg head: u16;           // the header being read
+  reg holes: u2;
+  reg row: u4;             // the lines left in the zone
+  reg ask: u1;             // the last entry of the DLL asks for an interrupt
+  reg low: u8;             // a header's bytes, as they are read
+  reg mode: u8;
+  reg extended: u1;
+  reg write_mode: u1;
+  reg indirect: u1;
+  reg graphics: u16;
+  reg pal: u3;
+  reg left: u6;            // the bytes of the object still to come
+  reg place: u8;
+  reg at: u16;             // the graphics byte being read
+  reg second: u1;          // it is the second byte of a character
+  reg first: u1;           // these are the reads of FIRST_LINE
+  reg asked: u1;           // the next entry of the DLL asks for an interrupt
+  reg interrupt: u1;
+
+  mem cells: u5[320];      // the two line buffers
+  reg filled: u1;          // the one that the reads fill
+
+  fn hole(a: u16) -> u1 {
+    return a[15] == 1 && ((holes[1] == 1 && a[12] == 1) || (holes[0] == 1 && a[11] == 1));
+  }
+
+  fn cell_at(buffer: u1, x: u8) -> u9 {
+    return zext(x, 9) + (buffer == 1 ? 9'd160 : 9'd0);
+  }
+
+  // The byte of graphics `data` goes into the line buffer at `place`.
+  proc draw(data: u8) {
+    for i: u2 in 0..4 {
+      if write_mode == 0 || i < 2 {
+        let c: u5 = write_mode == 0 ? cat(pal, (data >> (3'd6 - cat(i, 1'b0)))[1:0])
+          : i == 0 ? cat(pal[2], data[3:2], data[7:6]) : cat(pal[2], data[1:0], data[5:4]);
+        let x: u8 = place + zext(i, 8);
+        if (c[1:0] != 0 || kangaroo == 1) && x < 160 {
+          cells[cell_at(filled, x)] = c;
+        }
+      }
+    }
+    place = place + (write_mode == 1 ? 8'd2 : 8'd4);
+  }
+
+  // The next header, or the end of the line's reads.
+  proc next_header() {
+    step = 0;
+    if spent >= LIMIT {
+      close();
+    } else {
+      state = HEADER;
+    }
+  }
+
+  // A header is read: `size` bytes, with the palette and the width in `shape`.
+  proc begin(shape: u8, x: u8, size: u4) {
+    pal = shape[7:5];
+    left = 6'd32 - zext(shape[4:0], 6);
+    place = x;
+    indirect = size == 5 && mode[5] == 1;
+    head = head + zext(size, 16);
+    spent = spent + (zext(size, 9) << 1);
+    if indirect == 0 {
+      graphics = graphics + cat(4'd0, row, 8'd0);
+    }
+    next_byte();
+  }
+
+  // The next byte of the object, past those in holes, or the next header.
+  proc next_byte() {
+    second = 0;
+    step = 0;
+    if left != 0 && indirect == 0 && hole(graphics) == 1 {
+      // Only another page of 256 bytes can be out of the hole.
+      let to_page: u9 = 9'd256 - zext(graphics[7:0], 9);
+      let page: u16 = graphics + zext(to_page, 16);
+      if to_page < zext(left, 9) && hole(page) == 0 {
+        left = left - to_page[5:0];
+        graphics = page;
+      } else {
+        left = 0;
+      }
+    }
+    if left == 0 || spent >= LIMIT {
+      next_header();
+    } else {
+      state = indirect == 1 ? CHARACTER : GRAPHICS;
+      at = graphics;
+    }
+  }
+
+  // The list is read: at a zone's last line the next entry of the DLL follows.
+  proc close() {
+    step = 0;
+    if row == 0 {
+      state = ZONE;
+      spent = spent + 6;
+    } else {
+      if first == 0 {
+        row = row - 1;
+      }
+      finish();
+    }
+  }
+
+  proc finish() {
+    state = spent >= LIMIT && h >= DMA_AT ? OVER : IDLE; // h is below DMA_AT where the reads end in the next line
+    interrupt = ask;
+    ask = 0;
+  }
+
+  proc entry(n: u2, data: u8) {
+    if n == 0 {
+      ask = data[7];
+      holes = data[6:5];
+      row = data[3:0];
+    } else if n == 1 {
+      dl[15:8] = data;
+    } else {
+      dl[7:0] = data;
+    }
+  }
+
+  comb {
+    halt = state != IDLE;
+    own = cycle_own;
+    phi2 = phase >= (slow == 1 && own == 1 ? 3 : 2);
+    cycle_end = phase == (slow == 1 && own == 1 ? 5 : 3);
+    rdy = ~wsync;
+    nmi = interrupt;
+    dout = rs == 8 ? cat(vblank, 7'd0) : 8'd0;
+    addr = state == START ? dll + zext(step[3:1], 16) - 3
+      : state == ZONE ? dll + 3 + zext(step[2:1], 16)
+      : state == HEADER ? head + zext(step[3:1], 16) : at;
+
+    across = h >= DOTS_AT ? h - DOTS_AT : 9'd511;
+    down = line;
+    let dot: u9 = h - DOTS_AT;
+    let c: u5 = cells[cell_at(~filled, dot[8:1])];
+    let one: u5 = dot[0] == 0 ? cat(c[4], 2'd0, c[1], c[3]) : cat(c[4], 2'd0, c[0], c[2]);
+    let two: u5 = cat(c[4:2], dot[0] == 0 ? c[1] : c[0], 1'b0);
+    let shown: u5 = read_mode[1] == 0 ? c : (read_mode[0] == 0 ? one : two);
+    let full: u8 = palette[shown[1:0] == 0 ? 5'd0 : shown];
+    colour = kill == 1 ? full & 0x0F : full;
+  }
+
+  tick {
+    // The processor's clock.
+    if cycle_end == 1 {
+      phase = 0;
+      cycle_own = state == IDLE;
+    } else {
+      phase = phase + 1;
+    }
+
+    // The reads.
+    if state != IDLE && state != OVER {
+      step = step + 1;
+      match state {
+        START => {
+          if first == 1 && step >= 8 && step[0] == 0 {
+            entry(step[2:1], bus); // 0, 1 and 2
+          }
+          if step == 12 {
+            spent = 16;
+            head = dl;
+            next_header();
+          }
+        }
+        HEADER => {
+          match step {
+            2 => { low = bus; }
+            4 => {
+              mode = bus;
+              if (bus & 0x5F) == 0 {
+                close();
+              } else {
+                extended = bus[4:0] == 0;
+              }
+            }
+            6 => { graphics = cat(bus, low); }
+            8 => {
+              if extended == 0 {
+                begin(mode, bus, 4);
+              } else {
+                low = bus;
+              }
+            }
+            10 => {
+              write_mode = mode[7];
+              begin(low, bus, 5);
+            }
+            _ => { }
+          }
+        }
+        CHARACTER => {
+          if step == 3 {
+            step = 0;
+            spent = spent + 3;
+            let a: u16 = cat(charbase + zext(row, 8), bus);
+            graphics = graphics + 1;
+            left = left - 1;
+            if hole(a) == 1 {
+              next_byte();
+            } else {
+              at = a;
+              state = GRAPHICS;
+              spent = spent + (wide == 1 ? 9'd6 : 9'd3);
+            }
+          }
+        }
+        GRAPHICS => {
+          if step == 3 {
+            step = 0;
+            draw(bus);
+            if indirect == 0 {
+              spent = spent + 3;
+              graphics = graphics + 1;
+              left = left - 1;
+              next_byte();
+            } else if wide == 1 && second == 0 {
+              second = 1;
+              at = at + 1;
+            } else {
+              next_byte();
+            }
+          }
+        }
+        ZONE => {
+          if step[0] == 0 && first == 0 {
+            entry(step[2:1] - 1, bus);
+          }
+          if step == 2 && bus[7] == 1 {
+            spent = spent + 17;
+            asked = 1;
+          }
+          if step == 6 {
+            step = 0;
+            if first == 0 {
+              dll = dll + 3;
+            }
+            if asked == 1 && spent < LIMIT {
+              state = LAST;
+            } else {
+              finish();
+            }
+          }
+        }
+        LAST => {
+          if step == 17 {
+            finish();
+          }
+        }
+        _ => { }
+      }
+    }
+
+    // A dot of the line, whose cell is cleared once it is shown.
+    if h >= DOTS_AT {
+      let d: u9 = h - DOTS_AT;
+      if d[0] == 1 {
+        cells[cell_at(~filled, d[8:1])] = 0;
+      }
+    }
+
+    // The line.
+    if h == 453 {
+      h = 0;
+      line = line == LINES - 1 ? 9'd0 : line + 1;
+      wsync = 0;
+      if line == FIRST_LINE {
+        vblank = 0;
+      } else if line == LINES - 5 {
+        vblank = 1;
+      }
+      if state == OVER {
+        state = IDLE;
+      }
+    } else {
+      h = h + 1;
+      if h == DMA_AT {
+        filled = ~filled;
+        interrupt = 0;
+        asked = 0;
+        if vblank == 0 && dma == 1 {
+          state = START;
+          step = 0;
+          first = line == FIRST_LINE;
+          if line == FIRST_LINE {
+            dll = dpp;
+          }
+        }
+      }
+    }
+
+    // The registers.
+    if write == 1 {
+      if rs[1:0] != 0 || rs == 0 {
+        palette[rs] = din;
+      }
+      match rs {
+        0x04 => { wsync = 1; }
+        0x0C => { dpp[15:8] = din; }
+        0x10 => { dpp[7:0] = din; }
+        0x14 => { charbase = din; }
+        0x1C => {
+          kill = din[7];
+          if din[6] == 1 {
+            dma = ~din[5];
+          }
+          wide = din[4];
+          kangaroo = din[2];
+          read_mode = din[1:0];
+        }
+        _ => { }
+      }
+    }
+  }
+}

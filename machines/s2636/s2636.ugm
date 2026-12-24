@@ -1,0 +1,289 @@
+// The Signetics 2636, the "programmable video interface" of the Interton VC 4000 and its relatives: four objects, which
+// it draws again further down as often as they fit, a grid of bars, four digits, one square wave, two converters for
+// sticks, and memory of 83 bytes in what the objects and the grid leave over.
+//
+// One tick is one clock of the position, a pixel. `hrst` is 1 between two lines and `vrst` between two pictures. A line
+// begins with the end of `hrst`, and its pixels count from 0.
+//
+// Registers, by the low 8 bits of their address:
+// - 00, 10, 20, 40: an object each. 10 bytes of its shape, 0A where it begins across, 0B where its repeats begin, 0C the
+//   lines above it, 0D the lines between one repeat and the next. An object begins one pixel and one line after the
+//   number, and 255 lines are none, while 253 and 254 are for ever.
+// - 80 to A7: the bars. Four bytes for each 20 lines from line 20 on: two for the first 2 lines, two for the other 18.
+//   A8 to AC: how wide they are, for 40 lines each.
+// - C0 the objects' sizes. C1, C2 their colours. C3 the digits' place. C6 the colours of the bars and of the rest.
+//   C7 the sound's period. C8, C9 the digits.
+// - CA what each object touched of the bars, and which objects are complete. CB which objects touched each other, and
+//   that `vrst` has begun. CC, CD the sticks, while `vrst` lasts. A read clears the byte that it reads, and these four
+//   are there four times, at CA, DA, EA and FA, of which each keeps its own.
+//
+// Colours are as programmed: red, green, blue from bit 2 down. Of objects and digits (`object` is 1) a 0 means that the
+// colour is lit; of the bars and the rest a 1. What the colours become is the console's to say.
+//
+// Sources: MAME's s2636.cpp (BSD-3-Clause; see about.json derivedFrom); the Wikibook "Signetics 2650 & 2636 programming";
+// and James Jacobs's "Signetics-based Machines Coding/Gaming Guide" (https://amigan.yatho.com/s-coding.html), which
+// quotes Signetics' data sheet. The three differ on some points. Here an object begins one pixel and one line after its
+// number, and bits 6..4 of C6 are the bars' colour, as in the Guide. Not known, and assumed here: at which clock of
+// `hrst` a line's bytes are read, and what a read gives where nothing answers and of the registers that are only
+// written, which is FF here. Not described: that the processor waits while the chip reads its own memory.
+component s2636 {
+  in hrst: u1;
+  in vrst: u1;
+  in address: u8;
+  in read: u1;       // for one tick
+  in write: u1;      // for one tick
+  in din: u8;
+  in intack: u1;     // for one tick: the processor takes the vector
+  in stick_1: u8;
+  in stick_2: u8;
+  out dout: u8;
+  out irq: u1;
+  out colour: u3;
+  out object: u1;
+  out sound: u1;
+
+  mem kept: u8[256];
+  mem status: u8[64];     // CA to CD and their repeats
+
+  reg x: u8;
+  reg line: u9;
+  reg in_hrst: u1;
+  reg in_vrst: u1;
+  reg reads: u1;          // the next tick reads the line's bytes
+  reg asks: u1;
+
+  // The objects.
+  reg shown: u4;          // on this line
+  reg repeats: u4;
+  mem waits: u8[4];       // lines until it begins
+  mem next_waits: u8[4];
+  mem part: u7[4];        // eighths of its 10 rows
+  mem across: u8[4];      // where a repeat begins
+  mem row: u8[4];
+  mem size: u2[4];
+  reg drawing: u4;
+  mem drawn: u6[4];       // eighths of its 8 dots
+
+  // The line's bars and digits.
+  reg bars: u16;
+  reg wide: u4;
+  reg digits: u15;        // three quarters of each 16 pixels from pixel 60 on
+
+  reg wait: u8;           // of the sound, in lines
+  reg level: u1;
+
+  const PLACES: u8[4] = [0x00, 0x10, 0x20, 0x40];
+  // The digits' five rows of three quarters, the first row in the highest bits.
+  const DIGITS: u15[10] = [
+    0b111_101_101_101_111, 0b001_001_001_001_001, 0b111_001_111_100_111, 0b111_001_111_001_111, 0b101_101_111_001_001,
+    0b111_100_111_001_111, 0b111_100_111_101_111, 0b111_001_001_001_001, 0b111_101_111_101_111, 0b111_101_111_001_111,
+  ];
+  // Of the objects that a pixel shows, the pairs, first with second in the highest bit.
+  const PAIRS: u6[16] = [0, 0, 0, 0x20, 0, 0x10, 0x04, 0x34, 0, 0x08, 0x02, 0x2A, 0x01, 0x19, 0x07, 0x3F];
+
+  wire hits: u4;          // the objects at this pixel, object 1 in bit 0
+  wire bar: u1;
+  wire digit: u1;
+
+  fn hits_at() -> u4 {
+    var all: u4 = 0;
+    for k: u3 in 0..4 {
+      let o: u2 = k[1:0];
+      if (drawing >> o)[0] == 1 && (row[o] >> (~(drawn[o][5:3])))[0] == 1 { all = all | (4'd1 << o); }
+    }
+    return all;
+  }
+  fn colour_of(o: u2) -> u3 {
+    match o {
+      0 => { return kept[0xC1][5:3]; }
+      1 => { return kept[0xC1][2:0]; }
+      2 => { return kept[0xC2][5:3]; }
+      _ => { return kept[0xC2][2:0]; }
+    }
+  }
+  fn mixed(h: u4, d: u1) -> u3 {
+    var all: u3 = 0;
+    for k: u3 in 0..4 {
+      if (h >> k[1:0])[0] == 1 { all = all | colour_of(k[1:0]); }
+    }
+    return d == 1 ? all | kept[0xC6][6:4] : all;
+  }
+  fn answer(a: u8) -> u8 {
+    if a[7:6] == 3 {
+      match a[3:0] {
+        0xA => { return status[a[5:0]]; }
+        0xB => { return status[a[5:0]]; }
+        0xC => { return vrst == 1 ? status[a[5:0]] : 0xFF; }
+        0xD => { return vrst == 1 ? status[a[5:0]] : 0xFF; }
+        _ => { return 0xFF; }
+      }
+    }
+    return is_memory(a) == 1 ? kept[a] : 0xFF;
+  }
+  fn is_memory(a: u8) -> u1 { return a < 0x2E || (a >= 0x40 && a < 0x6E) || (a >= 0x80 && a < 0xAE); }
+
+  proc set_status(low: u4, bits: u8) {
+    for k: u3 in 0..4 { status[cat(k[1:0], low)] = status[cat(k[1:0], low)] | bits; }
+  }
+
+  // At the beginning of `hrst`.
+  proc end_line() {
+    if in_vrst == 0 {
+      for k: u3 in 0..4 {
+        let o: u2 = k[1:0];
+        if (shown >> o)[0] == 1 {
+          let next: u7 = part[o] + (7'd8 >> size[o]);
+          part[o] = next;
+          if next >= 80 {
+            shown = shown & ~(4'd1 << o);
+            repeats = repeats | (4'd1 << o);
+            waits[o] = next_waits[o];
+            set_status(0xA, 8'd8 >> o);
+            asks = 1;
+          }
+        }
+      }
+    }
+    if vrst == 1 {
+      if in_vrst == 0 {
+        set_status(0xB, 0x40);
+        for k: u3 in 0..4 {
+          status[cat(k[1:0], 4'hC)] = stick_1;
+          status[cat(k[1:0], 4'hD)] = stick_2;
+        }
+        asks = 1;
+      }
+    } else if in_vrst == 1 {
+      line = 0;
+      asks = 0;
+      shown = 0;
+      repeats = 0;
+      for k: u3 in 0..4 {
+        waits[k[1:0]] = kept[PLACES[k[1:0]] | 0x0C] + 1;
+        status[cat(k[1:0], 4'hA)] = 0;
+        status[cat(k[1:0], 4'hB)] = 0;
+      }
+    } else {
+      line = line + 1;
+    }
+    if wait != 0 {
+      wait = wait - 1;
+    } else if kept[0xC7] != 0 {
+      wait = kept[0xC7];
+      level = ~level;
+    } else {
+      level = 0;
+    }
+  }
+
+  proc read_line() {
+    for k: u3 in 0..4 {
+      let o: u2 = k[1:0];
+      if (shown >> o)[0] == 0 {
+        if waits[o] == 0 {
+          shown = shown | (4'd1 << o);
+          part[o] = 0;
+        } else if waits[o] < 254 {
+          waits[o] = waits[o] - 1;
+        }
+      }
+      if (shown >> o)[0] == 1 {
+        size[o] = (kept[0xC0] >> cat(o, 1'd0))[1:0];
+        row[o] = kept[PLACES[o] + zext(part[o][6:3], 8)];
+        across[o] = kept[PLACES[o] | 0x0B];
+        next_waits[o] = kept[PLACES[o] | 0x0D] + 1;
+      }
+    }
+
+    let y: u9 = line - 20;
+    bars = 0;
+    if kept[0xC6][3] == 1 && y < 200 {
+      let twenty: u8 = y[7:0] / 20;
+      let of_twenty: u8 = y[7:0] % 20;
+      let at: u8 = 0x80 + (twenty << 2) + (of_twenty >= 2 ? 2 : 0);
+      bars = cat(kept[at], kept[at + 1]);
+      let extension: u8 = kept[0xA8 + (twenty >> 1)];
+      let place: u3 = (twenty[0] == 1 ? 3 : 0) + (of_twenty >= 11 ? 2 : of_twenty >= 2 ? 1 : 0);
+      wide = (extension >> place)[0] == 1 ? 8 : extension[7:6] == 3 ? 4 : extension[7:6] == 1 ? 2 : 1;
+    }
+
+    let from_digits: u9 = line - (kept[0xC3][0] == 1 ? 200 : 20);
+    digits = 0;
+    if from_digits < 20 {
+      let of_five: u3 = from_digits[4:2];
+      digits = kept[0xC3][1] == 1
+        ? cat(quarters(kept[0xC8][7:4], of_five), quarters(kept[0xC8][3:0], of_five), quarters(kept[0xC9][7:4], of_five), quarters(kept[0xC9][3:0], of_five), 3'd0)
+        : cat(quarters(kept[0xC8][7:4], of_five), quarters(kept[0xC8][3:0], of_five), 3'd0, quarters(kept[0xC9][7:4], of_five), quarters(kept[0xC9][3:0], of_five));
+    }
+  }
+  fn quarters(d: u4, of_five: u3) -> u3 {
+    if d > 9 { return 0; }
+    return (DIGITS[d] >> (zext(3'd4 - of_five, 4) * 3))[2:0];
+  }
+  fn digit_at() -> u1 {
+    let from: u8 = x - 60;
+    if digits == 0 || from >= 80 || from[3:2] == 3 { return 0; }
+    return (digits >> (4'd14 - zext(from[6:4], 4) * 3 - zext(from[3:2], 4)))[0];
+  }
+  fn bar_at() -> u1 {
+    let from: u8 = x - 32;
+    if bars == 0 || from >= 128 || zext(from[2:0], 4) >= wide { return 0; }
+    return (bars >> (~(from[6:3])))[0];
+  }
+
+  proc draw() {
+    if hits != 0 {
+      if bar == 1 { set_status(0xA, cat(hits[0], hits[1], hits[2], hits[3], 4'd0)); }
+      if PAIRS[hits] != 0 { set_status(0xB, zext(PAIRS[hits], 8)); }
+    }
+    if shown != 0 {
+      for k: u3 in 0..4 {
+        let o: u2 = k[1:0];
+        if (drawing >> o)[0] == 1 {
+          let next: u7 = zext(drawn[o], 7) + (7'd8 >> size[o]);
+          drawn[o] = next[5:0];
+          if next[6] == 1 { drawing = drawing & ~(4'd1 << o); }
+        }
+        if (shown >> o)[0] == 1 && x == ((repeats >> o)[0] == 1 ? across[o] : kept[PLACES[o] | 0x0A]) {
+          drawing = drawing | (4'd1 << o);
+          drawn[o] = 0;
+        }
+      }
+    }
+    x = x + 1;
+  }
+
+  comb {
+    hits = drawing == 0 ? 0 : hits_at();
+    bar = bar_at();
+    digit = digit_at();
+    dout = answer(address);
+    irq = asks;
+    sound = level;
+    object = hits != 0 || digit == 1;
+    colour = hits != 0 || digit == 1 ? mixed(hits, digit) : kept[0xC6][3] == 0 ? 0 : bar == 1 ? kept[0xC6][6:4] : kept[0xC6][2:0];
+  }
+
+  tick {
+    if intack == 1 { asks = 0; }
+    if read == 1 && address[7:6] == 3 && address[3:0] >= 0xA && address[3:0] < 0xE { status[address[5:0]] = 0; }
+    if write == 1 { kept[address[7:6] == 3 ? address & 0xCF : address] = din; }
+
+    if reads == 1 {
+      reads = 0;
+      if vrst == 0 { read_line(); }
+    }
+    if hrst == 1 {
+      if in_hrst == 0 {
+        end_line();
+        in_vrst = vrst;
+        reads = 1;
+        x = 0;
+        drawing = 0;
+      }
+    } else if vrst == 0 {
+      draw();
+    }
+    in_hrst = hrst;
+  }
+}

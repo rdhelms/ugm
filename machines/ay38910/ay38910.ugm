@@ -48,9 +48,13 @@
 //
 // PRESCALE is how many clock cycles have passed since the last step at power-on, which the chip does not define.
 //
+// AY8914 = 1 gives the levels of the AY-3-8914 as ay8910.cpp gives it (ay8914_device): registers 8..10 have 6 bits, and
+// bits 5..4 choose the fixed level (0) or the envelope's level divided by 4 (1), by 2 (2) or whole (3). The AY-3-8914
+// numbers its registers in another order, which machines/ay38914 gives.
+//
 // Not described: the AY-3-8912's and 8913's smaller packages (the same chip with fewer ports); the YM2149's divider
 // (pin 26 low).
-component ay38910(YM: u1 = 0, PRESCALE: u3 = 0) {
+component ay38910(YM: u1 = 0, AY8914: u1 = 0, PRESCALE: u3 = 0) {
   in clock: u1;
   in latch: u1;
   in wr: u1;
@@ -101,9 +105,9 @@ component ay38910(YM: u1 = 0, PRESCALE: u3 = 0) {
   reg period_c: u12;
   reg noise_period: u5;
   reg mixer: u8;
-  reg level_a: u5;
-  reg level_b: u5;
-  reg level_c: u5;
+  reg level_a: u6;
+  reg level_b: u6;
+  reg level_c: u6;
   reg env_period: u16;
   reg shape: u4;
   reg port_a: u8;
@@ -130,11 +134,16 @@ component ay38910(YM: u1 = 0, PRESCALE: u3 = 0) {
   // The registers as written, which the YM2149 reads back whole.
   mem written: u8[14];
 
+  // The bits of a level register: 5, or the AY-3-8914's 6.
+  fn level_bits(d: u8) -> u6 {
+    return AY8914 == 1 ? d[5:0] : zext(d[4:0], 6);
+  }
+
   // A channel's volume, from its level register, the envelope's level (0-15, or the YM2149's 0-31), and whether it
   // sounds.
-  fn volume(l: u5, env: u5, on: u1) -> u16 {
-    if l[4] == 1 {
-      let e: u5 = on == 0 ? 5'd0 : env;
+  fn volume(l: u6, env: u5, on: u1) -> u16 {
+    if l[5:4] != 0 {
+      let e: u5 = on == 0 ? 5'd0 : AY8914 == 1 ? env >> (3 - l[5:4]) : env;
       if YM == 1 {
         return ENV_YM[e];
       }
@@ -191,9 +200,9 @@ component ay38910(YM: u1 = 0, PRESCALE: u3 = 0) {
         5 => { period_c = cat(din[3:0], period_c[7:0]); }
         6 => { noise_period = din[4:0]; }
         7 => { mixer = din; }
-        8 => { level_a = din[4:0]; }
-        9 => { level_b = din[4:0]; }
-        10 => { level_c = din[4:0]; }
+        8 => { level_a = level_bits(din); }
+        9 => { level_b = level_bits(din); }
+        10 => { level_c = level_bits(din); }
         11 => { env_period = cat(env_period[15:8], din); }
         12 => { env_period = cat(din, env_period[7:0]); }
         13 => {

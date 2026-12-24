@@ -1,0 +1,44 @@
+{
+  "machine": "mega-duck",
+  "made": {
+    "cartridge": {
+      "name": "UGM's test card for the Mega Duck",
+      "about": "UGM's own cartridge, which tries the console's registers and shows its four shades and a lamp for each button, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/mega-duck-test-card.ts",
+      "export": "megaDuckCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Mega Duck with a cartridge whose ROM file you give (.duck or .bin). It needs no other file. A .bin file does not say that it is the Mega Duck's, so open it from this page.",
+      "roots": [
+        "mega_duck"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (.duck or .bin)",
+          "known_by": [
+            {
+              "named": [
+                "*.duck"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, which needs no other file: the console's four shades, objects, the window, and a lamp for each of its eight buttons. A, B, Select and Start each play one of the four sound channels.",
+      "roots": [
+        "mega_duck"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "neo-geo-pocket",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ares",
+      "subject": "neo_geo_pocket",
+      "statement": "In each of the 40 runs of checks/neo-geo-pocket-ares.ts, the picture of the run's last frame and at its end the RAM, the Z80's RAM, the cartridge's flash memories, each voice's two levels and output, and the noise's bits equal those of ares's Neo Geo Pocket or Neo Geo Pocket Color at revision 99a40a4, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The runs are UGM-built cartridges, started by UGM's own programs in the place of SNK's: pictures of planes, sprites and windows from pseudo-random sequences, on both consoles and on the Color with a game for the older one, and with registers changed in every line by interrupts and by the micro DMA; the four timers of 8 bits and the two of 16, and the converter, at each of the processor's speeds; the Z80 with its two interrupts, the bytes between the processors, the sound generator and the two converters; the commands of flash memories of 4, 8 and 16 Mbit and of two of them; the calls that the console's programs answer; the keys; and UGM's test cards, which Play serves. Not compared: what checks/neo-geo-pocket-ares.ts lists as not compared, and the sound that is heard.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Neo Geo Pocket (ares/ngp, with its processors and its sound generator), built headless with test/neo-geo-pocket-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ngp",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Neo Geo Pocket (ares/ngp) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ngp"
+        }
+      },
+      "check": "neo-geo-pocket-ares",
+      "expect": {
+        "unit": "run",
+        "total": 40,
+        "passing": 40
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "neo_geo_pocket",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), neo_geo_pocket runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that neo_geo_pocket uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs neo_geo_pocket).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "neo-geo-pocket-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "machine": "my-vision",
+  "made": {
+    "cartridge": {
+      "name": "UGM's test card for the My Vision",
+      "about": "UGM's own cartridge, which tries the console's memory and shows the 16 colours and a lamp for each key, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/my-vision-test-card.ts",
+      "export": "myVisionCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The My Vision with a cartridge whose ROM file you give (.bin or .rom, 16 or 24 KB). It needs no other file.",
+      "roots": [
+        "my_vision"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (.bin or .rom)",
+          "known_by": [
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "bytes": [
+                16384,
+                24576
+              ],
+              "holds": {
+                "hex": "3202e0",
+                "at_least": 2
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, which needs no other file: the console's 16 colours and a lamp for each of its 19 keys. The numbered keys play a scale, and A, B, C and D move a shape.",
+      "roots": [
+        "my_vision"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

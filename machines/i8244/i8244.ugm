@@ -1,0 +1,290 @@
+// Intel's 8244, the picture and sound chip of the Odyssey², and with PAL = 1 the 8245 of the Videopac, the same for
+// Europe's televisions. One tick is half a dot: the chip's clock is 3.58 MHz (8245: 3.55 MHz), and a line 455 ticks
+// (456), which is why its lines end in half a dot. `x` and `y` are the beam's place in ticks and lines.
+//
+// The picture has a grid of 9 by 8 fields; 12 characters and 4 groups of four, whose patterns are in `characters`, the
+// chip's own ROM; and 4 sprites of 8 by 8 dots, whose patterns are in its registers. `line` is what is on the line, half
+// a dot in each entry. It is worked out when a line begins and again when a register changes it, because the chip lets
+// nothing move an object while objects are shown, or the grid while the grid is.
+//
+// `read` and `write` are 1 for one tick for an access to the register `address`. A write counts from the half dot after
+// that tick's on, and a read tells of the half dots before. `level` is the loudness of the sound: the chip switches its pin on for that many of 16 clocks, far too fast to
+// hear.
+//
+// Derived from MAME's i8244 (BSD-3-Clause; see about.json derivedFrom), and it follows MAME where MAME says that its own
+// knowledge ends: when groups and characters overlap, the chip shows glitches that neither describes. Not described:
+// the pin CX, by which another chip's picture takes part in the collisions, and the pin that makes the chip follow
+// another's beam.
+component i8244(PAL: u1 = 0, WIDE: u32 = 366, HIGH: u9 = 243) {
+  mem characters: u8[512];
+  in address: u8;
+  in din: u8;
+  in read: u1;
+  in write: u1;
+  out dout: u8;
+  out irq: u1;
+  out vblank: u1;
+  out hblank: u1;
+  out x: u9;
+  out y: u9;
+  out shown: u1;     // 1 while the beam is in the picture, whose colour is `colour`
+  out colour: u4;    // intensity, blue, green, red
+  out level: u4;
+
+  const LINE: u9 = 455;
+  const LINES: u9 = 263;
+
+  // Of an entry of `line`: what covers it, in the order of the collision registers' bits, then the colour of the
+  // object in front, and for the characters whether the 8 by 8 dots of one or of two are there.
+  const VERTICAL: u8 = 0x10;
+  const HORIZONTAL: u8 = 0x20;
+  const CHARACTER: u8 = 0x80;
+
+  mem r: u8[256];         // the registers
+  mem line: u13[WIDE];
+  reg control: u8;        // copies of three registers: A0, A2 and A3
+  reg sought: u8;
+  reg colours: u8;
+  reg status: u8;         // A1's bits 7 (characters overlap), 3 (the picture ended) and 2 (the sound ended)
+  reg collided: u8;       // A2
+  reg requested: u1;
+  reg h: u9;
+  reg v: u9;
+  reg x_kept: u8;         // the beam's place when the strobe of A0 fell
+  reg y_kept: u8;
+  reg shift_written: u1;
+  reg shift_due: u1;
+  reg shift_lines: u4;
+  reg shift_count: u5;
+  reg tone: u1;
+  reg changed: u1;        // the line has to be worked out
+
+  wire at: u8;            // the register, without its mirrors
+  wire beam: u9;
+  wire end: u9;           // the last tick of a line
+  wire sync: u9;          // where the chip counts a line
+
+  // The groups' x and y are at each of their characters, and A0 to AF again at B0.
+  fn unmirrored(a: u8) -> u8 {
+    return a[7:6] == 1 && !a[1] ? a & 0xf3 : (a[7:5] == 0b101 ? a & 0xef : a);
+  }
+
+  fn beam_line() -> u9 {
+    var n: u9 = v;
+    if v == 0 && h < 366 { n = PAL ? 9'd313 : LINES; }
+    if h >= sync { n = n + 1; }
+    return n > 263 ? 9'd263 : n;
+  }
+
+  fn value() -> u8 {
+    match at {
+      0xa1 => { return cat(status[7:2], control[1], h >= 225 && h < sync && beam <= 242); }
+      0xa2 => { return collided; }
+      0xa4 => { return control[1] ? beam[7:0] : y_kept; }
+      0xa5 => { return control[1] ? h[8:1] : x_kept; }
+      0x02 | 0x06 | 0x0a | 0x0e | 0xa3 | 0xa7 | 0xa8 | 0xa9 => { return 0; }
+      _ => { return (!at[7] && control[5]) || (at[7:6] == 3 && control[3]) ? 8'd0 : r[at]; }
+    }
+  }
+
+  comb {
+    at = unmirrored(address);
+    end = LINE - 1 + cat(8'd0, PAL);
+    sync = 413 + cat(8'd0, PAL);
+    beam = beam_line();
+    dout = value();
+    irq = requested;
+    vblank = PAL
+      ? (v == 242 && h >= 365) || (v == 312 && h <= 365) || (v > 242 && v < 312)
+      : (v == 242 && h >= 365) || (v == 0 && h <= 365) || v > 242;
+    hblank = h >= 366 && h < end - 1;
+    x = h;
+    y = v;
+    shown = h < WIDE[8:0] && v < HIGH;
+    level = tone && r[0xaa][7] ? r[0xaa][3:0] : 4'd0;
+    colour = shown ? dot() : 4'd0;
+  }
+
+  fn dot() -> u4 {
+    let e: u13 = !control[3] && !control[5] ? 13'd0 : line[h];
+    if (e[7:0] & 0x8f) != 0 { return cat(1'd1, e[10:8]); }
+    if (e[7:0] & 0x30) != 0 { return cat(colours[6], colours[0], colours[1], colours[2]); }
+    return cat(1'd0, colours[3], colours[4], colours[5]);
+  }
+
+  proc cover(from: u10, ticks: u6, what: u8) {
+    for k: u6 in 0..36 {
+      let p: u10 = from + cat(4'd0, k);
+      if k < ticks { line[p[8:0]] = line[p[8:0]] | cat(5'd0, what); }
+    }
+  }
+
+  proc grid() {
+    let down: u8 = (v - 24)[7:0];
+    let field: u4 = (down / 24)[3:0];
+    let edge: u1 = down - 24 * cat(4'd0, field) < 3;
+    for i: u4 in 0..10 {
+      let from: u10 = 26 + cat(1'd0, i, 5'd0);
+      if edge {
+        let bar: u1 = field[3] ? r[0xd0 | cat(4'd0, i)][0] : (r[0xc0 | cat(4'd0, i)] >> field[2:0])[0];
+        if bar && i != 9 { cover(from, 36, HORIZONTAL); }
+        if control[6] { cover(from, 4, HORIZONTAL); }
+      }
+      if !field[3] && (r[0xe0 | cat(4'd0, i)] >> field[2:0])[0] { cover(from, control[7] ? 6'd32 : 6'd4, VERTICAL); }
+    }
+  }
+
+  // One character's row, from the dot `from`.
+  proc character(from: u10, pattern: u8, tint: u3) {
+    for k: u4 in 0..16 {
+      let p: u10 = from + cat(6'd0, k);
+      if p < WIDE[9:0] {
+        let e: u13 = line[p[8:0]];
+        var n: u13 = e | 0x1000;
+        if e[12] { n = n | 0x800; }
+        if !e[7] && (pattern >> ~k[3:1])[0] { n = n | cat(2'd0, tint, CHARACTER); }
+        line[p[8:0]] = n;
+      }
+    }
+  }
+
+  // Whether an object from line `top` on, whose pattern is at `start`, is on this line: its patterns end where the
+  // address of the last ends in 111.
+  fn reaches(top: u8, start: u8) -> u1 {
+    let left: u3 = ~(cat(1'd0, top[7:1]) + start)[2:0];
+    let lines: u9 = left == 0 ? 9'd16 : cat(5'd0, left, 1'd0);
+    let down: u9 = v - cat(1'd0, top);
+    return v >= cat(1'd0, top) && down < lines && (PAL || top >= 0x0e);
+  }
+
+  fn pattern_of(top: u8, low: u8, look: u8) -> u8 {
+    return characters[cat(look[0], low) + cat(2'd0, top[7:1]) + cat(1'd0, (v - cat(1'd0, top))[8:1])];
+  }
+
+  proc objects() {
+    for i: u3 in 0..4 {
+      let group: u8 = 0x70 - cat(1'd0, i, 4'd0);
+      let top: u8 = r[group];
+      if reaches(top, r[group + 14]) {
+        for j: u3 in 0..4 {
+          let one: u8 = group + cat(3'd0, j, 2'd0);
+          character(cat(1'd0, r[group + 1], 1'd0) + 10 + cat(2'd0, j, 5'd0), pattern_of(top, r[one + 2], r[one + 3]), r[one + 3][3:1]);
+        }
+      }
+    }
+    for i: u4 in 0..12 {
+      let one: u8 = 0x3c - cat(2'd0, i, 2'd0);
+      let top: u8 = r[one];
+      if reaches(top, r[one + 2]) {
+        character(cat(1'd0, r[one + 1], 1'd0) + 10, pattern_of(top, r[one + 2], r[one + 3]), r[one + 3][3:1]);
+      }
+    }
+    for i: u3 in 0..4 { sprite(~i[1:0]); }
+  }
+
+  proc sprite(n: u2) {
+    let top: u8 = r[cat(4'd0, n, 2'd0)];
+    let look: u8 = r[cat(4'd0, n, 2'd2)];
+    let twice: u1 = look[2];
+    let down: u9 = v - cat(1'd0, top);
+    let row: u9 = twice ? cat(2'd0, down[8:2]) : cat(1'd0, down[8:1]);
+    if v < cat(1'd0, top) || row > 7 { return; }
+    let pattern: u8 = r[cat(3'b100, n, row[2:0])];
+    let moved: u1 = look[1] ? row[0] ^ ~look[0] : look[0];
+    let from: u10 = cat(1'd0, r[cat(4'd0, n, 2'd1)], 1'd0) + 10 + (moved ? (twice ? 10'd2 : 10'd1) : 10'd0);
+    for k: u6 in 0..32 {
+      let p: u10 = from + cat(4'd0, k);
+      let bit: u4 = twice ? cat(1'd0, k[4:2]) : k[4:1];
+      if p < WIDE[9:0] && !bit[3] && (pattern >> bit[2:0])[0] {
+        line[p[8:0]] = (line[p[8:0]] & 0x18ff) | cat(2'd0, look[5:3], 4'd0, 4'd1 << n);
+      }
+    }
+  }
+
+  proc plan() {
+    if v >= HIGH || (!control[3] && !control[5]) { return; }
+    for k: u9 in 0..WIDE { line[k] = 0; }
+    if control[3] && v >= 24 && v <= 218 { grid(); }
+    if control[5] { objects(); }
+  }
+
+  // What the collision register gets where `there` are, with `wanted` those that the program asks about: whatever is
+  // on the same half dot as one of these. The two kinds of line of the grid do not collide with each other.
+  fn collisions(there: u8, wanted: u8) -> u8 {
+    let asked: u8 = there & wanted;
+    if asked == 0 { return 0; }
+    if (asked & ~0x30) == 0 { return there & ~0x30; }
+    return (asked & (asked - 1)) == 0 ? there & ~asked : there;
+  }
+
+  proc reached() {
+    if read {
+      if at == 0xa1 { status = 0; requested = 0; }
+      if at == 0xa2 { collided = 0; }
+    }
+    if !write { return; }
+    if (!at[7] && control[5]) || (at[7:6] == 3 && (control[3] || at >= 0xf0)) { return; }
+    var d: u8 = din;
+    if !at[7] && at[1:0] == 3 { d = d & 0x0f; }
+    if !at[7] && at[6:4] != 0 && at[1:0] == 0 { d = d & 0xfe; }
+    if at[7:4] == 0xd { d = d & 1; }
+    match at {
+      0x03 | 0x07 | 0x0b | 0x0f | 0xa1 | 0xa4 | 0xa5 | 0xa6 | 0xab | 0xac | 0xad | 0xae | 0xaf => { return; }
+      0xa0 => {
+        if control[1] && !d[1] { x_kept = h[8:1]; y_kept = beam[7:0]; }
+        control = d;
+        changed = 1;
+      }
+      0xa2 => { sought = d; }
+      0xa3 => { colours = d; }
+      0xa7 | 0xa8 | 0xa9 => { shift_written = 1; }
+      0xaa => { d = d & 0xbf; }
+      _ => { if at[7:6] == 3 && (at[3:0] > 9 || (at[3:0] == 9 && !at[5])) { return; } }
+    }
+    r[at] = d;
+    if at[7:5] == 0b100 && control[5] { changed = 1; }
+  }
+
+  // Once in a line, 24 bits go round, and the last is the sound.
+  proc sound() {
+    shift_lines = shift_lines + 1;
+    if (r[0xaa][5] ? cat(2'd0, shift_lines[1:0]) : shift_lines) == 0 { shift_due = 1; }
+    if shift_written {
+      shift_count = 0;
+      shift_written = 0;
+    } else if shift_due {
+      shift_due = 0;
+      let low: u8 = r[0xa9];
+      let middle: u8 = r[0xa8];
+      let high: u8 = r[0xa7];
+      tone = low[0];
+      let back: u1 = r[0xaa][4] ? low[0] ^ low[5] : low[0];
+      r[0xa9] = cat(middle[0], low[7:1]);
+      r[0xa8] = cat(r[0xaa][4] ? back : high[0], middle[7:1]);
+      r[0xa7] = cat(back, high[7:1]);
+      shift_count = shift_count + 1;
+      if shift_count == 24 {
+        shift_count = 0;
+        if control[2] { status[2] = 1; requested = 1; }
+      }
+    }
+  }
+
+  tick {
+    let e: u13 = shown && (control[3] || control[5]) ? line[h] : 13'd0;
+    let touching: u8 = collisions(e[7:0], sought);
+    changed = h == 0;
+    if read || write { reached(); }
+    if changed { plan(); }
+    if e[11] { status[7] = 1; }
+    collided = collided | touching;
+    if h == 365 && v == 242 { status[3] = 1; requested = 1; }
+    if h == 366 { sound(); }
+    if h == end {
+      h = 0;
+      v = v == (PAL ? 9'd312 : LINES - 1) ? 9'd0 : v + 1;
+    } else {
+      h = h + 1;
+    }
+  }
+}

@@ -16,7 +16,9 @@
 // channel's output is high). `dump` is 1 while VBLANK's D7 has the chip ground the input pads I0-I3 (the paddles'
 // capacitors); `inpt` is what the pads show, the grounding included. While VBLANK's D6 is set, INPT4 and INPT5 read
 // latches, which a low level on I4 or I5 clears and which are set again while D6 is clear.
-component tia {
+//
+// With PICTURE 0 the chip has no objects, playfield or collisions, for a console that uses only its sound and its inputs.
+component tia(PICTURE: u1 = 1) {
   in clk: u1;
   in phi2: u1;
   in rw: u1;
@@ -420,132 +422,134 @@ component tia {
     if release(next) == 1 && clk == 0 {
       rdy = 0;
     }
-    // HMOVE: the process starts some half clocks after the strobe, then gives a pulse every 8 half clocks to each
-    // object whose latch is set, stepping its counter down from 15; a latch clears when no bit of the counter matches
-    // its HMxx (D7 inverted), so an object gets that many pulses.
-    if hm_wait != 0 {
-      hm_wait = hm_wait - 1;
-      if hm_wait == 0 {
-        hm_active = 1;
-        hm_count = 15;
-        hm_rest = 0;
-        late = 1;
-        for k: u3 in 0..5 {
-          carried[k] = moving[k];
-          moving[k] = 1;
-        }
-      }
-    }
-    // The pulses' phase, count 1 of the 8 half clocks, is fitted to Sim2600's hmove trace.
-    let motion: u1 = hm_active == 1 && next[2:0] == 1;
-    if motion == 1 {
-      for k: u3 in 0..5 {
-        if (hm[k] ^ hm_count) == 15 {
-          moving[k] = 0;
-        }
-      }
-    }
-    // A RESxx strobe holds its object's ring for as long as it is high, three half clocks late, and sets the object's
-    // reset latch (the delay fitted to Sim2600's players, missiles and resets_hblank traces).
-    let writing: u1 = phi2 == 0 && ((phi2_last == 1 && l_write == 1) || strobe != 0);
-    let res_now: u3 = writing == 1 && l_addr >= 0x10 && l_addr <= 0x14 ? (l_addr - 0x10)[2:0] : 3'd7;
-    let res_seen: u3 = res_delay[8:6];
-    res_delay = cat(res_delay[5:0], res_now);
-    for k: u3 in 0..5 {
-      let was: u1 = held[k];
-      held[k] = res_seen == k;
-      if held[k] == 1 {
-        if was == 0 {
-          held_from[k] = ring[k];
-          held_after_step[k] = stepped[k];
-        }
-        reset_latch[k] = 1;
-        ring[k] = 0;
-      }
-    }
-    for k: u3 in 0..5 { stepped[k] = 0; }
-    if clk == 0 {
-      vblank_shown = vblank[1];
-      // The pads latch the objects' pixels on the colour clock's falling edge, as the motion clock steps them.
-      shown = pixels();
-      // The objects' clocks: the motion clock while the picture is shown. An object that a merged HMOVE pulse stepped
-      // half a colour clock early has nothing left to do on this one.
-      for k: u3 in 0..5 {
-        if hblank == 0 && early[k] == 0 {
-          object_clock(k);
-        }
-        early[k] = 0;
-      }
-    }
-    // A pulse outside the blank merges into the motion clock two half clocks after it is sent (at count 3 of the 8;
-    // fitted to Sim2600's hmove trace, where objects that HMOVE keeps moving show their width as this phase shapes it).
-    if next[2:0] == 3 {
-      for k: u3 in 0..5 {
-        if merging[k] == 1 {
-          merging[k] = 0;
-          object_clock(k);
-          early[k] = 1;
-        }
-      }
-    }
-    // When the counter has reached 0 the process rests for one step: it compares, but sends no pulse to an object whose
-    // latch this process set; one whose latch was already set (by an earlier process that no compare ended) gets its
-    // pulse. An object whose latch no compare clears (its HMxx changed during the process) goes on getting pulses
-    // (Sim2600's hmove trace, where HMM0 and HMCLR are written while the process runs).
-    let rest: u1 = motion == 1 && hm_count == 0 && hm_rest == 0;
-    if rest == 1 {
-      hm_rest = 1;
-    }
-    if motion == 1 {
-      // In the blank a pulse is an extra clock. Outside it the pulse merges into the motion clock and gains no count,
-      // but steps the object half a colour clock early.
-      for k: u3 in 0..5 {
-        if moving[k] == 1 && (rest == 0 || carried[k] == 1) {
-          if hblank == 0 {
-            merging[k] = 1;
-          } else {
-            object_clock(k);
+    if PICTURE == 1 {
+      // HMOVE: the process starts some half clocks after the strobe, then gives a pulse every 8 half clocks to each
+      // object whose latch is set, stepping its counter down from 15; a latch clears when no bit of the counter matches
+      // its HMxx (D7 inverted), so an object gets that many pulses.
+      if hm_wait != 0 {
+        hm_wait = hm_wait - 1;
+        if hm_wait == 0 {
+          hm_active = 1;
+          hm_count = 15;
+          hm_rest = 0;
+          late = 1;
+          for k: u3 in 0..5 {
+            carried[k] = moving[k];
+            moving[k] = 1;
           }
         }
       }
-      // The counter stops at 0, where its compares go on: a latch that no compare clears keeps sending pulses.
-      if hm_count != 0 {
-        hm_count = hm_count - 1;
+      // The pulses' phase, count 1 of the 8 half clocks, is fitted to Sim2600's hmove trace.
+      let motion: u1 = hm_active == 1 && next[2:0] == 1;
+      if motion == 1 {
+        for k: u3 in 0..5 {
+          if (hm[k] ^ hm_count) == 15 {
+            moving[k] = 0;
+          }
+        }
       }
-    }
-    // The playfield: each bit, four colour clocks wide, is read out of PF0-PF2 five half clocks before it is shown
-    // (fitted to Sim2600's playfield, vertical and collisions traces).
-    if next[2:0] == 3 && next >= 131 && next < 451 {
-      let j: u6 = (next + 5 - 136)[8:3];
-      let side: u1 = j >= 20;
-      // The right half's direction is CTRLPF's REF as it is when that half's first bit is read: a write after that
-      // takes effect on the next line (Sim2600's collisions trace).
-      if j == 20 {
-        pf_ref = ctrlpf[0];
+      // A RESxx strobe holds its object's ring for as long as it is high, three half clocks late, and sets the object's
+      // reset latch (the delay fitted to Sim2600's players, missiles and resets_hblank traces).
+      let writing: u1 = phi2 == 0 && ((phi2_last == 1 && l_write == 1) || strobe != 0);
+      let res_now: u3 = writing == 1 && l_addr >= 0x10 && l_addr <= 0x14 ? (l_addr - 0x10)[2:0] : 3'd7;
+      let res_seen: u3 = res_delay[8:6];
+      res_delay = cat(res_delay[5:0], res_now);
+      for k: u3 in 0..5 {
+        let was: u1 = held[k];
+        held[k] = res_seen == k;
+        if held[k] == 1 {
+          if was == 0 {
+            held_from[k] = ring[k];
+            held_after_step[k] = stepped[k];
+          }
+          reset_latch[k] = 1;
+          ring[k] = 0;
+        }
       }
-      let r: u1 = j == 20 ? ctrlpf[0] : pf_ref;
-      let b: u6 = side == 0 ? j : (r == 1 ? 6'd39 - j : j - 20);
-      pf_next = (pf >> b)[0];
-    }
-    if clk == 0 {
-      // The pads' latch, on the colour clock's falling edge (the colour registers' own latch follows below, after the
-      // bus: a write whose strobe starts in this half clock reaches it).
-      if next[2:0] == 0 {
-        pf_bit = next >= 136 && pf_next == 1;
+      for k: u3 in 0..5 { stepped[k] = 0; }
+      if clk == 0 {
+        vblank_shown = vblank[1];
+        // The pads latch the objects' pixels on the colour clock's falling edge, as the motion clock steps them.
+        shown = pixels();
+        // The objects' clocks: the motion clock while the picture is shown. An object that a merged HMOVE pulse stepped
+        // half a colour clock early has nothing left to do on this one.
+        for k: u3 in 0..5 {
+          if hblank == 0 && early[k] == 0 {
+            object_clock(k);
+          }
+          early[k] = 0;
+        }
       }
-      if hblank == 0 && vblank_shown == 0 {
-        let o: u5 = shown;
-        let p: u1 = pf_bit;
-        var c: u16 = 0;
-        c[1] = o[2] & o[1];  c[0] = o[2] & o[0];   // CXM0P: M0-P1, M0-P0
-        c[3] = o[3] & o[0];  c[2] = o[3] & o[1];   // CXM1P: M1-P0, M1-P1
-        c[5] = o[0] & p;     c[4] = o[0] & o[4];   // CXP0FB: P0-PF, P0-BL
-        c[7] = o[1] & p;     c[6] = o[1] & o[4];   // CXP1FB: P1-PF, P1-BL
-        c[9] = o[2] & p;     c[8] = o[2] & o[4];   // CXM0FB: M0-PF, M0-BL
-        c[11] = o[3] & p;    c[10] = o[3] & o[4];  // CXM1FB: M1-PF, M1-BL
-        c[13] = o[4] & p;                          // CXBLPF: BL-PF
-        c[15] = o[0] & o[1]; c[14] = o[2] & o[3];  // CXPPMM: P0-P1, M0-M1
-        collide = collide | c;
+      // A pulse outside the blank merges into the motion clock two half clocks after it is sent (at count 3 of the 8;
+      // fitted to Sim2600's hmove trace, where objects that HMOVE keeps moving show their width as this phase shapes it).
+      if next[2:0] == 3 {
+        for k: u3 in 0..5 {
+          if merging[k] == 1 {
+            merging[k] = 0;
+            object_clock(k);
+            early[k] = 1;
+          }
+        }
+      }
+      // When the counter has reached 0 the process rests for one step: it compares, but sends no pulse to an object whose
+      // latch this process set; one whose latch was already set (by an earlier process that no compare ended) gets its
+      // pulse. An object whose latch no compare clears (its HMxx changed during the process) goes on getting pulses
+      // (Sim2600's hmove trace, where HMM0 and HMCLR are written while the process runs).
+      let rest: u1 = motion == 1 && hm_count == 0 && hm_rest == 0;
+      if rest == 1 {
+        hm_rest = 1;
+      }
+      if motion == 1 {
+        // In the blank a pulse is an extra clock. Outside it the pulse merges into the motion clock and gains no count,
+        // but steps the object half a colour clock early.
+        for k: u3 in 0..5 {
+          if moving[k] == 1 && (rest == 0 || carried[k] == 1) {
+            if hblank == 0 {
+              merging[k] = 1;
+            } else {
+              object_clock(k);
+            }
+          }
+        }
+        // The counter stops at 0, where its compares go on: a latch that no compare clears keeps sending pulses.
+        if hm_count != 0 {
+          hm_count = hm_count - 1;
+        }
+      }
+      // The playfield: each bit, four colour clocks wide, is read out of PF0-PF2 five half clocks before it is shown
+      // (fitted to Sim2600's playfield, vertical and collisions traces).
+      if next[2:0] == 3 && next >= 131 && next < 451 {
+        let j: u6 = (next + 5 - 136)[8:3];
+        let side: u1 = j >= 20;
+        // The right half's direction is CTRLPF's REF as it is when that half's first bit is read: a write after that
+        // takes effect on the next line (Sim2600's collisions trace).
+        if j == 20 {
+          pf_ref = ctrlpf[0];
+        }
+        let r: u1 = j == 20 ? ctrlpf[0] : pf_ref;
+        let b: u6 = side == 0 ? j : (r == 1 ? 6'd39 - j : j - 20);
+        pf_next = (pf >> b)[0];
+      }
+      if clk == 0 {
+        // The pads' latch, on the colour clock's falling edge (the colour registers' own latch follows below, after the
+        // bus: a write whose strobe starts in this half clock reaches it).
+        if next[2:0] == 0 {
+          pf_bit = next >= 136 && pf_next == 1;
+        }
+        if hblank == 0 && vblank_shown == 0 {
+          let o: u5 = shown;
+          let p: u1 = pf_bit;
+          var c: u16 = 0;
+          c[1] = o[2] & o[1];  c[0] = o[2] & o[0];   // CXM0P: M0-P1, M0-P0
+          c[3] = o[3] & o[0];  c[2] = o[3] & o[1];   // CXM1P: M1-P0, M1-P1
+          c[5] = o[0] & p;     c[4] = o[0] & o[4];   // CXP0FB: P0-PF, P0-BL
+          c[7] = o[1] & p;     c[6] = o[1] & o[4];   // CXP1FB: P1-PF, P1-BL
+          c[9] = o[2] & p;     c[8] = o[2] & o[4];   // CXM0FB: M0-PF, M0-BL
+          c[11] = o[3] & p;    c[10] = o[3] & o[4];  // CXM1FB: M1-PF, M1-BL
+          c[13] = o[4] & p;                          // CXBLPF: BL-PF
+          c[15] = o[0] & o[1]; c[14] = o[2] & o[3];  // CXPPMM: P0-P1, M0-M1
+          collide = collide | c;
+        }
       }
     }
     // Sound: phase A at counts 1 and 19 of the horizontal counter, phase B five half clocks after counts 9 and 37

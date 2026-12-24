@@ -1,0 +1,52 @@
+{
+  "machine": "cp1610",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "cp1610",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 171 units of checks/cp1610-mame.ts (the opcodes in groups of eight, those that SDBD changes also after SDBD, and interrupts), the 256 cases of the unit, each an instruction with registers, flags and a memory from a pseudo-random sequence, make the reads and writes, take the number of cycles, and leave the registers and flags that they do in MAME's CP1610, compared by the SHA-256 of all of a unit's results. Not compared: the time of SETC, of SARC by 2 and of an interrupt, and the carry of NEGR of 0 and of a subtraction of 0 after SDBD, where MAME differs from the documents that machines/cp1610/cp1610.ugm follows; HLT; SDBD before an instruction that it is not meant for; a jump whose first word ends in 11; RSWD R7; and MVI after SDBD through the register that it loads.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's CP1610 (src/devices/cpu/cp1610), driven by test/cp1610-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/cp1610/cp1610.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's CP1610 (src/devices/cpu/cp1610) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/cp1610/cp1610.cpp"
+        }
+      },
+      "check": "cp1610-mame",
+      "expect": {
+        "unit": "group of opcodes",
+        "total": 171,
+        "passing": 171
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "cp1610",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), cp1610 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that cp1610 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs cp1610).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "cp1610-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

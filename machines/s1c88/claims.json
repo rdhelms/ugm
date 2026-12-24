@@ -1,0 +1,52 @@
+{
+  "machine": "s1c88",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-the-manual",
+      "subject": "s1c88",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 53 units of checks/s1c88-manual.ts (the instructions by name, which are all 608 of the MODEL3 with HALT and SLP among the last units; requests of each level under each mask, NMI, division by 0, the instruction that follows a change of SC or NB before an exception, HALT, SLP and reset), every case, with registers, flags, banks and memory from a pseudo-random sequence, gives the registers, the flags, the stored bytes in turn, the addresses read, the address of the next instruction and the number of cycles that the check's own account of Epson's manual gives, in the maximum mode. Not compared: decimal arithmetic on what is no decimal digit, the order of two reads, and in which cycle of its instruction a byte is read or written.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's cases for the S1C88",
+        "url": "checks/s1c88-manual.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Epson's S1C88 Core CPU Manual (MF657-05)",
+          "url": "https://www.epson.jp/prod/semicon/pdf/id001147.pdf"
+        }
+      },
+      "check": "s1c88-manual",
+      "expect": {
+        "unit": "instruction or exception",
+        "total": 53,
+        "passing": 53
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "s1c88",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), s1c88 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that s1c88 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs s1c88).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "s1c88-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

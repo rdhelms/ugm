@@ -1,0 +1,262 @@
+// The Virtual Boy, Nintendo's console of 1995 that shows a picture of its own to each eye, in red.
+//
+// VIEW: how the two pictures are shown: 0 the left eye's alone, 1 both, side by side, 2 both in one place, the left eye's
+// in red and the right one's in cyan, for red-cyan glasses.
+//
+// The game pad has two sets of direction keys. The first is a person's direction keys, or a gamepad's left stick; the
+// second is four buttons, or a gamepad's right stick, pushed more than half its way.
+//
+// Source: Guy Perfect's Virtual Boy - Sacred Tech Scroll (May 21, 2026).
+// Evidence: the claims in claims.json.
+//
+// Not described: a second console on the link cable (a console alone sends in 160 us, by its own clock, and receives
+// zeros); cartridges that ask for interrupts or have a chip of their own; an empty battery; the wait clocks of the
+// cartridge; and what memories hold when the console is switched on, here zeros.
+
+component virtual_boy(VIEW: u2 = 0) {
+  in keys: u14; // 1 held: left pad up, down, left, right, A, B, L, R, right pad left, up, right, down, start, select
+  in left_x: u8;
+  in left_y: u8;
+  in right_x: u8;
+  in right_y: u8;
+
+  const WIDTH: u32 = VIEW == 1 ? 768 : 384;
+
+  inst board: virtual_boy_board(VIEW = VIEW);
+
+  host clock main(ticks = 5000000);
+  host video screen(memory = board.video.picture, width = WIDTH, height = 224, frame = board.video.frame);
+  host audio speaker(samples = 125000, seconds = 3, strobe = board.sound.strobe, channels = [board.sound.sound_left, board.sound.sound_right]);
+  host media cartridge(memory = board.cpu.rom, length = board.rom_length);
+  host save ram(memory = board.pak_ram);
+  host pad player(input = keys, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+    labels = ["A", "B", "L", "R", "Right pad left", "Right pad up", "Right pad right", "Right pad down", "Start", "Select"],
+    sticks = [left_x, left_y, right_x, right_y]);
+
+  fn below(v: u8) -> u1 { return v[7] && v < 0xC0; }
+  fn above(v: u8) -> u1 { return !v[7] && v > 0x40; }
+
+  comb {
+    board.up = cat(keys[9] || below(right_y), keys[0] || below(left_y));
+    board.down = cat(keys[11] || above(right_y), keys[1] || above(left_y));
+    board.left = cat(keys[8] || below(right_x), keys[2] || below(left_x));
+    board.right = cat(keys[10] || above(right_x), keys[3] || above(left_x));
+    board.buttons = cat(keys[13:12], keys[7:4]);
+  }
+}
+
+component virtual_boy_board(VIEW: u2 = 0) {
+  const PART: u7 = 100;         // 20 us
+  const PAD_READ: u12 = 2560;   // 512 us
+  const LINK_BYTE: u12 = 800;   // 160 us
+
+  in up: u2;       // of the left direction keys, and, bit 1, of the right ones
+  in down: u2;
+  in left: u2;
+  in right: u2;
+  in buttons: u6;  // A, B, L, R, start, select
+
+  mem pak_ram: u32[4096]; // the cartridge's RAM, 16 KiB, repeated
+  reg rom_length: u32; // in words
+
+  inst cpu: v810(CLOCKS = 4);
+  inst video: vip(VIEW = VIEW);
+  inst sound: vsu;
+
+  // The timer.
+  reg part: u7;           // the ticks of 20 us
+  reg fifth: u3;          // the 20 us of 100
+  reg counter: u16 = 0xFFFF;
+  reg reload: u16;
+  reg timer_fast: u1;
+  reg timer_asks: u1;     // interrupts are allowed
+  reg timer_zero: u1;
+  reg timer_on: u1;
+  reg timer_irq: u1;
+
+  // The game pad's port.
+  reg pad_quiet: u1;
+  reg pad_latch: u1;
+  reg pad_clock: u1;
+  reg pad_abort: u1;
+  reg pad_left: u12;      // ticks until a read by hardware ends
+  reg pad_count: u5;      // the bits read by software
+  reg pad_bits: u16;
+  reg pad_data: u16;
+
+  // The link's port.
+  reg link_quiet: u1;
+  reg link_outside: u1;   // the other console's clock
+  reg link_busy: u1;
+  reg link_left: u12;
+  reg link_irq: u1;
+  reg signal_quiet: u1 = 1;
+  reg signal_level: u1 = 1;
+  reg signal_next: u1 = 1;
+  reg signal_seen: u1 = 1;
+  reg signal_now: u1 = 1;
+  reg signal_irq: u1;
+  reg link_out: u8;
+  reg link_in: u8;
+
+  reg waits: u2;
+
+  fn held() -> u16 {
+    return cat(down[1], left[1], buttons[5], buttons[4], up[0], down[0], left[0], right[0],
+      right[1], up[1], buttons[2], buttons[3], buttons[1], buttons[0], 1'd1, 1'd0);
+  }
+  fn port(a: u4) -> u8 {
+    match a {
+      0 => { return cat(link_quiet, 2'd3, link_outside, 2'd3, link_busy, 1'd1); }
+      1 => { return cat(signal_quiet, 2'd3, signal_level, signal_next, signal_seen, signal_now, signal_now); }
+      2 => { return link_out; }
+      3 => { return link_in; }
+      4 => { return pad_data[7:0]; }
+      5 => { return pad_data[15:8]; }
+      6 => { return counter[7:0]; }
+      7 => { return counter[15:8]; }
+      8 => { return cat(3'd7, timer_fast, timer_asks, 1'd1, timer_zero, timer_on); }
+      9 => { return cat(6'd63, waits); }
+      10 => { return cat(pad_quiet, 1'd1, pad_latch, pad_clock, 2'd3, pad_left != 0, pad_abort); }
+      _ => { return 0; }
+    }
+  }
+  fn last_word(words: u32) -> u22 { // of the power of 2 that holds the cartridge
+    var v: u32 = words - 1;
+    v = v | (v >> 1);
+    v = v | (v >> 2);
+    v = v | (v >> 4);
+    v = v | (v >> 8);
+    v = v | (v >> 16);
+    return v[21:0];
+  }
+
+  comb {
+    let part_of = cpu.addr[26:24];
+    video.select = cpu.request && part_of == 0;
+    video.rw = cpu.rw;
+    video.address = cpu.addr[18:0];
+    video.size = cpu.size;
+    video.data = cpu.dout;
+    sound.select = cpu.request && cpu.rw && part_of == 1 && cpu.addr[1:0] == 0;
+    sound.address = cpu.addr[10:2];
+    sound.data = cpu.dout[7:0];
+    cpu.din = !cpu.request ? 32'd0 : part_of == 0 ? video.din : part_of == 2 ? zext(port(cpu.addr[5:2]), 32)
+      : part_of == 6 ? pak_ram[cpu.addr[13:2]] : 32'd0;
+    let linked = (link_irq || signal_irq);
+    cpu.irq = video.irq || linked || timer_irq;
+    cpu.level = video.irq ? 4'd4 : linked ? 4'd3 : 4'd1;
+    cpu.rom_last = last_word(rom_length);
+    cpu.hold = 0;
+  }
+
+  // ----- the timer -----
+
+  proc zero() {
+    timer_zero = 1;
+    if timer_asks { timer_irq = 1; }
+  }
+  proc count() {
+    if timer_on {
+      if counter == 0 { counter = reload; } else {
+        counter = counter - 1;
+        if counter == 0 { zero(); }
+      }
+    }
+  }
+  proc load(v: u16) {
+    let was = counter;
+    reload = v;
+    counter = v;
+    part = 0;
+    fifth = 0;
+    if timer_on && was != 0 && v == 0 { zero(); }
+  }
+  proc control(v: u8) {
+    if v[2] && !(timer_on && !v[0]) && (counter != 0 || !timer_on) {
+      timer_zero = 0;
+      timer_irq = 0;
+    }
+    timer_asks = v[3];
+    if !v[3] { timer_irq = 0; }
+    if v[4] && !timer_fast && fifth != 0 { count(); }
+    timer_fast = v[4];
+    timer_on = v[0];
+  }
+
+  // ----- the ports -----
+
+  proc store(a: u4, v: u8) {
+    match a {
+      0 => {
+        link_quiet = v[7];
+        if v[7] { link_irq = 0; }
+        link_outside = v[4];
+        if v[2] && !link_busy {
+          link_busy = 1;
+          link_left = LINK_BYTE;
+        }
+      }
+      1 => {
+        signal_quiet = v[7];
+        if v[7] { signal_irq = 0; }
+        signal_level = v[4];
+        signal_next = v[3];
+        signal_now = v[1];
+      }
+      2 => { link_out = v; }
+      6 => { load(cat(reload[15:8], v)); }
+      7 => { load(cat(v, reload[7:0])); }
+      8 => { control(v); }
+      9 => { waits = v[1:0]; }
+      10 => {
+        pad_quiet = v[7];
+        if v[5] {
+          pad_bits = held();
+          pad_count = 0;
+        } else if pad_clock && !v[4] && pad_count != 16 {
+          pad_count = pad_count + 1;
+          if pad_count == 16 { pad_data = pad_bits; }
+        }
+        pad_latch = v[5];
+        pad_clock = v[4];
+        pad_abort = v[0];
+        if v[0] { pad_left = 0; } else if v[2] && pad_left == 0 { pad_left = PAD_READ; }
+      }
+      _ => {}
+    }
+  }
+
+  tick {
+    if cpu.request && cpu.rw {
+      if cpu.addr[26:24] == 2 && cpu.addr[1:0] == 0 { store(cpu.addr[5:2], cpu.dout[7:0]); }
+      if cpu.addr[26:24] == 6 {
+        let at = cpu.addr[13:2];
+        let mask = cat(cpu.lanes[3] ? 8'hFF : 8'd0, cpu.lanes[2] ? 8'hFF : 8'd0, cpu.lanes[1] ? 8'hFF : 8'd0, cpu.lanes[0] ? 8'hFF : 8'd0);
+        pak_ram[at] = (pak_ram[at] & ~mask) | ((cpu.dout << cat(cpu.addr[1:0], 3'd0)) & mask);
+      }
+    }
+    part = part + 1;
+    if part == PART {
+      part = 0;
+      fifth = fifth == 4 ? 3'd0 : fifth + 1;
+      if timer_fast || fifth == 0 { count(); }
+    }
+    if timer_on && counter == 0 { timer_zero = 1; }
+    // The interrupt of the game pad asks for keys with the pad's bits 1 to 3 at 0; this pad's bit 1 is always 1.
+    if pad_left != 0 {
+      pad_left = pad_left - 1;
+      if pad_left == 0 { pad_data = held(); }
+    }
+    if link_busy && !link_outside {
+      link_left = link_left - 1;
+      if link_left == 0 {
+        link_busy = 0;
+        link_in = 0;
+        signal_seen = signal_next & signal_now;
+        if !link_quiet { link_irq = 1; }
+        if !signal_quiet && signal_seen == signal_level { signal_irq = 1; }
+      }
+    }
+  }
+}

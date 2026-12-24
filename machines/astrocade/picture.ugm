@@ -1,0 +1,234 @@
+// The Bally Astrocade's picture: its Data Chip and Address Chip together, which show the picture's memory, write to it
+// through the function generator, and interrupt the processor. Arcade boards of Bally Midway use the same chips.
+//
+// Derived from MAME's astrocde_v.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// Clock: a tick is 4 dots of the fine picture; a line is 455 dots and the picture 262 lines. Shown here are the first 352
+// dots of the first 240 lines; the memory is shown from dot 16 and line 22 on, 320 dots wide.
+//
+// - Memory: 4 KiB. A byte is 4 dots of two bits, bits 7..6 leftmost, 40 bytes a line, and each dot is 2 dots of the fine
+//   picture wide and 2 lines high. With the fine picture, a dot is one dot, a line one line of 80 bytes, and the 4 KiB
+//   repeat, where an arcade board has 16.
+// - Ports, by A7..A0, written: 0x00-0x07 the eight colours (bits 7..3 one of 32 hues, of which hue 0 is grey, 2..0 how
+//   bright); 0x08 bit 0 the fine picture; 0x09 bits 5..0 the byte of the line, of 40, from which on dots take colours 0
+//   to 3, where those left of it, also outside the memory, take 4 to 7, and bits 7..6 the dot shown outside the memory; 0x0A
+//   the first line, from the memory's, that no longer shows it; 0x0B a colour, whose number is A10..A8; 0x0C how
+//   the function generator writes; 0x0D the interrupt's vector; 0x0E bit 3 the interrupt enabled, bit 2 how long it lasts; 0x0F
+//   the line, from the memory's first, whose start requests it; 0x19 the two dots of the expansion, for a bit of 0 in bits
+//   1..0 and for a bit of 1 in bits 3..2.
+//   Read: 0x08 which dots met (below), after which bits 7..0 are 0; 0x0E and 0x0F a light pen's place, 0 without one.
+// - The interrupt lasts until the processor takes it, a write to ports 0x0D to 0x0F, or the start of line 0 of the whole
+//   picture; with port 0x0E bit 2 it lasts for the end of one instruction only.
+// - The function generator changes a byte that is written through it, by port 0x0C, in this order: with bit 3, half of it
+//   becomes four dots by port 0x19, bits 7..4 at the first write after one to port 0x0C and bits 3..0 at the next, and so
+//   on; with bit 2, four writes are only kept, and the next four, whatever they hold, write dot 0 of each kept byte, dot 1, 2
+//   and 3, the last byte's leftmost; without bit
+//   2, the byte moves right by as many dots as bits 1..0 say, and what the last write moved out comes in at the left; with bit 6 the
+//   four dots change places, left for right; with bit 4 the memory's bits are ORed in, or with bit 5 alone XORed. With
+//   bit 4 or 5, a dot not 0 that meets one not 0 in the memory sets its bit of port 0x08: bits 3..0 since they were read,
+//   and bits 7..4 of the last write alone, bit 0 and bit 4 the leftmost dot.
+//
+// Not described: the light pen and its interrupt, and the clocks that the processor waits for the picture's memory, which
+// MAME does not know either. The colours are MAME's, computed from the hues' angles, not measured.
+component bally_picture {
+  in writing: u1;     // a write of the memory at `address`
+  in generated: u1;   // and through the function generator
+  in address: u12;
+  in value: u8;
+  in out_port: u1;    // a write of `value` to the port `port`, whose high half is A15..A8
+  in in_port: u1;     // a read of it
+  in port: u16;
+  in taken: u1;       // the processor takes the interrupt
+  in fetching: u1;    // the processor is in the first clock of an opcode fetch
+  out stored: u8;     // the memory's byte at `address`
+  out reading: u8;    // what the port `port` gives
+  out int: u1;
+  out vector: u8;
+  out frame: u1;      // the last line shown has ended
+
+  mem ram: u8[4096];
+  mem screen: u24[84480]; // 352 x 240
+
+  // Hue by hue, each from dark to bright.
+  const HUES: u24[256] = [
+    0x000000, 0x222122, 0x444344, 0x666666, 0x888788, 0xAAAAAA, 0xCCCCCC, 0xEEEEEE,
+    0x2500FF, 0x4700FF, 0x6900FF, 0x8B1BFF, 0xAD3DFF, 0xCF5FFF, 0xF181FF, 0xFFA3FF,
+    0x4900FF, 0x6B00FF, 0x8D00FF, 0xAF0CFF, 0xD12EFF, 0xF350FF, 0xFF72FF, 0xFF94FF,
+    0x6A00F3, 0x8C00FF, 0xAE00FF, 0xD000FF, 0xF222FF, 0xFF44FF, 0xFF66FF, 0xFF88FF,
+    0x8700CF, 0xA900F1, 0xCB00FF, 0xED00FF, 0xFF1AFF, 0xFF3CFF, 0xFF5EFF, 0xFF80FF,
+    0x9F00A2, 0xC100C4, 0xE300E6, 0xFF00FF, 0xFF17FF, 0xFF39FF, 0xFF5BFF, 0xFF7DFF,
+    0xB00070, 0xD20092, 0xF400B4, 0xFF00D6, 0xFF18F8, 0xFF3AFF, 0xFF5CFF, 0xFF7EFF,
+    0xBB0039, 0xDD005B, 0xFF007D, 0xFF009F, 0xFF1DC1, 0xFF3FE3, 0xFF61FF, 0xFF83FF,
+    0xBF0000, 0xE10022, 0xFF0044, 0xFF0466, 0xFF2688, 0xFF48AA, 0xFF6ACC, 0xFF8CEE,
+    0xBB0000, 0xDD0000, 0xFF000A, 0xFF112C, 0xFF334E, 0xFF5570, 0xFF7792, 0xFF99B4,
+    0xB00000, 0xD20000, 0xF40000, 0xFF2100, 0xFF4317, 0xFF6539, 0xFF875B, 0xFFA97D,
+    0x9F0000, 0xC10000, 0xE31200, 0xFF3400, 0xFF5600, 0xFF7807, 0xFF9A29, 0xFFBC4B,
+    0x870000, 0xA90500, 0xCB2700, 0xED4900, 0xFF6B00, 0xFF8D00, 0xFFAF00, 0xFFD11E,
+    0x6A0000, 0x8C1B00, 0xAE3D00, 0xD05F00, 0xF28100, 0xFFA300, 0xFFC500, 0xFFE700,
+    0x490F00, 0x6B3100, 0x8D5300, 0xAF7500, 0xD19700, 0xF3B900, 0xFFDB00, 0xFFFD00,
+    0x252400, 0x474600, 0x696800, 0x8B8A00, 0xADAC00, 0xCFCE00, 0xF1F000, 0xFFFF00,
+    0x003800, 0x225A00, 0x447C00, 0x669E00, 0x88C000, 0xAAE200, 0xCCFF00, 0xEEFF00,
+    0x004A00, 0x006C00, 0x1E8E00, 0x40B000, 0x62D200, 0x84F400, 0xA6FF00, 0xC8FF00,
+    0x005900, 0x007B00, 0x009D00, 0x1CBF00, 0x3EE100, 0x60FF00, 0x82FF00, 0xA4FF00,
+    0x006500, 0x008700, 0x00A900, 0x00CB00, 0x1DED00, 0x3FFF00, 0x61FF00, 0x83FF00,
+    0x006D00, 0x008F00, 0x00B100, 0x00D300, 0x00F500, 0x22FF00, 0x44FF00, 0x66FF1E,
+    0x007000, 0x009200, 0x00B400, 0x00D600, 0x00F800, 0x0AFF07, 0x2CFF29, 0x4EFF4B,
+    0x006F00, 0x009100, 0x00B300, 0x00D500, 0x00F717, 0x00FF39, 0x1BFF5B, 0x3DFF7D,
+    0x006A00, 0x008C00, 0x00AE0A, 0x00D02C, 0x00F24E, 0x00FF70, 0x10FF92, 0x32FFB4,
+    0x006100, 0x008322, 0x00A544, 0x00C766, 0x00E988, 0x00FFAA, 0x0CFFCC, 0x2EFFEE,
+    0x005439, 0x00765B, 0x00987D, 0x00BA9F, 0x00DCC1, 0x00FEE3, 0x10FFFF, 0x32FFFF,
+    0x004470, 0x006692, 0x0088B4, 0x00AAD6, 0x00CCF8, 0x00EEFF, 0x1BFFFF, 0x3DFFFF,
+    0x0031A2, 0x0053C4, 0x0075E6, 0x0097FF, 0x00B9FF, 0x0ADBFF, 0x2CFDFF, 0x4EFFFF,
+    0x001CCF, 0x003EF1, 0x0060FF, 0x0082FF, 0x00A4FF, 0x22C6FF, 0x44E8FF, 0x66FFFF,
+    0x0006F3, 0x0028FF, 0x004AFF, 0x006CFF, 0x1D8EFF, 0x3FB0FF, 0x61D2FF, 0x83F4FF,
+    0x0000FF, 0x0012FF, 0x0034FF, 0x1C56FF, 0x3E78FF, 0x609AFF, 0x82BCFF, 0xA4DEFF,
+    0x0000FF, 0x0000FF, 0x1E1FFF, 0x4041FF, 0x6263FF, 0x8485FF, 0xA6A7FF, 0xC8C9FF
+  ];
+
+  mem colours: u8[8];
+  reg fine: u1;
+  reg split: u6;
+  reg outside: u2;
+  reg last_line: u8;
+  reg control: u8;
+  reg vectored: u8;
+  reg enabled: u8;
+  reg wanted: u8;
+  reg expand: u4;
+
+  reg second_half: u1;
+  reg turn: u3;
+  mem kept: u8[4];
+  reg before: u8;     // the last byte before it was moved
+  reg met: u8;
+
+  reg place: u9;      // dots since the line began
+  reg line: u9;
+  reg shown: u8;      // the byte that is being shown
+  reg requested: u1;
+  reg offered: u2;    // bit 1: the interrupt was requested two clocks ago, in which an instruction could end
+
+  comb {
+    stored = ram[address];
+    reading = port[7:0] == 8 ? met : port[7:1] == 7 ? 8'd0 : 8'hFF;
+    int = requested;
+    vector = vectored;
+    frame = line == 240 && place < 4;
+  }
+
+  // Shows the 4 dots from `place` on.
+  proc show() {
+    let group: u7 = place[8:2];
+    let across: u7 = group - 4;       // the byte of the fine picture's line
+    let down: u9 = line - 22;
+    let inside: u1 = group >= 4 && group < 84 && line >= 22 && down < zext(last_line, 9);
+    if fine == 1 || group[0] == 0 {
+      let row: u12 = fine == 1 ? zext(down, 12) * 80 : zext(down[8:1], 12) * 40;
+      shown = inside == 1 ? ram[row + zext(fine == 1 ? across : zext(across[6:1], 7), 12)] : cat(outside, outside, outside, outside);
+    }
+    let left: u1 = group < 4 || across < cat(split, 1'b0);
+    let start: u17 = zext(line, 17) * 352 + zext(place[8:2], 17) * 4;
+    for x: u3 in 0..4 {
+      let k: u3 = fine == 1 ? x : cat(1'b0, group[0], x[1]);
+      let dot: u2 = (shown >> (6 - cat(k, 1'b0)))[1:0];
+      screen[start + zext(x, 17)] = HUES[colours[cat(left, dot)]];
+    }
+  }
+
+  proc generate() {
+    var v: u8 = value;
+    if control[3] == 1 {
+      let half: u4 = second_half == 1 ? value[3:0] : value[7:4];
+      second_half = ~second_half;
+      v = cat(half[3] == 1 ? expand[3:2] : expand[1:0], half[2] == 1 ? expand[3:2] : expand[1:0],
+        half[1] == 1 ? expand[3:2] : expand[1:0], half[0] == 1 ? expand[3:2] : expand[1:0]);
+    }
+    let last: u8 = before;
+    before = v;
+    if control[2] == 1 {
+      let turned: u3 = turn;
+      turn = turn + 1;
+      if turned[2] == 0 {
+        kept[turned[1:0]] = v;
+        return;
+      }
+      let shift: u3 = cat(3 - turned[1:0], 1'b0);
+      v = cat((kept[3] >> shift)[1:0], (kept[2] >> shift)[1:0], (kept[1] >> shift)[1:0], (kept[0] >> shift)[1:0]);
+    } else {
+      v = (cat(last, v) >> cat(control[1:0], 1'b0))[7:0];
+    }
+    if control[6] == 1 {
+      v = cat(v[1:0], v[3:2], v[5:4], v[7:6]);
+    }
+    if control[5:4] != 0 {
+      let old: u8 = ram[address];
+      let meet: u4 = cat(old[1:0] != 0 && v[1:0] != 0, old[3:2] != 0 && v[3:2] != 0, old[5:4] != 0 && v[5:4] != 0,
+        old[7:6] != 0 && v[7:6] != 0);
+      met = cat(meet, met[3:0] | meet);
+      v = control[4] == 1 ? v | old : v ^ old;
+    }
+    ram[address] = v;
+  }
+
+  tick {
+    if place < 352 && line < 240 {
+      show();
+    }
+    offered = cat(offered[0], requested);
+    if taken == 1 || (requested == 1 && enabled[2] == 1 && fetching == 1 && offered[1] == 1) {
+      requested = 0;
+    }
+    if place >= 451 {
+      place = place - 451;
+      line = line == 261 ? 0 : line + 1;
+      if line == 0 {
+        requested = 0;
+      }
+      if enabled[3] == 1 && zext(wanted, 9) == (line < 22 ? line + 240 : line - 22) {
+        requested = 1;
+        offered = 0;
+      }
+    } else {
+      place = place + 4;
+    }
+
+    if writing == 1 {
+      if generated == 1 {
+        generate();
+      } else {
+        ram[address] = value;
+      }
+    }
+    if in_port == 1 && port[7:0] == 8 {
+      met = 0;
+    }
+    if out_port == 1 {
+      if port[7:3] == 0 {
+        colours[port[2:0]] = value;
+      }
+      match port[7:0] {
+        0x08 => { fine = value[0]; }
+        0x09 => {
+          split = value[5:0];
+          outside = value[7:6];
+        }
+        0x0A => { last_line = value; }
+        0x0B => { colours[port[10:8]] = value; }
+        0x0C => {
+          control = value;
+          second_half = 0;
+          turn = 0;
+          before = 0;
+        }
+        0x0D => { vectored = value; }
+        0x0E => { enabled = value; }
+        0x0F => { wanted = value; }
+        0x19 => { expand = value[3:0]; }
+        _ => {}
+      }
+      if port[7:0] == 0x0D || port[7:1] == 7 {
+        requested = 0;
+      }
+    }
+  }
+}

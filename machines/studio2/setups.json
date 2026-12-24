@@ -1,0 +1,63 @@
+{
+  "machine": "studio2",
+  "made": {
+    "program": {
+      "name": "UGM's test card for the RCA Studio II",
+      "about": "UGM's own program in the place of the console's ROM, which tries the console and shows the keys of both keypads, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/studio2-test-card.ts",
+      "export": "studio2Program"
+    },
+    "cartridge": {
+      "name": "The test card's cartridge",
+      "about": "a cartridge of two blocks, whose lamps the test card lights, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/studio2-test-card.ts",
+      "export": "studio2Cartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "The console, with a cartridge or its own games",
+      "about": "The Studio II with a cartridge whose file you give (.st2, or .bin of up to 1 KiB). Without a cartridge it plays the five games of its own ROM, which is RCA's: you give that file too, once for all your cartridges. After Clear, a key of the left keypad chooses the game.",
+      "roots": [
+        "studio2"
+      ],
+      "storages": {
+        "bios": {
+          "given": "the console's ROM (a file of 2048 bytes, or its four chips' files joined in the order of their addresses)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.st2 or .bin)",
+          "optional": true,
+          "known_by": [
+            {
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "52434132"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program and cartridge, which need no other file: each key of the two keypads fills while you hold it, with the tone, and the two lamps in the middle are the cartridge's.",
+      "roots": [
+        "studio2"
+      ],
+      "storages": {
+        "bios": {
+          "made": "program"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

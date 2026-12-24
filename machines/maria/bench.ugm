@@ -1,0 +1,45 @@
+// MARIA with 64 KiB of memory and no processor, for checks of the chip alone. In each line four writes to its registers
+// are taken from `writes`, after the reads of the line before and before its own. It keeps the colour of every dot of a field, and for each line
+// the ticks in which MARIA held the processor (`held`, 511 where until the line's end) and whether it asked for an
+// interrupt (`asked`).
+
+component maria_bench {
+  inst maria: atari_maria;
+  mem ram: u8[65536];
+  mem writes: u14[1052];   // for each line: bit 13 a write, bits 12 to 8 the register, bits 7 to 0 the byte
+  mem picture: u8[84160];
+  mem held: u9[263];
+  mem asked: u1[263];
+  reg h: u9;
+  reg line: u9;
+  reg ticks: u9;
+
+  comb {
+    let w: u14 = writes[cat(line, h[3:2] + 1)];
+    maria.write = h >= 12 && h < 28 && h[1:0] == 0 && w[13] == 1;
+    maria.rs = w[12:8];
+    maria.din = w[7:0];
+    maria.bus = ram[maria.addr];
+    maria.slow = 0;
+  }
+
+  tick {
+    if maria.across < 320 {
+      picture[zext(line, 17) * 320 + zext(maria.across, 17)] = maria.colour;
+    }
+    if h == 26 {
+      asked[line == 0 ? 9'd262 : line - 1] = maria.nmi;
+      ticks = 0;
+    } else if h == 453 {
+      held[line] = maria.halt == 1 ? 9'd511 : ticks;
+    } else {
+      ticks = ticks + zext(maria.halt, 9);
+    }
+    if h == 453 {
+      h = 0;
+      line = line == 262 ? 9'd0 : line + 1;
+    } else {
+      h = h + 1;
+    }
+  }
+}

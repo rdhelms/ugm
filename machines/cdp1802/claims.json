@@ -1,0 +1,52 @@
+{
+  "machine": "cdp1802",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-the-data-sheet",
+      "subject": "cdp1802",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 82 units of checks/cdp1802-manual.ts (the names of the instructions, which are all codes that the data sheet defines; the interrupt; what devices bring and take; and the reset), every case, with registers, flags and memory from a pseudo-random sequence, gives the registers, the flags, and in every cycle the state, the byte read or written with its address, and the device's number, that the check's own account of Intersil's data sheet gives. Not compared: code 68, which the data sheet does not define. Not described: the load mode and the pause. No original processor has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's cases for the CDP1802",
+        "url": "checks/cdp1802-manual.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Intersil's data sheet of the CDP1802AC/3 (FN1441)",
+          "url": "https://www.renesas.com/en/document/dst/cdp1802ac3-datasheet"
+        }
+      },
+      "check": "cdp1802-manual",
+      "expect": {
+        "unit": "instruction or exception",
+        "total": 82,
+        "passing": 82
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "cdp1802",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), cdp1802 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that cdp1802 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs cdp1802).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "cdp1802-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -3,8 +3,9 @@
 // are fetched at test time, pinned by SHA-256 and never stored in this repository, and compiled with
 // test/ay38910-oracle.cpp and test/ay38910-oracle/emu.h by the host's C++ compiler, gives for each of the check's runs
 // exactly the bytes whose SHA-256 the check records; and built as its YM2149 (ym2149_device), the bytes the check
-// records for the YM2149. With its three outputs connected to one load, MAME's device also gives the volume of the
-// port `joined`, within 10 of its 32766 steps.
+// records for the YM2149; and as its AY-3-8914 (ay8914_device), those it records for the AY-3-8914. With the three
+// outputs of the first two connected to one load, MAME's device also gives the volume of the port `joined`, within 10 of
+// its 32766 steps.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -13,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elaborate, Session, sha256 } from '../src/index.ts';
 import { wasm } from '../src/wasm.ts';
-import { FILES_YM, heard, MAME_HEARD, MAME_HEARD_YM, MAME_REVISION, RUNS, type Command } from '../checks/ay38910-mame.ts';
+import { FILES_YM, heard, MAME_HEARD, MAME_HEARD_14, MAME_HEARD_YM, MAME_REVISION, RUNS, RUNS_14, type Command } from '../checks/ay38910-mame.ts';
 import { nodeEnv } from './corpus.ts';
 import { root } from './load.ts';
 
@@ -23,14 +24,13 @@ const MAME_FILES: [string, string, string][] = [
   ['src/devices/sound/ay8910.cpp', 'ay8910.cpp', '59258664c910ad6aa880b8e76f704610fa62ae725e5cb1289ec5f0793049b38f'],
 ];
 
-// MAME's AY-3-8910, or with `ym` its YM2149, built into .cache once per revision and per version
-// of the driver; null when the host has no C++
-// compiler.
-async function oracle(ym = false): Promise<string | null> {
+// MAME's AY-3-8910, or the chip that a macro of test/ay38910-oracle.cpp names, built into .cache once per revision and
+// per version of the driver; null when the host has no C++ compiler.
+async function oracle(chip?: 'UGM_YM2149' | 'UGM_AY8914'): Promise<string | null> {
   if (spawnSync('c++', ['--version']).status !== 0) return null;
   const dir = join(root, '.cache', 'mame-ay8910', MAME_REVISION);
   const driver = join(root, 'test', 'ay38910-oracle.cpp');
-  const exe = join(dir, `${ym ? 'ym2149' : 'ay38910'}-oracle-${sha256(readFileSync(driver)).slice(0, 12)}`);
+  const exe = join(dir, `${chip ?? 'ay38910'}-oracle-${sha256(readFileSync(driver)).slice(0, 12)}`);
   if (existsSync(exe)) return exe;
   mkdirSync(dir, { recursive: true });
   for (const [path, name, hash] of MAME_FILES) {
@@ -38,7 +38,7 @@ async function oracle(ym = false): Promise<string | null> {
     assert.equal(sha256(bytes), hash, `MAME's ${path} at the revision this check was written for`);
     writeFileSync(join(dir, name), bytes);
   }
-  execFileSync('c++', ['-O2', '-std=c++17', ...(ym ? ['-DUGM_YM2149'] : []), `-I${join(root, 'test', 'ay38910-oracle')}`, `-I${dir}`, '-o', exe,
+  execFileSync('c++', ['-O2', '-std=c++17', ...(chip ? [`-D${chip}`] : []), `-I${join(root, 'test', 'ay38910-oracle')}`, `-I${dir}`, '-o', exe,
     driver, join(dir, 'ay8910.cpp')]);
   return exe;
 }
@@ -57,16 +57,23 @@ test('MAME\'s AY-3-8910 gives, for each run of checks/ay38910-mame.ts, the bytes
 });
 
 test('MAME\'s YM2149 gives, for each run of checks/ay38910-mame.ts, the bytes whose SHA-256 the check records for the YM2149', async (t) => {
-  const exe = await oracle(true);
+  const exe = await oracle('UGM_YM2149');
   if (!exe) return t.skip('this host has no C++ compiler');
   assert.equal(RUNS.length, MAME_HEARD_YM.length);
   RUNS.forEach(([name, commands], k) => assert.equal(sha256(mame(exe, commands)), MAME_HEARD_YM[k], name));
 });
 
+test('MAME\'s AY-3-8914 gives, for each run of checks/ay38910-mame.ts for it, the bytes whose SHA-256 the check records', async (t) => {
+  const exe = await oracle('UGM_AY8914');
+  if (!exe) return t.skip('this host has no C++ compiler');
+  assert.equal(RUNS_14.length, MAME_HEARD_14.length);
+  RUNS_14.forEach(([name, commands], k) => assert.equal(sha256(mame(exe, commands)), MAME_HEARD_14[k], name));
+});
+
 for (const ym of [false, true]) {
   const chip = ym ? 'ym2149' : 'ay38910';
   test(`the port joined of ${chip} gives the volume that MAME's device gives with its three outputs connected to one load`, async (t) => {
-    const exe = await oracle(ym);
+    const exe = await oracle(ym ? 'UGM_YM2149' : undefined);
     if (!exe) return t.skip('this host has no C++ compiler');
     const sources = FILES_YM.map((file) => ({ file, text: readFileSync(join(root, file), 'utf8') }));
     const design = elaborate(sources, chip);
