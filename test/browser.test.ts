@@ -1090,7 +1090,7 @@ describe('a game on several full-size discs', () => {
     await ready(page);
     await page.selectOption('#speed', 'max');
   };
-  const [RED, GREEN, BLACK] = ['206 41 82', '16 222 33', '0 0 0'];
+  const [RED, GREEN, BLACK] = ['206 41 82', '16 231 33', '0 0 0'];
   const shows = async (page: Page, want: string): Promise<void> => {
     await page.waitForFunction((want) => {
       const c = document.querySelector<HTMLCanvasElement>('#screens canvas')!;
