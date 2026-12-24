@@ -1,0 +1,95 @@
+{
+  "machine": "lua",
+  "original": false,
+  "claims": [
+    {
+      "id": "passes-luas-own-tests",
+      "subject": "lua",
+      "statement": "On the WebAssembly tier (src/wasm.ts), lua runs the 20 files of Lua's own test suite that test the language and its library to their end: each file ends with an error where Lua does not do what its makers expect. They run with the suite's switches for hosts that are not its makers' own and, for one file, for small memories. Not run are the parts of them that need the operating system, files, hooks, finalizers, compiled functions as strings, or what the original's functions written in C keep for themselves, which checks/lua-testsuite.ts lists; nor the suite's 8 other files, which test the interface to C, files, the program for command lines, and memories of gigabytes, or run the others.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Lua's own test suite for version 5.3 (that of 5.3.4, the last published)",
+        "url": "https://www.lua.org/tests/lua-5.3.4-tests.tar.gz",
+        "revision": "SHA-256 b80771238271c72565e5a1183292ef31bd7166414cd0d43a8eb79845fa7f599f",
+        "licence": "MIT; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://www.lua.org/tests/"
+        }
+      },
+      "check": "lua-testsuite",
+      "expect": {
+        "unit": "file",
+        "total": 20,
+        "passing": 20
+      }
+    },
+    {
+      "id": "compiles-as-the-original",
+      "subject": "lua",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the compiler of lua makes, for each of the 28 files of Lua's own test suite, the functions that the compiler of Lua 5.3.6 makes: the same instructions, each of the same line, with the same constants, upvalues, local variables, parameters and registers. The first 128 bits of the SHA-256 of all this are compared.",
+      "evidence": "trace",
+      "source": {
+        "name": "What the original's compiler gives for the files of Lua's own test suite, recorded by test/lua.test.ts, which builds it from its source",
+        "url": "https://www.lua.org/ftp/lua-5.3.6.tar.gz",
+        "revision": "5.3.6",
+        "licence": "MIT; the original and the suite are fetched when a check or a test runs and never stored here",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://www.lua.org/ftp/lua-5.3.6.tar.gz"
+        }
+      },
+      "check": "lua-compiler",
+      "expect": {
+        "unit": "file",
+        "total": 28,
+        "passing": 28
+      }
+    },
+    {
+      "id": "prints-as-the-original",
+      "subject": "lua",
+      "statement": "On the WebAssembly tier (src/wasm.ts), lua prints for each of 10 programs exactly the text that Lua 5.3.6 prints: about two million characters of results of its operators and of the functions of its standard library for pseudo-random values, of the order in which a table's keys come, of the messages of errors and of coroutines. Results of the mathematical functions are compared to 13 digits, since their last digits depend on the C library that the original is built with. The first 128 bits of the SHA-256 of the text are compared.",
+      "evidence": "trace",
+      "source": {
+        "name": "What the original prints for UGM's programs (checks/lua-programs.ts), recorded by test/lua.test.ts, which builds it from its source",
+        "url": "https://www.lua.org/ftp/lua-5.3.6.tar.gz",
+        "revision": "5.3.6",
+        "licence": "The original: MIT, fetched when a test runs and never stored here. UGM's programs: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://www.lua.org/ftp/lua-5.3.6.tar.gz"
+        }
+      },
+      "check": "lua-programs",
+      "expect": {
+        "unit": "program",
+        "total": 10,
+        "passing": 10
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "lua",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), lua runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that lua uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs lua).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "lua-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "machine": "tic80",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-original-core",
+      "subject": "tic80",
+      "statement": "On the WebAssembly tier (src/wasm.ts), TIC-80 runs each of 39 programs for 60 frames as TIC-80's own core runs it: the 13 examples in Lua of TIC-80's own repository that the check names; 16 programs of UGM's that call the console's functions with pseudo-random arguments, right ones and wrong ones; and one cartridge in 10 forms of file (the chunks of a .tic file, old and new, compressed and not; the text of a .lua file; and a .png picture). After every frame all 96 KiB of memory, in which are the picture, the colours and the registers of the sound, are the same, and so are the picture bank that is not in them and the picture shown with its border. Two gamepads, the mouse and the keyboard are used, by a fixed pseudo-random sequence. The first 128 bits of the SHA-256 of all this are compared. The three forms that hold compressed data are compared with what the original gives for the same cartridge in the form that is not compressed. The program of a frame is told the same times on both. Not compared: the samples of the sound, which TIC-80 leaves to a library; how long a program takes, which TIC-80 does not say; and what `trace` writes.",
+      "evidence": "trace",
+      "source": {
+        "name": "What TIC-80's own core (src/core and src/api, version 1.4.1) gives for its examples (demos) and UGM's programs, recorded by test/tic80-core.test.ts with test/tic80-original.c on an x86-64 processor",
+        "url": "https://github.com/nesbox/TIC-80/tree/b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9",
+        "revision": "b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9",
+        "licence": "TIC-80 with its examples: MIT; fetched when a check or a test runs and never stored here. UGM's programs and the SHA-256 of the results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/nesbox/TIC-80/tree/b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9"
+        }
+      },
+      "check": "tic80-core",
+      "expect": {
+        "unit": "program",
+        "total": 39,
+        "passing": 39
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "tic80",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), tic80 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that tic80 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs tic80).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "tic80-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

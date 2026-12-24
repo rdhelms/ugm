@@ -1,0 +1,44 @@
+{
+  "machine": "lua",
+  "name": "Lua 5.3",
+  "summary": "The programming language that very many games are written in, wholly or in part, made at the Pontifical Catholic University of Rio de Janeiro since 1993. Game consoles that exist only as software, such as TIC-80, run games that are Lua programs. UGM describes version 5.3: its compiler, the virtual machine that runs what the compiler makes, and its standard library, without its functions for files and for the operating system.",
+  "parts": {
+    "lua": {
+      "name": "Lua",
+      "about": "Compiles a program's text, runs it, and collects the memory that it no longer uses.",
+      "members": {
+        "program": "Program as loaded",
+        "val": "Memory",
+        "tag": "Kinds of the values in memory",
+        "code": "Instructions being compiled",
+        "interned": "Short strings"
+      }
+    },
+    "lua_bench": {
+      "name": "Lua test bench",
+      "about": "Lua beside a memory for the text that a program prints.",
+      "members": {
+        "vm": "Lua",
+        "text": "Printed text"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "Lua 5.3.6",
+      "url": "https://www.lua.org/ftp/lua-5.3.6.tar.gz",
+      "revision": "5.3.6",
+      "licence": "MIT",
+      "notice": "Copyright (c) 1994-2020 Lua.org, PUC-Rio",
+      "licenceText": "licences/lua-MIT.txt"
+    },
+    {
+      "name": "The C library musl 1.1.21 (src/math)",
+      "url": "https://musl.libc.org/releases/musl-1.1.21.tar.gz",
+      "revision": "1.1.21",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2005-2014 Rich Felker, et al.; the elementary functions: Copyright (c) 1993, 2004 Sun Microsystems, Inc.",
+      "licenceText": "licences/musl-MIT.txt"
+    }
+  ]
+}

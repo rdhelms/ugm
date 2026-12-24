@@ -1,0 +1,149 @@
+{
+  "machine": "tic80",
+  "upstream": {
+    "growquickly_lua": {
+      "url": "https://raw.githubusercontent.com/cxong/GrowQuickly/ef2a370ece6d58339a8acd934eaa17dbcf209555/grow.lua",
+      "bytes": 131316,
+      "sha256": "d90a3ccba29ad4dc3f81e2f59a60e60ac6490a8ff89d35596e85586b0be4aa85"
+    },
+    "growquickly_license": {
+      "url": "https://raw.githubusercontent.com/cxong/GrowQuickly/ef2a370ece6d58339a8acd934eaa17dbcf209555/LICENSE",
+      "bytes": 1061,
+      "sha256": "3bc60fce9d039321d8c54db0c1f4a9277e8340ca0bd48c2981d4cdc8cc6b0d55"
+    },
+    "dyker_tic": {
+      "url": "https://raw.githubusercontent.com/lenaschimmel/dyker/1f5a917d6ec85aa236917d745b497a21bd841b40/release/dyker.tic",
+      "bytes": 94238,
+      "sha256": "5fa61c5386ace01dc72a49eff139f556ef5c7a6a35beec98b7d70e2fbd151e65"
+    },
+    "dyker_license": {
+      "url": "https://raw.githubusercontent.com/lenaschimmel/dyker/1f5a917d6ec85aa236917d745b497a21bd841b40/LICENSE",
+      "bytes": 1070,
+      "sha256": "ff5236d0e5665f5e002a6d5cf2216dd273c238cb25cc5f90fad074372ee30f18"
+    }
+  },
+  "served": {
+    "growquickly_lua": {
+      "name": "Grow Quickly",
+      "about": "Grow Quickly, a game of growing plants written for TIC-80 by congusbongus (the cartridge that its maker publishes as grow.lua)",
+      "file": {
+        "path": "grow.lua",
+        "from": "growquickly_lua",
+        "steps": [],
+        "bytes": 131316,
+        "sha256": "d90a3ccba29ad4dc3f81e2f59a60e60ac6490a8ff89d35596e85586b0be4aa85"
+      },
+      "parts": [
+        {
+          "name": "Grow Quickly",
+          "licence": "MIT",
+          "notice": "Grow Quickly, copyright (c) 2019 Cong, free software under the MIT License (its LICENSE), with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "growquickly_license",
+              "steps": [],
+              "bytes": 1061,
+              "sha256": "3bc60fce9d039321d8c54db0c1f4a9277e8340ca0bd48c2981d4cdc8cc6b0d55"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "dyker_tic": {
+      "name": "DYKER",
+      "about": "DYKER, a game of building dykes written for TIC-80 by Lena Schimmel (the cartridge that its maker publishes as dyker.tic)",
+      "file": {
+        "path": "dyker.tic",
+        "from": "dyker_tic",
+        "steps": [],
+        "bytes": 94238,
+        "sha256": "5fa61c5386ace01dc72a49eff139f556ef5c7a6a35beec98b7d70e2fbd151e65"
+      },
+      "parts": [
+        {
+          "name": "DYKER",
+          "licence": "MIT",
+          "notice": "DYKER, copyright (c) 2022 Lena Schimmel, free software under the MIT License (its LICENSE), with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "dyker_license",
+              "steps": [],
+              "bytes": 1070,
+              "sha256": "ff5236d0e5665f5e002a6d5cf2216dd273c238cb25cc5f90fad074372ee30f18"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "TIC-80 with a cartridge whose file (.tic, .png or .lua) you give. tic80.com/play lists thousands of games, each with a download of its cartridge. Those whose program is written in Lua run here. A game that asks for more than 63 million instructions a second runs slower than in TIC-80.",
+      "roots": [
+        "tic80"
+      ],
+      "storages": {
+        "slot": {
+          "given": "the cartridge's file (.tic, .png or .lua)",
+          "known_by": [
+            {
+              "named": [
+                "*.tic"
+              ]
+            },
+            {
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "89504e470d0a1a0a"
+                ]
+              },
+              "holds": {
+                "hex": "63615274",
+                "at_least": 1
+              }
+            },
+            {
+              "named": [
+                "*.lua"
+              ],
+              "holds": {
+                "hex": "7363726970743a",
+                "at_least": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Grow Quickly",
+      "about": "TIC-80 with the cartridge of this game, which UGM serves under its licence: water the plants, pick the fruit, and keep the crows away. The arrow keys move, and Z begins and works.",
+      "roots": [
+        "tic80"
+      ],
+      "storages": {
+        "slot": {
+          "served": "growquickly_lua"
+        }
+      }
+    },
+    {
+      "name": "DYKER",
+      "about": "TIC-80 with the cartridge of this game, which UGM serves under its licence: with the mouse, build dykes and earn enough coins before the flood comes. It has no sound.",
+      "roots": [
+        "tic80"
+      ],
+      "storages": {
+        "slot": {
+          "served": "dyker_tic"
+        }
+      }
+    }
+  ]
+}

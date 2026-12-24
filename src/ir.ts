@@ -75,8 +75,9 @@ export type Stmt =
 
 // A function or procedure body. Parameters occupy locals 0 .. params-1.
 // `tabled`, which elaboration never gives (only tabulate.ts does), says that a table of a fn's results, for every value
-// of its parameters, is worth its size.
-export type Routine = { name: string; params: Width[]; locals: Width[]; body: Stmt[]; tabled?: true };
+// of its parameters, is worth its size. `sameAs`, when given, names an instruction (instructions.ts) that computes what the
+// body of a fn does; the body alone says what the fn is.
+export type Routine = { name: string; params: Width[]; locals: Width[]; body: Stmt[]; tabled?: true; sameAs?: string };
 
 export type CombAssign = { signal: number; value: Expr };
 export type TickBody = { instance: string; locals: Width[]; body: Stmt[] };
