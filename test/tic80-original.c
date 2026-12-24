@@ -17,7 +17,11 @@
 #include "tools.h"
 
 static u32 frame[4], times[65536], asked;
-static u64 counter(void* data) { return asked < frame[3] ? times[asked++] : times[frame[3] ? frame[3] - 1 : 0]; }
+static int begins;   // the game begins, and the core asks when that is
+static u64 counter(void* data) {
+  if (begins) return begins = 0;
+  return asked < frame[3] ? times[asked++] : times[frame[3] ? frame[3] - 1 : 0];
+}
 static u64 freq(void* data) { return 7864320; }
 static void say(const char* text) { fprintf(stderr, "%s\n", text ? text : "nil"); }
 static void trace(const char* text, u8 color) {}
@@ -76,6 +80,7 @@ int main(int argc, char** argv) {
       left = 0;
     }
     asked = 0;
+    begins = !core->state.initialized;
     tic80_input input;
     input.gamepads.data = frame[0];
     memcpy(&input.mouse, &frame[1], 4);

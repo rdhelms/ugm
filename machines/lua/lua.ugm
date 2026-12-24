@@ -23,6 +23,7 @@
 // call_at + 1 up to, not including, word `top`. The embedder writes its results to the words from call_at on, their
 // number to `answers`, and DELIVER to `doing`; or it writes OTHER to `doing`, and the program calls in its place the Lua
 // function that was given to `host` with the number. Host function 0 gets each string that `print` writes.
+// The program's second argument is a function `text`: text(from, n) is the string of the n bytes of `program` from `from` on.
 //
 // Limits. `HEAP` limits what a program can hold, and STACK_MAX how deep its calls go; beyond them it gets Lua's
 // errors "not enough memory" and "stack overflow". At most 197 coroutines can each have resumed the next. The other limits,

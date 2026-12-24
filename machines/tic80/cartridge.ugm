@@ -321,7 +321,7 @@ component tic80_cartridge(FILE: u32 = 1310720, PROGRAM: u32 = 1048576, CODE_AT: 
       let n: u32 = SECTION_BYTES[k];
       if line < SECTION_LINES[k] {
         used = 7 + n * 2;
-        for i: u32 in 0..240 {
+        for i: u32 in 0..256 {
           if i < n {
             let first: u4 = digit(file[at + 7 + i * 2]);
             let second: u4 = digit(file[at + 8 + i * 2]);

@@ -1,6 +1,6 @@
 // The part of the library that is written in Lua.
 
-const LIBRARY_BYTES: u32 = 87005;
+const LIBRARY_BYTES: u32 = 87028;
 const LIBRARY: u8[LIBRARY_BYTES] = [
   "local native = ...", 10,
   "local type, next, rawget, rawset = native('type'), native('next'), native('rawget'), native('rawset')", 10,
@@ -1777,6 +1777,7 @@ const LIBRARY: u8[LIBRARY_BYTES] = [
   "  if x == nil then return math.atan(y) end", 10,
   "  return native('atan')(y, a_number(2, x, n))", 10,
   "end, 'atan')", 10,
+  "math.atan2 = math.atan", 10,
   "math.fmod = shown(function(...)", 10,
   "  local x, y = ...", 10,
   "  local n = count(...)", 10,

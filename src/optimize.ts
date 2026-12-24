@@ -500,6 +500,7 @@ class Optimizer {
     // The routine's own number while its copy is made, for a call of it with the same constants inside it.
     this.copies.set(key, i);
     const r = of[i];
+    if (r.sameAs) return i;
     const facts: Facts = new Map();
     args.forEach((a, k) => { if (a.k === 'const') this.learn(facts, { k: 'local', w: r.params[k], slot: k }, a.v); });
     const body = this.body(r, facts);

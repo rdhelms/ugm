@@ -175,7 +175,24 @@ function TIC()
   clip()
 end
 `],
-  ['sfx', `${COMMON}
+  ['what a program finds', `${COMMON}
+local seen = {}
+local function names(t, path)
+  if seen[t] then return end
+  seen[t] = true
+  local list = {}
+  for k in pairs(t) do list[#list + 1] = tostring(k) end
+  table.sort(list)
+  for _, k in ipairs(list) do
+    note(path .. k, type(t[k]), math.type(t[k]))
+    if type(t[k]) == 'table' then names(t[k], path .. k .. '.') elseif type(t[k]) ~= 'function' then note(t[k]) end
+  end
+end
+names(_G, '')
+names(getmetatable(''), 'string:')
+function TIC() end
+`],
+  ['sfx, noise as its samples', `${COMMON}
 function BOOT() noise(0xFFE4, 256) for i = 0, 3 do poke(0xFFE4 + R(0, 15) * 16 + i, 0) end noise(0x100E4, 64 * 66) end
 function TIC()
   if R(3) == 1 then sfx(R(-1, 63), pick(R(0, 95), 'C-4', 'F#7', 'B-8', nil, 'xyz'), R(-1, 40), R(0, 3), pick(R(0, 15), {9, 4}, 15, 3), R(-4, 3)) end
@@ -186,7 +203,7 @@ function TIC()
   for i = 0xFF8C, 0xFF9B do note(peek(i)) end
 end
 `],
-  ['music', `${COMMON}
+  ['music, noise as its tracks', `${COMMON}
 local function tracks()
   noise(0x13E64, 8 * 51)
   for t = 0, 7 do
@@ -222,4 +239,6 @@ function SCN(row) poke(0x3FC0 + row % 48, row) poke(0x3FF9, 20 * math.sin((row +
 `],
 ];
 
-export const card = (k: number): string => `-- script: lua\nlocal SEED = ${k + 1}\n${CARDS[k][1]}`;
+// The colours that TIC-80 gives a new cartridge. A program's text without colours has only black.
+export const COLOURS = '\n-- <PALETTE>\n-- 000:1a1c2c5d275db13e53ef7d57ffcd75a7f07038b76425717929366f3b5dc941a6f673eff7f4f4f494b0c2566c86333c57\n-- </PALETTE>\n';
+export const card = (k: number): string => `-- script: lua\nlocal SEED = ${k + 1}\n${CARDS[k][1]}${COLOURS}`;
