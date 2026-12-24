@@ -129,11 +129,21 @@ describe('the machine for a file', () => {
     assert.deepEqual(machinesFor(...opened), ['nes']);
     assert.deepEqual(found(nes, second).map((w) => Object.values(w.gives)[0].name), [nes.name, second.name]);
     const dos = [{ name: 'GAME/GAME.EXE', bytes: Uint8Array.from(ascii('MZ')) }, { name: 'GAME/SETUP.EXE', bytes: Uint8Array.from(ascii('MZ')) }, { name: 'GAME/DATA/LEVEL.DAT', bytes: filled(9) }];
-    assert.deepEqual(found(...dos).map((w) => [w.machine, w.folder]), [['dos-pc', true], ['ibmpc', true]]);
+    assert.deepEqual(found(...dos).map((w) => [w.machine, w.folder, w.instead.map((x) => x.machine)]), [['dos-pc', true, ['ibmpc']]], 'the PC XT yields to the DOS PC, and is offered beside it');
     assert.deepEqual(machinesFor(nes, ...dos), ['nes']);
     const { folder, files } = zipFolder('GAME.ZIP', dos);
     assert.equal(folder, 'GAME');
     assert.deepEqual(commandsOf(files), ['GAME.EXE', 'SETUP.EXE']);
+  });
+
+  test('a folder\'s programs come with the likeliest to start the game first, by their names', () => {
+    const order = (game: string, ...names: string[]) => commandsOf(names.map((path) => ({ path, bytes: new Uint8Array(0) })), game);
+    assert.deepEqual(order('', 'SETUP.EXE', 'INSTALL.EXE', 'README.COM', 'ZORRO.EXE'), ['ZORRO.EXE', 'INSTALL.EXE', 'README.COM', 'SETUP.EXE']);
+    assert.deepEqual(order('', 'AAA.EXE', 'INSTALL.BAT', 'MAZE.BAT'), ['MAZE.BAT', 'AAA.EXE', 'INSTALL.BAT']);
+    assert.deepEqual(order('', 'AAA.EXE', 'DEMO.BAT', 'BBB.BAT', 'KQDEMO.BAT'), ['DEMO.BAT', 'KQDEMO.BAT', 'BBB.BAT', 'AAA.EXE']);
+    assert.deepEqual(order('maze-escape.zip', 'AAA.EXE', 'BBB.BAT', 'MAZE.EXE'), ['MAZE.EXE', 'BBB.BAT', 'AAA.EXE']);
+    assert.deepEqual(order('Mouse Trap.zip', 'AAA.EXE', 'MOUSE.COM'), ['MOUSE.COM', 'AAA.EXE'], 'a program called as the game is');
+    assert.deepEqual(order('', 'DATA/TOOL.EXE', 'NOTES.TXT'), []);
   });
 
   test('the folder of an AGI game, of version 2 or 3, is AGI\'s before it is a DOS program\'s', () => {
