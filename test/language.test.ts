@@ -567,5 +567,14 @@ test('a host pointer, a host time, a shown size and optional media are declared 
   rejects(taken(', optional = 1, removable = 1'), /a removable medium is optional and has a "length"/);
   rejects(taken(', length = n, removable = 1'), /a removable medium is optional and has a "length"/);
   rejects(t('host save m(memory = m, removable = 1);'), /does not take "removable"/);
+  const parted = (args: string, body = '') => t(`reg n: u20 = 0; in w: u20; in a: u1; tick { n = n; ${body} } host media m(memory = m${args});`);
+  const { part } = inline(parted(', length = n, at = w, fetch = a'), 't').host.media[0];
+  assert.equal(inline(parted(', length = n'), 't').host.media[0].part, null);
+  assert.ok(part !== null && part.at !== part.fetch);
+  rejects(parted(', length = n, at = w'), /both "at" and "fetch"/);
+  rejects(parted(', at = w, fetch = a'), /has a "length", of the whole of it/);
+  rejects(parted(', length = n, at = w, fetch = w'), /expected a u1 signal/);
+  rejects(parted(', length = n, at = w, fetch = a', 'm[0] = 1;'), /no tick body writes the memory/);
+  rejects(t('host save m(memory = m, at = x, fetch = f);'), /does not take "at"/);
   rejects('component t { out f: u1; out w: u8; mem fb: u24[4]; comb { f = 1; w = 1; } host video v(memory = fb, width = 2, height = 2, frame = f, shown_width = w); }', /"shown_width" and "shown_height" together/);
 });

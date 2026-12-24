@@ -28,10 +28,9 @@ export function forChildren(e: I.Expr, f: (e: I.Expr) => void): void {
   }
 }
 
-// The result width of a fn, from its return statements (elaboration guarantees that a fn returns).
 // The signals of a Design's host interface that a host reads in the tick of a visit (Executor.run's `reads`): each
-// video's frame signal, the signals of its shown size and of its pixel shape, and each audio output's strobe and
-// channel signals.
+// video's frame signal, the signals of its shown size and of its pixel shape, each audio output's strobe and channel
+// signals, and the signals by which the machine asks for a part of a medium.
 export function hostReads(d: I.Design): number[] {
   const out = new Set<number>();
   for (const v of d.host.video) {
@@ -40,9 +39,31 @@ export function hostReads(d: I.Design): number[] {
     if (!('across' in v.pixelShape)) { out.add(v.pixelShape.acrossSignal); out.add(v.pixelShape.downSignal); }
   }
   for (const a of d.host.audio) { out.add(a.strobe); a.channels.forEach((c) => out.add(c)); }
+  for (const m of d.host.media) if (m.part) { out.add(m.part.fetch); out.add(m.part.at); }
   return [...out];
 }
 
+// The memories that a tick body, a procedure or a function writes.
+export function writtenIn(d: Pick<I.Design, 'ticks' | 'procs' | 'fns'>): Set<number> {
+  const out = new Set<number>();
+  const walk = (body: I.Stmt[]): void => {
+    for (const s of body) {
+      if (s.k === 'set' && s.place.k === 'mem') out.add(s.place.slot);
+      else if (s.k === 'if') { walk(s.then); walk(s.else); }
+      else if (s.k === 'match') for (const a of s.arms) walk(a.body);
+      else if (s.k === 'for') walk(s.body);
+    }
+  };
+  for (const r of [...d.ticks, ...d.procs, ...d.fns]) walk(r.body);
+  return out;
+}
+
+// The signals of a Design's host interface in whose ticks, those in which they are 1, a host acts: each video's frame
+// signal, each audio output's strobe, and the signals that ask for a part of a medium.
+export const hostWatchOf = (d: I.Design): number[] =>
+  [...new Set([...d.host.video.map((v) => v.frame), ...d.host.audio.map((a) => a.strobe), ...d.host.media.flatMap((m) => (m.part ? [m.part.fetch] : []))])];
+
+// The result width of a fn, from its return statements (elaboration guarantees that a fn returns).
 export function fnWidth(r: I.Routine): number {
   let w = 1;
   const visit = (body: I.Stmt[]): void => {
@@ -63,8 +84,9 @@ export class Analysis {
   readonly constant: (bigint | null)[];
   // For each signal: the signal whose value it always has (itself, when it is no alias).
   readonly target: number[];
-  readonly hostWatch: number[]; // the frame and strobe signals of the host interface
+  readonly hostWatch: number[]; // the signals of the host interface in whose ticks the host acts (hostWatchOf)
   readonly readOnly: boolean[]; // memories that no tick body or procedure writes
+  readonly given: boolean[]; // of those, the memories that hold the same from one load to the next: not those of media read in parts
   readonly pure: boolean[]; // fns that read only their locals, constants, tables, and read-only memories
   readonly fixedSig: boolean[]; // signals whose value is a fixed value
   readonly lazy: boolean[]; // signals computed when first read in a settle
@@ -89,17 +111,10 @@ export class Analysis {
         computed.set(this.key(c.value), k);
       }
     }
-    this.hostWatch = [...new Set([...d.host.video.map((v) => v.frame), ...d.host.audio.map((a) => a.strobe)])];
-    this.readOnly = d.mems.map(() => true);
-    const writes = (body: I.Stmt[]): void => {
-      for (const st of body) {
-        if (st.k === 'set' && st.place.k === 'mem') this.readOnly[st.place.slot] = false;
-        else if (st.k === 'if') { writes(st.then); writes(st.else); }
-        else if (st.k === 'match') st.arms.forEach((a) => writes(a.body));
-        else if (st.k === 'for') writes(st.body);
-      }
-    };
-    [...d.procs, ...d.ticks].forEach((r) => writes(r.body));
+    this.hostWatch = hostWatchOf(d);
+    const written = writtenIn(d);
+    this.readOnly = d.mems.map((_, slot) => !written.has(slot));
+    this.given = this.readOnly.map((x, slot) => x && !d.host.media.some((m) => m.part !== null && m.mem === slot));
     // A fn is pure until a read of state or signals, or a call of an impure fn, is found in it.
     this.pure = d.fns.map(() => true);
     for (let changed = true; changed;) {

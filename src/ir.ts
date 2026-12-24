@@ -100,7 +100,13 @@ export type Audio = { name: string; rate: Rational; strobe: number; channels: nu
 // `removable` media is a medium that a person takes out of the machine, and puts another in its place, while the machine
 // runs, such as a disk in a drive: it is optional and has a `length`, whose 0 is how the machine senses that there is
 // none.
-export type Storage = { name: string; mem: number; optional: boolean; length: number | null; removable: boolean };
+// A medium with a `part` is one that the machine reads in parts, such as a disc that a memory of the machine's could not
+// hold. Its memory holds a part of the content: the first elements of it once the host has loaded it, and, after each tick
+// in which the signal `fetch` is 1, its elements from the one on whose number the signal `at` has in that tick (0 past
+// its end). Its `length` counts the elements of the whole content, and says by its width how many there can be. No tick
+// body writes the memory. The content is no state of the machine, as an input is none.
+export type Part = { at: number; fetch: number }; // signal slots
+export type Storage = { name: string; mem: number; optional: boolean; length: number | null; removable: boolean; part: Part | null };
 // A keyboard: bit k of the `in` port `input` is 1 while the person holds the key that types character chars[k], a
 // Unicode code point, with 8 for backspace, 9 for tab, 13 for return, 27 for escape and 127 for delete; 0: no key of
 // the keyboard sets bit k. With `held` empty, the keys type `chars` while no bit that another keyboard of the input

@@ -20,6 +20,7 @@
 import type * as I from './ir.ts';
 import type { Executor } from './executor.ts';
 import { Analysis } from './analysis.ts';
+import { Parts } from './content.ts';
 import { armOf, big, binaryVal, fit, isZero, maskB, maskV, shrV, toVal, wide, type Val } from './values.ts';
 
 export const PASSING = 64;
@@ -197,7 +198,8 @@ export class Trace {
   readonly reads = new Map<number, Cell>();
   private readonly leaves = new Map<number, Node>(); // what was last read at each of them
   private readonly from: Executor;
-  private readonly readOnly: readonly boolean[];
+  private readonly given: readonly boolean[];
+  private readonly parts: Parts;
   private readonly regs: (Node | undefined)[];
   private readonly mems: Map<number, Node>[]; // the elements written or read so far
   private readonly sigs: { at: number; node: Node }[]; // the signals, each as of the tick `at`
@@ -212,11 +214,12 @@ export class Trace {
   private readonly written = new Map<number, number>(); // the tick from which on a place holds what was last written to it
   private readonly keepsLives: boolean;
 
-  constructor(from: Executor, readOnly: readonly boolean[] = new Analysis(from.design).readOnly, keepsLives = false) {
+  constructor(from: Executor, parts = new Parts(from.design), given: readonly boolean[] = new Analysis(from.design).given, keepsLives = false) {
     const d = from.design;
     this.design = d;
     this.from = from;
-    this.readOnly = readOnly;
+    this.given = given;
+    this.parts = parts;
     this.keepsLives = keepsLives;
     this.regs = d.regs.map(() => undefined);
     this.mems = d.mems.map(() => new Map());
@@ -235,8 +238,23 @@ export class Trace {
   // Runs one tick.
   step(): void {
     this.old.clear();
+    const asked = this.parts.media.flatMap((p, k) => (isZero(this.signal(p.fetch).v) ? [] : [{ k, at: Number(this.signal(p.at).v) }]));
     for (const t of this.design.ticks) this.block(t.body, { locals: t.locals.map((w) => constant(w, wide(w) ? 0n : 0)), result: null });
     this.ticks++;
+    for (const { k, at } of asked) this.fill(k, at);
+  }
+
+  // Fills the memory of a medium that the machine reads in parts, as the host does after a tick that asks for it.
+  private fill(k: number, from: number): void {
+    const { mem, per } = this.parts.media[k];
+    const { size, width } = this.design.mems[mem];
+    const bytes = this.parts.bytes(k, from);
+    for (let index = 0; index < size; index++) {
+      let v = 0n;
+      for (let j = per - 1; j >= 0; j--) v = (v << 8n) | BigInt(bytes[index * per + j] ?? 0);
+      this.mems[mem].set(index, leaf(width, toVal(v, width), { op: 'cell', cell: { slot: mem, index } }));
+      this.wrote(this.key(mem, index), this.ticks);
+    }
   }
 
   // What the machine keeps at a cell now, as an expression.
@@ -318,7 +336,7 @@ export class Trace {
     if (x) return x;
     const w = this.design.mems[slot].width;
     const v = toVal(this.from.memValue(slot, index), w);
-    const node: Node = this.readOnly[slot] ? constant(w, v, [{ slot, index }]) : leaf(w, v, { op: 'cell', cell: { slot, index } });
+    const node: Node = this.given[slot] ? constant(w, v, [{ slot, index }]) : leaf(w, v, { op: 'cell', cell: { slot, index } });
     this.mems[slot].set(index, node);
     return node;
   }
@@ -330,11 +348,11 @@ export class Trace {
     const index = Number(at.v);
     const x = this.element(slot, index);
     const k = this.key(slot, index);
-    if (!this.readOnly[slot]) this.saw(k, slot, index, x);
-    if (size <= PASSING && !this.readOnly[slot]) return x;
+    if (!this.given[slot]) this.saw(k, slot, index, x);
+    if (size <= PASSING && !this.given[slot]) return x;
     this.reads.delete(k);
     this.reads.set(k, { slot, index });
-    if (this.readOnly[slot]) return x;
+    if (this.given[slot]) return x;
     // Reads of one value at one place are one leaf.
     let known = this.leaves.get(k);
     if (!known || known.v !== x.v) this.leaves.set(k, known = leaf(width, x.v, { op: 'cell', cell: { slot, index } }));

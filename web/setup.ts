@@ -89,7 +89,8 @@
 //             ({"every": n, "first": k}: in each n-byte block of the file, the first k bytes are all one value).
 
 import { allFiles, blankDisk, isDosName, withBootSector, writeFiles } from './fat.ts';
-import { unzip } from './zip.ts';
+import { isLarge, startOf, whole, type FileBytes } from './files.ts';
+import { unzipFile } from './zip.ts';
 import { sha256 } from '../src/sha256.ts';
 import { formatRoot, parseRoot } from '../src/elaborate.ts';
 
@@ -454,12 +455,15 @@ export function setupOfRoot(setups: Setups, root: string, chosen: string | null 
 }
 
 // Whether the file of this name and content meets all of the conditions.
-export function meets(c: Conditions, name: string, file: Uint8Array): boolean {
+// (Of a large file only its start is held (files.ts), so it meets no condition on all of its bytes.)
+export function meets(c: Conditions, name: string, given: FileBytes): boolean {
   if (c.named) {
     const own = name.split(/[/\\]/).at(-1)!;
     if (!c.named.some((n) => new RegExp(`^${n.split('*').map((t) => t.replace(/[^A-Za-z0-9]/g, '\\$&')).join('.*')}$`, 'is').test(own))) return false;
   }
-  if (c.bytes && !c.bytes.includes(file.length)) return false;
+  if (c.bytes && !c.bytes.includes(given.length)) return false;
+  if (isLarge(given) && (c.holds || c.accesses || c.uniform)) return false;
+  const file = startOf(given);
   const bytesOf = (hex: string) => hex.match(/../g)!.map((h) => parseInt(h, 16));
   if (!c.at.every(({ offset, hex }) => hex.some((h) => bytesOf(h).every((b, i) => file[offset + i] === b)))) return false;
   if (c.holds) {
@@ -488,10 +492,10 @@ export function meets(c: Conditions, name: string, file: Uint8Array): boolean {
 
 // The root that a setup's root_by chooses for the given file: the root of the first rule whose conditions it meets, or
 // null when none does (or the setup has no rules).
-export const chooseRoot = (setup: Setup, name: string, file: Uint8Array): string | null => setup.rootBy.find((r) => meets(r, name, file))?.root ?? null;
+export const chooseRoot = (setup: Setup, name: string, file: FileBytes): string | null => setup.rootBy.find((r) => meets(r, name, file))?.root ?? null;
 
 // Whether `bytes` is the file `f`, exactly.
-export const isFile = (f: SetupFile, bytes: Uint8Array): boolean => bytes.length === f.bytes && sha256(bytes) === f.sha256;
+export const isFile = (f: SetupFile, bytes: FileBytes): boolean => bytes.length === f.bytes && (isLarge(bytes) ? bytes.sha256 : sha256(bytes)) === f.sha256;
 
 // The folder's files that a FAT disk holds (each name of the path a DOS name), in the order of their paths, and the
 // paths of the others.
@@ -522,8 +526,10 @@ export function zipFolder(name: string, entries: { name: string; bytes: Uint8Arr
 // size in bytes (HostInfo.media); given: the files the person gave for the storages with `given`, by storage. The storages that the setup does not make this time (a folder's storage that the
 // folder does not go to, and the storages made with it) are absent. Throws, naming what is missing or does not fit,
 // when the content cannot be made.
-export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given: Record<string, Uint8Array> = {}): Promise<Record<string, Uint8Array>> {
-  const out: Record<string, Uint8Array> = {};
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given?: Record<string, Uint8Array>): Promise<Record<string, Uint8Array>>;
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => FileBytes | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given?: Record<string, FileBytes>): Promise<Record<string, FileBytes>>;
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => FileBytes | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given: Record<string, FileBytes> = {}): Promise<Record<string, FileBytes>> {
+  const out: Record<string, FileBytes> = {};
   const enc = new TextEncoder();
   for (const name of Object.keys(setup.storages)) if (sizes[name] === undefined) throw new Error(`the machine has no storage "${name}"`);
   // The folder's disk: the first storage with `folder` whose blank disk holds the folder's files.
@@ -553,7 +559,7 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
   for (const [name, src] of Object.entries(setup.storages)) {
     if (!made(name) || (src.with !== null && !made(src.with))) continue;
     const size = sizes[name];
-    let bytes: Uint8Array;
+    let bytes: FileBytes;
     if (src.file !== null) {
       const f = setups.files[src.file];
       const given = supplied(src.file);
@@ -561,17 +567,17 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
       if (!isFile(f, given)) throw new Error(`the file supplied as ${f.name} is not the one this setup names (${f.bytes} bytes, SHA-256 ${f.sha256})`);
       if (src.entry === null) bytes = given;
       else {
-        const e = (await unzip(given)).files.find((x) => x.name === src.entry);
+        const e = (await unzipFile(given)).files.find((x) => x.name === src.entry);
         if (!e) throw new Error(`${f.name} holds no ${src.entry}`);
-        bytes = e.bytes;
+        bytes = await whole(e.bytes);
       }
     } else if (src.given !== null) {
       const file = given[name];
       if (!file && src.optional) continue;
       if (!file) throw new Error(`${src.given} is not given`);
-      bytes = placed(setups, file, src.into);
+      bytes = await placed(setups, file, src.into);
     } else if (src.served !== null) {
-      bytes = placed(setups, await servedMedium(src.served), src.into);
+      bytes = await placed(setups, await servedMedium(src.served), src.into);
     } else if (src.made !== null) {
       bytes = Uint8Array.from(atob(setups.made[src.made].base64), (ch) => ch.charCodeAt(0));
     } else {
@@ -579,8 +585,8 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     }
     const texts: { path: string; bytes: Uint8Array }[] = Object.entries(src.write).map(([path, text]) => ({ path, bytes: enc.encode(text.replaceAll('{command}', command).replaceAll('{folder}', disk === null ? '' : setup.storages[disk.name].folder!)) }));
     for (const [path, id] of Object.entries(src.writeServed)) texts.push({ path, bytes: await servedMedium(id) });
-    if (texts.length > 0) bytes = writeFiles(bytes, texts);
     if (bytes.length > size) throw new Error(`${name} holds ${size} bytes; its content is ${bytes.length}`);
+    if (texts.length > 0) bytes = writeFiles(await whole(bytes), texts);
     out[name] = bytes;
   }
   return out;
@@ -594,8 +600,8 @@ export function blankBytes(b: Blank): Uint8Array {
 }
 
 // The file as a storage of a setup takes it: placed in a made medium, where the setup says so.
-export const placed = (setups: Setups, file: Uint8Array, into: Into | null): Uint8Array =>
-  (into === null ? file : placeGiven(Uint8Array.from(atob(setups.made[into.made].base64), (ch) => ch.charCodeAt(0)), file, into));
+export const placed = async (setups: Setups, file: FileBytes, into: Into | null): Promise<FileBytes> =>
+  (into === null ? file : placeGiven(Uint8Array.from(atob(setups.made[into.made].base64), (ch) => ch.charCodeAt(0)), await whole(file), into));
 
 // A made medium's bytes with a given or served file placed in them, as `into` says (setups.json, `given`).
 export function placeGiven(medium: Uint8Array, given: Uint8Array, into: Into): Uint8Array {

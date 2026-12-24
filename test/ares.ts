@@ -5,12 +5,13 @@
 
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback, execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { sha256 } from '../src/index.ts';
 import { root } from './load.ts';
+import { holdsIn } from './part.ts';
 
 const execFile = promisify(execFileCallback);
 
@@ -58,6 +59,17 @@ export async function aresOracle(c: AresConsole): Promise<string | null> {
   const driver = join(root, 'test', `${c.name}-ares-oracle.cpp`);
   const exe = join(dir, `oracle-${sha256(readFileSync(driver)).slice(0, 16)}`);
   if (existsSync(exe)) return exe;
+  // Several test files build the same console, and may run at the same time: one builds it, and the others wait for it.
+  const built = await holdsIn(new URL(`../.cache/test-locks/ares-${c.name}/`, import.meta.url)).exclusive();
+  try {
+    if (!existsSync(exe)) await build(c, dir, driver, exe);
+  } finally {
+    built();
+  }
+  return exe;
+}
+
+async function build(c: AresConsole, dir: string, driver: string, exe: string): Promise<void> {
   const src = sources(c);
   const gen = join(dir, 'gen');
   mkdirSync(join(gen, 'ares', 'resource'), { recursive: true });
@@ -76,6 +88,7 @@ export async function aresOracle(c: AresConsole): Promise<string | null> {
     for (let job = queue.shift(); job; job = queue.shift()) await execFile(job[0], job[1], { maxBuffer: 1 << 26 });
   }));
   const objects = [...units.map((_, k) => `${k}.o`), 'oracle.o', 'libco.o'].map((o) => join(obj, o));
-  execFileSync('c++', ['-o', exe, ...objects, '-lpthread', '-ldl']);
-  return exe;
+  // The program has its name once it is whole.
+  execFileSync('c++', ['-o', `${exe}.partial`, ...objects, '-lpthread', '-ldl']);
+  renameSync(`${exe}.partial`, exe);
 }

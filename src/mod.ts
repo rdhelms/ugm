@@ -20,6 +20,7 @@ import { parse } from './syntax.ts';
 import type { Executor } from './executor.ts';
 import type { Session } from './host.ts';
 import { decode, encodePart, fix, placedBy, targetBytes, targetKey, targetMemory, type Lenses, type Path, type Target, type Value } from './lens.ts';
+import { partOf, sha256Of, type Medium } from './content.ts';
 import { sha256 } from './sha256.ts';
 
 export const MOD_FORMAT = 'ugm mod 0';
@@ -115,19 +116,24 @@ export function editTarget(e: Edit, lenses: Lenses): string {
   return 'lens' in e ? targetKey(lensOf(lenses, e.lens).target) : e.target;
 }
 
+// The contents, by target key, that a mod's rules can name in its base and no edit can change: those of the media that the
+// machine reads in parts (ir.ts, Storage).
+export type Media = ReadonlyMap<string, Uint8Array | Medium>;
+
 // Applies a mod to the person's own contents. Fails, changing nothing, unless every base fingerprint matches.
-export function applyMod(mod: Mod, contents: Contents, lenses: Lenses): { contents: Contents; undo: Undo } {
+export function applyMod(mod: Mod, contents: Contents, lenses: Lenses, media: Media = new Map()): { contents: Contents; undo: Undo } {
   if (mod.machine !== lenses.machine) throw new Error(`the mod is for machine ${mod.machine}, the lenses for ${lenses.machine}`);
   for (const [key, fp] of Object.entries(mod.base)) {
-    const c = contents.get(key);
+    const c = contents.get(key) ?? media.get(key);
     if (!c) throw new Error(`the mod changes ${key}, which was not given`);
-    if (fingerprint(c) !== fp) throw new Error(`${key} is not the content this mod was made for`);
+    if (sha256Of(c) !== fp) throw new Error(`${key} is not the content this mod was made for`);
   }
   const out: Contents = new Map([...contents].map(([k, v]) => [k, v.slice()]));
   for (const e of mod.edits) {
     const key = editTarget(e, lenses);
     if (!(key in mod.base)) throw new Error(`an edit changes ${key}, which has no fingerprint in the mod`);
-    const c = out.get(key)!;
+    const c = out.get(key);
+    if (!c) throw new Error(`an edit changes ${key}, which the machine reads in parts`);
     if ('lens' in e) {
       // A lens placed by other content is fixed in the content as the edits before this one left it; that content
       // must have a fingerprint too, so that the edit lands where its maker saw it.
@@ -142,7 +148,7 @@ export function applyMod(mod: Mod, contents: Contents, lenses: Lenses): { conten
     }
   }
   const runs: Undo['runs'] = [];
-  for (const key of Object.keys(mod.base)) {
+  for (const key of Object.keys(mod.base).filter((k) => contents.has(k))) {
     for (const r of changedRuns(contents.get(key)!, out.get(key)!)) runs.push({ target: key, offset: r.offset, bytes: contents.get(key)!.slice(r.offset, r.offset + r.length) });
   }
   return { contents: out, undo: { machine: mod.machine, runs } };
@@ -212,11 +218,11 @@ export function diffMod(machine: string, base: Contents, edited: Contents): Mod 
 // What is wrong with a mod as something to share: each problem, or none. A raw edit must not write a byte that the
 // base already holds at that place, and no BASE_RUN changed bytes in a row of the mod's effect may appear anywhere
 // in a base content it names; nor may the numbers that the rules list, as bytes, unless all BASE_RUN are the same.
-export function checkMod(mod: Mod, base: Contents, lenses: Lenses): string[] {
+export function checkMod(mod: Mod, base: Contents, lenses: Lenses, media: Media = new Map()): string[] {
   const problems: string[] = [];
   let applied: Contents;
   try {
-    applied = applyMod(mod, base, lenses).contents;
+    applied = applyMod(mod, base, lenses, media).contents;
   } catch (e) {
     return [(e as Error).message];
   }
@@ -237,7 +243,7 @@ export function checkMod(mod: Mod, base: Contents, lenses: Lenses): string[] {
     const k = hex(run);
     if (!runs.has(k)) runs.set(k, where);
   };
-  for (const key of Object.keys(mod.base)) {
+  for (const key of Object.keys(mod.base).filter((k) => base.has(k))) {
     const after = applied.get(key)!;
     for (const r of changedRuns(base.get(key)!, after)) {
       for (let i = r.offset; i + BASE_RUN <= r.offset + r.length; i++) note(after.subarray(i, i + BASE_RUN), `the change to ${key} repeats ${BASE_RUN} bytes of base content`);
@@ -249,16 +255,18 @@ export function checkMod(mod: Mod, base: Contents, lenses: Lenses): string[] {
       if (run.some((x) => x !== run[0])) note(run, `the rules repeat ${BASE_RUN} bytes of base content in ${what}`);
     }
   }
-  return [...problems, ...repeated(runs, Object.keys(mod.base).map((k) => base.get(k)!))];
+  return [...problems, ...repeated(runs, Object.keys(mod.base).map((k) => base.get(k) ?? media.get(k)!))];
 }
 
 // What `runs` says of those of its runs (as hex) that are anywhere in `contents`, each thing it says once.
-function repeated(runs: Map<string, string>, contents: Uint8Array[]): string[] {
+const BLOCK = 2 ** 20; // how much of a content is looked through at once
+function repeated(runs: Map<string, string>, contents: (Uint8Array | Medium)[]): string[] {
   if (runs.size === 0) return [];
   const starts = new Uint8Array(65536); // by a run's first two bytes, so that few places need more than a look
   for (const k of runs.keys()) starts[parseInt(k.slice(0, 4), 16)] = 1;
   const found = new Set<string>();
-  for (const c of contents) {
+  for (const x of contents) for (let at = 0; at + BASE_RUN <= x.length; at += BLOCK) {
+    const c = partOf(x, at, BLOCK + BASE_RUN - 1);
     for (let i = 0; i + BASE_RUN <= c.length; i++) {
       if (starts[(c[i] << 8) | c[i + 1]] === 0) continue;
       const k = hex(c.subarray(i, i + BASE_RUN));

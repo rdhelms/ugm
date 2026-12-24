@@ -3,7 +3,7 @@
 import { after, beforeEach } from 'node:test';
 import { describe, measuredTest, partsOnlyTest as test } from './part.ts'; // every test here needs a browser
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { crc32 } from 'node:zlib';
@@ -17,7 +17,8 @@ import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
 import { nrom, picture } from './nes-programs.ts';
 import { numberedDisk, timesFound } from './atari-disks.ts';
-import { descriptionOf, eventsOf, fingerprint, parseMod, replay, Session, sha256, snapshot, type Recording } from '../src/index.ts';
+import { colourDisc } from './playstation-discs.ts';
+import { descriptionOf, eventsOf, fingerprint, parseMod, replay, Session, sha256, sha256Of, snapshot, type Recording } from '../src/index.ts';
 import { arrived, departed, newId, received, refusal, type Peer } from '../rooms/relay.ts';
 import { ROOMS } from '../web/together.ts';
 import { replayRecording } from '../web/replay.ts';
@@ -1033,6 +1034,8 @@ describe('a game on several disks', () => {
     await page.click('#snapshot');
     await page.waitForSelector('#states li');
     await page.click('#run');
+    // About 10 seconds of the machine's time with the first disk's colour, so that a Back that is let go late still shows it.
+    await page.waitForFunction((to) => Number(document.getElementById('status')!.dataset.tick) >= to, await tickOf(page) + 18_000_000);
     await page.selectOption('#speed', '1');
     await press(page, 2, 'Put in');
     await found(page, 2, 1);
@@ -1074,6 +1077,89 @@ describe('a game on several disks', () => {
     await found(page, 1, 2);
     await shows(page, first);
     await close();
+  });
+});
+
+// Discs too large for the page to hold (web/files.ts), of a program that fills the picture with a colour that it reads from
+// far into the disc in the drive (playstation-discs.ts).
+describe('a game on several full-size discs', () => {
+  beforeEach(start);
+
+  const NAMES = [1, 2].map((n) => `Colours (Disc ${n} of 2).bin`);
+  const opens = async (page: Page, act: () => Promise<unknown>): Promise<void> => {
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await act();
+    await ready(page);
+    await page.selectOption('#speed', 'max');
+  };
+  const [RED, GREEN, BLACK] = ['206 41 82', '16 231 33', '0 0 0'];
+  const shows = async (page: Page, want: string): Promise<void> => {
+    await page.waitForFunction((want) => {
+      const c = document.querySelector<HTMLCanvasElement>('#screens canvas')!;
+      return c.width === 320 && [...c.getContext('2d')!.getImageData(100, 100, 1, 1).data].slice(0, 3).join(' ') === want;
+    }, want, { timeout: 60_000 });
+  };
+  const change = async (page: Page, n: number, press: string): Promise<void> => {
+    await page.click('#disks');
+    await page.click(`#disks-list li:has(strong:text-is("${NAMES[n - 1]}")) button:text-is("${press}")`);
+  };
+  // The keys under which this browser keeps each large file's bytes.
+  const large = (page: Page) => page.evaluate(() => new Promise<string[]>((resolve, reject) => {
+    const r = indexedDB.open('ugm', 1);
+    r.onerror = () => reject(r.error);
+    r.onsuccess = () => {
+      const all = r.result.transaction('kv').objectStore('kv').getAllKeys(IDBKeyRange.bound('large/', 'large/~'));
+      all.onsuccess = () => { r.result.close(); resolve(all.result.map(String)); };
+    };
+  }));
+
+  test('its discs open as one game, each kept once; the program reads the disc that the person puts in; a save state and the game opened again have the disc of that moment; and a removed game leaves nothing of them', async () => {
+    const path = (name: string) => join(scratch, name);
+    const shas = [colourDisc([200, 40, 80]), colourDisc([16, 224, 32])].map((disc, k) => {
+      const f = openSync(path(NAMES[k]), 'w');
+      for (let at = 0; at < disc.length; at += 2 ** 22) writeSync(f, disc.read(at, 2 ** 22));
+      closeSync(f);
+      return disc.sha256();
+    });
+    writeFileSync(path('Colours.cue'), `FILE "${NAMES[0]}" BINARY\n`);
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${server.url}play/`);
+    await page.waitForSelector('#library:not([hidden]) .card');
+    await opens(page, () => page.setInputFiles('#file', [NAMES[1], NAMES[0], 'Colours.cue'].map(path)));
+    assert.equal(await page.textContent('#name'), 'Colours');
+    await shows(page, RED);
+    assert.deepEqual(await large(page), shas.map((x) => `large/${x}`).sort());
+    await openState(page);
+    await page.click('#snapshot');
+    await page.waitForSelector('#states li');
+    await change(page, 1, 'Take out');
+    await shows(page, BLACK);
+    await change(page, 2, 'Put in');
+    await shows(page, GREEN);
+    await page.click('#states li button:text("Restore")');
+    await shows(page, RED);
+    await change(page, 2, 'Put in');
+    await shows(page, GREEN);
+    // Left with the second disc in, the game goes on with it, and a state of the visit before has the first.
+    await page.click('a.back');
+    await page.waitForSelector('#library:not([hidden]) li[data-game]');
+    await opens(page, () => page.click('li[data-game] .card'));
+    await shows(page, GREEN);
+    await openState(page);
+    await page.click('#states li button:text("Restore")');
+    await shows(page, RED);
+    assert.equal(await page.isVisible('#error'), false);
+    await page.click('a.back');
+    await page.waitForSelector('#library:not([hidden]) li[data-game]');
+    await page.click('li[data-game] .card-remove');
+    await page.click('li[data-game] .card-remove:text("Remove it and its saves")');
+    await page.waitForSelector('li[data-game]', { state: 'detached' });
+    assert.deepEqual(await large(page), []);
+    assert.deepEqual(errors, []);
+    await context.close();
   });
 });
 
@@ -3255,7 +3341,7 @@ describe('a DOS game with the mouse, set up in the page', () => {
       const log = recording.events;
       assert.equal(recording.start.tick, 0);
       if (made === 0) {
-        const loads = s.log.filter((e) => e.kind === 'load').map((e) => ({ tick: e.tick, kind: e.kind, name: e.name, sha256: sha256(e.bytes) }));
+        const loads = s.log.filter((e) => e.kind === 'load').map((e) => ({ tick: e.tick, kind: e.kind, name: e.name, sha256: sha256Of(e.bytes) }));
         assert.deepEqual(log.filter((e) => e.kind === 'load'), loads, 'the page loaded the files that Node loaded');
       }
       for (const e of log.slice(made)) {

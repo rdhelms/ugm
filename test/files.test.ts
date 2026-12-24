@@ -1,0 +1,71 @@
+// The files that the Play page does not read into memory whole (web/files.ts): what is known of them, and what an archive
+// (web/zip.ts) and a mod's rules (src/mod.ts) make of them.
+
+import { test } from './part.ts';
+import assert from 'node:assert/strict';
+import { applyMod, checkMod, MOD_FORMAT, sha256, type Medium } from '../src/index.ts';
+import { sha256In } from '../src/content.ts';
+import { isLarge, LARGE, readBytes, sameBytes, whole, type Large } from '../web/files.ts';
+import { meets } from '../web/setup.ts';
+import { unzipFile, zip } from '../web/zip.ts';
+
+const bytes = new Uint8Array(LARGE + 3);
+for (let i = 0; i < bytes.length; i += 4099) bytes[i] = i >> 5;
+bytes.set([1, 2, 3], LARGE);
+
+test('a file of more than LARGE bytes stays a Blob, with its SHA-256 and its start; a smaller one is held whole', async () => {
+  const said: number[] = [];
+  const file = await readBytes(new Blob([bytes]), (part) => said.push(part)) as Large;
+  assert.ok(isLarge(file));
+  assert.deepEqual([file.length, file.sha256], [bytes.length, sha256(bytes)]);
+  assert.deepEqual(file.head, bytes.subarray(0, file.head.length));
+  assert.ok(said.length > 1 && said.every((x, i) => x >= 0 && x < 1 && (i === 0 || x > said[i - 1])));
+  assert.deepEqual(await whole(file), bytes);
+  assert.equal(sameBytes(file, bytes), true);
+  assert.equal(sameBytes(file, bytes.map((x, i) => (i === 5 ? 1 : x))), false);
+  assert.ok(await readBytes(new Blob([bytes.subarray(3)])) instanceof Uint8Array);
+  // A rule reads the start and the length; it knows nothing of the rest.
+  const none = { named: null, at: [], bytes: null, holds: null, accesses: null, uniform: null };
+  assert.equal(meets({ ...none, at: [{ offset: 4099, hex: ['80'] }], bytes: [bytes.length] }, 'x', file), true);
+  assert.equal(meets({ ...none, at: [{ offset: LARGE, hex: ['010203'] }] }, 'x', file), false);
+  assert.equal(meets({ ...none, holds: { hex: '010203', atLeast: 1 } }, 'x', file), false);
+});
+
+test('a large file in an archive, stored or deflated, comes out of it as one', async () => {
+  const small = new Uint8Array([7, 8, 9]);
+  const stored = zip([{ name: 'disc.bin', bytes }, { name: 'disc.cue', bytes: small }]);
+  for (const archive of [stored, await readBytes(new Blob([stored as BlobPart]))]) {
+    const { files } = await unzipFile(archive);
+    assert.deepEqual(files.map((f) => [f.name, isLarge(f.bytes) ? f.bytes.sha256 : f.bytes]), [['disc.bin', sha256(bytes)], ['disc.cue', small]]);
+  }
+  // The same entry deflated: its data, method and packed length changed in the archive.
+  const packed = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+  const one = zip([{ name: 'disc.bin', bytes }]);
+  const data = 30 + 'disc.bin'.length;
+  const rest = one.slice(data + bytes.length);
+  const archive = new Uint8Array(data + packed.length + rest.length);
+  archive.set(one.subarray(0, data));
+  archive.set(packed, data);
+  archive.set(rest, data + packed.length);
+  const v = new DataView(archive.buffer);
+  v.setUint16(data + packed.length + 10, 8, true);
+  v.setUint32(data + packed.length + 20, packed.length, true);
+  v.setUint32(archive.length - 22 + 16, data + packed.length, true);
+  const { files } = await unzipFile(archive);
+  assert.deepEqual(files.map((f) => isLarge(f.bytes) && f.bytes.sha256), [sha256(bytes)]);
+});
+
+test('a mod\'s rules can be for a medium that the machine reads in parts, no edit can change one, and no rules may repeat it', () => {
+  const data = Uint8Array.from({ length: 2 ** 21 }, (_, i) => (i * 7 + (i >> 9)) & 255);
+  const disc: Medium = { length: data.length, read: (at, count) => data.slice(at, at + count), sha256: () => sha256In(disc) };
+  const media = new Map([['storage:disc', disc]]);
+  const lenses = { machine: 't', root: 't', content: {}, lenses: [] };
+  const mod = { format: MOD_FORMAT, machine: 't', base: { 'storage:disc': sha256(data) }, edits: [], rules: 'rules r { machine t; at machine.f; }' } as const;
+  const asMod = (x: object) => ({ ...mod, edits: [], ...x });
+  assert.deepEqual(checkMod(asMod({}), new Map(), lenses, media), []);
+  assert.throws(() => applyMod(asMod({ base: { 'storage:disc': sha256(new Uint8Array(3)) } }), new Map(), lenses, media), /not the content this mod was made for/);
+  assert.throws(() => applyMod(asMod({ edits: [{ target: 'storage:disc', offset: 0, bytes: '05' }] }), new Map(), lenses, media), /reads in parts/);
+  // A run that lies across two of the blocks that the content is looked through in.
+  const table = [...data.subarray(2 ** 20 - 4, 2 ** 20 + 4)].join(', ');
+  assert.match(checkMod(asMod({ rules: `rules r { machine t; at machine.f; const T: u8[8] = [${table}]; }` }), new Map(), lenses, media).join(), /repeat 8 bytes of base content/);
+});
