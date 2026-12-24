@@ -6,6 +6,7 @@
 // case the bytes that its caseBytes gives. It writes for each case what that check's Runner gives for it.
 
 #include "emu.h"
+#include <algorithm>
 #include <map>
 #define protected public // the driver sets the processor's registers and runs it instruction by instruction
 #define private public

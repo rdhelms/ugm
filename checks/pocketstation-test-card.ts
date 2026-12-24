@@ -363,7 +363,7 @@ export const pocketstationTestCard: Check = {
     const { machine } = s;
     s.load('bios', kernel());
     s.load('card', testCard());
-    s.setInput('now', BigInt(Date.UTC(2026, 1, 28, 23, 59, 58) / 1000));
+    s.setInput('now', 1772323198n); // 28 February 2026, 23:59:58
     const items: ItemResult[] = [];
     const part = (id: string, wrong: string): void => {
       items.push({ id, passed: wrong === '' ? 1 : 0, total: 1, failures: wrong === '' ? [] : [wrong] });
