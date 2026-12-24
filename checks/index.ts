@@ -86,6 +86,7 @@ import { pacmanMame } from './pacman-mame.ts';
 import { ay38910Mame, ay38914Mame, ym2149Mame } from './ay38910-mame.ts';
 import { cp1610Mame } from './cp1610-mame.ts';
 import { i8048Mame } from './i8048-mame.ts';
+import { i8244Mame } from './i8244-mame.ts';
 import { sticMame } from './stic-mame.ts';
 import { intellivisionTestCard } from './intellivision-test-card.ts';
 import { i8237Mame } from './i8237-mame.ts';
@@ -135,6 +136,7 @@ export const CHECKS: Check[] = [
   ay38914Mame,
   cp1610Mame,
   i8048Mame,
+  i8244Mame,
   sticMame,
   intellivisionTestCard,
   ym2149Mame,

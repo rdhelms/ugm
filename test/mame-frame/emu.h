@@ -42,6 +42,13 @@ enum endianness_t { ENDIANNESS_LITTLE, ENDIANNESS_BIG };
 template <typename T, typename N> constexpr T BIT(T x, N n) { return (x >> n) & 1; }
 template <typename T, typename N, typename W> constexpr T BIT(T x, N n, W w) { return (x >> n) & ((T(1) << w) - 1); }
 
+// The bits of `x` that are named, the first the highest.
+template <unsigned Bits, typename T, typename... N> constexpr T bitswap(T x, N... n) {
+  T out = 0;
+  ((out = out << 1 | (x >> n & 1)), ...);
+  return out;
+}
+
 union PAIR16 {
   struct { u8 l, h; } b;
   struct { s8 l, h; } sb;
@@ -60,13 +67,19 @@ union PAIR {
   exit(3);
 }
 
-struct rectangle {};
+struct rectangle {
+  int min_x = 0, max_x = -1, min_y = 0, max_y = -1;
+  bool contains(int x, int y) const { return x >= min_x && x <= max_x && y >= min_y && y <= max_y; }
+};
 
 struct bitmap_ind16 {
   int width = 0;
   std::vector<u16> dots;
   u16 &pix(int y, int x = 0) { return dots[y * width + x]; }
   void fill(u16 colour) { std::fill(dots.begin(), dots.end(), colour); }
+  void fill(u16 colour, const rectangle &r) {
+    for (int y = r.min_y; y <= r.max_y; y++) for (int x = r.min_x; x <= r.max_x; x++) pix(y, x) = colour;
+  }
   void plot_box(int x, int y, int w, int h, u16 colour) {
     for (int r = y; r < y + h; r++) for (int c = x; c < x + w; c++) pix(r, c) = colour;
   }
@@ -132,6 +145,9 @@ struct timer_expired_delegate {
 struct scheduler {
   void trigger(int) {}
   void synchronize(timer_expired_delegate, int = 0) {}
+};
+struct emu_timer {
+  template <typename... T> void adjust(T &&...) {}
 };
 struct running_machine {
   scheduler &scheduler() { static ::scheduler s; return s; }
@@ -204,6 +220,7 @@ public:
   virtual ~device_t() {}
   running_machine &machine() const { static running_machine m; return m; }
   template <typename... T> void save_item(T &&...) {}
+  template <typename... T> void save_pointer(T &&...) {}
   template <typename... T> void logerror(T &&...) const {}
   template <typename T> u64 attotime_to_clocks(T) const { return 0; }
   virtual const tiny_rom_entry *device_rom_region() const { return nullptr; }
@@ -213,6 +230,7 @@ public:
   virtual void device_post_load() {}
   virtual void device_stop() {}
   virtual void device_config_complete() {}
+  template <typename... T> emu_timer *timer_alloc(T &&...) { static emu_timer t; return &t; }
   u32 clock() const { return m_clock; }
 
 protected:
@@ -224,8 +242,27 @@ public:
   device_video_interface(const machine_config &, device_t &) {}
   void set_screen(screen_device *s) { m_screen = s; }
   screen_device &screen() const { return *m_screen; }
+  bool has_screen() const { return m_screen != nullptr; }
 private:
   screen_device *m_screen = nullptr;
+};
+
+// Sound, of which a driver takes what the chip puts in a stream.
+struct stream_buffer { using sample_t = float; };
+struct read_stream_view {};
+struct write_stream_view {
+  std::vector<float> taken;
+  int samples() const { return int(taken.size()); }
+  void put(int at, float v) { taken[at] = v; }
+};
+struct sound_stream {
+  void update() {}
+};
+class device_sound_interface {
+public:
+  device_sound_interface(const machine_config &, device_t &) {}
+  sound_stream *stream_alloc(int, int, u32) { static sound_stream s; return &s; }
+  virtual void sound_stream_update(sound_stream &, std::vector<read_stream_view> const &, std::vector<write_stream_view> &) {}
 };
 
 class cpu_device : public device_t {
