@@ -100,7 +100,7 @@ export function transfer(a: Asm68k, from: number, words: number, to: number): vo
   a.move('l', imm((to | 0x80) >>> 0), ind(2));
 }
 
-const words = (at: number, list: ArrayLike<number>, rom: Uint8Array): void => {
+export const words = (at: number, list: ArrayLike<number>, rom: Uint8Array): void => {
   for (let k = 0; k < list.length; k++) { rom[at + 2 * k] = list[k] >> 8; rom[at + 2 * k + 1] = list[k] & 0xff; }
 };
 
@@ -114,7 +114,7 @@ type Scene = {
 };
 
 // The registers of every scene, before its own: the picture on with V interrupts and transfers, H40, planes of 64 x 32.
-const SCENE: Record<number, number> = {
+export const SCENE: Record<number, number> = {
   0: 0x04, 1: 0x74, 2: 0x30, 3: 0x2c, 4: 0x07, 5: 0x54, 7: 0x15, 10: 0xff, 11: 0, 12: 0x81, 13: 0x2b, 15: 2, 16: 1, 17: 0, 18: 0,
 };
 const HINTS = 256; // the most line interrupts of a frame
@@ -137,28 +137,34 @@ function sprites(next: Next, kind: Scene['sprites'], h40: boolean, double: boole
   return table;
 }
 
+// What the registers' tables have, from the sequence: VRAM's words, the colours and the vertical scrolls.
+export function tables(next: Next, regs: Record<number, number>, kind: Scene['sprites'] = 'few'): { vram: Uint16Array; colours: number[]; scrolls: number[] } {
+  // VRAM: tiles of whole rows in one colour, dots of every colour and none, and rows of nothing; then the tables.
+  const vram = new Uint16Array(0x8000);
+  for (let k = 0; k < 0x8000; k += 2) {
+    const kind = next(4);
+    const c = next(16) * 0x1111;
+    vram[k] = kind === 0 ? 0 : kind === 1 ? c : next(0x10000);
+    vram[k + 1] = kind === 0 ? 0 : kind === 1 ? c : next(0x10000);
+  }
+  const table = (at: number, n: number, make: (k: number) => number): void => { for (let k = 0; k < n; k++) vram[((at >> 1) + k) & 0x7fff] = make(k); };
+  const name = (): number => (next(4) === 0 ? next(0x10000) : (next(8) << 13) | (next(4) << 11) | next(0x400));
+  table((regs[2] & 0x38) << 10, 0x1000, name);
+  table((regs[4] & 7) << 13, 0x1000, name);
+  table((regs[3] & 0x3e) << 10, 0x800, name);
+  table((regs[13] & 0x3f) << 10, 0x200, () => next(0x400));
+  const list = sprites(next, kind, (regs[12] & 1) === 1, (regs[12] & 6) === 6);
+  table((regs[5] & 0x7f) << 9, list.length, (k) => list[k]);
+  const colours = range(64).map(() => next(0x1000) & 0xeee);
+  const scrolls = range(40).map(() => next(0x400));
+  return { vram, colours, scrolls };
+}
+
 function scene(seed: number, s: Scene): () => Uint8Array {
   return () => {
     const next = sequence(seed);
     const regs = { ...SCENE, ...s.regs };
-    // VRAM: tiles of whole rows in one colour, dots of every colour and none, and rows of nothing; then the tables.
-    const vram = new Uint16Array(0x8000);
-    for (let k = 0; k < 0x8000; k += 2) {
-      const kind = next(4);
-      const c = next(16) * 0x1111;
-      vram[k] = kind === 0 ? 0 : kind === 1 ? c : next(0x10000);
-      vram[k + 1] = kind === 0 ? 0 : kind === 1 ? c : next(0x10000);
-    }
-    const table = (at: number, n: number, make: (k: number) => number): void => { for (let k = 0; k < n; k++) vram[((at >> 1) + k) & 0x7fff] = make(k); };
-    const name = (): number => (next(4) === 0 ? next(0x10000) : (next(8) << 13) | (next(4) << 11) | next(0x400));
-    table((regs[2] & 0x38) << 10, 0x1000, name);
-    table((regs[4] & 7) << 13, 0x1000, name);
-    table((regs[3] & 0x3e) << 10, 0x800, name);
-    table((regs[13] & 0x3f) << 10, 0x200, () => next(0x400));
-    const list = sprites(next, s.sprites ?? 'few', (regs[12] & 1) === 1, (regs[12] & 6) === 6);
-    table((regs[5] & 0x7f) << 9, list.length, (k) => list[k]);
-    const colours = range(64).map(() => next(0x1000) & 0xeee);
-    const scrolls = range(40).map(() => next(0x400));
+    const { vram, colours, scrolls } = tables(next, regs, s.sprites);
     const changes = range(HINTS).flatMap((k) => (s.lines?.(next, k) ?? []).flatMap(([c, w]) => [c >>> 16, c & 0xffff, w]));
     const code = program({}, (a) => {
       control(a, register(1, 0x14), register(15, 2));

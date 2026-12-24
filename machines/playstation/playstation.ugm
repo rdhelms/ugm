@@ -278,6 +278,8 @@ component playstation_board(CLOCKS: u8 = 8, PAL: u1 = 0) {
   }
   fn on_port() -> u1 { return !(a[28:12] == 0x1F801) || to_drive || to_spu; }
 
+  // Whether time `one` comes before time `other`, also when the count has begun again from 0 between them.
+  fn precedes(one: u32, other: u32) -> u1 { return (one - other)[31]; }
   // The clocks of an access of a device.
   fn time_of(is_write: u1) -> u8 {
     let port = port_of();
@@ -287,7 +289,7 @@ component playstation_board(CLOCKS: u8 = 8, PAL: u1 = 0) {
     let parts: u3 = delays[zext(port, 4) + 2][12] ? zext(l[1:0] != 0, 3) + zext(l[3:2] != 0, 3)
       : zext(l[0], 3) + zext(l[1], 3) + zext(l[2], 3) + zext(l[3], 3);
     let asked_at = clock - sext(cpu.late, 32);
-    let wait = !is_write && slt(asked_at, ports_free) ? (ports_free - asked_at)[7:0] : 8'd0;
+    let wait = !is_write && precedes(asked_at, ports_free) ? (ports_free - asked_at)[7:0] : 8'd0;
     return wait + port_first[k] + port_next[k] * zext(parts - 1, 8);
   }
 

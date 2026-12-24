@@ -1,0 +1,141 @@
+{
+  "machine": "jaguar",
+  "made": {
+    "start_rom": {
+      "name": "UGM's start-up ROM",
+      "about": "UGM's own program that sets the console up and starts the cartridge, written from what Atari's manual says and holding nothing of Atari's, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/jaguar-start-rom.ts",
+      "export": "startRom"
+    },
+    "tables": {
+      "name": "UGM's tables of waves",
+      "about": "UGM's own eight waves for the 4 KiB of tables in the sound chip, made by formula after the manual's one line about each and holding nothing of Atari's, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/jaguar-start-rom.ts",
+      "export": "waves"
+    },
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, whose graphics processor turns a disc over a shaded ground, under a ball and text, with two tones, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/jaguar-test-card.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Jaguar with a cartridge whose ROM file you give. It starts with a small start-up ROM of UGM's own in place of Atari's, and with UGM's own waves in the sound chip's tables, so sounds that a game makes from them differ from the console's. What a game saves in the cartridge is kept.",
+      "roots": [
+        "jaguar"
+      ],
+      "parameters": {
+        "PAL": {
+          "label": "Console",
+          "choices": [
+            [
+              "The one sold in North America (60 Hz)",
+              0
+            ],
+            [
+              "The one sold in Europe (50 Hz)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "start_rom": {
+          "made": "start_rom"
+        },
+        "tables": {
+          "made": "tables"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.j64, .rom or .bin)",
+          "known_by": [
+            {
+              "named": [
+                "*.j64"
+              ]
+            },
+            {
+              "at": {
+                "offset": 1028,
+                "hex": [
+                  "00802000"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A cartridge, with your Jaguar's own ROMs",
+      "about": "The Jaguar with a cartridge whose ROM file you give, and with the start-up ROM and the sound chip's tables of your own console.",
+      "roots": [
+        "jaguar"
+      ],
+      "parameters": {
+        "PAL": {
+          "label": "Console",
+          "choices": [
+            [
+              "The one sold in North America (60 Hz)",
+              0
+            ],
+            [
+              "The one sold in Europe (50 Hz)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "start_rom": {
+          "given": "your Jaguar's start-up ROM (128 KiB)",
+          "same_for_every_game": true
+        },
+        "tables": {
+          "given": "the tables of your Jaguar's sound chip (4 KiB)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.j64, .rom or .bin)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, for which you need no file: a disc turns and grows over a shaded ground, and two tones play. The pad's directions move the ball, A and B turn the disc, and C holds its size.",
+      "roots": [
+        "jaguar"
+      ],
+      "parameters": {
+        "PAL": {
+          "label": "Console",
+          "choices": [
+            [
+              "The one sold in North America (60 Hz)",
+              0
+            ],
+            [
+              "The one sold in Europe (50 Hz)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "start_rom": {
+          "made": "start_rom"
+        },
+        "tables": {
+          "made": "tables"
+        },
+        "cartridge": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

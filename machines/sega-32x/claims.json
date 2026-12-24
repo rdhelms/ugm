@@ -1,0 +1,75 @@
+{
+  "machine": "sega-32x",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ares",
+      "subject": "sega_32x",
+      "statement": "In each of the 22 runs of checks/sega-32x-ares.ts, on the WebAssembly tier (src/wasm.ts), the Sega 32X gives what ares's Mega 32X gives at revision 99a40a4, compared by SHA-256: the last picture, the 68000's RAM and the SH-2s' with what the programs log, both frame buffers, the colours and the eight words that both sides share. A run is a cartridge of UGM's with a program for the 68000 and one for each SH-2, started by UGM's own start-up ROMs. The runs try the registers from both sides; the frame buffers and their fills; pictures of each kind, behind and in front of the Genesis's, over its shadow and highlight, and at 50 Hz with 224 and 240 lines; the cartridge's banks and the SH-2s' reads of it; the queue from the 68000, read by an SH-2 and by its DMA; the interrupts of the blanking, the lines, the 68000 and the sound; the sound's queues; and both SH-2s at one number behind a lock. Not judged: how long anything takes, since ares gives each of the SH-2s' instructions one clock; the sound's level; and the cases in which unit.ugm says that it differs from ares.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Mega Drive with its Mega 32X (ares/md), built headless with test/genesis-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Mega Drive with its Mega 32X (ares/md) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md"
+        }
+      },
+      "check": "sega-32x-ares",
+      "expect": {
+        "unit": "run",
+        "total": 22,
+        "passing": 22
+      }
+    },
+    {
+      "id": "test-card",
+      "subject": "sega_32x",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/sega-32x-test-card.ts, the made medium of the setup \"UGM's test card\"), run from power-on with UGM's own start-up ROMs: its 60th frame is, dot for dot over 320 x 224, the picture that its tables give, a floor drawn by the two SH-2s, each one half of the lines, at the place and size that they say they drew it, under the Genesis's ball and text; over the 60 frames after it, the 32X's sound carries a tone of 440 Hz on the left and one of 660 Hz on the right, each within 1 Hz. Not judged: whether the floor turns as fast as it does on a console, and the tones' levels.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's Sega 32X test card and the picture and tones that its tables give",
+        "url": "checks/sega-32x-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the rules of the 32X's picture and sound as ares's Mega 32X (ISC, revision 99a40a4) follows them",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md/m32x"
+        }
+      },
+      "check": "sega-32x-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "sega_32x",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sega_32x runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sega_32x uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sega_32x).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sega-32x-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

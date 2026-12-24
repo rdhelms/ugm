@@ -1,0 +1,1496 @@
+// Hitachi's SH7604, the SH-2 of the Sega 32X and the Sega Saturn: a processor of 16-bit instructions with 16 registers of
+// 32 bits, and on the same chip a cache of 4 KiB, a multiplier, a divider, a DMA controller of two channels, two timers,
+// a serial port and an interrupt controller.
+//
+// Time. One tick is CLOCKS of the processor's clocks. In a tick the processor runs whole instructions, each taking its
+// own clocks, until it has used the tick's: what the last one takes beyond them is taken from the next tick. `now`
+// counts the clocks used and `until` those given. `bus_at` is when the bus that the chip shares is free; two chips on
+// one bus are given one register for it, and one for the row of the RAM that was used last.
+//
+// Memory, by the address's bits 31..29: 0 by way of the cache, 1 not, 2 a write takes the address's line out of the
+// cache, 3 the cache's tags, 6 the cache's data, 7 the registers on the chip. Of the 29 bits below, those from 6000000h
+// to 7FFFFFFh are the RAM, a synchronous DRAM that is read and written here, in the instruction that asks. Every other
+// address is a device's: the chip puts out a request (`request`, `rw`, `addr`, `size`, `lanes`, `dout`), the device
+// answers `din` and `io_time` in the first tick in which `ready` is 1, and the instruction ends in the next. A word on `din` and `dout`
+// has the byte at address 4n on bits 31..24. With DIRECT 0 the RAM is a device too. `lanes` has a bit for each byte that is asked for, bit 3 for bits 31..24.
+//
+// Clocks. An instruction takes 1; what follows is added.
+//   an access of memory by an instruction whose address is not a multiple of 4     1
+//   an instruction that uses the register that the one before it loaded            1
+//   a branch taken: BT, BF 2; the branches with a delay slot 1
+//   MUL.L, DMULS.L, DMULU.L, MAC.W, MAC.L     the next such instruction starts 3 later; STS waits for the result
+//   LDC.L 2, STC.L 1, RTE 3, TRAPA 7, SLEEP 2, TAS.B 3, AND.B, OR.B, XOR.B, TST.B 2, an exception 12
+//   a read of the RAM           12, or 10 in the 512 bytes that were used last, for a line of 16 bytes and for less
+//   a write of the RAM          nothing while the last write is over; the bus is busy for 3, or 1 in the same 512 bytes
+//   a device                    what io_time says; a write waits for nothing but the write before it
+//   the divider                 39, or 6 when the result does not fit, until its registers can be reached
+//
+// Derived from ares's SH-2 (ISC) and from MAME's sh and sh7604 (BSD-3-Clause). Where they differ from Hitachi's manual,
+// the manual is followed: interrupts of the devices on the chip stay pending until their flag is cleared; a division
+// that does not fit gives 7FFFFFFFh or, below 0, 80000000h; with two ways, bit 0 of the line's order says which goes.
+// Evidence: the claims in claims.json.
+//
+// Not described: the break controller (its registers hold what is written), standby and the stopping of parts of the
+// chip, the refresh timer, DMA of the serial port and of any register on the chip, a DMA that keeps the bus to itself in
+// burst mode, the serial port's parity and framing errors and its use of a clock from outside, the clock input of
+// the free-running timer, and what the bus controller's registers change of the times above.
+
+component sh2(CLOCKS: u8 = 3, DIRECT: u1 = 1, RAM_WORDS: u32 = 65536) {
+  const STEPS: u8 = CLOCKS * 2; // the most steps of instructions in a tick
+
+  const BYTE: u2 = 0;
+  const HALF: u2 = 1;
+  const LONG: u2 = 2;
+
+  in reset: u1;
+  in nmi: u1;
+  in irl: u4;       // the level of the interrupt asked for from outside, 0 for none
+  in irl_vector: u8; // its vector, used while ICR's bit 0 is 1
+  in slave: u1;     // BCR1's bit 15
+  in dreq: u2;      // DMA requests from outside, a bit for each channel
+  in capture: u1;   // the free-running timer's capture input
+  in din: u32;
+  in io_time: u8;   // the clocks of the request being answered
+  in ready: u1;     // the request is answered in this tick
+  in rx_strobe: u1; // the serial line brings a byte in this tick
+  in rx_data: u8;
+
+  out request: u1;
+  out rw: u1;       // 1: a write
+  out addr: u29;
+  out size: u2;
+  out lanes: u4;
+  out dout: u32;
+  out by_dma: u1;   // the DMA controller asks, not the processor
+  out taken: u1;    // the processor took the interrupt from outside in the tick before
+  out tx_strobe: u1; // a byte has gone out on the serial line
+  out tx_data: u8;
+  out watchdog: u1; // the watchdog has run out in the tick before
+
+  mem ram: u32[RAM_WORDS];
+  reg bus_at: u32;
+  reg ram_row: u20;
+
+  mem r: u32[16];
+  reg pc: u32;      // the address of the next instruction
+  reg pr: u32;
+  reg gbr: u32;
+  reg vbr: u32;
+  reg mach: u32;
+  reg macl: u32;
+  reg t: u1;
+  reg s: u1;
+  reg mask: u4 = 15;
+  reg q: u1;
+  reg m: u1;
+  reg slot: u1;     // the next instruction is in a branch's delay slot
+  reg target: u32;  // and the branch goes here
+  reg held: u1;     // no interrupt is taken before the next instruction
+
+  // The instruction being run.
+  reg at: u32;
+  reg ir: u16;
+  reg in_slot: u1;
+  reg got: u1;      // an instruction has been read and not yet run
+  reg state: u4;    // what the processor does next
+  reg after: u5;    // what the word being read is for
+  reg address: u32; // where it is
+  reg have: u1;     // it is in `value`
+  reg value: u32;
+  reg first: u32;   // the first of MAC's two words
+  reg use: u5;      // 16 and the register that the last instruction loaded, or 0
+  reg run: u1;      // the processor can go on in this tick
+  reg asleep: u1;
+  reg vector: u8;   // the exception being taken
+  reg return_to: u32;
+  reg level: u5;    // 16 and the mask that it brings, or 0
+  reg error: u2;    // an address error of the processor (bit 0) or of the DMA controller (bit 1) waits
+  reg nmi_was: u1;
+  reg nmi_waits: u1;
+  reg irq_level: u4; // the interrupt that is asked for
+  reg irq_vector: u8;
+  reg irq_out: u1;  // from outside
+  reg irl_was: u4;
+  reg took: u1;
+
+  // What `state` says.
+  const RUN: u4 = 0;
+  const MAC_SECOND: u4 = 1;
+  const PUSH_SR: u4 = 2;
+  const PUSH_PC: u4 = 3;
+  const VECTOR: u4 = 4;
+  const RETURN_SR: u4 = 5;
+  const START_PC: u4 = 6;
+  const START_SP: u4 = 7;
+
+  // What `after` says.
+  const CODE: u5 = 0;
+  const TO_BYTE: u5 = 1;
+  const TO_HALF: u5 = 2;
+  const TO_LONG: u5 = 3;
+  const TO_CONTROL: u5 = 4;
+  const CHANGE: u5 = 5;     // TST.B, AND.B, XOR.B, OR.B
+  const TAS: u5 = 6;
+  const MAC_1: u5 = 7;
+  const MAC_2: u5 = 8;
+  const RETURN_1: u5 = 9;
+  const RETURN_2: u5 = 10;
+  const JUMP: u5 = 11;
+  const STACK: u5 = 12;
+
+  // The cache: by way, line and word. tag: bit 19 is 1 when the line holds nothing.
+  mem tags: u20[256] = EMPTY;
+  mem lines: u32[1024];
+  mem order: u6[64];
+  const EMPTY: u20[256] = [0x80000 ; 256];
+  reg line_ok: u1;  // the last instruction came from this line, and nothing has changed its place
+  reg line: u28;    // its address's bits 31..4
+  reg line_way: u2;
+  reg pair_ok: u1;  // the last two instructions read past the cache
+  reg pair_at: u30;
+  reg pair: u32;
+  reg hit: u1;
+  reg way: u2;
+  reg filling: u1;  // the request reads a line
+  reg fill_left: u2;
+
+  // The request of the processor, and that of the DMA controller.
+  reg ask: u1;
+  reg ask_rw: u1;
+  reg ask_at: u29;
+  reg ask_size: u2;
+  reg ask_data: u32;
+  reg want: u1;
+  reg want_rw: u1;
+  reg want_at: u29;
+  reg turn: u1;     // of the two, the DMA controller's goes first
+
+  // The registers on the chip: the bytes from FFFFFE00h and the words from FFFFFF00h, but for those that follow.
+  mem small: u8[256] = SMALL;
+  mem large: u32[64] = LARGE;
+  const SMALL: u8[256] = [0, 0xFF, 0, 0xFF, 0x84, 0 ; 11, 1, 0 ; 6, 0xE0, 0 ; 104, 0x18, 0, 0, 0x1F, 0 ; 124];
+  const LARGE: u32[64] = [0 ; 56, 0x3F0, 0xFC, 0xAAFF, 0 ; 5];
+  // The bits that they hold.
+  const SMALL_BITS: u8[256] = [
+    0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0 ; 10, 0, 0, 0, 0, 0, 0, 0x83, 0, 0 ; 72,
+    0xFF, 0, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0 ; 8, 0x03, 0x03, 0 ; 30, 0xDF, 0 ; 78,
+    0, 0x01, 0xFF, 0xF0, 0x7F, 0x7F, 0 ; 26];
+  const LARGE_BITS: u32[64] = [
+    0xFFFFFFFF, 0, 3, 0x7F, 0xFFFFFFFF, 0, 0, 0, 0 ; 8,
+    0xFFFFFFFF, 0xFFFFFFFF, 0x00FF0000, 0, 0 ; 4, 0xFFFFFFFF, 0xFFFFFFFF, 0x00FF0000, 0, 0xFFFFFFFF, 0xFFFFFFFF, 0x00F400DC, 0,
+    0xFFFFFFFF, 0xFFFFFFFF, 0x00FFFFFF, 0, 0xFFFFFFFF, 0xFFFFFFFF, 0x00FFFFFF, 0, 0xFF, 0, 0xFF, 0, 0, 0 ; 11,
+    0x1FF7, 0xFC, 0xFFFF, 0xFEFC, 0xF8, 0xFF, 0xFF, 0];
+
+  const SMR: u8 = 0x00;
+  const BRR: u8 = 0x01;
+  const SCR: u8 = 0x02;
+  const TDR: u8 = 0x03;
+  const SSR: u8 = 0x04;
+  const RDR: u8 = 0x05;
+  const TIER: u8 = 0x10;
+  const FTCSR: u8 = 0x11;
+  const TCR: u8 = 0x16;
+  const TOCR: u8 = 0x17;
+  const WTCSR: u8 = 0x80;
+  const RSTCSR: u8 = 0x83;
+  const CCR: u8 = 0x92;
+  const ICR: u8 = 0xE0;
+  const DVSR: u6 = 0x00;
+  const DVCR: u6 = 0x02;
+  const VCRDIV: u6 = 0x03;
+  const DVDNTH: u6 = 0x04;
+  const DVDNTL: u6 = 0x05;
+  const DMAOR: u6 = 0x2C;
+
+  reg cache_on: u1; // CCR
+  reg code_keeps: u1; // a line that is not there is not read for an instruction
+  reg data_keeps: u1; // nor for data
+  reg two_ways: u1;
+  reg way_select: u2;
+
+  reg frc: u16;
+  reg ocra: u16 = 0xFFFF;
+  reg ocrb: u16 = 0xFFFF;
+  reg ficr: u16;
+  reg half: u8;     // the byte that waits for the other one of a register of 16 bits
+  reg captured: u1;
+  reg frt_at: u32;  // the time that frc is of
+  reg wtcnt: u8;
+  reg wdt_at: u32;
+  reg timer_at: u32; // when a timer next does more than count
+  reg sending: u1;
+  reg shifter: u8;
+  reg sent_at: u32;
+  reg sent: u1;
+  reg ran_out: u1;
+
+  // The DMA controller.
+  reg dma_on: u1;   // a channel is on and not done
+  reg dma_c: u1;    // the channel whose unit is being moved
+  reg dma_busy: u1; // a unit has begun
+  reg dma_write: u1; // its word has been read
+  reg dma_word: u2; // which word of 16 bytes
+  reg dma_data: u32;
+  reg dma_last: u1; // the channel that moved the last unit
+  reg dma_edges: u2;
+  reg dreq_was: u2;
+
+  // Times, in clocks, as numbers that wrap around.
+  reg now: u32;
+  reg until: u32;
+  reg write_at: u32; // when the last write is over
+  reg mul_at: u32;  // when the multiplier takes the next instruction
+  reg mac_at: u32;  // when MACH and MACL are there
+  reg div_at: u32;  // when the divider's registers are there
+  reg dma_at: u32;
+
+  wire of_dma: u1;
+
+  comb {
+    of_dma = want && (!ask || turn);
+    request = ask || want;
+    by_dma = of_dma;
+    rw = of_dma ? want_rw : ask_rw;
+    addr = of_dma ? want_at : ask_at;
+    size = of_dma ? unit_size() : ask_size;
+    lanes = lanes_of(of_dma ? want_at[1:0] : ask_at[1:0], of_dma ? unit_size() : ask_size);
+    dout = of_dma ? dma_data : ask_data;
+    taken = took;
+    tx_strobe = sent;
+    tx_data = shifter;
+    watchdog = ran_out;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Words and time
+
+  fn lanes_of(low: u2, z: u2) -> u4 { return z == BYTE ? 4'b1000 >> low : z == HALF ? (low[1] ? 4'b0011 : 4'b1100) : 4'b1111; }
+  fn bits_of(low: u2, z: u2) -> u32 {
+    return z == BYTE ? 32'hFF000000 >> cat(low, 3'd0) : z == HALF ? (low[1] ? 32'h0000FFFF : 32'hFFFF0000) : 32'hFFFFFFFF;
+  }
+  // The part of a word that an access reads, and a part laid on every place that it can have in a word.
+  fn part(word: u32, low: u2, z: u2) -> u32 {
+    return z == BYTE ? zext((word >> cat(~low, 3'd0))[7:0], 32) : z == HALF ? zext(low[1] ? word[15:0] : word[31:16], 32) : word;
+  }
+  fn spread(v: u32, z: u2) -> u32 { return z == BYTE ? cat(v[7:0], v[7:0], v[7:0], v[7:0]) : z == HALF ? cat(v[15:0], v[15:0]) : v; }
+
+  // Whether time a comes before time b, also when the count has begun again from 0 between them.
+  fn precedes(a: u32, b: u32) -> u1 { return (a - b)[31]; }
+  fn later(a: u32, b: u32) -> u32 { return precedes(a, b) ? b : a; }
+
+  proc read_takes(clocks: u32) {
+    now = later(now, bus_at) + clocks;
+    bus_at = now;
+  }
+  proc write_takes(clocks: u32) {
+    now = later(now, write_at);
+    bus_at = later(now, bus_at) + clocks;
+    write_at = bus_at;
+  }
+  fn in_ram(a: u29) -> u1 { return DIRECT && a[28:25] == 3; }
+  fn place(a: u29) -> u23 { return a[24:2] & (RAM_WORDS - 1)[22:0]; }
+
+  fn sr() -> u32 { return cat(22'd0, m, q, mask, 2'd0, s, t); }
+  proc set_sr(v: u32) {
+    t = v[0];
+    s = v[1];
+    mask = v[7:4];
+    q = v[8];
+    m = v[9];
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The cache
+
+  fn touched(o: u6, w: u2) -> u6 {
+    match w {
+      0 => { return o & 6'b000111; }
+      1 => { return (o & 6'b111001) | 6'b100000; }
+      2 => { return (o & 6'b111110) | 6'b010100; }
+      _ => { return o | 6'b001011; }
+    }
+  }
+  fn oldest(o: u6) -> u2 {
+    return o[5:3] == 7 ? 2'd0 : !o[5] && o[2:1] == 3 ? 2'd1 : !o[4] && !o[2] && o[0] ? 2'd2 : 2'd3;
+  }
+  // Looks for the address's line.
+  proc look(a: u32) {
+    let tag = cat(1'd0, a[28:10]);
+    let e = a[9:4];
+    hit = 1;
+    if tags[cat(2'd3, e)] == tag { way = 3; }
+    else if tags[cat(2'd2, e)] == tag { way = 2; }
+    else if tags[cat(2'd1, e)] == tag { way = 1; }
+    else if tags[cat(2'd0, e)] == tag { way = 0; }
+    else { hit = 0; }
+    if hit { order[e] = touched(order[e], way); }
+    if line[5:0] == e { line_ok = 0; }
+  }
+  proc empty_all() {
+    for i: u9 in 0 .. 256 { tags[i[7:0]] = tags[i[7:0]] | 0x80000; }
+    for i: u7 in 0 .. 64 { order[i[5:0]] = 0; }
+    line_ok = 0;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Reading and writing
+
+  proc put_out(is_write: u1, a: u29, z: u2, data: u32) {
+    ask = 1;
+    ask_rw = is_write;
+    ask_at = a;
+    ask_size = z;
+    ask_data = data;
+    run = 0;
+  }
+  // The RAM's bus is taken for a read, or for a write.
+  fn same_row(a: u29) -> u1 { return ram_row == a[28:9]; }
+
+  proc read_past(a: u29, z: u2) {
+    if in_ram(a) {
+      read_takes(same_row(a) ? 32'd10 : 32'd12);
+      ram_row = a[28:9];
+      value = part(ram[place(a[28:0])], a[1:0], z);
+      have = 1;
+    } else { put_out(0, a, z, 0); }
+  }
+
+  // Reads for the purpose p into `value`, in this instruction or by a request.
+  proc read(a: u32, z: u2, p: u5) {
+    after = p;
+    address = a;
+    if (z == HALF && a[0]) || (z == LONG && a[1:0] != 0) {
+      error = error | 1;
+      value = 0;
+      have = 1;
+    } else {
+      match a[31:29] {
+        0 => {
+          if cache_on && p != TAS {
+            look(a);
+            if hit {
+              value = part(lines[cat(way, a[9:2])], a[1:0], z);
+              have = 1;
+            } else if p == CODE ? code_keeps : data_keeps { read_past(a[28:0], z); }
+            else { fill(a, z); }
+          } else { read_past(a[28:0], z); }
+        }
+        1 => { read_past(a[28:0], z); }
+        3 => {
+          let g = tags[cat(way_select, a[9:4])];
+          value = cat(3'd0, g[18:0], order[a[9:4]], 1'd0, !g[19], 2'd0);
+          have = 1;
+        }
+        6 => {
+          value = part(lines[a[11:2]], a[1:0], z);
+          have = 1;
+        }
+        7 => { chip_read(a, z); }
+        _ => {
+          value = 0;
+          have = 1;
+        }
+      }
+    }
+  }
+
+  // Brings the address's line into the cache.
+  proc fill(a: u32, z: u2) {
+    let e = a[9:4];
+    way = two_ways ? cat(1'd1, !order[e][0]) : oldest(order[e]);
+    order[e] = touched(order[e], way);
+    if in_ram(a[28:0]) {
+      tags[cat(way, e)] = cat(1'd0, a[28:10]);
+      read_takes(same_row(a[28:0]) ? 32'd10 : 32'd12);
+      ram_row = a[28:9];
+      for i: u3 in 0 .. 4 { lines[cat(way, e, i[1:0])] = ram[place(cat(a[28:4], i[1:0], 2'd0))]; }
+      value = part(lines[cat(way, a[9:2])], a[1:0], z);
+      have = 1;
+    } else {
+      tags[cat(way, e)] = 0x80000;
+      filling = 1;
+      fill_left = 3;
+      put_out(0, cat(a[28:4], a[3:2] + 1, 2'd0), LONG, 0);
+      ask_data = zext(z, 32);
+    }
+  }
+
+  proc write(a: u32, z: u2, v: u32) {
+    if (z == HALF && a[0]) || (z == LONG && a[1:0] != 0) { error = error | 1; }
+    else {
+      let bits = bits_of(a[1:0], z);
+      let data = spread(v, z);
+      match a[31:29] {
+        0 | 1 => {
+          if a[29] == 0 && cache_on {
+            look(a);
+            if hit { lines[cat(way, a[9:2])] = (lines[cat(way, a[9:2])] & ~bits) | (data & bits); }
+          }
+          if in_ram(a[28:0]) {
+            write_takes(same_row(a[28:0]) ? 32'd1 : 32'd3);
+            ram_row = a[28:9];
+            ram[place(a[28:0])] = (ram[place(a[28:0])] & ~bits) | (data & bits);
+          } else { put_out(1, a[28:0], z, data); }
+        }
+        2 => {
+          for w: u3 in 0 .. 4 {
+            if tags[cat(w[1:0], a[9:4])] == cat(1'd0, a[28:10]) { tags[cat(w[1:0], a[9:4])] = 0x80000; }
+          }
+          line_ok = 0;
+        }
+        3 => {
+          tags[cat(way_select, a[9:4])] = cat(!a[2], a[28:10]);
+          order[a[9:4]] = v[9:4];
+          line_ok = 0;
+        }
+        6 => { lines[a[11:2]] = (lines[a[11:2]] & ~bits) | (data & bits); }
+        7 => { chip_write(a, z, v, data, bits); }
+        _ => {}
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The timers and the serial port
+
+  const FRT_SHIFT: u5[4] = [3, 5, 7, 0];
+  const WDT_SHIFT: u5[8] = [1, 6, 7, 8, 9, 10, 12, 13];
+
+  // Brings the timers to time x, and finds when they next set a flag.
+  proc count(x: u32) {
+    let k = FRT_SHIFT[small[TCR][1:0]];
+    if small[TCR][1:0] != 3 {
+      for i: u3 in 0 .. 4 {
+        let n = ((x >> k) - (frt_at >> k)) & (32'hFFFFFFFF >> k);
+        if n != 0 {
+          let a = zext(ocra - frc, 32) + 1;
+          let b = zext(ocrb - frc, 32) + 1;
+          let o = 32'h10000 - zext(frc, 32);
+          var d = n;
+          if a < d { d = a; }
+          if b < d { d = b; }
+          if o < d { d = o; }
+          small[FTCSR] = small[FTCSR] | cat(4'd0, d == a, d == b, d == o, 1'd0);
+          frc = d == a && small[FTCSR][0] ? 0 : frc + d[15:0];
+          frt_at = frt_at + (d << k);
+        }
+      }
+    }
+    frt_at = x;
+    let a = zext(ocra - frc, 32) + 1;
+    let b = zext(ocrb - frc, 32) + 1;
+    let o = 32'h10000 - zext(frc, 32);
+    let ab = a < b ? a : b;
+    let next = ab < o ? ab : o;
+    timer_at = small[TCR][1:0] == 3 ? x + 0x1000000 : ((x >> k) + next) << k;
+
+    let kw = WDT_SHIFT[small[WTCSR][2:0]];
+    if small[WTCSR][5] {
+      let n = ((x >> kw) - (wdt_at >> kw)) & (32'hFFFFFFFF >> kw);
+      if n + zext(wtcnt, 32) >= 256 {
+        if small[WTCSR][6] {
+          small[RSTCSR] = small[RSTCSR] | 0x80;
+          ran_out = small[RSTCSR][6];
+        } else { small[WTCSR] = small[WTCSR] | 0x80; }
+      }
+      wtcnt = wtcnt + n[7:0];
+      let w = ((x >> kw) + 256 - zext(wtcnt, 32)) << kw;
+      if precedes(w, timer_at) { timer_at = w; }
+    }
+    wdt_at = x;
+  }
+
+  // The clocks of a byte on the serial line.
+  fn frame_time() -> u32 {
+    let mode = small[SMR];
+    let bits: u4 = mode[7] ? 4'd8 : 4'd10 - zext(mode[6], 4) + zext(mode[5] || mode[2], 4) + zext(mode[3], 4);
+    return ((zext(small[BRR], 32) + 1) * zext(bits, 32) * (mode[7] ? 32'd4 : 32'd32)) << cat(mode[1:0], 1'd0);
+  }
+  proc send(x: u32) {
+    if !sending && small[SCR][5] && !small[SSR][7] {
+      sending = 1;
+      shifter = small[TDR];
+      small[SSR] = (small[SSR] | 0x80) & 0xFB;
+      sent_at = x + frame_time();
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The registers on the chip
+
+  // Finds the interrupt with the highest level; of equals, the first here.
+  proc choose() {
+    var l = irl;
+    var v = small[ICR + 1][0] ? irl_vector : cat(5'd8, irl[3:1]);
+    irq_out = 1;
+    let high = small[0xE2];
+    let ssr = small[SSR];
+    let scr = small[SCR];
+    let flags = small[FTCSR] & small[TIER];
+    if large[DVCR][1:0] == 3 && high[7:4] > l { l = high[7:4]; v = large[VCRDIV][7:0]; irq_out = 0; }
+    if large[0x23][2:1] == 3 && high[3:0] > l { l = high[3:0]; v = large[0x28][7:0]; irq_out = 0; }
+    if large[0x27][2:1] == 3 && high[3:0] > l { l = high[3:0]; v = large[0x2A][7:0]; irq_out = 0; }
+    if small[WTCSR][7] && small[0xE3][7:4] > l { l = small[0xE3][7:4]; v = small[0xE4]; irq_out = 0; }
+    if small[0x60][7:4] > l {
+      let e = scr[6] && ssr[5:3] != 0;
+      let f = scr[6] && ssr[6];
+      let g = scr[7] && ssr[7];
+      let h = scr[2] && ssr[2];
+      if e || f || g || h {
+        l = small[0x60][7:4];
+        v = e ? small[0x62] : f ? small[0x63] : g ? small[0x64] : small[0x65];
+        irq_out = 0;
+      }
+    }
+    if small[0x60][3:0] > l && (flags[7] || flags[3:1] != 0) {
+      l = small[0x60][3:0];
+      v = flags[7] ? small[0x66] : flags[3:2] != 0 ? small[0x67] : small[0x68];
+      irq_out = 0;
+    }
+    irq_level = l;
+    irq_vector = v;
+  }
+
+  fn small_read(a: u8) -> u8 {
+    match a {
+      0x12 => { return frc[15:8]; }
+      0x13 => { return frc[7:0]; }
+      0x14 => { return small[TOCR][4] ? ocrb[15:8] : ocra[15:8]; }
+      0x15 => { return small[TOCR][4] ? ocrb[7:0] : ocra[7:0]; }
+      0x18 => { return ficr[15:8]; }
+      0x19 => { return ficr[7:0]; }
+      0x81 => { return wtcnt; }
+      0x93 => { return small[CCR]; }
+      0xE0 => { return cat(nmi, small[ICR][6:0]); }
+      _ => { return small[a]; }
+    }
+  }
+  proc chip_read(a: u32, z: u2) {
+    value = 0;
+    have = 1;
+    if a[31:9] == 0x7FFFFF {
+      if a[8] {
+        if z == BYTE { error = error | 1; }
+        else {
+          if a[7:5] == 0 { now = later(now, div_at); }
+          let word = a[7:2] == 0x38 ? cat(16'd0, slave, large[0x38][14:0]) : a[7:5] == 0 && a[4:2] == 1 ? large[DVDNTL]
+            : a[7:5] == 0 && a[4:2] >= 6 ? large[a[7:2] - 2] : large[a[7:2]];
+          value = part(word, a[1:0], z);
+        }
+      } else if z == LONG { error = error | 1; }
+      else {
+        if a[7:4] == 1 || a[7:2] == 0x20 { count(now); }
+        if z == BYTE {
+          value = zext(a[7:0] == 0x13 ? half : small_read(a[7:0]), 32);
+          if a[7:0] == 0x12 { half = frc[7:0]; }
+        } else { value = zext(cat(small_read(cat(a[7:1], 1'd0)), small_read(cat(a[7:1], 1'd1))), 32); }
+      }
+    }
+  }
+
+  proc small_write(a: u8, v: u8) {
+    match a {
+      0x02 => {
+        small[SCR] = v;
+        if !v[5] { small[SSR] = small[SSR] | 0x84; }
+      }
+      0x04 => {
+        let old = small[SSR];
+        small[SSR] = cat(old[7:3] & v[7:3], old[2:1], v[0]);
+      }
+      0x05 => {}
+      0x10 => { small[TIER] = (v & 0x8E) | 1; }
+      0x11 => { small[FTCSR] = (small[FTCSR] & v & 0x8E) | (v & 1); }
+      0x12 | 0x14 => { half = v; }
+      0x13 => { frc = cat(half, v); }
+      0x15 => { if small[TOCR][4] { ocrb = cat(half, v); } else { ocra = cat(half, v); } }
+      0x17 => { small[TOCR] = (v & 0x13) | 0xE0; }
+      0x92 => {
+        small[CCR] = v & 0xCF;
+        cache_on = v[0];
+        code_keeps = v[1];
+        data_keeps = v[2];
+        two_ways = v[3];
+        way_select = v[7:6];
+        line_ok = 0;
+        pair_ok = 0;
+        if v[4] { empty_all(); }
+      }
+      0xE0 => { small[ICR] = v & 1; }
+      _ => { small[a] = v & SMALL_BITS[a]; }
+    }
+  }
+  proc chip_write(a: u32, z: u2, v: u32, data: u32, bits: u32) {
+    if a[31:9] == 0x7FFFFF {
+      if a[8] {
+        if z == BYTE { error = error | 1; }
+        else { large_write(a[7:2], data, bits); }
+      } else if z == LONG { error = error | 1; }
+      else {
+        if a[7:4] == 1 || a[7:2] == 0x20 { count(now); }
+        if z == BYTE { small_write(a[7:0], v[7:0]); }
+        else if a[7:1] == 0x40 {
+          if v[15:8] == 0xA5 {
+            small[WTCSR] = (small[WTCSR] & v[7:0] & 0x80) | (v[7:0] & 0x67) | 0x18;
+            if !v[5] { wtcnt = 0; }
+          } else if v[15:8] == 0x5A { wtcnt = v[7:0]; }
+        } else if a[7:1] == 0x41 {
+          if v[15:0] == 0xA500 { small[RSTCSR] = small[RSTCSR] & 0x7F; }
+          else if v[15:8] == 0x5A { small[RSTCSR] = (small[RSTCSR] & 0x80) | (v[7:0] & 0x60) | 0x1F; }
+        } else {
+          small_write(cat(a[7:1], 1'd0), v[15:8]);
+          small_write(cat(a[7:1], 1'd1), v[7:0]);
+        }
+        if a[7:4] == 1 || a[7:2] == 0x20 { count(now); }
+        if a[7:3] == 0 { send(now); }
+      }
+      choose();
+    }
+  }
+  proc large_write(i: u6, data: u32, bits: u32) {
+    if i[5:3] == 0 { now = later(now, div_at); }
+    match i {
+      0x01 => {
+        large[DVDNTL] = (large[DVDNTL] & ~bits) | (data & bits);
+        large[DVDNTH] = sext(large[DVDNTL][31], 32);
+        if bits[0] { divide(); }
+      }
+      0x05 => {
+        large[DVDNTL] = (large[DVDNTL] & ~bits) | (data & bits);
+        if bits[0] { divide(); }
+      }
+      0x23 | 0x27 => {
+        let old = large[i];
+        let v = (old & ~bits) | (data & bits);
+        large[i] = cat(16'd0, v[15:2], old[1] & v[1], v[0]);
+      }
+      0x2C => {
+        let old = large[DMAOR];
+        let v = (old & ~bits) | (data & bits);
+        large[DMAOR] = cat(28'd0, v[3], old[2:1] & v[2:1], v[0]);
+      }
+      0x38 | 0x39 | 0x3A | 0x3B | 0x3C | 0x3D | 0x3E => {
+        if bits == 0xFFFFFFFF && data[31:16] == 0xA55A { large[i] = data & LARGE_BITS[i]; }
+      }
+      _ => { large[i] = (large[i] & ~bits) | (data & bits & LARGE_BITS[i]); }
+    }
+    dma_on = large[DMAOR][2:0] == 1 && (large[0x23][1:0] == 1 || large[0x27][1:0] == 1);
+  }
+  proc divide() {
+    let high = large[DVDNTH];
+    let by = large[DVSR];
+    let whole = cat(high, large[DVDNTL]);
+    let below = high[31] != by[31];
+    let n = high[31] ? 0 - whole : whole;
+    let d = zext(by[31] ? 0 - by : by, 64);
+    let quotient = n / d;
+    if by == 0 || quotient > (below ? 64'h80000000 : 64'h7FFFFFFF) {
+      large[DVCR] = large[DVCR] | 1;
+      large[DVDNTL] = below ? 32'h80000000 : 32'h7FFFFFFF;
+      div_at = now + 6;
+    } else {
+      let rest = (n % d)[31:0];
+      large[DVDNTL] = below ? 0 - quotient[31:0] : quotient[31:0];
+      large[DVDNTH] = high[31] ? 0 - rest : rest;
+      div_at = now + 39;
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The DMA controller
+
+  fn channel(c: u1) -> u32 { return large[cat(3'd4, c, 2'd3)]; }
+  fn unit_size() -> u2 { return channel(dma_c)[11:10] == 3 ? LONG : channel(dma_c)[11:10]; }
+  fn ready_channel(c: u1) -> u1 {
+    let h = channel(c);
+    return h[1:0] == 1 && (h[9] || (small[c ? 8'h72 : 8'h71][1:0] == 0 && ((h[6] ? dma_edges : dreq) >> c)[0]));
+  }
+  proc dma_takes(clocks: u32) {
+    dma_at = later(dma_at, bus_at) + clocks;
+    bus_at = dma_at;
+  }
+  fn moved(a: u32, mode: u2, z: u2) -> u32 {
+    let by: u32 = z == 3 ? 32'd16 : 32'd1 << z;
+    return mode == 1 ? a + by : mode == 2 ? a - by : a;
+  }
+
+  // The first half of a move: a word is read.
+  proc dma_begin() {
+    let c: u1 = ready_channel(large[DMAOR][3] ? !dma_last : 1'd0) ? (large[DMAOR][3] ? !dma_last : 1'd0)
+      : (large[DMAOR][3] ? dma_last : 1'd1);
+    if dma_busy || ready_channel(c) {
+      if !dma_busy {
+        dma_c = c;
+        dma_word = 0;
+        dma_busy = 1;
+      }
+      let from = large[cat(3'd4, dma_c, 2'd0)];
+      let to = large[cat(3'd4, dma_c, 2'd1)];
+      let z = unit_size();
+      let low = from[1:0] | to[1:0];
+      if (z == HALF && low[0]) || (z == LONG && low != 0) {
+        large[DMAOR] = large[DMAOR] | 4;
+        error = error | 2;
+        dma_on = 0;
+        dma_busy = 0;
+      } else {
+        let a = (from + zext(cat(dma_word, 2'd0), 32))[28:0];
+        if in_ram(a) {
+          dma_takes(dma_word != 0 ? 32'd0 : same_row(a) ? 32'd10 : 32'd12);
+          ram_row = a[28:9];
+          dma_data = spread(part(ram[place(a[28:0])], a[1:0], z), z);
+          dma_write = 1;
+        } else {
+          want = 1;
+          want_rw = 0;
+          want_at = a;
+        }
+      }
+    }
+  }
+  // The second half: it is written.
+  proc dma_end() {
+    let a = (large[cat(3'd4, dma_c, 2'd1)] + zext(cat(dma_word, 2'd0), 32))[28:0];
+    if in_ram(a) {
+      let bits = bits_of(a[1:0], unit_size());
+      dma_takes(same_row(a) ? 32'd1 : 32'd3);
+      ram_row = a[28:9];
+      ram[place(a[28:0])] = (ram[place(a[28:0])] & ~bits) | (dma_data & bits);
+      dma_next();
+    } else {
+      want = 1;
+      want_rw = 1;
+      want_at = a;
+    }
+  }
+  proc dma_next() {
+    let i = cat(3'd4, dma_c, 2'd0);
+    let h = channel(dma_c);
+    dma_write = 0;
+    let left = large[i + 2][23:0] - 1;
+    large[i + 2] = zext(left, 32);
+    if h[11:10] == 3 && dma_word != 3 && left != 0 { dma_word = dma_word + 1; }
+    else {
+      dma_busy = 0;
+      dma_last = dma_c;
+      if dma_c { dma_edges[1] = 0; } else { dma_edges[0] = 0; }
+      large[i] = moved(large[i], h[11:10] == 3 ? 2'd1 : h[13:12], h[11:10]);
+      large[i + 1] = moved(large[i + 1], h[15:14], h[11:10]);
+      if left == 0 {
+        large[i + 3] = h | 2;
+        dma_on = large[DMAOR][2:0] == 1 && channel(!dma_c)[1:0] == 1;
+        choose();
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Exceptions
+
+  // Takes the exception v, to return to address back; l: 16 and the mask that it brings, or 0.
+  proc except(v: u8, back: u32, l: u5) {
+    vector = v;
+    return_to = back;
+    level = l;
+    state = PUSH_SR;
+    asleep = 0;
+    slot = 0;
+    got = 0;
+  }
+  proc illegal() {
+    if in_slot { except(6, pc, 0); } else { except(4, at, 0); }
+  }
+  proc interrupts() {
+    if error != 0 {
+      except(error[0] ? 8'd9 : 8'd10, pc, 0);
+      error = error[0] ? error & 2 : 0;
+      r[15] = r[15] & 0xFFFFFFFC;
+    } else if nmi_waits {
+      nmi_waits = 0;
+      except(11, pc, 31);
+    } else if irq_level > mask {
+      took = irq_out;
+      except(irq_vector, pc, cat(1'd1, irq_level));
+    }
+  }
+
+  // The next part of what takes more than one access.
+  proc more() {
+    match state {
+      MAC_SECOND => {
+        state = RUN;
+        let a = r[ir[7:4]];
+        r[ir[7:4]] = a + (ir[15:12] == 0 ? 32'd4 : 32'd2);
+        read(a, ir[15:12] == 0 ? LONG : HALF, MAC_2);
+      }
+      PUSH_SR => {
+        state = PUSH_PC;
+        now = now + 6;
+        r[15] = r[15] - 4;
+        write(r[15], LONG, sr());
+      }
+      PUSH_PC => {
+        state = VECTOR;
+        r[15] = r[15] - 4;
+        write(r[15], LONG, return_to);
+        if level[4] { mask = level[3:0]; }
+      }
+      VECTOR => {
+        state = RUN;
+        read(vbr + zext(cat(vector, 2'd0), 32), LONG, JUMP);
+      }
+      RETURN_SR => {
+        state = RUN;
+        read(r[15] + 4, LONG, RETURN_2);
+        r[15] = r[15] + 8;
+      }
+      START_PC => {
+        state = START_SP;
+        read(0, LONG, JUMP);
+      }
+      _ => {
+        state = RUN;
+        read(4, LONG, STACK);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Instructions
+
+  // The word that was read is there.
+  proc take() {
+    have = 0;
+    match after {
+      CODE => {
+        if pc[31:29] == 0 && cache_on && hit {
+          line_ok = 1;
+          line = pc[31:4];
+          line_way = way;
+        } else {
+          pair_ok = 1;
+          pair_at = pc[31:2];
+          pair = value;
+        }
+        ir = pc[1] ? value[15:0] : value[31:16];
+        got = 1;
+      }
+      TO_BYTE => { r[use[3:0]] = sext(value[7:0], 32); }
+      TO_HALF => { r[use[3:0]] = sext(value[15:0], 32); }
+      TO_LONG => { r[use[3:0]] = value; }
+      TO_CONTROL => { control(value); }
+      CHANGE => {
+        let i = zext(ir[7:0], 32);
+        match ir[9:8] {
+          0 => { t = (value & i) == 0; }
+          1 => { write(address, BYTE, value & i); }
+          2 => { write(address, BYTE, value ^ i); }
+          _ => { write(address, BYTE, value | i); }
+        }
+      }
+      TAS => {
+        t = value[7:0] == 0;
+        write(address, BYTE, value | 0x80);
+      }
+      MAC_1 => { first = value; }
+      MAC_2 => { accumulate(); }
+      RETURN_1 => {
+        slot = 1;
+        target = value;
+      }
+      RETURN_2 => { set_sr(value); }
+      JUMP => { pc = value; }
+      _ => { r[15] = value; }
+    }
+  }
+
+  proc accumulate() {
+    let mac = cat(mach, macl);
+    now = later(now, mul_at);
+    if ir[15:12] == 0 {
+      let sum = mac + sext(first, 64) * sext(value, 64);
+      let fits = sum[63:47] == 0 || sum[63:47] == 0x1FFFF;
+      let kept = !s || fits ? sum : sum[63] ? 64'hFFFF800000000000 : 64'h00007FFFFFFFFFFF;
+      mach = kept[63:32];
+      macl = kept[31:0];
+      mul_at = now + 2;
+      mac_at = now + 3;
+    } else {
+      let product = sext(first[15:0], 64) * sext(value[15:0], 64);
+      if s {
+        let sum = sext(macl, 64) + product;
+        if sum[63:31] == 0 || sum[63:31] == 0x1FFFFFFFF { macl = sum[31:0]; }
+        else {
+          macl = sum[63] ? 32'h80000000 : 32'h7FFFFFFF;
+          mach = mach | 1;
+        }
+      } else {
+        let sum = mac + product;
+        mach = sum[63:32];
+        macl = sum[31:0];
+      }
+      mul_at = now + 1;
+      mac_at = now + 2;
+    }
+  }
+  proc multiplied(product: u64, clocks: u32) {
+    now = later(now, mul_at);
+    mach = product[63:32];
+    macl = product[31:0];
+    mul_at = now + clocks - 1;
+    mac_at = now + clocks;
+  }
+
+  // LDC and LDS, from a register or from memory.
+  proc control(v: u32) {
+    match ir[7:4] {
+      0 => { if ir[3:0] == 7 || ir[3:0] == 0xE { set_sr(v); } else { mach = v; } }
+      1 => { if ir[3:0] == 7 || ir[3:0] == 0xE { gbr = v; } else { macl = v; } }
+      _ => { if ir[3:0] == 7 || ir[3:0] == 0xE { vbr = v; } else { pr = v; } }
+    }
+  }
+
+  // Whether an instruction reads Rn, Rm or R0, as bits 0, 1 and 2, for the wait after a load.
+  fn reads(group: u4, low: u8) -> u3 {
+    match group {
+      0 => {
+        match low[3:0] {
+          2 | 8 | 9 | 0xA | 0xB => { return 0; }
+          3 => { return 1; }
+          4 | 5 | 6 => { return 7; }
+          7 | 0xF => { return 3; }
+          _ => { return 6; } // C, D, E
+        }
+      }
+      1 | 2 | 3 => { return 3; }
+      4 => { return low[3:0] == 0xF ? 3'd3 : 3'd1; }
+      5 | 6 => { return 2; }
+      7 => { return 1; }
+      8 => { return low[7:0] == 0 ? 3'd7 : 3'd2; }
+      0xC => { return 4; }
+      _ => { return 0; }
+    }
+  }
+  fn waits(op: u16) -> u1 {
+    if op[15:12] == 8 { return op[11] ? op[11:8] == 8 && use[3:0] == 0 : use[3:0] == op[7:4] || (!op[10] && use[3:0] == 0); }
+    let x = reads(op[15:12], op[7:0]);
+    return (x[0] && op[11:8] == use[3:0]) || (x[1] && op[7:4] == use[3:0]) || (x[2] && use[3:0] == 0);
+  }
+
+  proc fetch() {
+    if line_ok && pc[31:4] == line {
+      let word = lines[cat(line_way, pc[9:2])];
+      ir = pc[1] ? word[15:0] : word[31:16];
+      got = 1;
+    } else if pair_ok && pc[31:2] == pair_at {
+      ir = pc[1] ? pair[15:0] : pair[31:16];
+      got = 1;
+    } else if pc[0] || pc[31:29] == 7 {
+      at = pc;
+      except(9, pc, 0);
+      r[15] = r[15] & 0xFFFFFFFC;
+    } else {
+      hit = 0;
+      pair_ok = 0;
+      read(cat(pc[31:2], 2'd0), LONG, CODE);
+      if have && pc[31:29] == 0 && cache_on && !code_keeps { hit = 1; }
+    }
+  }
+
+  proc step() {
+    if have { take(); }
+    else if state != RUN { more(); }
+    else {
+      if !got {
+        if !slot && (error != 0 || (!held && (nmi_waits || irq_level > mask))) { interrupts(); }
+        else if asleep { now = until; }
+        else { fetch(); }
+      }
+      if got && !have {
+        got = 0;
+        at = pc;
+        in_slot = slot;
+        held = 0;
+        pc = slot ? target : pc + 2;
+        slot = 0;
+        now = now + (use != 0 && waits(ir) ? 32'd2 : 32'd1);
+        use = 0;
+        execute();
+      }
+      if have { take(); }
+    }
+  }
+
+  // An instruction reads or writes memory in its place among the others.
+  proc load(a: u32, z: u2, to: u4) {
+    if at[1] { now = now + 1; }
+    use = cat(1'd1, to);
+    read(a, z, z == BYTE ? TO_BYTE : z == HALF ? TO_HALF : TO_LONG);
+  }
+  proc store(a: u32, z: u2, v: u32) {
+    if at[1] { now = now + 1; }
+    write(a, z, v);
+  }
+  proc branch(to: u32) {
+    if in_slot { illegal(); }
+    else {
+      slot = 1;
+      target = to;
+      now = now + 1;
+      pair_ok = 0;
+    }
+  }
+
+  proc execute() {
+    let n = ir[11:8];
+    let k = ir[7:4];
+    let a = r[n];
+    let b = r[k];
+    match ir[15:12] {
+      0 => { zero(n, a, b); }
+      1 => { store(a + zext(cat(ir[3:0], 2'd0), 32), LONG, b); }
+      2 => {
+        match ir[3:0] {
+          0 | 1 | 2 => { store(a, ir[1:0], b); }
+          4 | 5 | 6 => {
+            let to = a - (32'd1 << ir[1:0]);
+            r[n] = to;
+            store(to, ir[1:0], b);
+          }
+          7 => {
+            q = a[31];
+            m = b[31];
+            t = a[31] != b[31];
+          }
+          8 => { t = (a & b) == 0; }
+          9 => { r[n] = a & b; }
+          0xA => { r[n] = a ^ b; }
+          0xB => { r[n] = a | b; }
+          0xC => {
+            let x = a ^ b;
+            t = x[31:24] == 0 || x[23:16] == 0 || x[15:8] == 0 || x[7:0] == 0;
+          }
+          0xD => { r[n] = cat(b[15:0], a[31:16]); }
+          0xE => {
+            macl = zext(a[15:0], 32) * zext(b[15:0], 32);
+            mul_at = later(now, mul_at);
+            mac_at = mul_at + 1;
+          }
+          0xF => {
+            macl = sext(a[15:0], 32) * sext(b[15:0], 32);
+            mul_at = later(now, mul_at);
+            mac_at = mul_at + 1;
+          }
+          _ => { illegal(); }
+        }
+      }
+      3 => {
+        match ir[3:0] {
+          0 => { t = a == b; }
+          2 => { t = a >= b; }
+          3 => { t = !slt(a, b); }
+          4 => {
+            let w = cat(a[31:0], t);
+            let sum = q == m ? w - zext(b, 33) : w + zext(b, 33);
+            r[n] = sum[31:0];
+            let carry = q == m ? cat(1'd0, w[31:0]) < zext(b, 33) : (zext(w[31:0], 33) + zext(b, 33))[32];
+            let now_q = a[31] ^ m ^ carry;
+            q = now_q;
+            t = now_q == m;
+          }
+          5 => { multiplied(zext(a, 64) * zext(b, 64), 3); }
+          6 => { t = a > b; }
+          7 => { t = slt(b, a); }
+          8 => { r[n] = a - b; }
+          0xA => {
+            let d = zext(a, 33) - zext(b, 33) - zext(t, 33);
+            r[n] = d[31:0];
+            t = d[32];
+          }
+          0xB => {
+            let d = a - b;
+            r[n] = d;
+            t = a[31] != b[31] && d[31] != a[31];
+          }
+          0xC => { r[n] = a + b; }
+          0xD => { multiplied(sext(a, 64) * sext(b, 64), 3); }
+          0xE => {
+            let d = zext(a, 33) + zext(b, 33) + zext(t, 33);
+            r[n] = d[31:0];
+            t = d[32];
+          }
+          0xF => {
+            let d = a + b;
+            r[n] = d;
+            t = a[31] == b[31] && d[31] != a[31];
+          }
+          _ => { illegal(); }
+        }
+      }
+      4 => { four(n, a, b); }
+      5 => { load(b + zext(cat(ir[3:0], 2'd0), 32), LONG, n); }
+      6 => {
+        match ir[3:0] {
+          0 | 1 | 2 => { load(b, ir[1:0], n); }
+          3 => { r[n] = b; }
+          4 | 5 | 6 => {
+            r[k] = b + (32'd1 << ir[1:0]);
+            load(b, ir[1:0], n);
+          }
+          7 => { r[n] = ~b; }
+          8 => { r[n] = cat(b[31:16], b[7:0], b[15:8]); }
+          9 => { r[n] = cat(b[15:0], b[31:16]); }
+          0xA => {
+            let d = 33'd0 - zext(b, 33) - zext(t, 33);
+            r[n] = d[31:0];
+            t = d[32];
+          }
+          0xB => { r[n] = 0 - b; }
+          0xC => { r[n] = zext(b[7:0], 32); }
+          0xD => { r[n] = zext(b[15:0], 32); }
+          0xE => { r[n] = sext(b[7:0], 32); }
+          _ => { r[n] = sext(b[15:0], 32); }
+        }
+      }
+      7 => { r[n] = a + sext(ir[7:0], 32); }
+      8 => {
+        match n {
+          0 => { store(b + zext(ir[3:0], 32), BYTE, r[0]); }
+          1 => { store(b + zext(cat(ir[3:0], 1'd0), 32), HALF, r[0]); }
+          4 => { load(b + zext(ir[3:0], 32), BYTE, 0); }
+          5 => { load(b + zext(cat(ir[3:0], 1'd0), 32), HALF, 0); }
+          8 => { t = r[0] == sext(ir[7:0], 32); }
+          9 | 0xB | 0xD | 0xF => {
+            if in_slot { illegal(); }
+            else if t == !n[1] {
+              let to = pc + 2 + sext(cat(ir[7:0], 1'd0), 32);
+              pair_ok = 0;
+              if n[2] {
+                slot = 1;
+                target = to;
+                now = now + 1;
+              } else {
+                pc = to;
+                now = now + 2;
+              }
+            }
+          }
+          _ => { illegal(); }
+        }
+      }
+      9 => { load(pc + 2 + zext(cat(ir[7:0], 1'd0), 32), HALF, n); }
+      0xA => { branch(pc + 2 + sext(cat(ir[11:0], 1'd0), 32)); }
+      0xB => {
+        if !in_slot { pr = pc + 2; }
+        branch(pc + 2 + sext(cat(ir[11:0], 1'd0), 32));
+      }
+      0xC => {
+        match n {
+          0 => { store(gbr + zext(ir[7:0], 32), BYTE, r[0]); }
+          1 => { store(gbr + zext(cat(ir[7:0], 1'd0), 32), HALF, r[0]); }
+          2 => { store(gbr + zext(cat(ir[7:0], 2'd0), 32), LONG, r[0]); }
+          3 => {
+            if in_slot { illegal(); }
+            else { except(ir[7:0], pc, 0); }
+          }
+          4 => { load(gbr + zext(ir[7:0], 32), BYTE, 0); }
+          5 => { load(gbr + zext(cat(ir[7:0], 1'd0), 32), HALF, 0); }
+          6 => { load(gbr + zext(cat(ir[7:0], 2'd0), 32), LONG, 0); }
+          7 => { r[0] = cat((pc + 2)[31:2], 2'd0) + zext(cat(ir[7:0], 2'd0), 32); }
+          8 => { t = (r[0] & zext(ir[7:0], 32)) == 0; }
+          9 => { r[0] = r[0] & zext(ir[7:0], 32); }
+          0xA => { r[0] = r[0] ^ zext(ir[7:0], 32); }
+          0xB => { r[0] = r[0] | zext(ir[7:0], 32); }
+          _ => {
+            now = now + 2;
+            read(gbr + r[0], BYTE, CHANGE);
+          }
+        }
+      }
+      0xD => { load(cat((pc + 2)[31:2], 2'd0) + zext(cat(ir[7:0], 2'd0), 32), LONG, n); }
+      0xE => { r[n] = sext(ir[7:0], 32); }
+      _ => { illegal(); }
+    }
+  }
+
+  proc zero(n: u4, a: u32, b: u32) {
+    match ir[7:0] {
+      0x02 => { r[n] = sr(); held = 1; }
+      0x12 => { r[n] = gbr; held = 1; }
+      0x22 => { r[n] = vbr; held = 1; }
+      0x03 => {
+        if !in_slot { pr = pc + 2; }
+        branch(pc + 2 + a);
+      }
+      0x23 => { branch(pc + 2 + a); }
+      0x?4 | 0x?5 | 0x?6 => { store(a + r[0], ir[1:0], b); }
+      0x?7 => { multiplied(cat(mach, a * b), 3); }
+      0x?C | 0x?D | 0x?E => { load(b + r[0], ir[1:0], n); }
+      0x?F => { mac_first(n, a, LONG); }
+      0x0A => { r[n] = mach; sts(); }
+      0x1A => { r[n] = macl; sts(); }
+      0x2A => { r[n] = pr; held = 1; }
+      0x29 => { r[n] = zext(t, 32); }
+      _ => {
+        match ir[11:0] {
+          0x008 => { t = 0; }
+          0x018 => { t = 1; }
+          0x028 => {
+            now = later(now, mul_at);
+            mach = 0;
+            macl = 0;
+          }
+          0x009 => {}
+          0x019 => { q = 0; m = 0; t = 0; }
+          0x00B => { branch(pr); }
+          0x01B => {
+            now = now + 2;
+            asleep = 1;
+          }
+          0x02B => {
+            if in_slot { illegal(); }
+            else {
+              now = now + 3;
+              pair_ok = 0;
+              state = RETURN_SR;
+              read(r[15], LONG, RETURN_1);
+            }
+          }
+          _ => { illegal(); }
+        }
+      }
+    }
+  }
+  proc sts() {
+    now = later(now, mac_at);
+    held = 1;
+  }
+  proc mac_first(n: u4, a: u32, z: u2) {
+    now = now + 1;
+    r[n] = a + (z == LONG ? 32'd4 : 32'd2);
+    state = MAC_SECOND;
+    read(a, z, MAC_1);
+  }
+
+  proc four(n: u4, a: u32, b: u32) {
+    match ir[7:0] {
+      0x00 | 0x20 => { t = a[31]; r[n] = a << 1; }
+      0x01 => { t = a[0]; r[n] = a >> 1; }
+      0x21 => { t = a[0]; r[n] = sar(a, 1); }
+      0x04 => { t = a[31]; r[n] = cat(a[30:0], a[31]); }
+      0x05 => { t = a[0]; r[n] = cat(a[0], a[31:1]); }
+      0x24 => { r[n] = cat(a[30:0], t); t = a[31]; }
+      0x25 => { r[n] = cat(t, a[31:1]); t = a[0]; }
+      0x08 => { r[n] = a << 2; }
+      0x18 => { r[n] = a << 8; }
+      0x28 => { r[n] = a << 16; }
+      0x09 => { r[n] = a >> 2; }
+      0x19 => { r[n] = a >> 8; }
+      0x29 => { r[n] = a >> 16; }
+      0x10 => { r[n] = a - 1; t = a == 1; }
+      0x11 => { t = !a[31]; }
+      0x15 => { t = !a[31] && a != 0; }
+      0x0B => {
+        if !in_slot { pr = pc + 2; }
+        branch(a);
+      }
+      0x2B => { branch(a); }
+      0x1B => {
+        if a[31:30] != 0 { error = error | 1; }
+        else {
+          now = now + 3;
+          read(a, BYTE, TAS);
+        }
+      }
+      0x02 | 0x12 | 0x22 | 0x03 | 0x13 | 0x23 => {
+        let to = a - 4;
+        let system = !ir[0];
+        if system && ir[5:4] != 2 { now = later(now, mac_at); }
+        if !system { now = now + 1; }
+        let v = system ? (ir[5:4] == 0 ? mach : ir[5:4] == 1 ? macl : pr) : ir[5:4] == 0 ? sr() : ir[5:4] == 1 ? gbr : vbr;
+        r[n] = to;
+        held = 1;
+        store(to, LONG, v);
+      }
+      0x06 | 0x16 | 0x26 | 0x07 | 0x17 | 0x27 => {
+        if ir[0] { now = now + 2; }
+        if at[1] { now = now + 1; }
+        r[n] = a + 4;
+        held = 1;
+        read(a, LONG, TO_CONTROL);
+      }
+      0x0A | 0x1A | 0x2A | 0x0E | 0x1E | 0x2E => {
+        held = 1;
+        control(a);
+      }
+      0x?F => { mac_first(n, a, HALF); }
+      _ => { illegal(); }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+
+  proc answer() {
+    let clocks = zext(io_time, 32);
+    if of_dma {
+      want = 0;
+      turn = 0;
+      dma_takes(clocks);
+      if want_rw { dma_next(); }
+      else {
+        dma_data = spread(part(din, want_at[1:0], unit_size()), unit_size());
+        dma_write = 1;
+      }
+    } else {
+      ask = 0;
+      turn = 1;
+      if ask_rw { write_takes(clocks); }
+      else {
+        read_takes(clocks);
+        if filling {
+          lines[cat(way, ask_at[9:2])] = din;
+          if fill_left != 0 {
+            fill_left = fill_left - 1;
+            ask = 1;
+            ask_at = cat(ask_at[28:4], ask_at[3:2] + 1, 2'd0);
+          } else {
+            filling = 0;
+            tags[cat(way, ask_at[9:4])] = cat(1'd0, ask_at[28:10]);
+            value = part(din, address[1:0], ask_data[1:0]);
+            have = 1;
+            hit = 1;
+          }
+        } else {
+          value = part(din, ask_at[1:0], ask_size);
+          have = 1;
+          hit = 0;
+        }
+      }
+    }
+  }
+
+  // The chip as RESET leaves it.
+  proc restart() {
+    pc = 0;
+    vbr = 0;
+    mask = 15;
+    slot = 0;
+    held = 0;
+    got = 0;
+    have = 0;
+    use = 0;
+    asleep = 0;
+    error = 0;
+    nmi_waits = 0;
+    state = START_PC;
+    ask = 0;
+    want = 0;
+    filling = 0;
+    sending = 0;
+    dma_on = 0;
+    dma_busy = 0;
+    dma_write = 0;
+    dma_edges = 0;
+    cache_on = 0;
+    code_keeps = 0;
+    data_keeps = 0;
+    two_ways = 0;
+    way_select = 0;
+    frc = 0;
+    ocra = 0xFFFF;
+    ocrb = 0xFFFF;
+    wtcnt = 0;
+    pair_ok = 0;
+    for i: u9 in 0 .. 256 { small[i[7:0]] = SMALL[i[7:0]]; }
+    for i: u7 in 0 .. 64 { large[i[5:0]] = LARGE[i[5:0]]; }
+    empty_all();
+    now = until;
+    count(until);
+    choose();
+  }
+
+  reg started: u1;
+
+  tick {
+    until = until + zext(CLOCKS, 32);
+    took = 0;
+    sent = 0;
+    ran_out = 0;
+    if reset || !started {
+      if !started || !in_reset { restart(); }
+      now = until;
+      dma_at = until;
+    } else {
+      if request {
+        if ready { answer(); }
+        else if ask { now = until; }
+      }
+      if !precedes(until, timer_at) {
+        count(until);
+        choose();
+      }
+      if sending && !precedes(until, sent_at) {
+        sending = 0;
+        sent = 1;
+        if small[SSR][7] { small[SSR] = small[SSR] | 4; }
+        send(sent_at);
+        choose();
+      }
+      if rx_strobe && small[SCR][4] {
+        if small[SSR][6] { small[SSR] = small[SSR] | 0x20; }
+        else {
+          small[RDR] = rx_data;
+          small[SSR] = small[SSR] | 0x40;
+        }
+        choose();
+      }
+      if capture != captured {
+        if capture == small[TCR][7] {
+          count(until);
+          ficr = frc;
+          small[FTCSR] = small[FTCSR] | 0x80;
+          choose();
+        }
+        captured = capture;
+      }
+      if nmi != nmi_was {
+        if nmi == small[ICR][0] {
+          nmi_waits = 1;
+          large[DMAOR] = large[DMAOR] | 2;
+          dma_on = 0;
+        }
+        nmi_was = nmi;
+      }
+      if irl != irl_was {
+        irl_was = irl;
+        choose();
+      }
+      if dma_on || dma_busy {
+        dma_edges = dma_edges | (dreq & ~dreq_was);
+        for i: u8 in 0 .. STEPS {
+          if (dma_on || dma_busy) && !want && precedes(dma_at, until) {
+            if dma_write { dma_end(); } else { dma_begin(); }
+          }
+        }
+      }
+      if !want && precedes(dma_at, until) && !dma_busy { dma_at = until; }
+      dreq_was = dreq;
+      run = !ask;
+      for i: u8 in 0 .. STEPS same_path(pc, ir, state, got, have, slot, held, asleep, after, line_ok, line, line_way) {
+        if run && precedes(now, until) { step(); }
+      }
+      // Times long gone by are brought near, so that they stay behind as `now` wraps around.
+      if until[19:0] < zext(CLOCKS, 20) {
+        count(until);
+        bus_at = later(bus_at, until - 1);
+        write_at = later(write_at, until - 1);
+        mul_at = later(mul_at, until - 1);
+        mac_at = later(mac_at, until - 1);
+        div_at = later(div_at, until - 1);
+      }
+    }
+    started = 1;
+    in_reset = reset;
+  }
+  reg in_reset: u1;
+}

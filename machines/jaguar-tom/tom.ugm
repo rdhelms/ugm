@@ -1,0 +1,441 @@
+// Tom, the Atari Jaguar's graphics chip: the graphics processor (risc.ugm), the Blitter (blitter.ugm), the object
+// processor (objects.ugm), the time base of the picture, a timer, the interrupts, and the way of all of them to the bus.
+// One tick is 2 of its clocks, which are also the picture's.
+//
+// The bus. `call` is an access of Tom's addresses, F00000 to F0FFFF, by any processor, of the bytes of a phrase that
+// `call_lanes` names (bit 7 the first); `answer` holds what was read in the tick after. `request` is an access of any
+// other device by the graphics processor or the Blitter, which ends in the first tick in which `ready` is 1.
+//
+// Addresses. F00000-F000FF the registers, of 16 bits. F00400-F007FF the table of colours. F00800, F01000 and F01800 the
+// two line buffers and the one that is being drawn. F02100 the graphics processor's registers, F02200 the Blitter's,
+// F03000-F03FFF the graphics processor's memory, all of 32 bits: written by 16, the first half waits for the second.
+// 8000 higher the last four, and the line buffers, are written 32 bits at a time.
+//
+// The picture. A line is two halves of HP + 1 clocks, and `vc` counts the halves. When a half reaches HDB1 or HDB2 (whose
+// bit 10 says in which half), between the lines VDB and VDE, the line buffers change places, the object processor
+// begins to draw one of them, and the other is shown until HDE. `picture` holds a pixel for every 2 clocks from HBE to HBB and
+// for every line from VBE to VBB, each line right behind the one before. A line is painted when it is over, or when the buffer that it shows is taken away.
+//
+// Sources: Atari's Software Reference Manual for Tom and Jerry (version 10, 1995), as github.com/asterick/jag-docs has
+// it, with its tables of the CRY colours; and MAME's Jaguar (jaguar_v.cpp, BSD-3-Clause, by Aaron Giles) for what it leaves
+// open: that an interrupt waits also while it is not enabled, and the order of OB's words. Where they differ, the manual
+// is followed: six of MAME's values of green, the object processor's end at VDE, and the lowest bit of a CRY pixel is 0
+// while VARMOD is 1.
+//
+// Not described: genlock, encrustation, the light pen, the mode of 16 bits straight to the pins, refresh, the
+// priorities of the bus beyond these: the object processor before the Blitter, and the Blitter before the 68000 but in an
+// interrupt, until INT2 is written. The two fields of an interlaced picture are painted over each other.
+
+const JAGUAR_CRY_RED: u8[256] = [
+  0; 16,
+  34; 14, 19, 0,
+  68; 12, 64, 43, 21, 0,
+  102; 11, 95, 71, 47, 23, 0,
+  135; 10, 130, 104, 78, 52, 26, 0,
+  169; 9, 170, 141, 113, 85, 56, 28, 0,
+  203; 9, 183, 153, 122, 91, 61, 30, 0,
+  237; 8, 230, 197, 164, 131, 98, 65, 32, 0,
+  255; 8, 247, 214, 181, 148, 115, 82, 49, 17,
+  255; 9, 235, 204, 173, 143, 112, 81, 51,
+  255; 10, 227, 198, 170, 141, 113, 85,
+  255; 10, 249, 223, 197, 171, 145, 119,
+  255; 11, 248, 224, 200, 177, 153,
+  255; 12, 252, 230, 208, 187,
+  255; 14, 240, 221,
+  255; 16];
+// The first 8 rows; the others are these in the other order.
+const JAGUAR_CRY_GREEN: u8[128] = [
+  0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255,
+  0, 19, 38, 57, 77, 96, 115, 134, 154, 173, 192, 211, 231, 255, 255, 255,
+  0, 21, 43, 64, 86, 107, 129, 150, 172, 193, 215, 236, 255, 255, 255, 255,
+  0, 23, 47, 71, 95, 119, 142, 166, 190, 214, 238, 255, 255, 255, 255, 255,
+  0, 26, 52, 78, 104, 130, 156, 182, 208, 234, 255, 255, 255, 255, 255, 255,
+  0, 28, 56, 85, 113, 141, 170, 198, 226, 255, 255, 255, 255, 255, 255, 255,
+  0, 30, 61, 91, 122, 153, 183, 214, 244, 255, 255, 255, 255, 255, 255, 255,
+  0, 32, 65, 98, 131, 164, 197, 230, 255, 255, 255, 255, 255, 255, 255, 255];
+
+component jaguar_tom {
+  in call: u1;
+  in call_rw: u1;     // 1: a write
+  in call_at: u24;
+  in call_lanes: u8;
+  in call_data: u64;
+  in ready: u1;
+  in din: u64;
+  in io_time: u8;     // the clocks that the bus is taken by the access that ends
+  in jerry: u1;       // Jerry's interrupt, in the tick before
+  in cpu_wants: u1;   // the 68000 waits for the bus
+  in cpu_taken: u1;   // it acknowledges an interrupt
+
+  out answer: u64;
+  out request: u1;
+  out rw: u1;
+  out addr: u24;
+  out lanes: u8;
+  out dout: u64;
+  out busy: u1;       // the 68000 does not get the bus
+  out cpu_irq: u1;
+  out rom_time: u8;
+  out peripheral_time: u8;
+  out configured: u1; // MEMCON1 has been written
+  out frame: u1;
+  out columns: u10;
+  out rows: u9;
+
+  mem ram: u32[524288];
+  mem rom: u32[1572864];
+  mem own: u32[1024];
+  mem clut: u16[256];
+  mem lines: u32[720];
+  mem picture: u24[221184]; // 768 x 288
+  reg bus_at: u32;
+  reg ram_row: u13;
+
+  inst objects: jaguar_objects(ram = ram, rom = rom, clut = clut, lines = lines, bus_at = bus_at, ram_row = ram_row);
+  inst gpu: jaguar_risc(DSP = 0, CLOCKS = 2, ram = ram, rom = rom, own = own, bus_at = bus_at, ram_row = ram_row);
+  inst blitter: jaguar_blitter(ram = ram, rom = rom, own = own, bus_at = bus_at, ram_row = ram_row);
+
+  // Registers.
+  reg memcon1: u16;
+  reg memcon2: u16;
+  reg set_up: u1;
+  reg olp_low: u16;
+  reg olp_high: u16;
+  reg obf: u1;
+  reg vmode: u12;
+  reg border: u24;
+  reg hp: u10 = 0x3FF;
+  reg hbb: u11;
+  reg hbe: u11;
+  reg hdb1: u11 = 0x7FF;
+  reg hdb2: u11 = 0x7FF;
+  reg hde: u11;
+  reg vp: u11 = 0x7FF;
+  reg vbb: u11;
+  reg vbe: u11;
+  reg vdb: u11 = 0x7FF;
+  reg vde: u11;
+  reg vi: u11 = 0x7FF;
+  reg pit0: u16;
+  reg pit1: u16;
+  reg back: u16;
+
+  // The time base.
+  reg h: u10;
+  reg second: u1;     // the second half of the line
+  reg vc: u11;
+  reg field: u1;
+  reg starts: u1;     // the object processor
+  reg lit: u1;        // a line buffer is shown, from clock `lit_from` of the line on
+  reg lit_from: u12;
+  reg painted: u12;   // the clocks of the line that `picture` holds
+  reg over: u1;
+
+  reg pit_left: u17;
+  reg pit_more: u16;
+  reg pit_now: u1;
+  reg pending: u5;    // interrupts of the 68000: the picture, the graphics processor, the object processor, the timer, Jerry
+  reg enabled: u5;
+  reg cpu_first: u1;
+  reg latch: u16;     // the first half of a write of 32 bits
+  reg held: u64;      // what was read
+  reg waiting: u1;
+  reg turn: u1;
+
+  wire local: u1;     // the graphics processor reaches the Blitter's registers
+  wire gpu_asks: u1;
+  wire for_blitter: u1;
+  wire at: u16;       // the address that is called, without the 8000 of its writes by 32 bits
+  wire long: u32;     // the long word that is written, and whether its second half is
+  wire whole: u1;
+  wire odd: u1;       // the long word is the phrase's second
+  wire field_columns: u11;
+  wire field_rows: u10;
+
+  comb {
+    at = cat(call_rw ? 1'd0 : call_at[15], call_at[14:0]);
+    odd = call_lanes[7:4] == 0;
+    whole = (odd ? call_lanes[1:0] : call_lanes[5:4]) != 0;
+    long = (odd ? call_lanes[3:2] : call_lanes[7:6]) != 0 ? (odd ? call_data[31:0] : call_data[63:32])
+      : cat(latch, odd ? call_data[15:0] : call_data[47:32]);
+
+    gpu.irq = cat(1'd0, blitter.done, objects.to_gpu, pit_now, jerry, 1'd0);
+    gpu.poke = call && call_rw && whole && at[15:6] == 10'h084;
+    gpu.poke_at = cat(at[5:3], odd);
+    gpu.poke_data = long;
+    gpu.peek_at = cat(at[5:3], odd);
+    for_blitter = call && at[15:8] == 8'h22;
+    local = gpu.request && gpu.addr[23:8] == 16'hF022 && !for_blitter;
+    gpu_asks = gpu.request && gpu.addr[23:8] != 16'hF022;
+    turn_now = waiting ? turn : gpu_asks;
+    gpu.ready = local || (ready && turn_now);
+    gpu.din = local ? zext(of_blitter(gpu.addr[7:2]), 64) : gpu.size == 3 || gpu.addr[2] ? din : cat(din[63:32], din[63:32]);
+    gpu.io_time = local ? 8'd1 : io_time;
+    gpu.rom_time = rom_time;
+
+    blitter.poke = for_blitter ? call_rw && whole : local && gpu.rw;
+    blitter.poke_at = for_blitter ? cat(at[7:3], odd) : gpu.addr[7:2];
+    blitter.poke_data = for_blitter ? long : gpu.dout[31:0];
+    blitter.hold = objects.hold || (cpu_first && cpu_wants);
+    blitter.din = din;
+    blitter.io_time = io_time;
+    blitter.ready = ready && !turn_now;
+    blitter.rom_time = rom_time;
+
+    request = gpu_asks || blitter.request;
+    rw = turn_now ? gpu.rw : blitter.rw;
+    addr = turn_now ? gpu.addr : blitter.addr;
+    lanes = !turn_now ? blitter.lanes : (gpu.size == 0 ? 8'h80 : gpu.size == 1 ? 8'hC0 : gpu.size == 2 ? 8'hF0 : 8'hFF) >> (gpu.size == 3 ? 3'd0 : gpu.addr[2:0]);
+    dout = !turn_now ? blitter.dout : gpu.size == 3 ? gpu.dout : cat(gpu.dout[31:0], gpu.dout[31:0]);
+
+    objects.start = starts;
+    objects.half = second;
+    objects.line = vc;
+    objects.interlaced = !vp[0];
+    objects.list = cat(olp_high[7:0], olp_low);
+    objects.clear = vmode[7] && vmode[2:1] != 1;
+    objects.back = back;
+    objects.flag = obf;
+    objects.resume = call && call_rw && at[15:3] == 13'h0004 && call_lanes[1:0] != 0;
+    objects.rom_time = rom_time;
+
+    answer = held;
+    busy = objects.hold || (blitter.status[0] == 0 && !blitter.status[1] && !cpu_first);
+    cpu_irq = (pending & enabled) != 0;
+    rom_time = memcon1[7] ? 8'd2 : memcon1[4:3] == 0 ? 8'd10 : memcon1[4:3] == 1 ? 8'd8 : memcon1[4:3] == 2 ? 8'd6 : 8'd5;
+    peripheral_time = memcon1[12:11] == 0 ? 8'd18 : memcon1[12:11] == 1 ? 8'd10 : memcon1[12:11] == 2 ? 8'd4 : 8'd6;
+    configured = set_up;
+    frame = over;
+    field_columns = ((clock_of(hbb) - clock_of(hbe)) >> 1)[10:0];
+    columns = field_columns == 0 || field_columns > 768 ? 10'd704 : field_columns[9:0];
+    field_rows = ((vbb - vbe) >> 1)[9:0];
+    rows = field_rows == 0 || field_rows > 288 ? 9'd240 : field_rows[8:0];
+  }
+  wire turn_now: u1;  // 1: the graphics processor has the way out, 0: the Blitter
+
+  // The clock of the line that a position names: bit 10 says the half.
+  fn clock_of(p: u11) -> u12 { return zext(p[9:0], 12) + (p[10] ? zext(hp, 12) + 1 : 12'd0); }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The bus
+
+  fn of_blitter(place: u6) -> u32 {
+    match place {
+      3 => { return blitter.pixel1; }
+      6 => { return blitter.fraction1; }
+      12 => { return blitter.pixel2; }
+      14 => { return blitter.status; }
+      _ => { return 0; }
+    }
+  }
+  // The long word of the line buffers at an address of them.
+  fn line_place(a: u16) -> u10 { return zext(a[10:2], 10) + ((a[12:11] == 3 ? objects.side : a[12]) ? 10'd360 : 10'd0); }
+  fn in_lines(a: u16) -> u1 { return a[15:13] == 0 && a[12:11] != 0 && a[10:2] < 360; }
+
+  fn read_16(a: u16) -> u16 {
+    if a[15:12] == 3 {
+      let w = own[a[11:2]];
+      return a[1] ? w[15:0] : w[31:16];
+    }
+    if a[15:6] == 10'h084 { return a[1] ? gpu.peek[15:0] : gpu.peek[31:16]; }
+    if a[15:8] == 8'h22 {
+      let w = of_blitter(a[7:2]);
+      return a[1] ? w[15:0] : w[31:16];
+    }
+    if in_lines(a) {
+      let w = lines[line_place(a)];
+      return a[1] ? w[15:0] : w[31:16];
+    }
+    if a[15:10] == 1 { return clut[a[8:1]]; }
+    match a {
+      0x00 => { return memcon1; }
+      0x02 => { return memcon2; }
+      0x04 => { return cat(5'd0, second, h); }
+      0x06 => { return cat(4'd0, field, vc); }
+      0x10 => { return objects.object[31:16]; }
+      0x12 => { return objects.object[15:0]; }
+      0x14 => { return objects.object[63:48]; }
+      0x16 => { return objects.object[47:32]; }
+      0xE0 => { return zext(pending, 16); }
+      _ => { return 0; }
+    }
+  }
+
+  proc write_16(a: u16, v: u16) {
+    if a[15:12] == 3 {
+      if a[1] { own[a[11:2]] = cat(latch, v); } else { latch = v; }
+    } else if a[15:9] == 7'h10 || a[15:9] == 7'h11 {
+      if !a[1] { latch = v; } // the rest is done by `poke`
+    } else if in_lines(a) {
+      let place = line_place(a);
+      let w = lines[place];
+      lines[place] = a[1] ? cat(w[31:16], v) : cat(v, w[15:0]);
+    } else if a[15:10] == 1 { clut[a[8:1]] = v; }
+    else {
+      match a {
+        0x00 => { memcon1 = v; set_up = 1; }
+        0x02 => { memcon2 = v; }
+        0x20 => { olp_low = v; }
+        0x22 => { olp_high = v; }
+        0x26 => { obf = v[0]; }
+        0x28 => { vmode = v[11:0]; }
+        0x2A => { border = cat(v[7:0], v[15:8], border[7:0]); }
+        0x2C => { border = cat(border[23:8], v[7:0]); }
+        0x2E => { hp = v[9:0]; }
+        0x30 => { hbb = v[10:0]; }
+        0x32 => { hbe = v[10:0]; }
+        0x38 => { hdb1 = v[10:0]; }
+        0x3A => { hdb2 = v[10:0]; }
+        0x3C => { hde = v[10:0]; }
+        0x3E => { vp = v[10:0]; }
+        0x40 => { vbb = v[10:0]; }
+        0x42 => { vbe = v[10:0]; }
+        0x46 => { vdb = v[10:0]; }
+        0x48 => { vde = v[10:0]; }
+        0x4E => { vi = v[10:0]; }
+        0x50 => {
+          pit0 = v;
+          pit_left = zext(v, 17) + 1;
+          pit_more = pit1;
+        }
+        0x52 => {
+          pit1 = v;
+          pit_left = zext(pit0, 17) + 1;
+          pit_more = v;
+        }
+        0x58 => { back = v; }
+        0xE0 => {
+          enabled = v[4:0];
+          pending = pending & ~v[12:8];
+        }
+        0xE2 => { cpu_first = 0; }
+        _ => {}
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The picture
+
+  fn wide5(v: u5) -> u8 { return cat(v, v[4:2]); }
+  // x * light / 255, the point and what is behind it left away.
+  fn lit_by(x: u8, light: u8) -> u8 {
+    let p = zext(x, 17) * zext(light, 17);
+    return ((p + 1 + (p >> 8)) >> 8)[7:0];
+  }
+  fn colour(v: u16) -> u24 {
+    let mixed = vmode[8];
+    if vmode[2:1] == 3 || (mixed && v[0]) { return cat(wide5(v[15:11]), mixed && v[0] ? wide5(v[5:1]) : cat(v[5:0], v[5:4]), wide5(v[10:6])); }
+    let light = cat(v[7:1], v[0] && !mixed);
+    let row = v[15:12];
+    let green = JAGUAR_CRY_GREEN[cat(row[3] ? ~row[2:0] : row[2:0], v[11:8])];
+    return cat(lit_by(JAGUAR_CRY_RED[v[15:8]], light), lit_by(green, light), lit_by(JAGUAR_CRY_RED[cat(~row, v[11:8])], light));
+  }
+
+  // Paints the line from where it is painted to clock `to` of it.
+  proc paint(to: u12) {
+    let row = (vc - vbe) >> 1;
+    let left = clock_of(hbe);
+    let end = clock_of(hde);
+    let whole_longs = vmode[2:1] == 1;
+    let width: u4 = zext(vmode[11:9], 4) + 1;
+    let shown = objects.side ? 10'd0 : 10'd360;
+    if vc >= vbe && vc < vbb && row < 288 {
+      var x: u12 = 0;
+      var part: u4 = 0;
+      var known: u1 = 0;
+      var rgb: u24 = border;
+      for i: u10 in 0 .. 768 {
+        let p = left + zext(cat(i, 1'd0), 12);
+        if p >= painted && p < to && i < columns {
+          if !vmode[0] { rgb = 0; }
+          else if !lit || p < lit_from || p >= end { rgb = border; }
+          else {
+            let was = x;
+            if !known {
+              x = (p - lit_from) / zext(width, 12);
+              part = ((p - lit_from) % zext(width, 12))[3:0];
+            } else {
+              part = part + 2;
+              if part >= width { part = part - width; x = x + 1; }
+              if part >= width { part = part - width; x = x + 1; }
+            }
+            if !known || x != was {
+              if whole_longs {
+                let v = lines[shown + x[9:0]];
+                rgb = x < 360 ? cat(v[23:16], v[31:24], v[7:0]) : border;
+              } else {
+                let v = lines[shown + x[10:1]];
+                rgb = x < 720 ? colour(x[0] ? v[15:0] : v[31:16]) : border;
+              }
+            }
+            known = 1;
+          }
+          picture[zext(row[8:0], 18) * zext(columns, 18) + zext(i, 18)] = rgb;
+        }
+      }
+    }
+    painted = to;
+  }
+
+  fn reached(p: u11) -> u1 { return p[10] == second && (p[9:0] == h || (p[9:0] == h + 1 && h != hp)); }
+
+  tick {
+    waiting = request && !ready;
+    turn = turn_now;
+    starts = 0;
+    over = 0;
+    pit_now = 0;
+
+    // The time base.
+    if vmode[0] && (reached(hdb1) || reached(hdb2)) && vc >= vdb && vc < vde {
+      let clock = zext(h, 12) + (second ? zext(hp, 12) + 1 : 12'd0);
+      if lit { paint(clock); }
+      starts = 1;
+      lit = 1;
+      lit_from = clock;
+    }
+    let next: u11 = zext(h, 11) + 2;
+    if next > zext(hp, 11) {
+      h = (next - zext(hp, 11) - 1)[9:0];
+      if second {
+        // The last half's `vc` is the line's second; the line is the first's.
+        paint(12'hFFF);
+        painted = 0;
+        lit = 0;
+      }
+      second = !second;
+      if vc >= vp {
+        vc = 0;
+        field = !field;
+      } else { vc = vc + 1; }
+      if vc == vbb { over = 1; }
+      if vc == vi { pending = pending | 1; }
+    } else { h = next[9:0]; }
+
+    if pit0 != 0 {
+      if pit_left <= 2 {
+        pit_left = pit_left + zext(pit0, 17) - 1;
+        if pit_more == 0 {
+          pit_more = pit1;
+          pit_now = 1;
+          pending = pending | 8;
+        } else { pit_more = pit_more - 1; }
+      } else { pit_left = pit_left - 2; }
+    }
+    if gpu.to_cpu { pending = pending | 2; }
+    if objects.to_cpu { pending = pending | 4; }
+    if jerry { pending = pending | 16; }
+    if cpu_taken { cpu_first = 1; }
+
+    if call {
+      if call_rw {
+        for i: u3 in 0 .. 4 { if (call_lanes >> cat(2'd3 - i[1:0], 1'd0))[1:0] != 0 { write_16(cat(at[15:3], i[1:0], 1'd0), (call_data >> cat(2'd3 - i[1:0], 4'd0))[15:0]); } }
+      } else {
+        var v: u64 = 0;
+        for i: u3 in 0 .. 4 { v = cat(v[47:0], (call_lanes >> cat(2'd3 - i[1:0], 1'd0))[1:0] != 0 ? read_16(cat(at[15:3], i[1:0], 1'd0)) : 16'd0); }
+        held = v;
+      }
+    }
+  }
+}

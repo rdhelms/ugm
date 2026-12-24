@@ -1,0 +1,52 @@
+{
+  "machine": "sh2",
+  "name": "Hitachi SH-2 processor",
+  "summary": "A 32-bit processor of 1993 with instructions of 16 bits. UGM describes the SH7604, which has a cache, a multiplier, a divider, a DMA controller, timers and a serial port on the same chip.",
+  "partOf": [
+    "Sega 32X (two of them)",
+    "Sega Saturn (two of them)",
+    "Capcom CP System III"
+  ],
+  "parts": {
+    "sh2": {
+      "name": "SH-2 processor",
+      "about": "Runs whole instructions, each taking its own clocks, with its cache, its divider, its DMA controller, its timers, its serial port and its interrupts.",
+      "members": {
+        "r": "Registers"
+      }
+    },
+    "sh2_bench": {
+      "name": "SH-2 test bench",
+      "about": "The processor with every read given to it from outside, for running its tests.",
+      "members": {
+        "cpu": "Processor"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's SH-2",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/sh2",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    },
+    {
+      "name": "MAME's sh.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/sh/sh.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's sh7604.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/sh/sh7604.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Juergen Buchmueller, R. Belmont",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

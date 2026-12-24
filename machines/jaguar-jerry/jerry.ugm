@@ -1,0 +1,235 @@
+// Jerry, the Atari Jaguar's sound and input chip: the digital signal processor (machines/jaguar-tom/risc.ugm), two timers,
+// the serial port that feeds the sound converters, the pads' port and the interrupts. One tick is 2 of its clocks.
+//
+// The bus. `call` is an access of Jerry's addresses, F10000 to F1FFFF, by any processor, of the bytes of a phrase that
+// `call_lanes` names (bit 7 the first); `answer` holds what was read in the tick after. `request` is an access of any
+// other device by the signal processor, which ends in the first tick in which `ready` is 1.
+//
+// Addresses, of 16 bits: F10000-F10006 the timers, each a first divider and a second; they are read at F10036-F1003C.
+// F10020 the interrupts for Tom, F10030-F10034 the asynchronous port, F14000 and F14002 the pads, F14800-F17FFF six
+// outputs that say that they are reached (`io`). Of 32 bits, written by 16, the first half waiting for the second:
+// F1A100 the signal processor's registers, F1A140 the serial port's, F1B000-F1CFFF its memory, F1D000 its tables.
+//
+// The serial port sends the two words of a sample in 32 of its clocks, each 2 * (SCLK + 1) of the chip's, and the
+// converters take both when the word strobe rises.
+//
+// Sources: Atari's Software Reference Manual for Tom and Jerry (version 10, 1995), as github.com/asterick/jag-docs has
+// it, and MAME's Jaguar (jaguar_a.cpp, BSD-3-Clause, by Aaron Giles).
+// Not settled by these sources: whether a timer runs whose first divider is 0. Here it stands still, as Tom's does.
+// Not described: what the asynchronous port sends or receives (it is always ready to send), sound coming in, the two
+// interrupts from outside, and the dividers of the clocks.
+
+component jaguar_jerry {
+  in call: u1;
+  in call_rw: u1;     // 1: a write
+  in call_at: u24;
+  in call_lanes: u8;
+  in call_data: u64;
+  in ready: u1;
+  in din: u64;
+  in io_time: u8;
+  in rom_time: u8;
+  in sticks: u16;     // the pins of the pads' port: F14000
+  in buttons: u4;     // and of F14002, whose bit 4 is `ntsc`
+  in ntsc: u1;
+
+  out answer: u64;
+  out request: u1;
+  out rw: u1;
+  out addr: u24;
+  out lanes: u8;
+  out dout: u64;
+  out irq: u1;        // for Tom
+  out columns: u8;    // the outputs of the pads' port, all 1 while it is off
+  out io: u1;         // an address from F14800 to F17FFF is reached in this tick,
+  out io_which: u2;   // F14800, F15000, F16000 or F17000,
+  out io_rw: u1;
+  out io_bit: u1;     // with this bit 0 of the data
+  out left: u16;
+  out right: u16;
+
+  mem ram: u32[524288];
+  mem rom: u32[1572864];
+  mem own: u32[2048];
+  mem wave: u32[1024];
+  reg bus_at: u32;
+  reg ram_row: u13;
+
+  inst dsp: jaguar_risc(DSP = 1, CLOCKS = 2, ram = ram, rom = rom, own = own, wave = wave, bus_at = bus_at, ram_row = ram_row);
+
+  mem first: u16[2];  // the timers' dividers, and what is left of them
+  mem then: u16[2];
+  mem first_left: u16[2];
+  mem then_left: u16[2];
+  reg events: u6;     // interrupts: from outside, the signal processor's, the timers', the asynchronous port's, the serial one's
+  reg pending: u6;
+  reg enabled: u6;
+  reg line: u1;
+  reg told: u1;
+  reg uart: u6;
+  reg uart_clock: u16;
+  reg pads: u16;
+
+  reg out_left: u16;  // the words to send
+  reg out_right: u16;
+  reg sclk: u8;
+  reg smode: u6;
+  reg strobe: u1;
+  reg bits_left: u14; // clocks until the word strobe changes
+  reg dac_left: u16;
+  reg dac_right: u16;
+
+  reg latch: u16;
+  reg held: u64;
+
+  wire local: u1;     // the signal processor reaches the serial port
+  wire at: u16;
+  wire long: u32;
+  wire whole: u1;
+  wire odd: u1;
+
+  comb {
+    at = call_at[15:0];
+    odd = call_lanes[7:4] == 0;
+    whole = (odd ? call_lanes[1:0] : call_lanes[5:4]) != 0;
+    long = (odd ? call_lanes[3:2] : call_lanes[7:6]) != 0 ? (odd ? call_data[31:0] : call_data[63:32])
+      : cat(latch, odd ? call_data[15:0] : call_data[47:32]);
+
+    local = dsp.request && dsp.addr[23:6] == 18'h3C685;
+    dsp.irq = cat(2'd0, events[3:2], events[5], 1'd0);
+    dsp.poke = call && call_rw && whole && at[15:6] == 10'h284;
+    dsp.poke_at = cat(at[5:3], odd);
+    dsp.poke_data = long;
+    dsp.peek_at = cat(at[5:3], odd);
+    dsp.ready = local || ready;
+    dsp.din = local ? zext(serial(dsp.addr[5:2]), 64) : dsp.size == 3 || dsp.addr[2] ? din : cat(din[63:32], din[63:32]);
+    dsp.io_time = local ? 8'd1 : io_time;
+    dsp.rom_time = rom_time;
+
+    request = dsp.request && !local;
+    rw = dsp.rw;
+    addr = dsp.addr;
+    lanes = (dsp.size == 0 ? 8'h80 : dsp.size == 1 ? 8'hC0 : dsp.size == 2 ? 8'hF0 : 8'hFF) >> (dsp.size == 3 ? 3'd0 : dsp.addr[2:0]);
+    dout = dsp.size == 3 ? dsp.dout : cat(dsp.dout[31:0], dsp.dout[31:0]);
+
+    answer = held;
+    irq = told;
+    columns = pads[15] ? pads[7:0] : 8'hFF;
+    io = call && at[15:14] == 1 && at >= 0x4800;
+    io_which = at[13:12];
+    io_rw = call_rw;
+    io_bit = (call_lanes[7:6] != 0 ? call_data[48] : call_lanes[5:4] != 0 ? call_data[32] : call_lanes[3:2] != 0 ? call_data[16] : call_data[0]);
+    left = pads[8] ? dac_left : 16'd0;
+    right = pads[8] ? dac_right : 16'd0;
+  }
+
+  fn serial(place: u4) -> u32 { return place == 4 ? zext(strobe, 32) : 0; }
+  proc set_serial(place: u4, v: u32) {
+    match place {
+      2 => { out_right = v[15:0]; }
+      3 => { out_left = v[15:0]; }
+      4 => { sclk = v[7:0]; }
+      5 => {
+        if !smode[0] && v[0] { bits_left = cat(zext(sclk, 9) + 1, 5'd0); }
+        smode = v[5:0];
+      }
+      _ => {}
+    }
+  }
+  fn own_place(a: u16) -> u11 { return cat(!a[12], a[11:2]); }
+  fn in_own(a: u16) -> u1 { return a[15:12] == 11 || a[15:12] == 12; }
+
+  fn read_16(a: u16) -> u16 {
+    let word = in_own(a) ? own[own_place(a)] : a[15:12] == 13 ? swap(wave[a[11:2]]) : a[15:6] == 10'h284 ? dsp.peek : a[15:6] == 10'h285 ? serial(a[5:2]) : 0;
+    if a[15] { return a[1] ? word[15:0] : word[31:16]; }
+    match a {
+      0x0020 => { return zext(pending, 16); }
+      0x0032 => { return cat(8'd1, 2'd0, uart); }
+      0x0034 => { return uart_clock; }
+      0x0036 => { return first_left[0]; }
+      0x0038 => { return then_left[0]; }
+      0x003A => { return first_left[1]; }
+      0x003C => { return then_left[1]; }
+      0x4000 => { return sticks; }
+      0x4002 => { return cat(11'h7FF, ntsc, buttons); }
+      _ => { return 0; }
+    }
+  }
+  fn swap(v: u32) -> u32 { return cat(v[7:0], v[15:8], v[23:16], v[31:24]); }
+
+  proc set_timer(k: u1) {
+    first_left[k] = first[k];
+    then_left[k] = then[k];
+  }
+  proc write_16(a: u16, v: u16) {
+    if a[15] {
+      if !a[1] { latch = v; }
+      else if in_own(a) { own[own_place(a)] = cat(latch, v); }
+      else if a[15:6] == 10'h285 { set_serial(a[5:2], cat(latch, v)); }
+    } else {
+      match a {
+        0x0000 | 0x0004 => { first[a[2]] = v; set_timer(a[2]); }
+        0x0002 | 0x0006 => { then[a[2]] = v; set_timer(a[2]); }
+        0x0020 => {
+          enabled = v[5:0];
+          pending = pending & ~v[13:8];
+        }
+        0x0032 => { uart = v[5:0]; }
+        0x0034 => { uart_clock = v; }
+        0x4000 => { pads = v; }
+        _ => {}
+      }
+    }
+  }
+
+  tick {
+    var now: u6 = dsp.to_cpu ? 6'd2 : 6'd0;
+
+    for k: u2 in 0 .. 2 {
+      let period = first[k[0]];
+      if period != 0 {
+        let rest = first_left[k[0]];
+        if rest <= 1 {
+          // 1 or 2 of the clocks end the first divider's period, the other begins the next.
+          first_left[k[0]] = period - (rest == 0 ? 16'd1 : 16'd0);
+          if then_left[k[0]] == 0 {
+            then_left[k[0]] = then[k[0]];
+            now = now | (6'd4 << k[0]);
+          } else { then_left[k[0]] = then_left[k[0]] - 1; }
+        } else { first_left[k[0]] = rest - 2; }
+      }
+    }
+
+    if smode[0] {
+      if bits_left <= 2 {
+        bits_left = cat(zext(sclk, 9) + 1, 5'd0);
+        if smode[2] || strobe {
+          strobe = !strobe;
+          if strobe {
+            dac_left = out_left;
+            dac_right = out_right;
+          }
+          if smode[5] || (strobe ? smode[3] : smode[4]) { now = now | 32; }
+        }
+      } else { bits_left = bits_left - 2; }
+    }
+
+    events = now;
+    pending = pending | now;
+    if call {
+      if call_rw {
+        for i: u3 in 0 .. 4 { if (call_lanes >> cat(2'd3 - i[1:0], 1'd0))[1:0] != 0 { write_16(cat(at[15:3], i[1:0], 1'd0), (call_data >> cat(2'd3 - i[1:0], 4'd0))[15:0]); } }
+      } else {
+        var v: u64 = 0;
+        for i: u3 in 0 .. 4 { v = cat(v[47:0], (call_lanes >> cat(2'd3 - i[1:0], 1'd0))[1:0] != 0 ? read_16(cat(at[15:3], i[1:0], 1'd0)) : 16'd0); }
+        held = v;
+      }
+    }
+    if local && dsp.rw { set_serial(dsp.addr[5:2], dsp.dout[31:0]); }
+
+    // Tom counts the rises of the line, of which each interrupt makes one.
+    let up = (pending & enabled) != 0;
+    told = (up && !line) || (now & enabled) != 0;
+    line = up;
+  }
+}

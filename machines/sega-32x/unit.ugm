@@ -1,0 +1,654 @@
+// The Sega 32X, the unit that stands in the cartridge slot of a Sega Genesis and has the cartridge in its own: two SH-2s
+// (machines/sh2) with 256 KiB of RAM that they share, a picture of its own that is laid over the Genesis's, and two sound
+// channels that turn numbers into the width of pulses. The person supplies its three start-up ROMs, or UGM's own take
+// their place (checks/sega-32x-start-rom.ts).
+//
+// One tick is one cycle of the Genesis's 68000, and three of the SH-2s'.
+//
+// The Genesis reaches the unit by `at`, a byte address of its 68000's bus, of which `there` is 1. Until bit 0 of A15100 is
+// 1, only the registers are there and the cartridge is where the Genesis has it. Then:
+//  000000-0000FF the start-up ROM's vectors, but at 70-73 a long that is written there. 000100-3FFFFF nothing, or the
+//  cartridge while bit 0 of A15106 is 1. 840000-85FFFF the frame buffer that is not shown; 860000-87FFFF the same, where a
+//  byte 0 that is written changes nothing. 880000-8FFFFF the first 512 KiB of the cartridge, and 900000-9FFFFF the MiB of it
+//  that A15104 says, but nothing while bit 0 of A15106 is 1.
+//  A130EC-EF "MARS".
+//
+// The SH-2s' addresses, bits 28 to 0: 00000000 the start-up ROM of each. 00004000 the registers. 02000000 the cartridge's
+// ROM (each access waits while bit 0 of A15106 is 1). 04000000 and 04020000 the frame buffer, as at 840000 and 860000.
+// 06000000 the RAM, which the SH-2s read and write by themselves.
+//
+// Registers, at A15100 for the Genesis and 4000 for the SH-2s:
+//  00  Genesis: bit 15 the SH-2s have the picture (its registers, frame buffer and colours), 7 reads 1, 1 the SH-2s run
+//      (written 0: they are reset), 0 the unit is on.
+//      SH-2: 15 as above, 9 the unit is on, 8 no cartridge, 7 the interrupt of the lines goes on in the vertical blanking,
+//      3-0 the interrupts that this SH-2 lets through: 3 the vertical blanking, 2 the lines, 1 the Genesis's, 0 the sound's.
+//  02  Genesis: bits 1 and 0 interrupt the second and the first SH-2, and read 1 until that SH-2 clears it.
+//  04  Genesis: the bank at 900000. SH-2: the lines between two interrupts of the lines.
+//  06  Bit 0 the cartridge is the Genesis's, 1 a DMA (kept), 2 the words written at 12 go to the SH-2s.
+//      The queue of these words: Genesis bit 7 full; SH-2 bit 15 full, 14 empty.
+//  08, 0A a source, 0C, 0E a destination, which the SH-2s read. 10 how many words are still to come.
+//  12  Genesis: a word for the queue of 8. SH-2: the next word; while there is one, it asks channel 0 of the SH-2s' DMA.
+//  14, 16, 18, 1A, 1C  SH-2: a write clears this SH-2's interrupt of the reset button, the vertical blanking, the lines, the
+//      Genesis and the sound. 1A  Genesis: bit 0 is kept.
+//  20-2F eight words that both sides read and write.
+//  30-38 the sound: 30 bits 11-8 samples from one interrupt to the next, 7 the interrupt also asks channel 1 of the SH-2s'
+//      DMA (these the SH-2s alone write), 4 kept, 3-2 what the right side plays (1 the right samples, 2 the left ones, else
+//      nothing), 1-0 the same for the left side. 32 the clocks of a sample and 1 more. 34, 36, 38 a sample for the left queue,
+//      the right one or both, read: bit 15 full, 14 empty. A queue has 3; when it is full, the oldest goes.
+//  80  bits 1-0 the picture's kind, 6 it has 240 lines, 7 what is in front, 15 (read) 60 pictures a second.
+//  82  bit 0 the picture of kind 1 starts one dot to the right. 84, 86, 88 the words to fill less 1, their address, their
+//      value; a write of 88 fills them in the frame buffer, in one row of 256 words.
+//  8A  bit 0 which frame buffer is shown; it changes in the vertical blanking, or at once in a picture of kind 0. Read: bit
+//      15 vertical blanking, 14 horizontal blanking, 13 the colours can be reached, 1 the frame buffer cannot.
+//  100-1FF (A15200, 4200) 256 colours: bits 4-0 red, 9-5 green, 14-10 blue, 15 through.
+//
+// The picture: 320 dots a line. The first words of a frame buffer say at which word each line starts. Kind 0 nothing, 1 a byte
+// for each dot, a colour's number, 2 a word for each dot, 3 words of the dots less 1 and the number of their colour. A dot
+// is shown where the Genesis has nothing but its backdrop, and else where its `through` is not bit 7 of register 80. The
+// registers take effect at a line's start.
+//
+// Differences from ares on purpose: an access of the frame buffer waits for the end of a fill, where ares drops it; one
+// between the choice of the other buffer and the vertical blanking reaches the buffer that is not shown yet; bits of
+// registers without a use read 0.
+//
+// Not described: the reset button and its interrupt; the memory on a cartridge, or its banks, read by an SH-2; the refresh
+// of the RAMs and what it holds; the Genesis's picture in the way of its mode 4.
+//
+// Derived from ares's Mega 32X (ISC) and MAME's mega32x.cpp (BSD-3-Clause); see about.json derivedFrom.
+component sega_32x_unit(PAL: u1 = 0) {
+  // The Genesis's side.
+  in at: u24;
+  in wr: u1;                // a processor writes there in this tick
+  in upper: u1;
+  in lower: u1;
+  in din: u16;
+  in open: u16;             // what its bus holds
+  out there: u1;
+  out dout: u16;
+  out holds: u1;            // the access must wait
+  out cart_at: u24;         // the byte address that the cartridge gets
+  // Its VDP.
+  in line_done: u1;         // a line of its picture is ready
+  in line_from: u18;
+  in line_columns: u9;
+  in twice: u1;             // its picture has the lines of both fields
+  in hblank: u1;
+  in vblank: u1;
+  in refreshing: u1;
+
+  out columns: u9;
+  out across: u7;
+  out down: u6;
+  out sound: u1;            // a sample of the sound: one in 144 ticks
+  out left: u16;
+  out right: u16;
+
+  // The Genesis's memories: its cartridge's ROM, its picture and where nothing covers the picture's backdrop.
+  mem rom: u8[8388608];
+  mem screen: u24[153600];
+  mem bare: u16[20];
+
+  mem vectors: u8[256];
+  mem master_rom: u8[2048];
+  mem slave_rom: u8[1024];
+  mem sdram: u32[65536];
+  mem dram: u32[65536];     // the two frame buffers
+  mem colours: u16[256];
+  mem picture: u24[153600]; // both pictures, as they are shown: 320 dots a line, or the Genesis's 256
+  reg bus_at: u32;
+  reg ram_row: u20;
+
+  inst master: sh2(ram = sdram, bus_at = bus_at, ram_row = ram_row);
+  inst slave: sh2(ram = sdram, bus_at = bus_at, ram_row = ram_row);
+
+  reg on: u1;
+  reg runs: u1 = 1;
+  reg theirs: u1;           // the picture is the SH-2s'
+  reg vector: u32;
+  reg bank: u2;
+  reg tv: u1;
+  reg every: u8;            // the lines between two interrupts
+  reg lines: u8;
+  reg in_blank: u1;
+  reg cmd: u2;              // the interrupts: bit 0 the first SH-2's
+  reg vint: u2;
+  reg hint: u2;
+  reg pwm: u2;
+  reg masks_m: u4;
+  reg masks_s: u4;
+  mem comm: u16[8];
+
+  reg rv: u1;
+  reg dma: u1;
+  reg sending: u1;
+  reg source: u24;
+  reg goal: u24;
+  reg words: u16;
+  mem queue: u16[8];
+  reg q_first: u3;
+  reg q_count: u4;
+
+  // The sound.
+  reg mode: u4;
+  reg mono: u1;             // kept
+  reg rtp: u1;
+  reg timer: u4;
+  reg periods: u4;
+  reg cycle: u12;
+  reg pwm_left: u13;        // clocks to the next sample
+  reg asks: u2;             // channel 1 of each SH-2's DMA
+  reg q_left: u36;
+  reg q_right: u36;
+  reg left_count: u2;
+  reg right_count: u2;
+  reg last_left: u12;
+  reg last_right: u12;
+  reg level_left: u16 = 0x8000;
+  reg level_right: u16 = 0x8000;
+  reg sum_left: u24;        // the level's sum over the ticks since the last sample that went out
+  reg sum_right: u24;
+  reg part: u8 = 144;       // ticks to the next, and how many there were when the level changed
+  reg part_was: u8 = 144;
+  reg out_left: u16;
+  reg out_right: u16;
+  reg out_now: u1;
+
+  // The picture.
+  reg kind: u2;
+  reg tall: u1;
+  reg front: u1;
+  reg shift: u1;
+  reg fill_length: u8;
+  reg fill_at: u16;
+  reg fill_data: u16;
+  reg chosen: u1;           // the frame buffer that is to be shown
+  reg active: u1;           // the one that is: 0 the second half of `dram`
+  reg fill_left: u9;        // ticks until the fill is over
+  reg now_kind: u2;         // as the line's start took them
+  reg now_tall: u1;
+  reg now_front: u1;
+  reg now_shift: u1;
+  reg was_hblank: u1;
+  reg was_vblank: u1;
+  reg wide: u1;             // `picture` has 320 dots a line
+  reg stride: u1;           // the Genesis's has
+
+  reg last: u1;             // the SH-2 that was answered last
+  wire by_slave: u1;        // the SH-2 that is answered in this tick
+  wire goes: u1;
+  wire a: u29;
+  wire write: u1;
+  wire lanes: u4;
+  wire data: u32;
+  wire word: u32;
+
+  fn colours_busy() -> u1 { return now_kind[0] && !vblank && !hblank; }
+  fn changing() -> u1 { return now_kind != 0 && chosen != active; }
+
+  // A request of an SH-2 that cannot be answered yet.
+  fn waits(p: u29) -> u1 {
+    match p[28:25] {
+      0 => { return p[14:0] >= 0x4100 && ((p[14:9] == 0x21 && theirs && colours_busy()) || (p[14:8] == 0x41 && fill_left != 0)); }
+      1 => { return rv; }
+      2 => { return theirs && fill_left != 0; }
+      _ => { return 0; }
+    }
+  }
+
+  fn takes(p: u29, z: u2, w: u1) -> u8 {
+    let long: u1 = z == 2;
+    match p[28:25] {
+      0 => { return p[14:9] == 0x21 ? 8'd5 << long : 8'd1 << long; }
+      1 => { return 8'd8 << long; }
+      2 => { return (w ? 8'd4 : 8'd5) << long; }
+      _ => { return 1; }
+    }
+  }
+
+  // The registers by the word's number, first those that both sides read alike.
+  fn both(r: u7) -> u16 {
+    match r {
+      4 => { return zext(source[23:16], 16); }
+      5 => { return source[15:0]; }
+      6 => { return zext(goal[23:16], 16); }
+      7 => { return goal[15:0]; }
+      8 => { return words; }
+      7'b0010??? => { return comm[r[2:0]]; }
+      24 => { return cat(4'd0, timer, rtp, 2'd0, mono, mode); }
+      25 => { return zext(cycle, 16); }
+      26 => { return cat(left_count == 3, left_count == 0, 14'd0); }
+      27 => { return cat(right_count == 3, right_count == 0, 14'd0); }
+      28 => { return cat(left_count == 3 || right_count == 3, left_count == 0 && right_count == 0, 14'd0); }
+      _ => { return 0; }
+    }
+  }
+  fn picture_reads(r: u7) -> u16 {
+    match r {
+      0 => { return cat(!PAL, 7'd0, front, tall, 4'd0, kind); }
+      1 => { return zext(shift, 16); }
+      2 => { return zext(fill_length, 16); }
+      3 => { return fill_at; }
+      4 => { return fill_data; }
+      5 => { return cat(vblank, hblank, !colours_busy(), 11'd0, refreshing || changing() || fill_left != 0, active); }
+      _ => { return 0; }
+    }
+  }
+  fn genesis_reads(r: u7) -> u16 {
+    match r {
+      0 => { return cat(theirs, 7'd0, 1'd1, 5'd0, runs, on); }
+      1 => { return zext(cmd, 16); }
+      2 => { return zext(bank, 16); }
+      3 => { return cat(8'd0, q_count == 8, 4'd0, sending, dma, rv); }
+      13 => { return zext(tv, 16); }
+      _ => { return both(r); }
+    }
+  }
+  fn sh2_reads(r: u7) -> u16 {
+    match r {
+      0 => { return cat(theirs, 5'd0, on, 1'd0, in_blank, 3'd0, by_slave ? masks_s : masks_m); }
+      2 => { return zext(every, 16); }
+      3 => { return cat(q_count == 8, q_count == 0, 11'd0, sending, dma, rv); }
+      9 => { return queue[q_first]; }
+      _ => { return both(r); }
+    }
+  }
+
+  fn level(vh: u2, cp: u2, m: u4) -> u4 {
+    return vh[1] && m[3] ? 4'd12 : vh[0] && m[2] ? 4'd10 : cp[1] && m[1] ? 4'd8 : cp[0] && m[0] ? 4'd6 : 4'd0;
+  }
+
+  fn dram_word(p: u17) -> u16 {
+    let w = dram[p[16:1]];
+    return p[0] ? w[15:0] : w[31:16];
+  }
+
+  comb {
+    // The Genesis's accesses.
+    let registers: u1 = at[23:8] == 0xA151;
+    let palette: u1 = at[23:9] == 0x50A9;
+    let mars: u1 = at[23:2] == 0x284C3B;
+    let frame: u1 = on && at[23:18] == 0x21;
+    let low: u1 = on && at[23:22] == 0;
+    let first: u1 = low && at[21:8] == 0;
+    let banked: u1 = on && (at[23:19] == 0x11 || at[23:20] == 9);
+    there = registers || palette || mars || frame || first || ((low || on && at[23:22] == 1) && !rv) || (banked && rv);
+    holds = !theirs && ((palette && colours_busy()) || ((frame || (registers && at[7:4] == 8)) && fill_left != 0));
+    cart_at = !on ? at : first || (low && !rv) || (banked && rv) ? 24'hFFFFFE
+      : at[23:19] == 0x11 ? zext(at[18:0], 24) : at[23:20] == 9 ? zext(cat(bank, at[19:0]), 24) : at;
+    dout = registers ? (at[7] ? picture_reads(zext(at[6:1], 7)) : genesis_reads(at[7:1]))
+      : palette ? (theirs ? open : colours[at[8:1]])
+      : mars ? (at[1] ? 16'h5253 : 16'h4D41)
+      : frame ? (theirs ? open : dram_word(cat(active, at[16:1])))
+      : first ? (at[7:2] == 0x1C ? (at[1] ? vector[15:0] : vector[31:16]) : cat(vectors[cat(at[7:1], 1'd0)], vectors[cat(at[7:1], 1'd1)]))
+      : open;
+
+    // The SH-2s'.
+    let m: u1 = master.request && !waits(master.addr);
+    let s: u1 = slave.request && !waits(slave.addr);
+    goes = m || s;
+    by_slave = s && (!m || !last);
+    a = by_slave ? slave.addr : master.addr;
+    write = by_slave ? slave.rw : master.rw;
+    lanes = by_slave ? slave.lanes : master.lanes;
+    data = by_slave ? slave.dout : master.dout;
+    let p: u22 = a[21:0] & 22'h3FFFFC;
+    word = a[28:25] == 0 ? (a[24:14] == 0 ? (by_slave ? cat(slave_rom[p[9:0]], slave_rom[p[9:0] + 1], slave_rom[p[9:0] + 2], slave_rom[p[9:0] + 3])
+          : cat(master_rom[p[10:0]], master_rom[p[10:0] + 1], master_rom[p[10:0] + 2], master_rom[p[10:0] + 3]))
+        : a[24:9] == 0x21 ? (theirs ? cat(colours[cat(a[8:2], 1'd0)], colours[cat(a[8:2], 1'd1)]) : 32'd0)
+        : a[24:8] == 0x40 ? cat(sh2_reads(cat(a[7:2], 1'd0)), sh2_reads(cat(a[7:2], 1'd1)))
+        : a[24:8] == 0x41 ? cat(picture_reads(cat(a[7:2], 1'd0)), picture_reads(cat(a[7:2], 1'd1)))
+        : 32'd0)
+      : a[28:25] == 1 ? cat(rom[zext(p, 23)], rom[zext(p, 23) + 1], rom[zext(p, 23) + 2], rom[zext(p, 23) + 3])
+      : a[28:25] == 2 && theirs ? dram[cat(active, a[16:2])] : 32'd0;
+
+    master.din = word;
+    slave.din = word;
+    master.ready = goes && !by_slave;
+    slave.ready = goes && by_slave;
+    master.io_time = takes(master.addr, master.size, master.rw);
+    slave.io_time = takes(slave.addr, slave.size, slave.rw);
+    master.reset = !runs;
+    slave.reset = !runs;
+    master.slave = 0;
+    slave.slave = 1;
+    master.nmi = 0;
+    slave.nmi = 0;
+    master.irl = level(cat(vint[0], hint[0]), cat(cmd[0], pwm[0]), masks_m);
+    slave.irl = level(cat(vint[1], hint[1]), cat(cmd[1], pwm[1]), masks_s);
+    master.irl_vector = 0;
+    slave.irl_vector = 0;
+    master.dreq = cat(asks[0], q_count != 0);
+    slave.dreq = cat(asks[1], q_count != 0);
+    master.capture = 0;
+    slave.capture = 0;
+    master.rx_strobe = slave.tx_strobe;
+    master.rx_data = slave.tx_data;
+    slave.rx_strobe = master.tx_strobe;
+    slave.rx_data = master.tx_data;
+
+    columns = wide ? 9'd320 : 9'd256;
+    across = wide ? 7'd32 << twice : 7'd8 << twice;
+    down = wide ? 6'd35 : 6'd7;
+    sound = out_now;
+    left = out_left;
+    right = out_right;
+  }
+
+  // ----- the frame buffer and the picture's registers -----
+
+  fn bytes(l: u4) -> u32 {
+    return cat(l[3] ? 8'hFF : 8'h00, l[2] ? 8'hFF : 8'h00, l[1] ? 8'hFF : 8'h00, l[0] ? 8'hFF : 8'h00);
+  }
+
+  // A write of the long at p of the buffer that is not shown. A byte 0 does not go through when it is written alone, or when
+  // it goes to the second half of the addresses.
+  proc frame_write(p: u15, l: u4, d: u32, over: u1) {
+    let alone: u1 = l == 1 || l == 2 || l == 4 || l == 8;
+    let full: u4 = cat(d[31:24] != 0, d[23:16] != 0, d[15:8] != 0, d[7:0] != 0);
+    let mask = bytes(over || alone ? l & full : l);
+    let i = cat(active, p);
+    dram[i] = (dram[i] & ~mask) | (d & mask);
+  }
+
+  proc fill() {
+    for i: u9 in 0 .. 256 {
+      if i <= zext(fill_length, 9) {
+        let p = cat(active, fill_at);
+        dram[p[16:1]] = p[0] ? cat(dram[p[16:1]][31:16], fill_data) : cat(fill_data, dram[p[16:1]][15:0]);
+        fill_at = cat(fill_at[15:8], fill_at[7:0] + 1);
+      }
+    }
+    fill_left = ((zext(fill_length, 11) * 3 + 10) / 3)[8:0] + 1;
+  }
+
+  proc show() {
+    if vblank || now_kind == 0 { active = chosen; }
+  }
+
+  fn put(old: u16, d: u16, high: u1, low: u1) -> u16 { return cat(high ? d[15:8] : old[15:8], low ? d[7:0] : old[7:0]); }
+
+  // The picture's register number r is written, by the side that has the picture.
+  proc picture_write(r: u7, d: u16, high: u1, low: u1) {
+    match r {
+      0 => { if low { kind = d[1:0]; tall = d[6]; front = d[7]; } }
+      1 => { if low { shift = d[0]; } }
+      2 => { if low { fill_length = d[7:0]; } }
+      3 => { fill_at = put(fill_at, d, high, low); }
+      4 => {
+        fill_data = put(fill_data, d, high, low);
+        fill();
+      }
+      5 => {
+        if low {
+          chosen = d[0];
+          show();
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // ----- the sound -----
+
+  proc queue_left(v: u12) {
+    if left_count == 3 { last_left = q_left[11:0]; q_left = q_left >> 12; left_count = 2; }
+    q_left = left_count == 0 ? zext(v, 36) : left_count == 1 ? cat(12'd0, v, q_left[11:0]) : cat(v, q_left[23:0]);
+    left_count = left_count + 1;
+  }
+  proc queue_right(v: u12) {
+    if right_count == 3 { last_right = q_right[11:0]; q_right = q_right >> 12; right_count = 2; }
+    q_right = right_count == 0 ? zext(v, 36) : right_count == 1 ? cat(12'd0, v, q_right[11:0]) : cat(v, q_right[23:0]);
+    right_count = right_count + 1;
+  }
+
+  // The registers 30 to 38, by either side.
+  proc sound_write(r: u3, d: u16, high: u1, low: u1, by_sh2: u1) {
+    match r {
+      0 => {
+        if low {
+          mode = d[3:0];
+          mono = d[4];
+          if by_sh2 {
+            rtp = d[7];
+            if d[7] == 0 { asks = 0; }
+          }
+        }
+        if high && by_sh2 { timer = d[11:8]; periods = 0; }
+      }
+      1 => { cycle = put(zext(cycle, 16), d, high, low)[11:0]; }
+      2 => { if low { queue_left(cat(high ? d[11:8] : 4'd0, d[7:0])); } }
+      3 => { if low { queue_right(cat(high ? d[11:8] : 4'd0, d[7:0])); } }
+      4 => {
+        if low {
+          queue_left(cat(high ? d[11:8] : 4'd0, d[7:0]));
+          queue_right(cat(high ? d[11:8] : 4'd0, d[7:0]));
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // The level that a sample of so many clocks out of `of` gives: 0x8000 in the middle.
+  fn height(v: u12, of: u12) -> u16 {
+    let h = cat(v, 16'd0) / zext(of, 28);
+    return h > 0xFFFF ? 16'hFFFF : h[15:0];
+  }
+
+  proc sample() {
+    let of: u12 = cycle - 1;
+    pwm_left = pwm_left + (of == 0 ? 13'd1 : zext(of, 13));
+    let l: u1 = mode[0] ^ mode[1];
+    let r: u1 = mode[2] ^ mode[3];
+    if of != 0 && (l || r) {
+      if left_count != 0 { last_left = q_left[11:0]; q_left = q_left >> 12; left_count = left_count - 1; }
+      if right_count != 0 { last_right = q_right[11:0]; q_right = q_right >> 12; right_count = right_count - 1; }
+      sum_up();
+      level_left = l ? height(mode[0] ? last_left : last_right, of) : 16'h8000;
+      level_right = r ? height(mode[2] ? last_right : last_left, of) : 16'h8000;
+      periods = periods + 1;
+      if periods == timer {
+        periods = 0;
+        pwm = 3;
+        if rtp { asks = 3; }
+      }
+    }
+  }
+  proc sum_up() {
+    sum_left = sum_left + zext(level_left, 24) * zext(part_was - part, 24);
+    sum_right = sum_right + zext(level_right, 24) * zext(part_was - part, 24);
+    part_was = part;
+  }
+
+  // ----- the picture -----
+
+  fn five(v: u5) -> u8 { return cat(v, v[4:2]); }
+  fn lit(c: u16) -> u24 { return cat(five(c[4:0]), five(c[9:5]), five(c[14:10])); }
+
+  // The Genesis's line that is ready, with this unit's over it.
+  proc line() {
+    // `line_from` counts the dots of the Genesis's picture, whose width is that of its first line.
+    if line_from == 0 { stride = line_columns == 320; }
+    let row: u18 = stride ? line_from / 320 : line_from >> 8;
+    if row <= 1 { wide = stride || now_kind != 0; }
+    let y: u8 = (twice ? row >> 1 : row)[7:0];
+    let to: u18 = wide ? row * 320 : row << 8;
+    let own: u2 = wide && row < (now_tall ? 18'd240 : 18'd224) << twice ? now_kind : 2'd0;
+    if wide == stride && own == 0 {
+      for x: u9 in 0 .. 320 {
+        if x < 256 || wide { picture[to + zext(x, 18)] = screen[line_from + zext(x, 18)]; }
+      }
+    } else {
+      var p: u17 = cat(!active, dram_word(cat(!active, 8'd0, y)));
+      var odd: u1 = now_shift;
+      var left_over: u8 = 0;
+      var c: u16 = 0;
+      var g: u9 = 0;
+      var step: u3 = 0;
+      for x: u9 in 0 .. 320 {
+        if own == 1 {
+          let two = dram_word(p);
+          c = colours[odd ? two[7:0] : two[15:8]];
+          if odd { p = cat(p[16], p[15:0] + 1); }
+          odd = !odd;
+        } else if own == 2 {
+          c = dram_word(p);
+          p = cat(p[16], p[15:0] + 1);
+        } else if own == 3 {
+          if left_over == 0 {
+            let two = dram_word(p);
+            c = colours[two[7:0]];
+            left_over = two[15:8];
+            p = cat(p[16], p[15:0] + 1);
+          } else {
+            left_over = left_over - 1;
+          }
+        }
+        let open_here: u1 = (bare[g[8:4]] >> (4'd15 - g[3:0]))[0];
+        picture[to + zext(x, 18)] = own != 0 && (c[15] != now_front || open_here) ? lit(c) : screen[line_from + zext(g, 18)];
+        // Of 256 dots, each fourth is shown twice.
+        if stride || step != 3 { g = g + 1; }
+        step = step == 4 ? 3'd0 : step + 1;
+      }
+    }
+  }
+
+  // ----- registers -----
+
+  proc genesis_writes(r: u7, d: u16) {
+    match r {
+      0 => {
+        if lower { on = d[0]; runs = d[1]; if d[1] == 0 { cmd = 0; vint = 0; hint = 0; pwm = 0; masks_m = 0; masks_s = 0; } }
+        if upper { theirs = d[15]; }
+      }
+      1 => { if lower { cmd = d[1:0]; } }
+      2 => { if lower { bank = d[1:0]; } }
+      3 => {
+        if lower {
+          rv = d[0];
+          dma = d[1];
+          if sending && !d[2] { q_count = 0; }
+          sending = d[2];
+        }
+      }
+      4 => { if lower { source = cat(d[7:0], source[15:0]); } }
+      5 => { source = cat(source[23:16], put(source[15:0], d, upper, lower)); }
+      6 => { if lower { goal = cat(d[7:0], goal[15:0]); } }
+      7 => { goal = cat(goal[23:16], put(goal[15:0], d, upper, lower)); }
+      8 => { words = put(words, d, upper, lower) & 0xFFFC; }
+      9 => {
+        if sending && q_count != 8 {
+          queue[q_first + q_count[2:0]] = d;
+          q_count = q_count + 1;
+          words = words - 1;
+          if words == 0 { sending = 0; }
+        }
+      }
+      13 => { if lower { tv = d[0]; } }
+      7'b0010??? => { comm[r[2:0]] = put(comm[r[2:0]], d, upper, lower); }
+      24 | 25 | 26 | 27 | 28 => { sound_write(r[2:0], d, upper, lower, 0); }
+      _ => {}
+    }
+  }
+
+  proc sh2_writes(r: u7, d: u16, high: u1, low: u1) {
+    let mine: u2 = by_slave ? 2'd2 : 2'd1;
+    match r {
+      0 => {
+        if low {
+          if by_slave { masks_s = d[3:0]; } else { masks_m = d[3:0]; }
+          in_blank = d[7];
+        }
+        if high { theirs = d[15]; }
+      }
+      2 => { if low { every = d[7:0]; lines = 0; } }
+      11 => { vint = vint & ~mine; }
+      12 => { hint = hint & ~mine; }
+      13 => { cmd = cmd & ~mine; }
+      14 => { pwm = pwm & ~mine; }
+      7'b0010??? => { comm[r[2:0]] = put(comm[r[2:0]], d, high, low); }
+      24 | 25 | 26 | 27 | 28 => {
+        sound_write(r[2:0], d, high, low, 1);
+        if by_slave ? slave.by_dma : master.by_dma { asks = asks & ~mine; }
+      }
+      _ => {}
+    }
+  }
+
+  tick {
+    if line_done { line(); }
+    if hblank != was_hblank {
+      was_hblank = hblank;
+      hint = 0;
+      if !hblank {
+        now_kind = kind;
+        now_tall = tall;
+        now_front = front;
+        now_shift = shift;
+      } else if !vblank || in_blank {
+        if lines >= every {
+          hint = 3;
+          lines = 0;
+        } else {
+          lines = lines + 1;
+        }
+      }
+    }
+    if vblank != was_vblank {
+      was_vblank = vblank;
+      vint = vblank ? 2'd3 : 2'd0;
+      if vblank { active = chosen; }
+    }
+    if fill_left != 0 { fill_left = fill_left - 1; }
+
+    if pwm_left < 3 { sample(); }
+    pwm_left = pwm_left - 3;
+    part = part - 1;
+    if out_now { out_now = 0; }
+    if part == 0 {
+      sum_up();
+      out_left = (sum_left / 144)[15:0] ^ 0x8000;
+      out_right = (sum_right / 144)[15:0] ^ 0x8000;
+      out_now = 1;
+      sum_left = 0;
+      sum_right = 0;
+      part = 144;
+      part_was = 144;
+    }
+
+    if wr {
+      if at[23:8] == 0xA151 {
+        if at[7] == 0 { genesis_writes(at[7:1], din); }
+        else if !theirs { picture_write(zext(at[6:1], 7), din, upper, lower); }
+      }
+      else if at[23:9] == 0x50A9 { if !theirs { colours[at[8:1]] = put(colours[at[8:1]], din, upper, lower); } }
+      else if on && at[23:18] == 0x21 {
+        if !theirs { frame_write(at[16:2], at[1] ? cat(2'd0, upper, lower) : cat(upper, lower, 2'd0), cat(din, din), at[17]); }
+      } else if on && at[23:2] == 0x1C {
+        vector = at[1] ? cat(vector[31:16], put(vector[15:0], din, upper, lower)) : cat(put(vector[31:16], din, upper, lower), vector[15:0]);
+      }
+    }
+
+    if goes {
+      last = by_slave;
+      if write {
+        if a[28:25] == 0 {
+          if a[24:8] == 0x40 {
+            if lanes[3:2] != 0 { sh2_writes(cat(a[7:2], 1'd0), data[31:16], lanes[3], lanes[2]); }
+            if lanes[1:0] != 0 { sh2_writes(cat(a[7:2], 1'd1), data[15:0], lanes[1], lanes[0]); }
+          } else if a[24:8] == 0x41 && theirs {
+            if lanes[3:2] != 0 { picture_write(cat(a[7:2], 1'd0), data[31:16], lanes[3], lanes[2]); }
+            if lanes[1:0] != 0 { picture_write(cat(a[7:2], 1'd1), data[15:0], lanes[1], lanes[0]); }
+          } else if a[24:9] == 0x21 && theirs {
+            if lanes[3:2] != 0 { colours[cat(a[8:2], 1'd0)] = put(colours[cat(a[8:2], 1'd0)], data[31:16], lanes[3], lanes[2]); }
+            if lanes[1:0] != 0 { colours[cat(a[8:2], 1'd1)] = put(colours[cat(a[8:2], 1'd1)], data[15:0], lanes[1], lanes[0]); }
+          }
+        } else if a[28:25] == 2 && theirs {
+          frame_write(a[16:2], lanes, data, a[17]);
+        }
+      } else if a[24:2] == 0x1004 && a[28:25] == 0 && lanes[1:0] != 0 && q_count != 0 {
+        q_first = q_first + 1;
+        q_count = q_count - 1;
+      }
+    }
+  }
+}

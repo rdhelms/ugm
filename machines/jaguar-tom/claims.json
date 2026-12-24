@@ -1,0 +1,75 @@
+{
+  "machine": "jaguar-tom",
+  "original": false,
+  "claims": [
+    {
+      "id": "processors-match-mame",
+      "subject": "jaguar_risc_bench",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the graphics processor and the digital signal processor give what MAME's give, compared by SHA-256, for each of the 129 groups of instructions and each of the 64 programs of checks/jaguar-risc-mame.ts. A group is 48 cases of one instruction, or of a write of the flags or an interrupt, now and then in the place after a jump, with registers, flags and memory from a pseudo-random sequence; a program has arithmetic, multiplications in rows, loads and stores of every kind, loops, jumps, both banks of registers and interrupts. Compared are every register, the flags, the interrupts that wait, the program's place, every write to a device, and memory. Not judged: clocks, since MAME counts one for every instruction, and what checks/jaguar-risc-mame.ts names as other in MAME than in Atari's manual.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's Jaguar processors (src/devices/cpu/jaguar), driven by test/jaguar-risc-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/jaguar/jaguar.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's Jaguar processors at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/jaguar/jaguar.cpp"
+        }
+      },
+      "check": "jaguar-risc-mame",
+      "expect": {
+        "unit": "instruction or program",
+        "total": 193,
+        "passing": 193
+      }
+    },
+    {
+      "id": "blitter-and-objects-match-mame",
+      "subject": "jaguar_blitter_bench",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the Blitter and the object processor give what MAME's give, compared by SHA-256, for each of the 23 kinds of case of checks/jaguar-tom-mame.ts, 64 cases each: blits by pixels and by phrases with every logical operation, steps, fractions, masks, clipping, comparators, shading and Z, of which the pointers and the RAM are compared; and lists of objects of every depth, scaled, mirrored, transparent and added, with branches, of which each pixel of the line buffer, the interrupts and the RAM are compared. One more case is a strip of shaded pixels with Z that Atari's Software Reference Manual sets up, whose colours follow from its numbers. Not judged: clocks, and what checks/jaguar-tom-mame.ts names as absent from MAME or other there than in the manual.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's Jaguar blitter and object processor (src/mame/atari/jagblit.ipp and jagobj.ipp), driven by test/jaguar-tom-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/jagblit.ipp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's Jaguar blitter and object processor at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/jagblit.ipp"
+        }
+      },
+      "check": "jaguar-tom-mame",
+      "expect": {
+        "unit": "kind of blit or of list",
+        "total": 24,
+        "passing": 24
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "jaguar_tom",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), jaguar_tom, jaguar_risc_bench, jaguar_blitter_bench and jaguar_objects_bench run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs all of these).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "jaguar-tom-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
