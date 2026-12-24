@@ -1,0 +1,327 @@
+// The display controller of the WonderSwan's chips, with their two timers.
+//
+// Derived from ares's WonderSwan (ISC; see about.json derivedFrom).
+//
+// A line is 256 clocks. Lines 0 to 143 give the picture, one dot in each of their first 224 clocks, from the registers
+// as they stood at the line's start. Line 144 begins the vertical blank, and copies the sprites' table, two clocks for
+// each, which the next frame shows. A frame has LCD_VTOTAL + 1 lines (159 unless a program changes it), and no blank
+// at all with fewer than 145.
+//
+// A dot is the topmost of: the first sprite of the line's 32 that has a dot there, unless screen 2 has one and the
+// sprite is not in front of it; screen 2; screen 1; and the colour behind them. In colour mode (bit 7 of port 60) the
+// colours are at FE00 of the RAM; else the palettes choose among 8 of 16 grays.
+//
+// Orientation: the icon that a program lights tells how the person holds the console, and so the picture's.
+//
+// Not described: the times at which the display reads its RAM, and what the LCD's own icons show.
+
+component ws_video(COLOR: u1 = 0) {
+  in port: u8;        // the access to ports `port` and, when `both` is 1, `port` + 1
+  in value: u16;
+  in writes: u1;
+  in both: u1;
+  out low: u8;        // what the two read as
+  out high: u8;
+  out shown: u1;      // the picture is whole
+  out columns: u8;    // its size
+  out rows: u8;
+
+  // What the board gives: the RAM; DISP_MODE's bits 7-5; the interrupts enabled, and the requests; and
+  // how the console is held.
+  mem ram: u16[32768];
+  reg mode: u3;
+  reg enabled: u8;
+  reg requests: u8;
+  reg vertical: u1;   // the console is held upright, with its right side up
+
+  mem picture: u24[50176];
+  reg whole: u1;
+  reg turned: u1;     // `vertical`, as this frame began
+
+  const LINE_COMPARE: u3 = 4;
+  const VBLANK_TIMER: u3 = 5;
+  const VBLANK: u3 = 6;
+  const HBLANK_TIMER: u3 = 7;
+
+  reg x: u8;
+  reg line: u8;
+  reg field: u1;
+
+  // The registers 00 to 17, as written, and as the line took them.
+  const RESET: u8[24] = [0; 22, 158, 155];
+  mem set: u8[24] = RESET;
+  mem now: u8[24];
+  mem pool: u4[8];
+  mem palette: u3[64];
+
+  // Timers: port A2 (1 the line timer runs, 2 it repeats, 4 and 8 the frame timer's), their periods and counts.
+  reg timers: u4;
+  reg line_period: u16;
+  reg line_count: u16;
+  reg frame_period: u16;
+  reg frame_count: u16;
+
+  // The sprites of the two fields, and those on this line.
+  mem table: u32[256];
+  mem tabled: u8[2];
+  reg table_first: u7;
+  mem found: u32[32];
+  reg founds: u6;
+
+  wire deep: u1;      // 16 colours a palette
+  comb {
+    deep = mode[2:1] == 3;
+    shown = whole;
+    low = read(port);
+    high = read(port + 1);
+    columns = turned == 1 ? 144 : 224;
+    rows = turned == 1 ? 224 : 144;
+  }
+
+  fn read(p: u8) -> u8 {
+    if p < 0x18 {
+      match p {
+        0 => { return set[0] & 0x3F; }
+        1 | 4 | 7 => {
+          let kept: u8 = p == 1 ? 0x07 : p == 4 ? 0x1F : 0x77;
+          return mode[2] == 1 ? set[p[4:0]] : set[p[4:0]] & kept;
+        }
+        2 => { return line; }
+        0x14 => { return COLOR == 1 ? set[0x14] & 0xF3 : set[0x14]; }
+        0x15 => { return set[0x15] & 0x3F; }
+        _ => { return set[p[4:0]]; }
+      }
+    }
+    if p[7:2] == 7 { return cat(pool[cat(p[1:0], 1'b1)], pool[cat(p[1:0], 1'b0)]); }
+    if p[7:5] == 1 { return cat(1'b0, palette[cat(p[4:0], 1'b1)], 1'b0, palette[cat(p[4:0], 1'b0)]); }
+    match p {
+      0xA2 => { return zext(timers, 8); }
+      0xA4 => { return line_period[7:0]; }
+      0xA5 => { return line_period[15:8]; }
+      0xA6 => { return frame_period[7:0]; }
+      0xA7 => { return frame_period[15:8]; }
+      0xA8 => { return line_count[7:0]; }
+      0xA9 => { return line_count[15:8]; }
+      0xAA => { return frame_count[7:0]; }
+      0xAB => { return frame_count[15:8]; }
+      _ => { return 0; }
+    }
+  }
+
+  proc write(p: u8, v: u8) {
+    if p < 0x18 {
+      if p != 2 { set[p[4:0]] = p == 4 ? v & 0x3F : p == 5 ? v & 0x7F : v; }
+      if p == 0x15 {
+        if v[2] == 1 { vertical = 0; } else if v[1] == 1 { vertical = 1; }
+      }
+    } else if p[7:2] == 7 {
+      pool[cat(p[1:0], 1'b0)] = v[3:0];
+      pool[cat(p[1:0], 1'b1)] = v[7:4];
+    } else if p[7:5] == 1 {
+      // Colour 0 of the palettes in which it is transparent cannot be set.
+      if p[3] == 0 || p[0] == 1 { palette[cat(p[4:0], 1'b0)] = v[2:0]; }
+      palette[cat(p[4:0], 1'b1)] = v[6:4];
+    } else {
+      match p {
+        0xA2 => { timers = v[3:0]; }
+        0xA4 => {
+          line_period[7:0] = v;
+          line_count[7:0] = v;
+        }
+        0xA5 => {
+          line_period[15:8] = v;
+          line_count[15:8] = v;
+        }
+        0xA6 => {
+          frame_period[7:0] = v;
+          frame_count[7:0] = v;
+        }
+        0xA7 => {
+          frame_period[15:8] = v;
+          frame_count[15:8] = v;
+        }
+        _ => { }
+      }
+    }
+  }
+
+  proc raise(which: u3) {
+    requests = requests | (enabled & (8'd1 << which));
+  }
+
+  // ----- the RAM -----
+
+  fn word(a: u15) -> u16 { return COLOR == 1 ? ram[a] : ram[a & 0x1FFF]; }
+
+  // The two bits of a dot in a word of two planes, whose leftmost dots are the bytes' highest bits.
+  fn bits_of(planes: u16, across: u3) -> u2 {
+    let there: u16 = planes >> ~across;
+    return cat(there[8], there[0]);
+  }
+
+  // The colour (0 to 15) of a tile's dot.
+  fn tile_dot(tile: u10, across: u3, down: u3) -> u4 {
+    if deep == 0 {
+      let line_of: u16 = word(0x1000 + cat(2'd0, mode[2] & tile[9], tile[8:0], down));
+      return cat(2'd0, bits_of(line_of, across));
+    }
+    if mode[0] == 0 {
+      let a: u15 = 0x2000 + cat(1'b0, tile, down, 1'b0);
+      return cat(bits_of(word(a + 1), across), bits_of(word(a), across));
+    }
+    let two: u16 = word(0x2000 + cat(1'b0, tile, down, across[2]));
+    let pair: u8 = across[1] == 1 ? two[15:8] : two[7:0];
+    return across[0] == 1 ? pair[3:0] : pair[7:4];
+  }
+
+  fn opaque(pal: u4, dot: u4) -> u1 { return dot != 0 || (deep == 0 && pal[2] == 0); }
+
+  fn gray(p: u3) -> u12 {
+    let light: u4 = ~pool[p];
+    return cat(light, light, light);
+  }
+
+  fn color_of(pal: u4, dot: u4) -> u12 {
+    if mode[2] == 0 { return gray(palette[cat(pal, dot[1:0])]); }
+    return ram[cat(7'h7F, pal, dot)][11:0];
+  }
+
+  // ----- a dot of a screen: bit 12 is 1 when there is one, and bits 11-0 its colour -----
+
+  fn screen_dot(base: u4, across: u8, down: u8) -> u13 {
+    let cell: u16 = word(cat(1'b0, base, down[7:3], across[7:3]));
+    let pal: u4 = cell[12:9];
+    let dot: u4 = tile_dot(cat(cell[13], cell[8:0]), cell[14] == 1 ? ~across[2:0] : across[2:0], cell[15] == 1 ? ~down[2:0] : down[2:0]);
+    return opaque(pal, dot) == 1 ? cat(1'b1, color_of(pal, dot)) : 0;
+  }
+
+  // Screen 2's window takes its corners in either order; the sprites' does not.
+  fn in_window(y: u8) -> u1 {
+    let across: u1 = (x >= now[8] && x <= now[10]) || (x >= now[10] && x <= now[8]);
+    let down: u1 = (y >= now[9] && y <= now[11]) || (y >= now[11] && y <= now[9]);
+    return across & down;
+  }
+
+  fn beyond(corner: u5, y: u8) -> u1 {
+    return x < now[corner] || x > now[corner + 2] || y < now[corner + 1] || y > now[corner + 3];
+  }
+
+  proc draw(y: u8) {
+    var shows: u12 = mode[2] == 1 ? ram[cat(7'h7F, now[1])][11:0] : gray(now[1][2:0]);
+    if now[0x14][0] == 1 {
+      if now[0][0] == 1 {
+        let one: u13 = screen_dot(now[7][3:0], x + now[0x10], y + now[0x11]);
+        if one[12] == 1 { shows = one[11:0]; }
+      }
+      var over: u1 = 0;
+      if now[0][1] == 1 && (now[0][5] == 0 || (now[0][4] == 0 ? beyond(8, y) == 0 : in_window(y) == 0)) {
+        let two: u13 = screen_dot(now[7][7:4], x + now[0x12], y + now[0x13]);
+        over = two[12];
+        if two[12] == 1 { shows = two[11:0]; }
+      }
+      if now[0][2] == 1 && founds != 0 {
+        let outside: u1 = beyond(12, y);
+        var done: u1 = 0;
+        for k: u6 in 0..32 {
+          if done == 0 && k < founds {
+            let sprite: u32 = found[k[4:0]];
+            let across: u8 = x - sprite[31:24];
+            let down: u8 = y - sprite[23:16];
+            if across < 8 && (now[0][3] == 0 || sprite[12] == outside) && (over == 0 || sprite[13] == 1) {
+              let pal: u4 = cat(1'b1, sprite[11:9]);
+              let dot: u4 = tile_dot(zext(sprite[8:0], 10), sprite[14] == 1 ? ~across[2:0] : across[2:0], sprite[15] == 1 ? ~down[2:0] : down[2:0]);
+              if opaque(pal, dot) == 1 {
+                done = 1;
+                shows = color_of(pal, dot);
+              }
+            }
+          }
+        }
+      }
+      if COLOR == 1 && now[0x14][1] == 1 { shows = cat(brighter(shows[11:8]), brighter(shows[7:4]), brighter(shows[3:0])); }
+    }
+    let at: u16 = turned == 1 ? zext(223 - x, 16) * 144 + zext(y, 16) : zext(y, 16) * 224 + zext(x, 16);
+    picture[at] = cat(shows[11:8], shows[11:8], shows[7:4], shows[7:4], shows[3:0], shows[3:0]);
+  }
+
+  // The Color's high contrast, about as it looks.
+  fn brighter(v: u4) -> u4 {
+    let half_more: u5 = zext(v, 5) + zext(v[3:1], 5);
+    return half_more > 15 ? 15 : half_more[3:0];
+  }
+
+  proc start_line() {
+    if line == 0 { turned = vertical; }
+    if line == set[3] { raise(LINE_COMPARE); }
+    if timers[0] == 1 && line_count != 0 {
+      line_count = line_count - 1;
+      if line_count == 0 {
+        raise(HBLANK_TIMER);
+        if timers[1] == 1 { line_count = line_period; }
+      }
+    }
+    if line < 144 {
+      for k: u5 in 0..24 { now[k] = set[k]; }
+      founds = 0;
+      if set[0][2] == 1 {
+        let y: u8 = shown_line();
+        for k: u8 in 0..128 {
+          if k < tabled[!field] && founds != 32 {
+            let sprite: u32 = table[cat(!field, k[6:0])];
+            if (y - sprite[23:16])[7:3] == 0 {
+              found[founds[4:0]] = sprite;
+              founds = founds + 1;
+            }
+          }
+        }
+      }
+    } else if line == 144 {
+      raise(VBLANK);
+      if timers[2] == 1 && frame_count != 0 {
+        frame_count = frame_count - 1;
+        if frame_count == 0 {
+          raise(VBLANK_TIMER);
+          if timers[3] == 1 { frame_count = frame_period; }
+        }
+      }
+      table_first = set[5][6:0];
+      tabled[field] = set[6] > 128 ? 128 : set[6];
+    }
+  }
+
+  // A frame of fewer than 144 lines repeats its first ones in the picture.
+  fn shown_line() -> u8 {
+    return set[0x16] >= 143 ? line : (zext(line, 9) % (zext(set[0x16], 9) + 1))[7:0];
+  }
+
+  proc copy_sprite() {
+    let k: u7 = x[7:1];
+    if zext(k, 8) < tabled[field] {
+      let half: u16 = word(cat(1'b0, mode[2] & set[4][5], set[4][4:0], table_first + k, x[0]));
+      if x[0] == 0 { table[cat(field, k)][15:0] = half; } else { table[cat(field, k)][31:16] = half; }
+    }
+  }
+
+  tick {
+    if writes == 1 {
+      write(port, value[7:0]);
+      if both == 1 { write(port + 1, value[15:8]); }
+    }
+    whole = 0;
+    if x == 0 { start_line(); }
+    if line < 144 {
+      if x < 224 { draw(shown_line()); }
+    } else if line == 144 {
+      copy_sprite();
+    }
+    x = x + 1;
+    if x == 0 {
+      line = line + 1;
+      if line >= 144 && line > set[0x16] {
+        line = 0;
+        field = !field;
+        whole = 1;
+      }
+    }
+  }
+}
