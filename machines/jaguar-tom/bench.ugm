@@ -1,0 +1,19 @@
+// One of the Jaguar's two RISC processors with the RAM, a cartridge and a device whose answers are the check's.
+
+component jaguar_risc_bench(DSP: u1 = 0) {
+  in irq: u6;
+  in data: u64;
+  inst cpu: jaguar_risc(DSP = DSP, CLOCKS = 1);
+
+  comb {
+    cpu.irq = irq;
+    cpu.poke = 0;
+    cpu.poke_at = 0;
+    cpu.poke_data = 0;
+    cpu.peek_at = 0;
+    cpu.din = data;
+    cpu.io_time = 1;
+    cpu.ready = 1;
+    cpu.rom_time = 10;
+  }
+}

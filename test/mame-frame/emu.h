@@ -53,10 +53,17 @@ union PAIR {
   s32 sd;
 };
 
+#define COMBINE_DATA(varptr) (*(varptr) = (*(varptr) & ~mem_mask) | (data & mem_mask))
+inline u32 rotr_32(u32 v, int by) { by &= 31; return by ? v >> by | v << (32 - by) : v; }
+
 [[noreturn]] inline void fatalerror(const char *text, ...) {
   fputs(text, stderr);
   exit(3);
 }
+
+struct emu_fatalerror {
+  template <typename... T> emu_fatalerror(T &&...) {}
+};
 
 struct machine_config {};
 struct device_type_base {};
@@ -65,11 +72,19 @@ template <typename Class> struct device_type_impl : device_type_base {};
 #define DECLARE_DEVICE_TYPE(Type, Class) class Class; extern const device_type_impl<Class> Type;
 #define DEFINE_DEVICE_TYPE(Type, Class, ShortName, FullName) const device_type_impl<Class> Type;
 
-// The driver's memory, by address space.
+// The driver's memory, by address space; `bus_bytes` is the width of the access.
+inline int bus_bytes = 0;
 inline std::function<u32(int space, offs_t address)> bus_read;
 inline std::function<void(int space, offs_t address, u32 data)> bus_write;
 
-struct address_map {};
+struct address_map_entry {
+  template <typename... T> address_map_entry &r(T &&...) { return *this; }
+  template <typename... T> address_map_entry &w(T &&...) { return *this; }
+  template <typename... T> address_map_entry &rw(T &&...) { return *this; }
+};
+struct address_map {
+  address_map_entry operator()(offs_t, offs_t) { return {}; }
+};
 struct address_map_constructor {
   template <typename... T> address_map_constructor(T &&...) {}
 };
@@ -79,12 +94,14 @@ struct address_space_config {
 
 struct address_space {
   int number = 0;
-  u8 read_byte(offs_t a) const { return bus_read(number, a); }
-  u16 read_word(offs_t a) const { return bus_read(number, a); }
-  u32 read_dword(offs_t a) const { return bus_read(number, a); }
-  void write_byte(offs_t a, u8 d) const { bus_write(number, a, d); }
-  void write_word(offs_t a, u16 d) const { bus_write(number, a, d); }
-  void write_dword(offs_t a, u32 d) const { bus_write(number, a, d); }
+  u8 read_byte(offs_t a) const { bus_bytes = 1; return bus_read(number, a); }
+  u16 read_word(offs_t a) const { bus_bytes = 2; return bus_read(number, a); }
+  u32 read_dword(offs_t a) const { bus_bytes = 4; return bus_read(number, a); }
+  void write_byte(offs_t a, u8 d) const { bus_bytes = 1; bus_write(number, a, d); }
+  void write_word(offs_t a, u16 d) const { bus_bytes = 2; bus_write(number, a, d); }
+  void write_dword(offs_t a, u32 d) const { bus_bytes = 4; bus_write(number, a, d); }
+  u32 read_dword(offs_t a, u32) const { return read_dword(a); }
+  void write_dword(offs_t a, u32 d, u32) const { write_dword(a, d); }
   template <typename T> void cache(T &t) const { t.number = number; }
   template <typename T> void specific(T &t) const { t.number = number; }
 };
@@ -164,6 +181,9 @@ public:
     return e;
   }
   void set_icountptr(int &) {}
+  void set_input_line(int, int) {}
+  void yield() {}
+  const char *tag() const { return ""; }
   int standard_irq_callback(int line, offs_t = 0) { return on_irq ? on_irq(line) : 0; }
   std::function<int(int)> on_irq;
   virtual u32 execute_min_cycles() const noexcept { return 1; }
