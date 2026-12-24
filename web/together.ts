@@ -66,7 +66,16 @@ export type RoomEvents = {
   closed(why: string): void;
 };
 
-type Connection = { pc: RTCPeerConnection; channel: RTCDataChannel | null; pending: RTCIceCandidateInit[] };
+// attempt: which try at connecting to the other browser this is, from 1.
+type Connection = { pc: RTCPeerConnection; channel: RTCDataChannel | null; pending: RTCIceCandidateInit[]; attempt: number };
+
+// A try at connecting that is not open after this long is given up for a new one, up to the last: now and then a
+// browser on a busy computer never finishes making its offer or its answer (seen in Chromium).
+const TRY_MS = 8000;
+const TRIES = 4;
+
+// What two browsers send each other to connect. attempt: the try that it belongs to.
+type Signal = { attempt?: number; description?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit };
 
 export class Room {
   readonly code: string;
@@ -112,83 +121,108 @@ export class Room {
     this.on.closed(why);
   }
 
-  private signal(to: string, data: unknown): void {
+  private signal(to: string, data: Signal): void {
     if (this.socket.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ t: 'signal', to, data }));
   }
 
-  private signalled(m: { t: string; id?: string; peers?: string[]; iceServers?: RTCIceServer[]; from?: string; data?: { description?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit } }): void {
+  private signalled(m: { t: string; id?: string; peers?: string[]; iceServers?: RTCIceServer[]; from?: string; data?: Signal }): void {
     if (m.t === 'welcome') {
       this.id = m.id!;
       this.iceServers = m.iceServers ?? [];
       this.on.welcome(this.id);
       // The browser that comes into the room offers a connection to each that is already in it.
-      for (const id of m.peers ?? []) void this.offer(id);
+      for (const id of m.peers ?? []) void this.offer(id, 1);
     } else if (m.t === 'left') {
       const c = this.connections.get(m.id!);
-      c?.pc.close();
-      this.gone(m.id!);
+      if (c) this.gone(m.id!, c);
     } else if (m.t === 'signal' && m.from) {
       void this.answer(m.from, m.data ?? {});
     }
   }
 
-  private connection(id: string): Connection {
-    let c = this.connections.get(id);
-    if (c) return c;
+  private connection(id: string, attempt: number): Connection {
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
-    c = { pc, channel: null, pending: [] };
+    const c: Connection = { pc, channel: null, pending: [], attempt };
     this.connections.set(id, c);
     pc.onicecandidate = (e) => {
-      if (e.candidate) this.signal(id, { candidate: e.candidate.toJSON() });
+      if (e.candidate) this.signal(id, { attempt, candidate: e.candidate.toJSON() });
     };
-    pc.ondatachannel = (e) => this.use(id, e.channel);
+    pc.ondatachannel = (e) => this.use(id, c, e.channel);
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.gone(id);
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.lost(id, c);
     };
     return c;
   }
 
-  private use(id: string, channel: RTCDataChannel): void {
-    const c = this.connections.get(id);
-    if (!c) return;
+  private use(id: string, c: Connection, channel: RTCDataChannel): void {
     c.channel = channel;
     channel.onopen = () => {
+      if (this.connections.get(id) !== c) return;
       if (!this.order.includes(id)) this.order.push(id);
       this.on.peers([...this.order]);
     };
     channel.onmessage = (e) => this.on.message(id, JSON.parse(String(e.data)) as PeerMessage);
-    channel.onclose = () => this.gone(id);
+    channel.onclose = () => this.lost(id, c);
   }
 
-  private gone(id: string): void {
-    if (!this.connections.has(id)) return;
+  // The connection has broken off. One that never opened stays until its time is up (offer) or another try comes.
+  private lost(id: string, c: Connection): void {
+    if (this.order.includes(id)) this.gone(id, c);
+  }
+
+  // The connection is over; when a later try has taken its place already, nothing changes.
+  private gone(id: string, c: Connection): void {
+    if (this.connections.get(id) !== c) return;
     this.connections.delete(id);
+    c.pc.close();
     const k = this.order.indexOf(id);
-    if (k >= 0) this.order.splice(k, 1);
+    if (k < 0) return;
+    this.order.splice(k, 1);
     this.on.peers([...this.order]);
   }
 
-  private async offer(id: string): Promise<void> {
-    const c = this.connection(id);
+  private async offer(id: string, attempt: number): Promise<void> {
+    const c = this.connection(id, attempt);
+    setTimeout(() => {
+      if (this.connections.get(id) !== c || c.channel?.readyState === 'open') return;
+      this.gone(id, c);
+      if (attempt < TRIES) void this.offer(id, attempt + 1);
+    }, TRY_MS);
     // Ordered and reliable: every seat's inputs for every turn arrive, in order.
-    this.use(id, c.pc.createDataChannel('ugm'));
-    await c.pc.setLocalDescription();
-    this.signal(id, { description: c.pc.localDescription!.toJSON() });
+    this.use(id, c, c.pc.createDataChannel('ugm'));
+    await this.current(id, c, async () => {
+      await c.pc.setLocalDescription();
+      this.signal(id, { attempt, description: c.pc.localDescription!.toJSON() });
+    });
   }
 
-  private async answer(from: string, data: { description?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }): Promise<void> {
-    const c = this.connection(from);
-    if (data.description) {
-      await c.pc.setRemoteDescription(data.description);
-      for (const x of c.pending.splice(0)) await c.pc.addIceCandidate(x);
-      if (data.description.type === 'offer') {
-        await c.pc.setLocalDescription();
-        this.signal(from, { description: c.pc.localDescription!.toJSON() });
-      }
-    } else if (data.candidate) {
-      if (c.pc.remoteDescription) await c.pc.addIceCandidate(data.candidate);
-      else c.pending.push(data.candidate);
+  // Runs a step of connecting; its failure counts only while no other try has taken this one's place.
+  private async current(id: string, c: Connection, step: () => Promise<void>): Promise<void> {
+    try {
+      await step();
+    } catch (e) {
+      if (this.connections.get(id) === c) throw e;
     }
+  }
+
+  private async answer(from: string, { attempt = 1, description, candidate }: Signal): Promise<void> {
+    const before = this.connections.get(from);
+    if (before && attempt < before.attempt) return;
+    if (before && attempt > before.attempt) this.gone(from, before);
+    const c = this.connections.get(from) ?? this.connection(from, attempt);
+    await this.current(from, c, async () => {
+      if (description) {
+        await c.pc.setRemoteDescription(description);
+        for (const x of c.pending.splice(0)) await c.pc.addIceCandidate(x);
+        if (description.type === 'offer') {
+          await c.pc.setLocalDescription();
+          this.signal(from, { attempt, description: c.pc.localDescription!.toJSON() });
+        }
+      } else if (candidate) {
+        if (c.pc.remoteDescription) await c.pc.addIceCandidate(candidate);
+        else c.pending.push(candidate);
+      }
+    });
   }
 }
 

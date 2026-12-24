@@ -1427,6 +1427,25 @@ describe('playing together', () => {
     return sockets;
   };
 
+  test('a browser whose first try at connecting to the room\'s other browser comes to nothing tries again', async () => {
+    const contexts = [await browser.newContext(), await browser.newContext()];
+    await Promise.all(contexts.map(withRooms));
+    await contexts[1].addInitScript(() => {
+      const make = RTCPeerConnection.prototype.setLocalDescription;
+      let calls = 0;
+      RTCPeerConnection.prototype.setLocalDescription = function (this: RTCPeerConnection): Promise<void> { return calls++ === 0 ? new Promise<void>(() => {}) : (make as () => Promise<void>).call(this); };
+    });
+    const a = await openApp(contexts[0], '?machine=nes');
+    await a.click('#together-panel summary');
+    await a.click('#together-open');
+    const link = (await a.getAttribute('#together-link', 'href'))!;
+    const b = await openApp(contexts[1], new URL(link).search);
+    await b.click('#together-join');
+    await b.waitForSelector('#together-status:has-text("Ready")');
+    await a.waitForSelector('#together-people li:has-text("runs the same game")');
+    await Promise.all(contexts.map((c) => c.close()));
+  });
+
   for (const [machine, served] of [['dmg', 'fsub_gb'], ['cgb', 'fsub_gbc']]) {
     test(`${machine}: two browsers play F-Sub for two players together, each with one pad, and their machines go through the same states`, async () => {
       const setups = machines().find((m) => m.name === machine)!.setups!;
