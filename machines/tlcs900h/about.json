@@ -1,0 +1,41 @@
+{
+  "machine": "tlcs900h",
+  "name": "Toshiba TLCS-900/H processor",
+  "summary": "The processor of the Neo Geo Pocket and the Neo Geo Pocket Color: 16 data lines, four banks of 32-bit registers, and an instruction set in which most instructions work on registers and on memory, in bytes, words or long words. UGM describes it state by state, with its queue of code, its bus controller, its interrupts and its micro DMA.",
+  "partOf": [
+    "Neo Geo Pocket",
+    "Neo Geo Pocket Color"
+  ],
+  "parts": {
+    "tlcs900h": {
+      "name": "TLCS-900/H processor",
+      "about": "Runs the program, reads its code ahead, and moves data for the micro DMA."
+    },
+    "tlcs900h_bench": {
+      "name": "TLCS-900/H test bench",
+      "about": "The processor with 64 KiB of RAM, for running its tests.",
+      "members": {
+        "cpu": "Processor",
+        "ram": "RAM"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's TLCS-900/H processor",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/tlcs900h",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    },
+    {
+      "name": "MAME's TLCS-900 processor",
+      "url": "https://github.com/mamedev/mame/tree/mame0270/src/devices/cpu/tlcs900",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}
