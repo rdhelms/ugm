@@ -1,0 +1,47 @@
+{
+  "machine": "jaguar",
+  "name": "Atari Jaguar",
+  "summary": "Atari's last console, of 1993: a 68000 beside two chips of Atari's own, Tom for the picture and Jerry for the sound, each with a RISC processor. The person supplies the cartridges.",
+  "games": [
+    "Tempest 2000",
+    "Alien vs Predator",
+    "Doom",
+    "Wolfenstein 3D",
+    "Rayman",
+    "Iron Soldier",
+    "Cybermorph"
+  ],
+  "parts": {
+    "jaguar": {
+      "name": "Atari Jaguar",
+      "about": "The console with a cartridge and two pads of 17 buttons.",
+      "members": {
+        "cpu": "68000",
+        "tom": "Tom",
+        "jerry": "Jerry",
+        "ram": "RAM",
+        "rom": "Cartridge",
+        "boot": "Start-up ROM",
+        "wave": "Tables of waves",
+        "eeprom": "The cartridge's EEPROM"
+      }
+    },
+    "jaguar_eeprom": {
+      "name": "Cartridge's EEPROM",
+      "about": "64 words of 16 bits that a cartridge keeps, read and written bit by bit.",
+      "members": {
+        "data": "Words"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's Jaguar (jaguar.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/jaguar.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles,Nathan Woods,Angelo Salese, Robbbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -118,6 +118,14 @@ component sega315_5313(PAL: u1 = 0) {
   out rows: u9;
   out across: u7;
   out down: u6;
+  // For a unit that lays its own picture over this one (machines/sega-32x):
+  out line_done: u1;  // 1 in the tick after that in which the last pixels of a line of the picture are drawn
+  out line_from: u18; // the pixel of `screen` at which that line starts
+  out line_columns: u9; // the line's own columns
+  out both_fields: u1; // the picture has the lines of both fields
+  out in_hblank: u1;
+  out in_vblank: u1;  // the vertical blanking, from the edge of the line at which its interrupt comes
+  out refreshing: u1;
   out strobe: u1;     // the sound generator's
   out level: u16;
 
@@ -227,6 +235,8 @@ component sega315_5313(PAL: u1 = 0) {
   // The planes.
   reg row_start: u18;         // the pixel of `screen` at which the line starts
   reg row_shown: u1;          // the line is one of the picture's
+  mem bare: u16[20];          // the line's blocks of 16 pixels, the first on bit 15: 1 where nothing covers the backdrop
+  reg drawn_line: u1;
   reg hscroll_a: u10;
   reg hscroll_b: u10;
   reg vscroll_a: u10;
@@ -299,6 +309,13 @@ component sega315_5313(PAL: u1 = 0) {
     z80_int = m5 == 1 ? zint : m4.int;
     dma = dma_active;
     dma_addr = cat(regs[23][6], dma_source, 1'b0);
+    line_done = drawn_line;
+    line_from = row_start;
+    line_columns = h40 == 1 ? 9'd320 : 9'd256;
+    both_fields = twice;
+    in_hblank = hblank;
+    in_vblank = vblank ^ vblank_changed;
+    refreshing = refreshed;
     frame = m5 == 1 ? frame_ends : m4.frame;
     columns = m5 == 1 && wide == 1 ? 9'd320 : 9'd256;
     rows = m5 == 0 ? 9'd192 : (tall == 1 ? 9'd240 : 9'd224) << twice;
@@ -944,9 +961,11 @@ component sega315_5313(PAL: u1 = 0) {
       var x: u9 = cat(block, 4'b0);
       var to: u18 = row_start + zext(x, 18);
       let shading: u1 = regs[12][3];
+      var uncovered: u16 = 0;
       for k: u5 in 0..16 {
         var bits: u9 = backdrop;
         var shade: u2 = 1;
+        var lone: u1 = 1;
         if shown_on == 1 {
           let s: u8 = line_sprites[x];
           let a_on: u1 = pa[63:60] != 0;
@@ -955,16 +974,19 @@ component sega315_5313(PAL: u1 = 0) {
           let b_high: u1 = b_on == 1 && mb[62] == 1;
           var c: u6 = a_high == 1 || (a_on == 1 && b_high == 0) ? cat(ma[61:60], pa[63:60])
             : b_on == 1 ? cat(mb[61:60], pb[63:60]) : regs[7][5:0];
+          lone = a_on == 0 && b_on == 0;
           shade = shading == 0 ? 2'd1 : zext(ma[62] | mb[62], 2);
           if s != 0 && (s[6] == 1 || (a_high == 0 && b_high == 0)) {
             if shading == 0 {
               c = s[5:0];
+              lone = 0;
             } else if s[5:0] == 0x3E {
               shade = shade + 1;
             } else if s[5:0] == 0x3F {
               shade = 0;
             } else {
               c = s[5:0];
+              lone = 0;
               shade = s[3:0] == 14 ? 2'd1 : shade | zext(s[6], 2);
             }
           }
@@ -975,6 +997,7 @@ component sega315_5313(PAL: u1 = 0) {
         } else {
           put_scaled(x, colour(bits, shade));
         }
+        uncovered = cat(uncovered[14:0], lone);
         pa = pa << 4;
         ma = ma << 4;
         pb = pb << 4;
@@ -982,6 +1005,7 @@ component sega315_5313(PAL: u1 = 0) {
         x = x + 1;
         to = to + 1;
       }
+      bare[block] = uncovered;
     }
   }
 
@@ -1105,6 +1129,8 @@ component sega315_5313(PAL: u1 = 0) {
           draw_block(block);
           if block != (h40 == 1 ? 5'd19 : 5'd15) {
             begin_block(block + 1);
+          } else if row_shown == 1 && regs[1][2] == 1 {
+            drawn_line = 1;
           }
         }
         FREE_LAST => {
@@ -1156,6 +1182,9 @@ component sega315_5313(PAL: u1 = 0) {
   tick {
     if frame_ends == 1 {
       frame_ends = 0;
+    }
+    if drawn_line == 1 {
+      drawn_line = 0;
     }
 
     // The 68000's accesses.

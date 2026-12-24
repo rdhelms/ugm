@@ -1,7 +1,7 @@
 // Builds a processor or another chip of MAME's on its own, for the tests that compare a machine with it: MAME's sources at
 // MAME_REVISION (test/mame.ts), each fetched at test time, held to its SHA-256, to state BSD-3-Clause as its licence
 // (docs/legal/BSD-3-Clause is that licence's text), and never stored in this repository, compiled with a driver of UGM's
-// and with test/mame-frame/ in place of MAME's framework.
+// and with test/mame-frame/ in place of MAME's framework. A signed sum or product that does not fit wraps around.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -37,7 +37,7 @@ export async function processorOracle(p: Processor): Promise<string | null> {
   }
   p.make?.(dir);
   const units = p.files.map(([path]) => path).filter((path) => path.endsWith('.cpp')).map((path) => join(dir, path));
-  execFileSync('c++', ['-O2', '-std=c++20', '-w', `-I${join(root, 'test', 'mame-frame')}`, `-I${dir}`, '-o', `${exe}.new`, driver, ...units]);
+  execFileSync('c++', ['-O2', '-fwrapv', '-std=c++20', '-w', `-I${join(root, 'test', 'mame-frame')}`, `-I${dir}`, '-o', `${exe}.new`, driver, ...units]);
   renameSync(`${exe}.new`, exe);
   return exe;
 }

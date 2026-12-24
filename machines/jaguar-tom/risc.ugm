@@ -1,0 +1,534 @@
+// The RISC processor of the Atari Jaguar: the graphics processor in Tom (DSP = 0) and the digital signal processor in
+// Jerry (DSP = 1), which are one design with a few instructions exchanged. Instructions have 16 bits; there are two banks
+// of 32 registers of 32 bits, and a memory of the processor's own: 4 KiB, or 8 KiB in the DSP.
+//
+// Time. One tick is CLOCKS of the processor's clocks. In a tick the processor runs whole instructions, each taking its
+// own clocks, until it has used the tick's: what the last one takes beyond them is taken from the next tick. `now`
+// counts the clocks used and `until` those given. `bus_at` is when the bus outside is free, and `ram_row` the row of the
+// RAM that was used last; everything on that bus is given the same two registers.
+//
+// Memory. The processor reads and writes its own memory and registers, the RAM and the cartridge here, in the instruction
+// that asks. Every other address is a device's: the processor puts out a request (`request`, `rw`, `addr`, `size`,
+// `dout`), the device answers `din` and `io_time` in the first tick in which `ready` is 1, and the instruction ends in
+// the next. A long word is on bits 31..0 of `din` and `dout`, and so are the parts of one, in their own places.
+// `poke` writes one of the processor's registers from outside, and `peek` is the one that `peek_at` names.
+//
+// Clocks. An instruction takes 1; what follows is added.
+//   an instruction that uses the register or the flags that the one before it computed     1
+//   a jump that is taken                                                                   3
+//   MOVEI, for the two words that follow it                                                2
+//   a load or store with an index                                                          2
+//   MMULT                                      one for each product, and 2
+//   a division                                 16, until its result or the next division
+//   a load or store outside                    nothing, until its register, or the next one outside; it takes 2 in the row
+//                                              of the RAM that was used last, or 5; `rom_time` in the cartridge. The DSP's
+//                                              way to the bus has 16 bits: a long word takes it twice
+//   an instruction from outside                as a load, for every 8 bytes
+//
+// Sources: Atari's Software Reference Manual for Tom and Jerry (version 10, 1995), as github.com/asterick/jag-docs has
+// it in text, and MAME's Jaguar processors (BSD-3-Clause) for what the manual leaves open. The remainder of a division is
+// what a division that never restores leaves: the remainder, or that less the divisor when the quotient is even.
+// Evidence: the claims in claims.json; the clocks have none but the manual.
+//
+// Not described: little-endian order (bits of G_END and D_END), single steps, the clock that is lost when two results are
+// written at once, the instructions' order that the manual says goes wrong, and the two instructions after a write of
+// G_FLAGS or D_FLAGS that still see the old ones.
+
+const JAGUAR_USES: u7[64] = [
+  // Bits 0..3: the instruction reads the register of its first field, that of its second, R14, R15; bit 4: the flags;
+  // bit 5: its result is there for the instruction after the next; bit 6: and so are its flags.
+  0x63, 0x73, 0x62, 0x22, 0x63, 0x73, 0x62, 0x22, 0x62, 0x63, 0x63, 0x63, 0x62, 0x42, 0x62, 0x62,
+  0x63, 0x63, 0x43, 0x20, 0x03, 0x03, 0x42, 0x63, 0x62, 0x62, 0x63, 0x62, 0x63, 0x62, 0x43, 0x42,
+  0x62, 0x62, 0x01, 0x00, 0x01, 0x00, 0x20, 0x01, 0x01, 0x01, 0x01, 0x04, 0x08, 0x03, 0x03, 0x03,
+  0x03, 0x06, 0x0A, 0x00, 0x11, 0x10, 0x60, 0x61, 0x61, 0x00, 0x05, 0x09, 0x07, 0x0B, 0x62, 0x22];
+
+component jaguar_risc(DSP: u1 = 0, CLOCKS: u8 = 2) {
+  const WORDS: u32 = DSP ? 32'd2048 : 32'd1024; // of the processor's own memory
+
+  in irq: u6;       // the interrupts that are asked for in this tick, by number
+  in poke: u1;
+  in poke_at: u4;   // a register's address, less F02100h or F1A100h, divided by 4
+  in poke_data: u32;
+  in peek_at: u4;
+  in din: u64;
+  in io_time: u8;
+  in ready: u1;
+  in rom_time: u8;  // the clocks of a read of the cartridge
+
+  out peek: u32;
+  out request: u1;
+  out rw: u1;       // 1: a write
+  out addr: u24;
+  out size: u2;     // 0: a byte, 1: 16 bits, 2: 32, 3: 64
+  out dout: u64;
+  out to_cpu: u1;   // the processor has asked for an interrupt of the 68000 in the tick before
+  out running: u1;
+
+  mem ram: u32[524288];
+  mem rom: u32[1572864]; // the cartridge, each word's first byte on bits 7..0
+  mem own: u32[WORDS];
+  mem wave: u32[1024];   // the DSP's tables, as `rom`
+  reg bus_at: u32;
+  reg ram_row: u13;
+
+  mem r: u32[64];
+  reg pc: u24;      // the address of the next instruction
+  reg go: u1;
+  reg z: u1;
+  reg c: u1;
+  reg n: u1;
+  reg page: u1;     // the bank that the program chose
+  reg masked: u1;   // an interrupt's program runs: bank 0 is used, and no interrupt is taken
+  reg enabled: u6;
+  reg waiting: u6;
+  reg hog: u1;
+  reg width: u4;    // the matrix
+  reg down: u1;
+  reg matrix: u10;
+  reg offset: u1;   // DIV gives 16 bits behind the point
+  reg remainder: u32;
+  reg high: u32;    // the other half of 64 bits
+  reg modulo: u32 = 0xFFFFFFFF;
+  reg sum: u40;
+
+  reg ir: u16;
+  reg slot: u1;     // the next instruction follows a jump that is taken
+  reg target: u24;
+  reg held: u1;     // no interrupt is taken before the next instruction
+  reg last: u6;     // 32 and the register that the last instruction computed, or 0
+  reg last_flags: u1;
+  reg busy: u1;     // a division or a load may not be over
+  reg div_reg: u5;
+  reg load_reg: u5;
+  reg div_at: u32;
+  reg load_at: u32;
+  reg outside_at: u32; // when the last access outside is over
+  reg code_at: u22; // the 8 bytes that instructions come from outside, and 200000h for none
+  reg told: u1;
+
+  reg ask: u1;
+  reg ask_rw: u1;
+  reg ask_at: u24;
+  reg ask_size: u2;
+  reg ask_data: u64;
+  reg ask_to: u5;
+  reg ask_bank: u1;
+  reg now: u32;
+  reg until: u32;
+
+  wire bank: u1;
+
+  comb {
+    bank = page && !masked;
+    request = ask;
+    rw = ask_rw;
+    addr = ask_at;
+    size = ask_size;
+    dout = ask_data;
+    to_cpu = told;
+    running = go;
+    peek = own_register(peek_at);
+  }
+
+  fn swap(v: u32) -> u32 { return cat(v[7:0], v[15:8], v[23:16], v[31:24]); }
+  // Whether time a comes before time b, also when the count has begun again from 0 between them.
+  fn precedes(a: u32, b: u32) -> u1 { return (a - b)[31]; }
+  fn later(a: u32, b: u32) -> u32 { return precedes(a, b) ? b : a; }
+  fn quick(v: u5) -> u32 { return v == 0 ? 32'd32 : zext(v, 32); } // the numbers from 1 to 32
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Memory
+
+  fn is_own(a: u24) -> u1 { return DSP ? a[23:12] == 12'hF1B || a[23:12] == 12'hF1C : a[23:12] == 12'hF03; }
+  fn own_place(a: u24) -> u11 { return DSP ? cat(a[12] == 0, a[11:2]) : cat(1'd0, a[11:2]); }
+  fn in_ram(a: u24) -> u1 { return a[23:22] == 0; }
+  fn in_rom(a: u24) -> u1 { return a[23] && a[22:21] != 3; }
+  fn rom_place(a: u24) -> u21 { return a[22:2]; }
+  fn word(a: u24) -> u32 { return a[23] ? swap(rom[rom_place(a)]) : ram[a[20:2]]; } // of the RAM or the cartridge
+
+  // The clocks of an access outside, which starts when the bus and the one before it are done.
+  proc reach(a: u24, wide: u2) {
+    let start = later(later(now, bus_at), outside_at);
+    let once: u32 = in_ram(a) ? (a[23:11] == ram_row ? 32'd2 : 32'd5) : zext(rom_time, 32);
+    outside_at = start + (DSP && wide >= 2 ? once + (in_ram(a) ? 32'd2 : zext(rom_time, 32)) : wide == 3 && !in_ram(a) ? once + once : once);
+    bus_at = outside_at;
+    if in_ram(a) { ram_row = a[23:11]; }
+  }
+  proc await_outside() { now = later(now, outside_at); }
+
+  fn own_register(at: u4) -> u32 {
+    match at {
+      0 => { return cat(15'd0, DSP && enabled[5], 1'd0, page, 5'd0, enabled[4:0], masked, n, c, z); }
+      4 => { return zext(pc, 32); }
+      5 => { return cat(15'd0, DSP && waiting[5], 4'd2, hog, waiting[4:0], 5'd0, go); }
+      6 => { return DSP ? 0 : high; }
+      7 => { return remainder; }
+      8 => { return DSP ? sext(sum[39:32], 32) : 0; }
+      _ => { return 0; }
+    }
+  }
+  proc set_register(at: u4, v: u32) {
+    match at {
+      0 => {
+        z = v[0];
+        c = v[1];
+        n = v[2];
+        if !v[3] { masked = 0; }
+        enabled = cat(DSP && v[16], v[8:4]);
+        waiting = waiting & ~cat(v[17], v[13:9]);
+        page = v[14];
+      }
+      1 => {
+        width = v[3:0];
+        down = v[4];
+      }
+      2 => { matrix = v[11:2]; }
+      4 => { if !go { pc = cat(v[23:1], 1'd0); } }
+      5 => {
+        if v[0] && !go {
+          slot = 0;
+          held = 0;
+          last = 0;
+          last_flags = 0;
+          code_at = 0x200000;
+        }
+        go = v[0];
+        if v[1] { told = 1; }
+        if v[2] { waiting = waiting | 1; }
+        hog = v[11];
+      }
+      6 => { if DSP { modulo = v; } else { high = v; } }
+      7 => { offset = v[0]; }
+      _ => {}
+    }
+  }
+  fn is_registers(a: u24) -> u1 { return a[23:6] == (DSP ? 18'h3C684 : 18'h3C084) && a[5:2] < 9; }
+
+  proc load(a: u24, wide: u2, to: u5) {
+    if is_own(a) { r[cat(bank, to)] = own[own_place(a)]; last = cat(1'd1, to); }
+    else if in_ram(a) || in_rom(a) {
+      reach(a, wide);
+      let w = word(wide == 3 ? cat(a[23:3], 3'd4) : a);
+      if wide == 3 { high = word(cat(a[23:3], 3'd0)); }
+      r[cat(bank, to)] = wide == 0 ? zext((w >> cat(~a[1:0], 3'd0))[7:0], 32) : wide == 1 ? zext(a[1] ? w[15:0] : w[31:16], 32) : w;
+      load_reg = to;
+      load_at = outside_at;
+      busy = 1;
+    } else if is_registers(a) { r[cat(bank, to)] = own_register(a[5:2]); last = cat(1'd1, to); }
+    else if DSP && a[23:12] == 12'hF1D { r[cat(bank, to)] = swap(wave[a[11:2]]); last = cat(1'd1, to); }
+    else { device(a, wide, 0, 0, to); }
+  }
+  proc store(a: u24, wide: u2, v: u32) {
+    if is_own(a) { own[own_place(a)] = v; }
+    else if in_ram(a) {
+      reach(a, wide);
+      let at = cat(a[20:3], wide == 3 ? 1'd1 : a[2]);
+      let bits = wide == 0 ? 32'hFF000000 >> cat(a[1:0], 3'd0) : wide == 1 ? (a[1] ? 32'h0000FFFF : 32'hFFFF0000) : 32'hFFFFFFFF;
+      let there = wide == 0 ? cat(v[7:0], v[7:0], v[7:0], v[7:0]) : wide == 1 ? cat(v[15:0], v[15:0]) : v;
+      ram[at] = (ram[at] & ~bits) | (there & bits);
+      if wide == 3 { ram[cat(a[20:3], 1'd0)] = high; }
+    } else if is_registers(a) { set_register(a[5:2], v); }
+    else if !in_rom(a) { device(a, wide, 1, cat(high, wide == 0 ? cat(v[7:0], v[7:0], v[7:0], v[7:0]) : wide == 1 ? cat(v[15:0], v[15:0]) : v), 0); }
+  }
+  proc device(a: u24, wide: u2, write: u1, v: u64, to: u5) {
+    ask = 1;
+    ask_rw = write;
+    ask_at = a;
+    ask_size = wide;
+    ask_data = v;
+    ask_to = to;
+    ask_bank = bank;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Instructions
+
+  fn at_pc() -> u16 {
+    let w = is_own(pc) ? own[own_place(pc)] : word(pc);
+    return pc[1] ? w[15:0] : w[31:16];
+  }
+  // The next word of the program.
+  proc next() {
+    if !is_own(pc) && cat(1'd0, pc[23:3]) != code_at {
+      reach(pc, 3);
+      await_outside();
+      code_at = cat(1'd0, pc[23:3]);
+    }
+    ir = at_pc();
+    pc = pc + 2;
+  }
+
+  fn jumps(cc: u5) -> u1 {
+    let f = cc[4] ? n : c;
+    return !((cc[0] && z) || (cc[1] && !z) || (cc[2] && f) || (cc[3] && !f));
+  }
+  // Where the highest bit is that is 1.
+  fn highest(v: u32) -> u5 {
+    let a = v[31:16] != 0;
+    let v16 = a ? v[31:16] : v[15:0];
+    let b = v16[15:8] != 0;
+    let v8 = b ? v16[15:8] : v16[7:0];
+    let d = v8[7:4] != 0;
+    let v4 = d ? v8[7:4] : v8[3:0];
+    return cat(a, b, d, v4[3] || v4[2], v4[3] || (!v4[2] && v4[1]));
+  }
+  fn mirrored(v: u32) -> u32 {
+    let a = ((v & 0x55555555) << 1) | ((v >> 1) & 0x55555555);
+    let b = ((a & 0x33333333) << 2) | ((a >> 2) & 0x33333333);
+    let d = ((b & 0x0F0F0F0F) << 4) | ((b >> 4) & 0x0F0F0F0F);
+    return swap(d);
+  }
+  fn between(v: u32, low: u32, top: u32) -> u32 { return slt(v, low) ? low : slt(top, v) ? top : v; }
+
+  proc flags(v: u32) {
+    z = v == 0;
+    n = v[31];
+  }
+  proc give(to: u5, v: u32) {
+    r[cat(bank, to)] = v;
+    flags(v);
+  }
+  proc add(to: u5, a: u32, b: u32, carry: u1) {
+    let s = zext(a, 33) + zext(b, 33) + zext(carry, 33);
+    c = s[32];
+    give(to, s[31:0]);
+  }
+  proc take(a: u32, b: u32, borrow: u1) {
+    let s = zext(a, 33) - zext(b, 33) - zext(borrow, 33);
+    c = s[32];
+    flags(s[31:0]);
+  }
+  proc product(a: u32, b: u32) {
+    let p = sext(a[15:0], 32) * sext(b[15:0], 32);
+    sum = sext(p, 40);
+    flags(p);
+  }
+
+  proc interrupt() {
+    let w = waiting & enabled;
+    let which: u3 = w[5] ? 3'd5 : w[4] ? 3'd4 : w[3] ? 3'd3 : w[2] ? 3'd2 : w[1] ? 3'd1 : 3'd0;
+    masked = 1;
+    let to = (DSP ? 24'hF1B000 : 24'hF03000) + zext(cat(which, 4'd0), 24);
+    let stack = r[31] - 4;
+    r[31] = stack;
+    r[30] = zext(to, 32);
+    now = now + 4;
+    last = 0;
+    store(stack[23:0], 2, zext(pc - 2, 32));
+    pc = to;
+  }
+
+  proc step() {
+    if (waiting & enabled) != 0 && !masked && !slot && !held { interrupt(); }
+    else {
+      let was_slot = slot;
+      next();
+      if was_slot {
+        pc = target;
+        slot = 0;
+      }
+      let uses = DSP && (ir[15:10] == 42 || ir[15:10] == 48 || ir[15:10] == 63) ? 7'h62 : JAGUAR_USES[ir[15:10]];
+      if last[5] && ((uses[0] && ir[9:5] == last[4:0]) || (uses[1] && ir[4:0] == last[4:0]) || (uses[2] && last[4:0] == 14) || (uses[3] && last[4:0] == 15)) {
+        now = now + 2;
+      } else { now = now + (last_flags && uses[4] ? 32'd2 : 32'd1); }
+      if busy {
+        if !precedes(now, div_at) && !precedes(now, load_at) { busy = 0; }
+        else {
+          if (uses[0] && ir[9:5] == div_reg) || (uses[1] && ir[4:0] == div_reg) { now = later(now, div_at); }
+          if (uses[0] && ir[9:5] == load_reg) || (uses[1] && ir[4:0] == load_reg) || (uses[2] && load_reg == 14) || (uses[3] && load_reg == 15) {
+            now = later(now, load_at);
+          }
+        }
+      }
+      last = uses[5] ? cat(1'd1, ir[4:0]) : 0;
+      last_flags = uses[6];
+      held = 0;
+      execute();
+    }
+  }
+
+  proc execute() {
+    let s = ir[9:5];
+    let d = ir[4:0];
+    let a = r[cat(bank, s)];
+    let b = r[cat(bank, d)];
+    let q = quick(s);
+    match ir[15:10] {
+      0 => { add(d, b, a, 0); }
+      1 => { add(d, b, a, c); }
+      2 => { add(d, b, q, 0); }
+      3 => { r[cat(bank, d)] = b + q; }
+      4 => { take(b, a, 0); r[cat(bank, d)] = b - a; }
+      5 => { r[cat(bank, d)] = b - a - zext(c, 32); take(b, a, c); }
+      6 => { take(b, q, 0); r[cat(bank, d)] = b - q; }
+      7 => { r[cat(bank, d)] = b - q; }
+      8 => { take(0, b, 0); r[cat(bank, d)] = 0 - b; }
+      9 => { give(d, a & b); }
+      10 => { give(d, a | b); }
+      11 => { give(d, a ^ b); }
+      12 => { give(d, ~b); }
+      13 => { z = !(b >> s)[0]; }
+      14 => { give(d, b | (32'd1 << s)); }
+      15 => { give(d, b & ~(32'd1 << s)); }
+      16 => { give(d, zext(a[15:0], 32) * zext(b[15:0], 32)); }
+      17 => { give(d, sext(a[15:0], 32) * sext(b[15:0], 32)); }
+      18 => { product(a, b); held = 1; }
+      19 => { r[cat(bank, d)] = sum[31:0]; }
+      20 => { sum = sum + sext(sext(a[15:0], 32) * sext(b[15:0], 32), 40); held = 1; }
+      21 => { divide(d, a, b); }
+      22 => {
+        let v = b[31] ? 0 - b : b;
+        r[cat(bank, d)] = v;
+        c = b[31];
+        z = v == 0;
+        n = 0;
+      }
+      23 => { shift(d, a, b, 0); }
+      24 => { give(d, s == 0 ? b : b << (32 - zext(s, 6))); c = b[31]; }
+      25 => { give(d, s == 0 ? 0 : b >> s); c = b[0]; }
+      26 => { shift(d, a, b, 1); }
+      27 => { give(d, sar(b, s == 0 ? 5'd31 : s)); c = b[0]; }
+      28 => { give(d, rotated(b, a[4:0])); c = b[31]; }
+      29 => { give(d, rotated(b, s)); c = b[31]; }
+      30 => { take(b, a, 0); }
+      31 => { take(b, sext(s, 32), 0); }
+      32 => { if DSP { wrap(d, b, b - q); c = b < q; } else { give(d, between(b, 0, 0xFF)); } }
+      33 => { give(d, DSP ? between(b, 0xFFFF8000, 0x7FFF) : between(b, 0, 0xFFFF)); }
+      34 => { r[cat(bank, d)] = a; }
+      35 => { r[cat(bank, d)] = zext(s, 32); }
+      36 => { r[cat(!bank, d)] = a; }
+      37 => { r[cat(bank, d)] = r[cat(!bank, s)]; }
+      38 => {
+        now = now + 2;
+        next();
+        let low = ir;
+        next();
+        r[cat(bank, d)] = cat(ir, low);
+      }
+      39 => { load(a[23:0], 0, d); }
+      40 => { load(a[23:0], 1, d); }
+      41 => { load(a[23:0], 2, d); }
+      42 => {
+        if DSP {
+          let top = sext(sum[39:32], 32);
+          let v = slt(top, 0xFFFFFFFF) ? 32'h80000000 : slt(0, top) ? 32'h7FFFFFFF : b;
+          give(d, v);
+        } else { load(a[23:0], 3, d); }
+      }
+      43 | 44 | 58 | 59 => {
+        let base = r[cat(bank, 4'd7, ir[15:10] == 44 || ir[15:10] == 59)];
+        now = now + 2;
+        load((base + (ir[14] ? a : q << 2))[23:0], 2, d);
+      }
+      45 => { store(a[23:0], 0, b); }
+      46 => { store(a[23:0], 1, b); }
+      47 => { store(a[23:0], 2, b); }
+      48 => { if DSP { give(d, mirrored(b)); } else { store(a[23:0], 3, b); } }
+      49 | 50 | 60 | 61 => {
+        let base = r[cat(bank, 4'd7, ir[15:10] == 50 || ir[15:10] == 61)];
+        now = now + 2;
+        store((base + (ir[13] ? a : q << 2))[23:0], 2, b);
+      }
+      51 => { r[cat(bank, d)] = zext(pc - 2, 32); }
+      52 => { if jumps(d) { jump(cat(a[23:1], 1'd0)); } }
+      53 => { if jumps(d) { jump(pc + sext(cat(s, 1'd0), 24)); } }
+      54 => { multiply(s, d); }
+      55 => { give(d, (sar(a, 8) & 0xFF800000) | (a & 0x7FFFFF)); }
+      56 => { give(d, a == 0 ? 0 : zext(highest(a), 32) - 22); }
+      62 => { if !DSP { give(d, between(b, 0, 0xFFFFFF)); } }
+      63 => {
+        if DSP { wrap(d, b, b + q); c = (zext(b, 33) + zext(q, 33))[32]; }
+        else {
+          r[cat(bank, d)] = s == 0 ? cat(16'd0, b[25:22], b[16:13], b[7:0]) : cat(6'd0, b[15:12], 5'd0, b[11:8], 5'd0, b[7:0]);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  fn rotated(v: u32, by: u5) -> u32 { return by == 0 ? v : (v >> by) | (v << (32 - zext(by, 6))); }
+  // The DSP's additions within a buffer: the bits that D_MOD has at 1 stay.
+  proc wrap(to: u5, was: u32, v: u32) { give(to, (v & ~modulo) | (was & modulo)); }
+
+  proc shift(to: u5, by: u32, v: u32, signed: u1) {
+    if by[31] {
+      give(to, slt(0xFFFFFFE0, by) ? v << (0 - by)[4:0] : 0);
+      c = v[31];
+    } else {
+      let far = by[31:5] != 0;
+      give(to, signed ? sar(v, far ? 5'd31 : by[4:0]) : far ? 0 : v >> by[4:0]);
+      c = v[0];
+    }
+  }
+  proc jump(to: u24) {
+    slot = 1;
+    target = to;
+    now = now + 3;
+  }
+  proc divide(to: u5, by: u32, v: u32) {
+    if busy { now = later(now, div_at); }
+    if by == 0 {
+      r[cat(bank, to)] = 0xFFFFFFFF;
+      remainder = v;
+    } else {
+      let whole = offset ? cat(16'd0, v, 16'd0) : zext(v, 64);
+      let of = zext(by, 64);
+      let quotient = whole / of;
+      let left = (whole % of)[31:0];
+      r[cat(bank, to)] = quotient[31:0];
+      remainder = quotient[0] ? left : left - by;
+    }
+    div_reg = to;
+    div_at = now + 16;
+    busy = 1;
+  }
+  // A row of numbers of 16 bits in bank 1's registers, times a row or a column of a matrix in the processor's memory.
+  proc multiply(from: u5, to: u5) {
+    var total: u40 = 0;
+    var at: u11 = cat(matrix, 1'd0);
+    for i: u4 in 0 .. 15 {
+      if i < width {
+        let x = r[cat(1'd1, from + zext(i[3:1], 5))];
+        let y = own[zext(at[10:1], 11)];
+        total = total + sext(sext(i[0] ? x[15:0] : x[31:16], 32) * sext(at[0] ? y[15:0] : y[31:16], 32), 40);
+        at = at + (down ? zext(width, 11) : 11'd1);
+      }
+    }
+    sum = total;
+    now = now + zext(width, 32) + 2;
+    give(to, total[31:0]);
+  }
+
+  tick {
+    until = until + zext(CLOCKS, 32);
+    told = 0;
+    waiting = waiting | irq;
+    if poke { set_register(poke_at, poke_data); }
+    if !go && !ask { now = until; }
+    else {
+      if ask {
+        if ready {
+          ask = 0;
+          outside_at = later(now, bus_at) + zext(io_time, 32);
+          bus_at = outside_at;
+          now = later(outside_at, now);
+          if !ask_rw {
+            r[cat(ask_bank, ask_to)] = ask_size == 0 ? zext((din[31:0] >> cat(~ask_at[1:0], 3'd0))[7:0], 32)
+              : ask_size == 1 ? zext(ask_at[1] ? din[15:0] : din[31:16], 32) : din[31:0];
+            if ask_size == 3 { high = din[63:32]; }
+          }
+        } else { now = until; }
+      }
+      for i: u8 in 0 .. CLOCKS same_path(pc, slot, bank, held) {
+        if go && !ask && precedes(now, until) { step(); }
+      }
+    }
+    // A time long gone by is brought near, so that it stays behind as `now` wraps around.
+    if until[19:0] < zext(CLOCKS, 20) {
+      bus_at = later(bus_at, until - 1);
+      outside_at = later(outside_at, until - 1);
+      div_at = later(div_at, until - 1);
+      load_at = later(load_at, until - 1);
+    }
+  }
+}

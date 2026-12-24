@@ -46,7 +46,7 @@
 // INT is the VDP's `z80_int`. At power-on the Z80 is reset, and has its bus.
 //
 // Not described: the TMSS and the model 2's differences; the Z80's reset of the YM2612; peripherals other than the
-// pads; the 32X; the Master System's games through Sega's adapter; the RESET button.
+// pads; the Master System's games through Sega's adapter; the RESET button.
 component genesis(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
   in pad1: u12;       // 1: held. Bits 0..11: up, down, left, right, B, C, A, Start, Z, Y, X, Mode
   in pad2: u12;
@@ -79,12 +79,15 @@ component genesis(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
     board.pad4 = pad4;
     board.unit_there = 0;
     board.unit_dout = 0;
+    board.unit_holds = 0;
+    board.cart_at = board.bus_at;
   }
 }
 
-// The console, without what is around it. UNIT = 1 tells it that a unit is joined to it (machines/sega-cd): the unit answers
-// the accesses for which it gives `unit_there`, ahead of the console's own devices and the cartridge.
-component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1, UNIT: u1 = 0) {
+// The console, without what is around it. A unit that is joined to it (machines/sega-cd, machines/sega-32x) answers the
+// accesses for which it gives `unit_there`, ahead of the console's own devices and the cartridge. MEGA_CD = 1 tells the
+// console that it stands on a Sega CD.
+component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1, MEGA_CD: u1 = 0) {
   in pad1: u12;
   in pad2: u12;
   in pad3: u12;
@@ -102,16 +105,28 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1, UNIT: u1 = 0) {
   out bus_transfers: u1;    // the VDP reads
   out psg_strobe: u1;       // the VDP's
   out frame: u1;
+  out line_done: u1;        // these seven are the VDP's
+  out line_from: u18;
+  out line_columns: u9;
+  out twice: u1;
+  out in_hblank: u1;
+  out in_vblank: u1;
+  out refreshing: u1;
   in unit_there: u1;
   in unit_dout: u16;
+  in unit_holds: u1;        // the unit holds the access that is on the bus
+  in cart_at: u24;          // the byte address that the cartridge gets: `bus_at`, unless a unit stands between
 
   const IO_DATA: u8[3] = [0x7F, 0x7F, 0x7F];
 
   inst cpu: m68000 clock cpu_runs;
   inst zcpu: z80 clock zcpu_runs;
-  inst vdp: sega315_5313(PAL = PAL);
+  mem screen: u24[153600];  // the VDP's picture
+  mem bare: u16[20];        // where nothing covers the backdrop in the line
+  mem rom: u8[8388608];     // the cartridge's
+  inst vdp: sega315_5313(PAL = PAL, screen = screen, bare = bare);
   inst ym: ym2612;
-  inst cart: genesis_cartridge(SIX = SIX);
+  inst cart: genesis_cartridge(SIX = SIX, rom = rom);
   mem ram: u8[65536];
   mem zram: u8[8192];
   mem io_data: u8[3] = IO_DATA;
@@ -157,6 +172,7 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1, UNIT: u1 = 0) {
   wire by_cpu: u1;
   wire strobe: u1;            // an access by the 68000 or the Z80 is on the 68000's bus in this tick
   wire taken: u1;             // ... and takes effect
+  wire stalled: u1;           // the VDP or a unit holds it
   wire ba: u24;               // the byte address on the 68000's bus, and whether it is read
   wire reading: u1;
   wire upper: u1;
@@ -176,7 +192,7 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1, UNIT: u1 = 0) {
   // The I/O chip's register `r` as read.
   fn io_read(r: u4) -> u8 {
     match r {
-      0 => { return cat(!JAPAN, PAL, !UNIT, 5'd0); }
+      0 => { return cat(!JAPAN, PAL, !MEGA_CD, 5'd0); }
       1 => { return port(io_data[0], io_ctrl[0], pad_a.pins); }
       2 => { return port(io_data[1], io_ctrl[1], pad_b.pins); }
       3 => { return port(io_data[2], io_ctrl[2], 6'h3F); }
@@ -227,14 +243,22 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1, UNIT: u1 = 0) {
     by_z80 = z_turn == 1 && vdp.dma == 0;
     by_cpu = phase == 2 && z_turn == 0 && vdp.dma == 0 && stolen < 7;
     strobe = by_z80 == 1 || (by_cpu == 1 && acknowledges == 0);
-    taken = strobe == 1 && vdp.stall == 0;
+    stalled = vdp.stall | unit_holds;
+    taken = strobe == 1 && stalled == 0;
     ba = vdp.dma == 1 ? vdp.dma_addr : at;
     reading = vdp.dma == 1 || reads == 1;
     upper = vdp.dma == 1 || high == 1;
-    cpu_runs = stolen < 7 && (phase == 0 || (by_cpu == 1 && vdp.stall == 0));
+    cpu_runs = stolen < 7 && (phase == 0 || (by_cpu == 1 && stalled == 0));
 
     psg_strobe = vdp.strobe;
     frame = vdp.frame;
+    line_done = vdp.line_done;
+    line_from = vdp.line_from;
+    line_columns = vdp.line_columns;
+    twice = vdp.both_fields;
+    in_hblank = vdp.in_hblank;
+    in_vblank = vdp.in_vblank;
+    refreshing = vdp.refreshing;
     bus_at = ba;
     bus_rd = taken == 1 && reading == 1 && vdp.dma == 0;
     bus_wr = taken == 1 && reading == 0;
@@ -272,7 +296,7 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1, UNIT: u1 = 0) {
     vdp.iack = by_cpu == 1 && acknowledges == 1 ? at[3:1] : 3'd0;
 
     // The cartridge.
-    cart.addr = ba;
+    cart.addr = cart_at;
     cart.upper = upper;
     cart.lower = low;
     cart.din = written;
@@ -314,7 +338,7 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1, UNIT: u1 = 0) {
     zcpu.nmi = 0;
     zcpu.reset = z80_reset;
     zcpu.clock_enable = 1;
-    zcpu_runs = zclock == 1 && (z80_busreq == 0 || zcpu.cycle_ends == 0) && (z_far == 0 || (by_z80 == 1 && vdp.stall == 0));
+    zcpu_runs = zclock == 1 && (z80_busreq == 0 || zcpu.cycle_ends == 0) && (z_far == 0 || (by_z80 == 1 && stalled == 0));
   }
 
   // The bank register: bit 0 of a write shifts into bit 23.
@@ -380,7 +404,7 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1, UNIT: u1 = 0) {
         z80_reset = !d[8];
       }
     }
-    if by_cpu == 1 && acknowledges == 0 && reading == 1 && vdp.stall == 0 {
+    if by_cpu == 1 && acknowledges == 0 && reading == 1 && stalled == 0 {
       open_bus = word;
     }
 

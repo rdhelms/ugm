@@ -1,0 +1,23 @@
+// An SH-2 whose memory, but with DIRECT 1 for its RAM, is the check's: `data` answers each request in the tick in which it is put out.
+
+component sh2_bench(DIRECT: u1 = 1) {
+  in data: u32;
+  in irl: u4;
+  in dreq: u2;
+  inst cpu: sh2(CLOCKS = 3, DIRECT = DIRECT, RAM_WORDS = 65536);
+
+  comb {
+    cpu.reset = 0;
+    cpu.nmi = 0;
+    cpu.irl = irl;
+    cpu.irl_vector = 0;
+    cpu.slave = 0;
+    cpu.dreq = dreq;
+    cpu.capture = 0;
+    cpu.din = data;
+    cpu.io_time = 1;
+    cpu.ready = 1;
+    cpu.rx_strobe = 0;
+    cpu.rx_data = 0;
+  }
+}
