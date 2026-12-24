@@ -1,0 +1,170 @@
+{
+  "machine": "neo-geo",
+  "made": {
+    "start_rom": {
+      "name": "UGM's start-up ROM",
+      "about": "UGM's own start-up ROM for the home console, written from the public description of what SNK's does for a cartridge: it starts the cartridge at once, and has the calls that read the joysticks, write text and use the memory card, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/neo-geo-test-card.ts",
+      "export": "startRomFile"
+    },
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge that draws a field of colours, a ball that player 1 moves, shrinks and grows, and seven balls of falling size, and plays a chord with each kind of voice of the sound chip, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/neo-geo-test-card.ts",
+      "export": "testCardFile"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The home console with a cartridge whose file (.neo) you give, and its memory card, which keeps what a game saves. The console starts with a start-up ROM of UGM's own in place of SNK's. A .neo file holds a cartridge's ROMs one after the other, not encrypted. Cartridges with circuits of their own beside the ROMs, such as protection, do not run.",
+      "roots": [
+        "neogeo_aes"
+      ],
+      "root_by": [
+        {
+          "at_most": 16777216,
+          "root": "neogeo_aes(MIB = 16)"
+        },
+        {
+          "at_most": 33554432,
+          "root": "neogeo_aes(MIB = 32)"
+        },
+        {
+          "at_most": 67108864,
+          "root": "neogeo_aes(MIB = 64)"
+        },
+        {
+          "at_most": 100663296,
+          "root": "neogeo_aes(MIB = 96)"
+        },
+        {
+          "at_most": 134217728,
+          "root": "neogeo_aes(MIB = 128)"
+        }
+      ],
+      "storages": {
+        "bios": {
+          "made": "start_rom"
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.neo)",
+          "known_by": [
+            {
+              "named": [
+                "*.neo"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "4e454f01"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A cartridge, with your console's start-up ROM",
+      "about": "The home console with a cartridge whose file (.neo) you give, and the start-up ROM of your own console. A .neo file holds a cartridge's ROMs one after the other, not encrypted. Cartridges with circuits of their own beside the ROMs, such as protection, do not run.",
+      "roots": [
+        "neogeo_aes"
+      ],
+      "root_by": [
+        {
+          "at_most": 16777216,
+          "root": "neogeo_aes(MIB = 16)"
+        },
+        {
+          "at_most": 33554432,
+          "root": "neogeo_aes(MIB = 32)"
+        },
+        {
+          "at_most": 67108864,
+          "root": "neogeo_aes(MIB = 64)"
+        },
+        {
+          "at_most": 100663296,
+          "root": "neogeo_aes(MIB = 96)"
+        },
+        {
+          "at_most": 134217728,
+          "root": "neogeo_aes(MIB = 128)"
+        }
+      ],
+      "storages": {
+        "bios": {
+          "given": "your console's start-up ROM file (128 KiB, with the low byte of each 16-bit word first)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.neo)"
+        }
+      }
+    },
+    {
+      "name": "A cartridge on the arcade board",
+      "about": "The arcade board with one slot, a cartridge whose file (.neo) you give, and the ROMs of your own board. Player 1's joystick has the buttons for the coins, the service switch and the test switch. A .neo file holds a cartridge's ROMs one after the other, not encrypted. Cartridges with circuits of their own beside the ROMs, such as protection, do not run.",
+      "roots": [
+        "neogeo_mvs"
+      ],
+      "root_by": [
+        {
+          "at_most": 16777216,
+          "root": "neogeo_mvs(MIB = 16)"
+        },
+        {
+          "at_most": 33554432,
+          "root": "neogeo_mvs(MIB = 32)"
+        },
+        {
+          "at_most": 67108864,
+          "root": "neogeo_mvs(MIB = 64)"
+        },
+        {
+          "at_most": 100663296,
+          "root": "neogeo_mvs(MIB = 96)"
+        },
+        {
+          "at_most": 134217728,
+          "root": "neogeo_mvs(MIB = 128)"
+        }
+      ],
+      "storages": {
+        "bios": {
+          "given": "your board's start-up ROM file (128 KiB, with the low byte of each 16-bit word first)",
+          "same_for_every_game": true
+        },
+        "sound_bios": {
+          "given": "your board's sound ROM file (128 KiB)",
+          "same_for_every_game": true,
+          "optional": true
+        },
+        "board_tiles": {
+          "given": "your board's fixed tile ROM file (128 KiB)",
+          "same_for_every_game": true,
+          "optional": true
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.neo)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, for which you need no file: a field of colours, a ball that player 1 moves, shrinks and grows, seven balls of falling size, and a chord with each kind of voice of the sound chip. Its picture and memories after 60 frames are those of ares's Neo Geo.",
+      "roots": [
+        "neogeo_aes"
+      ],
+      "storages": {
+        "bios": {
+          "made": "start_rom"
+        },
+        "cartridge": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

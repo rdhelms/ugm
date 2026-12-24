@@ -1,0 +1,78 @@
+{
+  "machine": "neo-geo",
+  "name": "Neo Geo (AES and MVS)",
+  "summary": "SNK's home console and arcade board of 1990, which play the same cartridges. UGM describes the console with two joysticks and its memory card, and the board with one slot, its coin and service switches, its calendar and its backup RAM, with cartridges of up to 128 MiB whose program is up to 9 MiB. The cartridges with circuits of their own, among them those whose data is encrypted, are not described, and neither are boards with several slots and the Neo Geo CD.",
+  "parts": {
+    "neogeo_aes": {
+      "name": "Neo Geo AES",
+      "about": "The home console with two joysticks, its memory card and a cartridge.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "neogeo_mvs": {
+      "name": "Neo Geo MVS",
+      "about": "The arcade board with one slot, two joysticks, its switches and a cartridge.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "neogeo_board": {
+      "name": "Board",
+      "about": "The two processors with their RAMs, the sound and the picture chips, the ports and the cartridge, each at its place in the processors' addresses.",
+      "members": {
+        "cpu": "68000",
+        "zcpu": "Z80",
+        "ym": "YM2610",
+        "video": "Picture chips",
+        "calendar": "Calendar",
+        "rom": "Cartridge",
+        "bios": "Start-up ROM",
+        "sound_bios": "Board's sound ROM",
+        "ram": "RAM",
+        "sound_ram": "Sound RAM",
+        "card": "Memory card",
+        "backup": "Backup RAM",
+        "banks": "The Z80's banks"
+      }
+    },
+    "upd4990a": {
+      "name": "uPD4990A",
+      "about": "The arcade board's calendar: the date and the time, which the 68000 sets and reads a bit at a time, and a pulse."
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's neogeo.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/neogeo/neogeo.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Bryan McPhail,Ernesto Corvi,Andrew Prime,Zsolt Vasvari\nthanks-to:Fuzz",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's ng_memcard.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/neogeo/ng_memcard.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Miodrag Milanovic",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's upd1990a.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/upd1990a.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder, hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "ares's Neo Geo (ares/ng)",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ng",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}

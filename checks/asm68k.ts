@@ -107,6 +107,13 @@ export class Asm68k {
   cmpi(size: Size, v: number, e: Ea): this { return this.immOp(0x0c00, size, v, e); }
   // BTST #bit,<ea>.
   btst(bit: number, e: Ea): this { return this.emit(() => [0x0800 | this.ea(e), bit & 0xff, ...e.ext(this, 'b')]); }
+  // BSET and BCLR #bit,<ea>.
+  bset(bit: number, e: Ea): this { return this.emit(() => [0x08c0 | this.ea(e), bit & 0xff, ...e.ext(this, 'b')]); }
+  bclr(bit: number, e: Ea): this { return this.emit(() => [0x0880 | this.ea(e), bit & 0xff, ...e.ext(this, 'b')]); }
+  not(size: Size, e: Ea): this { return this.emit(() => [0x4600 | (SIZE[size] << 6) | this.ea(e), ...e.ext(this, size)]); }
+  // MOVEM.L of D0 to D7 and A0 to A6 to the stack, and from it.
+  push(): this { return this.emit(() => [0x48e7, 0xfffe]); }
+  pop(): this { return this.emit(() => [0x4cdf, 0x7fff]); }
   // LSL and LSR of Dn by 1..8.
   lsl(size: Size, count: number, n: number): this { return this.emit(() => [0xe108 | ((count & 7) << 9) | (SIZE[size] << 6) | n]); }
   lsr(size: Size, count: number, n: number): this { return this.emit(() => [0xe008 | ((count & 7) << 9) | (SIZE[size] << 6) | n]); }

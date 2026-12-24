@@ -1,0 +1,382 @@
+{
+  "machine": "neo-geo",
+  "root": "neogeo_aes",
+  "lenses": [
+    {
+      "name": "cartridge file",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "program's bytes",
+            "at": 32,
+            "of": {
+              "uint": 32
+            }
+          },
+          {
+            "name": "fixed tiles' bytes",
+            "at": 64,
+            "of": {
+              "uint": 32
+            }
+          },
+          {
+            "name": "sound program's bytes",
+            "at": 96,
+            "of": {
+              "uint": 32
+            }
+          },
+          {
+            "name": "ADPCM-A's bytes",
+            "at": 128,
+            "of": {
+              "uint": 32
+            }
+          },
+          {
+            "name": "ADPCM-B's bytes",
+            "at": 160,
+            "of": {
+              "uint": 32
+            }
+          },
+          {
+            "name": "sprite tiles' bytes",
+            "at": 192,
+            "of": {
+              "uint": 32
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "colours",
+      "target": {
+        "memory": "board.video.palettes"
+      },
+      "at": 0,
+      "view": {
+        "array": 512,
+        "stride": 256,
+        "of": {
+          "array": 16,
+          "stride": 16,
+          "of": {
+            "rgb": 4,
+            "red": 8,
+            "green": 4,
+            "blue": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "fixed tiles",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": {
+        "sum": [
+          32768,
+          {
+            "lens": "cartridge file",
+            "path": [
+              "program's bytes"
+            ],
+            "times": 8
+          }
+        ]
+      },
+      "view": {
+        "array": 4096,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 8,
+          "of": {
+            "array": 8,
+            "offsets": [
+              128,
+              132,
+              192,
+              196,
+              0,
+              4,
+              64,
+              68
+            ],
+            "of": {
+              "uint": 4
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "sprite tiles",
+      "target": {
+        "storage": "cartridge"
+      },
+      "at": {
+        "sum": [
+          32768,
+          {
+            "lens": "cartridge file",
+            "path": [
+              "program's bytes"
+            ],
+            "times": 8
+          },
+          {
+            "lens": "cartridge file",
+            "path": [
+              "fixed tiles' bytes"
+            ],
+            "times": 8
+          },
+          {
+            "lens": "cartridge file",
+            "path": [
+              "sound program's bytes"
+            ],
+            "times": 8
+          },
+          {
+            "lens": "cartridge file",
+            "path": [
+              "ADPCM-A's bytes"
+            ],
+            "times": 8
+          },
+          {
+            "lens": "cartridge file",
+            "path": [
+              "ADPCM-B's bytes"
+            ],
+            "times": 8
+          }
+        ]
+      },
+      "view": {
+        "array": 1024,
+        "stride": 1024,
+        "of": {
+          "array": 16,
+          "stride": 32,
+          "of": {
+            "array": 16,
+            "offsets": [
+              512,
+              513,
+              514,
+              515,
+              516,
+              517,
+              518,
+              519,
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7
+            ],
+            "of": {
+              "bits": [
+                0,
+                16,
+                8,
+                24
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "fixed layer",
+      "target": {
+        "memory": "board.video.vram"
+      },
+      "at": 458752,
+      "view": {
+        "array": 32,
+        "stride": 16,
+        "of": {
+          "array": 40,
+          "stride": 512,
+          "of": {
+            "uint": 12
+          }
+        }
+      },
+      "indexes": "fixed tiles"
+    },
+    {
+      "name": "fixed layer's palettes",
+      "target": {
+        "memory": "board.video.vram"
+      },
+      "at": 458764,
+      "view": {
+        "array": 32,
+        "stride": 16,
+        "of": {
+          "array": 40,
+          "stride": 512,
+          "of": {
+            "uint": 4
+          }
+        }
+      }
+    },
+    {
+      "name": "sprites",
+      "target": {
+        "memory": "board.video.vram"
+      },
+      "at": 524288,
+      "view": {
+        "array": 381,
+        "stride": 16,
+        "of": {
+          "record": [
+            {
+              "name": "lines kept, less 1",
+              "at": 0,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "columns kept, less 1",
+              "at": 8,
+              "of": {
+                "uint": 4
+              }
+            },
+            {
+              "name": "tiles tall",
+              "at": 8192,
+              "of": {
+                "uint": 6
+              }
+            },
+            {
+              "name": "joined to the sprite before it",
+              "at": 8198,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "496 less the first line",
+              "at": 8199,
+              "of": {
+                "uint": 9
+              }
+            },
+            {
+              "name": "first column",
+              "at": 16391,
+              "of": {
+                "uint": 9
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "sprites' tiles",
+      "target": {
+        "memory": "board.video.vram"
+      },
+      "at": 0,
+      "view": {
+        "array": 381,
+        "stride": 1024,
+        "of": {
+          "array": 32,
+          "stride": 32,
+          "of": {
+            "record": [
+              {
+                "name": "tile",
+                "at": 0,
+                "of": {
+                  "uint": 16
+                }
+              },
+              {
+                "name": "mirrored left to right",
+                "at": 16,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "mirrored top to bottom",
+                "at": 17,
+                "of": {
+                  "uint": 1
+                }
+              },
+              {
+                "name": "moves",
+                "at": 18,
+                "of": {
+                  "enum": {
+                    "uint": 2
+                  },
+                  "names": {
+                    "0": "no",
+                    "1": "four tiles",
+                    "2": "eight tiles",
+                    "3": "eight tiles, both set"
+                  }
+                }
+              },
+              {
+                "name": "tile, bits 16 to 19",
+                "at": 20,
+                "of": {
+                  "uint": 4
+                }
+              },
+              {
+                "name": "palette",
+                "at": 24,
+                "of": {
+                  "uint": 8
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "memory card",
+      "target": {
+        "storage": "memory_card"
+      },
+      "at": 0,
+      "view": {
+        "array": 128,
+        "stride": 128,
+        "of": {
+          "text": 16
+        }
+      }
+    }
+  ]
+}

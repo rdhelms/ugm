@@ -1,0 +1,351 @@
+// The Neo Geo: the home console AES and the arcade board MVS with one slot, of one circuit: a 68000 (machines/m68000) with 64 KiB of
+// RAM, a Z80 (machines/z80) with 2 KiB of RAM and the YM2610 (machines/ym2610), the video chips (machines/lspc2), and the cartridge,
+// whose program, sound program, sampled sound and tiles all these read directly.
+//
+// Derived from MAME's neogeo.cpp, ng_memcard.cpp and upd1990a.cpp (BSD-3-Clause, revision mame0270) and from ares's ng
+// (ISC, revision 99a40a4); see about.json derivedFrom. Evidence: checks/neo-geo-ares.ts runs UGM's own cartridges
+// on this board and in ares.
+//
+// Files, which the person supplies. `cartridge` is a .neo file: "NEO" and 1; then six numbers of 4 bytes, lowest byte first, the
+// sizes of the program, the fixed tiles, the sound program, the sampled sound for ADPCM-A, that for ADPCM-B (0: the
+// same as for A) and the sprite tiles; and from byte 4096 on these, in this order. `bios` is the console's start-up ROM, and on the MVS
+// `sound_bios` and `board_tiles` its sound program and its fixed tiles; without a sound_bios the cartridge's is always used, as on the boards that
+// have none. In the programs of the 68000 each word is its low byte and then its high byte.
+//
+// Clock. One tick is one cycle of the 68000's clock, 12 MHz. The Z80's clock has a cycle in one of every three ticks, and
+// the YM2610's in two.
+//
+// The 68000's bus. An access takes effect in the second tick in which AS is asserted, the tick in which a read takes its
+// data. Byte addresses:
+// - 000000-0FFFFF the first MiB of the cartridge's program; 200000-2FFFFF one more of its MiB, which bits 2..0 of a word written to 2FFFF0-2FFFFF
+//   choose: that number and 1 more. A program of up to 1 MiB is in both places, and one smaller repeats within them;
+//   a number whose MiB the program does not have chooses the second MiB.
+// - C00000-CFFFFF the start-up ROM (128 KiB, mirrored). Its first 128 bytes and the cartridge's, the exception vectors, change places until
+//   a write to 3A0013, and again after one to 3A0003.
+// - 100000-1FFFFF the RAM (64 KiB, mirrored).
+// - 300000-31FFFF bits 15..8 player 1's directions and buttons, active low: bit 0 up, 1 down, 2 left, 3 right, 4 A, 5 B, 6 C, 7 D. Bits 7..0: on the MVS with A7 = 0
+//   its switches, all off (1); with A7 = 1, bit 7 the test button, active low, and 0s; on the AES 1s.
+// - 320000-33FFFF read: bits 15..8 the Z80's answer; bits 7..0, on the MVS: bit 7 the calendar's data and 6 its pulse, 5 0, 4, 3 1, 2 the service button, 1
+//   and 0 the two coins, active low; on the AES 0s. Written, bits 15..8 are a command for the Z80.
+// - 340000-35FFFF bits 15..8 player 2, as player 1.
+// - 380000-39FFFF read: bit 15 1 on the MVS; 14..12 0 with a memory card in place (always, on the AES) and 111 without (the MVS); 11 to 8
+//   player 2's Select and Start and player 1's Select and Start, active low (on the MVS Select is always 1). Written, bits 7..0, by A6..A4:
+//   101 the MVS's calendar (bit 0 its data, 1 its clock, 2 its strobe); the others reach nothing.
+// - 3A0000-3BFFFF a write of bits 7..0 sets the latch that A3..A1 name to A4: 0 the shadow, 1 the cartridge's vectors, 2 and 3
+//   the memory card's lock and its unlocking, 4 the card's data and not its registers, 5 the cartridge's sound program and fixed tiles in
+//   place of the board's (on the AES the cartridge's are always used), 6 the backup RAM can be written, 7 the palettes' bank.
+// - 3C0000-3DFFFF the video chips' registers.
+// - 400000-7FFFFF the bank of palettes (8 KiB, mirrored); a write of a byte writes it to both halves of the word.
+// - 800000-BFFFFF the AES's memory card (2 KiB, mirrored), a byte in bits 7..0 of each word, in accesses that take bits 15..8 too.
+// - D00000-DFFFFF the MVS's backup RAM (64 KiB, mirrored).
+// - Other reads give the last word that the 68000 read, and other writes reach nothing.
+// Interrupts are the video chips', acknowledged through their register; each takes its autovector.
+//
+// The Z80's memory: 0000-7FFF its program from its start; 8000-BFFF, C000-DFFF, E000-EFFF and F000-F7FF each a bank of the cartridge's of its own size;
+// F800-FFFF the RAM. A sound program smaller than what a bank's number asks for repeats. Its ports, by A3..A0: 0 read: the 68000's command, which
+// this takes; written: 0 in the command's place, taken; 4 to 7 the YM2610; 8 to 11 read: A15..A8 is the number of the bank at
+// F000, E000, C000 or 8000; written: the command gives an NMI from now on, or, with A4 = 1, no more; 12 written: the answer. At
+// power-on the banks are 30, 14, 6 and 2, which give the first 64 KiB of the program in its order (MAME and ares; the
+// chip that banks starts with 0, and cartridges without banks do not have it). INT is the YM2610's.
+//
+// Sound: the FM and ADPCM parts on each side, and the SSG at 2/7 of the strength of those, on both (MAME's 0.28 to 0.98).
+//
+// Not described: the watchdog, which restarts the console when the 68000 does not write to 300001 for 0.13 s; the boards with several slots; the
+// switches' other settings; the coin counters, the lights and the number displays; the outputs to the controllers and
+// other controllers than the joystick; the memory card of an MVS; cartridges with more circuits than ROMs and their banks: their files run only as far as they
+// do not use them.
+component neogeo_aes(MIB: u32 = 16) {
+  in pad1: u10;          // 1: held. Bits 0..9: up, down, left, right, A, B, C, D, Start, Select
+  in pad2: u10;
+
+  inst board: neogeo_board(MVS = 0, MIB = MIB);
+
+  host clock main(ticks = 12000000);
+  host video screen(memory = board.video.picture, width = 320, height = 224, frame = board.video.frame);
+  host audio fm(samples = 12000000, seconds = 216, strobe = board.ym.strobe, channels = [board.ym.left, board.ym.right]);
+  host audio ssg(samples = 12000000, seconds = 48, strobe = board.ym.ssg_strobe, channels = [board.ssg]);
+  host media bios(memory = board.bios);
+  host media cartridge(memory = board.rom);
+  host save memory_card(memory = board.card);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 9, 8],
+    labels = ["A", "B", "C", "D", "Select", "Start"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 9, 8],
+    labels = ["A", "B", "C", "D", "Select", "Start"]);
+
+  comb {
+    board.pad1 = pad1;
+    board.pad2 = pad2;
+    board.cabinet = 0;
+  }
+}
+
+component neogeo_mvs(MIB: u32 = 16) {
+  in pad1: u12;          // 1: held. Bits 0..11: up, down, left, right, A, B, C, D, Start, the coin, service and test
+  in pad2: u10;          // likewise, to the coin
+
+  inst board: neogeo_board(MVS = 1, MIB = MIB);
+
+  host clock main(ticks = 12000000);
+  host video screen(memory = board.video.picture, width = 320, height = 224, frame = board.video.frame);
+  host audio fm(samples = 12000000, seconds = 216, strobe = board.ym.strobe, channels = [board.ym.left, board.ym.right]);
+  host audio ssg(samples = 12000000, seconds = 48, strobe = board.ym.ssg_strobe, channels = [board.ssg]);
+  host media bios(memory = board.bios);
+  host media sound_bios(memory = board.sound_bios, length = board.sound_bios_length);
+  host media board_tiles(memory = board.video.board_tiles);
+  host media cartridge(memory = board.rom);
+  host save backup(memory = board.backup);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 9, 8, 10, 11],
+    labels = ["A", "B", "C", "D", "Coin", "Start", "Service", "Test"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 9, 8],
+    labels = ["A", "B", "C", "D", "Coin", "Start"]);
+
+  comb {
+    board.pad1 = cat(1'b0, pad1[8:0]);
+    board.pad2 = cat(1'b0, pad2[8:0]);
+    board.cabinet = cat(pad1[11:10], pad2[9], pad1[9]);
+  }
+}
+
+component neogeo_board(MVS: u1 = 0, MIB: u32 = 16) {
+  in pad1: u10;
+  in pad2: u10;
+  in cabinet: u4;        // 1: held. Bits 0..3: coin 1, coin 2, service, test
+  out ssg: u16;
+
+  const BANKS: u8[4] = [30, 14, 6, 2];
+
+  mem rom: u8[MIB * 1048576];
+  mem bios: u8[131072];
+  mem sound_bios: u8[131072];
+  mem ram: u16[32768];
+  mem sound_ram: u8[2048];
+  mem card: u8[2048];
+  mem backup: u16[32768];
+  mem banks: u8[4] = BANKS;   // the Z80's, at F000, E000, C000 and 8000
+
+  inst cpu: m68000;
+  inst zcpu: z80;
+  inst ym: ym2610;
+  inst video: lspc2(SIZE = MIB * 1048576, rom = rom);
+  inst calendar: upd4990a;
+
+  reg sound_bios_length: u18;
+  // The cartridge's parts, from its file's start, which the first tick reads: where each is, its size, and, of those that repeat, the bits of
+  // a place in it that count.
+  reg read_file: u1;
+  reg program_size: u28;
+  reg program_mask: u28;
+  reg fixed_at: u28;
+  reg fixed_mask: u17;
+  reg sound_at: u28;
+  reg sound_mask: u28;
+  reg a_at: u28;
+  reg a_size: u28;
+  reg b_at: u28;
+  reg b_size: u28;
+  reg sprites_at: u28;
+  reg sprites_mask: u28;
+
+  reg as_ticks: u2;           // ticks in which the 68000's AS has been asserted, up to 2
+  reg open_bus: u16;          // the last word the 68000 read
+  reg latch: u8;
+  reg bank: u3;               // the MiB at 200000, less 1
+  reg third: u2;              // ticks since the Z80's last cycle
+  reg command: u8;            // to the Z80
+  reg waiting: u1;            // the Z80 has not taken it
+  reg nmi_on: u1;
+  reg answer: u8;
+
+  wire ba: u24;
+  wire strobe: u1;
+  wire word: u16;
+  wire writes: u1;
+  wire z_io: u1;              // the Z80 reads or writes a port, in the tick in which this takes effect
+  wire ym_a: u24;
+  wire ym_b: u24;
+
+  fn size_at(k: u3) -> u28 {
+    let at: u28 = 4 + zext(cat(k, 2'b00), 28);
+    return cat(rom[at + 3][3:0], rom[at + 2], rom[at + 1], rom[at]);
+  }
+
+  // The bits that count of a place in a part of `size` bytes, which repeats: those below the first power of 2 that is no less.
+  fn mask_of(size: u28) -> u28 {
+    var m: u28 = size == 0 ? 28'd0 : size - 1;
+    m = m | (m >> 1);
+    m = m | (m >> 2);
+    m = m | (m >> 4);
+    m = m | (m >> 8);
+    m = m | (m >> 16);
+    return m;
+  }
+
+  fn little(low: u8, high: u8) -> u16 {
+    return cat(high, low);
+  }
+
+  // The word of the cartridge's program at 68000 address `a`, which is below 100000 or from 200000 to 2FFFFF.
+  fn program(a: u24) -> u16 {
+    let wide: u1 = program_size > 0x100000;
+    let far: u28 = zext(a[19:1] , 28) << 1;
+    let at: u28 = (a[21] == 1 && wide == 1 ? far + ((zext(bank, 28) + 1) << 20) : far) & program_mask;
+    if at >= program_size {
+      return 0xFFFF;
+    }
+    return little(rom[4096 + at], rom[4097 + at]);
+  }
+
+  comb {
+    // The 68000's bus.
+    let iack: u1 = cpu.as == 1 && cpu.fc == 7;
+    ba = cat(cpu.addr, 1'b0);
+    strobe = cpu.as == 1 && as_ticks == 1 && iack == 0;
+    writes = strobe == 1 && cpu.rw == 0;
+    let vectors: u1 = latch[1] == 0 && ba[21:7] == 0 && (ba[23:22] == 0 || ba[23:22] == 3);
+    let p1: u8 = ~pad1[7:0];
+    let p2: u8 = ~pad2[7:0];
+    let region: u4 = ba[23:20];
+    let part: u3 = ba[19:17];
+    let is_bios: u1 = vectors == 1 ? ba[23] == 0 : region == 0xC;
+    word = is_bios == 1 ? little(bios[cat(ba[16:1], 1'b0)], bios[cat(ba[16:1], 1'b1)])
+      : region == 0 || region == 2 || region == 0xC ? program(ba & 0x3FFFFF)
+      : region == 1 ? ram[ba[15:1]]
+      : region == 3 ? (part == 0 ? cat(p1, MVS == 0 || ba[7] == 0 ? 8'hFF : cat(!cabinet[3], 7'd0))
+        : part == 1 ? cat(answer, MVS == 0 ? 8'h00 : cat(calendar.data_out, calendar.pulse, 3'b011, ~cabinet[2:0]))
+        : part == 2 ? cat(p2, 8'hFF)
+        : part == 4 ? cat(MVS, MVS == 1 ? 3'b111 : 3'b000, ~pad2[9], ~pad2[8], ~pad1[9], ~pad1[8], 8'hFF)
+        : part == 6 ? video.dout : open_bus)
+      : region < 8 ? video.palette_dout
+      : region < 0xC && MVS == 0 ? (cpu.uds == 1 && latch[4] == 1 ? cat(8'hFF, card[ba[11:1]]) : 16'hFFFF)
+      : region == 0xD && MVS == 1 ? backup[ba[15:1]]
+      : open_bus;
+    cpu.din = word;
+    cpu.vpa = iack;
+    cpu.br = 0;
+    cpu.ipl = zext(video.ipl, 3);
+
+    // The video chips.
+    video.a = ba[3:1];
+    video.wr = writes == 1 && region == 3 && part == 6 && cpu.uds == 1;
+    video.din = cpu.data;
+    video.palette_a = ba[12:1];
+    video.palette_wr = writes == 1 && region >= 4 && region < 8;
+    video.bank = latch[7];
+    video.shadow = latch[0];
+    video.sprites_at = sprites_at;
+    video.sprites_mask = sprites_mask;
+    video.fixed_from_rom = MVS == 0 || latch[5] == 1;
+    video.fixed_at = fixed_at;
+    video.fixed_mask = fixed_mask;
+
+    calendar.wr = MVS == 1 && writes == 1 && region == 3 && part == 4 && ba[6:4] == 5 && cpu.lds == 1;
+    calendar.din = cpu.data[2:0];
+
+    // The Z80's side.
+    let za: u16 = zcpu.addr;
+    let z_bank: u20 = za[15] == 0 ? zext(za, 20)
+      : za[14] == 0 ? cat(banks[3][5:0], za[13:0])
+      : za[13] == 0 ? cat(banks[2][6:0], za[12:0])
+      : za[12] == 0 ? cat(banks[1], za[11:0]) : cat(1'b0, banks[0], za[10:0]);
+    let port: u4 = za[3:0];
+    zcpu.clock_enable = third == 2;
+    z_io = third == 2 && zcpu.iorq == 1 && (zcpu.rd == 1 || zcpu.wr == 1);
+    zcpu.reset = 0;
+    zcpu.int = ym.irq;
+    zcpu.nmi = waiting == 1 && nmi_on == 1;
+    zcpu.din = zcpu.iorq == 1 ? (zcpu.rd == 0 ? 8'hFF : port == 0 ? command : port[3:2] == 1 ? ym.dout : 8'h00)
+      : za[15:11] == 0x1F ? sound_ram[za[10:0]]
+      : MVS == 1 && za[15] == 0 && latch[5] == 0 && sound_bios_length != 0 ? sound_bios[zext(za, 17)]
+      : rom[sound_at + (zext(z_bank, 28) & sound_mask)];
+
+    ym.clock = third != 2;
+    ym.a = za[1:0];
+    ym.din = zcpu.data;
+    ym.wr = zcpu.iorq == 1 && zcpu.wr == 1 && port[3:2] == 1;
+    ym_a = ym.va;
+    ym_b = ym.vb;
+    ym.va_din = zext(ym_a, 28) < a_size ? rom[a_at + zext(ym_a, 28)] : 8'h00;
+    ym.vb_din = zext(ym_b, 28) < b_size ? rom[b_at + zext(ym_b, 28)] : 8'h00;
+    ssg = (sext(ym.ssg, 32) * 0x4925)[31:16];   // 2/7 of it, in 65536ths
+  }
+
+  tick {
+    if read_file == 0 {
+      read_file = 1;
+      let fixed: u28 = 4096 + size_at(0);
+      let sound: u28 = fixed + size_at(1);
+      let sampled: u28 = sound + size_at(2);
+      let more: u28 = sampled + size_at(3);
+      program_size = size_at(0);
+      program_mask = mask_of(size_at(0));
+      fixed_at = fixed;
+      fixed_mask = mask_of(size_at(1))[16:0];
+      sound_at = sound;
+      sound_mask = mask_of(size_at(2));
+      a_at = sampled;
+      a_size = size_at(3);
+      b_at = size_at(4) == 0 ? sampled : more;
+      b_size = size_at(4) == 0 ? size_at(3) : size_at(4);
+      sprites_at = more + size_at(4);
+      sprites_mask = mask_of(size_at(5));
+    }
+
+    // Writes on the 68000's bus.
+    if writes == 1 {
+      let d: u16 = cpu.data;
+      let region: u4 = ba[23:20];
+      let part: u3 = ba[19:17];
+      if region == 1 {
+        let old: u16 = ram[ba[15:1]];
+        ram[ba[15:1]] = cat(cpu.uds == 1 ? d[15:8] : old[15:8], cpu.lds == 1 ? d[7:0] : old[7:0]);
+      } else if region == 2 {
+        if ba[19:4] == 0xFFFF && cpu.lds == 1 {
+          bank = ((zext(d[2:0], 28) + 1) << 20) >= program_size ? 3'd0 : d[2:0];
+        }
+      } else if region == 3 {
+        if part == 1 && cpu.uds == 1 {
+          command = d[15:8];
+          waiting = 1;
+        }
+        if part == 5 && cpu.lds == 1 {
+          let one: u8 = 8'd1 << ba[3:1];
+          latch = ba[4] == 1 ? latch | one : latch & ~one;
+        }
+      } else if MVS == 0 && region >= 8 && region < 0xC {
+        if cpu.uds == 1 && latch[3:2] == 0b10 {
+          card[ba[11:1]] = d[7:0];
+        }
+      } else if MVS == 1 && region == 0xD && latch[6] == 1 {
+        let old: u16 = backup[ba[15:1]];
+        backup[ba[15:1]] = cat(cpu.uds == 1 ? d[15:8] : old[15:8], cpu.lds == 1 ? d[7:0] : old[7:0]);
+      }
+    }
+    if strobe == 1 && cpu.rw == 1 {
+      open_bus = word;
+    }
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+
+    // The Z80's side.
+    let za: u16 = zcpu.addr;
+    if third == 2 && zcpu.mreq == 1 && zcpu.wr == 1 && za[15:11] == 0x1F {
+      sound_ram[za[10:0]] = zcpu.data;
+    }
+    if z_io == 1 {
+      if za[3:0] == 0 {
+        waiting = 0;
+        if zcpu.wr == 1 {
+          command = 0;
+        }
+      } else if za[3:2] == 2 {
+        if zcpu.wr == 1 {
+          nmi_on = !za[4];
+        } else {
+          banks[za[1:0]] = za[15:8];
+        }
+      } else if za[3:0] == 12 && zcpu.wr == 1 {
+        answer = zcpu.data;
+      }
+    }
+    third = third == 2 ? 2'd0 : third + 1;
+  }
+}

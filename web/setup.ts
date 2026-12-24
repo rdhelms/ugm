@@ -50,10 +50,12 @@
 //               file    a file's id: its content; with `entry`, the content of that entry of the file, a zip archive
 //               given   what the person gives, in plain words (such as "the cartridge's ROM file"): any file they
 //                       choose, its content; the page keeps it in the browser by its SHA-256. A setup with `root_by`
-//                       has one storage with `given`; any other, as many as it needs. With `into` ({"made": a made medium's id, "at": an offset, "length_at":
-//                       an offset, "length_bytes": a count}), the content is the made medium's first `at` bytes
-//                       (zeros where it has fewer) followed by the given file, with the file's length in bytes written
-//                       over them at `length_at`, as a number of `length_bytes` bytes, least significant byte first.
+//                       has one storage with `given` and without `same_for_every_game`, whose file its rules are about;
+//                       any other setup, as many as it needs. With `into` ({"made": a made medium's id, "at": an
+//                       offset, "length_at": an offset, "length_bytes": a count}), the content is the made medium's
+//                       first `at` bytes (zeros where it has fewer) followed by the given file, with the file's length
+//                       in bytes written over them at `length_at`, as a number of `length_bytes` bytes, least
+//                       significant byte first.
 //                       With `optional` (true), the setup starts without the file too, and leaves the storage empty.
 //                       With `same_for_every_game` (true), the file belongs to the machine and not to a game, such as a
 //                       console's start-up program: the page puts the one that the person gave last with each game.
@@ -81,9 +83,9 @@
 //   Conditions, of both, each optional: `named` (a list of patterns, one of which is the file's name, without its
 //             folders and whatever the case of its letters: "*" stands for any characters), `at` ({"offset": where,
 //             "hex": a list of byte sequences in hexadecimal, all of one length}, or a list of such: the file has one
-//             of the sequences at each of these places), `bytes` (a list of sizes, one of which is the file's), `holds`
-//             ({"hex": a byte sequence in hexadecimal, "at_least": a count}: the file holds the sequence at least that
-//             many times), `accesses` ({"opcodes": [6502 opcodes of absolute addressing], "from": an address,
+//             of the sequences at each of these places), `bytes` (a list of sizes, one of which is the file's), `at_most`
+//             (a count: the file has at most that many bytes), `holds` ({"hex": a byte sequence in hexadecimal,
+//             "at_least": a count}: the file holds the sequence at least that many times), `accesses` ({"opcodes": [6502 opcodes of absolute addressing], "from": an address,
 //             "to": an address, "mask": a mask, "at_least": a count}: the file holds at least that many of those
 //             opcodes followed by an address whose bits under `mask` lie from `from` to `to`), and `uniform`
 //             ({"every": n, "first": k}: in each n-byte block of the file, the first k bytes are all one value).
@@ -105,7 +107,7 @@ export type Part = { name: string; licence: string; notice: string; licenceFiles
 export type Served = { name: string; about: string; file: Pinned; parts: Part[]; dir: string; module: string };
 export type Into = { made: string; at: number; lengthAt: number; lengthBytes: number };
 export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; into: Into | null; optional: boolean; sameForEveryGame: boolean; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeServed: Record<string, string> };
-export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; bytes: number[] | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
+export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
 export type Parameter = { label: string; choices: [string, number][] };
@@ -304,7 +306,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     made[id] = { name: text(x.name, `made ${id}: name`), about: text(x.about, `made ${id}: about`), module, export: name, base64: btoa(binary) };
   }
   const count = (v: unknown, what: string): number => (Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : fail(`${what} is not a whole number`));
-  const CONDITIONS = ['named', 'at', 'bytes', 'holds', 'accesses', 'uniform'];
+  const CONDITIONS = ['named', 'at', 'bytes', 'at_most', 'holds', 'accesses', 'uniform'];
   // The conditions among the fields of a rule.
   const conditions = (y: Record<string, unknown>, at: string): Conditions => {
     const listOf = <T>(v: unknown, what: string, each: (x: unknown) => T): T[] => (Array.isArray(v) && v.length > 0 ? v.map(each) : fail(`${what} is not a non-empty list`));
@@ -317,6 +319,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       return { offset: count(z.offset, `${at}: at: offset`), hex };
     });
     const bytes = y.bytes === undefined ? null : listOf(y.bytes, `${at}: bytes`, (b) => count(b, `${at}: bytes`));
+    const atMost = y.at_most === undefined ? null : count(y.at_most, `${at}: at_most`);
     let holds: Conditions['holds'] = null;
     if (y.holds !== undefined) {
       const h = obj(y.holds, `${at}: holds`, ['hex', 'at_least']);
@@ -334,7 +337,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       uniform = { every: count(u.every, `${at}: uniform: every`), first: count(u.first, `${at}: uniform: first`) };
       if (uniform.every === 0 || uniform.first > uniform.every) fail(`${at}: uniform's first is not within a block of every bytes`);
     }
-    return { named, at: places, bytes, holds, accesses, uniform };
+    return { named, at: places, bytes, atMost, holds, accesses, uniform };
   };
   let blank: Blank | null = null;
   if (o.blank !== undefined) {
@@ -403,8 +406,8 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const folders = Object.values(storages).some((st) => st.folder !== null);
     if (!folders && Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{folder}')))) fail(`setup ${i}: a text it writes holds {folder}, and no storage takes a folder`);
     for (const [name, st] of Object.entries(storages)) if (st.with !== null && storages[st.with].with !== null) fail(`setup ${i}: storage ${name} is made with ${st.with}, which is itself made with another`);
-    const givens = Object.values(storages).filter((st) => st.given !== null).length;
-    if (x.root_by !== undefined && givens > 1) fail(`setup ${i}: root_by, and more than one storage is given`);
+    const givens = Object.values(storages).filter((st) => st.given !== null && !st.sameForEveryGame).length;
+    if (x.root_by !== undefined && givens > 1) fail(`setup ${i}: root_by, and more than one storage is given for each game`);
     const rootBy = (x.root_by === undefined ? [] : Array.isArray(x.root_by) ? x.root_by : fail(`setup ${i}: root_by is not a list`)).map((r: unknown, k: number): RootRule => {
       const at = `setup ${i}: root_by ${k}`;
       const y = obj(r, at, ['root', ...CONDITIONS]);
@@ -412,7 +415,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!roots.includes(parseRoot(root).name)) fail(`${at}: ${root} is not one of the setup's roots`);
       return { root, ...conditions(y, at) };
     });
-    if (rootBy.length > 0 && givens === 0) fail(`setup ${i}: root_by with no storage given`);
+    if (rootBy.length > 0 && givens === 0) fail(`setup ${i}: root_by with no storage given for each game`);
     const parameters: Record<string, Parameter> = {};
     for (const [name, v] of Object.entries(obj(x.parameters ?? {}, `setup ${i}: parameters`, Object.keys(x.parameters ?? {})))) {
       const at = `setup ${i}: parameter ${name}`;
@@ -462,6 +465,7 @@ export function meets(c: Conditions, name: string, given: FileBytes): boolean {
     if (!c.named.some((n) => new RegExp(`^${n.split('*').map((t) => t.replace(/[^A-Za-z0-9]/g, '\\$&')).join('.*')}$`, 'is').test(own))) return false;
   }
   if (c.bytes && !c.bytes.includes(given.length)) return false;
+  if (c.atMost !== null && given.length > c.atMost) return false;
   if (isLarge(given) && (c.holds || c.accesses || c.uniform)) return false;
   const file = startOf(given);
   const bytesOf = (hex: string) => hex.match(/../g)!.map((h) => parseInt(h, 16));
