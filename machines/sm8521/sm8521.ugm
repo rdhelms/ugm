@@ -1,0 +1,333 @@
+// Sharp's SM8521: the SM85CPU (sm8500.ugm) with everything else that a small console with a dot display needs.
+//
+// One tick is one clock of the processor (in the Game.com 5,529,600 a second). The addresses: 0014-0017 ports 0 to 3;
+// 0020-007F the registers below; 0080-03FF memory; 1000-1FFF its own ROM; 2000-9FFF four windows of 8 KiB on 2 MiB of
+// programs outside (MMU1 to MMU4 say which); A000-DFFF 16 KiB of display memory, which the processor writes and reads
+// as 0; E000-FFFF 8 KiB of memory outside.
+//
+// The source is MAME's driver of the Game.com (gamecom.cpp, gamecom_v.cpp, gamecom_m.cpp, BSD-3-Clause), and for the
+// sound cam900's sm8521.c (Zlib); no data sheet has been seen. What they do not know, or do not agree on:
+// - The time of a frame is MAME's preliminary formula, and the order in which the dots are drawn is assumed: by rows.
+// - MAME copies a block in no time. Here a dot takes a clock, which is assumed, and what asks for an interrupt meanwhile
+//   is heard after it. As in MAME, the copy begins when the processor halts.
+// - A tone's 32 steps are signed, as cam900's. A tone's memory can be written at any time, as MAME's. The noise is
+//   cam900's sequence of bits, who says that the chip's is not known.
+// - Not described: the serial port (which is always ready and gets nothing), the watchdog, MMU0, and the ports' directions.
+component sm8521 {
+  in p0: u8;                // the ports' pins
+  in p1: u8;
+  in p2: u8;
+  in p3: u8;
+  out p1_out: u8;
+  out p2_out: u8;
+  out p3_out: u8;
+  out program_addr: u21;    // the programs outside
+  in program_in: u8;
+  out read_ram: u1;         // the memory that is read: 0 the display's, 1 the other
+  out read_addr: u14;
+  in read_in: u8;
+  out write_ram: u1;        // and the one that is written, which also gives the byte that is there
+  out write_addr: u14;
+  in write_in: u8;
+  out write: u1;
+  out write_out: u8;
+  out shown_addr: u14;      // the display's own reading of its memory
+  in shown_in: u8;
+  out dot: u1;              // a dot of the display, by rows
+  out shade: u3;            // 0 the darkest, 4 the lightest
+  out frame: u1;            // after the last dot
+  out sample: u1;
+  out sound: u16;
+
+  inst cpu: sm8500;
+  mem rom: u8[4096];
+  mem kept: u8[1024];       // 0080-03FF, and the registers as they were written
+
+  reg latch1: u8 = 0xFF;
+  reg latch2: u8 = 0xFF;
+  reg latch3: u8;
+  mem windows: u8[4];
+
+  // The display.
+  reg lcdc: u8 = 0xB0;      // on, second half of the memory, shades
+  reg lch: u8 = 0x07;
+  reg lcv: u8 = 0x27;
+  reg across: u11;
+  reg line: u8;
+
+  // The copier of blocks.
+  reg dmc: u8;              // on, rows upwards, dots to the left, 2 bits from where to where, all dots
+  reg started: u1;
+  reg column: u8;
+  reg row: u8;
+  reg from: u16;            // the bytes
+  reg from_row: u16;
+  reg from_dot: u2;
+  reg to: u16;
+  reg to_row: u16;
+  reg to_dot: u2;
+  reg waiting: u11;         // interrupts asked for meanwhile
+  reg asks: u11;
+
+  // The timers.
+  mem timer_control: u8[2];
+  mem timer: u8[2];
+  mem timer_end: u8[2];
+  mem timer_part: u15[2];
+  reg clkt: u8;
+  reg second: u23;
+  reg minute: u6;
+
+  // The sound.
+  mem period: u12[3];
+  mem level: u5[3];
+  mem count: u12[3];
+  mem at: u5[2];
+  reg sgc: u8;
+  reg direct: u8;
+  reg noise: u32 = 0x89ABCDEF;
+  reg part: u7;
+
+  wire busy: u1;
+  wire copying: u2;         // display to display, programs to display, memory to display, display to memory
+  wire opaque: u1;
+  wire inside: u1;          // the processor's address is below 0400
+  wire own: u7;
+  wire own_write: u1;
+
+  const FROM_WIDTH: u16 = 64;
+
+  fn bytes_in_row() -> u16 { return lch[5] == 1 ? 50 : 40; }
+  fn dot_of(byte: u8, n: u2) -> u2 { return n == 0 ? byte[7:6] : n == 1 ? byte[5:4] : n == 2 ? byte[3:2] : byte[1:0]; }
+
+  fn step_of(channel: u1) -> u5 {
+    let byte: u8 = kept[cat(5'b00011, channel, at[channel][4:1])];
+    let half: u4 = at[channel][0] == 1 ? byte[7:4] : byte[3:0];
+    return cat(half[3], half);
+  }
+  fn loud(value: u5, n: u2) -> u12 {
+    let full: u12 = sext(value, 12) * zext(level[n], 12);
+    return cat(full[11], full[11:1]);
+  }
+  fn mixed() -> u12 {
+    if sgc[7] == 0 { return 0; }
+    if sgc[3] == 1 { return zext(direct, 12) - 128; }
+    let sum: u12 = (sgc[0] == 1 ? loud(step_of(0), 0) : 12'd0) + (sgc[1] == 1 ? loud(step_of(1), 1) : 12'd0)
+      + (sgc[2] == 1 ? loud(noise[0] == 1 ? 5'd7 : 5'b11000, 2) : 12'd0);
+    return sum[11] == 1 && sum < 0xF80 ? 12'hF80 : sum[11] == 0 && sum > 0x7F ? 12'h07F : sum;
+  }
+
+  fn own_register() -> u8 {
+    match own {
+      0x14 => { return p0; }
+      0x15 => { return p1; }
+      0x16 => { return p2; }
+      0x17 => { return p3; }
+      0x2D => { return 0x42; }
+      0x32 => { return cat(line >= 160, lcv[6:0]); }
+      0x34 => { return dmc; }
+      0x51 => { return timer[0]; }
+      0x53 => { return timer[1]; }
+      0x54 => { return clkt; }
+      _ => { return kept[zext(own, 10)]; }
+    }
+  }
+
+  comb {
+    p1_out = latch1;
+    p2_out = latch2;
+    p3_out = latch3;
+    inside = cpu.addr < 0x400;
+    own = cpu.addr[6:0];
+    own_write = cpu.wr == 1 && cpu.addr < 0x80;
+
+    cpu.request = asks;
+    busy = dmc[7] == 1 && (cpu.halted == 1 || started == 1);
+    copying = dmc[2:1];
+
+    let window: u2 = cpu.addr[14:13] - 1;
+    let bank: u8 = kept[0x3C];
+    program_addr = busy == 1 ? cat(bank[6:0], from[13:0]) : cat(windows[window], cpu.addr[12:0]);
+    let pages: u8 = kept[0x3D];
+    read_ram = busy == 0 || copying == 2;
+    read_addr = busy == 0 ? zext(cpu.addr[12:0], 14) : cat(copying == 0 || copying == 3 ? pages[0] : 1'b0, from[12:0]);
+    cpu.din = inside == 1 ? (cpu.addr < 0x80 ? own_register() : kept[cpu.addr[9:0]])
+      : cpu.addr[15:12] == 0 ? 8'hFF : cpu.addr[15:12] == 1 ? rom[cpu.addr[11:0]] : cpu.addr < 0xA000 ? program_in
+      : cpu.addr < 0xE000 ? 8'd0 : read_in;
+
+    let value: u2 = dot_of(copying == 1 ? program_in : read_in, from_dot);
+    let shades: u8 = kept[0x3B];
+    let painted: u2 = (shades >> zext(cat(value, 1'b0), 8))[1:0];
+    opaque = value != 0 || dmc[0] == 1;
+    let place: u8 = zext(cat(~to_dot, 1'b0), 8);
+    write_ram = busy == 1 ? copying == 3 : cpu.addr[15:13] == 7;
+    write_addr = busy == 1 ? cat(copying == 3 ? 1'b0 : pages[1], to[12:0])
+      : cpu.addr[15:13] == 7 ? zext(cpu.addr[12:0], 14) : cat(!cpu.addr[13], cpu.addr[12:0]);
+    write = busy == 1 ? started & opaque : cpu.wr == 1 && cpu.addr >= 0xA000;
+    write_out = busy == 1 ? (write_in & ~(8'd3 << place)) | (zext(painted, 8) << place) : cpu.dout;
+
+    dot = across < 200 && line < 160;
+    frame = across == 200 && line == 159;
+    shown_addr = cat(lcdc[6], (zext(across[7:0], 13) * 40 + zext(line[7:2], 13)));
+    let shown: u2 = dot_of(shown_in, line[1:0]);
+    shade = lcdc[7] == 0 || shown == 0 ? 3'd4 : shown == 3 ? 3'd0 : shown == 1 ? (lcdc[5:4] == 3 ? 3'd2 : 3'd3)
+      : lcdc[5:4] == 0 ? 3'd2 : 3'd1;
+
+    sample = part == 0;
+    sound = cat(mixed()[7:0], 8'd0);
+  }
+
+  proc tone(n: u2) {
+    if count[n] >= period[n] {
+      count[n] = 0;
+      if n == 2 {
+        noise = cat(noise[0] ^ noise[5] ^ noise[8] ^ noise[13], noise[31:1]);
+      } else {
+        at[n[0]] = at[n[0]] + 1;
+      }
+    } else {
+      count[n] = count[n] + 1;
+    }
+  }
+
+  proc written(value: u8) {
+    match own {
+      0x15 => { latch1 = value; }
+      0x16 => { latch2 = value; }
+      0x17 => { latch3 = value; }
+      0x25 | 0x26 | 0x27 | 0x28 => { windows[own[1:0] - 1] = value; }
+      0x30 => { lcdc = value; }
+      0x31 => { lch = value; }
+      0x32 => { lcv = value; }
+      0x34 => { dmc = value; }
+      0x40 => { sgc = value; }
+      0x42 => { level[0] = value[4:0]; }
+      0x44 => { level[1] = value[4:0]; }
+      0x4A => { level[2] = value[4:0]; }
+      0x46 => { period[0] = cat(value[3:0], period[0][7:0]); }
+      0x47 => { period[0] = cat(period[0][11:8], value); }
+      0x48 => { period[1] = cat(value[3:0], period[1][7:0]); }
+      0x49 => { period[1] = cat(period[1][11:8], value); }
+      0x4C => { period[2] = cat(value[3:0], period[2][7:0]); }
+      0x4D => { period[2] = cat(period[2][11:8], value); }
+      0x4E => { direct = value; }
+      0x50 | 0x52 => {
+        timer_control[own[1]] = value;
+        timer_part[own[1]] = 0;
+        timer[own[1]] = 0;
+      }
+      0x51 | 0x53 => {
+        timer_end[own[1]] = value;
+        timer[own[1]] = 0;
+      }
+      0x54 => {
+        clkt = value[7] == 1 ? value : value & 0xC0;
+        second = 0;
+        minute = 0;
+      }
+      _ => { }
+    }
+  }
+
+  tick {
+    var asked: u11 = 0;
+    if cpu.wr == 1 && inside == 1 { kept[cpu.addr[9:0]] = cpu.dout; }
+    if own_write == 1 { written(cpu.dout); }
+
+    // As in MAME, a timer asks only while its interrupt is allowed.
+    for n: u2 in 0..2 {
+      let control: u8 = timer_control[n[0]];
+      if control[7] == 1 {
+        let whole: u15 = control[2:0] == 0 ? 15'd0 : (15'd512 << (control[2:0] - 1)) - 1;
+        if timer_part[n[0]] >= whole {
+          timer_part[n[0]] = 0;
+          timer[n[0]] = timer[n[0]] + 1;
+          if timer[n[0]] >= timer_end[n[0]] {
+            timer[n[0]] = 0;
+            if n[0] == 0 {
+              asked[2] = cpu.ie0[6] & cpu.ps1[0];
+            } else {
+              asked[6] = cpu.ie1[6] & cpu.ps1[0] & (cpu.ps0[2:0] < 4);
+            }
+          }
+        } else {
+          timer_part[n[0]] = timer_part[n[0]] + 1;
+        }
+      }
+    }
+    if clkt[7] == 1 {
+      second = second + 1;
+      if second == 5529600 {
+        second = 0;
+        minute = minute == 59 ? 0 : minute + 1;
+        if clkt[6] == 0 || minute == 0 {
+          clkt[5:0] = clkt[5:0] + 1;
+          asked[7] = 1;
+        }
+      }
+    }
+
+    across = across + 1;
+    if across == zext(lch[4:0], 11) * 50 + 250 {
+      across = 0;
+      line = line == 159 + zext(lcv[4:0], 8) ? 0 : line + 1;
+      if line == 160 { asked[5] = 1; }
+    }
+
+    asks = 0;
+    if busy == 1 {
+      if started == 0 {
+        started = 1;
+        column = 0;
+        row = 0;
+        from_row = (copying == 1 || copying == 2 ? FROM_WIDTH : bytes_in_row()) * zext(kept[0x36], 16) + zext(kept[0x35][7:2], 16);
+        from = from_row;
+        from_dot = kept[0x35][1:0];
+        to_row = (copying == 3 ? FROM_WIDTH : bytes_in_row()) * zext(kept[0x3A], 16) + zext(kept[0x39][7:2], 16);
+        to = to_row;
+        to_dot = kept[0x39][1:0];
+      } else {
+        if dmc[3] == 1 {
+          if from_dot == 0 { from = from - 1; }
+          from_dot = from_dot - 1;
+        } else {
+          if from_dot == 3 { from = from + 1; }
+          from_dot = from_dot + 1;
+        }
+        if to_dot == 3 { to = to + 1; }
+        to_dot = to_dot + 1;
+        if column == kept[0x37] {
+          column = 0;
+          let width: u16 = copying == 1 || copying == 2 ? FROM_WIDTH : bytes_in_row();
+          from_row = dmc[4] == 1 ? from_row - width : from_row + width;
+          from = from_row;
+          from_dot = kept[0x35][1:0];
+          to_row = to_row + (copying == 3 ? FROM_WIDTH : bytes_in_row());
+          to = to_row;
+          to_dot = kept[0x39][1:0];
+          if row == kept[0x38] {
+            started = 0;
+            dmc[7] = 0;
+            asks[1] = 1;
+          }
+          row = row + 1;
+        } else {
+          column = column + 1;
+        }
+      }
+      waiting = waiting | asked;
+    } else if waiting != 0 && cpu.request == 0 && (cpu.halted == 1 || (cpu.ready == 1 && cpu.ps1[0] == 1)) {
+      asks = waiting | asked;
+      waiting = 0;
+    } else {
+      asks = asked;
+    }
+
+    part = part + 1;
+    if part[0] == 0 && sgc[7] == 1 && sgc[3] == 0 {
+      if sgc[0] == 1 { tone(0); }
+      if sgc[1] == 1 { tone(1); }
+      if sgc[2] == 1 { tone(2); }
+    }
+  }
+}

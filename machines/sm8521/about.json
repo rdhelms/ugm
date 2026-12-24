@@ -1,0 +1,63 @@
+{
+  "machine": "sm8521",
+  "name": "Sharp SM8521",
+  "summary": "An 8-bit processor with a display controller, a copier of picture blocks, sound, timers and ports in one chip, made for small consoles and organizers.",
+  "partOf": [
+    "Tiger Game.com"
+  ],
+  "parts": {
+    "sm8521": {
+      "name": "Sharp SM8521",
+      "about": "The whole chip.",
+      "members": {
+        "cpu": "Processor",
+        "rom": "ROM in the chip",
+        "kept": "Memory in the chip",
+        "windows": "Windows on the programs",
+        "period": "Sound periods",
+        "level": "Loudness"
+      }
+    },
+    "sm8500": {
+      "name": "SM85CPU processor",
+      "about": "The processor alone. Its registers have addresses, and lie in a small memory of their own.",
+      "members": {
+        "r": "Registers"
+      }
+    },
+    "sm8500_bench": {
+      "name": "The processor with memory",
+      "about": "For its check.",
+      "members": {
+        "cpu": "Processor",
+        "memory": "Memory"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's SM8500 (sm8500.cpp and sm85ops.h)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/sm8500/sm8500.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Game.com (gamecom.cpp, gamecom_m.cpp and gamecom_v.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/tiger/gamecom.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol, Robbbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "cam900's sm8521.c, as Furnace has it",
+      "url": "https://github.com/tildearrow/furnace/blob/v0.6.8.3/src/engine/platform/sound/sm8521.c",
+      "revision": "v0.6.8.3",
+      "licence": "Zlib",
+      "notice": "(C) 2023-present cam900 and contributors",
+      "licenceText": "licences/sm8521-Zlib.txt"
+    }
+  ]
+}

@@ -82,6 +82,7 @@ import { cdp1802Manual } from './cdp1802-manual.ts';
 import { cop410DataSheet } from './cop410-data-sheet.ts';
 import { ucom87DataSheet } from './ucom87-data-sheet.ts';
 import { f8Guide } from './f8-guide.ts';
+import { sm8500Mame } from './sm8500-mame.ts';
 import { epochTv1 } from './epoch-tv1.ts';
 import { wdc65c02SingleStep } from './wdc65c02-singlesteptests.ts';
 import { mikeyHandy, suzyHandy } from './lynx-handy.ts';
@@ -129,6 +130,7 @@ import { studio2TestCard } from './studio2-test-card.ts';
 import { adventureVisionTestCard } from './adventure-vision-test-card.ts';
 import { gamePocketTestCard } from './game-pocket-test-card.ts';
 import { channelFTestCard } from './channel-f-test-card.ts';
+import { gameComTestCard } from './game-com-test-card.ts';
 import { scvTestCard } from './super-cassette-vision-test-card.ts';
 import { megaDuckTestCard } from './mega-duck-test-card.ts';
 import { myVisionTestCard } from './my-vision-test-card.ts';
@@ -209,7 +211,7 @@ export const CHECKS: Check[] = [
   astrocadeTestCard,
   intellivisionTestCard,
   megaDuckTestCard,
-  supervisionTestCard, vc4000TestCard, studio2TestCard, adventureVisionTestCard, gamePocketTestCard, channelFTestCard, scvTestCard,
+  supervisionTestCard, vc4000TestCard, studio2TestCard, adventureVisionTestCard, gamePocketTestCard, channelFTestCard, gameComTestCard, scvTestCard,
   pokemonMiniTestCard,
   myVisionTestCard,
   pv1000TestCard,
@@ -297,7 +299,7 @@ export const CHECKS: Check[] = [
   huc6280SingleStep,
   huc6280PsgMame,
   pcEngineAres, pcEngineCdAres, supergrafxAres,
-  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, cdp1802Manual, cop410DataSheet, ucom87DataSheet, f8Guide, epochTv1, neoGeoPocketAres,
+  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, cdp1802Manual, cop410DataSheet, ucom87DataSheet, f8Guide, sm8500Mame, epochTv1, neoGeoPocketAres,
   wdc65c02SingleStep,
   suzyHandy,
   mikeyHandy,

@@ -1,0 +1,884 @@
+// Sharp's SM85CPU, the 8-bit processor in Sharp's SM8521 (sm8521.ugm) and its relatives.
+//
+// One tick is one clock. An instruction uses the bus at its beginning, one byte in each clock, and then waits until its
+// clocks are over. A word has its high byte at the lower address.
+//
+// The processor's registers have addresses: 0000-000F are R0 to R15, 16 of the 264 bytes `r`, from the eightfold of PS0's
+// bits 7 to 3 on; 10, 11 allow the interrupts (IE0, IE1), 12, 13 say which were asked for (IR0, IR1); 19 SYS, of which
+// bit 6 is 1 for a stack pointer of 16 bits; 1A CKC; 1C, 1D the stack pointer; 1E PS0, whose bits 2 to 0 hold back the
+// interrupts of less importance; 1F PS1, the flags: C, Z, S (minus), V, D (the last was a subtraction), H, B (one bit for
+// the bit instructions), I (interrupts on). All other addresses are outside.
+//
+// `request` asks for an interrupt for one tick. Before the next instruction, those that are neither allowed nor of
+// the two that are always taken are dropped, and only their bits in IR0 and IR1 stay. Each ends HALT.
+//
+// The source is MAME's sm8500.cpp and sm85ops.h (BSD-3-Clause; see about.json derivedFrom), and no data sheet with the
+// instructions has been seen. So these are MAME's word alone: V is a subtraction's after ADC, ADDW, ADCW, and after INC,
+// INCW, DEC and DECW it is 1 when the sign goes from 1 to 0 or from 0 to 1; "-(r)" with one byte of address uses the
+// address before it goes down; and what MAME has guessed itself (5A, 5B, the flags of 4E and 4F). MAME's second memory
+// access for the address in 5B is not followed, nor that the pointer that goes up in 5A takes the difference. Assumed
+// here: an interrupt takes 6 clocks, of which MAME counts none, and STOP is no more than a pause of 2 clocks.
+component sm8500 {
+  in request: u11;          // not used, DMA, timer 0, external, serial, display, timer 1, clock, port, watchdog, NMI
+  in din: u8;
+  out addr: u16;
+  out wr: u1;
+  out dout: u8;
+  out ready: u1;            // an instruction begins
+  out halted: u1;
+  out ie0: u8;
+  out ie1: u8;
+  out ps0: u8;
+  out ps1: u8;
+
+  mem r: u8[264];
+  reg pc: u16 = 0x1020;
+  reg enable0: u8;
+  reg enable1: u8;
+  reg asked0: u8;
+  reg asked1: u8;
+  reg sys: u8;
+  reg ckc: u8;
+  reg sph: u8;
+  reg spl: u8;
+  reg state: u8;            // PS0
+  reg flags: u8;            // PS1
+  reg pending: u11;
+
+  const VECTORS: u8[11] = [0x1E, 0x00, 0x02, 0x06, 0x08, 0x0E, 0x12, 0x16, 0x1A, 0x1C, 0x1E];
+
+  // What is done in a tick.
+  const OPCODE: u5 = 0;
+  const BYTES: u5 = 1;      // the bytes after the opcode
+  const POINT_HIGH: u5 = 2; // the register that has the address, written again if it moves
+  const POINT_LOW: u5 = 3;
+  const MOVE_HIGH: u5 = 4;
+  const MOVE_LOW: u5 = 5;
+  const A_HIGH: u5 = 6;     // the operands
+  const A_LOW: u5 = 7;
+  const B_HIGH: u5 = 8;
+  const B_LOW: u5 = 9;
+  const REST: u5 = 10;      // a division's rest is written
+  const WRITE_HIGH: u5 = 11;
+  const WRITE_LOW: u5 = 12;
+  const INSIDE: u5 = 13;    // no byte: flags, branches
+  const PUSH: u5 = 14;
+  const POP: u5 = 15;
+  const VECTOR_HIGH: u5 = 16; // the program counter is read
+  const VECTOR_LOW: u5 = 17;
+  const PAUSE: u5 = 18;
+  const HALTED: u5 = 19;
+  reg doing: u5;
+
+  reg op: u8;
+  reg x: u8;                // the bytes after it
+  reg y: u8;
+  reg z: u8;
+  reg count: u2;            // how many of them are read
+  reg clocks: u6;           // of the instruction, that are done
+  reg length: u6;           // and that it takes
+
+  // The instruction's plan.
+  reg act: u6;              // what is calculated of `va` and `vb`
+  reg pointer: u8;          // the register that has the address
+  reg pointer_wide: u1;
+  reg stays: u1;            // that register does not move
+  reg down: u1;
+  reg step: u2;
+  reg offset: u16;
+  reg place: u2;            // what the address is for: 0 B, 1 the result, 2 A and the result, 3 the program goes on there
+  reg high: u8;
+  reg ra: u16;
+  reg rb: u16;
+  reg rw: u16;
+  reg reads_a: u1;
+  reg reads_b: u1;
+  reg wide_a: u1;
+  reg wide_b: u1;
+  reg wide_w: u1;
+  reg writes: u1;
+  reg va: u16;
+  reg vb: u16;
+  reg held: u8;             // a word's low byte, to be written
+  reg second: u1;
+  reg stack: u2;            // bytes still to push or to pop after this one
+  reg pushed: u24;
+  reg goes: u1;             // the program goes on at `to` when all is pushed
+  reg to: u16;
+  reg taking: u1;           // an interrupt
+
+  wire sp: u16;
+  wire seen: u8;            // the byte read
+  wire result: u24;         // the flags and the value
+  wire inside: u1;
+
+  // The registers' numbers in the order of the codes for words.
+  fn pair_of(n: u3) -> u4 { return cat(n[0], n[2:1], 1'b0); }
+  fn bit_of(n: u3) -> u8 { return 8'd1 << n; }
+
+  fn after(value: u16, wide: u1, kept: u8, c: u1, v: u1) -> u24 {
+    let zero: u1 = wide == 1 ? value == 0 : value[7:0] == 0;
+    let minus: u1 = wide == 1 ? value[15] : value[7];
+    return cat(kept | cat(c, zero, minus, v, 4'd0), value);
+  }
+
+  // The sums: 0 compares, 1 adds, 2 subtracts, 3 and 4 with C.
+  fn sum(kind: u3, a: u16, b: u16, wide: u1, was: u8) -> u24 {
+    let carry: u17 = kind >= 3 ? zext(was[7], 17) : 0;
+    let adds: u1 = kind[0];
+    let full: u17 = adds == 1 ? zext(a, 17) + zext(b, 17) + carry : zext(a, 17) - zext(b, 17) - carry;
+    let half: u1 = a[4] ^ b[4] ^ full[4];
+    let c: u1 = wide == 1 ? full[16] : full[8];
+    let signs: u16 = (a ^ b) & (a ^ full[15:0]);
+    let other: u16 = ~(a ^ b) & (a ^ full[15:0]);
+    let v: u1 = kind == 1 && wide == 0 ? other[7] : wide == 1 ? signs[15] : signs[7];
+    let kept: u8 = kind == 0 ? was & 0x0F : (was & 0x03) | cat(4'd0, !adds, half, 2'd0);
+    return after(full[15:0], wide, kept, c, v);
+  }
+
+  // The instructions with one operand, by the low half of their code.
+  fn one(kind: u4, a: u16, wide: u1, was: u8) -> u24 {
+    let kept: u8 = was & 0x0F;
+    let with_c: u8 = was & 0x8F;
+    match kind {
+      1 => {
+        let n: u8 = 0 - a[7:0];
+        return after(zext(n, 16), 0, kept, n == 0, n == 0x80);
+      }
+      2 => { return after(zext(~a[7:0], 16), 0, with_c, 0, 0); }
+      3 => { return after(zext(cat(a[0], a[7:1]), 16), 0, kept, a[0], a[7] & !a[0]); }
+      4 => { return after(zext(cat(a[6:0], a[7]), 16), 0, kept, a[7], a[7] ^ a[6]); }
+      5 => { return after(zext(cat(was[7], a[7:1]), 16), 0, kept, a[0], a[7] & !was[7]); }
+      6 => { return after(zext(cat(a[6:0], was[7]), 16), 0, kept, a[7], a[7] ^ a[6]); }
+      7 => { return after(zext(a[7:1], 16), 0, kept, a[0], 0); }
+      8 => {
+        let n: u16 = a + 1;
+        return after(n, wide, with_c, 0, wide == 1 ? a[15] & !n[15] : a[7] & !n[7]);
+      }
+      9 => {
+        let n: u16 = a - 1;
+        return after(n, wide, with_c, 0, wide == 1 ? !a[15] & n[15] : !a[7] & n[7]);
+      }
+      10 => { return after(zext(cat(a[7], a[7:1]), 16), 0, kept, a[0], 0); }
+      11 => { return after(zext(cat(a[6:0], 1'b0), 16), 0, kept, a[7], 0); }
+      12 => {
+        // The decimal correction after a sum, or after a difference (D).
+        let c: u1 = was[7];
+        let h: u1 = was[2];
+        let over: u1 = h == 1 ? a[7:4] >= 10 : a[3:0] >= 10 ? a[7:4] >= 9 : a[7:4] >= 10;
+        let low: u1 = h == 1 || a[3:0] >= 10;
+        let by: u8 = was[3] == 1 ? (c == 1 ? (h == 1 ? 0x9A : 0xA0) : h == 1 ? 0xFA : 0x00)
+          : cat(c == 1 || over == 1 ? 4'd6 : 4'd0, low == 1 ? 4'd6 : 4'd0);
+        let n: u8 = a[7:0] + by;
+        return after(zext(n, 16), 0, was & 0x1F, c == 1 || (was[3] == 0 && over == 1), 0);
+      }
+      13 => { return cat(was, 8'd0, a[3:0], a[7:4]); }
+      _ => { return cat(was, 16'd0); }
+    }
+  }
+
+  fn calculated(what: u6, a: u16, b: u16, wide: u1, was: u8, n: u8) -> u24 {
+    let mask: u8 = bit_of(n[2:0]);
+    let there: u1 = (a[7:0] & mask) != 0;
+    match what {
+      0 | 1 | 2 | 3 | 4 => { return sum(what[2:0], a, b, wide, was); }
+      5 | 6 | 7 => {
+        let v: u16 = what == 5 ? a & b : what == 6 ? a | b : a ^ b;
+        return wide == 1 ? cat((was & 0xAF) | cat(1'b0, v == 0, 6'd0), v) : after(v, 0, was & 0x8F, 0, 0);
+      }
+      8 => { return cat(was, b); }
+      32 => {
+        let product: u16 = zext(a[7:0], 16) * zext(b[7:0], 16);
+        return cat((was & 0xAF) | cat(1'b0, product == 0, 6'd0), product);
+      }
+      33 => {
+        let quotient: u16 = b[7:0] == 0 ? a : a / zext(b[7:0], 16);
+        return cat((was & 0xAF) | cat(1'b0, b[7:0] != 0 && quotient == 0, 1'b0, b[7:0] == 0, 4'd0), quotient);
+      }
+      34 => { return cat(was, a[7] == 1 ? 8'hFF : 8'h00, a[7:0]); }
+      35 => { return cat((was & 0xAF) | cat(1'b0, (a[7:0] & b[7:0]) == 0, 6'd0), a); }
+      36 => { return cat(was, 8'd0, was[1] == 1 ? a[7:0] | mask : a[7:0] & ~mask); }
+      37 => { return cat((was & 0xAD) | cat(1'b0, !there, 4'd0, there, 1'b0), a); }
+      38 => {
+        let v: u1 = n[7:6] == 1 ? there & was[1] : n[7:6] == 2 ? there | was[1] : there ^ was[1];
+        return cat((was & (n[7:6] == 0 ? 8'hAF : 8'hAD)) | cat(1'b0, !v, 4'd0, v & (n[7:6] != 0), 1'b0), a);
+      }
+      39 => { return cat(was, 8'd0, (a[7:0] & y) | b[7:0]); }
+      40 => { return cat(was, 8'd0, a[7:0] & ~mask); }
+      41 => { return cat(was, 8'd0, a[7:0] | mask); }
+      42 => { return cat(was, 8'd0, a[7:0] - 1); }
+      _ => { return one(what[3:0], a, wide, was); }
+    }
+  }
+
+  // F, LT, LE, ULE, OV, MI, Z, C and their contraries.
+  fn holds(n: u4) -> u1 {
+    let less: u1 = flags[5] ^ flags[4];
+    let v: u1 = n[2:0] == 0 ? 0 : n[2:0] == 1 ? less : n[2:0] == 2 ? less | flags[6] : n[2:0] == 3 ? flags[6] | flags[7]
+      : n[2:0] == 4 ? flags[4] : n[2:0] == 5 ? flags[5] : n[2:0] == 6 ? flags[6] : flags[7];
+    return v ^ n[3];
+  }
+
+  // How many bytes come after the code, as far as the first of them, once it is there, tells.
+  fn further(code: u8, first: u8) -> u2 {
+    match code {
+      0x0? | 0x10 | 0x11 | 0x12 | 0x13 | 0x14 | 0x15 | 0x16 | 0x17 | 0x18 | 0x19 | 0x1A | 0x1B | 0x1E | 0x1F | 0x2C | 0x2E | 0x3C => { return 1; }
+      0x1C | 0x1D | 0x2F | 0x40 | 0x41 | 0x42 | 0x43 | 0x44 | 0x45 | 0x46 | 0x47 | 0x48 | 0x49 | 0x4A | 0x4C | 0x4D | 0x4E | 0x4F => { return 2; }
+      0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x27 | 0x28 | 0x29 => { return first[7:6] == 2 ? 2 : 1; }
+      0x30 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 | 0x36 | 0x37 | 0x38 | 0x39 | 0x3A | 0x3B => { return first[7:6] == 2 ? 3 : 1; }
+      0x3E | 0x3F => { return first[7:6] == 1 ? 3 : 1; }
+      0x2A | 0x2B | 0x4B | 0x5E | 0x5F | 0x68 | 0x69 | 0x6A | 0x6B | 0x6C | 0x6D | 0x6E | 0x6F => { return 3; }
+      0x2D | 0x3D | 0x59 | 0xF? => { return 0; }
+      0x5A | 0x5B => { return first[7:6] == 2 ? 3 : 2; }
+      0x5? | 0x60 | 0x61 | 0x62 | 0x63 | 0x64 | 0x65 | 0x66 | 0x67 => { return 2; }
+      0x70 | 0x71 | 0x72 | 0x73 | 0x74 | 0x75 | 0x76 | 0x77 => { return 1; }
+      0x7? | 0x8? | 0x9? => { return 2; }
+      _ => { return 1; }
+    }
+  }
+
+  // The clocks of the instructions that calculate with the byte or word at an address, by the way the address is given.
+  fn far(way: u2, moves: u3, plain: u6, up: u6, direct: u6, indexed: u6, down_: u6) -> u6 {
+    return way == 0 ? plain : way == 1 ? up : way == 3 ? down_ : moves == 0 ? direct : indexed;
+  }
+
+  // The address in this tick, and the byte that is written.
+  fn where() -> u16 {
+    match doing {
+      POINT_HIGH | MOVE_HIGH => { return zext(pointer, 16); }
+      POINT_LOW | MOVE_LOW => { return zext(pointer, 16) + zext(pointer_wide, 16); }
+      A_HIGH => { return ra; }
+      A_LOW => { return ra + zext(wide_a, 16); }
+      B_HIGH => { return rb; }
+      B_LOW => { return rb + zext(wide_b, 16); }
+      REST => { return rb - 1; }
+      WRITE_HIGH => { return rw; }
+      WRITE_LOW => { return rw + zext(wide_w, 16); }
+      PUSH => { return sys[6] == 1 ? sp - 1 : zext(spl - 1, 16); }
+      POP => { return sp; }
+      VECTOR_HIGH => { return to; }
+      VECTOR_LOW => { return to + 1; }
+      _ => { return pc; }
+    }
+  }
+  fn given(now: u24) -> u8 {
+    let moved: u16 = cat(high, held) + (down == 1 ? 0 - zext(step, 16) : zext(step, 16));
+    match doing {
+      MOVE_HIGH => { return moved[15:8]; }
+      MOVE_LOW => { return moved[7:0]; }
+      REST => { return (va % zext(vb[7:0] == 0 ? 8'd1 : vb[7:0], 16))[7:0]; }
+      WRITE_HIGH => { return now[15:8]; }
+      WRITE_LOW => { return second == 1 ? held : now[7:0]; }
+      PUSH => { return pushed[7:0]; }
+      _ => { return 0; }
+    }
+  }
+
+  comb {
+    sp = cat(sys[6] == 1 ? sph : 8'd0, spl);
+    ready = doing == OPCODE && pending == 0;
+    halted = doing == HALTED && pending == 0;
+    ie0 = enable0;
+    ie1 = enable1;
+    ps0 = state;
+    ps1 = flags;
+
+    addr = where();
+    inside = addr < 0x14 || (addr >= 0x19 && addr < 0x20 && addr != 0x1B);
+    seen = addr < 0x10 ? r[zext(cat(state[7:3], 3'd0), 9) + zext(addr[3:0], 9)] : inside == 0 ? din
+      : addr[3:0] == 0 ? enable0 : addr[3:0] == 1 ? enable1 : addr[3:0] == 2 ? asked0 : addr[3:0] == 3 ? asked1 : addr[3:0] == 9 ? sys
+      : addr[3:0] == 10 ? ckc : addr[3:0] == 12 ? sph : addr[3:0] == 13 ? spl : addr[3:0] == 14 ? state : flags;
+
+    result = calculated(act, va, vb, wide_w, flags, op[7:4] == 10 ? op : x);
+    dout = given(result);
+    wr = inside == 0 && (doing == MOVE_HIGH || doing == MOVE_LOW || doing == REST || doing == WRITE_HIGH || doing == WRITE_LOW || doing == PUSH);
+  }
+
+  proc store() {
+    if addr < 0x10 {
+      r[zext(cat(state[7:3], 3'd0), 9) + zext(addr[3:0], 9)] = dout;
+    } else if inside == 1 {
+      match addr[3:0] {
+        0 => { enable0 = dout; }
+        1 => { enable1 = dout; }
+        2 => { asked0 = dout; }
+        3 => { asked1 = dout; }
+        9 => { sys = dout; }
+        10 => { ckc = dout; }
+        12 => { sph = dout; }
+        13 => { spl = dout; }
+        14 => { state = dout; }
+        _ => { flags = dout; }
+      }
+    }
+  }
+
+  proc done() {
+    doing = clocks < length ? PAUSE : op == 0xF1 ? HALTED : OPCODE;
+  }
+
+  proc push(value: u24, n: u2, then_to: u16) {
+    doing = PUSH;
+    pushed = value;
+    stack = n;
+    goes = 1;
+    to = then_to;
+  }
+
+  // What comes after the addresses are known.
+  proc operands() {
+    if place == 3 {
+      doing = VECTOR_HIGH;
+    } else if reads_a == 1 {
+      doing = wide_a == 1 ? A_HIGH : A_LOW;
+    } else {
+      second_operand();
+    }
+  }
+  proc second_operand() {
+    if reads_b == 1 {
+      doing = wide_b == 1 ? B_HIGH : B_LOW;
+    } else {
+      calculated_now();
+    }
+  }
+  proc calculated_now() {
+    if act == 33 && vb[7:0] == 0 {
+      doing = INSIDE;
+    } else if op == 0x5C {
+      doing = REST;
+    } else {
+      doing = writes == 0 ? INSIDE : wide_w == 1 ? WRITE_HIGH : WRITE_LOW;
+    }
+  }
+
+  // An address `u` for what `for_what` says.
+  proc address(u: u16, for_what: u2) {
+    if for_what == 0 { rb = u; }
+    if for_what == 1 || for_what == 2 { rw = u; }
+    if for_what == 2 { ra = u; }
+    if for_what == 3 { to = u; }
+  }
+
+  // Two addresses for a calculation whose result goes to the first.
+  proc two(a: u16, b: u16, wide: u1) {
+    ra = a;
+    rw = a;
+    rb = b;
+    wide_a = wide;
+    wide_b = wide;
+    wide_w = wide;
+    reads_a = 1;
+    reads_b = 1;
+    writes = 1;
+  }
+  proc with(a: u16, value: u16, wide: u1) {
+    two(a, 0, wide);
+    reads_b = 0;
+    vb = value;
+  }
+  proc move(b: u16, to_: u16, wide: u1) {
+    two(to_, b, wide);
+    reads_a = 0;
+    act = 8;
+  }
+
+  // The register `n` has the address, in one byte or two; `way` is 0 as it is, 1 it goes up afterwards, 2 with `by`
+  // added, 3 it goes down.
+  proc points(n: u8, wide: u1, way: u2, amount: u2, by: u16, for_what: u2) {
+    pointer = n;
+    pointer_wide = wide;
+    stays = way == 0 || way == 2;
+    down = way == 3;
+    step = amount;
+    offset = by;
+    place = for_what;
+    doing = wide == 1 ? POINT_HIGH : POINT_LOW;
+  }
+
+  // All bytes of the instruction are there.
+  proc plan() {
+    let word: u16 = cat(y, z);
+    let first: u16 = x[7:6] == 0 ? zext(x[5:3], 16) : zext(x, 16);
+    let other: u3 = x[7:6] == 0 ? x[2:0] : 3'd0;
+    let way: u2 = x[7:6];
+    place = 0;
+    second = 0;
+    goes = 0;
+    reads_a = 0;
+    reads_b = 0;
+    writes = 0;
+    act = 43;
+    doing = INSIDE;
+    match op {
+      0x0E => {
+        length = sys[6] == 1 ? 12 : 10;
+        ra = zext(x, 16);
+        reads_a = 1;
+        wide_a = 0;
+        operands();
+      }
+      0x0F => {
+        length = sys[6] == 1 ? 9 : 8;
+        rw = zext(x, 16);
+        stack = 0;
+        doing = POP;
+      }
+      0x0? => {
+        with(zext(x, 16), 0, 0);
+        act = cat(2'd1, op[3:0]);
+        length = op[3:0] == 1 ? 5 : op[3:0] == 13 ? 7 : 4;
+        operands();
+      }
+      0x18 | 0x19 => {
+        with(zext(x, 16), 0, 1);
+        act = cat(5'b01100, op[0]);
+        length = 8;
+        operands();
+      }
+      0x1A | 0x1B => {
+        with(0, 0, 0);
+        act = cat(2'd1, op[0], other);
+        length = op[0] == 0 ? (other == 1 ? 8 : other == 7 ? 6 : 7)
+          : other == 2 || other == 3 ? 6 : other == 5 ? 9 : other == 6 ? (sys[6] == 1 ? 13 : 8) : other == 7 ? (sys[6] == 1 ? 12 : 11) : 7;
+        points(first[7:0], 0, 0, 0, 0, 2);
+      }
+      0x1C | 0x1D => {
+        with(0, 0, 0);
+        act = cat(5'b10100, op[0]);
+        length = x[5:3] == 0 ? 12 : 8;
+        ra = cat(8'hFF, y);
+        rw = cat(8'hFF, y);
+        if x[5:3] != 0 { points(zext(x[5:3], 8), 0, 2, 0, zext(y, 16), 2); } else { operands(); }
+      }
+      0x1E | 0x1F => {
+        length = sys[6] == 1 ? 12 : op[0] == 1 ? 13 : 9;
+        ra = zext(x, 16);
+        rw = zext(x, 16);
+        wide_a = 1;
+        reads_a = 1;
+        stack = 1;
+        if op[0] == 1 { doing = POP; } else { operands(); }
+      }
+      0x1? => {
+        two(first, zext(other, 16), 0);
+        act = zext(op[2:0], 6);
+        writes = op[2:0] != 0;
+        length = 5;
+        operands();
+      }
+      0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x27 | 0x28 | 0x29 => {
+        two(zext(x[5:3], 16), zext(y, 16), 0);
+        act = zext(op[3:0], 6);
+        writes = op[3:0] != 0;
+        length = op[3] == 0 ? far(way, x[2:0], 7, 8, 10, 8, 9) : op[0] == 0 ? far(way, x[2:0], 6, 7, 10, 7, 8) : far(way, x[2:0], 8, 8, 10, 9, 9);
+        reads_a = op[3] == 0;
+        if op[3:0] == 9 { move(zext(x[5:3], 16), zext(y, 16), 0); }
+        if way != 2 || x[2:0] != 0 { points(zext(x[2:0], 8), 0, way, 1, way == 2 ? zext(y, 16) : 16'd0, zext(op[3:0] == 9, 2)); } else { operands(); }
+      }
+      0x2A | 0x2B => {
+        ra = cat(8'hFF, y);
+        reads_a = 1;
+        wide_a = 0;
+        length = x[5:3] == 0 ? 12 : 10;
+        if x[5:3] != 0 { points(zext(x[5:3], 8), 0, 2, 0, zext(y, 16), 2); } else { operands(); }
+      }
+      0x2C => {
+        with(zext(x, 16), 0, 1);
+        act = 34;
+        length = 6;
+        operands();
+      }
+      0x2E => {
+        state = x;
+        length = 4;
+      }
+      0x2F => {
+        with(zext(x, 16), zext(y, 16), 0);
+        writes = 0;
+        act = 35;
+        length = 6;
+        operands();
+      }
+      0x30 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 | 0x36 | 0x37 | 0x38 | 0x39 | 0x3A | 0x3B => {
+        let wide: u1 = op[3:1] == 5;
+        let out_: u1 = op == 0x39 || op == 0x3B;
+        let own: u16 = wide == 1 ? zext(pair_of(x[5:3]), 16) : zext(x[5:3], 16);
+        if op[3] == 0 {
+          two(own, word, 0);
+          act = zext(op[2:0], 6);
+          writes = op[2:0] != 0;
+        } else if out_ == 1 {
+          move(own, word, wide);
+        } else {
+          move(word, own, wide);
+        }
+        length = wide == 1 ? far(way, x[2:0], 11, 16, 14, 18, 16) : far(way, x[2:0], 8, 13, 15, 11, 13);
+        if way != 2 || x[2:0] != 0 { points(zext(pair_of(x[2:0]), 8), 1, way, wide == 1 ? 2 : 1, way == 2 ? word : 16'd0, zext(out_, 2)); } else { operands(); }
+      }
+      0x3C => {
+        move(x[7:6] == 0 ? zext(pair_of(x[2:0]), 16) : 16'd0, x[7:6] == 0 ? zext(pair_of(x[5:3]), 16) : zext(x, 16), 1);
+        length = 7;
+        operands();
+      }
+      0x3E | 0x3F => {
+        length = way == 0 ? (op[0] == 0 ? 7 : sys[6] == 1 ? 14 : 11)
+          : way != 1 ? 4 : op[0] == 0 ? (x[5:3] == 0 ? 15 : 19) : sys[6] == 1 ? (x[5:3] == 0 ? 22 : 26) : x[5:3] == 0 ? 19 : 23;
+        place = 3;
+        to = way == 0 ? zext(pair_of(x[2:0]), 16) : word;
+        if way >= 2 {
+          if op[0] == 1 { push(zext(pc, 24), 1, 0); } else { pc = 0; }
+        } else if way == 1 && x[5:3] != 0 {
+          points(zext(x[5:3], 8), 0, 2, 0, word, 3);
+        } else {
+          operands();
+        }
+      }
+      0x40 | 0x41 | 0x42 | 0x43 | 0x44 | 0x45 | 0x46 | 0x47 | 0x50 | 0x51 | 0x52 | 0x53 | 0x54 | 0x55 | 0x56 | 0x57 => {
+        two(zext(y, 16), zext(x, 16), 0);
+        if op[4] == 1 { with(zext(y, 16), zext(x, 16), 0); }
+        act = zext(op[2:0], 6);
+        writes = op[2:0] != 0;
+        length = 6;
+        operands();
+      }
+      0x48 | 0x4A => {
+        move(zext(x, 16), zext(y, 16), op[1]);
+        length = op[1] == 1 ? 8 : 6;
+        operands();
+      }
+      0x49 => {
+        length = sys[6] == 1 ? 12 : 10;
+        push(zext(pc, 24), 1, cat(x, y));
+      }
+      0x4B => {
+        with(zext(x, 16), word, 1);
+        reads_a = 0;
+        act = 8;
+        length = 9;
+        operands();
+      }
+      0x4C | 0x4D => {
+        two(zext(y | 1, 16), zext(x, 16), 0);
+        if op[0] == 1 { with(zext(y | 1, 16), zext(x, 16), 0); }
+        rw = zext(y, 16);
+        wide_w = 1;
+        act = 32;
+        length = 24;
+        operands();
+      }
+      0x4E => {
+        with(zext(y, 16), 0, 0);
+        act = way == 1 ? 36 : 37;
+        writes = way == 1;
+        length = 6;
+        if way >= 2 { act = 43; doing = INSIDE; } else { operands(); }
+      }
+      0x4F => {
+        with(zext(y, 16), 0, 0);
+        writes = 0;
+        act = 38;
+        length = 6;
+        operands();
+      }
+      0x58 => {
+        with(zext(y, 16), zext(x, 16), 0);
+        reads_a = 0;
+        act = 8;
+        length = 6;
+        operands();
+      }
+      0x5A | 0x5B => {
+        // The byte at the address, and a number.
+        with(0, zext(way == 2 ? z : y, 16), 0);
+        reads_a = op[0] == 0;
+        writes = op[0];
+        act = op[0] == 1 ? 8 : 0;
+        length = op[0] == 0 ? (way == 2 ? 11 : 7) : way == 2 ? 10 : 6;
+        points(zext(x[2:0], 8), 0, way, 1, way == 2 ? zext(y, 16) : way == 3 ? 16'hFFFF : 16'd0, 2);
+      }
+      0x5C | 0x5D => {
+        two(zext(y, 16), zext(x, 16) + 1, 1);
+        wide_b = 0;
+        if op[0] == 1 { with(zext(y, 16), zext(x, 16), 1); }
+        act = 33;
+        length = op[0] == 1 ? 44 : 47;
+        operands();
+      }
+      0x5E | 0x5F => {
+        two(zext(x, 16), zext(z, 16), 0);
+        if op[0] == 1 { with(zext(x, 16), zext(z, 16), 0); }
+        act = 39;
+        length = op[0] == 1 ? 8 : 9;
+        operands();
+      }
+      0x6? => {
+        if op[3] == 0 { two(zext(y, 16), zext(x, 16), 1); } else { with(zext(x, 16), word, 1); }
+        act = zext(op[2:0], 6);
+        writes = op[2:0] != 0;
+        length = op[2:0] == 0 ? 9 : op[2:0] < 5 ? 10 : op[3] == 0 ? 14 : 13;
+        operands();
+      }
+      0x70 | 0x71 | 0x72 | 0x73 | 0x74 | 0x75 | 0x76 | 0x77 => {
+        with(zext(op[2:0], 16), 0, 0);
+        act = 42;
+        length = 6;
+        operands();
+      }
+      0x7? => {
+        with(zext(pair_of(op[2:0]), 16), cat(x, y), 1);
+        reads_a = 0;
+        act = 8;
+        length = 6;
+        operands();
+      }
+      0x8? => {
+        ra = zext(x, 16);
+        reads_a = 1;
+        wide_a = 0;
+        length = 6;
+        operands();
+      }
+      0x9? => {
+        length = 6;
+        if holds(op[3:0]) == 1 { pc = cat(x, y); }
+      }
+      0xA? => {
+        with(zext(x, 16), 0, 0);
+        act = cat(5'b10100, op[3]);
+        length = 4;
+        operands();
+      }
+      0xB? => {
+        if op[3] == 0 { move(zext(x, 16), zext(op[2:0], 16), 0); } else { move(zext(op[2:0], 16), zext(x, 16), 0); }
+        length = 4;
+        operands();
+      }
+      0xC? => {
+        with(zext(cat(op[3], 1'b0, op[2:0]), 16), zext(x, 16), 0);
+        reads_a = 0;
+        act = 8;
+        length = 4;
+        operands();
+      }
+      0xD? => {
+        length = holds(op[3:0]) == 1 ? 8 : 4;
+        if holds(op[3:0]) == 1 { pc = pc + sext(x, 16); }
+      }
+      0xE? => {
+        length = sys[6] == 1 ? 12 : 9;
+        push(zext(pc, 24), 1, cat(4'd1, op[3:0], x));
+      }
+      0xF8 | 0xF9 => {
+        length = (sys[6] == 1 ? 6'd10 : 6'd8) + (op[0] == 1 ? 6'd2 : 6'd0);
+        stack = op[0] == 1 ? 2 : 1;
+        doing = POP;
+      }
+      _ => {
+        length = op == 0x2D || op == 0x3D ? 4 : 2;
+        match op {
+          0xFA => { flags[7] = 0; }
+          0xFB => { flags[7] = !flags[7]; }
+          0xFC => { flags[7] = 1; }
+          0xFD => { flags[0] = 1; }
+          0xFE => { flags[0] = 0; }
+          _ => { }
+        }
+      }
+    }
+  }
+
+  // The interrupt that is taken of those pending: the first of those that are allowed now, and of the two that always are.
+  fn allowed(n: u4) -> u1 {
+    let on: u1 = flags[0];
+    let rank: u3 = state[2:0];
+    match n {
+      1 => { return on & enable0[7]; }
+      2 => { return on & enable0[6]; }
+      3 => { return on & enable0[4] & (rank < 7); }
+      4 => { return on & enable0[3] & (rank < 6); }
+      5 => { return on & enable0[0] & (rank < 5); }
+      6 => { return on & enable1[6] & (rank < 4); }
+      7 => { return on & enable1[4] & (rank < 3); }
+      8 => { return on & enable1[2] & (rank < 2); }
+      9 | 10 => { return 1; }
+      _ => { return 0; }
+    }
+  }
+  proc interrupts() {
+    var taken: u4 = 0;
+    for k: u4 in 1..11 {
+      if taken == 0 && (pending >> k)[0] == 1 && allowed(k) == 1 { taken = k; }
+    }
+    pending = 0;
+    if doing == HALTED { doing = OPCODE; }
+    if taken != 0 {
+      push(cat(flags, pc[15:8], pc[7:0]), 2, cat(8'h10, VECTORS[taken]));
+      flags[0] = 0;
+      taking = 1;
+      op = 0xFF; // no HALT after it
+      clocks = 0;
+      length = 0;
+    }
+  }
+
+  tick {
+    clocks = clocks + 1;
+    if (doing == OPCODE || doing == HALTED) && pending != 0 {
+      interrupts();
+    } else {
+      match doing {
+        OPCODE => {
+          op = seen;
+          pc = pc + 1;
+          clocks = 1;
+          count = 0;
+          if further(seen, 0) == 0 { plan(); } else { doing = BYTES; }
+        }
+        BYTES => {
+          pc = pc + 1;
+          if count == 0 { x = seen; } else if count == 1 { y = seen; } else { z = seen; }
+          count = count + 1;
+          if count == further(op, x) { plan(); }
+        }
+        POINT_HIGH => {
+          high = seen;
+          doing = POINT_LOW;
+        }
+        POINT_LOW => {
+          if pointer_wide == 0 { high = 0; }
+          held = seen;
+          let at: u16 = cat(high, seen);
+          address((down == 1 && pointer_wide == 1 ? at - zext(step, 16) : at) + offset, place);
+          if stays == 1 { operands(); } else { doing = pointer_wide == 1 ? MOVE_HIGH : MOVE_LOW; }
+        }
+        MOVE_HIGH => {
+          store();
+          doing = MOVE_LOW;
+        }
+        MOVE_LOW => {
+          store();
+          operands();
+        }
+        A_HIGH => {
+          va[15:8] = seen;
+          doing = A_LOW;
+        }
+        A_LOW => {
+          va = cat(wide_a == 1 ? va[15:8] : 8'd0, seen);
+          if op == 0x0E || op == 0x1E || (op == 0x1B && act == 30) {
+            pushed = zext(va, 24);
+            stack = op == 0x1E ? 1 : 0;
+            doing = PUSH;
+          } else if op == 0x1B && act == 31 {
+            stack = 0;
+            doing = POP;
+          } else {
+            second_operand();
+          }
+        }
+        B_HIGH => {
+          vb[15:8] = seen;
+          doing = B_LOW;
+        }
+        B_LOW => {
+          vb = cat(wide_b == 1 ? vb[15:8] : 8'd0, seen);
+          calculated_now();
+        }
+        REST => {
+          store();
+          doing = WRITE_HIGH;
+        }
+        WRITE_HIGH => {
+          held = result[7:0];
+          second = 1;
+          flags = result[23:16];
+          store();
+          doing = WRITE_LOW;
+        }
+        WRITE_LOW => {
+          if second == 0 { flags = result[23:16]; }
+          store();
+          if op[7:3] == 14 && dout != 0 {
+            pc = pc + sext(x, 16);
+            length = 10;
+          }
+          if op == 0x1F && stack == 0 {
+            rw = rw + 1;
+            doing = POP;
+          } else {
+            done();
+          }
+        }
+        INSIDE => {
+          let bit: u1 = (va[7:0] & bit_of(op[7:4] == 8 ? op[2:0] : x[2:0])) != 0;
+          if op[7:4] == 8 && bit == op[3] {
+            pc = pc + sext(y, 16);
+            length = 10;
+          } else if (op == 0x2A || op == 0x2B) && bit == op[0] {
+            pc = pc + sext(z, 16);
+            length = length + 4;
+          } else if act != 43 {
+            flags = result[23:16];
+          }
+          done();
+        }
+        PUSH => {
+          store();
+          pushed = pushed >> 8;
+          spl = addr[7:0];
+          if sys[6] == 1 { sph = addr[15:8]; }
+          stack = stack - 1;
+          if stack == 3 {
+            if goes == 0 {
+              done();
+            } else if taking == 1 {
+              doing = VECTOR_HIGH;
+            } else {
+              pc = to;
+              done();
+            }
+          }
+        }
+        POP => {
+          let next: u16 = sp + 1;
+          spl = next[7:0];
+          if sys[6] == 1 { sph = next[15:8]; }
+          if op == 0xF9 && stack == 2 {
+            flags = seen;
+          } else if op[7:4] == 15 {
+            if stack == 1 { pc[15:8] = seen; } else { pc[7:0] = seen; }
+          }
+          held = seen;
+          stack = stack - 1;
+          if op[7:4] == 15 {
+            if stack == 3 { done(); }
+          } else {
+            second = 1;
+            wide_w = 0;
+            doing = WRITE_LOW;
+          }
+        }
+        VECTOR_HIGH => {
+          high = seen;
+          doing = VECTOR_LOW;
+        }
+        VECTOR_LOW => {
+          if op == 0x3F && taking == 0 {
+            push(zext(pc, 24), 1, cat(high, seen));
+            place = 0;
+          } else {
+            taking = 0;
+            pc = cat(high, seen);
+            done();
+          }
+        }
+        PAUSE => { done(); }
+        _ => { }
+      }
+    }
+    pending = pending | request;
+    asked0 = asked0 | cat(request[1], request[2], 1'b0, request[3], request[4], 2'd0, request[5]);
+    asked1 = asked1 | cat(1'b0, request[6], 1'b0, request[7], 1'b0, request[8], 2'd0);
+  }
+}
