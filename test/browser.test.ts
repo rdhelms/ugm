@@ -2667,8 +2667,12 @@ describe('making a new game in the browser', () => {
     await page.selectOption('#lens', 'tiles');
     await page.click('.lens-thumb[data-index="0"]');
     await page.click('#lens-editor .lens-palette .lens-brush[data-value="9"]');
-    await page.click('#lens-editor .lens-cell[data-path="0.0.0"]');
-    await page.click('#lens-editor .lens-cell[data-path="0.0.1"]');
+    // (Both keys are pressed in one task of the page: changes 600 ms apart would be two steps.)
+    await page.evaluate(() => {
+      for (const path of ['0.0.0', '0.0.1']) {
+        document.querySelector(`#lens-editor .lens-cell[data-path="${path}"]`)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      }
+    });
     await shows(RED);
     await page.click('#lens-undo');
     await shows(sky);
