@@ -1,0 +1,121 @@
+// The cartridge of the Neo Geo Pocket: one or two flash memories of 4, 8 or 16 Mbit, which a program reads as a ROM and
+// may write, as its saved games are kept in one of the blocks.
+//
+// Commands are writes to 5555 and 2AAA: AA, 55, then 90 (tell the chip's maker and kind), A0 (the next write programs a
+// byte: it can only clear bits), 80 AA 55 10 (erase the chip), 80 AA 55 30 (erase the block of the last write), 9A AA 55
+// 9A (protect its block from both); F0 ends any. While it erases, reads tell so: bit 7 is 0 and bit 6 changes.
+//
+// Derived from ares's flash memory (ISC; see about.json derivedFrom), which erases at once. Here it takes a tick for
+// each byte, still far less than on the chip. The protection of a block lasts until the console is switched off.
+
+component ngp_flash(CHIP: u1 = 0) {
+  mem data: u8[4194304];   // both chips' (shared)
+  reg length: u32;         // of the cartridge's file
+  in addr: u21;
+  in value: u16;
+  in both: u1;
+  in reads: u1;
+  in writes: u1;
+  out low: u8;
+  out high: u8;
+
+  const READ: u2 = 0;
+  const TELL: u2 = 1;
+  const PROGRAM: u2 = 2;
+  const ERASED: u2 = 3;    // the first read after it gives FF
+  reg mode: u2;
+  reg step: u3;            // of a command
+  reg protects: u35;       // the blocks
+  reg at: u21;
+  reg left: u22;           // the bytes still to erase
+  reg toggle: u1;
+
+  comb {
+    low = read(addr, mode, toggle);
+    high = read(addr | 1, mode == ERASED ? READ : mode, reads == 1 && left != 0 ? !toggle : toggle);
+  }
+
+  // The size less one, 0 if there is no such chip.
+  fn top() -> u21 {
+    let bytes: u32 = CHIP == 0 ? length : length <= 0x200000 ? 0 : length - 0x200000;
+    return bytes == 0 ? 0 : bytes <= 0x80000 ? 0x7FFFF : bytes <= 0x100000 ? 0xFFFFF : 0x1FFFFF;
+  }
+
+  fn read(a: u21, m: u2, t: u1) -> u8 {
+    if top() == 0 { return 0; }
+    if left != 0 { return cat(1'b0, t, 6'd0); }
+    if m == TELL {
+      match a[13:0] {
+        0 => { return 0x98; }
+        1 => { return top() == 0x7FFFF ? 0xAB : top() == 0xFFFFF ? 0x2C : 0x2F; }
+        2 => { return 0x02; }
+        3 => { return 0x80; }
+        _ => { return 0xFF; }
+      }
+    }
+    return m == ERASED ? 0xFF : data[cat(CHIP, a & top())];
+  }
+
+  // Blocks are 64 KiB; the last 64 KiB are blocks of 32, 8, 8 and 16.
+  fn in_last(a: u21) -> u1 { return (a & top())[20:16] == top()[20:16]; }
+
+  fn block(a: u21) -> u6 {
+    if in_last(a) == 0 { return zext((a & top())[20:16], 6); }
+    return a[15] == 0 ? 31 : a[14] == 1 ? 34 : a[13] == 0 ? 32 : 33;
+  }
+
+  proc write(a: u21, v: u8) {
+    if mode == PROGRAM {
+      if (protects >> block(a))[0] == 0 { data[cat(CHIP, a & top())] = data[cat(CHIP, a & top())] & v; }
+      mode = READ;
+      step = 0;
+      return;
+    }
+    let first: u1 = a[14:0] == 0x5555;
+    let second: u1 = a[14:0] == 0x2AAA;
+    let next: u3 = step + 1;
+    let was: u3 = step;
+    mode = READ;
+    step = 0;
+    match was {
+      0 | 3 => { if first == 1 && v == 0xAA { step = next; } }
+      1 | 4 => { if second == 1 && v == 0x55 { step = next; } }
+      2 => {
+        if first == 1 {
+          if v == 0x80 || v == 0x9A { step = next; }
+          if v == 0x90 { mode = TELL; }
+          if v == 0xA0 { mode = PROGRAM; }
+        }
+      }
+      5 => {
+        if v == 0x30 {
+          at = in_last(a) == 0 ? a & 0x1F0000 : a[15] == 0 ? a & 0x1F8000 : a[14] == 1 ? a & 0x1FC000 : a & 0x1FE000;
+          left = in_last(a) == 0 ? 0x10000 : a[15] == 0 ? 0x8000 : a[14] == 1 ? 0x4000 : 0x2000;
+          mode = ERASED;
+        } else if v == 0x10 && first == 1 {
+          at = 0;
+          left = zext(top(), 22) + 1;
+          mode = ERASED;
+        } else if v == 0x9A {
+          protects = protects | (35'd1 << block(a));
+        }
+      }
+      _ => { }
+    }
+  }
+
+  tick {
+    if left != 0 {
+      if reads == 1 { toggle = !toggle; }
+      if (protects >> block(at))[0] == 0 { data[cat(CHIP, at & top())] = 0xFF; }
+      at = at + 1;
+      left = left - 1;
+    } else if top() != 0 {
+      if reads == 1 && mode == ERASED { mode = READ; step = 0; }
+      if writes == 1 {
+        write(addr, value[7:0]);
+        if both == 1 { write(addr | 1, value[15:8]); }
+      }
+    }
+  }
+}

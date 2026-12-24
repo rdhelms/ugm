@@ -5,6 +5,7 @@ import { nrom, picture } from './nes-programs.ts';
 import { testCard } from '../checks/genesis-test-card.ts';
 import { testCard as pcEngineTestCard } from '../checks/pc-engine-ares.ts';
 import { Asm, mem } from '../checks/asm86.ts';
+import { assemble900 } from '../checks/asm900.ts';
 import { vectrexTestCard } from '../checks/vectrex-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
 import { intellivisionExec } from '../checks/intellivision-test-card.ts';
@@ -100,6 +101,42 @@ export function wonderswanProgram(): Uint8Array {
   return rom;
 }
 
+// The Neo Geo Pocket's program, in place of the console's own: it fills the characters, the maps and the sprites with
+// bytes that follow a count, starts the Z80 on NOPs, and then sets both planes' scrolls from the line being drawn, in a
+// loop.
+export function neoGeoPocketProgram(): Uint8Array {
+  const rom = new Uint8Array(65536);
+  rom.set(assemble900(`
+      org 0xff0000
+      ld.b (0x80),0
+      ld.b (0x8004),160
+      ld.b (0x8005),152
+      ld xhl,0x8800
+      ld bc,0x1c00
+fill: ld wa,bc
+      srl 1,wa
+      add wa,bc
+      ld (xhl+),wa
+      djnz bc,fill
+      ld xix,shades
+      ld xhl,0x8100
+      ld b,24
+shade: ld a,(xix+)
+      ld (xhl+),a
+      djnz b,shade
+      ld.b (0xb8),0x55
+      ld.b (0xb9),0x55
+line: ld a,(0x8009)
+      ld (0x8032),a
+      ld (0x8035),a
+      ld (0x4000),a
+      ld.b (0x6f),0x4e
+      jr line
+shades: db 0,1,3,5,0,2,4,7,0,1,3,5,0,2,4,7,0,1,3,5,0,2,4,7`).bytes);
+  rom.set([0, 0, 0xff], 0xff00);
+  return rom;
+}
+
 // A console: the root and directory of its description, the ticks of one of its frames, the program its speed checks
 // load, and the media storage they load it into (`storage`, its cartridge when absent).
 export type Console = { root: string; dir: string; frame: number; program: () => Uint8Array; storage?: string };
@@ -120,6 +157,7 @@ export const CONSOLES: Console[] = [
   { root: 'atari7800', dir: 'atari7800', frame: 263 * 454, program: atari7800TestCard },
   { root: 'vectrex', dir: 'vectrex', frame: 30000, program: vectrexTestCard, storage: 'exec' },
   { root: 'intellivision', dir: 'intellivision', frame: 2 * 14934, program: intellivisionExec, storage: 'exec_rom' },
+  { root: 'neo_geo_pocket', dir: 'neo-geo-pocket', frame: Math.ceil((199 * 515) / 2), program: neoGeoPocketProgram, storage: 'bios' },
 ];
 
 // The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it, measured in

@@ -25,6 +25,7 @@ component tlcs900h {
   out load: u1;
   out store: u1;
   out ends: u1;
+  out select: u3;               // the chip select of addr, 4 for none
 
   // What the chip gives.
   mem places: u4[5];   // of CS0 to CS3 and of no CS: bit 3 on, bit 2 has 8 data lines, bits 1-0 its waits
@@ -125,10 +126,17 @@ component tlcs900h {
     store = doing == STORE;
     ends = busy == 1 && doing > WAIT;
     wide = pair(at, left);
+    select = selected(at);
     dout = (data >> cat(moved, 3'd0))[15:0];
   }
 
   // ----- the bus -----
+
+  // The chip select of an address that is not one of the chip's own.
+  fn selected(a: u24) -> u3 {
+    return chosen(a, 0) == 1 ? 0 : chosen(a, 1) == 1 ? 1 : places[2][3] == 1 && (everywhere == 1 || chosen(a, 2) == 1) ? 2
+      : chosen(a, 3) == 1 ? 3 : 4;
+  }
 
   fn chosen(a: u24, n: u2) -> u1 {
     return places[zext(n, 3)][3] & (((a ^ cat(starts[n], 16'd0)) & ~masks[n]) == 0);
@@ -138,11 +146,7 @@ component tlcs900h {
   fn place(a: u24) -> u3 {
     if a[23:8] == 0 { return 0b111; }
     if a[23:16] == 0xFF || (a[23:16] == 0 && a[15:14] != 0 && a[15:14] != 3) { return 0b011; }
-    if chosen(a, 0) == 1 { return places[0][2:0]; }
-    if chosen(a, 1) == 1 { return places[1][2:0]; }
-    if places[2][3] == 1 && (everywhere == 1 || chosen(a, 2) == 1) { return places[2][2:0]; }
-    if chosen(a, 3) == 1 { return places[3][2:0]; }
-    return places[4][2:0];
+    return places[selected(a)][2:0];
   }
 
   fn states(a: u24) -> u10 {
