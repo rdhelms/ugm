@@ -96,6 +96,7 @@ component agi(VOICES: u1 = 1) {
   const SAYING: u7 = 57;       // finding one of this machine's own texts
   const ANSWER: u7 = 58;       // what the answer to a window does
   const TITLE: u7 = 59;        // saying that the texts cannot be read
+  const ADDED: u7 = 70;        // add.to.pic, after the search for the cel's place
   const DRAWN: u7 = 60;        // after the picture and the objects of `cur` are drawn
   const RUN: u7 = 61;          // starting logic 0
   const FORGET: u7 = 62;       // forgetting the resources unpacked for the last room
@@ -482,6 +483,7 @@ component agi(VOICES: u1 = 1) {
   reg x1: u8;               // the last column and row
   reg y1: u8;
   // add.to.pic
+  reg m_pri: u4;            // the priority that the game asked for, 0 for that of the place
   reg m_box: u8;
   reg m_to: u15;            // the rest of its top line
   reg m_left: u15;
@@ -502,6 +504,7 @@ component agi(VOICES: u1 = 1) {
   reg in_on: u1;            // the player can type
   reg cursor: u8;
   reg in_n: u6;             // the characters in ib
+  reg in_col: u6;           // the column where the next one goes
   reg last_n: u6;
   reg m_at: u25;            // a message, and where the word stands at its first character
   reg m_j: u4;
@@ -535,7 +538,7 @@ component agi(VOICES: u1 = 1) {
   reg wy0: u8;
   reg wx1: u9;
   reg wy1: u8;
-  reg w_row: u5;            // its text's first row and column; 31: in the middle
+  reg w_row: u5;            // its text's first row, from the top of the picture, and column; 31: in the middle
   reg w_col: u6;
   reg w_left: u32;          // the ticks after which it closes by itself; 0: it does not
   reg asked: u4;            // what the window asks: ANSWER
@@ -1399,8 +1402,8 @@ component agi(VOICES: u1 = 1) {
       0x64 => { stop_sound(); }
       0x65 => { print(a0, 31, 31, 30); }
       0x66 => { print(v0, 31, 31, 30); }
-      0x67 => { display(a0, a1, a2); }
-      0x68 => { display(v0, v1, v2); }
+      0x67 => { show_text(a0, a1, a2); }
+      0x68 => { show_text(v0, v1, v2); }
       0x69 => { clear_text(a0, 0, a1, 39, a2); }
       0x6A => { text = 1; colours(a_fg, a_bg); rect(0, 0, 320, 200, 0); after(LOGIC); mode = RECTS; }
       0x6B => { after(LOGIC); graphics(); }
@@ -1432,9 +1435,6 @@ component agi(VOICES: u1 = 1) {
         after(LOGIC);
         after(EDIT);
         put(a0, in_row, 0);
-        after(mode);
-        rect(0, zext(in_row, 8) * 8, 320, 8, 0);
-        mode = RECTS;
       }
       0x77 => { in_on = 0; clear_text(zext(in_row, 8), 0, zext(in_row, 8), 39, 0); }
       0x78 => { in_on = 1; after(LOGIC); g_i = 0; mode = LINE; }
@@ -1494,6 +1494,7 @@ component agi(VOICES: u1 = 1) {
     since = 0;
     flags[2] = 0;
     flags[4] = 0;
+    vars[9] = 0;
     vars[19] = 0;
     for k: u9 in 0..256 { ctl[k[7:0]] = 0; }
     mode = KEYS;
@@ -1568,7 +1569,11 @@ component agi(VOICES: u1 = 1) {
   }
 
   proc input_cursor_away() {
-    if in_on == 1 { glyph(in_row, prompt_length() + in_n, 0x20, t_fg, t_bg, 0); }
+    if in_on == 1 && cursor != 0 {
+      // Sierra's interpreter takes it away by writing a space, and goes on typing after the space.
+      glyph(in_row, in_col, 0x20, t_fg, t_bg, 0);
+      in_col = in_col + 1;
+    }
   }
 
   proc type_key(c: u8) {
@@ -1588,16 +1593,16 @@ component agi(VOICES: u1 = 1) {
     } else if c == 8 {
       if in_n != 0 {
         in_n = in_n - 1;
-        after(KEYS);
-        g_i = 0;
-        mode = LINE;
+        glyph(in_row, in_col, 0x20, t_fg, t_bg, 0);
+        in_col = in_col - 1;
+        glyph(in_row, in_col, cursor, t_fg, t_bg, 0);
       }
     } else if c >= 0x20 && c < 0x7F && in_n < line_room() {
       ib[in_n] = c;
       in_n = in_n + 1;
-      after(KEYS);
-      g_i = 0;
-      mode = LINE;
+      glyph(in_row, in_col, c, t_fg, t_bg, 0);
+      in_col = in_col + 1;
+      glyph(in_row, in_col, cursor, t_fg, t_bg, 0);
     }
   }
 
@@ -2241,7 +2246,7 @@ component agi(VOICES: u1 = 1) {
     pri_on = 0;
     vcol = 15;
     pcol = 4;
-    pen = 0;
+    if ver >= 0x2900 { pen = 0; } // before, a picture begins with the pen that the one before it left
     li = 0;
     fsp = 0;
     row = 0;
@@ -2260,18 +2265,19 @@ component agi(VOICES: u1 = 1) {
     return zext(y, 15) * 160 + zext(x, 15);
   }
 
-  proc plot(x: u8, y: u8) {
-    let i: u15 = pixel(x, y);
+  proc plot(x: u8, y: u8) { plot_at(pixel(x, y)); }
+
+  proc plot_at(i: u15) {
     if vis_on == 1 { vis[i] = vcol; }
     if pri_on == 1 { pri[i] = pcol; }
   }
 
   // The pen's brush (F9, FA), as the AGI Specifications ("Pictures": "Brush style", "Texture data") give it: a
-  // rectangle or a circle size + 1 pixels wide and size * 2 + 1 tall, whose pixel at column (size + 1) / 2 and row size
-  // is the point plotted; with splatter, each pixel of the shape, row by row, takes the next bit of TEXTURE (from bit 7
-  // of each byte), from the bit TEX_START gives for the texture number's bits 7..1 on, and is drawn when the bit is 1;
-  // after bit 254 comes bit 0. CIRCLE gives each row of each size's circle, its leftmost pixel in bit `size`, from
-  // row CIRCLE_AT[size]; size 1's circle, which the specification's figure does not show whole, is its rectangle.
+  // rectangle or a circle size + 1 pixels wide and size * 2 + 1 tall; with splatter, each pixel of the shape, row by
+  // row, takes the next bit of TEXTURE (from bit 7 of each byte), from the bit TEX_START gives for the texture number's
+  // bits 7..1 on, and is drawn when the bit is 1; after bit 254 comes bit 0. CIRCLE gives each row of each size's
+  // circle, its leftmost pixel in bit `size`, from row CIRCLE_AT[size]; size 1's circle, which the specification's
+  // figure does not show whole, is a line in the middle row, with one above it before version 3, and one below in 2.9. Where the brush lies, see brush.
   const TEXTURE: u8[32] = [
     0x20, 0x94, 0x02, 0x24, 0x90, 0x82, 0xA4, 0xA2, 0x82, 0x09, 0x0A, 0x22, 0x12, 0x10, 0x42, 0x14,
     0x91, 0x4A, 0x91, 0x11, 0x08, 0x12, 0x25, 0x10, 0x22, 0xA8, 0x14, 0x24, 0x00, 0x50, 0x24, 0x04,
@@ -2289,7 +2295,7 @@ component agi(VOICES: u1 = 1) {
   const CIRCLE_AT: u8[8] = [0, 1, 4, 9, 16, 25, 36, 49];
   const CIRCLE: u8[64] = [
     0x01,
-    0x03, 0x03, 0x03,
+    0x00, 0x03, 0x00,
     0x02, 0x07, 0x07, 0x07, 0x02,
     0x06, 0x06, 0x0F, 0x0F, 0x0F, 0x06, 0x06,
     0x04, 0x0E, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x0E, 0x04,
@@ -2298,21 +2304,26 @@ component agi(VOICES: u1 = 1) {
     0x18, 0x3C, 0x7E, 0x7E, 0x7E, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7E, 0x7E, 0x7E, 0x3C, 0x18,
   ];
 
-  // The brush at point (x, y). A brush that would start left of column 0, above row 0 or end below row 167 is moved
-  // to lie within those; its pixels right of column 159 are not drawn, but take their bits of the texture (as Sierra's
-  // interpreter draws Space Quest II's picture 15, whose brushes reach column 160).
+  // The brush at point (x, y). Sierra's interpreters before version 2.4 have no brushes. Those of version 2.4 take one
+  // as size / 2 pixels to each side of its point, and above and below it; later ones put its column (size + 1) / 2 and
+  // its row size on the point. A brush that would then leave the picture is moved into it, but by a measure that is a
+  // pixel short for some sizes, or 2 * size short below: its pixels right of column 159 go on at the left of the next
+  // row, and those below row 167 are not drawn. Version 3 measures it right.
   proc brush(x: u8, y: u8) {
+    if ver < 0x2400 { return; }
     let size: u8 = zext(pen[2:0], 8);
-    let back: u8 = (size + 1) >> 1;
-    let left: u8 = x < back ? 0 : x - back;
-    var top: u8 = y < size ? 0 : y - size;
-    if top + size * 2 > 167 {
-      top = 167 - size * 2;
-    }
+    let old: u1 = ver < 0x2900;
+    let back: u8 = old == 1 ? size >> 1 : (size + 1) >> 1;
+    let up: u8 = old == 1 ? size >> 1 : size;
+    let most: u8 = old == 1 ? 159 - (size >> 1) * 2 : v3 == 1 ? 159 - size : 160 - size;
+    var left: u8 = x < back ? 0 : x - back;
+    if left > most { left = most; }
+    var top: u8 = y < up ? 0 : y - up;
+    if top + up * 2 > 167 { top = 167 - up * 2; }
     var bit: u8 = TEX_START[ptex[7:1]];
     for r: u8 in 0..15 {
       if r <= size * 2 {
-        let shape: u8 = pen[4] == 1 ? 0xFF : CIRCLE[CIRCLE_AT[pen[2:0]] + r];
+        let shape: u8 = pen[4] == 1 || (size == 1 && v3 == 0 && (r == 0 || old == 0)) ? 0xFF : CIRCLE[CIRCLE_AT[pen[2:0]] + r];
         for c: u8 in 0..8 {
           if c <= size && (shape >> (size - c))[0] == 1 {
             var draw: u1 = 1;
@@ -2320,9 +2331,8 @@ component agi(VOICES: u1 = 1) {
               draw = (TEXTURE[bit[7:3]] >> (7 - zext(bit[2:0], 8)))[0];
               bit = bit == 254 ? 0 : bit + 1;
             }
-            if draw == 1 && left + c <= 159 {
-              plot(left + c, top + r);
-            }
+            let i: u16 = zext(top + r, 16) * 160 + zext(left, 16) + zext(c, 16);
+            if draw == 1 && i < 26880 { plot_at(i[14:0]); }
           }
         }
       }
@@ -2783,9 +2793,28 @@ component agi(VOICES: u1 = 1) {
     if found(2, v) == 0 { return; }
     let la: u25 = loop_at(v, l);
     let a: u25 = la + zext(rd16(la + 1 + zext(c, 25) * 2), 25);
-    start_cel(a, l, x, y, p[3:0] == 0 ? band(y)[3:0] : p[3:0], 0);
-    e_ego = 1;
+    // The cel goes to the free place nearest to the one asked for, as an object does; object 255 stands for it.
+    o_at[255] = a;
+    o_loop[255] = l;
+    o_w[255] = rd(a);
+    o_h[255] = rd(a + 1);
+    o_x[255] = x;
+    o_y[255] = y;
+    o_pri[255] = 15;
+    o_fl[255] = IGNHOR | IGNOBJ | FIXPRI;
+    m_pri = p[3:0];
     m_box = m;
+    after(LOGIC);
+    mode = ADDED;
+    start_find(8'd255);
+  }
+
+  proc added_step() {
+    let a: u25 = o_at[255];
+    let x: u8 = o_x[255];
+    let y: u8 = o_y[255];
+    start_cel(a, o_loop[255], x, y, m_pri == 0 ? band(y)[3:0] : m_pri, 0);
+    e_ego = 1;
     m_y = y;
     m_h = rd(a + 1);
     m_w = rd(a);
@@ -2796,7 +2825,6 @@ component agi(VOICES: u1 = 1) {
     x1 = x + rd(a) - 1;
     y0 = y + 1 - rd(a + 1);
     y1 = y;
-    after(LOGIC);
     after(BLIT);
     after(REDRAW);
     after(MARGIN);
@@ -2920,8 +2948,10 @@ component agi(VOICES: u1 = 1) {
     let y: u8 = r[28:21] + rq_y - 16;
     let c: u24 = EGA[r[3:0]];
     if y < 200 {
+      // What is past the right edge goes on at the left of the next row.
       for k: u9 in 0..320 {
         if k + 16 >= x && zext(k, 10) + 16 < zext(x, 10) + zext(w, 10) { fb[zext(y, 16) * 320 + zext(k, 16)] = c; }
+        if y != 199 && zext(k, 10) + 336 < zext(x, 10) + zext(w, 10) { fb[zext(y, 16) * 320 + 320 + zext(k, 16)] = c; }
       }
     }
     if rq_y + 1 >= r[11:4] {
@@ -3007,6 +3037,7 @@ component agi(VOICES: u1 = 1) {
     }
     let p: u6 = prompt_length();
     let k: u6 = g_i - p;
+    in_col = p + in_n;
     let c: u8 = g_i < p ? strs[zext(g_i, 10)] : k < in_n ? ib[k] : k == in_n ? cursor : 0x20;
     glyph(in_row, g_i, c, t_fg, t_bg, 0);
     g_i = g_i + 1;
@@ -3039,6 +3070,7 @@ component agi(VOICES: u1 = 1) {
     if k == 200 {
       sh_n = sh_n + 1;
       if sh_n == 3 {
+        sh_n = 0;
         shakes = shakes - 1;
         sh_wait = TWENTIETH[16:0];
       }
@@ -3250,7 +3282,7 @@ component agi(VOICES: u1 = 1) {
     format(40);
   }
 
-  proc display(r: u8, c: u8, n: u8) {
+  proc show_text(r: u8, c: u8, n: u8) {
     if r < 25 && c < 40 {
       after(LOGIC);
       put(n, r[4:0], c[5:0]);
@@ -3265,6 +3297,7 @@ component agi(VOICES: u1 = 1) {
     if r_ok == 1 {
       after(LOGIC);
       open_window(r[4:0], c > 39 ? 39 : c[5:0], w == 0 || w > 38 ? 30 : w[5:0], ~flags[15]);
+      flags[15] = 0;
     }
   }
 
@@ -3303,29 +3336,31 @@ component agi(VOICES: u1 = 1) {
   }
 
   proc framed_step() {
-    let r: u5 = w_row == 31 ? ((21 - t_lines) >> 1)[4:0] + pic_top : w_row;
+    let r: u5 = pic_top + (w_row == 31 ? ((21 - t_lines) >> 1)[4:0] : w_row);
     let c: u6 = w_col == 31 ? (40 - t_max) >> 1 : w_col;
     // Sierra's interpreter keeps the frame's left edge in 8 bits, in the picture's 160 columns. An edge to the left of
     // the screen therefore comes out 256 columns further, which is the next row's column 96.
     let x: u9 = zext(c, 9) * 8 + (c < 2 ? 198 : 6);
     let y: u8 = zext(r, 8) * 8 + (c < 2 ? 12 : 11);
+    let fx: u9 = c == 0 ? 200 : zext(c, 9) * 8 + 8; // the frame's red line, a column further
+    let fy: u8 = zext(r, 8) * 8 + (c == 0 ? 13 : 12);
     let w: u9 = zext(t_max, 9) * 8 + 20;
     let h: u8 = zext(t_lines, 8) * 8 + 10;
     p_row = r;
     p_col = c;
     p_left = c;
     p_fg = 0;
-    p_bg = 15;
+    p_bg = ver < 0x2400 ? TURNED : 15;
     win = 1;
     wx0 = x - 16;
     wy0 = y < 16 ? 0 : y - 16;
     wx1 = x + w - 17;
     wy1 = y + h - 17;
     rect16(x, y, w, h, 15);
-    rect16(x + 2, y + 1, w - 4, 1, 4);
-    rect16(x + 2, y + h - 2, w - 4, 1, 4);
-    rect16(x + 2, y + 1, 2, h - 2, 4);
-    rect16(zext(c, 9) * 8 + 2 + w, zext(r, 8) * 8 + 12, 2, h - 2, 4);
+    rect16(fx, fy, w - 4, 1, 4);
+    rect16(fx, fy + h - 3, w - 4, 1, 4);
+    rect16(fx, fy + 1, 2, h - 4, 4);
+    rect16(zext(c, 9) * 8 + 2 + w, zext(r, 8) * 8 + 13, 2, h - 4, 4);
     after(PUTS);
     mode = RECTS;
   }
@@ -3360,6 +3395,9 @@ component agi(VOICES: u1 = 1) {
     for k: u9 in 0..320 {
       if k >= wx0 && k <= wx1 && wy0 < 200 {
         fb[zext(wy0, 16) * 320 + zext(k, 16)] = y < 168 && shown == 1 && text == 0 ? EGA[cur[pixel(k[8:1], y)][3:0]] : 0;
+      }
+      if zext(k, 10) + 320 <= zext(wx1, 10) && wy0 < 199 {
+        fb[zext(wy0, 16) * 320 + 320 + zext(k, 16)] = y < 167 && shown == 1 && text == 0 ? EGA[cur[pixel(k[8:1], y + 1)][3:0]] : 0;
       }
     }
     if wy0 == wy1 { win = 0; }
@@ -3429,8 +3467,8 @@ component agi(VOICES: u1 = 1) {
       for k: u6 in 0..40 {
         if g_to < 24 { strs[str_at(g_to) + zext(k, 10)] = k < g_n && k != 39 ? gb[k] : 0; }
       }
-      g_i = 0;
-      mode = LINE;
+      if in_on == 1 { glyph(in_row, in_col, cursor, t_fg, t_bg, 0); }
+      done();
     } else if g_for == 1 {
       var n: u8 = 0;
       var on: u1 = 1;
@@ -4140,7 +4178,8 @@ component agi(VOICES: u1 = 1) {
     stop_sound();
     s_flag = flag;
     flags[flag] = 0;
-    if found(3, n) == 0 {
+    // While the sound is off, a sound ends as it starts.
+    if found(3, n) == 0 || flags[9] == 0 {
       flags[flag] = 1;
       return;
     }
@@ -4181,12 +4220,12 @@ component agi(VOICES: u1 = 1) {
           v_at[k] = a + 5;
           pq[pqt] = cat(1'b1, k, 1'b0, rd(a + 3)[3:0]);
           pq[pqt + 1] = k == 3 ? cat(1'b1, k, 1'b0, rd(a + 3)[3:0]) : cat(2'b00, rd(a + 2)[5:0]);
-          pq[pqt + 2] = cat(1'b1, k, 1'b1, flags[9] == 0 || quiet > 15 || rd(a + 4)[3:0] == 15 ? 4'd15 : VOICES == 1 ? quiet[3:0] : 4'd0);
+          pq[pqt + 2] = cat(1'b1, k, 1'b1, quiet > 15 || rd(a + 4)[3:0] == 15 ? 4'd15 : VOICES == 1 ? quiet[3:0] : 4'd0);
           pqt = pqt + 3;
         }
       }
     }
-    if k == 3 && (v_on[0] | v_on[1] | v_on[2] | v_on[3]) == 0 { stop_sound(); }
+    if k == 3 && ((v_on[0] | v_on[1] | v_on[2] | v_on[3]) == 0 || flags[9] == 0) { stop_sound(); }
   }
 
   // ----- the keyboard ---------------------------------------------------------------------------------------------
@@ -4247,7 +4286,7 @@ component agi(VOICES: u1 = 1) {
       ask(NO_WORD, 1);
       return;
     }
-    let sound: u1 = fresh == 1 ? 1 : flags[9];
+    let sound_on: u1 = fresh == 1 ? 1 : flags[9];
     for k: u9 in 0..256 {
       let n: u8 = k[7:0];
       vars[n] = 0;
@@ -4288,7 +4327,7 @@ component agi(VOICES: u1 = 1) {
     vars[24] = 41;                      // the longest line of input
     vars[8] = 211;                      // the free memory, in pages of 256 bytes: there is always enough
     if ver >= 0x2400 { vars[26] = 3; }  // the monitor: EGA
-    flags[9] = sound;
+    flags[9] = sound_on;
     flags[11] = fresh & (ver < 0x2400); // logic 0 runs for the first time
     flags[6] = ~fresh;                  // the game was started again
     fresh = 0;
@@ -4378,6 +4417,7 @@ component agi(VOICES: u1 = 1) {
       RUN => { run_logic_0(); }
       FIND => { find_step(); }
       DRAWN => { drawn_step(); }
+      ADDED => { added_step(); }
       ERASED => { erased_step(); }
       REDRAW => { stale = 1; render(); }
       BASE => { base_row(); }
