@@ -1,0 +1,52 @@
+{
+  "machine": "vr4300",
+  "original": false,
+  "claims": [
+    {
+      "id": "instructions-and-programs-match-ares",
+      "subject": "vr4300",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the VR4300 gives what the processor of ares's Nintendo 64 gives at revision 99a40a4, its interpreter alone, compared by SHA-256, for each of the 242 instructions and each of the 40 programs of checks/vr4300-ares.ts. An instruction runs in 64 cases, alone or in a branch's delay slot, in the kernel's, the supervisor's or the user's mode, with registers, a table of pages, caches and memory from a pseudo-random sequence. A program runs 5,000 instructions: loops and calls with loads and stores over lines that push each other out of the caches, whole and floating-point arithmetic, exceptions and their return, pages brought in by its handler, and in half of the programs interrupts of the clock register. Compared are every register of the processor, of coprocessor 0 and of the floating-point unit, the clocks taken, the memory with its spare bits, both caches and the table of pages. Not judged: whether ares's clocks are a console's, and what checks/vr4300-ares.ts names as other in ares than here.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Nintendo 64 processor (ares/n64/cpu), driven by test/vr4300-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Nintendo 64 processor (ares/n64/cpu) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu"
+        }
+      },
+      "check": "vr4300-ares",
+      "expect": {
+        "unit": "instruction or program",
+        "total": 282,
+        "passing": 282
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "vr4300_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), vr4300_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that vr4300_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs vr4300_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "vr4300-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+// A VR4300 whose devices are the check's: `data` answers a request in the tick in which it is put out.
+
+component vr4300_bench {
+  in data: u32;
+  inst cpu: vr4300(RDRAM_WORDS = 65536);
+
+  comb {
+    cpu.din = data;
+    cpu.io_time = cpu.rw ? 0 : 20;
+    cpu.wait = 0;
+    cpu.rcp_irq = 0;
+    cpu.cart_irq = 0;
+  }
+}
