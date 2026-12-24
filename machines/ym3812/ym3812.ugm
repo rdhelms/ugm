@@ -7,6 +7,7 @@
 // tables of the chip's ROMs are the published formulas' values (FM_LOGSIN, FM_EXP), which test/ym3812.test.ts recomputes.
 //
 // Bus: on the rise of `wr`, `din` is written to the address register (a0 = 0) or to the register it names (a0 = 1);
+// `reset` = 1 is the chip's IC pin: every register becomes 0 and every operator silent.
 // `dout` is the status (bit 7 an unmasked timer flag is set, bit 6 timer 1's flag, bit 5 timer 2's; bits 2 and 1 read 1).
 // One sample is 72 cycles of the chip's clock; the chip makes one in each tick in which `step` is 1 (a card gives
 // step at its clock / 72), after the writes of that tick, and `level` holds the last one, as two's complement after
@@ -143,6 +144,7 @@ component ym3812 {
   in wr: u1;
   in din: u8;
   in step: u1;
+  in reset: u1;
   out dout: u8;
   out irq: u1;
   out level: u16;
@@ -496,7 +498,26 @@ component ym3812 {
   }
 
   tick {
-    if wr == 1 && wr_last == 0 {
+    if reset == 1 {
+      for r: u9 in 0..256 {
+        regs[r[7:0]] = 0;
+      }
+      for op: u5 in 0..18 {
+        phase[op] = 0;
+        att[op] = 0x3FF;
+        state[op] = RELEASE;
+        keyed[op] = 0;
+      }
+      for c: u4 in 0..9 {
+        fb[c] = 0;
+        fb_last[c] = 0;
+        fb_in[c] = 0;
+      }
+      flags = 0;
+      t1_on = 0;
+      t2_on = 0;
+      csm_key = 0;
+    } else if wr == 1 && wr_last == 0 {
       write(din);
     }
     wr_last = wr;

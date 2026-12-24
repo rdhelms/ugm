@@ -24,6 +24,7 @@ component adlib_card {
     opl.wr = iow == 1 && (p == 0x388 || p == 0x389);
     opl.din = data;
     opl.step = div == 95;
+    opl.reset = 0;
     hit = ior == 1 && p == 0x388;
     dout = opl.dout;
     sample = div == 95;
